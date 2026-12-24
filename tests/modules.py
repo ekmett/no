@@ -1,0 +1,67 @@
+"""Module identities, diamond imports, solver visibility and fresh replay."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+c=Path(sys.argv[1]).resolve()
+runs=0
+def run(s,*args,reject=None):
+    global runs
+    runs+=1
+    entry.write_text(s)
+    p=subprocess.run([c,*args,entry],cwd=root,text=True,capture_output=True,timeout=10)
+    if reject is None:
+        assert p.returncode==0,(s,args,p.stderr)
+    else:
+        assert p.returncode==2 and reject in p.stderr,(s,args,p.stderr)
+    return p.stdout
+
+with tempfile.TemporaryDirectory() as path:
+    root=Path(path)
+    d=root/"units"
+    d.mkdir()
+    entry=d/"Main.clank"
+    cert=root/"term.proof"
+    def put(name,text):
+        (d/(name+".clank")).write_text(text)
+    put("Base","A : type. x : A. id : A -o A = fn x => x.")
+    put("Left","%import Base. %open Base. value : A = id x.")
+    put("Right","%import Base. value : Base::A = Base::x.")
+    h="%import Left. %import Right. "
+    run(h+"%import Base. %check Left::value : Base::A. %check Right::value : Base::A.")
+    run(h+"%check Right::value : Base::A.",reject="unknown LF name Base::A")
+    run(h+"%open Right. %open Left.",reject="ambiguous open")
+    run(h+"%open Left. value : Nat.",reject="duplicate")
+    run("%import Base. %check x : Base::A.",reject="unknown LF name x")
+    run("%import Base. %synth t : Base::A.",reject="unresolved")
+    goal="%import Base. %open Base. %synth t : A."
+    assert run(goal,"--proof")=="t = Base::x.\n"
+    assert "Base::x" in run(goal,"--proof","--bits","00000")
+    cert.write_text("t = Base::x.")
+    run(goal,"--verify-proof",cert)
+    put("Base","A : type. x : Nat.")
+    run(goal,"--verify-proof",cert,reject="type mismatch")
+    put("Base","A : type. x : A.")
+    assert "Base::A" in run(goal,"--term-air")
+    assert "push 1" in run(goal,"--term-witness",cert)
+    put("Facts","p : Nat -> type. fact : p 10.")
+    rel="%import Facts. %open Facts. %query p _."
+    answer=run(rel,"--proof")
+    assert answer=="%check Facts::fact : (Facts::p 10).\n",answer
+    cert.write_text(answer)
+    run(rel,"--verify-proof",cert)
+    cert.write_text("%import Missing. "+answer)
+    run(rel,"--verify-proof",cert,reject="expected '%check'")
+    put("One","%import Two.")
+    put("Two","%import One.")
+    run("%import One.",reject="import cycle")
+    run("%import Main.",reject="import cycle")
+    run("%import Nothing.",reject="cannot read module")
+    run("%import Base. %import Base.",reject="duplicate module")
+    run("%open Base.",reject="before opening")
+    put("Bad","%query p 1.")
+    run("%import Bad.",reject="imported files")
+    put("Bad","bad : Nat -o Nat = fn x => 0.")
+    run("%import Bad.",reject="Bad line 1")
+print(f"Modules: {runs} runs, scopes, imports, visibility, cycles and replay passed")

@@ -238,6 +238,7 @@ fn run() -> Result<(), String> {
         print!("{}", result);
         return Ok(());
     }
+    let modules = lf_parse::Modules::load(&path, &raw)?;
     if let Some(trace) = search_air {
         if replay.is_some()
             || arithmetic.is_some()
@@ -250,10 +251,9 @@ fn run() -> Result<(), String> {
             return Err("search export requires a standalone run".to_string());
         }
         let mut k = lf::Kernel::new(budget);
-        print!(
-            "{}",
-            lf_parse::Parser::new(&raw)?.short_problem(&mut k, trace)?
-        );
+        let mut parser = lf_parse::Parser::new(&raw)?;
+        modules.prepare(&mut parser, &mut k)?;
+        print!("{}", parser.short_problem(&mut k, trace)?);
         return Ok(());
     }
     if let Some(proof) = replay {
@@ -268,7 +268,7 @@ fn run() -> Result<(), String> {
         }
         let contents =
             std::fs::read_to_string(&proof).map_err(|_| "cannot read proof".to_string())?;
-        let n = lf_parse::replay(&raw, &contents, budget)?;
+        let n = lf_parse::replay(&modules, &raw, &contents, budget)?;
         println!(
             "verified {} LF obligation{}",
             n,
@@ -300,9 +300,10 @@ fn run() -> Result<(), String> {
     if let Some(mode) = &walk {
         if !parser.has_queries() {
             let mut k = lf::Kernel::new(1_000_000);
+            modules.prepare(&mut parser, &mut k)?;
             let result = parser.bit_synthesis(&mut k, mode, budget, reconstruct)?;
             if reconstruct {
-                lf_parse::replay(&raw, &result, 1_000_000)?;
+                lf_parse::replay(&modules, &raw, &result, 1_000_000)?;
             }
             print!("{}", result);
             return Ok(());
@@ -313,6 +314,7 @@ fn run() -> Result<(), String> {
     } else {
         budget
     });
+    modules.prepare(&mut parser, &mut kernel)?;
     parser.run(
         &mut kernel,
         !certify && !show_anf && !jit_proof && arithmetic.is_none(),
@@ -338,7 +340,7 @@ fn run() -> Result<(), String> {
     }
     if program.queries.is_empty() && !show_anf && !jit_proof {
         if reconstruct {
-            lf_parse::replay(&raw, &certificates, budget)?;
+            lf_parse::replay(&modules, &raw, &certificates, budget)?;
             print!("{}", certificates);
             return Ok(());
         }
@@ -381,7 +383,7 @@ fn run() -> Result<(), String> {
                 return Err(result.trim().to_string());
             }
             certificates.push_str(&result);
-            lf_parse::replay(&raw, &certificates, 1_000_000)?;
+            lf_parse::replay(&modules, &raw, &certificates, 1_000_000)?;
             print!("{}", certificates);
         } else {
             print!("{}", result);
@@ -408,12 +410,17 @@ fn run() -> Result<(), String> {
         }
     }
     if reconstruct {
-        lf_parse::replay(&raw, &certificates, 1_000_000)?;
+        lf_parse::replay(&modules, &raw, &certificates, 1_000_000)?;
         print!("{}", certificates);
     }
     if let Some(path) = signature {
         let sig = std::fs::read_to_string(&path).map_err(|_| format!("cannot read {}", path))?;
-        lf::certify(&sig, &certificates, budget)?;
+        lf::certify(
+            &lf_parse::Modules::load(&path, &sig)?,
+            &sig,
+            &certificates,
+            budget,
+        )?;
         print!("{}", certificates);
     }
     Ok(())

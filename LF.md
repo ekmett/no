@@ -30,6 +30,32 @@ both : A -o B & B = fn x => <f x, g x>.
 %check (fn x => fst (both x)) : A -o B.
 ```
 
+## Modules
+
+[imports.clank](examples/imports.clank) loads the sibling file
+[Arithmetic.clank](examples/Arithmetic.clank). Directives precede declarations.
+
+```
+%import Arithmetic.
+%open Arithmetic.
+%check Arithmetic::double 21 : Nat.
+%synth exact : square 9.
+%query square 16.
+```
+
+Importing exposes qualified names. Opening also introduces short names,
+adds object declarations to synthesis, and activates typed relational
+clauses in opening order. Collisions are errors. Imports are direct.
+Dependencies shared by several modules have one identity per kernel.
+The loader rejects cycles and checks modules before checking the entry
+file. Libraries currently consist of LF declarations, definitions and
+`%check`. Keep search commands in the entry file.
+
+Replay reads the dependency graph from the original source and checks
+it in a fresh kernel. The certificate supplies terms. The checked files,
+including all imported assumptions, are the statement. Store the exact
+sources alongside any certificate intended for later replay.
+
 ## Terms, types and quantities
 
 - `type` classifies object types. Kinds may also be dependent products.

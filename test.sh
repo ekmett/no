@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 c=${1:-bazel-bin/clank}
-for suite in check lf replay linear unique decoder lsp; do
+for suite in check lf modules replay linear unique decoder lsp; do
     python3 "tests/$suite.py" "$c"
 done
 if [[ $# -ge 2 ]]; then

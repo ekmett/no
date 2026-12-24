@@ -11,7 +11,7 @@ enum Tree {
     Both(usize, usize),
 }
 pub struct Candidate {
-    clause: usize,
+    pub(crate) clause: usize,
     shape: Vec<Tree>,
 }
 

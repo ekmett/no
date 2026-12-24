@@ -705,7 +705,11 @@ impl State {
         let Term::Call(f, args) = &self.heap[self.get(id)] else {
             return Err("certificate expects a ground LF application".to_string());
         };
-        if f.is_empty() || !f.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+        if !f.split("::").all(|x| {
+            !x.is_empty()
+                && x.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == 39)
+        }) {
             return Err("invalid LF constructor".to_string());
         }
         if args.is_empty() {

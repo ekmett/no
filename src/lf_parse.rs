@@ -3,7 +3,10 @@ use crate::frontend::Program;
 use crate::lf::{Binder, Id, Kernel, Node, KIND, TYPE};
 use crate::number::{zero, Word};
 use crate::usage::Qty;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+#[path = "modules.rs"]
+mod modules;
+pub use modules::Modules;
 
 pub enum Export {
     Linear(Option<String>),
@@ -114,6 +117,9 @@ pub struct HoleEdits {
     pub end: usize,
 }
 pub struct Parser {
+    prefix: String,
+    pub scope: HashMap<String, String>,
+    pub generated: bool,
     pub tokens: Vec<Token>,
     pub at: usize,
     locals: Vec<(String, Option<usize>)>,
@@ -130,6 +136,7 @@ pub struct Parser {
 pub fn ident(s: &str) -> bool {
     let b = s.as_bytes();
     !b.is_empty()
+        && !s.contains("::")
         && (b[0].is_ascii_alphabetic() || b[0] == b'_')
         && !matches!(
             s,
@@ -187,6 +194,20 @@ impl Parser {
                     {
                         i += 1;
                     }
+                    if s[i..].starts_with("::") && (c.is_ascii_alphabetic() || c == b'_') {
+                        i += 2;
+                        while i < bytes.len()
+                            && (bytes[i].is_ascii_alphanumeric()
+                                || bytes[i] == b'_'
+                                || bytes[i] == 39)
+                        {
+                            i += 1;
+                        }
+                        let (module, item) = s[start..i].split_once("::").unwrap();
+                        if !ident(module) || !ident(item) {
+                            return Err(format!("line {}: invalid qualified name", line));
+                        }
+                    }
                 } else if s[start..].starts_with("->")
                     || s[start..].starts_with("-o")
                     || s[start..].starts_with("=>")
@@ -215,6 +236,9 @@ impl Parser {
             line,
         });
         Ok(Self {
+            prefix: String::new(),
+            scope: HashMap::new(),
+            generated: false,
             tokens,
             at: 0,
             locals: Vec::new(),
@@ -267,6 +291,24 @@ impl Parser {
             Ok(())
         } else {
             Err(format!("expected '{}', found '{}'", t, self.peek()))
+        }
+    }
+    fn resolved(&self, name: String) -> Result<String, String> {
+        if let Some(full) = self.scope.get(&name) {
+            return Ok(full.clone());
+        }
+        if name.contains("::") && !self.generated {
+            return Err(format!("unknown LF name {}", name));
+        }
+        Ok(name)
+    }
+    fn reference(&mut self) -> Result<String, String> {
+        if self.peek().contains("::") {
+            let t = self.peek().to_string();
+            self.at += 1;
+            self.resolved(t)
+        } else {
+            self.name()
         }
     }
     fn name(&mut self) -> Result<String, String> {
@@ -330,6 +372,7 @@ impl Parser {
             if self.peek().starts_with('?')
                 || self.peek() == "_"
                 || ident(self.peek())
+                || self.peek().contains("::")
                 || matches!(
                     self.peek(),
                     "Not" | "decide" | "counter" | "inl" | "inr" | "cases" | "cut" | "fst" | "snd"
@@ -346,7 +389,7 @@ impl Parser {
                         return Ok(k.push(Node::Var(i)));
                     }
                 }
-                return Ok(k.symbol(name));
+                return Ok(k.symbol(self.resolved(name)?));
             }
         }
         if self.eat("<") {
@@ -404,14 +447,14 @@ impl Parser {
             self.at += 1;
             return Ok(k.push(Node::Num(n)));
         }
-        let name = self.name()?;
+        let name = self.reference()?;
         for (i, (n, location)) in self.locals.iter().rev().enumerate() {
             if *n == name {
                 self.tokens[self.at - 1].local = *location;
                 return Ok(k.push(Node::Var(i)));
             }
         }
-        k.lookup(&name)
+        k.lookup(&self.resolved(name)?)
     }
     fn op(k: &mut Kernel, op: &str, x: Id, y: Id) -> Id {
         let f = k.symbol(op.to_string());
@@ -683,7 +726,10 @@ impl Parser {
         }
         if self.eat("%rule") {
             let name = self.name()?;
-            if self.rules.contains(&name) || k.lookup(&name).is_ok() {
+            if self.scope.contains_key(&name)
+                || self.rules.contains(&name)
+                || k.lookup(&name).is_ok()
+            {
                 return Err(format!("duplicate LF name {}", name));
             }
             self.expect(":")?;
@@ -699,12 +745,15 @@ impl Parser {
         }
         if self.eat("%contra") {
             let name = self.name()?;
-            if self.rules.contains(&name) || k.lookup(&name).is_ok() {
+            if self.scope.contains_key(&name)
+                || self.rules.contains(&name)
+                || k.lookup(&name).is_ok()
+            {
                 return Err(format!("duplicate LF name {}", name));
             }
             self.expect("=")?;
-            let source = self.name()?;
-            let f = k.lookup(&source)?;
+            let source = self.reference()?;
+            let f = k.lookup(&self.resolved(source)?)?;
             let ty = crate::contra::target(k, f)?;
             let (term, text) = if self.eat("by") {
                 let v = self.expr(k)?;
@@ -728,7 +777,10 @@ impl Parser {
         }
         if self.eat("%synth") {
             let name = self.name()?;
-            if self.rules.contains(&name) || k.lookup(&name).is_ok() {
+            if self.scope.contains_key(&name)
+                || self.rules.contains(&name)
+                || k.lookup(&name).is_ok()
+            {
                 return Err(format!("duplicate LF name {}", name));
             }
             self.expect(":")?;
@@ -751,7 +803,7 @@ impl Parser {
         }
         if self.eat("%find") {
             let name = self.name()?;
-            if self.rules.contains(&name) {
+            if self.scope.contains_key(&name) || self.rules.contains(&name) {
                 return Err(format!("duplicate LF name {}", name));
             }
             self.expect("through")?;
@@ -802,7 +854,7 @@ impl Parser {
             return Ok("%check".to_string());
         }
         let name = self.name()?;
-        if self.rules.contains(&name) {
+        if self.scope.contains_key(&name) || self.rules.contains(&name) {
             return Err(format!("duplicate LF name {}", name));
         }
         let (a, sort, value) = if self.eat(":") {
@@ -826,6 +878,16 @@ impl Parser {
             (a, sort, Some(v))
         };
         self.expect(".")?;
+        let name = if self.prefix.is_empty() {
+            name
+        } else {
+            if k.lookup(&name).is_ok() {
+                return Err(format!("duplicate LF name {}", name));
+            }
+            let full = format!("{}{}", self.prefix, name);
+            self.scope.insert(name, full.clone());
+            full
+        };
         let id = k.declare(&name, a, value)?;
         if sort == TYPE {
             self.objects.push(id);
@@ -850,7 +912,7 @@ impl Parser {
         }
         self.expect("%synth")?;
         let name = self.name()?;
-        if k.lookup(&name).is_ok() {
+        if self.scope.contains_key(&name) || k.lookup(&name).is_ok() {
             return Err("expected a fresh synthesis name".to_string());
         }
         self.expect(":")?;
@@ -878,7 +940,7 @@ impl Parser {
         }
         self.expect("%synth")?;
         let name = self.name()?;
-        if k.lookup(&name).is_ok() {
+        if self.scope.contains_key(&name) || k.lookup(&name).is_ok() {
             return Err("expected a fresh synthesis name".to_string());
         }
         self.expect(":")?;
@@ -913,6 +975,7 @@ impl Parser {
                 let s = std::fs::read_to_string(&path)
                     .map_err(|_| "cannot read witness".to_string())?;
                 let mut proof = Parser::new(&s)?;
+                proof.scope = self.scope.clone();
                 let term = proof.assignment(k, &name, a)?;
                 if !proof.peek().is_empty() {
                     return Err("extra witness material".to_string());
@@ -923,7 +986,7 @@ impl Parser {
     }
 
     pub fn run(&mut self, k: &mut Kernel, verbose: bool) -> Result<(), String> {
-        if self.peek().is_empty() {
+        if self.peek().is_empty() && self.at == 0 {
             return Err("empty LF source".to_string());
         }
         let verbose = verbose && !self.has_queries();
@@ -949,10 +1012,17 @@ impl Parser {
 
 // Replay in a fresh arena. There is no solver, specialization or synthesis
 // on this path. All assignments must precede the ground query proofs.
-pub fn replay(source: &str, certificate: &str, budget: usize) -> Result<usize, String> {
+pub fn replay(
+    modules: &Modules,
+    source: &str,
+    certificate: &str,
+    budget: usize,
+) -> Result<usize, String> {
     let mut input = Parser::new(source)?;
     let mut proof = Parser::new(certificate)?;
     let mut k = Kernel::new(budget);
+    modules.prepare(&mut input, &mut k)?;
+    proof.scope = input.scope.clone();
     let mut total = 0;
     while !input.peek().is_empty() {
         let before = proof.at;

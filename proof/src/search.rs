@@ -49,10 +49,13 @@ fn integer(s: &str) -> Result<usize, String> {
         .map_err(|_| "expected an unsigned integer".to_string())
 }
 fn name(s: &str) -> Result<String, String> {
-    if !s.is_empty()
-        && s.bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == 39)
-        && !s.as_bytes()[0].is_ascii_digit()
+    if s.split("::").all(|part| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == 39)
+            && !part.as_bytes()[0].is_ascii_digit()
+    }) && s.matches("::").count() <= 1
     {
         Ok(s.to_owned())
     } else {

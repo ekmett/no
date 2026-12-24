@@ -217,6 +217,7 @@ impl Kernel {
     // separate budget so a costly optimization can fall back transparently.
     pub fn check_law(&mut self, text: &str) -> Result<(), String> {
         let mut parser = Parser::new(text)?;
+        parser.generated = true;
         let nodes = self.nodes.len();
         let names = self.names.len();
         let fuel = self.fuel;
@@ -1037,8 +1038,17 @@ impl Kernel {
     }
 }
 
-pub fn certify(signature: &str, claims: &str, fuel: usize) -> Result<(), String> {
+pub fn certify(
+    modules: &crate::lf_parse::Modules,
+    signature: &str,
+    claims: &str,
+    fuel: usize,
+) -> Result<(), String> {
     let mut kernel = Kernel::new(fuel);
-    Parser::new(signature)?.run(&mut kernel, false)?;
-    Parser::new(claims)?.run(&mut kernel, false)
+    let mut source = Parser::new(signature)?;
+    modules.prepare(&mut source, &mut kernel)?;
+    source.run(&mut kernel, false)?;
+    let mut proof = Parser::new(claims)?;
+    proof.scope = source.scope;
+    proof.run(&mut kernel, false)
 }
