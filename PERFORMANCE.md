@@ -244,12 +244,12 @@ command startup and file I/O, follow.
 
 | Worker cap | Full-data replay | Prove and self-check | Verify |
 | ---: | ---: | ---: | ---: |
-| 1 | 0.899 | 38.254 | 11.659 |
-| 2 | 1.087 | 26.940 | 9.192 |
-| 4 | 1.156 | 21.721 | 7.773 |
-| 8 | 1.129 | 16.730 | 6.046 |
+| 1 | 2.219 | 35.975 | 17.293 |
+| 2 | 2.391 | 29.768 | 11.643 |
+| 4 | 2.429 | 21.134 | 7.404 |
+| 8 | 1.686 | 16.242 | 5.787 |
 
-The ten gates make five chunks at a cap of eight. The 1,371,505-byte
-bundle was byte-identical across all four settings. Parallelism helped
+The ten gates make five chunks at a cap of eight. The 1,344,422-byte
+bundle for the `NO-NAT-1` plan was byte-identical across all four settings. Parallelism helped
 the STARK operations. The plain replay job is too small to pay for thread
 startup on this example. Verify time scales with the number of tiles.
