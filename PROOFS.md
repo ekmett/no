@@ -146,6 +146,9 @@ tracks one membership bit per linear input per stack slot. Application
 requires disjoint sets and takes their union. Pairing requires equal sets
 and keeps that set. Either projection preserves the set. Two branches that
 consume different variables fail even if their usage counts agree.
+[The resource equivalence](formal/Footprint.lean) and [stack simulation](formal/Stack.lean)
+explain why these rules suffice to reconstruct a quantitative derivation
+from the decoded steps. They assume the stated operations were enforced.
 
 The type algebra and variable inventory are public. Every intermediate
 type must be present in that algebra. There are at most 65,535 instructions

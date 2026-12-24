@@ -91,6 +91,15 @@ The same binary accepts `NO-TERM-1` and the corresponding instruction
 stream. It reconstructs a proof body relative to the arguments and
 objects in the plan. [Postfix.lean](Postfix.lean) stores a typing proof
 with each intermediate entry and checks the final linear residual.
+[Footprint.lean](Footprint.lean) proves that propagating resource sets
+is equivalent to checking the remaining linear budget. [Stack.lean](Stack.lean)
+then reconstructs the typed body from a sequence of stack transitions
+carrying just types and sets. The proof requires disjoint use for
+application, identical use for pairing and an empty argument set for
+unrestricted application. It concerns the abstract operations. The
+optimized arrow-only counters and polynomial constraints still require
+a refinement argument.
+
 [TermText.lean](TermText.lean) parses the supported signature, in reverse
 argument order followed by the object declarations. Run the [shared
 term tests](../tests/term_air.py) with the checker as the third argument
@@ -204,6 +213,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Triangle.checked_iff and wrong_pair_count](Triangle.lean) | Characterization of both solutions and the deterministic projection bound for a fixed invalid record. | [Triangle exports](TrianglePlans.lean) |
 | [No.Encoding.unique_opening](Encoding.lean) | For one decoded plan, equal commitment input bytes imply the same nonce, all the same wire values, and the same input assignment. | [Streaming encoding](../proof/src/record.rs) and [cross-check](../proof/examples/check_encoding.rs) |
 | [No.Postfix.certificate and sound](Postfix.lean) | Passing instruction streams build typed quantitative evidence and consume every linear input once on every path. | [Term instructions](../proof/src/search/term.rs) |
+| [No.Footprint.equivalent and stack_iff](Footprint.lean) | A resource mask fits precisely when residual checking can succeed. Full consumption gives the full mask. | [Residual checker](Usage.lean) |
+| [No.Stack.typed](Stack.lean) | A valid stack trace from empty to a single goal with all resources yields a typed body with one use per linear input on every path. | [Term checker](Postfix.lean) |
 | [No.Record.check_iff and rejected_count](Record.lean) | Exact checking is equivalent to the decoded relation. For a prepared record that fails, the full-domain trace theorem bounds accepting characteristics. | [Independent reader](CheckRecord.lean) and [runtime](../proof/src/record.rs) |
 | [No.Bridge.complete, accepted_count and enough](Bridge.lean) | Exact acceptance implies linked modular acceptance. A fixed false assignment passes at most the public divisor bound, so exceeding it gives deterministic acceptance of the integer statement. | [Replay](../proof/src/record.rs) and [bounds](../proof/src/opening.rs) |
 | [No.Polynomial.Degree.zeros](Polynomial.lean) | A polynomial of degree at most d vanishing at more than d distinct points vanishes everywhere. | [Quotient check](../proof/src/padding.rs) |
