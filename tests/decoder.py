@@ -95,6 +95,8 @@ with tempfile.TemporaryDirectory() as directory:
     prefix,l,r,v=interval(answer)
     assert r==1 and r-l==Fraction(1,3**170) and v.split()[1:]==["3"]*170
     assert len(prefix)==(3**170).bit_length()
+    tensor=(examples/"tensor.clank").read_text().split("# The negative")[0]
+    assert "unpack" in run(tensor,"--luby","512","--proof")[0]
     swap=(examples/"swap.clank").read_text()
     assert run(swap,"--proof","--luby","1024")==run(swap,"--proof")
     project="A : type. %synth pick : A & A -o A."

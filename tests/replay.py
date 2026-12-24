@@ -30,7 +30,7 @@ def verify(src, text, *opts, reject=False):
 
 with tempfile.TemporaryDirectory() as d:
     claim, proof = Path(d)/"original.clank", Path(d)/"evidence.txt"
-    for name in ["transpose", "refute", "contra", "hypothetical", "sudoku", "vector-sudoku", "choose", "dependent", "evidence"]:
+    for name in ["transpose", "refute", "contra", "hypothetical", "sudoku", "vector-sudoku", "choose", "dependent", "evidence", "tensor"]:
         src = (examples/(name+".clank")).read_text()
         out = run(src,"--proof")
         assert verify(src,out).startswith("verified ")
@@ -45,6 +45,9 @@ with tempfile.TemporaryDirectory() as d:
             verify(src,out.replace("replicate m","replicate n"),reject=True)
             verify(src.replace("vec m (vec n a).","vec n (vec m a)."),out,reject=True)
             verify(src,out.replace("transpose =","other ="),reject=True)
+        if name=="tensor":
+            assert "unpack" in out
+            verify(src,out.replace("counter (x') (witness)","counter (witness) (x')"),reject=True)
         if name=="evidence":
             verify(src,out.replace("counter (fifteen)", "counter (5)"),reject=True)
             verify(src,out.replace("inl (x)","inr (x)"),reject=True)

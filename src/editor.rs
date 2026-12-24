@@ -386,6 +386,7 @@ impl Document {
                 }
                 "LT" | "NE" => "Nat -> Nat -> type",
                 "Not" => "Involutive refutation",
+                "unpack" => "Use the witness and refutation of a negated product",
                 "%contra" => "Derive or check a linear refutation map",
                 "%norm" => "Check and normalize a term, displaying de Bruijn indices",
                 "%synth" => "Search for a term and check it at the given type",
@@ -440,9 +441,9 @@ impl Document {
             }
         }
         for name in [
-            "Nat", "Void", "type", "pi", "fn", "Not", "decide", "cut", "counter", "fst", "snd",
-            "inl", "inr", "cases", "add", "mul", "LT", "NE", "%use", "%contra", "%synth", "%check",
-            "%norm", "%find", "%rule", "%query",
+            "Nat", "Void", "type", "pi", "fn", "Not", "decide", "cut", "counter", "unpack", "fst",
+            "snd", "inl", "inr", "cases", "add", "mul", "LT", "NE", "%use", "%contra", "%synth",
+            "%check", "%norm", "%find", "%rule", "%query",
         ] {
             items.push(format!(r#"{{"label":{},"kind":14}}"#, quote(name)));
         }
@@ -654,7 +655,15 @@ impl Document {
                 1
             } else if matches!(
                 s,
-                "pi" | "fn" | "Not" | "decide" | "fst" | "snd" | "cut" | "counter" | "all"
+                "pi" | "fn"
+                    | "Not"
+                    | "decide"
+                    | "fst"
+                    | "snd"
+                    | "cut"
+                    | "counter"
+                    | "unpack"
+                    | "all"
             ) {
                 0
             } else if s.starts_with('?') || s == "_" {

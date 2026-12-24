@@ -46,6 +46,7 @@ enum Evidence {
     Inject(bool, Id),
     Counter(Qty, Id, Id),
     Cases(usize, Id, Id),
+    Unpack(usize, Id),
 }
 impl Evidence {
     fn label(&self) -> &'static str {
@@ -55,6 +56,7 @@ impl Evidence {
             Self::Inject(false, _) => "inr",
             Self::Counter(..) => "counter",
             Self::Cases(..) => "cases",
+            Self::Unpack(..) => "unpack",
         }
     }
 }
@@ -200,6 +202,7 @@ impl Search<'_> {
             Inj(l, x) => format!("{} ({})", if l { "inl" } else { "inr" }, self.display(x)?),
             Decide => "decide".to_string(),
             Cut(a, b) => format!("cut ({}) ({})", self.display(a)?, self.display(b)?),
+            Unpack(s, h) => format!("unpack ({}) ({})", self.display(s)?, self.display(h)?),
             Counter(a, b) => format!("counter ({}) ({})", self.display(a)?, self.display(b)?),
             Cases(s, l, r) => format!(
                 "cases ({}) ({}) ({})",
@@ -592,6 +595,10 @@ impl Search<'_> {
                     let left = self.k.push(Not(l));
                     let right = self.k.push(Not(r));
                     rules.push(Evidence::Cases(i, left, right));
+                } else if matches!(self.k.node(v), Pi(..)) {
+                    let ty = self.k.weaken(ty, self.domains.len() - i)?;
+                    let handler = self.k.unpack_handler(ty, goal)?;
+                    rules.push(Evidence::Unpack(i, handler));
                 }
             }
         }
@@ -632,6 +639,14 @@ impl Search<'_> {
                     }
                 }
                 return Ok(None);
+            }
+            Evidence::Unpack(level, ty) => {
+                let x = self.k.push(Var(self.grades.len() - 1 - level));
+                self.grades[level] = Qty::Zero;
+                let found = self.solve(ty, true, false, depth - 1);
+                self.grades[level] = Qty::One;
+                let Some(h) = found? else { return Ok(None) };
+                self.k.push(Unpack(x, h))
             }
             Evidence::Cases(level, l, r) => {
                 // The scrutinee is consumed before the two handlers see

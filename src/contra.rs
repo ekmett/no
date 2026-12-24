@@ -9,7 +9,7 @@ fn closed(k: &Kernel, t: Id, depth: usize) -> bool {
         Var(i) => i < depth,
         Lam(_, b) => closed(k, b, depth + 1),
         Pi(_, a, b, _) => closed(k, a, depth) && closed(k, b, depth + 1),
-        Pair(a, b) | With(a, b) | Cut(a, b) | App(a, b) | Counter(a, b) => {
+        Pair(a, b) | With(a, b) | Cut(a, b) | App(a, b) | Counter(a, b) | Unpack(a, b) => {
             closed(k, a, depth) && closed(k, b, depth)
         }
         Inj(_, x) | Proj(_, x) | Not(x) => closed(k, x, depth),

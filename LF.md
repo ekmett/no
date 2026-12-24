@@ -348,6 +348,31 @@ checks closed `LT` and `NE` comparisons, their conjunctions and their refutation
 bound, then submits a successful candidate to the checker. Exhaustion is
 unresolved and never counts as evidence.
 
+### Consuming a counterexample
+
+For `p : Not (pi (q x : A). B x)`, the expression `unpack p h` checks
+against `C` when `h` checks against `pi (q x : A). Not (B x) -o C`.
+The handler receives the witness at quantity `q` and the refutation
+linearly. The result type is in the surrounding context. Reduction sends
+`unpack (counter x n) h` to `h x n`. The argument of `unpack` must
+synthesize its type, so a bare counterexample needs a typed binding.
+
+[Tensor](examples/tensor.clank) defines the multiplicative pair in Clank.
+
+```
+Tensor : type -> type -> type = fn a b => Not (a -o Not b).
+tensor : {0 a b : type} -> a -o b -o Tensor a b =
+  fn a b x y => counter x y.
+fold : Tensor Nat Nat -o Nat = fn p => unpack p add.
+%norm fold (tensor 20 22) : Nat.
+```
+
+The result is 42. Both components are consumed once. For a dependent
+example, the same file uses `%find` to refute `Small` and passes both
+the discovered 10 and evidence of `Not (LT 10 10)` to an observer.
+The eliminator is a primitive rule of the LF kernel. The STARK term
+checker currently handles arrows and additive products.
+
 ## Structural contraposition
 
 In LF types, `A + B` abbreviates `Not (Not A & Not B)`. The injections

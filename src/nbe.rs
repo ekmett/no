@@ -24,6 +24,7 @@ enum Value {
     Cases(V, V, V),
     Not(V),
     Counter(V, V),
+    Unpack(V, V),
     Cut(V, V),
     // A commuting conversion creates a handler closing over its side
     // and, for a case split, the other endpoint of the cut.
@@ -155,6 +156,17 @@ impl<'a> Eval<'a> {
             }
             Node::With(a, b) => With(self.delay(a, e), self.delay(b, e)),
             Node::Pair(a, b) => Pair(self.delay(a, e), self.delay(b, e)),
+            Node::Unpack(s, h) => {
+                let v = self.delay(s, e);
+                let f = self.delay(h, e);
+                if let Counter(x, n) = self.force(v)? {
+                    let w = self.apply(f, x)?;
+                    let g = self.alloc(w);
+                    self.apply(g, n)?
+                } else {
+                    Unpack(v, f)
+                }
+            }
             Node::Counter(a, b) => Counter(self.delay(a, e), self.delay(b, e)),
             Node::Inj(l, x) => Inj(l, self.delay(x, e)),
             Node::Proj(l, p) => {
@@ -325,6 +337,7 @@ impl<'a> Eval<'a> {
             | (Pair(x, y), Pair(u, v))
             | (With(x, y), With(u, v))
             | (Cut(x, y), Cut(u, v))
+            | (Unpack(x, y), Unpack(u, v))
             | (Counter(x, y), Counter(u, v)) => self.equal(x, u, d)? && self.equal(y, v, d)?,
             (Cases(x, y, z), Cases(u, v, w)) => {
                 self.equal(x, u, d)? && self.equal(y, v, d)? && self.equal(z, w, d)?
@@ -363,6 +376,7 @@ impl<'a> Eval<'a> {
             App(f, x) => Node::App(self.quote(f, d)?, self.quote(x, d)?),
             Pair(x, y) => Node::Pair(self.quote(x, d)?, self.quote(y, d)?),
             With(x, y) => Node::With(self.quote(x, d)?, self.quote(y, d)?),
+            Unpack(x, y) => Node::Unpack(self.quote(x, d)?, self.quote(y, d)?),
             Counter(x, y) => Node::Counter(self.quote(x, d)?, self.quote(y, d)?),
             Cases(x, y, z) => Node::Cases(self.quote(x, d)?, self.quote(y, d)?, self.quote(z, d)?),
             Inj(p, x) => Node::Inj(p, self.quote(x, d)?),

@@ -144,6 +144,7 @@ pub fn ident(s: &str) -> bool {
                 | "fst"
                 | "snd"
                 | "counter"
+                | "unpack"
                 | "decide"
         )
 }
@@ -364,6 +365,11 @@ impl Parser {
         }
         if self.eat("decide") {
             return Ok(k.push(Node::Decide));
+        }
+        if self.eat("unpack") {
+            let s = self.atom(k)?;
+            let h = self.atom(k)?;
+            return Ok(k.push(Node::Unpack(s, h)));
         }
         if self.eat("counter") {
             let x = self.atom(k)?;

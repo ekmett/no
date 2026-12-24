@@ -215,7 +215,7 @@ impl Elab<'_> {
                 let arms = tape.alternatives(left, right, d);
                 tape.app(u, Qty::One, arms)
             }
-            App(f, x) | Counter(x, f) | Cut(f, x) => {
+            App(f, x) | Counter(x, f) | Cut(f, x) | Unpack(f, x) => {
                 let q = self.weights.get(&t).copied().unwrap_or(Qty::One);
                 let u = self.demand(f, d, fill, tape, measured)?;
                 if q == Qty::Zero {
@@ -321,6 +321,7 @@ impl Elab<'_> {
             With(a, b) => With(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
             Pair(a, b) => Pair(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
             Cut(a, b) => Cut(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
+            Unpack(a, b) => Unpack(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
             Counter(a, b) => Counter(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
             Inj(l, a) => Inj(l, self.copy_at(a, under, map)?),
             Cases(s, l, r) => Cases(
@@ -559,6 +560,14 @@ impl Elab<'_> {
                 let (y, _) = self.term(b, Some(neg))?;
                 (self.k.push(Cut(x, y)), VOID)
             }
+            Unpack(s, h) => {
+                let result = want.ok_or("unpack requires an expected type".to_string())?;
+                let (v, ty) = self.term(s, None)?;
+                let ty = self.normal(ty, d)?;
+                let handler = self.k.unpack_handler(ty, result)?;
+                let (f, _) = self.term(h, Some(handler))?;
+                (self.k.push(Unpack(v, f)), result)
+            }
             Counter(a, b) => {
                 let Some(Not(p)) = want.map(|x| self.k.node(x)) else {
                     return Err("counter requires a negated dependent product".to_string());
@@ -770,9 +779,13 @@ fn mentions(k: &mut Kernel, t: Id, m: Id) -> Result<bool, String> {
     k.tick()?;
     Ok(match k.node(t) {
         Symbol(_) => t == m,
-        App(x, y) | Pi(_, x, y, _) | With(x, y) | Pair(x, y) | Counter(x, y) | Cut(x, y) => {
-            mentions(k, x, m)? || mentions(k, y, m)?
-        }
+        App(x, y)
+        | Pi(_, x, y, _)
+        | With(x, y)
+        | Pair(x, y)
+        | Counter(x, y)
+        | Cut(x, y)
+        | Unpack(x, y) => mentions(k, x, m)? || mentions(k, y, m)?,
         Lam(_, x) | Proj(_, x) | Inj(_, x) | Not(x) => mentions(k, x, m)?,
         Cases(x, y, z) => mentions(k, x, m)? || mentions(k, y, m)? || mentions(k, z, m)?,
         _ => false,

@@ -42,6 +42,7 @@ pub enum Node {
     Not(Id),
     Cut(Id, Id),
     Counter(Id, Id),
+    Unpack(Id, Id),
     Decide,
 }
 use Node::*;
@@ -328,6 +329,10 @@ impl Kernel {
                 self.rewrite(a, depth, repl, by)?,
                 self.rewrite(b, depth, repl, by)?,
             ),
+            Unpack(a, b) => Unpack(
+                self.rewrite(a, depth, repl, by)?,
+                self.rewrite(b, depth, repl, by)?,
+            ),
             Counter(a, b) => Counter(
                 self.rewrite(a, depth, repl, by)?,
                 self.rewrite(b, depth, repl, by)?,
@@ -451,6 +456,15 @@ impl Kernel {
                         });
                     }
                 }
+                Unpack(s, h) => {
+                    let v = self.whnf(s)?;
+                    if let Counter(x, n) = self.nodes[v] {
+                        let f = self.push(App(h, x));
+                        t = self.push(App(f, n));
+                    } else {
+                        return Ok(if v == s { t } else { self.push(Unpack(v, h)) });
+                    }
+                }
                 Cases(s, l, r) => {
                     let v = self.whnf(s)?;
                     if let Inj(left, x) = self.nodes[v] {
@@ -550,6 +564,7 @@ impl Kernel {
             (App(x, y), App(u, v))
             | (With(x, y), With(u, v))
             | (Pair(x, y), Pair(u, v))
+            | (Unpack(x, y), Unpack(u, v))
             | (Counter(x, y), Counter(u, v))
             | (Cut(x, y), Cut(u, v)) => self.syntax_equal(x, u)? && self.syntax_equal(y, v)?,
             _ => false,
@@ -622,6 +637,19 @@ impl Kernel {
             }
         }
         Err("counter requires a negated dependent product".to_string())
+    }
+
+    // s : Not (pi (q x : A). B x)
+    // h : pi (q x : A). Not (B x) -o C
+    // C lives in the surrounding scope and cannot mention x or its evidence.
+    pub fn unpack_handler(&mut self, ty: Id, result: Id) -> Result<Id, String> {
+        let neg = self.whnf(ty)?;
+        let (q, dom, body) = self.negative_product(neg)?;
+        let refutation = self.push(Not(body));
+        let under = self.weaken(result, 1)?;
+        let tail = self.arrow(refutation, under)?;
+        let name = self.remember_name("witness".to_string());
+        Ok(self.push(Pi(q, dom, tail, Binder::Named(name))))
     }
 
     // A small producer of candidate proofs. The parser submits its output
@@ -820,6 +848,11 @@ impl Kernel {
                     Err("arithmetic evidence has the wrong polarity".to_string())
                 }
             }
+            (Unpack(s, h), _) => {
+                let (ty, rest) = self.infer(s, env)?;
+                let handler = self.unpack_handler(ty, expected)?;
+                self.check(h, handler, rest)
+            }
             (Counter(x, n), _) => {
                 let (q, dom, cod) = self.negative_product(expected)?;
                 let rest = self.argument(x, dom, q, env)?;
@@ -870,7 +903,9 @@ impl Kernel {
         self.tick()?;
         match self.nodes[t] {
             Inj(_, _) | Cases(_, _, _) => Err("sum term requires an expected type".to_string()),
-            Counter(_, _) | Decide => Err("evidence requires an expected type".to_string()),
+            Unpack(_, _) | Counter(_, _) | Decide => {
+                Err("evidence requires an expected type".to_string())
+            }
             Symbol(_) => Err("search term outside a rule or query".to_string()),
             Kind => Err("invalid kind".to_string()),
             Type => Ok((KIND, env)),
@@ -974,6 +1009,7 @@ impl Kernel {
         let sub = |i| self.render(i, d - 1);
         match self.nodes[t] {
             Decide => "decide".to_string(),
+            Unpack(s, h) => format!("unpack ({}) ({})", sub(s), sub(h)),
             Counter(x, n) => format!("counter {} {}", sub(x), sub(n)),
             Type => "type".to_string(),
             Symbol(i) => self.names[i].clone(),
