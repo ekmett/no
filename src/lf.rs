@@ -84,6 +84,17 @@ struct Local {
     grade: Qty,
     name: Option<usize>,
 }
+// Only at a declaration boundary in the same kernel. Snapshots refer
+// to immutable prefixes of the arenas and do not clone the signature.
+#[derive(Clone, Copy)]
+pub struct Mark {
+    nodes: usize,
+    names: usize,
+    values: usize,
+    fuel: usize,
+    implicit: bool,
+    quotient: Option<(Id, Id)>,
+}
 pub struct Kernel {
     nodes: Vec<Node>,
     pub has_implicits: bool,
@@ -127,6 +138,27 @@ impl Kernel {
         k.ne = k.declare("NE", relation, None).unwrap();
         k.lt = k.declare("LT", relation, None).unwrap();
         k
+    }
+    pub fn mark(&self) -> Mark {
+        Mark {
+            nodes: self.nodes.len(),
+            names: self.names.len(),
+            values: self.pool.mark(),
+            fuel: self.fuel,
+            implicit: self.has_implicits,
+            quotient: self.quotient,
+        }
+    }
+    pub fn rewind(&mut self, m: Mark) {
+        self.context.clear();
+        self.nodes.truncate(m.nodes);
+        self.names.truncate(m.names);
+        self.globals.retain(|_, id| *id < m.nodes);
+        self.decls.retain(|id, _| *id < m.nodes);
+        self.pool.rewind(m.values);
+        self.has_implicits = m.implicit;
+        self.quotient = m.quotient;
+        self.fuel = m.fuel;
     }
     pub fn foundation(&mut self) -> Result<(), String> {
         if self.quotient.is_some() {
@@ -618,11 +650,13 @@ impl Kernel {
     ) -> Result<String, String> {
         let nodes = self.nodes.len();
         let names = self.names.len();
+        let values = self.pool.mark();
         let fuel = std::mem::replace(&mut self.fuel, *left);
         let answer = run(self);
         *left = std::mem::replace(&mut self.fuel, fuel);
         self.nodes.truncate(nodes);
         self.names.truncate(names);
+        self.pool.rewind(values);
         self.context.clear();
         if *left == 0 {
             return Ok("budget_exhausted\n".to_string());

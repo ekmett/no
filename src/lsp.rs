@@ -112,7 +112,12 @@ impl Server {
             };
             text
         };
-        let doc = Document::analyze(text, version);
+        let old = if method == "textDocument/didChange" {
+            self.docs.remove(uri)
+        } else {
+            None
+        };
+        let doc = Document::update(text, version, old);
         publish(uri, version, &doc.diagnostics)?;
         self.docs.insert(uri.to_string(), doc);
         Ok(())

@@ -463,8 +463,7 @@ on code quotiented by observable evaluation, as in [Elkins's talk](https://www.y
 
 - Extend higher-order patterns to handle flexible pairs and pruning.
   Extend dependent witness search beyond local and declared atoms.
-- Extend the [language server](EDITOR.md) with incremental rechecking,
-  error recovery and cancellation.
+- Extend the [language server](EDITOR.md) with error recovery and cancellation.
 - Extend structural contraposition to dependent binders and complete the
   proof and refutation interpretation of the multiplicative connectives.
 - Extend the reflection example to open code, effects and divergence.

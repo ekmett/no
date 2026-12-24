@@ -1,7 +1,7 @@
 //! One immutable editor snapshot. Byte offsets stay internal to the lexer.
 //! LSP uses zero-based UTF-16 positions, even for non-BMP text in strings.
 use crate::json::{quote, Json};
-use crate::lf::Kernel;
+use crate::lf_parse::Prefix;
 use crate::lf_parse::{ident, Parser, Token};
 use std::collections::{HashMap, HashSet};
 
@@ -53,6 +53,7 @@ struct Decl {
     suggested: Option<String>,
 }
 pub struct Document {
+    prefix: Option<Prefix>,
     pub version: i32,
     text: String,
     starts: Vec<usize>,
@@ -128,8 +129,12 @@ impl Document {
         Some(text)
     }
 
-    pub fn analyze(text: String, version: i32) -> Self {
+    fn analyze(text: String, version: i32) -> Self {
+        Self::update(text, version, None)
+    }
+    pub fn update(text: String, version: i32, old: Option<Self>) -> Self {
         let mut doc = Self {
+            prefix: None,
             starts: offsets(&text),
             text,
             version,
@@ -154,7 +159,18 @@ impl Document {
                 return doc;
             }
         };
-        let mut k = Kernel::new(1_000_000);
+        let mut checked = match old {
+            Some(prev) if prev.prefix.is_some() => {
+                let shared = parser
+                    .tokens
+                    .iter()
+                    .zip(&prev.tokens)
+                    .take_while(|(a, b)| a.text == b.text)
+                    .count();
+                prev.prefix.unwrap().resume(&mut parser, shared)
+            }
+            _ => Prefix::empty(),
+        };
         let mut globals = HashMap::<String, usize>::new();
         let mut failure = None;
         let mut search_ranges = Vec::new();
@@ -163,7 +179,8 @@ impl Document {
         // are parsed, but never run while the user is typing.
         while parser.at + 1 < parser.tokens.len() {
             let first = parser.at;
-            let result = parser.decl(&mut k);
+            let result = checked.check(&mut parser);
+            let k = &mut checked.kernel;
             let next = parser.at;
             let tag = parser.tokens[first].text.clone();
             let named = tag != "%query" && tag != "%check" && tag != "%norm" && tag != "%use";
@@ -301,6 +318,7 @@ impl Document {
                 }
             }
         }
+        doc.prefix = Some(checked.finish(&mut parser));
         doc.tokens = parser.tokens;
         if let Some((i, msg)) = failure {
             doc.problem(doc.tokens[i].start, doc.end(i), &msg);

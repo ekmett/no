@@ -20,6 +20,77 @@ pub struct Token {
     // References point to a declaration or a binder token in this document.
     pub local: Option<usize>,
 }
+// The editor discards relational execution plans after each analysis.
+// Reuse only the checked LF signature, search objects, and raw binder
+// links. Rebuild all cross-declaration links against the current tokens.
+struct Checked {
+    end: usize,
+    kernel: crate::lf::Mark,
+    objects: usize,
+    binders: Vec<Option<usize>>,
+    report: String,
+}
+pub struct Prefix {
+    pub kernel: Kernel,
+    objects: Vec<Id>,
+    declarations: Vec<Checked>,
+    cursor: usize,
+}
+impl Prefix {
+    pub fn empty() -> Self {
+        Self {
+            kernel: Kernel::new(1_000_000),
+            objects: Vec::new(),
+            declarations: Vec::new(),
+            cursor: 0,
+        }
+    }
+    pub fn resume(mut self, parser: &mut Parser, shared: usize) -> Self {
+        let n = self.declarations.partition_point(|d| d.end <= shared);
+        if n == 0 {
+            return Self::empty();
+        }
+        self.declarations.truncate(n);
+        let last = &self.declarations[n - 1];
+        self.kernel.rewind(last.kernel);
+        self.objects.truncate(last.objects);
+        parser.objects = std::mem::take(&mut self.objects);
+        self.cursor = 0;
+        self
+    }
+    pub fn check(&mut self, parser: &mut Parser) -> Result<String, String> {
+        let first = parser.at;
+        if let Some(hit) = self.declarations.get(self.cursor) {
+            if parser.peek() == "%rule" {
+                parser.rules.insert(parser.tokens[first + 1].text.clone());
+            }
+            for (t, local) in parser.tokens[first..hit.end].iter_mut().zip(&hit.binders) {
+                t.local = *local;
+            }
+            parser.at = hit.end;
+            self.cursor += 1;
+            return Ok(hit.report.clone());
+        }
+        let report = parser.decl(&mut self.kernel)?;
+        self.declarations.push(Checked {
+            end: parser.at,
+            kernel: self.kernel.mark(),
+            objects: parser.objects.len(),
+            binders: parser.tokens[first..parser.at]
+                .iter()
+                .map(|t| t.local)
+                .collect(),
+            report: report.clone(),
+        });
+        self.cursor += 1;
+        Ok(report)
+    }
+    pub fn finish(mut self, parser: &mut Parser) -> Self {
+        self.objects = std::mem::take(&mut parser.objects);
+        self
+    }
+}
+
 pub struct HoleEdits {
     pub terms: Vec<(usize, String)>,
     pub end: usize,

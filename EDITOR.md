@@ -86,8 +86,13 @@ hole needs a checkable position. Missing suggestions are inconclusive.
 - Code actions for contextual holes, `%synth` and `%find`. Versioned edits
   are used when the client advertises `documentChanges`.
 
-The server analyzes the current buffer from the beginning and reports
-the first error. Imports and cross-file binding are outside the current
+The server lexes the buffer and reuses the longest unchanged prefix of
+complete, checked declarations. Each boundary records the LF arena,
+available synthesis constants, number pool and remaining step budget.
+An edit discards the old suffix and rechecks from that boundary. Name
+links and UTF-16 ranges are rebuilt for the current text. A whitespace
+or comment change can move a definition without invalidating its typing.
+The server reports the first error. Imports and cross-file binding are outside the current
 language. Search clauses are parsed but relational queries are left to
 the CLI. Use trusted source, particularly for large arithmetic and search.
 

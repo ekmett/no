@@ -141,11 +141,30 @@ impl Pool {
                 return w;
             }
         }
+        self.intern(n, negative, Self::bucket(n))
+    }
+    fn bucket(n: &Nat) -> u64 {
         let mut h = 0xcbf29ce484222325u64;
         for &limb in n.digits() {
             h = (h ^ limb as u64).wrapping_mul(0x100000001b3);
         }
-        self.intern(n, negative, h)
+        h
+    }
+    pub fn mark(&self) -> usize {
+        self.values.len()
+    }
+    // Escaped words belong to the arena that allocated them. Pop the
+    // hash-cons chains in reverse insertion order along with that arena.
+    pub fn rewind(&mut self, mark: usize) {
+        while self.values.len() > mark {
+            let old = self.values.pop().unwrap();
+            let h = Self::bucket(&old.value);
+            if let Some(prev) = old.next {
+                self.buckets.insert(h, prev);
+            } else {
+                self.buckets.remove(&h);
+            }
+        }
     }
     // A fingerprint only selects a bucket. Full canonical limb comparison
     // is required, including when a collision was chosen deliberately.

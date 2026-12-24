@@ -246,6 +246,28 @@ def run():
             assert [e["newText"] for e in edits]==expected,(body,edits)
             assert change(2,[{"range":e["range"],"text":e["newText"]} for e in reversed(edits)])==[]
             close(2)
+    # Replayed lexical prefixes preserve binders and account for moved
+    # source locations. Deleting a suffix must discard its entire signature.
+    hdr = "A : type. id : A -o A = fn a => a. "
+    assert open_doc(hdr+"B : type. b : B.")==[]
+    assert replace(2,"# 🦀\n"+hdr+"%check id : A -o A.")==[]
+    assert doc("definition",position=pos(1,hdr.index("=>")+3))[0]["range"]==span(1,hdr.index("fn")+3,hdr.index("fn")+4)
+    assert "unknown LF name B" in replace(3,hdr+"b : B.")[0]["message"]
+    assert replace(4,hdr+"B : type. b : B.")==[]
+    assert replace(5,hdr+"B : type. b : B. %synth pick : B.")==[]
+    assert "unresolved" in replace(6,hdr+"B : type. %synth pick : B.")[0]["message"]
+    assert replace(7,hdr+"%use foundation. %check refl Nat 0 : Eq Nat 0 0.")==[]
+    assert "unknown LF name refl" in replace(8,hdr+"%check refl Nat 0 : Nat.")[0]["message"]
+    assert replace(9,hdr+"%use foundation. %check refl Nat 1 : Eq Nat 1 1.")==[]
+    assert replace(10,hdr+"%rule alt : p 1. %query p _.")==[]
+    assert "duplicate" in replace(11,hdr+"%rule alt : p 1. %rule alt : p 2.")[0]["message"]
+    assert replace(12,hdr+"%rule new : p 1. %rule alt : p 2.")==[]
+    big=2**397
+    for v in range(13,30):
+        body=hdr+f"n = {big}. m = {big+v}. %check decide : LT n m."
+        assert replace(v,body)==[]
+    assert "wrong polarity" in replace(30,hdr+f"n = {big}. m = {big-1}. %check decide : LT n m.")[0]["message"]
+    close(30)
     assert request("shutdown",None) is None
     request("textDocument/hover",{},-32600)
     send("exit",None)
