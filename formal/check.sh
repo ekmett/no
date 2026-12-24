@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-for file in Kernel.lean Core.lean Usage.lean Projection.lean Replay.lean Link.lean Mask.lean; do
+lake build Bridge Polynomial
+for file in Kernel.lean Core.lean Usage.lean Projection.lean Replay.lean Bridge.lean Polynomial.lean Air.lean Link.lean Mask.lean; do
   echo "Checking $file"
-  report=$(lean -DwarningAsError=true "$file") || { echo "$report"; exit 1; }
+  report=$(lake env lean -DwarningAsError=true "$file") || { echo "$report"; exit 1; }
   echo "$report"
   # Each specification prints its principal theorems' transitive assumptions.
   python3 - "$report" <<'PY'

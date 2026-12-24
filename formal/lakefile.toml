@@ -3,4 +3,4 @@ defaultTargets = ["No"]
 
 [[lean_lib]]
 name = "No"
-roots = ["Kernel", "Core", "Usage", "Projection", "Replay", "Link", "Mask"]
+roots = ["Kernel", "Core", "Usage", "Projection", "Replay", "Bridge", "Polynomial", "Air", "Link", "Mask"]

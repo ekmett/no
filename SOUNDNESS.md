@@ -72,6 +72,36 @@ gates. This reasoning needs all equations to hold together. Random
 batching, spot checks or choosing between alternative witnesses after
 sampling introduce separate obligations.
 
+## From a full arithmetic trace to the bound
+
+[Bridge.lean](formal/Bridge.lean) computes the maximum exponent over the
+public gate list. It proves completeness and the converse counting result
+for a column linked on every read, including outputs. In particular,
+`No.Bridge.enough` establishes a deterministic sufficient condition.
+More than `D(B)` pairwise coprime characteristics above the lower bound
+that pass on the same record force the integer equations to hold. For
+512-bit multiplication five suffice under these premises. This is an
+alternative theorem. The runtime currently performs a single projection
+and keeps the exact checks.
+
+[Air.lean](formal/Air.lean) composes that result with the five-column
+trace. With n rows and each column of degree at most n−1, the expression
+
+```
+A(X) (x(X) + y(X) − z(X)) + M(X) (x(X) y(X) − z(X))
+```
+
+has degree at most 3(n−1). So does `(X^n − 1) Q(X)` when the quotient
+has degree at most 2n−3. If the two agree at more than 3(n−1) distinct
+points, [synthetic division](formal/Polynomial.lean) yields agreement
+everywhere, hence zero constraint on the trace roots.
+`No.Air.false_trace_count` uses the public lowering, including exact
+side comparisons and padding with both selectors zero. It assumes
+that the polynomial trace covers the prescribed rows, degrees are
+established, the input is linked and the field implements the required
+operations. The current full-data experiment evaluates all 4n points.
+A sampled verifier must justify the replacement of that exhaustive check.
+
 ## Which probability is bounded?
 
 For a prime set `P` and a sampler with maximum per-prime mass `μ`, a

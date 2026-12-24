@@ -50,6 +50,19 @@ For a separate Rattle host, run `lake build Usage` and
 `lake env lean --run UsageCases.lean` in this directory and supply the
 second command's output to `python3 tests/usage.py bazel-bin/no --stdin`.
 
+### Arithmetic proof chain
+
+[Bridge.lean](Bridge.lean) connects each exact gate to modular checks on
+a single linked column. [Air.lean](Air.lean) lowers those gates to five
+columns and applies [the polynomial root bound](Polynomial.lean).
+`No.Air.false_trace_count` is the composed theorem. It permits a different
+field, trace and quotient for each accepted characteristic while requiring
+one fixed bounded integer assignment. The premises include an encoding
+that implements reduction, the column link, exact comparisons, public
+selectors, row coverage and degree bounds. The theorem checks an entire
+extension domain. Replacing that premise with sampled openings requires
+a proof of the low-degree protocol and its commitment assumptions.
+
 | Theorem | Statement | Implementation to compare |
 | --- | --- | --- |
 | [No.Kernel.target_sort](Kernel.lean) | A result is an object type or comes from application of a kinded product. | [Checker](../src/lf.rs) and [generated products](../src/data.rs) |
@@ -61,6 +74,10 @@ second command's output to `python3 tests/usage.py bazel-bin/no --stdin`.
 | [No.Usage.balance, binder_once and agree](Usage.lean) | All paths of an accepted flow have the same counts, with one use per discharged linear binder. | [Residual checking](../src/lf.rs) |
 | [No.Projection.residual_bound](Projection.lean) | Bounded unsigned wires give signed equality, sum and product residuals of the stated sizes. | [Projection bounds](../SOUNDNESS.md) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/variable.rs) |
+| [No.Bridge.complete, accepted_count and enough](Bridge.lean) | Exact acceptance implies linked modular acceptance. A fixed false assignment passes at most the public divisor bound, so exceeding it gives deterministic acceptance of the integer statement. | [Replay](../proof/src/record.rs) and [bounds](../proof/src/opening.rs) |
+| [No.Polynomial.Degree.zeros](Polynomial.lean) | A polynomial of degree at most d vanishing at more than d distinct points vanishes everywhere. | [Quotient check](../proof/src/padding.rs) |
+| [No.Air.trace_iff](Air.lean) | Arithmetic constraints on the lowered rows and exact side conditions are equivalent to the linked modular check, including arbitrary inactive payloads. | [Selectors](../proof/src/padding.rs) |
+| [No.Air.false_trace_count](Air.lean) | The full-domain quotient check on linked, covered, degree-bounded traces inherits the public bound on accepting characteristics. | [Projection soundness](../SOUNDNESS.md) |
 | [No.column_link](Link.lean) | Low-bit-first multilinear folding, scaled by the product of the denominators, equals the Horner fingerprint of the first 2^depth values. The challenge lies outside the subgroup. | [Column link](../proof/src/link.rs) |
 | [No.incremental](Replay.lean) | Reuse of previously checked gates is valid if every read, including the recorded output, agrees and all other gates are checked. | [Revision checking](../proof/src/record.rs) |
 | [No.independent](Replay.lean) | For one immutable assignment, checking two gate lists separately is equivalent to checking their concatenation. | [Parallel scheduler](../proof/src/record.rs) |
