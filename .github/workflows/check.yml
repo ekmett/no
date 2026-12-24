@@ -1,0 +1,62 @@
+name: Check No
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lean:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: leanprover/lean-action@841eaf6e2f0625d0822542fb7d8c2ebde453927c # v1.8.0
+        with:
+          lake-package-directory: formal
+          auto-config: false
+          build: false
+          test: false
+          lint: false
+          use-github-cache: false
+          use-mathlib-cache: false
+      - run: ./formal/check.sh
+
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: 1.87.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+      - name: Check formatting and build the frontend
+        run: |
+          cargo fmt --all --check
+          cargo fmt --manifest-path proof/Cargo.toml --all --check
+          cargo clippy --locked --release --all-targets -- -D warnings
+          cargo build --locked --release
+          cargo test --locked --release
+      - name: Replay with transcript-selected primes
+        run: |
+          cargo build --locked --release --manifest-path proof/Cargo.toml
+          python3 tests/late.py target/release/no proof/target/release/no-replay
+      - name: Build and test the comparison backend
+        run: |
+          cargo clippy --locked --release --manifest-path proof/Cargo.toml --features comparison --all-targets -- -D warnings
+          cargo build --locked --release --manifest-path proof/Cargo.toml --features comparison
+          cargo test --locked --release --manifest-path proof/Cargo.toml --features comparison
+      - name: Test the language, editor and proofs
+        run: ./test.sh target/release/no proof/target/release/no-proof
+      - run: ./demo.sh --comparison

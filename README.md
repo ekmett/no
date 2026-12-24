@@ -97,6 +97,11 @@ tests. Try a quick fix on `identity : nat -o nat = _.` to synthesize a body.
 
 ## Test
 
+[CI](.github/workflows/check.yml) runs the Cargo builds, Python suites,
+comparison demo and Lean checks on Ubuntu. The Rattle build and GPU
+benchmarks run separately. The [consistency suite](tests/consistency.py)
+includes the full Hurkens regression and bounded attempts to construct `Void`.
+
 ```sh
 ./test.sh "$no"
 cargo build --release --locked --manifest-path proof/Cargo.toml
@@ -108,7 +113,7 @@ cargo build --release --locked --manifest-path proof/Cargo.toml --features compa
 
 ## Checked specifications
 
-[Lean specifications](formal/README.md) cover replay, combining tiles
+[Lean specifications](formal/README.md) cover [eliminator result sorts](LF.md#eliminator-result-sorts), replay, combining tiles
 and the column-link identity. They use Lean 4.24.0 and its standard library.
 
 ## Proofs
@@ -149,3 +154,7 @@ cargo run --release --locked --manifest-path proof/Cargo.toml --features compari
 Mendelsohn’s [*Integer SNARKs for First-Order Logic*](https://github.com/zkFOL/zkfol/blob/base/paper/fol-zinc.pdf)
 inspired No’s experiments with exact arithmetic and arithmetizing logical
 judgments.
+
+## License
+
+Choose either [BSD-2-Clause or Apache-2.0](LICENSE.md).
