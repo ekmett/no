@@ -1,4 +1,15 @@
 # Every argument is a scalar natural. A row is a permutation of 1 through 9.
+Perm9 : Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> type = fn a b c d e f g h i =>
+  LT 0 a & LT a 10 & LT 0 b & LT b 10 & LT 0 c & LT c 10 &
+  LT 0 d & LT d 10 & LT 0 e & LT e 10 & LT 0 f & LT f 10 &
+  LT 0 g & LT g 10 & LT 0 h & LT h 10 & LT 0 i & LT i 10 &
+  NE a b & NE a c & NE a d & NE a e & NE a f & NE a g &
+  NE a h & NE a i & NE b c & NE b d & NE b e & NE b f &
+  NE b g & NE b h & NE b i & NE c d & NE c e & NE c f &
+  NE c g & NE c h & NE c i & NE d e & NE d f & NE d g &
+  NE d h & NE d i & NE e f & NE e g & NE e h & NE e i &
+  NE f g & NE f h & NE f i & NE g h & NE g i & NE h i.
+
 row : Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> type.
 rowI : pi (0 a b c d e f g h i : Nat).
   Perm9 a b c d e f g h i -> row a b c d e f g h i.

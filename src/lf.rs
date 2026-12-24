@@ -33,18 +33,6 @@ pub enum Node {
 }
 use Node::*;
 
-// A primitive type family schema with n scalar arguments. Generate just
-// the kinds used in this signature, keeping the arity explicit in LF terms.
-pub fn permutation_arity(name: &str) -> Option<usize> {
-    let suffix = name.strip_prefix("Perm")?;
-    let n = suffix.parse::<usize>().ok()?;
-    if (1..=256).contains(&n) && suffix == n.to_string() {
-        Some(n)
-    } else {
-        None
-    }
-}
-
 pub struct Kernel {
     nodes: Vec<Node>,
     names: Vec<String>,
@@ -57,6 +45,7 @@ pub struct Kernel {
     add: Id,
     mul: Id,
     lt: Id,
+    ne: Id,
 }
 impl Kernel {
     pub fn new(fuel: usize) -> Self {
@@ -72,6 +61,7 @@ impl Kernel {
             add: 0,
             mul: 0,
             lt: 0,
+            ne: 0,
         };
         k.declare("Nat", TYPE, None).unwrap();
         k.declare("Void", TYPE, None).unwrap();
@@ -81,8 +71,24 @@ impl Kernel {
         k.mul = k.declare("mul", binary, None).unwrap();
         let pred = k.push(Pi(Qty::Zero, NAT, TYPE));
         let relation = k.push(Pi(Qty::Zero, NAT, pred));
+        k.ne = k.declare("NE", relation, None).unwrap();
         k.lt = k.declare("LT", relation, None).unwrap();
         k
+    }
+    // A generated law contains exactly one closed %check. Run it under a
+    // separate budget so a costly optimization can fall back transparently.
+    pub fn check_law(&mut self, text: &str) -> Result<(), String> {
+        let mut parser = Parser::new(text)?;
+        let nodes = self.nodes.len();
+        let names = self.names.len();
+        let fuel = self.fuel;
+        self.fuel = 1_000_000;
+        let result = parser.run(self, false);
+        self.fuel = fuel;
+        self.context.clear();
+        self.nodes.truncate(nodes);
+        self.names.truncate(names);
+        result
     }
     pub fn tick(&mut self) -> Result<(), String> {
         if self.fuel == 0 {
@@ -121,27 +127,12 @@ impl Kernel {
         self.push(Lam(i, body))
     }
     pub fn lookup(&mut self, name: &str) -> Result<Id, String> {
-        if !self.globals.contains_key(name) {
-            if let Some(n) = permutation_arity(name) {
-                let mut ty = TYPE;
-                for _ in 0..n {
-                    ty = self.push(Pi(Qty::Zero, NAT, ty));
-                }
-                return self.install(name, ty, None);
-            }
-        }
         self.globals
             .get(name)
             .copied()
             .ok_or_else(|| format!("unknown LF name {}", name))
     }
     pub fn declare(&mut self, name: &str, ty: Id, value: Option<Id>) -> Result<Id, String> {
-        if permutation_arity(name).is_some() {
-            return Err(format!("reserved LF name {}", name));
-        }
-        self.install(name, ty, value)
-    }
-    fn install(&mut self, name: &str, ty: Id, value: Option<Id>) -> Result<Id, String> {
         if self.globals.contains_key(name) {
             return Err(format!("duplicate LF name {}", name));
         }
@@ -291,40 +282,30 @@ impl Kernel {
         };
         if let App(f, y) = self.nodes[head] {
             if let App(op, x) = self.nodes[f] {
-                if op == self.lt {
+                if op == self.lt || op == self.ne {
                     let a = self.whnf(x)?;
                     let b = self.whnf(y)?;
                     if let (Num(m), Num(n)) = (self.nodes[a], self.nodes[b]) {
-                        return Ok(self.pool.less(m, n) != negative);
+                        let truth = if op == self.lt {
+                            self.pool.less(m, n)
+                        } else {
+                            !m.same(n)
+                        };
+                        return Ok(truth != negative);
                     }
                 }
             }
         }
-        // Ground permutation decisions are checked independently of search.
-        let mut f = head;
-        let mut digits = Vec::new();
-        while let App(g, a) = self.nodes[f] {
-            digits.push(a);
-            f = g;
+        // Closed arithmetic conjunctions are interpreted directly, even
+        // when the solver used a specialized plan to find the arguments.
+        if let With(a, b) = self.nodes[head] {
+            let l = self.whnf(a)?;
+            let r = self.whnf(b)?;
+            let x = self.decide(l)?;
+            let y = self.decide(r)?;
+            return Ok((x && y) != negative);
         }
-        if self.spelling(f).and_then(permutation_arity) == Some(digits.len()) {
-            let mut seen = vec![false; digits.len()];
-            for a in digits {
-                let v = self.whnf(a)?;
-                let Num(n) = self.nodes[v] else {
-                    return Err("permutation requires closed digits".to_string());
-                };
-                let i = n.index_value().unwrap_or(0);
-                if i > 0 && i <= seen.len() {
-                    seen[i - 1] = true;
-                }
-            }
-            return Ok(seen.iter().all(|x| *x) != negative);
-        }
-        Err(
-            "decide requires a closed LT comparison or permutation judgment, possibly negated"
-                .to_string(),
-        )
+        Err("decide requires a closed LT or NE comparison or a conjunction of them".to_string())
     }
 
     fn negative_product(&mut self, ty: Id) -> Result<(Qty, Id, Id), String> {

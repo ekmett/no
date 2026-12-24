@@ -104,6 +104,10 @@ pub fn dump(program: &crate::frontend::Program, pool: &Pool) {
     for c in &program.clauses {
         let args: Vec<_> = c.head.iter().map(|&a| term(&c.nodes, a, pool)).collect();
         println!("{} {}", c.name, args.join(" "));
+        if program.fused(&c.name, c.head.len()) {
+            println!("  (permutation {})", args.join(" "));
+            continue;
+        }
         for &g in &c.body {
             println!("  {}", term(&c.nodes, g, pool));
         }

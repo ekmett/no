@@ -107,8 +107,8 @@ assert "type mismatch" in run(sig+certificate.replace("(grid 9 8","(grid 9 9"),e
 assert run(sig+"%query row 1 2 3 4 5 6 7 8 _.")==["row 1 2 3 4 5 6 7 8 9"]
 assert run(sig+"%query row 1 2 3 4 5 6 7 8 8.")==["no_answer"]
 assert run(sig+"%query row 1 2 3 4 5 6 7 ?a ?a.")==["no_answer"]
-assert "wrong polarity" in run("%check decide : Perm9 1 1 3 4 5 6 7 8 9.",error=True)[0]
-assert "wrong polarity" in run("%check decide : Perm9 0 1 2 3 4 5 6 7 8.",error=True)[0]
+assert "wrong polarity" in run(sig+"%check decide : Perm9 1 1 3 4 5 6 7 8 9.",error=True)[0]
+assert "wrong polarity" in run(sig+"%check decide : Perm9 0 1 2 3 4 5 6 7 8.",error=True)[0]
 assert run('%rule go : each [?x] (permutation 3) -> r ?x. %query r [1,_,3].')==['r [1, 2, 3]']
 assert run('%query all permutation 3 [?x,?x,_].')==['no_answer']
 assert run('%query all between 1 3 _.')==[f'between 1 3 {i}' for i in range(1,4)]
@@ -206,10 +206,15 @@ sq : pi (0 n : Nat). square n (mul n n).
 """
 assert run(sq_sig+"%query square _ 144.", "--proof") == ["%check (sq 12) : (square 12 144)."]
 assert run(sq_sig+"%query square (-1) _.") == ["no_answer"]
-assert run("%query Perm4 2 _ 4 1.", "--proof") == ["%check decide : (Perm4 2 3 4 1)."]
+perm4="""Perm4 : Nat -> Nat -> Nat -> Nat -> type = fn a b c d =>
+ LT 0 a & LT a 5 & LT 0 b & LT b 5 & LT 0 c & LT c 5 & LT 0 d & LT d 5 &
+ NE a b & NE a c & NE a d & NE b c & NE b d & NE c d.
+"""
+assert run(perm4+"%query Perm4 2 _ 4 1.", "--proof") == ["%check decide : (Perm4 2 3 4 1)."]
 assert run("%query LT 4 8.", "--proof") == ["%check decide : (LT 4 8)."]
-assert run("%check decide : Not (Perm4 1 1 3 4).") == ["ok %check"]
-assert "reserved" in run("Perm4 : type.",error=True)[0]
+assert run(perm4+"%check decide : Not (Perm4 1 1 3 4).")[-1] == "ok %check"
+assert run("Perm4 : type.") == ["ok Perm4"]
+assert "unknown LF name Perm9" in run("%check decide : Perm9 1 2 3 4 5 6 7 8 9.",error=True)[0]
 assert "typed LF" in run("%rule f : opaque 1. %query opaque 1.", "--proof",error=True)[0]
 assert "type mismatch" in run(sq_sig+"%check sq 10 : square 10 101.",error=True)[0]
 assert run("""Vec : Nat -> type.
@@ -231,4 +236,29 @@ assert vc.count("decide") == 27 and vc.endswith(" : (" + answer + ").")
 assert run(vs.split("%query")[0] + vc)[-1] == "ok %check"
 assert run(vs.replace("_ _ _ _ _ 3 _ 8 5","_ _ _ _ _ 3 3 8 5")) == ["no_answer"]
 print("Vector Sudoku: agrees with the scalar solution, replays all 27 premises")
+# Compare all 24 solutions, not just the first path. Check that the
+# optimization does not depend on names, ordering or left association.
+all4 = "%query all Perm4 _ _ _ _."
+expected4 = ["Perm4 " + " ".join(map(str,p)) for p in itertools.permutations(range(1,5))]
+assert run(perm4+all4) == expected4
+assert run(perm4+all4, "--no-jit") == expected4
+assert run(perm4+"%query Perm4 2 _ 4 1.", "--proof", "--no-jit") == [
+    "%check decide : (Perm4 2 3 4 1)."]
+assert run(perm4+all4,"--anf")[1].startswith("  (permutation ")
+assert not any("permutation" in x for x in run(perm4+all4,"--anf","--no-jit"))
+for decl in [perm4, perm4.replace("NE a d","NE d a"), perm4.replace("LT 0 a & LT a 5 & LT 0 b","LT 0 b & (LT 0 a & LT a 5)")]:
+    decl=decl.replace("Perm4","homes")
+    proof="\n".join(run(decl,"--jit-proof"))
+    assert proof.startswith("%check") and run(decl+proof)[-1] == "ok %check"
+    assert run(decl+all4.replace("Perm4","homes")) == [a.replace("Perm4","homes") for a in expected4]
+    assert "type mismatch" in run(decl+proof.replace("LT arg0 5","LT arg0 6",1),error=True)[0]
+for weakened in [perm4.replace(" & NE c d",""),perm4.replace("NE c d","NE a b"),
+                 perm4.replace("LT c 5","LT c 6"),perm4.replace("NE c d","NE c c"),
+                 perm4.replace("NE c d.","NE c d & LT a b."),perm4+"%rule extra : Perm4 1 1 1 1."]:
+    assert run(weakened, "--jit-proof")==[]
+    assert run(weakened+all4)==run(weakened+all4,"--no-jit")
+assert run(perm4.replace(" & NE c d","")+"%query Perm4 1 2 3 3.")==["Perm4 1 2 3 3"]
+assert run(sig+"%query Perm9 1 2 3 4 5 6 7 8 _.", "--no-jit")==["Perm9 1 2 3 4 5 6 7 8 9"]
+assert run(sig+"\n".join(run(s,"--jit-proof")))[-1]=="ok %check"
+print("Permutation plans: both directions, replay, fallback, all 24 solutions, guard mutations passed")
 print(f"PASS: {runs} isolated source runs")

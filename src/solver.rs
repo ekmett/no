@@ -1,6 +1,5 @@
 use crate::anf::arithmetic;
 use crate::frontend::{Clause, Id, Program, Query, Term};
-use crate::lf::permutation_arity;
 use crate::number::{one, zero, Pool, Word};
 
 #[derive(Clone, Copy)]
@@ -39,6 +38,14 @@ enum List {
     Ready(Vec<Id>),
     Open,
     Invalid,
+}
+
+fn scalar_op(s: &str) -> &str {
+    match s {
+        "LT" => "<",
+        "NE" => "!=",
+        _ => s,
+    }
 }
 
 fn op(p: &mut Pool, name: &str, mut a: Word, b: Word) -> Option<Word> {
@@ -404,7 +411,7 @@ impl State {
     }
 
     fn primitive(&mut self, f: &str, a: &[Id], p: &mut Pool) -> Option<Step> {
-        let f = if f == "LT" { "<" } else { f };
+        let f = scalar_op(f);
         let ok = |holds: bool| if holds { Step::Done } else { Step::Fail };
         match (f, a.len()) {
             ("=", 2) => Some(self.equal(a[0], a[1], p)),
@@ -455,7 +462,6 @@ impl State {
                 Some(Step::Done)
             }
             ("all_distinct", 1) => Some(self.aggregate(a, false, p)),
-            _ if permutation_arity(f) == Some(a.len()) => Some(self.cells(a, true, p)),
             ("permutation", 2) => Some(self.aggregate(a, true, p)),
             ("column", 2) => Some(self.transpose(a, 0)),
             ("boxes", 3) => {
@@ -576,6 +582,9 @@ impl State {
             },
             _ => return Step::Error("expected a relation or an equation".to_string()),
         };
+        if program.fused(&name, args.len()) {
+            return self.cells(&args, true, p);
+        }
         if let Some(out) = self.primitive(&name, &args, p) {
             return out;
         }
@@ -687,12 +696,18 @@ impl State {
         out.push(')');
         Ok(out)
     }
-    fn evidence(&self, id: Id, p: &mut Pool, depth: usize) -> Result<String, String> {
+    fn evidence(
+        &self,
+        id: Id,
+        p: &mut Pool,
+        depth: usize,
+        prog: &Program,
+    ) -> Result<String, String> {
         if depth > 128 {
             return Err("derivation too deep".to_string());
         }
-        if let Term::Call(name, _) = &self.heap[id] {
-            if permutation_arity(name).is_some() || name == "LT" {
+        if let Term::Call(name, args) = &self.heap[id] {
+            if prog.fused(name, args.len()) || name == "LT" || name == "NE" {
                 return Ok("decide".to_string());
             }
         }
@@ -707,7 +722,7 @@ impl State {
         let mut s = format!("({}", instance.name);
         for &(arg, premise) in &instance.args {
             let a = if premise {
-                self.evidence(arg, p, depth + 1)?
+                self.evidence(arg, p, depth + 1, prog)?
             } else {
                 self.lf_term(arg, p, depth + 1)?
             };
@@ -827,7 +842,7 @@ impl State {
 
     // Collect finite domains after deterministic goals reach a fixed point.
     // A permutation is a complete all-different group over 1..n.
-    fn choose(&mut self, p: &mut Pool) -> Step {
+    fn choose(&mut self, p: &mut Pool, prog: &Program) -> Step {
         let mut bounds = vec![
             Domain {
                 low: Some(0),
@@ -868,11 +883,10 @@ impl State {
             let Term::Call(name, a) = &self.heap[self.get(i)] else {
                 continue;
             };
-            let name = if name == "LT" { "<" } else { name.as_str() };
-            let name = if permutation_arity(name).is_some() {
+            let name = if prog.fused(name, a.len()) {
                 "$cells"
             } else {
-                name
+                scalar_op(name)
             };
             match name {
                 "natural" => bounds[self.get(a[0])].lower(0),
@@ -1082,13 +1096,13 @@ pub fn solve(
                         }
                         continue;
                     }
-                    s.choose(p)
+                    s.choose(p, prog)
                 }
                 None => {
                     if let Some(answer) = s.render(query.root, p, 0) {
                         if certify {
                             if reconstruct {
-                                let proof = s.evidence(query.root, p, 0)?;
+                                let proof = s.evidence(query.root, p, 0, prog)?;
                                 return Ok(format!(
                                     "%check {} : {}.\n",
                                     proof,

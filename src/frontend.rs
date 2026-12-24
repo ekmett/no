@@ -49,6 +49,8 @@ pub struct Query {
 }
 #[derive(Default)]
 pub struct Program {
+    pub candidates: Vec<crate::jit::Candidate>,
+    pub permutations: HashMap<String, usize>,
     pub clauses: Vec<Clause>,
     pub queries: Vec<Query>,
 }
@@ -125,6 +127,10 @@ impl Frame {
     }
 }
 impl Program {
+    pub fn fused(&self, name: &str, n: usize) -> bool {
+        self.permutations.get(name) == Some(&n)
+    }
+
     pub fn clause(
         &mut self,
         k: &Kernel,

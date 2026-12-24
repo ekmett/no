@@ -440,6 +440,8 @@ impl Parser {
         if sort == TYPE {
             self.program
                 .clause(k, a, &self.explicit, line, Some(name.clone()));
+        } else if let Some(rhs) = value {
+            crate::jit::lower(&mut self.program, k, &name, a, rhs, line);
         }
         Ok(name)
     }

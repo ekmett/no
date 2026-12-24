@@ -1,5 +1,6 @@
 mod anf;
 mod frontend;
+mod jit;
 mod lf;
 mod lf_parse;
 mod nat;
@@ -16,6 +17,8 @@ fn run() -> Result<(), String> {
     let mut reconstruct = false;
     let mut witness = false;
     let mut show_anf = false;
+    let mut no_jit = false;
+    let mut jit_proof = false;
     let mut budget = 1_000_000usize;
     let mut args = std::env::args().skip(1);
     while let Some(s) = args.next() {
@@ -24,6 +27,7 @@ fn run() -> Result<(), String> {
                 println!(
                     "clank [--anf | --proof | --certify SIG.clank] [--witness] [--steps N] FILE"
                 );
+                println!("--no-jit keeps scalar constraints. --jit-proof prints the checked specialization law.");
                 println!("Read LF signatures, definitions, rules and queries.");
                 println!("--proof reconstructs and checks LF evidence for a ground answer.");
                 println!("square : Nat -> Nat -> type. sq : pi (0 x : Nat). square x (mul x x). %query square _ 144.");
@@ -32,6 +36,8 @@ fn run() -> Result<(), String> {
             "--certify" => {
                 signature = Some(args.next().ok_or("expected LF signature".to_string())?)
             }
+            "--no-jit" => no_jit = true,
+            "--jit-proof" => jit_proof = true,
             "--proof" => reconstruct = true,
             "--anf" => show_anf = true,
             "--witness" => witness = true,
@@ -79,13 +85,9 @@ fn run() -> Result<(), String> {
     } else {
         budget
     });
-    parser.run(&mut kernel, !certify && !show_anf)?;
+    parser.run(&mut kernel, !certify && !show_anf && !jit_proof)?;
     let mut program = parser.program;
-    if show_anf {
-        anf::dump(&program, &kernel.pool);
-        return Ok(());
-    }
-    if program.queries.is_empty() {
+    if program.queries.is_empty() && !show_anf && !jit_proof {
         if certify || witness {
             return Err("source has no query".to_string());
         }
@@ -96,6 +98,20 @@ fn run() -> Result<(), String> {
     for mut clause in library.program.clauses {
         clause.line = 0;
         program.clauses.push(clause);
+    }
+    if jit_proof && (no_jit || show_anf || certify || witness) {
+        return Err("--jit-proof requires a standalone run".to_string());
+    }
+    if !no_jit {
+        jit::specialize(&mut program, &mut kernel, jit_proof)?;
+    }
+    if jit_proof {
+        return Ok(());
+    }
+    if show_anf {
+        program.clauses.retain(|c| c.line != 0);
+        anf::dump(&program, &kernel.pool);
+        return Ok(());
     }
     let mut certificates = String::new();
     for q in &program.queries {
