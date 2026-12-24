@@ -1,0 +1,13 @@
+A : type.
+B : type.
+
+# Pair refutation chooses an alternative. Function refutation
+# supplies a witness and a refutation of its result.
+%synth reject : Not A -o Not (A & B).
+%synth apart : A -o Not B -o Not (A -o B).
+%synth exclude : A -o Not A -o Void.
+%synth merge : A + A -o A.
+
+# An explicit counterexample to a dependent product.
+fifteen = 15.
+%synth large : Not (pi (w n : Nat). LT n 10).

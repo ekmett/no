@@ -102,6 +102,13 @@ with tempfile.TemporaryDirectory() as directory:
     assert run(project,"--proof","--bits","11","--weight","fst=3")==["pick = fn x => snd (x)."]
     impossible="A : type. B : type. C : type. use : A -o B -o C. %synth bad : A & B -o C."
     assert run(impossible,"--bit-depth","4")==["no_answer"]
+    evidence="five = 5. fifteen = 15. %synth large : Not (pi (w n : Nat). LT n 10)."
+    assert run(evidence,"--bits","0")==["0 [0/2, 1/2) no_answer"]
+    assert run(evidence,"--proof","--weight","fifteen=3","--bits","1")==["large = counter (fifteen) (decide)."]
+    assert run("A : type. %synth p : A -o A + A.","--bits","0","--weight","inl=3","--proof")==["p = fn x => inl (x)."]
+    assert run("A : type. %synth p : A -o A + A.","--bits","11","--weight","inl=3","--proof")==["p = fn x => inr (x)."]
+    assert run("A : type. %synth absent : Not A.","--luby","512")==["no_answer"]
+    assert "cases" in run("A : type. B : type. %synth swap : A + B -o B + A.","--proof","--bit-depth","5")[0]
     dep=(examples/"dependent.clank").read_text()
     assert run(dep,"--proof","--bits","-")==run(dep,"--proof")
     exists=(examples/"choose.clank").read_text()

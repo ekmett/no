@@ -304,6 +304,26 @@ the first order in `exchange` three quarters of the interval.
 
 ## Refutations
 
+[Evidence synthesis](examples/evidence.clank) constructs refutations
+directly. It can choose a side of a refuted pair, eliminate a linear sum
+by cases, cut complementary assumptions and decide closed arithmetic.
+To refute a product, it chooses an available atomic witness at the
+declared grade, substitutes it into the result type and searches for an
+inhabitant of the resulting refutation type.
+
+```
+five = 5.
+fifteen = 15.
+%synth large : Not (pi (w n : Nat). LT n 10).
+```
+
+Choosing `five` leaves the uninhabited arithmetic goal `Not (LT 5 10)`.
+Choosing `fifteen` succeeds with `counter (fifteen) (decide)`. With
+`--weight fifteen=3 --bits 1 --proof` the decoder takes the latter branch.
+The LF verifier checks both the witness and its evidence. Use `%find` to
+enumerate naturals through a supplied bound. An unsuccessful search for
+an inhabitant of `A` never supplies a term of `Not A`.
+
 [An example](examples/refute.clank) finds, checks and consumes a counterexample.
 
 ```

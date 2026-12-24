@@ -41,6 +41,24 @@ fn label(k: &Kernel, names: &[String], mut t: Id) -> String {
     }
 }
 
+enum Evidence {
+    Ready(&'static str, Id),
+    Inject(bool, Id),
+    Counter(Qty, Id, Id),
+    Cases(usize, Id, Id),
+}
+impl Evidence {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Ready(name, _) => name,
+            Self::Inject(true, _) => "inl",
+            Self::Inject(false, _) => "inr",
+            Self::Counter(..) => "counter",
+            Self::Cases(..) => "cases",
+        }
+    }
+}
+
 struct Plan {
     head: Id,
     needs: Vec<Premise>,
@@ -180,6 +198,8 @@ impl Search<'_> {
             }
             Proj(l, x) => format!("{} ({})", if l { "fst" } else { "snd" }, self.display(x)?),
             Inj(l, x) => format!("{} ({})", if l { "inl" } else { "inr" }, self.display(x)?),
+            Decide => "decide".to_string(),
+            Cut(a, b) => format!("cut ({}) ({})", self.display(a)?, self.display(b)?),
             Counter(a, b) => format!("counter ({}) ({})", self.display(a)?, self.display(b)?),
             Cases(s, l, r) => format!(
                 "cases ({}) ({}) ({})",
@@ -388,6 +408,11 @@ impl Search<'_> {
             self.domains.pop();
             return Ok(r.map(|t| self.k.lambda(name, t)));
         }
+        let mut evidence = if intro && self.trace.is_none() {
+            self.evidence(goal, &atoms, depth)?
+        } else {
+            Vec::new()
+        };
         if self.address.is_some() && intro {
             let mut choices = Vec::new();
             for &head in &atoms {
@@ -408,22 +433,29 @@ impl Search<'_> {
             }
             // The additive introduction rule is a choice alongside
             // matching neutral heads. Both arms share one residual.
-            let count = choices.len() + usize::from(matches!(self.k.node(goal), With(..)));
+            let count =
+                choices.len() + evidence.len() + usize::from(matches!(self.k.node(goal), With(..)));
             if count == 0 {
                 return Ok(None);
             }
             let (decoder, pool) = self.address.as_mut().unwrap();
             let Some(i) = decoder.select(count, pool, |i| {
-                if i == choices.len() {
-                    return "pair-intro".to_string();
+                if i < choices.len() {
+                    return label(self.k, &self.names, choices[i].head);
                 }
-                label(self.k, &self.names, choices[i].head)
+                if let Some(rule) = evidence.get(i - choices.len()) {
+                    return rule.label().to_string();
+                }
+                "pair-intro".to_string()
             }) else {
                 return Ok(None);
             };
             if i < choices.len() {
                 let plan = choices.swap_remove(i);
                 return self.route(plan.head, goal, &plan.needs, plan.available, plan.depth);
+            }
+            if i < choices.len() + evidence.len() {
+                return self.construct(evidence.swap_remove(i - choices.len()), goal, depth);
             }
         }
         if let With(a, b) = self.k.node(goal) {
@@ -461,6 +493,11 @@ impl Search<'_> {
         if self.trace.is_some() {
             return Ok(None);
         }
+        for rule in evidence {
+            if let Some(t) = self.construct(rule, goal, depth)? {
+                return Ok(Some(t));
+            }
+        }
         if elim {
             if let Some(t) = self.eliminate(goal, &mut Vec::new())? {
                 return Ok(Some(t));
@@ -470,6 +507,151 @@ impl Search<'_> {
             return self.backchain(goal, &atoms, depth, &mut Vec::new());
         }
         Ok(None)
+    }
+
+    fn witnesses(
+        &mut self,
+        q: Qty,
+        ty: Id,
+        available: &[Qty],
+    ) -> Result<Vec<(Id, Residual)>, String> {
+        let mut local = available.to_vec();
+        for grade in &mut local {
+            if q == Qty::Zero {
+                *grade = Qty::Many;
+            } else if q == Qty::Many && *grade == Qty::One {
+                *grade = Qty::Zero;
+            }
+        }
+        let atoms = Self::values(self.k, &local, self.objects);
+        let mut options = Vec::new();
+        for arg in atoms {
+            if let Some((_, rest)) = self.k.probe(arg, Some(ty), &self.domains, &local)? {
+                options.push((arg, rest));
+            }
+        }
+        if !options.is_empty() {
+            if let Some((decoder, pool)) = &mut self.address {
+                let Some(i) = decoder.select(options.len(), pool, |j| {
+                    label(self.k, &self.names, options[j].0)
+                }) else {
+                    return Ok(Vec::new());
+                };
+                options.swap(0, i);
+                options.truncate(1);
+            }
+        }
+        Ok(options)
+    }
+
+    // Evidence rules operate on positive proof objects. A failed proof
+    // search never supplies the negative evidence needed by a cut.
+    fn evidence(&mut self, goal: Id, atoms: &[Id], depth: usize) -> Result<Vec<Evidence>, String> {
+        let mut rules = Vec::new();
+        if matches!(self.k.node(goal), App(..) | Not(..) | With(..)) {
+            let t = self.k.push(Decide);
+            if self.test(t, Some(goal))?.is_some() {
+                rules.push(Evidence::Ready("decide", t));
+            }
+        }
+        if goal == crate::lf::VOID {
+            for &x in atoms {
+                for &y in atoms {
+                    let t = self.k.push(Cut(x, y));
+                    if self.test(t, Some(goal))?.is_some() {
+                        rules.push(Evidence::Ready("cut", t));
+                    }
+                }
+            }
+        }
+        if depth == 0 {
+            return Ok(rules);
+        }
+        if let Not(a) = self.k.node(goal) {
+            let v = self.k.whnf(a)?;
+            match self.k.node(v) {
+                With(l, r) => {
+                    rules.push(Evidence::Inject(true, self.k.push(Not(l))));
+                    rules.push(Evidence::Inject(false, self.k.push(Not(r))));
+                }
+                Pi(q, dom, cod, _) => rules.push(Evidence::Counter(q, dom, cod)),
+                _ => (),
+            }
+        }
+        for i in 0..self.domains.len() {
+            if self.grades[i] != Qty::One {
+                continue;
+            }
+            let ty = self.k.whnf(self.domains[i])?;
+            if let Not(a) = self.k.node(ty) {
+                let v = self.k.whnf(a)?;
+                if let With(l, r) = self.k.node(v) {
+                    let by = self.domains.len() - i;
+                    let l = self.k.weaken(l, by)?;
+                    let r = self.k.weaken(r, by)?;
+                    let left = self.k.push(Not(l));
+                    let right = self.k.push(Not(r));
+                    rules.push(Evidence::Cases(i, left, right));
+                }
+            }
+        }
+        Ok(rules)
+    }
+
+    fn construct(&mut self, rule: Evidence, goal: Id, depth: usize) -> Result<Option<Id>, String> {
+        let term = match rule {
+            Evidence::Ready(_, t) => return Ok(Some(t)),
+            Evidence::Inject(left, side) => {
+                let Some(arg) = self.solve(side, true, false, depth - 1)? else {
+                    return Ok(None);
+                };
+                self.k.push(Inj(left, arg))
+            }
+            Evidence::Counter(q, dom, cod) => {
+                let original = self.grades.clone();
+                for (arg, rest) in self.witnesses(q, dom, &original)? {
+                    let v = crate::elab::in_context(
+                        self.k,
+                        &HashSet::new(),
+                        arg,
+                        Some(dom),
+                        &self.domains,
+                    )?;
+                    let instance = self.k.subst(cod, v)?;
+                    let target = self.k.push(Not(instance));
+                    if q == Qty::One {
+                        rest.restrict(&mut self.grades);
+                    }
+                    let neg = self.solve(target, true, false, depth - 1);
+                    self.grades = original.clone();
+                    if let Some(n) = neg? {
+                        let t = self.k.push(Counter(arg, n));
+                        if self.test(t, Some(goal))?.is_some() {
+                            return Ok(Some(t));
+                        }
+                    }
+                }
+                return Ok(None);
+            }
+            Evidence::Cases(level, l, r) => {
+                // The scrutinee is consumed before the two handlers see
+                // the remaining resources. Reuse the additive pair rule.
+                let x = self.k.push(Var(self.grades.len() - 1 - level));
+                let left = self.k.arrow(l, goal)?;
+                let right = self.k.arrow(r, goal)?;
+                let ty = self.k.push(With(left, right));
+                self.grades[level] = Qty::Zero;
+                let handlers = self.solve(ty, true, false, depth - 1);
+                self.grades[level] = Qty::One;
+                let Some(h) = handlers? else { return Ok(None) };
+                let (l, r) = match self.k.node(h) {
+                    Pair(a, b) => (a, b),
+                    _ => (self.k.push(Proj(true, h)), self.k.push(Proj(false, h))),
+                };
+                self.k.push(Cases(x, l, r))
+            }
+        };
+        Ok(self.test(term, Some(goal))?.map(|_| term))
     }
 
     // A proof prefix determines its own residual. Only backtrack over
@@ -563,33 +745,7 @@ impl Search<'_> {
         if let Argument::Choose(m) = argument {
             // Different witnesses can induce different types even when they
             // leave identical residuals. Keep each atomic candidate distinct.
-            let mut local = available.clone();
-            for grade in &mut local {
-                if q == Qty::Zero {
-                    *grade = Qty::Many;
-                } else if q == Qty::Many && *grade == Qty::One {
-                    *grade = Qty::Zero;
-                }
-            }
-            let atoms = Self::values(self.k, &local, self.objects);
-            let mut options = Vec::new();
-            for arg in atoms {
-                if let Some((_, rest)) = self.k.probe(arg, Some(ty), &self.domains, &local)? {
-                    options.push((arg, rest));
-                }
-            }
-            if options.is_empty() {
-                return Ok(None);
-            }
-            if let Some((decoder, pool)) = &mut self.address {
-                let Some(i) = decoder.select(options.len(), pool, |j| {
-                    label(self.k, &self.names, options[j].0)
-                }) else {
-                    return Ok(None);
-                };
-                options.swap(0, i);
-                options.truncate(1);
-            }
+            let options = self.witnesses(q, ty, &available)?;
             for (arg, rest) in options {
                 let mut next = available.clone();
                 if q == Qty::One {
