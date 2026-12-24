@@ -34,10 +34,10 @@ jobs:
         run: |
           cargo build --release --locked
           python3 tests/usage.py target/release/no
-          python3 tests/indexed.py target/release/no
       - name: Compare the compiled Lean record checker with replay
         run: |
           (cd formal && lake build no-check)
+          python3 tests/indexed.py target/release/no formal/.lake/build/bin/no-check
           cargo build --locked --release --manifest-path proof/Cargo.toml
           python3 tests/record.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-check
       - name: Check the same exported witnesses with Lean and the comparison prover

@@ -552,7 +552,11 @@ Small : type = pi (w n : nat). LT n 10.
 exclude : Small -o Void = fn all => cut all bad.
 ```
 
-The returned term is `counter 10 decide`. Replace the find command with
+For a single explicit product, the independent [Lean verifier](formal/README.md#natural-quantification)
+can check the certificate against the original query. Try
+[the square-bound example](examples/counterexample.no).
+
+The returned term for `Small` is `counter 10 decide`. Replace the find command with
 `bad : Not Small = counter 10 decide.` to replay it without search.
 The checker instantiates the body at 10 and checks negative evidence for
 `LT 10 10`. The witness field inherits the product's quantity. `decide`

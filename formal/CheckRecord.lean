@@ -1,4 +1,5 @@
 import TermText
+import FindText
 
 private def run : List String → IO UInt32
   | [] => return 0
@@ -7,7 +8,10 @@ private def run : List String → IO UInt32
     let input ← IO.FS.readFile record
     let result := if src.startsWith "NO-TERM-1\n" then
         if No.TermText.validate src input then some "accept term" else none
-      else (No.TextRecord.validate src input).map (fun b => s!"accept B={b}")
+      else if src.startsWith "NO-NAT-1 " then
+        (No.TextRecord.validate src input).map (fun b => s!"accept B={b}")
+      else if No.FindText.validate src input then some "accept counterexample"
+      else none
     IO.println (result.getD "reject")
     let status ← run rest
     return if result.isSome then status else 1

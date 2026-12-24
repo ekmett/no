@@ -128,7 +128,9 @@ formal/.lake/build/bin/no-check "$d/plan" "$d/record"
 ```
 
 The same executable also checks [postfix proof bodies](formal/README.md#executable-term-checker)
-exported from the simple linear and additive fragment.
+exported from the simple linear and additive fragment, and [bounded
+counterexamples](formal/README.md#natural-quantification) directly from a
+single natural `%find` query.
 
 ## Checked specifications
 

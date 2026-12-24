@@ -84,7 +84,24 @@ exhausted interval has only true instances. The statement is limited
 to that interval. The verifier of a proposed counterexample need not
 establish minimality.
 
-Run `python3 tests/indexed.py target/release/no` for 432 comparisons with
+Build `no-check` with `(cd formal && lake build no-check)` from the root.
+It also reads [one explicit natural query](../examples/counterexample.no)
+and the corresponding certificate.
+
+```sh
+target/release/no --proof examples/counterexample.no > counter.proof
+formal/.lake/build/bin/no-check examples/counterexample.no counter.proof
+```
+
+The [reader](FindText.lean) accepts a single `%find` with an explicit
+natural `pi` and a proof of the form `name = counter N decide.`.
+Use `LT`, `NE`, `&`, parenthesized negation and parenthesized binary
+`add` or `mul` applications. Definitions, aliases and extra material
+are outside this reader. Its [soundness result](Counterexample.lean)
+starts with decoded claims and answers.
+
+Run `python3 tests/indexed.py target/release/no formal/.lake/build/bin/no-check`
+for 432 comparisons with
 the implementation. The corpus uses all three grades, closed comparisons,
 conjunctions and refutations, including exact values beyond 256 bits.
 For a separate host, pass the output of
@@ -244,6 +261,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Index.instantiate](Index.lean) | Instantiating an indexed proposition substitutes the actual natural into its meaning. | [Substitution](../src/lf.rs) |
 | [No.Index.verified and refutes_fiber](IndexedUsage.lean) | Accepted evidence is sound under a valid context. A checked counterexample refutes its own instance. | [Counterexamples](../examples/refute.no) |
 | [No.Index.least and exhausted](Find.lean) | Successful bounded search returns the least false natural instance. Exhaustion certifies only the scanned range. | [Search comparisons](../tests/indexed.py) |
+| [No.Index.accept_sound and accepts_first](Counterexample.lean) | A passing answer has the requested name and refutes the fiber within the bound. The least false instance always gives such an answer for a well-scoped query. | [Counterexample reader](FindText.lean) |
 | [No.Scalar.validated_iff and frequent_decide](Scalar.lean) | For a checked lowering and a prepared assignment, exact replay is equivalent to intermediate coherence and ground LF inhabitation. The nested counting criterion implies `decide`. | [Scalar compilation](../src/jit.rs) |
 | [No.Judgment.iff_record and frequent_to_decide](Judgment.lean) | Logical inhabitation coincides with a bounded completion for the specific triangle family. The sampled counting criterion implies a checked ground decision in the core. | [One source definition](../examples/pythagoras.no) |
 | [No.Triangle.checked_iff and wrong_pair_count](Triangle.lean) | Characterization of both solutions and the deterministic projection bound for a fixed invalid record. | [Triangle exports](TrianglePlans.lean) |
