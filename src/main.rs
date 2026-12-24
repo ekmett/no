@@ -1,9 +1,12 @@
 mod anf;
+mod editor;
 mod elab;
 mod frontend;
 mod jit;
+mod json;
 mod lf;
 mod lf_parse;
+mod lsp;
 mod nat;
 mod number;
 mod prelude;
@@ -25,7 +28,9 @@ fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     while let Some(s) = args.next() {
         match s.as_str() {
+            "--lsp" => return lsp::run(),
             "--help" | "-h" => {
+                println!("clank --lsp   Run the language server over stdio");
                 println!(
                     "clank [--anf | --proof | --certify SIG.clank] [--witness] [--steps N] FILE"
                 );

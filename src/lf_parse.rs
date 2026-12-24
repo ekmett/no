@@ -5,14 +5,17 @@ use crate::number::{zero, Word};
 use crate::usage::Qty;
 use std::collections::HashSet;
 
-struct Token {
-    text: String,
-    line: usize,
+pub struct Token {
+    pub text: String,
+    pub line: usize,
+    pub start: usize,
+    // References point to a declaration or a binder token in this document.
+    pub local: Option<usize>,
 }
 pub struct Parser {
-    tokens: Vec<Token>,
-    at: usize,
-    locals: Vec<String>,
+    pub tokens: Vec<Token>,
+    pub at: usize,
+    locals: Vec<(String, Option<usize>)>,
     search: bool,
     written: HashSet<Id>,
     rules: HashSet<String>,
@@ -21,7 +24,7 @@ pub struct Parser {
     pub program: Program,
     objects: Vec<Id>,
 }
-fn ident(s: &str) -> bool {
+pub fn ident(s: &str) -> bool {
     let b = s.as_bytes();
     !b.is_empty()
         && (b[0].is_ascii_alphabetic() || b[0] == b'_')
@@ -34,7 +37,8 @@ impl Parser {
     pub fn new(src: &str) -> Result<Self, String> {
         let mut tokens: Vec<Token> = Vec::new();
         let mut line = 1;
-        for (offset, s) in src.lines().enumerate() {
+        let mut base = 0;
+        for (offset, s) in src.split('\n').enumerate() {
             line = offset + 1;
             let bytes = s.as_bytes();
             let mut i = 0;
@@ -81,12 +85,17 @@ impl Parser {
                     return Err(format!("line {}: invalid LF character at byte {}", line, i));
                 }
                 tokens.push(Token {
+                    start: base + start,
+                    local: None,
                     text: s[start..i].to_string(),
                     line,
                 });
             }
+            base += s.len() + 1;
         }
         tokens.push(Token {
+            start: src.len(),
+            local: None,
             text: String::new(),
             line,
         });
@@ -185,8 +194,9 @@ impl Parser {
                     return Err("expected a named query variable".to_string());
                 }
                 self.at += 1;
-                for (i, n) in self.locals.iter().rev().enumerate() {
+                for (i, (n, location)) in self.locals.iter().rev().enumerate() {
                     if *n == name {
+                        self.tokens[self.at - 1].local = *location;
                         return Ok(k.push(Node::Var(i)));
                     }
                 }
@@ -232,8 +242,9 @@ impl Parser {
             return Ok(k.push(Node::Num(n)));
         }
         let name = self.name()?;
-        for (i, n) in self.locals.iter().rev().enumerate() {
+        for (i, (n, location)) in self.locals.iter().rev().enumerate() {
             if *n == name {
+                self.tokens[self.at - 1].local = *location;
                 return Ok(k.push(Node::Var(i)));
             }
         }
@@ -310,6 +321,7 @@ impl Parser {
                 } else {
                     return Err("expected quantity 0, 1 or w".to_string());
                 };
+                let first = self.at;
                 let mut names = vec![self.name()?];
                 while ident(self.peek()) {
                     names.push(self.name()?);
@@ -319,7 +331,8 @@ impl Parser {
                 self.expect(if implicit { "}" } else { ")" })?;
                 // The shared domain was parsed before any sibling was in scope.
                 for (i, name) in names.into_iter().enumerate() {
-                    self.locals.push(name);
+                    self.tokens[first + i].local = Some(first + i);
+                    self.locals.push((name, Some(first + i)));
                     bs.push((q, k.weaken(ty, i)?));
                 }
                 if implicit || self.peek() != "(" {
@@ -332,7 +345,7 @@ impl Parser {
             }
             let mut body = self.expr(k)?;
             while let Some((q, a)) = bs.pop() {
-                let name = self.locals.pop().unwrap();
+                let (name, _) = self.locals.pop().unwrap();
                 let binder = if implicit {
                     Binder::Implicit
                 } else {
@@ -346,14 +359,15 @@ impl Parser {
             let base = self.locals.len();
             loop {
                 let n = self.name()?;
-                self.locals.push(n);
+                self.tokens[self.at - 1].local = Some(self.at - 1);
+                self.locals.push((n, Some(self.at - 1)));
                 if self.eat("=>") {
                     break;
                 }
             }
             let mut body = self.expr(k)?;
             while self.locals.len() > base {
-                let name = self.locals.pop().unwrap();
+                let (name, _) = self.locals.pop().unwrap();
                 body = k.lambda(name, body);
             }
             return Ok(body);
@@ -372,7 +386,7 @@ impl Parser {
                 Qty::Many
             };
             self.at += 1;
-            self.locals.push(String::new());
+            self.locals.push((String::new(), None));
             let b = self.expr(k)?;
             self.locals.pop();
             return Ok(k.push(Node::Pi(q, a, b, Binder::Arrow)));
@@ -385,7 +399,7 @@ impl Parser {
         }
         crate::elab::elaborate(k, &self.written, t, expected)
     }
-    fn decl(&mut self, k: &mut Kernel) -> Result<String, String> {
+    pub fn decl(&mut self, k: &mut Kernel) -> Result<String, String> {
         let line = self.tokens[self.at].line;
         if self.eat("%query") {
             let all = self.eat("all");

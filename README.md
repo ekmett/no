@@ -63,11 +63,20 @@ LF terms for replay.
 - [Runtime specialization](JIT.md) explains how the Sudoku example gets permutation propagation.
 - [Quantitative LF](LF.md) covers implicit arguments, term synthesis, usage annotations and refutations.
 
+## Editor integration
+
+Configure an LSP client to run `clank --lsp` over stdio for `.clank` files.
+The server checks unsaved documents, publishes diagnostics and supports
+hover, completion, document symbols, definitions and references. On a
+`%synth` or `%find` command, request a code action to insert a checked
+definition. Relational queries run from the CLI.
+
 ## Test
 
 ```sh
 python3 tests/check.py "$clank"
 python3 tests/lf.py "$clank"
+python3 tests/lsp.py "$clank"
 ```
 
 ## Optional Sudoku STARK
