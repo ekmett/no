@@ -192,10 +192,11 @@ but cannot establish zero knowledge.
 
 ### 6. Formalize the connected path
 
-Start with equivalence between an executable reference and the optimized
-checker on a small, stable fragment. State theorems for substitution and
-quotation, residual preservation, exact arithmetic, independent replay
-and composition of checked tiles. [Auth's Lean replay proof](https://github.com/ekmett/auth/blob/50cf909aa2743ac7647074a350593e734a416065/lean/AuthReplay.lean#L46-L96)
+The [first Lean specifications](formal/README.md) establish the algebraic
+column link, independent gate replay, incremental reuse, projection and
+gluing local assignments into a global one. Next prove that the executable
+representation refines these abstract operations. Further theorems are
+needed for substitution, quotation, residual preservation and arithmetic. [Auth's Lean replay proof](https://github.com/ekmett/auth/blob/50cf909aa2743ac7647074a350593e734a416065/lean/AuthReplay.lean#L46-L96)
 is a useful model for separating representation and binding assumptions.
 Extend to the compiler and quotient observers only after the operational
 semantics is explicit. Existing regression tests provide examples and

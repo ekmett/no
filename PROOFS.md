@@ -292,7 +292,9 @@ The verifier derives the partition and ordering from its own public plan.
 It reads one value per crossing wire, reconstructs every child statement,
 checks every proof and rejects missing or trailing data. For an accepting
 bundle the local assignments agree on their overlaps, so their union
-satisfies every gate of the plan. The [negative controls](tests/tiles.py)
+satisfies every gate of the plan. [No.glue](formal/Replay.lean) proves this
+implication assuming coverage, local validity and agreement.
+The [negative controls](tests/tiles.py)
 include splicing individual valid proofs from two different assignments.
 The bundle publishes its links, which can include the entire witness.
 Verification and proof size grow with the number of tiles. This prototype

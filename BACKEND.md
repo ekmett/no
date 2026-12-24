@@ -117,6 +117,7 @@ Consequently the proposed check is
 D\,\widetilde{(a\bmod q)}(r)=\sum_{i=0}^{N-1} b_i z^i.
 \]
 
+The [Lean proof](formal/Link.lean) establishes this identity by induction on the depth.
 The left side uses independent 16-bit reduction and adjacent-pair folds.
 The right side uses Horner evaluation over the projected entries in
 reverse order. The trace entries are evaluations of the interpolant.

@@ -104,6 +104,11 @@ cargo build --release --locked --manifest-path proof/Cargo.toml --features compa
 ./test.sh "$no" proof/target/release/no-proof
 ```
 
+## Checked specifications
+
+[Lean specifications](formal/README.md) cover replay, combining tiles
+and the column-link identity. They use Lean 4.24.0 and its standard library.
+
 ## Proofs
 
 See [the general backend design](BACKEND.md) and [field replay and transform benchmarks](PERFORMANCE.md).
