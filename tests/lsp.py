@@ -125,10 +125,37 @@ def run():
     assert replace(8,"%rule loop : forever ?x -> forever ?x. %query forever 0.")==[]
     assert replace(9,"A : type. f : A -> A -> A = fn x x => x.")==[]
     assert len(doc("references",position=pos(0,31),context={"includeDeclaration":True}))==1
-    close(9)
+    assert doc("prepareRename",position=pos(0,31)) == span(0,31,32)
+    renamed=doc("rename",position=pos(0,33),newName="y")["documentChanges"][0]
+    assert len(renamed["edits"])==2 and renamed["textDocument"]["version"]==9
+    assert len(doc("documentHighlight",position=pos(0,33)))==2
+    assert replace(10,"A : type. f : A -> A -> A = fn x y => x.")==[]
+    # The candidate would still typecheck after capturing x. Binding identity must survive.
+    request("textDocument/rename",{"textDocument":td,"position":pos(0,31),"newName":"y"},-32602)
+    assert replace(11,"%rule base : path 1.\n%rule again : path ?x -> path ?x.\n%query path _.")==[]
+    assert doc("definition",position=pos(2,8))[0]["range"]==span(0,13,17)
+    assert len(doc("references",position=pos(2,8),context={"includeDeclaration":True}))==4
+    refs=doc("rename",position=pos(1,19),newName="?y")["documentChanges"][0]["edits"]
+    assert len(refs)==2 and all(e["newText"]=="?y" for e in refs)
+    assert replace(12,'%rule word : chars "🌟" 5.\n%query chars _ _.')==[]
+    data=doc("semanticTokens/full")["data"]
+    assert len(data)%5==0
+    tokens=[]
+    line=col=0
+    for i in range(0,len(data),5):
+        dl,dc,n,kind,mod=data[i:i+5]
+        line+=dl
+        col=dc if dl else col+dc
+        tokens.append((line,col,n,kind))
+    assert (0,19,4,6) in tokens and (0,24,1,5) in tokens,tokens
+    assert doc("semanticTokens/range",range=span(1,0,6))["data"][:4]==[1,0,6,8]
+    close(12)
     transpose=(examples/"transpose.clank").read_text()
     assert open_doc(transpose)==[]
     row=next(i for i,line in enumerate(transpose.splitlines()) if "%synth" in line)
+    results=request("workspace/symbol",{"query":"TRANS"})
+    assert len(results)==1 and results[0]["name"]=="transpose"
+    assert any(f["startLine"]==row for f in doc("foldingRange"))
     actions=doc("codeAction",range=span(row,0,3),context={"diagnostics":[]})
     assert len(actions)==1,actions
     action=actions[0]["edit"]["documentChanges"][0]

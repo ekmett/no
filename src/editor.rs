@@ -3,7 +3,7 @@
 use crate::json::{quote, Json};
 use crate::lf::Kernel;
 use crate::lf_parse::{ident, Parser, Token};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 fn units(s: &str) -> usize {
     s.chars()
@@ -59,6 +59,7 @@ pub struct Document {
     tokens: Vec<Token>,
     decls: Vec<Decl>,
     pub diagnostics: String,
+    globals: HashSet<usize>,
 }
 
 impl Document {
@@ -93,6 +94,14 @@ impl Document {
             .tokens
             .partition_point(|t| t.start <= i)
             .checked_sub(1)?;
+        if j > 0
+            && self.tokens[j].start == i
+            && self.tokens[j].local.is_none()
+            && self.end(j - 1) == i
+            && self.tokens[j - 1].local.is_some()
+        {
+            return Some(j - 1);
+        }
         if i <= self.end(j) {
             Some(j)
         } else {
@@ -126,6 +135,7 @@ impl Document {
             tokens: Vec::new(),
             decls: Vec::new(),
             diagnostics: "[]".to_string(),
+            globals: HashSet::new(),
         };
         let mut parser = match Parser::new(&doc.text) {
             Ok(p) => p,
@@ -145,6 +155,8 @@ impl Document {
         let mut k = Kernel::new(1_000_000);
         let mut globals = HashMap::<String, usize>::new();
         let mut failure = None;
+        let mut search_ranges = Vec::new();
+        let mut predicates = HashMap::<String, usize>::new();
         // Declaration checking includes %synth and %find. Relational queries
         // are parsed, but never run while the user is typing.
         while parser.at + 1 < parser.tokens.len() {
@@ -163,7 +175,27 @@ impl Document {
                 let s = parser.tokens[name].text.clone();
                 parser.tokens[name].local = Some(name);
                 if result.is_ok() {
-                    globals.insert(s, name);
+                    if tag != "%rule" {
+                        globals.insert(s, name);
+                    }
+                    doc.globals.insert(name);
+                }
+            }
+            if result.is_ok() && (tag == "%rule" || tag == "%query") {
+                search_ranges.push((first, next));
+                if tag == "%rule" {
+                    // A rule label and its concluding predicate are different
+                    // names. All clauses of a predicate share the first head.
+                    let head = (first + 2..next)
+                        .rev()
+                        .find(|&i| matches!(parser.tokens[i].text.as_str(), ":" | "->" | "-o"))
+                        .unwrap_or(first)
+                        + 1;
+                    if let Some(id) = (head..next).find(|&i| ident(&parser.tokens[i].text)) {
+                        let pred = parser.tokens[id].text.clone();
+                        let first = *predicates.entry(pred).or_insert(id);
+                        doc.globals.insert(first);
+                    }
                 }
             }
             for i in first..next {
@@ -239,6 +271,16 @@ impl Document {
                 detail,
                 suggested,
             });
+        }
+        for (first, next) in search_ranges {
+            for t in &mut parser.tokens[first..next] {
+                if t.local.is_none() && ident(&t.text) && t.text != "_" {
+                    t.local = predicates
+                        .get(&t.text)
+                        .or_else(|| globals.get(&t.text))
+                        .copied();
+                }
+            }
         }
         doc.tokens = parser.tokens;
         if let Some((i, msg)) = failure {
@@ -345,7 +387,7 @@ impl Document {
         }
         format!("[{}]", items.join(","))
     }
-    pub fn actions(&self, uri: &str, msg: &Json, p: usize) -> String {
+    pub fn actions(&self, uri: &str, msg: &Json, p: usize, versioned: bool) -> String {
         let Some((a, b)) = span(&self.text, &self.starts, msg, msg.key(p, "range")) else {
             return "[]".to_string();
         };
@@ -373,18 +415,197 @@ impl Document {
                 self.range(i, j),
                 quote(&replacement)
             );
-            let change = format!(
-                r#"{{"textDocument":{{"uri":{},"version":{}}},"edits":[{}]}}"#,
-                quote(uri),
-                self.version,
-                edit
-            );
+            let change = self.workspace_edit(uri, &edit, versioned);
             items.push(format!(
-                r#"{{"title":{},"kind":"refactor.rewrite","edit":{{"documentChanges":[{}]}}}}"#,
+                r#"{{"title":{},"kind":"refactor.rewrite","edit":{}}}"#,
                 quote(&format!("Insert checked definition of {}", name)),
                 change
             ));
         }
         format!("[{}]", items.join(","))
+    }
+}
+
+impl Document {
+    fn workspace_edit(&self, uri: &str, edits: &str, versioned: bool) -> String {
+        if versioned {
+            format!(
+                r#"{{"documentChanges":[{{"textDocument":{{"uri":{},"version":{}}},"edits":[{}]}}]}}"#,
+                quote(uri),
+                self.version,
+                edits
+            )
+        } else {
+            format!(r#"{{"changes":{{{}:[{}]}}}}"#, quote(uri), edits)
+        }
+    }
+    pub fn prepare(&self, j: &Json, p: usize) -> String {
+        if let Some(i) = self.at(j, p) {
+            if self.tokens[i].local.is_some() && self.diagnostics == "[]" {
+                return self.token_range(i);
+            }
+        }
+        "null".to_string()
+    }
+    pub fn rename(&self, uri: &str, j: &Json, p: usize, versioned: bool) -> Result<String, String> {
+        if self.diagnostics != "[]" {
+            return Err("Resolve diagnostics before renaming".to_string());
+        }
+        let target = self.target(j, p).ok_or("No binder here".to_string())?;
+        let new = j
+            .field(p, "newName")
+            .ok_or("Expected newName".to_string())?;
+        let var = self.tokens[target].text.starts_with('?');
+        let bare = new.strip_prefix('?').unwrap_or(new);
+        if var != new.starts_with('?')
+            || !ident(bare)
+            || bare == "_"
+            || !bare
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'\'')
+        {
+            return Err("Invalid or reserved name".to_string());
+        }
+        let mut edits = Vec::new();
+        let mut candidate = String::new();
+        let mut last = 0;
+        for (i, t) in self.tokens.iter().enumerate() {
+            if t.local != Some(target) {
+                continue;
+            }
+            candidate.push_str(&self.text[last..t.start]);
+            candidate.push_str(new);
+            last = self.end(i);
+            edits.push(format!(
+                r#"{{"range":{},"newText":{}}}"#,
+                self.token_range(i),
+                quote(new)
+            ));
+        }
+        candidate.push_str(&self.text[last..]);
+        let changed = Self::analyze(candidate, self.version);
+        // Rechecking alone misses successful typechecks after accidental
+        // variable capture. Every reference must resolve to the same token.
+        if changed.diagnostics != "[]"
+            || self.tokens.len() != changed.tokens.len()
+            || self
+                .tokens
+                .iter()
+                .zip(changed.tokens.iter())
+                .any(|(old, new)| old.local != new.local)
+        {
+            return Err("Rename would capture a name or change the checked program".to_string());
+        }
+        Ok(self.workspace_edit(uri, &edits.join(","), versioned))
+    }
+    pub fn highlights(&self, j: &Json, p: usize) -> String {
+        let Some(target) = self.target(j, p) else {
+            return "[]".to_string();
+        };
+        let mut out = Vec::new();
+        for (i, t) in self.tokens.iter().enumerate() {
+            if t.local == Some(target) {
+                out.push(format!(
+                    r#"{{"range":{},"kind":{}}}"#,
+                    self.token_range(i),
+                    if i == target { 3 } else { 2 }
+                ));
+            }
+        }
+        format!("[{}]", out.join(","))
+    }
+    pub fn workspace_symbols(&self, uri: &str, q: &str, items: &mut Vec<String>) {
+        for d in &self.decls {
+            let n = &self.tokens[d.name].text;
+            if n.to_ascii_lowercase().contains(q) {
+                items.push(format!(
+                    r#"{{"name":{},"kind":12,"location":{{"uri":{},"range":{}}}}}"#,
+                    quote(n),
+                    quote(uri),
+                    self.token_range(d.name)
+                ));
+            }
+        }
+    }
+    pub fn folding(&self) -> String {
+        let mut items = Vec::new();
+        for d in &self.decls {
+            let start = self.tokens[d.first].line - 1;
+            let end = self.tokens[d.last].line - 1;
+            if start < end {
+                items.push(format!(r#"{{"startLine":{},"endLine":{}}}"#, start, end));
+            }
+        }
+        format!("[{}]", items.join(","))
+    }
+    pub fn semantic(&self, j: &Json, p: usize) -> String {
+        let r = j.key(p, "range");
+        let (start, end) = span(&self.text, &self.starts, j, r).unwrap_or((0, self.text.len()));
+        let mut fields = Vec::new();
+        let mut last_line = 0;
+        let mut last_col = 0;
+        let mut cursor = 0;
+        let mut col = 0;
+        let mut line = 0;
+        for (i, t) in self.tokens.iter().enumerate() {
+            if t.start >= end {
+                break;
+            }
+            if t.start < start || t.text.is_empty() {
+                continue;
+            }
+            if t.line - 1 != line {
+                line = t.line - 1;
+                cursor = self.starts[line];
+                col = 0;
+            }
+            col += units(&self.text[cursor..t.start]);
+            let s = t.text.as_str();
+            let kind = if s.starts_with('%') && s.len() > 1 {
+                8
+            } else if s.starts_with('"') {
+                6
+            } else if s.as_bytes()[0].is_ascii_digit() {
+                5
+            } else if matches!(s, "type" | "Nat" | "Void" | "LT" | "NE") {
+                1
+            } else if matches!(
+                s,
+                "pi" | "fn" | "Not" | "decide" | "fst" | "snd" | "cut" | "counter" | "all"
+            ) {
+                0
+            } else if s.starts_with('?') || s == "_" {
+                3
+            } else if let Some(id) = t.local {
+                if self.globals.contains(&id) {
+                    4
+                } else {
+                    2
+                }
+            } else if ident(s) {
+                4
+            } else {
+                7
+            };
+            let delta = if line == last_line {
+                col - last_col
+            } else {
+                col
+            };
+            let len = units(s);
+            fields.push(format!(
+                "{},{},{},{},{}",
+                line - last_line,
+                delta,
+                len,
+                kind,
+                usize::from(t.local == Some(i))
+            ));
+            last_line = line;
+            last_col = col;
+            cursor = self.end(i);
+            col += len;
+        }
+        format!(r#"{{"data":[{}]}}"#, fields.join(","))
     }
 }

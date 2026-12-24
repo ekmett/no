@@ -5,7 +5,7 @@ use crate::json::{quote, Json};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 
-const CAPABILITIES: &str = r#"{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2},"hoverProvider":true,"definitionProvider":true,"referencesProvider":true,"completionProvider":{"triggerCharacters":["%"]},"documentSymbolProvider":true,"codeActionProvider":{"codeActionKinds":["refactor.rewrite"]}},"serverInfo":{"name":"clank","version":"0.1.0"}}"#;
+const CAPABILITIES: &str = r#"{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2},"hoverProvider":true,"definitionProvider":true,"renameProvider":{"prepareProvider":true},"documentHighlightProvider":true,"foldingRangeProvider":true,"workspaceSymbolProvider":true,"semanticTokensProvider":{"legend":{"tokenTypes":["keyword","type","parameter","variable","function","number","string","operator","macro"],"tokenModifiers":["declaration"]},"full":true,"range":true},"referencesProvider":true,"completionProvider":{"triggerCharacters":["%"]},"documentSymbolProvider":true,"codeActionProvider":{"codeActionKinds":["refactor.rewrite"]}},"serverInfo":{"name":"clank","version":"0.1.0"}}"#;
 
 fn read(reader: &mut impl BufRead) -> Result<Option<String>, String> {
     let mut length = None;
@@ -74,6 +74,7 @@ fn publish(uri: &str, version: i32, diags: &str) -> Result<(), String> {
 #[derive(Default)]
 struct Server {
     initialized: bool,
+    versioned_edits: bool,
     shutdown: bool,
     docs: HashMap<String, Document>,
 }
@@ -154,6 +155,15 @@ impl Server {
             return Ok(false);
         } else if method == "initialize" {
             self.initialized = true;
+            self.versioned_edits = j.yes(j.path(
+                p,
+                &[
+                    "capabilities",
+                    "workspace",
+                    "workspaceEdit",
+                    "documentChanges",
+                ],
+            ));
             CAPABILITIES.to_string()
         } else if !self.initialized {
             failure(&id, -32002, "Server not initialized")?;
@@ -161,6 +171,14 @@ impl Server {
         } else if method == "shutdown" {
             self.shutdown = true;
             "null".to_string()
+        } else if method == "workspace/symbol" {
+            let q = j.field(p, "query").unwrap_or("").to_ascii_lowercase();
+            let mut items = Vec::new();
+            for (uri, doc) in &self.docs {
+                doc.workspace_symbols(uri, &q, &mut items);
+            }
+            items.sort();
+            format!("[{}]", items.join(","))
         } else {
             let uri = j.field(j.key(p, "textDocument"), "uri").unwrap_or("");
             let Some(doc) = self.docs.get(uri) else {
@@ -177,7 +195,20 @@ impl Server {
                 "textDocument/completion" => doc.completion(j, p),
                 "textDocument/definition" => doc.locations(uri, j, p, false),
                 "textDocument/references" => doc.locations(uri, j, p, true),
-                "textDocument/codeAction" => doc.actions(uri, j, p),
+                "textDocument/codeAction" => doc.actions(uri, j, p, self.versioned_edits),
+                "textDocument/prepareRename" => doc.prepare(j, p),
+                "textDocument/rename" => match doc.rename(uri, j, p, self.versioned_edits) {
+                    Ok(edit) => edit,
+                    Err(e) => {
+                        failure(&id, -32602, &e)?;
+                        return Ok(false);
+                    }
+                },
+                "textDocument/documentHighlight" => doc.highlights(j, p),
+                "textDocument/foldingRange" => doc.folding(),
+                "textDocument/semanticTokens/full" | "textDocument/semanticTokens/range" => {
+                    doc.semantic(j, p)
+                }
                 _ => {
                     failure(&id, -32601, "Method not found")?;
                     return Ok(false);
