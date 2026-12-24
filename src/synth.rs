@@ -390,7 +390,7 @@ impl Search<'_> {
                 };
                 for j in 0..d {
                     let domain = self.k.weaken(self.domains[d - 1 - j], j + 1)?;
-                    if !self.k.equal(domain, index_type)? {
+                    if !self.k.equal_at(domain, index_type, d)? {
                         continue;
                     }
                     let Some(body) = self.abstract_index(goal, j) else {
@@ -425,7 +425,7 @@ impl Search<'_> {
         loop {
             let t = self.k.whnf(ty)?;
             let Pi(q, dom, cod, Binder::Arrow) = self.k.node(t) else {
-                if !self.k.equal(t, goal)? {
+                if !self.k.equal_at(t, goal, self.domains.len())? {
                     return Ok(None);
                 }
                 break;

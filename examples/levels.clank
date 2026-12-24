@@ -1,0 +1,11 @@
+# Quote a captured variable beneath another binder.
+constant : Nat -> Nat -> Nat = fn x y => x.
+id : Nat -o Nat = fn x => x.
+%norm (fn x => constant x) : Nat -> Nat -> Nat.
+%norm (fn f x => f (id x)) : (Nat -o Nat) -o Nat -o Nat.
+
+# An erased use still sees x after the live lookup consumes it.
+keep : Nat -o pi (0 index : Nat). Nat = fn x index => x.
+%norm (fn x y => add (keep x x) y) : Nat -o Nat -o Nat.
+%norm (pi (0 x : Nat). LT (id x) 8) : type.
+%norm mul (add 7 3) 42 : Nat.

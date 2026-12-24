@@ -468,4 +468,24 @@ run(reflect + f"""large = sum (num {wide}) (num 8).
 evidence = builtSum (num {wide}) (num 8) (builtNum {wide}) (builtNum 8).
 %check refl Nat {wide+8} : Eq Nat (executeProgram (pack Expr Built large evidence)) {wide+8}.""")
 print("Compiler: checked induction, quotient lift, arbitrary continuation, wrong instruction and wide execution")
+levels=(examples/"levels.clank").read_text()
+assert [s[11:] for s in run(levels) if s.startswith("ok %norm = ")] == [
+    "(fn _ => (fn _ => #1))", "(fn _ => (fn _ => (#1 #0)))",
+    "(fn _ => (fn _ => ((add #1) #0)))", "(pi (0 _ : Nat). ((LT #0) 8))", "420"]
+# Every position across skew-tree boundaries. Reference substitution is
+# checked independently by %norm, even when the context has shadowing.
+for depth in (1,2,3,4,7,8,15,16,31,32):
+    names=[f"x{i}" for i in range(depth)]
+    prefix="%norm (fn "+" ".join(names)+" => "
+    suffix=") : "+"Nat -> "*depth+"Nat."
+    result=run("".join(prefix+x+suffix for x in names))
+    assert result==["ok %norm = "+"(fn _ => "*depth+f"#{i}"+")"*depth
+                    for i in reversed(range(depth))]
+assert run("%norm (fn x x => x) : Nat -> Nat -> Nat.")[-1].endswith("#0))")
+run("%norm (fn x => add x x) : Nat -o Nat.", "unavailable at this occurrence")
+assert run(reflect+"%norm executeProgram checkedExample : Nat.")[-1]=="ok %norm = 42"
+assert run(contra+"%norm (fn x n => cut (swap x) n) : A & B -o Not (B & A) -o Void.")[-1].count("cut #2")==2
+assert run(contra+"%norm (fn x n => cut x (counterexample n)) : (A -o B) -o Not B -o Void.")[-1].endswith("cut (#1 fixed) #0))")
+assert run(levels+f"%norm mul {2**281} {2**327} : Nat.")[-1]==f"ok %norm = {2**608}"
+print("NbE: captured levels, skew environments, cuts, quotient execution and wide naturals passed")
 print(f"PASS: {runs} isolated runs")

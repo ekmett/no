@@ -95,7 +95,7 @@ pub fn validate(k: &mut Kernel, forward: Id, backward: Id, ty: Id) -> Result<(),
     let gn = k.push(App(backward, n));
     let l = k.push(Cut(fx, n));
     let r = k.push(Cut(x, gn));
-    if !k.equal(l, r)? {
+    if !k.equal_at(l, r, 2)? {
         return Err("refutation map does not satisfy the cut equation".to_string());
     }
     Ok(())

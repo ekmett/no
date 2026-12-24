@@ -1,6 +1,8 @@
 //! Explicit LF checking. The private KIND classifier cannot occur in source.
 //! Conversion unfolds only checked, nonrecursive definitions. The arena stores
 //! terms before reduction so typing and resource checking see the original uses.
+#[path = "nbe.rs"]
+mod nbe;
 use crate::lf_parse::Parser;
 use crate::number::{Pool, Word};
 use crate::usage::Qty;
@@ -441,6 +443,32 @@ impl Kernel {
         }
     }
     pub fn equal(&mut self, a: Id, b: Id) -> Result<bool, String> {
+        self.equal_at(a, b, self.context.len())
+    }
+    pub fn equal_at(&mut self, a: Id, b: Id, depth: usize) -> Result<bool, String> {
+        if a == b {
+            return Ok(true);
+        }
+        match (self.node(a), self.node(b)) {
+            (Var(i), Var(j)) => return Ok(i == j),
+            (Num(i), Num(j)) => return Ok(i.same(j)),
+            (Const, Const) if self.decls[&a].1.is_none() && self.decls[&b].1.is_none() => {
+                return Ok(false)
+            }
+            _ => (),
+        }
+        nbe::convert(self, a, b, depth)
+    }
+    pub fn normal(&mut self, t: Id, ty: Id, live: bool) -> Result<Id, String> {
+        let out = nbe::normal(self, t)?;
+        self.check_closed(out, ty, live)?;
+        if !self.syntax_equal(t, out)? {
+            return Err("normal form disagrees with substitution".to_string());
+        }
+        Ok(out)
+    }
+    // Independent substitution baseline and cut commuting conversions.
+    fn syntax_equal(&mut self, a: Id, b: Id) -> Result<bool, String> {
         if a == b {
             return Ok(true);
         }
@@ -453,22 +481,26 @@ impl Kernel {
             (Decide, Decide) => true,
             (Num(x), Num(y)) => x.same(y),
             (Var(x), Var(y)) => x == y,
-            (Not(x), Not(y)) | (Lam(_, x), Lam(_, y)) => self.equal(x, y)?,
+            (Not(x), Not(y)) | (Lam(_, x), Lam(_, y)) => self.syntax_equal(x, y)?,
             // Extensional comparison when only one side exposes a lambda.
             // A neutral head stays neutral after application to this fresh
             // variable, so expansion follows the finite lambda spine.
             (Lam(_, body), _) => self.eta_equal(body, r)?,
             (_, Lam(_, body)) => self.eta_equal(body, l)?,
             (Cases(s, l, r), Cases(u, f, g)) => {
-                self.equal(s, u)? && self.equal(l, f)? && self.equal(r, g)?
+                self.syntax_equal(s, u)? && self.syntax_equal(l, f)? && self.syntax_equal(r, g)?
             }
-            (Inj(p, x), Inj(q, y)) | (Proj(p, x), Proj(q, y)) => p == q && self.equal(x, y)?,
-            (Pi(p, x, y, _), Pi(q, u, v, _)) => p == q && self.equal(x, u)? && self.equal(y, v)?,
+            (Inj(p, x), Inj(q, y)) | (Proj(p, x), Proj(q, y)) => {
+                p == q && self.syntax_equal(x, y)?
+            }
+            (Pi(p, x, y, _), Pi(q, u, v, _)) => {
+                p == q && self.syntax_equal(x, u)? && self.syntax_equal(y, v)?
+            }
             (App(x, y), App(u, v))
             | (With(x, y), With(u, v))
             | (Pair(x, y), Pair(u, v))
             | (Counter(x, y), Counter(u, v))
-            | (Cut(x, y), Cut(u, v)) => self.equal(x, u)? && self.equal(y, v)?,
+            | (Cut(x, y), Cut(u, v)) => self.syntax_equal(x, u)? && self.syntax_equal(y, v)?,
             _ => false,
         })
     }
@@ -476,7 +508,7 @@ impl Kernel {
         let f = self.weaken(neutral, 1)?;
         let x = self.push(Var(0));
         let applied = self.push(App(f, x));
-        self.equal(body, applied)
+        self.syntax_equal(body, applied)
     }
     // Only closed natural comparisons are decidable here. A stuck
     // computation, missing derivation or failed search proves neither side.

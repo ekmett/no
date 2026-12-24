@@ -615,7 +615,8 @@ impl Parser {
             k.declare(&name, a, Some(v))?;
             return Ok(format!("%find {} = {}", name, k.render(v, 8)));
         }
-        if self.eat("%check") {
+        let normalize = self.eat("%norm");
+        if normalize || self.eat("%check") {
             let v = self.expr(k)?;
             self.expect(":")?;
             let a = self.expr(k)?;
@@ -624,6 +625,10 @@ impl Parser {
             let sort = k.classify(a)?;
             let v = self.elaborate(k, v, Some(a))?;
             k.check_closed(v, a, sort != KIND)?;
+            if normalize {
+                let nf = k.normal(v, a, sort != KIND)?;
+                return Ok(format!("%norm = {}", k.render(nf, 128)));
+            }
             return Ok("%check".to_string());
         }
         let name = self.name()?;

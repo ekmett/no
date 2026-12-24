@@ -166,7 +166,7 @@ impl Document {
             let result = parser.decl(&mut k);
             let next = parser.at;
             let tag = parser.tokens[first].text.clone();
-            let named = tag != "%query" && tag != "%check" && tag != "%use";
+            let named = tag != "%query" && tag != "%check" && tag != "%norm" && tag != "%use";
             let name = if tag.starts_with('%') {
                 first + 1
             } else {
@@ -348,6 +348,7 @@ impl Document {
                 "LT" | "NE" => "Nat -> Nat -> type",
                 "Not" => "Involutive refutation",
                 "%contra" => "Derive or check a linear refutation map",
+                "%norm" => "Check and normalize a term, displaying de Bruijn indices",
                 "%synth" => "Search for a term and check it at the given type",
                 "%query" => "Find a ground answer",
                 "%rule" => "Introduce a search clause",
@@ -402,7 +403,7 @@ impl Document {
         for name in [
             "Nat", "Void", "type", "pi", "fn", "Not", "decide", "cut", "counter", "fst", "snd",
             "inl", "inr", "cases", "add", "mul", "LT", "NE", "%use", "%contra", "%synth", "%check",
-            "%find", "%rule", "%query",
+            "%norm", "%find", "%rule", "%query",
         ] {
             items.push(format!(r#"{{"label":{},"kind":14}}"#, quote(name)));
         }

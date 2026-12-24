@@ -655,7 +655,7 @@ pub fn premises(
     }
     e.constrain(t, goal, d)?;
     let result = e.copy(t, d, d, None, true)?;
-    if !e.k.equal(result, goal)? {
+    if !e.k.equal_at(result, goal, d)? {
         return Err("different conclusion".to_string());
     }
     for (_, a) in &mut needs {

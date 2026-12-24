@@ -76,6 +76,28 @@ each variable zero times and once. Since the operations are coordinatewise,
 two traversals cover the whole context. The checker validates the filled
 declaration independently.
 
+## Conversion and readback
+
+[Conversion](src/nbe.rs) follows Edward Kmett’s
+[IndicesAndLevels.hs](https://gist.github.com/ekmett/2082a22e16a4f9b16e301784fb4de0d5).
+A lambda or product closes over a persistent skew binary environment.
+Extending it takes constant time. Looking up an index takes logarithmic
+time in the worst case. Applications of a rigid head retain a spine of
+suspended arguments. Forcing an argument memoizes its value.
+
+Conversion compares values directly. To compare two functions it supplies
+both with a fresh variable at level `d` and continues at depth `d + 1`.
+Level identity survives entry into a deeper scope. The evaluator has no
+linear budget. Quantities are checked on the original syntax.
+
+Run `clank examples/levels.clank` to see readback. The directive
+`%norm (fn x => constant x) : Nat -> Nat -> Nat.` prints
+`(fn _ => (fn _ => #1))`. Quotation converts the captured level zero to
+index one at depth two. This diagnostic displays explicit core syntax
+with a depth limit of 128. It checks the input and the quoted result
+at the given type and cross-checks them by substitution. Head reduction
+for elaboration and exposing products still uses syntax.
+
 ## Polymorphic families
 
 [Vectors](examples/vectors.clank) are a user-defined family indexed first
