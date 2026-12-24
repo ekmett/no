@@ -361,7 +361,7 @@ on code quotiented by observable evaluation, as in [Elkins's talk](https://www.y
 - Extend higher-order patterns to handle flexible pairs and pruning.
   Propagate linear constraints before enumerating resource splits.
 - Extend the [language server](EDITOR.md) with incremental rechecking,
-  error recovery, cancellation and contextual synthesis under binders.
+  error recovery, cancellation and linked solutions to multiple holes.
 - Extend structural contraposition to dependent binders and complete the
   proof and refutation interpretation of the multiplicative connectives.
 - Extend the reflection example to open code, effects and divergence.

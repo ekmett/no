@@ -31,6 +31,8 @@ pub struct Goal {
 struct Elab<'a> {
     focus: Option<Id>,
     scope: Vec<(usize, Qty)>,
+    weights: HashMap<Id, Qty>,
+    enclosing: Vec<(usize, Id)>,
     goal: Option<Goal>,
     k: &'a mut Kernel,
     written: &'a HashSet<Id>,
@@ -61,6 +63,8 @@ pub fn in_context(
         holes: HashMap::new(),
         focus: None,
         scope: Vec::new(),
+        weights: HashMap::new(),
+        enclosing: Vec::new(),
         goal: None,
     };
     let (v, _) = e.term(term, expected)?;
@@ -86,6 +90,8 @@ pub fn inspect(
         holes: HashMap::new(),
         focus: Some(marker),
         scope: Vec::new(),
+        weights: HashMap::new(),
+        enclosing: Vec::new(),
         goal: None,
     };
     e.term(t, Some(ty))?;
@@ -98,10 +104,67 @@ pub fn inspect(
     for (i, dom) in g.domains.iter_mut().enumerate() {
         *dom = e.copy(*dom, i, i, None, true)?;
     }
+    // A single hole contributes independently in each coordinate. Compare
+    // the enclosing body's demand with that coordinate set to zero and one.
+    // This is a finite difference over quantities, including branch joins.
+    for (level, body) in std::mem::take(&mut e.enclosing) {
+        let budget = g.grades[level];
+        if budget == Qty::Many {
+            continue;
+        }
+        let absent = e.demand(body, level, level + 1, Qty::Zero)?;
+        let present = e.demand(body, level, level + 1, Qty::One)?;
+        g.grades[level] = match (absent == budget, present == budget) {
+            (true, false) => Qty::Zero,
+            (false, true) => Qty::One,
+            (true, true) => Qty::Many,
+            (false, false) => return Err("no admissible usage for this hole".to_string()),
+        };
+    }
     Ok(g)
 }
 
 impl Elab<'_> {
+    fn demand(&mut self, t: Id, level: usize, d: usize, hole: Qty) -> Result<Qty, String> {
+        self.k.tick()?;
+        if Some(t) == self.focus {
+            return Ok(hole);
+        }
+        if let Some(h) = self.holes.get(&t).copied() {
+            if h.depth <= level {
+                return Ok(Qty::Zero);
+            }
+            return self.demand(
+                h.solution.ok_or("ambiguous implicit demand".to_string())?,
+                level,
+                h.depth,
+                hole,
+            );
+        }
+        Ok(match self.k.node(t) {
+            Var(i) if level + i + 1 == d => Qty::One,
+            Lam(_, b) => self.demand(b, level, d + 1, hole)?,
+            Proj(_, x) | Inj(_, x) => self.demand(x, level, d, hole)?,
+            Pair(x, y) => self
+                .demand(x, level, d, hole)?
+                .join(self.demand(y, level, d, hole)?),
+            Cases(x, l, r) => self.demand(x, level, d, hole)?.plus(
+                self.demand(l, level, d, hole)?
+                    .join(self.demand(r, level, d, hole)?),
+            ),
+            App(f, x) | Counter(x, f) | Cut(f, x) => {
+                let q = self.weights.get(&t).copied().unwrap_or(Qty::One);
+                let u = self.demand(f, level, d, hole)?;
+                if q == Qty::Zero {
+                    u
+                } else {
+                    u.plus(q.scale(self.demand(x, level, d, hole)?))
+                }
+            }
+            _ => Qty::Zero,
+        })
+    }
+
     fn fresh(&mut self, head: Id, pos: usize) -> Id {
         let name = format!("argument {} of {}", pos, self.k.render(head, 4));
         let id = self.k.symbol(name);
@@ -358,12 +421,16 @@ impl Elab<'_> {
                     return Err("lambda requires an expected pi type".to_string());
                 };
                 self.locals.push(a);
+                let before = self.goal.is_none();
                 if self.focus.is_some() {
                     self.scope.push((name, q));
                 }
                 let (body, _) = self.term(b, Some(c))?;
                 if self.focus.is_some() {
                     self.scope.pop();
+                    if before && self.goal.is_some() {
+                        self.enclosing.push((d, body));
+                    }
                 }
                 self.locals.pop();
                 (self.k.push(Lam(name, body)), want.unwrap())
@@ -404,14 +471,18 @@ impl Elab<'_> {
                     return Err("counter requires a negated dependent product".to_string());
                 };
                 let prod = self.normal(p, d)?;
-                let Pi(_, dom, cod, _) = self.k.node(prod) else {
+                let Pi(q, dom, cod, _) = self.k.node(prod) else {
                     return Err("expected a dependent product".to_string());
                 };
                 let (x, _) = self.term(a, Some(dom))?;
                 let inst = self.k.subst(cod, x)?;
                 let neg = self.k.push(Not(inst));
                 let (y, _) = self.term(b, Some(neg))?;
-                (self.k.push(Counter(x, y)), want.unwrap())
+                let id = self.k.push(Counter(x, y));
+                if self.focus.is_some() {
+                    self.weights.insert(id, q);
+                }
+                (id, want.unwrap())
             }
             Inj(left, x) => {
                 let a = want.ok_or("sum term requires an expected type".to_string())?;
@@ -471,7 +542,7 @@ impl Elab<'_> {
         let mut pos = 0;
         loop {
             let t = self.normal(ty, d)?;
-            let Pi(_, dom, cod, vis) = self.k.node(t) else {
+            let Pi(q, dom, cod, vis) = self.k.node(t) else {
                 if !args.is_empty() {
                     return Err("application expects a function".to_string());
                 }
@@ -499,6 +570,9 @@ impl Elab<'_> {
                 _ => self.fresh(head, pos),
             };
             f = self.k.push(App(f, x));
+            if self.focus.is_some() {
+                self.weights.insert(f, q);
+            }
             ty = self.k.subst(cod, x)?;
         }
         Ok((f, ty))
@@ -523,6 +597,8 @@ pub fn premises(
         holes: HashMap::new(),
         focus: None,
         scope: Vec::new(),
+        weights: HashMap::new(),
+        enclosing: Vec::new(),
         goal: None,
     };
     let d = locals.len();

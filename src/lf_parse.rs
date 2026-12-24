@@ -454,7 +454,7 @@ impl Parser {
         &mut self,
         first: usize,
         hole: usize,
-    ) -> Result<(Vec<String>, usize), String> {
+    ) -> Result<(Option<String>, usize), String> {
         let mut k = Kernel::new(1_000_000);
         while self.at < first {
             self.decl(&mut k)?;

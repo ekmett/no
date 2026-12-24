@@ -19,7 +19,7 @@ impl Qty {
             Many => "many",
         }
     }
-    fn plus(self, b: Self) -> Self {
+    pub fn plus(self, b: Self) -> Self {
         if self == Zero {
             b
         } else if b == Zero {
@@ -28,7 +28,7 @@ impl Qty {
             Many
         }
     }
-    fn scale(self, b: Self) -> Self {
+    pub fn scale(self, b: Self) -> Self {
         if self == Zero || b == Zero {
             Zero
         } else if self == One && b == One {
@@ -37,7 +37,7 @@ impl Qty {
             Many
         }
     }
-    fn join(self, b: Self) -> Self {
+    pub fn join(self, b: Self) -> Self {
         if self == b {
             self
         } else {

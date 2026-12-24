@@ -194,6 +194,10 @@ def run():
     close(10)
     for body,proposed in [
         ("id : Nat -o Nat = fn x => _.","x"),
+        ("use : pi (1 a b c d e f g h : Nat). Nat = fn a b c d e f g h => add (add (add a b) (add c d)) (add (add e f) (add g _)).","h"),
+        ("p : Nat -> Nat. b : Nat -o Nat = fn x => p _.",None),
+        ("p : pi (0 n : Nat). Nat. ok : Nat -o Nat = fn x => add x (p _).","x"),
+        ("both : Nat -o Nat & Nat = fn a => <a,add a _>.",None),
         ("plus : Nat -o Nat -o Nat = fn x y => add x _.","y"),
         ("plus : Nat -o Nat -o Nat = fn x y => add _ y.","x"),
         ("both : Nat -o Nat & Nat = fn a => <a,_>.","a"),

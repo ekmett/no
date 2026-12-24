@@ -662,7 +662,7 @@ impl Document {
             .suggestions(first, hole)
             .ok()?;
         let mut valid = None;
-        for term in suggestions {
+        if let Some(term) = suggestions {
             let replacement = if term.contains(' ') && self.tokens[hole - 1].text != "=" {
                 format!("({})", term)
             } else {
@@ -676,7 +676,6 @@ impl Document {
             );
             if Self::analyze(edited, self.version).diagnostics == "[]" {
                 valid = Some(replacement);
-                break;
             }
         }
         let term = valid?;

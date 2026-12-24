@@ -40,6 +40,20 @@ asks bounded term search to fill the entire body. The generated edit
 replaces just the underscore with `fn x => x`. The checker requires a term
 before it can accept the definition. An unresolved goal has no quick fix.
 
+A hole may also sit under binders or in an application. For example,
+
+```
+sum : Nat -o Nat -o Nat = fn x y => add x _.
+both : Nat -o Nat & Nat = fn x => <x, _>.
+```
+
+The first edit proposes `y`. The other branch in `both` uses `x`, so the
+second edit proposes `x`. The server measures each local variable's
+demand with the hole using it zero times and once. This determines which
+resources the replacement must use. It searches in that local context
+and checks the entire edited declaration again. This supports one hole
+in a typed definition at a position with a known expected type.
+
 ## Protocol coverage
 
 - Initialization, shutdown, exit and UTF-8 JSON-RPC framing over stdio.
@@ -53,7 +67,7 @@ before it can accept the definition. An unresolved goal has no quick fix.
 - Full and range semantic tokens, whole-document and range formatting.
   Formatting adjusts spaces between tokens and checks that tokenization
   is unchanged. It preserves comments, line breaks and indentation.
-- Code actions for whole-body holes, `%synth` and `%find`. Versioned edits
+- Code actions for contextual holes, `%synth` and `%find`. Versioned edits
   are used when the client advertises `documentChanges`.
 
 The server analyzes the current buffer from the beginning and reports
