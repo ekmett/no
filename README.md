@@ -75,12 +75,10 @@ tests. Try a quick fix on `identity : Nat -o Nat = _.` to synthesize a body.
 ## Test
 
 ```sh
-python3 tests/check.py "$clank"
-python3 tests/lf.py "$clank"
-python3 tests/lsp.py "$clank"
-python3 tests/replay.py "$clank"
-python3 tests/unique.py "$clank"
-python3 tests/linear.py "$clank"
+./test.sh "$clank"
+# Add the optional proof suites
+cargo build --release --locked --manifest-path proof/Cargo.toml
+./test.sh "$clank" proof/target/release/clank-grid
 ```
 
 ## Proofs
