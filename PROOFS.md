@@ -54,6 +54,15 @@ direct checker's Boolean result equivalent to the solution predicate
 on decoded grids. Verifying this disclosed answer is separate from
 verifying a Winterfell proof and from proving uniqueness.
 
+[Board.lean](formal/Board.lean) connects that same check to the five
+premises of [`board`](examples/list-sudoku.no) and the separate public clues.
+For 9×9 grids the equivalence holds in both directions. It uses uniqueness
+of the column and box derivations' outputs and a permutation changing
+the traversal inside each box from column order to row order.
+`checkMatrix_iff` also covers arbitrary lists of rows. The Lean rules
+model the signature by hand. The proof assumes the indicated constructor
+set and does not verify the LF parser or extract these rules from the file.
+
 ## Kernel compatibility
 
 Recheck LF certificates accepted by builds before

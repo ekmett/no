@@ -79,6 +79,9 @@ no --verify-proof grid.proof examples/list-sudoku.no
 The replay checker matches every given clue and checks every premise.
 It does not solve the puzzle again. The signature specializes the layout
 to nine rows and three-by-three boxes.
+[The Lean model](formal/Board.lean) proves that the independent grid
+check accepts exactly when the five premises have derivations and
+the given clues match. Clues constrain the query separately from `board`.
 
 [Layout relations](examples/layout.no) implements the same grouping in
 No. `peel` collects the first cell of every row and the remaining rows.
