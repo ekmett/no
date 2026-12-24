@@ -290,6 +290,14 @@ need a formal reduction. A prover may retry at several different
 commitment boundaries. The single-interaction expression does not
 account for those retries or give an unconditional security level.
 
+The [scalar certificate](formal/Scalar.lean) generalizes the logical
+conclusion to annotated expressions over addition, multiplication,
+comparisons, atomic refutations and conjunction. It requires the exact
+wire coverage and address premises checked by `Scalar.validate`. This
+is a theorem about a specified normalized formula and resolved graph.
+It assumes that formula and the input-wire assignment are the intended
+ones.
+
 For [the triangle example](examples/pythagoras.no), the [ground LF
 theorem](formal/Judgment.lean) puts these quantifiers in terms of a
 logical judgment. At 256 bits, if three pairwise coprime characteristics

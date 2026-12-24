@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory() as tmp:
         trial(plan.replace("lt 0 1", "lt 1 0"), witness, False)
         trial(plan, witness + "$values 0\n", False)
 
-    subprocess.run(["lake", "build", "Triangle"], cwd=formal, check=True,
+    subprocess.run(["lake", "build", "Judgment"], cwd=formal, check=True,
                    stdout=subprocess.DEVNULL)
     subprocess.run(["lake", "env", "lean", "-DwarningAsError=true", "--run",
                     "TrianglePlans.lean", *plans], cwd=formal, check=True, timeout=60)

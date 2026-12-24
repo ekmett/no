@@ -1,5 +1,4 @@
-import Core
-import SampledTrace
+import Scalar
 
 /- The closed object judgment after reducing the ground applications
    of add and mul in the transparent family in examples/pythagoras.no.
@@ -53,6 +52,39 @@ theorem frequent_to_decide {a b h x y s : Nat} {xs qs}
     SampledTrace.invalid (resolved 256) falseModel prepared sep large passes
   omega
 
+-- Wires are the indices independently checked by TrianglePlans.lean.
+-- The right hand square is materialized first. All references to a leg
+-- in bounds, ordering and multiplication point at the same input.
+def annotated : Scalar.Formula :=
+  let a := Scalar.Expr.arg 0
+  let b := Scalar.Expr.arg 1
+  let c := Scalar.Expr.literal 2 25
+  let lo := Scalar.Expr.literal 3 1
+  let hi := Scalar.Expr.literal 4 24
+  let total := Scalar.Expr.add 8 (.mul 6 a a) (.mul 7 b b)
+  .both (.both (.both (.both (.both
+    (.atom .notLT a lo) (.atom .notLT hi a)) (.atom .notLT b lo))
+    (.atom .notLT hi b)) (.atom .lt a b)) (.atom .notNE total (.mul 5 c c))
+
+theorem declared_claim (v : Values) :
+    Scalar.claim v annotated = triple (v 0) (v 1) 25 := rfl
+
+theorem plan_valid (w : Nat) : Scalar.validate (compile (program w)) annotated = true := by
+  change Scalar.validate (compile (program 16)) annotated = true
+  decide +kernel
+
+-- Even before existentially hiding the four intermediates, every prepared
+-- and accepted record determines a proof of the exact ground judgment.
+theorem record_evidence {w : Nat} {inputs xs}
+    (ready : prepare (compile (program w)) inputs = some xs)
+    (checked : check (compile (program w)) inputs = true) :
+    Has [] .decide (triple (values xs 0) (values xs 1) 25) := by
+  obtain ⟨_, term, typed⟩ := (Scalar.validated_iff ready (plan_valid w)).mp checked
+  exact .decide (Scalar.evidence (typed.sound _ (by simp [Core.Valid])))
+
+#print axioms declared_claim
+#print axioms plan_valid
+#print axioms record_evidence
 #print axioms iff_statement
 #print axioms iff_record
 #print axioms frequent_to_decide

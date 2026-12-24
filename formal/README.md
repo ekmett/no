@@ -90,6 +90,15 @@ compares every slot, constant, operation and index of the actual export
 to the theorem's compiled plan at all 32 widths. This is a check of one
 program, with no general proof of parsing or inlining.
 
+[Scalar.lean](Scalar.lean) adds a checked wire annotation to arithmetic
+expressions. A prepared assignment passes exactly when all named
+intermediates compute the given expressions and the normalized LF claim
+is inhabited. `Scalar.validate` checks the address ranges, literal slots
+and both directions of gate coverage. It does not require a particular
+gate schedule or duplicate a shared obligation. The caller must supply
+the intended annotated formula, including the input positions. Proving
+the annotations agree with an arbitrary parsed source is separate.
+
 [Judgment.lean](Judgment.lean) closes the logical end of the triangle
 example. It models the normalized LF proposition for arbitrary ground
 legs. In the impredicative core, the proposition is inhabited if and only
@@ -152,6 +161,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Projection.residual_bound](Projection.lean) | Bounded unsigned wires give signed equality, sum and product residuals of the stated sizes. | [Projection bounds](../SOUNDNESS.md) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/variable.rs) |
 | [No.Lowering.compile_iff](Lowering.lean) | The emitted gate plan and resolved scalar clauses have the same bounded assignments. | [Clause expansion](../src/air.rs) |
+| [No.Scalar.validated_iff and frequent_decide](Scalar.lean) | For a checked lowering and a prepared assignment, exact replay is equivalent to intermediate coherence and ground LF inhabitation. The nested counting criterion implies `decide`. | [Scalar compilation](../src/jit.rs) |
 | [No.Judgment.iff_record and frequent_to_decide](Judgment.lean) | Logical inhabitation coincides with a bounded completion for the specific triangle family. The sampled counting criterion implies a checked ground decision in the core. | [One source definition](../examples/pythagoras.no) |
 | [No.Triangle.checked_iff and wrong_pair_count](Triangle.lean) | Characterization of both solutions and the deterministic projection bound for a fixed invalid record. | [Triangle exports](TrianglePlans.lean) |
 | [No.Record.check_iff and rejected_count](Record.lean) | Exact checking is equivalent to the decoded relation. For a prepared record that fails, the full-domain trace theorem bounds accepting characteristics. | [Independent reader](CheckRecord.lean) and [runtime](../proof/src/record.rs) |
