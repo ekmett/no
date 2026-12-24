@@ -1,0 +1,1035 @@
+use crate::anf::arithmetic;
+use crate::frontend::{Clause, Id, Program, Query, Term};
+use crate::number::{one, zero, Pool, Word};
+
+#[derive(Clone, Copy)]
+enum Goal {
+    Run(Id),
+    Equal(Id, Id),
+}
+
+#[derive(Clone)]
+struct State {
+    heap: Vec<Term>,
+    goals: Vec<Goal>,
+    delayed: Vec<Goal>,
+    changed: bool,
+    calls: Vec<(usize, Id)>,
+}
+
+enum Step {
+    Done,
+    Wait,
+    Fail,
+    Fork(Vec<State>),
+    Enumerate(Id, Vec<usize>, Option<(Id, Vec<Id>)>),
+    Error(String),
+}
+enum List {
+    Ready(Vec<Id>),
+    Open,
+    Invalid,
+}
+
+fn op(p: &mut Pool, name: &str, mut a: Word, b: Word) -> Option<Word> {
+    match name {
+        "+" => p.add(&mut a, b),
+        "-" => p.sub(&mut a, b),
+        "*" => p.mul(&mut a, b),
+        "/" => a = p.divide(a, b)?.0,
+        "%" => a = p.divide(a, b)?.1,
+        "=" => {
+            p.sub(&mut a, b);
+            let t = a;
+            p.mul(&mut a, t);
+        }
+        "**" => {
+            let mut n = b.index_value()?;
+            if n > 1_000_000 {
+                return None;
+            }
+            let mut v = one();
+            while n > 0 {
+                if n & 1 == 1 {
+                    p.mul(&mut v, a);
+                }
+                n >>= 1;
+                if n > 0 {
+                    let t = a;
+                    p.mul(&mut a, t);
+                }
+            }
+            a = v;
+        }
+        _ => return None,
+    }
+    Some(a)
+}
+
+impl State {
+    fn push(&mut self, t: Term) -> Id {
+        let i = self.heap.len();
+        self.heap.push(t);
+        i
+    }
+    fn get(&self, mut i: Id) -> Id {
+        while let Term::Link(j) = self.heap[i] {
+            i = j;
+        }
+        i
+    }
+    fn free(&self, i: Id) -> bool {
+        matches!(self.heap[self.get(i)], Term::Free)
+    }
+    fn occurs(&self, x: Id, i: Id) -> bool {
+        let mut stack = vec![i];
+        while let Some(j) = stack.pop() {
+            let k = self.get(j);
+            if k == x {
+                return true;
+            }
+            match &self.heap[k] {
+                Term::Cons(h, t) => {
+                    stack.push(*h);
+                    stack.push(*t);
+                }
+                Term::Call(_, args) => stack.extend_from_slice(args),
+                Term::Apply(f, args) => {
+                    stack.push(*f);
+                    stack.extend_from_slice(args);
+                }
+                _ => (),
+            }
+        }
+        false
+    }
+    fn num(&self, i: Id, p: &mut Pool) -> Option<Word> {
+        match &self.heap[self.get(i)] {
+            Term::Num(n) => Some(*n),
+            Term::Call(f, a) if f == "reify" && a.len() == 1 => self.num(a[0], p),
+            Term::Call(f, a) if arithmetic(f) && a.len() == 2 => {
+                let x = self.num(a[0], p);
+                let y = self.num(a[1], p);
+                if f == "*"
+                    && ((x == Some(zero()) && self.free(a[1]))
+                        || (y == Some(zero()) && self.free(a[0])))
+                {
+                    return Some(zero());
+                }
+                op(p, f, x?, y?)
+            }
+            _ => None,
+        }
+    }
+    fn index(&self, i: Id, p: &mut Pool) -> Option<usize> {
+        self.num(i, p)?.index_value()
+    }
+    fn list(&self, i: Id) -> List {
+        let mut v = Vec::new();
+        let mut j = i;
+        loop {
+            match self.heap[self.get(j)] {
+                Term::Free => return List::Open,
+                Term::Nil => return List::Ready(v),
+                Term::Cons(h, t) => {
+                    v.push(h);
+                    j = t;
+                }
+                _ => return List::Invalid,
+            }
+        }
+    }
+    fn cons(&mut self, mut v: Vec<Id>) -> Id {
+        let mut t = self.push(Term::Nil);
+        while let Some(h) = v.pop() {
+            t = self.push(Term::Cons(h, t));
+        }
+        t
+    }
+    fn assign(&mut self, id: Id, w: Word) {
+        let i = self.push(Term::Num(w));
+        self.goals.push(Goal::Equal(id, i));
+    }
+    fn bind(&mut self, x: Id, t: Id) -> Step {
+        if self.occurs(x, t) {
+            return Step::Fail;
+        }
+        self.heap[x] = Term::Link(t);
+        self.changed = true;
+        Step::Done
+    }
+    fn equal(&mut self, i: Id, j: Id, p: &mut Pool) -> Step {
+        let a = self.get(i);
+        let b = self.get(j);
+        if a == b {
+            return Step::Done;
+        }
+        let left = self.num(a, p);
+        let right = self.num(b, p);
+        for (id, n) in [(a, left), (b, right)] {
+            if n.is_none() {
+                if let Term::Call(f, args) = &self.heap[id] {
+                    if (f == "/" || f == "%")
+                        && args.len() == 2
+                        && self.num(args[1], p).map(|v| v.same(zero())) == Some(true)
+                    {
+                        return Step::Fail;
+                    }
+                }
+            }
+        }
+        if let (Some(x), Some(y)) = (left, right) {
+            return if x.same(y) { Step::Done } else { Step::Fail };
+        }
+        if self.free(a) || self.free(b) {
+            let (v, t, w) = if self.free(a) {
+                (a, b, right)
+            } else {
+                (b, a, left)
+            };
+            if let Some(n) = w {
+                self.heap[v] = Term::Num(n);
+                self.changed = true;
+                return Step::Done;
+            }
+            if let Term::Call(f, _) = &self.heap[t] {
+                if arithmetic(f) {
+                    return Step::Wait;
+                }
+            }
+            return self.bind(v, t);
+        }
+        if let Some(n) = left {
+            return self.invert(b, n, p);
+        }
+        if let Some(n) = right {
+            return self.invert(a, n, p);
+        }
+        match (&self.heap[a], &self.heap[b]) {
+            (Term::Nil, Term::Nil) => Step::Done,
+            (Term::Cons(x, xs), Term::Cons(y, ys)) => {
+                self.goals.push(Goal::Equal(*xs, *ys));
+                self.goals.push(Goal::Equal(*x, *y));
+                Step::Done
+            }
+            (Term::Call(f, xs), Term::Call(g, ys)) => {
+                if arithmetic(f) || arithmetic(g) {
+                    return Step::Wait;
+                }
+                if f != g || xs.len() != ys.len() {
+                    return Step::Fail;
+                }
+                for k in 0..xs.len() {
+                    self.goals.push(Goal::Equal(xs[k], ys[k]));
+                }
+                Step::Done
+            }
+            _ => Step::Fail,
+        }
+    }
+    fn invert(&mut self, id: Id, target: Word, p: &mut Pool) -> Step {
+        let Term::Call(f, a) = &self.heap[id] else {
+            return Step::Fail;
+        };
+        if !arithmetic(f) {
+            return Step::Fail;
+        }
+        if a.len() != 2 {
+            return Step::Wait;
+        }
+        if self.get(a[0]) == self.get(a[1]) && self.free(a[0]) {
+            let x = a[0];
+            if f == "+" {
+                let (q, r) = p.divide(target, Word::small(2)).unwrap();
+                if !r.same(zero()) {
+                    return Step::Fail;
+                }
+                self.assign(x, q);
+                return Step::Done;
+            } else if f == "-" {
+                return if target.same(zero()) {
+                    Step::Done
+                } else {
+                    Step::Fail
+                };
+            }
+        }
+        let l = self.num(a[0], p);
+        let r = self.num(a[1], p);
+        let (unknown, known, first) = match (l, r) {
+            (None, Some(n)) => (a[0], n, true),
+            (Some(n), None) => (a[1], n, false),
+            (Some(_), Some(_)) => return Step::Fail,
+            _ => return Step::Wait,
+        };
+        let mut value = target;
+        match f.as_str() {
+            "+" => p.sub(&mut value, known),
+            "-" if first => p.add(&mut value, known),
+            "-" => {
+                value = known;
+                p.sub(&mut value, target);
+            }
+            "*" if known.same(zero()) => {
+                return if target.same(zero()) {
+                    Step::Done
+                } else {
+                    Step::Fail
+                }
+            }
+            "*" => {
+                let (q, m) = p.divide(value, known).unwrap();
+                if !m.same(zero()) {
+                    return Step::Fail;
+                }
+                value = q;
+            }
+            _ => return Step::Wait,
+        }
+        self.assign(unknown, value);
+        Step::Done
+    }
+    fn shape(&mut self, dims: &[usize]) -> Id {
+        if dims.is_empty() {
+            return self.push(Term::Free);
+        }
+        let mut v = Vec::new();
+        for _ in 0..dims[0] {
+            v.push(self.shape(&dims[1..]));
+        }
+        self.cons(v)
+    }
+    fn transpose(&mut self, a: &[Id], block: usize) -> Step {
+        let mut rows = Vec::new();
+        let mut n = 0;
+        let List::Ready(xs) = self.list(a[0]) else {
+            return Step::Wait;
+        };
+        for x in xs {
+            let List::Ready(row) = self.list(x) else {
+                return Step::Wait;
+            };
+            if !rows.is_empty() && row.len() != n {
+                return Step::Fail;
+            }
+            n = row.len();
+            rows.push(row);
+        }
+        let mut groups = Vec::new();
+        if block == 0 {
+            for col in 0..n {
+                let mut v = Vec::new();
+                for row in &rows {
+                    v.push(row[col]);
+                }
+                groups.push(self.cons(v));
+            }
+        } else {
+            if block.checked_mul(block) != Some(n) || n != rows.len() {
+                return Step::Fail;
+            }
+            for g in 0..n {
+                let mut v = Vec::new();
+                for k in 0..n {
+                    v.push(rows[g / block * block + k / block][g % block * block + k % block]);
+                }
+                groups.push(self.cons(v));
+            }
+        }
+        let out = self.cons(groups);
+        self.goals.push(Goal::Equal(a[1], out));
+        Step::Done
+    }
+    fn aggregate(&mut self, args: &[Id], permutation: bool, p: &mut Pool) -> Step {
+        let idx = if permutation { 1 } else { 0 };
+        let cells = match self.list(args[idx]) {
+            List::Invalid => return Step::Fail,
+            List::Open => return Step::Wait,
+            List::Ready(xs) => xs,
+        };
+        if permutation {
+            let n = Word::small(cells.len());
+            if let Some(size) = self.num(args[0], p) {
+                if !size.same(n) {
+                    return Step::Fail;
+                }
+            } else {
+                self.assign(args[0], n);
+                return Step::Wait;
+            }
+        }
+        let mut seen = Vec::new();
+        let mut vars = Vec::new();
+        for &x in &cells {
+            let id = self.get(x);
+            if let Some(n) = self.num(id, p) {
+                if permutation
+                    && (p.negative(n) || n.same(zero()) || p.less(Word::small(cells.len()), n))
+                {
+                    return Step::Fail;
+                }
+                for &v in &seen {
+                    if n.same(v) {
+                        return Step::Fail;
+                    }
+                }
+                seen.push(n);
+            } else if self.free(id) {
+                if vars.contains(&id) {
+                    return Step::Fail;
+                }
+                vars.push(id);
+            } else {
+                return Step::Wait;
+            }
+        }
+        if vars.is_empty() {
+            Step::Done
+        } else {
+            Step::Wait
+        }
+    }
+
+    fn primitive(&mut self, f: &str, a: &[Id], p: &mut Pool) -> Option<Step> {
+        let ok = |holds: bool| if holds { Step::Done } else { Step::Fail };
+        match (f, a.len()) {
+            ("=", 2) => Some(self.equal(a[0], a[1], p)),
+            ("natural", 1) => Some(match self.num(a[0], p) {
+                Some(x) => ok(!p.negative(x)),
+                None if matches!(self.heap[self.get(a[0])], Term::Nil | Term::Cons(_, _)) => {
+                    Step::Fail
+                }
+                None => Step::Wait,
+            }),
+            ("label", 1) => Some(if self.num(a[0], p).is_some() {
+                Step::Done
+            } else {
+                Step::Wait
+            }),
+            ("<" | "<=" | ">" | ">=" | "!=" | "neq", 2) => {
+                if self.get(a[0]) == self.get(a[1]) {
+                    return Some(ok(f == "<=" || f == ">="));
+                }
+                let (Some(x), Some(y)) = (self.num(a[0], p), self.num(a[1], p)) else {
+                    return Some(Step::Wait);
+                };
+                Some(ok(match f {
+                    "<" => p.less(x, y),
+                    ">" => p.less(y, x),
+                    "<=" => !p.less(y, x),
+                    ">=" => !p.less(x, y),
+                    _ => !x.same(y),
+                }))
+            }
+            ("between", 3) => {
+                let (Some(l), Some(h), Some(x)) =
+                    (self.num(a[0], p), self.num(a[1], p), self.num(a[2], p))
+                else {
+                    return Some(Step::Wait);
+                };
+                Some(ok(!p.less(x, l) && !p.less(h, x)))
+            }
+            ("mod", 3) => {
+                let (Some(x), Some(m)) = (self.num(a[0], p), self.num(a[1], p)) else {
+                    return Some(Step::Wait);
+                };
+                if p.negative(x) || p.negative(m) || m.same(zero()) {
+                    return Some(Step::Fail);
+                }
+                let (_, r) = p.divide(x, m).unwrap();
+                self.assign(a[2], r);
+                Some(Step::Done)
+            }
+            ("all_distinct", 1) => Some(self.aggregate(a, false, p)),
+            ("permutation", 2) => Some(self.aggregate(a, true, p)),
+            ("column", 2) => Some(self.transpose(a, 0)),
+            ("boxes", 3) => {
+                let Some(b) = self.index(a[0], p) else {
+                    return Some(Step::Wait);
+                };
+                if b == 0 {
+                    return Some(Step::Fail);
+                }
+                Some(self.transpose(&a[1..], b))
+            }
+            ("length", 2) => match self.list(a[0]) {
+                List::Ready(xs) => {
+                    self.assign(a[1], Word::small(xs.len()));
+                    Some(Step::Done)
+                }
+                List::Invalid => Some(Step::Fail),
+                List::Open => {
+                    let Some(n) = self.index(a[1], p) else {
+                        return Some(Step::Wait);
+                    };
+                    if n > 100_000 {
+                        return Some(Step::Error("length limit".to_string()));
+                    }
+                    let xs = self.shape(&[n]);
+                    Some(self.equal(a[0], xs, p))
+                }
+            },
+            ("array", 2) => {
+                let List::Ready(xs) = self.list(a[0]) else {
+                    return Some(Step::Wait);
+                };
+                let mut dims = Vec::new();
+                let mut total = 1usize;
+                let mut power = 1usize;
+                // A declared shape can be inferred from a supplied rectangular
+                // value. The generated skeleton still checks every row.
+                let mut sample = Some(a[1]);
+                for x in xs {
+                    let mut width = None;
+                    if let Some(parent) = sample {
+                        match self.list(parent) {
+                            List::Ready(row) => {
+                                width = Some(row.len());
+                                sample = row.first().copied();
+                            }
+                            List::Invalid => return Some(Step::Fail),
+                            List::Open => sample = None,
+                        }
+                    }
+                    let n = if let Some(word) = self.num(x, p) {
+                        let Some(k) = word.index_value() else {
+                            return Some(Step::Fail);
+                        };
+                        k
+                    } else if let Some(k) = width {
+                        self.assign(x, Word::small(k));
+                        k
+                    } else {
+                        return Some(Step::Wait);
+                    };
+                    if dims.len() >= 64 || n > 100_000 || n > 0 && power > 100_000 / n {
+                        return Some(Step::Error("array size limit".to_string()));
+                    }
+                    power *= n;
+                    total += power;
+                    if total > 100_001 {
+                        return Some(Step::Error("array size limit".to_string()));
+                    }
+                    dims.push(n);
+                }
+                let start = self.heap.len();
+                let value = self.shape(&dims);
+                let end = self.heap.len();
+                for i in start..end {
+                    if self.free(i) {
+                        let test = self.push(Term::Call("natural".to_string(), vec![i]));
+                        self.goals.push(Goal::Run(test));
+                    }
+                }
+                self.goals.push(Goal::Equal(value, a[1]));
+                Some(Step::Done)
+            }
+            ("nth", 3) => {
+                let xs = match self.list(a[1]) {
+                    List::Ready(v) => v,
+                    List::Open => return Some(Step::Wait),
+                    List::Invalid => return Some(Step::Fail),
+                };
+                if let Some(i) = self.num(a[0], p) {
+                    let Some(n) = i.index_value() else {
+                        return Some(Step::Fail);
+                    };
+                    if n == 0 || n > xs.len() {
+                        return Some(Step::Fail);
+                    }
+                    return Some(self.equal(a[2], xs[n - 1], p));
+                }
+                let indices = (1..=xs.len()).collect();
+                Some(Step::Enumerate(a[0], indices, Some((a[2], xs))))
+            }
+            _ => None,
+        }
+    }
+    fn call(&mut self, id: Id, program: &Program, p: &mut Pool) -> Step {
+        let (name, args) = match self.heap[self.get(id)].clone() {
+            Term::Define(v, expr) => return self.equal(v, expr, p),
+            Term::Call(f, a) => (f, a),
+            Term::Apply(var, suffix) => match self.heap[self.get(var)].clone() {
+                Term::Call(f, mut prefix) => {
+                    prefix.extend(suffix);
+                    // Suspended callback constraints must be visible to propagation.
+                    self.heap[id] = Term::Call(f.clone(), prefix.clone());
+                    (f, prefix)
+                }
+                Term::Free => return Step::Wait,
+                _ => return Step::Fail,
+            },
+            _ => return Step::Error("expected a relation or an equation".to_string()),
+        };
+        if let Some(out) = self.primitive(&name, &args, p) {
+            return out;
+        }
+        if args.len() == 2 {
+            if let Some(index) = self.index(args[0], p) {
+                if let Some((v, line)) = crate::recurrence::accelerated(program, &name, index, p) {
+                    self.calls.push((line, id));
+                    self.assign(args[1], v);
+                    return Step::Done;
+                }
+            }
+        }
+        let mut found = false;
+        let mut alternatives = Vec::new();
+        for clause in &program.clauses {
+            if clause.name != name || args.len() != clause.head.len() {
+                continue;
+            }
+            found = true;
+            // Index closed head arguments before allocating the local frame.
+            let mut fits = true;
+            for (j, &h) in clause.head.iter().enumerate() {
+                let v = self.get(args[j]);
+                match (&clause.nodes[h], &self.heap[v]) {
+                    (Term::Num(x), Term::Num(y)) if !x.same(*y) => fits = false,
+                    (Term::Cons(_, _), Term::Nil)
+                    | (Term::Nil, Term::Cons(_, _))
+                    | (Term::Num(_), Term::Nil | Term::Cons(_, _))
+                    | (Term::Nil | Term::Cons(_, _), Term::Num(_)) => fits = false,
+                    _ => (),
+                }
+            }
+            if fits {
+                alternatives.push(clause);
+            }
+        }
+        if !found {
+            return Step::Error(format!("undefined relation {}/{}", name, args.len()));
+        }
+        if alternatives.is_empty() {
+            return Step::Fail;
+        }
+        if alternatives.len() == 1 {
+            self.enter(alternatives[0], &args, id);
+            return Step::Done;
+        }
+        let mut forks = Vec::new();
+        for clause in alternatives {
+            let mut s = self.clone();
+            s.enter(clause, &args, id);
+            forks.push(s);
+        }
+        Step::Fork(forks)
+    }
+    fn enter(&mut self, c: &Clause, args: &[Id], id: Id) {
+        let off = self.heap.len();
+        self.calls.push((c.line, id));
+        for t in &c.nodes {
+            self.heap.push(t.shift(off));
+        }
+        for &g in c.body.iter().rev() {
+            self.goals.push(Goal::Run(g + off));
+        }
+        for j in (0..args.len()).rev() {
+            self.goals.push(Goal::Equal(c.head[j] + off, args[j]));
+        }
+    }
+
+    fn render(&self, id: Id, p: &mut Pool, depth: usize) -> Option<String> {
+        if depth > 128 {
+            return None;
+        }
+        if let Some(w) = self.num(id, p) {
+            return Some(p.show(w));
+        }
+        match &self.heap[self.get(id)] {
+            Term::Nil | Term::Cons(_, _) => {
+                let List::Ready(xs) = self.list(id) else {
+                    return None;
+                };
+                let mut out = String::from("[");
+                for (i, v) in xs.into_iter().enumerate() {
+                    if i != 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(&self.render(v, p, depth + 1)?);
+                }
+                out.push(']');
+                Some(out)
+            }
+            Term::Call(f, args) if !arithmetic(f) => {
+                let mut s = f.clone();
+                s.push('(');
+                for (i, &j) in args.iter().enumerate() {
+                    if i != 0 {
+                        s.push_str(", ");
+                    }
+                    s.push_str(&self.render(j, p, depth + 1)?);
+                }
+                s.push(')');
+                Some(s)
+            }
+            Term::Apply(f, args) => {
+                let Term::Call(name, pre) = &self.heap[self.get(*f)] else {
+                    return None;
+                };
+                let mut s = name.clone();
+                s.push('(');
+                for (i, &j) in pre.iter().chain(args.iter()).enumerate() {
+                    if i != 0 {
+                        s.push_str(", ");
+                    }
+                    s.push_str(&self.render(j, p, depth + 1)?);
+                }
+                s.push(')');
+                Some(s)
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Domain {
+    // A computed value may be negative. An upper bound alone does
+    // not give it a finite natural domain.
+    low: Option<usize>,
+    high: usize,
+    excluded: Vec<usize>,
+}
+impl Domain {
+    fn lower(&mut self, n: usize) {
+        self.low = Some(self.low.unwrap_or(0).max(n));
+    }
+    fn allows(&self, n: usize) -> bool {
+        self.low.unwrap_or(0) <= n && n <= self.high && !self.excluded.contains(&n)
+    }
+}
+
+impl State {
+    // A discarded numeric result (for instance 0 * (u + 1)) must not
+    // turn a closed answer into "unresolved". A list of total definitions
+    // can always be satisfied if each output is fresh even after aliasing.
+    // Render still requires the query itself to be ground.
+    fn only_unused_definitions(&self) -> bool {
+        let mut seen = vec![false; self.heap.len()];
+        for job in &self.delayed {
+            let Goal::Run(i) = *job else {
+                return false;
+            };
+            let Term::Define(output, rhs) = self.heap[i] else {
+                return false;
+            };
+            let Term::Call(op, args) = &self.heap[rhs] else {
+                return false;
+            };
+            if !matches!(op.as_str(), "+" | "-" | "*" | "=") || args.len() != 2 {
+                return false;
+            }
+            for &a in args {
+                let id = self.get(a);
+                if !matches!(self.heap[id], Term::Free | Term::Num(_)) {
+                    return false;
+                }
+                seen[id] = true;
+            }
+            let id = self.get(output);
+            if !self.free(id) || seen[id] {
+                return false;
+            }
+            seen[id] = true;
+        }
+        true
+    }
+
+    // Collect finite domains after deterministic goals reach a fixed point.
+    // A permutation is a complete all-different group over 1..n.
+    fn choose(&mut self, p: &mut Pool) -> Step {
+        let mut bounds = vec![
+            Domain {
+                low: Some(0),
+                high: usize::MAX,
+                excluded: Vec::new()
+            };
+            self.heap.len()
+        ];
+        // Give finite input domains priority over inverting a square.
+        // Otherwise taking only the principal root of (x-5)^2 loses x=2.
+        let mut square = None;
+        for job in &self.delayed {
+            let Goal::Run(i) = *job else {
+                continue;
+            };
+            let Term::Define(v, expr) = self.heap[i] else {
+                continue;
+            };
+            bounds[self.get(v)].low = None;
+            let Term::Call(f, a) = &self.heap[expr] else {
+                continue;
+            };
+            if a.len() == 2
+                && self.free(a[0])
+                && ((f == "*" && self.get(a[0]) == self.get(a[1]))
+                    || (f == "**" && self.index(a[1], p) == Some(2)))
+            {
+                if let Some(target) = self.num(v, p) {
+                    square = Some((a[0], target));
+                }
+            }
+        }
+        let mut groups = Vec::new();
+        for job in &self.delayed {
+            let Goal::Run(i) = *job else {
+                continue;
+            };
+            let Term::Call(name, a) = &self.heap[self.get(i)] else {
+                continue;
+            };
+            match name.as_str() {
+                "natural" => bounds[self.get(a[0])].lower(0),
+                "between" => {
+                    let (Some(l), Some(h)) = (self.index(a[0], p), self.index(a[1], p)) else {
+                        continue;
+                    };
+                    let d = &mut bounds[self.get(a[2])];
+                    d.lower(l);
+                    d.high = d.high.min(h);
+                }
+                ">" | "<" | ">=" | "<=" | "!=" | "neq" => {
+                    let (v, n, rev) = if self.free(a[0]) {
+                        (a[0], a[1], false)
+                    } else {
+                        (a[1], a[0], true)
+                    };
+                    let Some(b) = self.index(n, p) else {
+                        continue;
+                    };
+                    let d = &mut bounds[self.get(v)];
+                    let strict = name == "<" || name == ">";
+                    if name == "!=" || name == "neq" {
+                        d.excluded.push(b);
+                    } else if (name == "<" || name == "<=") != rev {
+                        if strict && b == 0 {
+                            if d.low.is_some() {
+                                return Step::Fail;
+                            }
+                            continue;
+                        }
+                        d.high = d.high.min(b - if strict { 1 } else { 0 });
+                    } else {
+                        d.lower(b.saturating_add(if strict { 1 } else { 0 }));
+                    }
+                }
+                "all_distinct" | "permutation" => {
+                    let perm = name == "permutation";
+                    let List::Ready(xs) = self.list(a[if perm { 1 } else { 0 }]) else {
+                        continue;
+                    };
+                    let mut free = Vec::new();
+                    let mut used = Vec::new();
+                    for &id in &xs {
+                        if self.free(id) {
+                            free.push(self.get(id));
+                        } else if let Some(v) = self.index(id, p) {
+                            used.push(v);
+                        }
+                    }
+                    for &id in &free {
+                        let d = &mut bounds[id];
+                        if perm {
+                            d.lower(1);
+                            d.high = d.high.min(xs.len());
+                        }
+                        d.excluded.extend_from_slice(&used);
+                    }
+                    if perm && used.len() + free.len() == xs.len() {
+                        groups.push((free, used, xs.len()));
+                    }
+                }
+                _ => (),
+            }
+        }
+        // Hidden singles are forced by the coverage half of permutation.
+        for (free, used, n) in &groups {
+            for v in 1..=*n {
+                if used.contains(&v) {
+                    continue;
+                }
+                let mut possible = 0;
+                let mut at = 0;
+                for &id in free {
+                    if bounds[id].allows(v) {
+                        at = id;
+                        possible += 1;
+                    }
+                }
+                if possible == 0 {
+                    return Step::Fail;
+                }
+                if possible == 1 {
+                    self.assign(at, Word::small(v));
+                    return Step::Done;
+                }
+            }
+        }
+        let mut best = usize::MAX;
+        let mut candidates = Vec::new();
+        for (i, d) in bounds.iter().enumerate() {
+            if !matches!(self.heap[i], Term::Free) {
+                continue;
+            }
+            let Some(low) = d.low else {
+                continue;
+            };
+            if low > d.high {
+                return Step::Fail;
+            }
+            if d.high == usize::MAX || d.high - low > 100_000 {
+                continue;
+            }
+            let mut values = Vec::new();
+            for v in low..=d.high {
+                if d.allows(v) {
+                    values.push(v);
+                }
+                if best != usize::MAX && values.len() >= candidates.len() {
+                    break;
+                }
+            }
+            if values.is_empty() {
+                return Step::Fail;
+            }
+            if values.len() == 1 {
+                self.assign(i, Word::small(values[0]));
+                return Step::Done;
+            }
+            if best == usize::MAX || values.len() < candidates.len() {
+                best = i;
+                candidates = values;
+            }
+        }
+        if let Some((id, target)) = square {
+            if best == usize::MAX || bounds[self.get(id)].low.is_some() {
+                let Some(root) = p.square_root(target) else {
+                    return Step::Fail;
+                };
+                self.assign(id, root);
+                return Step::Done;
+            }
+        }
+        if best == usize::MAX {
+            if self.only_unused_definitions() {
+                self.delayed.clear();
+                return Step::Done;
+            }
+            return Step::Wait;
+        }
+        Step::Enumerate(best, candidates, None)
+    }
+}
+
+pub fn solve(
+    prog: &Program,
+    query: &Query,
+    p: &mut Pool,
+    witness: bool,
+    mut budget: usize,
+) -> Result<String, String> {
+    let mut goals = vec![Goal::Run(query.root)];
+    goals.extend(query.setup.iter().rev().map(|&id| Goal::Run(id)));
+    let initial = State {
+        heap: query.nodes.clone(),
+        goals,
+        delayed: Vec::new(),
+        changed: false,
+        calls: Vec::new(),
+    };
+    // A suspended domain owns one snapshot. Branches are instantiated
+    // on demand, so between(1,100000,x) doesn't copy the heap 100000 times.
+    let mut stack = vec![(initial, None::<(Id, Vec<usize>, Option<(Id, Vec<Id>)>)>)];
+    let mut out = String::new();
+    let mut unresolved = false;
+    while let Some((mut s, choice)) = stack.pop() {
+        if let Some((id, mut values, lookup)) = choice {
+            let Some(n) = values.pop() else {
+                continue;
+            };
+            let extra = lookup.as_ref().map(|(v, xs)| Goal::Equal(*v, xs[n - 1]));
+            if !values.is_empty() {
+                stack.push((s.clone(), Some((id, values, lookup))));
+            }
+            s.assign(id, Word::small(n));
+            if let Some(g) = extra {
+                s.goals.push(g);
+            }
+        }
+        loop {
+            if budget == 0 || s.heap.len() > 2_000_000 || stack.len() > 10_000 {
+                out.push_str("budget_exhausted\n");
+                return Ok(out);
+            }
+            budget -= 1;
+            let job = s.goals.pop();
+            let step = match job {
+                Some(Goal::Run(id)) => s.call(id, prog, p),
+                Some(Goal::Equal(a, b)) => s.equal(a, b, p),
+                None if !s.delayed.is_empty() => {
+                    if s.changed {
+                        s.changed = false;
+                        while let Some(g) = s.delayed.pop() {
+                            s.goals.push(g);
+                        }
+                        continue;
+                    }
+                    s.choose(p)
+                }
+                None => {
+                    if let Some(answer) = s.render(query.root, p, 0) {
+                        out.push_str(&answer);
+                        out.push('\n');
+                        if witness {
+                            for &(line, id) in &s.calls {
+                                if line == 0 {
+                                    continue;
+                                }
+                                if let Some(fact) = s.render(id, p, 0) {
+                                    out.push_str(&format!("  line {}  {}\n", line, fact));
+                                }
+                            }
+                        }
+                        if !query.all {
+                            return Ok(out);
+                        }
+                    } else {
+                        unresolved = true;
+                    }
+                    break;
+                }
+            };
+            match step {
+                Step::Done => (),
+                Step::Fail => break,
+                Step::Error(msg) => return Err(msg),
+                Step::Wait => {
+                    if let Some(g) = job {
+                        s.delayed.push(g);
+                    } else {
+                        unresolved = true;
+                        break;
+                    }
+                }
+                Step::Enumerate(id, mut values, lookup) => {
+                    values.reverse();
+                    stack.push((s, Some((id, values, lookup))));
+                    break;
+                }
+                Step::Fork(mut branches) => {
+                    while let Some(child) = branches.pop() {
+                        stack.push((child, None));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    if unresolved {
+        out.push_str("unresolved\n");
+    } else if out.is_empty() {
+        out.push_str("no_answer\n");
+    }
+    Ok(out)
+}

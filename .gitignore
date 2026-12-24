@@ -1,0 +1,9 @@
+/target/
+/proof/target/
+/bazel-*
+/artifacts/
+/logs/
+
+/.rattle
+.DS_Store
+__pycache__/

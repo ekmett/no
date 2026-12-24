@@ -1,0 +1,17 @@
+# No names for intermediate arithmetic values are required.
+defrel shifted(x) do
+  between(2,4,x+1)
+end
+
+defrel square_after_shift(x) do
+  (x+1)*(x+1) = 9
+end
+
+defrel two_roots(x) do
+  between(0,10,x)
+  (x-5)**2 = 9
+end
+
+query all shifted(_)
+query square_after_shift(_)
+query all two_roots(_)

@@ -1,0 +1,26 @@
+# The seventeen clues are the entire input. Every underscore is fresh.
+defrel puzzle(rows) do
+  rows = [
+    [_,_,_, _,_,_, _,_,_],
+    [_,_,_, _,_,3, _,8,5],
+    [_,_,1, _,2,_, _,_,_],
+    [_,_,_, 5,_,7, _,_,_],
+    [_,_,4, _,_,_, 1,_,_],
+    [_,9,_, _,_,_, _,_,_],
+    [5,_,_, _,_,_, _,7,3],
+    [_,_,2, _,1,_, _,_,_],
+    [_,_,_, _,4,_, _,_,9]
+  ]
+  sudoku(rows,3)
+end
+
+defrel sudoku(rows,b) do
+  n = b ** 2
+  array([n,n],rows)
+  column(rows,cols)
+  boxes(b,rows,blocks)
+  each(rows,permutation(n))
+  each(cols,permutation(n))
+  each(blocks,permutation(n))
+end
+query puzzle(_)

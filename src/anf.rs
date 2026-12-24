@@ -1,0 +1,119 @@
+// Lower arithmetic to a set of local equations in first-use order.
+// This pass works on one clause or query at a time. An expression key uses
+// operand IDs, so two syntactically identical anonymous variables stay fresh.
+use crate::frontend::{Id, Term};
+use crate::number::{Pool, Word};
+use std::collections::HashMap;
+
+pub fn arithmetic(name: &str) -> bool {
+    matches!(name, "+" | "-" | "*" | "/" | "%" | "**" | "reify" | "=")
+}
+
+// The parser emits operands before their users, except a callback can be
+// named later. Allocate all source variables first to handle that case.
+// A top-level equality is a unification goal. A nested equality is numeric.
+pub fn normalize(nodes: &mut Vec<Term>, head: &mut [Id], goals: &mut Vec<Id>) {
+    let source = std::mem::take(nodes);
+    let mut ids = vec![0; source.len()];
+    let mut is_goal = vec![false; source.len()];
+    for &g in goals.iter() {
+        is_goal[g] = true;
+    }
+    goals.clear();
+    for (old, node) in source.iter().enumerate() {
+        if matches!(node, Term::Free) {
+            ids[old] = nodes.len();
+            nodes.push(Term::Free);
+        }
+    }
+    let mut constants = HashMap::<Word, Id>::new();
+    let mut values = HashMap::<(String, Vec<Id>), Id>::new();
+    for (old, node) in source.into_iter().enumerate() {
+        let value = match node {
+            Term::Free => continue,
+            Term::Num(n) => {
+                if let Some(&i) = constants.get(&n) {
+                    ids[old] = i;
+                    continue;
+                }
+                constants.insert(n, nodes.len());
+                Term::Num(n)
+            }
+            Term::Nil => Term::Nil,
+            Term::Cons(a, b) => Term::Cons(ids[a], ids[b]),
+            Term::Apply(f, args) => Term::Apply(ids[f], args.iter().map(|i| ids[*i]).collect()),
+            Term::Call(name, args) => {
+                let args: Vec<_> = args.iter().map(|i| ids[*i]).collect();
+                if !is_goal[old] && arithmetic(&name) {
+                    let key = (name, args);
+                    if let Some(&i) = values.get(&key) {
+                        ids[old] = i;
+                    } else {
+                        let temp = nodes.len();
+                        ids[old] = temp;
+                        nodes.push(Term::Free);
+                        let expr = nodes.len();
+                        nodes.push(Term::Call(key.0.clone(), key.1.clone()));
+                        goals.push(nodes.len());
+                        nodes.push(Term::Define(temp, expr));
+                        values.insert(key, temp);
+                    }
+                    continue;
+                }
+                Term::Call(name, args)
+            }
+            Term::Link(_) | Term::Define(_, _) => unreachable!(),
+        };
+        ids[old] = nodes.len();
+        if is_goal[old] {
+            goals.push(nodes.len());
+        }
+        nodes.push(value);
+    }
+    for id in head {
+        *id = ids[*id];
+    }
+}
+
+// Print the compiled template, never a runtime heap or a witness. IDs are
+// local and the same spelling can have different IDs in two clauses.
+fn term(nodes: &[Term], id: Id, pool: &Pool) -> String {
+    let call = |name: &str, args: &[Id]| {
+        let mut s = format!("{}(", name);
+        for (i, &a) in args.iter().enumerate() {
+            if i > 0 {
+                s.push_str(", ");
+            }
+            s.push_str(&term(nodes, a, pool));
+        }
+        s.push(')');
+        s
+    };
+    match &nodes[id] {
+        Term::Free => format!("%{}", id),
+        Term::Num(n) => pool.show(*n),
+        Term::Nil => "[]".to_string(),
+        Term::Cons(a, b) => format!("[{} | {}]", term(nodes, *a, pool), term(nodes, *b, pool)),
+        Term::Define(x, rhs) => format!("%{} := {}", x, term(nodes, *rhs, pool)),
+        Term::Call(f, args) => call(f, args),
+        Term::Apply(f, args) => call(&format!("%{}", f), args),
+        Term::Link(_) => unreachable!(),
+    }
+}
+
+pub fn dump(program: &crate::frontend::Program, pool: &Pool) {
+    for c in &program.clauses {
+        let args: Vec<_> = c.head.iter().map(|&a| term(&c.nodes, a, pool)).collect();
+        println!("{}({})", c.name, args.join(", "));
+        for &g in &c.body {
+            println!("  {}", term(&c.nodes, g, pool));
+        }
+    }
+    for q in &program.queries {
+        println!("{}", if q.all { "query all" } else { "query" });
+        for &g in &q.setup {
+            println!("  {}", term(&q.nodes, g, pool));
+        }
+        println!("  {}", term(&q.nodes, q.root, pool));
+    }
+}

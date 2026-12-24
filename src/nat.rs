@@ -1,0 +1,172 @@
+// Canonical little-endian base-2^32 naturals. Zero has no digits.
+// Only the digit and its carry are fixed-width. No external bigint library.
+#[derive(Clone)]
+pub struct Nat(Vec<u32>);
+
+impl Nat {
+    pub fn zero() -> Self {
+        Nat(Vec::new())
+    }
+
+    pub fn word(x: u32) -> Self {
+        if x == 0 {
+            Self::zero()
+        } else {
+            Nat(vec![x])
+        }
+    }
+
+    pub fn from_digits(mut digits: Vec<u32>) -> Self {
+        while digits.last() == Some(&0) {
+            digits.pop();
+        }
+        Nat(digits)
+    }
+
+    pub fn parse(s: &str) -> Self {
+        let mut n = Self::zero();
+        assert!(!s.is_empty());
+        for &b in s.as_bytes() {
+            assert!(b.is_ascii_digit());
+            n = n.mul(&Self::word(10)).add(&Self::word((b - b'0') as u32));
+        }
+        n
+    }
+
+    pub fn digits(&self) -> &[u32] {
+        &self.0
+    }
+
+    fn digit(&self, i: usize) -> u64 {
+        if i < self.0.len() {
+            self.0[i] as u64
+        } else {
+            0
+        }
+    }
+
+    pub fn same(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+
+    pub fn smaller(&self, other: &Self) -> bool {
+        let mut i = self.0.len();
+        if i != other.0.len() {
+            return i < other.0.len();
+        }
+        while i != 0 {
+            i -= 1;
+            if self.0[i] != other.0[i] {
+                return self.0[i] < other.0[i];
+            }
+        }
+        false
+    }
+
+    pub fn add(&self, b: &Self) -> Self {
+        let mut d = Vec::new();
+        let mut carry: u64 = 0;
+        let mut i = 0;
+        while i < self.0.len() || i < b.0.len() {
+            let s = self.digit(i) + b.digit(i) + carry;
+            d.push(s as u32);
+            carry = s >> 32;
+            i += 1;
+        }
+        if carry != 0 {
+            d.push(carry as u32);
+        }
+        Nat(d)
+    }
+
+    // Compute |self-b| without ever subtracting a larger unsigned value.
+    pub fn gap(&self, b: &Self) -> Self {
+        let (hi, lo) = if self.smaller(b) {
+            (b, self)
+        } else {
+            (self, b)
+        };
+        let mut d = Vec::new();
+        let mut borrow: u64 = 0;
+        for i in 0..hi.0.len() {
+            let v = (1u64 << 32) + hi.digit(i) - lo.digit(i) - borrow;
+            d.push(v as u32);
+            borrow = 1 - (v >> 32);
+        }
+        assert!(borrow == 0);
+        Self::from_digits(d)
+    }
+
+    pub fn mul(&self, b: &Self) -> Self {
+        if self.0.is_empty() || b.0.is_empty() {
+            return Self::zero();
+        }
+        let mut d = vec![0u32; self.0.len() + b.0.len()];
+        for i in 0..self.0.len() {
+            let mut carry: u64 = 0;
+            for j in 0..b.0.len() {
+                // (B-1)^2 + (B-1) + (B-1) = B^2-1, B = 2^32.
+                let v = self.digit(i) * b.digit(j) + d[i + j] as u64 + carry;
+                d[i + j] = v as u32;
+                carry = v >> 32;
+            }
+            d[i + b.0.len()] = carry as u32;
+        }
+        Self::from_digits(d)
+    }
+
+    pub fn decimal(&self) -> String {
+        if self.0.is_empty() {
+            return String::from("0");
+        }
+        let mut d = self.0.clone();
+        let mut reversed = Vec::new();
+        while !d.is_empty() {
+            let mut rem: u64 = 0;
+            let mut i = d.len();
+            while i > 0 {
+                i -= 1;
+                let cur = (rem << 32) + d[i] as u64;
+                d[i] = (cur / 10) as u32;
+                rem = cur % 10;
+            }
+            reversed.push((b'0' + rem as u8) as char);
+            while d.last() == Some(&0) {
+                d.pop();
+            }
+        }
+        let mut result = String::new();
+        while let Some(c) = reversed.pop() {
+            result.push(c);
+        }
+        result
+    }
+}
+
+impl Nat {
+    // Binary long division. Exact inversion of multiplication and the
+    // Euclidean remainder relation use this for values wider than a word.
+    pub fn divide(&self, d: &Self) -> (Self, Self) {
+        assert!(!d.0.is_empty());
+        let mut q = vec![0u32; self.0.len()];
+        let mut r = Self::zero();
+        let mut i = self.0.len() * 32;
+        while i > 0 {
+            i -= 1;
+            let mut carry = (self.0[i / 32] >> (i % 32)) & 1;
+            for digit in &mut r.0 {
+                let hi = *digit >> 31;
+                *digit = (*digit << 1) | carry;
+                carry = hi;
+            }
+            if carry != 0 {
+                r.0.push(carry);
+            }
+            if !r.smaller(d) {
+                r = r.gap(d);
+                q[i / 32] |= 1u32 << (i % 32);
+            }
+        }
+        (Self::from_digits(q), r)
+    }
+}

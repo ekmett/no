@@ -1,0 +1,44 @@
+defrel square(x, y) do
+  y = x * x
+end
+
+defrel plus(k, x, y) do
+  y = x + k
+end
+
+defrel pick(1, 10)
+defrel pick(2, 20)
+defrel pick(3, 30)
+defrel pick(4, 40)
+
+defrel total([], 0)
+defrel total([h | t], n) do
+  total(t, rest)
+  n = h + rest
+end
+
+defrel fact(0, 1)
+defrel fact(n, v) do
+  n > 0
+  fact(n-1, z)
+  v = n * z
+end
+
+defrel triples(a,b,c) do
+  between(1, 10, a)
+  between(1, 10, b)
+  between(1, 10, c)
+  a < b
+  b < c
+  a*a + b*b = c*c
+end
+
+query square(12, _)
+query square(12, 145)
+query plus(3, _, 9)
+query all pick(_, _)
+query total([3,4,5], _)
+query map([1,2,3], plus(10), _)
+query all append(_, _, [1,2,3])
+query fact(10, _)
+query all triples(_,_,_)

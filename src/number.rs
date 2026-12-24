@@ -1,0 +1,346 @@
+// Private execution words: no raw code is accepted from another pool.
+// A frozen tape contains addresses into *its* value store only. Serialize the
+// mathematical values, never the addresses. This evaluator is single-threaded.
+use crate::nat::Nat;
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Word([u64; 4]);
+
+pub fn zero() -> Word {
+    Word([0; 4])
+}
+pub fn one() -> Word {
+    Word([1, 0, 0, 0])
+}
+
+impl Word {
+    fn escaped(self) -> bool {
+        self.0[1] == u64::MAX && self.0[2] == u64::MAX && self.0[3] == u64::MAX
+    }
+    fn index(i: usize) -> Self {
+        Word([i as u64, u64::MAX, u64::MAX, u64::MAX])
+    }
+
+    fn inline(n: &Nat) -> Option<Self> {
+        let limbs = n.digits();
+        if limbs.len() > 8 {
+            return None;
+        }
+        let mut out = zero();
+        for (i, &limb) in limbs.iter().enumerate() {
+            out.0[i / 2] |= (limb as u64) << ((i % 2) * 32);
+        }
+        if out.escaped() {
+            None
+        } else {
+            Some(out)
+        }
+    }
+    fn unpack(self) -> Nat {
+        assert!(!self.escaped());
+        let mut digits = Vec::new();
+        for i in 0..4 {
+            digits.push(self.0[i] as u32);
+            digits.push((self.0[i] >> 32) as u32);
+        }
+        Nat::from_digits(digits)
+    }
+    fn less(self, b: Self) -> bool {
+        let mut i = 4;
+        while i > 0 {
+            i -= 1;
+            if self.0[i] != b.0[i] {
+                return self.0[i] < b.0[i];
+            }
+        }
+        false
+    }
+    fn add(self, b: Self) -> Option<Self> {
+        let mut z = zero();
+        let mut c = 0u128;
+        for k in 0..4 {
+            c += self.0[k] as u128 + b.0[k] as u128;
+            z.0[k] = c as u64;
+            c >>= 64;
+        }
+        if c != 0 || z.escaped() {
+            None
+        } else {
+            Some(z)
+        }
+    }
+    fn gap(self, b: Self) -> Self {
+        let (x, y) = if self.less(b) { (b, self) } else { (self, b) };
+        let mut z = zero();
+        let mut borrow = 0u128;
+        for i in 0..4 {
+            let v = (1u128 << 64) + x.0[i] as u128 - y.0[i] as u128 - borrow;
+            z.0[i] = v as u64;
+            borrow = 1 - (v >> 64);
+        }
+        z
+    }
+    fn mul(self, b: Self) -> Option<Self> {
+        let mut z = zero();
+        for i in 0..4 {
+            if self.0[i] == 0 {
+                continue;
+            }
+            let mut c = 0u128;
+            for j in 0..4 {
+                if i + j >= 4 {
+                    if b.0[j] != 0 {
+                        return None;
+                    }
+                } else {
+                    c += self.0[i] as u128 * b.0[j] as u128 + z.0[i + j] as u128;
+                    z.0[i + j] = c as u64;
+                    c >>= 64;
+                }
+            }
+            if c != 0 {
+                return None;
+            }
+        }
+        if z.escaped() {
+            None
+        } else {
+            Some(z)
+        }
+    }
+}
+
+struct Big {
+    negative: bool,
+    value: Nat,
+    next: Option<usize>,
+}
+pub struct Pool {
+    values: Vec<Big>,
+    buckets: HashMap<u64, usize>,
+}
+impl Pool {
+    pub fn new() -> Self {
+        let mut p = Self {
+            values: Vec::new(),
+            buckets: HashMap::new(),
+        };
+        // A cached ordinary integer, with no dependence on q.
+        let neg_one = p.signed(&Nat::word(1), true);
+        assert!(neg_one.0 == Word::index(0).0);
+        p
+    }
+
+    fn signed(&mut self, n: &Nat, negative: bool) -> Word {
+        if n.digits().is_empty() {
+            return zero();
+        }
+        if !negative {
+            if let Some(w) = Word::inline(n) {
+                return w;
+            }
+        }
+        let mut h = 0xcbf29ce484222325u64;
+        for &limb in n.digits() {
+            h = (h ^ limb as u64).wrapping_mul(0x100000001b3);
+        }
+        self.intern(n, negative, h)
+    }
+    // A fingerprint only selects a bucket. Full canonical limb comparison
+    // is required, including when a collision was chosen deliberately.
+    fn intern(&mut self, n: &Nat, negative: bool, h: u64) -> Word {
+        let head = self.buckets.get(&h).copied();
+        let mut walk = head;
+        while let Some(i) = walk {
+            let b = &self.values[i];
+            if b.negative == negative && b.value.same(n) {
+                return Word::index(i);
+            }
+            walk = b.next;
+        }
+        let i = self.values.len();
+        self.values.push(Big {
+            value: n.clone(),
+            negative,
+            next: head,
+        });
+        self.buckets.insert(h, i);
+        Word::index(i)
+    }
+    pub fn negative(&self, w: Word) -> bool {
+        w.escaped() && self.values[w.0[0] as usize].negative
+    }
+    fn magnitude(&self, w: Word) -> Nat {
+        if w.escaped() {
+            self.values[w.0[0] as usize].value.clone()
+        } else {
+            w.unpack()
+        }
+    }
+    pub fn add(&mut self, dst: &mut Word, b: Word) {
+        if b.0 == zero().0 {
+            return;
+        }
+        if dst.0 == zero().0 {
+            *dst = b;
+            return;
+        }
+        if !dst.escaped() && !b.escaped() {
+            if let Some(v) = dst.add(b) {
+                *dst = v;
+                return;
+            }
+        }
+        self.combine(dst, b, false);
+    }
+    pub fn sub(&mut self, dst: &mut Word, b: Word) {
+        if dst.0 == b.0 {
+            *dst = zero();
+            return;
+        }
+        if !dst.escaped() && !b.escaped() && !dst.less(b) {
+            *dst = dst.gap(b);
+            return;
+        }
+        self.combine(dst, b, true);
+    }
+    fn combine(&mut self, dst: &mut Word, b: Word, subtract: bool) {
+        let x = self.magnitude(*dst);
+        let y = self.magnitude(b);
+        let sx = self.negative(*dst);
+        let sy = self.negative(b) != subtract;
+        *dst = if sx == sy {
+            self.signed(&x.add(&y), sx)
+        } else {
+            self.signed(&x.gap(&y), if x.smaller(&y) { sy } else { sx })
+        };
+    }
+    pub fn mul(&mut self, dst: &mut Word, b: Word) {
+        if dst.0 == zero().0 || b.0 == zero().0 {
+            *dst = zero();
+            return;
+        }
+        if b.0 == one().0 {
+            return;
+        }
+        if dst.0 == one().0 {
+            *dst = b;
+            return;
+        }
+        if !dst.escaped() && !b.escaped() {
+            if let Some(v) = dst.mul(b) {
+                *dst = v;
+                return;
+            }
+        }
+        let n = self.magnitude(*dst).mul(&self.magnitude(b));
+        *dst = self.signed(&n, self.negative(*dst) != self.negative(b));
+    }
+    pub fn integer(&mut self, token: &str) -> Word {
+        let minus = token.starts_with('-');
+        let digits = if minus { &token[1..] } else { token };
+        if let Ok(x) = digits.parse::<u64>() {
+            if !minus || x == 0 {
+                return Word::small(x as usize);
+            }
+            if x == 1 {
+                return Word::index(0);
+            }
+        }
+        let n = Nat::parse(digits);
+        self.signed(&n, minus)
+    }
+    pub fn show(&self, n: Word) -> String {
+        if let Some(x) = n.index_value() {
+            return x.to_string();
+        }
+        let mut s = String::new();
+        if self.negative(n) {
+            s.push('-');
+        }
+        s.push_str(&self.magnitude(n).decimal());
+        s
+    }
+}
+
+impl Word {
+    pub fn small(n: usize) -> Self {
+        Word([n as u64, 0, 0, 0])
+    }
+    pub fn index_value(self) -> Option<usize> {
+        if self.0[1] == 0 && self.0[2] == 0 && self.0[3] == 0 {
+            Some(self.0[0] as usize)
+        } else {
+            None
+        }
+    }
+    pub fn same(self, b: Self) -> bool {
+        self.0 == b.0
+    }
+}
+
+impl Pool {
+    pub fn less(&self, a: Word, b: Word) -> bool {
+        if !a.escaped() && !b.escaped() {
+            return a.less(b);
+        }
+        let left = self.negative(a);
+        if left != self.negative(b) {
+            return left;
+        }
+        if left {
+            self.magnitude(b).smaller(&self.magnitude(a))
+        } else {
+            self.magnitude(a).smaller(&self.magnitude(b))
+        }
+    }
+    pub fn divide(&mut self, a: Word, b: Word) -> Option<(Word, Word)> {
+        if b.same(zero()) {
+            return None;
+        }
+        if let (Some(x), Some(y)) = (a.index_value(), b.index_value()) {
+            return Some((Word::small(x / y), Word::small(x % y)));
+        }
+        let (q, r) = self.magnitude(a).divide(&self.magnitude(b));
+        let minus = self.negative(a) != self.negative(b);
+        let mut quo = self.signed(&q, minus);
+        if self.negative(a) && !r.digits().is_empty() {
+            if self.negative(b) {
+                self.add(&mut quo, one())
+            } else {
+                self.sub(&mut quo, one())
+            }
+            let residual = self.magnitude(b).gap(&r);
+            return Some((quo, self.signed(&residual, false)));
+        }
+        Some((quo, self.signed(&r, false)))
+    }
+}
+
+// Exact nonnegative root for repeated operands such as x*x = 144.
+// The descending trial bits work at any limb width, with no float conversion.
+impl Pool {
+    pub fn square_root(&mut self, n: Word) -> Option<Word> {
+        if self.negative(n) {
+            return None;
+        }
+        let value = self.magnitude(n);
+        let mut root = Nat::zero();
+        let mut bit = value.digits().len() * 16;
+        while bit > 0 {
+            bit -= 1;
+            let mut digits = vec![0u32; bit / 32 + 1];
+            digits[bit / 32] = 1 << (bit % 32);
+            let candidate = root.add(&Nat::from_digits(digits));
+            if !value.smaller(&candidate.mul(&candidate)) {
+                root = candidate;
+            }
+        }
+        if root.mul(&root).same(&value) {
+            Some(self.signed(&root, false))
+        } else {
+            None
+        }
+    }
+}

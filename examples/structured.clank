@@ -1,0 +1,27 @@
+defrel tree(0,0)
+defrel tree([l,r],n) do
+  tree(l,a)
+  tree(r,b)
+  n = 1+a+b
+end
+
+defrel red(0,0)
+defrel red(1,1)
+defrel red([[1,x],_],v) do red(x,v) end
+defrel red([[[0,x],y],z],v) do red([[x,z],[y,z]],v) end
+
+defrel rev([],[])
+defrel rev([h|t],out) do rev(t,r) append(r,[h],out) end
+defrel check(x,y) do
+  v = reify(x = 3)
+  y = 2*v
+end
+
+query tree([[[0,0],0],0],_)
+query red([[[0,1],1],0],_)
+query rev([1,2,3],_)
+query check(8,_)
+query all nth(_, [5,7,5], 5)
+query chunk(2, [1,2,3,4],_)
+query column([[1,2,3],[4,5,6]],_)
+query all permutation(3,[_,_,_])
