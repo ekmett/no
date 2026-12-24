@@ -54,6 +54,7 @@ impl Search<'_> {
                     format!("{} {}", h, a)
                 }
             }
+            Pair(a, b) => format!("<{}, {}>", self.display(a)?, self.display(b)?),
             Var(i) => self.names[self.names.len() - 1 - i].clone(),
             Num(_) | Const => self.k.render(t, 1),
             _ => return Err("unsupported synthesis output form".to_string()),
@@ -82,20 +83,31 @@ impl Search<'_> {
     // Try neutral terms by increasing application count. The linear checker
     // prunes candidates before they can be used to fill another goal.
     fn short(&mut self, goal: Id, atoms: &[Id]) -> Result<Option<Id>, String> {
-        let mut layer = atoms.to_vec();
-        for depth in 0..=2 {
-            let mut next = Vec::new();
-            for &v in &layer {
-                if self.test(v, Some(goal))?.is_some() {
-                    return Ok(Some(v));
-                }
-                if depth < 2 {
-                    for &a in atoms {
-                        next.push(self.k.push(App(v, a)));
+        // Generate one spine at a time. A wide document must be able to
+        // exhaust its fuel before materializing the whole Cartesian product.
+        for &head in atoms {
+            if self.test(head, Some(goal))?.is_some() {
+                return Ok(Some(head));
+            }
+        }
+        for size in 1..=2 {
+            for &head in atoms {
+                for &x in atoms {
+                    let f = self.k.push(App(head, x));
+                    if size == 1 {
+                        if self.test(f, Some(goal))?.is_some() {
+                            return Ok(Some(f));
+                        }
+                    } else {
+                        for &y in atoms {
+                            let t = self.k.push(App(f, y));
+                            if self.test(t, Some(goal))?.is_some() {
+                                return Ok(Some(t));
+                            }
+                        }
                     }
                 }
             }
-            layer = next;
         }
         Ok(None)
     }
@@ -121,6 +133,14 @@ impl Search<'_> {
             self.grades.pop();
             self.domains.pop();
             return Ok(r.map(|t| self.k.lambda(name, t)));
+        }
+        if let With(a, b) = self.k.node(goal) {
+            // Each side sees exactly the same linear context.
+            if let Some(left) = self.solve(a, true, elim)? {
+                if let Some(right) = self.solve(b, true, elim)? {
+                    return Ok(Some(self.k.push(Pair(left, right))));
+                }
+            }
         }
         if intro {
             if let Some(t) = self.short(goal, &atoms)? {

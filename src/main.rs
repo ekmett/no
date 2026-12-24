@@ -88,6 +88,9 @@ fn run() -> Result<(), String> {
         budget
     });
     parser.run(&mut kernel, !certify && !show_anf && !jit_proof)?;
+    for (_, message) in &parser.reports {
+        println!("ok {}", message);
+    }
     let mut program = parser.program;
     if program.queries.is_empty() && !show_anf && !jit_proof {
         if certify || witness {

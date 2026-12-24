@@ -1,3 +1,4 @@
+# Term search over an abstract vector library. The outer vector is linear.
 vec : Nat -> type -> type.
 nil : {0 a : type} -> vec 0 a.
 cons : {0 n : Nat} -> {0 a : type} -> a -o vec n a -o vec (add n 1) a.
@@ -10,5 +11,6 @@ fold : {0 n : Nat} -> {0 a : type} ->
     vec n a -o pi (0 p : Nat -> type).
     p 0 -o (pi (0 k : Nat). a -o p k -o p (add k 1)) -> p n.
 
+# Only the width m is needed at runtime to make the empty columns.
 %synth transpose : pi (0 n : Nat) (w m : Nat) (0 a : type).
   vec n (vec m a) -o vec m (vec n a).

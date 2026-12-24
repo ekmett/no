@@ -8,6 +8,7 @@ period. Use `#` for comments.
 | `x : A.` | Introduce a constant, assumption or family |
 | `x : A = t.` | Check a transparent definition at the given type |
 | `x = t.` | Infer a type and check a transparent definition |
+| `%synth f : A.` | Find a checked definition for the goal type |
 | `%check t : A.` | Check an explicit term |
 | `%find h through n : A.` | Search for and check a natural counterexample |
 | `%query goal.` | Search the executable fragment |
@@ -29,7 +30,7 @@ both : A -o B & B = fn x => <f x, g x>.
 ## Terms, types and quantities
 
 - `type` classifies object types. Kinds may also be dependent products.
-  Products range over objects or, at quantity zero, over object types.
+  Products range over objects. Quantity zero also permits types and type families.
   The classifier of `type` is private. The checker rejects `type : type`.
 - `pi (0 n : Nat) (1 x : vec n Nat). vec n Nat` quantifies first over an erased
   index, then a linear vector. Quantities are `0`, `1` and `w` (unrestricted).
@@ -120,6 +121,45 @@ general higher-order equations or invert arithmetic to guess a missing
 index. Inferred arguments are for LF terms. Search patterns use explicit
 arguments and query holes.
 
+## Term synthesis
+
+[Transpose](examples/transpose.clank) declares the vector constructors,
+an indexed right fold, replication and a pointwise binary map. Its final
+command supplies only a name and type.
+
+```
+%synth transpose : pi (0 n : Nat) (w m : Nat) (0 a : type).
+  vec n (vec m a) -o vec m (vec n a).
+```
+
+The [search procedure](src/synth.rs) constructs the following term.
+
+```
+fn n m a x =>
+  fold x (fn i => vec m (vec i a))
+    (replicate m nil)
+    (fn k => zipWith cons)
+```
+
+The result family describes the accumulated columns after processing
+`i` rows. The base produces `m` empty columns. The step prepends each
+cell to its corresponding column. A zero-row input still needs its width
+`m` to construct the empty columns. The input matrix is consumed once.
+
+Search uses previously declared objects, local assumptions and the usage
+checker. It introduces products, tries additive pairs and tests applications
+of a head to at most two atomic arguments. It can also try one indexed
+eliminator. This tactic looks for a constant taking a linear input and
+an erased family, abstracts a local index out of the target, and fills
+nondependent premises using the smaller search. The prefix must consume
+all outer linear inputs. Search is bounded and greedy. An unresolved goal
+can have inhabitants outside these choices.
+
+The checker treats the library operations as assumptions. An independent
+test interprets the suggested term using standard right fold, replication
+and pointwise application on 64 shapes. The type records shape and usage.
+Element order additionally depends on the chosen operations and their laws.
+
 ## Refutations
 
 [An example](examples/refute.clank) finds, checks and consumes a counterexample.
@@ -204,7 +244,14 @@ on code quotiented by observable evaluation, as in [Elkins's talk](https://www.y
 
 ## Remaining work
 
-- Scoped LF metavariables and usage-guided search under binders.
+- Extend structural implicit inference to higher-order patterns, and
+  generalize search to split linear contexts across multiple premises.
+- Implement a full Language Server Protocol server. The parser retains
+  declaration reports with source lines, and synthesis returns an
+  in-memory suggestion. Next steps include document synchronization,
+  incremental diagnostics with precise ranges, navigation, completion,
+  hover, rename, formatting, semantic tokens, cancellation and checked
+  code actions for holes.
 - Derived contraposition and the full proof/refutation interpretation of
   connectives. The current kernel tracks complementary evidence and consumes
   it through cut.

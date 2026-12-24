@@ -16,6 +16,8 @@ pub struct Parser {
     search: bool,
     written: HashSet<Id>,
     rules: HashSet<String>,
+    // Retain declaration results and source lines for in-memory clients.
+    pub reports: Vec<(usize, String)>,
     pub program: Program,
     objects: Vec<Id>,
 }
@@ -95,6 +97,7 @@ impl Parser {
             search: false,
             written: HashSet::new(),
             rules: HashSet::new(),
+            reports: Vec::new(),
             program: Program::default(),
             objects: Vec::new(),
         })
@@ -500,7 +503,7 @@ impl Parser {
             match self.decl(k) {
                 Ok(msg) => {
                     if verbose {
-                        println!("ok {}", msg);
+                        self.reports.push((start, msg));
                     }
                 }
                 Err(e) => {

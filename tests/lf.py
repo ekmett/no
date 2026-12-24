@@ -275,7 +275,68 @@ for a,b in [("transpose","swap"),("fold","reduce"),("zipWith","combine"),
     renamed=renamed.replace(a,b)
 assert "combine prepend" in run(renamed)[-1]
 run("A : type. %synth id : A -o A. %check id : A -o A.")
+run("A : type. %synth both : A -o A & A.")
 run("A : type. B : type. %synth drop : A -o B -> B.", "unresolved")
 run("A : type. B : type. %synth weak : A -> B -o B.")
 print("Synthesis: indexed fold, renamed vocabulary, replay, rectangular shape and ablations passed")
+# Independent interpretation of the returned surface term. Only applications,
+# minimal lambda syntax and the following interpretations are in scope here.
+def interpret_suggestion(source):
+    tokens = source.replace("(", " ( ").replace(")", " ) ").split()[::-1]
+
+    def read():
+        t = tokens.pop()
+        if t == "(":
+            v = read()
+            assert tokens.pop() == ")"
+        elif t == "fn":
+            name = tokens.pop()
+            assert tokens.pop() == "=>"
+            return "lambda", name, read()
+        else:
+            v = t
+        while tokens and tokens[-1] != ")":
+            arg = tokens.pop()
+            if arg == "(":
+                arg = read()
+                assert tokens.pop() == ")"
+            v = ("apply", v, arg)
+        return v
+
+    def apply(t, scope):
+        if isinstance(t, str):
+            return scope[t]
+        kind, a, b = t
+        if kind == "lambda":
+            return lambda x: apply(b, {**scope, a: x})
+        return apply(a, scope)(apply(b, scope))
+
+    def fold(xs):
+        def result(p, base, step):
+            ys = base
+            for i, x in enumerate(reversed(xs)):
+                ys = step(i)(x)(ys)
+                assert len(ys) == p(i+1)[0]
+            return ys
+        return lambda p: lambda z: lambda f: result(p, z, f)
+
+    tree = read()
+    assert not tokens
+    return apply(tree, {
+        "nil": (),
+        "cons": lambda h: lambda t: (h,) + t,
+        "vec": lambda n: lambda a: (n,a),
+        "replicate": lambda n: lambda v: (v,) * n,
+        "zipWith": lambda f: lambda xs: lambda ys: tuple(f(x)(y) for x,y in zip(xs,ys,strict=True)),
+        "fold": fold,
+    })
+
+
+candidate = interpret_suggestion(answer)
+for n in range(8):
+    for m in range(8):
+        board = tuple(tuple((r,c) for c in range(m)) for r in range(n))
+        expected = tuple(tuple((r,c) for r in range(n)) for c in range(m))
+        assert candidate(n)(m)(tuple)(board) == expected
+print("Transpose model: interpreted the returned term on 64 shapes including empty axes")
 print(f"PASS: {runs} isolated runs")

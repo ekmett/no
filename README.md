@@ -21,7 +21,7 @@ Choose either Cargo or Rattle to build Clank.
 | --- | --- |
 | Cargo | Stable Rust with Cargo on macOS or Linux |
 | Rattle | x86-64 Linux, [Rattle](https://github.com/anthropics/rattle) and its toolchain, Bazelisk installed as `bazel` |
-| Tests | Python 3 and either build |
+| Tests | Python 3.10 or later and either build |
 | Optional Sudoku STARK | Bash, Cargo, Winterfell 0.13.1 and the dependencies in [proof/Cargo.lock](proof/Cargo.lock) |
 
 ## Build
@@ -48,6 +48,8 @@ clank=bazel-bin/clank
 "$clank" examples/inline.clank
 "$clank" examples/list-sudoku.clank
 "$clank" examples/linear.clank
+"$clank" examples/implicit.clank
+"$clank" examples/transpose.clank
 "$clank" examples/refute.clank
 "$clank" --proof examples/sudoku.clank
 "$clank" --certify examples/compiler.clank examples/certify.clank
@@ -59,7 +61,7 @@ LF terms for replay.
 
 - [Relational programs](RELATIONS.md) covers executable signatures, queries, arithmetic and sharing.
 - [Runtime specialization](JIT.md) explains how the Sudoku example gets permutation propagation.
-- [Quantitative LF](LF.md) covers usage annotations, refutations and compiler certificates.
+- [Quantitative LF](LF.md) covers implicit arguments, term synthesis, usage annotations and refutations.
 
 ## Test
 
