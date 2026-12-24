@@ -241,8 +241,7 @@ impl Document {
                         && i >= first + 4
                         && i + 1 < parser.tokens.len()
                         && parser.tokens[first + 1].text == ":"
-                        && parser.tokens[i - 1].text == "="
-                        && parser.tokens[i + 1].text == "."
+                        && parser.tokens[first..i].iter().any(|t| t.text == "=")
                         && ident(&parser.tokens[first].text)
                     {
                         doc.hole = Some((first, i));
@@ -658,25 +657,33 @@ impl Document {
     // Keep '_' illegal in the trusted kernel. Try a separate synthesis
     // document and replay the resulting surface term at the original site.
     fn fill(&self, uri: &str, first: usize, hole: usize, versioned: bool) -> Option<String> {
-        let begin = self.tokens[first].start;
-        let eq = self.tokens[hole - 1].start;
-        let goal = &self.text[begin..eq];
-        let trial = Self::analyze(
-            format!("{}%synth {}.", &self.text[..begin], goal),
-            self.version,
-        );
-        if trial.diagnostics != "[]" {
-            return None;
+        let (suggestions, end) = Parser::new(&self.text)
+            .ok()?
+            .suggestions(first, hole)
+            .ok()?;
+        let mut valid = None;
+        for term in suggestions {
+            let replacement = if term.contains(' ') && self.tokens[hole - 1].text != "=" {
+                format!("({})", term)
+            } else {
+                term
+            };
+            let edited = format!(
+                "{}{}{}",
+                &self.text[..self.tokens[hole].start],
+                replacement,
+                &self.text[self.end(hole)..end]
+            );
+            if Self::analyze(edited, self.version).diagnostics == "[]" {
+                valid = Some(replacement);
+                break;
+            }
         }
-        let term = trial.decls.last()?.suggested.as_ref()?;
-        let replay = format!("{}{}.", &self.text[..self.tokens[hole].start], term);
-        if Self::analyze(replay, self.version).diagnostics != "[]" {
-            return None;
-        }
+        let term = valid?;
         let edit = format!(
             r#"{{"range":{},"newText":{}}}"#,
             self.token_range(hole),
-            quote(term)
+            quote(&term)
         );
         let title = format!("Fill {} with a checked term", self.tokens[first].text);
         Some(format!(

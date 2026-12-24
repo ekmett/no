@@ -192,6 +192,29 @@ def run():
     scoped=doc("rangeFormatting",range=span(1,0,8),options=opts)
     assert scoped and all(e["range"]["start"]["line"]==1 for e in scoped)
     close(10)
+    for body,proposed in [
+        ("id : Nat -o Nat = fn x => _.","x"),
+        ("plus : Nat -o Nat -o Nat = fn x y => add x _.","y"),
+        ("plus : Nat -o Nat -o Nat = fn x y => add _ y.","x"),
+        ("both : Nat -o Nat & Nat = fn a => <a,_>.","a"),
+        ("use : (Nat -o Nat) -o Nat -o Nat = fn f n => _.","(f n)"),
+        ("A : type. B : type. bad : A -o B = fn x => _.",None),
+        ("bad : Nat -o Nat = fn x => add x _.",None),
+        ("bad : pi (0 n : Nat). Nat = fn n => _.",None),
+        ("V : Nat -> type. id : pi (0 n : Nat). V n -o V n = fn n v => _.","v"),
+    ]:
+        ds=open_doc(body)
+        where=ds[0]["range"]
+        offers=doc("codeAction",range=where,context={"only":["quickfix"],"diagnostics":ds})
+        if proposed is None:
+            assert offers==[], (body, offers)
+            close(1)
+        else:
+            assert len(offers)==1,(body,offers)
+            fix=offers[0]["edit"]["documentChanges"][0]["edits"][0]
+            assert fix["newText"]==proposed,(body,fix)
+            assert change(2,[{"range":fix["range"],"text":proposed}])==[]
+            close(2)
     assert request("shutdown",None) is None
     request("textDocument/hover",{},-32600)
     send("exit",None)

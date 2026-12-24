@@ -498,3 +498,52 @@ pub fn instructions(
     }
     Ok(out)
 }
+
+// Enumerate local proposals for a single term hole. A linear variable can
+// already have been consumed by a sibling, so try subsets and recheck the
+// entire enclosing declaration before publishing any candidate.
+pub fn fill(
+    k: &mut Kernel,
+    objects: &[Id],
+    goal: crate::elab::Goal,
+) -> Result<Vec<String>, String> {
+    let mut s = Search {
+        k,
+        objects,
+        trace: None,
+        domains: goal.domains,
+        grades: goal.grades.clone(),
+        names: goal.names,
+    };
+    let linear: Vec<_> = goal
+        .grades
+        .iter()
+        .enumerate()
+        .filter(|(_, q)| **q == Qty::One)
+        .map(|(i, _)| i)
+        .collect();
+    let mut proposals = Vec::new();
+    let combinations = 1usize << linear.len().min(6);
+    for mask in 0..combinations {
+        for (i, &j) in linear.iter().enumerate() {
+            s.grades[j] = if i < 6 && mask & (1 << i) != 0 {
+                Qty::Zero
+            } else {
+                Qty::One
+            };
+        }
+        let candidate = s.solve(goal.ty, true, true, 4);
+        match candidate {
+            Ok(Some(v)) => {
+                let text = s.display(v)?;
+                if !proposals.contains(&text) {
+                    proposals.push(text);
+                }
+            }
+            Ok(None) => (),
+            Err(_) if !proposals.is_empty() => break,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(proposals)
+}

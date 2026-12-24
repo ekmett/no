@@ -2,6 +2,7 @@
 //! declaration only. Every result goes back through the explicit checker.
 //! A hole is an opaque symbol during conversion. The kernel rejects symbols.
 use crate::lf::{Binder, Id, Kernel, Node::*, KIND, NAT, TYPE, VOID};
+use crate::usage::Qty;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy)]
@@ -20,7 +21,17 @@ struct Rebase<'a> {
     finish: bool,
 }
 
+pub struct Goal {
+    pub ty: Id,
+    pub names: Vec<String>,
+    pub grades: Vec<Qty>,
+    pub domains: Vec<Id>,
+}
+
 struct Elab<'a> {
+    focus: Option<Id>,
+    scope: Vec<(usize, Qty)>,
+    goal: Option<Goal>,
     k: &'a mut Kernel,
     written: &'a HashSet<Id>,
     locals: Vec<Id>,
@@ -48,12 +59,46 @@ pub fn in_context(
         written,
         locals: locals.to_vec(),
         holes: HashMap::new(),
+        focus: None,
+        scope: Vec::new(),
+        goal: None,
     };
     let (v, _) = e.term(term, expected)?;
     if e.holes.is_empty() {
         return Ok(v);
     }
     e.copy(v, locals.len(), locals.len(), None, true)
+}
+
+// Obtain a local expected type without giving the trusted checker
+// a rule for holes. Solved implicit arguments may come from later siblings.
+pub fn inspect(
+    k: &mut Kernel,
+    written: &HashSet<Id>,
+    t: Id,
+    ty: Id,
+    marker: Id,
+) -> Result<Goal, String> {
+    let mut e = Elab {
+        k,
+        written,
+        locals: Vec::new(),
+        holes: HashMap::new(),
+        focus: Some(marker),
+        scope: Vec::new(),
+        goal: None,
+    };
+    e.term(t, Some(ty))?;
+    let mut g = e
+        .goal
+        .take()
+        .ok_or("hole outside a checkable position".to_string())?;
+    let d = g.domains.len();
+    g.ty = e.copy(g.ty, d, d, None, true)?;
+    for (i, dom) in g.domains.iter_mut().enumerate() {
+        *dom = e.copy(*dom, i, i, None, true)?;
+    }
+    Ok(g)
 }
 
 impl Elab<'_> {
@@ -287,14 +332,39 @@ impl Elab<'_> {
             Some(a) => Some(self.normal(a, d)?),
             None => None,
         };
+        if self.focus == Some(t) {
+            let ty = want.ok_or("hole needs an expected type".to_string())?;
+            if self.scope.len() != self.locals.len() {
+                return Err("unsupported type-level hole".to_string());
+            }
+            let names = self
+                .scope
+                .iter()
+                .map(|&(n, _)| self.k.binder_name(n).to_string())
+                .collect();
+            let grades = self.scope.iter().map(|&(_, q)| q).collect();
+            self.goal = Some(Goal {
+                ty,
+                names,
+                grades,
+                domains: self.locals.clone(),
+            });
+            return Ok((t, ty));
+        }
         let (v, ty) = match self.k.node(t) {
             App(_, _) | Var(_) | Const => self.spine(t, want)?,
             Lam(name, b) => {
-                let Some(Pi(_, a, c, _)) = want.map(|x| self.k.node(x)) else {
+                let Some(Pi(q, a, c, _)) = want.map(|x| self.k.node(x)) else {
                     return Err("lambda requires an expected pi type".to_string());
                 };
                 self.locals.push(a);
+                if self.focus.is_some() {
+                    self.scope.push((name, q));
+                }
                 let (body, _) = self.term(b, Some(c))?;
+                if self.focus.is_some() {
+                    self.scope.pop();
+                }
                 self.locals.pop();
                 (self.k.push(Lam(name, body)), want.unwrap())
             }
@@ -451,6 +521,9 @@ pub fn premises(
         written: &written,
         locals: locals.to_vec(),
         holes: HashMap::new(),
+        focus: None,
+        scope: Vec::new(),
+        goal: None,
     };
     let d = locals.len();
     let mut t = ty;

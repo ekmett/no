@@ -25,6 +25,7 @@ pub struct Parser {
     pub at: usize,
     locals: Vec<(String, Option<usize>)>,
     search: bool,
+    marker: Option<(usize, Id)>,
     written: HashSet<Id>,
     rules: HashSet<String>,
     // Retain declaration results and source lines for in-memory clients.
@@ -124,6 +125,7 @@ impl Parser {
             at: 0,
             locals: Vec::new(),
             search: false,
+            marker: None,
             written: HashSet::new(),
             rules: HashSet::new(),
             reports: Vec::new(),
@@ -162,6 +164,11 @@ impl Parser {
         Ok(s)
     }
     fn atom(&mut self, k: &mut Kernel) -> Result<Id, String> {
+        if let Some((at, id)) = self.marker {
+            if at == self.at && self.eat("_") {
+                return Ok(id);
+            }
+        }
         if self.eat("(") {
             let a = self.expr(k)?;
             self.expect(")")?;
@@ -443,6 +450,33 @@ impl Parser {
         }
         crate::elab::elaborate(k, &self.written, t, expected)
     }
+    pub fn suggestions(
+        &mut self,
+        first: usize,
+        hole: usize,
+    ) -> Result<(Vec<String>, usize), String> {
+        let mut k = Kernel::new(1_000_000);
+        while self.at < first {
+            self.decl(&mut k)?;
+        }
+        if self.at != first {
+            return Err("bad declaration boundary".to_string());
+        }
+        self.name()?;
+        self.expect(":")?;
+        let ty = self.expr(&mut k)?;
+        let ty = self.elaborate(&mut k, ty, None)?;
+        k.check(ty, TYPE, false)?;
+        self.expect("=")?;
+        let marker = k.symbol("_".to_string());
+        self.marker = Some((hole, marker));
+        let raw = self.expr(&mut k)?;
+        self.expect(".")?;
+        let end = self.tokens[self.at - 1].start + 1;
+        let goal = crate::elab::inspect(&mut k, &self.written, raw, ty, marker)?;
+        Ok((crate::synth::fill(&mut k, &self.objects, goal)?, end))
+    }
+
     // Read only the proposed right hand side. The binding, expected type
     // and initial signature come from the verifier's source, never the proof.
     fn assignment(&mut self, k: &mut Kernel, name: &str, ty: Id) -> Result<Id, String> {
