@@ -30,6 +30,20 @@ def run(source, reject=None, *, flags=()):
         return result.stdout.splitlines()
 
 
+# Grade zero suspends usage obligations throughout the argument, including
+# newly bound variables. No occurrence there consumes a live resource.
+erased = """%use foundation.
+copy : nat -o Refine nat (fn y => nat) =
+  fn x => pack nat (fn y => nat) x (add x x).
+drop : nat -o Refine nat (fn y => nat -o nat) =
+  fn x => pack nat (fn y => nat -o nat) x (fn z => 0).
+"""
+run(erased)
+run(erased.replace("fn z => 0", "fn z => add z z"))
+run(erased.replace("fn z => 0", "fn z => Void"), "expected nat, inferred type")
+run(erased.replace("x (fn z => 0)", "0 (fn z => x)"), "unused at scope exit")
+run(erased.replace("x (add x x)", "(add x x) x"), "unavailable at this occurrence")
+
 assert run((examples / "linear.no").read_text())[-1] == "ok %check"
 run("%check 4 : Nat.", "unknown LF name Nat")
 run("Nat : type. %check 4 : Nat.", "type mismatch")

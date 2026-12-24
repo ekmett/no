@@ -70,7 +70,29 @@ does not yet certify the transcript-selected-field execution.
 
 ## Work packages in dependency order
 
-### 1. Stabilize explicit evidence
+### 1. Establish the kernel's typing rules
+
+The [sort table](LF.md#eliminator-result-sorts) and [Lean model](formal/Kernel.lean)
+put the elimination boundary first. The model proves that a kinded result
+requires ordinary application of a kinded product. It assumes classified,
+instantiated types. The [Hurkens example](tests/reject/hurkens.no) once
+passed both entry points, so every change to the rules should exercise
+both direct checking and certificate replay.
+
+Next give the core syntax a scoped typing judgment. Prove weakening and
+substitution, account for conversion by normalization, then prove subject
+reduction and residual preservation. Track the erased checking mode
+separately. Check positivity, the motives of generated eliminators and
+the trusted quotient equations before extending a consistency argument
+to those features. Relate each implementation rule to that judgment.
+
+**Exit test.** In a specified empty signature derive that closed inhabitants
+of `Void` are impossible and show that successful checking implies the
+declarative judgment. The [bounded generator](tests/consistency.py) searches
+for counterexamples while these proofs are open. Adding contradictory
+postulates changes the signature and makes the claim false.
+
+### 2. Stabilize explicit evidence
 
 The [LF kernel](src/lf.rs) checks explicit terms after elaboration.
 [Normalization by evaluation](src/nbe.rs) uses indices in syntax and
@@ -91,7 +113,7 @@ Change a binder grade, an imported declaration, a constructor or a public
 clue and check the result. Shape preservation alone does not establish
 that a matrix's elements occur in the right order.
 
-### 2. Make search resumable and incremental
+### 3. Make search resumable and incremental
 
 [The frontier](src/frontier.rs) samples surviving dyadic intervals by
 their mass. The [scheduler](src/decoder.rs) can back up locally, restart
@@ -126,7 +148,7 @@ suffix, and under a changed propagator. Test dynamic read sets separately
 from the current fixed gate inputs. Count skipped computations and bytes
 copied as well as elapsed time.
 
-### 3. Build the general checker and the integer bridge
+### 4. Build the general checker and the integer bridge
 
 Follow the [backend design](BACKEND.md). Freeze a bounded integer record
 before choosing the characteristic. The first pass also records exactly
@@ -152,7 +174,7 @@ sources of error and state the verifier's dependence on signature size,
 trace length and number of pieces. Polylogarithmic verification of a
 general LF computation remains a target.
 
-### 4. Place work on the right hardware
+### 5. Place work on the right hardware
 
 [Measurements](PERFORMANCE.md) favor keeping small canonical integers in place,
 replaying columns with many large values and keeping large transforms resident. First compare a native CPU build
@@ -165,7 +187,7 @@ It does not by itself reduce the total number of field elements committed.
 Include interpolation, coset evaluation, commitments, transcript turns,
 FRI and openings. Until then a GPU speedup is a kernel result.
 
-### 5. State a separate hiding theorem
+### 6. State a separate hiding theorem
 
 The current replay inputs, integer digest and public cut interface are
 intended for public data. A zero-knowledge variant needs hiding at each
@@ -198,13 +220,13 @@ lengths and transcript challenges. Include the exactly-full trace case.
 Different proof bytes on two runs are useful for debugging randomness,
 but cannot establish zero knowledge.
 
-### 6. Formalize the connected path
+### 7. Formalize the connected path
 
 The [first Lean specifications](formal/README.md) establish the algebraic
 column link, independent gate replay, incremental reuse, projection and
 gluing local assignments into a global one. Next prove that the executable
-representation refines these abstract operations. Further theorems are
-needed for substitution, quotation, residual preservation and arithmetic. [Auth's Lean replay proof](https://github.com/ekmett/auth/blob/50cf909aa2743ac7647074a350593e734a416065/lean/AuthReplay.lean#L46-L96)
+representation refines these abstract operations. Connect these results to the kernel via checked
+quotation and arithmetic semantics. [Auth's Lean replay proof](https://github.com/ekmett/auth/blob/50cf909aa2743ac7647074a350593e734a416065/lean/AuthReplay.lean#L46-L96)
 is a useful model for separating representation and binding assumptions.
 Extend to the compiler and quotient observers only after the operational
 semantics is explicit. Existing regression tests provide examples and

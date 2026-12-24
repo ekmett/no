@@ -281,6 +281,35 @@ nine-element constructor for both rows and the board. The search engine
 matches constructor syntax, so the pattern and query both use `digits`
 and `board`. The checker can unfold definitions during conversion.
 
+## Eliminator result sorts
+
+An object type `C` satisfies `C : type`. The sort `type` itself has kind
+`kind`. The latter has no classifier. A product inherits its body's sort.
+Quantifying over a kinded domain requires quantity zero. For example,
+`pi (0 a : type). a -o a` is an object type and `nat -> type` is a
+family kind. A family must be applied before it can be used as an object type.
+
+| Elimination | Result | Where the restriction comes from |
+| --- | --- | --- |
+| Ordinary application `f x` | The instantiated codomain, possibly kinded | Check the function's product and the argument at its declared quantity. This is how a family computes a type. |
+| `fst`, `snd` | Selected object type | Both components of `&` must be object types, including when the checker infers a pair. |
+| `cases`, `unpack` | Expected `C : type` | Classify the expected type before checking handlers, even during erased checking. |
+| `cut` | `Void : type` | The positive operand must have an object type and the negative operand its refutation. There is no primitive eliminator for `Void`. |
+| `case`, `*_case` | `C : type` | The generated implicit result parameter has domain `type`. |
+| `case … return`, `*_caseDep`, `*_ind` | `P indices subject : type` | The generated motive returns an object type for each set of indices and scrutinee. |
+| `Refine` continuation and quotient `lift` | `b : type` | A checked erased parameter selects the result type. |
+| Leibniz transport | `p y : type` | The predicate has kind `a -> type`. |
+
+In particular, a motive `fn x => nat` can select the object type `nat`.
+The motive `fn x => type` fails because its body would require `type : type`.
+The same check prevents a handler from projecting the hidden type in
+`Not (pi (0 a : type). Not nat)`. The [Hurkens regression](tests/reject/hurkens.no)
+shows what that projection would imply.
+
+Compare the [kernel](src/lf.rs), [generated products](src/data.rs) and
+[foundation](src/foundation.no) with the [Lean sort model](formal/Kernel.lean).
+The model starts with classified shapes after substitution and conversion.
+
 ## Implicit arguments
 
 [The implicit vector example](examples/implicit.no) separates visibility
@@ -600,6 +629,31 @@ and a machine execution derivation. Both have the same result index.
 `Eq` is Leibniz equality with linear transport. `Refine` packages a value
 with an erased obligation by quantifying over result types. [Digits](examples/refinement.no)
 demonstrates construction and consumption.
+
+### Erased evidence
+
+The entire quantity-zero argument is checked with usage tracking disabled.
+It may mention an outer linear variable zero or many times, even after a
+live use. A linear binder introduced inside that argument can also be
+dropped or repeated. The argument still has to typecheck, including its
+sorts. Its occurrences leave the caller's residual environment unchanged.
+
+```
+%use foundation.
+copy : nat -o Refine nat (fn y => nat) =
+  fn x => pack nat (fn y => nat) x (add x x).
+drop : nat -o Refine nat (fn y => nat -o nat) =
+  fn x => pack nat (fn y => nat -o nat) x (fn z => 0).
+```
+
+Here `pack` consumes the first `x` as its live payload. The two references
+inside `add` are erased. In `drop`, the erased function may ignore `z`.
+Replacing the payload by `0` and the erased function by `fn z => x` leaves
+`x` unconsumed and fails. A refinement establishes that the obligation
+checks in this erased judgment. To require a resource to be consumed in
+the proof, give that evidence a live linear binder instead.
+
+### Quotients
 
 The trusted quotient interface adds `Quot`, `classOf`, `sound` and `lift`.
 Given a generating relation `r`, `sound` turns a proof of `r x y` into

@@ -1,0 +1,18 @@
+# Negative regression supplied by Claude Code. The old checker
+# accepted a closed proof of LT 1 0. Reject the large elimination in El.
+C : type = Not (pi (0 a : type). Not nat).
+El : pi (0 c : C). type = fn c => unpack c (fn a n => a).
+P : pi (0 s : type). type = fn s => pi (w x : s). C.
+Goal : type = LT 1 0.
+V : type = pi (w X : C) (w f : pi (w q : P (P (El X))). El X). P (P (El X)).
+tau : pi (w t : P (P V)). V = fn t X f p => t (fn x => p (f (x X f))).
+sigma : pi (w s : V). P (P V) = fn s => s (counter V 0) tau.
+Delta : P V = fn y => counter
+  (pi (w h : pi (0 p : P V) (w k : El (sigma y p)). El (p (tau (sigma y)))). Goal) 0.
+Omega : V = tau (fn p => counter (pi (0 x : V) (w k : El (sigma x p)). El (p x)) 0).
+R : pi (w z : pi (0 p : P V) (w h : pi (0 x : V) (w k : El (sigma x p)). El (p x)). El (p Omega)). Goal =
+  fn z => z Delta (fn x two three => three Delta two (fn p => three (fn y => p (tau (sigma y))))) (fn p => z (fn y => p (tau (sigma y)))).
+L : pi (0 p : P V) (w h : pi (0 x : V) (w k : El (sigma x p)). El (p x)). El (p Omega) =
+  fn p one => one Omega (fn x => one (tau (sigma x))).
+bad : LT 1 0 = R L.
+%check bad : LT 1 0.

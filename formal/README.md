@@ -1,18 +1,20 @@
 # Checked specifications
 
-Use Lean 4.24.0 with its standard library. From this directory run
+Run `./formal/check.sh` from the repository root with Lean 4.24.0,
+Bash and Python 3. The checker uses the standard library, promotes
+warnings to errors and audits the axioms printed for the principal
+theorems against `propext`, `Classical.choice` and `Quot.sound`.
 
-```sh
-lean -DwarningAsError=true Link.lean
-lean -DwarningAsError=true Replay.lean
-lean -DwarningAsError=true Mask.lean
-```
-
-Each file prints the axioms for its principal theorems. With the pinned
-toolchain these are `propext`, `Classical.choice` and `Quot.sound`.
+[Kernel.lean](Kernel.lean) models the [eliminator result sorts](../LF.md#eliminator-result-sorts).
+It abstracts over context lookup, substitution, normalization, handler
+typing and resource use. It proves the sort boundary for this model.
+Proving consistency and correspondence with the executable checker
+remains open.
 
 | Theorem | Statement | Implementation to compare |
 | --- | --- | --- |
+| [No.Kernel.target_sort](Kernel.lean) | A result is an object type or comes from application of a kinded product. | [Checker](../src/lf.rs) and [generated products](../src/data.rs) |
+| [No.Kernel.no_large_elimination](Kernel.lean) | In either phase, no modeled rule other than application can return `type` itself. | [Replay tests](../tests/replay.py) |
 | [No.column_link](Link.lean) | Low-bit-first multilinear folding, scaled by the product of the denominators, equals the Horner fingerprint of the first 2^depth values. The challenge lies outside the subgroup. | [Column link](../proof/src/link.rs) |
 | [No.incremental](Replay.lean) | Reuse of previously checked gates is valid if every read, including the recorded output, agrees and all other gates are checked. | [Revision checking](../proof/src/record.rs) |
 | [No.independent](Replay.lean) | For one immutable assignment, checking two gate lists separately is equivalent to checking their concatenation. | [Parallel scheduler](../proof/src/record.rs) |

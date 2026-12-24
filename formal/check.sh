@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+for file in Kernel.lean Replay.lean Link.lean Mask.lean; do
+  echo "Checking $file"
+  report=$(lean -DwarningAsError=true "$file") || { echo "$report"; exit 1; }
+  echo "$report"
+  # Each specification prints its principal theorems' transitive assumptions.
+  python3 - "$report" <<'PY'
+import re
+import sys
+reports = re.findall(r"depends on axioms:\s*\[([^\]]*)\]", sys.argv[1])
+if not reports and "does not depend on any axioms" not in sys.argv[1]:
+    sys.exit("Missing #print axioms report")
+for report in reports:
+    extra = set(re.split(r",\s*", report)) - {"propext", "Classical.choice", "Quot.sound"}
+    if extra:
+        sys.exit(f"Unexpected axioms: {extra}")
+PY
+done
