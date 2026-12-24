@@ -1,6 +1,7 @@
 """A wire-level client. Never touches the buffer's URI on disk."""
 from pathlib import Path
 import json
+import os
 import select
 import subprocess
 import sys
@@ -11,6 +12,7 @@ binary=Path(sys.argv[1]).resolve()
 uri="untitled:No-λ-🦀"
 td={"uri":uri}
 checks=0
+incoming=bytearray()
 
 def pos(line,col):
     return {"line":line,"character":col}
@@ -36,13 +38,24 @@ def send(method,params,ident=None,escaped=False):
 def receive():
     global checks
     checks+=1
-    assert select.select([server.stdout],[],[],10)[0],("LSP timeout",checks)
-    header=server.stdout.readline()
-    assert header.startswith(b"Content-Length: "), (header,server.poll())
-    length=int(header.split(b":")[1])
-    assert server.stdout.readline()==b"\r\n"
-    data=server.stdout.read(length)
-    assert len(data)==length
+    # A single write can make several diagnostics available together.
+    # Poll only if the explicit buffer does not already hold a full frame.
+    def more():
+        assert select.select([server.stdout],[],[],10)[0],("LSP timeout",checks)
+        chunk=os.read(server.stdout.fileno(),65536)
+        assert chunk,("unexpected EOF",checks,server.poll())
+        incoming.extend(chunk)
+    while b"\r\n\r\n" not in incoming:
+        more()
+    offset=incoming.index(b"\r\n\r\n")
+    header=incoming[:offset]
+    assert header.startswith(b"Content-Length: "),(header,server.poll())
+    length=int(header.split(b":",1)[1])
+    start=offset+4
+    while len(incoming)<start+length:
+        more()
+    data=incoming[start:start+length]
+    del incoming[:start+length]
     msg=json.loads(data)
     assert msg["jsonrpc"]=="2.0"
     return msg
