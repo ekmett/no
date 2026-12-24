@@ -379,13 +379,16 @@ impl Elab<'_> {
     }
     fn pattern(&mut self, m: Id, mut lhs: Id, rhs: Id, d: usize) -> Result<(), String> {
         let depth = self.holes[&m].depth;
+        let equation = (lhs, rhs, d);
         let mut params = Vec::new();
         while let App(f, arg) = self.k.node(lhs) {
             let v = self.normal(arg, d)?;
             let Var(i) = self.k.node(v) else {
+                self.pending.push(equation);
                 return Ok(());
             };
             if i >= d.saturating_sub(depth) || params.contains(&i) {
+                self.pending.push(equation);
                 return Ok(());
             }
             params.push(i);
@@ -420,7 +423,8 @@ impl Elab<'_> {
     fn constrain(&mut self, l: Id, r: Id, d: usize) -> Result<(), String> {
         let mut before = self.solved;
         self.unify(l, r, d)?;
-        // A later argument can make one side of ?F xs = ?G ys rigid.
+        // A later argument or expected type can fix a flexible head,
+        // even when its original arguments were outside the pattern fragment.
         // Revisit the equation at the depth where its indices were valid.
         // Each additional round requires a previously unsolved hole to
         // have acquired a solution. Ambiguity remains an error at readback.

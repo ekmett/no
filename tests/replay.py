@@ -1,5 +1,6 @@
 """Treat the proof file as untrusted. The verifier supplies the source file."""
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -71,6 +72,12 @@ with tempfile.TemporaryDirectory() as d:
             verify(src,out.replace("7 24","8 24"),reject=True)
             assert "source query" in verify(src.replace("_ _ 25.", "_ _ 26."),out,reject=True)
         if name=="list-sudoku":
+            # No erased grid, predicate or digit arguments in the term.
+            short = re.sub(r" \{[^}]*\}", "", out)
+            assert "{" not in short and short.count("(perm9 decide)") == 27
+            assert verify(src,short).startswith("verified ")
+            verify(src,short.replace("9, 8", "8, 8", 1),reject=True)
+            verify(src,short.replace("perm9 decide","perm9 0",1),reject=True)
             assert "source query" in verify(src.replace("_,_,3,  _,8,5","_,_,3,  3,8,5"),out,reject=True)
             verify(src,out.replace("columnCons","columnNil",1),reject=True)
             verify(src,out.replace("bandCons","bandNil",1),reject=True)

@@ -419,8 +419,12 @@ It preserves variables in scope when the hole was allocated and rejects
 capture of any later local missing from the parameter list.
 
 The elaborator solves a function applied to distinct younger variables
-against a rigid term. When both sides have unknown heads it saves the
-equation and its lexical depth. Each new solution retries pending
+against a rigid term. When both heads are unknown or the argument
+list is outside the pattern fragment, it saves the equation and its
+lexical depth. For example, the result type of `eachCons` can determine
+the predicate `P` after seeing a premise of type `P X`. Once `P` is
+`permutation 9`, the elaborator can recover the omitted digits of
+`perm9 decide` from the row `X`. Each new solution retries pending
 equations until a round solves no new holes. In
 [deferred inference](examples/deferred.no) the last premise fixes
 `f`. Earlier premises then determine `g` and `h`. The equations may have
