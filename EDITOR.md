@@ -22,6 +22,15 @@ vim.api.nvim_create_autocmd("FileType", {
 })
 ```
 
+## Working across modules
+
+Open the entry file and its sibling dependencies in the same server
+session. The server resolves `%import` against open buffers, including
+unsaved changes. It rechecks importing buffers when a dependency changes
+or closes. Qualified and opened uses share a declaration for navigation,
+highlighting and rename. A multi-file rename checks the proposed buffers
+together and preserves local shadowing. The edit covers open files only.
+
 ## Inferred parameters
 
 Hover over a declaration or its uses to see the implicit parameters
@@ -106,8 +115,7 @@ the next declaration boundary. Independent definitions still support
 navigation. Diagnostics omit unknown names caused by rejected declarations.
 The editor records at most 64 errors per buffer, and stops on a lexer error
 or exhausted checking budget. Only declarations before the first error
-are reused on the next edit. Imports and cross-file binding are outside
-the current language. Search clauses are parsed but relational queries are left to
+are reused on the next edit. Buffers with imports are rechecked from their headers. Search clauses are parsed but relational queries are left to
 the CLI. Use trusted source, particularly for large arithmetic and search.
 
 The [protocol tests](tests/lsp.py) use a subprocess with a private working

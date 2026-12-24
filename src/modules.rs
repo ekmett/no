@@ -30,7 +30,7 @@ fn header(p: &mut Parser) -> Result<Header, String> {
     Ok(h)
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Modules {
     files: Vec<(String, String)>,
 }

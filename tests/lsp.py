@@ -326,6 +326,42 @@ def run():
     assert replace(3,data.replace("  | on => off\n",""))[0]["message"].endswith("non-exhaustive case")
     assert replace(4,data)==[]
     close(4)
+    # All imported text comes from unsaved sibling buffers.
+    lib="file:///private/project/Lib.no"
+    client="file:///private/project/Main.no"
+    def opening(path,text):
+        send("textDocument/didOpen",{"textDocument":{"uri":path,"version":1,"languageId":"no","text":text}})
+    def message(path,expected_version):
+        event=receive()["params"]
+        assert event["uri"]==path and event["version"]==expected_version,event
+        return event["diagnostics"]
+    def at(path,method,line,col,**opts):
+        return request("textDocument/"+method,{"textDocument":{"uri":path},"position":pos(line,col),**opts})
+    consumer="%import Lib. %open Lib.\na = Lib::id 1.\nb = id 2.\nc : nat -o nat = fn id => id."
+    opening(client,consumer)
+    assert "Open Lib.no" in message(client,1)[0]["message"]
+    opening(lib,"id : A -o A = fn x => x.")
+    assert message(lib,1)==[]
+    assert message(client,1)==[]
+    assert at(client,"definition",1,9)==[{"uri":lib,"range":span(0,0,2)}]
+    assert at(client,"definition",2,4)==[{"uri":lib,"range":span(0,0,2)}]
+    assert at(client,"hover",1,8)["contents"]["value"]=="Lib::id : {0 A : type} -> A -o A"
+    assert len(at(client,"documentHighlight",2,4))==2
+    refs=at(lib,"references",0,0,context={"includeDeclaration":True})
+    assert len(refs)==3,refs
+    edits=at(client,"rename",2,4,newName="identity")["documentChanges"]
+    assert len(edits)==2 and all(e["textDocument"]["version"]==1 for e in edits)
+    assert sorted(e["newText"] for patch in edits for e in patch["edits"])==["Lib::identity","identity","identity"]
+    request("textDocument/rename",{"textDocument":{"uri":lib},"position":pos(0,0),"newName":"a"},-32602)
+    send("textDocument/didChange",{"textDocument":{"uri":lib,"version":2},"contentChanges":[{"text":"id : type."}]})
+    assert message(lib,2)==[]
+    assert message(client,1)
+    send("textDocument/didChange",{"textDocument":{"uri":lib,"version":3},"contentChanges":[{"text":"id : nat -o nat = fn x => x."}]})
+    assert message(lib,3)==[] and message(client,1)==[]
+    send("textDocument/didClose",{"textDocument":{"uri":lib}})
+    assert message(lib,3)==[] and "Open Lib.no" in message(client,1)[0]["message"]
+    send("textDocument/didClose",{"textDocument":{"uri":client}})
+    assert message(client,1)==[]
     assert request("shutdown",None) is None
     request("textDocument/hover",{},-32600)
     send("exit",None)

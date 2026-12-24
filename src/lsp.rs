@@ -1,6 +1,6 @@
 //! Synchronous stdio server. Only open buffers are analyzed. No query runs,
 //! workspace reads, or ordinary CLI text go to the protocol stream.
-use crate::editor::Document;
+use crate::editor::{workspace, Document};
 use crate::json::{quote, Json};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -79,6 +79,29 @@ struct Server {
     docs: HashMap<String, Document>,
 }
 impl Server {
+    fn refresh(&mut self, changed: &str) -> Result<(), String> {
+        let mut affected: Vec<_> = self
+            .docs
+            .iter()
+            .filter(|(u, d)| {
+                u.as_str() != changed
+                    && d.text.contains("%import")
+                    && u.rsplit_once('/').map(|v| v.0) == changed.rsplit_once('/').map(|v| v.0)
+            })
+            .map(|(u, _)| u.clone())
+            .collect();
+        affected.sort();
+        for uri in affected {
+            let d = &self.docs[&uri];
+            let graph = workspace::resolve(&uri, &d.text, &self.docs, &HashMap::new());
+            let current = Document::update(d.text.clone(), d.version, None, graph);
+            if d.diagnostics != current.diagnostics {
+                publish(&uri, current.version, &current.diagnostics)?;
+            }
+            self.docs.insert(uri, current);
+        }
+        Ok(())
+    }
     fn update(&mut self, method: &str, j: &Json, p: usize) -> Result<(), String> {
         let td = j.key(p, "textDocument");
         let Some(uri) = j.field(td, "uri") else {
@@ -87,6 +110,7 @@ impl Server {
         if method == "textDocument/didClose" {
             if let Some(d) = self.docs.remove(uri) {
                 publish(uri, d.version, "[]")?;
+                self.refresh(uri)?;
             }
             return Ok(());
         }
@@ -117,10 +141,11 @@ impl Server {
         } else {
             None
         };
-        let doc = Document::update(text, version, old);
+        let graph = workspace::resolve(uri, &text, &self.docs, &HashMap::new());
+        let doc = Document::update(text, version, old, graph);
         publish(uri, version, &doc.diagnostics)?;
         self.docs.insert(uri.to_string(), doc);
-        Ok(())
+        self.refresh(uri)
     }
     fn dispatch(&mut self, j: &Json) -> Result<bool, String> {
         let r = j.root;
@@ -196,19 +221,23 @@ impl Server {
             };
             match method {
                 "textDocument/documentSymbol" => doc.symbols(),
-                "textDocument/hover" => doc.hover(j, p).unwrap_or("null".to_string()),
+                "textDocument/hover" => doc
+                    .hover_at(uri, &self.docs, j, p)
+                    .unwrap_or("null".to_string()),
                 "textDocument/completion" => doc.completion(j, p),
-                "textDocument/definition" => doc.locations(uri, j, p, false),
-                "textDocument/references" => doc.locations(uri, j, p, true),
+                "textDocument/definition" => doc.locations(uri, &self.docs, j, p, false),
+                "textDocument/references" => doc.locations(uri, &self.docs, j, p, true),
                 "textDocument/codeAction" => doc.actions(uri, j, p, self.versioned_edits),
                 "textDocument/prepareRename" => doc.prepare(j, p),
-                "textDocument/rename" => match doc.rename(uri, j, p, self.versioned_edits) {
-                    Ok(edit) => edit,
-                    Err(e) => {
-                        failure(&id, -32602, &e)?;
-                        return Ok(false);
+                "textDocument/rename" => {
+                    match doc.rename_all(uri, &self.docs, j, p, self.versioned_edits) {
+                        Ok(edit) => edit,
+                        Err(e) => {
+                            failure(&id, -32602, &e)?;
+                            return Ok(false);
+                        }
                     }
-                },
+                }
                 "textDocument/documentHighlight" => doc.highlights(j, p),
                 "textDocument/foldingRange" => doc.folding(),
                 "textDocument/formatting" | "textDocument/rangeFormatting" => doc.format(j, p),

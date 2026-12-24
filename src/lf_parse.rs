@@ -837,8 +837,14 @@ impl Parser {
         }
         crate::elab::elaborate(k, &self.written, t, expected)
     }
-    pub fn suggestions(&mut self, first: usize, hole: usize) -> Result<Option<HoleEdits>, String> {
+    pub fn suggestions(
+        &mut self,
+        first: usize,
+        hole: usize,
+        modules: &Modules,
+    ) -> Result<Option<HoleEdits>, String> {
         let mut k = Kernel::new(1_000_000);
+        modules.prepare(self, &mut k)?;
         while self.at < first {
             self.decl(&mut k)?;
         }
