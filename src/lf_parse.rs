@@ -17,6 +17,7 @@ pub struct Parser {
     written: HashSet<Id>,
     rules: HashSet<String>,
     pub program: Program,
+    objects: Vec<Id>,
 }
 fn ident(s: &str) -> bool {
     let b = s.as_bytes();
@@ -95,6 +96,7 @@ impl Parser {
             written: HashSet::new(),
             rules: HashSet::new(),
             program: Program::default(),
+            objects: Vec::new(),
         })
     }
     pub fn has_queries(&self) -> bool {
@@ -327,11 +329,11 @@ impl Parser {
             }
             let mut body = self.expr(k)?;
             while let Some((q, a)) = bs.pop() {
-                self.locals.pop();
+                let name = self.locals.pop().unwrap();
                 let binder = if implicit {
                     Binder::Implicit
                 } else {
-                    Binder::Named
+                    Binder::Named(k.remember_name(name))
                 };
                 body = k.push(Node::Pi(q, a, body, binder));
             }
@@ -406,6 +408,22 @@ impl Parser {
                 .ok_or("expected a relation in a first-order rule".to_string())?;
             return Ok(format!("%rule {}", name));
         }
+        if self.eat("%synth") {
+            let name = self.name()?;
+            if self.rules.contains(&name) || k.lookup(&name).is_ok() {
+                return Err(format!("duplicate LF name {}", name));
+            }
+            self.expect(":")?;
+            let raw = self.expr(k)?;
+            self.expect(".")?;
+            let a = self.elaborate(k, raw, None)?;
+            k.check(a, TYPE, false)?;
+            let result = crate::synth::search(k, &self.objects, a)?;
+            let id = k.declare(&name, a, Some(result.term))?;
+            self.objects.push(id);
+            self.program.clause(k, a, line, Some(name.clone()));
+            return Ok(format!("%synth {} = {}", name, result.text));
+        }
         if self.eat("%find") {
             let name = self.name()?;
             if self.rules.contains(&name) {
@@ -463,8 +481,9 @@ impl Parser {
             (a, sort, Some(v))
         };
         self.expect(".")?;
-        k.declare(&name, a, value)?;
+        let id = k.declare(&name, a, value)?;
         if sort == TYPE {
+            self.objects.push(id);
             self.program.clause(k, a, line, Some(name.clone()));
         } else if let Some(rhs) = value {
             crate::jit::lower(&mut self.program, k, &name, a, rhs, line);

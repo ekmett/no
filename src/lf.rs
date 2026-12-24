@@ -17,7 +17,7 @@ pub const VOID: Id = 3;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Binder {
     Arrow,
-    Named,
+    Named(usize),
     Implicit,
 }
 
@@ -131,6 +131,14 @@ impl Kernel {
                 .map(|(s, _)| s.as_str()),
             _ => None,
         }
+    }
+    pub fn remember_name(&mut self, name: String) -> usize {
+        let i = self.names.len();
+        self.names.push(name);
+        i
+    }
+    pub fn binder_name(&self, index: usize) -> &str {
+        &self.names[index]
     }
     pub fn lambda(&mut self, name: String, body: Id) -> Id {
         let i = self.names.len();
@@ -264,7 +272,7 @@ impl Kernel {
             }
         }
     }
-    fn equal(&mut self, a: Id, b: Id) -> Result<bool, String> {
+    pub fn equal(&mut self, a: Id, b: Id) -> Result<bool, String> {
         if a == b {
             return Ok(true);
         }
@@ -355,6 +363,53 @@ impl Kernel {
         Err(format!("unresolved: no counterexample through {}", bound))
     }
 
+    // Trial elaboration never registers constants. Restore the local context
+    // on failure and charge every attempt against the same document budget.
+    pub fn probe(
+        &mut self,
+        raw: Id,
+        expected: Option<Id>,
+        domains: &[Id],
+        grades: &[Qty],
+    ) -> Result<Option<Id>, String> {
+        let start = self.nodes.len();
+        let names = self.names.len();
+        let result = self.try_open(raw, expected, domains, grades);
+        self.context.clear();
+        if result.is_err() || expected.is_some() {
+            self.nodes.truncate(start);
+            self.names.truncate(names);
+        }
+        if self.fuel == 0 {
+            return Err("LF step budget exhausted".to_string());
+        }
+        Ok(result.ok())
+    }
+    fn try_open(
+        &mut self,
+        raw: Id,
+        expected: Option<Id>,
+        domains: &[Id],
+        grades: &[Qty],
+    ) -> Result<Id, String> {
+        let term = crate::elab::in_context(
+            self,
+            &std::collections::HashSet::new(),
+            raw,
+            expected,
+            domains,
+        )?;
+        self.context.extend_from_slice(domains);
+        let (ty, mut used) = if let Some(a) = expected {
+            (a, self.check(term, a, true)?)
+        } else {
+            self.infer(term, true)?
+        };
+        for (i, &q) in grades.iter().enumerate().rev() {
+            used = self.tape.bind(used, i, q, "local")?;
+        }
+        Ok(ty)
+    }
     pub fn infer_definition(&mut self, t: Id) -> Result<(Id, Id), String> {
         // Infer in the erased phase to discover the sort, then enforce all
         // local usage obligations when defining a computational object.
@@ -447,6 +502,9 @@ impl Kernel {
                     if q != Qty::Zero {
                         return Err("type parameters must have quantity 0".to_string());
                     }
+                } else if q == Qty::Zero {
+                    // An erased motive may be a type family (e.g. Nat -> type).
+                    self.classify(dom)?;
                 } else {
                     self.check(dom, TYPE, false)?;
                 }

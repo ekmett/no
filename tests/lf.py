@@ -248,4 +248,34 @@ run(implicit + "p : Nat -> type. at : {0 x : Nat} -> p x. %check at {3} : p 4.",
 assert run("p : Nat -> type. at : {0 x : Nat} -> p x. %query p 4.", flags=("--proof",)) == [
     "%check (at {4}) : (p 4)."]
 print("Implicit arguments: expected types, nested indices, scope, quantities and proof replay passed")
+# No term is supplied in this source. Replay the surface result as an
+# ordinary definition, independently of the search directive.
+transpose = (examples / "transpose.clank").read_text()
+library, goal = transpose.split("%synth transpose : ")
+answer = run(transpose)[-1].split(" = ",1)[1]
+assert "(replicate m nil)" in answer and "zipWith cons" in answer, answer
+definition = library + "transpose : " + goal.strip()[:-1] + " = " + answer + "."
+run(definition + "%check transpose 2 3 Nat : vec 2 (vec 3 Nat) -o vec 3 (vec 2 Nat).")
+run(definition + "%check transpose 0 3 Nat : vec 0 (vec 3 Nat) -o vec 3 (vec 0 Nat).")
+run(definition + "%check transpose 2 3 Nat : vec 2 (vec 3 Nat) -o vec 2 (vec 3 Nat).", "type mismatch")
+run(definition.replace("replicate m nil", "replicate n nil"), "type mismatch")
+assert run(transpose.replace("vec m (vec n a).","vec n (vec m a)."))[-1].endswith("fn x => x")
+run(transpose.replace("(w m : Nat)","(0 m : Nat)"), "unresolved")
+run(library.split("replicate :")[0] + "%synth t : "+goal, "unresolved")
+for name in ("fold","replicate","zipWith","nil","cons"):
+    before, rest = library.split(name + " :",1)
+    lines = rest.splitlines(keepends=True)[1:]
+    while lines and lines[0].startswith(" "):
+        lines.pop(0)
+    reduced = before + "".join(lines)
+    run(reduced+"%synth t : "+goal, "unresolved")
+renamed = transpose
+for a,b in [("transpose","swap"),("fold","reduce"),("zipWith","combine"),
+            ("replicate","copies"),("vec","block"),("nil","empty"),("cons","prepend")]:
+    renamed=renamed.replace(a,b)
+assert "combine prepend" in run(renamed)[-1]
+run("A : type. %synth id : A -o A. %check id : A -o A.")
+run("A : type. B : type. %synth drop : A -o B -> B.", "unresolved")
+run("A : type. B : type. %synth weak : A -> B -o B.")
+print("Synthesis: indexed fold, renamed vocabulary, replay, rectangular shape and ablations passed")
 print(f"PASS: {runs} isolated runs")

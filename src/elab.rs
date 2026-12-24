@@ -23,17 +23,27 @@ pub fn elaborate(
     term: Id,
     expected: Option<Id>,
 ) -> Result<Id, String> {
+    in_context(k, written, term, expected, &[])
+}
+
+pub fn in_context(
+    k: &mut Kernel,
+    written: &HashSet<Id>,
+    term: Id,
+    expected: Option<Id>,
+    locals: &[Id],
+) -> Result<Id, String> {
     let mut e = Elab {
         k,
         written,
-        locals: Vec::new(),
+        locals: locals.to_vec(),
         holes: HashMap::new(),
     };
     let (v, _) = e.term(term, expected)?;
     if e.holes.is_empty() {
         return Ok(v);
     }
-    e.copy(v, 0, 0, None, true)
+    e.copy(v, locals.len(), locals.len(), None, true)
 }
 
 impl Elab<'_> {

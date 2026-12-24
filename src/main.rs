@@ -9,6 +9,7 @@ mod number;
 mod prelude;
 mod recurrence;
 mod solver;
+mod synth;
 mod tape;
 mod usage;
 
