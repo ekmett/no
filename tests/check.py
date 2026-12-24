@@ -25,6 +25,7 @@ def source(name):
     return (root/"examples"/(name+".no")).read_text()
 
 
+assert run("NO-COLUMNS-1 2 1 1 0 0 7 9 x") == ["NO-COLUMNS-1 1 2"]
 assert run(source("basics")) == [
     "square 12 144", "no_answer", "plus 3 6 9",
     *[f"pick {i} {10*i}" for i in range(1,5)],

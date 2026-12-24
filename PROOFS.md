@@ -26,6 +26,15 @@ That can invalidate the logical claim even if an earlier verifier accepted
 the certificate. [Regression tests](tests/replay.py) check the boundary
 in the verifier as well as in ordinary typechecking.
 
+### Wire formats
+
+The arithmetic, inhabitation and ordered-search plans start with
+`NO-NAT-1`, `NO-TERM-1` and `NO-SEARCH-1`. The legacy column evaluator
+uses `NO-COLUMNS-1`. Regenerate previous plans **and their proofs** from
+the original source. The header is part of the public transcript, so
+editing a header alone cannot migrate a proof. Source-level LF
+certificates should be replayed with the updated checker.
+
 ## Replaying a synthesis result
 
 ```sh

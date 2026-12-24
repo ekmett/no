@@ -193,7 +193,7 @@ pub fn evaluate(record: &str) -> String {
         words: record.split_whitespace().collect(),
         cursor: 0,
     };
-    assert!(t.word() == "CLANK1");
+    assert!(t.word() == "NO-COLUMNS-1");
     let len = t.count();
     let width = t.count();
     let nodes = t.count();
@@ -221,7 +221,7 @@ pub fn evaluate(record: &str) -> String {
         }
         tape.push(column);
     }
-    let mut out = String::from("CLANK1");
+    let mut out = String::from("NO-COLUMNS-1");
     for &v in &tape[root] {
         append(&mut out, &p, v);
     }

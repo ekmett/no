@@ -195,7 +195,7 @@ pub fn compile(
         constants: HashMap::new(),
         path: Vec::new(),
         private: Vec::new(),
-        statement: format!("CLANK-NAT-1 {}\n", bits),
+        statement: format!("NO-NAT-1 {}\n", bits),
     };
     let mut map = HashMap::new();
     for &g in &q.setup {

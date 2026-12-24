@@ -90,7 +90,7 @@ impl Plan {
         let mut lines = source.lines();
         let bits: usize = lines
             .next()
-            .and_then(|s| s.strip_prefix("CLANK-NAT-1 "))
+            .and_then(|s| s.strip_prefix("NO-NAT-1 "))
             .and_then(|s| s.parse().ok())
             .ok_or("invalid header")?;
         if !(16..=512).contains(&bits) || bits % 16 != 0 {

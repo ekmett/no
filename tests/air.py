@@ -108,6 +108,6 @@ with tempfile.TemporaryDirectory() as tmp:
         ("16\nv\nv\nne 0 1","2 2"),
         ("16\nv\nv\nadd 0 1 7","1 1"),
     ]:
-        public_path.write_text("CLANK-NAT-1 "+spec+"\n")
+        public_path.write_text("NO-NAT-1 "+spec+"\n")
         command(bridge,"prove-air",public_path,proof_path,data=("$values "+values).encode(),reject=True)
 print(f"PASS: {proofs} proofs and {negatives} negative controls")

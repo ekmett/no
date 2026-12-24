@@ -225,7 +225,7 @@ fn run() -> Result<(), String> {
             || witness
             || show_anf
             || jit_proof
-            || raw.trim_start().starts_with("CLANK1 "))
+            || raw.trim_start().starts_with("NO-COLUMNS-1 "))
     {
         return Err("bit search requires a standalone query or synthesis goal".to_string());
     }
@@ -295,15 +295,19 @@ fn run() -> Result<(), String> {
         return Err("choose --proof or --certify".to_string());
     }
     let certify = signature.is_some() || reconstruct;
-    if certify && (witness || show_anf || raw.trim_start().starts_with("CLANK1 ")) {
+    if certify && (witness || show_anf || raw.trim_start().starts_with("NO-COLUMNS-1 ")) {
         return Err("proof output requires queries without diagnostic flags".to_string());
     }
     if arithmetic.is_some()
-        && (certify || witness || show_anf || jit_proof || raw.trim_start().starts_with("CLANK1 "))
+        && (certify
+            || witness
+            || show_anf
+            || jit_proof
+            || raw.trim_start().starts_with("NO-COLUMNS-1 "))
     {
         return Err("AIR export expects a standalone source query".to_string());
     }
-    if raw.trim_start().starts_with("CLANK1 ") {
+    if raw.trim_start().starts_with("NO-COLUMNS-1 ") {
         for line in raw.lines() {
             if !line.is_empty() {
                 println!("{}", tape::evaluate(line));

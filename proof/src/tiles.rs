@@ -70,7 +70,7 @@ impl Graph {
         values: Option<&[String]>,
         root: &[u8; 32],
     ) -> Result<(Plan, String), String> {
-        let mut ir = format!("CLANK-NAT-1 {}\n", self.bits);
+        let mut ir = format!("NO-NAT-1 {}\n", self.bits);
         let mut witness = "$values".to_string();
         let mut map = HashMap::new();
         let mut variables = 0;

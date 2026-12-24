@@ -85,13 +85,7 @@ impl Claim {
             return Err("search statement too large".into());
         }
         let mut lines = source.lines();
-        if lines.next()
-            != Some(if term {
-                "CLANK-TERM-1"
-            } else {
-                "CLANK-SEARCH-1"
-            })
-        {
+        if lines.next() != Some(if term { "NO-TERM-1" } else { "NO-SEARCH-1" }) {
             return Err("invalid search header".into());
         }
         let mut types = vec![Ty::default()]; // type zero is the invalid transition

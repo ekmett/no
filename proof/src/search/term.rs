@@ -21,8 +21,8 @@ impl Statement {
         if !len.is_power_of_two() || !(8..=LIMIT).contains(&len) {
             return Err("invalid term trace length".into());
         }
-        if !text.starts_with("CLANK-TERM-1\n") {
-            return Err("expected CLANK-TERM-1".into());
+        if !text.starts_with("NO-TERM-1\n") {
+            return Err("expected NO-TERM-1".into());
         }
         let sig = Claim::parse_signature(text, 0, true)?;
         let products = sig
@@ -419,7 +419,7 @@ fn verify(src: &str, data: &[u8], opts: &ProofOptions) -> Result<usize, String> 
 fn scaling() {
     use std::time::Instant;
     let opts = crate::options();
-    let src = "CLANK-TERM-1\nsort A\narrow 1 1 1\nobject f 2\narg x 1 1\ngoal iterate 1\n";
+    let src = "NO-TERM-1\nsort A\narrow 1 1 1\nobject f 2\narg x 1 1\ngoal iterate 1\n";
     println!("rows,application_count,bytes,prove_ms,median_verify_us");
     for rows in [8, 32, 128, 512, 2048, 8192] {
         let count = rows / 2 - 1;
@@ -443,7 +443,7 @@ fn scaling() {
 #[test]
 fn additive_resources() {
     let s = Statement::new(
-        "CLANK-TERM-1\nsort A\nwith 1 1\narrow 1 1 1\narg x 1 1\narg y 1 1\ngoal g 2\n".to_owned(),
+        "NO-TERM-1\nsort A\nwith 1 1\narrow 1 1 1\narg x 1 1\narg y 1 1\ngoal g 2\n".to_owned(),
         8,
     )
     .unwrap();
@@ -488,7 +488,7 @@ fn additive_resources() {
 fn profile_stages() {
     use std::time::Instant;
     let opts = crate::options();
-    let src = "CLANK-TERM-1\nsort A\narrow 1 1 1\nobject f 2\narg x 1 1\ngoal iterate 1\n";
+    let src = "NO-TERM-1\nsort A\narrow 1 1 1\nobject f 2\narg x 1 1\ngoal iterate 1\n";
     let times = crate::profile::Timings::install();
     let stages = [
         "extend_execution_trace",

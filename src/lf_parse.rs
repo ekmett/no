@@ -1203,7 +1203,7 @@ impl Parser {
             Export::Linear(_) => unreachable!(),
             Export::Trace => crate::synth::short_trace(k, &self.objects, a),
             Export::Search => Ok(public),
-            Export::Term => Ok(public.replacen("CLANK-SEARCH-1", "CLANK-TERM-1", 1)),
+            Export::Term => Ok(public.replacen("NO-SEARCH-1", "NO-TERM-1", 1)),
             Export::Witness(path) => {
                 let s = std::fs::read_to_string(&path)
                     .map_err(|_| "cannot read witness".to_string())?;

@@ -80,7 +80,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for width in (16,64,128,256,512):
         # A 130-gate dependency chain. A carrying value changes at each
         # gate, so every cut has to transmit the precise shared integer.
-        lines=[f"CLANK-NAT-1 {width}","k 1","v"]
+        lines=[f"NO-NAT-1 {width}","k 1","v"]
         for i in range(1,131):
             lines.extend(["v",f"add {i} 0 {i+1}"])
         plan.write_text("\n".join(lines)+"\n")
@@ -90,7 +90,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if width in (16,64):
             call(prover,"prove-tiles",plan,proof,data=values)
             call(prover,"verify-tiles",plan,proof)
-    plan.write_text("CLANK-NAT-1 512\nv\nv\nv\nmul 0 1 2\n")
+    plan.write_text("NO-NAT-1 512\nv\nv\nv\nmul 0 1 2\n")
     x=2**255+9
     data=f"$values {x} {x} {x*x}\n".encode()
     assert b"max width 254/254" in call(prover,"prove-tiles",plan,proof,data=data)

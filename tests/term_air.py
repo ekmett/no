@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory() as temp:
                  "push 2\npush 1\napply\n","push 1\npush 3\napply\n"]:
         bad(text)
     for new in [ir.replace(b"arrow 1",b"arrow 2"),ir.replace(b"goal apply 2",b"goal apply 1"),
-                ir.replace(b"CLANK-TERM-1",b"CLANK-SEARCH-1")]:
+                ir.replace(b"NO-TERM-1",b"NO-SEARCH-1")]:
         assert new!=ir
         plan.write_bytes(new)
         run(prover,"verify-term",plan,proof,reject=True)

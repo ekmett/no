@@ -88,7 +88,7 @@ with tempfile.TemporaryDirectory() as tmp:
     records.write_bytes(first+other.replace(b" 225 ",b" 224 "))
     run(plan,records,bad=True)
 
-    plan.write_text("CLANK-NAT-1 512\nv\nv\nv\nv\nv\nmul 0 1 2\nadd 2 3 4\n")
+    plan.write_text("NO-NAT-1 512\nv\nv\nv\nv\nv\nmul 0 1 2\nadd 2 3 4\n")
     vectors=[]
     for size in [1,32,63,64,127,128,129,191,192,253,254,255,256]:
         for i in range(2):
@@ -105,7 +105,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run(plan,records)[0]["root"]!=results[0]["root"]
     # A completely full trace cannot donate blinding rows. Reserve
     # independently of radix-two alignment and keep query inputs fixed.
-    plan.write_text("CLANK-NAT-1 64\nv\nk 0\n"+"add 0 1 0\n"*8)
+    plan.write_text("NO-NAT-1 64\nv\nk 0\n"+"add 0 1 0\n"*8)
     records.write_text("$values 7\n")
     def audit(n):
         raw=subprocess.check_output([replay,"--audit-padding",str(n),plan,records],text=True)
@@ -118,7 +118,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert a["root"]!=ordinary["root"]
     assert a["folds"]=="5" and a["fold_digest"]!=b["fold_digest"]
     for n in (2,3,7,8,11,16,31,32,43):
-        plan.write_text("CLANK-NAT-1 64\nv\nk 0\n"+"add 0 1 0\n"*n)
+        plan.write_text("NO-NAT-1 64\nv\nk 0\n"+"add 0 1 0\n"*n)
         row=audit(2)
         size=int(row["domain"])
         assert size==1<<(n+1).bit_length()

@@ -999,7 +999,7 @@ pub fn statement(
         }
     }
     Ok(format!(
-        "CLANK-SEARCH-1\n{}\n{}\ngoal {} {}\n",
+        "NO-SEARCH-1\n{}\n{}\ngoal {} {}\n",
         types.join("\n"),
         entries.join("\n"),
         name,
