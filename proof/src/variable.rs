@@ -86,23 +86,29 @@ fn mont(a: Limbs, b: Limbs, q: Limbs) -> Limbs {
     canonical([t[4], t[5], t[6], t[7]], q)
 }
 
+pub const CANDIDATE_LIMIT: u32 = 100_000;
+pub const FREE_BITS: u32 = 124;
+pub const PRIME_LOWER_BITS: usize = 128 + FREE_BITS as usize + 1;
+
 impl Field {
     pub fn select(commitment: &[u8; 32]) -> Result<Self, String> {
-        for counter in 0u32..100000 {
+        for counter in 0u32..CANDIDATE_LIMIT {
             let mut h = Shake256::default();
             h.update(b"No/projection/254/v1");
             h.update(commitment);
             h.update(&counter.to_le_bytes());
             let mut bytes = [0; 32];
             h.finalize_xof().read(&mut bytes);
-            let k = (u128::from_le_bytes(bytes[..16].try_into().unwrap()) & ((1 << 126) - 1))
-                | (1 << 125)
+            let k = (u128::from_le_bytes(bytes[..16].try_into().unwrap())
+                & ((1 << (FREE_BITS + 2)) - 1))
+                | (1 << (FREE_BITS + 1))
                 | 1;
             let a = u128::from_le_bytes(bytes[16..].try_into().unwrap());
             if a < 2 {
                 continue;
             }
             let q = [1, 0, k as u64, (k >> 64) as u64];
+            debug_assert_eq!(k.ilog2() as usize + 128, PRIME_LOWER_BITS);
             let mut r = [1, 0, 0, 0];
             for _ in 0..256 {
                 r = canonical(plus(r, r), q);

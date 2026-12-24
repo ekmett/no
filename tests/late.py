@@ -88,6 +88,89 @@ with tempfile.TemporaryDirectory() as tmp:
     records.write_bytes(first+other.replace(b" 225 ",b" 224 "))
     run(plan,records,bad=True)
 
+    # The verifier supplies the prior root. The prover supplies an opening
+    # and column independently. A matched pair from another run must fail.
+    nonce, nonce2, trace = (Path(tmp)/name for name in ["nonce", "nonce2", "trace"])
+
+    def command(*args, error=None):
+        r=subprocess.run([replay,*args],capture_output=True,text=True,timeout=20)
+        if error:
+            assert r.returncode==1 and not r.stdout and error in r.stderr,(r.stderr,r.stdout)
+        else:
+            assert r.returncode==0,r.stderr
+        return r.stdout
+
+    records.write_bytes(first)
+    root=command("--commit",plan,records,nonce).strip()
+    assert len(root)==64 and nonce.stat().st_size==32 and nonce.stat().st_mode & 0o077 == 0
+    command("--commit",plan,records,nonce,error="cannot create fresh")
+    def export(secret):
+        data=command("--trace",plan,records,secret)
+        trace.write_text(data)
+        return data
+    def verify(error=None):
+        return command("--verify-link",root,plan,records,nonce,trace,error=error)
+
+    data=export(nonce)
+    header,*cells=data.splitlines()
+    tag,pin,q,count=header.split()
+    assert tag=="NO-TRACE-1" and pin==root and count=="9"
+    assert [int(x,16) for x in cells]==[7,24,25,1,24,625,49,576,625]
+    assert f"q={q}" in verify()
+    records.write_bytes(first.replace(b" 7 ", b" 0007 "))
+    verify()
+    records.write_bytes(first)
+    for changed in [data.replace(q,"0x01"), data.replace(root,"0"*64),
+                    data[:-1],data+"0\n",data.replace(cells[0],cells[1]),
+                    data.replace(cells[0],f"{int(q,0)+7:064x}")]:
+        trace.write_text(changed)
+        verify("mismatched wire column")
+    root2=command("--commit",plan,records,nonce2).strip()
+    assert root!=root2
+    assert export(nonce2)!=data
+    verify("mismatched wire column")
+    command("--verify-link",root,plan,records,nonce2,trace,error="commitment mismatch")
+    command("--verify-link",root2,plan,records,nonce2,trace)
+    records.write_bytes(other)
+    export(nonce)
+    verify("commitment mismatch")
+    records.write_bytes(first+other)
+    command("--trace",plan,records,nonce,error="exactly one revision")
+    records.write_bytes(first)
+    trace.write_text(data)
+    plan.write_text(plan.read_text().replace("lt 0 1","le 0 1"))
+    verify("commitment mismatch")
+
+    # Matching commitments are insufficient if the frozen equations fail.
+    for op in ["lt 0 1", "ne 0 1", "mul 0 1 2"]:
+        plan.write_text(f"NO-NAT-1 512\nv\nv\nv\n{op}\n")
+        records.write_text("$values 4 4 17\n")
+        fresh=Path(tmp)/op[:2]
+        bad=command("--commit",plan,records,fresh).strip()
+        export(fresh)
+        command("--verify-link",bad,plan,records,fresh,trace,error="incorrect")
+    # Reconstruct a wide reduction from the emitted modulus independently.
+    plan.write_text("NO-NAT-1 512\nv\nv\nlt 0 1\n")
+    records.write_text(f"$values 0 {2**512-1}\n")
+    wide=Path(tmp)/"wide"
+    pin=command("--commit",plan,records,wide).strip()
+    header,zero,reduced=export(wide).splitlines()
+    assert int(zero,16)==0 and int(reduced,16)==(2**512-1)%int(header.split()[2],0)
+    command("--verify-link",pin,plan,records,wide,trace)
+    records.write_text(f"$values 0 {2**512}\n")
+    command("--commit",plan,records,Path(tmp)/"too-big",error="exceeds statement width")
+
+    for width,op,b in [(512,"mul 0 1 2",1024),(256,"mul 0 1 2",512),
+                       (112,"mul 0 1 2",224),(256,"add 0 1 2",257),
+                       (256,"eq 0 1",256),(512,"lt 0 1",0)]:
+        plan.write_text(f"NO-NAT-1 {width}\nv\nv\nv\n{op}\n")
+        for t in [1,2**20,2**64-1]:
+            result=command("--bounds",plan,str(t))
+            d=max(0,(b-1)//253)
+            assert f"B={b} bad_primes={d} roots={t} " in result
+            assert f"upper={t*100000*d}/{2**124}\n" in result
+    command("--bounds",plan,"0",error="positive")
+
     plan.write_text("NO-NAT-1 512\nv\nv\nv\nv\nv\nmul 0 1 2\nadd 2 3 4\n")
     vectors=[]
     for size in [1,32,63,64,127,128,129,191,192,253,254,255,256]:
@@ -124,4 +207,4 @@ with tempfile.TemporaryDirectory() as tmp:
         assert size==1<<(n+1).bit_length()
         assert int(row["folds"])==(2*size-3).bit_length()
     assert subprocess.run([replay,"--audit-padding","4097",plan,records],capture_output=True).returncode==1
-print("Late field: 28 independent prime, Fourier and column-link checks, exact rejection, parallel replay and plan binding")
+print("Late field: 28 independent prime, Fourier and column-link checks, exact rejection, parallel replay, root binding, trace mutations and projection bounds")

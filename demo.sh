@@ -37,6 +37,12 @@ echo "3. Solve once and replay the frozen arithmetic record"
 source=examples/pythagoras.no
 "$NO" --air 256 "$source" > "$out/triangle.air"
 "$NO" --air-witness 256 "$source" > "$out/first.values"
+"$NO_REPLAY" --bounds "$out/triangle.air"
+root=$("$NO_REPLAY" --commit "$out/triangle.air" "$out/first.values" "$out/nonce")
+printf '%s\n' "$root" > "$out/root"
+"$NO_REPLAY" --trace "$out/triangle.air" "$out/first.values" "$out/nonce" > "$out/column"
+"$NO_REPLAY" --verify-link "$root" "$out/triangle.air" "$out/first.values" "$out/nonce" "$out/column" > "$out/opening.log"
+cut -d' ' -f1-5 "$out/opening.log"
 # A different valid checkpoint assignment for the very same public plan.
 cat "$out/first.values" > "$out/revisions.values"
 printf '%s\n' '$values 15 20 625 225 400 625' '$values 15 20 625 225 400 625' >> "$out/revisions.values"

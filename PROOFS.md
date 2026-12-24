@@ -12,6 +12,7 @@
 | Sudoku | Winterfell proof | A grid satisfies the public puzzle and Sudoku rules. |
 | Inhabitation | Winterfell proof | An application and additive tree has the goal type in the supplied simple signature. |
 | `no-replay` | Full integer record | All natural gates agree with the supplied assignment, and ring operations agree under a late test prime. |
+| `no-replay --verify-link` | Full opening and canonical wire column | The externally pinned root matches this plan, nonce and assignment. Every field cell is its prescribed reduction and all integer gates hold. |
 | `prove-tiles` | Bundle of Winterfell proofs | The arithmetic relation holds with one public integer per shared variable. |
 | Ordered synthesis | Winterfell proof | Every earlier short candidate fails and the indicated candidate succeeds. |
 | Sudoku uniqueness | Exact-cover tree | All completions agree, all are impossible, or two explicit grids differ. |
@@ -295,6 +296,47 @@ The [column-link diagnostic](BACKEND.md#testing-the-link-between-commitments)
 also checks the same data by multilinear folding and a Horner fingerprint. Order and disequality are checked on the exact inputs. This
 command reads the whole record. It supplies a functional reference for
 the [late-field experiment](BACKEND.md#late-choice-of-characteristic).
+
+### Commit, project and verify one revision
+
+After building `no` and the default proof crate, use a new directory for
+each run. The complete example is also in [demo.sh](demo.sh).
+
+```sh
+d=$(mktemp -d)
+replay=proof/target/release/no-replay
+target/release/no --air 256 examples/pythagoras.no > "$d/plan"
+target/release/no --air-witness 256 examples/pythagoras.no > "$d/record"
+"$replay" --bounds "$d/plan" 1
+root=$("$replay" --commit "$d/plan" "$d/record" "$d/nonce")
+"$replay" --trace "$d/plan" "$d/record" "$d/nonce" > "$d/column"
+"$replay" --verify-link "$root" "$d/plan" "$d/record" "$d/nonce" "$d/column"
+```
+
+Keep the root from the commitment step. In a protocol the verifier
+must pin it independently of the column. The [opening code](proof/src/opening.rs)
+accepts one revision. It parses and range-checks all wires, creates a
+fresh 32-byte nonce file with exclusive creation and hashes
+`No/integer-opening/v1`, the BLAKE3 plan digest, nonce and all fixed-width
+little-endian integers in wire order using BLAKE3. The deterministic
+multi-revision diagnostic uses a separate domain. Repeating a commitment
+with a fresh nonce spends another trial.
+
+`--trace` derives the prime and emits `NO-TRACE-1`, the root, modulus and
+wire count, followed by one 64-digit lowercase hexadecimal residue per
+line. The verifier recomputes the exact encoding, checks the entire
+column byte for byte, checks both integer and projected gates and runs
+the fingerprint diagnostic. This verifies every wire including constants.
+It does not authenticate a separate STARK trace. Both the full record
+and nonce are disclosed at verification. The commitment step alone makes
+no assertion that the gates hold.
+
+`--bounds` reads only the public plan. The optional positive root budget
+defaults to one. For this example it reports `B=512` and at most two bad
+primes. See [the argument and its assumptions](SOUNDNESS.md) before
+interpreting this projection-only term.
+
+### Comparing narrow STARKs
 
 The [tile compiler](proof/src/tiles.rs) partitions the same plan in gate
 order. A tile has at most 64 gates. For `n` sixteen-bit limbs, its conservative

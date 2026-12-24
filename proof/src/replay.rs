@@ -1,25 +1,40 @@
 //! Public, full-data replay at a characteristic selected after the record.
+mod opening;
 mod record;
-fn main() {
-    let args: Vec<_> = std::env::args().collect();
-    if args.len() == 2 && matches!(args[1].as_str(), "--help" | "-h") {
-        println!("no-replay [--audit-padding ROWS] PLAN RECORD\nCheck all recorded revisions and their late-prime projection. NO_JOBS sets the worker cap.");
-        return;
-    }
-    let (offset, padding) = if args.len() == 5 && args[1] == "--audit-padding" {
-        let Ok(rows) = args[2].parse::<usize>() else {
-            eprintln!("expected nonnegative row count");
+
+const HELP: &str = "no-replay [--audit-padding ROWS] PLAN RECORD
+no-replay --bounds PLAN [ROOT_BUDGET]
+no-replay --commit PLAN RECORD NEW_NONCE
+no-replay --trace PLAN RECORD NONCE
+no-replay --verify-link ROOT PLAN RECORD NONCE TRACE
+Opening reveals the whole record. NO_JOBS sets the replay worker cap.";
+
+fn run(args: &[String]) -> Result<(), String> {
+    let report = match args {
+        [op] if matches!(op.as_str(), "--help" | "-h") => HELP.to_owned(),
+        [op, plan] if op == "--bounds" => opening::bounds(plan, "1")?,
+        [op, plan, trials] if op == "--bounds" => opening::bounds(plan, trials)?,
+        [op, plan, record, nonce] if op == "--commit" => opening::commit(plan, record, nonce)?,
+        [op, plan, record, nonce] if op == "--trace" => opening::trace(plan, record, nonce, None)?,
+        [op, root, plan, record, nonce, trace] if op == "--verify-link" => {
+            opening::trace(plan, record, nonce, Some((root, trace)))?
+        }
+        [op, rows, plan, record] if op == "--audit-padding" => {
+            let n = rows.parse().map_err(|_| "expected nonnegative row count")?;
+            return record::run(plan, record, Some(n));
+        }
+        [plan, record] if !plan.starts_with("--") => return record::run(plan, record, None),
+        _ => {
+            eprintln!("{HELP}");
             std::process::exit(2);
-        };
-        (3, Some(rows))
-    } else {
-        (1, None)
+        }
     };
-    if args.len() != offset + 2 {
-        eprintln!("usage: no-replay [--audit-padding ROWS] PLAN RECORD");
-        std::process::exit(2)
-    }
-    if let Err(e) = record::run(&args[offset], &args[offset + 1], padding) {
+    println!("{report}");
+    Ok(())
+}
+
+fn main() {
+    if let Err(e) = run(&std::env::args().skip(1).collect::<Vec<_>>()) {
         eprintln!("rejected: {e}");
         std::process::exit(1)
     }

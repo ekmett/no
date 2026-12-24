@@ -1,7 +1,7 @@
 //! Replay an exact assignment as immutable, independently checkable events.
 //! This is a full-data check. Only the separate tile commands produce STARKs.
 #[path = "variable.rs"]
-mod variable;
+pub(super) mod variable;
 use variable::{Element, Field};
 pub(super) const RADIX: u64 = 1 << 16;
 pub(super) fn digits(text: &str, n: usize) -> Result<Vec<u64>, String> {
@@ -178,7 +178,7 @@ impl Graph {
 }
 
 // The maximum convolution coefficient is 32*(65535^2), which fits u64.
-fn exact(e: &Event, words: &[Vec<u64>]) -> bool {
+pub(super) fn exact(e: &Event, words: &[Vec<u64>]) -> bool {
     let a = &words[e.ids[0]];
     let b = &words[e.ids[1]];
     match e.op.as_str() {
@@ -211,7 +211,7 @@ fn exact(e: &Event, words: &[Vec<u64>]) -> bool {
     }
 }
 
-fn residue(e: &Event, f: &[Element], q: &Field) -> bool {
+pub(super) fn residue(e: &Event, f: &[Element], q: &Field) -> bool {
     let a = f[e.ids[0]];
     let b = f[e.ids[1]];
     match e.op.as_str() {
