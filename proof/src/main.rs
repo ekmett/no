@@ -3,6 +3,7 @@
 // No zero-knowledge masking. The proof can reveal solution values.
 mod natural;
 mod search;
+mod uniqueness;
 use std::{
     fs,
     io::{self, Read},
@@ -275,6 +276,13 @@ fn main() {
     let args: Vec<_> = std::env::args().collect();
     assert_eq!(args.len(), 4, "expected prove|verify PUZZLE PROOF");
     let opts = options();
+    if matches!(args[1].as_str(), "prove-unique" | "verify-unique") {
+        if let Err(e) = uniqueness::run(&args, opts) {
+            eprintln!("rejected: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if matches!(args[1].as_str(), "prove-term" | "verify-term") {
         if let Err(e) = search::term::run(&args, opts) {
             eprintln!("rejected: {e}");
