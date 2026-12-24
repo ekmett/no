@@ -130,6 +130,26 @@ with `python3 tests/record.py target/release/no proof/target/release/no-replay f
 The tests span every supported width, altered constants and outputs,
 overflow, invalid addresses and multi-revision records.
 
+### Checking a source relation
+
+`no-check --relation SOURCE PLAN RECORD` takes one transparent family
+over natural arguments, one `%query`, an exported arithmetic plan and
+one assignment. On success it prints a closed `%check decide` command
+for replay with `no --verify-proof`. See the [worked run](../README.md#independent-verification).
+The reader accepts an explicit `nat -> ... -> type = fn ... => ...`
+signature, `LT` and `NE` comparisons, their atomic negations, conjunctions
+and parenthesized binary applications of `add` and `mul`. Arguments may
+be literal naturals, `_`, or repeated named logic variables.
+
+[SourceText.lean](SourceText.lean) parses the files and proposes wire
+annotations by looking up literal and arithmetic slots. [Source.lean](Source.lean)
+compares the annotation-free expression with the parsed formula after
+substituting query arguments. It also checks the constant positions,
+wire bounds, gate set and exact record. The result carries a proof of
+the proposition for the returned natural vector. This protects against
+a valid record for the wrong plan. Parsing, input position assignment
+and serialization are still outside the theorem.
+
 ### Executable term checker
 
 The same binary accepts `NO-TERM-1` and the corresponding instruction
@@ -262,6 +282,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Index.verified and refutes_fiber](IndexedUsage.lean) | Accepted evidence is sound under a valid context. A checked counterexample refutes its own instance. | [Counterexamples](../examples/refute.no) |
 | [No.Index.least and exhausted](Find.lean) | Successful bounded search returns the least false natural instance. Exhaustion certifies only the scanned range. | [Search comparisons](../tests/indexed.py) |
 | [No.Index.accept_sound and accepts_first](Counterexample.lean) | A passing answer has the requested name and refutes the fiber within the bound. The least false instance always gives such an answer for a well-scoped query. | [Counterexample reader](FindText.lean) |
+| [No.Source.exact, certify and frequent](Source.lean) | The checked wire annotations describe the input proposition. Accepted answers carry evidence for the actual vector of natural arguments. | [Source comparison](SourceText.lean) |
 | [No.Scalar.validated_iff and frequent_decide](Scalar.lean) | For a checked lowering and a prepared assignment, exact replay is equivalent to intermediate coherence and ground LF inhabitation. The nested counting criterion implies `decide`. | [Scalar compilation](../src/jit.rs) |
 | [No.Judgment.iff_record and frequent_to_decide](Judgment.lean) | Logical inhabitation coincides with a bounded completion for the specific triangle family. The sampled counting criterion implies a checked ground decision in the core. | [One source definition](../examples/pythagoras.no) |
 | [No.Triangle.checked_iff and wrong_pair_count](Triangle.lean) | Characterization of both solutions and the deterministic projection bound for a fixed invalid record. | [Triangle exports](TrianglePlans.lean) |

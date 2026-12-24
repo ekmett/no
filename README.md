@@ -124,8 +124,13 @@ Rust replay engine.
 d=$(mktemp -d)
 "$no" --air 256 examples/pythagoras.no > "$d/plan"
 "$no" --air-witness 256 examples/pythagoras.no > "$d/record"
-formal/.lake/build/bin/no-check "$d/plan" "$d/record"
+formal/.lake/build/bin/no-check --relation examples/pythagoras.no "$d/plan" "$d/record" > "$d/answer"
+"$no" --verify-proof "$d/answer" examples/pythagoras.no
 ```
+
+The [source reader](formal/README.md#checking-a-source-relation) accepts
+one scalar definition and query. For a plan supplied independently,
+`no-check PLAN RECORD` checks the decoded constraints alone.
 
 The same executable also checks [postfix proof bodies](formal/README.md#executable-term-checker)
 exported from the simple linear and additive fragment, and [bounded

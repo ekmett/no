@@ -1,5 +1,5 @@
 import TermText
-import FindText
+import SourceText
 
 private def run : List String → IO UInt32
   | [] => return 0
@@ -18,7 +18,13 @@ private def run : List String → IO UInt32
   | _ => return 2
 
 def main (args : List String) : IO UInt32 := do
+  if let ["--relation", source, plan, record] := args then
+    let answer := No.SourceText.validate (← IO.FS.readFile source)
+      (← IO.FS.readFile plan) (← IO.FS.readFile record)
+    match answer with
+    | none => IO.eprintln "rejected relation"; return 1
+    | some text => IO.println text; return 0
   if args.isEmpty || args.length % 2 != 0 then
-    IO.eprintln "usage: no-check PLAN RECORD [PLAN RECORD ...]"
+    IO.eprintln "usage: no-check PLAN RECORD [PLAN RECORD ...] | no-check --relation SOURCE PLAN RECORD"
     return 2
   run args

@@ -55,6 +55,68 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["lake", "env", "lean", "-DwarningAsError=true", "--run",
                     "TrianglePlans.lean", *plans], cwd=formal, check=True, timeout=60)
 
+    # The standalone Lean checker reads the original LF predicate, not
+    # just the plan. Replay its reconstructed answer in the production kernel.
+    source_case = root / "relation.no"
+    plan_case = root / "query.air"
+    inputs_case = root / "query.values"
+    cert_case = root / "answer.proof"
+    links = 0
+    def link(text, ir, witness, expected):
+        global links
+        source_case.write_text(text)
+        plan_case.write_text(ir)
+        inputs_case.write_text(witness)
+        result = subprocess.run([lean, "--relation", source_case, plan_case, inputs_case],
+                                text=True, capture_output=True, timeout=10)
+        if expected is None:
+            assert result.returncode==1 and not result.stdout, (text,ir,witness,result)
+        else:
+            assert result.returncode==0 and result.stdout==expected+"\n", (text,ir,witness,result)
+            cert_case.write_text(result.stdout)
+            subprocess.run([no,"--verify-proof",cert_case,source_case],check=True,
+                           capture_output=True, timeout=10)
+        links += 1
+
+    original = source.read_text()
+    for p in plans:
+        plan = p.read_text()
+        link(original,plan,"$values 7 24 625 49 576 625\n","%check decide : (triple 7 24 25).")
+        link(original,plan,"$values 15 20 625 225 400 625\n","%check decide : (triple 15 20 25).")
+    witness="$values 7 24 625 49 576 625\n"
+    # All these mutated plans still admit this assignment when checked
+    # in isolation. They do not prove the requested relation.
+    for wrong in [plan.replace("lt 0 1", "le 0 1"),
+                  plan.replace("eq 8 5", "eq 8 8"),
+                  plan.replace("k 24\n","k 26\n"),
+                  plan.replace("mul 0 0 6\n","")]:
+        assert wrong != plan
+        trial(wrong,witness,True,1024)
+        link(original,wrong,witness,None)
+    for wrong in [original.replace("LT a b", "LT b a"),
+                  original.replace("_ _ 25", "_ _ 26"),
+                  original.replace("mul b b", "mul a b"),
+                  original.replace("_ _ 25","?n ?n 25"),
+                  original+"bogus : Void."]:
+        assert wrong != original
+        link(wrong,plan,witness,None)
+    link(original,plan,witness.replace(" 576 "," 575 "),None)
+    link(original,plan,witness+witness,None)
+    for text, answer in [
+        ("same : nat -> nat -> type = fn x y => Not (NE (add (mul x x) (mul x x)) y). %query same 6 _.",
+         "same 6 72"),
+        ("same : nat -> nat -> type = fn x y => Not (NE x 3) & Not (NE y x). %query same ?x ?x.",
+         "same 3 3"),
+        ("pick : nat -> type = fn x => Not (LT x 8) & LT x 10 & NE x 8. %query pick _.",
+         "pick 9"),
+        ("wide : nat -> nat -> type = fn x y => Not (NE (add x 1) y). %query wide "+str(2**320)+" _.",
+         f"wide {2**320} {2**320+1}")]:
+        source_case.write_text(text)
+        ir=subprocess.check_output([no,"--air","512",source_case],text=True)
+        witness=subprocess.check_output([no,"--air-witness","512",source_case],text=True)
+        link(text,ir,witness,f"%check decide : ({answer}).")
+    print(f"Source: {links} LF, plan and record checks, accepted answers replayed")
+
     for bits in range(16, 513, 16):
         bound = 1 << bits
         prefix = f"NO-NAT-1 {bits}\nv\nv\nv\n"

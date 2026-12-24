@@ -11,6 +11,7 @@
 | Bounded arithmetic | Winterfell proof | There is an assignment of bounded naturals satisfying the compiled constraints. |
 | Sudoku | Winterfell proof | A grid satisfies the public puzzle and Sudoku rules. |
 | Inhabitation | Winterfell proof | An application and additive tree has the goal type in the supplied simple signature. |
+| [`no-check --relation`](formal/README.md#checking-a-source-relation) | Scalar LF family, exported plan and full integer record | The checked plan and exact assignment establish the printed instance of the original decoded formula. |
 | [`no-check`](formal/README.md#natural-quantification) | Explicit natural `%find` claim and counterexample | The named natural is in range and its comparison is false. |
 | [`no-check`](formal/README.md#executable-term-checker) | Postfix body | The body has the public goal type relative to the signature, with a balanced linear residual. |
 | [`no-check`](formal/README.md#executable-integer-checker) | Full integer record | Every decoded assignment respects the plan constants, width and all six arithmetic gate kinds. |

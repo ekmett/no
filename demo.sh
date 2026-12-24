@@ -39,6 +39,10 @@ source=examples/pythagoras.no
 "$NO" --verify-proof "$out/triangle.proof" "$source"
 "$NO" --air 256 "$source" > "$out/triangle.air"
 "$NO" --air-witness 256 "$source" > "$out/first.values"
+if [[ -n ${NO_CHECK:-} ]]; then
+  "$NO_CHECK" --relation "$source" "$out/triangle.air" "$out/first.values" > "$out/lean.proof"
+  "$NO" --verify-proof "$out/lean.proof" "$source"
+fi
 "$NO_REPLAY" --bounds "$out/triangle.air"
 root=$("$NO_REPLAY" --commit "$out/triangle.air" "$out/first.values" "$out/nonce")
 printf '%s\n' "$root" > "$out/root"

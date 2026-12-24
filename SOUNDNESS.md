@@ -302,8 +302,9 @@ conclusion to annotated expressions over addition, multiplication,
 comparisons, atomic refutations and conjunction. It requires the exact
 wire coverage and address premises checked by `Scalar.validate`. This
 is a theorem about a specified normalized formula and resolved graph.
-It assumes that formula and the input-wire assignment are the intended
-ones.
+[Source.lean](formal/Source.lean) also checks erasure of the annotations
+against the indexed claim for `--relation`. The theorem starts with the
+decoded expression and the positions of the public query arguments.
 
 For [the triangle example](examples/pythagoras.no), the [ground LF
 theorem](formal/Judgment.lean) puts these quantifiers in terms of a
