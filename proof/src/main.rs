@@ -2,6 +2,7 @@
 // The only source of the completion is the Clank answer on stdin.
 // No zero-knowledge masking. The proof can reveal solution values.
 mod natural;
+mod search;
 use std::{
     fs,
     io::{self, Read},
@@ -271,6 +272,13 @@ fn main() {
         BatchingMethod::Linear,
         BatchingMethod::Linear,
     );
+    if matches!(args[1].as_str(), "prove-search" | "verify-search") {
+        if let Err(e) = search::run(&args, opts) {
+            eprintln!("rejected: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if matches!(args[1].as_str(), "prove-air" | "verify-air") {
         if let Err(e) = natural::run(&args, opts) {
             eprintln!("rejected: {e}");

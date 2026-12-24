@@ -16,12 +16,14 @@ struct Search<'a> {
     domains: Vec<Id>,
     grades: Vec<Qty>,
     names: Vec<String>,
+    trace: Option<String>,
 }
 
 pub fn search(k: &mut Kernel, objects: &[Id], ty: Id) -> Result<Suggestion, String> {
     let mut s = Search {
         k,
         objects,
+        trace: None,
         domains: Vec::new(),
         grades: Vec::new(),
         names: Vec::new(),
@@ -35,10 +37,28 @@ pub fn search(k: &mut Kernel, objects: &[Id], ty: Id) -> Result<Suggestion, Stri
     Ok(Suggestion { term, text })
 }
 
+pub fn short_trace(k: &mut Kernel, objects: &[Id], ty: Id) -> Result<String, String> {
+    let mut s = Search {
+        k,
+        objects,
+        domains: Vec::new(),
+        grades: Vec::new(),
+        names: Vec::new(),
+        trace: Some(String::new()),
+    };
+    let raw = s
+        .solve(ty, true, false, 0)?
+        .ok_or("no winner in short synthesis".to_string())?;
+    let term = crate::elab::elaborate(s.k, &HashSet::new(), raw, Some(ty))?;
+    s.k.check(term, ty, true)?;
+    Ok(s.trace.unwrap())
+}
+
 pub fn display(k: &mut Kernel, t: Id) -> Result<String, String> {
     Search {
         k,
         objects: &[],
+        trace: None,
         names: Vec::new(),
         domains: Vec::new(),
         grades: Vec::new(),
@@ -102,26 +122,42 @@ impl Search<'_> {
     }
     // Try neutral terms by increasing application count. The linear checker
     // prunes candidates before they can be used to fill another goal.
+    // The trace is opt-in. Both modes test exactly the same terms in
+    // the same order. Zero means that an argument position is absent.
+    fn attempt(
+        &mut self,
+        t: Id,
+        goal: Id,
+        head: usize,
+        x: usize,
+        y: usize,
+    ) -> Result<bool, String> {
+        let ok = self.test(t, Some(goal))?.is_some();
+        if let Some(log) = &mut self.trace {
+            log.push_str(&format!("{} {} {} {}\n", head + 1, x, y, usize::from(ok)));
+        }
+        Ok(ok)
+    }
     fn short(&mut self, goal: Id, atoms: &[Id]) -> Result<Option<Id>, String> {
         // Generate one spine at a time. A wide document must be able to
         // exhaust its fuel before materializing the whole Cartesian product.
-        for &head in atoms {
-            if self.test(head, Some(goal))?.is_some() {
+        for (h, &head) in atoms.iter().enumerate() {
+            if self.attempt(head, goal, h, 0, 0)? {
                 return Ok(Some(head));
             }
         }
         for size in 1..=2 {
-            for &head in atoms {
-                for &x in atoms {
+            for (h, &head) in atoms.iter().enumerate() {
+                for (i, &x) in atoms.iter().enumerate() {
                     let f = self.k.push(App(head, x));
                     if size == 1 {
-                        if self.test(f, Some(goal))?.is_some() {
+                        if self.attempt(f, goal, h, i + 1, 0)? {
                             return Ok(Some(f));
                         }
                     } else {
-                        for &y in atoms {
+                        for (j, &y) in atoms.iter().enumerate() {
                             let t = self.k.push(App(f, y));
-                            if self.test(t, Some(goal))?.is_some() {
+                            if self.attempt(t, goal, h, i + 1, j + 1)? {
                                 return Ok(Some(t));
                             }
                         }
@@ -172,6 +208,9 @@ impl Search<'_> {
             if let Some(t) = self.short(goal, &atoms)? {
                 return Ok(Some(t));
             }
+        }
+        if self.trace.is_some() {
+            return Ok(None);
         }
         if elim {
             if let Some(t) = self.eliminate(goal)? {
@@ -348,4 +387,73 @@ impl Search<'_> {
         }
         Ok(Some(f))
     }
+}
+
+// Intern the finite simple-type algebra without testing any candidates.
+// Only matching type IDs and usage annotations matter in this fragment.
+fn type_id(k: &Kernel, t: Id, types: &mut Vec<String>) -> Result<usize, String> {
+    let key = match k.node(t) {
+        Const if k.constant_type(t) == TYPE => format!("sort {}", k.spelling(t).unwrap()),
+        Pi(q, a, b, Binder::Arrow | Binder::Named(_)) if q != Qty::Zero => {
+            let x = type_id(k, a, types)?;
+            let y = type_id(k, b, types)?;
+            format!("arrow {} {} {}", if q == Qty::One { 1 } else { 2 }, x, y)
+        }
+        _ => return Err(
+            "search AIR requires simple explicit linear or unrestricted arrows over atomic types"
+                .to_string(),
+        ),
+    };
+    if let Some(i) = types.iter().position(|s| *s == key) {
+        return Ok(i + 1);
+    }
+    types.push(key);
+    Ok(types.len())
+}
+pub fn statement(
+    k: &mut Kernel,
+    objects: &[Id],
+    name: &str,
+    mut goal: Id,
+) -> Result<String, String> {
+    let mut types = Vec::new();
+    let mut entries = Vec::new();
+    for &o in objects {
+        let ty = type_id(k, k.constant_type(o), &mut types)?;
+        entries.push(format!("object {} {}", k.spelling(o).unwrap(), ty));
+    }
+    let mut names = Vec::new();
+    while let Pi(q, a, b, vis) = k.node(goal) {
+        if q == Qty::Zero || vis == Binder::Implicit {
+            return Err("search AIR requires explicit runtime parameters".to_string());
+        }
+        let ty = type_id(k, a, &mut types)?;
+        let mut x = if let Binder::Named(i) = vis {
+            k.binder_name(i).to_string()
+        } else {
+            "x".to_string()
+        };
+        while names.contains(&x) || k.lookup(&x).is_ok() {
+            x.push('\'');
+        }
+        entries.push(format!(
+            "arg {} {} {}",
+            x,
+            if q == Qty::One { 1 } else { 2 },
+            ty
+        ));
+        names.push(x);
+        goal = b;
+    }
+    let ty = type_id(k, goal, &mut types)?;
+    if entries.is_empty() || entries.len() > 48 || types.len() > 1024 {
+        return Err("search AIR requires 1 to 48 candidates and at most 1024 types".to_string());
+    }
+    Ok(format!(
+        "CLANK-SEARCH-1\n{}\n{}\ngoal {} {}\n",
+        types.join("\n"),
+        entries.join("\n"),
+        name,
+        ty
+    ))
 }

@@ -618,6 +618,39 @@ impl Parser {
         }
         Ok(name)
     }
+    // A closed simple signature followed by one synthesis obligation.
+    // Reject definitions and other directives before executing any search.
+    pub fn short_problem(&mut self, k: &mut Kernel, trace: bool) -> Result<String, String> {
+        while self.peek() != "%synth" {
+            if !ident(self.peek()) {
+                return Err("expected a simple signature and one %synth".to_string());
+            }
+            let start = self.at;
+            self.decl(k)?;
+            if self.tokens[start..self.at].iter().any(|t| t.text == "=") {
+                return Err("search AIR expects opaque declarations".to_string());
+            }
+        }
+        self.expect("%synth")?;
+        let name = self.name()?;
+        if k.lookup(&name).is_ok() {
+            return Err("expected a fresh synthesis name".to_string());
+        }
+        self.expect(":")?;
+        let a = self.expr(k)?;
+        self.expect(".")?;
+        if !self.peek().is_empty() {
+            return Err("expected a single final synthesis directive".to_string());
+        }
+        k.check(a, TYPE, false)?;
+        let public = crate::synth::statement(k, &self.objects, &name, a)?;
+        if trace {
+            crate::synth::short_trace(k, &self.objects, a)
+        } else {
+            Ok(public)
+        }
+    }
+
     pub fn run(&mut self, k: &mut Kernel, verbose: bool) -> Result<(), String> {
         if self.peek().is_empty() {
             return Err("empty LF source".to_string());

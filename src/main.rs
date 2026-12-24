@@ -22,6 +22,7 @@ fn run() -> Result<(), String> {
     let mut path = String::new();
     let mut signature = None;
     let mut arithmetic = None;
+    let mut search_air = None;
     let mut reconstruct = false;
     let mut replay = None;
     let mut witness = false;
@@ -40,8 +41,10 @@ fn run() -> Result<(), String> {
                     .map_err(|_| "invalid AIR bit width".to_string())?;
                 arithmetic = Some((bits, s == "--air-witness"));
             }
+            "--synth-air" | "--synth-trace" => search_air = Some(s == "--synth-trace"),
             "--lsp" => return lsp::run(),
             "--help" | "-h" => {
+                println!("clank --synth-air FILE | clank --synth-trace FILE");
                 println!("clank --air BITS FILE | clank --air-witness BITS FILE");
                 println!("clank --lsp   Run the language server over stdio");
                 println!(
@@ -91,6 +94,24 @@ fn run() -> Result<(), String> {
         );
     }
     let raw = std::fs::read_to_string(&path).map_err(|_| format!("cannot read {}", path))?;
+    if let Some(trace) = search_air {
+        if replay.is_some()
+            || arithmetic.is_some()
+            || reconstruct
+            || signature.is_some()
+            || show_anf
+            || jit_proof
+            || witness
+        {
+            return Err("search export requires a standalone run".to_string());
+        }
+        let mut k = lf::Kernel::new(budget);
+        print!(
+            "{}",
+            lf_parse::Parser::new(&raw)?.short_problem(&mut k, trace)?
+        );
+        return Ok(());
+    }
     if let Some(proof) = replay {
         if reconstruct
             || signature.is_some()
