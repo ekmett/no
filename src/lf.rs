@@ -511,7 +511,7 @@ impl Kernel {
         nbe::convert(self, a, b, depth)
     }
     pub fn normal(&mut self, t: Id, ty: Id, live: bool) -> Result<Id, String> {
-        let out = nbe::normal(self, t)?;
+        let out = nbe::normal(self, t, 0)?;
         self.check_closed(out, ty, live)?;
         if !self.syntax_equal(t, out)? {
             return Err("normal form disagrees with substitution".to_string());
@@ -753,6 +753,27 @@ impl Kernel {
         }
         Ok(())
     }
+    // Substituting a checked lambda for a family parameter can put a
+    // beta redex in an inferred type, e.g. P ((fn x => x) y). A lambda
+    // cannot synthesize its domain. Read back this *derived* type if
+    // needed. Source terms and annotations always go through the normal
+    // bidirectional rules before any such reduction.
+    fn inferred_sort(&mut self, ty: Id) -> Result<Id, String> {
+        match self.classify(ty) {
+            Ok(sort) => Ok(sort),
+            Err(original) => {
+                let normal = nbe::normal(self, ty, self.context.len())?;
+                self.classify(normal).map_err(|_| original)
+            }
+        }
+    }
+    fn object_type(&mut self, ty: Id) -> Result<(), String> {
+        if self.inferred_sort(ty)? == TYPE {
+            Ok(())
+        } else {
+            Err("type mismatch: expected an object type".to_string())
+        }
+    }
     pub fn infer_definition(&mut self, t: Id) -> Result<(Id, Id), String> {
         // Infer in the erased phase to discover the sort, then enforce all
         // local usage obligations when defining a computational object.
@@ -760,7 +781,7 @@ impl Kernel {
         if ty == KIND {
             return Err("a kind cannot be a definition body".to_string());
         }
-        let sort = self.classify(ty)?;
+        let sort = self.inferred_sort(ty)?;
         if sort == TYPE {
             self.check_closed(t, ty, true)?;
         }
@@ -920,8 +941,8 @@ impl Kernel {
             Pair(a, b) => {
                 let (x, left) = self.infer(a, env.clone())?;
                 let (y, right) = self.infer(b, env)?;
-                self.check_closed(x, TYPE, false)?;
-                self.check_closed(y, TYPE, false)?;
+                self.object_type(x)?;
+                self.object_type(y)?;
                 let rest = self.agree(left, right)?;
                 Ok((self.push(With(x, y)), rest))
             }
@@ -940,7 +961,7 @@ impl Kernel {
             }
             Cut(a, b) => {
                 let (ty, rest) = self.infer(a, env)?;
-                self.check_closed(ty, TYPE, false)?;
+                self.object_type(ty)?;
                 let dual = self.push(Not(ty));
                 Ok((VOID, self.check(b, dual, rest)?))
             }

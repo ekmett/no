@@ -377,6 +377,28 @@ picked : {0 f : tm -> tm} -> (pi (0 x : tm). of (f x)) -o of (lam (fn x => x)).
 outer : pi (0 t : tm). of (lam (fn x => x)) =
    fn t => picked (fn x => both t x).
 """)
+deferred=(examples/"deferred.clank").read_text()
+run(deferred)
+run(deferred.replace("of (g x y)", "of (g y x)"))
+run(deferred.replace("(pi (0 z : tm). of z -o of (f z)) -o family h.", "family h.")
+    .replace("(fn z r => r).","."),"cannot infer implicit")
+# Resolve g such that the right-hand side would capture y in f x.
+capture=deferred.split("wider :")[0]+"""
+bad : {0 f : tm -> tm} -> {0 g : tm -> tm -> tm} ->
+  (pi (0 x y : tm). of (f x) -o of (g x y)) -o
+  (pi (0 x y : tm). of y -o of (g x y)) -o tm.
+escape = bad (fn x y p => p) (fn x y p => p).
+"""
+run(capture,"younger binder")
+run(capture.replace("of y -o","of x -o"))
+run(deferred.replace("{0 g : tm -> tm -> tm}", "{1 g : tm -o tm -o tm}"),"inferred 0")
+# A redex in an inferred type stays well scoped inside an open cut.
+run("""tm : type. of : tm -> type.
+proof : pi (0 f : tm -> tm) (0 x : tm). of (f x).
+refute : pi (0 x : tm). Not (of x).
+ok : pi (0 x : tm). Void = fn x => cut (proof (fn z => z) x) (refute x).
+""")
+run("bad = (fn x => x) 0.", "lambda requires")
 print("HOAS patterns: abstracted identity, permutations, outer capture, scope and usage checks passed")
 hypo=(examples/"hypothetical.clank").read_text()
 proofs=run(hypo)

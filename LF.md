@@ -181,10 +181,17 @@ The same operation handles a permutation of distinct local parameters.
 It preserves variables in scope when the hole was allocated and rejects
 capture of any later local missing from the parameter list.
 
-This fragment handles an unsolved head applied to distinct younger
-variables against a rigid term. Repeated arguments, expressions in argument
-position, and two unsolved heads can leave constraints unresolved. In
-that case supply the implicit argument explicitly.
+The elaborator solves a function applied to distinct younger variables
+against a rigid term. When both sides have unknown heads it saves the
+equation and its lexical depth. Each new solution retries pending
+equations until a round solves no new holes. In
+[deferred inference](examples/deferred.clank) the last premise fixes
+`f`. Earlier premises then determine `g` and `h`. The equations may have
+different binder depths. Readback of an inferred type uses the original
+scope, including when substituting a lambda creates a beta redex.
+
+Repeated arguments, expressions in argument position and equations that
+never acquire a rigid side can still require explicit implicit arguments.
 
 ## Term synthesis
 
@@ -485,7 +492,7 @@ on code quotiented by observable evaluation, as in [Elkins's talk](https://www.y
 
 ## Remaining work
 
-- Extend higher-order patterns to handle flexible pairs and pruning.
+- Extend higher-order pattern inference with dependency pruning.
   Extend dependent witness search beyond local and declared atoms.
 - Extend the [language server](EDITOR.md) with cancellation and progress reporting.
 - Extend structural contraposition to dependent binders and complete the

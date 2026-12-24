@@ -39,6 +39,8 @@ struct Elab<'a> {
     written: &'a HashSet<Id>,
     locals: Vec<Id>,
     holes: HashMap<Id, Hole>,
+    pending: Vec<(Id, Id, usize)>,
+    solved: usize,
 }
 
 impl<'a> Elab<'a> {
@@ -50,6 +52,8 @@ impl<'a> Elab<'a> {
             slots: &[],
             locals: locals.to_vec(),
             holes: HashMap::new(),
+            pending: Vec::new(),
+            solved: 0,
             scope: Vec::new(),
             weights: HashMap::new(),
             enclosing: Vec::new(),
@@ -342,6 +346,7 @@ impl Elab<'_> {
     fn bind(&mut self, m: Id, t: Id, d: usize) -> Result<(), String> {
         let depth = self.holes[&m].depth;
         let v = self.copy(t, d, depth, Some(m), false)?;
+        self.solved += 1;
         self.holes.insert(
             m,
             Hole {
@@ -394,6 +399,7 @@ impl Elab<'_> {
         for i in 0..params.len() {
             sol = self.k.lambda(format!("inferred{}", i), sol);
         }
+        self.solved += 1;
         self.holes.insert(
             m,
             Hole {
@@ -406,6 +412,21 @@ impl Elab<'_> {
     // Collect information from matching spines. The kernel subsequently
     // decides conversion, including arithmetic that was stuck on a hole.
     fn constrain(&mut self, l: Id, r: Id, d: usize) -> Result<(), String> {
+        let mut before = self.solved;
+        self.unify(l, r, d)?;
+        // A later argument can make one side of ?F xs = ?G ys rigid.
+        // Revisit the equation at the depth where its indices were valid.
+        // Each additional round requires a previously unsolved hole to
+        // have acquired a solution. Ambiguity remains an error at readback.
+        while self.solved != before && !self.pending.is_empty() {
+            before = self.solved;
+            for (x, y, depth) in std::mem::take(&mut self.pending) {
+                self.unify(x, y, depth)?;
+            }
+        }
+        Ok(())
+    }
+    fn unify(&mut self, l: Id, r: Id, d: usize) -> Result<(), String> {
         if l == r || self.holes.is_empty() {
             return Ok(());
         }
@@ -428,23 +449,26 @@ impl Elab<'_> {
             return self.bind(b, a, d);
         }
         match (self.flexible(a), self.flexible(b)) {
-            (Some(_), Some(_)) => return Ok(()),
+            (Some(_), Some(_)) => {
+                self.pending.push((a, b, d));
+                return Ok(());
+            }
             (Some(m), None) => return self.pattern(m, a, b, d),
             (None, Some(m)) => return self.pattern(m, b, a, d),
             _ => (),
         }
         match (self.k.node(a), self.k.node(b)) {
             (App(f, x), App(g, y)) | (With(f, x), With(g, y)) | (Pair(f, x), Pair(g, y)) => {
-                self.constrain(f, g, d)?;
-                self.constrain(x, y, d)
+                self.unify(f, g, d)?;
+                self.unify(x, y, d)
             }
             (Pi(_, s, x, _), Pi(_, t, y, _)) => {
-                self.constrain(s, t, d)?;
-                self.constrain(x, y, d + 1)
+                self.unify(s, t, d)?;
+                self.unify(x, y, d + 1)
             }
-            (Lam(_, x), Lam(_, y)) => self.constrain(x, y, d + 1),
-            (Not(x), Not(y)) => self.constrain(x, y, d),
-            (Inj(i, x), Inj(j, y)) | (Proj(i, x), Proj(j, y)) if i == j => self.constrain(x, y, d),
+            (Lam(_, x), Lam(_, y)) => self.unify(x, y, d + 1),
+            (Not(x), Not(y)) => self.unify(x, y, d),
+            (Inj(i, x), Inj(j, y)) | (Proj(i, x), Proj(j, y)) if i == j => self.unify(x, y, d),
             _ => Ok(()),
         }
     }

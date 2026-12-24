@@ -379,8 +379,8 @@ pub(super) fn convert(k: &mut Kernel, a: Id, b: Id, depth: usize) -> Step<bool> 
     let r = ev.delay(b, 0);
     ev.equal(l, r, depth)
 }
-pub(super) fn normal(k: &mut Kernel, t: Id) -> Step<Id> {
-    let mut ev = Eval::new(k, 0);
+pub(super) fn normal(k: &mut Kernel, t: Id, depth: usize) -> Step<Id> {
+    let mut ev = Eval::new(k, depth);
     let v = ev.delay(t, 0);
-    ev.quote(v, 0)
+    ev.quote(v, depth)
 }
