@@ -369,4 +369,5 @@ on code quotiented by observable evaluation, as in [Elkins's talk](https://www.y
 - Connect the compiler to a target evaluator with a checked calling convention.
   There is no native JIT yet.
 - Arithmetize certificate checking for a general STARK backend. The current
-  optional prover handles Sudoku only. Formal verification is still to come.
+  [backends](PROOFS.md) handle Sudoku and bounded natural arithmetic.
+  Formal verification is still to come.

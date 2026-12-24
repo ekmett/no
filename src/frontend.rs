@@ -196,3 +196,47 @@ impl Program {
         Ok(())
     }
 }
+
+// Check that the certificate instantiates the original query. Ground
+// arguments, constructor names, and repeated variables are all significant.
+impl Query {
+    pub fn matches_claim(&self, k: &mut Kernel, goal: Id) -> Result<(), String> {
+        if !self.setup.is_empty() {
+            return Err("LF replay requires a query without computed arguments".to_string());
+        }
+        let mut bound = HashMap::new();
+        let mut stack = vec![(self.root, goal)];
+        while let Some((pattern, value)) = stack.pop() {
+            let ok = match &self.nodes[pattern] {
+                Term::Free => {
+                    if let Some(&prev) = bound.get(&pattern) {
+                        k.equal(prev, value)?
+                    } else {
+                        bound.insert(pattern, value);
+                        true
+                    }
+                }
+                Term::Num(n) => {
+                    let wh = k.whnf(value)?;
+                    matches!(k.node(wh),Node::Num(x) if x.same(*n))
+                }
+                Term::Call(name, args) => {
+                    let mut h = value;
+                    for &arg in args.iter().rev() {
+                        let Node::App(f, x) = k.node(h) else {
+                            return Err("wrong query arity".to_string());
+                        };
+                        stack.push((arg, x));
+                        h = f;
+                    }
+                    k.spelling(h) == Some(name.as_str())
+                }
+                _ => false,
+            };
+            if !ok {
+                return Err("certificate does not match the source query".to_string());
+            }
+        }
+        Ok(())
+    }
+}

@@ -22,7 +22,7 @@ Choose either Cargo or Rattle to build Clank.
 | Cargo | Stable Rust with Cargo on macOS or Linux |
 | Rattle | x86-64 Linux, [Rattle](https://github.com/anthropics/rattle) and its toolchain, Bazelisk installed as `bazel` |
 | Tests | Python 3.10 or later and either build |
-| Optional Sudoku STARK | Bash, Cargo, Winterfell 0.13.1 and the dependencies in [proof/Cargo.lock](proof/Cargo.lock) |
+| Optional STARK backends | Bash, Cargo, Winterfell 0.13.1 and the dependencies in [proof/Cargo.lock](proof/Cargo.lock) |
 
 ## Build
 
@@ -78,6 +78,18 @@ tests. Try a quick fix on `identity : Nat -o Nat = _.` to synthesize a body.
 python3 tests/check.py "$clank"
 python3 tests/lf.py "$clank"
 python3 tests/lsp.py "$clank"
+python3 tests/replay.py "$clank"
+```
+
+## Proofs
+
+See [what the verifier checks](PROOFS.md) for the supported LF certificates,
+bounded arithmetic STARKs and Sudoku proofs. To export and independently
+check the transpose term, run
+
+```
+"$clank" --proof examples/transpose.clank > transpose.proof
+"$clank" --verify-proof transpose.proof examples/transpose.clank
 ```
 
 ## Optional Sudoku STARK

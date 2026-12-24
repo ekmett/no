@@ -21,6 +21,7 @@ pub struct Parser {
     rules: HashSet<String>,
     // Retain declaration results and source lines for in-memory clients.
     pub reports: Vec<(usize, String)>,
+    pub certificates: String,
     pub program: Program,
     objects: Vec<Id>,
 }
@@ -118,6 +119,7 @@ impl Parser {
             written: HashSet::new(),
             rules: HashSet::new(),
             reports: Vec::new(),
+            certificates: String::new(),
             program: Program::default(),
             objects: Vec::new(),
         })
@@ -433,7 +435,25 @@ impl Parser {
         }
         crate::elab::elaborate(k, &self.written, t, expected)
     }
+    // Read only the proposed right hand side. The binding, expected type
+    // and initial signature come from the verifier's source, never the proof.
+    fn assignment(&mut self, k: &mut Kernel, name: &str, ty: Id) -> Result<Id, String> {
+        self.expect(name)?;
+        self.expect("=")?;
+        let t = self.expr(k)?;
+        self.expect(".")?;
+        let v = self.elaborate(k, t, Some(ty))?;
+        k.check(v, ty, true)?;
+        Ok(v)
+    }
     pub fn decl(&mut self, k: &mut Kernel) -> Result<String, String> {
+        self.declaration(k, None)
+    }
+    fn declaration(
+        &mut self,
+        k: &mut Kernel,
+        replay: Option<&mut Parser>,
+    ) -> Result<String, String> {
         let line = self.tokens[self.at].line;
         if self.eat("%use") {
             self.expect("foundation")?;
@@ -478,9 +498,13 @@ impl Parser {
                 let v = self.expr(k)?;
                 let term = self.elaborate(k, v, Some(ty))?;
                 (term, "checked".to_string())
+            } else if let Some(proof) = replay {
+                (proof.assignment(k, &name, ty)?, "replayed".to_string())
             } else {
                 let term = crate::contra::derive(k, f)?;
                 let text = crate::synth::display(k, term)?;
+                self.certificates
+                    .push_str(&format!("{} = {}.\n", name, text));
                 (term, text)
             };
             self.expect(".")?;
@@ -500,11 +524,18 @@ impl Parser {
             self.expect(".")?;
             let a = self.elaborate(k, raw, None)?;
             k.check(a, TYPE, false)?;
-            let result = crate::synth::search(k, &self.objects, a)?;
-            let id = k.declare(&name, a, Some(result.term))?;
+            let (v, text) = if let Some(proof) = replay {
+                (proof.assignment(k, &name, a)?, "replayed".to_string())
+            } else {
+                let result = crate::synth::search(k, &self.objects, a)?;
+                self.certificates
+                    .push_str(&format!("{} = {}.\n", name, result.text));
+                (result.term, result.text)
+            };
+            let id = k.declare(&name, a, Some(v))?;
             self.objects.push(id);
             self.program.clause(k, a, line, Some(name.clone()));
-            return Ok(format!("%synth {} = {}", name, result.text));
+            return Ok(format!("%synth {} = {}", name, text));
         }
         if self.eat("%find") {
             let name = self.name()?;
@@ -522,7 +553,22 @@ impl Parser {
             self.expect(".")?;
             let a = self.elaborate(k, a, Some(TYPE))?;
             k.check(a, TYPE, false)?;
-            let v = k.find(a, bound)?;
+            let v = if let Some(proof) = replay {
+                let value = proof.assignment(k, &name, a)?;
+                let Node::Counter(n, _) = k.node(value) else {
+                    return Err("expected a counterexample".to_string());
+                };
+                let raw = k.whnf(n)?;
+                if !matches!(k.node(raw),Node::Num(w) if w.index_value().is_some_and(|x|x<=bound)) {
+                    return Err("counterexample outside search bound".to_string());
+                }
+                value
+            } else {
+                let found = k.find(a, bound)?;
+                self.certificates
+                    .push_str(&format!("{} = {}.\n", name, k.render(found, 8)));
+                found
+            };
             k.check(v, a, true)?;
             k.declare(&name, a, Some(v))?;
             return Ok(format!("%find {} = {}", name, k.render(v, 8)));
@@ -595,4 +641,46 @@ impl Parser {
         }
         Ok(())
     }
+}
+
+// Replay in a fresh arena. There is no solver, specialization or synthesis
+// on this path. All assignments must precede the ground query proofs.
+pub fn replay(source: &str, certificate: &str, budget: usize) -> Result<usize, String> {
+    let mut input = Parser::new(source)?;
+    let mut proof = Parser::new(certificate)?;
+    let mut k = Kernel::new(budget);
+    let mut total = 0;
+    while !input.peek().is_empty() {
+        let before = proof.at;
+        let line = input.tokens[input.at].line;
+        input
+            .declaration(&mut k, Some(&mut proof))
+            .map_err(|e| format!("replay at line {}: {}", line, e))?;
+        if before != proof.at {
+            total += 1;
+        }
+    }
+    for q in &input.program.queries {
+        if q.all {
+            return Err("an answer cannot establish exhaustive enumeration".to_string());
+        }
+        proof.expect("%check")?;
+        let v = proof.expr(&mut k)?;
+        proof.expect(":")?;
+        let claim = proof.expr(&mut k)?;
+        proof.expect(".")?;
+        let goal = proof.elaborate(&mut k, claim, None)?;
+        k.check(goal, TYPE, false)?;
+        q.matches_claim(&mut k, goal)?;
+        let term = proof.elaborate(&mut k, v, Some(goal))?;
+        k.check(term, goal, true)?;
+        total += 1;
+    }
+    if !proof.peek().is_empty() {
+        return Err("extra certificate material".to_string());
+    }
+    if total == 0 {
+        return Err("no proof obligations".to_string());
+    }
+    Ok(total)
 }

@@ -23,6 +23,7 @@ fn run() -> Result<(), String> {
     let mut signature = None;
     let mut arithmetic = None;
     let mut reconstruct = false;
+    let mut replay = None;
     let mut witness = false;
     let mut show_anf = false;
     let mut no_jit = false;
@@ -48,7 +49,8 @@ fn run() -> Result<(), String> {
                 );
                 println!("--no-jit keeps scalar constraints. --jit-proof prints the checked specialization law.");
                 println!("Read LF signatures, definitions, rules and queries.");
-                println!("--proof reconstructs and checks LF evidence for a ground answer.");
+                println!("--proof exports checked synthesis, refutation and query evidence.");
+                println!("clank --verify-proof CERTIFICATE FILE    Check terms against the original goals.");
                 println!("square : Nat -> Nat -> type. sq : pi (0 x : Nat). square x (mul x x). %query square _ 144.");
                 return Ok(());
             }
@@ -58,6 +60,12 @@ fn run() -> Result<(), String> {
             "--no-jit" => no_jit = true,
             "--jit-proof" => jit_proof = true,
             "--proof" => reconstruct = true,
+            "--verify-proof" => {
+                replay = Some(
+                    args.next()
+                        .ok_or("expected a certificate file".to_string())?,
+                )
+            }
             "--anf" => show_anf = true,
             "--witness" => witness = true,
             "--steps" => {
@@ -83,6 +91,26 @@ fn run() -> Result<(), String> {
         );
     }
     let raw = std::fs::read_to_string(&path).map_err(|_| format!("cannot read {}", path))?;
+    if let Some(proof) = replay {
+        if reconstruct
+            || signature.is_some()
+            || show_anf
+            || witness
+            || arithmetic.is_some()
+            || jit_proof
+        {
+            return Err("proof verification requires a standalone run".to_string());
+        }
+        let contents =
+            std::fs::read_to_string(&proof).map_err(|_| "cannot read proof".to_string())?;
+        let n = lf_parse::replay(&raw, &contents, budget)?;
+        println!(
+            "verified {} LF obligation{}",
+            n,
+            if n == 1 { "" } else { "s" }
+        );
+        return Ok(());
+    }
     if reconstruct && signature.is_some() {
         return Err("choose --proof or --certify".to_string());
     }
@@ -123,8 +151,18 @@ fn run() -> Result<(), String> {
     for (_, message) in &parser.reports {
         println!("ok {}", message);
     }
+    let mut certificates = if reconstruct {
+        parser.certificates
+    } else {
+        String::new()
+    };
     let mut program = parser.program;
     if program.queries.is_empty() && !show_anf && !jit_proof {
+        if reconstruct {
+            lf_parse::replay(&raw, &certificates, budget)?;
+            print!("{}", certificates);
+            return Ok(());
+        }
         if certify || witness {
             return Err("source has no query".to_string());
         }
@@ -150,7 +188,6 @@ fn run() -> Result<(), String> {
         anf::dump(&program, &kernel.pool);
         return Ok(());
     }
-    let mut certificates = String::new();
     for q in &program.queries {
         if certify && q.all {
             return Err("proof output expects a single answer per query".to_string());
@@ -171,7 +208,7 @@ fn run() -> Result<(), String> {
         }
     }
     if reconstruct {
-        lf_parse::Parser::new(&certificates)?.run(&mut kernel, false)?;
+        lf_parse::replay(&raw, &certificates, 1_000_000)?;
         print!("{}", certificates);
     }
     if let Some(path) = signature {
