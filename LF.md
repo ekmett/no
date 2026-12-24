@@ -65,6 +65,37 @@ checks a closed strict inequality or its negative with exact naturals.
 bound, then submits a successful candidate to the checker. Exhaustion is
 unresolved and never counts as evidence.
 
+## Producing certificates
+
+Use the relational solver to produce an LF term and its expected type.
+The final two arguments of each query are the goal and evidence. Pin the
+parts of the goal you care about in the query. The output displays the
+entire claim, including any slots the solver filled.
+
+```sh
+clank --certify examples/compiler.lf examples/certify.clank > claims.lf
+cat examples/compiler.lf claims.lf > replay.lf
+clank replay.lf
+```
+
+The checker validates the supplied signature and checks every generated
+claim before printing any. This mode requests one ground answer per query.
+A rejected term ends the run with exit status 2. Use the same trusted
+signature when replaying the printed claims.
+
+[The proof producer](examples/certify.clank) uses ordinary relational
+clauses. `num(20)` becomes `(num 20)`, `halt()` becomes `halt`, and
+`offer(x,y)` becomes an additive pair. This restricted translation accepts
+natural literals and applications. Only the signature can introduce
+assumptions. For the first tree it checks the conclusion
+
+```
+Agrees (bin (num 20) (num 22)) (PUSH 20 (PUSH 22 (ADD halt))) 42
+```
+
+Unfolding `Agrees` gives the additive pair of a source evaluation derivation
+and a machine execution derivation. Both have the same result index.
+
 ## Compiler experiment
 
 [The relational compiler](examples/compiler.clank) evaluates expression
@@ -99,8 +130,7 @@ on code quotiented by observable evaluation, as in [Elkins's talk](https://www.y
 
 ## Remaining work
 
-- Scoped LF metavariables and usage-guided search. The relational solver and
-  this explicit checker currently have separate frontends.
+- Scoped LF metavariables and usage-guided search under binders.
 - Derived contraposition and the full proof/refutation interpretation of
   connectives. The current kernel tracks complementary evidence and consumes
   it through cut.

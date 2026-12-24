@@ -12,6 +12,7 @@ mod usage;
 
 fn run() -> Result<(), String> {
     let mut path = String::new();
+    let mut signature = None;
     let mut lf_mode = false;
     let mut witness = false;
     let mut show_anf = false;
@@ -20,11 +21,14 @@ fn run() -> Result<(), String> {
     while let Some(s) = args.next() {
         match s.as_str() {
             "--help" | "-h" => {
-                println!("clank [--lf | --anf] [--witness] [--steps N] FILE");
+                println!("clank [--lf | --anf | --certify SIG.lf] [--witness] [--steps N] FILE");
                 println!("Use --lf or a .lf extension for quantitative LF.");
                 println!("Read defrel clauses and query or query all requests.");
                 println!("Example: defrel square(x,y) do y=x*x end query square(_,144)");
                 return Ok(());
+            }
+            "--certify" => {
+                signature = Some(args.next().ok_or("expected LF signature".to_string())?)
             }
             "--lf" => lf_mode = true,
             "--anf" => show_anf = true,
@@ -46,9 +50,22 @@ fn run() -> Result<(), String> {
         }
     }
     if path.is_empty() {
-        return Err("usage: clank [--lf | --anf] [--witness] [--steps N] FILE".to_string());
+        return Err(
+            "usage: clank [--lf | --anf | --certify SIG.lf] [--witness] [--steps N] FILE"
+                .to_string(),
+        );
     }
     let raw = std::fs::read_to_string(&path).map_err(|_| format!("cannot read {}", path))?;
+    let certify = signature.is_some();
+    if certify
+        && (lf_mode
+            || path.ends_with(".lf")
+            || witness
+            || show_anf
+            || raw.trim_start().starts_with("CLANK1 "))
+    {
+        return Err("--certify requires relational queries without diagnostic flags".to_string());
+    }
     if lf_mode || path.ends_with(".lf") {
         if show_anf || witness {
             return Err("--anf and --witness require relational source".to_string());
@@ -77,9 +94,22 @@ fn run() -> Result<(), String> {
     if program.queries.is_empty() {
         return Err("source has no query".to_string());
     }
+    let mut certificates = String::new();
     for q in &program.queries {
-        let answer = solver::solve(&program, q, &mut pool, witness, budget)?;
-        print!("{}", answer);
+        if certify && q.all {
+            return Err("--certify expects a single answer per query".to_string());
+        }
+        let answer = solver::solve(&program, q, &mut pool, witness, certify, budget)?;
+        if certify {
+            certificates.push_str(&answer);
+        } else {
+            print!("{}", answer);
+        }
+    }
+    if let Some(path) = signature {
+        let sig = std::fs::read_to_string(&path).map_err(|_| format!("cannot read {}", path))?;
+        lf::certify(&sig, &certificates, budget)?;
+        print!("{}", certificates);
     }
     Ok(())
 }

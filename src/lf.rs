@@ -446,5 +446,11 @@ impl Kernel {
 }
 
 pub fn run(src: &str, fuel: usize) -> Result<(), String> {
-    Parser::new(src)?.run(&mut Kernel::new(fuel))
+    Parser::new(src)?.run(&mut Kernel::new(fuel), true)
+}
+
+pub fn certify(signature: &str, claims: &str, fuel: usize) -> Result<(), String> {
+    let mut kernel = Kernel::new(fuel);
+    Parser::new(signature)?.run(&mut kernel, false)?;
+    Parser::new(claims)?.run(&mut kernel, false)
 }

@@ -289,14 +289,18 @@ impl Parser {
             format!("sig {}", name)
         })
     }
-    pub fn run(&mut self, k: &mut Kernel) -> Result<(), String> {
+    pub fn run(&mut self, k: &mut Kernel, verbose: bool) -> Result<(), String> {
         if self.peek().is_empty() {
             return Err("empty LF source".to_string());
         }
         while !self.peek().is_empty() {
             let start = self.tokens[self.at].line;
             match self.decl(k) {
-                Ok(msg) => println!("ok {}", msg),
+                Ok(msg) => {
+                    if verbose {
+                        println!("ok {}", msg);
+                    }
+                }
                 Err(e) => {
                     return Err(format!(
                         "LF declaration at line {} (near line {}): {}",

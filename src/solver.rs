@@ -629,6 +629,51 @@ impl State {
         }
     }
 
+    // Only identifier-headed applications and nonnegative literals cross
+    // this boundary. A solution can never supply an LF declaration.
+    fn lf_term(&self, id: Id, p: &mut Pool, depth: usize) -> Result<String, String> {
+        if depth > 128 {
+            return Err("certificate too deep".to_string());
+        }
+        if let Some(n) = self.num(id, p) {
+            if p.negative(n) {
+                return Err("negative LF literal".to_string());
+            }
+            return Ok(p.show(n));
+        }
+        let Term::Call(f, args) = &self.heap[self.get(id)] else {
+            return Err("certificate expects a ground LF application".to_string());
+        };
+        if f.is_empty() || !f.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+            return Err("invalid LF constructor".to_string());
+        }
+        if args.is_empty() {
+            return Ok(f.clone());
+        }
+        if f == "offer" && args.len() == 2 {
+            let left = self.lf_term(args[0], p, depth + 1)?;
+            let right = self.lf_term(args[1], p, depth + 1)?;
+            return Ok(format!("<{}, {}>", left, right));
+        }
+        let mut out = format!("({}", f);
+        for &arg in args {
+            out.push(' ');
+            out.push_str(&self.lf_term(arg, p, depth + 1)?);
+        }
+        out.push(')');
+        Ok(out)
+    }
+    fn certificate(&self, root: Id, p: &mut Pool) -> Result<String, String> {
+        let Term::Call(_, args) = &self.heap[self.get(root)] else {
+            return Err("certificate requires a query call".to_string());
+        };
+        if args.len() < 2 {
+            return Err("expected final goal and evidence arguments".to_string());
+        }
+        let goal = self.lf_term(args[args.len() - 2], p, 0)?;
+        let proof = self.lf_term(args[args.len() - 1], p, 0)?;
+        Ok(format!("check {} : {};\n", proof, goal))
+    }
     fn render(&self, id: Id, p: &mut Pool, depth: usize) -> Option<String> {
         if depth > 128 {
             return None;
@@ -927,6 +972,7 @@ pub fn solve(
     query: &Query,
     p: &mut Pool,
     witness: bool,
+    certify: bool,
     mut budget: usize,
 ) -> Result<String, String> {
     let mut goals = vec![Goal::Run(query.root)];
@@ -959,6 +1005,9 @@ pub fn solve(
         }
         loop {
             if budget == 0 || s.heap.len() > 2_000_000 || stack.len() > 10_000 {
+                if certify {
+                    return Err("certificate search budget exhausted".to_string());
+                }
                 out.push_str("budget_exhausted\n");
                 return Ok(out);
             }
@@ -979,6 +1028,9 @@ pub fn solve(
                 }
                 None => {
                     if let Some(answer) = s.render(query.root, p, 0) {
+                        if certify {
+                            return s.certificate(query.root, p);
+                        }
                         out.push_str(&answer);
                         out.push('\n');
                         if witness {
@@ -1025,6 +1077,9 @@ pub fn solve(
                 }
             }
         }
+    }
+    if certify {
+        return Err("no ground certificate found".to_string());
     }
     if unresolved {
         out.push_str("unresolved\n");

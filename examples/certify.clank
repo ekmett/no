@@ -1,0 +1,24 @@
+# The input expression sits inside the LF claim. Solve for code and result.
+# Produce source evaluation evidence and a proof of the continuation law.
+defrel derive(num(n), n, lit(n), evalNum(n), literal(n)) do natural(n) end
+defrel derive(bin(e,f), r, plus(x,y), evalBin(e,f,m,n,u,v), sum(m,n,x,y,hx,hy)) do
+  derive(e, m, x, u, hx)
+  derive(f, n, y, v, hy)
+  r = m+n
+end
+
+# Emit the raw machine code separately using a continuation.
+defrel emit(num(n), k, PUSH(n,k)) do natural(n) end
+defrel emit(bin(e,f), k, code) do
+  emit(f, ADD(k), tail)
+  emit(e, tail, code)
+end
+
+# --certify reads the final two arguments as an LF goal and its evidence.
+defrel compile(Agrees(e,c,n), offer(u,finish(n,b,h))) do
+  derive(e,n,b,u,h)
+  emit(e,halt(),c)
+end
+
+query compile(Agrees(bin(num(20),num(22)), _, _), _)
+query compile(Agrees(bin(bin(num(1),num(2)),num(3)), _, _), _)

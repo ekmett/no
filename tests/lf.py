@@ -25,6 +25,8 @@ def run(source, reject=None, *, relational=False, flags=()):
         else:
             assert result.returncode == 2 and reject in result.stderr, (
                 source[-450:], reject, result.returncode, result.stderr)
+            if "--certify" in flags:
+                assert result.stdout == "", "a failed certificate escaped"
         return result.stdout.splitlines()
 
 
@@ -97,7 +99,7 @@ run(f"check decide : Not (LT {wide+1} {wide});")
 print("Refutation: independent terms, checked search, scope, witness quantity and polarity passed")
 
 law = (examples / "compiler.lf").read_text()
-assert run(law)[-1] == "ok def run"
+assert "ok def run" in run(law)
 run(law.replace("x (y (ADD k))", "y (x (ADD k))"), "type mismatch")
 run(law.replace("x (y (ADD k))", "x (y k)"), "type mismatch")
 run(law.replace("Correct 42 sample", "Correct 43 sample"), "type mismatch")
@@ -146,4 +148,42 @@ for tree in trees:
     """
     assert run(law + proof)[-1] == "ok check"
 print(f"Compiler: {len(trees)} emitted blocks checked, including spills and nontrivial trees")
+producer = (examples / "certify.clank").read_text()
+cert_flags = ("--certify", examples / "compiler.lf")
+
+
+def certify(text, reject=None):
+    return run(text, reject, relational=True, flags=cert_flags)
+
+
+checks = certify(producer)
+assert len(checks) == 2
+assert checks[0].endswith(": (Agrees (bin (num 20) (num 22)) (PUSH 20 (PUSH 22 (ADD halt))) 42);")
+assert run(law + "\n".join(checks))[-2:] == ["ok check", "ok check"]
+run(law + checks[0].replace(": (Agrees (bin (num 20)", ": (Agrees (bin (num 21)"), "type mismatch")
+run(law + checks[0].replace(" 42);", " 52);"), "type mismatch")
+certify(producer.replace("emit(f, ADD(k), tail)", "emit(f, k, tail)"), "type mismatch")
+certify(producer.replace("evalNum(n)", "evalNum(0)"), "type mismatch")
+certify(producer.replace("query compile", "query all compile"), "single answer")
+certify(producer + "query compile(Agrees(num(5),_,6),_)", "no ground")
+certify("defrel test(Nat(),-1) query test(_,_)","negative LF")
+certify("defrel test(Nat(),[1]) query test(_,_)","ground LF")
+run(producer,"budget", relational=True, flags=(*cert_flags, "--steps", "1"))
+assert certify("defrel test(Not(LT(3,1)),decide()) query test(_,_)") == [
+    "check decide : (Not (LT 3 1));"]
+
+
+def encode(t):
+    if len(t) == 1:
+        return f"num({t[0]})"
+    return f"bin({encode(t[0])},{encode(t[1])})"
+
+
+for tree in trees:
+    expr = encode(tree)
+    n = certificate(tree)[0]
+    program = producer.split("query compile")[0] + f"query compile(Agrees({expr},_,{n}),_)"
+    claim, = certify(program)
+    assert run(law + claim)[-1] == "ok check"
+print("Relational proof terms: checked on emission, replayed and mutation-tested")
 print(f"PASS: {runs} isolated runs")
