@@ -57,6 +57,39 @@ The host and AIR should consume the same explicit event format. Compare
 the host event checker to the LF kernel on small generated terms, then
 mutate each table independently before measuring performance.
 
+## Late choice of characteristic
+
+The design target is to choose the characteristic **after** committing
+to the exact integer data and **before** constructing the field trace.
+[Zinc+'s projection step](https://github.com/mariari/zinc-plus/blob/55bf1150c9df471ddba4b53db27ee0a38c9d70e4/protocol/src/prover.rs#L355-L425)
+shows the distinction between a transcript draw and a pinned prime.
+The current Winterfell and CUDA experiments use a fixed Goldilocks field.
+A cubic extension increases the challenge space and retains its characteristic.
+
+Run this independent [functional experiment](proof/bench/projection.py)
+from the repository root.
+
+```sh
+cargo run --locked --release --manifest-path proof/Cargo.toml \
+  --example replay -- --freeze | python3 proof/bench/projection.py
+```
+
+The Rust pass emits 256 rows of an exact arithmetic tape. The largest
+integer in this fixture has 937 bits. The reference checks all values,
+commits to a canonical encoding of the gate graph, limits and integer
+columns, and derives test candidates from that digest with SHAKE256.
+It tests two 64-bit and two 254-bit moduli. Each is of the form
+`q = k 2^t + 1` with odd `k < 2^t`. A [Proth witness](https://metamath.tirix.org/mpests/proththd)
+certifies primality and yields an element of order `2^t`. The experiment
+checks residue replay, inverse and forward transforms on every column,
+and independent point evaluations of the final 32× extension.
+
+The distribution is deliberately restricted for testing. Its bit length
+does not specify a security level. A production protocol requires a justified
+prime distribution, bounds for the integer relation and a succinct opening
+which binds the reductions to the initial commitment. The full-data check
+here cannot supply that opening.
+
 ## Two forward passes
 
 1. Evaluate over exact No naturals. Freeze the selected control path,

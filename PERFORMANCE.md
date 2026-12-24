@@ -142,3 +142,45 @@ RUSTFLAGS="-Ctarget-cpu=native" CARGO_TARGET_DIR=proof/target/host-profile \
 In a separate interoperability check the portable verifier accepted the
 host-native proof of `examples/swap.no`. That proof was byte-identical to
 the portable one on this machine.
+
+## Running the tape on the GPU
+
+The [compressed experiment](proof/bench/compressed.cu) consumes a real
+52-byte instruction stream. Twelve shared linear operations update two
+registers. The final multiplication defines a third column `z`. The
+[reference](proof/examples/compressed.rs) generates the test data,
+interpolates every column independently and checks all linear intermediates.
+The GPU computes inverse FFTs, a 32× extension and the quotient
+
+```
+Q(X) = (a(X) b(X) - z(X)) / (X^n - 1)
+```
+
+where `a` and `b` are the final linear forms. An explicit four-point test
+uses `a = b = X^3`, giving `z = X^2` and `Q = X^2`. Identity on the trace
+domain alone does not make the product agree off-domain.
+
+All four modes return the same quotient. The validation pass also reads
+back the product extension and checks both arrays against Winterfell.
+This extra diagnostic copy is outside the transfer timings. Fixed-domain
+tables are loaded once. Warm medians on the second RTX 4090, 8,192 rows,
+with 2,097,152 bytes of quotient data returned in every mode follow.
+
+| Uploaded | Columns transformed | Upload bytes | Resident µs | Round trip µs |
+| --- | ---: | ---: | ---: | ---: |
+| All columns | 15 | 983,040 | 277.2 | 1,225.8 |
+| Inputs, final linear forms and product | 5 | 327,680 | 126.3 | 880.6 |
+| Inputs, product and tape | 3 | 196,660 | 99.6 | 818.0 |
+| Inputs and tape | 3 | 131,124 | 102.2 | 798.2 |
+
+With only inputs and tape, the GPU first constructs the product column
+on the original domain. It replays the linear part in registers on the
+extended domain and subtracts the separately extended product. The upload
+falls by 86.7% relative to sending all columns. Including the identical
+quotient download, total transfer falls by 27.7%. Against the three-column
+baseline the upload saving is 33.3% and the time saving is smaller.
+
+This experiment checks field arithmetic. It does not time device-side
+commitments or FRI. The reference process builds all columns for comparison.
+A production compiler must first establish which wires can be inlined
+without increasing the degree or changing the statement.

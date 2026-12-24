@@ -154,7 +154,39 @@ fn timed(f: impl FnOnce()) -> u128 {
     start.elapsed().as_nanos()
 }
 
+// Keep exact data independent of the eventual proof field. The reference
+// reader independently checks every row before deriving its test primes.
+fn freeze() {
+    let rows = 256;
+    let mut v = vec![vec![number::zero(); rows]; WIDTH];
+    for i in 0..rows {
+        v[0][i] = Word::small((1usize << 59) + i * 17 + 7);
+        v[1][i] = Word::small((1usize << 58) + i * i + 3);
+    }
+    let mut pool = Pool::new();
+    exact(&mut pool, &mut v, &OPS);
+    println!("NO-TAPE-1 {rows} {}", OPS.len());
+    for op in OPS {
+        match op {
+            Add(x, y) => println!("add {x} {y}"),
+            Mul(x, y) => println!("mul {x} {y}"),
+        }
+    }
+    for column in v {
+        println!(
+            "{}",
+            column
+                .into_iter()
+                .map(|x| pool.show(x))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+    }
+}
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--freeze") {
+        return freeze();
+    }
     println!("input_bits,interned,exact_ms,reduce_only_ms,replay_only_ms,exact_reduce_ms,exact_replay_ms,fused_ms,extra_replay_pct");
     for bits in [3, 13, 30, 60] {
         let mut state = 123456789u64;

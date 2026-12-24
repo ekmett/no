@@ -9,3 +9,6 @@ cargo build --release --locked --manifest-path proof/Cargo.toml --example butter
 cargo build --release --locked --manifest-path proof/Cargo.toml --example lde
 "$nvcc" -O3 -std=c++17 -Xcompiler=-mavx2 -arch=sm_89 proof/bench/lde.cu -o "$target/bench-lde"
 "$target/release/examples/lde" | "$target/bench-lde"
+cargo build --release --locked --manifest-path proof/Cargo.toml --example compressed
+"$nvcc" -O3 -std=c++17 -Xcompiler=-mavx2 -arch=sm_89 proof/bench/compressed.cu -o "$target/bench-compressed"
+"$target/release/examples/compressed" | "$target/bench-compressed"
