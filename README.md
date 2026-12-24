@@ -89,6 +89,8 @@ cargo build --release --locked --manifest-path proof/Cargo.toml
 
 ## Proofs
 
+See [the general backend design](BACKEND.md) and [field replay and transform benchmarks](PERFORMANCE.md).
+
 See [what the verifier checks](PROOFS.md) for the supported LF certificates,
 bounded arithmetic, application-tree and short-search STARKs, and Sudoku uniqueness. To export and independently
 check the transpose term, run
