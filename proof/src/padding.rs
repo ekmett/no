@@ -45,6 +45,7 @@ impl Field {
         events: impl Iterator<Item = (&'a str, &'a [usize])>,
         f: &[Element],
         reserved: usize,
+        integer_root: [u8; 32],
     ) -> Result<String, String> {
         let mut table: [Vec<Element>; 5] = std::array::from_fn(|_| Vec::new());
         for (op, ids) in events {
@@ -81,11 +82,15 @@ impl Field {
                 }
             }
         }
-        let digest = self.quotient(table)?;
+        let digest = self.quotient(table, integer_root)?;
         Ok(format!("ring_rows={used} random_rows={reserved} alignment_rows={} domain={n} quotient={digest}",n-used-reserved))
     }
 
-    fn quotient(&self, mut table: [Vec<Element>; 5]) -> Result<String, String> {
+    fn quotient(
+        &self,
+        mut table: [Vec<Element>; 5],
+        integer_root: [u8; 32],
+    ) -> Result<String, String> {
         let n = table[0].len();
         let size = n * RATE;
         let mut shift = self.encode(2);
@@ -95,6 +100,7 @@ impl Field {
         for col in &mut table {
             self.extend(col, shift);
         }
+        let table_root = self.row_root(&table);
         let [x, y, z, add, mul] = table;
         let mut root = self.root;
         for _ in RATE.ilog2()..128 {
@@ -119,11 +125,13 @@ impl Field {
         }
         // D(X) has degree at most 3(n-1). Division by X^n-1 must
         // therefore leave degree <= 2n-3. Shifting rescales coefficients.
+        let evals = q.clone();
         self.fft(&mut q, true);
         if q[2 * n - 2..].iter().any(|&v| v != ZERO) {
             return Err("constraint quotient exceeds degree bound".into());
         }
-        Ok(h.finalize().to_hex().to_string())
+        let log = self.audit_folds(integer_root, table_root, evals, q, shift, 2 * n - 2)?;
+        Ok(format!("{} {log}", h.finalize().to_hex()))
     }
 }
 
@@ -133,10 +141,10 @@ fn selectors_gate_only_the_inactive_rows() {
     let o = f.one;
     let z = ZERO;
     let mut rows = [vec![o, o], vec![o, o], vec![o, z], vec![z, z], vec![o, z]];
-    assert!(f.quotient(rows.clone()).is_ok());
+    assert!(f.quotient(rows.clone(), [0; 32]).is_ok());
     rows[4][1] = o;
-    assert!(f.quotient(rows.clone()).is_err());
+    assert!(f.quotient(rows.clone(), [0; 32]).is_err());
     rows[4][1] = z;
     rows[2][0] = z;
-    assert!(f.quotient(rows).is_err());
+    assert!(f.quotient(rows, [0; 32]).is_err());
 }

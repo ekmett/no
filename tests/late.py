@@ -111,10 +111,17 @@ with tempfile.TemporaryDirectory() as tmp:
         raw=subprocess.check_output([replay,"--audit-padding",str(n),plan,records],text=True)
         return dict(item.split("=",1) for item in raw.split() if "=" in item)
     ordinary=audit(0)
-    assert ordinary==audit(0) and ordinary["domain"]=="8"
+    assert ordinary==audit(0) and ordinary["domain"]=="8" and ordinary["folds"]=="4"
     a,b=audit(1),audit(1)
     assert a["domain"]=="16" and a["alignment_rows"]=="7" and a["random_rows"]=="1"
     assert a["q"]==b["q"] and a["root"]==b["root"] and a["quotient"]!=b["quotient"]
     assert a["root"]!=ordinary["root"]
+    assert a["folds"]=="5" and a["fold_digest"]!=b["fold_digest"]
+    for n in (2,3,7,8,11,16,31,32,43):
+        plan.write_text("CLANK-NAT-1 64\nv\nk 0\n"+"add 0 1 0\n"*n)
+        row=audit(2)
+        size=int(row["domain"])
+        assert size==1<<(n+1).bit_length()
+        assert int(row["folds"])==(2*size-3).bit_length()
     assert subprocess.run([replay,"--audit-padding","4097",plan,records],capture_output=True).returncode==1
 print("Late field: 28 independent prime, Fourier and column-link checks, exact rejection, parallel replay and plan binding")

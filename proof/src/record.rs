@@ -277,7 +277,8 @@ pub fn run(plan_path: &str, records_path: &str, audit: Option<usize>) -> Result<
                         .iter()
                         .map(|e| (e.op.as_str(), e.ids.as_slice())),
                     &f,
-                    n
+                    n,
+                    root
                 )?
             ));
         }

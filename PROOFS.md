@@ -327,6 +327,20 @@ row. Reserving one random row for eight real rows increases the domain
 from eight to sixteen. Repeating a fixed reservation gives the same
 integer digest and projection field, with fresh random rows.
 
+The [fold audit](proof/src/fold.rs) hashes the extended rows into a
+binary Merkle tree. It binds the integer digest, field, shift, degree
+bound and trace root. Each quotient layer is committed before drawing
+its folding challenge. For opposite coset points it computes
+
+```
+next(x²) = (f(x) + f(-x))/2 + beta * (f(x) - f(-x))/(2x).
+```
+
+A separate path folds the interpolated coefficients with the corresponding
+shift correction. Every evaluation must match after every fold, and the last
+layer must be constant. This checks the [FRI folding identity](https://aszepieniec.github.io/stark-anatomy/fri.html)
+using all points. It does not produce a query-based proof.
+
 This is a full-data algebra test. It does not hide the record, prove
 the wiring between repeated uses of a variable, mask FRI or certify
 zero knowledge. The diagnostic row count is a test input. A protocol
