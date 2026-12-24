@@ -46,6 +46,7 @@ clank=bazel-bin/clank
 
 ```sh
 "$clank" examples/inline.clank
+"$clank" examples/list-sudoku.clank
 "$clank" examples/linear.clank
 "$clank" examples/refute.clank
 "$clank" --proof examples/sudoku.clank

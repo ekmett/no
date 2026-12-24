@@ -269,4 +269,13 @@ assert sorted(fused) == sorted(scalar) == [
     "r 1 2 3 4", "r 2 1 3 4", "r 3 1 2 4", "r 3 2 1 4"]
 for flags, answers in [((), fused), (("--no-jit",), scalar)]:
     assert run(choices.replace("%query all", "%query"), *flags) == answers[:1]
+ls = source("list-sudoku")
+solved, = run(ls)
+assert solved.startswith("sudoku ")
+grid = ast.literal_eval(solved[7:])
+check_grid(grid, 3, clues)
+assert list(itertools.chain.from_iterable(grid)) == cells
+assert run(ls.replace("_,_,3,  _,8,5", "_,_,3,  3,8,5")) == ["no_answer"]
+assert run(ls.replace("_,_,3,  _,8,5", "_,_,3,  _,8")) == ["no_answer"]
+print("List Sudoku: 81 matching cells, public clues, contradiction and malformed row passed")
 print(f"PASS: {runs} isolated source runs")

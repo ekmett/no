@@ -28,6 +28,20 @@ a known factor and find a nonnegative square root. The checker validates
 the result against the declared type. Higher-order LF terms remain
 available for explicit checking.
 
+## Sudoku three ways
+
+Each example solves the same 17-clue puzzle.
+
+| Example | Representation | Run |
+| --- | --- | --- |
+| [Lists](examples/list-sudoku.clank) | Nested literals and a shared constraint on every row, column and box | `clank examples/list-sudoku.clank` |
+| [Scalars](examples/sudoku.clank) | One LF judgment with 81 natural arguments | `clank --proof examples/sudoku.clank` |
+| [Vectors](examples/vector-sudoku.clank) | One board of type `vec 9 (vec 9 Nat)` | `clank --proof examples/vector-sudoku.clank` |
+
+The list version uses a search rule and returns a nested list. The scalar
+and vector versions use checked constructors and can emit replayable LF
+certificates.
+
 ## Scalar Sudoku
 
 [The 17-clue example](examples/sudoku.clank) defines `Perm9` in Clank.
