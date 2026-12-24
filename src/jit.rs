@@ -60,7 +60,7 @@ pub fn lower(
     line: usize,
 ) {
     let mut arity = 0;
-    while let Node::Pi(_, a, b) = k.node(kind) {
+    while let Node::Pi(_, a, b, _) = k.node(kind) {
         if k.spelling(a) != Some("Nat") {
             return;
         }

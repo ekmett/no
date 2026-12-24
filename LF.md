@@ -47,7 +47,7 @@ both : A -o B & B = fn x => <f x, g x>.
   used once on only one side needs unrestricted permission.
 - The checker uses de Bruijn indices, capture-avoiding substitution, beta
   reduction, definition unfolding and projection reduction. It has no
-  general eta conversion, implicit argument inference or recursive definitions.
+  general eta conversion or recursive definitions.
   The LF step budget covers one file. In a file with queries, LF checking uses the default budget and `--steps` applies to each search. Use trusted input. Very deep terms can
   exhaust the native stack.
 
@@ -81,13 +81,44 @@ This extends LF with erased type parameters. The arrow `type -> B` means
 require quantity zero. A product with an object type as its body is an
 object type even when it quantifies over types (impredicative polymorphism).
 A family such as `vec 9` must be fully applied to serve as an element type.
-Type arguments are supplied explicitly. Type parameters can range over
+Use a brace binder to infer a type argument at a call site. Type parameters can range over
 abstract types, indexed types, products, linear functions and refutations.
 
 [Vector Sudoku](examples/vector-sudoku.clank) uses one polymorphic
 nine-element constructor for both rows and the board. The search engine
 matches constructor syntax, so the pattern and query both use `digits`
 and `board`. The checker can unfold definitions during conversion.
+
+## Implicit arguments
+
+[The implicit vector example](examples/implicit.clank) separates visibility
+from quantity. A brace binder allows the caller to omit an argument.
+A zero quantity permits its use in types and other erased positions.
+The introduction form `fn` still names all binders in sequence.
+
+```
+vec : Nat -> type -> type.
+nil : {0 a : type} -> vec 0 a.
+cons : {0 n : Nat} -> {0 a : type} -> a -o vec n a -o vec (add n 1) a.
+
+two = cons 17 (cons 42 nil).
+%check two : vec 2 Nat.
+%check nil : vec 0 Nat.
+one = cons {0} {Nat} 17 (nil {Nat}).
+```
+
+The [elaborator](src/elab.rs) inserts fresh holes at omitted positions
+and matches argument types and the expected result against dependent
+products and applications. It rejects cyclic substitutions and dependencies
+on younger locals. Each declaration must elaborate to an explicit term
+before the ordinary checker validates its typing and usage.
+
+A bare `empty = nil.` leaves the element type unknown. Write
+`empty = nil {Nat}.` or `empty : vec 0 Nat = nil.` to supply it.
+This first implementation uses structural matching. It does not solve
+general higher-order equations or invert arithmetic to guess a missing
+index. Inferred arguments are for LF terms. Search patterns use explicit
+arguments and query holes.
 
 ## Refutations
 

@@ -1,8 +1,8 @@
 // Source -> flat clause templates. Occurrences of the same variable in one
 // clause share an ID. Every call instantiates the local IDs at a fresh offset.
-use crate::lf::{Kernel, Node};
+use crate::lf::{Binder, Kernel, Node};
 use crate::number::Word;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 pub type Id = usize;
 #[derive(Clone)]
 pub enum Term {
@@ -34,7 +34,7 @@ impl Term {
 
 pub struct Clause {
     pub constructor: Option<String>,
-    pub spine: Vec<(Id, bool)>,
+    pub spine: Vec<(Id, Binder)>,
     pub name: String,
     pub head: Vec<Id>,
     pub body: Vec<Id>,
@@ -135,7 +135,6 @@ impl Program {
         &mut self,
         k: &Kernel,
         mut t: Id,
-        explicit: &HashSet<Id>,
         line: usize,
         constructor: Option<String>,
     ) -> Option<()> {
@@ -143,18 +142,18 @@ impl Program {
         let mut f = Frame::default();
         let mut body = Vec::new();
         let mut naturals = Vec::new();
-        while let Node::Pi(_, dom, cod) = k.node(t) {
-            if explicit.contains(&t) {
+        while let Node::Pi(_, dom, cod, visibility) = k.node(t) {
+            if visibility != Binder::Arrow {
                 let v = f.put(Term::Free);
                 f.binders.push(Some(v));
-                spine.push((v, false));
+                spine.push((v, visibility));
                 if k.spelling(dom) == Some("Nat") {
                     naturals.push(v);
                 }
             } else {
                 let g = f.goal(k, dom)?;
                 body.push(g);
-                spine.push((g, true));
+                spine.push((g, Binder::Arrow));
                 f.binders.push(None);
             }
             t = cod;

@@ -1,6 +1,6 @@
 //! Surface LF. Resolve binders to de Bruijn indices during parsing.
 use crate::frontend::Program;
-use crate::lf::{Id, Kernel, Node, KIND, TYPE};
+use crate::lf::{Binder, Id, Kernel, Node, KIND, TYPE};
 use crate::number::{zero, Word};
 use crate::usage::Qty;
 use std::collections::HashSet;
@@ -14,7 +14,7 @@ pub struct Parser {
     at: usize,
     locals: Vec<String>,
     search: bool,
-    explicit: HashSet<Id>,
+    written: HashSet<Id>,
     rules: HashSet<String>,
     pub program: Program,
 }
@@ -74,7 +74,7 @@ impl Parser {
                     || s[start..].starts_with(">=")
                 {
                     i += 1;
-                } else if !b"():&<>,.=[]|+-*/%".contains(&c) {
+                } else if !b"(){}:&<>,.=[]|+-*/%".contains(&c) {
                     return Err(format!("line {}: invalid LF character at byte {}", line, i));
                 }
                 tokens.push(Token {
@@ -92,7 +92,7 @@ impl Parser {
             at: 0,
             locals: Vec::new(),
             search: false,
-            explicit: HashSet::new(),
+            written: HashSet::new(),
             rules: HashSet::new(),
             program: Program::default(),
         })
@@ -269,13 +269,20 @@ impl Parser {
         let mut f = self.atom(k)?;
         while !matches!(
             self.peek(),
-            "" | "]" | "|" | ":" | "." | "," | ">" | ")" | "->" | "-o" | "&" | "=" | "=>"
+            "" | "}" | "]" | "|" | ":" | "." | "," | ">" | ")" | "->" | "-o" | "&" | "=" | "=>"
         ) {
             if self.search && self.precedence() > 0 {
                 break;
             }
-            let a = self.atom(k)?;
-            f = k.push(Node::App(f, a));
+            if !self.search && self.eat("{") {
+                let x = self.expr(k)?;
+                self.expect("}")?;
+                f = k.push(Node::App(f, x));
+                self.written.insert(f);
+            } else {
+                let a = self.atom(k)?;
+                f = k.push(Node::App(f, a));
+            }
         }
         Ok(f)
     }
@@ -284,10 +291,11 @@ impl Parser {
         if self.search && matches!(self.peek(), "pi" | "fn") {
             return Err("use a typed declaration for explicit LF binders".to_string());
         }
-        if self.eat("pi") {
+        let implicit = !self.search && self.peek() == "{";
+        if implicit || self.eat("pi") {
             let mut bs = Vec::new();
             loop {
-                self.expect("(")?;
+                self.expect(if implicit { "{" } else { "(" })?;
                 let q = if self.eat("0") {
                     Qty::Zero
                 } else if self.eat("1") {
@@ -303,22 +311,29 @@ impl Parser {
                 }
                 self.expect(":")?;
                 let ty = self.expr(k)?;
-                self.expect(")")?;
+                self.expect(if implicit { "}" } else { ")" })?;
                 // The shared domain was parsed before any sibling was in scope.
                 for (i, name) in names.into_iter().enumerate() {
                     self.locals.push(name);
                     bs.push((q, k.weaken(ty, i)?));
                 }
-                if self.peek() != "(" {
+                if implicit || self.peek() != "(" {
                     break;
                 }
             }
-            self.expect(".")?;
+            self.expect(if implicit { "->" } else { "." })?;
+            if implicit {
+                k.has_implicits = true;
+            }
             let mut body = self.expr(k)?;
             while let Some((q, a)) = bs.pop() {
                 self.locals.pop();
-                body = k.push(Node::Pi(q, a, body));
-                self.explicit.insert(body);
+                let binder = if implicit {
+                    Binder::Implicit
+                } else {
+                    Binder::Named
+                };
+                body = k.push(Node::Pi(q, a, body, binder));
             }
             return Ok(body);
         }
@@ -355,9 +370,15 @@ impl Parser {
             self.locals.push(String::new());
             let b = self.expr(k)?;
             self.locals.pop();
-            return Ok(k.push(Node::Pi(q, a, b)));
+            return Ok(k.push(Node::Pi(q, a, b, Binder::Arrow)));
         }
         Ok(a)
+    }
+    fn elaborate(&self, k: &mut Kernel, t: Id, expected: Option<Id>) -> Result<Id, String> {
+        if !k.has_implicits && self.written.is_empty() {
+            return Ok(t);
+        }
+        crate::elab::elaborate(k, &self.written, t, expected)
     }
     fn decl(&mut self, k: &mut Kernel) -> Result<String, String> {
         let line = self.tokens[self.at].line;
@@ -381,7 +402,7 @@ impl Parser {
             self.search = false;
             self.expect(".")?;
             self.program
-                .clause(k, t, &self.explicit, line, None)
+                .clause(k, t, line, None)
                 .ok_or("expected a relation in a first-order rule".to_string())?;
             return Ok(format!("%rule {}", name));
         }
@@ -399,6 +420,7 @@ impl Parser {
             self.expect(":")?;
             let a = self.expr(k)?;
             self.expect(".")?;
+            let a = self.elaborate(k, a, Some(TYPE))?;
             k.check(a, TYPE, false)?;
             let v = k.find(a, bound)?;
             k.check(v, a, true)?;
@@ -410,8 +432,10 @@ impl Parser {
             self.expect(":")?;
             let a = self.expr(k)?;
             self.expect(".")?;
-            k.classify(a)?;
-            k.check(v, a, true)?;
+            let a = self.elaborate(k, a, None)?;
+            let sort = k.classify(a)?;
+            let v = self.elaborate(k, v, Some(a))?;
+            k.check(v, a, sort != KIND)?;
             return Ok("%check".to_string());
         }
         let name = self.name()?;
@@ -420,9 +444,11 @@ impl Parser {
         }
         let (a, sort, value) = if self.eat(":") {
             let a = self.expr(k)?;
+            let a = self.elaborate(k, a, None)?;
             let sort = k.classify(a)?;
             let value = if self.eat("=") {
                 let v = self.expr(k)?;
+                let v = self.elaborate(k, v, Some(a))?;
                 k.check(v, a, sort != KIND)?;
                 Some(v)
             } else {
@@ -432,14 +458,14 @@ impl Parser {
         } else {
             self.expect("=")?;
             let v = self.expr(k)?;
+            let v = self.elaborate(k, v, None)?;
             let (a, sort) = k.infer_definition(v)?;
             (a, sort, Some(v))
         };
         self.expect(".")?;
         k.declare(&name, a, value)?;
         if sort == TYPE {
-            self.program
-                .clause(k, a, &self.explicit, line, Some(name.clone()));
+            self.program.clause(k, a, line, Some(name.clone()));
         } else if let Some(rhs) = value {
             crate::jit::lower(&mut self.program, k, &name, a, rhs, line);
         }

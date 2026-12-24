@@ -1,4 +1,5 @@
 mod anf;
+mod elab;
 mod frontend;
 mod jit;
 mod lf;

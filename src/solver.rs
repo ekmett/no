@@ -1,5 +1,6 @@
 use crate::anf::arithmetic;
 use crate::frontend::{Clause, Id, Program, Query, Term};
+use crate::lf::Binder;
 use crate::number::{one, zero, Pool, Word};
 
 #[derive(Clone, Copy)]
@@ -23,7 +24,7 @@ struct State {
 struct Instance {
     goal: Id,
     name: String,
-    args: Vec<(Id, bool)>,
+    args: Vec<(Id, Binder)>,
 }
 
 enum Step {
@@ -720,14 +721,20 @@ impl State {
             return Ok(instance.name.clone());
         }
         let mut s = format!("({}", instance.name);
-        for &(arg, premise) in &instance.args {
-            let a = if premise {
+        for &(arg, binder) in &instance.args {
+            let a = if binder == Binder::Arrow {
                 self.evidence(arg, p, depth + 1, prog)?
             } else {
                 self.lf_term(arg, p, depth + 1)?
             };
             s.push(' ');
+            if binder == Binder::Implicit {
+                s.push('{');
+            }
             s.push_str(&a);
+            if binder == Binder::Implicit {
+                s.push('}');
+            }
         }
         s.push(')');
         Ok(s)

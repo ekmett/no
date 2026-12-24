@@ -9,8 +9,17 @@ use std::collections::HashMap;
 pub type Id = usize;
 pub const KIND: Id = 0;
 pub const TYPE: Id = 1;
-const NAT: Id = 2;
-const VOID: Id = 3;
+pub const NAT: Id = 2;
+pub const VOID: Id = 3;
+
+// Visibility guides elaboration and proof printing. Conversion and
+// resource accounting concern only the underlying dependent product.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Binder {
+    Arrow,
+    Named,
+    Implicit,
+}
 
 #[derive(Clone, Copy)]
 pub enum Node {
@@ -20,7 +29,7 @@ pub enum Node {
     Const,
     Var(usize),
     Num(Word),
-    Pi(Qty, Id, Id),
+    Pi(Qty, Id, Id, Binder),
     Lam(usize, Id),
     App(Id, Id),
     With(Id, Id),
@@ -35,6 +44,7 @@ use Node::*;
 
 pub struct Kernel {
     nodes: Vec<Node>,
+    pub has_implicits: bool,
     names: Vec<String>,
     globals: HashMap<String, Id>,
     decls: HashMap<Id, (Id, Option<Id>)>,
@@ -51,6 +61,7 @@ impl Kernel {
     pub fn new(fuel: usize) -> Self {
         let mut k = Self {
             nodes: vec![Kind, Type],
+            has_implicits: false,
             names: Vec::new(),
             globals: HashMap::new(),
             decls: HashMap::new(),
@@ -65,12 +76,12 @@ impl Kernel {
         };
         k.declare("Nat", TYPE, None).unwrap();
         k.declare("Void", TYPE, None).unwrap();
-        let unary = k.push(Pi(Qty::One, NAT, NAT));
-        let binary = k.push(Pi(Qty::One, NAT, unary));
+        let unary = k.push(Pi(Qty::One, NAT, NAT, Binder::Arrow));
+        let binary = k.push(Pi(Qty::One, NAT, unary, Binder::Arrow));
         k.add = k.declare("add", binary, None).unwrap();
         k.mul = k.declare("mul", binary, None).unwrap();
-        let pred = k.push(Pi(Qty::Zero, NAT, TYPE));
-        let relation = k.push(Pi(Qty::Zero, NAT, pred));
+        let pred = k.push(Pi(Qty::Zero, NAT, TYPE, Binder::Arrow));
+        let relation = k.push(Pi(Qty::Zero, NAT, pred, Binder::Arrow));
         k.ne = k.declare("NE", relation, None).unwrap();
         k.lt = k.declare("LT", relation, None).unwrap();
         k
@@ -126,6 +137,9 @@ impl Kernel {
         self.names.push(name);
         self.push(Lam(i, body))
     }
+    pub fn constant_type(&self, id: Id) -> Id {
+        self.decls[&id].0
+    }
     pub fn lookup(&mut self, name: &str) -> Result<Id, String> {
         self.globals
             .get(name)
@@ -161,10 +175,11 @@ impl Kernel {
                     Var(i + by)
                 }
             }
-            Pi(q, a, b) => Pi(
+            Pi(q, a, b, visibility) => Pi(
                 q,
                 self.rewrite(a, depth, repl, by)?,
                 self.rewrite(b, depth + 1, repl, by)?,
+                visibility,
             ),
             Lam(name, b) => Lam(name, self.rewrite(b, depth + 1, repl, by)?),
             App(f, a) => App(
@@ -196,10 +211,10 @@ impl Kernel {
     pub fn weaken(&mut self, t: Id, by: usize) -> Result<Id, String> {
         self.rewrite(t, 0, None, by)
     }
-    fn subst(&mut self, t: Id, a: Id) -> Result<Id, String> {
+    pub fn subst(&mut self, t: Id, a: Id) -> Result<Id, String> {
         self.rewrite(t, 0, Some(a), 0)
     }
-    fn whnf(&mut self, mut t: Id) -> Result<Id, String> {
+    pub fn whnf(&mut self, mut t: Id) -> Result<Id, String> {
         loop {
             self.tick()?;
             match self.nodes[t] {
@@ -264,7 +279,7 @@ impl Kernel {
             (Var(x), Var(y)) => x == y,
             (Not(x), Not(y)) | (Lam(_, x), Lam(_, y)) => self.equal(x, y)?,
             (Proj(p, x), Proj(q, y)) => p == q && self.equal(x, y)?,
-            (Pi(p, x, y), Pi(q, u, v)) => p == q && self.equal(x, u)? && self.equal(y, v)?,
+            (Pi(p, x, y, _), Pi(q, u, v, _)) => p == q && self.equal(x, u)? && self.equal(y, v)?,
             (App(x, y), App(u, v))
             | (With(x, y), With(u, v))
             | (Pair(x, y), Pair(u, v))
@@ -311,7 +326,7 @@ impl Kernel {
     fn negative_product(&mut self, ty: Id) -> Result<(Qty, Id, Id), String> {
         if let Not(a) = self.nodes[ty] {
             let product = self.whnf(a)?;
-            if let Pi(q, dom, cod) = self.nodes[product] {
+            if let Pi(q, dom, cod, _) = self.nodes[product] {
                 return Ok((q, dom, cod));
             }
         }
@@ -381,7 +396,7 @@ impl Kernel {
                 let un = self.check(n, negative, live)?;
                 Ok(self.tape.app(un, q, ux))
             }
-            (Lam(name, b), Pi(q, dom, cod)) => {
+            (Lam(name, b), Pi(q, dom, cod, _)) => {
                 self.context.push(dom);
                 let body = self.check(b, cod, live)?;
                 self.context.pop();
@@ -424,7 +439,7 @@ impl Kernel {
                 let a = self.rewrite(self.context[level], 0, None, i + 1)?;
                 Ok((a, if live { self.tape.var(level) } else { 0 }))
             }
-            Pi(q, dom, cod) => {
+            Pi(q, dom, cod, _) => {
                 // Polymorphism over object types. The sort of the body
                 // classifies the product, including an object-level forall.
                 // No arbitrary kinds or runtime type arguments.
@@ -443,7 +458,7 @@ impl Kernel {
             App(f, x) => {
                 let (fty, u) = self.infer(f, live)?;
                 let ty = self.whnf(fty)?;
-                if let Pi(q, dom, cod) = self.nodes[ty] {
+                if let Pi(q, dom, cod, _) = self.nodes[ty] {
                     let v = self.check(x, dom, live && q != Qty::Zero)?;
                     let result = self.subst(cod, x)?;
                     Ok((result, self.tape.app(u, q, v)))
@@ -513,7 +528,7 @@ impl Kernel {
             Num(n) => self.pool.show(n),
             Var(i) => format!("#{}", i),
             App(f, x) => format!("({} {})", sub(f), sub(x)),
-            Pi(q, a, b) => format!("(pi ({} _ : {}). {})", q.name(), sub(a), sub(b)),
+            Pi(q, a, b, _) => format!("(pi ({} _ : {}). {})", q.name(), sub(a), sub(b)),
             Lam(_, b) => format!("(fn _ => {})", sub(b)),
             Not(a) => format!("Not {}", sub(a)),
             Pair(x, y) => format!("<{}, {}>", sub(x), sub(y)),
