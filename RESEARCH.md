@@ -173,6 +173,7 @@ boundary. The integer commitment must hide low-entropy inputs. The
 arithmetic trace and auxiliary columns need fresh blinding. Every linkage
 and query transcript must be included in the leakage analysis.
 
+The [padding experiment](PROOFS.md#padding-experiment) checks the row layout and quotient identity.
 Padding and blinding have different jobs. Repeating a legal transition
 fills the unused part of a radix-two domain without adding entropy. One
 [standard technique](https://dev.risczero.com/proof-system/stark-by-hand)

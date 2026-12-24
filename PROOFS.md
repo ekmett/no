@@ -300,6 +300,34 @@ uses Winterfell's fixed field. It does not authenticate a late projection.
 tiles. The default is the smaller of available parallelism and eight.
 Scheduling is independent of proof order and the verified statement.
 
+### Padding experiment
+
+```sh
+"$r" --audit-padding 0 triangle.air triangle.values
+"$r" --audit-padding 4 triangle.air triangle.values
+```
+
+The [runtime-field diagnostic](proof/src/padding.rs) lays out one row per
+addition, multiplication or equality. Each has three data cells and two
+public selectors. The host checks order and disequality separately. If
+there are `m` ring gates and `k` requested random rows, it chooses
+`n = nextPowerOfTwo(max(2, m + k))`. Each random row receives independent
+field samples from the operating system. The remaining alignment rows
+contain zeroes. Both selectors vanish on all inactive rows.
+
+For interpolants X, Y, Z, A and M, the arithmetic residual is
+`A (X + Y - Z) + M (X Y - Z)`. A fourfold coset extension suffices to
+check the degree of its quotient by `T^n - 1` directly. The degree bound
+is `2n - 3`. Tests reject a bad active row or activating an invalid dummy
+row. Reserving one random row for eight real rows increases the domain
+from eight to sixteen. Repeating a fixed reservation gives the same
+integer digest and projection field, with fresh random rows.
+
+This is a full-data algebra test. It does not hide the record, prove
+the wiring between repeated uses of a variable, mask FRI or certify
+zero knowledge. The diagnostic row count is a test input. A protocol
+needs a bound derived from all information revealed to a verifier.
+
 ## Bounded arithmetic STARK
 
 Use public data. The STARK backends expose witness information.

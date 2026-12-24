@@ -39,6 +39,7 @@ source=examples/pythagoras.no
 cat "$out/first.values" > "$out/revisions.values"
 printf '%s\n' '$values 15 20 625 225 400 625' '$values 15 20 625 225 400 625' >> "$out/revisions.values"
 "$NO_REPLAY" "$out/triangle.air" "$out/revisions.values" | tee "$out/replay.log"
+"$NO_REPLAY" --audit-padding 4 "$out/triangle.air" "$out/first.values" | tee "$out/padding.log"
 echo "Checked full records with late 254-bit field selection. This is public replay."
 
 if ! "$compare"; then exit 0; fi

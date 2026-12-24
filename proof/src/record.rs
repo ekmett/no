@@ -161,9 +161,13 @@ impl Graph {
     pub fn digest(&self) -> [u8; 32] {
         *blake3::hash(self.source.as_bytes()).as_bytes()
     }
-    fn freeze(&self, values: &[Vec<u64>]) -> [u8; 32] {
+    fn freeze(&self, values: &[Vec<u64>], audit: Option<usize>) -> [u8; 32] {
         let mut payload = b"No/record/1".to_vec();
         payload.extend(self.digest());
+        if let Some(n) = audit {
+            payload.extend(b"No/padding-audit/v1");
+            payload.extend((n as u64).to_le_bytes());
+        }
         for word in values {
             for &x in word {
                 payload.extend((x as u16).to_le_bytes());
@@ -218,7 +222,7 @@ fn residue(e: &Event, f: &[Element], q: &Field) -> bool {
     }
 }
 
-pub fn run(plan_path: &str, records_path: &str) -> Result<(), String> {
+pub fn run(plan_path: &str, records_path: &str, audit: Option<usize>) -> Result<(), String> {
     let graph = Graph::parse(fs::read_to_string(plan_path).map_err(|e| e.to_string())?)?;
     let records = fs::read_to_string(records_path).map_err(|e| e.to_string())?;
     if records.is_empty() {
@@ -233,7 +237,7 @@ pub fn run(plan_path: &str, records_path: &str) -> Result<(), String> {
             .iter()
             .map(|s| digits(s, graph.bits / 16))
             .collect::<Result<Vec<_>, _>>()?;
-        let root = graph.freeze(&words);
+        let root = graph.freeze(&words, audit);
         let field = Field::select(&root)?;
         let f: Vec<_> = words.iter().map(|w| field.project(w)).collect();
         let sample = field.roundtrip(&f)?;
@@ -263,6 +267,19 @@ pub fn run(plan_path: &str, records_path: &str) -> Result<(), String> {
                 .len()
                 .div_ceil(graph.events.len().div_ceil(jobs))
         ));
+        if let Some(n) = audit {
+            reports.push(format!(
+                "public padding test {}",
+                field.audit(
+                    graph
+                        .events
+                        .iter()
+                        .map(|e| (e.op.as_str(), e.ids.as_slice())),
+                    &f,
+                    n
+                )?
+            ));
+        }
         previous = Some(words);
     }
     println!("{}", reports.join("\n"));

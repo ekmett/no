@@ -6,6 +6,8 @@ use sha3::{
     Shake256,
 };
 
+#[path = "padding.rs"]
+mod padding;
 type Limbs = [u64; 4];
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Element(Limbs);

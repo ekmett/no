@@ -77,4 +77,18 @@ with tempfile.TemporaryDirectory() as tmp:
     changed=plan.read_text().replace("mul 0 1","mul 1 0")
     plan.write_text(changed)
     assert run(plan,records)[0]["root"]!=results[0]["root"]
+    # A completely full trace cannot donate blinding rows. Reserve
+    # independently of radix-two alignment and keep query inputs fixed.
+    plan.write_text("CLANK-NAT-1 64\nv\nk 0\n"+"add 0 1 0\n"*8)
+    records.write_text("$values 7\n")
+    def audit(n):
+        raw=subprocess.check_output([replay,"--audit-padding",str(n),plan,records],text=True)
+        return dict(item.split("=",1) for item in raw.split() if "=" in item)
+    ordinary=audit(0)
+    assert ordinary==audit(0) and ordinary["domain"]=="8"
+    a,b=audit(1),audit(1)
+    assert a["domain"]=="16" and a["alignment_rows"]=="7" and a["random_rows"]=="1"
+    assert a["q"]==b["q"] and a["root"]==b["root"] and a["quotient"]!=b["quotient"]
+    assert a["root"]!=ordinary["root"]
+    assert subprocess.run([replay,"--audit-padding","4097",plan,records],capture_output=True).returncode==1
 print("Late field: 28 independent prime and Fourier checks, exact rejection, parallel replay and plan binding")
