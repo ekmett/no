@@ -8,6 +8,8 @@ use sha3::{
 
 #[path = "composition.rs"]
 mod composition;
+#[path = "deep.rs"]
+mod deep;
 #[path = "fold.rs"]
 mod fold;
 #[path = "fri.rs"]

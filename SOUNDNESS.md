@@ -160,6 +160,30 @@ At `T = 2^20`, the 512-bit example gives about `2^-85.4`. A target of
 with this cap. These are conservative bounds for the projection term.
 Prime density still matters to runtime and the chance of honest rejection.
 
+## Linking the arithmetic table
+
+The [combined verifier](PROOFS.md#checking-the-link-to-the-plan) uses
+an outside evaluation of each interpolated trace column. This differs
+from the separate Horner diagnostic on the flat wire vector below.
+Let `w_i` range over all n trace roots. For a column with expected
+values `t_i`, the verifier obtains its value at `u` as
+
+```
+Σ t_i (u^n − 1) w_i / (n (u − w_i)).
+```
+
+[Opening.lean](formal/Opening.lean) proves this formula using geometric
+sums. If a fixed trace polynomial of degree below n disagrees with even
+one expected value, fewer than n outside points can satisfy the exact
+divided-difference test on the extended domain. Assuming uniform
+sampling and disjoint domains, excluding zero, n trace roots and 4n
+extension points gives an upper bound of `(n−1)/(q−1−5n)` per draw.
+One fixed incorrect column suffices. This argument requires binding the
+polynomials before the outside challenge, which is stronger than merely
+fixing a possibly corrupted evaluation vector. Extending this statement
+to nearby codewords selected after seeing challenges requires further
+analysis. The sampled verifier does not check every extended point.
+
 ## Remaining error terms
 
 For distinct fixed columns of length `n` with the same zero extension to

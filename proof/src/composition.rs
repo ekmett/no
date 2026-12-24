@@ -1,10 +1,11 @@
 //! Batch the quotient and five trace columns at the common degree bound.
-//! The table commitment precedes all ten independent mixing challenges.
+//! The table commitment precedes all fifteen independent mixing challenges.
 use super::{fri::Statement, Element, Field, ZERO};
 use std::collections::BTreeMap;
 
 pub(super) struct Mix {
-    weights: [[Element; 2]; 5],
+    weights: [[Element; 3]; 5],
+    openings: [Element; 5],
     powers: [Element; 4],
     inverse: [Element; 4],
 }
@@ -16,9 +17,10 @@ impl Field {
         table: blake3::Hash,
         size: usize,
         shift: Element,
+        openings: [Element; 5],
     ) -> Mix {
         let mut h = blake3::Hasher::new();
-        h.update(b"No/quotient/mix/v1");
+        h.update(b"No/quotient/mix/v2");
         h.update(&integer);
         for limb in self.q {
             h.update(&limb.to_le_bytes());
@@ -26,7 +28,10 @@ impl Field {
         h.update(table.as_bytes());
         h.update(&(size as u64).to_le_bytes());
         h.update(&self.bytes(shift));
-        let mut weights = [[ZERO; 2]; 5];
+        for value in openings {
+            h.update(&self.bytes(value));
+        }
+        let mut weights = [[ZERO; 3]; 5];
         for (i, a) in weights.iter_mut().flatten().enumerate() {
             *a = self.challenge(h.clone().update(&[i as u8]));
         }
@@ -43,21 +48,30 @@ impl Field {
         });
         let inverse = powers.map(|v| self.inverse(self.sub(v, self.one)));
         Mix {
+            openings,
             weights,
             powers,
             inverse,
         }
     }
 
-    pub(super) fn compose_row(&self, mix: &Mix, i: usize, row: [Element; 5]) -> (Element, Element) {
+    pub(super) fn compose_row(
+        &self,
+        mix: &Mix,
+        i: usize,
+        row: [Element; 5],
+        inv: Element,
+    ) -> (Element, Element) {
         let [x, y, z, add, mul] = row;
         let sum = self.mul(add, self.sub(self.add(x, y), z));
         let prod = self.mul(mul, self.sub(self.mul(x, y), z));
         let q = self.mul(self.add(sum, prod), mix.inverse[i % 4]);
         let mut blended = q;
-        for (v, [a, b]) in row.into_iter().zip(mix.weights) {
+        for ((v, [a, b, c]), at_z) in row.into_iter().zip(mix.weights).zip(mix.openings) {
             let factor = self.add(a, self.mul(b, mix.powers[i % 4]));
             blended = self.add(blended, self.mul(factor, v));
+            let divided = self.mul(self.sub(v, at_z), inv);
+            blended = self.add(blended, self.mul(c, divided));
         }
         (q, blended)
     }
@@ -82,9 +96,25 @@ impl Field {
             statement.table,
             statement.size,
             statement.shift,
+            statement.openings,
         );
-        for (i, row) in rows {
-            let (_, value) = self.compose_row(&mix, i, row);
+        let z = self.outside_point(
+            statement.integer,
+            statement.table,
+            statement.size,
+            statement.shift,
+        )?;
+        let gen = self.generator(statement.size);
+        let mut inverses: Vec<_> = rows
+            .keys()
+            .map(|&i| {
+                let x = self.mul(statement.shift, self.pow(gen, i as u128));
+                self.sub(x, z)
+            })
+            .collect();
+        self.invert_all(&mut inverses)?;
+        for ((i, row), inv) in rows.into_iter().zip(inverses) {
+            let (_, value) = self.compose_row(&mix, i, row, inv);
             if cells[&i][0] != value {
                 return Err("quotient composition mismatch".into());
             }
@@ -109,6 +139,7 @@ fn authentic_but_unrelated_column() {
     let evals = vec![ZERO; size];
     let statement = Statement {
         integer,
+        openings: [f.one, f.one, f.encode(2), f.one, ZERO],
         size,
         shift: f.coset_shift(size),
         table: tree.root(),
@@ -124,7 +155,7 @@ fn authentic_but_unrelated_column() {
     }
     tree.open(indices, &mut proof);
     assert_eq!(
-        f.verify_quotient_fri(integer, &statement.external(), &proof)
+        f.verify_quotient_fri(integer, &statement.external(), &proof, None)
             .unwrap_err(),
         "quotient composition mismatch"
     );
@@ -137,7 +168,15 @@ fn four_denominators_match_direct_coset_evaluation() {
     let size = 256usize;
     let n = size / 4;
     let shift = f.coset_shift(size);
-    let mix = f.mix_parameters(integer, blake3::hash(b"rows"), size, shift);
+    let root_hash = blake3::hash(b"rows");
+    let z = f.outside_point(integer, root_hash, size, shift).unwrap();
+    let mix = f.mix_parameters(
+        integer,
+        root_hash,
+        size,
+        shift,
+        [z, f.one, f.encode(3), f.one, f.encode(5)],
+    );
     let mut root = f.root;
     for _ in size.ilog2()..128 {
         root = f.mul(root, root);
@@ -145,12 +184,12 @@ fn four_denominators_match_direct_coset_evaluation() {
     let mut x = shift;
     for i in 0..size {
         let row = [x, f.one, f.encode(3), f.one, f.encode(5)];
-        let (q, blend) = f.compose_row(&mix, i, row);
+        let (q, blend) = f.compose_row(&mix, i, row, f.inverse(f.sub(x, z)));
         let xn = f.pow(x, n as u128);
         let numerator = f.sub(f.mul(f.encode(6), x), f.encode(17));
         assert_eq!(f.mul(q, f.sub(xn, f.one)), numerator);
-        let mut expected = q;
-        for (v, [a, b]) in row.into_iter().zip(mix.weights) {
+        let mut expected = f.add(q, mix.weights[0][2]);
+        for (v, [a, b, _]) in row.into_iter().zip(mix.weights) {
             expected = f.add(expected, f.mul(v, a));
             expected = f.add(expected, f.mul(f.mul(xn, v), b));
         }

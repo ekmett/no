@@ -194,7 +194,12 @@ pub fn prove_fri(
     Ok(cert.statement)
 }
 
-pub fn verify_fri(pin: &str, public: &str, path: &str) -> Result<String, String> {
+pub fn verify_fri(
+    pin: &str,
+    public: &str,
+    path: &str,
+    opening: Option<(&str, &str, &str)>,
+) -> Result<String, String> {
     let root = *blake3::Hash::from_hex(pin)
         .map_err(|_| "invalid integer commitment")?
         .as_bytes();
@@ -209,9 +214,36 @@ pub fn verify_fri(pin: &str, public: &str, path: &str) -> Result<String, String>
     if bytes.len() as u64 > LIMIT {
         return Err("oversized FRI proof".into());
     }
-    Field::select(&root)?.verify_quotient_fri(root, public, &bytes)?;
-    Ok(format!(
-        "verified sampled quotient and FRI openings, {} bytes",
-        bytes.len()
-    ))
+    let field = Field::select(&root)?;
+    if let Some((plan, values, nonce)) = opening {
+        let r = Record::read(plan, values)?;
+        if r.open(nonce)? != root {
+            return Err("integer commitment mismatch".into());
+        }
+        for e in &r.graph.events {
+            if matches!(e.op.as_str(), "lt" | "le" | "ne") && !record::exact(e, &r.words) {
+                return Err(format!("incorrect {} at {:?}", e.op, e.ids));
+            }
+        }
+        let wires: Vec<_> = r.words.iter().map(|w| field.project(w)).collect();
+        let (rows, _) = field.trace_rows(
+            r.graph
+                .events
+                .iter()
+                .map(|e| (e.op.as_str(), e.ids.as_slice())),
+            &wires,
+            0,
+        )?;
+        field.verify_quotient_fri(root, public, &bytes, Some(&rows))?;
+        Ok(format!(
+            "verified sampled projection with full integer opening, {} bytes",
+            bytes.len()
+        ))
+    } else {
+        field.verify_quotient_fri(root, public, &bytes, None)?;
+        Ok(format!(
+            "verified sampled quotient and FRI openings, {} bytes",
+            bytes.len()
+        ))
+    }
 }

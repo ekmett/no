@@ -9,6 +9,7 @@ no-replay --trace PLAN RECORD NONCE
 no-replay --verify-link ROOT PLAN RECORD NONCE TRACE
 no-replay --prove-fri ROOT PLAN RECORD NONCE NEW_PROOF
 no-replay --verify-fri ROOT STATEMENT PROOF
+no-replay --verify-projection ROOT PLAN RECORD NONCE STATEMENT PROOF
 FRI checks sampled arithmetic rows and folds. Opening reveals the whole record. NO_JOBS sets the replay worker cap.";
 
 fn run(args: &[String]) -> Result<(), String> {
@@ -22,7 +23,10 @@ fn run(args: &[String]) -> Result<(), String> {
             opening::prove_fri(root, plan, record, nonce, proof)?
         }
         [op, root, public, proof] if op == "--verify-fri" => {
-            opening::verify_fri(root, public, proof)?
+            opening::verify_fri(root, public, proof, None)?
+        }
+        [op, root, plan, record, nonce, public, proof] if op == "--verify-projection" => {
+            opening::verify_fri(root, public, proof, Some((plan, record, nonce)))?
         }
         [op, root, plan, record, nonce, trace] if op == "--verify-link" => {
             opening::trace(plan, record, nonce, Some((root, trace)))?

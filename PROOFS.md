@@ -14,6 +14,7 @@
 | `no-replay` | Full integer record | All natural gates agree with the supplied assignment, and ring operations agree under a late test prime. |
 | `no-replay --verify-fri` | Sampled FRI openings | Authenticated table openings give the sampled quotient composition values and these pass the fold queries and terminal check. |
 | `no-replay --verify-link` | Full opening and canonical wire column | The externally pinned root matches this plan, nonce and assignment. Every field cell is its prescribed reduction and all integer gates hold. |
+| `no-replay --verify-projection` | Full integer opening and sampled proof | The five claimed outside evaluations match the plan and record. Exact side comparisons and sampled composition and fold checks pass. |
 | `prove-tiles` | Bundle of Winterfell proofs | The arithmetic relation holds with one public integer per shared variable. |
 | Ordered synthesis | Winterfell proof | Every earlier short candidate fails and the indicated candidate succeeds. |
 | Sudoku uniqueness | Exact-cover tree | All completions agree, all are impossible, or two explicit grids differ. |
@@ -417,31 +418,36 @@ The prover writes a new binary proof and prints one public statement.
 ```sh
 public=$("$replay" --prove-fri "$root" "$d/plan" "$d/record" "$d/nonce" "$d/quotient.fri")
 "$replay" --verify-fri "$root" "$public" "$d/quotient.fri"
+"$replay" --verify-projection "$root" "$d/plan" "$d/record" "$d/nonce" "$public" "$d/quotient.fri"
 ```
 
-The caller pins both the integer root and `NO-FRI-2` statement, which
+The caller pins both the integer root and `NO-FRI-3` statement, which
 contains the extension length and the table and composition commitments.
 Regenerate older standalone proofs. The transcript and opening format
-changed when the arithmetic table openings were added.
+now include outside evaluations of the five columns.
 [Verification](proof/src/fri.rs) re-derives the characteristic from the
-root and the coset shift from the field and length. It receives only the
+root and the coset shift from the field and length. `--verify-fri` receives only the
 statement, integer root and proof. It reads no witness, plan or full
 evaluation table. [Regression tests](tests/late.py) remove the prover
 inputs before verification.
 
 There are `4n` points for `n` trace rows. Commit the five extended trace
-columns together. Then derive ten independent transcript challenges
-and construct one [composition column](proof/src/composition.rs).
+columns together. Draw an outside point `u` excluding zero, the trace
+roots and the extension coset. The prover evaluates each interpolated
+trace polynomial at `u` by Horner evaluation. Absorb those values
+`v_j` before drawing fifteen mixing challenges and constructing one
+[composition column](proof/src/composition.rs).
 
 ```
 D = A (x + y − z) + M (x y − z)
 Q(X) = D(X) / (X^n − 1)
-C(X) = Q(X) + Σ (a_j + b_j X^n) T_j(X)
+C(X) = Q(X) + Σ [(a_j + b_j X^n) T_j(X) + c_j (T_j(X) − v_j)/(X − u)]
 ```
 
 The sum ranges over the three data columns and two selectors. All
 evaluations lie on a coset disjoint from the trace subgroup. There are
-only four distinct denominators. The verifier authenticates the five
+only four distinct values of `X^n − 1`. The [outside-point code](proof/src/deep.rs)
+uses a batch inversion for the other denominators. The verifier authenticates the five
 cells for each sampled first-layer position and recomputes C there.
 [Tests](proof/src/composition.rs) require rejection even when an unrelated
 low-degree column and the table both have valid Merkle openings.
@@ -455,7 +461,7 @@ transcript supplies 64 draws with replacement. Each draw follows a pair
 of opposite points and checks that the folded value appears at the right
 position in the next layer. [Batch Merkle openings](proof/src/merkle.rs)
 share siblings, deduplicate positions and fix opening order from the
-queries. Proof bytes contain intermediate roots, the terminal scalar and
+queries. Proof bytes contain five evaluations, intermediate roots, the terminal scalar and
 the queried layer cells and siblings, followed by the five-column openings. The verifier rejects extra bytes.
 Tiny domains may reveal every row.
 
@@ -470,13 +476,24 @@ of the batching step. In particular, if both a column and its shift by
 `X^n` fit below degree `2n` on at least `3n` distinct nonzero points, the
 column fits below degree `n`.
 
-The command checks sampled composition identities and folds. The caller
-still needs to bind the public selectors, repeated wire values and
-ordered inputs to the intended plan and integer commitment. Including
-a digest in a transcript alone cannot establish these facts. A complete
-argument needs a quantitative proximity and transcript theorem. The
-draw count is a protocol parameter, with no claimed security level or
-privacy.
+### Checking the link to the plan
+
+`--verify-fri` alone checks sampled composition identities and folds.
+`--verify-projection` additionally verifies the integer opening against
+the pinned root. It checks ranges and the exact order and disequality
+gates. It reconstructs the prescribed input rows, with repeated wires,
+selectors and zero padding. For each of the five columns it independently
+computes the expected outside evaluation from these rows using the
+root-of-unity Lagrange formula. It matches each claim before checking
+the proof. It performs no verifier FFT and no exact integer products for
+the ring gates. The cost includes a linear pass over the complete public
+record and plan. Use ordinary replay for an exact check of each equation.
+
+[The Lean opening proof](formal/Opening.lean) covers this interpolation
+formula and an exact agreement bound for the outside test. The sampled
+path remains experimental. A succinct integer opening, a quantitative
+proximity bound and a transcript theorem are open. The protocol makes no
+claimed security level or privacy guarantee.
 
 ## Bounded arithmetic STARK
 

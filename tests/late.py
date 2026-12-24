@@ -116,7 +116,24 @@ with tempfile.TemporaryDirectory() as tmp:
     with tempfile.TemporaryDirectory() as empty:
         fri=Path(empty)/"fri"
         public=command("--prove-fri",root,plan,records,nonce,fri).strip()
-        assert public.startswith("NO-FRI-2:32:")
+        assert public.startswith("NO-FRI-3:32:")
+        verified=command("--verify-projection",root,plan,records,nonce,public,fri)
+        assert "with full integer opening" in verified
+        # Modify one canonical out-of-domain opening and keep the roots.
+        raw=fri.read_bytes()
+        fri.write_bytes(bytes([raw[0]^1])+raw[1:])
+        command("--verify-projection",root,plan,records,nonce,public,fri,
+                error="out-of-domain opening disagrees")
+        fri.write_bytes(raw)
+        # Reseal a different valid record, then try to reuse the first proof.
+        records.write_bytes(other)
+        other_nonce=Path(tmp)/"other-nonce"
+        pin=command("--commit",plan,records,other_nonce).strip()
+        command("--verify-projection",root,plan,records,other_nonce,public,fri,
+                error="integer commitment mismatch")
+        command("--verify-projection",pin,plan,records,other_nonce,public,fri,
+                error="out-of-domain opening disagrees")
+        records.write_bytes(first)
         witness=[(f,f.read_bytes()) for f in [plan,records,nonce]]
         for f,_ in witness:
             f.unlink()
@@ -129,7 +146,7 @@ with tempfile.TemporaryDirectory() as tmp:
             else:
                 assert not r.stdout
         sampled(public,0)
-        for changed in [public.replace("NO-FRI-2","NO-FRI-1"),public.replace(":32:",":24:"),public.replace(":32:",":032:"),
+        for changed in [public.replace("NO-FRI-3","NO-FRI-2"),public.replace(":32:",":24:"),public.replace(":32:",":032:"),
                         public+"0",public[:-64]+"0"*64]:
             sampled(changed,1)
         payload=fri.read_bytes()
@@ -178,6 +195,28 @@ with tempfile.TemporaryDirectory() as tmp:
         bad=command("--commit",plan,records,fresh).strip()
         export(fresh)
         command("--verify-link",bad,plan,records,fresh,trace,error="incorrect")
+    # The combined verifier checks comparisons separately from ring rows.
+    plan.write_text("NO-NAT-1 256\nv\nk 1\nlt 1 0\neq 1 1\n")
+    records.write_text("$values 1\n")
+    side=Path(tmp)/"side-nonce"
+    pin=command("--commit",plan,records,side).strip()
+    empty_proof=Path(tmp)/"empty-fri"
+    empty_proof.write_bytes(b"")
+    command("--verify-projection",pin,plan,records,side,public,empty_proof,error="incorrect lt")
+    # Exercise actual sampling on a larger extension domain. Both the
+    # source table and the mixed column have nontrivial authentication paths.
+    plan.write_text("NO-NAT-1 512\nv\nv\nv\n"+"mul 0 1 2\nadd 0 1 2\n"*128)
+    records.write_text("$values 2 2 4\n")
+    big_secret=Path(tmp)/"big-secret"
+    big_proof=Path(tmp)/"big-fri"
+    pin=command("--commit",plan,records,big_secret).strip()
+    stmt=command("--prove-fri",pin,plan,records,big_secret,big_proof).strip()
+    assert stmt.startswith("NO-FRI-3:1024:")
+    command("--verify-projection",pin,plan,records,big_secret,stmt,big_proof)
+    raw=big_proof.read_bytes()
+    big_proof.write_bytes(raw[:-1]+bytes([raw[-1]^1]))
+    command("--verify-projection",pin,plan,records,big_secret,stmt,big_proof,
+            error="Merkle authentication failed")
     # Reconstruct a wide reduction from the emitted modulus independently.
     plan.write_text("NO-NAT-1 512\nv\nv\nlt 0 1\n")
     records.write_text(f"$values 0 {2**512-1}\n")
@@ -236,4 +275,4 @@ with tempfile.TemporaryDirectory() as tmp:
         assert size==1<<(n+1).bit_length()
         assert int(row["folds"])==(2*size-3).bit_length()
     assert subprocess.run([replay,"--audit-padding","4097",plan,records],capture_output=True).returncode==1
-print("Late field: 28 independent prime, Fourier and column-link checks, exact rejection, parallel replay, root binding, trace mutations, projection bounds and standalone FRI")
+print("Late field: 28 independent prime, Fourier and column-link checks, exact rejection, parallel replay, root binding, trace mutations, projection bounds and linked FRI")

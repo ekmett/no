@@ -34,8 +34,9 @@ impl Field {
             }
         }
     }
-    fn extend(&self, v: &mut Vec<Element>, shift: Element) {
+    fn extend(&self, v: &mut Vec<Element>, shift: Element) -> Vec<Element> {
         self.fft(v, true);
+        let coeff = v.clone();
         let mut power = self.one;
         for x in v.iter_mut() {
             *x = self.mul(*x, power);
@@ -43,17 +44,16 @@ impl Field {
         }
         v.resize(v.len() * RATE, ZERO);
         self.fft(v, false);
+        coeff
     }
     // Columns X, Y, Z and the two public opcode selectors. Equality
     // lowers to X + 0 = Y. Order tests remain exact in the host checker.
-    pub fn audit<'a>(
+    pub fn trace_rows<'a>(
         &self,
         events: impl Iterator<Item = (&'a str, &'a [usize])>,
         f: &[Element],
-        audit: Option<usize>,
-        integer_root: [u8; 32],
-    ) -> Result<Certificate, String> {
-        let reserved = audit.unwrap_or(0);
+        reserved: usize,
+    ) -> Result<([Vec<Element>; 5], usize), String> {
         let mut table: [Vec<Element>; 5] = std::array::from_fn(|_| Vec::new());
         for (op, ids) in events {
             let x = f[ids[0]];
@@ -89,6 +89,18 @@ impl Field {
                 }
             }
         }
+        Ok((table, used))
+    }
+    pub fn audit<'a>(
+        &self,
+        events: impl Iterator<Item = (&'a str, &'a [usize])>,
+        f: &[Element],
+        audit: Option<usize>,
+        integer_root: [u8; 32],
+    ) -> Result<Certificate, String> {
+        let reserved = audit.unwrap_or(0);
+        let (table, used) = self.trace_rows(events, f, reserved)?;
+        let n = table[0].len();
         let mut certificate = self.quotient(table, integer_root, audit.is_some())?;
         certificate.report = format!(
             "ring_rows={used} random_rows={reserved} alignment_rows={} domain={n} quotient={}",
@@ -107,24 +119,33 @@ impl Field {
         let n = table[0].len();
         let size = n * RATE;
         let shift = self.coset_shift(size);
-        for col in &mut table {
-            self.extend(col, shift);
-        }
+        let coeff = table.each_mut().map(|col| self.extend(col, shift));
         let tree = self.tree(&table);
         let table_root = tree.root();
-        let mix = self.mix_parameters(integer_root, table_root, size, shift);
+        let point = self.outside_point(integer_root, table_root, size, shift)?;
+        let openings = coeff.map(|v| {
+            v.iter()
+                .rev()
+                .fold(ZERO, |acc, &c| self.add(self.mul(acc, point), c))
+        });
+        let mix = self.mix_parameters(integer_root, table_root, size, shift, openings);
+        let mut inverses: Vec<_> = self
+            .points(size, shift)
+            .map(|x| self.sub(x, point))
+            .collect();
+        self.invert_all(&mut inverses)?;
         let mut blended = Vec::with_capacity(size);
         let mut quotient = Vec::new();
-        for i in 0..size {
+        for (i, inv) in inverses.into_iter().enumerate() {
             let row = std::array::from_fn(|j| table[j][i]);
-            let (q, value) = self.compose_row(&mix, i, row);
+            let (q, value) = self.compose_row(&mix, i, row, inv);
             blended.push(value);
             if audit {
                 quotient.push(q);
             }
         }
 
-        // The production prover needs only evaluations. Keep the independent
+        // The sampled prover folds evaluations directly. Keep the independent
         // tight quotient and coefficient calculation for explicit audits.
         let report = if audit {
             let mut hash = blake3::Hasher::new();
@@ -144,6 +165,7 @@ impl Field {
         };
         let statement = super::fri::Statement {
             integer: integer_root,
+            openings,
             table: table_root,
             initial: self.row_root(std::slice::from_ref(&blended)),
             size,
@@ -161,7 +183,12 @@ impl Field {
             statement: statement.external(),
             proof,
         };
-        self.verify_quotient_fri(integer_root, &certificate.statement, &certificate.proof)?;
+        self.verify_quotient_fri(
+            integer_root,
+            &certificate.statement,
+            &certificate.proof,
+            None,
+        )?;
         Ok(certificate)
     }
 }

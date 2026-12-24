@@ -12,6 +12,7 @@ const DRAWS: usize = 64;
 #[derive(Clone, Copy)]
 pub(super) struct Statement {
     pub integer: [u8; 32],
+    pub openings: [Element; 5],
     pub table: Hash,
     pub initial: Hash,
     pub size: usize,
@@ -20,7 +21,7 @@ pub(super) struct Statement {
 
 impl Statement {
     pub(super) fn external(&self) -> String {
-        format!("NO-FRI-2:{}:{}:{}", self.size, self.table, self.initial)
+        format!("NO-FRI-3:{}:{}:{}", self.size, self.table, self.initial)
     }
 
     fn start(&self, field: &Field) -> Result<Hasher, String> {
@@ -29,7 +30,7 @@ impl Statement {
             return Err("invalid FRI domain".into());
         }
         let mut h = Hasher::new();
-        h.update(b"No/fri/radix2/half/v2");
+        h.update(b"No/fri/radix2/half/v3");
         h.update(&self.integer);
         for limb in field.q {
             h.update(&limb.to_le_bytes());
@@ -38,6 +39,9 @@ impl Statement {
         h.update(&(self.size as u64).to_le_bytes());
         h.update(&(DRAWS as u64).to_le_bytes());
         h.update(self.table.as_bytes());
+        for value in self.openings {
+            h.update(&field.bytes(value));
+        }
         h.update(self.initial.as_bytes());
         Ok(h)
     }
@@ -79,16 +83,23 @@ impl Field {
         integer: [u8; 32],
         public: &str,
         proof: &[u8],
+        expected: Option<&[Vec<Element>; 5]>,
     ) -> Result<(), String> {
         let fields: Vec<_> = public.split(':').collect();
-        let ["NO-FRI-2", size, table, initial] = fields.as_slice() else {
+        let ["NO-FRI-3", size, table, initial] = fields.as_slice() else {
             return Err("invalid FRI statement".into());
         };
         let size: usize = size.parse().map_err(|_| "invalid FRI length")?;
         if !(8..=1 << 17).contains(&size) || !size.is_power_of_two() {
             return Err("invalid FRI size".into());
         }
+        let mut input = proof;
+        let mut openings = [ZERO; 5];
+        for value in &mut openings {
+            *value = self.read_cell(&mut input)?;
+        }
         let claim = Statement {
+            openings,
             integer,
             size,
             table: Hash::from_hex(table).map_err(|_| "invalid table commitment")?,
@@ -98,7 +109,15 @@ impl Field {
         if claim.external() != public {
             return Err("noncanonical FRI statement".into());
         }
-        let mut input = proof;
+        if let Some(rows) = expected {
+            if rows[0].len() != size / 4 {
+                return Err("wrong public trace length".into());
+            }
+            let z = self.outside_point(integer, claim.table, size, claim.shift)?;
+            if self.evaluate_rows(rows, z)? != openings {
+                return Err("out-of-domain opening disagrees with committed rows".into());
+            }
+        }
         let cells = self.verify_layers(claim, &mut input)?;
         self.verify_composition(claim, &cells, &mut input)?;
         if !input.is_empty() {
@@ -123,6 +142,9 @@ impl Field {
             return Err("wrong FRI length".into());
         }
         let mut proof = Vec::new();
+        for x in statement.openings {
+            proof.extend(self.bytes(x));
+        }
         let mut layers = Vec::new();
         let mut inv_shift = self.inverse(statement.shift);
         while evals.len() > 2 {
@@ -222,6 +244,11 @@ impl Field {
     }
     #[cfg(test)]
     fn verify_fri(&self, statement: Statement, mut input: &[u8]) -> Result<(), String> {
+        for x in statement.openings {
+            if x != self.read_cell(&mut input)? {
+                return Err("changed trace opening".into());
+            }
+        }
         self.verify_layers(statement, &mut input)?;
         if !input.is_empty() {
             return Err("extra test data".into());
@@ -243,6 +270,7 @@ fn separate_verifier_and_canonical_openings() {
         f.fft(&mut data, false);
         let statement = Statement {
             integer,
+            openings: [ZERO; 5],
             table: blake3::hash(b"public table"),
             initial: f.row_root(std::slice::from_ref(&data)),
             size,

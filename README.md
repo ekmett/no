@@ -19,7 +19,7 @@ twelve = sq 12.
 
 Run `./demo.sh` from the checkout with Cargo, stable Rust and Bash.
 It builds `no` and `no-replay`, checks a vector example, draws a proof term,
-and replays a changing arithmetic record. A 254-bit prime is selected
+replays a changing arithmetic record and verifies [sampled quotient and FRI openings](PROOFS.md#standalone-fri-openings). A 254-bit prime is selected
 after freezing each record. This is a public, full-data experiment.
 The demo prints the location of its outputs. To use an existing Rattle
 build, set `NO=bazel-bin/no`.

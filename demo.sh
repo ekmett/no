@@ -45,6 +45,7 @@ printf '%s\n' "$root" > "$out/root"
 cut -d' ' -f1-5 "$out/opening.log"
 "$NO_REPLAY" --prove-fri "$root" "$out/triangle.air" "$out/first.values" "$out/nonce" "$out/quotient.fri" > "$out/fri.statement"
 "$NO_REPLAY" --verify-fri "$root" "$(cat "$out/fri.statement")" "$out/quotient.fri"
+"$NO_REPLAY" --verify-projection "$root" "$out/triangle.air" "$out/first.values" "$out/nonce" "$(cat "$out/fri.statement")" "$out/quotient.fri"
 # A different valid checkpoint assignment for the very same public plan.
 cat "$out/first.values" > "$out/revisions.values"
 printf '%s\n' '$values 15 20 625 225 400 625' '$values 15 20 625 225 400 625' >> "$out/revisions.values"
