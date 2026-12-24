@@ -182,7 +182,8 @@ One fixed incorrect column suffices. This argument requires binding the
 polynomials before the outside challenge, which is stronger than merely
 fixing a possibly corrupted evaluation vector. Extending this statement
 to nearby codewords selected after seeing challenges requires further
-analysis. The sampled verifier does not check every extended point.
+analysis. The [combined argument](#composing-the-counts) handles the
+change of nearby polynomials by proving uniqueness in a small radius.
 
 ## Sampling paths through the folds
 
@@ -232,12 +233,58 @@ rounds is at most `2^-134`. No independence between layers is needed
 for the count of paths. We still need a reduction from transcript
 hashes to these idealized draws, including retries.
 
-**Scope.** This result concerns proximity of the initial evaluation
-vector. It does not by itself imply that a false integer claim yields
-a vector that far away. The composition checks, the outside-point
-argument, Merkle openings, and the prior binding of the integers must
-all concern the same oracles. In particular a nearby polynomial may
-still agree with many sampled positions.
+## Composing the counts
+
+The [sampled theorem](formal/SampledTrace.lean) concerns an idealized
+oracle verifier. The three counts are nested. They concern progressively
+later choices by the prover and verifier.
+
+- A fixed false record of width w permits at most D(B) pairwise coprime
+  characteristics above the specified lower bound that are *frequent*.
+- A characteristic is frequent if the prover can fix an extended table
+  before the outside draw and obtain *heavy* transcripts for n or more
+  distinct eligible outside points. The prescribed rows come from the
+  linked wire vector, public selectors, order of the plan and padding.
+- A transcript is heavy if more than a 2⁻¹³⁴ fraction of 512-draw sequences
+  pass the sampled checks, with no exceptional mixing or fold choices.
+  The later commitments and challenges may vary with the outside point.
+
+Here the verifier tests the composition for both members of each
+opposite pair on the initial layer. For `m = 2n` starting pairs use
+`r = floor(m/6)`. More than the above fraction of passing sequences
+forces at most r failed pairs. [The shared-set argument](formal/Combined.lean)
+then gives at most `2r` bad individual points for the mixed column.
+Each of the [fifteen mixing steps](formal/Batch.lean) has at most
+`2r+1` exceptional weights because `(2n−1) + 3(2r) < 4n`. Undoing
+nonexceptional weights preserves a **common** set of at least
+`4n−2r ≥ 3n` good points for the quotient and all fifteen components.
+
+On that set, the two degree tests recover each trace column at degree
+below n. The divided differences force the outside evaluations and
+the quotient identity implies every trace-root constraint.
+[Stability](formal/Extraction.lean) shows that different successful
+outside challenges recover the same low-degree table. The common
+set may change. Agreement of the recovered and prescribed columns at
+n distinct outside points forces their equality. Therefore a frequent
+characteristic passes the modular checks on this fixed record.
+The public divisor bound applies.
+
+For an ideal single interaction with independent uniform challenges at
+the prescribed times, these counts suggest the following union bound
+conditional on correct arithmetic and binding, authenticated oracles.
+
+```
+ε_projection + (n−1)/(q−1−5n) + 15(2r+1)/q + 2n/q + 2^-134
+```
+
+Use the worst permitted q if accounting before field selection.
+The terms cover selection of a bad characteristic, an exceptional
+outside point, mixing, folding, and the final paths. The Lean results are
+deterministic cardinality and implication theorems. The probability
+composition and its application to the concrete hash transcript still
+need a formal reduction. A prover may retry at several different
+commitment boundaries. The single-interaction expression does not
+account for those retries or give an unconditional security level.
 
 ## Remaining error terms
 

@@ -71,13 +71,13 @@ theorem lucky_count {xs cs : List F} {v : F → F} {d r : Nat}
     exact Nat.le_succ_of_le (Nat.le_trans (Nat.le_trans lower upper) near)
   · exact fold_gap odd nz sep room distinct close (fun c hc => (lucky c hc).1)
 
-private theorem count_map {A B : Type} (xs : List A) (f : A → B) (P : B → Prop) :
+theorem count_map {A B : Type} (xs : List A) (f : A → B) (P : B → Prop) :
     count (xs.map f) P = count xs (fun x => P (f x)) := by
   induction xs with
   | nil => rfl
   | cons x xs ih => rw [List.map_cons, Distance.cons, Distance.cons, ih]
 
-private theorem count_append {A : Type} (xs ys : List A) (P : A → Prop) :
+theorem count_append {A : Type} (xs ys : List A) (P : A → Prop) :
     count (xs ++ ys) P = count xs P + count ys P := by
   induction xs with
   | nil => simp [count, Distance.total]
@@ -203,16 +203,13 @@ theorem half_radius {xs ys : List F}
   simp [square] at len
   omega
 
--- 512 independent root draws. Compare integer counts by cross
--- multiplication so the numeric guarantee requires no real arithmetic.
+-- Convert a failure count to the integer 512-query bound.
 set_option exponentiation.threshold 520 in
 set_option maxRecDepth 4096 in
-theorem draws512 {xs : List F} {t : Transcript F}
-    (odd : (2:F) ≠ 0) (clean : Clean xs t (xs.length/6))
-    (far : ¬ PairFit xs (values t) (bound t) (xs.length/6))
-    (ok : F → Bool) (check : ∀ x ∈ xs, ok x = true → accepts t x) :
+theorem numeric512 {α : Type} {xs : List α} (ok : α → Bool)
+    (miss : ((draws xs 512).filter (fun v => v.all ok)).length ≤
+      (xs.length-(xs.length/6+1))^512) :
     2^134 * ((draws xs 512).filter (fun v => v.all ok)).length ≤ xs.length^512 := by
-  have miss := robust_miss odd clean far ok check 512
   have sized : 6*(xs.length-(xs.length/6+1)) ≤ 5*xs.length := by omega
   have high := Nat.pow_le_pow_left sized 512
   rw [Nat.mul_pow, Nat.mul_pow] at high
@@ -225,6 +222,18 @@ theorem draws512 {xs : List F} {t : Transcript F}
       Nat.mul_le_mul_left _ (Nat.le_trans (Nat.mul_le_mul_left _ miss) high)
     _ = 2^134 * 5^512 * xs.length^512 := (Nat.mul_assoc _ _ _).symm
     _ ≤ _ := Nat.mul_le_mul_right _ numeric
+
+-- 512 independent root draws. Compare integer counts by cross
+-- multiplication so the numeric guarantee requires no real arithmetic.
+set_option exponentiation.threshold 520 in
+set_option maxRecDepth 4096 in
+theorem draws512 {xs : List F} {t : Transcript F}
+    (odd : (2:F) ≠ 0) (clean : Clean xs t (xs.length/6))
+    (far : ¬ PairFit xs (values t) (bound t) (xs.length/6))
+    (ok : F → Bool) (check : ∀ x ∈ xs, ok x = true → accepts t x) :
+    2^134 * ((draws xs 512).filter (fun v => v.all ok)).length ≤ xs.length^512 := by
+  have miss := robust_miss odd clean far ok check 512
+  exact numeric512 ok miss
 
 #print axioms total_exceptional
 #print axioms draws512

@@ -43,6 +43,35 @@ private theorem line {a b : F} (ne : a ≠ b) (u v c : F) :
     (u+a*v) + ((c-a)/(b-a))*((u+b*v)-(u+a*v)) = u+c*v := by
   grind
 
+theorem shared (blocked : α → Prop) {xs : List α} {cs : List F} {g : α → F}
+    {p : F → F → F} {u v : α → F} {d r : Nat}
+    (sep : (xs.map g).Nodup) (room : d+3*r < xs.length)
+    (distinct : cs.Nodup) (many : r+1 < cs.length)
+    (deg : ∀ c ∈ cs, Degree d (p c))
+    (near : ∀ c ∈ cs, count xs (fun x => blocked x ∨ word u v x c ≠ p c (g x)) ≤ r)
+    {a b : F} (ha : a ∈ cs) (hb : b ∈ cs) (ne : a ≠ b) :
+    count xs (fun x => blocked x ∨ word u v x a ≠ p a (g x) ∨ word u v x b ≠ p b (g x)) ≤ r := by
+  have affine : ∀ c ∈ cs, ∀ y,
+      p a y + ((c-a)/(b-a))*(p b y-p a y) = p c y := by
+    intro c hc
+    have bound := ((deg a ha).add (((deg b hb).sub (deg a ha)).scale ((c-a)/(b-a)))).sub (deg c hc)
+    have eq := common sep room (near a ha) (near b hb) (near c hc) bound (by
+      intro x _ goodA goodB goodC
+      rw [← not_not.mp (fun h => goodA (.inr h)), ← not_not.mp (fun h => goodB (.inr h)),
+          ← not_not.mp (fun h => goodC (.inr h))]
+      unfold word
+      rw [line ne]
+      grind)
+    intro y
+    have := eq y
+    grind
+  apply matrix distinct many _ (fun x c => blocked x ∨ word u v x c ≠ p c (g x)) near
+  intro x _ wrong i hi j hj wi wj
+  have l := affine i hi (g x)
+  have h := affine j hj (g x)
+  unfold word at *
+  grind
+
 theorem correlated {xs : List α} {cs : List F} {g : α → F}
     {p : F → F → F} {u v : α → F} {d r : Nat}
     (sep : (xs.map g).Nodup) (room : d+3*r < xs.length)
@@ -51,25 +80,8 @@ theorem correlated {xs : List α} {cs : List F} {g : α → F}
     (near : ∀ c ∈ cs, count xs (fun x => word u v x c ≠ p c (g x)) ≤ r)
     {a b : F} (ha : a ∈ cs) (hb : b ∈ cs) (ne : a ≠ b) :
     count xs (fun x => word u v x a ≠ p a (g x) ∨ word u v x b ≠ p b (g x)) ≤ r := by
-  have affine : ∀ c ∈ cs, ∀ y,
-      p a y + ((c-a)/(b-a))*(p b y-p a y) = p c y := by
-    intro c hc
-    have bound := ((deg a ha).add (((deg b hb).sub (deg a ha)).scale ((c-a)/(b-a)))).sub (deg c hc)
-    have eq := common sep room (near a ha) (near b hb) (near c hc) bound (by
-      intro x _ goodA goodB goodC
-      rw [← not_not.mp goodA, ← not_not.mp goodB, ← not_not.mp goodC]
-      unfold word
-      rw [line ne]
-      grind)
-    intro y
-    have := eq y
-    grind
-  apply matrix distinct many _ (fun x c => word u v x c ≠ p c (g x)) near
-  intro x _ wrong i hi j hj wi wj
-  have l := affine i hi (g x)
-  have h := affine j hj (g x)
-  unfold word at *
-  grind
+  simpa using shared (fun _ => False) (u:=u) (v:=v) (p:=p) sep room distinct many deg
+    (by simpa using near) ha hb ne
 
 def PairFit (xs : List F) (v : F → F) (d r : Nat) :=
   ∃ p : F → F, Degree d p ∧

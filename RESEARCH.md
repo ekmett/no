@@ -176,9 +176,8 @@ Two obligations govern the next implementation steps.
   then add binders, conversion and dependent applications.
 - **Projection.** Replace the full integer opening with a binding proof
   of the same bounded row evaluations. Preserve exact side checks or
-  discharge them with their own range proofs. Connect the [many-round
-  proximity bound](formal/Proximity.lean) to the composition checks and
-  account for all transcript retries. The [candidate bound](SOUNDNESS.md)
+  discharge them with their own range proofs. Refine the [sampled oracle theorem](formal/SampledTrace.lean) to the
+  concrete verifier and account for all transcript retries. The [candidate bound](SOUNDNESS.md)
   isolates the error from selecting the characteristic.
 
 **Exit test.** Change one address, branch guard, carry, reduction, lookup

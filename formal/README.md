@@ -90,7 +90,36 @@ compares every slot, constant, operation and index of the actual export
 to the theorem's compiled plan at all 32 widths. This is a check of one
 program, with no general proof of parsing or inlining.
 
-### Arithmetic proof chain
+### Sampled arithmetic theorem
+
+Start with [No.SampledTrace.invalid](SampledTrace.lean). It bounds the
+number of characteristics admitting many accepting paths for a fixed
+invalid assignment to a resolved program. See [the quantifiers](../SOUNDNESS.md#composing-the-counts)
+before applying the theorem. For a concrete specialization,
+`No.SampledTrace.triangle` rules out three such distinct characteristics
+for any fixed wrong pair in the 256-bit example. Neither statement is an
+acceptance theorem about an individual sampled transcript.
+
+The proof passes through the following steps.
+
+1. [Proximity](Proximity.lean) extracts agreement on every passing opposite
+   pair when few paths fail and the folding challenges are regular.
+2. [Combined](Combined.lean) includes checks of the mixed oracle at those
+   same positions. [Batch](Batch.lean) removes each coefficient while
+   preserving one common error set.
+3. [Extraction](Extraction.lean) recovers the degree-bounded trace and
+   proves it is independent of the outside challenge. Agreement at n
+   distinct outside challenges implies the prescribed trace is valid.
+4. [SampledTrace](SampledTrace.lean) uses the field encoding, exact side
+   checks and ordered row coverage to obtain modular acceptance, then
+   invokes the integer bound for a rejected record.
+
+The verifier and prover must instantiate these premises. Remaining work
+includes the concrete hash and Fiat–Shamir model, authentication of
+parsed bytes, implementation refinement, and a succinct replacement
+for opening the integer vector.
+
+### Full-domain arithmetic theorem
 
 [Bridge.lean](Bridge.lean) connects each exact gate to modular checks on
 a single linked column. [Air.lean](Air.lean) lowers those gates to five
@@ -100,8 +129,8 @@ field, trace and quotient for each accepted characteristic while requiring
 one fixed bounded integer assignment. The premises include an encoding
 that implements reduction, the column link, exact comparisons, public
 selectors, row coverage and degree bounds. The theorem checks an entire
-extension domain. Replacing that premise with sampled openings requires
-a proof of the low-degree protocol and its commitment assumptions.
+extension domain. The sampled theorem above replaces that premise with a separate
+counting argument under explicit oracle and challenge assumptions.
 
 | Theorem | Statement | Implementation to compare |
 | --- | --- | --- |
@@ -138,6 +167,10 @@ a proof of the low-degree protocol and its commitment assumptions.
 | [No.Sampling.draw_count, child_bound and missed](Sampling.lean) | The exact number of accepted draw sequences is the number of accepted starting positions to the power of the draw count. An incorrect layer has a failing path unless a round drew its exceptional challenge. | [Query sampling](../proof/src/fri.rs) |
 | [No.Agreement.fold_gap](Agreement.lean) | When d+3r is below the number of pairs, at most r+1 challenges bring a far word within r errors of folded degree d. | [Correlated agreement](../SOUNDNESS.md#many-round-bound-for-inputs-far-from-the-code) |
 | [No.Proximity.path_agreement, lucky_count and draws512](Proximity.lean) | Excluding the bounded exceptional challenges, a far rate-one-half word passes at most a 2⁻¹³⁴ fraction of 512-draw sequences under the coset layout assumptions. | [Sampled verifier](../proof/src/fri.rs) |
+| [No.Batch.joint_gap and recover](Batch.lean) | Each nonexceptional mixture can be undone without enlarging the shared error set. | [Trace mixture](../proof/src/composition.rs) |
+| [No.Combined.query_bound](Combined.lean) | Without joint agreement, at most a 2⁻¹³⁴ fraction of query sequences pass under the regularity assumptions. | [Sampled paths](../proof/src/fri.rs) |
+| [No.Extraction.stable and outside_count](Extraction.lean) | Each outside challenge recovers the same nearby trace. A wrong prescribed trace allows fewer than n successful outside points. | [Outside checks](../proof/src/deep.rs) |
+| [No.SampledTrace.rejected, invalid and triangle](SampledTrace.lean) | Nested cardinality bounds for a decoded record, resolved program and specific puzzle. | [Counting argument](../SOUNDNESS.md#composing-the-counts) |
 | [No.Merkle.honest, requested and binding](Merkle.lean) | Pruning unopened subtrees preserves the root and exactly the requested rows. Local binding on compared hashes suffices for agreement at each disclosed path. | [Batch openings](../proof/src/merkle.rs) |
 | [No.fold_pair](Mask.lean) | The even/odd fold at a nonzero point agrees with the two-point formula in odd characteristic. | [Full fold audit](../proof/src/fold.rs) |
 

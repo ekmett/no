@@ -497,9 +497,10 @@ record and plan. Use ordinary replay for an exact check of each equation.
 
 [The Lean opening proof](formal/Opening.lean) covers this interpolation
 formula and an exact agreement bound for the outside test. The sampled
-path remains experimental. A succinct integer opening, a bound for
-the combined proximity and arithmetic checks, and a transcript theorem
-are open. The protocol makes no
+path remains experimental. [The combined theorem](SOUNDNESS.md#composing-the-counts)
+bounds passing paths under explicit assumptions on the field, commitments
+and challenge order. A succinct integer opening and a concrete
+Fiat–Shamir reduction remain open. The protocol makes no
 claimed security level or privacy guarantee.
 
 ## Bounded arithmetic STARK
