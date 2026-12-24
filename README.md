@@ -65,11 +65,9 @@ LF terms for replay.
 
 ## Editor integration
 
-Configure an LSP client to run `clank --lsp` over stdio for `.clank` files.
-The server checks unsaved documents, publishes diagnostics and supports
-hover, completion, document symbols, definitions and references. On a
-`%synth` or `%find` command, request a code action to insert a checked
-definition. Relational queries run from the CLI.
+Run `clank --lsp` over stdio for `.clank` files. The [editor guide](EDITOR.md)
+covers setup, checked code actions, navigation, formatting and protocol
+tests. Try a quick fix on `identity : Nat -o Nat = _.` to synthesize a body.
 
 ## Test
 

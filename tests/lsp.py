@@ -166,7 +166,32 @@ def run():
     assert doc("codeAction",range=span(row,0,2),context={"diagnostics":[]})==[]
     assert replace(3,(examples/"refute.clank").read_text())==[]
     assert replace(4,(examples/"sudoku.clank").read_text())==[]
-    close(4)
+    hole=transpose.replace("%synth transpose","transpose").rstrip()[:-1]+" = _."
+    ds=replace(5,hole)
+    assert "Missing body of transpose" in ds[0]["message"],ds
+    where=ds[0]["range"]
+    assert doc("codeAction",range=where,context={"only":["refactor"],"diagnostics":ds})==[]
+    fix,=doc("codeAction",range=where,context={"only":["quickfix"],"diagnostics":ds})
+    patch,=fix["edit"]["documentChanges"][0]["edits"]
+    assert patch["range"]==where and "zipWith cons" in patch["newText"]
+    assert change(6,[{"range":where,"text":patch["newText"]}])==[]
+    missing=replace(7,"A : type. B : type. impossible : A -o B = _.")
+    assert doc("codeAction",range=missing[0]["range"],context={"diagnostics":missing})==[]
+    messy='a:Nat=add   3  4. # keep this comment'
+    assert replace(8,messy)==[]
+    opts={"tabSize":2,"insertSpaces":True}
+    edits=doc("formatting",options=opts)
+    assert edits
+    for edit in reversed(edits):
+        start,end=edit["range"]["start"]["character"],edit["range"]["end"]["character"]
+        messy=messy[:start]+edit["newText"]+messy[end:]
+    assert messy=='a : Nat = add 3 4. # keep this comment',messy
+    assert replace(9,messy)==[]
+    assert doc("formatting",options=opts)==[]
+    assert replace(10,"a:Nat=0.\nb:Nat=1.")==[]
+    scoped=doc("rangeFormatting",range=span(1,0,8),options=opts)
+    assert scoped and all(e["range"]["start"]["line"]==1 for e in scoped)
+    close(10)
     assert request("shutdown",None) is None
     request("textDocument/hover",{},-32600)
     send("exit",None)

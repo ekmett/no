@@ -246,12 +246,8 @@ on code quotiented by observable evaluation, as in [Elkins's talk](https://www.y
 
 - Extend structural implicit inference to higher-order patterns, and
   generalize search to split linear contexts across multiple premises.
-- Implement a full Language Server Protocol server. The parser retains
-  declaration reports with source lines, and synthesis returns an
-  in-memory suggestion. Next steps include document synchronization,
-  incremental diagnostics with precise ranges, navigation, completion,
-  hover, rename, formatting, semantic tokens, cancellation and checked
-  code actions for holes.
+- Extend the [language server](EDITOR.md) with incremental rechecking,
+  error recovery, cancellation and contextual synthesis under binders.
 - Derived contraposition and the full proof/refutation interpretation of
   connectives. The current kernel tracks complementary evidence and consumes
   it through cut.

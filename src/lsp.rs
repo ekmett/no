@@ -5,7 +5,7 @@ use crate::json::{quote, Json};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 
-const CAPABILITIES: &str = r#"{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2},"hoverProvider":true,"definitionProvider":true,"renameProvider":{"prepareProvider":true},"documentHighlightProvider":true,"foldingRangeProvider":true,"workspaceSymbolProvider":true,"semanticTokensProvider":{"legend":{"tokenTypes":["keyword","type","parameter","variable","function","number","string","operator","macro"],"tokenModifiers":["declaration"]},"full":true,"range":true},"referencesProvider":true,"completionProvider":{"triggerCharacters":["%"]},"documentSymbolProvider":true,"codeActionProvider":{"codeActionKinds":["refactor.rewrite"]}},"serverInfo":{"name":"clank","version":"0.1.0"}}"#;
+const CAPABILITIES: &str = r#"{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2},"hoverProvider":true,"definitionProvider":true,"renameProvider":{"prepareProvider":true},"documentHighlightProvider":true,"foldingRangeProvider":true,"workspaceSymbolProvider":true,"semanticTokensProvider":{"legend":{"tokenTypes":["keyword","type","parameter","variable","function","number","string","operator","macro"],"tokenModifiers":["declaration"]},"full":true,"range":true},"referencesProvider":true,"completionProvider":{"triggerCharacters":["%"]},"documentSymbolProvider":true,"documentFormattingProvider":true,"documentRangeFormattingProvider":true,"codeActionProvider":{"codeActionKinds":["quickfix","refactor.rewrite"]}},"serverInfo":{"name":"clank","version":"0.1.0"}}"#;
 
 fn read(reader: &mut impl BufRead) -> Result<Option<String>, String> {
     let mut length = None;
@@ -206,6 +206,7 @@ impl Server {
                 },
                 "textDocument/documentHighlight" => doc.highlights(j, p),
                 "textDocument/foldingRange" => doc.folding(),
+                "textDocument/formatting" | "textDocument/rangeFormatting" => doc.format(j, p),
                 "textDocument/semanticTokens/full" | "textDocument/semanticTokens/range" => {
                     doc.semantic(j, p)
                 }

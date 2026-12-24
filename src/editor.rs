@@ -60,6 +60,7 @@ pub struct Document {
     decls: Vec<Decl>,
     pub diagnostics: String,
     globals: HashSet<usize>,
+    hole: Option<(usize, usize)>,
 }
 
 impl Document {
@@ -136,6 +137,7 @@ impl Document {
             decls: Vec::new(),
             diagnostics: "[]".to_string(),
             globals: HashSet::new(),
+            hole: None,
         };
         let mut parser = match Parser::new(&doc.text) {
             Ok(p) => p,
@@ -235,7 +237,25 @@ impl Document {
                             }
                         }
                     }
-                    failure = Some((i, e));
+                    if e == "unknown LF name _"
+                        && i >= first + 4
+                        && i + 1 < parser.tokens.len()
+                        && parser.tokens[first + 1].text == ":"
+                        && parser.tokens[i - 1].text == "="
+                        && parser.tokens[i + 1].text == "."
+                        && ident(&parser.tokens[first].text)
+                    {
+                        doc.hole = Some((first, i));
+                        failure = Some((
+                            i,
+                            format!(
+                                "Missing body of {}. Request a code action to try term search.",
+                                tag
+                            ),
+                        ));
+                    } else {
+                        failure = Some((i, e));
+                    }
                     break;
                 }
                 Ok(r) => r,
@@ -392,6 +412,28 @@ impl Document {
             return "[]".to_string();
         };
         let mut items = Vec::new();
+        let filter = msg.list(msg.path(p, &["context", "only"]));
+        let allows = |kind: &str| match filter {
+            Some(ks) => ks.iter().any(|&i| {
+                msg.str(i).is_some_and(|prefix| {
+                    kind == prefix || kind.starts_with(&format!("{}.", prefix))
+                })
+            }),
+            None => true,
+        };
+        if allows("quickfix") {
+            if let Some((first, hole)) = self.hole {
+                let t = &self.tokens[hole];
+                if t.start <= b && self.end(hole) >= a {
+                    if let Some(fix) = self.fill(uri, first, hole, versioned) {
+                        items.push(fix);
+                    }
+                }
+            }
+        }
+        if !allows("refactor.rewrite") {
+            return format!("[{}]", items.join(","));
+        }
         for d in &self.decls {
             let Some(term) = &d.suggested else { continue };
             let i = self.tokens[d.first].start;
@@ -607,5 +649,108 @@ impl Document {
             col += len;
         }
         format!(r#"{{"data":[{}]}}"#, fields.join(","))
+    }
+}
+
+impl Document {
+    // Keep '_' illegal in the trusted kernel. Try a separate synthesis
+    // document and replay the resulting surface term at the original site.
+    fn fill(&self, uri: &str, first: usize, hole: usize, versioned: bool) -> Option<String> {
+        let begin = self.tokens[first].start;
+        let eq = self.tokens[hole - 1].start;
+        let goal = &self.text[begin..eq];
+        let trial = Self::analyze(
+            format!("{}%synth {}.", &self.text[..begin], goal),
+            self.version,
+        );
+        if trial.diagnostics != "[]" {
+            return None;
+        }
+        let term = trial.decls.last()?.suggested.as_ref()?;
+        let replay = format!("{}{}.", &self.text[..self.tokens[hole].start], term);
+        if Self::analyze(replay, self.version).diagnostics != "[]" {
+            return None;
+        }
+        let edit = format!(
+            r#"{{"range":{},"newText":{}}}"#,
+            self.token_range(hole),
+            quote(term)
+        );
+        let title = format!("Fill {} with a checked term", self.tokens[first].text);
+        Some(format!(
+            r#"{{"title":{},"kind":"quickfix","isPreferred":true,"edit":{}}}"#,
+            quote(&title),
+            self.workspace_edit(uri, &edit, versioned)
+        ))
+    }
+
+    // Only change whitespace between tokens on one line. Retain the
+    // author's grouping of clauses, comments, and multiline declarations.
+    pub fn format(&self, msg: &Json, p: usize) -> String {
+        let r = msg.key(p, "range");
+        let (start, end) = if r == 0 {
+            (0, self.text.len())
+        } else if let Some(region) = span(&self.text, &self.starts, msg, r) {
+            region
+        } else {
+            return "[]".to_string();
+        };
+        let mut edits = Vec::new();
+        let mut preview = String::new();
+        let mut last = 0;
+        for i in 1..self.tokens.len() {
+            let l = &self.tokens[i - 1];
+            let r = &self.tokens[i];
+            if l.line != r.line || r.text.is_empty() {
+                continue;
+            }
+            let a = self.end(i - 1);
+            let b = r.start;
+            if a < start || b > end {
+                continue;
+            }
+            let gap = &self.text[a..b];
+            if !gap.trim().is_empty() {
+                continue;
+            }
+            let space = if matches!(l.text.as_str(), "(" | "[" | "{")
+                || matches!(r.text.as_str(), ")" | "]" | "}" | "," | ".")
+                || (l.text == "-"
+                    && i >= 2
+                    && matches!(self.tokens[i - 2].text.as_str(), "(" | "[" | ","))
+            {
+                ""
+            } else {
+                " "
+            };
+            if gap == space {
+                continue;
+            }
+            preview.push_str(&self.text[last..a]);
+            preview.push_str(space);
+            last = b;
+            edits.push(format!(
+                r#"{{"range":{},"newText":{}}}"#,
+                self.range(a, b),
+                quote(space)
+            ));
+        }
+        if edits.is_empty() {
+            return "[]".to_string();
+        }
+        preview.push_str(&self.text[last..]);
+        let Ok(relexed) = Parser::new(&preview) else {
+            return "[]".to_string();
+        };
+        if self.tokens.len() != relexed.tokens.len()
+            || self
+                .tokens
+                .iter()
+                .zip(relexed.tokens.iter())
+                .any(|(a, b)| a.text != b.text)
+        {
+            return "[]".to_string();
+        }
+        format!("[{}]", edits.join(","))
     }
 }
