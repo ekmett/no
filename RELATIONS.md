@@ -72,6 +72,7 @@ introduce LF assumptions. Use `--certify` with a trusted signature to check
 
 - `%query` requests one ground answer. `%query all` enumerates derivations
   depth first. Distinct derivations can produce identical answers.
+  [Propagation can change the first answer](JIT.md#what-can-change).
 - Lists support nested patterns and `[?head | ?tail]`. Double-quoted strings
   are lists of Unicode scalar values. The [prelude](src/prelude.rs) defines
   `each`, `map`, `append`, `concat`, `split`, `chunk` and `absent`.

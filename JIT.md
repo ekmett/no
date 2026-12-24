@@ -47,6 +47,23 @@ propagator remain outside that proof. The independent ground check uses
 the original definition. This is load-time selection of a compiled routine.
 Machine code generation and behavioral reflection remain future work.
 
+## What can change
+
+[This four-variable example](examples/choices.clank) has four solutions.
+Only `d` can be 4. With specialization, discovering that fact early lets
+the solver remove 3 from the domain of `b`. It now branches on `b` first.
+With scalar comparisons it branches on `a` first.
+
+| Search | First tuple | Number of solutions |
+| --- | --- | ---: |
+| Specialized | `2 1 3 4` | 4 |
+| Scalar | `1 2 3 4` | 4 |
+
+The law concerns truth for each tuple. Order, search effort and first answer
+are separate observations. Replaying choices by branch number would require
+a stable decision order and partitioning policy. An LF answer can be replayed
+against its signature independently of the search path.
+
 ## Cost
 
 [The benchmark](tests/bench_permutation.py) compares the built-in from

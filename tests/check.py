@@ -261,4 +261,12 @@ assert run(perm4.replace(" & NE c d","")+"%query Perm4 1 2 3 3.")==["Perm4 1 2 3
 assert run(sig+"%query Perm9 1 2 3 4 5 6 7 8 _.", "--no-jit")==["Perm9 1 2 3 4 5 6 7 8 9"]
 assert run(sig+"\n".join(run(s,"--jit-proof")))[-1]=="ok %check"
 print("Permutation plans: both directions, replay, fallback, all 24 solutions, guard mutations passed")
+# The LF law identifies satisfying tuples. Enumeration order is operational.
+choices = source("choices")
+fused = run(choices)
+scalar = run(choices, "--no-jit")
+assert sorted(fused) == sorted(scalar) == [
+    "r 1 2 3 4", "r 2 1 3 4", "r 3 1 2 4", "r 3 2 1 4"]
+for flags, answers in [((), fused), (("--no-jit",), scalar)]:
+    assert run(choices.replace("%query all", "%query"), *flags) == answers[:1]
 print(f"PASS: {runs} isolated source runs")
