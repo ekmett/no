@@ -10,6 +10,10 @@
 | `--jit-proof` | Pair of linear maps | The source family and the propagation plan's logical specification imply each other. |
 | Bounded arithmetic | Winterfell proof | There is an assignment of bounded naturals satisfying the compiled constraints. |
 | Sudoku | Winterfell proof | A grid satisfies the public puzzle and Sudoku rules. |
+| Inhabitation | Winterfell proof | Some linear application tree has the goal type in the supplied simple signature. |
+| Ordered synthesis | Winterfell proof | Every earlier short candidate fails and the indicated candidate succeeds. |
+| Sudoku uniqueness | Exact-cover tree | All completions agree, all are impossible, or two explicit grids differ. |
+| Forced-move Sudoku uniqueness | Winterfell proof | The published grid is valid and every blank follows from the clues by forcing alone. |
 
 ## Replaying a synthesis result
 
@@ -42,9 +46,139 @@ Replay currently supports constructor patterns, literals and variables.
 Query-side arithmetic that needs auxiliary equations, list search and
 `%query all` are outside this replay fragment.
 
+## Three choices for a synthesis goal
+
+Use `--proof` for replay of a full LF result, including transpose.
+For a signature of atomic types and simple linear or unrestricted arrows,
+there are also two STARK statements. Both use the same optional proof
+executable. Set `c` to the Clank executable and run from the repository root.
+
+```sh
+set -o pipefail
+cargo build --locked --release --manifest-path proof/Cargo.toml
+d=proof/target/release/clank-grid
+goal=examples/apply.clank
+```
+
+### Inhabitation
+
+```sh
+"$c" --term-air "$goal" > term.air
+"$c" --proof "$goal" > witness
+"$c" --term-witness witness "$goal" | "$d" prove-term term.air term.stark
+"$d" verify-term term.air term.stark
+```
+
+The `witness` assignment can come from a different procedure or a person.
+The public compiler reads only the signature and goal. The verifier should
+generate its own `term.air` from those inputs. The STARK establishes existence
+of a term. It does not bind a specific surface spelling or even a specific
+winner. A separate check of a particular term uses `--verify-proof`.
+
+[The stack checker](proof/src/search/term.rs) opens the outer binders and
+checks a postfix body with a fixed stack depth of 12. It tracks the type of
+each entry and whether that entry depends on linear variables. Each linear
+variable must be pushed exactly once. An unrestricted argument cannot
+contain a linear dependency. The end stack has just the goal type.
+The type algebra and variable inventory are public. The relation supports
+up to 65,535 instructions, subject to the stack and column limits.
+A term can contain arbitrary application trees within those bounds.
+Nested lambda introductions inside the body and dependent types are
+outside this AIR.
+
+### Ordered short search
+
+```sh
+"$c" --synth-air "$goal" > search.air
+"$c" --synth-trace "$goal" | "$d" prove-search search.air search.stark
+"$d" verify-search search.air search.stark > winner
+"$c" --verify-proof winner "$goal"
+```
+
+[The short-search AIR](proof/src/search.rs) checks the enumeration used
+by the first synthesis pass. It orders locals from innermost out, followed
+by declared objects in source order. It tries atoms, one argument and two
+arguments in order. One-hot selectors determine each candidate's rank.
+The rank starts at zero and advances by one on rejection. Acceptance holds
+the rank fixed through padding. The public winning rank selects the term
+printed after verification. The type transition table and the linear
+usage constraints determine whether a candidate succeeds.
+
+This is a proof about the specified enumeration, not a CPU instruction
+trace of the Clank executable. It supports up to 4,095 candidates examined.
+Both synthesis backends accept at most 48 available atoms and 1,024
+interned simple types. The application example takes five attempts.
+The tactic that discovers an indexed fold for transpose is outside the
+short-search relation. Neither first success nor existence proves uniqueness.
+
+### Fixed-signature scaling
+
+The following run keeps the signature and goal fixed and increases the size
+of an externally supplied witness `f (f (... x))`. These are release
+measurements from one pinned i9-12900K core. Verification includes parsing
+the public IR, decoding the proof and checking it, with files already in
+memory. Times are medians of 21 verifier calls. Each proof was made once.
+
+| Rows | Applications | Bytes | Prove, ms | Verify, ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 3 | 44,936 | 0.505 | 0.333 |
+| 32 | 15 | 83,302 | 1.669 | 0.705 |
+| 128 | 63 | 129,218 | 6.848 | 1.123 |
+| 512 | 255 | 186,470 | 29.774 | 1.597 |
+| 2,048 | 1,023 | 248,215 | 131.921 | 2.065 |
+| 8,192 | 4,095 | 323,935 | 573.899 | 2.597 |
+
+This measures dependence on witness length with one fixed checker.
+Processing a growing public signature has its own cost. The measurements
+do not establish an asymptotic complexity bound.
+
+```sh
+taskset -c 2 cargo test --release --locked --manifest-path proof/Cargo.toml scaling -- --ignored --nocapture
+```
+
+## Positive uniqueness and constructive rivals
+
+[The LF example](examples/unique.clank) separates existence from
+`Only x`, which maps any valid `y` to `Not (Apart x y)`. A second
+solution together with distinguishing evidence constructs a first-class
+refutation using two `counter` introductions. Interpreting agreement as
+equality requires that apartness be tight, or a separate conversion proof.
+This concerns solutions modulo the chosen equality. Different derivation
+trees can yield the same solution.
+
+[The Sudoku checker](src/unique.rs) uses that distinction at the level
+of filled cells. It is a separate native checker for 9×9 exact cover.
+The LF example specifies the idea, and the Sudoku evidence has its own
+format.
+
+```sh
+"$c" --unique examples/sudoku.clues > unique.cert
+"$c" --verify-unique unique.cert examples/sudoku.clues
+"$d" prove-unique examples/sudoku.clues unique.stark < unique.cert
+"$d" verify-unique examples/sudoku.clues unique.stark
+```
+
+An exact-cover slot names a cell, row-digit, column-digit or box-digit.
+A `force` command cites a slot with one remaining candidate. Every
+completion has to choose that candidate. A `closed` command cites a slot
+with none. A `split` requires one child proof for each remaining candidate
+in canonical order. A `done` leaf contributes one complete grid. A `rival`
+certificate instead gives two valid completions and a distinguishing cell.
+Conflicting givens are rejected as invalid input. Exhausting the generation
+budget yields no certificate.
+
+The supplied 17 clues admit 64 forced steps, of which 40 are cell singles,
+19 row singles and 5 column singles. The direct certificate is 684 bytes.
+The optional [uniqueness AIR](proof/src/uniqueness.rs) handles branch-free
+certificates only. It publishes the 81-byte solution, checks its validity,
+starts with just the given cells marked, and proves each additional
+mark forced by previously marked cells. Its proof including the public grid
+is 242,637 bytes for this puzzle. Direct replay is smaller here. For other
+puzzles an explicit tree can be exponential in the problem size.
+
 ## Bounded arithmetic STARK
 
-Use public data. Both STARK backends expose witness information.
+Use public data. The STARK backends expose witness information.
 Build the optional proof executable with Cargo, and choose a Clank
 executable built by Rattle or Cargo.
 

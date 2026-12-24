@@ -79,12 +79,13 @@ python3 tests/check.py "$clank"
 python3 tests/lf.py "$clank"
 python3 tests/lsp.py "$clank"
 python3 tests/replay.py "$clank"
+python3 tests/unique.py "$clank"
 ```
 
 ## Proofs
 
 See [what the verifier checks](PROOFS.md) for the supported LF certificates,
-bounded arithmetic STARKs and Sudoku proofs. To export and independently
+bounded arithmetic, application-tree and short-search STARKs, and Sudoku uniqueness. To export and independently
 check the transpose term, run
 
 ```
