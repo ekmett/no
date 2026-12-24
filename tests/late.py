@@ -95,7 +95,8 @@ with tempfile.TemporaryDirectory() as tmp:
     def command(*args, error=None):
         r=subprocess.run([replay,*args],capture_output=True,text=True,timeout=20)
         if error:
-            assert r.returncode==1 and not r.stdout and error in r.stderr,(r.stderr,r.stdout)
+            allowed=(error,) if isinstance(error,str) else error
+            assert r.returncode==1 and not r.stdout and any(e in r.stderr for e in allowed),(r.stderr,r.stdout)
         else:
             assert r.returncode==0,r.stderr
         return r.stdout
@@ -121,7 +122,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "with full integer opening" in verified
         # Modify one canonical out-of-domain opening and keep the roots.
         raw=fri.read_bytes()
-        fri.write_bytes(bytes([raw[0]^1])+raw[1:])
+        changed_cell=int(raw[:32]==bytes(32)).to_bytes(32,"little")
+        fri.write_bytes(changed_cell+raw[32:])
         command("--verify-projection",root,plan,records,nonce,public,fri,
                 error="out-of-domain opening disagrees")
         fri.write_bytes(raw)
@@ -131,8 +133,10 @@ with tempfile.TemporaryDirectory() as tmp:
         pin=command("--commit",plan,records,other_nonce).strip()
         command("--verify-projection",root,plan,records,other_nonce,public,fri,
                 error="integer commitment mismatch")
+        # The second root also selects a different field. An old opening
+        # can exceed its modulus and fail canonical decoding even earlier.
         command("--verify-projection",pin,plan,records,other_nonce,public,fri,
-                error="out-of-domain opening disagrees")
+                error=("noncanonical field cell","out-of-domain opening disagrees"))
         records.write_bytes(first)
         witness=[(f,f.read_bytes()) for f in [plan,records,nonce]]
         for f,_ in witness:
