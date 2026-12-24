@@ -367,4 +367,22 @@ outer : pi (0 t : tm). of (lam (fn x => x)) =
    fn t => picked (fn x => both t x).
 """)
 print("HOAS patterns: abstracted identity, permutations, outer capture, scope and usage checks passed")
+hypo=(examples/"hypothetical.clank").read_text()
+proofs=run(hypo)
+body=next(s for s in proofs if s.startswith("ok %synth typedId")).split(" = ",1)[1]
+assert body.startswith("intro (fn "),body
+base=hypo.split("%synth typedId")[0]
+run(base + "test : of (lam (fn x => x)) = "+body+".")
+run(base + "%synth nested : of (lam (fn x => lam (fn y => y))).","unresolved")
+# If the typing assumption is unrestricted, the unused outer one can be dropped.
+loose=base.replace("of x -o", "of x ->")
+run(loose + "%synth nested : of (lam (fn x => lam (fn y => y))).")
+route=proofs[-1].split(" = ",1)[1]
+assert "pair (" in route
+run(hypo.split("%synth routed")[0]+"routed : (A -o C) -o (B -o D) -o B -o A -o E = "+route+".")
+run(hypo.replace("B -o A -o E.", "B -o E."),"unresolved")
+run(hypo.replace("C -o D -o E.", "C -> D -o E."),"unresolved")
+run("A : type. B : type. C : type. D : type. %synth compose : (C -o D) -o (B -o C) -o (A -o B) -o A -o D.")
+run("A : type. k : A -o A. %synth impossible : A.", "unresolved")
+print("Backward chaining: hypothetical introduction, recursive proofs and exact resource splits passed")
 print(f"PASS: {runs} isolated runs")

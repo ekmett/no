@@ -26,7 +26,7 @@ pub fn search(k: &mut Kernel, objects: &[Id], ty: Id) -> Result<Suggestion, Stri
         grades: Vec::new(),
         names: Vec::new(),
     };
-    let Some(raw) = s.solve(ty, true, true)? else {
+    let Some(raw) = s.solve(ty, true, true, 4)? else {
         return Err("unresolved: no inhabitant found within the synthesis bound".to_string());
     };
     let text = s.display(raw)?;
@@ -111,7 +111,13 @@ impl Search<'_> {
         }
         Ok(None)
     }
-    fn solve(&mut self, ty: Id, intro: bool, elim: bool) -> Result<Option<Id>, String> {
+    fn solve(
+        &mut self,
+        ty: Id,
+        intro: bool,
+        elim: bool,
+        depth: usize,
+    ) -> Result<Option<Id>, String> {
         let goal = self.k.whnf(ty)?;
         let atoms = self.values();
         if !intro {
@@ -128,7 +134,7 @@ impl Search<'_> {
             self.domains.push(dom);
             self.grades.push(q);
             self.names.push(name.clone());
-            let r = self.solve(body, intro, elim)?;
+            let r = self.solve(body, intro, elim, depth)?;
             self.names.pop();
             self.grades.pop();
             self.domains.pop();
@@ -136,8 +142,8 @@ impl Search<'_> {
         }
         if let With(a, b) = self.k.node(goal) {
             // Each side sees exactly the same linear context.
-            if let Some(left) = self.solve(a, true, elim)? {
-                if let Some(right) = self.solve(b, true, elim)? {
+            if let Some(left) = self.solve(a, true, elim, depth)? {
+                if let Some(right) = self.solve(b, true, elim, depth)? {
                     return Ok(Some(self.k.push(Pair(left, right))));
                 }
             }
@@ -148,7 +154,86 @@ impl Search<'_> {
             }
         }
         if elim {
-            return self.eliminate(goal);
+            if let Some(t) = self.eliminate(goal)? {
+                return Ok(Some(t));
+            }
+        }
+        if depth > 0 {
+            return self.backchain(goal, &atoms, depth);
+        }
+        Ok(None)
+    }
+
+    // Match a conclusion, then assign every remaining linear input to
+    // precisely one linear premise. Only the selected inputs are visible
+    // to that premise at grade one. Grade-zero dependencies stay in scope.
+    fn backchain(&mut self, goal: Id, atoms: &[Id], depth: usize) -> Result<Option<Id>, String> {
+        let d = self.grades.len();
+        for &head in atoms {
+            self.k.tick()?;
+            let mut available = self.grades.clone();
+            let ty = match self.k.node(head) {
+                Var(i) => {
+                    if available[d - 1 - i] == Qty::One {
+                        available[d - 1 - i] = Qty::Zero;
+                    }
+                    self.k.weaken(self.domains[d - 1 - i], i + 1)?
+                }
+                Const => self.k.constant_type(head),
+                _ => continue,
+            };
+            let Ok(needs) = crate::elab::premises(self.k, head, ty, goal, &self.domains) else {
+                continue;
+            };
+            let linear: Vec<_> = available
+                .iter()
+                .enumerate()
+                .filter(|(_, q)| **q == Qty::One)
+                .map(|(i, _)| i)
+                .collect();
+            let slots: Vec<_> = needs
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.0 == Qty::One)
+                .map(|(i, _)| i)
+                .collect();
+            if slots.is_empty() && !linear.is_empty() {
+                continue;
+            }
+            let mut choice = vec![0; linear.len()];
+            loop {
+                self.k.tick()?;
+                let mut t = head;
+                let mut complete = true;
+                for (j, &(_, ty)) in needs.iter().enumerate() {
+                    let mut grades = available.clone();
+                    for (i, &slot) in linear.iter().enumerate() {
+                        if slots[choice[i]] != j {
+                            grades[slot] = Qty::Zero;
+                        }
+                    }
+                    let saved = std::mem::replace(&mut self.grades, grades);
+                    let found = self.solve(ty, true, false, depth - 1);
+                    self.grades = saved;
+                    let Some(arg) = found? else {
+                        complete = false;
+                        break;
+                    };
+                    t = self.k.push(App(t, arg));
+                }
+                if complete && self.test(t, Some(goal))?.is_some() {
+                    return Ok(Some(t));
+                }
+                let mut i = 0;
+                while i < choice.len() && choice[i] + 1 == slots.len() {
+                    choice[i] = 0;
+                    i += 1;
+                }
+                if i == choice.len() {
+                    break;
+                }
+                choice[i] += 1;
+            }
         }
         Ok(None)
     }
@@ -236,7 +321,7 @@ impl Search<'_> {
             ty = self.k.subst(cod, TYPE)?;
         }
         for dom in subgoals {
-            let Some(arg) = self.solve(dom, false, false)? else {
+            let Some(arg) = self.solve(dom, false, false, 0)? else {
                 return Ok(None);
             };
             f = self.k.push(App(f, arg));

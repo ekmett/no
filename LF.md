@@ -176,8 +176,16 @@ checker. It introduces products, tries additive pairs and tests applications
 of a head to at most two atomic arguments. It can also try one indexed
 eliminator. This tactic looks for a constant taking a linear input and
 an erased family, abstracts a local index out of the target, and fills
-nondependent premises using the smaller search. The prefix must consume
-all outer linear inputs. Search is bounded and greedy. An unresolved goal
+nondependent premises using the smaller search. That indexed-elimination
+prefix must consume all outer linear inputs.
+
+[Hypothetical search](examples/hypothetical.clank) demonstrates a separate
+backward-chaining step. It matches the conclusion of a candidate against
+the goal and infers implicit parameters before exposing its premises.
+Each remaining linear input goes to one linear premise. Unrestricted
+premises can use unrestricted assumptions, and additive alternatives see
+identical contexts. The checker validates the assembled term again.
+Search is bounded to four backward steps per path and is greedy. An unresolved goal
 can have inhabitants outside these choices.
 
 The checker treats the library operations as assumptions. An independent
@@ -269,8 +277,8 @@ on code quotiented by observable evaluation, as in [Elkins's talk](https://www.y
 
 ## Remaining work
 
-- Extend higher-order patterns to handle flexible pairs and pruning, and
-  generalize search to split linear contexts across multiple premises.
+- Extend higher-order patterns to handle flexible pairs and pruning.
+  Propagate linear constraints before enumerating resource splits.
 - Extend the [language server](EDITOR.md) with incremental rechecking,
   error recovery, cancellation and contextual synthesis under binders.
 - Derived contraposition and the full proof/refutation interpretation of

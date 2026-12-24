@@ -411,3 +411,52 @@ impl Elab<'_> {
         Ok((f, ty))
     }
 }
+
+// Work backwards from the conclusion of a potential proof constructor.
+// All inserted arguments have to be determined by the goal before any
+// subgoals are exposed. Leftover equations skip this candidate.
+pub fn premises(
+    k: &mut Kernel,
+    head: Id,
+    ty: Id,
+    goal: Id,
+    locals: &[Id],
+) -> Result<Vec<(crate::usage::Qty, Id)>, String> {
+    let written = HashSet::new();
+    let mut e = Elab {
+        k,
+        written: &written,
+        locals: locals.to_vec(),
+        holes: HashMap::new(),
+    };
+    let d = locals.len();
+    let mut t = ty;
+    let mut pos = 0;
+    let mut needs = Vec::new();
+    loop {
+        t = e.k.whnf(t)?;
+        let Pi(q, a, b, vis) = e.k.node(t) else { break };
+        pos += 1;
+        let arg = match vis {
+            Binder::Implicit => e.fresh(head, pos),
+            Binder::Arrow => {
+                needs.push((q, a));
+                TYPE
+            }
+            Binder::Named(_) => return Err("dependent premise".to_string()),
+        };
+        t = e.k.subst(b, arg)?;
+    }
+    if needs.is_empty() {
+        return Err("no premises".to_string());
+    }
+    e.constrain(t, goal, d)?;
+    let result = e.copy(t, d, d, None, true)?;
+    if !e.k.equal(result, goal)? {
+        return Err("different conclusion".to_string());
+    }
+    for (_, a) in &mut needs {
+        *a = e.copy(*a, d, d, None, true)?;
+    }
+    Ok(needs)
+}
