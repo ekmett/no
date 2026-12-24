@@ -10,6 +10,7 @@ period. Use `#` for comments.
 | `x = t.` | Infer a type and check a transparent definition |
 | `%contra g = f.` | Derive a structural refutation map and validate its cut equation |
 | `%synth f : A.` | Find a checked definition for the goal type |
+| `%use foundation.` | Load the bundled equality, refinement and quotient interface |
 | `%check t : A.` | Check an explicit term |
 | `%find h through n : A.` | Search for and check a natural counterexample |
 | `%query goal.` | Search the executable fragment |
@@ -277,6 +278,52 @@ Agrees (bin (num 20) (num 22)) (PUSH 20 (PUSH 22 (ADD halt))) 42
 Unfolding `Agrees` gives the additive pair of a source evaluation derivation
 and a machine execution derivation. Both have the same result index.
 
+## Refinement and behavioral quotients
+
+`%use foundation.` checks the bundled [foundation](src/foundation.clank).
+`Eq` is Leibniz equality with linear transport. `Refine` packages a value
+with an erased obligation by quantifying over result types. [Digits](examples/refinement.clank)
+demonstrates construction and consumption.
+
+The trusted quotient interface adds `Quot`, `classOf`, `sound` and `lift`.
+Given a generating relation `r`, `sound` turns a proof of `r x y` into
+an equality of the corresponding classes. `lift` requires a proof that
+the proposed map sends related inputs to equal outputs. This obligation
+is erased. The kernel reduces a lifted function applied to a class by
+applying the underlying function to the representative. The reduction
+is keyed by the installed declaration IDs. It does not decide arbitrary
+quotient equalities.
+
+[Reflection](examples/reflection.clank) defines expressions by their fold
+over natural literals and addition. Evaluation induces the relation `Same`.
+A map on the quotient can constant-fold its representative, since the
+result has the same evaluation. Counting literals can distinguish
+`20 + 22` from `42`, and the same proof fails for this observer.
+The example checks both round trips on values and represented classes.
+
+### Compiling once for all continuations
+
+In the same example, `Code` is a continuation encoding. `Correct e` says
+that for every result type `r` and linear continuation `k`, running the
+compiled code with `k` agrees with passing `eval e` to `k`. `literalOK`
+and `additionOK` prove the constructor cases. `Built e` supplies structural
+induction for expressions made from the two constructors. `compilerOK`
+uses it to prove `Correct e`. The proof applies uniformly to that fragment.
+
+The source quotient uses `Edge`, which supplies induction evidence for
+both representatives and equality of evaluations. The target quotient
+uses equality of observable executions. `preserves` composes the
+compiler theorem twice with source equality. This justifies lifting
+the compiler to `jit : Source -o Target`. The entry point
+`executeProgram` consumes a refined expression. `executeOK` checks its
+agreement with evaluation for each packed program.
+
+The checker relies on the quotient primitives, the current conversion
+rules and the declared representation of expressions. The example uses
+pure total arithmetic and a continuation target inside Clank. It does
+not establish native code execution, arbitrary program reification,
+or a metatheorem for the extended kernel.
+
 ## Compiler experiment
 
 [The relational compiler](examples/machine.clank) evaluates expression
@@ -317,9 +364,8 @@ on code quotiented by observable evaluation, as in [Elkins's talk](https://www.y
   error recovery, cancellation and contextual synthesis under binders.
 - Extend structural contraposition to dependent binders and complete the
   proof and refutation interpretation of the multiplicative connectives.
-- Refinements with erased obligations, quotient lifting and behavioral
-  reflection. Specify observations, including effects and divergence, before
-  allowing a replacement to be installed.
+- Extend the reflection example to open code, effects and divergence.
+  Specify the observations preserved by each target.
 - Connect the compiler to a target evaluator with a checked calling convention.
   There is no native JIT yet.
 - Arithmetize certificate checking for a general STARK backend. The current

@@ -430,4 +430,24 @@ run(reflect + "bad : Behavior -o Expr = fn q => q.", "type mismatch")
 run(reflect + "bad : Eq Nat 3 4 = refl Nat 3.", "type mismatch")
 run(reflect + "%check sym Nat 5 5 (refl Nat 5) : Eq Nat 5 5.")
 print("Foundation: refinements, quotient lifting, reflection and invalid observers passed")
+assert "ok executeOK" in run(reflect)
+bad=reflect.replace("k (add a b)", "k (mul a b)")
+# Stop at the addition lemma. Reject incorrect code before any JIT run.
+run(bad.split("# Induction is available")[0],"type mismatch")
+run(reflect.replace("builtNum 22","builtNum 21"),"type mismatch")
+run(reflect + "leak : Target -o Code = fn c => c.", "type mismatch")
+run(reflect + "bad = pack Expr Built example (builtNum 42).", "type mismatch")
+run(reflect + """
+many = sum example (sum (num 1) example).
+w = builtSum example (sum (num 1) example) builtExample
+     (builtSum (num 1) example (builtNum 1) builtExample).
+%check refl Nat 85 : Eq Nat (executeProgram (pack Expr Built many w)) 85.
+%check compilerOK many w Nat (fn n => mul n 3) :
+  Eq Nat (compile many Nat (fn n => mul n 3)) 255.
+""")
+wide=2**350+1
+run(reflect + f"""large = sum (num {wide}) (num 8).
+evidence = builtSum (num {wide}) (num 8) (builtNum {wide}) (builtNum 8).
+%check refl Nat {wide+8} : Eq Nat (executeProgram (pack Expr Built large evidence)) {wide+8}.""")
+print("Compiler: checked induction, quotient lift, arbitrary continuation, wrong instruction and wide execution")
 print(f"PASS: {runs} isolated runs")

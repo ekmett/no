@@ -51,6 +51,7 @@ clank=bazel-bin/clank
 "$clank" examples/implicit.clank
 "$clank" examples/transpose.clank
 "$clank" examples/contra.clank
+"$clank" examples/reflection.clank
 "$clank" examples/refute.clank
 "$clank" --proof examples/sudoku.clank
 "$clank" --certify examples/compiler.clank examples/certify.clank
@@ -62,6 +63,7 @@ LF terms for replay.
 
 - [Relational programs](RELATIONS.md) covers executable signatures, queries, arithmetic and sharing.
 - [Runtime specialization](JIT.md) explains how the Sudoku example gets permutation propagation.
+- [Behavioral quotients](LF.md#refinement-and-behavioral-quotients) includes a checked compiler law for all linear continuations.
 - [Quantitative LF](LF.md) covers implicit arguments, term synthesis, usage annotations and refutations.
 
 ## Editor integration
