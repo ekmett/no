@@ -81,6 +81,8 @@ with tempfile.TemporaryDirectory() as path:
     run(modal+"bad : WhyNot nat -o Not nat -o nat = fn q n => q nat n.",reject="unavailable")
     run(modal+"bad : WhyNot nat -o Not nat -> nat = fn q n => add (q nat n) (q nat n).",
         reject="unavailable")
+    run(modal+"bad : ParBy (WhyNotBy nat) (Ur nat) (WhyNotBy nat) (Ur nat) -o "
+        "(pi (0 r : type). nat -o r) = fn p r n => snd p (ur n) r n.",reject="unavailable")
     run(modal+"bad : WhyNot nat -o type = fn q => q type.",reject="expected type, inferred kind")
     run(modal+"bad : nat -o Par (Not nat) nat = fn x => <fn n => n, fn y => add x y>.",
         reject="additive branches leave different resources")

@@ -63,6 +63,14 @@ For a separate Rattle host, run `lake build Quantitative` and
 `lake env lean --run UsageCases.lean` in this directory and supply the
 second command's output to `python3 tests/usage.py bazel-bin/no --stdin`.
 
+[Modal.lean](Modal.lean) checks explicit certificates for
+[WhyNot introduction, joining, contraction and par exchange](../examples/Modal.no).
+The box type and its unrestricted constructor are parameters.
+Every usage path of the contraction body consumes the par offer once.
+Changing the refutation input to linear preserves ungraded typing and
+fails the quantitative check. These certificates model the source terms
+by hand and omit the indexed datatype and case reduction.
+
 ### Natural quantification
 
 [Index.lean](Index.lean) gives natural expressions their own de Bruijn
