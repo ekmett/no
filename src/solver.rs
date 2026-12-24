@@ -51,6 +51,7 @@ enum List {
 
 fn scalar_op(s: &str) -> &str {
     match s {
+        "$between" => "between",
         "LT" => "<",
         "NE" => "!=",
         _ => s,

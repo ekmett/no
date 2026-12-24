@@ -35,6 +35,8 @@ goal=examples/swap.no
 "$NO" --verify-proof "$out/swap.proof" "$goal"
 echo "3. Solve once and replay the frozen arithmetic record"
 source=examples/pythagoras.no
+"$NO" --proof "$source" > "$out/triangle.proof"
+"$NO" --verify-proof "$out/triangle.proof" "$source"
 "$NO" --air 256 "$source" > "$out/triangle.air"
 "$NO" --air-witness 256 "$source" > "$out/first.values"
 "$NO_REPLAY" --bounds "$out/triangle.air"

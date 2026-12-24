@@ -95,6 +95,25 @@ run(lists+"column : list nat -> list nat -> type. %query column [] [].", "undefi
 assert run(lists+"column : list nat -> list nat -> type. never : column [1] [2]. %query column [1] _.",
            flags=("--proof",)) == ["%check never : (column [1] [2])."]
 
+# One transparent type drives both search and the public arithmetic plan.
+triangle=(examples/"pythagoras.no").read_text()
+assert run(triangle,flags=("--proof",)) == ["%check decide : (triple 7 24 25)."]
+assert run(triangle.replace("%query", "%query all")) == ["triple 7 24 25","triple 15 20 25"]
+assert run(triangle.replace("_ _ 25.", "15 _ 25."), flags=("--proof",)) == [
+    "%check decide : (triple 15 20 25)."]
+assert run(triangle.replace("_ _ 25.", "24 7 25.")) == ["no_answer"]
+assert run(triangle.replace("_ _ 25.", "7 24 26.")) == ["no_answer"]
+run(triangle.split("%query")[0]+"%check decide : triple 7 24 26.", "wrong polarity")
+shared = """same : nat -> nat -> type = fn x y =>
+  Not (NE (add (mul x x) (mul x x)) y).
+%query same 6 _."""
+assert run(shared,flags=("--proof",)) == ["%check decide : (same 6 72)."]
+public=run(shared,flags=("--air","32"))
+assert sum(line.startswith("mul ") for line in public)==1
+assert sum(line.startswith("add ") for line in public)==1
+assert run("r : nat -> type = fn x => Not (LT x 3) & Not (LT 4 x). %query all r _.") == ["r 3","r 4"]
+assert run("r : nat -> type = fn x => Not (LT x 4) & Not (LT 3 x). %query r _.") == ["no_answer"]
+
 # Grade zero suspends usage obligations throughout the argument, including
 # newly bound variables. No occurrence there consumes a live resource.
 erased = """%use foundation.

@@ -60,7 +60,7 @@ impl Builder<'_> {
     fn constrain(&mut self, name: &str, values: &[Id]) -> Result<(), String> {
         match (name, values) {
             ("natural", [_]) => (),
-            ("between", [l, h, x]) => {
+            ("between" | "$between", [l, h, x]) => {
                 self.emit("le", &[*l, *x]);
                 self.emit("le", &[*x, *h]);
             }

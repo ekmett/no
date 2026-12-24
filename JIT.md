@@ -23,8 +23,11 @@ no replay.no
 ## What gets checked
 
 1. [Lowering](src/jit.rs) builds an ordinary search clause from the body
-   of a transparent family over natural arguments. It handles conjunctions
-   of `LT` and `NE` over those arguments and natural literals.
+   of a transparent family over natural arguments. The scalar pass handles
+   conjunctions of `LT`, `NE` and atomic refutations over parameters,
+   literals, addition and multiplication. It shares repeated applications
+   and joins adjacent inclusive constant bounds into a range. Only direct
+   positive comparisons enter the permutation recognizer.
 2. The specializer looks for one lower bound of zero and one strict upper
    bound of N+1 per argument, plus each unordered pair exactly once in an
    `NE`. Extra guards, duplicates, missing comparisons and multiple clauses

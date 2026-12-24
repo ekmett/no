@@ -532,7 +532,10 @@ produce identical public constraints.
 ### Supported arithmetic
 
 The [frontend](src/air.rs) expands an acyclic chain of single-clause
-`%rule` definitions, or transparent arithmetic families over `LT` and `NE`.
+`%rule` definitions, or transparent arithmetic families over `LT`, `NE`
+and their atomic refutations. A family may use `add` and `mul` under
+either operand. The solver shares structurally identical applications
+within a family.
 It accepts one existential query. It handles equality, disequality,
 order comparisons, `between`, natural checks, addition, multiplication,
 exact nonnegative subtraction and squaring. Every input and intermediate

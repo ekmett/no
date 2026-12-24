@@ -109,6 +109,28 @@ one for its row, one for its column and one for its box. The output order
 is row-major. Run `no --proof examples/sudoku.no` to check the grid
 derivation with all 27 premises.
 
+## Arithmetic judgments
+
+[The triangle](examples/pythagoras.no) is a transparent LF family.
+`Not (NE x y)` refutes disequality. `Not (LT y x)` expresses x ≤ y.
+The ground decision procedure checks these claims against exact naturals.
+
+```
+triple : nat -> nat -> nat -> type = fn a b c =>
+  Not (LT a 1) & Not (LT 24 a) &
+  Not (LT b 1) & Not (LT 24 b) &
+  LT a b & Not (NE (add (mul a a) (mul b b)) (mul c c)).
+
+%query triple _ _ 25.
+```
+
+`--proof` emits `%check decide : (triple 7 24 25).`. Asking for all
+answers also gives `triple 15 20 25`. The same definition exports a
+[bounded arithmetic plan](PROOFS.md#supported-arithmetic). The LF claim
+uses unrestricted naturals and the exported claim bounds every wire.
+The [Lean equivalence](formal/Judgment.lean) shows the two agree for
+this particular hypotenuse at every supported width.
+
 ## Constraint rules
 
 Use a plain declaration when a rule has an LF type. The declaration
@@ -140,14 +162,10 @@ name, including `Void`, an imported family or a declared `pick`.
 Declarations in the opposite order also conflict. A search-only
 predicate can call a typed relation as a premise.
 
-In [the bounded triangle example](examples/pythagoras.no), the query
-`triple _ _ 25` matches the conclusion of `%rule triangle`. Its premises
-bound both legs, order them and call `norm`. The second rule expands
-`norm` into arithmetic. These search labels also need no LF postulates.
 [The compiler search](examples/certify.no) carries an evidence term in
 an output argument. The LF checker
 checks that output in [a separate signature](examples/compiler.no).
-Neither search program can extend the signature it is checking against.
+This search program cannot extend the signature it is checking against.
 
 `%rule` adds a search clause. It has a label, zero or more premises, and a
 conclusion. `?x` is a named logic variable. Each `_` is fresh. Plain names

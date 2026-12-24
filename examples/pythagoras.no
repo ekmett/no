@@ -1,11 +1,7 @@
-# A bounded arithmetic claim. Only the hypotenuse is supplied.
-%rule lengthSquared :
-  ?x * ?x + ?y * ?y = ?s ->
-  norm ?x ?y ?s.
-
-%rule triangle :
-  between 1 24 ?a -> between 1 24 ?b -> ?a < ?b ->
-  norm ?a ?b (?c * ?c) ->
-  triple ?a ?b ?c.
+# 1 <= a < b <= 24. Equality is a refutation of disequality.
+triple : nat -> nat -> nat -> type = fn a b c =>
+  Not (LT a 1) & Not (LT 24 a) &
+  Not (LT b 1) & Not (LT 24 b) &
+  LT a b & Not (NE (add (mul a a) (mul b b)) (mul c c)).
 
 %query triple _ _ 25.

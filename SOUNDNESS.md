@@ -290,6 +290,13 @@ need a formal reduction. A prover may retry at several different
 commitment boundaries. The single-interaction expression does not
 account for those retries or give an unconditional security level.
 
+For [the triangle example](examples/pythagoras.no), the [ground LF
+theorem](formal/Judgment.lean) puts these quantifiers in terms of a
+logical judgment. At 256 bits, if three pairwise coprime characteristics
+above the threshold are frequent for the same prepared record, the term
+`decide` inhabits the normalized LF claim. This implication makes no
+inference from one observed proof to a characteristic being frequent.
+
 ## Remaining error terms
 
 For distinct fixed columns of length `n` with the same zero extension to
