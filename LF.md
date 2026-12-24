@@ -241,6 +241,15 @@ Lowercase free names require declarations. In a standalone `%check` the
 checker uses the existing signature. To inspect the elaborated parameters,
 hover over a declaration or one of its uses in the editor.
 
+An uppercase head can also stand for a function. For example, given
+`indexed : pi (0 x : tm). of x -> type.`, the declaration
+`applyAt : pi (0 x : tm). indexed x (H x).` infers the outer argument
+`{0 H : pi (w y : tm). of y}`. The argument names are abstracted at
+their original depths. An inferred function uses ordinary arrows by
+default, with erased arguments for type parameters. Declare its type
+explicitly to specify linear arrows. A result type cannot capture a
+younger local that is missing from the function's argument list.
+
 ## Polymorphic families
 
 [Vectors](examples/vectors.no) are a user-defined family indexed first
@@ -494,6 +503,12 @@ unresolved and never counts as evidence.
 
 For `p : Not (pi (q x : A). B x)`, the expression `unpack p h` checks
 against `C` when `h` checks against `pi (q x : A). Not (B x) -o C`.
+The result must be an object type, so `C : type`. The same restriction
+applies to `cases`. Returning `type` itself would allow a type to be
+projected from an impredicative existential. The verifier enforces this
+boundary even for a nested erased argument. See the [certificate
+regressions](tests/replay.py).
+
 The handler receives the witness at quantity `q` and the refutation
 linearly. The result type is in the surrounding context. Reduction sends
 `unpack (counter x n) h` to `h x n`. The argument of `unpack` must

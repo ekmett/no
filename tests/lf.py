@@ -255,7 +255,14 @@ run(implicit + "p : nat -> type. at : {0 x : nat} -> p x. %check at {3} : p 4.",
 assert run("p : nat -> type. at : {0 x : nat} -> p x. %query p 4.", flags=("--proof",)) == [
     "%check (at {4}) : (p 4)."]
 general=(examples/"generalize.no").read_text()
-assert run(general)[-1]=="ok %norm = 42"
+assert "ok %norm = 42" in run(general)
+run(general+"bad : pi (0 x y : tm). indexed x (K y).","younger binder")
+run(general+"bad : pi (0 x : tm). of (F x) -o of (F 1).","type mismatch")
+run(general+"bad : pi (0 x : tm). of (F x) -o of (F x x).","application expects a function")
+run(general+"bad : pi (0 x : tm). P x -o P 42.","type mismatch")
+run(general+"%check applyAt {(fn x => derive x)} : pi (0 x : tm). indexed x (derive x).")
+run(general+"twoArgs : pi (0 x : tm) (0 y : of x). P x y -o P x y = fn x y h => h.")
+run(general+"%check pass {(fn t => of t)} : pi (0 x : tm). of x -o of x.")
 run(general+"%check cons {nat} {0} 42 nil : vec 1 nat.")
 run(general+"%check id {nat} 42 : nat.")
 run(general+"%check cons {0} {nat} 42 nil : vec 1 nat.","type mismatch")

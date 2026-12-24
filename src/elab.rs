@@ -533,9 +533,9 @@ impl Elab<'_> {
                 (lambda, want.unwrap())
             }
             Pi(q, a, b, vis) => {
-                let (dom, _) = self.term(a, self.parameters.contains_key(&a).then_some(TYPE))?;
+                let (dom, _) = self.term(a, self.parameter_sort(a))?;
                 self.locals.push(dom);
-                let (cod, sort) = self.term(b, self.parameters.contains_key(&b).then_some(TYPE))?;
+                let (cod, sort) = self.term(b, self.parameter_sort(b))?;
                 self.locals.pop();
                 (self.k.push(Pi(q, dom, cod, vis)), sort)
             }
@@ -627,11 +627,87 @@ impl Elab<'_> {
         }
         Ok((v, ty))
     }
+    // An undeclared head in a signature can stand for a type family.
+    fn parameter_sort(&self, mut t: Id) -> Option<Id> {
+        if self.parameters.is_empty() {
+            return None;
+        }
+        while let App(f, _) = self.k.node(t) {
+            t = f;
+        }
+        self.parameters.contains_key(&t).then_some(TYPE)
+    }
+    // Infer the telescope of a rigid parameter from its use. Each new
+    // argument may depend on earlier rigid locals, and a result may refer
+    // only to the variables supplied to this application. Rebase performs
+    // the scope check, including under still deeper binders.
+    fn parameter_spine(
+        &mut self,
+        head: Id,
+        meta: Id,
+        mut args: Vec<(Id, bool)>,
+        want: Id,
+    ) -> Result<(Id, Id), String> {
+        let d = self.locals.len();
+        let mut params = Vec::new();
+        let mut doms = Vec::new();
+        let mut f = head;
+        while let Some((x, braced)) = args.pop() {
+            if braced {
+                return Err("declare the type of an implicit function argument".to_string());
+            }
+            let (v, ty) = self.term(x, None)?;
+            let a = self.copy_at(
+                ty,
+                0,
+                &Rebase {
+                    from: d,
+                    to: 0,
+                    params: &params,
+                    avoid: Some(meta),
+                    finish: false,
+                },
+            )?;
+            let q = if a == TYPE { Qty::Zero } else { Qty::Many };
+            let var = match self.k.node(v) {
+                Var(i) if !params.contains(&i) => i,
+                _ => usize::MAX,
+            };
+            params.insert(0, var);
+            doms.push((q, a));
+            f = self.k.push(App(f, v));
+        }
+        let mut result = self.copy_at(
+            want,
+            0,
+            &Rebase {
+                from: d,
+                to: 0,
+                params: &params,
+                avoid: Some(meta),
+                finish: false,
+            },
+        )?;
+        while let Some((q, a)) = doms.pop() {
+            let name = self.k.remember_name(format!("arg{}", doms.len()));
+            result = self.k.push(Pi(q, a, result, Binder::Named(name)));
+        }
+        self.bind(meta, result, 0)?;
+        Ok((f, want))
+    }
     fn spine(&mut self, mut head: Id, want: Option<Id>) -> Result<(Id, Id), String> {
         let mut args = Vec::new();
         while let App(f, x) = self.k.node(head) {
             args.push((x, self.written.contains(&head)));
             head = f;
+        }
+        if let Some(&meta) = self.parameters.get(&head) {
+            if self.holes[&meta].solution.is_none() {
+                let ty = want.ok_or_else(|| {
+                    format!("cannot infer result type of {}", self.k.render(head, 1))
+                })?;
+                return self.parameter_spine(head, meta, args, ty);
+            }
         }
         let d = self.locals.len();
         let mut f = head;
@@ -836,7 +912,7 @@ pub fn generalize(
         let ty = e.fresh(m, 1);
         e.parameters.insert(m, ty);
     }
-    let expected = e.parameters.contains_key(&raw).then_some(TYPE);
+    let expected = e.parameter_sort(raw);
     let (t, _) = e.term(raw, expected)?;
     let mut pending = Vec::new();
     for &(m, token) in free {

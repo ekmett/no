@@ -326,6 +326,16 @@ def run():
     assert doc("hover",position=pos(1,16))["contents"]["value"].startswith("N : nat")
     assert doc("codeAction",range=span(2,0,2),context={"diagnostics":[]})==[]
     close(2)
+    families=(examples/"generalize.no").read_text()
+    assert open_doc(families)==[]
+    row=next(i for i,line in enumerate(families.splitlines()) if line.startswith("applyAt :"))
+    view=doc("hover",position=pos(row,2))["contents"]["value"]
+    assert "{0 H : (pi (w arg0 : tm). (of arg0))}" in view,view
+    action,=doc("codeAction",range=span(row,0,2),context={"diagnostics":[]})
+    patches=action["edit"]["documentChanges"][0]["edits"]
+    assert len(patches)==1
+    assert change(2,[{"range":e["range"],"text":e["newText"]} for e in patches])==[]
+    close(2)
     data=(examples/"data.no").read_text()
     assert open_doc(data)==[]
     syms={s["name"]:s["detail"] for s in doc("documentSymbol")}
