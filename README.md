@@ -67,7 +67,7 @@ no=bazel-bin/no
 "$no" examples/imports.no
 "$no" examples/inline.no
 "$no" --draw --adaptive --trace-draws examples/bits.no
-"$no" examples/list-sudoku.no
+"$no" --proof examples/list-sudoku.no
 "$no" examples/linear.no
 "$no" examples/implicit.no
 "$no" examples/transpose.no
@@ -82,6 +82,7 @@ The last command compiles two expression trees and checks that the source
 and stack machine produce the same natural number. It prints the checked
 LF terms for replay.
 
+- [Three Sudoku derivations](RELATIONS.md#sudoku-three-ways) use lists, scalars and length-indexed vectors.
 - [Relational programs](RELATIONS.md) covers executable signatures, queries, arithmetic and sharing.
 - [Runtime specialization](JIT.md) explains how the Sudoku example gets permutation propagation.
 - [The structural compiler proof](examples/induction.no) uses the generated induction rule to lift compilation through equality of observations.

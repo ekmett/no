@@ -355,6 +355,17 @@ impl Parser {
         self.at += 1;
         Ok(s)
     }
+    fn question_name(&self) -> bool {
+        self.peek().starts_with('?') && self.peek().len() > 1
+    }
+    fn binder(&mut self) -> Result<String, String> {
+        if self.question_name() {
+            self.at += 1;
+            Ok(self.tokens[self.at - 1].text.clone())
+        } else {
+            self.name()
+        }
+    }
     fn atom(&mut self, k: &mut Kernel) -> Result<Id, String> {
         if self.markers.is_some()
             && self.peek() == "_"
@@ -370,26 +381,42 @@ impl Parser {
             self.expect(")")?;
             return Ok(a);
         }
-        if self.search {
-            if self.eat("[") {
-                let mut items = Vec::new();
-                let mut tail = k.symbol("[]".to_string());
-                if !self.eat("]") {
-                    loop {
-                        items.push(self.expr(k)?);
-                        if self.eat("|") {
-                            tail = self.expr(k)?;
-                            self.expect("]")?;
-                            break;
-                        }
-                        if self.eat("]") {
-                            break;
-                        }
-                        self.expect(",")?;
+        if self.eat("[") {
+            let mut items = Vec::new();
+            let constructors = if self.search {
+                None
+            } else {
+                Some(k.list_ops().ok_or("LF list literals require %use lists.")?)
+            };
+            let mut tail = if let Some((nil, _)) = constructors {
+                nil
+            } else {
+                k.symbol("[]".to_string())
+            };
+            if !self.eat("]") {
+                loop {
+                    items.push(self.expr(k)?);
+                    if self.eat("|") {
+                        tail = self.expr(k)?;
+                        self.expect("]")?;
+                        break;
                     }
+                    if self.eat("]") {
+                        break;
+                    }
+                    self.expect(",")?;
                 }
-                return Ok(Self::list(k, items, tail));
             }
+            if let Some((_, cons)) = constructors {
+                while let Some(h) = items.pop() {
+                    let cell = k.push(Node::App(cons, h));
+                    tail = k.push(Node::App(cell, tail));
+                }
+                return Ok(tail);
+            }
+            return Ok(Self::list(k, items, tail));
+        }
+        if self.search {
             if self.peek().starts_with('"') {
                 let s = self.peek();
                 let xs = s[1..s.len() - 1]
@@ -486,7 +513,16 @@ impl Parser {
             self.at += 1;
             return Ok(k.push(Node::Num(n)));
         }
-        let name = self.reference()?;
+        let name = if self.peek().starts_with('?')
+            && self.peek().len() > 1
+            && (self.free.is_some() || self.locals.iter().any(|(v, _)| v == self.peek()))
+        {
+            let text = self.peek().to_string();
+            self.at += 1;
+            text
+        } else {
+            self.reference()?
+        };
         for (i, (n, location)) in self.locals.iter().rev().enumerate() {
             if *n == name {
                 self.tokens[self.at - 1].local = *location;
@@ -497,7 +533,9 @@ impl Parser {
         if let Ok(id) = k.lookup(&resolved) {
             return Ok(id);
         }
-        if resolved.as_bytes()[0].is_ascii_uppercase() && !resolved.contains("::") {
+        if (resolved.as_bytes()[0].is_ascii_uppercase() || resolved.starts_with('?'))
+            && !resolved.contains("::")
+        {
             if let Some(free) = &mut self.free {
                 let at = self.at - 1;
                 let (m, first) = match free.iter().find(|&&(_, i)| self.tokens[i].text == resolved)
@@ -592,9 +630,9 @@ impl Parser {
                     return Err("expected quantity 0, 1 or w".to_string());
                 };
                 let first = self.at;
-                let mut names = vec![self.name()?];
-                while ident(self.peek()) {
-                    names.push(self.name()?);
+                let mut names = vec![self.binder()?];
+                while ident(self.peek()) || self.question_name() {
+                    names.push(self.binder()?);
                 }
                 self.expect(":")?;
                 let ty = self.expr(k)?;
@@ -628,7 +666,7 @@ impl Parser {
         if self.eat("fn") {
             let base = self.locals.len();
             loop {
-                let n = self.name()?;
+                let n = self.binder()?;
                 self.tokens[self.at - 1].local = Some(self.at - 1);
                 self.locals.push((n, Some(self.at - 1)));
                 if self.eat("=>") {
@@ -781,7 +819,7 @@ impl Parser {
                     continue;
                 }
                 let site = self.at;
-                let n = self.name()?;
+                let n = self.binder()?;
                 self.tokens[site].local = Some(site);
                 self.locals.push((n, Some(site)));
                 if hidden {
@@ -981,6 +1019,11 @@ impl Parser {
             return self.data(k);
         }
         if self.eat("%use") {
+            if self.eat("lists") {
+                self.expect(".")?;
+                k.lists()?;
+                return Ok("%use lists".to_string());
+            }
             self.expect("foundation")?;
             self.expect(".")?;
             k.foundation()?;

@@ -1,0 +1,5 @@
+# Checked constructors for bracket notation.
+%data list : type -> type where
+  nil : list A.
+  cons : A -o list A -o list A.
+%end.

@@ -97,11 +97,13 @@ pub struct Mark {
     fuel: usize,
     implicit: bool,
     quotient: Option<(Id, Id)>,
+    list_ops: Option<(Id, Id)>,
 }
 pub struct Kernel {
     constructors: HashMap<Id, data::Constructor>,
     eliminators: HashMap<Id, usize>,
     nodes: Vec<Node>,
+    loose: Vec<usize>,
     pub has_implicits: bool,
     names: Vec<String>,
     globals: HashMap<String, Id>,
@@ -114,6 +116,7 @@ pub struct Kernel {
     lt: Id,
     ne: Id,
     quotient: Option<(Id, Id)>,
+    list_ops: Option<(Id, Id)>,
 }
 impl Kernel {
     pub fn new(fuel: usize) -> Self {
@@ -121,6 +124,7 @@ impl Kernel {
             constructors: HashMap::new(),
             eliminators: HashMap::new(),
             nodes: vec![Kind, Type],
+            loose: vec![0, 0],
             has_implicits: false,
             names: Vec::new(),
             globals: HashMap::new(),
@@ -133,6 +137,7 @@ impl Kernel {
             lt: 0,
             ne: 0,
             quotient: None,
+            list_ops: None,
         };
         k.declare("nat", TYPE, None).unwrap();
         k.declare("Void", TYPE, None).unwrap();
@@ -154,11 +159,12 @@ impl Kernel {
             fuel: self.fuel,
             implicit: self.has_implicits,
             quotient: self.quotient,
+            list_ops: self.list_ops,
         }
     }
     pub fn rewind(&mut self, m: Mark) {
         self.context.clear();
-        self.nodes.truncate(m.nodes);
+        self.truncate(m.nodes);
         self.names.truncate(m.names);
         self.globals.retain(|_, id| *id < m.nodes);
         self.decls.retain(|id, _| *id < m.nodes);
@@ -167,12 +173,24 @@ impl Kernel {
         self.pool.rewind(m.values);
         self.has_implicits = m.implicit;
         self.quotient = m.quotient;
+        self.list_ops = m.list_ops;
         self.fuel = m.fuel;
     }
     // An error cannot replenish the per-document checking budget.
     pub fn discard_failed(&mut self, mut m: Mark) {
         m.fuel = self.fuel;
         self.rewind(m);
+    }
+    pub fn lists(&mut self) -> Result<(), String> {
+        if self.list_ops.is_none() {
+            let mut p = Parser::new(include_str!("lists.no"))?;
+            p.run(self, false)?;
+            self.list_ops = Some((self.lookup("nil")?, self.lookup("cons")?));
+        }
+        Ok(())
+    }
+    pub fn list_ops(&self) -> Option<(Id, Id)> {
+        self.list_ops
     }
     pub fn foundation(&mut self) -> Result<(), String> {
         if self.quotient.is_some() {
@@ -233,7 +251,7 @@ impl Kernel {
         let result = parser.run(self, false);
         self.fuel = fuel;
         self.context.clear();
-        self.nodes.truncate(nodes);
+        self.truncate(nodes);
         self.names.truncate(names);
         result
     }
@@ -244,8 +262,30 @@ impl Kernel {
         self.fuel -= 1;
         Ok(())
     }
+    fn truncate(&mut self, len: usize) {
+        self.nodes.truncate(len);
+        self.loose.truncate(len);
+    }
+    // One plus the largest escaping de Bruijn index. A symbol can still
+    // be solved by the elaborator, so its whole path must remain visible.
+    pub fn fixed_under(&self, t: Id, depth: usize) -> bool {
+        self.loose[t] <= depth
+    }
     pub fn push(&mut self, n: Node) -> Id {
         let id = self.nodes.len();
+        let loose = match n {
+            Symbol(_) => usize::MAX,
+            Var(i) => i.saturating_add(1),
+            Lam(_, b) => self.loose[b].saturating_sub(1),
+            Pi(_, a, b, _) => self.loose[a].max(self.loose[b].saturating_sub(1)),
+            Not(x) | Proj(_, x) | Inj(_, x) => self.loose[x],
+            App(f, x) | Pair(f, x) | With(f, x) | Cut(f, x) | Unpack(f, x) | Counter(f, x) => {
+                self.loose[f].max(self.loose[x])
+            }
+            Cases(x, l, r) => self.loose[x].max(self.loose[l]).max(self.loose[r]),
+            Kind | Type | Const | Num(_) | Decide => 0,
+        };
+        self.loose.push(loose);
         self.nodes.push(n);
         id
     }
@@ -306,7 +346,7 @@ impl Kernel {
     // With a replacement, remove one binder and substitute at depth. With
     // none, weaken all free indices by 'by'. Closed constants stay shared.
     fn rewrite(&mut self, t: Id, depth: usize, repl: Option<Id>, by: usize) -> Result<Id, String> {
-        if repl.is_none() && by == 0 {
+        if self.fixed_under(t, depth) || (repl.is_none() && by == 0) {
             return Ok(t);
         }
         self.tick()?;
@@ -704,7 +744,7 @@ impl Kernel {
         let fuel = std::mem::replace(&mut self.fuel, *left);
         let answer = run(self);
         *left = std::mem::replace(&mut self.fuel, fuel);
-        self.nodes.truncate(nodes);
+        self.truncate(nodes);
         self.names.truncate(names);
         self.pool.rewind(values);
         self.context.clear();
@@ -728,7 +768,7 @@ impl Kernel {
         let result = self.try_open(raw, expected, domains, grades);
         self.context.clear();
         if result.is_err() || expected.is_some() {
-            self.nodes.truncate(start);
+            self.truncate(start);
             self.names.truncate(names);
         }
         if self.fuel == 0 {

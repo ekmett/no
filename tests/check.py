@@ -296,6 +296,21 @@ for n in (1,2,3):
     a=[list(range(r*k, (r+1)*k)) for r in range(k)]
     compare_layout(f"blocks {n} {a} _", f"boxes {n} {a} _")
 assert run(layout+"%query blocks 2 [[1,2],[3,4]] _.") == ["no_answer"]
-assert run(layout + ls.replace("column ?rows","columns ?rows").replace("boxes 3","blocks 3")) == [solved]
+# Compare the independent search-only implementation against the
+# typed derivation above, using exactly the same public clue pattern.
+query = ls[ls.index("%query sudoku"):]
+alternative = """%rule board : columns ?rows ?cols -> blocks 3 ?rows ?blocks ->
+    each ?rows (permutation 9) -> each ?cols (permutation 9) ->
+    each ?blocks (permutation 9) -> sudoku ?rows.
+"""
+assert run(layout + alternative + query) == [solved]
+term, = run(ls,"--proof")
+assert term.startswith("%check (board {")
+assert term.count("(columnCons ") == 9 and term.count("(boxes3 ") == 1
+assert term.count("(bandCons ") == 9 and term.count("(eachCons ") == 27
+assert term.count("(perm9 ") == 27 and term.count("decide") == 27
+assert run(ls.replace("?rows","Rows").replace("?cols","Cols").replace("?blocks","Blocks"),
+           "--proof")==[term]
+assert run(ls.split("%query")[0] + term)[-1]=="ok %check"
 print("Source-defined columns and blocks: shapes, exact ordering and shared Sudoku cells passed")
 print(f"PASS: {runs} isolated source runs")

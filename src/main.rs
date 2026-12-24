@@ -354,6 +354,26 @@ fn run() -> Result<(), String> {
         String::new()
     };
     let mut program = parser.program;
+    // Built-in list operations and constraint names are fallbacks. Typed
+    // goals must dispatch to their declared constructors, including in
+    // callbacks. LT and NE are the kernel's own arithmetic predicates.
+    for name in [
+        "permutation",
+        "column",
+        "boxes",
+        "all_distinct",
+        "length",
+        "array",
+        "nth",
+        "between",
+        "mod",
+        "label",
+        "neq",
+    ] {
+        if kernel.declared(name) {
+            program.shadowed.insert(name.to_string());
+        }
+    }
     if walk.is_some() && program.queries.len() != 1 {
         return Err("bit search expects one query".to_string());
     }

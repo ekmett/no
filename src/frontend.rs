@@ -50,6 +50,8 @@ pub struct Query {
 }
 #[derive(Default)]
 pub struct Program {
+    // An LF declaration owns the name even before it has constructors.
+    pub shadowed: std::collections::HashSet<String>,
     pub candidates: Vec<crate::jit::Candidate>,
     pub permutations: HashMap<String, usize>,
     pub clauses: Vec<Clause>,
@@ -87,6 +89,17 @@ impl Frame {
             t = f;
         }
         args.reverse();
+        // Erase only the element parameter of the checked list constructors.
+        if let Some((nil, cons)) = k.list_ops() {
+            if t == nil && args.len() == 1 {
+                return Some(self.put(Term::Nil));
+            }
+            if t == cons && args.len() == 3 {
+                let h = self.lower(k, args[1])?;
+                let tail = self.lower(k, args[2])?;
+                return Some(self.put(Term::Cons(h, tail)));
+            }
+        }
         for x in &mut args {
             *x = self.lower(k, *x)?;
         }
@@ -222,6 +235,22 @@ impl Query {
                 Term::Num(n) => {
                     let wh = k.whnf(value)?;
                     matches!(k.node(wh),Node::Num(x) if x.same(*n))
+                }
+                Term::Nil => matches!((k.list_ops(),k.node(value)),
+                    (Some((nil,_)),Node::App(head,_)) if head==nil),
+                Term::Cons(first, tail) => {
+                    if let (Some((_, cons)), Node::App(cell, rest)) = (k.list_ops(), k.node(value))
+                    {
+                        if let Node::App(at, head) = k.node(cell) {
+                            stack.push((*first, head));
+                            stack.push((*tail, rest));
+                            matches!(k.node(at),Node::App(id,_) if id==cons)
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
                 }
                 Term::Call(name, args) => {
                     let mut h = value;

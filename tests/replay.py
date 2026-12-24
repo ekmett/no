@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory() as d:
     claim, proof = Path(d)/"original.no", Path(d)/"evidence.txt"
     assert "cannot conclude LF name Void" in verify(
         "%rule foo : Void. %query Void.", "%check foo : Void.", reject=True)
-    for name in ["transpose", "refute", "contra", "hypothetical", "sudoku", "vector-sudoku", "choose", "dependent", "evidence", "tensor"]:
+    for name in ["list-sudoku", "transpose", "refute", "contra", "hypothetical", "sudoku", "vector-sudoku", "choose", "dependent", "evidence", "tensor"]:
         src = (examples/(name+".no")).read_text()
         out = run(src,"--proof")
         assert verify(src,out).startswith("verified ")
@@ -65,6 +65,12 @@ with tempfile.TemporaryDirectory() as d:
                 out.replace("inl (negative)","inr (negative)",1),reject=True)
         if name=="sudoku":
             assert "source query" in verify(src.replace("_ _ _ _ _ 3 _ 8 5","_ _ _ _ _ 3 3 8 5"),out,reject=True)
+        if name=="list-sudoku":
+            assert "source query" in verify(src.replace("_,_,3,  _,8,5","_,_,3,  3,8,5"),out,reject=True)
+            verify(src,out.replace("columnCons","columnNil",1),reject=True)
+            verify(src,out.replace("bandCons","bandNil",1),reject=True)
+            verify(src,out.replace("eachCons","eachNil",1),reject=True)
+            verify(src,out.replace("decide","7",1),reject=True)
         if name=="vector-sudoku":
             verify(src.replace("(digits 5 _ _", "(digits 4 _ _"),out,reject=True)
     # An erased argument is still checked. The verifier must reject a

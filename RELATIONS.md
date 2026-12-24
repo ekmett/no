@@ -34,13 +34,39 @@ Each example solves the same 17-clue puzzle.
 
 | Example | Representation | Run |
 | --- | --- | --- |
-| [Lists](examples/list-sudoku.no) | Nested literals and a shared constraint on every row, column and box | `no examples/list-sudoku.no` |
+| [Lists](examples/list-sudoku.no) | Nested literals and a shared constraint on every row, column and box | `no --proof examples/list-sudoku.no` |
 | [Scalars](examples/sudoku.no) | One LF judgment with 81 natural arguments | `no --proof examples/sudoku.no` |
 | [Vectors](examples/vector-sudoku.no) | One board of type `vec 9 (vec 9 nat)` | `no --proof examples/vector-sudoku.no` |
 
-The list version uses a search rule and returns a nested list. The scalar
-and vector versions use checked constructors and can emit replayable LF
-certificates.
+All three can emit replayable LF certificates. The list example uses
+`%use lists.` and ordinary LF declarations for the layout, permutation
+and traversal judgments. Its final constructor reads
+
+```
+board :
+  column ?rows ?cols ->
+  boxes 3 ?rows ?blocks ->
+  each ?rows (permutation 9) ->
+  each ?cols (permutation 9) ->
+  each ?blocks (permutation 9) ->
+  sudoku ?rows.
+```
+
+In this signature `?rows`, `?cols` and `?blocks` are inferred erased
+parameters. Writing `Rows`, `Cols` and `Blocks` yields the same constructor.
+To inhabit `sudoku rows`, instantiate `board` with the three grids and
+supply five derivations. Search runs that rule backwards. It uses
+`columnCons` nine times, `boxes3` once and `eachCons` 27 times. The 27
+applications of `perm9` each supply a checked `decide` term for `Perm9`.
+
+```sh
+no --proof examples/list-sudoku.no > grid.proof
+no --verify-proof grid.proof examples/list-sudoku.no
+```
+
+The replay checker matches every given clue and checks every premise.
+It does not solve the puzzle again. The signature specializes the layout
+to nine rows and three-by-three boxes.
 
 [Layout relations](examples/layout.no) implements the same grouping in
 No. `peel` collects the first cell of every row and the remaining rows.
@@ -104,11 +130,12 @@ name, including `Void`, an imported family or a declared `pick`.
 Declarations in the opposite order also conflict. A search-only
 predicate can call a typed relation as a premise.
 
-[List Sudoku](examples/list-sudoku.no) uses `%rule board` to solve
-`sudoku ?rows` by running five subgoals on lists. The solver matches the
-conclusion after the last arrow against the query. The label `board`
-never appears in the query. [The compiler search](examples/certify.no)
-instead carries an evidence term in an output argument. The LF checker
+In [the bounded triangle example](examples/pythagoras.no), the query
+`triple _ _ 25` matches the conclusion of `%rule triangle`. Its premises
+bound both legs, order them and call `norm`. The second rule expands
+`norm` into arithmetic. These search labels also need no LF postulates.
+[The compiler search](examples/certify.no) carries an evidence term in
+an output argument. The LF checker
 checks that output in [a separate signature](examples/compiler.no).
 Neither search program can extend the signature it is checking against.
 

@@ -349,6 +349,14 @@ def run():
     assert replace(3,data.replace("  | on => off\n",""))[0]["message"].endswith("non-exhaustive case")
     assert replace(4,data)==[]
     close(4)
+    lists="%use lists.\nclaim : list nat -> type.\nkeep : claim ?xs -> claim ?xs."
+    assert open_doc(lists)==[]
+    assert doc("hover",position=pos(2,1))["contents"]["value"]=="keep : {0 ?xs : (list nat)} -> claim ?xs -> claim ?xs"
+    assert doc("definition",position=pos(2,28))==[{"uri":uri,"range":span(2,13,16)}]
+    assert replace(2,lists+"\nfact : claim [1, 2].")==[]
+    assert replace(3,lists.replace("%use lists.", ""))[0]["message"]
+    assert replace(4,lists)==[]
+    close(4)
     # Reuse of a checked %rule prefix must retain its reserved predicate.
     rule="%rule foo : pick 10.\n"
     assert open_doc(rule)==[]

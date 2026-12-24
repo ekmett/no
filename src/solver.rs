@@ -606,8 +606,10 @@ impl State {
         if program.fused(&name, args.len()) {
             return self.cells(&args, true, p);
         }
-        if let Some(out) = self.primitive(&name, &args, p) {
-            return out;
+        if !program.shadowed.contains(&name) {
+            if let Some(out) = self.primitive(&name, &args, p) {
+                return out;
+            }
         }
         if args.len() == 2 {
             if let Some(index) = self.index(args[0], p) {
@@ -701,6 +703,16 @@ impl State {
                 return Err("negative LF literal".to_string());
             }
             return Ok(p.show(n));
+        }
+        if self.reconstruct && matches!(self.heap[self.get(id)], Term::Nil | Term::Cons(_, _)) {
+            let List::Ready(items) = self.list(id) else {
+                return Err("certificate expects a closed list".to_string());
+            };
+            let mut parts = Vec::new();
+            for item in items {
+                parts.push(self.lf_term(item, p, depth + 1)?);
+            }
+            return Ok(format!("[{}]", parts.join(", ")));
         }
         let Term::Call(f, args) = &self.heap[self.get(id)] else {
             return Err("certificate expects a ground LF application".to_string());

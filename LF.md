@@ -10,6 +10,7 @@ period. Use `#` for comments.
 | `x = t.` | Infer a type and check a transparent definition |
 | `%contra g = f.` | Derive a structural refutation map and validate its cut equation |
 | `%synth f : A.` | Find a checked definition for the goal type |
+| `%use lists.` | Load the checked polymorphic list declaration and enable bracket notation in LF terms |
 | `%use foundation.` | Load the bundled equality, refinement and quotient interface |
 | `%check t : A.` | Check an explicit term |
 | `%norm t : A.` | Check a term and read back its normal form |
@@ -312,6 +313,32 @@ shows what that projection would imply.
 Compare the [kernel](src/lf.rs), [generated products](src/data.rs) and
 [foundation](src/foundation.no) with the [Lean sort model](formal/Kernel.lean).
 The model starts with classified shapes after substitution and conversion.
+
+## List judgments
+
+`%use lists.` checks [an ordinary data declaration](src/lists.no).
+`[a,b]` expands to `cons a (cons b nil)`. A pattern such as `[X|Xs]`
+uses the same constructor, with an explicit tail. The expected type
+can supply the element type of an empty list.
+
+```
+%use lists.
+head : list nat -> nat -> type.
+first : head [X|Xs] X.
+%query head [20,22] _.
+```
+
+`--proof` reconstructs a term headed by `first`. Query replay compares
+the original list pattern to the checked constructor applications,
+including the tail and repeated variables. The [Sudoku example](examples/list-sudoku.no)
+uses nested lists, with `board` taking five derivations.
+
+An undeclared `?name` in a signature uses the same inferred quantity-zero
+binder machinery as an uppercase variable. Use the same spelling for
+references to that parameter. In a search query `?name` still denotes a
+logic variable and each `_` introduces a fresh one. Ordinary LF relations
+called `column`, `boxes` or `permutation` select their own constructors
+before native solver operations of the same name.
 
 ## Implicit arguments
 

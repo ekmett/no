@@ -65,6 +65,23 @@ assert run(sig+fact+"%rule choose : pick ?n -> chosen ?n. %query chosen _.")==["
 run("map : type. %query map [] 0 [].", "undefined relation map")
 assert run("map : type. x : map. %query map.",flags=("--proof",))==["%check x : map."]
 
+lists = """%use lists.
+claim : list nat -> type.
+keep : claim [1,2].
+"""
+assert run(lists+"%query claim [1,_].", flags=("--proof",)) == ["%check keep : (claim [1, 2])."]
+run(lists+"%check [1,2] : list nat.")
+run(lists+"%check [[1,2], []] : list (list nat).")
+run(lists+"%check [1,nat] : list nat.", "type mismatch")
+run(lists+"%check [1|2] : list nat.", "type mismatch")
+run("nil : nat. %use lists.", "duplicate")
+run("foo : nat = [1].", "require %use lists")
+run(lists+"g : {0 ?xs : list nat} -> claim ?xs -> claim ?xs = fn ?xs h => h.")
+run(lists+"g : claim ?xs -> claim ?xs = fn h => h.")
+run(lists+"column : list nat -> list nat -> type. %query column [] [].", "undefined relation column")
+assert run(lists+"column : list nat -> list nat -> type. never : column [1] [2]. %query column [1] _.",
+           flags=("--proof",)) == ["%check never : (column [1] [2])."]
+
 # Grade zero suspends usage obligations throughout the argument, including
 # newly bound variables. No occurrence there consumes a live resource.
 erased = """%use foundation.

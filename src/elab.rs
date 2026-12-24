@@ -273,6 +273,9 @@ impl Elab<'_> {
         if Some(t) == map.avoid {
             return Err("occurs check in implicit argument".to_string());
         }
+        if self.k.fixed_under(t, under) {
+            return Ok(t);
+        }
         if let Some(h) = self.holes.get(&t).copied() {
             if let Some(v) = h.solution {
                 if map.params.is_empty() {
