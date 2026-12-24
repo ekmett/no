@@ -583,6 +583,18 @@ impl State {
             },
             _ => return Step::Error("expected a relation or an equation".to_string()),
         };
+        if name == "$values" {
+            for &v in &args {
+                if let Some(n) = self.num(v, p) {
+                    if p.negative(n) {
+                        return Step::Fail;
+                    }
+                } else {
+                    return Step::Wait;
+                }
+            }
+            return Step::Done;
+        }
         if program.fused(&name, args.len()) {
             return self.cells(&args, true, p);
         }

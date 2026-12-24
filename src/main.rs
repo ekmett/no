@@ -1,3 +1,4 @@
+mod air;
 mod anf;
 mod contra;
 mod editor;
@@ -20,6 +21,7 @@ mod usage;
 fn run() -> Result<(), String> {
     let mut path = String::new();
     let mut signature = None;
+    let mut arithmetic = None;
     let mut reconstruct = false;
     let mut witness = false;
     let mut show_anf = false;
@@ -29,8 +31,17 @@ fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     while let Some(s) = args.next() {
         match s.as_str() {
+            "--air" | "--air-witness" => {
+                let bits = args
+                    .next()
+                    .ok_or("expected AIR bit width".to_string())?
+                    .parse::<usize>()
+                    .map_err(|_| "invalid AIR bit width".to_string())?;
+                arithmetic = Some((bits, s == "--air-witness"));
+            }
             "--lsp" => return lsp::run(),
             "--help" | "-h" => {
+                println!("clank --air BITS FILE | clank --air-witness BITS FILE");
                 println!("clank --lsp   Run the language server over stdio");
                 println!(
                     "clank [--anf | --proof | --certify SIG.clank] [--witness] [--steps N] FILE"
@@ -79,6 +90,11 @@ fn run() -> Result<(), String> {
     if certify && (witness || show_anf || raw.trim_start().starts_with("CLANK1 ")) {
         return Err("proof output requires queries without diagnostic flags".to_string());
     }
+    if arithmetic.is_some()
+        && (certify || witness || show_anf || jit_proof || raw.trim_start().starts_with("CLANK1 "))
+    {
+        return Err("AIR export expects a standalone source query".to_string());
+    }
     if raw.trim_start().starts_with("CLANK1 ") {
         for line in raw.lines() {
             if !line.is_empty() {
@@ -93,7 +109,17 @@ fn run() -> Result<(), String> {
     } else {
         budget
     });
-    parser.run(&mut kernel, !certify && !show_anf && !jit_proof)?;
+    parser.run(
+        &mut kernel,
+        !certify && !show_anf && !jit_proof && arithmetic.is_none(),
+    )?;
+    if let Some((bits, private)) = arithmetic {
+        print!(
+            "{}",
+            air::compile(&parser.program, &mut kernel.pool, bits, private, budget)?
+        );
+        return Ok(());
+    }
     for (_, message) in &parser.reports {
         println!("ok {}", message);
     }

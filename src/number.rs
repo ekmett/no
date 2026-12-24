@@ -251,6 +251,15 @@ impl Pool {
         let n = Nat::parse(digits);
         self.signed(&n, minus)
     }
+    pub fn fits_bits(&self, n: Word, bits: usize) -> bool {
+        let magnitude = self.magnitude(n);
+        let limbs = magnitude.digits();
+        if limbs.is_empty() {
+            return true;
+        }
+        let width = (limbs.len() - 1) * 32 + 32 - limbs[limbs.len() - 1].leading_zeros() as usize;
+        width <= bits
+    }
     pub fn show(&self, n: Word) -> String {
         if let Some(x) = n.index_value() {
             return x.to_string();

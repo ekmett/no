@@ -1,0 +1,11 @@
+# A bounded arithmetic claim. Only the hypotenuse is supplied.
+%rule lengthSquared :
+  ?x * ?x + ?y * ?y = ?s ->
+  norm ?x ?y ?s.
+
+%rule triangle :
+  between 1 24 ?a -> between 1 24 ?b -> ?a < ?b ->
+  norm ?a ?b (?c * ?c) ->
+  triple ?a ?b ?c.
+
+%query triple _ _ 25.

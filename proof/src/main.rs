@@ -1,6 +1,7 @@
 // Optional proof of a completed Sudoku against independent public clues.
 // The only source of the completion is the Clank answer on stdin.
 // No zero-knowledge masking. The proof can reveal solution values.
+mod natural;
 use std::{
     fs,
     io::{self, Read},
@@ -154,13 +155,16 @@ impl Air for Sudoku {
         }
     }
 }
-struct Engine {
-    puzzle: Puzzle,
+struct Engine<A: Air<BaseField = B>> {
+    public: A::PublicInputs,
     opts: ProofOptions,
 }
-impl Prover for Engine {
+impl<A: Air<BaseField = B> + 'static> Prover for Engine<A>
+where
+    A::PublicInputs: Clone,
+{
     type BaseField = B;
-    type Air = Sudoku;
+    type Air = A;
     type Trace = TraceTable<B>;
     type HashFn = Hash;
     type VC = Tree;
@@ -169,9 +173,9 @@ impl Prover for Engine {
     type ConstraintCommitment<E: FieldElement<BaseField = B>> =
         DefaultConstraintCommitment<E, Hash, Tree>;
     type ConstraintEvaluator<'a, E: FieldElement<BaseField = B>> =
-        DefaultConstraintEvaluator<'a, Sudoku, E>;
-    fn get_pub_inputs(&self, _: &Self::Trace) -> Puzzle {
-        self.puzzle.clone()
+        DefaultConstraintEvaluator<'a, A, E>;
+    fn get_pub_inputs(&self, _: &Self::Trace) -> A::PublicInputs {
+        self.public.clone()
     }
     fn options(&self) -> &ProofOptions {
         &self.opts
@@ -196,7 +200,7 @@ impl Prover for Engine {
     }
     fn new_evaluator<'a, E: FieldElement<BaseField = B>>(
         &self,
-        a: &'a Sudoku,
+        a: &'a A,
         r: Option<AuxRandElements<E>>,
         c: winterfell::ConstraintCompositionCoefficients<E>,
     ) -> Self::ConstraintEvaluator<'a, E> {
@@ -257,6 +261,23 @@ fn same_grid_in_three_syntaxes() {
 fn main() {
     let args: Vec<_> = std::env::args().collect();
     assert_eq!(args.len(), 4, "expected prove|verify PUZZLE PROOF");
+    let opts = ProofOptions::new(
+        160,
+        32,
+        0,
+        FieldExtension::Cubic,
+        4,
+        7,
+        BatchingMethod::Linear,
+        BatchingMethod::Linear,
+    );
+    if matches!(args[1].as_str(), "prove-air" | "verify-air") {
+        if let Err(e) = natural::run(&args, opts) {
+            eprintln!("rejected: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let source = fs::read_to_string(&args[2]).unwrap();
     let clues: Vec<_> = source
         .bytes()
@@ -268,16 +289,6 @@ fn main() {
         .collect();
     assert_eq!(clues.len(), 81);
     let p = Puzzle { n: 9, clues };
-    let opts = ProofOptions::new(
-        160,
-        32,
-        0,
-        FieldExtension::Cubic,
-        4,
-        7,
-        BatchingMethod::Linear,
-        BatchingMethod::Linear,
-    );
     let data = match args[1].as_str() {
         "prove" => {
             let mut text = String::new();
@@ -286,8 +297,8 @@ fn main() {
                 eprintln!("expected one solved 9x9 grid");
                 std::process::exit(2);
             };
-            let e = Engine {
-                puzzle: p.clone(),
+            let e = Engine::<Sudoku> {
+                public: p.clone(),
                 opts: opts.clone(),
             };
             e.prove(p.trace(&grid)).unwrap().to_bytes()
