@@ -54,12 +54,27 @@ both : A -o B & B = fn x => <f x, g x>.
   The LF step budget covers one file. In a file with queries, LF checking uses the default budget and `--steps` applies to each search. Use trusted input. Very deep terms can
   exhaust the native stack.
 
-[The usage tape](src/usage.rs) interns applications by their demand edges
-and variable leaves by lexical level. Reverse sweeps add demand along
-shared paths and scale the argument by the function's grade. A binder
-checks and removes its coordinate. An additive pair delimits two sweeps
-and joins the summaries. Indices in types have zero computational demand.
-The implementation uses dense scratch space at delimiters.
+[Bidirectional checking](src/lf.rs) keeps a lexical telescope and a
+residual set of live linear hypotheses. Syntax uses de Bruijn indices.
+A variable at index `i` in a context of size `d` has level `d - 1 - i`.
+A live linear lookup removes that level from the set. Its entry in the
+telescope remains available to types, even under later binders. Checking
+returns the residual. Inference returns a type and the residual.
+
+The function passes its residual to a linear argument. An unrestricted
+argument starts with no outer linear hypotheses. Erased arguments and
+types can mention any in-scope variable without consuming it. Each
+additive alternative starts with the same resources and must leave the
+same residual. Leaving a lambda requires its linear input to be gone.
+
+For editor holes, [the usage tape](src/usage.rs) interns applications by
+their demand edges and variables by level. Reverse sweeps add demand
+along shared paths and scale each argument by its grade. A binder records
+and removes its coordinate. An additive pair joins two summaries.
+[Hole inference](src/elab.rs) compares the demands when the hole uses
+each variable zero times and once. Since the operations are coordinatewise,
+two traversals cover the whole context. The checker validates the filled
+declaration independently.
 
 ## Polymorphic families
 

@@ -2,7 +2,7 @@
 //! declaration only. Every result goes back through the explicit checker.
 //! A hole is an opaque symbol during conversion. The kernel rejects symbols.
 use crate::lf::{Binder, Id, Kernel, Node::*, KIND, NAT, TYPE, VOID};
-use crate::usage::Qty;
+use crate::usage::{Qty, Tape, Use};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy)]
@@ -94,7 +94,7 @@ pub fn inspect(
         enclosing: Vec::new(),
         goal: None,
     };
-    e.term(t, Some(ty))?;
+    let (term, _) = e.term(t, Some(ty))?;
     let mut g = e
         .goal
         .take()
@@ -104,17 +104,24 @@ pub fn inspect(
     for (i, dom) in g.domains.iter_mut().enumerate() {
         *dom = e.copy(*dom, i, i, None, true)?;
     }
-    // A single hole contributes independently in each coordinate. Compare
-    // the enclosing body's demand with that coordinate set to zero and one.
-    // This is a finite difference over quantities, including branch joins.
-    for (level, body) in std::mem::take(&mut e.enclosing) {
+    // Demand is coordinatewise, even across additive joins. Two sweeps
+    // suffice for the finite differences of every enclosing binder.
+    let mut tape = Tape::new();
+    let mut absent = HashMap::new();
+    let mut present = HashMap::new();
+    e.demand(term, 0, false, &mut tape, &mut absent)?;
+    e.demand(term, 0, true, &mut tape, &mut present)?;
+    for (level, binder) in e.enclosing {
         let budget = g.grades[level];
         if budget == Qty::Many {
             continue;
         }
-        let absent = e.demand(body, level, level + 1, Qty::Zero)?;
-        let present = e.demand(body, level, level + 1, Qty::One)?;
-        g.grades[level] = match (absent == budget, present == budget) {
+        let Some(&a) = absent.get(&binder) else {
+            // The entire binder occurs inside erased syntax.
+            g.grades[level] = Qty::Many;
+            continue;
+        };
+        g.grades[level] = match (a == budget, present[&binder] == budget) {
             (true, false) => Qty::Zero,
             (false, true) => Qty::One,
             (true, true) => Qty::Many,
@@ -125,43 +132,66 @@ pub fn inspect(
 }
 
 impl Elab<'_> {
-    fn demand(&mut self, t: Id, level: usize, d: usize, hole: Qty) -> Result<Qty, String> {
+    fn demand(
+        &mut self,
+        t: Id,
+        d: usize,
+        fill: bool,
+        tape: &mut Tape,
+        measured: &mut HashMap<Id, Qty>,
+    ) -> Result<Use, String> {
         self.k.tick()?;
         if Some(t) == self.focus {
-            return Ok(hole);
+            let mut u = 0;
+            if fill {
+                for level in 0..d {
+                    let v = tape.var(level);
+                    u = tape.app(u, Qty::One, v);
+                }
+            }
+            return Ok(u);
         }
         if let Some(h) = self.holes.get(&t).copied() {
-            if h.depth <= level {
-                return Ok(Qty::Zero);
-            }
             return self.demand(
                 h.solution.ok_or("ambiguous implicit demand".to_string())?,
-                level,
                 h.depth,
-                hole,
+                fill,
+                tape,
+                measured,
             );
         }
         Ok(match self.k.node(t) {
-            Var(i) if level + i + 1 == d => Qty::One,
-            Lam(_, b) => self.demand(b, level, d + 1, hole)?,
-            Proj(_, x) | Inj(_, x) => self.demand(x, level, d, hole)?,
-            Pair(x, y) => self
-                .demand(x, level, d, hole)?
-                .join(self.demand(y, level, d, hole)?),
-            Cases(x, l, r) => self.demand(x, level, d, hole)?.plus(
-                self.demand(l, level, d, hole)?
-                    .join(self.demand(r, level, d, hole)?),
-            ),
+            Var(i) => tape.var(d - 1 - i),
+            Lam(_, b) => {
+                let u = self.demand(b, d + 1, fill, tape, measured)?;
+                let (outer, actual) = tape.discharge(u, d);
+                measured.insert(t, actual);
+                outer
+            }
+            Proj(_, x) | Inj(_, x) => self.demand(x, d, fill, tape, measured)?,
+            Pair(x, y) => {
+                let l = self.demand(x, d, fill, tape, measured)?;
+                let r = self.demand(y, d, fill, tape, measured)?;
+                tape.alternatives(l, r, d)
+            }
+            Cases(x, l, r) => {
+                let u = self.demand(x, d, fill, tape, measured)?;
+                let left = self.demand(l, d, fill, tape, measured)?;
+                let right = self.demand(r, d, fill, tape, measured)?;
+                let arms = tape.alternatives(left, right, d);
+                tape.app(u, Qty::One, arms)
+            }
             App(f, x) | Counter(x, f) | Cut(f, x) => {
                 let q = self.weights.get(&t).copied().unwrap_or(Qty::One);
-                let u = self.demand(f, level, d, hole)?;
+                let u = self.demand(f, d, fill, tape, measured)?;
                 if q == Qty::Zero {
                     u
                 } else {
-                    u.plus(q.scale(self.demand(x, level, d, hole)?))
+                    let v = self.demand(x, d, fill, tape, measured)?;
+                    tape.app(u, q, v)
                 }
             }
-            _ => Qty::Zero,
+            _ => 0,
         })
     }
 
@@ -426,14 +456,15 @@ impl Elab<'_> {
                     self.scope.push((name, q));
                 }
                 let (body, _) = self.term(b, Some(c))?;
+                let lambda = self.k.push(Lam(name, body));
                 if self.focus.is_some() {
                     self.scope.pop();
                     if before && self.goal.is_some() {
-                        self.enclosing.push((d, body));
+                        self.enclosing.push((d, lambda));
                     }
                 }
                 self.locals.pop();
-                (self.k.push(Lam(name, body)), want.unwrap())
+                (lambda, want.unwrap())
             }
             Pi(q, a, b, vis) => {
                 let (dom, _) = self.term(a, None)?;

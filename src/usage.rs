@@ -126,17 +126,9 @@ impl Tape {
         }
         self.summary(&left)
     }
-    pub fn bind(&mut self, body: Use, depth: usize, q: Qty, name: &str) -> Result<Use, String> {
+    pub fn discharge(&mut self, body: Use, depth: usize) -> (Use, Qty) {
         let mut uses = self.sweep(body, depth + 1);
         let actual = uses.pop().unwrap();
-        if q != Many && actual != q {
-            return Err(format!(
-                "binder {} requires {}, inferred {}",
-                name,
-                q.name(),
-                actual.name()
-            ));
-        }
-        Ok(self.summary(&uses))
+        (self.summary(&uses), actual)
     }
 }

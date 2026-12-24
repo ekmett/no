@@ -87,7 +87,7 @@ pub fn derive(k: &mut Kernel, forward: Id) -> Result<Id, String> {
 }
 pub fn validate(k: &mut Kernel, forward: Id, backward: Id, ty: Id) -> Result<(), String> {
     let n = k.push(Var(0));
-    k.check(backward, ty, true)?;
+    k.check_closed(backward, ty, true)?;
 
     // x : dom, n : Not cod |- cut (forward x) n = cut x (backward n).
     let x = k.push(Var(1));

@@ -194,7 +194,7 @@ impl Problem {
     }
     fn answer(&self, k: &mut Kernel, s: &State) -> Result<String, String> {
         let term = self.build(k, s, self.root, &mut Vec::new())?;
-        k.check(term, self.ty, true)?;
+        k.check_closed(term, self.ty, true)?;
         crate::synth::display(k, term)
     }
     // For two inhabitants, replay just their head choices and exhibit one

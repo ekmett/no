@@ -33,7 +33,7 @@ pub fn search(k: &mut Kernel, objects: &[Id], ty: Id) -> Result<Suggestion, Stri
     };
     let text = s.display(raw)?;
     let term = crate::elab::elaborate(s.k, &HashSet::new(), raw, Some(ty))?;
-    s.k.check(term, ty, true)?;
+    s.k.check_closed(term, ty, true)?;
     Ok(Suggestion { term, text })
 }
 
@@ -50,7 +50,7 @@ pub fn short_trace(k: &mut Kernel, objects: &[Id], ty: Id) -> Result<String, Str
         .solve(ty, true, false, 0)?
         .ok_or("no winner in short synthesis".to_string())?;
     let term = crate::elab::elaborate(s.k, &HashSet::new(), raw, Some(ty))?;
-    s.k.check(term, ty, true)?;
+    s.k.check_closed(term, ty, true)?;
     Ok(s.trace.unwrap())
 }
 
@@ -108,7 +108,10 @@ impl Search<'_> {
         name
     }
     fn test(&mut self, t: Id, want: Option<Id>) -> Result<Option<Id>, String> {
-        self.k.probe(t, want, &self.domains, &self.grades)
+        Ok(self
+            .k
+            .probe(t, want, &self.domains, &self.grades)?
+            .and_then(|(ty, rest)| if rest.empty() { Some(ty) } else { None }))
     }
     fn values(&mut self) -> Vec<Id> {
         let mut atoms = Vec::new();

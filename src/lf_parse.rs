@@ -466,7 +466,7 @@ impl Parser {
         self.expect(":")?;
         let ty = self.expr(&mut k)?;
         let ty = self.elaborate(&mut k, ty, None)?;
-        k.check(ty, TYPE, false)?;
+        k.check_closed(ty, TYPE, false)?;
         self.expect("=")?;
         let marker = k.symbol("_".to_string());
         self.marker = Some((hole, marker));
@@ -485,7 +485,7 @@ impl Parser {
         let t = self.expr(k)?;
         self.expect(".")?;
         let v = self.elaborate(k, t, Some(ty))?;
-        k.check(v, ty, true)?;
+        k.check_closed(v, ty, true)?;
         Ok(v)
     }
     pub fn decl(&mut self, k: &mut Kernel) -> Result<String, String> {
@@ -565,7 +565,7 @@ impl Parser {
             let raw = self.expr(k)?;
             self.expect(".")?;
             let a = self.elaborate(k, raw, None)?;
-            k.check(a, TYPE, false)?;
+            k.check_closed(a, TYPE, false)?;
             let (v, text) = if let Some(proof) = replay {
                 (proof.assignment(k, &name, a)?, "replayed".to_string())
             } else {
@@ -594,7 +594,7 @@ impl Parser {
             let a = self.expr(k)?;
             self.expect(".")?;
             let a = self.elaborate(k, a, Some(TYPE))?;
-            k.check(a, TYPE, false)?;
+            k.check_closed(a, TYPE, false)?;
             let v = if let Some(proof) = replay {
                 let value = proof.assignment(k, &name, a)?;
                 let Node::Counter(n, _) = k.node(value) else {
@@ -611,7 +611,7 @@ impl Parser {
                     .push_str(&format!("{} = {}.\n", name, k.render(found, 8)));
                 found
             };
-            k.check(v, a, true)?;
+            k.check_closed(v, a, true)?;
             k.declare(&name, a, Some(v))?;
             return Ok(format!("%find {} = {}", name, k.render(v, 8)));
         }
@@ -623,7 +623,7 @@ impl Parser {
             let a = self.elaborate(k, a, None)?;
             let sort = k.classify(a)?;
             let v = self.elaborate(k, v, Some(a))?;
-            k.check(v, a, sort != KIND)?;
+            k.check_closed(v, a, sort != KIND)?;
             return Ok("%check".to_string());
         }
         let name = self.name()?;
@@ -637,7 +637,7 @@ impl Parser {
             let value = if self.eat("=") {
                 let v = self.expr(k)?;
                 let v = self.elaborate(k, v, Some(a))?;
-                k.check(v, a, sort != KIND)?;
+                k.check_closed(v, a, sort != KIND)?;
                 Some(v)
             } else {
                 None
@@ -684,7 +684,7 @@ impl Parser {
         if !self.peek().is_empty() {
             return Err("expected a single final synthesis directive".to_string());
         }
-        k.check(a, TYPE, false)?;
+        k.check_closed(a, TYPE, false)?;
         if let Export::Linear(path) = mode {
             if !self.objects.is_empty() {
                 return Err("linear uniqueness requires a constant-free signature".to_string());
@@ -770,10 +770,10 @@ pub fn replay(source: &str, certificate: &str, budget: usize) -> Result<usize, S
         let claim = proof.expr(&mut k)?;
         proof.expect(".")?;
         let goal = proof.elaborate(&mut k, claim, None)?;
-        k.check(goal, TYPE, false)?;
+        k.check_closed(goal, TYPE, false)?;
         q.matches_claim(&mut k, goal)?;
         let term = proof.elaborate(&mut k, v, Some(goal))?;
-        k.check(term, goal, true)?;
+        k.check_closed(term, goal, true)?;
         total += 1;
     }
     if !proof.peek().is_empty() {

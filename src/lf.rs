@@ -3,8 +3,8 @@
 //! terms before reduction so typing and resource checking see the original uses.
 use crate::lf_parse::Parser;
 use crate::number::{Pool, Word};
-use crate::usage::{Qty, Tape, Use};
-use std::collections::HashMap;
+use crate::usage::Qty;
+use std::collections::{HashMap, HashSet};
 
 pub type Id = usize;
 pub const KIND: Id = 0;
@@ -44,14 +44,41 @@ pub enum Node {
 }
 use Node::*;
 
+// The lexical telescope is stable, including under substitution. The
+// residual tracks only the still available linear hypotheses. Lookup
+// physically removes a key. Erased checking only uses the telescope.
+#[derive(Clone)]
+pub struct Residual {
+    live: bool,
+    linear: HashSet<usize>,
+}
+impl Residual {
+    fn new(live: bool) -> Self {
+        Self {
+            live,
+            linear: HashSet::new(),
+        }
+    }
+    pub fn empty(&self) -> bool {
+        self.linear.is_empty()
+    }
+    pub fn available(&self, level: usize) -> bool {
+        self.linear.contains(&level)
+    }
+}
+
+struct Local {
+    ty: Id,
+    grade: Qty,
+    name: Option<usize>,
+}
 pub struct Kernel {
     nodes: Vec<Node>,
     pub has_implicits: bool,
     names: Vec<String>,
     globals: HashMap<String, Id>,
     decls: HashMap<Id, (Id, Option<Id>)>,
-    context: Vec<Id>,
-    tape: Tape,
+    context: Vec<Local>,
     pub pool: Pool,
     fuel: usize,
     add: Id,
@@ -69,7 +96,6 @@ impl Kernel {
             globals: HashMap::new(),
             decls: HashMap::new(),
             context: Vec::new(),
-            tape: Tape::new(),
             pool: Pool::new(),
             fuel,
             add: 0,
@@ -535,7 +561,7 @@ impl Kernel {
         expected: Option<Id>,
         domains: &[Id],
         grades: &[Qty],
-    ) -> Result<Option<Id>, String> {
+    ) -> Result<Option<(Id, Residual)>, String> {
         let start = self.nodes.len();
         let names = self.names.len();
         let result = self.try_open(raw, expected, domains, grades);
@@ -555,40 +581,77 @@ impl Kernel {
         expected: Option<Id>,
         domains: &[Id],
         grades: &[Qty],
-    ) -> Result<Id, String> {
-        let term = crate::elab::in_context(
-            self,
-            &std::collections::HashSet::new(),
-            raw,
-            expected,
-            domains,
-        )?;
-        self.context.extend_from_slice(domains);
-        let (ty, mut used) = if let Some(a) = expected {
-            (a, self.check(term, a, true)?)
-        } else {
-            self.infer(term, true)?
-        };
-        for (i, &q) in grades.iter().enumerate().rev() {
-            used = self.tape.bind(used, i, q, "local")?;
+    ) -> Result<(Id, Residual), String> {
+        let term = crate::elab::in_context(self, &HashSet::new(), raw, expected, domains)?;
+        let mut env = Residual::new(true);
+        for (i, (&ty, &grade)) in domains.iter().zip(grades).enumerate() {
+            self.context.push(Local {
+                ty,
+                grade,
+                name: None,
+            });
+            if grade == Qty::One {
+                env.linear.insert(i);
+            }
         }
-        Ok(ty)
+        if let Some(a) = expected {
+            Ok((a, self.check(term, a, env)?))
+        } else {
+            self.infer(term, env)
+        }
+    }
+
+    fn label(&self, level: usize) -> &str {
+        match self.context[level].name {
+            Some(i) => self.names[i].as_str(),
+            None => "local",
+        }
+    }
+    fn agree(&self, left: Residual, right: Residual) -> Result<Residual, String> {
+        if left.linear != right.linear {
+            let i = (0..self.context.len())
+                .find(|&i| left.available(i) != right.available(i))
+                .unwrap();
+            return Err(format!(
+                "binder {} requires 1, inferred many: additive branches leave different resources",
+                self.label(i)
+            ));
+        }
+        Ok(left)
+    }
+
+    // Only a linear argument inherits its caller's linear resources.
+    // An unrestricted argument can still introduce its own local linear
+    // binders. An erased argument cannot consume any computational input.
+    fn argument(&mut self, t: Id, ty: Id, q: Qty, env: Residual) -> Result<Residual, String> {
+        if q == Qty::One {
+            return self.check(t, ty, env);
+        }
+        self.check(t, ty, Residual::new(env.live && q == Qty::Many))?;
+        Ok(env)
+    }
+    pub fn check_closed(&mut self, t: Id, a: Id, live: bool) -> Result<(), String> {
+        let rest = self.check(t, a, Residual::new(live))?;
+        if !rest.empty() {
+            return Err("remaining linear assumptions".to_string());
+        }
+        Ok(())
     }
     pub fn infer_definition(&mut self, t: Id) -> Result<(Id, Id), String> {
         // Infer in the erased phase to discover the sort, then enforce all
         // local usage obligations when defining a computational object.
-        let (ty, _) = self.infer(t, false)?;
+        let (ty, _) = self.infer(t, Residual::new(false))?;
         if ty == KIND {
             return Err("a kind cannot be a definition body".to_string());
         }
         let sort = self.classify(ty)?;
         if sort == TYPE {
-            self.check(t, ty, true)?;
+            self.check_closed(t, ty, true)?;
         }
         Ok((ty, sort))
     }
     pub fn classify(&mut self, t: Id) -> Result<Id, String> {
-        let (a, _) = self.infer(t, false)?;
+        let (a, _) = self.infer(t, Residual::new(false))?;
         let sort = self.whnf(a)?;
         if sort == TYPE || sort == KIND {
             Ok(sort)
@@ -596,57 +659,65 @@ impl Kernel {
             Err("expected LF type or kind".to_string())
         }
     }
-    pub fn check(&mut self, t: Id, a: Id, live: bool) -> Result<Use, String> {
+    fn check(&mut self, t: Id, a: Id, mut env: Residual) -> Result<Residual, String> {
         self.tick()?;
         let expected = self.whnf(a)?;
         match (self.nodes[t], self.nodes[expected]) {
             (Inj(left, x), _) => {
                 let (a, b) = self.sum_parts(expected)?;
-                self.check(x, if left { a } else { b }, live)
+                self.check(x, if left { a } else { b }, env)
             }
             (Cases(x, l, r), _) => {
-                let (ty, u) = self.infer(x, live)?;
+                let (ty, rest) = self.infer(x, env)?;
                 let (a, b) = self.sum_parts(ty)?;
                 let lt = self.arrow(a, expected)?;
                 let rt = self.arrow(b, expected)?;
-                let lu = self.check(l, lt, live)?;
-                let ru = self.check(r, rt, live)?;
-                let arms = self.tape.alternatives(lu, ru, self.context.len());
-                Ok(self.tape.app(u, Qty::One, arms))
+                let left = self.check(l, lt, rest.clone())?;
+                let right = self.check(r, rt, rest)?;
+                self.agree(left, right)
             }
             (Decide, _) => {
                 if self.decide(expected)? {
-                    Ok(0)
+                    Ok(env)
                 } else {
                     Err("arithmetic evidence has the wrong polarity".to_string())
                 }
             }
             (Counter(x, n), _) => {
                 let (q, dom, cod) = self.negative_product(expected)?;
-                let ux = self.check(x, dom, live && q != Qty::Zero)?;
+                let rest = self.argument(x, dom, q, env)?;
                 let instance = self.subst(cod, x)?;
                 let negative = self.push(Not(instance));
-                let un = self.check(n, negative, live)?;
-                Ok(self.tape.app(un, q, ux))
+                self.check(n, negative, rest)
             }
             (Lam(name, b), Pi(q, dom, cod, _)) => {
-                self.context.push(dom);
-                let body = self.check(b, cod, live)?;
-                self.context.pop();
-                if live {
-                    self.tape
-                        .bind(body, self.context.len(), q, &self.names[name])
-                } else {
-                    Ok(0)
+                let level = self.context.len();
+                self.context.push(Local {
+                    ty: dom,
+                    grade: q,
+                    name: Some(name),
+                });
+                if env.live && q == Qty::One {
+                    env.linear.insert(level);
                 }
+                let body = self.check(b, cod, env);
+                self.context.pop();
+                let rest = body?;
+                if rest.available(level) {
+                    return Err(format!(
+                        "binder {} requires 1, inferred 0: unused at scope exit",
+                        self.names[name]
+                    ));
+                }
+                Ok(rest)
             }
             (Pair(x, y), With(left, right)) => {
-                let i = self.check(x, left, live)?;
-                let j = self.check(y, right, live)?;
-                Ok(self.tape.alternatives(i, j, self.context.len()))
+                let rest = self.check(x, left, env.clone())?;
+                let other = self.check(y, right, env)?;
+                self.agree(rest, other)
             }
             _ => {
-                let (actual, u) = self.infer(t, live)?;
+                let (actual, rest) = self.infer(t, env)?;
                 if !self.equal(actual, expected)? {
                     return Err(format!(
                         "type mismatch: expected {}, inferred {}",
@@ -654,51 +725,69 @@ impl Kernel {
                         self.render(actual, 10)
                     ));
                 }
-                Ok(u)
+                Ok(rest)
             }
         }
     }
-    fn infer(&mut self, t: Id, live: bool) -> Result<(Id, Use), String> {
+    fn infer(&mut self, t: Id, mut env: Residual) -> Result<(Id, Residual), String> {
         self.tick()?;
         match self.nodes[t] {
             Inj(_, _) | Cases(_, _, _) => Err("sum term requires an expected type".to_string()),
             Counter(_, _) | Decide => Err("evidence requires an expected type".to_string()),
             Symbol(_) => Err("search term outside a rule or query".to_string()),
             Kind => Err("invalid kind".to_string()),
-            Type => Ok((KIND, 0)),
-            Const => Ok((self.decls[&t].0, 0)),
-            Num(_) => Ok((NAT, 0)),
+            Type => Ok((KIND, env)),
+            Const => Ok((self.decls[&t].0, env)),
+            Num(_) => Ok((NAT, env)),
             Var(i) => {
                 let level = self.context.len() - i - 1;
-                let a = self.rewrite(self.context[level], 0, None, i + 1)?;
-                Ok((a, if live { self.tape.var(level) } else { 0 }))
+                let local = &self.context[level];
+                if env.live {
+                    match local.grade {
+                        Qty::One if !env.linear.remove(&level) => {
+                            return Err(format!(
+                            "binder {} requires 1, inferred many: unavailable at this occurrence",
+                            self.label(level)
+                        ))
+                        }
+                        Qty::Zero => {
+                            return Err(format!(
+                                "binder {} requires 0, inferred 1: erased variable in live term",
+                                self.label(level)
+                            ))
+                        }
+                        _ => (),
+                    }
+                }
+                let a = self.rewrite(local.ty, 0, None, i + 1)?;
+                Ok((a, env))
             }
             Pi(q, dom, cod, _) => {
-                // Polymorphism over object types. The sort of the body
-                // classifies the product, including an object-level forall.
-                // No arbitrary kinds or runtime type arguments.
                 if dom == TYPE {
                     if q != Qty::Zero {
                         return Err("type parameters must have quantity 0".to_string());
                     }
                 } else if q == Qty::Zero {
-                    // An erased motive may be a type family (e.g. Nat -> type).
                     self.classify(dom)?;
                 } else {
-                    self.check(dom, TYPE, false)?;
+                    self.check_closed(dom, TYPE, false)?;
                 }
-                self.context.push(dom);
-                let sort = self.classify(cod)?;
+                self.context.push(Local {
+                    ty: dom,
+                    grade: Qty::Zero,
+                    name: None,
+                });
+                let sort = self.classify(cod);
                 self.context.pop();
-                Ok((sort, 0))
+                Ok((sort?, env))
             }
             App(f, x) => {
-                let (fty, u) = self.infer(f, live)?;
+                let (fty, rest) = self.infer(f, env)?;
                 let ty = self.whnf(fty)?;
                 if let Pi(q, dom, cod, _) = self.nodes[ty] {
-                    let v = self.check(x, dom, live && q != Qty::Zero)?;
+                    let remaining = self.argument(x, dom, q, rest)?;
                     let result = self.subst(cod, x)?;
-                    Ok((result, self.tape.app(u, q, v)))
+                    Ok((result, remaining))
                 } else {
                     Err(format!(
                         "application expects a function, found {}",
@@ -708,39 +797,36 @@ impl Kernel {
             }
             Lam(_, _) => Err("lambda requires an expected pi type".to_string()),
             With(a, b) => {
-                self.check(a, TYPE, false)?;
-                self.check(b, TYPE, false)?;
-                Ok((TYPE, 0))
+                self.check_closed(a, TYPE, false)?;
+                self.check_closed(b, TYPE, false)?;
+                Ok((TYPE, env))
             }
             Pair(a, b) => {
-                let (x, i) = self.infer(a, live)?;
-                let (y, j) = self.infer(b, live)?;
-                self.check(x, TYPE, false)?;
-                self.check(y, TYPE, false)?;
-                Ok((
-                    self.push(With(x, y)),
-                    self.tape.alternatives(i, j, self.context.len()),
-                ))
+                let (x, left) = self.infer(a, env.clone())?;
+                let (y, right) = self.infer(b, env)?;
+                self.check_closed(x, TYPE, false)?;
+                self.check_closed(y, TYPE, false)?;
+                let rest = self.agree(left, right)?;
+                Ok((self.push(With(x, y)), rest))
             }
             Proj(l, a) => {
-                let (ty, u) = self.infer(a, live)?;
+                let (ty, rest) = self.infer(a, env)?;
                 let p = self.whnf(ty)?;
                 if let With(x, y) = self.nodes[p] {
-                    Ok((if l { x } else { y }, u))
+                    Ok((if l { x } else { y }, rest))
                 } else {
                     Err("projection expects an additive pair".to_string())
                 }
             }
             Not(a) => {
-                self.check(a, TYPE, false)?;
-                Ok((TYPE, 0))
+                self.check_closed(a, TYPE, false)?;
+                Ok((TYPE, env))
             }
             Cut(a, b) => {
-                let (ty, u) = self.infer(a, live)?;
-                self.check(ty, TYPE, false)?;
+                let (ty, rest) = self.infer(a, env)?;
+                self.check_closed(ty, TYPE, false)?;
                 let dual = self.push(Not(ty));
-                let v = self.check(b, dual, live)?;
-                Ok((VOID, self.tape.app(u, Qty::One, v)))
+                Ok((VOID, self.check(b, dual, rest)?))
             }
         }
     }

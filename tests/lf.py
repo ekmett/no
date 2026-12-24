@@ -107,7 +107,8 @@ print("Refutation: independent terms, checked search, scope, witness quantity an
 
 law = (examples / "compiler.clank").read_text()
 assert "ok run" in run(law)
-run(law.replace("x (y (ADD k))", "y (x (ADD k))"), "type mismatch")
+run(law.replace("=> x (y (ADD k))", "=> y (x (ADD k))"), "type mismatch")
+run(law.replace("fst (hx (y (ADD k))", "fst (hy (x (ADD k))"), "unavailable at this occurrence")
 run(law.replace("x (y (ADD k))", "x (y k)"), "type mismatch")
 run(law.replace("Correct 42 sample", "Correct 43 sample"), "type mismatch")
 run(law.replace("PUSH 20 (PUSH 22", "PUSH 22 (PUSH 20"), "type mismatch")
@@ -258,7 +259,8 @@ definition = library + "transpose : " + goal.strip()[:-1] + " = " + answer + "."
 run(definition + "%check transpose 2 3 Nat : vec 2 (vec 3 Nat) -o vec 3 (vec 2 Nat).")
 run(definition + "%check transpose 0 3 Nat : vec 0 (vec 3 Nat) -o vec 3 (vec 0 Nat).")
 run(definition + "%check transpose 2 3 Nat : vec 2 (vec 3 Nat) -o vec 2 (vec 3 Nat).", "type mismatch")
-run(definition.replace("replicate m nil", "replicate n nil"), "type mismatch")
+run(definition.replace("replicate m nil", "replicate n nil"), "erased variable in live term")
+run(definition.replace("replicate m nil", "replicate 3 nil"), "type mismatch")
 assert run(transpose.replace("vec m (vec n a).","vec n (vec m a)."))[-1].endswith("fn x => x")
 run(transpose.replace("(w m : Nat)","(0 m : Nat)"), "unresolved")
 run(library.split("replicate :")[0] + "%synth t : "+goal, "unresolved")
@@ -410,7 +412,7 @@ digit=(examples/"refinement.clank").read_text()
 assert run(digit)[-1]=="ok again"
 for n in (0,10,2**300):
     run(digit.replace("DigitOK 7 decide", f"DigitOK {n} decide"),"wrong polarity")
-run(digit + "bad : Digit -o DigitOK 7 = fn d => d (DigitOK 7) (fn x h => h).","type mismatch")
+run(digit + "bad : Digit -o DigitOK 7 = fn d => d (DigitOK 7) (fn x h => h).","erased variable in live term")
 run(digit + "bad : Digit -o Nat = fn d => d Nat (fn x h => add x x).","inferred many")
 run(digit + "bad : Digit -o Nat = fn d => d Nat (fn x h => 0).","inferred 0")
 run(digit + "%check refl Nat 8 : Eq Nat (readDigit seven) 8.", "type mismatch")
