@@ -81,7 +81,7 @@ choose an argument order for [exchange](examples/exchange.no).
 ```sh
 s=examples/exchange.no
 "$c" --term-air "$s" > exchange.air
-for seed in 0 1; do
+for seed in 0 5; do
   "$c" --proof --luby 32 --weight y=3 --seed "$seed" "$s" > "$seed.proof"
   "$c" --verify-proof "$seed.proof" "$s"
   "$c" --term-witness "$seed.proof" "$s" |
@@ -90,7 +90,7 @@ for seed in 0 1; do
 done
 ```
 
-Seed 0 gives `f y x` and seed 1 gives `f x y`. Both proofs use the same
+Seed 0 gives `f y x` and seed 5 gives `f x y`. Both proofs use the same
 public statement. The seeds, weights, restart limits and failed attempts
 are outside the verifier. A claim about the search order requires a
 separate relation.

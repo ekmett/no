@@ -898,6 +898,9 @@ impl Parser {
             finite: true,
             weights: Default::default(),
             seed: 0,
+            adaptive: false,
+            mutate: false,
+            log: false,
         };
         let mut solution = None;
         let mut pool = crate::number::Pool::new();

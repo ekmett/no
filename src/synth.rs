@@ -117,7 +117,7 @@ pub fn walk(
         mode,
         &mut pool,
         budget,
-        !proof && !matches!(mode.mode, crate::decoder::Mode::Luby(_)),
+        !proof && matches!(mode.mode, crate::decoder::Mode::Tree(_)),
         proof.then_some(header.as_str()),
         |d, p, left| {
             k.trial(left, |k| {

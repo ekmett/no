@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory() as temp:
     # outcomes must compile to one public statement with distinct traces.
     exchange=(examples/"exchange.no").read_text()
     trials=[]
-    for seed,suffix in [("0","f y x."),("1","f x y.")]:
+    for seed,suffix in [("0","f y x."),("5","f x y.")]:
         src.write_text(exchange)
         winner=run(c,"--luby","32","--weight","y=3","--seed",seed,"--proof",src).decode()
         assert winner.strip().endswith(suffix)

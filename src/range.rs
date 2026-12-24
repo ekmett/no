@@ -110,7 +110,7 @@ impl Range {
 
     // Reconstruct the global dyadic endpoints only for display. A middle
     // half shift defers the complement of the next emitted leading bit.
-    pub fn endpoint(&self, bits: &[u8], upper: bool) -> String {
+    pub fn bound(&self, bits: &[u8], upper: bool) -> Option<Vec<u8>> {
         let v = if upper { self.high - 1 } else { self.low };
         let mut out = bits[..self.emitted].to_vec();
         let first = if v < HALF { b'0' } else { b'1' };
@@ -126,14 +126,18 @@ impl Range {
             while out.last() == Some(&b'1') {
                 out.pop();
             }
-            let Some(last) = out.last_mut() else {
-                return "0b1".to_string();
-            };
+            let last = out.last_mut()?;
             *last = b'1';
         }
         while out.last() == Some(&b'0') {
             out.pop();
         }
+        Some(out)
+    }
+    pub fn endpoint(&self, bits: &[u8], upper: bool) -> String {
+        let Some(out) = self.bound(bits, upper) else {
+            return "0b1".to_string();
+        };
         if out.is_empty() {
             return "0b0".to_string();
         }

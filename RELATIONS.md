@@ -136,13 +136,24 @@ The printed interval is the full path's share, which may be wider than
 the prefix. `--bits -` supplies no bits. Only genuinely ambiguous decisions
 read bits. Equal branch weights do not imply equal solution weights.
 
-`--bit-depth K` expands binary prefixes breadth first. Each probe executes
-one path with its own unification state. A long deterministic stretch can
-yield to another prefix and restart with a larger quantum. All probes
-share the `--steps` budget. A trie records finished choice paths so
-multiple prefixes reaching the same leaf emit it once. Distinct derivations
-of the same value retain separate leaves. `depth_exhausted` and
-`budget_exhausted` report incomplete coverage.
+### Drawing without replacement
+
+`--draw` starts each probe at the root and samples from the unexplored
+mass using pseudorandom fair bits. The [frontier](src/frontier.rs) stores
+maximal live binary prefixes. A prefix of length `d` has mass `2^-d`.
+The sampler uses a count per depth and fair bits to select a prefix in
+proportion to its width. Only the two endpoints of a removal can require
+splitting an existing prefix.
+
+On success or failure the decoder deletes **the entire interval** of
+the completed path. Adjacent deletions have no intervening node. Two
+derivations returning the same value still have separate intervals.
+`--bit-depth K` bounds address precision for this sampling procedure.
+If K bits straddle a boundary, the corresponding cell is set aside.
+The result reports `depth_exhausted` if any live space remains unreachable.
+All probes share the separate `--steps` execution limit. A watchdog
+timeout temporarily sets the current interval aside and retries with
+a larger allowance. It cannot establish failure.
 
 For a single typed query, combine `--proof` with `--bits` or `--bit-depth`
 to export the corresponding checked term. Replay depends on the goal and
@@ -156,7 +167,7 @@ that survives reorderings.
 
 ```sh
 no --bit-depth 2 --weight middle=2 examples/bits.no
-no --luby 32 --seed 1 --weight y=3 examples/exchange.no
+no --luby 32 --seed 5 --weight y=3 examples/exchange.no
 no --bits 11 --weight y=3 --proof examples/exchange.no
 ```
 
@@ -171,8 +182,7 @@ probabilities of reaching branches. Failure and time limits can affect
 the distribution of returned proofs.
 
 `--range` uses a [32-bit range decoder](src/range.rs). Weights and
-`--luby` enable it automatically. The unweighted `--bits` and
-`--bit-depth` defaults retain exact rational endpoints. The range decoder
+`--luby` enable it automatically. All sampled paths use it. Unweighted `--bits` defaults to exact rational endpoints. The range decoder
 rounds cumulative counts down, reserving one slot per remaining child.
 It supports up to 2^30 children per draw. It rescales the lower, upper
 and middle halves as soon as the selected interval fits. The reported
@@ -180,19 +190,38 @@ binary fractions are the global endpoints after rounding. The arithmetic
 state has fixed precision. Recording a path and printing its endpoints
 still take space proportional to the path.
 
-`--luby UNIT` restarts from the root with fresh pseudorandom bits and
-step limits of 1, 1, 2, 1, 1, 2, 4, … times UNIT, following the
-[Luby, Sinclair and Zuckerman sequence](https://www.cs.utexas.edu/~diz/Sub%20Websites/Research/optimal_speedup_of_las_vegas_algorithms.pdf).
-This implements the [rapid restart idea in the Guanxi talk](https://www.youtube.com/watch?v=D7rlJWc3474&t=1608s).
-The fixed default seed is 0. Supply `--seed N` for another reproducible
-run. All attempts share `--steps`. Each timeout leaves the path open.
-Completed paths share a trie. When a draw enters a completed subtree,
-the probe stops before running the child. This leaves the original bit
-addresses intact. A single query or synthesis stops at a
-success. A query marked `all` continues until coverage or budget exhaustion.
-To replay a draw, pass the printed prefix to `--range --bits` with the same
-weights. The optional `--proof` exports just the verified assignment or
-query evidence. Verifying that evidence does not depend on the seed.
+`--luby UNIT` schedules runs of 1, 1, 2, 1, 1, 2, 4, … times UNIT
+draws, following the [Luby, Sinclair and Zuckerman sequence](https://www.cs.utexas.edu/~diz/Sub%20Websites/Research/optimal_speedup_of_las_vegas_algorithms.pdf).
+The first draw starts at the root. A local draw backs up to the deepest
+prefix on the previous path that still has unexplored mass. Forced
+transitions cost no draws. A draw needing zero random bits also leaves
+the restart allowance unchanged. This implements the [rapid restart idea
+in the Guanxi talk](https://www.youtube.com/watch?v=D7rlJWc3474&t=1608s).
+
+```sh
+no --draw --trace-draws examples/bits.no
+no --luby 1 --adaptive --mutate --seed 42 --trace-draws examples/bits.no
+```
+
+- `--adaptive` visits ancestors from deepest to shallowest. At each one,
+  stay with probability equal to its surviving fraction of previously
+  live mass. Otherwise back up another level. Only this heuristic and
+  diagnostics use floating-point mass estimates.
+- `--mutate` resamples one active fair bit and replays the others in
+  execution order on a local draw, retaining any unused suffix. This
+  resembles [the Bayes trace operations](https://github.com/ekmett/haskell/blob/37ad048531f5a3a13c6dfbf4772ee4325f0e4458/bayes/src/Bayes.hs#L40-L96).
+  Locality and trace reuse change the distribution. Permanent deletion
+  changes the support after every completed draw. No stationary MCMC
+  distribution or Metropolis acceptance guarantee is assumed.
+- `--trace-draws` prints the retained prefix length, its selection probability,
+  removed mass, the removed share under that prefix, active mass, live
+  prefix count, fair-bit count and mutation site to stderr. The share is a
+  geometric quantity. With reused bits it need not equal proposal probability.
+
+The default seed is 0. A single query or synthesis stops at a success.
+A query marked `all` continues until coverage or exhaustion. To replay
+a draw, pass the printed address to `--range --bits` with the same weights.
+The optional `--proof` exports only verified evidence.
 
 ## Arithmetic sharing
 

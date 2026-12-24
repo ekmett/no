@@ -386,8 +386,8 @@ no --proof --bits 1 examples/exchange.no
 The first asks for a bit. The second lists both orders.
 
 ```
-0 [0/2, 1/2) exchange = fn f => fn x => fn y => f y x.
-1 [1/2, 2/2) exchange = fn f => fn x => fn y => f x y.
+0 [0b0, 0b0.1) exchange = fn f => fn x => fn y => f y x.
+1 [0b0.1, 0b1) exchange = fn f => fn x => fn y => f x y.
 ```
 
 The third exports just the second assignment for independent LF replay.

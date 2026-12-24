@@ -27,6 +27,7 @@ fn run() -> Result<(), String> {
     let mut weights = std::collections::HashMap::new();
     let mut finite = false;
     let mut seed = None;
+    let (mut adaptive, mut mutate, mut log) = (false, false, false);
     let mut path = String::new();
     let mut unique_proof = None;
     let mut signature = None;
@@ -42,9 +43,13 @@ fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     while let Some(s) = args.next() {
         match s.as_str() {
-            "--bits" | "--bit-depth" | "--luby" if mode.is_some() => {
+            "--bits" | "--bit-depth" | "--luby" | "--draw" if mode.is_some() => {
                 return Err("choose one bit search mode".to_string())
             }
+            "--draw" => mode = Some(decoder::Mode::Draw),
+            "--adaptive" => adaptive = true,
+            "--mutate" => mutate = true,
+            "--trace-draws" => log = true,
             "--range" => finite = true,
             "--weight" => {
                 let spec = args.next().ok_or("expected NAME=WEIGHT".to_string())?;
@@ -73,7 +78,7 @@ fn run() -> Result<(), String> {
                     .next()
                     .and_then(|x| x.parse::<usize>().ok())
                     .filter(|&x| x > 0)
-                    .ok_or("expected positive Luby step unit".to_string())?;
+                    .ok_or("expected positive Luby draw unit".to_string())?;
                 mode = Some(decoder::Mode::Luby(unit));
                 finite = true;
             }
@@ -133,18 +138,19 @@ fn run() -> Result<(), String> {
                 println!("no --term-air FILE | no --term-witness CERTIFICATE FILE");
                 println!("no --synth-air FILE | no --synth-trace FILE");
                 println!("no --air BITS FILE | no --air-witness BITS FILE");
-                println!("no --bits PREFIX FILE | no --bit-depth N FILE");
+                println!("no --bits PREFIX FILE | no --draw FILE | no --bit-depth N FILE");
                 println!("no --lsp   Run the language server over stdio");
                 println!("no [--anf | --proof | --certify SIG.no] [--witness] [--steps N] FILE");
                 println!("--no-jit keeps scalar constraints. --jit-proof prints the checked specialization law.");
                 println!("Read LF signatures, definitions, rules and queries.");
-                println!("--bits PREFIX or --bit-depth N addresses a %query or final %synth.");
+                println!(
+                    "--draw samples without replacement. --bit-depth N bounds address length."
+                );
                 println!(
                     "--range uses 32-bit intervals. --weight NAME=N sets a positive branch weight."
                 );
-                println!(
-                    "--luby UNIT [--seed N] restarts with fresh bits and Luby step allowances."
-                );
+                println!("--luby UNIT [--seed N] schedules local draws between root restarts.");
+                println!("--adaptive scores remaining mass. --mutate reuses draws. --trace-draws logs decisions.");
                 println!("--proof exports checked synthesis, refutation and query evidence.");
                 println!(
                     "no --verify-proof CERTIFICATE FILE    Check terms against the original goals."
@@ -183,16 +189,21 @@ fn run() -> Result<(), String> {
         }
     }
     if finite && mode.is_none() {
-        return Err("range decoding requires --bits, --bit-depth or --luby".to_string());
+        return Err("range decoding requires --bits, --draw, --bit-depth or --luby".to_string());
     }
-    if seed.is_some() && !matches!(mode, Some(decoder::Mode::Luby(_))) {
-        return Err("--seed requires --luby".to_string());
+    if (adaptive || mutate || log || seed.is_some())
+        && matches!(mode, None | Some(decoder::Mode::Address(_)))
+    {
+        return Err("sampling options require --draw, --luby or --bit-depth".to_string());
     }
     let walk = mode.map(|mode| decoder::Walk {
         mode,
         weights,
         finite,
         seed: seed.unwrap_or(0),
+        adaptive,
+        mutate,
+        log,
     });
     if path.is_empty() {
         return Err(

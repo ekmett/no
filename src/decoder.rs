@@ -4,15 +4,22 @@
 use crate::frontend::{Program, Query};
 use crate::number::{one, zero, Pool, Word};
 use crate::solver;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
+#[path = "frontier.rs"]
+mod frontier;
+use frontier::Frontier;
 
 pub struct Walk {
     pub mode: Mode,
     pub finite: bool,
     pub weights: HashMap<String, u32>,
     pub seed: u64,
+    pub adaptive: bool,
+    pub mutate: bool,
+    pub log: bool,
 }
 pub enum Mode {
+    Draw,
     Luby(usize),
     Address(String),
     Tree(usize),
@@ -21,6 +28,9 @@ pub enum Mode {
 // SplitMix64 supplies reproducible search bits. No cryptographic use.
 struct Draw(u64);
 impl Draw {
+    fn fraction(&mut self) -> f64 {
+        (self.word() >> 11) as f64 / 9007199254740992.0
+    }
     fn word(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
         let mut x = self.0;
@@ -30,13 +40,71 @@ impl Draw {
     }
 }
 
+// Fair draws in execution order. The address used for replay and the
+// randomness used to sample the live complement are different objects.
+struct Tape {
+    bits: Vec<bool>,
+    used: usize,
+    word: u64,
+    left: u32,
+}
+impl Tape {
+    fn new() -> Self {
+        Self {
+            bits: Vec::new(),
+            used: 0,
+            word: 0,
+            left: 0,
+        }
+    }
+    fn bit(&mut self, rng: &mut Draw) -> bool {
+        if self.used == self.bits.len() {
+            if self.left == 0 {
+                self.word = rng.word();
+                self.left = 64;
+            }
+            self.left -= 1;
+            self.bits.push((self.word >> self.left) & 1 == 1);
+        }
+        let bit = self.bits[self.used];
+        self.used += 1;
+        bit
+    }
+    fn below(&mut self, n: usize, rng: &mut Draw) -> usize {
+        if n == 1 {
+            return 0;
+        }
+        let width = usize::BITS - (n - 1).leading_zeros();
+        loop {
+            let mut v = 0;
+            for _ in 0..width {
+                v = 2 * v + usize::from(self.bit(rng));
+            }
+            if v < n {
+                return v;
+            }
+        }
+    }
+    fn restart(&mut self, rng: &mut Draw) -> Option<usize> {
+        let n = std::mem::take(&mut self.used);
+        self.left = 0;
+        if n == 0 {
+            return None;
+        }
+        let mut coin = Tape::new();
+        let i = coin.below(n, rng);
+        self.bits[i] = coin.bit(rng);
+        Some(i)
+    }
+}
+
 pub struct Decoder {
     range: Option<crate::range::Range>,
     weights: HashMap<String, u32>,
-    random: Option<Draw>,
+    random: Option<(Tape, Draw)>,
+    limit: usize,
     too_wide: bool,
-    history: Vec<Branch>,
-    cursor: Option<usize>,
+
     bits: Vec<u8>,
     used: usize,
     left: Word,
@@ -44,7 +112,7 @@ pub struct Decoder {
     // The residual dyadic window is [lo/den, (lo+scale)/den).
     lo: Word,
     den: Word,
-    path: Vec<(usize, usize)>,
+
     pub pending: usize,
 }
 
@@ -54,35 +122,26 @@ impl Decoder {
             return Err("expected a binary prefix".to_string());
         }
         Ok(Self {
-            range: walk.finite.then(crate::range::Range::new),
+            range: (walk.finite || !matches!(walk.mode, Mode::Address(_)))
+                .then(crate::range::Range::new),
+            limit: if let Mode::Tree(n) = walk.mode {
+                n
+            } else {
+                usize::MAX
+            },
             weights: walk.weights.clone(),
             random: None,
             too_wide: false,
-            history: Vec::new(),
-            cursor: None,
+
             bits: prefix.as_bytes().to_vec(),
             used: 0,
             left: zero(),
             scale: one(),
             lo: zero(),
             den: one(),
-            path: Vec::new(),
+
             pending: 0,
         })
-    }
-
-    // Preserve the original distribution and choice numbers. A decoded
-    // edge into an exhausted subtree stops the probe at that edge.
-    fn descend(&mut self, n: usize, i: usize) -> Option<usize> {
-        self.path.push((n, i));
-        if let Some(parent) = self.cursor {
-            self.cursor = self.history[parent].children.get(&i).copied();
-            if self.cursor.is_some_and(|j| self.history[j].done) {
-                self.pending = n;
-                return None;
-            }
-        }
-        Some(i)
     }
 
     pub fn select(
@@ -106,18 +165,19 @@ impl Decoder {
                 }
             }
             let choice = range.select(n, &w, || {
+                if self.used >= self.limit {
+                    return None;
+                }
                 if self.used == self.bits.len() {
-                    let x = self.random.as_mut()?.word();
-                    for j in (0..64).rev() {
-                        self.bits.push(if x & (1 << j) == 0 { b'0' } else { b'1' });
-                    }
+                    let (trace, rng) = self.random.as_mut()?;
+                    self.bits.push(if trace.bit(rng) { b'1' } else { b'0' });
                 }
                 let one = self.bits[self.used] == b'1';
                 self.used += 1;
                 Some(one)
             });
             if let Some(i) = choice {
-                return self.descend(n, i);
+                return Some(i);
             }
             self.pending = n;
             return None;
@@ -137,7 +197,7 @@ impl Decoder {
                 p.mul(&mut self.left, radix);
                 p.add(&mut self.left, child);
                 self.scale = width;
-                return self.descend(n, i);
+                return Some(i);
             }
             if self.used == self.bits.len() {
                 self.pending = n;
@@ -207,50 +267,6 @@ impl Luby {
     }
 }
 
-#[derive(Default)]
-struct Branch {
-    arity: usize,
-    children: HashMap<usize, usize>,
-    finished: usize,
-    done: bool,
-}
-// Several disjoint dyadic prefixes may decode to the same derivation.
-// Keep a trie of semantic choices. Close a parent once every child closes.
-fn visit(nodes: &mut Vec<Branch>, path: &[(usize, usize)], terminal: bool) -> Result<bool, String> {
-    let mut i = 0;
-    let mut route = Vec::new();
-    for &(arity, child) in path {
-        if nodes[i].done {
-            return Ok(false);
-        }
-        if nodes[i].arity != 0 && nodes[i].arity != arity {
-            return Err("choice order changed during replay".to_string());
-        }
-        nodes[i].arity = arity;
-        route.push(i);
-        let fresh = nodes.len();
-        let j = *nodes[i].children.entry(child).or_insert(fresh);
-        if j == fresh {
-            nodes.push(Branch::default());
-        }
-        i = j;
-    }
-    if nodes[i].done {
-        return Ok(false);
-    }
-    if terminal {
-        nodes[i].done = true;
-        while let Some(j) = route.pop() {
-            nodes[j].finished += 1;
-            if nodes[j].finished < nodes[j].arity {
-                break;
-            }
-            nodes[j].done = true;
-        }
-    }
-    Ok(true)
-}
-
 pub fn walk(
     mode: &Walk,
     program: &Program,
@@ -301,108 +317,150 @@ pub fn explore(
             }
             Ok(d.report(p, &result))
         }
-        Mode::Luby(unit) => {
+        _ => {
             let mut seeds = Draw(mode.seed);
-            let mut step = Luby::new();
-            let mut nodes = vec![Branch::default()];
+            let mut schedule = Luby::new();
+            let mut remaining = 0usize;
+            let mut keep = Vec::new();
+            let mut keep_probability = 1.0;
+            let mut trace = Tape::new();
+            let mut frontier = Frontier::new();
+            let mut active = frontier.clone();
+            let mut quantum = (budget / 4).clamp(256, 65536);
+            let mut retry = false;
             let mut out = String::new();
-            while budget != 0 {
-                let cutoff = unit.saturating_mul(step.next()).min(budget);
-                let mut left = cutoff;
-                let mut d = Decoder::new("", mode)?;
-                d.random = Some(Draw(seeds.word()));
-                d.history = std::mem::take(&mut nodes);
-                d.cursor = Some(0);
-                let answer = checked(&mut d, p, &mut left)?;
-                nodes = std::mem::take(&mut d.history);
-                budget -= (cutoff - left).max(1);
-                if answer == "budget_exhausted\n" {
-                    if left != 0 {
-                        out.push_str("resource_limit\n");
-                        return Ok(out);
-                    }
-                    continue;
-                }
-                if visit(&mut nodes, &d.path, true)? && answer != "no_answer\n" {
-                    if certificate.is_some_and(|prefix| answer.starts_with(prefix)) {
-                        return Ok(answer);
-                    }
-                    out.push_str(&d.report(p, &answer));
-                    if !all && answer != "unresolved\n" {
-                        return Ok(out);
-                    }
-                }
-                if nodes[0].done {
+            let mut shot = 0;
+            loop {
+                if frontier.empty() {
                     if out.is_empty() {
                         out.push_str("no_answer\n");
                     }
                     return Ok(out);
                 }
-            }
-            out.push_str("budget_exhausted\n");
-            Ok(out)
-        }
-        Mode::Tree(limit) => {
-            // Restart using just the prefix. Solver state is private to a
-            // probe. Grow the quantum for long deterministic stretches.
-            let mut todo = VecDeque::new();
-            todo.push_back((String::new(), 256usize));
-            let mut nodes = vec![Branch::default()];
-            let mut out = String::new();
-            let mut incomplete = false;
-            while let Some((prefix, quantum)) = todo.pop_front() {
-                if nodes[0].done {
-                    break;
+                if active.empty() {
+                    if !retry {
+                        out.push_str("depth_exhausted\n");
+                        return Ok(out);
+                    }
+                    quantum = quantum.saturating_mul(2);
+                    active = frontier.clone();
+                    retry = false;
+                    keep.clear();
+                    keep_probability = 1.0;
                 }
                 if budget == 0 {
                     out.push_str("budget_exhausted\n");
                     return Ok(out);
                 }
+                let mut rng = Draw(seeds.word());
+                let root = remaining == 0;
+                if root {
+                    keep.clear();
+                    keep_probability = 1.0;
+                    remaining = match mode.mode {
+                        Mode::Luby(unit) => unit.saturating_mul(schedule.next()),
+                        _ if mode.adaptive || mode.mutate => usize::MAX,
+                        _ => 1,
+                    };
+                }
+                let mut input = if mode.mutate && !root {
+                    std::mem::replace(&mut trace, Tape::new())
+                } else {
+                    Tape::new()
+                };
+                let changed = input.restart(&mut rng);
+                let prefix = active.draw(&keep, &mut input, &mut rng);
+                let mut d = Decoder::new("", mode)?;
+                d.bits = prefix;
+                d.random = Some((input, rng));
                 let fuel = quantum.min(budget);
                 let mut left = fuel;
-                let mut d = Decoder::new(&prefix, mode)?;
-                d.history = std::mem::take(&mut nodes);
-                d.cursor = Some(0);
                 let answer = checked(&mut d, p, &mut left)?;
-                nodes = std::mem::take(&mut d.history);
-                budget -= fuel - left;
-                let timeout = answer == "budget_exhausted\n";
-                let terminal = d.pending == 0 && !timeout;
-                if !visit(&mut nodes, &d.path, terminal)? {
+                budget -= (fuel - left).max(1);
+                let bits = &d.bits[..d.used];
+                if d.pending != 0 {
+                    let (lo, hi) = frontier::cylinder(bits);
+                    active.remove(&lo, hi.as_deref());
+                    keep.clear();
+                    keep_probability = 1.0;
                     continue;
                 }
-                if timeout {
+                let range = d.range.as_ref().unwrap();
+                let lo = range.bound(bits, false).unwrap();
+                let hi = range.bound(bits, true);
+                if answer == "budget_exhausted\n" {
                     if left != 0 {
                         out.push_str("resource_limit\n");
                         return Ok(out);
                     }
-                    todo.push_back((prefix, quantum.saturating_mul(2)));
-                } else if terminal {
-                    if certificate.is_some_and(|prefix| answer.starts_with(prefix)) {
-                        return Ok(answer);
+                    // A watchdog yield is not a failure. Park this subtree
+                    // for the current round only, retaining its live mass.
+                    active.remove(&lo, hi.as_deref());
+                    retry = true;
+                    keep.clear();
+                    keep_probability = 1.0;
+                    continue;
+                }
+                shot += 1;
+
+                let path = if keep.len() > bits.len() {
+                    keep.clone()
+                } else {
+                    bits.to_vec()
+                };
+                let old = if mode.log || mode.adaptive {
+                    active.profile(&path)
+                } else {
+                    Vec::new()
+                };
+                active.remove(&lo, hi.as_deref());
+                frontier.remove(&lo, hi.as_deref());
+                let new = if mode.log || mode.adaptive || remaining != 0 {
+                    active.profile(&path)
+                } else {
+                    Vec::new()
+                };
+                trace = d.random.take().unwrap().0;
+                if trace.used != 0 {
+                    remaining -= 1;
+                }
+                if mode.log {
+                    let at = keep.len();
+                    let lost = (old[at] - new[at]).max(0.0);
+                    let conditional = if old[at] > 0.0 { lost / old[at] } else { 0.0 };
+                    eprintln!("draw={} keep={} p_keep={} removed={} share={} live={} blocks={} flips={} mutate={:?} {}",
+                        shot,at,keep_probability,old[0]-new[0],conditional,new[0],frontier.len(),trace.used,changed,d.report(p,&answer).trim());
+                }
+                if certificate.is_some_and(|h| answer.starts_with(h)) {
+                    return Ok(answer);
+                }
+                if answer != "no_answer\n" {
+                    out.push_str(&d.report(p, &answer));
+                    if !all && answer != "unresolved\n" {
+                        return Ok(out);
                     }
-                    if answer == "unresolved\n" {
-                        incomplete = true;
-                    }
-                    if answer != "no_answer\n" {
-                        out.push_str(&d.report(p, &answer));
-                        if !all && answer != "unresolved\n" {
-                            return Ok(out);
+                }
+                keep.clear();
+                keep_probability = 1.0;
+                if remaining != 0 && !active.empty() {
+                    for i in (1..path.len()).rev() {
+                        if new[i] <= 0.0 {
+                            continue;
                         }
+                        let stay = if mode.adaptive {
+                            (new[i] / old[i]).min(1.0)
+                        } else {
+                            1.0
+                        };
+                        if stay == 1.0 || seeds.fraction() < stay {
+                            keep.extend_from_slice(&path[..i]);
+                            keep_probability *= stay;
+                            break;
+                        }
+                        keep_probability *= 1.0 - stay;
                     }
-                } else if prefix.len() < *limit {
-                    todo.push_back((format!("{}0", prefix), quantum));
-                    todo.push_back((format!("{}1", prefix), quantum));
                 }
             }
-            if !nodes[0].done {
-                out.push_str("depth_exhausted\n");
-            } else if incomplete {
-                out.push_str("unresolved\n");
-            } else if out.is_empty() {
-                out.push_str("no_answer\n");
-            }
-            Ok(out)
         }
     }
 }
