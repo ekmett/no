@@ -134,6 +134,7 @@ a proof of the low-degree protocol and its commitment assumptions.
 | [No.Opening.agreement, opening and bad_points](Opening.lean) | Barycentric evaluation agrees with the degree-bounded interpolant. An exact divided-difference test fixes its claimed value. A wrong fixed column passes at fewer than n distinct outside points. | [Full-record opening](../proof/src/deep.rs) |
 | [No.Fri.complete](Fri.lean) | For every list of r challenges, a polynomial of degree below 2^r folds to a constant. | [Radix-two folds](../proof/src/fri.rs) |
 | [No.Fri.unique_close_challenge](Fri.lean) | If a vector differs from every degree ≤ 2n+1 polynomial on more than 2r opposite pairs, at most one challenge yields agreement with a degree ≤ n polynomial outside r pairs. | [FRI statement](../PROOFS.md#standalone-fri-openings) |
+| [No.Sampling.draw_count, child_bound and missed](Sampling.lean) | The exact number of accepted draw sequences is the number of accepted starting positions to the power of the draw count. An incorrect layer has a failing path unless a round drew its exceptional challenge. | [Query sampling](../proof/src/fri.rs) |
 | [No.Merkle.honest, requested and binding](Merkle.lean) | Pruning unopened subtrees preserves the root and exactly the requested rows. Local binding on compared hashes suffices for agreement at each disclosed path. | [Batch openings](../proof/src/merkle.rs) |
 | [No.fold_pair](Mask.lean) | The even/odd fold at a nonzero point agrees with the two-point formula in odd characteristic. | [Full fold audit](../proof/src/fold.rs) |
 

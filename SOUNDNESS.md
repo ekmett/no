@@ -184,6 +184,32 @@ fixing a possibly corrupted evaluation vector. Extending this statement
 to nearby codewords selected after seeing challenges requires further
 analysis. The sampled verifier does not check every extended point.
 
+## Sampling paths through the folds
+
+For a fixed authenticated transcript let m be the number of possible
+first-layer opposite pairs, and let b count starting pairs whose path
+fails at least one check. The [sampling proof](formal/Sampling.lean)
+counts sequences of draws with replacement, before merging repeated
+indices. Exactly `(m−b)^k` out of `m^k` ordered sequences pass all
+k draws. Under independent uniform query sampling the conditional
+acceptance probability is therefore `(1−b/m)^k`. In particular a bad
+cell at a deeper layer excludes every path leading to it. Multiplicities
+are retained when mapping the starting points through successive squares.
+Merging repeated positions after the draw does not change acceptance.
+
+In the idealized fold model, each committed layer fixes a function on
+opposite pairs, and each round draws its challenge after that layer.
+If the layer does not fit the required degree, at most one challenge
+can make its exact fold fit the next degree. Unless some round draws
+such an exceptional value, an incorrect initial layer forces at least
+one failing path. This exact-agreement result can be very weak.
+For example, with m = 8192 and only one failing path, 64 independent
+draws miss it with probability about 0.9922. A useful security level
+requires proving a lower bound on the fraction of failing paths for
+the relevant false statements, with an allowance for close codewords.
+The counting lemma does not assume independence between fold layers
+or establish a Fiat–Shamir reduction.
+
 ## Remaining error terms
 
 For distinct fixed columns of length `n` with the same zero extension to
