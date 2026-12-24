@@ -39,6 +39,11 @@ jobs:
           (cd formal && lake build no-check)
           cargo build --locked --release --manifest-path proof/Cargo.toml
           python3 tests/record.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-check
+      - name: Compare the Montgomery implementation with Lean
+        run: |
+          cargo build --locked --release --manifest-path proof/Cargo.toml --example check_limbs
+          (cd formal && lake build Borrow && lake env lean -DwarningAsError=true --run MontCases.lean > "$RUNNER_TEMP/cases")
+          proof/target/release/examples/check_limbs < "$RUNNER_TEMP/cases"
 
   rust:
     runs-on: ubuntu-24.04

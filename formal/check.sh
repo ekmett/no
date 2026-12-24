@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-lake build Butterfly Triangle Core
-for file in Kernel.lean Core.lean Scope.lean Usage.lean Projection.lean Replay.lean Bridge.lean Polynomial.lean Composition.lean Opening.lean Wiring.lean Air.lean Record.lean Lowering.lean Triangle.lean Link.lean Fingerprint.lean Mask.lean Fri.lean Sampling.lean Distance.lean Agreement.lean Proximity.lean Batch.lean Combined.lean Extraction.lean SampledTrace.lean Coset.lean FFT.lean Butterfly.lean InPlace.lean Merkle.lean; do
+lake build Butterfly Triangle Core Limbs
+for file in Kernel.lean Core.lean Scope.lean Usage.lean Projection.lean Replay.lean Bridge.lean Montgomery.lean Limbs.lean Borrow.lean Polynomial.lean Composition.lean Opening.lean Wiring.lean Air.lean Record.lean Lowering.lean Triangle.lean Link.lean Fingerprint.lean Mask.lean Fri.lean Sampling.lean Distance.lean Agreement.lean Proximity.lean Batch.lean Combined.lean Extraction.lean SampledTrace.lean Coset.lean FFT.lean Butterfly.lean InPlace.lean Merkle.lean; do
   echo "Checking $file"
   report=$(lake env lean -DwarningAsError=true "$file") || { echo "$report"; exit 1; }
   echo "$report"

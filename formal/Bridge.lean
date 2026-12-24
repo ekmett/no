@@ -50,7 +50,7 @@ theorem complete {gs : List Gate} {v f : Values} {q : Nat}
 
 def gap (x y : Nat) := (x - y) + (y - x)
 
-private theorem divides {x y q : Nat} (eq : x % q = y % q) : q ∣ gap x y := by
+theorem divides {x y q : Nat} (eq : x % q = y % q) : q ∣ gap x y := by
   have hx := Nat.mod_add_div x q
   have hy := Nat.mod_add_div y q
   rw [eq] at hx

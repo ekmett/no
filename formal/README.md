@@ -173,11 +173,28 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SampledTrace.rejected, invalid and triangle](SampledTrace.lean) | Nested cardinality bounds for a decoded record, resolved program and specific puzzle. | [Counting argument](../SOUNDNESS.md#composing-the-counts) |
 | [No.Coset.distinct, extension and clean](Coset.lean) | A certified half-power and noncolliding shift provide distinct extension points and the required opposite-pair order at every fold. The nonexceptional challenges remain a premise. | [Domain construction](../proof/src/deep.rs) |
 | [No.Coset.indexed_iff](Coset.lean) | Reducing the original query index modulo each current half length implements the repeated-squaring path, including changes of sign. | [Physical pair indices](../proof/src/fri.rs) |
+| [No.Montgomery.four_limbs, multiply and block_step](Montgomery.lean) | Low-limb cancellation, canonical reduction, encoded products and raw-block projection, including unreduced blocks below 2²⁵⁶. | [Field operations](../proof/src/variable.rs) |
+| [No.Limbs.scratch](Limbs.lean) | Four schoolbook additions and four cancellations fit the nine-word array. The remaining value fits four words. | [Multiplication accumulator](../proof/src/variable.rs) |
+| [No.Borrow.result](Borrow.lean) | The two-borrow final subtraction selects a canonical four-word result satisfying the Montgomery congruence. | [Implementation comparison](../proof/examples/check_limbs.rs) |
 | [No.FFT.forward, inverse and extended](FFT.lean) | Recursive radix-two butterflies evaluate the polynomial. The inverse restores the input, and twisting and extending evaluate the interpolant on the shifted domain. | [Transforms](../proof/src/variable.rs) and [trace extension](../proof/src/padding.rs) |
 | [No.Butterfly.permuted and transformed](Butterfly.lean) | The single-swap bit reversal and increasing block-size stages on pure arrays give the same forward evaluations. | [Bit reversal and butterfly loop](../proof/src/variable.rs) |
 | [No.InPlace.partial_pass, sweeps_correct and forward](InPlace.lean) | Each updated butterfly leaves later inputs unchanged. Bit reversal followed by in-place sweeps in increasing block sizes evaluates the original polynomial. Natural addresses and exact field operations are assumed. | [In-place transform](../proof/src/variable.rs) |
 | [No.Merkle.honest, requested and binding](Merkle.lean) | Pruning unopened subtrees preserves the root and exactly the requested rows. Local binding on compared hashes suffices for agreement at each disclosed path. | [Batch openings](../proof/src/merkle.rs) |
 | [No.fold_pair](Mask.lean) | The even/odd fold at a nonzero point agrees with the two-point formula in odd characteristic. | [Full fold audit](../proof/src/fold.rs) |
+
+The limb proofs model unsigned words as bounded naturals. To compare
+the executable reduction with the actual Rust loop, run the following
+from the repository root.
+
+```sh
+cargo build --manifest-path proof/Cargo.toml --release --locked --example check_limbs
+(cd formal && lake build Borrow)
+(cd formal && lake env lean --run MontCases.lean) | proof/target/release/examples/check_limbs
+```
+
+The [generator](MontCases.lean) covers 1,140 products with modulus and
+input values near word boundaries. The reduction theorem does not need
+primality. The test moduli are chosen for arithmetic coverage only.
 
 The FRI distance counts opposite pairs. The many-round estimate
 requires a far initial word and authenticated layers. Connecting every

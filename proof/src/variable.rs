@@ -80,7 +80,7 @@ fn accumulate(t: &mut [u64], x: u64, b: Limbs) {
     }
     debug_assert_eq!(carry, 0);
 }
-fn mont(a: Limbs, b: Limbs, q: Limbs) -> Limbs {
+pub(super) fn mont(a: Limbs, b: Limbs, q: Limbs) -> Limbs {
     let mut t = [0; 9];
     for i in 0..4 {
         accumulate(&mut t[i..], a[i], b);

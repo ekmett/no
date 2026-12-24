@@ -109,8 +109,11 @@ the larger subgroup. [The staged model](formal/Butterfly.lean) proves the
 bit-reversal swap order and the result of increasing block-size passes.
 [The in-place refinement](formal/InPlace.lean) tracks which pairs
 have been written, proves the running twiddle invariant and shows that
-all sweeps preserve those evaluations. Machine address bounds, the
-correspondence with the Rust loops and Montgomery arithmetic are
+all sweeps preserve those evaluations. The [Montgomery argument](formal/Montgomery.lean) proves the
+encoded arithmetic. [Limb accumulation](formal/Limbs.lean) and
+[borrow propagation](formal/Borrow.lean) cover the nine-word scratch
+buffer and final subtraction over bounded naturals. Machine address
+bounds and general correspondence to the compiled Rust loops remain
 separate obligations. [Rust tests](proof/src/variable.rs) also compare all
 outputs with direct Horner evaluation on small domains.
 
