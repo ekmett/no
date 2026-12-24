@@ -629,4 +629,5 @@ on code quotiented by observable evaluation, as in [Elkins's talk](https://www.y
 - Arithmetize certificate checking for a general STARK backend. The current
   [backends](PROOFS.md) cover Sudoku, bounded natural arithmetic, arrow and additive
   inhabitation and ordered short synthesis.
-  Formal verification is still to come.
+  The [checked specifications](formal/README.md) cover individual algebraic
+  and replay properties. A refinement proof for the implementation remains open.

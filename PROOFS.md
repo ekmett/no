@@ -339,7 +339,8 @@ next(x²) = (f(x) + f(-x))/2 + beta * (f(x) - f(-x))/(2x).
 A separate path folds the interpolated coefficients with the corresponding
 shift correction. Every evaluation must match after every fold, and the last
 layer must be constant. This checks the [FRI folding identity](https://aszepieniec.github.io/stark-anatomy/fri.html)
-using all points. It does not produce a query-based proof.
+using all points. [No.fold_pair](formal/Mask.lean) proves the two-point
+formula over a field where two is invertible. It does not produce a query-based proof.
 
 This is a full-data algebra test. It does not hide the record, prove
 the wiring between repeated uses of a variable, mask FRI or certify

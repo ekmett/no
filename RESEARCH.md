@@ -185,6 +185,14 @@ multiple of the trace vanishing polynomial is another design with its own
 degree cost. In either design, opening a whole cut value in public defeats
 hiding of that value. Cache deterministic work separately from fresh masks.
 
+[The masking lemma](formal/Mask.lean) isolates an algebraic requirement.
+For a fixed vector of observed off-domain evaluations, if the map from
+mask coefficients onto observations is surjective, a translation of the
+coefficients matches those observations for any two unmasked vectors.
+The proof assumes this rank condition. Repeating an existing row introduces
+no independent coefficient. Correlated openings and public cut values
+must be considered together.
+
 **Exit test.** Specify the public observation and simulator, including
 lengths and transcript challenges. Include the exactly-full trace case.
 Different proof bytes on two runs are useful for debugging randomness,
