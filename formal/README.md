@@ -17,6 +17,8 @@ remains open.
 | --- | --- | --- |
 | [No.Kernel.target_sort](Kernel.lean) | A result is an object type or comes from application of a kinded product. | [Checker](../src/lf.rs) and [generated products](../src/data.rs) |
 | [No.Kernel.no_large_elimination](Kernel.lean) | In either phase, no modeled rule other than application can return `type` itself. | [Replay tests](../tests/replay.py) |
+| [No.Projection.residual_bound](Projection.lean) | Bounded unsigned wires give signed equality, sum and product residuals of the stated sizes. | [Projection bounds](../SOUNDNESS.md) |
+| [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/variable.rs) |
 | [No.column_link](Link.lean) | Low-bit-first multilinear folding, scaled by the product of the denominators, equals the Horner fingerprint of the first 2^depth values. The challenge lies outside the subgroup. | [Column link](../proof/src/link.rs) |
 | [No.incremental](Replay.lean) | Reuse of previously checked gates is valid if every read, including the recorded output, agrees and all other gates are checked. | [Revision checking](../proof/src/record.rs) |
 | [No.independent](Replay.lean) | For one immutable assignment, checking two gate lists separately is equivalent to checking their concatenation. | [Parallel scheduler](../proof/src/record.rs) |

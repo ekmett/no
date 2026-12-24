@@ -95,6 +95,10 @@ prime distribution, bounds for the integer relation and a succinct opening
 which binds the reductions to the initial commitment. The full-data check
 here cannot supply that opening.
 
+[Projection soundness](SOUNDNESS.md) derives a conservative bound directly
+from the finite counter budget. It gives the assumptions for the
+integer assignment, the column challenge and transcript retries.
+
 ### Testing the link between commitments
 
 [The column check](proof/src/link.rs) compares two linear functionals on

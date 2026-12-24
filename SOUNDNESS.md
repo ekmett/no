@@ -1,0 +1,158 @@
+# Soundness of late integer projection
+
+**Claim under study.** Fix a public statement and one bounded integer
+assignment before drawing the characteristic. If that assignment violates
+an integer equation, how often can *all* its reductions hold?
+
+[Full replay](proof/src/record.rs) already checks the integer equations,
+including every recorded output, or reuses the same check on unchanged
+inputs. A bad residue test cannot cause it to accept a failed integer
+equation. The bound below is for replacing those exact ring checks in a
+future verifier. It does not give a security level for No, LF or a STARK.
+
+## What has to be fixed
+
+1. The verifier fixes the version, plan bytes, wiring, constants, widths,
+   public inputs, relation and limits. The prover commits to a canonical,
+   in-range vector of integers, including intermediate outputs, branch
+   selectors and any integer slack. There must be one value per wire.
+2. Derive a prime `q` from that commitment. Reject if sampling exhausts its
+   budget. Prove that the trace checked over this field is the reduction
+   of the committed integers in the prescribed order.
+3. Bind the field column before drawing the column challenge. Enforce the
+   gate equations on those same cells and enforce the range and non-ring
+   obligations. Include all auxiliary challenges in the transcript in
+   dependency order.
+
+For the counting argument, the statement and integer vector must be fixed
+**before the first relevant sampler query**. A proof using commitments
+needs an extraction or prior-fixing argument for this step. A digest
+alone gives no such theorem. Choosing the characteristic after computing a
+witness privately is insufficient if the prover can still change the record.
+
+[The full-opening command](PROOFS.md#commit-project-and-verify-one-revision)
+implements a public reference for these checks. It reads every wire.
+A succinct argument connecting two committed oracles is open.
+
+## Public bound for one assignment
+
+Let `R_i` be signed integer residuals. Compute `B` from the statement
+so that every permitted assignment has `|R_i| < 2^B`. For
+[`NO-NAT-1`](proof/src/record.rs) the header enforces a common wire width
+`w` in multiples of 16 from 16 through 512. Each wire including a gate
+output must be in `[0, 2^w)`. Take the maximum of the following exponents.
+
+| Obligation | Residual | Exponent |
+| --- | --- | ---: |
+| Equality | `x - y` | `w` |
+| Addition | `x + y - z` | `w + 1` |
+| Multiplication | `x y - z` | `2w` |
+| Order and disequality | Checked exactly in replay | 0 |
+
+Run `no-replay --bounds PLAN T` to evaluate this bound from the public
+plan for a positive root budget `T`. A plan with no ring equations has zero projection error. A deeper circuit
+still has local bounds if each checkpoint has its own range proof. For
+inlined expressions, propagate magnitude bounds through the actual
+expression DAG. Recompute them after rewrites, including quantifier
+expansion. A bit length reported by the prover cannot supply this premise.
+
+Pick **one** nonzero residual `R` before sampling. Every prime accepting
+the complete false assignment divides `|R|`. For `d` distinct such primes
+at least `2^253`, their product divides `|R|`, hence
+
+```
+2^(253 d) ≤ product ≤ |R| < 2^B
+d ≤ D(B) = floor((B - 1) / 253)       for B > 0
+D(0) = 0
+```
+
+The [Lean proof](formal/Projection.lean) proves the local bounds and this
+count for pairwise coprime divisors. There is no factor for the number of
+gates. This reasoning needs all equations to hold together. Random
+batching, spot checks or choosing between alternative witnesses after
+sampling introduce separate obligations.
+
+## Which probability is bounded?
+
+For a prime set `P` and a sampler with maximum per-prime mass `μ`, a
+single fixed bad assignment survives projection with probability at most
+`min(1, D(B) μ)`. Uniform sampling gives `μ = 1/|P|`. For example,
+a hypothetical uniform set of `2^117` primes with `B = 1024` gives
+`4 / 2^117 = 2^-115`. Neither the size nor uniformity is established here.
+
+The [implemented sampler](proof/src/variable.rs) uses separate SHAKE256
+inputs for counter values 0 through 99,999. Each 256-bit output supplies
+an odd 126-bit `k` with its high bit set and an independent 128-bit
+candidate witness `a`. There are exactly `2^124` equiprobable choices
+of `k` in the classical random-oracle model. The map
+`k ↦ q = k 2^128 + 1` is injective, and `2^253 < q < 2^254`.
+The first `a ≥ 2` satisfying `a^((q-1)/2) = -1 mod q` wins. This is
+[Proth's criterion](https://mathworld.wolfram.com/ProthPrime.html) since
+`k < 2^128`. Reducing the exponent to 40 while keeping a 254-bit
+modulus would invalidate that premise and require a different certificate.
+
+The sampler draws **pairs**. Conditional on success, a prime's probability
+is proportional to its count of passing witnesses in that short interval.
+The count need not be exactly half. We can avoid both this distribution
+question and a prime-density assumption by counting fresh candidate queries.
+
+For at most `T` distinct queried commitment roots, each with at
+most `A = 100000` candidate draws, a union bound gives
+
+```
+Pr[false assignment survives projection] ≤ min(1, T A D(B) / 2^124).
+```
+
+More precisely, use `Q D(B) / 2^124` for a bound `Q` on fresh candidate
+queries including the verifier's draws. Count attempted roots, changes of
+salt and discarded trials. A repeated query adds no draw. An adaptive
+choice of the next fixed record is fine under the same conditional bound
+for each fresh query. Use the maximum public `B` if statements vary.
+This bounds acceptance **including the possibility of rejection**.
+It does not condition on finding a prime. The number of attempts reported
+by one lucky run cannot replace a prior query budget.
+
+| Example | D | Upper bound for one root |
+| --- | ---: | ---: |
+| 112-bit multiply | 0 | 0 |
+| 256-bit multiply | 2 | `200000 / 2^124` |
+| 512-bit multiply | 4 | `400000 / 2^124 < 2^-105` |
+| `B = 2^25` | 132626 | approximately `2^-90.4` |
+
+At `T = 2^20`, the 512-bit example gives about `2^-85.4`. A target of
+100 bits for one root permits at most 167 bad primes, hence `B ≤ 42251`
+with this cap. These are conservative bounds for the projection term.
+Prime density still matters to runtime and the chance of honest rejection.
+
+## Remaining error terms
+
+For distinct fixed columns of length `n` with the same zero extension to
+`N`, the difference of their Horner fingerprints is a nonzero polynomial
+of degree at most `n-1`. The [link challenge](proof/src/link.rs) excludes
+zero and the subgroup of order `N`. Uniform rejection sampling gives
+a collision bound of `(n-1)/(q-1-N)` per fresh column challenge.
+The [folding identity](formal/Link.lean) explains the left side of this
+check. Both openings must concern the same columns as the range proof
+and gate proof. For a succinct argument, budget the following separately.
+
+```
+ε_total ≤ ε_fix + ε_range + ε_projection + ε_open
+          + ε_fingerprint + ε_gate + ε_transcript
+```
+
+Each term needs a bound for the actual query and retry budget. The
+candidate count addresses only the classical prime-selection step.
+It gives no general Fiat–Shamir theorem for a multi-round opening or
+low-degree proof. It assumes correct primality testing and arithmetic.
+
+Strict order can use a committed nonnegative slack `y = x + 1 + s`.
+A field inverse for `x-y` certifies disequality of linked integers when it
+exists. Two unequal integers can coincide modulo `q`, so that rule may
+reject an honest assignment. The exact comparison in replay avoids this
+completeness loss. A prover-controlled retry changes the grinding budget.
+
+**Privacy is separate.** The deterministic replay digest can reveal a
+small witness by enumeration. A fresh secret nonce can randomize the
+initial commitment, but opening the entire record discloses the witness.
+A private protocol also needs hiding openings, a masked trace and a
+simulation argument for the joint transcript.

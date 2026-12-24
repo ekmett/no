@@ -118,7 +118,8 @@ and the column-link identity. They use Lean 4.24.0 and its standard library.
 
 ## Proofs
 
-See [the general backend design](BACKEND.md) and [field replay and transform benchmarks](PERFORMANCE.md).
+See [the general backend design](BACKEND.md), [late-prime soundness](SOUNDNESS.md)
+and [field replay and transform benchmarks](PERFORMANCE.md).
 
 See [what the verifier checks](PROOFS.md) for the supported LF certificates,
 bounded arithmetic, application-tree and short-search STARKs, and Sudoku uniqueness. To export and independently
