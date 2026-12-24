@@ -84,8 +84,9 @@ substitution of terms and types. It includes impredicative quantification
 and small elimination of a hidden type. Its propositional interpretation
 rules out closed inhabitants of `Void` and `LT 1 0`. Next extend this result
 to term-indexed families, account for conversion by normalization and
-prove subject reduction and residual preservation. Track erased checking
-separately. Check positivity, the motives of generated eliminators and
+prove subject reduction. The [resource model](formal/Usage.lean) establishes
+path balance separately. Relate its linear slots to stable levels in the
+checker and prove that successful typing projects to an accepted flow. Check positivity, the motives of generated eliminators and
 the trusted quotient equations before extending a consistency argument
 to those features. Relate each implementation rule to that judgment.
 

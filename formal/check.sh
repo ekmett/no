@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-for file in Kernel.lean Core.lean Projection.lean Replay.lean Link.lean Mask.lean; do
+for file in Kernel.lean Core.lean Usage.lean Projection.lean Replay.lean Link.lean Mask.lean; do
   echo "Checking $file"
   report=$(lean -DwarningAsError=true "$file") || { echo "$report"; exit 1; }
   echo "$report"

@@ -30,6 +30,16 @@ turning a function to `Void` into first-class refutation evidence.
 Dependent families, indexed data, quotients, normalization, resource
 accounting and the executable checker remain outside this theorem.
 
+[Usage.lean](Usage.lean) projects the resource side of a derivation onto
+linear reads, sequencing, additive choice, binders and argument checks.
+Every flow has at least one path. An accepting run removes precisely the
+units used along any path. Consequently the two branches of an accepted
+choice consume equal resources, and a live linear binder is used exactly
+once. The model ignores occurrences inside erased arguments and checks
+unrestricted arguments with an empty outer budget. It assumes a well-scoped
+projection onto linear slots. Relating these slots to the checker's stable
+levels and integrating this model with `Has` are open obligations.
+
 | Theorem | Statement | Implementation to compare |
 | --- | --- | --- |
 | [No.Kernel.target_sort](Kernel.lean) | A result is an object type or comes from application of a kinded product. | [Checker](../src/lf.rs) and [generated products](../src/data.rs) |
@@ -38,6 +48,7 @@ accounting and the executable checker remain outside this theorem.
 | [No.Core.Has.weaken and Has.subst](Core.lean) | Term weakening and capture-avoiding substitution preserve typing. | [Kernel rewriting](../src/lf.rs) |
 | [No.Core.unpack_hide](Core.lean) | With the typing premises of a hidden package and handler, the unpack and its principal reduct have the same outer result type. | [Small projection](../tests/lf.py) |
 | [No.Core.Has.sound](Core.lean) | Every derivation in a valid context has a true interpretation. In particular there are no closed inhabitants of `Void` or `LT 1 0`. | [Negative tests](../tests/consistency.py) and [positive examples](../tests/lf.py) |
+| [No.Usage.balance, binder_once and agree](Usage.lean) | All paths of an accepted flow have the same counts, with one use per discharged linear binder. | [Residual checking](../src/lf.rs) |
 | [No.Projection.residual_bound](Projection.lean) | Bounded unsigned wires give signed equality, sum and product residuals of the stated sizes. | [Projection bounds](../SOUNDNESS.md) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/variable.rs) |
 | [No.column_link](Link.lean) | Low-bit-first multilinear folding, scaled by the product of the denominators, equals the Horner fingerprint of the first 2^depth values. The challenge lies outside the subgroup. | [Column link](../proof/src/link.rs) |

@@ -93,6 +93,9 @@ argument starts with no outer linear hypotheses. Erased arguments and
 types can mention any in-scope variable without consuming it. Each
 additive alternative starts with the same resources and must leave the
 same residual. Leaving a lambda requires its linear input to be gone.
+The [Lean resource model](formal/Usage.lean) proves that these checks imply
+equal consumption along all branches and exactly one use per live linear
+binder in its abstract syntax.
 
 For editor holes, [the usage tape](src/usage.rs) interns applications by
 their demand edges and variables by level. Reverse sweeps add demand
