@@ -50,6 +50,28 @@ For a separate Rattle host, run `lake build Usage` and
 `lake env lean --run UsageCases.lean` in this directory and supply the
 second command's output to `python3 tests/usage.py bazel-bin/no --stdin`.
 
+### Executable integer checker
+
+Build with `cd formal && lake build no-check`. Run the resulting
+`.lake/build/bin/no-check PLAN RECORD` on canonical ASCII files emitted
+by `no --air` and `no --air-witness`. It accepts one or more revisions
+in each record file and prints the public residual exponent on success.
+Additional plan and record pairs can be passed in the same invocation.
+Exit status 0 means all pairs passed, 1 indicates a rejection and 2
+indicates incorrect command syntax.
+
+[Record.lean](Record.lean) proves an equivalence between the executable
+Boolean check and a unique, bounded assignment satisfying every gate
+in the decoded plan. Missing and surplus values fail. The implementation
+builds arrays for wire lookup and uses Lean naturals for exact arithmetic.
+The [ASCII reader](CheckRecord.lean), compiler and runtime remain trusted.
+This checker does not interpret LF or verify cryptographic openings.
+
+From the repository root, [compare the implementations](../tests/record.py)
+with `python3 tests/record.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-check`.
+The tests span every supported width, altered constants and outputs,
+overflow, invalid addresses and multi-revision records.
+
 ### Arithmetic proof chain
 
 [Bridge.lean](Bridge.lean) connects each exact gate to modular checks on
@@ -74,6 +96,7 @@ a proof of the low-degree protocol and its commitment assumptions.
 | [No.Usage.balance, binder_once and agree](Usage.lean) | All paths of an accepted flow have the same counts, with one use per discharged linear binder. | [Residual checking](../src/lf.rs) |
 | [No.Projection.residual_bound](Projection.lean) | Bounded unsigned wires give signed equality, sum and product residuals of the stated sizes. | [Projection bounds](../SOUNDNESS.md) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/variable.rs) |
+| [No.Record.check_iff and rejected_count](Record.lean) | Exact checking is equivalent to the decoded relation. For a prepared record that fails, the full-domain trace theorem bounds accepting characteristics. | [Independent reader](CheckRecord.lean) and [runtime](../proof/src/record.rs) |
 | [No.Bridge.complete, accepted_count and enough](Bridge.lean) | Exact acceptance implies linked modular acceptance. A fixed false assignment passes at most the public divisor bound, so exceeding it gives deterministic acceptance of the integer statement. | [Replay](../proof/src/record.rs) and [bounds](../proof/src/opening.rs) |
 | [No.Polynomial.Degree.zeros](Polynomial.lean) | A polynomial of degree at most d vanishing at more than d distinct points vanishes everywhere. | [Quotient check](../proof/src/padding.rs) |
 | [No.Air.trace_iff](Air.lean) | Arithmetic constraints on the lowered rows and exact side conditions are equivalent to the linked modular check, including arbitrary inactive payloads. | [Selectors](../proof/src/padding.rs) |

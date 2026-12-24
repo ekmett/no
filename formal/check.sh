@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-lake build Bridge Composition Link Mask
-for file in Kernel.lean Core.lean Usage.lean Projection.lean Replay.lean Bridge.lean Polynomial.lean Composition.lean Opening.lean Air.lean Link.lean Fingerprint.lean Mask.lean Fri.lean Merkle.lean; do
+lake build Air Composition Link Mask
+for file in Kernel.lean Core.lean Usage.lean Projection.lean Replay.lean Bridge.lean Polynomial.lean Composition.lean Opening.lean Air.lean Record.lean Link.lean Fingerprint.lean Mask.lean Fri.lean Merkle.lean; do
   echo "Checking $file"
   report=$(lake env lean -DwarningAsError=true "$file") || { echo "$report"; exit 1; }
   echo "$report"

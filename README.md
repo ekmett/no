@@ -112,6 +112,20 @@ cargo build --release --locked --manifest-path proof/Cargo.toml --features compa
 ./test.sh "$no" proof/target/release/no-proof
 ```
 
+## Independent integer verification
+
+Use the [Lean checker](formal/README.md#executable-integer-checker) to
+verify a bounded arithmetic assignment independently of search and the
+Rust replay engine.
+
+```sh
+(cd formal && lake build no-check)
+d=$(mktemp -d)
+"$no" --air 256 examples/pythagoras.no > "$d/plan"
+"$no" --air-witness 256 examples/pythagoras.no > "$d/record"
+formal/.lake/build/bin/no-check "$d/plan" "$d/record"
+```
+
 ## Checked specifications
 
 [Lean specifications](formal/README.md) cover [eliminator result sorts](LF.md#eliminator-result-sorts),
