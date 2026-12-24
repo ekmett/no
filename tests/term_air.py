@@ -88,8 +88,11 @@ with tempfile.TemporaryDirectory() as temp:
     bad(ops.decode().replace("push 2","push 3"))
     bad("push 1\nfst\n")
     bad("push 1\npair\n")
-    prove("A : type. B : type. %synth swap : A & B -o B & A.",
-          "swap = fn x => <snd x, fst x>.")
+    swap=(examples/"swap.clank").read_text()
+    src.write_text(swap)
+    solution=run(c,"--proof","--luby","1024",src).decode()
+    assert "<snd (x), fst (x)>" in solution
+    prove(swap,solution)
     bad("push 1\nfst\npush 1\nfst\npair\n")
     prove("A : type. %synth nested : A -o (A & A) & A.",
           "nested = fn x => <<x, x>, x>.")

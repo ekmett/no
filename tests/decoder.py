@@ -95,6 +95,13 @@ with tempfile.TemporaryDirectory() as directory:
     prefix,l,r,v=interval(answer)
     assert r==1 and r-l==Fraction(1,3**170) and v.split()[1:]==["3"]*170
     assert len(prefix)==(3**170).bit_length()
+    swap=(examples/"swap.clank").read_text()
+    assert run(swap,"--proof","--luby","1024")==run(swap,"--proof")
+    project="A : type. %synth pick : A & A -o A."
+    assert run(project,"--proof","--bits","0","--weight","fst=3")==["pick = fn x => fst (x)."]
+    assert run(project,"--proof","--bits","11","--weight","fst=3")==["pick = fn x => snd (x)."]
+    impossible="A : type. B : type. C : type. use : A -o B -o C. %synth bad : A & B -o C."
+    assert run(impossible,"--bit-depth","4")==["no_answer"]
     dep=(examples/"dependent.clank").read_text()
     assert run(dep,"--proof","--bits","-")==run(dep,"--proof")
     exists=(examples/"choose.clank").read_text()

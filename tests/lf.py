@@ -418,6 +418,11 @@ run(exists.replace("pb : P b.", "pa : P a."),"unresolved")
 # Move a local under another binder in a later argument type.
 run("A : type. P : A -> A -> type. E : type. go : pi (1 x : A). (pi (0 y : A). P x y) -o E. "
     "%synth go2 : pi (1 x : A). (pi (0 z : A). P x z) -o E.")
+swap=(examples/"swap.clank").read_text()
+assert run(swap)[-1].endswith("<snd (x), fst (x)>")
+run("A : type. B : type. C : type. %synth project : A & (B & C) -o C.")
+run("A : type. B : type. C : type. use : A -o B -o C. %synth bad : A & B -o C.","unresolved")
+run("A : type. B : type. C : type. %synth call : ((A -o B) & C) -o A -o B.")
 print("Backward chaining: hypothetical introduction, recursive proofs and exact resource splits passed")
 contra=(examples/"contra.clank").read_text()
 dual=run(contra)

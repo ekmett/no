@@ -1,0 +1,4 @@
+# Each projection consumes the offer in its own alternative.
+A : type.
+B : type.
+%synth swap : A & B -o B & A.

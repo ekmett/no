@@ -164,7 +164,7 @@ Weights are local to a choice. Each surviving child starts at weight one.
 Repeat `--weight NAME=N` to set positive 32-bit weights by rule label,
 constructor name, local name in synthesis, or decimal value in a finite
 domain. A name applies at every matching choice. Other names have no
-effect. Additive introduction uses `pair-intro`. In the first command
+effect. Additive introduction uses `pair-intro`. Projection heads use `fst` and `snd`. In the first command
 the rule weights are 1, 2, 1. The middle rule then splits its half equally,
 so all four results have probability 1/4 under fair input bits. These are
 probabilities of reaching branches. Failure and time limits can affect

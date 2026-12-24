@@ -36,6 +36,7 @@ fn label(k: &Kernel, names: &[String], mut t: Id) -> String {
     match k.node(t) {
         Var(i) => names[names.len() - 1 - i].clone(),
         Const => k.spelling(t).unwrap().to_string(),
+        Proj(left, _) => if left { "fst" } else { "snd" }.to_string(),
         _ => String::new(),
     }
 }
@@ -221,6 +222,34 @@ impl Search<'_> {
         atoms.extend_from_slice(objects);
         atoms
     }
+    // Projection paths are neutral heads. The checker charges the
+    // original hypothesis when one is selected. Introducing alternatives
+    // can reuse that hypothesis in each arm with the same residual.
+    fn projections(&mut self, atoms: &mut Vec<Id>) -> Result<(), String> {
+        let mut pending = Vec::new();
+        for &t in atoms.iter() {
+            let ty = match self.k.node(t) {
+                Var(i) => self.domains[self.domains.len() - 1 - i],
+                Const => self.k.constant_type(t),
+                _ => continue,
+            };
+            pending.push((t, ty));
+        }
+        let mut i = 0;
+        while i < pending.len() {
+            let (t, ty) = pending[i];
+            i += 1;
+            let wh = self.k.whnf(ty)?;
+            if let With(l, r) = self.k.node(wh) {
+                for (side, part) in [(true, l), (false, r)] {
+                    let v = self.k.push(Proj(side, t));
+                    atoms.push(v);
+                    pending.push((v, part));
+                }
+            }
+        }
+        Ok(())
+    }
     // Try neutral terms by increasing application count. The linear checker
     // prunes candidates before they can be used to fill another goal.
     // The trace is opt-in. Both modes test exactly the same terms in
@@ -332,7 +361,10 @@ impl Search<'_> {
         depth: usize,
     ) -> Result<Option<Id>, String> {
         let goal = self.k.whnf(ty)?;
-        let atoms = Self::values(self.k, &self.grades, self.objects);
+        let mut atoms = Self::values(self.k, &self.grades, self.objects);
+        if self.trace.is_none() && (!intro || !matches!(self.k.node(goal), Pi(..))) {
+            self.projections(&mut atoms)?;
+        }
         if !intro {
             if let Some(t) = self.short(goal, &atoms)? {
                 return Ok(Some(t));
@@ -461,6 +493,14 @@ impl Search<'_> {
                     self.k.weaken(self.domains[d - 1 - i], i + 1)?
                 }
                 Const => self.k.constant_type(head),
+                Proj(..) => {
+                    let Some((ty, rest)) = self.k.probe(head, None, &self.domains, &self.grades)?
+                    else {
+                        continue;
+                    };
+                    rest.restrict(&mut available);
+                    ty
+                }
                 _ => continue,
             };
             let Ok(needs) = crate::elab::premises(self.k, head, ty, goal, &self.domains) else {

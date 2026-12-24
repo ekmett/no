@@ -213,7 +213,11 @@ cell to its corresponding column. A zero-row input still needs its width
 
 Search uses previously declared objects, local assumptions and the usage
 checker. It introduces products, tries additive pairs and tests applications
-of a head to at most two atomic arguments. It can also try one indexed
+of a head to at most two atomic arguments. It follows projections of
+additive offers in the context and signature. For example,
+[swap](examples/swap.clank) synthesizes `fn x => <snd (x), fst (x)>`.
+Using both projections as arguments of one application would consume
+the offer twice. Search can also try one indexed
 eliminator. This tactic looks for a constant taking a linear input and
 an erased family, abstracts a local index out of the target, and fills
 nondependent premises using the smaller search. The prefix passes its residual to
