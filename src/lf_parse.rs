@@ -344,10 +344,12 @@ impl Parser {
             a = k.push(Node::With(a, b));
         }
         if self.peek() == "->" || self.peek() == "-o" {
-            let q = if self.peek() == "->" {
-                Qty::Many
-            } else {
+            let q = if self.peek() == "-o" {
                 Qty::One
+            } else if a == TYPE {
+                Qty::Zero
+            } else {
+                Qty::Many
             };
             self.at += 1;
             self.locals.push(String::new());

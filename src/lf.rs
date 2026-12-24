@@ -443,8 +443,17 @@ impl Kernel {
                 let a = self.rewrite(self.context[level], 0, None, i + 1)?;
                 Ok((a, if live { self.tape.var(level) } else { 0 }))
             }
-            Pi(_, dom, cod) => {
-                self.check(dom, TYPE, false)?;
+            Pi(q, dom, cod) => {
+                // Polymorphism over object types. The sort of the body
+                // classifies the product, including an object-level forall.
+                // No arbitrary kinds or runtime type arguments.
+                if dom == TYPE {
+                    if q != Qty::Zero {
+                        return Err("type parameters must have quantity 0".to_string());
+                    }
+                } else {
+                    self.check(dom, TYPE, false)?;
+                }
                 self.context.push(dom);
                 let sort = self.classify(cod)?;
                 self.context.pop();

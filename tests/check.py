@@ -222,4 +222,13 @@ pa : p a.
 q : A -> type.
 via : pi (0 x : A). p x -o q x.
 %query q _.""", "--proof")==["%check (via a pa) : (q a)."]
+vs = source("vector-sudoku")
+answer, = run(vs)
+rows = ["(digits " + " ".join(map(str, cells[i:i+9])) + ")" for i in range(0,81,9)]
+assert answer == "puzzle (board " + " ".join(rows) + ")"
+vc, = run(vs, "--proof")
+assert vc.count("decide") == 27 and vc.endswith(" : (" + answer + ").")
+assert run(vs.split("%query")[0] + vc)[-1] == "ok %check"
+assert run(vs.replace("_ _ _ _ _ 3 _ 8 5","_ _ _ _ _ 3 3 8 5")) == ["no_answer"]
+print("Vector Sudoku: agrees with the scalar solution, replays all 27 premises")
 print(f"PASS: {runs} isolated source runs")

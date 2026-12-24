@@ -1,0 +1,81 @@
+# The length and the element type are erased parameters.
+vec : Nat -> type -> type.
+nil : pi (0 a : type). vec 0 a.
+cons : pi (0 n : Nat) (0 a : type). a -o vec n a -o vec (add n 1) a.
+
+nine : pi (0 a : type). a -o a -o a -o a -o a -o a -o a -o a -o a -o vec 9 a =
+  fn a A B C D E F G H I =>
+    cons 8 a A (cons 7 a B (cons 6 a C (cons 5 a D (cons 4 a E (cons 3 a F (cons 2 a G (cons 1 a H (cons 0 a I (nil a))))))))).
+
+Row = vec 9 Nat.
+Board = vec 9 Row.
+digits = nine Nat.
+board = nine Row.
+
+row : Row -> type.
+rowI : pi (0 a b c d e f g h i : Nat).
+  Perm9 a b c d e f g h i -> row (digits a b c d e f g h i).
+
+puzzle : Board -> type.
+grid : pi
+  (0 a1 a2 a3 a4 a5 a6 a7 a8 a9 : Nat)
+  (0 b1 b2 b3 b4 b5 b6 b7 b8 b9 : Nat)
+  (0 c1 c2 c3 c4 c5 c6 c7 c8 c9 : Nat)
+  (0 d1 d2 d3 d4 d5 d6 d7 d8 d9 : Nat)
+  (0 e1 e2 e3 e4 e5 e6 e7 e8 e9 : Nat)
+  (0 f1 f2 f3 f4 f5 f6 f7 f8 f9 : Nat)
+  (0 g1 g2 g3 g4 g5 g6 g7 g8 g9 : Nat)
+  (0 h1 h2 h3 h4 h5 h6 h7 h8 h9 : Nat)
+  (0 i1 i2 i3 i4 i5 i6 i7 i8 i9 : Nat).
+  # rows
+  row (digits a1 a2 a3 a4 a5 a6 a7 a8 a9) ->
+  row (digits b1 b2 b3 b4 b5 b6 b7 b8 b9) ->
+  row (digits c1 c2 c3 c4 c5 c6 c7 c8 c9) ->
+  row (digits d1 d2 d3 d4 d5 d6 d7 d8 d9) ->
+  row (digits e1 e2 e3 e4 e5 e6 e7 e8 e9) ->
+  row (digits f1 f2 f3 f4 f5 f6 f7 f8 f9) ->
+  row (digits g1 g2 g3 g4 g5 g6 g7 g8 g9) ->
+  row (digits h1 h2 h3 h4 h5 h6 h7 h8 h9) ->
+  row (digits i1 i2 i3 i4 i5 i6 i7 i8 i9) ->
+  # columns
+  row (digits a1 b1 c1 d1 e1 f1 g1 h1 i1) ->
+  row (digits a2 b2 c2 d2 e2 f2 g2 h2 i2) ->
+  row (digits a3 b3 c3 d3 e3 f3 g3 h3 i3) ->
+  row (digits a4 b4 c4 d4 e4 f4 g4 h4 i4) ->
+  row (digits a5 b5 c5 d5 e5 f5 g5 h5 i5) ->
+  row (digits a6 b6 c6 d6 e6 f6 g6 h6 i6) ->
+  row (digits a7 b7 c7 d7 e7 f7 g7 h7 i7) ->
+  row (digits a8 b8 c8 d8 e8 f8 g8 h8 i8) ->
+  row (digits a9 b9 c9 d9 e9 f9 g9 h9 i9) ->
+  # boxes
+  row (digits a1 a2 a3 b1 b2 b3 c1 c2 c3) ->
+  row (digits a4 a5 a6 b4 b5 b6 c4 c5 c6) ->
+  row (digits a7 a8 a9 b7 b8 b9 c7 c8 c9) ->
+  row (digits d1 d2 d3 e1 e2 e3 f1 f2 f3) ->
+  row (digits d4 d5 d6 e4 e5 e6 f4 f5 f6) ->
+  row (digits d7 d8 d9 e7 e8 e9 f7 f8 f9) ->
+  row (digits g1 g2 g3 h1 h2 h3 i1 i2 i3) ->
+  row (digits g4 g5 g6 h4 h5 h6 i4 i5 i6) ->
+  row (digits g7 g8 g9 h7 h8 h9 i7 i8 i9) ->
+  puzzle (board
+    (digits a1 a2 a3 a4 a5 a6 a7 a8 a9)
+    (digits b1 b2 b3 b4 b5 b6 b7 b8 b9)
+    (digits c1 c2 c3 c4 c5 c6 c7 c8 c9)
+    (digits d1 d2 d3 d4 d5 d6 d7 d8 d9)
+    (digits e1 e2 e3 e4 e5 e6 e7 e8 e9)
+    (digits f1 f2 f3 f4 f5 f6 f7 f8 f9)
+    (digits g1 g2 g3 g4 g5 g6 g7 g8 g9)
+    (digits h1 h2 h3 h4 h5 h6 h7 h8 h9)
+    (digits i1 i2 i3 i4 i5 i6 i7 i8 i9)).
+
+# Seventeen clues in row-major order.
+%query puzzle (board
+    (digits _ _ _ _ _ _ _ _ _)
+    (digits _ _ _ _ _ 3 _ 8 5)
+    (digits _ _ 1 _ 2 _ _ _ _)
+    (digits _ _ _ 5 _ 7 _ _ _)
+    (digits _ _ 4 _ _ _ 1 _ _)
+    (digits _ 9 _ _ _ _ _ _ _)
+    (digits 5 _ _ _ _ _ _ 7 3)
+    (digits _ _ 2 _ 1 _ _ _ _)
+    (digits _ _ _ _ 4 _ _ _ 9)).

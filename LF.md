@@ -29,8 +29,9 @@ both : A -o B & B = fn x => <f x, g x>.
 ## Terms, types and quantities
 
 - `type` classifies object types. Kinds may also be dependent products.
-  There is no `type : type`. The domain of a product must be an object type.
-- `pi (0 n : Nat) (1 x : Vec n). Vec n` quantifies first over an erased
+  Products range over objects or, at quantity zero, over object types.
+  The classifier of `type` is private. The checker rejects `type : type`.
+- `pi (0 n : Nat) (1 x : vec n Nat). vec n Nat` quantifies first over an erased
   index, then a linear vector. Quantities are `0`, `1` and `w` (unrestricted).
   `A -o B` and `A -> B` abbreviate linear and unrestricted products.
   Application associates left, arrows associate right, and `&` binds tighter
@@ -56,6 +57,37 @@ shared paths and scale the argument by the function's grade. A binder
 checks and removes its coordinate. An additive pair delimits two sweeps
 and joins the summaries. Indices in types have zero computational demand.
 The implementation uses dense scratch space at delimiters.
+
+## Polymorphic families
+
+[Vectors](examples/vectors.clank) are a user-defined family indexed first
+by a length, then by an element type.
+
+```
+vec : Nat -> type -> type.
+nil : pi (0 a : type). vec 0 a.
+cons : pi (0 n : Nat) (0 a : type). a -o vec n a -o vec (add n 1) a.
+singleton : pi (0 a : type). a -o vec 1 a =
+  fn a x => cons 0 a x (nil a).
+
+Row = vec 9 Nat.
+Board = vec 9 Row.
+%check singleton Nat 42 : vec 1 Nat.
+%check Board : type.
+```
+
+This extends LF with erased type parameters. The arrow `type -> B` means
+`pi (0 a : type). B` for a fresh, unused `a`. Named type parameters also
+require quantity zero. A product with an object type as its body is an
+object type even when it quantifies over types (impredicative polymorphism).
+A family such as `vec 9` must be fully applied to serve as an element type.
+Type arguments are supplied explicitly. Type parameters can range over
+abstract types, indexed types, products, linear functions and refutations.
+
+[Vector Sudoku](examples/vector-sudoku.clank) uses one polymorphic
+nine-element constructor for both rows and the board. The search engine
+matches constructor syntax, so the pattern and query both use `digits`
+and `board`. The checker can unfold definitions during conversion.
 
 ## Refutations
 
