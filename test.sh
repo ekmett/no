@@ -7,7 +7,7 @@ for suite in check lf modules replay linear unique decoder lsp; do
     python3 "tests/$suite.py" "$c"
 done
 if [[ $# -ge 2 ]]; then
-    for suite in air term_air search_air unique_air; do
+    for suite in air tiles term_air search_air unique_air; do
         python3 "tests/$suite.py" "$c" "$2"
     done
 fi

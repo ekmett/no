@@ -184,3 +184,27 @@ This experiment checks field arithmetic. It does not time device-side
 commitments or FRI. The reference process builds all columns for comparison.
 A production compiler must first establish which wires can be inlined
 without increasing the degree or changing the statement.
+
+## Parallel checking at public cuts
+
+```sh
+python3 proof/bench/tiles.py target/release/no proof/target/release/no-proof
+```
+
+The 256-bit [Pythagorean case](examples/pythagoras.no) uses ten tiles and
+six public links. Peak width is 94 of 126 columns per tile. The ordinary
+single-table prover exceeds its 254-column limit on this plan. Median
+milliseconds of seven process invocations on the i9-12900K, including
+command startup and file I/O, follow.
+
+| Worker cap | Full-data replay | Prove and self-check | Verify |
+| ---: | ---: | ---: | ---: |
+| 1 | 0.899 | 38.254 | 11.659 |
+| 2 | 1.087 | 26.940 | 9.192 |
+| 4 | 1.156 | 21.721 | 7.773 |
+| 8 | 1.129 | 16.730 | 6.046 |
+
+The ten gates make five chunks at a cap of eight. The 1,371,505-byte
+bundle was byte-identical across all four settings. Parallelism helped
+the STARK operations. The plain replay job is too small to pay for thread
+startup on this example. Verify time scales with the number of tiles.

@@ -15,6 +15,19 @@ twelve = sq 12.
 %query square _ 144.
 ```
 
+## Start here
+
+Run `./demo.sh` from the checkout with Cargo, stable Rust and Bash.
+It builds both executables, checks a vector example, draws a proof term,
+replays a changing arithmetic record and verifies a bundle of narrow
+STARKs. It prints the location of its outputs. To use an existing Rattle
+build, set `NO=bazel-bin/no`.
+
+The [research program](RESEARCH.md) explains how these pieces connect,
+which tradeoffs remain open and how to test them. The [proof guide](PROOFS.md)
+specifies the statements established by each command. The proof systems
+are experimental and expose witness information. Use public examples.
+
 ## Requirements
 
 Choose either Cargo or Rattle to build No.
@@ -50,7 +63,7 @@ no=bazel-bin/no
 "$no" examples/data.no
 "$no" examples/imports.no
 "$no" examples/inline.no
-"$no" --bit-depth 3 examples/bits.no
+"$no" --draw --adaptive --trace-draws examples/bits.no
 "$no" examples/list-sudoku.no
 "$no" examples/linear.no
 "$no" examples/implicit.no

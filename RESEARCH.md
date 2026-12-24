@@ -1,0 +1,179 @@
+# Research program for No
+
+*We must no. We will no.*
+
+**Can one checked description of a relation serve as a search program, a
+replayable certificate and the source of a succinct verifier?** No takes
+the certificate as the common interface. Search may be heuristic, parallel
+and speculative. Acceptance has to be independent of the search strategy.
+
+Run [the demo](demo.sh) from a checkout with Rust, Cargo and Bash.
+
+```sh
+./demo.sh
+```
+
+The demo leaves the evidence, public plans, exact records and STARKs in a
+fresh directory. [Proofs](PROOFS.md) specifies each claim. All current proof
+examples use public data. The code is experimental and has no security audit.
+
+## The experiment that connects the project
+
+Take a program with an expensive witness search and a cheap deterministic
+checker. Run the search once. Keep enough intermediate results that a
+parent can start replay before its children finish. Check every dependency
+before accepting the root. Compare four costs separately.
+
+1. **Discovery** counts search choices, forced work and rejected intervals.
+2. **Recording** counts exact operations, distinct DAG nodes, retained bytes
+   and the cost of producing checkpoints.
+3. **Replay** counts changed observations, rechecked tasks, projected gates,
+   critical path and the cost of validating links.
+4. **Proof** counts committed columns, padded rows, opening bytes, host/device
+   traffic, peak memory, prover time and verifier work.
+
+The first concrete case is [two decompositions of 25²](examples/pythagoras.no).
+Both `7² + 24²` and `15² + 20²` produce 625. The two squares change. Their
+sum does not. The final equality can reuse its previous exact result. A
+field challenge tied to the whole assignment can still change. This small
+example separates three identities that are easy to conflate.
+
+| Identity | Can be reused when |
+| --- | --- |
+| A search path | Its branch order, weights, propagation strategy and input state are unchanged |
+| An exact computation | Its code, environment and observed dependencies justify the same result |
+| A field computation or proof | Its statement, field, domain, representation and relevant transcript challenges agree |
+
+The [integrated arithmetic runner](proof/src/record.rs) currently checks a
+bounded scalar plan. It compares each gate's complete read set, including
+the claimed output, with the last accepted revision. Workers can check
+producer and consumer gates concurrently. The [tiled prover](proof/src/tiles.rs)
+independently checks the same plan using public boundary values and
+fixed-field STARKs. They are two experiments on a common input. The STARK
+does not yet certify the transcript-selected-field execution.
+
+## Decisions that need evidence
+
+| Tension | Current decision | Test that could change it |
+| --- | --- | --- |
+| Exact `nat` semantics and a late prime | Resolve control, reads, ordering and bounds over integers. Project ring operations only. | Replay the same frozen data over independent primes, checking each residue and each exact comparison. Require a proved bridge to the integer commitment before relying on one projected proof. |
+| Small, regular GPU arithmetic and a large choice of characteristic | Keep Goldilocks as a measured control. Explore runtime Montgomery arithmetic separately. | Match domains and security requirements before comparing 64-bit repetitions and a 254-bit field. An extension field retains the base characteristic. |
+| A compressed tape and low-degree extension | Keep linear forms symbolic. Introduce a new degree-bounded column or explicitly account for the quotient at nonlinear cuts. | Check off-domain evaluations against interpolation, including `X³ · X³` on a four-point domain. Reject a compiler that only agrees on the trace. |
+| Narrow tables and a small verifier | First verify multiple narrow proofs with explicit shared integers. | Measure total proof bytes and verification as the number of cuts grows. Replace public cuts with authenticated links and aggregation if verification grows with the workload. |
+| Skipping work and trusting the prover | Reuse local results only after validating dependencies. A remote checkpoint is a claim to discharge. | Alter an input, substitute an individually valid child from another run, omit an opening and append unused data. Each inconsistent run must fail. |
+| Applicative parallelism and data-dependent control | Parallelize recorded independent checks. A selected continuation must also justify its branch condition. | Compare cold and incremental results when only an untaken branch changes, then when the guard changes. |
+| Sampling without replacement and stationary MCMC | Use a live interval set. Local replay and mutation are policies for finding witnesses. | Compare exact root draws with adaptive runs. A removed leaf has zero reverse probability. A stationary sampler needs a separate fixed-support mode and a justified acceptance rule. |
+| A proof of existence, a first result and uniqueness | Expose three different judgments. Check positive evidence of exclusion where available. | Compare a forced-move proof with two explicit rivals and a branching certificate. Failure to find a rival is inconclusive. |
+| Linear resources and implementation sharing | Keep types and neutral variables at stable levels while consuming live hypotheses. Share code and immutable values. | Applying both projections in sequence must fail. Supplying one projection per additive branch must succeed with matching residuals. |
+| Fast evaluator and a trusted JIT | Keep an executable reference semantics. Check a preservation law before specializing. | Extend the continuation law to open terms, effects and divergence. Identify observations for which a quotient is a congruence. |
+
+## Work packages in dependency order
+
+### 1. Stabilize explicit evidence
+
+The [LF kernel](src/lf.rs) checks explicit terms after elaboration.
+[Normalization by evaluation](src/nbe.rs) uses indices in syntax and
+levels for rigid values. [Data declarations](examples/data.no) generate
+one-layer handlers. [Tensor](examples/tensor.no) demonstrates a witness
+paired with linear refutation evidence. A term of `Not A` can participate
+in a cut. A function `A -> Void` alone does not supply that evidence.
+
+Next, define a canonical typed DAG and a versioned module interface.
+Record which assumptions each example actually uses. Make the direct
+checker and the command-line replay path agree on well-scoped inputs
+and on rejected mutations. Keep inferred parameters, hole filling,
+renaming and branch heuristics outside the trusted core.
+
+**Exit test.** Replay [transpose](examples/transpose.no), [tensor](examples/tensor.no)
+and a typed Sudoku certificate in a fresh process without invoking synthesis.
+Change a binder grade, an imported declaration, a constructor or a public
+clue and check the result. Shape preservation alone does not establish
+that a matrix's elements occur in the right order.
+
+### 2. Make search resumable and incremental
+
+[The frontier](src/frontier.rs) samples surviving dyadic intervals by
+their mass. The [scheduler](src/decoder.rs) can back up locally, restart
+at the root or mutate a recorded random choice. Keep the random tape and
+frontier separate from deterministic observations. Different addresses
+can describe the same derivation. Different derivations can return the
+same value.
+
+Use a database interface for semantic reads. [Auth](https://github.com/ekmett/auth/blob/50cf909aa2743ac7647074a350593e734a416065/src/auth.ccm#L61-L166)
+distinguishes a resident object from a verified opening. In
+[Keep](https://github.com/ekmett/keep/blob/d1edf66f47ff8cd58b2531a90c427b4ddbc2f685/src/Control/Keep/Internal.hs#L182-L201)
+a checkpoint provides both an answer and a path to its subcomputation.
+[Salsa](https://salsa-rs.github.io/salsa/reference/algorithm.html) supplies
+the missing rule for changing inputs. If a dependency changes but a query
+recomputes to the same value, keep its old change revision and update the
+dependency list. Independent children can replay in parallel. A parent
+may consume a proposed result before validation, but the final decision
+waits for every link. No dependency can be justified by a cycle of guesses.
+
+**Exit test.** Compare cold and incremental replay with the same random
+draws. Require identical evidence and live intervals with sufficient fuel.
+Measure work along a long common prefix, after divergence with a common
+suffix, and under a changed propagator. Test dynamic read sets separately
+from the current fixed gate inputs. Count skipped computations and bytes
+copied as well as elapsed time.
+
+### 3. Build the general checker and the integer bridge
+
+Follow the [backend design](BACKEND.md). Freeze a bounded integer record
+before choosing the characteristic. The first pass also records exactly
+which comparison, address or constructor was selected. Translate true
+integer obligations to range and carry checks. Preserve sharing when
+building the second field pass. Use the delimited reverse tape where
+linear combinations of constraints can share a traversal. The language's
+contrapositive transformation has a separate cut law.
+
+The next two prototypes can proceed independently.
+
+- **Checking.** Replace columns indexed by program size with fixed-width
+  events and consistent lookups. Start with the existing linear examples,
+  then add binders, conversion and dependent applications.
+- **Projection.** Bind the integer data with a suitable commitment,
+  specify the prime distribution and prove that the opened field trace
+  is its reduction. A digest plus a full reread is the functional control.
+  An ordinary fixed-field STARK by itself cannot certify this bridge.
+
+**Exit test.** Change one address, branch guard, carry, reduction, lookup
+multiplicity or field challenge. Require rejection. Account for all
+sources of error and state the verifier's dependence on signature size,
+trace length and number of pieces. Polylogarithmic verification of a
+general LF computation remains a target.
+
+### 4. Place work on the right hardware
+
+[Measurements](PERFORMANCE.md) support projecting arithmetic twice and
+keeping large transforms resident. First compare a native CPU build
+against the portable build. Then compare GPU execution of expanded columns,
+materialized boundaries and a tape with only its inputs. Track cold setup,
+round-trip traffic and memory separately. FFT tiling controls peak workspace.
+It does not by itself reduce the total number of field elements committed.
+
+**Exit test.** Obtain a proof accepted by the independent CPU verifier.
+Include interpolation, coset evaluation, commitments, transcript turns,
+FRI and openings. Until then a GPU speedup is a kernel result.
+
+### 5. Formalize the connected path
+
+Start with equivalence between an executable reference and the optimized
+checker on a small, stable fragment. State theorems for substitution and
+quotation, residual preservation, exact arithmetic, independent replay
+and composition of checked tiles. [Auth's Lean replay proof](https://github.com/ekmett/auth/blob/50cf909aa2743ac7647074a350593e734a416065/lean/AuthReplay.lean#L46-L96)
+is a useful model for separating representation and binding assumptions.
+Extend to the compiler and quotient observers only after the operational
+semantics is explicit. Existing regression tests provide examples and
+counterexamples for these theorems. They do not constitute formal verification.
+
+## Reproduction
+
+| Question | Starting point |
+| --- | --- |
+| What does the language check? | [LF guide](LF.md) and [protocol tests](tests/lsp.py) |
+| Did a search strategy change the accepted statement? | [Replay mutations](tests/replay.py) and [interval checks](tests/decoder.py) |
+| Can two valid pieces be joined incorrectly? | [Tile tests](tests/tiles.py) |
+| Does replay save work or time? | [Gate replay](proof/examples/replay.rs) and [worker scaling](proof/bench/tiles.py) |
+| Is the useful GPU quantity a matrix or a tape? | [Compressed GPU experiment](proof/bench/compressed.cu) |
+| What is proved today? | [Proof boundaries](PROOFS.md) |

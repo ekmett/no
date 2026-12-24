@@ -10,7 +10,9 @@
 | `--jit-proof` | Pair of linear maps | The source family and the propagation plan's logical specification imply each other. |
 | Bounded arithmetic | Winterfell proof | There is an assignment of bounded naturals satisfying the compiled constraints. |
 | Sudoku | Winterfell proof | A grid satisfies the public puzzle and Sudoku rules. |
-| Inhabitation | Winterfell proof | Some linear application tree has the goal type in the supplied simple signature. |
+| Inhabitation | Winterfell proof | An application and additive tree has the goal type in the supplied simple signature. |
+| `replay-air` | Full integer record | All natural gates agree with the supplied assignment, and ring operations agree under a late test prime. |
+| `prove-tiles` | Bundle of Winterfell proofs | The arithmetic relation holds with one public integer per shared variable. |
 | Ordered synthesis | Winterfell proof | Every earlier short candidate fails and the indicated candidate succeeds. |
 | Sudoku uniqueness | Exact-cover tree | All completions agree, all are impossible, or two explicit grids differ. |
 | Forced-move Sudoku uniqueness | Winterfell proof | The published grid is valid and every blank follows from the clues by forcing alone. |
@@ -238,6 +240,58 @@ starts with just the given cells marked, and proves each additional
 mark forced by previously marked cells. Its proof including the public grid
 is 242,637 bytes for this puzzle. Direct replay is smaller here. For other
 puzzles an explicit tree can be exponential in the problem size.
+
+## Parallel replay and narrow arithmetic proofs
+
+```sh
+c=target/release/no
+d=proof/target/release/no-proof
+s=examples/pythagoras.no
+"$c" --air 256 "$s" > triangle.air
+"$c" --air-witness 256 "$s" > triangle.values
+NO_JOBS=4 "$d" replay-air triangle.air triangle.values
+NO_JOBS=4 "$d" prove-tiles triangle.air triangle.tiles < triangle.values
+"$d" verify-tiles triangle.air triangle.tiles
+```
+
+The [record runner](proof/src/record.rs) takes a public plan and one
+`$values` line per revision. Each line is a complete proposed assignment
+in wire order. An addition or multiplication can check its operands and
+its recorded result without waiting for another gate. Every operation
+must pass before a revision can supply reusable results. A gate can
+reuse its previous exact check when every wire it observed agrees.
+The comparison uses canonical integer limbs, including recorded outputs.
+
+A BLAKE3 digest binds the public plan and the bounded integer values for
+the test sampler. Each record selects a reproducible 64-bit Proth prime.
+The runner projects every wire and rechecks addition, multiplication and
+equality. Order and disequality are checked on the exact inputs. This
+command reads the whole record. It supplies a functional reference for
+the [late-field experiment](BACKEND.md#late-choice-of-characteristic).
+
+The [tile compiler](proof/src/tiles.rs) partitions the same plan in gate
+order. A tile has at most 64 gates. For `n` sixteen-bit limbs, its conservative
+column limit is `max(96, 8*n - 2)`. At the largest supported width of 512
+bits this is 254 columns, enough for a three-word gate and its carries.
+A shared variable becomes one canonical public integer in the bundle.
+Every use of that variable in every touching tile is replaced by the
+same public constant. Identical values at different addresses remain
+distinct variables. Each child statement includes the digest of the
+original plan and the interval of gates it covers.
+
+The verifier derives the partition and ordering from its own public plan.
+It reads one value per crossing wire, reconstructs every child statement,
+checks every proof and rejects missing or trailing data. For an accepting
+bundle the local assignments agree on their overlaps, so their union
+satisfies every gate of the plan. The [negative controls](tests/tiles.py)
+include splicing individual valid proofs from two different assignments.
+The bundle publishes its links, which can include the entire witness.
+Verification and proof size grow with the number of tiles. This prototype
+uses Winterfell's fixed field. It does not authenticate a late projection.
+
+`NO_JOBS` sets a worker cap from 1 through 64. A worker can handle several
+tiles. The default is the smaller of available parallelism and eight.
+Scheduling is independent of proof order and the verified statement.
 
 ## Bounded arithmetic STARK
 

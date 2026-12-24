@@ -276,7 +276,22 @@ fn options() -> ProofOptions {
 }
 fn main() {
     let args: Vec<_> = std::env::args().collect();
-    assert_eq!(args.len(), 4, "expected prove|verify PUZZLE PROOF");
+    if args.len() == 2 && matches!(args[1].as_str(), "--help" | "-h") {
+        println!("no-proof replay-air PLAN RECORD");
+        println!("no-proof prove-tiles|verify-tiles PLAN BUNDLE");
+        println!("no-proof prove-air|verify-air PLAN PROOF");
+        println!("no-proof prove-term|verify-term PLAN PROOF");
+        println!("no-proof prove-search|verify-search PLAN PROOF");
+        println!("no-proof prove|verify|prove-unique|verify-unique CLUES PROOF");
+        println!(
+            "Proving reads the witness on stdin. NO_JOBS selects 1 to 64 replay or tile workers."
+        );
+        return;
+    }
+    if args.len() != 4 {
+        eprintln!("usage: no-proof COMMAND STATEMENT FILE (see --help)");
+        std::process::exit(2);
+    }
     let opts = options();
     if matches!(args[1].as_str(), "prove-unique" | "verify-unique") {
         if let Err(e) = uniqueness::run(&args, opts) {
@@ -299,12 +314,30 @@ fn main() {
         }
         return;
     }
+    if matches!(args[1].as_str(), "prove-tiles" | "verify-tiles") {
+        if let Err(e) = natural::tiles::run(&args, opts) {
+            eprintln!("rejected: {e}");
+            std::process::exit(1)
+        }
+        return;
+    }
+    if args[1] == "replay-air" {
+        if let Err(e) = natural::record::run(&args) {
+            eprintln!("rejected: {e}");
+            std::process::exit(1)
+        }
+        return;
+    }
     if matches!(args[1].as_str(), "prove-air" | "verify-air") {
         if let Err(e) = natural::run(&args, opts) {
             eprintln!("rejected: {e}");
             std::process::exit(1);
         }
         return;
+    }
+    if !matches!(args[1].as_str(), "prove" | "verify") {
+        eprintln!("unknown command (see no-proof --help)");
+        std::process::exit(2);
     }
     let source = fs::read_to_string(&args[2]).unwrap();
     let clues: Vec<_> = source

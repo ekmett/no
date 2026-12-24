@@ -1,6 +1,10 @@
 //! STARKs for the bounded natural-number IR. Public coefficients and the
 //! complete wiring are transcript inputs. The verifier never sees the
 //! assignment file. Winterfell's trace is unmasked, so treat all data as public.
+#[path = "record.rs"]
+pub mod record;
+#[path = "tiles.rs"]
+pub mod tiles;
 use super::{Coin, Engine, Hash, Tree, B};
 use std::{
     fs,
@@ -456,30 +460,23 @@ impl Air for NaturalAir {
     }
 }
 
-pub fn run(args: &[String], opts: ProofOptions) -> Result<(), String> {
-    let ioerr = |e: io::Error| e.to_string();
-    let plan = Plan::parse(fs::read_to_string(&args[2]).map_err(ioerr)?)?;
-    let prove = args[1] == "prove-air";
-    let data = if prove {
-        let mut witness = String::new();
-        io::stdin().read_to_string(&mut witness).map_err(ioerr)?;
-        let trace = plan.trace(&witness)?;
-        Engine::<NaturalAir> {
-            public: plan.clone(),
-            opts: opts.clone(),
-        }
-        .prove(trace)
-        .map_err(|e| e.to_string())?
-        .to_bytes()
-    } else {
-        fs::read(&args[3]).map_err(ioerr)?
-    };
+fn produce(plan: &Plan, witness: &str, opts: &ProofOptions) -> Result<Vec<u8>, String> {
+    let trace = plan.trace(witness)?;
+    Engine::<NaturalAir> {
+        public: plan.clone(),
+        opts: opts.clone(),
+    }
+    .prove(trace)
+    .map(|p| p.to_bytes())
+    .map_err(|e| e.to_string())
+}
+fn verify(plan: Plan, data: &[u8], opts: ProofOptions) -> Result<(), String> {
     // A malformed header can violate an internal size invariant in a
     // debug build. Treat failures at the decoding boundary as rejection.
     if data.len() < 64 || data.len() > 16 * 1024 * 1024 {
         return Err("invalid proof length".into());
     }
-    let proof = std::panic::catch_unwind(|| Proof::from_bytes(&data))
+    let proof = std::panic::catch_unwind(|| Proof::from_bytes(data))
         .map_err(|_| "invalid proof encoding")?
         .map_err(|e| e.to_string())?;
     let expected = TraceInfo::new(plan.width, LEN);
@@ -492,6 +489,21 @@ pub fn run(args: &[String], opts: ProofOptions) -> Result<(), String> {
         &AcceptableOptions::OptionSet(vec![opts]),
     )
     .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn run(args: &[String], opts: ProofOptions) -> Result<(), String> {
+    let ioerr = |e: io::Error| e.to_string();
+    let plan = Plan::parse(fs::read_to_string(&args[2]).map_err(ioerr)?)?;
+    let prove = args[1] == "prove-air";
+    let data = if prove {
+        let mut witness = String::new();
+        io::stdin().read_to_string(&mut witness).map_err(ioerr)?;
+        produce(&plan, &witness, &opts)?
+    } else {
+        fs::read(&args[3]).map_err(ioerr)?
+    };
+    verify(plan, &data, opts)?;
     if prove {
         fs::write(&args[3], &data).map_err(ioerr)?;
     }
