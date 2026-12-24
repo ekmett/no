@@ -95,6 +95,12 @@ has degree at most 3(n−1). So does `(X^n − 1) Q(X)` when the quotient
 has degree at most 2n−3. If the two agree at more than 3(n−1) distinct
 points, [synthetic division](formal/Polynomial.lean) yields agreement
 everywhere, hence zero constraint on the trace roots.
+
+The full audit checks this tight quotient bound. The FRI component rounds
+the exclusive bound up to `2n` so each round halves it exactly. In this
+case the product has degree at most `3n−1` and agreement at `3n` distinct
+points still suffices. The composed Lean theorem uses this second version.
+It assumes a degree bound and does not infer one from a sampled FRI proof.
 `No.Air.false_trace_count` uses the public lowering, including exact
 side comparisons and padding with both selectors zero. It assumes
 that the polynomial trace covers the prescribed rows, degrees are
@@ -161,7 +167,8 @@ For distinct fixed columns of length `n` with the same zero extension to
 of degree at most `n-1`. The [link challenge](proof/src/link.rs) excludes
 zero and the subgroup of order `N`. Uniform rejection sampling gives
 a collision bound of `(n-1)/(q-1-N)` per fresh column challenge.
-The [folding identity](formal/Link.lean) explains the left side of this
+The [collision theorem](formal/Fingerprint.lean) proves the cardinality
+bound, including the implicit zero extension. The [folding identity](formal/Link.lean) explains the left side of this
 check. Both openings must concern the same columns as the range proof
 and gate proof. For a succinct argument, budget the following separately.
 

@@ -135,23 +135,26 @@ theorem numerator_degree {t : F → Row F} {n : Nat} (d : TraceDegree t n) :
   exact (a.weaken (by omega)).add (b.weaken (by omega))
 
 -- An evaluation certificate reads every point of a full extension domain.
+-- Degree < 2n allows a power-of-two bound for the FRI claim. The product
+-- with X^n-1 still has degree < 3n, and the implementation uses 4n points.
 -- Coverage and degree are explicit premises to discharge from the committed
 -- trace and interpolation. This is not a sampled opening protocol.
 structure FullCheck (table : List (Row F)) (trace : F → Row F) (n : Nat)
     (quot : F → F) (points : List F) : Prop where
   size : 2 ≤ n
   traceDegree : TraceDegree trace n
-  quotientDegree : Degree (2*n-3) quot
+  quotientDegree : Degree (2*n-1) quot
   covered : ∀ r ∈ table, ∃ x, x ^ n = 1 ∧ trace x = r
   distinct : points.Nodup
-  samples : 3*(n-1) < points.length
+  samples : 3*n-1 < points.length
   checked : ∀ x ∈ points, constraint (trace x) = (x^n - 1) * quot x
 
 theorem full_identity {table : List (Row F)} {t n quot xs} (h : FullCheck table t n quot xs) :
     Quotient table t n quot := by
   have sz := h.size
   have product := ((power n).sub (const n (1 : F))).mul h.quotientDegree
-  have bound := (numerator_degree h.traceDegree).sub (product.weaken (by omega))
+  have bound := ((numerator_degree h.traceDegree).weaken
+    (by omega : 3*(n-1) ≤ 3*n-1)).sub (product.weaken (by omega))
   have all := bound.zeros xs h.distinct h.samples (by
     intro x hx
     have eq := h.checked x hx
