@@ -97,8 +97,13 @@ then reconstructs the typed body from a sequence of stack transitions
 carrying just types and sets. The proof requires disjoint use for
 application, identical use for pairing and an empty argument set for
 unrestricted application. It concerns the abstract operations. The
-optimized arrow-only counters and polynomial constraints still require
-a refinement argument.
+[field-level proof](StackSignals.lean) covers the additive per-slot
+resource layout. Given a validated public opcode table, nonzero and
+injective type identifiers, no wrap for small opcode counts, and the
+field equations for each row, it produces a certificate accepted by the
+postfix verifier. The optimized arrow-only counter layout, the mapping
+of Rust columns to these equations and Winterfell verification remain
+separate obligations.
 
 [TermText.lean](TermText.lean) parses the supported signature, in reverse
 argument order followed by the object declarations. Run the [shared
@@ -109,9 +114,8 @@ to compare both implementations.
 python3 tests/term_air.py target/release/no proof/target/release/no-proof formal/.lake/build/bin/no-check
 ```
 
-This is independent verification of a disclosed witness. Recovering the
-typed stack operations from polynomial AIR constraints and proving the
-correspondence to the Rust frontend remain separate obligations.
+This is independent verification of a disclosed witness. The proof of
+correspondence to the Rust frontend remains open.
 The theorem concerns decoded instructions and explicit signatures.
 The checker treats object declarations as assumptions.
 
@@ -215,6 +219,9 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Postfix.certificate and sound](Postfix.lean) | Passing instruction streams build typed quantitative evidence and consume every linear input once on every path. | [Term instructions](../proof/src/search/term.rs) |
 | [No.Footprint.equivalent and stack_iff](Footprint.lean) | A resource mask fits precisely when residual checking can succeed. Full consumption gives the full mask. | [Residual checker](Usage.lean) |
 | [No.Stack.typed](Stack.lean) | A valid stack trace from empty to a single goal with all resources yields a typed body with one use per linear input on every path. | [Term checker](Postfix.lean) |
+| [No.Selector.one_hot](Selector.lean) | Boolean flags and the Boolean idle complement select at most one opcode when small counts embed injectively. | [Opcode flags](../proof/src/search/term.rs) |
+| [No.StackAir.accepted](StackAir.lean) | Selected per-slot field updates enforce stack operations and resource masks. | [Additive stack](Stack.lean) |
+| [No.StackSignals.evidence](StackSignals.lean) | The 12-slot transition equations, boundary conditions and public type assumptions imply an accepted postfix witness. | [Field transitions](../proof/src/search/term.rs) |
 | [No.Record.check_iff and rejected_count](Record.lean) | Exact checking is equivalent to the decoded relation. For a prepared record that fails, the full-domain trace theorem bounds accepting characteristics. | [Independent reader](CheckRecord.lean) and [runtime](../proof/src/record.rs) |
 | [No.Bridge.complete, accepted_count and enough](Bridge.lean) | Exact acceptance implies linked modular acceptance. A fixed false assignment passes at most the public divisor bound, so exceeding it gives deterministic acceptance of the integer statement. | [Replay](../proof/src/record.rs) and [bounds](../proof/src/opening.rs) |
 | [No.Polynomial.Degree.zeros](Polynomial.lean) | A polynomial of degree at most d vanishing at more than d distinct points vanishes everywhere. | [Quotient check](../proof/src/padding.rs) |

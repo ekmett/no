@@ -148,7 +148,13 @@ and keeps that set. Either projection preserves the set. Two branches that
 consume different variables fail even if their usage counts agree.
 [The resource equivalence](formal/Footprint.lean) and [stack simulation](formal/Stack.lean)
 explain why these rules suffice to reconstruct a quantitative derivation
-from the decoded steps. They assume the stated operations were enforced.
+from the decoded steps. For the additive layout, [the selector lemma](formal/Selector.lean)
+and [field transition proof](formal/StackSignals.lean) recover those steps
+from the Boolean opcode constraints, typed 12-slot updates and resource
+bits. They assume a validated public signature and an injective embedding
+of the small counts and type IDs. The theorem covers the modeled field
+equations. Relating the actual Winterfell trace and serialized proof to
+those equations is a separate step.
 
 The type algebra and variable inventory are public. Every intermediate
 type must be present in that algebra. There are at most 65,535 instructions
