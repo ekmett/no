@@ -92,8 +92,13 @@ available synthesis constants, number pool and remaining step budget.
 An edit discards the old suffix and rechecks from that boundary. Name
 links and UTF-16 ranges are rebuilt for the current text. A whitespace
 or comment change can move a definition without invalidating its typing.
-The server reports the first error. Imports and cross-file binding are outside the current
-language. Search clauses are parsed but relational queries are left to
+After a declaration fails the server rolls back its state and scans for
+the next declaration boundary. Independent definitions still support
+navigation. Diagnostics omit unknown names caused by rejected declarations.
+The editor records at most 64 errors per buffer, and stops on a lexer error
+or exhausted checking budget. Only declarations before the first error
+are reused on the next edit. Imports and cross-file binding are outside
+the current language. Search clauses are parsed but relational queries are left to
 the CLI. Use trusted source, particularly for large arithmetic and search.
 
 The [protocol tests](tests/lsp.py) use a subprocess with a private working

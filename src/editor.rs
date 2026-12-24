@@ -84,11 +84,15 @@ impl Document {
         self.range(self.tokens[i].start, self.end(i))
     }
     fn problem(&mut self, start: usize, end: usize, message: &str) {
-        self.diagnostics = format!(
-            r#"[{{"range":{},"severity":1,"source":"clank","message":{}}}]"#,
+        self.diagnostics.pop();
+        if self.diagnostics.len() > 1 {
+            self.diagnostics.push(',')
+        }
+        self.diagnostics.push_str(&format!(
+            r#"{{"range":{},"severity":1,"source":"clank","message":{}}}]"#,
             self.range(start, end),
             quote(message)
-        );
+        ));
     }
     fn at(&self, msg: &Json, params: usize) -> Option<usize> {
         let i = byte(&self.text, &self.starts, msg, msg.key(params, "position"))?;
@@ -172,7 +176,8 @@ impl Document {
             _ => Prefix::empty(),
         };
         let mut globals = HashMap::<String, usize>::new();
-        let mut failure = None;
+        let mut failures = Vec::new();
+        let mut rejected = HashSet::new();
         let mut search_ranges = Vec::new();
         let mut predicates = HashMap::<String, usize>::new();
         // Declaration checking includes %synth and %find. Relational queries
@@ -254,7 +259,19 @@ impl Document {
                             }
                         }
                     }
-                    if e == "unknown LF name _"
+                    let cascade = e
+                        .strip_prefix("unknown LF name ")
+                        .is_some_and(|s| rejected.contains(s));
+                    if named
+                        && name < next
+                        && ident(&parser.tokens[name].text)
+                        && !globals.contains_key(&parser.tokens[name].text)
+                    {
+                        rejected.insert(parser.tokens[name].text.clone());
+                    }
+                    let exhausted = e.contains("step budget exhausted");
+                    if failures.is_empty()
+                        && e == "unknown LF name _"
                         && i >= first + 4
                         && i + 1 < parser.tokens.len()
                         && parser.tokens[first + 1].text == ":"
@@ -262,17 +279,21 @@ impl Document {
                         && ident(&parser.tokens[first].text)
                     {
                         doc.hole = Some((first, i));
-                        failure = Some((
+                        failures.push((
                             i,
                             format!(
                                 "Missing body of {}. Request a code action to try term search.",
                                 tag
                             ),
                         ));
-                    } else {
-                        failure = Some((i, e));
+                    } else if !cascade {
+                        failures.push((i, e));
                     }
-                    break;
+                    if exhausted || failures.len() >= 64 {
+                        break;
+                    }
+                    parser.recover(first);
+                    continue;
                 }
                 Ok(r) => r,
             };
@@ -320,7 +341,7 @@ impl Document {
         }
         doc.prefix = Some(checked.finish(&mut parser));
         doc.tokens = parser.tokens;
-        if let Some((i, msg)) = failure {
+        for (i, msg) in failures {
             doc.problem(doc.tokens[i].start, doc.end(i), &msg);
         }
         doc

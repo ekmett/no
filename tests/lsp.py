@@ -268,6 +268,32 @@ def run():
         assert replace(v,body)==[]
     assert "wrong polarity" in replace(30,hdr+f"n = {big}. m = {big-1}. %check decide : LT n m.")[0]["message"]
     close(30)
+    # Recovery keeps valid declarations after an error, without leaking
+    # failed local binders, declarations or partially loaded foundations.
+    errors=("A : type.\nbad : A = missing.\n%check bad : A.\n"
+            "ok : A -o A = fn x => x.\ndup : Nat -o Nat = fn n => add n n.\n"
+            "%check ok : A -o A.\nB : type.")
+    ds=open_doc(errors)
+    assert len(ds)==2 and [e["range"]["start"]["line"] for e in ds]==[1,4],ds
+    assert [d["name"] for d in doc("documentSymbol")]==["A","ok","B"]
+    assert doc("definition",position=pos(5,8))[0]["range"]==span(3,0,2)
+    assert replace(2,errors.replace("bad : A = missing.","bad : A.").replace("add n n","n"))==[]
+    assert len(replace(3,errors))==2
+    ds=replace(4,"A : type. broken : A -> A = fn x => missing. bad = x. ok : A.")
+    assert len(ds)==2 and "unknown LF name x" in ds[1]["message"],ds
+    assert [d["name"] for d in doc("documentSymbol")]==["A","ok"]
+    ds=replace(5,"A : type. broken : pi (1 n : unknown). A. ok : A. b : Nat = type.")
+    assert len(ds)==2,ds
+    assert [d["name"] for d in doc("documentSymbol")]==["A","ok"]
+    ds=replace(6,"A : type. %rule r : . %rule r : p 1. %query p _. %check type : type.")
+    assert len(ds)==2,ds
+    assert [d["name"] for d in doc("documentSymbol")]==["A","r"]
+    ds=replace(7,"A : type. value : type. %use foundation. Eq : type. end : Eq.")
+    assert len(ds)==1 and "duplicate" in ds[0]["message"],ds
+    assert [d["name"] for d in doc("documentSymbol")]==["A","value","Eq","end"]
+    assert replace(8,"A : type. %use foundation. %check refl Nat 1 : Eq Nat 1 1.")==[]
+    assert len(replace(9,"A : type. "+"%check type : type. "*90))==64
+    close(9)
     assert request("shutdown",None) is None
     request("textDocument/hover",{},-32600)
     send("exit",None)

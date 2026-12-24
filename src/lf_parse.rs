@@ -35,6 +35,7 @@ pub struct Prefix {
     objects: Vec<Id>,
     declarations: Vec<Checked>,
     cursor: usize,
+    valid: bool,
 }
 impl Prefix {
     pub fn empty() -> Self {
@@ -43,6 +44,7 @@ impl Prefix {
             objects: Vec::new(),
             declarations: Vec::new(),
             cursor: 0,
+            valid: true,
         }
     }
     pub fn resume(mut self, parser: &mut Parser, shared: usize) -> Self {
@@ -56,6 +58,7 @@ impl Prefix {
         self.objects.truncate(last.objects);
         parser.objects = std::mem::take(&mut self.objects);
         self.cursor = 0;
+        self.valid = true;
         self
     }
     pub fn check(&mut self, parser: &mut Parser) -> Result<String, String> {
@@ -71,7 +74,22 @@ impl Prefix {
             self.cursor += 1;
             return Ok(hit.report.clone());
         }
-        let report = parser.decl(&mut self.kernel)?;
+        let mark = self.kernel.mark();
+        let report = match parser.decl(&mut self.kernel) {
+            Ok(report) => report,
+            Err(e) => {
+                self.valid = false;
+                self.kernel.discard_failed(mark);
+                parser.locals.clear();
+                parser.search = false;
+                parser.written.clear();
+                return Err(e);
+            }
+        };
+        if !self.valid {
+            return Ok(report);
+        }
+
         self.declarations.push(Checked {
             end: parser.at,
             kernel: self.kernel.mark(),
@@ -208,6 +226,26 @@ impl Parser {
             program: Program::default(),
             objects: Vec::new(),
         })
+    }
+    // Periods also separate a pi telescope from its body. Synchronize
+    // only at a plausible declaration start and always make progress.
+    pub fn recover(&mut self, first: usize) {
+        let eof = self.tokens.len() - 1;
+        let start = self.at.saturating_sub(1).max(first);
+        for i in start..eof {
+            if self.tokens[i].text != "." {
+                continue;
+            }
+            let next = &self.tokens[i + 1].text;
+            if next.is_empty()
+                || next.starts_with('%')
+                || (ident(next) && matches!(self.tokens[i + 2].text.as_str(), ":" | "="))
+            {
+                self.at = i + 1;
+                return;
+            }
+        }
+        self.at = eof;
     }
     pub fn has_queries(&self) -> bool {
         self.tokens.iter().any(|t| t.text == "%query")
@@ -639,7 +677,7 @@ impl Parser {
         }
         if self.eat("%rule") {
             let name = self.name()?;
-            if !self.rules.insert(name.clone()) || k.lookup(&name).is_ok() {
+            if self.rules.contains(&name) || k.lookup(&name).is_ok() {
                 return Err(format!("duplicate LF name {}", name));
             }
             self.expect(":")?;
@@ -650,6 +688,7 @@ impl Parser {
             self.program
                 .clause(k, t, line, &name, false)
                 .ok_or("expected a relation in a first-order rule".to_string())?;
+            self.rules.insert(name.clone());
             return Ok(format!("%rule {}", name));
         }
         if self.eat("%contra") {

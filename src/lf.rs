@@ -160,6 +160,11 @@ impl Kernel {
         self.quotient = m.quotient;
         self.fuel = m.fuel;
     }
+    // An error cannot replenish the per-document checking budget.
+    pub fn discard_failed(&mut self, mut m: Mark) {
+        m.fuel = self.fuel;
+        self.rewind(m);
+    }
     pub fn foundation(&mut self) -> Result<(), String> {
         if self.quotient.is_some() {
             return Ok(());
