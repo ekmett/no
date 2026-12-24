@@ -198,7 +198,14 @@ pub fn run(args: &[String], opts: ProofOptions) -> Result<(), String> {
     let proof = if prove {
         let mut line = String::new();
         io::stdin().read_to_string(&mut line).map_err(ioerr)?;
-        let values = g.values(&line)?;
+        let values = g.cells(&line, |text, _| {
+            let v = text.trim_start_matches('0');
+            if v.is_empty() {
+                "0".to_string()
+            } else {
+                v.to_owned()
+            }
+        })?;
         make(&g, &parts, &values, jobs, &opts)?
     } else {
         fs::read(&args[3]).map_err(ioerr)?

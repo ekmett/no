@@ -321,7 +321,10 @@ must pin it independently of the column. The [opening code](proof/src/opening.rs
 accepts one revision. It parses and range-checks all wires, creates a
 fresh 32-byte nonce file with exclusive creation and hashes
 `No/integer-opening/v1`, the BLAKE3 plan digest, nonce and all fixed-width
-little-endian integers in wire order using BLAKE3. The deterministic
+little-endian integers in wire order using BLAKE3. Parsing produces the
+checked limbs once. The streaming hash uses at most 64 bytes of scratch
+per wire. [Lean](formal/Encoding.lean) proves uniqueness of this encoding
+for a fixed plan. The deterministic
 multi-revision diagnostic uses a separate domain. Repeating a commitment
 with a fresh nonce spends another trial.
 

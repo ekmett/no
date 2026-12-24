@@ -134,46 +134,60 @@ impl Graph {
             events,
         })
     }
-    pub fn values(&self, line: &str) -> Result<Vec<String>, String> {
+    pub(super) fn cells<T>(
+        &self,
+        line: &str,
+        mut build: impl FnMut(&str, Vec<u64>) -> T,
+    ) -> Result<Vec<T>, String> {
         let mut fields = line.split_whitespace();
         if fields.next() != Some("$values") {
             return Err("expected $values".into());
         }
-        let mut v = Vec::new();
+        let mut v = Vec::with_capacity(self.wires.len());
         for wire in &self.wires {
             let text = match wire {
-                Some(s) => s,
+                Some(s) => s.as_str(),
                 None => fields.next().ok_or("short record")?,
             };
-            digits(text, self.bits / 16)?;
-            let s = text.trim_start_matches('0');
-            v.push(if s.is_empty() {
-                "0".into()
-            } else {
-                s.to_string()
-            });
+            let word = digits(text, self.bits / 16)?;
+            v.push(build(text, word));
         }
         if fields.next().is_some() {
             return Err("extra recorded values".into());
         }
         Ok(v)
     }
+    pub fn words(&self, line: &str) -> Result<Vec<Vec<u64>>, String> {
+        self.cells(line, |_, digits| digits)
+    }
     pub fn digest(&self) -> [u8; 32] {
         *blake3::hash(self.source.as_bytes()).as_bytes()
     }
-    fn freeze(&self, values: &[Vec<u64>], audit: Option<usize>) -> [u8; 32] {
-        let mut payload = b"No/record/1".to_vec();
-        payload.extend(self.digest());
-        if let Some(n) = audit {
-            payload.extend(b"No/padding-audit/v1");
-            payload.extend((n as u64).to_le_bytes());
-        }
+    // The parser has already validated the digits and the width. Stream
+    // at most 64 bytes per wire and never allocate a second full tape.
+    pub fn absorb(&self, h: &mut blake3::Hasher, values: &[Vec<u64>]) {
+        debug_assert_eq!(values.len(), self.wires.len());
+        let mut bytes = [0u8; 64];
+        let active = &mut bytes[..self.bits / 8];
         for word in values {
-            for &x in word {
-                payload.extend((x as u16).to_le_bytes());
+            debug_assert_eq!(word.len() * 2, active.len());
+            for (pair, &x) in active.chunks_exact_mut(2).zip(word) {
+                debug_assert!(x < RADIX);
+                pair.copy_from_slice(&(x as u16).to_le_bytes());
             }
+            h.update(active);
         }
-        *blake3::hash(&payload).as_bytes()
+    }
+    fn freeze(&self, values: &[Vec<u64>], audit: Option<usize>) -> [u8; 32] {
+        let mut h = blake3::Hasher::new();
+        h.update(b"No/record/1");
+        h.update(&self.digest());
+        if let Some(n) = audit {
+            h.update(b"No/padding-audit/v1");
+            h.update(&(n as u64).to_le_bytes());
+        }
+        self.absorb(&mut h, values);
+        *h.finalize().as_bytes()
     }
 }
 
@@ -232,11 +246,7 @@ pub fn run(plan_path: &str, records_path: &str, audit: Option<usize>) -> Result<
     let mut reports = Vec::new();
     let mut previous: Option<Vec<Vec<u64>>> = None;
     for (i, line) in records.lines().enumerate() {
-        let values = graph.values(line)?;
-        let words = values
-            .iter()
-            .map(|s| digits(s, graph.bits / 16))
-            .collect::<Result<Vec<_>, _>>()?;
+        let words = graph.words(line)?;
         let root = graph.freeze(&words, audit);
         let field = Field::select(&root)?;
         let f: Vec<_> = words.iter().map(|w| field.project(w)).collect();

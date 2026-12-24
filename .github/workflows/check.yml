@@ -39,6 +39,11 @@ jobs:
           (cd formal && lake build no-check)
           cargo build --locked --release --manifest-path proof/Cargo.toml
           python3 tests/record.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-check
+      - name: Compare decimal parsing and commitment encoding with Lean
+        run: |
+          cargo build --locked --release --manifest-path proof/Cargo.toml --example check_encoding
+          (cd formal && lake build Encoding && lake env lean -DwarningAsError=true --run EncodingCases.lean > "$RUNNER_TEMP/encoding")
+          proof/target/release/examples/check_encoding < "$RUNNER_TEMP/encoding"
       - name: Compare the Montgomery implementation with Lean
         run: |
           cargo build --locked --release --manifest-path proof/Cargo.toml --example check_limbs

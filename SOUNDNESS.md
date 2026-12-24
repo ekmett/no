@@ -30,6 +30,13 @@ needs an extraction or prior-fixing argument for this step. A digest
 alone gives no such theorem. Choosing the characteristic after computing a
 witness privately is insufficient if the prover can still change the record.
 
+[Encoding.lean](formal/Encoding.lean) proves that for a fixed plan,
+32-byte nonce length and bounded prepared records, equality of the
+preimage bytes implies identical nonces, wire vectors and input
+assignments. This excludes ambiguity from decimal spelling or wire
+boundaries. It concerns the bytes before hashing. Binding an actual
+digest and establishing prior knowledge of an opening are separate.
+
 [The full-opening command](PROOFS.md#commit-project-and-verify-one-revision)
 implements a public reference for these checks. It reads every wire.
 A succinct argument connecting two committed oracles is open.

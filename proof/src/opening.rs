@@ -53,14 +53,10 @@ impl Record {
         let graph = plan(path)?;
         let input = fs::read_to_string(record).map_err(|e| e.to_string())?;
         let mut lines = input.lines();
-        let values = graph.values(lines.next().ok_or("missing record")?)?;
+        let words = graph.words(lines.next().ok_or("missing record")?)?;
         if lines.next().is_some() {
             return Err("expected exactly one revision".into());
         }
-        let words = values
-            .iter()
-            .map(|s| record::digits(s, graph.bits / 16))
-            .collect::<Result<_, _>>()?;
         Ok(Self { graph, words })
     }
 
@@ -82,11 +78,7 @@ impl Record {
         h.update(b"No/integer-opening/v1");
         h.update(&self.graph.digest());
         h.update(nonce);
-        for word in &self.words {
-            for &limb in word {
-                h.update(&(limb as u16).to_le_bytes());
-            }
-        }
+        self.graph.absorb(&mut h, &self.words);
         *h.finalize().as_bytes()
     }
 }
