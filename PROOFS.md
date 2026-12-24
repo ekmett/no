@@ -156,6 +156,13 @@ of the small counts and type IDs. The theorem covers the modeled field
 equations. Relating the actual Winterfell trace and serialized proof to
 those equations is a separate step.
 
+In the arrow-only case, the [counter simulation](formal/Compact.lean)
+recovers disjoint masks from total push counts. Each distinct live
+subterm contributes its own pushes, so a repeated linear variable
+cannot disappear through later applications. [Counters.lean](formal/Counters.lean)
+applies that result to the physical transition model under the additional
+premise that counts through 65,535 are represented injectively.
+
 The type algebra and variable inventory are public. Every intermediate
 type must be present in that algebra. There are at most 65,535 instructions
 and fewer than 255 trace columns. The width is 25 plus one per atom, one

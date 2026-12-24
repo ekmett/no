@@ -145,7 +145,7 @@ theorem unchanged {s : List (CellF F)} {a b : Slots F} (rep : Represents s a)
   | zero => rw [out.1]; simp [top,idle,empty]
   | succ i => exact tail_keep out rfl rfl rfl (.inl rfl) i hi
 
-private theorem emit_pop {left right : CellF F} {xs : List (CellF F)} {a b : Slots F}
+theorem emit_pop {left right : CellF F} {xs : List (CellF F)} {a b : Slots F}
     {s : Signals F} (rep : Represents (left::right::xs) a) (out : Updates s a b)
     (push : s.push = 0) (pop : s.app+s.pair = 1) (proj : s.proj = 0)
     {head : CellF F} (nz : head.tag ≠ 0) (atTop : top s a = head) :
@@ -189,7 +189,7 @@ def op : Action sig → Op
   | .fst .. => .fst
   | .snd .. => .snd
 
-private theorem first_two {s : List (CellF F)} {a : Slots F}
+theorem first_two {s : List (CellF F)} {a : Slots F}
     (rep : Represents s a) (second : (a 1).tag ≠ 0) :
     ∃ xs, s = a 0 :: a 1 :: xs := by
   have head := rep.2 0 (by decide)

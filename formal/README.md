@@ -101,9 +101,10 @@ unrestricted application. It concerns the abstract operations. The
 resource layout. Given a validated public opcode table, nonzero and
 injective type identifiers, no wrap for small opcode counts, and the
 field equations for each row, it produces a certificate accepted by the
-postfix verifier. The optimized arrow-only counter layout, the mapping
-of Rust columns to these equations and Winterfell verification remain
-separate obligations.
+postfix verifier. [Compact.lean](Compact.lean) proves the counter optimization
+for arrow-only signatures. [Counters.lean](Counters.lean) decodes its
+12-slot field equations. The mapping of Rust columns to the equations,
+serialization, and Winterfell verification remain separate obligations.
 
 [TermText.lean](TermText.lean) parses the supported signature, in reverse
 argument order followed by the object declarations. Run the [shared
@@ -222,6 +223,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Selector.one_hot](Selector.lean) | Boolean flags and the Boolean idle complement select at most one opcode when small counts embed injectively. | [Opcode flags](../proof/src/search/term.rs) |
 | [No.StackAir.accepted](StackAir.lean) | Selected per-slot field updates enforce stack operations and resource masks. | [Additive stack](Stack.lean) |
 | [No.StackSignals.evidence](StackSignals.lean) | The 12-slot transition equations, boundary conditions and public type assumptions imply an accepted postfix witness. | [Field transitions](../proof/src/search/term.rs) |
+| [No.Compact.recover and checked](Compact.lean) | Push counts recover disjoint resource sets and unrestricted application forbids argument captures. | [Arrow-only instructions](../proof/src/search/term.rs) |
+| [No.Counters.accepted](Counters.lean) | With injective counts through 65,535, a valid compact trace produces an accepted witness. | [Compact counter layout](../proof/src/search/term.rs) |
 | [No.Record.check_iff and rejected_count](Record.lean) | Exact checking is equivalent to the decoded relation. For a prepared record that fails, the full-domain trace theorem bounds accepting characteristics. | [Independent reader](CheckRecord.lean) and [runtime](../proof/src/record.rs) |
 | [No.Bridge.complete, accepted_count and enough](Bridge.lean) | Exact acceptance implies linked modular acceptance. A fixed false assignment passes at most the public divisor bound, so exceeding it gives deterministic acceptance of the integer statement. | [Replay](../proof/src/record.rs) and [bounds](../proof/src/opening.rs) |
 | [No.Polynomial.Degree.zeros](Polynomial.lean) | A polynomial of degree at most d vanishing at more than d distinct points vanishes everywhere. | [Quotient check](../proof/src/padding.rs) |
