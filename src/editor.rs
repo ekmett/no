@@ -375,16 +375,16 @@ impl Document {
             }
         } else {
             match t.text.as_str() {
-                "Nat" => "Nat : type",
+                "nat" => "nat : type",
                 "type" => "Classifier of object types",
                 "Void" => "Void : type",
                 "add" | "mul" => {
                     return Some(format!(
                         r#"{{"contents":{}}}"#,
-                        quote(&format!("{} : Nat -o Nat -o Nat", t.text))
+                        quote(&format!("{} : nat -o nat -o nat", t.text))
                     ))
                 }
-                "LT" | "NE" => "Nat -> Nat -> type",
+                "LT" | "NE" => "nat -> nat -> type",
                 "Not" => "Involutive refutation",
                 "unpack" => "Use the witness and refutation of a negated product",
                 "%contra" => "Derive or check a linear refutation map",
@@ -441,7 +441,7 @@ impl Document {
             }
         }
         for name in [
-            "Nat", "Void", "type", "pi", "fn", "Not", "decide", "cut", "counter", "unpack", "fst",
+            "nat", "Void", "type", "pi", "fn", "Not", "decide", "cut", "counter", "unpack", "fst",
             "snd", "inl", "inr", "cases", "add", "mul", "LT", "NE", "%use", "%contra", "%synth",
             "%check", "%norm", "%find", "%rule", "%query",
         ] {
@@ -651,7 +651,7 @@ impl Document {
                 6
             } else if s.as_bytes()[0].is_ascii_digit() {
                 5
-            } else if matches!(s, "type" | "Nat" | "Void" | "LT" | "NE") {
+            } else if matches!(s, "type" | "nat" | "Void" | "LT" | "NE") {
                 1
             } else if matches!(
                 s,

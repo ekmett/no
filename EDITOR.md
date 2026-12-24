@@ -43,8 +43,8 @@ before it can accept the definition. An unresolved goal has no quick fix.
 A hole may also sit under binders or in an application. For example,
 
 ```
-sum : Nat -o Nat -o Nat = fn x y => add x _.
-both : Nat -o Nat & Nat = fn x => <x, _>.
+sum : nat -o nat -o nat = fn x y => add x _.
+both : nat -o nat & nat = fn x => <x, _>.
 ```
 
 The first edit proposes `y`. The other branch in `both` uses `x`, so the
@@ -57,8 +57,8 @@ For several holes in a single typed definition, request the quick fix at
 the first underscore. The server proposes all replacements together.
 
 ```
-plus : Nat -o Nat -o Nat = fn x y => add _ _.
-both : Nat -o Nat & Nat = fn x => <_, _>.
+plus : nat -o nat -o nat = fn x y => add _ _.
+both : nat -o nat & nat = fn x => <_, _>.
 ```
 
 Here the two arguments of `add` must be different and each alternative

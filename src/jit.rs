@@ -49,7 +49,7 @@ fn flatten(k: &Kernel, c: &mut Clause, t: Id, shape: &mut Vec<Tree>) -> Option<u
     Some(shape.len() - 1)
 }
 
-// Extract only first-order conjunctions over fully abstracted Nat inputs.
+// Extract only first-order conjunctions over fully abstracted nat inputs.
 // In particular, a partially recognized formula never becomes a clause.
 pub fn lower(
     program: &mut Program,
@@ -61,7 +61,7 @@ pub fn lower(
 ) {
     let mut arity = 0;
     while let Node::Pi(_, a, b, _) = k.node(kind) {
-        if k.spelling(a) != Some("Nat") {
+        if k.spelling(a) != Some("nat") {
             return;
         }
         let Node::Lam(_, rhs) = k.node(body) else {
@@ -210,7 +210,7 @@ fn law(c: &Clause, tree: &[Tree], order: &[usize]) -> String {
         fwd = assemble(&canon, canon.len() - 1, &a);
         rev = assemble(tree, tree.len() - 1, &b);
     }
-    format!("%check (fn {} => <fn h => {}, fn h => {}>) :\n  pi (0 {} : Nat).\n    ({} -o {}) &\n    ({} -o {}).\n",args,fwd,rev,args,src,target,target,src)
+    format!("%check (fn {} => <fn h => {}, fn h => {}>) :\n  pi (0 {} : nat).\n    ({} -o {}) &\n    ({} -o {}).\n",args,fwd,rev,args,src,target,target,src)
 }
 
 pub fn specialize(program: &mut Program, k: &mut Kernel, show: bool) -> Result<(), String> {

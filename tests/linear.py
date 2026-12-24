@@ -99,7 +99,7 @@ with tempfile.TemporaryDirectory() as d:
             run("--verify-unique-term",cert,p,reject=True)
     for goal in ["A : type. %synth f : A -> A.",
                  "A : type. a : A. %synth f : A.",
-                 "%synth f : Nat -o Nat.",
+                 "%synth f : nat -o nat.",
                  "A : type. %synth f : A -o A & A."]:
         src.write_text(goal)
         run("--unique-term",src,reject=True)

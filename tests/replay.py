@@ -36,8 +36,8 @@ with tempfile.TemporaryDirectory() as d:
         assert verify(src,out).startswith("verified ")
         verify(src,"",reject=True)
         verify(src,out+out,reject=True)
-        verify(src,"lie : Nat.\n"+out,reject=True)
-        verify(src,out+"%synth more : Nat.",reject=True)
+        verify(src,"lie : nat.\n"+out,reject=True)
+        verify(src,out+"%synth more : nat.",reject=True)
         if name=="transpose":
             # Enough fuel to recheck a term, too little for the enumerator.
             assert "budget" in run(src,"--steps","8000",reject=True)
@@ -65,13 +65,13 @@ with tempfile.TemporaryDirectory() as d:
             assert "source query" in verify(src.replace("_ _ _ _ _ 3 _ 8 5","_ _ _ _ _ 3 3 8 5"),out,reject=True)
         if name=="vector-sudoku":
             verify(src.replace("(digits 5 _ _", "(digits 4 _ _"),out,reject=True)
-    src="p : Nat -> Nat -> type. a : p 1 1. b : p 1 2. %query p ?x ?x."
+    src="p : nat -> nat -> type. a : p 1 1. b : p 1 2. %query p ?x ?x."
     verify(src,"%check a : p 1 1.")
     verify(src,"%check b : p 1 2.",reject=True)
     verify(src.replace("%query","%query all"),"%check a : p 1 1.",reject=True)
     verify("A : type. %synth id : A -o A.","id = fn x => x.")
     verify("A : type. %synth id : A -o A.","id : A -o A.",reject=True)
     verify("A : type. %synth id : A -o A.","id = id.",reject=True)
-    mixed="A : type. %synth ident : A -o A. p : Nat -> type. here : p 3. %query p _."
+    mixed="A : type. %synth ident : A -o A. p : nat -> type. here : p 3. %query p _."
     assert verify(mixed,run(mixed,"--proof")).startswith("verified 2")
 print(f"LF replay: {count} runs including search-free replay, changed claims and adversarial input")

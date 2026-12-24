@@ -128,7 +128,7 @@ impl Kernel {
             ne: 0,
             quotient: None,
         };
-        k.declare("Nat", TYPE, None).unwrap();
+        k.declare("nat", TYPE, None).unwrap();
         k.declare("Void", TYPE, None).unwrap();
         let unary = k.push(Pi(Qty::One, NAT, NAT, Binder::Arrow));
         let binary = k.push(Pi(Qty::One, NAT, unary, Binder::Arrow));

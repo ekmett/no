@@ -149,7 +149,7 @@ impl Program {
                 let v = f.put(Term::Free);
                 f.binders.push(Some(v));
                 spine.push((v, visibility));
-                if k.spelling(dom) == Some("Nat") {
+                if k.spelling(dom) == Some("nat") {
                     naturals.push(v);
                 }
             } else {

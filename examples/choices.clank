@@ -1,5 +1,5 @@
 # Compare ordinary search with --no-jit on exactly the same constraints.
-arrange : Nat -> Nat -> Nat -> Nat -> type = fn a b c d =>
+arrange : nat -> nat -> nat -> nat -> type = fn a b c d =>
   LT 0 a & LT a 5 & LT 0 b & LT b 5 & LT 0 c & LT c 5 & LT 0 d & LT d 5 &
   NE a b & NE a c & NE a d & NE b c & NE b d & NE c d.
 

@@ -5,8 +5,8 @@
 A `.clank` file can mix LF declarations, definitions and commands.
 
 ```
-square : Nat -> Nat -> type.
-sq : pi (0 n : Nat). square n (mul n n).
+square : nat -> nat -> type.
+sq : pi (0 n : nat). square n (mul n n).
 twelve = sq 12.
 %check twelve : square 12 144.
 %query square _ 144.
@@ -22,7 +22,7 @@ declarations.
 
 The solver indexes first-order constructor types by their conclusion. A
 named `pi` binder supplies a fresh parameter. Each arrow adds a premise to
-solve from left to right. When used as a search parameter, a `Nat` must
+solve from left to right. When used as a search parameter, a `nat` must
 resolve to a nonnegative integer. The solver can invert multiplication by
 a known factor and find a nonnegative square root. The checker validates
 the result against the declared type. Higher-order LF terms remain
@@ -36,7 +36,7 @@ Each example solves the same 17-clue puzzle.
 | --- | --- | --- |
 | [Lists](examples/list-sudoku.clank) | Nested literals and a shared constraint on every row, column and box | `clank examples/list-sudoku.clank` |
 | [Scalars](examples/sudoku.clank) | One LF judgment with 81 natural arguments | `clank --proof examples/sudoku.clank` |
-| [Vectors](examples/vector-sudoku.clank) | One board of type `vec 9 (vec 9 Nat)` | `clank --proof examples/vector-sudoku.clank` |
+| [Vectors](examples/vector-sudoku.clank) | One board of type `vec 9 (vec 9 nat)` | `clank --proof examples/vector-sudoku.clank` |
 
 The list version uses a search rule and returns a nested list. The scalar
 and vector versions use checked constructors and can emit replayable LF
@@ -57,7 +57,7 @@ Every argument has a strict lower and upper bound. The remaining
 works for a smaller row.
 
 ```
-triple : Nat -> Nat -> Nat -> type = fn a b c =>
+triple : nat -> nat -> nat -> type = fn a b c =>
   LT 0 a & LT a 4 & LT 0 b & LT b 4 & LT 0 c & LT c 4 &
   NE a b & NE a c & NE b c.
 %query triple 1 _ 3.

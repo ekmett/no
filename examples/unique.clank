@@ -23,15 +23,15 @@ Unique : pi (0 a : type) (0 valid : a -> type) (0 apart : a -> a -> type). type 
   fn a valid apart => pi (0 b : type).
     (pi (1 x : a). valid x -o Only a valid apart x -o b) -o b.
 
-Different : Nat -> Nat -> type = fn x y => NE x y.
-Seven : Nat -> type = fn y => Not (NE 7 y).
+Different : nat -> nat -> type = fn x y => NE x y.
+Seven : nat -> type = fn y => Not (NE 7 y).
 seven : Seven 7 = decide.
-onlySeven : Only Nat Seven Different 7 = fn y h => h.
+onlySeven : Only nat Seven Different 7 = fn y h => h.
 
-uniqueSeven : Unique Nat Seven Different = fn b use => use 7 seven onlySeven.
+uniqueSeven : Unique nat Seven Different = fn b use => use 7 seven onlySeven.
 
 # Two witnesses to a different predicate disprove uniqueness.
-Small : Nat -> type = fn y => LT y 10.
+Small : nat -> type = fn y => LT y 10.
 first : Small 7 = decide.
 other : Small 8 = decide.
-two : Not (Only Nat Small Different 7) = rival Nat Small Different 7 8 other decide.
+two : Not (Only nat Small Different 7) = rival nat Small Different 7 8 other decide.

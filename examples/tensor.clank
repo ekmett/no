@@ -10,12 +10,12 @@ tensor : {0 a b : type} -> a -o b -o Tensor a b =
 
 swap : {0 a b : type} -> Tensor a b -o Tensor b a =
   fn a b p => unpack p (fn x y => tensor y x).
-fold : Tensor Nat Nat -o Nat = fn p => unpack p add.
-%norm fold (swap (tensor 20 22)) : Nat.
+fold : Tensor nat nat -o nat = fn p => unpack p add.
+%norm fold (swap (tensor 20 22)) : nat.
 
 # The evidence passed to the handler refers to the actual witness.
-Small = pi (w n : Nat). LT n 10.
+Small = pi (w n : nat). LT n 10.
 %find bad through 12 : Not Small.
-observe : pi (w n : Nat). Not (LT n 10) -o Nat.
-report : Not Small -o Nat = fn proof => unpack proof observe.
-%norm report bad : Nat.
+observe : pi (w n : nat). Not (LT n 10) -o nat.
+report : Not Small -o nat = fn proof => unpack proof observe.
+%norm report bad : nat.

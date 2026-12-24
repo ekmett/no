@@ -1,11 +1,11 @@
 # Negative evidence is a first-class object.
-LE : Nat -> Nat -> type = fn x y => Not (LT y x).
+LE : nat -> nat -> type = fn x y => Not (LT y x).
 no : Not (LT 8 5) = decide.
 %check no : LE 5 8.
 %check decide : Not (LE 8 5).
 
 # Negating a dependent product supplies a witness and refutes the fiber.
-Small : type = pi (w n : Nat). LT n 10.
+Small : type = pi (w n : nat). LT n 10.
 manual : Not Small = counter 15 decide.
 %find bad through 20 : Not Small.
 exclude : Small -o Void = fn all => cut all bad.

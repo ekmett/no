@@ -38,7 +38,7 @@ both : A -o B & B = fn x => <f x, g x>.
 ```
 %import Arithmetic.
 %open Arithmetic.
-%check Arithmetic::double 21 : Nat.
+%check Arithmetic::double 21 : nat.
 %synth exact : square 9.
 %query square 16.
 ```
@@ -61,12 +61,12 @@ sources alongside any certificate intended for later replay.
 - `type` classifies object types. Kinds may also be dependent products.
   Products range over objects. Quantity zero also permits types and type families.
   The classifier of `type` is private. The checker rejects `type : type`.
-- `pi (0 n : Nat) (1 x : vec n Nat). vec n Nat` quantifies first over an erased
+- `pi (0 n : nat) (1 x : vec n nat). vec n nat` quantifies first over an erased
   index, then a linear vector. Quantities are `0`, `1` and `w` (unrestricted).
   `A -o B` and `A -> B` abbreviate linear and unrestricted products.
   Application associates left, arrows associate right, and `&` binds tighter
   than arrows. Lambda terms check against expected products.
-- `Nat` literals share the solver's growable representation. Fully applied
+- `nat` literals share the solver's growable representation. Fully applied
   `add` and `mul` compute on closed numerals during conversion.
 - `Not A` is a first-class type. `Not (Not A)` converts to `A`.
   `cut p n` consumes complementary evidence and returns `Void`.
@@ -118,7 +118,7 @@ Level identity survives entry into a deeper scope. The evaluator has no
 linear budget. Quantities are checked on the original syntax.
 
 Run `clank examples/levels.clank` to see readback. The directive
-`%norm (fn x => constant x) : Nat -> Nat -> Nat.` prints
+`%norm (fn x => constant x) : nat -> nat -> nat.` prints
 `(fn _ => (fn _ => #1))`. Quotation converts the captured level zero to
 index one at depth two. This diagnostic displays explicit core syntax
 with a depth limit of 128. It checks the input and the quoted result
@@ -131,15 +131,15 @@ for elaboration and exposing products still uses syntax.
 by a length, then by an element type.
 
 ```
-vec : Nat -> type -> type.
+vec : nat -> type -> type.
 nil : pi (0 a : type). vec 0 a.
-cons : pi (0 n : Nat) (0 a : type). a -o vec n a -o vec (add n 1) a.
+cons : pi (0 n : nat) (0 a : type). a -o vec n a -o vec (add n 1) a.
 singleton : pi (0 a : type). a -o vec 1 a =
   fn a x => cons 0 a x (nil a).
 
-Row = vec 9 Nat.
+Row = vec 9 nat.
 Board = vec 9 Row.
-%check singleton Nat 42 : vec 1 Nat.
+%check singleton nat 42 : vec 1 nat.
 %check Board : type.
 ```
 
@@ -164,14 +164,14 @@ A zero quantity permits its use in types and other erased positions.
 The introduction form `fn` still names all binders in sequence.
 
 ```
-vec : Nat -> type -> type.
+vec : nat -> type -> type.
 nil : {0 a : type} -> vec 0 a.
-cons : {0 n : Nat} -> {0 a : type} -> a -o vec n a -o vec (add n 1) a.
+cons : {0 n : nat} -> {0 a : type} -> a -o vec n a -o vec (add n 1) a.
 
 two = cons 17 (cons 42 nil).
-%check two : vec 2 Nat.
-%check nil : vec 0 Nat.
-one = cons {0} {Nat} 17 (nil {Nat}).
+%check two : vec 2 nat.
+%check nil : vec 0 nat.
+one = cons {0} {nat} 17 (nil {nat}).
 ```
 
 The [elaborator](src/elab.rs) inserts fresh holes at omitted positions
@@ -181,7 +181,7 @@ on younger locals. Each declaration must elaborate to an explicit term
 before the ordinary checker validates its typing and usage.
 
 A bare `empty = nil.` leaves the element type unknown. Write
-`empty = nil {Nat}.` or `empty : vec 0 Nat = nil.` to supply it.
+`empty = nil {nat}.` or `empty : vec 0 nat = nil.` to supply it.
 The elaborator uses structural matching and higher-order patterns. It leaves general higher-order equations and arithmetic inversion to explicit arguments. Inferred arguments are for LF terms. Search patterns use explicit
 arguments and query holes.
 
@@ -226,7 +226,7 @@ an indexed right fold, replication and a pointwise binary map. Its final
 command supplies only a name and type.
 
 ```
-%synth transpose : pi (0 n : Nat) (w m : Nat) (0 a : type).
+%synth transpose : pi (0 n : nat) (w m : nat) (0 a : type).
   vec n (vec m a) -o vec m (vec n a).
 ```
 
@@ -281,7 +281,7 @@ A named parameter can be determined by the conclusion.
 [An indexed rule](examples/dependent.clank) has the following type.
 
 ```
-build : pi (1 n : Nat). P n -o Q n -o R n.
+build : pi (1 n : nat). P n -o Q n -o R n.
 ```
 
 Given the goal `R n`, search supplies the explicit argument `n` and
@@ -347,7 +347,7 @@ inhabitant of the resulting refutation type.
 ```
 five = 5.
 fifteen = 15.
-%synth large : Not (pi (w n : Nat). LT n 10).
+%synth large : Not (pi (w n : nat). LT n 10).
 ```
 
 Choosing `five` leaves the uninhabited arithmetic goal `Not (LT 5 10)`.
@@ -360,7 +360,7 @@ an inhabitant of `A` never supplies a term of `Not A`.
 [An example](examples/refute.clank) finds, checks and consumes a counterexample.
 
 ```
-Small : type = pi (w n : Nat). LT n 10.
+Small : type = pi (w n : nat). LT n 10.
 %find bad through 20 : Not Small.
 exclude : Small -o Void = fn all => cut all bad.
 ```
@@ -389,8 +389,8 @@ synthesize its type, so a bare counterexample needs a typed binding.
 Tensor : type -> type -> type = fn a b => Not (a -o Not b).
 tensor : {0 a b : type} -> a -o b -o Tensor a b =
   fn a b x y => counter x y.
-fold : Tensor Nat Nat -o Nat = fn p => unpack p add.
-%norm fold (tensor 20 22) : Nat.
+fold : Tensor nat nat -o nat = fn p => unpack p add.
+%norm fold (tensor 20 22) : nat.
 ```
 
 The result is 42. Both components are consumed once. For a dependent

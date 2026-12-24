@@ -6,8 +6,8 @@ logical framework (LF) checks proof terms and tracks how often each bound
 variable is used.
 
 ```
-square : Nat -> Nat -> type.
-sq : pi (0 x : Nat). square x (mul x x).
+square : nat -> nat -> type.
+sq : pi (0 x : nat). square x (mul x x).
 twelve = sq 12.
 %check twelve : square 12 144.
 %query square _ 144.
@@ -72,7 +72,7 @@ LF terms for replay.
 
 Run `clank --lsp` over stdio for `.clank` files. The [editor guide](EDITOR.md)
 covers setup, checked code actions, navigation, formatting and protocol
-tests. Try a quick fix on `identity : Nat -o Nat = _.` to synthesize a body.
+tests. Try a quick fix on `identity : nat -o nat = _.` to synthesize a body.
 
 ## Test
 

@@ -1,27 +1,27 @@
 %use foundation.
 
 # Expressions represented by their fold over literals and binary addition.
-Expr : type = pi (0 r : type). (Nat -o r) -> (r -o r -o r) -> r.
-num : Nat -o Expr = fn n r lit plus => lit n.
+Expr : type = pi (0 r : type). (nat -o r) -> (r -o r -o r) -> r.
+num : nat -o Expr = fn n r lit plus => lit n.
 sum : Expr -o Expr -o Expr =
   fn x y r lit plus => plus (x r lit plus) (y r lit plus).
-eval : Expr -o Nat = fn e => e Nat (fn n => n) add.
-Same : Expr -> Expr -> type = fn x y => Eq Nat (eval x) (eval y).
+eval : Expr -o nat = fn e => e nat (fn n => n) add.
+Same : Expr -> Expr -> type = fn x y => Eq nat (eval x) (eval y).
 Behavior = Quot Expr Same.
 
-reflect : Behavior -o Nat =
-  lift Expr Same Nat eval (fn x y h => h).
-reify : Nat -o Behavior = fn n => classOf Expr Same (num n).
+reflect : Behavior -o nat =
+  lift Expr Same nat eval (fn x y h => h).
+reify : nat -o Behavior = fn n => classOf Expr Same (num n).
 
-roundTrip : pi (0 n : Nat). Eq Nat (reflect (reify n)) n =
-  fn n => refl Nat n.
+roundTrip : pi (0 n : nat). Eq nat (reflect (reify n)) n =
+  fn n => refl nat n.
 onClass : pi (0 e : Expr).
   Eq Behavior (reify (reflect (classOf Expr Same e))) (classOf Expr Same e) =
-    fn e => sound Expr Same (num (eval e)) e (refl Nat (eval e)).
+    fn e => sound Expr Same (num (eval e)) e (refl nat (eval e)).
 
 example = sum (num 20) (num 22).
-%check refl Nat 42 : Eq Nat (reflect (classOf Expr Same example)) 42.
-%check sound Expr Same example (num 42) (refl Nat 42) :
+%check refl nat 42 : Eq nat (reflect (classOf Expr Same example)) 42.
+%check sound Expr Same example (num 42) (refl nat 42) :
   Eq Behavior (classOf Expr Same example) (reify 42).
 
 # Constant folding is a user-defined map on the quotient.
@@ -32,21 +32,21 @@ foldConstants : Behavior -o Behavior =
 unchanged : pi (0 e : Expr).
     Eq Behavior (foldConstants (classOf Expr Same e)) (classOf Expr Same e) =
   fn e => onClass e.
-%check refl Nat 42 : Eq Nat (reflect (foldConstants (classOf Expr Same example))) 42.
+%check refl nat 42 : Eq nat (reflect (foldConstants (classOf Expr Same example))) 42.
 
 # Target code supplies a value to any linear continuation.
-Code : type = pi (0 r : type). (Nat -o r) -o r.
-push : Nat -o Code = fn n r k => k n.
+Code : type = pi (0 r : type). (nat -o r) -o r.
+push : nat -o Code = fn n r k => k n.
 combine : Code -o Code -o Code = fn left right r k =>
   left r (fn a => right r (fn b => k (add a b))).
 compile : Expr -o Code = fn e => e Code push combine.
-run : Code -o Nat = fn c => c Nat (fn x => x).
+run : Code -o nat = fn c => c nat (fn x => x).
 
 Correct : Expr -> type = fn e =>
-  pi (0 r : type) (0 k : Nat -o r).
+  pi (0 r : type) (0 k : nat -o r).
     Eq r (compile e r k) (k (eval e)).
 
-literalOK : pi (0 n : Nat). Correct (num n) =
+literalOK : pi (0 n : nat). Correct (num n) =
   fn n r k => refl r (k n).
 
 additionOK : pi (0 x y : Expr).
@@ -62,11 +62,11 @@ additionOK : pi (0 x y : Expr).
 # Induction is available for expressions built by the two constructors.
 Built : Expr -> type = fn e =>
   pi (0 p : Expr -> type).
-    (pi (0 n : Nat). p (num n)) ->
+    (pi (0 n : nat). p (num n)) ->
     (pi (0 x y : Expr). p x -o p y -o p (sum x y)) ->
     p e.
 
-builtNum : pi (0 n : Nat). Built (num n) =
+builtNum : pi (0 n : nat). Built (num n) =
   fn n p lit plus => lit n.
 builtSum : pi (0 x y : Expr). Built x -o Built y -o Built (sum x y) =
   fn x y u v p lit plus => plus x y (u p lit plus) (v p lit plus).
@@ -74,11 +74,11 @@ builtSum : pi (0 x y : Expr). Built x -o Built y -o Built (sum x y) =
 compilerOK : pi (0 e : Expr). Built e -o Correct e =
   fn e induction => induction Correct literalOK additionOK.
 
-resultOK : pi (0 e : Expr). Built e -o Eq Nat (run (compile e)) (eval e) =
-  fn e h => compilerOK e h Nat (fn x => x).
+resultOK : pi (0 e : Expr). Built e -o Eq nat (run (compile e)) (eval e) =
+  fn e h => compilerOK e h nat (fn x => x).
 builtExample : Built example =
   builtSum (num 20) (num 22) (builtNum 20) (builtNum 22).
-%check resultOK example builtExample : Eq Nat (run (compile example)) 42.
+%check resultOK example builtExample : Eq nat (run (compile example)) 42.
 
 # Lift compilation from syntax to behavior. A generating edge has two
 # induction witnesses and a proof that the two evaluations agree.
@@ -88,36 +88,36 @@ edge : pi (0 x y : Expr). Built x -o Built y -o Same x y -o Edge x y =
   fn x y hx hy same b use => use hx hy same.
 
 Source = Quot Expr Edge.
-RunsSame : Code -> Code -> type = fn x y => Eq Nat (run x) (run y).
+RunsSame : Code -> Code -> type = fn x y => Eq nat (run x) (run y).
 Target = Quot Code RunsSame.
 
 preserves : pi (0 x y : Expr). Edge x y -o RunsSame (compile x) (compile y) =
   fn x y evidence =>
     evidence (RunsSame (compile x) (compile y))
       (fn hx hy same =>
-        trans Nat (run (compile x)) (eval x) (run (compile y)) (resultOK x hx)
-          (trans Nat (eval x) (eval y) (run (compile y)) same
-            (sym Nat (run (compile y)) (eval y) (resultOK y hy)))).
+        trans nat (run (compile x)) (eval x) (run (compile y)) (resultOK x hx)
+          (trans nat (eval x) (eval y) (run (compile y)) same
+            (sym nat (run (compile y)) (eval y) (resultOK y hy)))).
 
 emit : Expr -o Target = fn e => classOf Code RunsSame (compile e).
 jit : Source -o Target =
   lift Expr Edge Target emit
     (fn x y h => sound Code RunsSame (compile x) (compile y) (preserves x y h)).
-execute : Target -o Nat = lift Code RunsSame Nat run (fn x y h => h).
+execute : Target -o nat = lift Code RunsSame nat run (fn x y h => h).
 
 # The runtime path consumes the expression and erases construction evidence.
 Program = Refine Expr Built.
 seal : Program -o Source =
   fn p => classOf Expr Edge (value Expr Built p).
-executeProgram : Program -o Nat = fn p => execute (jit (seal p)).
+executeProgram : Program -o nat = fn p => execute (jit (seal p)).
 checkedExample = pack Expr Built example builtExample.
-%check refl Nat 42 : Eq Nat (executeProgram checkedExample) 42.
+%check refl nat 42 : Eq nat (executeProgram checkedExample) 42.
 
 # Prove agreement without reducing a particular program.
 executeOK : pi (0 e : Expr) (1 h : Built e).
-  Eq Nat (executeProgram (pack Expr Built e h)) (eval e) =
+  Eq nat (executeProgram (pack Expr Built e h)) (eval e) =
   fn e h => resultOK e h.
 
-sameExample = edge example (num 42) builtExample (builtNum 42) (refl Nat 42).
+sameExample = edge example (num 42) builtExample (builtNum 42) (refl nat 42).
 %check sound Expr Edge example (num 42) sameExample :
   Eq Source (seal checkedExample) (classOf Expr Edge (num 42)).

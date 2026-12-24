@@ -1,9 +1,9 @@
 # These constructors are checked and also form a search program.
-square : Nat -> Nat -> type.
-sq : pi (0 x : Nat). square x (mul x x).
-plus : Nat -> Nat -> Nat -> type.
-plusI : pi (0 k : Nat) (0 x : Nat). plus k x (add x k).
-pick : Nat -> Nat -> type.
+square : nat -> nat -> type.
+sq : pi (0 x : nat). square x (mul x x).
+plus : nat -> nat -> nat -> type.
+plusI : pi (0 k : nat) (0 x : nat). plus k x (add x k).
+pick : nat -> nat -> type.
 p1 : pick 1 10.
 p2 : pick 2 20.
 p3 : pick 3 30.

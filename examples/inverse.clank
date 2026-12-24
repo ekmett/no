@@ -1,5 +1,5 @@
-square : Nat -> Nat -> type.
-sq : pi (0 x : Nat). square x (mul x x).
+square : nat -> nat -> type.
+sq : pi (0 x : nat). square x (mul x x).
 %rule linear : 3 * ?a + 7 = ?b -> affine ?a ?b.
 %rule euclid : ?d > 0 -> ?q = ?n / ?d -> mod ?n ?d ?r -> divide ?n ?d ?q ?r.
 

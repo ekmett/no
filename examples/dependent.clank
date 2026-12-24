@@ -1,7 +1,7 @@
 # The result determines the index. The live n is spent once, even
 # though its level occurs in both later premise types and in the goal.
-P : Nat -> type.
-Q : Nat -> type.
-R : Nat -> type.
-build : pi (1 n : Nat). P n -o Q n -o R n.
-%synth intro : pi (1 n : Nat) (1 p : P n) (1 q : Q n). R n.
+P : nat -> type.
+Q : nat -> type.
+R : nat -> type.
+build : pi (1 n : nat). P n -o Q n -o R n.
+%synth intro : pi (1 n : nat) (1 p : P n) (1 q : Q n). R n.

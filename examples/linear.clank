@@ -20,9 +20,9 @@ intro : pi (0 body : tm -o tm).
 id : tm -o tm = fn x => x.
 typedId : of (lam id) = intro id (fn x h => h).
 
-vec : Nat -> type -> type.
+vec : nat -> type -> type.
 nil : pi (0 a : type). vec 0 a.
-cons : pi (0 n : Nat) (0 a : type). a -o vec n a -o vec (add n 1) a.
-two = cons 1 Nat 17 (cons 0 Nat 42 (nil Nat)).
-%check two : vec 2 Nat.
-%check (fn n a x => x) : pi (0 n : Nat) (0 a : type). vec n a -o vec n a.
+cons : pi (0 n : nat) (0 a : type). a -o vec n a -o vec (add n 1) a.
+two = cons 1 nat 17 (cons 0 nat 42 (nil nat)).
+%check two : vec 2 nat.
+%check (fn n a x => x) : pi (0 n : nat) (0 a : type). vec n a -o vec n a.

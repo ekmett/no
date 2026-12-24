@@ -1,4 +1,4 @@
-square : Nat -> type.
+square : nat -> type.
 nine : square 9.
 sixteen : square 16.
-double : Nat -o Nat = fn x => mul 2 x.
+double : nat -o nat = fn x => mul 2 x.

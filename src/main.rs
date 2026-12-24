@@ -149,7 +149,7 @@ fn run() -> Result<(), String> {
                 );
                 println!("--proof exports checked synthesis, refutation and query evidence.");
                 println!("clank --verify-proof CERTIFICATE FILE    Check terms against the original goals.");
-                println!("square : Nat -> Nat -> type. sq : pi (0 x : Nat). square x (mul x x). %query square _ 144.");
+                println!("square : nat -> nat -> type. sq : pi (0 x : nat). square x (mul x x). %query square _ 144.");
                 return Ok(());
             }
             "--certify" => {

@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory() as path:
     run(h+"%import Base. %check Left::value : Base::A. %check Right::value : Base::A.")
     run(h+"%check Right::value : Base::A.",reject="unknown LF name Base::A")
     run(h+"%open Right. %open Left.",reject="ambiguous open")
-    run(h+"%open Left. value : Nat.",reject="duplicate")
+    run(h+"%open Left. value : nat.",reject="duplicate")
     run("%import Base. %check x : Base::A.",reject="unknown LF name x")
     run("%import Base. %synth t : Base::A.",reject="unresolved")
     goal="%import Base. %open Base. %synth t : A."
@@ -40,12 +40,12 @@ with tempfile.TemporaryDirectory() as path:
     assert "Base::x" in run(goal,"--proof","--bits","00000")
     cert.write_text("t = Base::x.")
     run(goal,"--verify-proof",cert)
-    put("Base","A : type. x : Nat.")
+    put("Base","A : type. x : nat.")
     run(goal,"--verify-proof",cert,reject="type mismatch")
     put("Base","A : type. x : A.")
     assert "Base::A" in run(goal,"--term-air")
     assert "push 1" in run(goal,"--term-witness",cert)
-    put("Facts","p : Nat -> type. fact : p 10.")
+    put("Facts","p : nat -> type. fact : p 10.")
     rel="%import Facts. %open Facts. %query p _."
     answer=run(rel,"--proof")
     assert answer=="%check Facts::fact : (Facts::p 10).\n",answer
@@ -62,6 +62,6 @@ with tempfile.TemporaryDirectory() as path:
     run("%open Base.",reject="before opening")
     put("Bad","%query p 1.")
     run("%import Bad.",reject="imported files")
-    put("Bad","bad : Nat -o Nat = fn x => 0.")
+    put("Bad","bad : nat -o nat = fn x => 0.")
     run("%import Bad.",reject="Bad line 1")
 print(f"Modules: {runs} runs, scopes, imports, visibility, cycles and replay passed")

@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # User-defined typed predicates lower from their original conjunction.
     perm = (examples/"sudoku.clank").read_text().split("row :")[0]
     prove(perm+"%query Perm9 9 8 7 6 5 4 3 2 _.",16)
-    prove("Inside : Nat -> type = fn x => LT 6 x & LT x 12 & NE x 7. %query Inside _.",16)
+    prove("Inside : nat -> type = fn x => LT 6 x & LT x 12 & NE x 7. %query Inside _.",16)
 
     for body in [
         "%rule inv : ?x / 2 = ?y -> half ?x ?y. %query half 4 _.",

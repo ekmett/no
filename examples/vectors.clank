@@ -1,7 +1,7 @@
 # The length and the element type are erased parameters.
-vec : Nat -> type -> type.
+vec : nat -> type -> type.
 nil : pi (0 a : type). vec 0 a.
-cons : pi (0 n : Nat) (0 a : type). a -o vec n a -o vec (add n 1) a.
+cons : pi (0 n : nat) (0 a : type). a -o vec n a -o vec (add n 1) a.
 
 singleton : pi (0 a : type). a -o vec 1 a =
   fn a x => cons 0 a x (nil a).
@@ -11,8 +11,8 @@ pair : pi (0 a : type). a -o a -o vec 2 a =
 # Partial application leaves a type constructor.
 two = vec 2.
 %check two : type -> type.
-matrix = pair (two Nat) (pair Nat 1 2) (pair Nat 3 4).
-%check matrix : vec 2 (vec 2 Nat).
+matrix = pair (two nat) (pair nat 1 2) (pair nat 3 4).
+%check matrix : vec 2 (vec 2 nat).
 
 # An arbitrary signature type, linear maps and first-class refutations.
 Token : type.
@@ -21,8 +21,8 @@ maps : two (Token -o Token) = pair (Token -o Token) (fn x => x) (fn y => y).
 refutations : Not Token -o vec 1 (Not Token) = singleton (Not Token).
 
 # Type arguments may themselves depend on an index.
-rows : pi (0 n : Nat) (0 a : type). vec n a -o vec n a -o two (vec n a) =
+rows : pi (0 n : nat) (0 a : type). vec n a -o vec n a -o two (vec n a) =
   fn n a => pair (vec n a).
-Row = vec 9 Nat.
+Row = vec 9 nat.
 Board = vec 9 Row.
 %check Board : type.

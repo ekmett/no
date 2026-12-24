@@ -76,13 +76,13 @@ with tempfile.TemporaryDirectory() as directory:
     assert run(loop,"--steps","1024")==["budget_exhausted"]
     assert run(loop,"--bit-depth","1","--steps","1024")==["1 [1/2, 2/2) p 7"]
     assert run("%query nth _ [3,5,6] 5.","--bits","011")[0].endswith("nth 2 [3, 5, 6] 5")
-    typed = "p : Nat -> type. a : p 10. b : p 20. c : p 30. %query p _."
+    typed = "p : nat -> type. a : p 10. b : p 20. c : p 30. %query p _."
     assert run(typed,"--proof","--bits","011")==["%check b : (p 20)."]
     assert run(typed,"--proof","--bits","11")==["%check c : (p 30)."]
     assert "need_bit" in run(typed,"--proof","--bits","0",error=True)
     assert run(typed,"--proof","--bit-depth","3")==["%check a : (p 10)."]
     assert "depth_exhausted" in run(typed,"--proof","--bit-depth","1",error=True)
-    blocked = "p : Nat -> type. spin : Nat -> type. stuck : spin 2 -> spin 2. first : spin 2 -> p 2. ok : p 3. %query p _."
+    blocked = "p : nat -> type. spin : nat -> type. stuck : spin 2 -> spin 2. first : spin 2 -> p 2. ok : p 3. %query p _."
     assert run(blocked,"--proof","--bit-depth","1","--steps","1024")==["%check ok : (p 3)."]
     sudoku=(examples/"sudoku.clank").read_text()
     answer=run(sudoku)[0]
@@ -104,7 +104,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert run(project,"--proof","--bits","11","--weight","fst=3")==["pick = fn x => snd (x)."]
     impossible="A : type. B : type. C : type. use : A -o B -o C. %synth bad : A & B -o C."
     assert run(impossible,"--bit-depth","4")==["no_answer"]
-    evidence="five = 5. fifteen = 15. %synth large : Not (pi (w n : Nat). LT n 10)."
+    evidence="five = 5. fifteen = 15. %synth large : Not (pi (w n : nat). LT n 10)."
     assert run(evidence,"--bits","0")==["0 [0/2, 1/2) no_answer"]
     assert run(evidence,"--proof","--weight","fifteen=3","--bits","1")==["large = counter (fifteen) (decide)."]
     assert run("A : type. %synth p : A -o A + A.","--bits","0","--weight","inl=3","--proof")==["p = fn x => inl (x)."]

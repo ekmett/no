@@ -1,18 +1,18 @@
 # The length and the element type are erased parameters.
-vec : Nat -> type -> type.
+vec : nat -> type -> type.
 nil : pi (0 a : type). vec 0 a.
-cons : pi (0 n : Nat) (0 a : type). a -o vec n a -o vec (add n 1) a.
+cons : pi (0 n : nat) (0 a : type). a -o vec n a -o vec (add n 1) a.
 
 nine : pi (0 a : type). a -o a -o a -o a -o a -o a -o a -o a -o a -o vec 9 a =
   fn a A B C D E F G H I =>
     cons 8 a A (cons 7 a B (cons 6 a C (cons 5 a D (cons 4 a E (cons 3 a F (cons 2 a G (cons 1 a H (cons 0 a I (nil a))))))))).
 
-Row = vec 9 Nat.
+Row = vec 9 nat.
 Board = vec 9 Row.
-digits = nine Nat.
+digits = nine nat.
 board = nine Row.
 
-Perm9 : Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> type = fn a b c d e f g h i =>
+Perm9 : nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> type = fn a b c d e f g h i =>
   LT 0 a & LT a 10 & LT 0 b & LT b 10 & LT 0 c & LT c 10 &
   LT 0 d & LT d 10 & LT 0 e & LT e 10 & LT 0 f & LT f 10 &
   LT 0 g & LT g 10 & LT 0 h & LT h 10 & LT 0 i & LT i 10 &
@@ -24,20 +24,20 @@ Perm9 : Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> type = fn
   NE f g & NE f h & NE f i & NE g h & NE g i & NE h i.
 
 row : Row -> type.
-rowI : pi (0 a b c d e f g h i : Nat).
+rowI : pi (0 a b c d e f g h i : nat).
   Perm9 a b c d e f g h i -> row (digits a b c d e f g h i).
 
 puzzle : Board -> type.
 grid : pi
-  (0 a1 a2 a3 a4 a5 a6 a7 a8 a9 : Nat)
-  (0 b1 b2 b3 b4 b5 b6 b7 b8 b9 : Nat)
-  (0 c1 c2 c3 c4 c5 c6 c7 c8 c9 : Nat)
-  (0 d1 d2 d3 d4 d5 d6 d7 d8 d9 : Nat)
-  (0 e1 e2 e3 e4 e5 e6 e7 e8 e9 : Nat)
-  (0 f1 f2 f3 f4 f5 f6 f7 f8 f9 : Nat)
-  (0 g1 g2 g3 g4 g5 g6 g7 g8 g9 : Nat)
-  (0 h1 h2 h3 h4 h5 h6 h7 h8 h9 : Nat)
-  (0 i1 i2 i3 i4 i5 i6 i7 i8 i9 : Nat).
+  (0 a1 a2 a3 a4 a5 a6 a7 a8 a9 : nat)
+  (0 b1 b2 b3 b4 b5 b6 b7 b8 b9 : nat)
+  (0 c1 c2 c3 c4 c5 c6 c7 c8 c9 : nat)
+  (0 d1 d2 d3 d4 d5 d6 d7 d8 d9 : nat)
+  (0 e1 e2 e3 e4 e5 e6 e7 e8 e9 : nat)
+  (0 f1 f2 f3 f4 f5 f6 f7 f8 f9 : nat)
+  (0 g1 g2 g3 g4 g5 g6 g7 g8 g9 : nat)
+  (0 h1 h2 h3 h4 h5 h6 h7 h8 h9 : nat)
+  (0 i1 i2 i3 i4 i5 i6 i7 i8 i9 : nat).
   # rows
   row (digits a1 a2 a3 a4 a5 a6 a7 a8 a9) ->
   row (digits b1 b2 b3 b4 b5 b6 b7 b8 b9) ->
