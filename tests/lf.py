@@ -75,6 +75,27 @@ run(dependent)
 run(dependent.replace("K n m", "K m n"), "type mismatch")
 print("LF: usage, additive scopes, dependence, refutation, wide indices and rejection checks passed")
 
+refute = (examples / "refute.lf").read_text()
+assert "ok find bad = counter 10 decide" in run(refute)
+run("check decide : LT 5 5;", "wrong polarity")
+run("check decide : Not (LT 0 1);", "wrong polarity")
+run("check decide : Not (LT 5 5);")
+run("check decide : Not Nat;", "closed LT")
+run("check (fn x => decide) : pi (0 x : Nat). LT x 5;", "closed LT")
+run("check counter 9 decide : Not (pi (w i : Nat). LT i 10);", "wrong polarity")
+run("check counter 10 decide : Not (pi (w i : Nat). LT i 10);")
+run("check counter 9 decide : Nat;", "negated dependent product")
+run("check counter 9 0 : Not (Nat -o Nat);", "type mismatch")
+run("check (fn x n => counter x n) : Nat -o Not Nat -o Not (Nat -> Nat);", "inferred many")
+run("check (fn x n => counter x n) : Nat -o Not Nat -o Not (pi (0 y : Nat). Nat);", "inferred 0")
+run("find bad through 9 : Not (pi (w i : Nat). LT i 10);", "unresolved")
+run("find bad through 99 : Not (pi (w i : Nat). LT i (add i 1));", "unresolved")
+assert run("find bad through 30 : Not (pi (w i : Nat). LT (mul i i) 169);") == [
+    "ok find bad = counter 13 decide"]
+run(f"check decide : LT {wide} {wide+1};")
+run(f"check decide : Not (LT {wide+1} {wide});")
+print("Refutation: independent terms, checked search, scope, witness quantity and polarity passed")
+
 law = (examples / "compiler.lf").read_text()
 assert run(law)[-1] == "ok def run"
 run(law.replace("x (y (ADD k))", "y (x (ADD k))"), "type mismatch")

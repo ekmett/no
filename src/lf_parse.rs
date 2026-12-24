@@ -17,7 +17,19 @@ fn ident(s: &str) -> bool {
         && (b[0].is_ascii_alphabetic() || b[0] == b'_')
         && !matches!(
             s,
-            "type" | "pi" | "fn" | "Not" | "cut" | "fst" | "snd" | "sig" | "def" | "check"
+            "type"
+                | "pi"
+                | "fn"
+                | "Not"
+                | "cut"
+                | "fst"
+                | "snd"
+                | "sig"
+                | "def"
+                | "check"
+                | "counter"
+                | "decide"
+                | "find"
         )
 }
 impl Parser {
@@ -115,6 +127,14 @@ impl Parser {
         if self.eat("Not") {
             let a = self.atom(k)?;
             return Ok(k.push(Node::Not(a)));
+        }
+        if self.eat("decide") {
+            return Ok(k.push(Node::Decide));
+        }
+        if self.eat("counter") {
+            let x = self.atom(k)?;
+            let n = self.atom(k)?;
+            return Ok(k.push(Node::Counter(x, n)));
         }
         if self.eat("cut") {
             let x = self.atom(k)?;
@@ -220,6 +240,23 @@ impl Parser {
         Ok(a)
     }
     fn decl(&mut self, k: &mut Kernel) -> Result<String, String> {
+        if self.eat("find") {
+            let name = self.name()?;
+            self.expect("through")?;
+            let bound = self
+                .peek()
+                .parse::<usize>()
+                .map_err(|_| "expected a natural search bound".to_string())?;
+            self.at += 1;
+            self.expect(":")?;
+            let a = self.expr(k)?;
+            self.expect(";")?;
+            k.check(a, TYPE, false)?;
+            let v = k.find(a, bound)?;
+            k.check(v, a, true)?;
+            k.declare(&name, a, Some(v))?;
+            return Ok(format!("find {} = {}", name, k.render(v, 8)));
+        }
         if self.eat("check") {
             let v = self.expr(k)?;
             self.expect(":")?;

@@ -46,6 +46,25 @@ checks and removes its coordinate. An additive pair delimits two sweeps
 and joins the summaries. Indices in types have zero computational demand.
 The implementation uses dense scratch space at delimiters.
 
+## Refutations
+
+[An example](examples/refute.lf) finds, checks and consumes a counterexample.
+
+```
+def Small : type = pi (w n : Nat). LT n 10;
+find bad through 20 : Not Small;
+def exclude : Small -o Void = fn all => cut all bad;
+```
+
+The returned term is `counter 10 decide`. Replace the find command with
+`def bad : Not Small = counter 10 decide;` to replay it without search.
+The checker instantiates the body at 10 and checks negative evidence for
+`LT 10 10`. The witness field inherits the product's quantity. `decide`
+checks a closed strict inequality or its negative with exact naturals.
+`find` tries natural literals from zero through an inclusive machine-sized
+bound, then submits a successful candidate to the checker. Exhaustion is
+unresolved and never counts as evidence.
+
 ## Compiler experiment
 
 [The relational compiler](examples/compiler.clank) evaluates expression

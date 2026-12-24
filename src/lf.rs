@@ -27,6 +27,8 @@ pub enum Node {
     Proj(bool, Id),
     Not(Id),
     Cut(Id, Id),
+    Counter(Id, Id),
+    Decide,
 }
 use Node::*;
 
@@ -41,6 +43,7 @@ pub struct Kernel {
     fuel: usize,
     add: Id,
     mul: Id,
+    lt: Id,
 }
 impl Kernel {
     fn new(fuel: usize) -> Self {
@@ -55,6 +58,7 @@ impl Kernel {
             fuel,
             add: 0,
             mul: 0,
+            lt: 0,
         };
         k.declare("Nat", TYPE, None).unwrap();
         k.declare("Void", TYPE, None).unwrap();
@@ -62,6 +66,9 @@ impl Kernel {
         let binary = k.push(Pi(Qty::One, NAT, unary));
         k.add = k.declare("add", binary, None).unwrap();
         k.mul = k.declare("mul", binary, None).unwrap();
+        let pred = k.push(Pi(Qty::Zero, NAT, TYPE));
+        let relation = k.push(Pi(Qty::Zero, NAT, pred));
+        k.lt = k.declare("LT", relation, None).unwrap();
         k
     }
     pub fn tick(&mut self) -> Result<(), String> {
@@ -131,6 +138,10 @@ impl Kernel {
                 self.rewrite(b, depth, repl, by)?,
             ),
             Pair(a, b) => Pair(
+                self.rewrite(a, depth, repl, by)?,
+                self.rewrite(b, depth, repl, by)?,
+            ),
+            Counter(a, b) => Counter(
                 self.rewrite(a, depth, repl, by)?,
                 self.rewrite(b, depth, repl, by)?,
             ),
@@ -207,6 +218,7 @@ impl Kernel {
             return Ok(true);
         }
         Ok(match (self.nodes[l], self.nodes[r]) {
+            (Decide, Decide) => true,
             (Num(x), Num(y)) => x.same(y),
             (Var(x), Var(y)) => x == y,
             (Not(x), Not(y)) | (Lam(_, x), Lam(_, y)) => self.equal(x, y)?,
@@ -215,10 +227,64 @@ impl Kernel {
             (App(x, y), App(u, v))
             | (With(x, y), With(u, v))
             | (Pair(x, y), Pair(u, v))
+            | (Counter(x, y), Counter(u, v))
             | (Cut(x, y), Cut(u, v)) => self.equal(x, u)? && self.equal(y, v)?,
             _ => false,
         })
     }
+    // Only closed natural comparisons are decidable here. A stuck
+    // computation, missing derivation or failed search proves neither side.
+    fn decide(&mut self, ty: Id) -> Result<bool, String> {
+        let (head, negative) = match self.nodes[ty] {
+            Not(a) => (self.whnf(a)?, true),
+            _ => (ty, false),
+        };
+        if let App(f, y) = self.nodes[head] {
+            if let App(op, x) = self.nodes[f] {
+                if op == self.lt {
+                    let a = self.whnf(x)?;
+                    let b = self.whnf(y)?;
+                    if let (Num(m), Num(n)) = (self.nodes[a], self.nodes[b]) {
+                        return Ok(self.pool.less(m, n) != negative);
+                    }
+                }
+            }
+        }
+        Err("decide requires a closed LT comparison or its refutation".to_string())
+    }
+
+    fn negative_product(&mut self, ty: Id) -> Result<(Qty, Id, Id), String> {
+        if let Not(a) = self.nodes[ty] {
+            let product = self.whnf(a)?;
+            if let Pi(q, dom, cod) = self.nodes[product] {
+                return Ok((q, dom, cod));
+            }
+        }
+        Err("counter requires a negated dependent product".to_string())
+    }
+
+    // A small producer of candidate proofs. The parser submits its output
+    // to the same checker as a hand-written term before declaring the name.
+    pub fn find(&mut self, ty: Id, bound: usize) -> Result<Id, String> {
+        let goal = self.whnf(ty)?;
+        let (_, domain, body) = self.negative_product(goal)?;
+        if !self.equal(domain, NAT)? {
+            return Err("find expects a natural domain".to_string());
+        }
+        for i in 0..=bound {
+            self.tick()?;
+            let n = self.push(Num(Word::small(i)));
+            let instance = self.subst(body, n)?;
+            let target = self.push(Not(instance));
+            let normal = self.whnf(target)?;
+            if self.decide(normal)? {
+                let d = self.push(Decide);
+                return Ok(self.push(Counter(n, d)));
+            }
+        }
+        Err(format!("unresolved: no counterexample through {}", bound))
+    }
+
     pub fn classify(&mut self, t: Id) -> Result<Id, String> {
         let (a, _) = self.infer(t, false)?;
         let sort = self.whnf(a)?;
@@ -232,6 +298,21 @@ impl Kernel {
         self.tick()?;
         let expected = self.whnf(a)?;
         match (self.nodes[t], self.nodes[expected]) {
+            (Decide, _) => {
+                if self.decide(expected)? {
+                    Ok(0)
+                } else {
+                    Err("arithmetic evidence has the wrong polarity".to_string())
+                }
+            }
+            (Counter(x, n), _) => {
+                let (q, dom, cod) = self.negative_product(expected)?;
+                let ux = self.check(x, dom, live && q != Qty::Zero)?;
+                let instance = self.subst(cod, x)?;
+                let negative = self.push(Not(instance));
+                let un = self.check(n, negative, live)?;
+                Ok(self.tape.app(un, q, ux))
+            }
             (Lam(name, b), Pi(q, dom, cod)) => {
                 self.context.push(dom);
                 let body = self.check(b, cod, live)?;
@@ -264,6 +345,7 @@ impl Kernel {
     fn infer(&mut self, t: Id, live: bool) -> Result<(Id, Use), String> {
         self.tick()?;
         match self.nodes[t] {
+            Counter(_, _) | Decide => Err("evidence requires an expected type".to_string()),
             Kind => Err("invalid kind".to_string()),
             Type => Ok((KIND, 0)),
             Const => Ok((self.decls[&t].0, 0)),
@@ -332,12 +414,14 @@ impl Kernel {
             }
         }
     }
-    fn render(&self, t: Id, d: usize) -> String {
+    pub fn render(&self, t: Id, d: usize) -> String {
         if d == 0 {
             return "...".to_string();
         }
         let sub = |i| self.render(i, d - 1);
         match self.nodes[t] {
+            Decide => "decide".to_string(),
+            Counter(x, n) => format!("counter {} {}", sub(x), sub(n)),
             Type => "type".to_string(),
             Kind => "kind".to_string(),
             Const => self
