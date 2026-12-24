@@ -46,6 +46,8 @@ with tempfile.TemporaryDirectory() as path:
     assert "Base::A" in run(goal,"--term-air")
     assert "push 1" in run(goal,"--term-witness",cert)
     put("Facts","p : nat -> type. fact : p 10.")
+    run("%import Facts. %rule bad : Facts::p 11.",reject="cannot conclude LF name Facts::p")
+    run("%import Facts. %open Facts. %rule bad : p 11.",reject="cannot conclude LF name Facts::p")
     rel="%import Facts. %open Facts. %query p _."
     answer=run(rel,"--proof")
     assert answer=="%check Facts::fact : (Facts::p 10).\n",answer

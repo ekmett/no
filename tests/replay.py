@@ -30,6 +30,8 @@ def verify(src, text, *opts, reject=False):
 
 with tempfile.TemporaryDirectory() as d:
     claim, proof = Path(d)/"original.no", Path(d)/"evidence.txt"
+    assert "cannot conclude LF name Void" in verify(
+        "%rule foo : Void. %query Void.", "%check foo : Void.", reject=True)
     for name in ["transpose", "refute", "contra", "hypothetical", "sudoku", "vector-sudoku", "choose", "dependent", "evidence", "tensor"]:
         src = (examples/(name+".no")).read_text()
         out = run(src,"--proof")

@@ -42,15 +42,28 @@ ident : I = fn a x => x.
 """
 assert "ok %norm = 7" in run(core)
 
-# Both forms can solve the query, but only the LF constructor can witness it.
+# Solver-only rules cannot add branches to LF predicates. Check both
+# declaration orders, and keep search programs free to call typed goals.
 sig = "pick : nat -> type. "
 fact = "small : pick 10. "
 query = "%query pick _."
-for decl in [fact, "%rule " + fact]:
-    assert run(sig + decl + query) == ["pick 10"]
+assert run(sig + fact + query) == ["pick 10"]
+assert run("%rule " + fact + query) == ["pick 10"]
 assert run(sig + fact + query, flags=("--proof",)) == ["%check small : (pick 10)."]
-run(sig + "%rule " + fact + query, "typed LF constructor", flags=("--proof",))
-run(sig + "%rule " + fact + "%check small : pick 10.", "unknown LF name small")
+run("%rule " + fact + query, "typed LF constructor", flags=("--proof",))
+run("%rule " + fact + "%check small : nat.", "unknown LF name small")
+for flags in [(),("--proof",),("--draw",),("--air","16")]:
+    run(sig + "%rule " + fact + query, "%rule cannot conclude LF name pick", flags=flags)
+    run("%rule foo : Void. %query Void.", "%rule cannot conclude LF name Void", flags=flags)
+run("%rule " + fact + sig + query, "already has a search-only %rule")
+run("%rule foo : 1 = 1 -> Void.", "cannot conclude LF name Void")
+run("%rule foo : LT 1 0.", "cannot conclude LF name LT")
+run("%rule foo : p. %data p : type where ctor : p. %end.", "already has a search-only %rule")
+run("%rule foo : Eq 0 0. %use foundation.", "already has a search-only %rule")
+run("foo : Void. %check foo : Void.")
+assert run(sig+fact+"%rule choose : pick ?n -> chosen ?n. %query chosen _.")==["chosen 10"]
+run("map : type. %query map [] 0 [].", "undefined relation map")
+assert run("map : type. x : map. %query map.",flags=("--proof",))==["%check x : map."]
 
 # Grade zero suspends usage obligations throughout the argument, including
 # newly bound variables. No occurrence there consumes a live resource.

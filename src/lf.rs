@@ -284,6 +284,9 @@ impl Kernel {
     pub fn constant_type(&self, id: Id) -> Id {
         self.decls[&id].0
     }
+    pub fn declared(&self, name: &str) -> bool {
+        self.globals.contains_key(name)
+    }
     pub fn lookup(&mut self, name: &str) -> Result<Id, String> {
         self.globals
             .get(name)

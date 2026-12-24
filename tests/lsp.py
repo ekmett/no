@@ -349,6 +349,13 @@ def run():
     assert replace(3,data.replace("  | on => off\n",""))[0]["message"].endswith("non-exhaustive case")
     assert replace(4,data)==[]
     close(4)
+    # Reuse of a checked %rule prefix must retain its reserved predicate.
+    rule="%rule foo : pick 10.\n"
+    assert open_doc(rule)==[]
+    assert "already has a search-only %rule" in replace(2,rule+"pick : nat -> type.")[0]["message"]
+    assert replace(3,rule+"%query pick _.")==[]
+    assert "cannot conclude LF name Void" in replace(4,"%rule foo : Void.")[0]["message"]
+    close(4)
     # All imported text comes from unsaved sibling buffers.
     lib="file:///private/project/Lib.no"
     client="file:///private/project/Main.no"

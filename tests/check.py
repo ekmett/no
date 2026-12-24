@@ -253,9 +253,14 @@ for decl in [perm4, perm4.replace("NE a d","NE d a"), perm4.replace("LT 0 a & LT
     assert proof.startswith("%check") and run(decl+proof)[-1] == "ok %check"
     assert run(decl+all4.replace("Perm4","homes")) == [a.replace("Perm4","homes") for a in expected4]
     assert "type mismatch" in run(decl+proof.replace("LT arg0 5","LT arg0 6",1),error=True)[0]
+# Search cannot override a declared LF relation. An explicit extra LF
+# assumption still changes the signature and prevents specialization.
+for opts in [(), ("--jit-proof",), ("--no-jit",)]:
+    assert "cannot conclude LF name Perm4" in run(
+        perm4+"%rule extra : Perm4 1 1 1 1."+all4,*opts,error=True)[0]
 for weakened in [perm4.replace(" & NE c d",""),perm4.replace("NE c d","NE a b"),
                  perm4.replace("LT c 5","LT c 6"),perm4.replace("NE c d","NE c c"),
-                 perm4.replace("NE c d.","NE c d & LT a b."),perm4+"%rule extra : Perm4 1 1 1 1."]:
+                 perm4.replace("NE c d.","NE c d & LT a b."),perm4+"extra : Perm4 1 1 1 1."]:
     assert run(weakened, "--jit-proof")==[]
     assert run(weakened+all4)==run(weakened+all4,"--no-jit")
 assert run(perm4.replace(" & NE c d","")+"%query Perm4 1 2 3 3.")==["Perm4 1 2 3 3"]

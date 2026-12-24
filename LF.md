@@ -16,7 +16,7 @@ period. Use `#` for comments.
 | `%find h through n : A.` | Search for and check a natural counterexample |
 | `%query goal.` | Search the executable fragment |
 | `%query all goal.` | Enumerate ground answers |
-| `%rule label : premises -> goal.` | Install a search-only constraint rule |
+| `%rule label : premises -> goal.` | Install a [search-only clause](RELATIONS.md#constraint-rules) for a predicate outside the LF signature |
 
 Definitions are nonrecursive. Lambdas and evidence such as `decide` require
 an expected type. See [search](RELATIONS.md) for typed proof reconstruction.

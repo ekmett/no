@@ -84,11 +84,33 @@ small : pick 10.
 %query pick _.
 ```
 
-Here `--proof` emits `%check small : (pick 10).`. Changing just the second
-line to `%rule small : pick 10.` produces the same search answer. The
-label then names a solver choice only. It cannot appear as evidence and
-`--proof` rejects that derivation. This distinction matters even for a
-clause with no premises.
+Here `--proof` emits `%check small : (pick 10).`. This is a signature
+with a new assumption. The following separate program makes the same
+choice during search.
+
+```
+%rule small : pick 10.
+%query pick _.
+```
+
+Here `pick` is a solver predicate. The query matches `pick 10` and
+prints that answer. The label `small` is useful for `--weight small=6`
+when there are alternatives. Both forms support weights. Only the first
+program declares a term `small`. The second cannot supply a certificate
+for `pick 10`.
+
+Use one form per predicate. A search-only rule cannot conclude an LF
+name, including `Void`, an imported family or a declared `pick`.
+Declarations in the opposite order also conflict. A search-only
+predicate can call a typed relation as a premise.
+
+[List Sudoku](examples/list-sudoku.no) uses `%rule board` to solve
+`sudoku ?rows` by running five subgoals on lists. The solver matches the
+conclusion after the last arrow against the query. The label `board`
+never appears in the query. [The compiler search](examples/certify.no)
+instead carries an evidence term in an output argument. The LF checker
+checks that output in [a separate signature](examples/compiler.no).
+Neither search program can extend the signature it is checking against.
 
 `%rule` adds a search clause. It has a label, zero or more premises, and a
 conclusion. `?x` is a named logic variable. Each `_` is fresh. Plain names

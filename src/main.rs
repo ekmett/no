@@ -368,9 +368,8 @@ fn run() -> Result<(), String> {
         }
         return Ok(());
     }
-    let mut library = lf_parse::Parser::new(prelude::SOURCE)?;
-    library.run(&mut kernel, false)?;
-    for mut clause in library.program.clauses {
+    let library = lf_parse::Parser::prelude(&mut kernel)?;
+    for mut clause in library.clauses {
         clause.line = 0;
         program.clauses.push(clause);
     }
