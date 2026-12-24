@@ -13,10 +13,31 @@ typing and resource use. It proves the sort boundary for this model.
 Proving consistency and correspondence with the executable checker
 remains open.
 
+[Core.lean](Core.lean) gives a separate scoped object judgment. It includes
+impredicative quantification over types, nondependent functions, additive
+pairs and sums, involutive refutation, counterexamples, unpacking, cut and
+closed arithmetic comparisons. Proof terms omit type arguments. Type
+variables and term variables each have their own de Bruijn index space.
+The handler under a hidden type binder must return the weakening of a
+type from the outer context. This allows a natural payload to escape and
+prevents the type witness from escaping as a result.
+
+The model interprets types as propositions and refutation as classical
+negation. This interpretation forgets proof identity and permits arbitrary
+resource use. It suffices to rule out false judgments in this fragment,
+including judgments in erased positions. It gives no algorithm for
+turning a function to `Void` into first-class refutation evidence.
+Dependent families, indexed data, quotients, normalization, resource
+accounting and the executable checker remain outside this theorem.
+
 | Theorem | Statement | Implementation to compare |
 | --- | --- | --- |
 | [No.Kernel.target_sort](Kernel.lean) | A result is an object type or comes from application of a kinded product. | [Checker](../src/lf.rs) and [generated products](../src/data.rs) |
 | [No.Kernel.no_large_elimination](Kernel.lean) | In either phase, no modeled rule other than application can return `type` itself. | [Replay tests](../tests/replay.py) |
+| [No.Core.Has.substTy](Core.lean) | Simultaneous type substitution preserves typing under impredicative binders. | [Type parameters](../LF.md#eliminator-result-sorts) |
+| [No.Core.Has.weaken and Has.subst](Core.lean) | Term weakening and capture-avoiding substitution preserve typing. | [Kernel rewriting](../src/lf.rs) |
+| [No.Core.unpack_hide](Core.lean) | With the typing premises of a hidden package and handler, the unpack and its principal reduct have the same outer result type. | [Small projection](../tests/lf.py) |
+| [No.Core.Has.sound](Core.lean) | Every derivation in a valid context has a true interpretation. In particular there are no closed inhabitants of `Void` or `LT 1 0`. | [Negative tests](../tests/consistency.py) and [positive examples](../tests/lf.py) |
 | [No.Projection.residual_bound](Projection.lean) | Bounded unsigned wires give signed equality, sum and product residuals of the stated sizes. | [Projection bounds](../SOUNDNESS.md) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/variable.rs) |
 | [No.column_link](Link.lean) | Low-bit-first multilinear folding, scaled by the product of the denominators, equals the Horner fingerprint of the first 2^depth values. The challenge lies outside the subgroup. | [Column link](../proof/src/link.rs) |

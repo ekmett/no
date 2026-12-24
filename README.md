@@ -113,7 +113,8 @@ cargo build --release --locked --manifest-path proof/Cargo.toml --features compa
 
 ## Checked specifications
 
-[Lean specifications](formal/README.md) cover [eliminator result sorts](LF.md#eliminator-result-sorts), replay, combining tiles
+[Lean specifications](formal/README.md) cover [eliminator result sorts](LF.md#eliminator-result-sorts),
+[consistency of the propositional fragment](formal/Core.lean), replay, combining tiles
 and the column-link identity. They use Lean 4.24.0 and its standard library.
 
 ## Proofs

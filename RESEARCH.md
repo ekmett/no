@@ -79,9 +79,12 @@ instantiated types. The [Hurkens example](tests/reject/hurkens.no) once
 passed both entry points, so every change to the rules should exercise
 both direct checking and certificate replay.
 
-Next give the core syntax a scoped typing judgment. Prove weakening and
-substitution, account for conversion by normalization, then prove subject
-reduction and residual preservation. Track the erased checking mode
+The [scoped object fragment](formal/Core.lean) admits weakening and
+substitution of terms and types. It includes impredicative quantification
+and small elimination of a hidden type. Its propositional interpretation
+rules out closed inhabitants of `Void` and `LT 1 0`. Next extend this result
+to term-indexed families, account for conversion by normalization and
+prove subject reduction and residual preservation. Track erased checking
 separately. Check positivity, the motives of generated eliminators and
 the trusted quotient equations before extending a consistency argument
 to those features. Relate each implementation rule to that judgment.

@@ -75,6 +75,21 @@ derivation with all 27 premises.
 
 ## Constraint rules
 
+Use a plain declaration when a rule has an LF type. The declaration
+becomes available to search and can appear in a checked derivation.
+
+```
+pick : nat -> type.
+small : pick 10.
+%query pick _.
+```
+
+Here `--proof` emits `%check small : (pick 10).`. Changing just the second
+line to `%rule small : pick 10.` produces the same search answer. The
+label then names a solver choice only. It cannot appear as evidence and
+`--proof` rejects that derivation. This distinction matters even for a
+clause with no premises.
+
 `%rule` adds a search clause. It has a label, zero or more premises, and a
 conclusion. `?x` is a named logic variable. Each `_` is fresh. Plain names
 refer to constants or predicates. Use parentheses for nested applications

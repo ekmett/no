@@ -30,6 +30,28 @@ def run(source, reject=None, *, flags=()):
         return result.stdout.splitlines()
 
 
+# These positive examples mirror the impredicative rules in formal/Core.lean.
+core = """C : type = Not (pi (0 a : type). Not nat).
+seven : C = counter nat 7.
+recover : C -o nat = fn c => unpack c (fn a n => n).
+%norm recover seven : nat.
+missing : Not (pi (0 a : type). a) = counter (LT 1 0) decide.
+I : type = pi (0 a : type). a -o a.
+ident : I = fn a x => x.
+%check ident I : I -o I.
+"""
+assert "ok %norm = 7" in run(core)
+
+# Both forms can solve the query, but only the LF constructor can witness it.
+sig = "pick : nat -> type. "
+fact = "small : pick 10. "
+query = "%query pick _."
+for decl in [fact, "%rule " + fact]:
+    assert run(sig + decl + query) == ["pick 10"]
+assert run(sig + fact + query, flags=("--proof",)) == ["%check small : (pick 10)."]
+run(sig + "%rule " + fact + query, "typed LF constructor", flags=("--proof",))
+run(sig + "%rule " + fact + "%check small : pick 10.", "unknown LF name small")
+
 # Grade zero suspends usage obligations throughout the argument, including
 # newly bound variables. No occurrence there consumes a live resource.
 erased = """%use foundation.
