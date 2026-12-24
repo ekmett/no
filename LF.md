@@ -103,7 +103,7 @@ The returned term is `counter 10 decide`. Replace the find command with
 `bad : Not Small = counter 10 decide.` to replay it without search.
 The checker instantiates the body at 10 and checks negative evidence for
 `LT 10 10`. The witness field inherits the product's quantity. `decide`
-checks a closed strict inequality or its negative with exact naturals.
+checks closed `LT` and `NE` comparisons, their conjunctions and their refutations over exact naturals.
 `%find` tries natural literals from zero through an inclusive machine-sized
 bound, then submits a successful candidate to the checker. Exhaustion is
 unresolved and never counts as evidence.

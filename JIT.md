@@ -1,0 +1,77 @@
+# Runtime specialization
+
+[Perm9](examples/sudoku.clank) is an ordinary type family. It uses 18
+strict bounds and 36 disequalities. Rename the family consistently and
+it still gets the same propagation.
+
+```sh
+clank --anf examples/sudoku.clank
+clank --jit-proof examples/sudoku.clank > law.clank
+clank --proof examples/sudoku.clank > solution.clank
+```
+
+The first command shows the selected search plan. The second prints a
+checked law for all arguments. The third prints the proof for this puzzle.
+Both proofs can be replayed after the original declarations. For example,
+
+```sh
+sed '/^%query/,$d' examples/sudoku.clank > replay.clank
+cat law.clank solution.clank >> replay.clank
+clank replay.clank
+```
+
+## What gets checked
+
+1. [Lowering](src/jit.rs) builds an ordinary search clause from the body
+   of a transparent family over natural arguments. It handles conjunctions
+   of `LT` and `NE` over those arguments and natural literals.
+2. The specializer looks for one lower bound of zero and one strict upper
+   bound of N+1 per argument, plus each unordered pair exactly once in an
+   `NE`. Extra guards, duplicates, missing comparisons and multiple clauses
+   of the same name and arity keep the scalar plan. Candidates are limited
+   to 16 parameters to bound the generated proof size.
+3. The compiler emits two linear maps between the original family and the
+   specification in the plan's slot order. For an already ordered formula
+   these are identities after unfolding. Reordered conjunctions use
+   projections and additive pairing. The checker validates both directions
+   for arbitrary natural arguments before installing the plan.
+4. Search dispatches to a precompiled permutation propagator. If N distinct
+   values come from 1 through N, every value occurs exactly once. Thus a
+   value with a single possible position forces that assignment. A missing
+   position fails the branch. This inference is stronger than independently
+   propagating pairs.
+
+The LF law establishes equivalence of the predicates. The implementation
+of domain filtering, completeness of search and the CPU execution of the
+propagator remain outside that proof. The independent ground check uses
+the original definition. This is load-time selection of a compiled routine.
+Machine code generation and behavioral reflection remain future work.
+
+## Cost
+
+[The benchmark](tests/bench_permutation.py) compares the built-in from
+`39cae96` with `431e752` using the same Rattle toolchain on one pinned
+i9-12900K core. Both runs solve the same 17 clues and return identical
+answers. Results below are medians of 12 timed runs after a warm-up,
+with interleaved ordering. Single runs include process launch, parsing,
+checking, plan selection and search. Incremental time is the difference
+between 64 queries in one file and a single query, divided by 63.
+
+| Puzzle and implementation | Minimum solver steps | Single run | Incremental |
+| --- | ---: | ---: | ---: |
+| Scalar, built-in | 10,914 | 2.071 ms | 1.440 ms |
+| Scalar, specialized | 10,914 | 2.316 ms | 1.479 ms |
+| Vector, built-in | 10,951 | 2.066 ms | 1.470 ms |
+| Vector, specialized | 10,951 | 2.353 ms | 1.508 ms |
+
+The step budget for search excludes LF checking. The timings cover these
+examples on one machine. With `--no-jit` the interpreter exhausted the
+default million steps on both examples. The test suite compares all 24
+answers for a four-place definition with specialization enabled and disabled.
+
+To reproduce, place the Rattle binary named `clank` and the two Sudoku
+sources from `39cae96` in a baseline directory. Run from the repository root.
+
+```sh
+taskset -c 2 python3 tests/bench_permutation.py /path/to/baseline bazel-bin/clank
+```

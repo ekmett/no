@@ -57,6 +57,7 @@ and stack machine produce the same natural number. It prints the checked
 LF terms for replay.
 
 - [Relational programs](RELATIONS.md) covers executable signatures, queries, arithmetic and sharing.
+- [Runtime specialization](JIT.md) explains how the Sudoku example gets permutation propagation.
 - [Quantitative LF](LF.md) covers usage annotations, refutations and compiler certificates.
 
 ## Test

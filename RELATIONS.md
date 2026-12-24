@@ -30,20 +30,22 @@ available for explicit checking.
 
 ## Scalar Sudoku
 
-[The 17-clue example](examples/sudoku.clank) uses a nine-place judgment.
+[The 17-clue example](examples/sudoku.clank) defines `Perm9` in Clank.
+Every argument has a strict lower and upper bound. The remaining
+36 comparisons exclude equality for each pair. The same construction
+works for a smaller row.
 
 ```
-row : Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> type.
-rowI : pi (0 a b c d e f g h i : Nat).
-  Perm9 a b c d e f g h i -> row a b c d e f g h i.
-
-%query row 1 2 3 4 5 6 7 8 _.
+triple : Nat -> Nat -> Nat -> type = fn a b c =>
+  LT 0 a & LT a 4 & LT 0 b & LT b 4 & LT 0 c & LT c 4 &
+  NE a b & NE a c & NE b c.
+%query triple 1 _ 3.
 ```
 
-`Perm9` is an instance of the built-in family schema `PermN`, for decimal
-arities 1 through 256. Its arguments must be a permutation of 1 through N.
-The solver propagates bounds, exclusions and hidden singles. The LF
-checker independently checks ground permutation evidence with `decide`.
+The solver returns `triple 1 2 3`. The LF checker unfolds the definition
+and checks the arithmetic when given `decide`. At load time the
+[specializer](JIT.md) can replace this collection of constraints with
+a single propagator for search.
 
 The grid constructor binds 81 naturals. Each cell occurs in three premises,
 one for its row, one for its column and one for its box. The output order
