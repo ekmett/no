@@ -35,6 +35,17 @@ pub fn search(k: &mut Kernel, objects: &[Id], ty: Id) -> Result<Suggestion, Stri
     Ok(Suggestion { term, text })
 }
 
+pub fn display(k: &mut Kernel, t: Id) -> Result<String, String> {
+    Search {
+        k,
+        objects: &[],
+        names: Vec::new(),
+        domains: Vec::new(),
+        grades: Vec::new(),
+    }
+    .display(t)
+}
+
 impl Search<'_> {
     fn display(&mut self, t: Id) -> Result<String, String> {
         Ok(match self.k.node(t) {
@@ -54,6 +65,15 @@ impl Search<'_> {
                     format!("{} {}", h, a)
                 }
             }
+            Proj(l, x) => format!("{} ({})", if l { "fst" } else { "snd" }, self.display(x)?),
+            Inj(l, x) => format!("{} ({})", if l { "inl" } else { "inr" }, self.display(x)?),
+            Counter(a, b) => format!("counter ({}) ({})", self.display(a)?, self.display(b)?),
+            Cases(s, l, r) => format!(
+                "cases ({}) ({}) ({})",
+                self.display(s)?,
+                self.display(l)?,
+                self.display(r)?
+            ),
             Pair(a, b) => format!("<{}, {}>", self.display(a)?, self.display(b)?),
             Var(i) => self.names[self.names.len() - 1 - i].clone(),
             Num(_) | Const => self.k.render(t, 1),

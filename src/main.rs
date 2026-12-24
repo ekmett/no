@@ -1,4 +1,5 @@
 mod anf;
+mod contra;
 mod editor;
 mod elab;
 mod frontend;

@@ -50,6 +50,7 @@ clank=bazel-bin/clank
 "$clank" examples/linear.clank
 "$clank" examples/implicit.clank
 "$clank" examples/transpose.clank
+"$clank" examples/contra.clank
 "$clank" examples/refute.clank
 "$clank" --proof examples/sudoku.clank
 "$clank" --certify examples/compiler.clank examples/certify.clank

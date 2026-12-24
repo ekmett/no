@@ -348,6 +348,7 @@ impl Document {
                 }
                 "LT" | "NE" => "Nat -> Nat -> type",
                 "Not" => "Involutive refutation",
+                "%contra" => "Derive or check a linear refutation map",
                 "%synth" => "Search for a term and check it at the given type",
                 "%query" => "Find a ground answer",
                 "%rule" => "Introduce a search clause",
@@ -401,7 +402,8 @@ impl Document {
         }
         for name in [
             "Nat", "Void", "type", "pi", "fn", "Not", "decide", "cut", "counter", "fst", "snd",
-            "add", "mul", "LT", "NE", "%synth", "%check", "%find", "%rule", "%query",
+            "inl", "inr", "cases", "add", "mul", "LT", "NE", "%contra", "%synth", "%check",
+            "%find", "%rule", "%query",
         ] {
             items.push(format!(r#"{{"label":{},"kind":14}}"#, quote(name)));
         }

@@ -150,6 +150,12 @@ impl Elab<'_> {
             Pair(a, b) => Pair(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
             Cut(a, b) => Cut(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
             Counter(a, b) => Counter(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
+            Inj(l, a) => Inj(l, self.copy_at(a, under, map)?),
+            Cases(s, l, r) => Cases(
+                self.copy_at(s, under, map)?,
+                self.copy_at(l, under, map)?,
+                self.copy_at(r, under, map)?,
+            ),
             Proj(l, a) => Proj(l, self.copy_at(a, under, map)?),
             Not(a) => Not(self.copy_at(a, under, map)?),
             _ => return Ok(t),
@@ -270,7 +276,7 @@ impl Elab<'_> {
             }
             (Lam(_, x), Lam(_, y)) => self.constrain(x, y, d + 1),
             (Not(x), Not(y)) => self.constrain(x, y, d),
-            (Proj(i, x), Proj(j, y)) if i == j => self.constrain(x, y, d),
+            (Inj(i, x), Inj(j, y)) | (Proj(i, x), Proj(j, y)) if i == j => self.constrain(x, y, d),
             _ => Ok(()),
         }
     }
@@ -336,6 +342,23 @@ impl Elab<'_> {
                 let neg = self.k.push(Not(inst));
                 let (y, _) = self.term(b, Some(neg))?;
                 (self.k.push(Counter(x, y)), want.unwrap())
+            }
+            Inj(left, x) => {
+                let a = want.ok_or("sum term requires an expected type".to_string())?;
+                let (l, r) = self.k.sum_parts(a)?;
+                let (v, _) = self.term(x, Some(if left { l } else { r }))?;
+                (self.k.push(Inj(left, v)), a)
+            }
+            Cases(x, left, right) => {
+                let a = want.ok_or("sum term requires an expected type".to_string())?;
+                let (v, t) = self.term(x, None)?;
+                let w = self.normal(t, d)?;
+                let (l, r) = self.k.sum_parts(w)?;
+                let lt = self.k.arrow(l, a)?;
+                let rt = self.k.arrow(r, a)?;
+                let (f, _) = self.term(left, Some(lt))?;
+                let (g, _) = self.term(right, Some(rt))?;
+                (self.k.push(Cases(v, f, g)), a)
             }
             Proj(l, x) => {
                 let (v, a) = self.term(x, None)?;

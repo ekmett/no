@@ -35,6 +35,8 @@ pub enum Node {
     With(Id, Id),
     Pair(Id, Id),
     Proj(bool, Id),
+    Inj(bool, Id),
+    Cases(Id, Id, Id),
     Not(Id),
     Cut(Id, Id),
     Counter(Id, Id),
@@ -211,6 +213,12 @@ impl Kernel {
                 self.rewrite(b, depth, repl, by)?,
             ),
             Not(a) => Not(self.rewrite(a, depth, repl, by)?),
+            Inj(l, a) => Inj(l, self.rewrite(a, depth, repl, by)?),
+            Cases(s, l, r) => Cases(
+                self.rewrite(s, depth, repl, by)?,
+                self.rewrite(l, depth, repl, by)?,
+                self.rewrite(r, depth, repl, by)?,
+            ),
             Proj(l, a) => Proj(l, self.rewrite(a, depth, repl, by)?),
             _ => return Ok(t),
         };
@@ -221,6 +229,54 @@ impl Kernel {
     }
     pub fn subst(&mut self, t: Id, a: Id) -> Result<Id, String> {
         self.rewrite(t, 0, Some(a), 0)
+    }
+    // Commute a linear cut into the selected branch. Both the surrounding
+    // value and the handler move under a fresh binder.
+    fn cut_arm(&mut self, side: Id, other: Id, apply: bool, reverse: bool) -> Result<Id, String> {
+        let x = self.push(Var(0));
+        let v = self.weaken(side, 1)?;
+        let (a, b) = if apply {
+            let y = self.push(App(v, x));
+            (y, self.weaken(other, 1)?)
+        } else {
+            (v, x)
+        };
+        let body = if reverse {
+            self.push(Cut(b, a))
+        } else {
+            self.push(Cut(a, b))
+        };
+        Ok(self.lambda("branch".to_string(), body))
+    }
+
+    fn cut_step(&mut self, a: Id, b: Id, rev: bool) -> Result<Option<Id>, String> {
+        let cut = |x, y| if rev { Cut(y, x) } else { Cut(x, y) };
+        let out = match self.nodes[a] {
+            Proj(l, s) => {
+                let n = self.push(Inj(l, b));
+                self.push(cut(s, n))
+            }
+            Pair(x, y) => {
+                if let Inj(l, v) = self.nodes[b] {
+                    self.push(cut(if l { x } else { y }, v))
+                } else {
+                    let left = self.cut_arm(x, b, false, rev)?;
+                    let right = self.cut_arm(y, b, false, rev)?;
+                    self.push(Cases(b, left, right))
+                }
+            }
+            Cases(s, l, r) => {
+                let left = self.cut_arm(l, b, true, rev)?;
+                let right = self.cut_arm(r, b, true, rev)?;
+                self.push(Cases(s, left, right))
+            }
+            Counter(x, n) => {
+                let y = self.push(App(b, x));
+                self.push(cut(n, y))
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(out))
     }
     pub fn whnf(&mut self, mut t: Id) -> Result<Id, String> {
         loop {
@@ -251,6 +307,29 @@ impl Kernel {
                         }
                     }
                     return Ok(if g == f { t } else { self.push(App(g, a)) });
+                }
+                Cut(x, y) => {
+                    let a = self.whnf(x)?;
+                    let b = self.whnf(y)?;
+                    if let Some(z) = self.cut_step(a, b, false)? {
+                        t = z;
+                    } else if let Some(z) = self.cut_step(b, a, true)? {
+                        t = z;
+                    } else {
+                        return Ok(if a == x && b == y {
+                            t
+                        } else {
+                            self.push(Cut(a, b))
+                        });
+                    }
+                }
+                Cases(s, l, r) => {
+                    let v = self.whnf(s)?;
+                    if let Inj(left, x) = self.nodes[v] {
+                        t = self.push(App(if left { l } else { r }, x));
+                    } else {
+                        return Ok(if v == s { t } else { self.push(Cases(v, l, r)) });
+                    }
                 }
                 Proj(l, a) => {
                     let p = self.whnf(a)?;
@@ -291,7 +370,10 @@ impl Kernel {
             // variable, so expansion follows the finite lambda spine.
             (Lam(_, body), _) => self.eta_equal(body, r)?,
             (_, Lam(_, body)) => self.eta_equal(body, l)?,
-            (Proj(p, x), Proj(q, y)) => p == q && self.equal(x, y)?,
+            (Cases(s, l, r), Cases(u, f, g)) => {
+                self.equal(s, u)? && self.equal(l, f)? && self.equal(r, g)?
+            }
+            (Inj(p, x), Inj(q, y)) | (Proj(p, x), Proj(q, y)) => p == q && self.equal(x, y)?,
             (Pi(p, x, y, _), Pi(q, u, v, _)) => p == q && self.equal(x, u)? && self.equal(y, v)?,
             (App(x, y), App(u, v))
             | (With(x, y), With(u, v))
@@ -342,6 +424,24 @@ impl Kernel {
         Err("decide requires a closed LT or NE comparison or a conjunction of them".to_string())
     }
 
+    // The sum A + B is defined as Not (Not A & Not B). Injecting
+    // left disproof evidence chooses the left projection of the opponent.
+    pub fn sum_parts(&mut self, ty: Id) -> Result<(Id, Id), String> {
+        let t = self.whnf(ty)?;
+        if let Not(p) = self.nodes[t] {
+            let w = self.whnf(p)?;
+            if let With(a, b) = self.nodes[w] {
+                let l = self.push(Not(a));
+                let r = self.push(Not(b));
+                return Ok((l, r));
+            }
+        }
+        Err("expected an additive sum or refutation of a pair".to_string())
+    }
+    pub fn arrow(&mut self, dom: Id, result: Id) -> Result<Id, String> {
+        let cod = self.weaken(result, 1)?;
+        Ok(self.push(Pi(Qty::One, dom, cod, Binder::Arrow)))
+    }
     fn negative_product(&mut self, ty: Id) -> Result<(Qty, Id, Id), String> {
         if let Not(a) = self.nodes[ty] {
             let product = self.whnf(a)?;
@@ -447,6 +547,20 @@ impl Kernel {
         self.tick()?;
         let expected = self.whnf(a)?;
         match (self.nodes[t], self.nodes[expected]) {
+            (Inj(left, x), _) => {
+                let (a, b) = self.sum_parts(expected)?;
+                self.check(x, if left { a } else { b }, live)
+            }
+            (Cases(x, l, r), _) => {
+                let (ty, u) = self.infer(x, live)?;
+                let (a, b) = self.sum_parts(ty)?;
+                let lt = self.arrow(a, expected)?;
+                let rt = self.arrow(b, expected)?;
+                let lu = self.check(l, lt, live)?;
+                let ru = self.check(r, rt, live)?;
+                let arms = self.tape.alternatives(lu, ru, self.context.len());
+                Ok(self.tape.app(u, Qty::One, arms))
+            }
             (Decide, _) => {
                 if self.decide(expected)? {
                     Ok(0)
@@ -494,6 +608,7 @@ impl Kernel {
     fn infer(&mut self, t: Id, live: bool) -> Result<(Id, Use), String> {
         self.tick()?;
         match self.nodes[t] {
+            Inj(_, _) | Cases(_, _, _) => Err("sum term requires an expected type".to_string()),
             Counter(_, _) | Decide => Err("evidence requires an expected type".to_string()),
             Symbol(_) => Err("search term outside a rule or query".to_string()),
             Kind => Err("invalid kind".to_string()),
@@ -602,6 +717,8 @@ impl Kernel {
             Not(a) => format!("Not {}", sub(a)),
             Pair(x, y) => format!("<{}, {}>", sub(x), sub(y)),
             With(x, y) => format!("({} & {})", sub(x), sub(y)),
+            Inj(l, a) => format!("{} {}", if l { "inl" } else { "inr" }, sub(a)),
+            Cases(s, l, r) => format!("cases {} {} {}", sub(s), sub(l), sub(r)),
             Proj(l, a) => format!("{} {}", if l { "fst" } else { "snd" }, sub(a)),
             Cut(x, y) => format!("cut {} {}", sub(x), sub(y)),
         }

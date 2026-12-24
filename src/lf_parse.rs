@@ -30,7 +30,18 @@ pub fn ident(s: &str) -> bool {
         && (b[0].is_ascii_alphabetic() || b[0] == b'_')
         && !matches!(
             s,
-            "type" | "pi" | "fn" | "Not" | "cut" | "fst" | "snd" | "counter" | "decide"
+            "type"
+                | "pi"
+                | "fn"
+                | "Not"
+                | "inl"
+                | "inr"
+                | "cases"
+                | "cut"
+                | "fst"
+                | "snd"
+                | "counter"
+                | "decide"
         )
 }
 impl Parser {
@@ -186,7 +197,7 @@ impl Parser {
                 || ident(self.peek())
                 || matches!(
                     self.peek(),
-                    "Not" | "decide" | "counter" | "cut" | "fst" | "snd"
+                    "Not" | "decide" | "counter" | "inl" | "inr" | "cases" | "cut" | "fst" | "snd"
                 )
             {
                 let name = self.peek().to_string();
@@ -224,6 +235,18 @@ impl Parser {
             let x = self.atom(k)?;
             let n = self.atom(k)?;
             return Ok(k.push(Node::Counter(x, n)));
+        }
+        if self.peek() == "inl" || self.peek() == "inr" {
+            let left = self.peek() == "inl";
+            self.at += 1;
+            let x = self.atom(k)?;
+            return Ok(k.push(Node::Inj(left, x)));
+        }
+        if self.eat("cases") {
+            let x = self.atom(k)?;
+            let l = self.atom(k)?;
+            let r = self.atom(k)?;
+            return Ok(k.push(Node::Cases(x, l, r)));
         }
         if self.eat("cut") {
             let x = self.atom(k)?;
@@ -287,7 +310,7 @@ impl Parser {
             self.peek(),
             "" | "}" | "]" | "|" | ":" | "." | "," | ">" | ")" | "->" | "-o" | "&" | "=" | "=>"
         ) {
-            if self.search && self.precedence() > 0 {
+            if self.peek() == "+" || self.search && self.precedence() > 0 {
                 break;
             }
             if !self.search && self.eat("{") {
@@ -377,6 +400,17 @@ impl Parser {
             let b = self.app(k)?;
             a = k.push(Node::With(a, b));
         }
+        while !self.search && self.eat("+") {
+            let mut b = self.app(k)?;
+            while self.eat("&") {
+                let c = self.app(k)?;
+                b = k.push(Node::With(b, c));
+            }
+            let l = k.push(Node::Not(a));
+            let r = k.push(Node::Not(b));
+            let w = k.push(Node::With(l, r));
+            a = k.push(Node::Not(w));
+        }
         if self.peek() == "->" || self.peek() == "-o" {
             let q = if self.peek() == "-o" {
                 Qty::One
@@ -424,6 +458,31 @@ impl Parser {
                 .clause(k, t, line, None)
                 .ok_or("expected a relation in a first-order rule".to_string())?;
             return Ok(format!("%rule {}", name));
+        }
+        if self.eat("%contra") {
+            let name = self.name()?;
+            if self.rules.contains(&name) || k.lookup(&name).is_ok() {
+                return Err(format!("duplicate LF name {}", name));
+            }
+            self.expect("=")?;
+            let source = self.name()?;
+            let f = k.lookup(&source)?;
+            let ty = crate::contra::target(k, f)?;
+            let (term, text) = if self.eat("by") {
+                let v = self.expr(k)?;
+                let term = self.elaborate(k, v, Some(ty))?;
+                (term, "checked".to_string())
+            } else {
+                let term = crate::contra::derive(k, f)?;
+                let text = crate::synth::display(k, term)?;
+                (term, text)
+            };
+            self.expect(".")?;
+            crate::contra::validate(k, f, term, ty)?;
+            let id = k.declare(&name, ty, Some(term))?;
+            self.objects.push(id);
+            self.program.clause(k, ty, line, Some(name.clone()));
+            return Ok(format!("%contra {} = {}", name, text));
         }
         if self.eat("%synth") {
             let name = self.name()?;

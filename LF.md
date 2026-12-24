@@ -8,6 +8,7 @@ period. Use `#` for comments.
 | `x : A.` | Introduce a constant, assumption or family |
 | `x : A = t.` | Check a transparent definition at the given type |
 | `x = t.` | Infer a type and check a transparent definition |
+| `%contra g = f.` | Derive a structural refutation map and validate its cut equation |
 | `%synth f : A.` | Find a checked definition for the goal type |
 | `%check t : A.` | Check an explicit term |
 | `%find h through n : A.` | Search for and check a natural counterexample |
@@ -212,6 +213,39 @@ checks closed `LT` and `NE` comparisons, their conjunctions and their refutation
 bound, then submits a successful candidate to the checker. Exhaustion is
 unresolved and never counts as evidence.
 
+## Structural contraposition
+
+In LF types, `A + B` abbreviates `Not (Not A & Not B)`. The injections
+`inl` and `inr` choose a side. `cases s f g` consumes `s` once and checks
+each arm against the same outer linear budget. In search constraints,
+`+` retains its arithmetic meaning.
+
+```
+A : type.
+B : type.
+select : A & B -o A = fn x => fst x.
+%contra reject = select.
+%check reject : Not A -o Not A + Not B.
+```
+
+The result is `fn negative => inl negative`. Given a closed transparent
+`f : A -o B`, the [transformation](src/contra.rs) constructs a candidate
+`g : Not B -o Not A` and checks two things. The ordinary usage and type
+checker validates the candidate. Conversion then compares
+`cut (f x) n` with `cut x (g n)` under fresh `x` and `n`. The two
+terms must agree using the implemented cut reductions. They include
+projection, injection, additive pairing, cases, and applying a function
+to a counterexample.
+
+Supply a candidate explicitly with `%contra g = f by fn n => ...`.
+For `fst : A & A -o A`, both injections have the right type, but only
+the left injection passes the cut check. See [examples](examples/contra.clank)
+for swaps, case elimination and evaluation at a fixed argument.
+
+The current translation is structural. It accepts ordinary nondependent
+linear arrows and closed branch handlers. Opaque maps, dependent
+contraposition and general commuting conversions remain open.
+
 ## Producing certificates
 
 Use the relational solver to produce an LF term and its expected type.
@@ -281,9 +315,8 @@ on code quotiented by observable evaluation, as in [Elkins's talk](https://www.y
   Propagate linear constraints before enumerating resource splits.
 - Extend the [language server](EDITOR.md) with incremental rechecking,
   error recovery, cancellation and contextual synthesis under binders.
-- Derived contraposition and the full proof/refutation interpretation of
-  connectives. The current kernel tracks complementary evidence and consumes
-  it through cut.
+- Extend structural contraposition to dependent binders and complete the
+  proof and refutation interpretation of the multiplicative connectives.
 - Refinements with erased obligations, quotient lifting and behavioral
   reflection. Specify observations, including effects and divergence, before
   allowing a replacement to be installed.

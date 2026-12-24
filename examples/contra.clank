@@ -1,0 +1,36 @@
+A : type.
+B : type.
+C : type.
+
+select : A & B -o A = fn x => fst x.
+%contra reject = select.
+%check reject : Not A -o Not A + Not B.
+
+choose : A -o A + B = fn x => inl x.
+%contra project = choose.
+%check project : Not A & Not B -o Not A.
+
+swap : A & B -o B & A = fn x => <snd x, fst x>.
+%contra swapBack = swap.
+%check swapBack : (Not B + Not A) -o (Not A + Not B).
+
+merge : A + A -o A = fn x => cases x (fn a => a) (fn b => b).
+%contra duplicate = merge.
+%check duplicate : Not A -o Not A & Not A.
+
+nested : A & (B & C) -o C = fn x => snd (snd x).
+%contra rejectC = nested.
+%check rejectC : Not C -o Not (A & (B & C)).
+
+fixed : A.
+evaluate : (A -o B) -o B = fn f => f fixed.
+%contra counterexample = evaluate.
+%check counterexample : Not B -o Not (A -o B).
+
+# Supplied maps must give the same contradiction under cut.
+first : A & A -o A = fn x => fst x.
+%contra handmade = first by fn n => inl n.
+
+# Transposition reverses itself on these structural terms.
+%contra back = swapBack.
+%check back : A & B -o B & A.
