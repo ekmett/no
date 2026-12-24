@@ -75,6 +75,26 @@ generate its own `term.air` from those inputs. The STARK establishes existence
 of a term. It does not bind a specific surface spelling or even a specific
 winner. A separate check of a particular term uses `--verify-proof`.
 
+For example, let the [weighted search](RELATIONS.md#weighted-choices-and-restarts)
+choose an argument order for [exchange](examples/exchange.clank).
+
+```sh
+s=examples/exchange.clank
+"$c" --term-air "$s" > exchange.air
+for seed in 0 1; do
+  "$c" --proof --luby 32 --weight y=3 --seed "$seed" "$s" > "$seed.proof"
+  "$c" --verify-proof "$seed.proof" "$s"
+  "$c" --term-witness "$seed.proof" "$s" |
+    "$d" prove-term exchange.air "$seed.stark"
+  "$d" verify-term exchange.air "$seed.stark"
+done
+```
+
+Seed 0 gives `f y x` and seed 1 gives `f x y`. Both proofs use the same
+public statement. The seeds, weights, restart limits and failed attempts
+are outside the verifier. A claim about the search order requires a
+separate relation.
+
 [The stack checker](proof/src/search/term.rs) opens the outer binders and
 checks a postfix body with a fixed stack depth of 12. It tracks the type of
 each entry and whether that entry depends on linear variables. Each linear

@@ -64,6 +64,16 @@ with tempfile.TemporaryDirectory() as temp:
     p,_=prove(choice,"choose = fn x y => x.")
     q,_=prove(choice,"choose = fn x y => y.")
     assert p==q
+    # Search probabilities affect the selected assignment. Two different
+    # outcomes must compile to one public statement with distinct traces.
+    exchange=(examples/"exchange.clank").read_text()
+    trials=[]
+    for seed,suffix in [("0","f y x."),("1","f x y.")]:
+        src.write_text(exchange)
+        winner=run(c,"--luby","32","--weight","y=3","--seed",seed,"--proof",src).decode()
+        assert winner.strip().endswith(suffix)
+        trials.append(prove(exchange,winner))
+    assert trials[0][0]==trials[1][0] and trials[0][1]!=trials[1][1]
     # Both type-correct wrong moves are caught by resource accounting.
     prove("A : type. dup : A -o A -o A. ignore : A -> A. %synth f : A -o A.",
           "f = fn x => x.")
