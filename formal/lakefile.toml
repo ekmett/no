@@ -1,0 +1,6 @@
+name = "no"
+defaultTargets = ["No"]
+
+[[lean_lib]]
+name = "No"
+roots = ["Kernel", "Replay", "Link", "Mask"]

@@ -5,6 +5,8 @@ Bash and Python 3. The checker uses the standard library, promotes
 warnings to errors and audits the axioms printed for the principal
 theorems against `propext`, `Classical.choice` and `Quot.sound`.
 
+Run `lake build` in this directory to compile all specifications together.
+
 [Kernel.lean](Kernel.lean) models the [eliminator result sorts](../LF.md#eliminator-result-sorts).
 It abstracts over context lookup, substitution, normalization, handler
 typing and resource use. It proves the sort boundary for this model.
