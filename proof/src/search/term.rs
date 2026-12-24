@@ -1,4 +1,4 @@
-//! Inhabitation AIR. Check one arbitrary application tree under the public
+//! Inhabitation AIR. Check an application and additive tree under the public
 //! binders. No candidate count, rejection order or synthesis procedure is
 //! part of this statement. The trace length bounds the instruction count.
 use super::*;
@@ -12,6 +12,7 @@ const FIRST: usize = PULSE + 1;
 struct Statement {
     sig: Claim,
     arrows: Vec<usize>,
+    products: Vec<usize>,
     linear: Vec<usize>,
     len: usize,
 }
@@ -23,13 +24,18 @@ impl Statement {
         if !text.starts_with("CLANK-TERM-1\n") {
             return Err("expected CLANK-TERM-1".into());
         }
-        let mut sig = Claim::parse(text.replacen("CLANK-TERM-1", "CLANK-SEARCH-1", 1), 0)?;
-        sig.source = text;
+        let sig = Claim::parse_signature(text, 0, true)?;
+        let products = sig
+            .types
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| (t.q == WITH).then_some(i))
+            .collect();
         let arrows = sig
             .types
             .iter()
             .enumerate()
-            .filter_map(|(i, t)| (t.q != 0).then_some(i))
+            .filter_map(|(i, t)| matches!(t.q, 1 | 2).then_some(i))
             .collect();
         let linear = sig
             .atoms
@@ -40,6 +46,7 @@ impl Statement {
         let s = Self {
             sig,
             arrows,
+            products,
             linear,
             len,
         };
@@ -51,11 +58,23 @@ impl Statement {
     fn apps(&self) -> usize {
         FIRST + self.sig.n()
     }
-    fn counts(&self) -> usize {
+    fn pairs(&self) -> usize {
         self.apps() + self.arrows.len()
     }
+    fn counts(&self) -> usize {
+        self.pairs() + 3 * self.products.len()
+    }
+    // The arrow fragment needs a global occurrence count per binder.
+    // With alternatives, each stack value carries its own usage set.
+    fn stride(&self) -> usize {
+        if self.products.is_empty() {
+            1
+        } else {
+            DEPTH
+        }
+    }
     fn width(&self) -> usize {
-        self.counts() + self.linear.len()
+        self.counts() + self.stride() * self.linear.len()
     }
     fn assertions(&self) -> Vec<Assertion<B>> {
         let mut out = vec![Assertion::single(PULSE, 0, B::ONE)];
@@ -69,7 +88,12 @@ impl Statement {
         }
         for i in self.counts()..self.width() {
             out.push(Assertion::single(i, 0, B::ZERO));
-            out.push(Assertion::single(i, self.len - 1, B::ONE));
+            let end = (i - self.counts()).is_multiple_of(self.stride());
+            out.push(Assertion::single(
+                i,
+                self.len - 1,
+                if end { B::ONE } else { B::ZERO },
+            ));
         }
         out
     }
@@ -108,11 +132,28 @@ impl Statement {
                 unrestricted += flag;
             }
         }
-        let idle = E::ONE - push - app;
+        let (mut pair, mut proj) = (E::ZERO, E::ZERO);
+        for (j, &id) in self.products.iter().enumerate() {
+            let col = self.pairs() + 3 * j;
+            let (make, left, right) = (a[col], a[col + 1], a[col + 2]);
+            for flag in [make, left, right] {
+                put(flag * (flag - E::ONE), 2);
+            }
+            let t = self.sig.types[id];
+            pair += make;
+            proj += left + right;
+            // Top of stack is the left component. Projection consumes
+            // exactly one pair, preserving its resource set.
+            f += make * num(t.dom) + (left + right) * num(id);
+            dom += make * num(t.cod);
+            cod += make * num(id) + left * num(t.dom) + right * num(t.cod);
+        }
+        let pop = app + pair;
+        let idle = E::ONE - push - pop - proj;
         put(idle * (idle - E::ONE), 2);
         put(push * a[DEPTH - 1], 2); // no overflow
-        put(app * a[0] - f, 2);
-        put(app * a[1] - dom, 2); // type zero is empty, never a domain
+        put((pop + proj) * a[0] - f, 2);
+        put(pop * a[1] - dom, 2); // type zero is empty, never a domain
         put(unrestricted * a[DEPTH + 1], 2); // may not duplicate linear captures
         for i in 0..DEPTH {
             let (from_t, from_l) = if i == 0 {
@@ -123,29 +164,54 @@ impl Statement {
             let (to_t, to_l) = if i == 0 {
                 let x = a[DEPTH];
                 let y = a[DEPTH + 1];
-                (cod, app * (x + y - x * y))
+                (cod, pop * (x + y - x * y) + proj * x)
             } else if i + 1 < DEPTH {
-                (app * a[i + 1], app * a[DEPTH + i + 1])
+                (pop * a[i + 1], pop * a[DEPTH + i + 1])
             } else {
                 (E::ZERO, E::ZERO)
             };
-            put(b[i] - from_t - to_t - idle * a[i], 2);
+            let keep = if i == 0 { idle } else { idle + proj };
+            put(b[i] - from_t - to_t - keep * a[i], 2);
             put(
-                b[DEPTH + i] - from_l - to_l - idle * a[DEPTH + i],
+                b[DEPTH + i] - from_l - to_l - keep * a[DEPTH + i],
                 if i == 0 { 3 } else { 2 },
             );
         }
-        // No wrap is possible since len <= 65536. A linear binder occurs
-        // once, and the flag above ensures its entire path is linear.
+        // For arrow-only signatures, global push counts cannot wrap
+        // because len <= 65536. Alternatives require per-value sets.
         for (j, &atom) in self.linear.iter().enumerate() {
-            let i = self.counts() + j;
-            put(b[i] - a[i] - a[FIRST + atom], 1);
+            let i = self.counts() + j * self.stride();
+            if self.products.is_empty() {
+                put(b[i] - a[i] - a[FIRST + atom], 1);
+                continue;
+            }
+            let (x, y) = (a[i], a[i + 1]);
+            // Initially all sets are empty. Push introduces a singleton
+            // or the empty set. Disjoint union and agreement preserve
+            // Boolean membership, including across nested alternatives.
+            put(app * x * y, 3);
+            put(pair * (x - y), 2);
+            put(
+                b[i] - a[FIRST + atom] - app * (x + y) - (idle + proj + pair) * x,
+                2,
+            );
+            for slot in 1..DEPTH {
+                let up = if slot + 1 < DEPTH {
+                    pop * a[i + slot + 1]
+                } else {
+                    E::ZERO
+                };
+                put(
+                    b[i + slot] - push * a[i + slot - 1] - up - (idle + proj) * a[i + slot],
+                    2,
+                );
+            }
         }
     }
     fn trace(&self, text: &str) -> Result<TraceTable<B>, String> {
         let mut cols = vec![vec![B::ZERO; self.len]; self.width()];
         cols[PULSE][0] = B::ONE;
-        let mut stack = Vec::<(usize, bool)>::new();
+        let mut stack = Vec::<(usize, u64)>::new();
         let mut counts = vec![0usize; self.linear.len()];
         let mut reader = text.lines();
         for step in 0..self.len - 1 {
@@ -157,7 +223,7 @@ impl Statement {
                     }
                     let a = &self.sig.atoms[n - 1];
                     cols[FIRST + n - 1][step] = B::ONE;
-                    stack.push((a.ty, a.linear));
+                    stack.push((a.ty, if a.linear { 1u64 << (n - 1) } else { 0 }));
                     if let Some(j) = self.linear.iter().position(|&id| id == n - 1) {
                         counts[j] += 1;
                     }
@@ -165,7 +231,7 @@ impl Statement {
                     let (f, fx) = stack.pop().ok_or("missing function")?;
                     let (x, xx) = stack.pop().ok_or("missing argument")?;
                     let t = self.sig.types[f];
-                    if t.dom != x || t.q == 0 || t.q == 2 && xx {
+                    if t.dom != x || !matches!(t.q, 1 | 2) || t.q == 2 && xx != 0 || fx & xx != 0 {
                         return Err("bad type or unrestricted argument with linear capture".into());
                     }
                     let j = self
@@ -174,23 +240,58 @@ impl Statement {
                         .position(|&i| i == f)
                         .ok_or("missing arrow")?;
                     cols[self.apps() + j][step] = B::ONE;
-                    stack.push((t.cod, fx || xx));
+                    stack.push((t.cod, fx | xx));
+                } else if line == "pair" {
+                    let (l, ls) = stack.pop().ok_or("missing left side")?;
+                    let (r, rs) = stack.pop().ok_or("missing right side")?;
+                    if ls != rs {
+                        return Err("additive branches use different linear inputs".into());
+                    }
+                    let (j, &id) = self
+                        .products
+                        .iter()
+                        .enumerate()
+                        .find(|&(_, &i)| {
+                            let t = self.sig.types[i];
+                            t.dom == l && t.cod == r
+                        })
+                        .ok_or("unavailable additive type")?;
+                    cols[self.pairs() + 3 * j][step] = B::ONE;
+                    stack.push((id, ls));
+                } else if line == "fst" || line == "snd" {
+                    let (ty, used) = stack.pop().ok_or("missing pair")?;
+                    let j = self
+                        .products
+                        .iter()
+                        .position(|&i| i == ty)
+                        .ok_or("projection expects an additive type")?;
+                    let t = self.sig.types[ty];
+                    let left = line == "fst";
+                    cols[self.pairs() + 3 * j + if left { 1 } else { 2 }][step] = B::ONE;
+                    stack.push((if left { t.dom } else { t.cod }, used));
                 } else {
                     return Err("invalid term instruction".into());
                 }
             }
             for (i, &(ty, used)) in stack.iter().rev().enumerate() {
                 cols[i][step + 1] = B::new(ty as u64);
-                cols[DEPTH + i][step + 1] = B::new(used as u64);
+                cols[DEPTH + i][step + 1] = B::new((used != 0) as u64);
+                if !self.products.is_empty() {
+                    for (j, &atom) in self.linear.iter().enumerate() {
+                        cols[self.counts() + j * DEPTH + i][step + 1] = B::new((used >> atom) & 1);
+                    }
+                }
             }
-            for (i, &uses) in counts.iter().enumerate() {
-                cols[self.counts() + i][step + 1] = B::new(uses as u64);
+            if self.products.is_empty() {
+                for (i, &uses) in counts.iter().enumerate() {
+                    cols[self.counts() + i][step + 1] = B::new(uses as u64);
+                }
             }
         }
         if reader.next().is_some()
             || stack.len() != 1
             || stack[0].0 != self.sig.goal
-            || counts.iter().any(|&v| v != 1)
+            || stack[0].1.count_ones() as usize != self.linear.len()
         {
             return Err("incorrect conclusion or linear use count".into());
         }
@@ -336,4 +437,48 @@ fn scaling() {
         times.sort();
         println!("{rows},{count},{},{prove:.3},{}", proof.len(), times[10]);
     }
+}
+
+// Exercise polynomial constraints directly, bypassing the witness builder.
+#[test]
+fn additive_resources() {
+    let s = Statement::new(
+        "CLANK-TERM-1\nsort A\nwith 1 1\narrow 1 1 1\narg x 1 1\narg y 1 1\ngoal g 2\n".to_owned(),
+        8,
+    )
+    .unwrap();
+    let valid = |a: &[B], b: &[B]| {
+        let mut ok = true;
+        s.constraints(a, b, |r, _| ok &= r == B::ZERO);
+        ok
+    };
+    let (x, y) = (s.counts(), s.counts() + DEPTH);
+    let mut a = vec![B::ZERO; s.width()];
+    let mut b = a.clone();
+    // Both components are of type A. They consume the same input x.
+    for i in [0, 1, DEPTH, DEPTH + 1, x, x + 1, s.pairs()] {
+        a[i] = B::ONE;
+    }
+    b[0] = B::new(2);
+    b[DEPTH] = B::ONE;
+    b[x] = B::ONE;
+    assert!(valid(&a, &b));
+
+    // Same cardinality, different resources. A single "uses linear"
+    // flag cannot distinguish the two cases.
+    a[x + 1] = B::ZERO;
+    a[y + 1] = B::ONE;
+    assert!(!valid(&a, &b));
+    a[s.pairs()] = B::ZERO;
+    a[s.apps()] = B::ONE;
+    a[0] = B::new(3);
+    b[0] = B::ONE;
+    b[y] = B::ONE;
+    assert!(valid(&a, &b));
+
+    // Even a forged output with the right arithmetic sum must fail
+    // if function and argument share a resource.
+    a[x + 1] = B::ONE;
+    b[x] = B::new(2);
+    assert!(!valid(&a, &b));
 }

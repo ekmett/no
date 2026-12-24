@@ -710,13 +710,18 @@ impl Search<'_> {
 
 // Intern the finite simple-type algebra without testing any candidates.
 // Only matching type IDs and usage annotations matter in this fragment.
-fn type_id(k: &Kernel, t: Id, types: &mut Vec<String>) -> Result<usize, String> {
+fn type_id(k: &Kernel, t: Id, types: &mut Vec<String>, term: bool) -> Result<usize, String> {
     let key = match k.node(t) {
         Const if k.constant_type(t) == TYPE => format!("sort {}", k.spelling(t).unwrap()),
         Pi(q, a, b, Binder::Arrow | Binder::Named(_)) if q != Qty::Zero => {
-            let x = type_id(k, a, types)?;
-            let y = type_id(k, b, types)?;
+            let x = type_id(k, a, types, term)?;
+            let y = type_id(k, b, types, term)?;
             format!("arrow {} {} {}", if q == Qty::One { 1 } else { 2 }, x, y)
+        }
+        With(a, b) if term => {
+            let x = type_id(k, a, types, term)?;
+            let y = type_id(k, b, types, term)?;
+            format!("with {} {}", x, y)
         }
         _ => return Err(
             "search AIR requires simple explicit linear or unrestricted arrows over atomic types"
@@ -734,11 +739,13 @@ pub fn statement(
     objects: &[Id],
     name: &str,
     mut goal: Id,
+    term: bool,
 ) -> Result<String, String> {
     let mut types = Vec::new();
     let mut entries = Vec::new();
+    let mut linear = 0;
     for &o in objects {
-        let ty = type_id(k, k.constant_type(o), &mut types)?;
+        let ty = type_id(k, k.constant_type(o), &mut types, term)?;
         entries.push(format!("object {} {}", k.spelling(o).unwrap(), ty));
     }
     let mut names = Vec::new();
@@ -746,7 +753,10 @@ pub fn statement(
         if q == Qty::Zero || vis == Binder::Implicit {
             return Err("search AIR requires explicit runtime parameters".to_string());
         }
-        let ty = type_id(k, a, &mut types)?;
+        if q == Qty::One {
+            linear += 1;
+        }
+        let ty = type_id(k, a, &mut types, term)?;
         let mut x = if let Binder::Named(i) = vis {
             k.binder_name(i).to_string()
         } else {
@@ -764,9 +774,18 @@ pub fn statement(
         names.push(x);
         goal = b;
     }
-    let ty = type_id(k, goal, &mut types)?;
+    let ty = type_id(k, goal, &mut types, term)?;
     if entries.is_empty() || entries.len() > 48 || types.len() > 1024 {
         return Err("search AIR requires 1 to 48 candidates and at most 1024 types".to_string());
+    }
+    if term {
+        // Mirror the independent verifier's width bound before exporting.
+        let arrows = types.iter().filter(|t| t.starts_with("arrow ")).count();
+        let pairs = types.iter().filter(|t| t.starts_with("with ")).count();
+        let stride = if pairs == 0 { 1 } else { 12 };
+        if 25 + entries.len() + arrows + 3 * pairs + stride * linear >= 255 {
+            return Err("term signature exceeds trace capacity".to_string());
+        }
     }
     Ok(format!(
         "CLANK-SEARCH-1\n{}\n{}\ngoal {} {}\n",
@@ -812,7 +831,22 @@ pub fn instructions(
                 stack.push((f, false));
                 stack.push((x, false));
             }
-            _ => return Err("term AIR expects an applicative body".to_string()),
+            Pair(_, _) if ready => out.push_str("pair\n"),
+            Pair(l, r) => {
+                stack.push((t, true));
+                stack.push((l, false));
+                stack.push((r, false));
+            }
+            Proj(left, _) if ready => out.push_str(if left { "fst\n" } else { "snd\n" }),
+            Proj(_, v) => {
+                stack.push((t, true));
+                stack.push((v, false));
+            }
+            _ => {
+                return Err(
+                    "term AIR expects a body of applications, pairs and projections".to_string(),
+                )
+            }
         }
     }
     Ok(out)

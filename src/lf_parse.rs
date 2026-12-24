@@ -896,7 +896,8 @@ impl Parser {
             };
             return crate::linear::run(k, a, &name, input.as_deref());
         }
-        let public = crate::synth::statement(k, &self.objects, &name, a)?;
+        let term = matches!(mode, Export::Term | Export::Witness(_));
+        let public = crate::synth::statement(k, &self.objects, &name, a, term)?;
         match mode {
             Export::Linear(_) => unreachable!(),
             Export::Trace => crate::synth::short_trace(k, &self.objects, a),

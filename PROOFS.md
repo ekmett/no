@@ -97,14 +97,25 @@ separate relation.
 
 [The stack checker](proof/src/search/term.rs) opens the outer binders and
 checks a postfix body with a fixed stack depth of 12. It tracks the type of
-each entry and whether that entry depends on linear variables. Each linear
-variable must be pushed exactly once. An unrestricted argument cannot
-contain a linear dependency. The end stack has just the goal type.
-The type algebra and variable inventory are public. The relation supports
-up to 65,535 instructions, subject to the stack and column limits.
-A term can contain arbitrary application trees within those bounds.
-Nested lambda introductions inside the body and dependent types are
-outside this AIR.
+each entry and whether it depends on linear variables. An unrestricted
+argument must have no linear dependencies. The final stack contains one
+entry at the goal type with all linear inputs accounted for.
+
+For arrow-only signatures each linear variable is pushed exactly once.
+An [additive signature](examples/additive.clank) also admits `pair`, `fst`
+and `snd`. Here `fn x => <f x, g x>` pushes `x` once on each side. The AIR
+tracks one membership bit per linear input per stack slot. Application
+requires disjoint sets and takes their union. Pairing requires equal sets
+and keeps that set. Either projection preserves the set. Two branches that
+consume different variables fail even if their usage counts agree.
+
+The type algebra and variable inventory are public. Every intermediate
+type must be present in that algebra. There are at most 65,535 instructions
+and fewer than 255 trace columns. The width is 25 plus one per atom, one
+per arrow type, three per additive type and one per linear binder (twelve
+per binder when the signature contains an additive type). Nested lambda
+introductions inside the body and dependent types are outside this AIR.
+The ordered short-search AIR below still requires arrow-only signatures.
 
 ### Ordered short search
 

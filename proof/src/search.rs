@@ -16,6 +16,9 @@ use winterfell::{
 pub mod term;
 
 const MAX_RANK: usize = 4094;
+// Internal type tag outside the two arrow grades. dom and cod then
+// name the left and right components, respectively.
+const WITH: usize = 3;
 
 #[derive(Clone, Copy, Default)]
 struct Ty {
@@ -72,11 +75,20 @@ fn reference(s: &str, types: &[Ty]) -> Result<usize, String> {
 }
 impl Claim {
     fn parse(source: String, winner: usize) -> Result<Self, String> {
+        Self::parse_signature(source, winner, false)
+    }
+    fn parse_signature(source: String, winner: usize, term: bool) -> Result<Self, String> {
         if source.len() > 65536 || winner > MAX_RANK {
             return Err("search statement too large".into());
         }
         let mut lines = source.lines();
-        if lines.next() != Some("CLANK-SEARCH-1") {
+        if lines.next()
+            != Some(if term {
+                "CLANK-TERM-1"
+            } else {
+                "CLANK-SEARCH-1"
+            })
+        {
             return Err("invalid search header".into());
         }
         let mut types = vec![Ty::default()]; // type zero is the invalid transition
@@ -107,6 +119,17 @@ impl Claim {
                     };
                     if !arrows.insert((t.q, t.dom, t.cod)) {
                         return Err("duplicate arrow type".into());
+                    }
+                    types.push(t);
+                }
+                ["with", x, y] if term && args.is_empty() && decls.is_empty() => {
+                    let t = Ty {
+                        q: WITH,
+                        dom: reference(x, &types)?,
+                        cod: reference(y, &types)?,
+                    };
+                    if !arrows.insert((WITH, t.dom, t.cod)) {
+                        return Err("duplicate additive type".into());
                     }
                     types.push(t);
                 }
@@ -142,7 +165,7 @@ impl Claim {
             }
         }
         let (output, goal) = target.ok_or("missing goal")?;
-        if types[goal].q != 0 {
+        if types[goal].q != 0 && !(term && types[goal].q == WITH) {
             return Err("expected atomic conclusion".into());
         }
         args.reverse();

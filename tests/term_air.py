@@ -74,6 +74,36 @@ with tempfile.TemporaryDirectory() as temp:
         assert winner.strip().endswith(suffix)
         trials.append(prove(exchange,winner))
     assert trials[0][0]==trials[1][0] and trials[0][1]!=trials[1][1]
+    offer=(examples/"additive.clank").read_text()
+    src.write_text(offer)
+    witness=run(c,"--proof","--luby","256",src).decode()
+    assert "<f x, g x>" in witness
+    run(c,"--synth-air",src,reject=True)
+    run(c,"--synth-trace",src,reject=True)
+    public,ops=prove(offer,witness)
+    assert b"with 2 4" in public and ops.endswith(b"pair\n")
+    plan.write_bytes(public.replace(b"with 2 4",b"with 4 2"))
+    run(prover,"verify-term",plan,proof,reject=True)
+    plan.write_bytes(public)
+    bad(ops.decode().replace("push 2","push 3"))
+    bad("push 1\nfst\n")
+    bad("push 1\npair\n")
+    prove("A : type. B : type. %synth swap : A & B -o B & A.",
+          "swap = fn x => <snd x, fst x>.")
+    bad("push 1\nfst\npush 1\nfst\npair\n")
+    prove("A : type. %synth nested : A -o (A & A) & A.",
+          "nested = fn x => <<x, x>, x>.")
+    prove("A : type. combine : A -o A -o A. %synth split : A -o A -o A & A.",
+          "split = fn x y => <combine x y, combine y x>.")
+    # The two sides are each well typed but leave different residuals.
+    bad("push 1\npush 2\npair\n")
+    bad("push 1\npush 1\npush 3\napply\napply\npush 2\npair\n")
+    prove("A : type. use : A & A -o A. ignore : A & A -> A. %synth give : A -o A.",
+          "give = fn x => use <x,x>.")
+    bad("push 1\npush 1\npair\npush 3\napply\n")
+    prove("A : type. a : A. %synth free : A & A.","free = <a,a>.")
+    src.write_text("A : type. %synth large : "+"A -o "*18+"A & A.")
+    run(c,"--term-air",src,reject=True)
     # Both type-correct wrong moves are caught by resource accounting.
     prove("A : type. dup : A -o A -o A. ignore : A -> A. %synth f : A -o A.",
           "f = fn x => x.")

@@ -1,0 +1,7 @@
+# Both alternatives consume x, each through a different operation.
+A : type.
+B : type.
+C : type.
+f : A -o B.
+g : A -o C.
+%synth offer : A -o B & C.
