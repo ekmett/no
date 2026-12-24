@@ -39,6 +39,10 @@ jobs:
           (cd formal && lake build no-check)
           cargo build --locked --release --manifest-path proof/Cargo.toml
           python3 tests/record.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-check
+      - name: Check the same exported witnesses with Lean and the comparison prover
+        run: |
+          cargo build --locked --manifest-path proof/Cargo.toml --features comparison --bin no-proof
+          python3 tests/term_air.py target/release/no proof/target/debug/no-proof formal/.lake/build/bin/no-check
       - name: Compare decimal parsing and commitment encoding with Lean
         run: |
           cargo build --locked --release --manifest-path proof/Cargo.toml --example check_encoding

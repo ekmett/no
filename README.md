@@ -113,7 +113,7 @@ cargo build --release --locked --manifest-path proof/Cargo.toml --features compa
 ./test.sh "$no" proof/target/release/no-proof
 ```
 
-## Independent integer verification
+## Independent verification
 
 Use the [Lean checker](formal/README.md#executable-integer-checker) to
 verify a bounded arithmetic assignment independently of search and the
@@ -126,6 +126,9 @@ d=$(mktemp -d)
 "$no" --air-witness 256 examples/pythagoras.no > "$d/record"
 formal/.lake/build/bin/no-check "$d/plan" "$d/record"
 ```
+
+The same executable also checks [postfix proof bodies](formal/README.md#executable-term-checker)
+exported from the simple linear and additive fragment.
 
 ## Checked specifications
 

@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 lake build Butterfly Judgment Limbs Quantitative
-for file in Kernel.lean Core.lean Scope.lean Conversion.lean Checker.lean Usage.lean Quantitative.lean Projection.lean Replay.lean Bridge.lean Montgomery.lean Limbs.lean Borrow.lean Polynomial.lean Composition.lean Opening.lean Wiring.lean Air.lean Record.lean Encoding.lean Lowering.lean Triangle.lean Link.lean Fingerprint.lean Mask.lean Fri.lean Sampling.lean Distance.lean Agreement.lean Proximity.lean Batch.lean Combined.lean Extraction.lean SampledTrace.lean Scalar.lean Judgment.lean Certification.lean Coset.lean FFT.lean Butterfly.lean InPlace.lean Merkle.lean; do
+for file in Kernel.lean Core.lean Scope.lean Conversion.lean Checker.lean Usage.lean Quantitative.lean Postfix.lean Projection.lean Replay.lean Bridge.lean Montgomery.lean Limbs.lean Borrow.lean Polynomial.lean Composition.lean Opening.lean Wiring.lean Air.lean Record.lean Encoding.lean Lowering.lean Triangle.lean Link.lean Fingerprint.lean Mask.lean Fri.lean Sampling.lean Distance.lean Agreement.lean Proximity.lean Batch.lean Combined.lean Extraction.lean SampledTrace.lean Scalar.lean Judgment.lean Certification.lean Coset.lean FFT.lean Butterfly.lean InPlace.lean Merkle.lean; do
   echo "Checking $file"
   report=$(lake env lean -DwarningAsError=true "$file") || { echo "$report"; exit 1; }
   echo "$report"

@@ -85,6 +85,27 @@ with `python3 tests/record.py target/release/no proof/target/release/no-replay f
 The tests span every supported width, altered constants and outputs,
 overflow, invalid addresses and multi-revision records.
 
+### Executable term checker
+
+The same binary accepts `NO-TERM-1` and the corresponding instruction
+stream. It reconstructs a proof body relative to the arguments and
+objects in the plan. [Postfix.lean](Postfix.lean) stores a typing proof
+with each intermediate entry and checks the final linear residual.
+[TermText.lean](TermText.lean) parses the supported signature, in reverse
+argument order followed by the object declarations. Run the [shared
+term tests](../tests/term_air.py) with the checker as the third argument
+to compare both implementations.
+
+```sh
+python3 tests/term_air.py target/release/no proof/target/release/no-proof formal/.lake/build/bin/no-check
+```
+
+This is independent verification of a disclosed witness. Recovering the
+typed stack operations from polynomial AIR constraints and proving the
+correspondence to the Rust frontend remain separate obligations.
+The theorem concerns decoded instructions and explicit signatures.
+The checker treats object declarations as assumptions.
+
 ### From scalar clauses to arithmetic gates
 
 [Lowering.lean](Lowering.lean) starts with a resolved clause, after
@@ -182,6 +203,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Judgment.iff_record and frequent_to_decide](Judgment.lean) | Logical inhabitation coincides with a bounded completion for the specific triangle family. The sampled counting criterion implies a checked ground decision in the core. | [One source definition](../examples/pythagoras.no) |
 | [No.Triangle.checked_iff and wrong_pair_count](Triangle.lean) | Characterization of both solutions and the deterministic projection bound for a fixed invalid record. | [Triangle exports](TrianglePlans.lean) |
 | [No.Encoding.unique_opening](Encoding.lean) | For one decoded plan, equal commitment input bytes imply the same nonce, all the same wire values, and the same input assignment. | [Streaming encoding](../proof/src/record.rs) and [cross-check](../proof/examples/check_encoding.rs) |
+| [No.Postfix.certificate and sound](Postfix.lean) | Passing instruction streams build typed quantitative evidence and consume every linear input once on every path. | [Term instructions](../proof/src/search/term.rs) |
 | [No.Record.check_iff and rejected_count](Record.lean) | Exact checking is equivalent to the decoded relation. For a prepared record that fails, the full-domain trace theorem bounds accepting characteristics. | [Independent reader](CheckRecord.lean) and [runtime](../proof/src/record.rs) |
 | [No.Bridge.complete, accepted_count and enough](Bridge.lean) | Exact acceptance implies linked modular acceptance. A fixed false assignment passes at most the public divisor bound, so exceeding it gives deterministic acceptance of the integer statement. | [Replay](../proof/src/record.rs) and [bounds](../proof/src/opening.rs) |
 | [No.Polynomial.Degree.zeros](Polynomial.lean) | A polynomial of degree at most d vanishing at more than d distinct points vanishes everywhere. | [Quotient check](../proof/src/padding.rs) |

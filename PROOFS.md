@@ -11,6 +11,7 @@
 | Bounded arithmetic | Winterfell proof | There is an assignment of bounded naturals satisfying the compiled constraints. |
 | Sudoku | Winterfell proof | A grid satisfies the public puzzle and Sudoku rules. |
 | Inhabitation | Winterfell proof | An application and additive tree has the goal type in the supplied simple signature. |
+| [`no-check`](formal/README.md#executable-term-checker) | Postfix body | The body has the public goal type relative to the signature, with a balanced linear residual. |
 | [`no-check`](formal/README.md#executable-integer-checker) | Full integer record | Every decoded assignment respects the plan constants, width and all six arithmetic gate kinds. |
 | `no-replay` | Full integer record | All natural gates agree with the supplied assignment, and ring operations agree under a late test prime. |
 | `no-replay --verify-fri` | Sampled FRI openings | Authenticated table openings give the sampled quotient composition values and these pass the fold queries and terminal check. |
@@ -118,6 +119,19 @@ Seed 0 gives `f y x` and seed 5 gives `f x y`. Both proofs use the same
 public statement. The seeds, weights, restart limits and failed attempts
 are outside the verifier. A claim about the search order requires a
 separate relation.
+
+To check the exposed witness directly with Lean, run these commands
+from the checkout. The [theorem](formal/Postfix.lean) is about the
+decoded instructions. Checking a Winterfell proof is separate.
+
+```sh
+(cd formal && lake build no-check)
+d=$(mktemp -d)
+"$c" --term-air examples/swap.no > "$d/swap.air"
+"$c" --proof examples/swap.no > "$d/swap.proof"
+"$c" --term-witness "$d/swap.proof" examples/swap.no > "$d/swap.ops"
+formal/.lake/build/bin/no-check "$d/swap.air" "$d/swap.ops"
+```
 
 [The stack checker](proof/src/search/term.rs) opens the outer binders and
 checks a postfix body with a fixed stack depth of 12. It tracks the type of

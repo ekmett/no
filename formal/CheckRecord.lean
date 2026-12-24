@@ -1,12 +1,14 @@
-import PlanText
+import TermText
 
 private def run : List String → IO UInt32
   | [] => return 0
   | plan :: record :: rest => do
-    let result := No.TextRecord.validate (← IO.FS.readFile plan) (← IO.FS.readFile record)
-    match result with
-    | none => IO.println "reject"
-    | some b => IO.println s!"accept B={b}"
+    let src ← IO.FS.readFile plan
+    let input ← IO.FS.readFile record
+    let result := if src.startsWith "NO-TERM-1\n" then
+        if No.TermText.validate src input then some "accept term" else none
+      else (No.TextRecord.validate src input).map (fun b => s!"accept B={b}")
+    IO.println (result.getD "reject")
     let status ← run rest
     return if result.isSome then status else 1
   | _ => return 2

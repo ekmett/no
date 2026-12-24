@@ -4,7 +4,9 @@ import subprocess
 import sys
 import tempfile
 
-c, prover = [Path(x).resolve() for x in sys.argv[1:]]
+c, prover = [Path(x).resolve() for x in sys.argv[1:3]]
+lean = Path(sys.argv[3]).resolve() if len(sys.argv)>3 else None
+comparisons = 0
 examples = Path(__file__).resolve().parents[1]/"examples"
 cases = rejects = 0
 
@@ -20,6 +22,17 @@ def run(*argv, data=b"", reject=False):
     return p.stdout
 
 
+def compare(raw, accepted):
+    global comparisons
+    if lean is None:
+        return
+    code.write_bytes(raw)
+    result = subprocess.run([lean,plan,code],capture_output=True,timeout=30)
+    assert result.returncode == (0 if accepted else 1), (raw[:100],result.stderr[:240])
+    assert result.stdout == (b"accept term\n" if accepted else b"reject\n")
+    comparisons += 1
+
+
 def prove(s, witness):
     global cases
     cases += 1
@@ -29,6 +42,7 @@ def prove(s, witness):
     plan.write_bytes(public)
     raw = run(c,"--term-witness",cert,src)
     assert raw.startswith(b"push ")
+    compare(raw,True)
     run(prover,"prove-term",plan,proof,data=raw)
     src.unlink()
     cert.unlink()
@@ -37,10 +51,12 @@ def prove(s, witness):
 
 
 def bad(text):
+    compare(text.encode(),False)
     run(prover,"prove-term",plan,proof,data=text.encode(),reject=True)
 
 
 with tempfile.TemporaryDirectory() as temp:
+    code=Path(temp)/"instructions"
     src,cert,plan,proof=[Path(temp)/s for s in ["test.no","certificate","term.air","term.stark"]]
     source=(examples/"apply.no").read_text()
     ir,ops=prove(source,"apply = fn f a => f a.")
@@ -52,6 +68,7 @@ with tempfile.TemporaryDirectory() as temp:
                 ir.replace(b"NO-TERM-1",b"NO-SEARCH-1")]:
         assert new!=ir
         plan.write_bytes(new)
+        compare(ops,False)
         run(prover,"verify-term",plan,proof,reject=True)
     plan.write_bytes(ir)
     blob=proof.read_bytes()
@@ -128,3 +145,6 @@ with tempfile.TemporaryDirectory() as temp:
     src.write_text((examples/"transpose.no").read_text())
     run(c,"--term-air",src,reject=True)
 print(f"Inhabitation: {cases} proofs and {rejects} rejection checks")
+
+if lean:
+    print(f"Postfix: {comparisons} validated Lean verdicts")
