@@ -4,13 +4,14 @@ set -euo pipefail
 cd "$(dirname "$0")"
 solver=${1:-bazel-bin/clank}
 out=${2:-artifacts}
+source_file=${3:-examples/sudoku.clank}
 mkdir -p "$out"
 proof="$out/sudoku.stark"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cargo build --locked --release --manifest-path proof/Cargo.toml
 bridge=${CARGO_TARGET_DIR:-proof/target}/release/clank-grid
-"$solver" examples/sudoku.clank >"$tmp/answer"
+"$solver" "$source_file" >"$tmp/answer"
 "$bridge" prove examples/sudoku.clues "$proof" <"$tmp/answer"
 "$bridge" verify examples/sudoku.clues "$proof"
 # The successful proof must be bound to the given puzzle.

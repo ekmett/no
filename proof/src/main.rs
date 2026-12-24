@@ -212,18 +212,46 @@ fn valid(proof: Proof, p: Puzzle, options: ProofOptions) -> bool {
     )
     .is_ok()
 }
-fn solution(input: &str) -> Vec<u8> {
-    let body = input
-        .trim()
-        .strip_prefix("puzzle ")
-        .expect("expected a solved puzzle");
-    let cells: Vec<u8> = body
-        .split_whitespace()
-        .map(|x| x.parse().expect("invalid cell"))
-        .collect();
-    assert_eq!(cells.len(), 81);
-    assert!(cells.iter().all(|&d| (1..=9).contains(&d)));
-    cells
+// Parse exactly one ground result in the printer's canonical syntax.
+// All three examples feed the same AIR and public clue commitment.
+fn solution(input: &str) -> Option<Vec<u8>> {
+    let input = input.trim();
+    let mut cells = Vec::with_capacity(81);
+    let (body, rows, sep, width) = if let Some(list) = input.strip_prefix("sudoku [[") {
+        (list.strip_suffix("]]")?, "], [", ", ", 9)
+    } else if let Some(board) = input.strip_prefix("puzzle (board (digits ") {
+        (board.strip_suffix("))")?, ") (digits ", " ", 9)
+    } else {
+        (input.strip_prefix("puzzle ")?, "\n", " ", 81)
+    };
+    for row in body.split(rows) {
+        let start = cells.len();
+        for token in row.split(sep) {
+            match token.as_bytes() {
+                [d @ b'1'..=b'9'] => cells.push(*d - b'0'),
+                _ => return None,
+            }
+        }
+        if cells.len() - start != width || cells.len() > 81 {
+            return None;
+        }
+    }
+    (cells.len() == 81).then_some(cells)
+}
+
+#[test]
+fn same_grid_in_three_syntaxes() {
+    let row = "1 2 3 4 5 6 7 8 9";
+    let scalar = format!("puzzle {}", [row; 9].join(" "));
+    let vector = format!("puzzle (board (digits {}))", [row; 9].join(") (digits "));
+    let items = row.replace(" ", ", ");
+    let list = format!("sudoku [[{}]]", [items.as_str(); 9].join("], ["));
+    assert_eq!(solution(&scalar).unwrap().len(), 81);
+    assert_eq!(solution(&scalar), solution(&vector));
+    assert_eq!(solution(&scalar), solution(&list));
+    assert!(solution(&list.replacen("9], [1", "9, 1], [", 1)).is_none());
+    assert!(solution(&vector.replacen(" 9", " 0", 1)).is_none());
+    assert!(solution(&format!("{scalar}\n{scalar}")).is_none());
 }
 
 fn main() {
@@ -254,7 +282,10 @@ fn main() {
         "prove" => {
             let mut text = String::new();
             io::stdin().read_to_string(&mut text).unwrap();
-            let grid = solution(&text);
+            let Some(grid) = solution(&text) else {
+                eprintln!("expected one solved 9x9 grid");
+                std::process::exit(2);
+            };
             let e = Engine {
                 puzzle: p.clone(),
                 opts: opts.clone(),

@@ -76,6 +76,8 @@ verifies a generated proof and checks that a changed clue causes rejection.
 
 ```sh
 ./prove-grid.sh "$clank"
+./prove-grid.sh "$clank" artifacts/list examples/list-sudoku.clank
+./prove-grid.sh "$clank" artifacts/vector examples/vector-sudoku.clank
 cargo run --release --locked --manifest-path proof/Cargo.toml -- verify examples/sudoku.clues artifacts/sudoku.stark
 ```
 
