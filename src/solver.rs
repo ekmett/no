@@ -1,8 +1,12 @@
+#[path = "checkpoint.rs"]
+mod checkpoint;
 use crate::anf::arithmetic;
 use crate::decoder::Decoder;
 use crate::frontend::{Clause, Id, Program, Query, Term};
 use crate::lf::Binder;
 use crate::number::{one, zero, Pool, Word};
+pub use checkpoint::Cache;
+use checkpoint::Choice;
 
 #[derive(Clone, Copy)]
 enum Goal {
@@ -29,7 +33,7 @@ struct Instance {
 }
 
 enum Step {
-    NeedBit,
+    Choose(Choice),
     Done,
     Wait,
     Fail,
@@ -569,13 +573,7 @@ impl State {
             _ => None,
         }
     }
-    fn call(
-        &mut self,
-        id: Id,
-        program: &Program,
-        p: &mut Pool,
-        decoder: Option<&mut Decoder>,
-    ) -> Step {
+    fn call(&mut self, id: Id, program: &Program, p: &mut Pool, decoded: bool) -> Step {
         let (name, args) = match self.heap[self.get(id)].clone() {
             Term::Define(v, expr) => return self.equal(v, expr, p),
             Term::Call(f, a) => (f, a),
@@ -620,7 +618,7 @@ impl State {
         }
         let mut found = false;
         let mut alternatives = Vec::new();
-        for clause in &program.clauses {
+        for (rule, clause) in program.clauses.iter().enumerate() {
             if clause.name != name || args.len() != clause.head.len() {
                 continue;
             }
@@ -639,7 +637,7 @@ impl State {
                 }
             }
             if fits {
-                alternatives.push(clause);
+                alternatives.push(rule);
             }
         }
         if !found {
@@ -649,20 +647,20 @@ impl State {
             return Step::Fail;
         }
         if alternatives.len() == 1 {
-            self.enter(alternatives[0], &args, id);
+            self.enter(&program.clauses[alternatives[0]], &args, id);
             return Step::Done;
         }
-        if let Some(d) = decoder {
-            let Some(i) = d.select(alternatives.len(), p, |i| alternatives[i].label.clone()) else {
-                return Step::NeedBit;
-            };
-            self.enter(alternatives[i], &args, id);
-            return Step::Done;
+        if decoded {
+            return Step::Choose(Choice::Clause {
+                goal: id,
+                args,
+                rules: alternatives,
+            });
         }
         let mut forks = Vec::new();
         for clause in alternatives {
             let mut s = self.clone();
-            s.enter(clause, &args, id);
+            s.enter(&program.clauses[clause], &args, id);
             forks.push(s);
         }
         Step::Fork(forks)
@@ -1098,31 +1096,50 @@ pub fn probe(
     query: &Query,
     p: &mut Pool,
     d: &mut Decoder,
+    cache: &mut Cache,
     budget: &mut usize,
     reconstruct: bool,
 ) -> Result<String, String> {
-    drive(prog, query, p, (false, false, reconstruct), Some(d), budget)
+    drive(
+        prog,
+        query,
+        p,
+        (false, false, reconstruct),
+        Some((d, cache)),
+        budget,
+    )
 }
 fn drive(
     prog: &Program,
     query: &Query,
     p: &mut Pool,
     flags: (bool, bool, bool),
-    mut decoder: Option<&mut Decoder>,
+    mut decoder: Option<(&mut Decoder, &mut Cache)>,
     budget: &mut usize,
 ) -> Result<String, String> {
     let (witness, certify, reconstruct) = flags;
-    let mut goals = vec![Goal::Run(query.root)];
-    goals.extend(query.setup.iter().rev().map(|&id| Goal::Run(id)));
-    let initial = State {
-        heap: query.nodes.clone(),
-        goals,
-        delayed: Vec::new(),
-        changed: false,
-        calls: Vec::new(),
-        proofs: Vec::new(),
-        reconstruct,
+    let resume = if let Some((d, cache)) = &mut decoder {
+        let start = cache.start(prog, p, d);
+        if d.pending != 0 {
+            return Ok(String::new());
+        }
+        start
+    } else {
+        None
     };
+    let initial = resume.unwrap_or_else(|| {
+        let mut goals = vec![Goal::Run(query.root)];
+        goals.extend(query.setup.iter().rev().map(|&id| Goal::Run(id)));
+        State {
+            heap: query.nodes.clone(),
+            goals,
+            delayed: Vec::new(),
+            changed: false,
+            calls: Vec::new(),
+            proofs: Vec::new(),
+            reconstruct,
+        }
+    });
     // A suspended domain owns one snapshot. Branches are instantiated
     // on demand, so between(1,100000,x) doesn't copy the heap 100000 times.
     let mut stack = vec![(initial, None::<(Id, Vec<usize>, Option<(Id, Vec<Id>)>)>)];
@@ -1153,7 +1170,7 @@ fn drive(
             *budget -= 1;
             let job = s.goals.pop();
             let step = match job {
-                Some(Goal::Run(id)) => s.call(id, prog, p, decoder.as_deref_mut()),
+                Some(Goal::Run(id)) => s.call(id, prog, p, decoder.is_some()),
                 Some(Goal::Equal(a, b)) => s.equal(a, b, p),
                 None if !s.delayed.is_empty() => {
                     if s.changed {
@@ -1200,7 +1217,12 @@ fn drive(
                 }
             };
             match step {
-                Step::NeedBit => return Ok(String::new()),
+                Step::Choose(choice) => {
+                    let (d, cache) = decoder.as_mut().unwrap();
+                    if !cache.choose(prog, p, d, &mut s, choice) {
+                        return Ok(String::new());
+                    }
+                }
                 Step::Done => (),
                 Step::Fail => break,
                 Step::Error(msg) => return Err(msg),
@@ -1213,17 +1235,27 @@ fn drive(
                     }
                 }
                 Step::Enumerate(id, mut values, lookup) => {
-                    if let Some(d) = decoder.as_deref_mut() {
+                    if let Some((d, cache)) = &mut decoder {
                         if values.is_empty() {
                             break;
                         }
-                        let Some(i) = d.select(values.len(), p, |i| values[i].to_string()) else {
+                        if values.len() == 1 {
+                            s.assign(id, Word::small(values[0]));
+                            if let Some((v, xs)) = lookup {
+                                s.goals.push(Goal::Equal(v, xs[values[0] - 1]));
+                            }
+                        } else if !cache.choose(
+                            prog,
+                            p,
+                            d,
+                            &mut s,
+                            Choice::Value {
+                                wire: id,
+                                values,
+                                lookup,
+                            },
+                        ) {
                             return Ok(String::new());
-                        };
-                        let n = values[i];
-                        s.assign(id, Word::small(n));
-                        if let Some((v, xs)) = lookup {
-                            s.goals.push(Goal::Equal(v, xs[n - 1]));
                         }
                         continue;
                     }

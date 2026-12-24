@@ -17,6 +17,7 @@ pub struct Walk {
     pub adaptive: bool,
     pub mutate: bool,
     pub log: bool,
+    pub cold: bool,
 }
 pub enum Mode {
     Draw,
@@ -278,18 +279,34 @@ pub fn walk(
     if proof && q.all {
         return Err("bit proof expects a single-answer query".to_string());
     }
-    explore(
+    let mut cache = solver::Cache::new(!mode.cold && !matches!(mode.mode, Mode::Address(_)));
+    let mut steps = 0;
+    let answer = explore(
         mode,
         p,
         budget,
         q.all,
         proof.then_some("%check "),
-        |d, p, left| solver::probe(program, q, p, d, left, proof),
-    )
+        |d, p, left| {
+            let before = *left;
+            let result = solver::probe(program, q, p, d, &mut cache, left, proof);
+            steps += before - *left;
+            result
+        },
+    );
+    if mode.log {
+        eprintln!(
+            "checkpoints={} resumed={} solver_steps={}",
+            cache.len(),
+            cache.hits,
+            steps
+        );
+    }
+    answer
 }
 
-// Only decoded semantic choices are shared across restarts. Both LF
-// synthesis and relational search supply a single path interpreter.
+// The solver may retain deterministic states between paths. The frontier
+// and sampler always describe the current draw, independent of the cache.
 pub fn explore(
     mode: &Walk,
     p: &mut Pool,

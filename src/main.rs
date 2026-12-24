@@ -26,6 +26,7 @@ fn run() -> Result<(), String> {
     let mut mode = None;
     let mut weights = std::collections::HashMap::new();
     let mut finite = false;
+    let mut cold = false;
     let mut seed = None;
     let (mut adaptive, mut mutate, mut log) = (false, false, false);
     let mut path = String::new();
@@ -46,6 +47,7 @@ fn run() -> Result<(), String> {
             "--bits" | "--bit-depth" | "--luby" | "--draw" if mode.is_some() => {
                 return Err("choose one bit search mode".to_string())
             }
+            "--cold" => cold = true,
             "--draw" => mode = Some(decoder::Mode::Draw),
             "--adaptive" => adaptive = true,
             "--mutate" => mutate = true,
@@ -151,6 +153,7 @@ fn run() -> Result<(), String> {
                 );
                 println!("--luby UNIT [--seed N] schedules local draws between root restarts.");
                 println!("--adaptive scores remaining mass. --mutate reuses draws. --trace-draws logs decisions.");
+                println!("--cold disables relational choice checkpoints.");
                 println!("--proof exports checked synthesis, refutation and query evidence.");
                 println!(
                     "no --verify-proof CERTIFICATE FILE    Check terms against the original goals."
@@ -191,7 +194,7 @@ fn run() -> Result<(), String> {
     if finite && mode.is_none() {
         return Err("range decoding requires --bits, --draw, --bit-depth or --luby".to_string());
     }
-    if (adaptive || mutate || log || seed.is_some())
+    if (cold || adaptive || mutate || log || seed.is_some())
         && matches!(mode, None | Some(decoder::Mode::Address(_)))
     {
         return Err("sampling options require --draw, --luby or --bit-depth".to_string());
@@ -201,6 +204,7 @@ fn run() -> Result<(), String> {
         weights,
         finite,
         seed: seed.unwrap_or(0),
+        cold,
         adaptive,
         mutate,
         log,

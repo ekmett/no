@@ -163,6 +163,22 @@ constraint can change its meaning. In particular, marking a choice path
 finished is local to the current run. It is weaker than proving a nogood
 that survives reorderings.
 
+### Reusing deterministic work
+
+For a multi-draw relational query, the [checkpoint cache](src/checkpoint.rs)
+records the heap, pending goals, proof state and available decisions
+just before each ambiguous choice. A new draw decodes the current bits
+through those choices and resumes at the first unseen edge. The cache is
+local to one program, query and number pool. Its retention budget bounds
+estimated state size. After that limit search continues uncached.
+
+Use `--cold` to compare against execution from scratch and `--trace-draws`
+to view the checkpoint, resume and solver-step counts. With enough fuel
+the same seeds should give the same intervals, assignments and evidence.
+Saving steps can let a cached run finish within a smaller watchdog budget.
+This cache reuses common paths. Detecting equal observations on unrelated
+paths is a separate incrementalization problem.
+
 ## Weighted choices and restarts
 
 ```sh

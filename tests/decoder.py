@@ -256,7 +256,7 @@ with tempfile.TemporaryDirectory() as directory:
         partition(rows)
     file.write_text("%query all between 1 8 _.")
     inspect=subprocess.run([binary,"--luby","1","--trace-draws",file],capture_output=True,text=True,check=True)
-    logs=inspect.stderr.splitlines()
+    logs=[s for s in inspect.stderr.splitlines() if s.startswith("draw=")]
     assert len(logs)==8 and "live=0 blocks=0" in logs[-1]
     assert all("keep=0 " in logs[i] for i in (0,1,2,4,5,6))
     assert "keep=0 " not in logs[3],logs
@@ -264,5 +264,24 @@ with tempfile.TemporaryDirectory() as directory:
     forced="%rule step : between 1 1 ?a -> between 2 2 ?b -> p ?a ?b. %query all p _ _."
     file.write_text(forced)
     one=subprocess.run([binary,"--luby","1","--trace-draws",file],capture_output=True,text=True,check=True)
-    assert len(one.stderr.splitlines())==1 and "flips=0" in one.stderr
+    assert one.stderr.count("draw=")==1 and "flips=0" in one.stderr
+    # Compare all observations. Replay uses semantic choices even when
+    # the address for a choice changes after interval removal.
+    for src in (program,filtered,duplicated,"%query all nth _ [7,3,8] _.",
+                "%rule pairs : between 1 5 ?a -> between 1 7 ?b -> ?a != ?b -> p ?a ?b. %query all p _ _."):
+        for mode in (["--draw"],["--luby","2","--adaptive","--mutate"],["--bit-depth","9"]):
+            assert run(src,*mode)==run(src,*mode,"--cold")
+    assert run(blocked,"--draw","--steps","2048","--proof")==run(blocked,"--cold","--draw","--steps","2048","--proof")
+    prefix="%rule det : "+"1 = 1 -> "*160+"between 1 32 ?a -> pick ?a. %query all pick _."
+    file.write_text(prefix)
+    def stats(cold):
+        result=subprocess.run([binary,"--draw","--trace-draws",*cold,file],text=True,capture_output=True,check=True)
+        end=result.stderr.strip().splitlines()[-1]
+        return result.stdout,dict((key,int(value)) for key,value in re.findall(r"(\w+)=(\d+)",end))
+    answers,memo=stats([])
+    again,cold=stats(["--cold"])
+    assert again==answers and len(answers.splitlines())==32
+    assert memo["checkpoints"]==1 and memo["resumed"]==31 and cold["resumed"]==0
+    assert memo["solver_steps"] < cold["solver_steps"]//4,(memo,cold)
+    print("Checkpoint solver steps",cold["solver_steps"],"to",memo["solver_steps"])
 print(f"Decoder: {runs} runs, exact coverage, replay, diverging branch and wide mixed-radix intervals")
