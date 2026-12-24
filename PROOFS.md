@@ -272,7 +272,9 @@ arithmetic. The runner projects every wire and rechecks addition,
 multiplication and equality. An FFT round trip checks a diagnostic vector
 of wire values padded with zeros. Its reported first coefficient is
 cross-checked by [direct interpolation](tests/late.py). This diagnostic
-has no privacy role and is separate from the actual STARK traces. Order and disequality are checked on the exact inputs. This
+has no privacy role and is separate from the actual STARK traces.
+The [column-link diagnostic](BACKEND.md#testing-the-link-between-commitments)
+also checks the same data by multilinear folding and a Horner fingerprint. Order and disequality are checked on the exact inputs. This
 command reads the whole record. It supplies a functional reference for
 the [late-field experiment](BACKEND.md#late-choice-of-characteristic).
 

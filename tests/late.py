@@ -40,6 +40,32 @@ def check(row, wires):
     inverse=pow(a,-((q-1)//n),q)
     coeff=sum(x*pow(inverse,i,q) for i,x in enumerate(wires))*pow(n,-1,q)%q
     assert int(row["coeff1"],0)==coeff
+    z=int(row["z"],0)
+    stream=shake_256(b"No/column-link/v1"+root+bytes.fromhex(row["column"]))
+    for pos in range(1,100):
+        candidate=int.from_bytes(stream.digest(32*pos)[-32:],"little") & ((1<<254)-1)
+        if 0<candidate<q and pow(candidate,n,q)!=1:
+            assert z==candidate
+            break
+    else:
+        raise AssertionError("link challenge was not found")
+    # Direct multilinear basis at the derived coordinates. The Rust
+    # implementation uses repeated folds over adjacent pairs.
+    coords=[]
+    scale=1
+    for j in range(n.bit_length()-1):
+        power=pow(z,1<<j,q)
+        scale=scale*(1+power)%q
+        coords.append(power*pow(1+power,-1,q)%q)
+    mle=0
+    for i,x in enumerate(wires):
+        basis=1
+        for j,r in enumerate(coords):
+            basis=basis*(r if i>>j&1 else 1-r)%q
+        mle=(mle+x*basis)%q
+    assert scale==int(row["scale"],0) and mle==int(row["mle"],0)
+    fingerprint=sum(x*pow(z,i,q) for i,x in enumerate(wires))%q
+    assert fingerprint==scale*mle%q==int(row["fingerprint"],0)
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -91,4 +117,4 @@ with tempfile.TemporaryDirectory() as tmp:
     assert a["q"]==b["q"] and a["root"]==b["root"] and a["quotient"]!=b["quotient"]
     assert a["root"]!=ordinary["root"]
     assert subprocess.run([replay,"--audit-padding","4097",plan,records],capture_output=True).returncode==1
-print("Late field: 28 independent prime and Fourier checks, exact rejection, parallel replay and plan binding")
+print("Late field: 28 independent prime, Fourier and column-link checks, exact rejection, parallel replay and plan binding")

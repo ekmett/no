@@ -6,6 +6,8 @@ use sha3::{
     Shake256,
 };
 
+#[path = "link.rs"]
+mod link;
 #[path = "padding.rs"]
 mod padding;
 type Limbs = [u64; 4];

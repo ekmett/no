@@ -6,7 +6,7 @@ use std::io::Read;
 const RATE: usize = 4;
 
 impl Field {
-    fn inverse(&self, x: Element) -> Element {
+    pub(super) fn inverse(&self, x: Element) -> Element {
         // q - 2 = (k - 1) * 2^128 + (2^128 - 1).
         let k = u128::from(self.q[2]) | (u128::from(self.q[3]) << 64);
         let mut high = self.pow(x, k - 1);

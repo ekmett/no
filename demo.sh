@@ -38,8 +38,10 @@ source=examples/pythagoras.no
 # A different valid checkpoint assignment for the very same public plan.
 cat "$out/first.values" > "$out/revisions.values"
 printf '%s\n' '$values 15 20 625 225 400 625' '$values 15 20 625 225 400 625' >> "$out/revisions.values"
-"$NO_REPLAY" "$out/triangle.air" "$out/revisions.values" | tee "$out/replay.log"
-"$NO_REPLAY" --audit-padding 4 "$out/triangle.air" "$out/first.values" | tee "$out/padding.log"
+"$NO_REPLAY" "$out/triangle.air" "$out/revisions.values" > "$out/replay.log"
+awk '{printf "%s %s %s %s", $1, $2, $3, $4; for (i=5;i<=NF;i++) if ($i ~ /^(gates|exact_reused|chunks)=/) printf " %s",$i; print ""}' "$out/replay.log"
+"$NO_REPLAY" --audit-padding 4 "$out/triangle.air" "$out/first.values" > "$out/padding.log"
+tail -1 "$out/padding.log"
 echo "Checked full records with late 254-bit field selection. This is public replay."
 
 if ! "$compare"; then exit 0; fi

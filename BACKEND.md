@@ -95,6 +95,42 @@ prime distribution, bounds for the integer relation and a succinct opening
 which binds the reductions to the initial commitment. The full-data check
 here cannot supply that opening.
 
+### Testing the link between commitments
+
+[The column check](proof/src/link.rs) compares two linear functionals on
+the same physical sequence. Let \(a_i\) be the exact wires and \(b_i\)
+the candidate reductions. Both use implicit zero padding to \(N=2^m\).
+The replay command fixes the integer digest, derives \(q\), digests the
+projected sequence and only then samples \(z\) outside the trace subgroup.
+
+For the multilinear opening use low-bit-first coordinates
+
+\[
+r_j=\frac{z^{2^j}}{1+z^{2^j}},\qquad
+D=\prod_{j=0}^{m-1}(1+z^{2^j}).
+\]
+
+The weight of index \(i\) in this multilinear basis is \(z^i/D\).
+Consequently the proposed check is
+
+\[
+D\,\widetilde{(a\bmod q)}(r)=\sum_{i=0}^{N-1} b_i z^i.
+\]
+
+The left side uses independent 16-bit reduction and adjacent-pair folds.
+The right side uses Horner evaluation over the projected entries in
+reverse order. The trace entries are evaluations of the interpolant.
+Evaluating that interpolant at \(z\) would compute a different functional.
+
+The [independent test](tests/late.py) expands each basis weight by its
+binary index. The Rust tests change one cell and swap two records.
+Both sides currently read all their data. For a succinct protocol, the
+integer commitment must certify the left opening at this correlated point,
+and the STARK must enforce the Horner recurrence on its committed data
+along with the endpoint equality. Neither the required opening theorem nor
+zero knowledge follows from this algebraic identity. In particular the
+printed diagnostic values and digests are public.
+
 ## Two forward passes
 
 1. Evaluate over exact No naturals. Freeze the selected control path,

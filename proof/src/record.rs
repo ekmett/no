@@ -241,6 +241,7 @@ pub fn run(plan_path: &str, records_path: &str, audit: Option<usize>) -> Result<
         let field = Field::select(&root)?;
         let f: Vec<_> = words.iter().map(|w| field.project(w)).collect();
         let sample = field.roundtrip(&f)?;
+        let link = field.link(root, &words, &f)?;
         let commitment: String = root.iter().map(|b| format!("{b:02x}")).collect();
         // Read sets include the recorded output. Only a fully checked
         // previous revision can justify skipping an exact calculation.
@@ -257,7 +258,7 @@ pub fn run(plan_path: &str, records_path: &str, audit: Option<usize>) -> Result<
             Ok(usize::from(hit))
         })?;
         reports.push(format!(
-            "checked revision {} q={} root={commitment} attempts={} coeff1={sample} gates={} exact_reused={} chunks={}",
+            "checked revision {} q={} root={commitment} attempts={} coeff1={sample} {link} gates={} exact_reused={} chunks={}",
             i + 1,
             field.modulus(),field.attempts,
             graph.events.len(),
