@@ -226,15 +226,16 @@ pub fn verify_fri(
             }
         }
         let wires: Vec<_> = r.words.iter().map(|w| field.project(w)).collect();
-        let (rows, _) = field.trace_rows(
-            r.graph
-                .events
-                .iter()
-                .map(|e| (e.op.as_str(), e.ids.as_slice())),
-            &wires,
-            0,
-        )?;
-        field.verify_quotient_fri(root, public, &bytes, Some(&rows))?;
+        let mut gates = r
+            .graph
+            .events
+            .iter()
+            .map(|e| (e.op.as_str(), e.ids.as_slice()));
+        let query = record::variable::Projection {
+            wires: &wires,
+            gates: &mut gates,
+        };
+        field.verify_quotient_fri(root, public, &bytes, Some(query))?;
         Ok(format!(
             "verified sampled projection with full integer opening, {} bytes",
             bytes.len()

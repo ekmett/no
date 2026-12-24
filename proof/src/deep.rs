@@ -66,7 +66,99 @@ impl Field {
         let g = self.generator(size);
         std::iter::successors(Some(shift), move |x| Some(self.mul(*x, g))).take(size)
     }
+}
 
+pub struct Projection<'a> {
+    pub wires: &'a [Element],
+    pub gates: &'a mut dyn Iterator<Item = (&'a str, &'a [usize])>,
+}
+
+// The three data columns are linear gathers of one wire vector. The
+// selector coordinates are public constants. No witness data is needed
+// to construct this transposed map.
+struct Pullback {
+    weights: Vec<[Element; 3]>,
+    selectors: [Element; 2],
+}
+
+impl Pullback {
+    fn evaluate(&self, field: &Field, wires: &[Element]) -> [Element; 5] {
+        let mut out = [ZERO, ZERO, ZERO, self.selectors[0], self.selectors[1]];
+        for (coeffs, &x) in self.weights.iter().zip(wires) {
+            for (o, &c) in out[..3].iter_mut().zip(coeffs) {
+                if c != ZERO {
+                    *o = field.add(*o, field.mul(c, x));
+                }
+            }
+        }
+        out
+    }
+}
+
+impl Projection<'_> {
+    pub(super) fn evaluate(
+        self,
+        field: &Field,
+        n: usize,
+        z: Element,
+    ) -> Result<[Element; 5], String> {
+        let map = field.pullback(n, z, self.wires.len(), self.gates)?;
+        Ok(map.evaluate(field, self.wires))
+    }
+}
+
+impl Field {
+    fn lagrange(&self, n: usize, z: Element) -> Result<Vec<Element>, String> {
+        // Include n in the same batch to use one inversion in total.
+        let mut diff = Vec::with_capacity(n + 1);
+        diff.push(self.encode(n as u128));
+        diff.extend(self.points(n, self.one).map(|w| self.sub(z, w)));
+        self.invert_all(&mut diff)?;
+        let scale = self.mul(self.sub(self.pow(z, n as u128), self.one), diff[0]);
+        for (i, root) in self.points(n, self.one).enumerate() {
+            diff[i] = self.mul(scale, self.mul(root, diff[i + 1]));
+        }
+        diff.pop();
+        Ok(diff)
+    }
+
+    fn pullback<'a>(
+        &self,
+        n: usize,
+        z: Element,
+        width: usize,
+        gates: impl Iterator<Item = (&'a str, &'a [usize])>,
+    ) -> Result<Pullback, String> {
+        let mut result = Pullback {
+            weights: vec![[ZERO; 3]; width],
+            selectors: [ZERO; 2],
+        };
+        let weights = self.lagrange(n, z)?;
+        let mut used = 0usize;
+        for (op, ids) in gates {
+            let (left, right, out, selector) = match (op, ids) {
+                ("eq", [x, y]) => (*x, None, *y, 0),
+                ("add", [x, y, z]) => (*x, Some(*y), *z, 0),
+                ("mul", [x, y, z]) => (*x, Some(*y), *z, 1),
+                ("ne" | "lt" | "le", [_, _]) => continue,
+                _ => return Err("invalid projection gate".into()),
+            };
+            let &w = weights.get(used).ok_or("wrong public trace length")?;
+            used += 1;
+            for (j, idx) in [Some(left), right, Some(out)].into_iter().enumerate() {
+                if let Some(i) = idx {
+                    let slot = result.weights.get_mut(i).ok_or("invalid projection wire")?;
+                    slot[j] = self.add(slot[j], w);
+                }
+            }
+            result.selectors[selector] = self.add(result.selectors[selector], w);
+        }
+        if used == 0 || used.next_power_of_two().max(2) != n {
+            return Err("wrong public trace length".into());
+        }
+        Ok(result)
+    }
+    #[cfg(test)]
     pub(super) fn evaluate_rows(
         &self,
         cols: &[Vec<Element>; 5],
@@ -111,5 +203,38 @@ fn lagrange_matches_inverse_fft_and_horner() {
             let v = col.iter().rev().fold(ZERO, |a, &b| f.add(f.mul(a, z), b));
             assert_eq!(v, expected);
         }
+    }
+}
+
+#[test]
+fn transpose_accumulates_aliases_and_omits_comparisons() {
+    let f = Field::select(&[7; 32]).unwrap();
+    let z = f.encode(53);
+    let gates: [(&str, &[usize]); 7] = [
+        ("eq", &[1, 1]),
+        ("mul", &[0, 0, 1]),
+        ("le", &[2, 1]),
+        ("add", &[0, 1, 0]),
+        ("ne", &[2, 1]),
+        ("add", &[0, 0, 2]),
+        ("mul", &[1, 2, 0]),
+    ];
+    let map = f.pullback(8, z, 4, gates.into_iter()).unwrap();
+    let weights = f.lagrange(8, z).unwrap();
+    assert_eq!(
+        map.weights[0][0],
+        f.add(weights[1], f.add(weights[2], weights[3]))
+    );
+    assert_eq!(map.weights[3], [ZERO; 3]);
+    assert!(f.pullback(4, z, 4, gates.into_iter()).is_err());
+    assert!(f.pullback(16, z, 4, gates.into_iter()).is_err());
+    assert!(f.pullback(8, z, 2, gates.into_iter()).is_err());
+    for i in 0..8 {
+        let wires = [f.encode(i), f.encode(i + 1), f.encode(3 * i), f.encode(7)];
+        let (dense, _) = f.trace_rows(gates.into_iter(), &wires, 0).unwrap();
+        assert_eq!(
+            map.evaluate(&f, &wires),
+            f.evaluate_rows(&dense, z).unwrap()
+        );
     }
 }

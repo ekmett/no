@@ -482,10 +482,13 @@ column fits below degree `n`.
 `--verify-fri` alone checks sampled composition identities and folds.
 `--verify-projection` additionally verifies the integer opening against
 the pinned root. It checks ranges and the exact order and disequality
-gates. It reconstructs the prescribed input rows, with repeated wires,
-selectors and zero padding. For each of the five columns it independently
-computes the expected outside evaluation from these rows using the
-root-of-unity Lagrange formula. It matches each claim before checking
+gates. It reads the public wiring once, scattering the root-of-unity
+Lagrange weight for each active row back to the wire used in each of
+its data columns. Repeated occurrences add at the same wire. Selectors
+contribute public sums and padding contributes zero. Evaluating these
+three linear forms against the projected wire vector gives the remaining
+three expected values. [Wiring.lean](formal/Wiring.lean) proves the
+transposition identity and connects it to interpolation. It matches each claim before checking
 the proof. It performs no verifier FFT and no exact integer products for
 the ring gates. The cost includes a linear pass over the complete public
 record and plan. Use ordinary replay for an exact check of each equation.

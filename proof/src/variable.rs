@@ -10,6 +10,7 @@ use sha3::{
 mod composition;
 #[path = "deep.rs"]
 mod deep;
+pub use deep::Projection;
 #[path = "fold.rs"]
 mod fold;
 #[path = "fri.rs"]

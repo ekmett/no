@@ -136,6 +136,33 @@ along with the endpoint equality. Neither the required opening theorem nor
 zero knowledge follows from this algebraic identity. In particular the
 printed diagnostic values and digests are public.
 
+### Pulling an opening back to the wire vector
+
+For the [sampled arithmetic proof](PROOFS.md#checking-the-link-to-the-plan)
+the verifier needs five interpolated trace values. At the outside
+challenge u let λᵢ be the Lagrange weight of row i. For data column c,
+write `address(i,c)` for the original wire used in the row. Equality
+uses a literal zero in its middle coordinate. Then
+
+```
+weight(c,j) = Σ { λᵢ | address(i,c) = j }
+T_c(u)      = Σ_j weight(c,j) · wire_j
+```
+
+This is the reverse pass of the linear gather operation. An addition
+gate and a multiplication gate have the same wiring rule. The quotient
+checks which arithmetic operation relates their values. The two selector
+openings require only sums over the public schedule. The [implementation](proof/src/deep.rs)
+uses one batch inversion and keeps three accumulators per wire. Its
+tests compare against explicit gathers and inverse transforms.
+[The proof](formal/Wiring.lean) permits sharing and arbitrary use order.
+
+The verifier currently evaluates the linear forms by reading the whole
+bounded assignment. A future opening protocol has to bind these same
+forms to the pre-challenge integers, with public constants and address
+multiplicities preserved. The weights depend on both q and u, so a cache
+of them needs both challenges in its key.
+
 ## Two forward passes
 
 1. Evaluate over exact No naturals. Freeze the selected control path,

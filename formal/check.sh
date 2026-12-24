@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-lake build Air Composition Link Mask Lowering
-for file in Kernel.lean Core.lean Usage.lean Projection.lean Replay.lean Bridge.lean Polynomial.lean Composition.lean Opening.lean Air.lean Record.lean Lowering.lean Triangle.lean Link.lean Fingerprint.lean Mask.lean Fri.lean Merkle.lean; do
+lake build Opening Link Mask Lowering
+for file in Kernel.lean Core.lean Usage.lean Projection.lean Replay.lean Bridge.lean Polynomial.lean Composition.lean Opening.lean Wiring.lean Air.lean Record.lean Lowering.lean Triangle.lean Link.lean Fingerprint.lean Mask.lean Fri.lean Merkle.lean; do
   echo "Checking $file"
   report=$(lake env lean -DwarningAsError=true "$file") || { echo "$report"; exit 1; }
   echo "$report"

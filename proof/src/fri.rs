@@ -83,7 +83,7 @@ impl Field {
         integer: [u8; 32],
         public: &str,
         proof: &[u8],
-        expected: Option<&[Vec<Element>; 5]>,
+        expected: Option<super::Projection<'_>>,
     ) -> Result<(), String> {
         let fields: Vec<_> = public.split(':').collect();
         let ["NO-FRI-3", size, table, initial] = fields.as_slice() else {
@@ -109,12 +109,9 @@ impl Field {
         if claim.external() != public {
             return Err("noncanonical FRI statement".into());
         }
-        if let Some(rows) = expected {
-            if rows[0].len() != size / 4 {
-                return Err("wrong public trace length".into());
-            }
+        if let Some(query) = expected {
             let z = self.outside_point(integer, claim.table, size, claim.shift)?;
-            if self.evaluate_rows(rows, z)? != openings {
+            if query.evaluate(self, size / 4, z)? != openings {
                 return Err("out-of-domain opening disagrees with committed rows".into());
             }
         }
