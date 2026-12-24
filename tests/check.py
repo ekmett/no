@@ -278,4 +278,18 @@ assert list(itertools.chain.from_iterable(grid)) == cells
 assert run(ls.replace("_,_,3,  _,8,5", "_,_,3,  3,8,5")) == ["no_answer"]
 assert run(ls.replace("_,_,3,  _,8,5", "_,_,3,  _,8")) == ["no_answer"]
 print("List Sudoku: 81 matching cells, public clues, contradiction and malformed row passed")
+layout = source("layout").split("%query")[0]
+def compare_layout(goal, primitive):
+    a = run(layout + "%query all " + goal + ".")
+    b = run("%query all " + primitive + ".")
+    assert [x.split(" ",1)[-1] for x in a] == [x.split(" ",1)[-1] for x in b]
+for a in ["[]","[[],[]]","[[1,2,3],[4,5,6]]","[[1,2],[3]]"]:
+    compare_layout(f"columns {a} _", f"column {a} _")
+for n in (1,2,3):
+    k=n*n
+    a=[list(range(r*k, (r+1)*k)) for r in range(k)]
+    compare_layout(f"blocks {n} {a} _", f"boxes {n} {a} _")
+assert run(layout+"%query blocks 2 [[1,2],[3,4]] _.") == ["no_answer"]
+assert run(layout + ls.replace("column ?rows","columns ?rows").replace("boxes 3","blocks 3")) == [solved]
+print("Source-defined columns and blocks: shapes, exact ordering and shared Sudoku cells passed")
 print(f"PASS: {runs} isolated source runs")

@@ -42,6 +42,13 @@ The list version uses a search rule and returns a nested list. The scalar
 and vector versions use checked constructors and can emit replayable LF
 certificates.
 
+[Layout relations](examples/layout.clank) implements the same grouping in
+Clank. `peel` collects the first cell of every row and the remaining rows.
+`columns` repeats that step. `blocks` splits the grid into bands and
+transposes chunks inside each band. The example uses distinct names so
+the tests can compare these definitions with the native `column` and
+`boxes` operations.
+
 ## Scalar Sudoku
 
 [The 17-clue example](examples/sudoku.clank) defines `Perm9` in Clank.
