@@ -47,7 +47,7 @@ use Node::*;
 // The lexical telescope is stable, including under substitution. The
 // residual tracks only the still available linear hypotheses. Lookup
 // physically removes a key. Erased checking only uses the telescope.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Residual {
     live: bool,
     linear: HashSet<usize>,
@@ -61,6 +61,16 @@ impl Residual {
     }
     pub fn empty(&self) -> bool {
         self.linear.is_empty()
+    }
+    pub fn only_before(&self, depth: usize) -> bool {
+        self.linear.iter().all(|&i| i < depth)
+    }
+    pub fn restrict(&self, grades: &mut [Qty]) {
+        for (i, q) in grades.iter_mut().enumerate() {
+            if *q == Qty::One && !self.available(i) {
+                *q = Qty::Zero;
+            }
+        }
     }
     pub fn available(&self, level: usize) -> bool {
         self.linear.contains(&level)

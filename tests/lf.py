@@ -38,7 +38,11 @@ run("%check (fn x => <x, 0>) : Nat -o Nat & Nat.", "inferred many")
 run("%check (fn x => <0, x>) : Nat -o Nat & Nat.", "inferred many")
 run("%check (fn x => <0, x>) : Nat -> Nat & Nat.")
 run("%check (fn x => add (add 1 x) (add 1 x)) : Nat -o Nat.", "inferred many")
-run("%check (fn x => add x x) : Nat -o Nat.", "inferred many")
+run("%check (fn x => add x x) : Nat -o Nat.", "unavailable at this occurrence")
+# x is gone before the erased argument, but still has its original level.
+run("use : Nat -o pi (0 n : Nat). Nat. %check (fn x y => add (use x x) y) : Nat -o Nat -o Nat.")
+run("use : Nat -o pi (0 n : Nat). Nat. %check (fn x y => add (use x y) x) : Nat -o Nat -o Nat.", "unavailable at this occurrence")
+run("%check (fn x y => <x, y>) : Nat -o Nat -o Nat & Nat.", "different resources")
 run("%check (fn x => 0) : Nat -o Nat.", "inferred 0")
 run("%check (fn x => x) : pi (0 x : Nat). Nat.", "requires 0")
 run("f : Nat -> Nat. %check (fn x => f x) : Nat -o Nat.", "inferred many")
@@ -263,6 +267,11 @@ run(definition.replace("replicate m nil", "replicate n nil"), "erased variable i
 run(definition.replace("replicate m nil", "replicate 3 nil"), "type mismatch")
 assert run(transpose.replace("vec m (vec n a).","vec n (vec m a)."))[-1].endswith("fn x => x")
 run(transpose.replace("(w m : Nat)","(0 m : Nat)"), "unresolved")
+width = transpose.replace("(w m : Nat)", "(1 m : Nat)")
+run(width, "unresolved")
+linear_width = width.replace("(w n : Nat)", "(1 n : Nat)")
+assert run(linear_width)[-1].endswith(" = " + answer)
+run(linear_width.replace("%synth transpose", "transpose").rstrip()[:-1] + " = " + answer + ".")
 run(library.split("replicate :")[0] + "%synth t : "+goal, "unresolved")
 for name in ("fold","replicate","zipWith","nil","cons"):
     before, rest = library.split(name + " :",1)
@@ -386,6 +395,13 @@ run(hypo.replace("B -o A -o E.", "B -o E."),"unresolved")
 run(hypo.replace("C -o D -o E.", "C -> D -o E."),"unresolved")
 run("A : type. B : type. C : type. D : type. %synth compose : (C -o D) -o (B -o C) -o (A -o B) -o A -o D.")
 run("A : type. k : A -o A. %synth impossible : A.", "unresolved")
+# The first B proof uses A, which must be saved for the second argument.
+choice = "A : type. B : type. C : type. E : type. f : A -o B. g : C -o B. "
+assert "pair (g x)" in run(choice+"pair : B -o A -o E. %synth t : C -o A -o E.")[-1]
+assert "<g x, x>" in run(choice+"pair : (B & C) -o A -o E. %synth t : C -o A -o E.")[-1]
+atoms = [f"A{i}" for i in range(9)]
+wide = "".join(f"{a} : type. " for a in atoms)+"E : type. combine : "+" -o ".join(atoms)+" -o E. "
+run(wide+"%synth t : "+" -o ".join(atoms[::2]+atoms[1::2])+" -o E.")
 print("Backward chaining: hypothetical introduction, recursive proofs and exact resource splits passed")
 contra=(examples/"contra.clank").read_text()
 dual=run(contra)

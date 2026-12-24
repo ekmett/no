@@ -1,7 +1,7 @@
 //! Bounded, type-directed synthesis over a document's object declarations.
 //! All candidates are ordinary LF syntax, checked by the same elaborator and
 //! kernel as handwritten definitions. Failure is inconclusive.
-use crate::lf::{Binder, Id, Kernel, Node::*, TYPE};
+use crate::lf::{Binder, Id, Kernel, Node::*, Residual, TYPE};
 use crate::usage::Qty;
 use std::collections::HashSet;
 
@@ -10,7 +10,24 @@ pub struct Suggestion {
     pub text: String,
 }
 
+// At top level limit=0 requires the empty residual. A premise can
+// return outer resources, but must discharge every variable it binds.
+#[derive(Clone, Default)]
+struct Request {
+    limit: usize,
+    skip: Vec<Residual>,
+    exact: Option<Residual>,
+}
+impl Request {
+    fn accepts(&self, rest: &Residual) -> bool {
+        rest.only_before(self.limit)
+            && !self.skip.contains(rest)
+            && self.exact.as_ref().is_none_or(|r| r == rest)
+    }
+}
+
 struct Search<'a> {
+    request: Request,
     k: &'a mut Kernel,
     objects: &'a [Id],
     domains: Vec<Id>,
@@ -21,6 +38,7 @@ struct Search<'a> {
 
 pub fn search(k: &mut Kernel, objects: &[Id], ty: Id) -> Result<Suggestion, String> {
     let mut s = Search {
+        request: Request::default(),
         k,
         objects,
         trace: None,
@@ -39,6 +57,7 @@ pub fn search(k: &mut Kernel, objects: &[Id], ty: Id) -> Result<Suggestion, Stri
 
 pub fn short_trace(k: &mut Kernel, objects: &[Id], ty: Id) -> Result<String, String> {
     let mut s = Search {
+        request: Request::default(),
         k,
         objects,
         domains: Vec::new(),
@@ -56,6 +75,7 @@ pub fn short_trace(k: &mut Kernel, objects: &[Id], ty: Id) -> Result<String, Str
 
 pub fn display(k: &mut Kernel, t: Id) -> Result<String, String> {
     Search {
+        request: Request::default(),
         k,
         objects: &[],
         trace: None,
@@ -111,7 +131,13 @@ impl Search<'_> {
         Ok(self
             .k
             .probe(t, want, &self.domains, &self.grades)?
-            .and_then(|(ty, rest)| if rest.empty() { Some(ty) } else { None }))
+            .and_then(|(ty, rest)| {
+                if self.request.accepts(&rest) {
+                    Some(ty)
+                } else {
+                    None
+                }
+            }))
     }
     fn values(&mut self) -> Vec<Id> {
         let mut atoms = Vec::new();
@@ -200,12 +226,28 @@ impl Search<'_> {
             return Ok(r.map(|t| self.k.lambda(name, t)));
         }
         if let With(a, b) = self.k.node(goal) {
-            // Each side sees exactly the same linear context.
-            if let Some(left) = self.solve(a, true, elim, depth)? {
-                if let Some(right) = self.solve(b, true, elim, depth)? {
-                    return Ok(Some(self.k.push(Pair(left, right))));
+            let original = self.request.clone();
+            loop {
+                let Some(left) = self.solve(a, true, elim, depth)? else {
+                    break;
+                };
+                let Some((_, rest)) = self.k.probe(left, Some(a), &self.domains, &self.grades)?
+                else {
+                    break;
+                };
+                self.request.exact = Some(rest.clone());
+                let right = self.solve(b, true, elim, depth)?;
+                self.request.exact = original.exact.clone();
+                if let Some(r) = right {
+                    self.request = original;
+                    return Ok(Some(self.k.push(Pair(left, r))));
                 }
+                if original.limit == 0 || original.exact.is_some() {
+                    break;
+                }
+                self.request.skip.push(rest);
             }
+            self.request = original;
         }
         if intro {
             if let Some(t) = self.short(goal, &atoms)? {
@@ -226,9 +268,8 @@ impl Search<'_> {
         Ok(None)
     }
 
-    // Match a conclusion, then assign every remaining linear input to
-    // precisely one linear premise. Only the selected inputs are visible
-    // to that premise at grade one. Grade-zero dependencies stay in scope.
+    // A proof prefix determines its own residual. Only backtrack over
+    // residuals that were actually produced by a well-typed premise.
     fn backchain(&mut self, goal: Id, atoms: &[Id], depth: usize) -> Result<Option<Id>, String> {
         let d = self.grades.len();
         for &head in atoms {
@@ -247,57 +288,70 @@ impl Search<'_> {
             let Ok(needs) = crate::elab::premises(self.k, head, ty, goal, &self.domains) else {
                 continue;
             };
-            let linear: Vec<_> = available
-                .iter()
-                .enumerate()
-                .filter(|(_, q)| **q == Qty::One)
-                .map(|(i, _)| i)
-                .collect();
-            let slots: Vec<_> = needs
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| p.0 == Qty::One)
-                .map(|(i, _)| i)
-                .collect();
-            if slots.is_empty() && !linear.is_empty() {
-                continue;
-            }
-            let mut choice = vec![0; linear.len()];
-            loop {
-                self.k.tick()?;
-                let mut t = head;
-                let mut complete = true;
-                for (j, &(_, ty)) in needs.iter().enumerate() {
-                    let mut grades = available.clone();
-                    for (i, &slot) in linear.iter().enumerate() {
-                        if slots[choice[i]] != j {
-                            grades[slot] = Qty::Zero;
-                        }
-                    }
-                    let saved = std::mem::replace(&mut self.grades, grades);
-                    let found = self.solve(ty, true, false, depth - 1);
-                    self.grades = saved;
-                    let Some(arg) = found? else {
-                        complete = false;
-                        break;
-                    };
-                    t = self.k.push(App(t, arg));
-                }
-                if complete && self.test(t, Some(goal))?.is_some() {
-                    return Ok(Some(t));
-                }
-                let mut i = 0;
-                while i < choice.len() && choice[i] + 1 == slots.len() {
-                    choice[i] = 0;
-                    i += 1;
-                }
-                if i == choice.len() {
-                    break;
-                }
-                choice[i] += 1;
+            if let Some(t) = self.route(head, goal, &needs, available, Some(depth - 1))? {
+                return Ok(Some(t));
             }
         }
         Ok(None)
+    }
+
+    // Arrow premises do not depend on their witnesses. Two witnesses that
+    // leave identical resources give exactly the same continuation problem.
+    fn route(
+        &mut self,
+        head: Id,
+        goal: Id,
+        needs: &[(Qty, Id)],
+        available: Vec<Qty>,
+        depth: Option<usize>,
+    ) -> Result<Option<Id>, String> {
+        self.k.tick()?;
+        let Some((&(q, ty), tail)) = needs.split_first() else {
+            return Ok(self.test(head, Some(goal))?.map(|_| head));
+        };
+        let linear = q == Qty::One;
+        let later = tail.iter().any(|&(grade, _)| grade == Qty::One);
+        let mut request = if linear && later {
+            Request {
+                limit: available.len(),
+                ..Request::default()
+            }
+        } else if linear {
+            self.request.clone()
+        } else {
+            Request::default()
+        };
+        let mut local = available.clone();
+        if !linear {
+            for grade in &mut local {
+                if *grade == Qty::One {
+                    *grade = Qty::Zero;
+                }
+            }
+        }
+        loop {
+            let outer = std::mem::replace(&mut self.request, request);
+            let saved = std::mem::replace(&mut self.grades, local.clone());
+            let found = self.solve(ty, depth.is_some(), false, depth.unwrap_or(0));
+            self.grades = saved;
+            request = std::mem::replace(&mut self.request, outer);
+            let Some(arg) = found? else { return Ok(None) };
+            let Some((_, rest)) = self.k.probe(arg, Some(ty), &self.domains, &local)? else {
+                return Ok(None);
+            };
+            let mut next = available.clone();
+            if linear {
+                rest.restrict(&mut next);
+            }
+            let t = self.k.push(App(head, arg));
+            if let Some(proof) = self.route(t, goal, tail, next, depth)? {
+                return Ok(Some(proof));
+            }
+            if !linear || !later || !local.contains(&Qty::One) {
+                return Ok(None);
+            }
+            request.skip.push(rest);
+        }
     }
 
     // Abstract one local index from a first-order result type. If a dependent
@@ -323,7 +377,7 @@ impl Search<'_> {
             let x = self.k.push(Var(i));
             for &f in self.objects {
                 let fx = self.k.push(App(f, x));
-                let Some(ty) = self.test(fx, None)? else {
+                let Some((ty, _)) = self.k.probe(fx, None, &self.domains, &self.grades)? else {
                     continue;
                 };
                 let wh = self.k.whnf(ty)?;
@@ -345,50 +399,42 @@ impl Search<'_> {
                     let hint = self.fresh("i");
                     let motive = self.k.lambda(hint, body);
                     let call = self.k.push(App(fx, motive));
-                    let Some(rest) = self.test(call, None)? else {
+                    let Some((rest, residual)) =
+                        self.k.probe(call, None, &self.domains, &self.grades)?
+                    else {
                         continue;
                     };
-                    // The prefix has consumed all linear inputs. Any remaining
-                    // nondependent premises can use only unrestricted locals.
-                    let saved = self.grades.clone();
-                    for q in &mut self.grades {
-                        if *q == Qty::One {
-                            *q = Qty::Zero;
-                        }
-                    }
-                    let found = self.premises(call, rest, goal)?;
-                    self.grades = saved;
-                    if let Some(t) = found {
-                        if self.test(t, Some(goal))?.is_some() {
-                            return Ok(Some(t));
-                        }
+                    let mut available = self.grades.clone();
+                    residual.restrict(&mut available);
+                    if let Some(t) = self.premises(call, rest, goal, available)? {
+                        return Ok(Some(t));
                     }
                 }
             }
         }
         Ok(None)
     }
-    fn premises(&mut self, mut f: Id, mut ty: Id, goal: Id) -> Result<Option<Id>, String> {
+    fn premises(
+        &mut self,
+        f: Id,
+        mut ty: Id,
+        goal: Id,
+        available: Vec<Qty>,
+    ) -> Result<Option<Id>, String> {
         let mut subgoals = Vec::new();
         loop {
             let t = self.k.whnf(ty)?;
-            let Pi(_, dom, cod, Binder::Arrow) = self.k.node(t) else {
+            let Pi(q, dom, cod, Binder::Arrow) = self.k.node(t) else {
                 if !self.k.equal(t, goal)? {
                     return Ok(None);
                 }
                 break;
             };
-            subgoals.push(dom);
+            subgoals.push((q, dom));
             // Arrow codomains cannot mention their anonymous binder.
             ty = self.k.subst(cod, TYPE)?;
         }
-        for dom in subgoals {
-            let Some(arg) = self.solve(dom, false, false, 0)? else {
-                return Ok(None);
-            };
-            f = self.k.push(App(f, arg));
-        }
-        Ok(Some(f))
+        self.route(f, goal, &subgoals, available, None)
     }
 }
 
@@ -510,6 +556,7 @@ pub fn fill(
     goal: crate::elab::Goal,
 ) -> Result<Option<String>, String> {
     let mut s = Search {
+        request: Request::default(),
         k,
         objects,
         trace: None,
