@@ -87,8 +87,9 @@ fragment](formal/README.md#natural-quantification) now covers natural
 products and bounded counterexamples. Next combine arbitrary type and
 term dependencies, account for conversion by normalization and prove
 subject reduction. The [executable quantitative model](formal/Quantitative.lean)
-derives a usage flow from the evidence and checks the residual. Relate
-its linear slots to the implementation's stable levels and connect
+derives a usage flow from the evidence and checks the residual.
+[The level correspondence](formal/Lexical.lean) relates its linear slots
+to a model of the stable levels used by the implementation. Next connect
 the serialized proof format to explicit evidence. Check positivity,
 the motives of generated eliminators and
 the trusted quotient equations before extending a consistency argument

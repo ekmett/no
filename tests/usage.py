@@ -11,7 +11,7 @@ if len(sys.argv) == 3 and sys.argv[2] == "--stdin":
     # A Lean host may supply the same corpus to a separate Rattle machine.
     corpus = sys.stdin.read().splitlines()
 else:
-    subprocess.run(["lake", "build", "Quantitative"], cwd=formal, check=True,
+    subprocess.run(["lake", "build", "Lexical"], cwd=formal, check=True,
                    stdout=subprocess.DEVNULL)
     corpus = subprocess.check_output(
         ["lake", "env", "lean", "-DwarningAsError=true", "--run", "UsageCases.lean"],
@@ -22,9 +22,11 @@ else:
 prelude = """bind : (nat -o nat) -o nat = fn k => k 0.
 ghost : pi (0 n : nat). nat = fn x => 0.
 reuse : nat -> nat = fn x => x.
+mix : (pi (1 x : nat) (0 t : type) (w y : nat) (0 g : nat) (1 z : nat). nat) -o nat =
+  fn k => k 0 nat 1 2 3.
 """
 outcomes = Counter()
-reasons = ["unused at scope exit", "unavailable at this occurrence",
+reasons = ["erased variable in live term", "unused at scope exit", "unavailable at this occurrence",
            "additive branches leave different resources"]
 
 
@@ -55,6 +57,6 @@ with tempfile.TemporaryDirectory() as directory:
         check(["--verify-proof", proof, claim], verdict, term)
         outcomes[verdict] += 1
 
-assert outcomes == {"accept": 291, "reject": 2571}, outcomes
+assert outcomes == {"accept": 324, "reject": 2638}, outcomes
 print(f"Lean usage: {outcomes['accept']} accepted, {outcomes['reject']} rejected "
       "in both checking and replay")

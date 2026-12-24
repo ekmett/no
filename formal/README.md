@@ -48,18 +48,31 @@ once. The model ignores occurrences inside erased arguments and checks
 unrestricted arguments with an empty outer budget. [Quantitative.lean](Quantitative.lean) computes the
 flow from the checked certificate. It verifies residual balance and
 rules out every closed certificate for `Void`. This executable model
-works on Lean data. Proving correspondence to the production checker's
-stable levels, elaboration and serialized proof terms remains open.
+works on Lean data.
+
+[Levels.lean](Levels.lean) relates the slot budget to the LF checker's
+set of live lexical levels. It represents a set canonically by a descending
+list. Removing the level at depth minus index minus one corresponds to
+clearing its bit. Both executions agree on failure and on the entire
+residual, including under unrestricted arguments with an empty budget.
+[Lexical.lean](Lexical.lean) reinserts erased type binders into the
+term telescope and translates de Bruijn references. It proves equality
+of the two resource checks for every annotated core certificate.
+This proves the representation change in Lean. Rust hash-set operations,
+source elaboration, conversion and serialized proof parsing remain outside
+the correspondence theorem.
 
 After building No, run `python3 tests/usage.py target/release/no` from
 the repository root. [UsageCases.lean](UsageCases.lean) enumerates 2,862
 well-scoped expressions with up to three internal operations under an
-outer linear binder. It constructs an explicit certificate for each,
+outer linear binder. A further 100 expressions interleave two linear
+binders with a type binder, an unrestricted term and an erased term.
+The generator constructs an explicit certificate for each,
 compares the resulting residual with the independent usage model,
 and emits No source paired with the verdict.
 The [test](../tests/usage.py) compares ordinary checking and untrusted
 certificate replay. A parse error or unrelated rejection fails the test.
-For a separate Rattle host, run `lake build Quantitative` and
+For a separate Rattle host, run `lake build Lexical` and
 `lake env lean --run UsageCases.lean` in this directory and supply the
 second command's output to `python3 tests/usage.py bazel-bin/no --stdin`.
 
@@ -275,6 +288,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Kernel.no_large_elimination](Kernel.lean) | In either phase, no modeled rule other than application can return `type` itself. | [Replay tests](../tests/replay.py) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |
+| [No.Levels.same and address](Levels.lean) | Clearing a linear slot and removing its lexical level leave corresponding residuals. | [LF residual](../src/lf.rs) |
+| [No.Levels.accepts_eq and rejects_void](Lexical.lean) | Reinserting erased type binders gives an equivalent checker for the core fragment. | [Generated comparisons](UsageCases.lean) |
 | [No.Quantitative.sound and linear_once](Quantitative.lean) | Accepted evidence has the goal type and balances the computed flow on each path. | [Generated comparisons](UsageCases.lean) |
 | [No.Certification.checked_iff and frequent](Certification.lean) | The scalar and sampled record criteria imply acceptance of the ground decision by the executable quantitative checker. | [Arithmetic certificates](Scalar.lean) |
 | [No.Core.Has.substTy](Core.lean) | Simultaneous type substitution preserves typing under impredicative binders. | [Type parameters](../LF.md#eliminator-result-sorts) |
