@@ -583,7 +583,8 @@ print("NbE: captured levels, skew environments, cuts, quotient execution and wid
 data=(examples/"data.no").read_text()
 assert [s for s in run(data) if s.startswith("ok %norm")] == [
     "ok %norm = on", "ok %norm = ((plus (lit 2)) (lit 1))",
-    "ok %norm = ((((cons nat) 0) 4) (nil nat))"]
+    "ok %norm = ((((cons nat) 0) 4) (nil nat))",
+    "ok %norm = ((((cons nat) 1) 5) ((((cons nat) 0) 4) (nil nat)))"]
 bit=data.split("flip :")[0]
 run(bit+"%check bit_case {nat} : bit -o nat & nat -o nat.")
 run(bit+"%check bit_caseDep : pi (0 p : bit -> type) (1 x : bit). p off & p on -o p x.", "type mismatch")
@@ -612,5 +613,21 @@ assert run(triple+"%norm case cc of aa => 1 | bb => 2 | cc => 3 end : nat.")[-1]
 assert run(data+"%norm rebuild (nil {nat}) : vec 0 nat.")[-1]=="ok %norm = (nil nat)"
 run(data.replace("cons x rest => cons x rest", "cons {T} {K} x rest => cons {T} {K} x rest"))
 run(data.replace("cons x rest => cons x rest", "cons {T} {K} x rest => cons {T} {0} x rest"),"type mismatch")
+induction=(examples/"induction.no").read_text()
+assert run(induction)[-3:]==["ok %norm = 42","ok %norm = 84","ok %check"]
+run(induction.replace("k (add a b)","k (mul a b)"),"type mismatch")
+run(induction.replace("add left right","add left left"),"unavailable")
+run(induction.replace("add left right","eval x"),"unknown LF name eval")
+run(induction.replace("preserves x y h","preserves y x h"),"type mismatch")
+assert "ok executeOK" in run(induction)
+run(induction.replace("fn x => x).\nresultOK", "fn x => add 1 x).\nresultOK"),"type mismatch")
+run(induction+"bad : nat -o expr -o nat = fn k e => expr_ind (fn t => nat) e "
+    "<fn n => add n k,fn x y l r => add l r>.","unavailable")
+run(induction+"bad : expr -o nat = fn e => expr_ind (fn t => nat) e "
+    "<fn n => n,fn x y l r => add (eval x) (add l r)>.","erased variable")
+run(data.replace("cons x ih","cons x tail"),"erased variable")
+run(data+"%norm (fn a x => rebuildAll (cons x (nil {a}))) : pi (0 a : type). a -o vec 1 a.")
+assert run(induction.replace("sum (num 19)",f"sum (num {2**290+19})").replace(")) 84.",f")) {2**291+84}."))[-1]=="ok %check"
+print("Induction: structural proof, indexed tail, erased subtrees, linear hypotheses and wrong compiler rejected")
 print("Data: recursive and indexed families, checked cases, scope, usage and positivity")
 print(f"PASS: {runs} isolated runs")

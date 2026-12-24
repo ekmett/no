@@ -23,6 +23,8 @@ echo "Artifacts in $out"
 
 echo "1. Check indexed data and synthesize a tensor exchange"
 "$NO" examples/data.no
+"$NO" examples/induction.no > "$out/induction.log"
+tail -5 "$out/induction.log"
 "$NO" --proof examples/tensor.no > "$out/tensor.proof"
 "$NO" --verify-proof "$out/tensor.proof" examples/tensor.no
 

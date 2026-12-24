@@ -704,7 +704,7 @@ impl Parser {
         }
         self.expect("%end")?;
         self.expect(".")?;
-        for suffix in ["case", "caseDep"] {
+        for suffix in ["case", "caseDep", "ind"] {
             let short = format!("{}_{}", name, suffix);
             if self.scope.contains_key(&short) || self.rules.contains(&short) {
                 return Err(format!("duplicate LF name {}", short));
@@ -712,7 +712,7 @@ impl Parser {
         }
         k.close_data(family, &ctors)?;
         if !self.prefix.is_empty() {
-            for suffix in ["case", "caseDep"] {
+            for suffix in ["case", "caseDep", "ind"] {
                 let short = format!("{}_{}", name, suffix);
                 self.scope
                     .insert(short.clone(), format!("{}{}", self.prefix, short));

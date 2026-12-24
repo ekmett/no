@@ -65,6 +65,25 @@ with tempfile.TemporaryDirectory() as d:
             assert "source query" in verify(src.replace("_ _ _ _ _ 3 _ 8 5","_ _ _ _ _ 3 3 8 5"),out,reject=True)
         if name=="vector-sudoku":
             verify(src.replace("(digits 5 _ _", "(digits 4 _ _"),out,reject=True)
+    # An erased argument is still checked. The verifier must reject a
+    # function projecting a type out of an impredicative package.
+    hidden="C : type = Not (pi (0 a : type). Not nat). "
+    target="test : pi (0 f : C -> type). nat. %synth t : nat."
+    verify(hidden+target,"t = test (fn c => nat).")
+    bad="t = test (fn c => unpack c (fn a n => a))."
+    assert "expected an object type" in verify(hidden+target,bad,reject=True)
+    assert "expected an object type" in verify(target.replace("C ->","(nat + nat) ->"),
+        "t = test (fn s => cases s (fn x => nat) (fn x => Void)).",reject=True)
+    # Check generated eliminators as well as surface case syntax.
+    data="%data box : type where boxIt : pi (0 a : type). nat -o box. %end. "
+    goal=data+target.replace("C ->","box ->")
+    verify(goal,"t = test (fn p => nat).")
+    for elim in ["case p of boxIt a n => a end",
+                 "case p return (fn x => type) of boxIt a n => a end",
+                 "box_case {type} p (fn a n => a)",
+                 "box_caseDep (fn x => type) p (fn a n => a)",
+                 "box_ind (fn x => type) p (fn a n => a)"]:
+        assert "type mismatch" in verify(goal,f"t = test (fn p => {elim}).",reject=True)
     src="p : nat -> nat -> type. a : p 1 1. b : p 1 2. %query p ?x ?x."
     verify(src,"%check a : p 1 1.")
     verify(src,"%check b : p 1 2.",reject=True)

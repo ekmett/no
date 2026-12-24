@@ -1,11 +1,13 @@
-//! One-layer elimination for closed, directly recursive LF families.
+//! One-layer elimination and structural induction for direct recursion.
 //! The elaborator builds ordinary applications, lambdas and additive
 //! pairs. Only saturated eliminations on a known constructor reduce.
 use super::*;
 
 #[derive(Clone)]
 pub struct Constructor {
-    pub cases: [Id; 2],
+    pub cases: [Id; 3],
+    // Field number and the family indices in the preceding field context.
+    pub recursive: Vec<(usize, Vec<Id>)>,
     pub position: usize,
     pub count: usize,
     pub implicit: Vec<bool>,
@@ -88,25 +90,28 @@ impl Kernel {
             for &t in &values {
                 self.free_of(t, family)?;
             }
-            for &(_, a, _) in &fields {
+            let mut recursive = Vec::new();
+            for (i, &(_, a, _)) in fields.iter().enumerate() {
                 let (h, args) = spine(self, a);
                 if h == family && args.len() == n {
-                    for x in args {
+                    for &x in &args {
                         self.free_of(x, family)?;
                     }
+                    recursive.push((i, args));
                 } else {
                     self.free_of(a, family)?;
                 }
             }
-            rows.push((c, fields, values));
+            rows.push((c, fields, values, recursive));
         }
         let subject = self.apply_vars(family, n, 0);
-        let mut cases = [0; 2];
+        let mut cases = [0; 3];
         for (dependent, slot) in cases.iter_mut().enumerate() {
             let dep = dependent != 0;
+            let induction = dependent == 2;
             // P, the family indices and the scrutinee surround each arm.
             let mut arms = None;
-            for (c, fields, values) in rows.iter().rev() {
+            for (c, fields, values, recursive) in rows.iter().rev() {
                 let mut arm = self.push(Var(n + 1 + fields.len()));
                 if dep {
                     for &idx in values {
@@ -115,7 +120,27 @@ impl Kernel {
                     let value = self.apply_vars(*c, fields.len(), 0);
                     arm = self.push(App(arm, value));
                 }
-                for &(q, a, vis) in fields.iter().rev() {
+                // Keep each recursive input available only in types.
+                // Its induction hypothesis inherits the original grade.
+                if induction {
+                    for (i, indices) in recursive.iter().rev() {
+                        let mut ih = self.push(Var(n + 1 + fields.len()));
+                        for &idx in indices {
+                            let arg = self.weaken(idx, fields.len() - i)?;
+                            ih = self.push(App(ih, arg));
+                        }
+                        let x = self.push(Var(fields.len() - i - 1));
+                        ih = self.push(App(ih, x));
+                        let cod = self.weaken(arm, 1)?;
+                        arm = self.push(Pi(fields[*i].0, ih, cod, Binder::Arrow));
+                    }
+                }
+                for (i, &(q, a, vis)) in fields.iter().enumerate().rev() {
+                    let q = if induction && recursive.iter().any(|r| r.0 == i) {
+                        Qty::Zero
+                    } else {
+                        q
+                    };
                     let binder = if dep || vis == Binder::Implicit {
                         Binder::Named(self.remember_name("field".to_string()))
                     } else {
@@ -135,7 +160,9 @@ impl Kernel {
                 let x = self.push(Var(1));
                 result = self.push(App(result, x));
             }
-            let handlers = self.push(Pi(Qty::One, arms.unwrap(), result, Binder::Arrow));
+            // Induction invokes the algebra at multiple nodes.
+            let grade = if induction { Qty::Many } else { Qty::One };
+            let handlers = self.push(Pi(grade, arms.unwrap(), result, Binder::Arrow));
             let scrut = Binder::Named(self.remember_name("scrutinee".to_string()));
             let mut ty = self.push(Pi(Qty::One, subject, handlers, scrut));
             let mut motive = if dep {
@@ -157,15 +184,16 @@ impl Kernel {
             };
             ty = self.push(Pi(Qty::Zero, motive, ty, vis));
             self.check_closed(ty, TYPE, false)?;
-            let suffix = if dep { "caseDep" } else { "case" };
+            let suffix = ["case", "caseDep", "ind"][dependent];
             *slot = self.declare(&format!("{}_{}", name, suffix), ty, None)?;
             self.eliminators.insert(*slot, n + 1);
         }
-        for (position, (c, fields, _)) in rows.into_iter().enumerate() {
+        for (position, (c, fields, _, recursive)) in rows.into_iter().enumerate() {
             self.constructors.insert(
                 c,
                 Constructor {
                     cases,
+                    recursive,
                     position,
                     count: ctors.len(),
                     implicit: fields.iter().map(|f| f.2 == Binder::Implicit).collect(),
@@ -196,6 +224,7 @@ impl Kernel {
             return Ok(None);
         }
         let (position, count) = (info.position, info.count);
+        let recursive = (head == info.cases[2]).then(|| info.recursive.clone());
         let mut h = handlers;
         for _ in 0..position {
             h = self.push(Proj(false, h));
@@ -203,8 +232,23 @@ impl Kernel {
         if position + 1 < count {
             h = self.push(Proj(true, h));
         }
-        for x in args {
+        for &x in &args {
             h = self.push(App(h, x));
+        }
+        if let Some(fields) = recursive {
+            for (i, indices) in fields {
+                let mut recur = self.push(App(head, params[0]));
+                for mut ty in indices {
+                    for j in (0..i).rev() {
+                        let actual = self.weaken(args[j], j)?;
+                        ty = self.subst(ty, actual)?;
+                    }
+                    recur = self.push(App(recur, ty));
+                }
+                let on_child = self.push(App(recur, args[i]));
+                let result = self.push(App(on_child, handlers));
+                h = self.push(App(h, result));
+            }
         }
         Ok(Some(h))
     }

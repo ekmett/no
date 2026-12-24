@@ -17,6 +17,15 @@
 | Sudoku uniqueness | Exact-cover tree | All completions agree, all are impossible, or two explicit grids differ. |
 | Forced-move Sudoku uniqueness | Winterfell proof | The published grid is valid and every blank follows from the clues by forcing alone. |
 
+## Kernel compatibility
+
+Recheck LF certificates accepted by builds before
+[ac3b4b3](https://github.com/ekmett/no/commit/ac3b4b34efd78de7c07aaa72f93fa23700158699).
+Those builds allowed large elimination through `unpack` and `cases`.
+That can invalidate the logical claim even if an earlier verifier accepted
+the certificate. [Regression tests](tests/replay.py) check the boundary
+in the verifier as well as in ordinary typechecking.
+
 ## Replaying a synthesis result
 
 ```sh

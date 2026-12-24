@@ -63,6 +63,7 @@ no=bazel-bin/no
 
 ```sh
 "$no" examples/data.no
+"$no" examples/induction.no
 "$no" examples/imports.no
 "$no" examples/inline.no
 "$no" --draw --adaptive --trace-draws examples/bits.no
@@ -83,6 +84,7 @@ LF terms for replay.
 
 - [Relational programs](RELATIONS.md) covers executable signatures, queries, arithmetic and sharing.
 - [Runtime specialization](JIT.md) explains how the Sudoku example gets permutation propagation.
+- [The structural compiler proof](examples/induction.no) uses the generated induction rule to lift compilation through equality of observations.
 - [Behavioral quotients](LF.md#refinement-and-behavioral-quotients) includes a checked compiler law for all linear continuations.
 - [Data and case analysis](LF.md#data-declarations-and-case-analysis) shows generated eliminators for recursive and indexed families.
 - [Quantitative LF](LF.md) covers implicit arguments, term synthesis, usage annotations and refutations.

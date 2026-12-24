@@ -31,3 +31,9 @@ rebuild : vec N A -o vec N A = fn xs =>
     | cons x rest => cons x rest
   end.
 %norm rebuild (cons 4 nil) : vec 1 nat.
+
+# A structural fold receives the entire already rebuilt tail.
+rebuildAll : vec N A -o vec N A = fn xs =>
+  vec_ind (fn n a original => vec n a) xs
+    <fn a => nil, fn a n x tail ih => cons x ih>.
+%norm rebuildAll (cons 5 (cons 4 nil)) : vec 2 nat.

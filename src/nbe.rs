@@ -10,6 +10,7 @@ type Env = usize;
 #[derive(Clone, Copy)]
 enum Value {
     Lazy(Id, Env),
+    LazyApp(V, V),
     Atom(Id),
     Nat(Word),
     Decide,
@@ -126,9 +127,13 @@ impl<'a> Eval<'a> {
         self.alloc(Value::Lazy(x, e))
     }
     fn force(&mut self, v: V) -> Step<Value> {
-        if let Value::Lazy(t, e) = self.vals[v] {
-            let x = self.eval(t, e)?;
-            self.vals[v] = x;
+        match self.vals[v] {
+            Value::Lazy(t, e) => self.vals[v] = self.eval(t, e)?,
+            Value::LazyApp(f, x) => {
+                self.k.tick()?;
+                self.vals[v] = self.apply(f, x)?;
+            }
+            _ => (),
         }
         Ok(self.vals[v])
     }
@@ -294,7 +299,9 @@ impl<'a> Eval<'a> {
     fn case_step(&mut self, mut prefix: V, mut subject: V, mut h: V) -> Step<Option<Value>> {
         use Value::*;
         let mut arity = 0;
-        while let App(f, _) = self.vals[prefix] {
+        let mut motive = None;
+        while let App(f, arg) = self.vals[prefix] {
+            motive = Some(arg);
             prefix = f;
             arity += 1;
         }
@@ -320,6 +327,8 @@ impl<'a> Eval<'a> {
             return Ok(None);
         }
         let (pos, count) = (info.position, info.count);
+        let recursive = (head == info.cases[2]).then(|| info.recursive.clone());
+        let handlers = h;
         for step in 0..=pos {
             if step == count - 1 {
                 break;
@@ -336,9 +345,31 @@ impl<'a> Eval<'a> {
                 _ => self.alloc(Proj(left, h)),
             };
         }
-        for x in fields.into_iter().rev() {
+        fields.reverse();
+        for &x in &fields {
             let next = self.apply(h, x)?;
             h = self.alloc(next);
+        }
+        if let Some(children) = recursive {
+            let mut env = 0;
+            let mut bound = 0;
+            for (i, indices) in children {
+                while bound < i {
+                    env = self.cons(fields[bound], env);
+                    bound += 1;
+                }
+                // The head cannot reduce until every argument, including
+                // the algebra, is present. Suspend that final application.
+                let mut recur = self.alloc(App(prefix, motive.unwrap()));
+                for idx in indices {
+                    let arg = self.delay(idx, env);
+                    recur = self.alloc(App(recur, arg));
+                }
+                let on_child = self.alloc(App(recur, fields[i]));
+                let ih = self.alloc(LazyApp(on_child, handlers));
+                let next = self.apply(h, ih)?;
+                h = self.alloc(next);
+            }
         }
         Ok(Some(self.force(h)?))
     }
@@ -411,7 +442,7 @@ impl<'a> Eval<'a> {
         use Value::*;
         self.k.tick()?;
         let term = match self.force(v)? {
-            Lazy(..) => unreachable!(),
+            Lazy(..) | LazyApp(..) => unreachable!(),
             Atom(i) => return Ok(i),
             Nat(x) => Node::Num(x),
             Decide => Node::Decide,

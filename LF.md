@@ -175,8 +175,50 @@ for example `cons {T} {K} x rest`. Every field keeps its declared grade.
 Each branch receives the same residual after consuming the scrutinee.
 A case must cover every constructor exactly once, including at a
 specialized index. Parenthesize compound scrutinees and motives.
-The current rules provide case analysis. Induction, recursive definitions
-and elimination of impossible indexed branches require further rules.
+### Structural induction
+
+Each family also gets a structural eliminator. The [compiler example](examples/induction.no)
+uses these signatures, with the following generated type for `expr_ind`.
+
+```
+%data expr : type where
+  num : nat -> expr.
+  sum : expr -o expr -o expr.
+%end.
+
+expr_ind : pi (0 p : pi (0 x : expr). type) (1 e : expr).
+  ((pi (w n : nat). p (num n)) &
+   (pi (0 x y : expr). p x -o p y -o p (sum x y))) -> p e.
+```
+
+The signature for `expr_ind` is shown for reference. The declaration
+block installs it automatically. For each recursive field, the original
+child is available at quantity zero in the handler. Its induction
+hypothesis has the field's original quantity. The hypotheses follow the
+constructor fields in declaration order. For indexed families the motive
+receives the indices of each particular child. The last check in
+[data.no](examples/data.no) rebuilds a vector this way.
+
+The algebra is unrestricted because the evaluator may invoke it many
+times. It can introduce fresh linear arguments on each call. It cannot
+capture an outside linear value. In contrast, one-layer `case` uses its
+handler tuple once. Substitution and NbE both recurse only on direct
+constructor children. NbE suspends each recursive application until its
+result is demanded.
+
+```
+eval : expr -o nat = fn e =>
+  expr_ind (fn t => nat) e
+    <fn n => n, fn x y left right => add left right>.
+```
+
+With a constant motive this is a fold. With `correct` as the motive it
+proves the compiler law for all expressions and linear continuations.
+The example then lifts compilation through a quotient by evaluation and
+checks `executeOK`. Compare the earlier [Church encoding](examples/reflection.no),
+which carries a separate construction witness. The target here is a
+continuation language. General recursive definitions and elimination of
+impossible indexed branches are still open.
 
 ## Inferred LF parameters
 
