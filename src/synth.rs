@@ -2,6 +2,7 @@
 //! All candidates are ordinary LF syntax, checked by the same elaborator and
 //! kernel as handwritten definitions. Failure is inconclusive.
 use crate::decoder::{Decoder, Walk};
+use crate::elab::{Argument, Premise};
 use crate::lf::{Binder, Id, Kernel, Node::*, Residual, TYPE};
 use crate::number::Pool;
 use crate::usage::Qty;
@@ -41,7 +42,7 @@ fn label(k: &Kernel, names: &[String], mut t: Id) -> String {
 
 struct Plan {
     head: Id,
-    needs: Vec<(Qty, Id)>,
+    needs: Vec<Premise>,
     available: Vec<Qty>,
     depth: Option<usize>,
 }
@@ -210,14 +211,14 @@ impl Search<'_> {
                 }
             }))
     }
-    fn values(&mut self) -> Vec<Id> {
+    fn values(k: &mut Kernel, grades: &[Qty], objects: &[Id]) -> Vec<Id> {
         let mut atoms = Vec::new();
-        for (j, &q) in self.grades.iter().rev().enumerate() {
+        for (j, &q) in grades.iter().rev().enumerate() {
             if q != Qty::Zero {
-                atoms.push(self.k.push(Var(j)));
+                atoms.push(k.push(Var(j)));
             }
         }
-        atoms.extend_from_slice(self.objects);
+        atoms.extend_from_slice(objects);
         atoms
     }
     // Try neutral terms by increasing application count. The linear checker
@@ -331,7 +332,7 @@ impl Search<'_> {
         depth: usize,
     ) -> Result<Option<Id>, String> {
         let goal = self.k.whnf(ty)?;
-        let atoms = self.values();
+        let atoms = Self::values(self.k, &self.grades, self.objects);
         if !intro {
             if let Some(t) = self.short(goal, &atoms)? {
                 return Ok(Some(t));
@@ -465,6 +466,11 @@ impl Search<'_> {
             let Ok(needs) = crate::elab::premises(self.k, head, ty, goal, &self.domains) else {
                 continue;
             };
+            if !needs.iter().any(|p| p.grade == Qty::One)
+                && available[self.request.limit..].contains(&Qty::One)
+            {
+                continue;
+            }
             if self.address.is_some() {
                 choices.push(Plan {
                     head,
@@ -485,16 +491,82 @@ impl Search<'_> {
         &mut self,
         head: Id,
         goal: Id,
-        needs: &[(Qty, Id)],
+        needs: &[Premise],
         available: Vec<Qty>,
         depth: Option<usize>,
     ) -> Result<Option<Id>, String> {
         self.k.tick()?;
-        let Some((&(q, ty), tail)) = needs.split_first() else {
+        let Some((
+            &Premise {
+                grade: q,
+                domain: ty,
+                argument,
+            },
+            tail,
+        )) = needs.split_first()
+        else {
             return Ok(self.test(head, Some(goal))?.map(|_| head));
         };
+        if let Argument::Fixed(arg) = argument {
+            // Checking the assembled spine validates erased and unrestricted
+            // arguments. Only the linear case changes the next residual.
+            let mut next = available;
+            if q == Qty::One {
+                let Some((_, rest)) = self.k.probe(arg, Some(ty), &self.domains, &next)? else {
+                    return Ok(None);
+                };
+                rest.restrict(&mut next);
+            }
+            let t = self.k.push(App(head, arg));
+            return self.route(t, goal, tail, next, depth);
+        }
+        if let Argument::Choose(m) = argument {
+            // Different witnesses can induce different types even when they
+            // leave identical residuals. Keep each atomic candidate distinct.
+            let mut local = available.clone();
+            for grade in &mut local {
+                if q == Qty::Zero {
+                    *grade = Qty::Many;
+                } else if q == Qty::Many && *grade == Qty::One {
+                    *grade = Qty::Zero;
+                }
+            }
+            let atoms = Self::values(self.k, &local, self.objects);
+            let mut options = Vec::new();
+            for arg in atoms {
+                if let Some((_, rest)) = self.k.probe(arg, Some(ty), &self.domains, &local)? {
+                    options.push((arg, rest));
+                }
+            }
+            if options.is_empty() {
+                return Ok(None);
+            }
+            if let Some((decoder, pool)) = &mut self.address {
+                let Some(i) = decoder.select(options.len(), pool, |j| {
+                    label(self.k, &self.names, options[j].0)
+                }) else {
+                    return Ok(None);
+                };
+                options.swap(0, i);
+                options.truncate(1);
+            }
+            for (arg, rest) in options {
+                let mut next = available.clone();
+                if q == Qty::One {
+                    rest.restrict(&mut next);
+                }
+                let witness =
+                    crate::elab::in_context(self.k, &HashSet::new(), arg, Some(ty), &self.domains)?;
+                let following = crate::elab::instantiate(self.k, &self.domains, m, witness, tail)?;
+                let t = self.k.push(App(head, arg));
+                if let Some(proof) = self.route(t, goal, &following, next, depth)? {
+                    return Ok(Some(proof));
+                }
+            }
+            return Ok(None);
+        }
         let linear = q == Qty::One;
-        let later = tail.iter().any(|&(grade, _)| grade == Qty::One);
+        let later = tail.iter().any(|p| p.grade == Qty::One);
         let mut request = if linear && later {
             Request {
                 limit: available.len(),
@@ -615,7 +687,11 @@ impl Search<'_> {
                 }
                 break;
             };
-            subgoals.push((q, dom));
+            subgoals.push(Premise {
+                grade: q,
+                domain: dom,
+                argument: Argument::Search,
+            });
             // Arrow codomains cannot mention their anonymous binder.
             ty = self.k.subst(cod, TYPE)?;
         }

@@ -12,6 +12,7 @@ period. Use `#` for comments.
 | `%synth f : A.` | Find a checked definition for the goal type |
 | `%use foundation.` | Load the bundled equality, refinement and quotient interface |
 | `%check t : A.` | Check an explicit term |
+| `%norm t : A.` | Check a term and read back its normal form |
 | `%find h through n : A.` | Search for and check a natural counterexample |
 | `%query goal.` | Search the executable fragment |
 | `%query all goal.` | Enumerate ground answers |
@@ -237,6 +238,28 @@ test interprets the suggested term using standard right fold, replication
 and pointwise application on 64 shapes. The type records shape and usage.
 Element order additionally depends on the chosen operations and their laws.
 
+### Dependent premises
+
+A named parameter can be determined by the conclusion.
+[An indexed rule](examples/dependent.clank) has the following type.
+
+```
+build : pi (1 n : Nat). P n -o Q n -o R n.
+```
+
+Given the goal `R n`, search supplies the explicit argument `n` and
+consumes it. The remaining goals are `P n` and `Q n`. Both types still
+refer to the same level. The resulting term is `build n p q`.
+
+When a named parameter affects only later domains, search tries atomic
+witnesses from the signature and context. [An example](examples/choose.clank)
+requires `P x` and `Q x` for the same erased `x`. Both `a` and `b` leave the
+same residual, but only `b` leads to a proof. Each witness therefore gets
+its own branch. Try `clank --bits 0 examples/choose.clank` and
+`clank --proof --bits 1 examples/choose.clank`. The former fails and the
+latter returns `example = mk b pb qb.` The checker validates the entire
+application after substitution.
+
 ## Addressing synthesis choices
 
 A file ending in one `%synth` after declarations can also use the
@@ -439,7 +462,7 @@ on code quotiented by observable evaluation, as in [Elkins's talk](https://www.y
 ## Remaining work
 
 - Extend higher-order patterns to handle flexible pairs and pruning.
-  Extend residual search to dependent premises.
+  Extend dependent witness search beyond local and declared atoms.
 - Extend the [language server](EDITOR.md) with incremental rechecking,
   error recovery, cancellation and linked solutions to multiple holes.
 - Extend structural contraposition to dependent binders and complete the

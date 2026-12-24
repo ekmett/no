@@ -402,6 +402,22 @@ assert "<g x, x>" in run(choice+"pair : (B & C) -o A -o E. %synth t : C -o A -o 
 atoms = [f"A{i}" for i in range(9)]
 wide = "".join(f"{a} : type. " for a in atoms)+"E : type. combine : "+" -o ".join(atoms)+" -o E. "
 run(wide+"%synth t : "+" -o ".join(atoms[::2]+atoms[1::2])+" -o E.")
+dep=(examples/"dependent.clank").read_text()
+assert run(dep)[-1].endswith("build n p q")
+run(dep.replace("Q n)","Q 0)"),"unresolved")
+run(dep.replace("(1 n : Nat) (1 p", "(0 n : Nat) (1 p"),"unresolved")
+run(dep.replace("P n -o Q n", "P n -> Q n"),"unresolved")
+run(dep.replace("(1 n : Nat)","(0 n : Nat)"))
+run(dep.replace("(1 n : Nat)","(w n : Nat)"))
+run(dep.replace("P n -o Q n -o R n", "P n -o Q n -o R (add n 1)").replace("Q n). R n", "Q n). R (add n 1)"))
+# A left-over choice of erased argument has identical resources in
+# both branches, but only one choice makes the rest of the type work.
+exists=(examples/"choose.clank").read_text()
+assert run(exists)[-1].endswith("mk b pb qb")
+run(exists.replace("pb : P b.", "pa : P a."),"unresolved")
+# Move a local under another binder in a later argument type.
+run("A : type. P : A -> A -> type. E : type. go : pi (1 x : A). (pi (0 y : A). P x y) -o E. "
+    "%synth go2 : pi (1 x : A). (pi (0 z : A). P x z) -o E.")
 print("Backward chaining: hypothetical introduction, recursive proofs and exact resource splits passed")
 contra=(examples/"contra.clank").read_text()
 dual=run(contra)

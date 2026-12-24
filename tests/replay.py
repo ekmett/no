@@ -30,7 +30,7 @@ def verify(src, text, *opts, reject=False):
 
 with tempfile.TemporaryDirectory() as d:
     claim, proof = Path(d)/"original.clank", Path(d)/"evidence.txt"
-    for name in ["transpose", "refute", "contra", "hypothetical", "sudoku", "vector-sudoku"]:
+    for name in ["transpose", "refute", "contra", "hypothetical", "sudoku", "vector-sudoku", "choose", "dependent"]:
         src = (examples/(name+".clank")).read_text()
         out = run(src,"--proof")
         assert verify(src,out).startswith("verified ")

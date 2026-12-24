@@ -40,6 +40,22 @@ struct Elab<'a> {
     holes: HashMap<Id, Hole>,
 }
 
+impl<'a> Elab<'a> {
+    fn new(k: &'a mut Kernel, written: &'a HashSet<Id>, locals: &[Id], focus: Option<Id>) -> Self {
+        Self {
+            k,
+            written,
+            focus,
+            locals: locals.to_vec(),
+            holes: HashMap::new(),
+            scope: Vec::new(),
+            weights: HashMap::new(),
+            enclosing: Vec::new(),
+            goal: None,
+        }
+    }
+}
+
 pub fn elaborate(
     k: &mut Kernel,
     written: &HashSet<Id>,
@@ -56,17 +72,7 @@ pub fn in_context(
     expected: Option<Id>,
     locals: &[Id],
 ) -> Result<Id, String> {
-    let mut e = Elab {
-        k,
-        written,
-        locals: locals.to_vec(),
-        holes: HashMap::new(),
-        focus: None,
-        scope: Vec::new(),
-        weights: HashMap::new(),
-        enclosing: Vec::new(),
-        goal: None,
-    };
+    let mut e = Elab::new(k, written, locals, None);
     let (v, _) = e.term(term, expected)?;
     if e.holes.is_empty() {
         return Ok(v);
@@ -83,17 +89,7 @@ pub fn inspect(
     ty: Id,
     marker: Id,
 ) -> Result<Goal, String> {
-    let mut e = Elab {
-        k,
-        written,
-        locals: Vec::new(),
-        holes: HashMap::new(),
-        focus: Some(marker),
-        scope: Vec::new(),
-        weights: HashMap::new(),
-        enclosing: Vec::new(),
-        goal: None,
-    };
+    let mut e = Elab::new(k, written, &[], Some(marker));
     let (term, _) = e.term(t, Some(ty))?;
     let mut g = e
         .goal
@@ -610,6 +606,20 @@ impl Elab<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum Argument {
+    Search,
+    Fixed(Id),
+    Choose(Id),
+}
+
+#[derive(Clone, Copy)]
+pub struct Premise {
+    pub grade: Qty,
+    pub domain: Id,
+    pub argument: Argument,
+}
+
 // Work backwards from the conclusion of a potential proof constructor.
 // All inserted arguments have to be determined by the goal before any
 // subgoals are exposed. Leftover equations skip this candidate.
@@ -619,19 +629,9 @@ pub fn premises(
     ty: Id,
     goal: Id,
     locals: &[Id],
-) -> Result<Vec<(crate::usage::Qty, Id)>, String> {
+) -> Result<Vec<Premise>, String> {
     let written = HashSet::new();
-    let mut e = Elab {
-        k,
-        written: &written,
-        locals: locals.to_vec(),
-        holes: HashMap::new(),
-        focus: None,
-        scope: Vec::new(),
-        weights: HashMap::new(),
-        enclosing: Vec::new(),
-        goal: None,
-    };
+    let mut e = Elab::new(k, &written, locals, None);
     let d = locals.len();
     let mut t = ty;
     let mut pos = 0;
@@ -643,10 +643,22 @@ pub fn premises(
         let arg = match vis {
             Binder::Implicit => e.fresh(head, pos),
             Binder::Arrow => {
-                needs.push((q, a));
+                needs.push(Premise {
+                    grade: q,
+                    domain: a,
+                    argument: Argument::Search,
+                });
                 TYPE
             }
-            Binder::Named(_) => return Err("dependent premise".to_string()),
+            Binder::Named(_) => {
+                let m = e.fresh(head, pos);
+                needs.push(Premise {
+                    grade: q,
+                    domain: a,
+                    argument: Argument::Choose(m),
+                });
+                m
+            }
         };
         t = e.k.subst(b, arg)?;
     }
@@ -658,8 +670,72 @@ pub fn premises(
     if !e.k.equal_at(result, goal, d)? {
         return Err("different conclusion".to_string());
     }
-    for (_, a) in &mut needs {
-        *a = e.copy(*a, d, d, None, true)?;
+    for step in &mut needs {
+        step.domain = e.copy(step.domain, d, d, None, true)?;
+        if let Argument::Choose(m) = step.argument {
+            if e.holes[&m].solution.is_some() {
+                step.argument = Argument::Fixed(e.copy(m, d, d, None, true)?);
+            } else {
+                // Rigid placeholder in subsequent domains. It is local to
+                // this plan and must be instantiated before checking them.
+                e.holes.remove(&m);
+            }
+        }
+    }
+    // An explicit but nondependent pi supports ordinary proof search.
+    for i in 0..needs.len() {
+        if let Argument::Choose(m) = needs[i].argument {
+            let mut used = false;
+            for later in &needs[i + 1..] {
+                if mentions(e.k, later.domain, m)? {
+                    used = true;
+                    break;
+                }
+            }
+            if !used {
+                needs[i].argument = Argument::Search;
+            }
+        }
+    }
+    Ok(needs)
+}
+
+fn mentions(k: &mut Kernel, t: Id, m: Id) -> Result<bool, String> {
+    k.tick()?;
+    Ok(match k.node(t) {
+        Symbol(_) => t == m,
+        App(x, y) | Pi(_, x, y, _) | With(x, y) | Pair(x, y) | Counter(x, y) | Cut(x, y) => {
+            mentions(k, x, m)? || mentions(k, y, m)?
+        }
+        Lam(_, x) | Proj(_, x) | Inj(_, x) | Not(x) => mentions(k, x, m)?,
+        Cases(x, y, z) => mentions(k, x, m)? || mentions(k, y, m)? || mentions(k, z, m)?,
+        _ => false,
+    })
+}
+
+// Use the same capture-avoiding substitution as implicit elaboration.
+// The witness is elaborated at its original depth before it can move
+// beneath fresh binders in the remaining premise types.
+pub fn instantiate(
+    k: &mut Kernel,
+    locals: &[Id],
+    marker: Id,
+    witness: Id,
+    tail: &[Premise],
+) -> Result<Vec<Premise>, String> {
+    let written = HashSet::new();
+    let d = locals.len();
+    let mut e = Elab::new(k, &written, locals, None);
+    e.holes.insert(
+        marker,
+        Hole {
+            depth: d,
+            solution: Some(witness),
+        },
+    );
+    let mut needs = tail.to_vec();
+    for step in &mut needs {
+        step.domain = e.copy(step.domain, d, d, None, true)?;
     }
     Ok(needs)
 }

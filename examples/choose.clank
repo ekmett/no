@@ -1,0 +1,11 @@
+# Both choices leave the same residual. Only b has the required proofs.
+A : type.
+a : A.
+b : A.
+P : A -> type.
+Q : A -> type.
+R : type.
+pb : P b.
+qb : Q b.
+mk : pi (0 x : A). P x -o Q x -o R.
+%synth example : R.

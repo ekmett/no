@@ -95,6 +95,12 @@ with tempfile.TemporaryDirectory() as directory:
     prefix,l,r,v=interval(answer)
     assert r==1 and r-l==Fraction(1,3**170) and v.split()[1:]==["3"]*170
     assert len(prefix)==(3**170).bit_length()
+    dep=(examples/"dependent.clank").read_text()
+    assert run(dep,"--proof","--bits","-")==run(dep,"--proof")
+    exists=(examples/"choose.clank").read_text()
+    assert run(exists,"--bits","0")==["0 [0/2, 1/2) no_answer"]
+    assert run(exists,"--proof","--weight","b=3","--bits","1")==["example = mk b pb qb."]
+    assert run(exists,"--proof","--luby","64")==run(exists,"--proof")
     exchange=(examples/"exchange.clank").read_text()
     assert run(exchange,"--bits","-")==["- [0/1, 1/1) need_bit 2"]
     assert run(exchange,"--bit-depth","0")==["depth_exhausted"]
