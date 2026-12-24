@@ -22,6 +22,15 @@ vim.api.nvim_create_autocmd("FileType", {
 })
 ```
 
+## Inferred parameters
+
+Hover over a declaration or its uses to see the implicit parameters
+inferred from free uppercase names. Hover over a parameter to see its
+type and grade. Its first occurrence serves as the definition site for
+references, highlighting and rename. The action **Make inferred parameters
+explicit** inserts the corresponding products and any outer lambdas.
+Formatting preserves the choice of implicit or explicit syntax.
+
 ## Checked edits
 
 Try [transpose](examples/transpose.clank). Request a code action on

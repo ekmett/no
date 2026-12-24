@@ -41,6 +41,7 @@ struct Elab<'a> {
     holes: HashMap<Id, Hole>,
     pending: Vec<(Id, Id, usize)>,
     solved: usize,
+    parameters: HashMap<Id, Id>,
 }
 
 impl<'a> Elab<'a> {
@@ -54,6 +55,7 @@ impl<'a> Elab<'a> {
             holes: HashMap::new(),
             pending: Vec::new(),
             solved: 0,
+            parameters: HashMap::new(),
             scope: Vec::new(),
             weights: HashMap::new(),
             enclosing: Vec::new(),
@@ -508,6 +510,7 @@ impl Elab<'_> {
             }
         }
         let (v, ty) = match self.k.node(t) {
+            Symbol(_) if self.parameters.contains_key(&t) => (t, self.parameters[&t]),
             App(_, _) | Var(_) | Const => self.spine(t, want)?,
             Lam(name, b) => {
                 let Some(Pi(q, a, c, _)) = want.map(|x| self.k.node(x)) else {
@@ -530,9 +533,9 @@ impl Elab<'_> {
                 (lambda, want.unwrap())
             }
             Pi(q, a, b, vis) => {
-                let (dom, _) = self.term(a, None)?;
+                let (dom, _) = self.term(a, self.parameters.contains_key(&a).then_some(TYPE))?;
                 self.locals.push(dom);
-                let (cod, sort) = self.term(b, None)?;
+                let (cod, sort) = self.term(b, self.parameters.contains_key(&b).then_some(TYPE))?;
                 self.locals.pop();
                 (self.k.push(Pi(q, dom, cod, vis)), sort)
             }
@@ -817,4 +820,63 @@ pub fn instantiate(
         step.domain = e.copy(step.domain, d, d, None, true)?;
     }
     Ok(needs)
+}
+
+// Resolve free uppercase names as rigid parameters, each with its own
+// unknown type. Generalize in dependency order, breaking ties by first
+// occurrence. Markers and type metavariables disappear before checking.
+pub fn generalize(
+    k: &mut Kernel,
+    written: &HashSet<Id>,
+    raw: Id,
+    free: &[(Id, usize)],
+) -> Result<(Id, Vec<(usize, Id)>), String> {
+    let mut e = Elab::new(k, written, &[], None);
+    for &(m, _) in free {
+        let ty = e.fresh(m, 1);
+        e.parameters.insert(m, ty);
+    }
+    let expected = e.parameters.contains_key(&raw).then_some(TYPE);
+    let (t, _) = e.term(raw, expected)?;
+    let mut pending = Vec::new();
+    for &(m, token) in free {
+        let ty = e.parameters[&m];
+        if e.holes[&ty].solution.is_none() {
+            return Err(format!("cannot infer type of {}", e.k.render(m, 1)));
+        }
+        pending.push((m, token, e.copy(ty, 0, 0, None, true)?));
+    }
+    let t = e.copy(t, 0, 0, None, true)?;
+    e.holes.clear();
+    let mut params = Vec::new();
+    while !pending.is_empty() {
+        let mut pick = None;
+        'candidate: for (i, &(_, _, domain)) in pending.iter().enumerate() {
+            for &(m, _, _) in &pending {
+                if mentions(e.k, domain, m)? {
+                    continue 'candidate;
+                }
+            }
+            pick = Some(i);
+            break;
+        }
+        let (m, token, domain) =
+            pending.remove(pick.ok_or("cyclic implicit parameter types".to_string())?);
+        let d = params.len();
+        params.push((token, e.copy(domain, 0, d, None, true)?));
+        let var = e.k.push(Var(0));
+        e.holes.insert(
+            m,
+            Hole {
+                depth: d + 1,
+                solution: Some(var),
+            },
+        );
+    }
+    let mut body = e.copy(t, 0, params.len(), None, true)?;
+    for &(_, ty) in params.iter().rev() {
+        body = e.k.push(Pi(Qty::Zero, ty, body, Binder::Implicit));
+    }
+    e.k.has_implicits = true;
+    Ok((body, params))
 }

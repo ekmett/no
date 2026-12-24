@@ -125,6 +125,27 @@ with a depth limit of 128. It checks the input and the quoted result
 at the given type and cross-checks them by substitution. Head reduction
 for elaboration and exposing products still uses syntax.
 
+## Inferred LF parameters
+
+[Free uppercase identifiers](examples/generalize.clank) in an LF signature
+or synthesis target stand for erased implicit parameters. Earlier declarations
+and lexical bindings take precedence. The elaborator infers the types from
+use, orders dependencies before dependents and otherwise uses first occurrence.
+
+```
+vec : nat -> type -> type.
+nil : vec 0 A.
+cons : A -o vec N A -o vec (add N 1) A.
+id : A -o A = fn x => x.
+```
+
+Here `cons` starts with `{0 A : type} -> {0 N : nat} ->`. The body of
+`id` receives an implicit outer lambda for `A`. Explicit braced arguments
+use this order. Write a binder explicitly for a different quantity.
+Lowercase free names require declarations. In a standalone `%check` the
+checker uses the existing signature. To inspect the elaborated parameters,
+hover over a declaration or one of its uses in the editor.
+
 ## Polymorphic families
 
 [Vectors](examples/vectors.clank) are a user-defined family indexed first

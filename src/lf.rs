@@ -1003,6 +1003,51 @@ impl Kernel {
             }
         }
     }
+    // Render a type relative to the names of its outer implicit binders.
+    pub fn pretty(&self, t: Id, names: &mut Vec<String>, d: usize) -> String {
+        if d == 0 {
+            return "...".to_string();
+        }
+        match self.node(t) {
+            Var(i) if i < names.len() => names[names.len() - 1 - i].clone(),
+            Pi(q, a, b, vis) => {
+                let domain = self.pretty(a, names, d - 1);
+                let mut name = match vis {
+                    Binder::Named(n) => self.binder_name(n).to_string(),
+                    _ => format!("x{}", names.len()),
+                };
+                while names.contains(&name) || self.globals.contains_key(&name) {
+                    name.push('\'');
+                }
+                names.push(name.clone());
+                let cod = self.pretty(b, names, d - 1);
+                names.pop();
+                let grade = if q == Qty::Many { "w" } else { q.name() };
+                match vis {
+                    Binder::Arrow if q != Qty::Zero => format!(
+                        "({} {} {})",
+                        domain,
+                        if q == Qty::One { "-o" } else { "->" },
+                        cod
+                    ),
+                    Binder::Implicit => format!("({{{} {} : {}}} -> {})", grade, name, domain, cod),
+                    _ => format!("(pi ({} {} : {}). {})", grade, name, domain, cod),
+                }
+            }
+            App(f, x) => format!(
+                "({} {})",
+                self.pretty(f, names, d - 1),
+                self.pretty(x, names, d - 1)
+            ),
+            Not(x) => format!("Not ({})", self.pretty(x, names, d - 1)),
+            With(l, r) => format!(
+                "({} & {})",
+                self.pretty(l, names, d - 1),
+                self.pretty(r, names, d - 1)
+            ),
+            _ => self.render(t, d),
+        }
+    }
     pub fn render(&self, t: Id, d: usize) -> String {
         if d == 0 {
             return "...".to_string();

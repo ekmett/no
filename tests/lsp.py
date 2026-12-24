@@ -252,7 +252,7 @@ def run():
     assert open_doc(hdr+"B : type. b : B.")==[]
     assert replace(2,"# 🦀\n"+hdr+"%check id : A -o A.")==[]
     assert doc("definition",position=pos(1,hdr.index("=>")+3))[0]["range"]==span(1,hdr.index("fn")+3,hdr.index("fn")+4)
-    assert "unknown LF name B" in replace(3,hdr+"b : B.")[0]["message"]
+    assert "unknown LF name B" in replace(3,hdr+"%check 0 : B.")[0]["message"]
     assert replace(4,hdr+"B : type. b : B.")==[]
     assert replace(5,hdr+"B : type. b : B. %synth pick : B.")==[]
     assert "unresolved" in replace(6,hdr+"B : type. %synth pick : B.")[0]["message"]
@@ -294,6 +294,25 @@ def run():
     assert replace(8,"A : type. %use foundation. %check refl nat 1 : Eq nat 1 1.")==[]
     assert len(replace(9,"A : type. "+"%check type : type. "*90))==64
     close(9)
+    # Free uppercase identifiers are declaration-local implicit binders.
+    generalized="vec : nat -> type -> type.\ncons : A -o vec N A -o vec (add N 1) A.\nid : A -o A = fn x => x.\nuse = id 3."
+    assert open_doc(generalized)==[]
+    assert doc("hover",position=pos(1,1))["contents"]["value"]=="cons : {0 A : type} -> {0 N : nat} -> A -o vec N A -o vec (add N 1) A"
+    assert "N : nat" in doc("hover",position=pos(1,16))["contents"]["value"]
+    assert doc("hover",position=pos(3,7))["contents"]["value"]=="id : {0 A : type} -> A -o A"
+    assert len(doc("documentHighlight",position=pos(1,7)))==3
+    refs=doc("references",position=pos(1,18),context={"includeDeclaration":True})
+    assert len(refs)==3 and all(r["range"]["start"]["line"]==1 for r in refs)
+    assert doc("definition",position=pos(1,18))[0]["range"]==span(1,7,8)
+    assert len(doc("rename",position=pos(1,18),newName="Element")["documentChanges"][0]["edits"])==3
+    request("textDocument/rename",{"textDocument":td,"position":pos(1,18),"newName":"N"},-32602)
+    fix,=doc("codeAction",range=span(2,0,2),context={"diagnostics":[]})
+    edits=fix["edit"]["documentChanges"][0]["edits"]
+    assert [e["newText"] for e in edits]==["fn A => ","{0 A : type} -> "]
+    assert change(2,[{"range":e["range"],"text":e["newText"]} for e in edits])==[]
+    assert doc("hover",position=pos(1,16))["contents"]["value"].startswith("N : nat")
+    assert doc("codeAction",range=span(2,0,2),context={"diagnostics":[]})==[]
+    close(2)
     assert request("shutdown",None) is None
     request("textDocument/hover",{},-32600)
     send("exit",None)

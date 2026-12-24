@@ -32,6 +32,7 @@ struct Checked {
     objects: usize,
     binders: Vec<Option<usize>>,
     report: String,
+    inferred: Vec<(usize, Id)>,
 }
 pub struct Prefix {
     pub kernel: Kernel,
@@ -74,6 +75,7 @@ impl Prefix {
                 t.local = *local;
             }
             parser.at = hit.end;
+            parser.inferred = hit.inferred.clone();
             self.cursor += 1;
             return Ok(hit.report.clone());
         }
@@ -102,6 +104,7 @@ impl Prefix {
                 .map(|t| t.local)
                 .collect(),
             report: report.clone(),
+            inferred: parser.inferred.clone(),
         });
         self.cursor += 1;
         Ok(report)
@@ -118,6 +121,8 @@ pub struct HoleEdits {
 }
 pub struct Parser {
     prefix: String,
+    free: Option<Vec<(Id, usize)>>,
+    pub inferred: Vec<(usize, Id)>,
     pub scope: HashMap<String, String>,
     pub generated: bool,
     pub tokens: Vec<Token>,
@@ -237,6 +242,8 @@ impl Parser {
         });
         Ok(Self {
             prefix: String::new(),
+            free: None,
+            inferred: Vec::new(),
             scope: HashMap::new(),
             generated: false,
             tokens,
@@ -454,7 +461,27 @@ impl Parser {
                 return Ok(k.push(Node::Var(i)));
             }
         }
-        k.lookup(&self.resolved(name)?)
+        let resolved = self.resolved(name)?;
+        if let Ok(id) = k.lookup(&resolved) {
+            return Ok(id);
+        }
+        if resolved.as_bytes()[0].is_ascii_uppercase() && !resolved.contains("::") {
+            if let Some(free) = &mut self.free {
+                let at = self.at - 1;
+                let (m, first) = match free.iter().find(|&&(_, i)| self.tokens[i].text == resolved)
+                {
+                    Some(&slot) => slot,
+                    None => {
+                        let m = k.symbol(resolved);
+                        free.push((m, at));
+                        (m, at)
+                    }
+                };
+                self.tokens[at].local = Some(first);
+                return Ok(m);
+            }
+        }
+        Err(format!("unknown LF name {}", resolved))
     }
     fn op(k: &mut Kernel, op: &str, x: Id, y: Id) -> Id {
         let f = k.symbol(op.to_string());
@@ -610,6 +637,31 @@ impl Parser {
         }
         Ok(a)
     }
+    fn signature(&mut self, k: &mut Kernel) -> Result<Id, String> {
+        self.free = Some(Vec::new());
+        let raw = self.expr(k);
+        let free = self.free.take().unwrap();
+        let t = raw?;
+        if free.is_empty() {
+            return self.elaborate(k, t, None);
+        }
+        let (ty, inferred) = crate::elab::generalize(k, &self.written, t, &free)?;
+        self.inferred = inferred;
+        Ok(ty)
+    }
+    fn rhs(&mut self, k: &mut Kernel) -> Result<Id, String> {
+        let base = self.locals.len();
+        for &(token, _) in &self.inferred {
+            self.locals
+                .push((self.tokens[token].text.clone(), Some(token)));
+        }
+        let mut t = self.expr(k)?;
+        while self.locals.len() > base {
+            let (name, _) = self.locals.pop().unwrap();
+            t = k.lambda(name, t);
+        }
+        Ok(t)
+    }
     fn elaborate(&self, k: &mut Kernel, t: Id, expected: Option<Id>) -> Result<Id, String> {
         if !k.has_implicits && self.written.is_empty() {
             return Ok(t);
@@ -626,12 +678,12 @@ impl Parser {
         }
         self.name()?;
         self.expect(":")?;
-        let ty = self.expr(&mut k)?;
-        let ty = self.elaborate(&mut k, ty, None)?;
+        self.inferred.clear();
+        let ty = self.signature(&mut k)?;
         k.check_closed(ty, TYPE, false)?;
         self.expect("=")?;
         self.markers = Some(Vec::new());
-        let raw = self.expr(&mut k)?;
+        let raw = self.rhs(&mut k)?;
         self.expect(".")?;
         let end = self.tokens[self.at - 1].start + 1;
         let markers = self.markers.take().unwrap();
@@ -708,6 +760,7 @@ impl Parser {
         k: &mut Kernel,
         replay: Option<&mut Parser>,
     ) -> Result<String, String> {
+        self.inferred.clear();
         let line = self.tokens[self.at].line;
         if self.eat("%use") {
             self.expect("foundation")?;
@@ -784,9 +837,8 @@ impl Parser {
                 return Err(format!("duplicate LF name {}", name));
             }
             self.expect(":")?;
-            let raw = self.expr(k)?;
+            let a = self.signature(k)?;
             self.expect(".")?;
-            let a = self.elaborate(k, raw, None)?;
             k.check_closed(a, TYPE, false)?;
             let (v, text) = if let Some(proof) = replay {
                 (proof.assignment(k, &name, a)?, "replayed".to_string())
@@ -858,11 +910,10 @@ impl Parser {
             return Err(format!("duplicate LF name {}", name));
         }
         let (a, sort, value) = if self.eat(":") {
-            let a = self.expr(k)?;
-            let a = self.elaborate(k, a, None)?;
+            let a = self.signature(k)?;
             let sort = k.classify(a)?;
             let value = if self.eat("=") {
-                let v = self.expr(k)?;
+                let v = self.rhs(k)?;
                 let v = self.elaborate(k, v, Some(a))?;
                 k.check_closed(v, a, sort != KIND)?;
                 Some(v)
@@ -916,12 +967,11 @@ impl Parser {
             return Err("expected a fresh synthesis name".to_string());
         }
         self.expect(":")?;
-        let raw = self.expr(k)?;
+        let a = self.signature(k)?;
         self.expect(".")?;
         if !self.peek().is_empty() {
             return Err("expected a single final synthesis directive".to_string());
         }
-        let a = self.elaborate(k, raw, None)?;
         k.check_closed(a, TYPE, false)?;
         crate::synth::walk(k, &self.objects, a, &name, mode, budget, proof)
     }

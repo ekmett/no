@@ -1,0 +1,8 @@
+vec : nat -> type -> type.
+nil : vec 0 A.
+cons : A -o vec N A -o vec (add N 1) A.
+id : A -o A = fn x => x.
+singleton : A -o vec 1 A = fn x => cons x nil.
+%check singleton 7 : vec 1 nat.
+%check cons 2 (singleton 1) : vec 2 nat.
+%norm id 42 : nat.

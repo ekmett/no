@@ -51,6 +51,8 @@ struct Decl {
     last: usize,
     detail: String,
     suggested: Option<String>,
+    parameters: Vec<(usize, String)>,
+    prefix: String,
 }
 pub struct Document {
     prefix: Option<Prefix>,
@@ -305,9 +307,29 @@ impl Document {
             let stop = (name + 1..last)
                 .find(|&j| parser.tokens[j].text == "=")
                 .unwrap_or(last);
-            let detail = if stop == name + 1 {
+            let mut parameters = Vec::new();
+            let mut prefix = String::new();
+            let mut names = Vec::new();
+            for &(site, ty) in &parser.inferred {
+                let label = parser.tokens[site].text.clone();
+                let dom = k.pretty(ty, &mut names, 64);
+                prefix.push_str(&format!("{{0 {} : {}}} -> ", label, dom));
+                parameters.push((site, format!("{} : {} (inferred, quantity 0)", label, dom)));
+                names.push(label);
+            }
+            let detail = if !prefix.is_empty() {
+                let rhs = doc.text[parser.tokens[name + 2].start..parser.tokens[stop].start]
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("{} : {}{}", token.text, prefix, rhs)
+            } else if stop == name + 1 {
                 match k.lookup(&token.text) {
-                    Ok(id) => format!("{} : {}", token.text, k.render(k.constant_type(id), 16)),
+                    Ok(id) => format!(
+                        "{} : {}",
+                        token.text,
+                        k.pretty(k.constant_type(id), &mut Vec::new(), 64)
+                    ),
                     Err(_) => token.text.clone(),
                 }
             } else {
@@ -322,6 +344,8 @@ impl Document {
                 None
             };
             doc.decls.push(Decl {
+                prefix,
+                parameters,
                 name,
                 first,
                 last,
@@ -370,6 +394,13 @@ impl Document {
                 } else {
                     d.detail.clone()
                 }
+            } else if let Some((_, detail)) = self
+                .decls
+                .iter()
+                .flat_map(|d| &d.parameters)
+                .find(|(site, _)| *site == i)
+            {
+                detail.clone()
             } else {
                 format!("{} (bound on line {})", t.text, self.tokens[i].line)
             }
@@ -477,7 +508,6 @@ impl Document {
             return format!("[{}]", items.join(","));
         }
         for d in &self.decls {
-            let Some(term) = &d.suggested else { continue };
             let i = self.tokens[d.first].start;
             let j = self.end(d.last);
             if i > b || j < a {
@@ -487,8 +517,41 @@ impl Document {
             let Some(colon) = (d.name + 1..d.last).find(|&x| self.tokens[x].text == ":") else {
                 continue;
             };
-            let ty = &self.text[self.tokens[colon].start..self.tokens[d.last].start];
-            let replacement = format!("{} {} = {}.", name, ty, term);
+            if !d.prefix.is_empty() {
+                let mut insertions = vec![(self.tokens[colon + 1].start, d.prefix.clone())];
+                if let Some(eq) = (colon + 1..d.last).find(|&t| self.tokens[t].text == "=") {
+                    let vars: Vec<_> = d
+                        .parameters
+                        .iter()
+                        .map(|(site, _)| self.tokens[*site].text.as_str())
+                        .collect();
+                    insertions.push((
+                        self.tokens[eq + 1].start,
+                        format!("fn {} => ", vars.join(" ")),
+                    ));
+                }
+                let mut preview = self.text[..j].to_string();
+                let mut edits = Vec::new();
+                for (at, value) in insertions.iter().rev() {
+                    preview.insert_str(*at, value);
+                    edits.push(format!(
+                        r#"{{"range":{},"newText":{}}}"#,
+                        self.range(*at, *at),
+                        quote(value)
+                    ));
+                }
+                if Self::analyze(preview, self.version).diagnostics == "[]" {
+                    let change = self.workspace_edit(uri, &edits.join(","), versioned);
+                    items.push(format!(
+                        r#"{{"title":{},"kind":"refactor.rewrite","edit":{}}}"#,
+                        quote(&format!("Make inferred parameters of {} explicit", name)),
+                        change
+                    ));
+                }
+            }
+            let Some(term) = &d.suggested else { continue };
+            let ty = &self.text[self.tokens[colon + 1].start..self.tokens[d.last].start];
+            let replacement = format!("{} : {}{} = {}.", name, d.prefix, ty, term);
             // Reject pretty-printing or capture mistakes before offering an edit.
             let candidate = format!("{}{}", &self.text[..i], replacement);
             if Self::analyze(candidate, self.version).diagnostics != "[]" {

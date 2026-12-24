@@ -254,6 +254,20 @@ run(implicit + "p : nat -> type. at : {0 x : nat} -> p x. %check at : p 4.")
 run(implicit + "p : nat -> type. at : {0 x : nat} -> p x. %check at {3} : p 4.", "type mismatch")
 assert run("p : nat -> type. at : {0 x : nat} -> p x. %query p 4.", flags=("--proof",)) == [
     "%check (at {4}) : (p 4)."]
+general=(examples/"generalize.clank").read_text()
+assert run(general)[-1]=="ok %norm = 42"
+run(general+"%check cons {nat} {0} 42 nil : vec 1 nat.")
+run(general+"%check id {nat} 42 : nat.")
+run(general+"%check cons {0} {nat} 42 nil : vec 1 nat.","type mismatch")
+run("id : A -o A = fn x => x. %check id 7 : nat.")
+run("id : A -o A = fn x => x. %check id 7 : nat. id2 : A -o A = fn x => id x.")
+run("A : type. id : A -o A = fn x => x. %check id 7 : nat.","type mismatch")
+run("id : a -o a = fn x => x.","unknown LF name a")
+run("p : nat -> type. h : p N = N.","erased variable")
+run("p : nat -> type. h : p X -o X.","expected LF type or kind")
+run("p : nat -> type. h : pi (0 N : nat). p N -> p N = fn n x => x.")
+run("eq : pi (0 a : type). a -> a -> type. refl : eq A X X. %check refl {nat} {1} : eq nat 1 1.")
+run("%synth identity : A -o A. %check identity 42 : nat.")
 print("Implicit arguments: expected types, nested indices, scope, quantities and proof replay passed")
 # No term is supplied in this source. Replay the surface result as an
 # ordinary definition, independently of the search directive.
