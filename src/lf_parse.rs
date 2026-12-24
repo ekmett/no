@@ -529,6 +529,14 @@ impl Parser {
                 return Ok(k.push(Node::Var(i)));
             }
         }
+        // A named inferred parameter is a binder even if a global has
+        // the same spelling. Lexically nearer binders still win above.
+        if let Some(free) = &self.free {
+            if let Some(&(m, site)) = free.iter().find(|&&(_, i)| self.tokens[i].text == name) {
+                self.tokens[self.at - 1].local = Some(site);
+                return Ok(m);
+            }
+        }
         let resolved = self.resolved(name)?;
         if let Ok(id) = k.lookup(&resolved) {
             return Ok(id);
@@ -538,16 +546,9 @@ impl Parser {
         {
             if let Some(free) = &mut self.free {
                 let at = self.at - 1;
-                let (m, first) = match free.iter().find(|&&(_, i)| self.tokens[i].text == resolved)
-                {
-                    Some(&slot) => slot,
-                    None => {
-                        let m = k.symbol(resolved);
-                        free.push((m, at));
-                        (m, at)
-                    }
-                };
-                self.tokens[at].local = Some(first);
+                let m = k.symbol(resolved);
+                free.push((m, at));
+                self.tokens[at].local = Some(at);
                 return Ok(m);
             }
         }
@@ -857,14 +858,40 @@ impl Parser {
         Ok(k.push(Node::App(f, handlers.unwrap())))
     }
     fn signature(&mut self, k: &mut Kernel) -> Result<Id, String> {
-        self.free = Some(Vec::new());
+        // A leading pi {X Y}. fixes the order of erased implicit
+        // parameters. Elaborate their domains from occurrences in the
+        // signature, just as for free uppercase names.
+        let mut listed = Vec::new();
+        let mut seen = HashSet::new();
+        while self.peek() == "pi" && self.tokens[self.at + 1].text == "{" {
+            self.at += 2;
+            if self.peek() == "}" {
+                return Err("expected a name in inferred pi binder".into());
+            }
+            while self.peek() != "}" {
+                let site = self.at;
+                let name = self.binder()?;
+                if name == "_" {
+                    return Err("inferred pi binder needs a name".into());
+                }
+                if !seen.insert(name.clone()) {
+                    return Err(format!("duplicate inferred pi parameter {}", name));
+                }
+                self.tokens[site].local = Some(site);
+                listed.push((k.symbol(name), site));
+            }
+            self.expect("}")?;
+            self.expect(".")?;
+        }
+        let ordered = listed.len();
+        self.free = Some(listed);
         let raw = self.expr(k);
         let free = self.free.take().unwrap();
         let t = raw?;
         if free.is_empty() {
             return self.elaborate(k, t, None);
         }
-        let (ty, inferred) = crate::elab::generalize(k, &self.written, t, &free)?;
+        let (ty, inferred) = crate::elab::generalize(k, &self.written, t, &free, ordered)?;
         self.inferred = inferred;
         Ok(ty)
     }

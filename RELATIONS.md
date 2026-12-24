@@ -53,17 +53,19 @@ All three can emit replayable LF certificates. The list example uses
 and traversal judgments. Its final constructor reads
 
 ```
-board :
-  column ?rows ?cols ->
-  boxes 3 ?rows ?blocks ->
-  each ?rows (permutation 9) ->
-  each ?cols (permutation 9) ->
-  each ?blocks (permutation 9) ->
-  sudoku ?rows.
+board : pi {Rows Cols Blocks}.
+  column Rows Cols ->
+  boxes 3 Rows Blocks ->
+  each Rows (permutation 9) ->
+  each Cols (permutation 9) ->
+  each Blocks (permutation 9) ->
+  sudoku Rows.
 ```
 
-In this signature `?rows`, `?cols` and `?blocks` are inferred erased
-parameters. Writing `Rows`, `Cols` and `Blocks` yields the same constructor.
+The three named parameters infer as `grid`. They are implicit and erased.
+Here `pi {Rows Cols Blocks}.` can be left out because the first occurrence
+order is the same. The constructor also accepts the fully written
+telescope `{0 Rows : grid} -> {0 Cols : grid} -> {0 Blocks : grid} ->`.
 To inhabit `sudoku rows`, instantiate `board` with the three grids and
 supply five derivations. Search runs that rule backwards. It uses
 `columnCons` nine times, `boxes3` once and `eachCons` 27 times. The 27

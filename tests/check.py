@@ -309,7 +309,9 @@ assert term.startswith("%check (board {")
 assert term.count("(columnCons ") == 9 and term.count("(boxes3 ") == 1
 assert term.count("(bandCons ") == 9 and term.count("(eachCons ") == 27
 assert term.count("(perm9 ") == 27 and term.count("decide") == 27
-assert run(ls.replace("?rows","Rows").replace("?cols","Cols").replace("?blocks","Blocks"),
+inferred = ls.replace("pi {Rows Cols Blocks}.", "")
+assert run(inferred, "--proof")==[term]
+assert run(inferred.replace("Rows","?rows").replace("Cols","?cols").replace("Blocks","?blocks"),
            "--proof")==[term]
 assert run(ls.split("%query")[0] + term)[-1]=="ok %check"
 print("Source-defined columns and blocks: shapes, exact ordering and shared Sudoku cells passed")

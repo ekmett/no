@@ -78,6 +78,23 @@ typed="p : nat -> type. make : pi (0 x : nat). p x. "
 assert run(typed+f"%query p ({wide}+1). %query p {wide}.")==[f"p {wide+1}",f"p {wide}"]
 run(typed+"%query p (1+2).","computed arguments",flags=("--proof",))
 
+# The inferred telescope has a specified order, even if the first
+# occurrence order disagrees. Lowercase binders can shadow a global.
+relation="p : nat -> nat -> type. "
+run(relation+"r : pi {Y X}. p X Y. %check r {2} {3} : p 3 2.")
+run(relation+"r : pi {y}. pi {x}. p x y. %check r {2} {3} : p 3 2.")
+run(relation+"n : nat. r : pi {n}. p n n. %check r {2} : p 2 2.")
+run("id : pi {A}. A -o A = fn x => x. %check id 5 : nat.")
+run("id : pi {a}. a -o a = fn x => x. %check id 5 : nat.")
+run("r : pi {}. nat.", "expected a name")
+run("r : pi {X X}. X -o X.", "duplicate inferred pi parameter")
+run("r : pi {X}. nat.", "cannot infer type of X")
+dependent="p : pi (0 a : type). a -> type. "
+run(dependent+"r : pi {X A}. p A X.", "order conflicts")
+run(dependent+"r : pi {X}. p A X. %check r {nat} {2} : p nat 2.")
+run("%data l : type -> type where empty : pi {a}. l a. %end. %check empty : l nat.")
+assert run("%synth id : pi {a}. a -o a.", flags=("--proof",))[0].startswith("id = fn")
+
 lists = """%use lists.
 claim : list nat -> type.
 keep : claim [1,2].

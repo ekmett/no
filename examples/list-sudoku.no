@@ -40,13 +40,13 @@ permutation : nat -> row -> type.
 perm9 : Perm9 A B C D E F G H I -> permutation 9 [A,B,C,D,E,F,G,H,I].
 
 sudoku : grid -> type.
-board :
-  column ?rows ?cols ->
-  boxes 3 ?rows ?blocks ->
-  each ?rows (permutation 9) ->
-  each ?cols (permutation 9) ->
-  each ?blocks (permutation 9) ->
-  sudoku ?rows.
+board : pi {Rows Cols Blocks}.
+  column Rows Cols ->
+  boxes 3 Rows Blocks ->
+  each Rows (permutation 9) ->
+  each Cols (permutation 9) ->
+  each Blocks (permutation 9) ->
+  sudoku Rows.
 
 %query sudoku [
   [_,_,_,  _,_,_,  _,_,_],

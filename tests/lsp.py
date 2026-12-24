@@ -349,6 +349,28 @@ def run():
     assert replace(3,data.replace("  | on => off\n",""))[0]["message"].endswith("non-exhaustive case")
     assert replace(4,data)==[]
     close(4)
+    explicit="p : nat -> nat -> type.\nr : pi {Y X}. p X Y."
+    assert open_doc(explicit)==[]
+    assert doc("hover",position=pos(1,0))["contents"]["value"]=="r : {0 Y : nat} -> {0 X : nat} -> p X Y"
+    assert doc("definition",position=pos(1,18))[0]["range"]==span(1,8,9)
+    assert len(doc("rename",position=pos(1,8),newName="Second")["documentChanges"][0]["edits"])==2
+    fix,=doc("codeAction",range=span(1,0,1),context={"diagnostics":[]})
+    patches=fix["edit"]["documentChanges"][0]["edits"]
+    assert len(patches)==1 and patches[0]["range"]==span(1,4,13),patches
+    assert change(2,[{"range":e["range"],"text":e["newText"]} for e in patches])==[]
+    assert replace(3,explicit)==[]
+    assert replace(4,explicit+"\n%check r {2} {3} : p 3 2.")==[]
+    close(4)
+    board=(examples/"list-sudoku.no").read_text()
+    assert open_doc(board)==[]
+    row=next(i for i,line in enumerate(board.splitlines()) if line.startswith("board :"))
+    inferred=doc("hover",position=pos(row,1))["contents"]["value"]
+    assert inferred.startswith("board : {0 Rows : grid} -> {0 Cols : grid} -> {0 Blocks : grid} -> column Rows Cols"),inferred
+    fix,=doc("codeAction",range=span(row,0,4),context={"diagnostics":[]})
+    patch,=fix["edit"]["documentChanges"][0]["edits"]
+    assert patch["newText"]=="{0 Rows : grid} -> {0 Cols : grid} -> {0 Blocks : grid} ->"
+    assert change(2,[{"range":patch["range"],"text":patch["newText"]}])==[]
+    close(2)
     lists="%use lists.\nclaim : list nat -> type.\nkeep : claim ?xs -> claim ?xs."
     assert open_doc(lists)==[]
     assert doc("hover",position=pos(2,1))["contents"]["value"]=="keep : {0 ?xs : (list nat)} -> claim ?xs -> claim ?xs"

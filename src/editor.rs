@@ -7,6 +7,18 @@ use crate::lf_parse::{ident, Parser, Token};
 use crate::lf_parse::{Modules, Prefix};
 use std::collections::{HashMap, HashSet};
 
+// Called only for a successfully checked signature. A written inferred
+// telescope is replaced by its elaboration in hovers and refactorings.
+fn signature_body(tokens: &[Token], mut at: usize, end: usize) -> usize {
+    while at + 2 < end && tokens[at].text == "pi" && tokens[at + 1].text == "{" {
+        let Some(dot) = (at + 2..end).find(|&i| tokens[i].text == ".") else {
+            break;
+        };
+        at = dot + 1;
+    }
+    at
+}
+
 fn units(s: &str) -> usize {
     s.chars()
         .map(|ch| if ch as u32 > 0xffff { 2 } else { 1 })
@@ -365,7 +377,8 @@ impl Document {
                     names.push(label);
                 }
                 let detail = if !prefix.is_empty() {
-                    let rhs = doc.text[parser.tokens[name + 2].start..parser.tokens[stop].start]
+                    let body = signature_body(&parser.tokens, name + 2, stop);
+                    let rhs = doc.text[parser.tokens[body].start..parser.tokens[stop].start]
                         .split_whitespace()
                         .collect::<Vec<_>>()
                         .join(" ");
@@ -550,8 +563,20 @@ impl Document {
             let Some(colon) = (d.name + 1..d.last).find(|&x| self.tokens[x].text == ":") else {
                 continue;
             };
+            let body = signature_body(&self.tokens, colon + 1, d.last);
             if !d.prefix.is_empty() {
-                let mut insertions = vec![(self.tokens[colon + 1].start, d.prefix.clone())];
+                let begin = self.tokens[colon + 1].start;
+                let stop = if body > colon + 1 {
+                    self.end(body - 1)
+                } else {
+                    begin
+                };
+                let prefix = if stop == begin {
+                    d.prefix.clone()
+                } else {
+                    d.prefix.trim_end().to_string()
+                };
+                let mut insertions = vec![(begin, stop, prefix)];
                 if let Some(eq) = (colon + 1..d.last).find(|&t| self.tokens[t].text == "=") {
                     let vars: Vec<_> = d
                         .parameters
@@ -559,6 +584,7 @@ impl Document {
                         .map(|(site, _)| self.tokens[*site].text.as_str())
                         .collect();
                     insertions.push((
+                        self.tokens[eq + 1].start,
                         self.tokens[eq + 1].start,
                         format!("fn {} => ", vars.join(" ")),
                     ));
@@ -570,11 +596,11 @@ impl Document {
                     .map_or(j, |outer| self.end(outer.last));
                 let mut preview = self.text[..end].to_string();
                 let mut edits = Vec::new();
-                for (at, value) in insertions.iter().rev() {
-                    preview.insert_str(*at, value);
+                for (at, stop, value) in insertions.iter().rev() {
+                    preview.replace_range(*at..*stop, value);
                     edits.push(format!(
                         r#"{{"range":{},"newText":{}}}"#,
-                        self.range(*at, *at),
+                        self.range(*at, *stop),
                         quote(value)
                     ));
                 }
@@ -588,7 +614,7 @@ impl Document {
                 }
             }
             let Some(term) = &d.suggested else { continue };
-            let ty = &self.text[self.tokens[colon + 1].start..self.tokens[d.last].start];
+            let ty = &self.text[self.tokens[body].start..self.tokens[d.last].start];
             let replacement = format!("{} : {}{} = {}.", name, d.prefix, ty, term);
             // Reject pretty-printing or capture mistakes before offering an edit.
             let candidate = format!("{}{}", &self.text[..i], replacement);

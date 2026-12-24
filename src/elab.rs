@@ -513,7 +513,20 @@ impl Elab<'_> {
             }
         }
         let (v, ty) = match self.k.node(t) {
-            Symbol(_) if self.parameters.contains_key(&t) => (t, self.parameters[&t]),
+            Symbol(_) if self.parameters.contains_key(&t) => {
+                let meta = self.parameters[&t];
+                // Preserve a closed type alias as written in a declaration.
+                // Later occurrences still check conversion against its body.
+                if let Some(a) = expected {
+                    if matches!(self.k.node(a), Const)
+                        && self.k.constant_type(a) == TYPE
+                        && self.holes[&meta].solution.is_none()
+                    {
+                        self.bind(meta, a, d)?;
+                    }
+                }
+                (t, meta)
+            }
             App(_, _) | Var(_) | Const => self.spine(t, want)?,
             Lam(name, b) => {
                 let Some(Pi(q, a, c, _)) = want.map(|x| self.k.node(x)) else {
@@ -909,6 +922,7 @@ pub fn generalize(
     written: &HashSet<Id>,
     raw: Id,
     free: &[(Id, usize)],
+    mut ordered: usize,
 ) -> Result<(Id, Vec<(usize, Id)>), String> {
     let mut e = Elab::new(k, written, &[], None);
     for &(m, _) in free {
@@ -931,6 +945,11 @@ pub fn generalize(
     while !pending.is_empty() {
         let mut pick = None;
         'candidate: for (i, &(_, _, domain)) in pending.iter().enumerate() {
+            // Unlisted dependencies may be inferred before a listed
+            // parameter. Never silently permute the explicitly named ones.
+            if i > 0 && i < ordered {
+                continue;
+            }
             for &(m, _, _) in &pending {
                 if mentions(e.k, domain, m)? {
                     continue 'candidate;
@@ -939,8 +958,17 @@ pub fn generalize(
             pick = Some(i);
             break;
         }
-        let (m, token, domain) =
-            pending.remove(pick.ok_or("cyclic implicit parameter types".to_string())?);
+        let i = pick.ok_or_else(|| {
+            if ordered > 1 {
+                "inferred pi order conflicts with parameter dependencies".to_string()
+            } else {
+                "cyclic implicit parameter types".to_string()
+            }
+        })?;
+        if i == 0 && ordered > 0 {
+            ordered -= 1;
+        }
+        let (m, token, domain) = pending.remove(i);
         let d = params.len();
         params.push((token, e.copy(domain, 0, d, None, true)?));
         let var = e.k.push(Var(0));

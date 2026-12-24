@@ -343,6 +343,30 @@ logic variable and each `_` introduces a fresh one. Ordinary LF relations
 called `column`, `boxes` or `permutation` select their own constructors
 before native solver operations of the same name.
 
+## Named inferred parameters
+
+At the beginning of a declaration signature use `pi {X Y}.` to specify
+the order of implicit parameters while letting No infer their types.
+Every listed name is bound at quantity zero. Lowercase names work too,
+even if a global name is in scope. Unlike explicit typed products,
+the parameters are inserted around a definition body automatically,
+just like free uppercase parameters.
+
+```
+p : nat -> nat -> type.
+r : pi {Y X}. p X Y.
+%check r {2} {3} : p 3 2.
+id : pi {a}. a -o a = fn x => x.
+%check id 5 : nat.
+```
+
+The order in `r` is intentional. Without the telescope, first occurrence
+would put X before Y. Other free variables still generalize, and required
+dependencies may precede a listed parameter. No rejects duplicate names,
+ambiguous domains and a listed order that conflicts with dependencies.
+The [list Sudoku board](examples/list-sudoku.no) gives a longer example.
+Hover shows the fully inferred type and the editor can expand the telescope.
+
 ## Implicit arguments
 
 [The implicit vector example](examples/implicit.no) separates visibility
