@@ -111,6 +111,14 @@ dependency list. Independent children can replay in parallel. A parent
 may consume a proposed result before validation, but the final decision
 waits for every link. No dependency can be justified by a cycle of guesses.
 
+The [current checkpoint cache](src/checkpoint.rs) restores a complete
+solver state at the first changed semantic edge. The [first incremental
+queries](src/db.rs) track finite domain support inside permutation groups.
+The four-by-four Sudoku regression used 133,504 cold solver steps and
+34,262 with both caches, yielding identical seeded intervals. A solver
+step counts a goal-processing iteration. It excludes copying and memo
+maintenance, so these counts alone cannot establish a wall-time speedup.
+
 **Exit test.** Compare cold and incremental replay with the same random
 draws. Require identical evidence and live intervals with sufficient fuel.
 Measure work along a long common prefix, after divergence with a common

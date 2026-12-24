@@ -176,8 +176,19 @@ Use `--cold` to compare against execution from scratch and `--trace-draws`
 to view the checkpoint, resume and solver-step counts. With enough fuel
 the same seeds should give the same intervals, assignments and evidence.
 Saving steps can let a cached run finish within a smaller watchdog budget.
-This cache reuses common paths. Detecting equal observations on unrelated
-paths is a separate incrementalization problem.
+The [propagation database](src/db.rs) also reuses work after divergence.
+For permutation groups of at most 64 cells, a cell query reports a bitset
+of the values still possible in this group. It records both the revision
+checked and the last revision in which this bitset changed. A bound edit
+that leaves the bitset unchanged preserves the old change revision.
+A group query reads these revisions, its current free cells and the set
+of occupied values. It reuses a forced move, failure or stable result
+only while those observations remain valid. `--cold` disables both caches.
+
+On `examples/grids.no` followed by `%query all sudoku _ 2.`, the default
+seed with `--draw --adaptive` enumerates 288 answers. The regression
+test compares the complete output including every address against cold
+replay. It also compares the solutions with ordinary depth-first search.
 
 ## Weighted choices and restarts
 

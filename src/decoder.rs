@@ -295,8 +295,9 @@ pub fn walk(
         },
     );
     if mode.log {
+        let (support_hits, support_checked, backdated) = cache.counts();
         eprintln!(
-            "checkpoints={} resumed={} solver_steps={}",
+            "checkpoints={} resumed={} solver_steps={} support_hits={support_hits} support_checked={support_checked} backdated={backdated}",
             cache.len(),
             cache.hits,
             steps

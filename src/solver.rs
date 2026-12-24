@@ -1,5 +1,7 @@
 #[path = "checkpoint.rs"]
 mod checkpoint;
+#[path = "db.rs"]
+mod db;
 use crate::anf::arithmetic;
 use crate::decoder::Decoder;
 use crate::frontend::{Clause, Id, Program, Query, Term};
@@ -823,7 +825,7 @@ impl State {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Domain {
     // A computed value may be negative. An upper bound alone does
     // not give it a finite natural domain.
@@ -878,7 +880,7 @@ impl State {
 
     // Collect finite domains after deterministic goals reach a fixed point.
     // A permutation is a complete all-different group over 1..n.
-    fn choose(&mut self, p: &mut Pool, prog: &Program) -> Step {
+    fn choose(&mut self, p: &mut Pool, prog: &Program, mut db: Option<&mut db::Db>) -> Step {
         let mut bounds = vec![
             Domain {
                 low: Some(0),
@@ -987,14 +989,27 @@ impl State {
                         d.excluded.extend_from_slice(&used);
                     }
                     if perm && used.len() + free.len() == xs.len() {
-                        groups.push((free, used, xs.len()));
+                        groups.push((i, free, used, xs.len()));
                     }
                 }
                 _ => (),
             }
         }
         // Hidden singles are forced by the coverage half of permutation.
-        for (free, used, n) in &groups {
+        if let Some(db) = db.as_deref_mut() {
+            db.advance();
+        }
+        for (goal, free, used, n) in &groups {
+            if let Some(db) = db.as_deref_mut().filter(|_| (1..=64).contains(n)) {
+                match db.support(*goal, free, used, *n, &bounds) {
+                    db::Support::Stable => continue,
+                    db::Support::Missing => return Step::Fail,
+                    db::Support::Forced(id, v) => {
+                        self.assign(id, Word::small(v));
+                        return Step::Done;
+                    }
+                }
+            }
             for v in 1..=*n {
                 if used.contains(&v) {
                     continue;
@@ -1180,7 +1195,11 @@ fn drive(
                         }
                         continue;
                     }
-                    s.choose(p, prog)
+                    s.choose(
+                        p,
+                        prog,
+                        decoder.as_mut().and_then(|(_, cache)| cache.db.as_mut()),
+                    )
                 }
                 None => {
                     if let Some(answer) = s.render(query.root, p, 0) {

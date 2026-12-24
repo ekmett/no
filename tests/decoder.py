@@ -284,4 +284,16 @@ with tempfile.TemporaryDirectory() as directory:
     assert memo["checkpoints"]==1 and memo["resumed"]==31 and cold["resumed"]==0
     assert memo["solver_steps"] < cold["solver_steps"]//4,(memo,cold)
     print("Checkpoint solver steps",cold["solver_steps"],"to",memo["solver_steps"])
+    small=(examples/"grids.no").read_text()+"%query all sudoku _ 2."
+    file.write_text(small)
+    args=["--adaptive","--steps","3000000"]
+    live,hot=stats(args)
+    baseline,cold=stats([*args,"--cold"])
+    assert live==baseline and len(live.splitlines())==288
+    assert hot["support_hits"]>0 and hot["backdated"]>0 and hot["solver_steps"]<cold["solver_steps"]
+    assert sorted(bounded(s)[3] for s in live.splitlines())==sorted(run(small))
+    print("Sudoku solver steps",cold["solver_steps"],"to",hot["solver_steps"],"backdated",hot["backdated"])
+    for n in (2,3,4,5):
+        perm=f"%query all permutation {n} ["+",".join("_" for _ in range(n))+"]."
+        assert run(perm,"--draw","--seed","7")==run(perm,"--draw","--cold","--seed","7")
 print(f"Decoder: {runs} runs, exact coverage, replay, diverging branch and wide mixed-radix intervals")

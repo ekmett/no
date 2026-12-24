@@ -59,6 +59,7 @@ struct Saved {
     children: HashMap<usize, usize>,
 }
 pub struct Cache {
+    pub(super) db: Option<super::db::Db>,
     nodes: Vec<Saved>,
     parent: Option<(usize, usize)>,
     pub hits: usize,
@@ -67,11 +68,17 @@ pub struct Cache {
 impl Cache {
     pub fn new(enabled: bool) -> Self {
         Self {
+            db: enabled.then(super::db::Db::default),
             nodes: Vec::new(),
             parent: None,
             hits: 0,
             left: if enabled { 1 << 19 } else { 0 },
         }
+    }
+    pub fn counts(&self) -> (usize, usize, usize) {
+        self.db
+            .as_ref()
+            .map_or((0, 0, 0), |db| (db.hits, db.checked, db.backdated))
     }
     pub fn len(&self) -> usize {
         self.nodes.len()
