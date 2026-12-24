@@ -64,7 +64,7 @@ theorem boxes_unique {rows x y} (h : Boxes 3 rows x) (k : Boxes 3 rows y) : x = 
       have := band_unique r n
       simp_all
 
-private theorem fixed {xs : Row} (size : xs.length = 9) :
+theorem fixed {xs : Row} (size : xs.length = 9) :
     ∃ a b c d e f g h i, xs = [a,b,c,d,e,f,g,h,i] := by
   rcases xs with _ | ⟨_,xs⟩
   · simp at size

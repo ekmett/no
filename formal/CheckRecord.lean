@@ -1,6 +1,6 @@
 import TermText
 import SourceText
-import CheckGrid
+import BoardText
 
 private def run : List String → IO UInt32
   | [] => return 0
@@ -19,6 +19,10 @@ private def run : List String → IO UInt32
   | _ => return 2
 
 def main (args : List String) : IO UInt32 := do
+  if let ["--board", clues, answer] := args then
+    match No.Board.emit (← IO.FS.readFile clues) (← IO.FS.readFile answer) with
+    | some text => IO.println text; return 0
+    | none => IO.eprintln "rejected grid"; return 1
   if let ["--sudoku", clues, answer] := args then
     if No.Sudoku.validate (← IO.FS.readFile clues) (← IO.FS.readFile answer) then
       IO.println "accept grid"
@@ -32,6 +36,6 @@ def main (args : List String) : IO UInt32 := do
     | none => IO.eprintln "rejected relation"; return 1
     | some text => IO.println text; return 0
   if args.isEmpty || args.length % 2 != 0 then
-    IO.eprintln "usage: no-check PLAN RECORD [PLAN RECORD ...] | no-check --relation SOURCE PLAN RECORD | no-check --sudoku CLUES GRID"
+    IO.eprintln "usage: no-check PLAN RECORD [PLAN RECORD ...] | no-check --relation SOURCE PLAN RECORD | no-check (--sudoku|--board) CLUES GRID"
     return 2
   run args

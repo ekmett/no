@@ -35,7 +35,15 @@ the 9×9 example. To verify a disclosed answer, run
 d=$(mktemp -d)
 target/release/no examples/list-sudoku.no > "$d/grid"
 formal/.lake/build/bin/no-check --sudoku examples/sudoku.clues "$d/grid"
+formal/.lake/build/bin/no-check --board examples/sudoku.clues "$d/grid" > "$d/board.proof"
+target/release/no --verify-proof "$d/board.proof" examples/list-sudoku.no
 ```
+
+`--board` emits one compact LF certificate for the list signature.
+Only the conclusion mentions the digits. The structure of the proof is
+fixed for a 9×9 solution. No infers the indices, checks every application
+and discharges all 27 arithmetic premises without running puzzle search.
+The verifier supplies its own source and rechecks the clues in its query.
 
 [Digits.lean](formal/Digits.lean) proves the packed permutation criterion
 for the 9- and 16-digit comparison traces. Internal digit d contributes
@@ -62,6 +70,14 @@ the traversal inside each box from column order to row order.
 `checkMatrix_iff` also covers arbitrary lists of rows. The Lean rules
 model the signature by hand. The proof assumes the indicated constructor
 set and does not verify the LF parser or extract these rules from the file.
+
+[Perm9.lean](formal/Perm9.lean) connects all 27 rows, columns and boxes
+to acceptance of `decide` by the quantitative object checker.
+[BoardText.lean](formal/BoardText.lean) proves when the checker produces
+the displayed certificate text. [Integration tests](tests/record.py)
+compare all 54 comparisons and their order against the source, check the
+clues and replay emitted proofs. The theorem assumes the decoded inputs
+and leaves parsing and elaboration of the printed LF term to No.
 
 ## Kernel compatibility
 

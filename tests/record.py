@@ -1,6 +1,7 @@
 """Exercise the proved gate checker and compiled replay on identical files."""
 from pathlib import Path
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -34,6 +35,29 @@ with tempfile.TemporaryDirectory() as tmp:
     grid_path = root/"grid"
     clue_path = root/"clues"
     actual_clues = (examples/"sudoku.clues").read_text()
+    formal=examples.parent/"formal"
+    # Compare every atom and the left-associated spine against the
+    # actual source, including digit positions and comparison order.
+    signature=(examples/"list-sudoku.no").read_text()
+    params,body=signature.split("Perm9 :",1)[1].split("= fn",1)[1].split("=>",1)
+    assert params.split()==list("abcdefghi")
+    atoms=[" ".join(s.split()) for s in body.split(".",1)[0].split("&")]
+    assert len(atoms)==54
+    expected=atoms[0]
+    for atom in atoms[1:]:
+        expected=f"({expected} & {atom})"
+    generated=subprocess.check_output(["lake","env","lean","-DwarningAsError=true","--run",
+        "Perm9Source.lean"],cwd=formal,text=True,timeout=30)
+    assert generated.strip()==expected,generated
+    # Compare to kernel conversion too. Distinct neutral input variables
+    # keep every leaf visible to the comparison.
+    comparison=root/"perm.no"
+    comparison.write_text(signature.split("%query sudoku",1)[0]+
+        "same : pi (0 a b c d e f g h i : nat). Perm9 a b c d e f g h i -o "+
+        generated.strip()+" = fn a b c d e f g h i p => p.\n")
+    subprocess.run([no,comparison],check=True,stdout=subprocess.DEVNULL,timeout=10)
+    assert "".join(re.findall(r"[0-9_]",signature.split("%query sudoku",1)[1])).replace("_","0")==(
+        "".join(actual_clues.split()))
     def sudoku(clues, grid, valid):
         grid_path.write_text(grid)
         clue_path.write_text(clues)
@@ -41,6 +65,22 @@ with tempfile.TemporaryDirectory() as tmp:
                               text=True,timeout=10)
         assert result.returncode==(0 if valid else 1), (grid[:100],result)
         assert result.stdout==("accept grid\n" if valid else ""),result
+        board=subprocess.run([lean,"--board",clue_path,grid_path],capture_output=True,
+                             text=True,timeout=10)
+        assert board.returncode==(0 if valid else 1),board
+        if not valid:
+            assert not board.stdout
+            return
+        assert board.stdout.count("(perm9 decide)")==27 and "{" not in board.stdout
+        proof=root/"board.proof"
+        proof.write_text(board.stdout)
+        original=examples/"list-sudoku.no"
+        if clues!=actual_clues:
+            original=root/"blank.no"
+            original.write_text(signature.split("%query sudoku")[0]+"%query sudoku "+
+                re.sub(r"[1-9]", "_", signature.split("%query sudoku")[1]))
+        subprocess.run([no,"--verify-proof",proof,original],check=True,timeout=10,
+                       stdout=subprocess.DEVNULL)
     for example in ["sudoku","vector-sudoku","list-sudoku"]:
         grid=subprocess.check_output([no,examples/(example+".no")],text=True,timeout=10)
         sudoku(actual_clues,grid,True)
@@ -54,10 +94,9 @@ with tempfile.TemporaryDirectory() as tmp:
     regular="puzzle "+" ".join(str((3*i+i//3+j)%9+1) for i in range(9) for j in range(9))
     sudoku(blanks,regular,True)
     sudoku(blanks[:-1],regular,False)
-    print("Sudoku: three renderings, changed clues, malformed answers and a Latin square")
+    print("Sudoku: 54 LF atoms, compact proof replay, three renderings and negative controls")
 
     source = examples / "pythagoras.no"
-    formal=examples.parent/"formal"
     plans=[]
     for bits in range(16, 513, 16):
         plan = subprocess.check_output([no, "--air", str(bits), source], text=True)
