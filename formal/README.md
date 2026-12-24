@@ -86,7 +86,16 @@ a proof of the low-degree protocol and its commitment assumptions.
 | [No.project](Replay.lean) | Exact gate satisfaction implies projected satisfaction under operations preserving addition and multiplication. Order and disequality remain exact. | [Runtime field](../proof/src/variable.rs) |
 | [No.agrees_on_trace](Mask.lean) | A vanishing-polynomial mask preserves every point where the vanishing factor is zero. | Alternative masking design |
 | [No.mask_translation](Mask.lean) | If a fixed linear observation map on masks is onto and all observed vanishing factors are nonzero, a bijection of mask choices makes any two data vectors agree on those observations. | Conditional hiding lemma |
+| [No.Fri.complete](Fri.lean) | For every list of r challenges, a polynomial of degree below 2^r folds to a constant. | [Radix-two folds](../proof/src/fri.rs) |
+| [No.Fri.unique_close_challenge](Fri.lean) | If a vector differs from every degree ≤ 2n+1 polynomial on more than 2r opposite pairs, at most one challenge yields agreement with a degree ≤ n polynomial outside r pairs. | [FRI statement](../PROOFS.md#standalone-fri-openings) |
+| [No.Merkle.honest, requested and binding](Merkle.lean) | Pruning unopened subtrees preserves the root and exactly the requested rows. Local binding on compared hashes suffices for agreement at each disclosed path. | [Batch openings](../proof/src/merkle.rs) |
 | [No.fold_pair](Mask.lean) | The even/odd fold at a nonzero point agrees with the two-point formula in odd characteristic. | [Full fold audit](../proof/src/fold.rs) |
+
+The FRI lemma counts opposite pairs, with a factor of two between
+distance thresholds in a single round. A useful many-round proximity
+bound and the effect of Fiat–Shamir remain open. The Merkle model
+treats row addresses as part of the leaf payload. Relating the sparse
+tree to the sorted batch proof bytes is a separate obligation.
 
 The masking lemma assumes surjectivity. It does not establish that assumption
 for the actual set of STARK queries, prove adaptive transcript hiding or

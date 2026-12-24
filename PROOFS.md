@@ -440,6 +440,12 @@ queries. Proof bytes contain intermediate roots, the terminal scalar and
 the queried layer cells and siblings. The verifier rejects extra bytes.
 Tiny domains may reveal every row.
 
+[Lean](formal/Fri.lean) proves degree halving for every challenge and
+a one-round bound on close folds, counting disagreement on opposite
+pairs. [The Merkle model](formal/Merkle.lean) verifies pruning and
+disclosed-row agreement under local binding. Neither result verifies
+the Rust byte parser.
+
 The command verifies the **sampled FRI transcript only**. Its result
 does not imply that the public table root represents the plan, that the
 quotient is the constraint polynomial divided by the vanishing polynomial,
