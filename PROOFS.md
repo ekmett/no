@@ -12,7 +12,7 @@
 | Sudoku | Winterfell proof | A grid satisfies the public puzzle and Sudoku rules. |
 | Inhabitation | Winterfell proof | An application and additive tree has the goal type in the supplied simple signature. |
 | `no-replay` | Full integer record | All natural gates agree with the supplied assignment, and ring operations agree under a late test prime. |
-| `no-replay --verify-fri` | Sampled FRI openings | The pinned evaluation commitment passes the specified fold queries and terminal check. |
+| `no-replay --verify-fri` | Sampled FRI openings | Authenticated table openings give the sampled quotient composition values and these pass the fold queries and terminal check. |
 | `no-replay --verify-link` | Full opening and canonical wire column | The externally pinned root matches this plan, nonce and assignment. Every field cell is its prescribed reduction and all integer gates hold. |
 | `prove-tiles` | Bundle of Winterfell proofs | The arithmetic relation holds with one public integer per shared variable. |
 | Ordered synthesis | Winterfell proof | Every earlier short candidate fails and the indicated candidate succeeds. |
@@ -419,17 +419,36 @@ public=$("$replay" --prove-fri "$root" "$d/plan" "$d/record" "$d/nonce" "$d/quot
 "$replay" --verify-fri "$root" "$public" "$d/quotient.fri"
 ```
 
-The caller pins both the integer root and `NO-FRI-1` statement, which
-contains the extension length and the table and quotient commitments.
+The caller pins both the integer root and `NO-FRI-2` statement, which
+contains the extension length and the table and composition commitments.
+Regenerate older standalone proofs. The transcript and opening format
+changed when the arithmetic table openings were added.
 [Verification](proof/src/fri.rs) re-derives the characteristic from the
 root and the coset shift from the field and length. It receives only the
 statement, integer root and proof. It reads no witness, plan or full
 evaluation table. [Regression tests](tests/late.py) remove the prover
 inputs before verification.
 
-There are `4n` points for `n` trace rows. The sampled degree bound is
+There are `4n` points for `n` trace rows. Commit the five extended trace
+columns together. Then derive ten independent transcript challenges
+and construct one [composition column](proof/src/composition.rs).
+
+```
+D = A (x + y − z) + M (x y − z)
+Q(X) = D(X) / (X^n − 1)
+C(X) = Q(X) + Σ (a_j + b_j X^n) T_j(X)
+```
+
+The sum ranges over the three data columns and two selectors. All
+evaluations lie on a coset disjoint from the trace subgroup. There are
+only four distinct denominators. The verifier authenticates the five
+cells for each sampled first-layer position and recomputes C there.
+[Tests](proof/src/composition.rs) require rejection even when an unrelated
+low-degree column and the table both have valid Merkle openings.
+
+The sampled degree bound for C is
 strictly below `2n`, with a power-of-two length at every fold. The
-full coefficient audit additionally checks the tighter `2n−3` degree
+optional full coefficient audit additionally checks the tighter `2n−3` degree
 limit. [The algebraic account](SOUNDNESS.md) explains both bounds.
 Each layer root precedes its challenge. After the final constant the
 transcript supplies 64 draws with replacement. Each draw follows a pair
@@ -437,7 +456,7 @@ of opposite points and checks that the folded value appears at the right
 position in the next layer. [Batch Merkle openings](proof/src/merkle.rs)
 share siblings, deduplicate positions and fix opening order from the
 queries. Proof bytes contain intermediate roots, the terminal scalar and
-the queried layer cells and siblings. The verifier rejects extra bytes.
+the queried layer cells and siblings, followed by the five-column openings. The verifier rejects extra bytes.
 Tiny domains may reveal every row.
 
 [Lean](formal/Fri.lean) proves degree halving for every challenge and
@@ -446,13 +465,18 @@ pairs. [The Merkle model](formal/Merkle.lean) verifies pruning and
 disclosed-row agreement under local binding. Neither result verifies
 the Rust byte parser.
 
-The command verifies the **sampled FRI transcript only**. Its result
-does not imply that the public table root represents the plan, that the
-quotient is the constraint polynomial divided by the vanishing polynomial,
-or that an integer witness exists. A complete argument needs authenticated
-checks of those relations, low-degree checks for the trace columns and a
-quantitative proximity and transcript theorem. The draw count is a
-protocol parameter, with no claimed security level or privacy.
+[Composition.lean](formal/Composition.lean) proves exact degree properties
+of the batching step. In particular, if both a column and its shift by
+`X^n` fit below degree `2n` on at least `3n` distinct nonzero points, the
+column fits below degree `n`.
+
+The command checks sampled composition identities and folds. The caller
+still needs to bind the public selectors, repeated wire values and
+ordered inputs to the intended plan and integer commitment. Including
+a digest in a transcript alone cannot establish these facts. A complete
+argument needs a quantitative proximity and transcript theorem. The
+draw count is a protocol parameter, with no claimed security level or
+privacy.
 
 ## Bounded arithmetic STARK
 

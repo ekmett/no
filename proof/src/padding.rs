@@ -50,9 +50,10 @@ impl Field {
         &self,
         events: impl Iterator<Item = (&'a str, &'a [usize])>,
         f: &[Element],
-        reserved: usize,
+        audit: Option<usize>,
         integer_root: [u8; 32],
     ) -> Result<Certificate, String> {
+        let reserved = audit.unwrap_or(0);
         let mut table: [Vec<Element>; 5] = std::array::from_fn(|_| Vec::new());
         for (op, ids) in events {
             let x = f[ids[0]];
@@ -88,7 +89,7 @@ impl Field {
                 }
             }
         }
-        let mut certificate = self.quotient(table, integer_root)?;
+        let mut certificate = self.quotient(table, integer_root, audit.is_some())?;
         certificate.report = format!(
             "ring_rows={used} random_rows={reserved} alignment_rows={} domain={n} quotient={}",
             n - used - reserved,
@@ -101,6 +102,7 @@ impl Field {
         &self,
         mut table: [Vec<Element>; 5],
         integer_root: [u8; 32],
+        audit: bool,
     ) -> Result<Certificate, String> {
         let n = table[0].len();
         let size = n * RATE;
@@ -108,51 +110,55 @@ impl Field {
         for col in &mut table {
             self.extend(col, shift);
         }
-        let table_root = self.row_root(&table);
-        let [x, y, z, add, mul] = table;
-        let mut root = self.root;
-        for _ in RATE.ilog2()..128 {
-            root = self.mul(root, root);
-        }
-        let mut zn = self.pow(shift, n as u128);
-        let mut inv = [ZERO; RATE];
-        for c in &mut inv {
-            *c = self.inverse(self.sub(zn, self.one));
-            zn = self.mul(zn, root);
-        }
-        let mut h = blake3::Hasher::new();
-        let mut q = Vec::with_capacity(size);
+        let tree = self.tree(&table);
+        let table_root = tree.root();
+        let mix = self.mix_parameters(integer_root, table_root, size, shift);
+        let mut blended = Vec::with_capacity(size);
+        let mut quotient = Vec::new();
         for i in 0..size {
-            let a = self.mul(add[i], self.sub(self.add(x[i], y[i]), z[i]));
-            let b = self.mul(mul[i], self.sub(self.mul(x[i], y[i]), z[i]));
-            let value = self.mul(self.add(a, b), inv[i % RATE]);
-            for limb in self.canonical(value) {
-                h.update(&limb.to_le_bytes());
+            let row = std::array::from_fn(|j| table[j][i]);
+            let (q, value) = self.compose_row(&mix, i, row);
+            blended.push(value);
+            if audit {
+                quotient.push(q);
             }
-            q.push(value);
         }
-        // D(X) has degree at most 3(n-1). Division by X^n-1 must
-        // therefore leave degree <= 2n-3. Shifting rescales coefficients.
-        let evals = q.clone();
-        self.fft(&mut q, true);
-        if q[2 * n - 2..].iter().any(|&v| v != ZERO) {
-            return Err("constraint quotient exceeds degree bound".into());
-        }
-        // The exact audit uses the tight bound 2n-2. The sampled FRI
-        // claim uses degree < 2n so every fold halves the bound exactly.
+
+        // The production prover needs only evaluations. Keep the independent
+        // tight quotient and coefficient calculation for explicit audits.
+        let report = if audit {
+            let mut hash = blake3::Hasher::new();
+            for &x in &quotient {
+                hash.update(&self.bytes(x));
+            }
+            let mut coeff = quotient.clone();
+            self.fft(&mut coeff, true);
+            if coeff[2 * n - 2..].iter().any(|&v| v != ZERO) {
+                return Err("constraint quotient exceeds degree bound".into());
+            }
+            let log =
+                self.audit_folds(integer_root, table_root, quotient, coeff, shift, 2 * n - 2)?;
+            format!("{} {log}", hash.finalize().to_hex())
+        } else {
+            String::new()
+        };
         let statement = super::fri::Statement {
             integer: integer_root,
             table: table_root,
-            initial: self.row_root(std::slice::from_ref(&evals)),
+            initial: self.row_root(std::slice::from_ref(&blended)),
             size,
             shift,
         };
-        let proof = self.prove_fri(statement, evals.clone())?;
-        let public = statement.external();
-        let log = self.audit_folds(integer_root, table_root, evals, q, shift, 2 * n - 2)?;
+        let (mut proof, indices) = self.prove_fri(statement, blended)?;
+        for &i in &indices {
+            for col in &table {
+                proof.extend(self.bytes(col[i]));
+            }
+        }
+        tree.open(indices, &mut proof);
         let certificate = Certificate {
-            report: format!("{} {log} fri_bytes={}", h.finalize().to_hex(), proof.len()),
-            statement: public,
+            report: format!("{report} fri_bytes={}", proof.len()),
+            statement: statement.external(),
             proof,
         };
         self.verify_quotient_fri(integer_root, &certificate.statement, &certificate.proof)?;
@@ -166,10 +172,10 @@ fn selectors_gate_only_the_inactive_rows() {
     let o = f.one;
     let z = ZERO;
     let mut rows = [vec![o, o], vec![o, o], vec![o, z], vec![z, z], vec![o, z]];
-    assert!(f.quotient(rows.clone(), [0; 32]).is_ok());
+    assert!(f.quotient(rows.clone(), [0; 32], true).is_ok());
     rows[4][1] = o;
-    assert!(f.quotient(rows.clone(), [0; 32]).is_err());
+    assert!(f.quotient(rows.clone(), [0; 32], true).is_err());
     rows[4][1] = z;
     rows[2][0] = z;
-    assert!(f.quotient(rows, [0; 32]).is_err());
+    assert!(f.quotient(rows, [0; 32], true).is_err());
 }

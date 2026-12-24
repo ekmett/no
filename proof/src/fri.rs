@@ -1,6 +1,6 @@
 //! Radix-two, rate-1/2 FRI for a committed evaluation vector.
 //! Batch openings use one transcript and a fixed number of draws.
-//! This component alone checks neither the AIR nor the integer link.
+//! The first layer is bound to the five arithmetic columns by composition.
 use super::{merkle::take, Element, Field, ZERO};
 use blake3::{Hash, Hasher};
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,7 +20,7 @@ pub(super) struct Statement {
 
 impl Statement {
     pub(super) fn external(&self) -> String {
-        format!("NO-FRI-1:{}:{}:{}", self.size, self.table, self.initial)
+        format!("NO-FRI-2:{}:{}:{}", self.size, self.table, self.initial)
     }
 
     fn start(&self, field: &Field) -> Result<Hasher, String> {
@@ -29,7 +29,7 @@ impl Statement {
             return Err("invalid FRI domain".into());
         }
         let mut h = Hasher::new();
-        h.update(b"No/fri/radix2/half/v1");
+        h.update(b"No/fri/radix2/half/v2");
         h.update(&self.integer);
         for limb in field.q {
             h.update(&limb.to_le_bytes());
@@ -81,7 +81,7 @@ impl Field {
         proof: &[u8],
     ) -> Result<(), String> {
         let fields: Vec<_> = public.split(':').collect();
-        let ["NO-FRI-1", size, table, initial] = fields.as_slice() else {
+        let ["NO-FRI-2", size, table, initial] = fields.as_slice() else {
             return Err("invalid FRI statement".into());
         };
         let size: usize = size.parse().map_err(|_| "invalid FRI length")?;
@@ -98,7 +98,13 @@ impl Field {
         if claim.external() != public {
             return Err("noncanonical FRI statement".into());
         }
-        self.verify_fri(claim, proof)
+        let mut input = proof;
+        let cells = self.verify_layers(claim, &mut input)?;
+        self.verify_composition(claim, &cells, &mut input)?;
+        if !input.is_empty() {
+            return Err("trailing FRI proof bytes".into());
+        }
+        Ok(())
     }
 
     fn draw_fold(&self, h: &mut Hasher) -> Element {
@@ -111,7 +117,7 @@ impl Field {
         &self,
         statement: Statement,
         mut evals: Vec<Element>,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<(Vec<u8>, BTreeSet<usize>), String> {
         let mut h = statement.start(self)?;
         if evals.len() != statement.size {
             return Err("wrong FRI length".into());
@@ -151,11 +157,15 @@ impl Field {
             }
             tree.open(indices, &mut proof);
         }
-        Ok(proof)
+        Ok((proof, paired(&picked, statement.size)))
     }
 
     // The only inputs are the public statement, the field and proof bytes.
-    pub(super) fn verify_fri(&self, statement: Statement, mut input: &[u8]) -> Result<(), String> {
+    fn verify_layers(
+        &self,
+        statement: Statement,
+        input: &mut &[u8],
+    ) -> Result<BTreeMap<usize, [Element; 1]>, String> {
         let mut h = statement.start(self)?;
         let mut rounds = Vec::new();
         let mut n = statement.size;
@@ -163,25 +173,26 @@ impl Field {
             let root = if rounds.is_empty() {
                 statement.initial
             } else {
-                let bytes = take(&mut input)?;
+                let bytes = take(input)?;
                 h.update(&bytes);
                 Hash::from_bytes(bytes)
             };
             rounds.push((n, root, self.draw_fold(&mut h)));
             n /= 2;
         }
-        let terminal = self.read_cell(&mut input)?;
+        let terminal = self.read_cell(input)?;
         h.update(&self.bytes(terminal));
         let picked = queries(&h, statement.size);
         let half = self.inverse(self.encode(2));
         let mut inv_shift = self.inverse(statement.shift);
         let mut expected = BTreeMap::new();
+        let mut first = BTreeMap::new();
         for (n, root, beta) in rounds {
             let mut rows = BTreeMap::new();
             for i in paired(&picked, n) {
-                rows.insert(i, [self.read_cell(&mut input)?]);
+                rows.insert(i, [self.read_cell(input)?]);
             }
-            self.authenticate(n, root, &rows, &mut input)?;
+            self.authenticate(n, root, &rows, input)?;
             for (i, x) in expected {
                 if rows.get(&i) != Some(&[x]) {
                     return Err("inconsistent FRI fold".into());
@@ -199,10 +210,21 @@ impl Field {
                 let odd = self.mul(self.mul(half, inv_x), self.sub(a, b));
                 expected.insert(i, self.add(even, self.mul(beta, odd)));
             }
+            if n == statement.size {
+                first = rows;
+            }
             inv_shift = self.mul(inv_shift, inv_shift);
         }
-        if !input.is_empty() || expected.values().any(|x| *x != terminal) {
-            return Err("incorrect FRI endpoint or trailing bytes".into());
+        if expected.values().any(|x| *x != terminal) {
+            return Err("incorrect FRI endpoint".into());
+        }
+        Ok(first)
+    }
+    #[cfg(test)]
+    fn verify_fri(&self, statement: Statement, mut input: &[u8]) -> Result<(), String> {
+        self.verify_layers(statement, &mut input)?;
+        if !input.is_empty() {
+            return Err("extra test data".into());
         }
         Ok(())
     }
@@ -226,7 +248,7 @@ fn separate_verifier_and_canonical_openings() {
             size,
             shift,
         };
-        let mut proof = f.prove_fri(statement, data.clone()).unwrap();
+        let (mut proof, _) = f.prove_fri(statement, data.clone()).unwrap();
         f.verify_fri(statement, &proof).unwrap();
         for pos in [0, proof.len() / 2, proof.len() - 1] {
             proof[pos] ^= 1;

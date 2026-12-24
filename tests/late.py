@@ -116,7 +116,7 @@ with tempfile.TemporaryDirectory() as tmp:
     with tempfile.TemporaryDirectory() as empty:
         fri=Path(empty)/"fri"
         public=command("--prove-fri",root,plan,records,nonce,fri).strip()
-        assert public.startswith("NO-FRI-1:32:")
+        assert public.startswith("NO-FRI-2:32:")
         witness=[(f,f.read_bytes()) for f in [plan,records,nonce]]
         for f,_ in witness:
             f.unlink()
@@ -125,11 +125,11 @@ with tempfile.TemporaryDirectory() as tmp:
                              capture_output=True,cwd=empty,timeout=10)
             assert r.returncode==expected,(r.stdout,r.stderr)
             if expected==0:
-                assert b"sampled FRI openings only" in r.stdout
+                assert b"sampled quotient and FRI openings" in r.stdout
             else:
                 assert not r.stdout
         sampled(public,0)
-        for changed in [public.replace(":32:",":24:"),public.replace(":32:",":032:"),
+        for changed in [public.replace("NO-FRI-2","NO-FRI-1"),public.replace(":32:",":24:"),public.replace(":32:",":032:"),
                         public+"0",public[:-64]+"0"*64]:
             sampled(changed,1)
         payload=fri.read_bytes()

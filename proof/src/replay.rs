@@ -9,7 +9,7 @@ no-replay --trace PLAN RECORD NONCE
 no-replay --verify-link ROOT PLAN RECORD NONCE TRACE
 no-replay --prove-fri ROOT PLAN RECORD NONCE NEW_PROOF
 no-replay --verify-fri ROOT STATEMENT PROOF
-FRI checks sampled folds only. Opening reveals the whole record. NO_JOBS sets the replay worker cap.";
+FRI checks sampled arithmetic rows and folds. Opening reveals the whole record. NO_JOBS sets the replay worker cap.";
 
 fn run(args: &[String]) -> Result<(), String> {
     let report = match args {

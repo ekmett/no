@@ -185,7 +185,7 @@ pub fn prove_fri(
             .iter()
             .map(|e| (e.op.as_str(), e.ids.as_slice())),
         &values,
-        0,
+        None,
         root,
     )?;
     File::create_new(output)
@@ -211,7 +211,7 @@ pub fn verify_fri(pin: &str, public: &str, path: &str) -> Result<String, String>
     }
     Field::select(&root)?.verify_quotient_fri(root, public, &bytes)?;
     Ok(format!(
-        "verified sampled FRI openings only, {} bytes",
+        "verified sampled quotient and FRI openings, {} bytes",
         bytes.len()
     ))
 }

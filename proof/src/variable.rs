@@ -6,6 +6,8 @@ use sha3::{
     Shake256,
 };
 
+#[path = "composition.rs"]
+mod composition;
 #[path = "fold.rs"]
 mod fold;
 #[path = "fri.rs"]
