@@ -32,11 +32,16 @@ def trial(plan, record, accept, bound=None):
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source = examples / "pythagoras.no"
-    for bits in (16, 64, 256, 512):
+    formal=examples.parent/"formal"
+    plans=[]
+    for bits in range(16, 513, 16):
         plan = subprocess.check_output([no, "--air", str(bits), source], text=True)
         witness = subprocess.check_output([no, "--air-witness", str(bits), source], text=True)
         other = "$values 15 20 625 225 400 625\n"
         trial(plan, witness + other + other, True, 2*bits)
+        plans.append(files[-2])
+        if bits not in (16, 64, 256, 512):
+            continue
         for pos in range(1, len(witness.split())):
             cells = witness.split()
             cells[pos] = str(int(cells[pos]) + 1)
@@ -44,6 +49,11 @@ with tempfile.TemporaryDirectory() as tmp:
         trial(plan.replace("k 25\n", "k 26\n"), witness, False)
         trial(plan.replace("lt 0 1", "lt 1 0"), witness, False)
         trial(plan, witness + "$values 0\n", False)
+
+    subprocess.run(["lake", "build", "Triangle"], cwd=formal, check=True,
+                   stdout=subprocess.DEVNULL)
+    subprocess.run(["lake", "env", "lean", "-DwarningAsError=true", "--run",
+                    "TrianglePlans.lean", *plans], cwd=formal, check=True, timeout=60)
 
     for bits in range(16, 513, 16):
         bound = 1 << bits

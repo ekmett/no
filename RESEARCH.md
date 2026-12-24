@@ -162,15 +162,23 @@ building the second field pass. Use the delimited reverse tape where
 linear combinations of constraints can share a traversal. The language's
 contrapositive transformation has a separate cut law.
 
-The next two prototypes can proceed independently.
+The [arithmetic proof chain](formal/README.md#from-scalar-clauses-to-arithmetic-gates)
+now covers resolved clauses through exact checking and the full-domain
+trace bound. The [sampled verifier](PROOFS.md#checking-the-link-to-the-plan)
+checks a commitment to the five columns against the complete record at
+an outside point. Keep the [compiled Lean checker](formal/Record.lean)
+as an independent reference.
+
+Two obligations govern the next implementation steps.
 
 - **Checking.** Replace columns indexed by program size with fixed-width
   events and consistent lookups. Start with the existing linear examples,
   then add binders, conversion and dependent applications.
-- **Projection.** Bind the integer data with a suitable commitment,
-  specify the prime distribution and prove that the opened field trace
-  is its reduction. A digest plus a full reread is the functional control.
-  An ordinary fixed-field STARK by itself cannot certify this bridge.
+- **Projection.** Replace the full integer opening with a binding proof
+  of the same bounded row evaluations. Preserve exact side checks or
+  discharge them with their own range proofs. Prove a many-round proximity
+  bound and account for all transcript retries. The [candidate bound](SOUNDNESS.md)
+  isolates the error from selecting the characteristic.
 
 **Exit test.** Change one address, branch guard, carry, reduction, lookup
 multiplicity or field challenge. Require rejection. Account for all

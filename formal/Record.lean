@@ -69,6 +69,7 @@ structure Plan where
   width : Nat
   slots : Slots
   gates : List Gate
+  deriving DecidableEq
 
 def InRange (p : Plan) (xs : List Nat) :=
   (∀ x ∈ xs, x < 2^p.width) ∧

@@ -16,6 +16,7 @@ inductive Gate where
   | ne (x y : Nat)
   | lt (x y : Nat)
   | le (x y : Nat)
+  deriving DecidableEq
 
 def Gate.reads : Gate → List Nat
   | .add x y z | .mul x y z => [x,y,z]

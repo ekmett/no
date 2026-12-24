@@ -3,7 +3,7 @@ defaultTargets = ["No", "no-check"]
 
 [[lean_lib]]
 name = "No"
-roots = ["Kernel", "Core", "Usage", "Projection", "Replay", "Bridge", "Polynomial", "Composition", "Opening", "Air", "Record", "Link", "Fingerprint", "Mask", "Fri", "Merkle"]
+roots = ["Kernel", "Core", "Usage", "Projection", "Replay", "Bridge", "Polynomial", "Composition", "Opening", "Air", "Record", "PlanText", "Lowering", "Triangle", "Link", "Fingerprint", "Mask", "Fri", "Merkle"]
 
 [[lean_exe]]
 name = "no-check"
