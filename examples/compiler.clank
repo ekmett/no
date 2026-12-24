@@ -1,0 +1,28 @@
+# [n] is a literal, [x,y] adds two expressions.
+defrel eval([n], n) do natural(n) end
+defrel eval([x,y], n) do
+  eval(x, m)
+  eval(y, k)
+  n = m + k
+end
+
+# The instruction [] adds. [n] pushes. k is arbitrary trailing code.
+defrel comp([n], k, [[n]|k]) do natural(n) end
+defrel comp([x,y], k, c) do
+  comp(y, [[]|k], t)
+  comp(x, t, c)
+end
+
+defrel exec([], s, s)
+defrel exec([[n]|k], s, r) do exec(k, [n|s], r) end
+defrel exec([[]|k], [n,m|s], r) do exec(k, [m+n|s], r) end
+
+defrel commute(e, k, s, c, r) do
+  eval(e, n)
+  comp(e, k, c)
+  exec(c, s, r)
+  exec(k, [n|s], r)
+end
+
+query commute([[20],[22]], [], [], _, _)
+query commute([[[1],[2]],[3]], [[4],[]], [99], _, _)

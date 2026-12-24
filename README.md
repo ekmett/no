@@ -1,5 +1,9 @@
 # Clank
 
+Clank is a language experiment in quantitative logical frameworks, relational programming and proof checking. The Rattle and stable Rust builds use the same source.
+
+See [Quantitative LF](LF.md) for the checker, linear HOAS and the [stack compiler example](examples/compiler.lf).
+
 Clank reads relational source, finds answers and prints ground witnesses. The executable contains its own lexer, parser, clause instantiation, unification, arithmetic, finite-domain propagation, and search. Its core has no third-party packages. It works without Elixir, AL, a zkFOL checkout, generated predicates or a precomputed solution.
 
 ## Try it
@@ -13,7 +17,9 @@ bazel-bin/clank --anf examples/inline.clank
 bazel-bin/clank examples/inline.clank
 bazel-bin/clank examples/sudoku.clank
 bazel-bin/clank --witness examples/inverse.clank
+bazel-bin/clank examples/compiler.lf
 python3 tests/check.py bazel-bin/clank
+python3 tests/lf.py bazel-bin/clank
 ```
 
 The same sources compile with stable Rust. On a Mac or Linux machine with Cargo:
@@ -22,7 +28,9 @@ The same sources compile with stable Rust. On a Mac or Linux machine with Cargo:
 cargo build --release --locked --offline
 target/release/clank --anf examples/inline.clank
 target/release/clank examples/inline.clank
+target/release/clank examples/compiler.lf
 python3 tests/check.py target/release/clank
+python3 tests/lf.py target/release/clank
 ```
 
 The target uses Rattle's Rust dialect. The tests invoke the executable from fresh directories with an empty home and no other programs on PATH.

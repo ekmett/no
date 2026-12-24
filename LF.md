@@ -1,0 +1,94 @@
+# Quantitative LF in Clank
+
+Run `clank examples/linear.lf` or `clank --lf FILE`. This prototype checks
+explicit derivations relative to a signature. A successful `sig` admits a
+well-formed assumption. A successful `def` checks a transparent, nonrecursive
+definition. A `check` verifies a term without giving it a name. All three end
+in semicolons. Use `#` for comments.
+
+```
+sig A : type;
+sig B : type;
+sig f : A -o B;
+sig g : A -o B;
+def both : A -o B & B = fn x => <f x, g x>;
+check (fn x => fst (both x)) : A -o B;
+```
+
+## Terms, types and quantities
+
+- `type` classifies object types. Kinds may also be dependent products.
+  There is no `type : type`. The domain of a product must be an object type.
+- `pi (0 n : Nat) (1 x : Vec n). Vec n` quantifies first over an erased
+  index, then a linear vector. Quantities are `0`, `1` and `w` (unrestricted).
+  `A -o B` and `A -> B` abbreviate linear and unrestricted products.
+  Application associates left, arrows associate right, and `&` binds tighter
+  than arrows. Lambda terms check against expected products.
+- `Nat` literals share the solver's growable representation. Fully applied
+  `add` and `mul` compute on closed numerals during conversion.
+- `Not A` is a first-class type. `Not (Not A)` converts to `A`.
+  `cut p n` consumes complementary evidence and returns `Void`.
+  The prefix operations `Not`, `fst`, `snd` and the two operands of `cut`
+  take atoms. Parenthesize applications used in those positions.
+- `<x, y>` offers a choice. Only one projection may consume a linear pair.
+  A linear resource used once in each branch has demand one. A resource
+  used once on only one side needs unrestricted permission.
+- The checker uses de Bruijn indices, capture-avoiding substitution, beta
+  reduction, definition unfolding and projection reduction. It has no
+  general eta conversion, implicit argument inference or recursive definitions.
+  The LF step budget covers one file. Use trusted input. Very deep terms can
+  exhaust the native stack.
+
+[The usage tape](src/usage.rs) interns applications by their demand edges
+and variable leaves by lexical level. Reverse sweeps add demand along
+shared paths and scale the argument by the function's grade. A binder
+checks and removes its coordinate. An additive pair delimits two sweeps
+and joins the summaries. Indices in types have zero computational demand.
+The implementation uses dense scratch space at delimiters.
+
+## Compiler experiment
+
+[The relational compiler](examples/compiler.clank) evaluates expression
+trees, emits stack instructions and runs them with arbitrary trailing code.
+[The LF development](examples/compiler.lf) specifies execution of PUSH and
+ADD by introduction and inversion rules. Its central family, in mathematical
+notation, is
+
+```
+Correct n c =
+  for every continuation k, initial stack s and result stack r,
+    Exec k (push n s) r  <-->  Exec (c k) s r
+```
+
+Here the two directions form an additive pair of linear maps. The proof of
+`sum` composes the hypotheses for both subtrees with the ADD rules. Its
+inverse direction recovers the continuation derivation from one for the
+compiled block. The two maps concern evaluation evidence. Neither uses a
+classical negation principle.
+
+[The tests](tests/lf.py) run the relational compiler, construct LF proof
+terms from the source trees, and check that their types describe the emitted
+instructions and final stacks. Substituting swapped instructions can preserve
+the numeric answer but fails this check. The proof combinators quantify over
+the continuation and stack. The connection to the relational implementation
+is currently tested on concrete inputs. The LF signature supplies the
+machine rules as assumptions.
+
+The continuation law follows [Bahr and Hutton](https://people.cs.nott.ac.uk/pszgmh/ccc.pdf).
+The longer-term aim is to use it as the respectfulness proof for a compiler
+on code quotiented by observable evaluation, as in [Elkins's talk](https://www.youtube.com/watch?v=ljpE7NOb2Qg&t=1596s).
+
+## Remaining work
+
+- Scoped LF metavariables and usage-guided search. The relational solver and
+  this explicit checker currently have separate frontends.
+- Derived contraposition and the full proof/refutation interpretation of
+  connectives. The current kernel tracks complementary evidence and consumes
+  it through cut.
+- Refinements with erased obligations, quotient lifting and behavioral
+  reflection. Specify observations, including effects and divergence, before
+  allowing a replacement to be installed.
+- Connect the compiler to a target evaluator with a checked calling convention.
+  There is no native JIT yet.
+- Arithmetize certificate checking for a general STARK backend. The current
+  optional prover handles Sudoku only. Formal verification is still to come.
