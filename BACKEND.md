@@ -99,6 +99,21 @@ here cannot supply that opening.
 from the finite counter budget. It gives the assumptions for the
 integer assignment, the column challenge and transcript retries.
 
+### Radix-two transform
+
+[The Lean FFT](formal/FFT.lean) models a coefficient vector as an indexed
+function, derives the evaluation identity and proves inverse recovery by
+geometric sums. The coset extension multiplies coefficient i by the i-th
+power of the shift, pads to four times the trace length and evaluates on
+the larger subgroup. [The staged model](formal/Butterfly.lean) proves the
+bit-reversal swap order and the result of increasing block-size passes.
+[The in-place refinement](formal/InPlace.lean) tracks which pairs
+have been written, proves the running twiddle invariant and shows that
+all sweeps preserve those evaluations. Machine address bounds, the
+correspondence with the Rust loops and Montgomery arithmetic are
+separate obligations. [Rust tests](proof/src/variable.rs) also compare all
+outputs with direct Horner evaluation on small domains.
+
 ### Testing the link between commitments
 
 [The column check](proof/src/link.rs) compares two linear functionals on

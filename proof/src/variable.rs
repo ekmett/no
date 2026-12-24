@@ -286,3 +286,34 @@ fn canonical_data_montgomery_twiddles() {
         }
     }
 }
+
+#[test]
+fn staged_fft_matches_horner_at_every_point() {
+    for seed in [1, 31, 87] {
+        let f = Field::select(&[seed; 32]).unwrap();
+        for bits in 1..=7 {
+            let n = 1usize << bits;
+            let original: Vec<_> = (0..n)
+                .map(|i| {
+                    f.blocks(std::iter::once([
+                        i as u64,
+                        u64::MAX,
+                        (!i) as u64,
+                        seed as u64,
+                    ]))
+                })
+                .collect();
+            let mut actual = original.clone();
+            f.fft(&mut actual, false);
+            for (x, value) in f.points(n, f.one).zip(&actual) {
+                let by_definition = original
+                    .iter()
+                    .rev()
+                    .fold(ZERO, |a, &b| f.add(b, f.mul(x, a)));
+                assert_eq!(*value, by_definition);
+            }
+            f.fft(&mut actual, true);
+            assert_eq!(actual, original);
+        }
+    }
+}
