@@ -40,6 +40,16 @@ unrestricted arguments with an empty outer budget. It assumes a well-scoped
 projection onto linear slots. Relating these slots to the checker's stable
 levels and integrating this model with `Has` are open obligations.
 
+After building No, run `python3 tests/usage.py target/release/no` from
+the repository root. [UsageCases.lean](UsageCases.lean) enumerates 2,862
+well-scoped expressions with up to three internal operations under an
+outer linear binder. It emits each as No source with the model's verdict.
+The [test](../tests/usage.py) compares ordinary checking and untrusted
+certificate replay. A parse error or unrelated rejection fails the test.
+For a separate Rattle host, run `lake build Usage` and
+`lake env lean --run UsageCases.lean` in this directory and supply the
+second command's output to `python3 tests/usage.py bazel-bin/no --stdin`.
+
 | Theorem | Statement | Implementation to compare |
 | --- | --- | --- |
 | [No.Kernel.target_sort](Kernel.lean) | A result is an object type or comes from application of a kinded product. | [Checker](../src/lf.rs) and [generated products](../src/data.rs) |

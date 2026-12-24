@@ -30,6 +30,10 @@ jobs:
           use-github-cache: false
           use-mathlib-cache: false
       - run: ./formal/check.sh
+      - name: Compare Lean usage decisions to checking and proof replay
+        run: |
+          cargo build --release --locked
+          python3 tests/usage.py target/release/no
 
   rust:
     runs-on: ubuntu-24.04
