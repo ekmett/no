@@ -30,23 +30,36 @@ turning a function to `Void` into first-class refutation evidence.
 Dependent families, indexed data, quotients, normalization, resource
 accounting and the executable checker remain outside this theorem.
 
+[Checker.lean](Checker.lean) checks explicit certificates for this
+judgment. Eliminations carry the required intermediate types and
+application grades. Conversion sites name their starting type.
+[Conversion.lean](Conversion.lean) decides the fragment's conversion
+relation and arithmetic evidence. `Core.check_iff` proves a term is
+derivable exactly when there exists an accepted certificate erasing
+to it. This covers the ungraded resource judgment only. It gives no
+bound on finding the required annotations.
+
 [Usage.lean](Usage.lean) projects the resource side of a derivation onto
 linear reads, sequencing, additive choice, binders and argument checks.
 Every flow has at least one path. An accepting run removes precisely the
 units used along any path. Consequently the two branches of an accepted
 choice consume equal resources, and a live linear binder is used exactly
 once. The model ignores occurrences inside erased arguments and checks
-unrestricted arguments with an empty outer budget. It assumes a well-scoped
-projection onto linear slots. Relating these slots to the checker's stable
-levels and integrating this model with `Has` are open obligations.
+unrestricted arguments with an empty outer budget. [Quantitative.lean](Quantitative.lean) computes the
+flow from the checked certificate. It verifies residual balance and
+rules out every closed certificate for `Void`. This executable model
+works on Lean data. Proving correspondence to the production checker's
+stable levels, elaboration and serialized proof terms remains open.
 
 After building No, run `python3 tests/usage.py target/release/no` from
 the repository root. [UsageCases.lean](UsageCases.lean) enumerates 2,862
 well-scoped expressions with up to three internal operations under an
-outer linear binder. It emits each as No source with the model's verdict.
+outer linear binder. It constructs an explicit certificate for each,
+compares the resulting residual with the independent usage model,
+and emits No source paired with the verdict.
 The [test](../tests/usage.py) compares ordinary checking and untrusted
 certificate replay. A parse error or unrelated rejection fails the test.
-For a separate Rattle host, run `lake build Usage` and
+For a separate Rattle host, run `lake build Quantitative` and
 `lake env lean --run UsageCases.lean` in this directory and supply the
 second command's output to `python3 tests/usage.py bazel-bin/no --stdin`.
 
@@ -152,6 +165,10 @@ counting argument under explicit oracle and challenge assumptions.
 | --- | --- | --- |
 | [No.Kernel.target_sort](Kernel.lean) | A result is an object type or comes from application of a kinded product. | [Checker](../src/lf.rs) and [generated products](../src/data.rs) |
 | [No.Kernel.no_large_elimination](Kernel.lean) | In either phase, no modeled rule other than application can return `type` itself. | [Replay tests](../tests/replay.py) |
+| [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
+| [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |
+| [No.Quantitative.sound and linear_once](Quantitative.lean) | Accepted evidence has the goal type and balances the computed flow on each path. | [Generated comparisons](UsageCases.lean) |
+| [No.Certification.checked_iff and frequent](Certification.lean) | The scalar and sampled record criteria imply acceptance of the ground decision by the executable quantitative checker. | [Arithmetic certificates](Scalar.lean) |
 | [No.Core.Has.substTy](Core.lean) | Simultaneous type substitution preserves typing under impredicative binders. | [Type parameters](../LF.md#eliminator-result-sorts) |
 | [No.Core.Has.weaken and Has.subst](Core.lean) | Term weakening and capture-avoiding substitution preserve typing. | [Kernel rewriting](../src/lf.rs) |
 | [No.Core.walk_fixed, closed_subst and closed_shift](Scope.lean) | A binder traversal protecting all loose variables is the identity. In particular substitution and shifting can reuse closed core terms. The Rust implementation additionally deals with unresolved symbols. | [Scope cache](../src/lf.rs) |

@@ -1,10 +1,11 @@
-import Std
+import Kernel
 
 /- Impredicative propositional fragment, with independent de Bruijn
    indices for term variables and type variables. Type abstractions and
-   applications are implicit in derivations. We forget resource restrictions.
-   An unrestricted derivation still has to produce true evidence. -/
+   applications are implicit in derivations. Arrows retain grades, but
+   Has forgets resource restrictions. Quantitative.lean checks them. -/
 namespace No.Core
+open No.Kernel (Grade)
 
 inductive Ty where
   | atom (i : Nat)
@@ -13,7 +14,7 @@ inductive Ty where
   | lt (x y : Nat)
   | ne (x y : Nat)
   | void
-  | arr (a b : Ty)
+  | arr (a b : Ty) (q : Grade := .one)
   | both (a b : Ty)
   | neg (a : Ty)
 
@@ -25,7 +26,7 @@ def liftIndex (σ : Nat → Nat) : Nat → Nat
 
 def ren (σ : Nat → Nat) : Ty → Ty
   | atom i => atom (σ i)
-  | arr a b => arr (ren σ a) (ren σ b)
+  | arr a b q => arr (ren σ a) (ren σ b) q
   | both a b => both (ren σ a) (ren σ b)
   | neg a => neg (ren σ a)
   | allTy b => allTy (ren (liftIndex σ) b)
@@ -39,7 +40,7 @@ def liftTy (σ : Nat → Ty) : Nat → Ty
 
 def replaceTy (σ : Nat → Ty) : Ty → Ty
   | atom i => σ i
-  | arr a b => arr (replaceTy σ a) (replaceTy σ b)
+  | arr a b q => arr (replaceTy σ a) (replaceTy σ b) q
   | both a b => both (replaceTy σ a) (replaceTy σ b)
   | neg a => neg (replaceTy σ a)
   | allTy b => allTy (replaceTy (liftTy σ) b)
@@ -135,7 +136,7 @@ inductive Conv : Ty → Ty → Prop where
   | invol : Conv (neg (neg a)) a
   | negCong : Conv a b → Conv (neg a) (neg b)
   | bothCong : Conv a c → Conv b d → Conv (both a b) (both c d)
-  | arrCong : Conv a c → Conv b d → Conv (arr a b) (arr c d)
+  | arrCong : Conv a c → Conv b d → Conv (arr a b q) (arr c d q)
 
 inductive Decides : Ty → Prop where
   | ltYes : x < y → Decides (lt x y)
@@ -159,8 +160,8 @@ inductive Has : Ctx → Term → Ty → Prop where
   | var : Γ[i]? = some a → Has Γ (.var i) a
   | num : Has Γ (.num x) nat
   | decide : Decides a → Has Γ .decide a
-  | lam : Has (a :: Γ) t b → Has Γ (.lam t) (arr a b)
-  | app : Has Γ f (arr a b) → Has Γ x a → Has Γ (.app f x) b
+  | lam : Has (a :: Γ) t b → Has Γ (.lam t) (arr a b q)
+  | app : Has Γ f (arr a b q) → Has Γ x a → Has Γ (.app f x) b
   | pair : Has Γ x a → Has Γ y b → Has Γ (.pair x y) (both a b)
   | fst : Has Γ p (both a b) → Has Γ (.proj true p) a
   | snd : Has Γ p (both a b) → Has Γ (.proj false p) b
@@ -168,8 +169,8 @@ inductive Has : Ctx → Term → Ty → Prop where
   | inr : Has Γ y b → Has Γ (.inj false y) (either a b)
   | cases : Has Γ s (either a b) → Has Γ l (arr a c) → Has Γ r (arr b c) →
       Has Γ (.cases s l r) c
-  | counter : Has Γ x a → Has Γ n (neg b) → Has Γ (.counter x n) (neg (arr a b))
-  | unpack : Has Γ s (neg (arr a b)) → Has Γ h (arr a (arr (neg b) c)) →
+  | counter : Has Γ x a → Has Γ n (neg b) → Has Γ (.counter x n) (neg (arr a b q))
+  | unpack : Has Γ s (neg (arr a b q)) → Has Γ h (arr a (arr (neg b) c) q) →
       Has Γ (.unpack s h) c
   | cut : Has Γ x a → Has Γ n (neg a) → Has Γ (.cut x n) void
   | conv : Has Γ t a → Conv a b → Has Γ t b
@@ -182,7 +183,7 @@ def holds (v : Nat → Prop) : Ty → Prop
   | lt x y => x < y
   | ne x y => x ≠ y
   | void => False
-  | arr a b => holds v a → holds v b
+  | arr a b _ => holds v a → holds v b
   | both a b => holds v a ∧ holds v b
   | neg a => ¬ holds v a
 

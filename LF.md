@@ -96,7 +96,10 @@ additive alternative starts with the same resources and must leave the
 same residual. Leaving a lambda requires its linear input to be gone.
 The [Lean resource model](formal/Usage.lean) proves that these checks imply
 equal consumption along all branches and exactly one use per live linear
-binder in its abstract syntax.
+binder in its abstract syntax. The [quantitative checker](formal/Quantitative.lean)
+computes that flow directly from typed evidence for the impredicative
+propositional fragment. It uses separate indices for terms and type
+parameters. It does not check the full dependent language.
 
 For editor holes, [the usage tape](src/usage.rs) interns applications by
 their demand edges and variables by level. Reverse sweeps add demand

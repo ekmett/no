@@ -311,6 +311,9 @@ logical judgment. At 256 bits, if three pairwise coprime characteristics
 above the threshold are frequent for the same prepared record, the term
 `decide` inhabits the normalized LF claim. This implication makes no
 inference from one observed proof to a characteristic being frequent.
+[Certification.lean](formal/Certification.lean) carries the same
+implication through the executable quantitative checker for the scalar
+fragment.
 
 ## Remaining error terms
 

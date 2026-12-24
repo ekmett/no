@@ -8,6 +8,7 @@ namespace No.Usage
 
 inductive Flow where
   | skip
+  | blocked
   | read (i : Nat)
   | seq (x y : Flow)
   | alt (x y : Flow)
@@ -23,6 +24,7 @@ def units (r : Env) (i : Nat) : Nat :=
 -- A false slot retains the variable's position for subsequent lookups.
 def run : Flow → Env → Option Env
   | .skip, r => some r
+  | .blocked, _ => none
   | .read i, r => if r[i]? = some true then some (r.set i false) else none
   | .seq x y, r => (run x r).bind (run y)
   | .alt x y, r => do
@@ -42,6 +44,7 @@ def run : Flow → Env → Option Env
 abbrev Counts := Nat → Nat
 inductive Path : Flow → Counts → Prop where
   | skip : Path .skip (fun _ => 0)
+  | blocked : Path .blocked (fun _ => 0)
   | read : Path (.read i) (fun j => if j = i then 1 else 0)
   | seq : Path x a → Path y b → Path (.seq x y) (fun i => a i + b i)
   | left : Path x a → Path (.alt x y) a
@@ -54,6 +57,7 @@ inductive Path : Flow → Counts → Prop where
 theorem path_exists (f : Flow) : ∃ counts, Path f counts := by
   induction f with
   | skip => exact ⟨_, .skip⟩
+  | blocked => exact ⟨_,.blocked⟩
   | read _ => exact ⟨_, .read⟩
   | erased => exact ⟨_, .erased⟩
   | many => exact ⟨_, .stop⟩
@@ -84,6 +88,7 @@ private theorem open_binder {b r s} (h : run (.bind b) r = some s) :
 theorem balance {f r s counts} (hs : run f r = some s) (p : Path f counts) :
     ∀ i, counts i + units s i = units r i := by
   induction p generalizing r s with
+  | blocked => contradiction
   | skip | erased => simp [run] at hs; subst s; simp
   | @read i =>
     simp only [run] at hs

@@ -11,7 +11,7 @@ if len(sys.argv) == 3 and sys.argv[2] == "--stdin":
     # A Lean host may supply the same corpus to a separate Rattle machine.
     corpus = sys.stdin.read().splitlines()
 else:
-    subprocess.run(["lake", "build", "Usage"], cwd=formal, check=True,
+    subprocess.run(["lake", "build", "Quantitative"], cwd=formal, check=True,
                    stdout=subprocess.DEVNULL)
     corpus = subprocess.check_output(
         ["lake", "env", "lean", "-DwarningAsError=true", "--run", "UsageCases.lean"],
