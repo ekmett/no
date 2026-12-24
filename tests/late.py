@@ -111,6 +111,35 @@ with tempfile.TemporaryDirectory() as tmp:
     def verify(error=None):
         return command("--verify-link",root,plan,records,nonce,trace,error=error)
 
+    # The FRI sub-verifier receives no plan, nonce, trace or witness.
+    # Run in a fresh directory and remove all the prover inputs first.
+    with tempfile.TemporaryDirectory() as empty:
+        fri=Path(empty)/"fri"
+        public=command("--prove-fri",root,plan,records,nonce,fri).strip()
+        assert public.startswith("NO-FRI-1:32:")
+        witness=[(f,f.read_bytes()) for f in [plan,records,nonce]]
+        for f,_ in witness:
+            f.unlink()
+        def sampled(statement,expected):
+            r=subprocess.run([replay,"--verify-fri",root,statement,fri],
+                             capture_output=True,cwd=empty,timeout=10)
+            assert r.returncode==expected,(r.stdout,r.stderr)
+            if expected==0:
+                assert b"sampled FRI openings only" in r.stdout
+            else:
+                assert not r.stdout
+        sampled(public,0)
+        for changed in [public.replace(":32:",":24:"),public.replace(":32:",":032:"),
+                        public+"0",public[:-64]+"0"*64]:
+            sampled(changed,1)
+        payload=fri.read_bytes()
+        for bad in [payload[:-1],payload+b"x",b"",bytes([255])*len(payload),
+                    payload[:64]+bytes([payload[64]^1])+payload[65:],
+                    payload[:-32]+bytes([255])*32]:
+            fri.write_bytes(bad)
+            sampled(public,1)
+        for f,bytes_ in witness:
+            f.write_bytes(bytes_)
     data=export(nonce)
     header,*cells=data.splitlines()
     tag,pin,q,count=header.split()
@@ -207,4 +236,4 @@ with tempfile.TemporaryDirectory() as tmp:
         assert size==1<<(n+1).bit_length()
         assert int(row["folds"])==(2*size-3).bit_length()
     assert subprocess.run([replay,"--audit-padding","4097",plan,records],capture_output=True).returncode==1
-print("Late field: 28 independent prime, Fourier and column-link checks, exact rejection, parallel replay, root binding, trace mutations and projection bounds")
+print("Late field: 28 independent prime, Fourier and column-link checks, exact rejection, parallel replay, root binding, trace mutations, projection bounds and standalone FRI")

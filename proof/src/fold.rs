@@ -3,37 +3,7 @@
 use super::{canonical, mont, Element, Field, ZERO};
 
 impl Field {
-    // Domain-separated leaf and internal node hashes. One leaf holds
-    // all columns of one physical row, in the specified order.
-    pub(super) fn row_root(&self, columns: &[Vec<Element>]) -> blake3::Hash {
-        let n = columns[0].len();
-        assert!(n.is_power_of_two());
-        let mut nodes = Vec::with_capacity(n);
-        for i in 0..n {
-            let mut leaf = blake3::Hasher::new();
-            leaf.update(b"No/fold-test/row/v1");
-            leaf.update(&(i as u64).to_le_bytes());
-            for col in columns {
-                for limb in self.canonical(col[i]) {
-                    leaf.update(&limb.to_le_bytes());
-                }
-            }
-            nodes.push(leaf.finalize());
-        }
-        while nodes.len() > 1 {
-            for i in 0..nodes.len() / 2 {
-                let mut node = blake3::Hasher::new();
-                node.update(b"No/fold-test/node/v1");
-                node.update(nodes[2 * i].as_bytes());
-                node.update(nodes[2 * i + 1].as_bytes());
-                nodes[i] = node.finalize();
-            }
-            nodes.truncate(nodes.len() / 2);
-        }
-        nodes[0]
-    }
-
-    fn challenge(&self, h: &blake3::Hasher) -> Element {
+    pub(super) fn challenge(&self, h: &blake3::Hasher) -> Element {
         let mut stream = h.finalize_xof();
         loop {
             let mut bytes = [0; 32];
@@ -49,7 +19,7 @@ impl Field {
     }
 
     // Given f(x), f(-x), evaluate even(x²)+beta*odd(x²).
-    fn fold_evals(&self, ys: &mut Vec<Element>, beta: Element, inv_shift: Element) {
+    pub(super) fn fold_evals(&self, ys: &mut Vec<Element>, beta: Element, inv_shift: Element) {
         let n = ys.len();
         let mut g = self.root;
         for _ in n.ilog2()..128 {

@@ -64,6 +64,18 @@ impl Record {
         Ok(Self { graph, words })
     }
 
+    fn open(&self, secret: &str) -> Result<[u8; 32], String> {
+        let mut nonce = [0; 32];
+        let mut input = File::open(secret).map_err(|e| e.to_string())?;
+        input
+            .read_exact(&mut nonce)
+            .map_err(|_| "expected 32 nonce bytes")?;
+        if input.read(&mut [0]).map_err(|e| e.to_string())? != 0 {
+            return Err("expected 32 nonce bytes".into());
+        }
+        Ok(self.root(&nonce))
+    }
+
     // The plan fixes the number of wires and the width of each limb vector.
     fn root(&self, nonce: &[u8; 32]) -> [u8; 32] {
         let mut h = blake3::Hasher::new();
@@ -112,11 +124,7 @@ pub fn trace(
     check: Option<(&str, &str)>,
 ) -> Result<String, String> {
     let r = Record::read(path, record)?;
-    let nonce: [u8; 32] = fs::read(secret)
-        .map_err(|e| e.to_string())?
-        .try_into()
-        .map_err(|_| "expected 32 nonce bytes")?;
-    let root = r.root(&nonce);
+    let root = r.open(secret)?;
     let digest = hex(root);
     if let Some((pinned, _)) = check {
         if pinned != digest {
@@ -149,5 +157,61 @@ pub fn trace(
         "verified full opening root={digest} q={} attempts={} {link}",
         field.modulus(),
         field.attempts
+    ))
+}
+
+pub fn prove_fri(
+    pin: &str,
+    path: &str,
+    record: &str,
+    secret: &str,
+    output: &str,
+) -> Result<String, String> {
+    let r = Record::read(path, record)?;
+    let root = r.open(secret)?;
+    if pin != hex(root) {
+        return Err("integer commitment mismatch".into());
+    }
+    let field = Field::select(&root)?;
+    let values: Vec<_> = r.words.iter().map(|w| field.project(w)).collect();
+    for e in &r.graph.events {
+        if !record::exact(e, &r.words) {
+            return Err(format!("incorrect {} at {:?}", e.op, e.ids));
+        }
+    }
+    let cert = field.audit(
+        r.graph
+            .events
+            .iter()
+            .map(|e| (e.op.as_str(), e.ids.as_slice())),
+        &values,
+        0,
+        root,
+    )?;
+    File::create_new(output)
+        .and_then(|mut f| f.write_all(&cert.proof))
+        .map_err(|e| e.to_string())?;
+    Ok(cert.statement)
+}
+
+pub fn verify_fri(pin: &str, public: &str, path: &str) -> Result<String, String> {
+    let root = *blake3::Hash::from_hex(pin)
+        .map_err(|_| "invalid integer commitment")?
+        .as_bytes();
+    if pin != hex(root) {
+        return Err("noncanonical integer commitment".into());
+    }
+    let mut bytes = Vec::new();
+    const LIMIT: u64 = 2 << 20;
+    File::open(path)
+        .and_then(|f| f.take(LIMIT + 1).read_to_end(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("oversized FRI proof".into());
+    }
+    Field::select(&root)?.verify_quotient_fri(root, public, &bytes)?;
+    Ok(format!(
+        "verified sampled FRI openings only, {} bytes",
+        bytes.len()
     ))
 }

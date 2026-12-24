@@ -271,15 +271,17 @@ pub fn run(plan_path: &str, records_path: &str, audit: Option<usize>) -> Result<
         if let Some(n) = audit {
             reports.push(format!(
                 "public padding test {}",
-                field.audit(
-                    graph
-                        .events
-                        .iter()
-                        .map(|e| (e.op.as_str(), e.ids.as_slice())),
-                    &f,
-                    n,
-                    root
-                )?
+                field
+                    .audit(
+                        graph
+                            .events
+                            .iter()
+                            .map(|e| (e.op.as_str(), e.ids.as_slice())),
+                        &f,
+                        n,
+                        root
+                    )?
+                    .report
             ));
         }
         previous = Some(words);

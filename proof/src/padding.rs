@@ -5,6 +5,12 @@ use std::io::Read;
 
 const RATE: usize = 4;
 
+pub struct Certificate {
+    pub report: String,
+    pub statement: String,
+    pub proof: Vec<u8>,
+}
+
 impl Field {
     pub(super) fn inverse(&self, x: Element) -> Element {
         // q - 2 = (k - 1) * 2^128 + (2^128 - 1).
@@ -46,7 +52,7 @@ impl Field {
         f: &[Element],
         reserved: usize,
         integer_root: [u8; 32],
-    ) -> Result<String, String> {
+    ) -> Result<Certificate, String> {
         let mut table: [Vec<Element>; 5] = std::array::from_fn(|_| Vec::new());
         for (op, ids) in events {
             let x = f[ids[0]];
@@ -82,21 +88,23 @@ impl Field {
                 }
             }
         }
-        let digest = self.quotient(table, integer_root)?;
-        Ok(format!("ring_rows={used} random_rows={reserved} alignment_rows={} domain={n} quotient={digest}",n-used-reserved))
+        let mut certificate = self.quotient(table, integer_root)?;
+        certificate.report = format!(
+            "ring_rows={used} random_rows={reserved} alignment_rows={} domain={n} quotient={}",
+            n - used - reserved,
+            certificate.report
+        );
+        Ok(certificate)
     }
 
     fn quotient(
         &self,
         mut table: [Vec<Element>; 5],
         integer_root: [u8; 32],
-    ) -> Result<String, String> {
+    ) -> Result<Certificate, String> {
         let n = table[0].len();
         let size = n * RATE;
-        let mut shift = self.encode(2);
-        while self.pow(shift, size as u128) == self.one {
-            shift = self.add(shift, self.one);
-        }
+        let shift = self.coset_shift(size);
         for col in &mut table {
             self.extend(col, shift);
         }
@@ -130,8 +138,25 @@ impl Field {
         if q[2 * n - 2..].iter().any(|&v| v != ZERO) {
             return Err("constraint quotient exceeds degree bound".into());
         }
+        // The exact audit uses the tight bound 2n-2. The sampled FRI
+        // claim uses degree < 2n so every fold halves the bound exactly.
+        let statement = super::fri::Statement {
+            integer: integer_root,
+            table: table_root,
+            initial: self.row_root(std::slice::from_ref(&evals)),
+            size,
+            shift,
+        };
+        let proof = self.prove_fri(statement, evals.clone())?;
+        let public = statement.external();
         let log = self.audit_folds(integer_root, table_root, evals, q, shift, 2 * n - 2)?;
-        Ok(format!("{} {log}", h.finalize().to_hex()))
+        let certificate = Certificate {
+            report: format!("{} {log} fri_bytes={}", h.finalize().to_hex(), proof.len()),
+            statement: public,
+            proof,
+        };
+        self.verify_quotient_fri(integer_root, &certificate.statement, &certificate.proof)?;
+        Ok(certificate)
     }
 }
 

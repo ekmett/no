@@ -12,6 +12,7 @@
 | Sudoku | Winterfell proof | A grid satisfies the public puzzle and Sudoku rules. |
 | Inhabitation | Winterfell proof | An application and additive tree has the goal type in the supplied simple signature. |
 | `no-replay` | Full integer record | All natural gates agree with the supplied assignment, and ring operations agree under a late test prime. |
+| `no-replay --verify-fri` | Sampled FRI openings | The pinned evaluation commitment passes the specified fold queries and terminal check. |
 | `no-replay --verify-link` | Full opening and canonical wire column | The externally pinned root matches this plan, nonce and assignment. Every field cell is its prescribed reduction and all integer gates hold. |
 | `prove-tiles` | Bundle of Winterfell proofs | The arithmetic relation holds with one public integer per shared variable. |
 | Ordered synthesis | Winterfell proof | Every earlier short candidate fails and the indicated candidate succeeds. |
@@ -400,12 +401,52 @@ A separate path folds the interpolated coefficients with the corresponding
 shift correction. Every evaluation must match after every fold, and the last
 layer must be constant. This checks the [FRI folding identity](https://aszepieniec.github.io/stark-anatomy/fri.html)
 using all points. [No.fold_pair](formal/Mask.lean) proves the two-point
-formula over a field where two is invertible. It does not produce a query-based proof.
+formula over a field where two is invertible. The full audit serves as
+a reference for the sampled component below.
 
 This is a full-data algebra test. It does not hide the record, prove
 the wiring between repeated uses of a variable, mask FRI or certify
 zero knowledge. The diagnostic row count is a test input. A protocol
 needs a bound derived from all information revealed to a verifier.
+
+### Standalone FRI openings
+
+Continue from [the integer commitment example](#commit-project-and-verify-one-revision).
+The prover writes a new binary proof and prints one public statement.
+
+```sh
+public=$("$replay" --prove-fri "$root" "$d/plan" "$d/record" "$d/nonce" "$d/quotient.fri")
+"$replay" --verify-fri "$root" "$public" "$d/quotient.fri"
+```
+
+The caller pins both the integer root and `NO-FRI-1` statement, which
+contains the extension length and the table and quotient commitments.
+[Verification](proof/src/fri.rs) re-derives the characteristic from the
+root and the coset shift from the field and length. It receives only the
+statement, integer root and proof. It reads no witness, plan or full
+evaluation table. [Regression tests](tests/late.py) remove the prover
+inputs before verification.
+
+There are `4n` points for `n` trace rows. The sampled degree bound is
+strictly below `2n`, with a power-of-two length at every fold. The
+full coefficient audit additionally checks the tighter `2n−3` degree
+limit. [The algebraic account](SOUNDNESS.md) explains both bounds.
+Each layer root precedes its challenge. After the final constant the
+transcript supplies 64 draws with replacement. Each draw follows a pair
+of opposite points and checks that the folded value appears at the right
+position in the next layer. [Batch Merkle openings](proof/src/merkle.rs)
+share siblings, deduplicate positions and fix opening order from the
+queries. Proof bytes contain intermediate roots, the terminal scalar and
+the queried layer cells and siblings. The verifier rejects extra bytes.
+Tiny domains may reveal every row.
+
+The command verifies the **sampled FRI transcript only**. Its result
+does not imply that the public table root represents the plan, that the
+quotient is the constraint polynomial divided by the vanishing polynomial,
+or that an integer witness exists. A complete argument needs authenticated
+checks of those relations, low-degree checks for the trace columns and a
+quantitative proximity and transcript theorem. The draw count is a
+protocol parameter, with no claimed security level or privacy.
 
 ## Bounded arithmetic STARK
 

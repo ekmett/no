@@ -8,8 +8,12 @@ use sha3::{
 
 #[path = "fold.rs"]
 mod fold;
+#[path = "fri.rs"]
+mod fri;
 #[path = "link.rs"]
 mod link;
+#[path = "merkle.rs"]
+mod merkle;
 #[path = "padding.rs"]
 mod padding;
 type Limbs = [u64; 4];
