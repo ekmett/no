@@ -54,12 +54,14 @@ enum Node {
     App(Use, Qty, Use),
 }
 pub struct Tape {
+    partial: bool,
     nodes: Vec<Node>,
     index: HashMap<Node, Use>,
 }
 impl Tape {
-    pub fn new() -> Self {
+    pub fn new(partial: bool) -> Self {
         Self {
+            partial,
             nodes: vec![Node::Empty],
             index: HashMap::new(),
         }
@@ -122,7 +124,16 @@ impl Tape {
         let mut left = self.sweep(a, depth);
         let right = self.sweep(b, depth);
         for i in 0..depth {
-            left[i] = left[i].join(right[i]);
+            // Further holes can repair an unused branch, but cannot
+            // repair two uses along a single path. Until the final hole,
+            // compute the maximum demand so far over alternative paths.
+            left[i] = if self.partial && left[i] == Zero {
+                right[i]
+            } else if self.partial && right[i] == Zero {
+                left[i]
+            } else {
+                left[i].join(right[i])
+            };
         }
         self.summary(&left)
     }

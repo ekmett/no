@@ -51,8 +51,24 @@ The first edit proposes `y`. The other branch in `both` uses `x`, so the
 second edit proposes `x`. The server measures each local variable's
 demand with the hole using it zero times and once. This determines which
 resources the replacement must use. It searches in that local context
-and checks the entire edited declaration again. This supports one hole
-in a typed definition at a position with a known expected type.
+and checks the entire edited declaration again.
+
+For several holes in a single typed definition, request the quick fix at
+the first underscore. The server proposes all replacements together.
+
+```
+plus : Nat -o Nat -o Nat = fn x y => add _ _.
+both : Nat -o Nat & Nat = fn x => <_, _>.
+```
+
+Here the two arguments of `add` must be different and each alternative
+in the pair must use `x`. The server tracks the maximum usage on a path
+while holes remain, then requires exact agreement between alternatives.
+Each replacement can also refine the expected types of subsequent holes.
+If the first choices fail, a bounded [prefix search](LF.md#addressing-synthesis-choices)
+tries alternatives through eight bits. The server checks the combined
+term and reparses the proposed text before returning the edits. Each
+hole needs a checkable position. Missing suggestions are inconclusive.
 
 ## Protocol coverage
 

@@ -20,12 +20,16 @@ pub struct Token {
     // References point to a declaration or a binder token in this document.
     pub local: Option<usize>,
 }
+pub struct HoleEdits {
+    pub terms: Vec<(usize, String)>,
+    pub end: usize,
+}
 pub struct Parser {
     pub tokens: Vec<Token>,
     pub at: usize,
     locals: Vec<(String, Option<usize>)>,
     search: bool,
-    marker: Option<(usize, Id)>,
+    markers: Option<Vec<(usize, Id)>>,
     written: HashSet<Id>,
     rules: HashSet<String>,
     // Retain declaration results and source lines for in-memory clients.
@@ -125,7 +129,7 @@ impl Parser {
             at: 0,
             locals: Vec::new(),
             search: false,
-            marker: None,
+            markers: None,
             written: HashSet::new(),
             rules: HashSet::new(),
             reports: Vec::new(),
@@ -164,10 +168,14 @@ impl Parser {
         Ok(s)
     }
     fn atom(&mut self, k: &mut Kernel) -> Result<Id, String> {
-        if let Some((at, id)) = self.marker {
-            if at == self.at && self.eat("_") {
-                return Ok(id);
-            }
+        if self.markers.is_some()
+            && self.peek() == "_"
+            && !self.locals.iter().any(|(n, _)| n == "_")
+        {
+            let id = k.symbol("_".to_string());
+            self.markers.as_mut().unwrap().push((self.at, id));
+            self.at += 1;
+            return Ok(id);
         }
         if self.eat("(") {
             let a = self.expr(k)?;
@@ -450,11 +458,7 @@ impl Parser {
         }
         crate::elab::elaborate(k, &self.written, t, expected)
     }
-    pub fn suggestions(
-        &mut self,
-        first: usize,
-        hole: usize,
-    ) -> Result<(Option<String>, usize), String> {
+    pub fn suggestions(&mut self, first: usize, hole: usize) -> Result<Option<HoleEdits>, String> {
         let mut k = Kernel::new(1_000_000);
         while self.at < first {
             self.decl(&mut k)?;
@@ -468,13 +472,63 @@ impl Parser {
         let ty = self.elaborate(&mut k, ty, None)?;
         k.check_closed(ty, TYPE, false)?;
         self.expect("=")?;
-        let marker = k.symbol("_".to_string());
-        self.marker = Some((hole, marker));
+        self.markers = Some(Vec::new());
         let raw = self.expr(&mut k)?;
         self.expect(".")?;
         let end = self.tokens[self.at - 1].start + 1;
-        let goal = crate::elab::inspect(&mut k, &self.written, raw, ty, marker)?;
-        Ok((crate::synth::fill(&mut k, &self.objects, goal)?, end))
+        let markers = self.markers.take().unwrap();
+        if markers.first().map(|m| m.0) != Some(hole) {
+            return Ok(None);
+        }
+        let path =
+            |k: &mut Kernel,
+             mut address: Option<(&mut crate::decoder::Decoder, &mut crate::number::Pool)>|
+             -> Result<Option<HoleEdits>, String> {
+                let mut slots: Vec<_> = markers.iter().map(|&(_, m)| (m, None)).collect();
+                let mut terms = Vec::new();
+                for (i, &(token, m)) in markers.iter().enumerate() {
+                    let goal = crate::elab::inspect(k, &self.written, raw, ty, m, &slots)?;
+                    let draw = address.as_mut().map(|(d, p)| (&mut **d, &mut **p));
+                    let Some(solution) =
+                        crate::synth::fill(k, &self.objects, goal, draw, i + 1 < markers.len())?
+                    else {
+                        return Ok(None);
+                    };
+                    slots[i].1 = Some(solution.term);
+                    terms.push((token, solution.text));
+                }
+                crate::elab::filled(k, &self.written, raw, ty, &slots)?;
+                Ok(Some(HoleEdits { terms, end }))
+            };
+        if markers.len() == 1 {
+            return path(&mut k, None);
+        }
+        // Try the first path without spending bits on permutations of
+        // independent holes. Decode alternatives if a later goal fails.
+        if let Ok(Some(result)) = path(&mut k, None) {
+            return Ok(Some(result));
+        }
+        let mode = crate::decoder::Walk {
+            mode: crate::decoder::Mode::Tree(8),
+            finite: true,
+            weights: Default::default(),
+            seed: 0,
+        };
+        let mut solution = None;
+        let mut pool = crate::number::Pool::new();
+        crate::decoder::explore(&mode, &mut pool, 1_000_000, false, None, |d, p, left| {
+            k.trial(left, |k| {
+                // A failed type or usage constraint closes this assignment
+                // only. The decoder retries earlier choices on a new path.
+                if let Ok(Some(result)) = path(k, Some((d, p))) {
+                    solution = Some(result);
+                    Ok("solved\n".to_string())
+                } else {
+                    Ok("no_answer\n".to_string())
+                }
+            })
+        })?;
+        Ok(solution)
     }
 
     // Read only the proposed right hand side. The binding, expected type

@@ -30,6 +30,7 @@ pub struct Goal {
 
 struct Elab<'a> {
     focus: Option<Id>,
+    slots: &'a [(Id, Option<Id>)],
     scope: Vec<(usize, Qty)>,
     weights: HashMap<Id, Qty>,
     enclosing: Vec<(usize, Id)>,
@@ -46,6 +47,7 @@ impl<'a> Elab<'a> {
             k,
             written,
             focus,
+            slots: &[],
             locals: locals.to_vec(),
             holes: HashMap::new(),
             scope: Vec::new(),
@@ -80,6 +82,20 @@ pub fn in_context(
     e.copy(v, locals.len(), locals.len(), None, true)
 }
 
+pub fn filled(
+    k: &mut Kernel,
+    written: &HashSet<Id>,
+    t: Id,
+    ty: Id,
+    slots: &[(Id, Option<Id>)],
+) -> Result<(), String> {
+    let mut e = Elab::new(k, written, &[], None);
+    e.slots = slots;
+    let (v, _) = e.term(t, Some(ty))?;
+    let term = e.copy(v, 0, 0, None, true)?;
+    e.k.check_closed(term, ty, true)
+}
+
 // Obtain a local expected type without giving the trusted checker
 // a rule for holes. Solved implicit arguments may come from later siblings.
 pub fn inspect(
@@ -88,8 +104,10 @@ pub fn inspect(
     t: Id,
     ty: Id,
     marker: Id,
+    slots: &[(Id, Option<Id>)],
 ) -> Result<Goal, String> {
     let mut e = Elab::new(k, written, &[], Some(marker));
+    e.slots = slots;
     let (term, _) = e.term(t, Some(ty))?;
     let mut g = e
         .goal
@@ -100,9 +118,14 @@ pub fn inspect(
     for (i, dom) in g.domains.iter_mut().enumerate() {
         *dom = e.copy(*dom, i, i, None, true)?;
     }
+    // Earlier holes may leave some enclosing assumptions for later
+    // ones. Once a single slot remains we can infer exact hole budgets.
+    let partial = slots
+        .iter()
+        .any(|&(id, value)| id != marker && value.is_none());
     // Demand is coordinatewise, even across additive joins. Two sweeps
     // suffice for the finite differences of every enclosing binder.
-    let mut tape = Tape::new();
+    let mut tape = Tape::new(partial);
     let mut absent = HashMap::new();
     let mut present = HashMap::new();
     e.demand(term, 0, false, &mut tape, &mut absent)?;
@@ -117,6 +140,17 @@ pub fn inspect(
             g.grades[level] = Qty::Many;
             continue;
         };
+        if partial && budget == Qty::One {
+            if a == Qty::Many {
+                return Err("already duplicated linear assumption".to_string());
+            }
+            g.grades[level] = match present[&binder] {
+                Qty::Many => Qty::Zero,
+                Qty::One => Qty::One,
+                Qty::Zero => Qty::Many,
+            };
+            continue;
+        }
         g.grades[level] = match (a == budget, present[&binder] == budget) {
             (true, false) => Qty::Zero,
             (false, true) => Qty::One,
@@ -439,6 +473,14 @@ impl Elab<'_> {
                 domains: self.locals.clone(),
             });
             return Ok((t, ty));
+        }
+        if matches!(self.k.node(t), Symbol(_)) {
+            if let Some(&(_, replacement)) = self.slots.iter().find(|&&(id, _)| id == t) {
+                return match replacement {
+                    Some(value) => self.term(value, expected),
+                    None => Ok((t, want.ok_or("hole needs an expected type".to_string())?)),
+                };
+            }
         }
         let (v, ty) = match self.k.node(t) {
             App(_, _) | Var(_) | Const => self.spine(t, want)?,

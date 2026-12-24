@@ -219,6 +219,33 @@ def run():
             assert fix["newText"]==proposed,(body,fix)
             assert change(2,[{"range":fix["range"],"text":proposed}])==[]
             close(2)
+    for body,expected in [
+        ("plus : Nat -o Nat -o Nat = fn x y => add _ _.",["y","x"]),
+        ("use : pi (1 a b c d e f g h : Nat). Nat = fn a b c d e f g h => "
+         "add (add (add _ _) (add _ _)) (add (add _ _) (add _ _)).",list("hgfedcba")),
+        ("both : Nat -o Nat -o Nat & Nat = fn x y => <add _ _,add _ _>.",["y","x","y","x"]),
+        ("both : Nat -o Nat & Nat = fn x => <_,_>.",["x","x"]),
+        ("bad : Nat -o Nat = fn x => add _ _.",None),
+        ("A : type. B : type. C : type. E : type. f : A -o B. g : C -o B. "
+         "pair : B -o A -o E. test : C -o A -o E = fn c a => pair _ _.",["(g c)","a"]),
+        ("A : type. a : A. b : A. P : A -> type. E : type. pb : P b. "
+         "pack : pi (1 x : A). P x -o E. result : E = pack _ _.",["b","pb"]),
+        ("plus : Nat -o Nat -o Nat = fn x y => add (add _ _) _.",None),
+        ("plus : Nat -o Nat -o Nat -o Nat = fn x y z => add (add _ _) _.",["z","y","x"]),
+    ]:
+        ds=open_doc(body)
+        offers=doc("codeAction",range=ds[0]["range"],context={"only":["quickfix"],"diagnostics":ds})
+        if expected is None:
+            assert offers==[],(body,offers)
+            close(1)
+        else:
+            assert len(offers)==1,(body,offers)
+            patch,=offers[0]["edit"]["documentChanges"]
+            assert patch["textDocument"]=={**td,"version":1}
+            edits=patch["edits"]
+            assert [e["newText"] for e in edits]==expected,(body,edits)
+            assert change(2,[{"range":e["range"],"text":e["newText"]} for e in reversed(edits)])==[]
+            close(2)
     assert request("shutdown",None) is None
     request("textDocument/hover",{},-32600)
     send("exit",None)

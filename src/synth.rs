@@ -818,16 +818,21 @@ pub fn instructions(
     Ok(out)
 }
 
-// Search once with the usage constraints inferred for the hole. The
-// editor then rechecks the entire declaration before returning the edit.
+// A linked edit runs one decoded path across all holes. Earlier
+// replacements may leave assumptions for the rest of the declaration.
 pub fn fill(
     k: &mut Kernel,
     objects: &[Id],
     goal: crate::elab::Goal,
-) -> Result<Option<String>, String> {
+    address: Option<(&mut Decoder, &mut Pool)>,
+    partial: bool,
+) -> Result<Option<Suggestion>, String> {
     let mut s = Search {
-        address: None,
-        request: Request::default(),
+        address,
+        request: Request {
+            limit: if partial { goal.domains.len() } else { 0 },
+            ..Request::default()
+        },
         k,
         objects,
         trace: None,
@@ -836,7 +841,10 @@ pub fn fill(
         names: goal.names,
     };
     match s.solve(goal.ty, true, true, 4)? {
-        Some(v) => Ok(Some(s.display(v)?)),
+        Some(term) => Ok(Some(Suggestion {
+            term,
+            text: s.display(term)?,
+        })),
         None => Ok(None),
     }
 }

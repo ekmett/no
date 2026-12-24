@@ -658,34 +658,42 @@ impl Document {
     // Keep '_' illegal in the trusted kernel. Try a separate synthesis
     // document and replay the resulting surface term at the original site.
     fn fill(&self, uri: &str, first: usize, hole: usize, versioned: bool) -> Option<String> {
-        let (suggestions, end) = Parser::new(&self.text)
+        let result = Parser::new(&self.text)
             .ok()?
             .suggestions(first, hole)
-            .ok()?;
-        let mut valid = None;
-        if let Some(term) = suggestions {
-            let replacement = if term.contains(' ') && self.tokens[hole - 1].text != "=" {
+            .ok()??;
+        let mut edits = Vec::new();
+        let mut edited = String::new();
+        let mut start = 0;
+        for (i, term) in result.terms {
+            let replacement = if term.contains(' ') && self.tokens[i - 1].text != "=" {
                 format!("({})", term)
             } else {
                 term
             };
-            let edited = format!(
-                "{}{}{}",
-                &self.text[..self.tokens[hole].start],
-                replacement,
-                &self.text[self.end(hole)..end]
-            );
-            if Self::analyze(edited, self.version).diagnostics == "[]" {
-                valid = Some(replacement);
-            }
+            edited.push_str(&self.text[start..self.tokens[i].start]);
+            edited.push_str(&replacement);
+            start = self.end(i);
+            edits.push(format!(
+                r#"{{"range":{},"newText":{}}}"#,
+                self.token_range(i),
+                quote(&replacement)
+            ));
         }
-        let term = valid?;
-        let edit = format!(
-            r#"{{"range":{},"newText":{}}}"#,
-            self.token_range(hole),
-            quote(&term)
-        );
-        let title = format!("Fill {} with a checked term", self.tokens[first].text);
+        edited.push_str(&self.text[start..result.end]);
+        if Self::analyze(edited, self.version).diagnostics != "[]" {
+            return None;
+        }
+        let edit = edits.join(",");
+        let title = if edits.len() == 1 {
+            format!("Fill {} with a checked term", self.tokens[first].text)
+        } else {
+            format!(
+                "Fill all {} holes in {}",
+                edits.len(),
+                self.tokens[first].text
+            )
+        };
         Some(format!(
             r#"{{"title":{},"kind":"quickfix","isPreferred":true,"edit":{}}}"#,
             quote(&title),
