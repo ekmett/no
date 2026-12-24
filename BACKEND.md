@@ -69,13 +69,13 @@ A cubic extension increases the challenge space and retains its characteristic.
 The default `no-replay` executable uses [runtime field arithmetic](proof/src/variable.rs)
 with 254-bit test primes. See [the integrated path](PROOFS.md#parallel-replay-and-narrow-arithmetic-proofs).
 The separate Python experiment checks both modulus sizes and a full coset
-extension. The comparison feature builds its Rust fixture generator.
+extension. The Rust fixture generator uses the default build.
 
 Run this independent [functional experiment](proof/bench/projection.py)
 from the repository root.
 
 ```sh
-cargo run --locked --release --manifest-path proof/Cargo.toml --features comparison \
+cargo run --locked --release --manifest-path proof/Cargo.toml \
   --example replay -- --freeze | python3 proof/bench/projection.py
 ```
 

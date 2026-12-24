@@ -127,17 +127,39 @@ impl Field {
         }
         Err("prime selection exhausted".into())
     }
+    pub fn canonical(&self, x: Element) -> [u64; 4] {
+        mont(x.0, [1, 0, 0, 0], self.q)
+    }
     pub fn modulus(&self) -> String {
         hex(self.q)
     }
     fn encode(&self, x: u128) -> Element {
         Element(mont([x as u64, (x >> 64) as u64, 0, 0], self.r2, self.q))
     }
+    // Big-endian stream of 256-bit blocks, little-endian limbs within
+    // each block. Converting a block below R with R² mod q is valid since
+    // their product is below R*q. Multiplying an encoded value by R² via
+    // REDC advances it one whole block.
+    pub fn blocks(&self, blocks: impl Iterator<Item = Limbs>) -> Element {
+        let mut acc = ZERO;
+        for block in blocks {
+            let piece = Element(mont(block, self.r2, self.q));
+            acc = if acc == ZERO {
+                piece
+            } else {
+                self.add(Element(mont(acc.0, self.r2, self.q)), piece)
+            };
+        }
+        acc
+    }
     pub fn project(&self, digits: &[u64]) -> Element {
-        let radix = self.encode(65536);
-        digits.iter().rev().fold(ZERO, |a, &d| {
-            self.add(self.mul(a, radix), self.encode(d.into()))
-        })
+        self.blocks(digits.chunks(16).rev().map(|block| {
+            let mut limbs = [0; 4];
+            for (j, &v) in block.iter().enumerate() {
+                limbs[j / 4] |= v << (16 * (j % 4));
+            }
+            limbs
+        }))
     }
     pub fn add(&self, a: Element, b: Element) -> Element {
         Element(canonical(plus(a.0, b.0), self.q))
@@ -213,7 +235,7 @@ impl Field {
         let mut a = input.to_vec();
         a.resize(input.len().next_power_of_two().max(2), ZERO);
         self.fft(&mut a, true);
-        let sample = hex(mont(a[1].0, [1, 0, 0, 0], self.q));
+        let sample = hex(self.canonical(a[1]));
         self.fft(&mut a, false);
         if a[..input.len()] != *input || a[input.len()..].iter().any(|x| *x != ZERO) {
             return Err("projection FFT round trip failed".into());
@@ -224,4 +246,22 @@ impl Field {
 fn hex(limbs: Limbs) -> String {
     let [a, b, c, d] = limbs;
     format!("0x{d:016x}{c:016x}{b:016x}{a:016x}")
+}
+
+#[test]
+fn canonical_data_montgomery_twiddles() {
+    let f = Field::select(&[0x59; 32]).unwrap();
+    // The transform only multiplies data by encoded twiddles and scales.
+    // The common input scale thus propagates to every output coefficient.
+    let mut encoded: Vec<_> = (0..256)
+        .map(|x| f.blocks(std::iter::once([x, u64::MAX, x * 3, u64::MAX])))
+        .collect();
+    let mut plain: Vec<_> = encoded.iter().map(|&e| Element(f.canonical(e))).collect();
+    for inverse in [true, false] {
+        f.fft(&mut encoded, inverse);
+        f.fft(&mut plain, inverse);
+        for (&a, &b) in encoded.iter().zip(&plain) {
+            assert_eq!(f.canonical(a), b.0);
+        }
+    }
 }

@@ -154,8 +154,8 @@ general LF computation remains a target.
 
 ### 4. Place work on the right hardware
 
-[Measurements](PERFORMANCE.md) support projecting arithmetic twice and
-keeping large transforms resident. First compare a native CPU build
+[Measurements](PERFORMANCE.md) favor keeping small canonical integers in place,
+replaying columns with many large values and keeping large transforms resident. First compare a native CPU build
 against the portable build. Then compare GPU execution of expanded columns,
 materialized boundaries and a tape with only its inputs. Track cold setup,
 round-trip traffic and memory separately. FFT tiling controls peak workspace.

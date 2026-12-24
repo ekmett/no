@@ -22,10 +22,6 @@ path = "src/main.rs"
 required-features = ["comparison"]
 
 [[example]]
-name = "replay"
-required-features = ["comparison"]
-
-[[example]]
 name = "butterfly"
 required-features = ["comparison"]
 

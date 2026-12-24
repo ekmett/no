@@ -1,15 +1,60 @@
 # Arithmetic replay and field transforms
 
-The measured decision is whether to keep every exact intermediate around
-for reduction, run a second resident field pass, or carry residues alongside
-exact values. The fastest choice in this experiment was a second forward
-pass. The timings below cover arithmetic and transforms separately.
+The choice depends on representation and the number of escaped values.
+For the 254-bit runtime fields in this experiment, reuse the exact words
+when they fit. Replay the arithmetic when reducing large integers dominates.
 [Proof measurements](PROOFS.md#fixed-signature-scaling) include other costs.
 
-## Replaying a shared tape
+## Late 254-bit projection
 
 ```sh
-cargo run --release --locked --manifest-path proof/Cargo.toml --features comparison --example replay
+cargo run --release --locked --manifest-path proof/Cargo.toml --example replay
+```
+
+Each fixture first evaluates exact integers. A digest of the fixed
+operation sequence, shape and two independent input columns then selects
+a 254-bit prime. The benchmark graph is deterministic. Its two inputs
+determine every intermediate. The [application runner](proof/src/record.rs)
+also binds the recorded values at nondeterministic cuts.
+
+The benchmark compares four handoffs. A conversion pass reduces all ten
+columns into Montgomery representation. Replay reduces two inputs and runs
+the eight arithmetic gates again. A fused loop computes both representations
+at once, which requires the field to be known earlier. The in-place handoff
+keeps ordinary canonical words and reduces only exceptions. It requires
+retaining the integer columns and consuming or separately preserving them.
+All strategies check their output against the original exact values.
+
+Median milliseconds on one pinned i9-12900K hardware thread. The workload
+has 65,536 rows and 524,288 scalar operations. Handoff, conversion and
+replay are incremental costs. Fused is a total.
+
+| Input bits | Escaped results | Exact | In-place handoff | Full conversion | Field replay | Exact + replay | Fused |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3 | 0 | 3.270 | 0.889 | 9.596 | 7.707 | 10.982 | 10.020 |
+| 13 | 0 | 3.284 | 0.889 | 10.017 | 7.611 | 10.902 | 10.055 |
+| 30 | 131,072 | 26.708 | 12.427 | 17.758 | 7.546 | 34.125 | 34.115 |
+| 60 | 262,144 | 59.870 | 37.028 | 38.450 | 7.719 | 67.581 | 67.108 |
+
+Committing the inputs took 1.33–1.41 ms. Prime selection took 0.42–1.18 ms
+over these four fixtures. Those one-time measurements are separate from
+the timed loops. The in-place measurement times a scan after restoring
+the test buffer outside the interval. It excludes a copy and excludes
+conversion to Montgomery form. Timings depend on cache state.
+
+All selected moduli exceed 2^253. A nonnegative word below this threshold
+is already canonical. Escape handles and large inline values take the slow
+path. In an FFT, multiplying ordinary field data by a Montgomery twiddle
+preserves the ordinary scale. A [round-trip test](proof/src/variable.rs)
+compares both representations coefficient by coefficient after each
+transform. A product of two ordinary data elements needs separate handling.
+The in-place handoff is a benchmark path. The production replay command
+currently converts all recorded wires.
+
+## Fixed 64-bit comparison
+
+```sh
+cargo run --release --locked --manifest-path proof/Cargo.toml --features comparison --example replay -- --fixed
 ```
 
 [The benchmark](proof/examples/replay.rs) uses the actual No word, integer
