@@ -197,18 +197,47 @@ cell at a deeper layer excludes every path leading to it. Multiplicities
 are retained when mapping the starting points through successive squares.
 Merging repeated positions after the draw does not change acceptance.
 
-In the idealized fold model, each committed layer fixes a function on
-opposite pairs, and each round draws its challenge after that layer.
-If the layer does not fit the required degree, at most one challenge
-can make its exact fold fit the next degree. Unless some round draws
-such an exceptional value, an incorrect initial layer forces at least
-one failing path. This exact-agreement result can be very weak.
-For example, with m = 8192 and only one failing path, 64 independent
-draws miss it with probability about 0.9922. A useful security level
-requires proving a lower bound on the fraction of failing paths for
-the relevant false statements, with an allowance for close codewords.
-The counting lemma does not assume independence between fold layers
-or establish a Fiat–Shamir reduction.
+### Many-round bound for inputs far from the code
+
+Fix one representative x per opposite pair. Count one error when
+either coordinate differs from its proposed polynomial value.
+[Agreement.lean](formal/Agreement.lean) proves a small-radius form of
+[correlated agreement over affine lines](https://www.math.toronto.edu/swastik/GS-FRI.pdf).
+Its proof uses a three-way intersection and [double counting](formal/Distance.lean).
+For m starting pairs and target folded degree d, require `d + 3r < m`.
+If more than r pairs disagree with every degree-at-most-`2d+1`
+polynomial, at most `r+1` distinct folding challenges give a fold within
+r errors of degree d. The threshold is conservative.
+
+[Proximity.lean](formal/Proximity.lean) also treats inputs already close
+to a codeword. For a fixed close polynomial, a mismatching pair can
+coincide with its fold at at most one challenge. In both cases the set
+of exceptional challenges is fixed before seeing the next layer.
+Assume no such challenge was drawn and that squaring the representatives
+enumerates the next layer in opposite halves. Then, if at most r paths
+fail, a polynomial of the prescribed degree agrees with both input
+values on **every passing path**. The proof follows failures to the next
+layer, where two preimages permit the error budget to halve. Polynomial
+uniqueness and exclusion of the exceptional challenge lift agreement
+back up the tree.
+
+At rate one half, `m = 2(d+1)` and `r = floor(m/6)` work throughout.
+The sum of the per-round exceptional counts is at most the initial m.
+For independent uniform field challenges drawn after binding each
+layer, this gives a union bound of `m/q` on a single transcript. The
+[integer counting theorem](formal/Proximity.lean) proves that for an
+initial vector farther than r pairs from every allowed polynomial,
+the fraction of accepting 512-draw sequences outside those exceptional
+rounds is at most `2^-134`. No independence between layers is needed
+for the count of paths. We still need a reduction from transcript
+hashes to these idealized draws, including retries.
+
+**Scope.** This result concerns proximity of the initial evaluation
+vector. It does not by itself imply that a false integer claim yields
+a vector that far away. The composition checks, the outside-point
+argument, Merkle openings, and the prior binding of the integers must
+all concern the same oracles. In particular a nearby polynomial may
+still agree with many sampled positions.
 
 ## Remaining error terms
 

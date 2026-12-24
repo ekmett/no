@@ -117,7 +117,7 @@ with tempfile.TemporaryDirectory() as tmp:
     with tempfile.TemporaryDirectory() as empty:
         fri=Path(empty)/"fri"
         public=command("--prove-fri",root,plan,records,nonce,fri).strip()
-        assert public.startswith("NO-FRI-3:32:")
+        assert public.startswith("NO-FRI-4:32:512:")
         verified=command("--verify-projection",root,plan,records,nonce,public,fri)
         assert "with full integer opening" in verified
         # Modify one canonical out-of-domain opening and keep the roots.
@@ -150,7 +150,7 @@ with tempfile.TemporaryDirectory() as tmp:
             else:
                 assert not r.stdout
         sampled(public,0)
-        for changed in [public.replace("NO-FRI-3","NO-FRI-2"),public.replace(":32:",":24:"),public.replace(":32:",":032:"),
+        for changed in [public.replace("NO-FRI-4","NO-FRI-3"),public.replace(":512:",":64:"),public.replace(":32:",":24:"),public.replace(":32:",":032:"),
                         public+"0",public[:-64]+"0"*64]:
             sampled(changed,1)
         payload=fri.read_bytes()
@@ -215,7 +215,7 @@ with tempfile.TemporaryDirectory() as tmp:
     big_proof=Path(tmp)/"big-fri"
     pin=command("--commit",plan,records,big_secret).strip()
     stmt=command("--prove-fri",pin,plan,records,big_secret,big_proof).strip()
-    assert stmt.startswith("NO-FRI-3:1024:")
+    assert stmt.startswith("NO-FRI-4:1024:512:")
     command("--verify-projection",pin,plan,records,big_secret,stmt,big_proof)
     raw=big_proof.read_bytes()
     big_proof.write_bytes(raw[:-1]+bytes([raw[-1]^1]))

@@ -422,10 +422,10 @@ public=$("$replay" --prove-fri "$root" "$d/plan" "$d/record" "$d/nonce" "$d/quot
 "$replay" --verify-projection "$root" "$d/plan" "$d/record" "$d/nonce" "$public" "$d/quotient.fri"
 ```
 
-The caller pins both the integer root and `NO-FRI-3` statement, which
-contains the extension length and the table and composition commitments.
+The caller pins both the integer root and `NO-FRI-4` statement, which
+contains the extension length, mandatory draw count, table root and composition root.
 Regenerate older standalone proofs. The transcript and opening format
-now include outside evaluations of the five columns.
+now bind 512 draws and include outside evaluations of the five columns.
 [Verification](proof/src/fri.rs) re-derives the characteristic from the
 root and the coset shift from the field and length. `--verify-fri` receives only the
 statement, integer root and proof. It reads no witness, plan or full
@@ -458,7 +458,7 @@ strictly below `2n`, with a power-of-two length at every fold. The
 optional full coefficient audit additionally checks the tighter `2n−3` degree
 limit. [The algebraic account](SOUNDNESS.md) explains both bounds.
 Each layer root precedes its challenge. After the final constant the
-transcript supplies 64 draws with replacement. Each draw follows a pair
+transcript supplies 512 draws with replacement. Each draw follows a pair
 of opposite points and checks that the folded value appears at the right
 position in the next layer. [Batch Merkle openings](proof/src/merkle.rs)
 share siblings, deduplicate positions and fix opening order from the
@@ -468,7 +468,9 @@ Tiny domains may reveal every row.
 
 [Lean](formal/Fri.lean) proves degree halving for every challenge and
 a one-round bound on close folds, counting disagreement on opposite
-pairs. [The Merkle model](formal/Merkle.lean) verifies pruning and
+pairs. [The many-round argument](SOUNDNESS.md#many-round-bound-for-inputs-far-from-the-code)
+bounds acceptance for initial words that are far in this metric.
+[The Merkle model](formal/Merkle.lean) verifies pruning and
 disclosed-row agreement under local binding. Neither result verifies
 the Rust byte parser.
 
@@ -495,8 +497,9 @@ record and plan. Use ordinary replay for an exact check of each equation.
 
 [The Lean opening proof](formal/Opening.lean) covers this interpolation
 formula and an exact agreement bound for the outside test. The sampled
-path remains experimental. A succinct integer opening, a quantitative
-proximity bound and a transcript theorem are open. The protocol makes no
+path remains experimental. A succinct integer opening, a bound for
+the combined proximity and arithmetic checks, and a transcript theorem
+are open. The protocol makes no
 claimed security level or privacy guarantee.
 
 ## Bounded arithmetic STARK

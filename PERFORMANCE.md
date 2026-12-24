@@ -253,3 +253,23 @@ The ten gates make five chunks at a cap of eight. The 1,344,422-byte
 bundle for the `NO-NAT-1` plan was byte-identical across all four settings. Parallelism helped
 the STARK operations. The plain replay job is too small to pay for thread
 startup on this example. Verify time scales with the number of tiles.
+
+## FRI draw count
+
+A single process run for each measurement on Apple silicon used a
+512-bit plan alternating `mul 0 1 2` and `add 0 1 2` with inputs
+`2 2 4`. Both versions used the same root at each size. The comparison
+includes process startup, full integer opening, and proof I/O. The
+change of transcript version changes the sampled positions too.
+
+| Ring rows | 64 draws, bytes | 512 draws, bytes | 64 draws, verify ms | 512 draws, verify ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 7,328 | 7,328 | 4.82 | 4.29 |
+| 256 | 64,832 | 175,040 | 4.68 | 6.15 |
+| 4,096 | 174,848 | 698,688 | 5.97 | 11.64 |
+| 16,384 | 253,824 | 1,107,328 | 9.71 | 18.83 |
+
+The batch opening shares repeated cells and siblings. The 512-draw
+format is required by the current verifier. See [the sampling
+bound](SOUNDNESS.md#many-round-bound-for-inputs-far-from-the-code)
+for the distance assumptions behind this choice.

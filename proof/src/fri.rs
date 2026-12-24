@@ -5,7 +5,10 @@ use super::{merkle::take, Element, Field, ZERO};
 use blake3::{Hash, Hasher};
 use std::collections::{BTreeMap, BTreeSet};
 
-const DRAWS: usize = 64;
+// No.Proximity.draws512 bounds only the final path-sampling error
+// under its distance and regularity hypotheses. Keep this parameter in
+// the transcript and statement so changing it cannot downgrade a claim.
+const DRAWS: usize = 512;
 
 // The verifier pins this statement independently of the proof bytes.
 // A power-of-two degree bound (exclusive) halves exactly at every round.
@@ -21,7 +24,10 @@ pub(super) struct Statement {
 
 impl Statement {
     pub(super) fn external(&self) -> String {
-        format!("NO-FRI-3:{}:{}:{}", self.size, self.table, self.initial)
+        format!(
+            "NO-FRI-4:{}:{DRAWS}:{}:{}",
+            self.size, self.table, self.initial
+        )
     }
 
     fn start(&self, field: &Field) -> Result<Hasher, String> {
@@ -30,7 +36,7 @@ impl Statement {
             return Err("invalid FRI domain".into());
         }
         let mut h = Hasher::new();
-        h.update(b"No/fri/radix2/half/v3");
+        h.update(b"No/fri/radix2/half/v4");
         h.update(&self.integer);
         for limb in field.q {
             h.update(&limb.to_le_bytes());
@@ -86,7 +92,7 @@ impl Field {
         expected: Option<super::Projection<'_>>,
     ) -> Result<(), String> {
         let fields: Vec<_> = public.split(':').collect();
-        let ["NO-FRI-3", size, table, initial] = fields.as_slice() else {
+        let ["NO-FRI-4", size, _draws, table, initial] = fields.as_slice() else {
             return Err("invalid FRI statement".into());
         };
         let size: usize = size.parse().map_err(|_| "invalid FRI length")?;

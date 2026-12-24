@@ -136,12 +136,15 @@ a proof of the low-degree protocol and its commitment assumptions.
 | [No.Fri.complete](Fri.lean) | For every list of r challenges, a polynomial of degree below 2^r folds to a constant. | [Radix-two folds](../proof/src/fri.rs) |
 | [No.Fri.unique_close_challenge](Fri.lean) | If a vector differs from every degree ≤ 2n+1 polynomial on more than 2r opposite pairs, at most one challenge yields agreement with a degree ≤ n polynomial outside r pairs. | [FRI statement](../PROOFS.md#standalone-fri-openings) |
 | [No.Sampling.draw_count, child_bound and missed](Sampling.lean) | The exact number of accepted draw sequences is the number of accepted starting positions to the power of the draw count. An incorrect layer has a failing path unless a round drew its exceptional challenge. | [Query sampling](../proof/src/fri.rs) |
+| [No.Agreement.fold_gap](Agreement.lean) | When d+3r is below the number of pairs, at most r+1 challenges bring a far word within r errors of folded degree d. | [Correlated agreement](../SOUNDNESS.md#many-round-bound-for-inputs-far-from-the-code) |
+| [No.Proximity.path_agreement, lucky_count and draws512](Proximity.lean) | Excluding the bounded exceptional challenges, a far rate-one-half word passes at most a 2⁻¹³⁴ fraction of 512-draw sequences under the coset layout assumptions. | [Sampled verifier](../proof/src/fri.rs) |
 | [No.Merkle.honest, requested and binding](Merkle.lean) | Pruning unopened subtrees preserves the root and exactly the requested rows. Local binding on compared hashes suffices for agreement at each disclosed path. | [Batch openings](../proof/src/merkle.rs) |
 | [No.fold_pair](Mask.lean) | The even/odd fold at a nonzero point agrees with the two-point formula in odd characteristic. | [Full fold audit](../proof/src/fold.rs) |
 
-The FRI lemma counts opposite pairs, with a factor of two between
-distance thresholds in a single round. A useful many-round proximity
-bound and the effect of Fiat–Shamir remain open. The Merkle model
+The FRI distance counts opposite pairs. The many-round estimate
+requires a far initial word and authenticated layers. Connecting every
+false statement to this estimate and accounting for Fiat–Shamir
+remain open. The Merkle model
 treats row addresses as part of the leaf payload. Relating the sparse
 tree to the sorted batch proof bytes is a separate obligation.
 
