@@ -442,6 +442,20 @@ impl Kernel {
             }
         }
     }
+    pub fn rigid_head(&self, mut t: Id) -> Option<Id> {
+        while let App(f, _) = self.node(t) {
+            t = f;
+        }
+        if matches!(self.node(t), Const)
+            && self.decls[&t].1.is_none()
+            && self.quotient.is_none_or(|(lift, _)| lift != t)
+            && t != self.add
+            && t != self.mul
+        {
+            return Some(t);
+        }
+        None
+    }
     pub fn equal(&mut self, a: Id, b: Id) -> Result<bool, String> {
         self.equal_at(a, b, self.context.len())
     }

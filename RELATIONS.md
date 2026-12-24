@@ -152,6 +152,48 @@ constraint can change its meaning. In particular, marking a choice path
 finished is local to the current run. It is weaker than proving a nogood
 that survives reorderings.
 
+## Weighted choices and restarts
+
+```sh
+clank --bit-depth 2 --weight middle=2 examples/bits.clank
+clank --luby 32 --seed 1 --weight y=3 examples/exchange.clank
+clank --bits 11 --weight y=3 --proof examples/exchange.clank
+```
+
+Weights are local to a choice. Each surviving child starts at weight one.
+Repeat `--weight NAME=N` to set positive 32-bit weights by rule label,
+constructor name, local name in synthesis, or decimal value in a finite
+domain. A name applies at every matching choice. Other names have no
+effect. Additive introduction uses `pair-intro`. In the first command
+the rule weights are 1, 2, 1. The middle rule then splits its half equally,
+so all four results have probability 1/4 under fair input bits. These are
+probabilities of reaching branches. Failure and time limits can affect
+the distribution of returned proofs.
+
+`--range` uses a [32-bit range decoder](src/range.rs). Weights and
+`--luby` enable it automatically. The unweighted `--bits` and
+`--bit-depth` defaults retain exact rational endpoints. The range decoder
+rounds cumulative counts down, reserving one slot per remaining child.
+It supports up to 2^30 children per draw. It rescales the lower, upper
+and middle halves as soon as the selected interval fits. The reported
+binary fractions are the global endpoints after rounding. The arithmetic
+state has fixed precision. Recording a path and printing its endpoints
+still take space proportional to the path.
+
+`--luby UNIT` restarts from the root with fresh pseudorandom bits and
+step limits of 1, 1, 2, 1, 1, 2, 4, … times UNIT, following the
+[Luby, Sinclair and Zuckerman sequence](https://www.cs.utexas.edu/~diz/Sub%20Websites/Research/optimal_speedup_of_las_vegas_algorithms.pdf).
+This implements the [rapid restart idea in the Guanxi talk](https://www.youtube.com/watch?v=D7rlJWc3474&t=1608s).
+The fixed default seed is 0. Supply `--seed N` for another reproducible
+run. All attempts share `--steps`. Each timeout leaves the path open.
+Completed paths share a trie. When a draw enters a completed subtree,
+the probe stops before running the child. This leaves the original bit
+addresses intact. A single query or synthesis stops at a
+success. A query marked `all` continues until coverage or budget exhaustion.
+To replay a draw, pass the printed prefix to `--range --bits` with the same
+weights. The optional `--proof` exports just the verified assignment or
+query evidence. Verifying that evidence does not depend on the seed.
+
 ## Arithmetic sharing
 
 ```

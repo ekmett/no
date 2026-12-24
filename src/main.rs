@@ -14,6 +14,7 @@ mod lsp;
 mod nat;
 mod number;
 mod prelude;
+mod range;
 mod recurrence;
 mod solver;
 mod synth;
@@ -22,7 +23,10 @@ mod unique;
 mod usage;
 
 fn run() -> Result<(), String> {
-    let mut walk = None;
+    let mut mode = None;
+    let mut weights = std::collections::HashMap::new();
+    let mut finite = false;
+    let mut seed = None;
     let mut path = String::new();
     let mut unique_proof = None;
     let mut signature = None;
@@ -38,13 +42,48 @@ fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     while let Some(s) = args.next() {
         match s.as_str() {
+            "--bits" | "--bit-depth" | "--luby" if mode.is_some() => {
+                return Err("choose one bit search mode".to_string())
+            }
+            "--range" => finite = true,
+            "--weight" => {
+                let spec = args.next().ok_or("expected NAME=WEIGHT".to_string())?;
+                let (name, raw) = spec
+                    .split_once('=')
+                    .ok_or("expected NAME=WEIGHT".to_string())?;
+                let w = raw
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|&w| w > 0)
+                    .ok_or("expected positive 32-bit weight".to_string())?;
+                if name.is_empty() || weights.insert(name.to_string(), w).is_some() {
+                    return Err("expected a distinct weight name".to_string());
+                }
+                finite = true;
+            }
+            "--seed" => {
+                seed = Some(
+                    args.next()
+                        .and_then(|x| x.parse::<u64>().ok())
+                        .ok_or("expected unsigned seed".to_string())?,
+                )
+            }
+            "--luby" => {
+                let unit = args
+                    .next()
+                    .and_then(|x| x.parse::<usize>().ok())
+                    .filter(|&x| x > 0)
+                    .ok_or("expected positive Luby step unit".to_string())?;
+                mode = Some(decoder::Mode::Luby(unit));
+                finite = true;
+            }
             "--bits" => {
-                walk = Some(decoder::Walk::Address(
+                mode = Some(decoder::Mode::Address(
                     args.next().ok_or("missing bit prefix".to_string())?,
                 ))
             }
             "--bit-depth" => {
-                walk = Some(decoder::Walk::Tree(
+                mode = Some(decoder::Mode::Tree(
                     args.next()
                         .ok_or("missing bit depth".to_string())?
                         .parse::<usize>()
@@ -102,6 +141,12 @@ fn run() -> Result<(), String> {
                 println!("--no-jit keeps scalar constraints. --jit-proof prints the checked specialization law.");
                 println!("Read LF signatures, definitions, rules and queries.");
                 println!("--bits PREFIX or --bit-depth N addresses a %query or final %synth.");
+                println!(
+                    "--range uses 32-bit intervals. --weight NAME=N sets a positive branch weight."
+                );
+                println!(
+                    "--luby UNIT [--seed N] restarts with fresh bits and Luby step allowances."
+                );
                 println!("--proof exports checked synthesis, refutation and query evidence.");
                 println!("clank --verify-proof CERTIFICATE FILE    Check terms against the original goals.");
                 println!("square : Nat -> Nat -> type. sq : pi (0 x : Nat). square x (mul x x). %query square _ 144.");
@@ -137,6 +182,18 @@ fn run() -> Result<(), String> {
             }
         }
     }
+    if finite && mode.is_none() {
+        return Err("range decoding requires --bits, --bit-depth or --luby".to_string());
+    }
+    if seed.is_some() && !matches!(mode, Some(decoder::Mode::Luby(_))) {
+        return Err("--seed requires --luby".to_string());
+    }
+    let walk = mode.map(|mode| decoder::Walk {
+        mode,
+        weights,
+        finite,
+        seed: seed.unwrap_or(0),
+    });
     if path.is_empty() {
         return Err(
             "usage: clank [--anf | --proof | --certify SIG.clank] [--witness] [--steps N] FILE"

@@ -653,7 +653,7 @@ impl State {
             return Step::Done;
         }
         if let Some(d) = decoder {
-            let Some(i) = d.select(alternatives.len(), p) else {
+            let Some(i) = d.select(alternatives.len(), p, |i| alternatives[i].label.clone()) else {
                 return Step::NeedBit;
             };
             self.enter(alternatives[i], &args, id);
@@ -1213,7 +1213,7 @@ fn drive(
                         if values.is_empty() {
                             break;
                         }
-                        let Some(i) = d.select(values.len(), p) else {
+                        let Some(i) = d.select(values.len(), p, |i| values[i].to_string()) else {
                             return Ok(String::new());
                         };
                         let n = values[i];

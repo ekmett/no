@@ -523,7 +523,7 @@ impl Parser {
             self.search = false;
             self.expect(".")?;
             self.program
-                .clause(k, t, line, None)
+                .clause(k, t, line, &name, false)
                 .ok_or("expected a relation in a first-order rule".to_string())?;
             return Ok(format!("%rule {}", name));
         }
@@ -553,7 +553,7 @@ impl Parser {
             crate::contra::validate(k, f, term, ty)?;
             let id = k.declare(&name, ty, Some(term))?;
             self.objects.push(id);
-            self.program.clause(k, ty, line, Some(name.clone()));
+            self.program.clause(k, ty, line, &name, true);
             return Ok(format!("%contra {} = {}", name, text));
         }
         if self.eat("%synth") {
@@ -576,7 +576,7 @@ impl Parser {
             };
             let id = k.declare(&name, a, Some(v))?;
             self.objects.push(id);
-            self.program.clause(k, a, line, Some(name.clone()));
+            self.program.clause(k, a, line, &name, true);
             return Ok(format!("%synth {} = {}", name, text));
         }
         if self.eat("%find") {
@@ -659,7 +659,7 @@ impl Parser {
         let id = k.declare(&name, a, value)?;
         if sort == TYPE {
             self.objects.push(id);
-            self.program.clause(k, a, line, Some(name.clone()));
+            self.program.clause(k, a, line, &name, true);
         } else if let Some(rhs) = value {
             crate::jit::lower(&mut self.program, k, &name, a, rhs, line);
         }

@@ -128,4 +128,101 @@ with tempfile.TemporaryDirectory() as directory:
     tied=transpose.replace("zipWith :",duplicate+"zipWith :")
     assert "alternate cons" in run(tied,"--proof","--bits","0")[0]
     assert "zipWith cons" in run(tied,"--proof","--bits","1")[0]
+    def endpoint(text):
+        if text in ("0b1","0b0"):
+            return Fraction(int(text[-1]))
+        assert text.startswith("0b0."),text
+        bits=text[4:]
+        return Fraction(int(bits,2),1<<len(bits))
+    def bounded(line):
+        m=re.fullmatch(r"([01]+|-) \[([01b.]+), ([01b.]+)\) (.+)",line)
+        assert m,line
+        bits,left,right,result=m.groups()
+        l,r=endpoint(left),endpoint(right)
+        n=len(bits) if bits!="-" else 0
+        x=int(bits,2) if n else 0
+        assert l<=Fraction(x,1<<n)<Fraction(x+1,1<<n)<=r,line
+        return bits,l,r,result
+    def partition(rows):
+        intervals=sorted((l,r) for _,l,r,_ in map(bounded,rows))
+        assert intervals[0][0]==0 and intervals[-1][1]==1
+        assert all(a[1]==b[0] for a,b in zip(intervals,intervals[1:]))
+    # A weighted rule selects the middle half. The next choice splits it.
+    flags=["--weight","middle=2"]
+    four=run(program,*flags,"--bit-depth","2")
+    partition(four)
+    assert [(b,r-l,t) for b,l,r,t in map(bounded,four)]==[
+        (f"{i:02b}",Fraction(1,4),f"pick {n}") for i,n in enumerate([10,20,21,30])]
+    assert run(program,*flags,"--bits","0")==["0 [0b0, 0b1) need_bit 3"]
+    for f in ([],["--weight","x=7","--weight","y=3"]):
+        rows=run(nested,"--range",*f,"--bit-depth","12")
+        partition(rows)
+        assert len(rows)==9
+        for row in rows:
+            b,l,r,t=bounded(row)
+            assert run(nested,"--range",*f,"--bits",b,"--proof")==[t]
+    assert run(typed,"--weight","b=2","--bits","01","--proof")==["%check b : (p 20)."]
+    assert run(exchange,"--weight","y=3","--bits","0","--proof")[0].endswith("f y x.")
+    assert run(exchange,"--weight","y=3","--bits","11","--proof")[0].endswith("f x y.")
+    assert run(exchange,"--weight","y=3","--bits","1")[0].endswith("need_bit 2")
+    # Numeric weights address finite domain elements. Tiny choices must
+    # survive even if independent rounding would collapse their width.
+    domain="%query all between 1 4 _."
+    heavy=["--weight","2=4294967295","--weight","3=4294967295"]
+    rows=run(domain,*heavy,"--bit-depth","34")
+    partition(rows)
+    assert len(rows)==4
+    assert min(r-l for _,l,r,_ in map(bounded,rows))==Fraction(1,1<<32)
+    for n in ("0","-1","4294967296","NaN"):
+        assert "positive" in run(domain,"--weight","2="+n,"--bits","0",error=True)
+    for opts in (["--range"],["--weight","2=1"],["--seed","1"],["--luby","0"],
+                 ["--luby","5","--bits","1"],["--bits","0","--weight","a=1","--weight","a=2"]):
+        run(domain,*opts,error=True)
+    # Compare a few hundred successive middle-half shifts to a separate
+    # dyadic oracle. The 1:2:1 partition has exact binary boundaries.
+    opts=["--weight","2=2"]
+    for b in ("01"*200,"10"*200,"1"*400,"0"*400):
+        line,=run(wide,*opts,"--bits",b)
+        bits,l,r,t=bounded(line)
+        x=Fraction(int(b,2),1<<len(b))
+        a,c=Fraction(0),Fraction(1)
+        expected=[]
+        for _ in range(170):
+            d=(c-a)/4
+            if x<a+d:
+                c=a+d
+                expected.append("1")
+            elif x<c-d:
+                a,c=a+d,c-d
+                expected.append("2")
+            else:
+                a=c-d
+                expected.append("3")
+        assert (l,r)==(a,c) and t.split()[1:]==expected
+    rows=run(program,"--luby","1","--seed","1337",*flags)
+    assert rows==run(program,"--luby","1","--seed","1337",*flags)
+    partition(rows)
+    for row in rows:
+        assert run(program,*flags,"--bits",bounded(row)[0])==[row]
+    assert run(loop,"--luby","8","--steps","2048")[0].endswith(" p 7")
+    assert run(exchange,"--luby","2","--steps","10")==["budget_exhausted"]
+    assert run(transpose,"--luby","512","--proof")==run(transpose,"--proof")
+    # On a forced proof path, a probe has a deterministic cost. The first
+    # cutoff large enough to finish must be the seventh (4 units).
+    apply=(examples/"apply.clank").read_text()
+    low,high=0,4096
+    while low+1<high:
+        mid=(low+high)//2
+        if "budget_exhausted" in run(apply,"--range","--bits","-","--steps",str(mid))[0]:
+            low=mid
+        else:
+            high=mid
+    unit=(high+3)//4
+    threshold=sum([1,1,2,1,1,2])*unit+high
+    assert run(apply,"--luby",str(unit),"--steps",str(threshold-1))==["budget_exhausted"]
+    assert "f x." in run(apply,"--luby",str(unit),"--steps",str(threshold))[0]
+    for seed in range(8):
+        line,=run(exchange,"--luby","32","--seed",str(seed),"--weight","y=3")
+        b,l,r,t=bounded(line)
+        assert run(exchange,"--weight","y=3","--bits",b,"--proof")==[t]
 print(f"Decoder: {runs} runs, exact coverage, replay, diverging branch and wide mixed-radix intervals")

@@ -28,6 +28,17 @@ impl Request {
     }
 }
 
+fn label(k: &Kernel, names: &[String], mut t: Id) -> String {
+    while let App(f, _) = k.node(t) {
+        t = f;
+    }
+    match k.node(t) {
+        Var(i) => names[names.len() - 1 - i].clone(),
+        Const => k.spelling(t).unwrap().to_string(),
+        _ => String::new(),
+    }
+}
+
 struct Plan {
     head: Id,
     needs: Vec<(Qty, Id)>,
@@ -84,7 +95,7 @@ pub fn walk(
         mode,
         &mut pool,
         budget,
-        !proof,
+        !proof && !matches!(mode.mode, crate::decoder::Mode::Luby(_)),
         proof.then_some(header.as_str()),
         |d, p, left| {
             k.trial(left, |k| {
@@ -227,12 +238,49 @@ impl Search<'_> {
         }
         Ok(ok)
     }
+    // Discard impossible indexed-tactic spines before enumerating all
+    // argument tuples. Instantiation can expose a product under a stuck
+    // head, so only rigid heads and known product grades may rule one out.
+    fn possible(&mut self, head: Id, mut arity: usize, goal: Id) -> Result<bool, String> {
+        let mut ty = match self.k.node(head) {
+            Var(i) => self.domains[self.domains.len() - 1 - i],
+            Const => self.k.constant_type(head),
+            _ => return Ok(true),
+        };
+        let want = self.k.node(goal);
+        loop {
+            ty = self.k.whnf(ty)?;
+            match self.k.node(ty) {
+                Pi(_, _, b, Binder::Implicit)
+                    if arity != 0 || !matches!(want, Pi(_, _, _, Binder::Implicit)) =>
+                {
+                    ty = b
+                }
+                Pi(_, _, b, _) if arity > 0 => {
+                    arity -= 1;
+                    ty = b;
+                }
+                Pi(q, _, _, _) => return Ok(matches!(want,Pi(r,_,_,_) if r==q)),
+                _ => {
+                    let Some(c) = self.k.rigid_head(ty) else {
+                        return Ok(true);
+                    };
+                    return Ok(arity == 0
+                        && !matches!(want, Pi(..))
+                        && self.k.rigid_head(goal).is_none_or(|d| d == c));
+                }
+            }
+        }
+    }
     fn short(&mut self, goal: Id, atoms: &[Id]) -> Result<Option<Id>, String> {
         // Generate one spine at a time. A wide document must be able to
         // exhaust its fuel before materializing the whole Cartesian product.
         let mut hits = Vec::new();
         for size in 0..=2 {
             for (h, &head) in atoms.iter().enumerate() {
+                if self.address.is_some() && !self.possible(head, size, goal)? {
+                    continue;
+                }
                 if size == 0 {
                     if self.attempt(head, goal, h, 0, 0)? {
                         if self.address.is_none() {
@@ -268,7 +316,9 @@ impl Search<'_> {
             // ties in the same order as ordinary short search.
             if !hits.is_empty() {
                 let (decoder, pool) = self.address.as_mut().unwrap();
-                return Ok(decoder.select(hits.len(), pool).map(|i| hits[i]));
+                return Ok(decoder
+                    .select(hits.len(), pool, |i| label(self.k, &self.names, hits[i]))
+                    .map(|i| hits[i]));
             }
         }
         Ok(None)
@@ -330,7 +380,12 @@ impl Search<'_> {
                 return Ok(None);
             }
             let (decoder, pool) = self.address.as_mut().unwrap();
-            let Some(i) = decoder.select(count, pool) else {
+            let Some(i) = decoder.select(count, pool, |i| {
+                if i == choices.len() {
+                    return "pair-intro".to_string();
+                }
+                label(self.k, &self.names, choices[i].head)
+            }) else {
                 return Ok(None);
             };
             if i < choices.len() {

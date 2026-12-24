@@ -75,6 +75,7 @@ pub fn lower(
         return;
     }
     let mut clause = Clause {
+        label: name.to_string(),
         name: name.to_string(),
         line,
         head: (0..arity).collect(),

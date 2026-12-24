@@ -33,6 +33,7 @@ impl Term {
 }
 
 pub struct Clause {
+    pub label: String,
     pub constructor: Option<String>,
     pub spine: Vec<(Id, Binder)>,
     pub name: String,
@@ -136,7 +137,8 @@ impl Program {
         k: &Kernel,
         mut t: Id,
         line: usize,
-        constructor: Option<String>,
+        label: &str,
+        typed: bool,
     ) -> Option<()> {
         let mut spine = Vec::new();
         let mut f = Frame::default();
@@ -171,7 +173,8 @@ impl Program {
             *id = ids[*id];
         }
         self.clauses.push(Clause {
-            constructor,
+            label: label.to_string(),
+            constructor: typed.then(|| label.to_string()),
             spine,
             name,
             head,

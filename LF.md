@@ -271,6 +271,10 @@ As with queries, the scheduler restarts from prefixes, increasing the step
 allowance when a probe times out. Changing the declaration order or search
 strategy may change addresses. Certificates contain ordinary Clank terms.
 
+Use [weighted draws and Luby restarts](RELATIONS.md#weighted-choices-and-restarts)
+to change the search distribution. For example, `--weight y=3` gives
+the first order in `exchange` three quarters of the interval.
+
 ## Refutations
 
 [An example](examples/refute.clank) finds, checks and consumes a counterexample.
