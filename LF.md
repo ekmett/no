@@ -237,6 +237,40 @@ test interprets the suggested term using standard right fold, replication
 and pointwise application on 64 shapes. The type records shape and usage.
 Element order additionally depends on the chosen operations and their laws.
 
+## Addressing synthesis choices
+
+A file ending in one `%synth` after declarations can also use the
+[arithmetic decoder](RELATIONS.md#arithmetic-decoding-of-search-paths).
+The default strategy remains depth first. Try the following commands.
+
+```sh
+clank --bits - examples/exchange.clank
+clank --bit-depth 1 examples/exchange.clank
+clank --proof --bits 1 examples/exchange.clank
+```
+
+The first asks for a bit. The second lists both orders.
+
+```
+0 [0/2, 1/2) exchange = fn f => fn x => fn y => f y x.
+1 [1/2, 2/2) exchange = fn f => fn x => fn y => f x y.
+```
+
+The third exports just the second assignment for independent LF replay.
+With `--bit-depth`, proof mode returns the first checked assignment.
+Ordinary interval output lists all reached successes. A failed premise
+closes that path. Failure of this bounded strategy carries no logical
+refutation of the goal.
+
+The interpreter introduces products and selects among matching atoms,
+backward rules, indexed eliminators and additive introduction. It commits
+to a rule before solving its premises. Linear arguments pass their residuals
+to subsequent arguments. A single forced choice takes no bits. The indexed
+eliminator uses shortest applications up to two arguments and decodes ties.
+As with queries, the scheduler restarts from prefixes, increasing the step
+allowance when a probe times out. Changing the declaration order or search
+strategy may change addresses. Certificates contain ordinary Clank terms.
+
 ## Refutations
 
 [An example](examples/refute.clank) finds, checks and consumes a counterexample.

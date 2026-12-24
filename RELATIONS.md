@@ -111,6 +111,7 @@ introduce LF assumptions. Use `--certify` with a trusted signature to check
 
 ## Arithmetic decoding of search paths
 
+The [synthesis path interpreter](LF.md#addressing-synthesis-choices) shares this scheduler.
 Default search tries alternatives in depth-first order. The optional
 [decoder](src/decoder.rs) assigns a half-open subinterval to each surviving
 choice. The root occupies `[0,1)`. A node with `n` children cuts its interval

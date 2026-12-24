@@ -101,6 +101,7 @@ fn run() -> Result<(), String> {
                 );
                 println!("--no-jit keeps scalar constraints. --jit-proof prints the checked specialization law.");
                 println!("Read LF signatures, definitions, rules and queries.");
+                println!("--bits PREFIX or --bit-depth N addresses a %query or final %synth.");
                 println!("--proof exports checked synthesis, refutation and query evidence.");
                 println!("clank --verify-proof CERTIFICATE FILE    Check terms against the original goals.");
                 println!("square : Nat -> Nat -> type. sq : pi (0 x : Nat). square x (mul x x). %query square _ 144.");
@@ -154,7 +155,7 @@ fn run() -> Result<(), String> {
             || jit_proof
             || raw.trim_start().starts_with("CLANK1 "))
     {
-        return Err("bit search requires a standalone relational query".to_string());
+        return Err("bit search requires a standalone query or synthesis goal".to_string());
     }
     if let Some(proof) = unique_proof {
         if replay.is_some()
@@ -239,6 +240,17 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let mut parser = lf_parse::Parser::new(&raw)?;
+    if let Some(mode) = &walk {
+        if !parser.has_queries() {
+            let mut k = lf::Kernel::new(1_000_000);
+            let result = parser.bit_synthesis(&mut k, mode, budget, reconstruct)?;
+            if reconstruct {
+                lf_parse::replay(&raw, &result, 1_000_000)?;
+            }
+            print!("{}", result);
+            return Ok(());
+        }
+    }
     let mut kernel = lf::Kernel::new(if parser.has_queries() {
         1_000_000
     } else {

@@ -595,6 +595,27 @@ impl Kernel {
         Err(format!("unresolved: no counterexample through {}", bound))
     }
 
+    // A prefix probe allocates temporary terms and names. Preserve the
+    // checked signature and restore it even on timeout or a failed path.
+    pub fn trial(
+        &mut self,
+        left: &mut usize,
+        run: impl FnOnce(&mut Self) -> Result<String, String>,
+    ) -> Result<String, String> {
+        let nodes = self.nodes.len();
+        let names = self.names.len();
+        let fuel = std::mem::replace(&mut self.fuel, *left);
+        let answer = run(self);
+        *left = std::mem::replace(&mut self.fuel, fuel);
+        self.nodes.truncate(nodes);
+        self.names.truncate(names);
+        self.context.clear();
+        if *left == 0 {
+            return Ok("budget_exhausted\n".to_string());
+        }
+        answer
+    }
+
     // Trial elaboration never registers constants. Restore the local context
     // on failure and charge every attempt against the same document budget.
     pub fn probe(

@@ -1,7 +1,9 @@
 //! Bounded, type-directed synthesis over a document's object declarations.
 //! All candidates are ordinary LF syntax, checked by the same elaborator and
 //! kernel as handwritten definitions. Failure is inconclusive.
+use crate::decoder::{Decoder, Walk};
 use crate::lf::{Binder, Id, Kernel, Node::*, Residual, TYPE};
+use crate::number::Pool;
 use crate::usage::Qty;
 use std::collections::HashSet;
 
@@ -26,7 +28,15 @@ impl Request {
     }
 }
 
+struct Plan {
+    head: Id,
+    needs: Vec<(Qty, Id)>,
+    available: Vec<Qty>,
+    depth: Option<usize>,
+}
+
 struct Search<'a> {
+    address: Option<(&'a mut Decoder, &'a mut Pool)>,
     request: Request,
     k: &'a mut Kernel,
     objects: &'a [Id],
@@ -38,6 +48,7 @@ struct Search<'a> {
 
 pub fn search(k: &mut Kernel, objects: &[Id], ty: Id) -> Result<Suggestion, String> {
     let mut s = Search {
+        address: None,
         request: Request::default(),
         k,
         objects,
@@ -55,8 +66,56 @@ pub fn search(k: &mut Kernel, objects: &[Id], ty: Id) -> Result<Suggestion, Stri
     Ok(Suggestion { term, text })
 }
 
+// A deterministic path interpreter. A choice commits to one rule before
+// any of its premises are solved. The scheduler can revisit other choices
+// by supplying a different prefix, never by restoring a spent hypothesis.
+pub fn walk(
+    k: &mut Kernel,
+    objects: &[Id],
+    ty: Id,
+    name: &str,
+    mode: &Walk,
+    budget: usize,
+    proof: bool,
+) -> Result<String, String> {
+    let mut pool = Pool::new();
+    let header = format!("{} = ", name);
+    let result = crate::decoder::explore(
+        mode,
+        &mut pool,
+        budget,
+        !proof,
+        proof.then_some(header.as_str()),
+        |d, p, left| {
+            k.trial(left, |k| {
+                let mut s = Search {
+                    address: Some((d, p)),
+                    request: Request::default(),
+                    k,
+                    objects,
+                    domains: Vec::new(),
+                    grades: Vec::new(),
+                    names: Vec::new(),
+                    trace: None,
+                };
+                let Some(raw) = s.solve(ty, true, true, 4)? else {
+                    return Ok("no_answer\n".to_string());
+                };
+                let term = crate::elab::elaborate(s.k, &HashSet::new(), raw, Some(ty))?;
+                s.k.check_closed(term, ty, true)?;
+                Ok(format!("{}{}.\n", header, s.display(raw)?))
+            })
+        },
+    )?;
+    if proof && !result.starts_with(&header) {
+        return Err(result.trim().to_string());
+    }
+    Ok(result)
+}
+
 pub fn short_trace(k: &mut Kernel, objects: &[Id], ty: Id) -> Result<String, String> {
     let mut s = Search {
+        address: None,
         request: Request::default(),
         k,
         objects,
@@ -75,6 +134,7 @@ pub fn short_trace(k: &mut Kernel, objects: &[Id], ty: Id) -> Result<String, Str
 
 pub fn display(k: &mut Kernel, t: Id) -> Result<String, String> {
     Search {
+        address: None,
         request: Request::default(),
         k,
         objects: &[],
@@ -170,28 +230,45 @@ impl Search<'_> {
     fn short(&mut self, goal: Id, atoms: &[Id]) -> Result<Option<Id>, String> {
         // Generate one spine at a time. A wide document must be able to
         // exhaust its fuel before materializing the whole Cartesian product.
-        for (h, &head) in atoms.iter().enumerate() {
-            if self.attempt(head, goal, h, 0, 0)? {
-                return Ok(Some(head));
-            }
-        }
-        for size in 1..=2 {
+        let mut hits = Vec::new();
+        for size in 0..=2 {
             for (h, &head) in atoms.iter().enumerate() {
+                if size == 0 {
+                    if self.attempt(head, goal, h, 0, 0)? {
+                        if self.address.is_none() {
+                            return Ok(Some(head));
+                        }
+                        hits.push(head);
+                    }
+                    continue;
+                }
                 for (i, &x) in atoms.iter().enumerate() {
                     let f = self.k.push(App(head, x));
                     if size == 1 {
                         if self.attempt(f, goal, h, i + 1, 0)? {
-                            return Ok(Some(f));
+                            if self.address.is_none() {
+                                return Ok(Some(f));
+                            }
+                            hits.push(f);
                         }
                     } else {
                         for (j, &y) in atoms.iter().enumerate() {
                             let t = self.k.push(App(f, y));
                             if self.attempt(t, goal, h, i + 1, j + 1)? {
-                                return Ok(Some(t));
+                                if self.address.is_none() {
+                                    return Ok(Some(t));
+                                }
+                                hits.push(t);
                             }
                         }
                     }
                 }
+            }
+            // The indexed-eliminator tactic uses shortest spines. Decode
+            // ties in the same order as ordinary short search.
+            if !hits.is_empty() {
+                let (decoder, pool) = self.address.as_mut().unwrap();
+                return Ok(decoder.select(hits.len(), pool).map(|i| hits[i]));
             }
         }
         Ok(None)
@@ -209,6 +286,9 @@ impl Search<'_> {
             if let Some(t) = self.short(goal, &atoms)? {
                 return Ok(Some(t));
             }
+            if self.address.as_ref().is_some_and(|(d, _)| d.pending != 0) {
+                return Ok(None);
+            }
         }
         if let Pi(q, dom, body, b) = self.k.node(goal) {
             let hint = match b {
@@ -224,6 +304,39 @@ impl Search<'_> {
             self.grades.pop();
             self.domains.pop();
             return Ok(r.map(|t| self.k.lambda(name, t)));
+        }
+        if self.address.is_some() && intro {
+            let mut choices = Vec::new();
+            for &head in &atoms {
+                if self.test(head, Some(goal))?.is_some() {
+                    choices.push(Plan {
+                        head,
+                        needs: Vec::new(),
+                        available: Vec::new(),
+                        depth: None,
+                    });
+                }
+            }
+            if depth > 0 {
+                self.backchain(goal, &atoms, depth, &mut choices)?;
+            }
+            if elim {
+                self.eliminate(goal, &mut choices)?;
+            }
+            // The additive introduction rule is a choice alongside
+            // matching neutral heads. Both arms share one residual.
+            let count = choices.len() + usize::from(matches!(self.k.node(goal), With(..)));
+            if count == 0 {
+                return Ok(None);
+            }
+            let (decoder, pool) = self.address.as_mut().unwrap();
+            let Some(i) = decoder.select(count, pool) else {
+                return Ok(None);
+            };
+            if i < choices.len() {
+                let plan = choices.swap_remove(i);
+                return self.route(plan.head, goal, &plan.needs, plan.available, plan.depth);
+            }
         }
         if let With(a, b) = self.k.node(goal) {
             let original = self.request.clone();
@@ -242,12 +355,15 @@ impl Search<'_> {
                     self.request = original;
                     return Ok(Some(self.k.push(Pair(left, r))));
                 }
-                if original.limit == 0 || original.exact.is_some() {
+                if self.address.is_some() || original.limit == 0 || original.exact.is_some() {
                     break;
                 }
                 self.request.skip.push(rest);
             }
             self.request = original;
+            if self.address.is_some() {
+                return Ok(None);
+            }
         }
         if intro {
             if let Some(t) = self.short(goal, &atoms)? {
@@ -258,19 +374,25 @@ impl Search<'_> {
             return Ok(None);
         }
         if elim {
-            if let Some(t) = self.eliminate(goal)? {
+            if let Some(t) = self.eliminate(goal, &mut Vec::new())? {
                 return Ok(Some(t));
             }
         }
         if depth > 0 {
-            return self.backchain(goal, &atoms, depth);
+            return self.backchain(goal, &atoms, depth, &mut Vec::new());
         }
         Ok(None)
     }
 
     // A proof prefix determines its own residual. Only backtrack over
     // residuals that were actually produced by a well-typed premise.
-    fn backchain(&mut self, goal: Id, atoms: &[Id], depth: usize) -> Result<Option<Id>, String> {
+    fn backchain(
+        &mut self,
+        goal: Id,
+        atoms: &[Id],
+        depth: usize,
+        choices: &mut Vec<Plan>,
+    ) -> Result<Option<Id>, String> {
         let d = self.grades.len();
         for &head in atoms {
             self.k.tick()?;
@@ -288,7 +410,14 @@ impl Search<'_> {
             let Ok(needs) = crate::elab::premises(self.k, head, ty, goal, &self.domains) else {
                 continue;
             };
-            if let Some(t) = self.route(head, goal, &needs, available, Some(depth - 1))? {
+            if self.address.is_some() {
+                choices.push(Plan {
+                    head,
+                    needs,
+                    available,
+                    depth: Some(depth - 1),
+                });
+            } else if let Some(t) = self.route(head, goal, &needs, available, Some(depth - 1))? {
                 return Ok(Some(t));
             }
         }
@@ -347,7 +476,7 @@ impl Search<'_> {
             if let Some(proof) = self.route(t, goal, tail, next, depth)? {
                 return Ok(Some(proof));
             }
-            if !linear || !later || !local.contains(&Qty::One) {
+            if self.address.is_some() || !linear || !later || !local.contains(&Qty::One) {
                 return Ok(None);
             }
             request.skip.push(rest);
@@ -368,7 +497,7 @@ impl Search<'_> {
         };
         Some(self.k.push(node))
     }
-    fn eliminate(&mut self, goal: Id) -> Result<Option<Id>, String> {
+    fn eliminate(&mut self, goal: Id, choices: &mut Vec<Plan>) -> Result<Option<Id>, String> {
         let d = self.domains.len();
         for i in 0..d {
             if self.grades[d - 1 - i] != Qty::One {
@@ -406,7 +535,7 @@ impl Search<'_> {
                     };
                     let mut available = self.grades.clone();
                     residual.restrict(&mut available);
-                    if let Some(t) = self.premises(call, rest, goal, available)? {
+                    if let Some(t) = self.premises(call, rest, goal, available, choices)? {
                         return Ok(Some(t));
                     }
                 }
@@ -420,6 +549,7 @@ impl Search<'_> {
         mut ty: Id,
         goal: Id,
         available: Vec<Qty>,
+        choices: &mut Vec<Plan>,
     ) -> Result<Option<Id>, String> {
         let mut subgoals = Vec::new();
         loop {
@@ -433,6 +563,15 @@ impl Search<'_> {
             subgoals.push((q, dom));
             // Arrow codomains cannot mention their anonymous binder.
             ty = self.k.subst(cod, TYPE)?;
+        }
+        if self.address.is_some() {
+            choices.push(Plan {
+                head: f,
+                needs: subgoals,
+                available,
+                depth: None,
+            });
+            return Ok(None);
         }
         self.route(f, goal, &subgoals, available, None)
     }
@@ -556,6 +695,7 @@ pub fn fill(
     goal: crate::elab::Goal,
 ) -> Result<Option<String>, String> {
     let mut s = Search {
+        address: None,
         request: Request::default(),
         k,
         objects,

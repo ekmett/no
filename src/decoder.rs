@@ -149,18 +149,38 @@ pub fn walk(
     program: &Program,
     q: &Query,
     p: &mut Pool,
-    mut budget: usize,
+    budget: usize,
     proof: bool,
 ) -> Result<String, String> {
     if proof && q.all {
         return Err("bit proof expects a single-answer query".to_string());
     }
+    explore(
+        mode,
+        p,
+        budget,
+        q.all,
+        proof.then_some("%check "),
+        |d, p, left| solver::probe(program, q, p, d, left, proof),
+    )
+}
+
+// Only decoded semantic choices are shared across restarts. Both LF
+// synthesis and relational search supply a single path interpreter.
+pub fn explore(
+    mode: &Walk,
+    p: &mut Pool,
+    mut budget: usize,
+    all: bool,
+    certificate: Option<&str>,
+    mut probe: impl FnMut(&mut Decoder, &mut Pool, &mut usize) -> Result<String, String>,
+) -> Result<String, String> {
     match mode {
         Walk::Address(s) => {
             let mut d = Decoder::new(if s == "-" { "" } else { s })?;
-            let result = solver::probe(program, q, p, &mut d, &mut budget, proof)?;
-            if proof {
-                if result.starts_with("%check ") {
+            let result = probe(&mut d, p, &mut budget)?;
+            if let Some(prefix) = certificate {
+                if result.starts_with(prefix) {
                     return Ok(result);
                 }
                 return Err(d.report(p, &result).trim().to_string());
@@ -186,7 +206,7 @@ pub fn walk(
                 let fuel = quantum.min(budget);
                 let mut left = fuel;
                 let mut d = Decoder::new(&prefix)?;
-                let answer = solver::probe(program, q, p, &mut d, &mut left, proof)?;
+                let answer = probe(&mut d, p, &mut left)?;
                 budget -= fuel - left;
                 let timeout = answer == "budget_exhausted\n";
                 let terminal = d.pending == 0 && !timeout;
@@ -200,7 +220,7 @@ pub fn walk(
                     }
                     todo.push_back((prefix, quantum.saturating_mul(2)));
                 } else if terminal {
-                    if proof && answer.starts_with("%check ") {
+                    if certificate.is_some_and(|prefix| answer.starts_with(prefix)) {
                         return Ok(answer);
                     }
                     if answer == "unresolved\n" {
@@ -208,7 +228,7 @@ pub fn walk(
                     }
                     if answer != "no_answer\n" {
                         out.push_str(&d.report(p, &answer));
-                        if !q.all && answer != "unresolved\n" {
+                        if !all && answer != "unresolved\n" {
                             return Ok(out);
                         }
                     }

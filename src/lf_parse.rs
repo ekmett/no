@@ -665,6 +665,34 @@ impl Parser {
         }
         Ok(name)
     }
+    pub fn bit_synthesis(
+        &mut self,
+        k: &mut Kernel,
+        mode: &crate::decoder::Walk,
+        budget: usize,
+        proof: bool,
+    ) -> Result<String, String> {
+        while self.peek() != "%synth" {
+            if !ident(self.peek()) && self.peek() != "%use" && self.peek() != "%check" {
+                return Err("bit search expects one query or a single final %synth".to_string());
+            }
+            self.decl(k)?;
+        }
+        self.expect("%synth")?;
+        let name = self.name()?;
+        if k.lookup(&name).is_ok() {
+            return Err("expected a fresh synthesis name".to_string());
+        }
+        self.expect(":")?;
+        let raw = self.expr(k)?;
+        self.expect(".")?;
+        if !self.peek().is_empty() {
+            return Err("expected a single final synthesis directive".to_string());
+        }
+        let a = self.elaborate(k, raw, None)?;
+        k.check_closed(a, TYPE, false)?;
+        crate::synth::walk(k, &self.objects, a, &name, mode, budget, proof)
+    }
     // A closed simple signature followed by one synthesis obligation.
     // Reject definitions and other directives before executing any search.
     pub fn short_problem(&mut self, k: &mut Kernel, mode: Export) -> Result<String, String> {

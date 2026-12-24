@@ -95,4 +95,37 @@ with tempfile.TemporaryDirectory() as directory:
     prefix,l,r,v=interval(answer)
     assert r==1 and r-l==Fraction(1,3**170) and v.split()[1:]==["3"]*170
     assert len(prefix)==(3**170).bit_length()
+    exchange=(examples/"exchange.clank").read_text()
+    assert run(exchange,"--bits","-")==["- [0/1, 1/1) need_bit 2"]
+    assert run(exchange,"--bit-depth","0")==["depth_exhausted"]
+    leaves=run(exchange,"--bit-depth","1")
+    assert [interval(line)[-1].split(" => ")[-1] for line in leaves]==["f y x.","f x y."]
+    for i,line in enumerate(leaves):
+        assert run(exchange,"--bits",str(i)+"111")==[line]
+        assert run(exchange,"--proof","--bits",str(i))==[interval(line)[-1]]
+    assert run(exchange,"--proof","--bit-depth","1")==[interval(leaves[0])[-1]]
+    assert "need_bit" in run(exchange,"--proof","--bits","-",error=True)
+    assert "single final" in run(exchange+"%synth extra : A.","--bits","0",error=True)
+    assert run(exchange,"--steps","1","--bit-depth","4")==["budget_exhausted"]
+    # The choice is between first-premise rules, before solving the second.
+    route=("A : type. B : type. C : type. E : type. f : A -o B. g : C -o B. "
+           "pair : B -o A -o E. %synth t : pi (1 c : C) (1 a : A). E.")
+    assert run(route,"--bits","0")==["0 [0/2, 1/2) no_answer"]
+    assert "no_answer" in run(route,"--bits","0","--proof",error=True)
+    assert run(route,"--bit-depth","1")==["1 [1/2, 2/2) t = fn c => fn a => pair (g c) a."]
+    assert run(route.replace("B -o A -o E","(B & C) -o A -o E"),"--proof","--bit-depth","3")==["t = fn c => fn a => pair <g c, c> a."]
+    assert run("A : type. %synth same : A & A -o A & A.","--proof","--bit-depth","1")==["same = fn x => x."]
+    nested="A : type. B : type. x : A. y : A. z : A. pair : A -o A -o B. %synth p : B."
+    leaves=run(nested,"--bit-depth","6")
+    assert len(leaves)==9
+    assert sorted(interval(s)[1] for s in leaves)==[Fraction(i,9) for i in range(9)]
+    for line in leaves:
+        bits,lo,hi,proof=interval(line)
+        assert run(nested,"--bits",bits,"--proof")==[proof]
+    transpose=(examples/"transpose.clank").read_text()
+    assert "fold x" in run(transpose,"--proof","--bit-depth","0")[0]
+    duplicate=transpose[transpose.index("zipWith :"):transpose.index("fold :")].replace("zipWith","alternate")
+    tied=transpose.replace("zipWith :",duplicate+"zipWith :")
+    assert "alternate cons" in run(tied,"--proof","--bits","0")[0]
+    assert "zipWith cons" in run(tied,"--proof","--bits","1")[0]
 print(f"Decoder: {runs} runs, exact coverage, replay, diverging branch and wide mixed-radix intervals")
