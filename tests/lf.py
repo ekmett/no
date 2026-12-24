@@ -477,6 +477,11 @@ erased="hide : type = Not (pi (0 n : nat). Not nat). "
 run(erased+"bad : hide -o nat = fn p => unpack p (fn n x => add n x).","erased variable")
 run(erased+"read : hide -o nat = fn p => unpack p (fn n x => x).")
 run(tensor+"%norm (fn p => unpack p add) : Tensor nat nat -o nat.")
+# Eliminating evidence into type would project a type out of an impredicative
+# existential. That encodes type : type and proves LT 1 0 by Hurkens's paradox.
+run("C : type = Not (pi (0 a : type). Not nat). "
+    "El : pi (0 c : C). type = fn c => unpack c (fn a n => a).","expected an object type")
+run("T : pi (0 s : nat + nat). type = fn s => cases s (fn x => nat) (fn x => Void).","expected an object type")
 evidence=(examples/"evidence.no").read_text()
 answers=run(evidence)
 for name,form in [("reject","inl"),("apart","counter"),("exclude","cut"),("merge","cases"),("large","counter (fifteen) (decide)")]:

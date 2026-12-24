@@ -847,6 +847,7 @@ impl Kernel {
                 self.check(x, if left { a } else { b }, env)
             }
             (Cases(x, l, r), _) => {
+                self.object_type(expected)?;
                 let (ty, rest) = self.infer(x, env)?;
                 let (a, b) = self.sum_parts(ty)?;
                 let lt = self.arrow(a, expected)?;
@@ -864,6 +865,7 @@ impl Kernel {
             }
             (Unpack(s, h), _) => {
                 let (ty, rest) = self.infer(s, env)?;
+                self.object_type(expected)?;
                 let handler = self.unpack_handler(ty, expected)?;
                 self.check(h, handler, rest)
             }
