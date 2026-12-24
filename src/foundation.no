@@ -1,4 +1,4 @@
-# Ordinary checked Clank definitions.
+# Ordinary checked No definitions.
 Eq : pi (0 a : type) (0 x y : a). type =
   fn a x y => pi (0 p : a -> type). p x -o p y.
 

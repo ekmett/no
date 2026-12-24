@@ -29,9 +29,9 @@ def verify(src, text, *opts, reject=False):
 
 
 with tempfile.TemporaryDirectory() as d:
-    claim, proof = Path(d)/"original.clank", Path(d)/"evidence.txt"
+    claim, proof = Path(d)/"original.no", Path(d)/"evidence.txt"
     for name in ["transpose", "refute", "contra", "hypothetical", "sudoku", "vector-sudoku", "choose", "dependent", "evidence", "tensor"]:
-        src = (examples/(name+".clank")).read_text()
+        src = (examples/(name+".no")).read_text()
         out = run(src,"--proof")
         assert verify(src,out).startswith("verified ")
         verify(src,"",reject=True)

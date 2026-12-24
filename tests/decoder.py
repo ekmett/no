@@ -38,8 +38,8 @@ def interval(s):
 
 
 with tempfile.TemporaryDirectory() as directory:
-    file=Path(directory)/"bits.clank"
-    program=(examples/"bits.clank").read_text()
+    file=Path(directory)/"bits.no"
+    program=(examples/"bits.no").read_text()
     assert run(program,"--bits","-")==["- [0/1, 1/1) need_bit 3"]
     assert run(program,"--bits","01")==["01 [0/1, 1/1) need_bit 3"]
     assert run(program,"--bits","011111")==["011 [2/6, 3/6) pick 20"]
@@ -84,7 +84,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert "depth_exhausted" in run(typed,"--proof","--bit-depth","1",error=True)
     blocked = "p : nat -> type. spin : nat -> type. stuck : spin 2 -> spin 2. first : spin 2 -> p 2. ok : p 3. %query p _."
     assert run(blocked,"--proof","--bit-depth","1","--steps","1024")==["%check ok : (p 3)."]
-    sudoku=(examples/"sudoku.clank").read_text()
+    sudoku=(examples/"sudoku.no").read_text()
     answer=run(sudoku)[0]
     assert run(sudoku,"--bits","-")==["- [0/1, 1/1) "+answer]
     names=" ".join("?x"+str(i) for i in range(170))
@@ -95,9 +95,9 @@ with tempfile.TemporaryDirectory() as directory:
     prefix,l,r,v=interval(answer)
     assert r==1 and r-l==Fraction(1,3**170) and v.split()[1:]==["3"]*170
     assert len(prefix)==(3**170).bit_length()
-    tensor=(examples/"tensor.clank").read_text().split("# The negative")[0]
+    tensor=(examples/"tensor.no").read_text().split("# The negative")[0]
     assert "unpack" in run(tensor,"--luby","512","--proof")[0]
-    swap=(examples/"swap.clank").read_text()
+    swap=(examples/"swap.no").read_text()
     assert run(swap,"--proof","--luby","1024")==run(swap,"--proof")
     project="A : type. %synth pick : A & A -o A."
     assert run(project,"--proof","--bits","0","--weight","fst=3")==["pick = fn x => fst (x)."]
@@ -111,13 +111,13 @@ with tempfile.TemporaryDirectory() as directory:
     assert run("A : type. %synth p : A -o A + A.","--bits","11","--weight","inl=3","--proof")==["p = fn x => inr (x)."]
     assert run("A : type. %synth absent : Not A.","--luby","512")==["no_answer"]
     assert "cases" in run("A : type. B : type. %synth swap : A + B -o B + A.","--proof","--bit-depth","5")[0]
-    dep=(examples/"dependent.clank").read_text()
+    dep=(examples/"dependent.no").read_text()
     assert run(dep,"--proof","--bits","-")==run(dep,"--proof")
-    exists=(examples/"choose.clank").read_text()
+    exists=(examples/"choose.no").read_text()
     assert run(exists,"--bits","0")==["0 [0/2, 1/2) no_answer"]
     assert run(exists,"--proof","--weight","b=3","--bits","1")==["example = mk b pb qb."]
     assert run(exists,"--proof","--luby","64")==run(exists,"--proof")
-    exchange=(examples/"exchange.clank").read_text()
+    exchange=(examples/"exchange.no").read_text()
     assert run(exchange,"--bits","-")==["- [0/1, 1/1) need_bit 2"]
     assert run(exchange,"--bit-depth","0")==["depth_exhausted"]
     leaves=run(exchange,"--bit-depth","1")
@@ -144,7 +144,7 @@ with tempfile.TemporaryDirectory() as directory:
     for line in leaves:
         bits,lo,hi,proof=interval(line)
         assert run(nested,"--bits",bits,"--proof")==[proof]
-    transpose=(examples/"transpose.clank").read_text()
+    transpose=(examples/"transpose.no").read_text()
     assert "fold x" in run(transpose,"--proof","--bit-depth","0")[0]
     duplicate=transpose[transpose.index("zipWith :"):transpose.index("fold :")].replace("zipWith","alternate")
     tied=transpose.replace("zipWith :",duplicate+"zipWith :")
@@ -231,7 +231,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert run(transpose,"--luby","512","--proof")==run(transpose,"--proof")
     # On a forced proof path, a probe has a deterministic cost. The first
     # cutoff large enough to finish must be the seventh (4 units).
-    apply=(examples/"apply.clank").read_text()
+    apply=(examples/"apply.no").read_text()
     low,high=0,4096
     while low+1<high:
         mid=(low+high)//2

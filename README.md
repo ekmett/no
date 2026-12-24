@@ -1,6 +1,8 @@
-# Clank
+# No
 
-Clank is a language for writing relations and checking proofs. Its solver
+*We must no. We will no.*
+
+No is a language for writing relations and checking proofs. Its solver
 searches for witnesses, including first-class refutations. Its quantitative
 logical framework (LF) checks proof terms and tracks how often each bound
 variable is used.
@@ -15,7 +17,7 @@ twelve = sq 12.
 
 ## Requirements
 
-Choose either Cargo or Rattle to build Clank.
+Choose either Cargo or Rattle to build No.
 
 | Build | Requirements |
 | --- | --- |
@@ -30,7 +32,7 @@ With Cargo, run the following from the repository root.
 
 ```sh
 cargo build --release --locked
-clank=target/release/clank
+no=target/release/no
 ```
 
 For Rattle, link the checkout once at `.rattle`. The tested revision is
@@ -38,25 +40,25 @@ For Rattle, link the checkout once at `.rattle`. The tested revision is
 
 ```sh
 ln -s /absolute/path/to/rattle .rattle
-bazel build //:clank
-clank=bazel-bin/clank
+bazel build //:no
+no=bazel-bin/no
 ```
 
 ## Run
 
 ```sh
-"$clank" examples/imports.clank
-"$clank" examples/inline.clank
-"$clank" --bit-depth 3 examples/bits.clank
-"$clank" examples/list-sudoku.clank
-"$clank" examples/linear.clank
-"$clank" examples/implicit.clank
-"$clank" examples/transpose.clank
-"$clank" examples/contra.clank
-"$clank" examples/reflection.clank
-"$clank" examples/refute.clank
-"$clank" --proof examples/sudoku.clank
-"$clank" --certify examples/compiler.clank examples/certify.clank
+"$no" examples/imports.no
+"$no" examples/inline.no
+"$no" --bit-depth 3 examples/bits.no
+"$no" examples/list-sudoku.no
+"$no" examples/linear.no
+"$no" examples/implicit.no
+"$no" examples/transpose.no
+"$no" examples/contra.no
+"$no" examples/reflection.no
+"$no" examples/refute.no
+"$no" --proof examples/sudoku.no
+"$no" --certify examples/compiler.no examples/certify.no
 ```
 
 The last command compiles two expression trees and checks that the source
@@ -70,17 +72,17 @@ LF terms for replay.
 
 ## Editor integration
 
-Run `clank --lsp` over stdio for `.clank` files. The [editor guide](EDITOR.md)
+Run `no --lsp` over stdio for `.no` files. The [editor guide](EDITOR.md)
 covers setup, checked code actions, navigation, formatting and protocol
 tests. Try a quick fix on `identity : nat -o nat = _.` to synthesize a body.
 
 ## Test
 
 ```sh
-./test.sh "$clank"
+./test.sh "$no"
 # Add the optional proof suites
 cargo build --release --locked --manifest-path proof/Cargo.toml
-./test.sh "$clank" proof/target/release/clank-grid
+./test.sh "$no" proof/target/release/no-proof
 ```
 
 ## Proofs
@@ -90,8 +92,8 @@ bounded arithmetic, application-tree and short-search STARKs, and Sudoku uniquen
 check the transpose term, run
 
 ```
-"$clank" --proof examples/transpose.clank > transpose.proof
-"$clank" --verify-proof transpose.proof examples/transpose.clank
+"$no" --proof examples/transpose.no > transpose.proof
+"$no" --verify-proof transpose.proof examples/transpose.no
 ```
 
 ## Optional Sudoku STARK
@@ -101,9 +103,9 @@ The proof exposes witness information. The script builds the Rust prover,
 verifies a generated proof and checks that a changed clue causes rejection.
 
 ```sh
-./prove-grid.sh "$clank"
-./prove-grid.sh "$clank" artifacts/list examples/list-sudoku.clank
-./prove-grid.sh "$clank" artifacts/vector examples/vector-sudoku.clank
+./prove-grid.sh "$no"
+./prove-grid.sh "$no" artifacts/list examples/list-sudoku.no
+./prove-grid.sh "$no" artifacts/vector examples/vector-sudoku.no
 cargo run --release --locked --manifest-path proof/Cargo.toml -- verify examples/sudoku.clues artifacts/sudoku.stark
 ```
 
@@ -111,5 +113,5 @@ cargo run --release --locked --manifest-path proof/Cargo.toml -- verify examples
 
 [zkFOL](https://github.com/zkFOL/zkfol) and Murdoch J. Gabbay and Andrew
 Mendelsohn’s [*Integer SNARKs for First-Order Logic*](https://github.com/zkFOL/zkfol/blob/base/paper/fol-zinc.pdf)
-inspired Clank’s experiments with exact arithmetic and arithmetizing logical
+inspired No’s experiments with exact arithmetic and arithmetizing logical
 judgments.

@@ -41,8 +41,8 @@ def bad(text):
 
 
 with tempfile.TemporaryDirectory() as temp:
-    src,cert,plan,proof=[Path(temp)/s for s in ["test.clank","certificate","term.air","term.stark"]]
-    source=(examples/"apply.clank").read_text()
+    src,cert,plan,proof=[Path(temp)/s for s in ["test.no","certificate","term.air","term.stark"]]
+    source=(examples/"apply.no").read_text()
     ir,ops=prove(source,"apply = fn f a => f a.")
     assert ops==b"push 1\npush 2\napply\n"
     for text in ["", "push 1\n", "push 1\npush 2\n", "apply\n", "push 1\n"*13,
@@ -66,7 +66,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert p==q
     # Search probabilities affect the selected assignment. Two different
     # outcomes must compile to one public statement with distinct traces.
-    exchange=(examples/"exchange.clank").read_text()
+    exchange=(examples/"exchange.no").read_text()
     trials=[]
     for seed,suffix in [("0","f y x."),("1","f x y.")]:
         src.write_text(exchange)
@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert winner.strip().endswith(suffix)
         trials.append(prove(exchange,winner))
     assert trials[0][0]==trials[1][0] and trials[0][1]!=trials[1][1]
-    offer=(examples/"additive.clank").read_text()
+    offer=(examples/"additive.no").read_text()
     src.write_text(offer)
     witness=run(c,"--proof","--luby","256",src).decode()
     assert "<f x, g x>" in witness
@@ -88,7 +88,7 @@ with tempfile.TemporaryDirectory() as temp:
     bad(ops.decode().replace("push 2","push 3"))
     bad("push 1\nfst\n")
     bad("push 1\npair\n")
-    swap=(examples/"swap.clank").read_text()
+    swap=(examples/"swap.no").read_text()
     src.write_text(swap)
     solution=run(c,"--proof","--luby","1024",src).decode()
     assert "<snd (x), fst (x)>" in solution
@@ -125,6 +125,6 @@ with tempfile.TemporaryDirectory() as temp:
     run(c,"--synth-trace",src,reject=True)
     cert.write_text("r = fn x => x.")
     run(c,"--term-witness",cert,src,reject=True)
-    src.write_text((examples/"transpose.clank").read_text())
+    src.write_text((examples/"transpose.no").read_text())
     run(c,"--term-air",src,reject=True)
 print(f"Inhabitation: {cases} proofs and {rejects} rejection checks")

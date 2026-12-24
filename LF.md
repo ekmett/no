@@ -1,6 +1,6 @@
-# Quantitative LF in Clank
+# Quantitative LF in No
 
-Run `clank examples/linear.clank`. Each declaration or command ends in a
+Run `no examples/linear.no`. Each declaration or command ends in a
 period. Use `#` for comments.
 
 | Form | Meaning |
@@ -32,8 +32,8 @@ both : A -o B & B = fn x => <f x, g x>.
 
 ## Modules
 
-[imports.clank](examples/imports.clank) loads the sibling file
-[Arithmetic.clank](examples/Arithmetic.clank). Directives precede declarations.
+[imports.no](examples/imports.no) loads the sibling file
+[Arithmetic.no](examples/Arithmetic.no). Directives precede declarations.
 
 ```
 %import Arithmetic.
@@ -117,7 +117,7 @@ both with a fresh variable at level `d` and continues at depth `d + 1`.
 Level identity survives entry into a deeper scope. The evaluator has no
 linear budget. Quantities are checked on the original syntax.
 
-Run `clank examples/levels.clank` to see readback. The directive
+Run `no examples/levels.no` to see readback. The directive
 `%norm (fn x => constant x) : nat -> nat -> nat.` prints
 `(fn _ => (fn _ => #1))`. Quotation converts the captured level zero to
 index one at depth two. This diagnostic displays explicit core syntax
@@ -127,7 +127,7 @@ for elaboration and exposing products still uses syntax.
 
 ## Inferred LF parameters
 
-[Free uppercase identifiers](examples/generalize.clank) in an LF signature
+[Free uppercase identifiers](examples/generalize.no) in an LF signature
 or synthesis target stand for erased implicit parameters. Earlier declarations
 and lexical bindings take precedence. The elaborator infers the types from
 use, orders dependencies before dependents and otherwise uses first occurrence.
@@ -148,7 +148,7 @@ hover over a declaration or one of its uses in the editor.
 
 ## Polymorphic families
 
-[Vectors](examples/vectors.clank) are a user-defined family indexed first
+[Vectors](examples/vectors.no) are a user-defined family indexed first
 by a length, then by an element type.
 
 ```
@@ -172,14 +172,14 @@ A family such as `vec 9` must be fully applied to serve as an element type.
 Use a brace binder to infer a type argument at a call site. Type parameters can range over
 abstract types, indexed types, products, linear functions and refutations.
 
-[Vector Sudoku](examples/vector-sudoku.clank) uses one polymorphic
+[Vector Sudoku](examples/vector-sudoku.no) uses one polymorphic
 nine-element constructor for both rows and the board. The search engine
 matches constructor syntax, so the pattern and query both use `digits`
 and `board`. The checker can unfold definitions during conversion.
 
 ## Implicit arguments
 
-[The implicit vector example](examples/implicit.clank) separates visibility
+[The implicit vector example](examples/implicit.no) separates visibility
 from quantity. A brace binder allows the caller to omit an argument.
 A zero quantity permits its use in types and other erased positions.
 The introduction form `fn` still names all binders in sequence.
@@ -208,7 +208,7 @@ arguments and query holes.
 
 ## Higher-order patterns
 
-In [the HOAS example](examples/patterns.clank), the argument `body` is
+In [the HOAS example](examples/patterns.no), the argument `body` is
 implicit. Its value can be recovered from an equation under a binder.
 
 ```
@@ -232,7 +232,7 @@ The elaborator solves a function applied to distinct younger variables
 against a rigid term. When both sides have unknown heads it saves the
 equation and its lexical depth. Each new solution retries pending
 equations until a round solves no new holes. In
-[deferred inference](examples/deferred.clank) the last premise fixes
+[deferred inference](examples/deferred.no) the last premise fixes
 `f`. Earlier premises then determine `g` and `h`. The equations may have
 different binder depths. Readback of an inferred type uses the original
 scope, including when substituting a lambda creates a beta redex.
@@ -242,7 +242,7 @@ never acquire a rigid side can still require explicit implicit arguments.
 
 ## Term synthesis
 
-[Transpose](examples/transpose.clank) declares the vector constructors,
+[Transpose](examples/transpose.no) declares the vector constructors,
 an indexed right fold, replication and a pointwise binary map. Its final
 command supplies only a name and type.
 
@@ -269,7 +269,7 @@ Search uses previously declared objects, local assumptions and the usage
 checker. It introduces products, tries additive pairs and tests applications
 of a head to at most two atomic arguments. It follows projections of
 additive offers in the context and signature. For example,
-[swap](examples/swap.clank) synthesizes `fn x => <snd (x), fst (x)>`.
+[swap](examples/swap.no) synthesizes `fn x => <snd (x), fst (x)>`.
 Using both projections as arguments of one application would consume
 the offer twice. Search can also try one indexed
 eliminator. This tactic looks for a constant taking a linear input and
@@ -279,7 +279,7 @@ those premises. For example, changing both the width `m` and the length
 argument of `replicate` to quantity `1` yields the same transpose term.
 The fold consumes the matrix and the base case consumes the width.
 
-[Hypothetical search](examples/hypothetical.clank) demonstrates a separate
+[Hypothetical search](examples/hypothetical.no) demonstrates a separate
 backward-chaining step. It matches the conclusion of a candidate against
 the goal and infers implicit parameters before exposing its premises.
 Each linear premise passes its residual to the next. If a later premise
@@ -299,7 +299,7 @@ Element order additionally depends on the chosen operations and their laws.
 ### Dependent premises
 
 A named parameter can be determined by the conclusion.
-[An indexed rule](examples/dependent.clank) has the following type.
+[An indexed rule](examples/dependent.no) has the following type.
 
 ```
 build : pi (1 n : nat). P n -o Q n -o R n.
@@ -310,11 +310,11 @@ consumes it. The remaining goals are `P n` and `Q n`. Both types still
 refer to the same level. The resulting term is `build n p q`.
 
 When a named parameter affects only later domains, search tries atomic
-witnesses from the signature and context. [An example](examples/choose.clank)
+witnesses from the signature and context. [An example](examples/choose.no)
 requires `P x` and `Q x` for the same erased `x`. Both `a` and `b` leave the
 same residual, but only `b` leads to a proof. Each witness therefore gets
-its own branch. Try `clank --bits 0 examples/choose.clank` and
-`clank --proof --bits 1 examples/choose.clank`. The former fails and the
+its own branch. Try `no --bits 0 examples/choose.no` and
+`no --proof --bits 1 examples/choose.no`. The former fails and the
 latter returns `example = mk b pb qb.` The checker validates the entire
 application after substitution.
 
@@ -325,9 +325,9 @@ A file ending in one `%synth` after declarations can also use the
 The default strategy remains depth first. Try the following commands.
 
 ```sh
-clank --bits - examples/exchange.clank
-clank --bit-depth 1 examples/exchange.clank
-clank --proof --bits 1 examples/exchange.clank
+no --bits - examples/exchange.no
+no --bit-depth 1 examples/exchange.no
+no --proof --bits 1 examples/exchange.no
 ```
 
 The first asks for a bit. The second lists both orders.
@@ -350,7 +350,7 @@ to subsequent arguments. A single forced choice takes no bits. The indexed
 eliminator uses shortest applications up to two arguments and decodes ties.
 As with queries, the scheduler restarts from prefixes, increasing the step
 allowance when a probe times out. Changing the declaration order or search
-strategy may change addresses. Certificates contain ordinary Clank terms.
+strategy may change addresses. Certificates contain ordinary No terms.
 
 Use [weighted draws and Luby restarts](RELATIONS.md#weighted-choices-and-restarts)
 to change the search distribution. For example, `--weight y=3` gives
@@ -358,7 +358,7 @@ the first order in `exchange` three quarters of the interval.
 
 ## Refutations
 
-[Evidence synthesis](examples/evidence.clank) constructs refutations
+[Evidence synthesis](examples/evidence.no) constructs refutations
 directly. It can choose a side of a refuted pair, eliminate a linear sum
 by cases, cut complementary assumptions and decide closed arithmetic.
 To refute a product, it chooses an available atomic witness at the
@@ -378,7 +378,7 @@ The LF verifier checks both the witness and its evidence. Use `%find` to
 enumerate naturals through a supplied bound. An unsuccessful search for
 an inhabitant of `A` never supplies a term of `Not A`.
 
-[An example](examples/refute.clank) finds, checks and consumes a counterexample.
+[An example](examples/refute.no) finds, checks and consumes a counterexample.
 
 ```
 Small : type = pi (w n : nat). LT n 10.
@@ -404,7 +404,7 @@ linearly. The result type is in the surrounding context. Reduction sends
 `unpack (counter x n) h` to `h x n`. The argument of `unpack` must
 synthesize its type, so a bare counterexample needs a typed binding.
 
-[Tensor](examples/tensor.clank) defines the multiplicative pair in Clank.
+[Tensor](examples/tensor.no) defines the multiplicative pair in No.
 
 ```
 Tensor : type -> type -> type = fn a b => Not (a -o Not b).
@@ -446,7 +446,7 @@ to a counterexample.
 
 Supply a candidate explicitly with `%contra g = f by fn n => ...`.
 For `fst : A & A -o A`, both injections have the right type, but only
-the left injection passes the cut check. See [examples](examples/contra.clank)
+the left injection passes the cut check. See [examples](examples/contra.no)
 for swaps, case elimination and evaluation at a fixed argument.
 
 The current translation is structural. It accepts ordinary nondependent
@@ -461,9 +461,9 @@ parts of the goal you care about in the query. The output displays the
 entire claim, including any slots the solver filled.
 
 ```sh
-clank --certify examples/compiler.clank examples/certify.clank > claims.clank
-cat examples/compiler.clank claims.clank > replay.clank
-clank replay.clank
+no --certify examples/compiler.no examples/certify.no > claims.no
+cat examples/compiler.no claims.no > replay.no
+no replay.no
 ```
 
 The checker validates the supplied signature and checks every generated
@@ -471,7 +471,7 @@ claim before printing any. This mode requests one ground answer per query.
 A rejected term ends the run with exit status 2. Use the same trusted
 signature when replaying the printed claims.
 
-[The proof producer](examples/certify.clank) uses ordinary relational
+[The proof producer](examples/certify.no) uses ordinary relational
 clauses. Applications such as `num 20` retain their LF syntax.
 `offer x y` becomes an additive pair. This restricted translation accepts
 natural literals and applications. Only the signature can introduce
@@ -486,9 +486,9 @@ and a machine execution derivation. Both have the same result index.
 
 ## Refinement and behavioral quotients
 
-`%use foundation.` checks the bundled [foundation](src/foundation.clank).
+`%use foundation.` checks the bundled [foundation](src/foundation.no).
 `Eq` is Leibniz equality with linear transport. `Refine` packages a value
-with an erased obligation by quantifying over result types. [Digits](examples/refinement.clank)
+with an erased obligation by quantifying over result types. [Digits](examples/refinement.no)
 demonstrates construction and consumption.
 
 The trusted quotient interface adds `Quot`, `classOf`, `sound` and `lift`.
@@ -500,7 +500,7 @@ applying the underlying function to the representative. The reduction
 is keyed by the installed declaration IDs. It does not decide arbitrary
 quotient equalities.
 
-[Reflection](examples/reflection.clank) defines expressions by their fold
+[Reflection](examples/reflection.no) defines expressions by their fold
 over natural literals and addition. Evaluation induces the relation `Same`.
 A map on the quotient can constant-fold its representative, since the
 result has the same evaluation. Counting literals can distinguish
@@ -526,15 +526,15 @@ agreement with evaluation for each packed program.
 
 The checker relies on the quotient primitives, the current conversion
 rules and the declared representation of expressions. The example uses
-pure total arithmetic and a continuation target inside Clank. It does
+pure total arithmetic and a continuation target inside No. It does
 not establish native code execution, arbitrary program reification,
 or a metatheorem for the extended kernel.
 
 ## Compiler experiment
 
-[The relational compiler](examples/machine.clank) evaluates expression
+[The relational compiler](examples/machine.no) evaluates expression
 trees, emits stack instructions and runs them with arbitrary trailing code.
-[The LF development](examples/compiler.clank) specifies execution of PUSH and
+[The LF development](examples/compiler.no) specifies execution of PUSH and
 ADD by introduction and inversion rules. Its central family, in mathematical
 notation, is
 

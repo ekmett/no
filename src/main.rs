@@ -128,16 +128,14 @@ fn run() -> Result<(), String> {
             }
             "--lsp" => return lsp::run(),
             "--help" | "-h" => {
-                println!("clank --unique CLUES | clank --verify-unique CERTIFICATE CLUES");
-                println!("clank --unique-term FILE | clank --verify-unique-term CERTIFICATE FILE");
-                println!("clank --term-air FILE | clank --term-witness CERTIFICATE FILE");
-                println!("clank --synth-air FILE | clank --synth-trace FILE");
-                println!("clank --air BITS FILE | clank --air-witness BITS FILE");
-                println!("clank --bits PREFIX FILE | clank --bit-depth N FILE");
-                println!("clank --lsp   Run the language server over stdio");
-                println!(
-                    "clank [--anf | --proof | --certify SIG.clank] [--witness] [--steps N] FILE"
-                );
+                println!("no --unique CLUES | no --verify-unique CERTIFICATE CLUES");
+                println!("no --unique-term FILE | no --verify-unique-term CERTIFICATE FILE");
+                println!("no --term-air FILE | no --term-witness CERTIFICATE FILE");
+                println!("no --synth-air FILE | no --synth-trace FILE");
+                println!("no --air BITS FILE | no --air-witness BITS FILE");
+                println!("no --bits PREFIX FILE | no --bit-depth N FILE");
+                println!("no --lsp   Run the language server over stdio");
+                println!("no [--anf | --proof | --certify SIG.no] [--witness] [--steps N] FILE");
                 println!("--no-jit keeps scalar constraints. --jit-proof prints the checked specialization law.");
                 println!("Read LF signatures, definitions, rules and queries.");
                 println!("--bits PREFIX or --bit-depth N addresses a %query or final %synth.");
@@ -148,7 +146,9 @@ fn run() -> Result<(), String> {
                     "--luby UNIT [--seed N] restarts with fresh bits and Luby step allowances."
                 );
                 println!("--proof exports checked synthesis, refutation and query evidence.");
-                println!("clank --verify-proof CERTIFICATE FILE    Check terms against the original goals.");
+                println!(
+                    "no --verify-proof CERTIFICATE FILE    Check terms against the original goals."
+                );
                 println!("square : nat -> nat -> type. sq : pi (0 x : nat). square x (mul x x). %query square _ 144.");
                 return Ok(());
             }
@@ -196,7 +196,7 @@ fn run() -> Result<(), String> {
     });
     if path.is_empty() {
         return Err(
-            "usage: clank [--anf | --proof | --certify SIG.clank] [--witness] [--steps N] FILE"
+            "usage: no [--anf | --proof | --certify SIG.no] [--witness] [--steps N] FILE"
                 .to_string(),
         );
     }
@@ -427,7 +427,7 @@ fn run() -> Result<(), String> {
 }
 fn main() {
     if let Err(e) = run() {
-        eprintln!("clank: {}", e);
+        eprintln!("no: {}", e);
         std::process::exit(2);
     }
 }

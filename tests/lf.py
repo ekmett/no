@@ -15,7 +15,7 @@ def run(source, reject=None, *, flags=()):
     global runs
     runs += 1
     with tempfile.TemporaryDirectory() as d:
-        path = Path(d) / "test.clank"
+        path = Path(d) / "test.no"
         path.write_text(source)
         result = subprocess.run([binary, *flags, path], cwd=d, text=True,
                                 env={"PATH": "/nonexistent", "HOME": d},
@@ -30,7 +30,7 @@ def run(source, reject=None, *, flags=()):
         return result.stdout.splitlines()
 
 
-assert run((examples / "linear.clank").read_text())[-1] == "ok %check"
+assert run((examples / "linear.no").read_text())[-1] == "ok %check"
 run("%check 4 : Nat.", "unknown LF name Nat")
 run("Nat : type. %check 4 : Nat.", "type mismatch")
 assert run("%check 4 : nat.") == ["ok %check"]
@@ -90,7 +90,7 @@ run(dependent)
 run(dependent.replace("K n m", "K m n"), "type mismatch")
 print("LF: usage, additive scopes, dependence, refutation, wide indices and rejection checks passed")
 
-refute = (examples / "refute.clank").read_text()
+refute = (examples / "refute.no").read_text()
 assert "ok %find bad = counter 10 decide" in run(refute)
 run("%check decide : LT 5 5.", "wrong polarity")
 run("%check decide : Not (LT 0 1).", "wrong polarity")
@@ -111,14 +111,14 @@ run(f"%check decide : LT {wide} {wide+1}.")
 run(f"%check decide : Not (LT {wide+1} {wide}).")
 print("Refutation: independent terms, checked search, scope, witness quantity and polarity passed")
 
-law = (examples / "compiler.clank").read_text()
+law = (examples / "compiler.no").read_text()
 assert "ok run" in run(law)
 run(law.replace("=> x (y (ADD k))", "=> y (x (ADD k))"), "type mismatch")
 run(law.replace("fst (hx (y (ADD k))", "fst (hy (x (ADD k))"), "unavailable at this occurrence")
 run(law.replace("x (y (ADD k))", "x (y k)"), "type mismatch")
 run(law.replace("Correct 42 sample", "Correct 43 sample"), "type mismatch")
 run(law.replace("PUSH 20 (PUSH 22", "PUSH 22 (PUSH 20"), "type mismatch")
-source = (examples / "machine.clank").read_text()
+source = (examples / "machine.no").read_text()
 assert run(source)[-1].endswith("[10, 99]")
 compiler = source.split("%query commute")[0]
 
@@ -139,7 +139,7 @@ def instructions(code):
     return k
 
 
-# Compile with Clank. Independently derive a simulation term from the input
+# Compile with No. Independently derive a simulation term from the input
 # tree, then require its conclusion to mention precisely the emitted code.
 rng = random.Random(2026)
 trees = [[[wide], [wide]], [[0], [0]], [7]]
@@ -164,8 +164,8 @@ for tree in trees:
     """
     assert run(law + proof)[-1] == "ok %check"
 print(f"Compiler: {len(trees)} emitted blocks checked, including spills and nontrivial trees")
-producer = (examples / "certify.clank").read_text()
-cert_flags = ("--certify", examples / "compiler.clank")
+producer = (examples / "certify.no").read_text()
+cert_flags = ("--certify", examples / "compiler.no")
 
 
 def certify(text, reject=None):
@@ -213,7 +213,7 @@ run("k : (nat -o nat) -o nat. leak = k (fn x => 0).", "requires 1")
 run("bad : nat = bad.", "unknown LF")
 run("bad : nat", "expected '.'")
 assert run("%rule r : ?n = 22%5 -> rem ?n. %query rem _.") == ["rem 2"]
-vectors = (examples / "vectors.clank").read_text()
+vectors = (examples / "vectors.no").read_text()
 assert run(vectors)[-1] == "ok %check"
 run(vectors + "%check matrix : vec 3 (vec 2 nat).", "type mismatch")
 run(vectors + "%check matrix : vec 2 (vec 3 nat).", "type mismatch")
@@ -230,7 +230,7 @@ run(vectors + "w : pi (0 n : nat). vec 0 (LT n 9) = fn n => nil (LT n 9).")
 run(vectors + "b : pi (0 a : type). vec 0 (a & a) = fn a => nil (a & a).")
 run(vectors + "bad : pi (0 a b : type). a -o vec 1 b = fn a b x => singleton a x.", "type mismatch")
 print("Polymorphic vectors: element types, nested indices, erased and linear binders passed")
-implicit = (examples / "implicit.clank").read_text()
+implicit = (examples / "implicit.no").read_text()
 assert run(implicit)[-1] == "ok %check"
 run(implicit + "bad = nil.", "cannot infer implicit")
 run(implicit + "bad = nil {type}.", "type mismatch")
@@ -254,7 +254,7 @@ run(implicit + "p : nat -> type. at : {0 x : nat} -> p x. %check at : p 4.")
 run(implicit + "p : nat -> type. at : {0 x : nat} -> p x. %check at {3} : p 4.", "type mismatch")
 assert run("p : nat -> type. at : {0 x : nat} -> p x. %query p 4.", flags=("--proof",)) == [
     "%check (at {4}) : (p 4)."]
-general=(examples/"generalize.clank").read_text()
+general=(examples/"generalize.no").read_text()
 assert run(general)[-1]=="ok %norm = 42"
 run(general+"%check cons {nat} {0} 42 nil : vec 1 nat.")
 run(general+"%check id {nat} 42 : nat.")
@@ -271,7 +271,7 @@ run("%synth identity : A -o A. %check identity 42 : nat.")
 print("Implicit arguments: expected types, nested indices, scope, quantities and proof replay passed")
 # No term is supplied in this source. Replay the surface result as an
 # ordinary definition, independently of the search directive.
-transpose = (examples / "transpose.clank").read_text()
+transpose = (examples / "transpose.no").read_text()
 library, goal = transpose.split("%synth transpose : ")
 answer = run(transpose)[-1].split(" = ",1)[1]
 assert "(replicate m nil)" in answer and "zipWith cons" in answer, answer
@@ -366,7 +366,7 @@ for n in range(8):
         expected = tuple(tuple((r,c) for r in range(n)) for c in range(m))
         assert candidate(n)(m)(tuple)(board) == expected
 print("Transpose model: interpreted the returned term on 64 shapes including empty axes")
-patterns=(examples / "patterns.clank").read_text()
+patterns=(examples / "patterns.no").read_text()
 assert "ok flipped" in run(patterns)
 run(patterns.replace("two (fn x y => join y x)", "two join"),"type mismatch")
 run(patterns+"%check both : pi (0 x y : tm). of (join x y).")
@@ -393,7 +393,7 @@ picked : {0 f : tm -> tm} -> (pi (0 x : tm). of (f x)) -o of (lam (fn x => x)).
 outer : pi (0 t : tm). of (lam (fn x => x)) =
    fn t => picked (fn x => both t x).
 """)
-deferred=(examples/"deferred.clank").read_text()
+deferred=(examples/"deferred.no").read_text()
 run(deferred)
 run(deferred.replace("of (g x y)", "of (g y x)"))
 run(deferred.replace("(pi (0 z : tm). of z -o of (f z)) -o family h.", "family h.")
@@ -416,7 +416,7 @@ ok : pi (0 x : tm). Void = fn x => cut (proof (fn z => z) x) (refute x).
 """)
 run("bad = (fn x => x) 0.", "lambda requires")
 print("HOAS patterns: abstracted identity, permutations, outer capture, scope and usage checks passed")
-hypo=(examples/"hypothetical.clank").read_text()
+hypo=(examples/"hypothetical.no").read_text()
 proofs=run(hypo)
 body=next(s for s in proofs if s.startswith("ok %synth typedId")).split(" = ",1)[1]
 assert body.startswith("intro (fn "),body
@@ -440,7 +440,7 @@ assert "<g x, x>" in run(choice+"pair : (B & C) -o A -o E. %synth t : C -o A -o 
 atoms = [f"A{i}" for i in range(9)]
 wide = "".join(f"{a} : type. " for a in atoms)+"E : type. combine : "+" -o ".join(atoms)+" -o E. "
 run(wide+"%synth t : "+" -o ".join(atoms[::2]+atoms[1::2])+" -o E.")
-dep=(examples/"dependent.clank").read_text()
+dep=(examples/"dependent.no").read_text()
 assert run(dep)[-1].endswith("build n p q")
 run(dep.replace("Q n)","Q 0)"),"unresolved")
 run(dep.replace("(1 n : nat) (1 p", "(0 n : nat) (1 p"),"unresolved")
@@ -450,19 +450,19 @@ run(dep.replace("(1 n : nat)","(w n : nat)"))
 run(dep.replace("P n -o Q n -o R n", "P n -o Q n -o R (add n 1)").replace("Q n). R n", "Q n). R (add n 1)"))
 # A left-over choice of erased argument has identical resources in
 # both branches, but only one choice makes the rest of the type work.
-exists=(examples/"choose.clank").read_text()
+exists=(examples/"choose.no").read_text()
 assert run(exists)[-1].endswith("mk b pb qb")
 run(exists.replace("pb : P b.", "pa : P a."),"unresolved")
 # Move a local under another binder in a later argument type.
 run("A : type. P : A -> A -> type. E : type. go : pi (1 x : A). (pi (0 y : A). P x y) -o E. "
     "%synth go2 : pi (1 x : A). (pi (0 z : A). P x z) -o E.")
-swap=(examples/"swap.clank").read_text()
+swap=(examples/"swap.no").read_text()
 assert run(swap)[-1].endswith("<snd (x), fst (x)>")
 run("A : type. B : type. C : type. %synth project : A & (B & C) -o C.")
 run("A : type. B : type. C : type. use : A -o B -o C. %synth bad : A & B -o C.","unresolved")
 run("A : type. B : type. C : type. %synth call : ((A -o B) & C) -o A -o B.")
 print("Backward chaining: hypothetical introduction, recursive proofs and exact resource splits passed")
-tensor=(examples/"tensor.clank").read_text()
+tensor=(examples/"tensor.no").read_text()
 res=run(tensor)
 assert "ok %norm = 42" in res and "ok %norm = ((observe 10) decide)" in res
 assert any("exchange = " in line and "unpack" in line and "counter" in line for line in res)
@@ -477,7 +477,7 @@ erased="hide : type = Not (pi (0 n : nat). Not nat). "
 run(erased+"bad : hide -o nat = fn p => unpack p (fn n x => add n x).","erased variable")
 run(erased+"read : hide -o nat = fn p => unpack p (fn n x => x).")
 run(tensor+"%norm (fn p => unpack p add) : Tensor nat nat -o nat.")
-evidence=(examples/"evidence.clank").read_text()
+evidence=(examples/"evidence.no").read_text()
 answers=run(evidence)
 for name,form in [("reject","inl"),("apart","counter"),("exclude","cut"),("merge","cases"),("large","counter (fifteen) (decide)")]:
     assert any(line.startswith("ok %synth "+name+" = ") and form in line for line in answers)
@@ -490,7 +490,7 @@ run("A : type. B : type. %synth no : A + B -o A.","unresolved")
 run("%synth true : LT 4 7. %synth false : Not (NE 7 7).")
 run("%synth no : Not (LT 4 7).","unresolved")
 run(evidence.replace("fifteen = 15","fifteen = 5"),"unresolved")
-contra=(examples/"contra.clank").read_text()
+contra=(examples/"contra.no").read_text()
 dual=run(contra)
 assert "ok %contra reject = fn negative => inl (negative)" in dual
 assert "ok %contra counterexample = fn negative => counter (fixed) (negative)" in dual
@@ -511,7 +511,7 @@ run(contra+"injected : A + B = inl fixed. pick : A + B -o A = fn s => cases s (f
 run(implicit + contra)
 run(contra+"%contra rejectAgain = first. %check rejectAgain : Not A -o Not A + Not A.")
 print("Contraposition: both additive directions, nested projections, fixed arguments, and bad cut rejected")
-digit=(examples/"refinement.clank").read_text()
+digit=(examples/"refinement.no").read_text()
 assert run(digit)[-1]=="ok again"
 for n in (0,10,2**300):
     run(digit.replace("DigitOK 7 decide", f"DigitOK {n} decide"),"wrong polarity")
@@ -522,7 +522,7 @@ run(digit + "%check refl nat 8 : Eq nat (readDigit seven) 8.", "type mismatch")
 run("value : type. %use foundation.", "duplicate LF")
 run("%use foundation. %use foundation. %check refl nat 77 : Eq nat 77 77.")
 run("%use other.", "expected 'foundation'")
-reflect=(examples/"reflection.clank").read_text()
+reflect=(examples/"reflection.no").read_text()
 assert run(reflect)[-1]=="ok %check"
 run(reflect.replace("num 22","num 23"),"type mismatch")
 run(reflect + "bad = lift Expr Same Expr (fn e => e) (fn x y h => h).", "type mismatch")
@@ -555,7 +555,7 @@ run(reflect + f"""large = sum (num {wide}) (num 8).
 evidence = builtSum (num {wide}) (num 8) (builtNum {wide}) (builtNum 8).
 %check refl nat {wide+8} : Eq nat (executeProgram (pack Expr Built large evidence)) {wide+8}.""")
 print("Compiler: checked induction, quotient lift, arbitrary continuation, wrong instruction and wide execution")
-levels=(examples/"levels.clank").read_text()
+levels=(examples/"levels.no").read_text()
 assert [s[11:] for s in run(levels) if s.startswith("ok %norm = ")] == [
     "(fn _ => (fn _ => #1))", "(fn _ => (fn _ => (#1 #0)))",
     "(fn _ => (fn _ => ((add #1) #0)))", "(pi (0 _ : nat). ((LT #0) 8))", "420"]

@@ -1,4 +1,4 @@
-//! A module is a sibling .clank file. Resolve a snapshot first. Each
+//! A module is a sibling .no file. Resolve a snapshot first. Each
 //! fresh kernel (including replay) checks that same snapshot in dependency
 //! order. Certificates supply terms only, never paths or dependencies.
 use super::{ident, Id, Kernel, Parser};
@@ -47,7 +47,7 @@ impl Modules {
             .ok_or("missing source directory".to_string())?;
         let root = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
         Self::resolve(root, text, |name| {
-            let path = dir.join(format!("{}.clank", name));
+            let path = dir.join(format!("{}.no", name));
             std::fs::read_to_string(&path)
                 .map_err(|_| format!("cannot read module {}", path.display()))
         })

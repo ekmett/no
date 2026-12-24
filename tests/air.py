@@ -1,10 +1,10 @@
-"""Prove, verify and mutate statements. Pass clank and clank-grid executables."""
+"""Prove, verify and mutate statements. Pass no and no-proof executables."""
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
-clank, bridge = map(lambda s: Path(s).resolve(), sys.argv[1:])
+no, bridge = map(lambda s: Path(s).resolve(), sys.argv[1:])
 examples = Path(__file__).resolve().parents[1]/"examples"
 proofs = 0
 negatives = 0
@@ -25,9 +25,9 @@ def prove(source, bits):
     global proofs
     proofs += 1
     src.write_text(source)
-    public = command(clank, "--air", str(bits), src)
+    public = command(no, "--air", str(bits), src)
     public_path.write_bytes(public)
-    witness = command(clank, "--air-witness", str(bits), src)
+    witness = command(no, "--air-witness", str(bits), src)
     assert witness.startswith(b"$values ") and b"$values" not in public
     command(bridge, "prove-air", public_path, proof_path, data=witness)
     src.unlink()
@@ -37,15 +37,15 @@ def prove(source, bits):
 
 
 with tempfile.TemporaryDirectory() as tmp:
-    src = Path(tmp)/"test.clank"
+    src = Path(tmp)/"test.no"
     public_path = Path(tmp)/"public.air"
     proof_path = Path(tmp)/"test.stark"
-    py = (examples/"pythagoras.clank").read_text()
+    py = (examples/"pythagoras.no").read_text()
     plan, assignment, proof = prove(py, 32)
     print("Pythagoras",len(proof),"bytes",assignment.decode().strip())
     assert assignment.split()[1:3] == [b"7",b"24"]
     src.write_text(py.replace("25.", "26."))
-    altered = command(clank, "--air", "32", src)
+    altered = command(no, "--air", "32", src)
     assert altered != plan
     public_path.write_bytes(altered)
     command(bridge, "verify-air", public_path, proof_path, reject=True)
@@ -75,7 +75,7 @@ with tempfile.TemporaryDirectory() as tmp:
     prove("%rule s : ?n = ?x+1 -> next ?x ?n. %rule t : next ?x ?y -> next ?y ?z -> twice ?x ?z. %query twice 8 _.",16)
 
     # User-defined typed predicates lower from their original conjunction.
-    perm = (examples/"sudoku.clank").read_text().split("row :")[0]
+    perm = (examples/"sudoku.no").read_text().split("row :")[0]
     prove(perm+"%query Perm9 9 8 7 6 5 4 3 2 _.",16)
     prove("Inside : nat -> type = fn x => LT 6 x & LT x 12 & NE x 7. %query Inside _.",16)
 
@@ -89,14 +89,14 @@ with tempfile.TemporaryDirectory() as tmp:
         "%query unknown _.",
     ]:
         src.write_text(body)
-        command(clank,"--air","16",src,reject=True)
+        command(no,"--air","16",src,reject=True)
     for body in [
         "%rule r : ?x + 1 = ?y -> f ?x ?y. %query f 65535 _.",
         "%rule r : ?x - 1 = ?y -> f ?x ?y. %query f 0 _.",
         "%rule r : ?x * ?x = 10 -> f ?x. %query f _.",
     ]:
         src.write_text(body)
-        command(clank,"--air-witness","16",src,reject=True)
+        command(no,"--air-witness","16",src,reject=True)
 
     # Check the actual limb equations at the two distinct wrap boundaries.
     for spec, values in [

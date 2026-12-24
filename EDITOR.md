@@ -1,21 +1,21 @@
-# Clank language server
+# No language server
 
-Configure the client for language ID `clank`, file pattern `*.clank`, command
-`clank` and arguments `["--lsp"]`. Both builds serve the same stdio protocol.
+Configure the client for language ID `no`, file pattern `*.no`, command
+`no` and arguments `["--lsp"]`. Both builds serve the same stdio protocol.
 The process reads unsaved buffers from the editor. It never opens a URI as a
 filesystem path. Exit using the LSP shutdown request and exit notification.
 
-For example, a Neovim client with the built-in LSP client can start Clank
+For example, a Neovim client with the built-in LSP client can start No
 on the current buffer with the following Lua configuration.
 
 ```lua
-vim.filetype.add({ extension = { clank = "clank" } })
+vim.filetype.add({ extension = { no = "no" } })
 vim.api.nvim_create_autocmd("FileType", {
-  pattern = "clank",
+  pattern = "no",
   callback = function()
     vim.lsp.start({
-      name = "clank",
-      cmd = { "clank", "--lsp" },
+      name = "no",
+      cmd = { "no", "--lsp" },
       root_dir = vim.fn.getcwd(),
     })
   end,
@@ -33,7 +33,7 @@ Formatting preserves the choice of implicit or explicit syntax.
 
 ## Checked edits
 
-Try [transpose](examples/transpose.clank). Request a code action on
+Try [transpose](examples/transpose.no). Request a code action on
 `%synth transpose` to replace the command with a definition. The server
 elaborates the printed term again in the context preceding the command.
 
@@ -112,4 +112,4 @@ the CLI. Use trusted source, particularly for large arithmetic and search.
 
 The [protocol tests](tests/lsp.py) use a subprocess with a private working
 directory, exercise both raw and escaped Unicode and apply edits returned
-by the server. Run `python3 tests/lsp.py /path/to/clank`.
+by the server. Run `python3 tests/lsp.py /path/to/no`.

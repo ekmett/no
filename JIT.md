@@ -1,13 +1,13 @@
 # Runtime specialization
 
-[Perm9](examples/sudoku.clank) is an ordinary type family. It uses 18
+[Perm9](examples/sudoku.no) is an ordinary type family. It uses 18
 strict bounds and 36 disequalities. Rename the family consistently and
 it still gets the same propagation.
 
 ```sh
-clank --anf examples/sudoku.clank
-clank --jit-proof examples/sudoku.clank > law.clank
-clank --proof examples/sudoku.clank > solution.clank
+no --anf examples/sudoku.no
+no --jit-proof examples/sudoku.no > law.no
+no --proof examples/sudoku.no > solution.no
 ```
 
 The first command shows the selected search plan. The second prints a
@@ -15,9 +15,9 @@ checked law for all arguments. The third prints the proof for this puzzle.
 Both proofs can be replayed after the original declarations. For example,
 
 ```sh
-sed '/^%query/,$d' examples/sudoku.clank > replay.clank
-cat law.clank solution.clank >> replay.clank
-clank replay.clank
+sed '/^%query/,$d' examples/sudoku.no > replay.no
+cat law.no solution.no >> replay.no
+no replay.no
 ```
 
 ## What gets checked
@@ -49,7 +49,7 @@ Machine code generation and behavioral reflection remain future work.
 
 ## What can change
 
-[This four-variable example](examples/choices.clank) has four solutions.
+[This four-variable example](examples/choices.no) has four solutions.
 Only `d` can be 4. With specialization, discovering that fact early lets
 the solver remove 3 from the domain of `b`. It now branches on `b` first.
 With scalar comparisons it branches on `a` first.
@@ -86,9 +86,9 @@ examples on one machine. With `--no-jit` the interpreter exhausted the
 default million steps on both examples. The test suite compares all 24
 answers for a four-place definition with specialization enabled and disabled.
 
-To reproduce, place the Rattle binary named `clank` and the two Sudoku
+To reproduce, place the Rattle binary named `no` and the two Sudoku
 sources from `39cae96` in a baseline directory. Run from the repository root.
 
 ```sh
-taskset -c 2 python3 tests/bench_permutation.py /path/to/baseline bazel-bin/clank
+taskset -c 2 python3 tests/bench_permutation.py /path/to/baseline bazel-bin/no
 ```

@@ -5,17 +5,17 @@ import subprocess
 import sys
 import tempfile
 
-clank=Path(sys.argv[1]).resolve()
+no=Path(sys.argv[1]).resolve()
 examples=Path(__file__).resolve().parents[1]/"examples"
 problem="".join((examples/"sudoku.clues").read_text().split())
-solved="".join(subprocess.check_output([clank,examples/"sudoku.clank"],text=True).split()[1:])
+solved="".join(subprocess.check_output([no,examples/"sudoku.no"],text=True).split()[1:])
 checks=0
 
 
 def run(*args,reject=False):
     global checks
     checks+=1
-    p=subprocess.run([clank,*args],capture_output=True,text=True,timeout=10)
+    p=subprocess.run([no,*args],capture_output=True,text=True,timeout=10)
     if reject:
         assert p.returncode==2 and not p.stdout,(args,p.stdout,p.stderr)
         return p.stderr
@@ -37,7 +37,7 @@ def replay(clues,proof,reject=False):
 with tempfile.TemporaryDirectory() as work:
     puzzle=Path(work)/"puzzle"
     cert=Path(work)/"proof"
-    run(examples/"unique.clank")
+    run(examples/"unique.no")
     trace=create(problem)
     lines=trace.splitlines()
     assert lines[0]=="unique "+solved and lines[-1]=="done"

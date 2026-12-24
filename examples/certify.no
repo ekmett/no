@@ -1,4 +1,4 @@
-# Relational proof producer for the signature in compiler.clank.
+# Relational proof producer for the signature in compiler.no.
 %rule deriveNum : natural ?n -> derive (num ?n) ?n (lit ?n) (evalNum ?n) (literal ?n).
 %rule deriveBin :
   derive ?e ?m ?x ?u ?hx -> derive ?f ?n ?y ?v ?hy -> ?r = ?m + ?n ->

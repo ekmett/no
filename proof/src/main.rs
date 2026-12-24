@@ -1,5 +1,5 @@
 // Optional proof of a completed Sudoku against independent public clues.
-// The only source of the completion is the Clank answer on stdin.
+// The only source of the completion is the No answer on stdin.
 // No zero-knowledge masking. The proof can reveal solution values.
 mod natural;
 mod search;

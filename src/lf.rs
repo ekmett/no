@@ -170,7 +170,7 @@ impl Kernel {
         if self.quotient.is_some() {
             return Ok(());
         }
-        let mut p = Parser::new(include_str!("foundation.clank"))?;
+        let mut p = Parser::new(include_str!("foundation.no"))?;
         p.run(self, false)?;
         self.quotient = Some((self.lookup("lift")?, self.lookup("classOf")?));
         Ok(())

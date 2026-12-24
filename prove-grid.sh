@@ -2,15 +2,15 @@
 # Run the standalone solver first. No completed answer is stored in this project.
 set -euo pipefail
 cd "$(dirname "$0")"
-solver=${1:-bazel-bin/clank}
+solver=${1:-bazel-bin/no}
 out=${2:-artifacts}
-source_file=${3:-examples/sudoku.clank}
+source_file=${3:-examples/sudoku.no}
 mkdir -p "$out"
 proof="$out/sudoku.stark"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cargo build --locked --release --manifest-path proof/Cargo.toml
-bridge=${CARGO_TARGET_DIR:-proof/target}/release/clank-grid
+bridge=${CARGO_TARGET_DIR:-proof/target}/release/no-proof
 "$solver" "$source_file" >"$tmp/answer"
 "$bridge" prove examples/sudoku.clues "$proof" <"$tmp/answer"
 "$bridge" verify examples/sudoku.clues "$proof"

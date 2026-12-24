@@ -8,7 +8,7 @@ import tempfile
 import time
 
 old, current = Path(sys.argv[1]), Path(sys.argv[2])
-baseline = old / "clank"
+baseline = old / "no"
 rng = random.Random(2026)
 
 
@@ -32,7 +32,7 @@ def minimum(exe, path, answer):
 
 
 with tempfile.TemporaryDirectory() as work:
-    for puzzle in ["sudoku.clank", "vector-sudoku.clank"]:
+    for puzzle in ["sudoku.no", "vector-sudoku.no"]:
         inputs = [(baseline, old / puzzle), (current, Path("examples") / puzzle)]
         answer = trial(*inputs[0])[1]
         assert answer.startswith(b"puzzle ") and trial(*inputs[1])[1] == answer
@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory() as work:
             cases = []
             for i, (exe, src) in enumerate(inputs):
                 decl, query = src.read_text().split("%query puzzle")
-                path = Path(work) / f"{i}.clank"
+                path = Path(work) / f"{i}.no"
                 path.write_text(decl + ("%query puzzle" + query) * count)
                 cases.append((exe, path))
                 times[i, count] = []

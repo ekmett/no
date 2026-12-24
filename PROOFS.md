@@ -1,4 +1,4 @@
-# What a Clank proof establishes
+# What a No proof establishes
 
 | Input | Artifact | What the verifier checks |
 | --- | --- | --- |
@@ -18,17 +18,17 @@
 ## Replaying a synthesis result
 
 ```sh
-clank --proof examples/transpose.clank > transpose.proof
-clank --verify-proof transpose.proof examples/transpose.clank
+no --proof examples/transpose.no > transpose.proof
+no --verify-proof transpose.proof examples/transpose.no
 ```
 
 The verifier reads the original file, builds a fresh signature, and consumes
 one assignment for each generated definition. It checks the supplied
 right-hand side in place of searching. The proof cannot introduce a new
 assumption or change the requested type. The same commands work with
-`examples/hypothetical.clank`, `examples/refute.clank`,
-`examples/contra.clank`, `examples/sudoku.clank` and
-`examples/vector-sudoku.clank`.
+`examples/hypothetical.no`, `examples/refute.no`,
+`examples/contra.no`, `examples/sudoku.no` and
+`examples/vector-sudoku.no`.
 
 The result is relative to all assumptions in the original file. In the
 transpose example those include the vector constructors and the library
@@ -51,13 +51,13 @@ Query-side arithmetic that needs auxiliary equations, list search and
 Use `--proof` for replay of a full LF result, including transpose.
 For a signature of atomic types and simple linear or unrestricted arrows,
 there are also two STARK statements. Both use the same optional proof
-executable. Set `c` to the Clank executable and run from the repository root.
+executable. Set `c` to the No executable and run from the repository root.
 
 ```sh
 set -o pipefail
 cargo build --locked --release --manifest-path proof/Cargo.toml
-d=proof/target/release/clank-grid
-goal=examples/apply.clank
+d=proof/target/release/no-proof
+goal=examples/apply.no
 ```
 
 ### Inhabitation
@@ -76,10 +76,10 @@ of a term. It does not bind a specific surface spelling or even a specific
 winner. A separate check of a particular term uses `--verify-proof`.
 
 For example, let the [weighted search](RELATIONS.md#weighted-choices-and-restarts)
-choose an argument order for [exchange](examples/exchange.clank).
+choose an argument order for [exchange](examples/exchange.no).
 
 ```sh
-s=examples/exchange.clank
+s=examples/exchange.no
 "$c" --term-air "$s" > exchange.air
 for seed in 0 1; do
   "$c" --proof --luby 32 --weight y=3 --seed "$seed" "$s" > "$seed.proof"
@@ -102,7 +102,7 @@ argument must have no linear dependencies. The final stack contains one
 entry at the goal type with all linear inputs accounted for.
 
 For arrow-only signatures each linear variable is pushed exactly once.
-An [additive signature](examples/additive.clank) also admits `pair`, `fst`
+An [additive signature](examples/additive.no) also admits `pair`, `fst`
 and `snd`. Here `fn x => <f x, g x>` pushes `x` once on each side. The AIR
 tracks one membership bit per linear input per stack slot. Application
 requires disjoint sets and takes their union. Pairing requires equal sets
@@ -136,7 +136,7 @@ printed after verification. The type transition table and the linear
 usage constraints determine whether a candidate succeeds.
 
 This is a proof about the specified enumeration, not a CPU instruction
-trace of the Clank executable. It supports up to 4,095 candidates examined.
+trace of the No executable. It supports up to 4,095 candidates examined.
 Both synthesis backends accept at most 48 available atoms and 1,024
 interned simple types. The application example takes five attempts.
 The tactic that discovers an indexed fold for transpose is outside the
@@ -170,9 +170,9 @@ taskset -c 2 cargo test --release --locked --manifest-path proof/Cargo.toml scal
 ## Is the synthesized term unique?
 
 ```sh
-clank --unique-term examples/apply.clank > apply.tree
-clank --verify-unique-term apply.tree examples/apply.clank
-clank --unique-term examples/exchange.clank
+no --unique-term examples/apply.no > apply.tree
+no --verify-unique-term apply.tree examples/apply.no
+no --unique-term examples/exchange.no
 ```
 
 For a closed formula built only from fresh atomic sorts and linear arrows,
@@ -193,7 +193,7 @@ Replaying a rival pair needs only two paths and the index where they
 disagree. Each resulting term goes through the LF type checker.
 
 Linear application has one inhabitant in this fragment. In
-[exchange](examples/exchange.clank), both `f x y` and `f y x` work.
+[exchange](examples/exchange.no), both `f x y` and `f y x` work.
 The two syntactic terms could agree for some interpretations of `f`.
 This is not a proof of inequality under an arbitrary behavioral quotient.
 The [independent tests](tests/linear.py) count by partitioning the
@@ -201,7 +201,7 @@ context among premises instead. A search budget error is inconclusive.
 
 ## Positive uniqueness and constructive rivals
 
-[The LF example](examples/unique.clank) separates existence from
+[The LF example](examples/unique.no) separates existence from
 `Only x`, which maps any valid `y` to `Not (Apart x y)`. A second
 solution together with distinguishing evidence constructs a first-class
 refutation using two `counter` introductions. Interpreting agreement as
@@ -242,15 +242,15 @@ puzzles an explicit tree can be exponential in the problem size.
 ## Bounded arithmetic STARK
 
 Use public data. The STARK backends expose witness information.
-Build the optional proof executable with Cargo, and choose a Clank
+Build the optional proof executable with Cargo, and choose a No
 executable built by Rattle or Cargo.
 
 ```sh
 cargo build --release --locked --manifest-path proof/Cargo.toml
-bridge=proof/target/release/clank-grid
-src=examples/pythagoras.clank
-clank --air 32 "$src" > triangle.air
-clank --air-witness 32 "$src" | "$bridge" prove-air triangle.air triangle.stark
+bridge=proof/target/release/no-proof
+src=examples/pythagoras.no
+no --air 32 "$src" > triangle.air
+no --air-witness 32 "$src" | "$bridge" prove-air triangle.air triangle.stark
 "$bridge" verify-air triangle.air triangle.stark
 ```
 
@@ -260,7 +260,7 @@ and wiring. Source parsing and lowering are trusted. Verification takes
 only that public statement and the proof. The assignment need not be
 retained. Keep pipelines under `set -o pipefail` in automation.
 
-The [example](examples/pythagoras.clank) asks for `1 ≤ a < b ≤ 24`
+The [example](examples/pythagoras.no) asks for `1 ≤ a < b ≤ 24`
 and `a² + b² = 25²`. The current solver finds 7 and 24. The claim
 allows every satisfying pair. It also allows equivalent source files that
 produce identical public constraints.
@@ -274,7 +274,7 @@ order comparisons, `between`, natural checks, addition, multiplication,
 exact nonnegative subtraction and squaring. Every input and intermediate
 must fit the chosen unsigned width. Widths are multiples of 16 from 16 to
 512 subject to the column budget. This defines a bounded fragment of
-ordinary Clank arithmetic. Failure to find a bounded assignment is
+ordinary No arithmetic. Failure to find a bounded assignment is
 inconclusive.
 
 The [backend](proof/src/natural.rs) allocates a 32-row trace over the
@@ -305,7 +305,7 @@ computation may require splitting, a different layout, or a smaller bit
 bound. The proof executable and extended LF kernel are experimental and
 have not been formally verified or independently audited.
 
-Run `python3 tests/air.py /path/to/clank /path/to/clank-grid` for positive
+Run `python3 tests/air.py /path/to/no /path/to/no-proof` for positive
 and negative cases. These include a changed public bound that still
 permits the same witness, arithmetic overflow, and attempts to supply
 a modular result where an integer result is required.

@@ -8,7 +8,7 @@ import tempfile
 
 examples=Path(__file__).resolve().parents[1]/"examples"
 binary=Path(sys.argv[1]).resolve()
-uri="untitled:Clank-λ-🦀"
+uri="untitled:No-λ-🦀"
 td={"uri":uri}
 checks=0
 
@@ -73,7 +73,7 @@ def diagnostics(version):
 
 
 def open_doc(s,v=1):
-    send("textDocument/didOpen",{"textDocument":{**td,"version":v,"text":s,"languageId":"clank"}},escaped=True)
+    send("textDocument/didOpen",{"textDocument":{**td,"version":v,"text":s,"languageId":"no"}},escaped=True)
     return diagnostics(v)
 
 
@@ -150,7 +150,7 @@ def run():
     assert (0,19,4,6) in tokens and (0,24,1,5) in tokens,tokens
     assert doc("semanticTokens/range",range=span(1,0,6))["data"][:4]==[1,0,6,8]
     close(12)
-    transpose=(examples/"transpose.clank").read_text()
+    transpose=(examples/"transpose.no").read_text()
     assert open_doc(transpose)==[]
     row=next(i for i,line in enumerate(transpose.splitlines()) if "%synth" in line)
     results=request("workspace/symbol",{"query":"TRANS"})
@@ -164,8 +164,8 @@ def run():
     assert "zipWith cons" in edit["newText"] and "replicate m nil" in edit["newText"]
     assert change(2,[{"range":edit["range"],"text":edit["newText"]}])==[]
     assert doc("codeAction",range=span(row,0,2),context={"diagnostics":[]})==[]
-    assert replace(3,(examples/"refute.clank").read_text())==[]
-    assert replace(4,(examples/"sudoku.clank").read_text())==[]
+    assert replace(3,(examples/"refute.no").read_text())==[]
+    assert replace(4,(examples/"sudoku.no").read_text())==[]
     hole=transpose.replace("%synth transpose","transpose").rstrip()[:-1]+" = _."
     ds=replace(5,hole)
     assert "Missing body of transpose" in ds[0]["message"],ds

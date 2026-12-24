@@ -59,7 +59,7 @@ def run(*args,reject=False):
 
 
 with tempfile.TemporaryDirectory() as d:
-    src=Path(d)/"goal.clank"
+    src=Path(d)/"goal.no"
     cert=Path(d)/"tree"
     hits=[0,0,0]
     rng=random.Random(113)
@@ -86,7 +86,7 @@ with tempfile.TemporaryDirectory() as d:
                 run("--verify-proof",cert,src)
     assert min(hits)>0
     for example in ("apply","exchange"):
-        p=examples/(example+".clank")
+        p=examples/(example+".no")
         result=run("--unique-term",p)
         if example=="apply":
             assert result.startswith("unique force")

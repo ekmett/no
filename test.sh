@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Usage: ./test.sh CLANK [CLANK_GRID]
+# Usage: ./test.sh NO [NO_PROOF]
 set -euo pipefail
 cd "$(dirname "$0")"
-c=${1:-bazel-bin/clank}
+c=${1:-bazel-bin/no}
 for suite in check lf modules replay linear unique decoder lsp; do
     python3 "tests/$suite.py" "$c"
 done

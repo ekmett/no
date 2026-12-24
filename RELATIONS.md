@@ -1,8 +1,8 @@
-# Search in Clank
+# Search in No
 
 ## Executable signatures
 
-A `.clank` file can mix LF declarations, definitions and commands.
+A `.no` file can mix LF declarations, definitions and commands.
 
 ```
 square : nat -> nat -> type.
@@ -34,16 +34,16 @@ Each example solves the same 17-clue puzzle.
 
 | Example | Representation | Run |
 | --- | --- | --- |
-| [Lists](examples/list-sudoku.clank) | Nested literals and a shared constraint on every row, column and box | `clank examples/list-sudoku.clank` |
-| [Scalars](examples/sudoku.clank) | One LF judgment with 81 natural arguments | `clank --proof examples/sudoku.clank` |
-| [Vectors](examples/vector-sudoku.clank) | One board of type `vec 9 (vec 9 nat)` | `clank --proof examples/vector-sudoku.clank` |
+| [Lists](examples/list-sudoku.no) | Nested literals and a shared constraint on every row, column and box | `no examples/list-sudoku.no` |
+| [Scalars](examples/sudoku.no) | One LF judgment with 81 natural arguments | `no --proof examples/sudoku.no` |
+| [Vectors](examples/vector-sudoku.no) | One board of type `vec 9 (vec 9 nat)` | `no --proof examples/vector-sudoku.no` |
 
 The list version uses a search rule and returns a nested list. The scalar
 and vector versions use checked constructors and can emit replayable LF
 certificates.
 
-[Layout relations](examples/layout.clank) implements the same grouping in
-Clank. `peel` collects the first cell of every row and the remaining rows.
+[Layout relations](examples/layout.no) implements the same grouping in
+No. `peel` collects the first cell of every row and the remaining rows.
 `columns` repeats that step. `blocks` splits the grid into bands and
 transposes chunks inside each band. The example uses distinct names so
 the tests can compare these definitions with the native `column` and
@@ -51,7 +51,7 @@ the tests can compare these definitions with the native `column` and
 
 ## Scalar Sudoku
 
-[The 17-clue example](examples/sudoku.clank) defines `Perm9` in Clank.
+[The 17-clue example](examples/sudoku.no) defines `Perm9` in No.
 Every argument has a strict lower and upper bound. The remaining
 36 comparisons exclude equality for each pair. The same construction
 works for a smaller row.
@@ -70,7 +70,7 @@ a single propagator for search.
 
 The grid constructor binds 81 naturals. Each cell occurs in three premises,
 one for its row, one for its column and one for its box. The output order
-is row-major. Run `clank --proof examples/sudoku.clank` to check the grid
+is row-major. Run `no --proof examples/sudoku.no` to check the grid
 derivation with all 27 premises.
 
 ## Constraint rules
@@ -97,8 +97,8 @@ introduce LF assumptions. Use `--certify` with a trusted signature to check
 - Lists support nested patterns and `[?head | ?tail]`. Double-quoted strings
   are lists of Unicode scalar values. The [prelude](src/prelude.rs) defines
   `each`, `map`, `append`, `concat`, `split`, `chunk` and `absent`.
-- [Structured queries](examples/structured.clank) use list and tree patterns.
-  [Generic grids](examples/grids.clank) use lists and partial applications.
+- [Structured queries](examples/structured.no) use list and tree patterns.
+  [Generic grids](examples/grids.no) use lists and partial applications.
 - Arithmetic supports signed intermediates, Euclidean division and remainder,
   nonnegative powers and reified numeric equality. A guarded pair of additive
   recurrence calls can be accelerated by matrix powering.
@@ -116,12 +116,12 @@ Default search tries alternatives in depth-first order. The optional
 [decoder](src/decoder.rs) assigns a half-open subinterval to each surviving
 choice. The root occupies `[0,1)`. A node with `n` children cuts its interval
 into `n` equal parts in branch order. Forced steps leave the interval
-unchanged. The integer endpoints use Clank's growable arithmetic.
+unchanged. The integer endpoints use No's growable arithmetic.
 
 ```sh
-clank --bits 01 examples/bits.clank
-clank --bits 011 examples/bits.clank
-clank --bit-depth 3 examples/bits.clank
+no --bits 01 examples/bits.no
+no --bits 011 examples/bits.no
+no --bit-depth 3 examples/bits.no
 ```
 
 The prefix `01` represents `[1/4,1/2)`. It straddles the boundary at `1/3`,
@@ -155,9 +155,9 @@ that survives reorderings.
 ## Weighted choices and restarts
 
 ```sh
-clank --bit-depth 2 --weight middle=2 examples/bits.clank
-clank --luby 32 --seed 1 --weight y=3 examples/exchange.clank
-clank --bits 11 --weight y=3 --proof examples/exchange.clank
+no --bit-depth 2 --weight middle=2 examples/bits.no
+no --luby 32 --seed 1 --weight y=3 examples/exchange.no
+no --bits 11 --weight y=3 --proof examples/exchange.no
 ```
 
 Weights are local to a choice. Each surviving child starts at weight one.

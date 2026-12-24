@@ -42,8 +42,8 @@ def check(program):
 
 
 with tempfile.TemporaryDirectory() as d:
-    src,plan,proof,text = [Path(d)/s for s in ("goal.clank","goal.air","run.stark","proposal")]
-    goal=(examples/"apply.clank").read_text()
+    src,plan,proof,text = [Path(d)/s for s in ("goal.no","goal.air","run.stark","proposal")]
+    goal=(examples/"apply.no").read_text()
     ir,trace,blob=check(goal)
     assert trace==b"1 0 0 0\n2 0 0 0\n1 1 0 0\n1 2 0 0\n2 1 0 1\n"
     print("application",len(blob),"bytes,",len(trace.splitlines()),"attempts")
@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory() as d:
     check("A : type. B : type. take : A -> B. use : A -o B. %synth f : A -o B.")
     for q,r in product(("->","-o"),repeat=2):
         check(f"A : type. B : type. f : A {q} B {r} A. %synth s : A {q} B {r} A.")
-    for invalid in [(examples/"transpose.clank").read_text(),
+    for invalid in [(examples/"transpose.no").read_text(),
                     "A : type. a : A. x = a. %synth f : A.",
                     "A : type. %synth f : A -o A & A.",
                     "A : type. %synth f : A -o A. %synth g : A -o A.",

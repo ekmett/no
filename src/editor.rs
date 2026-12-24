@@ -91,7 +91,7 @@ impl Document {
             self.diagnostics.push(',')
         }
         self.diagnostics.push_str(&format!(
-            r#"{{"range":{},"severity":1,"source":"clank","message":{}}}]"#,
+            r#"{{"range":{},"severity":1,"source":"no","message":{}}}]"#,
             self.range(start, end),
             quote(message)
         ));

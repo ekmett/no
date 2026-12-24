@@ -1,7 +1,7 @@
 load("@rattle//bazel:rules.bzl", "rattle_binary")
 
 rattle_binary(
-    name = "clank",
+    name = "no",
     root = "src/main.rs",
     deps = ["@rattle//library/std"],
 )

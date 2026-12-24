@@ -14,7 +14,7 @@ def run(s, *opts, error=False):
     global runs
     runs += 1
     with tempfile.TemporaryDirectory() as d:
-        file=Path(d)/'input.clank'
+        file=Path(d)/'input.no'
         file.write_text(s)
         result=subprocess.run([binary,*opts,file],text=True,cwd=d,
               env={"PATH":"/nonexistent","HOME":d},capture_output=True,timeout=45)
@@ -22,7 +22,7 @@ def run(s, *opts, error=False):
         return (result.stderr if error else result.stdout).splitlines()
 
 def source(name):
-    return (root/"examples"/(name+".clank")).read_text()
+    return (root/"examples"/(name+".no")).read_text()
 
 
 assert run(source("basics")) == [

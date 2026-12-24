@@ -21,10 +21,10 @@ with tempfile.TemporaryDirectory() as path:
     root=Path(path)
     d=root/"units"
     d.mkdir()
-    entry=d/"Main.clank"
+    entry=d/"Main.no"
     cert=root/"term.proof"
     def put(name,text):
-        (d/(name+".clank")).write_text(text)
+        (d/(name+".no")).write_text(text)
     put("Base","A : type. x : A. id : A -o A = fn x => x.")
     put("Left","%import Base. %open Base. value : A = id x.")
     put("Right","%import Base. value : Base::A = Base::x.")
