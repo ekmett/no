@@ -6,6 +6,7 @@ use crate::usage::Qty;
 use std::collections::HashSet;
 
 pub enum Export {
+    Linear(Option<String>),
     Search,
     Trace,
     Term,
@@ -650,8 +651,23 @@ impl Parser {
             return Err("expected a single final synthesis directive".to_string());
         }
         k.check(a, TYPE, false)?;
+        if let Export::Linear(path) = mode {
+            if !self.objects.is_empty() {
+                return Err("linear uniqueness requires a constant-free signature".to_string());
+            }
+            let input = if let Some(path) = path {
+                Some(
+                    std::fs::read_to_string(path)
+                        .map_err(|_| "cannot read linear certificate".to_string())?,
+                )
+            } else {
+                None
+            };
+            return crate::linear::run(k, a, &name, input.as_deref());
+        }
         let public = crate::synth::statement(k, &self.objects, &name, a)?;
         match mode {
+            Export::Linear(_) => unreachable!(),
             Export::Trace => crate::synth::short_trace(k, &self.objects, a),
             Export::Search => Ok(public),
             Export::Term => Ok(public.replacen("CLANK-SEARCH-1", "CLANK-TERM-1", 1)),

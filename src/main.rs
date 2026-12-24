@@ -8,6 +8,7 @@ mod jit;
 mod json;
 mod lf;
 mod lf_parse;
+mod linear;
 mod lsp;
 mod nat;
 mod number;
@@ -42,6 +43,13 @@ fn run() -> Result<(), String> {
                         .ok_or("expected uniqueness certificate".to_string())?,
                 ))
             }
+            "--unique-term" => search_air = Some(lf_parse::Export::Linear(None)),
+            "--verify-unique-term" => {
+                search_air = Some(lf_parse::Export::Linear(Some(
+                    args.next()
+                        .ok_or("expected a term certificate".to_string())?,
+                )))
+            }
             "--term-air" => search_air = Some(lf_parse::Export::Term),
             "--term-witness" => {
                 search_air = Some(lf_parse::Export::Witness(
@@ -67,6 +75,7 @@ fn run() -> Result<(), String> {
             "--lsp" => return lsp::run(),
             "--help" | "-h" => {
                 println!("clank --unique CLUES | clank --verify-unique CERTIFICATE CLUES");
+                println!("clank --unique-term FILE | clank --verify-unique-term CERTIFICATE FILE");
                 println!("clank --term-air FILE | clank --term-witness CERTIFICATE FILE");
                 println!("clank --synth-air FILE | clank --synth-trace FILE");
                 println!("clank --air BITS FILE | clank --air-witness BITS FILE");

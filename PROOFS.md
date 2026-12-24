@@ -136,6 +136,38 @@ do not establish an asymptotic complexity bound.
 taskset -c 2 cargo test --release --locked --manifest-path proof/Cargo.toml scaling -- --ignored --nocapture
 ```
 
+## Is the synthesized term unique?
+
+```sh
+clank --unique-term examples/apply.clank > apply.tree
+clank --verify-unique-term apply.tree examples/apply.clank
+clank --unique-term examples/exchange.clank
+```
+
+For a closed formula built only from fresh atomic sorts and linear arrows,
+[the term checker](src/linear.rs) counts β-normal, η-long inhabitants up
+to renaming, stopping at two. It requires a single synthesis goal, no
+object constants, no built-in natural or void types, and at most 256
+atomic occurrences. It does not assign this interpretation to dependent
+goals or unrestricted functions.
+
+Every arrow on the right introduces a binder. Every atomic goal has to
+be headed by an unused local of that result sort, fully applied to its
+own subgoals. Each step therefore pairs a positive occurrence in the
+type with a distinct negative occurrence. The checker visits arguments
+in order, extending lexical scope and consuming each binder once. An
+unmatched binder invalidates the candidate. The finite certificate
+records forced heads and both successful and failed branches at choices.
+Replaying a rival pair needs only two paths and the index where they
+disagree. Each resulting term goes through the LF type checker.
+
+Linear application has one inhabitant in this fragment. In
+[exchange](examples/exchange.clank), both `f x y` and `f y x` work.
+The two syntactic terms could agree for some interpretations of `f`.
+This is not a proof of inequality under an arbitrary behavioral quotient.
+The [independent tests](tests/linear.py) count by partitioning the
+context among premises instead. A search budget error is inconclusive.
+
 ## Positive uniqueness and constructive rivals
 
 [The LF example](examples/unique.clank) separates existence from

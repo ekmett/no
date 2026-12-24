@@ -80,6 +80,7 @@ python3 tests/lf.py "$clank"
 python3 tests/lsp.py "$clank"
 python3 tests/replay.py "$clank"
 python3 tests/unique.py "$clank"
+python3 tests/linear.py "$clank"
 ```
 
 ## Proofs
