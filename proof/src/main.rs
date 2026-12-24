@@ -2,6 +2,8 @@
 // The only source of the completion is the No answer on stdin.
 // No zero-knowledge masking. The proof can reveal solution values.
 mod natural;
+#[cfg(test)]
+mod profile;
 mod search;
 mod uniqueness;
 use std::{

@@ -482,3 +482,57 @@ fn additive_resources() {
     b[x] = B::new(2);
     assert!(!valid(&a, &b));
 }
+
+#[test]
+#[ignore = "profile the release prover on one pinned core"]
+fn profile_stages() {
+    use std::time::Instant;
+    let opts = crate::options();
+    let src = "CLANK-TERM-1\nsort A\narrow 1 1 1\nobject f 2\narg x 1 1\ngoal iterate 1\n";
+    let times = crate::profile::Timings::install();
+    let stages = [
+        "extend_execution_trace",
+        "compute_execution_trace_commitment",
+        "evaluate_constraints",
+        "build_composition_poly_columns",
+        "evaluate_composition_poly_columns",
+        "compute_constraint_evaluation_commitment",
+        "build_deep_composition_poly",
+        "evaluate_deep_composition_poly",
+        "compute_fri_layers",
+        "build_proof_object",
+    ];
+    println!("rows,trace_ms,prove_ms,verify_ms,{}", stages.join(","));
+    for rows in [128usize, 1024, 8192] {
+        let text = format!("push 1\n{}", "push 2\napply\n".repeat(rows / 2 - 1));
+        let mut samples = Vec::new();
+        for _ in 0..5 {
+            let st = Statement::new(src.to_string(), rows).unwrap();
+            let start = Instant::now();
+            let trace = st.trace(&text).unwrap();
+            let build = start.elapsed().as_secs_f64() * 1000.;
+            times.clear();
+            let start = Instant::now();
+            let proof = Engine::<TermAir> {
+                public: st,
+                opts: opts.clone(),
+            }
+            .prove(trace)
+            .unwrap()
+            .to_bytes();
+            let prove = start.elapsed().as_secs_f64() * 1000.;
+            let values = stages.map(|s| times.ms(s));
+            assert!(values[0] > 0.0);
+            let start = Instant::now();
+            assert_eq!(verify(src, &proof, &opts).unwrap(), rows);
+            let check = start.elapsed().as_secs_f64() * 1000.;
+            samples.push((build, prove, check, values));
+        }
+        samples.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let (build, prove, check, values) = samples[2];
+        println!(
+            "{rows},{build:.4},{prove:.4},{check:.4},{}",
+            values.map(|x| format!("{x:.4}")).join(",")
+        );
+    }
+}

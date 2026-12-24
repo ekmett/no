@@ -5,3 +5,6 @@ edition = "2021"
 
 [dependencies]
 winterfell = "=0.13.1"
+
+[dev-dependencies]
+tracing-core = {version = "=0.1.37", default-features = false}

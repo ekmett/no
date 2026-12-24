@@ -88,3 +88,57 @@ transforms, commitments, constraint evaluation, FRI and verification.
 The small cases favor CPU execution when a transfer is required. For larger
 traces, batch columns and keep evaluations on the device through subsequent
 stages. Measure the full prover before choosing a dispatch threshold.
+
+## Host-native control and complete proof
+
+CPU code generation matters here. The Rust numbers above used Cargo's
+portable release target. Rebuilding the same Rust code on the i9-12900K
+with `RUSTFLAGS="-Ctarget-cpu=native"` brought the 1,048,576-butterfly
+reference time to **1.203 ms**. The hand-written AVX2 loop took 1.260 ms.
+On the 8,192-row extension, Winterfell's reference took 17.399 ms, the
+table control 8.593 ms and AVX2 7.175 ms. The original portable comparison
+substantially overstates the advantage of hand-written SIMD on this CPU.
+The native build is intended for the machine on which it is compiled.
+
+The native exact pass took 3.418, 3.455, 23.466 and 50.102 ms in increasing
+input-width order. Replaying added 0.575, 0.598, 0.705 and 0.704 ms
+respectively. The choice between fused and replay is close for inline
+inputs. Replay keeps modulus selection independent of the exact pass.
+
+The [stage profiler](proof/src/profile.rs) measures a real inhabitation
+proof of 4,095 nested linear applications on a fixed simple signature.
+The table shows the median prover run of five, in milliseconds, on the
+same pinned hardware thread. The proof is verified after every run.
+Trace generation and verification are timed separately from proving.
+The other rows are selected inclusive Winterfell spans within proving.
+
+| 8,192 rows | Portable release | Host-native release |
+| --- | ---: | ---: |
+| Construct term trace | 0.163 | 0.159 |
+| **Prove and serialize** | **558.204** | **373.690** |
+| Extend execution trace | 160.174 | 101.256 |
+| Commit trace | 102.466 | 101.822 |
+| Evaluate constraints | 15.929 | 16.171 |
+| Evaluate composition columns | 139.850 | 48.865 |
+| Commit composition evaluations | 52.757 | 51.978 |
+| Evaluate DEEP composition | 36.718 | 9.415 |
+| Compute FRI layers | 34.262 | 32.026 |
+| **Verify** | **2.599** | **2.582** |
+
+The two commitments take about 41% of native proving time. The two main
+extension and evaluation spans take about 40%. A GPU implementation should
+measure both together, including transfer and layout costs. Neither the
+AVX2 nor GPU experiment is linked into the production prover.
+
+```sh
+# Run these commands from the project root on Linux.
+taskset -c 2 cargo test --release --locked --manifest-path proof/Cargo.toml \
+  profile_stages -- --ignored --nocapture
+RUSTFLAGS="-Ctarget-cpu=native" CARGO_TARGET_DIR=proof/target/host-profile \
+  taskset -c 2 cargo test --release --locked --manifest-path proof/Cargo.toml \
+  profile_stages -- --ignored --nocapture
+```
+
+In a separate interoperability check the portable verifier accepted the
+host-native proof of `examples/swap.no`. That proof was byte-identical to
+the portable one on this machine.
