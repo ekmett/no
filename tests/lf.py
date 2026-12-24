@@ -11,11 +11,11 @@ examples = Path(__file__).resolve().parents[1] / "examples"
 runs = 0
 
 
-def run(source, reject=None, *, relational=False, flags=()):
+def run(source, reject=None, *, flags=()):
     global runs
     runs += 1
     with tempfile.TemporaryDirectory() as d:
-        path = Path(d) / ("test.clank" if relational else "test.lf")
+        path = Path(d) / "test.clank"
         path.write_text(source)
         result = subprocess.run([binary, *flags, path], cwd=d, text=True,
                                 env={"PATH": "/nonexistent", "HOME": d},
@@ -30,83 +30,83 @@ def run(source, reject=None, *, relational=False, flags=()):
         return result.stdout.splitlines()
 
 
-assert run((examples / "linear.lf").read_text())[-1] == "ok check"
-assert run("check 4 : Nat;", relational=True, flags=("--lf",)) == ["ok check"]
-run("check (fn x => <x, x>) : Nat -o Nat & Nat;")
-run("check (fn x => <x, add 1 x>) : Nat -o Nat & Nat;")
-run("check (fn x => <x, 0>) : Nat -o Nat & Nat;", "inferred many")
-run("check (fn x => <0, x>) : Nat -o Nat & Nat;", "inferred many")
-run("check (fn x => <0, x>) : Nat -> Nat & Nat;")
-run("check (fn x => add (add 1 x) (add 1 x)) : Nat -o Nat;", "inferred many")
-run("check (fn x => add x x) : Nat -o Nat;", "inferred many")
-run("check (fn x => 0) : Nat -o Nat;", "inferred 0")
-run("check (fn x => x) : pi (0 x : Nat). Nat;", "requires 0")
-run("sig f : Nat -> Nat; check (fn x => f x) : Nat -o Nat;", "inferred many")
-run("sig f : pi (0 n : Nat). Nat; check (fn x => f x) : Nat -o Nat;", "inferred 0")
-run("sig f : pi (0 n : Nat). Nat; check (fn x => add x (f x)) : Nat -o Nat;")
-run("check (fn x => fn x => x) : Nat -o Nat -o Nat;", "inferred 0")
-run("check (fn x y => <add x y, add y x>) : Nat -o Nat -o Nat & Nat;")
-run("check (fn x y => <add x y, y>) : Nat -o Nat -o Nat & Nat;", "inferred many")
-run("sig A : type; check (fn n p => cut n p) : Not A -o A -o Void;")
-run("sig A : type; check (fn n p => cut p n) : Not A -o A -o Void;")
-run("sig A : type; sig B : type; check (fn n p => cut n p) : Not A -o B -o Void;",
+assert run((examples / "linear.clank").read_text())[-1] == "ok %check"
+assert run("%check 4 : Nat.") == ["ok %check"]
+run("%check (fn x => <x, x>) : Nat -o Nat & Nat.")
+run("%check (fn x => <x, add 1 x>) : Nat -o Nat & Nat.")
+run("%check (fn x => <x, 0>) : Nat -o Nat & Nat.", "inferred many")
+run("%check (fn x => <0, x>) : Nat -o Nat & Nat.", "inferred many")
+run("%check (fn x => <0, x>) : Nat -> Nat & Nat.")
+run("%check (fn x => add (add 1 x) (add 1 x)) : Nat -o Nat.", "inferred many")
+run("%check (fn x => add x x) : Nat -o Nat.", "inferred many")
+run("%check (fn x => 0) : Nat -o Nat.", "inferred 0")
+run("%check (fn x => x) : pi (0 x : Nat). Nat.", "requires 0")
+run("f : Nat -> Nat. %check (fn x => f x) : Nat -o Nat.", "inferred many")
+run("f : pi (0 n : Nat). Nat. %check (fn x => f x) : Nat -o Nat.", "inferred 0")
+run("f : pi (0 n : Nat). Nat. %check (fn x => add x (f x)) : Nat -o Nat.")
+run("%check (fn x => fn x => x) : Nat -o Nat -o Nat.", "inferred 0")
+run("%check (fn x y => <add x y, add y x>) : Nat -o Nat -o Nat & Nat.")
+run("%check (fn x y => <add x y, y>) : Nat -o Nat -o Nat & Nat.", "inferred many")
+run("A : type. %check (fn n p => cut n p) : Not A -o A -o Void.")
+run("A : type. %check (fn n p => cut p n) : Not A -o A -o Void.")
+run("A : type. B : type. %check (fn n p => cut n p) : Not A -o B -o Void.",
     "type mismatch")
-run("check (fn x => x) : Not Nat -o Not (Not (Not Nat));")
-run("check 3 : Not Nat;", "type mismatch")
-run("check cut 0 0 : Void;", "type mismatch")
-run("check type : type;", "type mismatch")
-run("sig nope : type -> type;", "type mismatch")
-run("sig f : Nat; sig f : Nat;", "duplicate")
-run("def f : Nat = f;", "unknown LF name")
-run("sig n : 1;", "expected LF type")
-run("check fst 1 : Nat;", "projection")
-run("check (fn x => x) : pi (2 x : Nat). Nat;", "quantity")
-run("sig A : type; check (fn x => x) : A -o A;", "budget", flags=("--steps", "1"))
-run("sig x : Nat", "expected ';'")
-run("check -1 : Nat;", "invalid LF character")
-run("sig T : Nat -> type; sig x : T 41; check x : T (add 40 2);", "type mismatch")
+run("%check (fn x => x) : Not Nat -o Not (Not (Not Nat)).")
+run("%check 3 : Not Nat.", "type mismatch")
+run("%check cut 0 0 : Void.", "type mismatch")
+run("%check type : type.", "type mismatch")
+run("nope : type -> type.", "type mismatch")
+run("f : Nat. f : Nat.", "duplicate")
+run("f : Nat = f.", "unknown LF name")
+run("n : 1.", "expected LF type")
+run("%check fst 1 : Nat.", "projection")
+run("%check (fn x => x) : pi (2 x : Nat). Nat.", "quantity")
+run("A : type. %check (fn x => x) : A -o A.", "budget", flags=("--steps", "1"))
+run("x : Nat", "expected '.'")
+run("%check -1 : Nat.", "expected name")
+run("T : Nat -> type. x : T 41. %check x : T (add 40 2).", "type mismatch")
 wide = 2**256 - 1
-run(f"sig T : Nat -> type; sig x : T {wide*wide}; check x : T (mul {wide} {wide});")
+run(f"T : Nat -> type. x : T {wide*wide}. %check x : T (mul {wide} {wide}).")
 dependent = """
-sig R : Nat -> Nat -> type;
-def K : Nat -> Nat -> Nat = fn a b => a;
-def transport : pi (0 n : Nat) (0 m : Nat). R n m -o R (K n m) m =
-  fn n m h => h;
+R : Nat -> Nat -> type.
+K : Nat -> Nat -> Nat = fn a b => a.
+transport : pi (0 n : Nat) (0 m : Nat). R n m -o R (K n m) m =
+  fn n m h => h.
 """
 run(dependent)
 run(dependent.replace("K n m", "K m n"), "type mismatch")
 print("LF: usage, additive scopes, dependence, refutation, wide indices and rejection checks passed")
 
-refute = (examples / "refute.lf").read_text()
-assert "ok find bad = counter 10 decide" in run(refute)
-run("check decide : LT 5 5;", "wrong polarity")
-run("check decide : Not (LT 0 1);", "wrong polarity")
-run("check decide : Not (LT 5 5);")
-run("check decide : Not Nat;", "closed LT")
-run("check (fn x => decide) : pi (0 x : Nat). LT x 5;", "closed LT")
-run("check counter 9 decide : Not (pi (w i : Nat). LT i 10);", "wrong polarity")
-run("check counter 10 decide : Not (pi (w i : Nat). LT i 10);")
-run("check counter 9 decide : Nat;", "negated dependent product")
-run("check counter 9 0 : Not (Nat -o Nat);", "type mismatch")
-run("check (fn x n => counter x n) : Nat -o Not Nat -o Not (Nat -> Nat);", "inferred many")
-run("check (fn x n => counter x n) : Nat -o Not Nat -o Not (pi (0 y : Nat). Nat);", "inferred 0")
-run("find bad through 9 : Not (pi (w i : Nat). LT i 10);", "unresolved")
-run("find bad through 99 : Not (pi (w i : Nat). LT i (add i 1));", "unresolved")
-assert run("find bad through 30 : Not (pi (w i : Nat). LT (mul i i) 169);") == [
-    "ok find bad = counter 13 decide"]
-run(f"check decide : LT {wide} {wide+1};")
-run(f"check decide : Not (LT {wide+1} {wide});")
+refute = (examples / "refute.clank").read_text()
+assert "ok %find bad = counter 10 decide" in run(refute)
+run("%check decide : LT 5 5.", "wrong polarity")
+run("%check decide : Not (LT 0 1).", "wrong polarity")
+run("%check decide : Not (LT 5 5).")
+run("%check decide : Not Nat.", "closed LT")
+run("%check (fn x => decide) : pi (0 x : Nat). LT x 5.", "closed LT")
+run("%check counter 9 decide : Not (pi (w i : Nat). LT i 10).", "wrong polarity")
+run("%check counter 10 decide : Not (pi (w i : Nat). LT i 10).")
+run("%check counter 9 decide : Nat.", "negated dependent product")
+run("%check counter 9 0 : Not (Nat -o Nat).", "type mismatch")
+run("%check (fn x n => counter x n) : Nat -o Not Nat -o Not (Nat -> Nat).", "inferred many")
+run("%check (fn x n => counter x n) : Nat -o Not Nat -o Not (pi (0 y : Nat). Nat).", "inferred 0")
+run("%find bad through 9 : Not (pi (w i : Nat). LT i 10).", "unresolved")
+run("%find bad through 99 : Not (pi (w i : Nat). LT i (add i 1)).", "unresolved")
+assert run("%find bad through 30 : Not (pi (w i : Nat). LT (mul i i) 169).") == [
+    "ok %find bad = counter 13 decide"]
+run(f"%check decide : LT {wide} {wide+1}.")
+run(f"%check decide : Not (LT {wide+1} {wide}).")
 print("Refutation: independent terms, checked search, scope, witness quantity and polarity passed")
 
-law = (examples / "compiler.lf").read_text()
-assert "ok def run" in run(law)
+law = (examples / "compiler.clank").read_text()
+assert "ok run" in run(law)
 run(law.replace("x (y (ADD k))", "y (x (ADD k))"), "type mismatch")
 run(law.replace("x (y (ADD k))", "x (y k)"), "type mismatch")
 run(law.replace("Correct 42 sample", "Correct 43 sample"), "type mismatch")
 run(law.replace("PUSH 20 (PUSH 22", "PUSH 22 (PUSH 20"), "type mismatch")
-source = (examples / "compiler.clank").read_text()
-assert run(source, relational=True)[-1].endswith("[10, 99])")
-compiler = source.split("query commute")[0]
+source = (examples / "machine.clank").read_text()
+assert run(source)[-1].endswith("[10, 99]")
+compiler = source.split("%query commute")[0]
 
 
 def certificate(tree):
@@ -137,53 +137,66 @@ for size in range(2, 10):
     trees.append(leaves[0])
 for tree in trees:
     m, block, evidence = certificate(tree)
-    answer = run(compiler + f"query commute({tree}, [], [], _, _)", relational=True)
-    e, _, _, code, result = ast.literal_eval(answer[0][len("commute"):])
-    assert e == tree and result == [m]
+    answer = run(compiler + f"%query commute {tree} [] [] _ _.")
+    rest = answer[0].removeprefix(f"commute {tree} [] [] ")
+    code, result = rest.rsplit(" ", 1)
+    code = ast.literal_eval(code)
+    assert ast.literal_eval(result) == [m]
     out = f"(push {m} empty)"
     proof = f"""
-      def generated : Correct {m} {block} = {evidence};
-      check fst (generated halt empty {out}) (done {out}) :
-            Exec {instructions(code)} empty {out};
+      generated : Correct {m} {block} = {evidence}.
+      %check fst (generated halt empty {out}) (done {out}) :
+            Exec {instructions(code)} empty {out}.
     """
-    assert run(law + proof)[-1] == "ok check"
+    assert run(law + proof)[-1] == "ok %check"
 print(f"Compiler: {len(trees)} emitted blocks checked, including spills and nontrivial trees")
 producer = (examples / "certify.clank").read_text()
-cert_flags = ("--certify", examples / "compiler.lf")
+cert_flags = ("--certify", examples / "compiler.clank")
 
 
 def certify(text, reject=None):
-    return run(text, reject, relational=True, flags=cert_flags)
+    return run(text, reject, flags=cert_flags)
 
 
 checks = certify(producer)
 assert len(checks) == 2
-assert checks[0].endswith(": (Agrees (bin (num 20) (num 22)) (PUSH 20 (PUSH 22 (ADD halt))) 42);")
-assert run(law + "\n".join(checks))[-2:] == ["ok check", "ok check"]
+assert checks[0].endswith(": (Agrees (bin (num 20) (num 22)) (PUSH 20 (PUSH 22 (ADD halt))) 42).")
+assert run(law + "\n".join(checks))[-2:] == ["ok %check", "ok %check"]
 run(law + checks[0].replace(": (Agrees (bin (num 20)", ": (Agrees (bin (num 21)"), "type mismatch")
-run(law + checks[0].replace(" 42);", " 52);"), "type mismatch")
-certify(producer.replace("emit(f, ADD(k), tail)", "emit(f, k, tail)"), "type mismatch")
-certify(producer.replace("evalNum(n)", "evalNum(0)"), "type mismatch")
-certify(producer.replace("query compile", "query all compile"), "single answer")
-certify(producer + "query compile(Agrees(num(5),_,6),_)", "no ground")
-certify("defrel test(Nat(),-1) query test(_,_)","negative LF")
-certify("defrel test(Nat(),[1]) query test(_,_)","ground LF")
-run(producer,"budget", relational=True, flags=(*cert_flags, "--steps", "1"))
-assert certify("defrel test(Not(LT(3,1)),decide()) query test(_,_)") == [
-    "check decide : (Not (LT 3 1));"]
+run(law + checks[0].replace(" 42).", " 52)."), "type mismatch")
+certify(producer.replace("emit ?f (ADD ?k) ?tail", "emit ?f ?k ?tail"), "type mismatch")
+certify(producer.replace("evalNum ?n", "evalNum 0"), "type mismatch")
+certify(producer.replace("%query compile", "%query all compile"), "single answer")
+certify(producer + "%query compile (Agrees (num 5) _ 6) _.", "no ground")
+certify("%rule invalid : test Nat (-1). %query test _ _.","negative LF")
+certify("%rule invalid : test Nat [1]. %query test _ _.","ground LF")
+run(producer,"budget", flags=(*cert_flags, "--steps", "1"))
+assert certify("%rule neg : test (Not (LT 3 1)) decide. %query test _ _.") == [
+    "%check decide : (Not (LT 3 1))."]
 
 
 def encode(t):
     if len(t) == 1:
-        return f"num({t[0]})"
-    return f"bin({encode(t[0])},{encode(t[1])})"
+        return f"(num {t[0]})"
+    return f"(bin {encode(t[0])} {encode(t[1])})"
 
 
 for tree in trees:
     expr = encode(tree)
     n = certificate(tree)[0]
-    program = producer.split("query compile")[0] + f"query compile(Agrees({expr},_,{n}),_)"
+    program = producer.split("%query compile")[0] + f"%query compile (Agrees {expr} _ {n}) _."
     claim, = certify(program)
-    assert run(law + claim)[-1] == "ok check"
+    assert run(law + claim)[-1] == "ok %check"
 print("Relational proof terms: checked on emission, replayed and mutation-tested")
+assert run("answer = add 40 2. %check answer : Nat.") == ["ok answer", "ok %check"]
+assert run("A = Nat. id : A -o A = fn x => x. %check id 1 : A.")[-1] == "ok %check"
+assert run("sig : type. def : sig. query = def. %check query : sig.")[-1] == "ok %check"
+run("bad = fn x => x.", "expected pi type")
+run("bad = type.", "kind cannot")
+run("bad : Nat = type.", "type mismatch")
+run("A : type. A = Nat.", "duplicate")
+run("k : (Nat -o Nat) -o Nat. leak = k (fn x => 0).", "requires 1")
+run("bad : Nat = bad.", "unknown LF")
+run("bad : Nat", "expected '.'")
+assert run("%rule r : ?n = 22%5 -> rem ?n. %query rem _.") == ["rem 2"]
 print(f"PASS: {runs} isolated runs")

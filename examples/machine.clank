@@ -1,0 +1,16 @@
+# [n] is a literal and [x,y] adds two expressions.
+%rule evNum : natural ?n -> eval [?n] ?n.
+%rule evAdd : eval ?x ?m -> eval ?y ?k -> ?n = ?m + ?k -> eval [?x,?y] ?n.
+
+# The instruction [] adds. [n] pushes. ?k is arbitrary trailing code.
+%rule compNum : natural ?n -> comp [?n] ?k [[?n] | ?k].
+%rule compAdd : comp ?y [[] | ?k] ?t -> comp ?x ?t ?c -> comp [?x,?y] ?k ?c.
+%rule done : exec [] ?s ?s.
+%rule execNum : exec ?k [?n | ?s] ?r -> exec [[?n] | ?k] ?s ?r.
+%rule execAdd : exec ?k [?m + ?n | ?s] ?r -> exec [[] | ?k] [?n,?m | ?s] ?r.
+%rule law :
+  eval ?e ?n -> comp ?e ?k ?c -> exec ?c ?s ?r -> exec ?k [?n | ?s] ?r ->
+  commute ?e ?k ?s ?c ?r.
+
+%query commute [[20],[22]] [] [] _ _.
+%query commute [[[1],[2]],[3]] [[4],[]] [99] _ _.

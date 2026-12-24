@@ -1,0 +1,6 @@
+# Generic list-based constraint example for arbitrary block sizes.
+%rule board :
+  ?n = ?b ** 2 -> array [?n,?n] ?rows ->
+  column ?rows ?cols -> boxes ?b ?rows ?blocks ->
+  each ?rows (permutation ?n) -> each ?cols (permutation ?n) ->
+  each ?blocks (permutation ?n) -> sudoku ?rows ?b.

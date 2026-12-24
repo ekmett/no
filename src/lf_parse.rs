@@ -1,6 +1,9 @@
 //! Surface LF. Resolve binders to de Bruijn indices during parsing.
+use crate::frontend::Program;
 use crate::lf::{Id, Kernel, Node, KIND, TYPE};
+use crate::number::{zero, Word};
 use crate::usage::Qty;
+use std::collections::HashSet;
 
 struct Token {
     text: String,
@@ -10,6 +13,10 @@ pub struct Parser {
     tokens: Vec<Token>,
     at: usize,
     locals: Vec<String>,
+    search: bool,
+    explicit: HashSet<Id>,
+    rules: HashSet<String>,
+    pub program: Program,
 }
 fn ident(s: &str) -> bool {
     let b = s.as_bytes();
@@ -17,24 +24,12 @@ fn ident(s: &str) -> bool {
         && (b[0].is_ascii_alphabetic() || b[0] == b'_')
         && !matches!(
             s,
-            "type"
-                | "pi"
-                | "fn"
-                | "Not"
-                | "cut"
-                | "fst"
-                | "snd"
-                | "sig"
-                | "def"
-                | "check"
-                | "counter"
-                | "decide"
-                | "find"
+            "type" | "pi" | "fn" | "Not" | "cut" | "fst" | "snd" | "counter" | "decide"
         )
 }
 impl Parser {
     pub fn new(src: &str) -> Result<Self, String> {
-        let mut tokens = Vec::new();
+        let mut tokens: Vec<Token> = Vec::new();
         let mut line = 1;
         for (offset, s) in src.lines().enumerate() {
             line = offset + 1;
@@ -50,7 +45,19 @@ impl Parser {
                 if c.is_ascii_whitespace() {
                     continue;
                 }
-                if c.is_ascii_alphanumeric() || c == b'_' {
+                if c == b'"' {
+                    while i < bytes.len() && bytes[i] != b'"' {
+                        i += 1;
+                    }
+                    if i == bytes.len() {
+                        return Err(format!("line {}: unterminated string", line));
+                    }
+                    i += 1;
+                } else if c.is_ascii_alphanumeric()
+                    || c == b'_'
+                    || c == b'?'
+                    || (c == b'%' && tokens.last().map(|t| t.text.as_str()).unwrap_or(".") == ".")
+                {
                     while i < bytes.len()
                         && (bytes[i].is_ascii_alphanumeric()
                             || bytes[i] == b'_'
@@ -61,9 +68,13 @@ impl Parser {
                 } else if s[start..].starts_with("->")
                     || s[start..].starts_with("-o")
                     || s[start..].starts_with("=>")
+                    || s[start..].starts_with("**")
+                    || s[start..].starts_with("!=")
+                    || s[start..].starts_with("<=")
+                    || s[start..].starts_with(">=")
                 {
                     i += 1;
-                } else if !b"();:&<>,.=".contains(&c) {
+                } else if !b"():&<>,.=[]|+-*/%".contains(&c) {
                     return Err(format!("line {}: invalid LF character at byte {}", line, i));
                 }
                 tokens.push(Token {
@@ -80,7 +91,14 @@ impl Parser {
             tokens,
             at: 0,
             locals: Vec::new(),
+            search: false,
+            explicit: HashSet::new(),
+            rules: HashSet::new(),
+            program: Program::default(),
         })
+    }
+    pub fn has_queries(&self) -> bool {
+        self.tokens.iter().any(|t| t.text == "%query")
     }
     fn peek(&self) -> &str {
         &self.tokens[self.at].text
@@ -113,6 +131,62 @@ impl Parser {
             let a = self.expr(k)?;
             self.expect(")")?;
             return Ok(a);
+        }
+        if self.search {
+            if self.eat("[") {
+                let mut items = Vec::new();
+                let mut tail = k.symbol("[]".to_string());
+                if !self.eat("]") {
+                    loop {
+                        items.push(self.expr(k)?);
+                        if self.eat("|") {
+                            tail = self.expr(k)?;
+                            self.expect("]")?;
+                            break;
+                        }
+                        if self.eat("]") {
+                            break;
+                        }
+                        self.expect(",")?;
+                    }
+                }
+                return Ok(Self::list(k, items, tail));
+            }
+            if self.peek().starts_with('"') {
+                let s = self.peek();
+                let xs = s[1..s.len() - 1]
+                    .chars()
+                    .map(|c| k.push(Node::Num(Word::small(c as usize))))
+                    .collect();
+                self.at += 1;
+                let nil = k.symbol("[]".to_string());
+                return Ok(Self::list(k, xs, nil));
+            }
+            if self.eat("-") {
+                let n = self.infix(k, 7)?;
+                let z = k.push(Node::Num(zero()));
+                return Ok(Self::op(k, "-", z, n));
+            }
+            if self.peek().starts_with('?')
+                || self.peek() == "_"
+                || ident(self.peek())
+                || matches!(
+                    self.peek(),
+                    "Not" | "decide" | "counter" | "cut" | "fst" | "snd"
+                )
+            {
+                let name = self.peek().to_string();
+                if name == "?" {
+                    return Err("expected a named query variable".to_string());
+                }
+                self.at += 1;
+                for (i, n) in self.locals.iter().rev().enumerate() {
+                    if *n == name {
+                        return Ok(k.push(Node::Var(i)));
+                    }
+                }
+                return Ok(k.symbol(name));
+            }
         }
         if self.eat("<") {
             let a = self.expr(k)?;
@@ -160,12 +234,46 @@ impl Parser {
         }
         k.lookup(&name)
     }
+    fn op(k: &mut Kernel, op: &str, x: Id, y: Id) -> Id {
+        let f = k.symbol(op.to_string());
+        let a = k.push(Node::App(f, x));
+        k.push(Node::App(a, y))
+    }
+    fn list(k: &mut Kernel, mut items: Vec<Id>, mut tail: Id) -> Id {
+        while let Some(h) = items.pop() {
+            tail = Self::op(k, "::", h, tail);
+        }
+        tail
+    }
+    fn precedence(&self) -> u8 {
+        match self.peek() {
+            "=" | "!=" | "<" | ">" | "<=" | ">=" => 1,
+            "+" | "-" => 3,
+            "*" | "/" | "%" => 5,
+            "**" => 7,
+            _ => 0,
+        }
+    }
+    fn infix(&mut self, k: &mut Kernel, min: u8) -> Result<Id, String> {
+        let mut left = self.app(k)?;
+        while self.search && self.precedence() >= min {
+            let prec = self.precedence();
+            let op = self.peek().to_string();
+            self.at += 1;
+            let right = self.infix(k, if prec == 7 { prec } else { prec + 1 })?;
+            left = Self::op(k, &op, left, right);
+        }
+        Ok(left)
+    }
     fn app(&mut self, k: &mut Kernel) -> Result<Id, String> {
         let mut f = self.atom(k)?;
         while !matches!(
             self.peek(),
-            "" | ";" | ":" | "." | "," | ">" | ")" | "->" | "-o" | "&" | "=" | "=>"
+            "" | "]" | "|" | ":" | "." | "," | ">" | ")" | "->" | "-o" | "&" | "=" | "=>"
         ) {
+            if self.search && self.precedence() > 0 {
+                break;
+            }
             let a = self.atom(k)?;
             f = k.push(Node::App(f, a));
         }
@@ -173,6 +281,9 @@ impl Parser {
     }
     fn expr(&mut self, k: &mut Kernel) -> Result<Id, String> {
         k.tick()?;
+        if self.search && matches!(self.peek(), "pi" | "fn") {
+            return Err("use a typed declaration for explicit LF binders".to_string());
+        }
         if self.eat("pi") {
             let mut bs = Vec::new();
             loop {
@@ -186,12 +297,18 @@ impl Parser {
                 } else {
                     return Err("expected quantity 0, 1 or w".to_string());
                 };
-                let name = self.name()?;
+                let mut names = vec![self.name()?];
+                while ident(self.peek()) {
+                    names.push(self.name()?);
+                }
                 self.expect(":")?;
                 let ty = self.expr(k)?;
                 self.expect(")")?;
-                self.locals.push(name);
-                bs.push((q, ty));
+                // The shared domain was parsed before any sibling was in scope.
+                for (i, name) in names.into_iter().enumerate() {
+                    self.locals.push(name);
+                    bs.push((q, k.weaken(ty, i)?));
+                }
                 if self.peek() != "(" {
                     break;
                 }
@@ -201,6 +318,7 @@ impl Parser {
             while let Some((q, a)) = bs.pop() {
                 self.locals.pop();
                 body = k.push(Node::Pi(q, a, body));
+                self.explicit.insert(body);
             }
             return Ok(body);
         }
@@ -220,7 +338,7 @@ impl Parser {
             }
             return Ok(body);
         }
-        let mut a = self.app(k)?;
+        let mut a = self.infix(k, 1)?;
         while self.eat("&") {
             let b = self.app(k)?;
             a = k.push(Node::With(a, b));
@@ -240,8 +358,36 @@ impl Parser {
         Ok(a)
     }
     fn decl(&mut self, k: &mut Kernel) -> Result<String, String> {
-        if self.eat("find") {
+        let line = self.tokens[self.at].line;
+        if self.eat("%query") {
+            let all = self.eat("all");
+            self.search = true;
+            let t = self.expr(k)?;
+            self.search = false;
+            self.expect(".")?;
+            self.program.query(k, t, all)?;
+            return Ok("query".to_string());
+        }
+        if self.eat("%rule") {
             let name = self.name()?;
+            if !self.rules.insert(name.clone()) || k.lookup(&name).is_ok() {
+                return Err(format!("duplicate LF name {}", name));
+            }
+            self.expect(":")?;
+            self.search = true;
+            let t = self.expr(k)?;
+            self.search = false;
+            self.expect(".")?;
+            self.program
+                .clause(k, t, &self.explicit, line, None)
+                .ok_or("expected a relation in a first-order rule".to_string())?;
+            return Ok(format!("%rule {}", name));
+        }
+        if self.eat("%find") {
+            let name = self.name()?;
+            if self.rules.contains(&name) {
+                return Err(format!("duplicate LF name {}", name));
+            }
             self.expect("through")?;
             let bound = self
                 .peek()
@@ -250,49 +396,56 @@ impl Parser {
             self.at += 1;
             self.expect(":")?;
             let a = self.expr(k)?;
-            self.expect(";")?;
+            self.expect(".")?;
             k.check(a, TYPE, false)?;
             let v = k.find(a, bound)?;
             k.check(v, a, true)?;
             k.declare(&name, a, Some(v))?;
-            return Ok(format!("find {} = {}", name, k.render(v, 8)));
+            return Ok(format!("%find {} = {}", name, k.render(v, 8)));
         }
-        if self.eat("check") {
+        if self.eat("%check") {
             let v = self.expr(k)?;
             self.expect(":")?;
             let a = self.expr(k)?;
-            self.expect(";")?;
+            self.expect(".")?;
             k.classify(a)?;
             k.check(v, a, true)?;
-            return Ok("check".to_string());
-        }
-        let def = self.eat("def");
-        if !def {
-            self.expect("sig")?;
+            return Ok("%check".to_string());
         }
         let name = self.name()?;
-        self.expect(":")?;
-        let a = self.expr(k)?;
-        let sort = k.classify(a)?;
-        let mut value = None;
-        if def {
+        if self.rules.contains(&name) {
+            return Err(format!("duplicate LF name {}", name));
+        }
+        let (a, sort, value) = if self.eat(":") {
+            let a = self.expr(k)?;
+            let sort = k.classify(a)?;
+            let value = if self.eat("=") {
+                let v = self.expr(k)?;
+                k.check(v, a, sort != KIND)?;
+                Some(v)
+            } else {
+                None
+            };
+            (a, sort, value)
+        } else {
             self.expect("=")?;
             let v = self.expr(k)?;
-            k.check(v, a, sort != KIND)?;
-            value = Some(v);
-        }
-        self.expect(";")?;
+            let (a, sort) = k.infer_definition(v)?;
+            (a, sort, Some(v))
+        };
+        self.expect(".")?;
         k.declare(&name, a, value)?;
-        Ok(if def {
-            format!("def {}", name)
-        } else {
-            format!("sig {}", name)
-        })
+        if sort == TYPE {
+            self.program
+                .clause(k, a, &self.explicit, line, Some(name.clone()));
+        }
+        Ok(name)
     }
     pub fn run(&mut self, k: &mut Kernel, verbose: bool) -> Result<(), String> {
         if self.peek().is_empty() {
             return Err("empty LF source".to_string());
         }
+        let verbose = verbose && !self.has_queries();
         while !self.peek().is_empty() {
             let start = self.tokens[self.at].line;
             match self.decl(k) {

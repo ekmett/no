@@ -12,7 +12,7 @@ pub fn arithmetic(name: &str) -> bool {
 // The parser emits operands before their users, except a callback can be
 // named later. Allocate all source variables first to handle that case.
 // A top-level equality is a unification goal. A nested equality is numeric.
-pub fn normalize(nodes: &mut Vec<Term>, head: &mut [Id], goals: &mut Vec<Id>) {
+pub fn normalize(nodes: &mut Vec<Term>, head: &mut [Id], goals: &mut Vec<Id>) -> Vec<Id> {
     let source = std::mem::take(nodes);
     let mut ids = vec![0; source.len()];
     let mut is_goal = vec![false; source.len()];
@@ -73,17 +73,16 @@ pub fn normalize(nodes: &mut Vec<Term>, head: &mut [Id], goals: &mut Vec<Id>) {
     for id in head {
         *id = ids[*id];
     }
+    ids
 }
 
 // Print the compiled template, never a runtime heap or a witness. IDs are
 // local and the same spelling can have different IDs in two clauses.
 fn term(nodes: &[Term], id: Id, pool: &Pool) -> String {
     let call = |name: &str, args: &[Id]| {
-        let mut s = format!("{}(", name);
-        for (i, &a) in args.iter().enumerate() {
-            if i > 0 {
-                s.push_str(", ");
-            }
+        let mut s = format!("({}", name);
+        for &a in args {
+            s.push(' ');
             s.push_str(&term(nodes, a, pool));
         }
         s.push(')');
@@ -104,13 +103,13 @@ fn term(nodes: &[Term], id: Id, pool: &Pool) -> String {
 pub fn dump(program: &crate::frontend::Program, pool: &Pool) {
     for c in &program.clauses {
         let args: Vec<_> = c.head.iter().map(|&a| term(&c.nodes, a, pool)).collect();
-        println!("{}({})", c.name, args.join(", "));
+        println!("{} {}", c.name, args.join(" "));
         for &g in &c.body {
             println!("  {}", term(&c.nodes, g, pool));
         }
     }
     for q in &program.queries {
-        println!("{}", if q.all { "query all" } else { "query" });
+        println!("{}", if q.all { "%query all" } else { "%query" });
         for &g in &q.setup {
             println!("  {}", term(&q.nodes, g, pool));
         }

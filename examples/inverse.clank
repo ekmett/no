@@ -1,13 +1,10 @@
-defrel square(a,b) do b = a*a end
-defrel affine(a,b) do 3*a+7 = b end
-defrel divide(n,d,q,r) do
-  d > 0
-  q = n / d
-  mod(n,d,r)
-end
+square : Nat -> Nat -> type.
+sq : pi (0 x : Nat). square x (mul x x).
+%rule linear : 3 * ?a + 7 = ?b -> affine ?a ?b.
+%rule euclid : ?d > 0 -> ?q = ?n / ?d -> mod ?n ?d ?r -> divide ?n ?d ?q ?r.
 
-query square(_,144)
-query square(_,145)
-query affine(_,43)
-query affine(_,44)
-query divide(1234567890123456789012345678901234567890,1234567,_,_)
+%query square _ 144.
+%query square _ 145.
+%query affine _ 43.
+%query affine _ 44.
+%query divide 1234567890123456789012345678901234567890 1234567 _ _.

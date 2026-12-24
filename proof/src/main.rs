@@ -215,21 +215,14 @@ fn valid(proof: Proof, p: Puzzle, options: ProofOptions) -> bool {
 fn solution(input: &str) -> Vec<u8> {
     let body = input
         .trim()
-        .strip_prefix("puzzle([[")
-        .and_then(|s| s.strip_suffix("]])"))
+        .strip_prefix("puzzle ")
         .expect("expected a solved puzzle");
-    let rows: Vec<_> = body.split("], [").collect();
-    assert_eq!(rows.len(), 9);
-    let mut cells = Vec::new();
-    for row in rows {
-        let v: Vec<u8> = row
-            .split(',')
-            .map(|x| x.trim().parse().expect("invalid cell"))
-            .collect();
-        assert_eq!(v.len(), 9);
-        assert!(v.iter().all(|&d| (1..=9).contains(&d)));
-        cells.extend(v);
-    }
+    let cells: Vec<u8> = body
+        .split_whitespace()
+        .map(|x| x.parse().expect("invalid cell"))
+        .collect();
+    assert_eq!(cells.len(), 81);
+    assert!(cells.iter().all(|&d| (1..=9).contains(&d)));
     cells
 }
 

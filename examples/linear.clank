@@ -1,0 +1,28 @@
+# Unlimited signature constants, explicit quantities on local variables.
+A : type.
+B : type.
+f : A -o B.
+g : A -o B.
+
+both : A -o B & B = fn x => <f x, g x>.
+useLeft : A -o B = fn x => fst (both x).
+cancel : Not B -o B -o Void = fn n b => cut n b.
+involution : Not (Not A) -o A = fn x => x.
+against : (A -o B) -o Not B -o A -o Void =
+  fn h nb a => cut nb (h a).
+
+# Higher-order abstract syntax with a linear local typing assumption.
+tm : type.
+lam : (tm -o tm) -o tm.
+of : tm -> type.
+intro : pi (0 body : tm -o tm).
+  (pi (0 x : tm). of x -o of (body x)) -o of (lam body).
+id : tm -o tm = fn x => x.
+typedId : of (lam id) = intro id (fn x h => h).
+
+Vec : Nat -> type.
+nil : Vec 0.
+cons : pi (0 n : Nat). Nat -o Vec n -o Vec (add n 1).
+two = cons 1 17 (cons 0 42 nil).
+%check two : Vec 2.
+%check (fn n x => x) : pi (0 n : Nat). Vec n -o Vec n.

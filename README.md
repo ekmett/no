@@ -5,6 +5,14 @@ searches for witnesses, including first-class refutations. Its quantitative
 logical framework (LF) checks proof terms and tracks how often each bound
 variable is used.
 
+```
+square : Nat -> Nat -> type.
+sq : pi (0 x : Nat). square x (mul x x).
+twelve = sq 12.
+%check twelve : square 12 144.
+%query square _ 144.
+```
+
 ## Requirements
 
 Choose either Cargo or Rattle to build Clank.
@@ -38,16 +46,17 @@ clank=bazel-bin/clank
 
 ```sh
 "$clank" examples/inline.clank
-"$clank" examples/linear.lf
-"$clank" examples/refute.lf
-"$clank" --certify examples/compiler.lf examples/certify.clank
+"$clank" examples/linear.clank
+"$clank" examples/refute.clank
+"$clank" --proof examples/sudoku.clank
+"$clank" --certify examples/compiler.clank examples/certify.clank
 ```
 
 The last command compiles two expression trees and checks that the source
 and stack machine produce the same natural number. It prints the checked
 LF terms for replay.
 
-- [Relational programs](RELATIONS.md) covers `defrel`, queries, arithmetic and sharing.
+- [Relational programs](RELATIONS.md) covers executable signatures, queries, arithmetic and sharing.
 - [Quantitative LF](LF.md) covers usage annotations, refutations and compiler certificates.
 
 ## Test

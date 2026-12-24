@@ -1,26 +1,78 @@
-# The seventeen clues are the entire input. Every underscore is fresh.
-defrel puzzle(rows) do
-  rows = [
-    [_,_,_, _,_,_, _,_,_],
-    [_,_,_, _,_,3, _,8,5],
-    [_,_,1, _,2,_, _,_,_],
-    [_,_,_, 5,_,7, _,_,_],
-    [_,_,4, _,_,_, 1,_,_],
-    [_,9,_, _,_,_, _,_,_],
-    [5,_,_, _,_,_, _,7,3],
-    [_,_,2, _,1,_, _,_,_],
-    [_,_,_, _,4,_, _,_,9]
-  ]
-  sudoku(rows,3)
-end
+# Every argument is a scalar natural. A row is a permutation of 1 through 9.
+row : Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> type.
+rowI : pi (0 a b c d e f g h i : Nat).
+  Perm9 a b c d e f g h i -> row a b c d e f g h i.
 
-defrel sudoku(rows,b) do
-  n = b ** 2
-  array([n,n],rows)
-  column(rows,cols)
-  boxes(b,rows,blocks)
-  each(rows,permutation(n))
-  each(cols,permutation(n))
-  each(blocks,permutation(n))
-end
-query puzzle(_)
+puzzle :
+  Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat ->
+  Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat ->
+  Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat ->
+  Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat ->
+  Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat ->
+  Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat ->
+  Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat ->
+  Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat ->
+  Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat ->
+  type.
+grid : pi
+  (0 a1 a2 a3 a4 a5 a6 a7 a8 a9 : Nat)
+  (0 b1 b2 b3 b4 b5 b6 b7 b8 b9 : Nat)
+  (0 c1 c2 c3 c4 c5 c6 c7 c8 c9 : Nat)
+  (0 d1 d2 d3 d4 d5 d6 d7 d8 d9 : Nat)
+  (0 e1 e2 e3 e4 e5 e6 e7 e8 e9 : Nat)
+  (0 f1 f2 f3 f4 f5 f6 f7 f8 f9 : Nat)
+  (0 g1 g2 g3 g4 g5 g6 g7 g8 g9 : Nat)
+  (0 h1 h2 h3 h4 h5 h6 h7 h8 h9 : Nat)
+  (0 i1 i2 i3 i4 i5 i6 i7 i8 i9 : Nat).
+  # rows
+  row a1 a2 a3 a4 a5 a6 a7 a8 a9 ->
+  row b1 b2 b3 b4 b5 b6 b7 b8 b9 ->
+  row c1 c2 c3 c4 c5 c6 c7 c8 c9 ->
+  row d1 d2 d3 d4 d5 d6 d7 d8 d9 ->
+  row e1 e2 e3 e4 e5 e6 e7 e8 e9 ->
+  row f1 f2 f3 f4 f5 f6 f7 f8 f9 ->
+  row g1 g2 g3 g4 g5 g6 g7 g8 g9 ->
+  row h1 h2 h3 h4 h5 h6 h7 h8 h9 ->
+  row i1 i2 i3 i4 i5 i6 i7 i8 i9 ->
+  # columns
+  row a1 b1 c1 d1 e1 f1 g1 h1 i1 ->
+  row a2 b2 c2 d2 e2 f2 g2 h2 i2 ->
+  row a3 b3 c3 d3 e3 f3 g3 h3 i3 ->
+  row a4 b4 c4 d4 e4 f4 g4 h4 i4 ->
+  row a5 b5 c5 d5 e5 f5 g5 h5 i5 ->
+  row a6 b6 c6 d6 e6 f6 g6 h6 i6 ->
+  row a7 b7 c7 d7 e7 f7 g7 h7 i7 ->
+  row a8 b8 c8 d8 e8 f8 g8 h8 i8 ->
+  row a9 b9 c9 d9 e9 f9 g9 h9 i9 ->
+  # boxes
+  row a1 a2 a3 b1 b2 b3 c1 c2 c3 ->
+  row a4 a5 a6 b4 b5 b6 c4 c5 c6 ->
+  row a7 a8 a9 b7 b8 b9 c7 c8 c9 ->
+  row d1 d2 d3 e1 e2 e3 f1 f2 f3 ->
+  row d4 d5 d6 e4 e5 e6 f4 f5 f6 ->
+  row d7 d8 d9 e7 e8 e9 f7 f8 f9 ->
+  row g1 g2 g3 h1 h2 h3 i1 i2 i3 ->
+  row g4 g5 g6 h4 h5 h6 i4 i5 i6 ->
+  row g7 g8 g9 h7 h8 h9 i7 i8 i9 ->
+  puzzle
+    a1 a2 a3 a4 a5 a6 a7 a8 a9
+    b1 b2 b3 b4 b5 b6 b7 b8 b9
+    c1 c2 c3 c4 c5 c6 c7 c8 c9
+    d1 d2 d3 d4 d5 d6 d7 d8 d9
+    e1 e2 e3 e4 e5 e6 e7 e8 e9
+    f1 f2 f3 f4 f5 f6 f7 f8 f9
+    g1 g2 g3 g4 g5 g6 g7 g8 g9
+    h1 h2 h3 h4 h5 h6 h7 h8 h9
+    i1 i2 i3 i4 i5 i6 i7 i8 i9.
+
+# Seventeen clues in row-major order.
+%query puzzle
+  _ _ _ _ _ _ _ _ _
+  _ _ _ _ _ 3 _ 8 5
+  _ _ 1 _ 2 _ _ _ _
+  _ _ _ 5 _ 7 _ _ _
+  _ _ 4 _ _ _ 1 _ _
+  _ 9 _ _ _ _ _ _ _
+  5 _ _ _ _ _ _ 7 3
+  _ _ 2 _ 1 _ _ _ _
+  _ _ _ _ 4 _ _ _ 9.

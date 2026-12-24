@@ -1,18 +1,29 @@
 # Quantitative LF in Clank
 
-Run `clank examples/linear.lf` or `clank --lf FILE`. This prototype checks
-explicit derivations relative to a signature. A successful `sig` admits a
-well-formed assumption. A successful `def` checks a transparent, nonrecursive
-definition. A `check` verifies a term without giving it a name. All three end
-in semicolons. Use `#` for comments.
+Run `clank examples/linear.clank`. Each declaration or command ends in a
+period. Use `#` for comments.
+
+| Form | Meaning |
+| --- | --- |
+| `x : A.` | Introduce a constant, assumption or family |
+| `x : A = t.` | Check a transparent definition at the given type |
+| `x = t.` | Infer a type and check a transparent definition |
+| `%check t : A.` | Check an explicit term |
+| `%find h through n : A.` | Search for and check a natural counterexample |
+| `%query goal.` | Search the executable fragment |
+| `%query all goal.` | Enumerate ground answers |
+| `%rule label : premises -> goal.` | Install a search-only constraint rule |
+
+Definitions are nonrecursive. Lambdas and evidence such as `decide` require
+an expected type. See [search](RELATIONS.md) for typed proof reconstruction.
 
 ```
-sig A : type;
-sig B : type;
-sig f : A -o B;
-sig g : A -o B;
-def both : A -o B & B = fn x => <f x, g x>;
-check (fn x => fst (both x)) : A -o B;
+A : type.
+B : type.
+f : A -o B.
+g : A -o B.
+both : A -o B & B = fn x => <f x, g x>.
+%check (fn x => fst (both x)) : A -o B.
 ```
 
 ## Terms, types and quantities
@@ -36,7 +47,7 @@ check (fn x => fst (both x)) : A -o B;
 - The checker uses de Bruijn indices, capture-avoiding substitution, beta
   reduction, definition unfolding and projection reduction. It has no
   general eta conversion, implicit argument inference or recursive definitions.
-  The LF step budget covers one file. Use trusted input. Very deep terms can
+  The LF step budget covers one file. In a file with queries, LF checking uses the default budget and `--steps` applies to each search. Use trusted input. Very deep terms can
   exhaust the native stack.
 
 [The usage tape](src/usage.rs) interns applications by their demand edges
@@ -48,20 +59,20 @@ The implementation uses dense scratch space at delimiters.
 
 ## Refutations
 
-[An example](examples/refute.lf) finds, checks and consumes a counterexample.
+[An example](examples/refute.clank) finds, checks and consumes a counterexample.
 
 ```
-def Small : type = pi (w n : Nat). LT n 10;
-find bad through 20 : Not Small;
-def exclude : Small -o Void = fn all => cut all bad;
+Small : type = pi (w n : Nat). LT n 10.
+%find bad through 20 : Not Small.
+exclude : Small -o Void = fn all => cut all bad.
 ```
 
 The returned term is `counter 10 decide`. Replace the find command with
-`def bad : Not Small = counter 10 decide;` to replay it without search.
+`bad : Not Small = counter 10 decide.` to replay it without search.
 The checker instantiates the body at 10 and checks negative evidence for
 `LT 10 10`. The witness field inherits the product's quantity. `decide`
 checks a closed strict inequality or its negative with exact naturals.
-`find` tries natural literals from zero through an inclusive machine-sized
+`%find` tries natural literals from zero through an inclusive machine-sized
 bound, then submits a successful candidate to the checker. Exhaustion is
 unresolved and never counts as evidence.
 
@@ -73,9 +84,9 @@ parts of the goal you care about in the query. The output displays the
 entire claim, including any slots the solver filled.
 
 ```sh
-clank --certify examples/compiler.lf examples/certify.clank > claims.lf
-cat examples/compiler.lf claims.lf > replay.lf
-clank replay.lf
+clank --certify examples/compiler.clank examples/certify.clank > claims.clank
+cat examples/compiler.clank claims.clank > replay.clank
+clank replay.clank
 ```
 
 The checker validates the supplied signature and checks every generated
@@ -84,8 +95,8 @@ A rejected term ends the run with exit status 2. Use the same trusted
 signature when replaying the printed claims.
 
 [The proof producer](examples/certify.clank) uses ordinary relational
-clauses. `num(20)` becomes `(num 20)`, `halt()` becomes `halt`, and
-`offer(x,y)` becomes an additive pair. This restricted translation accepts
+clauses. Applications such as `num 20` retain their LF syntax.
+`offer x y` becomes an additive pair. This restricted translation accepts
 natural literals and applications. Only the signature can introduce
 assumptions. For the first tree it checks the conclusion
 
@@ -98,9 +109,9 @@ and a machine execution derivation. Both have the same result index.
 
 ## Compiler experiment
 
-[The relational compiler](examples/compiler.clank) evaluates expression
+[The relational compiler](examples/machine.clank) evaluates expression
 trees, emits stack instructions and runs them with arbitrary trailing code.
-[The LF development](examples/compiler.lf) specifies execution of PUSH and
+[The LF development](examples/compiler.clank) specifies execution of PUSH and
 ADD by introduction and inversion rules. Its central family, in mathematical
 notation, is
 

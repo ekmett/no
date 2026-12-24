@@ -1,38 +1,18 @@
-// Ordinary clauses interpreted by the same solver as the user's source.
+// Loaded into the search index, kept outside user signatures.
 pub const SOURCE: &str = r#"
-defrel each([], f)
-defrel each([x | tail], f) do
-    f(x)
-    each(tail, f)
-end
-defrel map([], f, [])
-defrel map([x | tail], f, [y | rest]) do
-    f(x,y)
-    map(tail, f, rest)
-end
-defrel append([], b, b)
-defrel append([x | tail], b, [x | rest]) do
-    append(tail, b, rest)
-end
-defrel concat([], [])
-defrel concat([l | ls], out) do
-    concat(ls, t)
-    append(l, t, out)
-end
-defrel split(0, xs, [], xs)
-defrel split(n, [x | xs], [x | ys], rest) do
-    n > 0
-    split(n - 1, xs, ys, rest)
-end
-defrel chunk(n, [], [])
-defrel chunk(n, [h | t], [part | parts]) do
-    n > 0
-    split(n, [h | t], part, rest)
-    chunk(n, rest, parts)
-end
-defrel absent(v, [])
-defrel absent(v,[x | xs]) do
-    v != x
-    absent(v,xs)
-end
+%rule eachNil  : each [] ?f.
+%rule eachCons : ?f ?h -> each ?t ?f -> each [?h | ?t] ?f.
+%rule mapNil   : map [] ?f [].
+%rule mapCons  : ?f ?x ?y -> map ?t ?f ?r -> map [?x | ?t] ?f [?y | ?r].
+%rule appNil   : append [] ?b ?b.
+%rule appCons  : append ?a ?b ?c -> append [?x | ?a] ?b [?x | ?c].
+%rule catNil   : concat [] [].
+%rule catCons  : concat ?ls ?t -> append ?l ?t ?out -> concat [?l | ?ls] ?out.
+%rule splitZ   : split 0 ?xs [] ?xs.
+%rule splitS   : ?n > 0 -> split (?n - 1) ?xs ?ys ?r -> split ?n [?x | ?xs] [?x | ?ys] ?r.
+%rule chunkNil : chunk ?n [] [].
+%rule chunkCons : ?n > 0 -> split ?n [?x | ?xs] ?part ?r -> chunk ?n ?r ?parts ->
+                 chunk ?n [?x | ?xs] [?part | ?parts].
+%rule absentNil : absent ?v [].
+%rule absentCons : ?v != ?h -> absent ?v ?t -> absent ?v [?h | ?t].
 "#;

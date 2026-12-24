@@ -1,5 +1,6 @@
 use crate::anf::arithmetic;
 use crate::frontend::{Clause, Id, Program, Query, Term};
+use crate::lf::permutation_arity;
 use crate::number::{one, zero, Pool, Word};
 
 #[derive(Clone, Copy)]
@@ -15,6 +16,15 @@ struct State {
     delayed: Vec<Goal>,
     changed: bool,
     calls: Vec<(usize, Id)>,
+    proofs: Vec<Instance>,
+    reconstruct: bool,
+}
+
+#[derive(Clone)]
+struct Instance {
+    goal: Id,
+    name: String,
+    args: Vec<(Id, bool)>,
 }
 
 enum Step {
@@ -358,9 +368,12 @@ impl State {
                 return Step::Wait;
             }
         }
+        self.cells(&cells, permutation, p)
+    }
+    fn cells(&self, cells: &[Id], permutation: bool, p: &mut Pool) -> Step {
         let mut seen = Vec::new();
         let mut vars = Vec::new();
-        for &x in &cells {
+        for &x in cells {
             let id = self.get(x);
             if let Some(n) = self.num(id, p) {
                 if permutation
@@ -391,6 +404,7 @@ impl State {
     }
 
     fn primitive(&mut self, f: &str, a: &[Id], p: &mut Pool) -> Option<Step> {
+        let f = if f == "LT" { "<" } else { f };
         let ok = |holds: bool| if holds { Step::Done } else { Step::Fail };
         match (f, a.len()) {
             ("=", 2) => Some(self.equal(a[0], a[1], p)),
@@ -441,6 +455,7 @@ impl State {
                 Some(Step::Done)
             }
             ("all_distinct", 1) => Some(self.aggregate(a, false, p)),
+            _ if permutation_arity(f) == Some(a.len()) => Some(self.cells(a, true, p)),
             ("permutation", 2) => Some(self.aggregate(a, true, p)),
             ("column", 2) => Some(self.transpose(a, 0)),
             ("boxes", 3) => {
@@ -618,6 +633,15 @@ impl State {
     fn enter(&mut self, c: &Clause, args: &[Id], id: Id) {
         let off = self.heap.len();
         self.calls.push((c.line, id));
+        if self.reconstruct {
+            if let Some(name) = &c.constructor {
+                self.proofs.push(Instance {
+                    goal: id,
+                    name: name.clone(),
+                    args: c.spine.iter().map(|&(x, proof)| (x + off, proof)).collect(),
+                });
+            }
+        }
         for t in &c.nodes {
             self.heap.push(t.shift(off));
         }
@@ -663,6 +687,36 @@ impl State {
         out.push(')');
         Ok(out)
     }
+    fn evidence(&self, id: Id, p: &mut Pool, depth: usize) -> Result<String, String> {
+        if depth > 128 {
+            return Err("derivation too deep".to_string());
+        }
+        if let Term::Call(name, _) = &self.heap[id] {
+            if permutation_arity(name).is_some() || name == "LT" {
+                return Ok("decide".to_string());
+            }
+        }
+        let instance = self
+            .proofs
+            .iter()
+            .find(|u| u.goal == id)
+            .ok_or("proof requires a typed LF constructor for every premise".to_string())?;
+        if instance.args.is_empty() {
+            return Ok(instance.name.clone());
+        }
+        let mut s = format!("({}", instance.name);
+        for &(arg, premise) in &instance.args {
+            let a = if premise {
+                self.evidence(arg, p, depth + 1)?
+            } else {
+                self.lf_term(arg, p, depth + 1)?
+            };
+            s.push(' ');
+            s.push_str(&a);
+        }
+        s.push(')');
+        Ok(s)
+    }
     fn certificate(&self, root: Id, p: &mut Pool) -> Result<String, String> {
         let Term::Call(_, args) = &self.heap[self.get(root)] else {
             return Err("certificate requires a query call".to_string());
@@ -672,7 +726,7 @@ impl State {
         }
         let goal = self.lf_term(args[args.len() - 2], p, 0)?;
         let proof = self.lf_term(args[args.len() - 1], p, 0)?;
-        Ok(format!("check {} : {};\n", proof, goal))
+        Ok(format!("%check {} : {}.\n", proof, goal))
     }
     fn render(&self, id: Id, p: &mut Pool, depth: usize) -> Option<String> {
         if depth > 128 {
@@ -698,29 +752,19 @@ impl State {
             }
             Term::Call(f, args) if !arithmetic(f) => {
                 let mut s = f.clone();
-                s.push('(');
-                for (i, &j) in args.iter().enumerate() {
-                    if i != 0 {
-                        s.push_str(", ");
+                for &j in args {
+                    let a = self.render(j, p, depth + 1)?;
+                    s.push(' ');
+                    if matches!(&self.heap[self.get(j)],Term::Call(_,xs) if !xs.is_empty())
+                        || a.starts_with('-')
+                    {
+                        s.push('(');
+                        s.push_str(&a);
+                        s.push(')');
+                    } else {
+                        s.push_str(&a);
                     }
-                    s.push_str(&self.render(j, p, depth + 1)?);
                 }
-                s.push(')');
-                Some(s)
-            }
-            Term::Apply(f, args) => {
-                let Term::Call(name, pre) = &self.heap[self.get(*f)] else {
-                    return None;
-                };
-                let mut s = name.clone();
-                s.push('(');
-                for (i, &j) in pre.iter().chain(args.iter()).enumerate() {
-                    if i != 0 {
-                        s.push_str(", ");
-                    }
-                    s.push_str(&self.render(j, p, depth + 1)?);
-                }
-                s.push(')');
                 Some(s)
             }
             _ => None,
@@ -824,7 +868,13 @@ impl State {
             let Term::Call(name, a) = &self.heap[self.get(i)] else {
                 continue;
             };
-            match name.as_str() {
+            let name = if name == "LT" { "<" } else { name.as_str() };
+            let name = if permutation_arity(name).is_some() {
+                "$cells"
+            } else {
+                name
+            };
+            match name {
                 "natural" => bounds[self.get(a[0])].lower(0),
                 "between" => {
                     let (Some(l), Some(h)) = (self.index(a[0], p), self.index(a[1], p)) else {
@@ -859,10 +909,15 @@ impl State {
                         d.lower(b.saturating_add(if strict { 1 } else { 0 }));
                     }
                 }
-                "all_distinct" | "permutation" => {
-                    let perm = name == "permutation";
-                    let List::Ready(xs) = self.list(a[if perm { 1 } else { 0 }]) else {
-                        continue;
+                "all_distinct" | "permutation" | "$cells" => {
+                    let perm = name != "all_distinct";
+                    let xs = if name == "$cells" {
+                        a.clone()
+                    } else {
+                        let List::Ready(xs) = self.list(a[if perm { 1 } else { 0 }]) else {
+                            continue;
+                        };
+                        xs
                     };
                     let mut free = Vec::new();
                     let mut used = Vec::new();
@@ -973,6 +1028,7 @@ pub fn solve(
     p: &mut Pool,
     witness: bool,
     certify: bool,
+    reconstruct: bool,
     mut budget: usize,
 ) -> Result<String, String> {
     let mut goals = vec![Goal::Run(query.root)];
@@ -983,6 +1039,8 @@ pub fn solve(
         delayed: Vec::new(),
         changed: false,
         calls: Vec::new(),
+        proofs: Vec::new(),
+        reconstruct,
     };
     // A suspended domain owns one snapshot. Branches are instantiated
     // on demand, so between(1,100000,x) doesn't copy the heap 100000 times.
@@ -1029,6 +1087,14 @@ pub fn solve(
                 None => {
                     if let Some(answer) = s.render(query.root, p, 0) {
                         if certify {
+                            if reconstruct {
+                                let proof = s.evidence(query.root, p, 0)?;
+                                return Ok(format!(
+                                    "%check {} : {}.\n",
+                                    proof,
+                                    s.lf_term(query.root, p, 0)?
+                                ));
+                            }
                             return s.certificate(query.root, p);
                         }
                         out.push_str(&answer);

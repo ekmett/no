@@ -14,6 +14,7 @@ const VOID: Id = 3;
 
 #[derive(Clone, Copy)]
 pub enum Node {
+    Symbol(usize), // untrusted search syntax, excluded from kernel judgments
     Kind,
     Type,
     Const,
@@ -32,6 +33,18 @@ pub enum Node {
 }
 use Node::*;
 
+// A primitive type family schema with n scalar arguments. Generate just
+// the kinds used in this signature, keeping the arity explicit in LF terms.
+pub fn permutation_arity(name: &str) -> Option<usize> {
+    let suffix = name.strip_prefix("Perm")?;
+    let n = suffix.parse::<usize>().ok()?;
+    if (1..=256).contains(&n) && suffix == n.to_string() {
+        Some(n)
+    } else {
+        None
+    }
+}
+
 pub struct Kernel {
     nodes: Vec<Node>,
     names: Vec<String>,
@@ -46,7 +59,7 @@ pub struct Kernel {
     lt: Id,
 }
 impl Kernel {
-    fn new(fuel: usize) -> Self {
+    pub fn new(fuel: usize) -> Self {
         let mut k = Self {
             nodes: vec![Kind, Type],
             names: Vec::new(),
@@ -83,18 +96,52 @@ impl Kernel {
         self.nodes.push(n);
         id
     }
+    pub fn symbol(&mut self, name: String) -> Id {
+        let i = self.names.len();
+        self.names.push(name);
+        self.push(Symbol(i))
+    }
+    pub fn node(&self, id: Id) -> Node {
+        self.nodes[id]
+    }
+    pub fn spelling(&self, id: Id) -> Option<&str> {
+        match self.nodes[id] {
+            Symbol(i) => Some(&self.names[i]),
+            Const => self
+                .globals
+                .iter()
+                .find(|(_, i)| **i == id)
+                .map(|(s, _)| s.as_str()),
+            _ => None,
+        }
+    }
     pub fn lambda(&mut self, name: String, body: Id) -> Id {
         let i = self.names.len();
         self.names.push(name);
         self.push(Lam(i, body))
     }
-    pub fn lookup(&self, name: &str) -> Result<Id, String> {
+    pub fn lookup(&mut self, name: &str) -> Result<Id, String> {
+        if !self.globals.contains_key(name) {
+            if let Some(n) = permutation_arity(name) {
+                let mut ty = TYPE;
+                for _ in 0..n {
+                    ty = self.push(Pi(Qty::Zero, NAT, ty));
+                }
+                return self.install(name, ty, None);
+            }
+        }
         self.globals
             .get(name)
             .copied()
             .ok_or_else(|| format!("unknown LF name {}", name))
     }
     pub fn declare(&mut self, name: &str, ty: Id, value: Option<Id>) -> Result<Id, String> {
+        if permutation_arity(name).is_some() {
+            return Err(format!("reserved LF name {}", name));
+        }
+        self.install(name, ty, value)
+    }
+    fn install(&mut self, name: &str, ty: Id, value: Option<Id>) -> Result<Id, String> {
         if self.globals.contains_key(name) {
             return Err(format!("duplicate LF name {}", name));
         }
@@ -154,6 +201,9 @@ impl Kernel {
             _ => return Ok(t),
         };
         Ok(self.push(new))
+    }
+    pub fn weaken(&mut self, t: Id, by: usize) -> Result<Id, String> {
+        self.rewrite(t, 0, None, by)
     }
     fn subst(&mut self, t: Id, a: Id) -> Result<Id, String> {
         self.rewrite(t, 0, Some(a), 0)
@@ -250,7 +300,31 @@ impl Kernel {
                 }
             }
         }
-        Err("decide requires a closed LT comparison or its refutation".to_string())
+        // Ground permutation decisions are checked independently of search.
+        let mut f = head;
+        let mut digits = Vec::new();
+        while let App(g, a) = self.nodes[f] {
+            digits.push(a);
+            f = g;
+        }
+        if self.spelling(f).and_then(permutation_arity) == Some(digits.len()) {
+            let mut seen = vec![false; digits.len()];
+            for a in digits {
+                let v = self.whnf(a)?;
+                let Num(n) = self.nodes[v] else {
+                    return Err("permutation requires closed digits".to_string());
+                };
+                let i = n.index_value().unwrap_or(0);
+                if i > 0 && i <= seen.len() {
+                    seen[i - 1] = true;
+                }
+            }
+            return Ok(seen.iter().all(|x| *x) != negative);
+        }
+        Err(
+            "decide requires a closed LT comparison or permutation judgment, possibly negated"
+                .to_string(),
+        )
     }
 
     fn negative_product(&mut self, ty: Id) -> Result<(Qty, Id, Id), String> {
@@ -285,6 +359,19 @@ impl Kernel {
         Err(format!("unresolved: no counterexample through {}", bound))
     }
 
+    pub fn infer_definition(&mut self, t: Id) -> Result<(Id, Id), String> {
+        // Infer in the erased phase to discover the sort, then enforce all
+        // local usage obligations when defining a computational object.
+        let (ty, _) = self.infer(t, false)?;
+        if ty == KIND {
+            return Err("a kind cannot be a definition body".to_string());
+        }
+        let sort = self.classify(ty)?;
+        if sort == TYPE {
+            self.check(t, ty, true)?;
+        }
+        Ok((ty, sort))
+    }
     pub fn classify(&mut self, t: Id) -> Result<Id, String> {
         let (a, _) = self.infer(t, false)?;
         let sort = self.whnf(a)?;
@@ -346,6 +433,7 @@ impl Kernel {
         self.tick()?;
         match self.nodes[t] {
             Counter(_, _) | Decide => Err("evidence requires an expected type".to_string()),
+            Symbol(_) => Err("search term outside a rule or query".to_string()),
             Kind => Err("invalid kind".to_string()),
             Type => Ok((KIND, 0)),
             Const => Ok((self.decls[&t].0, 0)),
@@ -423,6 +511,7 @@ impl Kernel {
             Decide => "decide".to_string(),
             Counter(x, n) => format!("counter {} {}", sub(x), sub(n)),
             Type => "type".to_string(),
+            Symbol(i) => self.names[i].clone(),
             Kind => "kind".to_string(),
             Const => self
                 .globals
@@ -443,10 +532,6 @@ impl Kernel {
             Cut(x, y) => format!("cut {} {}", sub(x), sub(y)),
         }
     }
-}
-
-pub fn run(src: &str, fuel: usize) -> Result<(), String> {
-    Parser::new(src)?.run(&mut Kernel::new(fuel), true)
 }
 
 pub fn certify(signature: &str, claims: &str, fuel: usize) -> Result<(), String> {

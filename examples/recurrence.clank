@@ -1,22 +1,16 @@
-defrel fib(1,1)
-defrel fib(2,1)
-defrel fib(n,x) do
-  n > 2
-  fib(n - 1,a)
-  fib(n - 2,b)
-  x = a + b
-end
+%rule one : fib 1 1.
+%rule two : fib 2 1.
+%rule step :
+  ?n > 2 -> fib (?n - 1) ?a -> fib (?n - 2) ?b ->
+  ?x = ?a + ?b -> fib ?n ?x.
 
-defrel reduced(1,1)
-defrel reduced(2,1)
-defrel reduced(n,v) do
-  n > 2
-  reduced(n-1,a)
-  reduced(n-2,b)
-  mod(a+b,7919,v)
-end
+%rule r1 : reduced 1 1.
+%rule r2 : reduced 2 1.
+%rule rstep :
+  ?n > 2 -> reduced (?n - 1) ?a -> reduced (?n - 2) ?b ->
+  mod (?a + ?b) 7919 ?v -> reduced ?n ?v.
 
-query fib(12,_)
-query fib(12,145)
-query reduced(10000,_)
-query fib(10000,_)
+%query fib 12 _.
+%query fib 12 145.
+%query reduced 10000 _.
+%query fib 10000 _.

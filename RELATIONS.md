@@ -1,59 +1,112 @@
-# Relational programs
+# Search in Clank
+
+## Executable signatures
+
+A `.clank` file can mix LF declarations, definitions and commands.
 
 ```
-defrel square(x, y) do
-  y = x * x
-end
-
-query square(12, _)
-query square(_, 144)
-query square(_, 145)
+square : Nat -> Nat -> type.
+sq : pi (0 n : Nat). square n (mul n n).
+twelve = sq 12.
+%check twelve : square 12 144.
+%query square _ 144.
 ```
 
-The first two queries yield `square(12, 144)`. The last returns `no_answer`. For an unbound variable, the square inverse uses the nonnegative root. Expressions can use signed intermediates.
+The query prints `square 12 144`. Run with `--proof` to reconstruct and
+check evidence. A successful run prints a command you can replay after the
+declarations.
 
 ```
-defrel pair(a,b) do
-  between(1,4,a)
-  between(1,4,b)
-  a + b = 5
-  a < b
-end
-query all pair(_, _)
+%check (sq 12) : (square 12 144).
 ```
 
-This prints `pair(1, 4)` and `pair(2, 3)`. Names in a clause denote logic variables. Each bare underscore is fresh. Repeated names share a binding. Facts and multiple clauses use `defrel`. Goals inside a body are conjoined and separated by whitespace, commas or semicolons. Use `#` for comments.
+The solver indexes first-order constructor types by their conclusion. A
+named `pi` binder supplies a fresh parameter. Each arrow adds a premise to
+solve from left to right. When used as a search parameter, a `Nat` must
+resolve to a nonnegative integer. The solver can invert multiplication by
+a known factor and find a nonnegative square root. The checker validates
+the result against the declared type. Higher-order LF terms remain
+available for explicit checking.
 
-- `query` requests the first ground solution. `query all` enumerates derivations in depth-first order. The solver may use a smallest-domain-first ordering. Distinct derivations can yield the same answer.
-- Lists support nested patterns and `[head | tail]`. Strings are lists of Unicode scalar values, with literal backslashes. `?a` denotes an ASCII code. The prelude supplies each, map, append, concat, split, chunk and absent. Calls in argument position can represent partially applied relations.
-- Primitive constraints include natural, comparisons, between, label, mod, one-based nth, length, array, column, boxes, all_distinct and permutation. The solver can infer rectangular dimensions from a supplied array, excludes used values from finite domains and propagates hidden singles in permutation groups.
-- Arithmetic supports signed addition, subtraction, multiplication, Euclidean quotient and remainder, nonnegative powers, and reified numeric equality. The solver can invert sums, differences, products with a known factor and repeated-variable squares. It accelerates the exact guarded two-base additive recurrence and its modular variant by matrix powering. This rewrite is structural and independent of the relation name.
-- `--witness` prints ground user-relation calls and their source lines for the selected derivation. For accelerated calls the diagnostic trace shows the resulting fact and the recursive rule. Use [certificate checking](LF.md) for replayable proofs.
-- `--steps N` sets the search budget per query (default one million steps). `no_answer` indicates exhausted failed branches. `unresolved` indicates a nonground answer or residual constraints the solver could not discharge. `budget_exhausted` indicates a stopped search. Parse errors and missing relations exit with status 2. Use trusted programs. A single step can allocate substantial memory or perform expensive arithmetic.
+## Scalar Sudoku
 
-## Inline arithmetic and sharing
-
-Arithmetic in arguments, patterns, lists, callback captures and queries is lowered to local equations in A-normal form. A temporary can receive a finite domain or be solved backwards. Here are two examples.
-
-```
-defrel shifted(x) do between(2,4,x+1) end
-defrel square_after_shift(x) do (x+1)*(x+1) = 9 end
-
-query all shifted(_)
-query square_after_shift(_)
-```
-
-The answers are 1, 2 and 3 for the first query and 2 for the second. With `--anf`, Clank prints the templates and stops before solving. The square template contains one addition used twice.
+[The 17-clue example](examples/sudoku.clank) uses a nine-place judgment.
 
 ```
-square_after_shift(%0)
-  %2 := +(%0, 1)
-  %5 := *(%2, %2)
-  =(%5, 9)
+row : Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> type.
+rowI : pi (0 a b c d e f g h i : Nat).
+  Perm9 a b c d e f g h i -> row a b c d e f g h i.
+
+%query row 1 2 3 4 5 6 7 8 _.
 ```
 
-`:=` names a computed value. `=` at goal level unifies its arguments. IDs are local to a clause or query and can change after edits. Hash-consing uses the operator and ordered operand IDs, interning constants by value. Each invocation gets fresh mutable bindings. Each temporary adds a solver slot.
+`Perm9` is an instance of the built-in family schema `PermN`, for decimal
+arities 1 through 256. Its arguments must be a permutation of 1 through N.
+The solver propagates bounds, exclusions and hidden singles. The LF
+checker independently checks ground permutation evidence with `decide`.
 
-Computed values can be negative. For a bounded input, the solver can enumerate that domain before applying the principal square inverse to a computed operand. In particular, both 2 and 8 solve `between(0,10,x) (x-5)**2 = 9`. On an unbounded input the square inverse chooses the nonnegative root. Extra normalization steps may affect a very tight step budget.
+The grid constructor binds 81 naturals. Each cell occurs in three premises,
+one for its row, one for its column and one for its box. The output order
+is row-major. Run `clank --proof examples/sudoku.clank` to check the grid
+derivation with all 27 premises.
 
-Enumeration uses nonnegative machine-sized bounds with an interval width of at most 100,000. Exact arithmetic uses growable limbs.
+## Constraint rules
+
+`%rule` adds a search clause. It has a label, zero or more premises, and a
+conclusion. `?x` is a named logic variable. Each `_` is fresh. Plain names
+refer to constants or predicates. Use parentheses for nested applications
+and arithmetic arguments. `#` starts a comment.
+
+```
+%rule bounds :
+  between 1 4 ?a -> between 1 4 ?b ->
+  ?a + ?b = 5 -> ?a < ?b -> pair ?a ?b.
+%query all pair _ _.
+```
+
+This yields `pair 1 4` and `pair 2 3`. Search clauses have no authority to
+introduce LF assumptions. Use `--certify` with a trusted signature to check
+[evidence produced by rules](LF.md#producing-certificates).
+
+- `%query` requests one ground answer. `%query all` enumerates derivations
+  depth first. Distinct derivations can produce identical answers.
+- Lists support nested patterns and `[?head | ?tail]`. Double-quoted strings
+  are lists of Unicode scalar values. The [prelude](src/prelude.rs) defines
+  `each`, `map`, `append`, `concat`, `split`, `chunk` and `absent`.
+- [Structured queries](examples/structured.clank) use list and tree patterns.
+  [Generic grids](examples/grids.clank) use lists and partial applications.
+- Arithmetic supports signed intermediates, Euclidean division and remainder,
+  nonnegative powers and reified numeric equality. A guarded pair of additive
+  recurrence calls can be accelerated by matrix powering.
+- `--witness` displays ground calls and their source lines. `--steps N`
+  bounds search steps per query. The default is one million.
+- `no_answer` means the explored branches failed. `unresolved` indicates
+  residual constraints or an incomplete answer. `budget_exhausted` means
+  the search stopped early. Each of these is a search outcome. Only checked
+  evidence establishes a refutation.
+
+## Arithmetic sharing
+
+```
+%rule shift : between 2 4 (?x + 1) -> shifted ?x.
+%rule square : (?x + 1) * (?x + 1) = 9 -> square_after_shift ?x.
+%query all shifted _.
+%query square_after_shift _.
+```
+
+The first query returns 1, 2 and 3. The second returns 2. Use `--anf` to
+inspect the local equations. Both inputs to the multiplication share one
+addition. The numerical IDs are local to a clause.
+
+```
+square_after_shift %0
+  %2 := (+ %0 1)
+  %5 := (* %2 %2)
+  (= %5 9)
+```
+
+A bounded input can be enumerated before taking an inverse square. Both
+2 and 8 solve `between 0 10 ?x -> (?x-5)**2 = 9`. Unbounded square
+inversion picks the nonnegative root. Enumeration uses nonnegative
+machine-sized bounds with interval width at most 100,000. Exact arithmetic
+uses growable limbs.
