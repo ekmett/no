@@ -5,6 +5,13 @@ use crate::number::{zero, Word};
 use crate::usage::Qty;
 use std::collections::HashSet;
 
+pub enum Export {
+    Search,
+    Trace,
+    Term,
+    Witness(String),
+}
+
 pub struct Token {
     pub text: String,
     pub line: usize,
@@ -620,7 +627,7 @@ impl Parser {
     }
     // A closed simple signature followed by one synthesis obligation.
     // Reject definitions and other directives before executing any search.
-    pub fn short_problem(&mut self, k: &mut Kernel, trace: bool) -> Result<String, String> {
+    pub fn short_problem(&mut self, k: &mut Kernel, mode: Export) -> Result<String, String> {
         while self.peek() != "%synth" {
             if !ident(self.peek()) {
                 return Err("expected a simple signature and one %synth".to_string());
@@ -644,10 +651,20 @@ impl Parser {
         }
         k.check(a, TYPE, false)?;
         let public = crate::synth::statement(k, &self.objects, &name, a)?;
-        if trace {
-            crate::synth::short_trace(k, &self.objects, a)
-        } else {
-            Ok(public)
+        match mode {
+            Export::Trace => crate::synth::short_trace(k, &self.objects, a),
+            Export::Search => Ok(public),
+            Export::Term => Ok(public.replacen("CLANK-SEARCH-1", "CLANK-TERM-1", 1)),
+            Export::Witness(path) => {
+                let s = std::fs::read_to_string(&path)
+                    .map_err(|_| "cannot read witness".to_string())?;
+                let mut proof = Parser::new(&s)?;
+                let term = proof.assignment(k, &name, a)?;
+                if !proof.peek().is_empty() {
+                    return Err("extra witness material".to_string());
+                }
+                crate::synth::instructions(k, &self.objects, a, term)
+            }
         }
     }
 

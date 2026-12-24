@@ -259,10 +259,8 @@ fn same_grid_in_three_syntaxes() {
     assert!(solution(&format!("{scalar}\n{scalar}")).is_none());
 }
 
-fn main() {
-    let args: Vec<_> = std::env::args().collect();
-    assert_eq!(args.len(), 4, "expected prove|verify PUZZLE PROOF");
-    let opts = ProofOptions::new(
+fn options() -> ProofOptions {
+    ProofOptions::new(
         160,
         32,
         0,
@@ -271,7 +269,19 @@ fn main() {
         7,
         BatchingMethod::Linear,
         BatchingMethod::Linear,
-    );
+    )
+}
+fn main() {
+    let args: Vec<_> = std::env::args().collect();
+    assert_eq!(args.len(), 4, "expected prove|verify PUZZLE PROOF");
+    let opts = options();
+    if matches!(args[1].as_str(), "prove-term" | "verify-term") {
+        if let Err(e) = search::term::run(&args, opts) {
+            eprintln!("rejected: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if matches!(args[1].as_str(), "prove-search" | "verify-search") {
         if let Err(e) = search::run(&args, opts) {
             eprintln!("rejected: {e}");

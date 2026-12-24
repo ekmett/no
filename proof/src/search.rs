@@ -13,6 +13,8 @@ use winterfell::{
     TraceInfo, TraceTable, TransitionConstraintDegree as Degree,
 };
 
+pub mod term;
+
 const MAX_RANK: usize = 4094;
 
 #[derive(Clone, Copy, Default)]

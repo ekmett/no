@@ -33,6 +33,13 @@ fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     while let Some(s) = args.next() {
         match s.as_str() {
+            "--term-air" => search_air = Some(lf_parse::Export::Term),
+            "--term-witness" => {
+                search_air = Some(lf_parse::Export::Witness(
+                    args.next()
+                        .ok_or("expected a witness assignment".to_string())?,
+                ))
+            }
             "--air" | "--air-witness" => {
                 let bits = args
                     .next()
@@ -41,9 +48,16 @@ fn run() -> Result<(), String> {
                     .map_err(|_| "invalid AIR bit width".to_string())?;
                 arithmetic = Some((bits, s == "--air-witness"));
             }
-            "--synth-air" | "--synth-trace" => search_air = Some(s == "--synth-trace"),
+            "--synth-air" | "--synth-trace" => {
+                search_air = Some(if s == "--synth-trace" {
+                    lf_parse::Export::Trace
+                } else {
+                    lf_parse::Export::Search
+                })
+            }
             "--lsp" => return lsp::run(),
             "--help" | "-h" => {
+                println!("clank --term-air FILE | clank --term-witness CERTIFICATE FILE");
                 println!("clank --synth-air FILE | clank --synth-trace FILE");
                 println!("clank --air BITS FILE | clank --air-witness BITS FILE");
                 println!("clank --lsp   Run the language server over stdio");

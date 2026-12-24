@@ -457,3 +457,44 @@ pub fn statement(
         ty
     ))
 }
+
+// A certificate for inhabitation carries no enumeration history. Visit the
+// argument before the function so f (g (h x)) takes two stack entries.
+pub fn instructions(
+    k: &Kernel,
+    objects: &[Id],
+    mut goal: Id,
+    mut term: Id,
+) -> Result<String, String> {
+    let mut depth = 0;
+    while let Pi(_, _, cod, _) = k.node(goal) {
+        let Lam(_, body) = k.node(term) else {
+            return Err("term AIR expects explicit leading lambdas".to_string());
+        };
+        depth += 1;
+        term = body;
+        goal = cod;
+    }
+    let mut stack = vec![(term, false)];
+    let mut out = String::new();
+    while let Some((t, ready)) = stack.pop() {
+        match k.node(t) {
+            Var(i) if i < depth => out.push_str(&format!("push {}\n", i + 1)),
+            Const => {
+                let i = objects
+                    .iter()
+                    .position(|&o| o == t)
+                    .ok_or("unknown witness constant".to_string())?;
+                out.push_str(&format!("push {}\n", depth + 1 + i));
+            }
+            App(_, _) if ready => out.push_str("apply\n"),
+            App(f, x) => {
+                stack.push((t, true));
+                stack.push((f, false));
+                stack.push((x, false));
+            }
+            _ => return Err("term AIR expects an applicative body".to_string()),
+        }
+    }
+    Ok(out)
+}
