@@ -16,10 +16,12 @@ mod recurrence;
 mod solver;
 mod synth;
 mod tape;
+mod unique;
 mod usage;
 
 fn run() -> Result<(), String> {
     let mut path = String::new();
+    let mut unique_proof = None;
     let mut signature = None;
     let mut arithmetic = None;
     let mut search_air = None;
@@ -33,6 +35,13 @@ fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     while let Some(s) = args.next() {
         match s.as_str() {
+            "--unique" => unique_proof = Some(None),
+            "--verify-unique" => {
+                unique_proof = Some(Some(
+                    args.next()
+                        .ok_or("expected uniqueness certificate".to_string())?,
+                ))
+            }
             "--term-air" => search_air = Some(lf_parse::Export::Term),
             "--term-witness" => {
                 search_air = Some(lf_parse::Export::Witness(
@@ -57,6 +66,7 @@ fn run() -> Result<(), String> {
             }
             "--lsp" => return lsp::run(),
             "--help" | "-h" => {
+                println!("clank --unique CLUES | clank --verify-unique CERTIFICATE CLUES");
                 println!("clank --term-air FILE | clank --term-witness CERTIFICATE FILE");
                 println!("clank --synth-air FILE | clank --synth-trace FILE");
                 println!("clank --air BITS FILE | clank --air-witness BITS FILE");
@@ -108,6 +118,30 @@ fn run() -> Result<(), String> {
         );
     }
     let raw = std::fs::read_to_string(&path).map_err(|_| format!("cannot read {}", path))?;
+    if let Some(proof) = unique_proof {
+        if replay.is_some()
+            || arithmetic.is_some()
+            || search_air.is_some()
+            || reconstruct
+            || signature.is_some()
+            || show_anf
+            || jit_proof
+            || witness
+        {
+            return Err("uniqueness expects a standalone clues file".to_string());
+        }
+        let result = if let Some(file) = proof {
+            unique::verify(
+                &raw,
+                &std::fs::read_to_string(file)
+                    .map_err(|_| "cannot read uniqueness certificate".to_string())?,
+            )?
+        } else {
+            unique::prove(&raw, budget)?
+        };
+        print!("{}", result);
+        return Ok(());
+    }
     if let Some(trace) = search_air {
         if replay.is_some()
             || arithmetic.is_some()

@@ -1,0 +1,37 @@
+# Apart is a constructive relation. Agreement here means Not Apart.
+# A proof of Only transports a rival solution to agreement with x.
+Only : pi (0 a : type) (0 valid : a -> type)
+          (0 apart : a -> a -> type) (0 x : a). type =
+  fn a valid apart x => pi (w y : a). valid y -o Not (apart x y).
+
+# A rival solution and a distinction are a first-class disproof.
+rival : pi (0 a : type) (0 valid : a -> type)
+           (0 apart : a -> a -> type) (0 x : a) (w y : a).
+  valid y -o apart x y -o Not (Only a valid apart x) =
+    fn a valid apart x y proof difference =>
+      counter y (counter proof difference).
+
+# These two maps work for any supplied agreement relation. Converting
+# Not Apart to equality in a particular model needs a tight apartness.
+excludeRival : pi (0 a : type) (0 valid : a -> type)
+                  (0 apart : a -> a -> type) (0 x : a).
+  Only a valid apart x -o Not (Only a valid apart x) -o Void =
+    fn a valid apart x unique other => cut unique other.
+
+# Existence is a separate obligation from being the only possible answer.
+Unique : pi (0 a : type) (0 valid : a -> type) (0 apart : a -> a -> type). type =
+  fn a valid apart => pi (0 b : type).
+    (pi (1 x : a). valid x -o Only a valid apart x -o b) -o b.
+
+Different : Nat -> Nat -> type = fn x y => NE x y.
+Seven : Nat -> type = fn y => Not (NE 7 y).
+seven : Seven 7 = decide.
+onlySeven : Only Nat Seven Different 7 = fn y h => h.
+
+uniqueSeven : Unique Nat Seven Different = fn b use => use 7 seven onlySeven.
+
+# Two witnesses to a different predicate disprove uniqueness.
+Small : Nat -> type = fn y => LT y 10.
+first : Small 7 = decide.
+other : Small 8 = decide.
+two : Not (Only Nat Small Different 7) = rival Nat Small Different 7 8 other decide.
