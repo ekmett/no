@@ -10,6 +10,16 @@ struct Hole {
     solution: Option<Id>,
 }
 
+// Free variables in the right hand side that become parameters are
+// listed innermost first. Further binders inside it are left untouched.
+struct Rebase<'a> {
+    from: usize,
+    to: usize,
+    params: &'a [usize],
+    avoid: Option<Id>,
+    finish: bool,
+}
+
 struct Elab<'a> {
     k: &'a mut Kernel,
     written: &'a HashSet<Id>,
@@ -71,78 +81,77 @@ impl Elab<'_> {
         avoid: Option<Id>,
         finish: bool,
     ) -> Result<Id, String> {
-        self.copy_at(t, from, to, 0, avoid, finish)
+        self.copy_at(
+            t,
+            0,
+            &Rebase {
+                from,
+                to,
+                params: &[],
+                avoid,
+                finish,
+            },
+        )
     }
-    fn copy_at(
-        &mut self,
-        t: Id,
-        from: usize,
-        to: usize,
-        under: usize,
-        avoid: Option<Id>,
-        finish: bool,
-    ) -> Result<Id, String> {
+
+    fn copy_at(&mut self, t: Id, under: usize, map: &Rebase<'_>) -> Result<Id, String> {
         self.k.tick()?;
-        if Some(t) == avoid {
+        if Some(t) == map.avoid {
             return Err("occurs check in implicit argument".to_string());
         }
         if let Some(h) = self.holes.get(&t).copied() {
             if let Some(v) = h.solution {
-                return self.copy(v, h.depth, to + under, avoid, finish);
+                if map.params.is_empty() {
+                    return self.copy(v, h.depth, map.to + under, map.avoid, map.finish);
+                }
+                let expanded = self.copy(v, h.depth, map.from + under, map.avoid, false)?;
+                return self.copy_at(expanded, under, map);
             }
-            if finish {
+            if map.finish {
                 return Err(format!(
                     "cannot infer implicit {}. Supply it in braces",
                     self.k.render(t, 2)
                 ));
             }
-            if h.depth > to {
+            if h.depth > map.to {
                 return Err("implicit argument escapes its scope".to_string());
             }
             return Ok(t);
         }
         let n = match self.k.node(t) {
             Var(i) if i >= under => {
-                if i - under >= from {
+                let rel = i - under;
+                if rel >= map.from {
                     return Err("unbound index in implicit argument".to_string());
                 }
-                if from == to {
+                if map.from == map.to && map.params.is_empty() {
                     return Ok(t);
                 }
-                if from > to && i - under < from - to {
-                    return Err("implicit argument captures a younger binder".to_string());
+                if rel < map.from.saturating_sub(map.to) {
+                    let j = map
+                        .params
+                        .iter()
+                        .position(|&x| x == rel)
+                        .ok_or("implicit argument captures a younger binder".to_string())?;
+                    Var(under + j)
+                } else {
+                    Var(i + map.to + map.params.len() - map.from)
                 }
-                Var(i + to - from)
             }
-            Lam(s, b) => Lam(s, self.copy_at(b, from, to, under + 1, avoid, finish)?),
+            Lam(s, b) => Lam(s, self.copy_at(b, under + 1, map)?),
             Pi(q, a, b, vis) => Pi(
                 q,
-                self.copy_at(a, from, to, under, avoid, finish)?,
-                self.copy_at(b, from, to, under + 1, avoid, finish)?,
+                self.copy_at(a, under, map)?,
+                self.copy_at(b, under + 1, map)?,
                 vis,
             ),
-            App(f, x) => App(
-                self.copy_at(f, from, to, under, avoid, finish)?,
-                self.copy_at(x, from, to, under, avoid, finish)?,
-            ),
-            With(a, b) => With(
-                self.copy_at(a, from, to, under, avoid, finish)?,
-                self.copy_at(b, from, to, under, avoid, finish)?,
-            ),
-            Pair(a, b) => Pair(
-                self.copy_at(a, from, to, under, avoid, finish)?,
-                self.copy_at(b, from, to, under, avoid, finish)?,
-            ),
-            Cut(a, b) => Cut(
-                self.copy_at(a, from, to, under, avoid, finish)?,
-                self.copy_at(b, from, to, under, avoid, finish)?,
-            ),
-            Counter(a, b) => Counter(
-                self.copy_at(a, from, to, under, avoid, finish)?,
-                self.copy_at(b, from, to, under, avoid, finish)?,
-            ),
-            Proj(l, a) => Proj(l, self.copy_at(a, from, to, under, avoid, finish)?),
-            Not(a) => Not(self.copy_at(a, from, to, under, avoid, finish)?),
+            App(f, x) => App(self.copy_at(f, under, map)?, self.copy_at(x, under, map)?),
+            With(a, b) => With(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
+            Pair(a, b) => Pair(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
+            Cut(a, b) => Cut(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
+            Counter(a, b) => Counter(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
+            Proj(l, a) => Proj(l, self.copy_at(a, under, map)?),
+            Not(a) => Not(self.copy_at(a, under, map)?),
             _ => return Ok(t),
         };
         Ok(self.k.push(n))
@@ -169,6 +178,57 @@ impl Elab<'_> {
         Ok(())
     }
 
+    // Solve ?F x1 ... xn = rhs by abstraction. Only distinct rigid
+    // locals introduced after F was allocated are pattern parameters.
+    // Decomposing a non-pattern application as though its head were
+    // injective could invent a solution. Leave it for later constraints.
+    fn flexible(&self, mut t: Id) -> Option<Id> {
+        while let App(f, _) = self.k.node(t) {
+            t = f;
+        }
+        if self.holes.contains_key(&t) {
+            Some(t)
+        } else {
+            None
+        }
+    }
+    fn pattern(&mut self, m: Id, mut lhs: Id, rhs: Id, d: usize) -> Result<(), String> {
+        let depth = self.holes[&m].depth;
+        let mut params = Vec::new();
+        while let App(f, arg) = self.k.node(lhs) {
+            let v = self.normal(arg, d)?;
+            let Var(i) = self.k.node(v) else {
+                return Ok(());
+            };
+            if i >= d.saturating_sub(depth) || params.contains(&i) {
+                return Ok(());
+            }
+            params.push(i);
+            lhs = f;
+        }
+        let mut sol = self.copy_at(
+            rhs,
+            0,
+            &Rebase {
+                from: d,
+                to: depth,
+                params: &params,
+                avoid: Some(m),
+                finish: false,
+            },
+        )?;
+        for i in 0..params.len() {
+            sol = self.k.lambda(format!("inferred{}", i), sol);
+        }
+        self.holes.insert(
+            m,
+            Hole {
+                depth,
+                solution: Some(sol),
+            },
+        );
+        Ok(())
+    }
     // Collect information from matching spines. The kernel subsequently
     // decides conversion, including arithmetic that was stuck on a hole.
     fn constrain(&mut self, l: Id, r: Id, d: usize) -> Result<(), String> {
@@ -192,6 +252,12 @@ impl Elab<'_> {
         }
         if y.is_some() {
             return self.bind(b, a, d);
+        }
+        match (self.flexible(a), self.flexible(b)) {
+            (Some(_), Some(_)) => return Ok(()),
+            (Some(m), None) => return self.pattern(m, a, b, d),
+            (None, Some(m)) => return self.pattern(m, b, a, d),
+            _ => (),
         }
         match (self.k.node(a), self.k.node(b)) {
             (App(f, x), App(g, y)) | (With(f, x), With(g, y)) | (Pair(f, x), Pair(g, y)) => {

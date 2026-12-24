@@ -48,7 +48,7 @@ both : A -o B & B = fn x => <f x, g x>.
   used once on only one side needs unrestricted permission.
 - The checker uses de Bruijn indices, capture-avoiding substitution, beta
   reduction, definition unfolding and projection reduction. It has no
-  general eta conversion or recursive definitions.
+  recursive definitions. Conversion compares functions up to eta expansion.
   The LF step budget covers one file. In a file with queries, LF checking uses the default budget and `--steps` applies to each search. Use trusted input. Very deep terms can
   exhaust the native stack.
 
@@ -116,10 +116,35 @@ before the ordinary checker validates its typing and usage.
 
 A bare `empty = nil.` leaves the element type unknown. Write
 `empty = nil {Nat}.` or `empty : vec 0 Nat = nil.` to supply it.
-This first implementation uses structural matching. It does not solve
-general higher-order equations or invert arithmetic to guess a missing
-index. Inferred arguments are for LF terms. Search patterns use explicit
+The elaborator uses structural matching and higher-order patterns. It leaves general higher-order equations and arithmetic inversion to explicit arguments. Inferred arguments are for LF terms. Search patterns use explicit
 arguments and query holes.
+
+## Higher-order patterns
+
+In [the HOAS example](examples/patterns.clank), the argument `body` is
+implicit. Its value can be recovered from an equation under a binder.
+
+```
+tm : type.
+lam : (tm -o tm) -o tm.
+of : tm -> type.
+intro : {0 body : tm -o tm} ->
+  (pi (0 x : tm). of x -o of (body x)) -o of (lam body).
+
+typedId = intro (fn x h => h).
+%check typedId : of (lam (fn x => x)).
+```
+
+The assumption `h` has type `of x`. Using it where `of (body x)` is
+expected constrains `body x` to be `x`. Abstraction yields the identity.
+The same operation handles a permutation of distinct local parameters.
+It preserves variables in scope when the hole was allocated and rejects
+capture of any later local missing from the parameter list.
+
+This fragment handles an unsolved head applied to distinct younger
+variables against a rigid term. Repeated arguments, expressions in argument
+position, and two unsolved heads can leave constraints unresolved. In
+that case supply the implicit argument explicitly.
 
 ## Term synthesis
 
@@ -244,7 +269,7 @@ on code quotiented by observable evaluation, as in [Elkins's talk](https://www.y
 
 ## Remaining work
 
-- Extend structural implicit inference to higher-order patterns, and
+- Extend higher-order patterns to handle flexible pairs and pruning, and
   generalize search to split linear contexts across multiple premises.
 - Extend the [language server](EDITOR.md) with incremental rechecking,
   error recovery, cancellation and contextual synthesis under binders.

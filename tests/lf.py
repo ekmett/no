@@ -339,4 +339,32 @@ for n in range(8):
         expected = tuple(tuple((r,c) for r in range(n)) for c in range(m))
         assert candidate(n)(m)(tuple)(board) == expected
 print("Transpose model: interpreted the returned term on 64 shapes including empty axes")
+patterns=(examples / "patterns.clank").read_text()
+assert "ok flipped" in run(patterns)
+run(patterns.replace("two (fn x y => join y x)", "two join"),"type mismatch")
+run(patterns+"%check both : pi (0 x y : tm). of (join x y).")
+run(patterns+"%check flipped : two (fn u v => join v u).")
+run(patterns+"%check both : pi (0 x y : tm). of (join y x).","type mismatch")
+run(patterns+"%check swap (fn x y => both y x) : two join.")
+run(patterns.replace("of (f y x)", "of (f x x)"),"cannot infer implicit")
+run(patterns.replace("of (f y x)", "of (f y (join x y))"),"cannot infer implicit")
+unary = """
+capture : {0 f : tm -> tm} ->
+  (pi (0 x y : tm). of (f x)) -o of (lam (fn x => x)).
+"""
+run(patterns+unary+"bad = capture (fn x y => both x y).", "younger binder")
+run(patterns+unary+"good = capture (fn x y => both x x).")
+run(patterns+unary.replace("{0 f : tm -> tm}", "{1 f : tm -o tm}")+
+    "bad = capture (fn x y => both x x).", "inferred many")
+run(patterns+"""
+wrap : pi (0 t : tm). of (lam (fn x => join t x)).
+abstract : {0 f : tm -> tm} -> (pi (0 x : tm). of (f x)) -o of (lam (fn x => x)).
+ex = abstract (fn x => wrap x).
+""")
+run(patterns+"""
+picked : {0 f : tm -> tm} -> (pi (0 x : tm). of (f x)) -o of (lam (fn x => x)).
+outer : pi (0 t : tm). of (lam (fn x => x)) =
+   fn t => picked (fn x => both t x).
+""")
+print("HOAS patterns: abstracted identity, permutations, outer capture, scope and usage checks passed")
 print(f"PASS: {runs} isolated runs")

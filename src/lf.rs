@@ -286,6 +286,11 @@ impl Kernel {
             (Num(x), Num(y)) => x.same(y),
             (Var(x), Var(y)) => x == y,
             (Not(x), Not(y)) | (Lam(_, x), Lam(_, y)) => self.equal(x, y)?,
+            // Extensional comparison when only one side exposes a lambda.
+            // A neutral head stays neutral after application to this fresh
+            // variable, so expansion follows the finite lambda spine.
+            (Lam(_, body), _) => self.eta_equal(body, r)?,
+            (_, Lam(_, body)) => self.eta_equal(body, l)?,
             (Proj(p, x), Proj(q, y)) => p == q && self.equal(x, y)?,
             (Pi(p, x, y, _), Pi(q, u, v, _)) => p == q && self.equal(x, u)? && self.equal(y, v)?,
             (App(x, y), App(u, v))
@@ -295,6 +300,12 @@ impl Kernel {
             | (Cut(x, y), Cut(u, v)) => self.equal(x, u)? && self.equal(y, v)?,
             _ => false,
         })
+    }
+    fn eta_equal(&mut self, body: Id, neutral: Id) -> Result<bool, String> {
+        let f = self.weaken(neutral, 1)?;
+        let x = self.push(Var(0));
+        let applied = self.push(App(f, x));
+        self.equal(body, applied)
     }
     // Only closed natural comparisons are decidable here. A stuck
     // computation, missing derivation or failed search proves neither side.
