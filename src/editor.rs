@@ -166,7 +166,7 @@ impl Document {
             let result = parser.decl(&mut k);
             let next = parser.at;
             let tag = parser.tokens[first].text.clone();
-            let named = tag != "%query" && tag != "%check";
+            let named = tag != "%query" && tag != "%check" && tag != "%use";
             let name = if tag.starts_with('%') {
                 first + 1
             } else {
@@ -402,7 +402,7 @@ impl Document {
         }
         for name in [
             "Nat", "Void", "type", "pi", "fn", "Not", "decide", "cut", "counter", "fst", "snd",
-            "inl", "inr", "cases", "add", "mul", "LT", "NE", "%contra", "%synth", "%check",
+            "inl", "inr", "cases", "add", "mul", "LT", "NE", "%use", "%contra", "%synth", "%check",
             "%find", "%rule", "%query",
         ] {
             items.push(format!(r#"{{"label":{},"kind":14}}"#, quote(name)));

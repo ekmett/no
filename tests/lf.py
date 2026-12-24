@@ -406,4 +406,28 @@ run(contra+"injected : A + B = inl fixed. pick : A + B -o A = fn s => cases s (f
 run(implicit + contra)
 run(contra+"%contra rejectAgain = first. %check rejectAgain : Not A -o Not A + Not A.")
 print("Contraposition: both additive directions, nested projections, fixed arguments, and bad cut rejected")
+digit=(examples/"refinement.clank").read_text()
+assert run(digit)[-1]=="ok again"
+for n in (0,10,2**300):
+    run(digit.replace("DigitOK 7 decide", f"DigitOK {n} decide"),"wrong polarity")
+run(digit + "bad : Digit -o DigitOK 7 = fn d => d (DigitOK 7) (fn x h => h).","type mismatch")
+run(digit + "bad : Digit -o Nat = fn d => d Nat (fn x h => add x x).","inferred many")
+run(digit + "bad : Digit -o Nat = fn d => d Nat (fn x h => 0).","inferred 0")
+run(digit + "%check refl Nat 8 : Eq Nat (readDigit seven) 8.", "type mismatch")
+run("value : type. %use foundation.", "duplicate LF")
+run("%use foundation. %use foundation. %check refl Nat 77 : Eq Nat 77 77.")
+run("%use other.", "expected 'foundation'")
+reflect=(examples/"reflection.clank").read_text()
+assert run(reflect)[-1]=="ok %check"
+run(reflect.replace("num 22","num 23"),"type mismatch")
+run(reflect + "bad = lift Expr Same Expr (fn e => e) (fn x y h => h).", "type mismatch")
+# Counts of literals can distinguish 20+22 from 42. The supplied evidence
+# certifies agreement of evaluation, not agreement of the counts.
+size = "size : Expr -o Nat = fn e => e Nat (fn n => add 1 (mul n 0)) add."
+run(reflect + size + "%check refl Nat 2 : Eq Nat (size example) 2. %check refl Nat 1 : Eq Nat (size (num 42)) 1.")
+run(reflect + size + "bad = lift Expr Same Nat size (fn x y h => h).", "type mismatch")
+run(reflect + "bad : Behavior -o Expr = fn q => q.", "type mismatch")
+run(reflect + "bad : Eq Nat 3 4 = refl Nat 3.", "type mismatch")
+run(reflect + "%check sym Nat 5 5 (refl Nat 5) : Eq Nat 5 5.")
+print("Foundation: refinements, quotient lifting, reflection and invalid observers passed")
 print(f"PASS: {runs} isolated runs")

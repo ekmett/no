@@ -1,0 +1,11 @@
+%use foundation.
+
+DigitOK : Nat -> type = fn x => LT 0 x & LT x 10.
+Digit = Refine Nat DigitOK.
+seven : Digit = pack Nat DigitOK 7 decide.
+readDigit = value Nat DigitOK.
+%check refl Nat 7 : Eq Nat (readDigit seven) 7.
+
+# Consume the representation once and keep the proof erased.
+again : Digit -o Digit =
+  fn d => d Digit (fn x h => pack Nat DigitOK x h).

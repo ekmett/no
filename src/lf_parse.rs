@@ -435,6 +435,12 @@ impl Parser {
     }
     pub fn decl(&mut self, k: &mut Kernel) -> Result<String, String> {
         let line = self.tokens[self.at].line;
+        if self.eat("%use") {
+            self.expect("foundation")?;
+            self.expect(".")?;
+            k.foundation()?;
+            return Ok("%use foundation".to_string());
+        }
         if self.eat("%query") {
             let all = self.eat("all");
             self.search = true;

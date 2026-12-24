@@ -1,0 +1,25 @@
+%use foundation.
+
+# Expressions represented by their fold over literals and binary addition.
+Expr : type = pi (0 r : type). (Nat -o r) -> (r -o r -o r) -> r.
+num : Nat -o Expr = fn n r lit plus => lit n.
+sum : Expr -o Expr -o Expr =
+  fn x y r lit plus => plus (x r lit plus) (y r lit plus).
+eval : Expr -o Nat = fn e => e Nat (fn n => n) add.
+Same : Expr -> Expr -> type = fn x y => Eq Nat (eval x) (eval y).
+Behavior = Quot Expr Same.
+
+reflect : Behavior -o Nat =
+  lift Expr Same Nat eval (fn x y h => h).
+reify : Nat -o Behavior = fn n => classOf Expr Same (num n).
+
+roundTrip : pi (0 n : Nat). Eq Nat (reflect (reify n)) n =
+  fn n => refl Nat n.
+onClass : pi (0 e : Expr).
+  Eq Behavior (reify (reflect (classOf Expr Same e))) (classOf Expr Same e) =
+    fn e => sound Expr Same (num (eval e)) e (refl Nat (eval e)).
+
+example = sum (num 20) (num 22).
+%check refl Nat 42 : Eq Nat (reflect (classOf Expr Same example)) 42.
+%check sound Expr Same example (num 42) (refl Nat 42) :
+  Eq Behavior (classOf Expr Same example) (reify 42).

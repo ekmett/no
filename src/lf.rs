@@ -58,6 +58,7 @@ pub struct Kernel {
     mul: Id,
     lt: Id,
     ne: Id,
+    quotient: Option<(Id, Id)>,
 }
 impl Kernel {
     pub fn new(fuel: usize) -> Self {
@@ -75,6 +76,7 @@ impl Kernel {
             mul: 0,
             lt: 0,
             ne: 0,
+            quotient: None,
         };
         k.declare("Nat", TYPE, None).unwrap();
         k.declare("Void", TYPE, None).unwrap();
@@ -87,6 +89,53 @@ impl Kernel {
         k.ne = k.declare("NE", relation, None).unwrap();
         k.lt = k.declare("LT", relation, None).unwrap();
         k
+    }
+    pub fn foundation(&mut self) -> Result<(), String> {
+        if self.quotient.is_some() {
+            return Ok(());
+        }
+        let mut p = Parser::new(include_str!("foundation.clank"))?;
+        p.run(self, false)?;
+        self.quotient = Some((self.lookup("lift")?, self.lookup("classOf")?));
+        Ok(())
+    }
+    // Match a saturated eliminator, identifying primitives by declaration
+    // identity, never by the spelling of names in the input text.
+    fn quotient_step(&mut self, g: Id, arg: Id) -> Result<Option<Id>, String> {
+        let Some((lift, class)) = self.quotient else {
+            return Ok(None);
+        };
+        let App(map, _) = self.nodes[g] else {
+            return Ok(None);
+        };
+        let App(b, f) = self.nodes[map] else {
+            return Ok(None);
+        };
+        let App(r, _) = self.nodes[b] else {
+            return Ok(None);
+        };
+        let App(a, _) = self.nodes[r] else {
+            return Ok(None);
+        };
+        let App(head, _) = self.nodes[a] else {
+            return Ok(None);
+        };
+        if head != lift {
+            return Ok(None);
+        }
+        let q = self.whnf(arg)?;
+        let App(rel, x) = self.nodes[q] else {
+            return Ok(None);
+        };
+        let App(ty, _) = self.nodes[rel] else {
+            return Ok(None);
+        };
+        if let App(h, _) = self.nodes[ty] {
+            if h == class {
+                return Ok(Some(self.push(App(f, x))));
+            }
+        }
+        Ok(None)
     }
     // A generated law contains exactly one closed %check. Run it under a
     // separate budget so a costly optimization can fall back transparently.
@@ -290,6 +339,10 @@ impl Kernel {
                     let g = self.whnf(f)?;
                     if let Lam(_, b) = self.nodes[g] {
                         t = self.subst(b, a)?;
+                        continue;
+                    }
+                    if let Some(reduced) = self.quotient_step(g, a)? {
+                        t = reduced;
                         continue;
                     }
                     if let App(op, x) = self.nodes[g] {
