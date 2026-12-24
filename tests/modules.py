@@ -69,4 +69,20 @@ with tempfile.TemporaryDirectory() as path:
     put("Bit","%data bit : type where off : bit. on : bit. %end.")
     assert run("%import Bit. %norm case Bit::off of Bit::on => 1 | Bit::off => 0 end : nat.").endswith("= 0\n")
     assert run("%import Bit. %open Bit. %norm case on of on => 1 | off => 0 end : nat.").endswith("= 1\n")
+    examples=Path(__file__).resolve().parents[1]/"examples"
+    put("Modal",(examples/"Modal.no").read_text())
+    demo=(examples/"modalities.no").read_text()
+    answer=run(demo)
+    assert answer.count("ok %norm = 42\n")==4 and "ok dualDup" in answer,answer
+    run(demo.replace("fn a r p x agree => agree.", "fn a r p x agree => refl r (snd p (ur x) r x)."),
+        reject="type mismatch")
+    modal="%import Modal. %open Modal. "
+    run(modal+"bad : nat -o Ur nat = fn x => ur x.",reject="unavailable")
+    run(modal+"bad : WhyNot nat -o Not nat -o nat = fn q n => q nat n.",reject="unavailable")
+    run(modal+"bad : WhyNot nat -o Not nat -> nat = fn q n => add (q nat n) (q nat n).",
+        reject="unavailable")
+    run(modal+"bad : WhyNot nat -o type = fn q => q type.",reject="expected type, inferred kind")
+    run(modal+"bad : nat -o Par (Not nat) nat = fn x => <fn n => n, fn y => add x y>.",
+        reject="additive branches leave different resources")
+    run(modal+"bad : WhyNot nat -o Not (Ur (Not nat)) = fn q => q.",reject="type mismatch")
 print(f"Modules: {runs} runs, scopes, imports, visibility, cycles and replay passed")

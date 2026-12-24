@@ -1,0 +1,67 @@
+# The two indices of Prop are the evidence and refutation types.
+Prop : type -> type -> type = fn a na => pi (0 r : type). a -o na -o r.
+
+%data Ur : type -> type where
+  ur : A -> Ur A.
+%end.
+
+extractUr : pi (0 a : type). Ur a -o a =
+  fn a u => case u return (fn t x => t) of | ur x => x end.
+duplicateUr : pi (0 a : type). Ur a -o Ur (Ur a) =
+  fn a u => case u return (fn t x => Ur (Ur t)) of | ur x => ur (ur x) end.
+
+Tensor : type -> type -> type = fn a b => Not (a -o Not b).
+tensor : {0 a b : type} -> a -o b -o Tensor a b =
+  fn a b x y => counter x y.
+dupUr : pi (0 a : type). Ur a -o Tensor (Ur a) (Ur a) =
+  fn a u => case u return (fn t x => Tensor (Ur t) (Ur t)) of
+    | ur x => tensor (ur x) (ur x)
+  end.
+
+useUr : pi (0 a r : type). Ur a -o (a -> r) -o r =
+  fn a r u => case u return (fn t x => (t -> r) -o r) of
+    | ur x => fn k => k x
+  end.
+
+# The refutation index is explicit so the construction can be nested
+# even when the chosen dual differs from the built-in Not.
+WhyNotBy : type -> type = fn na => pi (0 r : type). na -> r.
+WhyNot : type -> type = fn a => WhyNotBy (Not a).
+because : pi (0 a r : type). WhyNot a -o Not a -> r = fn a r q n => q r n.
+
+flipProp : pi (0 a na : type). Prop a na -o Prop na a =
+  fn a na p r n x => p r x n.
+urProp : pi (0 a : type). Prop (Ur a) (WhyNotBy a) =
+  fn a r u q => useUr a r u (q r).
+whyNotProp : pi (0 na : type). Prop (WhyNotBy na) (Ur na) =
+  fn na => flipProp (Ur na) (WhyNotBy na) (urProp na).
+
+returnWhyNot : pi (0 a na : type). Prop a na -o a -o WhyNotBy na =
+  fn a na clash x r n => clash r x n.
+joinWhyNot : pi (0 na : type). WhyNotBy (Ur na) -o WhyNotBy na =
+  fn na q r n => q r (ur n).
+mapWhyNot : pi (0 na nb : type). (nb -o na) -> WhyNotBy na -o WhyNotBy nb =
+  fn na nb back q r n => q r (back n).
+
+ParBy : type -> type -> type -> type -> type =
+  fn a na b nb => (nb -o a) & (na -o b).
+Par : type -> type -> type = fn a b => ParBy a (Not a) b (Not b).
+parL : pi (0 a b : type). Par a b -o Not b -o a = fn a b p => fst p.
+parR : pi (0 a b : type). Par a b -o Not a -o b = fn a b p => snd p.
+swapPar : pi (0 a na b nb : type). ParBy a na b nb -o ParBy b nb a na =
+  fn a na b nb p => <snd p, fst p>.
+parProp : pi (0 a na b nb : type).
+  Prop a na -o Prop (ParBy a na b nb) (Tensor na nb) =
+  fn a na b nb clash r p ns => unpack ns (fn x y => clash r (fst p y) x).
+tensorProp : pi (0 a na b nb : type).
+  Prop a na -o Prop (Tensor a b) (ParBy na a nb b) =
+  fn a na b nb clash r xy p => unpack xy (fn x y => clash r x (fst p y)).
+contractWhyNot : pi (0 na : type).
+  ParBy (WhyNotBy na) (Ur na) (WhyNotBy na) (Ur na) -o WhyNotBy na =
+  fn na p r n => snd p (ur n) r n.
+
+# Each implementation of a linear implication offers both directions.
+Lol : type -> type -> type = fn a b => Par (Not a) b.
+identity : pi (0 a : type). Lol a a = fn a => <fn n => n, fn x => x>.
+compose : pi (0 a b c : type). Lol b c -o Lol a b -o Lol a c =
+  fn a b c f g => <fn n => fst g (fst f n), fn x => snd f (snd g x)>.

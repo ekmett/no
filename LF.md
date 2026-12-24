@@ -623,6 +623,43 @@ the discovered 10 and evidence of `Not (LT 10 10)` to an observer.
 The eliminator is a primitive rule of the LF kernel. The STARK term
 checker currently handles arrows and additive products.
 
+## Ur, WhyNot and par
+
+[Modal.no](examples/Modal.no) follows the representations in
+[linear-logic](https://github.com/ekmett/linear-logic/blob/3894864db6695a996385d4fdbfe4dbd303f5ba3c/src/Linear/Logic/Internal.hs#L376-L400).
+Run `no examples/modalities.no` to check the [examples](examples/modalities.no).
+
+```
+%data Ur : type -> type where
+  ur : A -> Ur A.
+%end.
+WhyNot : type -> type = fn a => pi (0 r : type). Not a -> r.
+Par : type -> type -> type = fn a b => (Not b -o a) & (Not a -o b).
+```
+
+`ur` requires a reusable input. Opening the box consumes it once and makes
+the payload available at quantity `w`. Conversely, `because a r q n`
+consumes `q : WhyNot a` once and can reuse the refutation `n : Not a`.
+The result parameter ranges over object types. The two projections of
+[par](https://github.com/ekmett/linear-logic/blob/3894864db6695a996385d4fdbfe4dbd303f5ba3c/src/Linear/Logic/Internal.hs#L207-L270)
+share a linear budget. Choosing one consumes the offer. Thus `Par (Not a) b`
+offers the backward map and the forward map of a linear implication.
+
+The library makes the choice of dual explicit. `Prop a na` is an
+exclusion function `pi (0 r : type). a -o na -o r`, corresponding to
+[`(!=)`](https://github.com/ekmett/linear-logic/blob/3894864db6695a996385d4fdbfe4dbd303f5ba3c/src/Linear/Logic/Prop.hs).
+`WhyNotBy na` uses the given refutation type and `ParBy a na b nb`
+takes both pairs. For example, `whyNotProp (Not a)` pairs `WhyNot a`
+with `Ur (Not a)`. Joining a nested why-not uses `q r (ur n)`.
+These functions leave kernel conversion unchanged. Built-in `cut` returns
+`Void`, so `returnWhyNot` takes an explicit exclusion function.
+The built-in `Not` of a datatype does not consult this dictionary.
+
+An additive pair alone carries no proof that the branches agree under
+cut. In `dualDup` the tensor exclusion uses the left projection while
+contraction uses the right. The lemma takes exactly the equality needed
+for those cuts on the duplicated input.
+
 ## Structural contraposition
 
 In LF types, `A + B` abbreviates `Not (Not A & Not B)`. The injections
