@@ -109,6 +109,48 @@ introduce LF assumptions. Use `--certify` with a trusted signature to check
   the search stopped early. Each of these is a search outcome. Only checked
   evidence establishes a refutation.
 
+## Arithmetic decoding of search paths
+
+Default search tries alternatives in depth-first order. The optional
+[decoder](src/decoder.rs) assigns a half-open subinterval to each surviving
+choice. The root occupies `[0,1)`. A node with `n` children cuts its interval
+into `n` equal parts in branch order. Forced steps leave the interval
+unchanged. The integer endpoints use Clank's growable arithmetic.
+
+```sh
+clank --bits 01 examples/bits.clank
+clank --bits 011 examples/bits.clank
+clank --bit-depth 3 examples/bits.clank
+```
+
+The prefix `01` represents `[1/4,1/2)`. It straddles the boundary at `1/3`,
+so the decoder requests another bit. `011` lies entirely within the middle
+third and then within its left half. Its output is
+
+```
+011 [2/6, 3/6) pick 20
+```
+
+The printed interval is the full path's share, which may be wider than
+the prefix. `--bits -` supplies no bits. Only genuinely ambiguous decisions
+read bits. Equal branch weights do not imply equal solution weights.
+
+`--bit-depth K` expands binary prefixes breadth first. Each probe executes
+one path with its own unification state. A long deterministic stretch can
+yield to another prefix and restart with a larger quantum. All probes
+share the `--steps` budget. A trie records finished choice paths so
+multiple prefixes reaching the same leaf emit it once. Distinct derivations
+of the same value retain separate leaves. `depth_exhausted` and
+`budget_exhausted` report incomplete coverage.
+
+For a single typed query, combine `--proof` with `--bits` or `--bit-depth`
+to export the corresponding checked term. Replay depends on the goal and
+the term. The bit path is specific to the search strategy, clause order
+and propagation plan. Switching propagation plans or learning a new
+constraint can change its meaning. In particular, marking a choice path
+finished is local to the current run. It is weaker than proving a nogood
+that survives reorderings.
+
 ## Arithmetic sharing
 
 ```

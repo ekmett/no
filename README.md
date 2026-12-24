@@ -46,6 +46,7 @@ clank=bazel-bin/clank
 
 ```sh
 "$clank" examples/inline.clank
+"$clank" --bit-depth 3 examples/bits.clank
 "$clank" examples/list-sudoku.clank
 "$clank" examples/linear.clank
 "$clank" examples/implicit.clank

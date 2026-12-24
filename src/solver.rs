@@ -1,4 +1,5 @@
 use crate::anf::arithmetic;
+use crate::decoder::Decoder;
 use crate::frontend::{Clause, Id, Program, Query, Term};
 use crate::lf::Binder;
 use crate::number::{one, zero, Pool, Word};
@@ -28,6 +29,7 @@ struct Instance {
 }
 
 enum Step {
+    NeedBit,
     Done,
     Wait,
     Fail,
@@ -567,7 +569,13 @@ impl State {
             _ => None,
         }
     }
-    fn call(&mut self, id: Id, program: &Program, p: &mut Pool) -> Step {
+    fn call(
+        &mut self,
+        id: Id,
+        program: &Program,
+        p: &mut Pool,
+        decoder: Option<&mut Decoder>,
+    ) -> Step {
         let (name, args) = match self.heap[self.get(id)].clone() {
             Term::Define(v, expr) => return self.equal(v, expr, p),
             Term::Call(f, a) => (f, a),
@@ -642,6 +650,13 @@ impl State {
         }
         if alternatives.len() == 1 {
             self.enter(alternatives[0], &args, id);
+            return Step::Done;
+        }
+        if let Some(d) = decoder {
+            let Some(i) = d.select(alternatives.len(), p) else {
+                return Step::NeedBit;
+            };
+            self.enter(alternatives[i], &args, id);
             return Step::Done;
         }
         let mut forks = Vec::new();
@@ -1064,6 +1079,35 @@ pub fn solve(
     reconstruct: bool,
     mut budget: usize,
 ) -> Result<String, String> {
+    drive(
+        prog,
+        query,
+        p,
+        (witness, certify, reconstruct),
+        None,
+        &mut budget,
+    )
+}
+
+pub fn probe(
+    prog: &Program,
+    query: &Query,
+    p: &mut Pool,
+    d: &mut Decoder,
+    budget: &mut usize,
+    reconstruct: bool,
+) -> Result<String, String> {
+    drive(prog, query, p, (false, false, reconstruct), Some(d), budget)
+}
+fn drive(
+    prog: &Program,
+    query: &Query,
+    p: &mut Pool,
+    flags: (bool, bool, bool),
+    mut decoder: Option<&mut Decoder>,
+    budget: &mut usize,
+) -> Result<String, String> {
+    let (witness, certify, reconstruct) = flags;
     let mut goals = vec![Goal::Run(query.root)];
     goals.extend(query.setup.iter().rev().map(|&id| Goal::Run(id)));
     let initial = State {
@@ -1095,17 +1139,17 @@ pub fn solve(
             }
         }
         loop {
-            if budget == 0 || s.heap.len() > 2_000_000 || stack.len() > 10_000 {
+            if *budget == 0 || s.heap.len() > 2_000_000 || stack.len() > 10_000 {
                 if certify {
                     return Err("certificate search budget exhausted".to_string());
                 }
                 out.push_str("budget_exhausted\n");
                 return Ok(out);
             }
-            budget -= 1;
+            *budget -= 1;
             let job = s.goals.pop();
             let step = match job {
-                Some(Goal::Run(id)) => s.call(id, prog, p),
+                Some(Goal::Run(id)) => s.call(id, prog, p, decoder.as_deref_mut()),
                 Some(Goal::Equal(a, b)) => s.equal(a, b, p),
                 None if !s.delayed.is_empty() => {
                     if s.changed {
@@ -1119,7 +1163,7 @@ pub fn solve(
                 }
                 None => {
                     if let Some(answer) = s.render(query.root, p, 0) {
-                        if certify {
+                        if certify || reconstruct {
                             if reconstruct {
                                 let proof = s.evidence(query.root, p, 0, prog)?;
                                 return Ok(format!(
@@ -1152,6 +1196,7 @@ pub fn solve(
                 }
             };
             match step {
+                Step::NeedBit => return Ok(String::new()),
                 Step::Done => (),
                 Step::Fail => break,
                 Step::Error(msg) => return Err(msg),
@@ -1164,6 +1209,20 @@ pub fn solve(
                     }
                 }
                 Step::Enumerate(id, mut values, lookup) => {
+                    if let Some(d) = decoder.as_deref_mut() {
+                        if values.is_empty() {
+                            break;
+                        }
+                        let Some(i) = d.select(values.len(), p) else {
+                            return Ok(String::new());
+                        };
+                        let n = values[i];
+                        s.assign(id, Word::small(n));
+                        if let Some((v, xs)) = lookup {
+                            s.goals.push(Goal::Equal(v, xs[n - 1]));
+                        }
+                        continue;
+                    }
                     values.reverse();
                     stack.push((s, Some((id, values, lookup))));
                     break;

@@ -1,6 +1,7 @@
 mod air;
 mod anf;
 mod contra;
+mod decoder;
 mod editor;
 mod elab;
 mod frontend;
@@ -21,6 +22,7 @@ mod unique;
 mod usage;
 
 fn run() -> Result<(), String> {
+    let mut walk = None;
     let mut path = String::new();
     let mut unique_proof = None;
     let mut signature = None;
@@ -36,6 +38,19 @@ fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     while let Some(s) = args.next() {
         match s.as_str() {
+            "--bits" => {
+                walk = Some(decoder::Walk::Address(
+                    args.next().ok_or("missing bit prefix".to_string())?,
+                ))
+            }
+            "--bit-depth" => {
+                walk = Some(decoder::Walk::Tree(
+                    args.next()
+                        .ok_or("missing bit depth".to_string())?
+                        .parse::<usize>()
+                        .map_err(|_| "invalid bit depth".to_string())?,
+                ))
+            }
             "--unique" => unique_proof = Some(None),
             "--verify-unique" => {
                 unique_proof = Some(Some(
@@ -79,6 +94,7 @@ fn run() -> Result<(), String> {
                 println!("clank --term-air FILE | clank --term-witness CERTIFICATE FILE");
                 println!("clank --synth-air FILE | clank --synth-trace FILE");
                 println!("clank --air BITS FILE | clank --air-witness BITS FILE");
+                println!("clank --bits PREFIX FILE | clank --bit-depth N FILE");
                 println!("clank --lsp   Run the language server over stdio");
                 println!(
                     "clank [--anf | --proof | --certify SIG.clank] [--witness] [--steps N] FILE"
@@ -127,6 +143,19 @@ fn run() -> Result<(), String> {
         );
     }
     let raw = std::fs::read_to_string(&path).map_err(|_| format!("cannot read {}", path))?;
+    if walk.is_some()
+        && (unique_proof.is_some()
+            || search_air.is_some()
+            || replay.is_some()
+            || signature.is_some()
+            || arithmetic.is_some()
+            || witness
+            || show_anf
+            || jit_proof
+            || raw.trim_start().starts_with("CLANK1 "))
+    {
+        return Err("bit search requires a standalone relational query".to_string());
+    }
     if let Some(proof) = unique_proof {
         if replay.is_some()
             || arithmetic.is_some()
@@ -235,6 +264,9 @@ fn run() -> Result<(), String> {
         String::new()
     };
     let mut program = parser.program;
+    if walk.is_some() && program.queries.len() != 1 {
+        return Err("bit search expects one query".to_string());
+    }
     if program.queries.is_empty() && !show_anf && !jit_proof {
         if reconstruct {
             lf_parse::replay(&raw, &certificates, budget)?;
@@ -264,6 +296,27 @@ fn run() -> Result<(), String> {
     if show_anf {
         program.clauses.retain(|c| c.line != 0);
         anf::dump(&program, &kernel.pool);
+        return Ok(());
+    }
+    if let Some(mode) = walk {
+        let result = decoder::walk(
+            &mode,
+            &program,
+            &program.queries[0],
+            &mut kernel.pool,
+            budget,
+            reconstruct,
+        )?;
+        if reconstruct {
+            if !result.starts_with("%check ") {
+                return Err(result.trim().to_string());
+            }
+            certificates.push_str(&result);
+            lf_parse::replay(&raw, &certificates, 1_000_000)?;
+            print!("{}", certificates);
+        } else {
+            print!("{}", result);
+        }
         return Ok(());
     }
     for q in &program.queries {
