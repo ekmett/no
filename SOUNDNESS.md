@@ -223,6 +223,10 @@ uniqueness and exclusion of the exceptional challenge lift agreement
 back up the tree.
 
 At rate one half, `m = 2(d+1)` and `r = floor(m/6)` work throughout.
+[Coset.lean](formal/Coset.lean) derives the required order from the
+half-power certificate `g^m = −1` and a nonzero shift outside the extension
+subgroup. It also proves that reducing each original index modulo the
+current half length implements the same path as successive squaring.
 The sum of the per-round exceptional counts is at most the initial m.
 For independent uniform field challenges drawn after binding each
 layer, this gives a union bound of `m/q` on a single transcript. The

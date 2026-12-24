@@ -171,6 +171,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Combined.query_bound](Combined.lean) | Without joint agreement, at most a 2⁻¹³⁴ fraction of query sequences pass under the regularity assumptions. | [Sampled paths](../proof/src/fri.rs) |
 | [No.Extraction.stable and outside_count](Extraction.lean) | Each outside challenge recovers the same nearby trace. A wrong prescribed trace allows fewer than n successful outside points. | [Outside checks](../proof/src/deep.rs) |
 | [No.SampledTrace.rejected, invalid and triangle](SampledTrace.lean) | Nested cardinality bounds for a decoded record, resolved program and specific puzzle. | [Counting argument](../SOUNDNESS.md#composing-the-counts) |
+| [No.Coset.distinct, extension and clean](Coset.lean) | A certified half-power and noncolliding shift provide distinct extension points and the required opposite-pair order at every fold. The nonexceptional challenges remain a premise. | [Domain construction](../proof/src/deep.rs) |
+| [No.Coset.indexed_iff](Coset.lean) | Reducing the original query index modulo each current half length implements the repeated-squaring path, including changes of sign. | [Physical pair indices](../proof/src/fri.rs) |
 | [No.Merkle.honest, requested and binding](Merkle.lean) | Pruning unopened subtrees preserves the root and exactly the requested rows. Local binding on compared hashes suffices for agreement at each disclosed path. | [Batch openings](../proof/src/merkle.rs) |
 | [No.fold_pair](Mask.lean) | The even/odd fold at a nonzero point agrees with the two-point formula in odd characteristic. | [Full fold audit](../proof/src/fold.rs) |
 

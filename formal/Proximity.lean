@@ -84,7 +84,7 @@ theorem count_append {A : Type} (xs ys : List A) (P : A → Prop) :
   | cons x xs ih =>
     rw [List.cons_append, Distance.cons, Distance.cons, ih, Nat.add_assoc]
 
-private theorem accepts_sign (t : Transcript F) (x : F) :
+theorem accepts_sign (t : Transcript F) (x : F) :
     accepts t (-x) ↔ accepts t x := by
   cases t with
   | constant => rfl

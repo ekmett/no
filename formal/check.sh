@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 lake build Extraction Triangle Link Core
-for file in Kernel.lean Core.lean Scope.lean Usage.lean Projection.lean Replay.lean Bridge.lean Polynomial.lean Composition.lean Opening.lean Wiring.lean Air.lean Record.lean Lowering.lean Triangle.lean Link.lean Fingerprint.lean Mask.lean Fri.lean Sampling.lean Distance.lean Agreement.lean Proximity.lean Batch.lean Combined.lean Extraction.lean SampledTrace.lean Merkle.lean; do
+for file in Kernel.lean Core.lean Scope.lean Usage.lean Projection.lean Replay.lean Bridge.lean Polynomial.lean Composition.lean Opening.lean Wiring.lean Air.lean Record.lean Lowering.lean Triangle.lean Link.lean Fingerprint.lean Mask.lean Fri.lean Sampling.lean Distance.lean Agreement.lean Proximity.lean Batch.lean Combined.lean Extraction.lean SampledTrace.lean Coset.lean Merkle.lean; do
   echo "Checking $file"
   report=$(lake env lean -DwarningAsError=true "$file") || { echo "$report"; exit 1; }
   echo "$report"
