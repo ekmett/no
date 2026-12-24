@@ -11,7 +11,7 @@
 | Bounded arithmetic | Winterfell proof | There is an assignment of bounded naturals satisfying the compiled constraints. |
 | Sudoku | Winterfell proof | A grid satisfies the public puzzle and Sudoku rules. |
 | Inhabitation | Winterfell proof | An application and additive tree has the goal type in the supplied simple signature. |
-| `replay-air` | Full integer record | All natural gates agree with the supplied assignment, and ring operations agree under a late test prime. |
+| `no-replay` | Full integer record | All natural gates agree with the supplied assignment, and ring operations agree under a late test prime. |
 | `prove-tiles` | Bundle of Winterfell proofs | The arithmetic relation holds with one public integer per shared variable. |
 | Ordered synthesis | Winterfell proof | Every earlier short candidate fails and the indicated candidate succeeds. |
 | Sudoku uniqueness | Exact-cover tree | All completions agree, all are impossible, or two explicit grids differ. |
@@ -57,7 +57,7 @@ executable. Set `c` to the No executable and run from the repository root.
 
 ```sh
 set -o pipefail
-cargo build --locked --release --manifest-path proof/Cargo.toml
+cargo build --locked --release --manifest-path proof/Cargo.toml --features comparison
 d=proof/target/release/no-proof
 goal=examples/apply.no
 ```
@@ -166,7 +166,7 @@ Processing a growing public signature has its own cost. The measurements
 do not establish an asymptotic complexity bound.
 
 ```sh
-taskset -c 2 cargo test --release --locked --manifest-path proof/Cargo.toml scaling -- --ignored --nocapture
+taskset -c 2 cargo test --release --locked --manifest-path proof/Cargo.toml --features comparison scaling -- --ignored --nocapture
 ```
 
 ## Is the synthesized term unique?
@@ -245,11 +245,13 @@ puzzles an explicit tree can be exponential in the problem size.
 
 ```sh
 c=target/release/no
+r=proof/target/release/no-replay
 d=proof/target/release/no-proof
 s=examples/pythagoras.no
 "$c" --air 256 "$s" > triangle.air
 "$c" --air-witness 256 "$s" > triangle.values
-NO_JOBS=4 "$d" replay-air triangle.air triangle.values
+NO_JOBS=4 "$r" triangle.air triangle.values
+# Optional comparison with --features comparison
 NO_JOBS=4 "$d" prove-tiles triangle.air triangle.tiles < triangle.values
 "$d" verify-tiles triangle.air triangle.tiles
 ```
@@ -263,9 +265,14 @@ reuse its previous exact check when every wire it observed agrees.
 The comparison uses canonical integer limbs, including recorded outputs.
 
 A BLAKE3 digest binds the public plan and the bounded integer values for
-the test sampler. Each record selects a reproducible 64-bit Proth prime.
-The runner projects every wire and rechecks addition, multiplication and
-equality. Order and disequality are checked on the exact inputs. This
+the test sampler. SHAKE256 deterministically generates candidates after
+that digest. The first passing Proth certificate selects a 254-bit prime.
+The [runtime field](proof/src/variable.rs) uses four-limb Montgomery
+arithmetic. The runner projects every wire and rechecks addition,
+multiplication and equality. An FFT round trip checks a diagnostic vector
+of wire values padded with zeros. Its reported first coefficient is
+cross-checked by [direct interpolation](tests/late.py). This diagnostic
+has no privacy role and is separate from the actual STARK traces. Order and disequality are checked on the exact inputs. This
 command reads the whole record. It supplies a functional reference for
 the [late-field experiment](BACKEND.md#late-choice-of-characteristic).
 
@@ -300,7 +307,7 @@ Build the optional proof executable with Cargo, and choose a No
 executable built by Rattle or Cargo.
 
 ```sh
-cargo build --release --locked --manifest-path proof/Cargo.toml
+cargo build --release --locked --manifest-path proof/Cargo.toml --features comparison
 bridge=proof/target/release/no-proof
 src=examples/pythagoras.no
 no --air 32 "$src" > triangle.air

@@ -66,11 +66,16 @@ shows the distinction between a transcript draw and a pinned prime.
 The current Winterfell and CUDA experiments use a fixed Goldilocks field.
 A cubic extension increases the challenge space and retains its characteristic.
 
+The default `no-replay` executable uses [runtime field arithmetic](proof/src/variable.rs)
+with 254-bit test primes. See [the integrated path](PROOFS.md#parallel-replay-and-narrow-arithmetic-proofs).
+The separate Python experiment checks both modulus sizes and a full coset
+extension. The comparison feature builds its Rust fixture generator.
+
 Run this independent [functional experiment](proof/bench/projection.py)
 from the repository root.
 
 ```sh
-cargo run --locked --release --manifest-path proof/Cargo.toml \
+cargo run --locked --release --manifest-path proof/Cargo.toml --features comparison \
   --example replay -- --freeze | python3 proof/bench/projection.py
 ```
 

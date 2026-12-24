@@ -9,7 +9,7 @@ pass. The timings below cover arithmetic and transforms separately.
 ## Replaying a shared tape
 
 ```sh
-cargo run --release --locked --manifest-path proof/Cargo.toml --example replay
+cargo run --release --locked --manifest-path proof/Cargo.toml --features comparison --example replay
 ```
 
 [The benchmark](proof/examples/replay.rs) uses the actual No word, integer
@@ -132,10 +132,10 @@ AVX2 nor GPU experiment is linked into the production prover.
 
 ```sh
 # Run these commands from the project root on Linux.
-taskset -c 2 cargo test --release --locked --manifest-path proof/Cargo.toml \
+taskset -c 2 cargo test --release --locked --manifest-path proof/Cargo.toml --features comparison \
   profile_stages -- --ignored --nocapture
 RUSTFLAGS="-Ctarget-cpu=native" CARGO_TARGET_DIR=proof/target/host-profile \
-  taskset -c 2 cargo test --release --locked --manifest-path proof/Cargo.toml \
+  taskset -c 2 cargo test --release --locked --manifest-path proof/Cargo.toml --features comparison \
   profile_stages -- --ignored --nocapture
 ```
 

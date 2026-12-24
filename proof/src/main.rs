@@ -322,7 +322,7 @@ fn main() {
         return;
     }
     if args[1] == "replay-air" {
-        if let Err(e) = natural::record::run(&args) {
+        if let Err(e) = natural::record::run(&args[2], &args[3]) {
             eprintln!("rejected: {e}");
             std::process::exit(1)
         }

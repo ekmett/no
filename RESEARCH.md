@@ -13,8 +13,9 @@ Run [the demo](demo.sh) from a checkout with Rust, Cargo and Bash.
 ./demo.sh
 ```
 
-The demo leaves the evidence, public plans, exact records and STARKs in a
-fresh directory. [Proofs](PROOFS.md) specifies each claim. All current proof
+The demo leaves evidence, public plans, exact records and a log of the
+transcript-selected 254-bit primes in a fresh directory. Optional
+`./demo.sh --comparison` also produces the fixed-field STARKs. [Proofs](PROOFS.md) specifies each claim. All current proof
 examples use public data. The code is experimental and has no security audit.
 
 ## The experiment that connects the project
@@ -47,7 +48,7 @@ example separates three identities that are easy to conflate.
 The [integrated arithmetic runner](proof/src/record.rs) currently checks a
 bounded scalar plan. It compares each gate's complete read set, including
 the claimed output, with the last accepted revision. Workers can check
-producer and consumer gates concurrently. The [tiled prover](proof/src/tiles.rs)
+producer and consumer gates concurrently. The optional [tiled prover](proof/src/tiles.rs)
 independently checks the same plan using public boundary values and
 fixed-field STARKs. They are two experiments on a common input. The STARK
 does not yet certify the transcript-selected-field execution.
@@ -156,7 +157,31 @@ It does not by itself reduce the total number of field elements committed.
 Include interpolation, coset evaluation, commitments, transcript turns,
 FRI and openings. Until then a GPU speedup is a kernel result.
 
-### 5. Formalize the connected path
+### 5. State a separate hiding theorem
+
+The current replay inputs, integer digest and public cut interface are
+intended for public data. A zero-knowledge variant needs hiding at each
+boundary. The integer commitment must hide low-entropy inputs. The
+arithmetic trace and auxiliary columns need fresh blinding. Every linkage
+and query transcript must be included in the leakage analysis.
+
+Padding and blinding have different jobs. Repeating a legal transition
+fills the unused part of a radix-two domain without adding entropy. One
+[standard technique](https://dev.risczero.com/proof-system/stark-by-hand)
+reserves random rows and gates the execution constraints off these rows.
+Choose the number of blinding rows before rounding up. Enforce the last
+real state, control the transition into the random region, include all
+shifted openings and check the degree and FRI budgets. Masking by a random
+multiple of the trace vanishing polynomial is another design with its own
+degree cost. In either design, opening a whole cut value in public defeats
+hiding of that value. Cache deterministic work separately from fresh masks.
+
+**Exit test.** Specify the public observation and simulator, including
+lengths and transcript challenges. Include the exactly-full trace case.
+Different proof bytes on two runs are useful for debugging randomness,
+but cannot establish zero knowledge.
+
+### 6. Formalize the connected path
 
 Start with equivalence between an executable reference and the optimized
 checker on a small, stable fragment. State theorems for substitution and

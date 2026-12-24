@@ -1,8 +1,29 @@
 //! Replay an exact assignment as immutable, independently checkable events.
 //! This is a full-data check. Only the separate tile commands produce STARKs.
-use super::{digits, Hash, RADIX};
+#[path = "variable.rs"]
+mod variable;
+use variable::{Element, Field};
+pub(super) const RADIX: u64 = 1 << 16;
+pub(super) fn digits(text: &str, n: usize) -> Result<Vec<u64>, String> {
+    if text.is_empty() || !text.bytes().all(|x| x.is_ascii_digit()) || text.len() > 160 {
+        return Err("invalid natural literal".into());
+    }
+    let mut v = vec![0; n];
+    for digit in text.bytes() {
+        let mut c = u64::from(digit - b'0');
+        for x in &mut v {
+            let y = *x * 10 + c;
+            *x = y % RADIX;
+            c = y / RADIX;
+        }
+        if c != 0 {
+            return Err("natural exceeds statement width".into());
+        }
+    }
+    Ok(v)
+}
+
 use std::{fs, thread};
-use winterfell::crypto::{Digest, Hasher};
 
 pub(super) struct Event {
     pub op: String,
@@ -138,7 +159,7 @@ impl Graph {
         Ok(v)
     }
     pub fn digest(&self) -> [u8; 32] {
-        Hash::hash(self.source.as_bytes()).as_bytes()
+        *blake3::hash(self.source.as_bytes()).as_bytes()
     }
     fn freeze(&self, values: &[Vec<u64>]) -> [u8; 32] {
         let mut payload = b"No/record/1".to_vec();
@@ -148,7 +169,7 @@ impl Graph {
                 payload.extend((x as u16).to_le_bytes());
             }
         }
-        Hash::hash(&payload).as_bytes()
+        *blake3::hash(&payload).as_bytes()
     }
 }
 
@@ -186,55 +207,20 @@ fn exact(e: &Event, words: &[Vec<u64>]) -> bool {
     }
 }
 
-fn power(mut x: u128, mut n: u64, q: u64) -> u64 {
-    let mut y = 1u128;
-    while n != 0 {
-        if n & 1 != 0 {
-            y = y * x % u128::from(q);
-        }
-        x = x * x % u128::from(q);
-        n >>= 1;
-    }
-    y as u64
-}
-
-// Functional test family only. A Proth certificate yields a root of order
-// 2^32. The sampled distribution is not a production security parameter.
-fn project(root: [u8; 32]) -> Result<u64, String> {
-    let mut seed = b"No/replay/proth64/1".to_vec();
-    seed.extend(root);
-    let pos = seed.len();
-    for index in 0u32..100000 {
-        seed.truncate(pos);
-        seed.extend(index.to_le_bytes());
-        let h = Hash::hash(&seed).as_bytes();
-        let k = u32::from_le_bytes(h[..4].try_into().unwrap()) | 0x80000001;
-        let q = (u64::from(k) << 32) + 1;
-        let a = u64::from_le_bytes(h[4..12].try_into().unwrap()) % (q - 3) + 2;
-        if power(a.into(), q / 2, q) == q - 1 {
-            return Ok(q);
-        }
-    }
-    Err("field selection exhausted".into())
-}
-
-fn residue(e: &Event, f: &[u64], q: u64) -> bool {
-    let a = u128::from(f[e.ids[0]]);
-    let b = u128::from(f[e.ids[1]]);
+fn residue(e: &Event, f: &[Element], q: &Field) -> bool {
+    let a = f[e.ids[0]];
+    let b = f[e.ids[1]];
     match e.op.as_str() {
-        "add" | "mul" => {
-            let v = if e.op == "add" { a + b } else { a * b };
-            v % u128::from(q) == u128::from(f[e.ids[2]])
-        }
+        "add" => q.add(a, b) == f[e.ids[2]],
+        "mul" => q.mul(a, b) == f[e.ids[2]],
         "eq" => a == b,
-        // Strict order and disequality were checked on exact inputs.
         _ => true,
     }
 }
 
-pub fn run(args: &[String]) -> Result<(), String> {
-    let graph = Graph::parse(fs::read_to_string(&args[2]).map_err(|e| e.to_string())?)?;
-    let records = fs::read_to_string(&args[3]).map_err(|e| e.to_string())?;
+pub fn run(plan_path: &str, records_path: &str) -> Result<(), String> {
+    let graph = Graph::parse(fs::read_to_string(plan_path).map_err(|e| e.to_string())?)?;
+    let records = fs::read_to_string(records_path).map_err(|e| e.to_string())?;
     if records.is_empty() {
         return Err("missing record".into());
     }
@@ -248,16 +234,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             .map(|s| digits(s, graph.bits / 16))
             .collect::<Result<Vec<_>, _>>()?;
         let root = graph.freeze(&words);
-        let q = project(root)?;
-        let f: Vec<u64> = words
-            .iter()
-            .map(|w| {
-                w.iter()
-                    .rev()
-                    .fold(0u128, |x, &n| ((x << 16) + u128::from(n)) % u128::from(q))
-                    as u64
-            })
-            .collect();
+        let field = Field::select(&root)?;
+        let f: Vec<_> = words.iter().map(|w| field.project(w)).collect();
+        let sample = field.roundtrip(&f)?;
+        let commitment: String = root.iter().map(|b| format!("{b:02x}")).collect();
         // Read sets include the recorded output. Only a fully checked
         // previous revision can justify skipping an exact calculation.
         let reused = parallel(&graph.events, jobs, |e| {
@@ -267,15 +247,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
             if !hit && !exact(e, &words) {
                 return Err(format!("incorrect {} at {:?}", e.op, e.ids));
             }
-            if !residue(e, &f, q) {
+            if !residue(e, &f, &field) {
                 return Err("field replay disagrees".into());
             }
             Ok(usize::from(hit))
         })?;
         reports.push(format!(
-            "checked revision {} q={} gates={} exact_reused={} chunks={}",
+            "checked revision {} q={} root={commitment} attempts={} coeff1={sample} gates={} exact_reused={} chunks={}",
             i + 1,
-            q,
+            field.modulus(),field.attempts,
             graph.events.len(),
             reused.iter().sum::<usize>(),
             graph

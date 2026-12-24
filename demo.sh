@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
 # A reproducible end-to-end run from the checkout. Inputs and boundary
-# values in this demo are public. Set NO and NO_PROOF to use built binaries.
+# values in this demo are public. Set NO and NO_REPLAY to use built binaries.
 set -euo pipefail
 cd "$(dirname "$0")"
 if [[ -z ${NO:-} ]]; then
   cargo build --release --locked
   NO=${CARGO_TARGET_DIR:-target}/release/no
 fi
-if [[ -z ${NO_PROOF:-} ]]; then
-  cargo build --release --locked --manifest-path proof/Cargo.toml
-  NO_PROOF=${CARGO_TARGET_DIR:-proof/target}/release/no-proof
+compare=false
+if [[ ${1:-} == --comparison ]]; then
+  compare=true
+  shift
+fi
+if [[ -z ${NO_REPLAY:-} ]]; then
+  cargo build --release --locked --manifest-path proof/Cargo.toml --bin no-replay
+  NO_REPLAY=${CARGO_TARGET_DIR:-proof/target}/release/no-replay
 fi
 base=${1:-artifacts}
 mkdir -p "$base"
@@ -26,11 +31,6 @@ echo "2. Draw from the remaining space and replay a selected term"
 goal=examples/swap.no
 "$NO" --luby 1 --proof "$goal" > "$out/swap.proof"
 "$NO" --verify-proof "$out/swap.proof" "$goal"
-"$NO" --term-air "$goal" > "$out/swap.air"
-"$NO" --term-witness "$out/swap.proof" "$goal" |
-  "$NO_PROOF" prove-term "$out/swap.air" "$out/swap.stark"
-"$NO_PROOF" verify-term "$out/swap.air" "$out/swap.stark"
-
 echo "3. Solve once and replay the frozen arithmetic record"
 source=examples/pythagoras.no
 "$NO" --air 256 "$source" > "$out/triangle.air"
@@ -38,8 +38,20 @@ source=examples/pythagoras.no
 # A different valid checkpoint assignment for the very same public plan.
 cat "$out/first.values" > "$out/revisions.values"
 printf '%s\n' '$values 15 20 625 225 400 625' '$values 15 20 625 225 400 625' >> "$out/revisions.values"
-"$NO_PROOF" replay-air "$out/triangle.air" "$out/revisions.values"
+"$NO_REPLAY" "$out/triangle.air" "$out/revisions.values" | tee "$out/replay.log"
+echo "Checked full records with late 254-bit field selection. This is public replay."
 
-echo "4. Prove the same bounded statement in fixed-field tiles"
+if ! "$compare"; then exit 0; fi
+echo "Optional comparison using fixed Goldilocks and public links"
+if [[ -z ${NO_PROOF:-} ]]; then
+  cargo build --release --locked --manifest-path proof/Cargo.toml --features comparison --bin no-proof
+  NO_PROOF=${CARGO_TARGET_DIR:-proof/target}/release/no-proof
+fi
+"$NO" --term-air "$goal" > "$out/swap.air"
+"$NO" --term-witness "$out/swap.proof" "$goal" |
+  "$NO_PROOF" prove-term "$out/swap.air" "$out/swap.stark"
+"$NO_PROOF" verify-term "$out/swap.air" "$out/swap.stark"
+
+
 "$NO_PROOF" prove-tiles "$out/triangle.air" "$out/triangle.tiles" < "$out/first.values"
 "$NO_PROOF" verify-tiles "$out/triangle.air" "$out/triangle.tiles"

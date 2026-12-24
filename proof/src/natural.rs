@@ -17,7 +17,7 @@ use winterfell::{
 };
 
 const LEN: usize = 32;
-const RADIX: u64 = 1 << 16;
+use record::{digits, RADIX};
 const LAST: usize = LEN - 2;
 
 #[derive(Clone, Copy)]
@@ -62,25 +62,6 @@ struct Plan {
     // Each checked register has an accumulator and a bit column.
     registers: Vec<(usize, usize)>,
     width: usize,
-}
-
-fn digits(text: &str, n: usize) -> Result<Vec<u64>, String> {
-    if text.is_empty() || !text.bytes().all(|x| x.is_ascii_digit()) || text.len() > 160 {
-        return Err("invalid natural literal".into());
-    }
-    let mut v = vec![0; n];
-    for digit in text.bytes() {
-        let mut c = u64::from(digit - b'0');
-        for x in &mut v {
-            let y = *x * 10 + c;
-            *x = y % RADIX;
-            c = y / RADIX;
-        }
-        if c != 0 {
-            return Err("natural exceeds statement width".into());
-        }
-    }
-    Ok(v)
 }
 
 impl Plan {

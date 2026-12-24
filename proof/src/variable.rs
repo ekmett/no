@@ -1,0 +1,227 @@
+//! Runtime Montgomery arithmetic for the experimental late-field replay.
+//! q = k * 2^128 + 1 with k odd and 126 bits. Elements stay below q.
+//! Variable-time operations on public test data. No hiding or succinctness.
+use sha3::{
+    digest::{ExtendableOutput, Update, XofReader},
+    Shake256,
+};
+
+type Limbs = [u64; 4];
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Element(Limbs);
+
+pub struct Field {
+    q: Limbs,
+    r2: Limbs,
+    one: Element,
+    root: Element,
+    pub attempts: u32,
+}
+const ZERO: Element = Element([0; 4]);
+
+fn sub(a: Limbs, b: Limbs) -> (Limbs, bool) {
+    let mut c = [0; 4];
+    let mut borrow = false;
+    for i in 0..4 {
+        let (v, b1) = a[i].overflowing_sub(b[i]);
+        let (v, b2) = v.overflowing_sub(u64::from(borrow));
+        c[i] = v;
+        borrow = b1 || b2;
+    }
+    (c, borrow)
+}
+fn plus(a: Limbs, b: Limbs) -> Limbs {
+    let mut c = [0; 4];
+    let mut carry = 0u128;
+    for i in 0..4 {
+        let v = u128::from(a[i]) + u128::from(b[i]) + carry;
+        c[i] = v as u64;
+        carry = v >> 64;
+    }
+    c
+}
+fn canonical(a: Limbs, q: Limbs) -> Limbs {
+    let (z, borrow) = sub(a, q);
+    if borrow {
+        a
+    } else {
+        z
+    }
+}
+fn accumulate(t: &mut [u64], x: u64, b: Limbs) {
+    let mut carry = 0u128;
+    for i in 0..4 {
+        let v = u128::from(t[i]) + u128::from(x) * u128::from(b[i]) + carry;
+        t[i] = v as u64;
+        carry = v >> 64;
+    }
+    for word in &mut t[4..] {
+        if carry == 0 {
+            return;
+        }
+        let v = u128::from(*word) + carry;
+        *word = v as u64;
+        carry = v >> 64;
+    }
+    debug_assert_eq!(carry, 0);
+}
+fn mont(a: Limbs, b: Limbs, q: Limbs) -> Limbs {
+    let mut t = [0; 9];
+    for i in 0..4 {
+        accumulate(&mut t[i..], a[i], b);
+    }
+    // q[0]=1, so -t[i] cancels the low limb at each reduction step.
+    for i in 0..4 {
+        let m = t[i].wrapping_neg();
+        accumulate(&mut t[i..], m, q);
+        debug_assert_eq!(t[i], 0);
+    }
+    debug_assert_eq!(t[8], 0);
+    canonical([t[4], t[5], t[6], t[7]], q)
+}
+
+impl Field {
+    pub fn select(commitment: &[u8; 32]) -> Result<Self, String> {
+        for counter in 0u32..100000 {
+            let mut h = Shake256::default();
+            h.update(b"No/projection/254/v1");
+            h.update(commitment);
+            h.update(&counter.to_le_bytes());
+            let mut bytes = [0; 32];
+            h.finalize_xof().read(&mut bytes);
+            let k = (u128::from_le_bytes(bytes[..16].try_into().unwrap()) & ((1 << 126) - 1))
+                | (1 << 125)
+                | 1;
+            let a = u128::from_le_bytes(bytes[16..].try_into().unwrap());
+            if a < 2 {
+                continue;
+            }
+            let q = [1, 0, k as u64, (k >> 64) as u64];
+            let mut r = [1, 0, 0, 0];
+            for _ in 0..256 {
+                r = canonical(plus(r, r), q);
+            }
+            let mut r2 = r;
+            for _ in 0..256 {
+                r2 = canonical(plus(r2, r2), q);
+            }
+            let mut f = Self {
+                q,
+                r2,
+                one: Element(r),
+                root: ZERO,
+                attempts: counter + 1,
+            };
+            let base = f.encode(a);
+            let w = f.pow(base, k);
+            let mut test = w;
+            for _ in 0..127 {
+                test = f.mul(test, test);
+            }
+            // Proth's criterion. The same witness establishes that w
+            // has order exactly 2^128, so every smaller radix-2 root follows.
+            if f.add(test, f.one) == ZERO {
+                f.root = w;
+                return Ok(f);
+            }
+        }
+        Err("prime selection exhausted".into())
+    }
+    pub fn modulus(&self) -> String {
+        hex(self.q)
+    }
+    fn encode(&self, x: u128) -> Element {
+        Element(mont([x as u64, (x >> 64) as u64, 0, 0], self.r2, self.q))
+    }
+    pub fn project(&self, digits: &[u64]) -> Element {
+        let radix = self.encode(65536);
+        digits.iter().rev().fold(ZERO, |a, &d| {
+            self.add(self.mul(a, radix), self.encode(d.into()))
+        })
+    }
+    pub fn add(&self, a: Element, b: Element) -> Element {
+        Element(canonical(plus(a.0, b.0), self.q))
+    }
+    fn sub(&self, a: Element, b: Element) -> Element {
+        let (r, borrow) = sub(a.0, b.0);
+        Element(if borrow { plus(r, self.q) } else { r })
+    }
+    pub fn mul(&self, a: Element, b: Element) -> Element {
+        Element(mont(a.0, b.0, self.q))
+    }
+    fn pow(&self, mut a: Element, mut k: u128) -> Element {
+        let mut v = self.one;
+        while k > 0 {
+            if k & 1 == 1 {
+                v = self.mul(v, a)
+            }
+            a = self.mul(a, a);
+            k >>= 1;
+        }
+        v
+    }
+    fn fft(&self, a: &mut [Element], inverse: bool) {
+        let n = a.len();
+        assert!(n.is_power_of_two() && n >= 2);
+        let mut w = self.root;
+        for _ in n.ilog2()..128 {
+            w = self.mul(w, w);
+        }
+        if inverse {
+            w = self.pow(w, (n - 1) as u128);
+        }
+        for i in 0..n {
+            let j = i.reverse_bits() >> (usize::BITS - n.ilog2());
+            if i < j {
+                a.swap(i, j)
+            }
+        }
+        let mut size = 2;
+        while size <= n {
+            let step = self.pow(w, (n / size) as u128);
+            for block in a.chunks_exact_mut(size) {
+                let mut tw = self.one;
+                for j in 0..size / 2 {
+                    let x = block[j];
+                    let y = self.mul(block[j + size / 2], tw);
+                    block[j] = self.add(x, y);
+                    block[j + size / 2] = self.sub(x, y);
+                    tw = self.mul(tw, step);
+                }
+            }
+            size *= 2;
+        }
+        if inverse {
+            // 1/2 mod q = (q+1)/2.
+            let half = Element(mont(
+                [
+                    1,
+                    self.q[2] << 63,
+                    (self.q[2] >> 1) | (self.q[3] << 63),
+                    self.q[3] >> 1,
+                ],
+                self.r2,
+                self.q,
+            ));
+            let scale = self.pow(half, u128::from(n.ilog2()));
+            for x in a {
+                *x = self.mul(*x, scale)
+            }
+        }
+    }
+    pub fn roundtrip(&self, input: &[Element]) -> Result<String, String> {
+        let mut a = input.to_vec();
+        a.resize(input.len().next_power_of_two().max(2), ZERO);
+        self.fft(&mut a, true);
+        let sample = hex(mont(a[1].0, [1, 0, 0, 0], self.q));
+        self.fft(&mut a, false);
+        if a[..input.len()] != *input || a[input.len()..].iter().any(|x| *x != ZERO) {
+            return Err("projection FFT round trip failed".into());
+        }
+        Ok(sample)
+    }
+}
+fn hex(limbs: Limbs) -> String {
+    let [a, b, c, d] = limbs;
+    format!("0x{d:016x}{c:016x}{b:016x}{a:016x}")
+}

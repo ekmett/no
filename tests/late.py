@@ -1,0 +1,80 @@
+"""Independent big-integer oracle for the public, late-field replay command."""
+from hashlib import shake_256
+from pathlib import Path
+import os
+import random
+import subprocess
+import sys
+import tempfile
+
+no, replay = [Path(arg).resolve() for arg in sys.argv[1:]]
+sample = Path(__file__).resolve().parents[1]/"examples"/"pythagoras.no"
+rng = random.Random(0x5151)
+
+
+def run(path, records, jobs=1, bad=False):
+    p = subprocess.run([replay,path,records],env={**os.environ,"NO_JOBS":str(jobs)},
+                       capture_output=True, text=True, timeout=45)
+    if bad:
+        assert p.returncode == 1 and not p.stdout, (p.returncode,p.stdout,p.stderr)
+    else:
+        assert p.returncode == 0,p.stderr
+    return [dict(x.split("=",1) for x in line.split() if "=" in x)
+            for line in p.stdout.splitlines()]
+
+
+def check(row, wires):
+    root=bytes.fromhex(row["root"])
+    nonce=int(row["attempts"])
+    for index in range(nonce):
+        data=shake_256(b"No/projection/254/v1"+root+index.to_bytes(4,"little")).digest(32)
+        k=(int.from_bytes(data[:16],"little")&((1<<126)-1)) | (1<<125) | 1
+        q=(k<<128)+1
+        a=int.from_bytes(data[16:],"little")
+        passes=a>=2 and pow(a,(q-1)//2,q)==q-1
+        assert passes==(index==nonce-1)
+    assert int(row["q"],0)==q and q.bit_length()==254
+    # Compute the first nonconstant coefficient by the definition of
+    # interpolation, independently of the Rust butterfly implementation.
+    n=1<<max(1,(len(wires)-1).bit_length())
+    inverse=pow(a,-((q-1)//n),q)
+    coeff=sum(x*pow(inverse,i,q) for i,x in enumerate(wires))*pow(n,-1,q)%q
+    assert int(row["coeff1"],0)==coeff
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    plan=Path(tmp)/"plan"
+    records=Path(tmp)/"input"
+    plan.write_bytes(subprocess.check_output([no,"--air","256",sample]))
+    first=subprocess.check_output([no,"--air-witness","256",sample])
+    other=b"$values 15 20 625 225 400 625\n"
+    records.write_bytes(first+other+other)
+    rows=run(plan,records)
+    parallel=run(plan,records,jobs=4)
+    for a,b in zip(rows,parallel,strict=True):
+        a.pop("chunks")
+        b.pop("chunks")
+        assert a==b
+    check(rows[0],[7,24,25,1,24,625,49,576,625])
+    check(rows[1],[15,20,25,1,24,625,225,400,625])
+    assert rows[0]["q"]!=rows[1]["q"]==rows[2]["q"]
+    assert [x["exact_reused"] for x in rows]==["0","2","10"]
+    records.write_bytes(first+other.replace(b" 225 ",b" 224 "))
+    run(plan,records,bad=True)
+
+    plan.write_text("CLANK-NAT-1 512\nv\nv\nv\nv\nv\nmul 0 1 2\nadd 2 3 4\n")
+    vectors=[]
+    for size in [1,32,63,64,127,128,129,191,192,253,254,255,256]:
+        for i in range(2):
+            a=(1<<size)-1 if i==0 else rng.getrandbits(size)
+            b=rng.getrandbits(size)
+            c=rng.getrandbits(253)
+            vectors.append([a,b,a*b,c,a*b+c])
+    records.write_text("".join("$values "+" ".join(map(str,v))+"\n" for v in vectors))
+    results=run(plan,records)
+    for row,values in zip(results,vectors,strict=True):
+        check(row,values)
+    changed=plan.read_text().replace("mul 0 1","mul 1 0")
+    plan.write_text(changed)
+    assert run(plan,records)[0]["root"]!=results[0]["root"]
+print("Late field: 28 independent prime and Fourier checks, exact rejection, parallel replay and plan binding")

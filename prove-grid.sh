@@ -9,7 +9,7 @@ mkdir -p "$out"
 proof="$out/sudoku.stark"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-cargo build --locked --release --manifest-path proof/Cargo.toml
+cargo build --locked --release --manifest-path proof/Cargo.toml --features comparison
 bridge=${CARGO_TARGET_DIR:-proof/target}/release/no-proof
 "$solver" "$source_file" >"$tmp/answer"
 "$bridge" prove examples/sudoku.clues "$proof" <"$tmp/answer"

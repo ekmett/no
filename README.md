@@ -18,9 +18,10 @@ twelve = sq 12.
 ## Start here
 
 Run `./demo.sh` from the checkout with Cargo, stable Rust and Bash.
-It builds both executables, checks a vector example, draws a proof term,
-replays a changing arithmetic record and verifies a bundle of narrow
-STARKs. It prints the location of its outputs. To use an existing Rattle
+It builds `no` and `no-replay`, checks a vector example, draws a proof term,
+and replays a changing arithmetic record. A 254-bit prime is selected
+after freezing each record. This is a public, full-data experiment.
+The demo prints the location of its outputs. To use an existing Rattle
 build, set `NO=bazel-bin/no`.
 
 The [research program](RESEARCH.md) explains how these pieces connect,
@@ -37,7 +38,8 @@ Choose either Cargo or Rattle to build No.
 | Cargo | Stable Rust with Cargo on macOS or Linux |
 | Rattle | x86-64 Linux, [Rattle](https://github.com/anthropics/rattle) and its toolchain, Bazelisk installed as `bazel` |
 | Tests | Python 3.10 or later and either build |
-| Optional STARK backends | Bash, Cargo, Winterfell 0.13.1 and the dependencies in [proof/Cargo.lock](proof/Cargo.lock) |
+| Late-field replay | Cargo and the dependencies in [proof/Cargo.lock](proof/Cargo.lock) |
+| Optional fixed-field comparisons | Bash, Cargo, Winterfell 0.13.1 and the dependencies in [proof/Cargo.lock](proof/Cargo.lock) |
 
 ## Build
 
@@ -95,8 +97,10 @@ tests. Try a quick fix on `identity : nat -o nat = _.` to synthesize a body.
 
 ```sh
 ./test.sh "$no"
-# Add the optional proof suites
 cargo build --release --locked --manifest-path proof/Cargo.toml
+python3 tests/late.py "$no" proof/target/release/no-replay
+# Optional fixed-field comparisons
+cargo build --release --locked --manifest-path proof/Cargo.toml --features comparison
 ./test.sh "$no" proof/target/release/no-proof
 ```
 
@@ -113,7 +117,13 @@ check the transpose term, run
 "$no" --verify-proof transpose.proof examples/transpose.no
 ```
 
-## Optional Sudoku STARK
+## Optional fixed-field comparisons
+
+Run `./demo.sh --comparison` to add the Winterfell proof of additive
+inhabitation and the linked arithmetic tiles. These comparison proofs
+use Goldilocks independently of the sampled replay prime.
+
+### Sudoku STARK
 
 Use public inputs. The fixed Sudoku AIR checks the clues and grid rules.
 The proof exposes witness information. The script builds the Rust prover,
@@ -123,7 +133,7 @@ verifies a generated proof and checks that a changed clue causes rejection.
 ./prove-grid.sh "$no"
 ./prove-grid.sh "$no" artifacts/list examples/list-sudoku.no
 ./prove-grid.sh "$no" artifacts/vector examples/vector-sudoku.no
-cargo run --release --locked --manifest-path proof/Cargo.toml -- verify examples/sudoku.clues artifacts/sudoku.stark
+cargo run --release --locked --manifest-path proof/Cargo.toml --features comparison --bin no-proof -- verify examples/sudoku.clues artifacts/sudoku.stark
 ```
 
 ## Acknowledgments

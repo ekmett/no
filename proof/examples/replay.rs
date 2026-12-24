@@ -1,6 +1,6 @@
 //! Compare reducing retained exact values, replaying a frozen arithmetic
 //! tape after field selection, and evaluating the product algebra up front.
-//! Run with cargo run --release --locked --manifest-path proof/Cargo.toml --example replay
+//! Run with cargo run --release --locked --manifest-path proof/Cargo.toml --features comparison --example replay
 use std::{hint::black_box, time::Instant};
 use winterfell::math::{fields::f64::BaseElement as F, FieldElement};
 

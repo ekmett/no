@@ -2,9 +2,40 @@
 name = "no-proof"
 version = "0.1.0"
 edition = "2021"
+default-run = "no-replay"
+
+[features]
+comparison = ["dep:winterfell"]
 
 [dependencies]
-winterfell = "=0.13.1"
+blake3 = { version = "=1.8.9", default-features = false }
+sha3 = { version = "=0.10.9", default-features = false }
+winterfell = { version = "=0.13.1", optional = true }
+
+[[bin]]
+name = "no-replay"
+path = "src/replay.rs"
+
+[[bin]]
+name = "no-proof"
+path = "src/main.rs"
+required-features = ["comparison"]
+
+[[example]]
+name = "replay"
+required-features = ["comparison"]
+
+[[example]]
+name = "butterfly"
+required-features = ["comparison"]
+
+[[example]]
+name = "lde"
+required-features = ["comparison"]
+
+[[example]]
+name = "compressed"
+required-features = ["comparison"]
 
 [dev-dependencies]
-tracing-core = {version = "=0.1.37", default-features = false}
+tracing-core = { version = "=0.1.37", default-features = false }

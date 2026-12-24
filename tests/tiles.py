@@ -48,8 +48,8 @@ with tempfile.TemporaryDirectory() as tmp:
     rows.write_bytes(one+two+two)
     check=call(prover,"replay-air",plan,rows).decode().splitlines()
     assert [line.split("exact_reused=")[1].split()[0] for line in check]==["0","2","10"]
-    qs=[int(line.split("q=")[1].split()[0]) for line in check]
-    assert qs[0]!=qs[1]==qs[2] and all(q%(1<<32)==1 for q in qs)
+    qs=[int(line.split("q=")[1].split()[0],0) for line in check]
+    assert qs[0]!=qs[1]==qs[2] and all(q.bit_length()==254 and q%(1<<128)==1 for q in qs)
     serial=call(prover,"replay-air",plan,rows,jobs=1).decode().splitlines()
     assert [s.split(" chunks=")[0] for s in serial]==[s.split(" chunks=")[0] for s in check]
     for bad in (one.replace(b" 49 ",b" 51 "),one.replace(b" 7 ",b" -7 "),b"$values 1",one+b" 1"):
