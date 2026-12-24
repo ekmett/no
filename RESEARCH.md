@@ -82,9 +82,11 @@ both direct checking and certificate replay.
 The [scoped object fragment](formal/Core.lean) admits weakening and
 substitution of terms and types. It includes impredicative quantification
 and small elimination of a hidden type. Its propositional interpretation
-rules out closed inhabitants of `Void` and `LT 1 0`. Next extend this result
-to term-indexed families, account for conversion by normalization and
-prove subject reduction. The [executable quantitative model](formal/Quantitative.lean)
+rules out closed inhabitants of `Void` and `LT 1 0`. An [indexed
+fragment](formal/README.md#natural-quantification) now covers natural
+products and bounded counterexamples. Next combine arbitrary type and
+term dependencies, account for conversion by normalization and prove
+subject reduction. The [executable quantitative model](formal/Quantitative.lean)
 derives a usage flow from the evidence and checks the residual. Relate
 its linear slots to the implementation's stable levels and connect
 the serialized proof format to explicit evidence. Check positivity,

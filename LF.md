@@ -559,7 +559,10 @@ The checker instantiates the body at 10 and checks negative evidence for
 checks closed `LT` and `NE` comparisons, their conjunctions and their refutations over exact naturals.
 `%find` tries natural literals from zero through an inclusive machine-sized
 bound, then submits a successful candidate to the checker. Exhaustion is
-unresolved and never counts as evidence.
+unresolved and never counts as evidence. The [Lean search proof](formal/Find.lean)
+distinguishes the least counterexample found by the producer from the
+single false instance required for replay. Its [indexed fragment](formal/README.md#natural-quantification)
+keeps type-level occurrences separate from live uses of a natural.
 
 ### Consuming a counterexample
 

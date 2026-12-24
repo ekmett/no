@@ -63,6 +63,34 @@ For a separate Rattle host, run `lake build Quantitative` and
 `lake env lean --run UsageCases.lean` in this directory and supply the
 second command's output to `python3 tests/usage.py bazel-bin/no --stdin`.
 
+### Natural quantification
+
+[Index.lean](Index.lean) gives natural expressions their own de Bruijn
+stack. It proves that weakening and instantiation commute with evaluation,
+including underneath another natural binder. [Indexed.lean](Indexed.lean)
+checks proof annotations for natural products and indexed predicates
+with a propositional interpretation. Closed certificates from the
+impredicative core can appear at base types. This is a restricted
+combination. It does not allow arbitrary substitution of indexed
+families for the core's quantified type variables.
+
+[IndexedUsage.lean](IndexedUsage.lean) interleaves the two sorts of
+binder for resource checking. It contains worked examples corresponding
+to [dependent application](../examples/dependent.no),
+[unpacking](../examples/tensor.no) and [refutation](../examples/refute.no).
+The [bounded search result](Find.lean) proves that the first false
+instance yields accepted evidence at its own index, and that an
+exhausted interval has only true instances. The statement is limited
+to that interval. The verifier of a proposed counterexample need not
+establish minimality.
+
+Run `python3 tests/indexed.py target/release/no` for 432 comparisons with
+the implementation. The corpus uses all three grades, closed comparisons,
+conjunctions and refutations, including exact values beyond 256 bits.
+For a separate host, pass the output of
+`lake env lean --run FindCases.lean` in this directory to
+`python3 tests/indexed.py bazel-bin/no --stdin`.
+
 ### Executable integer checker
 
 Build with `cd formal && lake build no-check`. Run the resulting
@@ -213,6 +241,9 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Projection.residual_bound](Projection.lean) | Bounded unsigned wires give signed equality, sum and product residuals of the stated sizes. | [Projection bounds](../SOUNDNESS.md) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/variable.rs) |
 | [No.Lowering.compile_iff](Lowering.lean) | The emitted gate plan and resolved scalar clauses have the same bounded assignments. | [Clause expansion](../src/air.rs) |
+| [No.Index.instantiate](Index.lean) | Instantiating an indexed proposition substitutes the actual natural into its meaning. | [Substitution](../src/lf.rs) |
+| [No.Index.verified and refutes_fiber](IndexedUsage.lean) | Accepted evidence is sound under a valid context. A checked counterexample refutes its own instance. | [Counterexamples](../examples/refute.no) |
+| [No.Index.least and exhausted](Find.lean) | Successful bounded search returns the least false natural instance. Exhaustion certifies only the scanned range. | [Search comparisons](../tests/indexed.py) |
 | [No.Scalar.validated_iff and frequent_decide](Scalar.lean) | For a checked lowering and a prepared assignment, exact replay is equivalent to intermediate coherence and ground LF inhabitation. The nested counting criterion implies `decide`. | [Scalar compilation](../src/jit.rs) |
 | [No.Judgment.iff_record and frequent_to_decide](Judgment.lean) | Logical inhabitation coincides with a bounded completion for the specific triangle family. The sampled counting criterion implies a checked ground decision in the core. | [One source definition](../examples/pythagoras.no) |
 | [No.Triangle.checked_iff and wrong_pair_count](Triangle.lean) | Characterization of both solutions and the deterministic projection bound for a fixed invalid record. | [Triangle exports](TrianglePlans.lean) |
