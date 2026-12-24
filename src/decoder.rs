@@ -275,6 +275,7 @@ pub fn walk(
     p: &mut Pool,
     budget: usize,
     proof: bool,
+    mut check: Option<&mut crate::lf::Kernel>,
 ) -> Result<String, String> {
     if proof && q.all {
         return Err("bit proof expects a single-answer query".to_string());
@@ -289,7 +290,14 @@ pub fn walk(
         proof.then_some("%check "),
         |d, p, left| {
             let before = *left;
-            let result = solver::probe(program, q, p, d, &mut cache, left, proof);
+            let output = if proof {
+                solver::Output::Proof
+            } else if let Some(k) = check.as_deref_mut() {
+                solver::Output::Checked(k)
+            } else {
+                solver::Output::Search
+            };
+            let result = solver::probe(program, q, p, d, &mut cache, left, output);
             steps += before - *left;
             result
         },

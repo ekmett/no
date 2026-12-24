@@ -1343,6 +1343,44 @@ impl Parser {
     }
 }
 
+fn query_evidence(
+    proof: &mut Parser,
+    k: &mut Kernel,
+    q: &crate::frontend::Query,
+) -> Result<(), String> {
+    proof.expect("%check")?;
+    let v = proof.expr(k)?;
+    proof.expect(":")?;
+    let claim = proof.expr(k)?;
+    proof.expect(".")?;
+    let goal = proof.elaborate(k, claim, None)?;
+    k.check_closed(goal, TYPE, false)?;
+    q.matches_claim(k, goal)?;
+    let term = proof.elaborate(k, v, Some(goal))?;
+    k.check_closed(term, goal, true)?;
+    Ok(())
+}
+
+// Normal typed answers are evidence too, including each enumerated
+// derivation. Computed query arguments have already been evaluated by
+// the solver. Certificate replay additionally requires a source pattern.
+pub fn check_answer(k: &mut Kernel, q: &crate::frontend::Query, text: &str) -> Result<(), String> {
+    let mut left = 1_000_000;
+    let result = k.trial(&mut left, |k| {
+        let mut proof = Parser::new(text)?;
+        proof.generated = true;
+        query_evidence(&mut proof, k, q)?;
+        if !proof.peek().is_empty() {
+            return Err("extra answer material".into());
+        }
+        Ok(String::new())
+    })?;
+    if !result.is_empty() {
+        return Err("LF answer budget exhausted".into());
+    }
+    Ok(())
+}
+
 // Replay in a fresh arena. There is no solver, specialization or synthesis
 // on this path. All assignments must precede the ground query proofs.
 pub fn replay(
@@ -1371,16 +1409,10 @@ pub fn replay(
         if q.all {
             return Err("an answer cannot establish exhaustive enumeration".to_string());
         }
-        proof.expect("%check")?;
-        let v = proof.expr(&mut k)?;
-        proof.expect(":")?;
-        let claim = proof.expr(&mut k)?;
-        proof.expect(".")?;
-        let goal = proof.elaborate(&mut k, claim, None)?;
-        k.check_closed(goal, TYPE, false)?;
-        q.matches_claim(&mut k, goal)?;
-        let term = proof.elaborate(&mut k, v, Some(goal))?;
-        k.check_closed(term, goal, true)?;
+        if !q.setup.is_empty() {
+            return Err("LF replay requires a query without computed arguments".to_string());
+        }
+        query_evidence(&mut proof, &mut k, q)?;
         total += 1;
     }
     if !proof.peek().is_empty() {

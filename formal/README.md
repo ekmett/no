@@ -109,6 +109,7 @@ a proof of the low-degree protocol and its commitment assumptions.
 | [No.Kernel.no_large_elimination](Kernel.lean) | In either phase, no modeled rule other than application can return `type` itself. | [Replay tests](../tests/replay.py) |
 | [No.Core.Has.substTy](Core.lean) | Simultaneous type substitution preserves typing under impredicative binders. | [Type parameters](../LF.md#eliminator-result-sorts) |
 | [No.Core.Has.weaken and Has.subst](Core.lean) | Term weakening and capture-avoiding substitution preserve typing. | [Kernel rewriting](../src/lf.rs) |
+| [No.Core.walk_fixed, closed_subst and closed_shift](Scope.lean) | A binder traversal protecting all loose variables is the identity. In particular substitution and shifting can reuse closed core terms. The Rust implementation additionally deals with unresolved symbols. | [Scope cache](../src/lf.rs) |
 | [No.Core.unpack_hide](Core.lean) | With the typing premises of a hidden package and handler, the unpack and its principal reduct have the same outer result type. | [Small projection](../tests/lf.py) |
 | [No.Core.Has.sound](Core.lean) | Every derivation in a valid context has a true interpretation. In particular there are no closed inhabitants of `Void` or `LT 1 0`. | [Negative tests](../tests/consistency.py) and [positive examples](../tests/lf.py) |
 | [No.Usage.balance, binder_once and agree](Usage.lean) | All paths of an accepted flow have the same counts, with one use per discharged linear binder. | [Residual checking](../src/lf.rs) |

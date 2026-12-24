@@ -65,6 +65,19 @@ assert run(sig+fact+"%rule choose : pick ?n -> chosen ?n. %query chosen _.")==["
 run("map : type. %query map [] 0 [].", "undefined relation map")
 assert run("map : type. x : map. %query map.",flags=("--proof",))==["%check x : map."]
 
+# First-order unification alone accepts 7 at abstract type A. Check
+# the actual LF judgment before reporting even a search-only display.
+abstract = "A : type. x : A. q : A -> type. make : pi (0 z : A). q z. "
+for flags in [(), ("--draw",), ("--bits","0"), ("--witness",)]:
+    run(abstract + "%query q 7.", "expected A, inferred nat", flags=flags)
+run(abstract + "%query all q 7.", "expected A, inferred nat")
+run(abstract + "%query all q 7.", "expected A, inferred nat", flags=("--draw",))
+assert run(abstract+"%query q x.")==["q x"]
+wide=2**320+11
+typed="p : nat -> type. make : pi (0 x : nat). p x. "
+assert run(typed+f"%query p ({wide}+1). %query p {wide}.")==[f"p {wide+1}",f"p {wide}"]
+run(typed+"%query p (1+2).","computed arguments",flags=("--proof",))
+
 lists = """%use lists.
 claim : list nat -> type.
 keep : claim [1,2].

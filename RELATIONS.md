@@ -12,8 +12,10 @@ twelve = sq 12.
 %query square _ 144.
 ```
 
-The query prints `square 12 144`. Run with `--proof` to reconstruct and
-check evidence. A successful run prints a command you can replay after the
+The query prints `square 12 144`. Ordinary search on a declared LF
+predicate reconstructs and checks evidence before printing each answer,
+including enumeration and decoded draws. Run with `--proof` to export
+the evidence and replay it against the original source in a fresh kernel. A successful run prints a command you can replay after the
 declarations.
 
 ```
@@ -27,6 +29,14 @@ resolve to a nonnegative integer. The solver can invert multiplication by
 a known factor and find a nonnegative square root. The checker validates
 the result against the declared type. Higher-order LF terms remain
 available for explicit checking.
+
+Search can unify a query with a constructor even when the input has the
+wrong type. For example a constructor of `q X` with `X : A` cannot
+justify `q 7` for an abstract type `A`. The checker rejects such a result.
+Computed query arguments are evaluated by the solver before the resulting
+ground judgment is checked. Standalone certificate replay currently
+requires a query with no such computations. A search-only predicate has
+no corresponding LF judgment and its answers carry no proof claim.
 
 ## Sudoku three ways
 

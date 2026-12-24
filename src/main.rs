@@ -407,14 +407,19 @@ fn run() -> Result<(), String> {
         anf::dump(&program, &kernel.pool);
         return Ok(());
     }
+    // Preserve the signature's interned numeric prefix. Search and kernel
+    // trials can extend and rewind their own pools independently.
+    let mut search_pool = kernel.pool.clone();
     if let Some(mode) = walk {
+        let typed = program.queries[0].typed(&kernel);
         let result = decoder::walk(
             &mode,
             &program,
             &program.queries[0],
-            &mut kernel.pool,
+            &mut search_pool,
             budget,
             reconstruct,
+            typed.then_some(&mut kernel),
         )?;
         if reconstruct {
             if !result.starts_with("%check ") {
@@ -432,15 +437,16 @@ fn run() -> Result<(), String> {
         if certify && q.all {
             return Err("proof output expects a single answer per query".to_string());
         }
-        let answer = solver::solve(
-            &program,
-            q,
-            &mut kernel.pool,
-            witness,
-            certify,
-            reconstruct,
-            budget,
-        )?;
+        let output = if reconstruct {
+            solver::Output::Proof
+        } else if certify {
+            solver::Output::Certify
+        } else if q.typed(&kernel) {
+            solver::Output::Checked(&mut kernel)
+        } else {
+            solver::Output::Search
+        };
+        let answer = solver::solve(&program, q, &mut search_pool, witness, output, budget)?;
         if certify {
             certificates.push_str(&answer);
         } else {

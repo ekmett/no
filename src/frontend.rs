@@ -216,10 +216,10 @@ impl Program {
 // Check that the certificate instantiates the original query. Ground
 // arguments, constructor names, and repeated variables are all significant.
 impl Query {
+    pub fn typed(&self, k: &Kernel) -> bool {
+        matches!(&self.nodes[self.root],Term::Call(name,_) if k.declared(name))
+    }
     pub fn matches_claim(&self, k: &mut Kernel, goal: Id) -> Result<(), String> {
-        if !self.setup.is_empty() {
-            return Err("LF replay requires a query without computed arguments".to_string());
-        }
         let mut bound = HashMap::new();
         let mut stack = vec![(self.root, goal)];
         while let Some((pattern, value)) = stack.pop() {

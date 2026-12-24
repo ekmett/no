@@ -111,11 +111,13 @@ impl Word {
     }
 }
 
+#[derive(Clone)]
 struct Big {
     negative: bool,
     value: Nat,
     next: Option<usize>,
 }
+#[derive(Clone)]
 pub struct Pool {
     values: Vec<Big>,
     buckets: HashMap<u64, usize>,

@@ -221,8 +221,7 @@ pub fn compile(
         &flat,
         pool,
         false,
-        false,
-        false,
+        solver::Output::Search,
         budget,
     )?;
     if !answer.starts_with("$values ") {

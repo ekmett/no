@@ -5,7 +5,7 @@ mod db;
 use crate::anf::arithmetic;
 use crate::decoder::Decoder;
 use crate::frontend::{Clause, Id, Program, Query, Term};
-use crate::lf::Binder;
+use crate::lf::{Binder, Kernel};
 use crate::number::{one, zero, Pool, Word};
 pub use checkpoint::Cache;
 use checkpoint::Choice;
@@ -1099,23 +1099,22 @@ impl State {
     }
 }
 
+pub enum Output<'a> {
+    Search,
+    Checked(&'a mut Kernel),
+    Proof,
+    Certify,
+}
+
 pub fn solve(
     prog: &Program,
     query: &Query,
     p: &mut Pool,
     witness: bool,
-    certify: bool,
-    reconstruct: bool,
+    output: Output<'_>,
     mut budget: usize,
 ) -> Result<String, String> {
-    drive(
-        prog,
-        query,
-        p,
-        (witness, certify, reconstruct),
-        None,
-        &mut budget,
-    )
+    drive(prog, query, p, witness, output, None, &mut budget)
 }
 
 pub fn probe(
@@ -1125,26 +1124,21 @@ pub fn probe(
     d: &mut Decoder,
     cache: &mut Cache,
     budget: &mut usize,
-    reconstruct: bool,
+    output: Output<'_>,
 ) -> Result<String, String> {
-    drive(
-        prog,
-        query,
-        p,
-        (false, false, reconstruct),
-        Some((d, cache)),
-        budget,
-    )
+    drive(prog, query, p, false, output, Some((d, cache)), budget)
 }
 fn drive(
     prog: &Program,
     query: &Query,
     p: &mut Pool,
-    flags: (bool, bool, bool),
+    witness: bool,
+    mut output: Output<'_>,
     mut decoder: Option<(&mut Decoder, &mut Cache)>,
     budget: &mut usize,
 ) -> Result<String, String> {
-    let (witness, certify, reconstruct) = flags;
+    let certify = matches!(output, Output::Certify | Output::Proof);
+    let reconstruct = matches!(output, Output::Checked(_) | Output::Proof);
     let resume = if let Some((d, cache)) = &mut decoder {
         let start = cache.start(prog, p, d);
         if d.pending != 0 {
@@ -1188,7 +1182,7 @@ fn drive(
         }
         loop {
             if *budget == 0 || s.heap.len() > 2_000_000 || stack.len() > 10_000 {
-                if certify {
+                if certify && decoder.is_none() {
                     return Err("certificate search budget exhausted".to_string());
                 }
                 out.push_str("budget_exhausted\n");
@@ -1215,15 +1209,16 @@ fn drive(
                 }
                 None => {
                     if let Some(answer) = s.render(query.root, p, 0) {
-                        if certify || reconstruct {
-                            if reconstruct {
-                                let proof = s.evidence(query.root, p, 0, prog)?;
-                                return Ok(format!(
-                                    "%check {} : {}.\n",
-                                    proof,
-                                    s.lf_term(query.root, p, 0)?
-                                ));
+                        if reconstruct {
+                            let proof = s.evidence(query.root, p, 0, prog)?;
+                            let cert =
+                                format!("%check {} : {}.\n", proof, s.lf_term(query.root, p, 0)?);
+                            if let Output::Checked(k) = &mut output {
+                                crate::lf_parse::check_answer(k, query, &cert)?;
+                            } else {
+                                return Ok(cert);
                             }
+                        } else if certify {
                             return s.certificate(query.root, p);
                         }
                         out.push_str(&answer);
@@ -1303,7 +1298,7 @@ fn drive(
             }
         }
     }
-    if certify {
+    if certify && decoder.is_none() {
         return Err("no ground certificate found".to_string());
     }
     if unresolved {
