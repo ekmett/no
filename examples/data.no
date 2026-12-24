@@ -1,0 +1,33 @@
+%data bit : type where
+  off : bit.
+  on : bit.
+%end.
+
+flip : bit -o bit = fn b => case b of
+  | off => on
+  | on => off
+end.
+%norm flip off : bit.
+
+%data expr : type where
+  lit : nat -o expr.
+  plus : expr -o expr -o expr.
+%end.
+
+mirror : expr -o expr = fn e => case e of
+  | lit n => lit n
+  | plus l r => plus r l
+end.
+%norm mirror (plus (lit 1) (lit 2)) : expr.
+
+%data vec : nat -> type -> type where
+  nil : vec 0 A.
+  cons : A -o vec N A -o vec (add N 1) A.
+%end.
+
+rebuild : vec N A -o vec N A = fn xs =>
+  case xs return (fn n a original => vec n a) of
+    | nil => nil
+    | cons x rest => cons x rest
+  end.
+%norm rebuild (cons 4 nil) : vec 1 nat.

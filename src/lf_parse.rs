@@ -26,7 +26,9 @@ pub struct Token {
 // The editor discards relational execution plans after each analysis.
 // Reuse only the checked LF signature, search objects, and raw binder
 // links. Rebuild all cross-declaration links against the current tokens.
+type Member = (usize, usize, Vec<(usize, Id)>);
 struct Checked {
+    members: Vec<Member>,
     end: usize,
     kernel: crate::lf::Mark,
     objects: usize,
@@ -76,6 +78,7 @@ impl Prefix {
             }
             parser.at = hit.end;
             parser.inferred = hit.inferred.clone();
+            parser.members = hit.members.clone();
             self.cursor += 1;
             return Ok(hit.report.clone());
         }
@@ -86,6 +89,8 @@ impl Prefix {
                 self.valid = false;
                 self.kernel.discard_failed(mark);
                 parser.locals.clear();
+                parser.case_depth = 0;
+                parser.before_where = false;
                 parser.search = false;
                 parser.written.clear();
                 return Err(e);
@@ -105,6 +110,7 @@ impl Prefix {
                 .collect(),
             report: report.clone(),
             inferred: parser.inferred.clone(),
+            members: parser.members.clone(),
         });
         self.cursor += 1;
         Ok(report)
@@ -120,6 +126,9 @@ pub struct HoleEdits {
     pub end: usize,
 }
 pub struct Parser {
+    pub members: Vec<Member>,
+    before_where: bool,
+    case_depth: usize,
     prefix: String,
     free: Option<Vec<(Id, usize)>>,
     pub inferred: Vec<(usize, Id)>,
@@ -151,6 +160,7 @@ pub fn ident(s: &str) -> bool {
                 | "Not"
                 | "inl"
                 | "inr"
+                | "case"
                 | "cases"
                 | "cut"
                 | "fst"
@@ -190,7 +200,11 @@ impl Parser {
                 } else if c.is_ascii_alphanumeric()
                     || c == b'_'
                     || c == b'?'
-                    || (c == b'%' && tokens.last().map(|t| t.text.as_str()).unwrap_or(".") == ".")
+                    || (c == b'%'
+                        && matches!(
+                            tokens.last().map(|t| t.text.as_str()).unwrap_or("."),
+                            "." | "where"
+                        ))
                 {
                     while i < bytes.len()
                         && (bytes[i].is_ascii_alphanumeric()
@@ -241,6 +255,9 @@ impl Parser {
             line,
         });
         Ok(Self {
+            members: Vec::new(),
+            before_where: false,
+            case_depth: 0,
             prefix: String::new(),
             free: None,
             inferred: Vec::new(),
@@ -406,6 +423,9 @@ impl Parser {
             self.expect(">")?;
             return Ok(k.push(Node::Pair(a, b)));
         }
+        if self.eat("case") {
+            return self.case_of(k);
+        }
         if self.eat("type") {
             return Ok(TYPE);
         }
@@ -520,6 +540,11 @@ impl Parser {
             self.peek(),
             "" | "}" | "]" | "|" | ":" | "." | "," | ">" | ")" | "->" | "-o" | "&" | "=" | "=>"
         ) {
+            if self.before_where && self.peek() == "where"
+                || self.case_depth > 0 && self.peek() == "end"
+            {
+                break;
+            }
             if self.peek() == "+" || self.search && self.precedence() > 0 {
                 break;
             }
@@ -636,6 +661,150 @@ impl Parser {
             return Ok(k.push(Node::Pi(q, a, b, Binder::Arrow)));
         }
         Ok(a)
+    }
+    fn data_name(&mut self, k: &mut Kernel, short: &str, ty: Id) -> Result<Id, String> {
+        if self.scope.contains_key(short) || self.rules.contains(short) || k.lookup(short).is_ok() {
+            return Err(format!("duplicate LF name {}", short));
+        }
+        let full = format!("{}{}", self.prefix, short);
+        let id = k.declare(&full, ty, None)?;
+        if !self.prefix.is_empty() {
+            self.scope.insert(short.to_string(), full);
+        }
+        Ok(id)
+    }
+    fn data(&mut self, k: &mut Kernel) -> Result<String, String> {
+        let name = self.name()?;
+        self.expect(":")?;
+        self.before_where = true;
+        let kind = self.expr(k);
+        self.before_where = false;
+        let kind = self.elaborate(k, kind?, None)?;
+        if k.classify(kind)? != KIND {
+            return Err("expected data family kind".to_string());
+        }
+        self.expect("where")?;
+        let family = self.data_name(k, &name, kind)?;
+        let mut ctors = Vec::new();
+        while self.peek() != "%end" {
+            if self.peek().is_empty() {
+                return Err("expected %end after constructors".to_string());
+            }
+            let site = self.at;
+            let short = self.name()?;
+            self.expect(":")?;
+            self.inferred.clear();
+            let ty = self.signature(k)?;
+            k.check_closed(ty, TYPE, false)?;
+            self.expect(".")?;
+            let id = self.data_name(k, &short, ty)?;
+            self.members
+                .push((site, self.at - 1, self.inferred.clone()));
+            ctors.push(id);
+        }
+        self.expect("%end")?;
+        self.expect(".")?;
+        for suffix in ["case", "caseDep"] {
+            let short = format!("{}_{}", name, suffix);
+            if self.scope.contains_key(&short) || self.rules.contains(&short) {
+                return Err(format!("duplicate LF name {}", short));
+            }
+        }
+        k.close_data(family, &ctors)?;
+        if !self.prefix.is_empty() {
+            for suffix in ["case", "caseDep"] {
+                let short = format!("{}_{}", name, suffix);
+                self.scope
+                    .insert(short.clone(), format!("{}{}", self.prefix, short));
+            }
+        }
+        for (i, &c) in ctors.iter().enumerate() {
+            self.objects.push(c);
+            let full = k.spelling(c).unwrap().to_string();
+            self.program.clause(
+                k,
+                k.constant_type(c),
+                self.tokens[self.members[i].0].line,
+                &full,
+                true,
+            );
+        }
+        self.inferred.clear();
+        Ok(format!("%data {}", name))
+    }
+    // Constructor spelling selects a declared eliminator. The rest of
+    // the kernel sees ordinary applications, lambdas and additive pairs.
+    fn case_of(&mut self, k: &mut Kernel) -> Result<Id, String> {
+        let scrutinee = self.atom(k)?;
+        let motive = if self.eat("return") {
+            Some(self.atom(k)?)
+        } else {
+            None
+        };
+        self.expect("of")?;
+        self.eat("|");
+        let mut elim = None;
+        let mut arms = Vec::new();
+        loop {
+            let label = self.reference()?;
+            let name = self.resolved(label)?;
+            let c = k.lookup(&name)?;
+            let info = k.constructor(c)?;
+            let chosen = info.cases[usize::from(motive.is_some())];
+            if let Some(previous) = elim {
+                if previous != chosen {
+                    return Err("case mixes constructors of different families".to_string());
+                }
+            } else {
+                elim = Some(chosen);
+                arms.resize(info.count, None);
+            }
+            if arms[info.position].is_some() {
+                return Err(format!("duplicate case arm {}", name));
+            }
+            let base = self.locals.len();
+            for hidden in info.implicit {
+                if hidden && !self.eat("{") {
+                    self.locals.push((String::new(), None));
+                    continue;
+                }
+                let site = self.at;
+                let n = self.name()?;
+                self.tokens[site].local = Some(site);
+                self.locals.push((n, Some(site)));
+                if hidden {
+                    self.expect("}")?;
+                }
+            }
+            self.expect("=>")?;
+            self.case_depth += 1;
+            let branch = self.expr(k);
+            self.case_depth -= 1;
+            let mut body = branch?;
+            while self.locals.len() > base {
+                let (n, _) = self.locals.pop().unwrap();
+                body = k.lambda(if n.is_empty() { "_".to_string() } else { n }, body);
+            }
+            arms[info.position] = Some(body);
+            if !self.eat("|") {
+                break;
+            }
+        }
+        self.expect("end")?;
+        let mut handlers = None;
+        for arm in arms.into_iter().rev() {
+            let body = arm.ok_or("non-exhaustive case".to_string())?;
+            handlers = Some(match handlers {
+                None => body,
+                Some(t) => k.push(Node::Pair(body, t)),
+            });
+        }
+        let mut f = elim.unwrap();
+        if let Some(m) = motive {
+            f = k.push(Node::App(f, m));
+        }
+        f = k.push(Node::App(f, scrutinee));
+        Ok(k.push(Node::App(f, handlers.unwrap())))
     }
     fn signature(&mut self, k: &mut Kernel) -> Result<Id, String> {
         self.free = Some(Vec::new());
@@ -762,6 +931,10 @@ impl Parser {
     ) -> Result<String, String> {
         self.inferred.clear();
         let line = self.tokens[self.at].line;
+        self.members.clear();
+        if self.eat("%data") {
+            return self.data(k);
+        }
         if self.eat("%use") {
             self.expect("foundation")?;
             self.expect(".")?;
@@ -956,7 +1129,7 @@ impl Parser {
         proof: bool,
     ) -> Result<String, String> {
         while self.peek() != "%synth" {
-            if !ident(self.peek()) && self.peek() != "%use" && self.peek() != "%check" {
+            if !ident(self.peek()) && !matches!(self.peek(), "%data" | "%use" | "%check") {
                 return Err("bit search expects one query or a single final %synth".to_string());
             }
             self.decl(k)?;

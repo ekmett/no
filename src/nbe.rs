@@ -269,6 +269,11 @@ impl<'a> Eval<'a> {
                         }
                     }
                 }
+                if !self.k.eliminators.is_empty() {
+                    if let Some(value) = self.case_step(op, a, x)? {
+                        return Ok(value);
+                    }
+                }
                 if let Some((lift, class)) = self.k.quotient {
                     // lift A R B f respects (classOf A R a) = f a
                     if let App(prefix, map) = self.vals[op] {
@@ -285,6 +290,57 @@ impl<'a> Eval<'a> {
             _ => (),
         }
         Ok(App(f, x))
+    }
+    fn case_step(&mut self, mut prefix: V, mut subject: V, mut h: V) -> Step<Option<Value>> {
+        use Value::*;
+        let mut arity = 0;
+        while let App(f, _) = self.vals[prefix] {
+            prefix = f;
+            arity += 1;
+        }
+        let Atom(head) = self.vals[prefix] else {
+            return Ok(None);
+        };
+        if self.k.eliminators.get(&head) != Some(&arity) {
+            return Ok(None);
+        }
+        self.force(subject)?;
+        let mut fields = Vec::new();
+        while let App(f, x) = self.vals[subject] {
+            fields.push(x);
+            subject = f;
+        }
+        let Atom(c) = self.vals[subject] else {
+            return Ok(None);
+        };
+        let Some(info) = self.k.constructors.get(&c) else {
+            return Ok(None);
+        };
+        if !info.cases.contains(&head) || info.implicit.len() != fields.len() {
+            return Ok(None);
+        }
+        let (pos, count) = (info.position, info.count);
+        for step in 0..=pos {
+            if step == count - 1 {
+                break;
+            }
+            let left = step == pos;
+            h = match self.force(h)? {
+                Pair(a, b) => {
+                    if left {
+                        a
+                    } else {
+                        b
+                    }
+                }
+                _ => self.alloc(Proj(left, h)),
+            };
+        }
+        for x in fields.into_iter().rev() {
+            let next = self.apply(h, x)?;
+            h = self.alloc(next);
+        }
+        Ok(Some(self.force(h)?))
     }
     fn head(&self, mut f: V, arity: usize) -> Option<Id> {
         for _ in 0..arity {

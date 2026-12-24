@@ -207,6 +207,14 @@ impl Document {
                     doc.globals.insert(name);
                 }
             }
+            if result.is_ok() && tag == "%data" {
+                for (site, _, _) in &parser.members {
+                    let t = &mut parser.tokens[*site];
+                    t.local = Some(*site);
+                    globals.insert(t.text.clone(), *site);
+                    doc.globals.insert(*site);
+                }
+            }
             if result.is_ok() && (tag == "%rule" || tag == "%query") {
                 search_ranges.push((first, next));
                 if tag == "%rule" {
@@ -302,56 +310,67 @@ impl Document {
             if !named {
                 continue;
             }
-            let last = next - 1;
-            let token = &parser.tokens[name];
-            let stop = (name + 1..last)
-                .find(|&j| parser.tokens[j].text == "=")
-                .unwrap_or(last);
-            let mut parameters = Vec::new();
-            let mut prefix = String::new();
-            let mut names = Vec::new();
-            for &(site, ty) in &parser.inferred {
-                let label = parser.tokens[site].text.clone();
-                let dom = k.pretty(ty, &mut names, 64);
-                prefix.push_str(&format!("{{0 {} : {}}} -> ", label, dom));
-                parameters.push((site, format!("{} : {} (inferred, quantity 0)", label, dom)));
-                names.push(label);
-            }
-            let detail = if !prefix.is_empty() {
-                let rhs = doc.text[parser.tokens[name + 2].start..parser.tokens[stop].start]
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                format!("{} : {}{}", token.text, prefix, rhs)
-            } else if stop == name + 1 {
-                match k.lookup(&token.text) {
-                    Ok(id) => format!(
-                        "{} : {}",
-                        token.text,
-                        k.pretty(k.constant_type(id), &mut Vec::new(), 64)
-                    ),
-                    Err(_) => token.text.clone(),
+            for (first, name, last, inferred) in
+                std::iter::once((first, name, next - 1, &parser.inferred)).chain(
+                    parser
+                        .members
+                        .iter()
+                        .map(|(start, end, params)| (*start, *start, *end, params)),
+                )
+            {
+                let token = &parser.tokens[name];
+                let stop = (name + 1..last)
+                    .find(|&j| {
+                        parser.tokens[j].text == "="
+                            || (first != name && tag == "%data" && parser.tokens[j].text == "where")
+                    })
+                    .unwrap_or(last);
+                let mut parameters = Vec::new();
+                let mut prefix = String::new();
+                let mut names = Vec::new();
+                for &(site, ty) in inferred {
+                    let label = parser.tokens[site].text.clone();
+                    let dom = k.pretty(ty, &mut names, 64);
+                    prefix.push_str(&format!("{{0 {} : {}}} -> ", label, dom));
+                    parameters.push((site, format!("{} : {} (inferred, quantity 0)", label, dom)));
+                    names.push(label);
                 }
-            } else {
-                doc.text[token.start..parser.tokens[stop].start]
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            };
-            let suggested = if tag == "%synth" || tag == "%find" {
-                report.split_once(" = ").map(|(_, v)| v.to_string())
-            } else {
-                None
-            };
-            doc.decls.push(Decl {
-                prefix,
-                parameters,
-                name,
-                first,
-                last,
-                detail,
-                suggested,
-            });
+                let detail = if !prefix.is_empty() {
+                    let rhs = doc.text[parser.tokens[name + 2].start..parser.tokens[stop].start]
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    format!("{} : {}{}", token.text, prefix, rhs)
+                } else if stop == name + 1 {
+                    match k.lookup(&token.text) {
+                        Ok(id) => format!(
+                            "{} : {}",
+                            token.text,
+                            k.pretty(k.constant_type(id), &mut Vec::new(), 64)
+                        ),
+                        Err(_) => token.text.clone(),
+                    }
+                } else {
+                    doc.text[token.start..parser.tokens[stop].start]
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                let suggested = if tag == "%synth" || tag == "%find" {
+                    report.split_once(" = ").map(|(_, v)| v.to_string())
+                } else {
+                    None
+                };
+                doc.decls.push(Decl {
+                    prefix,
+                    parameters,
+                    name,
+                    first,
+                    last,
+                    detail,
+                    suggested,
+                });
+            }
         }
         for (first, next) in search_ranges {
             for t in &mut parser.tokens[first..next] {
@@ -474,7 +493,8 @@ impl Document {
         for name in [
             "nat", "Void", "type", "pi", "fn", "Not", "decide", "cut", "counter", "unpack", "fst",
             "snd", "inl", "inr", "cases", "add", "mul", "LT", "NE", "%use", "%contra", "%synth",
-            "%check", "%norm", "%find", "%rule", "%query",
+            "%check", "%norm", "%find", "%rule", "%query", "%data", "%end", "case", "of", "return",
+            "end", "where", "%import", "%open",
         ] {
             items.push(format!(r#"{{"label":{},"kind":14}}"#, quote(name)));
         }
@@ -530,7 +550,12 @@ impl Document {
                         format!("fn {} => ", vars.join(" ")),
                     ));
                 }
-                let mut preview = self.text[..j].to_string();
+                let end = self
+                    .decls
+                    .iter()
+                    .find(|outer| outer.first < d.first && outer.last > d.last)
+                    .map_or(j, |outer| self.end(outer.last));
+                let mut preview = self.text[..end].to_string();
                 let mut edits = Vec::new();
                 for (at, value) in insertions.iter().rev() {
                     preview.insert_str(*at, value);
@@ -726,6 +751,12 @@ impl Document {
                     | "cut"
                     | "counter"
                     | "unpack"
+                    | "case"
+                    | "cases"
+                    | "where"
+                    | "return"
+                    | "of"
+                    | "end"
                     | "all"
             ) {
                 0

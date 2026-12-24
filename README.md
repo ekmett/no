@@ -47,6 +47,7 @@ no=bazel-bin/no
 ## Run
 
 ```sh
+"$no" examples/data.no
 "$no" examples/imports.no
 "$no" examples/inline.no
 "$no" --bit-depth 3 examples/bits.no
@@ -68,6 +69,7 @@ LF terms for replay.
 - [Relational programs](RELATIONS.md) covers executable signatures, queries, arithmetic and sharing.
 - [Runtime specialization](JIT.md) explains how the Sudoku example gets permutation propagation.
 - [Behavioral quotients](LF.md#refinement-and-behavioral-quotients) includes a checked compiler law for all linear continuations.
+- [Data and case analysis](LF.md#data-declarations-and-case-analysis) shows generated eliminators for recursive and indexed families.
 - [Quantitative LF](LF.md) covers implicit arguments, term synthesis, usage annotations and refutations.
 
 ## Editor integration

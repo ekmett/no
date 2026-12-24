@@ -103,9 +103,7 @@ impl Modules {
             let mut names = Vec::new();
             while !unit.peek().is_empty() {
                 let line = unit.tokens[unit.at].line;
-                if ident(unit.peek()) {
-                    names.push(unit.peek().to_string());
-                } else if unit.peek() != "%check" {
+                if !ident(unit.peek()) && !matches!(unit.peek(), "%check" | "%data") {
                     return Err(format!(
                         "{} line {}: imported files accept LF declarations and %check",
                         name, line
@@ -114,6 +112,12 @@ impl Modules {
                 unit.decl(k)
                     .map_err(|e| format!("{} line {}: {}", name, line, e))?;
             }
+            for (key, value) in &unit.scope {
+                if !key.contains("::") && value.starts_with(&unit.prefix) {
+                    names.push(key.clone());
+                }
+            }
+            names.sort();
             checked.insert(
                 name.clone(),
                 Exports {

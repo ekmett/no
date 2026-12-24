@@ -575,4 +575,37 @@ assert run(contra+"%norm (fn x n => cut (swap x) n) : A & B -o Not (B & A) -o Vo
 assert run(contra+"%norm (fn x n => cut x (counterexample n)) : (A -o B) -o Not B -o Void.")[-1].endswith("cut (#1 fixed) #0))")
 assert run(levels+f"%norm mul {2**281} {2**327} : nat.")[-1]==f"ok %norm = {2**608}"
 print("NbE: captured levels, skew environments, cuts, quotient execution and wide naturals passed")
+data=(examples/"data.no").read_text()
+assert [s for s in run(data) if s.startswith("ok %norm")] == [
+    "ok %norm = on", "ok %norm = ((plus (lit 2)) (lit 1))",
+    "ok %norm = ((((cons nat) 0) 4) (nil nat))"]
+bit=data.split("flip :")[0]
+run(bit+"%check bit_case {nat} : bit -o nat & nat -o nat.")
+run(bit+"%check bit_caseDep : pi (0 p : bit -> type) (1 x : bit). p off & p on -o p x.", "type mismatch")
+run(bit+"%check bit_caseDep : pi (0 p : pi (0 x : bit). type) (1 x : bit). p off & p on -o p x.")
+assert run(bit+"%norm case off of on => 0 | off => 42 end : nat.")[-1]=="ok %norm = 42"
+assert run(bit+"%norm case on of on => case off of off => 7 | on => 1 end | off => 2 end : nat.")[-1]=="ok %norm = 7"
+run(bit+"%check (fn x y => case x of off => y | on => y end) : bit -o nat -o nat.")
+run(bit+"%check (fn x y => case x of off => y | on => 0 end) : bit -o nat -o nat.","different resources")
+run(bit+"%check (fn x => case x of off => x | on => x end) : bit -o bit.","unavailable")
+run(bit+"%check case on of off => 1 end : nat.","non-exhaustive")
+run(bit+"%check case on of off => 1 | off => 0 end : nat.","duplicate case")
+run(bit+"%check case on of off => off | on => 0 end : bit.","type mismatch")
+run(data+"%check case on of off => on | nil => off end : bit.","different families")
+run(data.replace("plus r l","plus r r"),"unavailable")
+run(data.replace("cons x rest => cons x rest","cons x rest => nil"),"type mismatch")
+run(data.replace("plus r l","lit 0"),"unused")
+run("%data bad : type where make : nat. %end.","constructor must return")
+run("%data bad : type where roll : (bad -o nat) -o bad. %end.","direct constructor field")
+run("hide : type -> type. %data bad : type where roll : hide bad -o bad. %end.","direct constructor field")
+run("%data nothing : type where %end.","at least one")
+triple="%data tri : type where aa : tri. bb : tri. cc : tri. %end. "
+for n,tag in enumerate(["aa","bb","cc"]):
+    assert run(triple+f"%norm case {tag} of bb => 1 | aa => 0 | cc => 2 end : nat.")[-1]==f"ok %norm = {n}"
+run("%data box : type where make : nat -o box. %end. %norm case (make 2) of make x => add x 1 end : nat.")
+assert run(triple+"%norm case cc of aa => 1 | bb => 2 | cc => 3 end : nat.")[-1]=="ok %norm = 3"
+assert run(data+"%norm rebuild (nil {nat}) : vec 0 nat.")[-1]=="ok %norm = (nil nat)"
+run(data.replace("cons x rest => cons x rest", "cons {T} {K} x rest => cons {T} {K} x rest"))
+run(data.replace("cons x rest => cons x rest", "cons {T} {K} x rest => cons {T} {0} x rest"),"type mismatch")
+print("Data: recursive and indexed families, checked cases, scope, usage and positivity")
 print(f"PASS: {runs} isolated runs")

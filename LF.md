@@ -48,7 +48,7 @@ adds object declarations to synthesis, and activates typed relational
 clauses in opening order. Collisions are errors. Imports are direct.
 Dependencies shared by several modules have one identity per kernel.
 The loader rejects cycles and checks modules before checking the entry
-file. Libraries currently consist of LF declarations, definitions and
+file. Libraries currently consist of LF declarations, definitions, data blocks and
 `%check`. Keep search commands in the entry file.
 
 Replay reads the dependency graph from the original source and checks
@@ -124,6 +124,59 @@ index one at depth two. This diagnostic displays explicit core syntax
 with a depth limit of 128. It checks the input and the quoted result
 at the given type and cross-checks them by substitution. Head reduction
 for elaboration and exposing products still uses syntax.
+
+## Data declarations and case analysis
+
+[Examples](examples/data.no) define a bit, a directly recursive tree and
+an indexed vector. Each constructor is an LF signature. Its result must
+be a saturated application of the declared family. The checker permits a
+recursive occurrence as a direct field and rejects nested or negative
+occurrences. The block ends with `%end.`
+
+```
+%data expr : type where
+  lit : nat -o expr.
+  plus : expr -o expr -o expr.
+%end.
+
+mirror : expr -o expr = fn e => case e of
+  | lit n => lit n
+  | plus l r => plus r l
+end.
+```
+
+The generated `expr_case` takes an implicit result type, a linear scrutinee
+and one additive tuple of handlers. Its type is
+`{0 r : type} -> expr -o ((nat -o r) & (expr -o expr -o r)) -o r`.
+The body of `mirror` elaborates to
+`expr_case {expr} e <fn n => lit n, fn l r => plus r l>`.
+Reducing a saturated eliminator on a known constructor selects the
+appropriate handler and passes the original fields in order. This is
+one layer of Scott-style elimination. No recursive calls are inserted.
+Both conversion and the substitution reducer implement this computation.
+
+```
+%data vec : nat -> type -> type where
+  nil : vec 0 A.
+  cons : A -o vec N A -o vec (add N 1) A.
+%end.
+
+rebuild : vec N A -o vec N A = fn xs =>
+  case xs return (fn n a original => vec n a) of
+    | nil => nil
+    | cons x rest => cons x rest
+  end.
+```
+
+The `return` form calls `vec_caseDep` with a motive over the family indices
+and the scrutinee. Each branch gets the motive instantiated at its
+constructor result. The branch pattern can name erased implicit fields,
+for example `cons {T} {K} x rest`. Every field keeps its declared grade.
+Each branch receives the same residual after consuming the scrutinee.
+A case must cover every constructor exactly once, including at a
+specialized index. Parenthesize compound scrutinees and motives.
+The current rules provide case analysis. Induction, recursive definitions
+and elimination of impossible indexed branches require further rules.
 
 ## Inferred LF parameters
 

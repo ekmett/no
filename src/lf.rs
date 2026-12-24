@@ -1,6 +1,8 @@
 //! Explicit LF checking. The private KIND classifier cannot occur in source.
 //! Conversion unfolds only checked, nonrecursive definitions. The arena stores
 //! terms before reduction so typing and resource checking see the original uses.
+#[path = "data.rs"]
+mod data;
 #[path = "nbe.rs"]
 mod nbe;
 use crate::lf_parse::Parser;
@@ -97,6 +99,8 @@ pub struct Mark {
     quotient: Option<(Id, Id)>,
 }
 pub struct Kernel {
+    constructors: HashMap<Id, data::Constructor>,
+    eliminators: HashMap<Id, usize>,
     nodes: Vec<Node>,
     pub has_implicits: bool,
     names: Vec<String>,
@@ -114,6 +118,8 @@ pub struct Kernel {
 impl Kernel {
     pub fn new(fuel: usize) -> Self {
         let mut k = Self {
+            constructors: HashMap::new(),
+            eliminators: HashMap::new(),
             nodes: vec![Kind, Type],
             has_implicits: false,
             names: Vec::new(),
@@ -156,6 +162,8 @@ impl Kernel {
         self.names.truncate(m.names);
         self.globals.retain(|_, id| *id < m.nodes);
         self.decls.retain(|id, _| *id < m.nodes);
+        self.eliminators.retain(|id, _| *id < m.nodes);
+        self.constructors.retain(|id, _| *id < m.nodes);
         self.pool.rewind(m.values);
         self.has_implicits = m.implicit;
         self.quotient = m.quotient;
@@ -422,6 +430,10 @@ impl Kernel {
                         t = self.subst(b, a)?;
                         continue;
                     }
+                    if let Some(reduced) = self.data_step(g, a)? {
+                        t = reduced;
+                        continue;
+                    }
                     if let Some(reduced) = self.quotient_step(g, a)? {
                         t = reduced;
                         continue;
@@ -501,6 +513,7 @@ impl Kernel {
         if matches!(self.node(t), Const)
             && self.decls[&t].1.is_none()
             && self.quotient.is_none_or(|(lift, _)| lift != t)
+            && !self.eliminators.contains_key(&t)
             && t != self.add
             && t != self.mul
         {

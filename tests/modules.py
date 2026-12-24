@@ -64,4 +64,7 @@ with tempfile.TemporaryDirectory() as path:
     run("%import Bad.",reject="imported files")
     put("Bad","bad : nat -o nat = fn x => 0.")
     run("%import Bad.",reject="Bad line 1")
+    put("Bit","%data bit : type where off : bit. on : bit. %end.")
+    assert run("%import Bit. %norm case Bit::off of Bit::on => 1 | Bit::off => 0 end : nat.").endswith("= 0\n")
+    assert run("%import Bit. %open Bit. %norm case on of on => 1 | off => 0 end : nat.").endswith("= 1\n")
 print(f"Modules: {runs} runs, scopes, imports, visibility, cycles and replay passed")

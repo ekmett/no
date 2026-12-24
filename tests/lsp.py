@@ -313,6 +313,19 @@ def run():
     assert doc("hover",position=pos(1,16))["contents"]["value"].startswith("N : nat")
     assert doc("codeAction",range=span(2,0,2),context={"diagnostics":[]})==[]
     close(2)
+    data=(examples/"data.no").read_text()
+    assert open_doc(data)==[]
+    syms={s["name"]:s["detail"] for s in doc("documentSymbol")}
+    assert syms["bit"]=="bit : type" and syms["off"]=="off : bit",syms
+    assert syms["cons"].startswith("cons : {0 A : type} -> {0 N : nat} ->"),syms
+    assert doc("definition",position=pos(6,5))[0]["range"]==span(1,2,5)
+    assert doc("definition",position=pos(6,11))[0]["range"]==span(2,2,4)
+    assert len(doc("rename",position=pos(6,5),newName="zero")["documentChanges"][0]["edits"])==4
+    assert replace(2,"# shifted\n"+data)==[]
+    assert doc("definition",position=pos(7,5))[0]["range"]==span(2,2,5)
+    assert replace(3,data.replace("  | on => off\n",""))[0]["message"].endswith("non-exhaustive case")
+    assert replace(4,data)==[]
+    close(4)
     assert request("shutdown",None) is None
     request("textDocument/hover",{},-32600)
     send("exit",None)
