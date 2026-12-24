@@ -9,6 +9,7 @@
 | `--certify` | LF check commands | Each proposed term has the accompanying type in the given signature. Check that the displayed goal is the one you intended. |
 | `--jit-proof` | Pair of linear maps | The source family and the propagation plan's logical specification imply each other. |
 | Bounded arithmetic | Winterfell proof | There is an assignment of bounded naturals satisfying the compiled constraints. |
+| `no-check --sudoku` | Public 9×9 clues and solution | Every clue agrees and all 27 groups are permutations. |
 | Sudoku | Winterfell proof | A grid satisfies the public puzzle and Sudoku rules. |
 | Inhabitation | Winterfell proof | An application and additive tree has the goal type in the supplied simple signature. |
 | [`no-check --relation`](formal/README.md#checking-a-source-relation) | Scalar LF family, exported plan and full integer record | The checked plan and exact assignment establish the printed instance of the original decoded formula. |
@@ -23,6 +24,35 @@
 | Ordered synthesis | Winterfell proof | Every earlier short candidate fails and the indicated candidate succeeds. |
 | Sudoku uniqueness | Exact-cover tree | All completions agree, all are impossible, or two explicit grids differ. |
 | Forced-move Sudoku uniqueness | Winterfell proof | The published grid is valid and every blank follows from the clues by forcing alone. |
+
+## Sudoku trace and direct verification
+
+The independent checker reads the scalar, vector or list solution of
+the 9×9 example. To verify a disclosed answer, run
+
+```sh
+(cd formal && lake build no-check)
+d=$(mktemp -d)
+target/release/no examples/list-sudoku.no > "$d/grid"
+formal/.lake/build/bin/no-check --sudoku examples/sudoku.clues "$d/grid"
+```
+
+[Digits.lean](formal/Digits.lean) proves the packed permutation criterion
+for the 9- and 16-digit comparison traces. Internal digit d contributes
+16^d, starting at d = 0. A group must sum to the base-16 number with n
+ones. Even for a group of length 16, the count of zeros congruent to one
+modulo 16 can only be one. Dividing the remaining sum by 16 gives the
+same argument for the next digit. The largest 16-digit sum is 2^64.
+It can exceed the modulus but cannot reach the modulus plus the target.
+
+[Sudoku.lean](formal/Sudoku.lean) derives the row, column and box
+permutations from the Boolean bit equations, column accumulators, band
+endpoints and public clue bits. It assumes the field encoding and the
+stated equations on active rows. Subsequent padding has no role in
+extracting the grid. [CheckGrid.lean](formal/CheckGrid.lean) proves the
+direct checker's Boolean result equivalent to the solution predicate
+on decoded grids. Verifying this disclosed answer is separate from
+verifying a Winterfell proof and from proving uniqueness.
 
 ## Kernel compatibility
 

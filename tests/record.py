@@ -31,6 +31,31 @@ def trial(plan, record, accept, bound=None):
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
+    grid_path = root/"grid"
+    clue_path = root/"clues"
+    actual_clues = (examples/"sudoku.clues").read_text()
+    def sudoku(clues, grid, valid):
+        grid_path.write_text(grid)
+        clue_path.write_text(clues)
+        result=subprocess.run([lean,"--sudoku",clue_path,grid_path],capture_output=True,
+                              text=True,timeout=10)
+        assert result.returncode==(0 if valid else 1), (grid[:100],result)
+        assert result.stdout==("accept grid\n" if valid else ""),result
+    for example in ["sudoku","vector-sudoku","list-sudoku"]:
+        grid=subprocess.check_output([no,examples/(example+".no")],text=True,timeout=10)
+        sudoku(actual_clues,grid,True)
+        sudoku("1"+actual_clues[1:],grid,False)
+        sudoku(actual_clues,grid.replace("9","8",1),False)
+        sudoku(actual_clues,grid+grid,False)
+    blanks="0"*81
+    # A Latin square satisfies row and column constraints but violates the boxes.
+    latin="puzzle "+" ".join(str((i+j)%9+1) for i in range(9) for j in range(9))
+    sudoku(blanks,latin,False)
+    regular="puzzle "+" ".join(str((3*i+i//3+j)%9+1) for i in range(9) for j in range(9))
+    sudoku(blanks,regular,True)
+    sudoku(blanks[:-1],regular,False)
+    print("Sudoku: three renderings, changed clues, malformed answers and a Latin square")
+
     source = examples / "pythagoras.no"
     formal=examples.parent/"formal"
     plans=[]

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-lake build Butterfly Certification Limbs StackSignals Compact Find
-for file in Kernel.lean Core.lean Scope.lean Conversion.lean Checker.lean Usage.lean Quantitative.lean Index.lean Indexed.lean IndexedUsage.lean Find.lean Counterexample.lean Postfix.lean Footprint.lean Stack.lean Selector.lean StackAir.lean StackSignals.lean Compact.lean Counters.lean Projection.lean Replay.lean Bridge.lean Montgomery.lean Limbs.lean Borrow.lean Polynomial.lean Composition.lean Opening.lean Wiring.lean Air.lean Record.lean Encoding.lean Lowering.lean Triangle.lean Link.lean Fingerprint.lean Mask.lean Fri.lean Sampling.lean Distance.lean Agreement.lean Proximity.lean Batch.lean Combined.lean Extraction.lean SampledTrace.lean Scalar.lean Judgment.lean Certification.lean Source.lean Coset.lean FFT.lean Butterfly.lean InPlace.lean Merkle.lean; do
+lake build Butterfly Certification Limbs StackSignals Compact Find Sudoku
+for file in Kernel.lean Core.lean Scope.lean Conversion.lean Checker.lean Usage.lean Quantitative.lean Index.lean Indexed.lean IndexedUsage.lean Find.lean Counterexample.lean Postfix.lean Footprint.lean Stack.lean Selector.lean StackAir.lean StackSignals.lean Compact.lean Counters.lean Projection.lean Replay.lean Bridge.lean Montgomery.lean Limbs.lean Borrow.lean Polynomial.lean Composition.lean Opening.lean Wiring.lean Air.lean Record.lean Encoding.lean Lowering.lean Triangle.lean Link.lean Fingerprint.lean Mask.lean Fri.lean Sampling.lean Distance.lean Agreement.lean Proximity.lean Batch.lean Combined.lean Extraction.lean SampledTrace.lean Scalar.lean Judgment.lean Certification.lean Source.lean Coset.lean FFT.lean Butterfly.lean InPlace.lean Merkle.lean Digits.lean Sudoku.lean CheckGrid.lean; do
   echo "Checking $file"
   report=$(lake env lean -DwarningAsError=true "$file") || { echo "$report"; exit 1; }
   echo "$report"
