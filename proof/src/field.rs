@@ -11,9 +11,11 @@ mod deep;
 pub(crate) use deep::Projection;
 mod fold;
 mod fri;
+pub(crate) use fri::{Public, Trace};
 mod link;
 mod merkle;
 mod padding;
+pub(crate) use padding::HORNER;
 type Limbs = [u64; 4];
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Element(Limbs);

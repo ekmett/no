@@ -1,13 +1,13 @@
 //! Algebraic control for hiding rows on the runtime field.
 //! Public diagnostic only. Full input records and their digests are exposed.
-use super::{canonical, mont, Element, Field, ZERO};
-use crate::plan::Gate;
+use super::{canonical, mont, Element, Field, Public, Trace, ZERO};
+use crate::plan::{Gate, Row};
 use std::io::Read;
 
 const RATE: usize = 4;
 
 type Openings = Result<[Element; 5], String>;
-const HORNER: Option<fn(Element) -> Openings> = None;
+pub(crate) const HORNER: Option<fn(Element) -> Openings> = None;
 
 pub struct Certificate {
     pub report: String,
@@ -54,15 +54,10 @@ impl Field {
         gate: Gate,
         at: impl Fn(usize) -> Element,
     ) -> Option<[Element; 5]> {
-        let layout = gate.row()?;
-        let mut row = [ZERO; 5];
-        for (slot, id) in row.iter_mut().zip(layout.data) {
-            if let Some(i) = id {
-                *slot = at(i);
-            }
-        }
-        row[3 + layout.selector] = self.one;
-        Some(row)
+        Some(self.gather(gate.row()?, at))
+    }
+    pub(crate) fn gather(&self, row: Row, at: impl Fn(usize) -> Element) -> [Element; 5] {
+        row.gather(ZERO, self.one, at)
     }
     pub(crate) fn trace_rows(
         &self,
@@ -87,9 +82,6 @@ impl Field {
             }
         }
         let used = table[0].len();
-        if used == 0 {
-            return Err("padding audit needs at least one ring gate".into());
-        }
         if reserved > 4096 {
             return Err("too many experimental random rows".into());
         }
@@ -119,7 +111,16 @@ impl Field {
         let reserved = audit.unwrap_or(0);
         let (table, used) = self.trace_rows(events, |i| f[i], reserved)?;
         let n = table[0].len();
-        let mut certificate = self.quotient(table, integer_root, audit.is_some(), HORNER)?;
+        if used == 0 {
+            return Err("padding audit needs at least one ring gate".into());
+        }
+        let mut certificate = self.quotient(
+            table,
+            integer_root,
+            Trace::Expanded,
+            audit.is_some(),
+            HORNER,
+        )?;
         certificate.report = format!(
             "ring_rows={used} random_rows={reserved} alignment_rows={} domain={n} quotient={}",
             n - used - reserved,
@@ -132,6 +133,7 @@ impl Field {
         &self,
         mut table: [Vec<Element>; 5],
         integer_root: [u8; 32],
+        trace: Trace,
         audit: bool,
         open: Option<impl FnOnce(Element) -> Openings>,
     ) -> Result<Certificate, String> {
@@ -148,7 +150,7 @@ impl Field {
             self.extend_coefficients(col, shift);
         }
         let tree = self.tree(&table);
-        let table_root = tree.root();
+        let table_root = trace.commitment(integer_root, tree.root());
         let point = self.outside_point(integer_root, table_root, size, shift)?;
         let openings = match open {
             Some(replay) => replay(point)?,
@@ -196,9 +198,12 @@ impl Field {
         let statement = super::fri::Statement {
             integer: integer_root,
             openings,
-            table: table_root,
-            initial: self.row_root(std::slice::from_ref(&blended)),
-            size,
+            public: Public {
+                trace,
+                table: table_root,
+                initial: self.row_root(std::slice::from_ref(&blended)),
+                size,
+            },
             shift,
         };
         let (mut proof, indices) = self.prove_fri(statement, blended)?;
@@ -210,15 +215,10 @@ impl Field {
         tree.open(indices, &mut proof);
         let certificate = Certificate {
             report: format!("{report} fri_bytes={}", proof.len()),
-            statement: statement.external(),
+            statement: statement.public.external(),
             proof,
         };
-        self.verify_quotient_fri(
-            integer_root,
-            &certificate.statement,
-            &certificate.proof,
-            None,
-        )?;
+        self.verify_quotient_fri(integer_root, statement.public, &certificate.proof, None)?;
         Ok(certificate)
     }
 }
@@ -229,10 +229,16 @@ fn selectors_gate_only_the_inactive_rows() {
     let o = f.one;
     let z = ZERO;
     let mut rows = [vec![o, o], vec![o, o], vec![o, z], vec![z, z], vec![o, z]];
-    assert!(f.quotient(rows.clone(), [0; 32], true, HORNER).is_ok());
+    assert!(f
+        .quotient(rows.clone(), [0; 32], Trace::Expanded, true, HORNER)
+        .is_ok());
     rows[4][1] = o;
-    assert!(f.quotient(rows.clone(), [0; 32], true, HORNER).is_err());
+    assert!(f
+        .quotient(rows.clone(), [0; 32], Trace::Expanded, true, HORNER)
+        .is_err());
     rows[4][1] = z;
     rows[2][0] = z;
-    assert!(f.quotient(rows, [0; 32], true, HORNER).is_err());
+    assert!(f
+        .quotient(rows, [0; 32], Trace::Expanded, true, HORNER)
+        .is_err());
 }

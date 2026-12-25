@@ -87,7 +87,7 @@ theorem eval_step {n : Nat} (w : Nat → F) (a : Form F) (k : F) {s : Source}
   | _ => simp [eval, step, read] <;> grind
 
 -- The source address may occur many times in this ordered list.
-def pull (s : F → Source) (weight : F → F) (xs : List F) (a : Form F) : Form F :=
+def pull {ι : Type} (s : ι → Source) (weight : ι → F) (xs : List ι) (a : Form F) : Form F :=
   xs.foldl (fun form x => step form (s x) (weight x)) a
 
 def weight (n : Nat) (z x : F) := ((z^n - 1) / Opening.count n) * (x / (z-x))

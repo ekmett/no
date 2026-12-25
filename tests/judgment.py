@@ -11,14 +11,15 @@ no, replay, lean, lf = (Path(arg).resolve() for arg in sys.argv[1:])
 examples = Path(__file__).resolve().parents[1] / "examples"
 
 
-def run(*args, reject=False):
+def run(*args, reject=False, expect_stats=None):
     result = subprocess.run(args, text=True, capture_output=True, timeout=45)
     if reject:
         assert result.returncode == (2 if args[0] == lf else 1) and not result.stdout, result
     else:
         assert result.returncode == 0, result
-        if args[1:3] == ("--prove-fri", "--stats"):
-            assert "tape_elements=" in result.stderr, result
+        if expect_stats is not None:
+            stats = dict(item.split("=", 1) for item in result.stderr.split())
+            assert all(int(stats[k]) == v for k, v in expect_stats.items()), (stats, expect_stats)
             print(result.stderr.strip())
         elif args[1] in ("--prove-fri", "--prove-fri-reference"):
             assert not result.stderr, result
@@ -40,35 +41,61 @@ def compare_proofs(folder, link, full, previous=None):
     boundary = folder / "boundary"
     boundary.write_text(run(replay, "--boundary", ring, full))
     sizes = full.stat().st_size, boundary.stat().st_size
-    nonce, reference, tape = (folder / name for name in ("nonce", "reference", "tape"))
+    nonce, tape = folder / "nonce", folder / "tape"
     # A commitment made from the boundary must also open as the full record.
     root = run(replay, "--commit", ring, boundary, nonce).strip()
     original = (root, ring, full, nonce)
-    statement = run(replay, "--prove-fri-reference", *original, reference)
-    measured = folder / "measured"
-    assert run(replay, "--prove-fri", "--stats", *original, measured) == statement
-    assert "full integer opening" in run(
-        replay, "--verify-projection", *original, statement.strip(), measured)
+    # Each omitted integer has exactly one defining row. The remaining
+    # rows determine the public extension domain, even if there are none.
+    omitted = len(full.read_text().split()) - len(boundary.read_text().split())
+    rows = sum(line.startswith(("add ", "mul ", "eq ")) for line in ring.read_text().splitlines())
+    active = rows - omitted
+
+    def padded(n):
+        return 1 << (max(2, n) - 1).bit_length()
+
+    def compare_layout(name, count, *flags):
+        # Within a layout, direct Horner evaluation and the AD tape must
+        # agree byte for byte on the same exact public commitment.
+        reference = folder / f"{name}.horner"
+        measured = folder / f"{name}.tape"
+        statement = run(replay, "--prove-fri-reference", *flags, *original, reference)
+        stats = dict(ring_rows=count, domain=padded(count), expanded_rows=rows,
+                     omitted_rows=rows - count)
+        assert run(replay, "--prove-fri", "--stats", *flags, *original, measured,
+                   expect_stats=stats) == statement
+        assert measured.read_bytes() == reference.read_bytes()
+        assert "full integer opening" in run(
+            replay, "--verify-projection", *original, statement.strip(), measured)
+        return statement.strip(), reference
+
+    control, expanded = compare_layout("expanded", rows, "--expanded")
+    statement, reference = compare_layout("residual", active)
+    assert control.startswith(f"NO-FRI-4:{4 * padded(rows)}:512:"), control
+    assert statement.startswith(f"NO-FRI-5:{active}:{4 * padded(active)}:512:"), statement
 
     # From here on, each checker has only the compact opening.
     full.unlink()
     assert run(lean, "--link-ring", *link, boundary).strip() == "accept ring link"
     opening = (root, ring, boundary, nonce)
-    assert run(replay, "--prove-fri", *opening, tape) == statement
-    assert reference.read_bytes() == tape.read_bytes() == measured.read_bytes()
-    for proof in (reference, tape):
-        status = run(replay, "--verify-projection", *opening, statement.strip(), proof)
+    assert run(replay, "--prove-fri", *opening, tape).strip() == statement
+    assert reference.read_bytes() == tape.read_bytes()
+    for public, proof in ((statement, tape), (control, expanded)):
+        status = run(replay, "--verify-projection", *opening, public, proof)
         assert "reconstructed integer opening" in status
+    run(replay, "--verify-projection", *opening, control, tape, reject=True)
+    run(replay, "--verify-projection", *opening, statement, expanded, reject=True)
     if previous is not None:
         # One valid answer cannot stand in for another under the same plan.
         run(lean, "--link-ring", *previous_link, boundary, reject=True)
         run(replay, "--verify-projection", root, ring, previous_boundary, nonce,
-            statement.strip(), reference, reject=True)
+            statement, reference, reject=True)
     changed = bytearray(tape.read_bytes())
     changed[len(changed) // 2] ^= 1
     tape.write_bytes(changed)
-    run(replay, "--verify-projection", *opening, statement.strip(), tape, reject=True)
-    print(f"identical proofs, {reference.stat().st_size} bytes, "
+    run(replay, "--verify-projection", *opening, statement, tape, reject=True)
+    print(f"rows {rows} -> {active}, extension {4 * padded(rows)} -> {4 * padded(active)}, "
+          f"proof {expanded.stat().st_size} -> {reference.stat().st_size} bytes, "
           f"opening {sizes[0]} -> {sizes[1]} bytes")
     return link, boundary
 

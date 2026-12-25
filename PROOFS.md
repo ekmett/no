@@ -20,7 +20,7 @@
 | `no-replay` | Full integer record | All natural gates agree with the supplied assignment, and ring operations agree under a late test prime. |
 | `no-replay --verify-fri` | Sampled FRI openings | Authenticated table openings give the sampled quotient composition values and these pass the fold queries and terminal check. |
 | `no-replay --verify-link` | Full or compact opening and canonical wire column | The externally pinned root matches this plan, nonce and assignment. Every field cell is its prescribed reduction and all integer gates hold. |
-| `no-replay --verify-projection` | Full or compact integer opening and sampled proof | The five claimed outside evaluations match the plan and record. Exact side comparisons and sampled composition and fold checks pass. Compact decoding also checks every integer equation. |
+| `no-replay --verify-projection` | Full or compact integer opening and sampled proof | The five outside evaluations match the selected rows. Exact side comparisons, omitted definitions and sampled composition and fold checks pass. Compact decoding also checks every integer equation. |
 | `prove-tiles` | Bundle of Winterfell proofs | The arithmetic relation holds with one public integer per shared variable. |
 | Ordered synthesis | Winterfell proof | Every earlier short candidate fails and the indicated candidate succeeds. |
 | Sudoku uniqueness | Exact-cover tree | All completions agree, all are impossible, or two explicit grids differ. |
@@ -471,8 +471,9 @@ so the diagnostics can test their rejection.
 
 For a valid record, [reconstruction](formal/BoundaryText.lean) recovers
 every original word. With the same plan bytes and nonce, both encodings
-therefore give identical commitment inputs, roots, fields, statements and
-proof bytes. Measure the two **record files** separately. The header alone
+therefore give identical integer commitments and fields. Within either
+[trace layout](#standalone-fri-openings) they also give identical statements
+and proof bytes. Measure the two **record files** separately. The header alone
 can make the compact file larger when few slots are omitted. Verification
 still processes the full plan and discloses the whole assignment.
 
@@ -511,8 +512,9 @@ Scheduling is independent of proof order and the verified statement.
 "$r" --audit-padding 4 triangle.air triangle.values
 ```
 
-The [runtime-field diagnostic](proof/src/field/padding.rs) lays out one row per
-addition, multiplication or equality. Each has three data cells and two
+The [padding diagnostic](proof/src/field/padding.rs) uses the expanded
+layout, with one row per addition, multiplication or equality.
+Each has three data cells and two
 public selectors. The host checks order and disequality separately. If
 there are `m` ring gates and `k` requested random rows, it chooses
 `n = nextPowerOfTwo(max(2, m + k))`. Each random row receives independent
@@ -559,10 +561,34 @@ public=$("$replay" --prove-fri "$root" "$d/plan" "$d/record" "$d/nonce" "$d/quot
 "$replay" --verify-projection "$root" "$d/plan" "$d/record" "$d/nonce" "$public" "$d/quotient.fri"
 ```
 
-The caller pins both the integer root and `NO-FRI-4` statement, which
-contains the extension length, mandatory draw count, table root and composition root.
-The `NO-FRI-4` transcript binds 512 draws and includes outside
-evaluations of the five columns.
+Pin the integer root and the complete public statement independently.
+The default **residual layout** skips the same first-use affine definitions
+that [compact integer replay](#compact-integer-openings) reconstructs.
+For instance, in `x + x = y` followed by `y = 6`, a fresh `y` can be
+replayed. The equality to 6 remains a row. An earlier read of `y`, even
+in a comparison, prevents its omission. Repeated equations keep their
+positions relative to other retained equations. Products of two witness
+values always have rows.
+
+Use `--expanded` on either prover for a control with every ring equation.
+
+| Layout | Public statement |
+| --- | --- |
+| Residual (default) | `NO-FRI-5:active:size:512:table:initial` |
+| Expanded | `NO-FRI-4:size:512:table:initial` |
+
+Here `active` counts committed ring rows before padding.
+Set `n = nextPowerOfTwo(max(2, active))` and `size = 4n`. A plan must
+have at least one ring gate. If all are replayable, the residual layout
+has zero active rows and two zero rows. The integer checks then carry
+the entire arithmetic claim.
+
+In the expanded layout, `table` is the Merkle root of the five-column
+extension. In the residual layout, it is the BLAKE3 hash of the ASCII
+tag `No/trace/residual/v1`, the 32-byte integer root, the active count as
+a little-endian unsigned 64-bit integer and the raw 32-byte Merkle root,
+in that order. This binds the chosen layout and count before the outside
+challenge. Both statements include the composition root `initial`.
 [Verification](proof/src/field/fri.rs) re-derives the characteristic from the
 root and the coset shift from the field and length. `--verify-fri` receives only the
 statement, integer root and proof. It reads no witness, plan or full
@@ -622,17 +648,19 @@ column fits below degree `n`.
 
 `--verify-fri` alone checks sampled composition identities and folds.
 `--verify-projection` additionally verifies the integer opening against
-the pinned root. It checks ranges and the exact order and disequality
-gates. It traverses the public wiring, scattering the root-of-unity
-Lagrange weight for each active row back to the wire used in each of
+the pinned root. It derives the rows from the plan, checks every range,
+order and disequality, and checks all omitted definitions exactly. For a
+residual trace it also matches the active count. It traverses the public
+wiring, scattering the root-of-unity Lagrange weight for each active
+row back to the wire used in each of
 its data columns. Repeated occurrences add at the same wire. Selectors
 contribute public sums and padding contributes zero. Evaluating these
 three linear forms against the projected wire vector gives the remaining
 three expected values. [Wiring.lean](formal/Wiring.lean) proves the
-transposition identity and connects it to interpolation. It matches each claim before checking
-the proof. It performs no verifier FFT. With a full record the ring
-checks are sampled. With a [compact record](#compact-integer-openings)
-exact replay also checks the integer gates. Both paths do linear work
+transposition identity and connects it to interpolation. The verifier
+matches these claims without an FFT. With a full record the remaining
+ring checks are sampled. With a [compact record](#compact-integer-openings)
+exact replay also checks every integer gate. Both paths do linear work
 in the number of wires and gates at fixed word width.
 
 [The Lean opening proof](formal/Opening.lean) covers this interpolation
@@ -698,8 +726,9 @@ public=$("$r" --prove-fri --stats "$root" "$d/ring" "$d/boundary" "$d/nonce" "$d
 "$r" --verify-projection "$root" "$d/ring" "$d/boundary" "$d/nonce" "$public" "$d/proof"
 ```
 
-The triangle has 11 ring gates after compilation. Both verification
-commands now use only the boundary as their record input. Use the same
+The triangle has 11 ring gates after comparison lowering. Four equations
+can be replayed, leaving seven active rows in a domain of eight.
+Both verification commands use only the boundary as their record input. Use the same
 verifier-generated plan bytes for the commitment and verification.
 `--link-ring` independently reconstructs the ring assignment in Lean,
 checks the supplied plan against the canonical expansion by decoded
@@ -724,12 +753,13 @@ The test compares enumeration with No search for the four shared addresses
 in [overlap](examples/overlap.no) and the two triangles with hypotenuse
 25 in [Pythagoras](examples/pythagoras.no). Each relation has one 16-bit
 plan. For every answer, both Rust checkers replay the LF term and Lean
-links the ground judgment to the expanded ring assignment. From the same
-integer commitment, the default `--prove-fri` and the Horner control
-`--prove-fri-reference` must produce identical statements and proof bytes.
-The test removes the full record and requires both the Lean link check
-and Rust projection verification to succeed from the compact opening.
-It also checks rejection of mismatched judgments and altered data.
+links the ground judgment to the expanded ring assignment. For each
+layout and fixed integer commitment, the AD prover `--prove-fri` and the
+Horner control `--prove-fri-reference` must produce identical statements
+and proof bytes. After deleting the full record, the test requires both
+the Lean link check and Rust projection verification to succeed from the
+compact opening. It checks rejection of a proof under the other layout's
+statement, mismatched judgments and altered data.
 
 The [shared automatic differentiation tape](proof/src/tape.rs) records
 how to replay an addition or multiplication by a public constant when
@@ -746,32 +776,53 @@ eval(pullback(a), b) = eval(a, replay(b))
 The prover checks the full integer assignment, including bounds on
 reconstructed wires, before keeping only the tape and its inputs.
 The forward pass projects retained inputs into the selected field and
-recomputes the omitted values to emit the original trace rows.
+recomputes the omitted values. It emits only the rows of the chosen layout.
 [AffineTape.lean](formal/AffineTape.lean) connects this replay to the
 integer checks and proves the second law for any affine form `a`.
 
 For a column opening at `z` on the `n` roots of unity,
 row `i` has weight `(ωᵢ/n) ∏_{j≠i}(z−ωⱼ)`. The [prover](proof/src/field/deep.rs)
 saves one prefix product per active row and folds the zero padding's
-factors into the initial suffix. As it walks backward, weights add at
-shared wires. On reaching the earliest ring row that uses a wire, the
-prover propagates its weight through its definition or pairs it with a
-retained value, then recycles the slot.
+factors into the initial suffix. The reverse pass still visits omitted
+definitions. It propagates accumulated weights through each such operation
+without consuming a row weight. Contributions add at shared wires. At the
+earliest ring use of an input, the prover pairs its weight with the
+retained value and recycles the slot.
 
 [Streaming.lean](formal/Streaming.lean) and [LiveTape.lean](formal/LiveTape.lean)
 connect the scan and reverse sweep to interpolation. The proofs require
 distinct roots, a degree-bounded column, correct field operations and a
 valid schedule for releasing weights. [BoundaryPlan.lean](formal/BoundaryPlan.lean)
 derives the ordered region and public scales from a plan with valid
-addresses. Rust's slot allocation remains unverified. Both producers
-still commit to every ring row. Omitting a value from the transmitted
-opening preserves the row count and proof size.
+addresses. [Residual.lean](formal/Residual.lean) accounts for the exact
+definitions and the remaining rows in plan order. [ResidualSweep.lean](formal/ResidualSweep.lean)
+proves that the reverse pass still opens the shorter column. Rust's
+slot allocation remains unverified.
+
+Compare the sizes at three separate layers. Integer transmission depends
+on `$values` versus `$boundary`. The number of committed table elements
+depends on the selected rows and padding. Proof bytes depend on the
+sampled openings and shared Merkle paths. For the two compiled ring plans
+the element counts are `5 × 4n`, excluding composition and FRI.
+
+| Example | Active rows, expanded → residual | Padded rows | Committed table elements |
+| --- | ---: | ---: | ---: |
+| Overlap | 19 → 8 | 32 → 8 | 640 → 160 |
+| Pythagoras | 11 → 7 | 16 → 8 | 320 → 160 |
+
+One run gave 28,896 → 7,328 proof bytes for overlap and
+14,528 → 7,328 for Pythagoras. These sizes can vary with the transcript.
+A fully determined sum went from two rows to one, but still required
+two padded rows and 1,888 bytes for either proof.
+[The demo](demo.sh) uses the triangle **before** comparison lowering.
+It checks order on the host and leaves three ring rows out of five.
 
 The [public API test](proof/tests/roundtrip.rs) checks that replacing a
 full record with its boundary preserves the root, statement and proof
-bytes for the same nonce. The [scaling test](proof/src/opening.rs) compares proof bytes for Horner
-evaluation, the tape and a direct stream that weights the original rows
-using the same prefix products. It checks that live weights stay bounded
+bytes for the same nonce. The [scaling test](proof/src/opening.rs) fixes
+the expanded layout to compare Horner evaluation, the tape and a direct
+stream that weights the original rows using the same prefix products.
+It checks that live weights stay bounded
 as the example chains, fanouts and sequences of fresh inputs grow. It
 also exercises scales wider than a field element.
 
@@ -780,7 +831,10 @@ cargo test --release --locked --manifest-path proof/Cargo.toml --lib tapes_open 
 ```
 
 Run `--prove-fri --stats` as in the triangle example to print counts on
-stderr while keeping the public statement on stdout. The forward pass
+stderr while keeping the public statement on stdout. Compare
+`expanded_rows` with the emitted `ring_rows` and the padded `domain`.
+Removing `omitted_rows` saves extension work only when the padded
+domain shrinks. The forward pass
 uses one field element per live slot (`forward_elements`). The reverse
 pass uses three weights per slot (`adjoint_elements`) at a later stage.
 Count these separately. Each field element occupies 32 bytes.

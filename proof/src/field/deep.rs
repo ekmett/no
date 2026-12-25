@@ -3,7 +3,9 @@
 //! interpolation through the affine definitions. The full-opening verifier
 //! always interpolates the original committed wires.
 use super::{Element, Field, ZERO};
+#[cfg(test)]
 use crate::plan::Gate;
+use crate::plan::Row;
 
 impl Field {
     pub(super) fn generator(&self, size: usize) -> Element {
@@ -72,7 +74,7 @@ impl Field {
 
 pub(crate) struct Projection<'a> {
     pub wires: &'a [Element],
-    pub gates: &'a [Gate],
+    pub rows: &'a mut dyn Iterator<Item = Row>,
 }
 
 // The three data columns are linear gathers of one wire vector. The
@@ -104,7 +106,7 @@ impl Projection<'_> {
         n: usize,
         z: Element,
     ) -> Result<[Element; 5], String> {
-        let map = field.pullback(n, z, self.wires.len(), self.gates)?;
+        let map = field.pullback(n, z, self.wires.len(), self.rows)?;
         Ok(map.evaluate(field, self.wires))
     }
 }
@@ -163,7 +165,7 @@ impl Field {
         n: usize,
         z: Element,
         width: usize,
-        gates: &[Gate],
+        rows: impl Iterator<Item = Row>,
     ) -> Result<Pullback, String> {
         let mut result = Pullback {
             weights: vec![[ZERO; 3]; width],
@@ -171,7 +173,7 @@ impl Field {
         };
         let weights = self.lagrange(n, z)?;
         let mut used = 0usize;
-        for row in gates.iter().filter_map(|gate| gate.row()) {
+        for row in rows {
             let &w = weights.get(used).ok_or("wrong public trace length")?;
             used += 1;
             for (j, idx) in row.data.into_iter().enumerate() {
@@ -182,7 +184,7 @@ impl Field {
             }
             result.selectors[row.selector] = self.add(result.selectors[row.selector], w);
         }
-        if used == 0 || used.next_power_of_two().max(2) != n {
+        if used.next_power_of_two().max(2) != n {
             return Err("wrong public trace length".into());
         }
         Ok(result)
@@ -268,16 +270,17 @@ fn transpose_accumulates_aliases_and_omits_comparisons() {
         Gate::Add([0, 0, 2]),
         Gate::Mul([1, 2, 0]),
     ];
-    let map = f.pullback(8, z, 4, &gates).unwrap();
+    let rows = || gates.iter().filter_map(|g| g.row());
+    let map = f.pullback(8, z, 4, rows()).unwrap();
     let weights = f.lagrange(8, z).unwrap();
     assert_eq!(
         map.weights[0][0],
         f.add(weights[1], f.add(weights[2], weights[3]))
     );
     assert_eq!(map.weights[3], [ZERO; 3]);
-    assert!(f.pullback(4, z, 4, &gates).is_err());
-    assert!(f.pullback(16, z, 4, &gates).is_err());
-    assert!(f.pullback(8, z, 2, &gates).is_err());
+    assert!(f.pullback(4, z, 4, rows()).is_err());
+    assert!(f.pullback(16, z, 4, rows()).is_err());
+    assert!(f.pullback(8, z, 2, rows()).is_err());
     for i in 0..8 {
         let wires = [f.encode(i), f.encode(i + 1), f.encode(3 * i), f.encode(7)];
         let (dense, _) = f.trace_rows(&gates, |i| wires[i], 0).unwrap();

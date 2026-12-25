@@ -4,7 +4,7 @@
 //! Pulling row weights back to that boundary preserves all five openings.
 use crate::{
     field::{Element, Field, ZERO},
-    plan::{Gate, Plan},
+    plan::{Gate, Layout, Plan, Row},
     record::{self, RADIX},
 };
 
@@ -34,6 +34,15 @@ pub struct Tape<'a> {
     literals: Vec<u64>,
     slots: usize,
     peak: usize,
+}
+
+// Addresses and live intervals are always in the original program.
+// Only steps with a row consume a position in the committed domain.
+struct Step<'a> {
+    index: usize,
+    gate: &'a Gate,
+    definition: bool,
+    row: Option<Row>,
 }
 
 /// The integer commitment reads the expanded record. The forward and
@@ -151,6 +160,39 @@ impl<'a> Tape<'a> {
             if usize::from(self.wires[z].first) == i && self.wires[z].input == NONE)
     }
 
+    fn step(&self, layout: Layout, index: usize) -> Step<'a> {
+        let gate = &self.graph.gates[index];
+        let definition = self.definition(index);
+        let row = match layout {
+            Layout::Residual if definition => None,
+            _ => gate.row(),
+        };
+        Step {
+            index,
+            gate,
+            definition,
+            row,
+        }
+    }
+
+    /// Every occurrence absent from the table is an exact integer obligation.
+    pub fn requires_exact(&self, layout: Layout, index: usize) -> bool {
+        self.step(layout, index).row.is_none()
+    }
+
+    fn steps(&self, layout: Layout) -> impl DoubleEndedIterator<Item = Step<'a>> + '_ {
+        (0..self.graph.gates.len())
+            .map(move |i| self.step(layout, i))
+            .filter(|s| s.definition || s.row.is_some())
+    }
+
+    /// Select the same rows from the expanded record for direct checking.
+    /// Repeated gates remain distinct occurrences, even if the first one
+    /// defined an intermediate. A plan of solely definitions yields no rows.
+    pub fn committed(&self, layout: Layout) -> impl DoubleEndedIterator<Item = Row> + '_ {
+        self.steps(layout).filter_map(|step| step.row)
+    }
+
     fn retained(&self, id: usize) -> bool {
         self.wires[id].input != NONE && self.graph.wires[id].is_none()
     }
@@ -263,6 +305,7 @@ impl<'a> Tape<'a> {
     /// This evaluates the checked computation only on the trace domain.
     pub fn rows<'b>(
         &'b self,
+        layout: Layout,
         f: &'b Field,
         compact: &'b [u64],
     ) -> Result<impl Iterator<Item = [Element; 5]> + 'b, String> {
@@ -271,32 +314,28 @@ impl<'a> Tape<'a> {
         }
         let mut live = vec![ZERO; self.live_slots()];
         let slot = |id: usize| usize::from(self.wires[id].slot);
-        Ok(self
-            .graph
-            .gates
-            .iter()
-            .enumerate()
-            .filter_map(move |(i, e)| {
-                for (j, &id) in e.reads().iter().enumerate() {
-                    let wire = self.wires[id];
-                    if !wire.starts(i, e.reads(), j) {
-                        continue;
-                    }
-                    live[slot(id)] = if wire.input != NONE {
-                        f.project(self.input(id, compact))
-                    } else {
-                        debug_assert!(self.definition(i));
-                        let x = live[slot(e.reads()[0])];
-                        let y = live[slot(e.reads()[1])];
-                        if matches!(e, Gate::Mul(_)) {
-                            f.mul(x, y)
-                        } else {
-                            f.add(x, y)
-                        }
-                    };
+        Ok(self.steps(layout).filter_map(move |step| {
+            let e = step.gate;
+            for (j, &id) in e.reads().iter().enumerate() {
+                let wire = self.wires[id];
+                if !wire.starts(step.index, e.reads(), j) {
+                    continue;
                 }
-                f.trace_row(*e, |id| live[slot(id)])
-            }))
+                live[slot(id)] = if wire.input != NONE {
+                    f.project(self.input(id, compact))
+                } else {
+                    debug_assert!(step.definition);
+                    let x = live[slot(e.reads()[0])];
+                    let y = live[slot(e.reads()[1])];
+                    if matches!(e, Gate::Mul(_)) {
+                        f.mul(x, y)
+                    } else {
+                        f.add(x, y)
+                    }
+                };
+            }
+            Some(f.gather(step.row?, |id| live[slot(id)]))
+        }))
     }
 
     /// Reverse active rows with their corresponding weights. First seed
@@ -305,6 +344,7 @@ impl<'a> Tape<'a> {
     /// Pair each remaining coefficient with its input and recycle the slot.
     pub fn open(
         &self,
+        layout: Layout,
         f: &Field,
         compact: &[u64],
         mut weights: impl Iterator<Item = Element>,
@@ -315,17 +355,20 @@ impl<'a> Tape<'a> {
         let mut adj = vec![[ZERO; 3]; self.peak];
         let slot = |id: usize| usize::from(self.wires[id].slot);
         let mut out = [ZERO; 5];
-        for (i, e) in self.graph.gates.iter().enumerate().rev() {
-            let Some(layout) = e.row() else { continue };
-            let weight = weights.next().ok_or("missing tape row weight")?;
-            out[3 + layout.selector] = f.add(out[3 + layout.selector], weight);
-            for (j, wire) in layout.data.into_iter().enumerate() {
-                if let Some(id) = wire {
-                    let a = &mut adj[slot(id)][j];
-                    *a = f.add(*a, weight);
+        for step in self.steps(layout).rev() {
+            let e = step.gate;
+            if let Some(row) = step.row {
+                let weight = weights.next().ok_or("missing tape row weight")?;
+                out[3 + row.selector] = f.add(out[3 + row.selector], weight);
+                for (j, wire) in row.data.into_iter().enumerate() {
+                    if let Some(id) = wire {
+                        let a = &mut adj[slot(id)][j];
+                        *a = f.add(*a, weight);
+                    }
                 }
             }
-            if self.definition(i) {
+            // A removed row still pulls back the weights of all its users.
+            if step.definition {
                 let (x, y, z) = (e.reads()[0], e.reads()[1], e.reads()[2]);
                 let seed = std::mem::replace(&mut adj[slot(z)], [ZERO; 3]);
                 if matches!(e, Gate::Mul(_)) {
@@ -347,7 +390,7 @@ impl<'a> Tape<'a> {
                 }
             }
             for &id in e.reads() {
-                if usize::from(self.wires[id].first) != i || adj[slot(id)] == [ZERO; 3] {
+                if usize::from(self.wires[id].first) != step.index || adj[slot(id)] == [ZERO; 3] {
                     continue;
                 }
                 let x = f.project(self.input(id, compact));
@@ -405,19 +448,44 @@ mod tests {
 
         // Pulling weights back to the boundary preserves all five linear
         // forms even when wire numbering, aliases or product cuts change.
-        let events = &graph.gates;
-        let (table, n) = f.trace_rows(events, |i| f.project(&words[i]), 0).unwrap();
-        // Gathering from the compact boundary agrees row for row with
-        // projecting the full record, even across cuts and skipped events.
-        let expected_rows = (0..n).map(|i| std::array::from_fn(|j| table[j][i]));
-        assert!(tape.rows(f, &compact).unwrap().eq(expected_rows));
-        let weights = (0..n).map(|i| f.project(&[(i * i + 2) as u64]));
-        let expected = table.map(|col| {
-            col.into_iter()
-                .zip(weights.clone())
-                .fold(ZERO, |sum, (v, w)| f.add(sum, f.mul(v, w)))
-        });
-        assert_eq!(tape.open(f, &compact, weights.rev()).unwrap().0, expected);
+        for layout in [Layout::Expanded, Layout::Residual] {
+            let exact = graph
+                .gates
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| tape.requires_exact(layout, *i))
+                .count();
+            assert_eq!(exact + tape.committed(layout).count(), graph.gates.len());
+            let direct = tape
+                .committed(layout)
+                .map(|row| f.gather(row, |i| f.project(&words[i])));
+            let rows: Vec<_> = direct.collect();
+            assert!(tape
+                .rows(layout, f, &compact)
+                .unwrap()
+                .eq(rows.iter().copied()));
+            // Include zero weights. Omissions must not consume a weight,
+            // even for selectors or shared wires with several users.
+            for sparse in [true, false] {
+                let seeds = (0..rows.len()).map(|i| {
+                    if sparse && i % 2 == 1 {
+                        ZERO
+                    } else {
+                        f.project(&[(i * i + 2) as u64])
+                    }
+                });
+                let mut expected = [ZERO; 5];
+                for (row, w) in rows.iter().zip(seeds.clone()) {
+                    for (v, &x) in expected.iter_mut().zip(row) {
+                        *v = f.add(*v, f.mul(w, x));
+                    }
+                }
+                assert_eq!(
+                    tape.open(layout, f, &compact, seeds.rev()).unwrap().0,
+                    expected
+                );
+            }
+        }
     }
 
     #[test]
@@ -433,7 +501,38 @@ mod tests {
         let f = Field::select(&[0x4c; 32]).unwrap();
         let tape = Tape::compile(&graph).unwrap();
         assert!(tape.live_slots() <= 3);
-        assert!(tape.rows(&f, &[]).is_err());
+        assert!(tape.rows(Layout::Residual, &f, &[]).is_err());
+        let compact = tape.compact(words.clone()).unwrap();
+        // Only the non-fresh addition and final equality constrain this
+        // record after replay. Both rows depend on omitted definitions.
+        let expected = [graph.gates[4], graph.gates[6]]
+            .into_iter()
+            .map(|g| f.trace_row(g, |i| f.project(&words[i])).unwrap());
+        assert!(tape
+            .rows(Layout::Residual, &f, &compact)
+            .unwrap()
+            .eq(expected));
+        check_laws(&f, &graph, words);
+    }
+
+    #[test]
+    fn a_definition_removes_only_its_own_occurrence() {
+        let graph = Plan::parse(
+            "NO-NAT-1 16\nv\nk 4\nv\nv\nadd 0 1 2\nmul 2 1 3\nadd 0 1 2\nmul 2 1 3\neq 2 2\n",
+        )
+        .unwrap();
+        let tape = Tape::compile(&graph).unwrap();
+        assert!(tape
+            .committed(Layout::Residual)
+            .eq(graph.gates[2..].iter().filter_map(|g| g.row())));
+        let f = Field::select(&[0x52; 32]).unwrap();
+        let words = graph.words("$values 3 7 28").unwrap();
+        let compact = tape.compact(words.clone()).unwrap();
+        for n in [2, 4] {
+            assert!(tape
+                .open(Layout::Residual, &f, &compact, std::iter::repeat_n(ZERO, n))
+                .is_err());
+        }
         check_laws(&f, &graph, words);
     }
 
@@ -454,10 +553,23 @@ mod tests {
         let compact = tape.compact(words).unwrap();
         let f = Field::select(&[0x12; 32]).unwrap();
         let (out, cells) = tape
-            .open(&f, &compact, std::iter::repeat_n(f.project(&[1]), depth))
+            .open(
+                Layout::Expanded,
+                &f,
+                &compact,
+                std::iter::repeat_n(f.project(&[1]), depth),
+            )
             .unwrap();
         assert_eq!(out[2], f.project(&[(2..=depth as u64 + 1).sum()]));
         assert!(cells <= 3 * 3, "allocated {cells} adjoint elements");
+        assert_eq!(
+            tape.rows(Layout::Residual, &f, &compact).unwrap().count(),
+            0
+        );
+        let (empty, _) = tape
+            .open(Layout::Residual, &f, &compact, std::iter::empty())
+            .unwrap();
+        assert_eq!(empty, [ZERO; 5]);
         // Both openings use the same prefix products. The compact boundary
         // and its recipe must actually save space on a long, narrow chain.
         let retained =

@@ -524,6 +524,14 @@ The proof passes through the following steps.
    checks and ordered row coverage to obtain modular acceptance, then
    invokes the integer bound for a rejected record.
 
+The default [residual trace](../PROOFS.md#standalone-fri-openings)
+applies this argument on the rows left after removing the first-use
+affine definitions. The exact omitted equations and the original bounds
+remain obligations. [Residual](Residual.lean) relates the reduced table
+and side checks to the full gate list. The reduced domain has its own
+interpolation and degree hypotheses. An omitted definition still
+propagates weights from later uses in the [reverse sweep](ResidualSweep.lean).
+
 The verifier and prover must instantiate these premises. Remaining work
 includes the concrete hash and Fiat–Shamir model, authentication of
 parsed bytes, implementation refinement, and a succinct replacement
@@ -622,11 +630,15 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Composition.honest_mix, extract and trace_degree](Composition.lean) | Degree below n implies both terms fit below 2n. Two successful weights isolate their varying summand. Fitting both the plain and shifted column on enough nonzero points implies degree below n. | [Row composition](../proof/src/field/composition.rs) |
 | [No.Wiring.layout_agrees, transpose and pull_opening](Wiring.lean) | Scattering the Lagrange weights to shared wires and evaluating the resulting linear form gives the same opening as gathering the column and interpolating. | [Verifier wiring](../proof/src/field/deep.rs) |
 | [No.AffineTape.reconstruction, forward_trace and tape_opening](AffineTape.lean) | Ordered affine definitions uniquely reconstruct omitted wires under the original bounds and residual checks. Forward replay in the field gives the original rows. Pulling the opening back to retained wires preserves its value. | [Prover tape](../proof/src/tape.rs) |
-| [No.Boundary.ordered, included, private_slot and region](BoundaryPlan.lean) | The plan selects dependency-ordered original gates with variable destinations. In-scope addresses give a valid affine region. | [Tape selection](../proof/src/tape.rs) |
+| [No.Boundary.partition, ordered and region](BoundaryPlan.lean) | The plan splits gate occurrences into ordered affine definitions and residuals. In-scope addresses give a valid affine region. | [Tape selection](../proof/src/tape.rs) |
+| [No.Residual.active_order, check_iff and table_iff](Residual.lean) | After exact replay of the omitted equations, validity of the residual table and exact side checks characterize the full modular check on linked wires. | [Trace selection](../proof/src/tape.rs) |
+| [No.Residual.frequent_evidence](Residual.lean) | The sampled-trace hypotheses on the reduced domain and exact omitted equations give the original LF link for a certified, prepared comparison plan. | [Opening verifier](../proof/src/opening.rs) |
 | [No.Boundary.reconstructed, roundtrip and unique_payload](BoundaryText.lean) | Packing and replaying the boundary of a checked record recovers its full assignment. Only one retained vector reconstructs that assignment. | [Boundary replay](../proof/src/tape.rs) |
 | [No.Compare.text_evidence](CompareText.lean) | For either opening, the reconstructed ring record yields verified explicit evidence and the original source claim. | [Cross-checks](../tests/judgment.py) |
 | [No.LiveTape.released, transpose and live_opening](LiveTape.lean) | With valid actions and releases, the interleaved reverse sweep clears all weights and computes the same opening as interpolation on the original rows. | [Tape opening](../proof/src/opening.rs) |
 | [No.Streaming.reverse_lagrange and streamed_opening](Streaming.lean) | For distinct roots of unity and an outside point, prefix and suffix products supply the Lagrange weights in reverse order. Zero padding enters the suffix while the tape consumes only active rows. | [Weight generation](../proof/src/field/deep.rs) |
+| [No.ResidualSweep.streamed_opening](ResidualSweep.lean) | The reverse sweep propagates through omitted definitions without consuming row weights and evaluates the residual column interpolant. | [Live weights](../proof/src/tape.rs) |
+| [No.AffineView.Domain.transport, observe and reconstruct](AffineView.lean) | Signed translations and reflections preserve the original assignments under domain transport and reconstruction. Relocated observations use the inverse view. | [Affine search](../src/affine.rs) |
 | [No.Opening.agreement, opening and bad_points](Opening.lean) | Barycentric evaluation agrees with the degree-bounded interpolant. An exact divided-difference test fixes its claimed value. A wrong fixed column passes at fewer than n distinct outside points. | [Full-record opening](../proof/src/field/deep.rs) |
 | [No.Fri.complete](Fri.lean) | For every list of r challenges, a polynomial of degree below 2^r folds to a constant. | [Radix-two folds](../proof/src/field/fri.rs) |
 | [No.Fri.unique_close_challenge](Fri.lean) | If a vector differs from every degree ≤ 2n+1 polynomial on more than 2r opposite pairs, at most one challenge yields agreement with a degree ≤ n polynomial outside r pairs. | [FRI statement](../PROOFS.md#standalone-fri-openings) |

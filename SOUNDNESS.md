@@ -195,6 +195,26 @@ Prime density still matters to runtime and the chance of honest rejection.
 
 ## Linking the arithmetic table
 
+Choose the trace layout independently of the witness. The
+[residual layout](PROOFS.md#standalone-fri-openings) removes exactly the
+first-use affine definitions chosen by the public plan. The verifier
+checks the omitted equations over the original bounded integers. It
+also checks all original side comparisons. Each retained ring occurrence
+keeps its order, including a later copy of a defining equation.
+
+[Residual.lean](formal/Residual.lean) proves the split. Given the
+omitted equations and a linked reduction on every original read, the
+original modular checks hold exactly when the residual table is valid
+and the side comparisons hold. An empty residual table uses two idle
+rows. In that case all arithmetic obligations rest on the integer
+checks. A planless `--verify-fri` call cannot establish this link.
+
+For the reduced layout, take `n` below from the **residual** rows
+after padding. Form new interpolants on that domain. The public table
+commitment binds the layout, active count, integer root and raw Merkle
+root before deriving the outside point. Changing the layout changes the
+transcript even when both row counts round to the same size.
+
 The [combined verifier](PROOFS.md#checking-the-link-to-the-plan) uses
 an outside evaluation of each interpolated trace column. This differs
 from the separate Horner diagnostic on the flat wire vector below.
@@ -305,6 +325,13 @@ set may change. Agreement of the recovered and prescribed columns at
 n distinct outside points forces their equality. Therefore a frequent
 characteristic passes the modular checks on this fixed record.
 The public divisor bound applies.
+
+For a compiled comparison plan,
+[`No.Residual.frequent_evidence`](formal/Residual.lean) supplies the
+corresponding LF link under these sampling hypotheses for the residual
+rows, exact checks of omitted definitions and the original preparation
+and source premises. The bound on bad characteristics can use the
+residual gate list. The CLI's `--bounds` still uses the whole plan.
 
 For an ideal single interaction with independent uniform challenges at
 the prescribed times, these counts suggest the following union bound

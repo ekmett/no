@@ -1,8 +1,11 @@
 //! Openings for the late-prime experiment. Both input forms reveal all
 //! integers. The commitment always absorbs the original words in wire order.
 use crate::{
-    field::{Element, Field, Projection, CANDIDATE_LIMIT, FREE_BITS, PRIME_LOWER_BITS},
-    plan::{Gate, Plan},
+    field::{
+        Element, Field, Projection, Public, Trace, CANDIDATE_LIMIT, FREE_BITS, HORNER,
+        PRIME_LOWER_BITS,
+    },
+    plan::{Gate, Layout, Plan},
     record,
     tape::Tape,
 };
@@ -82,15 +85,32 @@ impl<'a> Record<'a> {
         }
     }
 
-    fn check(&self, required: impl Fn(&Gate) -> bool) -> Result<(), String> {
+    fn check(&self, required: impl Fn(usize) -> bool) -> Result<(), String> {
         if self.checked.is_none() {
-            for e in &self.graph.gates {
-                if required(e) && !record::exact(e, &self.words) {
+            for (i, e) in self.graph.gates.iter().enumerate() {
+                if required(i) && !record::exact(e, &self.words) {
                     return Err(e.error());
                 }
             }
         }
         Ok(())
+    }
+
+    // Horner and the verifier work directly from the original words.
+    // A compact opening has already passed every exact check and carries
+    // its compiled public schedule. Compile only once per record.
+    fn scheduled(
+        self,
+        required: impl Fn(&Tape, usize) -> bool,
+    ) -> Result<(Tape<'a>, Vec<Vec<u64>>), String> {
+        let tape = if let Some((tape, _)) = self.checked {
+            tape
+        } else {
+            let tape = Tape::compile(self.graph)?;
+            self.check(|i| required(&tape, i))?;
+            tape
+        };
+        Ok((tape, self.words))
     }
 
     // The full word vector dies here, before projecting any field rows.
@@ -176,6 +196,7 @@ impl Record<'_> {
 // Consume both buffers so that neither survives into composition or FRI.
 fn tape_opening(
     field: &Field,
+    layout: Layout,
     tape: Tape,
     compact: Vec<u64>,
     used: usize,
@@ -183,7 +204,7 @@ fn tape_opening(
     point: Element,
 ) -> Result<([Element; 5], usize), String> {
     let seeds = field.reverse_lagrange(n, used, point);
-    tape.open(field, &compact, seeds)
+    tape.open(layout, field, &compact, seeds)
 }
 
 fn word_bytes(words: &Vec<Vec<u64>>) -> usize {
@@ -224,33 +245,44 @@ fn compare_openings(shape: &str, graph: &Plan, words: Vec<Vec<u64>>) -> usize {
         }
         Ok(out)
     };
-    let direct = f.quotient(table, root, false, Some(streamed)).unwrap();
+    let direct = f
+        .quotient(table, root, Trace::Expanded, false, Some(streamed))
+        .unwrap();
     assert_eq!(direct.statement, reference.statement);
     assert_eq!(direct.proof, reference.proof);
     drop(flat);
     let full_bytes = word_bytes(&words);
     let compact = tape.compact(words).unwrap();
-    let (table, replay_rows) = f.trace_table(tape.rows(&f, &compact).unwrap(), 0).unwrap();
+    let (table, replay_rows) = f
+        .trace_table(tape.rows(Layout::Expanded, &f, &compact).unwrap(), 0)
+        .unwrap();
     assert_eq!(replay_rows, rows);
     let forward = tape.live_slots();
     let compact_bytes = compact.capacity() * size_of::<u64>();
     let tape_bytes = tape.bytes();
     let mut adjoints = 0;
     let open = |point| {
-        let (values, cells) = tape_opening(&f, tape, compact, rows, n, point)?;
+        let (values, cells) = tape_opening(&f, Layout::Expanded, tape, compact, rows, n, point)?;
         adjoints = cells;
         Ok(values)
     };
-    let proof = f.quotient(table, root, false, Some(open)).unwrap();
+    let proof = f
+        .quotient(table, root, Trace::Expanded, false, Some(open))
+        .unwrap();
     assert_eq!(adjoints, 3 * forward);
     assert_eq!(proof.statement, reference.statement);
     assert_eq!(proof.proof, reference.proof);
     let projection = Projection {
         wires: &wires,
-        gates,
+        rows: &mut gates.iter().filter_map(|g| g.row()),
     };
-    f.verify_quotient_fri(root, &reference.statement, &proof.proof, Some(projection))
-        .unwrap();
+    f.verify_quotient_fri(
+        root,
+        Public::parse(&reference.statement).unwrap(),
+        &proof.proof,
+        Some(projection),
+    )
+    .unwrap();
     println!(
         "{shape} rows={rows} forward_elements={forward} stream_elements={rows} \
          horner_elements={} lagrange_elements={} tape_elements={} \
@@ -331,12 +363,24 @@ pub struct Proof {
 }
 
 impl Record<'_> {
-    /// Verify that this is the committed assignment before proving. Both
-    /// algorithms produce identical statements and proof bytes for a fixed pin.
+    /// Prove the residual trace of the committed assignment. Both algorithms
+    /// produce identical statements and proof bytes for a fixed pin and layout.
     pub fn prove(
         self,
         pin: [u8; 32],
         nonce: &[u8; 32],
+        producer: Producer,
+    ) -> Result<Proof, String> {
+        self.prove_with_layout(pin, nonce, Layout::Residual, producer)
+    }
+
+    /// Select the committed rows independently of the opening algorithm.
+    /// Expanded uses every ring gate and the original NO-FRI-4 transcript.
+    pub fn prove_with_layout(
+        self,
+        pin: [u8; 32],
+        nonce: &[u8; 32],
+        layout: Layout,
         producer: Producer,
     ) -> Result<Proof, String> {
         let r = self;
@@ -345,13 +389,14 @@ impl Record<'_> {
         if pin != root {
             return Err("integer commitment mismatch".into());
         }
+        let expanded = ring_rows(graph)?;
         let field = Field::select(&root)?;
         let mut report = None;
         let cert = if let Producer::Tape { stats } = producer {
             let full_bytes = stats.then(|| word_bytes(&r.words));
             let (tape, compact) = r.into_tape()?;
             let residuals = if stats { tape.gates().count() } else { 0 };
-            let (table, used) = field.trace_table(tape.rows(&field, &compact)?, 0)?;
+            let (table, used) = field.trace_table(tape.rows(layout, &field, &compact)?, 0)?;
             let forward = tape.live_slots();
             let n = table[0].len();
             let width = graph.wires.len();
@@ -361,17 +406,18 @@ impl Record<'_> {
             let tape_bytes = tape.bytes();
             let mut adjoints = 0;
             let open = |point| {
-                let (values, cells) = tape_opening(&field, tape, compact, used, n, point)?;
+                let (values, cells) = tape_opening(&field, layout, tape, compact, used, n, point)?;
                 adjoints = cells;
                 Ok(values)
             };
-            let cert = field.quotient(table, root, false, Some(open))?;
+            let cert = field.quotient(table, root, Trace::new(layout, used), false, Some(open))?;
             // Opening buffers only. Model a dense Lagrange transpose with the
             // same active prefix products as the live tape for a fair comparison.
             if let Some(full_bytes) = full_bytes {
+                let omitted = expanded - used;
                 report = Some(format!(
                 "witness_slots={} tape_slots={slots} events={} tape_events={residuals} \
-                 ring_rows={used} domain={n} forward_elements={forward} coefficient_copies=0 \
+                 expanded_rows={expanded} omitted_rows={omitted} ring_rows={used} domain={n} forward_elements={forward} coefficient_copies=0 \
                  horner_elements={} lagrange_elements={} stream_elements={used} \
                  tape_elements={} adjoint_elements={adjoints} full_bytes={full_bytes} \
                  flat_full_bytes={flat_full_bytes} compact_bytes={compact_bytes} tape_bytes={tape_bytes}",
@@ -384,16 +430,31 @@ impl Record<'_> {
             }
             cert
         } else {
-            r.check(|_| true)?;
-            let values: Vec<_> = r.words.iter().map(|w| field.project(w)).collect();
-            let gates = &graph.gates;
-            field.audit(gates, &values, None, root)?
+            let (tape, words) = r.scheduled(|_, _| true)?;
+            let values: Vec<_> = words.iter().map(|w| field.project(w)).collect();
+            drop(words);
+            let rows = tape
+                .committed(layout)
+                .map(|row| field.gather(row, |i| values[i]));
+            let (table, used) = field.trace_table(rows, 0)?;
+            field.quotient(table, root, Trace::new(layout, used), false, HORNER)?
         };
         Ok(Proof {
             statement: cert.statement,
             proof: cert.proof,
             stats: report,
         })
+    }
+}
+
+// A reduction can eliminate the entire ring trace, but it cannot turn an
+// unrelated comparison-only statement into a ring proof.
+fn ring_rows(plan: &Plan) -> Result<usize, String> {
+    let count = plan.gates.iter().filter(|g| g.row().is_some()).count();
+    if count == 0 {
+        Err("expected at least one ring gate".into())
+    } else {
+        Ok(count)
     }
 }
 
@@ -408,36 +469,65 @@ pub fn verify_fri(
     if bytes.len() > MAX_PROOF_BYTES {
         return Err("oversized FRI proof".into());
     }
-    if let Some((r, nonce)) = opening {
+    let claim = Public::parse(public)?;
+    let kind = if let Some((r, nonce)) = opening {
         let graph = r.graph;
         if r.root(nonce) != root {
             return Err("integer commitment mismatch".into());
         }
-        // The full-record diagnostic samples ring gates, with exact order
-        // checks. Boundary decoding already checked every integer gate.
-        r.check(|gate| gate.row().is_none())?;
+        ring_rows(graph)?;
+        let layout = claim.trace.layout();
         let kind = r.kind();
+        // The prover cannot decide which equations go uncommitted. Derive the
+        // same ordered schedule independently and require exact equality for
+        // every omitted affine definition as well as every side condition.
+        let (tape, words) = r.scheduled(|tape, i| tape.requires_exact(layout, i))?;
+        if Trace::new(layout, tape.committed(layout).count()) != claim.trace {
+            return Err("wrong public trace length".into());
+        }
         let field = Field::select(&root)?;
-        let wires: Vec<_> = r.words.iter().map(|w| field.project(w)).collect();
-        drop(r);
-        let gates = &graph.gates;
+        let wires: Vec<_> = words.iter().map(|w| field.project(w)).collect();
+        drop(words);
         let query = Projection {
             wires: &wires,
-            gates,
+            rows: &mut tape.committed(layout),
         };
-        field.verify_quotient_fri(root, public, bytes, Some(query))?;
-        Ok(format!(
-            "verified sampled projection with {kind} integer opening, {} bytes",
-            bytes.len()
-        ))
+        field.verify_quotient_fri(root, claim, bytes, Some(query))?;
+        format!("sampled projection with {kind} integer opening")
     } else {
-        let field = Field::select(&root)?;
-        field.verify_quotient_fri(root, public, bytes, None)?;
-        Ok(format!(
-            "verified sampled quotient and FRI openings, {} bytes",
-            bytes.len()
-        ))
-    }
+        Field::select(&root)?.verify_quotient_fri(root, claim, bytes, None)?;
+        "sampled quotient and FRI openings".into()
+    };
+    let layout = match claim.trace {
+        Trace::Expanded => "expanded".into(),
+        Trace::Residual(active) => format!("residual rows={active}"),
+    };
+    Ok(format!(
+        "verified {kind}, {} bytes, layout={layout}",
+        bytes.len()
+    ))
 }
 
 pub const MAX_PROOF_BYTES: usize = 2 << 20;
+
+#[test]
+fn all_definitions_leave_only_zero_padding() {
+    let p = Plan::parse("NO-NAT-1 16\nv\nv\nadd 0 0 1\n").unwrap();
+    let nonce = [1; 32];
+    let record = p.record("$values 1 2").unwrap();
+    let root = record.root(&nonce);
+    let cert = record.prove(root, &nonce, Producer::Horner).unwrap();
+    assert!(
+        cert.statement.starts_with("NO-FRI-5:0:8:512:"),
+        "{}",
+        cert.statement
+    );
+    verify_fri(root, &cert.statement, &cert.proof, None).unwrap();
+    for header in ["NO-FRI-5:1", "NO-FRI-5:00", "NO-FRI-4"] {
+        let changed = cert.statement.replacen("NO-FRI-5:0", header, 1);
+        assert!(verify_fri(root, &changed, &cert.proof, None).is_err());
+    }
+    let bad = p.record("$values 1 3").unwrap();
+    let err = verify_fri(bad.root(&nonce), &cert.statement, &[], Some((bad, &nonce))).unwrap_err();
+    assert!(err.contains("incorrect add"), "{err}");
+}

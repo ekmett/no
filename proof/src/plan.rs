@@ -4,6 +4,16 @@
 
 use crate::record::digits;
 
+/// Select the committed rows of an exact arithmetic plan. Both layouts
+/// retain the same private inputs, wire addresses and integer commitment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// Commit every ring gate, including deterministic definitions.
+    Expanded,
+    /// Commit only the ring obligations left after bounded affine replay.
+    Residual,
+}
+
 pub struct Plan {
     pub(crate) bits: usize,
     pub(crate) wires: Vec<Option<String>>,
@@ -23,9 +33,25 @@ pub(crate) enum Gate {
 
 // The three data column sources and the nonzero selector. Missing reads
 // denote field zero. This is the layout of No.Wiring in the Lean model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Row {
     pub data: [Option<usize>; 3],
     pub selector: usize,
+}
+
+impl Row {
+    /// Equality reads zero in the middle column. The two opcode columns
+    /// are public and exactly one is active on each committed ring row.
+    pub(crate) fn gather<T: Copy>(self, zero: T, one: T, at: impl Fn(usize) -> T) -> [T; 5] {
+        let mut row = [zero; 5];
+        for (value, id) in row.iter_mut().zip(self.data) {
+            if let Some(i) = id {
+                *value = at(i);
+            }
+        }
+        row[3 + self.selector] = one;
+        row
+    }
 }
 
 impl Gate {

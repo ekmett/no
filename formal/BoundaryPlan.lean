@@ -17,20 +17,72 @@ private def candidate (slots : Array (Option Nat)) : Gate → Option Def
     else none
   | _ => none
 
-private def select (slots : Array (Option Nat)) (seen : Std.HashSet Nat)
+def select (slots : Array (Option Nat)) (seen : Std.HashSet Nat)
     (gate : Gate) : Option Def := do
   let d ← candidate slots gate
   guard (slots[d.z]? = some none ∧ d.z ∉ seen ∧ d.x ≠ d.z ∧ d.y ≠ d.z)
   return d
 
-private def scan (slots : Array (Option Nat)) : List Gate → Std.HashSet Nat → List Def
+-- Both projections advance the same seen set over every occurrence, even
+-- when the occurrence itself contributes nothing to the projection.
+def collectGates (slots : Array (Option Nat)) (project : Gate → Option Def → Option α) :
+    List Gate → Std.HashSet Nat → List α
   | [], _ => []
   | g :: gs, seen =>
-    match select slots seen g with
-    | none => scan slots gs (seen.insertMany g.reads)
-    | some d => d :: scan slots gs (seen.insertMany g.reads)
+    match project g (select slots seen g) with
+    | none => collectGates slots project gs (seen.insertMany g.reads)
+    | some a => a :: collectGates slots project gs (seen.insertMany g.reads)
+
+-- A plan may retain all 16,384 occurrences. As with List.filterMap,
+-- use the structural equations in proofs and a tail call in the evaluator.
+private def collectTR (slots : Array (Option Nat)) (project : Gate → Option Def → Option α)
+    (gs : List Gate) (seen : Std.HashSet Nat) := go gs seen #[] where
+  go : List Gate → Std.HashSet Nat → Array α → List α
+    | [], _, acc => acc.toList
+    | g :: tail, used, acc =>
+      let next := match project g (select slots used g) with
+        | none => acc
+        | some x => acc.push x
+      go tail (used.insertMany g.reads) next
+
+@[csimp] private theorem collect_eq : @collectGates = @collectTR := by
+  funext α slots project gs seen
+  have go (xs used acc) : collectTR.go slots project xs used acc =
+      acc.toList ++ collectGates slots project xs used := by
+    induction xs generalizing used acc with
+    | nil => simp [collectTR.go,collectGates]
+    | cons g xs ih =>
+      rw [collectTR.go,collectGates]
+      cases h : project g (select slots used g) <;> simp [ih]
+  exact (go gs seen #[]).symm
+
+theorem project_collect (slots gs seen) (project : Gate → Option Def → Option α) (f : α → Option β) :
+    (collectGates slots project gs seen).filterMap f =
+      collectGates slots (fun g d => (project g d).bind f) gs seen := by
+  induction gs generalizing seen with
+  | nil => rfl
+  | cons g gs ih =>
+    rw [collectGates, collectGates]
+    cases h : project g (select slots seen g) with
+    | none => exact ih _
+    | some a => cases hf : f a <;> simp [ih, hf]
+
+def scan (slots : Array (Option Nat)) :=
+  collectGates slots (fun _ d => d)
+
+def keep (slots : Array (Option Nat)) :=
+  collectGates slots (fun g d => if d.isNone then some g else none)
 
 def definitions (p : Plan) := scan p.slots.toArray p.gates ∅
+
+def residuals (p : Plan) := keep p.slots.toArray p.gates ∅
+
+-- This is stronger than set coverage. In particular a repeated definition
+-- contributes one omitted gate followed by a retained consistency check.
+inductive Split : List Gate → List Def → List Gate → Prop where
+  | nil : Split [] [] []
+  | omit {gs ds rs} (d : Def) : Split gs ds rs → Split (d.gate :: gs) (d :: ds) rs
+  | emit {gs ds rs} (g : Gate) : Split gs ds rs → Split (g :: gs) ds (g :: rs)
 
 def mask (ws : Slots) (ds : List Def) : Slots :=
   let hidden := Std.HashSet.ofList (ds.map Def.z)
@@ -52,17 +104,39 @@ private theorem shape {slots g d} (h : candidate slots g = some d) :
     all_goals simp at h
     all_goals subst d; simp_all [Def.gate]
 
+theorem selected {slots seen g d} (pick : select slots seen g = some d) :
+    d.gate = g ∧ d.z ∉ seen := by
+  simp [select, guard, Option.bind_eq_some_iff] at pick
+  exact ⟨(shape pick.1).1, pick.2.2.1⟩
+
+private theorem split_scan (slots gs seen) :
+    Split gs (scan slots gs seen) (keep slots gs seen) := by
+  induction gs generalizing seen with
+  | nil => exact .nil
+  | cons g gs ih =>
+    unfold scan keep at *
+    rw [collectGates, collectGates]
+    cases h : select slots seen g with
+    | none => exact .emit g (ih _)
+    | some d =>
+      have eq := (selected h).1
+      subst g
+      exact .omit d (ih _)
+
+theorem partition (p : Plan) : Split p.gates (definitions p) (residuals p) :=
+  split_scan ..
+
 private theorem chosen {slots gs seen d} (h : d ∈ scan slots gs seen) :
     Chosen slots seen gs d := by
   induction gs generalizing seen with
-  | nil => simp [scan] at h
+  | nil => simp [scan,collectGates] at h
   | cons g gs ih =>
     have later (mem : d ∈ scan slots gs (seen.insertMany g.reads)) :
         Chosen slots seen (g :: gs) d := by
       obtain ⟨origin,slot,fresh,distinct,literal⟩ := ih mem
       exact ⟨List.mem_cons_of_mem _ origin,slot,
         fun hit => fresh (Std.HashSet.mem_insertMany_of_mem hit), distinct, literal⟩
-    rw [scan] at h
+    rw [scan, collectGates] at h
     split at h
     · exact later h
     · rename_i defn pick
@@ -73,22 +147,23 @@ private theorem chosen {slots gs seen d} (h : d ∈ scan slots gs seen) :
         exact ⟨by simp [eq],slot,fresh,distinct,literal⟩
       · exact later tail
 
+theorem fresh {slots gs seen d} (mem : d ∈ scan slots gs seen) : d.z ∉ seen :=
+  (chosen mem).fresh
+
 private theorem first_use (slots gs seen) :
     (scan slots gs seen).Pairwise (fun a b => b.z ∉ a.gate.reads) := by
   induction gs generalizing seen with
-  | nil => simp [scan]
+  | nil => simp [scan,collectGates]
   | cons g gs ih =>
-    rw [scan]
+    rw [scan, collectGates]
     split
     · exact ih _
     · rename_i d pick
       apply List.pairwise_cons.mpr
       refine ⟨?_, ih _⟩
       intro b mem hit
-      simp [select, guard, Option.bind_eq_some_iff] at pick
-      obtain ⟨h,_⟩ := pick
-      rw [(shape h).1] at hit
-      exact (chosen mem).fresh (by simp [hit])
+      rw [(selected pick).1] at hit
+      exact fresh mem (by simp [hit])
 
 theorem ordered (p : Plan) : Ordered (definitions p) :=
   ordered_of_first_use (fun _ h => (chosen h).distinct) (first_use ..)
@@ -159,6 +234,8 @@ theorem seed_exists {p : Plan} {full xs} (ok : Binds p.slots full xs) :
   have h := agree i (by simp [hi])
   simp [values,h]
 
+#print axioms project_collect
+#print axioms partition
 #print axioms ordered
 #print axioms included
 #print axioms private_slot

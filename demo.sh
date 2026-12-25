@@ -53,10 +53,24 @@ printf '%s\n' "$root" > "$out/root"
 "$NO_REPLAY" --trace "$out/triangle.air" "$out/first.values" "$out/nonce" > "$out/column"
 "$NO_REPLAY" --verify-link "$root" "$out/triangle.air" "$out/first.values" "$out/nonce" "$out/column" > "$out/opening.log"
 cut -d' ' -f1-5 "$out/opening.log"
-"$NO_REPLAY" --prove-fri "$root" "$out/triangle.air" "$out/first.values" "$out/nonce" "$out/quotient.fri" > "$out/fri.statement"
-"$NO_REPLAY" --verify-fri "$root" "$(cat "$out/fri.statement")" "$out/quotient.fri"
 "$NO_REPLAY" --boundary "$out/triangle.air" "$out/first.values" > "$out/triangle.boundary"
-"$NO_REPLAY" --verify-projection "$root" "$out/triangle.air" "$out/triangle.boundary" "$out/nonce" "$(cat "$out/fri.statement")" "$out/quotient.fri"
+
+echo "4. Prove the same integer commitment with two trace layouts"
+opening=("$root" "$out/triangle.air" "$out/triangle.boundary" "$out/nonce")
+prove_layout() {
+  local layout=$1
+  shift
+  local proof="$out/$layout.fri" statement="$out/$layout.statement"
+  echo "$layout"
+  "$NO_REPLAY" --prove-fri --stats "$@" "${opening[@]}" "$proof" > "$statement"
+  local public
+  public=$(cat "$statement")
+  "$NO_REPLAY" --verify-fri "$root" "$public" "$proof"
+  "$NO_REPLAY" --verify-projection "${opening[@]}" "$public" "$proof"
+}
+prove_layout expanded --expanded
+prove_layout residual
+
 # A different valid checkpoint assignment for the very same public plan.
 cat "$out/first.values" > "$out/revisions.values"
 printf '%s\n' '$values 15 20 625 225 400 625' '$values 15 20 625 225 400 625' >> "$out/revisions.values"
@@ -64,7 +78,7 @@ printf '%s\n' '$values 15 20 625 225 400 625' '$values 15 20 625 225 400 625' >>
 awk '{printf "%s %s %s %s", $1, $2, $3, $4; for (i=5;i<=NF;i++) if ($i ~ /^(gates|exact_reused|chunks)=/) printf " %s",$i; print ""}' "$out/replay.log"
 "$NO_REPLAY" --audit-padding 4 "$out/triangle.air" "$out/first.values" > "$out/padding.log"
 tail -1 "$out/padding.log"
-echo "Checked the compact opening against the original commitment. This is public replay."
+echo "Both layouts checked against the same compact opening. This is public replay."
 
 if ! "$compare"; then exit 0; fi
 echo "Optional comparison using fixed Goldilocks and public links"

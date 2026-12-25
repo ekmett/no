@@ -98,6 +98,18 @@ impl Field {
         rows: &BTreeMap<usize, [Element; W]>,
         input: &mut &[u8],
     ) -> Result<(), String> {
+        if self.recover_root(n, rows, input)? != root {
+            return Err("Merkle authentication failed".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn recover_root<const W: usize>(
+        &self,
+        n: usize,
+        rows: &BTreeMap<usize, [Element; W]>,
+        input: &mut &[u8],
+    ) -> Result<Hash, String> {
         if !n.is_power_of_two() || rows.is_empty() || rows.keys().any(|&i| i >= n) {
             return Err("invalid Merkle query set".into());
         }
@@ -124,10 +136,7 @@ impl Field {
             }
             nodes = upper;
         }
-        if nodes.get(&0) != Some(&root) {
-            return Err("Merkle authentication failed".into());
-        }
-        Ok(())
+        Ok(nodes[&0])
     }
 }
 

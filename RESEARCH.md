@@ -38,15 +38,22 @@ additions and public scalings. For example, the shared address `s`
 occurs in both `8i + u = s` and `8j + w + k = s`. The weights from
 both uses add at the same wire.
 
-The [running experiment](PROOFS.md#affine-tape-experiment) compares
-the resulting proof bytes with those of a reference prover and measures
-the storage trade-off against streaming the rows directly. The same
-tape determines a [compact integer opening](PROOFS.md#compact-integer-openings).
-The sender can omit the outputs of affine definitions. Rust and Lean
-recover them independently from the plan and retained inputs. This can
-save transmission bytes. The verifier still recovers every integer and
-both provers commit to five expanded columns. Which rows or columns
-could we omit while preserving the link to the original judgment?
+The [running experiment](PROOFS.md#affine-tape-experiment) uses the same
+public rule twice. A [compact integer opening](PROOFS.md#compact-integer-openings)
+omits the outputs of replayable definitions. A residual trace omits
+their defining rows. Rust and Lean reconstruct the integers independently.
+The linked verifier checks the omitted equations exactly. Their operations
+still carry weights backward from later rows, without spending a row weight
+of their own.
+
+After lowering comparisons to ring equations, overlap drops from 19 active
+rows to 8. Padding to a power of two now takes 8 rows instead of 32.
+The five extended columns occupy 160 field elements instead of 640.
+Both layouts use the same integer commitment. Each has its own trace
+commitment and interpolation domain. For each layout, direct coefficient
+evaluation and reverse accumulation must produce identical proofs.
+The verifier still processes every integer. Can it authenticate just
+the required linear combinations with less work?
 
 Compare four costs separately.
 
@@ -188,6 +195,13 @@ The four-by-four Sudoku regression used 133,504 cold solver steps and
 34,262 with both caches, yielding identical seeded intervals. A solver
 step counts a goal-processing iteration. It excludes copying and memo
 maintenance, so these counts alone cannot establish a wall-time speedup.
+
+The [affine solver](RELATIONS.md#sharing-integer-coordinates) transports
+bounds and exclusions through signed translations and reflections.
+It rebuilds the forest from the current delayed equations. Compare the
+cost of that rebuild with retaining reversible links and relocating
+observers at each union. Both methods must recover the same assignments
+in the original coordinates.
 
 **Exit test.** Compare cold and incremental replay with the same random
 draws. Require identical evidence and live intervals with sufficient fuel.

@@ -6,7 +6,7 @@ import AffineTape
    stores live weights or enumerates releases shared by several columns. -/
 namespace No.LiveTape
 open Wiring AffineTape
-variable {F : Type} [Lean.Grind.Field F]
+variable {F ι : Type} [Lean.Grind.Field F]
 
 structure Action where
   defn : Option Def
@@ -18,8 +18,10 @@ def Action.apply (r : Action) (width : Nat) (b : Nat → F) (a : Form F) : Form 
     | some d => back b d a
   specialize width r.retire b pulled
 
-def sweep (width : Nat) (b : Nat → F) (s : F → Source) (actions : F → Action) (k : F → F) :
-    List F → Form F
+-- An operation need not have its own evaluation point. In particular a
+-- removed affine row contributes no seed but must propagate its users.
+def sweep (width : Nat) (b : Nat → F) (s : ι → Source) (actions : ι → Action) (k : ι → F) :
+    List ι → Form F
   | [] => ⟨0, fun _ => 0⟩
   | x :: xs => (actions x).apply width b (step (sweep width b s actions k xs) (s x) (k x))
 
@@ -28,7 +30,7 @@ def sweep (width : Nat) (b : Nat → F) (s : F → Source) (actions : F → Acti
 def Action.before (r : Action) (prior : Nat → Prop) (i : Nat) :=
   prior i ∨ r.retire i ∨ ∃ d, r.defn = some d ∧ d.z = i
 
-def Releases (s : F → Source) (actions : F → Action) : List F → (Nat → Prop) → Prop
+def Releases (s : ι → Source) (actions : ι → Action) : List ι → (Nat → Prop) → Prop
   | [], _ => True
   | x :: xs, prior =>
     let next := (actions x).before prior
@@ -36,8 +38,8 @@ def Releases (s : F → Source) (actions : F → Action) : List F → (Nat → P
     (∀ d, (actions x).defn = some d → d.x ≠ d.z ∧ d.y ≠ d.z ∧ next d.x ∧ next d.y) ∧
     Releases s actions xs next
 
-theorem released {s : F → Source} {actions : F → Action} {xs : List F} {prior : Nat → Prop}
-    (h : Releases s actions xs prior) (width : Nat) (k : F → F)
+theorem released {s : ι → Source} {actions : ι → Action} {xs : List ι} {prior : Nat → Prop}
+    (h : Releases s actions xs prior) (width : Nat) (k : ι → F)
     (w : Nat → F) (i : Nat) (hi : ¬prior i) :
     (sweep width w s actions k xs).coeff i = 0 := by
   induction xs generalizing prior with
@@ -96,8 +98,8 @@ private theorem value {a : Form F} (h : ∀ i, a.coeff i = 0) (width : Nat) (w :
   grind
 
 theorem sweep_eval {q width ds fixed} (e : Air.Encoding F q)
-    (region : Region ds width fixed) (b : Values) (k : F → F) (a : Form F)
-    {s : F → Source} {actions : F → Action} {xs : List F}
+    (region : Region ds width fixed) (b : Values) (k : ι → F) (a : Form F)
+    {s : ι → Source} {actions : ι → Action} {xs : List ι}
     (ok : ∀ x ∈ xs, inScope width (s x)) (valid : ∀ x ∈ xs, (actions x).Valid ds) :
     eval width (e.cast ∘ replay ds b) (pull s k xs a) =
       eval width (e.cast ∘ replay ds b) a +
@@ -116,8 +118,8 @@ theorem sweep_eval {q width ds fixed} (e : Air.Encoding F q)
 -- Arbitrary weights, repeated addresses and fixed sources. When starting
 -- with no live wires, the accumulated scalar alone is the full answer.
 theorem transpose {q width ds fixed} (e : Air.Encoding F q)
-    (region : Region ds width fixed) (b : Values) (k : F → F)
-    {s : F → Source} {actions : F → Action} {xs : List F}
+    (region : Region ds width fixed) (b : Values) (k : ι → F)
+    {s : ι → Source} {actions : ι → Action} {xs : List ι}
     (ok : ∀ x ∈ xs, inScope width (s x)) (valid : ∀ x ∈ xs, (actions x).Valid ds)
     (done : Releases s actions xs (fun _ => False)) :
     (sweep width (e.cast ∘ b) s actions k xs).bias =

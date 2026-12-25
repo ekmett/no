@@ -1,5 +1,5 @@
 //! Public, full-data replay at a characteristic selected after the record.
-use no_proof::{verify_fri, Plan, Producer, MAX_PROOF_BYTES};
+use no_proof::{verify_fri, Layout, Plan, Producer, MAX_PROOF_BYTES};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
@@ -11,12 +11,13 @@ no-replay --boundary PLAN RECORD
 no-replay --commit PLAN RECORD NEW_NONCE
 no-replay --trace PLAN RECORD NONCE
 no-replay --verify-link ROOT PLAN RECORD NONCE TRACE
-no-replay --prove-fri [--stats] ROOT PLAN RECORD NONCE NEW_PROOF
-no-replay --prove-fri-reference ROOT PLAN RECORD NONCE NEW_PROOF
+no-replay --prove-fri [--stats] [--expanded] ROOT PLAN RECORD NONCE NEW_PROOF
+no-replay --prove-fri-reference [--expanded] ROOT PLAN RECORD NONCE NEW_PROOF
 no-replay --verify-fri ROOT STATEMENT PROOF
 no-replay --verify-projection ROOT PLAN RECORD NONCE STATEMENT PROOF
 --boundary checks one $values record and emits its $boundary.
 Commit, trace, proof and verification commands accept either opening.
+The default layout commits residual rows. --expanded commits all ring gates.
 FRI checks sampled arithmetic rows and folds. Both forms reveal the whole record. NO_JOBS sets the replay worker cap.";
 
 fn ioerr(e: io::Error) -> String {
@@ -97,20 +98,28 @@ fn run(args: &[String]) -> Result<(), String> {
             .record(&read(record)?)?
             .trace(&nonce(secret)?, None)?,
         [op, flags @ .., root, path, record, secret, output]
-            if matches!(op.as_str(), "--prove-fri" | "--prove-fri-reference")
-                && (flags.is_empty() || (op == "--prove-fri" && flags == ["--stats"])) =>
+            if matches!(op.as_str(), "--prove-fri" | "--prove-fri-reference") =>
         {
-            let producer = if op == "--prove-fri" {
-                Producer::Tape {
-                    stats: !flags.is_empty(),
+            let mut layout = Layout::Residual;
+            let mut stats = false;
+            for flag in flags {
+                match flag.as_str() {
+                    "--expanded" if layout == Layout::Residual => layout = Layout::Expanded,
+                    "--stats" if op == "--prove-fri" && !stats => stats = true,
+                    _ => return Err("unknown or duplicate proof option".into()),
                 }
+            }
+            let producer = if op == "--prove-fri" {
+                Producer::Tape { stats }
             } else {
                 Producer::Horner
             };
-            let result =
-                plan(path)?
-                    .record(&read(record)?)?
-                    .prove(pin(root)?, &nonce(secret)?, producer)?;
+            let result = plan(path)?.record(&read(record)?)?.prove_with_layout(
+                pin(root)?,
+                &nonce(secret)?,
+                layout,
+                producer,
+            )?;
             File::create_new(output)
                 .and_then(|mut f| f.write_all(&result.proof))
                 .map_err(ioerr)?;

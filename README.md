@@ -10,10 +10,11 @@ variable is used.
 The [research goal](RESEARCH.md) is to produce a STARK-style proof of
 the checked judgment from a shared automatic differentiation (AD) tape.
 How little of the computation must the prover turn into a table? The
-current arithmetic prover runs the tape forward to build trace rows and
-backward to open the columns. A [compact opening](PROOFS.md#compact-integer-openings)
-can omit integers the tape reconstructs. The trace commitment stays the
-same and the verifier still learns every value.
+arithmetic prover replays affine definitions and commits rows only for
+the remaining equations. The same tape runs backward to open the
+columns. A [compact opening](PROOFS.md#compact-integer-openings) can
+omit the corresponding integers in transit. The verifier still recovers
+every value.
 
 ```
 square : nat -> nat -> type.
@@ -27,8 +28,8 @@ twelve = sq 12.
 
 Run `./demo.sh` from the checkout with Cargo, stable Rust and Bash.
 It builds `no`, checks its proof terms with `no-check`, and uses
-`no-replay` to verify a [compact integer opening](PROOFS.md#compact-integer-openings)
-against the original commitment. A 254-bit prime is selected after
+`no-replay` to compare [expanded and residual traces](PROOFS.md#affine-tape-experiment)
+for the same integer commitment. A 254-bit prime is selected after
 freezing each record. This experiment discloses the witness.
 The demo prints the location of its outputs. To use an existing Rattle
 build, set `NO=bazel-bin/no NO_CHECK=bazel-bin/no_check`. Optionally set
@@ -205,8 +206,9 @@ and the column-link identity. They use Lean 4.24.0 and its standard library.
 
 The [affine tape experiment](PROOFS.md#affine-tape-experiment) follows
 independently supplied and solver-generated answers through LF replay,
-Lean checking and the late-prime prover. It compares the default tape
-with a reference prover on the same statement and integer commitment.
+Lean checking and the late-prime prover. For each trace layout,
+the tape and an independent evaluation of the columns must agree
+on every proof byte.
 
 See [what the verifier checks](PROOFS.md) for LF certificates and STARKs
 for bounded arithmetic, application trees and short searches. The Sudoku

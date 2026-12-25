@@ -90,21 +90,24 @@ impl Field {
             }
             rows.insert(i, row);
         }
-        self.authenticate(statement.size, statement.table, &rows, input)?;
+        let raw = self.recover_root(statement.public.size, &rows, input)?;
+        if statement.public.trace.commitment(statement.integer, raw) != statement.public.table {
+            return Err("Merkle authentication failed".into());
+        }
         let mix = self.mix_parameters(
             statement.integer,
-            statement.table,
-            statement.size,
+            statement.public.table,
+            statement.public.size,
             statement.shift,
             statement.openings,
         );
         let z = self.outside_point(
             statement.integer,
-            statement.table,
-            statement.size,
+            statement.public.table,
+            statement.public.size,
             statement.shift,
         )?;
-        let gen = self.generator(statement.size);
+        let gen = self.generator(statement.public.size);
         let mut inverses: Vec<_> = rows
             .keys()
             .map(|&i| {
@@ -140,10 +143,13 @@ fn authentic_but_unrelated_column() {
     let statement = Statement {
         integer,
         openings: [f.one, f.one, f.encode(2), f.one, ZERO],
-        size,
         shift: f.coset_shift(size),
-        table: tree.root(),
-        initial: f.row_root(std::slice::from_ref(&evals)),
+        public: super::Public {
+            trace: super::Trace::Expanded,
+            size,
+            table: tree.root(),
+            initial: f.row_root(std::slice::from_ref(&evals)),
+        },
     };
     // All arithmetic rows satisfy 1+1=2. Zero is also a low-degree
     // polynomial, but it is not the committed table's mixed column.
@@ -155,7 +161,7 @@ fn authentic_but_unrelated_column() {
     }
     tree.open(indices, &mut proof);
     assert_eq!(
-        f.verify_quotient_fri(integer, &statement.external(), &proof, None)
+        f.verify_quotient_fri(integer, statement.public, &proof, None)
             .unwrap_err(),
         "quotient composition mismatch"
     );

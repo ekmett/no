@@ -1,0 +1,272 @@
+import Residual
+import BoundaryPlan
+import Streaming
+import Extraction
+
+/- Only retained rows consume interpolation weights. Dropped rows still
+   transport adjoints across affine definitions at their original positions.
+   The release schedule uses logical addresses, before physical slot reuse. -/
+namespace No.ResidualSweep
+open Wiring LiveTape AffineTape Boundary
+variable {F : Type} [Lean.Grind.Field F]
+
+def column (j : Extraction.Slot) (r : Air.Row Source) :=
+  Extraction.column (fun _ => r) j .zero
+
+private theorem operand {g : Gate} {r i} (j : Extraction.Slot)
+    (row : layout g = some r) (hit : column j r = .wire i) : i ∈ g.reads := by
+  cases g <;> simp [layout] at row
+  all_goals subst r; cases j <;> simp_all [column, Extraction.column, Gate.reads]
+
+-- A zero in a retained column *does* consume a weight. An omitted
+-- operation has no source and consumes none.
+structure Event where
+  seed : Option Source
+  action : Action
+
+private def event (j : Extraction.Slot) (g : Gate) (r : Air.Row Source)
+    (d : Option Def) (live : List Nat) : Event :=
+  ⟨if d.isSome then none else some (column j r),
+    d, fun i => decide (i ∈ g.reads ∧ i ∉ live ∧ d.map Def.z ≠ some i)⟩
+
+-- Seen includes comparisons for definition selection. Only earlier ring
+-- reads count towards the live set, just as in the forward pass.
+def timeline (slots : Array (Option Nat)) (j : Extraction.Slot) :
+    List Gate → Std.HashSet Nat → List Nat → List Event
+  | [], _, _ => []
+  | g :: gs, seen, live =>
+    let next := seen.insertMany g.reads
+    match layout g with
+    | none => timeline slots j gs next live
+    | some r => event j g r (select slots seen g) live ::
+        timeline slots j gs next (g.reads ++ live)
+
+theorem seeds (slots j gs seen live) :
+    (timeline slots j gs seen live).filterMap Event.seed =
+      ((keep slots gs seen).filterMap layout).map (column j) := by
+  induction gs generalizing seen live with
+  | nil => rfl
+  | cons g gs ih =>
+    rw [timeline, keep, collectGates]
+    unfold keep at ih
+    cases layoutEq : layout g <;> cases selectEq : select slots seen g <;>
+      simp [event, ih, layoutEq]
+
+private inductive Ready (width : Nat) (ds : List Def) : (Nat → Prop) → List Event → Prop where
+  | nil {prior} : Ready width ds prior []
+  | cons {prior e es} (valid : e.action.Valid ds)
+      (scope : inScope width (e.seed.getD .zero))
+      (read : ∀ i, e.seed.getD .zero = .wire i → e.action.before prior i)
+      (defn : ∀ d, e.action.defn = some d →
+        d.x ≠ d.z ∧ d.y ≠ d.z ∧ e.action.before prior d.x ∧ e.action.before prior d.y)
+      (tail : Ready width ds (e.action.before prior) es) : Ready width ds prior (e :: es)
+
+private theorem ready {slots width ds gs seen live prior} (j : Extraction.Slot)
+    (scope : ∀ g ∈ gs, ∀ i ∈ g.reads, i < width)
+    (includes : ∀ d ∈ scan slots gs seen, d ∈ ds)
+    (later : ∀ d ∈ ds, d.z ∈ live ∨ d ∈ scan slots gs seen)
+    (priorOk : ∀ i ∈ live, prior i) :
+    Ready width ds prior (timeline slots j gs seen live) := by
+  induction gs generalizing seen live prior with
+  | nil => exact .nil
+  | cons g gs ih =>
+    have inc : ∀ d ∈ scan slots gs (seen.insertMany g.reads), d ∈ ds := by
+      intro d hd
+      apply includes
+      rw [scan, collectGates]
+      cases select slots seen g <;> simp [scan] at hd ⊢ <;> simp [hd]
+    have old (d : Def) (mem : d ∈ ds) :
+        d.z ∈ live ∨ select slots seen g = some d ∨ d ∈ scan slots gs (seen.insertMany g.reads) := by
+      specialize later d mem
+      rw [scan, collectGates] at later
+      cases sel : select slots seen g <;> simp [sel, scan] at later ⊢ <;> grind
+    have sub := (List.forall_mem_cons.mp scope)
+    rw [timeline]
+    cases row : layout g with
+    | none =>
+      refine ih sub.2 inc (fun d hd => ?_) priorOk
+      rcases old d hd with seen | pick | late
+      · exact .inl seen
+      · have eq := (selected pick).1
+        rw [← eq] at row
+        cases op : d.op <;> simp [Def.gate, op, layout] at row
+      · exact .inr late
+    | some r =>
+      let ev := event j g r (select slots seen g) live
+      have here (d : Def) (pick : select slots seen g = some d) :
+          d.x ∈ g.reads ∧ d.y ∈ g.reads ∧ d.z ∈ g.reads := by
+        rw [← (selected pick).1]
+        cases op : d.op <;> simp [Def.gate, op, Gate.reads]
+      have use (i : Nat) (hit : i ∈ g.reads) : ev.action.before prior i := by
+        by_cases early : i ∈ live
+        · exact .inl (priorOk i early)
+        cases pick : select slots seen g with
+        | none => exact .inr (.inl (by simp [ev, event, hit, early, pick]))
+        | some d =>
+          by_cases same : d.z = i
+          · exact .inr (.inr ⟨d,pick,same⟩)
+          · exact .inr (.inl (by simp [ev, event, hit, early, pick, same]))
+      have source (i : Nat) (hit : ev.seed.getD .zero = .wire i) : i ∈ g.reads := by
+        cases pick : select slots seen g <;> simp [ev,event,pick] at hit
+        exact operand j row hit
+      apply Ready.cons (e := ev)
+      · constructor
+        · intro d pick
+          change select slots seen g = some d at pick
+          apply includes
+          rw [scan, collectGates, pick]
+          exact List.mem_cons_self
+        · intro i retired mem
+          obtain ⟨d,hd,rfl⟩ := List.mem_map.mp mem
+          simp only [ev,event,decide_eq_true_eq] at retired
+          rcases old d hd with early | pick | late
+          · exact retired.2.1 early
+          · exact retired.2.2 (by rw [pick]; rfl)
+          · exact fresh late (by simp [retired.1])
+      · cases h : ev.seed.getD .zero with
+        | wire i => exact sub.1 i (source i h)
+        | _ => trivial
+      · exact fun i hi => use i (source i hi)
+      · intro d pick
+        obtain ⟨x,y,_⟩ := here d pick
+        have ne : d.x ≠ d.z ∧ d.y ≠ d.z := by
+          change select slots seen g = some d at pick
+          simp [select, guard, Option.bind_eq_some_iff] at pick
+          exact pick.2.2.2
+        exact ⟨ne.1, ne.2, use _ x, use _ y⟩
+      · apply ih sub.2 inc
+        · intro d hd
+          rcases old d hd with early | pick | late
+          · exact .inl (List.mem_append_right _ early)
+          · exact .inl (List.mem_append_left _ (here d pick).2.2)
+          · exact .inr late
+        · intro i hi
+          exact (List.mem_append.mp hi).elim (use i) (fun h => .inl (priorOk i h))
+
+-- This list is a specification of the paired reverse iterators. It
+-- explicitly fails if either stream has unconsumed weights or rows.
+def attach : List Event → List F → Option (List (Event × F))
+  | [], [] => some []
+  | [], _ :: _ => none
+  | e :: es, ws =>
+    match e.seed with
+    | none => (attach es ws).map ((e,0) :: ·)
+    | some _ => match ws with
+      | [] => none
+      | w :: tail => (attach es tail).map ((e,w) :: ·)
+
+private def source (x : Event × F) := x.1.seed.getD .zero
+private def action (x : Event × F) := x.1.action
+
+private theorem attach_ok {width ds prior es} (valid : Ready width ds prior es)
+    (w : Nat → F) (n : Nat) (z : F) (p : F → F) (xs : List F)
+    (rows : xs.map p = (es.filterMap Event.seed).map (Wiring.read w)) :
+    ∃ ts, attach es (xs.map (weight n z)) = some ts ∧
+      (∀ t ∈ ts, inScope width (source t)) ∧ (∀ t ∈ ts, (action t).Valid ds) ∧
+      Releases source action ts prior ∧
+      ∀ a, eval width w (pull source Prod.snd ts a) =
+        eval width w a + Opening.barycentric n p xs z := by
+  induction valid generalizing xs with
+  | nil =>
+    simp at rows
+    subst xs
+    refine ⟨[],rfl, by simp, by simp, trivial, ?_⟩
+    simp [pull, Opening.barycentric] <;> grind
+  | @cons prior e es ok scope read defn tail ih =>
+    cases seed : e.seed with
+    | none =>
+      simp only [List.filterMap_cons,seed] at rows
+      obtain ⟨ts,eq,scope',ok',rel,pulled⟩ := ih xs rows
+      refine ⟨(e,0)::ts, by simp [attach,seed,eq],
+        List.forall_mem_cons.mpr ⟨scope,scope'⟩, List.forall_mem_cons.mpr ⟨ok,ok'⟩,
+        ⟨read,defn,rel⟩, ?_⟩
+      intro a
+      change eval width w (pull source Prod.snd ts (step a (source (e,(0:F))) 0)) = _
+      simpa [source,seed,step] using pulled a
+    | some s =>
+      simp only [List.filterMap_cons,seed,List.map_cons] at rows
+      obtain ⟨x,xs,rfl,hit,tailRows⟩ := List.map_eq_cons_iff.mp rows
+      obtain ⟨ts,eq,scope',ok',rel,pulled⟩ := ih xs tailRows
+      refine ⟨(e,weight n z x)::ts, by simp [attach,seed,eq],
+        List.forall_mem_cons.mpr ⟨scope,scope'⟩, List.forall_mem_cons.mpr ⟨ok,ok'⟩,
+        ⟨read,defn,rel⟩, ?_⟩
+      intro a
+      change eval width w (pull source Prod.snd ts (step a (e.seed.getD .zero) (weight n z x))) = _
+      rw [pulled, eval_step _ _ _ scope, Opening.barycentric, hit, seed, weight]
+      simp only [Option.getD_some]
+      grind
+
+private theorem pad_zero (p : F → F) (n : Nat) (z : F) (xs ys : List F)
+    (empty : ys.map p = List.replicate ys.length 0) :
+    Opening.barycentric n p (xs ++ ys) z = Opening.barycentric n p xs z := by
+  induction xs with
+  | nil =>
+    simp only [List.nil_append]
+    induction ys with
+    | nil => rfl
+    | cons y ys ih =>
+      simp only [List.map_cons,List.length_cons,List.replicate_succ,List.cons.injEq] at empty
+      rw [Opening.barycentric.eq_2, empty.1, ih empty.2]
+      grind
+  | cons x xs ih => rw [List.cons_append, Opening.barycentric, ih, Opening.barycentric]
+
+-- The selector is fixed by the requested column, including the two
+-- public columns. The outside point does not influence the row schedule.
+def stream (plan : Record.Plan) (b : Nat → F) (j : Extraction.Slot)
+    (n : Nat) (z : F) (active pad : List F) : Option F := do
+  let es := timeline plan.slots.toArray j plan.gates ∅ []
+  let seeds := (Streaming.scan (fun _ w tail => w :: tail) [] z (Streaming.factors pad z)
+    active (1 / Opening.count n)).2
+  let ts ← attach es seeds
+  return (sweep plan.slots.length b source action Prod.snd ts).bias
+
+private theorem supplied (j : Extraction.Slot) (w : Nat → F) (r : Air.Row Source) :
+    Extraction.column (fun _ => gather w r) j 0 = Wiring.read w (column j r) := by
+  cases j <;> rfl
+
+theorem streamed_opening {q n : Nat} (e : Air.Encoding F q)
+    (plan : Record.Plan) (b : Values) (j : Extraction.Slot)
+    (scope : ∀ g ∈ plan.gates, ∀ i ∈ g.reads, i < plan.slots.length)
+    {active pad : List F} {z : F} {p : F → F}
+    (count : active.length = (Residual.active (residuals plan)).length)
+    (positive : 0 < n) (nonzero : (Opening.count n : F) ≠ 0)
+    (sep : (active ++ pad).Nodup) (length : (active ++ pad).length = n)
+    (roots : ∀ x ∈ active ++ pad, x^n = 1) (away : z^n ≠ 1)
+    (small : Polynomial.Degree (n-1) p)
+    (rows : (active ++ pad).map p =
+      (Residual.table plan (e.cast ∘ replay (definitions plan) b) n).map
+        (fun r => Extraction.column (fun _ => r) j 0)) :
+    stream plan (e.cast ∘ b) j n z active pad = some (p z) := by
+  let w := e.cast ∘ replay (definitions plan) b
+  have padding : n - (Residual.active (residuals plan)).length = pad.length := by
+    rw [List.length_append] at length
+    omega
+  have off : Extraction.column (fun _ => Air.idle (0 : F) 0 0) j 0 = 0 := by
+    cases j <;> rfl
+  rw [List.map_append, Residual.table, List.map_append, List.map_replicate, off, List.length_map, padding] at rows
+  obtain ⟨values,zeros⟩ := List.append_inj rows (by simp [count])
+  have valid : Ready plan.slots.length (definitions plan) (fun _ => False)
+      (timeline plan.slots.toArray j plan.gates ∅ []) :=
+    ready j scope (fun _ h => h) (fun _ h => .inr h) (by simp)
+  have agree : active.map p =
+      ((timeline plan.slots.toArray j plan.gates ∅ []).filterMap Event.seed).map (Wiring.read w) := by
+    rw [values, seeds]
+    simp only [List.map_map, Function.comp_def, supplied, residuals, Residual.active, w]
+  obtain ⟨ts,attached,ok,acts,done,pull_eq⟩ := attach_ok valid w n z p active agree
+  rw [stream, Streaming.reverse_lagrange _ _ positive sep length roots away]
+  rw [show active.foldr (fun x tail => weight n z x :: tail) [] = active.map (weight n z)
+      from (List.map_eq_foldr ..).symm, attached]
+  have vanish : eval plan.slots.length w ⟨0, fun _ => 0⟩ = 0 := by
+    have zero (m : Nat) : dot w (fun _ => 0) m = 0 := by
+      induction m with
+      | zero => rfl
+      | succ _ ih => rw [dot, ih]; grind
+    simp [eval,zero] <;> grind
+  have out := LiveTape.transpose e (region plan scope) b Prod.snd ok acts done
+  rw [pull_eq, vanish, ← pad_zero p n z active pad zeros,
+    Opening.agreement p z positive nonzero sep length roots away small (fun _ _ => rfl)] at out
+  exact congrArg some (out.trans (by grind))
+
+#print axioms seeds
+#print axioms streamed_opening
+end No.ResidualSweep

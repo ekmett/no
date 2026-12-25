@@ -150,9 +150,15 @@ with tempfile.TemporaryDirectory() as tmp:
     with tempfile.TemporaryDirectory() as empty:
         fri=Path(empty)/"fri"
         public=command("--prove-fri",root,plan,records,nonce,fri).strip()
-        assert public.startswith("NO-FRI-4:32:512:")
+        # The two witness squares and the final equality remain. The
+        # constant square and sum can be replayed from their inputs.
+        assert public.startswith("NO-FRI-5:3:16:512:"), public
         verified=command("--verify-projection",root,plan,records,nonce,public,fri)
         assert "with full integer opening" in verified
+        # Four live rows fit exactly the same padded domain as three.
+        wrong_count=public.replace(":3:",":4:")
+        command("--verify-projection",root,plan,records,nonce,wrong_count,fri,
+                error="wrong public trace length")
         # Modify one canonical out-of-domain opening and keep the roots.
         raw=fri.read_bytes()
         changed_cell=int(raw[:32]==bytes(32)).to_bytes(32,"little")
@@ -183,8 +189,9 @@ with tempfile.TemporaryDirectory() as tmp:
             else:
                 assert not r.stdout
         sampled(public,0)
-        for changed in [public.replace("NO-FRI-4","NO-FRI-3"),public.replace(":512:",":64:"),public.replace(":32:",":24:"),public.replace(":32:",":032:"),
-                        public+"0",public[:-64]+"0"*64]:
+        for changed in [wrong_count, public.replace(":3:",":03:"), public.replace("NO-FRI-5:3","NO-FRI-4"),
+                        public.replace(":512:",":64:"),public.replace(":16:",":12:"),
+                        public.replace(":16:",":016:"),public+"0",public[:-64]+"0"*64]:
             sampled(changed,1)
         payload=fri.read_bytes()
         for bad in [payload[:-1],payload+b"x",b"",bytes([255])*len(payload),
@@ -240,6 +247,45 @@ with tempfile.TemporaryDirectory() as tmp:
     empty_proof=Path(tmp)/"empty-fri"
     empty_proof.write_bytes(b"")
     command("--verify-projection",pin,plan,records,side,public,empty_proof,error="incorrect lt")
+
+    # The same equations in two orders have different legal cuts. A
+    # comparison reads a wire even though it emits no arithmetic row.
+    header="NO-NAT-1 16\nv\nk 3\nv\nv\n"
+    definitions="add 0 0 2\nmul 1 2 3\n"
+    comparison="lt 2 3\n"
+    records.write_text("$values 2 4 12\n")
+    for case, (order, rows) in enumerate([(definitions+comparison, 0),
+                                         (comparison+definitions, 2),
+                                         (definitions+comparison+definitions, 2)]):
+        plan.write_text(header+order)
+        secret,proof=Path(tmp)/f"order-nonce{case}",Path(tmp)/f"order-fri{case}"
+        pin=command("--commit",plan,records,secret).strip()
+        opening=(pin,plan,records,secret)
+        statement=command("--prove-fri",*opening,proof).strip()
+        assert statement.startswith(f"NO-FRI-5:{rows}:8:512:"),statement
+        command("--verify-projection",*opening,statement,proof)
+        command("--verify-fri",pin,statement,proof)
+        if rows == 0:
+            empty_statement = statement
+
+    # Recompute the commitment after changing just one omitted definition.
+    # A verifier must check it exactly, before inspecting the sampled proof.
+    plan.write_text(header+definitions+comparison)
+    for bad_values,op in [("2 5 15","add"),("2 4 13","mul")]:
+        records.write_text(f"$values {bad_values}\n")
+        secret=Path(tmp)/f"bad-{op}"
+        pin=command("--commit",plan,records,secret).strip()
+        command("--verify-projection",pin,plan,records,secret,empty_statement,empty_proof,
+                error=f"incorrect {op}")
+
+    # A comparison-only plan has no original ring trace to reduce.
+    plan.write_text(header+comparison)
+    records.write_text("$values 2 4 12\n")
+    secret,proof=Path(tmp)/"compare-nonce",Path(tmp)/"compare-fri"
+    pin=command("--commit",plan,records,secret).strip()
+    command("--prove-fri",pin,plan,records,secret,proof,error="at least one ring gate")
+    assert not proof.exists()
+
     # Exercise actual sampling on a larger extension domain. Both the
     # source table and the mixed column have nontrivial authentication paths.
     plan.write_text("NO-NAT-1 512\nv\nv\nv\n"+"mul 0 1 2\nadd 0 1 2\n"*128)
@@ -248,8 +294,16 @@ with tempfile.TemporaryDirectory() as tmp:
     big_proof=Path(tmp)/"big-fri"
     pin=command("--commit",plan,records,big_secret).strip()
     stmt=command("--prove-fri",pin,plan,records,big_secret,big_proof).strip()
-    assert stmt.startswith("NO-FRI-4:1024:512:")
+    # A nonlinear definition cuts the affine region. Later uses cannot
+    # redefine its destination, even when they happen to compute the same value.
+    assert stmt.startswith("NO-FRI-5:256:1024:512:"),stmt
     command("--verify-projection",pin,plan,records,big_secret,stmt,big_proof)
+    # Even when no rows are omitted the layout belongs to the public claim.
+    # Replacing only its designation must fail on both checking paths.
+    relabeled=stmt.replace("NO-FRI-5:256","NO-FRI-4")
+    for verify in (("--verify-fri",pin),("--verify-projection",pin,plan,records,big_secret)):
+        bad=subprocess.run([replay,*verify,relabeled,big_proof],capture_output=True,timeout=20)
+        assert bad.returncode==1 and not bad.stdout,bad
     raw=big_proof.read_bytes()
     big_proof.write_bytes(raw[:-1]+bytes([raw[-1]^1]))
     command("--verify-projection",pin,plan,records,big_secret,stmt,big_proof,

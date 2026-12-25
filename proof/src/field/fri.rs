@@ -2,6 +2,7 @@
 //! Batch openings use one transcript and a fixed number of draws.
 //! The first layer is bound to the five arithmetic columns by composition.
 use super::{merkle::take, Element, Field, ZERO};
+use crate::plan::Layout;
 use blake3::{Hash, Hasher};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,28 +11,112 @@ use std::collections::{BTreeMap, BTreeSet};
 // the transcript and statement so changing it cannot downgrade a claim.
 const DRAWS: usize = 512;
 
-// The verifier pins this statement independently of the proof bytes.
+// The count in a residual claim is part of the commitment. Absorb the
+// tagged root everywhere an expanded trace used the bare table root,
+// starting with the outside point. This also binds a zero-row trace.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Trace {
+    Expanded,
+    Residual(usize),
+}
+
+impl Trace {
+    pub(crate) fn new(layout: Layout, rows: usize) -> Self {
+        match layout {
+            Layout::Expanded => Self::Expanded,
+            Layout::Residual => Self::Residual(rows),
+        }
+    }
+
+    pub(crate) fn layout(self) -> Layout {
+        match self {
+            Self::Expanded => Layout::Expanded,
+            Self::Residual(_) => Layout::Residual,
+        }
+    }
+
+    pub(super) fn commitment(self, integer: [u8; 32], raw: Hash) -> Hash {
+        match self {
+            Self::Expanded => raw,
+            Self::Residual(active) => {
+                let mut h = Hasher::new();
+                h.update(b"No/trace/residual/v1");
+                h.update(&integer);
+                h.update(&(active as u64).to_le_bytes());
+                h.update(raw.as_bytes());
+                h.finalize()
+            }
+        }
+    }
+}
+
+// The verifier pins this header independently of the proof bytes.
+#[derive(Clone, Copy)]
+pub(crate) struct Public {
+    pub trace: Trace,
+    pub size: usize,
+    pub table: Hash,
+    pub initial: Hash,
+}
+
+impl Public {
+    pub(crate) fn parse(text: &str) -> Result<Self, String> {
+        let fields: Vec<_> = text.split(':').collect();
+        let (trace, size, table, initial) = match fields.as_slice() {
+            ["NO-FRI-4", size, _, table, initial] => (Trace::Expanded, size, table, initial),
+            ["NO-FRI-5", active, size, _, table, initial] => {
+                let used = active.parse().map_err(|_| "invalid active row count")?;
+                (Trace::Residual(used), size, table, initial)
+            }
+            _ => return Err("invalid FRI statement".into()),
+        };
+        let size: usize = size.parse().map_err(|_| "invalid FRI length")?;
+        if !(8..=1 << 17).contains(&size) || !size.is_power_of_two() {
+            return Err("invalid FRI size".into());
+        }
+        if let Trace::Residual(active) = trace {
+            if active > size / 4 || active.next_power_of_two().max(2) != size / 4 {
+                return Err("wrong public trace length".into());
+            }
+        }
+        let public = Self {
+            trace,
+            size,
+            table: Hash::from_hex(table).map_err(|_| "invalid table commitment")?,
+            initial: Hash::from_hex(initial).map_err(|_| "invalid FRI commitment")?,
+        };
+        if public.external() != text {
+            return Err("noncanonical FRI statement".into());
+        }
+        Ok(public)
+    }
+
+    pub(super) fn external(&self) -> String {
+        let tag = match self.trace {
+            Trace::Expanded => "NO-FRI-4".to_string(),
+            Trace::Residual(used) => format!("NO-FRI-5:{used}"),
+        };
+        format!(
+            "{tag}:{}:{DRAWS}:{}:{}",
+            self.size, self.table, self.initial
+        )
+    }
+}
+
 // A power-of-two degree bound (exclusive) halves exactly at every round.
 #[derive(Clone, Copy)]
 pub(super) struct Statement {
+    pub public: Public,
     pub integer: [u8; 32],
     pub openings: [Element; 5],
-    pub table: Hash,
-    pub initial: Hash,
-    pub size: usize,
     pub shift: Element,
 }
 
 impl Statement {
-    pub(super) fn external(&self) -> String {
-        format!(
-            "NO-FRI-4:{}:{DRAWS}:{}:{}",
-            self.size, self.table, self.initial
-        )
-    }
-
     fn start(&self, field: &Field) -> Result<Hasher, String> {
-        if !self.size.is_power_of_two() || !(4..=1 << 30).contains(&self.size) || self.shift == ZERO
+        if !self.public.size.is_power_of_two()
+            || !(4..=1 << 30).contains(&self.public.size)
+            || self.shift == ZERO
         {
             return Err("invalid FRI domain".into());
         }
@@ -42,13 +127,13 @@ impl Statement {
             h.update(&limb.to_le_bytes());
         }
         h.update(&field.bytes(self.shift));
-        h.update(&(self.size as u64).to_le_bytes());
+        h.update(&(self.public.size as u64).to_le_bytes());
         h.update(&(DRAWS as u64).to_le_bytes());
-        h.update(self.table.as_bytes());
+        h.update(self.public.table.as_bytes());
         for value in self.openings {
             h.update(&field.bytes(value));
         }
-        h.update(self.initial.as_bytes());
+        h.update(self.public.initial.as_bytes());
         Ok(h)
     }
 }
@@ -87,18 +172,11 @@ impl Field {
     pub(crate) fn verify_quotient_fri(
         &self,
         integer: [u8; 32],
-        public: &str,
+        public: Public,
         proof: &[u8],
         expected: Option<super::Projection<'_>>,
     ) -> Result<(), String> {
-        let fields: Vec<_> = public.split(':').collect();
-        let ["NO-FRI-4", size, _draws, table, initial] = fields.as_slice() else {
-            return Err("invalid FRI statement".into());
-        };
-        let size: usize = size.parse().map_err(|_| "invalid FRI length")?;
-        if !(8..=1 << 17).contains(&size) || !size.is_power_of_two() {
-            return Err("invalid FRI size".into());
-        }
+        let size = public.size;
         let mut input = proof;
         let mut openings = [ZERO; 5];
         for value in &mut openings {
@@ -107,16 +185,11 @@ impl Field {
         let claim = Statement {
             openings,
             integer,
-            size,
-            table: Hash::from_hex(table).map_err(|_| "invalid table commitment")?,
-            initial: Hash::from_hex(initial).map_err(|_| "invalid FRI commitment")?,
+            public,
             shift: self.coset_shift(size),
         };
-        if claim.external() != public {
-            return Err("noncanonical FRI statement".into());
-        }
         if let Some(query) = expected {
-            let z = self.outside_point(integer, claim.table, size, claim.shift)?;
+            let z = self.outside_point(integer, public.table, size, claim.shift)?;
             if query.evaluate(self, size / 4, z)? != openings {
                 return Err("out-of-domain opening disagrees with committed rows".into());
             }
@@ -141,7 +214,7 @@ impl Field {
         mut evals: Vec<Element>,
     ) -> Result<(Vec<u8>, BTreeSet<usize>), String> {
         let mut h = statement.start(self)?;
-        if evals.len() != statement.size {
+        if evals.len() != statement.public.size {
             return Err("wrong FRI length".into());
         }
         let mut proof = Vec::new();
@@ -154,7 +227,7 @@ impl Field {
             let tree = self.tree(std::slice::from_ref(&evals));
             let root = tree.root();
             if layers.is_empty() {
-                if root != statement.initial {
+                if root != statement.public.initial {
                     return Err("incorrect initial FRI commitment".into());
                 }
             } else {
@@ -174,7 +247,7 @@ impl Field {
         let terminal = self.bytes(evals[0]);
         proof.extend(terminal);
         h.update(&terminal);
-        let picked = queries(&h, statement.size);
+        let picked = queries(&h, statement.public.size);
         for (layer, tree) in layers {
             let indices = paired(&picked, layer.len());
             for &i in &indices {
@@ -182,7 +255,7 @@ impl Field {
             }
             tree.open(indices, &mut proof);
         }
-        Ok((proof, paired(&picked, statement.size)))
+        Ok((proof, paired(&picked, statement.public.size)))
     }
 
     // The only inputs are the public statement, the field and proof bytes.
@@ -193,10 +266,10 @@ impl Field {
     ) -> Result<BTreeMap<usize, [Element; 1]>, String> {
         let mut h = statement.start(self)?;
         let mut rounds = Vec::new();
-        let mut n = statement.size;
+        let mut n = statement.public.size;
         while n > 2 {
             let root = if rounds.is_empty() {
-                statement.initial
+                statement.public.initial
             } else {
                 let bytes = take(input)?;
                 h.update(&bytes);
@@ -207,7 +280,7 @@ impl Field {
         }
         let terminal = self.read_cell(input)?;
         h.update(&self.bytes(terminal));
-        let picked = queries(&h, statement.size);
+        let picked = queries(&h, statement.public.size);
         let half = self.inverse(self.encode(2));
         let mut inv_shift = self.inverse(statement.shift);
         let mut expected = BTreeMap::new();
@@ -235,7 +308,7 @@ impl Field {
                 let odd = self.mul(self.mul(half, inv_x), self.sub(a, b));
                 expected.insert(i, self.add(even, self.mul(beta, odd)));
             }
-            if n == statement.size {
+            if n == statement.public.size {
                 first = rows;
             }
             inv_shift = self.mul(inv_shift, inv_shift);
@@ -274,9 +347,12 @@ fn separate_verifier_and_canonical_openings() {
         let statement = Statement {
             integer,
             openings: [ZERO; 5],
-            table: blake3::hash(b"public table"),
-            initial: f.row_root(std::slice::from_ref(&data)),
-            size,
+            public: Public {
+                trace: Trace::Expanded,
+                table: blake3::hash(b"public table"),
+                initial: f.row_root(std::slice::from_ref(&data)),
+                size,
+            },
             shift,
         };
         let (mut proof, _) = f.prove_fri(statement, data.clone()).unwrap();
@@ -290,7 +366,10 @@ fn separate_verifier_and_canonical_openings() {
             assert!(f.verify_fri(statement, &proof[..len]).is_err());
         }
         let other = Statement {
-            table: blake3::hash(b"different"),
+            public: Public {
+                table: blake3::hash(b"different"),
+                ..statement.public
+            },
             ..statement
         };
         assert!(f.verify_fri(other, &proof).is_err());
@@ -298,7 +377,10 @@ fn separate_verifier_and_canonical_openings() {
         assert!(f.verify_fri(statement, &proof).is_err());
         data[0] = f.add(data[0], f.one);
         let changed = Statement {
-            initial: f.row_root(std::slice::from_ref(&data)),
+            public: Public {
+                initial: f.row_root(std::slice::from_ref(&data)),
+                ..statement.public
+            },
             ..statement
         };
         assert!(f.prove_fri(changed, data).is_err());
