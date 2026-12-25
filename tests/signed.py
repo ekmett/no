@@ -86,6 +86,15 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(product + "%query times A A _.\n")
     values(source, "8", (-7, -7, 49))
     values(source, "8", (7, -7, -49), reject=True)
+    # The two additions share an address after identifying X. Both
+    # wrong-coordinate tuples satisfy the formula in isolation.
+    source.write_text("square : int -> int -> nat -> int -> type = x y n z => "
+                      "not (lt x y) & lt (add x n) z & ne (add y n) z & "
+                      "not (ne (mul (add x n) (add y n)) z). %query square X X 1 _.")
+    prove(work / "shared", source, "8", "square", (2, 2, 1, 9))
+    for bad in [(3, 2, 1, 12), (2, 2, 2, 16), (2, 2, 1, 8), (2, 2, 1, 9, 0)]:
+        values(source, "8", bad, reject=True)
+
     source.write_text("same : nat -> int -> type = n i => not (ne (of_nat n) i). %query same _ _.\n")
     values(source, "8", (0, 0))
     values(source, "8", (-1, -1), reject=True)

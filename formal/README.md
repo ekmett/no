@@ -808,7 +808,7 @@ of the executable readers or verify the hash computation.
 
 The [signed example](../PROOFS.md#signed-arithmetic) uses one transparent
 family over `int` and `nat`, then one existential query. The
-[reader](SignedText.lean) handles flat conjunctions of `lt`, `ne` and
+[reader](SignedSource.lean) handles flat conjunctions of `lt`, `ne` and
 their atomic negations. Expressions can use `add`, `mul`, `sub`, the
 explicit signed operators and `of_nat` on natural arguments. A negative
 query literal needs parentheses. Repeated variables must have one sort.
@@ -817,8 +817,8 @@ query literal needs parentheses. Repeated variables must have one sort.
 - `--signed-values BITS SOURCE ANSWER` checks the complete answer in
   source order and produces the ring assignment with both sets of auxiliaries.
 - `--link-signed BITS SOURCE RING RECORD` regenerates the plan, checks
-  the full or compact record and evaluates the decoded statement at the
-  recovered arguments. Replay the emitted certificate with `no-check`.
+  the full or compact record and recovers the source arguments. Replay
+  the emitted certificate with `no-check`.
 
 For a multiple of eight `n` from 8 through 256, set `B = 2^(n−1)` and
 store `x` as `u = x + B`. Every original wire satisfies `0 ≤ u < 2ⁿ`.
@@ -838,9 +838,19 @@ range checks intact. `ring_iff` identifies the unique arithmetic and
 comparison witnesses. `frequent` requires the sampled-trace, exact
 definition and certified-prime hypotheses for the same integer vector.
 
-`SignedText.text_evidence` gives both a checked assignment and truth of
-the decoded integer statement. The link checks the latter directly.
-The [cross-checks](../tests/signed.py) test agreement with Rust LF
+[SignedText.lean](SignedText.lean) gives each query variable one wire
+at its first occurrence. Pins use literal wires. Interning a repeated
+expression preserves the addresses and equations of every earlier one.
+For example, in a query with arguments `X X 1 _`, adding the third
+argument to either of the first two selects the same sum.
+
+`SignedText.recovered` proves that checking the generated ring plan
+and recovering the tuple imply the entire decoded integer statement.
+The producer still compares the recovered tuple with the supplied
+answer. The verifier checks the exact source plan. Neither needs a
+second evaluation of the formula. `build_eq` and `link_eq` prove that
+adding this evaluation would leave the results unchanged, including
+rejections. The [cross-checks](../tests/signed.py) exercise Rust LF
 elaboration and replay. Equivalence of the two source readers remains open.
 
 ### Enumerating bounded scalar answers
@@ -1240,7 +1250,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Usage.balance, binder_once and agree](Usage.lean) | All paths of an accepted flow have the same counts, with one use per discharged linear binder. | [Residual checking](../src/core/lf.rs) |
 | [No.Projection.residual_bound](Projection.lean) | Bounded unsigned wires give signed equality, sum and product residuals of the stated sizes. | [Projection bounds](../SOUNDNESS.md) |
 | [No.SignedPlan.compile_iff, ring_iff and accepted](SignedPlan.lean) | The widened record enforces the original signed ranges, equations and unique auxiliary values. | [Signed lowering](SignedText.lean) |
-| [No.SignedText.link_iff and text_evidence](SignedText.lean) | The linked ring record recovers arguments satisfying the decoded signed query. | [Signed examples](../tests/signed.py) |
+| [No.SignedText.recovered, link_iff and text_evidence](SignedText.lean) | The linked ring record recovers arguments satisfying the decoded signed query. | [Signed examples](../tests/signed.py) |
 | [No.AnswerSupport.coverage, exact, visible_exact and rank_exact](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |
 | [No.AnswerShuffle.remove_perm, same_keys, exhaustive and next](AnswerShuffle.lean) | Sparse slot removal samples projected keys without replacement under independent uniform slot choices. | [Bounded source support](#enumerating-bounded-scalar-answers) |
 | [No.AnswerOrder.prefix_count, source and visible_next](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |

@@ -8,6 +8,7 @@ import RuleReplay
 import CoreText
 import CompareText
 import AnswerSupport
+import SignedText
 import Candidates
 
 private def run : List String → IO UInt32

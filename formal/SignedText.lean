@@ -1,170 +1,11 @@
+import SignedSource
 import SignedPlan
 import CompareText
 
-/- Decode one scalar LF family and a query. The same source determines
-   both the plan and the integer predicates used to check an answer.
-   Compiler temporaries never occur in the source semantics. -/
+/- Compile the signed relation by interning pure nodes. Recover every
+   source argument in order, including repeated coordinates and pins. -/
 namespace No.SignedText
-open FindText Record
-
-inductive Op where
-  | add | mul | sub
-  deriving BEq, Hashable
-
-def Op.eval : Op → Int → Int → Int
-  | .add => (· + ·)
-  | .mul => (· * ·)
-  | .sub => (· - ·)
-
-inductive Expr where
-  | arg (i : Nat)
-  | lit (z : Int)
-  | bin (op : Op) (l r : Expr)
-
-def Expr.eval (a : Array Int) : Expr → Int
-  | .arg i => a[i]?.getD 0
-  | .lit z => z
-  | .bin op l r => op.eval (l.eval a) (r.eval a)
-
-structure Atom where
-  left : Expr
-  right : Expr
-  less : Bool
-  negated : Bool
-
-def Atom.holds (a : Array Int) (t : Atom) : Prop :=
-  let x := t.left.eval a
-  let y := t.right.eval a
-  (if t.less then x < y else x ≠ y) ↔ t.negated = false
-
-instance (a : Array Int) (t : Atom) : Decidable (t.holds a) := by
-  unfold Atom.holds
-  dsimp
-  split <;> infer_instance
-
-structure Arg where
-  natural : Bool
-  value : Option Int
-  -- First occurrence in the query. Each underscore has its own index.
-  origin : Nat
-
-structure Query where
-  name : String
-  args : Array Arg
-  atoms : Array Atom
-
--- The statement is independent of addresses, bias and storage width.
--- Repeated variables identify values, and fixed arguments pin them.
-def Statement (q : Query) (a : Array Int) :=
-  q.args.size = a.size ∧
-    (∀ pair ∈ q.args.zip a,
-      (pair.1.natural = true → 0 ≤ pair.2) ∧ a[pair.1.origin]? = some pair.2 ∧
-      (pair.1.value = none ∨ pair.1.value = some pair.2)) ∧
-    ∀ t ∈ q.atoms, t.holds a
-
-instance (q : Query) (a : Array Int) : Decidable (Statement q a) := by
-  unfold Statement
-  infer_instance
-
-private def integer (s : String) : Option Int := do
-  guard (s.length ≤ 160)
-  let z ← s.toInt?
-  guard (toString z == s)
-  return z
-
--- A syntactic widening is legal only on a natural operand. Its runtime
--- value is unchanged. Other mixed operations widen natural operands.
-private def expr (vars : List String) (nat : Array Bool) :
-    Nat → List String → Option (Expr × Bool × List String)
-  | 0, _ | _, [] => none
-  | fuel+1, "(" :: op :: tail => do
-    let (x,nx,rest) ← expr vars nat fuel tail
-    if op == "of_nat" then
-      let ")" :: more := rest | failure
-      guard nx
-      return (x,false,more)
-    let (y,ny,")" :: more) ← expr vars nat fuel rest | failure
-    let kind ← match op with
-      | "add" | "int_add" => some Op.add
-      | "mul" | "int_mul" => some Op.mul
-      | "sub" => some Op.sub
-      | _ => none
-    return (.bin kind x y,nx && ny && (op == "add" || op == "mul"),more)
-  | _+1, s :: tail => do
-    let i := vars.idxOf s
-    if let some n := nat[i]? then return (.arg i,n,tail)
-    let z ← integer s
-    return (.lit z, decide (0 ≤ z), tail)
-
-private def atom (vars : List String) (nat : Array Bool) (xs : List String) :
-    Option (Atom × List String) := do
-  let (negated,words) := match xs with
-    | "not" :: "(" :: rest => (true,rest)
-    | _ => (false,xs)
-  let op :: more := words | failure
-  guard (op ∈ ["lt", "ne", "int_lt", "int_ne"])
-  let (x,_,rest) ← expr vars nat 256 more
-  let (y,_,tail) ← expr vars nat 256 rest
-  let t : Atom := ⟨x,y,op == "lt" || op == "int_lt",negated⟩
-  if negated then
-    let ")" :: after := tail | failure
-    return (t,after)
-  return (t,tail)
-
-private def args (nat : Array Bool) (xs : List String) : Option (Array Arg) := do
-  let mut result := #[]
-  let mut names : Std.HashMap String Nat := {}
-  let mut tail := xs
-  for n in nat do
-    let s :: more := tail | failure
-    tail := more
-    let i := result.size
-    if s == "_" then result := result.push ⟨n,none,i⟩
-    else if s.front.isUpper && identifier s then
-      let j := names[s]?.getD i
-      guard (nat[j]? == some n)
-      result := result.push ⟨n,none,j⟩
-      names := names.insert s j
-    else
-      let mut raw := s
-      if s == "(" then
-        let literal :: ")" :: rest := more | failure
-        raw := literal
-        tail := rest
-      let x ← integer raw
-      guard (x ≥ 0 ∨ (s == "(" && !n))
-      result := result.push ⟨n,some x,i⟩
-  guard (tail == ["."])
-  return result
-
--- Only an enumerator can discharge a request for all answers.
-def parse (source : String) (allowAll : Bool := false) : Option Query := do
-  guard (source.utf8ByteSize ≤ 262144)
-  let name :: ":" :: ty := tokens source | failure
-  guard (constantName name)
-  let mut nat := #[]
-  let mut rest := ty
-  for _ in [:4096] do
-    let sort :: "->" :: tail := rest | break
-    guard (sort == "int" || sort == "nat")
-    nat := nat.push (sort == "nat")
-    rest := tail
-  let "type" :: "=" :: binder := rest | failure
-  let vars := binder.take nat.size
-  guard (!nat.isEmpty && vars.length == nat.size && vars.all identifier && vars.Nodup)
-  let "=" :: ">" :: body := binder.drop nat.size | failure
-  let mut atoms := #[]
-  rest := body
-  for _ in [:16384] do
-    let (t,tail) ← atom vars nat rest
-    atoms := atoms.push t
-    rest := tail
-    let "&" :: more := tail | break
-    rest := more
-  let "." :: "%query" :: goal := rest | failure
-  let rel :: tail := if allowAll && goal.head? == some "all" then goal.drop 1 else goal | failure
-  guard (name == rel)
-  return ⟨name,← args nat tail,atoms⟩
+open Record
 
 -- Graph identity uses canonical query coordinates, not the values supplied
 -- by a producer. Hash-cons only pure expressions and public literals.
@@ -172,74 +13,322 @@ private inductive Wire where
   | arg (i : Nat)
   | lit (value : Int)
   | bin (op : Op) (x y : Nat)
-  deriving BEq, Hashable
+  deriving DecidableEq, Hashable
 
 private structure Builder where
   nodes : Array Wire := #[]
   gates : Array Gate := #[]
   memo : Std.HashMap Wire Nat := {}
 
-private def put (w : Wire) : StateM Builder Nat := do
-  let s ← get
-  if let some j := s.memo[w]? then return j
+private def Builder.add (s : Builder) (w : Wire) : Builder :=
   let j := s.nodes.size
   let gates := match w with
     | .bin .add x y => s.gates.push (.add x y j)
     | .bin .mul x y => s.gates.push (.mul x y j)
     | .bin .sub x y => s.gates.push (SignedPlan.sub x y j)
     | _ => s.gates
-  set (⟨s.nodes.push w,gates,s.memo.insert w j⟩ : Builder)
-  return j
+  ⟨s.nodes.push w,gates,s.memo.insert w j⟩
+
+private def put (w : Wire) : StateM Builder Nat := do
+  let s ← get
+  if let some j := s.memo[w]? then return j
+  set (s.add w)
+  return s.nodes.size
 
 private def lower (refs : Array Nat) : Expr → StateM Builder Nat
   | .arg i => pure (refs[i]?.getD 0)
   | .lit z => put (.lit z)
   | .bin op x y => do put (.bin op (← lower refs x) (← lower refs y))
 
-private def allocate (q : Query) : StateM Builder (Array Nat) := do
-  let mut refs := #[]
-  for a in q.args do
-    let i ← put (match a.value with
-      | some z => .lit z
-      | none => .arg a.origin)
-    refs := refs.push i
-    if a.natural then
-      let bias ← put (.lit 0)
-      modify fun s => { s with gates := s.gates.push (.le bias i) }
-  for t in q.atoms do
-    let x ← lower refs t.left
-    let y ← lower refs t.right
-    let g := if t.less then
-        if t.negated then Gate.le y x else Gate.lt x y
-      else if t.negated then Gate.eq x y else Gate.ne x y
-    modify fun s => { s with gates := s.gates.push g }
-  return refs
+private def key (a : Arg) : Wire :=
+  match a.value with
+  | some z => .lit z
+  | none => .arg a.origin
 
+private def addArg (refs : Array Nat) (a : Arg) : StateM Builder (Array Nat) := do
+  let i ← put (key a)
+  if a.natural then
+    let bias ← put (.lit 0)
+    modify fun s => { s with gates := s.gates.push (.le bias i) }
+  return refs.push i
+
+private def test (t : Atom) (x y : Nat) :=
+  if t.less then
+    if t.negated then Gate.le y x else Gate.lt x y
+  else if t.negated then Gate.eq x y else Gate.ne x y
+
+private def addAtom (refs : Array Nat) (s : Builder) (t : Atom) : Builder :=
+  let (x,u) := (lower refs t.left).run s
+  let (y,v) := (lower refs t.right).run u
+  { v with gates := v.gates.push (test t x y) }
+
+private def allocate (q : Query) : Array Nat × Builder :=
+  let (refs,s) := (q.args.foldlM addArg #[]).run {}
+  (refs, q.atoms.foldl (addAtom refs) s)
+
+-- The semantics of a partial graph is the set of valuations satisfying
+-- its public literals and emitted signed equations. Every insertion can
+-- narrow this set but must preserve all prior addresses.
+private def Satisfies (s : Builder) (v : Nat → Int) :=
+  (∀ i z, s.nodes[i]? = some (.lit z) → v i = z) ∧
+    ∀ g ∈ s.gates, SignedPlan.holds v g
+
+private def Means (v : Nat → Int) (i : Nat) : Wire → Prop
+  | .arg _ => True
+  | .lit z => v i = z
+  | .bin op x y => v i = op.eval (v x) (v y)
+
+private def Correct (s : Builder) :=
+  ∀ {w : Wire} {i : Nat}, s.memo[w]? = some i → ∀ {v}, Satisfies s v → Means v i w
+
+private structure Extension (s t : Builder) : Prop where
+  lookup : ∀ {w : Wire} {i : Nat}, s.memo[w]? = some i → t.memo[w]? = some i
+  back : ∀ {v}, Satisfies t v → Satisfies s v
+  good : Correct t
+
+private theorem Extension.trans {s t u} (a : Extension s t) (b : Extension t u) :
+    Extension s u := ⟨fun h => b.lookup (a.lookup h),fun h => a.back (b.back h),b.good⟩
+
+private theorem emit_gate {s} (good : Correct s) (g : Gate) :
+    Extension s { s with gates := s.gates.push g } :=
+  let old : ∀ {v}, Satisfies { s with gates := s.gates.push g } v → Satisfies s v :=
+    fun h => ⟨h.1,fun x hx => h.2 x (Array.mem_push_of_mem _ hx)⟩
+  ⟨fun h => h,fun h => old h,fun {_ _} h {_} hv => good h (old hv)⟩
+
+private theorem intern {s} (good : Correct s) (w : Wire) :
+    let (i,t) := (put w).run s
+    Extension s t ∧ t.memo[w]? = some i := by
+  simp only [put, StateT.run_bind, StateT.run_get, pure_bind,bind_pure_comp]
+  cases hit : s.memo[w]? with
+  | some i => exact ⟨⟨fun h => h,fun h => h,good⟩,hit⟩
+  | none =>
+    let t := s.add w
+    have old {v} (h : Satisfies t v) : Satisfies s v := by
+      refine ⟨fun i z h' => h.1 i z ?_,fun g hg => h.2 g ?_⟩
+      · have hi := (Array.getElem?_eq_some_iff.mp h').choose
+        simp [t,Builder.add,Array.getElem?_push,Nat.ne_of_lt hi,h']
+      · cases w with
+        | bin op x y => cases op <;> exact Array.mem_push_of_mem _ hg
+        | _ => exact hg
+    have fresh {v} (h : Satisfies t v) : Means v s.nodes.size w := by
+      cases w with
+      | arg => trivial
+      | lit z => exact h.1 _ z (by simp [t,Builder.add])
+      | bin op x y =>
+        cases op
+        · exact (h.2 (.add x y s.nodes.size) (by simp [t,Builder.add])).symm
+        · exact (h.2 (.mul x y s.nodes.size) (by simp [t,Builder.add])).symm
+        · exact ((SignedPlan.sub_iff ..).mp (h.2 _ (by simp [t,Builder.add]))).symm
+    change Extension s t ∧ t.memo[w]? = some s.nodes.size
+    refine ⟨⟨?_,fun h => old h,?_⟩,by simp [t,Builder.add]⟩
+    · intro k i prior
+      have ne : w ≠ k := by rintro rfl; simp [hit] at prior
+      simp [t,Builder.add,Std.HashMap.getElem?_insert,ne,prior]
+    · intro k i stored v h
+      simp [t,Builder.add,Std.HashMap.getElem?_insert] at stored
+      split at stored
+      · next eq => subst k; cases stored; exact fresh h
+      · exact good stored (old h)
+
+private theorem lower_sound {s} (good : Correct s) {refs : Array Nat} (e : Expr)
+    (ok : e.Scoped refs.size) :
+    let (i,t) := (lower refs e).run s
+    Extension s t ∧ ∀ v, Satisfies t v → v i = e.eval (refs.map v) := by
+  induction e generalizing s with
+  | arg i =>
+    have lim : i < refs.size := ok
+    exact ⟨⟨fun h => h,fun h => h,good⟩,by
+      intro v _
+      simp [Expr.eval,lim]⟩
+  | lit z =>
+    have h := intern good (.lit z)
+    exact ⟨h.1,fun _ hs => h.1.good h.2 hs⟩
+  | bin op x y hx hy =>
+    have a := hx good ok.1
+    have b := hy a.1.good ok.2
+    have c := intern b.1.good (.bin op ((lower refs x).run s).1
+        ((lower refs y).run ((lower refs x).run s).2).1)
+    refine ⟨(a.1.trans b.1).trans c.1,?_⟩
+    intro v hs
+    rw [Expr.eval,← a.2 _ (b.1.back (c.1.back hs)),← b.2 _ (c.1.back hs)]
+    exact c.1.good c.2 hs
+
+private theorem constrain {s} (good : Correct s) {refs : Array Nat} {t : Atom}
+    (ok : t.left.Scoped refs.size ∧ t.right.Scoped refs.size) :
+    Extension s (addAtom refs s t) ∧
+      ∀ v, Satisfies (addAtom refs s t) v → t.holds (refs.map v) := by
+  have a := lower_sound good t.left ok.1
+  have b := lower_sound a.1.good t.right ok.2
+  let x := ((lower refs t.left).run s).1
+  let y := ((lower refs t.right).run ((lower refs t.left).run s).2).1
+  have c := emit_gate b.1.good (test t x y)
+  refine ⟨(a.1.trans b.1).trans c,?_⟩
+  intro v hs
+  have g := hs.2 (test t x y) (Array.mem_push.mpr (.inr rfl))
+  rw [Atom.holds,← a.2 _ (b.1.back (c.back hs)),← b.2 _ (c.back hs)]
+  cases ht : t.less <;> cases hn : t.negated <;>
+    simp [test,ht,hn,SignedPlan.holds,x,y,StateT.run] at g ⊢ <;> omega
+
+private theorem arrayPush {α} {P : Array α → Prop} (xs : Array α)
+    (empty : P #[]) (step : ∀ a x, P a → P (a.push x)) : P xs := by
+  suffices ∀ l : List α, P l.reverse.toArray by simpa using this xs.toList.reverse
+  intro l
+  induction l with
+  | nil => exact empty
+  | cons x l ih =>
+    have e : (x :: l).reverse.toArray = l.reverse.toArray.push x := by
+      apply Array.toList_inj.mp
+      simp
+    rw [e]
+    exact step _ _ ih
+
+private theorem atoms_ok {s} (good : Correct s) {refs : Array Nat} (ts : Array Atom)
+    (scope : ∀ t ∈ ts, t.left.Scoped refs.size ∧ t.right.Scoped refs.size) :
+    let u := ts.foldl (addAtom refs) s
+    Extension s u ∧ ∀ v, Satisfies u v → ∀ t ∈ ts, t.holds (refs.map v) := by
+  induction ts using arrayPush with
+  | empty =>
+    rw [Array.foldl_empty]
+    exact ⟨⟨fun h => h,fun h => h,good⟩,by simp⟩
+  | step ts a ih =>
+    rw [Array.foldl_push]
+    simp only [Array.mem_push] at scope
+    have h := ih (fun t ht => scope t (Or.inl ht))
+    have g := constrain h.1.good (scope a (Or.inr rfl))
+    refine ⟨h.1.trans g.1,?_⟩
+    intro v hs t ht
+    rcases Array.mem_push.mp ht with prior | rfl
+    · exact h.2 v (g.1.back hs) t prior
+    · exact g.2 v hs
+
+private def Selected (s : Builder) (a : Arg) (i : Nat) :=
+  s.memo[key a]? = some i ∧ ∀ v, Satisfies s v → a.natural = true → 0 ≤ v i
+
+private theorem addArg_ok {s} (good : Correct s) (a : Arg) (refs : Array Nat) :
+    let (rs,t) := (addArg refs a).run s
+    Extension s t ∧ ∃ i, rs = refs.push i ∧ Selected t a i := by
+  have h := intern good (key a)
+  let i := ((put (key a)).run s).1
+  let t := ((put (key a)).run s).2
+  cases hn : a.natural
+  · simp only [addArg,hn, Bool.false_eq_true, ↓reduceIte]
+    exact ⟨h.1,i,rfl,h.2,fun _ _ h' => nomatch (hn.symm.trans h')⟩
+  · simp only [addArg,hn, ↓reduceIte]
+    have z := intern h.1.good (.lit 0)
+    let j := ((put (.lit 0)).run t).1
+    let k := emit_gate z.1.good (.le j i)
+    refine ⟨(h.1.trans z.1).trans k,i,rfl,k.lookup (z.1.lookup h.2),?_⟩
+    intro v hs _
+    have le : v j ≤ v i := hs.2 (.le j i) (Array.mem_push.mpr (.inr rfl))
+    have eq : v j = 0 := z.1.good z.2 (k.back hs)
+    exact eq ▸ le
+
+private def Indexed (args : Array Arg) (r : Array Nat × Builder) : Prop :=
+  Correct r.2 ∧ r.1.size = args.size ∧
+    ∀ (i : Nat) a, args[i]? = some a → ∃ j, r.1[i]? = some j ∧ Selected r.2 a j
+
+private theorem args_ok (args : Array Arg) :
+    Indexed args ((args.foldlM addArg #[]).run {}) := by
+  induction args using arrayPush with
+  | empty =>
+    rw [Array.foldlM_empty]
+    change Indexed #[] (#[],{})
+    unfold Indexed
+    exact ⟨by simp [Correct],rfl,by simp⟩
+  | step args a ih =>
+    rw [Array.foldlM_push,StateT.run_bind]
+    generalize (args.foldlM addArg #[]).run {} = p at *
+    obtain ⟨refs,s⟩ := p
+    obtain ⟨good,len,all⟩ := ih
+    have h := addArg_ok good a refs
+    change Indexed (args.push a) ((addArg refs a).run s)
+    generalize (addArg refs a).run s = nextState at *
+    obtain ⟨rs,t⟩ := nextState
+    obtain ⟨more,j,rfl,selected⟩ := h
+    unfold Indexed
+    dsimp only at len all ⊢
+    refine ⟨more.good,by simp [len],?_⟩
+    intro i x hit
+    rw [Array.getElem?_push] at hit
+    split at hit
+    · next eq => cases hit; exact ⟨j,by rw [Array.getElem?_push,if_pos (eq.trans len.symm)],selected⟩
+    next ne =>
+      obtain ⟨k,ke,stored,nonneg⟩ := all i x hit
+      exact ⟨k,by simp [Array.getElem?_push,len,ne,ke],more.lookup stored,
+        fun v yes => nonneg v (more.back yes)⟩
+
+-- Repeated arguments and literal pins select the same memoized wire as
+-- their origin. The signed comparison at every natural occurrence
+-- enforces its own lower bound, including repeated and pinned arguments.
+private theorem allocation_sound {q : Query} (scope : q.Scoped) :
+    let (refs,s) := allocate q
+    ∀ v, Satisfies s v → Statement q (refs.map v) := by
+  unfold allocate
+  have h := args_ok q.args
+  generalize (q.args.foldlM addArg #[]).run {} = state at *
+  obtain ⟨refs,s⟩ := state
+  obtain ⟨good,len,all⟩ := h
+  have emit := atoms_ok good (refs:=refs) q.atoms (by rw [len]; exact scope.terms)
+  intro v ok
+  refine ⟨by simp [len],?_,emit.2 v ok⟩
+  intro pair mem
+  obtain ⟨i,hit⟩ := Array.mem_iff_getElem?.mp mem
+  obtain ⟨arg,value⟩ := Array.getElem?_zip_eq_some.mp hit
+  obtain ⟨j,ref,keyAt,nat⟩ := all _ _ arg
+  have sat := emit.1.back ok
+  rw [Array.getElem?_map,ref,Option.map_some] at value
+  have read := Option.some.inj value
+  rw [← read]
+  refine ⟨nat v sat,?_,?_⟩
+  · obtain ⟨b,found,idEq,litEq⟩ := scope.origin _ (Array.mem_iff_getElem?.mpr ⟨_,arg⟩)
+    obtain ⟨k,origin,stored,_⟩ := all _ _ found
+    rw [show key b = key pair.1 by simp [key,idEq,litEq],keyAt] at stored
+    cases stored
+    rw [Array.getElem?_map,origin,Option.map_some]
+  · cases d : pair.1.value with
+    | none => exact .inl rfl
+    | some z =>
+      have lit := good keyAt sat
+      have eq : v j = z := by simpa [key,d,Means] using lit
+      exact .inr (congrArg some eq.symm)
+
+private def encode (k : Nat) (x : Int) : Option Nat := do
+  guard (-(Signed.bias k : Int) ≤ x ∧ x < (Signed.bias k : Int))
+  return Signed.encode k x
+
+private def slot (k : Nat) : Wire → Option (Option Nat)
+  | .lit x => some <$> encode k x
+  | _ => some none
+
+-- These proof fields are erased. They tie the concrete wires and gates
+-- to this query without replaying allocation in either direction.
 structure Problem where
   query : Query
   plan : SignedPlan.Plan
   wellFormed : plan.WellFormed
   private nodes : Array Wire
   private refs : Array Nat
-
-private def encode (k : Nat) (x : Int) : Option Nat := do
-  guard (-(Signed.bias k : Int) ≤ x ∧ x < (Signed.bias k : Int))
-  return Signed.encode k x
+  private scope : query.Scoped
+  private generated : ∃ s, allocate query = (refs,s) ∧ nodes = s.nodes ∧
+    s.nodes.toList.mapM (slot plan.k) = some plan.slots ∧ s.gates.toList = plan.gates
 
 def problem (width source : String) : Option Problem := do
   let bits ← TextRecord.number width
   guard (8 ≤ bits ∧ bits ≤ 256 ∧ bits % 8 = 0)
-  let q ← parse source
-  let (refs,s) := (allocate q).run {}
-  let slots ← s.nodes.toList.mapM fun node => do
-    match node with
-    | .lit x => return some (← encode (bits-1) x)
-    | _ => return none
-  let p : SignedPlan.Plan := ⟨bits,slots,s.gates.toList⟩
-  if h : p.WellFormed then
-    guard (Compare.supported (SignedPlan.compile p))
-    return ⟨q,p,h,s.nodes,refs⟩
-  else failure
+  match hs : parse source with
+  | none => failure
+  | some q =>
+    let built := allocate q
+    let refs := built.1
+    let s := built.2
+    match hb : s.nodes.toList.mapM (slot (bits-1)) with
+    | none => failure
+    | some slots =>
+      let p : SignedPlan.Plan := ⟨bits,slots,s.gates.toList⟩
+      if h : p.WellFormed then
+        guard (Compare.supported (SignedPlan.compile p))
+        return ⟨q,p,h,s.nodes,refs,parse_scoped hs,⟨s,rfl,rfl,hb,rfl⟩⟩
+      else failure
 
 def Problem.ring (d : Problem) := Compare.compile (SignedPlan.compile d.plan)
 
@@ -249,14 +338,41 @@ theorem problem_ok {width source d} (ok : problem width source = some d) :
     parse source = some d.query ∧ TextRecord.number width = some d.plan.width ∧
     TextRecord.decodePlan (Compare.render d.ring) = some d.ring := by
   simp [problem,Option.bind_eq_some_iff,guard] at ok
-  obtain ⟨bits,size,_,q,parsed,h⟩ := ok
-  split at h
-  obtain ⟨slots,_,done⟩ := Option.bind_eq_some_iff.mp h
-  split at done
-  · simp [Option.bind_eq_some_iff,Compare.supported] at done
-    obtain ⟨⟨_,_,decoded⟩,rfl⟩ := done
-    exact ⟨parsed,size,decoded⟩
-  · contradiction
+  obtain ⟨bits,size,_,h⟩ := ok
+  split at h <;> try contradiction
+  rename_i q parsed
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  simp [Option.bind_eq_some_iff,Compare.supported] at h
+  obtain ⟨⟨_,_,decoded⟩,rfl⟩ := h
+  exact ⟨parsed,size,decoded⟩
+
+private theorem literal {nodes : List Wire} {k slots}
+    (ok : nodes.mapM (slot k) = some slots)
+    {i : Nat} {z} (hit : nodes[i]? = some (.lit z)) :
+    slots[i]? = some (some (Signed.encode k z)) ∧ Signed.Fits k z := by
+  induction nodes generalizing slots i with
+  | nil => simp at hit
+  | cons n ns ih =>
+    simp [List.mapM_cons,Option.bind_eq_some_iff] at ok
+    obtain ⟨a,ha,rest,hr,rfl⟩ := ok
+    cases i with
+    | zero =>
+      simp at hit
+      subst n
+      simp [slot,encode,Option.bind_eq_some_iff,guard] at ha
+      exact ⟨by simp [← ha.2],ha.1⟩
+    | succ i => exact ih hr hit
+
+private theorem mapped {f : α → Option β} {g : α → β}
+    (same : ∀ x y, f x = some y → g x = y) {as : List α} {bs}
+    (ok : as.mapM f = some bs) : as.map g = bs := by
+  induction as generalizing bs with
+  | nil => simpa using ok
+  | cons x xs ih =>
+    simp [List.mapM_cons,Option.bind_eq_some_iff] at ok
+    obtain ⟨y,head,ys,tail,rfl⟩ := ok
+    rw [List.map_cons,same _ _ head,ih tail]
 
 private def inputs (d : Problem) (answer : Array Int) : Option (List Nat) := do
   let mut values : Array Int := #[]
@@ -276,9 +392,41 @@ def recover (d : Problem) (full : List Nat) : Option (Array Int) := do
   let a := cells.toArray
   d.refs.mapM fun i => do pure (Signed.decode d.plan.k (← a[i]?))
 
+-- The signed elaboration and the comparison witnesses both disappear
+-- in this implication. Only the generated plan and decoded answer remain.
+theorem recovered {d : Problem} {full answer}
+    (ok : check d.ring full = true) (read : recover d full = some answer) :
+    Statement d.query answer := by
+  obtain ⟨s,allocated,_,literals,gates⟩ := d.generated
+  obtain ⟨xs,bind,_,pass⟩ := SignedPlan.accepted d.wellFormed ok
+  let v := Signed.decode d.plan.k ∘ values xs
+  have solve := allocation_sound d.scope
+  rw [allocated] at solve
+  have good : Satisfies s v := by
+    refine ⟨?_,fun g h => pass g (by simpa [← gates] using h)⟩
+    intro i z hit
+    obtain ⟨fixed,fit⟩ := literal literals (i:=i) (z:=z) (by simpa using hit)
+    exact (congrArg (Signed.decode d.plan.k) (Scalar.constant bind fixed)).trans
+      (Signed.roundtrip fit).2
+  unfold recover at read
+  rw [fill_iff.mpr bind] at read
+  simp only [Option.bind_eq_bind,Option.bind_some] at read
+  have eq : d.refs.map v = answer := by
+    apply Array.toList_inj.mp
+    rw [Array.toList_map]
+    have mapped' := congrArg (fun a : Option (Array Int) => Array.toList <$> a) read
+    dsimp only at mapped'
+    rw [Array.toList_mapM] at mapped'
+    refine mapped ?_ mapped'
+    intro x y hit
+    simp [Option.bind_eq_some_iff] at hit
+    obtain ⟨u,hu,rfl⟩ := hit
+    simp [v,values,hu]
+  rw [← eq]
+  exact solve v good
+
 def build (d : Problem) (answer : Array Int) : Option (List Nat) := do
   let initial ← inputs d answer
-  guard (Statement d.query answer)
   let extended ← SignedPlan.expand d.plan initial
   let full ← Compare.expand (SignedPlan.compile d.plan) extended
   guard (recover d full = some answer)
@@ -300,7 +448,6 @@ def link (width source ring record : String) : Option (Problem × Array Int) := 
   let full ← Boundary.record d.ring record
   guard (check d.ring full)
   let a ← recover d full
-  guard (Statement d.query a)
   return (d,a)
 
 def certificate (q : Query) (a : Array Int) :=
@@ -315,11 +462,31 @@ def Accepted (d : Problem) (a : Array Int) (full : List Nat) : Prop :=
 
 theorem build_ok {d a full} (ok : build d a = some full) : Accepted d a full := by
   simp [build,Option.bind_eq_some_iff,guard] at ok
-  obtain ⟨_,_,holds,middle,_,h,recovered⟩ := ok
+  obtain ⟨_,_,middle,_,h,read⟩ := ok
   obtain ⟨_,ready,positive,valid,eq⟩ := Compare.expand_iff.mp h
-  refine ⟨holds,recovered,?_⟩
-  rw [eq]
-  exact (Compare.compile_iff ready positive _).mpr ⟨valid,rfl⟩
+  have pass := (Compare.compile_iff ready positive _).mpr ⟨valid,rfl⟩
+  rw [← eq] at pass
+  exact ⟨recovered pass read,read,pass⟩
+
+-- The producer computes all wire values, including the nonlinear ones.
+-- A missing argument cannot be silently dropped because recovery must
+-- return exactly the supplied tuple.
+theorem build_eq (d : Problem) (answer : Array Int) :
+    build d answer = (do
+      let initial ← inputs d answer
+      guard (Statement d.query answer)
+      let extended ← SignedPlan.expand d.plan initial
+      let full ← Compare.expand (SignedPlan.compile d.plan) extended
+      guard (recover d full = some answer)
+      return full) := by
+  by_cases h : Statement d.query answer
+  · simp [build,guard,h]
+  · have reject : build d answer = none := by
+      cases eq : build d answer with
+      | none => rfl
+      | some x => exact (h (build_ok eq).1).elim
+    simp [reject,guard,h]
+    cases inputs d answer <;> rfl
 
 theorem signed_valid {d a full} (ok : Accepted d a full) :
     SignedPlan.valid d.plan (full.take (d.plan.slots.count none)) := by
@@ -332,6 +499,24 @@ theorem link_iff {width source ring record d a} :
     problem width source = some d ∧ TextRecord.decodePlan ring = some d.ring ∧
       ∃ full, Boundary.record d.ring record = some full ∧ Accepted d a full := by
   simp [link,Option.bind_eq_some_iff,guard,Accepted]
+  constructor
+  · rintro ⟨_,src,plan,full,record,pass,read,rfl⟩
+    exact ⟨src,plan,full,record,recovered pass read,read,pass⟩
+  · grind
+
+theorem link_eq (width source ring record : String) :
+    link width source ring record = (do
+      let d ← problem width source
+      guard (TextRecord.decodePlan ring = some d.ring)
+      let full ← Boundary.record d.ring record
+      guard (check d.ring full)
+      let a ← recover d full
+      guard (Statement d.query a)
+      return (d,a)) := by
+  apply Option.ext
+  rintro ⟨d,a⟩
+  rw [link_iff]
+  simp [Option.bind_eq_some_iff,guard,Accepted]
   grind
 
 theorem text_evidence {width source ring record out}
@@ -348,6 +533,9 @@ theorem text_evidence {width source ring record out}
   exact ⟨d,a,full,src,parsed,size,wire,input,h.2.2,signed_valid h,h.2.1,h.1,rfl⟩
 
 #print axioms problem_ok
+#print axioms recovered
+#print axioms build_eq
+#print axioms link_eq
 #print axioms build_ok
 #print axioms signed_valid
 #print axioms link_iff
