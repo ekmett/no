@@ -1281,7 +1281,7 @@ each layout twice at different points. The test compares modulo the
 selected prime by cross-multiplication with nonzero denominators.
 
 ```sh
-(cd formal && lake build WireReads PreparedProjection)
+(cd formal && lake build WireBlocks)
 cargo test --locked --release --manifest-path proof/Cargo.toml --lib \
   field::wire_tests::compare_byte_requests -- --exact --ignored --nocapture
 cargo test --locked --release --manifest-path proof/Cargo.toml --features bench --lib \
@@ -1353,6 +1353,66 @@ requires agreement on every requested byte. The test also changes an
 unused input, a nonce and a late comparison. Each change fails verification
 even when the same addresses were read. The read counts alone give no
 way to authenticate a reply or skip exact replay.
+
+### Verifying three local replies
+
+The [test-only reverse verifier](proof/src/opening/replies.rs) and
+[resident forward verifier](proof/src/opening/prepared.rs) share one
+preparation procedure. Every declaration enters the integer hash in
+order. A compact opening checks every gate. A full residual opening
+checks the omitted affine equations and exact side conditions.
+The reverse collector copies the requested private blocks directly
+from the bytes entering that hash, including reconstructed product cuts.
+The field is selected only after the supplied pin matches. A failed
+check discards the entire preparation.
+
+Each later verification derives the outside point from the proof again.
+The reverse sweep decodes each requested block once, accumulates the
+three replies together and adds the public offsets. Those five values
+enter the [ordinary verifier](proof/src/field/fri.rs), including both
+selectors. The test obtains a report only after the opening comparison
+and the remaining sampled checks succeed. This experiment accepts no
+external replies and adds no proof fields.
+
+[WireBlocks.lean](formal/WireBlocks.lean) proves that each requested byte
+is recovered from its original declaration. The same packed blocks give
+the forward projection's five values for every admissible later query.
+The result assumes the supplied pin test. It does not establish when the
+record was fixed, authenticate a remote answer or supply the sampling
+hypotheses in [WireOpening](formal/WireOpening.lean).
+
+```sh
+cargo test --locked --release --manifest-path proof/Cargo.toml --features bench --lib \
+  field::wire_tests::resident_replies -- --exact --ignored --nocapture
+```
+
+The [benchmark](proof/bench/coefficients.rs) increases the affine prefix
+from 16 to 1,024 additions at 512 bits. Each chain ends in an equality
+reading the same wire twice. The last shape squares the sum before the
+equality, leaving two residual rows. Each time is a median of seven
+runs after warmup on a pinned i9-12900K thread with Rust 1.91.0.
+
+| Additions | Field trials | Forward / reverse setup µs | Pinned stream µs | Forward / reverse verification µs | Forward / reverse retained bytes | Reverse bytes read |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 literal | 10 | 72 / 71 | 213 | 140 / 128 | 314 / 752 | 64 |
+| 1,024 literal | 573 | 4,616 / 4,620 | 4,810 | 153 / 154 | 314 / 8,816 | 64 |
+| 16 fresh inputs | 286 | 2,229 / 2,231 | 2,404 | 149 / 135 | 314 / 1,904 | 1,088 |
+| 1,024 fresh inputs | 18 | 445 / 440 | 589 | 146 / 246 | 314 / 82,544 | 65,600 |
+| 1,024 literal then square | 102 | 978 / 971 | 1,131 | 150 / 155 | 356 / 8,888 | 128 |
+
+Setup includes tape compilation, compact validation, hashing and field
+selection. Compare within each row since different pins change the field
+search. Pinned streaming includes fresh preparation. Both resident times
+include deriving the outside point and verifying the complete proof.
+Storage counts each object and its owned arrays, excluding the shared
+plan, temporary work and allocator metadata. Reverse reads count the
+requested private bytes per query. The separate reverse interpolation
+prefixes and live adjoints take 320 bytes for one row and 352 for two.
+
+With 1,024 fresh inputs the reverse query alone took 113 µs against
+14 µs for the forward query. The forward store retains a single projected
+word for the equality. The reverse path still has to read every private
+input contributing to it. The normal verifier keeps the forward path.
 
 ## Two forward passes
 

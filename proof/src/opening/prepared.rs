@@ -18,6 +18,43 @@ pub struct PreparedProjection {
     values: Box<[Element]>,
 }
 
+impl Tape<'_> {
+    // Every declaration enters the hash. A collector may retain the
+    // limbs or the exact bytes just absorbed. Discard all of its work
+    // if the final gate fails or the computed digest differs from the pin.
+    pub(super) fn checked_projection(
+        self,
+        root: [u8; 32],
+        nonce: &[u8; 32],
+        layout: Layout,
+        input: &str,
+        mut collect: impl FnMut(usize, &[u64], &[u8]),
+    ) -> Result<Self, String> {
+        let plan = self.graph;
+        let mut hash = integer_hasher(plan, nonce);
+        let mut observe = |i: usize, word: &[u64]| {
+            plan.emit_word(word, |block| {
+                hash.update(block);
+                collect(i, word, block);
+            });
+        };
+        let tape = if input.starts_with("$boundary") {
+            self.decode_and_visit(input, observe)?
+        } else {
+            let full = plan.words(full_line(input)?)?;
+            plan.check_words(&full, |i| self.requires_exact(layout, i))?;
+            for (i, word) in full.iter().enumerate() {
+                observe(i, word);
+            }
+            self
+        };
+        if hash.finalize().as_bytes() != &root {
+            return Err("integer commitment mismatch".into());
+        }
+        Ok(tape)
+    }
+}
+
 impl Plan {
     /// Validate the same obligations as `verify_fri` with this opening.
     /// A different nonce, plan, assignment or layout needs fresh preparation.
@@ -51,26 +88,11 @@ impl Plan {
             .collect();
         let limbs = self.bits / 16;
         let mut words = Vec::with_capacity((usize::from(next) - 2) * limbs);
-        let mut hash = integer_hasher(self, nonce);
-        let mut observe = |i: usize, word: &[u64]| {
-            self.absorb_word(&mut hash, word);
+        tape.checked_projection(root, nonce, layout, input, |i, word, _| {
             if slots[i] != 0 {
                 words.extend_from_slice(word);
             }
-        };
-        if input.starts_with("$boundary") {
-            // The same pass that checks every gate emits every word.
-            tape.decode_and_visit(input, observe)?;
-        } else {
-            let full = self.words(full_line(input)?)?;
-            self.check_words(&full, |i| tape.requires_exact(layout, i))?;
-            for (i, word) in full.iter().enumerate() {
-                observe(i, word);
-            }
-        }
-        if hash.finalize().as_bytes() != &root {
-            return Err("integer commitment mismatch".into());
-        }
+        })?;
         let field = Field::select(&root)?;
         let mut values = Vec::with_capacity(usize::from(next));
         values.extend([ZERO, field.project(&[1])]);

@@ -124,6 +124,11 @@ impl QueryDomain<'_> {
 type Visit<'a> = dyn FnOnce(&mut dyn FnMut([Element; 5])) -> Result<(), String> + 'a;
 
 pub(crate) enum Projection<'a> {
+    #[cfg(test)]
+    Reverse(
+        &'a crate::opening::PreparedReplies<'a>,
+        &'a mut Option<crate::opening::ReplyBatch>,
+    ),
     Dense {
         wires: &'a [Element],
         rows: &'a mut dyn Iterator<Item = Row>,
@@ -169,6 +174,13 @@ impl Projection<'_> {
                 Ok(map.evaluate(field, wires))
             }
             Self::Stream { visit, used } => field.interpolate(n, z, used, visit),
+            #[cfg(test)]
+            Self::Reverse(prepared, batch) => {
+                let reply = prepared.reply(n, z)?;
+                let openings = reply.openings(field);
+                *batch = Some(reply);
+                Ok(openings)
+            }
         }
     }
 }

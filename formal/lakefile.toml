@@ -232,6 +232,7 @@ roots = [
   "WireStream",
   "WireReads",
   "PreparedProjection",
+  "WireBlocks",
   "LiveTape",
   "Streaming",
   "Air",

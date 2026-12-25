@@ -2599,6 +2599,18 @@ visitor used by verification. The theorems assume a pin test on the
 given plan digest, nonce and bounded words. A different plan needs its
 own preparation.
 
+[WireBlocks.lean](WireBlocks.lean) packs the private words requested by
+the residual reverse tape in declaration order. Slot zero is reserved
+for absent words. `placement` identifies each retained slot by its
+original wire, even for equal values. `agrees` recovers every requested
+byte at its original displacement. Given one successful residual
+preparation, `prepared` shows that reading the same sparse store gives
+the forward verifier's five values at every later eligible query.
+The [Rust control](../proof/src/opening/replies.rs) supplies these
+values to the existing verifier and compares the three replies with a
+disclosed byte evaluation. This assumes the local check against the
+supplied pin and leaves prior fixation and authentication open.
+
 [ProductCut.streamed](ProductCut.lean) constructs those interpolants
 from a successful compact opening in either layout, including a trace
 of all idle rows. The theorem uses distinct trace roots, a disjoint
@@ -2860,6 +2872,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WireStream.displacement and bytes](WireStream.lean) | The original declaration index locates the little-endian block. Evaluating only emitted blocks gives the dense reply on a disclosed record. | [Bridge](WireCases.lean) and [construction cost](../proof/bench/coefficients.rs) |
 | [No.WireReads.partition, byte_count and block_bytes](WireReads.lean) | A single duplicate-free list of byte ranges covers used supplied inputs and all reconstructed nonlinear cuts. Each block is the original little-endian word. | [Read counts](../BACKEND.md#what-the-compact-verifier-reads) |
 | [No.WireReads.disclosed](WireReads.lean) | After exact replay and a matching pin, agreement on the requested blocks gives the same five values as the pinned forward traversal. The full declaration hash and the field projection log remain separate obligations. | [Compact verifier](../proof/src/opening/fresh.rs) and [disclosed comparison](WireCases.lean) |
+| [No.WireBlocks.placement, agrees and prepared](WireBlocks.lean) | One checked residual record supplies every requested byte and the same five values as the resident forward verifier for each admissible query. | [Reverse verifier](../proof/src/opening/replies.rs) and [packed block check](WireCases.lean) |
 | [No.WireOpening.linked, accepted and signed](WireOpening.lean) | For one prior bounded record, correct byte answers and the nested sampling premises imply the existing linked-trace hypothesis and, at sufficiently many certified primes, integer acceptance. | [Open authentication obligations](../SOUNDNESS.md#linear-answers-on-the-fixed-bytes) |
 | [No.ForwardSweep.projected, opens_iff and streamed_opening](ForwardSweep.lean) | A checked field coloring permits one projection per distinct active wire. A successful compact replay and matching pin yield the five interpolated openings. | [Streaming verifier](../proof/src/opening/fresh.rs) and [projection traces](../proof/src/tape/slot_tests.rs) |
 | [No.PreparedProjection.address, bytes_fold, openings and residual](PreparedProjection.lean) | Resident row indices select the original byte blocks. Every later outside point gives all five interpolated columns. | [Prepared verifier](../proof/src/opening/prepared.rs) and [plan changes](../proof/tests/prepared.rs) |

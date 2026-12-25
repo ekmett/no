@@ -15,6 +15,10 @@ mod fresh;
 pub use fresh::{Opening, VerificationOrder};
 mod prepared;
 pub use prepared::PreparedProjection;
+#[cfg(test)]
+mod replies;
+#[cfg(test)]
+pub(crate) use replies::{Batch as ReplyBatch, PreparedReplies};
 
 fn integer_header(graph: &Plan, nonce: &[u8; 32], mut emit: impl FnMut(&[u8])) {
     emit(b"No/integer-opening/v1");

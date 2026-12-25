@@ -279,6 +279,13 @@ impl<'a> Tape<'a> {
             .map(|i| (i, self.limbs(i).start))
     }
 
+    // Private inputs and reconstructed product cuts with a ring use.
+    // Reverse requests address these words by original declaration ID.
+    #[cfg(test)]
+    pub(crate) fn requested(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.wires.len()).filter(|&id| self.retained(id) && self.wires[id].first != NONE)
+    }
+
     fn transmitted(&self, id: usize) -> bool {
         self.graph.wires[id].is_none() && !self.generated(id)
     }
@@ -368,8 +375,10 @@ impl<'a> Tape<'a> {
         self,
         text: &str,
         mut emit: impl FnMut(usize, &[u64]),
-    ) -> Result<(), String> {
-        self.pending(text)?.validate(Some(&mut emit)).map(drop)
+    ) -> Result<Self, String> {
+        self.pending(text)?
+            .validate(Some(&mut emit))
+            .map(Boundary::into_recipe)
     }
 
     fn read_boundary(&self, text: &str) -> Result<Vec<u64>, String> {

@@ -1,5 +1,4 @@
-import WireReads
-import PreparedProjection
+import WireBlocks
 
 /- The Rust test supplies the actual field, ordered roots, outside point,
    emitted message and observations. Evaluate the public requests on their
@@ -65,7 +64,7 @@ private def resident (m : ResidualSweep.Mode) (p : Record.Plan) (header bytes : 
 
 private def checkCase (lines : List String) : Option Unit := do
   let field :: input :: metadata :: message :: bias :: reply :: claimsLine ::
-      x :: y :: z :: colors :: wordsLine :: report :: scratch :: expanded :: residual :: src := lines | failure
+      x :: y :: z :: colors :: wordsLine :: report :: scratch :: packed :: expanded :: residual :: src := lines | failure
   let "observed" :: counts := report.splitOn " " | failure
   let sent :: hashed :: total :: exactLoads :: touched :: misses ← counts.mapM String.toNat? | failure
   let "exact" :: locations := scratch.splitOn " " | failure
@@ -97,8 +96,15 @@ private def checkCase (lines : List String) : Option Unit := do
   let seen := WireReads.addresses p
   guard (seen.length = touched ∧ seen.Nodup)
   let raw := bytes.toArray
-  let sampled := WireReads.sample p fun i => raw[i]?.getD 0
-  guard (sampled.flatten.length = touched)
+  let [indices,payload] := packed.splitOn "|" | failure
+  let "packed" :: tags := indices.splitOn " " | failure
+  let "bytes" :: transmitted := payload.splitOn " " | failure
+  let stored := WireBlocks.pack p bytes
+  guard ((← tags.mapM String.toNat?) = stored.slots)
+  guard ((← transmitted.mapM String.toNat?) = stored.data.map UInt8.toNat)
+  let sampled := WireReads.sample p (stored.read p)
+  guard (stored.data.length = touched ∧ sampled.flatten.length = touched)
+  guard (sampled = WireReads.sample p fun i => raw[i]?.getD 0)
 
   let q :: n :: point :: roots ← numbers field | failure
   let used := (Residual.active (Boundary.residuals p)).length
@@ -116,9 +122,14 @@ private def checkCase (lines : List String) : Option Unit := do
   let (log,result) ← ForwardSweep.openings .residual p exactSlots c compact cast pin n u rs
   guard (log.reverse = misses)
   agree q (Extraction.slots.map result) claimsLine
+  let [a,b,d,add,mul] ← Extraction.slots.mapM (WireStream.run p c cast n rs u) | failure
+  let outputs : Extraction.Slot → WireStream.Output Rat := fun
+    | .x => a | .y => b | .z => d | .add => add | .mul => mul
+  let replyValues := WireReads.assemble p cast (stored.read p) outputs
+  guard (Extraction.slots.map replyValues = Extraction.slots.map result)
   let data := [Extraction.Slot.x, .y, .z]
   for (j,line) in data.zip [x,y,z] do
-    let out ← WireStream.run p c cast n rs u j
+    let out := outputs j
     let stream := out.reversed.reverse
     guard (stream.map Prod.fst = visits.map Prod.fst)
     guard ((stream.map Prod.fst).Nodup)

@@ -2,6 +2,7 @@
 //! actual commitment input and a Horner proof. All records are public.
 use super::{Element, Field, Public, Trace, ZERO};
 use crate::{
+    opening::PreparedReplies,
     tape::{Reads, Tape},
     Layout, Plan, Producer, VerificationOrder,
 };
@@ -254,6 +255,23 @@ fn case(output: &mut String, source: &str, full: &str, nonce: [u8; 32]) -> Resul
         |i, weight| request[i] = weight,
     )?;
     let claims = result.check(&f, &proof.proof)?;
+    // Verify those same three replies through the complete verifier.
+    // The retained blocks were copied from the exact hash input.
+    let reverse = PreparedReplies::new(&plan, root, &nonce, &compact)?;
+    let from_full = PreparedReplies::new(&plan, root, &nonce, full)?;
+    assert_eq!(reverse.retained(), from_full.retained());
+    for stored in [&reverse, &from_full] {
+        let batch = stored.verify(&proof.statement, &proof.proof)?;
+        assert_eq!(batch.values, result.values);
+        assert_eq!(batch.bias, result.bias);
+        assert_eq!(batch.bytes, result.bytes);
+        assert_eq!(batch.openings(&f), claims);
+    }
+    let forward = plan.prepare_projection(root, &nonce, Layout::Residual, &compact)?;
+    for point in [f.encode(2), f.encode(3), u] {
+        let expected = forward.inspect().2.evaluate(&f, n, point)?;
+        assert_eq!(reverse.reply(n, point)?.openings(&f), expected);
+    }
     let Reply {
         bias,
         values: reply,
@@ -352,6 +370,16 @@ fn case(output: &mut String, source: &str, full: &str, nonce: [u8; 32]) -> Resul
         write!(output, " {slot}").unwrap();
     }
     output.push('\n');
+    let (slots, blocks) = reverse.retained();
+    output.push_str("packed");
+    for slot in slots {
+        write!(output, " {slot}").unwrap();
+    }
+    output.push_str("|bytes");
+    for b in blocks {
+        write!(output, " {b}").unwrap();
+    }
+    output.push('\n');
     prepared(output, &tape, root, &nonce, full, &compact, &f)?;
     writeln!(output, "{source}").unwrap();
     Ok(())
@@ -398,6 +426,28 @@ fn cases() -> Result<String, String> {
         "$values 2",
         [7; 32],
     )?;
+    // A partial high block follows 32 low bytes. The product is a
+    // retained cut, but the sum supplying it has no block of its own.
+    let wide = |scale: u32| {
+        let mut limbs = vec![0; 9];
+        limbs[0] = 37 * scale;
+        limbs[8] = 256 * scale;
+        no_numbers::decimal_limbs(limbs)
+    };
+    case(
+        &mut s,
+        "NO-NAT-1 272\nv\nv\nv\nv\nadd 0 0 1\nmul 1 2 3\neq 3 3\n",
+        &format!("$values {} {} 2 {}", wide(1), wide(2), wide(4)),
+        [24; 32],
+    )?;
+    // The residual table is empty, but a zero coefficient still reads
+    // the original private input used by the omitted multiplication.
+    case(
+        &mut s,
+        "NO-NAT-1 16\nv\nk 0\nv\nmul 0 1 2\n",
+        "$values 5 0",
+        [27; 32],
+    )?;
     // Alias at first use, an omitted zero scale and a never-read input.
     case(
         &mut s,
@@ -406,6 +456,72 @@ fn cases() -> Result<String, String> {
         [19; 32],
     )?;
     Ok(s)
+}
+
+#[test]
+fn residual_replies_follow_the_checked_record() -> Result<(), String> {
+    let src = "NO-NAT-1 16\nv\nv\nv\nv\nv\nmul 0 0 1\nadd 1 0 2\neq 2 2\nlt 2 3\n";
+    let plan = Plan::parse(src)?;
+    let nonce = [59; 32];
+    let input = "$boundary 2 7 99";
+    let root = plan.record(input)?.root(&nonce);
+    let proof = plan.record(input)?.prove(root, &nonce, Producer::Horner)?;
+    let verify = |d: &PreparedReplies<'_>| d.verify(&proof.statement, &proof.proof);
+    let reverse = PreparedReplies::new(&plan, root, &nonce, input)?;
+    verify(&reverse)?;
+    // The cut and base input survive. The affine destination, exact
+    // comparison operand and unused input still entered the digest.
+    assert_eq!(
+        reverse.retained(),
+        (&[1, 2, 0, 0, 0][..], &[2, 0, 4, 0][..])
+    );
+    verify(&PreparedReplies::new(
+        &plan,
+        root,
+        &nonce,
+        "$values 02 4 06 7 099",
+    )?)?;
+    for alternate in ["$boundary 02 7 99", "$boundary 2 8 99", "$boundary 2 7 98"] {
+        assert!(PreparedReplies::new(&plan, root, &nonce, alternate).is_err());
+    }
+    let changed = Plan::parse(&src.replace("lt", "le"))?;
+    assert!(PreparedReplies::new(&changed, root, &nonce, input).is_err());
+    assert!(PreparedReplies::new(&plan, root, &[61; 32], input).is_err());
+    // Even with the matching full-word digest, a late failed comparison
+    // or a false omitted affine equation invalidates preparation.
+    for bad in ["$values 2 4 6 6 99", "$values 2 4 7 8 99"] {
+        let pin = plan.record(bad)?.root(&nonce);
+        assert!(PreparedReplies::new(&plan, pin, &nonce, bad).is_err());
+    }
+    let late = plan.record("$values 2 4 6 6 99")?.root(&nonce);
+    assert!(PreparedReplies::new(&plan, late, &nonce, "$boundary 2 6 99").is_err());
+    // A full record can still have an incorrect active product. Local
+    // collection must read that word literally and leave proof checking
+    // to the verifier. An opening for another record cannot discharge it.
+    let rows = "$values 2 5 7 8 99";
+    let pin = plan.record(rows)?.root(&nonce);
+    let other = PreparedReplies::new(&plan, pin, &nonce, rows)?;
+    let direct = plan.prepare_projection(pin, &nonce, Layout::Residual, rows)?;
+    let f = Field::select(&pin)?;
+    let point = f.encode(3);
+    assert_eq!(
+        other.reply(2, point)?.openings(&f),
+        direct.inspect().2.evaluate(&f, 2, point)?
+    );
+    assert!(verify(&other).is_err());
+    // Both opening cells and the remaining sampled proof are checked.
+    for offset in [0, 4 * 32, proof.proof.len() - 1] {
+        let mut changed = proof.proof.clone();
+        changed[offset] ^= 1;
+        assert!(reverse.verify(&proof.statement, &changed).is_err());
+    }
+    let expanded =
+        plan.record(input)?
+            .prove_with_layout(root, &nonce, Layout::Expanded, Producer::Horner)?;
+    assert!(reverse
+        .verify(&expanded.statement, &expanded.proof)
+        .is_err());
+    verify(&reverse).map(drop)
 }
 
 #[test]
@@ -485,13 +601,20 @@ fn verifier_reads() -> Result<(), String> {
     cost::reads()
 }
 
+#[cfg(feature = "bench")]
+#[test]
+#[ignore = "measure reverse and forward projection on one checked record"]
+fn resident_replies() -> Result<(), String> {
+    cost::resident()
+}
+
 #[test]
 fn linear_bytes_match_horner_openings() -> Result<(), String> {
     cases().map(drop)
 }
 
 #[test]
-#[ignore = "requires lake build WireReads PreparedProjection in formal"]
+#[ignore = "requires lake build WireBlocks in formal"]
 fn compare_byte_requests() {
     let data = cases().unwrap();
     let mut child = Command::new("lake")
