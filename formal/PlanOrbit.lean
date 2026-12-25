@@ -148,6 +148,33 @@ theorem eligible_iff {s : Scope} {goal o ds} (legal : Legal s goal o ds)
   · rintro ⟨distinct,hit⟩
     exact (admissible_iff (o:=o) nd covered arity).mpr ((support distinct).mp hit).2
 
+-- When the payload is a marker, remove all its copies as a multiset.
+-- The order coordinate then recognizes exactly the applications
+-- whose whole ordered domain list permutes the original inventory.
+theorem leftover_rank {s : Scope} {goal o ds} (legal : Legal s goal o ds)
+    {xs : List Nat} (arity : o.indices.length = xs.length)
+    (stock : List (Nat × Nat)) {r} (payload : o.payload = Markers.render r) :
+    let used := List.replicate (o.premises.countP (fun f => f.reference.isNone)) r
+    used.Sublist stock →
+    (Exchange.align (Capacity.remainder stock used) (Markers.project o.refs o.indices)).isSome →
+    ((OrderCode.rank o.profile o.indices xs).isSome ↔
+      (stock.map Markers.render).Perm (Tower.domains o.premises (xs.map Ix.var) o.payload)) := by
+  intro used enough seen
+  obtain ⟨nd,_,covered,_⟩ := legal
+  have level := Exchange.align_iff.mp seen
+  have arranged := Tower.arranged o.premises xs o.payload
+  have total : stock.Perm (used ++ Markers.project o.refs xs) ↔
+      (stock.map Markers.render).Perm (Tower.domains o.premises (xs.map Ix.var) o.payload) := by
+    rw [← Markers.render_perm,List.map_append]
+    unfold used
+    rw [List.map_replicate,← payload]
+    exact ⟨fun h => h.trans arranged.symm,fun h => h.trans arranged⟩
+  rw [← total,← Capacity.remainder_iff (fun a => List.Sublist.count_le a enough),
+    OrderCode.rankable nd]
+  change Admissible o xs ↔ _
+  rw [admissible_iff nd covered arity]
+  exact ⟨fun h => level.trans h,fun h => level.symm.trans h⟩
+
 def active (goal : Ty) (o : Orbit) (ds : List Port) (xs : List Nat) : Heads :=
   let order := (Exchange.align ds (o.ports xs)).getD []
   ⟨[],ds,[⟨o.id,steps o goal xs⟩],({} : Orders).insert o.id order,none⟩
@@ -303,6 +330,7 @@ theorem captures_iff {s : Scope} {goal ds} {o : Orbit} {ids : List Nat}
 #print axioms admissible_iff
 #print axioms rankable_iff
 #print axioms eligible_iff
+#print axioms leftover_rank
 #print axioms accepted_order
 #print axioms payload_key
 #print axioms route

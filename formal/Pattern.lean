@@ -1130,13 +1130,13 @@ private def seed (k : Nat) (refs view offered : List (Nat × Nat)) : Option (Lis
 -- Apply the same reservation rule as ordinary matching. An open
 -- producer means a label remains available as an observation, including
 -- for the payload. The actual application still pays every occurrence.
-private def recognize (src : Sources) (goal : Ty) (d : Declaration) : Option (List Orbit) := do
-  guard d.ordinary
-  let .allMotive k b := d.type | failure
-  guard (1 < k)
-  let fields ← premises k k b
-  guard (fields.any fun f => f.reference.isNone)
-  guard (b = Tower.body fields k goal)
+private def recognize (src : Sources) (goal : Ty) (d : Declaration) :
+    Work (Option (List Orbit)) := do
+  let .allMotive k b := d.type | return none
+  unless d.ordinary && 1 < k do return none
+  let some fields := premises k k b | return none
+  let copies := fields.countP fun f => f.reference.isNone
+  unless 0 < copies && b == Tower.body fields k goal do return none
   let refs := Tower.refs fields
   let keys := (refs.map Prod.fst).eraseDups
   let rigid := rigidFamily src
@@ -1144,16 +1144,33 @@ private def recognize (src : Sources) (goal : Ty) (d : Declaration) : Option (Li
   let (stock,_) := Markers.split keys (src.capacity.map Label.ty)
   let (labels,_) := Markers.split keys src.supply
   let offered := PlanTree.Capacity.slots (Markers.charge rigid) stock labels
-  let xs ← seed k refs view offered
   let (_,others) := Markers.split (keys.filter rigid) src.supply
-  return others.eraseDups.map fun p => ⟨d.id,fields,xs,p⟩
+  if let some xs := seed k refs view offered then
+    return some (others.eraseDups.map fun p => ⟨d.id,fields,xs,p⟩)
+  -- A wholly rigid inventory can itself supply the observed type.
+  -- Reserve the same label for each sample, then check the remaining
+  -- classes. Actual copies are still free to exchange on the tape.
+  unless others.isEmpty && keys.all rigid && stock.length == refs.length + copies do return none
+  let slots := List.range k
+  unless slots.all (refs.map Prod.snd).contains do return none
+  let expected := slots.map (Markers.profile refs)
+  let mut out := []
+  for p in stock.eraseDups do
+    spend stock.length
+    unless copies ≤ stock.count p do continue
+    spend (stock.length * stock.length)
+    let remaining := PlanTree.Capacity.remainder stock (List.replicate copies p)
+    unless (Exchange.align expected (Markers.classes remaining)).isSome do continue
+    let some xs := seed k refs refs remaining | return none
+    out := ⟨d.id,fields,xs,Markers.render p⟩ :: out
+  return some out.reverse
 
 -- Check and charge one representative for each candidate payload.
 -- The other orders permute the same marker domains and rename the
 -- same payload. Keep every distinct source specialization.
 private def symbolic (src : Sources) (goal : Ty) (d : Declaration) (t : Template)
     (exposed : List Nat → List Ty → Bool) : Work (Option (List Heads)) := do
-  let some os := recognize src goal d | return none
+  let some os ← recognize src goal d | return none
   let mut out := []
   for o in os do
     let k := o.indices.length

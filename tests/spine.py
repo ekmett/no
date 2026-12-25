@@ -804,6 +804,42 @@ with tempfile.TemporaryDirectory() as tmp:
 
     check_marker_producers()
 
+    def check_remaining_markers():
+        # No label outside the marker family supplies the payload.
+        # Any of the five names can stay ambient in the motive while
+        # the four others become its ordered formals.
+        head = ("tag : nat -> type. o : type. "
+                "k : pi (0 f : nat -> nat -> nat -> nat -> type) (0 i j l m : nat). "
+                "f i j l m -o tag i -o tag j -o tag l -o tag m -o o. ")
+        goal = ("%synth use : pi (0 a b c d e : nat). "
+                "tag a -o tag b -o tag c -o tag d -o tag e -o o.")
+        plan_for(head + goal)
+        start = "a b c d e x y z u v => k (i j l m => tag "
+        choices = set()
+        for name, address in zip("abcde", "xyzuv"):
+            slots = " ".join("abcde".replace(name, ""))
+            args = " ".join("xyzuv".replace(address, ""))
+            choices.add(tuple(boundary(start + f"{name}) {slots} {address} {args}")))
+        assert len(choices) == 5
+
+        # An observed name needs a formal reference. The payload
+        # and its marker can still exchange the two physical reads.
+        plan_for(head + goal.replace("tag e", "tag a"))
+        assert len({tuple(boundary(start + f"i) a b c d {x} {v} y z u"))
+                    for x, v in permutations("xv")}) == 2
+        compile_term(start + "a) a b c d x v y z u")
+        run(lean, "--spine-values", dag, source, reject=True)
+
+        # Two samples need two remaining copies of the same type.
+        both = head.replace("tag j -o tag l", "tag j -o f i j l m -o tag l")
+        plan_for(both + goal.replace("tag e -o", "tag e -o tag e -o"))
+        first = "a b c d e x y z u v w => k (i j l m => tag e) a b c d "
+        assert len({tuple(boundary(first + f"{v} x y {w} z u")) for v, w in permutations("vw")}) == 2
+        source.write_text(both + goal.replace("d e :", "d e s :").replace("tag e -o", "tag e -o tag s -o"))
+        run(lean, "--spine-plan", source, reject=True)
+
+    check_remaining_markers()
+
     # Two family arguments are separated by an erased index and a
     # linear input. The cell supplies i and t. One link supplies both
     # family observations in a single row inside the generated method.

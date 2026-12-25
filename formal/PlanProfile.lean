@@ -179,6 +179,54 @@ theorem supported_iff {rigid : Nat → Bool} {stock exposed}
     intro r
     rw [observations,Capacity.slots_count,Capacity.slots_count,perm.count_eq]
 
+-- Compare incidence at each distinct lexical name before committing
+-- to a residual payload. Equal totals alone do not identify which
+-- marker families are attached to the same slot.
+def classes (rs : List (Nat × Nat)) :=
+  (rs.map Prod.snd).eraseDups.map (profile rs)
+
+private theorem class_order {rest}
+    (nd : xs.Nodup) (all : ∀ i < xs.length, i ∈ refs.map Prod.snd)
+    (ok : rest.Perm (project refs xs)) :
+    (List.range xs.length |>.map (profile refs)).Perm (classes rest) := by
+  have same : (rest.map Prod.snd).eraseDups.Perm xs := by
+    apply List.perm_iff_count.mpr
+    intro i
+    have coord : i ∈ rest.map Prod.snd ↔ i ∈ xs :=
+      (ok.map Prod.snd).mem_iff.trans (coordinates all)
+    simp only [(Permutation.nodup_eraseDups _).count,nd.count,Permutation.mem_eraseDups,coord]
+  have eq : xs.map (profile rest) = (List.range xs.length).map (profile refs) := by
+    rw [← through nd]
+    exact List.map_inj_left.mpr fun i _ => profile_eq ok i
+  rw [← eq]
+  exact same.symm.map _
+
+-- If the observed family also ranges over the rigid inventory,
+-- all its occurrences draw copies of one and the same type. The
+-- residual multiplicities and profile test therefore lose no order.
+theorem leftover_iff {stock : List (Nat × Nat)} {r} {n : Nat}
+    (nd : xs.Nodup) (all : ∀ i < xs.length, i ∈ refs.map Prod.snd)
+    (positive : 0 < n) :
+    stock.Perm (List.replicate n r ++ project refs xs) ↔
+      r ∈ stock.eraseDups ∧ n ≤ stock.count r ∧
+      let remaining := Capacity.remainder stock (List.replicate n r)
+      ((List.range xs.length).map (profile refs)).Perm (classes remaining) ∧
+      remaining.Perm (project refs xs) := by
+  have rest (enough : n ≤ stock.count r) := Capacity.remainder_iff
+    (fun a => List.Sublist.count_le a (List.replicate_sublist_iff.mpr enough)) (project refs xs)
+  constructor
+  · intro ok
+    have enough : n ≤ stock.count r := by
+      rw [ok.count_eq,List.count_append,List.count_replicate_self]
+      omega
+    have remaining := (rest enough).mpr ok
+    exact ⟨Permutation.mem_eraseDups.mpr (List.count_pos_iff.mp (Nat.lt_of_lt_of_le positive enough)),
+      enough,class_order nd all remaining,remaining⟩
+  · rintro ⟨_,enough,_,kept⟩
+    exact (rest enough).mp kept
+
+#print axioms leftover_iff
+
 -- A flexible key can be observed twice from one lexical example.
 -- Exchanging equal observations is safe only in the first layout.
 #guard regular 2 [(7,0),(7,1)] [(7,0),(7,1),(7,0),(7,1)]

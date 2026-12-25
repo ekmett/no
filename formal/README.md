@@ -1395,6 +1395,12 @@ assignment still fits after setting aside the minimum uses of direct
 siblings. [`Capacity.remainder`](PlanCapacity.lean) retains the earliest
 representatives of the remaining counts for candidate order. The
 permutation still has access to every original address.
+A wholly rigid inventory can supply the family operand itself.
+[`Markers.leftover_iff`](PlanProfile.lean) identifies the possible
+payloads and preserves the residual marker classes after reserving
+one copy per occurrence. [`Symbolic.leftover_rank`](PlanOrbit.lean)
+characterizes rank success by a permutation of the complete concrete
+type list, including those copies.
 [`OrderCode.rank_iff`](PlanOrder.lean) recovers the independent
 digits even at sparse lexical positions.
 [`Tower.arranged` and `Tower.specialized`](PlanTower.lean) preserve

@@ -53,6 +53,21 @@ private theorem exact_support {xs ys : List Nat} (nd : xs.Nodup) (size : xs.leng
     exact (List.mem_erase_of_ne (show j ≠ i by rintro rfl; contradiction)).mpr
       (covered (List.mem_cons_of_mem _ mem))
 
+theorem coordinates {refs : List (Nat × Nat)} {xs : List Nat} {i}
+    (covered : ∀ j < xs.length, j ∈ refs.map Prod.snd) :
+    i ∈ (project refs xs).map Prod.snd ↔ i ∈ xs := by
+  constructor
+  · intro hit
+    obtain ⟨r,mem,rfl⟩ := List.mem_map.mp hit
+    exact (projected mem).2
+  intro mem
+  obtain ⟨j,read⟩ := List.mem_iff_getElem?.mp mem
+  obtain ⟨⟨key,slot⟩,hit,rfl⟩ := List.mem_map.mp
+    (covered j (List.getElem?_eq_some_iff.mp read).choose)
+  have left : (key,i) ∈ project refs xs :=
+    List.mem_filterMap.mpr ⟨(key,slot),hit,Option.map_eq_some_iff.mpr ⟨_,read,rfl⟩⟩
+  exact List.mem_map.mpr ⟨_,left,rfl⟩
+
 -- If every formal is observed then any realization of the same
 -- markers necessarily permutes the original lexical positions.
 theorem support {refs : List (Nat × Nat)} {xs ys : List Nat}
@@ -61,11 +76,7 @@ theorem support {refs : List (Nat × Nat)} {xs ys : List Nat}
     (same : (project refs xs).Perm (project refs ys)) : xs.Perm ys := by
   apply exact_support nd size
   intro i mem
-  obtain ⟨j,read⟩ := List.mem_iff_getElem?.mp mem
-  obtain ⟨⟨key,slot⟩,hit,rfl⟩ := List.mem_map.mp
-    (covered j (List.getElem?_eq_some_iff.mp read).choose)
-  have left : (key,i) ∈ project refs xs :=
-    List.mem_filterMap.mpr ⟨(key,slot),hit,Option.map_eq_some_iff.mpr ⟨_,read,rfl⟩⟩
+  obtain ⟨r,left,rfl⟩ := List.mem_map.mp ((coordinates covered).mpr mem)
   exact (projected (same.mem_iff.mp left)).2
 
 def render (r : Nat × Nat) := Ty.pred r.1 (.var r.2)
@@ -121,6 +132,15 @@ private theorem direct {keys : List Nat} {rs : List (Nat × Nat)}
   | cons r rs ih =>
     obtain ⟨head,tail⟩ := List.forall_mem_cons.mp valid
     simp [get_iff.mpr (show r.1 ∈ keys ∧ render r = render r from ⟨head,rfl⟩),ih tail]
+
+theorem render_perm {xs ys : List (Nat × Nat)} :
+    (xs.map render).Perm (ys.map render) ↔ xs.Perm ys := by
+  let keys := (xs ++ ys).map Prod.fst
+  have left := direct (keys:=keys) (rs:=xs) fun r hit =>
+    List.mem_map.mpr ⟨r,List.mem_append_left _ hit,rfl⟩
+  have right := direct (keys:=keys) (rs:=ys) fun r hit =>
+    List.mem_map.mpr ⟨r,List.mem_append_right _ hit,rfl⟩
+  exact ⟨fun h => by simpa only [left,right] using h.filterMap (get keys),fun h => h.map render⟩
 
 -- At full marker arity no marker can hide in the residual supply.
 -- This implication uses length alone, without a distinctness premise.

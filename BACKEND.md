@@ -751,6 +751,19 @@ to recover the payload type. The chosen branch then checks the exact
 motive body, including the distinction between a bound variable and
 an ambient copy.
 
+The family application can itself consume a marker. Suppose all
+available inputs are rigid tags and the declaration takes four
+markers plus one family application. With five distinct tags, any
+one can supply the application and leave 24 orders for the other
+four. Its index stays ambient in the family body. If the fifth tag
+instead repeats one of the four, the family uses that formal and
+either physical copy can fill the role.
+
+With repeated applications of the same family, the planner reserves
+one copy of the candidate type for each occurrence. It then compares
+the remaining marker families at every index before replaying the
+declaration. Equal totals cannot justify exchanging unlike labels.
+
 If a producer can supply `tag`, one example of `tag n` suffices to
 observe `n` at several premises. This also makes `tag n` itself a
 candidate payload. The following query uses the three-index `sink`
