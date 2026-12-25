@@ -18,6 +18,23 @@ pub enum Op {
     Mul,
 }
 
+// Each set bit is an original or folded residue. The period is
+// always a power of two and the two masks have at most 64 pairs.
+#[inline]
+fn products(x: u64, mut y: u64, period: u32) -> u64 {
+    let mut out = 0;
+    while y != 0 {
+        let b = y.trailing_zeros();
+        y &= y - 1;
+        let mut xs = x;
+        while xs != 0 {
+            out |= 1u64 << ((b * xs.trailing_zeros()) & (period - 1));
+            xs &= xs - 1;
+        }
+    }
+    out
+}
+
 impl Op {
     fn symbol(self, sort: Sort) -> &'static str {
         match (self, sort) {
@@ -30,29 +47,51 @@ impl Op {
         }
     }
 
-    pub fn residues(self, x: u64, mut y: u64) -> u64 {
-        // Limit work on dense products to one word's worth of pairs.
-        if self == Op::Mul && x.count_ones() * y.count_ones() > u64::BITS {
-            return u64::MAX;
-        }
-        let mut out = 0;
-        while y != 0 {
-            let b = y.trailing_zeros();
-            y &= y - 1;
-            match self {
-                Op::Add => out |= x.rotate_left(b),
-                Op::Sub => out |= x.rotate_right(b),
-                Op::Mul => {
-                    let mut xs = x;
-                    while xs != 0 {
-                        out |= 1u64.rotate_left(b * xs.trailing_zeros());
-                        xs &= xs - 1;
-                    }
+    pub fn residues(self, mut x: u64, mut y: u64) -> u64 {
+        if self == Op::Mul {
+            // One residue can stand for many values. This identity
+            // applies to the mask only, never to the wire equation.
+            const UNIT: u64 = 1 << 1;
+            if x == UNIT {
+                return y;
+            }
+            if y == UNIT {
+                return x;
+            }
+            if x.count_ones() * y.count_ones() <= u64::BITS {
+                return products(x, y, u64::BITS);
+            }
+            let mut period = u64::BITS;
+            // Fold congruent classes until their rectangle fits the
+            // pair budget. Two full 8-bit masks already fit.
+            loop {
+                period /= 2;
+                let low = (1u64 << period) - 1;
+                x = (x | x >> period) & low;
+                y = (y | y >> period) & low;
+                if x == low && y == low {
+                    return u64::MAX;
+                }
+                if x.count_ones() * y.count_ones() <= u64::BITS {
+                    break;
                 }
             }
-            if out == u64::MAX {
-                break;
+            let mut out = products(x, y, period);
+            while period < u64::BITS {
+                out |= out << period;
+                period *= 2;
             }
+            return out;
+        }
+        let mut out = 0;
+        while y != 0 && out != u64::MAX {
+            let b = y.trailing_zeros();
+            y &= y - 1;
+            out |= if self == Op::Add {
+                x.rotate_left(b)
+            } else {
+                x.rotate_right(b)
+            };
         }
         out
     }
@@ -579,6 +618,52 @@ mod tests {
         parser.run(&mut kernel, false).unwrap();
         let graph = Graph::lower(&parser.program, &parser.program.queries[0], 1000).unwrap();
         run(&graph, &mut kernel.pool().clone())
+    }
+
+    #[test]
+    fn narrowing_residue_inputs_only_removes_product_bits() {
+        fn exact(x: u64, y: u64) -> u64 {
+            let mut z = 0;
+            for a in 0..64 {
+                for b in 0..64 {
+                    if x & (1 << a) != 0 && y & (1 << b) != 0 {
+                        z |= 1u64.rotate_left(a * b);
+                    }
+                }
+            }
+            z
+        }
+        let masks = [
+            0u64,
+            1,
+            2,
+            1 << 63,
+            0xff,
+            0x1ff,
+            0xaaaa_aaaa_aaaa_aaaa,
+            0x1111_1111_1111_1111,
+            0x72f8_918a_e9f1_0dd7,
+            u64::MAX,
+        ];
+        for x in masks {
+            assert_eq!(Op::Mul.residues(x, 2), x);
+            assert_eq!(Op::Mul.residues(2, x), x);
+            for y in masks {
+                for shift in [0, 1, 9, 32, 63] {
+                    let y = y.rotate_left(shift);
+                    let actual = Op::Mul.residues(x, y);
+                    let wanted = exact(x, y);
+                    assert_eq!(wanted & !actual, 0);
+                    assert_eq!(actual, Op::Mul.residues(y, x));
+                    if x.count_ones() * y.count_ones() <= 64 {
+                        assert_eq!(actual, wanted);
+                    }
+                    for less in [0x9fa3_8005_2baf_c252, 0x5555_5555_5555_5555] {
+                        assert_eq!(Op::Mul.residues(x & less, y) & !actual, 0);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

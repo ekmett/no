@@ -4924,10 +4924,13 @@ from the two operand covers. It sends each run through the opposite hull,
 reverses the subtrahend stream, and intersects both unions. A shift by a
 whole number of residue periods lets the checker represent signed
 intermediate differences until it intersects with the natural target.
-Addition and subtraction compute the residue image exactly. When a
-product would inspect more than 64 residue pairs, Rust admits all
-residues and keeps the interval constraints. Every subsequent transfer
-retains the current target and the original gate and pin assumptions.
+Addition and subtraction compute the residue image exactly. For
+multiplication, [MaskFold.lean](MaskFold.lean) halves the period until
+at most 64 distinct input pairs remain. The product mask repeats across
+the original period. Narrower inputs can only keep or refine the chosen
+period, so the transfer remains monotone. A singleton at one gives the
+exact identity in either order. Every transfer retains the current
+target and the original gate and pin assumptions.
 
 [UnitEdge.lean](UnitEdge.lean) handles equality, addition or subtraction
 with a known port, and multiplication by one. For `left = g(right)`,
@@ -5934,7 +5937,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Separator.Slice.pin_identity, Checked.excluded, irrelevant and exclusive](ProjectionReuse.lean) | A checked reason excludes only under its own live assumptions. The work count excludes exactly those supplied IDs read at least once across components. | [Reusing projections](../RELATIONS.md#reusing-projections-across-cases) |
 | [No.WordPool.Split.accepts and covers_iff](WordSplit.lean) | Exact partition acceptance includes host width limits and arbitrary live origins. | [Private intervals](../src/scalar/projection.rs) |
 | [No.Separator.ProjectionUnion.runs_eq_unite and retain_ok](ProjectionUnion.lean) | Tie order preserves merged runs. Filtering sorted candidates preserves order and multiplicity. | [Ordering and selection](../src/scalar/projection.rs) |
-| [No.Separator.ProjectionImage.transfer_iff and Conditional.transfer](ProjectionImage.lean) | Forward transfer meets the current target with both ordered interval images and the residue test. Dense products may omit only the residue test. | [Forward projection](../src/scalar/projection.rs) |
+| [No.MaskFold.bounded, spec and monotone](MaskFold.lean) | Folding to smaller powers of two bounds the number of active pairs and preserves all products. Narrowing the inputs can only remove output bits. | [Arithmetic rejection](../RELATIONS.md#rejecting-impossible-arithmetic-branches) |
+| [No.Separator.ProjectionImage.transfer_iff and Conditional.transfer](ProjectionImage.lean) | Forward transfer meets the current target with both ordered interval images and the residue test. A dense product can admit additional congruent residues. | [Forward projection](../src/scalar/projection.rs) |
 | [No.Separator.UnitEdge.link_iff, through_comp, pivot_iff and Conditional.link](UnitEdge.lean) | Unit edges transfer both covers exactly across the original ports. A shared port retains only supported fixed points. | [Projection steps](../src/scalar/projection.rs) |
 | [No.Separator.ProjectionMeet.intersect_iff and Summary.restrictRuns_iff](ProjectionMeet.lean) | The two-cursor meet and subsequent reduction preserve exactly the common values. | [Projection runs](../src/scalar/projection.rs) |
 | [No.Separator.Slice.visited_all and published](PrivateSplit.lean) | Private intervals yield one checked conclusion only after validating coverage, replaying every branch and paying the scan cost. | [Projection replay](../src/scalar/projection.rs) |

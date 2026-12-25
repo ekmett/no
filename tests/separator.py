@@ -219,6 +219,21 @@ with tempfile.TemporaryDirectory() as tmp:
     batch("", reject=True)
     for bad in ("", "0=0", "8=2", "2=3", "1=-1", "1=65536", "1=2 1=3"):
         batch(f"1=3\n{bad}\n", reject=True)
+    # Two dense product masks still determine the low bits. A pin
+    # change on the opposite writer may revive the entire projection.
+    source.write_text("""
+        %rule p : between 0 15 I -> between 0 15 J -> X=4*I+1 ->
+                  Y=4*J+3 -> X*Y=S -> between 0 12 K -> S=4*K+D -> p S D.
+        %query p _ _.
+    """)
+    offsets = (1, 3, 1, 7)
+    cached, fresh, _ = replay("".join(f"2={d}\n" for d in offsets), 1)
+    assert [r["witnesses"] for r in cached] == [
+        sum((4*i+1)*(4*j+3) == 4*k+d for i, j, k in product(range(16), range(16), range(13)))
+        for d in offsets
+    ]
+    assert all(fresh[i]["searches"] == 0 for i in (0, 2))
+
     # All three summaries can be individually nonempty yet disjoint.
     # Changing the last exclusion restores one private value, X=128.
     source.write_text("""

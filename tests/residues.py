@@ -109,6 +109,17 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "need_bit" in solve(no, "--bits", "-")[0]
         assert solve(no, "--bit-depth", "0", "--cold") == ["depth_exhausted"]
 
+    # Keep a smaller period when the full residue rectangle is dense.
+    # The shifted odd factors agree on parity but disagree modulo four.
+    for x, y, target in [("2*I", "2*J", "2*K+1"), ("4*I+1", "4*J+3", "4*K+1")]:
+        source.write_text(f"""
+            %rule dense : between 0 15 I -> between 0 15 J -> X={x} ->
+                          Y={y} -> X*Y=S -> between 0 12 K -> S={target} -> dense S.
+            %query all dense _.
+        """)
+        assert solve(no, "--steps", "128") == ["no_answer"]
+        assert "need_bit" in solve(no, "--bits", "-")[0]
+
     for base in (-33, 2**256-1, -(2**320+5)):
         translated(base, 0)
         translated(base, 1)

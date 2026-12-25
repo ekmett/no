@@ -179,15 +179,24 @@ theorem ready (g : View) (left : Ordered a.spans) (right : Ordered b.spans) :
   have order : Ready 64 c := by
     unfold c common Summary.meet
     exact Ready.reduced (by decide) (ProjectionMeet.ordered (runs_ordered g right) left)
-  refine ⟨order,runs_ordered _ order.order,?_,fun _ bit => bit.1⟩
-  intro i mem
-  change i ∈ runs g.inverse c.spans at mem
-  have kept : i ∈ c.spans.map (span g.inverse) ∧ i.lo ≤ i.hi := by
-    unfold runs at mem
-    split at mem <;> simpa using mem
-  obtain ⟨j,old,rfl⟩ := List.mem_map.mp kept.1
-  obtain ⟨valid,hit⟩ := (span_iff g.inverse j (span g.inverse j).hi).mp ⟨kept.2,Nat.le_refl _⟩
-  exact ⟨kept.2,((span_iff g.inverse c.hull _).mpr ⟨valid,inside old hit⟩).2⟩
+  have bounds : ∀ i ∈ (image g.inverse c).spans,
+      i.lo ≤ i.hi ∧ ∀ x, i.has x → (image g.inverse c).hull.has x := by
+    intro i mem
+    change i ∈ runs g.inverse c.spans at mem
+    have kept : i ∈ c.spans.map (span g.inverse) ∧ i.lo ≤ i.hi := by
+      unfold runs at mem
+      split at mem <;> simpa using mem
+    obtain ⟨j,old,rfl⟩ := List.mem_map.mp kept.1
+    refine ⟨kept.2,fun x hit => ?_⟩
+    obtain ⟨valid,within⟩ := (span_iff g.inverse j x).mp hit
+    exact (span_iff g.inverse c.hull x).mpr ⟨valid,inside old within⟩
+  refine ⟨order,runs_ordered _ order.order,?_,fun _ bit => bit.1,?_⟩
+  · intro i h
+    obtain ⟨valid,inside⟩ := bounds i h
+    exact ⟨valid,(inside _ ⟨valid,Nat.le_refl _⟩).2⟩
+  · intro i h
+    obtain ⟨valid,inside⟩ := bounds i h
+    exact (inside _ ⟨Nat.le_refl _,valid⟩).1
 
 private def empty : Summary := ⟨⟨1,0⟩,[],fun _ => False⟩
 

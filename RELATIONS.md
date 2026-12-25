@@ -2242,8 +2242,15 @@ by the lower bound, even for negative or multiword endpoints. A wider interval
 starts with all residues. The fallback enumeration of untyped inputs from
 zero supplies no lower-bound evidence for rejection.
 
-An empty intersection rules out the whole branch. Unsupported operations
-or expensive products can leave extra possibilities. Surviving branches
+If multiplication would inspect more than 64 residue pairs,
+[fold each mask](formal/MaskFold.lean) onto half the period and count
+again. Even two full masks fit at period eight. Multiply the remaining
+classes and repeat that result across the original period. For example,
+`4*I+1` times `4*J+3` must be 3 modulo 4. This can rule out a target of
+`4*K+1` before choosing a value, even though both sides are odd.
+
+An empty intersection rules out the whole branch. Folded products can
+leave extra possibilities. Surviving branches
 still need exact checks. [Tests](tests/residues.py) compare answers with
 enumeration. Bit decoding and sampling skip this pass so a failed branch
 keeps its original address.

@@ -1,5 +1,6 @@
 import ProjectionMeet
 import ProjectionUnion
+import MaskFold
 
 /- Rust sends each operand's runs through the other operand's hull.
    Translation by a whole number of periods embeds signed intermediate
@@ -13,16 +14,18 @@ structure Ready (m : Nat) (a : Summary) : Prop where
   order : Ordered a.spans
   bounds : ∀ i ∈ a.spans, i.lo ≤ i.hi ∧ i.hi ≤ a.hull.hi
   bits : ∀ r, a.residues r → r < m
+  floor : ∀ i ∈ a.spans, a.hull.lo ≤ i.lo
 
 variable {m : Nat} {a b target : Summary}
 
 theorem Ready.reduced [DecidablePred a.residues] (pos : 0 < m) (order : Ordered a.spans) :
     Ready m (a.reduce m) := by
-  refine ⟨(a.ordered m order).1,fun i h => ?_,fun r bit => ?_⟩
+  refine ⟨(a.ordered m order).1,fun i h => ?_,fun r bit => ?_,?_⟩
   · obtain ⟨valid,_,hi⟩ := a.run_endpoints m h
     exact ⟨valid,((Summary.reduce_iff pos _).mpr hi).1.2⟩
   · obtain ⟨x,_,rfl⟩ := (Summary.residue_iff pos r).mp bit
     exact Nat.mod_lt _ pos
+  · exact fun i h => ((Summary.reduce_iff pos _).mpr (a.run_endpoints m h).2.1).1.1
 
 def offset (op : Op) (m : Nat) (b : Summary) : Nat :=
   match op with
@@ -181,8 +184,8 @@ private theorem bit (ha : Ready m a) (i : Nat) : i ∈ bits m a ↔ a.residues i
 private instance (op : Op) (m l r z : Nat) : Decidable (op.compatible m l r z) := by
   cases op <;> unfold Op.compatible <;> infer_instance
 
--- The mask calculation can decline a dense product. It then admits
--- every residue, retaining both streams of interval evidence.
+-- A dense product can keep a smaller period within the pair budget.
+-- The streams of interval evidence use the original endpoints.
 private def over (op : Op) (cap l r : Nat) : Bool :=
   match op with
   | .mul => decide (l*r > cap)
@@ -196,19 +199,52 @@ def mask (op : Op) (m cap : Nat) (a b : Summary)
     [DecidablePred a.residues] [DecidablePred b.residues] : Nat → Bool :=
   let ls := bits m a
   let rs := bits m b
-  if over op cap ls.length rs.length then fun _ => true
+  if over op cap ls.length rs.length then MaskFold.product m cap ls rs
   else fun z => ls.any fun l => rs.any fun r => decide (op.compatible m l r z)
 
-theorem mask_iff (op : Op) (cap : Nat) (ha : Ready m a) (hb : Ready m b) (z : Nat) :
-    mask op m cap a b z = true ↔ dense op m cap a b = true ∨
+def folded (m cap : Nat) (a b : Summary)
+    [DecidablePred a.residues] [DecidablePred b.residues] (z : Nat) :=
+  MaskFold.product m cap (bits m a) (bits m b) z = true
+
+theorem mask_iff (op : Op) (cap : Nat) (pos : 0 < m)
+    (ha : Ready m a) (hb : Ready m b) (z : Nat) :
+    mask op m cap a b z = true ↔ dense op m cap a b = true ∧ folded m cap a b z ∨
       ∃ l r, a.residues l ∧ b.residues r ∧ op.compatible m l r z := by
-  unfold mask dense
+  unfold mask dense folded
   split
-  · simp [*]
+  · rename_i full
+    refine ⟨fun h => Or.inl ⟨full,h⟩,?_⟩
+    rintro (⟨_,h⟩|⟨l,r,hl,hr,hz⟩)
+    · exact h
+    cases op <;> simp only [over,Bool.false_eq_true] at full
+    unfold Op.compatible at hz
+    exact MaskFold.sound pos cap ((bit ha _).mpr hl) ((bit hb _).mpr hr) (by simp [← hz])
   · simp only [List.any_eq_true,bit ha,bit hb,decide_eq_true_eq]
     rename_i h
-    rw [or_iff_right h]
+    rw [or_iff_right (fun x => h x.1)]
     exact ⟨fun ⟨l,h,r,i,k⟩ => ⟨l,r,h,i,k⟩,fun ⟨l,r,h,i,k⟩ => ⟨l,h,r,i,k⟩⟩
+
+private theorem bits_le {c : Summary} [DecidablePred c.residues] (m : Nat)
+    (sub : a.Refines c) : (bits m a).length ≤ (bits m c).length := by
+  apply MaskFold.filter_count
+  exact fun i h => decide_eq_true (sub.2.2 i (of_decide_eq_true h))
+
+theorem mask_monotone (op : Op) (cap : Nat) (pos : 0 < m)
+    {c d : Summary} [DecidablePred c.residues] [DecidablePred d.residues]
+    (ha : Ready m a) (hb : Ready m b) (hc : Ready m c) (hd : Ready m d)
+    (left : a.Refines c) (right : b.Refines d) (z : Nat)
+    (hit : mask op m cap a b z = true) : mask op m cap c d z = true := by
+  rw [mask_iff op cap pos ha hb] at hit
+  rw [mask_iff op cap pos hc hd]
+  rcases hit with ⟨cost,folded⟩ | ⟨l,r,h,i,k⟩
+  · left
+    constructor
+    · cases op <;> simp [dense,over] at cost ⊢
+      exact Nat.lt_of_lt_of_le cost (Nat.mul_le_mul (bits_le m left) (bits_le m right))
+    · apply MaskFold.monotone pos _ _ folded
+      · exact fun {i} h => (bit hc i).mpr (left.2.2 i ((bit ha i).mp h))
+      · exact fun {i} h => (bit hd i).mpr (right.2.2 i ((bit hb i).mp h))
+  · exact Or.inr ⟨l,r,left.2.2 _ h,right.2.2 _ i,k⟩
 
 def image (op : Op) (m cap : Nat) (a b : Summary)
     [DecidablePred a.residues] [DecidablePred b.residues] : Summary :=
@@ -230,8 +266,8 @@ def geometry (op : Op) (a b : Summary) (z : Nat) :=
 theorem image_iff (op : Op) (cap : Nat) (pos : 0 < m)
     (ha : Ready m a) (hb : Ready m b) (z : Nat) :
     (image op m cap a b).has m (z + offset op m b) ↔
-      op.project m a b z ∨ dense op m cap a b = true ∧ geometry op a b z := by
-  simp only [image,Summary.has,aligned,sweep_iff op pos ha hb,mask_iff op cap ha hb]
+      op.project m a b z ∨ (dense op m cap a b = true ∧ folded m cap a b (z%m)) ∧ geometry op a b z := by
+  simp only [image,Summary.has,aligned,sweep_iff op pos ha hb,mask_iff op cap pos ha hb]
   rw [span_iff op pos (by omega) (by omega)]
   constructor
   · rintro ⟨h,r,d|e⟩
@@ -257,7 +293,7 @@ private theorem raise_order (d : Nat) (ok : Ordered target.spans) :
 theorem transfer_iff (op : Op) (cap : Nat) (pos : 0 < m)
     (ha : Ready m a) (hb : Ready m b) (ht : Ordered target.spans) (z : Nat) :
     (transfer op m cap a b target).has m z ↔ target.has m z ∧
-      (op.project m a b z ∨ dense op m cap a b = true ∧ geometry op a b z) := by
+      (op.project m a b z ∨ (dense op m cap a b = true ∧ folded m cap a b (z%m)) ∧ geometry op a b z) := by
   unfold transfer
   dsimp only
   rw [lowered,Summary.meet_iff pos (raise_order _ ht) (image_order op cap ha hb),
@@ -268,6 +304,55 @@ theorem exact (op : Op) (cap : Nat) (pos : 0 < m)
     (computed : dense op m cap a b = false) :
     (transfer op m cap a b target).has m z ↔ target.has m z ∧ op.project m a b z := by
   simp [transfer_iff op cap pos ha hb ht,computed]
+
+-- Monotonicity compares admitted values. Translation offsets and the
+-- physical boundaries of runs may change when an input is narrowed.
+private theorem observe (op : Op) (cap : Nat) (pos : 0 < m)
+    (ha : Ready m a) (hb : Ready m b) (ht : Ordered target.spans) (z : Nat) :
+    (transfer op m cap a b target).has m z ↔
+      target.has m z ∧ geometry op a b z ∧ mask op m cap a b (z%m) = true := by
+  rw [transfer_iff op cap pos ha hb ht,mask_iff op cap pos ha hb]
+  apply and_congr_right
+  intro _
+  constructor
+  · rintro (⟨i,h,rest⟩|⟨d,h⟩)
+    · exact ⟨⟨i,rest⟩,Or.inr h⟩
+    · exact ⟨h,Or.inl d⟩
+  · rintro ⟨⟨i,rest⟩,d|h⟩
+    · exact Or.inr ⟨d,i,rest⟩
+    · exact Or.inl ⟨i,h,rest⟩
+
+private theorem wider (op : Op) {i j l r : Interval} {z : Nat}
+    (x : i.lo ≤ i.hi) (y : j.lo ≤ j.hi)
+    (a : ∀ n, i.has n → l.has n) (b : ∀ n, j.has n → r.has n)
+    (h : op.image i j z) : op.image l r z := by
+  have lo := (a _ ⟨Nat.le_refl _,x⟩).1
+  have hi := (a _ ⟨x,Nat.le_refl _⟩).2
+  have low := (b _ ⟨Nat.le_refl _,y⟩).1
+  have high := (b _ ⟨y,Nat.le_refl _⟩).2
+  cases op <;> simp only [Op.image,Interval.has] at h ⊢
+  · omega
+  · omega
+  · exact ⟨Nat.le_trans (Nat.mul_le_mul lo low) h.1,Nat.le_trans h.2 (Nat.mul_le_mul hi high)⟩
+
+theorem monotone (op : Op) (cap : Nat) (pos : 0 < m)
+    {c d now : Summary} [DecidablePred c.residues] [DecidablePred d.residues]
+    [DecidablePred now.residues]
+    (ha : Ready m a) (hb : Ready m b) (hc : Ready m c) (hd : Ready m d)
+    (ht : Ordered target.spans) (hn : Ordered now.spans)
+    (l : a.Refines c) (r : b.Refines d) (t : target.Refines now) {z : Nat}
+    (hit : (transfer op m cap a b target).has m z) :
+    (transfer op m cap c d now).has m z := by
+  obtain ⟨old,⟨h,⟨i,ai,xi⟩,⟨j,bj,yj⟩⟩,bit⟩ := (observe op cap pos ha hb ht z).mp hit
+  obtain ⟨u,cu,wide⟩ := l.2.1 i ai
+  obtain ⟨v,dv,widerB⟩ := r.2.1 j bj
+  obtain ⟨li,ui⟩ := ha.bounds i ai
+  obtain ⟨lj,uj⟩ := hb.bounds j bj
+  have x := Nat.le_trans (ha.floor i ai) (Nat.le_trans li ui)
+  have y := Nat.le_trans (hb.floor j bj) (Nat.le_trans lj uj)
+  exact (observe op cap pos hc hd hn z).mpr
+    ⟨t.has old,⟨wider op x y l.1 r.1 h,⟨u,cu,wider op li y wide r.1 xi⟩,
+      v,dv,wider op x lj l.1 widerB yj⟩,mask_monotone op cap pos ha hb hc hd l r _ bit⟩
 
 private instance (d : Nat) (s : Summary) [DecidablePred s.residues] :
     DecidablePred (lower d s).residues := inferInstanceAs (DecidablePred s.residues)
@@ -281,7 +366,7 @@ instance (op : Op) (m cap : Nat) (a b target : Summary)
 omit [DecidablePred a.residues] in
 private theorem lower_ready (d : Nat) (ready : Ready m a)
     (above : ∀ i ∈ a.spans, d ≤ i.lo) : Ready m (lower d a) := by
-  refine ⟨List.pairwise_map.mpr (ready.order.imp_of_mem ?_),?_,ready.bits⟩
+  refine ⟨List.pairwise_map.mpr (ready.order.imp_of_mem ?_),?_,ready.bits,?_⟩
   · intro i j hi hj gap
     have := above i hi
     have := above j hj
@@ -293,6 +378,14 @@ private theorem lower_ready (d : Nat) (ready : Ready m a)
     obtain ⟨i,h,rfl⟩ := List.mem_map.mp hit
     obtain ⟨nonempty,top⟩ := ready.bounds i h
     have := above i h
+    simp only [lower,unshift]
+    split <;> split <;> dsimp only <;> omega
+
+  · intro i h
+    obtain ⟨j,hj,rfl⟩ := List.mem_map.mp h
+    have := ready.floor j hj
+    obtain ⟨valid,upper⟩ := ready.bounds j hj
+    have := above j hj
     simp only [lower,unshift]
     split <;> split <;> dsimp only <;> omega
 
@@ -315,6 +408,76 @@ theorem ready_transfer (op : Op) (cap : Nat) (pos : 0 < m)
     (ha : Ready m a) (hb : Ready m b) (ht : Ordered target.spans) :
     Ready m (transfer op m cap a b target) :=
   after pos _ ht (image_order op cap ha hb)
+
+-- A physical singleton at one gives the exact identity, independently
+-- of hull width or the number of runs on the other operand.
+omit [DecidablePred target.residues] [DecidablePred a.residues] [DecidablePred b.residues] in
+private theorem identity_project (hb : Ready m b)
+    (fixed : a.hull = ⟨1,1⟩) (hit : a.has m 1)
+    (unique : ∀ r, a.residues r → r = 1%m) (z : Nat) :
+    Op.mul.project m a b z ↔ b.has m z := by
+  constructor
+  · rintro ⟨h,⟨i,j,hi,hj,eq⟩,_,r,hr,span⟩
+    simp [fixed,Op.image] at h span
+    have product : (i*j)%m = z%m := eq
+    rw [unique i hi,Nat.mod_mul_mod, Nat.one_mul, Nat.mod_eq_of_lt (hb.bits j hj)] at product
+    exact ⟨h,⟨r,hr,span⟩,product ▸ hj⟩
+  · rintro ⟨domain,⟨r,hr,span⟩,bit⟩
+    obtain ⟨i,hi,lo,high⟩ := hit.2.1
+    refine ⟨by simpa [fixed,Op.image],⟨_,_,hit.2.2,bit,?_⟩,
+      ⟨i,hi,?_,?_⟩,r,hr,by simpa [fixed,Op.image]⟩
+    · simp [Op.compatible]
+    · simpa using Nat.mul_le_mul lo domain.1
+    · simpa using Nat.mul_le_mul high domain.2
+
+private theorem swap (m z : Nat) (a b : Summary) :
+    Op.mul.project m a b z → Op.mul.project m b a z := by
+  rintro ⟨h,⟨i,j,hi,hj,bits⟩,⟨l,hl,u⟩,⟨r,hr,v⟩⟩
+  exact ⟨by simpa [Op.image,Nat.mul_comm] using h,
+    ⟨j,i,hj,hi,by simpa [Op.compatible,Nat.mul_comm] using bits⟩,
+    ⟨r,hr,by simpa [Op.image,Nat.mul_comm] using v⟩,
+    l,hl,by simpa [Op.image,Nat.mul_comm] using u⟩
+
+theorem identity (pos : 0 < m) (room : m ≤ cap) (order : Ordered a.spans)
+    (fixed : (a.reduce m).hull = ⟨1,1⟩) (hb : Ready m b)
+    (ht : Ordered target.spans) (z : Nat) :
+    ((transfer .mul m cap (a.reduce m) b target).has m z ↔ target.has m z ∧ b.has m z) ∧
+    ((transfer .mul m cap b (a.reduce m) target).has m z ↔ target.has m z ∧ b.has m z) := by
+  have ha := Ready.reduced pos order
+  have hit := (Summary.reduce_iff pos _).mpr (a.endpoints m (by simp [fixed])).1
+  rw [fixed] at hit
+  have unique : ∀ r, (a.reduce m).residues r → r = 1%m := by
+    intro r h
+    obtain ⟨n,hn,rfl⟩ := (Summary.residue_iff pos r).mp h
+    have inside := ((Summary.reduce_iff pos n).mpr hn).1
+    simp only [fixed,Interval.has] at inside
+    rw [show n = 1 by omega]
+  have small : (bits m (a.reduce m)).length ≤ 1 := by
+    have asc : (bits m (a.reduce m)).Pairwise (· < ·) := List.pairwise_lt_range.filter _
+    have all : ∀ i ∈ bits m (a.reduce m), i = 1%m := fun i h => unique i ((bit ha _).mp h)
+    cases h : bits m (a.reduce m) with
+    | nil => simp
+    | cons i tail =>
+      cases tail with
+      | nil => simp
+      | cons j tail =>
+        rw [h] at asc all
+        obtain ⟨first,rest⟩ := List.forall_mem_cons.mp all
+        have second := (List.forall_mem_cons.mp rest).1
+        have less := (List.pairwise_cons.mp asc).1 _ List.mem_cons_self
+        omega
+  have width : (bits m b).length ≤ m := by
+    simpa using List.length_filter_le (fun r => decide (b.residues r)) (List.range m)
+  have check : dense .mul m cap (a.reduce m) b = false := by
+    simp only [dense,over,decide_eq_false_iff_not,Nat.not_lt]
+    exact Nat.le_trans (Nat.mul_le_mul small width) (by omega)
+  have reverse : dense .mul m cap b (a.reduce m) = false := by
+    simpa [dense,over,Nat.mul_comm] using check
+  have eq := identity_project hb fixed hit unique z
+  rw [exact _ _ pos ha hb ht _ check,exact _ _ pos hb ha ht _ reverse,eq,
+    show Op.mul.project m b (a.reduce m) z ↔ b.has m z from
+      (Iff.intro (swap m z b (a.reduce m)) (swap m z (a.reduce m) b)).trans eq]
+  exact ⟨Iff.rfl,Iff.rfl⟩
 
 end ProjectionImage
 open ProjectionImage Record
@@ -343,8 +506,11 @@ theorem Conditional.transfer {p gs hs ts xs ys zs i j z m gate} {a b target : Su
 #print axioms ProjectionImage.sub_signed
 #print axioms ProjectionImage.sweep_cost
 #print axioms ProjectionImage.mask_iff
+#print axioms ProjectionImage.mask_monotone
 #print axioms ProjectionImage.transfer_iff
 #print axioms ProjectionImage.exact
+#print axioms ProjectionImage.identity
+#print axioms ProjectionImage.monotone
 #print axioms ProjectionImage.ready_transfer
 #print axioms Conditional.transfer
 end No.Separator
