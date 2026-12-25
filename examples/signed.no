@@ -1,0 +1,6 @@
+# Scale x about center by a natural factor, allowing either sign on x and y.
+scale : int -> int -> nat -> int -> type = center x factor y =>
+  lt -6 x & lt x 3 & ne x center &
+  not (ne y (add center (mul factor (sub x center)))).
+
+%query scale (-3) _ 2 _.

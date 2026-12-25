@@ -10,7 +10,7 @@ files=(
   Preservation.lean Index.lean Indexed.lean IndexedUsage.lean Find.lean Counterexample.lean
   Postfix.lean Footprint.lean Stack.lean Selector.lean StackAir.lean StackSignals.lean
   Compact.lean TermLink.lean LinkedText.lean Counters.lean Projection.lean Replay.lean Bridge.lean
-  Montgomery.lean Proth.lean PrimeCheck.lean CandidateMask.lean Candidates.lean Signed.lean
+  Montgomery.lean Proth.lean PrimeCheck.lean CandidateMask.lean Candidates.lean Signed.lean SignedPlan.lean SignedText.lean
   Limbs.lean Borrow.lean Polynomial.lean Composition.lean Opening.lean Wiring.lean AffineTape.lean
   AffineView.lean BoundaryPlan.lean DeltaTape.lean BoundaryText.lean Residual.lean ResidualSweep.lean LiveTape.lean Streaming.lean Air.lean Record.lean Compare.lean CompareLink.lean CompareText.lean
   Encoding.lean Lowering.lean Triangle.lean Link.lean Fingerprint.lean Mask.lean Fri.lean

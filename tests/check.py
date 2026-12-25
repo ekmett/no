@@ -194,6 +194,29 @@ for lo, hi in [(-3, 3), (-3, -1), (-1, 3)]:
     assert run(square) == [f"sq {number(x)}" for x in range(lo, hi+1) if x*x == 4]
 print("Signed LF: casts, interval translation, aliasing and inverse squares passed")
 
+# A checked scalar family must describe the same relation when searched in
+# either direction. Widening the natural factor never permits it to be negative.
+scale = """scale : int -> int -> nat -> int -> type = c x n y =>
+    ne x c & not (ne y (add c (mul n (sub x c)))).
+"""
+for center in (-3, 2**260):
+    y = center - 4
+    query = f"%query scale {number(center)} _ 2 {number(y)}."
+    assert run(scale + query) == [f"scale {number(center)} {number(center-2)} 2 {number(y)}"]
+    assert len(run(scale + query, "--proof")) == 1
+assert run(scale + "%query scale 2 3 _ 0.") == ["no_answer"]
+assert run(scale + "%query scale 2 2 1 _.") == ["no_answer"]
+square = """z : type = int. square : z -> int -> type = x y =>
+    not (lt x -3) & not (lt 3 x) & not (ne (mul x x) y).
+"""
+assert sorted(run(square + "%query all square _ 4.")) == ["square (-2) 4", "square 2 4"]
+# A cast is observable in the plan even when its integer value is positive.
+widened = """widened : nat -> type = x => not (ne (of_nat x) 1).
+    %query widened _."""
+assert run(widened) == ["widened 1"]
+assert run(widened, "--air", "16", error=True)
+assert run(scale + "%query scale 2 _ 1 3.", "--air", "16", error=True)
+
 
 def check_grid(grid, b, clues):
     n=b*b

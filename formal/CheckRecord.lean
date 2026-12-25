@@ -4,6 +4,7 @@ import BoardText
 import CoverageText
 import CoreText
 import CompareText
+import SignedText
 import Candidates
 
 private def run : List String → IO UInt32
@@ -23,6 +24,26 @@ private def run : List String → IO UInt32
   | _ => return 2
 
 def main (args : List String) : IO UInt32 := do
+  if let ["--signed-plan", width, source] := args then
+    if let some text := No.SignedText.planText width (← IO.FS.readFile source) then
+      IO.print text
+      return 0
+    IO.eprintln "invalid signed width, relation or plan"
+    return 1
+  if let ["--signed-values", width, source, answer] := args then
+    if let some text := No.SignedText.valuesText width (← IO.FS.readFile source)
+        (← IO.FS.readFile answer) then
+      IO.print text
+      return 0
+    IO.eprintln "rejected signed assignment"
+    return 1
+  if let ["--link-signed", width, source, ring, record] := args then
+    if let some text := No.SignedText.validate width (← IO.FS.readFile source)
+        (← IO.FS.readFile ring) (← IO.FS.readFile record) then
+      IO.println text
+      return 0
+    IO.eprintln "rejected signed link"
+    return 1
   if let ["--candidates", file] := args then
     let s ← IO.FS.readFile file
     if let some c := (No.Candidates.parse s).bind No.Candidates.select then
@@ -109,6 +130,7 @@ def main (args : List String) : IO UInt32 := do
     | none => IO.eprintln "rejected relation"; return 1
     | some text => IO.println text; return 0
   if args.isEmpty || args.length % 2 != 0 then
+    IO.eprintln "signed: no-lean --signed-plan BITS SOURCE | no-lean --signed-values BITS SOURCE ANSWER | no-lean --link-signed BITS SOURCE RING RECORD"
     IO.eprintln "usage: no-lean PLAN RECORD [PLAN RECORD ...] | no-lean --candidates DIGESTS | no-lean --ring-plan PLAN | no-lean --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD | no-lean --ring-values PLAN RECORD | no-lean --core GRAPH | no-lean --link-term GRAPH PLAN CODE | no-lean --link-relation GRAPH SOURCE PLAN RECORD | no-lean --relation SOURCE PLAN RECORD | no-lean --relation-values SOURCE PLAN ANSWER | no-lean (--sudoku|--board) CLUES GRID | no-lean (--coverage|--output-coverage) MATRIX"
     return 2
   run args

@@ -45,6 +45,7 @@ jobs:
           cargo build --release --locked
           cargo build --release --locked --manifest-path proof/Cargo.toml --bin no-replay
           python3 tests/judgment.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-lean target/release/no-check
+          python3 tests/signed.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-lean target/release/no-check
       - name: Audit transitive axioms for every specification
         if: env.FULL == 'true'
         run: ./formal/check.sh

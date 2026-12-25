@@ -2,52 +2,60 @@
 //! clause and the LF definition survive compilation. Only search dispatch
 //! changes. The kernel knows lt, ne and &, but no permutation primitive.
 use crate::frontend::{Candidate, Clause, Id, Program, Term, Tree};
-use crate::lf::{Kernel, Node, TYPE};
+use crate::lf::{Kernel, Node, INT, NAT, TYPE};
 use crate::number::Word;
+use std::collections::{BTreeSet, HashMap};
 
 // Sharing is scoped to one predicate. Operands are ordinary LF terms.
 // A repeated application references the same arithmetic result wire.
 #[derive(Default)]
 struct Scalars {
-    literals: std::collections::HashMap<Word, Id>,
-    applications: std::collections::HashMap<(bool, Id, Id), Id>,
+    literals: HashMap<Word, Id>,
+    applications: HashMap<(Id, Id, Id), Id>,
+    integers: BTreeSet<Id>,
 }
 
 impl Scalars {
     fn operand(&mut self, k: &Kernel, c: &mut Clause, t: Id) -> Option<Id> {
         match k.node(t) {
             Node::Var(i) => c.head.get(c.head.len().checked_sub(i + 1)?).copied(),
-            Node::Num(n) => {
-                if let Some(&id) = self.literals.get(&n) {
-                    return Some(id);
+            Node::Num(n) | Node::Integer(n) => {
+                let id = *self.literals.entry(n).or_insert_with(|| {
+                    c.nodes.push(Term::Num(n));
+                    c.nodes.len() - 1
+                });
+                if matches!(k.node(t), Node::Integer(_)) {
+                    self.integers.insert(id);
                 }
-                let id = c.nodes.len();
-                c.nodes.push(Term::Num(n));
-                self.literals.insert(n, id);
+                Some(id)
+            }
+            // A checked widening preserves the wire's value. Keep its signed
+            // use visible even for a complemented equality between naturals.
+            Node::App(f, x) if k.integer_head(f) && k.spelling(f) == Some("of_nat") => {
+                let id = self.operand(k, c, x)?;
+                self.integers.insert(id);
                 Some(id)
             }
             Node::App(f, y) => {
                 let Node::App(op, x) = k.node(f) else {
                     return None;
                 };
-                let mul = match k.spelling(op)? {
-                    "add" => false,
-                    "mul" => true,
+                let operation = match k.spelling(op)? {
+                    "add" => "+",
+                    "mul" => "*",
+                    s if crate::anf::signed_arithmetic(s, 2).is_some() => s,
                     _ => return None,
                 };
                 let a = self.operand(k, c, x)?;
                 let b = self.operand(k, c, y)?;
-                let key = (mul, a, b);
+                let key = (op, a, b);
                 if let Some(&id) = self.applications.get(&key) {
                     return Some(id);
                 }
                 let result = c.nodes.len();
                 c.nodes.push(Term::Free);
                 let expr = c.nodes.len();
-                c.nodes.push(Term::Call(
-                    if mul { "*" } else { "+" }.to_string(),
-                    vec![a, b],
-                ));
+                c.nodes.push(Term::Call(operation.to_string(), vec![a, b]));
                 c.body.push(c.nodes.len());
                 c.nodes.push(Term::Define(result, expr));
                 self.applications.insert(key, result);
@@ -105,9 +113,9 @@ impl Scalars {
             };
             let relation = k.spelling(op)?;
             let (name, x, y) = match (negative, relation) {
-                (false, "lt" | "ne") => (relation, x, y),
-                (true, "lt") => ("<=", y, x),
-                (true, "ne") => ("=", x, y),
+                (false, "lt" | "ne" | "int_lt" | "int_ne") => (relation, x, y),
+                (true, "lt" | "int_lt") => ("<=", y, x),
+                (true, "ne" | "int_ne") => ("=", x, y),
                 _ => return None,
             };
             // Materialize the target of an equation first. Its bounds may
@@ -132,7 +140,7 @@ impl Scalars {
     }
 }
 
-// Extract only first-order conjunctions over fully abstracted nat inputs.
+// Extract only first-order conjunctions over fully abstracted numeric inputs.
 // In particular, a partially recognized formula never becomes a clause.
 pub fn lower(
     program: &mut Program,
@@ -142,18 +150,31 @@ pub fn lower(
     mut body: Id,
     line: usize,
 ) {
-    let mut arity = 0;
+    let mut sorts = Vec::new();
+    let mut aliases = None;
     while let Node::Pi(_, a, b, _) = k.node(kind) {
-        if k.spelling(a) != Some("nat") {
-            return;
-        }
         let Node::Lam(_, rhs) = k.node(body) else {
             return;
         };
-        arity += 1;
+        // Discovery has an immutable view of the checked signature. Only
+        // potentially reducible domains need an arena for normalization.
+        let sort = if matches!(k.node(a), Node::Const | Node::App(..)) && k.rigid_head(a).is_none()
+        {
+            let Ok(sort) = aliases.get_or_insert_with(|| k.clone()).whnf(a) else {
+                return;
+            };
+            sort
+        } else {
+            a
+        };
+        if !matches!(sort, NAT | INT) {
+            return;
+        }
+        sorts.push(sort);
         kind = b;
         body = rhs;
     }
+    let arity = sorts.len();
     if kind != TYPE || arity == 0 {
         return;
     }
@@ -168,24 +189,35 @@ pub fn lower(
         nodes: vec![Term::Free; arity],
     };
     let mut shape = Vec::new();
-    if Scalars::default()
-        .flatten(k, &mut clause, body, &mut shape)
-        .is_none()
-    {
+    let mut scalars = Scalars::default();
+    if scalars.flatten(k, &mut clause, body, &mut shape).is_none() {
         return;
     }
-    for i in 0..arity {
+    for (i, sort) in sorts.into_iter().enumerate() {
+        if sort == INT {
+            scalars.integers.insert(i);
+            continue;
+        }
         clause.body.push(clause.nodes.len());
         clause
             .nodes
             .push(Term::Call("natural".to_string(), vec![i]));
     }
+    let natural = scalars.integers.is_empty();
+    for i in scalars.integers {
+        clause.body.push(clause.nodes.len());
+        clause
+            .nodes
+            .push(Term::Call("$integer".to_string(), vec![i]));
+    }
     // Only the unchanged comparison tree can be a permutation candidate.
-    if clause.body[..clause.body.len() - arity].iter().all(|&i| {
-        matches!(
-            &clause.nodes[i], Term::Call(op,_) if op=="lt" || op=="ne"
-        )
-    }) {
+    if natural
+        && clause.body[..clause.body.len() - arity].iter().all(|&i| {
+            matches!(
+                &clause.nodes[i], Term::Call(op,_) if op=="lt" || op=="ne"
+            )
+        })
+    {
         program.candidates.push(Candidate {
             clause: program.clauses.len(),
             shape,
