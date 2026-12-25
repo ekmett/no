@@ -583,6 +583,14 @@ with tempfile.TemporaryDirectory() as tmp:
     src.write_text(independent_products(8))
     run(lean, "--answer-support", src, reject=True)
 
+    # The two full intervals have too many pairs to materialize.
+    # The two cube predicates can be checked on the separate axes.
+    src.write_text("p : nat -> nat -> type = x y => lt x 200 & lt y 200 & "
+                   "lt (mul x (mul x x)) 1000 & lt (mul y (mul y y)) 1000. %query all p _ _.")
+    values = [x for x in range(200) if x**3 < 1000]
+    assert run(lean, "--answer-support", src) == [
+        f"p {x} {y}" for x, y in product(values, repeat=2)]
+
     # A single large component can consume most of the allowance. In
     # either coordinate order the three small parts have one row each.
     for names in ["d t x y z w", "t x y d z w"]:
