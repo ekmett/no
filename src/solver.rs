@@ -13,6 +13,7 @@ mod checkpoint;
 mod db;
 #[path = "integer_domain.rs"]
 mod integer_domain;
+mod matching;
 mod progression;
 mod trail;
 use trail::{Branch, History};
@@ -1711,39 +1712,6 @@ impl Constraints {
         constraints
     }
 
-    // State::cells has rejected aliases and duplicate occupied values,
-    // and every remaining wire excludes occupied values. A distinct
-    // assignment injects these wires into the union of their domains.
-    // At equal cardinality each bit must be used. Only then is a sole
-    // support forced. Offset zero may itself denote the value zero.
-    fn injection(&self, p: &Pool, free: &[Id]) -> Option<db::Support> {
-        let mut base = usize::MAX;
-        for id in free {
-            base = base.min(self.bounds[id].endpoints()?.0.index_value()?);
-        }
-        let (mut union, mut shared) = (0u64, 0u64);
-        for id in free {
-            let bits = self.bounds[id].exact_mask(base)?;
-            shared |= union & bits;
-            union |= bits;
-            if union.count_ones() as usize > free.len() {
-                return None;
-            }
-        }
-        if (union.count_ones() as usize) < free.len() {
-            return Some(db::Support::Missing);
-        }
-        let unique = union & !shared;
-        if unique == 0 {
-            return None;
-        }
-        let value = base + unique.trailing_zeros() as usize;
-        let &wire = free
-            .iter()
-            .find(|&&id| self.bounds[&id].allows(p, Word::small(value)))?;
-        Some(db::Support::Forced(wire, value))
-    }
-
     fn support(&self, p: &Pool, mut db: Option<&mut db::Db>) -> db::Support {
         use db::Support;
         if let Some(db) = db.as_deref_mut() {
@@ -1778,7 +1746,7 @@ impl Constraints {
         }
         self.injections
             .iter()
-            .find_map(|free| self.injection(p, free))
+            .find_map(|free| self.injection(free))
             .unwrap_or(Support::Stable)
     }
 }

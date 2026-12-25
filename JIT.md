@@ -44,6 +44,23 @@ unique possible location forces that cell. This works with separate
 `inDomain` guards, shifted intervals and nonconsecutive values. Larger
 spans retain the ordinary exclusions.
 
+A sufficient total count can still hide a shortage among a subset of
+cells. The solver looks for a matching from the remaining cells to
+their allowed values. A cell can take a vacant value or displace its
+owner along a path ending at a vacancy. If no such path exists, the
+visited values are occupied and their owners have no other choices
+outside that set. Those owners plus the new cell outnumber the
+values they can use. This rejects the branch without committing the
+solver to any particular matching.
+
+For `n` free cells, a cell with at least `n` choices can wait until
+all others are matched. Each insertion tracks visited values in a
+fresh mask shared across every retry. At most `n-1` occupied values
+can be visited, even on an unsuccessful path. The matching work per
+group per propagation pass is therefore quadratic in `n`, with at
+most 64 cells. A 65th cell restricted to the same 64 values already
+proves a shortage. Each wakeup reads the current domains again.
+
 Open lists still use the generating LF clauses. When
 propagation stalls without a finite choice, unfolding exposes scalar
 guards again.

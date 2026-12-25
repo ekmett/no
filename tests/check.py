@@ -487,6 +487,16 @@ assert len(seats) == len(set(seats)) == 6 and set(seats) <= set(range(7))
 # while excluding a traversal of all partial injections.
 blocked = holes.replace("100,", "100,2,4,")
 assert run(blocked, "--steps", "1024") == ["no_answer"]
+# The union has a spare value and every value has at least two
+# supports, yet the first seven cells must share six values.
+crowded = """%use constraints.
+seat : list nat -> type.
+allocate : allDifferent [A,B,C,D,E,F,G,H,I] -o
+  inDomain 0 9 [A,B,C,D,E,F,G,H,I] -o inDomain 0 5 [A,B,C,D,E,F,G] -o
+  seat [A,B,C,D,E,F,G,H,I].
+%query seat _.
+"""
+assert run(crowded, "--steps", "1024") == ["no_answer"]
 for lo in (0, 1000, 1 << 100):
     # Two wires share two nonconsecutive values. The third is forced
     # only when the union has exactly three members.
