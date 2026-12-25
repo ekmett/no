@@ -10,6 +10,75 @@ open Explicit (Raw)
 open IndexPositive (World address)
 open IndexPositive.Subject (member Build charge value)
 
+private theorem closed_lambdas {t : Raw} {n i}
+    (hit : Ref.bound i ∈ refs 0 (closeLams n t)) : Ref.bound (i+n) ∈ refs 0 t := by
+  induction n generalizing i with
+  | zero => exact hit
+  | succ n ih =>
+    rw [show i+(n+1) = i+1+n by omega]
+    exact ih ((refs_step ..).mp hit)
+
+theorem Source.motive_closed (s : Source) : Scoped 0 s.motive := by
+  intro i hit
+  have inside : Scoped (s.d.params.length+1)
+      (apps (.atom (predicateKey s.h)) (variables (s.d.params.length+1) 0)) :=
+    Scoped.apps (by simp [Scoped,refs]) (scoped_variables (by omega))
+  have := inside _ (closed_lambdas (n:=s.d.params.length+1) hit)
+  omega
+
+theorem Source.apply_motive (s : Source) (env) {args : List Raw}
+    (len : args.length = s.d.params.length + 1) :
+    Forward env (apps s.motive args) (apps (.atom (predicateKey s.h)) args) := by
+  have beta := (CoreReduct.beta_parallel args
+    (apps (.atom (predicateKey s.h)) (variables args.length 0))).2 env
+  have vars := instantiate_variables args [] []
+  simp only [List.nil_append,List.append_nil,List.length_nil] at vars
+  rw [instantiate_apps,vars] at beta
+  rw [Source.motive,←len]
+  exact beta
+
+theorem Source.method_types (s : Source) :
+    s.rows.map Global.ty = s.d.family.ctors.map (methodType s.h s.d s.mode) := by
+  have listed := congrArg (List.map Prod.snd) s.methodsAt
+  change _ = (s.d.family.ctors.zipIdx.map fun (c,i) =>
+    (methodKey s.h i,methodType s.h s.d s.mode c)).map Prod.snd at listed
+  simp only [List.map_map] at listed
+  change _ = s.d.family.ctors.zipIdx.map (methodType s.h s.d s.mode ∘ Prod.fst) at listed
+  conv at listed => rhs; rw [← List.map_map,List.zipIdx_map_fst]
+  exact listed
+
+private theorem instantiate_tuple (xs : List Raw) (sub : List Raw) (k : Nat) :
+    instantiate sub k (tuple xs) = tuple (xs.map (instantiate sub k)) := by
+  induction xs with
+  | nil => rfl
+  | cons a xs ih =>
+    cases xs with
+    | nil => rfl
+    | cons b bs =>
+      simp only [tuple,instantiate,List.map_cons]
+      exact congrArg (Raw.both _) ih
+
+theorem Source.specialize (s : Source) (env) {t}
+    (ok : ArmUse s.mode s.d.params.length 0 t)
+    (xs : List Raw) (x : Raw) (size : xs.length = s.d.params.length) :
+    Forward env (instantiate (outer s.motive xs x) 0 t)
+      (instantiate [.atom (predicateKey s.h)] (s.d.params.length+1) t) := by
+  apply ok.specialize (outer:=x::xs.reverse) _ (by simp [size])
+  intro k args len _
+  rw [lift_fixed s.motive_closed.no_bound]
+  apply s.apply_motive
+  rwa [if_neg (by rcases s.dependent with h | h <;> simp [h])] at len
+
+theorem Source.handlers_at (s : Source) (env) (xs : List Raw) (x : Raw)
+    (size : xs.length = s.d.params.length) :
+    Forward env (instantiate (outer s.motive xs x) 0 (handlers s.d.family s.mode))
+      (tuple (s.rows.map Global.ty)) := by
+  have use := handler_use s.mode s.d.checkedCase.2.2.1
+  rw [s.d.indexCount] at use
+  have replace := s.specialize env use xs x size
+  rw [s.method_types]
+  simpa only [handlers,instantiate_tuple,List.map_map,s.d.indexCount] using replace
+
 theorem Source.result_at (s : Source) (env) :
     Forward env (resultAt (generated s.d.family s.mode) s.motive s.indices s.subject
       (bundle (s.rows.map fun g => .atom g.key)))
@@ -17,16 +86,8 @@ theorem Source.result_at (s : Source) (env) :
   rw [Eliminators.result_at (s:=s.d.family) (m:=s.mode) rfl _ _ _ _
     (s.arity.trans s.d.indexCount.symm), conclusion, if_neg (by
       rcases s.dependent with h | h <;> simp [h])]
-  let args := s.indices ++ [s.subject]
-  have len : args.length = s.d.params.length + 1 := by simp [args,s.arity]
-  have beta := (CoreReduct.beta_parallel args
-    (apps (.atom (predicateKey s.h)) (variables args.length 0))).2 env
-  have vars := instantiate_variables args [] []
-  simp only [List.nil_append,List.append_nil,List.length_nil] at vars
-  rw [instantiate_apps,vars] at beta
-  change Forward env _ (apps (.atom (predicateKey s.h)) args) at beta
-  rw [Source.motive,←len]
-  simpa only [args,apps,List.foldl_append,List.foldl_cons,List.foldl_nil] using beta
+  simpa only [apps,List.foldl_append,List.foldl_cons,List.foldl_nil] using
+    s.apply_motive env (args:=s.indices ++ [s.subject]) (by simp [s.arity])
 
 def MethodAt (s : Source) (g : Graph) (j : Nat) (f : Form) (row : Declaration) : Prop :=
   row ∈ g.declarations ∧ ∃ e, s.extra[j+1]? = some e ∧ row.name = e.name ∧
@@ -34,6 +95,20 @@ def MethodAt (s : Source) (g : Graph) (j : Nat) (f : Form) (row : Declaration) :
     e.ty = methodType s.h s.d s.mode (objectKey (s.d.first+j),f.dataRaw)
 
 variable {s : Source} {g : Graph} {W : World} {P : IndexPositive.Subject.Fiber}
+
+-- The same specialization locates the actual declaration of any
+-- one constructor's method, including its erased child references.
+theorem MethodAt.specialize {j name f r} (atRow : MethodAt s g j f r)
+    (slot : s.d.ctors[j]? = some (name,f)) (env)
+    (xs : List Raw) (x : Raw) (size : xs.length = s.d.params.length) :
+    Forward env (instantiate (outer s.motive xs x) 0
+      (arm s.mode s.d.family.id s.d.params.length (objectKey (s.d.first+j),f.dataRaw)))
+      r.symbol.ty := by
+  obtain ⟨_,e,_,_,symbol,_,body⟩ := atRow
+  rw [symbol]
+  change Forward _ _ e.ty
+  rw [body]
+  exact s.specialize env (arm_use s.mode (s.d.constructorAt slot).2) xs x size
 
 theorem Aligned.methodAt (h : Aligned s g) {j name f}
     (slot : s.d.ctors[j]? = some (name,f)) : ∃ row, MethodAt s g j f row := by
@@ -52,7 +127,6 @@ theorem Aligned.methods (h : Aligned s g) :
   intro use j name f a slot ty
   obtain ⟨r,row⟩ := h.methodAt slot
   exact use j name f a r slot ty row
-
 
 -- A universally quantified subject, a constructor with the declared
 -- fields as parameters, or a fully observed closed constructor tree.
@@ -100,7 +174,6 @@ theorem Goal.meaning {d : DataBlock} {mode out scope indices subject}
     have live := IndexPositive.Subject.read_member ok W
     exact .closed ok idx (IndexPositive.Subject.read_concrete ok) live (methods.eliminate _ _ live)
 
-
 -- The equation at each earlier declaration includes both the type
 -- address and product visibility. The final graph roots must be the
 -- generated application and its exact result at the same subject.
@@ -113,6 +186,8 @@ structure Certificate (s : Source) (g : Graph) : Prop where
       row.symbol.binders = "pi" :: (List.replicate n "pi" ++ "arrow" :: visibility b)
   arms : ∀ j name f, s.d.ctors[j]? = some (name,f) →
     ∃ a row, IndexEvents.readTy [] f = some a ∧ MethodAt s g j f row
+  methods : ∀ env, Forward env (instantiate (outer s.motive s.indices s.subject) 0
+    (handlers s.d.family s.mode)) (tuple (s.rows.map Global.ty))
   result : ∀ env, Forward env (resultAt (generated s.d.family s.mode) s.motive s.indices s.subject
     (bundle (s.rows.map fun g => .atom g.key)))
     (.app (apps (.atom (predicateKey s.h)) s.indices) s.subject)
@@ -128,7 +203,8 @@ theorem certified {text dag mode} (ok : accept text dag mode) :
   obtain ⟨r,inGraph,name,symbol⟩ := h.operator graph
   obtain ⟨head,ty,n,b,projection,tags⟩ := generated_exact symbol
   refine ⟨s,g,src,graph,eq,checked graph,read_roots graph,h,
-    ⟨r,inGraph,name,head,ty,n,b,projection,tags⟩,?_,s.result_at,?_,?_⟩
+    ⟨r,inGraph,name,head,ty,n,b,projection,tags⟩,?_,(fun env => s.handlers_at env _ _ s.arity),
+    s.result_at,?_,?_⟩
   · intro j c f slot
     obtain ⟨a,ready⟩ := s.readable slot
     obtain ⟨row,present⟩ := h.methodAt slot
@@ -138,6 +214,8 @@ theorem certified {text dag mode} (ok : accept text dag mode) :
     exact h.methods.trans (IndexPositive.Subject.address_methods
       (IndexPositive.realizes s.h.history seed) s.declared)
 
+#print axioms Source.handlers_at
+#print axioms MethodAt.specialize
 #print axioms Source.result_at
 #print axioms Aligned.methods
 #print axioms Goal.meaning

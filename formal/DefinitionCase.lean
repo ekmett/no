@@ -105,16 +105,6 @@ def declaration (real raw source dag bodySource bodyDag : String) :
 
 variable {d : Declaration real raw source dag bodySource bodyDag}
 
-private theorem lift_fixed {t : Raw} {cut : Nat}
-    (closed : ∀ i, Eliminators.Ref.bound i ∉ Eliminators.refs cut t) :
-    Eliminators.lift 1 cut t = t := by
-  induction t generalizing cut with
-  | var i =>
-    by_cases h : i < cut
-    · simp [Eliminators.lift,h]
-    · exact (closed (i-cut) (by simp [Eliminators.refs,h])).elim
-  | _ => simp_all [Eliminators.lift,Eliminators.refs,not_or,forall_and]
-
 theorem Declaration.closed (d : Declaration real raw source dag bodySource bodyDag) :
     Eliminators.Scoped 0 d.callee.term := by
   intro i hit
@@ -127,7 +117,7 @@ theorem Declaration.checked (d : Declaration real raw source dag bodySource body
     MixedReduct.Definition d.caller.state.globals d.slot d.callee.term d.callee.proof.term := by
   have ev : Represents d.callee.state.graph d.callee.term d.callee.proof.term :=
     .source d.callee.expanded d.callee.proof.source
-  have fixed := lift_fixed (cut:=0) (t:=d.callee.term) (fun i hit => Nat.not_lt_zero i (d.closed i hit))
+  have fixed := Eliminators.lift_fixed (n:=1) d.closed.no_bound
   refine ⟨fixed,ev.view d.callee.model.1,_,d.declared,?_⟩
   let extra := d.caller.state.globals.drop d.callee.state.globals.length
   have same : d.callee.state.globals ++ extra = d.caller.state.globals :=

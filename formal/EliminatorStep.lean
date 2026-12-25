@@ -130,6 +130,10 @@ theorem agree {a b d t} (h : ∀ i, Ref.bound i ∈ refs d t → read a i = read
     · simp [instantiate,late,h (i-d) (by simp [refs,late])]
   | _ => simp_all [instantiate,refs,or_imp,forall_and]
 
+theorem Scoped.instantiate_fixed {t d} (h : Scoped d t) (env : List Raw) :
+    instantiate env d t = t :=
+  Eq.trans (agree (b:=[]) (fun i mem => (h.no_bound i mem).elim)) (empty t d)
+
 theorem only_prefix {xs t} (h : Scoped (List.length xs) t) (outer : List Raw) :
     instantiate (xs ++ outer) 0 t = instantiate xs 0 t := by
   apply agree
@@ -137,12 +141,17 @@ theorem only_prefix {xs t} (h : Scoped (List.length xs) t) (outer : List Raw) :
   have bound := h i mem
   simp [read,List.getElem?_append_left bound,List.getElem?_eq_getElem bound]
 
-theorem instantiate_apps (env : List Raw) (f : Raw) (args : List Raw) :
-    instantiate env 0 (apps f args) =
-    apps (instantiate env 0 f) (args.map (instantiate env 0)) := by
+theorem instantiate_apps_at (env : List Raw) (d : Nat) (f : Raw) (args : List Raw) :
+    instantiate env d (apps f args) =
+      apps (instantiate env d f) (args.map (instantiate env d)) := by
   induction args generalizing f with
   | nil => rfl
   | cons a args ih => exact ih (.app f a)
+
+theorem instantiate_apps (env : List Raw) (f : Raw) (args : List Raw) :
+    instantiate env 0 (apps f args) =
+      apps (instantiate env 0 f) (args.map (instantiate env 0)) :=
+  instantiate_apps_at env 0 f args
 
 private theorem get (env : List Raw) (i : Nat) (a : Raw) (h : env[i]? = some a) :
     instantiate env 0 (.var i) = a := by simp [instantiate,read,h]

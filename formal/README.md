@@ -29,7 +29,17 @@ The original child is then erased. The proof tracks free references
 through weakening across later fields and earlier hypotheses.
 
 [EliminatorScope.lean](EliminatorScope.lean) derives closure of the three
-products from a closed family kind and the constructor check. Run
+products from a closed family kind and the constructor check.
+`ArmUse` also checks that each occurrence of the motive receives
+the full argument list. This includes every hypothesis shifted
+across the remaining fields and earlier hypotheses. Its
+[specialization law](Positivity.lean) lifts pointwise reduction
+of those applications through the entire method tuple.
+For [subject-dependent LF graphs](SubjectCertificate.lean), beta
+reduction gives the exact method type at each earlier declaration,
+including the original child argument at each hypothesis.
+
+Run
 `python3 tests/eliminators.py target/release/no target/release/no-check`
 to compare against the declarations in canonical `NO-LF-1` graphs.
 The [test reader](EliminatorCases.lean) checks the declarations of

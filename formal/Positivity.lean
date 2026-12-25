@@ -247,6 +247,38 @@ inductive Forward (p : Prefix) : Raw → Raw → Prop where
   | cases : Forward p a b → Forward p x y → Forward p u v →
       Forward p (.cases a x u) (.cases b y v)
 
+private theorem local_args {xs : List Raw} {d : Nat} (localArgs : ∀ x ∈ xs, Scoped d x)
+    (sub : List Raw) (k : Nat) (extendsBy : d ≤ k) :
+    xs.map (instantiate sub k) = xs := by
+  suffices xs.map (instantiate sub k) = xs.map id from this.trans (List.map_id _)
+  exact List.map_congr_left fun x mem => ((localArgs x mem).mono extendsBy).instantiate_fixed sub
+
+-- A pointwise action on saturated motive applications extends to
+-- complete method types, beneath all fields and earlier hypotheses.
+theorem ArmUse.specialize {m n d t} (use : ArmUse m n d t)
+    {env : Prefix} {p q : Raw}
+    (at_args : ∀ k xs, List.length xs = (if m = .simple then 0 else n+1) →
+      (∀ x ∈ xs, Scoped k x) →
+      Forward env (apps (lift k 0 p) xs) (apps (lift (n+1+k) 0 q) xs))
+    (outer : List Raw) (len : outer.length = n+1) :
+    Forward env (instantiate (outer ++ [p]) d t) (instantiate [q] (n+1+d) t) := by
+  induction use with
+  | field h =>
+    rw [h.instantiate_fixed,(h.mono (Nat.le_add_left ..)).instantiate_fixed]
+    exact .refl
+  | pi _ _ left right => exact .pi left right
+  | both _ _ left right => exact .both left right
+  | @applied k xs count scope =>
+    rw [instantiate_apps_at,instantiate_apps_at,
+      local_args scope _ _ (Nat.le_refl _),local_args scope _ _ (Nat.le_add_left ..)]
+    have op : read (outer ++ [p]) (n+1) = p := by
+      simp [read,len]
+    simp only [instantiate,if_neg (by omega : ¬ n+1+k < k),Nat.add_sub_cancel,
+      Nat.lt_irrefl,if_false,Nat.sub_self,op]
+    exact at_args k xs count scope
+
+#print axioms ArmUse.specialize
+
 theorem Forward.independent {p a b f d} (red : Forward p a b)
     (old : Ordered p f) (ok : Independent f d a) : Independent f d b := by
   induction red generalizing d with
