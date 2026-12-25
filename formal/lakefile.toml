@@ -65,6 +65,7 @@ roots = [
   "EliminatorScope",
   "EliminatorStep",
   "EliminatorUsage",
+  "RawSpine",
   "Quotient",
   "Positivity",
   "GradeSets",

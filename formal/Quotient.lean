@@ -1,5 +1,4 @@
-import EliminatorUsage
-import Positivity
+import RawSpine
 
 /- The mixed LF products installed by %use foundation. Graph positions
    give the identities of the primitives and of the checked eq definition.
@@ -48,38 +47,6 @@ def expected (d : Ids) : Products where
       (.pi .one (apps (.var 4) [.var 1,.var 0])
         (equal d (.var 4) (.app (.var 3) (.var 2)) (.app (.var 3) (.var 1))))))
       (.pi .one (family d (.var 4) (.var 3)) (.var 3)))))
-
--- Expose transparent aliases on the application spine. The bound is
--- independent of the number of arguments. No reduction inside fields.
-def expose (p : Prefix) : Nat → Raw → Raw
-  | 0, t => t
-  | n+1, t =>
-    match (spine t).1 with
-    | .atom i =>
-      match p.body i with
-      | some b => expose p n (apps b (spine t).2)
-      | none => t
-    | _ => t
-
-private theorem congr {p f g} (h : Forward p f g) (xs) : Forward p (apps f xs) (apps g xs) := by
-  induction xs generalizing f g with
-  | nil => exact h
-  | cons _ _ ih => exact ih (.app h .refl)
-
-theorem exposed (p n t) : Forward p t (expose p n t) := by
-  induction n generalizing t with
-  | zero => exact .refl
-  | succ n ih =>
-    rw [expose]
-    split
-    · rename_i i head
-      split
-      · rename_i b defn
-        apply Forward.trans _ (ih _)
-        have red := congr (Forward.delta defn) (spine t).2
-        rwa [← head,spine_eq] at red
-      · exact .refl
-    · exact .refl
 
 -- Both evaluators force the subject only after finding the installed
 -- lift at arity six. They rely on typing for agreement of the two
@@ -133,16 +100,19 @@ def applied (ty : Raw) (args : List Flow) : Flow :=
   ((telescope ty).1.zip args).foldl
     (fun prev b => .seq prev (Quantitative.arg b.1.1 b.2)) .skip
 
-def step (d : Ids) (s : Products) (p : Prefix) (n : Nat) (lhs : Raw) : Option Raw := do
+def installedCall (d : Ids) (s : Products) (p : Prefix) (n : Nat) (lhs : Raw) : Option Call := do
   guard (s = expected d ∧ p.quotient = some (d.elim,d.intro))
-  let c ← matchCall d p n lhs
+  matchCall d p n lhs
+
+def step (d : Ids) (s : Products) (p : Prefix) (n : Nat) (lhs : Raw) : Option Raw := do
+  let c ← installedCall d s p n lhs
   return .app c.f c.x
 
 -- Matching the products does not confer the privilege of reducing.
 -- User postulates can have the same types as the installed constants.
 theorem uninstalled {p : Prefix} {d : Ids} (absent : p.quotient ≠ some (d.elim,d.intro))
     (s n t) : step d s p n t = none := by
-  simp [step,guard,absent]
+  simp [step,installedCall,guard,absent,Option.bind_assoc]
 
 -- The graph supplies opaque declaration IDs. Every saturated instance
 -- of the representative equation then takes a step, even in an open scope.
@@ -151,7 +121,14 @@ theorem principal {d : Ids} {p : Prefix} (elim : p.body d.elim = none)
     (n : Nat) (c : Call) :
     step d (expected d) p n (c.redex d) = some (.app c.f c.x) := by
   cases n <;>
-    simp [step,guard,installed,matchCall,Call.redex,liftClass,direct,expose,spine_apps,spine,elim,intro]
+    simp [step,installedCall,guard,installed,matchCall,Call.redex,liftClass,direct,expose,
+      spine_apps,spine,elim,intro]
+
+private theorem usage (d : Ids) (a r b f h a' r' x) :
+    run (applied (expected d).elim [a,r,b,f,h,applied (expected d).intro [a',r',x]]) =
+      run (.seq f x) := by
+  funext env
+  simp [applied,expected,over,telescope,Quantitative.arg,run]
 
 -- Give every operand its own flow. In particular, the same graph node
 -- can occur as both an erased argument and a live argument.
@@ -166,20 +143,21 @@ theorem checked {d s p n lhs rhs} (ok : step d s p n lhs = some rhs) :
         instantiate [c.x] 0 (lift 1 0 c.b) ∧
       ∀ a r b f h a' r' x,
         run (applied s.elim [a,r,b,f,h,applied s.intro [a',r',x]]) = run (.seq f x) := by
-  simp [step,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨⟨rfl,installed⟩,c,hit,rfl⟩ := ok
+  simp [step,installedCall,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨c,⟨⟨rfl,installed⟩,hit⟩,rfl⟩ := ok
   have aliases := matched hit
   refine ⟨rfl,.trans aliases (.quotient installed),c,aliases,rfl,?_,?_,?_,?_,?_,?_⟩
   · simp [domain,expected,over,telescope,instantiate,Eliminators.read]
   · simp [result,expected,over,telescope,instantiate,Eliminators.read,family,apps]
   · simp [domain,expected,over,telescope,instantiate,Eliminators.read]
   · simp [domain,expected,over,telescope,instantiate,Eliminators.read,family,apps]
-  · have cleared := cancel_lift [c.x] [] 0 c.b
-    rw [← serial_parallel []] at cleared
-    simpa [result,expected,over,telescope,instantiate,Eliminators.read] using cleared.symm
-  · intro a r b f h a' r' x
-    funext env
-    simp [applied,expected,over,telescope,Quantitative.arg,run]
+  · simp [result,expected,over,telescope,instantiate,Eliminators.read,instantiate_lift]
+  · exact usage d
+
+def respectsType (d : Ids) (a r b f : Raw) : Raw :=
+  .pi .zero a (.pi .zero (lift 1 0 a)
+    (.pi .one (apps (lift 2 0 r) [.var 1,.var 0])
+      (equal d (lift 3 0 b) (.app (lift 3 0 f) (.var 2)) (.app (lift 3 0 f) (.var 1)))))
 
 -- The checked equality declaration has the Leibniz interpretation.
 -- Its result transports one premise for a generating edge. The proof
@@ -187,16 +165,102 @@ theorem checked {d s p n lhs rhs} (ok : step d s p n lhs = some rhs) :
 theorem signatures {s d} (ok : s = expected d) (a r b f x y h : Raw) :
     domain s.sound [a,r,x,y] = some (.one,apps r [x,y]) ∧
     result s.sound [a,r,x,y,h] = equal d (family d a r) (pack d a r x) (pack d a r y) ∧
-    domain s.elim [a,r,b,f] = some (.zero,
-      .pi .zero a (.pi .zero (lift 1 0 a)
-        (.pi .one (apps (lift 2 0 r) [.var 1,.var 0])
-          (equal d (lift 3 0 b) (.app (lift 3 0 f) (.var 2)) (.app (lift 3 0 f) (.var 1)))))) ∧
+    domain s.elim [a,r,b,f] = some (.zero,respectsType d a r b f) ∧
     ∀ read : Raw → Flow, run (applied s.sound ([a,r,x,y,h].map read)) = run (read h) := by
   subst s
-  simp [domain,result,expected,over,telescope,instantiate,Eliminators.read,equal,family,pack,apps]
+  simp [domain,result,expected,over,telescope,instantiate,Eliminators.read,equal,family,pack,apps,
+    respectsType]
   intro read
   funext env
   simp [applied,telescope,Quantitative.arg,run]
+
+def relationOn (a : Raw) := Raw.pi .many a (.pi .many (lift 1 0 a) .universe)
+def Call.mapType (c : Call) := Raw.pi .one c.a (lift 1 0 c.b)
+
+-- Recover all eight operand checks, even the erased respect witness.
+-- In particular the class parameters need only agree by conversion.
+def Operands (σ : Signature) (d : Ids) (c : Call) (goal : Raw) (u f x : Flow) : Prop :=
+  ∃ a r b h a' r',
+    σ.check .universe c.a = some a ∧ σ.check (relationOn c.a) c.r = some r ∧
+    σ.check .universe c.b = some b ∧ σ.check c.mapType c.f = some f ∧
+    σ.check (respectsType d c.a c.r c.b c.f) c.respects = some h ∧
+    σ.check .universe c.a' = some a' ∧ σ.check (relationOn c.a') c.r' = some r' ∧
+    σ.check c.a' c.x = some x ∧ σ.agrees c.a' c.a ∧ σ.agrees c.r' c.r ∧
+    σ.agrees c.b goal ∧
+    u = applied (expected d).elim [a,r,b,f,h,applied (expected d).intro [a',r',x]]
+
+theorem operands {σ : Signature} {d : Ids} {c : Call} {goal u}
+    (elim : σ.globals d.elim = some (expected d).elim)
+    (intro : σ.globals d.intro = some (expected d).intro)
+    (ok : σ.check goal (c.redex d) = some u) :
+    ∃ f x, Operands σ d c goal u f x := by
+  simp [Call.redex,liftClass,Signature.check_apps elim,Signature.check_apps intro,
+    expected,over,relation,Signature.consume_cons,Signature.consume_nil,Option.bind_assoc,
+    Option.bind_eq_some_iff,Spine.ty,Signature.fit] at ok
+  simp [instantiate,Eliminators.read,apps,family,equal] at ok
+  obtain ⟨a,ha,r,hr,b,hb,f,hf,h,hh,a',ha',r',hr',x,hx,_,⟨same,rfl⟩,result,rfl⟩ := ok
+  simp [Signature.agrees,aliases] at same
+  exact ⟨f,x,a,r,b,h,a',r',ha,hr,hb,hf,hh,ha',hr',hx,same.1,same.2,result,rfl⟩
+
+theorem Operands.apply {σ d c goal u f x} (ok : Operands σ d c goal u f x) :
+    σ.checkAt goal c.mapType (.app c.f c.x) = some (.seq f x) ∧
+      run (.seq f x) = run u := by
+  obtain ⟨a,r,b,h,a',r',_,_,_,hf,_,_,_,hx,same,_,result,rfl⟩ := ok
+  exact ⟨Signature.arrow hf (Signature.convert hx same) result,
+    (usage d a r b f h a' r' x).symm⟩
+
+-- Typecheck the exposed redex once. The signature and local telescope
+-- come from the surrounding judgment. No operand flows are provided.
+def certify (d : Ids) (s : Products) : Signature.Action := fun σ goal lhs => do
+  guard (σ.globals d.elim = some s.elim ∧ σ.globals d.intro = some s.intro ∧
+    σ.globals d.quot = some s.formation ∧ σ.globals d.eq = some s.equality ∧
+    σ.env.body d.eq = some s.transport)
+  let c ← installedCall d s σ.env σ.fuel lhs
+  return (.app c.f c.x,← σ.check goal (c.redex d))
+
+theorem preserve {d s σ goal lhs rhs u} (ok : certify d s σ goal lhs = some (rhs,u)) :
+    step d s σ.env σ.fuel lhs = some rhs ∧ Forward σ.env lhs rhs ∧
+    ∃ c : Call, matchCall d σ.env σ.fuel lhs = some c ∧ rhs = .app c.f c.x ∧
+      σ.check goal (c.redex d) = some u ∧ ∃ f x, Operands σ d c goal u f x ∧
+        σ.checkAt goal c.mapType rhs = some (.seq f x) ∧ run (.seq f x) = run u := by
+  simp [certify,installedCall,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨⟨el,con,_⟩,c,⟨⟨rfl,installed⟩,found⟩,typed,rfl⟩ := ok
+  obtain ⟨f,x,args⟩ := operands el con typed
+  exact ⟨by simp [step,installedCall,guard,installed,found],
+    .trans (matched found) (.quotient installed),c,found,rfl,typed,f,x,args,args.apply⟩
+
+theorem under_preserves {d s σ goal lhs rhs u}
+    (ok : Signature.under (certify d s) σ goal lhs = some (rhs,u)) :
+    Forward σ.env lhs rhs ∧ ∃ product v,
+      Signature.under (Signature.ascribed product) σ goal rhs = some (rhs,v) ∧ run v = run u := by
+  induction σ, goal, lhs using Signature.under.induct generalizing rhs u with
+  | case1 σ body q a b ih =>
+    simp [Signature.under,Option.bind_eq_some_iff] at ok
+    obtain ⟨t,f,typed,rfl,rfl⟩ := ok
+    obtain ⟨forward,product,v,output,eq⟩ := ih typed
+    refine ⟨.lam forward,product,Quantitative.scope q v,by simp [Signature.under,output],?_⟩
+    cases q <;> funext r <;> simp [Quantitative.scope,run,eq]
+  | case2 goal σ body h =>
+    rw [Signature.under.eq_2 _ _ _ _ h] at ok
+    contradiction
+  | case3 goal σ t h =>
+    rw [Signature.under.eq_3 _ _ _ t h] at ok
+    obtain ⟨_,forward,c,_,rfl,_,f,x,_,typed,eq⟩ := preserve ok
+    exact ⟨forward,c.mapType,.seq f x,by simp [Signature.under,Signature.ascribed,typed],eq⟩
+
+def matchesLift (d : Ids) (s : Products) (σ : Signature) (goal lhs rhs : Raw) : Bool :=
+  (do
+    let (actual,u) ← Signature.under (certify d s) σ goal lhs
+    return decide (actual = rhs ∧ run u [] = some [])) == some true
+
+theorem matchesLift_sound {d s σ goal lhs rhs} (ok : matchesLift d s σ goal lhs rhs) :
+    Forward σ.env lhs rhs ∧ ∃ product v,
+      Signature.under (Signature.ascribed product) σ goal rhs = some (rhs,v) ∧
+      run v [] = some [] := by
+  simp [matchesLift,Option.bind_eq_some_iff] at ok
+  obtain ⟨_,_,checked,rfl,used⟩ := ok
+  obtain ⟨forward,product,v,right,eq⟩ := under_preserves checked
+  exact ⟨forward,product,v,right,by rw [eq]; exact used⟩
 
 -- A set-level interpretation of this fragment. Generators can carry
 -- data and need no reflexivity, symmetry or transitivity. The proof of
@@ -248,7 +312,11 @@ end
 #print axioms signatures
 #print axioms representative
 #print axioms factors
-#print axioms exposed
+#print axioms operands
+#print axioms Operands.apply
+#print axioms preserve
+#print axioms under_preserves
+#print axioms matchesLift_sound
 #print axioms matched
 #print axioms uninstalled
 #print axioms principal

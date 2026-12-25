@@ -196,10 +196,11 @@ graph separately. Derive its typing from the input link alone. Extend
 the event reader to dependent cases and induction, prove evaluator
 refinement and establish semantic positivity.
 
-The [quotient representative law](formal/Quotient.lean) checks the
-installed signatures and usage under explicit operand assumptions.
-Derive those assumptions from typing before extending the consistency
-argument.
+The [quotient representative law](formal/Quotient.lean) now derives the
+operand checks and linear residual from a single check of the exposed
+redex in the [application fragment](formal/RawSpine.lean). Extend this
+to inline proofs and maps, general conversion and the checked signature
+reader before extending the consistency argument.
 
 **Exit test.** In a specified empty signature derive that closed inhabitants
 of `void` are impossible and show that successful checking implies the

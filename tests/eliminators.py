@@ -249,7 +249,23 @@ def quotients():
     change(find("lift"), -1, "class")
     change(find("classOf"), -1, "lift")
     change(find("eq"), 3, find("eq")[2])
+    # The same map and representative still form the same output.
+    # A wrong erased proof or an unavailable linear map invalidates it.
+    call = node(find("lhs")[3])
+    while call[0] == "lam":
+        call = node(call[1])
+    respects = node(call[1])
+    change(respects, 2, node(respects[1])[2])  # f in place of h
+    change(node(find("test")[3]), 1, "0")
     check("", lhs, wrong, False)
+    # The map itself can be a partially applied linear function.
+    mapped = """%use foundation.
+        rel : nat -> nat -> type.
+        wrap : (nat -o nat) -o nat -o nat.
+        test : type = pi (1 f : nat -o nat)
+          (0 h : pi (0 x y : nat). rel x y -o eq nat (wrap f x) (wrap f y)) (1 n : nat). nat."""
+    compare("quot lift", mapped, "f h n => lift nat rel nat (wrap f) h (classOf nat rel n)",
+            "g k x => wrap g x", True, "hold sound")
     # Only the installed class constructor reduces. The opaque function
     # has the same type as its transparent counterpart.
     seal = " box : nat -o quot nat rel"
@@ -261,6 +277,14 @@ def quotients():
         bad = lhs.replace("rel n)", f"rel ({value}))")
         src.write_text(f"{signature} lhs : test = {bad}.")
         run(tools[0], src, error=f"inferred {amount}")
+        # Both bodies typecheck with a reusable representative. Restore
+        # linearity on the graph without altering the reduction equation.
+        reusable = signature.replace("(1 n :", "(w n :")
+        graph = compare("quot lift", reusable, bad, f"f h n => f ({value})", True, "hold sound")
+        find, node, change = mutations(graph, "quot lift")
+        bind_f = node(find("test")[3])
+        bind_h = node(bind_f[3])
+        change(node(bind_h[3]), 1, "1")
 
     # The erased class parameters can be convertible aliases. The
     # map's codomain here differs from the type of representatives.
@@ -268,8 +292,18 @@ def quotients():
         domain : type = nat. link : domain -> domain -> type = rel.
         test : type = nat & nat. observePair : nat -o test.
         maps : pi (0 x y : nat). rel x y -o eq test (observePair x) (observePair y)."""
-    compare("quot lift", closed, "lift nat rel test observePair maps (classOf domain link 77)",
-            "observePair 77", True, "hold sound")
+    graph = compare("quot lift", closed, "lift nat rel test observePair maps (classOf domain link 77)",
+                    "observePair 77", True, "hold sound")
+    # An opaque relation with exactly the same kind no longer converts.
+    find, node, change = mutations(graph, "quot lift")
+    link = find("link")
+    reject("quot lift", graph.replace(" ".join(link), f"const link {link[2]}"))
+    # Reflexivity on the first image has the right map and relation
+    # but does not transport along a general generating edge.
+    codomain = node(find("maps")[2])
+    while codomain[0] in ("pi", "arrow"):
+        codomain = node(codomain[3])
+    change(codomain, 2, node(codomain[1])[2])
 
 
 def declaration_order():

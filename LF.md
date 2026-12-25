@@ -1524,11 +1524,12 @@ quotient equalities.
 
 [The representative law](formal/Quotient.lean) checks the product
 types from [the installed declarations](src/core/foundation.no). For
-`lift a r b f h (classOf a r x)`, the live arguments are `f` and `x`.
-The erased proof `h` contributes no uses. The reduct `f x` has the
-same instantiated result and the same residual for every starting
-budget. This calculation assumes the operand types and flows, including
-that the two erased pairs of class parameters agree by conversion.
+`lift a r b f h (classOf a' r' x)`, the [application checker](formal/RawSpine.lean)
+recovers all eight operand checks from the exposed redex. It checks
+that the class parameters agree up to transparent aliases and that
+`h` transports between the images under `f`. Only `f` and `x` are live.
+The reduct `f x` checks at the same goal and leaves the same residual
+for every starting budget, including under outer lambdas.
 
 In the separate interpretation by Lean classes, a transport for every
 generating witness exists exactly when `f` factors through a unique map

@@ -72,8 +72,13 @@ private def check (title : String) (lines : List String) : Option Bool := do
     let (l,elim,["lift"]) ← names["lift"]? | failure
     let (_,sound,[]) ← names["sound"]? | failure
     let p : Prefix := ⟨id,fun i => defs[i]?,fun _ => none,some (l,c)⟩
-    let reduce := No.Quotient.step ⟨e,q,c,l⟩ ⟨eq,← body "eq",kind,intro,sound,elim⟩ p defs.size
-    return decide (No.EventText.underLams reduce (← body "lhs") = some (← body "rhs"))
+    let (_,target,_) ← names["lhs"]?
+    let (_,other,_) ← names["rhs"]?
+    guard (target = other)
+    let types := names.fold (fun m _ v => m.insert v.1 v.2.1) (∅ : Std.HashMap Nat Raw)
+    let σ : Signature := ⟨p,fun i => types[i]?,[],defs.size⟩
+    return No.Quotient.matchesLift ⟨e,q,c,l⟩ ⟨eq,← body "eq",kind,intro,sound,elim⟩
+      σ (expose p defs.size target) (← body "lhs") (← body "rhs")
   let (f,kind,[]) ← names[family]? | failure
   let rows ← (List.range ctors.size).mapM fun i => do
     let (c,count) ← ctors[i]?

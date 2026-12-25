@@ -114,12 +114,21 @@ In particular, reducing a lift inside a recursive field's index keeps
 that field recursive. An absent or different pair prevents reduction
 even if the products match.
 
-The proof extracts the original map and representative, computes their
-declared domains and the result by simultaneous substitution, and equates
-the two usage transformers on arbitrary operand flows. The proof assumes
-typing of the operands and convertibility of the two class parameters.
-The graph adapter, parser and evaluation algorithms remain outside
-the theorem.
+[RawSpine.lean](RawSpine.lean) checks explicit applications against the
+declared global types and local telescope. The arguments supplied so
+far instantiate each successive domain. Every argument contributes a
+typing check, and its declared grade determines its usage. Comparison
+unfolds transparent aliases to a common type by forward steps.
+
+For this fragment, `Quotient.preserve` recovers all operand checks from
+the exposed redex, including agreement of the class parameters and the
+erased transport obligation. It uses the map's checked function type
+to check the immediate reduct at the same goal. `under_preserves` lifts
+that proof and equality of residuals through the surrounding binders.
+The checker accepts global and local heads, natural literals and
+arithmetic applications. It assumes a checked signature. Inline lambda
+arguments, general conversion, the graph parser and the Rust evaluation
+algorithms remain outside this proof.
 
 The separate interpretation uses Lean's `Quot` for the relation that
 an edge has a witness. A Leibniz transport gives equality by choosing
