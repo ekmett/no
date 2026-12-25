@@ -935,12 +935,25 @@ the following totals, with masses written in binary.
 | `p 2` | 1 | 1/8 |
 | Failure | 1 | 1/8 |
 
-The decoder exhausts its range intervals on a fixed exploration seed.
-Each completed path contributes its exact dyadic width after range
-rounding. The widths of failures and all classes must sum to one.
-Unresolved work, exhausted resources or a rejected certificate abort the
-run before any answer draw. For a computed argument, the key uses its
-checked value. For example, the two inputs to `int_mul X X` that yield
+For a single transparent arithmetic definition with direct scalar
+arguments, the solver first checks for finite bounds on each original
+coordinate, including bounds carried by affine equalities. When this
+succeeds, plain `--draw-answers` uses a depth-first walk. Every successful
+derivation must pass LF replay. The stack must be empty before the table
+can answer even a single draw.
+
+With `--trace-draws`, weights, adaptive scheduling or mutation, the
+decoder exhausts its range intervals on a fixed exploration seed.
+This path also handles queries outside the bounded fragment. Each
+completed path contributes its exact dyadic width after range rounding.
+The widths of failures and all classes must sum to one.
+
+Both walks use the same sorted typed keys and the same seeded draw.
+Their step counts can differ. Unresolved work, exhausted resources or
+a rejected certificate abort the run before any answer draw. See the
+[comparison](PERFORMANCE.md#collecting-checked-support) for costs.
+For a computed argument, the key uses its checked value. For example,
+the two inputs to `int_mul X X` that yield
 4 share one answer class when `X` occurs nowhere else.
 
 After coverage, `--seed` permutes the keys in a reproducible way. Start

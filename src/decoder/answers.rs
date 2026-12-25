@@ -1,6 +1,6 @@
 //! Finite control for comparing derivation mass with observed support.
 //! This table belongs to the whole walk, independent of checkpoint retention.
-use super::{Decoder, Draw, Tape};
+use super::{solver, Decoder, Draw, Tape};
 use crate::frontend::{Program, Query, Term};
 use crate::lf::{Id, Kernel, Node};
 use crate::number::{decimal_limbs, Digits};
@@ -152,6 +152,43 @@ impl Table {
         }
     }
 
+    fn insert(&mut self, k: &mut Kernel, q: &Query, path: &str) -> Result<usize, String> {
+        let key = crate::lf_parse::read_answer(k, q, path, read)?;
+        let next = self.classes.len();
+        let index = *self.classes.entry(key).or_insert_with(|| {
+            if let Some(evidence) = &mut self.evidence {
+                evidence.push(path.to_owned());
+            }
+            if let Some(trace) = &mut self.trace {
+                trace.counts.push(Count::default());
+            }
+            next
+        });
+        Ok(index)
+    }
+
+    // No path masses are requested. Only exhaustion of the solver stack
+    // authorizes the draw, even for a single answer or an empty table.
+    pub(super) fn exhaust(
+        mut self,
+        k: &mut Kernel,
+        q: &Query,
+        program: &Program,
+        pool: &mut crate::number::Pool,
+        mut budget: usize,
+        seed: u64,
+    ) -> Result<Option<String>, String> {
+        solver::solve(
+            program,
+            q,
+            pool,
+            false,
+            solver::Output::Census(&mut |path| self.insert(k, q, path).map(|_| ())),
+            &mut budget,
+        )?;
+        self.emit(seed, q, program)
+    }
+
     pub(super) fn observe(
         &mut self,
         d: &Decoder,
@@ -171,17 +208,7 @@ impl Table {
                 }
             }
             _ => {
-                let key = crate::lf_parse::read_answer(k, q, path, read)?;
-                let next = self.classes.len();
-                let index = *self.classes.entry(key).or_insert_with(|| {
-                    if let Some(evidence) = &mut self.evidence {
-                        evidence.push(path.to_owned());
-                    }
-                    if let Some(trace) = &mut self.trace {
-                        trace.counts.push(Count::default());
-                    }
-                    next
-                });
+                let index = self.insert(k, q, path)?;
                 if let Some(trace) = &mut self.trace {
                     trace.counts[index].add(mass)?;
                 }
@@ -199,6 +226,10 @@ impl Table {
         if !self.covered.is_one() {
             return Err("incomplete path coverage".into());
         }
+        self.emit(seed, q, program)
+    }
+
+    fn emit(self, seed: u64, q: &Query, program: &Program) -> Result<Option<String>, String> {
         let Term::Call(head, _) = &q.nodes[q.root] else {
             return Err("expected a predicate".into());
         };

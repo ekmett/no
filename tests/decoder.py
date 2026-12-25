@@ -262,6 +262,26 @@ with tempfile.TemporaryDirectory() as directory:
     retry="p : nat -> type. slow : "+"lt 1 2 -> "*300+"p 1. fast : p 2. %query all p _."
     assert classes(retry,"--steps","1024")[1]=={"p 1":(1,Fraction(1,2)),"p 2":(1,Fraction(1,2))}
     assert classes(scalar(clauses[-1:]))==(["no_answer"],{},(1,1))
+    # For a single bounded decision, stack exhaustion and complete path
+    # mass must give the same seeded answer order and checked certificate.
+    for bounded_query in (
+        "p : int -> int -> type = x y => lt -9 x & lt x 11 & not (ne (add x y) 0) & ne x 2. %query all p _ _.",
+        "p : nat -> nat -> type = x y => lt x 20 & lt y 20 & not (ne (mul x y) 36). %query all p _ _.",
+        "p : nat -> type = x => lt x 1. %query all p _.",
+        "p : nat -> type = x => lt x 4 & ne x x. %query all p _.",
+    ):
+        single_query=bounded_query.replace("query all","query")
+        for seed in ("0","13"):
+            draw=["--draw-answers","--seed",seed]
+            reference=run(bounded_query,*draw,"--trace-draws")
+            assert run(bounded_query,*draw)==reference
+            assert run(single_query,*draw)==reference[:1]
+            if reference != ["no_answer"]:
+                assert run(single_query,*draw,"--proof")==run(single_query,*draw,"--proof","--trace-draws")
+    # Even after some valid rows, an interrupted plain walk must not
+    # sample its incomplete table.
+    limited="p : nat -> type = x => lt x 128. %query p _."
+    assert "budget_exhausted" in run(limited,"--draw-answers","--steps","32",error=True)
     # A successful path alone does not suffice to authorize a draw.
     assert "budget_exhausted" in run(single,"--steps","12","--draw-answers",error=True)
     partial=scalar(["a : p 1.","b : pi (0 x : nat). p x."])

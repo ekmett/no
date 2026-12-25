@@ -253,25 +253,6 @@ fn coordinates(
     Product::new(axes)
 }
 
-fn scalar_goal(nodes: &[Term], g: Id) -> bool {
-    let numeric = |&i: &Id| matches!(nodes[i], Term::Free | Term::Num(_));
-    match &nodes[g] {
-        Term::Define(out, expr) => {
-            Equation::from_anf(nodes, *out, *expr).is_some_and(|eq| eq.ports.iter().all(numeric))
-        }
-        Term::Call(op, xs) => {
-            xs.iter().all(numeric)
-                && matches!(
-                    (scalar_op(op), xs.len()),
-                    (builtin::NATURAL | "$integer", 1)
-                        | ("<" | "<=" | "!=" | "=", 2)
-                        | (builtin::BETWEEN, 3)
-                )
-        }
-        _ => false,
-    }
-}
-
 impl<'a> Plan<'a> {
     fn new(program: &'a Program, k: &mut Kernel, cover: Cover) -> Result<Self, String> {
         let [query] = program.queries.as_slice() else {
@@ -323,59 +304,10 @@ impl<'a> Plan<'a> {
                 ..State::default()
             };
             let off = s.heap.len();
-            s.enter(c, args, query.root);
-            if !c.body.iter().all(|&g| scalar_goal(&s.heap, off + g)) {
-                return Err("unsupported guard".into());
-            }
-            // Use exactly the same closed scalar values as ordinary search.
-            for &(slot, index) in &s.indices {
-                if let HeadIndex::Named(n) = index {
-                    s.heap[slot] = Term::Num(n);
-                }
-            }
-            for &h in &c.head {
-                if !matches!(s.heap[off + h], Term::Num(_) | Term::Free) {
-                    return Err("non-scalar head".into());
-                }
-            }
-            for _ in args {
-                let Some(Goal::Equal(a, b)) = s.goals.pop() else {
-                    unreachable!()
-                };
-                match s.equal(a, b, &mut pool) {
-                    Step::Done => (),
-                    Step::Fail => continue 'clause,
-                    _ => return Err("unresolved head".into()),
-                }
-            }
-            if linked {
-                // Alias only scalar equality premises, leaving the
-                // original guards in place for ground membership.
-                for &i in &c.body {
-                    if let Term::Call(op, args) = &s.heap[off + i] {
-                        if op == "=" {
-                            match s.equal(args[0], args[1], &mut pool) {
-                                Step::Done => (),
-                                Step::Fail => continue 'clause,
-                                _ => return Err("incomplete scalar equality".into()),
-                            }
-                        }
-                    }
-                }
-            }
-            std::mem::swap(&mut s.delayed, &mut s.goals);
-            let Constraints {
-                bounds, equations, ..
-            } = Constraints::collect(&s, &mut pool, program);
-            std::mem::swap(&mut s.delayed, &mut s.goals);
-            let projection = if linked {
-                let Ok(result) = affine::Projection::collect(&s, &mut pool, &bounds, &equations)
-                else {
-                    continue 'clause;
-                };
-                result
-            } else {
-                affine::Projection::default()
+            let Some((bounds, projection)) =
+                s.project_clause(program, c, query.root, args, &mut pool, linked)?
+            else {
+                continue;
             };
             let mut hidden: Vec<Axis> = vec![];
             for arg in &c.spine {
@@ -1000,5 +932,25 @@ fn offset_groups_survive_duplicates_aliases_and_mixed_signs() {
         let mut expected = census(&program, &mut k, 13);
         expected.sort();
         assert_eq!(found, expected);
+    }
+}
+
+#[test]
+fn checked_walk_requires_bounded_scalar_coordinates() {
+    for (text, expected) in [
+        (MIRROR, true),
+        (SHIFTED, true),
+        ("p : nat -> int -> type = x y => lt x 4 & not (ne (add x y) 3). %query p _ _.", true),
+        ("p : int -> int -> type = x y => lt -2 x & lt -2 y & not (ne (add x y) 0). %query p _ _.", true),
+        ("p : int -> type = x => lt x 4. %query p _.", false),
+        ("p : nat -> type = x => lt x 4. %query p (X+1).", false),
+        ("n : nat. p : nat -> type = x => lt x 4 & ne x n. %query p _.", false),
+        (DIAGONAL, false),
+        (MANY, false),
+        (WALK, false),
+    ] {
+        let (k, program) = parse(text);
+        let mut pool = k.pool().clone();
+        assert_eq!(bounded_decision(&program, &program.queries[0], &mut pool), expected, "{text}");
     }
 }

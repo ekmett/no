@@ -296,7 +296,16 @@ pub fn walk(
         let kernel = check
             .take()
             .ok_or("--draw-answers requires a typed scalar query")?;
-        Some((kernel, answers::Table::new(proof, mode.log)))
+        let table = answers::Table::new(proof, mode.log);
+        if !mode.log && !mode.adaptive && !mode.mutate && mode.weights.is_empty() {
+            let mark = p.mark();
+            let bounded = solver::bounded_decision(program, q, p);
+            p.rewind(mark);
+            if bounded {
+                return table.exhaust(kernel, q, program, p, budget, mode.seed);
+            }
+        }
+        Some((kernel, table))
     } else {
         None
     };

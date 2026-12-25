@@ -183,7 +183,6 @@ pub(super) struct Projection {
 }
 
 impl Projection {
-    #[cfg(test)]
     pub(super) fn coordinate(&self, p: &mut Pool, id: Id) -> (Id, View, Option<&Domain>) {
         let (root, view) = self.forest.find(p, id);
         (root, view, self.roots.get(&root))

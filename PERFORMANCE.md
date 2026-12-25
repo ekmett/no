@@ -744,10 +744,13 @@ cargo test --release --locked --bin no ambient
 taskset -c 3 cargo test --release --locked --bin no --features bench ambient_cost -- --ignored --nocapture
 ```
 
-Median microseconds over three passes of seeds 0 through 30, alternating
-execution order on a Linux i9-12900K, Rust 1.91.0. Both methods start
-with the projected program. Times include planning, checking and collecting
-the requested answers. **Census** runs [`--draw-answers`](RELATIONS.md#drawing-distinct-scalar-answers).
+The following historical measurements use `b6e5472`. Median microseconds
+over three passes of seeds 0 through 30, alternating execution order on
+a Linux i9-12900K, Rust 1.91.0. Both methods start with the projected
+program. Times include planning, checking and collecting the requested
+answers. **Census** runs the [`--draw-answers`](RELATIONS.md#drawing-distinct-scalar-answers)
+implementation at that revision. The benchmark follows the dispatch
+of the revision being built.
 **Ranks** counts proposals before and including the first success.
 **Peak** counts live swap entries over full enumeration, excluding
 allocator capacity, solver state and output.
@@ -785,7 +788,8 @@ coordinate before testing membership. It still checks hidden choices
 and LF evidence. [Lean](formal/AnswerOrder.lean) proves the coordinate
 and filtering laws under coverage and exact membership assumptions.
 
-Median microseconds using the same trial protocol, pinned to CPU 11.
+Historical medians in microseconds at `1723770` use the same trial
+protocol, pinned to CPU 11.
 Each pair compares independent interval unions with affine coordinates.
 **Rows** counts ground membership attempts and integer pool rewinds over
 full traversal. **Copied slots** counts heap entries copied for those
@@ -801,8 +805,42 @@ attempts. **Peak** counts live shuffle entries as above.
 | Pythagorean triples | 2 | 576 / 576 | 223 / 219 | 681 / 652 | 576 / 576 | 16,128 / 16,128 | 148 / 148 |
 
 The nonlinear triangle still explores every pair. Its census finished
-in 482 µs in the affine comparison. These controls are test-only. The
-default path and answer samplers remain unchanged.
+in 482 µs in the affine comparison. Lazy rank filtering remains a test
+control. Production collects the complete checked support before drawing.
+
+### Collecting checked support
+
+For [bounded scalar decisions](RELATIONS.md#drawing-distinct-scalar-answers),
+a depth-first walk can feed the same checked key table as the interval
+decoder. It avoids restarting the decoder for each path. The solver still
+uses constraints to reject candidates. The factor query below has
+16,777,216 possible pairs and only 108 answers.
+
+Median elapsed milliseconds per process on Linux, i9-12900K CPU 11,
+Rust 1.91.0. Build release binaries at `2197633` and the current revision
+with `cargo build --release --locked --bin no` in separate checkouts.
+Run both with `--draw-answers --seed N` on the same `%query all` source.
+After one warmup per binary, alternate which runs first for seeds 0
+through 6. Capture stdout and require byte equality. These times include
+startup, parsing, checking and output. For a same-binary comparison of
+answers, add `--trace-draws` to invoke the interval decoder. Keep logging
+out of the timings.
+
+| Natural family and query | Keys | Interval decoder | Current |
+| --- | ---: | ---: | ---: |
+| `x < 4096` | 4,096 | 62.395 | 9.275 |
+| `x,y < 4096`, `x*y = 720720` | 108 | 57.368 | 3.599 |
+| `x,y < 64`, `x-y ≠ 1`, `x*y ≠ 1` | 4,032 | 78.780 | 20.260 |
+| `x < 1` | 1 | 0.673 | 0.656 |
+| `x < 4096`, `x ≠ x` | 0 | 0.701 | 0.725 |
+| Constructor with 16 witnesses per key | 32 | 5.498 | 5.436 |
+
+Use an underscore per argument. For example, the factor source is
+`p : nat -> nat -> type = x y => lt x 4096 & lt y 4096 & not (ne (mul x y) 720720). %query all p _ _.`
+The singleton and empty examples give little room to save search work.
+The last row uses [the hidden witness example](src/solver/ambient.rs)
+with `%query all`. Its constructor leaves both binaries on the interval
+decoder.
 
 ## Signed affine observers
 

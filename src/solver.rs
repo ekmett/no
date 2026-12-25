@@ -1403,6 +1403,146 @@ impl State {
     }
 }
 
+fn scalar_goal(nodes: &[Term], g: Id) -> bool {
+    let numeric = |&i: &Id| matches!(nodes[i], Term::Free | Term::Num(_));
+    match &nodes[g] {
+        Term::Define(out, expr) => {
+            Equation::from_anf(nodes, *out, *expr).is_some_and(|eq| eq.ports.iter().all(numeric))
+        }
+        Term::Call(op, xs) => {
+            xs.iter().all(numeric)
+                && matches!(
+                    (scalar_op(op), xs.len()),
+                    (builtin::NATURAL | "$integer", 1)
+                        | ("<" | "<=" | "!=" | "=", 2)
+                        | (builtin::BETWEEN, 3)
+                )
+        }
+        _ => false,
+    }
+}
+
+impl State {
+    // Project one first-order clause. A contradiction is distinct from
+    // an unsupported guard. All original goals remain for ground checking.
+    fn project_clause(
+        &mut self,
+        program: &Program,
+        c: &Clause,
+        root: Id,
+        args: &[Id],
+        p: &mut Pool,
+        linked: bool,
+    ) -> Result<Option<(Domains, affine::Projection)>, &'static str> {
+        let off = self.heap.len();
+        self.enter(c, args, root);
+        if !c.body.iter().all(|&g| scalar_goal(&self.heap, off + g)) {
+            return Err("unsupported guard");
+        }
+        for &(slot, index) in &self.indices {
+            if let HeadIndex::Named(n) = index {
+                self.heap[slot] = Term::Num(n);
+            }
+        }
+        if !c
+            .head
+            .iter()
+            .all(|&h| matches!(self.heap[off + h], Term::Num(_) | Term::Free))
+        {
+            return Err("non-scalar head");
+        }
+        for _ in args {
+            let Some(Goal::Equal(a, b)) = self.goals.pop() else {
+                return Err("unresolved head");
+            };
+            match self.equal(a, b, p) {
+                Step::Done => (),
+                Step::Fail => return Ok(None),
+                _ => return Err("unresolved head"),
+            }
+        }
+        if linked {
+            for &id in &c.body {
+                if let Term::Call(op, xs) = &self.heap[off + id] {
+                    if op == "=" {
+                        match self.equal(xs[0], xs[1], p) {
+                            Step::Done => (),
+                            Step::Fail => return Ok(None),
+                            _ => return Err("incomplete scalar equality"),
+                        }
+                    }
+                }
+            }
+        }
+        std::mem::swap(&mut self.delayed, &mut self.goals);
+        let Constraints {
+            bounds, equations, ..
+        } = Constraints::collect(self, p, program);
+        std::mem::swap(&mut self.delayed, &mut self.goals);
+        let mut projection = affine::Projection::default();
+        if linked {
+            let Ok(result) = affine::Projection::collect(self, p, &bounds, &equations) else {
+                return Ok(None);
+            };
+            projection = result;
+        }
+        Ok(Some((bounds, projection)))
+    }
+}
+
+// A transparent arithmetic definition has one proof (decide) per
+// supported key. Before changing traversal, require a finite projection
+// for every original input. This test alone never establishes a result.
+pub(crate) fn bounded_decision(program: &Program, query: &Query, p: &mut Pool) -> bool {
+    let Term::Call(name, args) = &query.pattern()[query.root] else {
+        return false;
+    };
+    if program.fused(name, args.len())
+        || !args.iter().all(|&i| {
+            matches!(
+                query.pattern()[i],
+                Term::Free | Term::Num(_) | Term::Integer(_)
+            )
+        })
+    {
+        return false;
+    }
+    let mut clauses = program.clauses.iter().filter(|c| c.name == *name);
+    let Some(c) = clauses.next() else {
+        return false;
+    };
+    if clauses.next().is_some()
+        || c.constructor.as_deref() != Some("decide")
+        || !c.spine.is_empty()
+        || !c.indices.is_empty()
+        || c.head.len() != args.len()
+    {
+        return false;
+    }
+    let (heap, setup) = query.instantiate();
+    if !setup.is_empty() {
+        return false;
+    }
+    let mut s = State {
+        heap,
+        ..State::default()
+    };
+    let Ok(Some((bounds, projection))) = s.project_clause(program, c, query.root, args, p, true)
+    else {
+        return false;
+    };
+    args.iter().all(|&arg| {
+        let id = s.get(arg);
+        matches!(s.heap[id], Term::Num(_))
+            || projection
+                .coordinate(p, id)
+                .2
+                .or_else(|| bounds.get(&id))
+                .and_then(Domain::endpoints)
+                .is_some()
+    })
+}
+
 // The projection sees only the values chosen for the original free
 // variables. A rejected candidate leaves the rest of DFS available.
 type Assignment<'a> = dyn FnMut(&mut Pool, &[(Id, Word)], &mut usize) -> Result<std::ops::ControlFlow<()>, String>
@@ -1432,6 +1572,7 @@ pub fn assignments(
 }
 
 pub enum Output<'a> {
+    Census(&'a mut dyn FnMut(&str) -> Result<(), String>),
     Assignment(&'a mut Assignment<'a>),
     Search,
     Checked(&'a mut Kernel),
@@ -1471,7 +1612,10 @@ fn drive(
     budget: &mut usize,
 ) -> Result<String, String> {
     let certify = matches!(output, Output::Certify | Output::Proof);
-    let reconstruct = matches!(output, Output::Checked(_) | Output::Proof);
+    let reconstruct = matches!(
+        output,
+        Output::Checked(_) | Output::Proof | Output::Census(_)
+    );
     let resume = if let Some((d, cache)) = &mut decoder {
         let start = cache.start(prog, p, d);
         if d.pending != 0 {
@@ -1521,6 +1665,14 @@ fn drive(
         }
         loop {
             if *budget == 0 || s.heap.len() > 2_000_000 || stack.len() > 10_000 {
+                if matches!(output, Output::Census(_)) {
+                    return Err(if *budget == 0 {
+                        "budget_exhausted"
+                    } else {
+                        "resource_limit"
+                    }
+                    .into());
+                }
                 if matches!(output, Output::Assignment(_)) {
                     return Err("assignment budget exhausted".into());
                 }
@@ -1595,6 +1747,10 @@ fn drive(
                                 cert.push_str(&p.show(n));
                             }
                             cert.push_str(".\n");
+                        }
+                        if let Output::Census(visit) = &mut output {
+                            visit(&cert)?;
+                            break;
                         }
                         if let Output::Checked(k) = &mut output {
                             crate::lf_parse::check_answer(k, query, &cert)?;
@@ -1680,6 +1836,13 @@ fn drive(
                 }
             }
         }
+    }
+    if matches!(output, Output::Census(_)) {
+        return if unresolved {
+            Err("unresolved branch in answer enumeration".into())
+        } else {
+            Ok(String::new())
+        };
     }
     if matches!(output, Output::Assignment(_)) {
         return if unresolved {
