@@ -406,11 +406,39 @@ challenge. The mass bounds must hold conditionally at every history.
 Connecting [the Rust verifier](proof/src/field/fri.rs) to this game
 still requires checking the implementation, authentication and binding,
 and the challenge laws including rejection sampling. The theorem
-excludes restarts at other commitments, the residual layout and
-standalone FRI. It establishes no Fiat–Shamir reduction for the concrete
-hash transcript.
+excludes restarts at other commitments and standalone FRI. It establishes
+no Fiat–Shamir reduction for the concrete hash transcript.
+
+### One residual-layout oracle interaction
+
+[No.ResidualRun.fixed](formal/ResidualRun.lean) proves the same
+`SingleRun.Bound` with B computed on `Boundary.residuals p` and n taken
+from the padded residual rows. `restrict` keeps all original slots and
+bounds. Exact omitted equations make the reduced and original integer
+verdicts equal. The residual run still checks comparisons. No retained
+ring equation is assumed.
+
+`prepared` extracts the fixed-record premises from successful
+[resident preparation](formal/PreparedProjection.lean). Full inputs
+require exact omissions and comparisons. Compact inputs already pass
+the complete integer check. For a selected field and a valid domain,
+`table` constructs the prescribed rows from the resident projection.
+Its five expected openings agree with `ForwardSweep.evaluate` for
+every eligible outside point, even when the prover supplies an
+incorrect extension table.
+
+The same one-run assumptions apply. The identified integer record must
+be fixed before the first candidate query. A matching pin after
+disclosure does not establish that timing or authenticate later reads.
 
 ### Consequences for arithmetic evidence
+
+[No.ResidualRun.compiled](formal/ResidualRun.lean) covers a decoded,
+certified scalar query with a false ground statement. It applies the
+bound to the residual gates of the comparison compiler, including the
+fixed scratch suffix. `triangle` specializes the bound to the absence
+of an inhabitant of the normalized LF triangle judgment for the two
+legs in the prepared record.
 
 The [scalar certificate](formal/Scalar.lean) generalizes the logical
 conclusion to annotated expressions over addition, multiplication,

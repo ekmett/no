@@ -6162,7 +6162,7 @@ side comparisons, outside openings and the actual path equations.
 `sound` derives regular weights and clean folds on surviving branches.
 `uniform` gives an explicit bound using the minimum characteristic size.
 It assumes the conditional laws and authenticated, prior-fixed oracles.
-The executable verifier and residual layout require separate arguments.
+The executable verifier requires a separate implementation argument.
 
 The default [residual trace](../PROOFS.md#standalone-fri-openings)
 applies this argument on the rows left after removing the first-use
@@ -6171,6 +6171,16 @@ remain obligations. [Residual](Residual.lean) relates the reduced table
 and side checks to the full gate list. The reduced domain has its own
 interpolation and degree hypotheses. An omitted definition still
 propagates weights from later uses in the [reverse sweep](ResidualSweep.lean).
+
+[ResidualRun.lean](ResidualRun.lean) transfers the one-run bound using
+the exact omitted equations and the original slot bounds. `prepared`
+recovers the matching record from accepted residual preparation.
+`table` constructs its prescribed rows and proves that the resident
+evaluation gives all five expected openings. `compiled` handles the
+comparison plan of a decoded and certified scalar query. `triangle`
+handles the normalized LF judgment for the two input legs. All use
+the same prior fixation, authentication and conditional sampling
+assumptions as the full-layout game.
 
 The integer and field passes use different input vectors. Compact replay
 reconstructs every fresh destination, including a product of private
@@ -7122,6 +7132,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SampledTrace.rejected, invalid and triangle](SampledTrace.lean) | Nested cardinality bounds for a decoded record, resolved program and specific puzzle. | [Counting argument](../SOUNDNESS.md#composing-the-counts) |
 | [No.FreshDraw.candidates and Account.mixed](FreshDraw.lean) | Conditional finite bounds for adaptive candidate queries and compositions of local charges on surviving tapes. | [Ideal sampling assumptions](../SOUNDNESS.md#composing-the-counts) |
 | [No.SingleRun.sound and uniform](SingleRun.lean) | False acceptance bound for one full-layout oracle interaction, including candidate exhaustion, outside openings, mixing, folds and path checks. | [Ideal verifier](../SOUNDNESS.md#one-full-layout-oracle-interaction) |
+| [No.ResidualRun.fixed, prepared, table, compiled and triangle](ResidualRun.lean) | One-run bound on the public residual gate list, including comparison compilation and the triangle judgment. | [Residual verifier](../SOUNDNESS.md#one-residual-layout-oracle-interaction) |
 | [No.Coset.distinct, extension and clean](Coset.lean) | A certified half-power and noncolliding shift provide distinct extension points and the required opposite-pair order at every fold. The nonexceptional challenges remain a premise. | [Domain construction](../proof/src/field/deep.rs) |
 | [No.Coset.indexed_iff](Coset.lean) | Reducing the original query index modulo each current half length implements the repeated-squaring path, including changes of sign. | [Physical pair indices](../proof/src/field/fri.rs) |
 | [No.Montgomery.four_limbs, multiply and block_step](Montgomery.lean) | Low-limb cancellation, canonical reduction, encoded products and raw-block projection, including unreduced blocks below 2²⁵⁶. | [Field operations](../proof/src/field.rs) |

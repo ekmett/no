@@ -322,16 +322,20 @@ theorem sound {p : Plan} {inputs xs : List Nat} {A : Nat}
       (A*b.prime + (b.point + b.late n)) * s.length :=
   Account.mixed (account ready bad price valid game)
 
+-- The same common-denominator inequality for either public gate list.
+def Bound (n A D : Nat) (out : Ω → Bool) (s : List Ω) : Prop :=
+  let d := 2^253 - 1 - 5*n
+  (2^253*d) * Distance.count s (fun ω => out ω = true) ≤
+    (A*(2^129*d*D) + (2^253*(n-1) +
+      (15*((lost n+1)*d) + (2*n*d + 2^119*d)))) * s.length
+
 /-- One explicit choice of rates. With d = 2^253 − 1 − 5n, use the
     common denominator 2^253 d for every possible selected field. -/
 theorem uniform {p : Plan} {inputs xs : List Nat} {A : Nat}
     (ready : prepare p inputs = some xs) (bad : check p inputs = false)
     (room : 0 < 2^253 - 1 - 5*n)
     (game : Run n p.gates (Record.values xs) out A s) :
-    let d := 2^253 - 1 - 5*n
-    (2^253*d) * Distance.count s (fun ω => out ω = true) ≤
-      (A*(2^129*d*divisorCap p) + (2^253*(n-1) +
-        (15*((lost n+1)*d) + (2*n*d + 2^119*d)))) * s.length := by
+    Bound n A (divisorCap p) out s := by
   let d := 2^253 - 1 - 5*n
   let b : Prices := {
     N := 2^253*d
