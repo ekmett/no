@@ -863,20 +863,23 @@ def Head.height (h : Head) (heights : List Nat) : Nat := Id.run do
     peak := peak+1
   return peak
 
--- A rigid marker class can determine a whole index telescope up
--- to order. Keep one representative and a separate coordinate for
--- that order. The last operand supplies the observed motive instance.
+-- Exchange is restricted by all marker occurrences on a slot.
+-- Keep one representative, leaving its lexical order and the
+-- physical addresses of repeated inputs as separate coordinates.
 structure Orbit where
   id : Nat
-  key : Nat
+  refs : List (Nat × Nat)
   indices : List Nat
   payload : Ty
 
 def Orbit.ports (o : Orbit) (xs : List Nat) :=
-  xs.map (fun i => Port.linear (Ty.pred o.key (.var i))) ++ [.linear o.payload]
+  (Markers.project o.refs xs).map (fun r => Port.linear (Markers.render r)) ++ [.linear o.payload]
 
 def Orbit.signature (o : Orbit) (goal : Ty) :=
-  Ty.allMotive o.indices.length (Tower.body o.key o.indices.length goal)
+  Ty.allMotive o.indices.length (Tower.body o.refs o.indices.length goal)
+
+def Orbit.profile (o : Orbit) :=
+  Markers.profile (Markers.project o.refs o.indices)
 
 structure Heads where
   levels : List Nat
@@ -1079,26 +1082,56 @@ private def assignFamilies (globals : List Declaration) (t : Template) (goal : T
       out ← assignFamilies globals t goal d exposed s todo left (bodies.setIfInBounds i (some p)) out
     return out
 
-private def marker : Nat → Ty → Option Nat
-  | 0,.arr .one (.family key _) _ => some key
-  | n+1,.pi .zero b => marker n b
+-- Read the ordered marker prefix as family and source-order binder
+-- position. The final signature comparison checks the rest of the head.
+private def markers (k : Nat) : Ty → Option (List (Nat × Nat))
+  | .arr .one (.family key (.nat (.var i) .nil)) b => do
+    guard (i < k)
+    return (key,k-1-i) :: (← markers k b)
+  | .arr .one (.motive 0 _) _ => some []
+  | _ => none
+
+private def prefixMarkers (k : Nat) : Nat → Ty → Option (List (Nat × Nat))
+  | 0, b => markers k b
+  | n+1,.pi .zero b => prefixMarkers k n b
   | _,_ => none
 
--- Recognize only a complete orbit. Every marker must be obtained
--- locally and the residual labels must determine a single payload
--- type. With extra indices or competing payloads keep general search.
+-- Choose a representative in first-observation order. Candidate indices
+-- follow the local inventory at that observation, even if another family
+-- lists the same indices in a different order. Remove the entire index
+-- from further consideration, leaving physical copies for the tape.
+private def seed (k : Nat) (refs offered : List (Nat × Nat)) : Option (List Nat) := do
+  guard (k ≤ refs.length ∧ refs.length = offered.length)
+  let ids := (offered.map Prod.snd).eraseDups
+  guard (ids.length = k)
+  let classes := ids.map fun i => (i,Markers.profile offered i)
+  let mut options := offered.map fun r => (r,classes.lookup r.2)
+  let mut assigned := []
+  for (key,j) in refs do
+    if (assigned.lookup j).isSome then continue
+    let profile := Markers.profile refs j
+    let some ((_,i),_) := options.find? fun ((p,_),seen) => key == p && some profile == seen
+      | failure
+    assigned := (j,i)::assigned
+    options := options.filter (·.1.2 != i)
+  guard options.isEmpty
+  (List.range k).mapM fun j => assigned.lookup j
+
+-- Recognize only a complete collection of marker positions. All
+-- attached families must be rigid and the residual labels determine
+-- one payload type. Extra inputs or producers retain general search.
 private def recognize (src : Sources) (goal : Ty) (d : Declaration) : Option Orbit := do
   guard d.ordinary
   let .allMotive k b := d.type | failure
   guard (1 < k)
-  let key ← marker k b
-  guard (rigidFamily src key)
-  let (xs,others) := Markers.split key src.supply
-  guard (xs.length = k ∧ xs.Nodup)
+  let refs ← prefixMarkers k k b
+  let keys := refs.map Prod.fst
+  guard (keys.all (rigidFamily src))
+  guard (b = Tower.body refs k goal)
+  let (offered,others) := Markers.split keys src.supply
   let [p] := others.eraseDups | failure
-  let o : Orbit := ⟨d.id,key,xs,p⟩
-  guard (d.type = o.signature goal)
-  return o
+  let xs ← seed k refs offered
+  return ⟨d.id,refs,xs,p⟩
 
 -- Check and charge one representative with the usual bounded
 -- specializations. Each other order has the same marker domains up
@@ -1107,7 +1140,7 @@ private def symbolic (src : Sources) (goal : Ty) (d : Declaration) (t : Template
     (exposed : List Nat → List Ty → Bool) : Work (Option Heads) := do
   let some o := recognize src goal d | return none
   let k := o.indices.length
-  unless t.rigid.motives == 1 && t.rigid.indices == k && t.rigid.sites.length == 2*k+2 do
+  unless t.rigid.motives == 1 && t.rigid.indices == k && t.rigid.sites.length == k+o.refs.length+2 do
     return none
   let ds := o.ports o.indices
   unless exposed [] (Port.demand ds) do return none

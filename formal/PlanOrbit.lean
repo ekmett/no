@@ -1,5 +1,6 @@
 import PlanApplication
 import PlanOrder
+import PlanProfile
 
 /- A permutation of the marker indices determines both the order
    of the marker arguments and the erased motive. Ordinary child
@@ -16,7 +17,7 @@ private def erased : List Nat → Ty → List Step
 
 private def steps (o : Orbit) (goal : Ty) (xs : List Nat) : List Step :=
   let k := xs.length
-  let b := Tower.body o.key k goal
+  let b := Tower.body o.refs k goal
   let p := abstractMotive xs o.payload
   .motiveArg k b p :: (erased xs (normal (instMotive b p)) ++ (o.ports xs).map Step.input)
 
@@ -50,54 +51,101 @@ private theorem prepend_erased {s : Scope} {xs : List Nat} {goal t : Ty} {ts : L
 private theorem ports {s : Scope} {o : Orbit} {goal : Ty} {xs : List Nat}
     (bound : ∀ i ∈ xs, i < s.indices) (ready : Ready s goal) (value : Ready s o.payload) :
     let ts := (o.ports xs).map Step.input
-    required goal ts = Tower.spine o.key (xs.map Ix.var) (arrow .one o.payload goal) ∧
+    required goal ts = Tower.spine o.refs (xs.map Ix.var) (arrow .one o.payload goal) ∧
       coherent s goal ts ∧ positions ts = [] ∧ levels ts = [] ∧ inputs ts = o.ports xs := by
-  induction xs with
-  | nil =>
-    simp [Orbit.ports,required,Tower.spine,Port.ty,Port.grade,coherent,ready,value,positions,levels,inputs]
-  | cons i xs ih =>
-    have first : Ready s (Ty.pred o.key (.var i)) := by
-      simp [Ready,Ty.pred,Ty.fitsIn,Args.fitsIn,Ix.fits,bound i List.mem_cons_self,normal,Args.normal,Ix.normal]
-    obtain ⟨eq,tail,order,pins,ds⟩ := ih (fun j m => bound j (List.mem_cons_of_mem _ m))
-    have cons : o.ports (i::xs) = Port.linear (Ty.pred o.key (.var i)) :: o.ports xs := rfl
-    simp [cons,required,coherent,Port.ty,Port.grade,first,tail,eq,positions,levels,inputs,order,pins,ds]
+  have valid : ∀ r ∈ Markers.project o.refs xs, r.2 < s.indices :=
+    fun r mem => bound _ (Markers.projected mem).2
+  unfold Tower.spine Orbit.ports
+  rw [Markers.project_map]
+  revert valid
+  induction Markers.project o.refs xs with
+  | nil => simp [required,Port.ty,Port.grade,coherent,ready,value,positions,levels,inputs]
+  | cons r rs ih =>
+    intro valid
+    obtain ⟨head,rest⟩ := List.forall_mem_cons.mp valid
+    have first : Ready s (Markers.render r) := by
+      simp [Ready,Markers.render,Ty.pred,Ty.fitsIn,Args.fitsIn,Ix.fits,head,normal,Args.normal,Ix.normal]
+    obtain ⟨eq,tail,order,pins,ds⟩ := ih rest
+    simp [-List.map_append,-List.map_map,required,coherent,Port.ty,Port.grade,first,tail,eq,positions,levels,inputs,order,pins,ds]
     rfl
+
+-- All and only the orders preserving the complete multiset of marker
+-- occurrences are possible. Each covered slot must name one of the
+-- original indices, even when its markers repeat.
+abbrev Admissible (o : Orbit) (xs : List Nat) :=
+  o.indices.Perm xs ∧ o.indices.map o.profile = xs.map o.profile
+
+theorem admissible_iff {o : Orbit} {xs : List Nat}
+    (nd : o.indices.Nodup)
+    (covered : ∀ j ∈ List.range o.indices.length, j ∈ o.refs.map Prod.snd)
+    (arity : o.indices.length = xs.length) :
+    Admissible o xs ↔ (Markers.project o.refs o.indices).Perm (Markers.project o.refs xs) := by
+  constructor
+  · exact fun h => (Markers.profile_iff nd h.1).mpr h.2
+  · intro same
+    have order := Markers.support (fun j hit => covered j (List.mem_range.mpr hit)) nd arity same
+    exact ⟨order,(Markers.profile_iff nd order).mp same⟩
 
 abbrev Legal (s : Scope) (goal : Ty) (o : Orbit) (ds : List Port) :=
   o.indices.Nodup ∧ o.indices ≠ [] ∧ (∀ i ∈ o.indices, i < s.indices) ∧
+  (∀ j ∈ List.range o.indices.length, j ∈ o.refs.map Prod.snd) ∧
+  (∀ r ∈ o.refs, r.2 < o.indices.length) ∧
   Ready s goal ∧ Ready s o.payload ∧ Ready s (o.signature goal) ∧
-  (Tower.body o.key o.indices.length goal).arityOk 0 o.indices.length ∧
+  (Tower.body o.refs o.indices.length goal).arityOk 0 o.indices.length ∧
   o.id < s.objects.length+s.ordinary ∧
   Index.check s.context (o.signature goal) (.localVar o.id) ∧
   Usage.run ((Proof.localVar o.id).flow s.grades) [] = some [] ∧
   (Exchange.align ds (o.ports o.indices)).isSome
+
+-- At full supply, decoding succeeds exactly when the alternative has
+-- the same marker demand and leaves precisely the same residual labels.
+theorem rankable_iff {s : Scope} {goal o ds} (legal : Legal s goal o ds)
+    {xs : List Nat} {supply rest : List Ty}
+    (shape : (Markers.split (o.refs.map Prod.fst) supply).1.Perm
+      (Markers.project o.refs o.indices)) (arity : o.indices.length = xs.length) :
+    supply.Perm ((Markers.project o.refs xs).map Markers.render ++ rest) ↔
+      (OrderCode.rank o.profile o.indices xs).isSome ∧
+      (Markers.split (o.refs.map Prod.fst) supply).2.Perm rest := by
+  obtain ⟨nd,_,_,covered,bounds,_⟩ := legal
+  have valid : ∀ r ∈ Markers.project o.refs xs, r.1 ∈ o.refs.map Prod.fst :=
+    fun _ h => (Markers.projected h).1
+  have size : (Markers.project o.refs xs).length =
+      (Markers.split (o.refs.map Prod.fst) supply).1.length := by
+    rw [shape.length_eq,Markers.length bounds]
+    exact Markers.length (by rwa [← arity])
+  rw [Markers.orders valid size,OrderCode.rankable nd]
+  have equivalent := admissible_iff (o:=o) nd covered arity
+  exact and_congr ⟨fun p => equivalent.mpr (shape.symm.trans p),
+    fun h => shape.trans (equivalent.mp h)⟩ Iff.rfl
 
 def active (goal : Ty) (o : Orbit) (ds : List Port) (xs : List Nat) : Heads :=
   let order := (Exchange.align ds (o.ports xs)).getD []
   ⟨[],ds,[⟨o.id,steps o goal xs⟩],({} : Orders).insert o.id order,none⟩
 
 theorem accepted_order {s : Scope} {goal o ds xs} (legal : Legal s goal o ds)
-    (order : o.indices.Perm xs) :
+    (valid : Admissible o xs) :
     accepted s goal (active goal o ds xs) ∧ positions (steps o goal xs) = xs := by
-  obtain ⟨_,_,bounds,ready,value,head,arity,ordinary,decl,run,reorder⟩ := legal
+  obtain ⟨nd,_,bounds,covered,_,ready,value,head,arity,ordinary,decl,run,reorder⟩ := legal
+  have order := valid.1
   have bound : ∀ i ∈ xs, i < s.indices := fun i hit => bounds i (order.mem_iff.mpr hit)
   unfold Orbit.signature at head decl
   rw [order.length_eq] at head arity decl
-  let b := Tower.body o.key xs.length goal
+  let b := Tower.body o.refs xs.length goal
   let p := abstractMotive xs o.payload
   have fit := abstractMotive_fits xs value.1 bound
   have start : Ready s (normal (instMotive b p)) :=
     ⟨Index.Scope.normal_fits (Index.Scope.instMotive_fits arity head.1 fit),normal_idem _⟩
-  have specialized := Tower.specialized o.key xs value.2 ready.2
+  have specialized := Tower.specialized o.refs xs value.2 ready.2
   obtain ⟨eq,tail,empty,pins,dsEq⟩ := ports (o:=o) bound ready value
   rw [← eq] at specialized
-  obtain ⟨next,valid,path,l,portsEq⟩ := prepend_erased bound start specialized tail
+  obtain ⟨next,coh,path,l,portsEq⟩ := prepend_erased bound start specialized tail
   have ar : (o.ports o.indices).Perm (o.ports xs) :=
-    (order.map (fun i => Port.linear (Ty.pred o.key (.var i)))).append_right _
+    (((admissible_iff (o:=o) nd covered order.length_eq).mp valid).map
+      (fun r => Port.linear (Markers.render r))).append_right _
   obtain ⟨ns,nsEq⟩ := Option.isSome_iff_exists.mp
     (Exchange.align_iff.mpr ((Exchange.align_iff.mp reorder).trans ar))
   have check : coherent s goal (steps o goal xs) := by
-    exact Bool.and_eq_true_iff.mpr ⟨decide_eq_true ⟨head,fit,arity,next⟩,valid⟩
+    exact Bool.and_eq_true_iff.mpr ⟨decide_eq_true ⟨head,fit,arity,next⟩,coh⟩
   have typ : required goal (steps o goal xs) = .allMotive xs.length b := rfl
   have lvl : levels (steps o goal xs) = [] := l.trans pins
   have ds' : inputs (steps o goal xs) = o.ports xs := portsEq.trans dsEq
@@ -125,18 +173,20 @@ def ordinary {s : Scope} {goal} (ids : List Nat) (r : Tagged s (Result s goal) s
 
 -- A row's evaluator is total even on stray inputs. Only the admitted
 -- digits can reach replay. At those digits this check is exact.
-private def choose (xs cs : List Nat) (nd : xs.Nodup) : {ys // xs.Perm ys} :=
-  let ys := OrderCode.select xs cs
-  if valid : (OrderCode.rank xs ys).isSome then
+private def choose (o : Orbit) (cs : List Nat) (nd : o.indices.Nodup) :
+    {ys // Admissible o ys} :=
+  let ys := OrderCode.select o.profile o.indices cs
+  if valid : (OrderCode.rank o.profile o.indices ys).isSome then
     ⟨ys,(OrderCode.rankable nd).mp valid⟩
-  else ⟨xs,List.Perm.refl _⟩
+  else ⟨o.indices,.refl _,rfl⟩
 
-private theorem chosen {xs cs} (nd : xs.Nodup) (ok : ChoiceTape.Within (OrderCode.bases xs) cs) :
-    OrderCode.rank xs (choose xs cs nd).val = some cs := by
+private theorem chosen {o : Orbit} {cs} (nd : o.indices.Nodup)
+    (ok : ChoiceTape.Within (OrderCode.bases o.profile o.indices) cs) :
+    OrderCode.rank o.profile o.indices (choose o cs nd).val = some cs := by
   simp [choose,(OrderCode.run nd ok).2]
 
 def ordered {s : Scope} {goal o ds} (legal : Legal s goal o ds) (args : Inputs s ds)
-    (ys : {xs // o.indices.Perm xs}) :=
+    (ys : {xs // Admissible o xs}) :=
   invoke (accepted_order legal ys.property).1 args
 
 -- An application order permutes the checked child operands. Their
@@ -144,13 +194,13 @@ def ordered {s : Scope} {goal o ds} (legal : Legal s goal o ds) (args : Inputs s
 def route {s : Scope} {goal ds} {o : Orbit} {ids : List Nat}
     (member : o.id ∈ ids) (legal : Legal s goal o ds) (args : Inputs s ds) :
     Alternative ids s goal :=
-  let radix := OrderCode.bases o.indices
-  let selected := fun cs => choose o.indices cs legal.1
+  let radix := OrderCode.bases o.profile o.indices
+  let selected := fun cs => choose o cs legal.1
   let instanceAt := fun cs => ordered legal args (selected cs)
   let fill := fun (js es : List Nat) =>
     (instanceAt (es.take radix.length)).fill js (es.drop radix.length)
   let read := fun e => do
-    let cs ← OrderCode.rank o.indices (indices (stamp e).2)
+    let cs ← OrderCode.rank o.profile o.indices (indices (stamp e).2)
     let (js,es) ← (instanceAt cs).positions e
     return (js,cs++es)
   have exactRead : ∀ {js es}, Permutation.Matches s.supply args.demand js → js.Nodup →
@@ -168,9 +218,9 @@ def route {s : Scope} {goal ds} {o : Orbit} {ids : List Nat}
     have exactOrder : indices (stamp (r.fill js other)).2 = ys.val := by
       rw [root,indices_tag]
       exact (accepted_order legal ys.property).2
-    have decode : OrderCode.rank o.indices ys.val = some cs := chosen legal.1 picks
+    have decode : OrderCode.rank o.profile o.indices ys.val = some cs := chosen legal.1 picks
     have nonempty : ys.val ≠ [] := by
-      have len := ys.property.length_eq
+      have len := ys.property.1.length_eq
       intro empty
       apply legal.2.1
       exact List.length_eq_zero_iff.mp (by simp [len,empty])
@@ -192,21 +242,23 @@ def route {s : Scope} {goal ds} {o : Orbit} {ids : List Nat}
 theorem captures_iff {s : Scope} {goal ds} {o : Orbit} {ids : List Nat}
     {e js} (member : o.id ∈ ids) (legal : Legal s goal o ds) (args : Inputs s ds) :
     (route member legal args).toRow.Captures e js ↔
-      ∃ ys : {xs // o.indices.Perm xs}, (ordered legal args ys).toRow.Captures e js := by
+      ∃ ys : {xs // Admissible o xs}, (ordered legal args ys).toRow.Captures e js := by
   constructor
   · rintro ⟨reads,nd,es,valid,eq⟩
-    change ChoiceTape.Within (OrderCode.bases o.indices ++ (1::args.bases)) es at valid
+    change ChoiceTape.Within (OrderCode.bases o.profile o.indices ++ (1::args.bases)) es at valid
     obtain ⟨cs,tail,rfl,picks,more⟩ := ChoiceTape.Within.append_iff.mp valid
-    refine ⟨choose o.indices cs legal.1,reads,nd,tail,more,?_⟩
+    refine ⟨choose o cs legal.1,reads,nd,tail,more,?_⟩
     simpa only [route,← picks.length_eq,List.take_left,List.drop_left] using eq
   · rintro ⟨ys,reads,nd,tail,more,eq⟩
     obtain ⟨cs,picks,selected⟩ := OrderCode.complete legal.1 ys.property
-    have restore : choose o.indices cs legal.1 = ys := by
+    have restore : choose o cs legal.1 = ys := by
       apply Subtype.ext
       simpa [choose,(OrderCode.run legal.1 picks).2] using selected
     refine ⟨reads,nd,cs++tail,picks.append more,?_⟩
     simpa only [route,← picks.length_eq,List.take_left,List.drop_left,restore] using eq
 
+#print axioms admissible_iff
+#print axioms rankable_iff
 #print axioms accepted_order
 #print axioms route
 #print axioms captures_iff

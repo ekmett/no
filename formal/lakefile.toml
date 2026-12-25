@@ -196,6 +196,7 @@ roots = [
   "PlanTelescope",
   "PlanAbstract",
   "PlanMarkers",
+  "PlanProfile",
   "PlanTower",
   "PlanOrder",
   "PlanRelation",

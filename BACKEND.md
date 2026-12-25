@@ -706,12 +706,29 @@ and slack, independent of the input addresses. Readback recovers the
 declared index order and the corresponding family body, then undoes
 the exchange of the marker arguments.
 
-This rule recognizes a leading family binder, the erased indices,
-one marker per index in declaration order, and the family applied to
-those indices before a fixed result. The markers must come from one
-rigid unary family. The available marker count must match the arity,
-and the remaining input labels must determine one payload type.
-Other shapes keep the general matching rules and their usual limits.
+A single index can carry several markers. Group positions by the
+multiset of marker families attached to each one. For example, in
+
+```no
+sink : pi (0 f : nat -> nat -> nat -> nat -> nat -> type)
+          (0 i j k l m : nat).
+       flag m -o tag j -o tag l -o flag k -o tag k -o tag i -o
+       flag l -o tag m -o f i j k l m -o o.
+```
+
+`i` and `j` carry just `tag`. The last three indices also carry
+`flag`. The two groups admit `2! × 3! = 12` orders using three
+nontrivial digits. Two occurrences of `tag i` count twice. The
+choice of which occurrence reads which physical input remains
+independent of the index order.
+
+This rule recognizes a leading family binder, erased indices, an
+ordered list of markers and a family applied to the indices before
+a fixed result. Every index must occur in the markers. Each marker
+family must be rigid and unary, and its complete local inventory
+must match the references. The remaining labels must determine one
+payload type. Other shapes keep the general matching rules and
+their usual limits.
 
 #### Inferring a dependent case motive
 

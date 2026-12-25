@@ -1303,8 +1303,12 @@ Search follows surviving rows and restores declaration order for replay.
 
 For a [symmetric index telescope](../BACKEND.md#permuting-erased-indices),
 [`Markers.orders`](PlanMarkers.lean) characterizes every marker
-permutation and its remaining inputs. [`OrderCode.rank_iff`](PlanOrder.lean)
-recovers the independent digits even at sparse lexical positions.
+permutation and its remaining inputs. [`Markers.profile_iff`](PlanProfile.lean)
+compares the multiset of attached families at each lexical index.
+[`Symbolic.rankable_iff`](PlanOrbit.lean) characterizes the eligible
+orders at full supply, including repeated occurrences and overlapping
+families. [`OrderCode.rank_iff`](PlanOrder.lean) recovers the independent
+digits even at sparse lexical positions.
 [`Tower.specialized`](PlanTower.lean) specializes the actual motive
 and erased naturals to the selected marker sequence and the original
 payload. [`Symbolic.accepted_order` and `captures_iff`](PlanOrbit.lean)
@@ -3842,7 +3846,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.PlanTree.Program.case_slot](PlanTree.lean) | An ordinary case operator has the generated type at its source-registered slot. | [Ordinary cases](../BACKEND.md#planning-an-ordinary-generated-case) |
 | [No.PlanTree.Program.projection_slot and model](PlanTree.lean) | Every extra slot comes from a generated projection. A graph using a projected head has the same signature. | [Dependent cases](../BACKEND.md#inferring-a-dependent-case-motive) |
 | [No.Pattern.anchored_iff and exhausted](Pattern.lean) | A whole premise or result determines a canonical body at independently fixed indices. Saturated local families cannot supply disjoint siblings. | [Interleaved method arguments](../BACKEND.md#inferring-a-family-argument-from-a-premise) |
-| [No.Pattern.Markers.orders](PlanMarkers.lean) and [OrderCode.rank_iff](PlanOrder.lean) | A full marker class determines the lexical positions up to a recoverable order. | [Permuting erased indices](../BACKEND.md#permuting-erased-indices) |
+| [No.Pattern.Markers.profile_iff](PlanProfile.lean) and [Symbolic.rankable_iff](PlanOrbit.lean) | Complete marker classes determine the lexical positions up to exchanges preserving every marker multiplicity. | [Permuting erased indices](../BACKEND.md#permuting-erased-indices) |
 | [No.Pattern.Tower.specialized](PlanTower.lean) and [Symbolic.captures_iff](PlanOrbit.lean) | Each order restores the payload and uses exactly the captures of its concrete application. | [Mixed and symbolic heads](../tests/spine.py) |
 | [No.Pattern.Joint.restrict_iff, commute and sameObservation](PlanRelation.lean) | One label constrains all its occurrences together. Independent assignments commute and covered candidate sources are redundant. | [Interacting families](../BACKEND.md#checking-interacting-family-arguments) |
 | [No.Pattern.abstractMotive_eq_iff](PlanAbstract.lean) | Simultaneous abstraction is inverse to instantiation on canonical bodies at distinct variables. | [Reversed indices](../tests/spine.py) |

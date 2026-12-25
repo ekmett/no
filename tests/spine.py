@@ -590,6 +590,51 @@ with tempfile.TemporaryDirectory() as tmp:
     run(lean, "--spine-values", dag, source, reject=True)
     encode(symmetric(32, tuple(range(31, -1, -1))))
 
+    # The last three indices carry both tag and flag. Neither tag
+    # alone nor a count of attached keys describes the legal orders.
+    # Interleave the markers and leave a gap between lexical indices.
+    plan_for("tag : nat -> type. flag : nat -> type. o : type. "
+             "sink : pi (0 f : nat -> nat -> nat -> nat -> nat -> type) (0 i j k l m : nat). "
+             "flag m -o tag j -o tag l -o flag k -o tag k -o tag i -o flag l -o tag m -o "
+             "f i j k l m -o o. "
+             "%synth use : pi (0 n0 n1 : nat) (w skip : nat) (0 n2 n3 n4 : nat) "
+             "(0 p : nat -> nat -> nat -> nat -> nat -> type). "
+             "tag n0 -o tag n1 -o tag n2 -o tag n3 -o tag n4 -o flag n2 -o flag n3 -o flag n4 -o "
+             "p n0 n1 n2 n3 n4 -o o.")
+    prefix = "n0 n1 skip n2 n3 n4 p x0 x1 x2 x3 x4 h2 h3 h4 y => sink "
+
+    def overlap(order):
+        args = " ".join(f"n{j}" for j in order)
+        inverse = " ".join(f"a{order.index(j)}" for j in range(5))
+        i, j, k, l, m = order
+        return (prefix + f"(a0 a1 a2 a3 a4 => p {inverse}) {args} "
+                f"h{m} x{j} x{l} h{k} x{k} x{i} h{l} x{m} y")
+
+    orders = [u + v for u in permutations(range(2)) for v in permutations(range(2, 5))]
+    graph, short, _ = prove("overlap", overlap(orders[-1]))
+    records = [boundary(overlap(order)) for order in orders]
+    assert len({tuple(r[1:7]) for r in records}) == len(orders)
+    assert all(r[7:] == records[0][7:] for r in records)
+    reject_graph(swap_arguments(graph, 1, 3))
+    compile_term(overlap(orders[0]).replace("p a0 a1 a2 a3 a4", "p n0 n1 n2 n3 n4"))
+    run(lean, "--spine-values", dag, source, reject=True)
+
+    # The two occurrences of tag j can exchange physical inputs
+    # regardless of which index plays j. Equal numbers of markers
+    # attached to different families still demand different labels.
+    plan_for("tag : nat -> type. flag : nat -> type. o : type. "
+             "k : pi (0 f : nat -> nat -> nat -> type) (0 i j l : nat). "
+             "tag i -o flag i -o tag j -o tag j -o tag l -o tag l -o f i j l -o o. "
+             "%synth use : pi (0 a b c : nat) (0 p : nat -> nat -> nat -> type). "
+             "tag a -o flag a -o tag b -o tag b -o tag c -o tag c -o p a b c -o o.")
+    records = set()
+    for bx, cx in product(permutations("uv"), permutations("rs")):
+        left, right = " ".join(bx), " ".join(cx)
+        for f, args, inputs in [("j l", "b c", f"{left} {right}"), ("l j", "c b", f"{right} {left}")]:
+            records.add(tuple(boundary("a b c p x y u v r s z => "
+                                       f"k (i j l => p i {f}) a {args} x y {inputs} z")))
+    assert len(records) == 8
+
     # An ordinary declaration may solve the same goal. All three
     # forms coexist under one choice of head and its own subchoices.
     symmetric_head = ("tag : nat -> type. o : type. p : nat -> nat -> type. "

@@ -1,9 +1,10 @@
 import PlanAbstract
+import PlanMarkers
 import IndexApply
 
 /- A motive over a natural telescope can be sampled at any ordered list
-   of ambient indices. Every premise and the final occurrence use that
-   same list. Existing ambient variables stay outside the telescope. -/
+   of ambient indices. Each marker reads its own source-order slot from
+   that list. Existing ambient variables stay outside the telescope. -/
 namespace No.Pattern.Tower
 open Index
 
@@ -11,11 +12,11 @@ def close : Nat → Ty → Ty
   | 0, b => b
   | k+1, b => .pi .zero (close k b)
 
-def spine (key : Nat) (xs : List Ix) (tail : Ty) :=
-  xs.foldr (fun x b => .arr .one (Ty.pred key x) b) tail
+def spine (refs : List (Nat × Nat)) (xs : List Ix) (tail : Ty) :=
+  (Markers.project refs xs).foldr (fun r b => Ty.arr .one (Ty.pred r.1 r.2) b) tail
 
-def body (key k : Nat) (goal : Ty) :=
-  close k (spine key (boundIndices k)
+def body (refs : List (Nat × Nat)) (k : Nat) (goal : Ty) :=
+  close k (spine refs (boundIndices k)
     (.arr .one (.motive 0 (boundIndices k)) (ren (· + k) id (weakenMotive goal))))
 
 def apply : List Ix → Ty → Option Ty
@@ -54,32 +55,36 @@ theorem apply_close (xs : List Ix) (p b : Ty) :
   unfold instMotive instMany
   rw [← eq,consume]
 
-private theorem map_spine (σ : Nat → Ix) (key xs t) :
-    Index.map σ (spine key xs t) =
-      spine key (xs.map (replace σ)) (Index.map σ t) := by
-  induction xs with
+private theorem map_spine (σ : Nat → Ix) (refs xs t) :
+    Index.map σ (spine refs xs t) =
+      spine refs (xs.map (replace σ)) (Index.map σ t) := by
+  unfold spine
+  rw [Markers.project_map]
+  induction Markers.project refs xs with
   | nil => rfl
-  | cons x xs ih =>
-    exact congrArg (Ty.arr .one (Ty.pred key (replace σ x))) ih
+  | cons r _ ih =>
+    exact congrArg (Ty.arr .one (Ty.pred r.1 (replace σ r.2))) ih
 
-private theorem normal_spine (π : MotiveSub) (key xs t) :
-    normal (motives π (spine key xs t)) =
-      spine key (xs.map Ix.normal) (normal (motives π t)) := by
-  induction xs with
+private theorem normal_spine (π : MotiveSub) (refs xs t) :
+    normal (motives π (spine refs xs t)) =
+      spine refs (xs.map Ix.normal) (normal (motives π t)) := by
+  unfold spine
+  rw [Markers.project_map]
+  induction Markers.project refs xs with
   | nil => rfl
-  | cons x xs ih => exact congrArg (Ty.arr .one (Ty.pred key x.normal)) ih
+  | cons r _ ih => exact congrArg (Ty.arr .one (Ty.pred r.1 r.2.normal)) ih
 
-theorem specialized (key) (xs : List Nat) {p goal : Ty}
+theorem specialized (refs) (xs : List Nat) {p goal : Ty}
     (hp : normal p = p) (hg : normal goal = goal) :
-    apply (xs.map Ix.var) (normal (instMotive (body key xs.length goal) (abstractMotive xs p))) =
-      some (spine key (xs.map Ix.var) (arrow .one p goal)) := by
+    apply (xs.map Ix.var) (normal (instMotive (body refs xs.length goal) (abstractMotive xs p))) =
+      some (spine refs (xs.map Ix.var) (arrow .one p goal)) := by
   let ys := xs.map Ix.var
   have atSlots :
-      instMany (spine key (boundIndices ys.length) (.arr .one
+      instMany (spine refs (boundIndices ys.length) (.arr .one
         (.motive 0 (boundIndices ys.length)) (ren (· + ys.length) id (weakenMotive goal)))) ys =
-        spine key ys (.arr .one (.motive 0 ys) (weakenMotive goal)) := by
+        spine refs ys (.arr .one (.motive 0 ys) (weakenMotive goal)) := by
     rw [instMany,map_spine,boundIndices_replace]
-    change spine key ys (.arr .one (.motive 0
+    change spine refs ys (.arr .one (.motive 0
       ((boundIndices ys.length).map (replace (extend ys Ix.var))))
       (instMany (ren (· + ys.length) id (weakenMotive goal)) ys)) = _
     rw [boundIndices_replace,instMany_weaken]
@@ -93,12 +98,13 @@ theorem specialized (key) (xs : List Nat) {p goal : Ty}
   rw [normal_spine,finish,normal,hp,hg]
   simp [ys,List.map_map,Function.comp_def,Ix.normal]
 
--- The natural domain becomes a dependent arrow. The ambient motive
--- survives, its free index lifted only by that final arrow.
+-- The second slot is used twice, on either side of another family.
+-- The ambient motive survives the final natural-domain specialization.
 example :
-    apply [.var 2,.var 0] (normal (instMotive (body 7 2 (.motive 0 [.var 1])) (.base .nat))) =
-      some (.arr .one (Ty.pred 7 (.var 2)) (.arr .one (Ty.pred 7 (.var 0))
-        (.pi .one (.motive 0 [.var 2])))) := rfl
+    let t := body [(7,1),(4,0),(7,1)] 2 (.motive 0 [.var 1])
+    apply [.var 2,.var 0] (normal (instMotive t (.base .nat))) =
+      some (.arr .one (Ty.pred 7 (.var 0)) (.arr .one (Ty.pred 4 (.var 2))
+        (.arr .one (Ty.pred 7 (.var 0)) (.pi .one (.motive 0 [.var 2]))))) := rfl
 
 #print axioms apply_close
 #print axioms specialized

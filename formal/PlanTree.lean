@@ -476,7 +476,7 @@ private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List
         let hs := match head.symbolic with
           | none => hs
           | some o =>
-            let k := o.indices.length
+            let k := o.refs.length
             List.replicate k ((hs.take k).foldl max 1) ++ hs.drop k
         height := max height (term.height hs)
       guard (height ≤ 256)
