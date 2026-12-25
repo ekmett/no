@@ -118,6 +118,12 @@ small=run(rules+'%query all sudoku _ 2.')
 assert len(small)==len(set(small))==288
 for line in small: check_grid(ast.literal_eval(line[7:-2]),2,'')
 print("Sudoku: scalar LF proof, invalid rows, contradiction, 288 distinct 4x4 solutions: pass")
+# Top-level equality returns the substitution. Only nested equality is a residual.
+assert run("%query Y = 0 - 1. %query 0 - 1 = Y.") == ["Y = -1","Y = -1"]
+assert run("%query [Y,X] = [3,4]. %query [X,X] = [4,5].") == ["Y = 3, X = 4","no_answer"]
+assert run("%query 6 = 3 * 2. %query X = [1,2].") == ["6 = 6","X = [1, 2]"]
+assert run("%query 1 + 2 = X.","--bits","0")[0].endswith("X = 3")
+assert run("%query X = [X].") == ["no_answer"]
 assert run("%rule go : X=[X] -> a X. %query a _.")==["no_answer"]
 assert run("%rule go : a X. %query a _.")==["unresolved"]
 assert run("%rule go : loop X -> loop X. %query loop 7.","--steps","32")==["budget_exhausted"]

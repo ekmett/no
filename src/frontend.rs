@@ -43,6 +43,7 @@ pub struct Clause {
     pub line: usize,
 }
 pub struct Query {
+    pub bindings: Vec<(String, Id)>,
     pub setup: Vec<Id>,
     pub nodes: Vec<Term>,
     pub root: Id,
@@ -203,9 +204,17 @@ impl Program {
         let mut f = Frame::default();
         let call = f.goal(k, t).ok_or("expected a query goal".to_string())?;
         let mut setup = vec![call];
-        crate::anf::normalize(&mut f.nodes, &mut [], &mut setup);
+        let ids = crate::anf::normalize(&mut f.nodes, &mut [], &mut setup);
         let root = setup.pop().ok_or("expected a query goal".to_string())?;
+        // A top-level equality produces substitutions. Keep source
+        // order and translate the variable addresses through ANF.
+        let mut bindings = Vec::new();
+        if matches!(&f.nodes[root], Term::Call(op,_) if op == "=") {
+            bindings.extend(f.vars.into_iter().map(|(name, id)| (name, ids[id])));
+            bindings.sort_by_key(|(_, id)| *id);
+        }
         self.queries.push(Query {
+            bindings,
             setup,
             nodes: f.nodes,
             root,

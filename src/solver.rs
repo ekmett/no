@@ -794,6 +794,25 @@ impl State {
         let proof = self.lf_term(args[args.len() - 1], p, 0)?;
         Ok(format!("%check {} : {}.\n", proof, goal))
     }
+    fn answer(&self, query: &Query, p: &mut Pool) -> Option<String> {
+        // Nested equality reifies to the squared difference. At the
+        // query root it is a constraint, so report the solution.
+        if let Term::Call(op, args) = &query.nodes[query.root] {
+            if op == "=" && args.len() == 2 {
+                let left = self.render(args[0], p, 0)?;
+                let right = self.render(args[1], p, 0)?;
+                if query.bindings.is_empty() {
+                    return Some(format!("{} = {}", left, right));
+                }
+                let mut parts = Vec::new();
+                for (name, id) in &query.bindings {
+                    parts.push(format!("{} = {}", name, self.render(*id, p, 0)?));
+                }
+                return Some(parts.join(", "));
+            }
+        }
+        self.render(query.root, p, 0)
+    }
     fn render(&self, id: Id, p: &mut Pool, depth: usize) -> Option<String> {
         if depth > 128 {
             return None;
@@ -1209,7 +1228,7 @@ fn drive(
                     )
                 }
                 None => {
-                    if let Some(answer) = s.render(query.root, p, 0) {
+                    if let Some(answer) = s.answer(query, p) {
                         if reconstruct {
                             let proof = s.evidence(query.root, p, 0, prog)?;
                             let cert =

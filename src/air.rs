@@ -211,6 +211,7 @@ pub fn compile(
     let root = b.nodes.len();
     b.nodes.push(Term::Call("$values".to_string(), b.private));
     let flat = Query {
+        bindings: Vec::new(),
         nodes: b.nodes,
         setup: b.goals,
         root,

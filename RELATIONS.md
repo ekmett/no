@@ -136,6 +136,22 @@ uses unrestricted naturals and the exported claim bounds every wire.
 The [Lean equivalence](formal/Judgment.lean) shows the two agree for
 this particular hypotenuse at every supported width.
 
+## Querying an equation
+
+```
+%query Y = 0 - 1.
+%query [Y,X] = [3,4].
+```
+
+The answers are `Y = -1` and `Y = 3, X = 4`. A top-level equality
+reports bindings in order of first use. Each underscore is fresh.
+An equation nested inside an arithmetic expression still computes its
+squared difference. A direct query needs no label or declaration.
+
+An ordinary LF constructor gives a name to evidence. A `%rule` gives
+a name to a search clause. Read the last goal as the relation being
+defined, and work through the premises from left to right.
+
 ## Constraint rules
 
 Use a plain declaration when a rule has an LF type. The declaration
