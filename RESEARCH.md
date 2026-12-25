@@ -40,10 +40,13 @@ both uses add at the same wire.
 
 The [running experiment](PROOFS.md#affine-tape-experiment) compares
 the resulting proof bytes with those of a reference prover and measures
-the storage trade-off against streaming the rows directly. Both provers
-still commit to five expanded columns and disclose the complete integer
-record. The next question is which columns or rows can be omitted while
-preserving the link to the original judgment.
+the storage trade-off against streaming the rows directly. The same
+tape determines a [compact integer opening](PROOFS.md#compact-integer-openings).
+The sender can omit the outputs of affine definitions. Rust and Lean
+recover them independently from the plan and retained inputs. This can
+save transmission bytes. The verifier still recovers every integer and
+both provers commit to five expanded columns. Which rows or columns
+could we omit while preserving the link to the original judgment?
 
 Compare four costs separately.
 
@@ -216,8 +219,8 @@ Two obligations govern the next implementation steps.
 - **Checking.** Replace columns indexed by program size with fixed-width
   events and consistent lookups. Start with the existing linear examples,
   then add binders, conversion and dependent applications.
-- **Projection.** Replace the full integer opening with a binding proof
-  of the same bounded row evaluations. Preserve exact side checks or
+- **Projection.** Replace linear reconstruction of the integer vector
+  with a binding proof of the same bounded row evaluations. Preserve exact side checks or
   discharge them with their own range proofs. Refine the [sampled oracle theorem](formal/SampledTrace.lean) to the
   concrete verifier and account for all transcript retries. The [candidate bound](SOUNDNESS.md)
   isolates the error from selecting the characteristic.

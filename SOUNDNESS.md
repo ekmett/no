@@ -37,9 +37,19 @@ assignments. This excludes ambiguity from decimal spelling or wire
 boundaries. It concerns the bytes before hashing. Binding an actual
 digest and establishing prior knowledge of an opening are separate.
 
-[The full-opening command](PROOFS.md#commit-project-and-verify-one-revision)
-implements a public reference for these checks. It reads every wire.
-A succinct argument connecting two committed oracles is open.
+[The opening commands](PROOFS.md#commit-project-and-verify-one-revision)
+use the same commitment input for a full record and its
+[compact encoding](PROOFS.md#compact-integer-openings). For a fixed plan
+the verifier derives the omitted destinations, replays their definitions
+in dependency order, checks every bound and equation, and hashes the
+recovered wires in their original order. The compact line contains no
+prover-selected addresses. [AffineTape.lean](formal/AffineTape.lean)
+establishes uniqueness of replay for an ordered region, and
+[BoundaryPlan.lean](formal/BoundaryPlan.lean) proves the order for the
+public selection algorithm. [`No.Boundary.roundtrip`](formal/BoundaryText.lean)
+shows that packing and reconstructing an accepted assignment recovers
+its original inputs. The verifier still processes every wire. A succinct
+argument connecting two committed oracles is open.
 
 ## Public bound for one assignment
 
@@ -362,7 +372,7 @@ completeness loss. A prover-controlled retry changes the grinding budget.
 
 **Privacy is separate.** The deterministic replay digest can reveal a
 small witness by enumeration. A fresh secret nonce can randomize the
-initial commitment, but opening the entire record discloses the witness.
+initial commitment. Either opening format discloses the entire witness.
 A private protocol also needs hiding openings, a masked trace and a
 simulation argument for the joint transcript.
 
@@ -374,5 +384,8 @@ sampled-trace theorem. Under that theorem's hypotheses the source, plan,
 record and canonical decision graph satisfy the executable link check.
 The [textual check](formal/ArithmeticText.lean) can also be run directly
 on disclosed values. It checks that the syntax of the formula agrees
-before evaluating the ground arithmetic. It retains the full integer
-opening and supplies no hiding or extra estimate of sampling error.
+before evaluating the ground arithmetic. For a compiled comparison plan,
+[`No.Compare.text_evidence`](formal/CompareText.lean) connects either
+accepted opening format to the same full-record LF link. The theorem
+concerns exact checking. Agreement with the Rust decoder is tested
+separately and supplies no extra estimate of sampling error.

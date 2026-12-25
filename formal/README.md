@@ -371,11 +371,21 @@ original wire numbers and covers saturation at the word limit.
 to that original record. Its `no_side` theorem discharges all side
 comparison requirements of the compiled gates.
 
-[CompareText.lean](CompareText.lean) checks serialization by decoding the
-result. It also checks the ring plan against the independently compiled
-one and connects the full assignment to the original scalar LF evidence.
-For reproduction see [the command sequence](../PROOFS.md#comparisons-as-ring-equations)
-or run `python3 tests/ring.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-check`.
+`no-check --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD` accepts
+one full `$values` line or a [compact `$boundary` line](../PROOFS.md#compact-integer-openings)
+for the expanded plan. [BoundaryPlan.lean](BoundaryPlan.lean) derives the
+affine definitions from that plan, counting every use including comparisons.
+[BoundaryText.lean](BoundaryText.lean) fills the retained slots, replays
+the definitions with the original width bound and checks the recovered
+assignment. Both paths reach [CompareText.lean](CompareText.lean), which
+checks the ring plan against the independently compiled one and links
+the full assignment to the original scalar LF evidence.
+
+Lean checks the decoded claim independently of the Rust proof verifier.
+The [worked example](../PROOFS.md#comparisons-as-ring-equations) runs
+both checks on the same file. [Differential tests](../tests/judgment.py)
+cover the two implementations. The theorems do not establish equivalence
+of the executable readers or verify the hash computation.
 
 ### Executable term checker
 
@@ -612,6 +622,9 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Composition.honest_mix, extract and trace_degree](Composition.lean) | Degree below n implies both terms fit below 2n. Two successful weights isolate their varying summand. Fitting both the plain and shifted column on enough nonzero points implies degree below n. | [Row composition](../proof/src/composition.rs) |
 | [No.Wiring.layout_agrees, transpose and pull_opening](Wiring.lean) | Scattering the Lagrange weights to shared wires and evaluating the resulting linear form gives the same opening as gathering the column and interpolating. | [Verifier wiring](../proof/src/deep.rs) |
 | [No.AffineTape.reconstruction, forward_trace and tape_opening](AffineTape.lean) | Ordered affine definitions uniquely reconstruct omitted wires under the original bounds and residual checks. Forward replay in the field gives the original rows. Pulling the opening back to retained wires preserves its value. | [Prover tape](../proof/src/tape.rs) |
+| [No.Boundary.ordered, included, private_slot and region](BoundaryPlan.lean) | The plan selects dependency-ordered original gates with variable destinations. In-scope addresses give a valid affine region. | [Tape selection](../proof/src/tape.rs) |
+| [No.Boundary.reconstructed and roundtrip](BoundaryText.lean) | Packing and replaying the boundary of a checked record recovers its full assignment. Successful reconstruction checks every original gate and bound. | [Boundary replay](../proof/src/tape.rs) |
+| [No.Compare.text_evidence](CompareText.lean) | For either opening, the reconstructed ring record yields verified explicit evidence and the original source claim. | [Cross-checks](../tests/judgment.py) |
 | [No.LiveTape.released, transpose and live_opening](LiveTape.lean) | With valid actions and releases, the interleaved reverse sweep clears all weights and computes the same opening as interpolation on the original rows. | [Tape opening](../proof/src/opening.rs) |
 | [No.Streaming.reverse_lagrange and streamed_opening](Streaming.lean) | For distinct roots of unity and an outside point, prefix and suffix products supply the Lagrange weights in reverse order. Zero padding enters the suffix while the tape consumes only active rows. | [Weight generation](../proof/src/deep.rs) |
 | [No.Opening.agreement, opening and bad_points](Opening.lean) | Barycentric evaluation agrees with the degree-bounded interpolant. An exact divided-difference test fixes its claimed value. A wrong fixed column passes at fewer than n distinct outside points. | [Full-record opening](../proof/src/deep.rs) |

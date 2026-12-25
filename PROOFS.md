@@ -13,13 +13,14 @@
 | Sudoku | Winterfell proof | A grid satisfies the public puzzle and Sudoku rules. |
 | Inhabitation | Winterfell proof | An application and additive tree has the goal type in the supplied simple signature. |
 | [`no-check --relation`](formal/README.md#checking-a-source-relation) | Scalar LF family, exported plan and full integer record | The checked plan and exact assignment establish the printed instance of the original decoded formula. |
+| [`no-check --link-ring`](formal/README.md#compiling-comparisons-into-equations) | Explicit LF graph, source, original and ring plans, full or compact ring record | The decoded ring plan is the specified expansion and the recovered assignment establishes the supplied ground judgment. |
 | [`no-check`](formal/README.md#natural-quantification) | Explicit natural `%find` claim and counterexample | The named natural is in range and its comparison is false. |
 | [`no-check`](formal/README.md#executable-term-checker) | Postfix body | The body has the public goal type relative to the signature, with a balanced linear residual. |
 | [`no-check`](formal/README.md#executable-integer-checker) | Full integer record | Every decoded assignment respects the plan constants, width and all six arithmetic gate kinds. |
 | `no-replay` | Full integer record | All natural gates agree with the supplied assignment, and ring operations agree under a late test prime. |
 | `no-replay --verify-fri` | Sampled FRI openings | Authenticated table openings give the sampled quotient composition values and these pass the fold queries and terminal check. |
-| `no-replay --verify-link` | Full opening and canonical wire column | The externally pinned root matches this plan, nonce and assignment. Every field cell is its prescribed reduction and all integer gates hold. |
-| `no-replay --verify-projection` | Full integer opening and sampled proof | The five claimed outside evaluations match the plan and record. Exact side comparisons and sampled composition and fold checks pass. |
+| `no-replay --verify-link` | Full or compact opening and canonical wire column | The externally pinned root matches this plan, nonce and assignment. Every field cell is its prescribed reduction and all integer gates hold. |
+| `no-replay --verify-projection` | Full or compact integer opening and sampled proof | The five claimed outside evaluations match the plan and record. Exact side comparisons and sampled composition and fold checks pass. Compact decoding also checks every integer equation. |
 | `prove-tiles` | Bundle of Winterfell proofs | The arithmetic relation holds with one public integer per shared variable. |
 | Ordered synthesis | Winterfell proof | Every earlier short candidate fails and the indicated candidate succeeds. |
 | Sudoku uniqueness | Exact-cover tree | All completions agree, all are impossible, or two explicit grids differ. |
@@ -439,14 +440,54 @@ wire count, followed by one 64-digit lowercase hexadecimal residue per
 line. The verifier recomputes the exact encoding, checks the entire
 column byte for byte, checks both integer and projected gates and runs
 the fingerprint diagnostic. This verifies every wire including constants.
-It does not authenticate a separate STARK trace. Both the full record
-and nonce are disclosed at verification. The commitment step alone makes
-no assertion that the gates hold.
+It does not authenticate a separate STARK trace. Verification discloses
+the nonce and all wire values. The root alone makes no assertion that
+the gates hold.
 
 `--bounds` reads only the public plan. The optional positive root budget
 defaults to one. For this example it reports `B=512` and at most two bad
 primes. See [the argument and its assumptions](SOUNDNESS.md) before
 interpreting this projection-only term.
+
+### Compact integer openings
+
+An opening can transmit just the inputs needed to replay the tape.
+Continue the preceding example to verify the same column against the
+same pinned root using a shorter list of integers.
+
+```sh
+"$replay" --boundary "$d/plan" "$d/record" > "$d/boundary"
+"$replay" --verify-link "$root" "$d/plan" "$d/boundary" "$d/nonce" "$d/column"
+wc -c "$d/record" "$d/boundary"
+```
+
+`--boundary PLAN RECORD` takes one full `$values` line and checks every
+gate and word bound. The public plan determines which values to send.
+Scan the gates in order, counting comparisons as uses. Omit a variable
+only if its first occurrence is the destination of an addition or
+multiplication by a plan constant, distinct from both operands. Send
+every other variable, including unused slots, in declaration order.
+Constants come from the plan. For instance, if `x` and `y` first occur
+in `x + x = y`, the full assignment `$values 7 14` becomes `$boundary 7`.
+
+The line begins with `$boundary` followed by one ASCII space and one
+unsigned decimal numeral per retained variable. Zero is `0`. Other
+numerals have no leading zeroes. With no retained variables the line
+is just `$boundary`. A single final newline is optional.
+
+`--commit`, `--trace`, `--verify-link`, `--prove-fri`,
+`--prove-fri-reference` and `--verify-projection` accept either line.
+For a compact input the reader reconstructs the full vector in memory,
+rejects overflow and checks every remaining constraint exactly. For a
+full input, `--commit` permits in-range assignments with false equations
+so the diagnostics can test their rejection.
+
+For a valid record, [reconstruction](formal/BoundaryText.lean) recovers
+every original word. With the same plan bytes and nonce, both encodings
+therefore give identical commitment inputs, roots, fields, statements and
+proof bytes. Measure the two **record files** separately. The header alone
+can make the compact file larger when few slots are omitted. Verification
+still processes the full plan and discloses the whole assignment.
 
 ### Comparing narrow STARKs
 
@@ -533,8 +574,8 @@ public=$("$replay" --prove-fri "$root" "$d/plan" "$d/record" "$d/nonce" "$d/quot
 
 The caller pins both the integer root and `NO-FRI-4` statement, which
 contains the extension length, mandatory draw count, table root and composition root.
-Regenerate older standalone proofs. The transcript and opening format
-now bind 512 draws and include outside evaluations of the five columns.
+The `NO-FRI-4` transcript binds 512 draws and includes outside
+evaluations of the five columns.
 [Verification](proof/src/fri.rs) re-derives the characteristic from the
 root and the coset shift from the field and length. `--verify-fri` receives only the
 statement, integer root and proof. It reads no witness, plan or full
@@ -595,16 +636,17 @@ column fits below degree `n`.
 `--verify-fri` alone checks sampled composition identities and folds.
 `--verify-projection` additionally verifies the integer opening against
 the pinned root. It checks ranges and the exact order and disequality
-gates. It reads the public wiring once, scattering the root-of-unity
+gates. It traverses the public wiring, scattering the root-of-unity
 Lagrange weight for each active row back to the wire used in each of
 its data columns. Repeated occurrences add at the same wire. Selectors
 contribute public sums and padding contributes zero. Evaluating these
 three linear forms against the projected wire vector gives the remaining
 three expected values. [Wiring.lean](formal/Wiring.lean) proves the
 transposition identity and connects it to interpolation. It matches each claim before checking
-the proof. It performs no verifier FFT and no exact integer products for
-the ring gates. The cost includes a linear pass over the complete public
-record and plan. Use ordinary replay for an exact check of each equation.
+the proof. It performs no verifier FFT. With a full record the ring
+checks are sampled. With a [compact record](#compact-integer-openings)
+exact replay also checks the integer gates. Both paths do linear work
+in the number of wires and gates at fixed word width.
 
 [The Lean opening proof](formal/Opening.lean) covers this interpolation
 formula and an exact agreement bound for the outside test. The sampled
@@ -658,21 +700,24 @@ echo '$values 7 24 25' > "$d/triangle"
 "$k" --relation-values "$p" "$d/plan" "$d/triangle" > "$d/record"
 "$k" --ring-plan "$d/plan" > "$d/ring"
 "$k" --ring-values "$d/plan" "$d/record" > "$d/full"
+"$r" --boundary "$d/ring" "$d/full" > "$d/boundary"
+wc -c "$d/full" "$d/boundary"
 sed '/^%query/,$d' "$p" > "$d/answer.no"
 echo 'result : triple 7 24 25 = decide.' >> "$d/answer.no"
 "$c" --core result "$d/answer.no" > "$d/answer.core"
-"$k" --link-ring "$d/answer.core" "$p" "$d/plan" "$d/ring" "$d/full"
 root=$("$r" --commit "$d/ring" "$d/full" "$d/nonce")
-public=$("$r" --prove-fri --stats "$root" "$d/ring" "$d/full" "$d/nonce" "$d/proof")
-"$r" --verify-projection "$root" "$d/ring" "$d/full" "$d/nonce" "$public" "$d/proof"
+public=$("$r" --prove-fri --stats "$root" "$d/ring" "$d/boundary" "$d/nonce" "$d/proof")
+"$k" --link-ring "$d/answer.core" "$p" "$d/plan" "$d/ring" "$d/boundary"
+"$r" --verify-projection "$root" "$d/ring" "$d/boundary" "$d/nonce" "$public" "$d/proof"
 ```
 
-The triangle has 11 ring gates after compilation. The proof still
-opens the entire integer record. Use the same verifier-generated
-plan bytes for the commitment and verification. `--link-ring`
-recomputes the expansion, checks the supplied plan by decoded
-equality, and reconstructs the original LF judgment from the same
-assignment. The file limits of 4,096 wires, 16,384 operations and
+The triangle has 11 ring gates after compilation. Both verification
+commands now use only the boundary as their record input. Use the same
+verifier-generated plan bytes for the commitment and verification.
+`--link-ring` independently reconstructs the ring assignment in Lean,
+checks the supplied plan against the canonical expansion by decoded
+equality, and links the original LF judgment to that assignment.
+The file limits of 4,096 wires, 16,384 operations and
 256 KiB apply after expansion. The record command accepts one assignment.
 Recompute the projection bound on the new plan.
 
@@ -695,8 +740,9 @@ plan. For every answer, both Rust checkers replay the LF term and Lean
 links the ground judgment to the expanded ring assignment. From the same
 integer commitment, the default `--prove-fri` and the Horner control
 `--prove-fri-reference` must produce identical statements and proof bytes.
-The test runs `--verify-projection` on both and checks rejection of
-mismatched judgments and altered data.
+The test removes the full record and requires both the Lean link check
+and Rust projection verification to succeed from the compact opening.
+It also checks rejection of mismatched judgments and altered data.
 
 The [shared automatic differentiation tape](proof/src/tape.rs) records
 how to replay an addition or multiplication by a public constant when
@@ -728,10 +774,11 @@ retained value, then recycles the slot.
 [Streaming.lean](formal/Streaming.lean) and [LiveTape.lean](formal/LiveTape.lean)
 connect the scan and reverse sweep to interpolation. The proofs require
 distinct roots, a degree-bounded column, correct field operations and a
-valid schedule for releasing weights. They assume the gate coverage,
-addresses and public operands. Rust's slot allocation remains unverified.
-Both producers still commit to every ring row and open the full integer
-record, including the values omitted from the tape.
+valid schedule for releasing weights. [BoundaryPlan.lean](formal/BoundaryPlan.lean)
+derives the ordered region and public scales from a plan with valid
+addresses. Rust's slot allocation remains unverified. Both producers
+still commit to every ring row. Omitting a value from the transmitted
+opening preserves the row count and proof size.
 
 The [scaling test](proof/src/opening.rs) compares proof bytes for Horner
 evaluation, the tape and a direct stream that weights the original rows
@@ -756,7 +803,9 @@ Count these separately. Each field element occupies 32 bytes.
 | Direct stream | `stream_elements` | Prefixes only |
 | Live tape | `tape_elements` | Prefixes and three weights per live slot |
 
-The direct stream retains the full record in a single buffer
+These statistics concern memory during the opening. For transmitted
+bytes use `wc -c` on the actual record files. The direct stream retains
+the full record in a single buffer
 (`flat_full_bytes`). The original nested vectors cost `full_bytes`.
 The scaling test runs the stream directly, while the CLI models its
 cost. Both the tape and the direct stream store the same prefixes, so compare

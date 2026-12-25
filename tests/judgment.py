@@ -31,23 +31,46 @@ def reconstruct(source, plan, fields, reject=False):
     return run(lean, "--relation-values", source, plan, answer, reject=reject)
 
 
-def compare_proofs(folder, ring, full):
+def compare_proofs(folder, link, full, previous=None):
+    _, _, _, ring = link
+    assert run(lean, "--link-ring", *link, full).strip() == "accept ring link"
+    if previous is not None:
+        previous_link, previous_boundary = previous
+        run(lean, "--link-ring", *previous_link, full, reject=True)
+    boundary = folder / "boundary"
+    boundary.write_text(run(replay, "--boundary", ring, full))
+    sizes = full.stat().st_size, boundary.stat().st_size
     nonce, reference, tape = (folder / name for name in ("nonce", "reference", "tape"))
-    root = run(replay, "--commit", ring, full, nonce).strip()
-    opening = (root, ring, full, nonce)
-    statement = run(replay, "--prove-fri", *opening, tape)
-    assert run(replay, "--prove-fri-reference", *opening, reference) == statement
+    # A commitment made from the boundary must also open as the full record.
+    root = run(replay, "--commit", ring, boundary, nonce).strip()
+    original = (root, ring, full, nonce)
+    statement = run(replay, "--prove-fri-reference", *original, reference)
     measured = folder / "measured"
-    assert run(replay, "--prove-fri", "--stats", *opening, measured) == statement
+    assert run(replay, "--prove-fri", "--stats", *original, measured) == statement
+    assert "full integer opening" in run(
+        replay, "--verify-projection", *original, statement.strip(), measured)
+
+    # From here on, each checker has only the compact opening.
+    full.unlink()
+    assert run(lean, "--link-ring", *link, boundary).strip() == "accept ring link"
+    opening = (root, ring, boundary, nonce)
+    assert run(replay, "--prove-fri", *opening, tape) == statement
     assert reference.read_bytes() == tape.read_bytes() == measured.read_bytes()
     for proof in (reference, tape):
         status = run(replay, "--verify-projection", *opening, statement.strip(), proof)
-        assert "verified sampled projection with full integer opening" in status
+        assert "reconstructed integer opening" in status
+    if previous is not None:
+        # One valid answer cannot stand in for another under the same plan.
+        run(lean, "--link-ring", *previous_link, boundary, reject=True)
+        run(replay, "--verify-projection", root, ring, previous_boundary, nonce,
+            statement.strip(), reference, reject=True)
     changed = bytearray(tape.read_bytes())
     changed[len(changed) // 2] ^= 1
     tape.write_bytes(changed)
     run(replay, "--verify-projection", *opening, statement.strip(), tape, reject=True)
-    return reference.stat().st_size
+    print(f"identical proofs, {reference.stat().st_size} bytes, "
+          f"opening {sizes[0]} -> {sizes[1]} bytes")
+    return link, boundary
 
 
 def reject_changes(folder, graph, source, plan, ring, full):
@@ -60,6 +83,7 @@ def reject_changes(folder, graph, source, plan, ring, full):
         changed[i] = str(int(changed[i]) ^ 1)
         bad.write_text(" ".join(changed) + "\n")
         run(lean, "--link-ring", graph, source, plan, ring, bad, reject=True)
+        run(replay, "--boundary", ring, bad, reject=True)
         nonce = folder / f"nonce-{i}"
         root = run(replay, "--commit", ring, bad, nonce).strip()
         for mode in ("--prove-fri", "--prove-fri-reference"):
@@ -68,11 +92,32 @@ def reject_changes(folder, graph, source, plan, ring, full):
             assert not proof.exists()
 
 
+def prove_answer(folder, source, plan, ring, answer, record, previous=None, mutate=False):
+    cert, ground, graph, values, full = (
+        folder / name for name in ("cert", "ground.no", "graph", "values", "full"))
+    values.write_text(record)
+    evidence = run(lean, "--relation", source, plan, values)
+    assert evidence.strip() == f"%check decide : ({answer})."
+    cert.write_text(evidence)
+    for checker in (lf, no):
+        assert "verified 1 LF obligation" in run(checker, "--verify-proof", cert, source)
+
+    definition = source.read_text().split("%query ")[0]
+    ground.write_text(definition + f"solved : {answer} = decide.\n")
+    graph.write_text(run(no, "--core", "solved", ground))
+    full.write_text(run(lean, "--ring-values", plan, values))
+    values.unlink()
+    link = (graph, source, plan, ring)
+    if mutate:
+        reject_changes(folder, *link, full)
+    return compare_proofs(folder, link, full, previous)
+
+
 def exercise(source, candidates, wrong):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        all_answers, plan, ring, cert, ground = (
-            root / name for name in ("all.no", "plan", "ring", "cert", "ground.no"))
+        all_answers, plan, ring, cert = (
+            root / name for name in ("all.no", "plan", "ring", "cert"))
         definition, query = source.read_text().split("%query ")
         all_answers.write_text(definition + "%query all " + query)
         found = run(no, all_answers).splitlines()
@@ -93,26 +138,9 @@ def exercise(source, candidates, wrong):
         for index, (answer, record) in enumerate(records.items()):
             folder = root / str(index)
             folder.mkdir()
-            values, graph, full = (folder / name for name in ("values", "graph", "full"))
-            values.write_text(record)
-            evidence = run(lean, "--relation", source, plan, values)
-            assert evidence.strip() == f"%check decide : ({answer})."
-            cert.write_text(evidence)
-            for checker in (lf, no):
-                assert "verified 1 LF obligation" in run(checker, "--verify-proof", cert, source)
-
-            ground.write_text(definition + f"solved : {answer} = decide.\n")
-            graph.write_text(run(no, "--core", "solved", ground))
-            full.write_text(run(lean, "--ring-values", plan, values))
-            link = (source, plan, ring, full)
-            assert run(lean, "--link-ring", graph, *link).strip() == "accept ring link"
-            if previous is None:
-                reject_changes(folder, graph, *link)
-            else:
-                run(lean, "--link-ring", previous, *link, reject=True)
-            previous = graph
-            size = compare_proofs(folder, ring, full)
-            print(f"{answer}: identical proofs, {size} bytes")
+            print(answer)
+            previous = prove_answer(folder, source, plan, ring, answer, record, previous,
+                                    mutate=(index == 0))
 
 
 exercise(examples / "overlap.no", [
@@ -125,6 +153,50 @@ exercise(examples / "pythagoras.no", [
     for a, b in combinations(range(1, 25), 2)
     if a*a + b*b == 25*25
 ], "triple 10 24 26")
+
+
+def supplied(folder, bits, expression, query, answer):
+    source, plan, ring = (folder / name for name in ("case.no", "plan", "ring"))
+    source.write_text(expression + f"%query {query}.\n")
+    plan.write_text(run(no, "--air", str(bits), source))
+    ring.write_text(run(lean, "--ring-plan", plan))
+    record = reconstruct(source, plan, answer.split(" ", 1)[1])
+    return prove_answer(folder, source, plan, ring, answer, record)
+
+
+# All private values are determined by the plan alone.
+with tempfile.TemporaryDirectory() as tmp:
+    _, boundary = supplied(Path(tmp), 16, "sum : nat -> type = x => not (ne (add 1 2) x).\n",
+                           "sum 3", "sum 3")
+    assert boundary.read_bytes() == b"$boundary\n"
+
+# A shared product and its double can be reconstructed from x and y alone.
+with tempfile.TemporaryDirectory() as tmp:
+    folder = Path(tmp)
+    k, x = 2**248, 2**260 + 1
+    y = 2 * k * x
+    expression = ("wide : nat -> nat -> type = x y => "
+                  f"not (ne (add (mul {k} x) (mul {k} x)) y).\n")
+    link, boundary = supplied(folder, 512, expression, "wide _ _", f"wide {x} {y}")
+    _, source, _, ring = link
+    line = f"$boundary {x} {y}"
+    assert boundary.read_bytes() == (line + "\n").encode()
+    boundary.write_text(line)
+    run(lean, "--link-ring", *link, boundary)
+    run(replay, "--commit", ring, boundary, folder / "without-lf")
+    # A wrapping implementation would still obtain y for this changed x.
+    overflow = x + 2**512 // k
+    bad, nonce = folder / "bad", folder / "bad-nonce"
+    for malformed in [f"$boundary {overflow} {y}", f"$boundary {x} {y+1}", f"$boundary {y} {x}",
+                      f"$boundary {x}", f"{line} 0", f"$boundary 0{x} {y}", f"$boundary  {x} {y}",
+                      f"$other {x} {y}", line + "\r\n", line + "\n\n", line + "\n" + line]:
+        bad.write_text(malformed)
+        run(lean, "--link-ring", *link, bad, reject=True)
+        run(replay, "--commit", ring, bad, nonce, reject=True)
+        assert not nonce.exists()
+    source.write_text(source.read_text().replace(str(k), str(k+1)))
+    run(lean, "--link-ring", *link, boundary, reject=True)
+
 
 with tempfile.TemporaryDirectory() as tmp:
     source, plan = Path(tmp) / "shared.no", Path(tmp) / "plan"

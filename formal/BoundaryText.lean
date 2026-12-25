@@ -1,0 +1,159 @@
+import BoundaryPlan
+import PlanText
+
+/- Only the retained private slots cross the boundary, in declaration order.
+   The public plan alone determines the omissions. Replay uses bounded naturals
+   and rejects overflow before the next step can consume the result. -/
+namespace No.Boundary
+open Record AffineTape
+
+private def read (cells : Array Nat) : Values := fun i => cells[i]?.getD 0
+
+private def run (limit : Nat) : List Def → Array Nat → Option (Array Nat)
+  | [], cells => some cells
+  | d :: ds, cells =>
+    let v := d.result (read cells)
+    if h : d.z < cells.size ∧ v < limit then
+      run limit ds (cells.set d.z v h.1)
+    else none
+
+private theorem read_set (cells : Array Nat) (d : Def) (h : d.z < cells.size) :
+    read (cells.set d.z (d.result (read cells)) h) = write d (read cells) := by
+  funext i
+  by_cases hit : d.z = i
+  · subst i; simp [write, read]
+  · simp [write, read, hit, Ne.symm hit]
+
+private theorem run_replay {limit ds cells result}
+    (ok : run limit ds cells = some result) :
+    read result = replay ds (read cells) := by
+  induction ds generalizing cells with
+  | nil => simp [run] at ok; rw [← ok]; rfl
+  | cons d ds ih =>
+    simp only [run] at ok
+    split at ok
+    · rename_i h
+      rw [ih ok]
+      rw [read_set]
+      rfl
+    · contradiction
+
+-- Inverse of filling the original slots, including their public constants.
+private def variables : Slots → List Nat → Option (List Nat)
+  | [], [] => some []
+  | some k :: ws, x :: xs => if k = x then variables ws xs else none
+  | none :: ws, x :: xs => (variables ws xs).map (x :: ·)
+  | _, _ => none
+
+private theorem variables_binds {ws xs full} (ok : variables ws xs = some full) :
+    Binds ws full xs := by
+  induction ws generalizing xs full with
+  | nil =>
+    cases xs <;> simp [variables] at ok
+    subst full
+    exact .nil
+  | cons slot ws ih =>
+    cases xs with
+    | nil => cases slot <;> simp [variables] at ok
+    | cons x xs =>
+      cases slot with
+      | none =>
+        obtain ⟨_,yes,rfl⟩ := Option.map_eq_some_iff.mp ok
+        exact .variableSlot (ih yes)
+      | some k =>
+        simp only [variables] at ok
+        split at ok
+        · subst k; exact .constant (ih ok)
+        · contradiction
+
+private theorem binds_variables {ws full xs} (h : Binds ws full xs) :
+    variables ws xs = some full := by
+  induction h <;> simp_all [variables]
+
+def reconstruct (p : Plan) (ds : List Def) (payload : List Nat) : Option (List Nat) := do
+  let seed ← fill (mask p.slots ds) payload
+  let cells ← run (2^p.width) ds seed.toArray
+  let full ← variables p.slots cells.toList
+  guard (check p full)
+  return full
+
+theorem reconstructed {p ds payload full}
+    (h : reconstruct p ds payload = some full) :
+    ∃ seed xs, Binds (mask p.slots ds) payload seed ∧
+      prepare p full = some xs ∧ check p full = true ∧
+      values xs = replay ds (values seed) := by
+  simp [reconstruct, Option.bind_eq_some_iff, guard] at h
+  obtain ⟨seed,init,cells,ran,vars,ok⟩ := h
+  obtain ⟨xs,bound,valid,_⟩ := check_iff.mp ok
+  have eq := bound.unique (variables_binds vars)
+  refine ⟨seed,xs,fill_iff.mp init,prepare_iff.mpr ⟨bound,valid⟩,ok,?_⟩
+  rw [eq]
+  simpa only [read, values, Array.toArray_toList] using run_replay ran
+
+-- Ordered destinations cannot be overwritten. If each final value fits,
+-- all the corresponding intermediate width checks must also pass.
+private theorem run_complete {ds : List Def} {cells : Array Nat} {limit : Nat}
+    (ord : Ordered ds) (bound : ∀ d ∈ ds, d.z < cells.size ∧ replay ds (read cells) d.z < limit) :
+    ∃ out, run limit ds cells = some out ∧ out.size = cells.size := by
+  induction ds generalizing cells with
+  | nil => exact ⟨cells,rfl,rfl⟩
+  | cons d ds ih =>
+    obtain ⟨first,tail⟩ := List.forall_mem_cons.mp bound
+    let c := cells.set d.z (d.result (read cells)) first.1
+    have later : replay ds (read c) = replay (d :: ds) (read cells) := by
+      unfold c
+      rw [read_set]
+      rfl
+    have h := ((replay_iff ord.2.2.2 (write d (read cells)) _).mpr rfl).1 d.z ord.1
+    have fits : d.result (read cells) < limit := by
+      have fit : replay ds (write d (read cells)) d.z < limit := first.2
+      rw [h] at fit
+      simpa [write] using fit
+    obtain ⟨out,ran,same⟩ := ih (cells := c) ord.2.2.2 (by simpa [later,c] using tail)
+    exact ⟨out, by rw [run,dif_pos ⟨first.1,fits⟩]; exact ran, by simpa [c] using same⟩
+
+-- Every accepted assignment can be sent using just its retained slots.
+theorem roundtrip {p : Plan} {full xs} (prepared : prepare p full = some xs)
+    (valid : check p full = true) :
+    reconstruct p (definitions p) (pack p xs) = some full := by
+  obtain ⟨bind,ranges⟩ := prepare_iff.mp prepared
+  obtain ⟨seed,init,agree⟩ := seed_exists bind
+  have replayed := (record_iff prepared (ordered p)
+    (show Covers (definitions p) p.gates p.gates from
+      fun g => ⟨Or.inr, fun h => h.elim (included p g) id⟩) agree).mp valid |>.1
+  have len : seed.length = xs.length := by simpa [mask,bind.width] using init.width
+  have safe : ∀ d ∈ definitions p, d.z < seed.toArray.size ∧
+      replay (definitions p) (read seed.toArray) d.z < 2^p.width := by
+    intro d hd
+    have inBounds := private_slot p d.z (List.mem_map_of_mem hd)
+    have inside : d.z < xs.length := by
+      rw [bind.width]; exact List.getElem?_eq_some_iff.mp inBounds |>.choose
+    refine ⟨by simpa [len] using inside, ?_⟩
+    change replay (definitions p) (values seed) d.z < _
+    rw [← replayed]
+    simpa [values,inside] using ranges.1 _ (List.getElem_mem inside)
+  obtain ⟨out,ran,same⟩ := run_complete (ordered p) safe
+  have eq : out.toList = xs := by
+    apply List.ext_getElem
+    · simp [same,len]
+    · intro i hi hx
+      have h : read out i = values xs i := congrFun ((run_replay ran).trans replayed.symm) _
+      simp at hi
+      simpa [read,values,hi,hx] using h
+  have inverse := binds_variables bind
+  simp [reconstruct,fill_iff.mpr init,ran,eq,inverse,valid,guard]
+
+open TextRecord
+
+def record (p : Plan) (text : String) : Option (List Nat) := do
+  let [line] := lines text | failure
+  match line.splitOn " " with
+  | "$boundary" :: tokens =>
+    let inputs ← tokens.mapM number
+    guard (tokens = inputs.map toString)
+    reconstruct p (definitions p) inputs
+  | _ => decodeValues line
+
+#print axioms reconstructed
+#print axioms roundtrip
+end No.Boundary

@@ -6,6 +6,7 @@ use opening::Producer;
 
 const HELP: &str = "no-replay [--audit-padding ROWS] PLAN RECORD
 no-replay --bounds PLAN [ROOT_BUDGET]
+no-replay --boundary PLAN RECORD
 no-replay --commit PLAN RECORD NEW_NONCE
 no-replay --trace PLAN RECORD NONCE
 no-replay --verify-link ROOT PLAN RECORD NONCE TRACE
@@ -13,13 +14,16 @@ no-replay --prove-fri [--stats] ROOT PLAN RECORD NONCE NEW_PROOF
 no-replay --prove-fri-reference ROOT PLAN RECORD NONCE NEW_PROOF
 no-replay --verify-fri ROOT STATEMENT PROOF
 no-replay --verify-projection ROOT PLAN RECORD NONCE STATEMENT PROOF
-FRI checks sampled arithmetic rows and folds. Opening reveals the whole record. NO_JOBS sets the replay worker cap.";
+--boundary checks one $values record and emits its $boundary.
+Commit, trace, proof and verification commands accept either opening.
+FRI checks sampled arithmetic rows and folds. Both forms reveal the whole record. NO_JOBS sets the replay worker cap.";
 
 fn run(args: &[String]) -> Result<(), String> {
     let report = match args {
         [op] if matches!(op.as_str(), "--help" | "-h") => HELP.to_owned(),
         [op, plan] if op == "--bounds" => opening::bounds(plan, "1")?,
         [op, plan, trials] if op == "--bounds" => opening::bounds(plan, trials)?,
+        [op, plan, record] if op == "--boundary" => opening::boundary(plan, record)?,
         [op, plan, record, nonce] if op == "--commit" => opening::commit(plan, record, nonce)?,
         [op, plan, record, nonce] if op == "--trace" => opening::trace(plan, record, nonce, None)?,
         [op, flags @ .., root, plan, record, nonce, proof]

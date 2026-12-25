@@ -1,5 +1,5 @@
-//! Full openings for the late-prime experiment. Only the root is public
-//! before opening. Verification reads all integers and the full wire column.
+//! Openings for the late-prime experiment. Both input forms reveal all
+//! integers. The commitment always absorbs the original words in wire order.
 use crate::record::{
     self,
     variable::{Element, Field, CANDIDATE_LIMIT, FREE_BITS, PRIME_LOWER_BITS},
@@ -44,21 +44,73 @@ pub fn bounds(path: &str, trials: &str) -> Result<String, String> {
     ))
 }
 
-struct Record {
-    graph: Graph,
-    words: Vec<Vec<u64>>,
+fn full_line(input: &str) -> Result<&str, String> {
+    let mut lines = input.lines();
+    let line = lines.next().ok_or("missing record")?;
+    if lines.next().is_some() {
+        return Err("expected exactly one revision".into());
+    }
+    Ok(line)
 }
 
-impl Record {
-    fn read(path: &str, record: &str) -> Result<Self, String> {
-        let graph = plan(path)?;
+pub fn boundary(path: &str, record: &str) -> Result<String, String> {
+    let graph = plan(path)?;
+    let input = fs::read_to_string(record).map_err(|e| e.to_string())?;
+    Tape::compile(&graph)?.encode_boundary(full_line(&input)?)
+}
+
+struct Record<'a> {
+    graph: &'a Graph,
+    words: Vec<Vec<u64>>,
+    // Decoding a boundary checks all original integer constraints. A full
+    // record may be committed before checking, including in negative tests.
+    checked: Option<(Tape<'a>, Vec<u64>)>,
+}
+
+impl<'a> Record<'a> {
+    fn read(graph: &'a Graph, record: &str) -> Result<Self, String> {
         let input = fs::read_to_string(record).map_err(|e| e.to_string())?;
-        let mut lines = input.lines();
-        let words = graph.words(lines.next().ok_or("missing record")?)?;
-        if lines.next().is_some() {
-            return Err("expected exactly one revision".into());
+        let (words, checked) = if input.starts_with("$boundary") {
+            let tape = Tape::compile(graph)?;
+            let decoded = tape.decode_boundary(&input)?;
+            (decoded.words, Some((tape, decoded.compact)))
+        } else {
+            (graph.words(full_line(&input)?)?, None)
+        };
+        Ok(Self {
+            graph,
+            words,
+            checked,
+        })
+    }
+
+    fn kind(&self) -> &'static str {
+        if self.checked.is_some() {
+            "reconstructed"
+        } else {
+            "full"
         }
-        Ok(Self { graph, words })
+    }
+
+    fn check(&self, required: impl Fn(&str) -> bool) -> Result<(), String> {
+        if self.checked.is_none() {
+            for e in &self.graph.events {
+                if required(&e.op) && !record::exact(e, &self.words) {
+                    return Err(format!("incorrect {} at {:?}", e.op, e.ids));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // The full word vector dies here, before projecting any field rows.
+    fn into_tape(self) -> Result<(Tape<'a>, Vec<u64>), String> {
+        if let Some(boundary) = self.checked {
+            return Ok(boundary);
+        }
+        let tape = Tape::compile(self.graph)?;
+        let compact = tape.compact(self.words)?;
+        Ok((tape, compact))
     }
 
     fn open(&self, secret: &str) -> Result<[u8; 32], String> {
@@ -89,7 +141,8 @@ fn hex(bytes: [u8; 32]) -> String {
 }
 
 pub fn commit(path: &str, record: &str, secret: &str) -> Result<String, String> {
-    let r = Record::read(path, record)?;
+    let graph = plan(path)?;
+    let r = Record::read(&graph, record)?;
     let mut nonce = [0; 32];
     File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut nonce))
@@ -116,7 +169,8 @@ pub fn trace(
     secret: &str,
     check: Option<(&str, &str)>,
 ) -> Result<String, String> {
-    let r = Record::read(path, record)?;
+    let graph = plan(path)?;
+    let r = Record::read(&graph, record)?;
     let root = r.open(secret)?;
     let digest = hex(root);
     if let Some((pinned, _)) = check {
@@ -140,14 +194,16 @@ pub fn trace(
     if fs::read(supplied).map_err(|e| e.to_string())? != column.as_bytes() {
         return Err("noncanonical or mismatched wire column".into());
     }
-    for e in &r.graph.events {
-        if !record::exact(e, &r.words) || !record::residue(e, &values, &field) {
+    r.check(|_| true)?;
+    for e in &graph.events {
+        if !record::residue(e, &values, &field) {
             return Err(format!("incorrect {} at {:?}", e.op, e.ids));
         }
     }
     let link = field.link(root, &r.words, &values)?;
     Ok(format!(
-        "verified full opening root={digest} q={} attempts={} {link}",
+        "verified {} opening root={digest} q={} attempts={} {link}",
+        r.kind(),
         field.modulus(),
         field.attempts
     ))
@@ -320,37 +376,23 @@ pub fn prove_fri(
     output: &str,
     producer: Producer,
 ) -> Result<String, String> {
-    let r = Record::read(path, record)?;
+    let graph = plan(path)?;
+    let r = Record::read(&graph, record)?;
     let root = r.open(secret)?;
     if pin != hex(root) {
         return Err("integer commitment mismatch".into());
     }
     let field = Field::select(&root)?;
-    let check = |e: &record::Event| {
-        if record::exact(e, &r.words) {
-            Ok(())
-        } else {
-            Err(format!("incorrect {} at {:?}", e.op, e.ids))
-        }
-    };
     let mut report = None;
     let cert = if let Producer::Tape { stats } = producer {
-        let tape = Tape::compile(&r.graph)?;
-        let mut residuals = 0;
-        for i in tape.gates() {
-            check(&r.graph.events[i])?;
-            residuals += 1;
-        }
-        // Check every omitted definition exactly and release the full record
-        // before building any trace columns. The forward and reverse passes
-        // use the same wire lifetimes, once for values, then for weights.
         let full_bytes = stats.then(|| word_bytes(&r.words));
-        let compact = tape.compact(r.words)?;
+        let (tape, compact) = r.into_tape()?;
+        let residuals = if stats { tape.gates().count() } else { 0 };
         let (table, used) = field.trace_table(tape.rows(&field, &compact)?, 0)?;
         let forward = tape.live_slots();
         let n = table[0].len();
-        let width = r.graph.wires.len();
-        let flat_full_bytes = width * (r.graph.bits / 16) * size_of::<u64>();
+        let width = graph.wires.len();
+        let flat_full_bytes = width * (graph.bits / 16) * size_of::<u64>();
         let slots = tape.slots();
         let compact_bytes = compact.capacity() * size_of::<u64>();
         let tape_bytes = tape.bytes();
@@ -370,8 +412,8 @@ pub fn prove_fri(
                  horner_elements={} lagrange_elements={} stream_elements={used} \
                  tape_elements={} adjoint_elements={adjoints} full_bytes={full_bytes} \
                  flat_full_bytes={flat_full_bytes} compact_bytes={compact_bytes} tape_bytes={tape_bytes}",
-                r.graph.wires.iter().filter(|k| k.is_none()).count(),
-                r.graph.events.len(),
+                graph.wires.iter().filter(|k| k.is_none()).count(),
+                graph.events.len(),
                 5 * n,
                 used + 3 * width,
                 used + adjoints,
@@ -379,10 +421,9 @@ pub fn prove_fri(
         }
         cert
     } else {
-        r.graph.events.iter().try_for_each(check)?;
+        r.check(|_| true)?;
         let values: Vec<_> = r.words.iter().map(|w| field.project(w)).collect();
-        let gates = r
-            .graph
+        let gates = graph
             .events
             .iter()
             .map(|e| (e.op.as_str(), e.ids.as_slice()));
@@ -417,20 +458,20 @@ pub fn verify_fri(
     if bytes.len() as u64 > LIMIT {
         return Err("oversized FRI proof".into());
     }
-    let field = Field::select(&root)?;
-    if let Some((plan, values, nonce)) = opening {
-        let r = Record::read(plan, values)?;
+    if let Some((path, values, nonce)) = opening {
+        let graph = plan(path)?;
+        let r = Record::read(&graph, values)?;
         if r.open(nonce)? != root {
             return Err("integer commitment mismatch".into());
         }
-        for e in &r.graph.events {
-            if matches!(e.op.as_str(), "lt" | "le" | "ne") && !record::exact(e, &r.words) {
-                return Err(format!("incorrect {} at {:?}", e.op, e.ids));
-            }
-        }
+        // The full-record diagnostic samples ring gates, with exact order
+        // checks. Boundary decoding already checked every integer gate.
+        r.check(|op| matches!(op, "lt" | "le" | "ne"))?;
+        let kind = r.kind();
+        let field = Field::select(&root)?;
         let wires: Vec<_> = r.words.iter().map(|w| field.project(w)).collect();
-        let mut gates = r
-            .graph
+        drop(r);
+        let mut gates = graph
             .events
             .iter()
             .map(|e| (e.op.as_str(), e.ids.as_slice()));
@@ -440,10 +481,11 @@ pub fn verify_fri(
         };
         field.verify_quotient_fri(root, public, &bytes, Some(query))?;
         Ok(format!(
-            "verified sampled projection with full integer opening, {} bytes",
+            "verified sampled projection with {kind} integer opening, {} bytes",
             bytes.len()
         ))
     } else {
+        let field = Field::select(&root)?;
         field.verify_quotient_fri(root, public, &bytes, None)?;
         Ok(format!(
             "verified sampled quotient and FRI openings, {} bytes",

@@ -11,8 +11,9 @@ The [research goal](RESEARCH.md) is to produce a STARK-style proof of
 the checked judgment from a shared automatic differentiation (AD) tape.
 How little of the computation must the prover turn into a table? The
 current arithmetic prover runs the tape forward to build trace rows and
-backward to open the columns. It still commits the expanded trace and
-reveals the full integer record.
+backward to open the columns. A [compact opening](PROOFS.md#compact-integer-openings)
+can omit integers the tape reconstructs. The trace commitment stays the
+same and the verifier still learns every value.
 
 ```
 square : nat -> nat -> type.

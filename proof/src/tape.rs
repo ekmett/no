@@ -36,6 +36,13 @@ pub struct Tape<'a> {
     peak: usize,
 }
 
+/// The integer commitment reads the expanded record. The forward and
+/// reverse sweeps can consume the same checked inputs without repacking it.
+pub struct Boundary {
+    pub words: Vec<Vec<u64>>,
+    pub compact: Vec<u64>,
+}
+
 impl<'a> Tape<'a> {
     pub fn compile(graph: &'a Graph) -> Result<Self, String> {
         // Reserve NONE as a sentinel. Both checks follow from Graph::parse,
@@ -154,9 +161,24 @@ impl<'a> Tape<'a> {
         start..start + n
     }
 
-    /// Check each omitted word against the exact, width-checked forward
-    /// calculation before releasing it. Residual gates are checked separately.
-    pub fn compact(&self, words: Vec<Vec<u64>>) -> Result<Vec<u64>, String> {
+    /// Check supplied destinations in place. Only expansion creates empty
+    /// slots, and only for definitions whose inputs are already available.
+    fn check_or_fill(&self, words: &mut [Vec<u64>]) -> Result<(), String> {
+        for (i, e) in self.graph.events.iter().enumerate() {
+            if self.definition(i) && words[e.ids[2]].is_empty() {
+                let out = record::arithmetic(e.op == "mul", &words[e.ids[0]], &words[e.ids[1]])
+                    .ok_or("overflow reconstructing wire")?;
+                words[e.ids[2]] = out[..self.graph.bits / 16].to_vec();
+            } else if !record::exact(e, words) {
+                return Err(format!("incorrect {} at {:?}", e.op, e.ids));
+            }
+        }
+        Ok(())
+    }
+
+    /// Every supplied word, including a value we could recompute, must
+    /// pass exact checking before it can be elided.
+    pub fn compact(&self, mut words: Vec<Vec<u64>>) -> Result<Vec<u64>, String> {
         if words.len() != self.wires.len()
             || words
                 .iter()
@@ -169,11 +191,7 @@ impl<'a> Tape<'a> {
                 return Err(format!("wrong tape constant at wire {i}"));
             }
         }
-        for (i, e) in self.graph.events.iter().enumerate() {
-            if self.definition(i) && !record::exact(e, &words) {
-                return Err(format!("incorrect tape definition at event {i}"));
-            }
-        }
+        self.check_or_fill(&mut words)?;
         let mut compact = Vec::with_capacity(self.slots * (self.graph.bits / 16));
         for (id, word) in words.into_iter().enumerate() {
             if self.retained(id) {
@@ -181,6 +199,49 @@ impl<'a> Tape<'a> {
             }
         }
         Ok(compact)
+    }
+
+    /// Preserve the retained decimal tokens from the original record, in
+    /// declaration order. Full records permit redundant leading zeroes.
+    pub fn encode_boundary(&self, line: &str) -> Result<String, String> {
+        let mut text = String::from("$boundary");
+        let mut id = 0;
+        let mut words = self.graph.cells(line, |token, word| {
+            if self.retained(id) {
+                let digits = token.trim_start_matches('0');
+                text.push(' ');
+                text.push_str(if digits.is_empty() { "0" } else { digits });
+            }
+            id += 1;
+            word
+        })?;
+        self.check_or_fill(&mut words)?;
+        Ok(text)
+    }
+
+    /// The plan supplies both the positions and the widths. Never trust a
+    /// producer-supplied mask, address or length to choose what is checked.
+    pub fn decode_boundary(&self, text: &str) -> Result<Boundary, String> {
+        let mut fields = text.strip_suffix('\n').unwrap_or(text).split(' ');
+        if fields.next() != Some("$boundary") {
+            return Err("expected $boundary".into());
+        }
+        let n = self.graph.bits / 16;
+        let mut compact = Vec::with_capacity(self.slots * n);
+        for _ in 0..self.slots {
+            let token = fields.next().ok_or("short boundary")?;
+            if token.len() > 1 && token.starts_with('0') {
+                return Err("noncanonical boundary value".into());
+            }
+            compact.extend(record::digits(token, n)?);
+        }
+        if fields.next().is_some() {
+            return Err("extra boundary values".into());
+        }
+        Ok(Boundary {
+            words: self.expand(&compact)?,
+            compact,
+        })
     }
 
     fn input<'b>(&'b self, id: usize, compact: &'b [u64]) -> &'b [u64] {
@@ -304,7 +365,6 @@ impl<'a> Tape<'a> {
         Ok((out, adj.capacity() * 3))
     }
 
-    #[cfg(test)]
     fn expand(&self, compact: &[u64]) -> Result<Vec<Vec<u64>>, String> {
         let n = self.graph.bits / 16;
         if compact.len() != self.slots * n || compact.iter().any(|&d| d >= RADIX) {
@@ -316,13 +376,7 @@ impl<'a> Tape<'a> {
                 words[id] = self.input(id, compact).to_vec();
             }
         }
-        for (i, e) in self.graph.events.iter().enumerate() {
-            if self.definition(i) {
-                let out = record::arithmetic(e.op == "mul", &words[e.ids[0]], &words[e.ids[1]])
-                    .ok_or("overflow reconstructing wire")?;
-                words[e.ids[2]] = out[..n].to_vec();
-            }
-        }
+        self.check_or_fill(&mut words)?;
         Ok(words)
     }
 }
@@ -347,8 +401,7 @@ mod tests {
             }
             let ok = |e| record::exact(e, &candidate);
             let direct = graph.events.iter().all(ok);
-            let replay =
-                tape.gates().all(|j| ok(&graph.events[j])) && tape.compact(candidate).is_ok();
+            let replay = tape.compact(candidate).is_ok();
             assert_eq!(direct, replay);
         }
 
@@ -453,9 +506,57 @@ mod tests {
                 ] {
                     words[id][0] = value;
                 }
+                let full = (0..7)
+                    .filter(|&i| i != k)
+                    .map(|i| words[i][0].to_string())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let text = tape.encode_boundary(&format!("$values {full}")).unwrap();
+                let [a, b] = expected.map(|i| words[i][0]);
+                assert_eq!(text, format!("$boundary {a} {b}"));
+                let decoded = tape.decode_boundary(&text).unwrap();
+                assert_eq!(decoded.words, words);
+                assert_eq!(decoded.compact, tape.compact(words.clone()).unwrap());
                 check_laws(&f, &graph, words);
             }
         }
+    }
+
+    #[test]
+    fn only_retained_words_have_a_canonical_spelling() {
+        let graph = Graph::parse("NO-NAT-1 16\nk 1\nv\nv\nadd 1 0 2\n".into()).unwrap();
+        let tape = Tape::compile(&graph).unwrap();
+        assert_eq!(
+            tape.encode_boundary("$values 000 1").unwrap(),
+            "$boundary 0"
+        );
+        assert!(tape.encode_boundary("$values 0 2").is_err());
+        assert_eq!(
+            tape.decode_boundary("$boundary 0\n").unwrap().words,
+            graph.words("$values 0 1").unwrap()
+        );
+        for bad in [
+            "$values 0",
+            "$boundary",
+            "$boundary  0",
+            "$boundary 00",
+            "$boundary 0 1",
+            "$boundary +1",
+            "$boundary 0\r\n",
+            "$boundary 0\n\n",
+            "$boundary 65536",
+            "$boundary 65535",
+        ] {
+            assert!(tape.decode_boundary(bad).is_err(), "{bad:?}");
+        }
+        // The public plan alone determines this record.
+        let graph = Graph::parse("NO-NAT-1 16\nk 1\nv\nadd 0 0 1\n".into()).unwrap();
+        let tape = Tape::compile(&graph).unwrap();
+        assert_eq!(tape.encode_boundary("$values 2").unwrap(), "$boundary");
+        assert_eq!(
+            tape.decode_boundary("$boundary").unwrap().words,
+            graph.words("$values 2").unwrap()
+        );
     }
 
     #[test]
@@ -493,10 +594,9 @@ mod tests {
             .eq([1, 2, 4, 6, 7]));
         assert!(tape.gates().eq([1, 2, 3, 5, 6, 7]));
         let words = graph.words("$values 5 2 3 5 4 6 0 8").unwrap();
-        let compact = tape.compact(words.clone()).unwrap();
-        assert_eq!(tape.expand(&compact).unwrap(), words);
         assert!(!record::exact(&graph.events[5], &words));
-        check_laws(&Field::select(&[0x12; 32]).unwrap(), &graph, words);
+        assert!(tape.compact(words).is_err());
+        assert!(tape.expand(&[2, 3, 5, 6, 0]).is_err());
     }
 
     #[test]

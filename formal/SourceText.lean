@@ -88,14 +88,21 @@ structure Problem where
   formula : Formula
   inputs : List Nat
 
-def problem (src planText record : String) : Option Problem := do
+def problemWith (src planText : String) (values : List Nat) : Option Problem := do
   let (name,q,slots) ← parse src
   let plan ← TextRecord.decodePlan planText
   guard (plan.slots.take slots.length = slots)
   let p ← resolve plan (Source.target q)
-  let [line] := TextRecord.lines record | failure
-  let values ← TextRecord.decodeValues line
   return ⟨name,q,plan,p,values⟩
+
+theorem problemWith_inputs {src planText values d}
+    (ok : problemWith src planText values = some d) : d.inputs = values := by
+  simp [problemWith,Option.bind_eq_some_iff] at ok
+  grind
+
+def problem (src planText record : String) : Option Problem := do
+  let [line] := TextRecord.lines record | failure
+  problemWith src planText (← TextRecord.decodeValues line)
 
 def validate (src planText record : String) : Option String := do
   let ⟨name,q,plan,p,values⟩ ← problem src planText record
