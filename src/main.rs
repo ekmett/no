@@ -114,6 +114,7 @@ fn run() -> Result<(), String> {
         Action::Lf(export, name) => {
             let (mut parser, mut k) = prepared(budget)?;
             parser.run(&mut k, false)?;
+            let name = parser.resolved(name)?;
             match export {
                 LfExport::Core => k.core_text(&name)?,
                 LfExport::Coverage => elab::coverage::export(&mut k, &name)?,

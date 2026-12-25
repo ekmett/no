@@ -31,6 +31,10 @@ with tempfile.TemporaryDirectory() as path:
     h="%import Left. %import Right. "
     run(h+"%import Base. %check Left::value : Base::alpha. %check Right::value : Base::alpha.")
     run(h+"%check Right::value : Base::alpha.",reject="unknown LF name Base::alpha")
+    # A command names a declaration in the entry scope, just like LF source.
+    assert run("%import Base. %open Base.","--core","id")==run("%import Base.","--core","Base::id")
+    for mode in ("--core","--coverage","--output-coverage"):
+        run(h,mode,"Base::id",reject="unknown LF name Base::id")
     run(h+"%open Right. %open Left.",reject="ambiguous open")
     run(h+"%open Left. value : nat.",reject="duplicate")
     run("%import Base. %check x : Base::alpha.",reject="unknown LF name x")

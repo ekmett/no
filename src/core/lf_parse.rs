@@ -386,7 +386,9 @@ impl Parser {
             Err(format!("expected '{}', found '{}'", t, self.peek()))
         }
     }
-    pub(crate) fn resolved(&self, name: String) -> Result<String, String> {
+    /// Resolve an LF name in this source's scope before kernel lookup.
+    /// The kernel can also contain declarations from private dependencies.
+    pub fn resolved(&self, name: String) -> Result<String, String> {
         if let Some(full) = self.scope.get(&name) {
             return Ok(full.clone());
         }
