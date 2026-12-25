@@ -459,6 +459,7 @@ roots = [
   "QueryRows",
   "SignedQuery",
   "SharedCalc",
+  "NumericView",
   "ApplicationCalc",
   "StreamCalc",
   "PooledCalc",

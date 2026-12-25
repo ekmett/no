@@ -4844,6 +4844,28 @@ its own check. For example, `X-2` and `of_nat (X-2)` share a subtraction.
 At `X = 1`, the negative result fails the cast even if both proposed
 outputs equal minus one.
 
+For an open scalar comparison, `SharedCalc.equations` reads the same
+bindings as simultaneous integer equations. A successful calculation
+provides a solution, and every solution has the computed value at the
+result address. The proof uses the earlier operands of each definition.
+It imposes no order on how search solves them.
+
+[NumericView.lean](NumericView.lean) places the equations for one
+[checked arithmetic body](../src/core/frontend/views/arithmetic.rs)
+after its parameter links and domain guards. Each formal reads its own
+earlier caller address. Two addresses can coincide, and even an unused
+natural parameter requires a nonnegative value. This ensures that
+erasing the widenings of a well-typed body preserves its integer result.
+
+`Call.target` fixes one output. `Call.equality` places two fresh blocks
+and equates only their outputs. An assignment to the original wires
+extends to a solution exactly when the two guarded source evaluations
+produce the same integer. For instance, opposite inputs can have equal
+squares. The proof assumes faithful extraction of the checked scalar
+telescope, arithmetic body, operand links and ANF layout. It concerns
+mathematical solutions. Native reduction, allocation, fuel, search
+completeness and LF evidence replay remain separate.
+
 [ApplicationCalc.lean](ApplicationCalc.lean) constructs the input
 assignment in the order recovered from the bindings. The parser
 bounds each original variable, and the equation layout retains the
@@ -6724,6 +6746,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AnswerPhases.shared, key_trace and key_value](AnswerPhases.lean) | Shared definitions and repeated result uses receive separate charges. Reverse key reads restore every declared argument. | [Source key visits](../src/core/lf.rs) |
 | [No.AliasVisit.equal_eq and matching_eq](AliasVisit.lean) | The scalar comparison path determines the matching charge of repeated direct arguments after source casts. | [Kernel equality](../src/core/lf.rs) and [forced values](../src/core/nbe.rs) |
 | [No.SharedCalc.walk_eq](SharedCalc.lean), [computations_iff](ApplicationCalc.lean) and [No.ComputedReplay.accepts_shared](ComputedReplay.lean) | Evaluating shared arithmetic bindings and checking every use gives the same result as checking the source equations. | [Computed queries](../src/core/frontend/computed.rs) |
+| [No.SharedCalc.equations](SharedCalc.lean) and [NumericView.Call.target and equality](NumericView.lean) | Posted arithmetic equations preserve the original solution projection for fixed and compared outputs, including repeated links and unused natural parameters. | [Numeric views](../src/core/frontend/views/arithmetic.rs) |
 | [No.SharedCalc.Stream.lookup, stopped, unpublished and replay_eq](StreamCalc.lean) | Grouped observations preserve the first failure and the register table of the successful prefix. | [Forward replay](../src/core/frontend/computed.rs) |
 | [No.SharedCalc.Pooled.replay_ok, trial_eq and application](PooledCalc.lean) | Pooled registers preserve values and errors through the shared arithmetic walk. Rewind restores the caller’s pool. | [Isolated answer trials](../tests/bench/answer_trace.rs) |
 | [No.ComputedReplay.recovered, correspondence and paid_eq](ComputedReplay.lean) | The interpreter checks every input against its source use and preserves the full paid prefix within each profile. | [Answer phases](../tests/bench/answer_trace.rs) |

@@ -636,6 +636,90 @@ theorem generated {xs : Array Calc}
   rw [load,if_neg (Nat.not_lt_of_ge lo),absent]
   rfl
 
+-- The search solver posts equations, which can be considered in any
+-- order. Only numeric slots carry values. A private clause may reserve
+-- guard nodes between the formals and its first expression.
+structure Equations (n : Nat) (s : Builder) (args : Array Int) (v : Nat → Int) : Prop where
+  link : ∀ i < n, v i = args[i]?.getD 0
+  literal : ∀ (key : Scalar) (i : Nat), s.literals[key]? = some i → v i = key.1
+  define : ∀ b ∈ s.bindings, ∃ op signed, opcode b.name = some (op,signed) ∧
+    v b.out = op.eval (v b.left.input) (v b.right.input)
+
+private def number (m : Memory) (i : Nat) := ((m i).getD (0,false)).1
+
+private theorem read_number {r : Ref} {x : Scalar} (hit : read v r = some x) :
+    number v r.input = x.1 := by
+  cases h : v r.input with
+  | none => simp [read,h,coerce] at hit
+  | some val =>
+    obtain ⟨z,n⟩ := val
+    cases cast : r.wrapped.isSome <;> simp [read,coerce,h,cast,guard,Option.bind_eq_some_iff] at hit
+    all_goals grind [number]
+
+private theorem Valid.solution (ok : Valid n (inputs f a) s v) (done : Complete s v)
+    {w : Nat → Int} (same : ∀ i < s.next, w i = number v i) : Equations n s a w := by
+  constructor
+  · intro i inside
+    rw [same i (Nat.lt_of_lt_of_le inside ok.size)]
+    simp [number,ok.original i inside,inputs]
+  · intro key i literal
+    obtain ⟨_,lt,_,val⟩ := ok.lit _ _ literal
+    rw [same i lt]
+    simp [number,val]
+  · intro b mem
+    obtain ⟨_,lt,uses,expr⟩ := ok.rows _ mem
+    have l := (uses _ (.inl rfl)).1
+    have r := (uses _ (.inr rfl)).1
+    obtain ⟨x,value⟩ := Option.isSome_iff_exists.mp (done b mem)
+    rw [value,calculate] at expr
+    obtain ⟨⟨op,force⟩,name,tl⟩ := Option.bind_eq_some_iff.mp expr.symm
+    obtain ⟨⟨u,m⟩,left,tl⟩ := Option.bind_eq_some_iff.mp tl
+    obtain ⟨⟨z,k⟩,right,out⟩ := Option.bind_eq_some_iff.mp tl
+    cases out
+    refine ⟨op,force,name,?_⟩
+    rw [same _ lt,same _ (Nat.lt_trans l lt),same _ (Nat.lt_trans r lt),
+      read_number left,read_number right]
+    simp [number,value]
+
+-- Earlier operands determine every emitted output. This argument does
+-- not assume that the solver actually visits definitions in that order.
+private theorem Valid.agree (ok : Valid n source s v) {left right : Nat → Int}
+    (l : Equations n s a left) (r : Equations n s a right)
+    (i : Nat) (active : Available n s i) : left i = right i := by
+  induction i using Nat.strongRecOn with
+  | ind i ih =>
+    rcases active with arg | ⟨key,lit⟩ | issued
+    · rw [l.link i arg,r.link i arg]
+    · rw [l.literal key i lit,r.literal key i lit]
+    · obtain ⟨b,mem,rfl⟩ := owns.mp issued
+      have uses := (ok.rows b mem).2.2.1
+      obtain ⟨op,force,h,x⟩ := l.define b mem
+      obtain ⟨op',force',h',y⟩ := r.define b mem
+      obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj (h.symm.trans h'))
+      obtain ⟨lo,la⟩ := uses _ (.inl rfl)
+      obtain ⟨ro,ra⟩ := uses _ (.inr rfl)
+      rw [x,y,ih _ lo la,ih _ ro ra]
+
+-- The range above the allocated prefix is unconstrained. Even an
+-- identity or literal body has a result, with no definition to run.
+theorem equations {x : Calc} {ids : List Nat} {start : Nat} {z : Int} {kind : Bool}
+    (room : n ≤ start) (accepted : x.require false = some ids)
+    (scope : ∀ i ∈ x.variables, i < n) (value : x.run f a = some (z,kind)) :
+    let (r,t) := lower x {next:=start}
+    r.input < t.next ∧
+    (∃ v : Nat → Int, ∀ w : Nat → Int, (∀ i < t.next, w i = v i) → Equations n t a w) ∧
+    ∀ w : Nat → Int, Equations n t a w → w r.input = z := by
+  have initial : Valid n (inputs f a) {next:=start} (fun i => some (inputs f a i)) := by
+    constructor <;> simp [room]
+  obtain ⟨v,ok⟩ := lowering x false accepted scope initial
+  have complete := ok.defined (by simp [Complete]) (fun _ => by simp [value])
+  have hit := ok.means.usable
+  refine ⟨hit.2.1,⟨number v,fun _ same => ok.valid.solution complete same⟩,?_⟩
+  intro w sat
+  rw [ok.valid.agree sat (ok.valid.solution complete (fun _ _ => rfl)) _ hit.2.2.1]
+  exact read_number (hit.2.2.2.symm.trans (ok.means.value.trans value))
+
+#print axioms equations
 #print axioms generated
 #print axioms execution
 #print axioms lowering
