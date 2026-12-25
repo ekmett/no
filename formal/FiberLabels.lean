@@ -167,6 +167,9 @@ structure Data where
   runs : Nat → Option (List Span)
   pivots : Array Nat
   producers : Nat → Option Local
+  -- Measure the input's offset from this origin. All slot and rank
+  -- identities stay in their original coordinates.
+  center : Int
 
 structure Pair (s : Data) (v w : Assignment) : Prop where
   first : Satisfies s.index.source v
@@ -256,13 +259,13 @@ def Data.read (s : Data) (cells : Labels) (i : Nat) :=
   if s.fixed i then (s.scale i).map (fun m => {m with slope := .literal 0})
   else cells[i]?
 
-def Good (v w : Assignment) (input : Nat) (cells : Labels) :=
-  ∀ (i : Nat) (p : Label), cells[i]? = some p → p.valid v (v i) (w i) (v input) (w input)
+def Good (s : Data) (v w : Assignment) (input : Nat) (cells : Labels) :=
+  ∀ (i : Nat) (p : Label), cells[i]? = some p → p.valid v (v i) (w i) (v input - s.center) (w input - s.center)
 
 variable {cells : Labels} {input : Nat}
 
-theorem read_ok (ok : Pair s v w) (good : Good v w input cells) (hit : s.read cells i = some l) :
-    l.valid v (v i) (w i) (v input) (w input) := by
+theorem read_ok (ok : Pair s v w) (good : Good s v w input cells) (hit : s.read cells i = some l) :
+    l.valid v (v i) (w i) (v input - s.center) (w input - s.center) := by
   unfold Data.read at hit
   split at hit
   · obtain ⟨m,has,rfl⟩ := Option.map_eq_some_iff.mp hit
@@ -316,10 +319,10 @@ def Data.derive (s : Data) (cells : Labels) (e : Producer) : Option (Nat × Labe
   let d ← Label.apply s.index.source.limit f.op a b
   return (f.z,d)
 
-theorem derive_ok {e} (ok : Pair s v w) (good : Good v w input cells)
+theorem derive_ok {e} (ok : Pair s v w) (good : Good s v w input cells)
     (left : holds v e) (right : holds w e)
     (hit : s.derive cells e = some (i,l)) :
-    l.valid v (v i) (w i) (v input) (w input) := by
+    l.valid v (v i) (w i) (v input - s.center) (w input - s.center) := by
   let f := s.orient cells e
   have first : (signed f.op).eval (v f.x) (v f.y) = v f.z := orient_ok left
   have second : (signed f.op).eval (w f.x) (w f.y) = w f.z := orient_ok right
@@ -328,7 +331,7 @@ theorem derive_ok {e} (ok : Pair s v w) (good : Good v w input cells)
   obtain ⟨b,seen,last⟩ := Option.bind_eq_some_iff.mp rest
   obtain ⟨label,computed,done⟩ := Option.bind_eq_some_iff.mp last
   cases done
-  change l.valid v (v f.z) (w f.z) (v input) (w input)
+  change l.valid v (v f.z) (w f.z) (v input - s.center) (w input - s.center)
   rw [← first,← second]
   apply apply_ok computed _ (read_ok ok good seen)
   unfold Data.first at read

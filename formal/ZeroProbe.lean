@@ -1,4 +1,4 @@
-import SpanRows
+import RunIntersection
 import ProbeValues
 import ReaderIndex
 import DirectedBounds
@@ -119,23 +119,27 @@ private def blank (p : Index) : Trial := ⟨{pins := p.source.literals},#[]⟩
 
 def begin (p : Index) (k : Nat) := assign p (blank p) k (constant 0)
 
-private def along (f : AffineView.View) : Plane :=
-  ⟨SpanRows.constant 0,SpanRows.view f⟩
+private def along (f : Progression) : Plane :=
+  ⟨SpanRows.constant 0,⟨f.step,0,f.offset⟩⟩
 
-private def identity : Plane := along ⟨false,0⟩
+private def identity := along RankedRuns.identity
 private def variableY : Plane := ⟨SpanRows.constant 1,SpanRows.constant 0⟩
 
 private theorem along_eval (f t y) : (along f).eval t y = f.eval t := by
-  simp [along,Plane.eval,SpanRows.eval_view,SpanRows.eval_constant]
+  simp [along,Plane.eval,SpanRows.constant,SpanCheck.eval,QuadraticBounds.term,
+    Progression.eval,Int.add_comm]
 
 def paired (p : Index) (pivot : Nat) (value : Int) (input : Nat) :=
   assign p (assign p (blank p) pivot (constant value)) input identity
 
--- At a shared slope, left = f(right). Keep right and the free
--- input independent, even if they happen to have the same value.
+-- The two pivots range over the same integer parameter while the
+-- unobserved input remains a separate indeterminate.
+def lines (p : Index) (left right input : Nat) (l r : Progression) :=
+  let first := assign p (blank p) left (along l)
+  assign p (assign p first right (along r)) input variableY
+
 def related (p : Index) (left right input : Nat) (f : AffineView.View) :=
-  let first := assign p (blank p) left (along f)
-  assign p (assign p first right identity) input variableY
+  lines p left right input (RankedRuns.affine f) RankedRuns.identity
 
 inductive Move where
   | halt (contradiction : Bool)
@@ -242,26 +246,35 @@ theorem singular_ok {pivot value input} (ok : Satisfies p.source v)
   split at refuted <;> try contradiction
   have atPivot := (initial ok.pins (v input,0)).write (i:=pivot)
     ((Plane.eval_constant value _ _).trans eq.symm)
-  have ident : identity.eval (v input) 0 = v input := by simp [identity,along_eval,AffineView.View.eval]
+  have ident : identity.eval (v input) 0 = v input := by simp [identity,along_eval]
   have test := run_ok (t:=paired p pivot value input) ok (atPivot.write (i:=input) ident) 0 (work-2)
   exact Bool.false_ne_true (test.symm.trans refuted)
 
-def diagonal (p : Index) (i j input : Nat) (f : AffineView.View) (work : Nat) : Bool × Nat :=
+def excludeLines (p : Index) (i j input : Nat) (l r : Progression) (work : Nat) : Bool × Nat :=
   if i = j ∨ i = input ∨ j = input then (false,work)
-  else run p (work-3) (related p i j input f) 0
+  else run p (work-3) (lines p i j input l r) 0
+
+theorem excludeLines_ok {input l h} (ok : Satisfies p.source v)
+    (excluded : (excludeLines p i j input l h work).1 = true)
+    (t : Int) (eq : v i = l.eval t) : v j ≠ h.eval t := by
+  intro other
+  unfold excludeLines at excluded
+  split at excluded <;> try contradiction
+  have first := (initial ok.pins (t,v input)).write (i:=i) ((along_eval l _ _).trans eq.symm)
+  have second := first.write (i:=j) ((along_eval h _ _).trans other.symm)
+  have tail := second.write (i:=input) (f:=variableY)
+    (by simp [variableY,Plane.eval,SpanRows.eval_constant])
+  have test := run_ok (t:=lines p i j input l h) ok tail 0 (work-3)
+  exact Bool.false_ne_true (test.symm.trans excluded)
+
+def diagonal (p : Index) (i j input : Nat) (f : AffineView.View) (work : Nat) :=
+  excludeLines p i j input (RankedRuns.affine f) RankedRuns.identity work
 
 theorem diagonal_ok {input f} (ok : Satisfies p.source v)
     (excluded : (diagonal p i j input f work).1 = true) : v i ≠ f.eval (v j) := by
   intro eq
   unfold diagonal at excluded
-  split at excluded <;> try contradiction
-  have first := (initial ok.pins (v j,v input)).write (i:=i) ((along_eval f _ _).trans eq.symm)
-  have second := first.write (i:=j) (f:=identity)
-    (by simp [identity,along_eval,AffineView.View.eval])
-  have tail := second.write (i:=input) (f:=variableY)
-    (by simp [variableY,Plane.eval,SpanRows.eval_constant])
-  have test := run_ok (t:=related p i j input f) ok tail 0 (work-3)
-  exact Bool.false_ne_true (test.symm.trans excluded)
+  exact excludeLines_ok ok excluded (v j) (by simpa using eq) (by simp)
 
 -- The work queue is the concatenation of whole reader lists, in
 -- the order in which the corresponding wires first became known.
@@ -365,24 +378,29 @@ theorem singular_budget (s : Snapshot) (pivot : Nat) (value : Int) (input work :
     simp only at *
     omega
 
-theorem diagonal_budget (s : Snapshot) (i j input : Nat) (f : AffineView.View) (work) :
-    let left := (diagonal (prepare s) i j input f work).2
+theorem lines_budget (s : Snapshot) (i j input : Nat) (l h : Progression) (work) :
+    let left := (excludeLines (prepare s) i j input l h work).2
     left ≤ work ∧ work ≤ left + 3 + occurrences s := by
-  unfold diagonal
+  unfold excludeLines
   split
   · simp; omega
   next different =>
     have ij : i ≠ j := by omega
     have ix : i ≠ input := by omega
     have jx : j ≠ input := by omega
-    have first : Posted (prepare s) (assign (prepare s) (blank (prepare s)) i (along f)) :=
+    have first : Posted (prepare s) (assign (prepare s) (blank (prepare s)) i (along l)) :=
       ⟨[i],by simp,by simp [assign,Store.put],by simp [blank,assign]⟩
-    have second := first.fresh (i:=j) (by simp [blank,assign,Store.put,ij]) identity
-    have third : Posted (prepare s) (related (prepare s) i j input f) :=
+    have second := first.fresh (i:=j) (by simp [blank,assign,Store.put,ij]) (along h)
+    have third : Posted (prepare s) (lines (prepare s) i j input l h) :=
       second.fresh (by simp [blank,assign,Store.put,ix,jx]) variableY
     have proof := run_bound (work-3) 0 third
     simp only at *
     omega
+
+theorem diagonal_budget (s : Snapshot) (i j input : Nat) (f : AffineView.View) (work) :
+    let left := (diagonal (prepare s) i j input f work).2
+    left ≤ work ∧ work ≤ left + 3 + occurrences s := by
+  exact lines_budget ..
 
 -- The index and cache belong to one set of original rules and pins.
 -- A fresh hypothesis starts from those pins, never a previous trail.
@@ -486,6 +504,8 @@ theorem determined {cache : Cache p} {prior : Nat → Bool} {t : DirectedBounds.
   return (exclude (prepare s) 1 3).1 &&
     !(exclude (prepare {s with literals := s.literals.insert 2 0}) 1 3).1
 
+#print axioms excludeLines_ok
+#print axioms lines_budget
 #print axioms diagonal_budget
 #print axioms diagonal_ok
 #print axioms singular_budget

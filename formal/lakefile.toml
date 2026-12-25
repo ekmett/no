@@ -472,6 +472,7 @@ roots = [
   "ZeroProbe",
   "Fiber",
   "FiberLabels",
+  "Progression",
   "RunIntersection",
   "FiberCross",
   "WriterBounds",

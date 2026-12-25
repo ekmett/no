@@ -9,8 +9,8 @@ open AffineView (Assignment Domain View)
 open ZeroProbe (Rule singular)
 open RankedRuns (Span)
 
-def seed (input : Nat) : Labels :=
-  (∅ : Labels).insert input ⟨.literal 1,⟨some 0,some 0,[]⟩⟩
+def seed (input : Nat) (center : Int) : Labels :=
+  (∅ : Labels).insert input ⟨.literal 1,⟨some center,some center,[]⟩⟩
 
 def Data.observe (s : Data) (cells : Labels) (j : Nat) : Option (Nat × Label) := do
   let someRule ← s.index.source.rules[j]?
@@ -25,23 +25,23 @@ def Data.update (s : Data) (cells : Labels) (j : Nat) : Labels :=
 
 variable {s : Data} {v w : Assignment} {input : Nat} {cells : Labels} {j i : Nat} {l : Label}
 
-theorem seed_ok (v w input) : Good v w input (seed input) := by
+theorem seed_ok (s v w input) : Good s v w input (seed input s.center) := by
   intro k p hit
   simp [seed,Std.HashMap.getElem?_insert] at hit
   obtain ⟨rfl,rfl⟩ := hit
-  simp [Label.valid,Delta.eval,Domain.allows]
+  simp [Label.valid,Delta.eval,Domain.allows]; omega
 
-theorem observed (ok : Pair s v w) (good : Good v w input cells)
+theorem observed (ok : Pair s v w) (good : Good s v w input cells)
     (hit : s.observe cells j = some (i,l)) :
-    l.valid v (v i) (w i) (v input) (w input) := by
+    l.valid v (v i) (w i) (v input - s.center) (w input - s.center) := by
   obtain ⟨r,atSlot,rest⟩ := Option.bind_eq_some_iff.mp hit
   split at rest <;> try contradiction
   next e tag =>
     have seen := Array.mem_of_getElem? atSlot
     exact derive_ok ok good (ok.first.rules _ seen) (ok.second.rules _ seen) rest
 
-theorem update_ok (ok : Pair s v w) (good : Good v w input cells) (j) :
-    Good v w input (s.update cells j) := by
+theorem update_ok (ok : Pair s v w) (good : Good s v w input cells) (j) :
+    Good s v w input (s.update cells j) := by
   unfold Data.update
   split
   · exact good
@@ -58,8 +58,8 @@ theorem update_ok (ok : Pair s v w) (good : Good v w input cells) (j) :
       exact observed ok good move
     · exact good k p hit
 
-theorem replay_ok (ok : Pair s v w) (js : List Nat) (good : Good v w input cells) :
-    Good v w input (js.foldl s.update cells) := by
+theorem replay_ok (ok : Pair s v w) (js : List Nat) (good : Good s v w input cells) :
+    Good s v w input (js.foldl s.update cells) := by
   induction js generalizing cells with
   | nil => exact good
   | cons j js ih => exact ih (update_ok ok good j)
@@ -100,8 +100,8 @@ def Data.collision (s : Data) (input work : Nat) (next old : Label) : Option Nat
 variable {work bound : Nat}
 
 theorem different_ok {m : Label} (ok : Pair s v w)
-    (new : l.valid v (v i) (w i) (v input) (w input))
-    (prior : m.valid v (v i) (w i) (v input) (w input))
+    (new : l.valid v (v i) (w i) (v input - s.center) (w input - s.center))
+    (prior : m.valid v (v i) (w i) (v input - s.center) (w input - s.center))
     (hit : s.different input work l m = true) : l.slope.eval v ≠ m.slope.eval v := by
   unfold Data.different at hit
   split at hit
@@ -116,10 +116,10 @@ theorem different_ok {m : Label} (ok : Pair s v w)
   simpa [DirectedBounds.signed,SignedText.Op.eval,eq] using Delta.apply_ok sub v
 
 theorem collision_ok {m : Label} (ok : Pair s v w)
-    (new : l.valid v (v i) (w i) (v input) (w input))
-    (prior : m.valid v (v i) (w i) (v input) (w input))
+    (new : l.valid v (v i) (w i) (v input - s.center) (w input - s.center))
+    (prior : m.valid v (v i) (w i) (v input - s.center) (w input - s.center))
     (hit : s.collision input work l m = some bound) :
-    v input = w input ∧ (v input).natAbs ≤ bound := by
+    v input = w input ∧ (v input - s.center).natAbs ≤ bound := by
   obtain ⟨_,passed,h⟩ := Option.bind_eq_some_iff.mp hit
   have ne := different_ok (work:=work) ok new prior (by simpa [guard] using passed)
   obtain ⟨first,left⟩ := new
@@ -127,23 +127,23 @@ theorem collision_ok {m : Label} (ok : Pair s v w)
   refine ⟨?_,radius_ok h left right ?_ ne⟩
   · apply Classical.byContradiction
     intro unequal
-    exact ne (Int.eq_of_mul_eq_mul_right (show v input - w input ≠ 0 by omega) (first.symm.trans second))
+    exact ne (Int.eq_of_mul_eq_mul_right (show (v input - s.center) - (w input - s.center) ≠ 0 by omega) (first.symm.trans second))
   · omega
 
 -- The source keeps every equation, including the two observations
 -- that detect the collision. A failed proposal has no negative verdict.
 def recover (s : Data) (input : Nat) (js : List Nat) (j work : Nat) : Option Nat := do
-  let cells := js.foldl s.update (seed input)
+  let cells := js.foldl s.update (seed input s.center)
   let (i,next) ← s.observe cells j
   let old ← s.read cells i
   s.collision input work next old
 
 theorem recovered {js} (ok : Pair s v w) (hit : recover s input js j work = some bound) :
-    v input = w input ∧ (v input).natAbs ≤ bound := by
+    v input = w input ∧ (v input - s.center).natAbs ≤ bound := by
   simp only [recover] at hit
   obtain ⟨⟨i,_⟩,next,rest⟩ := Option.bind_eq_some_iff.mp hit
   obtain ⟨_,known,endStep⟩ := Option.bind_eq_some_iff.mp rest
-  have good := replay_ok ok js (seed_ok v w input)
+  have good := replay_ok ok js (seed_ok s v w input)
   exact collision_ok ok (observed ok good next) (read_ok ok good known) endStep
 
 -- Preexisting input ranges and the newly recovered symmetric range
@@ -158,7 +158,7 @@ private def Data.collect (s : Data) (t : DirectedBounds.Table) (i : Nat) :=
 
 def Data.initial (s : Data) (input bound : Nat) : DirectedBounds.Table :=
   let marked := (List.range s.index.source.size).foldl s.collect ∅
-  marked.insert input ⟨some (-(bound : Int)),some bound,[]⟩
+  marked.insert input ⟨some (s.center-bound),some (s.center+bound),[]⟩
 
 private theorem inserted {t : DirectedBounds.Table} {d : Domain}
     (prior : WriterBounds.Supplied t v) (inside : d.allows (v i)) :
@@ -183,7 +183,7 @@ private theorem collected (ok : Pair s v w) (ids : List Nat) {t}
       · next read => exact inserted prior (rawScale_ok ok read).2.2
     · exact prior
 
-theorem initial_ok (ok : Pair s v w) (inside : (v input).natAbs ≤ bound) :
+theorem initial_ok (ok : Pair s v w) (inside : (v input - s.center).natAbs ≤ bound) :
     WriterBounds.Supplied (s.initial input bound) v := by
   apply inserted (collected ok _ (by simp [WriterBounds.Supplied]))
   simp [Domain.allows]
@@ -198,7 +198,7 @@ theorem certified {js free order t} (ok : Pair s v w)
     (hit : certify s input js j work free order = some t) :
     v input = w input ∧
     (∀ i ∈ free, DirectedBounds.Bounded t v i ∧ (v i).natAbs ≤ s.index.source.limit) ∧
-    ∃ b, (v input).natAbs ≤ b ∧
+    ∃ b, (v input - s.center).natAbs ≤ b ∧
       WriterBounds.Certificate s.index.source (s.initial input b) free order t := by
   obtain ⟨bound,issued,checked⟩ := Option.bind_eq_some_iff.mp hit
   obtain ⟨eq,cap⟩ := recovered ok issued
@@ -216,7 +216,7 @@ theorem certified {js free order t} (ok : Pair s v w)
         .factor (.define ⟨.add,5,2,4⟩ true),.factor (.different test 6)]⟩
     Data.mk (ZeroProbe.prepare snap) (fun i => i == 0 || i == 2)
       (fun i => some ⟨i,id,id⟩)
-      (fun i => if i = 0 then some [⟨-2,2⟩] else some [⟨-3,3⟩]) #[] (fun _ => none)
+      (fun i => if i = 0 then some [⟨-2,2⟩] else some [⟨-3,3⟩]) #[] (fun _ => none) 0
   let check := fun s order => certify s 1 [0,1] 2 50 [0,1,2,4,5] order
   let valid := sample 2 6
   let small := sample 2 5
@@ -239,7 +239,7 @@ theorem certified {js free order t} (ok : Pair s v w)
     Data.mk (ZeroProbe.prepare snap) (fun i => [0,2,3].contains i)
       (fun i => if i = 3 then none else some ⟨i,id,id⟩)
       (fun i => if i = 0 then some holes else if i = 2 then some [⟨-2,2⟩] else none)
-      owners (fun i => if i = 3 then some c else none)
+      owners (fun i => if i = 3 then some c else none) 0
   let left : List Span := [⟨-2,-2⟩,⟨0,2⟩]
   let all : List Span := [⟨-2,2⟩]
   let run := fun s => certify s 1 [1] 2 100 [0,1,2,3,4] [0,1,2]
@@ -269,11 +269,51 @@ theorem certified {js free order t} (ok : Pair s v w)
     Data.mk (ZeroProbe.prepare snap) (fun i => i == 0 || i == 2)
       (fun i => some ⟨i,id,id⟩)
       (fun i => if i = 0 then some [⟨-2,2⟩] else some [⟨low,4⟩])
-      #[] (fun _ => none)
+      #[] (fun _ => none) 0
   let run := fun s work => certify s 1 [0,1] 2 work [0,1,2,3,4] [0,1,2]
   return (run (query 0 2 (-2)) 30).isSome && (run (query 0 2 (-2)) 1).isNone &&
     (run (query 0 1 (-2)) 30).isNone && (run (query 0 1 3) 2).isSome &&
     (run (query 1 1 (-2)) 30).isSome
+
+-- During a centered retry the interval is still written back to
+-- the original argument. Here X*(5−Y)=Z, X in [1,2], Z in [-2,2].
+-- At center 0 an intermediate exceeds 16. At 5, Y lies in [3,7].
+#guard Id.run do
+  let id : View := ⟨false,0⟩
+  let pins := (∅ : ZeroProbe.Heap).insert 3 5
+  let snap : ZeroProbe.Snapshot := ⟨5,2,16,pins,
+    #[.factor (.define ⟨.sub,3,1,4⟩ true),.factor (.define ⟨.mul,0,4,2⟩ true)]⟩
+  let trial := fun origin =>
+    let s := Data.mk (ZeroProbe.prepare snap) (fun i => i == 0 || i == 2)
+      (fun i => some ⟨i,id,id⟩)
+      (fun i => if i = 0 then some [⟨1,2⟩] else some [⟨-2,2⟩])
+      #[] (fun _ => none) origin
+    certify s 1 [0] 1 20 [0,1,2,4] [0,1]
+  let some bounds := trial 5 | return false
+  let some y := bounds[1]? | return false
+  return (trial 0).isNone && y.low == some 3 && y.high == some 7
+
+-- 2*x*y = 3*z*y. The only potential obstruction to y = 0 is a
+-- common pair x=3*t, z=2*t. A missing x rank can remove the last
+-- pair. With a surviving pair the original guard must do so.
+#guard Id.run do
+  let id : View := ⟨false,0⟩
+  let model := fun xs test =>
+    let pins := ((∅ : ZeroProbe.Heap).insert 6 2).insert 7 3
+    let snap : ZeroProbe.Snapshot := ⟨8,5,16,pins,
+      #[.factor (.define ⟨.mul,0,6,3⟩ true),.factor (.define ⟨.mul,2,7,4⟩ true),
+        .factor (.define ⟨.mul,3,1,5⟩ true),.factor (.define ⟨.mul,4,1,5⟩ true),test]⟩
+    Data.mk (ZeroProbe.prepare snap) (fun i => [0,2,3,4].contains i)
+      (fun i => if i = 0 ∨ i = 2 then some ⟨i,id,id⟩ else none)
+      (fun i => if i = 0 then some xs else some [⟨-2,2⟩]) #[0,2]
+      (fun i => if i = 3 then some ⟨0,⟨⟨2,0,0⟩,0,0⟩⟩
+        else if i = 4 then some ⟨1,⟨⟨3,0,0⟩,0,0⟩⟩ else none) 0
+  let nx : List Span := [⟨-2,-1⟩,⟨1,2⟩]
+  let wide : List Span := [⟨-4,-1⟩,⟨1,2⟩]
+  let run := fun xs test =>
+    certify (model xs test) 1 [2] 3 80 [0,1,2,3,4,5] [0,1,2,3]
+  return (run nx (.integer 0)).isSome && (run wide (.integer 0)).isNone &&
+    (run wide (.factor (.different 3 4))).isSome
 
 #print axioms certified
 #print axioms recovered
