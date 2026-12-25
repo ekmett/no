@@ -223,6 +223,24 @@ function itself is solved. Each visit still costs a step. Other
 equations retain ordinary retry behavior. This applies to the
 elaboration of both discovered and supplied proofs.
 
+The checked projection records which active declarations may need
+higher-order resolution, including those contributed by opened modules.
+Bare aliases can forward a known family identity. Query-local reduction
+exposes the remaining binders and result heads, including hidden products.
+The same traversal reads local hypotheses and instantiates selected rules.
+Only signature identities survive backtracking. An unclassified open
+result leaves coverage incomplete. A complete higher-order miss can report
+`no_answer` even when the family has no first-order projection.
+
+Each search indexes visible declarations by result family in source
+order, extending the index only as needed. A local hypothesis is
+considered in its own context. Before allocating an instance, the
+resolver can rule out a declaration whose result and the current goal
+use distinct rigid constructors in corresponding fields. It saves the
+continuation only if another head might match. It never reads ahead
+into the unvisited suffix for that test. Looking ahead among indexed
+rivals costs at most as many steps as copying the continuation.
+
 The resolver searches by the depth of the proposed proof syntax.
 Each application and lambda adds a layer. When a matching alternative
 needs more depth, the next pass doubles the allowance up to the

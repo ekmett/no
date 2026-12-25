@@ -18,24 +18,64 @@ enum Work {
 
 type Accept<'a, T> = dyn FnMut(&mut Kernel, Id, Suggestion) -> Result<Option<T>, String> + 'a;
 
-// The ordinary solver handles first-order relations. Use this path
-// only for a family with a function parameter or a hypothetical premise.
-fn higher(k: &Kernel, object: Id, family: Id) -> bool {
-    let mut ty = k.constant_type(object);
-    let mut found = false;
-    while let Pi(_, mut a, b, vis) = k.node(ty) {
-        if matches!(k.node(a), Pi(..)) {
-            // Predicate-valued callback parameters lower to ordinary
-            // applications. An unused variable stays open in the proof
-            // spine. A hypothetical premise always needs a derivation.
-            while let Pi(_, _, tail, _) = k.node(a) {
-                a = tail;
-            }
-            found |= vis == Binder::Arrow || (a != TYPE && !k.fixed_under(b, 0));
+// Expose each checked product, including any hidden under a type alias.
+// Classification and instantiation consume exactly the same telescope.
+struct Telescope {
+    ty: Id,
+    reduced: bool,
+    named: bool,
+}
+
+impl Telescope {
+    fn new(ty: Id) -> Self {
+        Self {
+            ty,
+            reduced: false,
+            named: false,
         }
-        ty = b;
     }
-    found && k.rigid_head(ty) == Some(family)
+
+    fn next(&mut self, k: &mut Kernel) -> Result<Option<(Id, Binder)>, String> {
+        let head = k.whnf(self.ty)?;
+        self.reduced |= head != self.ty;
+        if let Pi(_, dom, body, vis) = k.node(head) {
+            self.ty = body;
+            self.named |= matches!(vis, Binder::Named(_));
+            Ok(Some((dom, vis)))
+        } else {
+            self.ty = head;
+            Ok(None)
+        }
+    }
+
+    fn result(mut self, k: &mut Kernel) -> Result<Self, String> {
+        while self.next(k)?.is_some() {}
+        Ok(self)
+    }
+}
+
+enum Role {
+    Direct,
+    Higher,
+    Unknown,
+}
+fn role(k: &mut Kernel, object: Id, family: Id) -> Result<Role, String> {
+    let mut ty = Telescope::new(k.constant_type(object));
+    let mut found = false;
+    while let Some((dom, vis)) = ty.next(k)? {
+        let mut domain = Telescope::new(dom);
+        if domain.next(k)?.is_some() {
+            while domain.next(k)?.is_some() {}
+            // Predicate callbacks and unused explicit fields stay with
+            // first-order projection. Arrow premises need a derivation.
+            found |= vis == Binder::Arrow || (domain.ty != TYPE && !k.fixed_under(ty.ty, 0));
+        }
+    }
+    Ok(match k.rigid_head(ty.ty) {
+        Some(key) if (found || ty.reduced) && key == family => Role::Higher,
+        None if !k.fixed_under(ty.ty, 0) => Role::Unknown,
+        _ => Role::Direct,
+    })
 }
 
 fn clause(
@@ -45,10 +85,10 @@ fn clause(
     goal: Id,
     scope: usize,
 ) -> Result<Option<Vec<Id>>, String> {
-    let mut result = ty;
+    let mut cursor = Telescope::new(ty);
     let mut domains = Vec::new();
     let mut pos = 0;
-    while let Pi(_, dom, body, vis) = m.kernel().node(result) {
+    while let Some((dom, vis)) = cursor.next(m.kernel())? {
         pos += 1;
         let arg = match vis {
             Binder::Implicit => m.fresh(head, pos, scope),
@@ -58,8 +98,9 @@ fn clause(
             }
             Binder::Named(_) => return Err("unsupported explicit LF argument".into()),
         };
-        result = m.kernel().subst(body, arg)?;
+        cursor.ty = m.kernel().subst(cursor.ty, arg)?;
     }
+    let result = cursor.ty;
     if !m.constrain(result, goal, scope)? {
         return Ok(None);
     }
@@ -86,9 +127,165 @@ struct Goal {
     next: usize,
 }
 
+// Index the visible declaration prefix once per search, in source order.
+// These IDs belong to the checked signature, never a mutable trial.
+struct Heads<'a> {
+    uncertain: bool,
+    rest: std::slice::Iter<'a, Id>,
+    families: HashMap<Id, Vec<Head>>,
+}
+
+#[derive(Clone, Copy)]
+struct Head {
+    id: Id,
+    pattern: Option<Id>,
+}
+
+impl Heads<'_> {
+    fn get(&mut self, k: &mut Kernel, family: Id, i: usize) -> Result<Option<Head>, String> {
+        if let Some(&head) = self.families.get(&family).and_then(|v| v.get(i)) {
+            return Ok(Some(head));
+        }
+        for &id in self.rest.by_ref() {
+            k.tick()?;
+            let result = Telescope::new(k.constant_type(id)).result(k)?;
+            if let Some(key) = k.rigid_head(result.ty) {
+                // Unfolding may have built a temporary term. Retain only
+                // declaration IDs and original patterns across rollback.
+                let head = Head {
+                    id,
+                    pattern: (!result.reduced && !result.named).then_some(result.ty),
+                };
+                self.families.entry(key).or_default().push(head);
+                if key == family {
+                    return Ok(Some(head));
+                }
+            } else if !k.fixed_under(result.ty, 0) {
+                self.uncertain = true;
+            }
+        }
+        Ok(None)
+    }
+}
+
+enum Candidate {
+    Local(usize, Id),
+    Object(Id),
+}
+
+impl Goal {
+    fn candidate(
+        &mut self,
+        k: &mut Kernel,
+        heads: &mut Heads<'_>,
+    ) -> Result<Option<Candidate>, String> {
+        let d = self.locals.len();
+        while self.next < d {
+            k.tick()?;
+            let i = self.next;
+            self.next += 1;
+            // Weakening preserves the rigid family. Leave the local
+            // arguments to matching in the extended context.
+            let ty = self.locals[d - 1 - i];
+            let result = Telescope::new(ty).result(k)?;
+            match k.rigid_head(result.ty) {
+                Some(family) if family == self.family => return Ok(Some(Candidate::Local(i, ty))),
+                None if !k.fixed_under(result.ty, d) => heads.uncertain = true,
+                _ => (),
+            }
+        }
+        while let Some(head) = heads.get(k, self.family, self.next - d)? {
+            k.tick()?;
+            self.next += 1;
+            if !clashes(k, head.pattern, self.term, None)? {
+                return Ok(Some(Candidate::Object(head.id)));
+            }
+        }
+        Ok(None)
+    }
+
+    // Never force an unvisited suffix merely to avoid saving a branch.
+    // Inspect already indexed rivals up to the cost of copying the continuation.
+    fn retry(
+        &mut self,
+        k: &mut Kernel,
+        heads: &Heads<'_>,
+        mut room: usize,
+    ) -> Result<bool, String> {
+        let d = self.locals.len();
+        if self.next < d || heads.rest.len() != 0 {
+            return Ok(true);
+        }
+        let Some(entries) = heads.families.get(&self.family) else {
+            return Ok(false);
+        };
+        for head in &entries[self.next - d..] {
+            if room == 0 {
+                return Ok(true);
+            }
+            room -= 1;
+            k.tick()?;
+            if !clashes(k, head.pattern, self.term, Some(&mut room))? {
+                return Ok(true);
+            }
+            self.next += 1;
+        }
+        Ok(false)
+    }
+}
+
+// Only different rigid heads can rule out an uninstantiated field.
+// On partial inspection keep the alternative.
+fn clashes(
+    k: &mut Kernel,
+    pattern: Option<Id>,
+    mut goal: Id,
+    mut room: Option<&mut usize>,
+) -> Result<bool, String> {
+    fn visit(k: &mut Kernel, room: &mut Option<&mut usize>) -> Result<bool, String> {
+        if let Some(left) = room.as_deref_mut() {
+            if *left == 0 {
+                return Ok(false);
+            }
+            *left -= 1;
+        }
+        k.tick()?;
+        Ok(true)
+    }
+    fn rigid(
+        k: &mut Kernel,
+        mut t: Id,
+        room: &mut Option<&mut usize>,
+    ) -> Result<Option<Id>, String> {
+        while let App(f, _) = k.node(t) {
+            if !visit(k, room)? {
+                return Ok(None);
+            }
+            t = f;
+        }
+        Ok(k.rigid_head(t))
+    }
+    let Some(mut result) = pattern else {
+        return Ok(false);
+    };
+    while let (App(f, x), App(g, y)) = (k.node(result), k.node(goal)) {
+        if !visit(k, &mut room)? {
+            return Ok(false);
+        }
+        if let Some(a) = rigid(k, x, &mut room)? {
+            if rigid(k, y, &mut room)?.is_some_and(|b| a != b) {
+                return Ok(true);
+            }
+        }
+        result = f;
+        goal = g;
+    }
+    Ok(false)
+}
+
 fn resolve<T>(
     m: &mut Matcher<'_>,
-    objects: &[Id],
+    heads: &mut Heads<'_>,
     original: Id,
     limit: usize,
     search: &mut Frontier,
@@ -146,40 +343,29 @@ fn resolve<T>(
                 Work::Select(mut goal) => {
                     let d = goal.locals.len();
                     let mut chosen = false;
-                    while goal.next < d + objects.len() {
-                        let idx = goal.next;
-                        goal.next += 1;
-                        let k = m.kernel();
-                        k.tick()?;
-                        let ty = if idx < d {
-                            goal.locals[d - idx - 1]
-                        } else {
-                            k.constant_type(objects[idx - d])
-                        };
-                        let mut result = ty;
-                        while let Pi(_, _, body, _) = k.node(result) {
-                            result = body;
+                    while let Some(candidate) = goal.candidate(m.kernel(), heads)? {
+                        let retry = goal.retry(m.kernel(), heads, todo.len() + stack.len())?;
+                        if retry {
+                            m.save()?;
                         }
-                        if k.rigid_head(result) != Some(goal.family) {
-                            continue;
-                        }
-                        m.save()?;
                         let candidate = (|| {
-                            let (head, ty) = if idx < d {
-                                let k = m.kernel();
-                                (k.push(Var(idx)), k.weaken(ty, idx + 1)?)
-                            } else {
-                                (objects[idx - d], ty)
+                            let (head, ty) = match candidate {
+                                Candidate::Local(idx, ty) => {
+                                    let k = m.kernel();
+                                    (k.push(Var(idx)), k.weaken(ty, idx + 1)?)
+                                }
+                                Candidate::Object(id) => (id, m.kernel().constant_type(id)),
                             };
                             clause(m, head, ty, goal.term, d).map(|ds| ds.map(|ds| (head, ds)))
                         })();
                         match candidate {
                             Ok(Some((head, domains))) if domains.len() <= goal.depth => {
-                                // Charge the restored continuation once at capture.
-                                for _ in 0..todo.len() + stack.len() {
-                                    m.kernel().tick()?;
+                                if retry {
+                                    for _ in 0..todo.len() + stack.len() {
+                                        m.kernel().tick()?;
+                                    }
+                                    choices.push((goal.clone(), todo.clone(), stack.clone()));
                                 }
-                                choices.push((goal.clone(), todo.clone(), stack.clone()));
                                 todo.push(Work::Apply(head, domains.len()));
                                 for (i, premise) in domains.into_iter().rev().enumerate() {
                                     todo.push(Work::Goal(
@@ -194,6 +380,9 @@ fn resolve<T>(
                             Ok(Some(_)) => search.truncated = true,
                             Ok(None) => (),
                             Err(_) => search.unresolved = true,
+                        }
+                        if !retry {
+                            break;
                         }
                         m.reject()?;
                         m.kernel().check_budget()?;
@@ -255,23 +444,23 @@ fn solve_family<T>(
     unresolved: &mut bool,
     mut accept: impl FnMut(&mut Kernel, Id, Suggestion) -> Result<Option<T>, String>,
 ) -> Result<Option<T>, String> {
-    let Some(family) = m.kernel().rigid_head(goal) else {
-        return Ok(None);
+    let mut heads = Heads {
+        uncertain: false,
+        rest: objects.iter(),
+        families: HashMap::new(),
     };
-    if !objects.iter().any(|&id| higher(m.kernel(), id, family)) {
-        return Ok(None);
-    }
     // A head has depth one. Each lambda and each binary application
     // adds one layer to its body or argument in reconstructed evidence.
     let mut depth = 1;
     loop {
         let mut pass = Frontier::default();
-        let found = m.attempt(|m| resolve(m, objects, goal, depth - 1, &mut pass, &mut accept))?;
+        let found =
+            m.attempt(|m| resolve(m, &mut heads, goal, depth - 1, &mut pass, &mut accept))?;
         if found.is_some() {
             return Ok(found);
         }
         if !pass.truncated || depth == crate::lf::MAX_CHECK_DEPTH {
-            *unresolved |= pass.unresolved || pass.truncated;
+            *unresolved |= pass.unresolved || pass.truncated || heads.uncertain;
             return Ok(None);
         }
         depth = (depth * 2).min(crate::lf::MAX_CHECK_DEPTH);
@@ -323,9 +512,17 @@ fn pattern_goal(
 }
 
 pub fn closed(k: &mut Kernel, objects: &[Id], goal: Id) -> Result<Option<Suggestion>, String> {
-    matching(k, |m| {
-        solve_family(m, objects, goal, &mut false, |_, _, proof| Ok(Some(proof)))
-    })
+    let Some(family) = k.rigid_head(goal) else {
+        return Ok(None);
+    };
+    for &id in objects {
+        if matches!(role(k, id, family)?, Role::Higher) {
+            return matching(k, |m| {
+                solve_family(m, objects, goal, &mut false, |_, _, proof| Ok(Some(proof)))
+            });
+        }
+    }
+    Ok(None)
 }
 
 // Preserve written indices where possible. Only an erased implicit may
@@ -398,7 +595,7 @@ pub enum Resolution {
 // A missing or incomplete clause still cannot apply across a rigid
 // constructor clash. Use the checked declaration IDs on the original
 // spines. A per-clause realignment may change the caller's coordinates.
-fn excluded(k: &Kernel, program: &Program, q: &Query, args: &[Id], object: Id) -> bool {
+fn excluded(k: &Kernel, program: &Program, q: &Query, args: &[Id], object: Id, family: Id) -> bool {
     if q.plans().is_some() || !q.setup.is_empty() {
         return false;
     }
@@ -418,32 +615,83 @@ fn excluded(k: &Kernel, program: &Program, q: &Query, args: &[Id], object: Id) -
         }
         ty = head;
     }
-    clash && matches!(k.node(ty), Const)
+    clash && ty == family
 }
 
-// The scalar projection can retain a blocked premise or index as an
-// explicit suspension. Its other fields and guards may still refute the
-// branch. Only that projection knows which suspensions are reachable.
-pub fn needs_resolution(k: &Kernel, objects: &[Id], program: &Program, q: &Query) -> bool {
+// Use first-order projection for families that have no higher-order
+// candidates. Explicit suspensions let its guards rule out blocked arms.
+#[derive(Default)]
+struct Route {
+    active: bool,
+    partial: bool,
+}
+
+fn route(
+    k: &mut Kernel,
+    program: &Program,
+    q: &Query,
+    left: &mut usize,
+    coverage: bool,
+) -> Result<Route, String> {
+    let mut route = Route::default();
     let Term::Call(name, args) = &q.pattern()[q.root] else {
-        return false;
+        return Ok(route);
     };
-    let Ok(family) = k.lookup(name) else {
-        return false;
-    };
-    objects.iter().copied().any(|id| {
-        higher(k, id, family)
-            && !excluded(k, program, q, args, id)
-            && !program.clauses.iter().any(|c| {
-                c.name == *name
-                    && c.head.len() == args.len()
-                    && c.constructor.as_deref() == k.spelling(id)
-                    && c.head
+    let family = k.lookup(name)?;
+    if !program.resolution.contains_key(&Some(family)) && !program.resolution.contains_key(&None) {
+        return Ok(route);
+    }
+    k.trial(left, |k| {
+        'families: for key in [Some(family), None] {
+            for &id in program.resolution.get(&key).into_iter().flatten() {
+                match role(k, id, family)? {
+                    Role::Higher => route.active = true,
+                    Role::Direct => continue,
+                    Role::Unknown => {
+                        route.partial = true;
+                        continue;
+                    }
+                }
+                // A direct query can try this family immediately. Only
+                // a partial search or a decoder needs coverage of every arm.
+                if !coverage {
+                    break 'families;
+                }
+                let clauses = || {
+                    program
+                        .clauses
                         .iter()
-                        .chain(&c.body)
-                        .any(|&i| matches!(c.nodes[i], Term::Pending))
-            })
-    })
+                        .filter(|c| c.name == *name && c.head.len() == args.len())
+                };
+                if clauses().next().is_none()
+                    || (!excluded(k, program, q, args, id, family)
+                        && !clauses().any(|c| {
+                            c.constructor.as_deref() == k.spelling(id)
+                                && c.head
+                                    .iter()
+                                    .chain(&c.body)
+                                    .any(|&i| matches!(c.nodes[i], Term::Pending))
+                        }))
+                {
+                    route.partial = true;
+                    break;
+                }
+            }
+            if route.active && route.partial {
+                break;
+            }
+        }
+        Ok(String::new())
+    })?;
+    Ok(route)
+}
+pub fn needs_resolution(
+    k: &mut Kernel,
+    program: &Program,
+    q: &Query,
+    left: &mut usize,
+) -> Result<bool, String> {
+    Ok(route(k, program, q, left, true)?.partial)
 }
 
 pub fn answer(
@@ -458,12 +706,20 @@ pub fn answer(
     let Term::Call(name, args) = &q.pattern()[q.root] else {
         return Ok(Resolution::FirstOrder);
     };
-    let family = k.lookup(name)?;
-    if !objects.iter().any(|&id| higher(k, id, family)) {
+    let skip = q.all || !q.setup.is_empty();
+    let route = route(k, program, q, left, skip)?;
+    if *left == 0 {
+        return if proof {
+            Err("certificate search budget exhausted".into())
+        } else {
+            Ok(Resolution::Answer("budget_exhausted\n".into()))
+        };
+    }
+    if !route.active && !route.partial {
         return Ok(Resolution::FirstOrder);
     }
     let mut hidden = false;
-    let mut incomplete = q.all || !q.setup.is_empty();
+    let mut incomplete = !route.active || skip;
     let result = if incomplete {
         String::new()
     } else {
@@ -522,8 +778,7 @@ pub fn answer(
             Ok(candidate.unwrap_or_default())
         })?
     };
-    if (hidden || incomplete)
-        && result.is_empty()
+    if result.is_empty()
         && !program
             .clauses
             .iter()
@@ -531,8 +786,10 @@ pub fn answer(
     {
         return if proof {
             Err("no ground certificate found".into())
-        } else {
+        } else if hidden || incomplete {
             Ok(Resolution::Answer("unresolved\n".into()))
+        } else {
+            Ok(Resolution::Answer("no_answer\n".into()))
         };
     }
     if proof && *left == 0 {
@@ -540,9 +797,33 @@ pub fn answer(
     }
     Ok(if !result.is_empty() {
         Resolution::Answer(result)
-    } else if hidden || incomplete && needs_resolution(k, objects, program, q) {
+    } else if hidden
+        || incomplete && (route.partial || !skip && needs_resolution(k, program, q, left)?)
+    {
         Resolution::Incomplete
     } else {
         Resolution::FirstOrder
     })
+}
+
+#[test]
+fn nested_clash_pays_for_each_inspected_application() -> Result<(), String> {
+    let mut k = Kernel::new(10_000);
+    let mut parser = crate::discovery::parser(
+        "t : type. x : t. p : t -> type.
+         f : t -> t -> t -> t -> t -> t -> t -> t -> t.
+         g : t -> t -> t -> t -> t -> t -> t -> t -> t.
+         left : p (f x x x x x x x x). right : p (g x x x x x x x x).",
+    )?;
+    parser.run(&mut k, false)?;
+    let a = k.constant_type(k.lookup("left")?);
+    let b = k.constant_type(k.lookup("right")?);
+    // One field and two eight-argument spines.
+    let mut short = 16;
+    assert!(!clashes(&mut k, Some(a), b, Some(&mut short))?);
+    assert_eq!(short, 0);
+    let mut enough = 17;
+    assert!(clashes(&mut k, Some(a), b, Some(&mut enough))?);
+    assert_eq!(enough, 0);
+    Ok(())
 }

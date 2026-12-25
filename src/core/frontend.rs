@@ -326,6 +326,10 @@ pub struct Program {
     pub constraint_clauses: std::ops::Range<usize>,
     pub clauses: Vec<Clause>,
     pub queries: Vec<Query>,
+    // Active objects whose signatures may require higher-order resolution.
+    // A transparent conclusion can hide both binders and the result family.
+    pub resolution: HashMap<Option<Id>, Vec<Id>>,
+    result_families: HashMap<Id, Id>,
 }
 
 // The common arithmetic fragment of family bodies and constructor
@@ -714,6 +718,38 @@ impl Frame<'_> {
     }
 }
 impl Program {
+    // Remember only established, rigid family identities. Forward a
+    // bare alias in one lookup. Reducible applications need a trial.
+    fn result_family(&self, k: &Kernel, ty: Id) -> Option<Id> {
+        k.rigid_head(ty)
+            .or_else(|| self.result_families.get(&ty).copied())
+    }
+
+    pub(crate) fn register_alias(&mut self, k: &Kernel, id: Id, rhs: Id) {
+        if let Some(family) = self.result_family(k, rhs) {
+            self.result_families.insert(id, family);
+        }
+    }
+
+    // Register only checked signature IDs. Do not reduce a dormant alias
+    // or retain a node allocated by the projection trial.
+    pub(crate) fn register_object(&mut self, k: &Kernel, id: Id) {
+        let mut ty = k.constant_type(id);
+        let mut inspect = false;
+        while let Node::Pi(_, dom, body, _) = k.node(ty) {
+            inspect |= matches!(k.node(dom), Node::Pi(..))
+                || matches!(k.node(dom), Node::Const | Node::App(..))
+                    && k.rigid_head(dom).is_none();
+            ty = body;
+        }
+        if inspect
+            || k.rigid_head(ty).is_none()
+                && matches!(k.node(ty), Node::Const | Node::Var(_) | Node::App(..))
+        {
+            let family = self.result_family(k, ty);
+            self.resolution.entry(family).or_default().push(id);
+        }
+    }
     pub fn aggregate(&self, name: &str, arity: usize) -> Option<Aggregate> {
         self.aggregates
             .iter()
@@ -773,7 +809,19 @@ impl Program {
                 f.binders.push(None);
             } else {
                 let mark = f.nodes.len();
-                let g = match f.goal(k, dom) {
+                // A type alias can hide a hypothetical premise. Its
+                // unexpanded spelling is not a relation to dispatch.
+                let hidden_product = if typed
+                    && matches!(k.node(dom), Node::Const | Node::App(..))
+                    && k.rigid_head(dom).is_none()
+                {
+                    let exposed = k.whnf(dom)?;
+                    matches!(k.node(exposed), Node::Pi(..))
+                } else {
+                    false
+                };
+                let premise = if hidden_product { None } else { f.goal(k, dom) };
+                let g = match premise {
                     Some(g) => g,
                     None if typed => {
                         f.nodes.truncate(mark);

@@ -489,6 +489,9 @@ impl Modules {
             p.objects.extend(&unit.interface.objects);
             let offset = p.program.clauses.len();
             p.program.clauses.extend(unit.program.clauses);
+            for (family, ids) in unit.program.resolution {
+                p.program.resolution.entry(family).or_default().extend(ids);
+            }
             for mut candidate in unit.program.candidates {
                 candidate.clause += offset;
                 p.program.candidates.push(candidate);

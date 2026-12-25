@@ -108,6 +108,11 @@ impl Parser {
             Ok(())
         })();
         if result.is_err() {
+            let rejected = &self.objects[objects..];
+            self.program.resolution.retain(|_, ids| {
+                ids.retain(|id| !rejected.contains(id));
+                !ids.is_empty()
+            });
             self.objects.truncate(objects);
             self.program.clauses.truncate(clauses);
             k.discard_failed(mark);

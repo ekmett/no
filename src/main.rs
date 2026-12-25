@@ -260,7 +260,8 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
         if graph_mode && !typed {
             return Err("--proof-graph requires typed queries".into());
         }
-        if typed && relational::needs_resolution(&kernel, &objects, &program, query) {
+        let mut budget = budget;
+        if typed && relational::needs_resolution(&mut kernel, &program, query, &mut budget)? {
             return Err("higher-order LF resolution is unavailable for decoded search".into());
         }
         let result = decoder::walk(

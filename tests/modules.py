@@ -133,6 +133,27 @@ with tempfile.TemporaryDirectory() as path:
     run(active+"%query p 20.","--verify-proof",cert)
     cert.write_text("%import Missing. "+answer)
     run(rel,"--verify-proof",cert,reject="expected '%check'")
+    # A transparent definition can conceal both the binder and result
+    # family. Only opening its module activates the additional rule.
+    put("Families", "tm : type. a : tm. b : tm. p : tm -> type. fact : p b.")
+    put("Heads", "%import Families. q : type = (Families::tm -o Families::tm) -> "
+                 "Families::p Families::a. hit : q.")
+    scope = "%import Families. %import Heads. %open Families. "
+    assert run(scope + "%query p a.") == "no_answer\n"
+    goal = scope + "%open Heads. %query p a."
+    assert run(goal) == "Families::p Families::a\n"
+    cert.write_text(run(goal, "--proof"))
+    run(goal, "--verify-proof", cert)
+    # The same short names from an unopened sibling are irrelevant.
+    put("Sibling", "tm : type. a : tm. p : tm -> type. ok : p a.")
+    assert run("%import Sibling. " + scope + "%query p a.") == "no_answer\n"
+    put("Private", "tm : type. x : tm.")
+    put("Surface", "%import Private. tm : type = Private::tm. a : tm = Private::x. "
+                   "p : tm -> type. fn : type = tm -o tm. ok : fn -> p a.")
+    surface = "%import Surface. %open Surface. "
+    assert run(surface + "%query p _.") == "unresolved\n"
+    assert run(surface + "%query p a.") == "Surface::p Surface::a\n"
+
     # A public fact can carry a private scalar inside a constructor.
     # Matching the scalar grants no permission to use its private name.
     put("Keys","secret : nat = add 3 4.")

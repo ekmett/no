@@ -1678,6 +1678,84 @@ with tempfile.TemporaryDirectory() as d:
         replay_suggestion(ambiguous, "--proof")
         replay_suggestion(ambiguous, "--proof-graph")
 
+# A quick fact need not scan a long unrelated suffix. If its implicit
+# argument remains open, however, that suffix can contain a usable rule.
+noise = "".join(f"unused{i} : tm. " for i in range(256))
+quick = language + "a : tm. ok : p a. other : p (lam F). "
+assert run(quick + noise + "%query p a.", flags=("--steps", "128")) == ["p a"]
+late = language + "blocked : {0 y : tm} -> p (lam F). " + noise + "ok : p (lam F). "
+assert run(late + "%query p id.", flags=("--proof",)) == ["%check ok : p id."]
+
+# A local rival appears only under the hypothetical premise. The nearer
+# hypothesis fits the type but leaves the outer linear one unconsumed.
+local = """tm : type. a : tm.
+tag : tm -> type. key : tm -> type.
+intro : (tag a -o tag a -> tag a) -> key a.
+"""
+proof, = run(local + "%query key _.", flags=("--proof",))
+assert run(local + proof)[-1] == "ok %check"
+
+# Both application heads start flexible. Only after the final premise
+# supplies the functions can the earlier equation eliminate a sibling.
+joint = """tm : type. a : tm. b : tm.
+id : tm -> tm = x => x.
+other : tm -> tm = x => b.
+holds : tm -> (tm -> tm) -> type.
+mk : holds (F a) F.
+select : (tm -> tm) -> (tm -> tm) -> type.
+bad : select id other. good : select id id.
+ticket : tm -> type.
+yes : holds (G a) F -> select F G -> ticket a.
+"""
+proof, = run(joint + "%query ticket _.", flags=("--proof",))
+assert run(joint + proof)[-1] == "ok %check"
+assert "good" in proof
+
+# A result family or a hypothetical premise can appear only after
+# reduction. All three evidence views must agree with the actual answer.
+family = "tm : type. a : tm. b : tm. p : tm -> type. "
+for alias in [
+    "q : type = p a. hit : (tm -o tm) -> q.",
+    "q : tm -> type = x => p x. hit : (tm -o tm) -> q a.",
+    "q : type = (tm -o tm) -> p a. hit : q.",
+    "q : type = tm -o tm. hit : q -> p a.",
+    "tag : tm -> type. q : type = tag a -o tag a. hit : (q -o q) -> p a.",
+]:
+    for sibling in ("", "other : p b.", "other : (tm -o tm) -> p b."):
+        sig = family + alias + sibling
+        source = sig + "%query p a."
+        assert run(source) == ["p a"]
+        assert run(source, flags=("--witness",))[0] == "p a"
+        claim, = run(source, flags=("--proof",))
+        assert run(sig + claim)[-1] == "ok %check"
+
+# A missing projection alone cannot justify either undefined or no_answer.
+miss = "bad : (tm -o tm) -> p b. "
+assert run(family + miss + "%query p a.") == ["no_answer"]
+assert run(family + miss + "%query p a.", flags=("--witness",)) == ["no_answer"]
+unsupported = "bad : pi (0 x : tm). (tm -o tm) -> p b. "
+assert run(family + unsupported + "%query p a.") == ["unresolved"]
+for fact in ("", "other : p b."):
+    sig = family + miss + fact + "magic : {0 t : type} -> t. "
+    request = sig + "%query p a."
+    answer, = run(request)
+    if answer != "unresolved":
+        assert answer == "p a"
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "magic.proof"
+            path.write_text("\n".join(run(request, flags=("--proof",))) + "\n")
+            assert run(request, flags=("--verify-proof", path)) == ["verified 1 LF obligation"]
+    assert run(sig + "%check magic {p a} : p a.")[-1] == "ok %check"
+
+# A long chain of unrelated aliases must not drain subsequent queries.
+chain = family + "t0 : type = p a. r : nat -> type. fact : r 1. "
+chain += "".join(f"t{i} : type = t{i-1}. " for i in range(1, 101))
+chain += "".join(f"h{i} : (tm -o tm) -> t100. " for i in range(100))
+assert run(chain + "%query r _.\n" * 110, flags=("--steps", "32")) == ["r 1"] * 110
+rivals = language + "a : tm. quick : p a. " + "".join(
+    f"arm{i} : p (lam F). " for i in range(32))
+assert run(rivals + "%query p a.", flags=("--steps", "128")) == ["p a"]
+
 print("Higher-order search: deep witnesses, deferred premises and bounded alternatives passed")
 
 # Hypothetical judgments with outputs that are inputs to later premises.

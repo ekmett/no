@@ -1019,6 +1019,7 @@ impl Parser {
         }
         for (i, &c) in ctors.iter().enumerate() {
             self.objects.push(c);
+            self.program.register_object(k, c);
             let full = k.spelling(c).unwrap().to_string();
             self.program.clause(
                 k,
@@ -1318,6 +1319,7 @@ impl Parser {
     ) -> Result<(), String> {
         if self.discovery.is_some() {
             self.objects.push(id);
+            self.program.register_object(k, id);
             if k.project(&mut self.projection, |k| {
                 self.program.clause(k, ty, line, name, true)
             })? {
@@ -1806,6 +1808,7 @@ impl Parser {
         if sort == TYPE {
             self.register(k, &name, a, id, line)?;
         } else if let (Some(driver), Some(rhs)) = (self.discovery, value) {
+            self.program.register_alias(k, id, rhs);
             (driver.lower)(&mut self.program, k, &name, a, rhs, line);
         }
         Ok(name)
