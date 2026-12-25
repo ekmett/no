@@ -1131,13 +1131,27 @@ impl State {
         s.push(')');
         Ok(s)
     }
-    fn claim(&self, root: Id, p: &mut Pool, prog: &Program) -> Result<String, String> {
-        let proof = self.evidence(root, p, 0, prog)?;
-        Ok(format!(
+    // Both ranked and searched witnesses must spell every original
+    // input in source order, even when several share a representative.
+    fn claim(&self, query: &Query, p: &mut Pool, prog: &Program) -> Result<Option<String>, String> {
+        let proof = self.evidence(query.root, p, 0, prog)?;
+        let mut cert = format!(
             "%check {} : {}.\n",
             proof,
-            self.lf_term(root, p, 0, prog)?
-        ))
+            self.lf_term(query.root, p, 0, prog)?
+        );
+        if !query.inputs().is_empty() {
+            cert.push_str("%inputs");
+            for &id in query.inputs() {
+                let Some(value) = self.num(id, p) else {
+                    return Ok(None);
+                };
+                cert.push(' ');
+                cert.push_str(&p.show(value));
+            }
+            cert.push_str(".\n");
+        }
+        Ok(Some(cert))
     }
 
     fn certificate(&self, root: Id, p: &mut Pool, prog: &Program) -> Result<String, String> {
@@ -1998,24 +2012,10 @@ fn drive(
                         break;
                     }
                     if reconstruct {
-                        let mut cert = s.claim(query.root, p, prog)?;
-                        let ids = query.inputs();
-                        if !ids.is_empty() {
-                            cert.push_str("%inputs");
-                            let Some(values) = ids
-                                .iter()
-                                .map(|&id| s.num(id, p))
-                                .collect::<Option<Vec<_>>>()
-                            else {
-                                unresolved = true;
-                                break;
-                            };
-                            for n in values {
-                                cert.push(' ');
-                                cert.push_str(&p.show(n));
-                            }
-                            cert.push_str(".\n");
-                        }
+                        let Some(cert) = s.claim(query, p, prog)? else {
+                            unresolved = true;
+                            break;
+                        };
                         if let Output::Census(visit) = &mut output {
                             visit(&cert)?;
                             break;

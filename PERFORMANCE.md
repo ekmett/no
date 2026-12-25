@@ -1125,6 +1125,42 @@ uses `lt x n`, optionally with a private `h` and `lt h 8`. The sparse
 map can still grow linearly in the number of keys. It starts empty even
 when a large budget admits a very large Cartesian product.
 
+### Computed arguments on one affine class
+
+For [computed queries](RELATIONS.md#a-single-affine-class), these are
+median times for a plain first draw and an entire shuffled output.
+Compare the LF-checked table at `cde0ec6` with direct ranks in nine
+alternating batches under Rust 1.87.0 release on Linux i9-12900K CPU 10.
+Both walks include original arithmetic, witness reconstruction, LF key
+reads and rendering. Initializing the kernel and parsing the larger
+sources separately took 0.11–0.15 ms.
+
+| Source | Keys | First table µs | First ranks µs | All table ms | All ranks ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Translation | 8 | 31.9 | 19.2 | 0.030 | 0.028 |
+| Translation | 4,096 | 14,056 | 46 | 14.50 | 13.16 |
+| Reflections with a hole | 4,095 | 27,170 | 101 | 27.78 | 26.37 |
+| Two inputs | 4,096 | 26,385 | 142 | 26.80 | 25.50 |
+| Wide shift | 4,096 | 39,598 | 41 | 39.65 | 35.74 |
+| Private binder | 4,096 | 29,413 | 91 | 29.64 | 27.07 |
+
+Use `int` fields with `−n/2 ≤ a < n/2` on the first field, taking
+`n = 4096` before exclusions. The translations query `(int_add X 1)`
+or `(sub X K)` with `K = 2²⁷⁰ + 29`. The reflected fields are
+`(sub 11 X) (int_add X 3) (sub X 2)` with the last field unequal to
+7. For two inputs constrain `a + b = 213` and query
+`(int_add X 3) (sub Y 6)`. The constructor with a private `h`
+requires `a + h = 12` and queries `(int_add X 12)`.
+
+Startup dominates tiny draws. Across seven alternating processes at
+seeds 0 through 6, the eight-key translation took 1.04 and 1.01 ms
+for one draw, and 1.05 and 1.11 ms for all eight. For two inputs with
+65,536 keys, five alternating runs of
+`/usr/bin/time -f %M no --draw-answers --steps 5000000 --seed N FILE`
+with `%query all` gave identical output at each seed 0 through 4.
+Medians went from 471 to 447 ms and 16,988 to 5,952 KiB peak RSS.
+Full draws still replay every key.
+
 ### Collecting checked support
 
 For [bounded scalar decisions](RELATIONS.md#drawing-distinct-scalar-answers),

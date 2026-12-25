@@ -1473,9 +1473,10 @@ must have scalar fields with primitive comparisons between one field
 and a literal. Matching can identify several fields or bind them to a
 numeric pin. The solver checks each newly ground guard before drawing.
 Each free field needs a nonempty, explicit finite window satisfying all
-its occurrences. Computed inputs, named definitions in guards, oversized
-public products and unresolved domains retain the ordinary traversal,
-as do proof output, tracing, weights and adaptive or mutated search.
+its occurrences. The rectangle route excludes computed inputs. Named
+definitions in guards, oversized public products and unresolved domains
+retain the ordinary traversal, as do proof output, tracing, weights
+and adaptive or mutated search.
 
 Each free coordinate contributes a digit at its first public occurrence,
 including any implicit argument. A pin or a repeated occurrence can never
@@ -1541,11 +1542,32 @@ hidden choices cannot use this route.
 At `x + y = 0`, each of two opposite endpoints can require a single
 widening while zero requires two. The solver checks each [realized sign
 pattern](formal/RunEnvelope.lean), including changes in hidden fields.
-It searches the legal ranks for the first nonnegative value of each
-rising field and the first negative value of each falling field.
-Within one pattern the checked arithmetic visits both operands, and
-literal casts, repeated-variable comparisons and key reads have fixed
-shape. This last property relies on the current Rust checker.
+
+For a computed query, all arithmetic inputs and intermediate results
+must also belong to the class. Every replay reconstructs `%inputs` in
+original source order. Repeated uses of a computed result can have
+different LF domains when each use checks independently.
+
+```
+p : int -> int -> type = a b =>
+  lt -99 a & lt a 253 & not (ne (int_add a b) 203).
+%query p (int_add X 1) (int_add Y 1).
+```
+
+Here `X + Y = 201`. Checking the private `%inputs` trailer costs one
+LF tick per decimal digit. Of the 351 keys, only those with inputs
+`100 101` and `101 100` require six digits in total. The solver tracks
+each original input's digit count alongside its sign. Equal endpoint
+profiles certify the intervening legal ranks because each such profile
+occupies an interval. Otherwise the solver bisects the ranks until it
+finds every adjacent change and probes the first rank of each new
+profile. Removing holes before this search preserves that interval
+property.
+
+Within one joint profile the checker visits both operands, and literal
+casts, repeated-variable comparisons and key reads have fixed shape.
+The [profile coverage law](formal/RunProfiles.lean) proves the sampling
+step. Its application assumes the Rust checker has these replay costs.
 
 For a single draw, the plan reserves the bindings, original goal calls
 and claims for all probes and the selected witness before drawing. If
@@ -1562,7 +1584,8 @@ public rank without building a table of keys. The solver checks that
 the budget covers the entire run before starting. Each emitted rank
 binds every affine coordinate, or each public rectangle digit together
 with the greatest legal value of every independent private field. Every
-public sign occurs in the run, so separate sign probes are unnecessary.
+public sign and every affine input width occur in the run, so separate
+probes are unnecessary.
 
 The [rank map](src/decoder/answers.rs) starts empty. An absent slot means
 its own rank. Removing a slot moves the last live rank into that slot

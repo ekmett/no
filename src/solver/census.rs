@@ -447,7 +447,8 @@ impl State {
         if !self.ground(query, p) {
             return Err("unresolved answer".into());
         }
-        self.claim(query.root, p, program)
+        self.claim(query, p, program)?
+            .ok_or_else(|| "unresolved computed input".into())
     }
 }
 
@@ -508,13 +509,12 @@ pub(crate) fn census_plan(
     {
         return Census::Decoder;
     }
+    // Nonempty arithmetic setup belongs to the same affine
+    // certificate as the clause, including its arithmetic inputs.
+    let computed = !query.inputs().is_empty();
     let eligible = direct
         .filter(|_| {
-            !proof
-                && !args.is_empty()
-                && setup.is_empty()
-                && query.inputs().is_empty()
-                && c.indices.is_empty()
+            !proof && !args.is_empty() && (computed || setup.is_empty()) && c.indices.is_empty()
         })
         .and_then(|(k, n)| Some((n.checked_sub(1)?, c.scalar_fields(k, query)?)));
     // Run the same root dispatch as DFS. A declaration whose head is
@@ -523,6 +523,7 @@ pub(crate) fn census_plan(
     if let Some(plan) = eligible {
         let mut root = State {
             heap: s.heap.clone(),
+            goals: setup.iter().rev().copied().map(Goal::Run).collect(),
             reconstruct: true,
             ..State::default()
         };
@@ -570,9 +571,8 @@ pub(crate) fn census_plan(
     };
     if covered(&all) {
         if let Some((left, fields)) = remaining {
-            let shape = if fields.additive {
-                line::Line::build(&s, program, p, &projection, args, query.all, left)
-                    .map(Shape::Line)
+            let shape = if fields.additive || computed {
+                line::Line::build(&s, program, p, &projection, args, query, left).map(Shape::Line)
             } else {
                 Rectangle::build(&mut s, &facts.bounds, program, p, args, query.all, left)
                     .map(Shape::Rectangle)

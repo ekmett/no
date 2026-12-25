@@ -202,6 +202,7 @@ impl Clause {
         }
         let mut signed = Vec::with_capacity(args.len());
         let mut sorts = HashMap::new();
+        let results: HashSet<_> = query.result_slots().collect();
         let mut kind = k.constant_type(head);
         for &slot in args {
             let Node::Pi(_, domain, rest, _) = k.node(kind) else {
@@ -211,7 +212,9 @@ impl Clause {
                 return None;
             }
             match pattern[slot] {
-                Term::Free if *sorts.entry(slot).or_insert(domain) == domain => {}
+                Term::Free
+                    if results.contains(&slot)
+                        || *sorts.entry(slot).or_insert(domain) == domain => {}
                 Term::Num(_) => (),
                 Term::Integer(_) if domain == INT => (),
                 _ => return None,
@@ -892,20 +895,24 @@ impl Query {
     pub fn typed(&self, k: &Kernel) -> bool {
         matches!(&self.nodes[self.root],Term::Call(name,_) if k.declared(name))
     }
+    // ANF temporaries share a computation, while each occurrence
+    // has its own LF domain. Source variables still share one term.
+    fn result_slots(&self) -> impl Iterator<Item = Id> + '_ {
+        self.setup
+            .iter()
+            .filter_map(|&step| match self.nodes[step] {
+                Term::Define(out, _) => Some(out),
+                _ => None,
+            })
+    }
+
     pub fn matches_claim(&self, k: &mut Kernel, goal: Id, inputs: &[Word]) -> Result<(), String> {
         if let Some(delayed) = &self.delayed {
             let checked = delayed.checked(k, self, goal)?;
             return checked.matches_claim(k, goal, inputs);
         }
         let mut bound = HashMap::new();
-        // ANF temporaries share a computation, while each occurrence
-        // has its own LF domain. Source variables still share one term.
-        let mut results = HashMap::new();
-        for &step in &self.setup {
-            if let Term::Define(out, _) = self.nodes[step] {
-                results.insert(out, Vec::new());
-            }
-        }
+        let mut results: HashMap<_, _> = self.result_slots().map(|i| (i, Vec::new())).collect();
         let mut stack = vec![(self.root, goal)];
         while let Some((pattern, value)) = stack.pop() {
             if let Some(expected) = self.scalar_operand(pattern) {

@@ -375,6 +375,13 @@ with tempfile.TemporaryDirectory() as directory:
     assert "budget_exhausted" in run(full,*draw,"--steps","150",error=True)
     for flags in (("--proof",),("--trace-draws",),("--adaptive",),("--mutate",),("--weight","p=3")):
         assert "budget_exhausted" in run(line,*draw,"--steps","150",*flags,error=True)
+    # Two computed arguments reveal the same root through opposite
+    # orientations. The original inputs stay outside the public keys.
+    computed=line.replace("_ _.", "(sub 1 X) (int_add Y 1).")
+    assert run(computed,*draw,"--steps","512")==run(computed,*draw,"--trace-draws")
+    complete=computed.replace("query","query all")
+    assert run(complete,*draw)==run(complete,*draw,"--trace-draws")
+    assert run(computed,*draw,"--proof")==run(computed,*draw,"--proof","--trace-draws")
     # The first equation joins x and y. The second only holds at zero,
     # so failed endpoint certification must leave the full walk available.
     coupled=line.replace("8) & ne y 2", "0) & not (ne (int_add x x) y)")

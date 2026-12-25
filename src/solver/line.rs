@@ -11,6 +11,56 @@ pub(super) struct Line {
     probes: BTreeSet<usize>,
 }
 
+// Replay depends on signs, plus one LF tick per %inputs digit.
+// All other numerals cost the same within each sign. On an affine
+// view a fixed sign and digit count describe an interval, even when
+// the legal ranks skip excluded values. Split only across profile
+// changes and probe the first rank of each new profile.
+fn profile_probes(
+    runs: &RankedRuns,
+    v: affine::View,
+    input: bool,
+    p: &mut Pool,
+    probes: &mut BTreeSet<usize>,
+    left: &mut usize,
+) -> Option<()> {
+    let mut profile = |i| {
+        *left = left.checked_sub(1)?;
+        let mark = p.mark();
+        let root = runs.select(p, i);
+        let n = v.eval(p, root);
+        let negative = p.negative(n);
+        let width = if input {
+            p.show(n).len() - usize::from(negative)
+        } else {
+            0
+        };
+        p.rewind(mark);
+        Some((negative, width))
+    };
+    let last = runs.len() - 1;
+    let (first, end) = (profile(0)?, profile(last)?);
+    if first == end {
+        return Some(());
+    }
+    let mut todo = vec![(0, first, last, end)];
+    while let Some((lo, a, hi, b)) = todo.pop() {
+        if hi == lo + 1 {
+            probes.insert(hi);
+            continue;
+        }
+        let mid = lo + (hi - lo) / 2;
+        let c = profile(mid)?;
+        if a != c {
+            todo.push((lo, a, mid, c));
+        }
+        if c != b {
+            todo.push((mid, c, hi, b));
+        }
+    }
+    Some(())
+}
+
 impl Line {
     pub(super) fn build(
         s: &State,
@@ -18,10 +68,14 @@ impl Line {
         p: &mut Pool,
         projection: &affine::Projection,
         args: &[Id],
-        all: bool,
+        query: &Query,
         mut left: usize,
     ) -> Option<Self> {
-        left = left.checked_sub(args.len())?;
+        left = left
+            .checked_sub(args.len())?
+            .checked_sub(query.inputs().len())?;
+        let all = query.all;
+        let inputs: BTreeSet<_> = query.inputs().iter().map(|&i| s.get(i)).collect();
         let public = Coordinates::collect(&s.heap, args.iter().map(|&i| s.get(i)))?;
         // The first varying position determines the order of every
         // distinct key. The forest representative may run backwards.
@@ -49,24 +103,7 @@ impl Line {
             if all {
                 continue;
             }
-            // Find the first legal nonnegative for a rising view or
-            // the first negative for a falling one, skipping holes.
-            let mut lo = 0;
-            let mut hi = runs.len();
-            while lo < hi {
-                left = left.checked_sub(1)?;
-                let mid = lo + (hi - lo) / 2;
-                let x = runs.select(p, mid);
-                let value = v.eval(p, x);
-                if p.negative(value) != v.reflected {
-                    lo = mid + 1;
-                } else {
-                    hi = mid;
-                }
-            }
-            if lo <= last {
-                probes.insert(lo);
-            }
+            profile_probes(&runs, v, inputs.contains(&id), p, &mut probes, &mut left)?;
         }
 
         // Each equality and inequality has an affine residual. If it
@@ -122,7 +159,11 @@ impl Line {
             }
             n
         };
-        let work = views.len().checked_add(s.goals.len())?.checked_add(1)?;
+        let work = views
+            .len()
+            .checked_add(s.goals.len())?
+            .checked_add(query.inputs().len())?
+            .checked_add(1)?;
         left.checked_sub(work.checked_mul(checks)?)?;
         Some(Self {
             views,
@@ -193,8 +234,8 @@ mod tests {
                 let mut fields = Vec::new();
                 lf_parse::read_answer(&mut k, q, claim, |k, g| {
                     k.visit_arguments(g, |pool, v| {
-                        let Node::Integer(x) = v else {
-                            panic!("expected int")
+                        let (Node::Integer(x) | Node::Num(x)) = v else {
+                            panic!("expected scalar")
                         };
                         fields.push(pool.show(x).parse::<i64>().unwrap());
                         Ok(())
@@ -237,6 +278,33 @@ mod tests {
         assert_eq!(select(hidden, 0, Some(10)), None);
         let hole = hidden.replace("-> p x.", "-> ne y 0 -> p x.");
         assert_eq!(select(&hole, 8, None), Some((17, vec![11])));
+    }
+
+    #[test]
+    fn computed_affine_ranks() {
+        // Only a=b=101 incurs six %inputs digits. Missing this interior
+        // replay would allow an underfunded draw at either orientation.
+        for fields in ["(int_add X 1) (int_add Y 1)", "(sub 1 X) (sub 1 Y)"] {
+            let source = format!(
+                "p : int -> int -> type = a b => lt -99 a & lt a 253 &
+                not (ne (int_add a b) 202) & ne a 99. %query p {fields}."
+            );
+            assert_eq!(select(&source, 0, None), Some((350, vec![-98, 300])));
+            assert_eq!(select(&source, 0, Some(101)), None);
+        }
+        // One computed output can occur at two different sorts.
+        // Direct variables continue to require a single LF domain.
+        let mixed = "p : nat -> int -> type = a b => lt a 32 & lt b 32. %query p ";
+        assert_eq!(
+            select(&format!("{mixed}(X+1) (add X 1)."), 9, None),
+            Some((31, vec![10, 10]))
+        );
+        assert_eq!(select(&format!("{mixed}X X."), 0, None), None);
+        for expression in ["(int_mul X X)", "(int_add X Y)", "(sub X X)"] {
+            let source =
+                format!("p : int -> type = a => lt -99 a & lt a 253. %query p {expression}.");
+            assert_eq!(select(&source, 0, None), None);
+        }
     }
 
     #[test]
