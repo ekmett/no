@@ -1292,6 +1292,21 @@ direct observations on `r` and leaves the differences in the ordinary
 queue. This avoids expanding all combinations. A finite support can
 still be unresolved when recovering it requires that extra inference.
 
+A scaled comparison can reveal an endpoint only **after** the first
+scan. Suppose two intervals constrain `2*(x*y−x)` and twice the
+difference `x*(y+h)−x`. Dividing by two gives intervals on
+`x*(y−1)` and `x*(y−1+h)`. Subtracting now bounds `h*x`. A repeated
+sum `r+r` supplies the same bound through the difference `r−(−r)`.
+
+Only if the queue, sparse windows and additive regions still leave
+the choice open does the observer revisit the retained groups. It
+reads one snapshot of the product outputs and signed differences,
+recomputes slopes where endpoints changed, and wakes the original
+readers of tightened roots. This uses the remaining queue credits.
+There is no second refresh, even if a new endpoint could help another
+group. A shifted factor uses its comparison slot for bounds only.
+That slot cannot create an equality with an unrelated product.
+
 ### Rejecting impossible arithmetic branches
 
 Before splitting a finite domain, plain depth-first search can

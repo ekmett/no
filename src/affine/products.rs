@@ -332,9 +332,6 @@ impl Projection {
                 }
             }
         }
-        // Exclusions alone cannot supply a slope. Dynamic readers
-        // above retain their subscriptions even without endpoints.
-        differences.retain(|&(r, t, _), d| r != t && d.fixed.limits() != (None, None));
         differences
     }
 
@@ -346,7 +343,7 @@ impl Projection {
         p: &mut Pool,
         products: &mut [Product],
         differences: Differences,
-    ) -> Result<(), ()> {
+    ) -> Result<Option<secants::Secants>, ()> {
         let mut slopes = secants::Secants::new(differences);
         let mut first = std::collections::HashMap::new();
         for i in 0..products.len() {
@@ -367,7 +364,14 @@ impl Projection {
                 [a, b]
             };
             let sign = x.view.reflected != y.view.reflected;
-            slopes.observe(p, key, sign, &d, target);
+            // The comparison slot bounds a shifted product. Only an
+            // original output can witness equality of signed targets.
+            let source = target.map(secants::Source::Output).or_else(|| {
+                let extra = products[i].extra.as_ref()?;
+                debug_assert!(extra.sources.len() <= 1);
+                extra.sources.first().copied().map(secants::Source::Shift)
+            });
+            slopes.observe(p, key, sign, &d, source);
             let (j, orientation) = *first.entry(key).or_insert((i, sign));
             if i != j {
                 let change = View {
@@ -427,33 +431,19 @@ impl Projection {
         } else {
             Differences::new()
         };
-        if products.len() > 1 {
-            self.share_products(s, p, &mut products, differences)?;
-        }
-        if let Some(choice) = self.propagate(s, p, &products, &sums, &guards, &intersections)? {
-            return Ok(Some(choice));
-        }
-        self.additive_choice(s, p, equations, &guards)
-    }
-
-    fn propagate(
-        &mut self,
-        s: &State,
-        p: &mut Pool,
-        products: &[Product],
-        equations: &[Equation],
-        guards: &[Comparison<'_>],
-        intersections: &[Intersection],
-    ) -> Result<Option<(Id, Candidates)>, ()> {
+        let late = if products.len() > 1 {
+            self.share_products(s, p, &mut products, differences)?
+        } else {
+            None
+        };
         let rules: Vec<_> = products
             .iter()
             .map(Transfer::Product)
-            .chain(equations.iter().map(Transfer::Sum))
+            .chain(sums.iter().map(Transfer::Sum))
             .chain(guards.iter().map(Transfer::Order))
             .chain(intersections.iter().map(Transfer::Intersect))
             .collect();
         let mut queue = Incidence::new(&rules, |e| e.ports(), |id| self.forest.find(p, id).0);
-        let mut candidates = std::collections::BTreeSet::new();
         // A cycle can narrow a very wide interval one unit at a time.
         // Limit extra numerical notifications per root by the initial
         // integer size, independent of the width of the search space.
@@ -464,6 +454,38 @@ impl Projection {
             .filter_map(|t| if let Term::Num(n) = t { Some(*n) } else { None });
         let limit = Domain::limb_limit(p, values, self.roots.values());
         let mut remaining = BTreeMap::new();
+        if let Some(choice) = self.drain(s, p, &mut queue, limit, &mut remaining)? {
+            return Ok(Some(choice));
+        }
+        if let Some(choice) = self.sparse_products(s, p, &products)? {
+            return Ok(Some(choice));
+        }
+        if let Some(choice) = self.additive_choice(s, p, equations, &guards)? {
+            return Ok(Some(choice));
+        }
+        // A scale or sum can supply an endpoint long after the first
+        // secant observations. Only an otherwise unresolved frontier
+        // pays for the affected groups. Keep the same queue and credit.
+        let Some(late) = late else { return Ok(None) };
+        let changed = late.refresh(p, &mut self.roots, limit)?;
+        if changed.is_empty() {
+            return Ok(None);
+        }
+        for root in changed {
+            queue.wake(root);
+        }
+        self.drain(s, p, &mut queue, limit, &mut remaining)
+    }
+
+    fn drain(
+        &mut self,
+        s: &State,
+        p: &mut Pool,
+        queue: &mut Incidence<'_, Transfer<'_>>,
+        limit: usize,
+        remaining: &mut BTreeMap<Id, usize>,
+    ) -> Result<Option<(Id, Candidates)>, ()> {
+        let mut candidates = std::collections::BTreeSet::new();
         let mut hints = Vec::with_capacity(3);
         while let Some(rule) = queue.pop() {
             match rule {
@@ -581,7 +603,7 @@ impl Projection {
         if let Some((id, w)) = best {
             return Ok(Some((id, Candidates::Offsets(w.base, w.offsets()))));
         }
-        self.sparse_products(s, p, products)
+        Ok(None)
     }
 
     // Only when every enclosing window failed, subtract the intervals

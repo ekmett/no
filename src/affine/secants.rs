@@ -82,7 +82,10 @@ fn compare(p: &Pool, a: Word, b: Word) -> std::cmp::Ordering {
 }
 
 fn constrain(p: &mut Pool, d: &mut Domain, zero_at: Word, cols: &mut Vec<Column>) {
-    if cols.len() < 2 {
+    if cols.len() < 2
+        || !cols.iter().any(|c| c.low.is_some())
+        || !cols.iter().any(|c| c.high.is_some())
+    {
         return;
     }
     cols.sort_unstable_by(|a, b| compare(p, a.offset, b.offset));
@@ -155,12 +158,24 @@ impl Column {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Source {
+    Output(Target),
+    Shift(Target),
+}
+
 type Anchor = (Id, Option<Id>, Word);
 #[derive(Default)]
 pub(super) struct Secants {
-    rows: Vec<(Anchor, Column, Option<Target>)>,
+    rows: Vec<(Anchor, Column, Option<Source>)>,
     differences: Differences,
     shared: std::collections::HashMap<Id, bool>,
+    // Only stored differences with live source addresses can learn
+    // new endpoints. Initially unbounded links must not change the
+    // fan-out decision of the initial pass.
+    pending: Vec<((Id, Id, bool), Vec<Target>)>,
+    doubles: Vec<(Id, Restrictions)>,
+    groups: Vec<std::ops::Range<usize>>,
 }
 
 impl Secants {
@@ -177,20 +192,20 @@ impl Secants {
         [a, b]: [(Option<Id>, Word); 2],
         reflected: bool,
         out: &Domain,
-        mut target: Option<Target>,
+        mut source: Option<Source>,
     ) {
         let (mut low, mut high) = out.limits();
-        if low.is_none() && high.is_none() && target.is_none() {
+        if low.is_none() && high.is_none() && source.is_none() {
             return;
         }
         if reflected {
             (low, high) = (high.map(|n| negate(p, n)), low.map(|n| negate(p, n)));
-            if let Some((_, view)) = &mut target {
+            if let Some(Source::Output((_, view)) | Source::Shift((_, view))) = &mut source {
                 *view = View::reflection(zero()).compose(p, *view);
             }
         }
         if !self.differences.is_empty() {
-            if let Some((r, _)) = target {
+            if let Some(Source::Output((r, _))) = source {
                 self.shared
                     .entry(r)
                     .and_modify(|more| *more = true)
@@ -200,7 +215,7 @@ impl Secants {
         for ((root, anchor), (peer, offset)) in [(a, b), (b, a)] {
             let Some(root) = root else { continue };
             self.rows
-                .push(((root, peer, anchor), Column { offset, low, high }, target));
+                .push(((root, peer, anchor), Column { offset, low, high }, source));
             if a == b {
                 break;
             }
@@ -247,43 +262,194 @@ impl Secants {
         }
     }
 
-    pub(super) fn apply(mut self, p: &mut Pool, roots: &mut Domains) -> Result<(), ()> {
+    pub(super) fn apply(mut self, p: &mut Pool, roots: &mut Domains) -> Result<Option<Self>, ()> {
+        self.differences.retain(|&(r, t, flipped), d| {
+            if r == t {
+                if flipped {
+                    self.doubles.push((r, std::mem::take(d)));
+                }
+                return false;
+            }
+            // Only a real product output can use r−σ*t as a
+            // relative observation. Each sum has up to six orientations.
+            if !self.shared.contains_key(&r) {
+                return false;
+            }
+            if !d.sources.is_empty() {
+                self.pending
+                    .push(((r, t, flipped), std::mem::take(&mut d.sources)));
+            }
+            d.fixed.limits() != (None, None)
+        });
         self.rows
             .sort_unstable_by(|((r, s, u), _, _), ((a, b, v), _, _)| {
                 (r, s).cmp(&(a, b)).then_with(|| compare(p, *u, *v))
             });
         let mut cols = vec![];
         let mut shifted = vec![];
+        let mut end = 0;
         for group in self.rows.chunk_by(|a, b| a.0 == b.0) {
+            let start = end;
+            end += group.len();
             if group.len() < 2 {
                 continue;
             }
             let (root, _, anchor) = group[0].0;
             cols.clear();
             shifted.clear();
+            let mut dynamic = false;
             for &(_, col, source) in group {
+                dynamic |= source.is_some();
                 if col.low.is_some() || col.high.is_some() {
                     cols.push(col);
                 }
-                if let Some(target) = source {
+                if let Some(Source::Output(target)) = source {
                     self.relative(p, group[0].0, target, col.offset, &mut shifted);
                 }
             }
+            if dynamic {
+                self.groups.push(start..end);
+            }
             let d = roots.entry(root).or_default();
             constrain(p, d, anchor, &mut cols);
-            shifted.sort_unstable_by_key(|(k, _)| *k);
-            for target in shifted.chunk_by(|a, b| a.0 == b.0) {
-                if target.len() >= 2 {
-                    cols.clear();
-                    cols.extend(target.iter().map(|&(_, c)| c));
-                    constrain(p, d, anchor, &mut cols);
-                }
-            }
+            constrain_signed(p, d, anchor, &mut cols, &mut shifted);
             if d.empty(p) {
                 return Err(());
             }
         }
-        Ok(())
+        Ok((!self.groups.is_empty()).then_some(self))
+    }
+
+    // Spend each retained group at most once. Every observation reads
+    // the same snapshot. A derived slope cannot wake this scan again.
+    pub(super) fn refresh(
+        mut self,
+        p: &mut Pool,
+        roots: &mut Domains,
+        limit: usize,
+    ) -> Result<Vec<Id>, ()> {
+        // In a+b=c the two inputs may be images of one root.
+        // The existing difference table then records r−(−r)=2r.
+        // Read the original boundary even if an additive aggregate
+        // eliminated the intermediate r. This temporary overlay
+        // supplies endpoints only to the corresponding observations.
+        let mut inputs = Domains::new();
+        for (r, mut double) in std::mem::take(&mut self.doubles) {
+            for (id, view) in double.sources {
+                if let Some(source) = roots.get(&id) {
+                    double.fixed.intersect_bounds(p, view, source);
+                }
+            }
+            let mut d = Domain::default();
+            d.factor(p, &double.fixed, &Domain::point(Word::small(2)))?;
+            d.limit(p, limit);
+            if let Some(old) = roots.get(&r) {
+                d.intersect_bounds(p, View::translation(zero()), old);
+            }
+            if d.empty(p) {
+                return Err(());
+            }
+            inputs.insert(r, d);
+        }
+        let input = |r| inputs.get(&r).or_else(|| roots.get(&r));
+        let mut updated = std::collections::HashSet::new();
+        for (key, sources) in std::mem::take(&mut self.pending) {
+            let mut bounds = Domain::default();
+            for (root, view) in sources {
+                if let Some(source) = input(root) {
+                    bounds.intersect_bounds(p, view, source);
+                }
+            }
+            if bounds.limits() == (None, None) {
+                continue;
+            }
+            let d = &mut self.differences.entry(key).or_default().fixed;
+            let old = d.limits();
+            d.intersect_bounds(p, View::translation(zero()), &bounds);
+            if old != d.limits() {
+                updated.insert(key.0);
+            }
+        }
+        let mut result = Domains::new();
+        let mut cols = vec![];
+        let mut shifted = vec![];
+        for range in &self.groups {
+            let group = &self.rows[range.clone()];
+            let (root, _, anchor) = group[0].0;
+            let mut live = false;
+            let mut relative = false;
+            cols.clear();
+            shifted.clear();
+            for &(_, mut col, source) in group {
+                if let Some(Source::Output(target) | Source::Shift(target)) = source {
+                    let (r, view) = target;
+                    relative |= matches!(source, Some(Source::Output(_))) && updated.contains(&r);
+                    if let Some(src) = input(r).filter(|src| src.limits() != (None, None)) {
+                        let mut d = Domain::default();
+                        if let Some(lo) = col.low {
+                            d.lower(p, lo);
+                        }
+                        if let Some(hi) = col.high {
+                            d.upper(p, hi);
+                        }
+                        d.intersect_bounds(p, view, src);
+                        live |= d.limits() != (col.low, col.high);
+                        (col.low, col.high) = d.limits();
+                    }
+                }
+                if col.low.is_some() || col.high.is_some() {
+                    cols.push(col);
+                }
+            }
+            if live {
+                constrain(p, result.entry(root).or_default(), anchor, &mut cols);
+            }
+            if relative {
+                for &(key, col, source) in group {
+                    if let Some(Source::Output(target)) = source {
+                        self.relative(p, key, target, col.offset, &mut shifted);
+                    }
+                }
+                constrain_signed(
+                    p,
+                    result.entry(root).or_default(),
+                    anchor,
+                    &mut cols,
+                    &mut shifted,
+                );
+            }
+        }
+        let mut changed = Vec::new();
+        for (root, mut bound) in result {
+            bound.limit(p, limit);
+            let d = roots.entry(root).or_default();
+            let old = d.limits();
+            d.intersect_bounds(p, View::translation(zero()), &bound);
+            if d.empty(p) {
+                return Err(());
+            }
+            if old != d.limits() {
+                changed.push(root);
+            }
+        }
+        Ok(changed)
+    }
+}
+
+fn constrain_signed(
+    p: &mut Pool,
+    d: &mut Domain,
+    anchor: Word,
+    cols: &mut Vec<Column>,
+    shifted: &mut [Shifted],
+) {
+    shifted.sort_unstable_by_key(|(k, _)| *k);
+    for target in shifted.chunk_by(|a, b| a.0 == b.0) {
+        if target.len() >= 2 {
+            cols.clear();
+            cols.extend(target.iter().map(|&(_, c)| c));
+            constrain(p, d, anchor, cols);
+        }
     }
 }
 

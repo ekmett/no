@@ -188,6 +188,26 @@ with tempfile.TemporaryDirectory() as tmp:
                                  if 0 < x*(y-1) < 5))
         check(src, expected)
         check(src, expected, "--draw-answers")
+    # Neither scaled difference gives a small window by itself.
+    # The two differences are x*(y-1) and x*(y-1+h). After dividing
+    # by 2 their separation fixes x, then either product fixes y.
+    a, b, h, radius = 300001, 1000003, 1000000, 100000
+    guards = []
+    for offset, term in [(0, "x y"), (h, f"(int_add y {h}) x")]:
+        diff = f"(sub (int_mul {term}) x)"
+        value = a*(b-1+offset)
+        expr = f"(int_add {diff} {diff})" if offset else f"(int_mul 2 {diff})"
+        guards += [f"lt {2*(value-radius)-1} {expr}", f"lt {expr} {2*(value+radius)+1}"]
+    for order in (guards, guards[::-1]):
+        body = " & ".join(order)
+        src = f"p : int -> int -> type = x y => {body}. %query all p _ _."
+        check(src, [f"p {a} {b}"], "--draw-answers")
+        check(src.replace("=>", f"=> ne y {b} &"), ["no_answer"])
+    # Equal numerical offsets on independent second factors cannot
+    # justify the same subtraction.
+    body = " & ".join(guards).replace("int_add y", "int_add z")
+    check(f"p : int -> int -> int -> type = x y z => {body}. %query p _ _ _.",
+          ["unresolved"])
     # Tightening one positive endpoint can make another window finite
     # without changing either sign. The two product bounds force y <= 3.
     # Substituting y = 2 gives a nonintegral x.
