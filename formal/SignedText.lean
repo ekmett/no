@@ -137,7 +137,8 @@ private def args (nat : Array Bool) (xs : List String) : Option (Array Arg) := d
   guard (tail == ["."])
   return result
 
-def parse (source : String) : Option Query := do
+-- Only an enumerator can discharge a request for all answers.
+def parse (source : String) (allowAll : Bool := false) : Option Query := do
   guard (source.utf8ByteSize ≤ 262144)
   let name :: ":" :: ty := tokens source | failure
   guard (constantName name)
@@ -160,7 +161,8 @@ def parse (source : String) : Option Query := do
     rest := tail
     let "&" :: more := tail | break
     rest := more
-  let "." :: "%query" :: rel :: tail := rest | failure
+  let "." :: "%query" :: goal := rest | failure
+  let rel :: tail := if allowAll && goal.head? == some "all" then goal.drop 1 else goal | failure
   guard (name == rel)
   return ⟨name,← args nat tail,atoms⟩
 

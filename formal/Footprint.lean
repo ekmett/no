@@ -110,6 +110,27 @@ theorem runs {a x} (u : Uses a x) {r : Env} (available : fits r x) :
       · exact ⟨s,by simp [run,h],by simpa using len⟩
       · simp [used,units] at eq
 
+/-- Two flows using precisely the same slots leave the same residual,
+    including slots that were already spent when execution started. -/
+theorem Uses.replay {f g x r s} (uf : Uses f x) (ug : Uses g x)
+    (ok : run f r = some s) : run g r = some s := by
+  have available : fits r x := fun i => by have := balance ok uf.path i; omega
+  obtain ⟨t,first,len⟩ := runs uf available
+  obtain rfl := Option.some.inj (first.symm.trans ok)
+  obtain ⟨u,second,len'⟩ := runs ug available
+  have eq : u = t := same (len'.trans len.symm) (fun i =>
+    Nat.add_left_cancel ((balance second ug.path i).trans (balance first uf.path i).symm))
+  rwa [eq] at second
+
+theorem Uses.run_eq {f g x} (uf : Uses f x) (ug : Uses g x) : run f = run g := by
+  funext r
+  cases ok : run f r with
+  | some s => exact (uf.replay ug ok).symm
+  | none =>
+    cases ok' : run g r with
+    | none => rfl
+    | some s => exact ok.symm.trans (ug.replay uf ok')
+
 theorem extract {a r s} (ok : run a r = some s) :
     ∃ x, Uses a x ∧ fits r x := by
   have introMask {f y} {before after : Env} (h : run f before = some after) (u : Uses f y) :
@@ -214,5 +235,6 @@ theorem stack_iff {sig : Signature} {code : List Op} {c : Cell sig.context}
 #print axioms stack_iff
 #print axioms equivalent
 #print axioms runs
+#print axioms Uses.run_eq
 #print axioms extract
 end No.Footprint

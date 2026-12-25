@@ -569,6 +569,9 @@ derivation of the selected value.
 This control stores the whole observed support. Its distribution claim
 covers that finite table. Exhausting a search strategy alone cannot show
 that every LF inhabitant was reachable or certify uniqueness.
+For transparent scalar families with direct bounds, the
+[Lean oracle](formal/README.md#enumerating-bounded-scalar-answers)
+independently enumerates every tuple satisfying the decoded query.
 
 ### Reusing deterministic work
 

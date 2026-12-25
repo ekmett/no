@@ -17,10 +17,12 @@ Run [the demo](demo.sh) from a checkout with Rust, Cargo and Bash.
 ./demo.sh
 ```
 
-The demo leaves evidence, public plans, exact records and a log of the
-transcript-selected 254-bit primes in a fresh directory. Optional
-`./demo.sh --comparison` also produces the fixed-field STARKs. [Proofs](PROOFS.md) specifies each claim. All current proof
-examples use public data. The code is experimental and has no security audit.
+The demo leaves evidence, public plans, exact records and the triangle's
+trace in a fresh directory. [Enable Lean](README.md#start-here)
+to send a synthesized linear application through the same prover.
+`./demo.sh --comparison` adds the fixed-field STARKs.
+[Proofs](PROOFS.md) specifies each claim. All current proof examples use
+public data. The code is experimental and has no security audit.
 
 ## The experiment that connects the project
 
@@ -96,13 +98,15 @@ producer and consumer gates concurrently. The optional [tiled prover](proof/src/
 provides a separate fixed-field comparison on the same plan using public
 boundary values.
 
-The [revision audit](PROOFS.md#checking-changes-across-products) asks a
-different question from proof reuse. Given two checked assignments, can
-we account for the change of a column evaluation at the new field and
-point using just the changes at its inputs? A product uses one operand
-from each endpoint. This preserves the cross term even when both
-operands change. Measure the old values projected by each method alongside
-the cost of traversing both records.
+For two checked assignments under one plan, the
+[prover](PROOFS.md#producing-a-proof-from-two-checked-records) can open
+the current columns by evaluating the previous columns and pulling
+changes back through the tape. Both use the new field and outside point.
+The identity `Δ(xy) = y₀ Δx + x₁ Δy` keeps the cross term even when
+both operands change. [DeltaSweep.lean](formal/DeltaSweep.lean) proves
+equality of all five residual openings at logical wire addresses.
+Nonlinear rows stay committed. Can sparse changes save enough work to
+cover the extra sweep and storage of product operands?
 
 ## Decisions that need evidence
 
@@ -136,17 +140,20 @@ and small elimination of a hidden type. Its propositional interpretation
 rules out closed inhabitants of `void` and `lt 1 0`. An [indexed
 fragment](formal/README.md#natural-quantification) now covers natural
 products and bounded counterexamples.
-[Subject reduction](formal/Preservation.lean) covers the principal
-computation rules in the ungraded object fragment. Next combine arbitrary
-type and term dependencies, account for conversion by normalization and
-extend preservation to resource use and the commuting conversions. The [executable quantitative model](formal/Quantitative.lean)
-derives a usage flow from the evidence and checks the residual.
-[The level correspondence](formal/Lexical.lean) relates its linear slots
-to a model of the stable levels used by the implementation. Next connect
-the serialized proof format to explicit evidence. Check positivity,
-the motives of generated eliminators and
-the trusted quotient equations before extending a consistency argument
-to those features. Relate each implementation rule to that judgment.
+[Subject reduction](formal/Preservation.lean) covers finite sequences
+of beta steps, projections, case selection and unpacking, including
+reductions under binders. [Quantitative preservation](formal/GradedPreservation.lean)
+gives evidence for the reduct with the same goal, grades and residual
+resources for the original open budget. Next combine arbitrary type and
+term dependencies, account for conversion by normalization and relate
+the evaluator and cut commuting conversions to the reduction rules.
+
+[The level correspondence](formal/Lexical.lean) relates the linear
+slots in the [quantitative checker](formal/Quantitative.lean) to a model
+of the stable levels used by the implementation. Check positivity,
+the motives of generated eliminators and the trusted quotient equations
+before extending a consistency argument to those features. Relate each
+implementation rule to that judgment.
 
 **Exit test.** In a specified empty signature derive that closed inhabitants
 of `void` are impossible and show that successful checking implies the
@@ -175,9 +182,12 @@ in a cut. A function `A -> void` alone does not supply that evidence.
 The [standalone LF checker](src/verify.rs) builds independently of the
 solver. Its [explicit graph](LF.md#replaying-compiled-lf-evidence) records
 the term, goal and transitive dependencies. Replay checks the source
-and imports again, then checks the explicit proof directly. Next, connect
-those declarations to a versioned module interface and relate graph replay
-to the declarative judgment. Keep inferred parameters, hole filling,
+and imports again, then checks the explicit proof directly.
+For a nondependent fragment, Lean [decodes the source, graph and
+typing events](formal/EventText.lean) and derives the quantitative
+judgment for that graph. Next, connect the declarations to a versioned
+module interface and relate Rust replay to the declarative judgment
+for the full language. Keep inferred parameters, hole filling,
 renaming and branch heuristics outside the trusted core.
 
 **Exit test.** Replay [transpose](examples/transpose.no), [tensor](examples/tensor.no)
@@ -194,6 +204,13 @@ at the root or mutate a recorded random choice. Keep the random tape and
 frontier separate from deterministic observations. Different addresses
 can describe the same derivation. Different derivations can return the
 same value.
+
+[`--draw-answers`](RELATIONS.md#drawing-distinct-scalar-answers) exhausts
+the paths of a finite scalar query and groups checked successes by
+ground arguments in source order. It samples the resulting keys uniformly
+without replacement. This gives a reference distribution over the
+observed support. Can we sample the same distribution before storing
+the entire table, even when several derivations return one answer?
 
 Use a database interface for semantic reads. [Auth](https://github.com/ekmett/auth/blob/50cf909aa2743ac7647074a350593e734a416065/src/auth.ccm#L61-L166)
 distinguishes a resident object from a verified opening. In
@@ -219,7 +236,11 @@ bounds and exclusions through signed translations and reflections.
 It rebuilds the forest from the current delayed equations. Compare the
 cost of that rebuild with retaining reversible links and relocating
 observers at each union. Both methods must recover the same assignments
-in the original coordinates.
+in the original coordinates. The [factor graph](RELATIONS.md#searching-through-a-shared-coordinate)
+keeps those coordinates available for a different decision. Fixing one
+shared coordinate can split the remaining search into independent groups.
+Compare separator choices by total projection, search and reconstruction
+cost, including [reuse across revisions](RELATIONS.md#reusing-complete-component-answers).
 
 **Exit test.** Compare cold and incremental replay with the same random
 draws. Require identical evidence and live intervals with sufficient fuel.
@@ -248,9 +269,14 @@ as an independent reference.
 
 Two obligations govern the next implementation steps.
 
-- **Checking.** Replace columns indexed by program size with fixed-width
-  events and consistent lookups. Start with the existing linear examples,
-  then add binders, conversion and dependent applications.
+- **Checking.** A [public graph](BACKEND.md#proving-typing-and-linear-usage)
+  fixes the term and the lexical reads in its typing and usage equations.
+  For a [linear application](BACKEND.md#linear-applications-from-the-source-alone),
+  the source alone fixes the plan. The opening chooses a binder of the
+  required type for each argument. The number of arguments and the sum
+  of their power-of-two weights enforce exact use. Both linkers still check
+  every integer equation. Extend the source-only approach to richer terms,
+  conversion and dependent applications.
 - **Projection.** Replace linear replay of the integer vector
   with a binding proof of the same bounded row evaluations. Preserve exact side checks or
   discharge them with their own range proofs. Refine the [sampled oracle theorem](formal/SampledTrace.lean) to the
@@ -265,16 +291,17 @@ general LF computation remains a target.
 
 ### 5. Place work on the right hardware
 
-[Measurements](PERFORMANCE.md) favor keeping small canonical integers in place,
-replaying columns with many large values and keeping large transforms resident. First compare a native CPU build
-against the portable build. Then compare GPU execution of expanded columns,
-materialized boundaries and a tape with only its inputs. Track cold setup,
-round-trip traffic and memory separately. FFT tiling controls peak workspace.
-It does not by itself reduce the total number of field elements committed.
+The [hybrid prover benchmark](PERFORMANCE.md#residual-proofs-on-cpu-and-gpu)
+offloads interpolation, coset shift and evaluation of five columns to
+CUDA. The CPU handles commitments, reverse openings, composition and FRI.
+Each proof must match the CPU reference byte for byte and pass the linked
+and sampled CPU verifiers. On the largest measured table the warm native
+run fell from 296 to 155 ms. Device setup alone took 106–132 ms.
 
-**Exit test.** Obtain a proof accepted by the independent CPU verifier.
-Include interpolation, coset evaluation, commitments, transcript turns,
-FRI and openings. Until then a GPU speedup is a kernel result.
+**Exit test.** Compare the complete prover with more work kept resident,
+including [replay from tape inputs](PERFORMANCE.md#running-the-tape-on-the-gpu).
+Retain the same verification checks and measure cold and warm latency,
+round-trip traffic and peak memory separately.
 
 ### 6. State a separate hiding theorem
 

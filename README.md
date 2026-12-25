@@ -32,8 +32,24 @@ It builds `no`, checks its proof terms with `no-check`, and uses
 for the same integer commitment. A 254-bit prime is selected after
 freezing each record. This experiment discloses the witness.
 The demo prints the location of its outputs. To use an existing Rattle
-build, set `NO=bazel-bin/no NO_CHECK=bazel-bin/no_check`. Optionally set
-`NO_LEAN=formal/.lake/build/bin/no-lean` to check the triangle in Lean.
+build, set `NO=bazel-bin/no NO_CHECK=bazel-bin/no_check`.
+
+With Lean 4.24.0, add the triangle's source check and follow a synthesized
+[linear application](examples/exchange.no) through the AD tape.
+
+```sh
+(cd formal && lake build no-lean)
+NO_LEAN=formal/.lake/build/bin/no-lean ./demo.sh
+```
+
+The goal gives a function two inputs of the same type. Either order
+works if both are used exactly once. `no-check` replays the particular
+term and Lean checks its [typing events](BACKEND.md#fixed-width-events).
+The [arithmetic plan](BACKEND.md#linear-applications-from-the-source-alone)
+comes from the source alone. The compact opening reveals which order
+the term chose. The tape reconstructs 20 witness values from 12 and
+leaves 9 of 17 equations in the proof trace. Lean checks all 17 over
+the integers.
 
 The [research program](RESEARCH.md) explains how these pieces connect,
 which tradeoffs remain open and how to test them. The [proof guide](PROOFS.md)

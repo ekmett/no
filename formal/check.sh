@@ -7,11 +7,12 @@ files=(
   Descent.lean Totality.lean RuleTree.lean RuleGround.lean RuleReplay.lean HoasUsage.lean Hoas.lean Adequacy.lean Checker.lean Usage.lean
   Quantitative.lean Modal.lean Chu.lean Levels.lean Lexical.lean Explicit.lean CoreText.lean
   ArithmeticLink.lean ArithmeticText.lean Units.lean Multiplicity.lean GradeSets.lean
-  Preservation.lean Index.lean Indexed.lean IndexedUsage.lean Find.lean Counterexample.lean
+  Tracked.lean Preservation.lean GradedSubstitution.lean GradedPreservation.lean
+  Index.lean Indexed.lean IndexedUsage.lean Find.lean Counterexample.lean
   Postfix.lean Footprint.lean CheckEvents.lean EventText.lean UseCount.lean EventTyping.lean EventProof.lean ReadMask.lean Spine.lean
   Separator.lean Stack.lean Selector.lean StackAir.lean StackSignals.lean
   Compact.lean TermLink.lean LinkedText.lean Counters.lean Projection.lean Replay.lean DynamicReplay.lean Bridge.lean
-  Montgomery.lean Proth.lean PrimeCheck.lean CandidateMask.lean Candidates.lean Signed.lean SignedPlan.lean SignedText.lean
+  Montgomery.lean Proth.lean PrimeCheck.lean CandidateMask.lean Candidates.lean Signed.lean SignedPlan.lean SignedText.lean AnswerSupport.lean
   Limbs.lean Borrow.lean Polynomial.lean Composition.lean Opening.lean Wiring.lean AffineTape.lean
   AffineView.lean BoundaryPlan.lean DeltaTape.lean BoundaryText.lean Residual.lean ResidualSweep.lean DeltaSweep.lean LiveTape.lean Streaming.lean Air.lean Record.lean Compare.lean CompareLink.lean CompareText.lean
   Encoding.lean Lowering.lean Triangle.lean Link.lean Fingerprint.lean Mask.lean Fri.lean

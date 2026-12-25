@@ -7,7 +7,7 @@ import CoverageText
 import RuleReplay
 import CoreText
 import CompareText
-import SignedText
+import AnswerSupport
 import Candidates
 
 private def run : List String → IO UInt32
@@ -73,6 +73,14 @@ def main (args : List String) : IO UInt32 := do
       return 0
     IO.eprintln "rejected LF events"
     return 1
+  if let ["--answer-support", source] := args then
+    match No.AnswerSupport.lines (← IO.FS.readFile source) with
+    | some [] => IO.println "no_answer"
+    | some keys => for key in keys do IO.println key
+    | none =>
+      IO.eprintln "invalid scalar source, missing bound or enumeration too large"
+      return 1
+    return 0
   if let ["--signed-plan", width, source] := args then
     if let some text := No.SignedText.planText width (← IO.FS.readFile source) then
       IO.print text
@@ -193,7 +201,7 @@ def main (args : List String) : IO UInt32 := do
   if args.isEmpty || args.length % 2 != 0 then
     IO.eprintln "spine: no-lean --spine-plan SOURCE | no-lean --spine-values DAG SOURCE | no-lean --link-spine SOURCE PLAN RECORD"
     IO.eprintln "events: no-lean --event-plan DAG SOURCE | no-lean --event-values ROWS DAG SOURCE | no-lean --link-events DAG SOURCE PLAN RECORD"
-    IO.eprintln "signed: no-lean --signed-plan BITS SOURCE | no-lean --signed-values BITS SOURCE ANSWER | no-lean --link-signed BITS SOURCE RING RECORD"
+    IO.eprintln "signed: no-lean --answer-support SOURCE | no-lean --signed-plan BITS SOURCE | no-lean --signed-values BITS SOURCE ANSWER | no-lean --link-signed BITS SOURCE RING RECORD"
     IO.eprintln "usage: no-lean --verify-events ROWS DAG SOURCE | no-lean PLAN RECORD [PLAN RECORD ...] | no-lean --candidates DIGESTS | no-lean --ring-plan PLAN | no-lean --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD | no-lean --ring-values PLAN RECORD | no-lean --core GRAPH | no-lean --link-term GRAPH PLAN CODE | no-lean --link-relation GRAPH SOURCE PLAN RECORD | no-lean --relation SOURCE PLAN RECORD | no-lean --relation-values SOURCE PLAN ANSWER | no-lean (--sudoku|--board) CLUES GRID | no-lean (--coverage|--output-coverage) MATRIX | no-lean --rule-tree PLAN [INPUT]"
     return 2
   run args

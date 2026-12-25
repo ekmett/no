@@ -61,8 +61,8 @@ type abstraction, specialization and conversion. Beta, both projections,
 case analysis and both forms of unpacking preserve types under all
 term constructors. After any finite sequence, an accepted certificate
 has an accepted reduct at the same type. This is an existence theorem.
-Cut commuting conversions, termination, resource preservation and
-correspondence to the evaluator remain open.
+Cut commuting conversions, termination and correspondence to the
+evaluator remain open.
 
 [Usage.lean](Usage.lean) projects the resource side of a derivation onto
 linear reads, sequencing, additive choice, binders and argument checks.
@@ -74,6 +74,19 @@ unrestricted arguments with an empty outer budget. [Quantitative.lean](Quantitat
 flow from the checked certificate. It verifies residual balance and
 rules out every closed certificate for `void`. This executable model
 works on Lean data.
+
+[Tracked.lean](Tracked.lean) gives induction rules equivalent to checking
+an explicit certificate and computing its flow. [GradedSubstitution.lean](GradedSubstitution.lean)
+proves capture-avoiding substitution at all three grades. For a linear
+binder, replacing its read adds the argument's footprint once on each
+path. Erased arguments still type-check. Unrestricted arguments require
+an empty footprint. [GradedPreservation.lean](GradedPreservation.lean)
+lifts the principal reductions to the quantitative checker. From an
+accepted certificate and any finite sequence on its erasure, `recheck`
+gives a certificate for the resulting term with the original type and
+exact residual. One certificate works for every starting budget,
+including partially spent budgets. This does not construct a reducer or
+prove that the Rust evaluator follows those steps.
 
 [Levels.lean](Levels.lean) relates the slot budget to the LF checker's
 set of live lexical levels. It represents a set canonically by a descending
@@ -489,6 +502,32 @@ the decoded integer statement. The link checks the latter directly.
 The [cross-checks](../tests/signed.py) test agreement with Rust LF
 elaboration and replay. Equivalence of the two source readers remains open.
 
+### Enumerating bounded scalar answers
+
+`no-lean --answer-support SOURCE` uses the same reader for a single
+`%query` or `%query all`. It prints every satisfying tuple in source
+order, or `no_answer` for the empty set. For example, running it on
+[pythagoras.no](../examples/pythagoras.no) gives `triple 7 24 25` and
+`triple 15 20 25`. No search trace or arithmetic plan is an input.
+
+A literal pins a coordinate. For each variable's first occurrence,
+the reader looks for a direct upper bound against a literal and, for
+`int`, a lower bound too. It uses the first comparison on each side,
+including negated comparisons. A natural lower bound defaults to zero.
+Repeated coordinates use the same interval and must agree in the final
+tuple. The command rejects missing bounds and products above 65,536
+cells, counting the arity times the interval sizes with each size at
+least one. Integer arithmetic is exact throughout.
+
+[AnswerSupport.lean](AnswerSupport.lean) proves that on success, each
+tuple occurs exactly once if it satisfies `SignedText.Statement` and
+never otherwise. Projecting away private coordinates keeps a key exactly
+when it has some completion. [Tests](../tests/answer_support.py) replay
+the resulting judgments with `no-check` and compare the projected set
+with weighted [answer draws](../RELATIONS.md#drawing-distinct-scalar-answers).
+In one example 42 completions give 14 keys. The proof concerns the
+decoded statement. Completeness of Rust search remains open.
+
 ### Executable term checker
 
 The same binary accepts `NO-TERM-1` and the corresponding instruction
@@ -676,6 +715,9 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Stlc.Of.open_iff and open_preservation](StlcUsage.lean) | The open checker consumes exactly the free occurrences. Preservation returns a certificate with the same residual. | [Linear STLC](../examples/linear-stlc.no) |
 | [No.Stlc.total, total_linear and unique](Stlc.lean) | Derivation-directed preservation in the STLC model and determinism of evaluation. | [Language semantics](../TWELF.md) |
 | [No.Skew.lookup_iff and capture](Skew.lean) | Skew-tree lookup agrees with a flat environment and quotation increases the index by the number of intervening binders. The model abstracts arena allocation and uses mathematical sizes. | [NbE environments](../src/core/nbe.rs) |
+| [No.Quantitative.tracked_iff](Tracked.lean) | A tracked derivation exists exactly for the flow computed from some checked certificate erasing to the term. | [Quantitative checker](Quantitative.lean) |
+| [No.Quantitative.Tracked.subst](GradedSubstitution.lean) | Capture-avoiding substitution at every argument grade preserves the redex's linear footprint. | [Substitution](Core.lean) |
+| [No.Quantitative.same_verifier and recheck](GradedPreservation.lean) | A finite sequence of principal reductions preserves the entire budget-to-residual function of an accepted certificate. | [Quantitative checker](Quantitative.lean) |
 | [No.Core.preserve and recheck](Preservation.lean) | An ungraded certificate retains its type through finite sequences of principal reductions under all term constructors. | [Object checker](Checker.lean) |
 | [No.Multiplicity.specializes and compose_iff](Multiplicity.lean) | Successful universal checks specialize at every assignment. Composition scales its input grade by the two argument grades. | [Concrete instances](../tests/multiplicity.py) |
 | [No.Explicit.text_sound and reject_void](CoreText.lean) | Every accepted text has checked evidence of its decoded goal and a closed residual. No such text can have decoded goal `void`. | [Graph tests](../tests/core.py) |
@@ -692,6 +734,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Projection.residual_bound](Projection.lean) | Bounded unsigned wires give signed equality, sum and product residuals of the stated sizes. | [Projection bounds](../SOUNDNESS.md) |
 | [No.SignedPlan.compile_iff, ring_iff and accepted](SignedPlan.lean) | The widened record enforces the original signed ranges, equations and unique auxiliary values. | [Signed lowering](SignedText.lean) |
 | [No.SignedText.link_iff and text_evidence](SignedText.lean) | The linked ring record recovers arguments satisfying the decoded signed query. | [Signed examples](../tests/signed.py) |
+| [No.AnswerSupport.exact, projected and output](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/field.rs) |
 | [No.Lowering.compile_iff](Lowering.lean) | The emitted gate plan and resolved scalar clauses have the same bounded assignments. | [Clause expansion](../src/air.rs) |
 | [No.Index.instantiate](Index.lean) | Instantiating an indexed proposition substitutes the actual natural into its meaning. | [Substitution](../src/core/lf.rs) |

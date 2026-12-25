@@ -55,21 +55,23 @@ printf '%s\n' "$root" > "$out/root"
 cut -d' ' -f1-5 "$out/opening.log"
 "$NO_REPLAY" --boundary "$out/triangle.air" "$out/first.values" > "$out/triangle.boundary"
 
-echo "4. Prove the same integer commitment with two trace layouts"
-opening=("$root" "$out/triangle.air" "$out/triangle.boundary" "$out/nonce")
 prove_layout() {
-  local layout=$1
-  shift
-  local proof="$out/$layout.fri" statement="$out/$layout.statement"
-  echo "$layout"
+  local name=$1 root=$2 plan=$3 record=$4 nonce=$5
+  shift 5
+  local opening=("$root" "$plan" "$record" "$nonce")
+  local proof="$out/$name.fri" statement="$out/$name.statement"
+  echo "Proving $name"
   "$NO_REPLAY" --prove-fri --stats "$@" "${opening[@]}" "$proof" > "$statement"
   local public
   public=$(cat "$statement")
   "$NO_REPLAY" --verify-fri "$root" "$public" "$proof"
   "$NO_REPLAY" --verify-projection "${opening[@]}" "$public" "$proof"
 }
-prove_layout expanded --expanded
-prove_layout residual
+
+echo "4. Prove the same integer commitment with two trace layouts"
+triangle=("$root" "$out/triangle.air" "$out/triangle.boundary" "$out/nonce")
+prove_layout expanded "${triangle[@]}" --expanded
+prove_layout residual "${triangle[@]}"
 
 # A different valid checkpoint assignment for the very same public plan.
 cat "$out/first.values" > "$out/revisions.values"
@@ -79,6 +81,26 @@ awk '{printf "%s %s %s %s", $1, $2, $3, $4; for (i=5;i<=NF;i++) if ($i ~ /^(gate
 "$NO_REPLAY" --audit-padding 4 "$out/triangle.air" "$out/first.values" > "$out/padding.log"
 tail -1 "$out/padding.log"
 echo "Both layouts checked against the same compact opening. This is public replay."
+
+if [[ -n ${NO_LEAN:-} ]]; then
+  echo "5. Check a linear application and prove its goal on the AD tape"
+  exchange=examples/exchange.no
+  "$NO_LEAN" --spine-plan "$exchange" > "$out/exchange.air"
+  "$NO" --proof "$exchange" > "$out/exchange.proof"
+  cat "$exchange" "$out/exchange.proof"
+  "$NO_CHECK" --compile-proof "$out/exchange.proof" "$exchange" > "$out/exchange.dag"
+  "$NO_CHECK" --verify-proof "$out/exchange.dag" "$exchange"
+  "$NO_CHECK" --events "$out/exchange.dag" "$exchange" > "$out/exchange.events"
+  "$NO_LEAN" --verify-events "$out/exchange.events" "$out/exchange.dag" "$exchange"
+
+  "$NO_LEAN" --spine-values "$out/exchange.dag" "$exchange" > "$out/exchange.values"
+  "$NO_REPLAY" --boundary "$out/exchange.air" "$out/exchange.values" > "$out/exchange.boundary"
+  exchange_root=$("$NO_REPLAY" --commit "$out/exchange.air" "$out/exchange.boundary" "$out/exchange.nonce")
+  printf '%s\n' "$exchange_root" > "$out/exchange.root"
+  prove_layout exchange "$exchange_root" "$out/exchange.air" "$out/exchange.boundary" "$out/exchange.nonce"
+  "$NO_LEAN" --link-spine "$exchange" "$out/exchange.air" "$out/exchange.boundary"
+  echo "The opening reveals the argument order. Lean checked every integer equation."
+fi
 
 if ! "$compare"; then exit 0; fi
 echo "Optional comparison using fixed Goldilocks and public links"
@@ -90,7 +112,6 @@ fi
 "$NO" --term-witness "$out/swap.proof" "$goal" |
   "$NO_PROOF" prove-term "$out/swap.air" "$out/swap.stark"
 "$NO_PROOF" verify-term "$out/swap.air" "$out/swap.stark"
-
 
 "$NO_PROOF" prove-tiles "$out/triangle.air" "$out/triangle.tiles" < "$out/first.values"
 "$NO_PROOF" verify-tiles "$out/triangle.air" "$out/triangle.tiles"
