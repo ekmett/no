@@ -1,5 +1,5 @@
 import ExactSweep
-import PlanText
+import PlanLayout
 
 /- The decoder and the opening scan guarantee a logical schedule
    before any allocation. A generated input is always defined strictly

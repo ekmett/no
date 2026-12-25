@@ -1,6 +1,6 @@
 import LimbOrder
 import ExactSweep
-import PlanText
+import PlanLayout
 
 /- Exact arithmetic in proof/src/record.rs. A wire has n little-endian
    16-bit digits. Keep the active 2*n scratch cells. Multiplication adds

@@ -1092,8 +1092,9 @@ Ordinary event signatures still require opaque declarations. The
 One checks the original caller with `make` opaque. The other checks
 the body independently at the declared type. [DefinitionSource.lean](DefinitionSource.lean)
 compares all three token streams and reads the body under its actual
-binder names. [EventText.lean](EventText.lean) checks a unique `def`
-node, its declaration and earlier body address. Both its body and
+binder names. The [graph reader](EventText.lean) records the rows
+for that declaration. [DefinitionGraph.lean](DefinitionGraph.lean)
+requires a unique `def` node with an earlier body address. Both its body and
 the root of the real graph must expand to the linked terms.
 The body must be closed and refer only to earlier declarations.
 
@@ -2092,7 +2093,8 @@ exercise altered input rows and changed operand order.
 [InputCharge.lean](InputCharge.lean) separates the emitted
 `%inputs` suffix from the checked claim. The [LF lexer](LFSyntax.lean)
 recognizes a directive at the start of a file or after a period.
-`whole` locates that boundary in the complete generated certificate
+[LFFields.lean](LFFields.lean) recovers the printed fields and leaves
+the following directive intact. `whole` locates that boundary in the complete generated certificate
 using the parsed family name. `complete` recovers the original
 private values in input order from the tokens after the claim.
 `checked` locates the first period and reads the input count from
@@ -2142,8 +2144,8 @@ any new allocation. The comparison rejects any wrong length, sign,
 origin value or pin, even when two distinct variables share a value.
 
 [SignedSource.lean](SignedSource.lean) derives the comparison
-domains from the source declaration. The [lexer](LFSyntax.lean)
-keeps a minus sign separate from a following digit. An unsigned
+domains from the source declaration. [LFBoundary.lean](LFBoundary.lean)
+proves that the lexer separates a minus sign from a following digit. An unsigned
 literal in a family expression is therefore nonnegative. Each
 operand has the declared sort, including inserted widenings.
 Natural addition and multiplication preserve nonnegativity.
@@ -4539,7 +4541,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.FusedSweep.value and total_eq](FusedSweep.lean) | Changed products use an affine correction at the old and new endpoints. A single reverse pass gives the weighted current column in either layout. Unchanged outputs stay at the boundary, and aliased operands accumulate both contributions. | [Sparse product updates](../PROOFS.md#producing-a-proof-from-two-checked-records) |
 | [No.DeltaSweep.transport and streamed_opening](DeltaSweep.lean) | For two checked records, the previous opening plus the live change gives the current residual interpolant in every column. Both use the same field, roots and outside point. | [Two-endpoint proof producer](../PROOFS.md#producing-a-proof-from-two-checked-records) |
 | [No.RecordLimbs.exact, order_eq and gate_eq](RecordLimbs.lean) | Delayed carry in 64-bit cells and high-digit-first comparisons implement all six exact gates for every decoded width and checked scratch schedule. | [Integer reconstruction](../proof/src/tape/slot_tests.rs) |
-| [No.RecordLimbs.Scratch.capacity, read_copy and run_eq](RecordLimbs.lean) | Every checked scratch slice fits the allocated buffer. A copy changes just one word. Flat replay returns exactly the digits of the reference outputs. | [Decoded dimensions](PlanText.lean) and [Rust scratch](../proof/src/tape/boundary.rs) |
+| [No.RecordLimbs.Scratch.capacity, read_copy and run_eq](RecordLimbs.lean) | Every checked scratch slice fits the allocated buffer. A copy changes just one word. Flat replay returns exactly the digits of the reference outputs. | [Decoded dimensions](PlanLayout.lean) and [Rust scratch](../proof/src/tape/boundary.rs) |
 | [No.RecordLimbs.Inputs.ordered, bounds, from_full and No.RecordLimbs.replay_iff](RecordInputs.lean) | Literal, supplied and cut offsets form distinct consecutive ranges within their buffers. Both packed layouts recover the full record on every retained wire. | [Rust input addresses](../proof/src/tape.rs) and [offset comparison](SlotCases.lean) |
 | [No.RecordLimbs.Inputs.valid_iff, flat_unique and pending_iff](RecordInputs.lean) | At every positive stride, a checked raw buffer determines exactly one vector of supplied words and the same table as packing those words. | [Pending boundary](../proof/src/tape/boundary.rs) |
 | [No.ExactSweep.scheduled_inputs](PlanSchedule.lean) and [No.ExactAllocation.checked, peak and minimum](ExactAllocation.lean) | The allocator generates safe minimum-size scratch for every decoded plan at the fixed gate and publication orders. | [Rust allocation](../proof/src/tape/boundary.rs) and [slot comparison](SlotCases.lean) |

@@ -1,6 +1,6 @@
 import Relabel
 import FreeList
-import PlanText
+import PlanLayout
 
 /- The field allocator in Tape::compile. Its clock is the original
    gate index. Comparisons that have no arithmetic row start and end

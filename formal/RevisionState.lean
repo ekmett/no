@@ -1,5 +1,5 @@
 import RevisionArena
-import PlanText
+import PlanLayout
 
 /- A session stores one checked declaration bank after a success.
    A failed parse or verification retains that exact bank. -/

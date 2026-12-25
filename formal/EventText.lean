@@ -857,102 +857,38 @@ private theorem location_iff {cells : Array Cell} {slot i t indexed} :
   intro c hit _
   exact (Array.getElem?_eq_some_iff.mp hit).choose
 
-private def residualNode (cells : Array Cell) (slot : Nat) : Option (Option Nat) := do
-  match locations cells slot with
-  | [] => return none
-  | [i] =>
-    let [_,body] := (← cells[i]?).refs | failure
-    guard (0 < body ∧ body ≤ i)
-    return some body
-  | _ => failure
+-- Declaration rows and their references share the exact ordinary
+-- graph decoder. Keep the private cells opaque to consumers. Positions
+-- index zero-based rows, while graph addresses start at one.
+structure DeclarationRows where
+  graph : Graph
+  positions : List Nat
+  refs : Nat → Option (List Nat)
 
--- A preserved occurrence requires the definition and both its prior
--- references. A graph after reduction may omit the declaration exactly
--- when no occurrence remains. Addresses are local to this graph.
-def readResidual (s : Header) (name : String) (slot : Nat) (text : String) :
-    Option (Graph × Option Nat) := do
+def readDeclarationRows (s : Header) (name : String) (slot : Nat) (text : String) :
+    Option DeclarationRows := do
   let (declared,_) ← s.objects[slot]?
   guard (declared = name ∧ (s.objects.map Prod.fst).count name = 1)
   let (cells,t,indexed) ← readCells s text (definitionCell name slot)
-  return (project cells t indexed,← residualNode cells slot)
+  return ⟨project cells t indexed,locations cells slot,fun i => cells[i]?.map Cell.refs⟩
 
-private theorem residual_parsed {s name slot dag g node}
-    (ok : readResidual s name slot dag = some (g,node)) :
+private theorem declaration_parsed {s name slot dag rows}
+    (ok : readDeclarationRows s name slot dag = some rows) :
     (∃ ty, s.objects[slot]? = some (name,ty)) ∧ ∃ cells t indexed,
       readCells s dag (definitionCell name slot) = some (cells,t,indexed) ∧
-      g = project cells t indexed ∧ residualNode cells slot = some node := by
-  simp only [readResidual,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
-  obtain ⟨⟨who,ty⟩,atSlot,_,same,⟨cells,t,indexed⟩,ready,_,hit,eq⟩ := ok
+      rows = ⟨project cells t indexed,locations cells slot,fun i => cells[i]?.map Cell.refs⟩ := by
+  simp only [readDeclarationRows,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
+  obtain ⟨⟨who,ty⟩,atSlot,_,same,⟨cells,t,indexed⟩,ready,eq⟩ := ok
   have nameEq : who = name := by simp [guard] at same; exact same.1
-  obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj eq)
   subst who
-  exact ⟨⟨ty,atSlot⟩,cells,t,indexed,ready,rfl,hit⟩
+  exact ⟨⟨ty,atSlot⟩,cells,t,indexed,ready,(Option.some.inj eq).symm⟩
 
-def readDefinition (s : Header) (name : String) (slot : Nat) (text : String) :
-    Option (Graph × Nat) := do
-  let (g,some k) ← readResidual s name slot text | failure
-  return (g,k)
-
-theorem readDefinition_iff {s name slot dag g body} :
-    readDefinition s name slot dag = some (g,body) ↔
-      readResidual s name slot dag = some (g,some body) := by
-  unfold readDefinition
-  cases readResidual s name slot dag with
-  | none => simp
-  | some x =>
-    obtain ⟨g',_|k⟩ := x <;> simp
-
-theorem readResidual_absent {s name slot dag g}
-    (ok : readResidual s name slot dag = some (g,none)) :
-    ∀ j, g.code j ≠ some (.global slot) := by
-  obtain ⟨_,cells,t,indexed,_,rfl,rest⟩ := residual_parsed ok
-  unfold residualNode at rest
-  split at rest <;> try contradiction
-  · rename_i empty
-    rintro (_|i) hit
-    · contradiction
-    · have mem := location_iff.mpr hit
-      simp [empty] at mem
-  · obtain ⟨_,_,eq⟩ := Option.bind_eq_some_iff.mp rest
-    split at eq <;> try contradiction
-    obtain ⟨_,_,eq⟩ := Option.bind_eq_some_iff.mp eq
-    simp at eq
-
-theorem readDefinition_unique {s name slot dag g body}
-    (ok : readDefinition s name slot dag = some (g,body)) :
-    (∃ ty, s.objects[slot]? = some (name,ty)) ∧
-    ∃ i, g.code i = some (.global slot) ∧ 0 < body ∧ body < i ∧
-      ∀ j, g.code j = some (.global slot) → j = i := by
-  obtain ⟨declared,cells,t,indexed,_,rfl,rest⟩ := residual_parsed (readDefinition_iff.mp ok)
-  refine ⟨declared,?_⟩
-  unfold residualNode at rest
-  split at rest <;> try contradiction
-  next => simp at rest
-  next i one =>
-    obtain ⟨c,_,rest⟩ := Option.bind_eq_some_iff.mp rest
-    split at rest <;> try contradiction
-    next a b refs =>
-      obtain ⟨_,prior,done⟩ := Option.bind_eq_some_iff.mp rest
-      obtain rfl := Option.some.inj (Option.some.inj done)
-      have bounds : 0 < b ∧ b ≤ i := by simpa [guard] using prior
-      refine ⟨i+1,location_iff.mp (by simp [one]),bounds.1,Nat.lt_succ_of_le bounds.2,?_⟩
-      intro j hit
-      cases j with
-      | zero => contradiction
-      | succ j =>
-        have found := location_iff.mpr hit
-        rw [one,List.mem_singleton] at found
-        exact congrArg Nat.succ found
-
-theorem readDefinition_slot {s name slot dag g body}
-    (ok : readDefinition s name slot dag = some (g,body)) :
-    (∃ ty, s.objects[slot]? = some (name,ty)) ∧
-    ∃ i, g.code i = some (.global slot) ∧ 0 < body ∧ body < i := by
-  obtain ⟨declared,i,code,pos,earlier,_⟩ := readDefinition_unique ok
-  exact ⟨declared,i,code,pos,earlier⟩
-
-#print axioms readDefinition_unique
-#print axioms readDefinition_slot
+theorem declaration_positions {s name slot dag rows}
+    (ok : readDeclarationRows s name slot dag = some rows) :
+    (∃ ty, s.objects[slot]? = some (name,ty)) ∧ rows.graph.code 0 = none ∧
+      ∀ i, i ∈ rows.positions ↔ rows.graph.code (i+1) = some (.global slot) := by
+  obtain ⟨declared,cells,t,indexed,_,rfl⟩ := declaration_parsed ok
+  exact ⟨declared,rfl,fun _ => location_iff⟩
 
 -- Term descent includes the argument of an application even when it
 -- denotes a type or index. A global's declaration is never a subterm.
@@ -1338,32 +1274,23 @@ private theorem read_registered {s g text i p} (ok : readGraph s text = some g)
   obtain ⟨⟨cells,t,flag⟩,parsed,rfl⟩ := Option.map_eq_some_iff.mp ok
   exact project_registered (cells_ranked parsed).1 hit
 
--- Separate readings of one signature cannot disagree at the same
--- projected slot, even if the graph addresses differ.
-theorem same_residual_projection {s text g i p name slot dag out node j q}
-    (input : readGraph s text = some g) (lhs : g.projection i = some p)
-    (output : readResidual s name slot dag = some (out,node))
-    (rhs : out.projection j = some q) (same : p.slot = q.slot) : p = q := by
-  obtain ⟨_,cells,t,indexed,checked,rfl,_⟩ := residual_parsed output
-  exact Registered.unique (read_registered input lhs).2
-    (project_registered (cells_ranked_by checked definition_descends).1 rhs).2 same
-
-#print axioms same_residual_projection
-
-theorem residual_projection {s name slot dag g node i p}
-    (ok : readResidual s name slot dag = some (g,node))
-    (hit : g.projection i = some p) :
-    s.objects.length ≤ p.slot ∧
-      (s.objects ++ s.projections)[p.slot]? = some (p.owner.operatorName p.mode,p.form) := by
-  obtain ⟨_,cells,t,indexed,checked,rfl,_⟩ := residual_parsed ok
-  have valid := (cells_ranked_by checked definition_descends).1
-  obtain ⟨_,_,j,index,saved⟩ := project_registered valid hit
+-- Both decoders retain the selector picked from this same signature.
+theorem declaration_projection {s name slot dag rows j q}
+    (ok : readDeclarationRows s name slot dag = some rows)
+    (hit : rows.graph.projection j = some q) :
+    (s.objects.length ≤ q.slot ∧
+      (s.objects ++ s.projections)[q.slot]? = some (q.owner.operatorName q.mode,q.form)) ∧
+    ∀ {text g i p}, readGraph s text = some g → g.projection i = some p → p.slot = q.slot → p = q := by
+  obtain ⟨_,cells,t,indexed,checked,rfl⟩ := declaration_parsed ok
+  have reg := (project_registered (cells_ranked_by checked definition_descends).1 hit).2
+  refine ⟨?_,fun input found => Registered.unique (read_registered input found).2 reg⟩
+  obtain ⟨_,i,index,saved⟩ := reg
   refine ⟨by omega,?_⟩
   rw [List.getElem?_append_right (by omega),index]
   simpa using saved
 
-#print axioms readResidual_absent
-#print axioms residual_projection
+#print axioms declaration_positions
+#print axioms declaration_projection
 
 -- A projected operator references the exact generated declaration of
 -- a source block. Its slot follows the original source globals and
