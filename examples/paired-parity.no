@@ -41,7 +41,4 @@ rightStep : {0 n : length} -> {0 p : path n} -> {0 c : clock} -> {0 s : side} ->
 %terminates P (left P _ _) (right _ P _).
 %freeze length path clock side left right.
 %query left _ (step (step stop)) (tick (tick idle)) _.
-
-# The pause leaves part of the path unexamined. Give the length
-# arguments to both steps so the search can return a ground proof.
-%query left _ (step {more zero} (step {zero} stop)) (tick (pause idle)) _.
+%query left _ (step (step stop)) (tick (pause idle)) _.

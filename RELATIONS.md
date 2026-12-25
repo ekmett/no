@@ -46,6 +46,16 @@ with `branch {tip} {tip}`. A complete positional argument list also
 works, as in `branch tip tip (leaf red) (leaf blue)`. A named explicit
 parameter still needs an argument at quantity zero.
 
+The declared result of a nested constructor can force an erased
+index even when the chosen rule accepts any inhabitant of its domain.
+For example, `stop : path zero` supplies the omitted index in
+`step stop` when `step : {0 n : length} -> path n -> path (more n)`.
+Search records the equation at that occurrence, and carries it through
+later choices. It descends only through matching free constructors.
+The LF checker compares committed arguments by conversion, so a clause
+can retain a visible alias for `zero`. An index used only under a
+constant function remains undetermined unless another equation fixes it.
+
 Omission applies at the query head and at fields with a known first-order
 domain. If the domain depends on an earlier argument, search checks
 that argument when it needs to determine the domain's shape. A list

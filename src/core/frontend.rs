@@ -136,6 +136,14 @@ pub struct Clause {
     pub nodes: Vec<Term>,
     pub line: usize,
 }
+#[derive(Clone, Copy)]
+pub enum FieldConstraint {
+    // Element sorts use the list and scalar comparison path.
+    Element(Id, Id),
+    // An erased LF coordinate forced by two matching family applications.
+    Index(Id, Id),
+}
+
 pub struct Query {
     pub bindings: Vec<(String, Id)>,
     pub setup: Vec<Id>,
@@ -146,7 +154,7 @@ pub struct Query {
     // saturated LF pattern may additionally contain inferred indices.
     pattern: Option<Vec<Term>>,
     lists: Vec<Id>,
-    fields: Vec<(Id, Id)>,
+    fields: Vec<FieldConstraint>,
     delayed: Option<Box<delayed::Delayed>>,
     pub(crate) scope: Scope,
     computed: computed::Operands,
@@ -740,7 +748,7 @@ impl Query {
         self.pattern.as_deref().unwrap_or(&self.nodes)
     }
 
-    pub fn inferred_fields(&self) -> &[(Id, Id)] {
+    pub fn inferred_fields(&self) -> &[FieldConstraint] {
         &self.fields
     }
 

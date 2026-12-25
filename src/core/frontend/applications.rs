@@ -1,7 +1,10 @@
 //! Align surface applications with elaborated LF spines. The same
 //! declaration determines both where search inserts a fresh index and
 //! where reconstruction must put braces around its value.
-use super::{Binder, Frame, HashMap, HashSet, HeadIndex, Id, Kernel, Node, Program, Query, Term};
+use super::{
+    Binder, FieldConstraint, Frame, HashMap, HashSet, HeadIndex, Id, Kernel, Node, Program, Query,
+    Term,
+};
 use crate::lf::{MAX_CHECK_DEPTH, NAT, TYPE};
 use crate::scope::{visible, Scope};
 use crate::usage::Qty;
@@ -40,6 +43,7 @@ struct Signature {
     domains: Vec<Element>,
     value: Element,
     natural: bool,
+    rigid: bool,
 }
 
 #[derive(Default)]
@@ -52,7 +56,10 @@ impl Signatures {
                 return Ok(&[]);
             };
             let mut ty = k.constant_type(head);
-            let mut sig = Signature::default();
+            let mut sig = Signature {
+                rigid: k.rigid_head(head).is_some(),
+                ..Signature::default()
+            };
             loop {
                 ty = k.whnf(ty)?;
                 let Node::Pi(_, domain, body, binder) = k.node(ty) else {
@@ -130,6 +137,7 @@ pub(super) struct Expansions {
     demands: Vec<Demand>,
     lists: Vec<Id>,
     inferred: Vec<(Id, usize, Field)>,
+    indices: Vec<(Id, usize, Field)>,
     pub(super) neutral: Vec<Id>,
     pub(super) conflict: bool,
 }
@@ -159,6 +167,7 @@ impl Frame<'_> {
             scope,
             prefix: HashMap::new(),
             parameters: HashMap::new(),
+            erased: HashSet::new(),
             conditional: claim.is_some(),
             actual: claim
                 .map(|id| HashMap::from([(root, id)]))
@@ -185,6 +194,7 @@ struct Projection<'a, 'b> {
     scope: &'a Scope,
     prefix: HashMap<Id, Prior>,
     parameters: HashMap<Id, (Id, usize)>,
+    erased: HashSet<Id>,
     conditional: bool,
     actual: HashMap<Id, Id>,
     observed: HashMap<(Id, usize), Id>,
@@ -530,10 +540,73 @@ impl Projection<'_, '_> {
         }
     }
 
+    // Keep caller coordinates and visible names, even when unfolding
+    // a name would expose a private constant in its defining module.
+    fn record_index(&mut self, marker: Id, value: Id) -> Result<bool, String> {
+        if !self.erased.contains(&marker) {
+            return Ok(false);
+        }
+        let Some(field) = self.field(value, 0)? else {
+            return Ok(false);
+        };
+        let (slot, i) = self.parameters[&marker];
+        self.result.indices.push((slot, i, field));
+        Ok(true)
+    }
+
+    // A checked child with result F actual inhabits F expected only
+    // when their indices agree. Descend through common free constructor
+    // heads. Flexible applications and unsolved computations stay opaque.
+    fn index_equations(&mut self, actual: Id, expected: Id) -> Result<(), String> {
+        let mut pairs = vec![(actual, expected)];
+        while let Some((left, right)) = pairs.pop() {
+            self.k.tick()?;
+            if left == right || self.k.fixed_under(left, 0) && self.k.fixed_under(right, 0) {
+                continue;
+            }
+            if self.record_index(left, right)? || self.record_index(right, left)? {
+                continue;
+            }
+            let x = self.k.whnf(left)?;
+            let y = self.k.whnf(right)?;
+            if (left, right) != (x, y) {
+                pairs.push((x, y));
+                continue;
+            }
+            // A written prior parameter can hide the constructor that
+            // determines a deeper index. Force only that demand and only
+            // after LF has checked the parameter in its own domain.
+            if let Some((key, term)) = [(left, right), (right, left)]
+                .into_iter()
+                .find(|(m, t)| self.prefix.contains_key(m) && !self.k.fixed_under(*t, 0))
+            {
+                if crate::elab::any_symbol(self.k, term, &mut |id| self.erased.contains(&id))? {
+                    if let Some(resolved) = self.force(key)? {
+                        pairs.push((resolved, term));
+                    }
+                    continue;
+                }
+            }
+            // An unmatched partial spine supplies no equation. Peel
+            // both spines at once, requiring identical rigid heads.
+            let start = pairs.len();
+            let (mut l, mut r) = (left, right);
+            while let (Node::App(f, x), Node::App(g, y)) = (self.k.node(l), self.k.node(r)) {
+                self.k.tick()?;
+                pairs.push((x, y));
+                (l, r) = (f, g);
+            }
+            if l != r || self.k.rigid_head(l) != Some(l) {
+                pairs.truncate(start);
+            }
+        }
+        Ok(())
+    }
+
     fn visit(&mut self, root: Id) -> Result<(), String> {
         enum Work {
             Enter(Id, Option<Id>, usize, Id),
-            Spine(Id, usize, Option<Id>),
+            Spine(Id, usize, Option<Id>, Option<Id>),
         }
         use Work::*;
         let mut pending = vec![Enter(root, Some(TYPE), 0, root)];
@@ -542,7 +615,7 @@ impl Projection<'_, '_> {
             if self.result.conflict {
                 return Ok(());
             }
-            let (slot, i, ty) = match task {
+            let (slot, i, ty, goal) = match task {
                 Enter(slot, expected, lists, parent) => {
                     // A named scalar can constrain a selected type just
                     // like a signed literal or a computed expression.
@@ -665,9 +738,21 @@ impl Projection<'_, '_> {
                         }
                     }
                     let ty = head.map(|h| self.k.constant_type(h));
-                    (slot, 0, ty)
+                    let goal = if slot != root
+                        && head.is_some()
+                        && (!self.erased.is_empty()
+                            || self.signatures.0[name].implicit.contains(&true))
+                    {
+                        self.domain(expected, lists)?.filter(|&t| {
+                            matches!(self.k.node(t), Node::App(..))
+                                && self.k.rigid_head(t).is_some()
+                        })
+                    } else {
+                        None
+                    };
+                    (slot, 0, ty, goal)
                 }
-                Spine(slot, i, ty) => (slot, i, ty),
+                Spine(slot, i, ty, goal) => (slot, i, ty, goal),
             };
             let Term::Call(_, args) = &self.frame.nodes[slot] else {
                 unreachable!()
@@ -675,6 +760,11 @@ impl Projection<'_, '_> {
             let fields = self.result.fields.get(&slot);
             let count = fields.map_or(args.len(), Vec::len);
             if i == count {
+                if let (Some(result), Some(expected)) = (ty, goal) {
+                    if !self.erased.is_empty() {
+                        self.index_equations(result, expected)?;
+                    }
+                }
                 continue;
             }
             let supplied = fields.map_or_else(|| Some(args[i]), |xs| xs[i]);
@@ -683,8 +773,8 @@ impl Projection<'_, '_> {
                 self.actual.insert(x, value);
             }
             let shape = ty.map(|t| self.shape(t)).transpose()?;
-            let Some(Node::Pi(grade, domain, body, _)) = shape.map(|t| self.k.node(t)) else {
-                pending.push(Spine(slot, i + 1, None));
+            let Some(Node::Pi(grade, domain, body, binder)) = shape.map(|t| self.k.node(t)) else {
+                pending.push(Spine(slot, i + 1, None, None));
                 if let Some(x) = supplied {
                     pending.push(Enter(x, None, 0, slot));
                 }
@@ -709,7 +799,7 @@ impl Projection<'_, '_> {
                     }
                 }
             }
-            if i + 1 < count {
+            if i + 1 < count || goal.is_some() {
                 let rest = if let Some(item) = inferred.filter(|_| supplied.is_none()) {
                     self.k.subst(body, item)?
                 } else if self.k.fixed_under(body, 0) {
@@ -717,6 +807,15 @@ impl Projection<'_, '_> {
                 } else {
                     let marker = self.k.symbol("_".into());
                     self.parameters.insert(marker, (slot, i));
+                    if binder == Binder::Implicit
+                        && grade == Qty::Zero
+                        && supplied.is_none_or(|x| matches!(self.frame.nodes[x], Term::Free))
+                    {
+                        let ty = self.k.whnf(domain)?;
+                        if self.k.rigid_head(ty).is_some() {
+                            self.erased.insert(marker);
+                        }
+                    }
                     if let Some(value) = observed.filter(|&v| {
                         domain == TYPE
                             && self.k.fixed_under(v, 0)
@@ -735,7 +834,7 @@ impl Projection<'_, '_> {
                     }
                     self.k.subst(body, marker)?
                 };
-                pending.push(Spine(slot, i + 1, Some(rest)));
+                pending.push(Spine(slot, i + 1, Some(rest), goal));
             }
             if let Some(x) = supplied {
                 pending.push(Enter(x, Some(domain), 0, slot));
@@ -779,14 +878,23 @@ impl Query {
             }
             self.pattern = Some(pattern);
         }
-        if !expansions.inferred.is_empty() {
+        for (fields, make) in [
+            (
+                expansions.inferred,
+                FieldConstraint::Element as fn(Id, Id) -> FieldConstraint,
+            ),
+            (expansions.indices, FieldConstraint::Index),
+        ] {
+            if fields.is_empty() {
+                continue;
+            }
             let nodes = self.pattern.get_or_insert_with(|| self.nodes.clone());
-            for (slot, i, field) in expansions.inferred {
+            for (slot, i, field) in fields {
                 let value = field.lower(k, ids, nodes);
                 let Term::Call(_, args) = &nodes[ids[slot]] else {
                     unreachable!()
                 };
-                self.fields.push((args[i], value));
+                self.fields.push(make(args[i], value));
             }
         }
 
@@ -819,6 +927,10 @@ impl Query {
 }
 
 impl Program {
+    pub fn rigid(&self, name: &str) -> bool {
+        self.signatures.0.get(name).is_some_and(|sig| sig.rigid)
+    }
+
     pub fn returns_nat(&self, name: &str, arity: usize) -> bool {
         self.signatures
             .0

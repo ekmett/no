@@ -1,6 +1,6 @@
 //! Resolve neutral application domains without branching over arities.
 use super::applications::{Expansions, Signatures};
-use super::{Frame, Id, Kernel, Node, Program, Query, Scope, Term};
+use super::{FieldConstraint, Frame, Id, Kernel, Node, Program, Query, Scope, Term};
 use crate::lf::{MAX_CHECK_DEPTH, TYPE};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -68,7 +68,7 @@ pub struct Alignment {
     len: usize,
     edits: Vec<(Id, Term)>,
     pub setup: Vec<Id>,
-    pub fields: Vec<(Id, Id)>,
+    pub fields: Vec<FieldConstraint>,
 }
 
 impl Alignment {

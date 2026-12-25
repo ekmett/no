@@ -15,7 +15,8 @@ mod residues;
 use crate::anf::arithmetic;
 use crate::decoder::Decoder;
 use crate::frontend::{
-    builtin, Argument, Clause, Element, HeadIndex, Id, ListIndex, Program, Query, Term,
+    builtin, Argument, Clause, Element, FieldConstraint, HeadIndex, Id, ListIndex, Program, Query,
+    Term,
 };
 use crate::lf::{Decision, Kernel};
 use crate::number::{one, zero, Pool, Word};
@@ -54,7 +55,7 @@ enum Goal {
     Conflict,
     Run(Id),
     Equal(Id, Id),
-    Element(Id, Id),
+    Field(FieldConstraint),
 }
 
 #[derive(Clone, Default)]
@@ -353,8 +354,37 @@ impl State {
     fn match_elements(&mut self, l: ListIndex, r: ListIndex) -> Step {
         if matches!(l, ListIndex::Written { .. }) || matches!(r, ListIndex::Written { .. }) {
             match (l.slot(), r.slot()) {
-                (Some(x), Some(y)) => self.goals.push(Goal::Element(x, y)),
+                (Some(x), Some(y)) => self.goals.push(Goal::Field(FieldConstraint::Element(x, y))),
                 _ => return Step::Wait,
+            }
+        }
+        Step::Done
+    }
+    // An erased index can be determined by the checked domain of an
+    // argument even when its spelling was committed by the clause head.
+    // Only common free constructors admit descent. Already chosen opaque
+    // terms retain their syntax until LF conversion checks the answer.
+    fn index_equation(&mut self, a: Id, b: Id, prog: &Program, p: &mut Pool) -> Step {
+        let (a, b) = (self.get(a), self.get(b));
+        if a == b {
+            return Step::Done;
+        }
+        if self.free(a) || self.free(b) {
+            return self.equal(a, b, p);
+        }
+        if let (Term::Num(x), Term::Num(y)) = (&self.heap[a], &self.heap[b]) {
+            return if x.same(*y) { Step::Done } else { Step::Fail };
+        }
+        if let (Term::Call(f, xs), Term::Call(g, ys)) = (&self.heap[a], &self.heap[b]) {
+            if prog.rigid(f) && prog.rigid(g) {
+                if f != g || xs.len() != ys.len() {
+                    return Step::Fail;
+                }
+                self.goals.extend(
+                    xs.iter()
+                        .zip(ys)
+                        .map(|(&x, &y)| Goal::Field(FieldConstraint::Index(x, y))),
+                );
             }
         }
         Step::Done
@@ -853,7 +883,7 @@ impl State {
             };
             plan.apply(&mut self.heap);
             self.goals
-                .extend(plan.fields.iter().rev().map(|&(a, b)| Goal::Element(a, b)));
+                .extend(plan.fields.iter().rev().copied().map(Goal::Field));
             let Term::Call(_, args) = &self.heap[id] else {
                 unreachable!()
             };
@@ -1729,7 +1759,8 @@ fn drive(
             .inferred_fields()
             .iter()
             .rev()
-            .map(|&(slot, value)| Goal::Element(slot, value))
+            .copied()
+            .map(Goal::Field)
             .collect();
         goals.push(Goal::Run(query.root));
         goals.extend(setup.into_iter().rev().map(Goal::Run));
@@ -1792,10 +1823,13 @@ fn drive(
                 Some(Goal::Conflict) => Step::Fail,
                 Some(Goal::Run(id)) => s.call(id, prog, p, decoder.is_some()),
                 Some(Goal::Equal(a, b)) => s.equal(a, b, p),
-                Some(Goal::Element(a, b)) => match (s.list_type(a, prog), s.list_type(b, prog)) {
-                    (Some(x), Some(y)) if x == y => Step::Done,
-                    _ => s.equal(a, b, p),
-                },
+                Some(Goal::Field(FieldConstraint::Index(a, b))) => s.index_equation(a, b, prog, p),
+                Some(Goal::Field(FieldConstraint::Element(a, b))) => {
+                    match (s.list_type(a, prog), s.list_type(b, prog)) {
+                        (Some(x), Some(y)) if x == y => Step::Done,
+                        _ => s.equal(a, b, p),
+                    }
+                }
                 None if !s.delayed.is_empty() => {
                     if s.changed {
                         s.changed = false;

@@ -127,6 +127,47 @@ with tempfile.TemporaryDirectory() as tmp:
     verify(source, graph, reject=True)
     source.write_text(signature + short.replace("leaf red", "leaf {red}"))
     run(no, source, reject=True)
+    # A generic rule accepts the whole path, so matching its head
+    # cannot reveal the omitted indices of the nested steps.
+    path = """length : type. zero : length. more : length -> length.
+        path : length -> type. stop : path zero.
+        step : {0 n : length} -> path n -> path (more n).
+        p : {0 n : length} -> path n -> type.
+    """
+    any_path = path + "intro : {0 n : length} -> {0 x : path n} -> p x. "
+    short_path = "%query p (more zero) (step stop)."
+    source.write_text(any_path + short_path)
+    proof = run(no, "--proof", source)
+    assert "step {zero} stop" in proof
+    graph = compile_proof(source, proof)
+    source.write_text(any_path + short_path.replace("(more zero)", "zero"))
+    run(no, "--proof", source, reject=True)
+    verify(source, proof, reject=True)
+    verify(source, graph, reject=True)
+    source.write_text(any_path + "%query p _ (step (step stop)).")
+    compile_proof(source, run(no, "--proof", source))
+    # A written prior argument can also determine the hidden field
+    # under a constructor, with no child argument to inspect.
+    source.write_text(any_path + "here : {0 n : length} -> path (more n). %query p (more zero) here.")
+    compile_proof(source, run(no, "--proof", source))
+    # A chosen clause's spelling is preserved through LF conversion.
+    source.write_text(path + "alias : length = zero. fixed : p {more zero} (step {alias} stop). "
+                      + short_path)
+    named = run(no, "--proof", source)
+    assert "step {alias} stop" in named
+    compile_proof(source, named)
+    verify(source, replace(named, "{alias}", "{more zero}"), reject=True)
+    # The inverse of a constant function is ambiguous. Two different
+    # supplied solutions verify but search must choose neither one.
+    source.write_text(any_path + "drop : length -> length = n => zero. "
+                      "pick : {0 n : length} -> path (drop n). %query p zero pick.")
+    assert run(no, source).strip() == "unresolved"
+    run(no, "--proof", source, reject=True)
+    for index in ["zero", "more zero"]:
+        value = f"(pick {{{index}}})"
+        verify(source, f"%check (intro {{zero}} {{{value}}}) : (p {{zero}} {value}).")
+    source.write_text(any_path + "live : {1 n : length} -> path n. %query p zero live.")
+    assert run(no, source).strip() == "unresolved"
     source.write_text("f : {0 n : nat} -> nat -> nat. %rule a : opaque (f 3). %query opaque (f 3).")
     assert run(no, source).strip() == "opaque (f 3)"
     # Here f 3 is the complete positional prefix of a function value.
