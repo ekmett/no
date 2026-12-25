@@ -1636,28 +1636,36 @@ fn weak_cases(input: &mut Batch, prefix: &str) -> Result<(), String> {
     }
     let modules = Modules::default();
     let ty = "pi (0 n : nat). a -o a -o packet n";
-    let prefix = format!(
-        "{prefix}
+    let direct = format!("({ty}) -o");
+    let higher = format!("(({ty}) -o ({ty})) ->");
+    for (domain, field, method) in [
+        (&direct, "make", "f"),
+        (&direct, "(j u v => make j v u)", "f"),
+        // After substituting f, the outer lambda sees an application
+        // of the inner lambda, whose result type comes from make.
+        (&higher, "(g => fst <g,g>)", "f (f make)"),
+    ] {
+        let prefix = format!(
+            "{prefix}
         %data pack : nat -> type where
-          carry : pi (0 i : nat). ({ty}) -o a -o a -o pack i.
+          carry : pi (0 i : nat). {domain} a -o a -o pack i.
           stop : pi (0 i : nat). a -o a -o pack i.
         %end.
         make : {ty}"
-    );
-    let goal = "%synth use : pi (0 i : nat). a -o a -o a -o a.";
-    let caller = format!("{prefix}. {goal}");
-    let cert = format!("{prefix}. %synth certify : {ty}.");
-    let value = "n p q => send n q p";
-    let mut certificate = modules.statement(&cert, BUDGET)?;
-    let body = certificate.compile_proof(&format!("certify = {value}."))?;
-    assert_eq!(certificate.replay(&body)?, 1);
-    let body_rows = events::run(&modules, &cert, &body, None, BUDGET)?;
-    for field in ["make", "(j u v => make j v u)"] {
+        );
+        let goal = "%synth use : pi (0 i : nat). a -o a -o a -o a.";
+        let caller = format!("{prefix}. {goal}");
+        let cert = format!("{prefix}. %synth certify : {ty}.");
+        let value = "n p q => send n q p";
+        let mut certificate = modules.statement(&cert, BUDGET)?;
+        let body = certificate.compile_proof(&format!("certify = {value}."))?;
+        assert_eq!(certificate.replay(&body)?, 1);
+        let body_rows = events::run(&modules, &cert, &body, None, BUDGET)?;
         let call = format!(
             "use = i x y w =>
             packet_caseDep (j b => a) {{i}}
               (pack_caseDep (j b => packet j) {{i}} (carry i {field} x y)
-                <n f p q => f n p q,save>)
+                <n f p q => {method} n p q,save>)
               <j p q => l j w (r j p q), j p q => r j w (l j p q)>."
         );
         let mut shadow = modules.statement(&caller, BUDGET)?;

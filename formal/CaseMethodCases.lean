@@ -46,6 +46,19 @@ private def armCall : Raw :=
 #guard !EventText.MixedReduct.eligible ⟨[.typeVar],[]⟩ (.lam (.var 1))
 #guard !EventText.MixedReduct.eligible ⟨[.motive],[]⟩ (.lam (.app (.var 1) (.var 0)))
 
+-- The function field is the same in both calls. Its result comes
+-- from the older captured slot, shifted through the new lambda.
+private def captured : Raw :=
+  .app (.lam (.proj true (.pair (.var 2) (.var 0)))) (.var 0)
+
+private def capturesObject (k : EventText.MixedReduct.Shape) :=
+  (EventText.MixedReduct.stableShape ⟨[.proof,.proof],[.fn .object,k]⟩ captured).knownObject
+
+#guard capturesObject .object
+#guard !capturesObject .nat
+#guard !capturesObject .unknown
+#guard !EventText.MixedReduct.usesOperand 0 (.app (.var 1) (.var 0))
+
 end
 
 -- Substituting 2 for i makes p (i+2) closed. The arithmetic operand

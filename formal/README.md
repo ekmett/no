@@ -1145,6 +1145,16 @@ steps reach a constructor. Supplying `j u v => make j v u` instead
 adds three steps and exchanges two independent linear arguments.
 An outer handler captures another linear variable throughout.
 
+A higher-order field can also be used twice. With `f = g => fst <g,g>`,
+the method `f (f make) n p q` takes thirteen transitions. To check
+the outer application, [ObjectField.lean](ObjectField.lean) carries
+the known shape of `make` into the lexical slot of `g` and projects
+the result of `fst`. This check leaves the inner redex in place.
+The normalized arrow must agree with the slot estimate. A visible
+term occurrence rules out an erased binder. An occurrence confined
+to an application argument cannot establish that fact because the
+argument could be an erased type or motive.
+
 [WeakHead.lean](WeakHead.lean) computes a transition from the current
 term and follows only the elimination spine. One transition contracts a
 beta redex, unfolds an earlier registered definition or selects an
@@ -1166,7 +1176,9 @@ The comparison accepts 1–256 transitions. Each computed term is
 bounded to 32,768 nodes and depth 256. After substitution a natural
 argument still needs a readable arithmetic expression. A derived
 application can also have an unknown result shape, in which case
-replay stops. The source reader still accepts one explicit definition.
+replay stops. For example, in `(g => fst <k,g>) make`, the shape comes
+from the captured slot `k`. If that slot is natural the application
+cannot be passed as an ordinary object. The source reader still accepts one explicit definition.
 Sum-branch dispatch and further data contractions within a trace
 remain open.
 
