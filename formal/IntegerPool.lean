@@ -130,15 +130,225 @@ theorem unpack_ok (ok : x.Valid) :
   change number (unpack x) = x.digits.magnitude at same
   exact ⟨trim,by simp [integer,same,negative,Cell.value]⟩
 
-def combine (h : Hash) (s : Store) (a b : Word) (subtract : Bool) : Option (Word × Store) := do
-  let x ← read s.values a false
-  let y ← read s.values b false
+-- The compact path splits a four-word magnitude into eight borrowed
+-- little-endian limbs. Stopping after its last nonzero limb also
+-- handles cancellation, for which the slice is empty.
+def limbs (w : Word) : Magnitude :=
+  (List.range 8).map fun i => (w[i / 2]?.getD 0 >>> (32 * (i % 2)).toUInt64).toUInt32
+
+def borrowed (w : Word) := ((limbs w).reverse.dropWhile (· == 0)).reverse
+
+theorem borrowed_eq (size : a.length = 4) :
+    borrowed a = (Digits.inline a).append.reverse := by
+  match a with
+  | [x,y,z,t] =>
+    let split := fun n : UInt64 => [(n >>> 0).toUInt32,(n >>> 32).toUInt32]
+    change (((split x ++ split y ++ split z ++ split t).reverse.dropWhile (· == 0)).reverse) = _
+    simp only [split,UInt64.shiftRight_zero]
+    rfl
+  | [] | [_] | [_,_] | [_,_,_] | _::_::_::_::_::_ => simp at size
+
+-- Packed magnitudes are used as numbers, never as pool addresses.
+def compact (x : Cell) : Option Word :=
+  match x.digits with
+  | .inline w => if w.length = 4 ∧ escaped w = false then some w else none
+  | .pooled ds => inline ds
+
+private theorem compact_ok (ok : x.Valid) (found : compact x = some a) :
+    a.length = 4 ∧ escaped a = false ∧ value a = number (unpack x) := by
+  have exact : number (unpack x) = x.digits.magnitude := (Digits.exact ok.1).2
+  rw [exact]
+  rw [compact] at found
+  cases kind : x.digits with
+  | inline w =>
+    rw [kind] at found
+    simp only at found
+    split at found <;> try contradiction
+    next fits => cases found; exact ⟨fits.1,fits.2,rfl⟩
+  | pooled ds =>
+    rw [kind] at found
+    obtain ⟨fits,small,rfl⟩ := (inline_iff ..).mp found
+    have size := pack_length 4 ds
+    have total : value (pack 4 ds) = number ds := pack_value fits
+    rw [← total] at small
+    exact ⟨size,Bool.eq_false_iff.mpr (mt (reserved size).mp (by omega)),total⟩
+
+theorem compact_iff (live : History h s) (size : a.length = 4)
+    (ra : read s.values a false = some x) :
+    (compact x).isSome ↔ x.value.natAbs < 2^256 - 2^64 := by
+  have mag : x.value.natAbs = x.digits.magnitude := by
+    rw [Cell.value];split <;> simp
+  rw [mag]
+  have valid := (live.canonical ra).1
+  rw [compact]
+  cases kind : x.digits with
+  | pooled ds =>
+    rw [kind] at valid
+    exact inline_some valid
+  | inline w =>
+    have plain : escaped a = false := by
+      cases esc : escaped a with
+      | false => rfl
+      | true =>
+        cases ref : s.values[(a.head?.getD 0).toNat]? <;> simp [read,esc,ref] at ra
+        subst x
+        contradiction
+    simp [read,plain] at ra
+    subst x
+    obtain rfl : a = w := by simpa [field] using kind
+    have limit := mt (reserved size).mpr (Bool.eq_false_iff.mp plain)
+    simp [size,plain]
+    exact Nat.lt_of_not_ge limit
+
+def storeWord (h : Hash) (s : Store) (w : Word) (sign : Bool) :=
+  if sign then s.assign h (borrowed w) true else (w,s)
+
+private theorem native_eq (live : History h s)
+    (size : a.length = 4) (plain : escaped a = false) {ds}
+    (valid : (Digits.pooled ds).Valid) (eq : value a = number ds) (sign : Bool) :
+    storeWord h s a sign = s.assign h ds sign := by
+  cases sign with
+  | true =>
+    rw [storeWord,if_pos rfl,borrowed_eq size]
+    obtain ⟨trim,exact⟩ := Digits.exact (d:=.inline a) trivial
+    have same := magnitude_unique (a:=(Digits.inline a).append.reverse) trim valid
+      (Eq.trans exact eq)
+    rw [same]
+  | false =>
+    have ra : read s.values a false = some (field false false (.inline a)) := by simp [read,plain]
+    have bound := mt (reserved size).mpr (Bool.eq_false_iff.mp plain)
+    have fits := (inline_some valid).mpr (by omega)
+    obtain ⟨w,word⟩ := Option.isSome_iff_exists.mp fits
+    have signedEq : signed s.values (chain s (h ds)) ds false = (w,s.values) := by
+      rw [signed]
+      split
+      · next clear =>
+        have empty : ds = [] := by simpa using clear
+        subst ds
+        have same : w = single 0 := by
+          have equal := ((inline_iff ..).mp word).2.2
+          exact equal
+        rw [same]
+      · simp [word]
+    obtain ⟨fit,_,rfl⟩ := (inline_iff ..).mp word
+    have same : value (pack 4 ds) = number ds := pack_value fit
+    have unused : escaped (pack 4 ds) = false := by
+      rw [Bool.eq_false_iff,Ne,reserved (pack_length 4 ds),same]
+      omega
+    have rb : read s.values (pack 4 ds) false = some (field false false (.inline (pack 4 ds))) := by
+      simp [read,unused]
+    have equal := (live.same size (pack_length 4 ds) ra rb).mpr
+      (show (value a : Int) = value (pack 4 ds) by omega)
+    simp [storeWord,Store.assign,signedEq,equal]
+
+def combineWords (h : Hash) (s : Store) (x y : Cell) (subtract : Bool) : Option (Word × Store) := do
+  let a ← compact x
+  let b ← compact y
+  let sx := negative x
+  let sy := negative y != subtract
+  if sx == sy then return storeWord h s (← wordSum a b) sx
+  return storeWord h s (wordGap a b) (if less a b then sy else sx)
+
+-- The compact path succeeds exactly when the two magnitudes and
+-- their result all avoid both carry-out and the reserved suffix.
+theorem combineWords_iff (live : History h s) (sa : a.length = 4) (sb : b.length = 4)
+    (ra : read s.values a false = some x) (rb : read s.values b false = some y) (sub) :
+    (combineWords h s x y sub).isSome ↔
+      x.value.natAbs < 2^256 - 2^64 ∧ y.value.natAbs < 2^256 - 2^64 ∧
+      (if sub then x.value - y.value else x.value + y.value).natAbs < 2^256 - 2^64 := by
+  rw [← compact_iff live sa ra,← compact_iff live sb rb]
+  cases first : compact x with
+  | none => simp [combineWords,first]
+  | some u =>
+    cases second : compact y with
+    | none => simp [combineWords,first,second]
+    | some v =>
+      obtain ⟨su,pu,vu⟩ := compact_ok (live.canonical ra) first
+      obtain ⟨sv,pv,vv⟩ := compact_ok (live.canonical rb) second
+      have lx := (unpack_ok (live.canonical ra)).2
+      have ly := (unpack_ok (live.canonical rb)).2
+      rw [integer,← vu] at lx
+      rw [integer,← vv] at ly
+      have magnitude : (if sub then x.value - y.value else x.value + y.value).natAbs =
+          if negative x == (negative y != sub) then value u + value v
+          else (value u - value v) + (value v - value u) := by
+        rw [← lx,← ly]
+        cases sub <;> cases negative x <;> cases negative y <;> simp <;> omega
+      rw [magnitude,combineWords,first,second]
+      simp only [bind,Option.bind,pure,Option.isSome_some,true_and]
+      split
+      · have sum := wordSum_ok su sv
+        cases hit : wordSum u v with
+        | none =>
+          rw [hit,InlineResult] at sum
+          exact iff_of_false Bool.false_ne_true (Nat.not_lt_of_ge sum)
+        | some w =>
+          rw [hit,InlineResult] at sum
+          obtain ⟨size,plain,total⟩ := sum
+          have bound := mt (reserved size).mpr (Bool.eq_false_iff.mp plain)
+          exact iff_of_true rfl (by omega)
+      · obtain ⟨size,plain,total⟩ := wordGap_ok su sv pu pv
+        have bound := mt (reserved size).mpr (Bool.eq_false_iff.mp plain)
+        exact iff_of_true rfl (by omega)
+
+def fallback (h : Hash) (s : Store) (x y : Cell) (subtract : Bool) : Word × Store :=
   let u := unpack x
   let v := unpack y
   let sx := negative x
   let sy := negative y != subtract
-  if sx == sy then return s.assign h (sum u v) sx
-  else return s.assign h (difference u v) (if smaller u v then sy else sx)
+  if sx == sy then s.assign h (sum u v) sx
+  else s.assign h (difference u v) (if smaller u v then sy else sx)
+
+-- The compact branch uses the very same address on a cache hit and
+-- adds exactly the same chain entry on a miss. No fresh allocation
+-- is assumed for an existing signed magnitude.
+theorem combineWords_eq (live : History h s) (left : x.Valid) (right : y.Valid)
+    {sub out} (chosen : combineWords h s x y sub = some out) :
+    out = fallback h s x y sub := by
+  obtain ⟨a,first,rest⟩ := Option.bind_eq_some_iff.mp chosen
+  obtain ⟨b,second,result⟩ := Option.bind_eq_some_iff.mp rest
+  obtain ⟨sa,pa,va⟩ := compact_ok left first
+  obtain ⟨sb,pb,vb⟩ := compact_ok right second
+  have tx := (unpack_ok left).1
+  have ty := (unpack_ok right).1
+  dsimp only at result
+  rw [fallback]
+  split
+  · next same =>
+    rw [if_pos same] at result
+    obtain ⟨z,hit,done⟩ := Option.bind_eq_some_iff.mp result
+    cases done
+    have spec := wordSum_ok sa sb
+    rw [hit,InlineResult] at spec
+    obtain ⟨size,plain,total⟩ := spec
+    obtain ⟨valid,eq⟩ := sum_ok tx ty
+    exact native_eq live size plain valid (by rw [eq,total,va,vb]) _
+  · next other =>
+    rw [if_neg other] at result
+    cases result
+    obtain ⟨size,plain,total⟩ := wordGap_ok sa sb pa pb
+    obtain ⟨valid,eq⟩ := difference_ok tx ty
+    have order : less a b = smaller (unpack x) (unpack y) := by
+      apply Bool.eq_iff_iff.mpr
+      rw [less_iff sa sb,smaller_iff tx ty,va,vb]
+    rw [order]
+    exact native_eq live size plain valid (by rw [eq,total,va,vb]) _
+
+def combine (h : Hash) (s : Store) (a b : Word) (subtract : Bool) : Option (Word × Store) := do
+  let x ← read s.values a false
+  let y ← read s.values b false
+  if let some out := combineWords h s x y subtract then return out
+  return fallback h s x y subtract
+
+private theorem exact_fallback (live : History h s)
+    (ra : read s.values a false = some x) (rb : read s.values b false = some y) (sub) :
+    combine h s a b sub = some (fallback h s x y sub) := by
+  rw [combine,ra,rb]
+  simp only [bind,Option.bind,pure]
+  cases chosen : combineWords h s x y sub with
+  | none => rfl
+  | some out =>
+    exact congrArg some (combineWords_eq live (live.canonical ra) (live.canonical rb) chosen)
 
 private theorem signed_sum {u v : Magnitude} (a b : Bool) (same : a = b)
     (eq : number (sum u v) = number u + number v) :
@@ -163,8 +373,8 @@ theorem combine_eq (live : History h s)
       integer (unpack x) (negative x) + integer (unpack y) (negative y != sub) := by
     rw [← vx,← vy]
     cases sub <;> cases negative y <;> simp [integer] <;> omega
-  rw [signed,combine,ra,rb]
-  simp only [bind,Option.bind,pure,beq_iff_eq]
+  rw [signed,exact_fallback live ra rb,fallback]
+  simp only [beq_iff_eq]
   split
   · next same =>
     obtain ⟨valid,total⟩ := sum_ok tx ty
@@ -247,6 +457,10 @@ theorem sub_eq (live : History h s) (room : s.values.size < radix)
 
 #print axioms digits_exact
 #print axioms reuse
+#print axioms borrowed_eq
+#print axioms compact_iff
+#print axioms combineWords_iff
+#print axioms combineWords_eq
 #print axioms combine_eq
 #print axioms add_eq
 #print axioms sub_eq

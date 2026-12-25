@@ -3981,6 +3981,14 @@ the output vector remains an implementation condition.
 [IntegerProduct.lean](IntegerProduct.lean) model the
 [signed operations](../numbers/src/lib.rs) including the zero
 and unit shortcuts, cancellation and sign choice by magnitude.
+The compact addition and subtraction branch accepts exactly when
+both operand magnitudes and the result magnitude are strictly below
+`2^256 − 2^64`. A negative result reuses the canonical prefix of the
+eight little-endian 32-bit limbs, with cancellation yielding zero.
+`combineWords_eq` identifies the whole result and updated pool with
+the arbitrary-width fallback, including reused addresses under hash
+collisions.
+
 For two words in one live pool with room for one additional
 address, the returned word and the entire updated store agree
 with interning the exact mathematical result. Reusing an existing
@@ -4911,7 +4919,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AnswerKey.displayed, display_injective and printed_count](AnswerDisplay.lean) | Display preserves key identity at fixed sorts and implicit positions. Prefix counts apply to the emitted lines. | [Natural spelling](DecimalText.lean) and [sampling](SlotBits.lean) |
 | [No.WordPool.inline_some, signed_ok and import_ok](WordPool.lean) | Packing, index extraction and cross-pool import preserve the integer and its typed key under the live-pool contract. | [Number pool](../numbers/src/lib.rs) |
 | [No.WordPool.History.chain_exact, same, imported and copy_eq](PoolChains.lean) | Hash collisions preserve value equality inside a live pool. Prefix copy and rewind agree on every retained chain and address. | [Pool lifetime](../numbers/src/lib.rs) |
-| [No.WordPool.Arithmetic.add_eq and sub_eq](IntegerPool.lean) | Signed add and subtract give exactly the word and store of the mathematical result. | [Inline and pooled arithmetic](../numbers/src/lib.rs) |
+| [No.WordPool.Arithmetic.combineWords_iff, combineWords_eq, add_eq and sub_eq](IntegerPool.lean) | Signed add and subtract give exactly the word and store of the mathematical result. | [Inline and pooled arithmetic](../numbers/src/lib.rs) |
 | [No.WordPool.Arithmetic.mul_eq](IntegerProduct.lean) | Multiplication gives the same word and store contract, including high-limb overflow and exact cancellation of signs. | [Schoolbook rows](../numbers/src/nat.rs) |
 | [No.WordPool.Arithmetic.single_divide and small_divisor](IntegerDivide.lean) | Signed correction preserves the Euclidean quotient, remainder and original live handles. | [Pool division](../numbers/src/lib.rs) |
 | [No.WordPool.Binary.limb_ok and divide_eq](IntegerWide.lean) | Limb-local shifts and subtraction give exact Euclidean division across all widths. | [In-place long division](../numbers/src/nat.rs) |
