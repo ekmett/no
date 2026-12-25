@@ -40,10 +40,21 @@ with tempfile.TemporaryDirectory() as tmp:
     stock = {}
     for example,names in [
         ("units",["unit","absurd","contradict","toTop","runBot","pass","keep","through"]),
+        ("Modal",["identity","compose","inv","iso_id","iso_compose","challenge",
+                  "collapse","contra","parL","parR","iso_prop"]),
+        ("modalities",["exchange","swap","unswap","swap_refute","unswap_refute","round_trip"]),
+        ("isomorphism",["par_as_lol","lol_as_par","swap_par","select_again","project_dual",
+                         "project_again","project_offer","one_sided","lossy","supply","run_both","directions"]),
         ("apply",["apply"]),("exchange",["exchange"]),("swap",["swap"]),
         ("evidence",["merge","reject","apart","exclude"]),("tensor",["exchange"])]:
         for name in names:
             stock[name] = export(name,examples/(example+".no"))
+    # The explicit checker sees the projection, not the %apply declaration.
+    source.write_text("offer : type = nat & (nat -o nat). %apply offer = snd. "
+                      "use : offer -o nat = i => i 7.")
+    chosen = export("use",source)
+    mutate(chosen, "snd ", "fst ")
+    export("par_chu",examples/"isomorphism.no",False) # dependent equality
     mutate(stock["unit"],"pi 1 ","pi 0 ")
     mutate(stock["unit"],"lam 5","lam 99")
     mutate(stock["unit"],"lam 5","lam 6")

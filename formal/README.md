@@ -121,7 +121,12 @@ The box type and its unrestricted constructor are parameters.
 Every usage path of the contraction body consumes the par offer once.
 Changing the refutation input to linear preserves ungraded typing and
 fails the quantitative check. These certificates model the source terms
-by hand and omit the indexed datatype and case reduction.
+by hand and omit the indexed datatype and case reduction. Separately,
+[the graph tests](../tests/core.py) export the actual checked terms for
+`inv`, `iso_compose`, `iso_prop`, the structural transposes and the
+application examples. The exporter expands transparent type families
+under binders and retains object applications, projections and grades.
+The explicit checker still rejects the dependent `eq` obligations.
 
 [Multiplicity.lean](Multiplicity.lean) distinguishes finding a satisfying
 assignment to grade variables from validating one erased term at every

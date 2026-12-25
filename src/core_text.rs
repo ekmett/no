@@ -15,6 +15,34 @@ impl Graph {
             return Ok(i);
         }
         k.tick()?;
+        // Instantiate fully applied transparent type families even in
+        // binder domains and type arguments. Never unfold an object
+        // application: its original argument uses must reach the checker.
+        if matches!(k.node(t), App(..)) {
+            let mut head = t;
+            let mut arity = 0;
+            while let App(f, _) = k.node(head) {
+                arity += 1;
+                head = f;
+            }
+            if let Some(&(mut kind, Some(_))) = k.decls.get(&head) {
+                while arity > 0 {
+                    let Pi(_, _, cod, _) = k.node(kind) else {
+                        break;
+                    };
+                    arity -= 1;
+                    kind = cod;
+                }
+                if arity == 0 && kind == TYPE {
+                    let expanded = k.whnf(t)?;
+                    if expanded != t {
+                        let i = self.visit(k, expanded)?;
+                        self.nodes.insert(t, i);
+                        return Ok(i);
+                    }
+                }
+            }
+        }
         let line = match k.node(t) {
             Type => "type".into(),
             Const if t == NAT => "nat".into(),

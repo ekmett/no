@@ -12,6 +12,35 @@ chu : pi (0 a b : type) (1 f : lol a b) (1 x : a) (1 n : not b).
   eq void (cut (f x) n) (cut x (contra f n)) =
   a b f x n => absurd (cut (f x) n).
 
+# A par offer is a lol whose input is already negative.
+par_chu : pi (0 a b : type) (1 p : par a b) (1 na : not a) (1 nb : not b).
+    eq void (cut (fst p nb) na) (cut (snd p na) nb) =
+  a b p na nb => absurd (cut (fst p nb) na).
+par_as_lol : par A B -o lol (not A) B = p => p.
+lol_as_par : lol (not A) B -o par A B = f => f.
+
+# The stronger computational check orients the second cut with
+# the argument first, as in chu. Here not a reduces to nat & ().
+select : not (not (nat & ())) -o nat = x => fst x.
+%contra reject = select.
+offer : par (not (nat & ())) nat = <reject, select>.
+%norm snd offer <48, unit> : nat.
+%check (n => fst offer n) : not nat -o not (nat & ()).
+
+# Exchanging the two views twice preserves each projection on a
+# neutral offer. These proofs use no extensionality assumption.
+swap_par : par A B -o par B A = p => <snd p, fst p>.
+swap_laws : pi (0 a b : type) (0 p : par a b).
+    eq (not b -o a) (fst (swap_par (swap_par p))) (fst p) &
+    eq (not a -o b) (snd (swap_par (swap_par p))) (snd p) =
+  a b p => <refl (not b -o a) (fst p), refl (not a -o b) (snd p)>.
+
+# Compare the transposed map with the original at every input.
+%contra select_again = reject.
+transpose_twice : pi (0 x : nat & ()).
+    eq nat (select_again x) (select x) =
+  x => refl nat (fst x).
+
 # At each endpoint require the composite to act as the identity on
 # proofs and on refutations. An index can occur repeatedly in a type.
 round : pi (0 a b : type) (0 i : iso a b). type =
@@ -117,3 +146,21 @@ remember : pi (1 i : iso nat nat) (1 x : nat).
     refine nat (y => eq nat (inv i (i x)) (inv i y)) =
   i x => pack nat (y => eq nat (inv i (i x)) (inv i y)) (i x)
     (refl nat (inv i (i x))).
+
+# First projection has a structural transpose but no reusable
+# left-inverse law. A left inverse would map 1 to both <1,1> and <1,2>.
+project : pair -o nat = p => fst p.
+%contra project_dual = project.
+%contra project_again = project_dual.
+project_offer : par (not pair) nat = <project_dual, project>.
+project_twice : pi (0 p : pair). eq nat (project_again p) (project p) =
+  p => refl nat (fst p).
+left_law : pi (0 g : nat -o pair). type =
+  g => pi (0 p : pair). eq pair (g (project p)) p.
+impossible : eq pair <1,1> <1,2> -o void =
+  e => cut (e (p => lt (snd p) 2) decide) decide.
+no_inverse : pi (0 g : nat -o pair). left_law g -> void =
+  g law => impossible
+    (trans pair <1,1> (g 1) <1,2>
+      (sym pair (g 1) <1,1> (law <1,1>))
+      (law <1,2>)).

@@ -852,6 +852,21 @@ proves equality of the two cuts by eliminating one result of type
 to agree by conversion. The [Lean model](formal/Chu.lean) relates the
 four pointwise laws to equality of both composite Chu maps.
 
+### Swapping a par offer
+
+`par a b` converts to `lol (not a) b`. The two actions answer the same
+challenge. A refutation of each input lets either action produce a
+contradiction. `par_chu` proves equality of those results. The [Lean
+model](formal/Chu.lean) proves the cut equation and involution for
+transposition. In No, `swap_laws` checks both projections of a neutral
+offer after two swaps.
+
+Transposition can be involutive even when a map loses information.
+In [the example](examples/isomorphism.no), transposing first projection
+twice recovers first projection. A left inverse would send 1 to both
+`<1,1>` and `<1,2>`. The contradiction in `no_inverse` instantiates the
+proposed left-inverse law twice, so the hypothesis is unrestricted.
+
 ## Structural contraposition
 
 In LF types, `A + B` abbreviates `not (not A & not B)`. The injections

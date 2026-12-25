@@ -97,15 +97,18 @@ with tempfile.TemporaryDirectory() as path:
     laws=(examples/"isomorphism.no").read_text()
     verified=run(laws)
     assert all("ok "+name+"\n" in verified for name in
-               ["chu","compose_laws","checked_inv","positive","lossy_fails","negative_fails"])
+               ["chu","par_chu","par_as_lol","lol_as_par","compose_laws","checked_inv","positive","lossy_fails","negative_fails"])
     assert "ok %norm = 45\n" in verified and "ok %norm = 1\n" in verified
     cert.write_text(run(laws,"--proof"))
-    assert run(laws,"--verify-proof",cert).startswith("verified 1")
+    assert run(laws,"--verify-proof",cert).startswith("verified 5")
     run(laws.replace("lt (snd p) 2","lt (fst p) 2"),reject="wrong polarity")
     run(laws.replace("inl (inr (counter <1, 2>", "inl (inl (counter <1, 2>"),reject="projection")
     run(laws+"bad = certify pair pair lossy (id_laws pair).",reject="type mismatch")
     assert "ok %norm = 46\n" in verified and "ok %norm = 47\n" in verified
-    assert "ok remember" in verified
+    for name in ["remember","swap_laws","transpose_twice","project_twice","no_inverse"]:
+        assert "ok "+name+"\n" in verified
+    assert "ok %norm = 48\n" in verified
+    run(laws.replace("left_law g -> void","left_law g -o void"),reject="unavailable")
     run(modal+"bad : pi (0 i : iso nat nat). nat = i => i 0.",reject="erased variable in live term")
     run(modal+"%use foundation. bad : pi (0 i : iso nat ()). type = i => eq nat (inv i (i unit)) 1.",
         reject="expected nat, inferred ()")

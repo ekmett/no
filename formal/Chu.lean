@@ -14,6 +14,24 @@ structure Map (A B : Space R) where
   neg : B.Neg → A.Neg
   coherent : ∀ x n, B.cut (pos x) n = A.cut x (neg n)
 
+def dual (A : Space R) : Space R := ⟨A.Neg, A.Pos, fun n x => A.cut x n⟩
+
+def transpose (f : Map A B) : Map (dual B) (dual A) :=
+  ⟨f.neg, f.pos, fun n x => (f.coherent x n).symm⟩
+
+theorem transpose_twice (f : Map A B) : transpose (transpose f) = f := rfl
+
+-- The two directions of par are choices between a map from the
+-- dual and its transpose. No inverse on either carrier is needed.
+abbrev Par (A B : Space R) := Map (dual A) B
+def swap (p : Par A B) : Par B A := transpose p
+
+theorem swap_twice (p : Par A B) : swap (swap p) = p := transpose_twice p
+
+theorem par_cut (p : Par A B) (na : A.Neg) (nb : B.Neg) :
+    A.cut ((swap p).pos nb) na = B.cut (p.pos na) nb :=
+  (p.coherent na nb).symm
+
 def identity (A : Space R) : Map A A := ⟨id, id, fun _ _ => rfl⟩
 
 def compose (g : Map B C) (f : Map A B) : Map A C :=
@@ -66,6 +84,9 @@ theorem negative_needed :
   have bad : false = true := congrFun (congrArg Map.neg h) true
   cases bad
 
+#print axioms transpose_twice
+#print axioms swap_twice
+#print axioms par_cut
 #print axioms iso_iff
 #print axioms positive_suffices
 #print axioms separated_subsingleton
