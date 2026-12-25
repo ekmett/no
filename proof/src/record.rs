@@ -172,13 +172,20 @@ impl Plan {
 pub(crate) fn arithmetic(mul: bool, a: &[u64], b: &[u64]) -> Option<[u64; 32]> {
     let n = a.len();
     let mut accum = [0u64; 64];
-    for i in 0..n {
-        if mul {
-            for j in 0..n {
-                accum[i + j] += a[i] * b[j];
+    if mul {
+        // A zero digit contributes an empty row. Discard only a
+        // zero suffix of the other operand, keeping every offset.
+        let used = b.iter().rposition(|&y| y != 0).map_or(0, |j| j + 1);
+        for (i, &x) in a.iter().enumerate() {
+            if x != 0 {
+                for (cell, &y) in accum[i..].iter_mut().zip(&b[..used]) {
+                    *cell += x * y;
+                }
             }
-        } else {
-            accum[i] += a[i] + b[i];
+        }
+    } else {
+        for i in 0..n {
+            accum[i] = a[i] + b[i];
         }
     }
     let mut out = [0; 32];
@@ -321,5 +328,40 @@ fn decimal_width_boundaries() {
         let mut next = vec![0; n / 2 + 1];
         next[n / 2] = 1 << (16 * (n % 2));
         assert!(digits(&no_numbers::decimal_limbs(next), n).is_err());
+    }
+}
+
+// Place products on every side of the declared boundary. A high
+// nonzero coefficient and a carry out of the last digit both fail.
+#[test]
+fn product_offsets() {
+    for n in 1..=32 {
+        let mut a = [0; 32];
+        let mut b = [0; 32];
+        for i in 0..n {
+            a[i] = RADIX - 1;
+            for j in 0..n {
+                let column = i + j;
+                for y in [0, 1, RADIX - 1] {
+                    b[j] = y;
+                    let product = (RADIX - 1) * y;
+                    let mut digits = [0; 32];
+                    let mut outside = false;
+                    for (k, limb) in [(column, product % RADIX), (column + 1, product / RADIX)] {
+                        if k < n {
+                            digits[k] = limb;
+                        } else {
+                            outside |= limb != 0;
+                        }
+                    }
+                    assert_eq!(
+                        arithmetic(true, &a[..n], &b[..n]),
+                        (!outside).then_some(digits)
+                    );
+                }
+                b[j] = 0;
+            }
+            a[i] = 0;
+        }
     }
 }

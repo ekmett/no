@@ -20,15 +20,71 @@ private def row (x : UInt64) : Words → Words → Words
   | y::ys,t::ts => (t + x*y) :: row x ys ts
   | _,ts => ts
 
+-- Stop the inner loop after its last nonzero digit. An internal
+-- zero keeps its original position, even when it follows a zero row.
+private def active : Words → Words
+  | [] => []
+  | y::ys =>
+    let tail := active ys
+    if y = 0 ∧ tail = [] then [] else y::tail
+
+private def contribute (x : UInt64) (ys ts : Words) :=
+  if x = 0 then ts else row x ys ts
+
+private theorem contribute_eq (x : UInt64) (ys ts : Words) :
+    contribute x ys ts = row x ys ts := by
+  unfold contribute
+  split
+  · subst x
+    induction ys generalizing ts with
+    | nil => rfl
+    | cons y ys ih =>
+      cases ts with
+      | nil => rfl
+      | cons t ts => simp [row,← ih]
+  · rfl
+
+private theorem row_active (x : UInt64) (ys ts : Words) :
+    row x (active ys) ts = row x ys ts := by
+  induction ys generalizing ts with
+  | nil => rfl
+  | cons y ys ih =>
+    rw [active]
+    split
+    · next h =>
+      obtain ⟨rfl,empty⟩ := h
+      cases ts with
+      | nil => rfl
+      | cons t ts =>
+        have same := ih ts
+        simp only [empty,row] at same
+        simp [row,← same]
+    · cases ts with
+      | nil => rfl
+      | cons t ts => simp only [row,ih]
+
 private def rows (ys : Words) : Words → Words → Words
   | x::xs,t::ts =>
-    match row x ys (t::ts) with
+    match contribute x ys (t::ts) with
     | u::us => u :: rows ys xs us
     | [] => []  -- impossible for a nonempty scratch suffix
   | _,ts => ts
 
+-- The optimized convolution agrees at every scratch cell, including
+-- high coefficients inspected only for overflow.
+private theorem rows_active (xs ys ts : Words) :
+    rows (active ys) xs ts = rows ys xs ts := by
+  induction xs generalizing ts with
+  | nil => rfl
+  | cons x xs ih =>
+    cases ts with
+    | nil => rfl
+    | cons t ts =>
+      rw [rows,rows,contribute_eq,contribute_eq,row_active]
+      cases row x ys (t::ts) <;> simp only [ih]
+
 private def columns (mul : Bool) (xs ys : Words) :=
-  if mul then rows ys xs (List.replicate (2*xs.length) 0)
+  if mul then rows (active ys) xs (List.replicate (2*xs.length) 0)
   else xs.zipWith (· + ·) ys ++ List.replicate xs.length 0
 
 private def carry : Nat → Words → Option Words
@@ -117,7 +173,7 @@ private theorem rows_ok {xs ys ts : Words} {k : Nat}
     | cons t ts =>
       simp only [List.length_cons] at space capacity
       have first := row_ok (hx x (by simp)) hy (by simp; omega) (by omega) small
-      rw [rows]
+      rw [rows,contribute_eq]
       cases e : row x ys (t::ts) with
       | nil => simp [e] at first
       | cons u us =>
@@ -165,7 +221,7 @@ private theorem columns_ok {xs ys n} (mul) (range : n ≤ 32) (hx : Fits n xs) (
     have len : ts.length = 2*n := by simp [ts,hx.1]
     have h := rows_ok (ts:=ts) hx.2 hy.2 (by rw [hx.1,hy.1,len]; omega)
       (by simpa [hx.1]) init
-    simpa [columns,result,ts,hx.1,zeroes] using h
+    simpa [columns,rows_active,result,ts,hx.1,zeroes] using h
   | false =>
     obtain ⟨bound,eq⟩ := plus_ok hx.2 hy.2 (hx.1.trans hy.1.symm)
     have val (as bs : Words) : value (as ++ bs) = value as + base^as.length * value bs := by
