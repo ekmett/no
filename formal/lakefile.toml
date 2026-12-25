@@ -300,6 +300,7 @@ roots = [
   "DenseLanes",
   "SignEnvelope",
   "ReplayTrace",
+  "RunEnvelope",
   "CandidateMask",
   "Limbs",
   "Borrow",

@@ -63,28 +63,38 @@ private theorem latest {v : Int} {xs : List Int} (mem : v ∈ xs) :
 -- Pick the latest probe at or before x. A falling slot already
 -- dominates its value at x. For a rising slot we have passed its
 -- first nonnegative position whenever the value at x is nonnegative.
-theorem envelope {s : Span} {row : Row} (linear : ∀ p ∈ row, p.y = 0)
-    {x} (inside : s.has x) :
-    ∃ y ∈ probes s row, y ≤ x ∧ dominates row x y := by
-  let earlier := (probes s row).filter fun z => decide (z ≤ x)
-  have low : s.low ∈ earlier :=
-    List.mem_filter.mpr ⟨seen.mpr (.inl rfl),decide_eq_true inside.1⟩
+theorem cover {points : List Int} {row : Row} {x : Int}
+    (linear : ∀ p ∈ row, p.y = 0)
+    (first : ∃ y ∈ points, y ≤ x)
+    (rise : ∀ p ∈ row, 0 < p.x → -(p.bias / p.x) ≤ x →
+      ∃ y ∈ points, -(p.bias / p.x) ≤ y ∧ y ≤ x) :
+    ∃ y ∈ points, y ≤ x ∧ dominates row x y := by
+  let earlier := points.filter fun z => decide (z ≤ x)
+  obtain ⟨start,mem,le⟩ := first
+  have low : start ∈ earlier := List.mem_filter.mpr ⟨mem,decide_eq_true le⟩
   obtain ⟨y,member,last⟩ := latest low
-  obtain ⟨mem,le⟩ := List.mem_filter.mp member
-  have before := of_decide_eq_true le
-  refine ⟨y,mem,before,?_⟩
+  obtain ⟨chosen,bound⟩ := List.mem_filter.mp member
+  have before := of_decide_eq_true bound
+  refine ⟨y,chosen,before,?_⟩
   intro p hp positive
   by_cases pos : 0 < p.x
   · rw [rising (linear p hp) pos] at positive ⊢
-    by_cases edge : s.low < -(p.bias / p.x)
-    · have upper := inside.2
-      apply last
-      exact List.mem_filter.mpr ⟨seen.mpr (.inr ⟨p,hp,by
-        simp [crossing,guard,pos,edge,Int.le_trans positive upper]⟩),decide_eq_true positive⟩
-    · exact Int.le_trans (Int.not_lt.mp edge) (last _ low)
+    obtain ⟨z,checked,high,fits⟩ := rise p hp pos positive
+    exact Int.le_trans high (last z (List.mem_filter.mpr ⟨checked,decide_eq_true fits⟩))
   · have := Int.mul_le_mul_of_nonpos_left (Int.not_lt.mp pos) before
     simp only [eval,QuadraticBounds.term,linear p hp,Int.zero_mul] at positive ⊢
     omega
+
+theorem envelope {s : Span} {row : Row} (linear : ∀ p ∈ row, p.y = 0)
+    {x} (inside : s.has x) :
+    ∃ y ∈ probes s row, y ≤ x ∧ dominates row x y := by
+  have low : s.low ∈ probes s row := seen.mpr (.inl rfl)
+  apply cover linear ⟨s.low,low,inside.1⟩
+  intro p hp pos positive
+  by_cases edge : s.low < -(p.bias / p.x)
+  · refine ⟨_,seen.mpr (.inr ⟨p,hp,?_⟩),Int.le_refl _,positive⟩
+    simp [crossing,guard,pos,edge,Int.le_trans positive inside.2]
+  · exact ⟨_,low,Int.not_lt.mp edge,inside.1⟩
 
 -- The enclosing implementation supplies query metadata, a decidable
 -- evidence-shape check, and an isolated logical-framework replay that
@@ -256,6 +266,7 @@ theorem additive {c : Checker} {rs : List (Dense.Region n)}
 
 #print axioms count
 #print axioms in_range
+#print axioms cover
 #print axioms envelope
 #print axioms checks_iff
 #print axioms unsupported

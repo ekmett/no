@@ -2040,8 +2040,26 @@ and exact agreement on each eligible source row with the model's
 returned key and trace or the paid prefix on exhaustion. Establishing
 that condition for Rust in general remains open.
 
+[RunEnvelope.lean](RunEnvelope.lean) handles one affine assignment
+over several disjoint runs. A binary search on legal ranks finds the
+first available value at or above a threshold. A crossing inside a gap
+therefore moves to the next legal value, if any. Include the minimum,
+the first nonnegative point of each rising slot and the first strictly
+negative point of each falling slot. These checks cover every attainable
+sign pattern with at most one probe per slot plus the minimum. The
+empty set requires no probes.
+
+For example, the private equation `x + y = 0` on `−1 ≤ x ≤ 1` has two
+widenings at zero and only one at either endpoint. The Rust control
+compares those three replays using the same unpinned query. Excluding
+zero leaves just two legal profiles. `profile_test` requires agreement
+only within each profile. `replay` derives this agreement under the
+same fixed-reader correspondence for every legal row. A gap requires
+no valid assignment inside it. Different formulas or checker shapes
+need separate coverage.
+
 ```sh
-(cd formal && lake --wfail build ReplayTrace)
+(cd formal && lake --wfail build RunEnvelope)
 cargo test --locked --release --features bench -p no --lib lf::answer_trace
 ```
 
@@ -2540,6 +2558,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SpanCheck.check_iff](SpanCheck.lean), [No.SpanRows.validates_ok](SpanRows.lean) and [No.AffineCover.Dense.issued and source_at](DenseLanes.lean) | A verified formula supplies an original private assignment at every certified answer rank, including the interior of each run. | [Coverage and lookup](#certifying-a-completion-at-every-rank) |
 | [No.SignEnvelope.envelope, checks_iff and first_rank](SignEnvelope.lean) | Testing the sign breakpoints suffices for an eligible monotone checker, including the public key read. | [Replay at sign changes](#replay-at-sign-changes) |
 | [No.ReplayTrace.joined, subtrace and first_rank](ReplayTrace.lean) | Scoped literal replay preserves ordered tick sites under widening. Exact reader correspondence implies sign-monotone charges. | [Measured LF phases](../tests/bench/answer_trace.rs) |
+| [No.RunEnvelope.earliest, representative and replay](RunEnvelope.lean) | Legal-rank search covers every reachable sign pattern for a fixed affine row across gaps. | [Opposing signs](../tests/bench/answer_trace.rs) |
 | [No.Rectangle.compile_ok, source_witness and census_rank](Rectangle.lean) | Each independent public tuple has its numerical census rank and a private completion whenever every private field is inhabited. | [Independent fields](#ranking-independent-scalar-fields) |
 | [No.AnswerOrder.prefix_count, source and visible_next](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/field.rs) |

@@ -217,3 +217,32 @@ fn key_read_boundary() {
         }
     }
 }
+
+// The two legal endpoints each widen only one binder. At the interior
+// root zero the public and private fields both widen. Keep the query
+// unchanged, since pinning its argument would change the matching work.
+#[test]
+fn opposing_private_signs() {
+    let mut state = prepare(
+        "p : int -> type. c : pi (0 x y : int).
+         lt -2 x -> lt x 2 -> lt -2 y -> lt y 2 -> not (ne (int_add x y) 0) -> p x.
+         %query p _.",
+    );
+    let mut trial = |x: i32| {
+        accepted(
+            &mut state,
+            &format!(
+                "%check (c {x} {} decide decide decide decide decide) : (p {x}).",
+                -x
+            ),
+        )
+    };
+    let center = trial(0);
+    // Use the measured interior cost as a strict trial limit. Both
+    // endpoints would pass that limit while the center would exhaust.
+    let limit = center.allowance - center.left();
+    for endpoint in [trial(-1), trial(1)] {
+        endpoint.embeds(&center);
+        assert!(endpoint.allowance - endpoint.left() < limit);
+    }
+}
