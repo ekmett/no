@@ -85,6 +85,22 @@ class RoundRobin(unittest.TestCase):
             self.assertTrue(rr.valid(pins, games))
             self.assertEqual(case.validate("hosted " + json.dumps(games)), fits)
 
+    def test_crew(self):
+        case = rr.cases()["crew12"]
+        dates = rr.rotation(6)
+        pins = rr.divisions(6, 6)
+        # Keep the venue valid but move the other broadcast onto the
+        # same day. Both divisions still play a legal round robin.
+        for swap, fits in [({}, True), ({10: 11, 11: 10}, False)]:
+            def date(i, j):
+                if i < 6 <= j:
+                    return pins[i][j-i-1]
+                d = 6 + dates[i % 6][j-i-1]
+                return swap.get(d, d) if i < 6 else d
+            games = rr.triangle(12, date)
+            self.assertTrue(rr.valid(pins, games))
+            self.assertEqual(case.validate("hosted " + json.dumps(games)), fits)
+
     def test_graphs(self):
         no = os.environ.get("NO", ROOT / "target/release/no")
         checker = os.environ.get("NO_CHECK", ROOT / "target/release/no-check")

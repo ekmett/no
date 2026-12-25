@@ -51,9 +51,9 @@ def valid(pins, games):
     return all(len(teams) == rounds + 1 for teams in played)
 
 
-def calendar(program, pins, possible, *, venue=(), capacity=2):
+def calendar(program, pins, possible, *, resources=()):
     prefix = f"calendar {len(pins)} "
-    if venue:
+    if resources:
         # Select game dates from the same triangle the teams use.
         def game(i, j):
             return f"G{i}x{j}"
@@ -62,10 +62,13 @@ def calendar(program, pins, possible, *, venue=(), capacity=2):
             return "[" + ", ".join(items) + "]"
 
         games = bracket(map(bracket, triangle(len(pins) + 1, game)))
-        dates = bracket(game(i, j) for i, j in venue)
+        guards = []
+        for capacity, matches in resources:
+            dates = bracket(game(i, j) for i, j in matches)
+            guards.append(f"atMost {capacity} {dates}")
         program += f"""
 venue : fixtures -> type.
-room : atMost {capacity} {dates} -o venue {games}.
+room : {" -o ".join(guards)} -o venue {games}.
 
 hosted : fixtures -> type.
 host : {prefix}Games -o venue Games -o hosted Games.
@@ -84,8 +87,11 @@ host : {prefix}Games -o venue Games -o hosted Games.
             return False
         if not valid(pins, games):
             return False
-        loads = Counter(games[i][j-i-1] for i, j in venue)
-        return all(n <= capacity for n in loads.values())
+        for capacity, matches in resources:
+            loads = Counter(games[i][j-i-1] for i, j in matches)
+            if any(n > capacity for n in loads.values()):
+                return False
+        return True
 
     # Give the reader a block of answers for cheap checks and small leagues.
     batch = 8 if len(pins) < 6 or not possible else 1
@@ -110,10 +116,24 @@ def venue_cases(program):
         left.extend(pairs[(d + k) % len(pairs)] for k in range(2))
     right = [(i + 6, j + 6) for i, j in rounds[-1][:2]]
     return {
-        "venue12": calendar(program, pins, True, venue=left + right),
-        "overload12": calendar(program, pins, False, venue=left + [rounds[0][-1]] + right[:1]),
-        "conflict12": calendar(program, pins, False, venue=left + [(6, 7), (6, 8)]),
+        "venue12": calendar(program, pins, True, resources=[(2, left + right)]),
+        "overload12": calendar(program, pins, False, resources=[(2, left + [rounds[0][-1]] + right[:1])]),
+        "conflict12": calendar(program, pins, False, resources=[(2, left + [(6, 7), (6, 8)])]),
     }
+
+
+def crew_cases(program):
+    # Team 6 uses the venue on every remaining date except its game
+    # against 7. The televised game must occupy exactly that spare date.
+    pins = divisions(6, 6)
+    televised = (8, 10)
+    venue = [(6, j) for j in range(8, 12)] + [televised]
+
+    def request(other, possible):
+        return calendar(program, pins, possible,
+                        resources=[(1, venue), (1, [televised, other])])
+
+    return {"crew12": request((1, 2), True), "clashCrew12": request((6, 7), False)}
 
 
 def cases():
@@ -149,4 +169,5 @@ def cases():
                                           for row in dates], True)
     result["complete16"] = calendar(program, dates, True)
     result.update(venue_cases(program))
+    result.update(crew_cases(program))
     return result

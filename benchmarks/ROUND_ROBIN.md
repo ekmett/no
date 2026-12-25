@@ -154,3 +154,23 @@ For paired timings, both builds must supply `atMost` through
 in addition to checking the calendar. The round-robin test verifies
 the `venue12` proof graph with `no-check`. A budget limit leaves the
 result open and appears as a [limited row](README.md#scaling-across-limits).
+
+## Sharing a venue and a broadcast crew
+
+In `crew12` and `clashCrew12`, teams 0–5 play teams 6–11 in rounds
+1–6. The two divisions then play internally. One venue hosts team 6
+against teams 8 through 11, plus the televised game between 8 and 10.
+Each game needs one round at the venue. The televised game also needs
+the broadcast crew, who cover just two games. Both requirements use
+`atMost 1` on dates from the same calendar.
+
+Team 6 plays every round. Its game against 7 leaves the only date
+available at the venue for 8 against 10. In `clashCrew12` the crew
+must cover both of these simultaneous games, which is impossible.
+In `crew12` the other broadcast is team 1 against 2. A six-team
+rotation in each division puts the broadcasts in rounds 10 and 11.
+The validator accepts any legal calendar and checks both resources.
+
+```sh
+python3 benchmarks/solve.py --case crew12 --case clashCrew12
+```
