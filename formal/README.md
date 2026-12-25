@@ -141,6 +141,36 @@ validity premises. The model interprets object types as propositions
 and forgets proof identity and usage. The theorem does not justify
 elimination into a universe or subject-dependent motives.
 
+### Remembering constructor witnesses
+
+Two constructors can produce the same index. Retaining only the fact
+that this fiber is inhabited cannot distinguish which one was supplied.
+[SubjectModel.lean](SubjectModel.lean) takes the least fixed point over
+pairs of addresses and finite constructor trees. Each node records
+the family and constructor slots, the ordered fields, and each direct
+child at its evaluated address. Independent object premises still
+require the original proposition and retain their grade. This model
+gives no identity to an arbitrary opaque proof.
+
+`erase_layer` recovers the original constructor image for any proposed
+recursive relation. `erase_member` commutes existential erasure with
+the least fixed point. [SubjectMethods.lean](SubjectMethods.lean)
+interprets a motive on both the address and the witness. For induction
+it supplies the hypotheses at the actual children in declaration
+order. The grade of each request agrees with the original field.
+For motives ignoring the tree, `address_methods` recovers exactly
+the old proposition in a realized world.
+
+[SubjectInstances.lean](SubjectInstances.lean) distinguishes two live
+subjects at every depth, including arbitrarily many identical wrappers
+around distinct leaves. [SubjectRead.lean](SubjectRead.lean) connects
+closed constructor applications to these trees. It checks every
+natural operand and nested direct child, rejecting a child at the wrong
+address. Its readback recovers the declaration slot, field count and
+grades. Constructor fields requiring other evidence have not been
+assigned a default interpretation. This layer does not change event
+admission.
+
 [Quotient.lean](Quotient.lean) checks the Leibniz equality definition
 and the four [quotient declarations](../src/core/foundation.no) against
 mixed LF syntax. The [same graph test](../tests/eliminators.py) compares

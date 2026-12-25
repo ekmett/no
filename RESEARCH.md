@@ -255,9 +255,12 @@ Taking least fixed points in declaration order validates constructors,
 ordinary cases and the supported projections of dependent cases and
 induction. In [data-only signatures using indexed replay](formal/CaseModel.lean)
 this rules out a witness of the empty object and inhabitants of families
-with no base constructor. Extend semantic validity to the independent
-Core replay and subject-dependent motives. Other source declarations
-still need their own interpretation.
+with no base constructor. A [witness model](formal/SubjectModel.lean)
+retains the constructor tree at each address and recovers this least
+model by existential erasure. Its [dependent induction
+rule](formal/SubjectMethods.lean) supplies the motive at each actual
+child. Extend semantic validity to the independent Core replay.
+Other source declarations still need their own interpretation.
 
 The [quotient representative law](formal/Quotient.lean) now derives the
 operand checks and linear residual from a single check of the exposed
