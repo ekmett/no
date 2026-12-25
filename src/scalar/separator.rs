@@ -5,7 +5,9 @@
 use super::*;
 use crate::solver;
 use std::fmt;
+use std::mem::{size_of, size_of_val};
 use std::ops::ControlFlow;
+use std::rc::Rc;
 
 pub struct Stats {
     components: usize,
@@ -14,6 +16,10 @@ pub struct Stats {
     exclusions: usize,
     work: projection::Work,
     searches: usize,
+    hits: usize,
+    empty_hits: usize,
+    evictions: usize,
+    retained: usize,
     witnesses: usize,
 }
 
@@ -21,12 +27,16 @@ impl fmt::Display for Stats {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "components={} interval={} residues={} exclusions={} searches={} witnesses={} {}",
+            "components={} interval={} residues={} exclusions={} searches={} hits={} empty_hits={} evictions={} retained={} witnesses={} {}",
             self.components,
             self.interval,
             self.residues,
             self.exclusions,
             self.searches,
+            self.hits,
+            self.empty_hits,
+            self.evictions,
+            self.retained,
             self.witnesses,
             self.work
         )
@@ -34,8 +44,11 @@ impl fmt::Display for Stats {
 }
 
 pub struct Plan<'g, 'a> {
+    // Escaped Words are interned. Neither cache may span a pool rewind.
+    pool: &'g mut Pool,
     pieces: Vec<Piece>,
     cache: projection::Cache<'g, 'a>,
+    answers: Answers,
 }
 
 impl<'a> Graph<'a> {
@@ -102,12 +115,13 @@ impl<'a> Graph<'a> {
         })
     }
 
-    pub fn separator(
-        &self,
+    pub fn separator<'g>(
+        &'g self,
+        pool: &'g mut Pool,
         bits: usize,
         arg: usize,
         budget: &mut usize,
-    ) -> Result<Plan<'_, 'a>, String> {
+    ) -> Result<Plan<'g, 'a>, String> {
         let &cut = self
             .boundary
             .get(arg)
@@ -123,15 +137,20 @@ impl<'a> Graph<'a> {
             .map(|part| Piece::new(self, part, cut))
             .collect::<Vec<_>>();
         let cache = projection::Cache::new(self, bits, cut, parts);
-        Ok(Plan { pieces, cache })
+        let answers = Answers::new(&pieces);
+        Ok(Plan {
+            pool,
+            pieces,
+            cache,
+            answers,
+        })
     }
 }
 
 impl Plan<'_, '_> {
     pub fn enumerate(
         &mut self,
-        p: &mut Pool,
-        bindings: &[(usize, Word)],
+        bindings: &[(usize, &str)],
         cold: bool,
         budget: &mut usize,
         visit: impl FnMut(&Pool, &[Word]),
@@ -142,7 +161,7 @@ impl Plan<'_, '_> {
             graph.wires.len() + graph.factors.len() + bindings.len(),
         )?;
         let mut pins = vec![None; graph.wires.len()];
-        for &(arg, value) in bindings {
+        for &(arg, digits) in bindings {
             let &v = graph
                 .boundary
                 .get(arg)
@@ -152,7 +171,17 @@ impl Plan<'_, '_> {
                     "case argument must be a free coordinate distinct from the separator".into(),
                 );
             }
-            if p.negative(value) || !p.fits_bits(value, bits) {
+            if digits.is_empty() || !digits.bytes().all(|x| x.is_ascii_digit()) {
+                return Err("expected decimal ARG=VALUE".into());
+            }
+            let digits = digits.trim_start_matches('0');
+            if digits.len() > bits {
+                return Err("case value too wide".into());
+            }
+            let value = self
+                .pool
+                .integer(if digits.is_empty() { "0" } else { digits });
+            if !self.pool.fits_bits(value, bits) {
                 return Err("case value outside wire range".into());
             }
             if pins[v].replace(value).is_some() {
@@ -161,28 +190,30 @@ impl Plan<'_, '_> {
         }
         if cold {
             self.cache.clear();
+            self.answers.clear();
         }
-        let result = self.solve(p, &pins, budget, visit);
+        let result = self.solve(&pins, cold, budget, visit);
         if result.is_err() {
             self.cache.clear();
+            self.answers.clear();
         }
         result
     }
 
     fn solve(
         &mut self,
-        p: &mut Pool,
         pins: &[Option<Word>],
+        cold: bool,
         budget: &mut usize,
         mut visit: impl FnMut(&Pool, &[Word]),
     ) -> Result<Stats, String> {
         let (graph, bits, cut) = self.cache.scope();
+        let p = &mut *self.pool;
         let projection = self.cache.project(p, pins, budget)?;
         let guards = self.cache.guards();
         let pieces = &mut self.pieces;
-        for piece in pieces.iter_mut() {
-            piece.condition(pins);
-        }
+        spend(budget, self.answers.entries.len())?;
+        let evictions = self.answers.advance(pieces, pins);
         let mut stats = Stats {
             components: pieces.len(),
             interval: projection.interval,
@@ -190,26 +221,45 @@ impl Plan<'_, '_> {
             exclusions: projection.candidates.len(),
             work: projection.work,
             searches: 0,
+            hits: 0,
+            empty_hits: 0,
+            evictions,
+            retained: 0,
             witnesses: 0,
         };
+        let blank = Rc::new(Rows::default());
+        let mut active = vec![blank; pieces.len()];
         'next_value: for &s in &projection.candidates {
             spend(budget, guards.len())?;
             if !graph.permits(p, guards, s) {
                 continue;
             }
-            for piece in pieces.iter_mut() {
+            for (id, piece) in pieces.iter_mut().enumerate() {
                 // A disconnected component is independent of the cut.
-                if piece.cut.is_none() && !piece.rows.is_empty() {
+                if piece.cut.is_none() && active[id].count != 0 {
                     continue;
                 }
-                piece.solve(p, s, bits, budget)?;
-                stats.searches += 1;
-                if piece.rows.is_empty() {
+                let key = (id, piece.cut.map(|_| s));
+                spend(budget, 1)?;
+                let rows = if let Some(saved) = self.answers.get(key) {
+                    stats.hits += 1;
+                    stats.empty_hits += usize::from(saved.count == 0);
+                    saved
+                } else {
+                    let rows = Rc::new(piece.solve(p, s, bits, budget)?);
+                    stats.searches += 1;
+                    if !cold {
+                        self.answers.save(key, &rows);
+                    }
+                    rows
+                };
+                if rows.count == 0 {
                     if piece.cut.is_none() {
                         break 'next_value;
                     }
                     continue 'next_value;
                 }
+                active[id] = rows;
             }
             let mut cursor = vec![0; pieces.len()];
             let mut values = Vec::new();
@@ -219,8 +269,11 @@ impl Plan<'_, '_> {
                 if matches!(graph.wires[cut].source, Source::Choice) {
                     values.push((cut, s));
                 }
-                for (part, &row) in pieces.iter().zip(&cursor) {
-                    values.extend_from_slice(&part.rows[row]);
+                for ((part, rows), &row) in pieces.iter().zip(&active).zip(&cursor) {
+                    let start = row * part.choices.len();
+                    for (j, &(_, _, original)) in part.choices.iter().enumerate() {
+                        values.push((original, rows.values[start + j]));
+                    }
                 }
                 let cells = graph
                     .reconstruct(p, values.iter().copied(), bits)
@@ -237,11 +290,11 @@ impl Plan<'_, '_> {
                 stats.witnesses += 1;
                 if !cursor
                     .iter_mut()
-                    .zip(pieces.iter())
+                    .zip(active.iter())
                     .rev()
                     .any(|(at, part)| {
                         *at += 1;
-                        if *at < part.rows.len() {
+                        if *at < part.count {
                             true
                         } else {
                             *at = 0;
@@ -253,6 +306,7 @@ impl Plan<'_, '_> {
                 }
             }
         }
+        stats.retained = self.answers.used;
         Ok(stats)
     }
 }
@@ -263,7 +317,7 @@ struct Piece {
     query: Query,
     cut: Option<Id>,
     choices: Vec<(usize, Id, Id)>,
-    rows: Vec<Vec<(Id, Word)>>,
+    changed: usize,
 }
 
 impl Piece {
@@ -310,13 +364,22 @@ impl Piece {
             },
             cut: local.get(&cut).copied(),
             choices: original,
-            rows: Vec::new(),
+            changed: 0,
         }
     }
-    fn condition(&mut self, pins: &[Option<Word>]) {
-        self.rows.clear();
+    fn condition(&mut self, pins: &[Option<Word>], revision: usize) {
+        // Unlike a proof of a necessary condition, an exact answer reads
+        // *every* local binding. Removing or introducing a pin counts too.
         for &(_, local, v) in &self.choices {
-            self.query.nodes[local] = pins[v].map_or(Term::Free, Term::Num);
+            let old = match self.query.nodes[local] {
+                Term::Free => None,
+                Term::Num(n) => Some(n),
+                _ => unreachable!(),
+            };
+            if old != pins[v] {
+                self.changed = revision;
+                self.query.nodes[local] = pins[v].map_or(Term::Free, Term::Num);
+            }
         }
     }
 
@@ -326,33 +389,186 @@ impl Piece {
         s: Word,
         bits: usize,
         budget: &mut usize,
-    ) -> Result<(), String> {
+    ) -> Result<Rows, String> {
         spend(budget, self.query.nodes.len())?;
         if let Some(i) = self.cut {
             self.query.nodes[i] = Term::Num(s);
         }
-        self.rows.clear();
+        let mut rows = Rows::default();
         solver::assignments(&self.query, p, budget, |pool, values| {
-            if values.iter().all(|&(_, v)| pool.fits_bits(v, bits)) {
-                self.rows.push(
-                    self.choices
-                        .iter()
-                        .map(|&(i, _, id)| (id, values[i].1))
-                        .collect(),
-                );
+            if values
+                .iter()
+                .all(|&(_, v)| !pool.negative(v) && pool.fits_bits(v, bits))
+            {
+                if rows.count == 0 {
+                    rows.values.reserve_exact(self.choices.len());
+                }
+                rows.count += 1;
+                rows.values
+                    .extend(self.choices.iter().map(|&(i, _, _)| values[i].1));
             }
             Ok(ControlFlow::Continue(()))
-        })
+        })?;
+        // Only exhaustion certifies even an empty result.
+        Ok(rows)
+    }
+}
+
+// The component owns the column order. A successful zero-column row
+// contributes one choice to the product, unlike an empty answer.
+#[derive(Default)]
+struct Rows {
+    count: usize,
+    values: Vec<Word>,
+}
+
+type Key = (usize, Option<Word>);
+
+struct Saved {
+    observed: usize,
+    rows: Rc<Rows>,
+}
+
+impl Saved {
+    fn bytes(&self) -> usize {
+        size_of::<Key>()
+            + size_of::<Self>()
+            + size_of::<Rows>()
+            + 2 * size_of::<usize>()
+            + self.rows.values.capacity() * size_of::<Word>()
+    }
+}
+
+struct Answers {
+    entries: HashMap<Key, Saved>,
+    revision: usize,
+    full: bool,
+    used: usize,
+    limit: usize,
+}
+
+impl Answers {
+    fn new(pieces: &[Piece]) -> Self {
+        // Budget two compiled layouts (see RELATIONS.md for sensitivity).
+        // Allocator and hash table slack are extra.
+        let mut limit = size_of_val(pieces);
+        for piece in pieces {
+            limit += size_of_val(piece.query.nodes.as_slice())
+                + size_of_val(piece.query.setup.as_slice())
+                + size_of_val(piece.choices.as_slice());
+        }
+        Self {
+            entries: HashMap::new(),
+            revision: 0,
+            full: false,
+            used: 0,
+            limit: 2 * limit,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.full = false;
+        self.used = 0;
+    }
+
+    fn advance(&mut self, pieces: &mut [Piece], pins: &[Option<Word>]) -> usize {
+        let last = self.revision;
+        self.revision += 1;
+        for piece in pieces.iter_mut() {
+            piece.condition(pins, self.revision);
+        }
+        // Keep a single entry per observed boundary. Retire all answers of
+        // changed components, including ones not requested this time. Under
+        // pressure also retire keys untouched in the preceding case. A long
+        // ascending scan cannot evict the keys it will use again next time.
+        let before = self.entries.len();
+        self.entries.retain(|&(id, _), saved| {
+            let keep =
+                saved.observed >= pieces[id].changed && (!self.full || saved.observed == last);
+            if !keep {
+                self.used -= saved.bytes();
+            }
+            keep
+        });
+        self.full = false;
+        before - self.entries.len()
+    }
+
+    fn get(&mut self, key: Key) -> Option<Rc<Rows>> {
+        let entry = self.entries.get_mut(&key)?;
+        entry.observed = self.revision;
+        Some(Rc::clone(&entry.rows))
+    }
+
+    fn save(&mut self, key: Key, rows: &Rc<Rows>) {
+        let entry = Saved {
+            observed: self.revision,
+            rows: Rc::clone(rows),
+        };
+        let cost = entry.bytes();
+        if cost <= self.limit - self.used {
+            self.entries.insert(key, entry);
+            self.used += cost;
+        } else if cost <= self.limit {
+            self.full = true;
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{
-        discovery,
-        lf::Kernel,
-        scalar::{Graph, Word},
-    };
+    use crate::{discovery, lf::Kernel, scalar::Graph};
+
+    #[test]
+    fn exhaustion_drops_partial_answers_and_eviction_preserves_the_join() {
+        // Values outside the inline representation exercise the lifetime
+        // of the pool used by the keys as well as the pinned coordinates.
+        let base = format!("1{}", "0".repeat(80));
+        let text = format!("%rule r : between 0 3 X -> S=X*X+{base} -> between 0 6 Y -> S=Y+K -> pair S K. %query pair _ _.");
+        let mut kernel = Kernel::new(100_000);
+        let mut parser = discovery::parser(&text).unwrap();
+        parser.run(&mut kernel, false).unwrap();
+        let graph = Graph::lower(&parser.program, &parser.program.queries[0], 1000).unwrap();
+        let mut p = kernel.pool().clone();
+        let mut plan = graph.separator(&mut p, 320, 0, &mut 100_000).unwrap();
+        let pins = [(1, base.as_str())];
+        let mut expected = Vec::new();
+        let mut remaining = 100_000;
+        plan.enumerate(&pins, true, &mut remaining, |_, row| {
+            expected.push(row.to_vec())
+        })
+        .unwrap();
+        assert_eq!(expected.len(), 3);
+        let mut plan = graph.separator(&mut p, 320, 0, &mut 100_000).unwrap();
+        let mut prefix = 0;
+        let mut short = 100_000 - remaining - 1;
+        assert!(plan
+            .enumerate(&pins, false, &mut short, |_, _| prefix += 1)
+            .is_err());
+        assert!(prefix > 0);
+
+        let allowance = plan.answers.limit;
+        for limit in [allowance, allowance / 2, 0] {
+            plan.answers.limit = limit;
+            for repeated in [false, true] {
+                let mut actual = Vec::new();
+                let report = plan
+                    .enumerate(&pins, false, &mut 100_000, |_, row| {
+                        actual.push(row.to_vec())
+                    })
+                    .unwrap();
+                assert!(actual == expected);
+                assert!(report.retained <= limit);
+                if !repeated || limit == 0 {
+                    assert_eq!(report.hits, 0);
+                } else if limit == allowance && report.exclusions > expected.len() {
+                    assert!(report.empty_hits > 0);
+                }
+            }
+            plan.answers.clear();
+        }
+    }
 
     #[test]
     fn unresolved_case_cannot_populate_the_cache() {
@@ -363,20 +579,13 @@ mod tests {
         let graph = Graph::lower(&parser.program, &parser.program.queries[0], 1000).unwrap();
         let mut p = kernel.pool().clone();
         let mut budget = 100_000;
-        let mut plan = graph.separator(16, 0, &mut budget).unwrap();
-        let mut run = |value| {
-            plan.enumerate(
-                &mut p,
-                &[(1, Word::small(value))],
-                false,
-                &mut budget,
-                |_, _| {},
-            )
-        };
-        assert_eq!(run(1).unwrap().witnesses, 4);
-        assert!(run(0).is_err());
-        let restored = run(1).unwrap();
+        let mut plan = graph.separator(&mut p, 16, 0, &mut budget).unwrap();
+        let mut run = |value| plan.enumerate(&[(1, value)], false, &mut budget, |_, _| {});
+        assert_eq!(run("1").unwrap().witnesses, 4);
+        assert!(run("0").is_err());
+        let restored = run("1").unwrap();
         assert_eq!(restored.witnesses, 4);
         assert_eq!(restored.work.reuses, 0);
+        assert_eq!(restored.hits, 0);
     }
 }

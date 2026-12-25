@@ -113,7 +113,7 @@ def replay(text, cut):
     cached, fresh = ([stats(line) for line in p.stderr.splitlines()] for p in (warm, cold))
     assert len(cached) == len(fresh) == len(text.splitlines())
     assert all(x["witnesses"] == y["witnesses"] for x, y in zip(cached, fresh))
-    assert all(s["reuses"] == 0 for s in fresh)
+    assert all(s["reuses"] == s["hits"] == 0 for s in fresh)
     return cached, fresh, warm.stdout.splitlines()
 
 
@@ -130,6 +130,7 @@ def sweep(holes):
     # multiplicity at one cut value may change, the witness multiset cannot.
     lanes, _, by_lane = replay(text, 7)
     assert sum(s["visits"] for s in cached) < sum(s["visits"] for s in fresh)
+    assert sum(s["searches"] for s in cached) < sum(s["searches"] for s in fresh)
     assert any(s["reuses"] for s in cached)
     if lean:
         plan.write_text(run(no, "--air", "16", source).stdout)
@@ -215,9 +216,20 @@ with tempfile.TemporaryDirectory() as tmp:
         %rule g : between 0 3 X -> X < H -> between 0 3 Y -> S=X -> S=Y -> both S H.
         %query both _ _.
     """)
-    cached, _, _ = replay("2=20\n2=21\n2=1\n2=0\n", 1)
-    assert [s["witnesses"] for s in cached] == [4, 4, 1, 0]
+    cached, _, _ = replay("2=20\n2=21\n2=1\n2=0\n2=0\n2=20\n", 1)
+    assert [s["witnesses"] for s in cached] == [4, 4, 1, 0, 0, 4]
     assert cached[1]["reuses"] >= 2
+
+    # An unbound choice is an observation too. The left component sometimes
+    # has two witnesses per address. H is independent of the address.
+    source.write_text("""
+        %rule branches : between 0 2 I -> between 0 1 U -> S=I+U ->
+                         between 0 3 J -> S=J -> between 0 1 H -> join S U H.
+        %query join _ _ _.
+    """)
+    cached, _, _ = replay("3=0\n3=1\n3=0 2=1\n3=0 2=0\n3=0\n2=1\n3=1\n", 1)
+    assert [s["witnesses"] for s in cached] == [6, 6, 3, 3, 6, 6, 6]
+    assert cached[1]["hits"] > 0
 
     # Contradicting a shared literal on the left must not poison the
     # cached explanation on the right when the pin subsequently changes.

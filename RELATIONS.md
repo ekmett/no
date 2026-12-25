@@ -352,7 +352,7 @@ the pins they read. This condition still holds whenever those pins agree.
 Changes elsewhere can make the old condition less precise. The solver
 checks all current pins and factors before accepting a record. It never
 uses a failed or unfinished search to exclude a value. Use `--cold` to
-derive every projection anew.
+derive every projection and solve every component anew in each case.
 
 [Lean](formal/Separator.lean) proves that these conditions compose through
 arithmetic gates and intersection. If a component excludes a value using
@@ -363,12 +363,58 @@ The statistics count projection worklist `visits`, incident edges scanned
 after a change (`reads`), and nontrivial projections used again (`reuses`).
 `changed` counts pins added, altered or removed since the previous case.
 `irrelevant` counts current pins absent from all retained derivations.
-Those pins can still affect the answers. For shifts 0 through 31 in
-order, the complete layouts took 487 visits with reuse and 704 with
-`--cold`. Both made 272 component searches and returned 136 records.
-Cutting instead at argument 7, the reversed lane `w`, took 658 visits
-and 116 component searches with reuse. The same 136 records emerged in
-a different order. A single lane can correspond to several addresses.
+Those pins can still affect the answers.
+
+### Reusing complete component answers
+
+For one fixed graph, width and integer pool, a component's ordered
+assignment list depends only on its private bindings and the separator
+value. A disconnected component needs no separator value. Every local
+pin matters, including its absence. Adding, removing or changing one
+invalidates all saved answers for that component, even when the previous
+projection still applies. The solver stores a list only after exhausting
+the search. This includes an empty list. A cache hit still goes through
+the same product and reconstruction checks as a fresh answer.
+
+`hits` counts reused lists, including `empty_hits` with no assignments.
+`evictions` counts entries retired as cases change. `retained` estimates
+bytes held for keys, entries and allocated row storage after each case,
+excluding hash table slack, allocator overhead and active search state.
+An answer too large to retain still participates in the current join.
+
+For shifts 0 through 31 in order on the complete layouts, the following
+measurements used a 64-bit release build. The solver budgets twice the
+size of the compiled component layouts. Smaller experimental allowances
+show the tradeoff.
+
+| Allowance | Peak retained bytes | Searches at address `s` | Searches at lane `w` |
+|---|---:|---:|---:|
+| Projections only | 0 | 272 | 116 |
+| Half a layout | 1,424 | 228 | 72 |
+| One layout | 2,848 | 192 | 65 |
+| Two layouts | 5,696 | 155 | 62 |
+
+Peak storage here is the larger of the two cuts. Cutting at argument 2,
+the address `s`, took 487 projection visits with reuse and 704 with
+`--cold`. Cutting at argument 7, the reversed lane `w`, took 658 visits
+with reuse. Both produced the same 136 records in different orders.
+A single lane can correspond to several addresses.
+
+Fewer searches did not always reduce runtime. In a separate local
+measurement, each process handled 16 sweeps of the 32 shifts at the
+address cut. Median CPU milliseconds across seven launches include
+startup and writing the records. Both builds reused projections and
+produced byte-identical records.
+
+| Cases | Searches before / after answer reuse | CPU ms before / after |
+|---|---:|---:|
+| Complete layouts | 4,352 / 2,195 | 52.1 / 35.8 |
+| Missing tiles | 2,176 / 1,100 | 26.1 / 28.1 |
+| Shuffled shifts with both tile indices pinned independently | 258 / 255 | 11.2 / 11.8 |
+
+With both indices changing, only three lookups hit. Checking revisions
+and storing answers still cost work. Median peak process memory on the
+complete layouts was 3,840 KiB in both builds.
 
 ### Sharing integer coordinates
 
