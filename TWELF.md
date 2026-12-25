@@ -728,10 +728,13 @@ from those trees and the earlier answers. `Fold.certified` in
 for the exact proof and answer printed by a successful run. The Rust
 checker binds the plan and proof to the source and its query.
 
-This free-sort replay uses one unindexed constructor sort with visible,
-unrestricted fields. A schedule marks a hidden recursive field with
-`implicit` on its `field` line. Even a field of grade `many` can require
-braces. Both this replay and the indexed replay below use empty worlds.
+The compact format suffices when the frozen declarations share one
+unindexed object sort and every constructor field is a visible,
+unrestricted subtree. Even if all inputs and outputs are trees,
+`leaf : bit -> tree` needs the declaration table below to check its bit.
+A hidden recursive field also needs the table. The schedule marks it
+with `implicit` on its `field` line and the certificate uses braces even
+at grade `many`. Both replay paths use empty worlds.
 
 The command accepts up to 16 inputs with the same canonical spelling
 and per-tree limits as [rule-tree replay](#replaying-a-computed-fold).

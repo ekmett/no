@@ -864,6 +864,7 @@ def constructor_inputs():
         %query fold (fork leaf leaf) leaf _.
     """)
     text = project(source, family="fold")
+    assert "\nsignature\n" not in text
     validate(text, mode="--recursive")
     replay(text, source, "(fork leaf leaf)", "leaf")
     # Neither a partially applied constructor nor an omitted recursive
@@ -878,6 +879,29 @@ def constructor_inputs():
         validate(wrong)
         validate(wrong, mode="--termination")
         validate(wrong, mode="--recursive", reject=True)
+
+    # Every axis and the output are trees, but a leaf stores a bit.
+    # The first answer becomes the second input of the next call.
+    payload = """
+        bit : type. zero : bit. one : bit.
+        tree : type. leaf : bit -> tree. up : tree -> tree.
+        grow : tree -> tree -> tree -> type. %mode grow +X +Y -Z.
+        gLeaf : {0 b : bit} -> {0 y : tree} -> grow (leaf b) y (up y).
+        gUp : {0 x y a b : tree} ->
+          grow x y a -> grow x a b -> grow (up x) y b.
+        %worlds () (grow _ _ _). %terminates X (grow X _ _).
+        %freeze bit tree grow.
+        %query grow (up (leaf zero)) (leaf one) (up (up (leaf one))).
+    """
+    source.write_text(payload)
+    indexed = run(no, "--schedule", "grow", source)
+    validate(indexed, mode="--recursive")
+    replay(indexed, source, "(up (leaf zero))", "(leaf one)")
+    source.write_text(replace(payload, "%freeze bit tree", "%freeze tree"))
+    partial = run(no, "--schedule", "grow", source)
+    assert "\nsignature\n" not in partial
+    validate(partial, mode="--termination")
+    validate(partial, mode="--recursive", reject=True)
 
 
 def interleaved():
@@ -927,18 +951,18 @@ def constructor_visibility():
     """
     source.write_text(visible)
     normal = run(no, "--schedule", "fold", source)
+    assert "\nsignature\n" not in normal
     proof = replay(normal, source, "(s z)")
     hidden = replace(visible, "s : tree ->", "s : {w n : tree} ->")
     source.write_text(hidden.replace("(s n)", "(s {n})").replace("(s z)", "(s {z})"))
     run(checker, "--verify-schedule", "fold", plan, source, reject=True)
     run(checker, "--verify-proof", proof, source, reject=True)
     marked = run(no, "--schedule", "fold", source)
-    assert replace(marked, " many implicit\n", " many\n") == normal
     validate(marked, mode="--recursive")
-    proof.write_text(run(no, "--proof", source))
-    run(checker, "--verify-schedule", "fold", plan, "--evidence", proof, source)
+    proof = replay(marked, source, "(s {z})")
     run(lean, "--schedule", plan, "--recursive", "(s z)", reject=True)
-    validate(replace(marked, " many implicit", " many implicit implicit"), mode="--recursive", reject=True)
+    validate(replace(marked, " many implicit\n", " many implicit implicit\n"),
+             mode="--recursive", reject=True)
     source.write_text(visible)
     plan.write_text(marked)
     run(checker, "--verify-schedule", "fold", plan, source, reject=True)

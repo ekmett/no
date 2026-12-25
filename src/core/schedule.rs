@@ -71,6 +71,34 @@ struct Member {
     result: Id,
 }
 
+// The compact ground reader recovers one unindexed sort from the
+// output choices. Every term argument it prints is visible, and each
+// constructor field is an unrestricted subtree of that same sort.
+fn compact(k: &Kernel, members: &[Member], heads: &HashMap<Id, Vec<Id>>) -> bool {
+    let Some(first) = members.first() else {
+        return false;
+    };
+    let sort = first.result;
+    heads.len() == members.len() + 1
+        && k.constant_type(sort) == TYPE
+        && members.iter().all(|m| {
+            m.goal
+                .slots
+                .iter()
+                .all(|s| s.domain == sort && s.binder != Binder::Implicit)
+        })
+        && heads[&sort].iter().all(|&id| {
+            let mut ty = k.constant_type(id);
+            while let Pi(Qty::Many, domain, body, Binder::Arrow | Binder::Named(_)) = k.node(ty) {
+                if domain != sort {
+                    return false;
+                }
+                ty = body;
+            }
+            ty == sort
+        })
+}
+
 fn member(
     e: &mut Elab<'_>,
     member: Member,
@@ -220,14 +248,10 @@ pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
             result,
         });
     }
-    // Mixed and indexed objects also need the declarations of erased
-    // and nonrecursive fields. If those sorts are open the ordinary
-    // coverage projection is still meaningful on its own.
-    let mixed = members.iter().any(|m| {
-        m.selection.inputs.len() != m.selection.split.len()
-            || m.selection.axes.iter().any(|&a| a != m.result)
-    });
-    let schemas = if mixed && outputs.keys().all(|&f| e.k.empty_world(f)) {
+    // Reach the sorts of hidden indices and nonrecursive payloads even
+    // when all visible axes have the same head. Open dependencies still
+    // permit the ordinary coverage projection without a ground table.
+    let schemas = if outputs.keys().all(|&f| e.k.empty_world(f)) {
         e.k.frozen_closure(&families)
     } else {
         None
@@ -238,6 +262,7 @@ pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
     for (id, owner) in declarations {
         heads.get_mut(&owner).unwrap().push(id);
     }
+    let schemas = schemas.filter(|_| !compact(e.k, &members, &heads));
     let mut names = Names::Indexed(HashMap::new());
     let mut text = String::new();
     let mut header = if outputs.len() > 1 {
