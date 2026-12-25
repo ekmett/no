@@ -29,6 +29,10 @@ pub(crate) struct Graph {
 }
 
 impl Graph {
+    pub(crate) fn index(&self, id: Id) -> Option<usize> {
+        self.visited.get(&id).map(|r| r.index)
+    }
+
     pub fn new(scope: &HashMap<String, String>) -> Self {
         Self {
             text: HEADER.into(),
@@ -36,6 +40,69 @@ impl Graph {
             shared: HashMap::new(),
             scope: scope.clone(),
         }
+    }
+
+    // In a public declaration f : {0 a : A} -> ... -> P a -> B, an
+    // explicit object x : P h can force a private h. Follow the matching
+    // occurrence of a through rigid heads only. Compare canonical syntax,
+    // never just convertible terms that might contain other private names.
+    fn project(
+        &self,
+        k: &mut Kernel,
+        pattern: Id,
+        actual: Id,
+        binder: usize,
+        candidate: usize,
+    ) -> Result<bool, String> {
+        k.tick()?;
+        match (k.node(pattern), k.node(actual)) {
+            (Var(i), _) => Ok(i == binder && self.index(actual) == Some(candidate)),
+            (App(f, x), App(g, y))
+                if k.rigid_head(f).is_some() && k.rigid_head(f) == k.rigid_head(g) =>
+            {
+                Ok(self.project(k, f, g, binder, candidate)?
+                    || self.project(k, x, y, binder, candidate)?)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    // Only this application receives permission. Its children (including
+    // any other uses of the very same shared node) keep their own scope.
+    fn forced(&self, k: &mut Kernel, mut head: Id) -> Result<bool, String> {
+        let mut args = Vec::new();
+        while let App(f, x) = k.node(head) {
+            args.push(x);
+            head = f;
+        }
+        if self.visited[&head].hidden || !matches!(k.node(head), Const) {
+            return Ok(false);
+        }
+        let mut ty = k.constant_type(head);
+        let mut pending = Vec::new();
+        for (j, x) in args.into_iter().rev().enumerate() {
+            k.tick()?;
+            let Pi(q, dom, cod, visibility) = k.node(ty) else {
+                return Ok(false);
+            };
+            let arg = self.visited[&x];
+            if arg.hidden {
+                if q != Qty::Zero || visibility != Binder::Implicit {
+                    return Ok(false);
+                }
+                pending.push((j, arg.index));
+            } else if visibility != Binder::Implicit && matches!(k.node(x), Const) {
+                let actual = k.constant_type(x);
+                for i in (0..pending.len()).rev() {
+                    let (position, value) = pending[i];
+                    if self.project(k, dom, actual, j - 1 - position, value)? {
+                        pending.swap_remove(i);
+                    }
+                }
+            }
+            ty = cod;
+        }
+        Ok(pending.is_empty())
     }
 
     // Iterative postorder lets a chain of independently checked globals
@@ -96,6 +163,9 @@ impl Graph {
             }
             if depth > MAX_DEPTH {
                 return Err("LF graph too deep".into());
+            }
+            if hidden && matches!(k.node(t), App(_, x) if !self.visited[&x].hidden) {
+                hidden = !self.forced(k, t)?;
             }
             let index = if let Some(&i) = self.shared.get(&line) {
                 i

@@ -978,6 +978,19 @@ and bodies of definitions. Changing a used definition can invalidate the
 certificate even when its type stays the same. Recording a dependency
 does not make a private import visible to the proof.
 
+An erased implicit argument may be forced by a public declaration.
+Suppose `Lib` imports `Base` and exports
+`accept : {0 a : type} -> a -o nat` and `foo : Base::secret`.
+Then `Lib::accept Lib::foo` determines `a` from the checked type of
+`Lib::foo`. The graph can retain this occurrence of `Base::secret`
+without giving other terms access to the private import. Replay looks
+for that exact binder in the domain of a later explicit argument,
+matching the type of a visible global through rigid applications.
+It checks the projected syntax itself. A convertible replacement, an
+unrelated index, or an arbitrary reference to a private value cannot
+use that permission. More general inference through local variables or
+reducible families may require direct imports for graph compilation.
+
 Identical syntax shares a node. The kernel checks each occurrence in
 context. In `x => <x,x>` the two alternatives start with the same linear
 input. In `x => add x x` the first argument consumes it, so the second

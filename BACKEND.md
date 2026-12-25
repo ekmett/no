@@ -1,7 +1,7 @@
 # A general proof checker for No
 
-This is a design for the next backend. [PROOFS.md](PROOFS.md) lists the
-statements the current executable accepts.
+The [event checker](src/core/events.rs) implements a first fragment of this
+design. [PROOFS.md](PROOFS.md) lists the existing algebraic proof systems.
 
 ## Public statement
 
@@ -27,6 +27,71 @@ identities. Keep elaboration hints separate from definitional equality.
 Untrusted witnesses cannot extend this signature.
 
 ## Fixed-width events
+
+Given a checked source signature and an explicit [LF graph](LF.md#replaying-compiled-lf-evidence),
+the [standalone checker](src/verify.rs) can expose and replay each step of
+a typing derivation. Try `apply`, `swap` or `additive`.
+
+```sh
+cargo build --release --locked
+d=$(mktemp -d)
+no=target/release/no
+check=target/release/no-check
+p=examples/apply.no
+"$no" --proof "$p" > "$d/term"
+"$check" --compile-proof "$d/term" "$p" > "$d/graph"
+"$check" --events "$d/graph" "$p" > "$d/rows"
+"$check" --verify-events "$d/rows" "$d/graph" "$p"
+```
+
+Both event commands check a signature of opaque declarations ending in a
+single `%synth` goal. They resolve the graph's constants against that
+signature and check that the canonical graph names the original goal.
+The graph supplies the syntax of the proposed term. The event machine
+checks the term itself independently of LF proof-term inference. It
+supports variables, object constants, lambdas, application, additive pairs
+and projections over atomic types, nondependent linear or unrestricted
+arrows, and additive products. Dependent conversion and erased binders
+remain outside this fragment.
+
+Each line after `NO-EVENTS-1` has seven fields.
+
+```
+rule code environment type left right footprint
+```
+
+`code` is the LF node index plus one. Other addresses refer to earlier
+rows, numbered from one. Zero denotes absence or the empty list. The
+checker executes the rules in a deterministic traversal and consumes each
+canonical row before its result can be used. It rejects missing, altered
+and trailing rows. Both commands charge the ordinary `--steps` budget.
+
+| Rule | What the row establishes |
+| --- | --- |
+| `atom`, `arrow`, `with` | An atom's code identifies its declaration. The binary constructors use two type addresses. An arrow carries its grade in the type field, 1 for linear and 2 for unrestricted. |
+| `bind` | Extend the parent environment with the domain and grade of the expected arrow, recorded in left and right. The row address is the binder identity. |
+| `var`, `const` | Resolve the code at this use. A variable's left address must be the binder selected by the de Bruijn index in this environment. A linear read consumes its singleton footprint. |
+| `use`, `merge` | A use cell links a linear binder to a tail of smaller binder addresses. Each merge step combines two disjoint ordered lists. Interning cells gives equal sets the same address, independent of consumption order. |
+| `app` | The left premise has arrow type and the right premise has its domain type. Combine disjoint footprints. An unrestricted argument must capture no linear inputs. |
+| `pair`, `fst`, `snd` | Both alternatives require identical footprints. A projection preserves the footprint of the pair. |
+| `lam` | The body in the right premise uses the extended environment in the left. Discharge a linear binder exactly once. |
+
+The final row must prove the original goal in an empty local environment
+with an empty footprint. [The tests](tests/events.py) include a term with
+65 linear binders and check shared syntax under different contexts. More
+binders or deeper merges can add rows without adding fields. The host
+checker reads the entire table and keeps earlier results in memory.
+This experiment produces a public derivation, without a commitment or
+succinct proof.
+
+[CheckEvents.lean](formal/CheckEvents.lean) models the decoded typing
+and resource transitions. `No.CheckEvents.sound` recovers quantitative
+evidence for the supplied code and goal under unrestricted global
+assumptions. `No.CheckEvents.closed` specializes to an empty signature.
+The source reader, row encoding, interning and concrete traversal still
+need a refinement proof.
+
+### From events to algebraic constraints
 
 The [term AIR](proof/src/comparison/search/term.rs) has a column per atom and arrow,
 three per additive type and up to twelve per linear variable. That makes

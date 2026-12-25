@@ -8,7 +8,7 @@ elif [[ $# -lt 2 || $# -gt 3 ]]; then
     echo "usage: ./test.sh [NO NO_CHECK [NO_PROOF]]" >&2
     exit 2
 fi
-for suite in consistency replay explicit; do
+for suite in consistency replay explicit events; do
     python3 "tests/$suite.py" "$1" "$2"
 done
 for suite in check residues affine lf modules linear unique decoder lsp; do

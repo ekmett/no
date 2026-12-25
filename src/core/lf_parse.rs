@@ -5,6 +5,8 @@ use crate::number::{zero, Word};
 use crate::usage::Qty;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
+#[path = "events.rs"]
+pub mod events;
 #[path = "modules.rs"]
 mod modules;
 pub use modules::Modules;

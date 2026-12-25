@@ -8,7 +8,7 @@ files=(
   Quantitative.lean Modal.lean Chu.lean Levels.lean Lexical.lean Explicit.lean CoreText.lean
   ArithmeticLink.lean ArithmeticText.lean Units.lean Multiplicity.lean GradeSets.lean
   Preservation.lean Index.lean Indexed.lean IndexedUsage.lean Find.lean Counterexample.lean
-  Postfix.lean Footprint.lean Stack.lean Selector.lean StackAir.lean StackSignals.lean
+  Postfix.lean Footprint.lean CheckEvents.lean Stack.lean Selector.lean StackAir.lean StackSignals.lean
   Compact.lean TermLink.lean LinkedText.lean Counters.lean Projection.lean Replay.lean Bridge.lean
   Montgomery.lean Proth.lean PrimeCheck.lean CandidateMask.lean Candidates.lean Signed.lean SignedPlan.lean SignedText.lean
   Limbs.lean Borrow.lean Polynomial.lean Composition.lean Opening.lean Wiring.lean AffineTape.lean

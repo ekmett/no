@@ -105,15 +105,36 @@ with tempfile.TemporaryDirectory() as tmp:
     base.write_text("arg : nat = 7. bad : void = 0.")
     verify(source, linked, reject=True)
 
-    # Temporary limit: implicit insertion may put a hidden type directly
-    # in the elaborated term. Compilation fails closed in this case.
-    base.write_text("secret : type. value : secret.")
+    # A visible object's type can determine a private erased argument.
+    # This never makes the private type or its inhabitants available by name.
+    base.write_text("secret : type. value : secret. other : secret.")
     lib.write_text("%import Base. accept : {0 a : type} -> a -o nat. "
                    "foo : Base::secret = Base::value.")
     verify(source, "goal = Lib::accept {Base::secret} Lib::foo.", reject=True)
+    inferred = compile_proof(source, "goal = Lib::accept Lib::foo.")
+    source.write_text("%import Base. " + original)
+    hidden = compile_proof(source, "goal = Lib::accept Base::value.")
+    source.write_text(original)
+    verify(source, hidden, reject=True)
+    lib.write_text(lib.read_text().replace("Base::value", "Base::other"))
     verify(source, "goal = Lib::accept Lib::foo.")
-    for tool in (checker, no):
-        run(tool, "--compile-proof", cert, source, reject=True)
+    verify(source, inferred, reject=True)
+
+    # Sharing a forced index with a live read must still reject that read.
+    base.write_text("k : nat. j : nat.")
+    signature = ("%import Base. sized : nat -> type. entry : sized Base::k. "
+                 "forget : {0 n : nat} -> sized n -o nat.")
+    lib.write_text(signature)
+    forget = "goal = Lib::forget Lib::entry."
+    indexed = compile_proof(source, forget)
+    source.write_text("%import Base. " + original)
+    reused = compile_proof(source, "goal = add (Lib::forget Lib::entry) Base::k.")
+    source.write_text(original)
+    verify(source, reused, reject=True)
+    for changed in (signature.replace("Base::k", "Base::j"), signature.replace("-o", "->")):
+        lib.write_text(changed)
+        verify(source, forget)
+        verify(source, indexed, reject=True)
 
     # A constructor's place in the eliminator matters even when its
     # name and type are unchanged. An opaque assumption cannot replace it.
