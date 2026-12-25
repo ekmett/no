@@ -434,3 +434,7 @@ fn zero_after_exact_division() {
         assert_eq!(answer, expected);
     }
 }
+
+#[cfg(all(test, feature = "bench"))]
+#[path = "../../tests/bench/retry.rs"]
+mod comparison;

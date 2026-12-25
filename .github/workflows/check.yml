@@ -147,7 +147,8 @@ jobs:
             lf_parse::schedule_cases::checked_schedules lf::answer_trace::product_phases
           run_laws no_cli solver::ambient::cursor_steps decoder::answers::bit_tape \
             decoder::range_law::compare solver::residues::comparison::directed_masks \
-            scalar::separator::columns::components::public_children solver::cover::incidence::layouts
+            scalar::separator::columns::components::public_children solver::cover::incidence::layouts \
+            solver::census::polynomial::singular::comparison::retry_ranks
           run_laws no_proof \
             tape::slot_tests::check_physical_sweeps \
             tape::revisions::tests::compare_arenas \

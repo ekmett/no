@@ -63,6 +63,22 @@ private theorem Scan.subset {b hs xs ys} (scan : Scan b hs xs ys) : ys ⊆ xs :=
     | skip _ ih => exact List.Sublist.cons _ ih
   exact this.subset
 
+-- Replaying a surviving rank may yield any number of witnesses.
+-- Removing only empty branches preserves order and multiplicity.
+private theorem Scan.replay {α : Type} {b hs xs ys} (scan : Scan b hs xs ys)
+    (emit : Int → List α) (empty : ∀ i x, b+i ∈ hs → xs[i]? = some x → emit x = []) :
+    ys.flatMap emit = xs.flatMap emit := by
+  induction scan with
+  | done => rfl
+  | @keep hs b xs ys x _ _ ih =>
+    rw [List.flatMap_cons,List.flatMap_cons,ih]
+    intro j y cut read
+    exact empty (j+1) y (by rwa [show b+(j+1) = b+1+j by omega]) read
+  | @skip b hs xs ys x _ ih =>
+    rw [List.flatMap_cons,empty 0 _ (by simp) rfl,List.nil_append]
+    exact ih fun j y cut read => empty (j+1) y
+      (by rw [show b+(j+1) = b+1+j by omega]; exact List.mem_cons_of_mem _ cut) read
+
 private theorem Scan.lengths {b hs xs ys} (scan : Scan b hs xs ys) :
     ys.length + hs.length = xs.length := by
   induction scan <;> simp_all <;> omega
@@ -280,6 +296,9 @@ end Omission
 
 variable {rs out : List Span} {hs : List Nat}
 
+theorem omitRanks_nil (rs : List Span) : omitRanks rs [] = some rs := by
+  cases rs <;> rw [omitRanks,Omission.walk] <;> rfl
+
 theorem omitRanks_some_iff :
     (omitRanks rs hs).isSome ↔ hs.Pairwise (· < ·) ∧ ∀ h ∈ hs, h < size rs := by
   simp [omitRanks,Omission.accepted,Omission.Legal,length]
@@ -319,6 +338,13 @@ theorem omitRanks_select (normal : Normal rs) (hit : omitRanks rs hs = some out)
     select out (i - (hs.filter (· < i)).length) = some x := by
   rw [← (omitRanks_ok normal hit).1.rank_iff,omitRanks_rank normal hit source,if_neg kept]
 
+theorem omitRanks_replay {α : Type} (normal : Normal rs) (hit : omitRanks rs hs = some out)
+    (emit : Int → List α) (empty : ∀ i ∈ hs, ∀ x, select rs i = some x → emit x = []) :
+    (values out).flatMap emit = (values rs).flatMap emit := by
+  apply (Omission.result normal hit).2.replay
+  simpa [select_eq] using (show ∀ i x, i ∈ hs → select rs i = some x → emit x = []
+    from fun i x h => empty i h x)
+
 -- Debit one step per input span and one per proposed hole, as in
 -- the bounded solver. A successful scan requires positive fuel left.
 def omitWithin (rs : List Span) (hs : List Nat) (fuel : Nat) :=
@@ -349,6 +375,7 @@ theorem omitRanks_capacity (hit : omitRanks rs hs = some out) :
 #print axioms omitRanks_ok
 #print axioms omitRanks_subset
 #print axioms omitRanks_rank
+#print axioms omitRanks_replay
 #print axioms omitRanks_select
 
 end No.RankedRuns

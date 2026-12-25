@@ -3724,6 +3724,25 @@ the sparse run edits. A changed domain needs a new certificate.
 `refreshed` starts discovery with an empty cache on the new runs and
 the remaining allowance, keeping every original address.
 
+[RetryReplay.lean](RetryReplay.lean) follows a physical axis through
+this retry. For a nonconstant waiting multiplier, `nominated` places
+every legal zero in the ordered requests when the retry publishes a
+result. The probe still needs to demonstrate a conflict.
+`receipt`, `edited` and `paid_cut` recover the scan and the exact
+span and hole debit for a changed axis. Unresolved probes retain their
+ranks. A zero balance cannot publish a change or refute the clause.
+
+For a fixed axis, `Edit.replay` preserves the ordered concatenation of
+any witness-backed results, including repeated answers. If a checked
+query row extends to the original probe snapshot at the selected slot,
+`Edit.rechecked` recovers the same specialized query at the rank shifted
+by earlier omissions. This assumes the physical rule and slot mapping.
+It does not assert the same enumeration order if a retry selects a
+different pivot. The [comparison](../tests/bench/retry.rs) checks the
+Rust decision, remaining budget and surviving signed values against
+[Lean](RetryReplayCases.lean) on two interacting requests, including
+the exact credit boundary.
+
 #### Late choices on original coordinates
 
 Ordinary search can use a finite *necessary* set after the existing
@@ -6584,6 +6603,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.DirectedBounds.PointReplay.checked, Checked.safe and debit](PointReplay.lean) | A checked arithmetic completion at each legal rank bounds all speculative writes in any order, including inverse steps. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.DirectedBounds.Writes.exact](ProducerOwnership.lean), [certified, safe_prefix and completion](DirectedBounds.lean) | Every alternative prefix respects the checked orientation, signed bounds and repeated-output checks. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.ZeroProbe.product_iff, product_ok](ProbeValues.lean) and [run_exhausted](ZeroProbe.lean) | A nonzero scalar factor gives a unique integral inverse or a divisibility conflict. A depleted probe cannot refute an original value. | [Signed product probes](../src/solver/zero.rs) |
+| [No.ConflictRanks.edited, Edit.replay and Edit.rechecked](RetryReplay.lean) | Paid conflicts remove old ranks while retaining order, multiplicity and the same specialized query on every surviving witness. | [Original-rank probe comparison](../tests/bench/retry.rs) |
 | [No.Separator.Incidence.posted_eq](ReaderIndex.lean), [No.ZeroProbe.exclude_ok, budget and ask_ok](ZeroProbe.lean) | Each zero probe uses original rule occurrences and supplies nonzero evidence only through a checked contradiction. | [Late choices](#late-choices-on-original-coordinates) |
 | [No.ZeroProbe.singular_ok](ZeroProbe.lean), [No.Fiber.certified](FiberRecovery.lean), [No.WriterBounds.Certificate.safe](WriterBounds.lean) | A checked slope determines one input after every feasible zero is ruled out. Original computations remain bounded in the presence of multiple writers. | [Late choices](#late-choices-on-original-coordinates) |
 | [No.Fiber.mark_ok, missing_iff and Proposal.checked](FiberAgreement.lean) | Starting at the original pivot runs, checked visits recover the unique missing input and establish value agreement and bounds at all requested free slots. | [Producer decisions](../src/solver/polynomial.rs) |

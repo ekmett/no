@@ -542,6 +542,7 @@ roots = [
   "RunOmission",
   "ConflictRanks",
   "DivisorRetry",
+  "RetryReplay",
   "AffineCover",
   "AnswerShuffle",
   "AnswerProbe",
