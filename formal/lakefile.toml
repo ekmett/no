@@ -227,6 +227,7 @@ roots = [
   "AffineView",
   "AffineProjection",
   "AffinePivots",
+  "ComputedPivots",
   "AffineListeners",
   "AffineTape",
   "BoundaryPlan",

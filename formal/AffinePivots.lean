@@ -76,7 +76,7 @@ theorem orientation {f t i a roots}
 def axes (f : Forest) (t : Table) (args : List Arg) :=
   (pivots f.root [] args).mapM (axis f t)
 
-private theorem axes_ok {f t ps box}
+theorem axes_ok {f t ps box}
     (built : List.mapM (axis f t) ps = some box) :
     Rectangle.Sorted box ∧ box.length = ps.length ∧
     ∀ r, ps.map (f.lift r) ∈ Rectangle.keys box ↔
@@ -188,6 +188,16 @@ def rank (f : Forest) (args : List Arg) (box : Box) (key : Key) : Option Nat := 
   guard (display args (readback f args xs) = key)
   Rectangle.rank box xs
 
+theorem rank_display (f : Forest) (args : List Arg) (box : Box) (r : Assignment) :
+    rank f args box (display args (f.lift r)) =
+      Rectangle.rank box ((pivots f.root [] args).map (f.lift r)) := by
+  have same : display args (readback f args ((pivots f.root [] args).map (f.lift r))) =
+      display args (f.lift r) := by
+    have eq := first (args := args) (f := f) (List.length_map (f := f.lift r))
+    unfold readback at eq ⊢
+    apply List.le_antisymm <;> rw [← List.not_lt,lex,eq] <;> exact List.lt_irrefl _
+  simp [rank,digits_display,same,guard]
+
 theorem rank_iff {f t args box} (bounded : axes f t args = some box) (key i) :
     rank f args box key = some i ↔ select f args box i = some key := by
   obtain ⟨sorted,len,_⟩ := axes_ok bounded
@@ -266,6 +276,18 @@ theorem witness {w : Assignment} (ok : Satisfies steps ids d w)
   rw [issue,(Rectangle.rank_iff (axes_ok bounded).1 _ _).mp hit]
   exact congrArg some (original cover seen ok)
 
+-- Every satisfying assignment has a rank, even if its full display
+-- contains a repeated or reflected occurrence of a pivot.
+include cover built seen bounded in
+theorem solution_rank {w} (ok : Satisfies steps ids d w) :
+    ∃ i, rank F args box (display args w) = some i := by
+  obtain ⟨u,r,hit,valid,rfl⟩ := (reconstruct cover d w).mp ok
+  cases built.symm.trans hit
+  obtain ⟨i,pos⟩ := List.mem_iff_getElem?.mp ((membership cover built seen bounded r).mpr valid)
+  rw [rank_display]
+  have ok := (axes_ok bounded).1
+  exact ⟨i,(Rectangle.rank_iff ok _ _).mpr ((Rectangle.select_eq ok i).trans pos)⟩
+
 -- The comparison oracle can be any strictly ordered census with exactly
 -- the stated support. Its enumeration and search order play no role.
 include cover built seen bounded in
@@ -289,13 +311,11 @@ theorem canonical {table : List Key} (sorted : table.Pairwise (· < ·))
     rw [support,List.mem_map]
     constructor
     · rintro ⟨w,ok,rfl⟩
-      obtain ⟨u,r,hit,valid,rfl⟩ := (reconstruct cover d w).mp ok
-      cases built.symm.trans hit
-      refine ⟨_,(membership cover built seen bounded r).mpr valid,?_⟩
-      have eq := first (args := args) (f := F) (List.length_map (f := (F).lift r))
-      unfold showRow readback
-      unfold readback at eq
-      apply List.le_antisymm <;> rw [← List.not_lt,lex,eq] <;> exact List.lt_irrefl _
+      obtain ⟨i,pos⟩ := solution_rank cover built seen bounded ok
+      have hit := (rank_iff bounded _ i).mp pos
+      rw [select,issue,Rectangle.select_eq normal,Option.map_map] at hit
+      obtain ⟨xs,x,eq⟩ := Option.map_eq_some_iff.mp hit
+      exact ⟨xs,List.mem_of_getElem? x,eq⟩
     · rintro ⟨xs,mem,rfl⟩
       obtain ⟨i,hit⟩ := List.mem_iff_getElem?.mp mem
       have hi := (List.getElem?_eq_some_iff.mp hit).choose
@@ -346,10 +366,12 @@ end
 #print axioms orientation
 #print axioms membership
 #print axioms lex
+#print axioms rank_display
 #print axioms rank_iff
 #print axioms issue_ok
 #print axioms original
 #print axioms witness
+#print axioms solution_rank
 #print axioms canonical
 
 end No.AffinePivots

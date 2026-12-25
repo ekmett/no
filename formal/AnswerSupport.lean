@@ -41,17 +41,18 @@ private def flatten (q : Query) (known : Nat → Option Int) : Expr → Bool →
   | .bin op l r, b => do
     return combine (← flatten q known l b) (← flatten q known r (match op with | .sub => !b | _ => b))
 
-private theorem flatten_ok {q a e b s known} (ok : Statement q a)
+private theorem flatten_bound {q : Query} {a : Array Int} {e b s known}
+    (size : q.args.size = a.size) (bound : Bindings q.args a)
     (pinned : ∀ i z, known i = some z → z = read a i)
     (hit : flatten q known e b = some s) : s.eval a = signed b (e.eval a) := by
   induction e generalizing b s with
   | arg i =>
     obtain ⟨arg,h,rest⟩ := Option.bind_eq_some_iff.mp hit
     obtain ⟨hi,rfl⟩ := Array.getElem?_eq_some_iff.mp h
-    have hj : i < a.size := ok.1 ▸ hi
+    have hj : i < a.size := size ▸ hi
     have mem : (q.args[i],a[i]) ∈ q.args.zip a :=
       Array.mem_of_getElem (i := i) (h := by simp; omega) Array.getElem_zip
-    obtain ⟨_,origin,pin⟩ := ok.2.1 _ mem
+    obtain ⟨_,origin,pin⟩ := bound _ mem
     simp only at origin pin
     rcases pin with free|fixed
     · cases value : known (q.args[i].origin) with
@@ -78,6 +79,11 @@ private theorem flatten_ok {q a e b s known} (ok : Statement q a)
       rw [eval_combine,ih h,jh k]
       cases b <;> simp [signed,Expr.eval,Op.eval] <;> omega
 
+private theorem flatten_ok {q a e b s known} (ok : Statement q a)
+    (pinned : ∀ i z, known i = some z → z = read a i)
+    (hit : flatten q known e b = some s) : s.eval a = signed b (e.eval a) :=
+  flatten_bound ok.1 ok.2.1 pinned hit
+
 private def expand (q : Query) := flatten q (fun _ => none)
 
 private theorem expand_ok {q a e b s} (ok : Statement q a)
@@ -86,15 +92,18 @@ private theorem expand_ok {q a e b s} (ok : Statement q a)
 
 -- Compare the difference to zero. A single occurrence gives a bound,
 -- two give a translation or reflection when the comparison is equality.
-private inductive Fact where
+inductive Fact where
   | link (e : AffineView.Equation)
   | limit (i : Nat) (d : Domain)
 
-private def Fact.holds (w : Assignment) : Fact → Prop
+def Fact.holds (w : Assignment) : Fact → Prop
   | .link e => e.holds w
   | .limit i d => d.allows (w i)
 
-private def fact (q : Query) (t : Atom) : Option Fact := do
+-- The ordinary enclosure consumes any recognized subset. Exact affine
+-- extraction instead requires a justification for each atom and keeps
+-- unary disequalities as holes in the corresponding signed interval.
+private def fact (holes : Bool) (q : Query) (t : Atom) : Option Fact := do
   let s := combine (← expand q t.left false) (← expand q t.right true)
   match s.terms with
   | [(.arg i,b)] =>
@@ -102,37 +111,100 @@ private def fact (q : Query) (t : Atom) : Option Fact := do
       | true, false => some (⟨none,some (-1),[]⟩ : Domain)
       | true, true => some (⟨some 0,none,[]⟩ : Domain)
       | false, true => some (⟨some 0,some 0,[]⟩ : Domain)
-      | _, _ => none
+      | false, false => if holes then some (⟨none,none,[0]⟩ : Domain) else none
     return .limit i (d.pull ⟨b,s.offset⟩)
   | [(.arg x,b),(.arg y,c)] =>
     guard (!t.less && t.negated)
     return .link ⟨x,y,⟨b == c,if b then s.offset else -s.offset⟩⟩
   | _ => none
 
-private def facts (q : Query) := q.atoms.toList.filterMap (fact q)
+private theorem difference {q : Query} {a : Array Int} {x y l r} (size : q.args.size = a.size)
+    (bound : Bindings q.args a) (left : expand q x false = some l)
+    (right : expand q y true = some r) :
+    (combine l r).eval a = x.eval a + -y.eval a := by
+  rw [eval_combine,flatten_bound (known:=fun _ => none) size bound (by simp) left,
+    flatten_bound (known:=fun _ => none) size bound (by simp) right]
+  simp [signed]
 
-private theorem facts_ok {q a} (ok : Statement q a) (e) (mem : e ∈ facts q) :
-    e.holds (read a) := by
-  obtain ⟨⟨x,y,_,lt,neg⟩,mt,hit⟩ := List.mem_filterMap.mp mem
-  have cmp := ok.2.2 _ (Array.mem_toList_iff.mp mt)
-  dsimp [Atom.holds,Atom.left,Atom.right] at cmp
+private theorem fact_iff {q : Query} {a : Array Int} {holes t e}
+    (size : q.args.size = a.size) (bound : Bindings q.args a)
+    (hit : fact holes q t = some e) : e.holds (read a) ↔ t.holds a := by
+  obtain ⟨x,y,_,lt,neg⟩ := t
   simp [fact,Atom.left,Atom.right,Option.bind_eq_some_iff] at hit
   obtain ⟨l,h,r,g,rest⟩ := hit
-  have diff : (combine l r).eval a = x.erase.eval a + -y.erase.eval a := by
-    rw [eval_combine,expand_ok ok h,expand_ok ok g]
-    simp [signed]
+  have diff := difference size bound h g
+  dsimp [Atom.holds,Atom.left,Atom.right]
   split at rest <;> try contradiction
   · rename_i i b terms
     simp [Sum.eval,terms,Expr.eval] at diff
-    cases lt <;> cases neg <;> simp at rest cmp <;> subst e <;>
-      rw [Fact.holds,Domain.transport] <;>
+    cases lt <;> cases neg <;> simp at rest
+    case' false.false => obtain ⟨_,rest⟩ := rest
+    all_goals
+      subst e
+      rw [Fact.holds,Domain.transport]
       cases b <;> simp [Domain.allows,View.eval,signed,read] at diff ⊢ <;> omega
   · rename_i x b y c terms
     simp [guard,Option.bind_eq_some_iff] at rest
     obtain ⟨⟨rfl,rfl⟩,rfl⟩ := rest
-    simp at cmp
     cases b <;> cases c <;>
       simp [Fact.holds,Sum.eval,terms,signed,Equation.holds,View.eval,Expr.eval,read] at diff ⊢ <;> omega
+
+private def facts (q : Query) := q.atoms.toList.filterMap (fact false q)
+
+private theorem facts_ok {q a} (ok : Statement q a) (e) (mem : e ∈ facts q) :
+    e.holds (read a) := by
+  obtain ⟨t,ht,hit⟩ := List.mem_filterMap.mp mem
+  exact (fact_iff ok.1 ok.2.1 hit).mpr (ok.2.2 _ (Array.mem_toList_iff.mp ht))
+
+-- If substitution of literal arguments closed the comparison, check
+-- it directly. A false or unsupported comparison cannot be discarded.
+private def closed (q : Query) (t : Atom) : Bool := Id.run do
+  let some l := expand q t.left false | return false
+  let some r := expand q t.right true | return false
+  let s := combine l r
+  return s.terms.isEmpty &&
+    (if t.less then decide (s.offset < 0) else s.offset != 0) != t.negated
+
+private theorem closed_ok {q : Query} {a : Array Int} {t}
+    (size : q.args.size = a.size) (bound : Bindings q.args a)
+    (hit : closed q t) : t.holds a := by
+  unfold closed at hit
+  dsimp only [Id.run] at hit
+  split at hit <;> try contradiction
+  split at hit <;> try contradiction
+  next =>
+    rename_i h _ _ g
+    have diff := difference size bound h g
+    obtain ⟨empty,test⟩ := Bool.and_eq_true_iff.mp hit
+    have terms := List.isEmpty_iff.mp empty
+    simp [Sum.eval,terms] at diff
+    cases x : t.less <;> cases y : t.negated <;> simp [Atom.holds,x,y] at test ⊢ <;> omega
+
+def affineFacts (q : Query) :=
+  (q.atoms.toList.filter fun t => !closed q t).mapM (fact true q)
+
+theorem affineFacts_iff {q : Query} {a : Array Int} {fs}
+    (size : q.args.size = a.size) (bound : Bindings q.args a)
+    (all : affineFacts q = some fs) :
+    (∀ e ∈ fs, e.holds (fun i => a[i]?.getD 0)) ↔ ∀ t ∈ q.atoms, t.holds a := by
+  simp only [← Array.mem_toList_iff]
+  unfold affineFacts at all
+  generalize q.atoms.toList = ts at all ⊢
+  induction ts generalizing fs with
+  | nil => cases all; simp
+  | cons t ts ih =>
+    cases test : closed q t with
+    | true =>
+      simp [test] at all
+      rw [List.forall_mem_cons,and_iff_right (closed_ok size bound test)]
+      exact ih all
+    | false =>
+      simp [test,List.mapM_cons,Option.bind_eq_some_iff] at all
+      obtain ⟨e,hit,rest,tail,rfl⟩ := all
+      rw [List.forall_mem_cons,List.forall_mem_cons]
+      exact and_congr (fact_iff size bound hit) (ih tail)
+
+#print axioms affineFacts_iff
 
 -- Tabulate only the original coordinates. Without this step each view
 -- lookup revisits the root history of every preceding union.

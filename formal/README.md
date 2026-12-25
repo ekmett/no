@@ -2433,7 +2433,17 @@ recovering a rank. `canonical` gives the same rank as the sorted set of
 all satisfying public keys. `witness` recovers the requested original
 slots, including private inputs, from that key. These laws assume the
 equations and domains supplied to [projection](AffineProjection.lean).
-They leave source extraction and replay cost separate.
+
+[ComputedPivots.lean](ComputedPivots.lean) derives those inputs from a
+parsed signed application when every comparison reduces to a checked
+constant, a one-variable bound or exclusion, or an equality of two
+signed occurrences plus an offset. Unsupported comparisons decline the
+plan. `recover_iff` proves that a key recovers exactly the complete
+`Application.Realizes` record, with the original displayed fields and
+private inputs in order. This includes widening, repeated origins and
+pins. `independent` checks that each source comparison reads free slots
+from a single class for the replay-cost calculation. These proofs leave
+Rust dispatch and LF elaboration separate.
 
 #### Ranking one correlated group
 
