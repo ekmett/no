@@ -301,6 +301,31 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(calls.replace("[red,blue]", "[blue,red]"))
     verify(source, graph, reject=True)
 
+    # Distinct positions can yield identical values. A proof naming
+    # the third position cannot be replayed for the first position.
+    palette = "%use relations. colour : type. red : colour. blue : colour. "
+    source.write_text(palette + "%query all element {colour} _ [red,blue,red] red.")
+    assert run(no, source).splitlines() == [
+        f"element {{colour}} {i} [red, blue, red] red" for i in (1, 3)]
+    source.write_text(palette + "%query element {colour} 3 [red,blue,red] _.")
+    graph = compile_proof(source, run(no, "--proof", source))
+    source.write_text(palette + "%query element {colour} 1 [red,blue,red] _.")
+    verify(source, graph, reject=True)
+    # A known index bounds recursion even if a later tail is open.
+    source.write_text("%use relations. %query all element {nat} 1 [5|Xs] 7. "
+                      "%query element {nat} 0 [5] _. %query element {nat} 2 [5] _. "
+                      "%query element {nat} 1 [] _.")
+    assert run(no, "--steps", "256", source).splitlines() == ["no_answer"] * 4
+
+    dispatch = (examples / "dispatch.no").read_text()
+    source.write_text(dispatch)
+    assert run(no, source).strip() == "dispatch 23 [3, 1, 2, 3, 1] 23"
+    graph = run(no, "--proof-graph", source)
+    verify(source, graph)
+    source.write_text(dispatch.replace("dispatch 23", "dispatch 22"))
+    assert run(no, source).strip() == "no_answer"
+    verify(source, graph, reject=True)
+
     # The callback determines both erased types, even with no rows.
     # A supplied first argument retains its own name under conversion.
     typed = """%use relations.

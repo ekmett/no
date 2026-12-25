@@ -658,6 +658,23 @@ Open the library in every file that uses these names. Without this
 directive the legacy search prelude remains available. A declared
 LF family takes precedence over a prelude rule with the same name.
 
+The relation `element {a} I Xs X` picks position `I` of a list of
+elements of type `a`. Positions start at one, as in the search
+primitive `nth`. A lookup on a finite list fails for zero or an
+index beyond the end. The proof counts up from one and never passes
+a supplied index, even when the rest of the list is unknown.
+
+```no
+%use relations.
+%query all element {nat} _ [5,7,5] 5.
+```
+
+The two answers have indices 1 and 3. The [crew dispatch example](examples/dispatch.no)
+uses this distinction to keep equal bids from different crews.
+Each index selects one quote. Checking each shift as soon as its
+three assignments are known avoids exploring later bids for an
+already conflicting shift. The cheapest assignment costs 23.
+
 ## Named inferred parameters
 
 At the beginning of a declaration signature use `pi {X Y}.` to specify

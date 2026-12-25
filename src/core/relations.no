@@ -19,3 +19,13 @@ map : {0 a : type} -> {0 b : type} ->
       pi (0 xs : list a) (0 p : a -> b -> type) (0 ys : list b). type.
 mapNil : map {A} {B} [] P [].
 mapCons : P X Y -o map {A} {B} Xs P Ys -o map {A} {B} [X | Xs] P [Y | Ys].
+
+# A position counts from one. Count up so a supplied index bounds
+# recursion even when the caller leaves the tail open.
+elementFrom : {0 a : type} -> nat -> nat -> list a -> a -> type.
+elementHere : elementFrom {A} I I [X|Xs] X.
+elementNext : lt I N -o elementFrom {A} (add I 1) N Xs Y -o
+              elementFrom {A} I N [X|Xs] Y.
+
+element : {0 a : type} -> nat -> list a -> a -> type.
+elementOne : elementFrom {A} 1 N Xs Y -o element {A} N Xs Y.
