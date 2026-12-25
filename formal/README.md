@@ -2727,6 +2727,15 @@ assignments. It assumes mathematical integer operations. The
 [Rust reader](../src/core/frontend/computed.rs) separately performs
 LF reduction, pool access and fuel accounting.
 
+[StreamCalc.lean](StreamCalc.lean) groups visible uses by result
+address before evaluation and initializes a register table with
+the resolved inputs and literals. `lookup` keeps repeated uses in
+source order. Each internal result with no visible use still has
+to compute successfully. `stopped` identifies the successful prefix
+and first failing definition. At a mismatched use, `unpublished`
+proves that the result and all later destinations remain absent.
+The success decision agrees with the arithmetic walk above.
+
 [ComputedReplay.lean](ComputedReplay.lean) scans the generated
 `%inputs` suffix, checks pins, aliases and the typed source equations,
 and verifies the family predicate. Every accepted stream determines
@@ -3477,6 +3486,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ComputedLine.compact, first_rank and published](ComputedLine.lean) | A checked visible pivot fixes hidden inputs. Signed digit profiles suffice under the stated reader correspondence. | [Computed affine line](#one-affine-class-in-source-order) |
 | [No.AnswerPhases.shared, key_trace and key_value](AnswerPhases.lean) | Shared definitions and repeated result uses receive separate charges. Reverse key reads restore every declared argument. | [Source key visits](../src/core/lf.rs) |
 | [No.SharedCalc.walk_eq](SharedCalc.lean), [computations_iff](ApplicationCalc.lean) and [No.ComputedReplay.accepts_shared](ComputedReplay.lean) | Evaluating shared arithmetic bindings and checking every use gives the same result as checking the source equations. | [Computed queries](../src/core/frontend/computed.rs) |
+| [No.SharedCalc.Stream.lookup, stopped, unpublished and replay_eq](StreamCalc.lean) | Grouped observations preserve the first failure and the register table of the successful prefix. | [Forward replay](../src/core/frontend/computed.rs) |
 | [No.ComputedReplay.recovered, correspondence and paid_eq](ComputedReplay.lean) | The interpreter checks every input against its source use and preserves the full paid prefix within each profile. | [Answer phases](../tests/bench/answer_trace.rs) |
 | [No.ReplayBudget.additive, reference and maximum](ReplayBudget.lean) | One-class trials against a shared reference determine the exact charge of the assembled source witness. | [Independent replay costs](#combining-independent-replay-costs) |
 | [No.ReplayBudget.from_roots, joint and admitted](ReplayProbes.lean) | Legal-rank probes produce an attaining witness and decide strict budget admission for the fixed reader. | [Original positions](SourceComponents.lean) |

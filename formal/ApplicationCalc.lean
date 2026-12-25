@@ -35,13 +35,15 @@ private theorem inverse_at {i count} (within : i < count) (names : List Nat) :
     · rw [Array.getElem?_setIfInBounds_ne same,List.idxOf_cons,beq_eq_false_iff_ne.mpr same]
       simpa [Nat.add_assoc,Nat.add_comm 1] using ih (start+1)
 
-def sourceInputs (d : Application) (xs : Array Calc) (count : Nat) (vs : Array Int) :
+def positioned (d : Application) (names : List Nat) (count : Nat) (vs : Array Int) :
     (Nat → Bool) × Array Int :=
-  let names := Application.ordinals count xs
   let ranks := inverse count names
   let hidden := d.hidden vs
   (fun i => d.native vs (d.arity + ranks[i]?.getD names.length),
     ranks.map fun j => hidden[j]?.getD 0)
+
+def sourceInputs (d : Application) (xs : Array Calc) (count : Nat) (vs : Array Int) :=
+  positioned d (Application.ordinals count xs) count vs
 
 abbrev sourceKinds (d xs count vs) := (sourceInputs d xs count vs).1
 abbrev sourceValues (d xs count vs) := (sourceInputs d xs count vs).2
@@ -65,7 +67,7 @@ private theorem input_at {i count} (within : i < count) (d xs vs) :
     let j := (Application.ordinals count xs).idxOf i
     ((sourceValues d xs count vs)[i]?.getD 0,sourceKinds d xs count vs i) =
       (vs[d.arity+j]?.getD 0,d.native vs (d.arity+j)) := by
-  simp only [sourceValues,sourceKinds,sourceInputs,Array.getElem?_map,
+  simp only [sourceValues,sourceKinds,sourceInputs,positioned,Array.getElem?_map,
     inverse_at within,Option.map_some,Option.getD_some]
   simp only [Application.hidden,Array.getElem?_extract]
   split

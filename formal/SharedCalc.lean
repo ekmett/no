@@ -318,7 +318,7 @@ def reference (xs : List Calc) (f : Nat → Bool) (a : Array Int) (check : Check
   xs.zipIdx.all fun (x,i) =>
     !Application.computedField x || (x.run f a).any (check i)
 
-private def inputs (f : Nat → Bool) (a : Array Int) (i : Nat) : Scalar :=
+def inputs (f : Nat → Bool) (a : Array Int) (i : Nat) : Scalar :=
   (a[i]?.getD 0,f i)
 
 private def Complete (s : Builder) (v : Memory) :=
@@ -606,6 +606,37 @@ theorem walk_eq (xs : Array Calc) (f : Nat → Bool) (a : Array Int) (check : Ch
   rw [order,List.reverse_nil,List.nil_append,execution _ _ _ v valid.order valid.ready,eq]
   split <;> simp_all
 
+-- Initial registers contain no future results. Every generated
+-- destination is distinct and later than its predecessors, independent
+-- of which assignment the reader will eventually evaluate.
+theorem generated {xs : Array Calc}
+    (terms : ∀ x ∈ xs, x.supported n) (scope : ∀ x ∈ xs, ∀ i ∈ x.variables, i < n) :
+    let t := (xs.toList.foldl field ([],{next:=n})).2
+    t.bindings.reverse.Pairwise (fun a b => a.out < b.out) ∧
+    ∀ b ∈ t.bindings.reverse, n ≤ b.out ∧ ∀ source, load n source t b.out = none := by
+  let u := inputs (fun _ => false) #[]
+  have good : Valid n u {next:=n} (fun i => some (u i)) := by
+    constructor <;> simp
+  obtain ⟨v,_,_,valid,_,_,_⟩ :=
+    assemble xs.toList [] (by simpa using terms) (by simpa using scope) good
+  intro t
+  refine ⟨List.pairwise_reverse.mpr valid.order,?_⟩
+  intro b member
+  have mem := List.mem_reverse.mp member
+  have lo := (valid.rows b mem).1
+  refine ⟨lo,fun source => ?_⟩
+  have absent : (t.literals.toList.find? (fun e => e.2 == b.out)) = none := by
+    apply List.find?_eq_none.mpr
+    rintro ⟨key,j⟩ hit eq
+    obtain rfl : j = b.out := beq_iff_eq.mp eq
+    have lit := Std.HashMap.mem_toList_iff_getElem?_eq_some.mp hit
+    have notOutput := (valid.lit _ _ lit).2.2.1
+    have yes : assigned t.bindings b.out = true := owns.mpr ⟨b,mem,rfl⟩
+    exact Bool.noConfusion (yes.symm.trans notOutput)
+  rw [load,if_neg (Nat.not_lt_of_ge lo),absent]
+  rfl
+
+#print axioms generated
 #print axioms execution
 #print axioms lowering
 #print axioms walk_eq

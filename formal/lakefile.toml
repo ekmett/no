@@ -325,6 +325,7 @@ roots = [
   "SignedQuery",
   "SharedCalc",
   "ApplicationCalc",
+  "StreamCalc",
   "SignedText",
   "SignedGraph",
   "SignedOpening",

@@ -593,21 +593,30 @@ private theorem walk {i : Nat} (bs : List Binding)
     simp [consume,Std.TreeSet.mem_erase,Std.TreeSet.mem_insert,show b.out ≠ i by omega]
     grind
 
-theorem resolve_eq (count : Nat) (fields : Array Calc)
-    (ok : ∀ x ∈ fields, x.supported count) :
-    resolve count (layout count fields).2.1 =
-      (List.range count).filter (fields.toList.flatMap Calc.computedVars).contains := by
+theorem resolve_input (count : Nat) (fields : Array Calc)
+    (ok : ∀ x ∈ fields, x.supported count) {i} (small : i < count) :
+    let rows := (layout count fields).2.1
+    (i ∈ resolve count rows ↔ ∃ b ∈ rows, b.left.input = i ∨ b.right.input = i) ∧
+    (i ∈ resolve count rows ↔ i ∈ fields.toList.flatMap Calc.computedVars) := by
   have start : Origins count {next:=count} id := by
     constructor <;> simp
   let last := (fields.toList.foldl field ([],{next:=count})).2
   have all := support fields.toList (by simpa using ok) start []
+  have seen : Reads last i ↔ i ∈ fields.toList.flatMap Calc.computedVars := by
+    simpa [Reads,last] using all.2 _ small
+  have found : i ∈ resolve count (layout count fields).2.1 ↔ Reads last i := by
+    simpa [resolve,layout,Reads,last,small] using walk last.bindings all.1 small ∅
+  exact ⟨by simpa [layout,last,Reads] using found,found.trans seen⟩
+
+theorem resolve_eq (count : Nat) (fields : Array Calc)
+    (ok : ∀ x ∈ fields, x.supported count) :
+    resolve count (layout count fields).2.1 =
+      (List.range count).filter (fields.toList.flatMap Calc.computedVars).contains := by
+  let last := (fields.toList.foldl field ([],{next:=count})).2
   let found := last.bindings.foldl consume ∅
   have mem (i) (small : i < count) :
       i ∈ found ↔ i ∈ fields.toList.flatMap Calc.computedVars := by
-    have seen : Reads last i ↔ i ∈ fields.toList.flatMap Calc.computedVars := by
-      simpa [Reads,last] using all.2 _ small
-    rw [← seen]
-    simpa [found,Reads] using walk last.bindings all.1 small ∅
+    simpa [resolve,layout,last,found,small] using (resolve_input count fields ok small).2
   simp only [resolve,layout,List.reverse_reverse]
   have ordered : found.toList.Pairwise (· < ·) :=
     Std.TreeSet.ordered_toList.imp fun lt => Nat.compare_eq_lt.mp lt
@@ -622,6 +631,7 @@ theorem resolve_eq (count : Nat) (fields : Array Calc)
   · simp [small,mem _ small]
   · simp [small]
 
+#print axioms resolve_input
 #print axioms resolve_eq
 end QueryRows
 end No.SignedText
