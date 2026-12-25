@@ -70,8 +70,8 @@ theorem owner_of_required (scope : insideScope p fs (indices p c fs b) c w)
   have used : q.1 ∈ f.ports := by simpa [ports,location] using port
   exact (own_factor (List.mem_of_getElem? location) (mem_active.mpr ⟨used,localId⟩)).trans name
 
-theorem gates_subset {back} (validGraph : valid p c fs back)
-    (scope : insideScope p fs (indices p c fs b) c w) (cycle : Internal (indices p c fs b) w.cycle) :
+theorem gates_subset {back} {origin : Plan} (validGraph : valid p c fs back)
+    (scope : insideScope origin fs (indices p c fs b) c w) (cycle : Internal (indices p c fs b) w.cycle) :
     gates fs w ⊆ (cut validGraph).part b := by
   intro g usedGate
   obtain ⟨f,hit,emit⟩ := List.mem_flatMap.mp usedGate
@@ -217,24 +217,94 @@ private theorem size_le {a b : List Nat} (unique : a.Nodup) (sub : a ⊆ b) :
     have pos := List.length_pos_of_mem hit
     simp;omega
 
--- The subtraction in work.irrelevant cannot underflow. Aliased reads
--- and repeated source factors never consume a pin twice.
+-- Shared pins remain original wire IDs. Different components can read
+-- the same pin, so count their union before subtracting irrelevant work.
+def pinUnion (rs : List Witness) : Std.HashSet Nat :=
+  Std.HashSet.ofList (rs.flatMap fun w => w.required.map Prod.fst)
+
+theorem pinUnion_iff {rs k} :
+    k ∈ pinUnion rs ↔ ∃ w ∈ rs, k ∈ w.required.map Prod.fst := by
+  rw [pinUnion,Std.HashSet.mem_ofList,List.contains_iff_mem,List.mem_flatMap]
+
+private theorem pinUnion_bound {rs : List Witness} (fresh : ∀ w ∈ rs, applies w now)
+    (scope : ∀ w ∈ rs, ∀ q ∈ w.required, q.1 < p.slots.length) (pool : Store) :
+    (pinUnion rs).toList ⊆ (bindings p pool now).map Prod.fst := by
+  intro i hit
+  obtain ⟨w,member,read⟩ := pinUnion_iff.mp (Std.HashSet.mem_toList.mp hit)
+  obtain ⟨q,used,rfl⟩ := List.mem_map.mp read
+  have present := applies_iff.mp (fresh _ member) q used
+  exact List.mem_map.mpr ⟨(q.1,Rows.decode pool q.2),List.mem_filterMap.mpr
+    ⟨q.1,List.mem_range.mpr (scope _ member _ used),by simp [present]⟩,rfl⟩
+
+private theorem union_nodup (rs : List Witness) : (pinUnion rs).toList.Nodup :=
+  List.nodup_iff_pairwise_ne.mpr (Std.HashSet.distinct_toList.imp (fun pair => beq_eq_false_iff_ne.mp pair))
+
+theorem union_accounted {rs : List Witness} (fresh : ∀ w ∈ rs, applies w now)
+    (scope : ∀ w ∈ rs, ∀ q ∈ w.required, q.1 < p.slots.length) (pool : Store) :
+    (pinUnion rs).size ≤ (bindings p pool now).length := by
+  simpa using size_le (union_nodup rs) (pinUnion_bound fresh scope pool)
+
+-- Count the present but unread IDs, even when two different IDs
+-- carry the same integer or share one pooled address.
+theorem irrelevant {rs : List Witness} (fresh : ∀ w ∈ rs, applies w now)
+    (scope : ∀ w ∈ rs, ∀ q ∈ w.required, q.1 < p.slots.length) (pool : Store) :
+    let ids := (bindings p pool now).map Prod.fst
+    (bindings p pool now).length - (pinUnion rs).size =
+      (ids.filter fun i => !(pinUnion rs).contains i).length := by
+  let ids := (bindings p pool now).map Prod.fst
+  let keys := pinUnion rs
+  have unique : ids.Nodup := by
+    have seen : ids = (List.range p.slots.length).filter (fun i => (now i).isSome) := by
+      unfold ids bindings
+      generalize List.range p.slots.length = is
+      induction is with
+      | nil => rfl
+      | cons i is ih => cases hit : now i <;> simp [hit,ih]
+    rw [seen]
+    exact List.nodup_range.filter _
+  have good : (ids.filter keys.contains).length = keys.size := by
+    rw [← Std.HashSet.length_toList]
+    apply Nat.le_antisymm
+    · refine size_le (unique.filter _) ?_
+      exact fun i hit => Std.HashSet.mem_toList.mpr (Std.HashSet.contains_iff_mem.mp
+        (List.mem_filter.mp hit).2)
+    · refine size_le (union_nodup rs) ?_
+      exact fun i hit => List.mem_filter.mpr ⟨pinUnion_bound fresh scope pool hit,
+        Std.HashSet.contains_iff_mem.mpr (Std.HashSet.mem_toList.mp hit)⟩
+  have split := (List.filter_append_perm keys.contains ids).length_eq
+  rw [List.length_append,good] at split
+  change (bindings p pool now).length - keys.size =
+    (ids.filter fun i => !keys.contains i).length
+  have len : ids.length = (bindings p pool now).length := List.length_map _
+  omega
+
+-- The earlier sum is exact when each private wire has a unique owner.
+theorem exclusive {rs : List (Saved p c fs)} (unique : (rs.map Prod.fst).Nodup)
+    (fresh : ∀ r ∈ rs, Current p c fs now r) :
+    (pinUnion (rs.map Prod.snd)).size = (rs.map fun r => r.2.required.length).sum := by
+  have distinct : (names rs).Pairwise (fun a b => (a == b) = false) :=
+    (List.nodup_iff_pairwise_ne.mp (names_unique unique fresh)).imp fun ne => beq_eq_false_iff_ne.mpr ne
+  have length : (Std.HashSet.ofList (names rs)).size = (names rs).length :=
+    Std.HashSet.size_ofList distinct
+  simpa [names,pinUnion,List.flatMap_map,List.length_flatMap,Function.comp_def] using length
+
 theorem accounted {rs : List (Saved p c fs)} (unique : (rs.map Prod.fst).Nodup)
     (fresh : ∀ r ∈ rs, Current p c fs now r) (pool : Store) :
     (rs.map fun r => r.2.required.length).sum ≤ (bindings p pool now).length := by
-  have covered : names rs ⊆ (bindings p pool now).map Prod.fst := by
-    intro i hit
-    obtain ⟨r,mem,read⟩ := List.mem_flatMap.mp hit
-    obtain ⟨q,used,rfl⟩ := List.mem_map.mp read
-    have present := applies_iff.mp (fresh _ mem).2.1 q used
-    have choice := ((scoped_iff.mp (fresh _ mem).1).1 q used).2.2
-    have fits : q.1 < p.slots.length := (List.getElem?_eq_some_iff.mp
-      (Producer.choice_iff.mp choice).1).choose
-    exact List.mem_map.mpr ⟨(q.1,Rows.decode pool q.2),List.mem_filterMap.mpr
-      ⟨q.1,List.mem_range.mpr fits,by simp [present]⟩,rfl⟩
-  simpa [names,List.length_flatMap,Function.comp_def] using
-    size_le (names_unique unique fresh) covered
+  rw [← exclusive unique fresh]
+  refine union_accounted ?_ ?_ pool
+  · intro w mem
+    obtain ⟨r,inList,rfl⟩ := List.mem_map.mp mem
+    exact (fresh _ inList).2.1
+  · intro w mem q used
+    obtain ⟨r,inList,rfl⟩ := List.mem_map.mp mem
+    have choice := ((scoped_iff.mp (fresh _ inList).1).1 q used).2.2
+    exact (List.getElem?_eq_some_iff.mp (Producer.choice_iff.mp choice).1).choose
 
+#print axioms pinUnion_iff
+#print axioms union_accounted
+#print axioms irrelevant
+#print axioms exclusive
 #print axioms dependency_iff
 #print axioms owner_of_required
 #print axioms gates_subset

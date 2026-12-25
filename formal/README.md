@@ -4688,9 +4688,12 @@ dependencies belong to the component that justified the projection.
 A conclusion is reusable when its required words still match in the
 same live pool. Adding a new local pin since the most recent case
 triggers recomputation even if the stored assumptions still match.
-The proof counts required wires across components without double
-counting. Two derivations with the same numerical conclusion can
-depend on different pins.
+The work count subtracts the union of the required wire IDs from
+the set of supplied IDs. Shared reads count once. Different IDs
+with equal values count separately. `irrelevant` gives exactly the
+number of supplied but unread IDs. With unique private owners the
+union size equals the sum of the individual counts. Two derivations
+with the same numerical conclusion can depend on different pins.
 
 The replay checker supplies the [conditional bound](Separator.lean)
 for those exact factors and pins. Given that evidence, `Checked.excluded`
@@ -5699,7 +5702,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WordPool.Rows.compact, columns and empty_columns](WordRows.lean) | Decoding retains each survivor at its original position in the filtered order, including zero-width records. | [Stored choices](../src/scalar/separator.rs) |
 | [No.WordPool.Retention.threshold, insufficient and missed](RowRetention.lean) | Pin additions preserve the exact local debit on failure. A discarded table cannot supply a partial result. | [Case budgets](../src/scalar/separator.rs) |
 | [No.Separator.Slice.backward, reset and admitted](ProjectionSlice.lean) | Slicing keeps original visits and records their private inputs exactly, including cycle reads. | [Projection reasons](../src/scalar/projection.rs) |
-| [No.Separator.Slice.pin_identity, Checked.excluded and accounted](ProjectionReuse.lean) | A checked reason excludes only under its own live assumptions. A local pin is counted at most once across components. | [Reusing projections](../RELATIONS.md#reusing-projections-across-cases) |
+| [No.Separator.Slice.pin_identity, Checked.excluded, irrelevant and exclusive](ProjectionReuse.lean) | A checked reason excludes only under its own live assumptions. The work count excludes exactly those supplied IDs read at least once across components. | [Reusing projections](../RELATIONS.md#reusing-projections-across-cases) |
 | [No.WordPool.Split.accepts and covers_iff](WordSplit.lean) | Exact partition acceptance includes host width limits and arbitrary live origins. | [Private intervals](../src/scalar/projection.rs) |
 | [No.Separator.ProjectionUnion.runs_eq_unite and retain_ok](ProjectionUnion.lean) | Tie order preserves merged runs. Filtering sorted candidates preserves order and multiplicity. | [Ordering and selection](../src/scalar/projection.rs) |
 | [No.Separator.ProjectionMeet.intersect_iff and Summary.restrictRuns_iff](ProjectionMeet.lean) | The two-cursor meet and subsequent reduction preserve exactly the common values. | [Projection runs](../src/scalar/projection.rs) |
