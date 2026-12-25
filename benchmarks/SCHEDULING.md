@@ -1,4 +1,6 @@
-# Two workers with deadlines
+# Scheduling
+
+## Two workers with deadlines
 
 These synthetic instances exercise branching and backtracking in an ordinary
 typed relation. Each job has a processing time for each worker and a deadline.
@@ -46,3 +48,33 @@ budget or heap exhaustion, and unresolved branches fail the measurement.
 The driver records errors separately from completed timings. Keep the JSON
 when reporting such limits. The timeout applies per No process and to the
 entire reference VM invocation, so isolate a case with `--case` if needed.
+
+## A demonstration and an independent reviewer
+
+Twelve workers each need a day in the lab. Day 2 is reserved for
+maintenance, leaving twelve regular lab days from day 1 through day 13.
+Each worker is available on six consecutive days of this rota, wrapping
+around at the end. Successive workers start one place later.
+
+A demonstration and a test each need a separate lab day. Both have four
+regular options and can also use days 14 and 15. The reviewer must see
+the results after the demonstration and can work off-site during the
+test. The [two requests](reviewer.py) differ by one permission.
+
+* In `regular12`, the reviewer works through day 13. The workers fill
+  every regular lab day, so the demonstration must come too late.
+* In `overtime12`, the reviewer can work on days 14 and 15 as well.
+  Give each worker the first day of their window, run the demonstration
+  on day 14 and hold the test and review on day 15.
+
+The answer lists the workers' dates in order, then the demonstration,
+test and review dates. The validator checks availability, exclusive use
+of the lab and the review deadline for any proposed schedule.
+
+Run the pair with a release build of No. The optional test also uses
+`no-check` to verify the overtime plan in text and graph form.
+
+```sh
+python3 benchmarks/solve.py --case regular12 --case overtime12
+python3 benchmarks/test_reviewer.py
+```

@@ -107,12 +107,14 @@ def corpus(extended=False):
                                       twelf=reference)
 
     if extended:
+        from reviewer import cases as reviewer_cases
         from round_robin import cases as round_robin_cases
         from scheduling import cases as schedule_cases
 
         cases.update(hoas_cases())
         cases.update(schedule_cases())
         cases.update(round_robin_cases())
+        cases.update(reviewer_cases())
         rev = f"rev {sequence([0, 1, 2, 3] * 16)}"
         answer = sequence([3, 2, 1, 0] * 16)
         cases["reverse64"] = Case(lists, f"%query {rev} _.\n", (f"{rev} {answer}",),
