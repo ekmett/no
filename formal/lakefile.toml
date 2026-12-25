@@ -254,6 +254,7 @@ roots = [
   "Opening",
   "Wiring",
   "AffineView",
+  "ScaledObservation",
   "AffineProjection",
   "AffinePivots",
   "ComputedPivots",

@@ -2250,6 +2250,22 @@ bound. Intersecting them leaves one axis with three values. All original
 arguments are restored before checking the full statement, including
 cycles, disequalities and nonlinear constraints.
 
+[ScaledObservation.lean](ScaledObservation.lean) handles signed
+nonunit coefficients. Keep `d*x = a*t+b` with positive denominator
+`d`. The edge `u*x+v*y+c=0` supplies
+`v*d*y = −u*a*t−u*b−c*d`. Normalize the sign before comparing
+another observation of `y`. Parallel observations can agree for
+every seed, contradict each other, or force one integral seed.
+
+The [weighted solver](../src/affine/scales.rs) can cancel a common
+factor of the new slope and denominator. That factor must also divide
+the offset. `follow_iff` proves the exact reduction in either direction.
+For `2x = 3y`, `5y = 7z` and `11z = 13x−163` the only candidate is
+`(21,14,10)`. `recover_iff` checks every supplied slot in order, with
+no rounding. The proofs start at the integer edges. They leave Rust
+row extraction, traversal, resource limits and subsequent posting
+to the original goals open.
+
 [AffineProjection](AffineProjection.lean) checks the exact domain of
 each representative. Only explicit endpoints and exclusions move through
 the inverse view. A reflection exchanges endpoint roles. Omitting other
@@ -4479,6 +4495,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ResidualSweep.streamed_opening](ResidualSweep.lean) | The reverse sweep propagates through omitted definitions without consuming row weights and evaluates the residual column interpolant. | [Live weights](../proof/src/tape.rs) |
 | [No.AffineView.Window.ranked_iff](AffineProduct.lean) and [No.AffineView.Gaps.restore_iff](Gap.lean) | Signed product bounds select the exact ordered intervals of a shared representative. Removing open gaps preserves the original witness coordinates. | [Scalar answer enumeration](#enumerating-bounded-scalar-answers) |
 | [No.AffineView.Domain.transport, observe and reconstruct](AffineView.lean) | Signed translations and reflections preserve the original assignments under domain transport and reconstruction. Relocated observations use the inverse view. | [Affine search](../src/affine.rs) |
+| [No.ScaledObservation.follow_iff, collision and recover_iff](ScaledObservation.lean) | Signed scaled edges transport integral observations, including exact divisor checks and parallel-constraint rejection. | [Affine search](../src/affine/scales.rs) |
 | [Projection.Ready.equal and reconstruct](AffineProjection.lean) | Skipping unconstrained wires retains every root, every explicit exclusion and each original witness through fixed cycles. | [Root domains](../src/affine.rs) |
 | [Projection.correspondence](AffineListeners.lean) | Listeners registered before a sequence of signed links agree with eager reads from the final dense projection. | [Listener tests](../src/affine/observers.rs) |
 | [No.Opening.agreement, opening and bad_points](Opening.lean) | Barycentric evaluation agrees with the degree-bounded interpolant. An exact divided-difference test fixes its claimed value. A wrong fixed column passes at fewer than n distinct outside points. | [Full-record opening](../proof/src/field/deep.rs) |
