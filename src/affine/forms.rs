@@ -3,6 +3,9 @@
 //! cannot cause recursive expansion of a source expression.
 use super::*;
 
+#[path = "scales.rs"]
+mod scales;
+
 #[derive(Clone, Copy)]
 struct Atom {
     variable: Option<(Id, bool)>,
@@ -306,6 +309,28 @@ impl Projection {
         }
     }
 
+    // Convert a delayed ANF definition to a signed row once per pass.
+    // Coalesce the original ports after reading their views, so
+    // repeated factors and cancellation affect the actual arity.
+    fn definition(&self, s: &State, p: &mut Pool, e: &Equation) -> Option<Row> {
+        let [Some(x), Some(y), Some(z)] = e.ports.map(|id| self.atom(s, p, id)) else {
+            return None;
+        };
+        let mut row = Row::new(false);
+        row.target = z.variable.map(|(root, _)| root);
+        if e.op == Op::Mul {
+            if !row.multiply(p, x, y) {
+                return None;
+            }
+        } else {
+            row.add(p, x, false);
+            row.add(p, y, e.op == Op::Sub);
+        }
+        row.add(p, z, true);
+        row.simplify(p);
+        (!row.terms.is_empty() || row.constant != zero()).then_some(row)
+    }
+
     pub(super) fn additive_choice(
         &mut self,
         s: &State,
@@ -331,26 +356,7 @@ impl Projection {
             row.simplify(p);
             rows.push(row);
         }
-        for e in equations {
-            let [Some(x), Some(y), Some(z)] = e.ports.map(|id| self.atom(s, p, id)) else {
-                continue;
-            };
-            let mut row = Row::new(false);
-            row.target = z.variable.map(|(root, _)| root);
-            if e.op == Op::Mul {
-                if !row.multiply(p, x, y) {
-                    continue;
-                }
-            } else {
-                row.add(p, x, false);
-                row.add(p, y, e.op == Op::Sub);
-            }
-            row.add(p, z, true);
-            row.simplify(p);
-            if !row.terms.is_empty() || row.constant != zero() {
-                rows.push(row);
-            }
-        }
+        rows.extend(equations.iter().filter_map(|e| self.definition(s, p, e)));
         if rows.is_empty() {
             return Ok(None);
         }

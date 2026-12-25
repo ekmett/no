@@ -98,6 +98,28 @@ with tempfile.TemporaryDirectory() as tmp:
                       %query all pair _ _."""
             check(src, ["no_answer" if drift else "unresolved"])
 
+    # The first two equations leave (x,y,z)=(21t,14t,10t).
+    # The return edge pins 163t, including through reflected inputs.
+    scaled_cycle = """p : int -> int -> int -> type = x y z =>
+        not (ne (int_mul 2 x) (int_mul 3 y)) &
+        not (ne (int_mul 5 y) (int_mul 7 z)) &
+        not (ne (int_mul (-11) z) (sub 163 (int_mul 13 x))).
+        %query all p (sub 1 X) (int_add Y 2) _."""
+    check(scaled_cycle, ["p 21 14 10"])
+    check(scaled_cycle.replace("163", "162"), ["no_answer"])
+    single = scaled_cycle.replace("%query all", "%query")
+    claim, inputs = run(single, "--proof", "--range", "--bits", "-")
+    assert inputs == "%inputs -20 12."
+    proof.write_text(f"{claim}\n{inputs}\n")
+    assert run(single, "--verify-proof", proof) == ["verified 1 LF obligation"]
+    # Cancellation can refute an odd offset. With an even one the
+    # integer preimages remain unbounded, as with an absorbed input.
+    offset = """p : int -> int -> type = x y =>
+        not (ne (int_mul 2 x) (int_add (int_mul 4 y) 1)). %query all p _ _."""
+    check(offset, ["no_answer"])
+    check(offset.replace("y) 1", "y) 2"), ["unresolved"])
+    check(offset.replace("2 x", "0 x").replace("y) 1", "y) 4"), ["unresolved"])
+
     # A reflected cycle pins X to -3. Joining a larger component must
     # carry that fact through its new coordinates, including exclusions.
     for guard in ("", "R != 3 ->"):

@@ -1358,8 +1358,21 @@ impl<'a, E> Incidence<'a, E> {
     fn new<I: IntoIterator<Item = Id>>(
         rules: &'a [E],
         ports: impl Fn(&'a E) -> I,
-        mut slot: impl FnMut(Id) -> Id,
+        slot: impl FnMut(Id) -> Id,
     ) -> Self {
+        Self {
+            rules,
+            readers: Self::index(rules, ports, slot),
+            todo: (0..rules.len()).collect(),
+            pending: vec![true; rules.len()],
+        }
+    }
+
+    fn index<I: IntoIterator<Item = Id>>(
+        rules: &'a [E],
+        ports: impl Fn(&'a E) -> I,
+        mut slot: impl FnMut(Id) -> Id,
+    ) -> std::collections::HashMap<Id, Vec<usize>> {
         let mut readers = std::collections::HashMap::<Id, Vec<usize>>::new();
         for (i, e) in rules.iter().enumerate() {
             for id in ports(e) {
@@ -1369,12 +1382,7 @@ impl<'a, E> Incidence<'a, E> {
                 }
             }
         }
-        Self {
-            rules,
-            readers,
-            todo: (0..rules.len()).collect(),
-            pending: vec![true; rules.len()],
-        }
+        readers
     }
 
     fn pop(&mut self) -> Option<&'a E> {
@@ -1730,12 +1738,26 @@ impl State {
             // Try joint propagation only if the direct and affine
             // choices above left the branch without a finite window.
             let mut exhausted = false;
+            let mut forced = Vec::new();
             let result = projection.and_then(|joined| {
                 joined.arithmetic_choice(self, p, c.bounds, &c.equations, |views, p, limit| {
                     if c.equations.is_empty() || !self.scalar_frontier() {
                         return Ok(None);
                     }
-                    let choice = census::suspended(self, prog, p, views, &c.equations, limit, left);
+                    let mut choice =
+                        census::suspended(self, prog, p, views, &c.equations, limit, left);
+                    if matches!(choice, Ok(None)) && *left != 0 {
+                        let mark = p.mark();
+                        choice = views
+                            .scaled_assignments(self, p, &c.equations, limit, left)
+                            .map(|bindings| {
+                                forced = bindings;
+                                None
+                            });
+                        if forced.is_empty() {
+                            p.rewind(mark);
+                        }
+                    }
                     exhausted = *left == 0;
                     choice
                 })
@@ -1743,7 +1765,13 @@ impl State {
             match result {
                 _ if exhausted => Step::Exhausted,
                 Ok(Some((id, values))) => Step::Enumerate(id, values, None),
-                Ok(None) => Step::Wait,
+                Ok(None) if forced.is_empty() => Step::Wait,
+                Ok(None) => {
+                    for (slot, value) in forced {
+                        self.assign(slot, value);
+                    }
+                    Step::Done
+                }
                 Err(()) => Step::Fail,
             }
         }

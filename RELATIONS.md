@@ -1597,6 +1597,41 @@ c : pi (0 h : int). lt (int_mul (int_add h h) (int_add h 2)) 30 -> p 4.
 %query all p (int_mul X X).
 ```
 
+### Following integer scales across a suspended component
+
+Some equalities transmit an exact scale without bounding either
+endpoint. For example, `2x = 3y` and `5y = 7z` leave all multiples
+of `(21,14,10)` possible. Adding `11z = 13x − 163` selects exactly
+that triple. Changing 163 to 162 leaves no integer solution.
+
+When finite discovery has also declined, the solver reads the
+[same additive rows](src/affine/forms.rs) on the original equations.
+After combining signed views it keeps equalities
+`u*x + v*y + c = 0` with two distinct roots and nonzero scales.
+The [walk](src/affine/scales.rs) indexes both endpoints, starts at
+an original root `t` and visits each edge once in either direction.
+An observation `d*x = a*t + b` with `d > 0` gives
+`(v*d)*y = (−u*a)*t − u*b − c*d`. Normalize the denominator sign.
+A common divisor of the new slope and denominator must also divide
+the offset. This rules out `2x = 4y + 1` even without a cycle.
+
+Returning to an observed root gives a linear equality on `t` by
+cross multiplication. An identity leaves the seed free. A mismatch
+or a nonintegral quotient rules out the branch. Once a seed is
+forced, every observation must read back an integer allowed by its
+root domain. The solver submits these values together as ordinary
+equalities and wakes the original goals. This creates no decoder
+choice and leaves earlier choices unchanged.
+
+The walk charges rows, roots, incident reads, Euclidean steps and
+final substitutions. An observation exceeding the existing limb
+limit after cancellation drops that edge from the walk. All
+original equations remain active, including edges omitted here.
+The signed forest still merges only unit-affine views. The
+[observation laws](formal/ScaledObservation.lean) cover transport,
+cancellation, intersection and exact readback. The Rust traversal
+and source extraction are checked separately.
+
 ### Rejecting impossible arithmetic branches
 
 Before splitting a finite domain, plain depth-first search can
