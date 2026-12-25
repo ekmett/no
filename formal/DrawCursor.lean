@@ -59,7 +59,7 @@ structure Result where
   status : Status
   state : State
 
-private def inspect (p : Plan) (c : Cursor) (s : State) : Result :=
+def inspect (p : Plan) (c : Cursor) (s : State) : Result :=
   match p.widths[c.branch]? with
   | none => ⟨.badCursor,s⟩
   | some width =>
@@ -154,11 +154,13 @@ private theorem charge {s t c} (ok : select s = some (c,t)) :
       simp [eq,← step] <;> omega
   · contradiction
 
+def Inside (p : Plan) (c : Cursor) :=
+  ∃ w, p.widths[c.branch]? = some w ∧ c.row < w
+
 -- A retryable error has a real in-range cursor and has not committed
 -- the speculative branch/row increment.
 def Failed (p : Plan) (s : State) (c : Cursor) :=
-  s.pending = some c ∧ p.inspect c = .error ∧
-    ∃ width, p.widths[c.branch]? = some width ∧ c.row < width
+  s.pending = some c ∧ p.inspect c = .error ∧ Inside p c
 
 def Accounted (p : Plan) (s : State) (fuel : Nat) (r : Result) :=
   ∃ used ≤ fuel, Cost s r.state used ∧
@@ -166,7 +168,8 @@ def Accounted (p : Plan) (s : State) (fuel : Nat) (r : Result) :=
     | .pause => used = fuel ∧ finished r.state = false
     | .done => finished r.state = true
     | .error c => r.state.events.head? = some (c,.error) ∧ Failed p r.state c
-    | .found c => r.state.events.head? = some (c,.hit) ∧ r.state.pending = none
+    | .found c => r.state.events.head? = some (c,.hit) ∧ r.state.pending = none ∧
+        p.inspect c = .hit ∧ Inside p c
     | .badSlot => select r.state = none
     | .badCursor => True
 
@@ -203,7 +206,7 @@ theorem accounted (p : Plan) (s : State) (fuel : Nat) :
           cases h : p.inspect c with
           | mismatch => exact Accounted.step (paid _ _) (ih _)
           | miss => exact Accounted.step (paid _ _) (ih _)
-          | hit => exact ⟨1,by omega,paid _ _,rfl,rfl⟩
+          | hit => exact ⟨1,by omega,paid _ _,rfl,rfl,h,width,present,inside⟩
           | error => exact ⟨1,by omega,paid _ _,rfl,pending,h,width,present,inside⟩
         · simp only [inspect,present,if_neg inside]
           exact ⟨0,Nat.zero_le _,Cost.zero _,trivial⟩
@@ -323,9 +326,6 @@ theorem sufficient {p size slots fuel}
   obtain ⟨_,bound⟩ := paused ok h
   simp only [budget,start,AnswerShuffle.start,pendingRows,Nat.add_zero] at bound
   exact Nat.not_lt_of_ge large (bound (Nat.mul_pos (Nat.pos_of_ne_zero empty) ok.1))
-
-def Inside (p : Plan) (c : Cursor) :=
-  ∃ w, p.widths[c.branch]? = some w ∧ c.row < w
 
 structure Live (p : Plan) (s : State) : Prop where
   choices : s.slots ∈ transcripts s.deck.left

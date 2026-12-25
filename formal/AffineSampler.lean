@@ -73,7 +73,8 @@ def Input.holds (c : Input) (key row : Key) :=
   SignedText.Statement c.query row.toArray ∧ c.allow row.toArray = true ∧
     AnswerSupport.select c.mask row = key
 
-private structure Piece (n : Nat) where
+structure Piece (n : Nat) where
+  private mk ::
   source : Input
   branches : List (Branch n)
   rows : PrivateRows
@@ -107,8 +108,9 @@ private theorem prepare_ok {c e} (ok : prepare n c = some e) :
     simp [Branch.read,bound]
 
 structure Sampler (n : Nat) where
+  private mk ::
   plan : Plan n
-  private pieces : List (Piece n)
+  pieces : List (Piece n)
 
 def build (n : Nat) (cs : List Input) : Option (Sampler n) := do
   let ps ← cs.mapM (prepare n)
@@ -190,6 +192,30 @@ private theorem absent (ps : List (Piece n)) (key : Key) :
     cases h : answer e.rows key <;> simp [ih]
 
 namespace Sampler
+
+-- Keep clause provenance through merging. A successful private row
+-- must also map back to this clause under the public affine inverse.
+theorem pieces_ok {cs s} (ok : build n cs = some s) :
+    (∀ c ∈ cs, ∃ e ∈ s.pieces, e.source = c) ∧
+    ∀ e ∈ s.pieces, e.source ∈ cs ∧
+      AnswerShuffle.ExactProbe e.source.query e.source.mask e.source.allow e.rows ∧
+      ∀ key row, e.source.holds (tuple key) row → origins e.branches key ≠ [] := by
+  obtain ⟨forward,back⟩ := mapped (built ok).1
+  constructor
+  · intro c mem
+    obtain ⟨e,found,prepared⟩ := forward c mem
+    exact ⟨e,found,(prepare_ok prepared).1⟩
+  intro e mem
+  obtain ⟨c,known,prepared⟩ := back e mem
+  obtain ⟨rfl,exact,cover⟩ := prepare_ok prepared
+  refine ⟨known,exact,?_⟩
+  rintro k row ⟨stmt,_,shown⟩ empty
+  obtain ⟨b,member,r,inside,hit⟩ := cover _ stmt
+  rw [List.toList_toArray,shown] at hit
+  have kept := (origin_iff e.branches b r k).mpr ⟨member,inside,tuple_injective hit⟩
+  simp [empty] at kept
+
+#print axioms pieces_ok
 
 def resolve (s : Sampler n) (key : Key) := find key s.pieces
 

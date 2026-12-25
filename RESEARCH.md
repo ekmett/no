@@ -305,10 +305,13 @@ answer for all completions of the same slot prefix. The
 [Rust experiment](PERFORMANCE.md#probing-the-first-answer) measures
 when probing saves a census. [Cursor accounting](formal/DrawCursor.lean)
 now covers the global row allowance, saved branch and private offset,
-and retries after a checker error. The comparison uses the Rust
-evaluator's replies. Relate those replies to the LF semantics, and
-extend direct rank selection to correlated groups where all ranks
-are live and in canonical source order.
+and retries after a checker error. For [one correlated group](formal/AffineCursor.lean),
+the generated cursor recovers an original private row at each hit.
+Changing the clause order can change that row while leaving the
+visible draw unchanged. The [general cursor law](formal/DrawSemantics.lean)
+specifies exactly what the row evaluator must establish. Relate the
+Rust replies to the LF semantics, and extend direct rank selection to
+correlated groups where all ranks are live and in canonical source order.
 
 Use a database interface for semantic reads. [Auth](https://github.com/ekmett/auth/blob/50cf909aa2743ac7647074a350593e734a416065/src/auth.ccm#L61-L166)
 distinguishes a resident object from a verified opening. In

@@ -1,4 +1,4 @@
-import AnswerProbe
+import AffineCursor
 import OpeningRanks
 import BoundaryWriter
 
@@ -110,6 +110,27 @@ theorem opened {width source d wire p rows fuel ts key row}
   exact ⟨by rw [← shown,display_eq],issue src chosen built,
     fun plan _ live => (first_prefix ok plan hit live).1⟩
 
+-- For an affine plan built from this signed application the row
+-- obligations are derived. Only claiming the first draw would require
+-- a valid public slot transcript. The opening uses the actual hit.
+theorem cursor_hit {n width source d wire state fuel c} {s : AffineCover.Sampler n}
+    (src : problem width source = some d) (chosen : statement d = some wire)
+    (plan : AffineCover.build n [AffineCover.Sampler.input d.call (within d)] = some s)
+    (hit : (DrawCursor.next s.cursor state fuel).status = .found c) :
+    ∃ row : List Int, s.candidates.key? c.rank = some (d.call.shown row.toArray).toList ∧
+      s.recover c = some (AffineCover.Sampler.input d.call (within d),row) ∧
+      Issued width source d wire row.toArray := by
+  obtain ⟨key,read,claim⟩ := AffineCover.Sampler.found_witness plan hit
+  obtain ⟨_,row,recovered,member,valid⟩ := AffineCover.Sampler.recovered read claim
+  obtain rfl := List.mem_singleton.mp member
+  obtain ⟨stmt,pass,shown⟩ := valid
+  have statement : Statement d.query row.toArray := by rw [d.source]; exact (analysis_iff ..).mp stmt
+  obtain ⟨_,built⟩ := SignedText.complete (d:=d) statement (within_iff.mp pass)
+  have visible : (d.call.shown row.toArray).toList = key := by
+    simpa [AffineCover.Sampler.input,display_eq] using shown
+  exact ⟨row,by rw [visible,read],recovered,issue src chosen built⟩
+
+#print axioms cursor_hit
 #print axioms issue
 #print axioms write_iff
 #print axioms resumed

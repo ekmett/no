@@ -1751,8 +1751,16 @@ LF check after a branch change. This isolates the cursor. The branch
 planner, validity of the replies and bit generation remain separate
 obligations.
 
+[DrawSemantics.lean](DrawSemantics.lean) gives the cursor a precise
+contract. Supported keys must have a witness at some private position.
+A hit establishes one there, a miss rules out that row, and a public
+mismatch rules out the rest of the branch. A checker error carries no
+such information. Given these conditions, `advance_future` proves that
+a pause or error preserves the remaining public sequence, a hit removes
+exactly its head and exhaustion leaves no answers.
+
 ```sh
-(cd formal && lake --wfail build DrawCursor)
+(cd formal && lake --wfail build DrawSemantics)
 cargo test --locked --release --features bench -p no --bin no solver::ambient::cursor_steps -- --exact --ignored
 ```
 
@@ -1809,6 +1817,22 @@ Its per-key budget still applies. Changing clause order can change the
 chosen witness. `Sampler.single` gives the projection contract used by
 the resumable probe for a single alternative, and `Sampler.agrees` proves
 that a successful direct enumeration yields the same supported keys.
+
+[AffineCursor.lean](AffineCursor.lean) derives the global cursor contract
+for every successful affine sampler build. Empty private products
+contribute no inspection. When all are empty the public deck starts
+empty. A missing affine inverse rules out every private row in that
+branch. Otherwise the original private probe decides one row at a time.
+`first_draw` proves that a sufficient allowance returns the head of the
+same shuffle or finds the support empty. `recovered` reads the exact
+input clause and assignment at a successful cursor. The controls visit
+every slot order of a small overlap with the clauses in both orders.
+
+For a computed application, `computed` proves that each recovered row
+belongs to its key's full preimage when the census succeeds. The affine
+and numeric orders may differ. [`ProbeOpening.cursor_hit`](ProbeOpening.lean)
+writes the concrete signed opening for a hit without requiring a census
+or any future slot choices, provided the ordered statement fits.
 The model starts at decoded integer queries. Extracting alternatives,
 partitioning multiple groups and relating the Rust planner's physical
 rank table to this model remain open.
@@ -2301,6 +2325,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AnswerShuffle.remove_perm, same_keys, exhaustive and next](AnswerShuffle.lean) | Sparse slot removal samples projected keys without replacement under independent uniform slot choices. | [Bounded source support](#enumerating-bounded-scalar-answers) |
 | [No.AnswerShuffle.advance_add, permuted_keys and application_first](AnswerProbe.lean) | Private membership resumes at the same key. A checked hit fixes the first key for every valid continuation of the chosen slots. | [First-answer comparison](../PERFORMANCE.md#probing-the-first-answer) |
 | [No.DrawCursor.next_add, accounted, retry and outcome](DrawCursor.lean) | Global row fuel composes across pauses. A checker error keeps the exact pending cursor and a retry consumes no new slot choice. | [Rust cursor](../src/solver/ambient.rs) and [trace comparison](CursorCases.lean) |
+| [No.DrawCursor.advance_future](DrawSemantics.lean) and [No.AffineCover.Sampler.checked, first_draw and recovered](AffineCursor.lean) | The affine cursor preserves each remaining displayed answer and recovers the exact source row at a hit. | [Overlapping alternatives](#ranking-one-correlated-group) and [signed openings](ProbeOpening.lean) |
 | [No.Rectangle.compile_ok, source_witness and census_rank](Rectangle.lean) | Each independent public tuple has its numerical census rank and a private completion whenever every private field is inhabited. | [Independent fields](#ranking-independent-scalar-fields) |
 | [No.AnswerOrder.prefix_count, source and visible_next](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/field.rs) |
