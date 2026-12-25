@@ -11,7 +11,7 @@ fi
 for suite in consistency replay; do
     python3 "tests/$suite.py" "$1" "$2"
 done
-for suite in check residues lf modules linear unique decoder lsp; do
+for suite in check residues affine lf modules linear unique decoder lsp; do
     python3 "tests/$suite.py" "$1"
 done
 if [[ $# -eq 3 ]]; then

@@ -1,7 +1,7 @@
 //! Closed integer intervals with holes. Intersect constraints at the
 //! representative, regardless of whether a value fits in a machine word.
 //! Only the width of a finite search window needs to fit in an index.
-use super::{one, zero, Pool, Word};
+use super::{affine::View, one, zero, Pool, Word};
 
 /// A free untyped input defaults to a nonnegative enumeration. A computed
 /// value can be negative. Neither convention is evidence about a variable.
@@ -28,6 +28,35 @@ pub(super) struct Window {
 }
 
 impl Domain {
+    pub fn defaults_to_zero(&self) -> bool {
+        self.origin == Origin::Input && self.low.is_none()
+    }
+
+    pub fn image_low(&self, p: &mut Pool, view: View) -> Option<Word> {
+        let v = if view.reflected { self.high } else { self.low };
+        v.map(|n| view.eval(p, n))
+    }
+
+    // Intersect self with the image of source under an exact change of
+    // coordinates. Only explicit facts move, never an enumeration default.
+    pub fn intersect_image(&mut self, p: &mut Pool, view: View, source: &Self) {
+        let high = if view.reflected {
+            source.low
+        } else {
+            source.high
+        };
+        if let Some(y) = source.image_low(p, view) {
+            self.lower(p, y);
+        }
+        if let Some(x) = high {
+            let y = view.eval(p, x);
+            self.upper(p, y);
+        }
+        for &x in &source.excluded {
+            self.excluded.push(view.eval(p, x));
+        }
+    }
+
     pub fn signed(&mut self) {
         self.origin = Origin::Signed;
     }

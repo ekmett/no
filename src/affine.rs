@@ -1,0 +1,256 @@
+//! Each edge records child = view(parent), with an exact integer isometry.
+//! The forest only refines a choice. Binding one original coordinate lets
+//! the ordinary solver recover the others and check every original goal.
+//! Nothing is written to the heap or checkpoints, so restoring a branch
+//! and collecting again gives exactly the forest of its active equations.
+use super::{
+    arithmetic, one, zero, BTreeMap, Domain, Domains, Goal, Id, Pool, State, Term, Window, Word,
+};
+
+#[derive(Clone, Copy)]
+pub(super) struct View {
+    pub reflected: bool,
+    offset: Word,
+}
+
+fn negate(p: &mut Pool, n: Word) -> Word {
+    let mut x = zero();
+    p.sub(&mut x, n);
+    x
+}
+
+impl View {
+    fn translation(offset: Word) -> Self {
+        Self {
+            reflected: false,
+            offset,
+        }
+    }
+    fn reflection(offset: Word) -> Self {
+        Self {
+            reflected: true,
+            offset,
+        }
+    }
+    pub fn eval(self, p: &mut Pool, x: Word) -> Word {
+        let mut n = self.offset;
+        if self.reflected {
+            p.sub(&mut n, x);
+        } else {
+            p.add(&mut n, x);
+        }
+        n
+    }
+    fn inverse(self, p: &mut Pool) -> Self {
+        if self.reflected {
+            self
+        } else {
+            Self::translation(negate(p, self.offset))
+        }
+    }
+    // (f ∘ g)(x) = f(g(x)).
+    fn compose(self, p: &mut Pool, g: Self) -> Self {
+        Self {
+            reflected: self.reflected != g.reflected,
+            offset: self.eval(p, g.offset),
+        }
+    }
+}
+
+struct Node {
+    parent: Id,
+    edge: View,
+    size: usize,
+}
+
+#[derive(Default)]
+struct Forest {
+    nodes: BTreeMap<Id, Node>,
+    fixed: Vec<(Id, Word)>,
+}
+
+impl Forest {
+    fn find(&self, p: &mut Pool, mut x: Id) -> (Id, View) {
+        let mut view = View::translation(zero());
+        while let Some(n) = self.nodes.get(&x) {
+            if n.parent == x {
+                break;
+            }
+            view = view.compose(p, n.edge);
+            x = n.parent;
+        }
+        (x, view)
+    }
+
+    fn relate(&mut self, p: &mut Pool, x: Id, h: View, y: Id) -> Result<(), ()> {
+        let (mut a, f) = self.find(p, x);
+        let (mut b, g) = self.find(p, y);
+        // f(a) = h(g(b)) iff a = (f⁻¹ ∘ h ∘ g)(b).
+        let mut edge = f.inverse(p).compose(p, h).compose(p, g);
+        for i in [a, b] {
+            self.nodes.entry(i).or_insert_with(|| Node {
+                parent: i,
+                edge: View::translation(zero()),
+                size: 1,
+            });
+        }
+        if a == b {
+            if !edge.reflected {
+                return (edge.offset == zero()).then_some(()).ok_or(());
+            }
+            let (v, remainder) = p.divide(edge.offset, Word::small(2)).unwrap();
+            if remainder != zero() {
+                return Err(());
+            }
+            self.fixed.push((a, v));
+            return Ok(());
+        }
+        if self.nodes[&a].size > self.nodes[&b].size {
+            std::mem::swap(&mut a, &mut b);
+            edge = edge.inverse(p);
+        }
+        let size = self.nodes[&a].size;
+        self.nodes.get_mut(&b).unwrap().size += size;
+        let child = self.nodes.get_mut(&a).unwrap();
+        child.parent = b;
+        child.edge = edge;
+        Ok(())
+    }
+
+    // One known summand, difference, or sum determines the entire map
+    // between the other two coordinates. Multiplication must be invertible.
+    fn equation(
+        &mut self,
+        s: &State,
+        p: &mut Pool,
+        op: &str,
+        x: Id,
+        y: Id,
+        z: Id,
+    ) -> Result<(), ()> {
+        use Term::{Free, Num};
+        let (x, y, z) = (s.get(x), s.get(y), s.get(z));
+        let (a, h, b) = match (op, &s.heap[x], &s.heap[y], &s.heap[z]) {
+            ("+", Free, Num(k), Free) => (z, View::translation(*k), x),
+            ("+", Num(k), Free, Free) => (z, View::translation(*k), y),
+            ("+", Free, Free, Num(k)) => (x, View::reflection(*k), y),
+            ("-", Free, Num(k), Free) => (x, View::translation(*k), z),
+            ("-", Num(k), Free, Free) => (z, View::reflection(*k), y),
+            ("-", Free, Free, Num(k)) => (x, View::translation(*k), y),
+            ("*", Free, Num(k), Free) | ("*", Num(k), Free, Free)
+                if *k == one() || (p.negative(*k) && *k == negate(p, one())) =>
+            {
+                (
+                    z,
+                    View {
+                        reflected: *k != one(),
+                        offset: zero(),
+                    },
+                    if s.free(x) { x } else { y },
+                )
+            }
+            _ => return Ok(()),
+        };
+        self.relate(p, a, h, b)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Projection {
+    forest: Forest,
+    roots: BTreeMap<Id, Domain>,
+}
+
+impl Projection {
+    pub fn collect(s: &State, p: &mut Pool, bounds: &Domains) -> Result<Self, ()> {
+        let mut forest = Forest::default();
+        for &goal in &s.delayed {
+            let Goal::Run(i) = goal else { continue };
+            let Term::Define(z, rhs) = s.heap[i] else {
+                continue;
+            };
+            let Term::Call(name, args) = &s.heap[rhs] else {
+                continue;
+            };
+            let [x, y] = args[..] else { continue };
+            if let Some(op) = arithmetic(name, 2) {
+                forest.equation(s, p, op, x, y, z)?;
+            }
+        }
+        let mut roots = BTreeMap::new();
+        for &id in forest.nodes.keys() {
+            let (root, view) = forest.find(p, id);
+            let domain = roots.entry(root).or_insert_with(Domain::default);
+            if let Some(d) = bounds.get(&id) {
+                let inverse = view.inverse(p);
+                domain.intersect_image(p, inverse, d);
+            }
+        }
+        // A root fixed by a reflection may have been attached again.
+        for &(id, value) in &forest.fixed {
+            let (root, view) = forest.find(p, id);
+            let n = view.inverse(p).eval(p, value);
+            let d = roots.get_mut(&root).unwrap();
+            d.lower(p, n);
+            d.upper(p, n);
+        }
+        if roots.values().any(|d| d.empty(p)) {
+            return Err(());
+        }
+        Ok(Self { forest, roots })
+    }
+
+    // Calculate the true lower endpoint before the untyped enumerator
+    // falls back to zero. Only negative values could be lost by default.
+    // Keeping an existing nonnegative range preserves its decoder edges.
+    pub fn recover_lower_bounds(&self, p: &mut Pool, bounds: &mut Domains) {
+        for &id in self.forest.nodes.keys() {
+            let Some(d) = bounds.get_mut(&id) else {
+                continue;
+            };
+            if d.defaults_to_zero() {
+                let (root, view) = self.forest.find(p, id);
+                if let Some(low) = self.roots[&root].image_low(p, view) {
+                    if p.negative(low) {
+                        d.lower(p, low);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn refine(
+        mut self,
+        p: &mut Pool,
+        best: Option<(Id, Window)>,
+    ) -> Result<Option<(Id, Window)>, ()> {
+        // Keep the selected coordinate and direction. With no individual
+        // finite choice, measure each component in its least original ID,
+        // independently of union order or parent orientation.
+        let mut answer: Option<(Id, Window)> = None;
+        for &id in self.forest.nodes.keys() {
+            if best.as_ref().is_some_and(|(chosen, _)| *chosen != id) {
+                continue;
+            }
+            let (root, view) = self.forest.find(p, id);
+            let Some(domain) = self.roots.remove(&root) else {
+                continue;
+            };
+            let mut local = Domain::default();
+            local.intersect_image(p, view, &domain);
+            if !local.bounded_below() {
+                continue;
+            }
+            let Some(window) = local.window(p) else {
+                continue;
+            };
+            if window.len() == 0 {
+                return Err(());
+            }
+            if answer.as_ref().is_none_or(|(_, w)| window.len() < w.len()) {
+                answer = Some((id, window));
+            }
+        }
+        Ok(answer.or(best))
+    }
+}

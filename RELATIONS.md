@@ -256,6 +256,34 @@ introduce LF assumptions. Use `--certify` with a trusted signature to check
   the search stopped early. Each of these is a search outcome. Only checked
   evidence establishes a refutation.
 
+### Sharing integer coordinates
+
+Two unbounded intervals can determine a finite choice together.
+
+```
+pair : int -> int -> int -> type.
+step : pi (0 x : int) (0 y : int). lt -3 x -> lt y 7 -> pair x y (int_add x 5).
+%query all pair _ Y Y.
+```
+
+Repeating `Y` imposes `y = x + 5`. The upper bound on `y` becomes
+`x < 2`. Together with `-3 < x` it leaves four values for `x`.
+
+The [solver](src/affine.rs) joins coordinates related by
+`x = f(r) = ±r + b`. It pulls each domain back to the representative
+`r` so that `r` is allowed exactly when `f(r)` is allowed. For
+`x = 3 - r`, the bound `x ≤ 2` becomes `r ≥ 1` and excluding `x = 0`
+excludes `r = 3`. A cycle `r = r + b` requires `b = 0`. A cycle
+`r = b - r` fixes `r = b/2` for even `b` and fails for odd `b`.
+
+At a choice point, the solver rebuilds the forest from pending equations.
+Plain depth-first search can narrow the selected domain. Decoding keeps
+an existing finite choice intact so failed paths retain their addresses.
+When no coordinate alone offers a finite choice, both can use the joint
+bounds. The original equations still check each candidate.
+[Lean](formal/AffineView.lean) proves the reconstruction law for signed
+views. [Tests](tests/affine.py) compare with direct enumeration.
+
 ### Rejecting impossible arithmetic branches
 
 Before splitting a finite domain, plain depth-first search can

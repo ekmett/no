@@ -1,3 +1,5 @@
+#[path = "affine.rs"]
+mod affine;
 #[path = "checkpoint.rs"]
 mod checkpoint;
 #[path = "db.rs"]
@@ -1128,10 +1130,19 @@ impl State {
         decoded: bool,
         db: Option<&mut db::Db>,
     ) -> Step {
-        let c = Constraints::collect(self, p, prog);
+        let mut c = Constraints::collect(self, p, prog);
         if c.bounds.values().any(|d| d.empty(p)) {
             return Step::Fail;
         }
+        let projection = if c.arithmetic {
+            let result = affine::Projection::collect(self, p, &c.bounds);
+            if let Ok(joined) = &result {
+                joined.recover_lower_bounds(p, &mut c.bounds);
+            }
+            result
+        } else {
+            Ok(affine::Projection::default())
+        };
         if let Some((id, target)) = c.square {
             let d = &c.bounds[&id];
             if d.signed_roots(p) {
@@ -1192,10 +1203,18 @@ impl State {
                 return Step::Done;
             }
         }
-        if let Some((id, w)) = best {
-            if !masks.is_empty() && !self.residue_support(p, masks) {
+        if !masks.is_empty() && !self.residue_support(p, masks) {
+            return Step::Fail;
+        }
+        // Keep every existing decoder edge, even a dead one. When there is
+        // no individual finite choice, a whole component may still be finite.
+        if c.arithmetic && (!decoded || best.is_none()) {
+            let Ok(choice) = projection.and_then(|joined| joined.refine(p, best)) else {
                 return Step::Fail;
-            }
+            };
+            best = choice;
+        }
+        if let Some((id, w)) = best {
             Step::Enumerate(id, Candidates::Offsets(w.base, w.offsets()), None)
         } else if self.only_unused_definitions() {
             self.delayed.clear();
