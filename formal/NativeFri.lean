@@ -482,4 +482,67 @@ private def sample (tag : String) :=
 #print axioms parse_widths
 #print axioms domain
 #print axioms observed
+-- Lowercase hex and canonical decimal fields for the two public
+-- statement formats. The serializer supplies the colon separators.
+private def digit (n : Nat) : Char :=
+  Char.ofNat (if n < 10 then 48+n else 87+n)
+
+private theorem digit_ok (n : Nat) (lt : n < 16) :
+    nibble (digit n) = some n ∧ digit n ≠ ':' := by
+  have all : ∀ i : Fin 16, nibble (digit i.val) = some i.val ∧ digit i.val ≠ ':' := by decide
+  exact all ⟨n,lt⟩
+
+private def hex : Bytes → List Char
+  | [] => []
+  | b::bs => digit (b.toNat/16) :: digit (b.toNat%16) :: hex bs
+
+private theorem hex_ok (bs : Bytes) : unhex (hex bs) = some bs ∧ ':' ∉ hex bs := by
+  induction bs with
+  | nil => exact ⟨rfl,by simp [hex]⟩
+  | cons b bs ih =>
+    have : b.toNat < 256 := b.toNat_lt
+    obtain ⟨hi,a⟩ := digit_ok (b.toNat/16) (by omega)
+    obtain ⟨lo,c⟩ := digit_ok (b.toNat%16) (by omega)
+    have byte : (16*(b.toNat/16)+b.toNat%16).toUInt8 = b := by
+      rw [Nat.add_comm,Nat.mod_add_div]
+      simp
+    simp only [hex,unhex,hi,lo,ih.1,Option.bind_eq_bind,Option.bind_some,byte]
+    exact ⟨rfl,by simp [Ne.symm a,Ne.symm c,ih.2]⟩
+
+def tokens (h : Public) : List String :=
+  let rest := [toString h.size,"512",String.mk (hex h.table),String.mk (hex h.initial)]
+  match h.active with
+  | none => "NO-FRI-4" :: rest
+  | some n => "NO-FRI-5" :: toString n :: rest
+
+theorem clean_tokens (h : Public) (numbers : ∀ n : Nat, ':' ∉ (toString n).data) :
+    ∀ x ∈ tokens h, ':' ∉ x.data := by
+  unfold tokens
+  split <;> simp only [List.forall_mem_cons] <;>
+    first | exact ⟨by decide,numbers _,by decide,(hex_ok _).2,(hex_ok _).2,by simp⟩
+          | exact ⟨by decide,numbers _,numbers _,by decide,(hex_ok _).2,(hex_ok _).2,by simp⟩
+
+theorem parse_tokens {h : Public} (split : statement.splitOn ":" = tokens h)
+    (numbers : ∀ n : Nat, n ≤ 2^17 → (toString n).length ≤ 6 ∧ (toString n).toNat? = some n)
+    (size : 8 ≤ h.size ∧ h.size ≤ 2^17 ∧ 2^h.size.log2 = h.size)
+    (count : ∀ n, h.active = some n → n ≤ h.size/4 ∧ max 2 n.nextPowerOfTwo = h.size/4)
+    (table : h.table.length = 32) (initial : h.initial.length = 32) :
+    parse statement = some h := by
+  have read (n : Nat) (small : n ≤ 2^17) : decimal (toString n) = some n := by
+    simp [decimal,guard,(numbers n small).1,(numbers n small).2]
+  have digest (b : Bytes) (len : b.length = 32) :
+      parseDigest (String.mk (hex b)) = some b := by
+    have eq := (hex_ok b).1
+    have correct : (String.mk (hex b)).length = 64 := (unhex_length eq).trans (by rw [len])
+    simp [parseDigest,guard,correct,eq]
+  obtain ⟨used,n,t,i⟩ := h
+  have readN := read n size.2.1
+  cases used with
+  | none => simp [parse,fields,split,tokens,readN,size,guard,digest _ table,digest _ initial]
+  | some k =>
+    obtain ⟨bound,pad⟩ := count k rfl
+    have readK := read k (by simp only at size bound; omega)
+    simp [parse,fields,split,tokens,readK,readN,size,bound,pad,guard,digest _ table,digest _ initial]
+
+#print axioms parse_tokens
 end No.NativeFri

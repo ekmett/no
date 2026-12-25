@@ -6232,6 +6232,14 @@ and mixing queries and fills in the scalar root afterward. With matching
 text encodings, the stated capacity and digest lengths, successful field
 selection, shift and sampling, `NativeProjection.verify` accepts the proof.
 
+[NativeHeader.lean](NativeHeader.lean) constructs the missing text
+and shift. The canonical statement uses decimal counts, lowercase
+hexadecimal roots and literal colons. Both statement formats roundtrip
+through the native parser. The shift search examines more distinct
+field elements than the degree of its exclusion polynomial, so one
+candidate succeeds. `complete` supplies the shift and statement to the
+linked verifier and retains the field and challenge sampling conditions.
+
 The default [residual trace](../PROOFS.md#standalone-fri-openings)
 applies this argument on the rows left after removing the first-use
 affine definitions. The exact omitted equations and the original bounds
@@ -7252,6 +7260,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.NativeFri.sources, domain and observed](NativeFri.lean) | Derive the FRI transcript and query indices from the statement, integer root and proof, then authenticate the opened maps. | [FRI verifier](../proof/src/field/fri.rs) |
 | [No.CausalFri.prepare, replay and complete](CausalFri.lean) | One honest strategy commits each layer before drawing its challenge. Successful native sampling yields accepted proof bytes. | [Transcript order](../proof/src/field/fri.rs) |
 | [No.LinkedComplete.trace and complete](LinkedComplete.lean) | A satisfying integer record supplies a valid polynomial trace and all five matching claims. The linked verifier accepts its honest proof under the sampling and format premises. | [Linked verification](NativeProjection.lean) |
+| [No.NativeHeader.parse_render, shift_exists and complete](NativeHeader.lean) | The linked completeness proof constructs a parseable statement and obtains a valid shift from the native search. | [Statement parser](NativeFri.lean) |
 | [No.ResidualRun.fixed, prepared, table, compiled and triangle](ResidualRun.lean) | One-run bound on the public residual gate list, including comparison compilation and the triangle judgment. | [Residual verifier](../SOUNDNESS.md#one-residual-layout-oracle-interaction) |
 | [No.Retry.coverage, counts, sound and residual](Retry.lean) | Adaptive search can reuse the same typed answers and choose a complete transcript after all replies. Each fresh address consumes its own stage budget. | [Retry assumptions](../SOUNDNESS.md#adaptive-retries-across-commitments) |
 | [No.NativeAddress.injective, key_eq, candidates and framed](NativeAddress.lean) | Serialized requests distinguish all five retry stages and bind each ordered fold prefix. | [Native transcript](NativeFri.lean) |
