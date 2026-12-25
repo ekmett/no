@@ -219,6 +219,8 @@ roots = [
   "Opening",
   "Wiring",
   "AffineView",
+  "AffineProjection",
+  "AffineListeners",
   "AffineTape",
   "BoundaryPlan",
   "DeltaTape",

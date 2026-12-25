@@ -1779,6 +1779,26 @@ bound. Intersecting them leaves one axis with three values. All original
 arguments are restored before checking the full statement, including
 cycles, disequalities and nonlinear constraints.
 
+[AffineProjection](AffineProjection.lean) checks the exact domain of
+each representative. Only explicit endpoints and exclusions move through
+the inverse view. A reflection exchanges endpoint roles. Omitting other
+reads gives the same table as visiting every wire, including the order
+and multiplicity of holes. An unrestricted root still has an entry.
+A reflected cycle can pin that root before a later union moves it.
+`Ready.pin_key` locates its new entry and `reconstruct` recovers the
+original assignment in both directions. The theorem assumes the scan
+covers both endpoints of every equation and allows either link direction.
+
+[AffineListeners](AffineListeners.lean) relates the experimental listener
+queues to eager reads on the dense table. Registering before a sequence
+of links or reading afterward gives the same domains at the same slots.
+Concatenation preserves both groups by moving just the top tag of the
+attached queue. Executable checks use the two link directions, shifted
+and reflected reads, and one-sided bounds from the
+[Rust observer tests](../src/affine/observers.rs). The proof models
+integer values and forest lookups. Pool lifetimes and undo records are
+tested in Rust.
+
 [Interval propagation](ScalarPropagation.lean) registers each comparison
 with the original variables it reads. A newly finite endpoint, a change
 of sign or the exclusion of zero wakes the comparisons for that variable.
@@ -3249,6 +3269,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ResidualSweep.streamed_opening](ResidualSweep.lean) | The reverse sweep propagates through omitted definitions without consuming row weights and evaluates the residual column interpolant. | [Live weights](../proof/src/tape.rs) |
 | [No.AffineView.Window.ranked_iff](AffineProduct.lean) and [No.AffineView.Gaps.restore_iff](Gap.lean) | Signed product bounds select the exact ordered intervals of a shared representative. Removing open gaps preserves the original witness coordinates. | [Scalar answer enumeration](#enumerating-bounded-scalar-answers) |
 | [No.AffineView.Domain.transport, observe and reconstruct](AffineView.lean) | Signed translations and reflections preserve the original assignments under domain transport and reconstruction. Relocated observations use the inverse view. | [Affine search](../src/affine.rs) |
+| [Projection.Ready.equal and reconstruct](AffineProjection.lean) | Skipping unconstrained wires retains every root, every explicit exclusion and each original witness through fixed cycles. | [Root domains](../src/affine.rs) |
+| [Projection.correspondence](AffineListeners.lean) | Listeners registered before a sequence of signed links agree with eager reads from the final dense projection. | [Listener tests](../src/affine/observers.rs) |
 | [No.Opening.agreement, opening and bad_points](Opening.lean) | Barycentric evaluation agrees with the degree-bounded interpolant. An exact divided-difference test fixes its claimed value. A wrong fixed column passes at fewer than n distinct outside points. | [Full-record opening](../proof/src/field/deep.rs) |
 | [No.Fri.complete](Fri.lean) | For every list of r challenges, a polynomial of degree below 2^r folds to a constant. | [Radix-two folds](../proof/src/field/fri.rs) |
 | [No.Fri.unique_close_challenge](Fri.lean) | If a vector differs from every degree ≤ 2n+1 polynomial on more than 2r opposite pairs, at most one challenge yields agreement with a degree ≤ n polynomial outside r pairs. | [FRI statement](../PROOFS.md#standalone-fri-openings) |
