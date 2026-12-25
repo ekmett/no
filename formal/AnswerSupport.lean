@@ -1,5 +1,5 @@
 import SignedQuery
-import SecantGroups
+import ShiftedSecants
 import QuadraticSweep
 
 /- Enumerate the decoded scalar statement directly, without consulting
@@ -29,18 +29,19 @@ private theorem eval_combine (l r : Sum) (w : Array Int) :
   simp [combine,Sum.eval,append]
   omega
 
-private def expand (q : Query) : Expr → Bool → Option Sum
+private def flatten (q : Query) (known : Nat → Option Int) : Expr → Bool → Option Sum
   | .arg i, b => do
     let a ← q.args[i]?
-    if let some z := a.value then return ⟨[],signed b z⟩
+    if let some z := a.value.orElse (fun _ => known a.origin) then return ⟨[],signed b z⟩
     return ⟨[(.arg a.origin,b)],0⟩
   | .lit n, b => some ⟨[],signed b n⟩
   | .bin .mul x y, b => some ⟨[(.bin .mul x y,b)],0⟩
   | .bin op l r, b => do
-    return combine (← expand q l b) (← expand q r (match op with | .sub => !b | _ => b))
+    return combine (← flatten q known l b) (← flatten q known r (match op with | .sub => !b | _ => b))
 
-private theorem expand_ok {q a e b s} (ok : Statement q a)
-    (hit : expand q e b = some s) : s.eval a = signed b (e.eval a) := by
+private theorem flatten_ok {q a e b s known} (ok : Statement q a)
+    (pinned : ∀ i z, known i = some z → z = read a i)
+    (hit : flatten q known e b = some s) : s.eval a = signed b (e.eval a) := by
   induction e generalizing b s with
   | arg i =>
     obtain ⟨arg,h,rest⟩ := Option.bind_eq_some_iff.mp hit
@@ -51,23 +52,35 @@ private theorem expand_ok {q a e b s} (ok : Statement q a)
     obtain ⟨_,origin,pin⟩ := ok.2.1 _ mem
     simp only at origin pin
     rcases pin with free|fixed
-    · simp [free] at rest
-      subst s
-      simp [Sum.eval,origin,Expr.eval,hj]
+    · cases value : known (q.args[i].origin) with
+      | none =>
+        simp [free,value] at rest
+        subst s
+        simp [Sum.eval,origin,Expr.eval,hj]
+      | some z =>
+        simp [free,value] at rest
+        subst s
+        simp [Sum.eval,pinned _ _ value,read,origin,Expr.eval,hj]
     · simp [fixed] at rest
       subst s
       simp [Sum.eval,Expr.eval,hj]
   | lit n =>
-    simp [expand] at hit
+    simp [flatten] at hit
     subst s
     simp [Sum.eval,Expr.eval]
   | bin op l r ih jh =>
-    cases op <;> simp [expand,Option.bind_eq_some_iff] at hit
+    cases op <;> simp [flatten,Option.bind_eq_some_iff] at hit
     case mul => subst s; simp [Sum.eval]
     all_goals
       obtain ⟨x,h,y,k,rfl⟩ := hit
       rw [eval_combine,ih h,jh k]
       cases b <;> simp [signed,Expr.eval,Op.eval] <;> omega
+
+private def expand (q : Query) := flatten q (fun _ => none)
+
+private theorem expand_ok {q a e b s} (ok : Statement q a)
+    (hit : expand q e b = some s) : s.eval a = signed b (e.eval a) :=
+  flatten_ok (known:=fun _ => none) ok (by simp) hit
 
 -- Compare the difference to zero. A single occurrence gives a bound,
 -- two give a translation or reflection when the comparison is equality.
@@ -270,31 +283,41 @@ private theorem comparison_ok {s p} (hit : comparison s = some p) (a : Array Int
     simp [Comparison.delta,Sum.eval,View.eval,signed,Expr.eval,Op.eval,read, *]
     grind
 
+-- A computed query can name a displayed difference as one of its
+-- arguments. Use a singleton only when both inferred endpoints agree.
+private def fixed (s : ScalarBounds.Table) := ScalarBounds.singleton ∘ ScalarBounds.atSlot s
+
 private def observation (q : Query) (f : Forest) (bound : ScalarBounds.Table)
-    (t : Atom) : Option ProductBounds.Fact := do
-  let s := combine (← expand q t.left false) (← expand q t.right true)
+    (t : Atom) : Option ProductBounds.Reading := do
+  let s := combine (← flatten q (fixed bound) t.left false) (← flatten q (fixed bound) t.right true)
   let p ← comparison s
   let (i,l) ← factor q f p.x
   let (j,r) ← factor q f p.y
   match p.other with
   | none =>
     let out := (Window.cutoff t.less t.negated true 0).pull p.outer
-    return ProductBounds.observe i j l r out
+    return ⟨ProductBounds.observe i j l r out,none⟩
   | some (k,b) =>
     let v := (View.mk b 0).comp (f.view k)
-    if f.root k = i then return ProductBounds.aligned i j l r p.outer v t.less t.negated
-    if f.root k = j then return ProductBounds.aligned j i r l p.outer v t.less t.negated
+    if f.root k = i then return ⟨ProductBounds.aligned i j l r p.outer v t.less t.negated,none⟩
+    if f.root k = j then return ⟨ProductBounds.aligned j i r l p.outer v t.less t.negated,none⟩
     let d := (ScalarBounds.atSlot bound k).pull (View.mk b 0).inverse
     let out := (ScalarBounds.leftBound t.less t.negated d).pull p.outer
-    return ProductBounds.observe i j l r out
+    return ProductBounds.relative i j (f.root k) l r p.outer v t.less t.negated out
 
 private theorem observation_ok {q a f t p} (stmt : Statement q a)
     (lift : Forest.lift f (read a) = read a) (truth : Atom.holds a t)
-    (ok : observation q f (ScalarBounds.infer (.free q) (domain (facts q))) t = some p) : ProductBounds.holds (read a) p := by
+    (ok : observation q f (ScalarBounds.infer (.free q) (domain (facts q))) t = some p) :
+    ProductBounds.Reading.valid (read a) p := by
   simp only [observation,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
   obtain ⟨x,hx,y,hy,c,hit,⟨i,l⟩,hl,⟨j,r⟩,hr,done⟩ := ok
   have cmp : Window.relates t.less t.negated true (c.delta a) := by
-    rw [comparison_ok hit,eval_combine,expand_ok stmt hx,expand_ok stmt hy]
+    have pinned : ∀ i z, fixed (ScalarBounds.infer (.free q) (domain (facts q))) i = some z →
+        z = read a i := by
+      intro i z found
+      exact ScalarBounds.singleton_ok (ScalarBounds.infer_slot (.free q) stmt (allows stmt) i)
+        (by simpa [fixed] using found)
+    rw [comparison_ok hit,eval_combine,flatten_ok stmt pinned hx,flatten_ok stmt pinned hy]
     cases lt : t.less <;> cases neg : t.negated <;>
       simp [signed,Atom.holds,Window.relates,lt,neg] at truth ⊢ <;> omega
   have xl := factor_ok stmt lift hl
@@ -302,6 +325,7 @@ private theorem observation_ok {q a f t p} (stmt : Statement q a)
   split at done
   · next same =>
     cases done
+    apply ProductBounds.plain_ok
     rw [ProductBounds.observe_iff,Domain.transport,xl,yr]
     apply Window.cutoff_ok
     simpa [Comparison.delta,same] using cmp
@@ -317,13 +341,14 @@ private theorem observation_ok {q a f t p} (stmt : Statement q a)
     · next first =>
       cases done
       rw [first] at cmp
-      exact ProductBounds.aligned_ok cmp
+      exact ProductBounds.plain_ok (ProductBounds.aligned_ok cmp)
     · split at done
       · next second =>
         cases done
         rw [second,Int.mul_comm] at cmp
-        exact ProductBounds.aligned_ok cmp
+        exact ProductBounds.plain_ok (ProductBounds.aligned_ok cmp)
       · cases done
+        apply ProductBounds.relative_ok cmp
         rw [ProductBounds.observe_iff,Domain.transport]
         apply ScalarBounds.leftBound_ok (y := (View.mk b 0).eval (read a k))
         · rw [Domain.transport,View.cancel]
@@ -334,20 +359,21 @@ private theorem observation_ok {q a f t p} (stmt : Statement q a)
 
 -- A separate comparison may bound the opposite expression without
 -- making it a view of a factor. Keep those interval observations too.
-private def direct (q : Query) (f : Forest) (d : Domain) : Expr → Option ProductBounds.Fact
+private def direct (q : Query) (f : Forest) (d : Domain) : Expr → Option ProductBounds.Reading
   | .bin .mul x y => do
     let (i,l) ← factor q f x
     let (j,r) ← factor q f y
-    return ProductBounds.observe i j l r d
+    return ⟨ProductBounds.observe i j l r d,none⟩
   | _ => none
 
 private theorem direct_ok {q a f d e p} (stmt : Statement q a)
     (lift : Forest.lift f (read a) = read a) (valid : Domain.allows d (Expr.eval a e))
-    (ok : direct q f d e = some p) : ProductBounds.holds (read a) p := by
+    (ok : direct q f d e = some p) : ProductBounds.Reading.valid (read a) p := by
   unfold direct at ok
   split at ok <;> try contradiction
   simp [Option.bind_eq_some_iff] at ok
   obtain ⟨_,_,l,_,_,r,rfl⟩ := ok
+  apply ProductBounds.plain_ok
   rw [ProductBounds.observe_iff,factor_ok stmt lift l,factor_ok stmt lift r]
   exact valid
 
@@ -393,14 +419,12 @@ private def hints (q : Query) (f : Forest) (bound : ScalarBounds.Table) (t : Ato
   [observation q f bound t,direct q f l t.left,direct q f r t.right].filterMap id
 
 private def products (q : Query) (f : Forest) (bound : ScalarBounds.Table) :=
-  ProductBounds.collect (q.atoms.toList.flatMap (hints q f bound))
+  q.atoms.toList.flatMap (hints q f bound)
 
 private theorem products_ok {q a f} (stmt : Statement q a)
     (lift : Forest.lift f (read a) = read a) :
     ∀ p ∈ products q f (ScalarBounds.infer (.free q) (domain (facts q))),
-      ProductBounds.holds (read a) p := by
-  intro p hit
-  refine ProductBounds.collect_ok ?_ hit
+      ProductBounds.Reading.valid (read a) p := by
   intro p h
   obtain ⟨t,ht,hint⟩ := List.mem_flatMap.mp h
   have member := Array.mem_toList_iff.mp ht
@@ -422,10 +446,9 @@ private def prior (s : ScalarBounds.Table) (cuts : Cuts) (i : Nat) :=
 -- finite domains can be too wide before this inverse step.
 private def restrictions (q : Query) (f : Forest) (axes : ScalarBounds.Axes q)
     (bound : ScalarBounds.Table) :=
-  let ps := products q f bound
-  let slopes := (ProductBounds.Secants.derive ps).map interval
+  let (ps,slopes) := ProductBounds.summarize (products q f bound)
   let sums := QuadraticBounds.hints axes (ScalarBounds.atSlot bound)
-  let cuts := (slopes ++ sums).foldl insert ∅
+  let cuts := (slopes.map interval ++ sums).foldl insert ∅
   (ProductBounds.derive (prior bound cuts) ps).foldl insert cuts
 
 private theorem restrictions_ok {q a f axes} (stmt : Statement q a)
@@ -438,11 +461,12 @@ private theorem restrictions_ok {q a f axes} (stmt : Statement q a)
     | cons p xs ih =>
       obtain ⟨h,more⟩ := List.forall_mem_cons.mp good
       exact ih _ (insert_ok init h) more
-  have valid := products_ok stmt lift
+  obtain ⟨valid,slopes⟩ := ProductBounds.summarize_ok (products_ok stmt lift)
   have known := ScalarBounds.infer_slot (.free q) stmt (allows stmt)
   let s := ScalarBounds.infer (.free q) (domain (facts q))
   have extend (cuts : Cuts) (init : Permits cuts a) :
-      Permits ((ProductBounds.derive (prior s cuts) (products q f s)).foldl insert cuts) a := by
+      Permits ((ProductBounds.derive (prior s cuts)
+        (ProductBounds.summarize (products q f s)).1).foldl insert cuts) a := by
     apply run _ _ init
     rintro ⟨i,w⟩ mem
     exact ProductBounds.derive_ok (fun j => ScalarBounds.meet_ok (known j) (init j).1) valid mem
@@ -451,7 +475,7 @@ private theorem restrictions_ok {q a f axes} (stmt : Statement q a)
   intro hint mem
   rcases List.mem_append.mp mem with slope | sum
   · obtain ⟨⟨j,d⟩,hit,rfl⟩ := List.mem_map.mp slope
-    have h := ProductBounds.Secants.derive_ok valid hit
+    have h := slopes (j,d) hit
     exact ⟨⟨h.1,h.2.1,by simp [interval,Window.hull]⟩,Gap.none_allows _⟩
   · exact QuadraticBounds.hints_ok axes stmt known sum
 

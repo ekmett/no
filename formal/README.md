@@ -1659,6 +1659,17 @@ before `2z = y+1`. Once `y = 1000001` forces `z = 500001`, the checker
 revisits the first equality and obtains `w = 250001` regardless of
 the initial order.
 
+[Translated observations](ShiftedSecants.lean) can also share an
+unknown output. For example, `xy = t`, `x(y+2) = t+6` and
+`(x+2)y = t+2000010` force `x = 3` and `y = 1000005` before there is
+any finite bound on `t`. Substitution into the first product gives
+`t = 3000015`. Moving the product sign through each comparison leaves a
+signed target representative and a constant. `Secants.shifted_ok`
+shows that the representative cancels from every slope in its group.
+A different origin or opposite sign requires its own group.
+The [whole-source checks](../tests/answer_support.py) exercise both
+distinctions even when all displayed fields have known values.
+
 The same views supply bounds inside larger expressions. For example,
 `Y(−Y) ≤ 0` holds even before either endpoint of `Y` is known. In
 `X² − Y(−Y) < 5` both squares must therefore be below five. The

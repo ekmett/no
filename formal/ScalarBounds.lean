@@ -11,12 +11,12 @@ private def both (f : Int → Int → Int) (l r : Option Int) :=
 
 -- A fixed summand transports exclusions in either direction. For
 -- example, if 0 - z cannot be zero then z cannot be zero either.
-private def singleton (d : Domain) : Option Int := do
+def singleton (d : Domain) : Option Int := do
   let x ← d.low
   guard (d.high = some x)
   return x
 
-private theorem singleton_ok {d : Domain} {x y} (ok : d.allows x) (h : y ∈ (singleton d).toList) :
+theorem singleton_ok {d : Domain} {x y} (ok : d.allows x) (h : y ∈ (singleton d).toList) :
     y = x := by
   simp [singleton,guard,Option.bind_eq_some_iff] at h
   have lo := ok.1 _ h.1

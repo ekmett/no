@@ -223,6 +223,34 @@ with tempfile.TemporaryDirectory() as tmp:
                    "lt (int_mul (sub x 2) (int_add y 1)) 2. %query p _ _.")
     run(lean, "--answer-support", src, reject=True)
 
+    # All three outputs contain the same unknown t. Subtracting from
+    # the first observation fixes each factor separately, then t itself.
+    src.write_text("p : int -> int -> int -> type = x y t => "
+                   "not (ne (int_mul x y) t) & "
+                   "not (ne (int_mul x (int_add y 2)) (int_add t 6)) & "
+                   "not (ne (int_mul (int_add x 2) y) (int_add t 2000010)). %query p _ _ _.")
+    assert run(lean, "--answer-support", src) == ["p 3 1000005 3000015"]
+    proof.write_text("%check decide : (p 3 1000005 3000015).")
+    run(check, "--verify-proof", proof, src)
+
+    # Moving through u = 11-y reflects the target of the last product.
+    src.write_text("p : int -> int -> int -> int -> int -> type = x y z w u => "
+                   "not (ne (int_mul x y) 3000015) & not (ne (int_mul x (int_add y 2)) 3000021) & "
+                   "not (ne u (sub 11 y)) & not (ne (int_mul z w) y) & "
+                   "not (ne (int_mul (int_add w 2) (sub 0 z)) (sub u 17)). %query p _ _ _ _ _.")
+    assert compare(src) == ["p 3 1000005 3 333335 (-999994)"]
+
+    # Distinct hidden origins or opposite target signs leave infinitely
+    # many witnesses, even when every displayed value is fixed.
+    shared = ("p : int -> int -> int -> type = a b c => not (ne a 0) & not (ne b 0) & "
+              "not (ne c 1). %query p (sub (int_mul X Y) T) (sub (int_mul X (int_add Y 2)) T) Y.")
+    src.write_text(shared)
+    compare(src, {"p 0 0 1": [(0, 1, 0)]})
+    src.write_text(shared.replace(" T) Y.", " U) Y."))
+    run(lean, "--answer-support", src, reject=True)
+    src.write_text(shared.replace("ne c 1", "ne c (-1)").replace(" T) Y.", " (sub 0 T)) Y."))
+    run(lean, "--answer-support", src, reject=True)
+
     # Each independently bounded term uses the sum of *all* signed
     # occurrences of its root, irrespective of association or scale.
     for expr, value in [

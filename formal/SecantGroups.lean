@@ -156,20 +156,32 @@ theorem derive_iff (ps : List Fact) (a : Assignment) :
       rw [show -z.zero - -y.zero = y.zero - z.zero by omega]
       omega
 
-private theorem observed_ok {a : Assignment} (ok : ∀ p ∈ ps, holds a p)
-    (hit : observed ps x y d) : d.allows (sample (a x.root) x.zero (a y.root) y.zero) := by
-  rcases hit with left | right
-  · simpa [holds,value,Axis.view,AffineView.View.eval,sample] using ok _ left
-  · simpa [holds,value,Axis.view,AffineView.View.eval,sample,Int.mul_comm] using ok _ right
+-- A common shift in all output values cancels from every secant.
+-- The shift may depend on the assignment itself.
+def shifted (a : Assignment) (t : Int) (p : Fact) := p.2.allows (value p.1 a - t)
 
-theorem derive_ok {a : Assignment} (ok : ∀ p ∈ ps, holds a p)
+private theorem observed_ok {a : Assignment} {t : Int} (ok : ∀ p ∈ ps, shifted a t p)
+    (hit : observed ps x y d) : d.allows (sample (a x.root) x.zero (a y.root) y.zero - t) := by
+  rcases hit with left | right
+  · simpa [shifted,value,Axis.view,AffineView.View.eval,sample] using ok _ left
+  · simpa [shifted,value,Axis.view,AffineView.View.eval,sample,Int.mul_comm] using ok _ right
+
+theorem shifted_ok {a : Assignment} {t : Int} (ok : ∀ p ∈ ps, shifted a t p)
     (hit : (i,d) ∈ derive ps) : d.allows (a i) := by
   apply (derive_iff ps a).mpr _ _ hit
   intro x y z d e left right same l lo h hi
   have low := (observed_ok ok left).1 l lo
   have high := (observed_ok ok right).2.1 h hi
   rw [← same] at high
-  exact ⟨fun lt => lower lt low high,fun lt => upper lt high low⟩
+  have lo' : l+t ≤ sample (a x.root) x.zero (a y.root) y.zero := by omega
+  have hi' : sample (a x.root) x.zero (a y.root) z.zero ≤ h+t := by omega
+  rw [show h-l = (h+t)-(l+t) by omega]
+  exact ⟨fun lt => lower lt lo' hi',fun lt => upper lt hi' lo'⟩
+
+theorem derive_ok {a : Assignment} (ok : ∀ p ∈ ps, holds a p)
+    (hit : (i,d) ∈ derive ps) : d.allows (a i) := by
+  apply shifted_ok (t:=0) _ hit
+  simpa [shifted,holds] using ok
 
 -- A reflected upper observation becomes the strongest lower one.
 -- At its offset the other direction supplies the missing endpoint.
@@ -201,5 +213,6 @@ theorem derive_ok {a : Assignment} (ok : ∀ p ∈ ps, holds a p)
 
 #print axioms columns_iff
 #print axioms derive_iff
+#print axioms shifted_ok
 #print axioms derive_ok
 end No.ProductBounds.Secants

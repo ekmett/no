@@ -37,13 +37,19 @@ private theorem product_value (i j : Nat) (l r : View) (a : Assignment) :
   cases hl : l.reflected <;> cases hr : r.reflected <;>
     simp [value,Axis.view,View.eval,View.inverse,hl,hr] <;> grind
 
-theorem observe_iff (i j : Nat) (l r : View) (d : Domain) (a : Assignment) :
-    holds a (observe i j l r d) ↔ d.allows (l.eval (a i) * r.eval (a j)) := by
-  simp only [holds,observe,Domain.transport]
+theorem observed_value (i j : Nat) (l r : View) (d : Domain) (a : Assignment) :
+    (View.mk (l.reflected != r.reflected) 0).eval (value (observe i j l r d).1 a) =
+      l.eval (a i) * r.eval (a j) := by
+  simp only [observe]
   split
   · rw [product_value]
   · have swap (x y : Axis) : value (y,x) a = value (x,y) a := Int.mul_comm ..
     rw [swap,product_value]
+
+theorem observe_iff (i j : Nat) (l r : View) (d : Domain) (a : Assignment) :
+    holds a (observe i j l r d) ↔ d.allows (l.eval (a i) * r.eval (a j)) := by
+  change (d.pull ⟨l.reflected != r.reflected,0⟩).allows (value (observe i j l r d).1 a) ↔ _
+  rw [Domain.transport,observed_value]
 
 -- Reverse the comparison for a reflected product, then shift the
 -- second factor by the transported slope of the compared input.
