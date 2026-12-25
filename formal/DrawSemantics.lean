@@ -39,13 +39,14 @@ theorem initial {p q valid ts keys} :
   rw [sampled,Option.map_eq_some_iff]
   simp [Future,start,eq_comm]
 
-theorem initial_order {p valid ts} {q : Projection} (distinct : q.keys.Nodup) (choices : ts ∈ transcripts q.size) :
+theorem initial_order {p valid ts} {q : Projection} (shape : Positive p q.size)
+    (distinct : q.keys.Nodup) (choices : ts ∈ transcripts q.size) :
     ∃ keys, sample q ts = some keys ∧ keys.Perm (q.keys.filter q.accepts) ∧
       Live p (start q.size ts) ∧ Future p q valid (start q.size ts) keys := by
   have mem := (AnswerShuffle.complete distinct).mem_iff.mp (List.mem_map_of_mem choices)
   obtain ⟨ys,order,eq⟩ := List.mem_map.mp mem
   have same := (((AnswerOrder.permutations distinct).2 ys).mp order).filter q.accepts
-  exact ⟨_,eq.symm,same,⟨choices,by simp [start]⟩,initial.mpr eq.symm⟩
+  exact ⟨_,eq.symm,same,Live.initial shape choices,initial.mpr eq.symm⟩
 
 private theorem reserve_future {p q valid s keys c t}
     (ok : Checked p q valid) (before : Future p q valid s keys)
@@ -70,7 +71,7 @@ private theorem reserve_future {p q valid s keys c t}
     · contradiction
 
 private theorem retain {p : Plan} {c : Cursor} {w k valid skip}
-    (present : p.widths[c.branch]? = some w)
+    (present : (p.widths c.rank)[c.branch]? = some w)
     (no : ∀ j, c.row ≤ j → (skip = true ∨ c.row = j) →
       Inside p {c with row := j} → ¬ valid {c with row := j} k)
     (owed : remains p valid c k) :
@@ -94,10 +95,10 @@ private theorem retain {p : Plan} {c : Cursor} {w k valid skip}
         simp [falseSkip] at last
         omega
       · omega
-    have inBounds : b < p.widths.size := by
+    have inBounds : b < (p.widths c.rank).size := by
       obtain ⟨_,got,_⟩ := pos
       exact (Array.getElem?_eq_some_iff.mp got).choose
-    rw [if_pos (by omega : c.branch+1 < p.widths.size)]
+    rw [if_pos (by omega : c.branch+1 < (p.widths c.rank).size)]
     exact ⟨_,rfl,b,j,pos,hit,later,fun _ => Nat.zero_le _⟩
 
 private theorem empty {p q valid s keys} (before : Future p q valid s keys)
@@ -113,7 +114,7 @@ private theorem empty {p q valid s keys} (before : Future p q valid s keys)
 
 private theorem missed {p q valid t keys c w skip}
     (before : Future p q valid t keys) (held : t.pending = some c)
-    (present : p.widths[c.branch]? = some w)
+    (present : (p.widths c.rank)[c.branch]? = some w)
     (no : ∀ k, q.key? c.rank = some k → ∀ j, c.row ≤ j → (skip = true ∨ c.row = j) →
       Inside p {c with row := j} → ¬ valid {c with row := j} k) (events) :
     Future p q valid {t with pending := following p c w skip,events} keys := by
@@ -178,7 +179,7 @@ private theorem run {p q valid s keys fuel out} (ok : Checked p q valid)
     · cases step; exact (slot rfl).elim
     next c t selected =>
       obtain ⟨held,current⟩ := reserve_future ok before selected
-      cases present : p.widths[c.branch]? with
+      cases present : (p.widths c.rank)[c.branch]? with
       | none => simp [inspect,present] at step; cases step; exact (cursor rfl).elim
       | some w =>
         by_cases inside : c.row < w
@@ -205,28 +206,23 @@ private theorem run {p q valid s keys fuel out} (ok : Checked p q valid)
 -- Reusable after every call. A pause or checker error preserves the
 -- remaining sequence. A hit consumes exactly the head and no other key.
 theorem advance_future {p q valid s keys} (ok : Checked p q valid)
-    (shape : Positive p) (live : Live p s) (before : Future p q valid s keys) (fuel) :
+    (live : Live p s) (before : Future p q valid s keys) (fuel) :
     let out := next p s fuel
     Live p out.state ∧ Observed p q valid keys out := by
-  obtain ⟨after,slot,cursor⟩ := safe shape live fuel
+  obtain ⟨after,slot,cursor⟩ := safe live fuel
   exact ⟨after,run ok before rfl slot cursor⟩
 
 -- This specialization exposes the order for a full choice transcript.
 -- It allows early suspension and does not require a successful checker.
 theorem draw {p q valid ts} (ok : Checked p q valid)
-    (shape : q.size = 0 ∨ Positive p) (distinct : q.keys.Nodup)
+    (shape : Positive p q.size) (distinct : q.keys.Nodup)
     (choices : ts ∈ transcripts q.size) (fuel) :
     let out := next p (start q.size ts) fuel
     ∃ keys, sample q ts = some keys ∧ keys.Perm (q.keys.filter q.accepts) ∧
       Live p out.state ∧ Observed p q valid keys out := by
-  obtain ⟨keys,read,perm,live,before⟩ := initial_order (p:=p) (valid:=valid) distinct choices
+  obtain ⟨keys,read,perm,live,before⟩ := initial_order (valid:=valid) shape distinct choices
   refine ⟨keys,read,perm,?_⟩
-  rcases shape with zero | positive
-  · have done : finished (start q.size ts) = true := by
-      simp [finished,start,AnswerShuffle.start,zero]
-    have nil := empty before done
-    cases fuel <;> simp only [next,done,if_true] <;> exact ⟨live,nil⟩
-  · exact advance_future ok positive live before fuel
+  exact advance_future ok live before fuel
 
 #print axioms initial
 #print axioms initial_order

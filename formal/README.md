@@ -3264,10 +3264,13 @@ cursor finishes even if the last inspection spent the final unit.
 the exact trace, saved cursor, deck and unused slot choices. After a
 checker error, `retry` proves that any positive allowance with unchanged
 replies revisits the same row without a new choice.
-Given a valid slot transcript and
-positive private widths, `outcome` bounds one fresh call by the number
-of ranks times the sum of the branch widths. By then the call has
-found an answer, exhausted the deck or reported a checker error.
+The remaining budget sums the private widths of live ranks and the
+unread suffix of the held rank. Only reachable ranks need positive
+widths. Given a valid slot transcript, `outcome` bounds a fresh call
+by the sum of all the original widths. By then the call has found an
+answer, exhausted the deck or reported a checker error. For a fixed
+branch layout, `Plan.total_fixed` recovers the product of the public
+rank count and the sum of the branch widths.
 
 The [comparison](CursorCases.lean) uses decisions from Rust's actual
 row evaluator. It checks calls with multiple inspections against runs
@@ -3288,6 +3291,16 @@ exactly its head and exhaustion leaves no answers.
 (cd formal && lake --wfail build DrawSemantics)
 cargo test --locked --release --features bench -p no --bin no solver::ambient::cursor_steps -- --exact --ignored
 ```
+
+[GroupedDraw.lean](GroupedDraw.lean) applies the global cursor to a
+parsed ordinary or late table. Every rank has exactly the width of
+its own group, before the acceptance test. The initial budget equals
+the number of original rows. For sums 0, 1 and 2 from two natural
+inputs it is six inspections, with respective widths 1, 2 and 3.
+Private reordering preserves the sampled public order and recovers
+each hit at its original input coordinates. A checker fault retains
+the pending position. Clearing it rechecks that exact row, without
+spending another public choice.
 
 #### Ranking independent scalar fields
 

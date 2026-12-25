@@ -20,8 +20,11 @@ inductive Reply where
   deriving BEq, Repr
 
 structure Plan where
-  widths : Array Nat
+  widths : Nat → Array Nat
   inspect : Cursor → Reply
+
+def Plan.fixed (widths : Array Nat) (inspect : Cursor → Reply) : Plan :=
+  ⟨fun _ => widths,inspect⟩
 
 structure State where
   deck : Deck
@@ -47,7 +50,7 @@ def select (s : State) : Option (Cursor × State) := do
 
 def following (p : Plan) (c : Cursor) (width : Nat) (skip : Bool) : Option Cursor :=
   if !skip && c.row + 1 < width then some {c with row := c.row + 1}
-  else if c.branch + 1 < p.widths.size then some ⟨c.rank,c.branch+1,0⟩
+  else if c.branch + 1 < (p.widths c.rank).size then some ⟨c.rank,c.branch+1,0⟩
   else none
 
 inductive Status where
@@ -60,7 +63,7 @@ structure Result where
   state : State
 
 def inspect (p : Plan) (c : Cursor) (s : State) : Result :=
-  match p.widths[c.branch]? with
+  match (p.widths c.rank)[c.branch]? with
   | none => ⟨.badCursor,s⟩
   | some width =>
     if c.row < width then
@@ -155,7 +158,7 @@ private theorem charge {s t c} (ok : select s = some (c,t)) :
   · contradiction
 
 def Inside (p : Plan) (c : Cursor) :=
-  ∃ w, p.widths[c.branch]? = some w ∧ c.row < w
+  ∃ w, (p.widths c.rank)[c.branch]? = some w ∧ c.row < w
 
 -- A retryable error has a real in-range cursor and has not committed
 -- the speculative branch/row increment.
@@ -196,7 +199,7 @@ theorem accounted (p : Plan) (s : State) (fuel : Nat) :
     · exact ⟨0,Nat.zero_le _,Cost.zero _,by assumption⟩
     next c t selected =>
       obtain ⟨pending,paid⟩ := charge selected
-      cases present : p.widths[c.branch]? with
+      cases present : (p.widths c.rank)[c.branch]? with
       | none =>
         simp only [inspect,present]
         exact ⟨0,Nat.zero_le _,Cost.zero _,trivial⟩
@@ -224,16 +227,80 @@ theorem retry {p s fuel c t} (err : next p s fuel = ⟨.error c,t⟩) (extra : N
 -- only the suffix beginning at the saved cursor.
 private def pendingRows (p : Plan) : Option Cursor → Nat
   | none => 0
-  | some c => (p.widths.toList.drop c.branch).sum - c.row
+  | some c => ((p.widths c.rank).toList.drop c.branch).sum - c.row
+
+def Plan.extent (p : Plan) (rank : Nat) := (p.widths rank).toList.sum
+
+def Plan.total (p : Plan) (size : Nat) := ((List.range size).map p.extent).sum
+
+theorem Plan.total_fixed (widths inspect size) :
+    (Plan.fixed widths inspect).total size = size * widths.toList.sum := by
+  change ((List.range size).map (fun _ => widths.toList.sum)).sum = _
+  simp [List.map_const',List.sum_replicate_nat]
 
 def budget (p : Plan) (s : State) :=
-  s.deck.left * p.widths.toList.sum + pendingRows p s.pending
+  (s.deck.live.map p.extent).sum + pendingRows p s.pending
 
-def Positive (p : Plan) :=
-  0 < p.widths.toList.sum ∧ ∀ w ∈ p.widths.toList, 0 < w
+theorem budget_start (p size slots) :
+    budget p (start size slots) = p.total size := by
+  simp [budget,pendingRows,start,Deck.live,Deck.rank,AnswerShuffle.start,Plan.total,Function.comp_def]
+
+def Ready (p : Plan) (rank : Nat) :=
+  0 < p.extent rank ∧ ∀ w ∈ (p.widths rank).toList, 0 < w
+
+def Positive (p : Plan) (size : Nat) := ∀ i < size, Ready p i
+
+-- Require positive widths only at ranks that can still be visited.
+-- In particular, an absent key needs no synthetic private row.
+structure Available (p : Plan) (s : State) : Prop where
+  live : ∀ i ∈ s.deck.live, Ready p i
+  held : ∀ c, s.pending = some c → Ready p c.rank
+
+theorem available_start {p size} (ok : Positive p size) (slots) :
+    Available p (start size slots) := by
+  refine ⟨?_,by simp [start]⟩
+  simpa [start,Deck.live,Deck.rank,AnswerShuffle.start] using ok
+
+private theorem available_after {p s t c} (ready : Available p s)
+    (ok : select s = some (c,t)) : Available p t := by
+  unfold select at ok
+  split at ok
+  · cases ok
+    exact ready
+  split at ok
+  · obtain ⟨⟨rank,deck⟩,picked,rest⟩ := Option.bind_eq_some_iff.mp ok
+    cases rest
+    have perm := (remove_perm picked).2
+    refine ⟨fun i hi => ready.live i (perm.mem_iff.mp (List.mem_cons_of_mem rank hi)),?_⟩
+    intro u held
+    cases held
+    exact ready.live rank (perm.mem_iff.mp List.mem_cons_self)
+  · contradiction
+
+private theorem follow_ready {p t c} (ready : Available p t)
+    (held : t.pending = some c) (w skip events) :
+    Available p {t with pending := following p c w skip,events} := by
+  refine ⟨ready.live,?_⟩
+  intro u eq
+  simp only [following] at eq
+  split at eq
+  · cases eq; exact ready.held c held
+  split at eq
+  · cases eq; exact ready.held c held
+  · contradiction
+
+private theorem active {p s} (ready : Available p s) (left : 0 < s.deck.left) :
+    0 < (s.deck.live.map p.extent).sum := by
+  cases eq : s.deck.live with
+  | nil =>
+    have len := congrArg List.length eq
+    simp [Deck.live] at len
+    omega
+  | cons i is =>
+    exact Nat.add_pos_left (ready.live i (by simp [eq])).1 _
 
 private theorem reserved {s t c} (p : Plan) (ok : select s = some (c,t)) :
-    budget p s = t.deck.left * p.widths.toList.sum + pendingRows p (some c) := by
+    budget p s = (t.deck.live.map p.extent).sum + pendingRows p (some c) := by
   unfold select at ok
   split at ok
   · cases ok
@@ -241,12 +308,12 @@ private theorem reserved {s t c} (p : Plan) (ok : select s = some (c,t)) :
   split at ok
   · obtain ⟨⟨rank,deck⟩,picked,rest⟩ := Option.bind_eq_some_iff.mp ok
     cases rest
-    have step := (remove_perm picked).1
-    simp [budget,‹s.pending = none›,pendingRows,← step,Nat.succ_mul]
+    have same := ((remove_perm picked).2.map p.extent).sum_nat
+    simp [budget,‹s.pending = none›,pendingRows,←same,Plan.extent,Nat.add_comm]
   · contradiction
 
-private theorem advance {p c w} (ok : Positive p)
-    (present : p.widths[c.branch]? = some w) (inside : c.row < w) (skip) :
+private theorem advance {p} {c : Cursor} {w} (ok : Ready p c.rank)
+    (present : (p.widths c.rank)[c.branch]? = some w) (inside : c.row < w) (skip) :
     let u := following p c w skip
     pendingRows p u < pendingRows p (some c) ∧ (u = none ∨ 0 < pendingRows p u) := by
   rw [← Array.getElem?_toList] at present
@@ -261,7 +328,7 @@ private theorem advance {p c w} (ok : Positive p)
     omega
   split
   · next shorter =>
-    have nextPos : c.branch+1 < p.widths.toList.length := by simpa using shorter
+    have nextPos : c.branch+1 < (p.widths c.rank).toList.length := by simpa using shorter
     have pos := ok.2 _ (List.getElem_mem nextPos)
     simp only [Array.getElem_toList] at pos
     simp [pendingRows,remaining,List.drop_eq_getElem_cons nextPos]
@@ -269,20 +336,22 @@ private theorem advance {p c w} (ok : Positive p)
   · simp [pendingRows,remaining]
     omega
 
-private theorem debit {p s t c w} (ok : Positive p) (selected : select s = some (c,t))
-    (present : p.widths[c.branch]? = some w) (inside : c.row < w) (skip events) :
+private theorem debit {p s t c w} (ok : Available p s) (selected : select s = some (c,t))
+    (present : (p.widths c.rank)[c.branch]? = some w) (inside : c.row < w) (skip events) :
     let u := {t with pending := following p c w skip,events}
-    budget p u < budget p s ∧ (finished u = false → 0 < budget p u) := by
-  obtain ⟨less,live⟩ := advance ok present inside skip
+    Available p u ∧ budget p u < budget p s ∧ (finished u = false → 0 < budget p u) := by
+  have ready := available_after ok selected
+  have held := (charge selected).1
+  obtain ⟨less,live⟩ := advance (c:=c) (ready.held c held) present inside skip
   rw [reserved p selected]
-  refine ⟨Nat.add_lt_add_left less _,?_⟩
+  refine ⟨follow_ready ready held ..,Nat.add_lt_add_left less _,?_⟩
   intro more
   rcases live with empty | positive
   · have left : 0 < t.deck.left := by simpa [finished,empty,Nat.pos_iff_ne_zero] using more
-    exact Nat.add_pos_left (Nat.mul_pos left ok.1) _
+    exact Nat.add_pos_left (active ready left) _
   · exact Nat.add_pos_right _ positive
 
-theorem paused {p s fuel} (ok : Positive p) (hold : (next p s fuel).status = .pause) :
+theorem paused {p s fuel} (ok : Available p s) (hold : (next p s fuel).status = .pause) :
     finished s = false ∧ (0 < budget p s → fuel < budget p s) := by
   induction fuel generalizing s with
   | zero =>
@@ -298,15 +367,15 @@ theorem paused {p s fuel} (ok : Positive p) (hold : (next p s fuel).status = .pa
     split at hold
     · contradiction
     next c t selected =>
-      cases present : p.widths[c.branch]? with
+      cases present : (p.widths c.rank)[c.branch]? with
       | none => simp [inspect,present] at hold
       | some w =>
         by_cases inside : c.row < w
         · have follow (skip events)
               (passed : (next p {t with pending := following p c w skip,events} n).status = .pause) :
               n+1 < budget p s := by
-            obtain ⟨less,live⟩ := debit ok selected present inside skip events
-            obtain ⟨active,bound⟩ := ih passed
+            obtain ⟨ready,less,live⟩ := debit ok selected present inside skip events
+            obtain ⟨active,bound⟩ := ih ready passed
             exact Nat.lt_of_le_of_lt (bound (live active)) less
           cases reply : p.inspect c <;> simp [inspect,present,inside,reply] at hold
           · exact follow true _ hold
@@ -316,27 +385,32 @@ theorem paused {p s fuel} (ok : Positive p) (hold : (next p s fuel).status = .pa
 -- Enough for one invocation to answer, finish or report a failure.
 -- Successful early hits can leave other ranks in the deck.
 theorem sufficient {p size slots fuel}
-    (shape : size = 0 ∨ Positive p) (large : size * p.widths.toList.sum ≤ fuel) :
+    (shape : Positive p size) (large : p.total size ≤ fuel) :
     (next p (start size slots) fuel).status ≠ .pause := by
-  by_cases empty : size = 0
-  · subst size
-    cases fuel <;> simp [next,start,finished,AnswerShuffle.start]
-  have ok := shape.resolve_left empty
   intro h
-  obtain ⟨_,bound⟩ := paused ok h
-  simp only [budget,start,AnswerShuffle.start,pendingRows,Nat.add_zero] at bound
-  exact Nat.not_lt_of_ge large (bound (Nat.mul_pos (Nat.pos_of_ne_zero empty) ok.1))
+  have ready := available_start shape slots
+  obtain ⟨unfinished,bound⟩ := paused ready h
+  have pos : 0 < (start size slots).deck.left := by
+    simpa [finished,start,AnswerShuffle.start,Nat.pos_iff_ne_zero] using unfinished
+  have short := bound (Nat.add_pos_left (active ready pos) _)
+  rw [budget_start] at short
+  omega
 
 structure Live (p : Plan) (s : State) : Prop where
   choices : s.slots ∈ transcripts s.deck.left
   cursor : ∀ c, s.pending = some c → Inside p c
+  ready : Available p s
 
-private theorem firstRow {p b rank} (ok : Positive p) (lt : b < p.widths.size) :
+theorem Live.initial {p size slots} (ok : Positive p size)
+    (choices : slots ∈ transcripts size) : Live p (start size slots) :=
+  ⟨choices,by simp [start],available_start ok slots⟩
+
+private theorem firstRow {p b rank} (ok : Ready p rank) (lt : b < (p.widths rank).size) :
     Inside p ⟨rank,b,0⟩ := by
-  have valid := ok.2 _ (List.getElem_mem (l:=p.widths.toList) (n:=b) (by simpa using lt))
-  exact ⟨p.widths[b],getElem?_pos p.widths b lt,by simpa using valid⟩
+  have valid := ok.2 _ (List.getElem_mem (l:=(p.widths rank).toList) (n:=b) (by simpa using lt))
+  exact ⟨(p.widths rank)[b],Array.getElem?_eq_getElem lt,by simpa using valid⟩
 
-private theorem reserved_live {p s} (ok : Positive p) (live : Live p s)
+private theorem reserved_live {p s} (live : Live p s)
     (active : ¬finished s = true) :
     ∃ c t, select s = some (c,t) ∧ t.pending = some c ∧ Live p t := by
   cases held : s.pending with
@@ -353,21 +427,24 @@ private theorem reserved_live {p s} (ok : Positive p) (live : Live p s)
       obtain ⟨⟨rank,deck⟩,taken⟩ := Option.isSome_iff_exists.mp
         (show (s.deck.remove slot).isSome = true by simp [Deck.remove,guard,fits])
       have left := Nat.succ.inj ((remove_perm taken).1.trans size)
-      have nonempty : 0 < p.widths.size := by
-        have full := ok.1
-        have ne : p.widths.toList ≠ [] := by intro e; simp [e] at full
-        simpa using List.length_pos_iff.mpr ne
       let c := Cursor.mk rank 0 0
-      refine ⟨c,⟨deck,tail,some c,s.events⟩,by simp [select,held,← eq,taken,c],rfl,
-        by simpa [left] using valid,?_⟩
+      let t : State := ⟨deck,tail,some c,s.events⟩
+      have pick : select s = some (c,t) := by simp [select,held,← eq,taken,c,t]
+      have ready := available_after live.ready pick
+      have permitted := ready.held c rfl
+      have nonempty : 0 < (p.widths c.rank).size := by
+        have full := permitted.1
+        have ne : (p.widths c.rank).toList ≠ [] := by intro e; simp [Plan.extent,e] at full
+        simpa using List.length_pos_iff.mpr ne
+      refine ⟨c,t,pick,rfl,by simpa [t,left] using valid,?_,ready⟩
       intro u same
       cases same
-      exact firstRow ok nonempty
+      exact firstRow permitted nonempty
 
-private theorem updated {p t c w} (ok : Positive p) (live : Live p t)
-    (present : p.widths[c.branch]? = some w) (skip events) :
+private theorem updated {p t c w} (live : Live p t) (held : t.pending = some c)
+    (present : (p.widths c.rank)[c.branch]? = some w) (skip events) :
     Live p {t with pending := following p c w skip,events} := by
-  refine ⟨live.choices,?_⟩
+  refine ⟨live.choices,?_,follow_ready live.ready held ..⟩
   intro u equal
   simp only [following] at equal
   split at equal
@@ -375,10 +452,10 @@ private theorem updated {p t c w} (ok : Positive p) (live : Live p t)
     cases equal
     exact ⟨w,present,by simpa using (Bool.and_eq_true_iff.mp more).2⟩
   split at equal
-  · next valid => cases equal; exact firstRow ok valid
+  · next valid => cases equal; exact firstRow (live.ready.held _ held) valid
   · contradiction
 
-theorem safe {p s} (ok : Positive p) (live : Live p s) (fuel) :
+theorem safe {p s} (live : Live p s) (fuel) :
     let out := next p s fuel
     Live p out.state ∧ out.status ≠ .badSlot ∧ out.status ≠ .badCursor := by
   induction fuel generalizing s with
@@ -388,27 +465,26 @@ theorem safe {p s} (ok : Positive p) (live : Live p s) (fuel) :
     split
     · exact ⟨live,by simp⟩
     next active =>
-      obtain ⟨c,t,selected,held,valid⟩ := reserved_live ok live active
+      obtain ⟨c,t,selected,held,valid⟩ := reserved_live live active
       obtain ⟨w,present,inside⟩ := valid.cursor c held
       simp only [selected,inspect,present,if_pos inside]
       cases h : p.inspect c with
-      | mismatch => exact ih (updated ok valid present true _)
-      | miss => exact ih (updated ok valid present false _)
-      | hit => exact ⟨⟨valid.choices,by simp⟩,by simp⟩
-      | error => exact ⟨⟨valid.choices,valid.cursor⟩,by simp⟩
+      | mismatch => exact ih (updated valid held present true _)
+      | miss => exact ih (updated valid held present false _)
+      | hit => exact ⟨⟨valid.choices,by simp,valid.ready.live,by simp⟩,by simp⟩
+      | error => exact ⟨⟨valid.choices,valid.cursor,valid.ready.live,valid.ready.held⟩,by simp⟩
 
-theorem outcome {p size slots fuel} (shape : size = 0 ∨ Positive p)
-    (choices : slots ∈ transcripts size) (large : size * p.widths.toList.sum ≤ fuel) :
+theorem outcome {p size slots fuel} (shape : Positive p size)
+    (choices : slots ∈ transcripts size) (large : p.total size ≤ fuel) :
     let out := next p (start size slots) fuel
     Live p out.state ∧ (out.status = .done ∨ ∃ c, out.status = .found c ∨ out.status = .error c) := by
-  have live : Live p (start size slots) := ⟨choices,by simp [start]⟩
-  rcases shape with rfl | ok
-  · cases fuel <;> exact ⟨live,.inl rfl⟩
-  obtain ⟨after,slot,cursor⟩ := safe ok live fuel
-  have run := sufficient (Or.inr ok) (slots:=slots) large
+  obtain ⟨after,slot,cursor⟩ := safe (Live.initial shape choices) fuel
+  have run := sufficient shape (slots:=slots) large
   refine ⟨after,?_⟩
   cases h : (next p (start size slots) fuel).status <;> simp_all
 
+#print axioms Plan.total_fixed
+#print axioms budget_start
 #print axioms next_add
 #print axioms accounted
 #print axioms retry

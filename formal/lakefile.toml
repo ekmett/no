@@ -507,6 +507,7 @@ roots = [
   "LateWriters",
   "LateRows",
   "GroupedProbe",
+  "GroupedDraw",
   "AnswerOutput",
   "QuadraticAdmission",
   "SwapRemove",

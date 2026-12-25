@@ -26,8 +26,8 @@ private def steps (line : String) : Option (List String) := do
   let table ← (args.drop (clauses+size+calls)).mapM reply
   guard (widths.length == clauses && widths.all (· > 0) && slots.length == size &&
     budgets.length == calls && table.length == size * widths.sum)
-  let plan : Plan := ⟨widths.toArray,fun c =>
-    table[c.rank * widths.sum + (widths.take c.branch).sum + c.row]?.getD .error⟩
+  let plan := Plan.fixed widths.toArray fun c =>
+    table[c.rank * widths.sum + (widths.take c.branch).sum + c.row]?.getD .error
   let mut s := start size slots
   let mut output := []
   for fuel in budgets do

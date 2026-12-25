@@ -8,12 +8,17 @@ open AnswerSupport (Projection)
 open AnswerShuffle (Key)
 
 def rerank (p : Plan) (locate : Nat → Option Nat) : Plan :=
-  ⟨p.widths,fun c => match locate c.rank with
+  ⟨fun i => ((locate i).map p.widths).getD #[],fun c => match locate c.rank with
     | some i => p.inspect {c with rank := i}
     | none => .error⟩
 
 def transport (valid : Witness) (locate : Nat → Option Nat) : Witness :=
   fun c key => ∃ i, locate c.rank = some i ∧ valid {c with rank := i} key
+
+private theorem inside_rerank {p : Plan} {locate : Nat → Option Nat} {c : Cursor} {i}
+    (read : locate c.rank = some i) :
+    Inside (rerank p locate) c ↔ Inside p {c with rank := i} := by
+  simp [Inside,rerank,read]
 
 theorem Checked.rerank {p q valid} {r : Projection} {locate : Nat → Option Nat}
     (ok : Checked p q valid)
@@ -26,18 +31,18 @@ theorem Checked.rerank {p q valid} {r : Projection} {locate : Nat → Option Nat
     rw [agree,(ok.exact _ _ atKey)]
     constructor
     · rintro ⟨b,a,inside,hit⟩
-      exact ⟨b,a,inside,j,atRank,hit⟩
+      exact ⟨b,a,(inside_rerank atRank).mpr inside,j,atRank,hit⟩
     · rintro ⟨b,a,inside,x,source,hit⟩
       obtain rfl := Option.some.inj (source.symm.trans atRank)
-      exact ⟨b,a,inside,hit⟩
+      exact ⟨b,a,(inside_rerank atRank).mp inside,hit⟩
   · intro c key inside read
     obtain ⟨j,atRank,atKey⟩ := route _ _ read
-    have verdict := ok.inspect {c with rank := j} _ inside atKey
+    have verdict := ok.inspect {c with rank := j} _ ((inside_rerank atRank).mp inside) atKey
     simp only [DrawCursor.rerank,atRank]
     cases decision : p.inspect {c with rank := j} <;> rw [decision] at verdict
     · rintro i later validIndex ⟨_,eq,hit⟩
       obtain rfl := Option.some.inj (eq.symm.trans atRank)
-      exact verdict i later validIndex hit
+      exact verdict i later ((inside_rerank (p:=p) (c:={c with row:=i}) atRank).mp validIndex) hit
     · rintro ⟨_,eq,hit⟩
       obtain rfl := Option.some.inj (eq.symm.trans atRank)
       exact verdict hit
@@ -177,6 +182,20 @@ theorem numeric_checked {s : Sampler n} {cs} (ok : build n cs = some s) :
       (DrawCursor.transport (s.Witness cs) s.laneRank) :=
   (checked ok).rerank (route ok) (fun _ => rfl)
 
+theorem numeric_shape {s : Sampler n} {cs} (ok : build n cs = some s) :
+    DrawCursor.Positive s.numericCursor s.numeric.size := by
+  intro i lt
+  have known : (s.numeric.key? i).isSome = true := by simp [Projection.key?,lt]
+  obtain ⟨_,got⟩ := Option.isSome_iff_exists.mp known
+  obtain ⟨j,pick,seen⟩ := route ok i _ got
+  have live : j < s.candidates.size := by
+    unfold Projection.key? at seen
+    split at seen
+    · assumption
+    · contradiction
+  simpa [DrawCursor.Ready,DrawCursor.Plan.extent,numericCursor,DrawCursor.rerank,pick] using
+    shape s j live
+
 theorem numeric_draw {s : Sampler n} {cs ts} (ok : build n cs = some s)
     (choices : ts ∈ AnswerShuffle.transcripts s.numeric.size) (fuel) :
     let out := DrawCursor.next s.numericCursor (DrawCursor.start s.numeric.size ts) fuel
@@ -186,7 +205,7 @@ theorem numeric_draw {s : Sampler n} {cs ts} (ok : build n cs = some s)
       DrawCursor.Observed s.numericCursor s.numeric
         (DrawCursor.transport (s.Witness cs) s.laneRank) keys out := by
   have nd := s.numeric_perm.symm.nodup (candidate_distinct ok)
-  obtain ⟨keys,read,perm,valid⟩ := DrawCursor.draw (numeric_checked ok) (shape s) nd choices fuel
+  obtain ⟨keys,read,perm,valid⟩ := DrawCursor.draw (numeric_checked ok) (numeric_shape ok) nd choices fuel
   rw [admitted ok] at perm
   exact ⟨keys,read,perm.trans (List.mergeSort_perm ..),valid⟩
 
@@ -234,7 +253,7 @@ theorem computed_order {s : Sampler n} {d allow rows p}
     let some j := s.laneRank i | return false
     unless s.numericRank j == some i && s.candidates.key? j == some key do return false
     let out := DrawCursor.next s.numericCursor (DrawCursor.start q.size [i])
-      s.numericCursor.widths.toList.sum
+      (s.numericCursor.widths i).toList.sum
     let .found c := out.status | return false
     let some (_,row) := s.recover {c with rank := j} | return false
     let [x,y] := key | return false
@@ -248,6 +267,7 @@ theorem computed_order {s : Sampler n} {d allow rows p}
 #print axioms route_iff
 #print axioms admitted
 #print axioms dense_iff
+#print axioms numeric_shape
 #print axioms numeric_checked
 #print axioms numeric_draw
 end No.AffineCover.Sampler

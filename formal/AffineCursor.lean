@@ -24,7 +24,7 @@ private def inspect (s : Sampler n) (branches : Array (Piece n)) (c : Cursor) : 
   | _,_ => .error
 
 def cursor (s : Sampler n) : DrawCursor.Plan :=
-  ⟨(s.active.map fun e => e.rows.size).toArray,inspect s s.active.toArray⟩
+  DrawCursor.Plan.fixed (s.active.map fun e => e.rows.size).toArray (inspect s s.active.toArray)
 
 -- A hit carries both its source clause and its private input row.
 -- Other clauses may reach this same tuple with different witnesses.
@@ -59,7 +59,7 @@ private theorem occurrence {s : Sampler n} {cs i key}
     have inActive : e ∈ s.active := List.mem_filter.mpr ⟨present,decide_eq_true (Nat.lt_of_le_of_lt (Nat.zero_le j) lt)⟩
     obtain ⟨b,atBranch⟩ := List.mem_iff_getElem?.mp inActive
     refine ⟨b,j,⟨e.rows.size,?_,lt⟩,e,row,atBranch,lt,read,h,claim⟩
-    simp [cursor,atBranch]
+    simp [cursor,DrawCursor.Plan.fixed,atBranch]
   · rintro ⟨_,_,_,e,row,_,_,_,mem,claim⟩
     exact ⟨_,mem,row,claim⟩
 
@@ -89,7 +89,7 @@ private theorem selected {s : Sampler n} {i key} (read : s.candidates.key? i = s
 private theorem access {s : Sampler n} {c : Cursor} (inside : Inside s.cursor c) :
     ∃ e, s.active[c.branch]? = some e ∧ c.row < e.rows.size ∧ e ∈ s.pieces := by
   obtain ⟨w,present,lt⟩ := inside
-  simp [cursor] at present
+  simp [cursor,DrawCursor.Plan.fixed] at present
   obtain ⟨e,found,rfl⟩ := present
   exact ⟨e,found,lt,(List.mem_filter.mp (List.mem_iff_getElem?.mpr ⟨_,found⟩)).1⟩
 
@@ -106,7 +106,7 @@ theorem checked {s : Sampler n} {cs} (ok : build n cs = some s) :
     rw [key_at] at rank
     obtain ⟨point,pick,rfl⟩ := Option.map_eq_some_iff.mp rank
     obtain ⟨src,probe,bound⟩ := (pieces_ok ok).2 e mem
-    simp only [cursor,inspect,List.getElem?_toArray,branch,pick]
+    simp only [cursor,DrawCursor.Plan.fixed,inspect,List.getElem?_toArray,branch,pick]
     by_cases excluded : (origins e.branches point).isEmpty = true
     · rw [if_pos excluded]
       rintro j _ _ ⟨other,row,pos,_,_,_,valid⟩
@@ -133,7 +133,7 @@ theorem found_witness {s : Sampler n} {cs state fuel c} (ok : build n cs = some 
   obtain ⟨e,atBranch,_⟩ := access inside
   have ne : s.active ≠ [] := by intro nil; simp [nil] at atBranch
   cases picked : s.plan.select c.rank with
-  | none => simp [cursor,inspect,atBranch,picked] at reply
+  | none => simp [cursor,DrawCursor.Plan.fixed,inspect,atBranch,picked] at reply
   | some point =>
     have rank : s.candidates.key? c.rank = some (tuple point) := by
       simp [candidates,ne,key_at,picked]
@@ -147,22 +147,21 @@ theorem no_error {s : Sampler n} {c : Cursor} {k} (inside : Inside s.cursor c)
   have rank := (selected read).1
   rw [key_at] at rank
   obtain ⟨point,pick,rfl⟩ := Option.map_eq_some_iff.mp rank
-  simp [cursor,inspect,atBranch,pick]
+  simp [cursor,DrawCursor.Plan.fixed,inspect,atBranch,pick]
   split
   · simp
   split <;> simp
 
-theorem shape (s : Sampler n) :
-    s.candidates.size = 0 ∨ DrawCursor.Positive s.cursor := by
-  have positive : ∀ w ∈ s.cursor.widths.toList, 0 < w := by
-    simp [cursor,active]
+theorem shape (s : Sampler n) : DrawCursor.Positive s.cursor s.candidates.size := by
+  intro rank live
+  have positive : ∀ w ∈ (s.cursor.widths rank).toList, 0 < w := by
+    simp [cursor,DrawCursor.Plan.fixed,active]
     grind
   cases h : s.active with
-  | nil => left; simp [candidates,h,Projection.index]
+  | nil => simp [candidates,h,Projection.index] at live
   | cons e es =>
-    have pos : 0 < e.rows.size := positive _ (by simp [cursor,h])
-    right
-    exact ⟨by simp [cursor,h]; omega,positive⟩
+    have pos : 0 < e.rows.size := positive _ (by simp [cursor,DrawCursor.Plan.fixed,h])
+    exact ⟨by simp [DrawCursor.Plan.extent,cursor,DrawCursor.Plan.fixed,h]; omega,positive⟩
 
 theorem candidate_distinct {s : Sampler n} {cs} (ok : build n cs = some s) :
     s.candidates.keys.Nodup := by
@@ -176,7 +175,7 @@ theorem candidate_distinct {s : Sampler n} {cs} (ok : build n cs = some s) :
 -- when other branches supply the same displayed tuple.
 theorem first_draw {s : Sampler n} {cs ts fuel} (ok : build n cs = some s)
     (choices : ts ∈ AnswerShuffle.transcripts s.candidates.size)
-    (enough : s.candidates.size * s.cursor.widths.toList.sum ≤ fuel) :
+    (enough : s.candidates.size * (s.active.map fun e => e.rows.size).sum ≤ fuel) :
     let start := DrawCursor.start s.candidates.size ts
     let out := DrawCursor.next s.cursor start fuel
     ∃ keys, AnswerShuffle.sample s.candidates ts = some keys ∧
@@ -191,7 +190,9 @@ theorem first_draw {s : Sampler n} {cs ts fuel} (ok : build n cs = some s)
   rw [supported ok] at perm
   refine ⟨keys,read,perm,live,?_⟩
   dsimp only
-  obtain ⟨_,finished⟩ := DrawCursor.outcome (shape s) choices enough
+  have paid : s.cursor.total s.candidates.size ≤ fuel := by
+    simpa only [cursor,DrawCursor.Plan.total_fixed,List.toList_toArray] using enough
+  obtain ⟨_,finished⟩ := DrawCursor.outcome (shape s) choices paid
   unfold DrawCursor.Observed at seen
   rcases finished with stop | ⟨c,found | error⟩
   · rw [stop] at seen
@@ -246,7 +247,7 @@ theorem computed {s : Sampler n} {d allow rows p}
   let one := Input.mk point [true,false] (fun row => row[1]? == some 1)
   let many := Input.mk range [true,false] (fun row => row[1]? == some 0)
   let some empty := build 0 [missing] | return false
-  unless empty.candidates.size == 0 && empty.cursor.widths.isEmpty do return false
+  unless empty.candidates.size == 0 && (empty.cursor.widths 0).isEmpty do return false
   let some a := build 0 [one,missing,many] | return false
   let some b := build 0 [many,one] | return false
   for (s,h) in [(a,1),(b,0)] do
