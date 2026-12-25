@@ -679,6 +679,40 @@ the same prepared opening. Small domains showed little change.
 | 64 | 1.795 → 1.541 | 1.601 → 1.360 |
 | 1,024 | 8.501 → 7.341 | 7.056 → 5.935 |
 
+## Repeated LF replay
+
+The [entry benchmark](tests/bench/bench_statement.rs) compares three
+places to begin checking a canonical `NO-LF-1` graph. The file snapshot
+is already in memory. **Fresh** checks the imports and entry on each
+attempt. **Imports** clones a checked import snapshot and checks the
+entry. **Statement** reuses a [checked prefix](LF.md#replaying-one-statement-repeatedly)
+and checks all remaining obligations. The last two columns exclude
+one-time preparation.
+
+```sh
+cargo test --release --locked -p no --lib --features bench statement_cost -- --ignored --nocapture
+```
+
+Each source has 500 unrelated entry definitions and 500 more in a
+private import. A public definition uses a numeral from that import.
+The binding case supplies it directly, the query checks one ground
+answer and the dependent case also checks a declaration and a query
+that depend on the supplied binding. Median microseconds per replay
+across nine batches, Linux CPU 7, i9-12900K, Rust 1.91.0.
+
+| Obligations | Fresh | Imports | Statement |
+| --- | ---: | ---: | ---: |
+| Binding | 941 | 333 | 7.3 |
+| Query | 959 | 351 | 10.4 |
+| Binding then dependent query | 971 | 352 | 16.1 |
+
+In a separate allocation count on the same inputs, the binding case
+requested 1,947,990, 870,373 and 6,149 bytes per attempt respectively.
+The additional live heap at peak was 584,982, 534,912 and 2,946 bytes.
+These counts cover requested allocation sizes during replay, excluding
+retained inputs, snapshots, allocator overhead and stack space. A new
+entry revision requires preparing its own statement.
+
 ## LF conversion
 
 Run the [benchmark](tests/bench/bench_nbe.rs) from the repository root.

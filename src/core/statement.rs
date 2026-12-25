@@ -1,0 +1,346 @@
+//! Verifier-owned replay boundaries. A supplied binding may occur in every
+//! later declaration. Check the preceding declarations once, then suspend
+//! at the already typed request. Query-only entries can freeze all goals.
+use super::{
+    evidence, Binding, Certificate, CheckedImports, Declaration, Input, Kernel, Modules, Parser,
+    Scope, Search, Token,
+};
+use crate::frontend::{Id, Query};
+use std::collections::HashSet;
+
+/// One fixed entry and import revision. No certificate or discovery state
+/// enters this snapshot. Each attempt gets the original remaining budget.
+pub struct CheckedStatement {
+    kernel: Kernel,
+    scope: Scope,
+    requests: Requests,
+}
+
+enum Requests {
+    Answers(Vec<Query>),
+    Bind(Binding, Box<Tail>),
+}
+
+// Preserve the unconsumed source and its lexical state. A query before
+// the first binding still needs the *completed* signature for lowering.
+// Its written argument marks refer to terms in the checked prefix.
+struct Tail {
+    tokens: Vec<Token>,
+    written: HashSet<Id>,
+    rules: HashSet<String>,
+    search_heads: HashSet<String>,
+    pending: Vec<(usize, Id, Search)>,
+}
+
+impl Tail {
+    fn capture(mut p: Parser) -> Self {
+        Self {
+            tokens: p.tokens.split_off(p.at),
+            written: p.written,
+            rules: p.rules,
+            search_heads: p.search_heads,
+            pending: p.pending_search,
+        }
+    }
+    fn resume(&self, scope: &Scope) -> Parser {
+        let mut input = Parser::from_tokens(self.tokens.clone());
+        input.scope = scope.clone();
+        input.written = self.written.clone();
+        input.rules = self.rules.clone();
+        input.search_heads = self.search_heads.clone();
+        input.pending_search = self.pending.clone();
+        input
+    }
+}
+
+fn at(line: usize, e: String) -> String {
+    format!("replay at line {line}: {e}")
+}
+
+impl Parser {
+    fn next_binding(&mut self, k: &mut Kernel) -> Result<Option<Binding>, String> {
+        while !self.peek().is_empty() {
+            let line = self.tokens[self.at].line;
+            if let Declaration::Await(b) = self.start(k).map_err(|e| at(line, e))? {
+                return Ok(Some(b));
+            }
+        }
+        self.lower_search(k)?;
+        Ok(None)
+    }
+    fn supply(
+        &mut self,
+        k: &mut Kernel,
+        proof: &mut Certificate,
+        b: &Binding,
+    ) -> Result<(), String> {
+        let term = proof
+            .assignment(k, &b.name, b.ty, b.request)
+            .map_err(|e| at(b.line, e))?;
+        self.finish(k, b, term, "replayed")
+            .map_err(|e| at(b.line, e))?;
+        Ok(())
+    }
+}
+
+struct CertificateResult {
+    total: usize,
+    graph: Option<String>,
+}
+
+impl<'a> Certificate<'a> {
+    fn new(text: &'a str, scope: &Scope, compile: bool) -> Result<Self, String> {
+        let body = text.strip_prefix(evidence::HEADER);
+        Ok(Self {
+            input: if let Some(body) = body {
+                Input::Explicit(evidence::Reader::new(body, scope))
+            } else {
+                let mut p = Parser::new(text)?;
+                p.scope = scope.clone();
+                Input::Text(Box::new(p))
+            },
+            graph: (compile || body.is_some()).then(|| evidence::Graph::new(scope)),
+            total: 0,
+        })
+    }
+
+    fn answers(&mut self, k: &mut Kernel, queries: &[Query]) -> Result<(), String> {
+        for q in queries {
+            if q.all {
+                return Err("an answer cannot establish exhaustive enumeration".into());
+            }
+            self.query(k, q)?;
+        }
+        Ok(())
+    }
+
+    fn entry(&mut self, k: &mut Kernel, input: &mut Parser) -> Result<(), String> {
+        while let Some(b) = input.next_binding(k)? {
+            input.supply(k, self, &b)?;
+        }
+        self.answers(k, &input.program.queries)
+    }
+
+    fn finish(self, text: &str) -> Result<CertificateResult, String> {
+        if let Input::Text(p) = &self.input {
+            if !p.peek().is_empty() {
+                return Err("extra certificate material".into());
+            }
+        }
+        if self.total == 0 {
+            return Err("no proof obligations".into());
+        }
+        let graph = self.graph.map(|g| g.text);
+        if matches!(self.input, Input::Explicit(_)) && graph.as_deref() != Some(text) {
+            return Err("noncanonical or mismatched LF evidence graph".into());
+        }
+        Ok(CertificateResult {
+            total: self.total,
+            graph,
+        })
+    }
+}
+
+impl Modules {
+    /// Check all imports and the evidence-independent prefix of the entry.
+    pub fn statement(&self, source: &str, budget: usize) -> Result<CheckedStatement, String> {
+        self.checked(budget)?.statement(source)
+    }
+}
+
+impl CheckedImports<'_> {
+    /// Bind this import revision to exactly one entry chosen by the caller.
+    pub fn statement(self, source: &str) -> Result<CheckedStatement, String> {
+        let (mut input, mut kernel) = self.enter(source)?;
+        let scope = input.scope.clone();
+        let requests = match input.next_binding(&mut kernel)? {
+            Some(b) => Requests::Bind(b, Box::new(Tail::capture(input))),
+            None => Requests::Answers(input.program.queries),
+        };
+        Ok(CheckedStatement {
+            kernel,
+            scope,
+            requests,
+        })
+    }
+
+    // The one-shot path consumes its cursor in place, including for
+    // multiple dependent bindings. No snapshots or arena copies are needed.
+    fn check(
+        self,
+        source: &str,
+        certificate: &str,
+        compile: bool,
+    ) -> Result<CertificateResult, String> {
+        let (mut input, mut k) = self.enter(source)?;
+        let mut proof = Certificate::new(certificate, &input.scope, compile)?;
+        proof.entry(&mut k, &mut input)?;
+        proof.finish(certificate)
+    }
+    pub fn replay(self, source: &str, certificate: &str) -> Result<usize, String> {
+        Ok(self.check(source, certificate, false)?.total)
+    }
+    pub fn compile_proof(self, source: &str, certificate: &str) -> Result<String, String> {
+        Ok(self.check(source, certificate, true)?.graph.unwrap())
+    }
+}
+
+impl CheckedStatement {
+    fn check(&mut self, certificate: &str, compile: bool) -> Result<CertificateResult, String> {
+        let mut proof = Certificate::new(certificate, &self.scope, compile)?;
+        let mark = self.kernel.mark();
+        let result = match &self.requests {
+            Requests::Answers(qs) => proof.answers(&mut self.kernel, qs),
+            Requests::Bind(b, t) => {
+                let mut input = t.resume(&self.scope);
+                input
+                    .supply(&mut self.kernel, &mut proof, b)
+                    .and_then(|_| proof.entry(&mut self.kernel, &mut input))
+            }
+        };
+        self.kernel.rewind(mark);
+        result?;
+        proof.finish(certificate)
+    }
+    /// Check a text certificate or canonical NO-LF-1 graph.
+    pub fn replay(&mut self, certificate: &str) -> Result<usize, String> {
+        Ok(self.check(certificate, false)?.total)
+    }
+    /// Check and encode evidence against this exact statement.
+    pub fn compile_proof(&mut self, certificate: &str) -> Result<String, String> {
+        Ok(self.check(certificate, true)?.graph.unwrap())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lf_parse::{compile_proof, replay};
+
+    fn revision(source: &str, value: &str) -> Modules {
+        Modules::resolve("Main", source, |name| {
+            Ok(match name {
+                "Base" => format!("hidden = {value}."),
+                "Lib" => "%import Base. result = Base::hidden.".into(),
+                "Spare" => "extra : nat.".into(),
+                _ => unreachable!(),
+            })
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn entry_and_transitive_scope_belong_to_the_verifier() {
+        let source = "%import Lib. %import Spare. %synth use : nat.";
+        let mut statement = revision(source, "7").statement(source, 10_000).unwrap();
+        let text = "use = Lib::result.";
+        let graph = statement.compile_proof(text).unwrap();
+        let reordered = "%import Spare. %import Lib. extra = 2. %synth use : nat.";
+        let mut other = revision(reordered, "7")
+            .statement(reordered, 10_000)
+            .unwrap();
+        assert_eq!(other.compile_proof(text).unwrap(), graph);
+        let mut revised = revision(source, "add 3 4")
+            .statement(source, 10_000)
+            .unwrap();
+        assert_eq!(revised.replay(text), Ok(1));
+        assert!(revised.replay(&graph).is_err());
+        let direct = "%import Lib. %import Spare. %import Base. %synth use : nat.";
+        let hidden = "use = Base::hidden.";
+        let direct_graph = revision(direct, "7")
+            .statement(direct, 10_000)
+            .unwrap()
+            .compile_proof(hidden)
+            .unwrap();
+        for input in [
+            hidden,
+            &direct_graph,
+            "other = Lib::result.",
+            "use = use.",
+            "use = ?.",
+        ] {
+            assert!(statement.replay(input).is_err());
+            assert_eq!(statement.compile_proof(&graph).unwrap(), graph);
+        }
+        let invalid = "%import Lib. bad : void = 0. %synth use : nat.";
+        assert!(revision(invalid, "7").statement(invalid, 10_000).is_err());
+    }
+
+    #[test]
+    fn independent_attempts_resume_the_dependent_suffix() {
+        let source = "p : {0 n : nat} -> type. %query p {1}.\n\
+            %synth x : nat. %use lists. a : p {x}.\n\
+            %find bad through 3 : not (pi (w i : nat). lt i 2).\n\
+            %synth y : p {x}.";
+        let modules = Modules::default();
+        let good = "x = 1. bad = counter 3 decide. y = a. %check y : p {1}.";
+        let graph = compile_proof(&modules, source, good, 10_000).unwrap();
+        let mut statement = modules.statement(source, 10_000).unwrap();
+        let wrong = [
+            good.replace("x = 1", "x = 2"),
+            good.replace("counter 3", "counter 4"),
+            good.replace("y = a", "y = y"),
+            good.replace("{1}", "{2}"),
+            graph.replace("find bad 3", "find bad 4"),
+        ];
+        for bad in &wrong {
+            let cold = replay(&modules, source, bad, 10_000);
+            assert!(cold.is_err(), "accepted {bad}");
+            assert_eq!(statement.replay(bad), cold);
+            assert_eq!(statement.replay(&graph), Ok(4));
+            assert_eq!(statement.compile_proof(good).unwrap(), graph);
+        }
+    }
+
+    #[test]
+    fn exhausted_suffix_cannot_poison_the_next_attempt() {
+        let source = "%synth first : nat.\n%synth second : nat.";
+        let mut entry = Modules::default().statement(source, 512).unwrap();
+        let text = "first = 1. second = 257.";
+        let graph = entry.compile_proof(text).unwrap();
+        // Charge the large literal *after* installing the first binding.
+        let large = graph.replace("num 257", &format!("num {}", "2".repeat(1024)));
+        let error = entry.replay(&large).unwrap_err();
+        assert!(
+            error.contains("line 2") && error.contains("budget"),
+            "{error}"
+        );
+        assert_eq!(entry.replay(text), Ok(2));
+        assert_eq!(entry.replay(&graph), Ok(2));
+    }
+
+    #[test]
+    fn query_trials_preserve_the_cold_fuel_boundary() {
+        let source = "p : nat -> type. a : p 3. %query p (X+1).";
+        let modules = Modules::default();
+        let text = "%check a : p 3. %inputs 2.";
+        let graph = compile_proof(&modules, source, text, 10_000).unwrap();
+        for cert in [text, &graph] {
+            let mut lo = 0;
+            let mut hi = 10_000;
+            while lo + 1 < hi {
+                let budget = lo + (hi - lo) / 2;
+                let cold = replay(&modules, source, cert, budget);
+                match modules.statement(source, budget) {
+                    Ok(mut statement) => {
+                        assert!(statement.replay("%check a : p 4. %inputs 3.").is_err());
+                        for _ in 0..2 {
+                            assert_eq!(statement.replay(cert), cold);
+                        }
+                    }
+                    Err(e) => assert_eq!(cold, Err(e)),
+                }
+                if cold.is_ok() {
+                    hi = budget;
+                } else {
+                    lo = budget;
+                }
+            }
+            assert!(hi < 10_000);
+        }
+    }
+}
+
+#[cfg(all(test, feature = "bench"))]
+#[path = "../../tests/bench/bench_statement.rs"]
+mod bench_statement;

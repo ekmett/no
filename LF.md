@@ -78,6 +78,37 @@ rule refer to the resulting declaration identities. Repeating a successful
 `%use` reuses them. A failed installation rolls back its declarations
 while retaining the cost of the attempt.
 
+### Replaying one statement repeatedly
+
+A verifier checking several candidates for the same source can prepare
+a [checked statement](src/core/statement.rs) in memory. The verifier
+supplies the file path, entry text and step limit. The proof supplies
+only evidence.
+
+```rust
+use no_core::lf_parse::Modules;
+
+let files = Modules::load(path, source)?;
+let mut statement = files.statement(source, budget)?;
+let graph = statement.compile_proof(candidate)?;
+let count = statement.replay(&graph)?;
+```
+
+For an entry with only queries, preparation checks the full signature
+and lowers all queries. If the source asks for a binding with `%synth`,
+`%find` or `%contra`, preparation checks through the first requested
+type and saves the remaining source. Each replay checks that assignment
+and resumes at the next declaration. A later type can mention the new
+definition. Even a query written before the binding uses the completed
+signature.
+
+Each attempt has the same result and remaining step allowance as a fresh
+replay under the same snapshot. Both success and failure discard temporary
+declarations, terms and integers. A file edit requires a new snapshot.
+The [one-shot commands](#replaying-compiled-lf-evidence) still check
+the source directly. [Replay costs](PERFORMANCE.md#repeated-lf-replay)
+separate this work from repeated certificate checking.
+
 ## Terms, types and quantities
 
 Write `x y => body` for `x => (y => body)`. At the start of an expression,
