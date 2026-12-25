@@ -2788,7 +2788,7 @@ fn drive(
         Output::Checked(_) | Output::Graph(..) | Output::Proof(_) | Output::Census(..)
     );
     let resume = if let Some((d, cache)) = &mut decoder {
-        let start = cache.start(prog, p, d);
+        let start = cache.start(prog, p, d, budget);
         if d.pending != 0 {
             return Ok(String::new());
         }
@@ -3085,7 +3085,7 @@ fn drive(
                         probe = false;
                         break Some(choice);
                     };
-                    if !cache.choose(prog, p, d, &mut s, choice) {
+                    if !cache.choose(prog, p, d, &mut s, choice, budget) {
                         return Ok(String::new());
                     }
                 }
@@ -3196,6 +3196,7 @@ fn drive(
                                 values,
                                 lookup,
                             },
+                            budget,
                         ) {
                             return Ok(String::new());
                         }

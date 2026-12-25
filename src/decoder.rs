@@ -113,6 +113,11 @@ pub(crate) fn indices(seed: u64) -> impl FnMut(usize) -> usize {
     move |n| Tape::new().below(n, &mut rng)
 }
 
+// The initial slice can grow at each decision up to this ceiling.
+// Later rounds can exceed it. Neither depends on the total allowance.
+const FIRST: usize = 256;
+const CEILING: usize = 65_536;
+
 pub struct Decoder {
     range: Option<crate::range::Range>,
     weights: HashMap<String, u32>,
@@ -129,6 +134,11 @@ pub struct Decoder {
     den: Word,
 
     pub pending: usize,
+    // Global steps outside this probe's current watchdog slice stay
+    // available to subsequent draws. A direct address has no watchdog.
+    quantum: usize,
+    reserve: usize,
+    origin: Option<usize>,
     #[cfg(all(test, feature = "bench"))]
     requests: Option<Vec<range_law::Request>>,
 }
@@ -158,9 +168,41 @@ impl Decoder {
             den: one(),
 
             pending: 0,
+            quantum: usize::MAX,
+            reserve: 0,
+            origin: None,
             #[cfg(all(test, feature = "bench"))]
             requests: range_law::requests(),
         })
+    }
+
+    // Reward actual decisions, regardless of how many bits encode
+    // them. A branch can never earn an unlimited slice by branching.
+    pub(crate) fn advance(&mut self) {
+        if self.quantum < CEILING {
+            self.quantum = (2 * self.quantum).min(CEILING);
+        }
+    }
+
+    // Cost since the first choice includes the work a checkpoint
+    // skipped. Only executed steps come out of the global balance.
+    pub(crate) fn resume(&mut self, left: &mut usize, cost: usize) {
+        *left += self.reserve;
+        self.reserve = left.saturating_sub(self.quantum.saturating_sub(cost));
+        *left -= self.reserve;
+        self.origin = Some(cost + *left);
+    }
+
+    pub(crate) fn checkpoint(&mut self, left: &mut usize) -> usize {
+        let cost = if let Some(start) = self.origin {
+            self.advance();
+            start - *left
+        } else {
+            // Until the first split no other interval can make progress.
+            0
+        };
+        self.resume(left, cost);
+        cost
     }
 
     pub fn select(
@@ -378,7 +420,7 @@ pub fn walk(
     };
     let mut cache = solver::Cache::new(!mode.cold && !matches!(mode.mode, Mode::Address(_)));
     let mut steps = 0;
-    let answer = explore(
+    let answer = scheduled(
         mode,
         p,
         budget,
@@ -394,7 +436,7 @@ pub fn walk(
                 solver::Output::Search(kernel)
             };
             let result = solver::probe(program, q, p, d, &mut cache, left, output);
-            steps += before - *left;
+            steps += before - *left - d.reserve;
             let path = result?;
             if let Some(table) = &mut census {
                 table.observe(d, kernel, q, &path)?;
@@ -425,6 +467,22 @@ pub fn walk(
 // The solver may retain deterministic states between paths. The frontier
 // and sampler always describe the current draw, independent of the cache.
 pub fn explore(
+    mode: &Walk,
+    p: &mut Pool,
+    budget: usize,
+    all: bool,
+    certificate: Option<&str>,
+    mut probe: impl FnMut(&mut Decoder, &mut Pool, &mut usize) -> Result<String, String>,
+) -> Result<String, String> {
+    // LF synthesis runs as an isolated trial. Its slice starts at the
+    // root. Relational search starts its own slice at the first choice.
+    scheduled(mode, p, budget, all, certificate, |d, p, left| {
+        d.resume(left, 0);
+        probe(d, p, left)
+    })
+}
+
+fn scheduled(
     mode: &Walk,
     p: &mut Pool,
     mut budget: usize,
@@ -463,8 +521,8 @@ pub fn explore(
             let mut trace = Tape::new();
             let mut frontier = Frontier::new();
             let mut active = frontier.clone();
-            let mut quantum = (budget / 4).clamp(256, 65536);
-            let mut retry = false;
+            let mut quantum = FIRST;
+            let mut retry = None;
             let mut out = String::new();
             let mut shot = 0;
             loop {
@@ -475,13 +533,12 @@ pub fn explore(
                     return Ok(out);
                 }
                 if active.empty() {
-                    if !retry {
+                    let Some(next) = retry.take() else {
                         out.push_str("depth_exhausted\n");
                         return Ok(out);
-                    }
-                    quantum = quantum.saturating_mul(2);
+                    };
+                    quantum = next;
                     active = frontier.clone();
-                    retry = false;
                     keep.clear();
                     keep_probability = 1.0;
                 }
@@ -510,10 +567,10 @@ pub fn explore(
                 let mut d = Decoder::new("", mode)?;
                 d.bits = prefix;
                 d.random = Some((input, rng));
-                let fuel = quantum.min(budget);
-                let mut left = fuel;
+                d.quantum = quantum;
+                let mut left = budget;
                 let answer = checked(&mut d, p, &mut left)?;
-                budget -= (fuel - left).max(1);
+                budget -= (budget - left - d.reserve).max(1);
                 // Use the consumed address as the ordered lookup key.
                 // Unused randomness lives on the separate draw tape.
                 d.bits.truncate(d.used);
@@ -536,7 +593,12 @@ pub fn explore(
                     // A watchdog yield is not a failure. Park this subtree
                     // for the current round only, retaining its live mass.
                     active.remove(&lo, hi.as_deref());
-                    retry = true;
+                    // Give the next sibling more room immediately, up to
+                    // the ceiling. Every parked interval gets a full
+                    // doubling on the next pass, even past the ceiling.
+                    let next = d.quantum.saturating_mul(2);
+                    quantum = quantum.max(next.min(CEILING));
+                    retry = Some(next);
                     keep.clear();
                     keep_probability = 1.0;
                     continue;

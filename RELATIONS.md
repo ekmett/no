@@ -3062,9 +3062,22 @@ derivations returning the same value still have separate intervals.
 `--bit-depth K` bounds address precision for this sampling procedure.
 If K bits straddle a boundary, the corresponding cell is set aside.
 The result reports `depth_exhausted` if any live space remains unreachable.
-All probes share the separate `--steps` execution limit. A watchdog
-timeout temporarily sets the current interval aside and retries with
-a larger allowance. It cannot establish failure.
+All probes share the `--steps` execution limit. A relational probe pays
+for the deterministic prefix from this limit. Its watchdog starts at
+the first choice, when another path can make progress. Synthesis starts
+its watchdog at the root. The first slice is 256 steps, independent of
+the total allowance. Each further relational choice doubles the slice
+up to 65,536 steps. Consuming more bits for one choice earns no extra
+time.
+
+On timeout the scheduler sets aside the whole current interval for this
+round. It doubles the slice for subsequent probes up to the same ceiling.
+A new round retries the remaining space with double the largest expired
+slice, even above that ceiling. An expired slice never establishes
+failure. For a finite tree, every round parks or removes disjoint
+intervals. With sufficient address precision and no other resource
+limit, the growing slices eventually cover every terminating path.
+An unresolved path can still prevent a complete answer census.
 
 For a single typed query, combine `--bits`, `--bit-depth` or `--draw` with
 `--proof` for checked text or `--proof-graph` for a
@@ -3515,7 +3528,10 @@ estimated state size. After that limit search continues uncached.
 Use `--cold` to compare against execution from scratch and `--trace-draws`
 to view the checkpoint, resume and solver-step counts. With enough fuel
 the same seeds should give the same intervals, assignments and evidence.
-Saving steps can let a cached run finish within a smaller watchdog budget.
+A checkpoint records the step count since the first choice in one
+additional machine word. Restoring it reproduces the remaining watchdog
+slice. The global allowance pays for executed steps, at least one per probe,
+so a cached run can finish with a smaller `--steps` limit.
 The [propagation database](src/db.rs) also reuses work after divergence.
 For permutation groups of at most 64 cells, a cell query reports a bitset
 of the values still possible in this group. The key is the resolved wire

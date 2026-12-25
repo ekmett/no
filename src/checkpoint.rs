@@ -82,6 +82,8 @@ impl Choice {
 }
 
 struct Saved {
+    // One word, included in remaining() via size_of::<Saved>().
+    effort: usize,
     snapshot: Snapshot,
     choice: Choice,
     children: HashMap<usize, usize>,
@@ -120,7 +122,13 @@ impl Cache {
     }
 
     // Decode through memoized decisions, copying only the last state.
-    pub(super) fn start(&mut self, prog: &Program, p: &mut Pool, d: &mut Decoder) -> Option<State> {
+    pub(super) fn start(
+        &mut self,
+        prog: &Program,
+        p: &mut Pool,
+        d: &mut Decoder,
+        left: &mut usize,
+    ) -> Option<State> {
         let mut id = 0;
         self.parent = None;
         loop {
@@ -128,11 +136,13 @@ impl Cache {
             self.hits += 1;
             let i = entry.choice.select(prog, d, p)?;
             if let Some(&child) = entry.children.get(&i) {
+                d.advance();
                 id = child;
             } else {
                 let mut state = entry.snapshot.restore(prog);
                 entry.choice.resume(prog, p, &mut state, i);
                 self.parent = Some((id, i));
+                d.resume(left, entry.effort);
                 return Some(state);
             }
         }
@@ -164,8 +174,15 @@ impl Cache {
         d: &mut Decoder,
         state: &mut State,
         choice: Choice,
+        fuel: &mut usize,
     ) -> bool {
         let selected = choice.select(prog, d, p);
+        // A singleton subject can only resume deterministically.
+        if matches!(&choice, Choice::Constructor {rules,..} if rules.len()==1) {
+            choice.resume(prog, p, state, 0);
+            return true;
+        }
+        let effort = d.checkpoint(fuel);
         if let Some((left, extra)) = self.remaining(state, &choice) {
             self.left = left;
             self.nodes.reserve_exact(extra);
@@ -179,6 +196,7 @@ impl Cache {
                 choice.resume(prog, p, state, i);
             }
             self.nodes.push(Saved {
+                effort,
                 snapshot,
                 choice,
                 children: HashMap::new(),
@@ -297,7 +315,7 @@ mod tests {
                         values: Candidates::Offsets(zero(), xs),
                         lookup: None,
                     };
-                    assert!(cache.choose(&program, p, d, &mut state, choice));
+                    assert!(cache.choose(&program, p, d, &mut state, choice, &mut 0));
                     let Some(Term::Num(n)) = state.heap.last() else {
                         panic!()
                     };

@@ -80,6 +80,59 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(signature + "%query all chunks {nat} 0 [1] _. %query chunks {nat} 2 [1,2,3] _.")
     assert run(no, source).splitlines() == ["no_answer", "no_answer"]
 
+    # Generate the three LF derivations independently. Two private coin
+    # proofs have the same visible key. Work on both sides of a nested
+    # split can exhaust one slice before reaching its next choice.
+    family = "u0 : type. h0 : u0. "
+    holds = ["h0"]
+    for i in range(1, 8):
+        family += f"u{i} : type. h{i} : u{i-1} -> u{i-1} -> u{i}. "
+        holds.append(f"(h{i} {holds[-1]} {holds[-1]})")
+    family += ("p : nat -> type. branch : nat -> type. coin : nat -> type. "
+               "one : u7 -> u5 -> coin 1. two : u7 -> u5 -> coin 2. "
+               "quick : branch 7. slow : pi (0 i : nat). u4 -> coin i -> branch 1. "
+               "choose : u3 -> u4 -> u5 -> u6 -> branch I -> p I. ")
+    source.write_text(family + "%query p _.")
+    private = [(7, "quick")]
+    for i, label in enumerate(("one", "two"), 1):
+        coin = f"({label} {holds[7]} {holds[5]})"
+        private.append((1, f"(slow {i} {holds[4]} {coin})"))
+    claims = []
+    for key, evidence in private:
+        term = f"(choose {{{key}}} {' '.join(holds[3:7])} {evidence})"
+        claims.append(f"%check {term} : (p {key}).")
+        verify(source, claims[-1])
+    verify(source, claims[-1].replace("(p 1)", "(p 7)"), reject=True)
+    walk = family + "%query all p _."
+    source.write_text(walk)
+    full = run(no, "--draw", source).splitlines()
+    assert sorted(row.split(" ", 3)[3] for row in full) == sorted(f"p {i}" for i, _ in private)
+    source.write_text(family + "%query p _.")
+    found = [run(no, "--proof", "--range", "--bits", row.split()[0], source).strip() for row in full]
+    assert sorted(found) == sorted(claims)
+    source.write_text(walk)
+    for cold in ((), ("--cold",)):
+        for mode in (("--draw",), ("--bit-depth", "2"), ("--draw-answers",)):
+            census = mode == ("--draw-answers",)
+            ref = run(no, *mode, *cold, source).splitlines()
+            if census:
+                assert sorted(ref) == sorted({f"p {i}" for i, _ in private})
+            else:
+                assert ref == full
+            complete = False
+            for fuel in (256, 512, 1024, 1152, 2048, 4096):
+                result = invoke(no, *mode, *cold, "--steps", str(fuel), source)
+                rows = result.stdout.splitlines()
+                if result.returncode:
+                    assert census and not complete and result.returncode == 2 and not rows
+                    assert "budget_exhausted" in result.stderr
+                elif rows and rows[-1] == "budget_exhausted":
+                    assert not census and not complete and rows[:-1] == ref[:len(rows)-1]
+                else:
+                    assert rows == ref, (fuel, rows, ref)
+                    complete = True
+            assert complete
+
     # Each scalar tag has exactly one possible derivation. Use the checker
     # to decide which facts match, independently of either search path.
     terms = ("red", "blue", "alias", "(f red)", "(f blue)")
