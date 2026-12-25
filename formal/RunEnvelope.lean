@@ -43,9 +43,11 @@ private theorem searched (fits : Nat → Bool) (goal lo hi fuel : Nat)
 -- No threshold means the least legal root, if there is one.
 def permits (cut : Option Int) (x : Int) := cut.all (fun lo => decide (lo ≤ x))
 
-def index (rs : List Span) (cut : Option Int) :=
+def boundary (rs : List Span) (test : Int → Bool) :=
   let size := RankedRuns.size rs
-  search (fun i => (select rs i).any (permits cut)) 0 size (size.log2+1)
+  search (fun i => (select rs i).any test) 0 size (size.log2+1)
+
+def index (rs : List Span) (cut : Option Int) := boundary rs (permits cut)
 
 def first (rs : List Span) (cut : Option Int) := select rs (index rs cut)
 
@@ -56,8 +58,23 @@ theorem sorted_at {rs : List Span} (normal : Normal rs)
   · exact Int.le_refl _
   · exact Int.le_of_lt (List.pairwise_iff_getElem.mp normal.sorted i j (by omega) lt earlier)
 
-theorem index_eq {rs} (normal : Normal rs) (cut) :
-    index rs cut = (values rs).findIdx (permits cut) := by
+private theorem reached {rs : List Span} (normal : Normal rs)
+    {test : Int → Bool} (rising : ∀ x y, x ≤ y → test x = true → test y = true)
+    {i : Nat} (legal : i < (values rs).length) :
+    test (values rs)[i] = true ↔ (values rs).findIdx test ≤ i := by
+  constructor
+  · intro yes
+    exact Nat.le_of_not_gt (fun smaller => by
+      have := List.not_of_lt_findIdx smaller
+      rw [this] at yes
+      contradiction)
+  · intro le
+    have enough := Nat.lt_of_le_of_lt le legal
+    exact rising _ _ (sorted_at normal legal le) (List.findIdx_getElem (w:=enough))
+
+theorem boundary_eq {rs} (normal : Normal rs) {test : Int → Bool}
+    (rising : ∀ x y, x ≤ y → test x = true → test y = true) :
+    boundary rs test = (values rs).findIdx test := by
   apply searched
   · exact Nat.zero_le _
   · rw [← length]; exact List.findIdx_le_length
@@ -65,19 +82,22 @@ theorem index_eq {rs} (normal : Normal rs) (cut) :
   · intro i _ legal
     rw [← length] at legal
     rw [select_eq,List.getElem?_eq_getElem legal,Option.any_some]
-    constructor
-    · intro yes
-      exact Nat.le_of_not_gt (fun smaller => by
-        have := List.not_of_lt_findIdx smaller
-        rw [this] at yes
-        contradiction)
-    · intro le
-      have enough := Nat.lt_of_le_of_lt le legal
-      have hit := List.findIdx_getElem (w:=enough)
-      have ord := sorted_at normal legal le
-      cases cut with
-      | none => rfl
-      | some x => exact decide_eq_true (Int.le_trans (of_decide_eq_true hit) ord)
+    exact reached normal rising legal
+
+theorem boundary_at {rs} (normal : Normal rs) {test : Int → Bool}
+    (rising : ∀ x y, x ≤ y → test x = true → test y = true)
+    {i : Nat} (legal : i < (values rs).length) :
+    test (values rs)[i] = true ↔ boundary rs test ≤ i := by
+  rw [boundary_eq normal rising]
+  exact reached normal rising legal
+
+theorem index_eq {rs} (normal : Normal rs) (cut) :
+    index rs cut = (values rs).findIdx (permits cut) := by
+  apply boundary_eq normal
+  intro x y le ok
+  cases cut with
+  | none => rfl
+  | some z => exact decide_eq_true (Int.le_trans (of_decide_eq_true ok) le)
 
 theorem earliest {rs cut x} (normal : Normal rs) :
     first rs cut = some x ↔ x ∈ values rs ∧ permits cut x = true ∧

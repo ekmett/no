@@ -392,6 +392,8 @@ roots = [
   "RunProfiles",
   "ProbeWork",
   "CellProfiles",
+  "QuadraticProfiles",
+  "QuadraticReplay",
   "AffineEndpoints",
   "AffineLine",
   "AffineInverse",

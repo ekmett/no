@@ -59,7 +59,7 @@ theorem cuts_step (observe : Nat → α) (lo hi : Nat) :
 def Convex (view : Int → α) :=
   ∀ {a x b}, a ≤ x → x ≤ b → view a = view b → view a = view x
 
-private theorem cuts_iff (observe : Nat → α) (lo hi : Nat) (order : lo ≤ hi)
+theorem cuts_iff (observe : Nat → α) (lo hi : Nat) (order : lo ≤ hi)
     (steady : ∀ i j k, lo ≤ i → i ≤ j → j ≤ k → k ≤ hi →
       observe i = observe k → observe i = observe j) (i : Nat) :
     i ∈ cuts observe lo hi ↔ lo < i ∧ i ≤ hi ∧ observe (i-1) ≠ observe i := by

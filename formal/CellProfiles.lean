@@ -16,19 +16,21 @@ def shape (input : Bool) (z : Int) :=
 def Between (g : Int → Int) :=
   ∀ {a x b}, a ≤ x → x ≤ b → min (g a) (g b) ≤ g x ∧ g x ≤ max (g a) (g b)
 
-theorem convex {g} (good : Between g) (input) : Convex (shape input ∘ g) := by
-  intro a x b l r h
-  obtain ⟨lo,hi⟩ := good l r
-  simp only [Function.comp_apply,shape,Prod.mk.injEq,decide_eq_decide] at h ⊢
+theorem stable {a x b : Int} (lo : min a b ≤ x) (hi : x ≤ max a b)
+    {input} (h : shape input a = shape input b) : shape input a = shape input x := by
+  simp only [shape,Prod.mk.injEq,decide_eq_decide] at h ⊢
   refine ⟨by omega,?_⟩
   cases input
   · rfl
-  · have eq : digits (g a) = digits (g b) := h.2
-    rcases Int.le_total (g a) (g b) with up | down
-    · exact (DecimalText.between (a:=g a) (b:=g b) (x:=g x)
+  · have eq : digits a = digits b := h.2
+    rcases Int.le_total a b with up | down
+    · exact (DecimalText.between (a:=a) (b:=b) (x:=x)
         (by omega) (by omega) h.1 eq).2
-    · exact eq.trans (DecimalText.between (a:=g b) (b:=g a) (x:=g x)
+    · exact eq.trans (DecimalText.between (a:=b) (b:=a) (x:=x)
         (by omega) (by omega) h.1.symm eq.symm).2
+
+theorem convex {g} (good : Between g) (input) : Convex (shape input ∘ g) :=
+  fun l r h => stable (good l r).1 (good l r).2 h
 
 private theorem width {x a b : Int} (lo : min a b ≤ x) (hi : x ≤ max a b) :
     digits x ≤ max (digits a) (digits b) := by

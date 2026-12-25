@@ -2812,6 +2812,22 @@ two changed ranks per axis, one combined maximum and one selected
 answer. If fewer than two axes improve the reference, it can skip
 the combined trial.
 
+[QuadraticProfiles.lean](QuadraticProfiles.lean) splits each
+quadratic field at its own turning point. For `a x² + b x + c` with
+nonzero `a`, it searches the legal ranks for the first value where
+`2 a x + b` is zero or has the sign of `a`. The two resulting pieces
+are monotone. A nonempty piece always contributes its first rank,
+even if a gap removes the vertex or the two neighboring values tie.
+
+[QuadraticReplay.lean](QuadraticReplay.lean) combines those ranks for
+all fields. On `12 ≤ x ≤ 30`, the input `x (42 − x) − 341` needs three
+digits only at `x = 21`. Testing the endpoint profiles alone misses
+that charge. The legal probes cover each joint observation on a single
+source row, preserving input order and every extra sign. Replay of all
+probes is equivalent to exhaustive replay when the supplied polynomial
+rows realize the source application. Proving the arithmetic planner
+provides that family of rows is a separate obligation.
+
 [ComputedReplay.lean](ComputedReplay.lean) scans the generated
 `%inputs` suffix, checks pins, aliases and the typed source equations,
 and verifies the family predicate. Every accepted stream determines
@@ -3560,6 +3576,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AffineLine.index_iff, recover_iff and publication_count](AffineInverse.lean) | An original affine key determines one private assignment. A failed replay withholds the whole ordered result. | [Checked publication](#one-affine-class-in-source-order) |
 | [No.RunProfiles.transition and test_iff](RunProfiles.lean) | When each profile occupies a single interval, bisection finds every adjacent change across all legal runs. | [Computed input ticks](ComputedLine.lean) |
 | [No.RunProfiles.accounting](ProbeWork.lean) and [No.CellProfiles.work, axis and combined](CellProfiles.lean) | Cached bisection, decimal changes and shared LF trials have separate bounds over the legal ranks. | [Profile search](../src/solver/line.rs) |
+| [No.QuadraticProfiles.ranks_iff](QuadraticProfiles.lean) and [coverage and replay_iff](QuadraticReplay.lean) | Each quadratic uses its own turn. The shared probes preserve the joint observation on a single original assignment. | [Profile search](../src/solver/line.rs) |
 | [No.ComputedLine.compact, first_rank and published](ComputedLine.lean) | A checked visible pivot fixes hidden inputs. Signed digit profiles suffice under the stated reader correspondence. | [Computed affine line](#one-affine-class-in-source-order) |
 | [No.AnswerPhases.shared, key_trace and key_value](AnswerPhases.lean) | Shared definitions and repeated result uses receive separate charges. Reverse key reads restore every declared argument. | [Source key visits](../src/core/lf.rs) |
 | [No.SharedCalc.walk_eq](SharedCalc.lean), [computations_iff](ApplicationCalc.lean) and [No.ComputedReplay.accepts_shared](ComputedReplay.lean) | Evaluating shared arithmetic bindings and checking every use gives the same result as checking the source equations. | [Computed queries](../src/core/frontend/computed.rs) |
