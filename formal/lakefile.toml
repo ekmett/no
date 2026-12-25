@@ -493,6 +493,8 @@ roots = [
   "IntegerPool",
   "IntegerDivide",
   "IntegerWide",
+  "IntegerWidth",
+  "IntegerRoot",
   "IntegerCompare",
   "ProductRows",
   "IntegerProduct",

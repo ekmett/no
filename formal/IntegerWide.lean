@@ -10,7 +10,7 @@ open AnswerKey Arithmetic
 def bit (x : UInt32) (i : Nat) := (x >>> i.toUInt32) &&& 1
 def inject (x b : UInt32) := (x <<< 1) ||| b
 
-private theorem bit_ok (x : UInt32) {i} (small : i < 32) :
+theorem bit_ok (x : UInt32) {i} (small : i < 32) :
     (bit x i).toNat = x.toNat / 2^i % 2 := by
   have cast : i.toUInt32.toNat = i := by
     rw [Nat.toUInt32,UInt32.toNat_ofNat',Nat.mod_eq_of_lt (by omega)]
@@ -57,7 +57,7 @@ private theorem slide_eq (xs : Magnitude) {b : UInt32} (small : b.toNat < 2) :
     have fit : (x >>> 31).toNat < 2 := by rw [hi];have := x.toNat_lt;omega
     rw [slide,Numeral.push,low,ih fit,upper]
 
-private theorem slide_ok {r : Magnitude} (valid : (Digits.pooled r).Valid)
+theorem slide_ok {r : Magnitude} (valid : (Digits.pooled r).Valid)
     {b : UInt32} (small : b.toNat < 2) :
     (Digits.pooled (slide r b)).Valid ∧ number (slide r b) = number r*2+b.toNat := by
   obtain ⟨trim,same⟩ := digits_exact (number r)

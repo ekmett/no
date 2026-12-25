@@ -3732,6 +3732,20 @@ divisor and the partial quotient within the bits produced so far.
 `divide_eq` composes this loop with the signed wrapper for arbitrary
 magnitudes.
 
+[IntegerWidth.lean](IntegerWidth.lean) tests an absolute magnitude
+against a bit budget. It skips the covered limbs and inspects the
+uncovered bits of the next limb and all higher limbs. This works
+with both the inline and borrowed pool representations without
+forming the full bit count in a host index.
+
+[IntegerRoot.lean](IntegerRoot.lean) shares the shift operation with
+long division. For each pair of input bits it updates a root `r`
+and a residual `e` so that the processed prefix equals `r² + e`
+and `0 ≤ e ≤ 2r`. The final root therefore agrees with
+[ScalarBounds.radius](ScalarBounds.lean). An empty final residual
+characterizes a perfect square. Both root operations reject negative
+inputs and the exact operation also rejects nonsquares.
+
 [IntegerInput.lean](IntegerInput.lean) follows the
 [language integer reader](../numbers/src/nat.rs). It updates
 32-bit limbs in place in blocks of up to nine decimal digits.
@@ -4480,6 +4494,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WordPool.Arithmetic.mul_eq](IntegerProduct.lean) | Multiplication gives the same word and store contract, including high-limb overflow and exact cancellation of signs. | [Schoolbook rows](../numbers/src/nat.rs) |
 | [No.WordPool.Arithmetic.single_divide and small_divisor](IntegerDivide.lean) | Signed correction preserves the Euclidean quotient, remainder and original live handles. | [Pool division](../numbers/src/lib.rs) |
 | [No.WordPool.Binary.limb_ok and divide_eq](IntegerWide.lean) | Limb-local shifts and subtraction give exact Euclidean division across all widths. | [In-place long division](../numbers/src/nat.rs) |
+| [No.WordPool.Width.test_eq](IntegerWidth.lean) and [No.WordPool.Root.solve_eq](IntegerRoot.lean) | Bit budgets measure the full magnitude. Restoring square root computes the floor and detects perfect squares. | [Language integers](../numbers/src/lib.rs) |
 | [No.BitTape.below_iff](BitTape.lean) and [draw_iff, unique and publication_count](SlotBits.lean) | Rejection sampling preserves the exact suffix and gives each checked order the same bit-prefix count at fixed retries. | [Word replay](TapeCases.lean) |
 | [No.LivePrefix.choose_iff, positive_decision and fallback_iff](LivePrefix.lean) | Ordered neighbors suffice for exact live-prefix coverage. Positive score tests retain the same choice under the stated rounding conditions. | [Local draws](../src/frontier.rs) |
 | [No.AffineEndpoints.check_iff and reduced_eq](AffineEndpoints.lean) | Affine bounds and equalities need only the two extrema. Disequalities additionally require their forbidden roots to be absent. | [Single affine class](../RELATIONS.md#a-single-affine-class) |

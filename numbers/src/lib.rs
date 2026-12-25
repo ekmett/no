@@ -111,8 +111,26 @@ fn magnitude_never_exposes_a_pool_index() {
 }
 
 #[test]
+fn magnitude_width_uses_every_limb() {
+    let mut p = Pool::new();
+    assert!(p.fits_bits(zero(), 0));
+    for bit in [0, 1, 30, 31, 32, 33, 63, 64, 127, 128, 255, 256, 257] {
+        let mut digits = vec![0; bit / 32 + 1];
+        digits[bit / 32] = 1 << (bit % 32);
+        let text = decimal_limbs(digits);
+        for w in [p.integer(&text), p.integer(&format!("-{text}"))] {
+            assert!(!p.fits_bits(w, bit));
+            assert!(p.fits_bits(w, bit + 1));
+            assert!(p.fits_bits(w, usize::MAX));
+        }
+    }
+}
+
+#[test]
 fn roots_at_square_boundaries() {
     let p = &mut Pool::new();
+    assert!(p.floor_square_root(zero()) == Some(zero()));
+    assert!(p.square_root(zero()) == Some(zero()));
     for digits in ["1", "7", &"9".repeat(90)] {
         let x = p.integer(digits);
         let mut square = x;
@@ -130,6 +148,7 @@ fn roots_at_square_boundaries() {
     }
     let negative = p.integer("-1");
     assert!(p.floor_square_root(negative).is_none());
+    assert!(p.square_root(negative).is_none());
 }
 
 #[test]
@@ -486,13 +505,22 @@ impl Pool {
         self.signed(&n, minus)
     }
     pub fn fits_bits(&self, n: Word, bits: usize) -> bool {
-        let magnitude = self.magnitude(n);
-        let limbs = magnitude.digits();
-        if limbs.is_empty() {
-            return true;
+        // Inspect the first partial limb and all higher ones. The
+        // total bit length of a valid vector need not fit in usize.
+        fn fits<T: Copy + Into<u64>>(limbs: &[T], bits: usize) -> bool {
+            let width = std::mem::size_of::<T>() * 8;
+            let Some((&low, high)) = limbs
+                .get(bits / width..)
+                .and_then(|tail| tail.split_first())
+            else {
+                return true;
+            };
+            low.into() >> (bits % width) == 0 && high.iter().rev().all(|&x| x.into() == 0)
         }
-        let width = (limbs.len() - 1) * 32 + 32 - limbs[limbs.len() - 1].leading_zeros() as usize;
-        width <= bits
+        match self.digits(n) {
+            Digits::Inline(xs) => fits(&xs, bits),
+            Digits::Pooled(xs) => fits(xs, bits),
+        }
     }
     pub fn show(&self, n: Word) -> String {
         if let Some(x) = n.single_value() {
@@ -576,30 +604,17 @@ impl Pool {
 
     /// Exact nonnegative root for repeated operands such as x*x = 144.
     pub fn square_root(&mut self, n: Word) -> Option<Word> {
-        let (root, value) = self.root(n)?;
-        root.mul(&root)
-            .same(&value)
+        let (root, remainder) = self.root(n)?;
+        remainder
+            .digits()
+            .is_empty()
             .then(|| self.signed(&root, false))
     }
 
-    // Descending trial bits keep the largest feasible prefix at any
-    // limb width. Return the original magnitude for the exactness test.
     fn root(&self, n: Word) -> Option<(Nat, Nat)> {
         if self.negative(n) {
             return None;
         }
-        let value = self.magnitude(n);
-        let mut root = Nat::zero();
-        let mut bit = value.digits().len() * 16;
-        while bit > 0 {
-            bit -= 1;
-            let mut digits = vec![0u32; bit / 32 + 1];
-            digits[bit / 32] = 1 << (bit % 32);
-            let candidate = root.add(&Nat::from_digits(digits));
-            if !value.smaller(&candidate.mul(&candidate)) {
-                root = candidate;
-            }
-        }
-        Some((root, value))
+        Some(self.magnitude(n).sqrt_rem())
     }
 }

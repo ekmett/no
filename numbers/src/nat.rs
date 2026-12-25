@@ -167,6 +167,42 @@ impl Nat {
 }
 
 impl Nat {
+    // Append one bit at the low end of a canonical magnitude.
+    fn push_bit(&mut self, mut carry: u32) {
+        for digit in &mut self.0 {
+            let hi = *digit >> 31;
+            *digit = (*digit << 1) | carry;
+            carry = hi;
+        }
+        if carry != 0 {
+            self.0.push(carry);
+        }
+    }
+
+    // The processed prefix is root² + rem with rem ≤ 2*root.
+    // Bringing down two bits makes 2*root the next lower bound.
+    // Raising it by one costs exactly 4*root + 1 of the new residual.
+    pub fn sqrt_rem(&self) -> (Self, Self) {
+        let mut root = Self::zero();
+        let mut rem = Self::zero();
+        let mut trial = Self::zero();
+        for &limb in self.0.iter().rev() {
+            for pair in (0..u32::BITS / 2).rev() {
+                rem.push_bit((limb >> (2 * pair + 1)) & 1);
+                rem.push_bit((limb >> (2 * pair)) & 1);
+                trial.0.clone_from(&root.0);
+                trial.push_bit(0);
+                trial.push_bit(1);
+                let next = !rem.smaller(&trial);
+                if next {
+                    rem = rem.gap(&trial);
+                }
+                root.push_bit(u32::from(next));
+            }
+        }
+        (root, rem)
+    }
+
     pub fn divide(mut self, d: &Self) -> (Self, Self) {
         assert!(!d.0.is_empty());
         if let [limb] = d.0[..] {
@@ -179,15 +215,7 @@ impl Nat {
         for limb in self.0.iter_mut().rev() {
             let mut q = 0u32;
             for bit in (0..u32::BITS).rev() {
-                let mut carry = (*limb >> bit) & 1;
-                for digit in &mut r.0 {
-                    let hi = *digit >> 31;
-                    *digit = (*digit << 1) | carry;
-                    carry = hi;
-                }
-                if carry != 0 {
-                    r.0.push(carry);
-                }
+                r.push_bit((*limb >> bit) & 1);
                 q <<= 1;
                 if !r.smaller(d) {
                     r = r.gap(d);
