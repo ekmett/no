@@ -294,7 +294,7 @@ theorem Retained.intake (saved : Retained p h m)
   intro r mode ids n before
   have mapped : m.intake p text = r.map ((m.base n).initial p) := Memory.intake_eq ..
   rw [mapped,Intake.map]
-  have scanned : r = Intake.read List.cons before n mode ids tokens [] := by
+  have scanned : r = Intake.read Intake.keep before n mode ids tokens [] := by
     unfold r Memory.recorded Memory.scan
     simp only [lexed]
     rfl

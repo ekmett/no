@@ -29,14 +29,14 @@ private theorem token_miss (prior : Session p n h) (input : Complete p n xs)
   rw [List.mem_append,numericIds_iff h input,spellingIds_iff h input,
     at_slot input.valid.unique mem]
   cases hit : (packed p h).read i with
-  | none => simp [cachedToken,contents,hit]
+  | none => simp [cachedToken,matchingToken,contents,hit]
   | some old =>
     by_cases same : w.token = old.token
     · have eq := same_spelling (prior.retained hit) (input.checked (i,w) mem) sent same.symm
       change old.digits = w.digits at eq
-      simp [cachedToken,contents,hit,eq,← same,sent,Option.filter]
+      simp [cachedToken,matchingToken,contents,hit,eq,← same,sent,Option.filter]
     · by_cases digits : old.digits = w.digits <;>
-        simp [cachedToken,contents,hit,same,Ne.symm same,sent,Option.filter,digits]
+        simp [cachedToken,matchingToken,contents,hit,same,Ne.symm same,sent,Option.filter,digits]
 
 private theorem parse_filter (accepted : editsFor p text = some xs)
     (keep : Nat → Bool)
@@ -106,11 +106,11 @@ theorem Session.parsed_count {s : Overlay} (prior : Session p (p.width/16) h)
     Bool.eq_false_iff.mpr (fun eq => sent ((empty_token _).mp eq))
   unfold before
   cases old : (packed p h).read i with
-  | none => simp [cachedToken,old,token]
+  | none => simp [cachedToken,matchingToken,old,token]
   | some previous =>
     by_cases same : w.token = previous.token
-    · simp [cachedToken,old,token,sent,← same,Option.filter]
-    · simp [cachedToken,old,token,sent,same,Ne.symm same,Option.filter]
+    · simp [cachedToken,matchingToken,old,token,sent,← same,Option.filter]
+    · simp [cachedToken,matchingToken,old,token,sent,same,Ne.symm same,Option.filter]
 
 #print axioms Session.parsed_eq
 #print axioms Session.parsed_count

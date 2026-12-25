@@ -34,8 +34,9 @@ private structure ProposalTrace where
   proposal : Overlay
   events : List String
 
-private def observeWord (m : Memory) (n count : Nat) (e : Nat × Word) (t : ProposalTrace) :=
-  let after := (m.base n).offer count e t.proposal
+private def observeWord (m : Memory) (count : Nat) (e : Nat × Word)
+    (old : Option Word) (t : ProposalTrace) :=
+  let after := Overlay.offer count e old t.proposal
   let i := e.1
   let slot := after.index.slot i
   let events :=
@@ -45,15 +46,15 @@ private def observeWord (m : Memory) (n count : Nat) (e : Nat × Word) (t : Prop
   ProposalTrace.mk after events
 
 private def observed (m : Memory) (p : Plan) (text : String) :=
-  m.scan p text (observeWord m (p.width/16) p.slots.length) ⟨(m.base (p.width/16)).initial p [],[]⟩
+  m.scan p text (observeWord m p.slots.length) ⟨(m.base (p.width/16)).initial p [],[]⟩
 
 private theorem observed_eq (m p text) :
     Memory.intake m p text = (observed m p text).map ProposalTrace.proposal := by
   simp only [Memory.intake,observed,Memory.scan]
   split
   · rfl
-  · exact Intake.read_map ((m.base (p.width/16)).offer p.slots.length) ProposalTrace.proposal
-      (observeWord m (p.width/16) p.slots.length) (fun _ _ => rfl) _ _ _ _ _
+  · exact Intake.read_map (Overlay.offer p.slots.length) ProposalTrace.proposal
+      (observeWord m p.slots.length) (m.read (p.width/16)) (fun _ _ => rfl) _ _ _ _
       ⟨(m.base (p.width/16)).initial p [],[]⟩
 
 private def observe (p : Plan) (h : Snapshot) (m : Memory) (line : String) :

@@ -22,16 +22,25 @@ structure Intake (α : Type) where
 
 namespace Intake
 
-def read (push : Nat × Word → α → α) (before : Bank) (n : Nat) (compact : Bool) :
+def keep (word : Nat × Word) (_ : Option Word) (xs : Edits) := word :: xs
+
+private theorem one_token (before : Bank) (n i t) :
+    decodeAt (before i) n (i,t) = decodeToken before n (i,t) := rfl
+
+-- Give the consumer exactly the word that supplied the cache decision.
+-- Neither a miss nor a spelling-only edit needs another address lookup.
+def read (push : Nat × Word → Option Word → α → α) (before : Bank) (n : Nat) (compact : Bool) :
     List Nat → List String → α → Intake α
   | [], [], acc => ⟨acc,.complete⟩
   | [], _::_, acc => ⟨acc,.extra⟩
   | i::_, [], acc => ⟨acc,.short i⟩
   | i::ids, t::ts, acc =>
     if compact && !shortest t then ⟨acc,.leadingZero i⟩
-    else match decodeToken before n (i,t) with
+    else
+      let prior := before i
+      match decodeAt prior n (i,t) with
       | none => ⟨acc,.invalid i⟩
-      | some word => read push before n compact ids ts (push word acc)
+      | some word => read push before n compact ids ts (push word prior acc)
 
 def accepted (r : Intake α) : Option α :=
   if r.reason = .complete then some r.state else none
@@ -43,9 +52,10 @@ def map (f : α → β) (r : Intake α) : Intake β := ⟨f r.state,r.reason⟩
 
 -- The same streaming parser can retain either the full edit list for
 -- the specification or just the sparse proposal for execution.
-theorem read_map (push : Nat × Word → α → α) (project : β → α)
-    (record : Nat × Word → β → β) (step : ∀ e xs, push e (project xs) = project (record e xs))
-    (before n compact ids fields acc) :
+theorem read_map (push : Nat × Word → Option Word → α → α) (project : β → α)
+    (record : Nat × Word → Option Word → β → β) (before : Bank)
+    (step : ∀ e xs, push e (before e.1) (project xs) = project (record e (before e.1) xs))
+    (n compact ids fields acc) :
     read push before n compact ids fields (project acc) =
       (read record before n compact ids fields acc).map project := by
   induction ids generalizing acc fields with
@@ -57,14 +67,18 @@ theorem read_map (push : Nat × Word → α → α) (project : β → α)
       rw [read,read]
       split
       · rfl
+      simp only [one_token]
       cases decoded : decodeToken before n (i,t) with
       | none => rfl
-      | some w => exact (congrArg (read push before n compact ids ts) (step w acc)).trans (ih _ _)
+      | some w =>
+        have eq := step w acc
+        rw [decodeToken_id decoded] at eq
+        exact (congrArg (read push before n compact ids ts) eq).trans (ih _ _)
 
 -- Reordering the two admission guards leaves the accepted batch
 -- unchanged, but reveals which entries were decoded on a failure.
 private theorem acceptance (before n compact ids fields acc) :
-    (read List.cons before n compact ids fields acc).accepted =
+    (read Intake.keep before n compact ids fields acc).accepted =
       if (!compact || fields.all shortest) && fields.length == ids.length then
         ((ids.zip fields).mapM (decodeToken before n)).map (fun xs => xs.reverse ++ acc)
       else none := by
@@ -79,6 +93,7 @@ private theorem acceptance (before n compact ids fields acc) :
       · simp only [Bool.and_eq_true,Bool.not_eq_true'] at bad
         simp [bad,accepted]
       rw [if_neg bad]
+      simp only [one_token,keep]
       have valid : (!compact || shortest t && ts.all shortest) =
           (!compact || ts.all shortest) := by cases compact <;> simp_all
       cases hit : decodeToken before n (i,t) with
@@ -103,7 +118,7 @@ def Stops (before : Bank) (n : Nat) (compact : Bool) (ids : List Nat)
       cachedToken before (i,t) = none ∧ decodeToken before n (i,t) = none
 
 theorem cut (before n compact ids fields acc) :
-    let r := read List.cons before n compact ids fields acc
+    let r := read Intake.keep before n compact ids fields acc
     ∃ k ys, k ≤ ids.length ∧ k ≤ fields.length ∧
       (∀ e ∈ (ids.zip fields).take k, (compact && !shortest e.2) ≠ true) ∧
       ((ids.zip fields).take k).mapM (decodeToken before n) = some ys ∧
@@ -120,10 +135,11 @@ theorem cut (before n compact ids fields acc) :
       · rw [if_pos bad]
         exact ⟨0,[],Nat.zero_le _,Nat.zero_le _,by simp,rfl,rfl,rfl,t,rfl,bad⟩
       rw [if_neg bad]
+      simp only [one_token,keep]
       cases got : decodeToken before n (i,t) with
       | none =>
         have miss : cachedToken before (i,t) = none := by
-          unfold decodeToken at got
+          unfold decodeToken decodeAt at got
           split at got
           · assumption
           · contradiction
@@ -136,7 +152,7 @@ theorem cut (before n compact ids fields acc) :
         · simpa using values
 
 private theorem accepted_tokens (p : Plan) (before n compact ds fields) :
-    (read List.cons before n compact (supplied (Boundary.mask p.slots ds)) fields []).accepted =
+    (read Intake.keep before n compact (supplied (Boundary.mask p.slots ds)) fields []).accepted =
       (do guard (!compact || fields.all shortest)
           cachedBatch p n before ds fields) := by
   let ids := supplied (Boundary.mask p.slots ds)
@@ -157,8 +173,7 @@ def Memory.base (m : Memory) (n : Nat) : Reader := ⟨!m.1.isEmpty,m.read n⟩
 
 -- A fresh word appends immediately. A new spelling with unchanged
 -- digits queues just its declaration and text. A hit leaves no entry.
-def Reader.offer (r : Reader) (count : Nat) (e : Nat × Word) (s : Overlay) :=
-  let old := r.read e.1
+def Overlay.offer (count : Nat) (e : Nat × Word) (old : Option Word) (s : Overlay) :=
   if old.map Word.digits = some e.2.digits then
     if e.2.token != "" && old.any (fun w => w.token != e.2.token) then
       {s with deferred := origin e :: s.deferred}
@@ -166,19 +181,19 @@ def Reader.offer (r : Reader) (count : Nat) (e : Nat × Word) (s : Overlay) :=
   else {s with index := s.index.put count e.1 e.2}
 
 theorem Reader.offer_eq (r : Reader) (p : Plan) (e xs) :
-    r.offer p.slots.length e (r.initial p xs) = r.initial p (e::xs) := by
+    Overlay.offer p.slots.length e (r.read e.1) (r.initial p xs) = r.initial p (e::xs) := by
   obtain ⟨i,w⟩ := e
   cases previous : r.read i with
   | none =>
-    simp [offer,initial,spelling,edits,changed,contents,previous,Index.build]
+    simp [Overlay.offer,initial,spelling,edits,changed,contents,previous,Index.build]
   | some old =>
     by_cases same : old.digits = w.digits
     · by_cases edit : (w.token != "" && old.token != w.token) = true <;>
-        simp [offer,initial,spelling,edits,changed,contents,previous,same,edit]
-    · simp [offer,initial,spelling,edits,changed,contents,previous,same,Index.build]
+        simp [Overlay.offer,initial,spelling,edits,changed,contents,previous,same,edit]
+    · simp [Overlay.offer,initial,spelling,edits,changed,contents,previous,same,Index.build]
 
 def Memory.scan (m : Memory) (p : Plan) (text : String)
-    (push : Nat × Word → α → α) (start : α) :=
+    (push : Nat × Word → Option Word → α → α) (start : α) :=
   let mode := RecordText.compact text
   let n := p.width/16
   match RecordText.tokens mode text with
@@ -187,18 +202,19 @@ def Memory.scan (m : Memory) (p : Plan) (text : String)
 
 -- Only the specification keeps every supplied word.
 def Memory.recorded (m : Memory) (p : Plan) (text : String) :=
-  m.scan p text List.cons []
+  m.scan p text Intake.keep []
 
 def Memory.intake (m : Memory) (p : Plan) (text : String) :=
   let r := m.base (p.width/16)
-  m.scan p text (r.offer p.slots.length) (r.initial p [])
+  m.scan p text (Overlay.offer p.slots.length) (r.initial p [])
 
 theorem Memory.intake_eq (m : Memory) (p text) :
     m.intake p text = (m.recorded p text).map ((m.base (p.width/16)).initial p) := by
   simp only [intake,recorded,scan]
   split
   · rfl
-  · exact Intake.read_map _ _ List.cons (Reader.offer_eq (m.base (p.width/16)) p) _ _ _ _ _ _
+  · exact Intake.read_map _ _ Intake.keep (m.read (p.width/16))
+      (Reader.offer_eq (m.base (p.width/16)) p) _ _ _ _ _
 
 def Intake.traverse (r : Intake Overlay) (m : Memory) (p : Plan) (text : String) :=
   let n := p.width/16

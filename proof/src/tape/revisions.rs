@@ -22,9 +22,13 @@ impl<T> Words<T> {
         (i != NONE).then_some(usize::from(i))
     }
 
+    fn at_slot(&self, slot: usize, width: usize) -> &[u64] {
+        let offset = slot * width;
+        &self.digits[offset..offset + width]
+    }
+
     fn word(&self, id: usize, width: usize) -> Option<&[u64]> {
-        let offset = self.slot(id)? * width;
-        Some(&self.digits[offset..offset + width])
+        Some(self.at_slot(self.slot(id)?, width))
     }
 }
 
@@ -236,7 +240,7 @@ impl RevisionProver<'_> {
             parsed += 1;
             observe(Event::Parsed(id));
             if let Some(i) = old {
-                if self.previous.word(id, limbs) == Some(word) {
+                if self.previous.at_slot(i, limbs) == word {
                     // The new spelling is valid but all numeric reads
                     // still agree. Defer ownership until publication.
                     spellings.push((i, token));

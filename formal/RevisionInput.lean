@@ -24,13 +24,27 @@ def beginBatch (p : Plan) (n : Nat) (ds : List Def) (fields : List String) :=
 
 -- A token hit supplies the word from this declaration, including
 -- its original spelling. Generated words have no reusable spelling.
-def cachedToken (before : Bank) (e : Nat × String) : Option Word :=
-  (before e.1).filter fun w => e.2 != "" && e.2 == w.token
+def matchingToken (old : Option Word) (t : String) :=
+  old.filter fun w => t != "" && t == w.token
 
-def decodeToken (before : Bank) (n : Nat) (e : Nat × String) :=
-  match cachedToken before e with
+def cachedToken (before : Bank) (e : Nat × String) := matchingToken (before e.1) e.2
+
+def decodeAt (old : Option Word) (n : Nat) (e : Nat × String) :=
+  match matchingToken old e.2 with
   | none => token n e
   | some w => some (e.1,w)
+
+def decodeToken (before : Bank) (n : Nat) (e : Nat × String) := decodeAt (before e.1) n e
+
+theorem decodeToken_id {before n i t word} (read : decodeToken before n (i,t) = some word) :
+    word.1 = i := by
+  unfold decodeToken decodeAt at read
+  split at read
+  · obtain ⟨_,_,same⟩ := Option.bind_eq_some_iff.mp read
+    cases same
+    rfl
+  · cases read
+    rfl
 
 def cachedBatch (p : Plan) (n : Nat) (before : Bank) (ds : List Def) (fields : List String) :=
   collectWords p ds fields (decodeToken before n)
@@ -38,7 +52,7 @@ def cachedBatch (p : Plan) (n : Nat) (before : Bank) (ds : List Def) (fields : L
 private theorem Session.decode_eq {p n h} (prior : Session p n h) :
     decodeToken (packed p h).read n = token n := by
   funext e
-  unfold decodeToken
+  unfold decodeToken decodeAt
   split
   · rfl
   · next w hit =>
