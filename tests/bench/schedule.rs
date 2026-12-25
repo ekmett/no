@@ -14,16 +14,32 @@ struct Snapshot {
 }
 
 fn observed(source: &str, entry: &str) -> Result<Snapshot, String> {
-    snapshot(source, entry, None)
+    snapshot(source, entry, Stage::Checked(None))
 }
 
-fn snapshot(source: &str, entry: &str, proof: Option<&str>) -> Result<Snapshot, String> {
+enum Stage<'a> {
+    Goal,
+    Checked(Option<&'a str>),
+}
+
+fn snapshot(source: &str, entry: &str, at: Stage<'_>) -> Result<Snapshot, String> {
     let (checked, calls) = crate::lf::modes::descent::capture(|| {
-        Modules::default()
-            .checked(1_000_000)?
-            .projection(source, proof)
+        let modules = Modules::default();
+        let imports = modules.checked(1_000_000)?;
+        if let Stage::Checked(proof) = at {
+            let (parser, k) = imports.projection(source, proof)?;
+            return Ok((parser, k, None));
+        }
+        // The goal is available before discovery or replay supplies any proof.
+        let (mut parser, mut k) = imports.enter(source)?;
+        while !parser.peek().is_empty() {
+            if let super::Declaration::Await(b) = parser.start(&mut k)? {
+                return Ok((parser, k, Some(b)));
+            }
+        }
+        Err("missing binding".to_owned())
     });
-    let (parser, mut k) = checked?;
+    let (parser, mut k, binding) = checked?;
     let name = parser.resolved(entry.to_owned())?;
     let family = k.lookup(&name)?;
     let group = k.descent_group(family).ok_or("missing descent group")?;
@@ -76,8 +92,9 @@ fn snapshot(source: &str, entry: &str, proof: Option<&str>) -> Result<Snapshot, 
         call.write(&k, group, &mut header);
     }
 
-    let query = match parser.program.queries.as_slice() {
-        [q] if q.setup.is_empty() => Some(format!(
+    let query = match (binding, parser.program.queries.as_slice()) {
+        (Some(b), _) => Some(format!("choose {} {}", b.name, graph.root(&mut k, b.ty)?)),
+        (None, [q]) if q.setup.is_empty() => Some(format!(
             "query {}",
             crate::anf::term(q.pattern(), q.root, k.pool())
         )),
@@ -362,8 +379,21 @@ fn checked_schedules() -> Result<(), String> {
         rows
     }
     assert_eq!(annotations(cases.last().unwrap()), annotations(&missing));
+    // Ask for the ordered result of a repeated-block goal, with an
+    // second leaf rule returning the same answer at both recursive calls.
+    let open = overlap(false);
+    let pending = snapshot(&open, "mirror", Stage::Goal)?;
+    write!(
+        input,
+        "{}\n{}\n{}\n",
+        pending.query.unwrap(),
+        pending.frozen,
+        pending.plan
+    )
+    .unwrap();
     let text = lean(&input, false);
-    let proofs: Vec<_> = text.lines().collect();
+    let mut proofs: Vec<_> = text.lines().collect();
+    let assignment = proofs.pop().unwrap();
     assert_eq!(proofs.len(), sources.len());
     let mut graphs = Vec::new();
     for ((src, _), proof) in sources.into_iter().zip(&proofs) {
@@ -410,18 +440,39 @@ fn checked_schedules() -> Result<(), String> {
     let later = compile(&same, &proofs[0].replace("echoRed", "echoLater"))?;
     assert_ne!(&later, duplicate_dag);
     pair("no", duplicate, &duplicate.plan, &later);
-    continuations(&mut replay)?;
+    continuations(&mut replay, &open, assignment)?;
     assert!(lean(&replay, true).is_empty());
     Ok(())
 }
 
+fn swap() -> String {
+    include_str!("../../examples/typed-mirror.no").to_owned()
+        + "
+        %synth swap : pi (0 x : tm) (1 d : of x base)
+          (0 y : tm) (1 e : of y (arr base base))
+          (1 k : mirror (node (leaf d) (leaf e)) (node (leaf e) (leaf d)) -> tree -o tree).
+          tree."
+}
+
+fn overlap(reversed: bool) -> String {
+    let source = swap();
+    let rule = source.lines().find(|s| s.starts_with("mirLeaf :")).unwrap();
+    let other = rule.replace("mirLeaf", "altLeaf");
+    let both = if reversed {
+        format!("{other}\n{rule}")
+    } else {
+        format!("{rule}\n{other}")
+    };
+    source.replace(rule, &both)
+}
+
 // Every submitted graph is a legal LF proof. In the crossed cases the
 // continuation receives a different live value of the very same type.
-fn continuations(input: &mut String) -> Result<(), String> {
+fn continuations(input: &mut String, open: &str, assignment: &str) -> Result<(), String> {
     let mut case =
         |expected: &str, src: &str, family: &str, name: &str, proof: &str| -> Result<(), String> {
             let graph = compile(src, proof)?;
-            let checked = snapshot(src, family, Some(&graph))?;
+            let checked = snapshot(src, family, Stage::Checked(Some(&graph)))?;
             write!(
                 input,
                 "{expected}\n{}\n{}\n{name}\n\n{graph}\n",
@@ -458,14 +509,23 @@ fn continuations(input: &mut String) -> Result<(), String> {
         "%block owns",
         "also : {0 t : token} -> tag (wrap t) (mark t).\n%block owns",
     );
-    case("open", &late, "tag", "take", &mark.replace("make", "also"))?;
+    case("later", &late, "tag", "take", &mark.replace("make", "also"))?;
+    case("open", open, "mirror", "swap", assignment)?;
+    let changed = assignment.replacen("mirLeaf ", "altLeaf ", 1);
+    assert_ne!(changed, assignment);
+    case("later", open, "mirror", "swap", &changed)?;
+    // Reordering the two declarations now requires the other rule at both leaves.
+    let reverse = overlap(true);
+    case("later", &reverse, "mirror", "swap", assignment)?;
+    case(
+        "open",
+        &reverse,
+        "mirror",
+        "swap",
+        &assignment.replace("mirLeaf ", "altLeaf "),
+    )?;
 
-    let source = include_str!("../../examples/typed-mirror.no").to_owned()
-        + "
-        %synth swap : pi (0 x : tm) (1 d : of x base)
-          (0 y : tm) (1 e : of y (arr base base))
-          (1 k : mirror (node (leaf d) (leaf e)) (node (leaf e) (leaf d)) -> tree -o tree).
-          tree.";
+    let source = swap();
     let proof = "swap = x d y e k =>
         k (mirNode {(leaf d)} {(leaf e)} {(leaf d)} {(leaf e)}
            (mirLeaf {x} {base} {d}) (mirLeaf {y} {arr base base} {e}))

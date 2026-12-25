@@ -1,6 +1,5 @@
 import ScheduleDescent
-import OpenContinuation
-import AmbientWorld
+import OrderedContinuation
 
 /- The differential checks run first against the whole frozen source.
    Rust compiles the requested certificates against the actual queries.
@@ -158,6 +157,33 @@ private def bindingCase (tag : String) (metadata headers : List String)
   let live := Data.Live.execute d ctx [true,true,true]
   return live pair == live swapped && live pair == (if tag == "bind" then some [1] else none)
 
+-- These fresh names exist only to submit the returned rule tree to
+-- the LF compiler. Graph replay compares the original lexical slots.
+private def localNames : No.RuleTree.Term → No.RuleTree.Term
+  | .app name args =>
+    let label := if name.startsWith "var " then "slot" ++ name.drop 4 else name
+    .app label (args.map (fun a => (a.1,localNames a.2)))
+decreasing_by
+  rename_i h
+  have smaller := List.sizeOf_lt_of_mem h
+  cases a
+  simp at smaller ⊢
+  omega
+
+private def issueOpen (d : Data.Checked) (graph name index : String) : Option String := do
+  let rows ← No.EventText.tableBody "NO-LF-1" graph 1048576
+  let (ctx,x,y) ← Data.Live.goalAt d rows (← No.EventText.number index)
+  let [p] := d.group.members | failure
+  guard (uniform d && admits d ctx p && typed d ctx p.family x y)
+  let w ← choose d ctx x
+  guard (reopen d w.value = y)
+  let answer ← Data.Live.object d (reopen d w.value)
+  let names := (List.range (ctx.length+1)).reverse.map fun i => s!"slot{i}"
+  guard (names.all fun n => !((Source.required d).contains n))
+  let term := localNames (.app "slot0" [(false,w.proof),(false,answer)])
+  return name ++ " = " ++ String.intercalate " " names ++ " => " ++
+    No.RuleTree.Replay.render term ++ "."
+
 def main (args : List String) : IO Unit := do
   let data ← (← IO.getStdin).readToEnd
   let entries := data.trim.splitOn "\n\n"
@@ -168,7 +194,15 @@ def main (args : List String) : IO Unit := do
     let expect :: header := entries[n*i]!.splitOn "\n" | throw (IO.userError "missing source")
     let graph := entries[n*i+1]! ++ "\n"
     let plan := entries[n*i+2]!
-    if ["open","crossed","outside"].contains expect then
+    if let ["choose",name,index] := expect.splitOn " " then
+      let (metadata,tail) := header.span fun row => !row.startsWith "block "
+      let (blocks,_) := tail.span (·.startsWith "block ")
+      let some d := Data.Live.check metadata blocks graph plan
+        | throw (IO.userError "unlinked open schedule")
+      let some text := issueOpen d graph name index | throw (IO.userError "no ordered witness")
+      IO.println text
+      continue
+    if ["open","later","crossed","outside"].contains expect then
       let (metadata,tail) := header.span fun row => !row.startsWith "block "
       let (blocks,_) := tail.span (·.startsWith "block ")
       let name := entries[n*i+3]!
@@ -182,10 +216,16 @@ def main (args : List String) : IO Unit := do
         unless (Data.Live.proposal d body.reverse footer).isSome do
           throw (IO.userError "crossed graph failed before comparing the continuation")
       let hit := Data.Live.checkOpen metadata blocks graph plan name dag
-      if let some (a,_) := hit then
+      if let some (a,t) := hit then
         unless uniform d && covers d a.ctx do
           throw (IO.userError "unexpected uncovered payload in open execution")
-      unless hit.isSome == (expect == "open") do
+        if expect == "later" then
+          let some w := choose d a.ctx a.input | throw (IO.userError "no earlier witness")
+          unless reopen d w.value == a.answer do
+            throw (IO.userError "later witness changed the answer")
+        unless (selected d a t).isSome == (expect == "open") do
+          throw (IO.userError s!"wrong clause priority at {i} ({expect})")
+      unless hit.isSome == (expect == "open" || expect == "later") do
         throw (IO.userError s!"open execution mismatch at {i} ({expect})")
       continue
     let typed := ["bind","bind-many","unknown","bind-reusable","stale-block"].contains expect

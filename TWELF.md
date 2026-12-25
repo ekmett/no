@@ -970,6 +970,26 @@ checks the whole LF binding and the canonical graph. This is a check on
 a supplied derivation. A later eligible clause is allowed, and the result
 does not imply first-match search or coverage of open inputs.
 
+### Replaying the first open answer
+
+A proof can have the right answer while using a later clause.
+[AmbientOrder.lean](formal/AmbientOrder.lean) runs the ordinary bounded
+interpreter on the input with temporary constants for the local slots.
+On success, `chosen` reopens its exact rule tree. Every recursive call
+still uses the first matching clause. Any match for an earlier clause
+would close to a match for that same clause in the run.
+
+[OrderedContinuation.lean](formal/OrderedContinuation.lean) compares
+this selection against a supplied open execution. `reified` ties the
+selected proof and answer to the two argument positions of `k`.
+The full comparison projects the checked goal before a proof exists,
+then asks Rust to compile and replay the generated assignment. In
+[typed mirror](examples/typed-mirror.no) with two copies of the leaf
+rule, substituting the second rule under one child of `mirNode` leaves
+the answer unchanged. The ordinary open check succeeds. The ordered
+check requires the first rule at both children, even after swapping the
+declarations. This extra comparison is confined to the full law tests.
+
 ### Indexed answers as inputs
 
 In [lamp echo](examples/lamp-echo.no), `echoStep` calls `pulse x p y`

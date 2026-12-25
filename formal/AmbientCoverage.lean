@@ -40,7 +40,7 @@ theorem covered {d ctx} (ok : covers d ctx) : Covered d ctx := by
 theorem terminates {d ctx} (ok : covers d ctx) : WellFounded d.group.Calls :=
   Group.terminates (Group.ordered_of_coverage (covered ok).steps)
 
-private theorem requests {d xs} (ok : ∀ p ∈ xs, prior d p) (s : Sub) :
+theorem requests {d xs} (ok : ∀ p ∈ xs, prior d p) (s : Sub) :
     (request s xs).map (reopen d) = request (reopen d ∘ s) xs := by
   rw [request,request,List.map_map]
   exact List.map_congr_left fun x h => commute (ok _ h) s

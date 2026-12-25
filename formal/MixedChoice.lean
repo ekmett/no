@@ -41,13 +41,17 @@ theorem Valid.return_bound (ok : Valid d) {r : Clause} {c : Call}
   have checked := coversBy.calls (ok.coverage member).pass clause
   exact fun i hit => bounded (d.roles _ member _ clause) i (returned checked c call i hit)
 
-theorem Valid.head_bound (ok : Valid d) (member : q ∈ d.group.members) :
+theorem head_bound (member : q ∈ d.group.members) (ok : CoverageAt d.group.dispatch q.toPlan) :
     ∀ r ∈ q.clauses, ∀ i ∈ learn r.inputs, i < 4096 := by
   intro r clause i seen
-  have test := coversBy.rule (ok.coverage member).pass clause
+  have test := coversBy.rule ok.pass clause
   simp only [validBy,headFits,Bool.and_eq_true] at test
   exact bounded (d.roles _ member _ clause) i
     (List.contains_iff.mp (List.all_eq_true.mp test.1.1.2 i (List.mem_append_left _ seen)))
+
+theorem Valid.head_bound (ok : Valid d) (member : q ∈ d.group.members) :
+    ∀ r ∈ q.clauses, ∀ i ∈ learn r.inputs, i < 4096 :=
+  Data.head_bound member (ok.coverage member)
 
 theorem Valid.first (ok : Valid d) {xs : Row} (member : q ∈ d.group.members)
     (inputs : arguments d.sig (d.family q.family).params xs) :

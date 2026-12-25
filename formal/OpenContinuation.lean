@@ -16,17 +16,20 @@ private def payload (n depth : Nat) : Raw → Option P
   | .app f x => return .app (← payload n depth f) (← payload n depth x)
   | _ => none
 
-private def peel (seen : List (Kernel.Grade × Raw)) : Raw → Raw → Option Frame
-  | .pi .one (.pi .many (.app (.app _ x) y) (.pi .one _ _)) _,
-    .lam (.app (.app (.var 0) proof) _) => do
+private def peel (seen : List (Kernel.Grade × Raw)) : Raw → Option (Context × P × P)
+  | .pi .one (.pi .many (.app (.app _ x) y) (.pi .one _ _)) _ => do
       let n := seen.length
       let ctx ← seen.zipIdx.mapM fun ((q,t),i) => do return (q,← payload n (n-1-i) t)
-      return ⟨ctx,← payload n n x,← payload n n y,← payload n (n+1) proof⟩
-  | .pi q a b, .lam e => peel ((q,a)::seen) b e
+      return (ctx,← payload n n x,← payload n n y)
+  | .pi q a b => peel ((q,a)::seen) b
+  | _ => none
+
+private def supplied (n : Nat) : Nat → Raw → Option P
+  | 0,.lam (.app (.app (.var 0) proof) _) => payload n (n+1) proof
+  | i+1,.lam e => supplied n i e
   | _,_ => none
 
-private def recover (d : Checked) (g : Source.Rows) (footer : String) : Option Frame := do
-  let ["bind",_,ty,term] := footer.splitOn " " | failure
+private def decode (d : Checked) (g : Source.Rows) : Option (Array Explicit.Entry) := do
   let names := Source.required d
   let mut nodes : Array Explicit.Entry := #[]
   for row in g do
@@ -40,9 +43,21 @@ private def recover (d : Checked) (g : Source.Rows) (footer : String) : Option F
       | [] => failure
     guard (nodes.size < 16384 ∧ node.size ≤ 32768 ∧ node.depth ≤ 256)
     nodes := nodes.push node
+  return nodes
+
+-- Propose an input from the checked goal alone. The cursor still
+-- checks the full type and the supplied term on replay.
+def goalAt (d : Checked) (g : Source.Rows) (i : Nat) : Option (Context × P × P) := do
+  let nodes ← decode d g
+  peel [] (← nodes[i]?).raw
+
+private def recover (d : Checked) (g : Source.Rows) (footer : String) : Option Frame := do
+  let ["bind",_,ty,term] := footer.splitOn " " | failure
+  let nodes ← decode d g
   let a ← nodes[← EventText.number ty]?
   let b ← nodes[← EventText.number term]?
-  peel [] a.raw b.raw
+  let (ctx,x,y) ← peel [] a.raw
+  return ⟨ctx,x,y,← supplied ctx.length ctx.length b.raw⟩
 
 def full (a : Frame) : Usage.Env :=
   List.replicate (Levels.keys (a.ctx.map Prod.fst)).length true
