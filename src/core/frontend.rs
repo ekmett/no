@@ -534,6 +534,28 @@ impl Frame<'_> {
         self.nodes.truncate(mark);
         ListIndex::Unsupported
     }
+    // The parser builds a flat literal as a chain of (::) applications.
+    // Lower heads in source order and build cells from the tail up, so
+    // variable sharing and ANF numbering match ordinary nested lowering.
+    fn literal(&mut self, k: &Kernel, first: Id, mut tail: Id) -> Option<Id> {
+        let mut heads = vec![self.lower(k, first)?];
+        while let Node::App(cell, rest) = k.node(tail) {
+            let Node::App(cons, head) = k.node(cell) else {
+                break;
+            };
+            if k.spelling(cons) != Some("::") {
+                break;
+            }
+            heads.push(self.lower(k, head)?);
+            tail = rest;
+        }
+        let mut result = self.lower(k, tail)?;
+        for head in heads.into_iter().rev() {
+            result = self.put(Term::Cons(ListIndex::Inferred, head, result));
+        }
+        Some(result)
+    }
+
     fn lower(&mut self, k: &Kernel, mut t: Id) -> Option<Id> {
         // Only checked LF operations carry resolved constant IDs. Search
         // symbols retain their ordinary first-order interpretation.
@@ -570,6 +592,11 @@ impl Frame<'_> {
                 return Some(self.put(Term::Cons(ty, h, tail)));
             }
         }
+        if let [head, tail] = args[..] {
+            if k.spelling(t) == Some("::") {
+                return self.literal(k, head, tail);
+            }
+        }
         for x in &mut args {
             *x = self.lower(k, *x)?;
         }
@@ -598,13 +625,6 @@ impl Frame<'_> {
                     let name = match s {
                         "[]" if args.is_empty() => {
                             return Some(self.put(Term::Nil(ListIndex::Inferred)))
-                        }
-                        "::" if args.len() == 2 => {
-                            return Some(self.put(Term::Cons(
-                                ListIndex::Inferred,
-                                args[0],
-                                args[1],
-                            )))
                         }
                         _ => builtin::resolve(k, s),
                     };
