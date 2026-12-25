@@ -1067,21 +1067,42 @@ fn object_handlers(input: &mut String) -> Result<(), String> {
         )?;
     }
 
-    // Specialization at a type argument would require resolving t.
-    // Keep the application pending even when the actual t is a.
-    let polymorphic =
-        |ctor: &str| format!("x => box_case {{a}} {{0}} ({ctor} (id a x)) <u => l u, u => r u>");
-    probe(
-        input,
-        "a : type. id : pi (0 t : type). t -o t. l : a -o a. r : a -o a.
-         %data box : nat -> type where
-           left : a -o box 0. right : a -o box 0.
-         %end.",
-        "a -o a",
-        &polymorphic("left"),
-        "x => l (id a x)",
-        &[Handler(Stage::Opaque, &polymorphic("right"))],
-    )?;
+    // Every actual result is a. Accept substitution only when the
+    // declaration already fixes that shape independently of its formals.
+    let mut specialize = |decl: &str, field: &str, stage| {
+        let call = |ctor: &str| {
+            format!("x => box_case {{a}} {{0}} ({ctor} ({field})) <u => l u, u => r u>")
+        };
+        probe(
+            input,
+            &format!(
+                "a : type. {decl}. l : a -o a. r : a -o a.
+                 %data box : nat -> type where
+                   left : a -o box 0. right : a -o box 0.
+                 %end."
+            ),
+            "a -o a",
+            &call("left"),
+            &format!("x => l ({field})"),
+            &[Handler(stage, &call("right"))],
+        )
+    };
+    specialize("id : pi (0 t : type). t -o t", "id a x", Stage::Opaque)?;
+    specialize("pack : pi (0 t : type). t -o a", "pack a x", Stage::Beta)?;
+
+    // Only the first projection depends on the erased type or motive.
+    // The dependence on t survives crossing the second type binder.
+    for (decl, value) in [
+        ("pick : pi (0 t : type) (1 x : a). t & a", "pick a x"),
+        (
+            "pick : pi (0 p : nat -> type) (1 x : a). p 0 & a",
+            "pick (i => a) x",
+        ),
+        ("pick : pi (0 t u : type). u -o (t & a)", "pick a a x"),
+    ] {
+        specialize(decl, &format!("fst ({value})"), Stage::Opaque)?;
+        specialize(decl, &format!("snd ({value})"), Stage::Beta)?;
+    }
 
     // Only the right branch supplies a result shape for cases.
     // The second field reuses the left identity lambda on its own.

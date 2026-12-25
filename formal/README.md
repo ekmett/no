@@ -975,8 +975,16 @@ information unchanged.
 For `f : nat -> (nat & (a -o a))`, `(snd (f n)) x` has an object
 result when `a` is an opaque sort. The mirror projection `fst (f n)`
 has natural type but no arithmetic reading, so it stays pending.
-An erased type or motive application can change the result shape and
-currently leaves it unknown.
+
+Erased parameters leave some result shapes known. For
+`pack : pi (0 t : type). a -o (t & a)`, the shape of
+`snd (pack a x)` depends only on `a` in the caller's scope. The shape
+of `fst (pack a x)` depends on the erased argument `t`, so the
+observer leaves it pending even though this call happens to pass
+`a` for `t`. The two projections behave the same way with
+`p 0 & a` under an erased motive `p`. `shape_type` and
+`shape_motive` prove that any concrete specialization agrees with
+the known parts of the shape, including under nested binders.
 
 The second check excludes type and motive interpretations.
 [GraphOperand.lean](GraphOperand.lean) recovers the exact raw type
@@ -1000,9 +1008,9 @@ application. The result checks in the original indexed signature with
 the same resource run. This does not imply that the event emitter can
 infer the type of an isolated result after it has lost annotations.
 
-Tracking the effect of erased type and motive applications on result
-shapes, reaching constructors through beta or unfolding, and refinement
-of the full Rust evaluators remain open.
+Using the supplied type or motive to resolve a dependent result
+shape, consuming erased type and motive fields, and reaching
+constructors through beta or unfolding remain open.
 
 `NO-EVENTS-2` records the public type in a single `goal` row. The
 [event checker](IndexEvents.lean) resolves each variable against its
@@ -3186,7 +3194,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.Graph.demandStep_iff](Scrutinee.lean) | A checked traversal agrees in both directions with registered contractions under lambdas, nested subjects and selected operator or constructor prefixes. | [Demand routes](DemandSpec.lean) |
 | [No.EventText.linked_under](CaseOpen.lean) and [witnessed_under](CaseReduct.lean) | The input check derives typing and equal resource runs through the enclosing eliminations and lambda prefix. | [Actual Rust method selection](../tests/bench/method.rs) |
 | [No.EventText.linked_demand, observed_demand and Demanded.composed](ProjectedOpen.lean) | The input types both the call reached through subject projections and its immediate method. Both preserve the resource run. Each recursive call gets the same algebra at its own child indices. | [Case and induction comparisons](../tests/bench/method.rs) |
-| [No.EventText.MixedReduct.View.shape_ok and object_role](ObjectField.lean) | The projected shape of a checked operand rules out a natural result. Exact raw expansion distinguishes terms from shared type and motive syntax. | [Field and projection probes](../tests/bench/method.rs) |
+| [No.EventText.MixedReduct.View.shape_ok and object_role](ObjectField.lean) | A known object shape excludes natural results. [Erased specialization](MethodShape.lean) preserves every known component. Exact raw expansion distinguishes terms from shared type and motive syntax. | [Field and projection probes](../tests/bench/method.rs) |
 | [No.EventText.observed_selection and observed_beta](MethodSelection.lean) | The original link checks the selected handler with unchanged operands and resource run. Core handles a visible lambda for each field. Indexed beta consumes the recognized natural and object fields and retains later arguments and caller frames. | [Handler traces](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |

@@ -2,99 +2,11 @@ import MethodShape
 import MixedContext
 
 /- Classify a handler operand in the caller's lexical and global
-   environment. Keep precisely the information about its type that
-   survives renaming, conversion and arithmetic instantiation. -/
+   environment. An erased argument can change the result shape at
+   a bound variable. Keep the known parts of the codomain. -/
 namespace No.EventText.MixedReduct
 open Index IndexEvents
 open Explicit (Raw)
-
--- The object answer means any non-natural type. A known function or
--- product contains more information. The unknown answer proves nothing.
-inductive Shape.Approximates : Shape → Shape → Prop
-  | unknown : Approximates .unknown t
-  | object : t ≠ .nat → Approximates .object t
-  | nat : Approximates .nat .nat
-  | fn : Approximates x y → Approximates (.fn x) (.fn y)
-  | both : Approximates a x → Approximates b y → Approximates (.both a b) (.both x y)
-
-namespace Shape
-
-def result : Shape → Shape
-  | .fn t => t
-  | _ => .unknown
-
-def arm (side : Bool) : Shape → Shape
-  | .both l r => if side then l else r
-  | _ => .unknown
-
-def knownObject : Shape → Bool
-  | .object | .fn _ | .both .. => true
-  | _ => false
-
-private theorem exact_shape (x : Shape) : x.Approximates x := by
-  induction x with
-  | unknown => exact .unknown
-  | nat => exact .nat
-  | object => exact .object (by decide)
-  | fn _ ih => exact .fn ih
-  | both _ _ l r => exact .both l r
-
-private theorem result_ok {x y : Shape} (h : x.Approximates (.fn y)) :
-    x.result.Approximates y := by
-  cases h with
-  | fn body => exact body
-  | _ => exact .unknown
-
-private theorem erased {x : Shape} (h : x.Approximates .object) (y) :
-    x.result.Approximates y := by
-  cases h <;> exact .unknown
-
-private theorem arm_ok {x a b : Shape} (h : x.Approximates (.both a b)) (side) :
-    (x.arm side).Approximates (if side then a else b) := by
-  cases h with
-  | both left right => cases side <;> assumption
-  | _ => exact .unknown
-
-theorem excludes_nat {x y : Shape} (h : x.Approximates y) (yes : x.knownObject) : y ≠ .nat := by
-  cases h <;> simp_all [knownObject]
-
--- Both branches check at the same result. Combine the information
--- each retains, including complementary projections of a product.
-def merge : Shape → Shape → Shape
-  | .unknown,t | t,.unknown => t
-  | .object,t | t,.object => t
-  | .nat,.nat => .nat
-  | .fn t,.fn u => .fn (merge t u)
-  | .both t u,.both v w => .both (merge t v) (merge u w)
-  | _,_ => .unknown
-
-theorem merge_comm (s t : Shape) : merge s t = merge t s := by
-  induction s generalizing t <;> cases t <;> simp_all [merge]
-
-private theorem merge_ok {s t r : Shape} (left : s.Approximates r)
-    (right : t.Approximates r) : (merge s t).Approximates r := by
-  induction left generalizing t with
-  | unknown => cases t <;> exact right
-  | object valid =>
-    cases right with
-    | unknown => exact .object valid
-    | object proper => exact .object proper
-    | nat => exact .nat
-    | fn h => exact .fn h
-    | both l r => exact .both l r
-  | nat =>
-    cases right with
-    | unknown | object | nat => exact .nat
-  | fn h ih =>
-    cases right with
-    | unknown | object => exact .fn h
-    | fn r => exact .fn (ih r)
-  | both l r ih ik =>
-    cases right with
-    | unknown | object => exact .both l r
-    | both a b => exact .both (ih a) (ik b)
-
-end Shape
 
 def inferShape (env : Layout) : Raw → Shape
   | .var i =>
@@ -107,7 +19,8 @@ def inferShape (env : Layout) : Raw → Shape
   | .pair a b => .both (inferShape env a) (inferShape env b)
   | .proj side t => (inferShape env t).arm side
   | .cases _ l r => Shape.merge (inferShape env l).result (inferShape env r).result
-  | .lam _ | .inj .. => .object
+  | .lam _ => .fn .unknown
+  | .inj .. => .object
   | _ => .unknown
 
 private theorem shape_index {ks x v} (slots : List Shape) (read : readIx ks x = some v) :
@@ -136,7 +49,7 @@ theorem View.shape_ok {ks t e Γ a} (view : View ks t e) (ok : Index.check Γ a 
     exact .unknown
   | lam | intro | introTy | introMotive =>
     cases a <;> simp [Index.check] at ok
-    all_goals exact .object (by simp [shape])
+    all_goals exact .fn .unknown
   | app _ _ fn _ =>
     simp only [Index.check,Bool.and_eq_true] at ok
     have f := fn ok.1
@@ -148,11 +61,13 @@ theorem View.shape_ok {ks t e Γ a} (view : View ks t e) (ok : Index.check Γ a 
     rw [shape_normal,shape_inst]
     exact Shape.result_ok (fn c)
   | atTy _ fn =>
-    simp only [Index.check,Bool.and_eq_true] at ok
-    exact Shape.erased (fn ok.2) _
+    simp only [Index.check,Bool.and_eq_true,decide_eq_true_eq] at ok
+    rw [ok.1,shape_normal]
+    exact (Shape.result_ok (fn ok.2)).trans (shape_type ..)
   | atMotive _ fn =>
-    simp only [Index.check,Bool.and_eq_true] at ok
-    exact Shape.erased (fn ok.2) _
+    simp only [Index.check,Bool.and_eq_true,decide_eq_true_eq] at ok
+    rw [ok.1.1,shape_normal]
+    exact (Shape.result_ok (fn ok.2)).trans (shape_motive ..)
   | pair _ _ left right =>
     cases a <;> simp [Index.check] at ok
     exact .both (left ok.1) (right ok.2)
@@ -165,7 +80,7 @@ theorem View.shape_ok {ks t e Γ a} (view : View ks t e) (ok : Index.check Γ a 
   | inl | inr =>
     simp only [Index.check] at ok
     split at ok <;> try contradiction
-    exact .object (by simp [shape])
+    exact .object
   | cases _ _ _ _ left right =>
     simp only [Index.check,Bool.and_eq_true] at ok
     have l := left ok.1.2
@@ -177,7 +92,6 @@ theorem View.shape_ok {ks t e Γ a} (view : View ks t e) (ok : Index.check Γ a 
     rw [← shape_normal,← ok.1,shape_normal]
     exact ih ok.2
 
-#print axioms Shape.merge_comm
 #print axioms View.shape_ok
 
 -- A type can begin with a type variable or a motive. A lambda

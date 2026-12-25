@@ -224,8 +224,11 @@ arithmetic and object fields at their declared grades.
 argument through all four binder roles.
 [Field recognition](formal/ObjectField.lean) follows ordinary
 applications, additive projections and sum cases using the checked
-result shapes of lexical and global slots. Extend shape inference and
-substitution to erased types and motives.
+result shapes of lexical and global slots.
+[Erased specialization](formal/MethodShape.lean) preserves result
+components independent of type and motive arguments. Resolve the
+remaining dependent components from their actual arguments and
+extend substitution to erased fields.
 Follow intervening beta steps and unfolding, support subject-dependent
 motives and mixed type and natural telescopes, and prove evaluator
 refinement.
