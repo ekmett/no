@@ -6210,6 +6210,17 @@ drawing in that case. Both try up to 128 outside points. `observed`
 still requires prior fixation and local binding. The caller must verify
 the selected candidate, plan, layout and expected five openings.
 
+[CausalFri.lean](CausalFri.lean) fixes one honest folding strategy
+before sampling any fold challenge. Every step commits its evaluation
+vector, asks for the native challenge on the extended transcript, then
+selects the next polynomial. `replay` proves that the native verifier
+derives the same challenges. `complete` proves `NativeFri.readChecked`
+accepts the resulting bytes using the 512 words decoded from the final
+XOF response. This requires a valid degree-bounded trace, the domain
+certificate, matching public inputs, successful sampling and the
+requested output lengths. The strategy exists by polynomial division
+and choice. Rust prover equivalence remains separate.
+
 The default [residual trace](../PROOFS.md#standalone-fri-openings)
 applies this argument on the rows left after removing the first-use
 affine definitions. The exact omitted equations and the original bounds
@@ -7213,6 +7224,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.HonestFri.composition, roundtrip and complete](HonestFri.lean) | Valid trace polynomials yield a low-degree composition. The byte verifier accepts the encoded transcript for every draw sequence. | [FRI prover](../proof/src/field/fri.rs) |
 | [No.BatchBytes.honest, parsed_lookup and observed](BatchBytes.lean) | Decoding an honest batch preserves the suffix. Local binding authenticates the parsed maps used by the arithmetic checks. | [Proof reader](../proof/src/field/fri.rs) and [batch format](../proof/src/field/merkle.rs) |
 | [No.NativeFri.sources, domain and observed](NativeFri.lean) | Derive the FRI transcript and query indices from the statement, integer root and proof, then authenticate the opened maps. | [FRI verifier](../proof/src/field/fri.rs) |
+| [No.CausalFri.prepare, replay and complete](CausalFri.lean) | One honest strategy commits each layer before drawing its challenge. Successful native sampling yields accepted proof bytes. | [Transcript order](../proof/src/field/fri.rs) |
 | [No.ResidualRun.fixed, prepared, table, compiled and triangle](ResidualRun.lean) | One-run bound on the public residual gate list, including comparison compilation and the triangle judgment. | [Residual verifier](../SOUNDNESS.md#one-residual-layout-oracle-interaction) |
 | [No.Retry.coverage, counts, sound and residual](Retry.lean) | Adaptive search can reuse the same typed answers and choose a complete transcript after all replies. Each fresh address consumes its own stage budget. | [Retry assumptions](../SOUNDNESS.md#adaptive-retries-across-commitments) |
 | [No.Coset.distinct, extension and clean](Coset.lean) | A certified half-power and noncolliding shift provide distinct extension points and the required opposite-pair order at every fold. The nonexceptional challenges remain a premise. | [Domain construction](../proof/src/field/deep.rs) |

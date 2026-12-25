@@ -464,6 +464,7 @@ roots = [
   "HonestFri",
   "BatchBytes",
   "NativeFri",
+  "CausalFri",
   "ResidualRun",
   "Retry",
   "Signed",
