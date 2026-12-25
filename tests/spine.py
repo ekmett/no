@@ -1008,7 +1008,7 @@ with tempfile.TemporaryDirectory() as tmp:
                                             f"{inputs} {args} {tail}")))
         assert len(records) == 12
 
-        # Disconnected observations still use the general matcher.
+        # A marked starting point can also fix two independent paths.
         plan_for("tag : nat -> type. flag : nat -> type. p : nat -> nat -> type. o : type. "
                  "k : pi (0 f : nat -> nat -> type) (0 i j l m : nat). "
                  "tag i -o tag j -o tag l -o tag m -o flag i -o f i j -o f l m -o o. "
@@ -1017,6 +1017,39 @@ with tempfile.TemporaryDirectory() as tmp:
         encode("a b c d x y z v g h q => k (i j => p i j) a b c d x y z v g h q")
 
     check_connected_positions()
+
+    def check_disjoint_paths():
+        # i → j and l → m can trade places only as whole paths.
+        # The free pair e,z exchanges independently.
+        base = ("tag : nat -> type. flag : nat -> type. p : nat -> nat -> type. o : type. "
+                "k : pi (0 f : nat -> nat -> type) (0 i j l m n t : nat). "
+                "tag i -o tag j -o tag l -o tag m -o tag n -o tag t -o ")
+        goal = ("f i l -o f j m -o o. %synth use : pi (0 a b c d e z : nat). "
+                "tag a -o tag b -o tag c -o tag d -o tag e -o tag z -o ")
+        samples = "p a c -o p b d -o o."
+        start = "a b c d e z x y u v w g "
+        plan_for(base + goal + samples)
+        records = set()
+        for order, body, payloads in [("abcd", "s t", "h q"), ("cdab", "t s", "h q"),
+                                      ("badc", "s t", "q h"), ("dcba", "t s", "q h")]:
+            names = " ".join(order)
+            ports = " ".join("xyuv"["abcd".index(a)] for a in order)
+            for free, inputs in [("e z", "w g"), ("z e", "g w")]:
+                records.add(tuple(boundary(start + f"h q => k (s t => p {body}) "
+                                            f"{names} {free} {ports} {inputs} {payloads}")))
+        assert len(records) == 8
+
+        # Equal lengths and equal first roles do not suffice. Only
+        # the path ending at d can supply a flagged second position.
+        plan_for(base + "flag j -o " + goal + "flag d -o " + samples)
+        encode(start + "r h q => k (s t => p t s) c d a b e z u v x y w g r h q")
+
+        # The two declared paths each have a flagged endpoint.
+        # Both flags lie on the same observed path in either orientation.
+        source.write_text(base + "flag j -o flag m -o " + goal + "flag a -o flag b -o " + samples)
+        run(lean, "--spine-plan", source, reject=True)
+
+    check_disjoint_paths()
 
     # Two family arguments are separated by an erased index and a
     # linear input. The cell supplies i and t. One link supplies both

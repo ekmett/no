@@ -1628,6 +1628,16 @@ preserves the free marker positions. [`Layouts.rankable`](PlanLayouts.lean)
 and [`Symbolic.paired_rank`](PlanOrbit.lean) recover exactly the
 permitted rotation and remaining order.
 
+For disjoint directed paths, [`Cover.unique`](PlanCover.lean)
+reconstructs the path collection up to permutation from the edges
+and the full vertex inventory. This includes isolated names.
+[`Paths.allowed_iff`](PlanPaths.lean) identifies a successful path
+assignment with the observed edges and the typed renaming.
+[`Blocks.rankable`](PlanBlocks.lean) ranks the heads by their
+complete ordered profiles and checks the remaining members of each
+path. [`Placement.run` and `complete`](PlanPlacement.lean) give
+both order representations the same readback law.
+
 [`Capacity.supports_cons`](PlanCapacity.lean) distinguishes a rigid
 occurrence from an observation with a possible producer. At full
 capacity, `saturated` turns those requirements into a permutation.
@@ -1666,7 +1676,7 @@ and address lists. Their combined list must have no repetitions.
 
 Several declarations can share a tree of premises when the
 specialized inputs form the same multiset of grade and type pairs.
-`Pattern.Exchange.align_iff` characterizes this test. The first remaining
+[`Pattern.Exchange.align_iff`](PlanExchange.lean) characterizes this test. The first remaining
 occurrence of the required type supplies each argument. The permutation
 moves whole subtrees, including their nested head choices. `undo_move`
 and `move_undo` prove that the two operations are inverse.

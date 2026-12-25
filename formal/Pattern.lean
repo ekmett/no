@@ -1,3 +1,4 @@
+import PlanExchange
 import PlanLinear
 import PlanTelescope
 import PlanRename
@@ -14,146 +15,6 @@ import PlanCapacity
 namespace No.Pattern
 open Index
 open PlanTree (Label)
-
--- Each digit selects a position in the remaining list. Selecting the
--- first still available occurrence of a type keeps repeats in order.
-namespace Exchange
-
-def align [BEq α] (xs : List α) : List α → Option (List Nat)
-  | [] => if xs.isEmpty then some [] else none
-  | y::ys => do
-    let i ← xs.idxOf? y
-    return i :: (← align (xs.eraseIdx i) ys)
-
-def move : List Nat → List α → List α
-  | [], xs => xs
-  | i::is, xs =>
-    match xs[i]? with
-    | some x => x :: move is (xs.eraseIdx i)
-    | none => xs
-
-def undo : List Nat → List α → List α
-  | [], xs => xs
-  | _::_, [] => []
-  | i::is, x::xs =>
-    if i ≤ xs.length then (undo is xs).insertIdx i x else x::xs
-
-private theorem restore {xs : List α} {i x} (hit : xs[i]? = some x) :
-    (xs.eraseIdx i).insertIdx i x = xs := by
-  induction xs generalizing i with
-  | nil => simp at hit
-  | cons a as ih =>
-    cases i with
-    | zero => simp at hit; simp [hit]
-    | succ i =>
-      change as[i]? = some x at hit
-      simp [ih hit]
-
-theorem perm (ns : List Nat) (xs : List α) : xs.Perm (move ns xs) := by
-  induction ns generalizing xs with
-  | nil => simp [move]
-  | cons i is ih =>
-    rw [move]
-    split
-    next x hit =>
-      have inside := (List.getElem?_eq_some_iff.mp hit).choose
-      have bound : i ≤ (xs.eraseIdx i).length := by
-        rw [List.length_eraseIdx_of_lt inside]; omega
-      have first := List.perm_insertIdx x (xs.eraseIdx i) bound
-      rw [restore hit] at first
-      exact first.trans (.cons x (ih _))
-    · exact .refl _
-
-@[simp] theorem undo_move (ns : List Nat) (xs : List α) : undo ns (move ns xs) = xs := by
-  induction ns generalizing xs with
-  | nil => rfl
-  | cons i is ih =>
-    rw [move]
-    split
-    next x hit =>
-      have inside := (List.getElem?_eq_some_iff.mp hit).choose
-      rw [undo,← (perm is _).length_eq,List.length_eraseIdx_of_lt inside,
-        if_pos (by omega),ih,restore hit]
-    next hit =>
-      have := List.getElem?_eq_none_iff.mp hit
-      cases xs with
-      | nil => rfl
-      | cons x xs =>
-        rw [undo,if_neg (by simp at this; omega)]
-
-@[simp] theorem move_undo (ns : List Nat) (xs : List α) : move ns (undo ns xs) = xs := by
-  induction ns generalizing xs with
-  | nil => rfl
-  | cons i is ih =>
-    cases xs with
-    | nil => rfl
-    | cons x xs =>
-      have len := (perm is (undo is xs)).length_eq
-      rw [ih] at len
-      rw [undo]
-      split
-      next ok =>
-        rw [move,List.getElem?_insertIdx_self,len,if_pos ok,List.eraseIdx_insertIdx_self,ih]
-      next bad =>
-        have large : (x::xs).length ≤ i := by simp; omega
-        rw [move,List.getElem?_eq_none_iff.mpr large]
-
-theorem move_map (ns : List Nat) (xs : List α) (f : α → β) :
-    move ns (xs.map f) = (move ns xs).map f := by
-  induction ns generalizing xs with
-  | nil => rfl
-  | cons i is ih =>
-    have drop : (xs.map f).eraseIdx i = (xs.eraseIdx i).map f := by
-      simp [List.eraseIdx_eq_take_drop_succ]
-    rw [move,move,List.getElem?_map,drop,ih]
-    cases xs[i]? <;> rfl
-
-private theorem first [BEq α] [LawfulBEq α] {xs : List α} {i x}
-    (hit : xs.idxOf? x = some i) : xs[i]? = some x := by
-  induction xs generalizing i with
-  | nil => simp at hit
-  | cons a as ih =>
-    rw [List.idxOf?_cons] at hit
-    split at hit
-    next he => simp at he hit; subst i; simp [he]
-    · obtain ⟨j,got,rfl⟩ := Option.map_eq_some_iff.mp hit
-      exact ih got
-
-theorem aligned [BEq α] [LawfulBEq α] {xs ys : List α} {ns}
-    (ok : align xs ys = some ns) : move ns xs = ys := by
-  induction ys generalizing xs ns with
-  | nil => cases xs <;> simp_all [align,move]
-  | cons y ys ih =>
-    simp [align,Option.bind_eq_some_iff] at ok
-    obtain ⟨i,hit,order,next,rfl⟩ := ok
-    rw [move,first hit]
-    exact congrArg (List.cons y) (ih next)
-
-theorem align_iff [BEq α] [LawfulBEq α] {xs ys : List α} :
-    (align xs ys).isSome ↔ xs.Perm ys := by
-  constructor
-  · intro ok
-    obtain ⟨ns,found⟩ := Option.isSome_iff_exists.mp ok
-    exact aligned found ▸ perm ns xs
-  · intro p
-    induction ys generalizing xs with
-    | nil => cases xs <;> simp_all [align]
-    | cons y ys ih =>
-      have inside : y ∈ xs := p.mem_iff.mpr (by simp)
-      have found : (xs.idxOf? y).isSome := by simp [Option.isSome_iff_ne_none,inside]
-      obtain ⟨i,hit⟩ := Option.isSome_iff_exists.mp found
-      have prev := (List.perm_cons_erase inside).symm.trans p
-      rw [List.erase_eq_eraseIdx,hit] at prev
-      obtain ⟨ns,next⟩ := Option.isSome_iff_exists.mp (ih prev.cons_inv)
-      simp [align,hit,next]
-
-#print axioms perm
-#print axioms undo_move
-#print axioms move_undo
-#print axioms move_map
-#print axioms aligned
-#print axioms align_iff
-end Exchange
 
 -- Only heads whose argument order differs from the first need an entry.
 -- Each key names a lexical declaration, including its local offset.
@@ -907,10 +768,10 @@ def Orbit.profile (o : Orbit) :=
 abbrev Orbit.Stable (o : Orbit) :=
   ∀ sel ∈ Tower.samples o.premises, Tower.Stable o.indices o.profile o.selection o.payload sel
 
-def Orbit.layouts (o : Orbit) : List OrderCode.Pins :=
-  o.change.elim [[]] (·.layouts)
+def Orbit.placement (o : Orbit) : Placement :=
+  o.change.elim (.pinned [[]]) (·.placement)
 
-def Orbit.Ranked (o : Orbit) : Prop := Layouts.Valid o.profile o.indices o.layouts
+def Orbit.Ranked (o : Orbit) : Prop := Placement.Valid o.profile o.indices o.placement
 
 instance (o : Orbit) : Decidable o.Ranked := by unfold Orbit.Ranked; infer_instance
 
@@ -1180,24 +1041,30 @@ private def paired (src : Sources) (o : Orbit) (others : List Ty) : Work (Option
   unless rigidFamily src first && rigidFamily src second && p != q do return none
   let [a,b] := Tower.samples o.premises | return none
   unless o.selection == a && a != b && decide (Action.Valid a b o.indices) do return none
-  let width := (Connection.vertices (Action.edges a b)).length
+  let source := Action.edges a b
+  let width := (Connection.vertices source).length
   let cost := (dimensions p).1 + (dimensions q).1
   spend (o.indices.length * cost)
   let events := Action.observations p q
   let active := Action.changed o.indices events
   unless active.length == width do return none
-  -- A connected schedule tries only its root positions. Charge
-  -- the changed slots and bounded walks up front.
-  spend (width * width * (cost + width))
-  -- Reverse the very same evidence for the opposite type order. This
-  -- retains each edge's priority, even when a cycle can start anywhere.
+  -- Charge one scan of the changed positions. A connected walk
+  -- can try up to one root per position. Disjoint paths only build
+  -- and match their two covers, including all isolated positions.
+  spend (width * (cost + width))
   let facts := Action.demands events active
+  if width ≤ facts.length + 1 then
+    spend ((width - 1) * width * (cost + width))
+  -- Reverse the same evidence, retaining each edge's priority.
   let assign := fun (p q : Ty) (needs : Action.Edges) => do
-    let layouts ← Rename.search o.profile o.indices a b needs p q
-    if layouts.isEmpty then return []
-    return [{o with payload := p,change := some ⟨b,q,needs,layouts⟩}]
-  let some left := assign p q facts | return none
-  let some right := assign q p (facts.map Prod.swap) | return none
+    let tree := Connection.schedule source needs
+    if tree.isNone && source.length == needs.length then
+      spend (o.indices.length * (o.indices.length + o.refs.length))
+    let some chosen := Rename.planned o.profile o.indices a b needs p q tree | return none
+    if chosen.empty then return some []
+    return some [{o with payload := p,change := some ⟨b,q,needs,chosen⟩}]
+  let some left ← assign p q facts | return none
+  let some right ← assign q p (facts.map Prod.swap) | return none
   return some (left ++ right)
 
 -- Apply the same reservation rule as ordinary matching. An open
@@ -1255,7 +1122,7 @@ private def symbolic (src : Sources) (goal : Ty) (d : Declaration) (t : Template
     unless t.rigid.motives == 1 && t.rigid.indices == k && t.rigid.sites.length == k+o.premises.length+1 do
       return none
     unless o.Ranked do return none
-    let some first := OrderCode.pin o.profile o.indices (o.layouts.headD []) | return none
+    let first := Placement.seed o.profile o.indices o.placement
     let ds := o.ports first
     unless exposed [] (Port.demand ds) do return none
     spend (src.supply.length + (dimensions o.payload).1)

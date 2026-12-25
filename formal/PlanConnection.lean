@@ -31,6 +31,9 @@ structure Tree where
 private def propose (source needs : Edges) : Option Tree := do
   let first::_ := needs | failure
   let width := (vertices source).length
+  -- Every hop consumes a distinct observed edge. If even all of
+  -- them cannot span the vertices, preserve the separate paths.
+  guard (width ≤ needs.length + 1)
   let arcs := needs.flatMap fun e => [Hop.mk e false,Hop.mk e true]
   let mut known := [first.1]
   let mut hops := []

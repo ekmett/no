@@ -776,8 +776,19 @@ family body. For example, replacing `b` by `e` in `p b e` gives
 `p e e`. Reversing the replacement would change both arguments.
 The planner keeps the body from the uncollapsed observation,
 even when it appears second. If both directions work, they yield
-the same body. Disconnected or partial evidence retains the
-general search.
+the same body.
+
+With `f i l` and `f j m`, the changes form separate paths
+`i → j` and `l → m`. If the remaining inputs are `p a c` and
+`p b d`, the planner can assign `a → b` and `c → d` in either
+order or reverse both paths when it reverses the inputs. An extra
+`flag j` and the available `flag d` force `c → d` into the first
+path. The comparison includes all the markers at each position, in
+path order. One permutation exchanges entire matching paths, with
+isolated indices as paths of length one. There is no list of all
+combinations. This rule requires an observation for every moving
+edge. Separate cycles and incomplete path covers keep the general
+search when no connected placement applies.
 
 Every index must occur in the markers. A rigid family needs one
 available occurrence per reference after reserving the markers

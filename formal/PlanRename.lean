@@ -1,46 +1,39 @@
 import PlanConnection
 import PlanEvidence
-import PlanLayouts
+import PlanPaths
 
-/- The typed constraints yield a bounded list of partial assignments.
-   Check the complete types in either direction before admitting a
-   layout. Each other position remains on the shared order tape. -/
+/- A connected set of constraints can enumerate the possible root
+   positions. A complete path cover needs only a permutation of rows.
+   Both recover the same typed criterion and canonical body. -/
 namespace No.Pattern.Rename
 open Index
 open OrderCode (Pins Placed pin)
 open Action (Edges edges move observations)
 open Connection (schedule candidates attached)
 
-private abbrev forward (a b : List Nat) (p q : Ty) (pins : Pins) :=
-  ren (move (attached (edges a b) pins)) id p = q
-
-private abbrev backward (a b : List Nat) (p q : Ty) (pins : Pins) :=
-  ren (move ((attached (edges a b) pins).map Prod.swap)) id q = p
-
 private def possible (profile : Nat → List Nat) (names a b : List Nat)
     (t : Connection.Tree) :=
   (candidates (edges a b) t).filter fun pins => (pin profile names pins).isSome
 
-def search (profile : Nat → List Nat) (names a b : List Nat) (needs : Edges) (p q : Ty) :
-    Option (List Pins) := do
-  let tree ← schedule (edges a b) needs
-  let choices := possible profile names a b tree
-  return choices.filter fun pins => decide (forward a b p q pins ∨ backward a b p q pins)
+private def layouts (profile : Nat → List Nat) (names a b : List Nat) (p q : Ty)
+    (t : Connection.Tree) :=
+  (possible profile names a b t).filter fun pins =>
+    decide (Paths.Fits (attached (edges a b) pins) p q)
 
-variable {needs : Edges} {profile : Nat → List Nat} {names a b ys : List Nat} {p q : Ty} {ps : List Pins}
+def planned (profile : Nat → List Nat) (names a b : List Nat) (needs : Edges) (p q : Ty) :
+    Option Connection.Tree → Option Placement
+  | some tree => some (.pinned (layouts profile names a b p q tree))
+  | none => Paths.search profile names (edges a b) needs p q
 
-private theorem built (ok : search profile names a b needs p q = some ps) :
-    ∃ tree, schedule (edges a b) needs = some tree ∧
-      let choices := possible profile names a b tree
-      ps = choices.filter fun pins => decide (forward a b p q pins ∨ backward a b p q pins) := by
-  unfold search at ok
-  obtain ⟨tree,hit,done⟩ := Option.bind_eq_some_iff.mp ok
-  exact ⟨tree,hit,(Option.some.inj done).symm⟩
+def search (profile : Nat → List Nat) (names a b : List Nat) (needs : Edges) (p q : Ty) :=
+  planned profile names a b needs p q (schedule (edges a b) needs)
 
-theorem count (ok : search profile names a b needs p q = some ps) :
-    ps.length ≤ (Connection.vertices (edges a b)).length := by
-  obtain ⟨tree,_,rfl⟩ := built ok
-  exact Nat.le_trans (List.length_filter_le ..) (Nat.le_trans (List.length_filter_le ..)
+variable {needs : Edges} {profile : Nat → List Nat} {names a b ys : List Nat} {p q : Ty}
+  {ps : Placement}
+
+theorem count (profile names a b p q tree) :
+    (layouts profile names a b p q tree).length ≤ (Connection.vertices (edges a b)).length :=
+  Nat.le_trans (List.length_filter_le ..) (Nat.le_trans (List.length_filter_le ..)
     (Connection.size _ tree))
 
 private theorem valid_at (valid : Action.Valid a b names) (perm : names.Perm ys) :
@@ -50,15 +43,24 @@ private theorem valid_at (valid : Action.Valid a b names) (perm : names.Perm ys)
   exact ⟨na,nb,len,l,r,perm.nodup nd⟩
 
 private theorem checked (ok : search profile names a b needs p q = some ps)
-    (order : Layouts.Allowed profile names ps ys) :
+    (valid : Action.Valid a b names) (order : Placement.Allowed profile names ps ys) :
     ren (move (Action.project (edges a b) ys)) id p = q ∨
     ren (move (Action.project (edges b a) ys)) id q = p := by
-  obtain ⟨_,_,eq⟩ := built ok
-  obtain ⟨pins,mem,placed⟩ := order.2.2
-  rw [eq,List.mem_filter,decide_eq_true_eq] at mem
-  have cover := Connection.covered (List.mem_filter.mp mem.1).1
-  rw [Action.edges_reverse a b,Action.project_reverse,Connection.projected cover placed]
-  exact mem.2
+  rw [Action.edges_reverse a b,Action.project_reverse]
+  unfold search at ok
+  cases hit : schedule (edges a b) needs with
+  | none =>
+    rw [hit,planned] at ok
+    exact ((Paths.allowed_iff (valid_at valid order.1) ok order.1 order.2.1).mp order).2
+  | some tree =>
+    rw [hit,planned,Option.some.injEq] at ok
+    subst ps
+    change Layouts.Allowed profile names (layouts profile names a b p q tree) ys at order
+    obtain ⟨_,_,pins,mem,placed⟩ := order
+    rw [layouts,List.mem_filter,decide_eq_true_eq] at mem
+    have cover := Connection.covered (List.mem_filter.mp mem.1).1
+    rw [Connection.projected cover placed]
+    exact mem.2
 
 -- A collapse may be determined only by the second observation.
 -- When both directions succeed, Action.agree gives a single body.
@@ -68,7 +70,7 @@ def body (a b ys : List Nat) (p q : Ty) : Ty :=
   else abstractMotive (Tower.arguments b ys) q
 
 theorem applied (ok : search profile names a b needs p q = some ps)
-    (valid : Action.Valid a b names) (order : Layouts.Allowed profile names ps ys) :
+    (valid : Action.Valid a b names) (order : Placement.Allowed profile names ps ys) :
     let t := body a b ys p q
     (t = abstractMotive (Tower.arguments a ys) p ∨ t = abstractMotive (Tower.arguments b ys) q) ∧
     instMany t ((Tower.arguments a ys).map Ix.var) = p ∧
@@ -79,13 +81,13 @@ theorem applied (ok : search profile names a b needs p q = some ps)
   · next fw =>
     exact ⟨.inl rfl,inst_abstractMotive ..,(Action.substituted atOrder p).trans fw⟩
   · next miss =>
-    exact ⟨.inr rfl,(Action.substituted atOrder.symm q).trans ((checked ok order).resolve_left miss),
+    exact ⟨.inr rfl,(Action.substituted atOrder.symm q).trans ((checked ok valid order).resolve_left miss),
       inst_abstractMotive ..⟩
 
 -- The only admitted body explains both inputs and is canonical at
 -- at least one. Capturing both roles as ambient copies is insufficient.
 theorem body_iff (ok : search profile names a b needs p q = some ps)
-    (valid : Action.Valid a b names) (order : Layouts.Allowed profile names ps ys) (t : Ty) :
+    (valid : Action.Valid a b names) (order : Placement.Allowed profile names ps ys) (t : Ty) :
     let left := Tower.arguments a ys
     let right := Tower.arguments b ys
     body a b ys p q = t ↔
@@ -118,53 +120,60 @@ abbrev Matches (a b ys : List Nat) (p q : Ty) :=
     ((Tower.arguments b ys).map Ix.var)) = q
 
 -- An observation might have been learned from either role. The
--- connected search cannot omit any such order when it commits.
+-- search cannot omit any such order when it commits.
 theorem allowed_iff (found : ∀ e ∈ needs, e ∈ observations p q)
     (ok : search profile names a b needs p q = some ps)
     (valid : Action.Valid a b names) (hp : normal p = p) (hq : normal q = q) :
-    Layouts.Allowed profile names ps ys ↔
+    Placement.Allowed profile names ps ys ↔
       names.Perm ys ∧ names.map profile = ys.map profile ∧
       (Matches a b ys p q ∨ Matches b a ys q p) := by
   constructor
   · intro order
     refine ⟨order.1,order.2.1,?_⟩
     have shape := valid_at valid order.1
-    rcases checked ok order with fw | bw
+    rcases checked ok valid order with fw | bw
     · left; rw [Matches,Action.substituted shape,fw,hq]
     · right; rw [Matches,Action.substituted shape.symm,bw,hp]
   · rintro ⟨perm,labels,matchAt⟩
     have shape := valid_at valid perm
     have facts := Action.demanded shape hp hq matchAt
-    obtain ⟨tree,hit,eq⟩ := built ok
-    obtain ⟨pins,mem,placed⟩ := Connection.complete hit (Action.bijective valid)
-      shape.2.2.2.2.2 (fun _ h => facts (found _ h))
-    have coverage := Connection.covered mem
-    have can : pins ∈ possible profile names a b tree :=
-      List.mem_filter.mpr ⟨mem,(OrderCode.pin_iff valid.2.2.2.2.2 coverage.1).mpr
-        ⟨ys,perm,labels,placed⟩⟩
-    refine ⟨perm,labels,pins,?_,placed⟩
-    rw [eq,List.mem_filter,decide_eq_true_eq]
-    refine ⟨can,?_⟩
-    have attached := Connection.projected coverage placed
-    rcases matchAt with left | right
-    · rw [Matches,Action.substituted shape,normal_ren,hp,attached] at left
-      exact .inl left
-    · right
-      rw [Matches,Action.substituted shape.symm,normal_ren,hq,Action.edges_reverse,
-        Action.project_reverse,attached] at right
-      exact right
+    have sub : needs ⊆ Action.project (edges a b) ys := fun _ h => facts (found _ h)
+    have fit : Paths.Fits (Action.project (edges a b) ys) p q := by
+      rcases matchAt with left | right
+      · rw [Matches,Action.substituted shape,normal_ren,hp] at left
+        exact .inl left
+      · rw [Matches,Action.substituted shape.symm,normal_ren,hq,
+          Action.edges_reverse,Action.project_reverse] at right
+        exact .inr right
+    unfold search at ok
+    cases hit : schedule (edges a b) needs with
+    | none =>
+      rw [hit,planned] at ok
+      exact (Paths.allowed_iff shape ok perm labels).mpr ⟨sub,fit⟩
+    | some tree =>
+      rw [hit,planned,Option.some.injEq] at ok
+      subst ps
+      obtain ⟨pins,mem,placed⟩ := Connection.complete hit (Action.bijective valid)
+        shape.2.2.2.2.2 sub
+      have coverage := Connection.covered mem
+      have can : pins ∈ possible profile names a b tree :=
+        List.mem_filter.mpr ⟨mem,(OrderCode.pin_iff valid.2.2.2.2.2 coverage.1).mpr
+          ⟨ys,perm,labels,placed⟩⟩
+      refine ⟨perm,labels,pins,?_,placed⟩
+      rw [layouts,List.mem_filter,decide_eq_true_eq]
+      exact ⟨can,Connection.projected coverage placed ▸ fit⟩
 
 structure Change where
   other : List Nat
   target : Ty
   needs : Edges
-  layouts : List Pins
+  placement : Placement
 
 abbrev Change.Valid (c : Change) (ds : List Tower.Field) (a names : List Nat)
     (profile : Nat → List Nat) (p : Ty) :=
   Tower.samples ds = [a,c.other] ∧ Action.Valid a c.other names ∧ a ≠ c.other ∧
   (∀ e ∈ c.needs, e ∈ observations p c.target) ∧
-  search profile names a c.other c.needs p c.target = some c.layouts
+  search profile names a c.other c.needs p c.target = some c.placement
 
 #print axioms count
 #print axioms allowed_iff
