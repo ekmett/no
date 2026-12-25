@@ -429,6 +429,7 @@ roots = [
   "PolynomialSupport",
   "LateBindings",
   "LateChoice",
+  "LateInverse",
   "LateSupply",
   "ComputedSupport",
   "AnswerOrder",

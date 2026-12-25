@@ -1,4 +1,5 @@
 import LateChoice
+import LateInverse
 
 /- A proposal may defer comparisons between different axes. Every
    other free field must be supplied by an original defining equation,
@@ -7,68 +8,73 @@ import LateChoice
 namespace No.LateChoice
 open SignedText AnswerSupport.Components
 
-structure Step where
-  position : Nat
-  reverse : Bool
-
-private def sides (t : Atom) (rev : Bool) :=
-  if rev then (t.right,t.left) else (t.left,t.right)
-
--- Normalize only the destination of the supplied equality. Pins are
--- constants and repeated aliases read their original coordinate.
-def destination (q : Query) (x : Expr) : Option (Nat × AffineView.View) := do
-  let i ← (reads x).findSome? (origin q)
-  let p ← PolynomialFields.lowerAt q i x
-  guard (PolynomialFields.within p ∧ p.y = 0 ∧ (p.x = 1 ∨ p.x = -1))
-  return (i,⟨p.x == -1,p.bias⟩)
-
-theorem destination_iff {q : Query} {v : Array Int} {i f x}
-    (size : q.args.size = v.size) (args : Bindings q.args v)
-    (hit : destination q x = some (i,f)) (y : Int) :
-    x.eval v = y ↔ v[i]?.getD 0 = f.inverse.eval y := by
-  obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp hit
-  obtain ⟨p,built,checked⟩ := Option.bind_eq_some_iff.mp rest
-  obtain ⟨_,ok,done⟩ := Option.bind_eq_some_iff.mp checked
-  have flags : p.y = 0 ∧ (p.x = 1 ∨ p.x = -1) := by
-    simp [guard] at ok
-    omega
-  cases done
-  obtain ⟨square,sign⟩ := flags
-  rw [eq_comm (a:=v[i]?.getD 0),AffineView.View.inv_eq,eq_comm (a:=y),
-    ← PolynomialFields.lowerAt_bound size args built]
-  rcases sign with h|h <;>
-    simp [SpanCheck.eval,QuadraticBounds.term,AffineView.View.eval,square,h] <;> omega
-
--- The supplied position must be an equality with a real destination.
-private def equation (q : Query) (e : Step) : Option (Nat × AffineView.View × Expr) := do
-  let t ← q.atoms[e.position]?
-  guard (!t.less && t.negated)
-  let (lhs,rhs) := sides t e.reverse
-  let (i,f) ← destination q lhs
-  return (i,f,rhs)
-
 variable {q g : Query} {v w : Array Int} {i : Nat} {axis : Axis}
 
-private theorem equation_ok {e f rhs} (scope : q.Scoped) (stmt : Statement q v)
-    (read : equation q e = some (i,f,rhs)) :
-    rhs.Scoped q.args.size ∧ v[i]?.getD 0 = f.inverse.eval (rhs.eval v) := by
-  unfold equation at read
-  obtain ⟨t,pos,rest⟩ := Option.bind_eq_some_iff.mp read
-  obtain ⟨_,h,done⟩ := Option.bind_eq_some_iff.mp rest
-  have flags : t.less = false ∧ t.negated = true := by simpa [guard] using h
-  have hit := Array.mem_of_getElem? pos
-  have eq : t.left.eval v = t.right.eval v := by
-    simpa [Atom.holds,flags.1,flags.2] using stmt.2.2 _ hit
-  have ordered : (sides t e.reverse).2.Scoped q.args.size ∧
-      (sides t e.reverse).1.eval v = (sides t e.reverse).2.eval v := by
-    obtain ⟨l,r⟩ := scope.terms _ hit
-    unfold sides
-    split
-    · exact ⟨l,eq.symm⟩
-    · exact ⟨r,eq⟩
-  obtain ⟨⟨_,_⟩,target,eq⟩ := Option.bind_eq_some_iff.mp done
-  cases eq
-  exact ⟨ordered.1,(destination_iff stmt.1 stmt.2.1 target _).mp ordered.2⟩
+-- Transport the multiplier's zero to the selected pivot. Only one
+-- rank lookup is needed, independently of the width of each run.
+theorem rank_zero_iff {rs} (normal : RankedRuns.Normal rs) (pivot factor : AffineView.View) :
+    RankedRuns.rank rs (pivot.eval (factor.inverse.eval 0)) = none ↔
+      ∀ z, pivot.eval z ∈ RankedRuns.values rs → factor.eval z ≠ 0 := by
+  constructor
+  · intro none z inside zero
+    obtain ⟨n,seen⟩ := List.mem_iff_getElem?.mp inside
+    have digit := (normal.rank_iff _ n).mpr ((RankedRuns.select_eq rs n).trans seen)
+    rw [←zero,AffineView.View.cancel] at none
+    simp [digit] at none
+  · intro all
+    cases digit : RankedRuns.rank rs (pivot.eval (factor.inverse.eval 0)) with
+    | none => rfl
+    | some n =>
+      have seen := (normal.rank_iff _ n).mp digit
+      rw [RankedRuns.select_eq] at seen
+      exact False.elim (all _ (List.mem_iff_getElem?.mpr ⟨n,seen⟩)
+        (AffineView.View.undo factor 0))
+
+-- A field in an independent projection may itself be translated or
+-- reflected. Only the owning component supplies a valid field formula.
+private def protects (p : Partition) (i : Nat) (f : AffineView.View) (a : Axis) : Bool :=
+  if let some col := a.fields[i]? then
+    let field : AffineView.View := ⟨col.x == -1,col.bias⟩
+    p.owner i == p.owner a.slot && col.y == 0 && (col.x == 1 || col.x == -1) &&
+      (RankedRuns.rank a.runs (field.inverse.eval (f.inverse.eval 0))).isNone
+  else false
+
+private theorem protects_ok {f} (ok : Covered q g axis) (stmt : Statement q v)
+    (safe : protects (partition g) i f axis = true) : f.eval (v[i]?.getD 0) ≠ 0 := by
+  unfold protects at safe
+  split at safe <;> try contradiction
+  next col hit =>
+    simp only [Bool.and_eq_true,beq_iff_eq,Bool.or_eq_true,Option.isNone_iff_eq_none] at safe
+    obtain ⟨⟨⟨owned,square⟩,sign⟩,none⟩ := safe
+    let field : AffineView.View := ⟨col.x == -1,col.bias⟩
+    obtain ⟨x,mem,_,read⟩ := ok.complete _ stmt
+    have value : v[i]? = some (field.eval x) := by
+      rw [←read i owned]
+      rcases sign with h|h <;>
+        simp [SpanRows.values,hit,SpanCheck.eval,QuadraticBounds.term,square,field,h,
+          AffineView.View.eval] <;> omega
+    have pivot : field.inverse.eval (v[i]?.getD 0) = x := by simp [value]
+    exact (rank_zero_iff ok.normal field.inverse f).mp none _ (pivot.symm ▸ mem)
+
+def nonzero (q : Query) (p : Partition) (axes : List Axis) (x : Expr) : Bool :=
+  match destination q x with
+  | some (i,f) => axes.any (protects p i f)
+  | none => (PolynomialFields.closedValue q x).any (· != 0)
+
+theorem nonzero_ok {axes x} (stmt : Statement q v)
+    (complete : ∀ a ∈ axes, Covered q g a)
+    (safe : nonzero q (partition g) axes x = true) : x.eval v ≠ 0 := by
+  unfold nonzero at safe
+  split at safe <;> try contradiction
+  next i f hit =>
+    obtain ⟨a,h,check⟩ := List.any_eq_true.mp safe
+    intro zero
+    have value := (destination_iff stmt.1 stmt.2.1 hit 0).mp zero
+    exact protects_ok (complete _ h) stmt check (by simp [value])
+  next =>
+    obtain ⟨z,hit,ne⟩ := (Option.any_eq_true ..).mp safe
+    rw [PolynomialFields.closedValue_ok stmt hit]
+    exact bne_iff_ne.mp ne
 
 private def available (q : Query) (p : Partition) (axes : List Axis) (written : List Nat) (i : Nat) :=
   match origin q i with
@@ -76,12 +82,28 @@ private def available (q : Query) (p : Partition) (axes : List Axis) (written : 
   | some j => written.contains j ||
     axes.any (fun a => p.owner i == p.owner a.slot)
 
+private def ready q p axes known (x : Expr) := (reads x).all (available q p axes known)
+
+-- Follow the unknown operand only. A known value suffices for + and
+-- −. For multiplication its zero must also be excluded. A remaining
+-- one-origin expression can have a repeated input such as y+y.
+private def isolate (q : Query) (p : Partition) (axes : List Axis) (known : List Nat) :
+    Expr → Option Nat
+  | .bin op x y =>
+    let l := ready q p axes known x
+    let r := ready q p axes known y
+    if l && !r && (op != .mul || nonzero q p axes x) then isolate q p axes known y
+    else if r && !l && (op != .mul || nonzero q p axes y) then isolate q p axes known x
+    else (target q (.bin op x y)).map Target.origin
+  | x => (target q x).map Target.origin
+
 private def supply (q : Query) (p : Partition) (axes : List Axis) : List Nat → List Step → Option (List Nat)
   | known,[] => some known
   | known,e::rest => do
-    let (j,_,x) ← equation q e
-    guard ((reads x).all (available q p axes known))
-    supply q p axes (j::known) rest
+    let (x,y) ← oriented q e
+    guard (ready q p axes known y)
+    let i ← isolate q p axes known x
+    supply q p axes (i::known) rest
 
 private def Marked (v w : Array Int) (xs : List Nat) := ∀ i ∈ xs, v[i]? = w[i]?
 
@@ -123,6 +145,49 @@ private theorem accessible (left : Statement q v) (right : Statement q w)
     · obtain ⟨a,mem,owned⟩ := List.any_eq_true.mp covered
       exact (complete _ mem).same left right (agree _ mem) (beq_iff_eq.mp owned)
 
+private theorem target_same {x : Expr} (scope : q.Scoped) (left : Statement q v)
+    (right : Statement q w) (equal : x.eval v = x.eval w)
+    (hit : (target q x).map Target.origin = some i) : v[i]? = w[i]? := by
+  obtain ⟨f,found,rfl⟩ := Option.map_eq_some_iff.mp hit
+  have l := (target_iff left.1 left.2.1 found _).mp equal
+  have r := (target_iff right.1 right.2.1 found _).mp rfl
+  have bound := target_lt scope found
+  have lv : f.origin < v.size := left.1 ▸ bound
+  have lw : f.origin < w.size := right.1 ▸ bound
+  simpa [lv,lw] using Option.some.inj (l.symm.trans r)
+
+private theorem cancel (op : Op) (x y z : Int) (live : op = .mul → x ≠ 0) :
+    (op.eval x y = op.eval x z → y = z) ∧ (op.eval y x = op.eval z x → y = z) := by
+  cases op with
+  | add | sub => simp only [Op.eval]; omega
+  | mul => exact ⟨Int.eq_of_mul_eq_mul_left (live rfl),Int.eq_of_mul_eq_mul_right (live rfl)⟩
+
+private theorem isolated {x : Expr} (scope : q.Scoped) (left : Statement q v)
+    (right : Statement q w) (complete : ∀ a ∈ axes, Covered q g a)
+    (shared : ∀ t : Expr, t.Scoped q.args.size → ready q (partition g) axes known t = true →
+      t.eval v = t.eval w)
+    (inside : x.Scoped q.args.size) (equal : x.eval v = x.eval w)
+    (hit : isolate q (partition g) axes known x = some i) : v[i]? = w[i]? := by
+  induction x with
+  | arg | lit => exact target_same scope left right equal hit
+  | bin op x y l r =>
+    rw [isolate] at hit
+    split at hit
+    · next check =>
+      simp only [Bool.and_eq_true,Bool.or_eq_true,bne_iff_ne] at check
+      have safe : op = .mul → x.eval v ≠ 0 :=
+        fun eq => nonzero_ok left complete (check.2.resolve_left (by simp [eq]))
+      simp only [Expr.eval,← shared x inside.1 check.1.1] at equal
+      exact r inside.2 ((cancel op _ _ _ safe).1 equal) hit
+    split at hit
+    · next check =>
+      simp only [Bool.and_eq_true,Bool.or_eq_true,bne_iff_ne] at check
+      have safe : op = .mul → y.eval v ≠ 0 :=
+        fun eq => nonzero_ok left complete (check.2.resolve_left (by simp [eq]))
+      simp only [Expr.eval,← shared y inside.2 check.1.1] at equal
+      exact l inside.1 ((cancel op _ _ _ safe).2 equal) hit
+    · exact target_same scope left right equal hit
+
 private theorem supplied {plan} (scope : q.Scoped) (left : Statement q v) (right : Statement q w)
     (complete : ∀ a ∈ axes, Covered q g a)
     (agree : ∀ a ∈ axes, v[a.slot]? = w[a.slot]?)
@@ -134,19 +199,16 @@ private theorem supplied {plan} (scope : q.Scoped) (left : Statement q v) (right
     exact marked
   | cons e rest ih =>
     simp [supply,guard,Option.bind_eq_some_iff] at hit
-    obtain ⟨i,f,x,eq,ready,tail⟩ := hit
-    obtain ⟨scopedX,l⟩ := equation_ok scope left eq
-    have r := (equation_ok scope right eq).2
-    have shared := eval_reads (a:=v) (b:=w) scopedX
-      (fun k present inside => accessible left right complete agree marked inside (ready _ present))
-    have same := l.trans ((congrArg f.inverse.eval shared).trans r.symm)
-    apply ih _ tail
-    refine List.forall_mem_cons.mpr ⟨?_,marked⟩
-    by_cases live : i < q.args.size
-    · have lv : i < v.size := left.1 ▸ live
-      have lw : i < w.size := right.1 ▸ live
-      simpa [lv,lw] using same
-    · simp [←left.1,←right.1,live]
+    obtain ⟨x,y,found,read,i,writer,tail⟩ := hit
+    obtain ⟨sx,sy,l⟩ := oriented_ok scope left found
+    have r := (oriented_ok scope right found).2.2
+    have shared (t : Expr) (valid : t.Scoped q.args.size)
+        (seen : ready q (partition g) axes known t = true) : t.eval v = t.eval w :=
+      eval_reads valid (fun _ mem bound =>
+        accessible left right complete agree marked bound (List.all_eq_true.mp seen _ mem))
+    have equal := l.trans ((shared _ sy read).trans r.symm)
+    have same := isolated scope left right complete shared sx equal writer
+    exact ih (List.forall_mem_cons.mpr ⟨same,marked⟩) tail
 
 -- Each independent seed needs finite runs before any branch begins.
 -- The cap applies to each candidate digit, never to a Cartesian box.
@@ -324,6 +386,33 @@ theorem discovered {src all d address} (parsed : Application.parse src all = som
     decide (Statement first #[-4,-3,-7,-7,27,5]) &&
     !(decide (Statement first #[-4,-3,-7,-7,28,5]))
 
+-- A doubled alias is injective, but an odd right-hand side has no
+-- inverse. Subtracting those aliases would erase the unknown.
+#guard Id.run do
+  let some q := parse ("p : int -> int -> int -> type = x y z => " ++
+      "lt (mul (add x x) (add x 2)) 30 & not (ne (add y z) (mul 3 x)). " ++
+      "%query p _ Y Y.") | return false
+  let step := Step.mk 1 false
+  let some (f,_) := equation q step | return false
+  let some a := discover q (· == 0) [0] [step] 7 | return false
+  return f.origin == 1 && f.invert (-9) == none && f.invert (-6) == some (-3) &&
+    (target q (.bin .sub (.arg 1) (.arg 2))).isNone &&
+    decide (Statement q #[-2,-3,-3]) && RankedRuns.size a.runs == 7
+
+-- The zero of 1-x is at pivot 1. Removing the
+-- exclusion leaves a free y at x = 1, z = 0.
+#guard Id.run do
+  let some q := parse ("p : int -> int -> int -> type = x y z => " ++
+      "lt (mul (add x x) (add x 2)) 30 & lt (mul (add z z) (add z 2)) 30 & " ++
+      "ne (sub 1 x) 0 & not (ne (mul 2 (mul (sub 1 x) y)) z). %query p _ _ _.")
+    | return false
+  let solve := fun n : Nat => admit q (fun i => decide (i < n)) [0,2] [⟨3,false⟩] 7
+  let some [a,_] := solve 3 | return false
+  let free := retained q (· != 2)
+  return (RankedRuns.rank a.runs 0).isSome && (RankedRuns.rank a.runs 1).isNone &&
+    (solve 2).isNone && decide (Statement q #[0,-2,-4]) &&
+    decide (Statement free #[1,0,0]) && decide (Statement free #[1,41,0])
+
 -- An impossible linear backedge refutes the branch. A higher-degree
 -- residual can instead leave the query open, even with a real witness.
 #guard Id.run do
@@ -335,7 +424,8 @@ theorem discovered {src all d address} (parsed : Application.parse src all = som
   return RankedRuns.size a.runs == 0 &&
     (discover hard (fun _ => true) [0] [] 10).isNone && decide (Statement hard #[1,1])
 
-#print axioms destination_iff
+#print axioms rank_zero_iff
+#print axioms nonzero_ok
 #print axioms admitted
 #print axioms selected
 #print axioms discovered

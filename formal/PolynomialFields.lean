@@ -328,6 +328,16 @@ private theorem read_ok (stmt : Statement q vs) (known : Valid vs x h)
     (i p) (hit : lookup q h i = some p) : eval p x = vs[i]?.getD 0 :=
   read_bound stmt.1 stmt.2.1 known _ _ hit
 
+-- With no free pivot the same reader admits only closed arithmetic
+-- and pinned arguments. Signed literals may occur under operations.
+def closedValue (q : Query) (e : Expr) :=
+  (lowerWith (lookup q ∅) e).map (eval · 0)
+
+theorem closedValue_ok {e z} (stmt : Statement q vs) (hit : closedValue q e = some z) :
+    e.eval vs = z := by
+  obtain ⟨p,built,rfl⟩ := Option.map_eq_some_iff.mp hit
+  exact (lowerWith_ok (read_ok stmt (by simp [Valid])) built).symm
+
 theorem lowerAt_bound {i e p} (size : q.args.size = vs.size) (args : Bindings q.args vs)
     (hit : lowerAt q i e = some p) : eval p (vs[i]?.getD 0) = e.eval vs :=
   lowerWith_ok (read_bound size args (seed_ok vs i)) hit
