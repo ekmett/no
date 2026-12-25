@@ -111,6 +111,34 @@ with tempfile.TemporaryDirectory() as tmp:
     src.write_text(variable + inputs)
     run(lean, "--answer-support", src, reject=True)
 
+    # Both occurrences of the pivot supply the same cubic. Neither
+    # deferred guard may disappear from the original statement.
+    cube = "(int_mul (int_mul x x) x)"
+    src.write_text(f"p : int -> int -> type = x y => {scaled} & lt {cube} 8 & "
+                   f"ne {cube.replace('x', 'y')} 1. %query p A A.")
+    assert compare(src) == [f"p {argument(x)} {argument(x)}"
+                            for x in roots if x**3 < 8 and x**3 != 1]
+
+    # Keep deriving y from x after deferring y^6. The independent
+    # bound on y would make the candidate table exceed its budget.
+    y3 = cube.replace("x", "y")
+    wide = scaled.replace("x", "y").replace("30", "500000000")
+    src.write_text(f"p : int -> int -> type = x y => {scaled} & {wide} & "
+                   f"lt (int_mul {y3} {y3}) 50 & {ratio}. %query p _ _.")
+    assert run(lean, "--answer-support", src) == ["p 0 0"]
+
+    # Only x = -4 can pass. The larger coefficient overflows the
+    # reconstruction bound at the final candidate x = 2.
+    for k in (7, 8):
+        t = "(int_add x 4)"
+        high = f"(int_mul {k*10**105} {t})"
+        src.write_text(f"p : int -> type = x => {scaled} & lt {cube.replace('x', t)} 1 & "
+                       f"ne {cube.replace('x', high)} 1. %query p _.")
+        if k == 7:
+            assert run(lean, "--answer-support", src) == ["p (-4)"]
+        else:
+            run(lean, "--answer-support", src, reject=True)
+
     # The inversion leaves one answer. Charge the full box before
     # discounting the fractional candidates.
     for k in (16384, 16385):

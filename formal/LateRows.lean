@@ -227,6 +227,52 @@ private theorem inside (stmt : Statement q v) (ok : ∀ a ∈ axes, Covered q g 
     simp only [digits,List.map_cons,Rectangle.keys,slot,Option.getD_some]
     exact List.mem_flatMap.mpr ⟨x,mem,List.mem_map.mpr ⟨_,ih rest,rfl⟩⟩
 
+-- A guard too large for polynomial projection is still an original
+-- source obligation. Check both operands of every guard before deciding
+-- the row, including any row ruled out by an earlier comparison.
+private def observe (a : Array Int) (ok : Bool) (t : Atom) : Option Bool := do
+  let x ← checkedExpr (fun i => a[i]?.getD 0) t.left
+  let y ← checkedExpr (fun i => a[i]?.getD 0) t.right
+  return ok && decide ((if t.less then x < y else x ≠ y) ↔ t.negated = false)
+
+private theorem observed {a tests init out}
+    (done : List.foldlM (observe a) init tests = some out) :
+    out = true ↔ init = true ∧ ∀ t ∈ tests, t.holds a := by
+  induction tests generalizing init with
+  | nil => cases done; simp
+  | cons t ts ih =>
+    rw [List.foldlM_cons] at done
+    obtain ⟨b,eval,rest⟩ := Option.bind_eq_some_iff.mp done
+    obtain ⟨x,left,after⟩ := Option.bind_eq_some_iff.mp eval
+    obtain ⟨y,right,eq⟩ := Option.bind_eq_some_iff.mp after
+    cases eq
+    rw [ih rest,List.forall_mem_cons]
+    simp only [Bool.and_eq_true,decide_eq_true_eq,Atom.holds,
+      checkedExpr_eq (a:=a) left (fun _ _ => rfl),checkedExpr_eq (a:=a) right (fun _ _ => rfl),
+      and_assoc]
+
+local instance (args : Array Arg) (a : Array Int) : Decidable (Bindings args a) := by
+  unfold Bindings
+  infer_instance
+
+private def trial (q : Query) (h : Heap) (es : List Link) : Option (Option (List Int)) := do
+  let some row ← replay q h es | return none
+  let a := row.toArray
+  let ok ← q.atoms.toList.foldlM (observe a) true
+  return if decide (q.args.size = a.size ∧ Bindings q.args a) && ok then some row else none
+
+private theorem trial_ok {es result} (done : trial q h es = some result) :
+    ∃ raw, replay q h es = some raw ∧
+      result = raw.filter (fun row => decide (Statement q row.toArray)) := by
+  obtain ⟨raw,run,rest⟩ := Option.bind_eq_some_iff.mp done
+  refine ⟨_,run,?_⟩
+  cases raw with
+  | none => cases rest; rfl
+  | some row =>
+    obtain ⟨valid,hit,eq⟩ := Option.bind_eq_some_iff.mp rest
+    cases eq
+    simp [observed hit,Option.filter,Statement,and_assoc]
+
 private theorem mapped {α β : Type} {f : α → Option (Option β)} {xs ys}
     (ok : List.mapM f xs = some ys) :
     (ys.filterMap id).length ≤ xs.length ∧
@@ -252,8 +298,8 @@ def completeRows (q : Query) (axes : List Axis) : Option (List (List Int)) := do
   guard (q.args.size * Rectangle.width box ≤ cellLimit)
   let ids := axes.map Axis.slot
   let es ← schedule q (links q) q.args.size ids
-  let tried ← (Rectangle.keys box).mapM fun ds => replay q (Rectangle.fill ids ds) es
-  return (tried.filterMap id).filter fun row => decide (Statement q row.toArray)
+  let tried ← (Rectangle.keys box).mapM fun ds => trial q (Rectangle.fill ids ds) es
+  return tried.filterMap id
 
 theorem completeRows_ok {rows} (scope : q.Scoped)
     (covered : ∀ a ∈ axes, Covered q g a)
@@ -274,40 +320,80 @@ theorem completeRows_ok {rows} (scope : q.Scoped)
     cases final
     obtain ⟨length,all,mem⟩ := mapped done
     rw [Rectangle.length] at length
-    refine ⟨Nat.le_trans (Nat.mul_le_mul_left _ (Nat.le_trans
-      List.filter_sublist.length_le length)) (by simpa [guard] using paid),fun row => ?_⟩
-    rw [List.mem_filter,decide_eq_true_eq]
-    refine ⟨And.right,fun stmt => ⟨(mem row).mpr ?_,stmt⟩⟩
-    have found := inside stmt covered
-    obtain ⟨result,run⟩ := all _ found
-    have same := restored scope stmt (fun i seen => assigned _ _ i seen) built run
-    refine ⟨_,found,?_⟩
-    simpa only [same,List.toList_toArray] using run
+    refine ⟨Nat.le_trans (Nat.mul_le_mul_left _ length) (by simpa [guard] using paid),
+      fun row => (mem row).trans ?_⟩
+    constructor
+    · rintro ⟨_,_,run⟩
+      obtain ⟨raw,_,eq⟩ := trial_ok run
+      cases raw <;> simp [Option.filter] at eq
+      exact eq.2.symm ▸ eq.1
+    · intro stmt
+      have found := inside stmt covered
+      obtain ⟨result,run⟩ := all _ found
+      obtain ⟨raw,attempt,eq⟩ := trial_ok run
+      have same := restored scope stmt (fun i seen => assigned _ _ i seen) built attempt
+      refine ⟨_,found,?_⟩
+      simpa [eq,same,Option.filter,stmt] using run
 
--- Isolate each free origin with its own unary factors. Incidence
--- counts pins as constants and repeated occurrences as one origin.
-private def unary (q : Query) (i : Nat) : Bool :=
-  q.atoms[i]?.any fun t =>
-    match ports q t with
-    | [] => true
-    | j::js => js.all (· == j)
+-- Keep unary factors whose signed residual lowers at their original
+-- coordinate. Leave every other comparison for the final check.
+private inductive Factor where
+  | keep
+  | defer (slot : Nat)
+  | shared
 
-private def seeds (q : Query) : List Axis :=
-  let g := retained q (unary q)
+private def factor (q : Query) (t : Atom) : Factor :=
+  match ports q t with
+  | [] => .keep
+  | j::js =>
+    if !js.all (· == j) then .shared
+    else if (PolynomialFields.lowerAt q j (.bin .sub t.left t.right)).any PolynomialFields.within
+      then .keep else .defer j
+
+private def retain (fs : Array Factor) (i : Nat) :=
+  match fs[i]? with
+  | some .keep => true
+  | _ => false
+
+private def seeds (q : Query) (fs : Array Factor) : List Axis :=
+  let g := retained q (retain fs)
   let p := partition g
   (Rectangle.coordinates [] q.args.toList).filterMap (project g p)
 
+-- A newly projected run may be much wider than the inputs already
+-- determining that field. Preserve a complete schedule before admitting
+-- extra axes. An empty projected run settles the whole product.
+private def choose (q : Query) (fs : Array Factor) (axes : List Axis) :=
+  let delayed := fs.toList.filterMap fun f =>
+    match f with
+    | .defer j => some j
+    | _ => none
+  if delayed.isEmpty || axes.any (fun a => RankedRuns.size a.runs == 0) then axes else
+  let prior := axes.filter fun a => !delayed.contains a.slot
+  if (schedule q (links q) q.args.size (prior.map Axis.slot)).isSome then prior else axes
+
 def rows (q : Query) : Option (List (List Int)) := do
   guard (q.args.size * setup q ≤ cellLimit)
-  completeRows q (seeds q)
+  let fs := q.atoms.map (factor q)
+  completeRows q (choose q fs (seeds q fs))
 
 theorem rows_ok {out} (scope : q.Scoped) (ok : rows q = some out) :
     q.args.size * out.length ≤ cellLimit ∧
       ∀ row, row ∈ out ↔ Statement q row.toArray := by
   obtain ⟨_,_,done⟩ := Option.bind_eq_some_iff.mp ok
-  apply completeRows_ok (g:=retained q (unary q)) scope _ done
+  let fs := q.atoms.map (factor q)
+  apply completeRows_ok (g:=retained q (retain fs)) scope _ done
   intro axis mem
-  obtain ⟨_,_,hit⟩ := List.mem_filterMap.mp mem
+  have inside : axis ∈ seeds q fs := by
+    change axis ∈ choose q fs (seeds q fs) at mem
+    unfold choose at mem
+    dsimp only at mem
+    split at mem
+    · exact mem
+    · split at mem
+      · exact (List.mem_filter.mp mem).1
+      · exact mem
+  obtain ⟨_,_,hit⟩ := List.mem_filterMap.mp inside
   exact (projected scope hit).2
 
 -- The last displayed slot aliases the second private input.

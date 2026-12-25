@@ -2941,6 +2941,14 @@ seven candidate values. Under `2x = 3y` only `(−3,−2)` and `(0,0)`
 have integral quotients. A nonintegral quotient rules out one candidate.
 A missing source field or failed arithmetic bound declines the census.
 
+A guard outside the polynomial fragment can wait. In
+`2x(x+2) < 30` and `x³ < 8`, the first condition supplies all seven
+candidates. The second removes 2. A field already determined by the
+other seeds needs no extra axis. Every recovered candidate evaluates
+both operands of every source comparison, even after an earlier
+comparison failed. If an intermediate magnitude reaches the
+reconstruction limit, the entire attempt declines.
+
 When the coefficient depends on an earlier digit, the schedule
 substitutes known reads into the chosen side of the equation.
 For example, `z = 5(xy − x) + x` supplies `y` after `x` and `z` are
