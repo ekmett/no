@@ -1,0 +1,230 @@
+import AnswerSupport
+
+/- A finite source of equally likely permutations. At each step choose
+   any remaining key, without replacement. Rejected keys occupy positions
+   in the ambient permutation but contribute no output. -/
+namespace No.AnswerOrder
+variable {α : Type} [DecidableEq α]
+
+def factorial : Nat → Nat
+  | 0 => 1
+  | n+1 => (n+1) * factorial n
+
+private theorem positive (n : Nat) : 0 < factorial n := by
+  induction n with
+  | zero => exact Nat.zero_lt_one
+  | succ n ih => exact Nat.mul_pos (Nat.succ_pos _) ih
+
+private def paths : Nat → List α → List (List α)
+  | 0, _ => [[]]
+  | n+1, xs => xs.flatMap fun x => (paths n (xs.erase x)).map (x :: ·)
+
+def orders (xs : List α) := paths xs.length xs
+
+private theorem step {xs : List α} {n} (len : xs.length = n+1) :
+    orders xs = xs.flatMap fun x => (orders (xs.erase x)).map (x :: ·) := by
+  unfold orders
+  rw [len,paths,List.flatMap,List.flatMap]
+  apply congrArg List.flatten
+  apply List.map_congr_left
+  intro x hx
+  simp [List.length_erase_of_mem hx,len]
+
+theorem permutations {xs : List α} (distinct : xs.Nodup) :
+    (orders xs).Nodup ∧ ∀ ys, ys ∈ orders xs ↔ ys.Perm xs := by
+  generalize len : xs.length = n
+  induction n generalizing xs with
+  | zero =>
+    obtain rfl := List.length_eq_zero_iff.mp len
+    simp [orders,paths]
+  | succ n ih =>
+    have next (x) (h : x ∈ xs) := ih (distinct.erase x) (by simp [List.length_erase_of_mem h,len])
+    rw [step len]
+    constructor
+    · rw [List.Nodup,List.pairwise_flatMap]
+      constructor
+      · intro x h
+        rw [List.pairwise_map]
+        exact (next x h).1.imp (by simp)
+      · exact distinct.imp (by simp; grind)
+    · intro ys
+      cases ys with
+      | nil => simp [List.nil_perm]; grind
+      | cons y ys =>
+        simp only [List.mem_flatMap,List.mem_map,List.cons.injEq,List.cons_perm_iff_perm_erase]
+        exact ⟨by
+          rintro ⟨x,hx,zs,hzs,rfl,rfl⟩
+          exact ⟨hx,((next x hx).2 _).mp hzs⟩,
+          fun ⟨hy,perm⟩ => ⟨y,hy,ys,((next y hy).2 _).mpr perm,rfl,rfl⟩⟩
+
+omit [DecidableEq α] in
+private theorem sum_const {xs : List α} {f : α → Nat} {k}
+    (same : ∀ x ∈ xs, f x = k) : (xs.map f).sum = xs.length * k := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    simp [same x (by simp),ih (by simp_all),Nat.succ_mul,Nat.add_comm]
+
+theorem size (xs : List α) : (orders xs).length = factorial xs.length := by
+  generalize len : xs.length = n
+  induction n generalizing xs with
+  | zero =>
+    obtain rfl := List.length_eq_zero_iff.mp len
+    rfl
+  | succ n ih =>
+    rw [step len,List.length_flatMap,factorial,← len]
+    exact sum_const (fun x h => by simp [ih (xs.erase x) (by simp [List.length_erase_of_mem h,len])])
+
+omit [DecidableEq α] in
+private theorem scale (xs : List α) (f : α → Nat) (k : Nat) :
+    (xs.map f).sum * k = (xs.map fun x => f x * k).sum := by
+  induction xs <;> simp_all [Nat.add_mul]
+
+-- Combine the unique branch emitting the requested head with all the
+-- branches whose first draw is rejected. Other branches contribute zero.
+private theorem combine {xs : List α} {p : α → Bool} {f : α → Nat} {a k}
+    (distinct : xs.Nodup) (head : a ∈ xs.filter p)
+    (hit : f a = (xs.filter p).length * k)
+    (miss : ∀ x ∈ xs, p x = true → a ≠ x → f x = 0)
+    (skip : ∀ x ∈ xs, p x = false → f x = k) :
+    (xs.map f).sum = xs.length * k := by
+  have split := List.filter_append_perm p xs
+  have front := List.perm_cons_erase head
+  have fresh := (List.nodup_cons.mp (front.nodup (distinct.filter p))).1
+  rw [← (split.map f).sum_nat,List.map_append,List.sum_append_nat,← split.length_eq,
+    List.length_append,Nat.add_mul]
+  congr 1
+  · rw [(front.map f).sum_nat,List.map_cons,List.sum_cons,hit]
+    have zero : (((xs.filter p).erase a).map f).sum = 0 := by
+      rw [sum_const (k:=0) _,Nat.mul_zero]
+      intro x hx
+      obtain ⟨h,t⟩ := List.mem_filter.mp (List.mem_of_mem_erase hx)
+      exact miss x h t (by rintro rfl; exact fresh hx)
+    rw [zero,Nat.add_zero]
+  · apply sum_const
+    simp
+    exact skip
+
+def ways (xs : List α) (p : α → Bool) (seen : List α) :=
+  (orders xs).countP fun order => seen.isPrefixOf (order.filter p)
+
+/-- Among n! ambient orders with m accepted keys, a prescribed prefix
+    leaving r accepted keys unreported occurs n! r! / m! times. -/
+theorem prefix_count {xs seen rest : List α} {p : α → Bool}
+    (distinct : xs.Nodup) (valid : (seen ++ rest).Perm (xs.filter p)) :
+    ways xs p seen * factorial (xs.filter p).length =
+      factorial xs.length * factorial rest.length := by
+  generalize len : xs.length = n
+  induction n generalizing xs seen with
+  | zero =>
+    obtain rfl := List.length_eq_zero_iff.mp len
+    simp at valid
+    obtain ⟨rfl,rfl⟩ := valid
+    rfl
+  | succ n ih =>
+    cases seen with
+    | nil =>
+      simp only [List.nil_append] at valid
+      rw [ways,List.countP_eq_length.mpr (by simp),size,len,valid.length_eq]
+    | cons a seen =>
+      rw [List.cons_append] at valid
+      have head := (List.cons_perm_iff_perm_erase.mp valid).1
+      have next (x) (h : x ∈ xs) {ys : List α}
+          (perm : (ys ++ rest).Perm ((xs.erase x).filter p)) :=
+        ih (distinct.erase x) perm (by simp [List.length_erase_of_mem h,len])
+      rw [ways,step len,List.countP_flatMap,scale,factorial,Nat.mul_assoc,← len]
+      apply combine distinct head
+      · obtain ⟨ha,pa⟩ := List.mem_filter.mp head
+        have link := (List.perm_cons_erase ha).filter p
+        rw [List.filter_cons_of_pos pa] at link
+        have sub := next a ha (valid.trans link).cons_inv
+        simp only [Function.comp_def,List.countP_map,List.filter_cons_of_pos pa,List.isPrefixOf,
+          beq_self_eq_true,Bool.true_and,link.length_eq,List.length_cons,factorial]
+        rw [← sub, Nat.mul_left_comm, ways]
+      · intro x _ px ne
+        rw [Nat.mul_eq_zero]
+        left
+        simp [Function.comp_def,List.filter_cons_of_pos px,List.isPrefixOf,List.countP_eq_zero,ne]
+      · intro x hx px
+        have link := (List.perm_cons_erase hx).filter p
+        rw [List.filter_cons_of_neg (by simp [px])] at link
+        have sub := next x hx (ys:=a::seen) (valid.trans link)
+        simp only [Function.comp_def,List.countP_map,link.length_eq,
+          List.filter_cons_of_neg (p:=p) (a:=x) (by simp [px])]
+        exact sub
+
+theorem feasible {xs seen : List α} {p : α → Bool} (distinct : xs.Nodup) :
+    0 < ways xs p seen ↔ ∃ rest, (seen ++ rest).Perm (xs.filter p) := by
+  constructor
+  · intro yes
+    obtain ⟨order,h,pref⟩ := List.countP_pos_iff.mp yes
+    obtain ⟨rest,eq⟩ := List.isPrefixOf_iff_prefix.mp pref
+    exact ⟨rest,eq.symm ▸ (((permutations distinct).2 order).mp h).filter p⟩
+  · rintro ⟨rest,valid⟩
+    have pos := Nat.mul_pos (positive xs.length) (positive rest.length)
+    rw [← prefix_count distinct valid] at pos
+    exact Nat.pos_of_mul_pos_right pos
+
+-- Taking the entire accepted order as prefix gives equal counts for
+-- every such order, including the empty order if no key is accepted.
+theorem order_count {xs ys : List α} {p : α → Bool}
+    (distinct : xs.Nodup) (ok : ys.Perm (xs.filter p)) :
+    (orders xs).countP (fun order => order.filter p == ys) * factorial ys.length =
+      factorial xs.length := by
+  have eq : (orders xs).countP (fun order => order.filter p == ys) = ways xs p ys := by
+    apply List.countP_congr
+    intro order h
+    rw [beq_iff_eq,List.isPrefixOf_iff_prefix]
+    have agree := (((permutations distinct).2 order).mp h).filter p
+    exact ⟨by rintro rfl; exact List.prefix_refl _,
+      fun pref => (pref.eq_of_length (ok.trans agree.symm).length_eq).symm⟩
+  rw [eq,ok.length_eq]
+  simpa [factorial] using prefix_count distinct (seen:=ys) (rest:=[]) (by simpa using ok)
+
+/-- Conditional on any feasible prefix, each remaining key occurs next
+    in one out of every rest.length equally weighted continuations. -/
+theorem next_key {xs seen rest : List α} {p : α → Bool} {x : α}
+    (distinct : xs.Nodup) (valid : (seen ++ rest).Perm (xs.filter p)) (live : x ∈ rest) :
+    0 < ways xs p seen ∧
+    ways xs p seen = rest.length * ways xs p (seen ++ [x]) := by
+  have first := List.perm_cons_erase live
+  have more : ((seen ++ [x]) ++ rest.erase x).Perm (xs.filter p) := by
+    rw [List.append_assoc,List.singleton_append]
+    exact (first.symm.append_left _).trans valid
+  have before := prefix_count distinct valid
+  have after := prefix_count distinct more
+  constructor
+  · exact (feasible distinct).mpr ⟨rest,valid⟩
+  · apply Nat.mul_right_cancel (positive (xs.filter p).length)
+    rw [before, Nat.mul_assoc, after,first.length_eq,List.length_cons,factorial,Nat.mul_left_comm]
+
+-- A membership test only needs to agree with existential projection on
+-- the ambient keys. The projected rows may themselves contain duplicates.
+theorem projected {q rows} (ok : AnswerSupport.enumerate q = some rows)
+    (observe : List Int → α) {xs : List α} {p : α → Bool}
+    (distinct : xs.Nodup) (cover : ∀ row ∈ rows, observe row ∈ xs)
+    (test : ∀ x ∈ xs, p x = true ↔ x ∈ rows.map observe) :
+    (xs.filter p).Nodup ∧
+    (∀ x, x ∈ xs.filter p ↔ ∃ row, SignedText.Statement q row.toArray ∧ observe row = x) ∧
+    ∀ seen rest, (seen ++ rest).Perm (xs.filter p) →
+      ways xs p seen * factorial (xs.filter p).length =
+        factorial xs.length * factorial rest.length := by
+  refine ⟨distinct.filter _,?_,fun _ _ valid => prefix_count distinct valid⟩
+  intro x
+  rw [← AnswerSupport.projected ok observe,List.mem_filter]
+  constructor
+  · exact fun ⟨hx,yes⟩ => (test x hx).mp yes
+  · intro yes
+    have hx : x ∈ xs := by
+      obtain ⟨row,hit,rfl⟩ := List.mem_map.mp yes
+      exact cover row hit
+    exact ⟨hx,(test x hx).mpr yes⟩
+
+#print axioms permutations
+#print axioms size
+#print axioms prefix_count
+#print axioms feasible
+#print axioms order_count
+#print axioms next_key
+#print axioms projected
+end No.AnswerOrder

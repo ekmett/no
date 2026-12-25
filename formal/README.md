@@ -540,6 +540,26 @@ with weighted [answer draws](../RELATIONS.md#drawing-distinct-scalar-answers).
 In one example 42 completions give 14 keys. The proof concerns the
 decoded statement. Completeness of Rust search remains open.
 
+### Filtering a uniform permutation
+
+Take a list of `n` distinct candidate keys. A fixed predicate accepts
+`m` of them. Draw a uniform permutation of all candidates and skip
+each rejected key. [AnswerOrder.lean](AnswerOrder.lean) counts how many
+of the `n!` permutations start the accepted stream with a given prefix.
+The count is zero unless the prefix can be completed to a permutation
+of the accepted keys. If `r` of those keys remain, the count is
+`n! × r! / m!`. Thus every complete accepted order has the same count,
+including the single empty order when `m = 0`. After a feasible prefix,
+each remaining key has conditional probability `1/r` for `r > 0`.
+
+For [bounded scalar answers](#enumerating-bounded-scalar-answers), the
+candidate list must cover every projected key. A candidate passes exactly
+when some witness projects to it. A key with ten witnesses therefore
+receives the same probability as one with a single witness. The counting
+law assumes a uniform permutation and exact membership decisions. It
+does not justify treating a timeout as rejection or assert a distribution
+over pseudorandom seeds.
+
 ### Executable term checker
 
 The same binary accepts `NO-TERM-1` and the corresponding instruction
@@ -748,6 +768,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SignedPlan.compile_iff, ring_iff and accepted](SignedPlan.lean) | The widened record enforces the original signed ranges, equations and unique auxiliary values. | [Signed lowering](SignedText.lean) |
 | [No.SignedText.link_iff and text_evidence](SignedText.lean) | The linked ring record recovers arguments satisfying the decoded signed query. | [Signed examples](../tests/signed.py) |
 | [No.AnswerSupport.exact, projected and output](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |
+| [No.AnswerOrder.prefix_count, next_key and projected](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/field.rs) |
 | [No.Lowering.compile_iff](Lowering.lean) | The emitted gate plan and resolved scalar clauses have the same bounded assignments. | [Clause expansion](../src/air.rs) |
 | [No.Index.instantiate](Index.lean) | Instantiating an indexed proposition substitutes the actual natural into its meaning. | [Substitution](../src/core/lf.rs) |
