@@ -2004,6 +2004,29 @@ with the same draw from the sorted answers. This is a conditional
 specification. The Rust reader's eligibility and cost behavior still
 require separate justification.
 
+[ReplayTrace.lean](ReplayTrace.lean) derives the replay implication
+for fixed scalar evidence shapes. The model resolves each de Bruijn
+reference in its own telescope prefix. A repeated-name check requires
+equal source origins and declared sorts. Equal numeric values alone
+cannot establish this identity. Each syntax visit has a fixed sequence
+of tick sites. Widening inserts visits around a literal. `subtrace`
+proves ordered inclusion of the original sites, `phase_trace` restricts
+the same comparison to a phase and `same_signs` gives exact equality.
+
+The [Rust audit](../tests/bench/answer_trace.rs) records tick sites in
+the real isolated trial, including the weak-head traversal shared with
+the public key reader. It tests nine phases, matching and proof errors,
+and final key reads at 999,999 and 1,000,000 ticks. These are measured
+examples. The theorem `first_rank` requires `Corresponds`, a fixed layout
+and exact agreement on each eligible source row with the model's
+returned key and trace or the paid prefix on exhaustion. Establishing
+that condition for Rust in general remains open.
+
+```sh
+(cd formal && lake --wfail build ReplayTrace)
+cargo test --locked --release --features bench -p no --lib lf::answer_trace
+```
+
 ### Executable term checker
 
 The same binary accepts `NO-TERM-1` and the corresponding instruction
@@ -2498,6 +2521,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AffineCover.Numeric.select_eq and rank_iff](NumericLanes.lean) and [Sampler.computed_order and dense_iff](NumericCursor.lean) | Interleaved affine lanes support numeric rank and selection. Reordering preserves the recovered private row. | [Numeric order](#numeric-order-across-affine-lanes) |
 | [No.SpanCheck.check_iff](SpanCheck.lean), [No.SpanRows.validates_ok](SpanRows.lean) and [No.AffineCover.Dense.issued and source_at](DenseLanes.lean) | A verified formula supplies an original private assignment at every certified answer rank, including the interior of each run. | [Coverage and lookup](#certifying-a-completion-at-every-rank) |
 | [No.SignEnvelope.envelope, checks_iff and first_rank](SignEnvelope.lean) | Testing the sign breakpoints suffices for an eligible monotone checker, including the public key read. | [Replay at sign changes](#replay-at-sign-changes) |
+| [No.ReplayTrace.joined, subtrace and first_rank](ReplayTrace.lean) | Scoped literal replay preserves ordered tick sites under widening. Exact reader correspondence implies sign-monotone charges. | [Measured LF phases](../tests/bench/answer_trace.rs) |
 | [No.Rectangle.compile_ok, source_witness and census_rank](Rectangle.lean) | Each independent public tuple has its numerical census rank and a private completion whenever every private field is inhabited. | [Independent fields](#ranking-independent-scalar-fields) |
 | [No.AnswerOrder.prefix_count, source and visible_next](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/field.rs) |

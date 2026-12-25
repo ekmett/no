@@ -296,6 +296,7 @@ roots = [
   "SpanRows",
   "DenseLanes",
   "SignEnvelope",
+  "ReplayTrace",
   "CandidateMask",
   "Limbs",
   "Borrow",
