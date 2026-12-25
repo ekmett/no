@@ -683,7 +683,7 @@ impl Elab<'_> {
         // replay. Later constraints still compare by conversion.
         if let Some(names) = self.names {
             for (hole, mut ty) in [(l, r), (r, l)] {
-                if !self.holes.get(&hole).is_some_and(|h| h.solution.is_none()) {
+                if self.holes.get(&hole).is_none_or(|h| h.solution.is_some()) {
                     continue;
                 }
                 while let Some(value) = self.holes.get(&ty).and_then(|h| h.solution) {
