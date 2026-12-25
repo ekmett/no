@@ -246,6 +246,29 @@ hypothesis is at its own child. The [Rust evaluator
 controls](../tests/bench/method.rs) distinguish this step from
 projection, swapped children and reordered hypotheses.
 
+[SubjectFlow.lean](SubjectFlow.lean) checks the input and the immediate
+method against the *same* graph declarations and target. It extends
+[application checking](RawSpine.lean) to additive method tuples and
+their projections. If the goal is `q 0 yes`, the method at `q 0 no`
+fails even though its index and resource use match. Projecting the
+right method too soon can type-check, so the exact dispatch check
+remains necessary.
+
+[SubjectReplay.lean](SubjectReplay.lean) puts the two open bodies in
+an additive choice under one copy of the caller's linear binders.
+The source and both graphs occupy public slots in the existing event
+plan. A `$values` or `$boundary` opening checks the resource equations.
+Every path spends each linear slot once and preserves the remaining
+budget. The graph checks establish the types, method identity and
+order of recursive calls independently of the supplied numbers.
+
+This Lean library result covers a direct predicate applied to the
+indices and subject, with one opaque method per constructor. Its
+interpretation still assumes those methods are valid. The
+[evaluator tests](CaseMethodCases.lean) compare both record forms
+against the first Rust method step. The inspector and the ordinary
+event checker continue to use their existing acceptance rules.
+
 [SubjectTag.lean](SubjectTag.lean) also handles a predicate computed
 by an ordinary case on the subject. For example,
 `p (hue_case {nat} x <43,<7,43>>)` gives the first and last constructors
@@ -1042,7 +1065,7 @@ linear footprint, so source and result agree on every budget.
 From the repository root, run the comparison with
 
 ```sh
-(cd formal && lake --wfail build CaseChain SubjectDispatch)
+(cd formal && lake --wfail build CaseChain SubjectReplay)
 cargo test --locked --release -p no --lib --features bench \
   lf::data::method::case_steps -- --exact --ignored --nocapture
 ```
@@ -5381,6 +5404,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.IndexPositive.linked, linked_projected, impossible and rejects_void](CaseModel.lean) | Constructors, ordinary cases and projections of dependent cases and induction over natural indices need no additional validity premise. Data-only indexed signatures exclude witnesses for unseeded fibers and the empty object. | [Event proof comparison](../tests/event_proofs.py) |
 | [No.EventText.Subject.certified](SubjectCertificate.lean) | A method at each constructor implies the actual predicate at the observed subject. | [LF subject controls](../tests/subjects.py) |
 | [No.EventText.Subject.observe_iff](SubjectDispatch.lean) | The immediate method application retains all operands and generated induction calls, or the subject is neutral. | [Method observations](../tests/bench/method.rs) |
+| [No.EventText.Subject.Replay.opened](SubjectReplay.lean) | A direct subject-dependent step uses its registered methods and one shared linear context. | [Full and compact openings](CaseMethodCases.lean) |
 | [No.EventText.Subject.Tag.certified](SubjectTagProof.lean) | An ordinary case computes the predicate argument at the actual constructor. The generated product and live method agree after substitution. | [Computed subject tags](../tests/subjects.py) |
 | [No.EventText.checked_conversion and matchesCase_sound](CaseConversion.lean) | The caller's open indices and the constructor's indices yield convertible subject and result types in all three eliminators. | [Open reductions](../tests/eliminators.py) |
 | [No.IndexEvents.projected_row and linked_projection](CaseMotive.lean) | Both indexed operators use the source-generated motive product. Substituting another subject in the checked motive body leaves the type unchanged. | [Mixed rows](../tests/events.py) and [source binding](../tests/event_proofs.py) |

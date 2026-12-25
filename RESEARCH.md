@@ -265,7 +265,11 @@ child. For one block with natural indices, the [LF graph
 certificate](formal/SubjectCertificate.lean) links a predicate and
 its opaque methods to the actual declarations and derives the result
 for a variable, a constructor telescope or a closed tree. Method
-validity is an explicit premise. A [computed predicate](formal/SubjectTagProof.lean)
+validity is an explicit premise. For direct predicates,
+[opening a method step](formal/SubjectReplay.lean) checks both LF
+graphs at that same subject. Full and compact records account for
+the two alternatives under one copy of the linear context.
+A [computed predicate](formal/SubjectTagProof.lean)
 selects a natural tag by ordinary case on the subject, including
 each recursive child in an induction method. The selector keeps
 the child's own indices and the hypothesis inherits its grade.

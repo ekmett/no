@@ -173,6 +173,8 @@ roots = [
   "SubjectTagSource",
   "SubjectTagProof",
   "SubjectDispatch",
+  "SubjectFlow",
+  "SubjectReplay",
   "CaseTrack",
   "CaseProjectedHead",
   "ProjectedStep",
