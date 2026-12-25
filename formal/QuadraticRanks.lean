@@ -10,32 +10,8 @@ open ComputedLine (plan)
 open QuadraticProfiles (validates probes cells)
 open AnswerShuffle (Key)
 
-private instance (rs) : Decidable (RankedRuns.Normal rs) := by
-  unfold RankedRuns.Normal
-  infer_instance
-
-def certify (d : Application) (runs : List RankedRuns.Span) (fs : SpanRows.Row) :
-    Option Line := do
-  guard (d.args.size = fs.size ∧ RankedRuns.Normal runs)
-  let rev ← AffineLine.direction (AnswerSupport.select (plan d).mask fs.toList)
-  let p := AffineLine.Line.mk runs fs rev
-  guard (validates d p)
-  return p
-
-structure Checked (d : Application) (p : Line) : Prop where
-  ranked : Ranked (plan d) p
-  spans : validates d p = true
-
-theorem certified {d runs fs p} (ok : certify d runs fs = some p) :
-    p.runs = runs ∧ p.fields = fs ∧ Checked d p := by
-  simp only [certify,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
-    Option.some.injEq,guard] at ok
-  obtain ⟨_,valid,rev,way,_,pass,rfl⟩ := ok
-  refine ⟨rfl,rfl,⟨?_,way⟩,?_⟩
-  · split at valid
-    · next h => exact h.2
-    · contradiction
-  · split at pass <;> first | assumption | contradiction
+theorem Checked.ranked {d p} (ok : Checked d p) : Ranked (plan d) p :=
+  ⟨ok.normal,ok.oriented⟩
 
 -- Membership uses the same inverse as the selected answer. Neither
 -- operation traverses the other keys or materializes a dense table.
@@ -47,11 +23,6 @@ variable {src : String} {all : Bool} {d : Application} {p : Line}
 theorem listed_iff (ok : Checked d p) (vs : Array Int) : listed d p vs = true ↔ p.image vs := by
   rw [listed,beq_iff_eq,ok.ranked.recover_iff]
   simp [plan,AnswerSupport.display_eq]
-
-theorem source (parsed : Application.parse src all = some d) (ok : Checked d p)
-    {vs} (member : p.image vs) : d.Realizes vs := by
-  obtain ⟨_,mem,rfl⟩ := member
-  exact QuadraticProfiles.certified parsed ok.spans mem
 
 theorem valid (parsed : Application.parse src all = some d) (ok : Checked d p) :
     AnswerSupport.Valid d.query (AnswerSupport.display d) (listed d p) (projection (plan d) p) := by
@@ -154,7 +125,7 @@ theorem printed_count {s b} {seen rest : List Key} (parsed : Application.parse s
     (recover a p [7,2,3]).isNone && (recover a p [8,2,4]).isNone &&
     (AffineLine.direction [⟨0,1,0⟩,⟨1,0,0⟩]).isNone
 
-#print axioms certified
+#print axioms Checked.ranked
 #print axioms listed_iff
 #print axioms valid
 #print axioms full

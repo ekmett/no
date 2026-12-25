@@ -9,9 +9,6 @@ open AffineView SignedText
 open Rectangle (Box display pivots)
 open AnswerSupport.Components (Partition assemble keys)
 
-def replace (seed wanted : Assignment) (k i : Nat) :=
-  if i = k then wanted i else seed i
-
 def access (axis : Nat → Nat) (read : Nat → Int → Int) (r : Assignment) (i : Nat) :=
   read i (r (axis i))
 

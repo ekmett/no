@@ -1,5 +1,5 @@
-import QuadraticRanks
-import AffineOffsets
+import QuadraticCertificate
+import ComputedPivots
 
 /- Each connected component uses its first unpinned displayed value
    as the coordinate of a polynomial row. Recover the other positions
@@ -120,7 +120,7 @@ theorem local_row (d c k x) :
     by_cases here : (owners d).owner a.origin = k <;>
       simp [here,heap,AffinePivots.replace,SpanRows.eval_constant]
 
-private theorem address {i : Nat} {a} (slot : d.args[i]? = some a) (c r) :
+theorem row_at {i : Nat} {a} (slot : d.args[i]? = some a) (c r) :
     (row d c r)[i]? = some (a.value.getD (heap d c r a.origin)) :=
   ComputedPivots.at_slot slot _
 
@@ -133,8 +133,8 @@ private theorem combine (scope : d.query.Scoped) (c : Deck) (r : Assignment) :
     simpa [row,ComputedPivots.row,Rectangle.display] using right
   have slot := Array.getElem?_eq_getElem inside
   have same : (owners d).owner i = (owners d).owner d.args[i].origin := owner_origin scope slot
-  simp only [assemble,Array.getElem_map,Array.getElem_range,local_row,address slot]
-  rw [← Option.some.injEq,← Array.getElem?_eq_getElem right,address slot]
+  simp only [assemble,Array.getElem_map,Array.getElem_range,local_row,row_at slot]
+  rw [← Option.some.injEq,← Array.getElem?_eq_getElem right,row_at slot]
   simp [heap,AffinePivots.replace,same]
 
 theorem source (parsed : Application.parse src all = some d) (ok : Checked d c)
@@ -148,22 +148,6 @@ theorem source (parsed : Application.parse src all = some d) (ok : Checked d c)
   have one := QuadraticRanks.source parsed (ok.lines k mem)
     (vs:=SpanRows.values (slice d c k).fields (r k)) ⟨r k,inside k mem,rfl⟩
   exact restrict ((Application.realizes_iff parsed).mpr one)
-
-theorem single (scope : d.query.Scoped) (c r k) :
-    ReplayBudget.single d.query (owners d) (seed d c) k (row d c r) =
-      SpanRows.values (slice d c k).fields (r k) := by
-  rw [local_row]
-  apply Array.ext (by simp [ReplayBudget.single,assemble,row,ComputedPivots.row,
-    Application.query,Rectangle.display])
-  intro i _ right
-  have inside : i < d.args.size := by
-    simpa [row,ComputedPivots.row,Rectangle.display] using right
-  have slot := Array.getElem?_eq_getElem inside
-  have same : (owners d).owner i = (owners d).owner d.args[i].origin := owner_origin scope slot
-  simp only [ReplayBudget.single,assemble,Array.getElem_map,Array.getElem_range,seed]
-  rw [← Option.some.injEq,← Array.getElem?_eq_getElem right,address slot]
-  by_cases here : (owners d).owner d.args[i].origin = k <;>
-    simp [address slot,heap,AffinePivots.replace,here,same]
 
 -- Compile each owner on its own source atoms. Missing owners are
 -- never read by checked requests, including hidden occurrences.

@@ -13,7 +13,7 @@ variable {d : Application} {c : Deck} {src : String} {all : Bool}
 theorem sorted (ok : Checked d c) : Rectangle.Sorted (axes d c) := by
   intro a member
   obtain ⟨k,mem,rfl⟩ := List.mem_map.mp member
-  exact (ok.lines k ((ok.tracks k).mp mem)).ranked.normal
+  exact (ok.lines k ((ok.tracks k).mp mem)).normal
 
 private theorem digits_mem (ks : List Nat) (c : Deck) (r : Assignment) :
     ks.map r ∈ Rectangle.keys (ks.map fun k => (c k).2) ↔

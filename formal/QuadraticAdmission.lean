@@ -1,15 +1,33 @@
 import QuadraticOrder
+import QuadraticRanks
+import AffineOffsets
 
 /- Evaluate one owner at a time in the rank-zero row. Every sampled
    witness is real, and the component maxima assemble at the sum of
    their individual offsets in public mixed-radix order. -/
 namespace No.QuadraticProduct
 open SignedText AffineView
-open AnswerSupport.Components (assemble)
+open AnswerSupport.Components (assemble owner_origin)
 open AnswerPhases (Shape Program)
 open ReplayBudget (cost winner peak)
 
 variable {src : String} {all : Bool} {d : Application} {c : Deck}
+
+theorem single (scope : d.query.Scoped) (c r k) :
+    ReplayBudget.single d.query (owners d) (seed d c) k (row d c r) =
+      SpanRows.values (slice d c k).fields (r k) := by
+  rw [local_row]
+  apply Array.ext (by simp [ReplayBudget.single,assemble,row,ComputedPivots.row,
+    Application.query,Rectangle.display])
+  intro i _ right
+  have inside : i < d.args.size := by
+    simpa [row,ComputedPivots.row,Rectangle.display] using right
+  have slot := Array.getElem?_eq_getElem inside
+  have same : (owners d).owner i = (owners d).owner d.args[i].origin := owner_origin scope slot
+  simp only [ReplayBudget.single,assemble,Array.getElem_map,Array.getElem_range,seed]
+  rw [← Option.some.injEq,← Array.getElem?_eq_getElem right,row_at slot]
+  by_cases here : (owners d).owner d.args[i].origin = k <;>
+    simp [row_at slot,heap,AffinePivots.replace,here,same]
 
 theorem covered (parsed : Application.parse src all = some d) (ok : Exact d c) :
     ∀ k ∈ active d, ReplayBudget.Covers d (owners d) (seed d c) k (slice d c k) := by

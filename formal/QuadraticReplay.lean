@@ -60,18 +60,6 @@ theorem replay_iff {src all d p s b} (parsed : Application.parse src all = some 
       simp [a,b,ComputedReplay.paid,ReplayTrace.Report.result] at ok eq ⊢
   · exact fun accepted x hit => accepted x (legal hit)
 
--- The certificate can be checked one span at a time. This gives
--- source validity on the supplied runs without enumerating them.
-def validates (d : Application) (p : Line) :=
-  p.runs.all fun span => SpanRows.validates span d.query p.fields
-
-theorem certified {src all d p} (parsed : Application.parse src all = some d)
-    (checks : validates d p = true) {x} (legal : x ∈ RankedRuns.values p.runs) :
-    d.Realizes (values p.fields x) := by
-  obtain ⟨s,member,live⟩ := (RankedRuns.mem_values ..).mp legal
-  exact (Application.realizes_iff parsed).mp
-    (validates_ok (List.all_eq_true.mp checks s member) live)
-
 theorem text_iff {width source problem p s b}
     (src : SignedText.problem width source = some problem)
     (built : AnswerPhases.compile problem.call s = some b)
@@ -110,6 +98,5 @@ theorem text_iff {width source problem p s b}
 #print axioms preserves
 #print axioms coverage
 #print axioms replay_iff
-#print axioms certified
 #print axioms text_iff
 end No.QuadraticProfiles

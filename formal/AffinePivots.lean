@@ -10,6 +10,10 @@ open SignedText (Arg)
 open Rectangle (Key Axis Box display pivots)
 open AffineView.Projection
 
+-- Vary one independent coordinate while retaining all other assignments.
+def replace (seed wanted : Assignment) (k i : Nat) :=
+  if i = k then wanted i else seed i
+
 -- Pull the root window back through the inverse of the public view.
 -- The digit therefore increases with the actual public integer.
 def axis (f : Forest) (t : Table) (i : Nat) :=

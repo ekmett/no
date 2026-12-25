@@ -413,6 +413,7 @@ roots = [
   "NumericCursor",
   "SpanCheck",
   "SpanRows",
+  "QuadraticCertificate",
   "DenseLanes",
   "SignEnvelope",
   "ReplayTrace",

@@ -1,5 +1,6 @@
 import Rectangle
 import AffineEndpoints
+import QuadraticCertificate
 
 /- One affine class, in original source coordinates. The arithmetic
    proof includes the private fields. The first varying public field
@@ -68,14 +69,6 @@ private theorem restored {args vs fs xs x} (ok : restore args vs = some fs)
           simp [free,AnswerSupport.select,no] at visible
           rw [List.map_cons,eval_view,← visible.1,ih done (Nat.succ.inj size) rest visible.2]
 
--- Constant slots cannot be the first difference. Stop at the first
--- nonconstant visible one, regardless of its position in the heap.
-def direction : List Poly → Option Bool
-  | [] => none
-  | p :: ps =>
-    if p.y ≠ 0 then none
-    else if p.x = 0 then direction ps else some (decide (p.x < 0))
-
 -- Only the constant prefix and the pivot are inspected. A quadratic
 -- slot cannot be skipped to obtain an order from a later affine field.
 theorem direction_cons {p ps rev} (ok : direction (p::ps) = some rev) :
@@ -93,11 +86,6 @@ theorem direction_affine {ps : List Poly} (linear : ∀ p ∈ ps, p.y = 0) :
   | cons p ps ih =>
     obtain ⟨flat,rest⟩ := List.forall_mem_cons.mp linear
     by_cases zero : p.x = 0 <;> simp [direction,List.find?,flat,zero,ih rest]
-
-structure Line where
-  runs : List Span
-  fields : Row
-  reverse : Bool
 
 private def surviving (g : AnswerSupport.Group) (q : Query) (r : Row) :=
   let spans := AffineCover.spans g.gaps ⟨g.low,g.high⟩
@@ -125,9 +113,6 @@ def compile (a : Alternative) : Option Line := do
     guard (AffineEndpoints.reduced a.query fs.toArray runs
       (by simpa using affine h) (cleared g a.query fs.toArray))
     return ⟨runs,fs.toArray,rev⟩
-
-def Line.image (p : Line) (vs : Array Int) :=
-  ∃ x ∈ RankedRuns.values p.runs, SpanRows.values p.fields x = vs
 
 structure Ranked (a : Alternative) (p : Line) : Prop where
   normal : Normal p.runs

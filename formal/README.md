@@ -3198,9 +3198,11 @@ translation or reflection of the supplied line. These laws take the
 producer forms and class views as inputs. They do not verify the Rust
 dependency queue or derive its limb cap.
 
-[QuadraticRanks.lean](QuadraticRanks.lean) accepts a constant
-visible prefix followed by an affine field with nonzero slope.
-That field fixes the order and recovers the root. Every later field
+[QuadraticCertificate.lean](QuadraticCertificate.lean) checks the
+source guards over every supplied span. It accepts a constant visible
+prefix followed by an affine field with nonzero slope.
+[QuadraticRanks.lean](QuadraticRanks.lean) uses that field to order
+the keys and recover the root. Every later field
 can be quadratic, including a hidden input. Inversion checks the
 entire displayed tuple against the recovered root and verifies that
 the root survives the supplied runs. A leading quadratic cannot
@@ -4114,7 +4116,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AffineLine.index_iff, recover_iff and publication_count](AffineInverse.lean) | An original affine key determines one private assignment. A failed replay withholds the whole ordered result. | [Checked publication](#one-affine-class-in-source-order) |
 | [No.RunProfiles.transition and test_iff](RunProfiles.lean) | When each profile occupies a single interval, bisection finds every adjacent change across all legal runs. | [Computed input ticks](ComputedLine.lean) |
 | [No.RunProfiles.accounting](ProbeWork.lean) and [No.CellProfiles.work, axis and combined](CellProfiles.lean) | Cached bisection, decimal changes and shared LF trials have separate bounds over the legal ranks. | [Profile search](../src/solver/line.rs) |
-| [No.QuadraticProfiles.ranks_iff](QuadraticProfiles.lean) and [coverage, certified and text_iff](QuadraticReplay.lean) | Each quadratic uses its own turn. The shared probes preserve the joint observation on a single original assignment. | [Profile search](../src/solver/line.rs) |
+| [No.QuadraticProfiles.ranks_iff](QuadraticProfiles.lean) and [certified](QuadraticCertificate.lean) and [coverage and text_iff](QuadraticReplay.lean) | Each quadratic uses its own turn. The shared probes preserve the joint observation on a single original assignment. | [Profile search](../src/solver/line.rs) |
 | [No.QuadraticRanks.valid, full and printed_count](QuadraticRanks.lean) | A leading affine pivot gives a checked inverse and exact publication counts on the certified image. Full support additionally requires coverage. | [Ranked witnesses](#one-affine-class-in-source-order) |
 | [No.ComputedLine.compact, first_rank and published](ComputedLine.lean) | A checked visible pivot fixes hidden inputs. Signed digit profiles suffice under the stated reader correspondence. | [Computed affine line](#one-affine-class-in-source-order) |
 | [No.AnswerPhases.shared, key_trace and key_value](AnswerPhases.lean) | Shared definitions and repeated result uses receive separate charges. Reverse key reads restore every declared argument. | [Source key visits](../src/core/lf.rs) |
