@@ -59,10 +59,6 @@ impl Nat {
         }
     }
 
-    pub fn same(&self, other: &Self) -> bool {
-        self.0 == other.0
-    }
-
     pub fn smaller(&self, other: &Self) -> bool {
         let mut i = self.0.len();
         if i != other.0.len() {
@@ -242,7 +238,7 @@ fn decimal_preserves_minimal_limbs() {
         let digits = value.decimal();
         for zeros in 0..=10 {
             let padded = format!("{}{digits}", "0".repeat(zeros));
-            assert!(Nat::parse(&padded).same(&value));
+            assert_eq!(Nat::parse(&padded).digits(), value.digits());
         }
     }
 }

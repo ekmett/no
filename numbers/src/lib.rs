@@ -50,6 +50,73 @@ fn single_word_arithmetic_keeps_all_64_bits() {
 }
 
 #[test]
+fn compact_signs_agree_with_full_magnitudes() {
+    let unit = Nat::word(1);
+    let reserved = Nat::from_digits(vec![
+        0,
+        0,
+        u32::MAX,
+        u32::MAX,
+        u32::MAX,
+        u32::MAX,
+        u32::MAX,
+        u32::MAX,
+    ]);
+    let magnitudes = [
+        Nat::zero(),
+        unit.clone(),
+        Nat::word(2),
+        Nat::from_digits(vec![u32::MAX; 2]),
+        Nat::from_digits(vec![0, 0, 1]),
+        Nat::from_digits(vec![u32::MAX; 7]),
+        reserved.gap(&unit),
+        reserved.clone(),
+        reserved.add(&unit),
+        Nat::from_digits(vec![u32::MAX; 8]),
+        Nat::from_digits(vec![1; 9]),
+    ];
+    let mut pool = Pool::new();
+    for x in &magnitudes {
+        for y in &magnitudes {
+            for sx in [false, true] {
+                for sy in [false, true] {
+                    let start = pool.mark();
+                    let a = pool.signed(x, sx);
+                    let b = pool.signed(y, sy);
+                    let ready = pool.mark();
+                    for sub in [false, true] {
+                        let rhs = sy != sub;
+                        let (mag, neg) = if sx == rhs {
+                            (x.add(y), sx)
+                        } else {
+                            (x.gap(y), if x.smaller(y) { rhs } else { sx })
+                        };
+                        let mut reference = pool.clone();
+                        let expected = reference.signed(&mag, neg);
+                        let fits = [x, y, &mag].iter().all(|n| n.smaller(&reserved));
+                        let fast = pool.combine_words(a, b, sub);
+                        assert!(fast == fits.then_some(expected));
+                        pool.rewind(ready);
+                        let mut actual = a;
+                        if sub {
+                            pool.sub(&mut actual, b);
+                        } else {
+                            pool.add(&mut actual, b);
+                        }
+                        assert!(actual == expected);
+                        assert_eq!(pool.mark(), reference.mark());
+                        assert!(pool.signed(&mag, neg) == expected);
+                        assert_eq!(pool.mark(), reference.mark());
+                        pool.rewind(ready);
+                    }
+                    pool.rewind(start);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn signed_division_across_word_boundaries() {
     let mut p = Pool::new();
     let minus_one = p.integer("-1");
@@ -214,14 +281,12 @@ impl Word {
         }
         Self::from_limbs(out.0)
     }
-    fn unpack(self) -> Nat {
+    fn limbs(self) -> [u32; 8] {
         assert!(!self.escaped());
-        let mut digits = Vec::new();
-        for i in 0..4 {
-            digits.push(self.0[i] as u32);
-            digits.push((self.0[i] >> 32) as u32);
-        }
-        Nat::from_digits(digits)
+        std::array::from_fn(|i| (self.0[i / 2] >> (32 * (i % 2))) as u32)
+    }
+    fn unpack(self) -> Nat {
+        Nat::from_digits(self.limbs().to_vec())
     }
     fn less(self, b: Self) -> bool {
         let mut i = 4;
@@ -325,11 +390,11 @@ impl Pool {
                 return w;
             }
         }
-        self.intern(n, negative, Self::bucket(n))
+        self.intern(n.digits(), negative)
     }
-    fn bucket(n: &Nat) -> u64 {
+    fn bucket(digits: &[u32]) -> u64 {
         let mut h = 0xcbf29ce484222325u64;
-        for &limb in n.digits() {
+        for &limb in digits {
             h = (h ^ limb as u64).wrapping_mul(0x100000001b3);
         }
         h
@@ -343,7 +408,7 @@ impl Pool {
         let values = self.values[..mark].to_vec();
         let mut buckets = HashMap::with_capacity(mark);
         for (i, v) in values.iter().enumerate() {
-            buckets.insert(Self::bucket(&v.value), i);
+            buckets.insert(Self::bucket(v.value.digits()), i);
         }
         Self { values, buckets }
     }
@@ -353,7 +418,7 @@ impl Pool {
     pub fn rewind(&mut self, mark: usize) {
         while self.values.len() > mark {
             let old = self.values.pop().unwrap();
-            let h = Self::bucket(&old.value);
+            let h = Self::bucket(old.value.digits());
             if let Some(prev) = old.next {
                 self.buckets.insert(h, prev);
             } else {
@@ -363,19 +428,21 @@ impl Pool {
     }
     // A fingerprint only selects a bucket. Full canonical limb comparison
     // is required, including when a collision was chosen deliberately.
-    fn intern(&mut self, n: &Nat, negative: bool, h: u64) -> Word {
+    fn intern(&mut self, digits: &[u32], negative: bool) -> Word {
+        debug_assert!(digits.last().is_some_and(|&top| top != 0));
+        let h = Self::bucket(digits);
         let head = self.buckets.get(&h).copied();
         let mut walk = head;
         while let Some(i) = walk {
             let b = &self.values[i];
-            if b.negative == negative && b.value.same(n) {
+            if b.negative == negative && b.value.digits() == digits {
                 return Word::index(i);
             }
             walk = b.next;
         }
         let i = self.values.len();
         self.values.push(Big {
-            value: n.clone(),
+            value: Nat::from_digits(digits.to_vec()),
             negative,
             next: head,
         });
@@ -458,7 +525,43 @@ impl Pool {
         }
         self.combine(dst, b, true);
     }
+    // A negative integer always lives in the pool, even when its
+    // magnitude fits an ordinary word. Reject reserved encodings too.
+    fn compact(&self, w: Word) -> Option<(Word, bool)> {
+        if !w.escaped() {
+            return Some((w, false));
+        }
+        let n = &self.values[w.0[0] as usize];
+        Some((Word::inline(&n.value)?, n.negative))
+    }
+
+    fn combine_words(&mut self, a: Word, b: Word, subtract: bool) -> Option<Word> {
+        let (x, sx) = self.compact(a)?;
+        let (y, sign) = self.compact(b)?;
+        let sy = sign != subtract;
+        let (value, negative) = if sx == sy {
+            (x.add(y)?, sx)
+        } else {
+            (x.gap(y), if x.less(y) { sy } else { sx })
+        };
+        if !negative {
+            return Some(value);
+        }
+
+        // Borrow canonical digits for the lookup. Only a genuinely new
+        // magnitude needs storage, and cancellation always returns zero.
+        let limbs = value.limbs();
+        Some(match limbs.iter().rposition(|&d| d != 0) {
+            Some(top) => self.intern(&limbs[..=top], true),
+            None => zero(),
+        })
+    }
+
     fn combine(&mut self, dst: &mut Word, b: Word, subtract: bool) {
+        if let Some(v) = self.combine_words(*dst, b, subtract) {
+            *dst = v;
+            return;
+        }
         let x = self.magnitude(*dst);
         let y = self.magnitude(b);
         let sx = self.negative(*dst);
