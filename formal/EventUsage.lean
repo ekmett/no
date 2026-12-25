@@ -1,5 +1,6 @@
 import EventClosed
 import EventReadback
+import EventOrder
 import IndexNormal
 
 /- Each replayed term has one graph reading that checks at its
@@ -39,35 +40,36 @@ private def Recorded (s : Statement) (cs : Scope) (k : Nat) (a : Ty) (xs : UsesL
   ∃ e, Reads s.graph (roles cs) k e ∧ check (context s cs) (normal a) e = true ∧
     Uses (e.flow (grades s cs)) (budget (slots cs) xs) ∧ p e
 
-private def Term (s : Statement) (cs : Scope) (k : Nat) (a : Ty) (xs : UsesList) (accept : Ty → Bool) :=
-  Recorded s cs k a xs fun e => Agrees s.graph (roles cs) (rawContext s cs) k a e accept
+private def Term (s : Statement) (v : Schedule s.graph) (n : Nat) (cs : Scope)
+    (k : Nat) (a : Ty) (xs : UsesList) (accept : Ty → Bool) :=
+  Recorded s cs k a xs fun e => Agrees v (v.infer n) (roles cs) (rawContext s cs) k a e accept
 
-private def Handler (s : Statement) (cs : Scope) (k : Nat) (a : Ty) (xs : UsesList) :=
-  Recorded s cs k a xs (Checks s.graph (roles cs) (rawContext s cs) k a)
+private def Handler (s : Statement) (v : Schedule s.graph) (cs : Scope) (k : Nat) (a : Ty) (xs : UsesList) :=
+  Recorded s cs k a xs (Checks v (roles cs) (rawContext s cs) k a)
 
 -- Checking may demand the exact raw annotation. Synthesis may allow
 -- conversion. Both imply the same normalized type.
 private def Matches (a : Ty) (accept : Ty → Bool) :=
   ∀ b, accept b = true → normal a = normal b
 
-private def Valid (s : Statement) (n : Nat) : Entry → Prop
+private def Valid (s : Statement) (v : Schedule s.graph) (n : Nat) : Entry → Prop
   | .bind cs => Fresh cs n
   | .ty (.arr _ a _) => a ≠ .base .nat
-  | .term cs o => Term s cs o.code o.ty o.uses o.accepts ∧ Matches o.ty o.accepts
-  | .handler cs o => Handler s cs o.code o.ty o.uses
-  | .arms cs _ l r => Handler s cs l.code l.ty l.uses ∧ Handler s cs r.code r.ty l.uses
-  | .arg cs k q x xs => argument s.graph (roles cs) k = some x ∧
+  | .term cs o => Term s v n cs o.code o.ty o.uses o.accepts ∧ Matches o.ty o.accepts
+  | .handler cs o => Handler s v cs o.code o.ty o.uses
+  | .arms cs _ l r => Handler s v cs l.code l.ty l.uses ∧ Handler s v cs r.code r.ty l.uses
+  | .arg cs k q x xs => argument s.graph (roles cs) k = some x ∧ Admissible q x ∧
       Uses (Quantitative.arg q (x.flow (grades s cs))) (budget (slots cs) xs)
   | _ => True
 
-private def Good (s : Statement) (db : Table) :=
-  ∀ {i e}, get db i = some e → Valid s i e
+private def Good (s : Statement) (v : Schedule s.graph) (db : Table) :=
+  ∀ {i e}, get db i = some e → Valid s v i e
 
-variable {s : Statement} {cs : Scope} {db : Table} {i j k n : Nat} {o : Result}
+variable {s : Statement} {v : Schedule s.graph} {cs : Scope} {db : Table} {i j k n : Nat} {o : Result}
   {e : Entry} {r : Row} {b : Binding} {xs ys zs : UsesList} {q : Grade}
 
-private theorem Good.term (good : Good s db) (read : termAt db cs i = some o) :
-    Term s cs o.code o.ty o.uses o.accepts ∧ Matches o.ty o.accepts := by
+private theorem Good.term (good : Good s v db) (read : termAt db cs i = some o) :
+    Term s v i cs o.code o.ty o.uses o.accepts ∧ Matches o.ty o.accepts := by
   simp [termAt,guard,Option.bind_eq_some_iff] at read
   obtain ⟨d,hit,h⟩ := read
   cases d <;> try contradiction
@@ -75,7 +77,7 @@ private theorem Good.term (good : Good s db) (read : termAt db cs i = some o) :
   obtain ⟨rfl,rfl⟩ := h
   exact good hit
 
-private theorem Good.env (good : Good s db) (read : envAt db i = some cs) :
+private theorem Good.env (good : Good s v db) (read : envAt db i = some cs) :
     Fresh cs db.size := by
   cases i with
   | zero => simp [envAt] at read; subst cs; simp [Fresh,slots,Sorted]
@@ -235,7 +237,7 @@ private theorem scoped_use {f : Usage.Flow} {u t}
     subst ys
     cases q <;> simp_all [Quantitative.scope]
 
-private theorem Good.domain {a t} (good : Good s db)
+private theorem Good.domain {a t} (good : Good s v db)
     (read : typeAt db i = some (.arr q a t)) : a ≠ .base .nat := by
   simp [typeAt,Option.bind_eq_some_iff] at read
   obtain ⟨d,hit,h⟩ := read
@@ -312,18 +314,19 @@ private theorem accepts_normal (r a) : Matches a (accepts r a) := by
   cases r <;> simp [accepts] at ok <;> simp [ok]
 
 private theorem saved_as {a demand} (ok : save db r cs a xs demand = some e)
-    (fact : Term s cs r.code a xs demand) (eqTy : Matches a demand) :
-    Valid s (db.size+1) e := by
+    (fact : Term s v (db.size+1) cs r.code a xs demand) (eqTy : Matches a demand) :
+    Valid s v (db.size+1) e := by
   simp [save,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨_,_,_,_,_,rfl⟩ := ok
   exact ⟨fact,eqTy⟩
 
 private theorem saved {a rule} (ok : save db r cs a xs (accepts rule a) = some e)
-    (fact : Term s cs r.code a xs (accepts rule a)) : Valid s (db.size+1) e :=
+    (fact : Term s v (db.size+1) cs r.code a xs (accepts rule a)) : Valid s v (db.size+1) e :=
   saved_as ok fact (accepts_normal rule a)
 
-private theorem abstract_valid (graph : Public s) (good : Good s db) (ok : abstractRow s db r cs = some e) :
-    Valid s (db.size+1) e := by
+private theorem abstract_valid (graph : Public s) (good : Good s v db)
+    (ok : abstractRow s db r cs = some e) (flag : v.framed → v.infer (db.size+1) = false) :
+    Valid s v (db.size+1) e := by
   simp [abstractRow,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨a,decl,out⟩ := ok
   split at out <;> simp [Option.bind_eq_some_iff] at out
@@ -332,17 +335,17 @@ private theorem abstract_valid (graph : Public s) (good : Good s db) (ok : abstr
     obtain ⟨⟨p,read,typed,used,ident⟩,eqTy⟩ := good.term hit
     rw [eqTy _ demand] at typed
     have done := scoped_use (good.env env) used drop
-    have agrees : Checks s.graph _ _ _ _ _ := ident.checks demand
+    have agrees : Checks v _ _ _ _ _ := ident.checks demand
     simp only [roles_extend,grades_extend] at read done agrees
     rename_i rule
     rw [rule] at emit
     apply saved emit
   · rename_i q d b
-    refine ⟨.lam q p,.lam src read,?_,done,Agrees.abstraction src (.lam agrees)⟩
+    refine ⟨.lam q p,.lam src read,?_,done,Agrees.abstraction src (.lam agrees) flag⟩
     simp [normal,arrow,normal_nat,good.domain decl,check]
     exact typed
   · rename_i q b
-    refine ⟨.intro q p,.intro src read,?_,done,Agrees.abstraction src (.intro ?_)⟩
+    refine ⟨.intro q p,.intro src read,?_,done,Agrees.abstraction src (.intro ?_) flag⟩
     · simp [normal,check]
       unfold weaken ren
       rw [← extend_context graph Nat.succ id id]
@@ -350,7 +353,7 @@ private theorem abstract_valid (graph : Public s) (good : Good s db) (ok : abstr
     · unfold weaken ren
       rw [← context_shift graph Nat.succ id id]
       exact agrees
-  · refine ⟨_,.introTy src read,?_,done,Agrees.abstraction src (.ty ?_)⟩
+  · refine ⟨_,.introTy src read,?_,done,Agrees.abstraction src (.ty ?_) flag⟩
     · simp [normal,check]
       unfold weakenTy ren
       rw [← extend_context graph id Nat.succ id]
@@ -358,7 +361,7 @@ private theorem abstract_valid (graph : Public s) (good : Good s db) (ok : abstr
     · unfold weakenTy ren
       rw [← context_shift graph id Nat.succ id]
       exact agrees
-  · refine ⟨_,.introMotive src read,?_,done,Agrees.abstraction src (.motive ?_)⟩
+  · refine ⟨_,.introMotive src read,?_,done,Agrees.abstraction src (.motive ?_) flag⟩
     · simp [normal,check]
       unfold weakenMotive
       rw [← extend_context graph id id Nat.succ]
@@ -368,21 +371,22 @@ private theorem abstract_valid (graph : Public s) (good : Good s db) (ok : abstr
       exact agrees
 
 private theorem arg_valid (fresh : Fresh cs db.size)
-    (ok : argRow s.graph db r cs = some e) : Valid s (db.size+1) e := by
+    (ok : argRow s.graph db r cs = some e) : Valid s v (db.size+1) e := by
   simp [argRow,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨q,_,x,_,arg,ys,_,raw,node,out⟩ := ok
   cases raw with
   | lit v =>
     simp [Option.bind_eq_some_iff] at out
     obtain ⟨⟨_,rfl⟩,rfl⟩ := out
-    refine ⟨arg,?_⟩
-    simp [argument,node,readIx,guard,Option.bind_eq_some_iff] at arg
-    obtain ⟨_,rfl⟩ := arg
+    have eq := arg
+    simp [argument,node,readIx,guard,Option.bind_eq_some_iff] at eq
+    obtain ⟨_,rfl⟩ := eq
+    refine ⟨arg,trivial,?_⟩
     exact argument_use (by rw [CheckEvents.empty]; exact .skip) (fun _ => rfl)
   | add _ _ | mul _ _ =>
     simp [Option.bind_eq_some_iff] at out
     obtain ⟨⟨rfl,_,rfl⟩,rfl⟩ := out
-    refine ⟨arg,?_⟩
+    refine ⟨arg,by cases x <;> simp [Admissible],?_⟩
     rw [CheckEvents.empty]
     exact .erased
   | var i =>
@@ -394,7 +398,7 @@ private theorem arg_valid (fresh : Fresh cs db.size)
     split at more <;> simp [Option.bind_eq_some_iff] at more
     all_goals
       obtain ⟨rfl,rfl⟩ := more
-      refine ⟨arg,?_⟩
+      refine ⟨arg,trivial,?_⟩
     · rw [CheckEvents.empty]; exact .erased
     · have many : b.grade = .many := by assumption
       have used := local_use s fresh hit (by simp [many])
@@ -406,7 +410,7 @@ private theorem arg_valid (fresh : Fresh cs db.size)
       exact used
 
 private theorem family_valid (ok : familyRow s.graph db r = some e) :
-    Valid s (db.size+1) e := by
+    Valid s v (db.size+1) e := by
   simp [familyRow,Option.bind_eq_some_iff] at ok
   obtain ⟨_,_,_,out⟩ := ok
   split at out
@@ -420,16 +424,21 @@ private theorem family_valid (ok : familyRow s.graph db r = some e) :
     split at out <;> obtain ⟨_,_,result⟩ := Option.bind_eq_some_iff.mp out <;>
       split at result <;> cases result <;> trivial
 
-private theorem step_valid (graph : Public s) (good : Good s db)
-    (ok : step s db r = some e) : Valid s (db.size+1) e := by
+private theorem step_valid (graph : Public s) (good : Good s v db)
+    (ok : step s db r = some e)
+    (frame : v.framed → Ready v.infer (db.size+1) r ∧
+      (r.rule = .pair → ∀ cs o, e = .term cs o → Index.inBounds o.ty = true)) :
+    Valid s v (db.size+1) e := by
+  have flags := fun live => (frame live).1
   unfold step at ok
   obtain ⟨cs,env,next⟩ := Option.bind_eq_some_iff.mp ok
   clear ok
   have fresh := good.env env
-  cases rule : r.rule <;> simp [rule,guard,Option.bind_eq_some_iff] at next
+  cases rule : r.rule <;> simp [rule,guard,Option.bind_eq_some_iff] at next <;>
+    simp only [Ready,rule] at flags
   case narg => exact arg_valid fresh next
   case fiber => exact family_valid next
-  case intro | mintro | nintro | lam => exact abstract_valid graph good next
+  case intro | mintro | nintro | lam => exact abstract_valid graph good next flags
   case tvar | nvar => subst e; trivial
   case arrow =>
     obtain ⟨_,_,_,_,⟨_,domain⟩,_,_,rfl⟩ := next
@@ -461,7 +470,7 @@ private theorem step_valid (graph : Public s) (good : Good s db)
           some (.var (((roles cs).take i).count .index)) := by
         simp [argument,graph.var node,readIx,roles,hit,role,guard,arithmetic]
       exact saved save ⟨_,.natural arg,rfl,used,
-        Agrees.natural (.inr ⟨i,node,by simp [roles,hit,role]⟩) arg⟩
+        Agrees.natural (.inr ⟨i,node,by simp [roles,hit,role]⟩) arg trivial⟩
     · obtain ⟨_,type,ok⟩ := save
       have pos := object_type (s:=s) fresh.2.2 hit type
       have proof : (roles cs)[i]? = some .proof := by simp [roles,hit,role]
@@ -482,7 +491,7 @@ private theorem step_valid (graph : Public s) (good : Good s db)
     rename_i n
     have arg : argument s.graph (roles cs) r.code = some (.lit n) := by
       simp [argument,node,readIx,arithmetic,guard,graph.lit node]
-    refine saved out ⟨_,.natural arg,rfl,?_,Agrees.natural (.inl (graph.num node)) arg⟩
+    refine saved out ⟨_,.natural arg,rfl,?_,Agrees.natural (.inl (graph.num node)) arg trivial⟩
     rw [CheckEvents.empty]; exact .skip
   case app =>
     obtain ⟨_,fn,_,arg,src,out⟩ := next
@@ -495,15 +504,15 @@ private theorem step_valid (graph : Public s) (good : Good s db)
       rw [eqTy _ demand] at tx
       exact saved save ⟨.app q (normal a) f x,.app src sf sx,
         Bool.and_eq_true_iff.mpr ⟨tf,tx⟩,joined uf (argument_use ux allowed) join,
-        Agrees.application src af (.app (ax.checks demand))⟩
+        Agrees.application src af (.app (ax.checks demand)) flags⟩
     · rename_i q b eq
       rw [eq] at af
-      obtain ⟨⟨_,absent⟩,_,indep,⟨demand,allowed⟩,_,join,save⟩ := out
+      obtain ⟨⟨nz,absent⟩,_,indep,⟨demand,allowed⟩,_,join,save⟩ := out
       rw [eq,(strengthen_iff _ _).mp indep,normal,weaken,normal_ren] at tf
       rw [eqTy _ demand] at tx
       exact saved save ⟨.app q (.base .nat) f x,.app src sf sx,
         Bool.and_eq_true_iff.mpr ⟨tf,tx⟩,joined uf (argument_use ux allowed) join,
-        Agrees.application src af (.valueApp (ax.checks demand) absent indep)⟩
+        Agrees.application src af (.valueApp (ax.checks demand) nz absent indep) flags⟩
   case napp =>
     obtain ⟨_,fn,out⟩ := next
     obtain ⟨⟨f,sf,tf,uf,af⟩,_⟩ := good.term fn
@@ -514,9 +523,9 @@ private theorem step_valid (graph : Public s) (good : Good s db)
     split at more <;> try contradiction
     simp [Option.bind_eq_some_iff] at more
     obtain ⟨⟨rfl,rfl,src⟩,_,instantiated,_,join,save⟩ := more
-    obtain ⟨arg,used⟩ := good hit
+    obtain ⟨arg,allowed,used⟩ := good hit
     refine saved save ⟨.atNat q (normal b) f _,.atNat src sf arg,?_,joined uf used join,
-      Agrees.application src af (.atNat arg instantiated)⟩
+      Agrees.application src af (.atNat arg allowed instantiated) flags⟩
     simp [specializeNat,guard,Option.bind_eq_some_iff] at instantiated
     obtain ⟨_,_,rfl⟩ := instantiated
     exact Bool.and_eq_true_iff.mpr ⟨by simp [normal_inst],tf⟩
@@ -532,12 +541,12 @@ private theorem step_valid (graph : Public s) (good : Good s db)
     obtain ⟨a,_,⟨rfl,arg⟩,_,instantiated,save⟩ := more
     first
     | refine saved save ⟨.atTy (normal b) a f,.atTy node sf arg,?_,uf,
-        Agrees.application node af (.atTy arg instantiated)⟩
+        Agrees.application node af (.atTy arg instantiated) flags⟩
       simp [specializeTy,guard,Option.bind_eq_some_iff] at instantiated
       obtain ⟨_,_,rfl⟩ := instantiated
       exact Bool.and_eq_true_iff.mpr ⟨by simp [normal_rebind,normal_instTy],tf⟩
     | refine saved save ⟨.atMotive (normal b) a f,.atMotive node sf arg,?_,uf,
-        Agrees.application node af (.atMotive arg instantiated)⟩
+        Agrees.application node af (.atMotive arg instantiated) flags⟩
       simp [specializeMotive,guard,Option.bind_eq_some_iff] at instantiated
       obtain ⟨_,_,rfl⟩ := instantiated
       exact Bool.and_eq_true_iff.mpr ⟨by simp [normal_rebind,normal_instMotive],tf⟩
@@ -547,7 +556,12 @@ private theorem step_valid (graph : Public s) (good : Good s db)
     obtain ⟨⟨_,sy,ty,uy,ay⟩,my⟩ := good.term right
     rw [← same] at uy
     refine saved_as save ⟨_,.pair src sx sy,Bool.and_eq_true_iff.mpr ⟨tx,ty⟩,.alt ux uy,
-      Agrees.pair src ax ay⟩ ?_
+      Agrees.pair src ax ay flags ?_⟩ ?_
+    · intro live
+      have size := (frame live).2 rule
+      simp [IndexEvents.save,guard,Option.bind_eq_some_iff] at save
+      obtain ⟨_,_,_,_,_,rfl⟩ := save
+      exact size _ _ rfl
     intro a demand
     cases a <;> try contradiction
     obtain ⟨l,r⟩ := Bool.and_eq_true_iff.mp demand
@@ -561,8 +575,8 @@ private theorem step_valid (graph : Public s) (good : Good s db)
     simp [Option.bind_eq_some_iff] at out
     obtain ⟨src,save⟩ := out
     cases first
-    · exact saved save ⟨.snd (normal a) p,.snd src read,typed,used,Agrees.proj src ap⟩
-    · exact saved save ⟨.fst (normal b) p,.fst src read,typed,used,Agrees.proj src ap⟩
+    · exact saved save ⟨.snd (normal a) p,.snd src read,typed,used,Agrees.proj src ap flags⟩
+    · exact saved save ⟨.fst (normal b) p,.fst src read,typed,used,Agrees.proj src ap flags⟩
   case inj first =>
     obtain ⟨_,hit,_,_,out⟩ := next
     obtain ⟨⟨p,read,typed,used,ap⟩,eqTy⟩ := good.term hit
@@ -572,8 +586,8 @@ private theorem step_valid (graph : Public s) (good : Good s db)
     obtain ⟨⟨src,demand⟩,save⟩ := out
     rw [eqTy _ demand] at typed
     cases first
-    · exact saved save ⟨_,.inr src read,typed,used,Agrees.inj (a:=l) (b:=u) src (ap.checks demand)⟩
-    · exact saved save ⟨_,.inl src read,typed,used,Agrees.inj (a:=l) (b:=u) src (ap.checks demand)⟩
+    · exact saved save ⟨_,.inr src read,typed,used,Agrees.inj (a:=l) (b:=u) src (ap.checks demand) flags⟩
+    · exact saved save ⟨_,.inl src read,typed,used,Agrees.inj (a:=l) (b:=u) src (ap.checks demand) flags⟩
   case handler =>
     obtain ⟨_,hit,_,_,_,_,⟨same,demand,_⟩,rfl⟩ := next
     obtain ⟨⟨p,read,typed,used,ap⟩,eqTy⟩ := good.term hit
@@ -605,10 +619,10 @@ private theorem step_valid (graph : Public s) (good : Good s db)
     rw [right,normal_arrow] at tu
     exact saved save ⟨.cases (normal a) (normal b) p l u,.cases src read sl su,
       Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨typed,tl⟩,tu⟩,
-      joined used (.alt ul uu) join,Agrees.cases src ap al au⟩
+      joined used (.alt ul uu) join,Agrees.cases src ap al au flags⟩
 
-private theorem Good.push (good : Good s db) (ok : Valid s (db.size+1) e) :
-    Good s (db.push e) := by
+private theorem Good.push (good : Good s v db) (ok : Valid s v (db.size+1) e) :
+    Good s v (db.push e) := by
   intro addr entry hit
   cases addr with
   | zero => contradiction
@@ -621,32 +635,47 @@ private theorem Good.push (good : Good s db) (ok : Valid s (db.size+1) e) :
       exact ok
     · exact good (i:=addr+1) hit
 
+private def Framed (s : Statement) (v : Schedule s.graph) (before : Table × List Nat) (rows : List Row) :=
+  ∀ {pre r tail db inputs e}, rows = pre ++ r::tail →
+    pre.foldlM (advance s) before = some (db,inputs) →
+    step s db r = some e → v.framed →
+      Ready v.infer (db.size+1) r ∧
+        (r.rule = .pair → ∀ cs o, e = .term cs o → Index.inBounds o.ty = true)
+
 private theorem replay {rows : List Row} {before after : Table × List Nat}
-    (graph : Public s) (good : Good s before.1)
-    (ok : rows.foldlM (advance s) before = some after) : Good s after.1 := by
+    (graph : Public s) (good : Good s v before.1)
+    (ok : rows.foldlM (advance s) before = some after)
+    (frame : Framed s v before rows) : Good s v after.1 := by
   induction rows generalizing before with
   | nil => cases ok; exact good
   | cons r rs ih =>
     rw [List.foldlM_cons] at ok
     obtain ⟨state,stepOK,tail⟩ := Option.bind_eq_some_iff.mp ok
+    have first := stepOK
     obtain ⟨e,hit,eq⟩ := Option.bind_eq_some_iff.mp stepOK
     cases eq
-    exact ih (good.push (step_valid graph good hit)) tail
+    apply ih (good.push (step_valid graph good hit (frame (pre:=[]) rfl rfl hit))) tail
+    intro pre r' later db inputs e h done
+    apply frame (pre:=r::pre) (tail:=later) (by simp [h])
+    rw [List.foldlM_cons,first]
+    exact done
+
+private theorem decoded {h dag} (stmt : statement h dag = some s) : readGraph h dag = some s.graph := by
+  simp [statement,model,Option.bind_eq_some_iff] at stmt
+  obtain ⟨_,read,_,_,_,rfl⟩ := stmt
+  exact read
 
 private theorem term_fact {h dag rs inputs}
     (stmt : statement h dag = some s)
     (done : List.foldlM (advance s) (#[],[]) rs = some (db,inputs))
-    (hit : termAt db cs i = some o) :
-    Term s cs o.code o.ty o.uses o.accepts ∧ Matches o.ty o.accepts := by
-  have decoded : readGraph h dag = some s.graph := by
-    simp [statement,model,Option.bind_eq_some_iff] at stmt
-    obtain ⟨_,read,_,_,_,rfl⟩ := stmt
-    exact read
-  have graph : Public s := ⟨index_var decoded,index_lit decoded,literal_code decoded,raw_fixed stmt⟩
-  have start : Good s #[] := by
+    (hit : termAt db cs i = some o) (ordered : Framed s v (#[],[]) rs) :
+    Term s v i cs o.code o.ty o.uses o.accepts ∧ Matches o.ty o.accepts := by
+  have read := decoded stmt
+  have graph : Public s := ⟨index_var read,index_lit read,literal_code read,raw_fixed stmt⟩
+  have start : Good s v #[] := by
     intro i e hit
     cases i <;> simp [get] at hit
-  have good : Good s db := replay graph start done
+  have good : Good s v db := replay graph start done ordered
   exact good.term hit
 
 -- The prefix need only replay from the empty table. Its last row need
@@ -660,7 +689,12 @@ theorem term_typed {h dag rs inputs}
       Uses (e.flow (cs.map (fun b => (b.role,b.grade)) ++ Index.signature s.globals))
         (budget (slots cs) o.uses) ∧
       ∀ a, o.accepts a = true → normal o.ty = normal a := by
-  obtain ⟨⟨p,source,typed,used,_⟩,same⟩ := term_fact stmt done hit
+  obtain ⟨d,bounds,small⟩ := graph_depth (decoded stmt)
+  let v : Schedule s.graph := ⟨none,d,bounds,small⟩
+  have unframed : Framed s v (#[],[]) rs := by
+    intro _ _ _ _ _ _ _ _ _ enabled
+    contradiction
+  obtain ⟨⟨p,source,typed,used,_⟩,same⟩ := term_fact stmt done hit unframed
   exact ⟨p,source,typed,used,same⟩
 
 theorem term_usage {h dag rs inputs}
@@ -673,26 +707,38 @@ theorem term_usage {h dag rs inputs}
   obtain ⟨e,source,_,used,_⟩ := term_typed stmt done hit
   exact ⟨e,source,used⟩
 
--- The annotation is conditional. Replay itself supplies the reading.
--- A successful independent annotation must give this very term.
+-- Inference flags are needed at the function of an application,
+-- and at the subjects of projections and cases. Every checked input
+-- instead inherits its exact demand. The graph depth gives enough
+-- fuel even when a shared node occurs under several different scopes.
+theorem canonical_reading {h dag s rows inputs}
+    (stmt : statement h dag = some s) (accepted : witness s rows = some inputs) :
+    ∃ p, program s = some p ∧ check s.globals s.goal p.term = true ∧
+      Uses (p.term.flow (Index.signature s.globals)) Footprint.zero := by
+  simp [witness,guard,Option.bind_eq_some_iff] at accepted
+  obtain ⟨rs,framed,db,xs,done,o,hit,⟨root,demand,empty⟩,_⟩ := accepted
+  obtain ⟨d,bounds,small⟩ := graph_depth (decoded stmt)
+  obtain ⟨infer,flags⟩ := ready framed s
+  let v : Schedule s.graph := ⟨some infer,d,bounds,small⟩
+  have order : Framed s v (#[],[]) rs := fun h pre out _ => flags h pre out
+  obtain ⟨⟨p,_,typed,used,agrees⟩,eqTy⟩ := term_fact stmt done hit order
+  rw [root] at agrees
+  rw [eqTy _ demand] at typed
+  rw [empty,CheckEvents.empty] at used
+  obtain ⟨t,found,_,eq⟩ := agrees (want:=some s.target) rfl (v.bounds _).2 demand
+  obtain ⟨result,built,same⟩ := program_of_annotation stmt found
+  rw [← eq,← same] at typed used
+  exact ⟨result,built,typed,used⟩
+
 theorem witness_agrees {h dag s rows inputs}
     (stmt : statement h dag = some s) (accepted : witness s rows = some inputs) :
     ∃ e, Reads s.graph [] s.graph.root e ∧ check s.globals s.goal e = true ∧
       Uses (e.flow (Index.signature s.globals)) Footprint.zero ∧
       ∀ p, program s = some p → p.term = e := by
-  simp [witness,guard,Option.bind_eq_some_iff] at accepted
-  obtain ⟨rs,_,db,xs,done,o,hit,⟨root,demand,empty⟩,_⟩ := accepted
-  obtain ⟨⟨p,source,typed,used,agrees⟩,eqTy⟩ := term_fact stmt done hit
-  rw [root] at source agrees
-  rw [eqTy _ demand] at typed
-  rw [empty,CheckEvents.empty] at used
-  refine ⟨p,source,typed,used,?_⟩
+  obtain ⟨p,built,typed,used⟩ := canonical_reading stmt accepted
+  refine ⟨p.term,p.source,typed,used,?_⟩
   intro result annotated
-  simp [program,annotation,Option.bind_eq_some_iff] at annotated
-  obtain ⟨t,found,ok⟩ := annotated
-  split at ok <;> try contradiction
-  cases ok
-  exact agrees.checks demand found
+  rw [Option.some.inj (annotated.symm.trans built)]
 
 theorem witness_typed {h dag s rows inputs}
     (stmt : statement h dag = some s) (accepted : witness s rows = some inputs) :
@@ -731,8 +777,8 @@ theorem sound {rows dag source} (ok : validate rows dag source = true) :
   unfold validate at ok
   obtain ⟨inputs,ok⟩ := Option.isSome_iff_exists.mp ok
   simp [Option.bind_eq_some_iff] at ok
-  obtain ⟨h,src,s,stmt,⟨t,found⟩,record⟩ := ok
-  obtain ⟨p,built,_⟩ := program_of_annotation stmt found
+  obtain ⟨h,src,s,stmt,record⟩ := ok
+  obtain ⟨p,built,_⟩ := canonical_reading stmt record
   exact ⟨h,s,p,src,stmt,built,by simp [record],p.source,replay_verified stmt record built⟩
 
 -- Keeping the independent verification pass would give the same answer
@@ -753,12 +799,11 @@ theorem validate_eq (rows dag source : String) :
   · intro ok
     simp [Option.bind_eq_some_iff] at ok
     obtain ⟨h,src,s,stmt,p,built,⟨_,record⟩,_⟩ := ok
-    have read := (annotation_iff stmt).mpr (by simp [built])
-    obtain ⟨_,found⟩ := Option.isSome_iff_exists.mp read
-    simp [validate,src,stmt,found,record]
+    simp [validate,src,stmt,record]
 
 #print axioms sound
 #print axioms validate_eq
+#print axioms canonical_reading
 #print axioms witness_agrees
 #print axioms replay_verified
 #print axioms term_typed

@@ -461,6 +461,28 @@ roots of unity, `X³ · X³` agrees with `X²`, but away from those roots the
 quotient `(X⁶ − X²)/(X⁴ − 1)` is `X²`. Agreement at rows alone would
 lose that contribution.
 
+For arbitrary columns `X` and `Y` of degree below `n`, let `P` interpolate
+their pointwise products on the trace roots. [ProductCut.lean](formal/ProductCut.lean)
+proves the following decomposition for `n ≥ 2`.
+
+```
+XY = P + (T^n − 1) D
+A (X + Y − Z) + M (P − Z) = (T^n − 1) R
+```
+
+The first identity holds for any two columns. The second uses valid
+trace rows with add selector `A` and multiply selector `M`. Both `D`
+and `R` have degree at most `n−2`. The full quotient is `R + M D`.
+The correction matters even for two rows. For the addition `3 + (−2) = 1`
+at `T = 1` and the multiplication `1 · (−4) = −4` at `T = −1`, the
+interpolants over the rationals give `D = 1`, `R = 3/2` and
+`M = (1−T)/2`. At `T = 2` the full quotient is 1.
+
+At two revisions the product rule above computes the change in `XY`.
+To recover the change in the opening of `P`, subtract
+`(T^n − 1) (D₁ − D₀)` at that same point. This calculation keeps
+the existing nonlinear rows and introduces no new committed column.
+
 ### Producing a proof from two checked records
 
 The library operation `current.prove_from(pin, nonce, layout, previous)`
@@ -825,7 +847,13 @@ low-degree column and the table both have valid Merkle openings.
 The sampled degree bound for C is
 strictly below `2n`, with a power-of-two length at every fold. The
 optional full coefficient audit additionally checks the tighter `2n−3` degree
-limit. [The algebraic account](SOUNDNESS.md) explains both bounds.
+limit. [The product decomposition](#checking-changes-across-products)
+gives this bound because `M` has degree at most `n−1`.
+[The Lean proof](formal/ProductCut.lean) derives both bounds and
+[the field test](proof/src/field/composition.rs) checks the coefficients
+after interpolation on the actual coset.
+[The algebraic account](SOUNDNESS.md) explains both bounds.
+
 Each layer root precedes its challenge. After the final constant the
 transcript supplies 512 draws with replacement. Each draw follows a pair
 of opposite points and checks that the folded value appears at the right

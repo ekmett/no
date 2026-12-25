@@ -505,10 +505,9 @@ type must agree with the source goal after normalization. A separate
 proof of equivalence with the Rust parser and producer remains open.
 
 `No.IndexEvents.sound` proves that acceptance supplies evidence for
-the decoded source goal. The checker replays the rows and independently
-reconstructs the program from the public graph to enforce scope, size
-and depth bounds. `IndexEvents.Reads` relates the evidence to the
-`NO-LF-1` root.
+the decoded source goal. The checker decodes the public graph, checks
+row framing and replays the derivation. `IndexEvents.Reads` relates the
+evidence to the `NO-LF-1` root.
 Even a constant family requires the selected argument to match the
 graph. Quantitative verification from an empty linear context leaves
 no residual resources. Opaque object declarations remain unrestricted
@@ -525,17 +524,26 @@ decoded goal, with zero footprint and an empty residual. `witness_holds`
 derives the goal under the declared assumptions. These proofs require
 only the decoded statement and successful replay.
 
-[EventReadback.lean](EventReadback.lean) compares each reading with the
-independent graph annotator. For example, a handler for `p (add 3 4)`
-can check against a demand for `p 7`. The handler equation fixes the
-term even when its synthesized type needs conversion. At the root,
-`witness_agrees` proves that any successful annotation gives the exact
-term obtained from the rows. `replay_verified` recovers the full
-`Index.verify` judgment. The validator therefore omits the second
-typing and resource check. `validate_eq` proves that this preserves
-the result for all source, graph and event strings.
-Whether successful row replay alone guarantees annotation succeeds remains
-open.
+[EventOrder.lean](EventOrder.lean) derives two more facts from successful
+framing. The recorded dimensions bound the actual raw types reconstructed
+by replay, including the result of a pair. The flags record which terms
+can be read without an expected type. An application needs that flag on
+its function, a projection or case analysis on its subject. A pair can
+synthesize its type exactly when both components can. This matters even
+when every reference and type in a proposed derivation is in scope.
+
+[EventReadback.lean](EventReadback.lean) uses these facts to construct
+an annotation at each admitted demand. A handler for `p (add 3 4)` may
+check against a demand for `p 7`. Its term still agrees exactly with the
+graph. `EventText.graph_depth` supplies a decreasing depth bounded by
+256 for every edge followed by annotation. At the root,
+`IndexEvents.canonical_reading` proves that a decoded statement and
+successful row replay give a successful `program` with checked typing
+and zero linear footprint. Consequently event validation omits the
+independent annotation and verification passes. `validate_eq` proves
+that restoring them gives the same answer for every input. The planner
+still needs graph annotation to construct the arithmetic statement
+before receiving any event rows.
 
 Two substitution laws connect the raw rows to the typed reading.
 [EventClosed.lean](EventClosed.lean) proves that extending a mixed
@@ -1405,7 +1413,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventTyping.typed](EventTyping.lean) | Equality of the demanded tag pairs implies successful core type checking. Context lookup and elimination annotations use the public term. | [Event plan](../BACKEND.md#proving-typing-and-linear-usage) |
 | [No.IndexEvents.motiveArg_iff](IndexEvents.lean) and [No.IndexTyping.typed](IndexTyping.lean) | An accepted derivation reads back the graph with its actual natural, type and motive arguments. Agreement of the type equations implies checking at the instantiated goal. | [Mixed binders and grades](../tests/events.py) |
 | [No.IndexEvents.globals_fixed](EventClosed.lean) and [No.Index.normal_inst, normal_instTy and normal_instMotive](IndexNormal.lean) | Closed declarations survive weakening. Normalizing a body before substitution preserves the normal form of the result. | [Mixed substitutions](../tests/events.py) |
-| [No.IndexEvents.witness_agrees, sound and validate_eq](EventUsage.lean) | Successful annotation identifies the same term certified by replay. Checking typing and usage again gives the same Boolean result on every input. | [Graph readback](EventReadback.lean) |
+| [No.IndexEvents.ready](EventOrder.lean) and [No.EventText.graph_depth](EventText.lean) | Framing supplies the synthesis flags and pair bounds. Graph descent fits the annotation depth. | [Event replay](../tests/events.py) |
+| [No.IndexEvents.canonical_reading, sound and validate_eq](EventUsage.lean) | Successful replay implies successful annotation. Restoring annotation and independent verification gives the same Boolean result on every input. | [Graph readback](EventReadback.lean) |
 | [No.IndexEvents.term_typed, witness_typed and witness_holds](EventUsage.lean) | Each replayed term admits a typed graph reading with the recorded linear footprint. Successful replay yields the goal under the opaque declarations. | [Dropped and copied inputs, interleaved binders](../tests/events.py) |
 | [No.UseCount.run_iff](UseCount.lean) | The two-number certificate at zero is equivalent to an empty run for supported flows. An erased subterm contributes zero after independent scope and type checks. | [Arithmetic records](EventProof.lean) |
 | [No.EventProof.values_evidence, text_evidence and frequent_link](EventProof.lean) | The producer's record contains the inputs extracted from the rows. Link acceptance gives typing and quantitative verification against the decoded source. Frequent residual acceptance at two distinct certified primes suffices for a fixed prepared opening with exact omitted definitions. | [Full and compact links](../tests/event_proofs.py) |
@@ -1428,6 +1437,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.column_link](Link.lean) | Low-bit-first multilinear folding, scaled by the product of the denominators, equals the Horner fingerprint of the first 2^depth values. The challenge lies outside the subgroup. | [Column link](../proof/src/field/link.rs) |
 | [No.DeltaTape.transport, gather_change and fingerprint](DeltaTape.lean) | Propagating weights through sums and products at two checked endpoints preserves the weighted change, including repeated addresses. | [Change audit](../proof/src/field/link/delta.rs) |
 | [No.DeltaTape.one_wrap and four_roots](DeltaTape.lean) | Reduction on the roots can leave a nonzero quotient off the domain. | [Product control](../PROOFS.md#checking-changes-across-products) |
+| [No.ProductCut.product, change and compose](ProductCut.lean) | A product differs from its interpolant by `(T^n−1)D`. The change in this term corrects the reverse product rule. The multiply selector contributes `M D` to the quotient. | [Off-domain products](../PROOFS.md#checking-changes-across-products) |
+| [No.ProductCut.full_iff, padded and blended](ProductCut.lean) | The quotient fits degree `2n−3` on the full coset iff all trace rows satisfy the constraint. With correct openings the mixed column fits degree `2n−1`. | [Field composition](../proof/src/field/composition.rs) |
 | [No.Separator.Exact.restore, unaffected and disconnected](ComponentRows.lean) | Replacing a guarded parameter by its live value preserves the local row indices. Other components retain their private choices. | [Reusing component answers](../RELATIONS.md#reusing-complete-component-answers) |
 | [No.Separator.Exact.store_part, store and Reading.unique](ComponentRows.lean) | Given an acyclic definition order, the unpinned local choices preserve each table. All original choices together determine at most one checked record. | [Scalar reconstruction](../src/scalar.rs) |
 | [No.Separator.enumerate_exact and Exact.fiber](ComponentRows.lean) | Given exact local tables and distinct separator candidates covering the solutions, every checked assignment satisfying the pins has a unique cursor. Filtering by an observable key retains all its witnesses. | [Separator joins](../src/scalar/separator.rs) |

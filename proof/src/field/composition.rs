@@ -196,3 +196,71 @@ fn four_denominators_match_direct_coset_evaluation() {
         x = f.mul(x, root);
     }
 }
+
+#[test]
+fn product_cut_preserves_the_constraint_quotient() -> Result<(), String> {
+    let integer = [0x32; 32];
+    let f = Field::select(&integer)?;
+    for n in [2, 4, 16] {
+        let mut table: super::Table = std::array::from_fn(|_| Vec::new());
+        let mut products = Vec::new();
+        for i in 0..n {
+            let x = f.encode((i + 1) as u128);
+            let y = f.encode((2 * i + 3) as u128);
+            let p = f.mul(x, y);
+            products.push(p);
+            let row = match i % 3 {
+                0 => [x, y, f.add(x, y), f.one, ZERO],
+                1 => [x, y, p, ZERO, f.one],
+                _ => [x, y, x, ZERO, ZERO],
+            };
+            for (col, value) in table.iter_mut().zip(row) {
+                col.push(value);
+            }
+        }
+        // P interpolates the pointwise products on every trace root.
+        f.fft(&mut products, true);
+        let size = 4 * n;
+        let shift = f.coset_shift(size);
+        let mut extended = table.clone();
+        f.extend(&mut extended, shift)?;
+        let tree = f.tree(extended);
+        let point = f.outside_point(integer, tree.root(), size, shift)?;
+        let eval = |col: &[Element], t| col.iter().rev().fold(ZERO, |v, &c| f.add(c, f.mul(t, v)));
+        let openings = table.map(|mut col| {
+            f.fft(&mut col, true);
+            eval(&col, point)
+        });
+        let mix = f.mix_parameters(integer, tree.root(), size, shift, openings);
+        let mut cut = Vec::new();
+        let mut rest = Vec::new();
+        let mut full = Vec::new();
+        let mut blended = Vec::new();
+        for (i, t) in f.points(size, shift).enumerate() {
+            let row @ [x, y, z, a, m] = tree.row(i);
+            let (q, mix_value) = f.compose_row(&mix, i, row, f.inverse(f.sub(t, point)));
+            let inv = f.inverse(f.sub(f.pow(t, n as u128), f.one));
+            let p = eval(&products, t);
+            let d = f.mul(f.sub(f.mul(x, y), p), inv);
+            let sum = f.mul(a, f.sub(f.add(x, y), z));
+            let r = f.mul(f.add(sum, f.mul(m, f.sub(p, z))), inv);
+            assert_eq!(q, f.add(r, f.mul(m, d)));
+            cut.push(d);
+            rest.push(r);
+            full.push(q);
+            blended.push(mix_value);
+        }
+        assert_ne!(rest, full);
+        // Inverse transforms retain the coset scaling of each coefficient.
+        for (mut column, degree) in [
+            (cut, n - 2),
+            (rest, n - 2),
+            (full, 2 * n - 3),
+            (blended, 2 * n - 1),
+        ] {
+            f.fft(&mut column, true);
+            assert!(column[degree + 1..].iter().all(|&c| c == ZERO));
+        }
+    }
+    Ok(())
+}

@@ -633,6 +633,198 @@ private def project (cells : Array Cell) (t : Nat) (indexed : Bool) : Graph :=
 def readGraph (s : Header) (text : String) : Option Graph :=
   (readCells s text).map fun (cells,t,indexed) => project cells t indexed
 
+-- Term descent includes the argument of an application even when it
+-- denotes a type or index. A global's declaration is never a subterm.
+def nodeChildren : Node → List Nat
+  | .var _ | .global _ => []
+  | .lam i | .proj _ i | .inj _ i => [i]
+  | .app i j | .pair i j => [i,j]
+  | .cases i j k => [i,j,k]
+
+private def Descends (cells : Array Cell) (c : Cell) : Prop :=
+  0 < c.depth ∧ ∀ n, c.code = some n → ∀ i ∈ nodeChildren n,
+    ∃ a, atCell cells i = some a ∧ a.depth < c.depth
+
+private theorem read_ref {cells : Array Cell} {x : String} {p : Nat × Cell}
+    (ok : (do let i ← number x
+              let a ← cells[i]?
+              pure (i+1,a)) = some p) : atCell cells p.1 = some p.2 := by
+  obtain ⟨_,_,found⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,hit,eq⟩ := Option.bind_eq_some_iff.mp found
+  obtain rfl := Option.some.inj eq
+  simpa [atCell,guard] using hit
+
+private theorem apply_code {a b i j d refs size depth n}
+    (ok : apply a b i j = some d)
+    (hit : (Cell.mk d refs size depth).code = some n) : n = .app i j := by
+  dsimp only [apply] at ok
+  split at ok <;> try contradiction
+  · split at ok <;> obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp ok <;>
+      split at h <;> obtain rfl := Option.some.inj h <;> contradiction
+  · obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp ok
+    obtain rfl := Option.some.inj h
+    contradiction
+  · obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp ok
+    obtain rfl := Option.some.inj h
+    contradiction
+  all_goals
+    obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp ok
+    split at h <;> obtain rfl := Option.some.inj h <;> exact (Option.some.inj hit).symm
+
+private theorem cell_descends {s m cells line c} (ok : cell s m cells line = some c) :
+    Descends cells c := by
+  dsimp only [cell] at ok
+  split at ok <;> try contradiction
+  · obtain rfl := Option.some.inj ok
+    simp [Descends,Cell.code]
+  · obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+    split at ok <;> try contradiction
+    all_goals try split at ok
+    all_goals
+      simp [Option.bind_eq_some_iff] at ok
+      obtain ⟨_,_,rfl⟩ := ok
+      simp [Descends,Cell.code,nodeChildren]
+  · obtain ⟨a,ha,ok⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨b,hb,ok⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨c,hc,ok⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨_,_,eq⟩ := Option.bind_eq_some_iff.mp ok
+    obtain rfl := Option.some.inj eq
+    simp [Descends,Cell.code,nodeChildren,read_ref ha,read_ref hb,read_ref hc]
+    omega
+  · obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+    split at ok
+    all_goals
+      simp [Option.bind_eq_some_iff] at ok
+      repeat rcases ok with ⟨_,_,ok⟩
+      simp [Descends,Cell.code]
+  · obtain ⟨a,ha,ok⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨b,hb,ok⟩ := Option.bind_eq_some_iff.mp ok
+    split at ok <;> try contradiction
+    · obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+      obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+      obtain rfl := Option.some.inj ok
+      simp [Descends,Cell.code]
+    · obtain ⟨d,hd,eq⟩ := Option.bind_eq_some_iff.mp ok
+      obtain rfl := Option.some.inj eq
+      refine ⟨Nat.zero_lt_succ _,?_⟩
+      intro n hit
+      obtain rfl := apply_code hd hit
+      simp [nodeChildren,read_ref ha,read_ref hb]
+      omega
+    · obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+      obtain rfl := Option.some.inj ok
+      simp [Descends,Cell.code,nodeChildren,read_ref ha,read_ref hb]
+      omega
+  · split at ok <;> try contradiction
+    obtain rfl := Option.some.inj ok
+    simp [Descends,Cell.code]
+  · obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+    obtain rfl := Option.some.inj ok
+    simp [Descends,Cell.code,nodeChildren]
+  · obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+    obtain rfl := Option.some.inj ok
+    simp [Descends,Cell.code]
+  · obtain ⟨a,ha,ok⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+    split at ok <;> try contradiction
+    all_goals
+      obtain rfl := Option.some.inj ok
+      simp [Descends,Cell.code,nodeChildren,read_ref ha]
+
+private def Ranked (cells : Array Cell) : Prop :=
+  ∀ c ∈ cells, Descends cells c ∧ c.depth ≤ 256
+
+private theorem Ranked.push {cells : Array Cell} (all : Ranked cells) {c}
+    (smaller : Descends cells c) (bound : c.depth ≤ 256) : Ranked (cells.push c) := by
+  intro a ha
+  have old : Descends cells a ∧ a.depth ≤ 256 := by
+    rcases Array.mem_push.mp ha with prior | rfl
+    · exact all a prior
+    · exact ⟨smaller,bound⟩
+  refine ⟨⟨old.1.1,?_⟩,old.2⟩
+  intro n hit i child
+  obtain ⟨b,found,lt⟩ := old.1.2 n hit i child
+  refine ⟨b,?_,lt⟩
+  cases i with
+  | zero => contradiction
+  | succ i =>
+    have atI : cells[i]? = some b := by simpa [atCell,guard] using found
+    have inside := (Array.getElem?_eq_some_iff.mp atI).choose
+    simp [atCell,guard,Array.getElem?_push,Nat.ne_of_lt inside,atI]
+
+private theorem loop_invariant {α β : Type} {P : β → Prop}
+    {xs : List α} {start out : β} {step : α → β → Option (ForInStep β)}
+    (ok : forIn xs start step = some out) (h : P start)
+    (preserve : ∀ x s t, P s → step x s = some t → P t.value) : P out := by
+  induction xs generalizing start with
+  | nil =>
+    simp at ok
+    exact ok ▸ h
+  | cons x xs ih =>
+    rw [List.forIn_cons] at ok
+    obtain ⟨t,hit,ok⟩ := Option.bind_eq_some_iff.mp ok
+    have next := preserve x start t h hit
+    cases t with
+    | done y =>
+      simp at ok
+      exact ok ▸ next
+    | yield y => exact ih ok next
+
+private theorem cells_ranked {h dag cells t flag}
+    (ok : readCells h dag = some (cells,t,flag)) : Ranked cells := by
+  unfold readCells at ok
+  obtain ⟨lines,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨⟨as,ix,seen⟩,run,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  split at ok <;> try contradiction
+  obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨rfl,_⟩ := Prod.mk.inj (Option.some.inj ok)
+  apply loop_invariant (P := fun r => Ranked r.fst) run
+  · simp [Ranked]
+  intro line s out prior step
+  obtain ⟨_,_,step⟩ := Option.bind_eq_some_iff.mp step
+  obtain ⟨c,hit,step⟩ := Option.bind_eq_some_iff.mp step
+  obtain ⟨_,size,step⟩ := Option.bind_eq_some_iff.mp step
+  have bound : c.depth ≤ 256 := by
+    simp [guard] at size
+    exact size.1
+  have next := Ranked.push prior (cell_descends hit) bound
+  dsimp only at step
+  split at step <;> try split at step
+  all_goals obtain rfl := Option.some.inj step; exact next
+
+theorem graph_depth {h dag g} (ok : readGraph h dag = some g) :
+    ∃ d : Nat → Nat, (∀ i, 0 < d i ∧ d i ≤ 256) ∧
+      ∀ {i node}, g.code i = some node → ∀ j ∈ nodeChildren node, d j < d i := by
+  obtain ⟨⟨cells,t,flag⟩,parsed,rfl⟩ := Option.map_eq_some_iff.mp ok
+  have ready {i c} (hit : atCell cells i = some c) : Descends cells c ∧ c.depth ≤ 256 := by
+    obtain ⟨_,_,found⟩ := Option.bind_eq_some_iff.mp hit
+    exact cells_ranked parsed c (Array.mem_of_getElem? found)
+  let d (i : Nat) := ((atCell cells i).map Cell.depth).getD 1
+  refine ⟨d,?_,?_⟩
+  · intro i
+    cases found : atCell cells i with
+    | none => simp [d,found]
+    | some a =>
+      obtain ⟨⟨pos,_⟩,bound⟩ := ready found
+      simpa [d,found] using And.intro pos bound
+  · intro i n hit j child
+    obtain ⟨c,found,code⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨a,earlier,lt⟩ := (ready found).1.2 n code j child
+    simpa [d,found,earlier] using lt
+
+#print axioms graph_depth
+
 -- Collect exactly the object references in the decoded DAG. Syntax
 -- sharing affects multiplicity, never which declarations are referenced.
 theorem read_global_iff {h dag g k} (ok : readGraph h dag = some g) :
@@ -782,168 +974,210 @@ private structure Depth where
   naturals : Nat := 0
   motives : Nat := 0
 
-private structure Shape where
+-- Shapes and synthesis markers share the same one-based index. A type
+-- or index contributes its shape. A term records whether it may be used
+-- where the graph reader has no expected type.
+structure RowInfo where
   size : Nat := 0
   height : Nat := 0
   needed : Depth := {}
+  infer : Bool := false
 
-private def Shape.fits (x : Shape) (d : Depth) : Bool :=
+private def RowInfo.fits (x : RowInfo) (d : Depth) : Bool :=
   x.size > 0 && x.needed.types ≤ d.types && x.needed.naturals ≤ d.naturals &&
     x.needed.motives ≤ d.motives
 
-private def combine (l r : Shape) (sum : Bool) : Shape :=
-  ⟨l.size + r.size + (if sum then 4 else 1),
-    max l.height r.height + (if sum then 3 else 1),
-    ⟨max l.needed.types r.needed.types, max l.needed.naturals r.needed.naturals,
-      max l.needed.motives r.needed.motives⟩⟩
+def inspect (shapes : Array RowInfo) (r : Row) : Option RowInfo := do
+  match r.rule with
+  | .atom | .nlit => return { size := 1, height := 1 }
+  | .tvar | .nvar =>
+    let d : Depth := if r.rule == .tvar then {types := r.left+1} else {naturals := r.left+1}
+    return ⟨1,1,d,false⟩
+  | .mref =>
+    let t ← shapes[r.right]?
+    guard (t.size > 0)
+    return ⟨t.size+1,t.height+1,{ t.needed with motives := r.left+1 },false⟩
+  | .npi | .all | .mall =>
+    let t ← shapes[r.left]?
+    guard (t.size > 0)
+    let d := t.needed
+    let need := match r.rule with
+      | .npi => { d with naturals := d.naturals-1 }
+      | .mall => { d with motives := d.motives-1 }
+      | _ => { d with types := d.types-1 }
+    return ⟨t.size+1,t.height+1,need,false⟩
+  | .arrow | .both | .sum | .nadd | .nmul | .fiber =>
+    let l ← shapes[r.left]?
+    let u ← shapes[r.right]?
+    let sum := r.rule == .sum
+    return ⟨l.size + u.size + (if sum then 4 else 1),
+      max l.height u.height + (if sum then 3 else 1),
+      ⟨max l.needed.types u.needed.types, max l.needed.naturals u.needed.naturals,
+        max l.needed.motives u.needed.motives⟩,false⟩
+  | .var | .global | .num => return { infer := true }
+  | .app | .napp | .cases | .inst | .minst | .proj _ =>
+    guard (← shapes[r.left]?).infer
+    return { infer := r.rule != .cases }
+  | .pair =>
+    let l ← shapes[r.left]?
+    let u ← shapes[r.right]?
+    return { infer := l.infer && u.infer }
+  | _ => return {}
+
+private structure Frame where
+  rows : Array Row := #[]
+  schedule : Array Visit := #[]
+  shared : Std.HashSet Row := ∅
+  pending : Nat := 0
+  depths : Array Depth := #[{}]
+  goal : Nat := 0
+
+private def frameStep (frame : Frame) (shapes : Array RowInfo) (r : Row) (shape : RowInfo) :
+    Option Frame := do
+  let ⟨rows,schedule,shared,pending,depths,goal⟩ := frame
+  let mut seen := shared
+  let mut waiting := pending
+  let mut target := goal
+  let depth ← depths[r.env]?
+  let mut extended := depth
+  let mut reusable := false
+  let mut deps := []
+  match r.rule with
+  | .goal =>
+    guard (target = 0 ∧ r.code+r.env+r.left+r.right+r.uses = 0)
+    target := rows.size+1
+    deps := [r.ty]
+  | .atom | .nlit =>
+    guard (r.env + r.ty + r.left + r.right + r.uses = 0)
+    reusable := true
+  | .tvar | .nvar =>
+    guard (r.code + r.env + r.ty + r.right + r.uses = 0)
+    reusable := true
+  | .mref =>
+    guard (r.code + r.env + r.ty + r.uses = 0)
+    deps := [r.right]
+    reusable := true
+  | .npi | .all | .mall =>
+    guard (r.code + r.env + r.right + r.uses = 0)
+    if r.rule != .npi then guard (r.ty = 0)
+    deps := [r.left]
+    reusable := true
+  | .arrow | .both | .sum | .nadd | .nmul | .fiber =>
+    guard (r.env + r.uses = 0)
+    if r.rule != .fiber then guard (r.code = 0)
+    if r.rule != .arrow then guard (r.ty = 0)
+    deps := if r.rule == .fiber && r.left == 0 then [r.right] else [r.left,r.right]
+    reusable := true
+  | .use =>
+    guard (r.code + r.env + r.ty + r.uses = 0)
+    if r.right != 0 then deps := [r.right]
+    reusable := true
+  | .merge =>
+    guard (r.code + r.env + r.ty = 0)
+    let x ← atRow rows r.left
+    let y ← atRow rows r.right
+    let z ← atRow rows r.uses
+    guard (x.left ≠ y.left ∧ z.left = max x.left y.left)
+    let (a,b) := if x.left > y.left then (x.right,r.right) else (r.left,y.right)
+    deps := (← merged rows waiting a b z.right) ++ [r.uses]
+    waiting := rows.size + 1
+  | .bind =>
+    guard (r.uses = 0 && (← shapes[r.left]?).fits depth)
+  | .tbind | .nbind | .mbind =>
+    guard (r.left + r.uses = 0 ∧ depth.types + depth.naturals + depth.motives < 256)
+    if r.rule != .nbind then guard (r.right = 0)
+    extended := match r.rule with
+      | .nbind => { depth with naturals := depth.naturals+1 }
+      | .mbind => { depth with motives := depth.motives+1 }
+      | _ => { depth with types := depth.types+1 }
+  | .narg =>
+    guard ((← shapes[r.left]?).fits depth)
+    deps := [r.left] ++ (if r.uses == 0 then [] else [r.uses])
+  | .var =>
+    guard (r.right = 0)
+    deps := [r.ty] ++ (if r.uses == 0 then [] else [r.uses])
+  | .global | .num =>
+    guard (r.left + r.right + r.uses = 0)
+    deps := [r.ty]
+  | .lam | .intro | .nintro | .mintro =>
+    let b ← atRow rows r.left
+    let required := match r.rule with
+      | .intro => Rule.tbind
+      | .nintro => .nbind
+      | .mintro => .mbind
+      | _ => .bind
+    guard (b.rule == required)
+    guard (b.code = r.code ∧ b.env = r.env ∧ b.ty = r.ty)
+    deps := [r.left,r.right]
+  | .inst | .minst =>
+    let inside := if r.rule == .minst then { depth with naturals := depth.naturals+1 }
+      else depth
+    guard ((← shapes[r.right]?).fits inside)
+    deps := [r.left,r.right,r.ty]
+  | .app | .napp | .cases =>
+    let l ← atRow rows r.left
+    let a ← atRow rows r.right
+    if r.rule == .cases then
+      guard (a.rule == .arms && a.code == r.code && a.env == r.env && a.ty == r.ty)
+    let natural := r.rule == .app && (← atRow rows l.ty).rule == .npi
+    let typed := if natural then [r.left,a.ty,r.right,r.ty]
+      else if r.rule == .napp then [r.left,r.right,r.ty] else [r.left,r.right]
+    deps := typed ++ (← merged rows waiting l.uses a.uses r.uses)
+    waiting := 0
+  | .handler =>
+    guard (r.right = 0)
+    deps := [r.ty,r.left]
+  | .arms =>
+    deps := [r.left,r.right]
+  | .inj _ =>
+    guard (r.right = 0)
+    deps := [r.left]
+  | .pair =>
+    deps := [r.left,r.right,r.ty]
+  | .proj _ =>
+    guard (r.right = 0)
+    deps := [r.left]
+  if shape.size == 0 && r.ty != 0 && r.rule != .narg then guard ((← shapes[r.ty]?).fits depth)
+  guard (deps.all fun i => 0 < i && i ≤ rows.size)
+  if reusable then
+    guard (!seen.contains r)
+    seen := seen.insert r
+  return ⟨rows.push r,schedule.push ⟨deps,reusable⟩,seen,waiting,depths.push extended,target⟩
+
+def checkedInfo (before : Array RowInfo) (r : Row) : Option RowInfo := do
+  let info ← inspect before r
+  guard (info.size ≤ 32768 ∧ info.height ≤ 256)
+  return info
+
+def recordStep (before : Array RowInfo) (r : Row) : Option (Array RowInfo) := do
+  return before.push (← checkedInfo before r)
+
+private def orderStep (state : Frame × Array RowInfo) (r : Row) :
+    Option (Frame × Array RowInfo) := do
+  let (frame,before) := state
+  let info ← checkedInfo before r
+  return (← frameStep frame before r info,before.push info)
 
 -- Check framing, producer order, scope depth and the size of each shape.
 -- IndexEvents checks typed references against the public graph.
 private def checkOrder (input : List Row) : Option Unit := do
-  let mut rows : Array Row := #[]
-  let mut schedule := #[]
-  let mut shared : Std.HashSet Row := ∅
-  let mut pending := 0
-  let mut synthesizes := #[false]
-  let mut shapes : Array Shape := #[{}]
-  let mut depths : Array Depth := #[{}]
-  let mut goal := 0
-  for r in input do
-    let depth ← depths[r.env]?
-    let mut extended := depth
-    let mut shape : Shape := {}
-    let mut infer := false
-    let mut reusable := false
-    let mut deps := []
-    match r.rule with
-    | .goal =>
-      guard (goal = 0 ∧ r.code+r.env+r.left+r.right+r.uses = 0)
-      goal := rows.size+1
-      deps := [r.ty]
-    | .atom | .nlit =>
-      guard (r.env + r.ty + r.left + r.right + r.uses = 0)
-      shape := ⟨1,1,{}⟩
-      reusable := true
-    | .tvar | .nvar =>
-      guard (r.code + r.env + r.ty + r.right + r.uses = 0)
-      let d : Depth := if r.rule == .tvar then {types := r.left+1} else {naturals := r.left+1}
-      shape := ⟨1,1,d⟩
-      reusable := true
-    | .mref =>
-      guard (r.code + r.env + r.ty + r.uses = 0)
-      let t ← shapes[r.right]?
-      guard (t.size > 0)
-      shape := ⟨t.size+1,t.height+1,{ t.needed with motives := r.left+1 }⟩
-      deps := [r.right]
-      reusable := true
-    | .npi | .all | .mall =>
-      guard (r.code + r.env + r.right + r.uses = 0)
-      let t ← shapes[r.left]?
-      guard (t.size > 0)
-      if r.rule != .npi then guard (r.ty = 0)
-      let d := t.needed
-      let need := match r.rule with
-        | .npi => { d with naturals := d.naturals-1 }
-        | .mall => { d with motives := d.motives-1 }
-        | _ => { d with types := d.types-1 }
-      shape := ⟨t.size+1,t.height+1,need⟩
-      deps := [r.left]
-      reusable := true
-    | .arrow | .both | .sum | .nadd | .nmul | .fiber =>
-      guard (r.env + r.uses = 0)
-      if r.rule != .fiber then guard (r.code = 0)
-      if r.rule != .arrow then guard (r.ty = 0)
-      shape := combine (← shapes[r.left]?) (← shapes[r.right]?) (r.rule == .sum)
-      deps := if r.rule == .fiber && r.left == 0 then [r.right] else [r.left,r.right]
-      reusable := true
-    | .use =>
-      guard (r.code + r.env + r.ty + r.uses = 0)
-      if r.right != 0 then deps := [r.right]
-      reusable := true
-    | .merge =>
-      guard (r.code + r.env + r.ty = 0)
-      let x ← atRow rows r.left
-      let y ← atRow rows r.right
-      let z ← atRow rows r.uses
-      guard (x.left ≠ y.left ∧ z.left = max x.left y.left)
-      let (a,b) := if x.left > y.left then (x.right,r.right) else (r.left,y.right)
-      deps := (← merged rows pending a b z.right) ++ [r.uses]
-      pending := rows.size + 1
-    | .bind =>
-      guard (r.uses = 0 && (← shapes[r.left]?).fits depth)
-    | .tbind | .nbind | .mbind =>
-      guard (r.left + r.uses = 0 ∧ depth.types + depth.naturals + depth.motives < 256)
-      if r.rule != .nbind then guard (r.right = 0)
-      extended := match r.rule with
-        | .nbind => { depth with naturals := depth.naturals+1 }
-        | .mbind => { depth with motives := depth.motives+1 }
-        | _ => { depth with types := depth.types+1 }
-    | .narg =>
-      guard ((← shapes[r.left]?).fits depth)
-      deps := [r.left] ++ (if r.uses == 0 then [] else [r.uses])
-    | .var =>
-      guard (r.right = 0)
-      deps := [r.ty] ++ (if r.uses == 0 then [] else [r.uses])
-      infer := true
-    | .global | .num =>
-      guard (r.left + r.right + r.uses = 0)
-      deps := [r.ty]
-      infer := true
-    | .lam | .intro | .nintro | .mintro =>
-      let b ← atRow rows r.left
-      let required := match r.rule with
-        | .intro => Rule.tbind
-        | .nintro => .nbind
-        | .mintro => .mbind
-        | _ => .bind
-      guard (b.rule == required)
-      guard (b.code = r.code ∧ b.env = r.env ∧ b.ty = r.ty)
-      deps := [r.left,r.right]
-    | .inst | .minst =>
-      let inside := if r.rule == .minst then { depth with naturals := depth.naturals+1 }
-        else depth
-      guard ((← synthesizes[r.left]?) && (← shapes[r.right]?).fits inside)
-      deps := [r.left,r.right,r.ty]
-      infer := true
-    | .app | .napp | .cases =>
-      let l ← atRow rows r.left
-      let a ← atRow rows r.right
-      guard (← synthesizes[r.left]?)
-      if r.rule == .cases then
-        guard (a.rule == .arms && a.code == r.code && a.env == r.env && a.ty == r.ty)
-      let natural := r.rule == .app && (← atRow rows l.ty).rule == .npi
-      let typed := if natural then [r.left,a.ty,r.right,r.ty]
-        else if r.rule == .napp then [r.left,r.right,r.ty] else [r.left,r.right]
-      deps := typed ++ (← merged rows pending l.uses a.uses r.uses)
-      pending := 0
-      infer := r.rule != .cases
-    | .handler =>
-      guard (r.right = 0)
-      deps := [r.ty,r.left]
-    | .arms =>
-      deps := [r.left,r.right]
-    | .inj _ =>
-      guard (r.right = 0)
-      deps := [r.left]
-    | .pair =>
-      infer := (← synthesizes[r.left]?) && (← synthesizes[r.right]?)
-      deps := [r.left,r.right,r.ty]
-    | .proj _ =>
-      guard (r.right = 0 ∧ (← synthesizes[r.left]?) = true)
-      deps := [r.left]
-      infer := true
-    guard (shape.size ≤ 32768 ∧ shape.height ≤ 256)
-    if shape.size == 0 && r.ty != 0 && r.rule != .narg then guard ((← shapes[r.ty]?).fits depth)
-    guard (deps.all fun i => 0 < i && i ≤ rows.size)
-    if reusable then
-      guard (!shared.contains r)
-      shared := shared.insert r
-    rows := rows.push r
-    schedule := schedule.push ⟨deps,reusable⟩
-    shapes := shapes.push shape
-    depths := depths.push extended
-    synthesizes := synthesizes.push infer
-  guard (goal > 0 ∧ pending = 0 ∧ postorder schedule [goal,rows.size])
+  let (f,_) ← input.foldlM orderStep ({},#[{}])
+  guard (f.goal > 0 ∧ f.pending = 0 ∧ postorder f.schedule [f.goal,f.rows.size])
+
+private theorem recorded {rs : List Row} {start finish}
+    (pass : rs.foldlM orderStep start = some finish) :
+    rs.foldlM recordStep start.2 = some finish.2 := by
+  induction rs generalizing start with
+  | nil => cases pass; rfl
+  | cons r rs ih =>
+    rcases start with ⟨f,infos⟩
+    rw [List.foldlM_cons] at pass ⊢
+    obtain ⟨state,head,tail⟩ := Option.bind_eq_some_iff.mp pass
+    apply Option.bind_eq_some_iff.mpr
+    refine ⟨state.2,?_,ih tail⟩
+    simp [orderStep,recordStep,Option.bind_eq_some_iff] at head ⊢
+    obtain ⟨info,ok,_,_,rfl⟩ := head
+    exact ⟨info,ok,rfl⟩
 
 def canonical (rs : List Row) := (checkOrder rs).isSome
 
@@ -956,6 +1190,14 @@ theorem events_iff {text rs} :
     events text = some rs ↔ readRows text = some rs ∧ canonical rs = true := by
   simp [events, guard, Option.bind_eq_some_iff]
 
+theorem events_recorded {text rs} (ok : events text = some rs) :
+    ∃ infos, rs.foldlM recordStep #[{}] = some infos := by
+  have pass := (events_iff.mp ok).2
+  simp [canonical,checkOrder,Option.bind_eq_some_iff,Option.isSome_iff_exists] at pass
+  obtain ⟨_,f,xs,hit,_⟩ := pass
+  exact ⟨_,recorded hit⟩
+
+#print axioms events_recorded
 #print axioms read_global_iff
 #print axioms index_code
 #print axioms core_slot

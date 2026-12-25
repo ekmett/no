@@ -386,7 +386,7 @@ def typeAt (db : Table) (i : Nat) : Option Ty := do
   let .ty a ← get db i | failure
   return a
 
-private def ixAt (db : Table) (i : Nat) : Option Ix := do
+def ixAt (db : Table) (i : Nat) : Option Ix := do
   let .ix x ← get db i | failure
   return x
 
@@ -643,13 +643,12 @@ def witness (s : Statement) (rows : String) : Option (List Nat) := do
   guard (last.code = s.graph.root ∧ last.accepts s.target = true ∧ last.uses = [])
   return inputs
 
--- A decoded statement makes a successful annotation well scoped
--- (EventClosed.lean). Annotation still checks the expansion bounds.
--- Row replay establishes typing and usage for that same term.
+-- Framing checks the scope, sizes and inference order needed by
+-- annotation. EventUsage.canonical_reading derives the whole program
+-- from successful replay, including its typing and resource use.
 def validate (rows dag source : String) : Bool :=
   (do
     let s ← statement (← header source) dag
-    let _ ← annotation s
     witness s rows).isSome
 
 #print axioms motiveArg_iff

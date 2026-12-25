@@ -502,6 +502,26 @@ with tempfile.TemporaryDirectory() as tmp:
     reject(change(converted, "arms", 4,
                   lambda row: converted.splitlines()[int(row[4])].split()[4]))
 
+    # The inner binder row supplies a perfectly plausible arrow for
+    # x => (y => y) x. But the function of an application must infer
+    # its type without that annotation. Even the raw row transitions
+    # accept this stream, so the framing check is essential.
+    source.write_text("a : type. %synth use : a -> a.")
+    dag.write_text("NO-LF-1\ntype\nconst a 0\narrow w 1 1\nvar 0\n"
+                   "lam 3\napp 4 3\nlam 5\nbind use 2 6\n")
+    reject_judgment("""NO-EVENTS-2
+atom 2 0 0 0 0 0
+arrow 0 0 2 1 1 0
+goal 0 0 2 0 0 0
+bind 7 0 2 1 2 0
+bind 5 4 2 1 2 0
+var 4 5 1 5 0 0
+lam 5 4 2 5 6 0
+var 4 4 1 4 0 0
+app 6 4 1 7 8 0
+lam 7 0 2 4 9 0
+""")
+
     # The first projection fixes the expected type of the inner lambda.
     # The other arrow is convertible, but selecting it for both the
     # binder and the lambda changes the public derivation.

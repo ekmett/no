@@ -123,17 +123,20 @@ checker reads the entire table and keeps earlier results in memory.
 This experiment produces a public derivation, without a commitment or
 succinct proof.
 
-[IndexEvents.lean](formal/IndexEvents.lean) checks the decoded source,
-graph and event rows. The graph annotator enforces scope and expansion
-limits. Replay establishes typing and resource use for the same term.
-[The replay proof](formal/EventUsage.lean) derives a reading of each
-completed term at its normalized row type, with exactly its recorded
-linear footprint. At the root, `No.IndexEvents.witness_agrees` identifies
-that reading with the graph annotator's result whenever annotation
-succeeds. [The scope proof](formal/EventClosed.lean) derives closure
-of every annotation from the decoded statement and successful traversal.
-`No.IndexEvents.validate_eq` proves that omitting a second check of
-scope, typing and usage preserves the answer for every input.
+[IndexEvents.lean](formal/IndexEvents.lean) replays the rows against the
+decoded source and graph. The [framing proof](formal/EventOrder.lean)
+bounds the types assembled from rows and shows where a function or
+subject supplies its own type. In particular a lambda needs an expected
+type. Its binder row cannot stand in for that demand when the lambda
+appears as the function of an application.
+
+[The replay proof](formal/EventUsage.lean) recovers a reading of every
+completed term with its normalized type and exact linear footprint.
+At the root, `No.IndexEvents.canonical_reading` proves that the graph
+annotator succeeds and yields that typed, scoped program. Event validation
+therefore needs no second walk of the term. `No.IndexEvents.validate_eq`
+proves this preserves the result for every source, graph and event string.
+The arithmetic planner still uses graph annotation to build its equations.
 Equivalence with Rust's parser, interning and traversal remains open.
 
 ### Natural indices

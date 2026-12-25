@@ -1,263 +1,258 @@
 import IndexEvents
 
-/- Conditional agreement with the independent graph annotator.
-   Each rule determines the same term and raw type at every admitted
-   demand. A checked handler may convert its inferred type, so the case
-   rule uses only equality of the handler terms. -/
-
+/- The frame distinguishes inferred terms from checked introductions.
+   Reading a checked term always has a demand. An inferred term may
+   additionally be read without a demand, as required by eliminations. -/
 namespace No.IndexEvents
 open Index EventText
 
-def Allowed (accept : Ty → Bool) : Option Ty → Prop
-  | none => True
+-- Arbitrary replay prefixes need no framing assumptions. A canonical
+-- table activates the readback invariant in addition to typing and usage.
+structure Schedule (g : Graph) where
+  markers : Option (Nat → Bool)
+  depth : Nat → Nat
+  bounds : ∀ i, 0 < depth i ∧ depth i ≤ 256
+  decrease : ∀ {i node}, g.code i = some node → ∀ j ∈ nodeChildren node, depth j < depth i
+
+def Schedule.framed {g : Graph} (v : Schedule g) : Prop := v.markers.isSome
+
+def Schedule.infer {g : Graph} (v : Schedule g) (i : Nat) := v.markers.any (· i)
+
+def Allowed (infer : Bool) (accept : Ty → Bool) : Option Ty → Prop
+  | none => infer = true
   | some a => accept a = true
 
-def Agrees (g : Graph) (ks : Roles) (Γ : List Ty) (i : Nat) (a : Ty) (e : Proof)
-    (accept : Ty → Bool) : Prop :=
-  ∀ {fuel want out}, Allowed accept want →
-    annotate g fuel ks Γ i want = some out → out.ty = a ∧ out.term = e
+def Agrees {g : Graph} (v : Schedule g) (infer : Bool) (ks : Roles) (Γ : List Ty)
+    (i : Nat) (a : Ty) (e : Proof) (accept : Ty → Bool) : Prop :=
+  ∀ {fuel want}, v.framed → v.depth i ≤ fuel → Allowed infer accept want →
+    ∃ out, annotate g fuel ks Γ i want = some out ∧ out.ty = a ∧ out.term = e
 
-def Checks (g : Graph) (ks : Roles) (Γ : List Ty) (i : Nat) (a : Ty) (e : Proof) : Prop :=
-  ∀ {fuel out}, annotate g fuel ks Γ i (some a) = some out → out.term = e
+-- A handler may convert its inferred type. The term remains exact.
+def Checks {g : Graph} (v : Schedule g) (ks : Roles) (Γ : List Ty)
+    (i : Nat) (a : Ty) (e : Proof) : Prop :=
+  ∀ {fuel}, v.framed → v.depth i ≤ fuel →
+    ∃ out, annotate g fuel ks Γ i (some a) = some out ∧ out.term = e
 
 section
-variable {g : Graph} {ks : Roles} {Γ : List Ty} {i j k t : Nat}
-  {a b c : Ty} {x y z : Proof} {p r accept : Ty → Bool}
+variable {g : Graph} {v : Schedule g} {ks : Roles} {Γ : List Ty} {i j k t : Nat}
+  {a b c : Ty} {x y z : Proof} {p r accept : Ty → Bool} {u w l : Bool}
 
-theorem Agrees.checks (h : Agrees g ks Γ i a x p) (demand : p b = true) :
-    Checks g ks Γ i b x :=
-  fun {_ _} ok => (h (want:=some b) demand ok).2
+theorem Agrees.checks (h : Agrees v u ks Γ i a x p) (demand : p b = true) :
+    Checks v ks Γ i b x := by
+  intro fuel live enough
+  obtain ⟨out,ok,_,eq⟩ := h (want:=some b) live enough demand
+  exact ⟨out,ok,eq⟩
 
--- The four abstractions inspect the expected type before reading the
--- body. Each extends only the context indexed by its binder kind.
-inductive Body (g : Graph) (ks : Roles) (Γ : List Ty) (i : Nat) : Ty → Proof → Prop where
-  | lam {a b q x} : Checks g (.proof::ks) (a::Γ) i b x → Body g ks Γ i (.arr q a b) (.lam q x)
-  | intro {b q x} : Checks g (.index::ks) (Γ.map weaken) i b x → Body g ks Γ i (.pi q b) (.intro q x)
-  | ty {b x} : Checks g (.typeVar::ks) (Γ.map weakenTy) i b x → Body g ks Γ i (.allTy b) (.introTy x)
-  | motive {b x} : Checks g (.motive::ks) (Γ.map weakenMotive) i b x →
-      Body g ks Γ i (.allMotive b) (.introMotive x)
+theorem Agrees.synth (h : Agrees v u ks Γ i a x p) (enable : v.framed)
+    (flag : u = true) {fuel} (n : v.depth i ≤ fuel) :
+    ∃ out, annotate g fuel ks Γ i none = some out ∧ out.ty = a ∧ out.term = x :=
+  h enable n flag
 
-theorem Agrees.abstraction (src : g.code k = some (.lam i)) (body : Body g ks Γ i a x) :
-    Agrees g ks Γ k a x (a == ·) := by
-  intro fuel want out demand built
+inductive Body {g : Graph} (v : Schedule g) (ks : Roles) (Γ : List Ty) (i : Nat) : Ty → Proof → Prop where
+  | lam {a b q x} : Checks v (.proof::ks) (a::Γ) i b x → Body v ks Γ i (.arr q a b) (.lam q x)
+  | intro {b q x} : Checks v (.index::ks) (Γ.map weaken) i b x → Body v ks Γ i (.pi q b) (.intro q x)
+  | ty {b x} : Checks v (.typeVar::ks) (Γ.map weakenTy) i b x → Body v ks Γ i (.allTy b) (.introTy x)
+  | motive {b x} : Checks v (.motive::ks) (Γ.map weakenMotive) i b x →
+      Body v ks Γ i (.allMotive b) (.introMotive x)
+
+private theorem Schedule.down {fuel node} (src : g.code k = some node)
+    (n : v.depth k ≤ fuel+1) (hit : i ∈ nodeChildren node) : v.depth i ≤ fuel :=
+  Nat.le_of_lt_succ (Nat.lt_of_lt_of_le (v.decrease src _ hit) n)
+
+private theorem demand_eq (flag : u = false) {want}
+    (demand : Allowed u (a == ·) want) : want = some a := by
+  cases want <;> simp_all [Allowed]
+
+theorem Agrees.abstraction (src : g.code k = some (.lam i)) (body : Body v ks Γ i a x)
+    (flag : v.framed → u = false) : Agrees v u ks Γ k a x (a == ·) := by
+  intro fuel want live enough demand
+  obtain rfl := demand_eq (flag live) demand
   cases fuel with
-  | zero => contradiction
+  | zero => exact False.elim (Nat.not_lt_of_ge enough (v.bounds k).1)
   | succ fuel =>
-    rw [annotate] at built
-    split at built <;> rename_i hit <;> simp [src] at hit
+    have n : v.depth i ≤ fuel := Schedule.down src enough (by simp [nodeChildren])
+    rw [annotate]
+    split <;> rename_i hit <;> simp [src] at hit
     subst_vars
-    cases want with
-    | none => contradiction
-    | some goal =>
-      simp [Allowed] at demand
-      subst goal
-      cases body with
-      | lam h | intro h | ty h | motive h =>
-        simp [Option.bind_eq_some_iff] at built
-        obtain ⟨child,hit,rfl⟩ := built
-        simp [h hit]
+    cases body with
+    | lam h | intro h | ty h | motive h =>
+      obtain ⟨_,done,rfl⟩ := h live n
+      simp [done]
 
 theorem Agrees.var (src : g.code k = some (.var i))
     (role : ks[i]? = some .proof) (type : Γ[(ks.take i).count .proof]? = some a) :
-    Agrees g ks Γ k a (.localVar ((ks.take i).count .proof)) accept := by
-  intro fuel want out demand built
+    Agrees v u ks Γ k a (.localVar ((ks.take i).count .proof)) accept := by
+  intro fuel want _ enough _
   cases fuel with
-  | zero => contradiction
+  | zero => exact False.elim (Nat.not_lt_of_ge enough (v.bounds k).1)
   | succ n =>
-    rw [annotate] at built
-    split at built <;> rename_i hit <;> simp [src] at hit
+    rw [annotate]
+    split <;> rename_i hit <;> simp [src] at hit
     subst_vars
-    simp [role,type] at built
-    cases built
-    exact ⟨rfl,rfl⟩
+    simp [role,type]
 
-theorem Agrees.global (src : g.code k = some (.global i))
-    (type : Γ[ks.count .proof + i]? = some a) :
-    Agrees g ks Γ k a (.localVar (ks.count .proof+i)) accept := by
-  intro fuel want out demand built
+theorem Agrees.global (src : g.code k = some (.global i)) (type : Γ[ks.count .proof + i]? = some a) :
+    Agrees v u ks Γ k a (.localVar (ks.count .proof+i)) accept := by
+  intro fuel want _ enough _
   cases fuel with
-  | zero => contradiction
+  | zero => exact False.elim (Nat.not_lt_of_ge enough (v.bounds k).1)
   | succ n =>
-    rw [annotate] at built
-    split at built <;> rename_i hit <;> simp [src] at hit
+    rw [annotate]
+    split <;> rename_i hit <;> simp [src] at hit
     subst_vars
-    simp [type] at built
-    cases built
-    exact ⟨rfl,rfl⟩
+    simp [type]
 
-theorem Agrees.natural {v : Ix} (code : g.code k = none ∨
+def Admissible (q : Kernel.Grade) : Ix → Prop
+  | .add .. | .mul .. => q = .zero
+  | _ => True
+
+theorem Agrees.natural {n : Ix} (code : g.code k = none ∨
     ∃ i, g.code k = some (.var i) ∧ ks[i]? ≠ some .proof)
-    (arg : argument g ks k = some v) :
-    Agrees g ks Γ k (.base .nat) (.natural v) accept := by
-  intro fuel want out demand built
-  have isValue : value g ks k = some out := by
-    cases fuel with
-    | zero => contradiction
-    | succ n =>
-      rw [annotate] at built
-      rcases code with src|⟨i,src,wrong⟩
-      · split at built <;> rename_i hit <;> simp [src] at hit
-        exact built
-      · split at built <;> rename_i hit <;> simp [src] at hit
-        subst_vars
-        simpa only [dif_neg wrong] using built
-  unfold value at isValue
-  split at isValue <;> try contradiction
-  all_goals
-    rename_i seen
-    rw [arg] at seen
-    cases seen
-    cases isValue
-    exact ⟨rfl,rfl⟩
+    (arg : argument g ks k = some n) (atom : Admissible .one n) :
+    Agrees v u ks Γ k (.base .nat) (.natural n) accept := by
+  intro fuel want _ enough _
+  have val : ∃ out, value g ks k = some out ∧ out.ty = .base .nat ∧ out.term = .natural n := by
+    unfold value
+    split <;> rename_i eq <;> simp [arg] at eq
+    · subst n; exact ⟨_,rfl,rfl,rfl⟩
+    · subst n; exact ⟨_,rfl,rfl,rfl⟩
+    · cases n <;> simp_all [Admissible]
+  cases fuel with
+  | zero => exact False.elim (Nat.not_lt_of_ge enough (v.bounds k).1)
+  | succ n =>
+    rw [annotate]
+    rcases code with src|⟨i,src,wrong⟩
+    · split <;> rename_i hit <;> simp [src] at hit
+      exact val
+    · split <;> rename_i hit <;> simp [src] at hit
+      subst_vars
+      simpa only [dif_neg wrong] using val
 
 theorem Agrees.pair (src : g.code k = some (.pair i j))
-    (l : Agrees g ks Γ i a x p) (u : Agrees g ks Γ j b y r) :
-    Agrees g ks Γ k (.both a b) (.pair x y) (fun
+    (left : Agrees v u ks Γ i a x p) (right : Agrees v w ks Γ j b y r)
+    (flag : v.framed → l = (u && w)) (size : v.framed → inBounds (.both a b)) :
+    Agrees v l ks Γ k (.both a b) (.pair x y) (fun
       | .both a b => p a && r b
       | _ => false) := by
-  intro fuel want out demand built
-  have both : Allowed p (pairGoals want).1 ∧ Allowed r (pairGoals want).2 := by
+  intro fuel want live enough demand
+  have both : Allowed u p (pairGoals want).1 ∧ Allowed w r (pairGoals want).2 := by
     cases want with
-    | none => exact ⟨True.intro,True.intro⟩
-    | some t => cases t <;> simp_all [Allowed,pairGoals]
+    | none => rw [flag live] at demand; exact Bool.and_eq_true_iff.mp demand
+    | some a => cases a <;> simp_all [Allowed,pairGoals]
   cases fuel with
-  | zero => contradiction
+  | zero => exact False.elim (Nat.not_lt_of_ge enough (v.bounds k).1)
   | succ n =>
-    rw [annotate] at built
-    split at built <;> rename_i hit <;> simp [src] at hit
+    obtain ⟨s,ls,tx,rfl⟩ := left live (Schedule.down src enough (by simp [nodeChildren])) both.1
+    obtain ⟨t,rt,ty,rfl⟩ := right live (Schedule.down src enough (by simp [nodeChildren])) both.2
+    rw [annotate]
+    split <;> rename_i hit <;> simp [src] at hit
     obtain ⟨rfl,rfl⟩ := hit
-    simp [guard,Option.bind_eq_some_iff] at built
-    obtain ⟨s,h₁,t,h₂,_,rfl⟩ := built
-    obtain ⟨rfl,rfl⟩ := l both.1 h₁
-    obtain ⟨rfl,rfl⟩ := u both.2 h₂
-    exact ⟨rfl,rfl⟩
+    simp [guard,ls,rt,tx,ty,size live]
 
 theorem Agrees.proj {first : Bool} (src : g.code k = some (.proj first i))
-    (child : Agrees g ks Γ i (.both a b) x p) :
-    Agrees g ks Γ k (if first then a else b)
+    (child : Agrees v u ks Γ i (.both a b) x p) (flag : v.framed → u = true) :
+    Agrees v l ks Γ k (if first then a else b)
       (if first then .fst (normal b) x else .snd (normal a) x) accept := by
-  intro fuel want out demand built
+  intro fuel want live enough _
   cases fuel with
-  | zero => contradiction
+  | zero => exact False.elim (Nat.not_lt_of_ge enough (v.bounds k).1)
   | succ n =>
-    rw [annotate] at built
-    split at built <;> rename_i hit <;> simp [src] at hit
+    obtain ⟨t,read,ty,rfl⟩ := child.synth live (flag live) (Schedule.down src enough (by simp [nodeChildren]))
+    rw [annotate]
+    split <;> rename_i hit <;> simp [src] at hit
     obtain ⟨rfl,rfl⟩ := hit
-    obtain ⟨f,h,rest⟩ := Option.bind_eq_some_iff.mp built
-    obtain ⟨eq,rfl⟩ := child (want:=none) True.intro h
-    rw [eq] at rest
-    cases first <;> cases rest <;> exact ⟨rfl,rfl⟩
+    cases first <;> simp [read,ty]
 
 theorem Agrees.inj {first : Bool} (src : g.code k = some (.inj first i))
-    (child : Checks g ks Γ i (if first then a else b) x) :
-    Agrees g ks Γ k (either a b) (if first then .inl x else .inr x)
+    (child : Checks v ks Γ i (if first then a else b) x) (flag : v.framed → l = false) :
+    Agrees v l ks Γ k (either a b) (if first then .inl x else .inr x)
       (either a b == ·) := by
-  intro fuel want out demand built
+  intro fuel want live enough demand
+  obtain rfl := demand_eq (flag live) demand
   cases fuel with
-  | zero => contradiction
+  | zero => exact False.elim (Nat.not_lt_of_ge enough (v.bounds k).1)
   | succ n =>
-    rw [annotate] at built
-    split at built <;> rename_i hit <;> simp [src] at hit
+    obtain ⟨t,read,rfl⟩ := child live (Schedule.down src enough (by simp [nodeChildren]))
+    rw [annotate]
+    split <;> rename_i hit <;> simp [src] at hit
     obtain ⟨rfl,rfl⟩ := hit
-    cases want with
-    | none => contradiction
-    | some goal =>
-      simp [Allowed] at demand
-      subst goal
-      cases first <;> simp [either,Option.bind_eq_some_iff] at built <;>
-        obtain ⟨t,h,rfl⟩ := built <;> simp [child h,either]
+    cases first <;> simp [either] at read ⊢ <;> simp [read]
 
 theorem Agrees.cases (src : g.code k = some (.cases i j t))
-    (subject : Agrees g ks Γ i (either a b) x p)
-    (left : Checks g ks Γ j (arrow .one a c) y)
-    (right : Checks g ks Γ t (arrow .one b c) z) :
-    Agrees g ks Γ k c (.cases (normal a) (normal b) x y z) (c == ·) := by
-  intro fuel want out demand built
+    (subject : Agrees v u ks Γ i (either a b) x p)
+    (left : Checks v ks Γ j (arrow .one a c) y)
+    (right : Checks v ks Γ t (arrow .one b c) z)
+    (flags : v.framed → u = true ∧ l = false) :
+    Agrees v l ks Γ k c (.cases (normal a) (normal b) x y z) (c == ·) := by
+  intro fuel want live enough demand
+  obtain rfl := demand_eq (flags live).2 demand
   cases fuel with
-  | zero => contradiction
+  | zero => exact False.elim (Nat.not_lt_of_ge enough (v.bounds k).1)
   | succ n =>
-    rw [annotate] at built
-    split at built <;> rename_i hit <;> simp [src] at hit
+    obtain ⟨_,scrut,ty,rfl⟩ := subject.synth live (flags live).1 (Schedule.down src enough (by simp [nodeChildren]))
+    obtain ⟨_,l,rfl⟩ := left live (Schedule.down src enough (by simp [nodeChildren]))
+    obtain ⟨_,r,rfl⟩ := right live (Schedule.down src enough (by simp [nodeChildren]))
+    rw [annotate]
+    split <;> rename_i hit <;> simp [src] at hit
     obtain ⟨rfl,rfl,rfl⟩ := hit
-    cases want with
-    | none => contradiction
-    | some goal =>
-      simp [Allowed] at demand
-      subst goal
-      simp [Option.bind_eq_some_iff] at built
-      obtain ⟨f,h,rest⟩ := built
-      obtain ⟨eq,rfl⟩ := subject (want:=none) True.intro h
-      simp [eq,either,Option.bind_eq_some_iff] at rest
-      obtain ⟨l,hl,r,hr,rfl⟩ := rest
-      simp [left hl,right hr]
+    simp [scrut,ty,either,l,r]
 
 end
 
--- Synthesis fixes the raw function type before checking the argument.
--- The outer demand cannot change the choice of elimination or its
--- erased arguments.
-inductive Operand (g : Graph) (ks : Roles) (Γ : List Ty) (j : Nat) (f : Proof) :
+-- The function type selects the application form. Recover the erased
+-- argument and its specialization before constructing the result.
+inductive Operand {g : Graph} (v : Schedule g) (ks : Roles) (Γ : List Ty) (j : Nat) (f : Proof) :
     Ty → Ty → Proof → Prop where
-  | app : Checks g ks Γ j a x →
-      Operand g ks Γ j f (.arr q a b) b (.app q (normal a) f x)
-  | valueApp : Checks g ks Γ j (.base .nat) x → g.index j = none → strengthen? b = some c →
-      Operand g ks Γ j f (.pi q b) c (.app q (.base .nat) f x)
-  | atNat : argument g ks j = some n → specializeNat b n = some c →
-      Operand g ks Γ j f (.pi q b) c (.atNat q (normal b) f n)
+  | app : Checks v ks Γ j a x →
+      Operand v ks Γ j f (.arr q a b) b (.app q (normal a) f x)
+  | valueApp : Checks v ks Γ j (.base .nat) x → q ≠ .zero → g.index j = none → strengthen? b = some c →
+      Operand v ks Γ j f (.pi q b) c (.app q (.base .nat) f x)
+  | atNat : argument g ks j = some n → Admissible q n → specializeNat b n = some c →
+      Operand v ks Γ j f (.pi q b) c (.atNat q (normal b) f n)
   | atTy : typeArg g ks j = some a → specializeTy b a = some c →
-      Operand g ks Γ j f (.allTy b) c (.atTy (normal b) a f)
+      Operand v ks Γ j f (.allTy b) c (.atTy (normal b) a f)
   | atMotive : motiveArg g ks j = some a → specializeMotive b a = some c →
-      Operand g ks Γ j f (.allMotive b) c (.atMotive (normal b) a f)
+      Operand v ks Γ j f (.allMotive b) c (.atMotive (normal b) a f)
 
-variable {g : Graph} {ks : Roles} {Γ : List Ty} {i j k : Nat}
-  {f : Proof} {fp accept : Ty → Bool}
+variable {g : Graph} {v : Schedule g} {ks : Roles} {Γ : List Ty} {i j k : Nat}
+  {p accept : Ty → Bool} {u l : Bool}
 
-theorem Agrees.application {t result : Ty} {e : Proof} (src : g.code k = some (.app i j))
-    (fn : Agrees g ks Γ i t f fp) (step : Operand g ks Γ j f t result e) :
-    Agrees g ks Γ k result e accept := by
-  intro fuel want out _ ok
+theorem Agrees.application {t result : Ty} {f e : Proof} (src : g.code k = some (.app i j))
+    (fn : Agrees v u ks Γ i t f p) (step : Operand v ks Γ j f t result e)
+    (flag : v.framed → u = true) : Agrees v l ks Γ k result e accept := by
+  intro fuel want live enough _
   cases fuel with
-  | zero => contradiction
+  | zero => exact False.elim (Nat.not_lt_of_ge enough (v.bounds k).1)
   | succ fuel =>
-    rw [annotate] at ok
-    split at ok <;> rename_i node <;> simp [src] at node
-    obtain ⟨rfl,rfl⟩ := node
-    obtain ⟨head,synth,ok⟩ := Option.bind_eq_some_iff.mp ok
-    obtain ⟨ty,term⟩ := fn (want:=none) trivial synth
-    rw [ty] at ok
+    obtain ⟨head,read,ty,rfl⟩ := fn.synth live (flag live) (Schedule.down src enough (by simp [nodeChildren]))
+    have n : v.depth j ≤ fuel := Schedule.down src enough (by simp [nodeChildren])
+    rw [annotate]
+    split <;> rename_i hit <;> simp [src] at hit
+    obtain ⟨rfl,rfl⟩ := hit
+    simp only [read,Option.bind_eq_bind,Option.bind_some]
+    rw [ty]
     cases step with
     | app arg =>
-      obtain ⟨_,read,done⟩ := Option.bind_eq_some_iff.mp ok
-      cases done
-      exact ⟨rfl,by simp [term,arg read]⟩
-    | valueApp arg absent indep =>
-      dsimp only at ok
+      obtain ⟨_,right,rfl⟩ := arg live n
+      simp [right]
+    | valueApp arg nz absent indep =>
+      obtain ⟨_,right,rfl⟩ := arg live n
       have noneIx : argument g ks j = none := by simp [argument,absent]
-      split at ok <;> rename_i hit <;> simp [noneIx] at hit
-      simp [indep,guard,Option.bind_eq_some_iff] at ok
-      obtain ⟨_,_,read,rfl⟩ := ok
-      simp [term,arg read]
+      dsimp only
+      split <;> rename_i found <;> simp [noneIx] at found
+      simp [indep,guard,nz,right]
     | atTy arg inst | atMotive arg inst =>
-      dsimp only at ok
-      split at ok <;> rename_i hit <;> simp [arg] at hit
-      cases hit
-      simp [inst] at ok
-      cases ok
-      simp [term]
-    | @atNat n _ _ _ arg inst =>
-      dsimp only at ok
-      split at ok <;> rename_i hit <;> simp [arg] at hit
-      cases hit
-      cases n with
-      | var _ | lit _ =>
-        simp [inst] at ok
-        cases ok
-        simp [term]
-      | add _ _ | mul _ _ =>
-        -- Composite index syntax additionally passes an erasure guard.
-        simp [inst,guard,Option.bind_eq_some_iff] at ok
-        obtain ⟨_,rfl⟩ := ok
-        simp [term]
+      dsimp only
+      split <;> rename_i found <;> simp [arg] at found
+      subst_vars
+      simp [inst]
+    | @atNat x _ _ _ arg allowed inst =>
+      dsimp only
+      split <;> rename_i found <;> simp [arg] at found
+      subst_vars; rename_i ix
+      cases ix with
+      | var | lit => simp [inst]
+      | add | mul => simp [Admissible] at allowed; simp [inst,guard,allowed]
 
 #print axioms Agrees.abstraction
 #print axioms Agrees.cases

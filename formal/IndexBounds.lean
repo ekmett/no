@@ -86,6 +86,61 @@ private theorem leaf_lift : Core.cons leaf leaves = leaves := by
 private theorem ref_lift : Core.cons unarySize refs = refs := by
   funext i; cases i <;> rfl
 
+-- Constructor equations for the raw sizes reconstructed by event rows.
+-- An application adds a single binary node to the preceding prefix,
+-- even when that prefix starts at the implicit family head.
+namespace Dimensions
+
+abbrev Dim := Nat × Nat
+def next (x : Dim) : Dim := (x.1+1,x.2+1)
+def join (x y : Dim) : Dim := (x.1+y.1+1, max x.2 y.2+1)
+
+def revArgs : List (Ix ⊕ Ty) → Dim
+  | [] => (0,0)
+  | .inl x :: xs => join (revArgs xs) x.dimensions
+  | .inr a :: xs => join (revArgs xs) (dimensions a)
+
+private theorem args (rev : List (Ix ⊕ Ty)) (xs : Args) :
+    spine leaves leaves refs empty (rev.foldl (fun t x => match x with
+      | .inl i => Args.nat i t
+      | .inr a => Args.ty a t) xs) =
+    spine leaves leaves refs (rev.foldr (fun x t => match x with
+      | .inl i => binarySize t (ixShape i)
+      | .inr a => binarySize t (shape a)) empty) xs := by
+  induction rev generalizing xs with
+  | nil => rfl
+  | cons x rev ih => cases x <;> simp [ih,spine,shape,ixShape]
+
+theorem family (p : Nat) (rev : List (Ix ⊕ Ty)) :
+    dimensions (.family p (rev.foldl (fun t x => match x with
+      | .inl i => Args.nat i t
+      | .inr a => Args.ty a t) .nil)) = revArgs rev := by
+  simp only [dimensions,shape,extent,args,spine]
+  induction rev with
+  | nil => rfl
+  | cons x rev ih =>
+    cases x <;> simp only [revArgs,← ih,List.foldr_cons] <;> rfl
+
+theorem base (b) : dimensions (.base b) = (1,1) := rfl
+theorem tvar (i) : dimensions (.tvar i) = (1,1) := rfl
+theorem pi (q b) : dimensions (.pi q b) = next (dimensions b) := by
+  simp only [dimensions,shape,extent,leaf_lift]; rfl
+theorem allTy (b) : dimensions (.allTy b) = next (dimensions b) := by
+  simp only [dimensions,shape,extent,leaf_lift]; rfl
+theorem allMotive (b) : dimensions (.allMotive b) = next (dimensions b) := by
+  simp only [dimensions,shape,extent,ref_lift]; rfl
+theorem motive (i x) : dimensions (.motive i x) = next x.dimensions := rfl
+theorem both (a b) : dimensions (.both a b) = join (dimensions a) (dimensions b) := rfl
+theorem arrow (q a b) : dimensions (.arr q a b) = join (dimensions a) (dimensions b) := rfl
+theorem sum (a b) : dimensions (either a b) =
+    next (join (next (dimensions a)) (next (dimensions b))) := rfl
+theorem add (a b) : Ix.dimensions (.add a b) = join a.dimensions b.dimensions := rfl
+theorem mul (a b) : Ix.dimensions (.mul a b) = join a.dimensions b.dimensions := rfl
+theorem lit (i) : Ix.dimensions (.lit i) = (1,1) := rfl
+theorem var (i) : Ix.dimensions (.var i) = (1,1) := rfl
+
+end Dimensions
+
 -- Under a natural binder the local slot is a leaf and existing indices
 -- are shifted. This also works when the distinguished slot is deeper
 -- than zero, as in a motive that contains its own natural products.
