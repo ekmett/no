@@ -18,7 +18,6 @@ pub mod modes;
 mod nbe;
 #[path = "worlds.rs"]
 mod worlds;
-use crate::lf_parse::Parser;
 use crate::number::{Pool, Word};
 use crate::usage::Qty;
 use std::collections::{HashMap, HashSet};
@@ -256,7 +255,10 @@ pub struct Kernel {
     list_ops: Option<(Id, Id)>,
 }
 impl Kernel {
-    pub fn new(fuel: usize) -> Self {
+    // The primitive signature contains the number sorts, their operations,
+    // and two checked Church encodings. The surface layer installs all
+    // remaining declarations before publishing the kernel to a caller.
+    pub(crate) fn primitives() -> Self {
         let mut k = Self {
             projections: Vec::new(),
             frozen: Vec::new(),
@@ -283,7 +285,7 @@ impl Kernel {
             decls: HashMap::new(),
             context: Vec::new(),
             pool: Pool::new(),
-            fuel,
+            fuel: 100_000,
             interrupt: None,
             add: 0,
             mul: 0,
@@ -323,17 +325,19 @@ impl Kernel {
         let relation = k.push(Pi(Qty::Zero, INT, pred, Binder::Arrow));
         k.int_ne = k.declare("int_ne", relation, None).unwrap();
         k.int_lt = k.declare("int_lt", relation, None).unwrap();
-        k.fuel = 100_000;
         k.check_closed(empty, TYPE, false).unwrap();
         k.check_closed(one, TYPE, false).unwrap();
-        Parser::new(include_str!("units.no"))
-            .unwrap()
-            .run(&mut k, false)
-            .unwrap();
-        k.fuel = fuel;
-        k.has_implicits = false;
         k
     }
+
+    // Construction uses a separate budget. User elaboration starts with
+    // a fresh allowance and no implicit binders seen in the input.
+    pub(crate) fn begin(mut self, fuel: usize) -> Self {
+        self.fuel = fuel;
+        self.has_implicits = false;
+        self
+    }
+
     pub fn integer_head(&self, id: Id) -> bool {
         id == INT
             || id == self.of_nat
@@ -452,13 +456,9 @@ impl Kernel {
         m.fuel = self.fuel;
         self.rewind(m);
     }
-    pub(crate) fn lists(&mut self, caller: &Parser) -> Result<(), String> {
-        if self.list_ops.is_none() {
-            let mut p = caller.library(include_str!("lists.no"))?;
-            p.run(self, false)?;
-            self.list_ops = Some((self.lookup("nil")?, self.lookup("cons")?));
-        }
-        Ok(())
+    // Only the checked declaration identities are needed at use sites.
+    pub(crate) fn install_lists(&mut self, nil: Id, cons: Id) {
+        self.list_ops = Some((nil, cons));
     }
     pub fn list_ops(&self) -> Option<(Id, Id)> {
         self.list_ops
@@ -475,14 +475,11 @@ impl Kernel {
             _ => None,
         }
     }
-    pub(crate) fn foundation(&mut self, caller: &Parser) -> Result<(), String> {
-        if self.quotient.is_some() {
-            return Ok(());
-        }
-        let mut p = caller.library(include_str!("foundation.no"))?;
-        p.run(self, false)?;
-        self.quotient = Some((self.lookup("lift")?, self.lookup("classOf")?));
-        Ok(())
+    pub(crate) fn has_quotient(&self) -> bool {
+        self.quotient.is_some()
+    }
+    pub(crate) fn install_quotient(&mut self, lift: Id, class: Id) {
+        self.quotient = Some((lift, class));
     }
     // Match a saturated eliminator, identifying primitives by declaration
     // identity, never by the spelling of names in the input text.
@@ -521,22 +518,6 @@ impl Kernel {
             }
         }
         Ok(None)
-    }
-    // A generated law contains exactly one closed %check. Run it under a
-    // separate budget so a costly optimization can fall back transparently.
-    pub fn check_law(&mut self, text: &str, scope: &crate::lf_parse::Scope) -> Result<(), String> {
-        let mut parser = Parser::new(text)?;
-        parser.scope = scope.clone();
-        let nodes = self.nodes.len();
-        let names = self.names.len();
-        let fuel = self.fuel;
-        self.fuel = 1_000_000;
-        let result = parser.run(self, false);
-        self.fuel = fuel;
-        self.context.clear();
-        self.truncate(nodes);
-        self.names.truncate(names);
-        result
     }
     // This belongs to the operation, not a declaration's rollback mark.
     pub fn set_interrupt(&mut self, interrupt: &Interrupt) {
@@ -1193,6 +1174,17 @@ impl Kernel {
         Ok(self.push(Pi(q, dom, tail, Binder::Named(name))))
     }
 
+    // Callers must return only owned results, never temporary term IDs or
+    // pooled words. Interrupts are shared and survive the rewind.
+    pub(crate) fn isolated<T>(&mut self, left: &mut usize, run: impl FnOnce(&mut Self) -> T) -> T {
+        let mark = self.mark();
+        self.fuel = *left;
+        let answer = run(self);
+        *left = self.fuel;
+        self.rewind(mark);
+        answer
+    }
+
     // A prefix probe allocates temporary terms and names. Preserve the
     // checked signature and restore it even on timeout or a failed path.
     pub fn trial(
@@ -1200,11 +1192,7 @@ impl Kernel {
         left: &mut usize,
         run: impl FnOnce(&mut Self) -> Result<String, String>,
     ) -> Result<String, String> {
-        let mark = self.mark();
-        self.fuel = *left;
-        let answer = run(self);
-        *left = self.fuel;
-        self.rewind(mark);
+        let answer = self.isolated(left, run);
         if *left == 0 {
             return Ok("budget_exhausted\n".to_string());
         }

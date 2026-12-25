@@ -4,8 +4,8 @@
 #[path = "coverage.rs"]
 pub mod coverage;
 use crate::lf::{Binder, Id, Kernel, NaturalOp, Node::*, INT, KIND, NAT, TYPE};
-use crate::lf_parse::{visible, Scope};
 use crate::number::{zero, Word};
+use crate::scope::{visible, Scope};
 use crate::usage::{Qty, Tape, Use};
 use std::collections::{HashMap, HashSet};
 

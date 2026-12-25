@@ -70,6 +70,14 @@ sources alongside any certificate intended for later replay. A
 [compiled certificate](#replaying-compiled-lf-evidence) also records
 which declarations the evidence depends on.
 
+[Startup](src/core/library.rs) checks the [unit definitions](src/core/units.no)
+against the primitive kernel before the entry file's budget starts.
+`%use lists.` and `%use foundation.` check their bundled declarations in
+the caller's scope and budget. List notation and the quotient reduction
+rule refer to the resulting declaration identities. Repeating a successful
+`%use` reuses them. A failed installation rolls back its declarations
+while retaining the cost of the attempt.
+
 ## Terms, types and quantities
 
 Write `x y => body` for `x => (y => body)`. At the start of an expression,
@@ -1552,13 +1560,62 @@ The partial observations can expose intermediate stack values. These
 theorems concern the actual expression and its emitted code. The earlier
 quotient compares final states.
 
+### Waiting across caller segments
+
+The shared `drive` fold runs each requested segment with a supplied
+executor. The original `probe` uses `machine`, where every load responds.
+`stream` uses the partial executor on both the initial code and every
+segment. It takes two independent bounds. The **read horizon** determines
+which responses are available throughout the run. The **command budget**
+limits requests to the caller after the initial code. Increasing the
+horizon replays the same program from its starting state.
+
+A completed segment passes its state to the next request. An underflow
+settles the observation. A waiting load freezes the operand stack and
+read history, even when many commands remain. `streamOK` checks the
+following equality for every productive generator and every pair of
+bounds. `sourceStream` evaluates the expression directly before running
+the suffix and caller.
+
+```
+stream a emit send rho time d p (compile e k) u
+  = sourceStream a emit send rho time d p e k u
+```
+
+Consider the [caller test](tests/lf.py). The initial code pushes 7
+above a caller's 99. Its first request computes `var 1 + var 3`, its
+second loads 5, and its third stops. The first pulse answers only
+requests with empty histories. The second enables the remaining reads.
+
+| Read horizon | Commands | Observation | Stack | History |
+| --- | --- | --- | --- | --- |
+| 1 | 3 | waiting for address 3 | `[21, 7, 99]` | `[1]` |
+| 2 | 1 | command budget reached | `[44, 7, 99]` | `[1, 3]` |
+| 2 | 3 | settled | `[25, 44, 7, 99]` | `[1, 3, 5]` |
+
+Both of the first two observations have tag `pending`. At the first
+horizon, `freeze` gives the same observation for every positive
+command budget. `streamStable` preserves settled results whenever the
+set of available responses and the command budget both stay fixed or
+grow. With every read supplied, `sessionReady` recovers the original
+probe exactly, including the state at budget exhaustion.
+
+`unsettled` requires a pending result at **every** pair of bounds.
+`internal` handles a blocked prefix. `waitingSegment` handles a caller
+segment whose second read never responds. [Evidence replay](tests/explicit.py)
+rejects the latter proof after replacing that segment by `halt`.
+Conversely, `external` transports divergence of an always-responsive
+execution to any pulse schedule. For example, with all reads supplied,
+`repeatRead` completes one load per command and keeps growing the stack
+and history.
+
 ## Remaining work
 
 - Relate LF tensor and par offers to coherent Chu maps beyond the
   constructor laws, including dependent and graded packages.
-- Combine internal waits with the stream of caller requests. Each
-  generator step still has to return a command. Relate the stronger
-  observations of intermediate stacks to a suitable quotient.
+- Each generator step still has to return a command. Model a generator
+  that can itself block. Relate observations of intermediate stacks
+  to a suitable quotient.
 - Relate a native backend to the checked stack evaluator. There is no
   native JIT yet.
 - Arithmetize certificate checking for a general STARK backend. The current

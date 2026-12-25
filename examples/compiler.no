@@ -253,35 +253,52 @@ snapshot : state -o view = u => case u of
   | ready s h => pending s h
   | underflow h => settled (underflow h)
 end.
-perform : pi (0 a : type). command a -o env -> (a -> state -o view) -> state -o view =
-  a cmd => case cmd return (t c => env -> (t -> state -o view) -> state -o view) of
-    | stop => rho next u => settled u
-    | segment c p => rho next u => case u of
-      | ready s h => next p (run rho c s h)
+
+# A segment executor either returns a state or waits at a load.
+# The next command is reached only after a segment has returned.
+service : type = code -o state -o view.
+deliver : (state -o view) -> view -o view = next v => case v of
+  | pending s h => pending s h
+  | settled u => next u
+end.
+performBy : pi (0 a : type). command a -o service -> (a -> state -o view) -> state -o view =
+  a cmd => case cmd return (t c => service -> (t -> state -o view) -> state -o view) of
+    | stop => runOne next u => settled u
+    | segment c p => runOne next u => case u of
+      | ready s h => deliver (next p) (runOne c (ready s h))
       | underflow h => settled (underflow h)
     end
   end.
+drive : pi (0 a : type). (a -> command a) -> service -> depth -o a -> state -o view =
+  a emit runOne d => depth_ind (t => a -> state -o view) d
+    <p => snapshot, t next p => performBy a (emit p) runOne next>.
+
+# The original caller always completes each finite segment.
+immediate : env -> service = rho c u => settled (machine rho c u).
 probe : pi (0 a : type). (a -> command a) -> env -> depth -o a -> state -o view =
-  a emit rho d => depth_ind (t => a -> state -o view) d
-    <p => snapshot, t next p => perform a (emit p) rho next>.
+  a emit rho => drive a emit (immediate rho).
 
 # A caller cannot restart the machine after a fault.
-performFault : pi (0 a : type) (1 cmd : command a) (0 rho : env)
+failedCommand : pi (0 a : type) (1 cmd : command a) (0 runOne : service)
     (0 next : a -> state -o view) (0 h : history).
-    eq view (perform a cmd rho next (underflow h)) (settled (underflow h)) =
-  a cmd => case cmd return (t c => pi (0 rho : env) (0 next : t -> state -o view) (0 h : history).
-    eq view (perform t c rho next (underflow h)) (settled (underflow h))) of
-    | stop => rho next h => refl view (settled (underflow h))
-    | segment c p => rho next h => refl view (settled (underflow h))
+    eq view (performBy a cmd runOne next (underflow h)) (settled (underflow h)) =
+  a cmd => case cmd return (t c => pi (0 runOne : service) (0 next : t -> state -o view) (0 h : history).
+    eq view (performBy t c runOne next (underflow h)) (settled (underflow h))) of
+    | stop => runOne next h => refl view (settled (underflow h))
+    | segment c p => runOne next h => refl view (settled (underflow h))
+  end.
+driveFault : pi (0 a : type) (w emit : a -> command a) (0 runOne : service)
+    (1 d : depth) (w p : a) (0 h : history).
+    eq view (drive a emit runOne d p (underflow h)) (settled (underflow h)) =
+  a emit runOne d p h => case d return (t =>
+    eq view (drive a emit runOne t p (underflow h)) (settled (underflow h))) of
+    | zero => refl view (settled (underflow h))
+    | tick t => failedCommand a (emit p) runOne (drive a emit runOne t) h
   end.
 probeFault : pi (0 a : type) (w emit : a -> command a) (0 rho : env)
     (1 d : depth) (w p : a) (0 h : history).
     eq view (probe a emit rho d p (underflow h)) (settled (underflow h)) =
-  a emit rho d p h => case d return (t =>
-    eq view (probe a emit rho t p (underflow h)) (settled (underflow h))) of
-    | zero => refl view (settled (underflow h))
-    | tick t => performFault a (emit p) rho (probe a emit rho t) h
-  end.
+  a emit rho => driveFault a emit (immediate rho).
 
 # All finite observations factor through the checked calling convention.
 watch : pi (0 a : type). (a -> command a) -> env -> depth -o a ->
@@ -336,42 +353,6 @@ divergenceOK : pi (1 e : expr) (0 a : type) (0 emit : a -> command a)
 # next depth. Only a pending view can still change.
 stable : view -> view -> type = v w =>
   pi (0 r : state). eq view v (settled r) -o eq view w (settled r).
-extends : pi (0 a : type). (a -> state -o view) -> (a -> state -o view) -> type =
-  a f g => pi (w p : a) (1 u : state). stable (f p u) (g p u).
-discardState : state -o () = u => case u of
-  | ready s h => drain s () (discardHistory h)
-  | underflow h => discardHistory h
-end.
-firstStable : pi (0 a : type) (w c : command a) (0 rho : env)
-    (0 f : a -> state -o view) (1 u : state).
-  stable (snapshot u) (perform a c rho f u) =
-  a c rho f u => case u return (v => stable (snapshot v) (perform a c rho f v)) of
-    | ready s h => r q => discardState (ready s h)
-        (eq view (perform a c rho f (ready s h)) (settled r))
-        (contradict (q inProgress decide) decide)
-    | underflow h => r q => discardHistory h
-        (eq view (perform a c rho f (underflow h)) (settled r))
-        (trans view (perform a c rho f (underflow h)) (settled (underflow h)) (settled r)
-          (performFault a c rho f h) q)
-  end.
-stepStable : pi (0 a : type) (1 c : command a) (w rho : env)
-    (0 f g : a -> state -o view) (w ih : extends a f g) (1 u : state).
-  stable (perform a c rho f u) (perform a c rho g u) =
-  a c => case c return (t cmd => pi (w rho : env)
-      (0 f g : t -> state -o view) (w ih : extends t f g) (1 u : state).
-    stable (perform t cmd rho f u) (perform t cmd rho g u)) of
-    | stop => rho f g ih u r q => discardState u (eq view (settled u) (settled r)) q
-    | segment {t} c p => rho f g ih u => case u return (v =>
-        stable (perform t (segment c p) rho f v) (perform t (segment c p) rho g v)) of
-      | ready s h => ih p (run rho c s h)
-      | underflow h => r q => discardHistory h (eq view (settled (underflow h)) (settled r)) q
-    end
-  end.
-settledStable : pi (0 a : type) (w emit : a -> command a) (w rho : env) (1 d : depth).
-  extends a (probe a emit rho d) (probe a emit rho (tick d)) =
-  a emit rho d => depth_ind (t => extends a (probe a emit rho t) (probe a emit rho (tick t))) d
-    <p => firstStable a (emit p) rho (probe a emit rho zero),
-     t ih p => stepStable a (emit p) rho (probe a emit rho t) (probe a emit rho (tick t)) ih>.
 
 # A repeated read has no stop command. A finite reader stops after
 # its remaining count reaches zero. Both execute real load instructions.
@@ -522,7 +503,7 @@ compilerAt : pi (1 e : expr) (0 m : signal) (0 rho : env). acceptsAt m rho e =
 increases : signal -> signal -> type = m n =>
   pi (w h : history) (w i : nat). follows (m h i) (n h i).
 %data progress : view -> view -> type where
-  openRead : pi (w s : stack) (w h : history) (w v : view). progress (pending s h) v.
+  openRead : pi (0 s : stack) (0 h : history) (0 v : view). progress (pending s h) v.
   unchanged : pi (w u : state). progress (settled u) (settled u).
 %end.
 permanent : pi (0 x y : view). progress x y -o stable x y =
@@ -617,12 +598,15 @@ merge : gate -> gate -o gate = previous pulse => case pulse of
   | waiting => previous
   | supplied => supplied
 end.
+followsSelf : pi (1 g : gate). follows g g =
+  g => case g return (t => follows t t) of
+    | waiting => followsWaiting waiting
+    | supplied => followsSupplied
+  end.
+sameSignals : pi (w m : signal). increases m m = m h i => followsSelf (m h i).
 newer : pi (w old : gate) (1 pulse : gate). follows old (merge old pulse) =
   old pulse => case pulse return (g => follows old (merge old g)) of
-    | waiting => case old return (g => follows g g) of
-      | waiting => followsWaiting waiting
-      | supplied => followsSupplied
-    end
+    | waiting => followsSelf old
     | supplied => case old return (g => follows g supplied) of
       | waiting => followsWaiting supplied
       | supplied => followsSupplied
@@ -634,13 +618,21 @@ clock : pulses -> depth -o (depth & signal) = send d =>
     <<zero, unavailable>, t prev =>
       <tick (fst prev), h i => merge (snd prev h i) (send (fst prev) h i)>>.
 seen : pulses -> depth -o signal = send d => snd (clock send d).
+serve : signal -> env -> service = m rho c u => inspect m rho c (settled u).
+improves : service -> service -> type = x y =>
+  pi (w c : code) (w u : state). progress (x c u) (y c u).
+betterService : pi (w m n : signal) (w rho : env). increases m n ->
+    improves (serve m rho) (serve n rho) =
+  m n rho moreReads c u => inspectOK c m n rho moreReads (settled u) (settled u) (unchanged u).
 survey : pulses -> env -> depth -> code -o state -o view =
-  send rho d c u => inspect (seen send d) rho c (settled u).
+  send rho d => serve (seen send d) rho.
+nextSignals : pi (w send : pulses) (w d : depth). increases (seen send d) (seen send (tick d)) =
+  send d h i => newer (seen send d h i) (send (fst (clock send d)) h i).
 surveyStable : pi (w send : pulses) (w rho : env) (w d : depth) (1 c : code) (w u : state).
     stable (survey send rho d c u) (survey send rho (tick d) c u) =
   send rho d c u => permanent (survey send rho d c u) (survey send rho (tick d) c u)
     (inspectOK c (seen send d) (seen send (tick d)) rho
-       (h i => newer (seen send d h i) (send (fst (clock send d)) h i))
+       (nextSignals send d)
        (settled u) (settled u) (unchanged u)).
 
 silent : pulses -> history -> nat -> type = send h i =>
@@ -703,4 +695,189 @@ waitSecond : pi (w send : pulses) (0 rho : env) (w i j : nat) (w k : code) (0 s 
         (g => inProgress (inspect (seen send (tick t)) rho (load_op j (add_op k))
           (reply (merge (seen send t start i) g) rho i s start)))
         (missing send rho j (add_op k) (push (rho i) s) (snoc start i) none (tick t))
+  end.
+
+# Every segment sees the same pulses. The first depth is the read
+# horizon. The second depth counts commands after the finite prefix.
+session : pi (0 a : type). (a -> command a) -> service -> depth -> a -> service =
+  a emit runOne d p c u => deliver (drive a emit runOne d p) (runOne c u).
+stream : pi (0 a : type). (a -> command a) -> pulses -> env -> depth -> depth -> a -> service =
+  a emit send rho time => session a emit (survey send rho time).
+
+# A source observation evaluates the expression first, then its finite
+# continuation, then requests commands up to the second bound.
+sourceStream : pi (0 a : type). (a -> command a) -> pulses -> env -> depth -> depth ->
+    a -> expr -o code -o state -o view =
+  a emit send rho time d p e k u =>
+    deliver (drive a emit (survey send rho time) d p)
+      (inspect (seen send time) rho k (evaluateAt (seen send time) rho e (settled u))).
+streamOK : pi (1 e : expr) (0 a : type) (0 emit : a -> command a) (0 send : pulses)
+    (0 rho : env) (0 time d : depth) (0 p : a) (0 k : code) (0 u : state).
+  eq view (stream a emit send rho time d p (compile e k) u)
+    (sourceStream a emit send rho time d p e k u) =
+  e a emit send rho time d p k u =>
+    cong view view (deliver (drive a emit (survey send rho time) d p))
+      (survey send rho time (compile e k) u)
+      (inspect (seen send time) rho k (evaluateAt (seen send time) rho e (settled u)))
+      (compilerAt e (seen send time) rho k (settled u)).
+
+# Increasing the command budget and the set of supplied reads are
+# independent. A zero budget can grow to any depth.
+%data budget : depth -> depth -> type where
+  fromZero : pi (w d : depth). budget zero d.
+  more : pi (0 d t : depth). budget d t -> budget (tick d) (tick t).
+%end.
+sameBudget : pi (1 d : depth). budget d d =
+  d => depth_ind (t => budget t t) d <fromZero zero, t ih => more t t ih>.
+nextBudget : pi (1 d : depth). budget d (tick d) =
+  d => depth_ind (t => budget t (tick t)) d <fromZero (tick zero), t ih => more t (tick t) ih>.
+
+continues : pi (0 a : type). (a -> state -o view) -> (a -> state -o view) -> type =
+  a f g => pi (w p : a) (1 u : state). progress (f p u) (g p u).
+deliverOK : pi (0 f g : state -o view).
+    (pi (1 u : state). progress (f u) (g u)) ->
+    pi (0 v w : view). progress v w -o progress (deliver f v) (deliver g w) =
+  f g step v w proof => case proof return (l r q =>
+    progress (deliver f l) (deliver g r)) of
+    | openRead s h x => openRead s h (deliver g x)
+    | unchanged u => step u
+  end.
+stepMore : pi (0 a : type) (1 cmd : command a) (0 x y : service). improves x y ->
+    pi (0 f g : a -> state -o view). continues a f g -> pi (1 u : state).
+    progress (performBy a cmd x f u) (performBy a cmd y g u) =
+  a cmd => case cmd return (t c => pi (0 x y : service). improves x y ->
+    pi (0 f g : t -> state -o view). continues t f g -> pi (1 u : state).
+    progress (performBy t c x f u) (performBy t c y g u)) of
+    | stop => x y better f g ih u => onState (v => progress (settled v) (settled v)) u
+        <s h => unchanged (ready s h), h => unchanged (underflow h)>
+    | segment {t} c p => x y better f g ih u => onState (v =>
+        progress (performBy t (segment c p) x f v) (performBy t (segment c p) y g v)) u
+      <s h => deliverOK (f p) (g p) (ih p) (x c (ready s h)) (y c (ready s h))
+         (better c (ready s h)),
+       h => unchanged (underflow h)>
+  end.
+driveMore : pi (0 a : type) (w emit : a -> command a) (0 x y : service). improves x y ->
+    pi (0 d e : depth). budget d e -o
+    continues a (drive a emit x d) (drive a emit y e) =
+  a emit x y better d e b => budget_ind (i j t =>
+    continues a (drive a emit x i) (drive a emit y j)) b
+      <j p u => onState (v => progress (snapshot v) (drive a emit y j p v)) u
+        <s h => openRead s h (drive a emit y j p (ready s h)),
+         h => sym view (drive a emit y j p (underflow h)) (settled (underflow h))
+           (driveFault a emit y j p h) (progress (settled (underflow h))) (unchanged (underflow h))>,
+       i j t ih p => stepMore a (emit p) x y better (drive a emit x i) (drive a emit y j) ih>.
+
+# Both observers inherit their stability from the same command fold.
+settledStable : pi (0 a : type) (w emit : a -> command a) (w rho : env)
+    (1 d : depth) (w p : a) (1 u : state).
+    stable (probe a emit rho d p u) (probe a emit rho (tick d) p u) =
+  a emit rho d p u =>
+    permanent (probe a emit rho d p u) (probe a emit rho (tick d) p u)
+      (driveMore a emit (immediate rho) (immediate rho)
+        (c v => unchanged (machine rho c v)) d (tick d) (nextBudget d) p u).
+sessionMore : pi (0 a : type) (w emit : a -> command a) (0 x y : service). improves x y ->
+    pi (0 d e : depth). budget d e -> pi (w p : a).
+    improves (session a emit x d p) (session a emit y e p) =
+  a emit x y better d e b p c u => deliverOK (drive a emit x d p) (drive a emit y e p)
+    (driveMore a emit x y better d e b p) (x c u) (y c u) (better c u).
+streamStable : pi (0 a : type) (w emit : a -> command a) (w send : pulses) (w rho : env)
+    (w now future : depth). increases (seen send now) (seen send future) ->
+    pi (0 d e : depth). budget d e -> pi (w p : a) (w c : code) (w u : state).
+    stable (stream a emit send rho now d p c u) (stream a emit send rho future e p c u) =
+  a emit send rho now future elapsed d e b p c u =>
+    permanent (stream a emit send rho now d p c u) (stream a emit send rho future e p c u)
+      (sessionMore a emit (survey send rho now) (survey send rho future)
+        (betterService (seen send now) (seen send future) rho elapsed) d e b p c u).
+
+# Supplying all reads gives exact equality with the old probe even when
+# the command budget expires before the caller stops.
+agreeLater : pi (0 a : type). (a -> state -o view) -> (a -> state -o view) -> type =
+  a f g => pi (w p : a) (w u : state). eq view (f p u) (g p u).
+commandReady : pi (0 a : type) (1 cmd : command a) (w rho : env)
+    (0 f g : a -> state -o view). agreeLater a f g -> pi (w u : state).
+    eq view (performBy a cmd (serve available rho) f u) (performBy a cmd (immediate rho) g u) =
+  a cmd => case cmd return (t c => pi (w rho : env) (0 f g : t -> state -o view).
+      agreeLater t f g -> pi (w u : state).
+      eq view (performBy t c (serve available rho) f u) (performBy t c (immediate rho) g u)) of
+    | stop => rho f g ih u => refl view (settled u)
+    | segment {t} c p => rho f g ih u => onState (v =>
+        eq view (performBy t (segment c p) (serve available rho) f v)
+          (performBy t (segment c p) (immediate rho) g v)) u
+      <s h => trans view (deliver (f p) (serve available rho c (ready s h)))
+        (f p (run rho c s h)) (g p (run rho c s h))
+        (cong view view (deliver (f p)) (serve available rho c (ready s h))
+          (immediate rho c (ready s h)) (completeRun c rho (ready s h)))
+        (ih p (run rho c s h)),
+       h => refl view (settled (underflow h))>
+  end.
+driveReady : pi (0 a : type) (w emit : a -> command a) (w rho : env) (1 d : depth).
+    agreeLater a (drive a emit (serve available rho) d) (probe a emit rho d) =
+  a emit rho d => depth_ind (t =>
+    agreeLater a (drive a emit (serve available rho) t) (probe a emit rho t)) d
+      <p u => refl view (snapshot u),
+       t ih p => commandReady a (emit p) rho (drive a emit (serve available rho) t)
+         (probe a emit rho t) ih>.
+sessionReady : pi (0 a : type) (w emit : a -> command a) (w rho : env) (1 d : depth)
+    (w p : a) (w c : code) (w u : state).
+    eq view (session a emit (serve available rho) d p c u) (probe a emit rho d p (machine rho c u)) =
+  a emit rho d p c u => trans view (session a emit (serve available rho) d p c u)
+    (drive a emit (serve available rho) d p (machine rho c u)) (probe a emit rho d p (machine rho c u))
+    (cong view view (deliver (drive a emit (serve available rho) d p))
+      (serve available rho c u) (immediate rho c u) (completeRun c rho u))
+    (driveReady a emit rho d p (machine rho c u)).
+
+# A wait in a segment survives every continuation, just as an underflow
+# survives. A later horizon may still make the missing response available.
+freeze : pi (0 a : type) (0 emit : a -> command a) (0 x : service)
+    (0 d : depth) (0 p : a) (0 c : code) (0 u : state) (0 s : stack) (0 h : history).
+    eq view (x c u) (pending s h) -o eq view (session a emit x d p c u) (pending s h) =
+  a emit x d p c u s h => cong view view (deliver (drive a emit x d p)) (x c u) (pending s h).
+discardState : state -o () = u => case u of
+  | ready s h => drain s () (discardHistory h)
+  | underflow h => discardHistory h
+end.
+noResume : pi (0 next : state -o view) (1 v : view). inProgress v -o inProgress (deliver next v) =
+  next v => case v return (w => inProgress w -o inProgress (deliver next w)) of
+    | pending s h => p => discardState (ready s h) (inProgress (pending s h)) p
+    | settled u => p => discardState u (inProgress (next u)) (contradict p decide)
+  end.
+unsettled : pi (0 a : type). (a -> command a) -> pulses -> env -> a -> code -> state -> type =
+  a emit send rho p c u => pi (w time d : depth). inProgress (stream a emit send rho time d p c u).
+internal : pi (0 a : type) (0 emit : a -> command a) (w send : pulses) (w rho : env)
+    (0 p : a) (1 c : code) (1 u : state).
+    stalls send rho c u -o unsettled a emit send rho p c u =
+  a emit send rho p c u waits time d => noResume (drive a emit (survey send rho time) d p)
+    (survey send rho time c u) (waits time).
+
+# If even a fully responsive caller stays pending, no smaller set of
+# supplied reads could have settled it.
+earlier : pi (0 v w : view). progress v w -o inProgress w -> inProgress v =
+  v w q => case q return (l r z => inProgress r -> inProgress l) of
+    | openRead s h x => p => decide
+    | unchanged u => p => p
+  end.
+external : pi (0 a : type) (w emit : a -> command a) (w send : pulses) (w rho : env)
+    (w p : a) (w c : code) (w u : state).
+    diverges a emit rho p (machine rho c u) -> unsettled a emit send rho p c u =
+  a emit send rho p c u forever time d => earlier (stream a emit send rho time d p c u)
+    (session a emit (serve available rho) d p c u)
+    (sessionMore a emit (survey send rho time) (serve available rho)
+       (betterService (seen send time) available rho (allAvailable (seen send time)))
+       d d (sameBudget d) p c u)
+    (sym view (session a emit (serve available rho) d p c u) (probe a emit rho d p (machine rho c u))
+       (sessionReady a emit rho d p c u) inProgress (forever d)).
+
+# After one request the segment itself can block, regardless of which
+# command the generator would have produced from the next cursor.
+waitingSegment : pi (0 a : type) (0 emit : a -> command a) (w send : pulses) (w rho : env)
+    (0 p q : a) (w c : code) (w s : stack) (w h : history).
+    eq (command a) (emit p) (segment c q) -> stalls send rho c (ready s h) ->
+    unsettled a emit send rho p halt (ready s h) =
+  a emit send rho p q c s h step waits time d => case d return (n =>
+    inProgress (stream a emit send rho time n p halt (ready s h))) of
+    | zero => decide
+    | tick t => sym (command a) (emit p) (segment c q) step
+        (cmd => inProgress (performBy a cmd (survey send rho time)
+          (drive a emit (survey send rho time) t) (ready s h)))
+        (internal a emit send rho q c (ready s h) waits time t)
   end.

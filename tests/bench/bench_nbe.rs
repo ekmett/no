@@ -2,6 +2,7 @@
 // Timings exclude parsing and checking.
 // Each new conversion starts with a fresh evaluator and identical syntax.
 use super::*;
+use crate::lf_parse::Parser;
 use std::time::Instant;
 
 type Compare = fn(&mut Kernel, Id, Id) -> Result<bool, String>;

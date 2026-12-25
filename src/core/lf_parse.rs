@@ -3,12 +3,17 @@ pub use crate::contra::Contraposition;
 use crate::frontend::{builtin, Program};
 use crate::lf::{evidence, Binder, Id, Kernel, Node, KIND, TYPE};
 use crate::number::{zero, Word};
+use crate::scope::resolve;
+pub(crate) use crate::scope::visible;
+pub use crate::scope::Scope;
 use crate::usage::Qty;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt::Write;
 use std::sync::Arc;
 #[path = "events.rs"]
 pub mod events;
+#[path = "library.rs"]
+mod library;
 #[path = "modules.rs"]
 mod modules;
 pub use modules::{CheckedImports, Modules};
@@ -177,31 +182,6 @@ impl Prefix {
 enum Search {
     Rule(String),
     Query { all: bool },
-}
-
-// Source declarations, generated queries and optimization laws resolve
-// names through the same snapshot, including only direct imports.
-pub type Scope = Arc<HashMap<String, String>>;
-
-fn resolve<'a>(scope: &'a Scope, name: &'a str) -> Option<&'a str> {
-    match scope.get(name) {
-        Some(full) => Some(full),
-        None if name.contains("::") => None,
-        None => Some(name),
-    }
-}
-
-pub(crate) fn visible(scope: &Scope, name: &str) -> bool {
-    resolve(scope, name) == Some(name)
-}
-
-// Graph constants are declaration identities. A private dependency can
-// occur under a public declaration, but a short alias is never an identity.
-pub(crate) fn graph_visible(scope: &Scope, name: &str) -> Result<bool, String> {
-    match resolve(scope, name) {
-        Some(full) if full != name => Err(format!("expected qualified LF graph name {full}")),
-        resolved => Ok(resolved.is_some()),
-    }
 }
 
 pub struct Parser {
@@ -1054,15 +1034,6 @@ impl Parser {
         self
     }
 
-    // A %use file declares names in the entry scope. Give its ordinary
-    // declaration checks the same opened names and reserved rule labels.
-    pub(crate) fn library(&self, text: &str) -> Result<Self, String> {
-        let mut p = Self::new(text)?;
-        p.scope = self.scope.clone();
-        p.rules = self.rules.clone();
-        Ok(p)
-    }
-
     pub fn prelude(text: &str, k: &mut Kernel) -> Result<Program, String> {
         let mut p = Self::new(text)?;
         p.prelude = true;
@@ -1339,12 +1310,12 @@ impl Parser {
         if self.eat("%use") {
             if self.eat("lists") {
                 self.expect(".")?;
-                k.lists(self)?;
+                self.load(k, library::Library::Lists)?;
                 return Ok("%use lists".to_string());
             }
             self.expect("foundation")?;
             self.expect(".")?;
-            k.foundation(self)?;
+            self.load(k, library::Library::Foundation)?;
             return Ok("%use foundation".to_string());
         }
         if self.eat("%apply") {
@@ -1714,6 +1685,23 @@ fn query_evidence(
     Ok((goal, term, inputs))
 }
 
+// A generated optimization law can consume its own allowance, but
+// cannot supply declarations, change imports or spend the caller's fuel.
+pub fn check_law(k: &mut Kernel, text: &str, scope: &Scope) -> Result<(), String> {
+    let mut parser = Parser::new(text)?;
+    parser.scope = scope.clone();
+    k.isolated(&mut 1_000_000, |k| {
+        if parser.peek() != "%check" {
+            return Err("expected a single %check".into());
+        }
+        parser.decl(k)?;
+        if !parser.peek().is_empty() {
+            return Err("extra material after %check".into());
+        }
+        Ok(())
+    })
+}
+
 // Normal typed answers discharge the same source obligations as certificates.
 pub fn check_answer(k: &mut Kernel, q: &crate::frontend::Query, text: &str) -> Result<(), String> {
     read_answer(k, q, text, |_, _| Ok(()))
@@ -1727,22 +1715,20 @@ pub fn read_answer<T>(
     text: &str,
     read: impl FnOnce(&mut Kernel, Id) -> Result<T, String>,
 ) -> Result<T, String> {
-    let mut value = None;
     let mut left = 1_000_000;
-    let result = k.trial(&mut left, |k| {
+    let result = k.isolated(&mut left, |k| {
         let mut proof = Parser::new(text)?;
         proof.scope = q.scope.clone();
         let (goal, ..) = query_evidence(&mut proof, k, q)?;
         if !proof.peek().is_empty() {
             return Err("extra answer material".into());
         }
-        value = Some(read(k, goal)?);
-        Ok(String::new())
-    })?;
-    if !result.is_empty() {
+        read(k, goal)
+    });
+    if left == 0 {
         return Err("LF answer budget exhausted".into());
     }
-    Ok(value.unwrap())
+    result
 }
 
 enum Input<'a> {
@@ -1944,6 +1930,47 @@ mod tests {
             Parser::new("injected : void.")?.run(k, false)?;
             Ok("injected".into())
         });
+    }
+
+    #[test]
+    fn law_requires_one_check_in_the_given_signature() {
+        let mut k = Kernel::new(1);
+        let scope = Scope::default();
+        let result = check_law(&mut k, "invented : void. %check invented : void.", &scope);
+        assert!(!k.declared("invented"));
+        assert!(result.is_err());
+        assert!(check_law(&mut k, "%check 1 : nat. %check 2 : nat.", &scope).is_err());
+        assert!(check_law(&mut k, "%check 1 : void.", &scope).is_err());
+    }
+
+    #[test]
+    fn law_checks_do_not_spend_the_callers_arena_or_fuel() {
+        let mut k = Kernel::new(1);
+        let words = k.pool().mark();
+        let scope = Scope::default();
+        let law = &format!("%check 1{} : nat.", "0".repeat(200));
+        check_law(&mut k, law, &scope).unwrap();
+        assert_eq!(words, k.pool().mark());
+        k.tick().unwrap();
+        assert!(k.tick().is_err());
+        let stop = crate::lf::Interrupt::default();
+        k.set_interrupt(&stop);
+        stop.cancel();
+        assert!(check_law(&mut k, law, &scope)
+            .unwrap_err()
+            .contains("cancelled"));
+    }
+
+    #[test]
+    fn failed_library_keeps_only_prior_declarations() {
+        for (kit, first, conflict) in [("foundation", "eq", "lift"), ("lists", "list", "cons")] {
+            let mut k = Kernel::new(100_000);
+            let text = format!("{conflict} : nat. %use {kit}.");
+            let failure = Parser::new(&text).unwrap().run(&mut k, false).unwrap_err();
+            assert!(failure.contains("duplicate LF"), "{failure}");
+            assert!(k.declared(conflict));
+            assert!(!k.declared(first), "{first} leaked from {kit}");
+        }
     }
 
     #[test]

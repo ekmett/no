@@ -9,4 +9,5 @@ pub mod lf;
 pub mod lf_parse;
 pub use no_numbers as number;
 pub mod replay_cli;
+mod scope;
 pub mod usage;

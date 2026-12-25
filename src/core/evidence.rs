@@ -3,7 +3,7 @@
 //! dependency closure from there. Thus compile(replay(g)) = g is also the
 //! check on all declaration annotations and graph sharing.
 use super::{core_text, Binder, Id, Kernel, Node::*, Qty, TYPE};
-use crate::lf_parse::{graph_visible, Scope};
+use crate::scope::{graph_visible, Scope};
 use std::collections::HashMap;
 use std::fmt::Write;
 

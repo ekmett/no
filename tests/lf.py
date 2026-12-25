@@ -478,7 +478,7 @@ callers : views (compile tree) (compile other) =
 run(law + observers)
 run(law + observers + "%check refl view (live (tick two)) : "
     "eq view (live (tick two)) (finite (tick two)).", "type mismatch")
-run(law.replace("next p (run rho c s h)", "next p (run rho c s (snoc h 0))"), "type mismatch")
+run(law.replace("runOne c (ready s h)", "runOne c (ready s (snoc h 0))", 1), "type mismatch")
 run(law.replace("| zero => stop", "| zero => segment (load_op i halt) zero"), "type mismatch")
 run(law.replace("=> segment (load_op i halt) i.", "=> stop."), "type mismatch")
 # A stalled and a delayed load agree at the first horizon. The two
@@ -527,13 +527,70 @@ finalState = ready (push 25 (push 44 (push 99 empty))) (snoc (snoc (snoc start 1
   eq view (survey onlyFirst inputs zero (add_op program) (ready empty (snoc start 7)))
     (settled (underflow (snoc start 7))).
 """
-run(law + loading)
 run(law + loading + """
 %check refl view prefix : eq view (survey onlyFirst inputs two program initial)
     (pending (push 21 (push 99 empty)) (snoc start 3)).
 """, "type mismatch")
 run(law + loading + "%check refl view prefix : eq view (survey both inputs two program initial) prefix.",
     "type mismatch")
+# Read availability and the number of caller requests can advance
+# separately. A blocked command prevents both the addition and the
+# following segment from running. The same execution can later resume.
+combined = loading + """
+three = tick two.
+steps : depth -> command depth = p => case p of
+  | zero => stop
+  | tick q => case q of
+    | zero => segment suffix zero
+    | tick r => segment (compile tree halt) one
+  end
+end.
+left = compile (num 7) halt.
+partial = pending (push 21 (push 7 (push 99 empty))) (snoc start 1).
+middle = pending (push 44 (push 7 (push 99 empty))) (snoc (snoc start 1) 3).
+done = ready (push 25 (push 44 (push 7 (push 99 empty)))) (snoc (snoc (snoc start 1) 3) 5).
+%check streamOK (num 7) depth steps both inputs one three two halt initial :
+  eq view (stream depth steps both inputs one three two left initial) partial.
+frozen : pi (0 d : depth). eq view (stream depth steps both inputs one (tick d) two left initial) partial =
+  d => freeze depth steps (survey both inputs one) d one (compile tree halt)
+    (ready (push 7 (push 99 empty)) start) (push 21 (push 7 (push 99 empty))) (snoc start 1)
+    (refl view partial).
+%check refl view middle : eq view (stream depth steps both inputs two one two left initial) middle.
+%check streamStable depth steps both inputs two three (nextSignals both two)
+    three three (sameBudget three) two left initial done (refl view (settled done)) :
+  eq view (stream depth steps both inputs three three two left initial) (settled done).
+%check streamStable depth steps both inputs two two (sameSignals (seen both two))
+    three (tick three) (nextBudget three) two left initial done (refl view (settled done)) :
+  eq view (stream depth steps both inputs two (tick three) two left initial) (settled done).
+%check waitingSegment depth steps onlyFirst inputs two one (compile tree halt) (push 7 (push 99 empty)) start
+    (refl (command depth) (steps two))
+    (waitSecond onlyFirst inputs 1 3 halt (push 7 (push 99 empty))
+      (d => refl gate supplied) (d => refl gate waiting)) :
+  unsettled depth steps onlyFirst inputs two left initial.
+%check external nat repeatRead both inputs 3 left initial
+    (repeatDiverges inputs 3 (push 7 (push 99 empty)) start) :
+  unsettled nat repeatRead both inputs 3 left initial.
+allReads : pulses = d => available.
+productive : pi (w d : depth).
+    eq view (stream nat repeatRead allReads inputs one d 3 left initial)
+      (snapshot (loaded d inputs 3 (push 7 (push 99 empty)) start)) =
+  d => trans view (stream nat repeatRead allReads inputs one d 3 left initial)
+    (probe nat repeatRead inputs d 3 (machine inputs left initial))
+    (snapshot (loaded d inputs 3 (push 7 (push 99 empty)) start))
+    (sessionReady nat repeatRead inputs d 3 left initial)
+    (repeatOK d inputs 3 (push 7 (push 99 empty)) start).
+%check productive two :
+  eq view (stream nat repeatRead allReads inputs one two 3 left initial)
+    (pending (push 23 (push 23 (push 7 (push 99 empty)))) (snoc (snoc start 3) 3)).
+faulty : nat -> command nat = i => segment (load_op i (add_op halt)) 5.
+%check driveFault nat faulty (survey both inputs two) one 5 (snoc start 1) :
+  eq view (stream nat faulty both inputs two two 1 halt (ready empty start))
+    (settled (underflow (snoc start 1))).
+"""
+run(law + combined)
+run(law + combined + """
+%check refl view partial : eq view (stream depth steps both inputs two three two left initial) partial.
+""", "type mismatch")
 assert run(law + """
 inputs : env = i => add 20 i.
 tree = bin (var 1) (var 3).

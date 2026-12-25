@@ -334,6 +334,26 @@ with tempfile.TemporaryDirectory() as tmp:
     verify(source, claim, reject=True)
     verify(source, graph, reject=True)
 
+    # The same interruption inside a caller segment must block its
+    # continuation at every command budget.
+    stream = load.split("%query stalls")[0] + """
+        client : depth -> command depth = d => case d of
+          | zero => stop
+          | tick rest => segment program rest
+        end.
+        %query unsettled depth client first inputs (tick zero) halt initial.
+    """
+    source.write_text(stream)
+    claim = """%check waitingSegment depth client first inputs (tick zero) zero program empty start
+        (refl (command depth) (client (tick zero)))
+        (waitSecond first inputs 1 3 (load_op 5 halt) empty
+          (d => refl gate supplied) (d => refl gate waiting)) :
+        unsettled depth client first inputs (tick zero) halt initial."""
+    graph = compile_proof(source, claim)
+    source.write_text(replace(stream, "segment program rest", "segment halt rest"))
+    verify(source, claim, reject=True)
+    verify(source, graph, reject=True)
+
     # Binder names and unrelated declarations have no semantic identity.
     identity = "%synth use : pi (1 x : nat). nat."
     source.write_text(identity)
