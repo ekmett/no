@@ -3310,6 +3310,27 @@ An early zero product can only read a multiplier that is already known.
 By then the actual wire agrees with its retained polynomial, so the
 certified lower bound applies.
 
+[InverseQueue.lean](InverseQueue.lean) derives the order of delayed
+inverses from the original reader index. Each ordinary write wakes its
+readers on the stack. A parked equation has one missing operand. Its
+next ordinary wake can only mean that this operand is already known,
+so a stale entry needs no divisor check. When ordinary work drains,
+the newest still-needed inverse runs first. Its writes can wake more
+ordinary readers before the next delayed visit.
+
+For `n` original equations, `visits` bounds dispatches by `5n`. Each
+position starts with one visit and can reserve one delayed visit.
+Each newly known wire wakes its reader list once, accounting for at
+most three port occurrences per equation across the whole queue.
+
+[InverseDiscovery.lean](InverseDiscovery.lean) starts with literal and
+seed slots, assigns physical owners and computes which multipliers
+need a minimum. `discovered` proves that the structural fuel suffices,
+that the queue is drained on success and that the resulting cache is
+sound. The debit record distinguishes the per-equation visit from
+the profile search and its endpoint samples. The separate component
+checks still decide whether the resulting bounds can be used.
+
 A retry can use several finite pivots when no single pivot supplies
 the component. Each mutable wire has one physical owner. A defining
 equation may share literals, but all its mutable ports must agree on
@@ -5713,6 +5734,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.PolynomialFields.covers](PolynomialFields.lean), [PolynomialRuns.collect_ok](PolynomialRuns.lean) and [PolynomialSupport.rows_ok](PolynomialSupport.lean) | Intersecting all one-parameter polynomial restrictions gives each original source row exactly once, including computed inputs. | [Scaled products and reflected inputs](../tests/answer_support.py) |
 | [No.PolynomialFields.subscriber_count, wake_count and ready_origin](PolynomialFields.lean) | Filling a source slot releases every occurrence, including aliases. A successful inverse identifies exactly one unresolved operand. | [Competing polynomial definitions](../tests/answer_support.py) |
 | [No.WriterPlan.alternate, rejected](WriterPlan.lean), [dispatch_order, ticket_bound and execute](WriterQueue.lean) | Choosing a lower-degree formula keeps all original obligations and preserves each accepted physical assignment. | [Competing definitions](#competing-definitions-at-one-original-coordinate) |
+| [No.DirectedBounds.InverseQueue.visits](InverseQueue.lean) and [discovered, protectedWrites](InverseDiscovery.lean) | Ordinary wakes take priority over still-needed inversions. The signed queue discovers and charges its own divisor requests. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.DirectedBounds.Divisor.protectedWrites](InteriorDivisor.lean) and [Exterior.safeWith](ExteriorWrites.lean) | A same-owner divisor with no legal zero can supply an inverse once its earlier writes agree with the retained formula. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.DirectedBounds.Sections.safe, guards](ProducerSections.lean) and [accepted, refused](TrialLedger.lean) | Filtering by physical owner preserves every speculative prefix and leaves cross-owner comparisons in place. Deferred point costs add across sections. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.DirectedBounds.Exterior.retained_ok, partition and safe](ExteriorWrites.lean) | Multiple local writers can share a verified pivot while remaining equations own distinct destinations. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |

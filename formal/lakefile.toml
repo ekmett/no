@@ -497,6 +497,8 @@ roots = [
   "QuadraticMinimum",
   "ProducerSections",
   "InteriorDivisor",
+  "InverseQueue",
+  "InverseDiscovery",
   "ReaderIndex",
   "ProbePlane",
   "ProbeValues",
