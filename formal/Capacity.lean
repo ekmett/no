@@ -1,0 +1,214 @@
+import DistinctSupport
+
+/- Value semantics of the bundled LF count rules. A hit uses one
+   place, a miss requires unequal values, and the first copy needs
+   positive capacity even when the tail is empty. -/
+namespace No.DynamicReplay.Capacity
+open Distinct
+
+def copies (k x : Nat) : Nat → List Nat → Prop
+  | _, [] => True
+  | i, y::ys => if y = x then i < k ∧ copies k x (i+1) ys else copies k x i ys
+
+def holds (k : Nat) : List Nat → Prop
+  | [] => True
+  | x::xs => 0 < k ∧ copies k x 1 xs ∧ holds k xs
+
+private theorem copies_iff {i k : Nat} (start : i ≤ k) (x xs) :
+    copies k x i xs ↔ i + xs.count x ≤ k := by
+  induction xs generalizing i with
+  | nil => simpa [copies] using start
+  | cons y ys ih =>
+    by_cases same : y = x
+    · subst y
+      by_cases room : i < k
+      · simp [copies,room,ih room]; omega
+      · simp [copies,room]; omega
+    · simp [copies,same,ih start]
+
+theorem holds_iff (k : Nat) (xs : List Nat) : holds k xs ↔ AtMost k xs := by
+  induction xs with
+  | nil => simp [holds,AtMost]
+  | cons x xs ih =>
+    rw [holds,ih]
+    constructor
+    · rintro ⟨room,check,rest⟩ y
+      have bound := (copies_iff room x xs).mp check
+      by_cases same : x = y
+      · subst y; rw [List.count_cons]; simp; omega
+      · simpa [List.count_cons,same] using rest y
+    · intro ok
+      have bound := ok x
+      simp at bound
+      exact ⟨by omega,(copies_iff (by omega) x xs).mpr (by omega),
+        fun y => Nat.le_trans List.count_le_count_cons (ok y)⟩
+
+theorem one (xs) : holds 1 xs ↔ xs.Nodup := (holds_iff ..).trans atMost_one
+
+variable {ids pins : List Nat} {v : Values} {k base : Nat}
+
+-- Repeated free IDs read the same value. Each position counts.
+theorem multiplicities (ok : AtMost k (ids.map v ++ pins)) :
+    AtMost k ids ∧ AtMost k pins := by
+  constructor
+  · intro i
+    have more : ids.count i ≤ (ids.map v).count (v i) := by
+      rw [List.count_eq_countP,List.count_eq_countP,List.countP_map]
+      apply List.countP_mono_left
+      simp; grind
+    have total := ok (v i)
+    rw [List.count_append] at total
+    omega
+  · intro x
+    have total := ok x
+    rw [List.count_append] at total
+    omega
+
+abbrev Bits := BitVec 64
+
+def absolute (base : Nat) (row : Bits) :=
+  (values row).map fun j => base + (j-1)
+
+def Kept (base : Nat) (ids : List Nat) (v : Values) (rows : Nat → Bits) :=
+  ∀ i ∈ ids, v i ∈ absolute base (rows i)
+
+private theorem remove {row cut : Bits} {x : Nat}
+    (present : x ∈ absolute base row) (outside : x ∉ absolute base cut) :
+    x ∈ absolute base (row &&& ~~~cut) := by
+  obtain ⟨j,hit,rfl⟩ := List.mem_map.mp present
+  obtain ⟨slot,on⟩ := List.mem_filter.mp hit
+  have off : ¬ Tally.has cut j :=
+    fun h => outside (List.mem_map.mpr ⟨_,List.mem_filter.mpr ⟨slot,h⟩,rfl⟩)
+  obtain ⟨lo,hi⟩ := List.mem_range'_1.mp slot
+  refine List.mem_map.mpr ⟨j,List.mem_filter.mpr ⟨slot,?_⟩,rfl⟩
+  simp [Tally.has] at on off
+  simp only [Tally.has,BitVec.getLsbD_and,BitVec.getLsbD_not,on,off,
+    decide_eq_true (show j-1 < 64 by omega)]
+  rfl
+
+-- Count a fixed value as a singleton row if it lies in the common
+-- window. A pin outside the window can never belong to such a cut.
+def pinRows (base : Nat) (pins : List Nat) :=
+  (pins.filter fun x => base ≤ x && x ≤ base + 63).map fun x => 1#64 <<< (x-base)
+
+private theorem single {cut : Bits} {i : Nat} (hi : i < 64) :
+    (1#64 <<< i) &&& ~~~cut = 0 ↔ cut.getLsbD i := by
+  constructor
+  · intro zero
+    have bit := congrArg (fun w : Bits => w.getLsbD i) zero
+    simpa [hi] using bit
+  · intro bit
+    apply BitVec.eq_of_getLsbD_eq
+    intro j hj
+    by_cases same : i = j
+    · subst j; simp [bit,hi]
+    · simp [hj]
+      grind
+
+theorem pin_count (base : Nat) (pins : List Nat) (cut : Bits) :
+    (pinRows base pins).countP (fun r => (r &&& ~~~cut) == 0) =
+      pins.countP (absolute base cut).contains := by
+  rw [pinRows,List.countP_map,List.countP_filter]
+  apply List.countP_congr
+  intro x _
+  simp only [Function.comp_def,Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq,
+    List.contains_iff_mem,absolute,List.mem_map,values,List.mem_filter,slots,List.mem_range'_1,
+    Tally.has]
+  constructor
+  · rintro ⟨zero,lo,hi⟩
+    exact ⟨x-base+1,⟨by omega,by simpa using (single (by omega : x-base < 64)).mp zero⟩,
+      by omega⟩
+  · rintro ⟨j,⟨bound,on⟩,eq⟩
+    refine ⟨(single (by omega : x-base < 64)).mpr ?_,by omega⟩
+    rwa [show x-base = j-1 by omega]
+
+-- Each cut reads the original masks. Deletions accumulate in the
+-- current masks, shared by all reads of the same wire.
+def restrict (k base : Nat) (ids pins : List Nat) (rows : Nat → Bits) :
+    List Bits → (Nat → Bits) → Option (Nat → Bits)
+  | [], keep => some keep
+  | cut::cuts, keep =>
+    let confined := fun i => (rows i &&& ~~~cut) == 0
+    let n := (ids.map rows ++ pinRows base pins).countP fun r => (r &&& ~~~cut) == 0
+    let places := k * (values cut).length
+    if n > places then none
+    else restrict k base ids pins rows cuts fun i =>
+      if n = places && !confined i && ids.contains i then keep i &&& ~~~cut else keep i
+
+theorem survives {rows : Nat → Bits} (ok : AtMost k (ids.map v ++ pins))
+    (original : Kept base ids v rows) (cuts : List Bits) :
+    ∃ out, restrict k base ids pins rows cuts rows = some out ∧ Kept base ids v out := by
+  suffices ∀ keep, Kept base ids v keep →
+      ∃ out, restrict k base ids pins rows cuts keep = some out ∧ Kept base ids v out from
+    this rows original
+  induction cuts with
+  | nil => exact fun keep live => ⟨keep,rfl,live⟩
+  | cons cut cuts ih =>
+    intro keep live
+    let confined := fun i => (rows i &&& ~~~cut) == 0
+    have bound := ok.cut (absolute base cut) confined (by
+      intro i member inside
+      obtain ⟨j,hit,eq⟩ := List.mem_map.mp (original i member)
+      exact List.mem_map.mpr ⟨j,confined_value hit (eq_of_beq inside),eq⟩)
+    rw [show (absolute base cut).length = (values cut).length by simp [absolute]] at bound
+    dsimp only [confined] at bound
+    rw [restrict]
+    simp only [List.countP_append,pin_count,List.countP_map,Function.comp_def]
+    rw [if_neg (Nat.not_lt.mpr bound.1)]
+    apply ih
+    intro i member
+    dsimp only
+    split
+    · rename_i test
+      obtain ⟨tight,_⟩ := Bool.and_eq_true_iff.mp test
+      obtain ⟨full,external⟩ := Bool.and_eq_true_iff.mp tight
+      exact remove (live i member)
+        (bound.2 (of_decide_eq_true full) i member (by simpa [confined] using external))
+    · exact live i member
+
+-- Free rows retain only their own exclusions. A pin need not have
+-- exhausted its capacity.
+theorem projected {d : Nat → Domain} {limit : Nat}
+    (fit : ∀ i ∈ ids, fits limit base (d i))
+    (admitted : ∀ i ∈ ids, (d i).allows (v i)) :
+    Kept base ids v (words base [] d) := by
+  intro i member
+  obtain ⟨lo,hi,_⟩ := bounds (fit i member) (admitted i member)
+  let j := v i-base+1
+  have same : base + (j-1) = v i := by unfold j; omega
+  have slot : j ∈ slots := List.mem_range'_1.mpr (by unfold j; omega)
+  rw [words_eq]
+  refine List.mem_map.mpr ⟨j,List.mem_filter.mpr ⟨slot,?_⟩,same⟩
+  rw [Tally.has_pack (by unfold j;omega) (by unfold j;omega),List.contains_iff_mem,mem_residual]
+  exact ⟨slot,by rw [same]; exact admitted i member,by simp⟩
+
+-- Two reads of wire 9 and two equal pins exhaust separate values.
+-- A third pin outside the window leaves every local value alone.
+#guard Id.run do
+  let rows := fun i => if i = 9 then 1#64 else 7#64
+  let run := fun ids => restrict 2 10 ids [11,11,200] rows [1,2] rows
+  let some allowed := run [9,9,4] | return false
+  return allowed 9 == 1 && allowed 4 == 4 && allowed 3 == rows 3 && (run [9,9,9,4]).isNone
+
+-- Splitting the LF list into free and fixed occurrences may reorder
+-- them. The assignment and every multiplicity remain the original ones.
+theorem preserve {d : Nat → Domain} {limit : Nat} {xs : List Nat}
+    (source : holds k xs) (group : xs.Perm (ids.map v ++ pins))
+    (fit : ∀ i ∈ ids, fits limit base (d i))
+    (admitted : ∀ i ∈ ids, (d i).allows (v i)) (cuts : List Bits) :
+    AtMost k ids ∧ AtMost k pins ∧
+    ∃ out, restrict k base ids pins (words base [] d) cuts (words base [] d) = some out ∧
+      Kept base ids v out := by
+  have ok : AtMost k (ids.map v ++ pins) := fun x => by
+    rw [← List.perm_iff_count.mp group x]
+    exact (holds_iff ..).mp source x
+  exact ⟨(multiplicities ok).1,(multiplicities ok).2,survives ok (projected fit admitted) cuts⟩
+
+#print axioms holds_iff
+#print axioms one
+#print axioms multiplicities
+#print axioms pin_count
+#print axioms projected
+#print axioms survives
+#print axioms preserve
+end No.DynamicReplay.Capacity

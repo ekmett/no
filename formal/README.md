@@ -5559,6 +5559,24 @@ the search produced the set. There is no assumption about the
 owners or the traversal. The LF proof still uses the original
 [list constructors](../src/core/constraints.no).
 
+[Capacity.lean](Capacity.lean) interprets the hit and miss clauses of
+[`limitCopies` and `atMost`](../src/core/constraints.no) on natural
+values. `holds_iff` gives the bound on the multiplicity of each value.
+At capacity one this is exactly the distinctness condition.
+`AtMost.cut` in [DistinctSupport.lean](DistinctSupport.lean) counts
+every occurrence, including repeated wires and equal pins. More than
+`K * |S|` positions confined to a value set `S` rule out a solution.
+At equality all other positions must avoid `S`.
+
+`pin_count` relates singleton mask rows to the count of pins inside
+the cut. `preserve` keeps each legal assignment through any sequence
+of cuts, including overlaps. Each cut tests confinement on the original
+masks and removes values from the current masks. The law assumes the
+bundled relation, faithful extraction of the original positions and
+valid domain bounds for the common window. It covers the value
+semantics and packed mask operations. The [Rust projection and
+updates](../src/solver/capacity.rs) remain implementation obligations.
+
 [PermutationCover.lean](PermutationCover.lean) uses the original wire
 IDs and the missing values of each permutation group. `Ready` assumes
 that the extracted table lists exactly the participating wires once.
@@ -6723,6 +6741,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.DynamicReplay.Domain.project_eq, indexed_eq, filter_batch and backdate](DynamicReplay.lean) | Clipping signed endpoints and clearing each hole yields the exact packed membership mask. With explicit bounds inside 1 through 64, filtering a shared batch preserves membership for every integer. Equal masks justify keeping the change stamp. | [Domain projection](../src/integer_domain.rs) and [cell stamps](../src/db.rs) |
 | [No.DynamicReplay.Tally.probe_eq](DynamicReplay.lean) | The two bit masks give the same read prefix and action as counting supported values, for every word width that covers the group. | [Hidden singles](../src/db.rs) |
 | [No.DynamicReplay.Distinct.Complete.hall, Complete.no_shortage and injection_safe](DistinctSupport.lean) | A deficient subset precludes a complete assignment. The checked cut and saturated support preserve every legal wire value for any search proposal. | [Finite-domain matching](../src/solver/matching.rs) |
+| [No.DynamicReplay.Capacity.holds_iff, one and preserve](Capacity.lean) | Each occurrence consumes one place. Tight cuts preserve every legal assignment across repeated wires and pinned values. | [Per-value capacity](../src/solver/capacity.rs) |
 | [No.DynamicReplay.Cover.project_iff, replay_ok, reject and combine](PermutationCover.lean) | A solution projects to a cover of the numbered columns. A cover assigns the original wires and preserves independent residuals. | [Permutation incidence and search](../tests/bench/cover.rs) |
 | [No.DynamicReplay.Cache.step_ok and run_eq](DynamicReplay.lean) | With a shared cell bank, each ordered support query agrees with a cold scan across arbitrary edits. Equal results can retain their change revision with fresh dependencies. | [Permutation support](../RELATIONS.md#reusing-deterministic-work) |
 | [No.incremental](Replay.lean) | Reuse of previously checked gates is valid if every read, including the recorded output, agrees and all other gates are checked. | [Revision checking](../proof/src/record.rs) |

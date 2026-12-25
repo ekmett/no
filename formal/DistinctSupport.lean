@@ -10,24 +10,59 @@ structure Complete (a : Observations) (ids : List Nat) (v : Values) : Prop where
 
 variable {a : Observations} {ids rows : List Nat} {v : Values} {pool : Mask}
 
--- Remove one available value per different entry. A cover does not
--- have to be minimal, sorted or even free of duplicates.
+-- Occurrences matter. The same value may be reached through several
+-- different wires or read repeatedly from one wire.
+def AtMost (k : Nat) (xs : List Nat) := ∀ x, xs.count x ≤ k
+
+theorem atMost_one {xs : List Nat} : AtMost 1 xs ↔ xs.Nodup :=
+  List.nodup_iff_count.symm
+
+theorem AtMost.bound {k : Nat} {xs : List Nat} (ok : AtMost k xs) (pool : Mask) :
+    xs.countP pool.contains ≤ k * pool.length := by
+  induction pool with
+  | nil => simp
+  | cons x pool ih =>
+    rw [List.countP_eq_countP_filter_add _ _ (fun y => y == x)]
+    rw [List.length_cons,Nat.mul_succ,Nat.add_comm (k * _)]
+    apply Nat.add_le_add
+    · apply Nat.le_trans List.countP_le_length
+      rw [←List.count_eq_length_filter]
+      exact ok x
+    · apply Nat.le_trans _ ih
+      rw [List.countP_filter]
+      apply List.countP_mono_left
+      intro y _
+      simp
+      grind
+
+-- Any predicate identifying confined positions suffices. Pins have
+-- singleton domains and use one place for each occurrence in the cut.
+theorem AtMost.cut {k : Nat} {pins : List Nat} (ok : AtMost k (ids.map v ++ pins))
+    (pool : Mask) (confined : Nat → Bool)
+    (closed : ∀ i ∈ ids, confined i → v i ∈ pool) :
+    let n := ids.countP confined + pins.countP pool.contains
+    n ≤ k * pool.length ∧
+      (n = k * pool.length → ∀ i ∈ ids, ¬confined i → v i ∉ pool) := by
+  have bound := ok.bound pool
+  rw [List.countP_append,List.countP_map,
+    List.countP_eq_countP_filter_add _ _ confined] at bound
+  have all : ∀ i ∈ ids.filter confined, (pool.contains ∘ v) i := by
+    intro i mem
+    obtain ⟨hit,inside⟩ := List.mem_filter.mp mem
+    exact List.contains_iff_mem.mpr (closed i hit inside)
+  rw [List.countP_eq_length.mpr all,←List.countP_eq_length_filter] at bound
+  dsimp
+  refine ⟨by omega,?_⟩
+  intro tight i hit outside used
+  have extra : 0 < (ids.filter fun j => !confined j).countP (pool.contains ∘ v) :=
+    List.countP_pos_iff.mpr ⟨i,by simp [hit,outside],List.contains_iff_mem.mpr used⟩
+  omega
+
 private theorem capacity {xs ys : List Nat} (different : xs.Nodup) (sub : xs ⊆ ys) :
     xs.length ≤ ys.length := by
-  induction xs generalizing ys with
-  | nil => simp
-  | cons x xs ih =>
-    obtain ⟨fresh,tail⟩ := List.nodup_cons.mp different
-    have hit := sub (List.mem_cons_self ..)
-    have smaller : xs ⊆ ys.erase x := by
-      intro j inside
-      have ne : j ≠ x := by rintro rfl; contradiction
-      exact (List.mem_erase_of_ne ne).mpr (sub (List.mem_cons_of_mem _ inside))
-    have bound := ih tail smaller
-    have pos := List.length_pos_of_mem hit
-    rw [List.length_erase_of_mem hit] at bound
-    simp only [List.length_cons]
-    omega
+  have bound := (atMost_one.mpr different).bound ys
+  rwa [List.countP_eq_length.mpr (fun i h => List.contains_iff_mem.mpr (sub h)),
+    Nat.one_mul] at bound
 
 -- A subset may be listed in a different order from the input cells.
 theorem Complete.select (ok : Complete a ids v) (sub : rows ⊆ ids) (once : rows.Nodup) :
@@ -150,27 +185,29 @@ def shortage (rows : List (BitVec 64)) (seen : BitVec 64) : Support :=
   let confined := rows.countP fun bits => (bits &&& ~~~seen) == 0
   if (values seen).length < confined then .missing else .stable
 
+theorem confined_value {bits cut : BitVec 64} {j : Nat}
+    (on : j ∈ values bits) (zero : bits &&& ~~~cut = 0) : j ∈ values cut := by
+  obtain ⟨bound,on⟩ := List.mem_filter.mp on
+  refine List.mem_filter.mpr ⟨bound,?_⟩
+  obtain ⟨lo,hi⟩ := List.mem_range'_1.mp bound
+  have off := congrArg (fun w : BitVec 64 => w.getLsbD (j-1)) zero
+  simp [has] at on ⊢
+  simp [on,show j-1 < 64 by omega] at off
+  exact off
+
 theorem Complete.no_shortage (ok : Complete a ids v) (inside : ∀ i ∈ ids, a i ⊆ slots)
     (seen : BitVec 64) : shortage (ids.map fun i => pack 64 (a i)) seen = .stable := by
-  rw [shortage,List.countP_eq_length_filter,List.filter_map,List.length_map]
-  let rows := ids.filter fun i => (pack 64 (a i) &&& ~~~seen) == 0
-  have sub : rows.Sublist ids := List.filter_sublist
-  have selected : Complete a rows v :=
-    ⟨ok.different.sublist (sub.map v),fun i h => ok.allowed i (sub.subset h)⟩
-  have cover : ∀ i ∈ rows, a i ⊆ values seen := by
-    intro i member j allowed
-    have bound := inside i (sub.subset member) allowed
-    have zero : pack 64 (a i) &&& ~~~seen = 0 :=
-      eq_of_beq (List.mem_filter.mp member).2
+  have cap : AtMost 1 (ids.map v ++ []) := by simpa [atMost_one] using ok.different
+  have bound := (cap.cut (values seen) (fun i => (pack 64 (a i) &&& ~~~seen) == 0) (by
+    intro i member zero
+    have bound := inside i member (ok.allowed i member)
     obtain ⟨lo,hi⟩ := List.mem_range'_1.mp bound
-    have on := (has_pack (v:=j) (w:=64) (by omega) (by omega) (a i)).trans
-      (List.contains_iff_mem.mpr allowed)
-    have off := congrArg (fun w : BitVec 64 => w.getLsbD (j-1)) zero
-    refine List.mem_filter.mpr ⟨bound,?_⟩
-    simp [has] at on ⊢
-    simp [on,show j-1 < 64 by omega] at off
-    exact off
-  exact if_neg (Nat.not_lt.mpr (selected.hall cover).1)
+    exact confined_value (bits:=pack 64 (a i))
+      (List.mem_filter.mpr ⟨bound,(has_pack (by omega) (by omega) _).trans
+        (List.contains_iff_mem.mpr (ok.allowed i member))⟩) (eq_of_beq zero))).1
+  rw [shortage,List.countP_map]
+  apply if_neg
+  simpa [Function.comp_def] using Nat.not_lt.mpr bound
 
 -- Ascending set positions model popcount and the least set bit.
 -- Tally.finish looks up the first supporting wire in the original order.
@@ -290,7 +327,7 @@ theorem mem_residual (i j : Nat) :
   simp only [shift,Domain.allows,Bool.and_eq_true,Bool.not_eq_true',Bool.eq_false_iff]
   cases hl : (d i).low <;> cases hh : (d i).high <;> simp <;> grind
 
-private theorem bounds {row : Domain} {x : Nat} (fit : fits limit base row)
+theorem bounds {row : Domain} {x : Nat} (fit : fits limit base row)
     (valid : row.allows x) : base ≤ x ∧ x ≤ base + 63 ∧ x ≤ limit := by
   cases hl : row.low <;> cases hh : row.high <;>
     simp [Domain.allows,fits,hl,hh] at fit valid <;> omega
@@ -413,6 +450,8 @@ theorem forced {i x : Nat} {failed : Option (BitVec 64)}
   return shortage rows 3 == .missing && shortage rows 7 == .stable &&
     shortage rows 1 == .stable && shortage (0::rows) 0 == .missing
 
+#print axioms AtMost.bound
+#print axioms AtMost.cut
 #print axioms Complete.select
 #print axioms Complete.hall
 #print axioms Complete.supported
