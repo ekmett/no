@@ -394,6 +394,12 @@ def run():
     assert replace(3,relation+"%mode rel +X *Y.\nbad : rel X Y.")==[]
     assert replace(4,relation+"bad : rel X Y.")==[]
     close(4)
+    order="%terminates X (rel X _).\n"
+    assert open_doc(relation+modes+order)==[]
+    assert doc("definition",position=pos(2,16))[0]["range"]==span(0,0,3)
+    assert "does not decrease" in replace(2,relation+modes+order+"loop : rel X Y -> rel X Y.")[0]["message"]
+    assert replace(3,relation+modes+"loop : rel X Y -> rel X Y.")==[]
+    close(3)
     # All imported text comes from unsaved sibling buffers.
     lib="file:///private/project/Lib.no"
     client="file:///private/project/Main.no"

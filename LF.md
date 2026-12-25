@@ -15,6 +15,7 @@ period. Use `#` for comments.
 | `%check t : A.` | Check an explicit term |
 | `%norm t : A.` | Check a term and read back its normal form |
 | `%find h through n : A.` | Search for and check a natural counterexample |
+| `%terminates X (p X _).` | Check direct recursive descent on a known input |
 | `%mode p +X -Y.` | Check input and output dependencies in direct LF clauses |
 | `%query goal.` | Search the executable fragment |
 | `%query all goal.` | Enumerate ground answers |
@@ -545,6 +546,11 @@ a known term `M` and a determined output value `V`. The argument names
 must be distinct. A star means the mode imposes no requirement on
 that argument. Modes and grades are separate. A successful check leaves
 coverage, context and termination obligations open.
+
+[A termination order](TWELF.md#descent-on-derivations) selects one
+explicit input, as in `%terminates E (pres E _ _).`. In the supported
+fragment each recursive call must take a strict constructor subterm in
+that position. A terminating relation can still fail to produce an answer.
 
 ### Dependent premises
 

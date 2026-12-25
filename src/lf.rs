@@ -93,6 +93,7 @@ struct Local {
 #[derive(Clone, Copy)]
 pub struct Mark {
     modes: usize,
+    orders: usize,
     nodes: usize,
     names: usize,
     values: usize,
@@ -103,6 +104,7 @@ pub struct Mark {
 }
 pub struct Kernel {
     modes: Vec<modes::Mode>,
+    orders: Vec<(Id, usize)>,
     pub void: Id,
     pub one: Id,
     constructors: HashMap<Id, data::Constructor>,
@@ -127,6 +129,7 @@ impl Kernel {
     pub fn new(fuel: usize) -> Self {
         let mut k = Self {
             modes: Vec::new(),
+            orders: Vec::new(),
             void: 0,
             one: 0,
             constructors: HashMap::new(),
@@ -180,6 +183,7 @@ impl Kernel {
     pub fn mark(&self) -> Mark {
         Mark {
             modes: self.modes.len(),
+            orders: self.orders.len(),
             nodes: self.nodes.len(),
             names: self.names.len(),
             values: self.pool.mark(),
@@ -192,6 +196,7 @@ impl Kernel {
     pub fn rewind(&mut self, m: Mark) {
         self.context.clear();
         self.modes.truncate(m.modes);
+        self.orders.truncate(m.orders);
         self.truncate(m.nodes);
         self.names.truncate(m.names);
         self.globals.retain(|_, id| *id < m.nodes);

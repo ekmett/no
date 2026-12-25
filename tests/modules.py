@@ -69,6 +69,8 @@ with tempfile.TemporaryDirectory() as path:
     put("Modes","r : nat -> nat -> type. %mode r +X -Y. same : r X X.")
     run("%import Modes. %open Modes. other : r X Y.",reject="mode error in other")
     run("%import Modes. %open Modes. %query r 1 _.")
+    put("Down","p : nat -> type. %mode p +N. %terminates N (p N).")
+    run("%import Down. %open Down. loop : p X -> p X.",reject="does not decrease")
     put("Bit","%data bit : type where off : bit. on : bit. %end.")
     assert run("%import Bit. %norm case Bit::off of Bit::on => 1 | Bit::off => 0 end : nat.").endswith("= 0\n")
     assert run("%import Bit. %open Bit. %norm case on of on => 1 | off => 0 end : nat.").endswith("= 1\n")

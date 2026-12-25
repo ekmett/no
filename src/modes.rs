@@ -17,6 +17,7 @@ use Direction::*;
 pub(super) struct Mode {
     family: Id,
     args: Vec<Direction>,
+    explicit: Vec<usize>,
 }
 
 impl Kernel {
@@ -79,7 +80,13 @@ impl Kernel {
         }
     }
 
-    fn clause_mode(&self, name: &str, mut ty: Id, mode: &Mode) -> Result<(), String> {
+    fn clause_mode(
+        &self,
+        name: &str,
+        mut ty: Id,
+        mode: &Mode,
+        order: Option<usize>,
+    ) -> Result<(), String> {
         let mut premises = Vec::new();
         let mut depth = 0;
         while let Pi(_, a, b, vis) = self.node(ty) {
@@ -137,6 +144,28 @@ impl Kernel {
             if call.args.len() != args.len() {
                 return Err(format!("mode arity mismatch in {}", name));
             }
+            if let Some(pos) = order {
+                if p != family {
+                    return Err(format!(
+                        "termination in {} requires direct self recursion",
+                        name
+                    ));
+                }
+                // The two spines live at different binder depths. Compare
+                // levels. Only a variable reached strictly beneath a free
+                // constructor is accepted as the decreasing argument.
+                let smaller = match self.node(args[pos]) {
+                    Var(j) => self.beneath(head[pos], depth, d - 1 - j),
+                    _ => false,
+                };
+                if !smaller {
+                    return Err(format!(
+                        "termination error in {}: premise {} does not decrease",
+                        name,
+                        i + 1
+                    ));
+                }
+            }
             // Outputs of this call cannot justify inputs of the same call.
             for (&x, &dir) in args.iter().zip(&call.args) {
                 if dir == Input {
@@ -159,7 +188,12 @@ impl Kernel {
 
     pub(super) fn check_modes(&self, name: &str, ty: Id) -> Result<(), String> {
         for mode in &self.modes {
-            self.clause_mode(name, ty, mode)?
+            let order = self
+                .orders
+                .iter()
+                .find(|(id, _)| *id == mode.family)
+                .map(|&(_, i)| i);
+            self.clause_mode(name, ty, mode, order)?
         }
         Ok(())
     }
@@ -197,6 +231,11 @@ impl Kernel {
         if ty != TYPE {
             return Err("mode requires a declared LF family".into());
         }
+        let positions = args
+            .iter()
+            .enumerate()
+            .filter_map(|(i, dir)| dir.is_some().then_some(i))
+            .collect();
         let mut directions = Vec::new();
         for (i, dir) in args.into_iter().enumerate() {
             directions.push(match dir {
@@ -214,13 +253,52 @@ impl Kernel {
         let mode = Mode {
             family,
             args: directions,
+            explicit: positions,
         };
         let mut prior: Vec<_> = self.globals.iter().map(|(n, &id)| (id, n)).collect();
         prior.sort_by_key(|(id, _)| *id);
         for (id, n) in prior {
-            self.clause_mode(n, self.constant_type(id), &mode)?;
+            self.clause_mode(n, self.constant_type(id), &mode, None)?;
         }
         self.modes.push(mode);
+        Ok(())
+    }
+}
+
+impl Kernel {
+    fn beneath(&self, t: Id, depth: usize, level: usize) -> bool {
+        let (head, args) = self.mode_spine(t);
+        self.rigid_head(head).is_some()
+            && args.into_iter().any(|x| match self.node(x) {
+                Var(i) => depth - 1 - i == level,
+                App(..) => self.beneath(x, depth, level),
+                _ => false,
+            })
+    }
+
+    pub fn order(&mut self, name: &str, arity: usize, position: usize) -> Result<(), String> {
+        let family = self.lookup(name)?;
+        let mode = self
+            .modes
+            .iter()
+            .find(|m| m.family == family)
+            .ok_or_else(|| format!("termination requires a mode for {}", name))?;
+        if self.orders.iter().any(|(id, _)| *id == family) {
+            return Err(format!("duplicate termination order for {}", name));
+        }
+        if mode.explicit.len() != arity || position >= arity {
+            return Err("wrong termination pattern arity".into());
+        }
+        let pos = mode.explicit[position];
+        if mode.args[pos] != Input {
+            return Err("termination argument must be an input".into());
+        }
+        let mut prior: Vec<_> = self.globals.iter().map(|(n, &id)| (id, n)).collect();
+        prior.sort_by_key(|(id, _)| *id);
+        for (id, n) in prior {
+            self.clause_mode(n, self.constant_type(id), mode, Some(pos))?;
+        }
+        self.orders.push((family, pos));
         Ok(())
     }
 }

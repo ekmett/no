@@ -233,7 +233,7 @@ impl Document {
             let tag = parser.tokens[first].text.clone();
             let named = !matches!(
                 tag.as_str(),
-                "%mode" | "%query" | "%check" | "%norm" | "%use"
+                "%terminates" | "%mode" | "%query" | "%check" | "%norm" | "%use"
             );
             let name = if tag.starts_with('%') {
                 first + 1
@@ -277,7 +277,7 @@ impl Document {
                 }
             }
             for i in first..next {
-                if tag == "%mode" && i > name {
+                if (tag == "%mode" && i > name) || (tag == "%terminates" && i != first + 3) {
                     continue;
                 }
                 let t = &mut parser.tokens[i];
@@ -497,6 +497,7 @@ impl Document {
                 "%synth" => "Search for a term and check it at the given type",
                 "%query" => "Find a ground answer",
                 "%rule" => "Introduce a search clause",
+                "%terminates" => "Check strict descent on one input derivation",
                 "%mode" => "Check inputs (+), outputs (-) and unrestricted (*) arguments",
                 _ => return None,
             }
@@ -566,6 +567,7 @@ impl Document {
             "%find",
             "%rule",
             "%mode",
+            "%terminates",
             "%query",
             "%data",
             "%end",

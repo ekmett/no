@@ -1088,6 +1088,29 @@ impl Parser {
             k.foundation()?;
             return Ok("%use foundation".to_string());
         }
+        if self.eat("%terminates") {
+            let key = self.name()?;
+            if key == "_" {
+                return Err("expected a named termination argument".into());
+            }
+            self.expect("(")?;
+            let input = self.reference()?;
+            let name = self.resolved(input)?;
+            let mut pos = None;
+            let mut arity = 0;
+            while !self.eat(")") {
+                let arg = self.name()?;
+                if arg == key && pos.is_none() {
+                    pos = Some(arity);
+                } else if arg != "_" {
+                    return Err("expected one termination argument and underscores".into());
+                }
+                arity += 1;
+            }
+            self.expect(".")?;
+            k.order(&name, arity, pos.ok_or("missing termination argument")?)?;
+            return Ok(format!("%terminates {}", name));
+        }
         if self.eat("%mode") {
             use crate::lf::modes::Direction;
             let input = self.reference()?;

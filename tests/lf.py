@@ -869,4 +869,27 @@ for name in ["stlc","linear-stlc"]:
                 None if order[-1]==calls[-1] else "mode error in "+rule)
 # Well-moded recursion may still be partial or loop.
 run(mode+check_mode+"loop : r X Y -> r X Y.")
+# A mode establishes data flow. A separate order must descend.
+tree="tm : type. s : tm -> tm. r : tm -> tm -> type. "
+directive="%mode r +X -Y. "
+order="%terminates X (r X _). "
+loop="loop : r X Y -> r X Y. "
+smaller="step : r X Y -> r (s X) Y. "
+run(tree+directive+smaller+order)
+run(tree+directive+order+smaller)
+run(tree+directive+order+"one : r X Y -> r (s (s X)) Y.")
+run(tree+directive+order+loop,"does not decrease")
+run(tree+directive+loop+order,"does not decrease")
+run(tree+directive+order+"grow : r (s X) Y -> r X Y.","does not decrease")
+run(tree+directive+"%terminates Y (r _ Y).","must be an input")
+run(tree+order,"requires a mode")
+run(tree+directive+"%terminates X (r X).","wrong termination pattern arity")
+run(tree+directive+"%terminates X (r X X).","one termination argument")
+run(tree+directive+order+order,"duplicate termination order")
+run(tree+directive+order+"alias : tm -> tm = fn x => x. bad : r X Y -> r (alias X) Y.",
+    "input pattern")
+run(source.replace("%terminates E (pres E _ _).","%terminates E (eval E _)."),
+    "termination error in evApp: premise 3 does not decrease")
+run(source.replace("%terminates E (pres E _ _).","%terminates D (pres _ D _)."),
+    "termination error in presApp: premise 3 does not decrease")
 print(f"PASS: {runs} isolated runs")

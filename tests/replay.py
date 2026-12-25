@@ -58,6 +58,9 @@ with tempfile.TemporaryDirectory() as d:
             verify(src,out.replace("presLam","presLit",1),reject=True)
             verify(src,out.replace("evApp","evLit",1),reject=True)
             verify(src,out.replace("(ofLit {","(ofLit {9",1),reject=True)
+            assert "termination error in evApp" in verify(
+                src.replace("%terminates E (pres E _ _).", "%terminates E (eval E _)."),
+                out, reject=True)
             # Solve the two original queries without any supplied proof.
             isolated=src.split("# Synthesize")[0]+"%query eval input _. %query of input _."
             answer=run(isolated,"--proof")

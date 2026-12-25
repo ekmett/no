@@ -42,6 +42,8 @@ presApp : {0 m n v w : tm} -> {0 f : tm -> tm} -> {0 a b : tp} ->
   pres e3 (db v dv) dw ->
   pres (evApp e1 e2 e3) (ofApp d1 d2) dw.
 
+%terminates E (pres E _ _).
+
 # Synthesize both input derivations, then ask for the result typing.
 %synth typed : of input base.
 %synth result : eval input (lit 0).

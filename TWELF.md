@@ -139,10 +139,37 @@ mutual mode groups and the full form of the directive remain outside
 the analysis. The checker does not use a mode declaration to justify
 a theorem.
 
+## Descent on derivations
+
+The examples also check a simple [termination order](https://twelf.org/wiki/percent-terminates/).
+
+```no
+%terminates E (pres E _ _).
+```
+
+This selects the first explicit argument. It must be an input.
+For each direct recursive premise, No checks that its corresponding
+argument is a parameter strictly underneath a rigid constructor in the
+head. Matching uses levels so that the parameter can occur at different
+de Bruijn indices on the two sides. No rechecks the order on later
+clauses. The fragment accepts direct self-recursion only.
+
+In `presApp`, the measures are `e1`, `e2` and `e3`, each a subtree
+of `evApp e1 e2 e3`. Choosing the second input instead fails on the
+third premise. The proof `db v dv` is constructed by substitution.
+Likewise `%terminates M (eval M _).` fails on the new object term
+`F V`. This test cannot decide termination in general.
+
+[The Lean theorem](formal/Descent.lean) proves the recursive call
+relation well-founded for the abstract pattern grammar and handles the
+three evaluation subtrees directly. It assumes free constructors.
+It does not establish termination of elaboration, implementation
+correspondence or exhaustiveness of the proof search strategy.
+
 ## What a totality checker must verify
 
-The table links to Twelf's reference for each obligation. Only the
-mode fragment above has a corresponding directive in No today.
+The table links to Twelf's reference for each obligation. No currently
+checks the mode and simple descent fragments above.
 
 | Obligation | No requirement | Regression to reject |
 | --- | --- | --- |
