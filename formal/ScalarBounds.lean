@@ -438,6 +438,53 @@ theorem inverse_ok (op : Op) (same : Bool) (hx : l.allows x) (hy : r.allows y)
       exact ⟨valid,valid⟩
   · exact ⟨by simpa using add_ok ok hy,by simpa [show x-(x-y)=y by omega] using sub_ok hx ok⟩
 
+-- When the other operand is a point, its nearest and farthest
+-- positive divisors agree. The quotient then loses no integer.
+private def withinBounds (d : Domain) (x : Int) :=
+  (∀ l ∈ d.low, l ≤ x) ∧ (∀ h ∈ d.high, x ≤ h)
+
+private theorem divide_point {k : Int} (pos : 0 < k) (d : Domain) (x : Int) :
+    withinBounds (divide d ⟨some k,some k,[]⟩) x ↔ withinBounds d (k*x) := by
+  let p : Domain := ⟨some k,some k,[]⟩
+  have value (z : Int) : divideHigh p z = z / k := by
+    simp [divideHigh,p,show max 1 k = k by omega]
+  have hi (z : Int) : x ≤ divideHigh p z ↔ k*x ≤ z := by
+    rw [value,Int.le_ediv_iff_mul_le pos,Int.mul_comm]
+  have lo (z : Int) : -(divideHigh p (-z)) ≤ x ↔ z ≤ k*x := by
+    have h := Int.le_ediv_iff_mul_le (a := -x) (b := -z) pos
+    rw [Int.neg_mul,Int.mul_comm x] at h
+    rw [value]
+    omega
+  change withinBounds (divide d p) x ↔ _
+  cases l : d.low <;> cases h : d.high <;>
+    simp [withinBounds,divide,l,h,hi,lo]
+
+theorem inverse_scale (k x : Int) (low high : Option Int) :
+    let d := (inverse .mul false ⟨low,high,[]⟩ ⟨some k,some k,[]⟩ ⟨none,none,[]⟩).2
+    (∀ l ∈ d.low, l ≤ x) ∧ (∀ h ∈ d.high, x ≤ h) ↔
+      (∀ l ∈ low, l ≤ k*x) ∧ (∀ h ∈ high, k*x ≤ h) := by
+  let out : Domain := ⟨low,high,[]⟩
+  let p : Domain := ⟨some k,some k,[]⟩
+  change withinBounds (operand out (factor out p)) x ↔ withinBounds out (k*x)
+  have strip (d : Domain) : withinBounds (operand out d) x = withinBounds d x := by
+    unfold operand
+    split <;> rfl
+  rw [strip]
+  by_cases pos : 0 < k
+  · have eq : factor out p = divide out p := by
+      simp [factor,p,away,nonneg,neg,pos,show 0 ≤ k by omega,show ¬k ≤ 0 by omega]
+    rw [eq]
+    exact divide_point pos out x
+  by_cases negk : k < 0
+  · have eq : factor out p = divide (neg out) ⟨some (-k),some (-k),[]⟩ := by
+      simp [factor,p,away,nonneg,neg,negk,show ¬0 ≤ k by omega,show k ≤ 0 by omega]
+    rw [eq,divide_point (by omega),Int.neg_mul]
+    cases low <;> cases high <;> simp [out,neg,withinBounds] <;> omega
+  obtain rfl : k = 0 := by omega
+  cases low <;> cases high <;>
+    simp [out,p,withinBounds,factor,away,nonneg,neg,empty] <;> split <;> simp <;> omega
+
+#print axioms inverse_scale
 #print axioms image_ok
 #print axioms inverse_ok
 end No.ScalarBounds

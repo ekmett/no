@@ -2113,6 +2113,19 @@ positive coefficient still gives a minimum of zero. Prefix and suffix
 intervals bound the other terms in one pass. The discriminant gives
 each root's surviving interval and any open gap.
 
+[Polynomial preimages](QuadraticExtension.lean) subtract the constant
+term from each supplied bound. For a nonconstant line, signed division
+rounds each endpoint inward to the exact integer interval. A constant
+polynomial accepts every input or none.
+
+For `x² ≠ 4` remove just `−2` and `2`. For `x² ≠ 5` keep both. A quadratic
+can attain the forbidden value only at an endpoint of the equality
+hull. At an interior integer both neighbors would obey the outer
+bound, contradicting the sign of the second difference. A nonconstant
+line cannot tie its neighbor. The preimage computation tests both
+endpoints in the original polynomial before excluding either one.
+`preimage_iff` covers the whole band and all its forbidden values.
+
 For [ordered source equalities](OrderedDefinitions.lean), a field can
 be reconstructed from earlier fields. The [reverse pass](QuadraticSweep.lean)
 combines the signed weights of all uses belonging to one observation
