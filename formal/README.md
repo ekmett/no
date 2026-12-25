@@ -4064,6 +4064,21 @@ Selective reads may allocate words in a different order. These laws
 start with the chosen signed links and retain the separate factor
 constraints on the original observation ports.
 
+[WordEdges.lean](WordEdges.lean) derives the links from the original
+three [producer ports](ProducerQueue.lean) and their free, numeric
+or other heap entries. For addition and subtraction, any one fixed
+port relates the two free occurrences. Multiplication requires a
+known factor equal to `1` or `-1`. Testing a negative candidate reuses
+the cached negative unit without changing the live pool.
+
+[Collection](../src/affine.rs) processes each selected link before
+reading the next equation. This gives the same forest and pool as
+the ordered list of links, including the exact stopping state when
+a merge fails. Self-links keep their original IDs. The integer
+reconstruction law retains every unselected row and independent
+obligation. Its [natural factor](Incidence.lean) specialization
+preserves ownership tags and occurrence order for residual factors.
+
 [IntegerInput.lean](IntegerInput.lean) follows the
 [language integer reader](../numbers/src/nat.rs). It updates
 32-bit limbs in place in blocks of up to nine decimal digits.
@@ -4868,6 +4883,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WordPool.Project.root_domains, candidates_ok and original](WordProjection.lean) | Fixed points reach the final representative. Product choices retain the original positions and all remaining obligations. | [Affine choice](../src/affine/products.rs) |
 | [No.WordPool.Links.Tracks.read and sum_bound](WordFind.lean) | A live walk takes at most the floor of the base-two logarithm of the component size. | [Parent traversal](../src/affine.rs) |
 | [No.WordPool.Links.relate_ok](WordRelate.lean) and [execute, rejected and projected](WordForest.lean) | Ordered signed links preserve original IDs through joins and fixed cycles. Accepted forests supply the live projection. | [Affine forest](../src/affine.rs) |
+| [No.WordPool.Edges.collect_ok, reconstruct and incidence](WordEdges.lean) | Signed links account for exactly the selected producer equalities. Residual factors still use the original positions. | [Scalar producers](../src/scalar.rs) |
 | [No.BitTape.below_iff](BitTape.lean) and [draw_iff, unique and publication_count](SlotBits.lean) | Rejection sampling preserves the exact suffix and gives each checked order the same bit-prefix count at fixed retries. | [Word replay](TapeCases.lean) |
 | [No.LivePrefix.choose_iff, positive_decision and fallback_iff](LivePrefix.lean) | Ordered neighbors suffice for exact live-prefix coverage. Positive score tests retain the same choice under the stated rounding conditions. | [Local draws](../src/frontier.rs) |
 | [No.AffineEndpoints.check_iff and reduced_eq](AffineEndpoints.lean) | Affine bounds and equalities need only the two extrema. Disequalities additionally require their forbidden roots to be absent. | [Single affine class](../RELATIONS.md#a-single-affine-class) |

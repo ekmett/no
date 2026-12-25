@@ -533,6 +533,7 @@ roots = [
   "WordFind",
   "WordRelate",
   "WordForest",
+  "WordEdges",
   "IntegerCompare",
   "ProductRows",
   "IntegerProduct",
