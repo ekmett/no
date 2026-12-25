@@ -335,11 +335,11 @@ completeWindow : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho 
   a gen send rho r s t v replies loads extra prior =>
     byPoint a prior (x => complete a gen send rho s v (openWindow a x r t extra) zero
       (windowCost a x gen r s t v extra))
-    (u => sym depth (discardState u zero) zero (ignoreState u zero)
+    (u => sym depth (discardState u depth zero) zero (ignoreState depth u zero)
       (n => complete a gen send rho s v (recorded zero (finished u) noVisits) zero n)
       (doneAt a gen send rho s v zero u noVisits))
-    (p stk h => sym depth (discardReady stk h (callerCost a gen s v extra p))
-      (callerCost a gen s v extra p) (ignoreReady stk h (callerCost a gen s v extra p))
+    (p stk h => sym depth (discardReady stk h depth (callerCost a gen s v extra p))
+      (callerCost a gen s v extra p) (ignoreReady depth stk h (callerCost a gen s v extra p))
       (n => complete a gen send rho s v (recorded zero (atCaller extra p stk h) noVisits) zero n)
       (quietCaller a rho extra p stk h
         (z => complete a gen send rho s v (recorded zero z noVisits) zero
@@ -347,7 +347,7 @@ completeWindow : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho 
         (callerTotal a gen send rho s v extra p (ready stk h) noVisits)))
     (d p stk h => sym depth (windowCost a (atCaller (tick d) p stk h) gen r s t v extra)
       (pendingCost a gen r s v extra (tick d) p)
-      (ignoreReady stk h (pendingCost a gen r s v extra (tick d) p))
+      (ignoreReady depth stk h (pendingCost a gen r s v extra (tick d) p))
       (n => complete a gen send rho s v
         (openWindow a (atCaller (tick d) p stk h) r t extra) zero n)
       (callTotal a gen send rho s v (plusDepth d extra) p stk h
@@ -355,7 +355,7 @@ completeWindow : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho 
         (distance r s) r (distanceEnd r s replies) noVisits))
     (d p i k stk h => sym depth (windowCost a (atLoad d p i k stk h) gen r s t v extra)
       (plusDepth (suffixCost v (callerCost a gen s v (plusDepth d extra) p) k) (distance t v))
-      (ignoreReady stk h
+      (ignoreReady depth stk h
         (plusDepth (suffixCost v (callerCost a gen s v (plusDepth d extra) p) k) (distance t v)))
       (n => complete a gen send rho s v
         (openWindow a (atLoad d p i k stk h) r t extra) zero n)
@@ -388,27 +388,13 @@ traceTotal : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : en
             (trans depth (visitCount a log) (plusDepth n zero) n count (zeroExtra n))
             (d => budget d (windowCost a prior gen r s t v extra)) bound)).
 
-ignorePoint : pi (0 a : type) (1 point : checkpoint a) (0 n : depth).
-    eq depth (discardPoint a point n) n =
-  a point n => byPoint a point (z => eq depth (discardPoint a z n) n)
-    (u => ignoreState u n)
-    (p s h => ignoreReady s h n)
-    (d p s h => ignoreReady s h n)
-    (d p i k s h => trans depth (discardCode k depth (discardReady s h n))
-      (discardReady s h n) n (ignoreCode k (discardReady s h n)) (ignoreReady s h n)).
-
 # The witness supplied by totality and an arbitrary accepted log
 # coincide by traceUnique, which does not assume equal lengths.
 sameCount : pi (0 a : type) (w j k : depth) (w x y : checkpoint a) (w xs ys : visits a).
     eq (sample a) (recorded j x xs) (recorded k y ys) -o
     eq depth (visitCount a xs) (visitCount a ys) =
   a j k x y xs ys same =>
-    ignorePoint a x (visitCount a xs) (d => eq depth d (visitCount a ys))
-      (trans depth (discardPoint a x (visitCount a xs)) (discardPoint a y (visitCount a ys))
-        (visitCount a ys)
-        (cong (sample a) depth (v => measured a v (visitCount a))
-          (recorded j x xs) (recorded k y ys) same)
-        (ignorePoint a y (visitCount a ys))).
+    cong (visits a) depth (visitCount a) xs ys (sameVisits a j k x y xs ys same).
 
 traceBound : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
     (w r s t v : depth) (w replies : budget r s) (w loads : budget t v)
@@ -434,14 +420,14 @@ paid : pi (0 a : type). visits a -> type =
   a xs => budget (fetchCount a xs) (visitCount a xs).
 keepMeter : pi (0 a : type) (w j : depth) (w x : checkpoint a) (w xs : visits a).
     paid a xs -o metered a (recorded j x xs) =
-  a j x xs bound => sym depth (discardPoint a x (fetchCount a xs)) (fetchCount a xs)
-    (ignorePoint a x (fetchCount a xs)) (n => budget n (discardPoint a x (visitCount a xs)))
-    (sym depth (discardPoint a x (visitCount a xs)) (visitCount a xs)
-      (ignorePoint a x (visitCount a xs)) (budget (fetchCount a xs)) bound).
+  a j x xs bound => sym depth (discardPoint a x depth (fetchCount a xs)) (fetchCount a xs)
+    (ignorePoint a depth x (fetchCount a xs)) (n => budget n (discardPoint a x depth (visitCount a xs)))
+    (sym depth (discardPoint a x depth (visitCount a xs)) (visitCount a xs)
+      (ignorePoint a depth x (visitCount a xs)) (budget (fetchCount a xs)) bound).
 readMeter : pi (0 a : type) (w j : depth) (w x : checkpoint a) (w xs : visits a).
     metered a (recorded j x xs) -o paid a xs =
-  a j x xs bound => ignorePoint a x (fetchCount a xs) (n => budget n (visitCount a xs))
-    (ignorePoint a x (visitCount a xs) (budget (discardPoint a x (fetchCount a xs))) bound).
+  a j x xs bound => ignorePoint a depth x (fetchCount a xs) (n => budget n (visitCount a xs))
+    (ignorePoint a depth x (visitCount a xs) (budget (discardPoint a x depth (fetchCount a xs))) bound).
 
 chargeOne : pi (0 a : type) (w xs : visits a). paid a xs -o budget (fetchCount a xs) (nextPulse a xs) =
   a xs b => sym depth (nextPulse a xs) (tick (visitCount a xs)) (nextPulseOK a xs)

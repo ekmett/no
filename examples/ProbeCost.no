@@ -37,21 +37,20 @@ pendingCost : pi (0 a : type). generator a -> depth -> depth -> depth -> depth -
   end.
 
 discardStack : stack -o () = s => stack_ind (x => ()) s <unit,n t ih => ih>.
-discardReady : stack -o history -o depth -o depth =
-  s h n => discardStack s depth (discardHistory h depth n).
-discardState : state -o depth -o depth = u => case u return (x => depth -o depth) of
+discardReady : stack -o history -o () =
+  s h b y => discardStack s b (discardHistory h b y).
+discardState : state -o () = u => case u return (x => ()) of
   | ready s h => discardReady s h
-  | underflow h => discardHistory h depth
+  | underflow h => discardHistory h
 end.
-
 windowCost : pi (0 a : type). checkpoint a -o generator a ->
     depth -> depth -> depth -> depth -> depth -> depth =
   a point => case point return (b x => generator b ->
       depth -> depth -> depth -> depth -> depth -> depth) of
-    | finished u => gen r s t v extra => discardState u zero
-    | atCaller {b} d p stk h => gen r s t v extra => discardReady stk h
+    | finished u => gen r s t v extra => discardState u depth zero
+    | atCaller {b} d p stk h => gen r s t v extra => discardReady stk h depth
         (pendingCost b gen r s v extra d p)
-    | atLoad {b} d p i k stk h => gen r s t v extra => discardReady stk h
+    | atLoad {b} d p i k stk h => gen r s t v extra => discardReady stk h depth
         (plusDepth (suffixCost v (callerCost b gen s v (plusDepth d extra) p) k) (distance t v))
   end.
 
@@ -75,19 +74,21 @@ nextPulseOK : pi (0 a : type) (1 xs : visits a).
     eq depth (nextPulse a xs) (tick (visitCount a xs)) =
   a xs => tallyShift a tick (n => n) (n => refl depth (tick (tick n))) (n => refl depth (tick n)) xs zero.
 
-ignoreStack : pi (1 s : stack) (0 n : depth). eq depth (discardStack s depth n) n =
-  s n => stack_ind (x => eq depth (discardStack x depth n) n) s
-    <refl depth n,i k ih => ih>.
-ignoreHistory : pi (1 h : history) (0 n : depth). eq depth (discardHistory h depth n) n =
-  h n => history_ind (x => eq depth (discardHistory x depth n) n) h
-    <refl depth n,k i ih => ih>.
-ignoreReady : pi (1 s : stack) (1 h : history) (0 n : depth).
-    eq depth (discardReady s h n) n =
-  s h n => trans depth (discardReady s h n) (discardHistory h depth n) n
-    (ignoreStack s (discardHistory h depth n)) (ignoreHistory h n).
-ignoreState : pi (1 u : state) (0 n : depth). eq depth (discardState u n) n =
-  u n => onState (v => eq depth (discardState v n) n) u
-    <s h => ignoreReady s h n, h => ignoreHistory h n>.
+# Eliminating a linear field preserves an arbitrary result. History,
+# callback log and pulse count can use the same discharge laws.
+ignoreStack : pi (0 b : type) (1 s : stack) (0 y : b). eq b (discardStack s b y) y =
+  b s y => stack_ind (x => eq b (discardStack x b y) y) s
+    <refl b y,i k ih => ih>.
+ignoreHistory : pi (0 b : type) (1 h : history) (0 y : b). eq b (discardHistory h b y) y =
+  b h y => history_ind (x => eq b (discardHistory x b y) y) h
+    <refl b y,k i ih => ih>.
+ignoreReady : pi (0 b : type) (1 s : stack) (1 h : history) (0 y : b).
+    eq b (discardReady s h b y) y =
+  b s h y => trans b (discardReady s h b y) (discardHistory h b y) y
+    (ignoreStack b s (discardHistory h b y)) (ignoreHistory b h y).
+ignoreState : pi (0 b : type) (1 u : state) (0 y : b). eq b (discardState u b y) y =
+  b u y => onState (v => eq b (discardState v b y) y) u
+    <s h => ignoreReady b s h y, h => ignoreHistory b h y>.
 
 # The spare amount can be added at the start of a remaining allowance.
 moreRoom : pi (0 n d : depth). budget n d -o budget n (tick d) =
@@ -97,21 +98,41 @@ spare : pi (0 n d : depth) (1 extra : depth). budget n d -o budget n (plusDepth 
   n d extra => depth_ind (i => budget n d -o budget n (plusDepth i d)) extra
     <b => b,i ih b => moreRoom n (plusDepth i d) (ih b)>.
 
-# Read a measurement of the retained evidence while consuming the
-# checkpoint without inspecting its values.
-discardPoint : pi (0 a : type). checkpoint a -o depth -o depth =
-  a x => case x return (b z => depth -o depth) of
+# Project a log by consuming its checkpoint exactly once.
+discardPoint : pi (0 a : type). checkpoint a -o () =
+  a point => case point return (b u => ()) of
     | finished u => discardState u
     | atCaller d p s h => discardReady s h
-    | atLoad d p i k s h => n => discardCode k depth (discardReady s h n)
+    | atLoad d p i k s h => t y => discardCode k t (discardReady s h t y)
   end.
+ignoreCode : pi (0 b : type) (1 k : code) (0 y : b). eq b (discardCode k b y) y =
+  b k y => code_ind (x => eq b (discardCode x b y) y) k
+    <refl b y,<i t ih => ih,<i t ih => ih,t ih => ih>>>.
+ignorePoint : pi (0 a b : type) (1 point : checkpoint a) (0 y : b).
+    eq b (discardPoint a point b y) y =
+  a b point y => byPoint a point (z => eq b (discardPoint a z b y) y)
+    (u => ignoreState b u y)
+    (p s h => ignoreReady b s h y)
+    (d p s h => ignoreReady b s h y)
+    (d p i k s h => trans b (discardCode k b (discardReady s h b y))
+      (discardReady s h b y) y (ignoreCode b k (discardReady s h b y)) (ignoreReady b s h y)).
+
+logOf : pi (0 a : type). sample a -o visits a =
+  a x => case x return (b z => visits b) of
+    | recorded {b} j point xs => discardPoint b point (visits b) xs
+  end.
+sameVisits : pi (0 a : type) (0 j k : depth) (w x y : checkpoint a) (0 xs ys : visits a).
+    eq (sample a) (recorded j x xs) (recorded k y ys) -o eq (visits a) xs ys =
+  a j k x y xs ys same =>
+    ignorePoint a (visits a) x xs (us => eq (visits a) us ys)
+      (trans (visits a) (discardPoint a x (visits a) xs) (discardPoint a y (visits a) ys) ys
+        (cong (sample a) (visits a) (logOf a) (recorded j x xs) (recorded k y ys) same)
+        (ignorePoint a (visits a) y ys)).
+
 measured : pi (0 a : type). sample a -o (visits a -o depth) -> depth =
   a x => case x return (b z => (visits b -o depth) -> depth) of
-    | recorded {b} j point xs => count => discardPoint b point (count xs)
+    | recorded {b} j point xs => count => discardPoint b point depth (count xs)
   end.
-ignoreCode : pi (1 k : code) (0 n : depth). eq depth (discardCode k depth n) n =
-  k n => code_ind (x => eq depth (discardCode x depth n) n) k
-    <refl depth n, <x t ih => ih, <i t ih => ih, t ih => ih>>>.
 
 # Count successful value fetches separately from the pulse tests.
 fetchCount : pi (0 a : type). visits a -o depth = a xs => tally a (n => n) tick xs zero.

@@ -1,0 +1,172 @@
+# Check this proof and its imports with no --steps 3200000 examples/ProbePartition.no.
+%import Caller.
+%import resumption.
+%import Pulse.
+%import ProbeTrace.
+%import ProbeCost.
+%import ProbeTotal.
+%import ProbeGrow.
+%open Caller.
+%open resumption.
+%open Pulse.
+%open ProbeTrace.
+%open ProbeCost.
+%open ProbeTotal.
+%open ProbeGrow.
+%use foundation.
+
+# The log is observational. A checkpoint closed at these horizons
+# remains stationary with any prefix of old observations.
+setLog : pi (0 a : type). visits a -> sample a -o sample a =
+  a xs obs => case obs return (b x => visits b -> sample b) of
+    | recorded j point ys => log => recorded j point log
+  end xs.
+
+emptyChoice : pi (0 a : type) (w r : depth) (0 x y : a).
+    eq a (whenOpen a (distance r r) <x,y>) x =
+  a r x y => sym depth (distance r r) zero (distanceEmpty r)
+    (n => eq a (whenOpen a n <x,y>) x) (refl a x).
+
+still : pi (0 a : type). generator a -> pulses -> env -> depth -> depth -> sample a -> type =
+  a gen send rho r t x => eq (sample a) (probe a x gen send rho r t) x.
+
+quietWindow : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t : depth) (w xs : visits a) (1 point : checkpoint a).
+    still a gen send rho r t (setLog a xs (openWindow a point r t zero)) =
+  a gen send rho r t xs point =>
+    byPoint a point (z => still a gen send rho r t (setLog a xs (openWindow a z r t zero)))
+      (u => refl (sample a) (recorded zero (finished u) xs))
+      (p s h => refl (sample a) (recorded zero (atCaller zero p s h) xs))
+      (d p s h => emptyChoice (sample a) r
+        (recorded r (atCaller (tick (plusDepth d zero)) p s h) xs)
+        (probeCaller a r (gen r p) rho (plusDepth d zero) p s h xs))
+      (d p i k s h => emptyChoice (sample a) t
+        (recorded t (atLoad (plusDepth d zero) p i k s h) xs)
+        (loadAction a send rho (plusDepth d zero) t p i k s h xs)).
+
+closedLog : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t j : depth) (w point : checkpoint a) (w xs : visits a).
+    eq (sample a) (openWindow a point r t zero) (recorded j point noVisits) -o
+    still a gen send rho r t (recorded j point xs) =
+  a gen send rho r t j point xs compact =>
+    compact (z => still a gen send rho r t (setLog a xs z))
+      (quietWindow a gen send rho r t xs point).
+
+# An invariant proof of reachability can be used at any result type
+# that consumes an actual iteration and its length.
+withLength : pi (0 a : type) (w f : a -o a) (w x y : a).
+    reaches a f x y -o pi (0 result : type).
+    (pi (w n : depth). eq a (iterate a f n x) y -> result) -> result =
+  a f x y path => path (z => pi (0 result : type).
+      (pi (w n : depth). eq a (iterate a f n x) z -> result) -> result)
+    (z old result k => old result (n hit =>
+      k (tick n) (cong a a f (iterate a f n x) z hit)))
+    (result k => k zero (refl a x)).
+
+# Reachability need not initially have used the measured length.
+# Totality gives an accepted run from the same opening. Its stable
+# endpoint and ours coincide, so their pulse counts agree as well.
+replayLength : pi (0 a : type) (w f : sample a -o sample a) (w start : sample a)
+    (w i j : depth) (w x y : checkpoint a) (w xs ys : visits a).
+    eq (sample a) (recorded i x xs) (recorded j y ys) ->
+    eq (sample a) (iterate (sample a) f (visitCount a xs) start) (recorded i x xs) -o
+    eq (sample a) (iterate (sample a) f (visitCount a ys) start) (recorded j y ys) =
+  a f start i j x y xs ys same hit => sameCount a i j x y xs ys same
+    (n => eq (sample a) (iterate (sample a) f n start) (recorded j y ys))
+    (trans (sample a) (iterate (sample a) f (visitCount a xs) start)
+      (recorded i x xs) (recorded j y ys) hit same).
+
+fromPath : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r s t v : depth) (w replies : budget r s) (w loads : budget t v)
+    (w extra j : depth) (w prior point : checkpoint a) (w log : visits a).
+    reaches (sample a) (x => probe a x gen send rho s v)
+      (openWindow a prior r t extra) (recorded j point log) ->
+    still a gen send rho s v (recorded j point log) ->
+    eq (sample a) (openWindow a point s v zero) (recorded j point noVisits) ->
+    traceAt a gen send rho r s t v replies loads extra prior log j point =
+  a gen send rho r s t v replies loads extra j prior point log path stable closed =>
+    <withLength (sample a) (x => probe a x gen send rho s v)
+      (openWindow a prior r t extra) (recorded j point log) path
+      (eq (sample a) (iterate (sample a) (x => probe a x gen send rho s v)
+        (visitCount a log) (openWindow a prior r t extra)) (recorded j point log))
+      (n hit => traceTotal a gen send rho r s t v replies loads extra prior
+        (eq (sample a) (iterate (sample a) (x => probe a x gen send rho s v)
+          (visitCount a log) (openWindow a prior r t extra)) (recorded j point log))
+        (i x xs accepted limit => replayLength a (y => probe a y gen send rho s v)
+          (openWindow a prior r t extra) i j x point xs log
+          (uniqueStop (sample a) (y => probe a y gen send rho s v)
+            (openWindow a prior r t extra) (recorded i x xs) (recorded j point log)
+            (visitCount a xs) n (fst accepted) (fst (snd accepted)) hit stable)
+          (fst accepted))),
+     <stable,closed>>.
+
+across : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r s u t v z : depth) (w rs : budget r s) (w su : budget s u)
+    (w tv : budget t v) (w vz : budget v z) (w n m j : depth)
+    (w prior point : checkpoint a) (w pre log : visits a).
+    traceAt a gen send rho r s t v rs tv n prior log j point ->
+    reaches (sample a) (x => probe a x gen send rho u z)
+      (carry a m pre (openWindow a prior r t n)) (carry a m pre (recorded j point log)) =
+  a gen send rho r s u t v z rs su tv vz n m j prior point pre log trace =>
+    fst trace (y => reaches (sample a) (x => probe a x gen send rho u z)
+      (carry a m pre (openWindow a prior r t n)) (carry a m pre y))
+      (carryRun a gen send rho s u v z m pre su vz
+        (openWindow a prior r t n) (visitCount a log)).
+
+# Both pieces and the combined scan use the same deterministic command
+# generator, gate timeline and value environment. Pulse horizons grow
+# independently. Command allowances add, even across a fresh request.
+# The conclusion is itself an accepted trace, so any adjacent pair
+# in a longer partition can be fused by the same theorem.
+partition : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r s u t v z : depth) (w rs : budget r s) (w su : budget s u)
+    (w tv : budget t v) (w vz : budget v z) (w n m : depth)
+    (w prior middle point : checkpoint a) (w xs ys : visits a) (w i j : depth).
+    traceAt a gen send rho r s t v rs tv n prior xs i middle ->
+    traceAt a gen send rho s u v z su vz m middle ys j point ->
+    traceAt a gen send rho r u t z (enlarge s u r su rs) (enlarge v z t vz tv)
+      (plusDepth n m) prior (appendVisits a xs ys) j point =
+  a gen send rho r s u t v z rs su tv vz n m prior middle point xs ys i j first second =>
+    fromPath a gen send rho r u t z (enlarge s u r su rs) (enlarge v z t vz tv)
+      (plusDepth n m) j prior point (appendVisits a xs ys)
+      (test step start => carryZero a xs ys j point test
+        (across a gen send rho s u u v z z su (sameBudget u) vz (sameBudget z)
+          m zero j middle point xs ys second test step
+          (carryMiddle a s v m i middle xs (snd (snd first)) test
+            (across a gen send rho r s u t v z rs su tv vz
+              n m i prior middle noVisits xs first test step
+              (openCarry a prior r t n m test start)))))
+      (closedLog a gen send rho u z j point (appendVisits a xs ys) (snd (snd second)))
+      (snd (snd second)).
+
+# Compare even against an independently supplied direct replay.
+partitionUnique : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r s u t v z : depth) (w rs : budget r s) (w su : budget s u)
+    (w tv : budget t v) (w vz : budget v z) (w n m : depth)
+    (w prior middle point : checkpoint a) (w xs ys : visits a) (w i j : depth).
+    traceAt a gen send rho r s t v rs tv n prior xs i middle ->
+    traceAt a gen send rho s u v z su vz m middle ys j point ->
+    pi (w zs : visits a) (w k : depth) (w final : checkpoint a).
+    traceAt a gen send rho r u t z (enlarge s u r su rs) (enlarge v z t vz tv)
+      (plusDepth n m) prior zs k final ->
+    eq (sample a) (recorded j point (appendVisits a xs ys)) (recorded k final zs) =
+  a gen send rho r s u t v z rs su tv vz n m prior middle point xs ys i j first second zs k final =>
+    traceUnique a gen send rho r u t z (enlarge s u r su rs) (enlarge v z t vz tv)
+      (plusDepth n m) prior (appendVisits a xs ys) zs j k point final
+      (partition a gen send rho r s u t v z rs su tv vz n m prior middle point xs ys i j
+        first second).
+
+partitionVisits : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r s u t v z : depth) (w rs : budget r s) (w su : budget s u)
+    (w tv : budget t v) (w vz : budget v z) (w n m : depth)
+    (w prior middle point : checkpoint a) (w xs ys : visits a) (w i j : depth).
+    traceAt a gen send rho r s t v rs tv n prior xs i middle ->
+    traceAt a gen send rho s u v z su vz m middle ys j point ->
+    pi (w zs : visits a) (w k : depth) (w final : checkpoint a).
+    traceAt a gen send rho r u t z (enlarge s u r su rs) (enlarge v z t vz tv)
+      (plusDepth n m) prior zs k final ->
+    eq (visits a) (appendVisits a xs ys) zs =
+  a gen send rho r s u t v z rs su tv vz n m prior middle point xs ys i j first second zs k final direct =>
+    sameVisits a j k point final (appendVisits a xs ys) zs
+      (partitionUnique a gen send rho r s u t v z rs su tv vz n m prior middle point
+        xs ys i j first second zs k final direct).
