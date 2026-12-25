@@ -997,6 +997,29 @@ Coupled products still use the ordinary traversal. A small support can
 leave little time to save. The main gain comes from eliminating repeated
 proof checks and traversal of the full product.
 
+### First draw from a single affine class
+
+The [signed sum example](RELATIONS.md#a-single-affine-class) has
+4,095 keys and one witness per key. These process medians include
+startup, parsing, projection, sign probes, all original arithmetic
+goals, LF replay through the typed key read and output. With Rust
+1.87.0 release builds on Linux i9-12900K CPU 10, alternate the order
+of the two binaries for `--draw-answers --seed N`, N from 0 through 11.
+The reference is `49dd1b6`. Steps are the minimum passing `--steps`
+at seed zero. Every sampled key agreed.
+
+| Signed sum | Keys | Census ms | Direct ms | Census steps | Direct steps |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Both fields visible | 4,095 | 20.96 | 0.97 | 40,972 | 111 |
+| Second field private | 4,095 | 25.98 | 0.88 | 40,967 | 86 |
+| Both visible, smaller interval | 63 | 1.16 | 0.87 | 652 | 99 |
+
+The private case uses `p : int -> type.` with
+`c : pi (0 y x : int). lt -2049 x -> lt x 2048 -> not (ne (int_add x y) 8) -> ne y 2 -> p x.`
+and `%query p _.` The smaller interval uses `-33 < x < 32`.
+When checking every sign pattern and the final choice would cost
+at least one LF replay per key, the solver keeps the ordinary walk.
+
 ### Collecting checked support
 
 For [bounded scalar decisions](RELATIONS.md#drawing-distinct-scalar-answers),

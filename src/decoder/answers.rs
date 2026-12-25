@@ -3,7 +3,7 @@
 use super::{solver, Decoder, Draw, Tape};
 use crate::frontend::{Program, Query, Term};
 use crate::lf::{Id, Kernel, Node};
-use crate::number::{decimal_limbs, Digits};
+use crate::number::{decimal_limbs, Digits, Pool};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -19,7 +19,7 @@ enum Part {
 }
 
 #[derive(Eq, PartialEq)]
-struct Key(Box<[Part]>);
+pub(super) struct Key(Box<[Part]>);
 
 impl Key {
     fn arguments(&self) -> impl Iterator<Item = &[Part]> {
@@ -59,30 +59,32 @@ impl PartialOrd for Key {
     }
 }
 
+fn append(key: &mut Vec<Part>, pool: &Pool, value: Node) -> Result<(), String> {
+    let (tag, n) = match value {
+        Node::Num(n) => (Part::Nat, n),
+        Node::Integer(n) if pool.negative(n) => (Part::Negative, n),
+        Node::Integer(n) => (Part::Nonnegative, n),
+        _ => return Err("--draw-answers requires nat or int arguments".into()),
+    };
+    match pool.digits(n) {
+        Digits::Pooled(xs) => key.extend(xs.iter().rev().copied().map(Part::Limb)),
+        Digits::Inline(xs) => key.extend(
+            xs.into_iter()
+                .rev()
+                .flat_map(|x| [(x >> 32) as u32, x as u32])
+                .skip_while(|&x| x == 0)
+                .map(Part::Limb),
+        ),
+    }
+    key.push(tag);
+    Ok(())
+}
+
 fn read(k: &mut Kernel, goal: Id) -> Result<Key, String> {
     let mut key = Vec::new();
     // The spine visits arguments from right to left. Reverse their limbs
     // too, then restore source order before the LF trial rewinds its pool.
-    k.visit_arguments(goal, |pool, value| {
-        let (tag, n) = match value {
-            Node::Num(n) => (Part::Nat, n),
-            Node::Integer(n) if pool.negative(n) => (Part::Negative, n),
-            Node::Integer(n) => (Part::Nonnegative, n),
-            _ => return Err("--draw-answers requires nat or int arguments".into()),
-        };
-        match pool.digits(n) {
-            Digits::Pooled(xs) => key.extend(xs.iter().rev().copied().map(Part::Limb)),
-            Digits::Inline(xs) => key.extend(
-                xs.into_iter()
-                    .rev()
-                    .flat_map(|x| [(x >> 32) as u32, x as u32])
-                    .skip_while(|&x| x == 0)
-                    .map(Part::Limb),
-            ),
-        }
-        key.push(tag);
-        Ok(())
-    })?;
+    k.visit_arguments(goal, |pool, value| append(&mut key, pool, value))?;
     key.reverse();
     Ok(Key(key.into_boxed_slice()))
 }
@@ -189,6 +191,34 @@ fn checked(k: &mut Kernel, q: &Query, path: &str) -> Result<Key, String> {
     crate::lf_parse::read_answer(k, q, path, read)
 }
 
+// A projected tuple and a checked claim live in different number pools.
+// Compare full typed keys, including repeated and implicit arguments.
+pub(super) fn projected(
+    k: &mut Kernel,
+    q: &Query,
+    p: &Pool,
+    path: &str,
+    expected: &[Node],
+) -> Result<Key, String> {
+    let key = checked(k, q, path)?;
+    let mut parts = Vec::new();
+    for &x in expected.iter().rev() {
+        append(&mut parts, p, x)?;
+    }
+    parts.reverse();
+    if key.0.as_ref() != parts {
+        return Err("checked answer disagrees with its projected key".into());
+    }
+    Ok(key)
+}
+
+pub(super) fn output(q: &Query, program: &Program, key: &Key) -> Result<String, String> {
+    let Term::Call(head, _) = &q.nodes[q.root] else {
+        return Err("expected a predicate".into());
+    };
+    Ok(format!("{}\n", render(key, head, program)))
+}
+
 // Read the selected key from the checked claim, just as the table does.
 pub(super) fn selected(
     k: &mut Kernel,
@@ -197,15 +227,12 @@ pub(super) fn selected(
     path: &str,
     corner: Option<&str>,
 ) -> Result<String, String> {
-    let Term::Call(head, _) = &q.nodes[q.root] else {
-        return Err("expected a predicate".into());
-    };
     // The key read shares the LF answer budget with the proof check.
     if let Some(maximum) = corner {
         checked(k, q, maximum)?;
     }
     let key = checked(k, q, path)?;
-    Ok(format!("{}\n", render(&key, head, program)))
+    output(q, program, &key)
 }
 
 impl Table {

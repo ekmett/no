@@ -213,7 +213,7 @@ impl RankedRuns {
         }
     }
 
-    fn rank(&self, p: &mut Pool, mut n: Word) -> Option<usize> {
+    pub(crate) fn rank(&self, p: &mut Pool, mut n: Word) -> Option<usize> {
         let j = self
             .0
             .partition_point(|&(lo, _)| !p.less(n, lo))

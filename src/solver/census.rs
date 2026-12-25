@@ -2,6 +2,9 @@
 //! rectangle additionally certifies every combination of its fields.
 //! The chosen proof goes through ordinary goal execution and LF replay.
 use super::*;
+use crate::frontend::ScalarFields;
+#[path = "line.rs"]
+mod line;
 
 impl State {
     fn scalar_goal(&self, g: Id) -> bool {
@@ -229,6 +232,7 @@ pub(crate) enum Census {
     Decoder,
     Exhaust,
     Direct(Box<Rectangle>),
+    Line(Box<line::Line>),
 }
 
 impl Rectangle {
@@ -354,31 +358,33 @@ impl Rectangle {
             for (id, w) in self.axes {
                 state.heap[id] = Term::Num(w.select(p, w.len() - 1));
             }
-            Some(Self::claim(state, program, query, p)?)
+            Some(state.checked_claim(program, query, p)?)
         } else {
             None
         };
-        Ok((Self::claim(self.state, program, query, p)?, corner))
+        Ok((self.state.checked_claim(program, query, p)?, corner))
     }
+}
 
-    fn claim(
-        mut state: State,
+impl State {
+    fn checked_claim(
+        mut self,
         program: &Program,
         query: &Query,
         p: &mut Pool,
     ) -> Result<String, String> {
-        while let Some(goal) = state.goals.pop() {
+        while let Some(goal) = self.goals.pop() {
             let Goal::Run(i) = goal else {
                 return Err("unresolved answer goal".into());
             };
-            if !matches!(state.call(i, program, p, false), Step::Done) {
-                return Err("unresolved answer in certified rectangle".into());
+            if !matches!(self.call(i, program, p, false), Step::Done) {
+                return Err("unresolved direct answer".into());
             }
         }
-        if !state.ground(query, p) {
+        if !self.ground(query, p) {
             return Err("unresolved answer".into());
         }
-        state.claim(query.root, p, program)
+        self.claim(query.root, p, program)
     }
 }
 
@@ -389,8 +395,8 @@ pub(crate) fn bounded_census(program: &Program, query: &Query, p: &mut Pool, pro
 
 // One visible answer can depend on several private witnesses. Certify
 // finite visible coordinates, computed inputs and proof arguments before
-// using DFS. The direct route also needs an exact independent domain
-// for every field.
+// using DFS. Direct selection needs an exact public rank and a checked
+// completion for every rank in the projected support.
 pub(crate) fn census_plan(
     program: &Program,
     query: &Query,
@@ -439,17 +445,20 @@ pub(crate) fn census_plan(
     {
         return Census::Decoder;
     }
-    let eligible = !proof
-        && !query.all
-        && !args.is_empty()
-        && setup.is_empty()
-        && query.inputs().is_empty()
-        && c.indices.is_empty()
-        && direct.is_some_and(|(k, n)| n > 0 && c.independent_scalars(k, query));
+    let eligible = direct
+        .filter(|_| {
+            !proof
+                && !query.all
+                && !args.is_empty()
+                && setup.is_empty()
+                && query.inputs().is_empty()
+                && c.indices.is_empty()
+        })
+        .and_then(|(k, n)| Some((n.checked_sub(1)?, c.scalar_fields(k, query)?)));
     // Run the same root dispatch as DFS. A declaration whose head is
     // handled by a primitive (for example lt) does not enter its clause.
     let mut remaining = None;
-    if eligible {
+    if let Some(plan) = eligible {
         let mut root = State {
             heap: s.heap.clone(),
             reconstruct: true,
@@ -460,7 +469,7 @@ pub(crate) fn census_plan(
             && matches!(root.proofs.as_slice(),[x] if x.goal==query.root && Some(&x.name)==c.constructor.as_ref())
         {
             s = root;
-            remaining = direct.and_then(|(_, n)| n.checked_sub(1));
+            remaining = Some(plan);
         }
     }
     let projected = if remaining.is_some() {
@@ -498,10 +507,18 @@ pub(crate) fn census_plan(
             })
     };
     if covered(&all) {
-        if let Some(left) = remaining {
-            if let Some(r) = Rectangle::build(s, &facts.bounds, program, p, args, left) {
-                return Census::Direct(Box::new(r));
+        if let Some((left, fields)) = remaining {
+            return match fields {
+                ScalarFields::Independent => {
+                    Rectangle::build(s, &facts.bounds, program, p, args, left)
+                        .map(|r| Census::Direct(Box::new(r)))
+                }
+                ScalarFields::Additive { signed } => {
+                    line::Line::build(s, program, p, &projection, args, signed, left)
+                        .map(|r| Census::Line(Box::new(r)))
+                }
             }
+            .unwrap_or(Census::Exhaust);
         }
         return Census::Exhaust;
     }

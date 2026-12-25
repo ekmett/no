@@ -1417,6 +1417,49 @@ It reserves the second replay when the public signs can vary.
 If the direct plan cannot fit, the ordinary walk still applies. A
 successful direct draw can use fewer steps than a full census.
 
+#### A single affine class
+
+The same plain draw can use a [single affine class](src/solver/line.rs).
+For example,
+
+```
+p : int -> int -> type = x y =>
+  lt -2049 x & lt x 2048 & not (ne (int_add x y) 8) & ne y 2.
+%query p _ _.
+```
+
+Here `y = 8 - x` and excluding `y = 2` removes `x = 6`, leaving 4,095
+keys. Every public and private value and every arithmetic intermediate
+must be fixed or an exact view `±r + b` of the same bounded root. The
+first varying public field determines the order, including implicit
+arguments. A reflection reads the surviving root ranks in reverse.
+Every key fixes its entire witness at the unique clause.
+
+The solver checks the original LF declaration and admits primitive
+addition and subtraction, scalar equalities and comparisons with
+literals. It checks every original goal at both surviving endpoints.
+Linear equalities and bounds then hold throughout. Each disequality
+also has to exclude its forbidden point from the ranked runs. Opaque
+premises, pairwise disequalities, nonlinear expressions and independent
+hidden choices cannot use this route.
+
+At `x + y = 0`, each of two opposite endpoints can require a single
+widening while zero requires two. The solver checks each [realized sign
+pattern](formal/RunEnvelope.lean), including changes in hidden fields.
+It searches the legal ranks for the first nonnegative value of each
+rising field and the first negative value of each falling field.
+Within one pattern the checked arithmetic visits both operands, and
+literal casts, repeated-variable comparisons and key reads have fixed
+shape. This last property relies on the current Rust checker.
+
+The plan reserves the bindings, original goal calls and claims for
+all probes and the selected witness before drawing. If coverage fails,
+the plan exceeds its budget or the replays would save no checks, the
+ordinary walk applies. Each probe goes through the full LF check and
+must return the expected typed key. A failed check aborts the draw.
+After all probes pass, a single random choice selects the rank and
+the solver checks that actual witness before returning its key.
+
 The distribution claim covers the finite observed support.
 Exhausting a search strategy alone cannot show
 that every LF inhabitant was reachable or certify uniqueness.

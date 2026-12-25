@@ -354,6 +354,18 @@ with tempfile.TemporaryDirectory() as directory:
     for seed in ("1","3"):
         draw=["--draw-answers","--seed",seed]
         assert run(alias,*draw,"--steps","64")==run(alias,*draw,"--trace-draws")
+    # A single affine class has one complete row per public key.
+    # The trace still walks every original path.
+    line=("p : int -> int -> type = x y => lt -65 x & lt x 64 & "
+          "not (ne (int_add x y) 8) & ne y 2. %query p _ _.")
+    draw=["--draw-answers","--seed","13"]
+    assert run(line,*draw,"--steps","150")==run(line,*draw,"--trace-draws")
+    for flags in (("--proof",),("--trace-draws",),("--adaptive",),("--mutate",),("--weight","p=3")):
+        assert "budget_exhausted" in run(line,*draw,"--steps","150",*flags,error=True)
+    # The first equation joins x and y. The second only holds at zero,
+    # so failed endpoint certification must leave the full walk available.
+    coupled=line.replace("8) & ne y 2", "0) & not (ne (int_add x x) y)")
+    assert run(coupled,*draw)==["p 0 0"]
     # A successful path alone does not suffice to authorize a draw.
     assert "budget_exhausted" in run(single,"--steps","12","--draw-answers",error=True)
     partial=scalar(["a : p 1.","b : pi (0 x : nat). p x."])

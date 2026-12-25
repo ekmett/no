@@ -136,39 +136,57 @@ pub struct Clause {
     pub nodes: Vec<Term>,
     pub line: usize,
 }
+// The checked declaration controls the admissible replay shapes. An
+// additive expression still requires a separate coverage argument.
+pub enum ScalarFields {
+    Independent,
+    Additive { signed: Vec<bool> },
+}
+
 impl Clause {
-    // True only for the original LF declarations whose residual checks
-    // are conjunctions of variable/literal comparisons. Do not follow
-    // named definitions or accept arbitrary predicates projected to scalars.
-    pub fn independent_scalars(&self, k: &Kernel, query: &Query) -> bool {
+    pub fn scalar_fields(&self, k: &Kernel, query: &Query) -> Option<ScalarFields> {
         use crate::lf::{INT, NAT, TYPE};
-        fn input(k: &Kernel, t: Id) -> Option<bool> {
-            let t = match Operand::read(k, t)? {
-                Operand::Widen(x) => x,
-                _ => t,
-            };
-            match k.node(t) {
-                Node::Var(_) => Some(true),
-                Node::Num(_) | Node::Integer(_) => Some(false),
-                _ => None,
-            }
-        }
-        fn guards(k: &Kernel, t: Id) -> bool {
-            let mut todo = vec![t];
-            while let Some(u) = todo.pop() {
-                match Arithmetic::read(k, u) {
-                    Some(Arithmetic::Both(a, b)) => todo.extend([a, b]),
-                    Some(Arithmetic::Compare(op, x, y))
-                        if op != "="
-                            && matches!((input(k,x),input(k,y)),(Some(a),Some(b)) if a!=b) => {}
-                    _ => return false,
+        // Return whether this operand is a literal. Reject named
+        // definitions, opaque leaves and unsupported arithmetic at any depth.
+        fn literal(k: &Kernel, t: Id, additive: &mut bool, pending: &mut Vec<Id>) -> Option<bool> {
+            let mut fixed = true;
+            pending.push(t);
+            while let Some(u) = pending.pop() {
+                match Operand::read(k, u)? {
+                    Operand::Variable(_) => fixed = false,
+                    Operand::Literal(..) => (),
+                    Operand::Widen(x) => pending.push(x),
+                    Operand::Binary(op, _, x, y) if k.additive_head(op) => {
+                        *additive = true;
+                        fixed = false;
+                        pending.extend([x, y]);
+                    }
+                    _ => return None,
                 }
             }
-            true
+            Some(fixed)
         }
-        let Ok(head) = k.lookup(&self.name) else {
-            return false;
-        };
+        fn guards(k: &Kernel, t: Id, additive: &mut bool) -> Option<()> {
+            let mut todo = vec![t];
+            let mut operands = Vec::new();
+            while let Some(u) = todo.pop() {
+                match Arithmetic::read(k, u)? {
+                    Arithmetic::Both(a, b) => todo.extend([a, b]),
+                    Arithmetic::Compare(op, x, y) => {
+                        let a = literal(k, x, additive, &mut operands)?;
+                        let b = literal(k, y, additive, &mut operands)?;
+                        if op == "=" {
+                            *additive = true;
+                        } else if a == b {
+                            return None;
+                        }
+                    }
+                    Arithmetic::Negated(_) => return None,
+                }
+            }
+            Some(())
+        }
+        let head = k.lookup(&self.name).ok()?;
         // The proof's choice of numeral signs must not switch elaboration
         // modes, including when only a private argument is signed.
         let scalar = |domain| domain == NAT || domain == INT && k.signed;
@@ -177,80 +195,85 @@ impl Clause {
         // of one sort. A literal may widen but may never narrow, even -0.
         let pattern = query.pattern();
         let Term::Call(name, args) = &pattern[query.root] else {
-            return false;
+            return None;
         };
         if name != &self.name || args.len() != self.head.len() {
-            return false;
+            return None;
         }
+        let mut signed = Vec::with_capacity(args.len());
         let mut sorts = HashMap::new();
         let mut kind = k.constant_type(head);
         for &slot in args {
             let Node::Pi(_, domain, rest, _) = k.node(kind) else {
-                return false;
+                return None;
             };
             if !scalar(domain) {
-                return false;
+                return None;
             }
             match pattern[slot] {
                 Term::Free if *sorts.entry(slot).or_insert(domain) == domain => {}
                 Term::Num(_) => (),
                 Term::Integer(_) if domain == INT => (),
-                _ => return false,
+                _ => return None,
             }
+            signed.push(domain == INT);
             kind = rest;
         }
         if kind != TYPE {
-            return false;
+            return None;
         }
-        let Some(name) = self.constructor.as_deref() else {
-            return false;
-        };
+        let name = self.constructor.as_deref()?;
+        let mut additive = false;
         if name == "decide" {
-            let Some(mut t) = k.definition(head) else {
-                return false;
-            };
+            let mut t = k.definition(head)?;
             for _ in &self.head {
                 let Node::Lam(_, rest) = k.node(t) else {
-                    return false;
+                    return None;
                 };
                 t = rest;
             }
-            return guards(k, t);
-        }
-        let Ok(constructor) = k.lookup(name) else {
-            return false;
-        };
-        if k.definition(head).is_some() {
-            return false;
-        }
-        let mut ty = k.constant_type(constructor);
-        for a in &self.spine {
-            let Node::Pi(_, domain, body, binder) = k.node(ty) else {
-                return false;
-            };
-            match (a, binder) {
-                (Argument::Explicit(_), Binder::Named(_))
-                | (Argument::Implicit(_), Binder::Implicit)
-                    if scalar(domain) => {}
-                (Argument::Decide, Binder::Arrow) if guards(k, domain) => (),
-                _ => return false,
+            guards(k, t, &mut additive)?;
+        } else {
+            let constructor = k.lookup(name).ok()?;
+            if k.definition(head).is_some() {
+                return None;
             }
-            ty = body;
-        }
-        for &slot in self.head.iter().rev() {
-            let Node::App(f, x) = k.node(ty) else {
-                return false;
-            };
-            let Node::Var(i) = k.node(x) else {
-                return false;
-            };
-            if !matches!(self.spine.iter().rev().nth(i),Some(Argument::Explicit(v)|Argument::Implicit(v)) if *v==slot)
-            {
-                return false;
+            let mut ty = k.constant_type(constructor);
+            for a in &self.spine {
+                let Node::Pi(_, domain, body, binder) = k.node(ty) else {
+                    return None;
+                };
+                match (a, binder) {
+                    (Argument::Explicit(_), Binder::Named(_))
+                    | (Argument::Implicit(_), Binder::Implicit)
+                        if scalar(domain) => {}
+                    (Argument::Decide, Binder::Arrow) => guards(k, domain, &mut additive)?,
+                    _ => return None,
+                }
+                ty = body;
             }
-            ty = f;
+            for &slot in self.head.iter().rev() {
+                let Node::App(f, x) = k.node(ty) else {
+                    return None;
+                };
+                let Node::Var(i) = k.node(x) else {
+                    return None;
+                };
+                if !matches!(self.spine.iter().rev().nth(i),Some(Argument::Explicit(v)|Argument::Implicit(v)) if *v==slot)
+                {
+                    return None;
+                }
+                ty = f;
+            }
+            if ty != head {
+                return None;
+            }
         }
-        ty == head
+        Some(if additive {
+            ScalarFields::Additive { signed }
+        } else {
+            ScalarFields::Independent
+        })
     }
 }
 

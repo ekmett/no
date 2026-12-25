@@ -310,6 +310,20 @@ pub fn walk(
                     return answers::selected(kernel, q, program, &path, corner.as_deref())
                         .map(Some);
                 }
+                solver::Census::Line(r) => {
+                    let result = r.select(
+                        program,
+                        q,
+                        p,
+                        |n| Tape::new().below(n, &mut Draw(mode.seed)),
+                        |p, path, expected| answers::projected(kernel, q, p, path, expected),
+                    );
+                    p.rewind(mark);
+                    if let Some(key) = result? {
+                        return answers::output(q, program, &key).map(Some);
+                    }
+                    return table.exhaust(kernel, q, program, p, budget, mode.seed);
+                }
                 solver::Census::Exhaust => {
                     p.rewind(mark);
                     return table.exhaust(kernel, q, program, p, budget, mode.seed);
