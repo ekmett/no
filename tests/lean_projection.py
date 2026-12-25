@@ -14,14 +14,16 @@ def produce(*args):
     return subprocess.check_output([replay, *args], text=True, timeout=30).strip()
 
 
-def verify(*args, reject=False):
+def verify(pin, *args, relation=None, reject=False):
     # No producer or verification utility is available on the search path.
-    p = subprocess.run([lean, "--verify-projection", *args], env={"PATH": ""},
+    mode = ["--verify-projection", pin] if relation is None else ["--verify-relation", pin, relation]
+    p = subprocess.run([lean, *mode, *args], env={"PATH": ""},
                        capture_output=True, text=True, timeout=30)
     if reject:
         assert p.returncode == 1 and not p.stdout, p
     else:
         assert p.returncode == 0 and "linked projection" in p.stdout, p
+    return p.stdout
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -62,4 +64,30 @@ with tempfile.TemporaryDirectory() as tmp:
     other.write_bytes(nonce.read_bytes() + b"\0")
     verify(pin, plan, full, other, public, proof, reject=True)
 
-print("Lean accepted both native layouts and openings and rejected changed inputs and proofs")
+    # Same arithmetic plan, two different public answers. The source may rename
+    # the relation, but reversing its strict order makes both answers false.
+    triangle = Path(__file__).resolve().parents[1] / "examples" / "pythagoras.no"
+    alias, false = folder / "alias.no", folder / "false.no"
+    alias.write_text(triangle.read_text().replace("triple", "triangle"))
+    false.write_text(triangle.read_text().replace("lt a b", "lt b a"))
+    plan.write_text("NO-NAT-1 256\nv\nv\nk 25\nk 1\nk 24\nle 3 0\nle 0 4\nle 3 1\nle 1 4\nlt 0 1\n"
+                    "v\nmul 2 2 5\nv\nmul 0 0 6\nv\nmul 1 1 7\nv\nadd 6 7 8\neq 8 5\n")
+    for a, b, flags in [(7, 24, []), (15, 20, ["--expanded"])]:
+        nonce, proof = folder / f"nonce-{a}", folder / f"proof-{a}"
+        full.write_text(f"$values {a} {b} 625 {a*a} {b*b} 625\n")
+        compact.write_text(produce("--boundary", plan, full) + "\n")
+        pin = produce("--commit", plan, full, nonce)
+        public = produce("--prove-fri", *flags, pin, plan, full, nonce, proof)
+        for opening, scope in [(full, "sampled FRI checks for retained ring gates"),
+                               (compact, "all integer gates checked exactly")]:
+            linked = pin, plan, opening, nonce, public, proof
+            verify(*linked)
+            answer = verify(*linked, relation=triangle)
+            expected = f"%check decide : (triple {a} {b} 25)."
+            assert expected in answer.splitlines() and scope in answer, answer
+            verify(*linked, relation=false, reject=True)
+            assert expected.replace("triple", "triangle") in verify(*linked, relation=alias)
+        damaged.write_bytes(proof.read_bytes()[:-1])
+        verify(pin, plan, compact, nonce, public, damaged, relation=triangle, reject=True)
+
+print("Lean checked native projections and grounded triangle queries and rejected changed inputs")

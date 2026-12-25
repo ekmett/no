@@ -58,8 +58,9 @@ echo "The compact opening sends the two legs. Both witness squares still have pr
 cat "$out/first.values" "$out/triangle.boundary"
 
 prove_layout() {
-  local name=$1 root=$2 plan=$3 record=$4 nonce=$5
-  shift 5
+  # Pass an empty source for an arithmetic projection alone.
+  local name=$1 relation=$2 root=$3 plan=$4 record=$5 nonce=$6
+  shift 6
   local opening=("$root" "$plan" "$record" "$nonce")
   local proof="$out/$name.fri" statement="$out/$name.statement"
   echo "Proving $name"
@@ -70,14 +71,18 @@ prove_layout() {
   "$NO_REPLAY" --verify-projection "${opening[@]}" "$public" "$proof"
   if [[ -n ${NO_LEAN_PROJECTION:-} ]]; then
     echo "Checking $name proof bytes in Lean"
-    "$NO_LEAN_PROJECTION" --verify-projection "${opening[@]}" "$public" "$proof"
+    if [[ -n $relation ]]; then
+      "$NO_LEAN_PROJECTION" --verify-relation "$root" "$relation" "$plan" "$record" "$nonce" "$public" "$proof"
+    else
+      "$NO_LEAN_PROJECTION" --verify-projection "${opening[@]}" "$public" "$proof"
+    fi
   fi
 }
 
 echo "4. Check each FRI transcript alone, then link it to the same integer opening"
 triangle=("$root" "$out/triangle.air" "$out/triangle.boundary" "$out/nonce")
-prove_layout expanded "${triangle[@]}" --expanded
-prove_layout residual "${triangle[@]}"
+prove_layout expanded "$source" "${triangle[@]}" --expanded
+prove_layout residual "$source" "${triangle[@]}"
 
 # A different valid checkpoint assignment for the very same public plan.
 cat "$out/first.values" > "$out/revisions.values"
@@ -104,7 +109,7 @@ prove_compact() {
   "$NO_REPLAY" --boundary "$prefix.air" "$prefix.values" > "$prefix.boundary"
   root=$("$NO_REPLAY" --commit "$prefix.air" "$prefix.boundary" "$prefix.nonce")
   printf '%s\n' "$root" > "$prefix.root"
-  prove_layout "$name" "$root" "$prefix.air" "$prefix.boundary" "$prefix.nonce"
+  prove_layout "$name" "" "$root" "$prefix.air" "$prefix.boundary" "$prefix.nonce"
 }
 
 if [[ -n ${NO_LEAN:-} ]]; then

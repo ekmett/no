@@ -20,6 +20,21 @@ check. Pin the root, plan and complete public statement independently.
 "$k" --verify-projection "$root" "$plan" "$record" "$nonce" "$statement" "$proof"
 ```
 
+`--verify-projection` checks the arithmetic plan and proof alone. For a
+[supported natural-number query](../../formal/README.md#checking-a-source-relation)
+such as `examples/pythagoras.no`, use `--verify-relation` to check the
+source against that plan and proof. Unsupported LF sources are rejected.
+
+```sh
+"$k" --verify-relation "$root" "$source" "$plan" "$record" "$nonce" "$statement" "$proof"
+```
+
+[`NativeRelation.verify`](../../formal/NativeRelation.lean) checks the decoded
+query against the plan and returns the public grounded answer. The displayed
+`%check` describes the claim under the reported checks. For a full opening,
+retained ring gates still rely on the sampled proof. Use the separate
+`no-lean --relation` command for exact replay of the full record.
+
 The [driver](CheckProjection.lean) parses the canonical statement with
 `NativeFri.parse` and derives the layout from the presence of the active
 count, including zero. [NativeProjection](../../formal/NativeProjection.lean)

@@ -1,10 +1,11 @@
-import NativeProjection
+import NativeRelation
 import RuntimeHash
 
 open No
 
 private def usage :=
-  "no-lean-projection --verify-projection ROOT PLAN RECORD NONCE STATEMENT PROOF"
+  "no-lean-projection --verify-projection ROOT PLAN RECORD NONCE STATEMENT PROOF\n" ++
+  "no-lean-projection --verify-relation ROOT SOURCE PLAN RECORD NONCE STATEMENT PROOF"
 
 private def reject (reason : String) : IO UInt32 := do
   IO.eprintln s!"rejected: {reason}"
@@ -22,31 +23,46 @@ private def readBytes (path : String) (limit : Nat) : IO Encoding.Bytes := do
       if bytes.size > limit then throw (IO.userError s!"input exceeds {limit} bytes")
     return bytes.data.toList
 
-private def check (root plan record nonce statement proof : String) : IO UInt32 := do
+private def check (relation : Option String) (root plan record nonce statement proof : String) :
+    IO UInt32 := do
   let some pin := NativeFri.parseDigest root | reject "invalid integer commitment"
   let some header := NativeFri.parse statement | reject "invalid FRI statement"
   let mode : ResidualSweep.Mode := if header.active.isSome then .residual else .expanded
   let salt ← readBytes nonce 32
   unless salt.length == 32 do return ← reject "expected 32 nonce bytes"
   let bytes ← readBytes proof (2 * 1024 * 1024)
-  let source ← IO.FS.readFile plan
+  let planText ← IO.FS.readFile plan
   let opening ← IO.FS.readFile record
   let hashes : NativeFri.Suite := ⟨RuntimeHash.blake3, RuntimeHash.shake256⟩
   -- Bound each field rejection sampler locally. Exhaustion rejects.
-  unless NativeProjection.verify hashes 256 source opening salt pin mode statement bytes do
-    return ← reject "linked projection check failed"
+  let fuel := 256
   let layout := if header.active.isSome then "residual" else "expanded"
   let scope := if (Boundary.compactFields opening).isSome then
       "reconstructed integer opening, all integer gates checked exactly, sampled FRI checks"
     else
       "full integer opening, exact side comparisons and omitted definitions, sampled FRI checks for retained ring gates"
-  IO.println s!"checked linked projection with {scope}, layout={layout}"
+  let status := s!"checked linked projection with {scope}, layout={layout}"
+  match relation with
+  | none =>
+    unless NativeProjection.verify hashes fuel planText opening salt pin mode statement bytes do
+      return ← reject "linked projection check failed"
+    IO.println status
+  | some path =>
+    let source ← IO.FS.readFile path
+    let some answer := NativeRelation.verify hashes fuel source planText opening salt pin mode
+        statement bytes | return ← reject "relation or linked projection check failed"
+    IO.println status
+    IO.println "Public grounded query"
+    IO.println answer
   return 0
 
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["--verify-projection", root, plan, record, nonce, statement, proof] =>
-    try check root plan record nonce statement proof
+    try check none root plan record nonce statement proof
+    catch e => reject e.toString
+  | ["--verify-relation", root, source, plan, record, nonce, statement, proof] =>
+    try check (some source) root plan record nonce statement proof
     catch e => reject e.toString
   | ["--help"] => IO.println usage; return 0
   | _ => IO.eprintln usage; return 2
