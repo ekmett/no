@@ -1,5 +1,4 @@
 """Black-box LF and compiler checks. No compiler implementation is trusted by LF."""
-import ast
 import itertools
 import re
 from pathlib import Path
@@ -843,8 +842,17 @@ run(law + "bad : correct (constant 43) quiet (lit 42) = literal 42.", "type mism
 run(law + "leak = lift block equivalent code (c => c halt) (x y h => h (i => i) halt empty start).",
     "type mismatch")
 source = (examples / "machine.no").read_text()
-assert run(source)[-1].endswith("[10, 99]")
-compiler = source.split("%query commute")[0]
+compiler = source.split("%query")[0]
+# The suffix consumes one caller value and leaves the next intact.
+run(compiler + """
+%query commute (bin (num 2) (num 3)) (add_op (push_op 10 (add_op halt)))
+  (push 7 (push 100 empty)) _ (push 22 (push 100 empty)).
+""", flags=("--proof",))
+assert run(compiler + """
+%query commute (num 5) (add_op halt) empty _ _.
+%query compiled (bin (num 20) (num 22)) (push_op 22 (push_op 20 (add_op halt))) 42.
+%query compiled (bin (num 20) (num 22)) _ 52.
+""") == ["no_answer"] * 3
 
 
 def encode(tree):
@@ -855,15 +863,8 @@ def encode(tree):
     return f"(bin {x} {y})", m + n
 
 
-def instructions(code):
-    k = "halt"
-    for i in reversed(code):
-        k = f"(push_op {i[0]} {k})" if i else f"(add_op {k})"
-    return k
-
-
-# Pin the proof producer to the code emitted by the list machine and the
-# source result calculated independently. The LF checker checks both folds.
+# Pin only the tree and its independently calculated sum. Pass each
+# complete answer, including the emitted code, to the separate producer.
 rng = random.Random(2026)
 trees = [[[wide], [wide]], [[0], [0]], [7]]
 for size in range(2, 10):
@@ -872,15 +873,10 @@ for size in range(2, 10):
         j = rng.randrange(len(leaves) - 1)
         leaves[j:j+2] = [leaves[j:j+2]]
     trees.append(leaves[0])
-queries = []
-for tree in trees:
-    expr, m = encode(tree)
-    answer = run(compiler + f"%query commute {tree} [] [] _ _.")
-    rest = answer[0].removeprefix(f"commute {tree} [] [] ")
-    code, result = rest.rsplit(" ", 1)
-    assert ast.literal_eval(result) == [m]
-    target = instructions(ast.literal_eval(code))
-    queries.append(f"%query compile (compiled {expr} {target} {m}) _.")
+goals = [f"%query compiled {expr} _ {m}." for expr, m in map(encode, trees)]
+answers = run(compiler + "\n".join(goals))
+assert len(answers) == len(trees)
+queries = [f"%query compile ({answer}) _." for answer in answers]
 
 producer = (examples / "certify.no").read_text()
 cert_flags = ("--certify", examples / "compiler.no")
@@ -896,6 +892,7 @@ assert checks[0].endswith(": (compiled (bin (num 20) (num 22)) (push_op 20 (push
 assert run(law + "\n".join(checks))[-3:] == ["ok %check"] * 3
 run(law + checks[0].replace(": (compiled (bin (num 20)", ": (compiled (bin (num 21)"), "type mismatch")
 run(law + checks[0].replace(" 42).", " 52)."), "type mismatch")
+run(law + checks[0].replace("push_op 20 (push_op 22", "push_op 22 (push_op 20"), "type mismatch")
 certify(producer.replace("emit F (add_op K) Tail", "emit F K Tail"), "type mismatch")
 certify(producer.replace("emit F (add_op K) Tail Y U -> emit E",
                          "emit E (add_op K) Tail Y U -> emit F"), "type mismatch")

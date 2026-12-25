@@ -48,7 +48,7 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, cert = root / "problem.no", root / "evidence"
     for name in ("apply", "swap", "tensor", "transpose", "pythagoras", "imports", "contra", "integers",
-                 "vector-sudoku", "fold-package", "fold-algebra", "layout"):
+                 "vector-sudoku", "fold-package", "fold-algebra", "layout", "machine"):
         path = examples / (name + ".no")
         compile_proof(path, run(no, "--proof", path))
 

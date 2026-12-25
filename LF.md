@@ -1901,11 +1901,16 @@ history `[1, 3]`, while reading 3 then 1 returns 42 with history `[3, 1]`.
 The observer sees addresses, including their order and multiplicity.
 Other instruction traces and costs are outside the observation relation.
 
-[The tests](tests/lf.py) compare the [relational compiler](examples/machine.no)
-with the [proof producer](examples/certify.no) on closed trees.
-[Standalone replay](tests/explicit.py) checks both text and compiled
-proof graphs. The universal theorem covers the No definitions. Each
-relational output requires its own certificate.
+The [relational compiler](examples/machine.no) uses the closed fragment
+of [Caller](examples/Caller.no) without variables or loads. Its `commute`
+relation checks two successful executions for one tree, suffix and
+initial stack. An addition that underflows has no derivation.
+[The tests](tests/lf.py) supply each tree and an independent sum,
+then send the complete `compiled` answer to the [proof producer](examples/certify.no).
+Each answer needs its own certificate because the universal theorem
+covers Caller’s compiler, while the relation computes its instructions
+separately. [Standalone replay](tests/explicit.py) checks both text
+and compiled proof graphs.
 
 The continuation law follows [Bahr and Hutton](https://people.cs.nott.ac.uk/pszgmh/ccc.pdf).
 For compilation through behavioral quotients see

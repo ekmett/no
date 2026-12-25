@@ -1,16 +1,40 @@
-# [n] is a literal and [x,y] adds two expressions.
-%rule evNum : natural N -> eval [N] N.
-%rule evAdd : eval X M -> eval Y K -> N = M + K -> eval [X,Y] N.
+# Closed expressions and code without variables or loads.
+%data expr : type where
+  num : nat -> expr.
+  bin : expr -o expr -o expr.
+%end.
+%data code : type where
+  halt : code.
+  push_op : nat -> code -o code.
+  add_op : code -o code.
+%end.
+%data stack : type where
+  empty : stack.
+  push : nat -> stack -o stack.
+%end.
 
-# The instruction [] adds. [n] pushes. K is arbitrary trailing code.
-%rule compNum : natural N -> comp [N] K [[N] | K].
-%rule compAdd : comp Y [[] | K] T -> comp X T C -> comp [X,Y] K C.
-%rule done : exec [] S S.
-%rule execNum : exec K [N | S] R -> exec [[N] | K] S R.
-%rule execAdd : exec K [M + N | S] R -> exec [[] | K] [N,M | S] R.
-%rule law :
-  eval E N -> comp E K C -> exec C S R -> exec K [N | S] R ->
+eval : expr -> nat -> type.
+evNum : eval (num N) N.
+evAdd : eval X M -o eval Y N -o eval (bin X Y) (add M N).
+
+# Compile the right operand onto add_op K, then prepend the left operand.
+comp : expr -> code -> code -> type.
+compNum : comp (num N) K (push_op N K).
+compAdd : comp Y (add_op K) T -o comp X T C -o comp (bin X Y) K C.
+
+exec : code -> stack -> stack -> type.
+done : exec halt S S.
+execNum : exec K (push N S) R -o exec (push_op N K) S R.
+execAdd : exec K (push (add M N) S) R -o exec (add_op K) (push N (push M S)) R.
+
+# Both runs must reach the same final stack. Underflow has no derivation.
+commute : expr -> code -> stack -> code -> stack -> type.
+law : eval E N -o comp E K C -o exec C S R -o exec K (push N S) R -o
   commute E K S C R.
 
-%query commute [[20],[22]] [] [] _ _.
-%query commute [[[1],[2]],[3]] [[4],[]] [99] _ _.
+compiled : expr -> code -> nat -> type.
+closed : commute E halt empty C (push N empty) -o compiled E C N.
+
+%query compiled (bin (num 20) (num 22)) _ _.
+%query commute (bin (bin (num 1) (num 2)) (num 3))
+  (push_op 4 (add_op halt)) (push 99 empty) _ _.
