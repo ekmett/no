@@ -108,12 +108,16 @@ example separates three identities that are easy to conflate.
 | An exact computation | Its code, environment and observed dependencies justify the same result |
 | A field computation or proof | Its statement, field, domain, representation and relevant transcript challenges agree |
 
-The [integrated arithmetic runner](proof/src/record.rs) currently checks a
-bounded scalar plan. It compares each gate's complete read set, including
-the claimed output, with the last accepted revision. Workers can check
-producer and consumer gates concurrently. The optional [tiled prover](proof/src/comparison/natural/tiles.rs)
-provides a separate fixed-field comparison on the same plan using public
-boundary values.
+The [full-record runner](proof/src/record.rs) can check producer and
+consumer gates concurrently because it receives both results. The
+[revision prover](PROOFS.md#proving-successive-assignments) also accepts
+compact openings. It follows gate order, reconstructing omitted results
+and stopping on failure. A warm revision skips exactly the gate
+occurrences whose [original reads](formal/RevisionReuse.lean) agree,
+including any claimed destination. A change to an unused private word
+can leave every check reusable while changing the integer commitment.
+Only successful proof generation publishes the new words and spellings.
+The prover derives field challenges again for each proof.
 
 For two checked assignments under one plan, the
 [prover](PROOFS.md#producing-a-proof-from-two-checked-records) uses
@@ -125,7 +129,8 @@ For one sparse edit, the [benchmark](PROOFS.md#producing-a-proof-from-two-checke
 took 0.90 ms to build and open the residual trace with one sweep,
 down from 2.06 ms with two. In the smaller end-to-end comparison,
 proof time barely changed. Both assignments still undergo exact
-checking. Can verified edits reduce the work of preparing those endpoints?
+checking. Can the [sparse proposal](formal/RevisionSparse.lean) also
+reduce the work of preparing the two endpoints for this sweep?
 
 ## Decisions that need evidence
 
@@ -334,9 +339,14 @@ likely first answers under the fair-bit model. A [depth-first walk](PERFORMANCE.
 can fill the table for a single bounded arithmetic definition.
 Traced and weighted runs use the interval decoder. Both exhaust their
 search before drawing without replacement from the same sorted keys.
-Unresolved branches block the draw. When each field is restricted
-independently, [numeric rank selection](RELATIONS.md#independent-scalar-fields)
-can recover a first key and private completion directly.
+Unresolved branches block the draw. [Direct ranking](RELATIONS.md#independent-polynomial-components)
+also handles several independent roots with affine or quadratic
+dependents. The first varying public coordinate of each component
+orders its surviving values. [Two roots, one plan](PROOFS.md#two-roots-one-plan)
+connects ordinary and ranked witnesses to the same arithmetic checker.
+An ambiguous public square can force a return to search. A failed
+[Lean enumeration](formal/README.md#enumerating-bounded-scalar-answers)
+leaves the support unknown.
 
 Can we draw earlier? [Lean's sparse shuffle](formal/AnswerShuffle.lean)
 gives each remaining key the same chance after any feasible prefix,
@@ -372,9 +382,15 @@ reads those roots forward or backward. For affine comparisons,
 [checking the extrema and excluded roots](formal/AffineEndpoints.lean)
 is equivalent to checking the source at every surviving value. The
 [Rust audit](tests/bench/answer_trace.rs) compares actual tick sites by
-phase. The [production path](src/solver/line.rs) restricts the syntax
-and checks one row per sign pattern. Establish the trace correspondence
-for every eligible declaration and its original argument spine.
+phase. The [production path](src/solver/line.rs) also tracks the decimal
+width of each hidden input. For example, two positive inputs summing
+to 201 both require three digits only at (100,101) and (101,100).
+Sign probes alone miss that peak. The [fixed `decide` model](formal/ScalarTrial.lean)
+derives ordered visits through key extraction. [Independent components](formal/ReplayBudget.lean)
+allow local maxima to be combined into a legal joint witness.
+Establish agreement with the Rust reader on every eligible declaration,
+including its original argument spine. The measured phase comparisons
+cover particular sources.
 
 Use a database interface for semantic reads. [Auth](https://github.com/ekmett/auth/blob/50cf909aa2743ac7647074a350593e734a416065/src/auth.ccm#L61-L166)
 distinguishes a resident object from a verified opening. In

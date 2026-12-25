@@ -219,9 +219,14 @@ formal/.lake/build/bin/no-lean --relation examples/pythagoras.no "$d/plan" "$d/r
 "$check" --verify-proof "$d/answer" examples/pythagoras.no
 ```
 
-The [source reader](formal/README.md#checking-a-source-relation) accepts
-one scalar definition and query. For a plan supplied independently,
+The [natural source reader](formal/README.md#checking-a-source-relation)
+accepts one scalar definition and query. For a plan supplied independently,
 `no-lean PLAN RECORD` checks the decoded constraints alone.
+
+To compare [ordinary search and a ranked draw](PROOFS.md#two-roots-one-plan),
+use two independent signed variables. Lean enumerates the 15 distinct
+answers, then links each chosen witness and its original arithmetic
+inputs to the same plan. The AD tape checks the change between records.
 
 For a direct [core check](formal/README.md#explicit-lf-graphs) of a
 closed LF declaration, run

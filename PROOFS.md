@@ -14,6 +14,7 @@
 | Inhabitation | Winterfell proof | An application and additive tree has the goal type in the supplied simple signature. |
 | [`no-lean --relation`](formal/README.md#checking-a-source-relation) | Scalar LF family, exported plan and full integer record | The checked plan and exact assignment establish the printed instance of the original decoded formula. |
 | [`no-lean --link-ring`](formal/README.md#compiling-comparisons-into-equations) | Explicit LF graph, source, original and ring plans, full or compact ring record | The decoded ring plan is the specified expansion and the recovered assignment establishes the supplied ground judgment. |
+| [`no-lean --answer-support`](formal/README.md#enumerating-bounded-scalar-answers) | One supported scalar definition and query | On success the displayed tuples are exactly those with a completion over the decoded integers and naturals. |
 | [`no-lean --link-signed`](#signed-arithmetic) | Width, typed source, ring plan and opening | The recovered signed answer meets the query, exact comparisons and original bounds. The emitted LF certificate can be checked against the source. |
 | [`no-lean`](formal/README.md#natural-quantification) | Explicit natural `%find` claim and counterexample | The named natural is in range and its comparison is false. |
 | [`no-lean`](formal/README.md#executable-term-checker) | Postfix body | The body has the public goal type relative to the signature, with a balanced linear residual. |
@@ -432,9 +433,13 @@ rejects the word.
 Every gate observes all its operands, including a supplied destination.
 Only a compact opening can omit a fresh definition. If an operand
 changed, recompute the omitted result and check for overflow. An equal
-result leaves subsequent reads of that result valid. The [revision
-laws](formal/RevisionExact.lean) link unchanged reads to exact gate
-replay and cover later writes to omitted destinations.
+result leaves subsequent reads of that result valid. The [fused
+walk](formal/RevisionFused.lean) checks ordinary gates and reconstructs
+omitted results in gate order. Its failure trace ends at the first
+failed check or overflow. For an accepted revision,
+[`Session.reuse`](formal/RevisionReuse.lean) recovers the skip decisions
+in order and their exact count from the prior and published words.
+A cold call skips nothing. Repeated gates count separately.
 
 Each call hashes every original wire in declaration order, including
 unused inputs. After that commitment matches, both AD tape sweeps
@@ -1261,6 +1266,53 @@ ring bytes and opening in both checks. `--link-signed` accepts either
 If the claim requires a particular answer, compare the recovered arguments
 with that answer as well. [Tests](tests/signed.py) exercise two valid
 answers to one query and reject mismatched openings and overflow.
+
+### Two roots, one plan
+
+With the [signed arithmetic build](#signed-arithmetic), compare an
+ordinary proof and a [draw by rank](RELATIONS.md#independent-polynomial-components).
+The squares restrict `a` to −1 through 1 and `b` to −2 through 2. Each of the 15
+displayed pairs determines its original inputs `X = a−1` and `Y = 1−b`.
+
+```sh
+d=$(mktemp -d)
+p="$d/p.no"
+k=formal/.lake/build/bin/no-lean
+r=proof/target/release/no-replay
+c=target/release/no-check
+cat > "$p" <<'EOF'
+p : int -> int -> type = a b =>
+  lt (int_mul a a) 2 & lt (int_mul b b) 5.
+%query p (int_add X 1) (sub 1 Y).
+EOF
+"$k" --answer-support "$p"
+"$k" --signed-plan 8 "$p" > "$d/plan"
+target/release/no --proof "$p" > "$d/ordinary"
+target/release/no --draw-answers --seed 13 --proof "$p" > "$d/ranked"
+for t in ordinary ranked; do
+  "$c" --compile-proof "$d/$t" "$p" > "$d/$t.graph"
+  awk -F '[ ().]+' '/^%check / {a=$5; b=$6} /^%inputs / {print "$values",a,b,$2,$3}' "$d/$t" > "$d/row"
+  "$k" --signed-values 8 "$p" "$d/row" > "$d/$t.full"
+  "$r" --boundary "$d/plan" "$d/$t.full" > "$d/open"
+  "$k" --link-signed 8 "$p" "$d/plan" "$d/open" "$d/$t.graph"
+done
+cat "$d/ordinary.full" "$d/ranked.full" > "$d/both"
+"$r" --audit-delta "$d/plan" "$d/both"
+```
+
+For this two-line certificate, `awk` copies `a b` from the claim and
+`X Y` from `%inputs`. The [graph check](formal/README.md#checking-the-elaborated-signed-definition)
+ties that row to this elaborated declaration and claim. Proving that
+Rust and Lean agree on every source in the fragment remains open.
+The [delta audit](#checking-changes-across-products)
+compares the reverse sweep with direct evaluation on the two full
+records. It produces no proof file.
+
+`--answer-support` has no word width. It prints `no_answer` for proven
+empty support and fails if it cannot establish or materialize the set.
+A single key need not have a unique witness. For instance, both signs
+of 2 give the [same displayed square](formal/README.md#checking-a-signed-relation)
+but require different `%inputs` and openings.
 
 ### Affine tape experiment
 
