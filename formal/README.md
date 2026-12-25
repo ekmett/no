@@ -3024,6 +3024,19 @@ proves agreement and these arithmetic bounds given the original
 assignments, marked inputs, signed views, pivot coverage and proposed
 equation order.
 
+For `(x−h)²*y = y+z` either `x = h−1` or `x = h+1` can leave `y`
+free. `Delta.screen_ok` requires a contradiction for every distinct
+integral zero that has a legal rank. A repeated root costs one probe.
+`probe_budget` threads the remaining allowance through both attempts.
+
+A stored polynomial uses the physical pivot of its original owner,
+even when only a subset of axes survives restriction. `produced_ok`
+uses [QuadraticOrigin.raw_eval](QuadraticOrigin.lean) to transport
+the producer formula to that pivot. For a large translation, `image_ok`
+intersects the raw interval with one centered at its first legal rank
+when the width and translated coefficients fit. Both enclosures cover
+the same values. The original interval remains valid on its own.
+
 After recheck the complete vector of digits determines the full
 witness. The narrowest axis wins, with the supplied address breaking
 ties. These laws check proposals. They leave discovery of the proposal,

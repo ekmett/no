@@ -1,3 +1,4 @@
+import QuadraticOrigin
 import Fiber
 import ZeroProbe
 
@@ -15,12 +16,7 @@ structure Label where
   slope : Delta
   offset : Domain
 
-private def allowed (limit : Nat) : Delta → Bool
-  | .literal n => decide (n.natAbs ≤ limit)
-  | .affine _ a b => decide (a.natAbs ≤ limit ∧ b.natAbs ≤ limit)
-
 def Label.apply (limit : Nat) (op : Operation) (l r : Label) : Option Label := do
-  guard (allowed limit l.slope && allowed limit r.slope)
   let p ← Delta.apply limit (signed op) l.slope r.slope
   let d := ScalarBounds.image (signed op) false l.offset r.offset
   guard (DirectedBounds.fits limit d)
@@ -42,8 +38,7 @@ theorem apply_ok {op} (hit : Label.apply limit op l r = some d)
     (left : if op = .mul then l.factor v x y else l.valid v x y a b)
     (right : r.valid v t u a b) :
     d.valid v ((signed op).eval x t) ((signed op).eval y u) a b := by
-  obtain ⟨_,_,next⟩ := Option.bind_eq_some_iff.mp hit
-  obtain ⟨p,got,rest⟩ := Option.bind_eq_some_iff.mp next
+  obtain ⟨p,got,rest⟩ := Option.bind_eq_some_iff.mp hit
   obtain ⟨_,_,done⟩ := Option.bind_eq_some_iff.mp rest
   cases done
   have value := Delta.apply_ok got v
@@ -68,6 +63,98 @@ theorem apply_ok {op} (hit : Label.apply limit op l r = some d)
       simp only [SignedText.Op.eval]
       grind
 
+-- A known producer may be centered away from zero. First bound its
+-- polynomial in the physical coordinate, including the discriminant
+-- endpoint. A second evaluation at the lower endpoint can recover
+-- correlations lost between x and (a*x+b).
+private def point (x : Int) : Domain := ⟨some x,some x,[]⟩
+
+private theorem point_ok (x : Int) : (point x).allows x := by simp [point,Domain.allows]
+
+private def multiplierRange (d : Domain) (a b : Int) :=
+  let factor := if a = 0 then point b else
+    ScalarBounds.image .add false (ScalarBounds.image .mul false d (point a)) (point b)
+  let box := ScalarBounds.image .mul false d factor
+  if 0 < a then
+    let floor := -(b*b / (4*a))
+    {box with low := some (max floor (box.low.getD floor))}
+  else if a < 0 then
+    let top := b*b / (4*(-a))
+    {box with high := some (min top (box.high.getD top))}
+  else box
+
+private theorem range_ok {d : Domain} {x : Int} (inBand : d.allows x) (a b : Int) :
+    (multiplierRange d a b).allows (QuadraticBounds.term a b x) := by
+  let factor := if a = 0 then point b else
+    ScalarBounds.image .add false (ScalarBounds.image .mul false d (point a)) (point b)
+  have known : factor.allows (x*a+b) := by
+    unfold factor
+    split
+    · next zero => simpa [zero] using point_ok b
+    · exact ScalarBounds.image_ok .add false
+        (ScalarBounds.image_ok .mul false inBand (point_ok a) (by simp)) (point_ok b) (by simp)
+  let box := ScalarBounds.image .mul false d factor
+  have valid : box.allows (QuadraticBounds.term a b x) := by
+    rw [show QuadraticBounds.term a b x = x*(x*a+b) by unfold QuadraticBounds.term; grind]
+    exact ScalarBounds.image_ok .mul false inBand known (by simp)
+  change (if 0 < a then _ else if a < 0 then _ else box).allows _
+  split
+  · next pos =>
+    have floor := QuadraticBounds.lower pos b x
+    refine ⟨?_,valid.2⟩
+    have lo := valid.1
+    cases h : box.low <;> simp [h,box,factor] at lo ⊢ <;> omega
+  · split
+    · next neg =>
+      have top := QuadraticBounds.lower (a:=-a) (by omega) (-b) x
+      rw [QuadraticBounds.negative,Int.neg_mul_neg] at top
+      refine ⟨valid.1,?_,valid.2.2⟩
+      have hi := valid.2.1
+      cases h : box.high <;> simp [h,box,factor] at hi ⊢ <;> omega
+    · exact valid
+
+private def rawImage (d : Domain) (p : SpanRows.Poly) :=
+  ScalarBounds.image .add false (multiplierRange d p.y p.x) (point p.bias)
+
+private theorem rawImage_ok {d : Domain} {x : Int} (hx : d.allows x) (p) :
+    (rawImage d p).allows (SpanCheck.eval p x) := by
+  rw [SpanCheck.eval,Int.add_comm]
+  exact ScalarBounds.image_ok .add false (range_ok hx p.y p.x) (point_ok p.bias) (by simp)
+
+def image (limit : Nat) (d : Domain) (p : SpanRows.Poly) :=
+  let raw := rawImage d p
+  match d.low,d.high with
+  | some lo,some hi =>
+    if p.y = 0 ∨ lo = 0 ∨ (hi-lo).natAbs > limit then raw else
+    let localForm := QuadraticOrigin.shift lo p
+    if ZeroProbe.fits limit localForm then
+      ScalarBounds.meet raw (rawImage ⟨some 0,some (hi-lo),[]⟩ localForm)
+    else raw
+  | _,_ => raw
+
+theorem image_ok {d : Domain} {x : Int} (hx : d.allows x) (limit p) :
+    (image limit d p).allows (SpanCheck.eval p x) := by
+  have raw := rawImage_ok hx p
+  simp only [image]
+  split
+  · next lo hi first last =>
+    split
+    · exact raw
+    split
+    · have lower := hx.1 lo first
+      have upper := hx.2.1 hi last
+      have offset : Domain.allows ⟨some 0,some (hi-lo),[]⟩ (x-lo) := by
+        simp [Domain.allows]
+        omega
+      exact ScalarBounds.meet_ok raw
+        (by simpa only [QuadraticOrigin.shifted] using rawImage_ok offset (QuadraticOrigin.shift lo p))
+    · exact raw
+  · exact raw
+
+structure Local where
+  owner : Nat
+  form : QuadraticOrigin.Form
+
 structure Chart where
   pivot : Nat
   seed : View
@@ -78,6 +165,8 @@ structure Data where
   marked : Nat → Bool
   chart : Nat → Option Chart
   runs : Nat → Option (List Span)
+  pivots : Array Nat
+  producers : Nat → Option Local
 
 structure Pair (s : Data) (v w : Assignment) : Prop where
   first : Satisfies s.index.source v
@@ -85,6 +174,8 @@ structure Pair (s : Data) (v w : Assignment) : Prop where
   agree : ∀ i, s.marked i = true → v i = w i
   projected : ∀ i c, s.chart i = some c →
     ∃ t, v c.pivot = c.seed.eval t ∧ v i = c.view.eval t
+  produced : ∀ i slot j rs, s.producers i = some slot → s.pivots[slot.owner]? = some j →
+    s.runs j = some rs → slot.form.read (v j) = v i
   covered : ∀ i rs, s.runs i = some rs → Normal rs ∧ v i ∈ values rs
 
 def Data.fixed (s : Data) (i : Nat) :=
@@ -101,8 +192,21 @@ def Data.rawScale (s : Data) (i : Nat) : Option Label := do
     let f := c.view.comp c.seed.inverse
     return ⟨multiplier c.pivot c.seed c.view,d.pull f.inverse⟩
 
+-- Owner ordinals index the original producer table, even after
+-- restriction has removed some axes. Require a live range for that
+-- same physical pivot. A surviving ordinal alone cannot justify it.
+def Data.produced (s : Data) (i : Nat) : Option Label := do
+  guard (s.marked i)
+  let src ← s.producers i
+  let j ← s.pivots[src.owner]?
+  let rs ← s.runs j
+  let raw := src.form.raw
+  guard (ZeroProbe.fits s.index.source.limit raw)
+  let span ← DirectedBounds.window rs
+  return ⟨Delta.ofPoly j raw,image s.index.source.limit span raw⟩
+
 def Data.scale (s : Data) (i : Nat) :=
-  (s.rawScale i).filter fun m => DirectedBounds.fits s.index.source.limit m.offset
+  (s.rawScale i <|> s.produced i).filter fun m => DirectedBounds.fits s.index.source.limit m.offset
 
 variable {s : Data} {i : Nat}
 
@@ -127,9 +231,24 @@ theorem rawScale_ok (ok : Pair s v w) (hit : s.rawScale i = some l) :
     rw [Domain.transport,←rel,View.cancel]
     exact DirectedBounds.window_ok normal inside found
 
+theorem produced_ok (ok : Pair s v w) (hit : s.produced i = some l) :
+    l.factor v (v i) (w i) := by
+  simp only [Data.produced,Option.bind_eq_bind,Option.bind_eq_some_iff] at hit
+  obtain ⟨_,checked,src,atSlot,j,axis,rs,legal,_,_,d,win,done⟩ := hit
+  cases done
+  have marked : s.marked i = true := by simpa [guard] using checked
+  have same := ok.produced _ _ _ _ atSlot axis legal
+  obtain ⟨normal,inside⟩ := ok.covered _ _ legal
+  have eq : SpanCheck.eval src.form.raw (v j) = v i := (QuadraticOrigin.raw_eval ..).trans same
+  exact ⟨ok.agree _ marked,(Delta.ofPoly_ok ..).trans eq,
+    eq ▸ image_ok (DirectedBounds.window_ok normal inside win) _ _⟩
+
 theorem scale_ok (ok : Pair s v w) (hit : s.scale i = some l) :
-    l.factor v (v i) (w i) :=
-  rawScale_ok ok (Option.filter_eq_some_iff.mp hit).1
+    l.factor v (v i) (w i) := by
+  have seen := (Option.filter_eq_some_iff.mp hit).1
+  cases h : s.rawScale i with
+  | some z => exact rawScale_ok ok (by simpa [h] using seen)
+  | none => exact produced_ok ok (by simpa [h] using seen)
 
 abbrev Labels := Std.HashMap Nat Label
 
@@ -198,5 +317,7 @@ theorem derive_ok {e} (ok : Pair s v w) (good : Good v w input cells)
   · next eq => exact scale_ok ok (by simpa [eq] using read)
   · next eq => exact read_ok ok good (by simpa [eq] using read)
 
+#print axioms image_ok
+#print axioms produced_ok
 #print axioms derive_ok
 end No.Fiber

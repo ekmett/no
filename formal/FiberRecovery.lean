@@ -64,18 +64,23 @@ theorem replay_ok (ok : Pair s v w) (js : List Nat) (good : Good v w input cells
   | nil => exact good
   | cons j js ih => exact ih (update_ok ok good j)
 
--- The single possible integral slope zero may remain in the pivot
--- ranks. In that case only a contradiction at that exact pivot and
--- with this same original input left symbolic can discharge it.
+-- Each distinct slope zero still present in the pivot ranks needs
+-- its own contradictory specialization. The second hypothesis only
+-- receives the remaining work from the first.
 def Data.separates (s : Data) (input work : Nat) (d : Delta) : Bool :=
   d.root.all (fun i => (s.runs i).isSome) &&
-    d.unique (fun i => (s.runs i).getD [])
-      (fun i z => (singular s.index i z input work).1)
+    (d.screen (fun i => (s.runs i).getD [])
+      (fun i z cost => singular s.index i z input cost) work).1
+
+theorem probe_budget (q : ZeroProbe.Snapshot) (runs : Nat → List Span)
+    (input work : Nat) (d : Delta) :
+    (d.screen runs (fun i z n => singular (ZeroProbe.prepare q) i z input n) work).2 ≤ work :=
+  Delta.screen_le (fun i z n => (ZeroProbe.singular_budget q i z input n).1) runs work d
 
 theorem separated {work d} (ok : Pair s v w)
     (hit : s.separates input work d = true) : d.eval v ≠ 0 := by
   obtain ⟨present,yes⟩ := Bool.and_eq_true_iff.mp hit
-  apply Delta.unique_ok _ (fun _ _ blocked => ZeroProbe.singular_ok ok.first blocked) yes
+  apply Delta.screen_ok _ (fun _ _ _ blocked => ZeroProbe.singular_ok ok.first blocked) yes
   intro k same
   rw [same] at present
   obtain ⟨rs,ready⟩ := Option.isSome_iff_exists.mp present
@@ -97,8 +102,7 @@ theorem collision_ok {m : Label} (ok : Pair s v w)
   obtain ⟨_,against,h⟩ := Option.bind_eq_some_iff.mp rest
   have live : d.slope.eval v ≠ 0 :=
     separated ok (input:=input) (work:=work) (by simpa [guard] using against)
-  obtain ⟨_,_,remainder⟩ := Option.bind_eq_some_iff.mp applied
-  obtain ⟨slope,sub,checked⟩ := Option.bind_eq_some_iff.mp remainder
+  obtain ⟨slope,sub,checked⟩ := Option.bind_eq_some_iff.mp applied
   obtain ⟨_,_,same⟩ := Option.bind_eq_some_iff.mp checked
   cases same
   have ne : l.slope.eval v - m.slope.eval v ≠ 0 := by
@@ -198,7 +202,7 @@ theorem certified {js free order t} (ok : Pair s v w)
         .factor (.define ⟨.add,5,2,4⟩ true),.factor (.different test 6)]⟩
     Data.mk (ZeroProbe.prepare snap) (fun i => i == 0 || i == 2)
       (fun i => some ⟨i,id,id⟩)
-      (fun i => if i = 0 then some [⟨-2,2⟩] else some [⟨-3,3⟩])
+      (fun i => if i = 0 then some [⟨-2,2⟩] else some [⟨-3,3⟩]) #[] (fun _ => none)
   let check := fun s order => certify s 1 [0,1] 2 50 [0,1,2,4,5] order
   let valid := sample 2 6
   let small := sample 2 5
@@ -208,6 +212,37 @@ theorem certified {js free order t} (ok : Pair s v w)
     (check (sample 1 6) [0,1,2]).isNone &&
     (recover small 1 [0,1] 2 50).isSome && (check small [0,1,2]).isNone
 
+-- One excluded root does not settle a quadratic. x²*y = y+z has
+-- two possible singular pivots. The guard on z rules out both.
+#guard Id.run do
+  let id : View := ⟨false,0⟩
+  let query := fun guardIndex holes owners =>
+    let pins := (∅ : ZeroProbe.Heap).insert 5 0
+    let snap : ZeroProbe.Snapshot := ⟨7,4,10,pins,
+      #[.factor (.define ⟨.mul,0,0,3⟩ true),.factor (.define ⟨.mul,3,1,4⟩ true),
+        .factor (.define ⟨.add,1,2,4⟩ true),.factor (.different guardIndex 5)]⟩
+    let c : Local := ⟨1,QuadraticOrigin.store 2 1 ⟨0,1,0⟩⟩
+    Data.mk (ZeroProbe.prepare snap) (fun i => [0,2,3].contains i)
+      (fun i => if i = 3 then none else some ⟨i,id,id⟩)
+      (fun i => if i = 0 then some holes else if i = 2 then some [⟨-2,2⟩] else none)
+      owners (fun i => if i = 3 then some c else none)
+  let left : List Span := [⟨-2,-2⟩,⟨0,2⟩]
+  let all : List Span := [⟨-2,2⟩]
+  let run := fun s => certify s 1 [1] 2 100 [0,1,2,3,4] [0,1,2]
+  return (run (query 2 all #[2,0])).isSome &&
+    (run (query 1 left #[2,0])).isNone && (run (query 2 all #[2,6])).isNone
+
+-- A translated square can have huge raw coefficients and a small
+-- image. An oversized local shift retains the original enclosure.
+#guard Id.run do
+  let h := (2 : Int)^255
+  let d : Domain := ⟨some (h-4),some (h+2),[]⟩
+  let p : SpanRows.Poly := ⟨-2*h,1,h*h⟩
+  let exact := image (2^512-1) d p
+  return exact.low == some 0 && exact.high == some 16 &&
+    (image 5 d p).high.any (16 < ·)
+
+#print axioms probe_budget
 #print axioms certified
 #print axioms recovered
 end No.Fiber
