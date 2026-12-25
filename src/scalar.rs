@@ -49,21 +49,40 @@ impl Op {
         }
     }
 
-    // Only two reads of the same wire require the same residue. Even
-    // at full support the diagonal fits the 64-pair budget exactly.
     pub(crate) fn wire_residues(self, x: u64, y: u64, same_wire: bool) -> u64 {
-        if !same_wire {
-            return self.residues(x, y);
+        if same_wire {
+            self.linked_residues(x, y, false, 0)
+        } else {
+            self.residues(x, y)
         }
-        let mut input = x & y;
+    }
+
+    // y = shift ± x (mod 64). Pull the right mask back to the left
+    // before visiting pairs. At most one right residue matches each bit.
+    pub(crate) fn linked_residues(self, x: u64, y: u64, reflected: bool, shift: u32) -> u64 {
+        let shift = shift & 63;
+        let mut input = x & if reflected {
+            y.reverse_bits().rotate_left(shift + 1)
+        } else {
+            y.rotate_right(shift)
+        };
+        if input == 0 {
+            return 0;
+        }
+        match (self, reflected) {
+            (Self::Add, true) => return 1u64.rotate_left(shift),
+            (Self::Sub, false) => return 1u64.rotate_right(shift),
+            _ => (),
+        }
         let mut out = 0;
         while input != 0 {
             let r = input.trailing_zeros();
             input &= input - 1;
+            let other = if reflected { shift + 64 - r } else { shift + r };
             let image = match self {
-                Self::Add => r + r,
-                Self::Sub => return 1,
-                Self::Mul => r * r,
+                Self::Add => r + other,
+                Self::Sub => r.wrapping_sub(other),
+                Self::Mul => r * other,
             };
             out |= 1u64.rotate_left(image);
         }
@@ -705,6 +724,34 @@ mod tests {
                     assert_eq!(g.reconstruct(pool, values, 16).is_some(), x * x == x);
                 }
             });
+        }
+    }
+
+    #[test]
+    fn linked_masks_pair_only_supported_endpoints() {
+        let masks = [0, 1, 1 << 63, 0x55aa_55aa_55aa_55aa, !0x8000_0081, u64::MAX];
+        for x in masks {
+            for y in masks {
+                for shift in 0..64 {
+                    for flip in [false, true] {
+                        for op in [Op::Add, Op::Sub, Op::Mul] {
+                            let mut expected = 0;
+                            for a in 0i32..64 {
+                                let b = (shift as i32 + if flip { -a } else { a }).rem_euclid(64);
+                                if x & (1 << a) != 0 && y & (1 << b) != 0 {
+                                    let result = match op {
+                                        Op::Add => a + b,
+                                        Op::Sub => a - b,
+                                        Op::Mul => a * b,
+                                    };
+                                    expected |= 1u64 << result.rem_euclid(64);
+                                }
+                            }
+                            assert_eq!(op.linked_residues(x, y, flip, shift), expected);
+                        }
+                    }
+                }
+            }
         }
     }
 

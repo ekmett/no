@@ -5287,6 +5287,15 @@ target and preserves the gate and pin assumptions. Different wires
 can take different values even with equal covers, so
 `Conditional.transfer` continues to apply there.
 
+The single [DFS sweep](../src/residues.rs) can also read the current
+signed affine forest. Given `x=f(t)` and `y=g(t)`, the relative view
+`g ∘ f⁻¹` maps every left residue to its unique partner.
+[Linked.survives](UnitEdge.lean) checks the inverse rotation or reflection
+of the right mask and the signed result modulo 64. `Linked.bounded`
+limits this image to 64 pairs per equation, including negative offsets.
+These laws require the shared-root equations themselves. Equal masks
+alone provide no such evidence.
+
 [Shared affine forms](../src/scalar/forms.rs) can sometimes rule out
 two original equalities before direct search. The optional check must
 preserve every assignment satisfying the original graph. It cannot add
@@ -6389,6 +6398,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Separator.ProjectionUnion.runs_eq_unite and retain_ok](ProjectionUnion.lean) | Tie order preserves merged runs. Filtering sorted candidates preserves order and multiplicity. | [Ordering and selection](../src/scalar/projection.rs) |
 | [No.MaskFold.bounded, spec and monotone](MaskFold.lean) | Folding to smaller powers of two bounds the number of active pairs and preserves all products. Narrowing the inputs can only remove output bits. | [Arithmetic rejection](../RELATIONS.md#rejecting-impossible-arithmetic-branches) |
 | [No.Separator.ProjectionImage.transfer_iff and Conditional.transfer](ProjectionImage.lean) | Forward transfer meets the current target with both ordered interval images and the residue test. A dense product can admit additional congruent residues. | [Forward projection](../src/scalar/projection.rs) |
+| [No.Separator.UnitEdge.Linked.survives and bounded](UnitEdge.lean) | The signed view between two inputs sharing a root preserves every legal residue in at most 64 pairs. | [Affine aliases and independent masks](../tests/residues.py) |
 | [No.Separator.ProjectionImage.diagonalTransfer_iff and Conditional.diagonalTransfer](ProjectionImage.lean) | Two reads of one wire use the exact diagonal residue image, preserving every legal result in the current target. | [Repeated inputs](../src/scalar.rs) |
 | [No.Separator.Forms.Builder.first_use, posted_first and preserves](ResidualBuilder.lean) | Successful graph construction gives each result a distinct destination and its writer as the first incident factor. With covering bounds, the residual check keeps every original witness. | [Scoped calls and pre-bound destinations](../src/scalar.rs) |
 | [No.Separator.Forms.ordered_of_first_use and expand_ok](ResidualExpansion.lean) | Given fresh producers and exact signed labels, the two compacted rows hold for every original witness. Each active writer earns credit at most once. | [Row expansion](../src/scalar/forms.rs) |

@@ -1,8 +1,9 @@
 //! One forward sweep before DFS branches. Every solution v must retain
 //! bit (v[i] mod 64) in mask i. Reduction commutes with +, - and *, so
-//! repeated inputs can use the diagonal image directly. Definitions of
-//! the same output meet by intersection. Only emptiness refutes.
-use super::{Equation, Id, Pool, State, Term};
+//! a signed unit relation pairs each left residue with one right
+//! residue. Definitions of the same output meet by intersection.
+//! Only emptiness refutes.
+use super::{affine::Projection, Equation, Id, Pool, State, Term};
 use std::collections::HashMap;
 
 pub(super) const PERIOD: usize = u64::BITS as usize;
@@ -44,12 +45,25 @@ impl State {
         p: &Pool,
         mut masks: Support,
         equations: &[Equation],
+        projection: &Projection,
     ) -> bool {
         for eq in equations {
             let [left, right, id] = eq.ports;
             let x = masks.lookup(self, p, left);
             let y = masks.lookup(self, p, right);
-            let mask = eq.op.wire_residues(x, y, left == right) & masks.lookup(self, p, id);
+            let link = if left != right
+                && matches!(self.heap[left], Term::Free)
+                && matches!(self.heap[right], Term::Free)
+            {
+                projection.residue_link(p, left, right)
+            } else {
+                None
+            };
+            let image = match link {
+                Some((flip, shift)) => eq.op.linked_residues(x, y, flip, shift),
+                None => eq.op.wire_residues(x, y, left == right),
+            };
+            let mask = image & masks.lookup(self, p, id);
             if mask == 0 {
                 return false;
             }

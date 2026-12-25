@@ -138,6 +138,63 @@ with tempfile.TemporaryDirectory() as tmp:
         assert all(r.startswith("1") for r in rows)
         assert sorted(r.split(") ", 1)[1] for r in rows) == expected
 
+    # Y = k ± X for odd k. Sums and differences are odd and products
+    # are even. On the live branch, both exclusions survive the link.
+    for k in (63, -7, 2**300+3, -(2**320+5)):
+        for reflected in (True, False):
+            lo = k-63 if reflected else k
+            relation = f"sub {number(k)} X" if reflected else f"int_add {number(k)} X"
+            for op, evaluate, parity in [("int_add", add, 1), ("sub", sub, 1), ("int_mul", mul, 0)]:
+                case = f"""
+                    %rule tied : between 0 63 X -> between {number(lo)} {number(lo+63)} Y ->
+                        X != 11 -> Y != {number(lo+9)} -> Y={relation} ->
+                        S={op} X Y -> S=int_add (int_mul 2 Z) {{}} -> tied X Y Z.
+                    %query all tied _ _ _.
+                """
+                source.write_text(case.format(1-parity))
+                assert solve(no, "--steps", "128") == ["no_answer"]
+                assert "need_bit" in solve(no, "--bits", "-")[0]
+                source.write_text(case.format(parity))
+                expected = []
+                for x in range(64):
+                    y = k-x if reflected else k+x
+                    if x != 11 and y != lo+9:
+                        z = (evaluate(x, y)-parity)//2
+                        expected.append(f"tied {x} {number(y)} {number(z)}")
+                assert sorted(solve(no)) == sorted(expected), (k, reflected, op)
+
+    # The two full supports belong to distinct classes. A nonunit
+    # multiplier also fails to justify pairing the two operands.
+    for link, allows in [
+        ("T=X+5 -> T<69 -> U=63-Y -> U<64", lambda x, y: True),
+        ("Y=2*X+1", lambda x, y: y == 2*x+1),
+    ]:
+        source.write_text(f"""
+            %rule separate : between 0 63 X -> between 0 63 Y -> between 0 63 Z ->
+                {link} -> S=X*Y -> S=2*Z+1 -> separate X Y Z.
+            %query all separate _ _ _.
+        """)
+        expected = [f"separate {x} {y} {x*y//2}" for x, y in product(range(64), repeat=2)
+                    if x*y % 2 and x*y < 128 and allows(x, y)]
+        assert expected and sorted(solve(no)) == sorted(expected)
+
+    # Rejecting the first clause during ordinary DFS cannot remove
+    # its paid decoder interval or constrain the second clause.
+    source.write_text("""
+        %rule odd : between 0 7 X -> between 0 7 Y -> between 0 7 Z ->
+            Y=7-X -> S=X*Y -> S=2*Z+1 -> hit X Y Z.
+        %rule even : between 0 7 X -> between 0 7 Y -> between 0 7 Z ->
+            Y=7-X -> S=X*Y -> S=2*Z -> hit X Y Z.
+        %query all hit _ _ _.
+    """)
+    assert solve(no, "--bits", "0") == ["0 [0/2, 1/2) need_bit 8"]
+    expected = [f"hit {x} {7-x} {x*(7-x)//2}" for x in range(8)]
+    assert sorted(solve(no)) == expected
+    draws = solve(no, "--draw", "--seed", "101")
+    assert draws == solve(no, "--cold", "--draw", "--seed", "101")
+    assert all(r.startswith("1") for r in draws)
+    assert sorted(r.split(") ", 1)[1] for r in draws) == expected
+
     # Keep a smaller period when the full residue rectangle is dense.
     # The shifted odd factors agree on parity but disagree modulo four.
     for x, y, target in [("2*I", "2*J", "2*K+1"), ("4*I+1", "4*J+3", "4*K+1")]:

@@ -227,26 +227,30 @@ impl Forest {
         (self.slots[root].id, view)
     }
 
+    // Union by size bounds each read by log₂(number of registered
+    // wires). Leave parent links intact for rollback.
+    fn follow(&self, mut i: usize, mut visit: impl FnMut(View)) -> usize {
+        while self.slots[i].parent != i {
+            let node = &self.slots[i];
+            visit(node.edge);
+            i = node.parent;
+        }
+        i
+    }
+
     fn polarity(&self, id: Id, slot: Option<usize>) -> (Id, bool) {
-        let Some(mut i) = slot else {
+        let Some(i) = slot else {
             return (id, false);
         };
         let mut reflected = false;
-        while self.slots[i].parent != i {
-            reflected ^= self.slots[i].edge.reflected;
-            i = self.slots[i].parent;
-        }
-        (self.slots[i].id, reflected)
+        let root = self.follow(i, |h| reflected ^= h.reflected);
+        (self.slots[root].id, reflected)
     }
 
-    fn walk(&self, p: &mut Pool, mut i: usize) -> (usize, View) {
+    fn walk(&self, p: &mut Pool, i: usize) -> (usize, View) {
         let mut view = View::translation(zero());
-        while self.slots[i].parent != i {
-            let n = &self.slots[i];
-            view = view.compose(p, n.edge);
-            i = n.parent;
-        }
-        (i, view)
+        let root = self.follow(i, |h| view = view.compose(p, h));
+        (root, view)
     }
 
     // A successful union reports the original wire of the root that
@@ -403,6 +407,39 @@ impl Projection {
     pub(super) fn coordinate(&self, p: &mut Pool, id: Id) -> (Id, View, Option<&Domain>) {
         let (root, view) = self.forest.find(p, id);
         (root, view, self.roots.get(&root))
+    }
+
+    // Reduce each edge before composing. Even pooled offsets cost a
+    // single low-limb read and never allocate an intermediate integer.
+    // For x=f(r), y=g(r), return the sign and shift of g ∘ f⁻¹.
+    pub(super) fn residue_link(&self, p: &Pool, x: Id, y: Id) -> Option<(bool, u32)> {
+        let nodes = &self.forest.nodes;
+        let (i, j) = (*nodes.get(&x)?, *nodes.get(&y)?);
+        let view = |slot| {
+            let mut flip = false;
+            let mut offset = 0u32;
+            let root = self.forest.follow(slot, |h| {
+                let k = p.residue64(h.offset);
+                offset = if flip {
+                    offset.wrapping_sub(k)
+                } else {
+                    offset.wrapping_add(k)
+                };
+                flip ^= h.reflected;
+            });
+            (root, flip, offset)
+        };
+        let (r, a, left) = view(i);
+        let (s, b, right) = view(j);
+        if r != s {
+            return None;
+        }
+        let shift = if a != b {
+            right.wrapping_add(left)
+        } else {
+            right.wrapping_sub(left)
+        };
+        Some((a != b, shift & 63))
     }
 
     // If z=k*x and z=f(r) for a signed unit-affine view, then
@@ -565,6 +602,35 @@ impl Projection {
             }
         }
         Ok(answer)
+    }
+}
+
+#[test]
+fn reduced_links_agree_with_exact_views() {
+    let p = &mut Pool::new();
+    let mut q = Projection::default();
+    let huge = p.integer(&format!("-1{}7", "0".repeat(100)));
+    // Two reflected paths and a separate component. Both orientations
+    // and every endpoint pair must agree with the full integer views.
+    for (x, h, y) in [
+        (0, View::reflection(huge), 1),
+        (2, View::translation(Word::small(3)), 3),
+        (1, View::reflection(Word::small(5)), 3),
+        (4, View::translation(huge), 5),
+    ] {
+        q.forest.relate(p, x, h, y).unwrap();
+    }
+    for x in 0..6 {
+        for y in 0..6 {
+            let (a, f) = q.forest.find(p, x);
+            let (b, g) = q.forest.find(p, y);
+            let expected = (a == b).then(|| {
+                let inverse = f.inverse(p);
+                let h = g.compose(p, inverse);
+                (h.reflected, p.residue64(h.offset))
+            });
+            assert_eq!(q.residue_link(p, x, y), expected);
+        }
     }
 }
 

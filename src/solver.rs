@@ -1728,9 +1728,6 @@ impl State {
                 return Step::Done;
             }
         }
-        if !masks.is_empty() && !self.residue_support(p, masks, &c.equations) {
-            return Step::Fail;
-        }
         // Intersect any selected window in place. Hold a newly
         // discovered one behind every existing suspension rule.
         let mut alternate = None;
@@ -1741,6 +1738,9 @@ impl State {
                 return Step::Fail;
             };
             if !decoded {
+                if !masks.is_empty() && !self.residue_support(p, masks, &c.equations, joined) {
+                    return Step::Fail;
+                }
                 match joined.forced_product(self, p, &c.bounds, &c.equations) {
                     Err(()) => return Step::Fail,
                     Ok(Some((id, value))) => {

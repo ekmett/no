@@ -2416,7 +2416,21 @@ squares for `X*X`. Even a full mask takes at most 64 pairs. Equal bounds
 alone cannot justify this rule. If `X` and `Y` both range from 0 to 1,
 `X+Y` can be 1 while `X+X` is always even.
 
-If multiplication of distinct wires would inspect more than 64 residue pairs,
+During plain DFS, two different free inputs can also share a root
+in the [current signed affine forest](src/affine.rs). For example,
+`Y=63−X` makes `X*Y` even. So does `Y=X+1`. With `X,Y,Z` all in
+`[0,63]`, either link rules out `X*Y=2*Z+1` before branching.
+Removing the link admits 140 original tuples.
+
+When `Y=c±X`, the solver pulls the right mask back through the link
+and visits at most 64 matched pairs. In the existing forward pass,
+each equation with two distinct free inputs uses at most two forest
+lookups and two paths to their roots. Union by size bounds each path
+by the logarithm of the number of registered wires. Each edge needs
+only the sign and low six bits of its offset. The test adds no new
+passes or permanent facts. The decoder still sees the original choices.
+
+If multiplication of independent wires would inspect more than 64 residue pairs,
 [fold each mask](formal/MaskFold.lean) onto half the period and count
 again. Even two full masks fit at period eight. Multiply the remaining
 classes and repeat that result across the original period. For example,

@@ -66,6 +66,67 @@ theorem through_comp (g h : View) (w : BitVec 64) :
     (by rw [eq,← through_bit,← through_bit])
   simpa only [show ((i : Int)%64).toNat = i by omega] using same
 
+-- In the DFS pass, two signed views of the same root pair each
+-- supported left bit with at most one right bit. These are signed
+-- equations before any clipping to natural intervals.
+namespace Linked
+
+def relative (f g : View) : View :=
+  let flip := f.reflected != g.reflected
+  ⟨flip,if flip then g.offset + f.offset else g.offset - f.offset⟩
+
+theorem related (f g : View) (t : Int) :
+    (relative f g).eval (f.eval t) = g.eval t := by
+  cases x : f.reflected <;> cases y : g.reflected <;>
+    simp [relative,View.eval,x,y] <;> omega
+
+def evalOp : Op → Int → Int → Int
+  | .add => (· + ·)
+  | .sub => (· - ·)
+  | .mul => (· * ·)
+
+def image (op : Op) (h : View) (x y : BitVec 64) : List Nat :=
+  let input := x &&& through h.inverse y
+  ((List.range 64).filter (fun r => input.getLsbD r)).map fun (r : Nat) =>
+    (evalOp op r (h.eval r) % 64).toNat
+
+theorem bounded (op : Op) (h : View) (x y : BitVec 64) :
+    (image op h x y).length ≤ 64 := by
+  rw [image,List.length_map]
+  exact Nat.le_trans (List.length_filter_le ..) (by simp)
+
+private theorem low (op : Op) (h : View) (x : Int) :
+    let r : Int := (x % 64).toNat
+    evalOp op r (h.eval r) % 64 = evalOp op x (h.eval x) % 64 := by
+  intro r
+  have left : r%64 = x%64 := by dsimp [r];omega
+  have right : h.eval r % 64 = h.eval x % 64 := by
+    dsimp [r,View.eval]
+    split <;> omega
+  cases op with
+  | add => simp only [evalOp]; rw [Int.add_emod,left,right,←Int.add_emod]
+  | sub => simp only [evalOp]; rw [Int.sub_emod,left,right,←Int.sub_emod]
+  | mul => simp only [evalOp]; rw [Int.mul_emod,left,right,←Int.mul_emod]
+
+theorem survives {t : Int} {x y : BitVec 64} {f g : View}
+    (left : x.getLsbD (f.eval t % 64).toNat)
+    (right : y.getLsbD (g.eval t % 64).toNat) (op : Op) :
+    (evalOp op (f.eval t) (g.eval t) % 64).toNat ∈ image op (relative f g) x y := by
+  have back : (relative f g).inverse.inverse.eval (f.eval t) = g.eval t := by
+    rw [View.inv_eq]
+    exact ((View.inv_eq ..).mpr (related f g t).symm).symm
+  refine List.mem_map.mpr ⟨(f.eval t % 64).toNat,?_,?_⟩
+  · apply List.mem_filter.mpr
+    refine ⟨List.mem_range.mpr (by omega),?_⟩
+    rw [BitVec.getLsbD_and,through_bit,back,left,right]
+    rfl
+  · rw [low,related]
+
+end Linked
+
+#print axioms Linked.survives
+#print axioms Linked.bounded
+
 -- A negative upper end gives an empty interval. Truncating both
 -- ends to zero would admit a spurious value.
 def span (g : View) (i : Interval) : Interval :=
