@@ -1,4 +1,4 @@
-import AnswerSupport
+import SplitSupport
 import Grouped
 import OrderedDefinitions
 
@@ -559,6 +559,19 @@ theorem output {source rows} (ok : lines source = some rows) :
   return p.keys.all fun key =>
     let group := preimages d rows key
     group.length == (key.headD 0).toNat + 1
+
+-- Different branches may complete the same visible tuple. Each
+-- accepted row can be recovered from its original private coordinates.
+#guard Id.run do
+  let some d := Application.parse (
+    "p : int -> int -> int -> type = a b c => not (ne a 0) & " ++
+    "not (ne b 96) & not (ne c 9). %query p (sub (int_mul X Y) T) " ++
+    "(sub (int_mul 5 X) T) (int_mul Y Y).") | return false
+  let some rows := computed d | return false
+  let key := [0,96,9]
+  let left := key ++ [12,-3,-36]
+  let right := key ++ [48,3,144]
+  return (preimages d rows key).Perm [left,right]
 
 #print axioms display_eq
 #print axioms support_exact

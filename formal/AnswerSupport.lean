@@ -1,6 +1,7 @@
 import SignedQuery
 import ShiftedSecants
 import QuadraticSweep
+import BoundaryChoice
 
 /- Enumerate the decoded scalar statement directly, without consulting
    a search path, a proposed answer or an arithmetic plan. -/
@@ -930,10 +931,10 @@ private def count : List (Nat × Int × Int) → Nat
   | (_,l,h) :: bs => (h+1-l).toNat * count bs
 
 -- A zero-width axis cannot hide an oversized remaining product.
-private theorem prefix_bound (shown rest : List (Nat × Int × Int)) (n : Nat)
-    (ok : (shown ++ rest).foldl charge n ≤ 65536) : n * count shown ≤ 65536 := by
-  have before (bs : List (Nat × Int × Int)) (m : Nat) (pass : bs.foldl charge m ≤ 65536) :
-      m ≤ 65536 := by
+private theorem prefix_bound (shown rest : List (Nat × Int × Int)) (n : Nat) {cap : Nat} (limit : cap ≤ 65536)
+    (ok : (shown ++ rest).foldl charge n ≤ cap) : n * count shown ≤ cap := by
+  have before (bs : List (Nat × Int × Int)) (m : Nat) (pass : bs.foldl charge m ≤ cap) :
+      m ≤ cap := by
     induction bs generalizing m with
     | nil => exact pass
     | cons b bs ih =>
@@ -944,7 +945,7 @@ private theorem prefix_bound (shown rest : List (Nat × Int × Int)) (n : Nat)
   induction shown generalizing n with
   | nil => simpa [count] using before rest n ok
   | cons b bs ih =>
-    have h : charge n b ≤ 65536 := before (bs ++ rest) _ ok
+    have h : charge n b ≤ cap := before (bs ++ rest) _ ok
     have le : n * (b.2.2+1-b.2.1).toNat ≤ charge n b := by
       have upper := Nat.mul_le_mul_left n (Nat.le_max_right 1 (b.2.2+1-b.2.1).toNat)
       unfold charge at h ⊢
@@ -1193,7 +1194,7 @@ theorem rank_bound {q mask allow p} (ok : visible q mask allow = some p) :
     q.args.size * p.size ≤ 65536 := by
   simp [visible,Option.bind_eq_some_iff,guard] at ok
   obtain ⟨_,shown,_,rest,_,bound,rfl⟩ := ok
-  exact prefix_bound shown rest _ (of_decide_eq_true bound)
+  exact prefix_bound shown rest _ (Nat.le_refl _) (of_decide_eq_true bound)
 
 theorem rank_unique {q mask allow p i j key} (ok : visible q mask allow = some p)
     (a : p.key? i = some key) (b : p.key? j = some key) : i = j := by
@@ -1239,36 +1240,91 @@ theorem rank_exact {q mask allow p key} (ok : visible q mask allow = some p) :
   return closed.key? 0 == some [] && !closed.accepts [] && empty.size == 0 &&
     (empty.key? 0).isNone && singleton.key? 0 == some [0] && !singleton.accepts [0]
 
--- Sample only the original representatives selected by mask. All
--- occurrences still contribute their affine restrictions to each box.
--- The remaining positions are placeholders for a deterministic map.
-def independent (q : Query) (mask : List Bool) : Option (List (List Int)) := do
-  let cs := layout q
-  let boxes ← (roots (select mask cs)).mapM (box cs)
-  guard (fits q boxes)
-  return (product boxes).map (restore cs ∘ values)
+-- The ordinary grid and its possible split coordinates share a layout.
+-- A fallback reads the same representatives and compressed positions,
+-- keeping the selected argument's own original slot and signed view.
+inductive Grid where
+  | ready (cost : Nat) (seeds : List (List Int))
+  | wide (options : List Boundary)
 
-theorem independent_ok {q mask rows} (ok : independent q mask = some rows) :
-    (rows.map (select mask)).Nodup ∧ q.args.size * rows.length ≤ 65536 ∧
+private def boundary (cs : List Column) (mask : List Bool) (entry : Column × Nat) :
+    Option Boundary := do
+  let (c,i) := entry
+  guard (mask[i]? = some true)
+  let (_,low,high) ← box cs c.root
+  guard (low < high)
+  return ⟨i,(high+1-low).toNat,fun j => c.value (low+j)⟩
+
+private def rectangle (cs : List Column) (mask : List Bool) (width budget : Nat) :
+    Option (Nat × List (List Int)) := do
+  let boxes ← (roots (select mask cs)).mapM (box cs)
+  let cost := boxes.foldl charge width
+  guard (cost ≤ budget ∧ cost ≤ 65536)
+  return (cost,(product boxes).map (restore cs ∘ values))
+
+def grid (q : Query) (mask : List Bool) (budget : Nat) : Grid :=
+  let cs := layout q
+  match rectangle cs mask q.args.size budget with
+  | some (cost,seeds) => .ready cost seeds
+  | none => .wide (cs.zipIdx.filterMap (boundary cs mask))
+
+def Boundary.choices (b : Boundary) := (List.range b.width).map b.value
+
+theorem grid_wide {q mask budget bs b} (hit : grid q mask budget = .wide bs) (mem : b ∈ bs) :
+    mask[b.slot]? = some true ∧ b.choices.Nodup ∧
+    ∀ a, Statement q a → a[b.slot]?.getD 0 ∈ b.choices := by
+  simp only [grid] at hit
+  split at hit <;> try contradiction
+  cases hit
+  obtain ⟨⟨c,i⟩,pinned,got⟩ := List.mem_filterMap.mp mem
+  have pos : (layout q)[i]? = some c := List.mem_zipIdx_iff_getElem?.mp pinned
+  simp [boundary,guard,Option.bind_eq_some_iff] at got
+  obtain ⟨keep,_,l,h,found,_,rfl⟩ := got
+  refine ⟨keep,?_,?_⟩
+  · simp only [Boundary.choices,List.Nodup,List.pairwise_map]
+    apply List.nodup_range.imp
+    intro j k different same
+    have eq := congrArg c.index same
+    simp only [Column.roundtrip] at eq
+    omega
+  · intro a stmt
+    obtain ⟨r,eq,valid⟩ := layout_ok stmt
+    have atSlot := congrArg (fun xs => xs[i]?) eq
+    simp [restore,pos] at atSlot
+    have bounds := box_ok valid found
+    obtain ⟨_,low,high⟩ := bounds
+    dsimp only at low high
+    simp only [Boundary.choices,List.mem_map]
+    refine ⟨(r c.root-l).toNat,List.mem_range.mpr (by omega),?_⟩
+    rw [show l + ((r c.root-l).toNat : Int) = r c.root by omega,← atSlot]
+    rfl
+
+theorem grid_ready {q mask budget cost rows}
+    (hit : grid q mask budget = .ready cost rows) :
+    (rows.map (select mask)).Nodup ∧ cost ≤ budget ∧ q.args.size * rows.length ≤ cost ∧
     ∀ row : List Int, Statement q row.toArray →
       ∃ seed ∈ rows, seed.length = row.length ∧ select mask seed = select mask row := by
-  simp [independent,Option.bind_eq_some_iff,guard] at ok
-  obtain ⟨boxes,found,fit,rfl⟩ := ok
-  have restore_mask : restore (select mask (layout q)) ∘ values =
-      select mask ∘ (restore (layout q) ∘ values) := by
-    funext r
-    exact selected _ _ _
-  refine ⟨by rw [List.map_map,← restore_mask]; exact restore_distinct found,?_,?_⟩
-  · rw [List.length_map,count_eq]
-    exact prefix_bound boxes [] _ (by simpa [fits] using fit)
-  intro row stmt
-  obtain ⟨r,eq,allows⟩ := layout_ok stmt
-  have cover := restore_mem found allows
-  rw [restore_mask,← List.map_map,selected,eq,List.toList_toArray] at cover
-  obtain ⟨seed,mem,hit⟩ := List.mem_map.mp cover
-  refine ⟨seed,mem,?_,hit⟩
-  obtain ⟨s,_,rfl⟩ := List.mem_map.mp mem
-  simp [restore,layout_length,stmt.1]
+  simp only [grid] at hit
+  split at hit <;> try contradiction
+  next n seeds got =>
+    cases hit
+    simp [rectangle,Option.bind_eq_some_iff,guard] at got
+    obtain ⟨boxes,found,⟨fits,safe⟩,rfl,rfl⟩ := got
+    have restore_mask : restore (select mask (layout q)) ∘ values =
+        select mask ∘ (restore (layout q) ∘ values) := by
+      funext r
+      exact selected _ _ _
+    refine ⟨by rw [List.map_map,← restore_mask]; exact restore_distinct found,fits,?_,?_⟩
+    · rw [List.length_map,count_eq]
+      exact prefix_bound boxes [] _ safe (by simp)
+    intro row stmt
+    obtain ⟨r,eq,allows⟩ := layout_ok stmt
+    have cover := restore_mem found allows
+    rw [restore_mask,← List.map_map,selected,eq,List.toList_toArray] at cover
+    obtain ⟨seed,mem,hit⟩ := List.mem_map.mp cover
+    refine ⟨seed,mem,?_,hit⟩
+    obtain ⟨s,_,rfl⟩ := List.mem_map.mp mem
+    simp [restore,layout_length,stmt.1]
 
 def Projection.index (ks : Array (List Int)) (witness : List Int → Option (List Int)) :
     Projection :=
@@ -1282,7 +1338,8 @@ def Projection.index (ks : Array (List Int)) (witness : List Int → Option (Lis
     simp only [Projection.keys,Projection.index,List.length_map,List.length_range] at h
     simp [Projection.keys,Projection.index,h]
 
-#print axioms independent_ok
+#print axioms grid_ready
+#print axioms grid_wide
 #print axioms Projection.keys_index
 #print axioms perm_of_cover
 #print axioms Projection.key_eq

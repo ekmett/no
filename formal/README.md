@@ -1755,8 +1755,24 @@ census, even if an earlier candidate succeeded. This limits growth
 through repeated squaring even for a single row. No value is rounded
 or clipped in the original statement check.
 
+If the independent box still fails, the checker can
+[split one original input](SplitSupport.lean) and retry the interval
+analysis separately at each of its values. For example, with
+`1 < y < 5`, `xy = t` and `5x = t + 6000030`, the scale of the first
+product has three possibilities. Pinning each value makes the difference
+`(5−y)x = 6000030` available in that branch.
+
+The [choice](BoundaryChoice.lean) uses the incidence of original
+arguments, independently of which representative the affine forest
+selected. It prefers an input that makes an entire operand of a mixed
+product constant. A small unrelated interval therefore need not take
+priority. `choose_slot` proves that permuting the candidate list leaves
+the selected argument position unchanged. Each branch constrains that
+same position in the full source row. Different values cannot duplicate
+a private row, though their visible keys can coincide.
+
 Each independent class, including every hidden input, needs finite
-endpoints after transport.
+endpoints after transport in each branch.
 To limit growth under repeated squaring, the analysis forgets derived
 expression endpoints of magnitude at least `10^320`, the product scale
 of two maximum-length literals.
@@ -1774,8 +1790,16 @@ completions. The checker evaluates each computed field from the inputs
 before checking the original statement. The budget is 65,536 cells counting the complete tuple
 length times the product of independent class widths. Each width counts
 at least one so that an empty class cannot mask an excessive independent
-class. Missing input bounds and excess work cause the command to reject
-the source.
+class.
+
+A split shares that single budget. Setup charges the argument cells,
+one per comparison, each operand node and one extra visit per argument
+reference. It also charges one cell per query. Each branch adds its
+pin during setup and pays for its entire box before any rows are
+discarded. `split_ok` bounds setup and the retained input rows together.
+If a branch lacks a bound or the combined charge exceeds the budget,
+the checker declines the entire census. Successful unsplit boxes keep
+their original ranks and charges.
 
 For example, if `X+Y` and `Y+Z` are natural and both below 20, the
 input box contains at most `20³` triples. Each candidate has five cells,

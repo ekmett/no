@@ -444,6 +444,37 @@ with tempfile.TemporaryDirectory() as tmp:
     src.write_text(cycle.format(10**100))
     run(lean, "--answer-support", src, reject=True)
 
+    # Y fixes the scale in x*Y. The disconnected two-value d and the
+    # repeated Y position cannot stand in for the product incidence.
+    split = ("p : int -> int -> int -> int -> int -> type = d t x y z => "
+             "lt (-1) d & lt d 2 & lt 1 y & lt y 5 & not (ne (int_mul x z) t) & "
+             "not (ne (int_mul 5 x) (int_add t 6000030)). %query p _ _ _ Y Y.")
+    src.write_text(split)
+    assert compare(src) == [f"p {d} {x*y} {x} {y} {y}" for d in (0, 1)
+                            for y in (2, 3, 4) for x in [6000030//(5-y)]]
+    # Only Y = 4 gives an integral x. Empty slices do not erase it.
+    src.write_text(split.replace("6000030", "5"))
+    assert compare(src) == ["p 0 20 5 4 4", "p 1 20 5 4 4"]
+    # One unbounded slice blocks the whole census. So does a set of
+    # individually small slices whose combined cell count is too high.
+    src.write_text(split.replace("6000030", "0").replace("int_mul 5", "int_mul 2"))
+    run(lean, "--answer-support", src, reject=True)
+    src.write_text(split.replace("lt d 2", "lt d 5000"))
+    run(lean, "--answer-support", src, reject=True)
+
+    # The two compressed roots have one key but different private
+    # rows. The first witness fits in eight bits and the second does not.
+    for b, m, k in [(3, 5, 96), (2**120, 2**120+1, 2**121+1)]:
+        src.write_text("p : int -> int -> int -> type = a b c => not (ne a 0) & "
+                       f"not (ne b {k}) & not (ne c {b*b}). %query p (sub (int_mul X Y) T) "
+                       f"(sub (int_mul {m} X) T) (int_mul Y Y).")
+        witnesses = [(x, y, x*y) for y in (-b, b) for x in [k//(m-y)]]
+        compare(src, {f"p 0 {k} {b*b}": witnesses})
+        if b == 3:
+            record(8, (0, k, b*b, *witnesses[0]))
+            record(8, (0, k, b*b, *witnesses[1]), reject=True)
+            record(16, (0, k, b*b, *witnesses[1]))
+
     # A single displayed tuple can still have unbounded or excessive
     # hidden support. Neither case justifies reporting an empty set.
     for expression in ("int_mul X 0", "int_add X Y"):
