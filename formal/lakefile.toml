@@ -545,6 +545,8 @@ roots = [
   "WeightedTable",
   "WeightedDraw",
   "BitTape",
+  "DyadicExposure",
+  "RangeBound",
   "LivePrefix",
   "SlotBits",
   "AnswerKey",

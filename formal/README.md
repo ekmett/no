@@ -3548,6 +3548,20 @@ A checked failure occupies its own interval. Pending work contributes
 no completed interval. The checker uses endpoints only. The grid of
 individual cells is a counting specification.
 
+[DyadicExposure.lean](DyadicExposure.lean) accepts each endpoint at
+its own precision. The upper endpoint 1 uses the range coder's sentinel.
+The longest endpoint supplies a common scale. Finer precision multiplies
+all cell counts by one power of two and preserves the table and every
+private cursor. A proper prefix of a complete traversal cannot release
+an answer, even if it already contains every successful proof.
+
+[RangeBound.lean](RangeBound.lean) follows the emitted prefix, deferred
+complement bits, upper carry and removal of trailing zeros in
+[`Range::bound`](../src/range.rs). Its `mass` theorem identifies the
+displayed interval width at any sufficient precision with the local
+width divided by `2^(32 + emitted + deferred)`. The premise is a
+nonempty 32-bit local interval and the already emitted bits.
+
 Under a uniform choice among live cells, `live_mass` counts the tickets
 for any selected outcome. Removing one terminal interval consumes its
 entire width, even if another interval yields the same proof. Splitting
@@ -3573,10 +3587,10 @@ deck and the same keys for every slot transcript. Under independent
 uniform public slots, each remaining key has conditional probability
 `1/k` when `k` remain. The first retained proof may change.
 
-The premises are normalized terminal observations and a supplied
+The premises are terminal observations and a supplied
 map from proof payloads to original rows. These results do not
-authenticate evidence bytes, derive interval endpoints from the
-Rust scheduler or justify treating a timeout as a terminal failure.
+authenticate evidence bytes, derive the range state from Rust
+choice scheduling or justify treating a timeout as a terminal failure.
 
 #### Ranking independent scalar fields
 

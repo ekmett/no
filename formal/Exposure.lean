@@ -323,4 +323,53 @@ theorem live_mass (ok : closed depth (spent ++ rest)) (pick : Option α → Bool
 #print axioms reordered
 #print axioms refined
 #print axioms split_totals
+-- Raising the common precision preserves the path itself. It changes
+-- the number of grid cells represented by each endpoint and width.
+def Path.scale (k : Nat) (p : Path α) : Path α :=
+  ⟨p.lo * 2^k,p.hi * 2^k,p.answer⟩
+
+theorem scale_width (k) (p : Path α) :
+    (p.scale k).width = p.width * 2^k := (Nat.sub_mul ..).symm
+
+private theorem scaled_walk (lo hi : Nat) (xs : List (Path α)) (k) :
+    walk (lo * 2^k) (xs.map (Path.scale k)) = some (hi * 2^k) ↔ walk lo xs = some hi := by
+  have pos : 0 < 2^k := Nat.pow_pos (by decide)
+  have same {a b : Nat} : a * 2^k = b * 2^k ↔ a = b :=
+    ⟨Nat.mul_right_cancel pos,fun h => h ▸ rfl⟩
+  induction xs generalizing lo with
+  | nil => simp [walk,same]
+  | cons x xs ih =>
+    rw [List.map_cons,walk,walk]
+    simp only [Path.scale,same,Nat.mul_lt_mul_right pos]
+    split
+    · exact ih _
+    · simp
+
+theorem scale_closed (d k) (xs : List (Path α)) :
+    closed (d+k) (xs.map (Path.scale k)) = closed d xs := by
+  have orderEq : ordered (xs.map (Path.scale k)) = (ordered xs).map (Path.scale k) := by
+    symm
+    apply List.map_mergeSort
+    intro a _ b _
+    have pos : 0 < 2^k := Nat.pow_pos (by decide)
+    simp only [Path.scale,decide_eq_decide]
+    exact ⟨Nat.mul_le_mul_right _,fun h => Nat.le_of_mul_le_mul_right h pos⟩
+  apply Bool.eq_iff_iff.mpr
+  simp only [closed,orderEq,beq_iff_eq,Nat.pow_add]
+  simpa only [Nat.zero_mul] using scaled_walk 0 (2^d) (ordered xs) k
+
+theorem scale_tally (pick : Option α → Bool) (xs : List (Path α)) (k) :
+    count pick (xs.map (Path.scale k)) = count pick xs ∧
+      mass pick (xs.map (Path.scale k)) = mass pick xs * 2^k := by
+  induction xs with
+  | nil => simp [count,mass]
+  | cons p ps ih =>
+    unfold count mass at ih ⊢
+    have same : (p.scale k).answer = p.answer := rfl
+    simp only [List.map_cons,List.sum_cons,List.countP_cons,same,scale_width,Nat.add_mul,
+      ih.1,ih.2]
+    cases pick p.answer <;> simp
+
+#print axioms scale_closed
+#print axioms scale_tally
 end No.Exposure

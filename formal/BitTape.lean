@@ -337,7 +337,7 @@ theorem digit_eq (word : UInt64) {i : Nat} (small : i < 64) :
   change (word.toNat / 2^i &&& 1 = 1) ↔ _
   rw [Nat.and_one_is_mod]
 
-private theorem start_value (bs : List Bool) (v : Nat) :
+theorem start_value (bs : List Bool) (v : Nat) :
     bs.foldl push v = v * 2^bs.length + number bs := by
   induction bs generalizing v with
   | nil => simp [number]
