@@ -52,6 +52,9 @@ pub enum Term {
     // A checked scalar declaration can be reduced once the projection
     // trial has ended. Pending obligations have no usable projection.
     Scalar(Id),
+    // A named LF field is also a structural value when it is opaque.
+    // Keep its declaration until LF projection has finished rewinding.
+    Atom(Id, String),
     Pending,
     Nil(ListIndex),
     Cons(ListIndex, Id, Id),
@@ -68,6 +71,7 @@ impl Term {
             Self::Nil(t) => Self::Nil(t.map(|i| i + off)),
             Self::Num(v) | Self::Integer(v) => Self::Num(*v),
             Self::Scalar(id) => Self::Scalar(*id),
+            Self::Atom(id, name) => Self::Atom(*id, name.clone()),
             Self::Pending => Self::Pending,
             Self::Link(i) => Self::Link(i + off),
             Self::Define(x, e) => Self::Define(x + off, e + off),
@@ -124,7 +128,7 @@ pub struct Clause {
     pub spine: Vec<Argument>,
     pub name: String,
     pub head: Vec<Id>,
-    // Sorted closed scalar head occurrences. Preserve their syntax in nodes.
+    // Sorted field occurrences in both heads and premises.
     pub indices: Vec<(Id, HeadIndex)>,
     pub body: Vec<Id>,
     pub nodes: Vec<Term>,
@@ -279,6 +283,7 @@ pub fn negated_conjunction(
 // A named pi introduces a parameter, an arrow introduces a premise.
 #[derive(Default)]
 struct Frame<'a> {
+    checked: bool,
     vars: HashMap<String, Id>,
     binders: Vec<Option<Id>>,
     nodes: Vec<Term>,
@@ -402,6 +407,11 @@ impl Frame<'_> {
         let variable = match k.node(t) {
             Node::Num(n) if args.is_empty() => return Some(self.put(Term::Num(n))),
             Node::Integer(n) if args.is_empty() => return Some(self.put(Term::Integer(n))),
+            Node::Const
+                if self.checked && args.is_empty() && k.constant_type(t) != crate::lf::TYPE =>
+            {
+                return Some(self.put(Term::Atom(t, k.spelling(t)?.to_owned())));
+            }
             Node::Var(i) => self.binders[self.binders.len() - 1 - i]?,
             _ => {
                 let s = k.spelling(t)?;
@@ -526,7 +536,10 @@ impl Program {
         typed: bool,
     ) -> Result<bool, String> {
         let mut spine = Vec::new();
-        let mut f = Frame::default();
+        let mut f = Frame {
+            checked: typed,
+            ..Frame::default()
+        };
         let mut body = Vec::new();
         let mut guards = Vec::new();
         let mut partial = false;

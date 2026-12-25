@@ -140,6 +140,23 @@ with tempfile.TemporaryDirectory() as directory:
     assert sorted(answers)==["p 1","p 2"]
     assert masses=={"p 1":(4,Fraction(3,4)),"p 2":(1,Fraction(1,8))}
     assert failed==(1,Fraction(1,8))
+    # Closed aliases inside a list must agree with their values in either
+    # a premise or a fact. Two matching facts give one key with two paths.
+    for ty,x,y,lit,bad in (("nat","3","add 2 1","3","4"),
+                            ("int","-0","sub 3 3","(-0)","(of_nat 1)")):
+        sig=(f"%use lists. i : {ty} = {x}. j : {ty} = {y}. hidden : {ty}. "
+             f"q : list {ty} -> type. a : q [{lit}]. b : q [j]. "
+             f"c : q [{bad}]. d : q [hidden]. p : nat -> type. ok : p 0. ")
+        for arg in (f"[{lit}]",f"(cons {{{ty}}} i (nil {{{ty}}}))"):
+            nested=sig+f"via : q {arg} -> p 1. %query all p _."
+            assert Counter(run(nested))==Counter({"p 0":1,"p 1":2})
+            selected,counts,rejected=classes(nested)
+            assert sorted(selected)==["p 0","p 1"]
+            assert counts=={"p 0":(1,Fraction(1,2)),"p 1":(2,Fraction(1,4))}
+            assert rejected==(2,Fraction(1,4))
+        pending=sig+"later : q [i] -> not (ne hidden hidden) -> p 1. "
+        assert "unresolved" in run(pending+"%query all p _.","--draw-answers",error=True)
+        assert run(pending+"%query all p 0.","--draw-answers")==["p 0"]
     # A negative arithmetic premise contributes a real clause choice.
     # False comparisons retain their failure mass, independently of replay.
     guarded=scalar(["a : p 1.", "b : not (lt 1 0) -> p 2.",

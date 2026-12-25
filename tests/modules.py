@@ -86,6 +86,38 @@ with tempfile.TemporaryDirectory() as path:
     run(active+"%query p 20.","--verify-proof",cert)
     cert.write_text("%import Missing. "+answer)
     run(rel,"--verify-proof",cert,reject="expected '%check'")
+    # A public fact can carry a private scalar inside a constructor.
+    # Matching the scalar grants no permission to use its private name.
+    put("Keys","secret : nat = add 3 4.")
+    put("Boxes","%import Keys. box : type. wrap : nat -> box. q : box -> type. "
+        "fact : q (wrap Keys::secret). p : nat -> type. ok : p 0. via : q (wrap 7) -> p 1.")
+    active="%import Boxes. %open Boxes. "
+    all_keys=active+"%query all p _."
+    assert sorted(run(all_keys,"--draw-answers").splitlines())==["Boxes::p 0","Boxes::p 1"]
+    pinned=active+"%query p 1."
+    cert.write_text(run(pinned,"--proof"))
+    run(pinned,"--verify-proof",cert)
+    run(active+"%query p Keys::secret.",reject="unknown LF name Keys::secret")
+    put("Keys","secret : nat = 8.")
+    run(pinned,"--verify-proof",cert,reject="type mismatch")
+    assert run(all_keys,"--draw-answers").splitlines()==["Boxes::p 0"]
+    # A nested caller alias adds a graph dependency of its own.
+    put("Keys","secret : nat = 7.")
+    put("Aliases","n : nat = 7.")
+    scoped=active+"%import Aliases. "
+    qualified=scoped+"%query Boxes::q (Boxes::wrap Aliases::n)."
+    opened=scoped+"%open Aliases. %query q (wrap n)."
+    cert.write_text(run(qualified,"--proof"))
+    graph=run(qualified,"--compile-proof",cert)
+    cert.write_text(run(opened,"--proof"))
+    assert run(opened,"--compile-proof",cert)==graph
+    run(scoped+"%query q (wrap Keys::secret).",reject="unknown LF name Keys::secret")
+    put("Aliases","n : nat = add 3 4.")
+    run(opened,"--verify-proof",cert)
+    cert.write_text(graph)
+    run(opened,"--verify-proof",cert,reject="mismatched")
+    put("Aliases","n : int = 7.")
+    run(qualified,reject="nat")
     put("One","%import Two.")
     put("Two","%import One.")
     run("%import One.",reject="import cycle")

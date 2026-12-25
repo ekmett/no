@@ -206,6 +206,12 @@ with tempfile.TemporaryDirectory() as tmp:
         source.write_text(whole + f"%query p [{value}].")
         compile_proof(source, run(no, "--proof", source))
         verify(source, "%check natural : p {many nat} [0].", reject=True)
+    # Nested names use the same one-way widening rule as direct indices.
+    source.write_text(whole + "item : int = sub 5 5. %query p [item].")
+    compile_proof(source, run(no, "--proof", source))
+    verify(source, "%check natural : p {many nat} [0].", reject=True)
+    source.write_text(whole + "item : nat = 0. %query all p [item].")
+    assert len(run(no, source).splitlines()) == 2
     # The type aliases convert for matching. Flattening this tail would
     # lose the explicit caller argument when the proof is read back.
     source.write_text(many + "n : type = nat. p : many (many nat) -> type. z : p [[0], [1]]. "

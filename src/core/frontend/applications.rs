@@ -386,13 +386,14 @@ impl Projection<'_, '_> {
         while let Some(task) = pending.pop() {
             let (slot, i, ty) = match task {
                 Enter(slot, expected, lists, parent) => {
-                    // Explicitly signed literals (including -0) and
-                    // computed values both restrict an inferred type.
+                    // A named scalar can constrain a selected type just
+                    // like a signed literal or a computed expression.
                     let node = &self.frame.nodes[slot];
                     let scalar = match node {
                         Term::Integer(_) => true,
                         Term::Call(name, args) => {
-                            crate::anf::arithmetic(name, args.len()).is_some()
+                            args.is_empty()
+                                || crate::anf::arithmetic(name, args.len()).is_some()
                                 || matches!(
                                     (name.as_str(), args.len()),
                                     ("add" | "mul", 2) | ("of_nat", 1)

@@ -84,15 +84,29 @@ impl Program {
         });
         let mut known = HashMap::new();
         for c in &mut self.clauses {
-            let Some(label) = c.constructor.as_deref() else {
+            if c.constructor.is_none() {
                 continue;
-            };
+            }
             // These slots carry the declaration IDs of operands in the
             // checked LF term. No name resolution takes place here.
             let mut pending = false;
-            for node in &mut c.nodes {
-                if let Term::Scalar(decl) = *node {
-                    *node = resolve(k, &mut known, decl)?.map_or(Term::Pending, Value::literal);
+            for (slot, node) in c.nodes.iter_mut().enumerate() {
+                match node {
+                    Term::Scalar(decl) => {
+                        *node =
+                            resolve(k, &mut known, *decl)?.map_or(Term::Pending, Value::literal);
+                    }
+                    Term::Atom(decl, name) => {
+                        if let Some(v) = resolve(k, &mut known, *decl)? {
+                            if !visible(name) {
+                                *node = v.literal();
+                                continue;
+                            }
+                            c.indices.push((slot, HeadIndex::Named(v.number)));
+                        }
+                        *node = Term::Call(std::mem::take(name), Vec::new());
+                    }
+                    _ => (),
                 }
                 pending |= matches!(node, Term::Pending);
             }
@@ -110,40 +124,6 @@ impl Program {
                     if args.iter().any(|&x| matches!(c.nodes[x], Term::Pending)) {
                         c.nodes[goal] = Term::Pending;
                     }
-                }
-            }
-            let bare = |&id: &Id| matches!(&c.nodes[id],Term::Call(_,args) if args.is_empty());
-            if !visible(label) || !c.head.iter().any(bare) {
-                continue;
-            }
-            let constructor = k.lookup(label)?;
-            let mut goal = k.constant_type(constructor);
-            while let Node::Pi(_, _, body, _) = k.node(goal) {
-                goal = body;
-            }
-            c.indices.clear();
-            for &slot in c.head.iter().rev() {
-                let Node::App(f, arg) = k.node(goal) else {
-                    return Err("missing checked index".into());
-                };
-                goal = f;
-                let Term::Call(name, args) = &c.nodes[slot] else {
-                    continue;
-                };
-                if !args.is_empty() {
-                    continue;
-                }
-                let decl = match k.node(arg) {
-                    Node::App(cast, x) if cast == k.of_nat => x,
-                    _ => arg,
-                };
-                if !matches!(k.node(decl), Node::Const) || k.spelling(decl) != Some(name.as_str()) {
-                    continue;
-                }
-                match (resolve(k, &mut known, decl)?, visible(name)) {
-                    (Some(v), true) => c.indices.push((slot, HeadIndex::Named(v.number))),
-                    (Some(v), false) => c.nodes[slot] = v.literal(),
-                    (None, _) => (),
                 }
             }
         }
@@ -252,14 +232,11 @@ impl Query {
         for (out, domain) in roots {
             natural.entry(out).or_default().insert(domain);
         }
-        // Direct indices and arithmetic operands use the same scalar
-        // interpretation. A bare query variable already appears in the goal.
-        if let Term::Call(_, args) = &self.nodes[self.root] {
-            for &arg in args {
-                let (id, _) = self.operand(arg);
-                if matches!(self.nodes[id], Term::Call(_, _)) {
-                    slots.insert(id);
-                }
+        // Constructor fields and arithmetic operands have the same
+        // scalar interpretation, including inside nested lists.
+        for (id, node) in self.nodes.iter().enumerate() {
+            if matches!(node, Term::Call(_, args) if args.is_empty()) {
+                slots.insert(id);
             }
         }
         for &g in self.setup.iter().rev() {
@@ -282,6 +259,7 @@ impl Query {
                 }
             }
         }
+        let mut known = HashMap::new();
         for id in slots {
             match &self.nodes[id] {
                 Term::Free => {
@@ -300,7 +278,12 @@ impl Query {
                     // Names have passed source scope resolution. An opaque
                     // declaration cannot turn into a witness slot.
                     if let Ok(decl) = k.lookup(name) {
-                        if let Some(value) = closed(k, decl)? {
+                        if let Some(value) = resolve(k, &mut known, decl)? {
+                            if value.signed {
+                                if let Some(domains) = natural.remove(&id) {
+                                    self.computed.signed.extend(domains);
+                                }
+                            }
                             self.computed.constants.insert(id, (decl, value));
                         }
                     }
