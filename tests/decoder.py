@@ -89,6 +89,23 @@ with tempfile.TemporaryDirectory() as directory:
     first="%rule bad : 1=2 -> pick 0. %rule good : pick 1. %query pick _."
     assert run(first,"--bits","0")==["0 [0/2, 1/2) no_answer"]
     assert run(first,"--bit-depth","1")==["1 [0b0.1, 0b1) pick 1"]
+    # Rigid constructor clashes can be skipped by DFS. Decoder addresses
+    # still include failed clauses, in source order.
+    colors = ("color : type. red : color. box : color -> color. "
+              "pick : color -> nat -> type. ")
+    hit = "ok : pick (box X) 1. %query all pick (box red) _."
+    miss = "bad : pick red 0. "
+    assert run(colors + miss + hit, "--bits", "0") == ["0 [0/2, 1/2) no_answer"]
+    assert run(colors + miss + hit, "--bits", "1") == ["1 [1/2, 2/2) pick (box red) 1"]
+    # A rigid clash should cost no more search steps than omitting that clause.
+    answer = ["pick (box red) 1"]
+    budget = next(str(n) for n in range(1, 100)
+                  if run(colors + hit, "--steps", str(n)) == answer)
+    assert run(colors + miss + hit, "--steps", budget) == answer
+    # A non-rigid head can reduce to the same value as a differently named one.
+    aliases = ("a : nat = 3. b : nat = add 1 2. p : nat -> type. q : nat -> type. "
+               "accept : p a. indirect : p b -> q 1. %query all q _.")
+    assert run(aliases) == ["q 1"]
     # A ground answer beyond the output limit must never be counted as
     # a failed or unresolved branch, including during a finite census.
     nested = "(f " * 128 + "1" + ")" * 128

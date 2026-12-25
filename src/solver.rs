@@ -869,6 +869,18 @@ impl State {
             for (j, &h) in clause.head.iter().enumerate() {
                 let v = self.get(args[j]);
                 match (&clause.nodes[h], &self.heap[v]) {
+                    // Unequal rigid constructors cannot unify. Keep the original
+                    // address space in decoder mode and wait for any per-clause
+                    // realignment before inspecting the caller's constructors.
+                    (Term::Call(f, _), Term::Call(g, _))
+                        if !decoded
+                            && self.plans.is_none()
+                            && f != g
+                            && program.rigid(f)
+                            && program.rigid(g) =>
+                    {
+                        fits = false
+                    }
                     (Term::Num(x) | Term::Integer(x), Term::Num(y)) if !x.same(*y) => fits = false,
                     (Term::Cons(..), Term::Nil(_))
                     | (Term::Nil(_), Term::Cons(..))
