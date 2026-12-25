@@ -146,6 +146,36 @@ with tempfile.TemporaryDirectory() as tmp:
         else:
             run(lean, "--answer-support", src, reject=True)
 
+    # A second defining equation still fixes y at x = z = 0.
+    # Both must hold at every other digit.
+    first = "not (ne (int_mul x y) z)"
+    second = "not (ne (int_mul (int_add x 1) y) (int_add z 2))"
+    bands = f"p : int -> int -> int -> type = x y z => {scaled} & {scaled.replace('x', 'z')}"
+    src.write_text(f"{bands} & {first} & {second}. %query p _ _ _.")
+    assert compare(src) == [f"p {argument(x)} 2 {argument(2*x)}"
+                            for x in roots if 2*x in roots]
+
+    # The 5 × 4369 primary candidates use 65,535 cells. Only the
+    # origin needs a second writer. An extra compatible equation at
+    # that same digit would require one more cell than is available.
+    edge = bands.replace("30", "16", 1).replace("30", str(2*(2185**2-1)))
+    extra = "not (ne (int_mul (int_mul 2 x) y) (int_mul 2 z))"
+    src.write_text(f"{edge} & {first} & {second}. %query p _ _ _.")
+    assert run(lean, "--answer-support", src) == [
+        f"p {argument(x)} 2 {argument(2*x)}" for x in range(-3, 2)]
+    src.write_text(f"{edge} & {first} & {extra} & {second}. %query p _ _ _.")
+    run(lean, "--answer-support", src, reject=True)
+
+    # At the origin y can take many values. The retry costs 49
+    # full rows per value, in addition to the 49 original rows.
+    retry = f"{bands} & {first} & lt (int_mul y y) {223**2} & ne {y3} 8"
+    src.write_text(retry + " & ne y 222. %query p _ _ _.")
+    assert run(lean, "--answer-support", src) == [
+        f"p {argument(x)} {argument(y)} {argument(x*y)}"
+        for x, y in product(roots, range(-222, 222)) if y**3 != 8 and x*y in roots]
+    src.write_text(retry + ". %query p _ _ _.")
+    run(lean, "--answer-support", src, reject=True)
+
     # The inversion leaves one answer. Charge the full box before
     # discounting the fractional candidates.
     for k in (16384, 16385):

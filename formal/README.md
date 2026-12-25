@@ -2987,16 +2987,29 @@ both operands of every source comparison, even after an earlier
 comparison failed. If an intermediate magnitude reaches the
 reconstruction limit, the entire attempt declines.
 
-When the coefficient depends on an earlier digit, the schedule
+[LateWriters.lean](LateWriters.lean) compiles the schedule once per
+set of seed addresses. `Program.run_ok` proves that a completed visit
+recovers any original witness agreeing on those addresses.
+`Program.run_paid` bounds the balance passed to the next visit.
+When a coefficient depends on an earlier digit, the schedule
 substitutes known reads into the chosen side of the equation.
 For example, `z = 5(xy − x) + x` supplies `y` after `x` and `z` are
 known. Each inversion requires a proved nonzero coefficient.
 At `x = 0` the right side becomes the constant zero. A different
 `z` rules out that choice immediately. When `z = 0`, the checker
 can still refute the choice with a source guard such as `x³ ≠ 0`
-whose operands are already known. A compatible constant with no such
-contradiction leaves the branch unresolved. The whole attempt then
-declines, even after earlier candidates succeeded.
+whose operands are already known.
+
+A compatible constant leaves the field undetermined. Another source
+equality with known inputs may supply it. For example, if `xy = z`
+and `(x+1)y = z+2`, the first equation is silent at `x = z = 0`,
+while the second forces `y = 2`. Each additional writer consumes one
+cell from the balance shared by all candidates. If the field has a
+deferred finite axis, the checker may instead retry the whole table
+using that axis and only the unspent balance. It keeps the first
+complete result. An ambiguous branch without a paid recovery declines
+the attempt. Neither an unsupported operation nor arithmetic overflow
+permits another attempt.
 
 `completeRows_ok` accepts any covering axes and proves that the resulting
 full rows give exactly the source witnesses. Every recovered tuple

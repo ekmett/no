@@ -1,289 +1,14 @@
-import ComputedSupport
-import LateChoice
-import LateInverse
-import Rectangle
+import LateWriters
 
-/- Enumerate finite original coordinates and use signed equalities to
-   recover the others. A nonintegral inverse excludes one digit vector.
-   A failed arithmetic or size check declines the entire enumeration. -/
+/- Enumerate finite original coordinates and recover all other fields
+   from checked signed equalities. An unresolved branch never publishes
+   a partial list of answers. -/
 namespace No.LateChoice
 open SignedText AnswerSupport.Components
-open AnswerSupport (checkedValue checkedValue_eq checkedExpr checkedExpr_eq cellLimit setup)
+open AnswerSupport (cellLimit setup)
+open Writers
 
-private abbrev Heap := Nat → Int
-
-private def known (q : Query) (ids : List Nat) (i : Nat) :=
-  (origin q i).all ids.contains
-
-private def fetch (q : Query) (h : Heap) (i : Nat) : Int :=
-  match q.args[i]? with
-  | some a => a.value.getD (h a.origin)
-  | none => 0
-
--- A zero coefficient cannot license an inversion, even on a candidate
--- which will eventually fail its other guards.
-private abbrev Scale := {f : Target // f.slope ≠ 0}
-
-private theorem nonzero_scale {q x f} (ok : target q x = some f) : f.slope ≠ 0 := by
-  simp [target,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨_,_,_,_,⟨_,_,nz⟩,rfl⟩ := ok
-  exact nz
-
-private def scale (q : Query) (x : Expr) : Option Scale :=
-  match ok : target q x with
-  | none => none
-  | some f => some ⟨f,nonzero_scale ok⟩
-
-private theorem scale_ok {q x f} (ok : scale q x = some f) : target q x = some f.val := by
-  unfold scale at ok
-  split at ok <;> cases ok
-  assumption
-
--- Substitute only reads supplied by the preceding schedule. All
--- occurrences of the missing field remain visible to signed lowering.
-private def specializeReads (q : Query) (ids : List Nat) (h : Heap) : Expr → Expr
-  | .arg i => if known q ids i then .lit (fetch q h i) else .arg i
-  | .lit z => .lit z
-  | .bin op l r => .bin op (specializeReads q ids h l) (specializeReads q ids h r)
-
-private structure Equation where
-  left : Expr
-  right : Expr
-  fixed : Option Scale
-
-private def links (q : Query) :=
-  let steps := (List.range q.atoms.size).flatMap fun i => [Step.mk i false,Step.mk i true]
-  let es := (steps.filterMap (oriented q)).map fun ⟨l,r⟩ => Equation.mk l r (scale q l)
-  -- Preserve every schedule already resolved by constant coefficients.
-  es.filter (·.fixed.isSome) ++ es.filter (·.fixed.isNone)
-
--- A guard too large for polynomial projection is still an original
--- source obligation. Check both operands of every guard before deciding
--- the row, including any row ruled out by an earlier comparison.
-private def observe (read : Nat → Int) (ok : Bool) (t : Atom) : Option Bool := do
-  let x ← checkedExpr read t.left
-  let y ← checkedExpr read t.right
-  return ok && decide ((if t.less then x < y else x ≠ y) ↔ t.negated = false)
-
-private theorem observed {a : Array Int} {read tests init out}
-    (seen : ∀ t ∈ tests, ∀ i ∈ reads t.left ++ reads t.right, read i = a[i]?.getD 0)
-    (done : List.foldlM (observe read) init tests = some out) :
-    out = true ↔ init = true ∧ ∀ t ∈ tests, t.holds a := by
-  induction tests generalizing init with
-  | nil => cases done; simp
-  | cons t ts ih =>
-    rw [List.foldlM_cons] at done
-    obtain ⟨b,eval,rest⟩ := Option.bind_eq_some_iff.mp done
-    obtain ⟨x,left,after⟩ := Option.bind_eq_some_iff.mp eval
-    obtain ⟨y,right,eq⟩ := Option.bind_eq_some_iff.mp after
-    cases eq
-    obtain ⟨now,later⟩ := List.forall_mem_cons.mp seen
-    obtain ⟨l,r⟩ := List.forall_mem_append.mp now
-    rw [ih later rest,List.forall_mem_cons]
-    simp only [Bool.and_eq_true,decide_eq_true_eq,Atom.holds,
-      checkedExpr_eq left l,checkedExpr_eq right r,
-      and_assoc]
-
-private def readable (q : Query) (ids : List Nat) (t : Atom) :=
-  (reads t.left ++ reads t.right).all (known q ids)
-
--- A failed inverse alone proves nothing. First certify that the
--- specialized polynomial is a constant. A different result refutes
--- this branch immediately. Otherwise a fully supplied original test
--- must independently refute it.
-private def conflict (q : Query) (ids : List Nat) (h : Heap) (i : Nat)
-    (x : Expr) (y : Int) : Option Unit := do
-  let p ← PolynomialFields.lowerAt q i x
-  guard (PolynomialFields.within p ∧ p.x = 0 ∧ p.y = 0)
-  if p.bias ≠ y then return ()
-  let ok ← (q.atoms.toList.filter (readable q ids)).foldlM (observe (fetch q h)) true
-  guard (!ok)
-
-private def solve (q : Query) (ids : List Nat) (e : Equation) (i : Nat)
-    (h : Heap) (y : Int) : Option (Option Int) := do
-  match e.fixed <|> scale q (specializeReads q ids h e.left) with
-  | some f =>
-    guard (f.val.origin = i)
-    return f.val.invert y
-  | none =>
-    conflict q ids h i (specializeReads q ids h e.left) y
-    return none
-
-private structure Link where
-  origin : Nat
-  right : Expr
-  solve : Heap → Int → Option (Option Int)
-
-private def prepare (q : Query) (ids : List Nat) (e : Equation) : Option Link := do
-  guard ((reads e.right).all (known q ids))
-  let i::is := ((reads e.left).filterMap (origin q)).filter fun j => !(ids.contains j)
-    | none
-  guard (is.all (· == i))
-  return ⟨i,e.right,solve q ids e i⟩
-
--- Write each original coordinate once. The source equalities used for
--- recovery, including any alternative writers, all remain in the query.
-private def schedule (q : Query) (es : List Equation) :
-    Nat → List Nat → Option (List Link)
-  | fuel,ids =>
-    if (List.range q.args.size).all (known q ids) then some [] else
-    match fuel with
-    | 0 => none
-    | k+1 => do
-      let e ← es.findSome? (prepare q ids)
-      return e :: (← schedule q es k (e.origin::ids))
-
-private def replay (q : Query) : Heap → List Link → Option (Option (List Int))
-  | h,[] => some (some (Rectangle.display q.args.toList h))
-  | h,e::es => do
-    let y ← checkedExpr (fetch q h) e.right
-    let some z ← e.solve h y | return none
-    let v ← checkedValue z
-    replay q (fun i => if i = e.origin then v else h i) es
-
-private def Agrees (v : Array Int) (h : Heap) (ids : List Nat) :=
-  ∀ i ∈ ids, h i = v[i]?.getD 0
-
-variable {q : Query} {v : Array Int} {h : Heap} {ids : List Nat}
-
-private theorem fetch_ok (stmt : Statement q v) (old : Agrees v h ids)
-    {i : Nat} (ok : known q ids i = true) : fetch q h i = v[i]?.getD 0 := by
-  cases hit : q.args[i]? with
-  | none =>
-    have absent : v[i]? = none := Array.getElem?_eq_none (stmt.1 ▸ Array.getElem?_eq_none_iff.mp hit)
-    simp [fetch,hit,absent]
-  | some a =>
-    cases val : a.value with
-    | some z => simp [fetch,hit,val,fixed_read stmt hit val]
-    | none =>
-      have live : origin q i = some a.origin := by
-        rw [origin,hit,Option.bind_some]
-        change (if a.value.isSome then none else some a.origin) = _
-        simp [val]
-      obtain ⟨_,read,root⟩ := read_original live stmt
-      have mem : a.origin ∈ ids := by simpa [known,live] using ok
-      simp [fetch,hit,val,old _ mem,read,root]
-
-private theorem specialized (stmt : Statement q v) (old : Agrees v h ids) (x) :
-    (specializeReads q ids h x).eval v = x.eval v := by
-  induction x with
-  | arg i =>
-    rw [specializeReads]
-    split
-    · next ok => exact fetch_ok stmt old ok
-    · rfl
-  | lit => rfl
-  | bin _ _ _ l r => rw [specializeReads,Expr.eval,l,r,Expr.eval]
-
-private theorem consistent {i x y} (stmt : Statement q v) (old : Agrees v h ids)
-    (same : Expr.eval v x = y) : conflict q ids h i x y = none := by
-  cases done : conflict q ids h i x y with
-  | none => rfl
-  | some u =>
-    obtain ⟨p,read,rest⟩ := Option.bind_eq_some_iff.mp done
-    obtain ⟨_,guarded,rest⟩ := Option.bind_eq_some_iff.mp rest
-    have flags : PolynomialFields.within p ∧ p.x = 0 ∧ p.y = 0 := by
-      simpa [guard] using guarded
-    have value : p.bias = y := by
-      simpa [SpanCheck.eval,QuadraticBounds.term,flags.2.1,flags.2.2] using
-        (PolynomialFields.lowerAt_ok stmt read).trans same
-    rw [if_neg (show ¬ p.bias ≠ y from fun neq => neq value)] at rest
-    obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp rest
-    obtain ⟨ok,checked,no⟩ := Option.bind_eq_some_iff.mp rest
-    have valid := observed (a:=v) (fun t mem i used =>
-      fetch_ok stmt old (List.all_eq_true.mp (List.mem_filter.mp mem).2 i used)) checked
-    have yes := valid.mpr ⟨rfl,fun t mem =>
-      stmt.2.2 _ (Array.mem_toList_iff.mp (List.mem_filter.mp mem).1)⟩
-    simp [guard,yes] at no
-
-private theorem prepared {e} (stmt : Statement q v) (old : Agrees v h ids) (scope : q.Scoped)
-    (hit : (links q).findSome? (prepare q ids) = some e) :
-    (∀ i ∈ reads e.right, known q ids i = true) ∧
-      ∀ result, e.solve h (e.right.eval v) = some result →
-        result = some (v[e.origin]?.getD 0) := by
-  obtain ⟨_,a,_,pos,go,_⟩ := List.findSome?_eq_some_iff.mp hit
-  have mem : a ∈ links q := by simp [pos]
-  have raw := (List.mem_append.mp mem).elim
-    (fun p => (List.mem_filter.mp p).1) (fun p => (List.mem_filter.mp p).1)
-  obtain ⟨⟨l,r⟩,present,rfl⟩ := List.mem_map.mp raw
-  obtain ⟨_,_,eq⟩ := List.mem_filterMap.mp present
-  obtain ⟨_,_,same⟩ := oriented_ok scope stmt eq
-  obtain ⟨_,ready,rest⟩ := Option.bind_eq_some_iff.mp go
-  split at rest <;> try contradiction
-  obtain ⟨_,_,found⟩ := Option.bind_eq_some_iff.mp rest
-  cases found
-  refine ⟨by simpa [guard] using ready,?_⟩
-  intro answer done
-  simp only [solve] at done
-  split at done
-  · next f built =>
-    obtain ⟨_,guarded,ok⟩ := Option.bind_eq_some_iff.mp done
-    cases ok
-    simp [guard] at guarded
-    dsimp only
-    rw [←guarded]
-    change (scale q l <|> scale q (specializeReads q ids h l)) = some f at built
-    cases initial : scale q l with
-    | some s =>
-      simp [initial] at built
-      subst s
-      exact (target_iff stmt.1 stmt.2.1 (scale_ok initial) _).mp same
-    | none =>
-      simp [initial] at built
-      exact (target_iff stmt.1 stmt.2.1 (scale_ok built) _).mp ((specialized stmt old l).trans same)
-  · obtain ⟨_,bad,_⟩ := Option.bind_eq_some_iff.mp done
-    rw [consistent stmt old ((specialized stmt old l).trans same)] at bad
-    contradiction
-
-private theorem finished (stmt : Statement q v) (old : Agrees v h ids)
-    (ok : (List.range q.args.size).all (known q ids) = true) :
-    Rectangle.display q.args.toList h = v.toList := by
-  apply List.ext_getElem
-  · simpa [Rectangle.display] using stmt.1
-  intro i a b
-  have lt : i < q.args.size := by simpa [Rectangle.display] using a
-  have eq := fetch_ok stmt old (List.all_eq_true.mp ok i (List.mem_range.mpr lt))
-  have inside : i < v.size := stmt.1 ▸ lt
-  simpa [Rectangle.display,fetch,lt,inside] using eq
-
--- Completion is forced by the seed digits. No satisfying row is lost
--- even if several orientations could have supplied the next field.
-private theorem restored {fuel es result} (scope : q.Scoped) (stmt : Statement q v)
-    (old : Agrees v h ids) (built : schedule q (links q) fuel ids = some es)
-    (done : replay q h es = some result) : result = some v.toList := by
-  induction fuel generalizing ids h es with
-  | zero =>
-    rw [schedule] at built
-    split at built
-    · next ok =>
-      cases built
-      rw [replay,finished stmt old ok] at done
-      exact (Option.some.inj done).symm
-    · contradiction
-  | succ k ih =>
-    rw [schedule] at built
-    split at built
-    · next ok =>
-      cases built
-      rw [replay,finished stmt old ok] at done
-      exact (Option.some.inj done).symm
-    · obtain ⟨e,hit,step⟩ := Option.bind_eq_some_iff.mp built
-      obtain ⟨tail,next,eq⟩ := Option.bind_eq_some_iff.mp step
-      cases eq
-      rw [replay] at done
-      obtain ⟨y,eval,rest⟩ := Option.bind_eq_some_iff.mp done
-      obtain ⟨solution,selected,rest⟩ := Option.bind_eq_some_iff.mp rest
-      obtain ⟨ready,valid⟩ := prepared stmt old scope hit
-      have val := checkedExpr_eq eval (fun i hi => fetch_ok stmt old (ready i hi))
-      rw [←val] at selected
-      rw [valid _ selected] at rest
-      obtain ⟨z,safe,go⟩ := Option.bind_eq_some_iff.mp rest
-      refine ih (h:=fun i => if i = e.origin then z else h i) ?_ next go
-      intro i mem
-      dsimp only
-      split
-      · next same => exact same.symm ▸ (checkedValue_eq safe).symm
-      · next diff => exact old _ ((List.mem_cons.mp mem).resolve_left diff)
+variable {q : Query} {ids : List Nat}
 
 private theorem assigned (ids : List Nat) (f : Nat → Int) (i) (mem : i ∈ ids) :
     Rectangle.fill ids (ids.map f) i = f i := by
@@ -310,89 +35,111 @@ private theorem inside (stmt : Statement q v) (ok : ∀ a ∈ axes, Covered q g 
     simp only [digits,List.map_cons,Rectangle.keys,slot,Option.getD_some]
     exact List.mem_flatMap.mpr ⟨x,mem,List.mem_map.mpr ⟨_,ih rest,rfl⟩⟩
 
-local instance (args : Array Arg) (a : Array Int) : Decidable (Bindings args a) := by
-  unfold Bindings
-  infer_instance
+-- Primary visits fit in the original row width. Only actual attempts
+-- after a compatible zero consume extra cells, shared by all rows.
+private def collect (p : Program q ids) :
+    Nat → List Rectangle.Key → List (List Int) → Attempt (List (List Int))
+  | _,[],acc => .ok acc.reverse
+  | fuel,ds::rest,acc => do
+    let (left,row) ← p.run fuel (Rectangle.fill ids ds)
+    collect p left rest (row.toList ++ acc)
 
-private def trial (q : Query) (h : Heap) (es : List Link) : Option (Option (List Int)) := do
-  let some row ← replay q h es | return none
-  let a := row.toArray
-  let ok ← q.atoms.toList.foldlM (observe (fun i => a[i]?.getD 0)) true
-  return if decide (q.args.size = a.size ∧ Bindings q.args a) && ok then some row else none
-
-private theorem trial_ok {es result} (done : trial q h es = some result) :
-    ∃ raw, replay q h es = some raw ∧
-      result = raw.filter (fun row => decide (Statement q row.toArray)) := by
-  obtain ⟨raw,run,rest⟩ := Option.bind_eq_some_iff.mp done
-  refine ⟨_,run,?_⟩
-  cases raw with
-  | none => cases rest; rfl
-  | some row =>
-    obtain ⟨valid,hit,eq⟩ := Option.bind_eq_some_iff.mp rest
-    cases eq
-    simp [observed (a:=row.toArray) (fun _ _ _ _ => rfl) hit,Option.filter,Statement,and_assoc]
-
-private theorem mapped {α β : Type} {f : α → Option (Option β)} {xs ys}
-    (ok : List.mapM f xs = some ys) :
-    (ys.filterMap id).length ≤ xs.length ∧
-    (∀ x ∈ xs, ∃ result, f x = some result) ∧
-    ∀ y, y ∈ ys.filterMap id ↔ ∃ x ∈ xs, f x = some (some y) := by
-  induction xs generalizing ys with
-  | nil => cases ok; simp
-  | cons a xs ih =>
-    simp only [List.mapM_cons,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
-    obtain ⟨b,hit,ys,done,eq⟩ := ok
-    cases eq
-    obtain ⟨size,all,mem⟩ := ih done
-    refine ⟨?_,List.forall_mem_cons.mpr ⟨⟨_,hit⟩,all⟩,fun y => ?_⟩
-    · cases b <;> simp [size,Nat.le_succ_of_le size]
-    · cases b <;> simp [mem] <;> grind
+private theorem collected {fuel xs acc rows} {p : Program q (axes.map Axis.slot)}
+    (scope : q.Scoped) (ok : collect p fuel xs acc = .ok rows) :
+    rows.length ≤ acc.length + xs.length ∧
+    (∀ row ∈ rows, row ∈ acc ∨ Statement q row.toArray) ∧
+    (∀ row ∈ acc, row ∈ rows) ∧
+    ∀ v, Statement q v → digits v axes ∈ xs → v.toList ∈ rows := by
+  induction xs generalizing fuel acc with
+  | nil =>
+    cases ok
+    simp
+    exact fun _ mem => Or.inl mem
+  | cons ds xs ih =>
+    rw [collect] at ok
+    obtain ⟨⟨left,row⟩,run,rest⟩ := bind_ok.mp ok
+    obtain ⟨size,sound,kept,full⟩ := ih rest
+    obtain ⟨accepted,complete⟩ := p.run_ok scope run
+    refine ⟨?_,?_,fun r mem => kept _ (List.mem_append_right _ mem),?_⟩
+    · cases row <;> simp at size ⊢ <;> omega
+    · intro r inside
+      rcases sound r inside with yes | yes
+      · rcases List.mem_append.mp yes with head | tail
+        · right
+          exact accepted _ (by simpa using head)
+        · exact .inl tail
+      · exact .inr yes
+    · intro v stmt found
+      rcases List.mem_cons.mp found with first | later
+      · subst ds
+        have value := complete v stmt (fun i seen => assigned _ _ i seen)
+        apply kept
+        simp [value]
+      · exact full v stmt later
 
 -- Arbitrary finite axes may overlap. Soundness only needs each axis
 -- to cover every genuine row. Count the whole box before expanding it.
-def completeRows (q : Query) (axes : List Axis) : Option (List (List Int)) := do
-  guard (0 < q.args.size)
+private def batch (q : Query) (axes : List Axis) (budget : Nat)
+    (issued : Option (Program q (axes.map Axis.slot))) : Attempt (List (List Int)) := do
+  let _ ← requireSome (guard (0 < q.args.size))
   let box := axes.map Axis.runs
   if axes.any (fun a => RankedRuns.size a.runs == 0) then return []
-  guard (q.args.size * Rectangle.width box ≤ cellLimit)
-  let ids := axes.map Axis.slot
-  let es ← schedule q (links q) q.args.size ids
-  let tried ← (Rectangle.keys box).mapM fun ds => trial q (Rectangle.fill ids ds) es
-  return tried.filterMap id
+  let _ ← requireSome (guard (q.args.size * Rectangle.width box ≤ budget))
+  let quota := budget - q.args.size * Rectangle.width box
+  let p ← requireSome issued
+  collect p quota (Rectangle.keys box) []
 
-theorem completeRows_ok {rows} (scope : q.Scoped)
+private theorem batch_ok {budget rows issued} (scope : q.Scoped)
     (covered : ∀ a ∈ axes, Covered q g a)
-    (ok : completeRows q axes = some rows) :
-    q.args.size * rows.length ≤ cellLimit ∧
+    (ok : batch q axes budget issued = .ok rows) :
+    q.args.size * rows.length ≤ budget ∧
       ∀ row, row ∈ rows ↔ Statement q row.toArray := by
-  obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,_,ok⟩ := bind_ok.mp ok
   dsimp only at ok
   split at ok
   · next none =>
     obtain ⟨a,mem,empty⟩ := List.any_eq_true.mp none
     cases ok
     exact ⟨by simp,fun row => iff_of_false (by simp) ((covered a mem).empty (beq_iff_eq.mp empty))⟩
-  · obtain ⟨_,_,next⟩ := Option.bind_eq_some_iff.mp ok
-    obtain ⟨_,paid,rest⟩ := Option.bind_eq_some_iff.mp next
-    obtain ⟨es,built,rest⟩ := Option.bind_eq_some_iff.mp rest
-    obtain ⟨tried,done,final⟩ := Option.bind_eq_some_iff.mp rest
-    cases final
-    obtain ⟨length,all,mem⟩ := mapped done
-    rw [Rectangle.length] at length
-    refine ⟨Nat.le_trans (Nat.mul_le_mul_left _ length) (by simpa [guard] using paid),
-      fun row => (mem row).trans ?_⟩
-    constructor
-    · rintro ⟨_,_,run⟩
-      obtain ⟨raw,_,eq⟩ := trial_ok run
-      cases raw <;> simp [Option.filter] at eq
-      exact eq.2.symm ▸ eq.1
-    · intro stmt
-      have found := inside stmt covered
-      obtain ⟨result,run⟩ := all _ found
-      obtain ⟨raw,attempt,eq⟩ := trial_ok run
-      have same := restored scope stmt (fun i seen => assigned _ _ i seen) built attempt
-      refine ⟨_,found,?_⟩
-      simpa [eq,same,Option.filter,stmt] using run
+  · obtain ⟨_,_,next⟩ := bind_ok.mp ok
+    obtain ⟨_,paid,rest⟩ := bind_ok.mp next
+    obtain ⟨p,_,rest⟩ := bind_ok.mp rest
+    obtain ⟨length,sound,_,full⟩ := collected scope rest
+    simp only [Rectangle.length,List.length_nil,Nat.zero_add] at length
+    refine ⟨Nat.le_trans (Nat.mul_le_mul_left _ length) (by simpa [required,guard] using paid),
+      fun row => ⟨fun mem => (sound _ mem).resolve_left (by simp),fun stmt => ?_⟩⟩
+    simpa only [List.toList_toArray] using full _ stmt (inside stmt covered)
+
+private theorem collect_paid {p : Program q ids} {quota xs acc left}
+    (done : collect p quota xs acc = .error (.compatible left)) : left ≤ quota := by
+  induction xs generalizing quota acc with
+  | nil => contradiction
+  | cons ds xs ih =>
+    rw [collect] at done
+    have paid := p.run_paid quota (Rectangle.fill ids ds)
+    cases got : p.run quota (Rectangle.fill ids ds) with
+    | error stop =>
+      rw [got] at paid done
+      cases done
+      exact paid
+    | ok p =>
+      obtain ⟨next,row⟩ := p
+      rw [got] at paid done
+      exact Nat.le_trans (ih done) paid
+
+private theorem batch_paid {budget left issued}
+    (done : batch q axes budget issued = .error (.compatible left)) :
+    q.args.size * Rectangle.width (axes.map Axis.runs) + left ≤ budget := by
+  by_cases pos : 0 < q.args.size
+  · by_cases empty : axes.any (fun a => RankedRuns.size a.runs == 0)
+    · simp [batch,guard,pos,empty,Pure.pure,Except.pure,Bind.bind,Except.bind,requireSome] at done
+    by_cases paid : q.args.size * Rectangle.width (axes.map Axis.runs) ≤ budget
+    · cases issued <;>
+        simp [batch,guard,pos,empty,paid,Pure.pure,Except.pure,Bind.bind,Except.bind,requireSome] at done
+      have := collect_paid done
+      omega
+    · simp [batch,guard,pos,empty,paid,Pure.pure,Except.pure,Bind.bind,Except.bind,requireSome] at done
+  · simp [batch,guard,pos,Bind.bind,Except.bind,requireSome] at done
 
 -- Keep unary factors whose signed residual lowers at their original
 -- coordinate. Leave every other comparison for the final check.
@@ -422,19 +169,52 @@ private def seeds (q : Query) (fs : Array Factor) : List Axis :=
 -- A newly projected run may be much wider than the inputs already
 -- determining that field. Preserve a complete schedule before admitting
 -- extra axes. An empty projected run settles the whole product.
-private def choose (q : Query) (fs : Array Factor) (axes : List Axis) :=
+private def choose (fs : Array Factor) (axes : List Axis) :=
   let delayed := fs.toList.filterMap fun f =>
     match f with
     | .defer j => some j
     | _ => none
   if delayed.isEmpty || axes.any (fun a => RankedRuns.size a.runs == 0) then axes else
-  let prior := axes.filter fun a => !delayed.contains a.slot
-  if (schedule q (links q) q.args.size (prior.map Axis.slot)).isSome then prior else axes
+  axes.filter fun a => !delayed.contains a.slot
+
+-- If all available writers agree with a constant but leave the field
+-- undetermined, the delayed finite axes can supply all completions.
+-- Retry the whole table with the unspent balance, never a partial list.
+def completeRows (q : Query) (small : List Axis) (full : List Axis := small) :=
+  let first := Writers.compile q (small.map Axis.slot)
+  let finish := fun n => (batch q full n (Writers.compile q (full.map Axis.slot))).toOption
+  if small.length < full.length && first.isNone then finish cellLimit else
+  match batch q small cellLimit first with
+  | .ok out => some out
+  | .error .declined => none
+  | .error (.compatible left) =>
+    if small.length < full.length then finish left else none
+
+theorem completeRows_ok {small full out} (scope : q.Scoped)
+    (covered : ∀ a ∈ small ++ full, Covered q g a)
+    (ok : completeRows q small full = some out) :
+    q.args.size * out.length ≤ cellLimit ∧
+      ∀ row, row ∈ out ↔ Statement q row.toArray := by
+  obtain ⟨prior,all⟩ := List.forall_mem_append.mp covered
+  simp only [completeRows] at ok
+  split at ok
+  · exact batch_ok scope all (finished_ok.mp ok)
+  split at ok
+  · next rows hit =>
+    cases ok
+    exact batch_ok scope prior hit
+  · contradiction
+  · next left retry =>
+    split at ok <;> try contradiction
+    have := batch_paid retry
+    obtain ⟨paid,valid⟩ := batch_ok scope all (finished_ok.mp ok)
+    exact ⟨by omega,valid⟩
 
 def rows (q : Query) : Option (List (List Int)) := do
   guard (q.args.size * setup q ≤ cellLimit)
   let fs := q.atoms.map (factor q)
-  completeRows q (choose q fs (seeds q fs))
+  let all := seeds q fs
+  completeRows q (choose fs all) all
 
 theorem rows_ok {out} (scope : q.Scoped) (ok : rows q = some out) :
     q.args.size * out.length ≤ cellLimit ∧
@@ -442,16 +222,15 @@ theorem rows_ok {out} (scope : q.Scoped) (ok : rows q = some out) :
   obtain ⟨_,_,done⟩ := Option.bind_eq_some_iff.mp ok
   let fs := q.atoms.map (factor q)
   apply completeRows_ok (g:=retained q (retain fs)) scope _ done
-  intro axis mem
+  intro axis found
   have inside : axis ∈ seeds q fs := by
-    change axis ∈ choose q fs (seeds q fs) at mem
-    unfold choose at mem
-    dsimp only at mem
-    split at mem
-    · exact mem
-    · split at mem
-      · exact (List.mem_filter.mp mem).1
+    rcases List.mem_append.mp found with mem | mem
+    · change axis ∈ choose fs (seeds q fs) at mem
+      simp only [choose] at mem
+      split at mem
       · exact mem
+      · exact (List.mem_filter.mp mem).1
+    · exact mem
   obtain ⟨_,_,hit⟩ := List.mem_filterMap.mp inside
   exact (projected scope hit).2
 
