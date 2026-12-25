@@ -1492,13 +1492,19 @@ declaration order. The opening pass obtains these results from scratch.
 For either pass, `Inputs.from_full` proves that each retained read gives
 the digits at its original position in the full record. The bound on
 each slice follows from its exact length and the packed array size.
+The raw array check in `Pending::new` requires exactly `n` limbs per
+transmitted word, each less than 65,536. For a decoded width these
+conditions characterize a unique vector of bounded natural numbers.
 
 [RecordBytes.lean](RecordBytes.lean) starts with a decoded plan, checked
 scratch and the tokens of a single `$boundary` line. For at most 160
 ASCII digits, multiplying each cell by ten and adding the incoming carry
-computes the decimal value or rejects overflow. The compact format also
-checks canonical spelling. `payload_iff` composes this parser with all
-six gate checks and little-endian byte emission. Success yields exactly
+computes the decimal value or rejects overflow. A compact token may
+start with zero only when it has one byte. `shortest_iff` proves this
+guard equivalent to canonical decimal spelling on accepted digit
+strings. The parser sends its limbs directly to the packed input array.
+`payload_iff` composes this path with all six gate checks and
+little-endian byte emission. Success yields exactly
 the bytes of an accepted full assignment, in declaration order. Rust
 token splitting, the free-list allocator and compilation remain outside
 the proof.
@@ -1735,7 +1741,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.RecordLimbs.exact, order_eq and gate_eq](RecordLimbs.lean) | Delayed carry in 64-bit cells and high-digit-first comparisons implement all six exact gates for every decoded width and checked scratch schedule. | [Integer reconstruction](../proof/src/tape/slot_tests.rs) |
 | [No.RecordLimbs.Scratch.capacity, read_copy and run_eq](RecordLimbs.lean) | Every checked scratch slice fits the allocated buffer. A copy changes just one word. Flat replay returns exactly the digits of the reference outputs. | [Decoded dimensions](PlanText.lean) and [Rust scratch](../proof/src/tape/boundary.rs) |
 | [No.RecordLimbs.Inputs.ordered, bounds, from_full and No.RecordLimbs.replay_iff](RecordInputs.lean) | Literal, supplied and cut offsets form distinct consecutive ranges within their buffers. Both packed layouts recover the full record on every retained wire. | [Rust input addresses](../proof/src/tape.rs) and [offset comparison](SlotCases.lean) |
-| [No.RecordLimbs.parse_eq, emit_eq and payload_iff](RecordBytes.lean) | Bounded decimal input, compact reconstruction and little-endian emission agree with the full record and its bytes. | [Rust byte stream](../proof/src/tape/slot_tests.rs) and [Lean comparison](SlotCases.lean) |
+| [No.RecordLimbs.Inputs.valid_iff, flat_unique and pending_iff](RecordInputs.lean) | At every positive stride, a checked raw buffer determines exactly one vector of supplied words and the same table as packing those words. | [Pending boundary](../proof/src/tape/boundary.rs) |
+| [No.RecordLimbs.parse_eq, shortest_iff, emit_eq and payload_iff](RecordBytes.lean) | Bounded decimal input, compact reconstruction and little-endian emission agree with the full record and its bytes. | [Rust byte stream](../proof/src/tape/slot_tests.rs) and [Lean comparison](SlotCases.lean) |
 | [No.ExactSweep.gate_order and monitor_eq](ExactSweep.lean) | Observing each checked gate and each declaration in one pass agrees with separate folds over the fully checked assignment, including rejection. | [Checked rows](../proof/src/tape/boundary.rs) |
 | [No.WireOpening.bytes_dot, replies and disclosed](WireOpening.lean) | Three linear forms on the exact preimage bytes plus public offsets and selectors give the five ordered residual openings. A disclosed compact replay agrees. | [Byte requests](../BACKEND.md#three-requests-on-the-integer-opening) |
 | [No.WireStream.basis, coefficients and provenance](WireStream.lean) | A checked physical reverse pass emits the exact affine offsets and private coefficients. Every active private input retires once by logical address, including aliased inputs and product cuts. | [Word coefficient comparison](../proof/src/field/wire_tests.rs) |

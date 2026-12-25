@@ -81,17 +81,40 @@ private theorem push_eq {n xs} {c : UInt64} (hx : Fits n xs) (small : c.toNat < 
       omega
     rw [← hx.1,List.length_cons,digits,push,ih ⟨rfl,tail⟩ qsmall,low,high]
 
+private def digitValue (c : Char) := c.toNat - '0'.toNat
+private def decimalValue (cs : List Char) := cs.foldl (fun x c => x*10+digitValue c) 0
+
+private theorem digitChar {c : Char} (valid : c.isDigit = true) :
+    digitValue c < 10 ∧ Nat.digitChar (digitValue c) = c ∧ (digitValue c = 0 ↔ c = '0') := by
+  have range : 48 ≤ c.toNat ∧ c.toNat ≤ 57 := by
+    simp only [Char.isDigit,Bool.and_eq_true,decide_eq_true_eq,UInt32.le_iff_toNat_le] at valid
+    exact valid
+  have h : ∀ x : Fin 10, (Nat.digitChar x).toNat = x+48 := by decide
+  have lt : digitValue c < 10 := by change c.toNat - 48 < 10; omega
+  refine ⟨lt,?_,?_⟩
+  · apply Char.ext
+    apply UInt32.toNat_inj.mp
+    have := h ⟨digitValue c,lt⟩
+    change (Nat.digitChar (digitValue c)).toNat = digitValue c + 48 at this
+    change (Nat.digitChar (digitValue c)).toNat = c.toNat
+    rw [this]
+    change c.toNat - 48 + 48 = c.toNat
+    omega
+  · constructor
+    · intro z
+      apply Char.ext
+      apply UInt32.toNat_inj.mp
+      change c.toNat = 48
+      change c.toNat - 48 = 0 at z
+      omega
+    · rintro rfl; rfl
+
 private def accumulate (acc : Option Words) (c : Char) :=
   acc.bind fun xs => push xs (c.toNat - '0'.toNat).toUInt64
 
 private theorem step {c : Char} (valid : c.isDigit = true) (n v) :
     accumulate (digits n v) c = digits n (v * 10 + (c.toNat - '0'.toNat)) := by
-  have small : c.toNat - '0'.toNat < 10 := by
-    simp only [Char.isDigit, Bool.and_eq_true, decide_eq_true_eq,
-      UInt32.le_iff_toNat_le] at valid
-    change _ ∧ c.val.toNat ≤ 57 at valid
-    change c.val.toNat - 48 < 10
-    omega
+  have small : c.toNat - '0'.toNat < 10 := (digitChar valid).1
   cases h : digits n v with
   | none =>
     have no : ¬v < base^n := by rw [← digits_some,h]; simp
@@ -107,29 +130,21 @@ private theorem step {c : Char} (valid : c.isDigit = true) (n v) :
     change push xs (c.toNat - '0'.toNat).toUInt64 = _
     rw [push_eq bound (by rw [eq]; exact small),eq]
 
-private theorem fold_digits (n : Nat) (s : String) (i : String.Pos) (v : Nat)
-    (ok : s.anyAux s.endPos (fun c => !c.isDigit) i = false) :
-    String.foldlAux accumulate s s.endPos i (digits n v) =
-      digits n (String.foldlAux (fun x c => x*10 + (c.toNat - '0'.toNat)) s s.endPos i v) := by
-  conv => lhs; rw [String.foldlAux]
-  conv => rhs; rw [String.foldlAux]
-  rw [String.anyAux] at ok
-  split
-  · rename_i lt
-    rw [dif_pos lt] at ok
-    split at ok
-    · contradiction
-    · rename_i hd
-      have valid : (s.get i).isDigit = true := by simpa using hd
-      rw [step valid, fold_digits n s (s.next i) _ ok]
-  · rfl
-termination_by s.endPos.1 - i.1
-decreasing_by exact Nat.sub_lt_sub_left (by assumption : i < s.endPos) (String.lt_next s i)
+private theorem fold_digits (n : Nat) (cs : List Char) (v : Nat)
+    (ok : ∀ c ∈ cs, c.isDigit = true) :
+    cs.foldl accumulate (digits n v) =
+      digits n (cs.foldl (fun x c => x*10 + (c.toNat - '0'.toNat)) v) := by
+  induction cs generalizing v with
+  | nil => rfl
+  | cons c cs ih =>
+    obtain ⟨digit,rest⟩ := List.forall_mem_cons.mp ok
+    rw [List.foldl_cons,List.foldl_cons,step digit,ih _ rest]
 
 -- The Rust header limits bytes, while TextRecord limits characters.
 -- Each accepted digit advances the UTF-8 cursor by exactly one byte.
-private theorem digit_length {s : String} (valid : s.isNat = true) :
-    s.utf8ByteSize = s.length := by
+private theorem ascii {s : String} (valid : s.isNat = true) :
+    s.utf8ByteSize = s.length ∧ (∀ c ∈ s.data, c.isDigit = true) ∧
+    ∀ {α : Type} (f : α → Char → α) (v : α), s.foldl f v = s.data.foldl f v := by
   have all : s.anyAux s.endPos (fun c => !c.isDigit) 0 = false := by
     simp [String.isNat,String.all,String.any] at valid
     exact valid.2
@@ -137,11 +152,21 @@ private theorem digit_length {s : String} (valid : s.isNat = true) :
       (∀ j, i ≤ j → s.get j = String.utf8GetAux cs i j) →
       i.byteIdx + String.utf8ByteSize.go cs = s.endPos.byteIdx →
       s.anyAux s.endPos (fun c => !c.isDigit) i = false →
-      String.utf8ByteSize.go cs = cs.length by
+      String.utf8ByteSize.go cs = cs.length ∧ (∀ c ∈ cs, c.isDigit = true) ∧
+      ∀ {α : Type} (f : α → Char → α) (v : α), String.foldlAux f s s.endPos i v = cs.foldl f v by
     exact this s.data 0 (by cases s; intros; rfl) (by cases s; simp [String.endPos,String.utf8ByteSize]) all
   intro cs
   induction cs with
-  | nil => intros; rfl
+  | nil =>
+    intro i _ count _
+    refine ⟨rfl,by simp,?_⟩
+    intro α f v
+    have stop : ¬i < s.endPos := by
+      rw [String.Pos.lt_iff]
+      simp [String.utf8ByteSize.go] at count
+      omega
+    rw [String.foldlAux,dif_neg stop]
+    rfl
   | cons c cs ih =>
     intro i reads count checked
     have get : s.get i = c := by rw [reads i (String.Pos.le_iff.mpr (Nat.le_refl _)),String.utf8GetAux]; simp
@@ -166,8 +191,11 @@ private theorem digit_length {s : String} (valid : s.isNat = true) :
         rw [String.Pos.le_iff,pos] at after
         have diff : i ≠ j := by intro e; subst j; omega
         rw [reads _ (by rw [String.Pos.le_iff]; omega),String.utf8GetAux,if_neg diff]
-      rw [ih (i+c) rest (by omega) checked,one]
-      rfl
+      obtain ⟨size,digits,fold⟩ := ih (i+c) rest (by omega) checked
+      refine ⟨by rw [size,one]; rfl,List.forall_mem_cons.mpr ⟨by simpa using hd,digits⟩,?_⟩
+      intro α f v
+      rw [String.foldlAux,dif_pos lt]
+      simp only [String.next,get,List.foldl_cons,fold]
 
 -- Before the loop, reject the empty token, more than 160 ASCII digits
 -- and all other characters, including a sign and surrounding whitespace.
@@ -178,13 +206,11 @@ def parse (n : Nat) (s : String) : Option Words := do
 theorem parse_eq (n : Nat) (s : String) :
     parse n s = (TextRecord.number s).bind (digits n) := by
   by_cases valid : s.isNat = true
-  · by_cases size : s.length ≤ 160
-    · have check : s.anyAux s.endPos (fun c => !c.isDigit) 0 = false := by
-        simp [String.isNat,String.all,String.any] at valid
-        exact valid.2
-      simp [parse,TextRecord.number,guard,digit_length valid,size,valid,String.toNat?,String.foldl,← digits_zero,
-        fold_digits _ _ _ _ check]
-    · simp [parse,TextRecord.number,guard,digit_length valid,size]
+  · obtain ⟨bytes,all,fold⟩ := ascii valid
+    by_cases size : s.length ≤ 160
+    · simp [parse,TextRecord.number,guard,bytes,size,valid,String.toNat?,fold,← digits_zero,
+        fold_digits _ _ _ all]
+    · simp [parse,TextRecord.number,guard,bytes,size]
       rfl
   · simp [parse,TextRecord.number,guard,valid,String.toNat?]
 
@@ -193,6 +219,110 @@ theorem parse_eq (n : Nat) (s : String) :
 #guard parse 1 "０" == none
 #guard parse 1 (String.mk (List.replicate 160 '0')) == some [0]
 #guard parse 1 (String.mk (List.replicate 161 '0')) == none
+
+-- Decimal printing repeatedly removes the last digit. The positive
+-- prefix of a numeral without a leading zero supplies enough fuel
+-- to recover every earlier digit, including internal zeroes.
+private theorem repr_head {n fuel} (lt : n < fuel) (pos : 0 < n) (ds : List Char) :
+    (Nat.toDigitsCore 10 fuel n ds).head? ≠ some '0' := by
+  induction fuel generalizing n ds with
+  | zero => omega
+  | succ f ih =>
+    rw [Nat.toDigitsCore]
+    split
+    · have nz : ∀ x : Fin 10, x.val ≠ 0 → Nat.digitChar x.val ≠ '0' := by decide
+      have goal := nz ⟨n%10,by omega⟩ (by change n%10 ≠ 0; omega)
+      simpa using goal
+    · exact ih (by omega) (by omega) _
+
+private theorem snoc {motive : List Char → Prop} (xs : List Char)
+    (nil : motive []) (append_singleton : ∀ ys c, motive ys → motive (ys++[c])) : motive xs := by
+  rw [← List.reverse_reverse xs]
+  induction xs.reverse with
+  | nil => exact nil
+  | cons x xs ih => rw [List.reverse_cons]; exact append_singleton xs.reverse x ih
+
+private theorem decimal_repr {cs : List Char} (nonempty : cs ≠ [])
+    (digits : ∀ c ∈ cs, c.isDigit = true) (head : cs.head? ≠ some '0') :
+    cs.length ≤ decimalValue cs ∧
+    ∀ fuel ds, cs.length ≤ fuel → Nat.toDigitsCore 10 fuel (decimalValue cs) ds = cs ++ ds := by
+  induction cs using snoc with
+  | nil => contradiction
+  | append_singleton cs c ih =>
+    obtain ⟨lt,char,zero⟩ := digitChar (digits c (by simp))
+    by_cases empty : cs = []
+    · subst cs
+      have nz : 0 < digitValue c := Nat.pos_of_ne_zero (fun z => head (by rw [zero.mp z]; rfl))
+      have run : decimalValue ([] ++ [c]) = digitValue c := by simp [decimalValue]
+      rw [run]
+      refine ⟨nz,?_⟩
+      rintro (_|f) ds le
+      · simp at le
+      · rw [Nat.toDigitsCore,if_pos (by omega : digitValue c / 10 = 0),Nat.mod_eq_of_lt lt,char]
+        rfl
+    have hd : cs.head? ≠ some '0' := by
+      cases cs with
+      | nil => contradiction
+      | cons => exact head
+    obtain ⟨lower,eq⟩ := ih empty (fun _ h => digits _ (List.mem_append_left _ h)) hd
+    have positive : 0 < cs.length := List.length_pos_iff.mpr empty
+    have run : decimalValue (cs ++ [c]) = decimalValue cs * 10 + digitValue c := by simp [decimalValue]
+    rw [run,List.length_append,List.length_singleton]
+    refine ⟨by omega,?_⟩
+    rintro (_|f) ds le
+    · omega
+    · rw [Nat.toDigitsCore,show (decimalValue cs * 10 + digitValue c)/10 = decimalValue cs by omega,
+        if_neg (by omega : decimalValue cs ≠ 0),show (decimalValue cs*10+digitValue c)%10 = digitValue c by omega,char,
+        eq f _ (by omega)]
+      simp
+
+-- The boundary parser in tape.rs checks only the first byte and
+-- length. On a valid digit string this is exactly canonical spelling.
+def shortest (s : String) := decide (s.utf8ByteSize ≤ 1) || s.data.head? != some '0'
+
+theorem shortest_iff {s v} (parsed : TextRecord.number s = some v) :
+    shortest s = true ↔ s = toString v := by
+  obtain ⟨_,_,got⟩ := Option.bind_eq_some_iff.mp parsed
+  unfold String.toNat? at got
+  split at got <;> try contradiction
+  rename_i valid
+  obtain ⟨size,all,fold⟩ := ascii valid
+  have value : decimalValue s.data = v := by
+    rw [fold] at got
+    exact Option.some.inj got
+  constructor
+  · intro short
+    by_cases head : s.data.head? = some '0'
+    · have small : s.data.length ≤ 1 := by simpa [shortest,head,size] using short
+      have eq : s = "0" := by
+        apply String.ext
+        change s.data = ['0']
+        cases h : s.data with
+        | nil => simp [h] at head
+        | cons c cs =>
+          rw [h] at small head
+          simp at small head
+          rw [head,small]
+      subst s
+      have zero : v = 0 := value.symm
+      rw [zero]
+      rfl
+    · have nonempty : s.data ≠ [] := by
+        intro h
+        have empty : s = "" := String.ext h
+        subst s
+        contradiction
+      obtain ⟨len,repr⟩ := decimal_repr nonempty all head
+      apply String.ext
+      rw [← value]
+      change s.data = Nat.toDigitsCore 10 (decimalValue s.data + 1) (decimalValue s.data) []
+      rw [repr _ _ (by omega),List.append_nil]
+  · rintro rfl
+    cases v with
+    | zero => rfl
+    | succ v =>
+      apply Bool.or_eq_true_iff.mpr
+      exact .inr (bne_iff_ne.mpr (repr_head (n:=v+1) (fuel:=v+1+1) (by omega) (by omega) []))
 
 open Record Boundary
 
@@ -252,12 +382,76 @@ theorem emitAll_eq {n xs} (fit : ∀ x ∈ xs, x < 2^(16*n)) :
     simp [emitAll,List.mapM_cons,got,right,emit_eq small,eq,cells] at out ⊢
     exact out
 
--- The compact format adds a canonical spelling check. All definitions
--- and tests have succeeded by the time an emitted payload can escape.
+def compactWord (n : Nat) (s : String) := if shortest s then parse n s else none
+
+#guard compactWord 1 "0" == some [0]
+#guard compactWord 1 "00" == none
+#guard compactWord 1 "0007" == none
+
+theorem compactWord_eq (n : Nat) (s : String) :
+    compactWord n s = (do
+      let v ← read n s
+      guard (s = toString v)
+      digits n v) := by
+  rw [compactWord,read]
+  cases h : parse n s with
+  | none => simp
+  | some xs =>
+    obtain ⟨v,tok,encoded⟩ := Option.bind_eq_some_iff.mp ((parse_eq n s).symm.trans h)
+    have val := (digits_iff.mp encoded).2
+    simp [val,shortest_iff tok,guard]
+    split <;> simp [encoded] <;> rfl
+
+private theorem compactWords_eq (n : Nat) (tokens : List String) :
+    tokens.mapM (compactWord n) = (do
+      let data ← tokens.mapM (read n)
+      guard (tokens = data.map toString)
+      data.mapM (digits n)) := by
+  induction tokens with
+  | nil => rfl
+  | cons t ts ih =>
+    cases h : read n t with
+    | none => simp [List.mapM_cons,compactWord_eq n t,h]
+    | some v =>
+      cases len : ts.mapM (read n) with
+      | none => simp [List.mapM_cons,compactWord_eq n t,h,ih,len]
+      | some vs =>
+        by_cases head : t = toString v <;> by_cases rest : ts = vs.map toString <;>
+          simp only [List.mapM_cons,compactWord_eq n t,h,ih,len,
+            Option.bind_eq_bind,Option.bind_some,guard] <;>
+          simp [head,rest] <;> cases digits n v <;> rfl
+
+-- Decimal input feeds the packed array directly. Any rejection drops
+-- the provisional word stream before the caller can use its bytes.
 def payload (p : Plan) (c : SlotSweep.Colors) (tokens : List String) := do
-  let data ← tokens.mapM (read (p.width/16))
-  guard (tokens = data.map toString)
-  (replay p c data).map (List.flatMap emit)
+  let n := p.width/16
+  let words ← tokens.mapM (compactWord n)
+  let t ← Inputs.pending n p words.flatten.toArray
+  (Scratch.run p c n t.read).map (List.flatMap emit)
+
+theorem payload_eq {p : Plan} (positive : 0 < p.width/16) (c tokens) :
+    payload p c tokens = (do
+      let data ← tokens.mapM (read (p.width/16))
+      guard (tokens = data.map toString)
+      (replay p c data).map (List.flatMap emit)) := by
+  let n := p.width/16
+  rw [payload,compactWords_eq]
+  cases vals : tokens.mapM (read n) with
+  | none => rfl
+  | some data =>
+    by_cases spell : tokens = data.map toString
+    · simp only [Option.bind_eq_bind,Option.bind_some,Option.pure_def,guard,if_pos spell,replay]
+      cases cell : data.mapM (digits n) with
+      | none =>
+        have bad : Inputs.flat n data = none := by simp [Inputs.flat,cell]
+        dsimp [n] at bad
+        simp [Inputs.build,guard,bad]
+      | some ws =>
+        have ok : Inputs.flat n data = some ws.flatten.toArray := by simp [Inputs.flat,cell]
+        simp only [Option.bind_some,Inputs.pending_eq p positive ok]
+        cases Inputs.build .opening n p data <;> rfl
+    · simp [guard,spell]
+      rfl
 
 theorem payload_iff {source p c text line tokens bytes}
     (parsed : TextRecord.decodePlan source = some p)
@@ -266,7 +460,7 @@ theorem payload_iff {source p c text line tokens bytes}
     payload p c tokens = some bytes ↔
       ∃ full xs, record p text = some full ∧ prepare p full = some xs ∧ check p full = true ∧
         bytes = cells (p.width/16) xs := by
-  obtain ⟨n,size,_,range,_⟩ := TextRecord.decoded_layout parsed
+  obtain ⟨n,size,positive,range,_⟩ := TextRecord.decoded_layout parsed
   have width : p.width/16 = n := by omega
   have rd : ∀ full, record p text = some full ↔
       ∃ data, tokens.mapM TextRecord.number = some data ∧ tokens = data.map toString ∧
@@ -281,7 +475,8 @@ theorem payload_iff {source p c text line tokens bytes}
     | some xs =>
       simp [emitAll]
       cases xs.mapM (digits n) <;> rfl
-  simp only [payload, Option.bind_eq_bind,stream,Option.bind_eq_some_iff,tokens_iff,
+  rw [payload_eq (by omega)]
+  simp only [Option.bind_eq_bind,stream,Option.bind_eq_some_iff,tokens_iff,
     ExactSweep.replay_iff safe,rd]
   constructor
   · rintro ⟨ds,⟨num,_⟩,_,canonical,xs,⟨full,rec,ready,ok⟩,out⟩
@@ -306,5 +501,8 @@ theorem payload_iff {source p c text line tokens bytes}
 #print axioms parse_eq
 #print axioms read_iff
 #print axioms emitAll_eq
+#print axioms shortest_iff
+#print axioms compactWord_eq
+#print axioms payload_eq
 #print axioms payload_iff
 end No.RecordLimbs

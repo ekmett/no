@@ -162,7 +162,7 @@ private theorem sizes (mode ss front back) :
       | opening => simp [Site.cell,loadInputs,ih]
       | affine => cases back <;> simp [Site.cell,loadInputs,ih]
 
-private def flat (n : Nat) (xs : List Nat) : Option (Array UInt64) := do
+def flat (n : Nat) (xs : List Nat) : Option (Array UInt64) := do
   let ws ← xs.mapM (digits n)
   return ws.flatten.toArray
 
@@ -339,13 +339,15 @@ structure Table (mode : Purpose) (n : Nat) where
 def Table.read {mode n} (t : Table mode n) (i : Nat) :=
   (t.address[i]?.map (get mode n t.literals t.inputs)).getD (List.replicate n 0)
 
+private def assemble (mode : Purpose) (n : Nat) (ss : List Site) (buffer : Array UInt64) :
+    Option (Table mode n) := do
+  let lit ← flat n (ss.filterMap Site.publicValue)
+  return ⟨(assign ss 0 0 (count ss)).toArray,lit,buffer⟩
+
 def build (mode : Purpose) (n : Nat) (p : Plan) (buffer : List Nat) : Option (Table mode n) := do
   let ss := sites p
-  let first := count ss
-  guard (buffer.length = first + extra mode ss)
-  let lit ← flat n (ss.filterMap Site.publicValue)
-  let data ← flat n buffer
-  return ⟨(assign ss 0 0 first).toArray,lit,data⟩
+  guard (buffer.length = count ss + extra mode ss)
+  assemble mode n ss (← flat n buffer)
 
 private theorem room {n xs a} (h : flat n xs = some a) :
     a.size = xs.length*n ∧ Block n a 0 xs := by
@@ -356,9 +358,9 @@ private theorem room {n xs a} (h : flat n xs = some a) :
 theorem sound {mode n p buffer t} (ok : build mode n p buffer = some t) :
     ∃ xs, seed mode p buffer = some xs ∧
       ∀ i, digits n (values xs i) = some (t.read i) := by
-  simp only [build,guard, Option.bind_eq_bind,Option.bind_eq_some_iff,
+  simp only [build,assemble,guard, Option.bind_eq_bind,Option.bind_eq_some_iff,
     Option.pure_def,Option.some.injEq] at ok
-  obtain ⟨_,guarded,lit,l,data,v,rfl⟩ := ok
+  obtain ⟨_,guarded,data,v,lit,l,rfl⟩ := ok
   let ss := sites p
   have size : buffer.length = count ss + extra mode ss := by
     split at guarded <;> first | assumption | contradiction
@@ -376,9 +378,9 @@ theorem sound {mode n p buffer t} (ok : build mode n p buffer = some t) :
 theorem layout {mode n p buffer t} (ok : build mode n p buffer = some t) :
     t.address.toList = addresses p ∧
     t.literals.size = (p.slots.filterMap id).length * n ∧ t.inputs.size = buffer.length * n := by
-  simp only [build,Option.bind_eq_bind,Option.bind_eq_some_iff,
+  simp only [build,assemble,Option.bind_eq_bind,Option.bind_eq_some_iff,
     Option.pure_def,Option.some.injEq] at ok
-  obtain ⟨_,_,lit,l,data,v,rfl⟩ := ok
+  obtain ⟨_,_,data,v,lit,l,rfl⟩ := ok
   exact ⟨by simp [addresses],by rw [← literals]; exact (room l).1,(room v).1⟩
 
 theorem bounds {mode n p buffer t} (ok : build mode n p buffer = some t)
@@ -394,6 +396,92 @@ theorem bounds {mode n p buffer t} (ok : build mode n p buffer = some t)
   · cases a <;> simp [zero]
   cases a <;> cases mode <;>
     simp [Table.read,hit,get,Scratch.slice] at len ⊢ <;> omega
+
+-- Pending::new checks exactly the raw length and the radix bound
+-- before any word is admitted as a compact input.
+def valid (n count : Nat) (a : Array UInt64) :=
+  a.size == count*n && a.all (fun x => decide (x.toNat < base))
+
+private theorem chunks {n count} {xs : Words} (size : xs.length = count*n)
+    (small : ∀ x ∈ xs, x.toNat < base) :
+    ∃ ws : List Words, ws.length = count ∧ ws.flatten = xs ∧ ∀ w ∈ ws, Fits n w := by
+  induction count generalizing xs with
+  | zero => simp at size; exact ⟨[],rfl,size.symm,by simp⟩
+  | succ count ih =>
+    rw [Nat.succ_mul] at size
+    have len : n ≤ xs.length := by omega
+    obtain ⟨ws,h,e,fit⟩ := ih (xs:=xs.drop n) (by simp; omega)
+      (fun _ hx => small _ (List.mem_of_mem_drop hx))
+    exact ⟨xs.take n :: ws,by simp [h],by simp [e],List.forall_mem_cons.mpr
+      ⟨⟨by simp [len],fun _ hx => small _ (List.mem_of_mem_take hx)⟩,fit⟩⟩
+
+private theorem vector {n xs ws} :
+    List.mapM (digits n) xs = some ws ↔ xs = ws.map value ∧ ∀ w ∈ ws, Fits n w := by
+  induction xs generalizing ws with
+  | nil => cases ws <;> simp
+  | cons x xs ih =>
+    cases ws <;> simp [List.mapM_cons, Option.bind_eq_some_iff,digits_iff,ih] <;> grind
+
+theorem valid_iff (n count : Nat) (a : Array UInt64) :
+    valid n count a = true ↔ ∃ xs, xs.length = count ∧ flat n xs = some a := by
+  simp only [valid,Bool.and_eq_true,beq_iff_eq,Array.all_eq_true,decide_eq_true_eq]
+  constructor
+  · rintro ⟨len,small⟩
+    have bound : ∀ x ∈ a.toList, x.toNat < base := by
+      intro x hx
+      obtain ⟨i,hi,rfl⟩ := List.mem_iff_getElem.mp hx
+      simpa using small i (by simpa using hi)
+    obtain ⟨ws,h,e,fit⟩ := chunks (n:=n) (count:=count) (xs:=a.toList) (by simp [len]) bound
+    have repacked : (ws.map value).mapM (digits n) = some ws := vector.mpr ⟨rfl,fit⟩
+    exact ⟨ws.map value,by simp [h],by simp [flat,repacked,e]⟩
+  · rintro ⟨xs,rfl,ok⟩
+    refine ⟨(room ok).1,?_⟩
+    obtain ⟨ws,got,e⟩ := Option.bind_eq_some_iff.mp ok
+    cases e
+    intro i hi
+    have mem : ws.flatten[i] ∈ ws.flatten := List.getElem_mem _
+    obtain ⟨w,h,inWord⟩ := List.mem_flatten.mp mem
+    simpa using ((vector.mp got).2 _ h).2 _ inWord
+
+theorem flat_unique {n xs ys a} (positive : 0 < n)
+    (left : flat n xs = some a) (right : flat n ys = some a) : xs = ys := by
+  obtain ⟨lx,x⟩ := room left
+  obtain ⟨ly,y⟩ := room right
+  apply List.ext_getElem
+  · exact Nat.eq_of_mul_eq_mul_right positive (lx.symm.trans ly)
+  intro i ix iy
+  have dx := (digits_iff.mp (x i _ (List.getElem?_eq_getElem ix))).2
+  have dy := (digits_iff.mp (y i _ (List.getElem?_eq_getElem iy))).2
+  exact dx.symm.trans dy
+
+def pending (n : Nat) (p : Plan) (a : Array UInt64) : Option (Table .opening n) := do
+  let ss := sites p
+  guard (valid n (count ss) a)
+  assemble .opening n ss a
+
+theorem pending_eq {n xs a} (p : Plan) (positive : 0 < n) (ok : flat n xs = some a) :
+    pending n p a = build .opening n p xs := by
+  have accepted := (valid_iff n xs.length a).mpr ⟨xs,rfl,ok⟩
+  have eq (k) : valid n k a = true ↔ xs.length = k := by
+    unfold valid at accepted ⊢
+    rw [Bool.and_eq_true] at accepted
+    rw [Bool.and_eq_true,accepted.2,(room ok).1,beq_iff_eq]
+    exact ⟨fun h => Nat.eq_of_mul_eq_mul_right positive h.1,fun h => ⟨by rw [h],rfl⟩⟩
+  simp [pending,build,guard,eq,extra,ok]
+
+theorem pending_iff {n p a t} (positive : 0 < n) :
+    pending n p a = some t ↔
+      ∃ xs, flat n xs = some a ∧ build .opening n p xs = some t := by
+  constructor
+  · intro ok
+    obtain ⟨_,good,_⟩ := Option.bind_eq_some_iff.mp ok
+    have checked : valid n (count (sites p)) a = true := by
+      unfold guard at good
+      split at good <;> first | assumption | contradiction
+    obtain ⟨xs,_,encoded⟩ := (valid_iff ..).mp checked
+    exact ⟨xs,encoded,by rwa [← pending_eq p positive encoded]⟩
+  · rintro ⟨xs,encoded,ok⟩
+    rwa [pending_eq p positive encoded]
 
 private theorem can_flat {n xs} (small : ∀ x ∈ xs, x < 2^(16*n)) :
     (flat n xs).isSome = true := by
@@ -423,7 +511,7 @@ theorem complete {mode n p buffer xs} (h : seed mode p buffer = some xs)
     exact small x (used h x (.inr hx))
   obtain ⟨lit,l⟩ := Option.isSome_iff_exists.mp (can_flat lits)
   obtain ⟨buf,b⟩ := Option.isSome_iff_exists.mp (can_flat data)
-  simp [build,guard,expected,l,b]
+  simp [build,assemble,guard,expected,l,b]
 
 -- The two buffers are extracted from the same full assignment. Cuts
 -- occur in declaration order in the second buffer, after all supplied
@@ -509,6 +597,10 @@ theorem replay_iff {source p} (parsed : TextRecord.decodePlan source = some p)
 #print axioms Inputs.sound
 #print axioms Inputs.layout
 #print axioms Inputs.bounds
+#print axioms Inputs.valid_iff
+#print axioms Inputs.flat_unique
+#print axioms Inputs.pending_eq
+#print axioms Inputs.pending_iff
 #print axioms Inputs.complete
 #print axioms Inputs.from_full
 #print axioms replay_eq

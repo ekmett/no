@@ -71,6 +71,12 @@ private def checkInputs (p : Record.Plan) (mode : Boundary.Purpose) (xs data : L
   let n := p.width/16
   let some table := RecordLimbs.Inputs.build mode n p data | return false
   if offsets != String.intercalate " " ("offsets" :: table.address.toList.map (offset n)) then return false
+  if mode == .opening then
+    let pending := RecordLimbs.Inputs.pending n p
+    if (pending (table.inputs.push 0)).isSome then return false
+    if !table.inputs.isEmpty then
+      if (pending table.inputs.pop).isSome then return false
+      if (pending (table.inputs.setIfInBounds 0 65536)).isSome then return false
   let slots := Boundary.mask p.slots (Boundary.definitions mode p)
   let some seed := Record.fill slots (Boundary.inputs mode p xs) | return false
   if RecordLimbs.Inputs.seed mode p data != some seed then return false
@@ -90,13 +96,14 @@ private def exactCase (mode : String) (p : Record.Plan) (c : Colors)
     | _,_ => false
   if !expected then return false
   let "$boundary" :: tokens := input.splitOn " " | return false
-  let some data := tokens.mapM String.toNat? | return false
+  let bytes := RecordLimbs.payload p c tokens
+  let some data := tokens.mapM TextRecord.number | return mode == "invalid" && bytes.isNone
+  if tokens != data.map toString then return mode == "invalid" && bytes.isNone
   let reference := do
     let full ← Boundary.reconstruct p data
     guard (Record.check p full)
     Record.prepare p full
   let live := ExactSweep.replayExact p c data
-  let bytes := RecordLimbs.payload p c tokens
   if live != reference || bytes != live.map (Encoding.cells (p.width/16)) then return false
   let some xs := live | do
     -- Even a permissive pin cannot release provisional results after

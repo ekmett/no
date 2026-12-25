@@ -217,6 +217,18 @@ fn exact_controls(
         words.push_str(&bytes);
         words.push_str("|offsets");
         let supplied = &inputs[..tape.supplied() * limbs];
+        assert_eq!(tape.expand(supplied).unwrap(), observed);
+        // Check shape before arithmetic can reject a changed value.
+        let rejected = |a| super::Pending::new(Tape::compile(&plan).unwrap(), a).is_err();
+        let mut long = supplied.to_vec();
+        long.push(0);
+        assert!(rejected(long));
+        if let Some((_, short)) = supplied.split_last() {
+            assert!(rejected(short.to_vec()));
+            let mut high = supplied.to_vec();
+            high[0] = super::RADIX;
+            assert!(rejected(high));
+        }
         for (i, word) in observed.iter().enumerate() {
             if tape.wires[i].input == super::NONE {
                 words.push_str(" -");
@@ -281,8 +293,14 @@ fn exact_cases(out: &mut String) {
     exact_case(out, prior, "$boundary 2 4", true, &[]);
     exact_case(out, prior, "$boundary 2", false, &[]);
     let self_read = "NO-NAT-1 16\nv\nmul 0 0 0\n";
+    // Both zero and one satisfy the square, isolating the spelling
+    // check from the arithmetic check.
+    exact_case(out, self_read, "$boundary 0", true, &[]);
     exact_case(out, self_read, "$boundary 1", true, &[]);
     exact_case(out, self_read, "$boundary", false, &[]);
+    for token in ["00", "01", "+1", "０"] {
+        exact_case(out, self_read, &format!("$boundary {token}"), false, &[]);
+    }
 
     // The high and low digits give opposite orders. Check strictness
     // on a tie without letting one gate mask a failure in another.
