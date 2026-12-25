@@ -117,7 +117,9 @@ def assign (p : Index) (t : Trial) (k : Nat) (z : Plane) : Trial :=
 
 private def blank (p : Index) : Trial := ⟨{pins := p.source.literals},#[]⟩
 
-def begin (p : Index) (k : Nat) := assign p (blank p) k (constant 0)
+private def fixed (p : Index) (k : Nat) (x : Int) := assign p (blank p) k (constant x)
+
+def begin (p : Index) (k : Nat) := fixed p k 0
 
 private def along (f : Progression) : Plane :=
   ⟨SpanRows.constant 0,⟨f.step,0,f.offset⟩⟩
@@ -130,7 +132,7 @@ private theorem along_eval (f t y) : (along f).eval t y = f.eval t := by
     Progression.eval,Int.add_comm]
 
 def paired (p : Index) (pivot : Nat) (value : Int) (input : Nat) :=
-  assign p (assign p (blank p) pivot (constant value)) input identity
+  assign p (fixed p pivot value) input identity
 
 -- The two pivots range over the same integer parameter while the
 -- unobserved input remains a separate indeterminate.
@@ -223,15 +225,23 @@ theorem run_ok (ok : Satisfies p.source v) (prior : Represents v r t.values) (cu
       · next h => rw [h] at good; exact good
       next h => rw [h] at good; exact ih good _
 
-def exclude (p : Index) (k work : Nat) : Bool × Nat :=
-  run p (work-1) (begin p k) 0
+-- A failed hypothesis refutes the chosen value only. The queue
+-- begins from the original literals each time.
+def refutes (p : Index) (k : Nat) (x : Int) (work : Nat) : Bool × Nat :=
+  run p (work-1) (fixed p k x) 0
+
+theorem refutes_ok (ok : Satisfies p.source v) {x}
+    (refuted : (refutes p i x work).1 = true) : v i ≠ x := by
+  intro eq
+  have seed := (initial ok.pins (0,0)).write (i:=i) ((Plane.eval_constant x _ _).trans eq.symm)
+  have test := run_ok (t:=fixed p i x) ok seed 0 (work-1)
+  exact Bool.false_ne_true (test.symm.trans refuted)
+
+def exclude (p : Index) (k work : Nat) := refutes p k 0 work
 
 theorem exclude_ok (ok : Satisfies p.source v)
-    (refuted : (exclude p i work).1 = true) : v i ≠ 0 := by
-  intro zero
-  have seed := (initial ok.pins (0,0)).write (i:=i) ((Plane.eval_constant 0 _ _).trans zero.symm)
-  have test := run_ok (t:=begin p i) ok seed 0 (work-1)
-  exact Bool.false_ne_true (test.symm.trans refuted)
+    (refuted : (exclude p i work).1 = true) : v i ≠ 0 :=
+  refutes_ok ok refuted
 
 -- Fix one possible pivot value while keeping the original unassigned
 -- input as a variable. Distinct coefficients alone cannot refute it.
@@ -282,8 +292,8 @@ private def Posted (p : Index) (t : Trial) :=
   ∃ keys : List Nat, keys.Nodup ∧ (∀ i ∈ keys, ∃ z, t.values.localValues[i]? = some z) ∧
     t.pending.toList = keys.flatMap (jobs p)
 
-private theorem begun (p i) : Posted p (begin p i) := by
-  refine ⟨[i],by simp,?_,?_⟩ <;> simp [begin,assign,Store.put,blank]
+private theorem begun (p i x) : Posted p (fixed p i x) := by
+  refine ⟨[i],by simp,?_,?_⟩ <;> simp [fixed,assign,Store.put,blank]
 
 private theorem Posted.fresh (ok : Posted p t) (missing : t.values.localValues[i]? = none) (z) :
     Posted p (assign p t i z) := by
@@ -354,14 +364,19 @@ private theorem run_bound {s : Snapshot} (work cursor) (start : Posted (prepare 
         simp only at rest ⊢
         omega
 
--- Charge the zero assumption and at most one visit per distinct
+-- Charge the fixed value and at most one visit per distinct
 -- (wire, rule) incidence. Every charge after setup is local.
+theorem refutes_budget (s : Snapshot) (i : Nat) (x : Int) (work : Nat) :
+    let left := (refutes (prepare s) i x work).2
+    left ≤ work ∧ work ≤ left + 1 + occurrences s := by
+  have proof := run_bound (s:=s) (work-1) 0 (begun _ i x)
+  simp only [refutes] at *
+  omega
+
 theorem budget (s : Snapshot) (i work : Nat) :
     let left := (exclude (prepare s) i work).2
-    left ≤ work ∧ work ≤ left + 1 + occurrences s := by
-  have proof := run_bound (s:=s) (work-1) 0 (begun _ i)
-  simp only [exclude] at *
-  omega
+    left ≤ work ∧ work ≤ left + 1 + occurrences s :=
+  refutes_budget s i 0 work
 
 theorem singular_budget (s : Snapshot) (pivot : Nat) (value : Int) (input work : Nat) :
     let left := (singular (prepare s) pivot value input work).2
@@ -370,10 +385,9 @@ theorem singular_budget (s : Snapshot) (pivot : Nat) (value : Int) (input work :
   split
   · simp; omega
   next different =>
-    have first : Posted (prepare s) (assign (prepare s) (blank (prepare s)) pivot (constant value)) :=
-      ⟨[pivot],by simp,by simp [assign,Store.put],by simp [blank,assign]⟩
+    have first := begun (prepare s) pivot value
     have second : Posted (prepare s) (paired (prepare s) pivot value input) :=
-      first.fresh (by simp [blank,assign,Store.put,different]) _
+      first.fresh (by simp [fixed,blank,assign,Store.put,different]) _
     have proof := run_bound (work-2) 0 second
     simp only at *
     omega
@@ -515,5 +529,7 @@ theorem determined {cache : Cache p} {prior : Nat → Bool} {t : DirectedBounds.
 #print axioms budget
 #print axioms derive_ok
 #print axioms visit_ok
+#print axioms refutes_ok
+#print axioms refutes_budget
 #print axioms exclude_ok
 end No.ZeroProbe

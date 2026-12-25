@@ -523,6 +523,8 @@ roots = [
   "RankedRuns",
   "RunDifference",
   "RunOmission",
+  "ConflictRanks",
+  "DivisorRetry",
   "AffineCover",
   "AnswerShuffle",
   "AnswerProbe",

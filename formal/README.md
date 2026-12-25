@@ -3394,6 +3394,30 @@ Two groups of 390 ranks at 21 jobs per rank cost 16,380 jobs together.
 If a point fails, earlier work stays spent and later groups cost nothing.
 Insufficient credit or a missing certificate leaves the retry unresolved.
 
+#### Checking a possible zero before retrying
+
+Suppose a multiplier vanishes at ranks 1 and 3 of the original
+interval [−3,1]. The corresponding values are −2 and 0. If a
+contradiction removes −2, the second probe still tests 0 at the
+original rank 3. A divisor of zero by itself proves nothing about
+the rest of the assignment.
+
+[ConflictRanks.lean](ConflictRanks.lean) groups requests by physical
+pivot and sorts distinct original ranks. Each probe uses a fresh
+[ZeroProbe](ZeroProbe.lean) trail with the original pins, arithmetic
+and guards. Only a proved conflict removes a rank. An unresolved
+hypothesis remains available. An exhausted scan returns no partial
+edits. `witnesses` preserves complete original assignments and every
+ordered read from them. `impossible` requires the input domains to
+cover every assignment before a fully removed axis can refute a goal.
+
+[DivisorRetry.lean](DivisorRetry.lean) also examines waiting multipliers
+that belong to finite pivots. Each contributes at most two sampled
+zero positions. Its profile work precedes the per-rank charges and
+the sparse run edits. A changed domain needs a new certificate.
+`refreshed` starts discovery with an empty cache on the new runs and
+the remaining allowance, keeping every original address.
+
 #### Late choices on original coordinates
 
 Ordinary search can use a finite *necessary* set after the existing
@@ -5831,6 +5855,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.PolynomialFields.covers](PolynomialFields.lean), [PolynomialRuns.collect_ok](PolynomialRuns.lean) and [PolynomialSupport.rows_ok](PolynomialSupport.lean) | Intersecting all one-parameter polynomial restrictions gives each original source row exactly once, including computed inputs. | [Scaled products and reflected inputs](../tests/answer_support.py) |
 | [No.PolynomialFields.subscriber_count, wake_count and ready_origin](PolynomialFields.lean) | Filling a source slot releases every occurrence, including aliases. A successful inverse identifies exactly one unresolved operand. | [Competing polynomial definitions](../tests/answer_support.py) |
 | [No.WriterPlan.alternate, rejected](WriterPlan.lean), [dispatch_order, ticket_bound and execute](WriterQueue.lean) | Choosing a lower-degree formula keeps all original obligations and preserves each accepted physical assignment. | [Competing definitions](#competing-definitions-at-one-original-coordinate) |
+| [No.ConflictRanks.witnesses, impossible](ConflictRanks.lean) and [refreshed](DivisorRetry.lean) | Only checked contradictions can remove original ordinals. Updated runs preserve each surviving witness and require new bounds. | [Checking a possible zero](#checking-a-possible-zero-before-retrying) |
 | [No.DirectedBounds.InverseQueue.visits](InverseQueue.lean) and [discovered, protectedWrites](InverseDiscovery.lean) | Ordinary wakes take priority over still-needed inversions. The signed queue discovers and charges its own divisor requests. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.DirectedBounds.Divisor.protectedWrites](InteriorDivisor.lean) and [Exterior.safeWith](ExteriorWrites.lean) | A same-owner divisor with no legal zero can supply an inverse once its earlier writes agree with the retained formula. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.DirectedBounds.Sections.safe, guards](ProducerSections.lean) and [accepted, refused](TrialLedger.lean) | Filtering by physical owner preserves every speculative prefix and leaves cross-owner comparisons in place. Deferred point costs add across sections. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
