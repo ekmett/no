@@ -277,6 +277,17 @@ fn histories() -> Result<(String, String), String> {
         [(Reject, huge.as_str()), (Accept, huge.as_str())],
         [(Fail, "$boundary 4 4 91"); 2],
         [(Accept, "$boundary 4 4 91"); 2],
+        // Keep record framing separate from whitespace between fields.
+        [(Accept, "  $values\t008 4 65 64 4 91\r\n"); 2],
+        [(Accept, "$values\u{85}8\u{2003}4 65 64 4\u{3000}91"); 2],
+        [(Reject, "$values 8 4 65\n64 4 91"); 2],
+        [(Reject, "$values 8 4 65 64 4 91\n\n"); 2],
+        [(Reject, "$values 8 4 65 64 4 9\u{200b}1"); 2],
+        [(Accept, "$boundary 4 4 91\n"); 2],
+        [(Reject, "$boundary 4 4 91\r\n"); 2],
+        [(Reject, "$boundary 4  4 91"); 2],
+        [(Reject, "$boundary 4\t4 91"); 2],
+        [(Reject, " $boundary 4 4 91"); 2],
     ];
     let mut input = [String::new(), String::new()];
     let mut expected = [String::new(), String::new()];
@@ -290,7 +301,13 @@ fn histories() -> Result<(String, String), String> {
                 Fail => "fail",
                 Reject => "reject",
             };
-            writeln!(input[j], "{name}|{text}").unwrap();
+            // Encode original bytes so LF, CR and non-ASCII separators
+            // reach the independent reader unchanged.
+            write!(input[j], "{name}").unwrap();
+            for byte in text.as_bytes() {
+                write!(input[j], " {byte}").unwrap();
+            }
+            input[j].push('\n');
             let line = attempt(&mut sessions[j], action, text, i)?;
             writeln!(expected[j], "{line}").unwrap();
         }
@@ -324,11 +341,15 @@ fn compare_arenas() -> Result<(), String> {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    lean.stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
+    let mut stdin = lean.stdin.take().unwrap();
+    // Compare every Unicode scalar in the classifier used by Rust's
+    // split_whitespace, including separators absent from the examples.
+    for c in (char::MIN..=char::MAX).filter(|c| c.is_whitespace()) {
+        write!(stdin, "{} ", u32::from(c)).unwrap();
+    }
+    writeln!(stdin).unwrap();
+    stdin.write_all(input.as_bytes()).unwrap();
+    drop(stdin);
     let out = lean.wait_with_output().unwrap();
     assert!(out.status.success());
     assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);

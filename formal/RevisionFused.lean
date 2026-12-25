@@ -21,7 +21,7 @@ def walk (p : Plan) (n : Nat) (base : Index Word) (slots : Array (Option Nat)) (
     | none => ⟨trace,none⟩
     | some t => walk p n base slots compact gs (seen.insertMany g.reads) t trace
 
-private def runTokens (p : Plan) (h : Snapshot) (compact : Bool)
+def runTokens (p : Plan) (h : Snapshot) (compact : Bool)
     (tokens : List String) : Option Trace := do
   let n := p.width/16
   guard (!compact || tokens.all RecordLimbs.shortest)
@@ -243,12 +243,9 @@ theorem Session.attempt_eq (prior : Session p (p.width/16) h)
       (res.getD ⟨#[],none⟩).output = res.bind Trace.output := by cases res <;> rfl
   unfold attempt editsFor fromLine
   rw [project]
-  split
-  · simp only [guard,Option.bind_eq_bind]
-    split
-    · exact run_tokens prior plan _ _
-    · rfl
-  · rfl
+  cases record : RecordText.tokens (RecordText.compact text) text with
+  | none => rfl
+  | some fields => exact run_tokens prior plan _ _
 
 theorem Session.submit_eq (prior : Session p (p.width/16) h)
     (plan : TextRecord.decodePlan source = some p) (text : String) (verify : Verify) :

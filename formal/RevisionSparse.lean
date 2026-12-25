@@ -126,6 +126,59 @@ theorem Building.overflow_iff (batch : Building p n (d::ds) xs) (prior : Session
   cases atStep : compute p.slots.toArray n (Index.build p.slots.length xs) d <;>
     simpa [atStep] using failure.symm
 
+private theorem add_other (s : Overlay) (width : Nat) (old : Bank) {i z : Nat} (out : Words)
+    (away : i ≠ z) : (s.add width old z out).index.slot i = s.index.slot i := by
+  rw [Overlay.add]
+  split
+  · simp only [Index.slot,Index.put]
+    split
+    · next empty =>
+      have nil : s.index.slots = #[] := by simpa using empty
+      simp [nil,Ne.symm away,Array.getElem?_replicate]
+      split <;> rfl
+    · simp [Ne.symm away]
+  · rfl
+
+-- An attempted write never changes another address. A successful
+-- reuse remains recognizable after a fresh destination is installed.
+theorem visit_effect {base : Index Word} {s t : Overlay} {g : Gate} {choice}
+    (ok : (visit p n base s g choice).2 = some t)
+    (fresh : ∀ d, choice = some d → s.index.slot d.z = 65535) :
+    ((visit p n base s g choice).1 = .reuse ↔ t.untouched base g = true) ∧
+    ∀ i : Nat, (∀ d, choice = some d → i ≠ d.z) → t.index.slot i = s.index.slot i := by
+  rw [visit.eq_def] at ok ⊢
+  by_cases skip : s.untouched base g = true
+  · rw [if_pos skip] at ok ⊢
+    cases ok
+    simp [skip]
+  rw [if_neg skip] at ok ⊢
+  cases choice with
+  | none =>
+    cases pass : s.exact p n base g <;> simp [pass] at ok
+    subst t
+    simp [skip]
+  | some d =>
+    cases hit : generate p n base s d with
+    | none => simp [hit] at ok
+    | some next =>
+      simp [hit] at ok
+      subst t
+      simp only [hit]
+      rw [generate] at hit
+      obtain ⟨_,_,rhs⟩ := Option.bind_eq_some_iff.mp hit
+      obtain ⟨_,_,rhs⟩ := Option.bind_eq_some_iff.mp rhs
+      obtain ⟨out,_,rhs⟩ := Option.bind_eq_some_iff.mp rhs
+      cases rhs
+      have dirty : (s.add p.slots.length base.read d.z out).untouched base g ≠ true := by
+        intro changed
+        apply skip
+        rw [Overlay.untouched,Bool.and_eq_true,List.all_eq_true] at changed ⊢
+        refine ⟨changed.1,fun i mem => ?_⟩
+        by_cases eq : i = d.z
+        · exact beq_iff_eq.mpr (eq.symm ▸ fresh d rfl)
+        · simpa only [add_other s _ _ _ eq] using changed.2 i mem
+      exact ⟨by split <;> simp [dirty],fun i away => add_other s _ _ _ (away d rfl)⟩
+
 #print axioms Building.generate_eq
 #print axioms Session.check_eq
 #print axioms Building.overflow_iff

@@ -1,4 +1,5 @@
 import RevisionState
+import RevisionText
 
 /- Read every supplied private declaration once, in declaration order.
    Each omitted destination is added later at its defining gate. The
@@ -233,12 +234,14 @@ theorem assemble_complete {source : String} {compact tokens}
     · exact Boundary.included .opening p
     · simp
 
--- Single-space transport used by RevisionArenaCases. The production
--- interface to assemble is the ordered token list.
-def fromLine {α} (construct : Bool → List String → Option α) (text : String) : Option α := do
-  let kind::tokens := text.splitOn " " | failure
-  guard (kind = "$values" ∨ kind = "$boundary")
-  construct (kind == "$boundary") tokens
+-- Both the complete and incremental readers use the same lexical pass.
+def fromLine {α} (construct : Bool → List String → Option α) (text : String) : Option α :=
+  (RecordText.tokens (RecordText.compact text) text).bind (construct (RecordText.compact text))
+
+theorem fromLine_inv {α} {f : Bool → List String → Option α} {text x}
+    (ok : fromLine f text = some x) : ∃ compact tokens, f compact tokens = some x := by
+  obtain ⟨tokens,_,made⟩ := Option.bind_eq_some_iff.mp ok
+  exact ⟨_,tokens,made⟩
 
 def editsFor (p : Plan) := fromLine (assemble p)
 
@@ -246,9 +249,7 @@ variable {source text : String}
 
 theorem edits_complete (plan : TextRecord.decodePlan source = some p)
     (got : editsFor p text = some xs) : Complete p (p.width / 16) xs := by
-  unfold editsFor fromLine at got
-  split at got <;> try contradiction
-  obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp got
+  obtain ⟨_,_,rest⟩ := fromLine_inv got
   exact assemble_complete plan rest
 
 theorem Session.conditions (prior : Session p (p.width / 16) h)
@@ -297,20 +298,32 @@ private theorem emitted_labels {slots : Array (Option Nat)} {table : Index Word}
     · simpa using eq
     · simp [ids,origin]
 
--- The chosen text, not a normalized rendering of its value, stays
--- paired with its declaration. Only computed entries lack a token.
+-- Keep each supplied spelling paired with its declaration. Only
+-- computed entries lack a token.
 theorem origins {compact fields} (ok : assemble p compact fields = some xs) :
     let defs := if compact then Boundary.definitions .opening p else []
+    fields.length = (supplied (Boundary.mask p.slots defs)).length ∧
     xs.reverse.map origin = (supplied (Boundary.mask p.slots defs)).zip fields ++
       defs.map (fun d => (d.z,"")) := by
   obtain ⟨_,_,tail⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨es,start,finish⟩ := Option.bind_eq_some_iff.mp tail
   obtain ⟨later,rfl,produced⟩ := emitted_labels finish
-  obtain ⟨_,_,init⟩ := Option.bind_eq_some_iff.mp start
+  obtain ⟨_,len,init⟩ := Option.bind_eq_some_iff.mp start
   obtain ⟨tokens,read,done⟩ := Option.bind_eq_some_iff.mp init
   cases done
+  refine ⟨by simpa [guard] using len,?_⟩
   simp only [List.reverse_append,List.reverse_reverse,List.map_append,
     List.map_reverse,produced,(parsed read).1]
+
+theorem wire_tokens (ok : editsFor p text = some xs) :
+    let defs := if RecordText.compact text then Boundary.definitions .opening p else []
+    ∃ fields, RecordText.Spelling (RecordText.compact text) text fields ∧
+      fields.length = (supplied (Boundary.mask p.slots defs)).length ∧
+      xs.reverse.map origin = (supplied (Boundary.mask p.slots defs)).zip fields ++
+        defs.map (fun d => (d.z,"")) := by
+  unfold editsFor fromLine at ok
+  obtain ⟨fields,read,accepted⟩ := Option.bind_eq_some_iff.mp ok
+  exact ⟨fields,RecordText.spelling read,origins accepted⟩
 
 theorem gate_reads {g : Gate} {seen : Std.HashSet Nat} {rest : List Gate} {ys}
     (prior : Session p n h) (layout : Layout p n) (gate : g ∈ p.gates)
@@ -360,6 +373,7 @@ theorem gate_reads {g : Gate} {seen : Std.HashSet Nat} {rest : List Gate} {ys}
 
 #print axioms Session.cached_eq
 #print axioms origins
+#print axioms wire_tokens
 #print axioms gate_reads
 #print axioms Building.available
 #print axioms Building.compute_eq

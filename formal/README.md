@@ -3881,12 +3881,22 @@ An ordinary check can fail before a later product overflows. If the
 order is reversed, the overflow can occur first. In either case the
 trace ends at the first failing gate. Successful steps distinguish
 reused checks, observed values and reconstructed words whose digits
-changed or stayed equal. The driver uses one space between fields.
-The token laws start after the caller has separated a record into
-fields.
+changed or stayed equal. [RevisionReuse.lean](RevisionReuse.lean)
+identifies each reuse flag with equality of every word read at that
+gate, including a supplied destination. Reuse needs a previous private
+table. The total counts repeated gate occurrences separately.
+
+[RevisionText.lean](RevisionText.lean) starts from one record string.
+A full record accepts Unicode whitespace between fields. LF may occur
+only at the end, including as part of CRLF. A compact record uses one
+ASCII space between fields, shortest decimal tokens and at most one
+final LF. `wire_tokens` binds each supplied spelling to its original
+wire and records every omitted output in gate order. The comparison
+transmits record bytes unchanged and checks the whitespace set against
+the running Rust toolchain over all Unicode scalars.
 
 ```sh
-(cd formal && lake --wfail build RevisionFused)
+(cd formal && lake --wfail build RevisionReuse)
 cargo test --locked --release --manifest-path proof/Cargo.toml --features bench --lib \
   tape::revisions::tests::compare_arenas -- --exact --ignored --nocapture
 ```
