@@ -91,7 +91,7 @@ assumptions. `No.CheckEvents.closed` specializes to an empty signature.
 The source reader, row encoding, interning and concrete traversal still
 need a refinement proof.
 
-### Proving linear usage
+### Proving typing and linear usage
 
 Continue with the graph, source and events above. The prover reads the
 events. The verifier supplies the public graph and source and pins the
@@ -111,11 +111,22 @@ claim=$("$replay" --prove-fri "$root" "$d/plan" "$d/open" "$d/nonce" "$d/proof")
 "$lean" --link-events "$d/graph" "$p" "$d/plan" "$d/open"
 ```
 
-[EventProof.lean](formal/EventProof.lean) checks ordinary typing against
-the [decoded signature](formal/EventText.lean) and derives resource
-equations from the same typed term. The plan includes the graph bytes
-as public constants. Even an application consuming the same linear input
-in both operands can produce a plan. Its equations have no solution.
+[EventProof.lean](formal/EventProof.lean) builds the plan from the public
+graph and [decoded signature](formal/EventText.lean). It resolves names
+and binder indices, reads function and product annotations and records
+the graph bytes as public constants. Each occurrence of a shared node
+has its own lexical context.
+
+[EventTyping.lean](formal/EventTyping.lean) compares each variable's or
+global's declared type with the type required at its use. It walks the
+two trees together. An equality gate compares the corresponding tags
+for the atom index, arrow grade or additive product. Repeated pairs of
+tags share one equation after lookup. For example, in a context with
+`x : a` and `y : b` unrestricted, the bodies `x` and `y` both use no
+linear resources. If the goal is `a`, the second plan requires the
+distinct atom indices for `a` and `b` to be equal. Only the first plan
+can pass. The types and addresses are public. Lexical lookup and
+annotation still run on the host.
 
 Each footprint carries a weight and a count. The nearest linear binder
 weighs 1, the next 2, and so on. Application adds both numbers. Additive
@@ -129,8 +140,8 @@ deficit in the bit count that cannot disappear at the root.
 `--link-events` regenerates the plan and checks every integer equation
 on the full or reconstructed record. `No.EventProof.text_evidence`
 recovers the quantitative judgment for the public code relative to
-the decoded declarations. The claim concerns the term's usage, leaving
-the exact event serialization to `--verify-events`. The plan uses 256-bit
+the decoded declarations. Use `--verify-events` to check the
+exact event serialization separately. The plan uses 256-bit
 words and the ordinary 4,096-slot limit. For one fixed bounded opening
 of an invalid term, `invalid_count` allows a full linked trace for at
 most one of any set of pairwise coprime characteristics of at least

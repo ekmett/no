@@ -277,6 +277,22 @@ no residual resources. Opaque object declarations remain unrestricted
 assumptions. The theorem concerns Lean's decoding of all three inputs.
 Equivalence with the Rust parser and event producer remains open.
 
+The [event proof commands](../BACKEND.md#proving-typing-and-linear-usage)
+use the same graph and source. Only `--event-values` needs the seven-field
+rows. `--event-plan` and `--link-events` resolve each occurrence in its
+own public context. The linker checks the supplied plan against the
+regenerated one and checks every integer equation after expanding any
+compact opening.
+
+[EventTyping.lean](EventTyping.lean) derives ordinary typing from
+equalities of constructor tags at each lexical read. [UseCount.lean](UseCount.lean)
+derives the linear footprint from equations for the weighted sum and
+the number of uses. [EventProof.lean](EventProof.lean) combines both
+checks on the same annotated term. A plan can exist even when its type
+or usage equations are inconsistent. The source reader and annotation
+pass can still reject malformed graphs or unsupported syntax before
+generating equations.
+
 ### Natural quantification
 
 [Index.lean](Index.lean) gives natural expressions their own de Bruijn
@@ -687,6 +703,9 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ArithmeticLink.text_sound and frequent_link](ArithmeticLink.lean) | A successful four-way link supplies a checked ground judgment. The same link follows conditionally from the sampled-trace assumptions. | [Text reader](ArithmeticText.lean) |
 | [No.CheckEvents.sound and closed](CheckEvents.lean) | Decoded events check typed references, scope and disjoint linear footprints under unrestricted global assumptions. With no global assumptions they recover closed quantitative evidence. The proof assumes decoded lookups and semantic list merges. It leaves byte parsing, concrete address interning and physical merge transitions open. | [Fixed-width derivations](../BACKEND.md#fixed-width-events) and [mutation tests](../tests/events.py) |
 | [No.EventText.sound](EventText.lean) | Acceptance of the source, proof graph and seven-field event text implies root readback, typing and quantitative verification under the source assumptions. | [Event replay](#lf-events-against-a-source-signature) and [cross-checks](../tests/events.py) |
+| [No.EventTyping.typed](EventTyping.lean) | Equality of the demanded tag pairs implies successful core type checking. Context lookup and elimination annotations use the public term. | [Event plan](../BACKEND.md#proving-typing-and-linear-usage) |
+| [No.UseCount.run_iff](UseCount.lean) | The two-number certificate at zero is equivalent to an empty run for flows without erased or blocked nodes. | [Arithmetic records](EventProof.lean) |
+| [No.EventProof.text_evidence and frequent_link](EventProof.lean) | Link acceptance gives typing and quantitative verification against the decoded source. Frequent residual acceptance at two distinct certified primes suffices for a fixed prepared opening with exact omitted definitions. | [Full and compact links](../tests/event_proofs.py) |
 | [No.TermLink.physical_compact and physical_masks](TermLink.lean) | Both physical stack models imply closed LF evidence after restoring the public telescope. | [Link tests](../tests/core.py) |
 | [No.TermLink.sound](LinkedText.lean) | Linked acceptance ties the graph's decoded claim and syntax to the reconstructed instruction stream. | [Swap replay](../PROOFS.md) |
 | [No.Compact.recover and checked](Compact.lean) | Push counts recover disjoint resource sets and unrestricted application forbids argument captures. | [Arrow-only instructions](../proof/src/comparison/search/term.rs) |

@@ -1,4 +1,4 @@
-"""Cross-check LF resource flow through the public arithmetic proof interface."""
+"""Cross-check LF typing and resource flow through the public arithmetic proof interface."""
 from pathlib import Path
 import subprocess
 import sys
@@ -55,7 +55,7 @@ def propagate(plan):
             elif cells[target] != value:
                 conflict = True
         if not changed:
-            assert None not in cells, "usage record was not determined"
+            assert None not in cells, "event record was not determined"
             return "$values " + " ".join(str(cells[i]) for i in private) + "\n", conflict
 
 
@@ -65,6 +65,35 @@ def compile_term(source, text):
     evidence.unlink()
     dag.write_text(graph)
     return graph
+
+
+def refute(graph, label, *, typing=False):
+    dag.write_text(graph)
+    run(checker, "--verify-proof", dag, source, reject=True)
+    run(checker, "--events", dag, source, reject=True)
+    plan.write_text(run(lean, "--event-plan", dag, source))
+    assignment, conflict = propagate(plan.read_text())
+    assert conflict, label
+    full.write_text(assignment)
+    run(lean, "--link-events", dag, source, plan, full, reject=True)
+    run(replay, "--boundary", plan, full, reject=True)
+    if typing:
+        # Remove just the contradictory public equalities. The record
+        # then satisfies ordinary arithmetic, including every use check.
+        # The source-bound linker must reject the changed plan.
+        kept, literals = [], []
+        for line in plan.read_text().splitlines():
+            op, *args = line.split()
+            if op in ("v", "k"):
+                literals.append(int(args[0]) if op == "k" else None)
+            elif op == "eq":
+                x, y = (literals[int(i)] for i in args)
+                if x is not None and y is not None and x != y:
+                    continue
+            kept.append(line)
+        plan.write_text("\n".join(kept) + "\n")
+        run(replay, "--boundary", plan, full)
+        run(lean, "--link-events", dag, source, plan, full, reject=True)
 
 
 def prove(source, text, name):
@@ -110,6 +139,24 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text("a : type. %synth both : a -o a & a.")
     prove(source, "both = x => <x,x>.", "shared")
 
+    # A shared variable occurrence must read its own lexical environment.
+    source.write_text("a : type. b : type. %synth ids : (a -o a) & (b -o b).")
+    prove(source, "ids = <x => x, y => y>.", "scoped")
+
+    # Each redirect preserves closed, empty use. The declared and required
+    # types differ in an atom, an arrow grade or a binary constructor.
+    for label, target, body in [
+        ("atom", "a -> b -> a", "x"),
+        ("grade", "(a -> a) -> (a -o a) -> (a -> a)", "x"),
+        ("constructor", "(a & a) -> (a -> a) -> a & a", "x"),
+        ("projection", "(a & b) -> (b & b) -> a", "fst x"),
+        ("shared", "a -> b -> a & a", "<x,x>"),
+    ]:
+        source.write_text(f"a : type. b : type. %synth take : {target}.")
+        graph = compile_term(source, f"take = x y => {body}.")
+        assert graph.count("\nvar 1\n") == 1
+        refute(graph.replace("\nvar 1\n", "\nvar 0\n"), label, typing=True)
+
     # Re-use an unrestricted typing skeleton with linear binders. These
     # graphs still have simple types, so the arithmetic must exclude them.
     for label, result, body in [
@@ -122,14 +169,7 @@ with tempfile.TemporaryDirectory() as tmp:
         source.write_text(raw)
         graph = compile_term(source, f"use = x y => {body}.")
         source.write_text(raw.replace("(w ", "(1 "))
-        dag.write_text(graph.replace("\npi w ", "\npi 1 "))
-        run(checker, "--verify-proof", dag, source, reject=True)
-        plan.write_text(run(lean, "--event-plan", dag, source))
-        assignment, conflict = propagate(plan.read_text())
-        assert conflict, label
-        full.write_text(assignment)
-        run(lean, "--link-events", dag, source, plan, full, reject=True)
-        run(replay, "--boundary", plan, full, reject=True)
+        refute(graph.replace("\npi w ", "\npi 1 "), label)
 
     # The outermost linear variable needs more than a machine word.
     n = 65
@@ -138,4 +178,4 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(f"a : type. collect : {ty}. %synth deep : {ty}.")
     prove(source, f"deep = {names} => collect {names}.", "wide")
 
-print("LF event proofs: full and compact openings, shared uses, carry and grade rejection")
+print("LF event proofs: full and compact openings, scoped typing, carry and grade rejection")
