@@ -174,6 +174,79 @@ impl Binding {
     }
 }
 
+// A candidate supplies a coordinate, never a replacement for the
+// equation that produced it. Normalize the result before comparing
+// candidates: two quadratic inputs may have an affine difference.
+enum Proposal {
+    Local(Owner, Coeff, Option<Word>),
+    Higher(Owner),
+    Deferred(bool),
+}
+
+impl Proposal {
+    fn make(p: &mut Pool, limit: usize, op: Op, v: affine::View, l: Binding, r: Binding) -> Self {
+        let Some((owner, a, b)) = l.pair(r) else {
+            return Self::Deferred(l.local().is_some() && r.local().is_some());
+        };
+        let (a, b) = (a.raw(p), b.raw(p));
+        let Some(value) = a.apply(p, op, b) else {
+            return Self::Higher(owner);
+        };
+        let inv = v.inverse(p);
+        let f = Form::direct(value).view(p, inv).raw(p);
+        let trial = if op == Op::Mul && !f.fits(p, limit) {
+            a.linear_zero(p).or_else(|| b.linear_zero(p))
+        } else {
+            None
+        };
+        Self::Local(owner, f, trial)
+    }
+
+    fn grade(&self) -> usize {
+        match self {
+            Self::Local(_, Coeff([_, b, a]), _) => {
+                if *a != zero() {
+                    2
+                } else {
+                    usize::from(*b != zero())
+                }
+            }
+            _ => 3,
+        }
+    }
+}
+
+// Drain compulsory dependencies first. Keep only the lowest-degree
+// ready writer of each disputed class, breaking ties in wake order.
+// Each improvement enters a strictly earlier queue, so the first
+// entry removed for a class always has its final ready proposal.
+#[derive(Default)]
+struct Ready {
+    best: BTreeMap<Id, Proposal>,
+    queues: [std::collections::VecDeque<Id>; 4],
+}
+
+impl Ready {
+    fn offer(&mut self, id: Id, proposal: Proposal) -> bool {
+        let grade = proposal.grade();
+        if self.best.get(&id).is_some_and(|old| old.grade() <= grade) {
+            return false;
+        }
+        self.best.insert(id, proposal);
+        self.queues[grade].push_back(id);
+        true
+    }
+
+    fn pop(&mut self) -> Option<(Id, Proposal)> {
+        while let Some(id) = self.queues.iter_mut().find_map(|q| q.pop_front()) {
+            if let Some(proposal) = self.best.remove(&id) {
+                return Some((id, proposal));
+            }
+        }
+        None
+    }
+}
+
 pub(super) struct Components {
     pub pivots: Vec<Id>,
     pub cells: Vec<Option<Binding>>,
@@ -335,6 +408,11 @@ pub(super) fn expressions(
         })
         .collect();
     let mut pending = Incidence::new(&producers, |e| [e.ports[0], e.ports[1]], root);
+    let mut produced = vec![0u8; coordinates.len()];
+    for e in &producers {
+        let count = &mut produced[root(e.ports[2])];
+        *count = count.saturating_add(1);
+    }
     let mut pivots = Vec::new();
     // Public ordering starts at the first visible occurrence. Search
     // instead needs the original input addresses, including private
@@ -343,16 +421,12 @@ pub(super) fn expressions(
     let args = match order {
         Order::Public(args, _) => args,
         Order::Discovery(..) | Order::Crossings(..) => {
-            let mut produced = vec![false; coordinates.len()];
-            for e in &producers {
-                produced[root(e.ports[2])] = true;
-            }
             live = coordinates
                 .iter()
                 .enumerate()
                 .filter_map(|(id, slot)| {
                     let (r, _) = slot.as_ref()?;
-                    (!produced[*r]).then_some(id)
+                    (produced[*r] == 0).then_some(id)
                 })
                 .collect::<Vec<_>>();
             &live
@@ -382,41 +456,58 @@ pub(super) fn expressions(
         pivots.push(id);
         Some(Binding::Local(Owner::Axis(k), form))
     };
+    let mut ready = Ready::default();
     let mut cycles = None;
     let mut seeds = args.iter().map(|&i| s.get(i)).filter(|&id| s.free(id));
     loop {
-        while let Some(e) = pending.pop() {
-            let [x, y, z] = e.ports;
-            let (root, v) = coordinates[z]?;
-            if cells[root].is_some() {
-                continue;
-            }
-            let (Some(l), Some(r)) = (read(p, x, &cells), read(p, y, &cells)) else {
-                continue;
+        loop {
+            let (root, proposal) = if let Some(e) = pending.pop() {
+                let [x, y, z] = e.ports;
+                let (root, v) = coordinates[z]?;
+                if cells[root].is_some() {
+                    continue;
+                }
+                let mark = p.mark();
+                let (Some(l), Some(r)) = (read(p, x, &cells), read(p, y, &cells)) else {
+                    p.rewind(mark);
+                    continue;
+                };
+                let proposal = Proposal::make(p, limit, e.op, v, l, r);
+                if produced[root] > 1 {
+                    if !ready.offer(root, proposal) {
+                        p.rewind(mark);
+                    }
+                    continue;
+                }
+                (root, proposal)
+            } else if let Some(pair) = ready.pop() {
+                pair
+            } else {
+                break;
             };
             *left = left.checked_sub(1)?;
             open -= 1;
             pending.wake(root);
-            let Some((owner, a, b)) = l.pair(r) else {
-                mixed |= l.local().is_some() && r.local().is_some();
-                cells[root] = Some(if let Some(&pivot) = first.get(&root) {
-                    seed(p, pivot)?
-                } else {
-                    Binding::Deferred
-                });
-                continue;
-            };
-            let inv = v.inverse(p);
-            let (a, b) = (a.raw(p), b.raw(p));
-            let Some(value) = a.apply(p, e.op, b) else {
-                if let Owner::Axis(i) = owner {
-                    residual.get_or_insert(i);
+            let (owner, f, proposed) = match proposal {
+                Proposal::Local(owner, f, proposed) => (owner, f, proposed),
+                Proposal::Deferred(cross) => {
+                    mixed |= cross;
+                    cells[root] = Some(if let Some(&pivot) = first.get(&root) {
+                        seed(p, pivot)?
+                    } else {
+                        Binding::Deferred
+                    });
+                    continue;
                 }
-                refute_only = true;
-                cells[root] = Some(Binding::Deferred);
-                continue;
+                Proposal::Higher(owner) => {
+                    if let Owner::Axis(i) = owner {
+                        residual.get_or_insert(i);
+                    }
+                    refute_only = true;
+                    cells[root] = Some(Binding::Deferred);
+                    continue;
+                }
             };
-            let f = Form::direct(value).view(p, inv).raw(p);
             let result = if f.fits(p, limit) {
                 Form::direct(f)
             } else {
@@ -424,13 +515,7 @@ pub(super) fn expressions(
                     origins = Some(Origins::new(&coordinates, p, limit)?);
                 }
                 let policy = origins.as_ref()?;
-                let trial = trials.entry(owner).or_insert_with(|| {
-                    if e.op == Op::Mul {
-                        a.linear_zero(p).or_else(|| b.linear_zero(p))
-                    } else {
-                        None
-                    }
-                });
+                let trial = trials.entry(owner).or_insert(proposed);
                 if let Some(form) = trial.and_then(|t| policy.store(p, root, f, t)) {
                     form
                 } else {

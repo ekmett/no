@@ -610,6 +610,34 @@ later : pi (0 x y : int).
         assert key=="p 4" and hi-lo==Fraction(1+(h_value==-4),16)
         seen[x,h_value]+=1
     assert seen==Counter(itertools.product((-2,2),range(-4,3)))
+    # The difference of the two quadratics is 2*x. Either writer for y
+    # leaves the same two legal roots, but expanding y² via x² is quartic.
+    linear=("not (ne y (sub (int_mul (int_add x 1) (sub x 1)) "
+            "(int_add (int_mul (int_add x 2) (sub x 4)) 7)))")
+    square="not (ne y (int_mul x x))"
+    rivals=[linear,square,band,"not (lt y x)","not (ne z (int_mul y y))"]
+    expected_rivals={"p 0 0 0":(1,Fraction(1,4)), "p 2 4 16":(1,Fraction(3,4))}
+    for guards in [rivals,list(reversed(rivals))]:
+        body=" & ".join(guards)
+        source=f"p : int -> int -> int -> type = x y z => {body}. %query all p _ _ _."
+        assert sorted(run(source))==sorted(run(source,*draw))==sorted(expected_rivals)
+        assert classes(source,"--weight","2=3")[1:]==(expected_rivals,(0,0))
+    private=("p : int -> type. c : pi (0 x y z : int). "+" -> ".join(rivals)+
+             " -> p 4. %query all p (int_mul X X).")
+    weights=("--weight","2=3")
+    assert classes(private,*weights)==(["p 4"],{"p 4":(4,1)},(0,0))
+    witnesses={}
+    for bits,lo,hi,key in map(bounded,run(private,"--draw",*weights)):
+        single=private.replace("query all","query")
+        claim,inputs=run(single,"--range","--bits",bits,"--proof",*weights)
+        picked.write_text(f"{claim}\n{inputs}\n")
+        run(single,"--verify-proof",picked)
+        x,y,z=map(int,claim.split()[2:5])
+        h=int(inputs.removeprefix("%inputs ").removesuffix("."))
+        assert key=="p 4" and y==x*x and z==y*y
+        witnesses[x,h]=hi-lo
+    assert witnesses=={(x,h):Fraction((3 if x else 1)*(3 if h>0 else 1),16)
+                       for x,h in itertools.product((0,2),(-2,2))}
     # The earlier output z depends on a cycle. Substitution leaves
     # y²+y=2. The weight belongs to y, even when y+8 has a lower
     # address than the free cell to which matching has linked y.

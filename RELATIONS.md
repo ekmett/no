@@ -1620,6 +1620,22 @@ establish emptiness. A failed clause keeps its share of the decoder
 interval. Direct answer selection can conclude `no_answer` this way
 only after entering the single eligible scalar clause.
 
+A class can have several producers. For example, the simultaneous
+equations `y = x²`, `y = 2x` and `z = y²` allow `x = 0` or `x = 2`.
+Substituting the first equation into the third gives a quartic.
+Using the second gives a quadratic and leaves `x² = 2x` to check.
+
+[Discovery and direct ranking](src/solver/origins.rs) run sole
+producers as their inputs become available. At a disputed class,
+they keep the lowest degree among ready proposals, comparing the
+actual coefficients after arithmetic and signed projection. Thus
+`(x+1)(x−1) − ((x+2)(x−4)+7)` gives the same affine proposal as
+`2x`. A local polynomial precedes a deferred result. Ties keep the
+first ready proposal. Only a strict improvement adds another queue
+entry, so each class has at most four entries. Every original
+definition remains a constraint, including losing proposals.
+Multiple ways to derive one slot create no additional search paths.
+
 Closed cycles can lack a producer-free input. Discovery then follows
 the original slots through their links and walks the still blocked
 reads. A read can carry a choice forward when the other operand is
