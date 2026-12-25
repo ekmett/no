@@ -3982,6 +3982,21 @@ deck and the same keys for every slot transcript. Under independent
 uniform public slots, each remaining key has conditional probability
 `1/k` when `k` remain. The first retained proof may change.
 
+[FirstEvidence.lean](FirstEvidence.lean) distinguishes a class’s
+sorted rank from its evidence slot in [`Table::insert`](../src/decoder/answers.rs).
+The slot counts the distinct keys seen before the first successful
+occurrence. Further arrivals can increase the class mass and proof
+count while retaining that first payload.
+
+[EvidenceDraw.lean](EvidenceDraw.lean) reads the sorted key from the
+first bounded draw, then swaps out the proof at its arrival slot.
+`publication` identifies the exact first interval, original private row
+and untouched tape suffix. `packed` relates class ownership to the
+packed-key comparator for typed readbacks of the same signature.
+`rescheduled` proves that complete arrivals for a single query choose
+the same public key with the same remaining tape. They may return
+different proofs, even for coincident private coordinates.
+
 The caller supplies the decoder choices, proof payloads and their
 map to original rows. Replay checks the stated choices against the
 address. It leaves solver scheduling and authentication of the

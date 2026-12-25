@@ -22,8 +22,11 @@ def rows (row : α → Key) (xs : List (Path α)) := (wins xs).map (value row)
 def shown (d : Application) (row : α → Key) (p : Path α) :=
   select (display d) (value row p)
 
+def classKey (d : Application) (row : α → Key) (a : α) :=
+  select (display d) (row a)
+
 def classOf (d : Application) (row : α → Key) (k : Key) (answer : Option α) :=
-  answer.any fun a => select (display d) (row a) == k
+  answer.any fun a => classKey d row a == k
 
 def bucket (d : Application) (row : α → Key) (xs : List (Path α)) (k : Key) :=
   (wins xs).filter fun p => shown d row p == k
@@ -97,7 +100,7 @@ theorem tally (d : Application) (row : α → Key) (xs : List (Path α)) (k) :
     | none => simpa [count,mass,bucket,wins,h,classOf] using ih
     | some payload =>
       by_cases yes : select (display d) (row payload) = k <;>
-        simp [count,mass,bucket,wins,shown,value,h,classOf,yes] at ih ⊢ <;> omega
+        simp [count,mass,bucket,wins,shown,value,h,classOf,classKey,yes] at ih ⊢ <;> omega
 
 private theorem keys_iff {rs} (valid : Exact d rs) (key : Key) :
     key ∈ (index d rs (fun _ => true)).keys ↔
@@ -105,21 +108,24 @@ private theorem keys_iff {rs} (valid : Exact d rs) (key : Key) :
   rw [← index_all d rs,(index_exact valid _).exact]
   simp only [valid _,true_and]
 
+theorem present {text all} (parsed : Application.parse text all = some d)
+    (ok : complete d row depth xs) (k) :
+    k ∈ (index d (rows row xs) (fun _ => true)).keys ↔
+      ∃ p, p ∈ bucket d row xs k := by
+  rw [keys_iff (exact parsed ok)]
+  constructor
+  · rintro ⟨v,mem,eq⟩
+    obtain ⟨p,inside,a,hit,rfl⟩ := row_iff.mp mem
+    exact ⟨_,bucket_iff.mpr ⟨inside,a,hit,eq⟩⟩
+  · rintro ⟨p,mem⟩
+    obtain ⟨inside,a,hit,eq⟩ := bucket_iff.mp mem
+    exact ⟨_,row_iff.mpr ⟨p,inside,a,hit,rfl⟩,eq⟩
+
 theorem support {text all} (parsed : Application.parse text all = some d)
     (ok : complete d row depth xs) (k) :
     k ∈ (index d (rows row xs) (fun _ => true)).keys ↔
       0 < mass (classOf d row k) xs := by
-  have present : k ∈ (index d (rows row xs) (fun _ => true)).keys ↔
-      ∃ p, p ∈ bucket d row xs k := by
-    rw [keys_iff (exact parsed ok)]
-    constructor
-    · rintro ⟨v,mem,eq⟩
-      obtain ⟨p,inside,a,hit,rfl⟩ := row_iff.mp mem
-      exact ⟨_,bucket_iff.mpr ⟨inside,a,hit,eq⟩⟩
-    · rintro ⟨p,mem⟩
-      obtain ⟨inside,a,hit,eq⟩ := bucket_iff.mp mem
-      exact ⟨_,row_iff.mpr ⟨p,inside,a,hit,rfl⟩,eq⟩
-  rw [present,(tally ..).2]
+  rw [present parsed ok,(tally ..).2]
   cases shape : bucket d row xs k with
   | nil => simp
   | cons p ps =>
@@ -197,6 +203,7 @@ theorem same_draw {rs ss} (first : Exact d rs) (second : Exact d ss) allow ts :
 #print axioms exact
 #print axioms group
 #print axioms tally
+#print axioms present
 #print axioms support
 #print axioms accounts
 #print axioms same_keys

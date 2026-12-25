@@ -447,6 +447,16 @@ with tempfile.TemporaryDirectory() as directory:
     for _, groups, misses in (even, biased):
         assert {k: n for k, (n, _) in groups.items()} == expected and misses == (0, 0)
 
+    # The selected public rank addresses the first proof for its key.
+    # Recompute that first arrival from each traversal's own trace.
+    file.write_text(paired.replace("query all", "query"))
+    for flags in ((), ("--weight", "2=3")):
+        selected = subprocess.run([binary, "--draw-answers", "--trace-draws", "--proof",
+            "--seed", "3", *flags, file], timeout=15, text=True, capture_output=True, check=True)
+        claims = re.findall(r" (%check [^\n]+\n%inputs [^\n]+\n)", selected.stderr)
+        goal = f" : ({even[0][0]}).\n"
+        assert selected.stdout == next(proof for proof in claims if goal in proof)
+
     witness, = run(sums.replace("query all", "query"), "--air-witness", "32")
     tag, *values = witness.split()
     assert tag == "$values" and sorted(map(int, values)) in ([0, 3, 3], [1, 2, 3])
