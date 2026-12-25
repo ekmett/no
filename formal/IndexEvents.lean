@@ -15,7 +15,7 @@ abbrev Roles := List Kind
 
 -- Check every closed arithmetic subtree before normalization. An
 -- oversized intermediate cannot hide under a later multiplication by 0.
-private def arithmetic : Ix → Option (Option Nat)
+def arithmetic : Ix → Option (Option Nat)
   | .var _ => some none
   | .lit n => do guard (n < 2^256); return some n
   | .add x y => do
@@ -328,16 +328,16 @@ theorem verified {s} (p : Program s) (tags : EventTyping.Agree p.tags)
 
 -- The proof environment shifts at each quantifier of the matching sort. Only
 -- object and natural slots can contribute to the resource footprint.
-private structure Binding where
+structure Binding where
   id : Nat
   grade : Grade
   role : Kind
   ty : Option Ty
   deriving DecidableEq
 
-private abbrev Scope := List Binding
+abbrev Scope := List Binding
 
-private def extend (id : Nat) (q : Grade) (role : Kind) (domain : Option Ty) (cs : Scope) :=
+def extend (id : Nat) (q : Grade) (role : Kind) (domain : Option Ty) (cs : Scope) :=
   ⟨id,q,role,domain⟩ :: (match role with
     | .proof => cs
     | .index => cs.map fun b => { b with ty := b.ty.map weaken }
@@ -352,13 +352,13 @@ private def accepts (rule : CheckEvents.Rule) (a : Ty) (expected : Ty) : Bool :=
   | .lam | .intro | .mintro | .nintro | .inj _ | .cases => a == expected
   | _ => normal a == normal expected
 
-private structure Result where
+structure Result where
   code : Nat
   ty : Ty
   uses : UsesList
   accepts : Ty → Bool
 
-private inductive Entry where
+inductive Entry where
   | ty (a : Ty)
   | ix (x : Ix)
   | partialTy (code : Nat) (params : List Parameter) (rev : List (Ix ⊕ Ty))
@@ -371,9 +371,9 @@ private inductive Entry where
   | arms (cs : Scope) (code : Nat) (left right : Result)
   | goal
 
-private abbrev Table := Array Entry
+abbrev Table := Array Entry
 
-private def get (db : Table) : Nat → Option Entry
+def get (db : Table) : Nat → Option Entry
   | 0 => none
   | i+1 => db[i]?
 
@@ -385,7 +385,7 @@ private def ixAt (db : Table) (i : Nat) : Option Ix := do
   let .ix x ← get db i | failure
   return x
 
-private def envAt (db : Table) (i : Nat) : Option Scope := do
+def envAt (db : Table) (i : Nat) : Option Scope := do
   if i = 0 then return []
   let .bind cs ← get db i | failure
   return cs
@@ -395,7 +395,7 @@ private def useAt (db : Table) (i : Nat) : Option UsesList := do
   let .usage xs ← get db i | failure
   return xs
 
-private def termAt (db : Table) (cs : Scope) (i : Nat) : Option Result := do
+def termAt (db : Table) (cs : Scope) (i : Nat) : Option Result := do
   let .term d out ← get db i | failure
   guard (d = cs)
   return out
@@ -406,12 +406,12 @@ private def grade : Nat → Option Grade
   | 2 => some .many
   | _ => none
 
-private def save (db : Table) (r : Row) (cs : Scope) (a : Ty) (uses : UsesList)
+def save (db : Table) (r : Row) (cs : Scope) (a : Ty) (uses : UsesList)
     (demand : Ty → Bool := accepts r.rule a) : Option Entry := do
   guard ((← typeAt db r.ty) = a ∧ (← useAt db r.uses) = uses)
   return .term cs ⟨r.code,a,uses,demand⟩
 
-private def familyRow (g : Graph) (db : Table) (r : Row) : Option Entry := do
+def familyRow (g : Graph) (db : Table) (r : Row) : Option Entry := do
   let (key,params) ← g.family r.code
   let (remaining,prev) ← if r.left = 0 then pure (params,[]) else do
     let .partialTy code rest rev ← get db r.left | failure
@@ -427,7 +427,7 @@ private def familyRow (g : Graph) (db : Table) (r : Row) : Option Entry := do
     | .inr a => Args.ty a t) Args.nil
   return .ty (.family key args)
 
-private def argRow (g : Graph) (db : Table) (r : Row) (cs : Scope) : Option Entry := do
+def argRow (g : Graph) (db : Table) (r : Row) (cs : Scope) : Option Entry := do
   let q ← grade r.ty
   let x ← ixAt db r.left
   guard (argument g (cs.map Binding.role) r.code = some x)
@@ -444,7 +444,13 @@ private def argRow (g : Graph) (db : Table) (r : Row) (cs : Scope) : Option Entr
     | _,_ => failure
   return .arg cs r.code q x uses
 
-private def abstractRow (s : Statement) (db : Table) (r : Row) (cs : Scope) :
+def discharge (q : Grade) (id : Nat) (xs : UsesList) : Option UsesList := do
+  if q ≠ .one then return xs
+  let head :: tail := xs | failure
+  guard (head = id)
+  return tail
+
+def abstractRow (s : Statement) (db : Table) (r : Row) (cs : Scope) :
     Option Entry := do
   let a ← typeAt db r.ty
   let (q,role,dom,b) ← match r.rule,a with
@@ -457,13 +463,9 @@ private def abstractRow (s : Statement) (db : Table) (r : Row) (cs : Scope) :
   guard ((← envAt db r.left) = inner)
   let body ← termAt db inner r.right
   guard (s.graph.code r.code = some (.lam body.code) ∧ body.accepts b = true)
-  if q = .one then
-    let head :: tail := body.uses | failure
-    guard (head = r.left)
-    save db r cs a tail
-  else save db r cs a body.uses
+  save db r cs a (← discharge q r.left body.uses)
 
-private def step (s : Statement) (db : Table) (r : Row) : Option Entry := do
+def step (s : Statement) (db : Table) (r : Row) : Option Entry := do
   let g := s.graph
   let cs ← envAt db r.env
   match r.rule with
@@ -606,27 +608,32 @@ private def step (s : Statement) (db : Table) (r : Row) : Option Entry := do
     guard (l.ty = arrow .one a goal ∧ u.ty = arrow .one b goal)
     save db r cs goal (← CheckEvents.union p.uses l.uses)
 
+def slots (cs : Scope) := (cs.filter (·.grade == .one)).map Binding.id
+
 private def collect (cs : Scope) (xs : UsesList) (double : Bool) (tail : List Nat) :=
-  let ks := (cs.filter (·.grade == .one)).map Binding.id
+  let ks := slots cs
   let w := xs.foldl (fun n id => n + 2 ^ ks.idxOf id) 0
   w :: xs.length :: (if double then (w+w)::tail else tail)
 
+private def emit (r : Row) (e : Entry) (inputs : List Nat) :=
+  match e with
+  | .arg cs _ _ _ xs => collect cs xs false inputs
+  | .arms cs _ l _ => collect cs l.uses false inputs
+  | .term cs out =>
+    match r.rule,out.ty with
+    | .lam,.arr .one .. | .nintro,.pi .one _ => collect cs out.uses true inputs
+    | .lam,_ | .nintro,_ | .intro,_ | .inst,_ | .mintro,_ | .minst,_
+    | .inj _,_ | .proj _,_ => inputs
+    | _,_ => collect cs out.uses false inputs
+  | _ => inputs
+
+def advance (s : Statement) (state : Table × List Nat) (r : Row) :
+    Option (Table × List Nat) := do
+  let e ← step s state.1 r
+  return (state.1.push e,emit r e state.2)
+
 def witness (s : Statement) (rows : String) : Option (List Nat) := do
-  let mut db : Table := #[]
-  let mut inputs := []
-  for r in ← events rows do
-    let e ← step s db r
-    match e with
-    | .arg cs _ _ _ xs => inputs := collect cs xs false inputs
-    | .arms cs _ l _ => inputs := collect cs l.uses false inputs
-    | .term cs out =>
-      match r.rule,out.ty with
-      | .lam,.arr .one .. | .nintro,.pi .one _ => inputs := collect cs out.uses true inputs
-      | .lam,_ | .nintro,_ | .intro,_ | .inst,_ | .mintro,_ | .minst,_
-      | .inj _,_ | .proj _,_ => pure ()
-      | _,_ => inputs := collect cs out.uses false inputs
-    | _ => pure ()
-    db := db.push e
+  let (db,inputs) ← (← events rows).foldlM (advance s) (#[],[])
   let last ← termAt db [] db.size
   guard (last.code = s.graph.root ∧ last.accepts s.target = true ∧ last.uses = [])
   return inputs

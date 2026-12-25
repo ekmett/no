@@ -199,6 +199,27 @@ with tempfile.TemporaryDirectory() as tmp:
     for tag, column in [("npi", 4), ("nbind", 5), ("nintro", 4), ("fiber", 1), ("napp", 5)]:
         reject(change(rows, tag, column, lambda _: 0))
 
+    # Change the same binder in the source, graph and rows. Both bodies
+    # remain well typed, but one drops the linear input and one copies it.
+    plain = "a : type. f : nat -o nat -o a -o a. g : a. %synth use : pi (w n : nat). a."
+    for body in ("g", "f n n g"):
+        source.write_text(plain)
+        rows = trace(source, f"use = n => {body}.")
+        source.write_text(plain.replace("w n", "1 n"))
+        dag.write_text(dag.read_text().replace("pi w ", "pi 1 "))
+        linear = change(rows, "npi", 3, lambda _: 1)
+        reject(change(linear, "nbind", 5, lambda _: 1))
+
+    # The proof and natural are the first of their respective sorts.
+    # They occupy distinct live slots across the type and motive binders.
+    source.write_text("k : pi (0 a : type). a -o nat -o a. "
+                      "%synth use : pi (1 n : nat) (0 a : type) (1 x : a) (0 p : nat -> type). a.")
+    mixed = trace(source, "use = n a x p => k a x n.")
+    obj, = (r.split() for r in mixed.splitlines() if r.startswith("var "))
+    nat, = (r.split() for r in mixed.splitlines() if r.startswith("narg "))
+    reject(change(mixed, "var", 4, lambda _: nat[5]))
+    reject(change(mixed, "narg", 5, lambda _: obj[4]))
+
     # Both the inferred witness and its binder visibility are explicit
     # in the graph, even though the natural cannot consume a resource.
     hidden = "p : nat -> type. k : {0 n : nat} -> p n -o p n. %synth use : p 6 -o p 6."

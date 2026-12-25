@@ -126,9 +126,14 @@ succinct proof.
 graph and event rows. `No.IndexEvents.sound` recovers quantitative
 evidence for the supplied code and goal under unrestricted global
 assumptions. Lean checks the rows and independently verifies the program
-reconstructed from the graph. Deriving that judgment from the rows alone
-and proving equivalence with Rust's parser, interning and traversal remain
-open.
+reconstructed from the graph.
+
+[The resource proof](formal/EventUsage.lean) uses only the decoded
+statement and successful row replay. Each completed term admits a reading
+of its graph node with the exact footprint recorded in the row. At the
+root, `No.IndexEvents.witness_usage` gives a reading with an empty linear
+run. Its typing and equality with the independently reconstructed program
+remain open, as does equivalence with Rust's parser, interning and traversal.
 
 ### Natural indices
 

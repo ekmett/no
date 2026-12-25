@@ -128,6 +128,11 @@ private def literal (token : String) : Option Nat := do
   guard (token == toString n && n < 2^256)
   return n
 
+private theorem literal_bound {token n} (ok : literal token = some n) :
+    n < 2^256 := by
+  simp [literal,guard,Option.bind_eq_some_iff] at ok
+  exact ok.2.2.2
+
 private def quantity : String → Option Grade
   | "1" => some .one
   | "w" => some .many
@@ -380,16 +385,18 @@ private def tableBody (header text : String) (cap : Nat) : Option (List String) 
   guard (h == header)
   return rest
 
+-- Keep the two facts needed across views of a cell. The proof fields
+-- erase when compiled and impose no additional checks on input.
 private inductive Decl where
   | universe
   | kind (params : List Parameter)
   | pending (f : Form) (params : List Parameter)
   | operator (add : Bool)
   | operand (add : Bool) (x : Index.Ix)
-  | natural (x : Index.Ix)
+  | natural (x : Index.Ix) (bound : ∀ n, x = .lit n → n < 2^256)
   | ty (t : Form)
   | code (node : Node)
-  | ambiguous (node : Node) (candidate : Form)
+  | ambiguous (node : Node) (candidate : Form) (app : ∃ i j, node = .app i j)
 
 private structure Cell where
   decl : Decl
@@ -398,17 +405,17 @@ private structure Cell where
   depth : Nat := 1
 
 private def Cell.form : Cell → Option Form
-  | ⟨.ty t,_,_,_⟩ | ⟨.ambiguous _ t,_,_,_⟩ => some t
+  | ⟨.ty t,_,_,_⟩ | ⟨.ambiguous _ t _,_,_,_⟩ => some t
   | ⟨.code (.var i),_,_,_⟩ => some (.bound i)
   | _ => none
 
 private def Cell.index : Cell → Option Index.Ix
-  | ⟨.natural x,_,_,_⟩ => some x
+  | ⟨.natural x _,_,_,_⟩ => some x
   | ⟨.code (.var i),_,_,_⟩ => some (.var i)
   | _ => none
 
 private def Cell.term : Cell → Bool
-  | ⟨.code _,_,_,_⟩ | ⟨.ambiguous ..,_,_,_⟩ | ⟨.natural (.lit _),_,_,_⟩ => true
+  | ⟨.code _,_,_,_⟩ | ⟨.ambiguous ..,_,_,_⟩ | ⟨.natural (.lit _) _,_,_,_⟩ => true
   | _ => false
 
 -- An application of a family is a type only after exhausting the
@@ -423,13 +430,13 @@ private def apply (a b : Cell) (i j : Nat) : Option Decl := do
   | .operator add => return .operand add (← b.index)
   | .operand add x =>
     let y ← b.index
-    return .natural (if add then .add x y else .mul x y)
+    return .natural (if add then .add x y else .mul x y) (by split <;> simp)
   | .code _ | .ambiguous .. =>
     guard (b.term || b.form.isSome || b.index.isSome)
     -- A variable applied to an index can be an object application in
     -- one scope and an occurrence of a motive in another.
     if let (.code (.var k),some x) := (a.decl,b.index) then
-      return .ambiguous (.app i j) (.motive k x)
+      return .ambiguous (.app i j) (.motive k x) ⟨i,j,rfl⟩
     return .code (.app i j)
   | _ => failure
 
@@ -494,7 +501,13 @@ private def cell (s : Header) (cells : Array Cell) (line : String) : Option Cell
         pure (.code (.pair i j))
       | _ => none
     return ⟨decl,[i,j],a.size+b.size+1,max a.depth b.depth+1⟩
-  | ["num",x] => return { decl := .natural (.lit (← literal x)) }
+  | ["num",x] =>
+    match h : literal x with
+    | none => failure
+    | some n => return { decl := .natural (.lit n) (by
+        intro m eq
+        cases eq
+        exact literal_bound h) }
   | ["var",x] => return { decl := .code (.var (← number x)) }
   | ["not",x] =>
     let (i,a) ← get x
@@ -524,7 +537,7 @@ structure Graph where
 def Graph.statement (g : Graph) (s : Signature) : Statement :=
   ⟨s.globals,g.code,s.target.ty,g.root,fun i => (g.typeForm i).bind Form.raw⟩
 
-def readGraph (s : Header) (text : String) : Option Graph := do
+private def readCells (s : Header) (text : String) : Option (Array Cell × Nat × Bool) := do
   let footer :: body := (← tableBody "NO-LF-1" text 262144).reverse | failure
   let ["bind",name,goal,term] := footer.splitOn " " | failure
   guard (s.name == name)
@@ -537,7 +550,7 @@ def readGraph (s : Header) (text : String) : Option Graph := do
     let c ← cell s cells line
     guard (c.depth ≤ 256 ∧ c.size ≤ 32768)
     match c.decl with
-    | .natural _ | .pending .. => indexed := true
+    | .natural .. | .pending .. => indexed := true
     | .ty f => if f.indexed then indexed := true
     | _ => pure ()
     cells := cells.push c
@@ -546,28 +559,56 @@ def readGraph (s : Header) (text : String) : Option Graph := do
   let .ty target := (← cells[a]?).decl | failure
   guard (← cells[t]?).term
   guard (target = s.target ∧ postorder (cells.map fun c => ⟨c.refs,true⟩) [a+1,t+1])
-  let code := fun i => do
-    guard (0 < i)
-    match (← cells[i-1]?).decl with
-    | .code n | .ambiguous n _ => pure n
-    | _ => failure
+  return (cells,t,indexed)
+
+-- The graph addresses are one-based. Both projections read the same
+-- declaration, even when a row has more than one interpretation.
+private def atCell (cells : Array Cell) (i : Nat) : Option Cell := do
+  guard (0 < i)
+  cells[i-1]?
+
+private def Cell.code (c : Cell) : Option Node :=
+  match c.decl with
+  | .code n | .ambiguous n .. => some n
+  | _ => none
+
+private def project (cells : Array Cell) (t : Nat) (indexed : Bool) : Graph :=
+  let code i := (atCell cells i).bind Cell.code
   let atom := fun i => do
-    guard (0 < i)
-    let .ty (.atom n) := (← cells[i-1]?).decl | failure
+    let .ty (.atom n) := (← atCell cells i).decl | failure
     pure (Ty.atom n)
   let typeForm := fun i => do
-    guard (0 < i)
-    let f ← (← cells[i-1]?).form
+    let f ← (← atCell cells i).form
     guard f.supported
     pure f
   let family := fun i => do
-    guard (0 < i)
-    let .pending (.head p) ps := (← cells[i-1]?).decl | failure
+    let .pending (.head p) ps := (← atCell cells i).decl | failure
     pure (p,ps)
-  let index := fun i => do
-    guard (0 < i)
-    (← cells[i-1]?).index
-  return ⟨code,atom,typeForm,family,index,t+1,indexed⟩
+  let index i := (atCell cells i).bind Cell.index
+  ⟨code,atom,typeForm,family,index,t+1,indexed⟩
+
+def readGraph (s : Header) (text : String) : Option Graph :=
+  (readCells s text).map fun (cells,t,indexed) => project cells t indexed
+
+theorem index_var {h dag g k i} (ok : readGraph h dag = some g)
+    (hit : g.code k = some (.var i)) : g.index k = some (.var i) := by
+  obtain ⟨⟨cells,t,indexed⟩,_,rfl⟩ := Option.map_eq_some_iff.mp ok
+  obtain ⟨⟨decl,refs,size,depth⟩,found,code⟩ := Option.bind_eq_some_iff.mp hit
+  change (atCell cells k).bind Cell.index = _
+  rw [found,Option.bind_some]
+  cases decl <;> simp [Cell.code] at code
+  case code n => subst n; rfl
+  case ambiguous n _ app =>
+    obtain ⟨_,_,rfl⟩ := app
+    contradiction
+
+theorem index_lit {h dag g k n} (ok : readGraph h dag = some g)
+    (hit : g.index k = some (.lit n)) : n < 2^256 := by
+  obtain ⟨⟨cells,t,indexed⟩,_,rfl⟩ := Option.map_eq_some_iff.mp ok
+  obtain ⟨⟨decl,refs,size,depth⟩,found,index⟩ := Option.bind_eq_some_iff.mp hit
+  cases decl <;> simp [Cell.index] at index
+  case natural x bound => exact bound n index
+  case code x => cases x <;> cases index
 
 def graph (s : Signature) (text : String) := readGraph s.header text
 
@@ -822,5 +863,7 @@ theorem events_iff {text rs} :
     events text = some rs ↔ readRows text = some rs ∧ canonical rs = true := by
   simp [events, guard, Option.bind_eq_some_iff]
 
+#print axioms index_var
+#print axioms index_lit
 #print axioms events_iff
 end No.EventText

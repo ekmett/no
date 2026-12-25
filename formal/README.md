@@ -425,7 +425,18 @@ graph. `IndexEvents.Reads` relates the evidence to the `NO-LF-1` root.
 Even a constant family requires the selected argument to match the
 graph. Quantitative verification from an empty linear context leaves
 no residual resources. Opaque object declarations remain unrestricted
-assumptions. Deriving typing and usage from row replay alone remains open.
+assumptions.
+
+[EventUsage.lean](EventUsage.lean) derives a resource judgment directly
+from replay. At any completed term in a replayed prefix, `term_usage`
+gives a reading of that graph node whose linear footprint is exactly the
+set of binder addresses in the term row, interpreted in its scope. A
+variable counts only binders of its own kind to get its evidence index.
+Its resource slot counts all intervening linear binders, both natural and
+object. At the root, `witness_usage` gives a reading with zero footprint
+and an empty residual. The proof uses the decoded statement and successful
+row replay alone. Typing this reading and identifying it with the
+independently annotated program remain open.
 
 [IndexBounds.lean](IndexBounds.lean) measures each substitution before
 expanding it. `fitsNat_iff`, `fitsType_iff` and `fitsMotive_iff` prove
@@ -1056,6 +1067,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Index.fitsNat_iff, fitsType_iff and fitsMotive_iff](IndexBounds.lean) | Measuring a substitution before expansion checks the exact size and height of the instance. | [Event replay](#lf-events-against-a-source-signature) |
 | [No.EventTyping.typed](EventTyping.lean) | Equality of the demanded tag pairs implies successful core type checking. Context lookup and elimination annotations use the public term. | [Event plan](../BACKEND.md#proving-typing-and-linear-usage) |
 | [No.IndexEvents.sound and motiveArg_iff](IndexEvents.lean) and [No.IndexTyping.typed](IndexTyping.lean) | An accepted derivation reads back the graph with its actual natural, type and motive arguments. Agreement of the type equations implies checking at the instantiated goal. | [Mixed binders and grades](../tests/events.py) |
+| [No.IndexEvents.term_usage and witness_usage](EventUsage.lean) | Every replayed term admits a graph reading with the recorded linear footprint. The root reading consumes no external resources. | [Dropped and copied inputs, interleaved binders](../tests/events.py) |
 | [No.UseCount.run_iff](UseCount.lean) | The two-number certificate at zero is equivalent to an empty run for supported flows. An erased subterm contributes zero after independent scope and type checks. | [Arithmetic records](EventProof.lean) |
 | [No.EventProof.values_evidence, text_evidence and frequent_link](EventProof.lean) | The producer's record contains the inputs extracted from the rows. Link acceptance gives typing and quantitative verification against the decoded source. Frequent residual acceptance at two distinct certified primes suffices for a fixed prepared opening with exact omitted definitions. | [Full and compact links](../tests/event_proofs.py) |
 | [No.Permutation.assigned_iff](Permutation.lean) and [No.PermutationTape.sound](PermutationTape.lean) | Equal counts and matching sums in each class characterize type-preserving permutations. An accepted block selects such an order. | [Permuting linear inputs](../BACKEND.md#permutations-within-a-type) |
