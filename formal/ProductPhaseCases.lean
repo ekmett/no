@@ -1,8 +1,10 @@
 import QuadraticAdmission
+import ClaimVisit
 
 /- Generate the checked rows and their local probe schedule. The Rust
    comparison measures the full reader on these exact certificates.
-   No costs for claim or proof elaboration and checking are supplied. -/
+   Claim elaboration, proof elaboration and proof checking remain
+   external to the measured model. -/
 open No SignedText QuadraticProduct
 open ReplayTrace (Phase)
 
@@ -21,7 +23,7 @@ private def run (source : String) : IO Unit := do
   let some c := generate d | throw (IO.userError "could not separate polynomial components")
   let ks := order d
   let n := Rectangle.width (axes d c)
-  let shape : AnswerPhases.Shape := ⟨[],[],[],[],fun _ _ _ => []⟩
+  let shape := ClaimVisit.shape d ⟨0,1,2,3⟩ ⟨[],[],[],[],fun _ _ _ => []⟩
   let some b := AnswerPhases.compile d shape | throw (IO.userError "unsupported reader")
   IO.println (numbers [n,ks.length])
   let mut profiles := #[]
@@ -46,6 +48,8 @@ private def run (source : String) : IO Unit := do
     IO.println (numbers [i,prior,count .parse,count .matching,count .key])
     IO.println (String.intercalate " " (k.map DecimalText.signed))
     IO.println (numbers visits)
+    IO.println (numbers (ticks.filterMap fun (phase,label) =>
+      if phase = .claimCheck then some label else none))
     IO.println (numbers indices)
     IO.println text
   for owner in ks do

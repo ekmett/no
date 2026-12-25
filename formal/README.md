@@ -2118,6 +2118,15 @@ The proof assumes the checked family and primitive registration and
 the compiled earlier phase costs. General LF elaboration and the
 correspondence with the Rust trace remain independent obligations.
 
+[ClaimVisit.lean](ClaimVisit.lean) checks the same closed application
+before the input phase. It descends the application spine and checks
+the pending arguments in declaration order. A signed nonnegative
+numeral checks the extra application of `of_nat`. `traced` relates
+these operations on the literal stack to a scoped instruction for each
+visible slot. `paid` identifies the exact part of that trace charged
+within any prefix of a trial. This uses the fixed primitive domains
+and closed codomains of the signed family parser.
+
 [ProbeOpening.lean](ProbeOpening.lean) builds the canonical compact
 file for the exact witness returned by a private probe. A later hit
 at a saved cursor agrees with a fresh search using both allowances.
@@ -3166,8 +3175,8 @@ a nonnegative numeral. The raw input list accepts either spelling.
 `serialized` proves agreement with replay of the generated row.
 `readback` ties every accepted text to its exact affine preimage.
 
-Claim and proof elaboration, checking and repeated-variable conversion
-use supplied visits. Proving their agreement with Rust and extending
+Claim and proof elaboration, proof checking and repeated-variable
+conversion use supplied visits. Proving their agreement with Rust and extending
 the fixed shape to arbitrary proof terms remain open.
 
 #### Combining independent replay costs
@@ -3238,8 +3247,10 @@ certificate on several small interleaved products. Lean supplies the
 rank, public values, input visits, local offsets, and the sign and
 decimal profiles. The [Rust test](../tests/bench/answer_trace.rs)
 checks the actual isolated reader through key extraction. It compares
-the source-derived parser, input, matching and key work, and requires
-equal profiles to give the same ordered visits within each phase.
+the source-derived parser, input, matching and key work. It compares
+the ordered claim checks up to renaming the tick sites and exercises
+each prefix under a limited allowance. Equal profiles must give the
+same ordered visits within each phase.
 
 For each joint row the test compares the multiplicity of every
 measured site with its multiplicity in the separate component trials,
@@ -4007,6 +4018,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ClaimBindings.check_iff](ClaimBindings.lean) and [No.PooledClaim.trial_eq and read_eq](PooledClaim.lean) | Live-word checks preserve pins, aliases and the computed answer decision under the stated LF obligations. | [Claim matching](../src/core/frontend.rs) |
 | [No.WordPool.Arithmetic.comparison_eq](IntegerCompare.lean) and [No.FamilyDecision.all_ok](FamilyDecision.lean) | The full conjunction agrees with the family predicates on the displayed tuple under checked operand sorts. | [Closed decision](../src/core/lf.rs) |
 | [No.LiteralSpine.visited](LiteralSpine.lean) and [No.ClaimKey.published](ClaimKey.lean) | Right-to-left weak-head visits preserve the typed public key and withhold it on exhaustion. | [Key extraction](../src/decoder/answers.rs) and [partial visits](../tests/bench/answer_trace.rs) |
+| [No.ClaimVisit.traced and paid](ClaimVisit.lean) | A checked family application gives the same ordered visits as its scoped claim program at every fuel cut. | [Measured claim checks](../tests/bench/answer_trace.rs) |
 | [No.DecimalText.read_signed, signed_iff and between](DecimalText.lean) and [No.SignedCertificate.readback](SignedCertificate.lean) | All numeric fields of a checked certificate round-trip. Equal endpoint signs and digit counts give the same profile throughout an integer interval. | [Signed words](SignedSource.lean) |
 | [No.ProbeOpening.opened, resumed and write_iff](ProbeOpening.lean) | A successful private probe yields a compact file for its exact witness when the ordered plan fits. Resumption preserves that witness. | [Private orders](../tests/signed_opening.py) |
 | [No.SignedGraph.linked](SignedGraph.lean) | The LF graph uses the recovered tuple and its definition agrees pointwise with the decoded formula. | [Signed declaration graphs](#checking-the-elaborated-signed-definition) |

@@ -32,7 +32,7 @@ def scope (d : Application) : Query :=
   ⟨d.family.name,d.family.sorts.mapIdx fun i n =>
     ⟨n,none,(d.args[i]?.map Arg.origin).getD i⟩,#[]⟩
 
-private def addr (i : Nat) : Ref := ⟨i+1,0⟩
+def addr (i : Nat) : Ref := ⟨i+1,0⟩
 
 -- Pattern matching has already peeled a requested of_nat. Other
 -- phases, including key extraction, see the declared family sort.

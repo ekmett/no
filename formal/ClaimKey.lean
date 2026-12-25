@@ -6,9 +6,9 @@ import PooledClaim
 namespace No.ClaimKey
 open SignedText WordPool ClaimBindings LiteralSpine AnswerPhases
 
-private def natural (d : Application) (i : Nat) := d.family.sorts[i]?.getD false
+def natural (d : Application) (i : Nat) := d.family.sorts[i]?.getD false
 
-private def atSlot (pool : Pool) (d : Application) (ws : Array Word) (i : Nat) :
+def atSlot (pool : Pool) (d : Application) (ws : Array Word) (i : Nat) :
     Option Head := do
   let w ← ws[i]?
   let x ← WordPool.read pool w false
@@ -17,7 +17,7 @@ private def atSlot (pool : Pool) (d : Application) (ws : Array Word) (i : Nat) :
 variable {h : Hash} {s : Store} {d : Application} {source : String} {all : Bool}
   {vs : Array Int} {ws : Array Word} {a : Arena} {ofNat family : Nat}
 
-private theorem field_ok (parsed : Application.parse source all = some d)
+theorem field_ok (parsed : Application.parse source all = some d)
     (valid : d.Realizes vs) (live : History h s) (row : Row s ws (d.shown vs))
     {i} (inside : i < d.arity) :
     ∃ x y, atSlot s.values d ws i = some x ∧ LiteralSpine.read s.values x = some y ∧

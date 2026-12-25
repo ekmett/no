@@ -639,6 +639,13 @@ fn verify_product(source: &str, lines: &mut std::str::Lines<'_>) {
             .map(|s| s.parse().unwrap())
             .collect()
     }
+    // Compare equality of visits by first occurrence. Neither checker
+    // assigns meaning to source line numbers or the other's labels.
+    fn classes<T: Eq>(word: &[T]) -> Vec<usize> {
+        word.iter()
+            .map(|x| word.iter().position(|y| y == x).unwrap())
+            .collect()
+    }
     struct Row {
         trace: Trace,
         single: Vec<usize>,
@@ -653,6 +660,7 @@ fn verify_product(source: &str, lines: &mut std::str::Lines<'_>) {
         assert_eq!(rank, i);
         let shown = lines.next().unwrap();
         let visits = indices(lines);
+        let check = indices(lines);
         let single = indices(lines);
         assert_eq!(single.len(), axes);
         assert_eq!(single.iter().sum::<usize>(), rank);
@@ -664,6 +672,20 @@ fn verify_product(source: &str, lines: &mut std::str::Lines<'_>) {
         let trace = accepted(&mut state, &claim);
         assert_eq!(trace.key.join(" "), shown);
         assert_eq!(trace.visits, visits);
+        let (_, paid) = trace.phases.iter().find(|(p, _)| *p == ClaimCheck).unwrap();
+        assert_eq!(classes(paid), classes(&check), "claim at rank {rank}");
+        let start: usize = trace
+            .phases
+            .iter()
+            .take_while(|(p, _)| *p != ClaimCheck)
+            .map(|(_, xs)| xs.len())
+            .sum();
+        for n in 0..=paid.len() {
+            let (short, status) = trial(&mut state, &claim, Some(start + n));
+            assert_eq!(status.unwrap_err(), "LF answer budget exhausted");
+            let (_, prefix) = short.phases.iter().find(|(p, _)| *p == ClaimCheck).unwrap();
+            assert_eq!(prefix, &paid[..n]);
+        }
         for (phase, expected) in [(Parse, parse), (Match, matching), (Key, key), (Trailing, 0)] {
             let (_, sites) = trace.phases.iter().find(|(p, _)| *p == phase).unwrap();
             assert_eq!(sites.len(), expected, "{phase:?} at rank {rank}");
