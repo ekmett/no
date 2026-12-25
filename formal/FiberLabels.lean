@@ -1,0 +1,202 @@
+import Fiber
+import ZeroProbe
+
+/- Keep the signed difference and an interval for the constant term
+   at one original input. The two completions agree on the marked
+   fields. Nothing is assumed about the remaining input. -/
+namespace No.Fiber
+open AffineView (Assignment View Domain)
+open RankedRuns (Span Normal values)
+open Separator (Producer Operation)
+open DirectedBounds (signed holds)
+open ZeroProbe (Index Satisfies)
+
+structure Label where
+  slope : Delta
+  offset : Domain
+
+private def allowed (limit : Nat) : Delta → Bool
+  | .literal n => decide (n.natAbs ≤ limit)
+  | .affine _ a b => decide (a.natAbs ≤ limit ∧ b.natAbs ≤ limit)
+
+def Label.apply (limit : Nat) (op : Operation) (l r : Label) : Option Label := do
+  guard (allowed limit l.slope && allowed limit r.slope)
+  let p ← Delta.apply limit (signed op) l.slope r.slope
+  let d := ScalarBounds.image (signed op) false l.offset r.offset
+  guard (DirectedBounds.fits limit d)
+  return ⟨p,d⟩
+
+def Label.valid (l : Label) (v : Assignment) (x y a b : Int) :=
+  x - y = l.slope.eval v * (a - b) ∧
+    l.offset.allows (x - l.slope.eval v * a)
+
+def Label.factor (l : Label) (v : Assignment) (x y : Int) :=
+  x = y ∧ l.slope.eval v = x ∧ l.offset.allows x
+
+variable {l r d : Label} {v w : Assignment} {x y t u a b : Int} {limit : Nat}
+
+private theorem transfer {d : Domain} {x y : Int} (h : d.allows x) (eq : y = x) : d.allows y :=
+  eq ▸ h
+
+theorem apply_ok {op} (hit : Label.apply limit op l r = some d)
+    (left : if op = .mul then l.factor v x y else l.valid v x y a b)
+    (right : r.valid v t u a b) :
+    d.valid v ((signed op).eval x t) ((signed op).eval y u) a b := by
+  obtain ⟨_,_,next⟩ := Option.bind_eq_some_iff.mp hit
+  obtain ⟨p,got,rest⟩ := Option.bind_eq_some_iff.mp next
+  obtain ⟨_,_,done⟩ := Option.bind_eq_some_iff.mp rest
+  cases done
+  have value := Delta.apply_ok got v
+  obtain ⟨diff,off⟩ := right
+  cases op with
+  | add | sub =>
+    rw [if_neg (by decide)] at left
+    obtain ⟨dl,ol⟩ := left
+    simp only [Label.valid,value]
+    constructor
+    · simp only [signed,SignedText.Op.eval] at *; grind
+    · apply transfer (ScalarBounds.image_ok _ false ol off (by simp))
+      simp only [signed,SignedText.Op.eval]
+      grind
+  | mul =>
+    rw [if_pos rfl] at left
+    obtain ⟨same,scale,on⟩ := left
+    simp only [Label.valid,value,signed,SignedText.Op.eval,scale]
+    constructor
+    · grind
+    · apply transfer (ScalarBounds.image_ok .mul false on off (by simp))
+      simp only [SignedText.Op.eval]
+      grind
+
+structure Chart where
+  pivot : Nat
+  seed : View
+  view : View
+
+structure Data where
+  index : Index
+  marked : Nat → Bool
+  chart : Nat → Option Chart
+  runs : Nat → Option (List Span)
+
+structure Pair (s : Data) (v w : Assignment) : Prop where
+  first : Satisfies s.index.source v
+  second : Satisfies s.index.source w
+  agree : ∀ i, s.marked i = true → v i = w i
+  projected : ∀ i c, s.chart i = some c →
+    ∃ t, v c.pivot = c.seed.eval t ∧ v i = c.view.eval t
+  covered : ∀ i rs, s.runs i = some rs → Normal rs ∧ v i ∈ values rs
+
+def Data.fixed (s : Data) (i : Nat) :=
+  s.marked i || s.index.source.literals[i]?.isSome
+
+def Data.rawScale (s : Data) (i : Nat) : Option Label := do
+  if let some k := s.index.source.literals[i]? then
+    return ⟨.literal k,⟨some k,some k,[]⟩⟩
+  else
+    guard (s.marked i)
+    let c ← s.chart i
+    let rs ← s.runs c.pivot
+    let d ← DirectedBounds.window rs
+    let f := c.view.comp c.seed.inverse
+    return ⟨multiplier c.pivot c.seed c.view,d.pull f.inverse⟩
+
+def Data.scale (s : Data) (i : Nat) :=
+  (s.rawScale i).filter fun m => DirectedBounds.fits s.index.source.limit m.offset
+
+variable {s : Data} {i : Nat}
+
+theorem rawScale_ok (ok : Pair s v w) (hit : s.rawScale i = some l) :
+    l.factor v (v i) (w i) := by
+  unfold Data.rawScale at hit
+  split at hit
+  · next k pin =>
+    cases hit
+    simp [Label.factor,Delta.eval,ok.first.pins _ _ pin,ok.second.pins _ _ pin,Domain.allows]
+  · obtain ⟨_,checked,rest⟩ := Option.bind_eq_some_iff.mp hit
+    have marked : s.marked i = true := by simpa [guard] using checked
+    obtain ⟨c,projected,next⟩ := Option.bind_eq_some_iff.mp rest
+    obtain ⟨rs,legal,last⟩ := Option.bind_eq_some_iff.mp next
+    obtain ⟨d,found,done⟩ := Option.bind_eq_some_iff.mp last
+    cases done
+    obtain ⟨t,pivot,observed⟩ := ok.projected _ _ projected
+    obtain ⟨normal,inside⟩ := ok.covered _ _ legal
+    refine ⟨ok.agree _ marked,(multiplier_ok pivot).trans observed.symm,?_⟩
+    have rel : (c.view.comp c.seed.inverse).eval (v c.pivot) = v i := by
+      rw [pivot,View.comp_eval,View.cancel,observed]
+    rw [Domain.transport,←rel,View.cancel]
+    exact DirectedBounds.window_ok normal inside found
+
+theorem scale_ok (ok : Pair s v w) (hit : s.scale i = some l) :
+    l.factor v (v i) (w i) :=
+  rawScale_ok ok (Option.filter_eq_some_iff.mp hit).1
+
+abbrev Labels := Std.HashMap Nat Label
+
+def Data.read (s : Data) (cells : Labels) (i : Nat) :=
+  if s.fixed i then (s.scale i).map (fun m => {m with slope := .literal 0})
+  else cells[i]?
+
+def Good (v w : Assignment) (input : Nat) (cells : Labels) :=
+  ∀ (i : Nat) (p : Label), cells[i]? = some p → p.valid v (v i) (w i) (v input) (w input)
+
+variable {cells : Labels} {input : Nat}
+
+theorem read_ok (ok : Pair s v w) (good : Good v w input cells) (hit : s.read cells i = some l) :
+    l.valid v (v i) (w i) (v input) (w input) := by
+  unfold Data.read at hit
+  split at hit
+  · obtain ⟨m,has,rfl⟩ := Option.map_eq_some_iff.mp hit
+    obtain ⟨same,_,atValue⟩ := scale_ok ok has
+    simp [Label.valid,Delta.eval,←same,atValue]
+  · exact good _ _ hit
+
+-- Reverse additions and subtractions by choosing a different
+-- destination. A product can only propagate forward through an
+-- independently known multiplier on the first operand.
+def Data.orient (s : Data) (cells : Labels) (e : Producer) : Producer :=
+  if e.op = .mul then
+    if s.fixed e.x then e else ⟨.mul,e.y,e.x,e.z⟩
+  else if (s.read cells e.x).isNone then
+    if e.op = .add then ⟨.sub,e.z,e.y,e.x⟩ else ⟨.add,e.y,e.z,e.x⟩
+  else if (s.read cells e.y).isNone then
+    if e.op = .add then ⟨.sub,e.z,e.x,e.y⟩ else ⟨.sub,e.x,e.z,e.y⟩
+  else e
+
+theorem orient_ok {e} (held : holds v e) : holds v (s.orient cells e) := by
+  cases op : e.op <;> simp [Data.orient,op]
+  all_goals repeat' split
+  all_goals simp [holds,signed,op,SignedText.Op.eval] at held ⊢ <;> first | omega | grind
+
+private def Data.first (s : Data) (cells : Labels) (e : Producer) :=
+  if e.op = .mul then s.scale e.x else s.read cells e.x
+
+def Data.derive (s : Data) (cells : Labels) (e : Producer) : Option (Nat × Label) := do
+  let f := s.orient cells e
+  let a ← s.first cells f
+  let b ← s.read cells f.y
+  let d ← Label.apply s.index.source.limit f.op a b
+  return (f.z,d)
+
+theorem derive_ok {e} (ok : Pair s v w) (good : Good v w input cells)
+    (left : holds v e) (right : holds w e)
+    (hit : s.derive cells e = some (i,l)) :
+    l.valid v (v i) (w i) (v input) (w input) := by
+  let f := s.orient cells e
+  have first : (signed f.op).eval (v f.x) (v f.y) = v f.z := orient_ok left
+  have second : (signed f.op).eval (w f.x) (w f.y) = w f.z := orient_ok right
+  simp only [Data.derive] at hit
+  obtain ⟨a,read,rest⟩ := Option.bind_eq_some_iff.mp hit
+  obtain ⟨b,seen,last⟩ := Option.bind_eq_some_iff.mp rest
+  obtain ⟨label,computed,done⟩ := Option.bind_eq_some_iff.mp last
+  cases done
+  change l.valid v (v f.z) (w f.z) (v input) (w input)
+  rw [← first,← second]
+  apply apply_ok computed _ (read_ok ok good seen)
+  unfold Data.first at read
+  split
+  · next eq => exact scale_ok ok (by simpa [eq] using read)
+  · next eq => exact read_ok ok good (by simpa [eq] using read)
+
+#print axioms derive_ok
+end No.Fiber

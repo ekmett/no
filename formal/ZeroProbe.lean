@@ -1,3 +1,4 @@
+import ProbeValues
 import ReaderIndex
 import DirectedBounds
 import Incidence
@@ -6,69 +7,13 @@ import Incidence
    must come from an actual equality or a fully known comparison.
    Remaining unknown wires have no assumed default value. -/
 namespace No.ZeroProbe
-open Separator (Producer)
-open Separator.Incidence (Factor Readers posted buildIndex)
 open AffineView (Assignment)
-open DirectedBounds (holds signed)
+open Separator.Incidence (Factor Readers posted buildIndex)
+open DirectedBounds (holds)
+open SpanRows (Poly constant)
+open SpanCheck (eval)
 
-abbrev Heap := Std.HashMap Nat Int
-
-def Agrees (v : Assignment) (h : Heap) :=
-  ∀ (i : Nat) (x : Int), h[i]? = some x → v i = x
-
-variable {v : Assignment} {h : Heap} {i : Nat} {x : Int}
-
-private theorem Agrees.write (ok : Agrees v h) (eq : v i = x) :
-    Agrees v (h.insert i x) := by
-  intro j z hit
-  rw [Std.HashMap.getElem?_insert] at hit
-  split at hit
-  · next same => cases hit; exact (beq_iff_eq.mp same) ▸ eq
-  · exact ok _ _ hit
-
--- Multiplication by zero determines the output even if the other
--- operand is unknown. There is no division step in this direction.
-def derive (h : Heap) (e : Producer) : Option (Nat × Int) :=
-  match h[e.x]?,h[e.y]? with
-  | some a,some b => some (e.z,(signed e.op).eval a b)
-  | some a,none =>
-    if e.op = .mul then if a = 0 then some (e.z,0) else none
-    else h[e.z]?.map (fun c => (e.y,if e.op = .add then c-a else a-c))
-  | none,some b =>
-    if e.op = .mul then if b = 0 then some (e.z,0) else none
-    else h[e.z]?.map (fun c => (e.x,if e.op = .add then c-b else c+b))
-  | none,none => none
-
-theorem derive_ok {e} (ok : Agrees v h) (held : holds v e)
-    (hit : derive h e = some (i,x)) : v i = x := by
-  unfold holds at held
-  unfold derive at hit
-  split at hit <;> try contradiction
-  · next a b l r => cases hit; rw [←held,ok _ _ l,ok _ _ r]
-  · next a l _ =>
-    rw [ok _ _ l] at held
-    split at hit
-    · split at hit <;> try contradiction
-      next op zero =>
-        cases hit
-        simpa [op,zero,signed,SignedText.Op.eval] using held.symm
-    next op =>
-      obtain ⟨c,r,done⟩ := Option.map_eq_some_iff.mp hit
-      cases done
-      rw [ok _ _ r] at held
-      cases mode : e.op <;> simp [mode,signed,SignedText.Op.eval] at held op ⊢ <;> omega
-  · next b _ r =>
-    rw [ok _ _ r] at held
-    split at hit
-    · split at hit <;> try contradiction
-      next op zero =>
-        cases hit
-        simpa [op,zero,signed,SignedText.Op.eval] using held.symm
-    next op =>
-      obtain ⟨c,l,done⟩ := Option.map_eq_some_iff.mp hit
-      cases done
-      rw [ok _ _ l] at held
-      cases mode : e.op <;> simp [mode,signed,SignedText.Op.eval] at held op ⊢ <;> omega
+variable {v : Assignment} {r : Int} {i : Nat} {h : Store}
 
 def guardHolds (v : Assignment) : Factor → Bool
   | .domain i => decide (0 ≤ v i)
@@ -79,23 +24,22 @@ def guardHolds (v : Assignment) : Factor → Bool
   | .between l u i => decide (v l ≤ v i ∧ v i ≤ v u)
   | .define .. => true
 
-private def read (h : Heap) : Assignment := fun i => h[i]?.getD 0
+private def read (h : Store) : Assignment := fun i => (h.read i).getD 0
 
-def violated (h : Heap) (f : Factor) :=
-  f.ports.all (h.contains ·) && !guardHolds (read h) f
+def violated (h : Store) (f : Factor) :=
+  f.ports.all (fun i => (h.read i).isSome) && !guardHolds (read h) f
 
-theorem check_ok {f : Factor} (ok : Agrees v h) (held : guardHolds v f = true) :
+theorem check_ok {f : Factor} (ok : Represents v r h) (held : guardHolds v f = true) :
     violated h f = false := by
   unfold violated
-  cases known : f.ports.all (h.contains ·) with
+  cases known : f.ports.all (fun i => (h.read i).isSome) with
   | false => rfl
   | true =>
     have same : ∀ i ∈ f.ports, read h i = v i := by
       intro i here
       have has := List.all_eq_true.mp known i here
-      have mem : i ∈ h := by simpa using has
-      have present : h[i]? = some h[i] := Std.HashMap.getElem?_eq_some_iff.mpr ⟨mem,rfl⟩
-      simp only [read,present,Option.getD_some,ok _ _ present]
+      obtain ⟨z,seen⟩ := Option.isSome_iff_exists.mp has
+      simp only [read,seen,Option.getD_some,ok.read seen]
     have lift : guardHolds (read h) f = guardHolds v f := by
       cases f <;> simp [Factor.ports,guardHolds] at same ⊢ <;> grind
     simp [lift,held]
@@ -135,7 +79,7 @@ def prepare (s : Snapshot) := Index.mk s (buildIndex Rule.ports s.rules.toList)
 -- Queue the posted positions of each newly known original slot as
 -- one block. The cursor traverses blocks in first-assignment order.
 structure Trial where
-  values : Heap
+  values : Store
   pending : Array (Nat × Nat)
 
 def jobs (p : Index) (k : Nat) := (posted p.readers k).map (k,·)
@@ -145,10 +89,15 @@ theorem jobs_eq (s : Snapshot) (k : Nat) :
       (Separator.Incidence.subscribers Rule.ports s.rules.toList k).map (k,·) := by
   rw [jobs,prepare,Separator.Incidence.posted_eq]
 
-def assign (p : Index) (t : Trial) (k : Nat) (z : Int) : Trial :=
-  ⟨t.values.insert k z,t.pending ++ (jobs p k).toArray⟩
+def assign (p : Index) (t : Trial) (k : Nat) (z : Poly) : Trial :=
+  ⟨t.values.put k z,t.pending ++ (jobs p k).toArray⟩
 
-def begin (p : Index) (k : Nat) := assign p ⟨p.source.literals,#[]⟩ k 0
+private def blank (p : Index) : Trial := ⟨{pins := p.source.literals},#[]⟩
+
+def begin (p : Index) (k : Nat) := assign p (blank p) k (constant 0)
+
+def paired (p : Index) (pivot : Nat) (value : Int) (input : Nat) :=
+  assign p (assign p (blank p) pivot (constant value)) input ⟨1,0,0⟩
 
 inductive Move where
   | halt (contradiction : Bool)
@@ -160,22 +109,23 @@ def visit (p : Index) (t : Trial) (j : Nat) : Move :=
   | some (.integer _) => .next t
   | some (.factor (.define e _)) =>
     match derive t.values e with
-    | none => .next t
-    | some (k,z) =>
-      if z.natAbs > p.source.limit then .halt false else
-      match t.values[k]? with
+    | .wait => .next t
+    | .stop => .halt false
+    | .value k z =>
+      if !(fits p.source.limit z) then .halt false else
+      match t.values.get k with
       | none => .next (assign p t k z)
-      | some old => if old = z then .next t else .halt true
+      | some old => if clash old z then .halt true else .next t
   | some (.factor f) => if violated t.values f then .halt true else .next t
 
-def Move.preserves (v : Assignment) : Move → Prop
+def Move.preserves (v : Assignment) (r : Int) : Move → Prop
   | .halt b => b = false
-  | .next t => Agrees v t.values
+  | .next t => Represents v r t.values
 
 variable {p : Index} {t : Trial} {j work : Nat}
 
-theorem visit_ok (ok : Satisfies p.source v) (prior : Agrees v t.values) :
-    (visit p t j).preserves v := by
+theorem visit_ok (ok : Satisfies p.source v) (prior : Represents v r t.values) :
+    (visit p t j).preserves v r := by
   unfold visit
   split
   · rfl
@@ -184,6 +134,7 @@ theorem visit_ok (ok : Satisfies p.source v) (prior : Agrees v t.values) :
     have held : holds v e := ok.rules _ (Array.mem_of_getElem? hit)
     split
     · exact prior
+    · rfl
     next k z made =>
       have eq := derive_ok prior held made
       split
@@ -191,7 +142,7 @@ theorem visit_ok (ok : Satisfies p.source v) (prior : Agrees v t.values) :
       split
       · exact prior.write eq
       next old seen =>
-        rw [if_pos ((prior _ _ seen).symm.trans eq)]
+        simp only [same ((prior _ _ seen).trans eq.symm),Bool.false_eq_true,if_false]
         exact prior
   · next f other hit =>
     have held : guardHolds v f = true := by
@@ -214,7 +165,7 @@ def run (p : Index) : Nat → Trial → Nat → Bool × Nat
       | .halt b => (b,n)
       | .next u => run p n u (cursor+1)
 
-theorem run_ok (ok : Satisfies p.source v) (prior : Agrees v t.values) (cursor work) :
+theorem run_ok (ok : Satisfies p.source v) (prior : Represents v r t.values) (cursor work) :
     (run p work t cursor).1 = false := by
   induction work generalizing t cursor with
   | zero => rfl
@@ -236,19 +187,37 @@ def exclude (p : Index) (k work : Nat) : Bool × Nat :=
 theorem exclude_ok (ok : Satisfies p.source v)
     (refuted : (exclude p i work).1 = true) : v i ≠ 0 := by
   intro zero
-  have test := run_ok (t:=begin p i) ok (ok.pins.write zero) 0 (work-1)
+  have seed := (initial ok.pins 0).write (i:=i) ((SpanRows.eval_constant 0 0).trans zero.symm)
+  have test := run_ok (t:=begin p i) ok seed 0 (work-1)
+  exact Bool.false_ne_true (test.symm.trans refuted)
+
+-- Fix one possible pivot value while keeping the original unassigned
+-- input as a variable. Distinct coefficients alone cannot refute it.
+def singular (p : Index) (pivot : Nat) (value : Int) (input work : Nat) : Bool × Nat :=
+  if pivot = input then (false,work)
+  else run p (work-2) (paired p pivot value input) 0
+
+theorem singular_ok {pivot value input} (ok : Satisfies p.source v)
+    (refuted : (singular p pivot value input work).1 = true) : v pivot ≠ value := by
+  intro eq
+  unfold singular at refuted
+  split at refuted <;> try contradiction
+  have atPivot := (initial ok.pins (v input)).write (i:=pivot)
+    ((SpanRows.eval_constant value _).trans eq.symm)
+  have ident : eval ⟨1,0,0⟩ (v input) = v input := by simp [eval,QuadraticBounds.term]
+  have test := run_ok (t:=paired p pivot value input) ok (atPivot.write (i:=input) ident) 0 (work-2)
   exact Bool.false_ne_true (test.symm.trans refuted)
 
 -- The work queue is the concatenation of whole reader lists, in
 -- the order in which the corresponding wires first became known.
 private def Posted (p : Index) (t : Trial) :=
-  ∃ keys : List Nat, keys.Nodup ∧ (∀ i ∈ keys, ∃ z, t.values[i]? = some z) ∧
+  ∃ keys : List Nat, keys.Nodup ∧ (∀ i ∈ keys, ∃ z, t.values.localValues[i]? = some z) ∧
     t.pending.toList = keys.flatMap (jobs p)
 
 private theorem begun (p i) : Posted p (begin p i) := by
-  refine ⟨[i],by simp,?_,?_⟩ <;> simp [begin,assign]
+  refine ⟨[i],by simp,?_,?_⟩ <;> simp [begin,assign,Store.put,blank]
 
-private theorem Posted.fresh (ok : Posted p t) (missing : t.values[i]? = none) (z) :
+private theorem Posted.fresh (ok : Posted p t) (missing : t.values.localValues[i]? = none) (z) :
     Posted p (assign p t i z) := by
   obtain ⟨xs,nd,known,queue⟩ := ok
   have absent : i ∉ xs := by
@@ -259,9 +228,9 @@ private theorem Posted.fresh (ok : Posted p t) (missing : t.values[i]? = none) (
   · intro k mem
     by_cases same : i = k
     · subst k
-      exact ⟨z,by simp [assign]⟩
+      exact ⟨z,by simp [assign,Store.put]⟩
     · obtain ⟨a,hit⟩ := known k (by simpa [Ne.symm same] using mem)
-      exact ⟨a,by simp [assign,Std.HashMap.getElem?_insert,same,hit]⟩
+      exact ⟨a,by simp [assign,Store.put,Std.HashMap.getElem?_insert,same,hit]⟩
   · simp [assign,queue]
 
 private theorem Posted.next {u} (prior : Posted p t)
@@ -272,11 +241,16 @@ private theorem Posted.next {u} (prior : Posted p t)
   · cases step; exact prior
   · split at step
     · cases step; exact prior
+    · contradiction
     next k z found =>
       split at step
       · contradiction
       split at step
-      · next missing => cases step; exact prior.fresh missing z
+      · next missing =>
+        cases step
+        apply prior.fresh
+        unfold Store.get at missing
+        split at missing <;> first | contradiction | exact missing
       · split at step <;> cases step
         exact prior
   · split at step <;> cases step
@@ -320,6 +294,21 @@ theorem budget (s : Snapshot) (i work : Nat) :
   have proof := run_bound (s:=s) (work-1) 0 (begun _ i)
   simp only [exclude] at *
   omega
+
+theorem singular_budget (s : Snapshot) (pivot : Nat) (value : Int) (input work : Nat) :
+    let left := (singular (prepare s) pivot value input work).2
+    left ≤ work ∧ work ≤ left + 2 + occurrences s := by
+  unfold singular
+  split
+  · simp; omega
+  next different =>
+    have first : Posted (prepare s) (assign (prepare s) (blank (prepare s)) pivot (constant value)) :=
+      ⟨[pivot],by simp,by simp [assign,Store.put],by simp [blank,assign]⟩
+    have second : Posted (prepare s) (paired (prepare s) pivot value input) :=
+      first.fresh (by simp [blank,assign,Store.put,different]) _
+    have proof := run_bound (work-2) 0 second
+    simp only at *
+    omega
 
 -- The index and cache belong to one set of original rules and pins.
 -- A fresh hypothesis starts from those pins, never a previous trail.
@@ -423,6 +412,8 @@ theorem determined {cache : Cache p} {prior : Nat → Bool} {t : DirectedBounds.
   return (exclude (prepare s) 1 3).1 &&
     !(exclude (prepare {s with literals := s.literals.insert 2 0}) 1 3).1
 
+#print axioms singular_budget
+#print axioms singular_ok
 #print axioms ask_ok
 #print axioms determined
 #print axioms budget

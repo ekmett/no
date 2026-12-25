@@ -1,0 +1,213 @@
+import WriterBounds
+import FiberLabels
+
+/- Check a proposed difference argument for an original input.
+   Every update names its actual equation. The proof is independent
+   of the order that discovered the repeated observation. -/
+namespace No.Fiber
+open AffineView (Assignment Domain View)
+open ZeroProbe (Rule singular)
+open RankedRuns (Span)
+
+def seed (input : Nat) : Labels :=
+  (∅ : Labels).insert input ⟨.literal 1,⟨some 0,some 0,[]⟩⟩
+
+def Data.observe (s : Data) (cells : Labels) (j : Nat) : Option (Nat × Label) := do
+  let someRule ← s.index.source.rules[j]?
+  let .factor (.define e _) := someRule | none
+  s.derive cells e
+
+def Data.update (s : Data) (cells : Labels) (j : Nat) : Labels :=
+  match s.observe cells j with
+  | none => cells
+  | some (i,l) =>
+    if s.fixed i then cells else cells.insertIfNew i l
+
+variable {s : Data} {v w : Assignment} {input : Nat} {cells : Labels} {j i : Nat} {l : Label}
+
+theorem seed_ok (v w input) : Good v w input (seed input) := by
+  intro k p hit
+  simp [seed,Std.HashMap.getElem?_insert] at hit
+  obtain ⟨rfl,rfl⟩ := hit
+  simp [Label.valid,Delta.eval,Domain.allows]
+
+theorem observed (ok : Pair s v w) (good : Good v w input cells)
+    (hit : s.observe cells j = some (i,l)) :
+    l.valid v (v i) (w i) (v input) (w input) := by
+  obtain ⟨r,atSlot,rest⟩ := Option.bind_eq_some_iff.mp hit
+  split at rest <;> try contradiction
+  next e tag =>
+    have seen := Array.mem_of_getElem? atSlot
+    exact derive_ok ok good (ok.first.rules _ seen) (ok.second.rules _ seen) rest
+
+theorem update_ok (ok : Pair s v w) (good : Good v w input cells) (j) :
+    Good v w input (s.update cells j) := by
+  unfold Data.update
+  split
+  · exact good
+  next i l move =>
+    split
+    · exact good
+    intro k p hit
+    rw [Std.HashMap.getElem?_insertIfNew] at hit
+    split at hit
+    · next test =>
+      have same : i = k := by grind
+      subst k
+      cases hit
+      exact observed ok good move
+    · exact good k p hit
+
+theorem replay_ok (ok : Pair s v w) (js : List Nat) (good : Good v w input cells) :
+    Good v w input (js.foldl s.update cells) := by
+  induction js generalizing cells with
+  | nil => exact good
+  | cons j js ih => exact ih (update_ok ok good j)
+
+-- The single possible integral slope zero may remain in the pivot
+-- ranks. In that case only a contradiction at that exact pivot and
+-- with this same original input left symbolic can discharge it.
+def Data.separates (s : Data) (input work : Nat) (d : Delta) : Bool :=
+  d.root.all (fun i => (s.runs i).isSome) &&
+    d.unique (fun i => (s.runs i).getD [])
+      (fun i z => (singular s.index i z input work).1)
+
+theorem separated {work d} (ok : Pair s v w)
+    (hit : s.separates input work d = true) : d.eval v ≠ 0 := by
+  obtain ⟨present,yes⟩ := Bool.and_eq_true_iff.mp hit
+  apply Delta.unique_ok _ (fun _ _ blocked => ZeroProbe.singular_ok ok.first blocked) yes
+  intro k same
+  rw [same] at present
+  obtain ⟨rs,ready⟩ := Option.isSome_iff_exists.mp present
+  simpa [ready] using ok.covered k rs ready
+
+def Data.collision (s : Data) (input work : Nat) (next old : Label) : Option Nat := do
+  let d ← Label.apply s.index.source.limit .sub next old
+  guard (s.separates input work d.slope)
+  radius next.offset old.offset
+
+variable {work bound : Nat}
+
+theorem collision_ok {m : Label} (ok : Pair s v w)
+    (new : l.valid v (v i) (w i) (v input) (w input))
+    (prior : m.valid v (v i) (w i) (v input) (w input))
+    (hit : s.collision input work l m = some bound) :
+    v input = w input ∧ (v input).natAbs ≤ bound := by
+  obtain ⟨d,applied,rest⟩ := Option.bind_eq_some_iff.mp hit
+  obtain ⟨_,against,h⟩ := Option.bind_eq_some_iff.mp rest
+  have live : d.slope.eval v ≠ 0 :=
+    separated ok (input:=input) (work:=work) (by simpa [guard] using against)
+  obtain ⟨_,_,remainder⟩ := Option.bind_eq_some_iff.mp applied
+  obtain ⟨slope,sub,checked⟩ := Option.bind_eq_some_iff.mp remainder
+  obtain ⟨_,_,same⟩ := Option.bind_eq_some_iff.mp checked
+  cases same
+  have ne : l.slope.eval v - m.slope.eval v ≠ 0 := by
+    rw [show l.slope.eval v - m.slope.eval v = slope.eval v from (Delta.apply_ok sub v).symm]
+    exact live
+  obtain ⟨first,left⟩ := new
+  obtain ⟨second,right⟩ := prior
+  refine ⟨?_,covered h left right ?_ sub live⟩
+  · have prod : (l.slope.eval v - m.slope.eval v) * (v input - w input) = 0 := by
+      rw [Int.sub_mul,←first,←second,Int.sub_self]
+    exact Int.sub_eq_zero.mp ((Int.mul_eq_zero.mp prod).resolve_left ne)
+  · omega
+
+-- The source keeps every equation, including the two observations
+-- that detect the collision. A failed proposal has no negative verdict.
+def recover (s : Data) (input : Nat) (js : List Nat) (j work : Nat) : Option Nat := do
+  let cells := js.foldl s.update (seed input)
+  let (i,next) ← s.observe cells j
+  let old ← s.read cells i
+  s.collision input work next old
+
+theorem recovered {js} (ok : Pair s v w) (hit : recover s input js j work = some bound) :
+    v input = w input ∧ (v input).natAbs ≤ bound := by
+  simp only [recover] at hit
+  obtain ⟨⟨i,_⟩,next,rest⟩ := Option.bind_eq_some_iff.mp hit
+  obtain ⟨_,known,endStep⟩ := Option.bind_eq_some_iff.mp rest
+  have good := replay_ok ok js (seed_ok v w input)
+  exact collision_ok ok (observed ok good next) (read_ok ok good known) endStep
+
+-- Preexisting input ranges and the newly recovered symmetric range
+-- all enter the original producer check. An oversized range cannot
+-- disappear because a later equation might shrink it.
+private def Data.collect (s : Data) (t : DirectedBounds.Table) (i : Nat) :=
+  if s.marked i then
+    match s.rawScale i with
+    | none => t
+    | some l => t.insert i l.offset
+  else t
+
+def Data.initial (s : Data) (input bound : Nat) : DirectedBounds.Table :=
+  let marked := (List.range s.index.source.size).foldl s.collect ∅
+  marked.insert input ⟨some (-(bound : Int)),some bound,[]⟩
+
+private theorem inserted {t : DirectedBounds.Table} {d : Domain}
+    (prior : WriterBounds.Supplied t v) (inside : d.allows (v i)) :
+    WriterBounds.Supplied (t.insert i d) v := by
+  intro k c hit
+  rw [Std.HashMap.getElem?_insert] at hit
+  split at hit
+  · next same => cases hit; exact beq_iff_eq.mp same ▸ inside
+  · exact prior _ _ hit
+
+private theorem collected (ok : Pair s v w) (ids : List Nat) {t}
+    (prior : WriterBounds.Supplied t v) :
+    WriterBounds.Supplied (ids.foldl s.collect t) v := by
+  induction ids generalizing t with
+  | nil => exact prior
+  | cons k ks ih =>
+    apply ih
+    unfold Data.collect
+    split
+    · split
+      · exact prior
+      · next read => exact inserted prior (rawScale_ok ok read).2.2
+    · exact prior
+
+theorem initial_ok (ok : Pair s v w) (inside : (v input).natAbs ≤ bound) :
+    WriterBounds.Supplied (s.initial input bound) v := by
+  apply inserted (collected ok _ (by simp [WriterBounds.Supplied]))
+  simp [Domain.allows]
+  omega
+
+def certify (s : Data) (input : Nat) (js : List Nat) (j work : Nat)
+    (free order : List Nat) : Option DirectedBounds.Table := do
+  let bound ← recover s input js j work
+  WriterBounds.check s.index.source (s.initial input bound) free order
+
+theorem certified {js free order t} (ok : Pair s v w)
+    (hit : certify s input js j work free order = some t) :
+    v input = w input ∧
+    (∀ i ∈ free, DirectedBounds.Bounded t v i ∧ (v i).natAbs ≤ s.index.source.limit) ∧
+    ∃ b, (v input).natAbs ≤ b ∧
+      WriterBounds.Certificate s.index.source (s.initial input b) free order t := by
+  obtain ⟨bound,issued,checked⟩ := Option.bind_eq_some_iff.mp hit
+  obtain ⟨eq,cap⟩ := recovered ok issued
+  have all := WriterBounds.checked checked
+  exact ⟨eq,all.completion ok.first (initial_ok ok cap),bound,cap,all⟩
+
+-- x*y = y+z. At the singular pivot x=1 the two reads cancel the
+-- indeterminate y and force z=0. Only the guard on z excludes it.
+#guard Id.run do
+  let id : View := ⟨false,0⟩
+  let sample := fun test limit =>
+    let pins := (∅ : ZeroProbe.Heap).insert 3 1 |>.insert 6 0
+    let snap : ZeroProbe.Snapshot := ⟨7,4,limit,pins,
+      #[.factor (.define ⟨.mul,0,1,4⟩ true),.factor (.define ⟨.mul,3,1,5⟩ true),
+        .factor (.define ⟨.add,5,2,4⟩ true),.factor (.different test 6)]⟩
+    Data.mk (ZeroProbe.prepare snap) (fun i => i == 0 || i == 2)
+      (fun i => some ⟨i,id,id⟩)
+      (fun i => if i = 0 then some [⟨-2,2⟩] else some [⟨-3,3⟩])
+  let check := fun s order => certify s 1 [0,1] 2 50 [0,1,2,4,5] order
+  let valid := sample 2 6
+  let small := sample 2 5
+  return recover valid 1 [0,1] 2 50 == some 3 &&
+    (check valid [0,1,2]).isSome && (check valid [1,0,2]).isSome &&
+    (check valid [1,2]).isNone && (recover valid 1 [0,1] 2 1).isNone &&
+    (check (sample 1 6) [0,1,2]).isNone &&
+    (recover small 1 [0,1] 2 50).isSome && (check small [0,1,2]).isNone
+
+#print axioms certified
+#print axioms recovered
+end No.Fiber

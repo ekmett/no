@@ -41,6 +41,18 @@ theorem eval_times {p q z} (ok : times p q = some z) (x) :
   have := congrArg (fun a => a*x*x*x) cubic
   grind
 
+def combine : Op → Poly → Poly → Option Poly
+  | .add,p,q => some (plus p q)
+  | .sub,p,q => some (minus p q)
+  | .mul,p,q => times p q
+
+theorem eval_combine {op p q z} (ok : combine op p q = some z) (x) :
+    eval z x = op.eval (eval p x) (eval q x) := by
+  cases op with
+  | add => cases ok; exact eval_plus ..
+  | sub => cases ok; exact eval_minus ..
+  | mul => exact eval_times ok x
+
 -- Check the coefficients at the leaves and every intermediate,
 -- before a later cancellation can hide an excessive subexpression.
 @[specialize] def lowerBy (accept : Poly → Bool) (read : Nat → Option Poly) : Expr → Option Poly
@@ -49,11 +61,7 @@ theorem eval_times {p q z} (ok : times p q = some z) (x) :
   | .bin op a b => do
     let p ← lowerBy accept read a
     let q ← lowerBy accept read b
-    let out := match op with
-      | .add => some (plus p q)
-      | .mul => times p q
-      | .sub => some (minus p q)
-    out.filter accept
+    (combine op p q).filter accept
 
 theorem lowerBy_ok {accept read e p x} {vs : Array Int}
     (valid : ∀ i q, read i = some q → eval q x = vs[i]?.getD 0)

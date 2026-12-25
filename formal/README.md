@@ -3001,6 +3001,29 @@ can reuse its verdict only for the same snapshot. `determined`
 combines this evidence with an existing nonzero test when checking
 an inverse step.
 
+The same index supports an indeterminate input. Consider
+`x*y = k*y + z` after two completions agree on `x`, `k` and `z`.
+The two observations of the common result imply
+`(x−k)*(y₁−y₂) = 0`. If the pivot ranks omit `x = k`, the values of
+`y` agree. Otherwise [ProbeValues.lean](ProbeValues.lean) holds the
+pivot fixed at `k` and keeps `y` symbolic. The shared terms cancel,
+forcing `z = 0`. A guard `z ≠ 0` therefore rules out this pivot value.
+Without such evidence the probe declines. It never assumes that a
+factor missing from its table is nonzero.
+
+[FiberLabels.lean](FiberLabels.lean) transports the difference of two
+completions along original equations in either additive direction.
+A product requires an agreed multiplier with a known formula.
+[Fiber.lean](Fiber.lean) checks compatibility at one signed pivot
+and bounds the unknown from the interval of constant differences.
+The nonzero slope is an integer, so division cannot increase that
+magnitude. [WriterBounds.lean](WriterBounds.lean) then joins ranges
+from all writers before any dependent read, checking each right-hand
+side before cancellation. [FiberRecovery.lean](FiberRecovery.lean)
+proves agreement and these arithmetic bounds given the original
+assignments, marked inputs, signed views, pivot coverage and proposed
+equation order.
+
 After recheck the complete vector of digits determines the full
 witness. The narrowest axis wins, with the supplied address breaking
 ties. These laws check proposals. They leave discovery of the proposal,
@@ -4795,6 +4818,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.PolynomialFields.subscriber_count, wake_count and ready_origin](PolynomialFields.lean) | Filling a source slot releases every occurrence, including aliases. A successful inverse identifies exactly one unresolved operand. | [Competing polynomial definitions](../tests/answer_support.py) |
 | [No.DirectedBounds.Writes.exact](ProducerOwnership.lean), [certified, safe_prefix and completion](DirectedBounds.lean) | Every alternative prefix respects the checked orientation, signed bounds and repeated-output checks. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.Separator.Incidence.posted_eq](ReaderIndex.lean), [No.ZeroProbe.exclude_ok, budget and ask_ok](ZeroProbe.lean) | Each zero probe uses original rule occurrences and supplies nonzero evidence only through a checked contradiction. | [Late choices](#late-choices-on-original-coordinates) |
+| [No.ZeroProbe.singular_ok](ZeroProbe.lean), [No.Fiber.certified](FiberRecovery.lean), [No.WriterBounds.Certificate.safe](WriterBounds.lean) | A checked slope determines one input after every feasible zero is ruled out. Original computations remain bounded in the presence of multiple writers. | [Late choices](#late-choices-on-original-coordinates) |
 | [No.LateChoice.Covered.unique and restored](LateChoice.lean), [target_iff](LateInverse.lean), [rank_zero_iff, admitted and discovered](LateSupply.lean) | A finite projected digit covers each source witness once. Deferred cross-owner obligations remain necessary at replay. | [Late choices](#late-choices-on-original-coordinates) |
 | [No.AffineCover.Plan.rank_iff](AffineCover.lean) and [No.AffineCover.Sampler.projected](AffineSampler.lean) | Merging affine alternatives gives one rank per original candidate. Exact private probes recover supported keys with the same conditional count law. | [Correlated coordinates](#ranking-one-correlated-group) |
 | [No.AnswerSupport.coverage, exact, visible_exact and rank_exact](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |
