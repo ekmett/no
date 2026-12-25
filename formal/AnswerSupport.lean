@@ -691,6 +691,101 @@ private theorem selected (cs : List Column) (mask : List Bool) (r : Assignment) 
       have h := ih mask
       cases b <;> simp [restore,select] at h ⊢ <;> exact h
 
+-- A public group has one representative and a signed view at each
+-- selected source position. Its interval is in compressed coordinates.
+structure Group where
+  low : Int
+  high : Int
+  gaps : Gaps
+  anchor : View
+  members : List View
+
+private def fixedView (cs : List Column) (c : Column) : Option View := do
+  let (_,lo,hi) ← box cs c.root
+  guard (lo = hi)
+  return ⟨false,c.value lo⟩
+
+private theorem fixedViews {cs : List Column} {r : Assignment}
+    (allows : ∀ c ∈ cs, c.bounds.allows (r c.root)) {xs vs}
+    (ok : List.mapM (fixedView cs) xs = some vs) :
+    restore xs r = vs.map (fun v => v.eval 0) := by
+  induction xs generalizing vs with
+  | nil => simp at ok; simp [ok,restore]
+  | cons c xs ih =>
+    simp only [List.mapM_cons,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
+    obtain ⟨v,view,tail,next,rest⟩ := ok
+    cases rest
+    simp [fixedView,guard,Option.bind_eq_some_iff] at view
+    obtain ⟨_,lo,_,hit,rfl,rfl⟩ := view
+    have val := box_ok allows hit
+    have eq : r c.root = lo := Int.le_antisymm val.2.2 val.2.1
+    simp [restore,eq,View.eval] at ih ⊢
+    exact ih next
+
+def enclose (q : Query) (mask : List Bool) : Option Group := do
+  guard (mask.length = q.args.size)
+  let cs := layout q
+  let first::rest := select mask cs | failure
+  if rest.all (fun c => c.root == first.root) then
+    let (_,lo,hi) ← box cs first.root
+    return ⟨lo,hi,first.gaps,first.view,rest.map Column.view⟩
+  else
+    let a::ms ← (first::rest).mapM (fixedView cs) | failure
+    return ⟨0,0,[],a,ms⟩
+
+private theorem same_gaps {q : Query} {x y : Column} (a : x ∈ layout q)
+    (b : y ∈ layout q) (eq : x.root = y.root) : x.gaps = y.gaps := by
+  have uniform {s f cuts} (x y : Column) (u : x ∈ arrange q s f cuts)
+      (v : y ∈ arrange q s f cuts) (e : x.root = y.root) : x.gaps = y.gaps := by
+    obtain ⟨_,_,rfl⟩ := List.mem_map.mp u
+    obtain ⟨_,_,rfl⟩ := List.mem_map.mp v
+    simp only [column] at e ⊢
+    rw [e]
+  simp only [layout] at a b
+  split at a <;> split at b <;> first | contradiction | exact uniform _ _ a b eq
+
+private theorem retained (mask : List Bool) (xs : List α) : select mask xs ⊆ xs := by
+  induction xs generalizing mask with
+  | nil => simp [select]
+  | cons x xs ih =>
+    cases mask with
+    | nil => simp [select]
+    | cons b mask =>
+      have h := ih mask
+      cases b <;> simp [select] at h ⊢
+      all_goals grind
+
+theorem enclose_ok {q mask g} (ok : enclose q mask = some g) {a} (valid : Statement q a) :
+    ∃ r, g.low ≤ r ∧ r ≤ g.high ∧ select mask a.toList =
+      g.anchor.eval (g.gaps.decode r) :: g.members.map (fun v => v.eval (g.gaps.decode r)) := by
+  obtain ⟨r,lift,allows⟩ := layout_ok valid
+  unfold enclose at ok
+  obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  dsimp only at ok
+  split at ok <;> try contradiction
+  rename_i first rest shown
+  rw [← lift,← selected,shown]
+  split at ok
+  · next links =>
+    simp [Option.bind_eq_some_iff] at ok
+    obtain ⟨_,lo,hi,hit,rfl⟩ := ok
+    have val := box_ok allows hit
+    have keep := retained mask (layout q)
+    rw [shown] at keep
+    refine ⟨r first.root,val.2.1,val.2.2,?_⟩
+    simp only [restore,List.map_cons,List.map_map,List.cons.injEq]
+    refine ⟨rfl,List.map_congr_left fun c hc => ?_⟩
+    simp [List.all_eq_true] at links
+    have gaps := same_gaps (keep (List.mem_cons_of_mem first hc)) (keep List.mem_cons_self)
+      (links _ hc)
+    simp [Column.value,gaps,links _ hc]
+  · obtain ⟨_,found,eq⟩ := Option.bind_eq_some_iff.mp ok
+    split at eq <;> try contradiction
+    cases eq
+    exact ⟨0,Int.le_refl _,Int.le_refl _,fixedViews allows found⟩
+
+#print axioms enclose_ok
+
 -- Invert the public coordinates once per key. The final check also
 -- rejects a supplied key whose multiple observations disagree.
 private def recover (cs : List Column) (key : List Int) : Row :=

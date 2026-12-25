@@ -850,8 +850,10 @@ Within a group, keep one original coordinate `x` and the offsets
 offset vector, so the groups of intervals are disjoint even when many
 clauses can establish a tuple. The sampler recovers every original
 coordinate before testing membership. It still checks hidden choices
-and LF evidence. [Lean](formal/AnswerOrder.lean) proves the coordinate
-and filtering laws under coverage and exact membership assumptions.
+and LF evidence. For [one correlated group](formal/README.md#ranking-one-correlated-group),
+Lean derives the interval union, rank inversion and projection coverage
+from the decoded scalar alternatives. The Rust planner's choice of
+groups and extraction from LF remain outside the proof.
 
 Historical medians in microseconds at `1723770` use the same trial
 protocol, pinned to CPU 11.

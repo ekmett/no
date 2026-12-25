@@ -1608,14 +1608,40 @@ the original inputs and proves the selected row realizes that query.
 The Lean proof leaves correspondence with Rust's multi-clause planner,
 cursor implementation, LF checker and bit generator open.
 
-For [correlated coordinates](../PERFORMANCE.md#ranking-correlated-coordinates),
-`AnswerOrder.Axis.projected` applies the same count to an original anchor
-and signed affine reads of that anchor. Each offset vector has a unique
-lane, and its merged anchor values must have no repetitions. The theorem
-requires every source key to have a corresponding forest observation in
-one lane. It proves that decoding preserves distinctness and coverage
-before filtering by exact membership. It assumes the supplied merged
-intervals satisfy those premises. It does not verify the Rust planner.
+#### Ranking one correlated group
+
+[AffineSampler.lean](AffineSampler.lean) takes alternative scalar queries,
+each with a mask selecting the same public fields in order. The selected
+columns must share one affine representative in each alternative, or
+all be fixed. The first selected coordinate is the anchor. A nonconstant
+branch determines the sign of each other field relative to the anchor.
+The compiler rejects conflicting signs or missing endpoints.
+
+For example, two clauses can give `y = x + 1` on `−2 ≤ x ≤ 3` and
+`0 ≤ x ≤ 5`. Their common offset is one. The [ranked runs](RankedRuns.lean)
+combine those overlapping intervals into eight anchor values. A third
+clause giving `y = x − 1` on `0 ≤ x ≤ 2` contributes three more ranks.
+An additional proof of `(0,1)` contributes no new rank.
+
+[AffineCover.lean](AffineCover.lean) orders offset vectors lexicographically
+and the signed anchors within each vector in increasing order. Splitting
+a compressed interval at gap boundaries preserves every original value.
+`Plan.rank_iff` proves that lookup and selection are inverses.
+`origin_iff` recovers the original representative in every contributing
+branch. The executable selector visits runs without expanding the
+integers between endpoints. Its controls include an interval of
+`2^241 + 1` points and two singleton runs separated by more than `2^270`.
+
+`Sampler.projected` derives coverage, distinctness and the shuffle count
+from successful construction. The private probe checks the original
+assignment and any extra condition separately for each alternative.
+Its per-key budget still applies. Changing clause order can change the
+chosen witness. `Sampler.single` gives the projection contract used by
+the resumable probe for a single alternative, and `Sampler.agrees` proves
+that a successful direct enumeration yields the same supported keys.
+The model starts at decoded integer queries. Extracting alternatives,
+partitioning multiple groups and relating the Rust planner's physical
+rank table to this model remain open.
 
 ### Executable term checker
 
@@ -2079,6 +2105,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SignedText.succeeds, roundtrip, compact_iff and unique](SignedText.lean) | A tuple has a record exactly when it satisfies the statement and all intermediate bounds. Its full and compact records are unique. | [Signed examples](../tests/signed.py) |
 | [No.SignedGraph.linked](SignedGraph.lean) | The LF graph uses the recovered tuple and its definition agrees pointwise with the decoded formula. | [Signed declaration graphs](#checking-the-elaborated-signed-definition) |
 | [No.AnswerSupport.computed_exact, preimages_exact and index_order](ComputedSupport.lean) | Independent representatives recover all complete witnesses once, with one lexicographic rank per displayed key. | [Computed argument enumeration](#enumerating-bounded-scalar-answers) |
+| [No.AffineCover.Plan.rank_iff](AffineCover.lean) and [No.AffineCover.Sampler.projected](AffineSampler.lean) | Merging affine alternatives gives one rank per original candidate. Exact private probes recover supported keys with the same conditional count law. | [Correlated coordinates](#ranking-one-correlated-group) |
 | [No.AnswerSupport.coverage, exact, visible_exact and rank_exact](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |
 | [No.AnswerShuffle.remove_perm, same_keys, exhaustive and next](AnswerShuffle.lean) | Sparse slot removal samples projected keys without replacement under independent uniform slot choices. | [Bounded source support](#enumerating-bounded-scalar-answers) |
 | [No.AnswerShuffle.advance_add, permuted_keys and application_first](AnswerProbe.lean) | Private membership resumes at the same key. A checked hit fixes the first key for every valid continuation of the chosen slots. | [First-answer comparison](../PERFORMANCE.md#probing-the-first-answer) |

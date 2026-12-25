@@ -317,61 +317,7 @@ theorem coordinate (a : View) (m : Fin n → View) (r : Int)
   cases h : a.reflected <;> cases g : (m i).reflected <;>
     simp [encode,offsets,View.eval,signs,h,g] <;> omega
 
--- Each offset vector has a single lane. Its merged anchor runs must
--- cover all contributing clauses without ranking an anchor twice.
-abbrev Lane (n : Nat) := (Fin n → Int) × List Int
-
-def points (lanes : List (Lane n)) :=
-  lanes.flatMap fun lane => lane.2.map fun x => decode flip (x,lane.1)
-
-theorem distinct {lanes : List (Lane n)} (separate : (lanes.map Prod.fst).Nodup)
-    (merged : ∀ lane ∈ lanes, lane.2.Nodup) : (points flip lanes).Nodup := by
-  have injective : Function.Injective (decode flip) := by
-    intro x y eq
-    simpa using congrArg (encode flip) eq
-  rw [points,List.Nodup,List.pairwise_flatMap]
-  constructor
-  · intro lane mem
-    rw [List.pairwise_map]
-    exact (merged lane mem).imp (fun ne eq => ne (congrArg Prod.fst (injective eq)))
-  · rw [List.Nodup,List.pairwise_map] at separate
-    apply separate.imp
-    intro a b ne x hx y hy eq
-    obtain ⟨_,_,rfl⟩ := List.mem_map.mp hx
-    obtain ⟨_,_,rfl⟩ := List.mem_map.mp hy
-    exact ne (congrArg Prod.snd (injective eq))
-
--- Each checked source row needs one contributing forest. Different
--- private derivations can map to the same key. Membership checks the
--- original tuple, while the permutation ranges over the smaller list.
-open scoped Classical in
-theorem projected {q rows} (ok : AnswerSupport.enumerate q = some rows)
-    (observe : List Int → Point n)
-    {lanes : List (Lane n)} (separate : (lanes.map Prod.fst).Nodup)
-    (merged : ∀ lane ∈ lanes, lane.2.Nodup)
-    (witness : ∀ row ∈ rows, ∃ (a : View) (m : Fin n → View) (r : Int) (xs : List Int),
-        observe row = (a.eval r, fun i => (m i).eval r) ∧
-        (∀ i, flip i = ((m i).reflected != a.reflected)) ∧
-        (offsets flip a m,xs) ∈ lanes ∧ a.eval r ∈ xs)
-    {p : Point n → Bool}
-    (test : ∀ x ∈ points flip lanes, p x = true ↔ x ∈ rows.map observe) :
-    let xs := points flip lanes
-    (xs.filter p).Nodup ∧
-    (∀ x, x ∈ xs.filter p ↔ ∃ row, SignedText.Statement q row.toArray ∧ observe row = x) ∧
-    ∀ seen rest, (seen ++ rest).Perm (xs.filter p) →
-      ways xs p seen * factorial (xs.filter p).length =
-        factorial xs.length * factorial rest.length := by
-  refine No.AnswerOrder.projected ok observe (distinct flip separate merged) ?_ test
-  intro row h
-  obtain ⟨a,m,r,xs,eq,signs,mem,hit⟩ := witness row h
-  apply List.mem_flatMap.mpr
-  refine ⟨_,mem,List.mem_map.mpr ⟨_,hit,?_⟩⟩
-  change decode flip (a.eval r, offsets flip a m) = _
-  rw [← coordinate flip a m r signs,decode_encode,eq]
-
 #print axioms encode_decode
 #print axioms decode_encode
 #print axioms coordinate
-#print axioms distinct
-#print axioms projected
 end No.AnswerOrder.Axis

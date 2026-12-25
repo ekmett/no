@@ -1,4 +1,5 @@
 import AnswerSupport
+import Grouped
 
 /- Enumerate independent representatives, then evaluate the omitted
    expressions. Each distinct displayed key has a single rank and all
@@ -224,32 +225,10 @@ private def grouped (d : Application) (rows : List Row) :=
 def preimages (d : Application) (rows : List Row) (key : Row) :=
   (grouped d rows)[key]?.getD []
 
-private theorem lookup (d : Application) (rows : List Row) (key : Row) :
-    preimages d rows key = rows.filter (fun row => select (display d) row == key) := by
-  induction rows with
-  | nil => simp [preimages,grouped,List.groupByKey]
-  | cons x xs ih =>
-    simp only [preimages,grouped,List.groupByKey,List.foldr_cons] at ih ⊢
-    rw [Std.HashMap.getElem?_alter,List.filter_cons]
-    split
-    · next h => rw [beq_iff_eq.mp h]; simp [ih]
-    · exact ih
-
-private theorem grouped_mem (d : Application) (rows : List Row) (key : Row) :
-    key ∈ (grouped d rows).keys ↔ ∃ row ∈ rows, select (display d) row = key := by
-  simp only [Std.HashMap.mem_keys]
-  induction rows with
-  | nil => simp [grouped,List.groupByKey]
-  | cons x xs ih =>
-    simp only [grouped,List.groupByKey,List.foldr_cons] at ih ⊢
-    rw [Std.HashMap.mem_alter]
-    simp [beq_iff_eq,ih]
-    grind
-
 theorem preimages_exact {d rows} (ok : computed d = some rows) (key) :
     (preimages d rows key).Nodup ∧ ∀ row, row ∈ preimages d rows key ↔
       Statement d.query row.toArray ∧ (d.shown row.toArray).toList = key := by
-  rw [lookup]
+  rw [preimages,grouped,Grouped.lookup]
   refine ⟨(computed_exact ok).1.filter _,fun row => ?_⟩
   simp [(computed_exact ok).2.2,display_eq]
 
@@ -276,12 +255,12 @@ private theorem index_ok {d rows} (ok : computed d = some rows) (allow : Array I
     Valid d.query (display d) allow (index d rows allow) := by
   refine ⟨(index_order ..).1,?_,?_⟩
   · intro key
-    rw [List.mem_filter,Projection.accepts,index_witness,lookup,List.find?_isSome]
-    simp only [index,Projection.keys_index,List.mem_mergeSort,grouped_mem,
+    rw [List.mem_filter,Projection.accepts,index_witness,preimages,grouped,Grouped.lookup,List.find?_isSome]
+    simp only [index,Projection.keys_index,List.mem_mergeSort,grouped,Grouped.mem,
       List.mem_filter,beq_iff_eq,Function.comp_apply,(computed_exact ok).2.2]
     grind
   · intro key row hit
-    rw [index_witness,lookup] at hit
+    rw [index_witness,preimages,grouped,Grouped.lookup] at hit
     obtain ⟨mem,eq⟩ := List.mem_filter.mp (List.mem_of_find?_eq_some hit)
     exact ⟨((computed_exact ok).2.2 _).mp mem,
       by simpa only [Function.comp_apply] using List.find?_some hit,beq_iff_eq.mp eq⟩
@@ -315,17 +294,6 @@ theorem Valid.perm {q mask allow p r} (a : Valid q mask allow p) (b : Valid q ma
   rw [List.Nodup.count (a.distinct.filter _),List.Nodup.count (b.distinct.filter _)]
   simp only [h]
 
-private theorem group_bound (d : Application) (rows : List Row) :
-    (grouped d rows).size ≤ rows.length := by
-  induction rows with
-  | nil => simp [grouped,List.groupByKey]
-  | cons x xs ih =>
-    simp only [grouped,List.groupByKey,List.foldr_cons,List.length_cons] at ih ⊢
-    rw [Std.HashMap.size_alter]
-    split
-    · omega
-    · split <;> omega
-
 theorem support_bound {d p allow} (ok : support d allow = some p) :
     d.args.size * p.size ≤ 65536 := by
   unfold support at ok
@@ -335,7 +303,7 @@ theorem support_bound {d p allow} (ok : support d allow = some p) :
     have length : (index d rows allow).size = (grouped d rows).size := by
       simp [index,Projection.index,Std.HashMap.length_keys]
     rw [length]
-    exact Nat.le_trans (Nat.mul_le_mul_left _ (group_bound d rows)) (computed_exact done).2.1
+    exact Nat.le_trans (Nat.mul_le_mul_left _ (Grouped.size (select (display d)) rows)) (computed_exact done).2.1
 
 theorem support_relax {d p r f g} (small : support d f = some p)
     (large : support d g = some r) (includeRows : ∀ a, Statement d.query a → f a = true → g a = true) :
