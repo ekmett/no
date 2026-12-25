@@ -4666,8 +4666,32 @@ mask or missing runs to a crossed hull. On the same reduced state
 and trace, `frontier` proves that testing just that hull keeps exactly
 the same visits and pins as testing all three channels. New transfers
 can change the trace itself. Each trace carries its own dependencies.
-The argument does not certify a proposed transfer, cycle weight or
-split by itself.
+Individual transfers and cycle weights still need their own checks.
+
+[WordSplit.lean](WordSplit.lean) proves the arithmetic of the
+[private split](../src/scalar/projection.rs). Only the positive
+width must fit the host index. The starting value and the sentinel
+after the last interval use live words. Dividing the remaining length
+builds a partition without multiplying by an index. Independent
+validation accepts exactly nonempty partitions of the replayed hull.
+
+[PrivateSplit.lean](PrivateSplit.lean) combines the fresh root bound
+and a conditional result for each private interval. Even an empty
+branch accounts for only its own interval. All branches must complete
+before an exclusion can survive outside the split. An oversized image
+contributes its enclosing hull. A missing proposal, failed replay,
+invalid partition, missing pin or failed debit yields no new evidence.
+The model starts after proposal construction and requires space for
+word operations. It assumes successful allocations for returned values.
+
+[ProjectionUnion.lean](ProjectionUnion.lean) shows that any sort by
+lower endpoint gives the same merged intervals, including ties.
+[ProjectionMeet.lean](ProjectionMeet.lean) checks the two cursors
+that intersect those images with the stored runs. `published` gives
+the reduced conclusion under the original factors and live pins,
+and the exact surviving candidates in their original order.
+The final debit bounds each scan separately. Both scans can traverse
+the same images. The sort supplies its actual comparison count.
 
 [IntegerInput.lean](IntegerInput.lean) follows the
 [language integer reader](../numbers/src/nat.rs). It updates
@@ -5641,6 +5665,10 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WordPool.Retention.threshold, insufficient and missed](RowRetention.lean) | Pin additions preserve the exact local debit on failure. A discarded table cannot supply a partial result. | [Case budgets](../src/scalar/separator.rs) |
 | [No.Separator.Slice.backward, reset and admitted](ProjectionSlice.lean) | Slicing keeps original visits and records their private inputs exactly, including cycle reads. | [Projection reasons](../src/scalar/projection.rs) |
 | [No.Separator.Slice.pin_identity, Checked.excluded and accounted](ProjectionReuse.lean) | A checked reason excludes only under its own live assumptions. A local pin is counted at most once across components. | [Reusing projections](../RELATIONS.md#reusing-projections-across-cases) |
+| [No.WordPool.Split.accepts and covers_iff](WordSplit.lean) | Exact partition acceptance includes host width limits and arbitrary live origins. | [Private intervals](../src/scalar/projection.rs) |
+| [No.Separator.ProjectionUnion.runs_eq_unite and retain_ok](ProjectionUnion.lean) | Tie order preserves merged runs. Filtering sorted candidates preserves order and multiplicity. | [Ordering and selection](../src/scalar/projection.rs) |
+| [No.Separator.ProjectionMeet.intersect_iff and Summary.restrictRuns_iff](ProjectionMeet.lean) | The two-cursor meet and subsequent reduction preserve exactly the common values. | [Projection runs](../src/scalar/projection.rs) |
+| [No.Separator.Slice.visited_all and published](PrivateSplit.lean) | Private intervals yield one checked conclusion only after validating coverage, replaying every branch and paying the scan cost. | [Projection replay](../src/scalar/projection.rs) |
 | [No.Separator.Exact.fixed_columns](ComponentRows.lean) and [Exact.replay](ComponentTraversal.lean) | The compact layout preserves all unpinned choices. A certified permutation of the surviving cursors then reproduces a completed fresh traversal in order. | [Component reuse](../RELATIONS.md#filtering-completed-tables) |
 | [No.Separator.Producer.layout, Live.poll and replay_ok](ProducerQueue.lean) | A successful producer schedule checks the defining gates and derives the storage layout. An incident scan preserves the pending wake invariant. Every successful full assignment can be reconstructed in any valid dependency order. | [Scalar reconstruction](../src/scalar.rs) |
 | [No.Separator.Stored.Represents.restore, filter and traversal_records](StoredColumns.lean) | Restoring a guard pin retains the original stored columns. Tightening preserves the surviving private tuples. Completed component traversals give exactly one cursor per checked full record in physical slot order. | [Original wire oracle](../src/scalar/columns.rs) |
