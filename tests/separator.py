@@ -311,8 +311,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert sorted(factors[:2]) == [["12", "14"], ["14", "12"]]
 
     # Four singleton placements precede a tied block with no stored
-    # (Y+Z) column. Replay that child from its own split. The fallback
-    # is a search, and cannot certify the entire table as an order hit.
+    # (Y+Z) column. Recover its ranks from the original definition.
     source.write_text("""
         %rule partial : between 0 1 A -> between 0 1 B -> between 0 1 C ->
                   between 0 2 X -> between 0 120 Y -> Y<H -> between 0 80 Z ->
@@ -322,8 +321,21 @@ with tempfile.TemporaryDirectory() as tmp:
     """)
     warm, _, _ = replay("2=78\n2=72\n2=50\n", 1)
     assert all(s["witnesses"] == 6 for s in warm)
-    assert all(s["searches"] and not s["order_hits"] for s in warm[1:])
+    assert all(s["order_hits"] and not s["searches"] for s in warm[1:])
     assert warm[1]["table_peak"] > warm[1]["retained"]
+
+    # Shared operand, both orientations and a repeated ambient pin.
+    # P is supplied through alternate occurrences on successive edits.
+    for view in ("(Y+Z)*(Y+Z)", "P-(Y+Z)"):
+        source.write_text(f"""
+            %rule shared : between 0 2 X -> between 0 120 Y -> Y<H ->
+                       between 0 80 Z -> between 0 25 ({view}) -> S=X+Y+Z ->
+                       between 3 3 K -> S=K -> cell S H X Y Z K P P.
+            %query cell _ _ _ _ _ _ P P.
+        """)
+        warm, _, _ = replay("2=78 7=5\n2=72 8=5\n2=50 7=5\n", 1)
+        assert all(s["witnesses"] == 9 for s in warm)
+        assert all(s["order_hits"] and not s["searches"] for s in warm[1:])
 
     # K skips the key just when H makes X a cheaper choice than Y.
     # All four ordered factor pairs survive. The next lookup must

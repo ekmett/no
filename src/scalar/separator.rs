@@ -752,14 +752,20 @@ impl Piece {
         order: &mut Order,
     ) -> Result<Block, String> {
         spend(left, self.width)?;
-        let Some(col) = self.choices[..self.width]
+        let col = self.choices[..self.width]
             .iter()
-            .position(|&(_, id, _)| id == split.wire)
-        else {
-            return Ok(Block::Search);
-        };
+            .position(|&(_, id, _)| id == split.wire);
         let range = split.rows.clone().unwrap_or(0..rows.count);
         let n = range.len();
+        let mut slice = Slice::default();
+        order.slice_bytes = 0;
+        if col.is_none() {
+            let ready = slice.prepare(self, split.wire, n, left)?;
+            order.slice_bytes = slice.bytes();
+            if !ready {
+                return Ok(Block::Search);
+            }
+        }
         let levels = usize::BITS - (n - 1).leading_zeros();
         spend(
             left,
@@ -770,7 +776,12 @@ impl Piece {
             order.slots = (0..n).map(|i| (0, i)).collect();
         }
         for (rank, i) in &mut order.slots[range.clone()] {
-            let Some(k) = split.rank(p, rows.values[*i * self.width + col]) else {
+            let row = &rows.values[*i * self.width..][..self.width];
+            let value = match col {
+                Some(j) => Some(row[j]),
+                None => slice.value(p, &self.query, row),
+            };
+            let Some(k) = value.and_then(|v| split.rank(p, v)) else {
                 return Ok(Block::Search);
             };
             *rank = k;
@@ -817,7 +828,9 @@ impl Piece {
                         }
                         let block = self.certify(pool, &mut split, old, left, &mut order)?;
                         let slots = order.slots.capacity() * size_of::<(usize, usize)>();
-                        check.scratch = check.scratch.max(slots + split.scratch());
+                        check.scratch = check
+                            .scratch
+                            .max(slots + split.scratch() + order.slice_bytes);
                         if split.rows.is_none() {
                             check.accepted = true;
                         }
@@ -896,6 +909,123 @@ impl Piece {
     }
 }
 
+// An exact table can omit an intermediate definition. Recover only
+// ancestors of the selected wire, identified by local declaration IDs.
+#[derive(Clone, Copy)]
+enum Read {
+    Unused,
+    Column(usize),
+    Pending,
+    Result(usize),
+}
+
+#[derive(Default)]
+struct Slice {
+    reads: Vec<Read>,
+    steps: Vec<(Equation, Word)>,
+}
+
+impl Slice {
+    fn bytes(&self) -> usize {
+        self.reads.capacity() * size_of::<Read>()
+            + self.steps.capacity() * size_of::<(Equation, Word)>()
+    }
+
+    fn prepare(
+        &mut self,
+        piece: &Piece,
+        target: Id,
+        n: usize,
+        left: &mut usize,
+    ) -> Result<bool, String> {
+        let q = &piece.query;
+        // The piece allocates all local wire IDs before its first goal.
+        // Budget two passes over the local query. Reserve the map and
+        // scan first. Charge row operations only for a complete slice.
+        let Some(&wires) = q.setup.first() else {
+            return Ok(false);
+        };
+        let scan = wires + piece.width + q.setup.len();
+        let limit = (2 * q.nodes.len()).saturating_sub(scan) / n;
+        if limit == 0 {
+            return Ok(false);
+        }
+        spend(left, scan)?;
+        self.reads.resize(wires, Read::Unused);
+        if self.collect(piece, target, limit).is_none() {
+            return Ok(false);
+        }
+        spend(left, n * self.steps.len())?;
+        Ok(true)
+    }
+
+    fn collect(&mut self, piece: &Piece, target: Id, limit: usize) -> Option<()> {
+        let q = &piece.query;
+        if !matches!(q.nodes.get(target), Some(Term::Free)) {
+            return None;
+        }
+        for (col, &(_, local, _)) in piece.choices[..piece.width].iter().enumerate() {
+            *self.reads.get_mut(local)? = Read::Column(col);
+        }
+        *self.reads.get_mut(target)? = Read::Pending;
+        let mut pending = 1usize;
+        // A fresh ANF result follows its dependencies. Select it once
+        // even if both operand ports or several consumers demand it.
+        for &g in q.setup.iter().rev() {
+            let Term::Define(id, rhs) = q.nodes[g] else {
+                continue;
+            };
+            match self.reads.get(id)? {
+                Read::Column(_) | Read::Unused => continue,
+                Read::Result(_) => return None, // ambiguous destination
+                Read::Pending => {}
+            }
+            if self.steps.len() == limit {
+                return None;
+            }
+            let eq = Equation::from_anf(&q.nodes, id, rhs)?;
+            self.reads[id] = Read::Result(self.steps.len());
+            if self.steps.is_empty() {
+                self.steps.reserve_exact(1);
+            }
+            self.steps.push((eq, zero()));
+            pending -= 1;
+            for &x in &eq.ports[..2] {
+                match self.reads.get(x)? {
+                    Read::Unused if !matches!(q.nodes[x], Term::Num(_)) => {
+                        self.reads[x] = Read::Pending;
+                        pending += 1;
+                    }
+                    Read::Result(_) => return None,
+                    _ => {}
+                }
+            }
+        }
+        (pending == 0).then_some(())
+    }
+
+    fn value(&mut self, p: &mut Pool, q: &Query, row: &[Word]) -> Option<Word> {
+        for i in (0..self.steps.len()).rev() {
+            let read = |id: usize| match self.reads[id] {
+                Read::Result(k) => Some(self.steps[k].1),
+                Read::Column(k) => Some(row[k]),
+                _ => match q.nodes[id] {
+                    Term::Num(n) => Some(n),
+                    _ => None,
+                },
+            };
+            let eq = self.steps[i].0;
+            let x = read(eq.ports[0])?;
+            let y = read(eq.ports[1])?;
+            if eq.op == Op::Sub && p.less(x, y) {
+                return None;
+            }
+            self.steps[i].1 = eq.op.eval(p, x, y);
+        }
+        Some(self.steps[0].1)
+    }
+}
+
 enum Block {
     Done,
     Follow,
@@ -909,6 +1039,7 @@ struct Order {
     slots: Vec<(usize, usize)>,
     refill: std::ops::Range<usize>,
     done: usize,
+    slice_bytes: usize,
 }
 
 #[derive(Default)]
@@ -1115,16 +1246,18 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_child_column_resumes_only_that_block() {
+    fn an_expensive_child_column_resumes_only_that_block() {
         use super::*;
 
-        // Six rows, one for each possible location of the unit. Y+Z
-        // is computed, so its tied block must be searched. Reverse the
-        // previous rows to make a stale or misdirected write visible.
+        // A, B and C each place one row. Recovering the remaining
+        // block's nonlinear column exceeds the local allowance. Reverse
+        // the previous rows to expose a stale or misdirected write.
         let text = "%rule p : between 0 1 A -> between 0 1 B -> between 0 1 C ->
-                    between 0 2 X -> between 0 120 Y -> between 0 80 Z ->
-                    between 0 5 (Y+Z) -> S=A+B+C+X+Y+Z ->
-                    between 1 1 K -> K=S -> cell S. %query cell _.";
+                    between 0 12 Y -> between 0 8 Z ->
+                    between 0 2 (2-(Y+Z)*(Y+Z+1)) ->
+                    between 0 9 X -> between 0 10 V ->
+                    S=6*A+6*B+6*C+Y+Z+X+V ->
+                    between 6 6 K -> K=S -> cell S. %query cell _.";
         let mut k = Kernel::new(100_000);
         let mut parser = discovery::parser(text).unwrap();
         parser.run(&mut k, false).unwrap();
@@ -1135,14 +1268,14 @@ mod tests {
             .unwrap()
             .iter()
             .map(|part| Piece::new(&g, part, cut))
-            .find(|p| p.width == 6)
+            .find(|p| p.width == 7)
             .unwrap();
         let mut p = k.pool().clone();
         let mut cold = 100_000;
         let (rows, _) = piece
-            .solve(&mut p, Word::small(1), 16, &mut cold, None)
+            .solve(&mut p, Word::small(6), 16, &mut cold, None)
             .unwrap();
-        assert_eq!(rows.count, 6);
+        assert_eq!(rows.count, 22);
         let mut run = |left: &mut usize| {
             let old = Rows {
                 count: rows.count,
@@ -1154,7 +1287,7 @@ mod tests {
                     .copied()
                     .collect(),
             };
-            piece.solve(&mut p, Word::small(1), 16, left, Some(old))
+            piece.solve(&mut p, Word::small(6), 16, left, Some(old))
         };
         let mut remaining = 100_000;
         let (actual, check) = run(&mut remaining).unwrap();

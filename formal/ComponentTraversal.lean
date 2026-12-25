@@ -705,6 +705,104 @@ private theorem first {order ps fuel rows i depth}
 
 end Local
 
+-- The splitter may ask for a computed field instead of a stored choice.
+-- Keep the operation orientation from the actual defining gate. A
+-- subtraction z = x-y is represented by z+y = x.
+namespace Column
+
+structure Step where
+  op : Op
+  x : Nat
+  y : Nat
+  z : Nat
+
+def Step.gate (d : Step) := d.op.gate d.x d.y d.z
+
+abbrev Read := Nat → Option Nat
+
+def Step.eval (d : Step) (read : Read) : Option Nat := do
+  let x ← read d.x
+  let y ← read d.y
+  match d.op with
+  | .add => return x + y
+  | .sub => if y ≤ x then some (x - y) else none
+  | .mul => return x * y
+
+theorem Step.result {d : Step} {v : Values} {read : Read}
+    (left : read d.x = some (v d.x)) (right : read d.y = some (v d.y)) :
+    d.eval read = some (v d.z) ↔ d.gate.holds v := by
+  cases op : d.op with
+  | sub =>
+    by_cases le : v d.y ≤ v d.x <;>
+      simp [eval,op,left,right,le,gate,Op.gate,Gate.holds] <;> omega
+  | add | mul => simp [eval,gate,Op.gate,Gate.holds,op,left,right]
+
+def Step.write (read : Read) (d : Step) : Read :=
+  fun i => if i = d.z then d.eval read else read i
+
+-- Collect dependencies backwards, once per declaration. Already
+-- available addresses (including fresh pins) remain external reads.
+def select (available : Nat → Bool) (wanted : Nat) :
+    List Step → List Nat × List Step
+  | [] => ([wanted],[])
+  | d::ds =>
+    let (needs,steps) := select available wanted ds
+    if d.z ∈ needs ∧ available d.z = false then
+      (d.x :: d.y :: needs.filter (· != d.z), d :: steps)
+    else (needs,steps)
+
+theorem selected_sublist (available wanted ds) :
+    (select available wanted ds).2.Sublist ds := by
+  induction ds with
+  | nil => exact .slnil
+  | cons d ds ih =>
+    simp only [select]
+    split
+    · exact .cons₂ d ih
+    · exact .cons d ih
+
+theorem selected {ds : List Step} {v : Values} {read : Read}
+    {available : Nat → Bool} {wanted : Nat}
+    (ok : ∀ d ∈ (select available wanted ds).2, d.gate.holds v)
+    (supplied : ∀ i ∈ (select available wanted ds).1, read i = some (v i)) :
+    (select available wanted ds).2.foldl Step.write read wanted = some (v wanted) := by
+  induction ds generalizing read with
+  | nil => exact supplied wanted List.mem_cons_self
+  | cons d ds ih =>
+    simp only [select] at supplied ok ⊢
+    split <;> rename_i branch
+    · rw [if_pos branch] at supplied ok
+      obtain ⟨head,rest⟩ := List.forall_mem_cons.mp ok
+      apply ih rest
+      intro i hi
+      unfold Step.write
+      split
+      · next eq =>
+        subst i
+        exact (Step.result (supplied _ List.mem_cons_self)
+          (supplied _ (List.mem_cons_of_mem _ List.mem_cons_self))).mpr head
+      · next ne => exact supplied i (by simp [hi,ne])
+    · rw [if_neg branch] at supplied ok
+      exact ih ok supplied
+
+end Column
+
+-- Any exact local table can use this computed read in place of the
+-- full witness address, with no assumption about unrelated fields.
+theorem Exact.recovered {ι : Type} {row : ι → Values} (table : Exact (Row d j ps) row)
+    (wire : Nat) (available : Nat → Bool) (read : ι → Column.Read) {ds : List Column.Step}
+    (declared : ∀ step ∈ ds, step.gate ∈ d.part j)
+    (supplied : ∀ r i, i ∈ (Column.select available wire ds).1 → read r i = some (row r i)) :
+    ∀ r, (Column.select available wire ds).2.foldl Column.Step.write (read r) wire =
+      some (row r wire) := by
+  intro r
+  have sub := Column.selected_sublist available wire ds
+  exact Column.selected (fun step h => (table.sound r).1.2.2.1 _
+    (declared step (sub.subset h))) (supplied r)
+
+#print axioms Column.selected
+#print axioms Exact.recovered
+
 -- A replay need not commit to reuse everywhere. A tied block may be
 -- searched afresh if the next decision reads a missing computed field.
 -- A deterministic step carries all witnesses to its only live child.

@@ -987,9 +987,10 @@ actual candidate list. Sorting the row indices by rank puts every
 singleton in its final position. **Only ties need a further decision.**
 The ordinary DFS stack resumes each such child at its actual candidate.
 It sorts just that block using the next choice made under those pins.
-If a choice requires a missing computed column, ordinary search fills
-that block from the same split. A miss at the root discards the whole
-old table. In either case, the solver pays for every probe it made.
+If the column was omitted, the solver can replay its local arithmetic
+definitions. An unavailable or expensive read resumes ordinary search
+at that split, filling just that block. A miss at the root discards the
+whole old table. In either case, the solver pays for every probe it made.
 
 For example, at `S=X+Y*Z=168` with `X` in 0 through 1 and both factors
 at least 11, both witnesses have `X=0`. While tightening two upper bounds
@@ -1012,14 +1013,15 @@ tuples in place once all children have finished.
 
 `table_peak` estimates peak cache and order-check storage during a case.
 It includes tables awaiting validation and the temporary rank and row
-indices, plus the candidate values and row ranges of pending ties.
+indices, the candidate values and row ranges of pending ties, and
+temporary operand and definition storage for computed columns.
 It includes this space even on a failed check. Like `retained`, it excludes
 ordinary solver and join workspace, hash table slack and allocator
 overhead. Only the rows and their last-use status remain cached.
 
 #### Refining tied blocks
 
-These pairs compare `fe2cf3c` with child refinement on Linux i9-12900K
+These pairs compare `fe2cf3c` with child refinement alone on Linux i9-12900K
 CPU 8. Each CPU time is the median of 13 rotating Rust 1.91.0 release
 runs, including startup and output. Steps are the minimum passing
 budgets. Every batch matched `--cold` byte for byte. Retained bytes
@@ -1045,8 +1047,50 @@ The remaining models use the [small and partial controls](tests/separator.py).
 Repeat 18, 16, 15 twenty times for `small`. For `partial`, repeat 78, 72,
 50, 20, 10 six times. For the last row, remove the three binary variables
 from `partial`, set `S=X+Y+Z`, fix K to 3 and repeat that sequence ten
-times. All of its ties reach a computed `Y+Z` split, so the probes cost
-extra work without skipping any fresh child search.
+times. All of its ties reached a computed `Y+Z` split. Before computed
+columns could be recovered, every such child required a fresh search.
+
+#### Recovering a computed split
+
+For a missing column, [`Slice`](src/scalar/separator.rs) walks backwards
+from the chosen wire through local definitions. Stored columns, live pins,
+the separator and literals supply the leaves. The walk uses original
+local wire addresses and stops on ambiguity, a cycle or a missing input.
+It evaluates the selected definitions in source order for each witness.
+For example, `(Y+Z)*(Y+Z)` needs one addition and one multiplication per
+row. [`Column.selected` and `Exact.recovered`](formal/ComponentTraversal.lean)
+prove that the selected gates suffice to recover the actual split value.
+Natural subtraction checks the reversed addition, including the requirement
+that the minuend is at least the subtrahend.
+
+Each attempt has a local allowance of twice the query node count. The
+address map, stored columns and setup goals cost one unit per entry.
+The remaining allowance must cover one operation per selected definition
+per row. A failed scan still costs its setup. The caller pays from the
+same case budget before each phase. Exhausting that budget rejects the
+batch. Only the original choice columns remain in cache.
+
+Using the same timing method as above, these pairs compare the tied
+continuation before and after computed reads. Retained bytes were unchanged.
+
+| Batch | Steps | CPU ms | Peak bytes |
+|---|---:|---:|---:|
+| Four placements then `Y+Z` | 44,924 / 43,748 | 4.19 / 3.85 | 1,936 / 2,320 |
+| Every child reads `Y+Z` | 60,112 / 52,152 | 5.44 / 3.78 | 2,128 / 2,448 |
+| Every child reads a square | 144,764 / 41,644 | 12.15 / 3.74 | 2,128 / 2,656 |
+| 28 rows exceed the allowance | 14,819 / 14,959 | 1.65 / 1.66 | 4,352 / 4,720 |
+
+The first two batches repeat the last two controls above. For the square,
+replace `between 0 5 (Y+Z)` in the second batch by
+`between 0 25 ((Y+Z)*(Y+Z))` and repeat H from 119 down to 115 four
+times. For the last batch repeat 78, 72, 50 twice with this model.
+
+```
+%rule p : between 0 120 Y -> Y<H -> between 0 80 Z ->
+          between 2 3 ((Y+Z+1)+1) -> between 0 18 X -> between 0 20 V ->
+          S=Y+Z+X+V -> between 9 9 K -> S=K -> pair S H X Y Z K.
+%query pair _ _ _ _ _ _.
+```
 
 #### Cost of checking the first split
 
