@@ -289,11 +289,18 @@ private theorem box_ok {cs : List Column} {r : Assignment} {b i}
   obtain ⟨l,lo,u,hi,rfl⟩ := ok
   exact ⟨rfl,h.1 _ lo,h.2.1 _ hi⟩
 
-private def write (i : Nat) (x : Int) (r : Assignment) : Assignment :=
-  fun j => if j = i then x else r j
+private abbrev Row := Std.HashMap Nat Int
 
-private def product : List (Nat × Int × Int) → List Assignment
-  | [] => [fun _ => 0]
+private def values (r : Row) : Assignment := fun i => r.getD i 0
+
+private def write (i : Nat) (x : Int) (r : Row) := r.insert i x
+
+private theorem written (i x r j) :
+    values (write i x r) j = if j = i then x else values r j := by
+  simp [values,write,Std.HashMap.getD_insert,eq_comm (a := i) (b := j)]
+
+private def product : List (Nat × Int × Int) → List Row
+  | [] => [∅]
   | (i,l,h) :: bs =>
     let tails := product bs
     (List.range (h+1-l).toNat).flatMap fun (j : Nat) => tails.map (write i (l+j))
@@ -302,7 +309,7 @@ private def product : List (Nat × Int × Int) → List Assignment
 -- representative is visible through an invertible original coordinate.
 private theorem distinct {cs : List Column} {is : List Nat} {bs}
     (ok : is.mapM (box cs) = some bs) (nd : is.Nodup) :
-    (product bs).Pairwise (fun r s => ∃ i ∈ is, r i ≠ s i) := by
+    (product bs).Pairwise (fun r s => ∃ i ∈ is, values r i ≠ values s i) := by
   induction is generalizing bs with
   | nil => simp at ok; simp [ok,product]
   | cons i is ih =>
@@ -320,16 +327,16 @@ private theorem distinct {cs : List Column} {is : List Nat} {bs}
       apply (ih done tail).imp
       rintro r s ⟨k,hk,hne⟩
       have ne : k ≠ i := fun e => fresh (e ▸ hk)
-      exact ⟨k,by simp [hk],by simpa [write,ne] using hne⟩
+      exact ⟨k,by simp [hk],by simpa [written,ne] using hne⟩
     · apply List.nodup_range.imp
       intro j k ne x hx y hy
       obtain ⟨_,_,rfl⟩ := List.mem_map.mp hx
       obtain ⟨_,_,rfl⟩ := List.mem_map.mp hy
-      exact ⟨i,by simp,by simp [write]; omega⟩
+      exact ⟨i,by simp,by simp [written]; omega⟩
 
 private theorem complete {cs : List Column} {is : List Nat} {bs} {r : Assignment}
     (ok : is.mapM (box cs) = some bs) (allows : ∀ c ∈ cs, c.bounds.allows (r c.root)) :
-    ∃ s ∈ product bs, ∀ i ∈ is, s i = r i := by
+    ∃ s ∈ product bs, ∀ i ∈ is, values s i = r i := by
   induction is generalizing bs with
   | nil => simp at ok; simp [ok,product]
   | cons i is ih =>
@@ -345,40 +352,54 @@ private theorem complete {cs : List Column} {is : List Nat} {bs} {r : Assignment
       exact ⟨(r i-l).toNat,List.mem_range.mpr (by omega),
         List.mem_map.mpr ⟨s,mem,by rw [show l + ((r i-l).toNat : Int) = r i by omega]⟩⟩
     · intro k hk
-      rw [write]
+      rw [written]
       split
       · subst k; rfl
       · exact same k ((List.mem_cons.mp hk).resolve_left (by assumption))
 
 -- Budget the complete original tuples. Even an empty interval costs a
 -- unit so that a contradiction cannot mask an excessive suffix.
+private def charge (n : Nat) (b : Nat × Int × Int) :=
+  min (65536 + 1) (n * max 1 (b.2.2+1-b.2.1).toNat)
+
+private def fits (q : Query) (boxes : List (Nat × Int × Int)) : Bool :=
+  decide (boxes.foldl charge q.args.size ≤ 65536)
+
 def candidates (q : Query) : Option (List (List Int)) := do
   let cs := layout q
   let boxes ← (roots cs).mapM (box cs)
-  let budget := 65536
-  let cells := boxes.foldl (fun n (_,l,h) => min (budget+1) (n * max 1 (h+1-l).toNat)) q.args.size
-  guard (cells ≤ budget)
-  return (product boxes).map (restore cs)
+  guard (fits q boxes)
+  return (product boxes).map (restore cs ∘ values)
+
+private theorem restore_distinct {cs pub bs} (found : (roots pub).mapM (box cs) = some bs) :
+    ((product bs).map (restore pub ∘ values)).Nodup := by
+  rw [List.Nodup,List.pairwise_map]
+  apply (distinct found (roots_unique _)).imp
+  rintro r s ⟨i,mem,ne⟩ eq
+  obtain ⟨c,hc,rfl⟩ := has_root.mp mem
+  have agree := List.map_inj_left.mp eq c hc
+  exact ne (by simpa using congrArg c.view.inverse.eval agree)
+
+private theorem restore_mem {cs pub bs} {r : Assignment}
+    (found : (roots pub).mapM (box cs) = some bs)
+    (allows : ∀ c ∈ cs, c.bounds.allows (r c.root)) :
+    restore pub r ∈ (product bs).map (restore pub ∘ values) := by
+  obtain ⟨s,mem,same⟩ := complete found allows
+  apply List.mem_map.mpr
+  refine ⟨s,mem,?_⟩
+  exact List.map_congr_left (fun c hc => by rw [same _ (has_root.mpr ⟨c,hc,rfl⟩)])
 
 theorem coverage {q xs} (ok : candidates q = some xs) :
     xs.Nodup ∧ ∀ row : List Int, Statement q row.toArray → row ∈ xs := by
   simp [candidates,Option.bind_eq_some_iff,guard] at ok
   obtain ⟨boxes,found,_,rfl⟩ := ok
   constructor
-  · rw [List.Nodup,List.pairwise_map]
-    apply (distinct found (roots_unique _)).imp
-    rintro r s ⟨i,mem,ne⟩ eq
-    obtain ⟨c,hc,rfl⟩ := has_root.mp mem
-    have agree := List.map_inj_left.mp eq c hc
-    exact ne (by simpa using congrArg c.view.inverse.eval agree)
+  · exact restore_distinct found
   · intro row valid
     obtain ⟨r,lift,allows⟩ := layout_ok valid
-    obtain ⟨s,mem,same⟩ := complete found allows
-    apply List.mem_map.mpr
-    refine ⟨s,mem,?_⟩
     rw [List.toList_toArray] at lift
-    rw [← lift,restore,restore]
-    exact List.map_congr_left (fun c hc => by rw [same _ (has_root.mpr ⟨c,hc,rfl⟩)])
+    rw [← lift]
+    exact restore_mem found allows
 
 def enumerate (q : Query) : Option (List (List Int)) := do
   return (← candidates q).filter fun xs => decide (Statement q xs.toArray)
@@ -394,6 +415,306 @@ theorem exact {q keys} (ok : enumerate q = some keys) :
 theorem projected {q keys} (ok : enumerate q = some keys) (observe : List Int → α) (y : α) :
     y ∈ keys.map observe ↔ ∃ xs, Statement q xs.toArray ∧ observe xs = y := by
   simp only [List.mem_map,(exact ok).2]
+
+-- Visibility concerns original arguments. One visible member determines
+-- its entire class, even when the representative itself is hidden.
+def select (mask : List Bool) (xs : List α) : List α :=
+  (xs.zip mask).filterMap fun (x,b) => if b then some x else none
+
+private theorem selected (cs : List Column) (mask : List Bool) (r : Assignment) :
+    restore (select mask cs) r = select mask (restore cs r) := by
+  induction cs generalizing mask with
+  | nil => simp [restore,select]
+  | cons c cs ih =>
+    cases mask with
+    | nil => simp [restore,select]
+    | cons b mask =>
+      have h := ih mask
+      cases b <;> simp [restore,select] at h ⊢ <;> exact h
+
+-- Invert the public coordinates once per key. The final check also
+-- rejects a supplied key whose multiple observations disagree.
+private def recover (cs : List Column) (key : List Int) : Row :=
+  (cs.zip key).foldr (fun (c,x) r => r.insert c.root (c.view.inverse.eval x)) ∅
+
+private theorem recover_ok (cs : List Column) (r : Assignment) (i : Nat) :
+    (recover cs (restore cs r))[i]? = if i ∈ roots cs then some (r i) else none := by
+  induction cs with
+  | nil => simp [recover,has_root]
+  | cons c cs ih =>
+    change ((recover cs (restore cs r)).insert c.root
+      (c.view.inverse.eval (c.view.eval (r c.root))))[i]? = _
+    rw [Std.HashMap.getElem?_insert,ih]
+    by_cases h : c.root = i <;> simp [h,has_root]
+
+-- Keep fixed coordinates on a tail-recursive path. Each nesting of
+-- findSome? has at least two choices, so the cell budget bounds depth.
+private def assign (r : Row) (v : Nat × Int) := write v.1 v.2 r
+
+private def search : List (Nat × Int × Int) → List (Nat × Int) → (Row → Option α) → Option α
+  | [], chosen, test => test (chosen.foldl assign ∅)
+  | (i,l,h) :: bs, chosen, test =>
+    if l = h then search bs ((i,l)::chosen) test
+    else (List.range (h+1-l).toNat).findSome? fun (j : Nat) =>
+      search bs ((i,l+j)::chosen) test
+
+private theorem found {bs chosen test} {x : α} (ok : search bs chosen test = some x) :
+    ∃ r, test r = some x := by
+  induction bs generalizing chosen with
+  | nil => exact ⟨_,ok⟩
+  | cons b bs ih =>
+    rw [search] at ok
+    split at ok
+    · exact ih ok
+    · obtain ⟨_,_,hit⟩ := List.exists_of_findSome?_eq_some ok
+      exact ih hit
+
+private theorem missed {bs chosen} {test : Row → Option α} (ok : search bs chosen test = none) :
+    ∀ r ∈ product bs, test (chosen.foldl assign r) = none := by
+  induction bs generalizing chosen with
+  | nil => simpa [search,product] using ok
+  | cons b bs ih =>
+    obtain ⟨i,l,h⟩ := b
+    rw [search] at ok
+    intro r hr
+    rw [product,List.mem_flatMap] at hr
+    obtain ⟨j,hj,hit⟩ := hr
+    obtain ⟨s,hs,rfl⟩ := List.mem_map.mp hit
+    split at ok
+    · have zero : j = 0 := by rw [List.mem_range] at hj; omega
+      rw [show l + (j : Int) = l by omega]
+      exact ih ok s hs
+    · exact ih (List.findSome?_eq_none_iff.mp ok j hj) s hs
+
+-- The first public coordinate is the low digit. Dividing by its
+-- interval width passes the remaining mixed-radix rank to the tail.
+private def count : List (Nat × Int × Int) → Nat
+  | [] => 1
+  | (_,l,h) :: bs => (h+1-l).toNat * count bs
+
+-- A zero-width axis cannot hide an oversized remaining product.
+private theorem prefix_bound (shown rest : List (Nat × Int × Int)) (n : Nat)
+    (ok : (shown ++ rest).foldl charge n ≤ 65536) : n * count shown ≤ 65536 := by
+  have before (bs : List (Nat × Int × Int)) (m : Nat) (pass : bs.foldl charge m ≤ 65536) :
+      m ≤ 65536 := by
+    induction bs generalizing m with
+    | nil => exact pass
+    | cons b bs ih =>
+      have h := ih _ pass
+      have le := Nat.mul_le_mul_left m (Nat.le_max_left 1 (b.2.2+1-b.2.1).toNat)
+      unfold charge at h
+      omega
+  induction shown generalizing n with
+  | nil => simpa [count] using before rest n ok
+  | cons b bs ih =>
+    have h : charge n b ≤ 65536 := before (bs ++ rest) _ ok
+    have le : n * (b.2.2+1-b.2.1).toNat ≤ charge n b := by
+      have upper := Nat.mul_le_mul_left n (Nat.le_max_right 1 (b.2.2+1-b.2.1).toNat)
+      unfold charge at h ⊢
+      omega
+    rw [count,← Nat.mul_assoc]
+    exact Nat.le_trans (Nat.mul_le_mul_right _ le) (ih _ ok)
+
+private def digits : List (Nat × Int × Int) → Nat → Row
+  | [], _ => ∅
+  | (i,l,h) :: bs, rank =>
+    let radix := (h+1-l).toNat
+    write i (l + (rank % radix : Nat)) (digits bs (rank / radix))
+
+private theorem count_eq (bs) : (product bs).length = count bs := by
+  induction bs with
+  | nil => rfl
+  | cons b bs ih =>
+    obtain ⟨i,l,h⟩ := b
+    simp [product,count,List.length_flatMap,List.map_const',List.sum_replicate_nat,ih]
+
+private theorem rank_exists {bs r} (hit : r ∈ product bs) :
+    ∃ rank < count bs, digits bs rank = r := by
+  induction bs generalizing r with
+  | nil =>
+    simp [product] at hit
+    exact ⟨0,by simp [count],hit.symm⟩
+  | cons b bs ih =>
+    obtain ⟨i,l,h⟩ := b
+    rw [product,List.mem_flatMap] at hit
+    obtain ⟨j,hj,hit⟩ := hit
+    obtain ⟨s,mem,rfl⟩ := List.mem_map.mp hit
+    obtain ⟨k,hk,rfl⟩ := ih mem
+    rw [List.mem_range] at hj
+    let radix := (h+1-l).toNat
+    refine ⟨j + radix*k,?_,?_⟩
+    · have le := Nat.mul_le_mul_left radix hk
+      rw [Nat.mul_succ] at le
+      change j + radix*k < radix * count bs
+      omega
+    · simp [digits,radix,Nat.add_mul_mod_self_left,Nat.mod_eq_of_lt hj,
+        Nat.add_mul_div_left _ _ (Nat.zero_lt_of_lt hj),Nat.div_eq_of_lt hj]
+
+-- A cover of a distinct list with the same size has neither omissions
+-- nor extra ranks. The independent enumerator may use a different order.
+private theorem perm_of_cover [DecidableEq α] {xs ys : List α}
+    (nd : xs.Nodup) (len : xs.length = ys.length) (cover : xs ⊆ ys) : xs.Perm ys := by
+  induction xs generalizing ys with
+  | nil => simp [List.length_eq_zero_iff.mp len.symm]
+  | cons x xs ih =>
+    obtain ⟨fresh,tail⟩ := List.nodup_cons.mp nd
+    have h : x ∈ ys := cover (by simp)
+    apply List.cons_perm_iff_perm_erase.mpr
+    refine ⟨h,ih tail (by simp [List.length_erase_of_mem h,← len]) ?_⟩
+    intro y hy
+    have ne : y ≠ x := fun eq => fresh (eq ▸ hy)
+    exact (List.mem_erase_of_ne ne).mpr (cover (by simp [hy]))
+
+private theorem ranks {cs pub bs} (found : (roots pub).mapM (box cs) = some bs) :
+    let read := restore pub ∘ values
+    ((product bs).map read).Perm ((List.range (count bs)).map (read ∘ digits bs)) := by
+  apply perm_of_cover (restore_distinct found) (by simp [count_eq])
+  intro key hit
+  obtain ⟨r,mem,rfl⟩ := List.mem_map.mp hit
+  obtain ⟨i,bound,rfl⟩ := rank_exists mem
+  exact List.mem_map.mpr ⟨i,List.mem_range.mpr bound,rfl⟩
+
+structure Projection where
+  size : Nat
+  private decode : Nat → List Int
+  witness : List Int → Option (List Int)
+
+def Projection.key? (p : Projection) (rank : Nat) :=
+  if rank < p.size then some (p.decode rank) else none
+
+-- Only the exhaustive reference and the counting theorem need this list.
+def Projection.keys (p : Projection) := (List.range p.size).map p.decode
+
+theorem Projection.key_eq (p : Projection) (rank : Nat) :
+    p.key? rank = p.keys[rank]? := by
+  rw [key?,keys,List.getElem?_map]
+  split
+  · rename_i hit
+    rw [List.getElem?_range hit]
+    rfl
+  · rw [List.getElem?_eq_none (by simp; omega)]
+    rfl
+
+def Projection.accepts (p : Projection) (key : List Int) := (p.witness key).isSome
+
+private def hidden (cs : List Column) (ids : List Nat) :=
+  (roots cs).filter fun i => !ids.contains i
+
+private def test (q : Query) (mask : List Bool) (cs : List Column)
+    (key : List Int) (fixed r : Row) : Option (List Int) := do
+  let row := restore cs fun i => fixed[i]?.getD (values r i)
+  guard (select mask row = key ∧ Statement q row.toArray)
+  return row
+
+def visible (q : Query) (mask : List Bool) : Option Projection := do
+  guard (mask.length = q.args.size)
+  let cs := layout q
+  let pub := select mask cs
+  let ids := roots pub
+  let shown ← ids.mapM (box cs)
+  let rest ← (hidden cs ids).mapM (box cs)
+  guard (fits q (shown ++ rest))
+  return ⟨count shown,(restore pub ∘ values) ∘ digits shown,
+    fun key => search rest [] (test q mask cs key (recover pub key))⟩
+
+theorem witness_ok {q mask p key row} (ok : visible q mask = some p)
+    (hit : p.witness key = some row) :
+    Statement q row.toArray ∧ select mask row = key := by
+  simp [visible,Option.bind_eq_some_iff,guard] at ok
+  obtain ⟨_,_,_,_,_,_,rfl⟩ := ok
+  obtain ⟨r,pass⟩ := found hit
+  simp [test,guard,Option.bind_eq_some_iff] at pass
+  grind
+
+theorem visible_exact {q mask p} (ok : visible q mask = some p) :
+    p.keys.Nodup ∧
+      ∀ key, key ∈ p.keys.filter p.accepts ↔
+        ∃ row, Statement q row.toArray ∧ select mask row = key := by
+  have admitted := ok
+  simp [visible,Option.bind_eq_some_iff,guard] at ok
+  obtain ⟨_,shown,pubBoxes,rest,hiddenBoxes,_,rfl⟩ := ok
+  have perm := ranks pubBoxes
+  refine ⟨perm.nodup (restore_distinct pubBoxes),fun key => ?_⟩
+  rw [List.mem_filter,Projection.accepts,Option.isSome_iff_exists]
+  constructor
+  · rintro ⟨_,row,hit⟩
+    exact ⟨row,witness_ok admitted hit⟩
+  · rintro ⟨row,valid,rfl⟩
+    obtain ⟨r,lift,allowed⟩ := layout_ok valid
+    rw [List.toList_toArray] at lift
+    constructor
+    · rw [← lift,← selected]
+      exact perm.mem_iff.mp (restore_mem pubBoxes allowed)
+    · obtain ⟨s,mem,same⟩ := complete hiddenBoxes allowed
+      rw [← Option.isSome_iff_exists,Option.isSome_iff_ne_none]
+      intro absent
+      have no := missed absent s mem
+      rw [List.foldl_nil] at no
+      let pub := select mask (layout q)
+      have sameRow : restore (layout q) (fun i =>
+          (recover pub (select mask row))[i]?.getD (values s i)) = row := by
+        rw [← lift,← selected]
+        apply List.map_congr_left
+        intro c hc
+        dsimp only
+        rw [recover_ok]
+        split
+        · rfl
+        · rename_i out
+          rw [same _ (List.mem_filter.mpr ⟨has_root.mpr ⟨c,hc,rfl⟩,by simpa using out⟩)]
+          rfl
+      dsimp [pub] at sameRow
+      simp [test,guard,sameRow,valid] at no
+
+theorem rank_bound {q mask p} (ok : visible q mask = some p) :
+    q.args.size * p.size ≤ 65536 := by
+  simp [visible,Option.bind_eq_some_iff,guard] at ok
+  obtain ⟨_,shown,_,rest,_,bound,rfl⟩ := ok
+  exact prefix_bound shown rest _ (of_decide_eq_true bound)
+
+theorem rank_unique {q mask p i j key} (ok : visible q mask = some p)
+    (a : p.key? i = some key) (b : p.key? j = some key) : i = j := by
+  have nd := List.pairwise_iff_getElem.mp (List.nodup_iff_pairwise_ne.mp (visible_exact ok).1)
+  rw [Projection.key_eq,List.getElem?_eq_some_iff] at a b
+  obtain ⟨hi,x⟩ := a
+  obtain ⟨hj,y⟩ := b
+  exact Nat.le_antisymm
+    (Nat.le_of_not_gt (fun gt => nd j i hj hi gt (y.trans x.symm)))
+    (Nat.le_of_not_gt (fun gt => nd i j hi hj gt (x.trans y.symm)))
+
+theorem rank_exact {q mask p key} (ok : visible q mask = some p) :
+    (∃ i, p.key? i = some key ∧ p.accepts key = true) ↔
+      ∃ row, Statement q row.toArray ∧ select mask row = key := by
+  rw [← (visible_exact ok).2 key,List.mem_filter,List.mem_iff_getElem?]
+  simp only [Projection.key_eq,exists_and_right]
+
+-- All eight projections of the same six witnesses. One reflected key
+-- has no completion, the others have one, two and three respectively.
+#guard Id.run do
+  let some q := parse (
+      "p : nat -> nat -> nat -> type = x h y => " ++
+      "lt x 4 & lt h x & lt h 3 & not (ne (add x y) 3). %query p _ _ _.")
+    | return false
+  let expected : List (List Int) := [[1,0,2],[2,0,1],[2,1,1],[3,0,0],[3,1,0],[3,2,0]]
+  for i in [:8] do
+    let mask := (List.range 3).map i.testBit
+    let some p := visible q mask | return false
+    let ranks := (List.range p.size).filterMap p.key?
+    if (p.key? p.size).isSome then return false
+    unless (ranks.filter p.accepts).Perm ((expected.map (select mask)).eraseDups) do return false
+  let some twins := visible q [true,false,true] | return false
+  return !twins.accepts [1,1] && (visible q [true]).isNone
+
+-- A projection with no visible coordinates has one empty candidate.
+-- A zero-width visible class has none. Hidden failure still rejects.
+#guard Id.run do
+  let some q := parse "p : nat -> nat -> type = x y => lt x 0 & lt y 1. %query p _ _."
+    | return false
+  let some closed := visible q [false,false] | return false
+  let some empty := visible q [true,false] | return false
+  let some singleton := visible q [false,true] | return false
+  return closed.key? 0 == some [] && !closed.accepts [] && empty.size == 0 &&
+    (empty.key? 0).isNone && singleton.key? 0 == some [0] && !singleton.accepts [0]
 
 private def argument (x : Int) := if x < 0 then s!"({x})" else toString x
 
@@ -412,6 +733,12 @@ theorem output {source rows} (ok : lines source = some rows) :
   obtain ⟨q,parsed,keys,found,rfl⟩ := ok
   exact ⟨q,parsed,projected found (render q)⟩
 
+#print axioms Projection.key_eq
+#print axioms rank_bound
+#print axioms rank_unique
+#print axioms rank_exact
+#print axioms witness_ok
+#print axioms visible_exact
 #print axioms coverage
 #print axioms exact
 #print axioms projected

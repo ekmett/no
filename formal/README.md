@@ -873,6 +873,31 @@ test can scan every row. The count assumes a uniform permutation and
 says nothing about the distribution of pseudorandom seeds. Timeouts
 remain unresolved.
 
+When the observation selects original coordinates, `AnswerSupport.visible`
+can construct candidate keys directly. A bit for each argument says
+whether to keep it. Only classes with a visible member participate in the
+candidate product. A visible reflection determines its hidden representative
+through the inverse view. Membership searches the remaining classes until
+one complete assignment passes every constraint and projects back to the
+requested key. The same cell budget covers both products together.
+
+For example, if `x + y = 3`, `h < x`, `x < 4` and `h < 3` on naturals, the
+mask selecting only `y` gives four candidates. Three keys survive. Their
+respective witness counts of three, two and one give each key the same
+one-third chance of being first under a uniform permutation.
+`AnswerSupport.visible_exact` proves the projected support.
+`AnswerOrder.visible_next` gives the equal next-key count, its unique
+candidate rank and a checked original tuple.
+
+`Projection.key?` reads a rank below `size` by mixed-radix division.
+The first visible class supplies the low digit. `rank_unique` and
+`rank_exact` prove that distinct ranks read distinct candidates and the
+accepted ones give exactly the projected answers. The counting theorem
+uses a list of all candidate keys. Reading one rank and searching for its
+witness requires neither that list nor the product of private assignments.
+With no visible classes the sole candidate is the empty tuple. It passes
+only when the original statement has a solution.
+
 For [correlated coordinates](../PERFORMANCE.md#ranking-correlated-coordinates),
 `AnswerOrder.Axis.projected` applies the same count to an original anchor
 and signed affine reads of that anchor. Each offset vector has a unique
@@ -1136,8 +1161,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Projection.residual_bound](Projection.lean) | Bounded unsigned wires give signed equality, sum and product residuals of the stated sizes. | [Projection bounds](../SOUNDNESS.md) |
 | [No.SignedPlan.compile_iff, ring_iff and accepted](SignedPlan.lean) | The widened record enforces the original signed ranges, equations and unique auxiliary values. | [Signed lowering](SignedText.lean) |
 | [No.SignedText.link_iff and text_evidence](SignedText.lean) | The linked ring record recovers arguments satisfying the decoded signed query. | [Signed examples](../tests/signed.py) |
-| [No.AnswerSupport.coverage, exact, projected and output](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |
-| [No.AnswerOrder.prefix_count, next_key and source](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |
+| [No.AnswerSupport.coverage, exact, visible_exact and rank_exact](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |
+| [No.AnswerOrder.prefix_count, source and visible_next](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/field.rs) |
 | [No.Lowering.compile_iff](Lowering.lean) | The emitted gate plan and resolved scalar clauses have the same bounded assignments. | [Clause expansion](../src/air.rs) |
 | [No.Index.substitute_both, instantiate and instantiate_ty](Index.lean) | Substitution acts on the natural and type environments, including under quantifiers and inside ordered family arguments. | [Substitution](../src/core/lf.rs) |

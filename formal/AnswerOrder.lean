@@ -255,6 +255,25 @@ theorem source {q rows} (ok : AnswerSupport.candidates q = some rows)
 
 end
 
+-- With one bit per original argument, only visible axes participate
+-- in the permutation. A draw returns an independently checked completion.
+theorem visible_next {q mask p} (ok : AnswerSupport.visible q mask = some p)
+    {seen rest key} (valid : (seen ++ rest).Perm (p.keys.filter p.accepts))
+    (live : key ∈ rest) :
+    (∃ i, p.key? i = some key ∧ ∀ j, p.key? j = some key → j = i) ∧
+    (∃ row, p.witness key = some row ∧ SignedText.Statement q row.toArray ∧
+      AnswerSupport.select mask row = key) ∧
+    0 < ways p.keys p.accepts seen ∧
+    ways p.keys p.accepts seen = rest.length * ways p.keys p.accepts (seen ++ [key]) := by
+  have mem := valid.mem_iff.mp (List.mem_append_right seen live)
+  obtain ⟨row,hit⟩ := Option.isSome_iff_exists.mp (List.mem_filter.mp mem).2
+  obtain ⟨i,rank⟩ := List.mem_iff_getElem?.mp (List.mem_filter.mp mem).1
+  rw [← AnswerSupport.Projection.key_eq] at rank
+  exact ⟨⟨i,rank,fun _ eq => AnswerSupport.rank_unique ok eq rank⟩,
+    ⟨row,hit,AnswerSupport.witness_ok ok hit⟩,
+    next_key (AnswerSupport.visible_exact ok).1 valid live⟩
+
+#print axioms visible_next
 #print axioms source
 #print axioms permutations
 #print axioms size
