@@ -3219,6 +3219,22 @@ of every valid completion of the slot transcript and supplies a checked
 witness. For a parsed computed query, `application_first` also recovers
 the original inputs and proves the selected row realizes that query.
 
+[GroupedProbe.lean](GroupedProbe.lean) uses the same table for public
+ranking and the private cursor of each key. A cursor holds just that
+key’s original rows, before any extra acceptance test. Its width can
+differ from its neighbors. An absent key costs no inspections and
+`group_total` sums all widths to the original row count. The affine
+producer continues to use a constant width.
+
+For example, the private input `T` in `(T−1)²` can be constrained to
+0, 1 and 2. The public value 0 then has one completion and 1 has two.
+If only `T = 2` is permitted, the second key needs two inspections
+in ascending order and one in reverse. `ordered_hit` locates the first
+successful position. `first_add` preserves the held key and unused
+slot choices across a pause. `late_retry` recovers the original inputs,
+and `late_order` gives the same distinct public keys after resumption.
+These allowances apply per key.
+
 [DrawCursor.lean](DrawCursor.lean) models one global allowance per
 call to [`Draws::next`](../src/solver/ambient.rs). It reserves a rank
 only when work is available. Each inspection charges one row. A public

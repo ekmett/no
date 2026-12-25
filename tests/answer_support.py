@@ -180,6 +180,15 @@ with tempfile.TemporaryDirectory() as tmp:
     record(8, (0, 0, 2, 0, 0, 0, 2))
     record(8, (0, 0, 2, 0, 0, 0, 3), reject=True)
 
+    # T = 1 gives square 0. T = 0 and T = 2 give square 1.
+    # Public ranking retains all six rows in four nonuniform groups.
+    src.write_text(f"p : int -> int -> int -> type = x y z => {scaled} & {ratio} & "
+                   "ne z (-1). %query p _ _ "
+                   "(int_add (int_mul 0 (of_nat (2-T))) (int_mul (sub T 1) (sub T 1))).")
+    varying = {f"p {argument(x)} {argument(y)} {z}": [(t,) for t in range(3) if (t-1)**2 == z]
+               for x, y in integral for z in range(2)}
+    assert compare(src, varying) == list(varying)
+
     # The common coefficient cancels before division. Even when the
     # residual has no integral solution, both operands must fit.
     for exponent in (106, 107):

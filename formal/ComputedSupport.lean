@@ -537,14 +537,55 @@ theorem preimages_exact {d rows} (ok : computed d = some rows) (key) :
       Statement d.query row.toArray ∧ (d.shown row.toArray).toList = key :=
   preimages_rows (computed_exact ok).1 (computed_exact ok).2.2 key
 
-def index (d : Application) (rows : List Row) (allow : Array Int → Bool) :=
+structure PrivateCursor where
+  size : Nat
+  inspect : Nat → Option (List Int)
+
+structure KeyedRows where
+  cursor : List Int → PrivateCursor
+
+def KeyedRows.size (r : KeyedRows) (key : List Int) := (r.cursor key).size
+def KeyedRows.inspect (r : KeyedRows) (key : List Int) := (r.cursor key).inspect
+
+-- Affine boxes have the same private width at every public key.
+-- Keep that static information for the global draw cost model.
+def PrivateRows.keyed (r : PrivateRows) : KeyedRows :=
+  ⟨fun key => ⟨r.size,r.inspect key⟩⟩
+
+instance : Coe PrivateRows KeyedRows := ⟨PrivateRows.keyed⟩
+
+-- A single grouped table supports both public ranking and a private
+-- cursor per key. Convert each group to an array once, in source order.
+structure RowTable where
+  private mk ::
+  keys : Array Row
+  group : Row → Array Row
+
+def tabulate (d : Application) (rows : List Row) : RowTable :=
   let table := grouped d rows
   let keys := table.keys.mergeSort (fun x y => decide (x ≤ y))
-  Projection.index keys.toArray (fun key => (table[key]?.getD []).find? (allow ∘ List.toArray))
+  let buckets := table.map (fun _ entries => entries.toArray)
+  ⟨keys.toArray,fun key => buckets[key]?.getD #[]⟩
+
+def RowTable.project (t : RowTable) (allow : Array Int → Bool) : Projection :=
+  Projection.index t.keys (fun key => (t.group key).find? (allow ∘ List.toArray))
+
+def RowTable.privateRows (t : RowTable) (allow : Array Int → Bool) : KeyedRows :=
+  ⟨fun key =>
+    let entries := t.group key
+    ⟨entries.size,fun i => entries[i]?.filter (allow ∘ List.toArray)⟩⟩
+
+theorem tabulate_group (d rows key) :
+    (tabulate d rows).group key = (preimages d rows key).toArray := by
+  simp only [tabulate,Std.HashMap.getElem?_map,preimages]
+  cases (grouped d rows)[key]? <;> rfl
+
+def index (d : Application) (rows : List Row) (allow : Array Int → Bool) :=
+  (tabulate d rows).project allow
 
 theorem index_order (d : Application) (rows : List Row) (allow) :
     (index d rows allow).keys.Nodup ∧ (index d rows allow).keys.Pairwise (· ≤ ·) := by
-  simp only [index,Projection.keys_index]
+  simp only [index,RowTable.project,tabulate,Projection.keys_index]
   refine ⟨(List.mergeSort_perm ..).symm.nodup Std.HashMap.nodup_keys,?_⟩
   apply (List.sorted_mergeSort (le:=fun x y : Row => decide (x ≤ y)) ?_ ?_ _).imp
   · exact fun h => of_decide_eq_true h
@@ -561,11 +602,12 @@ theorem gather_preimages (d : Application) (rows : List Row) (allow) :
   simp only [preimages,grouped,Grouped.lookup]
   apply Grouped.gather _ _ (index_order ..).1
   intro row mem
-  simp only [index,Projection.keys_index,List.mem_mergeSort,grouped,Grouped.mem]
+  simp only [index,RowTable.project,tabulate,Projection.keys_index,List.mem_mergeSort,grouped,Grouped.mem]
   exact ⟨row,mem,rfl⟩
 
-private theorem index_witness (d : Application) (rows : List Row) (allow) (key) :
-    (index d rows allow).witness key = (preimages d rows key).find? (allow ∘ List.toArray) := rfl
+theorem index_witness (d : Application) (rows : List Row) (allow) (key) :
+    (index d rows allow).witness key = (preimages d rows key).find? (allow ∘ List.toArray) := by
+  simp [index,RowTable.project,Projection.index,tabulate_group]
 
 theorem index_exact {d : Application} {rows : List Row}
     (exact : ∀ row, row ∈ rows ↔ Statement d.query row.toArray) (allow : Array Int → Bool) :
@@ -573,7 +615,7 @@ theorem index_exact {d : Application} {rows : List Row}
   refine ⟨(index_order ..).1,?_,?_⟩
   · intro key
     rw [List.mem_filter,Projection.accepts,index_witness,preimages,grouped,Grouped.lookup,List.find?_isSome]
-    simp only [index,Projection.keys_index,List.mem_mergeSort,grouped,Grouped.mem,
+    simp only [index,RowTable.project,tabulate,Projection.keys_index,List.mem_mergeSort,grouped,Grouped.mem,
       List.mem_filter,beq_iff_eq,Function.comp_apply,exact]
     grind
   · intro key row hit
@@ -585,7 +627,7 @@ theorem index_exact {d : Application} {rows : List Row}
 theorem index_bound (d : Application) (rows : List Row) (allow) :
     (index d rows allow).size ≤ rows.length := by
   have length : (index d rows allow).size = (grouped d rows).size := by
-    simp [index,Projection.index,Std.HashMap.length_keys]
+    simp [index,RowTable.project,tabulate,Projection.index,Std.HashMap.length_keys]
   rw [length]
   exact Grouped.size (select (display d)) rows
 

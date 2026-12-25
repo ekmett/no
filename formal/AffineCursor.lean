@@ -56,7 +56,7 @@ private theorem occurrence {s : Sampler n} {cs i key}
   · rintro ⟨src,h,row,claim⟩
     obtain ⟨e,present,rfl⟩ := (pieces_ok ok).1 src h
     obtain ⟨j,lt,read⟩ := ((pieces_ok ok).2 e present).2.1 key row |>.mpr claim
-    have inActive : e ∈ s.active := List.mem_filter.mpr ⟨present,decide_eq_true (by omega)⟩
+    have inActive : e ∈ s.active := List.mem_filter.mpr ⟨present,decide_eq_true (Nat.lt_of_le_of_lt (Nat.zero_le j) lt)⟩
     obtain ⟨b,atBranch⟩ := List.mem_iff_getElem?.mp inActive
     refine ⟨b,j,⟨e.rows.size,?_,lt⟩,e,row,atBranch,lt,read,h,claim⟩
     simp [cursor,atBranch]

@@ -155,13 +155,13 @@ private def answer (rows : PrivateRows) (key : Key) : Option Key :=
   match h : AnswerShuffle.advance rows key 0 rows.size with
   | .done result => result
   | .blocked _ => False.elim (by
-    obtain ⟨_,done⟩ := AnswerShuffle.advance_finite rows key 0 rows.size (by omega)
+    obtain ⟨_,done⟩ := AnswerShuffle.advance_finite rows key 0 rows.size (Nat.le_add_left _ _)
     rw [h] at done
     contradiction)
 
 private theorem finished (rows : PrivateRows) (key : Key) :
     AnswerShuffle.advance rows key 0 rows.size = .done (answer rows key) := by
-  obtain ⟨_,done⟩ := AnswerShuffle.advance_finite rows key 0 rows.size (by omega)
+  obtain ⟨_,done⟩ := AnswerShuffle.advance_finite rows key 0 rows.size (Nat.le_add_left _ _)
   unfold answer
   split <;> grind
 

@@ -65,8 +65,8 @@ private def paused (dir : String) (d : SignedText.Problem) (p : AnswerSupport.Pr
     (AnswerSupport.analysis d.call) (AnswerSupport.display d.call) (SignedText.within d))
   let draws := [p.keys.idxOf key]
   let mut opened := []
-  for r in [rows,AnswerShuffle.reorder rows (fun _ i => rows.size - 1 - i)] do
-    let fuel := ((List.range r.size).takeWhile (fun i => (r.inspect key i).isNone)).length
+  for r in [rows.keyed,AnswerShuffle.reorder rows (fun _ i => rows.size - 1 - i)] do
+    let fuel := ((List.range (r.size key)).takeWhile (fun i => (r.inspect key i).isNone)).length
     let .waiting u i [] := AnswerShuffle.first p r fuel (AnswerShuffle.start p.size) draws
       | throw (IO.userError "lost reservation")
     let .done (some row) := AnswerShuffle.advance r u.key i 1
