@@ -840,6 +840,41 @@ with tempfile.TemporaryDirectory() as tmp:
 
     check_remaining_markers()
 
+    def check_observed_tuple():
+        # The marker order is b d a c e. The family sees only e d.
+        # Its body must abstract those names and keep a b c ambient.
+        sig = ("tag : nat -> type. o : type. "
+               "k : pi (0 f : nat -> nat -> type) (0 i j l m n : nat). "
+               "tag i -o tag j -o f n j -o tag l -o tag m -o tag n -o o. ")
+        plan_for(sig + "%synth use : pi (0 a b c d e : nat) "
+                 "(0 p : nat -> nat -> nat -> nat -> nat -> type). "
+                 "tag a -o tag b -o tag c -o tag d -o tag e -o p a b c d e -o o.")
+        term = "a b c d e p x y z w v q => k (s t => p a b c t s) b d a c e y w q x z v"
+        encode(term)
+        compile_term(term.replace("c t s", "c d s"))
+        run(lean, "--spine-values", dag, source, reject=True)
+
+        # The same two positions also identify the payload when all
+        # choices draw the same local addresses. Fresh may fill either
+        # occurrence of the selected tag.
+        fresh = ("fresh : pi (0 i : nat). tag i. %synth use : pi (0 a b c d e : nat). "
+                 "tag a -o tag b -o tag c -o tag d -o tag e -o o.")
+        plan_for(sig + fresh)
+        start = "a b c d e x y z w v => k "
+        bodies = ["(s t => tag s) a b c d e x y v z w (fresh e)",
+                  "(s t => tag t) a b c d e x y (fresh b) z w v",
+                  "(s t => tag a) a b c d e (fresh a) y x z w v"]
+        assert len({tuple(boundary(start + body)) for body in bodies}) == 3
+        compile_term(start + bodies[0].replace("tag s", "tag e"))
+        run(lean, "--spine-values", dag, source, reject=True)
+
+        # Repeating a position alone cannot identify the body.
+        source.write_text(sig.replace("f n j", "f n n") + fresh)
+        compile_term(start + bodies[0])
+        run(lean, "--spine-plan", source, reject=True)
+
+    check_observed_tuple()
+
     # Two family arguments are separated by an erased index and a
     # linear input. The cell supplies i and t. One link supplies both
     # family observations in a single row inside the generated method.

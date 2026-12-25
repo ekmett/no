@@ -17,9 +17,9 @@ private def erased : List Nat → Ty → List Step
 
 private def steps (o : Orbit) (goal : Ty) (xs : List Nat) : List Step :=
   let k := xs.length
-  let b := Tower.body o.premises k goal
-  let p := abstractMotive xs o.payload
-  .motiveArg k b p :: (erased xs (normal (instMotive b p)) ++ (o.ports xs).map Step.input)
+  let b := Tower.body o.premises o.selection k goal
+  let p := abstractMotive (Tower.arguments o.selection xs) o.payload
+  .motiveArg o.selection.length b p :: (erased xs (normal (instMotive b p)) ++ (o.ports xs).map Step.input)
 
 -- Peel an arbitrary erased prefix. The simultaneous application
 -- equality supplies the successive codomains, including their scopes.
@@ -97,8 +97,9 @@ abbrev Legal (s : Scope) (goal : Ty) (o : Orbit) (ds : List Port) :=
   o.indices.Nodup ∧ (∀ i ∈ o.indices, i < s.indices) ∧
   (∀ j ∈ List.range o.indices.length, j ∈ o.refs.map Prod.snd) ∧
   (∀ r ∈ o.refs, r.2 < o.indices.length) ∧
+  o.selection.Nodup ∧ (∀ j ∈ o.selection, j < o.indices.length) ∧
   Ready s goal ∧ Ready s o.payload ∧ Ready s (o.signature goal) ∧
-  (Tower.body o.premises o.indices.length goal).arityOk 0 o.indices.length ∧
+  (Tower.body o.premises o.selection o.indices.length goal).arityOk 0 o.selection.length ∧
   o.id < s.objects.length+s.ordinary ∧
   Index.check s.context (o.signature goal) (.localVar o.id) ∧
   Usage.run ((Proof.localVar o.id).flow s.grades) [] = some [] ∧
@@ -175,6 +176,16 @@ theorem leftover_rank {s : Scope} {goal o ds} (legal : Legal s goal o ds)
   rw [admissible_iff nd covered arity]
   exact ⟨fun h => level.trans h,fun h => level.symm.trans h⟩
 
+-- At a selected permutation the sample has exactly one canonical
+-- abstraction. Unselected names remain ambient references.
+theorem sample_iff {s : Scope} {goal o ds xs} (legal : Legal s goal o ds)
+    (valid : Admissible o xs) (p : Ty) :
+    let args := Tower.arguments o.selection xs
+    abstractMotive args o.payload = p ↔ canonical args p ∧
+      instMany p (args.map Ix.var) = o.payload := by
+  obtain ⟨nd,_,_,_,injective,_⟩ := legal
+  exact abstractMotive_eq_iff (Tower.arguments_nodup injective (valid.1.nodup nd)) _ _
+
 def active (goal : Ty) (o : Orbit) (ds : List Port) (xs : List Nat) : Heads :=
   let order := (Exchange.align ds (o.ports xs)).getD []
   ⟨[],ds,[⟨o.id,steps o goal xs⟩],({} : Orders).insert o.id order,none⟩
@@ -182,17 +193,19 @@ def active (goal : Ty) (o : Orbit) (ds : List Port) (xs : List Nat) : Heads :=
 theorem accepted_order {s : Scope} {goal o ds xs} (legal : Legal s goal o ds)
     (valid : Admissible o xs) :
     accepted s goal (active goal o ds xs) ∧ positions (steps o goal xs) = xs := by
-  obtain ⟨nd,bounds,covered,_,ready,value,head,arity,ordinary,decl,run,reorder⟩ := legal
+  obtain ⟨nd,bounds,covered,_,_,slots,ready,value,head,arity,ordinary,decl,run,reorder⟩ := legal
   have order := valid.1
   have bound : ∀ i ∈ xs, i < s.indices := fun i hit => bounds i (order.mem_iff.mpr hit)
   unfold Orbit.signature at head decl
-  rw [order.length_eq] at head arity decl
-  let b := Tower.body o.premises xs.length goal
-  let p := abstractMotive xs o.payload
-  have fit := abstractMotive_fits xs value.1 bound
+  rw [order.length_eq] at head arity decl slots
+  let b := Tower.body o.premises o.selection xs.length goal
+  let p := abstractMotive (Tower.arguments o.selection xs) o.payload
+  have fit := abstractMotive_fits (Tower.arguments o.selection xs) value.1
+    (fun j h => bound j (Tower.arguments_subset o.selection xs h))
+  rw [Tower.arguments_length (xs:=xs) slots] at fit
   have start : Ready s (normal (instMotive b p)) :=
     ⟨Index.Scope.normal_fits (Index.Scope.instMotive_fits arity head.1 fit),normal_idem _⟩
-  have specialized := Tower.specialized o.premises xs value.2 ready.2
+  have specialized := Tower.specialized o.premises o.selection xs value.2 ready.2
   obtain ⟨eq,tail,empty,pins,dsEq⟩ := ports (o:=o) bound ready value
   dsimp only at specialized
   rw [← eq] at specialized
@@ -206,7 +219,7 @@ theorem accepted_order {s : Scope} {goal o ds xs} (legal : Legal s goal o ds)
     (Exchange.align_iff.mpr ((Exchange.align_iff.mp reorder).trans ar))
   have check : coherent s goal (steps o goal xs) := by
     exact Bool.and_eq_true_iff.mpr ⟨decide_eq_true ⟨head,fit,arity,next⟩,coh⟩
-  have typ : required goal (steps o goal xs) = .allMotive xs.length b := rfl
+  have typ : required goal (steps o goal xs) = .allMotive o.selection.length b := rfl
   have lvl : levels (steps o goal xs) = [] := l.trans pins
   have ds' : inputs (steps o goal xs) = o.ports xs := portsEq.trans dsEq
   constructor
@@ -220,29 +233,33 @@ theorem accepted_order {s : Scope} {goal o ds xs} (legal : Legal s goal o ds)
 -- Ordinary applications retain every original specialization mark.
 abbrev BranchKey := (Nat × List Mark) ⊕ (Nat × Ty)
 
-private def project (ids : List Nat) (k : Nat × List Mark) : BranchKey :=
-  if ids.contains k.1 then
-    match k.2.getLast? with
-    | some (.motiveArg _ p) => .inr (k.1,instMany p ((indices k.2).map Ix.var))
-    | _ => .inl k
-  else .inl k
+-- The source table records which of the erased arguments are actually
+-- used by the family. Their order and arity need not match the prefix.
+abbrev Selections := List (Nat × List Nat)
 
-theorem payload_key {s : Scope} {goal ds xs} {o : Orbit} {ids : List Nat}
-    (member : o.id ∈ ids) (legal : Legal s goal o ds) (order : Admissible o xs) :
-    project ids (tag o.id (steps o goal xs)) = .inr (o.id,o.payload) := by
+private def project (selections : Selections) (k : Nat × List Mark) : BranchKey :=
+  match selections.lookup k.1,k.2.getLast? with
+  | some slots,some (.motiveArg _ p) =>
+    .inr (k.1,instMany p ((Tower.arguments slots (indices k.2)).map Ix.var))
+  | _,_ => .inl k
+
+theorem payload_key {s : Scope} {goal ds xs} {o : Orbit} {selections : Selections}
+    (selectedSlots : selections.lookup o.id = some o.selection)
+    (legal : Legal s goal o ds) (order : Admissible o xs) :
+    project selections (tag o.id (steps o goal xs)) = .inr (o.id,o.payload) := by
   have first : (tag o.id (steps o goal xs)).2.getLast? =
-      some (.motiveArg xs.length (abstractMotive xs o.payload)) :=
+      some (.motiveArg o.selection.length (abstractMotive (Tower.arguments o.selection xs) o.payload)) :=
     leading_motive _ _ _ _ _
-  simp [project,member,first,indices_tag,(accepted_order legal order).2,inst_abstractMotive]
+  simp [project,selectedSlots,first,indices_tag,(accepted_order legal order).2,inst_abstractMotive]
 
-def branch (ids : List Nat) (e : Proof) := project ids (stamp e)
+def branch (selections : Selections) (e : Proof) := project selections (stamp e)
 
-abbrev Alternative (ids : List Nat) (s : Scope) (goal : Ty) :=
-  Tagged s (Result s goal) (branch ids)
+abbrev Alternative (selections : Selections) (s : Scope) (goal : Ty) :=
+  Tagged s (Result s goal) (branch selections)
 
-def ordinary {s : Scope} {goal} (ids : List Nat) (r : Tagged s (Result s goal) stamp) :
-    Alternative ids s goal :=
-  ⟨r.toRow,r.keys.map (project ids),by
+def ordinary {s : Scope} {goal} (selections : Selections) (r : Tagged s (Result s goal) stamp) :
+    Alternative selections s goal :=
+  ⟨r.toRow,r.keys.map (project selections),by
     intro js es hits nd choices
     exact List.mem_map_of_mem (r.tag hits nd choices)⟩
 
@@ -266,9 +283,10 @@ def ordered {s : Scope} {goal o ds} (legal : Legal s goal o ds) (args : Inputs s
 
 -- An application order permutes the checked child operands. Their
 -- ordinary readback then restores the original physical addresses.
-def route {s : Scope} {goal ds} {o : Orbit} {ids : List Nat}
-    (member : o.id ∈ ids) (legal : Legal s goal o ds) (args : Inputs s ds) :
-    Alternative ids s goal :=
+def route {s : Scope} {goal ds} {o : Orbit} {selections : Selections}
+    (selectedSlots : selections.lookup o.id = some o.selection)
+    (legal : Legal s goal o ds) (args : Inputs s ds) :
+    Alternative selections s goal :=
   let radix := OrderCode.bases o.profile o.indices
   let selected := fun cs => choose o cs legal.1
   let instanceAt := fun cs => ordered legal args (selected cs)
@@ -281,7 +299,7 @@ def route {s : Scope} {goal ds} {o : Orbit} {ids : List Nat}
   have exactRead : ∀ {js es}, Permutation.Matches s.supply args.demand js → js.Nodup →
       ChoiceTape.Within (radix ++ (1::args.bases)) es →
       (Result s goal (fill js es) ⟨Permutation.powerSum js,js.length⟩ ∧
-        read (fill js es) = some (js,es)) ∧ branch ids (fill js es) ∈ [.inr (o.id,o.payload)] := by
+        read (fill js es) = some (js,es)) ∧ branch selections (fill js es) ∈ [.inr (o.id,o.payload)] := by
     intro js es reads nd choices
     obtain ⟨cs,other,rfl,picks,more⟩ := ChoiceTape.Within.append_iff.mp choices
     let ys := selected cs
@@ -296,12 +314,12 @@ def route {s : Scope} {goal ds} {o : Orbit} {ids : List Nat}
     have decode : OrderCode.rank o.profile o.indices ys.val = some cs := chosen legal.1 picks
     simp only [fill,← picks.length_eq,List.take_left,List.drop_left]
     change (Result s goal (r.fill js other) _ ∧ read (r.fill js other) = _) ∧
-      branch ids (r.fill js other) ∈ _
+      branch selections (r.fill js other) ∈ _
     obtain ⟨valid,back⟩ := r.filled placed nd paid
     refine ⟨⟨valid,?_⟩,?_⟩
     · have restore : (instanceAt cs).positions (r.fill js other) = some (js,other) := back
       simp [read,exactOrder,decode,restore]
-    · rw [branch,root,payload_key member legal ys.property]
+    · rw [branch,root,payload_key selectedSlots legal ys.property]
       exact List.mem_cons_self
   ⟨⟨args.demand,radix ++ (1::args.bases),fill,read,
     fun h nd c => (exactRead h nd c).1⟩,[.inr (o.id,o.payload)],fun h nd c => (exactRead h nd c).2⟩
@@ -309,9 +327,10 @@ def route {s : Scope} {goal ds} {o : Orbit} {ids : List Nat}
 -- Every order remains available, and its children have precisely
 -- their previous captures. No agreement between order digits and
 -- the physical permutation is imposed.
-theorem captures_iff {s : Scope} {goal ds} {o : Orbit} {ids : List Nat}
-    {e js} (member : o.id ∈ ids) (legal : Legal s goal o ds) (args : Inputs s ds) :
-    (route member legal args).toRow.Captures e js ↔
+theorem captures_iff {s : Scope} {goal ds} {o : Orbit} {selections : Selections}
+    {e js} (selectedSlots : selections.lookup o.id = some o.selection)
+    (legal : Legal s goal o ds) (args : Inputs s ds) :
+    (route selectedSlots legal args).toRow.Captures e js ↔
       ∃ ys : {xs // Admissible o xs}, (ordered legal args ys).toRow.Captures e js := by
   constructor
   · rintro ⟨reads,nd,es,valid,eq⟩
@@ -331,6 +350,7 @@ theorem captures_iff {s : Scope} {goal ds} {o : Orbit} {ids : List Nat}
 #print axioms rankable_iff
 #print axioms eligible_iff
 #print axioms leftover_rank
+#print axioms sample_iff
 #print axioms accepted_order
 #print axioms payload_key
 #print axioms route

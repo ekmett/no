@@ -1444,8 +1444,11 @@ natural operands shift the indices of later markers once per binder.
 [`Symbolic.accepted_order` and `captures_iff`](PlanOrbit.lean)
 establish the checked head and both directions of the capture law.
 Planning charges one representative per distinct residual type.
-[`Symbolic.payload_key`](PlanOrbit.lean) recovers that type by
-applying the leading motive to its stamped arguments. Two branches
+[`Tower.arguments_nodup`](PlanTower.lean) preserves distinctness when
+the family selects and reorders some of the declared indices.
+[`Symbolic.sample_iff`](PlanOrbit.lean) characterizes its unique
+canonical body. `Symbolic.payload_key` recovers the type by applying
+the leading motive to that same selection of the stamped arguments. Two branches
 with identical marker reads and different payloads stay distinct.
 Each opening reconstructs only its selected order.
 

@@ -509,8 +509,8 @@ private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List
   let requested := heads.foldl
     (fun m h => h.levels.foldl (fun m j => m ||| (1 <<< j)) m) s.precise
   if requested != s.precise then throwThe Refine ⟨requested⟩
-  let ids := heads.filterMap fun h => h.symbolic.map (·.id)
-  let mut table : Table (Symbolic.Alternative ids s goal) := {}
+  let selections := heads.filterMap fun h => h.symbolic.map fun o => (o.id,o.selection)
+  let mut table : Table (Symbolic.Alternative selections s goal) := {}
   let mut height := 1
   if nat : goal = .base .nat then
     for (i,_) in Rigid.eligible .many inv.variables do
@@ -518,7 +518,7 @@ private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List
         match valid : Index.use .index s.grades i 0 with
         | .skip =>
           spend
-          table ← insert table inv.zero (Symbolic.ordinary ids (nat ▸ indexVar s i inside valid))
+          table ← insert table inv.zero (Symbolic.ordinary selections (nat ▸ indexVar s i inside valid))
         | _ => failure
       else failure
   for head in heads do
@@ -559,9 +559,9 @@ private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List
       guard (height ≤ 256)
       for (profile,r) in group.rows.toList do
         let route ← match head.symbolic with
-          | none => pure (Symbolic.ordinary ids (invoke ok r))
+          | none => pure (Symbolic.ordinary selections (invoke ok r))
           | some o =>
-            if law : o.id ∈ ids ∧ Symbolic.Legal s goal o group.domains then
+            if law : selections.lookup o.id = some o.selection ∧ Symbolic.Legal s goal o group.domains then
               pure (Symbolic.route law.1 law.2 r)
             else failure
         table ← insert table (List.zipWith (·+·) used profile) route

@@ -875,6 +875,7 @@ def Head.height (h : Head) (heights : List Nat) : Nat := Id.run do
 structure Orbit where
   id : Nat
   premises : List Tower.Field
+  selection : List Nat
   indices : List Nat
   payload : Ty
 
@@ -884,7 +885,7 @@ def Orbit.ports (o : Orbit) (xs : List Nat) :=
   (Tower.domains o.premises (xs.map Ix.var) o.payload).map Port.linear
 
 def Orbit.signature (o : Orbit) (goal : Ty) :=
-  Ty.allMotive o.indices.length (Tower.body o.premises o.indices.length goal)
+  Ty.allMotive o.selection.length (Tower.body o.premises o.selection o.indices.length goal)
 
 def Orbit.profile (o : Orbit) :=
   Markers.profile (Markers.project o.refs o.indices)
@@ -1090,16 +1091,30 @@ private def assignFamilies (globals : List Declaration) (t : Template) (goal : T
       out ← assignFamilies globals t goal d exposed s todo left (bodies.setIfInBounds i (some p)) out
     return out
 
--- Preserve every premise in declaration order. Comparing against the
--- reconstructed telescope checks all occurrences at the declared tuple.
-private def fields (k : Nat) : Ty → List Tower.Field
-  | .arr .one (.family key (.nat (.var i) .nil)) b =>
-    if i < k then .marker key (k-1-i) :: fields k b else []
-  | .arr .one (.motive 0 _) b => .sample :: fields k b
-  | _ => []
+-- Read slots from the actual motive occurrence. Declaration-order
+-- position zero is the outermost of the erased index binders.
+private def slot (k : Nat) : Ix → Option Nat
+  | .var i => if i < k then some (k-1-i) else none
+  | _ => none
 
-private def premises (k : Nat) : Nat → Ty → Option (List Tower.Field)
-  | 0,t => some (fields k t)
+private def fields (k : Nat) : Ty → List Tower.Field × Option (List Ix)
+  | .arr .one (.family key (.nat i .nil)) b =>
+    match slot k i with
+    | some j =>
+      let (rest,args) := fields k b
+      (.marker key j :: rest,args)
+    | none => ([],none)
+  | .arr .one (.motive 0 args) b => (.sample :: (fields k b).1,some args)
+  | _ => ([],none)
+
+-- The reconstructed telescope subsequently checks all occurrences
+-- against the ordered selection from the first one.
+private def premises (k : Nat) : Nat → Ty → Option (List Tower.Field × List Nat)
+  | 0,t => do
+    let (ds,some args) := fields k t | failure
+    let selection ← args.mapM (slot k)
+    guard selection.Nodup
+    return (ds,selection)
   | n+1,.pi .zero b => premises k n b
   | _,_ => none
 
@@ -1130,13 +1145,13 @@ private def seed (k : Nat) (refs view offered : List (Nat × Nat)) : Option (Lis
 -- Apply the same reservation rule as ordinary matching. An open
 -- producer means a label remains available as an observation, including
 -- for the payload. The actual application still pays every occurrence.
-private def recognize (src : Sources) (goal : Ty) (d : Declaration) :
+private def recognize (src : Sources) (goal : Ty) (d : Declaration) (k : Nat) :
     Work (Option (List Orbit)) := do
-  let .allMotive k b := d.type | return none
+  let .allMotive arity b := d.type | return none
   unless d.ordinary && 1 < k do return none
-  let some fields := premises k k b | return none
+  let some (fields,selection) := premises k k b | return none
   let copies := fields.countP fun f => f.reference.isNone
-  unless 0 < copies && b == Tower.body fields k goal do return none
+  unless arity == selection.length && b == Tower.body fields selection k goal do return none
   let refs := Tower.refs fields
   let keys := (refs.map Prod.fst).eraseDups
   let rigid := rigidFamily src
@@ -1146,7 +1161,7 @@ private def recognize (src : Sources) (goal : Ty) (d : Declaration) :
   let offered := PlanTree.Capacity.slots (Markers.charge rigid) stock labels
   let (_,others) := Markers.split (keys.filter rigid) src.supply
   if let some xs := seed k refs view offered then
-    return some (others.eraseDups.map fun p => ⟨d.id,fields,xs,p⟩)
+    return some (others.eraseDups.map fun p => ⟨d.id,fields,selection,xs,p⟩)
   -- A wholly rigid inventory can itself supply the observed type.
   -- Reserve the same label for each sample, then check the remaining
   -- classes. Actual copies are still free to exchange on the tape.
@@ -1162,7 +1177,7 @@ private def recognize (src : Sources) (goal : Ty) (d : Declaration) :
     let remaining := PlanTree.Capacity.remainder stock (List.replicate copies p)
     unless (Exchange.align expected (Markers.classes remaining)).isSome do continue
     let some xs := seed k refs refs remaining | return none
-    out := ⟨d.id,fields,xs,Markers.render p⟩ :: out
+    out := ⟨d.id,fields,selection,xs,Markers.render p⟩ :: out
   return some out.reverse
 
 -- Check and charge one representative for each candidate payload.
@@ -1170,7 +1185,7 @@ private def recognize (src : Sources) (goal : Ty) (d : Declaration) :
 -- same payload. Keep every distinct source specialization.
 private def symbolic (src : Sources) (goal : Ty) (d : Declaration) (t : Template)
     (exposed : List Nat → List Ty → Bool) : Work (Option (List Heads)) := do
-  let some os ← recognize src goal d | return none
+  let some os ← recognize src goal d t.rigid.indices | return none
   let mut out := []
   for o in os do
     let k := o.indices.length
@@ -1180,8 +1195,9 @@ private def symbolic (src : Sources) (goal : Ty) (d : Declaration) (t : Template
     unless exposed [] (Port.demand ds) do return none
     spend (src.supply.length + (dimensions o.payload).1)
     let s := {t.rigid.empty with indices := (o.indices.reverse.map (fun i => some (Ix.var i))).toArray}
+    let body := abstractMotive (Tower.arguments o.selection o.indices) o.payload
     let some (actual,steps) ← OptionT.lift
-        (replay d.type t.rigid.sites s #[some (abstractMotive o.indices o.payload)]).run | return none
+        (replay d.type t.rigid.sites s #[some body]).run | return none
     unless actual == goal && Telescope.inputs steps == ds && (Telescope.levels steps).isEmpty do
       return none
     out := ⟨[],ds,[⟨d.id,steps⟩],{},some o⟩ :: out

@@ -731,6 +731,14 @@ binder and the second marker crosses two. They still refer to the
 original `i` and `j`. An occurrence at a different tuple, such as
 `f j i`, retains the general matching rules.
 
+The family can take a subset of the marked indices in any declared
+order. Suppose the five indices `i j k l m` receive `b d a c e` and
+the observed premise is `f m j`. Its formal arguments receive `e d`.
+To supply `p a b c d e`, use `(s t => p a b c t s)`. The first three
+names stay ambient. Readback uses the declared positions to recover
+the payload and checks the exact body. A repetition such as `f m m`
+alone does not identify a unique abstraction.
+
 Every index must occur in the markers. A rigid family needs one
 available occurrence per reference after reserving the markers
 required by direct siblings. The planner checks one representative

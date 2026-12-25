@@ -32,9 +32,54 @@ def domains (ds : List Field) (xs : List Ix) (p : Ty) : List Ty :=
 def chain (link : Ty → Ty → Ty) (ds : List Field) (xs : List Ix) (p t : Ty) :=
   (domains ds xs p).foldr link t
 
-def body (ds : List Field) (k : Nat) (goal : Ty) :=
+-- The declaration chooses the order and arity of the family
+-- application. Only these positions are abstracted at readback.
+def arguments (order : List Nat) (xs : List α) := order.filterMap (xs[·]?)
+
+theorem arguments_map (order : List Nat) (xs : List α) (f : α → β) :
+    arguments order (xs.map f) = (arguments order xs).map f := by
+  induction order with
+  | nil => rfl
+  | cons i is ih =>
+    unfold arguments at *
+    simp only [List.filterMap_cons,ih]
+    rw [List.getElem?_map]
+    cases xs[i]? <;> rfl
+
+theorem arguments_subset (order : List Nat) (xs : List α) : arguments order xs ⊆ xs := by
+  intro x h
+  obtain ⟨_,_,hit⟩ := List.mem_filterMap.mp h
+  exact List.mem_of_getElem? hit
+
+theorem arguments_length {order : List Nat} {xs : List α}
+    (valid : ∀ i ∈ order, i < xs.length) : (arguments order xs).length = order.length := by
+  induction order with
+  | nil => rfl
+  | cons i is ih =>
+    obtain ⟨head,tail⟩ := List.forall_mem_cons.mp valid
+    simpa [arguments,List.getElem?_eq_getElem head] using ih tail
+
+theorem arguments_nodup {order : List Nat} {xs : List α}
+    (injective : order.Nodup) (distinct : xs.Nodup) :
+    (arguments order xs).Nodup := by
+  induction order with
+  | nil => exact .nil
+  | cons i is ih =>
+    obtain ⟨fresh,more⟩ := List.nodup_cons.mp injective
+    unfold arguments at *
+    rw [List.filterMap_cons]
+    cases found : xs[i]? with
+    | none => exact ih more
+    | some a =>
+      refine List.nodup_cons.mpr ⟨?_,ih more⟩
+      intro h
+      obtain ⟨j,mem,hit⟩ := List.mem_filterMap.mp h
+      have eq := List.getElem?_inj (List.getElem?_eq_some_iff.mp found).choose distinct (found.trans hit.symm)
+      exact fresh (eq ▸ mem)
+
+def body (ds : List Field) (order : List Nat) (k : Nat) (goal : Ty) :=
   let xs := boundIndices k
-  close k (chain (.arr .one) ds xs (.motive 0 xs) (ren (· + k) id (weakenMotive goal)))
+  close k (chain (.arr .one) ds xs (.motive 0 (arguments order xs)) (ren (· + k) id (weakenMotive goal)))
 
 -- Only marker positions participate in the lexical permutation.
 -- Every sample, including a repeated one, remains a full operand.
@@ -115,42 +160,51 @@ private theorem through (f : Ty → Ty) (g : Ix → Ix) (link : Ty → Ty → Ty
         simp only [Option.map_some,List.foldr_cons]
         rw [arr,pred,ih]
 
-theorem specialized (ds) (xs : List Nat) {p goal : Ty}
+theorem specialized (ds) (order xs : List Nat) {p goal : Ty}
     (hp : normal p = p) (hg : normal goal = goal) :
     let ys := xs.map Ix.var
-    apply ys (normal (instMotive (body ds xs.length goal) (abstractMotive xs p))) =
+    apply ys (normal (instMotive (body ds order xs.length goal) (abstractMotive (arguments order xs) p))) =
       some (chain (arrow .one) ds ys p goal) := by
   let ys := xs.map Ix.var
   let slots := boundIndices ys.length
   have atSlots :
-      instMany (chain (.arr .one) ds slots (.motive 0 slots)
+      instMany (chain (.arr .one) ds slots (.motive 0 (arguments order slots))
         (ren (· + ys.length) id (weakenMotive goal))) ys =
-        chain (.arr .one) ds ys (.motive 0 ys) (weakenMotive goal) := by
+        chain (.arr .one) ds ys (.motive 0 (arguments order ys)) (weakenMotive goal) := by
     rw [instMany,through (Index.map (extend ys Ix.var)) (replace (extend ys Ix.var)) (.arr .one)
       (fun _ _ => rfl) (fun _ _ => rfl)]
     change chain (.arr .one) ds (slots.map (replace (extend ys Ix.var)))
-      (.motive 0 (slots.map (replace (extend ys Ix.var))))
+      (.motive 0 ((arguments order slots).map (replace (extend ys Ix.var))))
       (instMany (ren (· + ys.length) id (weakenMotive goal)) ys) = _
     unfold slots
-    rw [boundIndices_replace,instMany_weaken]
+    rw [← arguments_map,boundIndices_replace,instMany_weaken]
   dsimp only [body]
   rw [← show ys.length = xs.length from List.length_map _,apply_close,atSlots]
-  refine congrArg some ((through (fun t => normal (instMotive t (abstractMotive xs p)))
-    Ix.normal (arrow .one) (fun _ _ => rfl) (fun _ _ => rfl) ds ys (.motive 0 ys)
+  refine congrArg some ((through (fun t => normal (instMotive t (abstractMotive (arguments order xs) p)))
+    Ix.normal (arrow .one) (fun _ _ => rfl) (fun _ _ => rfl) ds ys (.motive 0 (arguments order ys))
     (weakenMotive goal)).trans ?_)
-  change chain (arrow .one) ds _ (normal (instMany (abstractMotive xs p) (xs.map Ix.var)))
-    (normal (instMotive (weakenMotive goal) (abstractMotive xs p))) = _
-  rw [inst_abstractMotive,instMotive_weakenMotive,hp,hg]
+  change chain (arrow .one) ds _ (normal (instMany (abstractMotive (arguments order xs) p) (arguments order (xs.map Ix.var))))
+    (normal (instMotive (weakenMotive goal) (abstractMotive (arguments order xs) p))) = _
+  rw [arguments_map,inst_abstractMotive,instMotive_weakenMotive,hp,hg]
   simp [ys,List.map_map,Function.comp_def,Ix.normal]
 
 -- The first marker crosses one new index binder, the second marker
 -- and the ambient motive cross two.
 example :
-    let t := body [.sample,.marker 4 0,.sample,.marker 7 1] 2 (.motive 0 [.var 1])
+    let t := body [.sample,.marker 4 0,.sample,.marker 7 1] [0,1] 2 (.motive 0 [.var 1])
     apply [.var 2,.var 0] (normal (instMotive t (.base .nat))) =
       some (.pi .one (.arr .one (Ty.pred 4 (.var 3)) (.pi .one
         (.arr .one (Ty.pred 7 (.var 2)) (.motive 0 [.var 3]))))) := rfl
 
+-- The middle name is not a formal. It remains an ambient reference.
+example :
+    let selected := arguments [2,0] [4,3,1]
+    abstractMotive selected (.motive 0 [.var 4,.var 3,.var 1]) =
+      .motive 0 [.var 0,.var 5,.var 1] := rfl
+
+#print axioms arguments_subset
+#print axioms arguments_length
+#print axioms arguments_nodup
 #print axioms arranged
 #print axioms apply_close
 #print axioms specialized
