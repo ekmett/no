@@ -802,14 +802,26 @@ order, or `no_answer` for the empty set. For example, running it on
 [pythagoras.no](../examples/pythagoras.no) gives `triple 7 24 25` and
 `triple 15 20 25`. No search trace or arithmetic plan is an input.
 
-A literal pins a coordinate. For each variable's first occurrence,
-the reader looks for a direct upper bound against a literal and, for
-`int`, a lower bound too. It uses the first comparison on each side,
-including negated comparisons. A natural lower bound defaults to zero.
-Repeated coordinates use the same interval and must agree in the final
-tuple. The command rejects missing bounds and products above 65,536
-cells, counting the arity times the interval sizes with each size at
-least one. Integer arithmetic is exact throughout.
+Repeated query variables share a coordinate. Literal arguments are
+fixed before extracting bounds. The enumerator flattens additions
+and subtractions on both sides of a comparison. An equality with two
+remaining variable occurrences gives a [signed view](AffineView.lean)
+`x = ±y + b`. An equality or order test with one occurrence supplies
+bounds. Each natural coordinate also supplies a lower bound of zero.
+
+For example, `x + y = 0`, `-2 < x` and `-2 < y` give the three pairs
+`(-1,1)`, `(0,0)` and `(1,-1)`. The enumerator transports both lower
+bounds to the same representative. Reflection turns one into an upper
+bound. Intersecting them leaves one axis with three values. All original
+arguments are restored before checking the full statement, including
+cycles, disequalities and nonlinear constraints.
+
+Each class needs finite endpoints after transport. For example, a cycle
+can force a value without supplying an interval, in which case enumeration
+can still fail. The budget is 65,536 cells, counting the original arity
+times the product of class widths. Each width counts at least one so that
+an empty class cannot mask an excessive independent class. Integer
+arithmetic is exact throughout.
 
 [AnswerSupport.lean](AnswerSupport.lean) proves that on success, each
 tuple occurs exactly once if it satisfies `SignedText.Statement` and
@@ -832,13 +844,16 @@ of the accepted keys. If `r` of those keys remain, the count is
 including the single empty order when `m = 0`. After a feasible prefix,
 each remaining key has conditional probability `1/r` for `r > 0`.
 
-For [bounded scalar answers](#enumerating-bounded-scalar-answers), the
-candidate list must cover every projected key. A candidate passes exactly
-when some witness projects to it. A key with ten witnesses therefore
-receives the same probability as one with a single witness. The counting
-law assumes a uniform permutation and exact membership decisions. It
-does not justify treating a timeout as rejection or assert a distribution
-over pseudorandom seeds.
+For [bounded scalar answers](#enumerating-bounded-scalar-answers),
+`AnswerSupport.coverage` proves that the source-derived candidate rows are
+distinct and cover every satisfying tuple. `AnswerOrder.source` projects
+these candidates to a set of keys and applies the counting law with
+an executable membership test. A key passes if some candidate with that
+key satisfies the whole statement. A key with ten witnesses therefore
+receives the same probability as one with a single witness. This reference
+test can scan every row. The count assumes a uniform permutation and
+says nothing about the distribution of pseudorandom seeds. Timeouts
+remain unresolved.
 
 For [correlated coordinates](../PERFORMANCE.md#ranking-correlated-coordinates),
 `AnswerOrder.Axis.projected` applies the same count to an original anchor
@@ -1103,8 +1118,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Projection.residual_bound](Projection.lean) | Bounded unsigned wires give signed equality, sum and product residuals of the stated sizes. | [Projection bounds](../SOUNDNESS.md) |
 | [No.SignedPlan.compile_iff, ring_iff and accepted](SignedPlan.lean) | The widened record enforces the original signed ranges, equations and unique auxiliary values. | [Signed lowering](SignedText.lean) |
 | [No.SignedText.link_iff and text_evidence](SignedText.lean) | The linked ring record recovers arguments satisfying the decoded signed query. | [Signed examples](../tests/signed.py) |
-| [No.AnswerSupport.exact, projected and output](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |
-| [No.AnswerOrder.prefix_count, next_key and projected](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |
+| [No.AnswerSupport.coverage, exact, projected and output](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |
+| [No.AnswerOrder.prefix_count, next_key and source](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/field.rs) |
 | [No.Lowering.compile_iff](Lowering.lean) | The emitted gate plan and resolved scalar clauses have the same bounded assignments. | [Clause expansion](../src/air.rs) |
 | [No.Index.substitute_both, instantiate and instantiate_ty](Index.lean) | Substitution acts on the natural and type environments, including under quantifiers and inside ordered family arguments. | [Substitution](../src/core/lf.rs) |

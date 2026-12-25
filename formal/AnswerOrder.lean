@@ -221,6 +221,41 @@ theorem projected {q rows} (ok : AnswerSupport.enumerate q = some rows)
       exact cover row hit
     exact ⟨hx,(test x hx).mpr yes⟩
 
+-- A finite reference implementation. Deduplicate the observable keys
+-- before shuffling, then accept iff some *whole* row is a witness.
+section
+variable [Hashable α]
+
+def keys (rows : List (List Int)) (observe : List Int → α) :=
+  (Std.HashSet.ofList (rows.map observe)).toList
+
+def accepts (q : SignedText.Query) (rows : List (List Int)) (observe : List Int → α) (x : α) :=
+  rows.any fun row => observe row == x && decide (SignedText.Statement q row.toArray)
+
+theorem source {q rows} (ok : AnswerSupport.candidates q = some rows)
+    (observe : List Int → α) :
+    let xs := keys rows observe
+    let p := accepts q rows observe
+    (xs.filter p).Nodup ∧
+    (∀ x, x ∈ xs.filter p ↔ ∃ row, SignedText.Statement q row.toArray ∧ observe row = x) ∧
+    ∀ seen rest, (seen ++ rest).Perm (xs.filter p) →
+      ways xs p seen * factorial (xs.filter p).length =
+        factorial xs.length * factorial rest.length := by
+  have checked : AnswerSupport.enumerate q =
+      some (rows.filter fun row => decide (SignedText.Statement q row.toArray)) := by
+    simp [AnswerSupport.enumerate,ok]
+  apply projected checked observe
+  · exact Std.HashSet.distinct_toList.imp (by simp)
+  · intro row h
+    simpa [keys,Std.HashSet.mem_ofList] using List.mem_map_of_mem (f := observe)
+      (List.mem_filter.mp h).1
+  · intro x _
+    simp [accepts,List.mem_map]
+    grind
+
+end
+
+#print axioms source
 #print axioms permutations
 #print axioms size
 #print axioms prefix_count

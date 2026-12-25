@@ -58,9 +58,39 @@ with tempfile.TemporaryDirectory() as tmp:
     for options in (["--weight", "same=9"], ["--weight", "step=3", "--cold", "--adaptive"]):
         assert sorted(run(no, "--draw-answers", *options, draws)) == sorted(expected)
 
+    # The full box exceeds the budget. A repeated query variable and
+    # an explicit equality each leave one axis.
+    for ask, eq in (("X X", "lt y 256"), ("_ _", "not (ne y x)")):
+        src.write_text(f"p : nat -> nat -> type = x y => lt x 256 & {eq}. %query p {ask}.")
+        assert sorted(run(lean, "--answer-support", src)) == sorted(f"p {i} {i}" for i in range(256))
+
+    # The finite bound comes last. The pin contributes a signed shift
+    # and the sum reflects it. A second equation must still be checked.
+    dependent = ("p : int -> int -> nat -> int -> type = x y z k => "
+                 "not (ne (add x k) y) & not (ne (add y z) 63) & lt z 6")
+    for offset in (63, 64):
+        src.write_text(f"{dependent} & not (ne (add z y) {offset}). %query p _ _ _ (-7).")
+        expected = [f"p {70-i} {63-i} {i} (-7)" for i in range(6)]
+        assert sorted(compare(src)) == (sorted(expected) if offset == 63 else ["no_answer"])
+
+    # The signed endpoints lie on different members of one group.
+    src.write_text("p : int -> int -> type = x y => lt -2 x & lt -2 y & "
+                   "not (ne (add x y) 0). %query p _ _.")
+    assert sorted(run(lean, "--answer-support", src)) == sorted(["p (-1) 1", "p 0 0", "p 1 (-1)"])
+
+    # Reindex every use of a repeated argument, including bounds
+    # supplied only on its later occurrence or through a pin.
+    src.write_text("p : int -> int -> int -> type = x y z => lt -3 y & "
+                   "not (ne (sub z 4) y). %query p X X 3.")
+    assert compare(src) == ["p (-1) (-1) 3"]
+
     # A missing bound or excessive product is never evidence of emptiness.
+    # That includes unbounded components and an empty independent axis.
+    for guards in ("not (ne (add x y) 1)", "lt 0 x & lt x 1 & lt 0 y & lt y 100000000000"):
+        src.write_text(f"p : int -> int -> type = x y => {guards}. %query p _ _.")
+        run(lean, "--answer-support", src, reject=True)
     for guards in ("lt x 3", "lt 0 x & lt x 100000000000"):
         src.write_text(f"p : int -> type = x => {guards}. %query p _.")
         run(lean, "--answer-support", src, reject=True)
 
-print("Bounded scalar support: exact keys, aliases, mixed signs and private witnesses")
+print("Bounded scalar support: affine coordinates, exact keys and private witnesses")
