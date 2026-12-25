@@ -1306,14 +1306,18 @@ struct Incidence<'a, E> {
 }
 
 impl<'a, E> Incidence<'a, E> {
-    fn new(equations: impl Iterator<Item = &'a E>, mut ports: impl FnMut(&E) -> [Id; 3]) -> Self {
+    fn new(
+        equations: impl Iterator<Item = &'a E>,
+        ports: impl Fn(&E) -> &[Id],
+        mut slot: impl FnMut(Id) -> Id,
+    ) -> Self {
         let mut queue = Self {
             todo: vec![],
             readers: Default::default(),
         };
         for e in equations {
-            for id in ports(e) {
-                queue.readers.entry(id).or_default().push(e);
+            for &id in ports(e) {
+                queue.readers.entry(slot(id)).or_default().push(e);
             }
             queue.todo.push(e);
         }
@@ -1650,7 +1654,7 @@ impl State {
             // Keep every prior decoder choice, extending only paths
             // that used to suspend for lack of a finite window.
             match projection
-                .and_then(|joined| joined.product_choice(self, p, c.bounds, &c.equations))
+                .and_then(|joined| joined.arithmetic_choice(self, p, c.bounds, &c.equations))
             {
                 Ok(Some((id, values))) => Step::Enumerate(id, values, None),
                 Ok(None) => Step::Wait,

@@ -1,5 +1,7 @@
-//! Recover choices from multiplication only after ordinary windows
-//! and signed affine refinement have both failed.
+//! Recover choices only after ordinary windows and signed affine
+//! refinement have both failed. Start with inverse products, then
+//! admit shifted comparisons and finally the mixed system. Each
+//! expansion starts only if its predecessor had no finite choice.
 use super::super::{scalar_op, Goal, Incidence, RankedRuns};
 use super::*;
 
@@ -34,6 +36,8 @@ struct Product {
     // For a comparison x*y ⋈ t*x + b, the same relation holds
     // between x*(y-t) and b. The original equation remains active.
     shifted: Option<(bool, Box<Domain>)>,
+    // Other occurrences of the same signed product, in these coordinates.
+    common: Option<Box<Domain>>,
 }
 
 impl Product {
@@ -46,7 +50,7 @@ impl Product {
         let [a, b, z] = self.ports;
         let mut x = projection.operand(s, p, a)?;
         let mut y = projection.operand(s, p, b)?;
-        let out = if let Some((reflected, d)) = &self.shifted {
+        let mut out = if let Some((reflected, d)) = &self.shifted {
             y.shift(p, *reflected);
             d.as_ref().clone()
         } else {
@@ -59,7 +63,51 @@ impl Product {
                 z.domain
             }
         };
+        if let Some(d) = &self.common {
+            out.intersect_image(p, View::translation(zero()), d);
+        }
         Some((x, y, out))
+    }
+}
+
+struct Comparison<'a> {
+    ports: [Id; 2],
+    op: &'a str,
+}
+
+impl<'a> Comparison<'a> {
+    fn collect(s: &'a State) -> Vec<Self> {
+        let mut guards = vec![];
+        for job in &s.delayed {
+            let Goal::Run(i) = *job else { continue };
+            let Term::Call(name, args) = &s.heap[s.get(i)] else {
+                continue;
+            };
+            let [a, b] = args[..] else { continue };
+            let op = scalar_op(name);
+            if matches!(op, "<" | ">" | "<=" | ">=" | "!=") && s.free(a) && s.free(b) {
+                guards.push(Self {
+                    ports: [s.get(a), s.get(b)],
+                    op,
+                });
+            }
+        }
+        guards
+    }
+}
+
+enum Transfer<'a> {
+    Inverse(&'a Product),
+    Equation(&'a Equation),
+    Order(&'a Comparison<'a>),
+}
+impl Transfer<'_> {
+    fn ports(&self) -> &[Id] {
+        match self {
+            Self::Inverse(e) => &e.ports,
+            Self::Equation(e) => &e.ports,
+            Self::Order(e) => &e.ports,
+        }
     }
 }
 
@@ -88,20 +136,18 @@ impl Projection {
     // Compare f(r) with g(s). Applying f⁻¹ reverses a reflected
     // comparison. Collect bounds on r - σ*s, where f⁻¹ ∘ g has slope σ.
     // Looking up this difference by root pair avoids a Cartesian join.
-    fn comparison_products(&self, s: &State, p: &mut Pool, products: &mut Vec<Product>) {
+    fn comparison_products(
+        &self,
+        s: &State,
+        p: &mut Pool,
+        products: &mut Vec<Product>,
+        guards: &[Comparison<'_>],
+        sums: &[Equation],
+    ) {
         let mut differences = BTreeMap::<_, Domain>::new();
-        for job in &s.delayed {
-            let Goal::Run(i) = *job else { continue };
-            let Term::Call(name, args) = &s.heap[s.get(i)] else {
-                continue;
-            };
-            let [a, b] = args[..] else { continue };
-            let op = scalar_op(name);
-            if !matches!(op, "<" | ">" | "<=" | ">=" | "!=") || !s.free(a) || !s.free(b) {
-                continue;
-            }
-            let left = self.forest.find(p, s.get(a));
-            let right = self.forest.find(p, s.get(b));
+        for &Comparison { ports: [a, b], op } in guards {
+            let left = self.forest.find(p, a);
+            let right = self.forest.find(p, b);
             for ((r, f), (t, g), rev) in [(left, right, false), (right, left, true)] {
                 let relative = f.inverse(p).compose(p, g);
                 differences
@@ -110,10 +156,50 @@ impl Projection {
                     .compare(p, op, rev != f.reflected, relative.offset);
             }
         }
+        // A bounded third term in a+b=c is also a bound on a
+        // difference. Use c−a=b, c−b=a, and a−(−b)=c.
+        for e in sums.iter().filter(|e| e.op != Op::Mul) {
+            let mut ports = e.ports;
+            if e.op == Op::Sub {
+                ports.swap(0, 2);
+            }
+            let [Some(a), Some(b), Some(c)] = ports.map(|i| self.operand(s, p, i)) else {
+                continue;
+            };
+            let neg_b = View::reflection(zero()).compose(p, b.view);
+            for (left, right, rview, bound) in [
+                (&c, &a, a.view, &b.domain),
+                (&c, &b, b.view, &a.domain),
+                (&a, &b, neg_b, &c.domain),
+            ] {
+                if !s.free(left.id)
+                    || !s.free(right.id)
+                    || (!bound.bounded_below() && !bound.bounded_above() && bound.allows(p, zero()))
+                {
+                    continue;
+                }
+                let x = (left.root, left.view);
+                let y = (right.root, rview);
+                for ((r, f), (t, g), rev) in [(x, y, false), (y, x, true)] {
+                    let relative = f.inverse(p).compose(p, g);
+                    let move_by = View {
+                        reflected: rev != f.reflected,
+                        offset: relative.offset,
+                    };
+                    differences
+                        .entry((r, t, relative.reflected))
+                        .or_default()
+                        .intersect_image(p, move_by, bound);
+                }
+            }
+        }
         if differences.is_empty() {
             return;
         }
         for i in 0..products.len() {
+            if products[i].shifted.is_some() {
+                continue;
+            }
             let [x, y, z] = products[i].ports;
             if !s.free(z) {
                 continue;
@@ -149,6 +235,7 @@ impl Projection {
                     products.push(Product {
                         ports: [a, b, z],
                         shifted: Some((h.reflected, Box::new(out))),
+                        common: None,
                     });
                 }
                 if x == y {
@@ -158,9 +245,39 @@ impl Projection {
         }
     }
 
+    // f(r) = ±(r−f⁻¹(0)). Sorting the two (root,zero) pairs leaves
+    // only the product sign to transport between equivalent occurrences.
+    fn share_products(&self, s: &State, p: &mut Pool, products: &mut [Product]) {
+        let mut first = std::collections::HashMap::new();
+        for i in 0..products.len() {
+            let Some((x, y, d)) = products[i].read(self, s, p) else {
+                continue;
+            };
+            let a = (x.root, x.view.inverse(p).eval(p, zero()));
+            let b = (y.root, y.view.inverse(p).eval(p, zero()));
+            let key = if a.0 > b.0 || (a.0 == b.0 && p.less(b.1, a.1)) {
+                [b, a]
+            } else {
+                [a, b]
+            };
+            let sign = x.view.reflected != y.view.reflected;
+            let (j, orientation) = *first.entry(key).or_insert((i, sign));
+            if i != j {
+                let change = View {
+                    reflected: sign != orientation,
+                    offset: zero(),
+                };
+                products[j]
+                    .common
+                    .get_or_insert_with(Default::default)
+                    .intersect_image(p, change, &d);
+            }
+        }
+    }
+
     // Only a suspended frontier may acquire a new choice here. A wide
     // intermediate can still yield a short window on another input.
-    pub fn product_choice(
+    pub fn arithmetic_choice(
         mut self,
         s: &State,
         p: &mut Pool,
@@ -173,23 +290,32 @@ impl Projection {
             .map(|e| Product {
                 ports: e.ports,
                 shifted: None,
+                common: None,
             })
             .collect();
-        if products.is_empty() {
-            return Ok(None);
-        }
         for (id, d) in bounds {
             self.roots.entry(id).or_insert(d);
         }
-        if let Some(choice) = self.propagate(s, p, &products)? {
-            return Ok(Some(choice));
+        if !products.is_empty() {
+            if let Some(choice) = self.propagate(s, p, &products, &[], &[])? {
+                return Ok(Some(choice));
+            }
         }
-        let original = products.len();
-        self.comparison_products(s, p, &mut products);
-        if products.len() == original {
-            return Ok(None);
+        let guards = Comparison::collect(s);
+        if !products.is_empty() && !guards.is_empty() {
+            let original = products.len();
+            self.comparison_products(s, p, &mut products, &guards, &[]);
+            if products.len() != original {
+                if let Some(choice) = self.propagate(s, p, &products, &[], &[])? {
+                    return Ok(Some(choice));
+                }
+            }
         }
-        self.propagate(s, p, &products)
+        if !products.is_empty() {
+            self.comparison_products(s, p, &mut products, &[], equations);
+            self.share_products(s, p, &mut products);
+        }
+        self.propagate(s, p, &products, equations, &guards)
     }
 
     fn propagate(
@@ -197,46 +323,114 @@ impl Projection {
         s: &State,
         p: &mut Pool,
         products: &[Product],
+        equations: &[Equation],
+        guards: &[Comparison<'_>],
     ) -> Result<Option<(Id, Candidates)>, ()> {
-        let mut queue = Incidence::new(products.iter(), |e| {
-            e.ports.map(|id| self.forest.find(p, id).0)
-        });
+        let rules: Vec<_> = products
+            .iter()
+            .map(Transfer::Inverse)
+            .chain(equations.iter().map(Transfer::Equation))
+            .chain(guards.iter().map(Transfer::Order))
+            .collect();
+        let mut queue = Incidence::new(rules.iter(), |e| e.ports(), |id| self.forest.find(p, id).0);
         let mut candidates = std::collections::BTreeSet::new();
-        while let Some(e) = queue.todo.pop() {
-            let Some((x, y, out)) = e.read(self, s, p) else {
-                continue;
+        // Only the forward pass can grow an endpoint by repeatedly
+        // multiplying inferred values. Preserve all original bounds.
+        let limit = (!equations.is_empty() || !guards.is_empty()).then(|| {
+            let values =
+                s.heap
+                    .iter()
+                    .filter_map(|t| if let Term::Num(n) = t { Some(*n) } else { None });
+            Domain::limb_limit(p, values, self.roots.values())
+        });
+        let mut hints = Vec::with_capacity(3);
+        while let Some(rule) = queue.todo.pop() {
+            let mut record = |a: &Operand, hint: Domain| {
+                if s.free(a.id) {
+                    hints.push((a.id, a.root, a.view, hint));
+                }
             };
-            for (a, b) in [(&x, &y), (&y, &x)] {
-                if !s.free(a.id) {
-                    continue;
+            match rule {
+                Transfer::Order(g) => {
+                    let [Some(a), Some(b)] = g.ports.map(|id| self.operand(s, p, id)) else {
+                        continue;
+                    };
+                    let [left, right] = Domain::exchange(p, g.op, &a.domain, &b.domain);
+                    record(&a, left);
+                    record(&b, right);
                 }
-                let inv = a.view.inverse(p);
-                let mut hint = Domain::default();
-                if a.root == b.root {
-                    let relative = b.view.compose(p, inv);
-                    if let Some((target, _)) = out.endpoints().filter(|(lo, hi)| lo == hi) {
-                        return Ok(Some((a.id, relative.product_roots(p, &a.domain, target))));
+                Transfer::Equation(eq) => {
+                    let mut ids = eq.ports;
+                    if eq.op == Op::Sub {
+                        ids.swap(0, 2);
                     }
-                    hint.quadratic(p, &out, relative)?;
-                } else {
-                    hint.factor(p, &out, &b.domain)?;
+                    let [Some(a), Some(b), Some(z)] = ids.map(|id| self.operand(s, p, id)) else {
+                        continue;
+                    };
+                    if eq.op == Op::Mul {
+                        let relative = (a.root == b.root).then(|| {
+                            let inv = a.view.inverse(p);
+                            b.view.compose(p, inv)
+                        });
+                        record(&z, Domain::product(p, &a.domain, &b.domain, relative));
+                    } else {
+                        let [left, right, out] =
+                            Domain::addition(p, &a.domain, &b.domain, &z.domain);
+                        record(&a, left);
+                        record(&b, right);
+                        record(&z, out);
+                    }
                 }
-                if !out.allows(p, zero()) && a.domain.allows(p, zero()) {
-                    hint.exclude(&[zero()]);
+                Transfer::Inverse(e) => {
+                    let Some((x, y, out)) = e.read(self, s, p) else {
+                        continue;
+                    };
+                    if out.empty(p) {
+                        return Err(());
+                    }
+                    for (a, b) in [(&x, &y), (&y, &x)] {
+                        if !s.free(a.id) {
+                            continue;
+                        }
+                        let mut hint = Domain::default();
+                        if a.root == b.root {
+                            let inv = a.view.inverse(p);
+                            let relative = b.view.compose(p, inv);
+                            if let Some((target, _)) = out.endpoints().filter(|(lo, hi)| lo == hi) {
+                                return Ok(Some((
+                                    a.id,
+                                    relative.product_roots(p, &a.domain, target),
+                                )));
+                            }
+                            hint.quadratic(p, &out, relative)?;
+                        } else {
+                            hint.factor(p, &out, &b.domain)?;
+                        }
+                        if !out.allows(p, zero()) && a.domain.allows(p, zero()) {
+                            hint.exclude(&[zero()]);
+                        }
+                        record(a, hint);
+                        if a.root == b.root {
+                            break;
+                        }
+                    }
                 }
-                let d = self.roots.entry(a.root).or_default();
+            }
+            for (id, root, view, mut hint) in hints.drain(..) {
+                if let Some(n) = limit {
+                    hint.limit(p, n);
+                }
+                let d = self.roots.entry(root).or_default();
                 let before = d.progress(p);
+                let inv = view.inverse(p);
                 d.intersect_image(p, inv, &hint);
                 if d.empty(p) {
                     return Err(());
                 }
                 if before != d.progress(p) {
-                    queue.wake(a.root);
+                    queue.wake(root);
                 }
-                candidates.insert(a.id);
-                if a.root == b.root {
-                    break;
-                }
+                candidates.insert(id);
             }
         }
         let mut best = None;

@@ -269,6 +269,20 @@ theorem View.square_iff (f : View) (x z : Int) :
       (2*x - f.inverse.eval 0)*(2*x - f.inverse.eval 0) = f.discriminant z := by
   cases h : f.reflected <;> simp [discriminant,eval,inverse,h] <;> grind
 
+-- A shared root gives a one-sided product bound even if neither
+-- input has a finite endpoint. It can bound a sum of such products.
+theorem View.product_bound (f : View) (x : Int) :
+    let u := f.inverse.eval 0
+    let cap := (u*u)/4
+    if f.reflected then x*f.eval x ≤ cap else -cap ≤ x*f.eval x := by
+  have eq := (f.square_iff x (x*f.eval x)).mp rfl
+  have h : 0 ≤ f.discriminant (x*f.eval x) := by
+    rw [← eq,← Int.natAbs_mul_self]
+    omega
+  cases hf : f.reflected <;> simp [discriminant,hf] at h ⊢ <;> omega
+
+#print axioms View.product_bound
+
 theorem View.roots_iff (f : View) (x z d : Int) (hd : f.discriminant z = d*d) :
     x * f.eval x = z ↔
       2*x = f.inverse.eval 0 - d ∨ 2*x = f.inverse.eval 0 + d := by

@@ -1048,6 +1048,25 @@ in the original coordinate. The window limit applies to their total
 size. A rank selects its run by cumulative count, then adds the
 offset within that run.
 
+If these bounds still leave the search suspended, a final
+[interval pass](src/integer_domain/arithmetic.rs) combines sums,
+differences, products and order comparisons. For `X² + Y² < 10`,
+each square has lower bound zero. The sum then gives each square
+upper bound 9. Search recovers 29 ordered pairs, or seven keys if
+only the sum is displayed. The [extremum law](formal/AffineView.lean)
+also applies to translated or reflected factors sharing a coordinate.
+Two products with the same [roots and zeros](formal/ProductBounds.lean)
+share their bounds up to sign, even when their operands occur in
+opposite orders.
+
+Each representative wakes its incident equations when an endpoint,
+sign or zero exclusion first becomes known. Narrower endpoints are
+retained without requiring propagation to a numerical fixed point.
+To bound growth along repeated squarings, the forward pass discards
+an inferred endpoint wider than twice the largest initial magnitude
+in limbs, allowing at least a pair of inline words. Original bounds
+remain exact. Missing information can leave the branch unresolved.
+
 All choices use original coordinates. Existing decoder choices retain
 their order, and the original equations and guards still check each
 assignment. A missing or excessively wide window can still leave a

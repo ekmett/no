@@ -1,6 +1,9 @@
 //! Closed integer intervals with holes. Intersect constraints at the
 //! representative, regardless of whether a value fits in a machine word.
 //! Only the width of a finite search window needs to fit in an index.
+#[path = "integer_domain/arithmetic.rs"]
+mod arithmetic;
+
 use super::{
     affine::{negate, View},
     one, zero, Pool, RankedRuns, Word,
@@ -381,7 +384,7 @@ mod tests {
     // Each satisfying assignment survives inversion, including when a
     // bound is absent, crosses zero or excludes zero in its interior.
     #[test]
-    fn inverse_product_preserves_every_witness() {
+    fn product_bounds_preserve_every_witness() {
         let p = &mut Pool::new();
         let mut endpoints = vec![None];
         endpoints.extend((-2..=2).map(|x| Some(p.integer(&x.to_string()))));
@@ -408,7 +411,11 @@ mod tests {
             for sibling in &domains {
                 let mut d = Domain::default();
                 let ok = d.factor(p, out, sibling).is_ok();
+                let image = Domain::product(p, out, sibling, None);
                 for &[x, y, z] in &witnesses {
+                    if out.allows(p, x) && sibling.allows(p, y) {
+                        assert!(image.allows(p, z));
+                    }
                     if sibling.allows(p, y) && out.allows(p, z) {
                         assert!(ok && d.allows(p, x));
                     }

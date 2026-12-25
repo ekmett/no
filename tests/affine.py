@@ -244,6 +244,32 @@ with tempfile.TemporaryDirectory() as tmp:
                              if 1 < x*(y-1) < 5))
     check(src, expected)
     check(src, expected, "--draw-answers")
+    # Reverse the second product and encode one comparison as a
+    # difference. Both observations constrain the same shifted value.
+    for guard in ("lt (int_add x 1) (int_mul x y) & lt (int_mul y x) (int_add x 5)",
+                  "lt 1 (sub (int_mul x y) x) & lt (-5) (sub x (int_mul y x))"):
+        check(f"p : int -> int -> type = x y => {guard}. %query all p _ _.", expected)
+    # Lower endpoints of a pair of squares bound either operand
+    # through their sum, even when only the sum is displayed.
+    pairs = [(x,y) for x,y in product(range(-3,4),repeat=2) if x*x+y*y<10]
+    for a,b in (("x","y"), ("y","x")):
+        condition=f"lt (int_add (int_mul {a} {a}) (int_mul {b} {b})) 10"
+        check(f"p : int -> int -> type = x y => {condition}. %query all p _ _.",
+              answers("p", pairs))
+    sums = [x*x+y*y for x,y in pairs]
+    hidden = """p : int -> type = z => lt z 10.
+                 %query all p (int_add (int_mul X X) (int_mul Y Y))."""
+    check(hidden, answers("p", ((z,) for z in sums)))
+    check(hidden, answers("p", ((z,) for z in set(sums))), "--draw-answers")
+    assert sorted(row.split(") ",1)[1] for row in run(hidden,"--draw")) == answers(
+        "p", ((z,) for z in sums))
+    # Strict and non-strict inequalities move opposite endpoints.
+    for origin in (-2**270,0,2**270):
+        chain=f"""p : int -> int -> int -> type = x y z =>
+                    lt y z & lt z {origin+3} & not (lt y x) & lt {origin-3} x.
+                    %query all p _ _ _."""
+        check(chain, answers("p", ((x,y,z) for x,y,z in product(range(origin-2,origin+3),repeat=3)
+                                   if x<=y<z)))
     # The large intermediate product exceeds a search window. Its
     # endpoints still constrain the preceding scale.
     k = 2**270+3
