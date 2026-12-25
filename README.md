@@ -2,96 +2,21 @@
 
 *We must no. We will no.*
 
-No is a language for writing relations and checking proofs. Its solver
-searches for witnesses, including first-class refutations. Its quantitative
-logical framework (LF) checks proof terms and tracks how often each bound
-variable is used.
+No is a language for writing relations and checking proofs. Describe
+what counts as a solution, leave an argument blank and ask No to find
+a value that fits. You can save the proof and check it independently.
 
-The [research goal](RESEARCH.md) is to produce a STARK-style proof of
-the checked judgment from a shared automatic differentiation (AD) tape.
-How little of the computation must the prover turn into a table? The
-arithmetic prover replays affine definitions and commits rows only for
-the remaining equations. The same tape runs backward to open the
-columns. A [compact opening](PROOFS.md#compact-integer-openings) can
-omit fresh sums and products in transit. The verifier recovers every
-integer, and products of two witness values keep their proof rows.
-
-```
-square : nat -> nat -> type.
-sq : pi (0 x : nat). square x (mul x x).
-twelve = sq 12.
-%check twelve : square 12 144.
-%query square _ 144.
-```
+No's quantitative type system checks how often each bound variable is
+used. Refutations are first-class terms. The [research goal](RESEARCH.md)
+is to build STARK proofs of checked judgments from a shared automatic
+differentiation (AD) tape.
 
 ## Start here
 
-Run `./demo.sh` from the checkout with Cargo, stable Rust and Bash.
-It builds `no`, checks its proof terms with `no-check`, and uses
-`no-replay` to compare [expanded and residual traces](PROOFS.md#affine-tape-experiment)
-for the same integer commitment. A 254-bit prime is selected after
-freezing each record. This experiment discloses the witness.
-The demo prints the location of its outputs. To use an existing Rattle
-build, set `NO=bazel-bin/no NO_CHECK=bazel-bin/no_check`.
+### Build
 
-With Lean 4.24.0, add the triangle's source check and follow two different
-LF judgments through the AD tape.
-
-```sh
-(cd formal && lake build no-lean)
-NO_LEAN=formal/.lake/build/bin/no-lean ./demo.sh
-```
-
-**[Exchange](examples/exchange.no) proves inhabitation.** The
-[source alone](BACKEND.md#linear-applications-from-the-source-alone)
-determines the plan. A function takes two arguments of the same type.
-Either order works if both inputs are used exactly once. The compact
-opening reveals the order and supplies four values. Lean checks two
-factorizations and one sum. [Route](examples/route.no) adds indexed
-types and two additive arms. Each arm orders three inputs independently,
-giving 36 choices under one source plan.
-
-**[Transpose](examples/transpose.no) checks one specific term.**
-The source and `transpose.dag` together determine the plan.
-`no-check` and Lean verify 128 [seven-field events](BACKEND.md#fixed-width-events).
-The compact opening supplies 38 of 41 values. Lean checks all 61
-equations against the same graph and source with either opening.
-This establishes the [indexed type and linear usage](BACKEND.md#erased-motives).
-For a graph that projects to the specified fold, [the Lean theorem](formal/VectorLaw.lean)
-derives [element order](LF.md#element-order-in-transpose) from that same
-link under the five operations’ list laws. It needs no separate event trace.
-
-The [research program](RESEARCH.md) explains how these pieces connect,
-which tradeoffs remain open and how to test them. The [proof guide](PROOFS.md)
-specifies the statements established by each command. The proof systems
-are experimental and expose witness information. Use public examples.
-
-## Repository map
-
-| Entry point | Responsibility |
-| --- | --- |
-| [`no`](src/main.rs) | Elaborate source, discover witnesses and export LF evidence or arithmetic plans. |
-| [`no-check`](src/verify.rs) | Replay supplied evidence with the same [`no_core`](src/core/lib.rs) library and [exact arithmetic](numbers/src/lib.rs) as `no`, without linking search. |
-| [`no_runtime`](runtime/src/lib.rs) | Compile [open expressions and resume their execution](LF.md#running-a-native-session) from Rust with optional callback observation. |
-| [`no-lean`](formal/CheckRecord.lean) | Independently check the [formalized fragments](formal/README.md) and their links to the source judgment. |
-| [`no-replay`](proof/src/replay.rs) | Use [`no_proof`](proof/src/lib.rs) to check bounded records and produce or verify late-prime proofs. |
-| [`no-proof`](proof/src/main.rs) | Run the optional fixed-field comparison backend. |
-
-## Requirements
-
-Choose either Cargo or Rattle to build No.
-
-| Build | Requirements |
-| --- | --- |
-| Cargo | Stable Rust with Cargo on macOS or Linux |
-| Rattle | x86-64 Linux, [Rattle](https://github.com/anthropics/rattle) and its toolchain, Bazelisk installed as `bazel` |
-| Tests | Python 3.10 or later and either build |
-| Late-field replay | Cargo and the dependencies in [proof/Cargo.lock](proof/Cargo.lock) |
-| Optional fixed-field comparisons | Bash, Cargo, Winterfell 0.13.1 and the dependencies in [proof/Cargo.lock](proof/Cargo.lock) |
-
-## Build
-
-With Cargo, run the following from the repository root.
+From the repository root on macOS or Linux, use stable Rust and Cargo.
+For a Linux build with Bazel, see [Rattle](#build-with-rattle).
 
 ```sh
 cargo build --release --locked
@@ -99,8 +24,100 @@ no=target/release/no
 check=target/release/no-check
 ```
 
-For Rattle, link the checkout once at `.rattle`. The tested revision is
-[`3237c149`](https://github.com/anthropics/rattle/commit/3237c1496bb7566637d2bacf51c67d8c984d4e56).
+### Run
+
+What number has a square of 144? Save this program as `square.no`.
+
+```
+square : nat -> nat -> type.
+sq : pi (0 x : nat). square x (mul x x).
+%query square _ 144.
+```
+
+The rule `sq` says that for any natural number `x`, its square is
+`x * x`. The `0` marks `x` as an [erased parameter](LF.md#terms-types-and-quantities).
+The query puts `_` where the unknown goes.
+
+```sh
+"$no" square.no
+```
+
+No prints `square 12 144`. You can also run the relation forward with
+`%query square 12 _.` or try `%query square _ 145.` to see `no_answer`.
+
+To save and check the proof for the original query, run
+
+```sh
+"$no" --proof square.no > square.proof
+"$check" --verify-proof square.proof square.no
+```
+
+The proof in `square.proof` applies your rule to 12.
+
+```
+%check (sq 12) : (square 12 144).
+```
+
+The standalone checker `no-check` shares No's [logical framework (LF)
+kernel](src/core/lf.rs) and checks the proof without running the solver.
+
+### Proofs
+
+Run `./demo.sh` with Bash and Cargo to try larger examples. It builds
+the tools, checks the proofs and prints the directory where it saved
+them. **Use public data.** The experimental proof systems reveal witness
+information.
+
+With Lean 4.24.0 installed, you can also run the independent checker.
+
+```sh
+(cd formal && lake build no-lean)
+NO_LEAN=formal/.lake/build/bin/no-lean ./demo.sh
+```
+
+The Lean demo illustrates two different claims.
+
+- [Exchange](examples/exchange.no) asks whether **some program** can
+  apply a function to two arguments, using each exactly once. The
+  source alone determines the proof plan. Either order works, and the
+  witness reveals which one No chose.
+- [Transpose](examples/transpose.no) checks **the program No found**.
+  The plan depends on its expression graph. Lean checks that the result
+  type exchanges the row and column dimensions and that the program
+  uses its input matrix exactly once. Proving [element order](LF.md#element-order-in-transpose)
+  also requires the recognized fold and the laws of the vector operations.
+
+The arithmetic prover `no-replay` can replay sums from the AD tape,
+leaving fewer rows in the proof table. It runs the tape backward to
+compute the column openings. The [proof guide](PROOFS.md) explains
+what each verifier checks.
+
+## Independent verification
+
+You can supply your own solution. The [triangle query](examples/pythagoras.no)
+asks for a right triangle with hypotenuse 25. After building `no-lean`
+above, give it the sides 7, 24 and 25. Lean reconstructs the arithmetic,
+checks the query and writes a certificate for `no-check`.
+
+```sh
+d=$(mktemp -d)
+lean=formal/.lake/build/bin/no-lean
+src=examples/pythagoras.no
+"$no" --air 16 "$src" > "$d/plan"
+echo '$values 7 24 25' > "$d/sides"
+"$lean" --relation-values "$src" "$d/plan" "$d/sides" > "$d/record"
+"$lean" --relation "$src" "$d/plan" "$d/record" > "$d/answer"
+"$check" --verify-proof "$d/answer" "$src"
+```
+
+The [source checker](formal/README.md#checking-a-source-relation) also
+handles queries where [different inputs give the same answer](PROOFS.md#two-witnesses-for-one-displayed-answer).
+
+## Build with Rattle
+
+On x86-64 Linux, install [Rattle](https://github.com/anthropics/rattle)
+and its toolchain, with Bazelisk available as `bazel`. Link the Rattle
+checkout once, then use these paths for the examples above.
 
 ```sh
 ln -s /absolute/path/to/rattle .rattle
@@ -109,176 +126,34 @@ no=bazel-bin/no
 check=bazel-bin/no_check
 ```
 
-Cargo builds the session library as a workspace member. The standalone
-Rattle target is `//runtime:no_runtime`. Its only project dependency is
-`no_numbers`. The front end uses the session library only in tests.
-
-## Run
-
-```sh
-"$no" examples/data.no
-"$no" examples/induction.no
-"$no" examples/imports.no
-"$no" examples/inline.no
-"$no" --draw --adaptive --trace-draws examples/bits.no
-"$no" --proof examples/list-sudoku.no
-"$no" examples/linear.no
-"$no" examples/implicit.no
-"$no" examples/transpose.no
-"$no" examples/contra.no
-"$no" examples/reflection.no
-"$no" examples/refute.no
-"$no" --proof examples/sudoku.no
-"$no" --certify examples/compiler.no examples/certify.no
-```
-
-The last command checks the [stack compiler](LF.md#compiler-experiment)
-on two closed trees and one tree with variable reads. It prints replayable
-LF claims about the emitted code, the result and the order of those reads.
-
-Run the [Rust session example](runtime/examples/resume.rs) to see the
-same shared expression pause on its second read and resume to 21 with
-both the lazy compiler and a materialized program.
-
-```sh
-cargo run --release --locked -p no_runtime --example resume
-```
-
-- [Three Sudoku derivations](RELATIONS.md#sudoku-three-ways) use lists, scalars and length-indexed vectors.
-- [Relational programs](RELATIONS.md) covers executable signatures, queries, arithmetic and sharing.
-- [Runtime specialization](JIT.md) explains how the Sudoku example gets permutation propagation.
-- [The structural compiler proof](examples/induction.no) uses the generated induction rule to lift compilation through equality of observations.
-- [Behavioral quotients](LF.md#refinement-and-behavioral-quotients) includes a checked compiler law for all linear continuations.
-- [Data and case analysis](LF.md#data-declarations-and-case-analysis) shows generated eliminators for recursive and indexed families.
-- [Language semantics](TWELF.md) gives executable typing, evaluation and preservation judgments for ordinary and linear lambda calculi.
-- [Quantitative LF](LF.md) covers implicit arguments, term synthesis, usage annotations and refutations.
-
-## Editor integration
-
-Run `no --lsp` over stdio for `.no` files. The [editor guide](EDITOR.md)
-covers setup, checked code actions, navigation, formatting and protocol
-tests. Try a quick fix on `identity : nat -o nat = _.` to synthesize a body.
+Use `NO="$no" NO_CHECK="$check" ./demo.sh` to run the demo with this
+pair. Cargo still builds the arithmetic replay tool.
 
 ## Test
 
-[CI](.github/workflows/check.yml) checks code changes on pushes and pull requests.
-These runs check every Lean specification with warnings fatal and compile the
-generated C for `no-lean` with `-O0` to save build time. Lake can reuse
-verified modules when their source, options and dependencies match.
-Nightly and manual runs rebuild from source, audit the Lean axioms and
-exercise the comparison backend. Only a successful full Lean job on `main`
-can publish a module snapshot for later pushes and pull requests.
-The snapshot key covers the platform, toolchain, dependency manifest,
-Lean sources, Lake configuration and audit script. A full run with an
-existing key still builds from source and skips publication. When the
-exact key is missing, pushes and pull requests try the latest compatible
-snapshot.
-Local and full builds keep Lake's default optimization.
-The Rattle build and GPU benchmarks run separately.
-The [consistency suite](tests/consistency.py)
-includes the full Hurkens regression and bounded attempts to construct `void`.
+The test suite uses Python 3.10 or later and either build.
 
 ```sh
 ./test.sh "$no" "$check"
-cargo build --release --locked --manifest-path proof/Cargo.toml
-cargo test --release --locked --manifest-path proof/Cargo.toml --test roundtrip
-python3 tests/late.py "$no" proof/target/release/no-replay
-# Optional fixed-field comparisons
-cargo build --release --locked --manifest-path proof/Cargo.toml --features comparison
-./test.sh "$no" "$check" proof/target/release/no-proof
 ```
 
-## Independent verification
+For the arithmetic backend, run
+`cargo build --release --locked --manifest-path proof/Cargo.toml`.
+Run `./demo.sh --comparison` to include the optional fixed-field proofs.
 
-The standalone Rust checker `no-check` shares the
-[LF kernel](src/core/lf.rs), parser and elaborator with `no`.
-It builds separately from the solver with `cargo build --release --locked --bin no-check`.
-Use the pair from [Build](#build) to replay an [LF certificate](PROOFS.md#replaying-a-synthesis-result).
+## Explore
 
-```sh
-d=$(mktemp -d)
-"$no" --proof examples/transpose.no > "$d/transpose.proof"
-"$check" --verify-proof "$d/transpose.proof" examples/transpose.no
-```
-
-The replay and consistency suites in `./test.sh` compare both tools on
-the same supplied evidence. Without arguments the runner uses the Rattle pair.
-
-To supply a triangle directly, give the
-[Lean checker](formal/README.md#checking-a-source-relation) all three
-side lengths. It reconstructs the intermediate values of the bounded
-plan and checks the result against the source query.
-
-```sh
-(cd formal && lake build no-lean)
-d=$(mktemp -d)
-"$no" --air 256 examples/pythagoras.no > "$d/plan"
-echo '$values 7 24 25' > "$d/triangle"
-formal/.lake/build/bin/no-lean --relation-values examples/pythagoras.no "$d/plan" "$d/triangle" > "$d/record"
-formal/.lake/build/bin/no-lean --relation examples/pythagoras.no "$d/plan" "$d/record" > "$d/answer"
-"$check" --verify-proof "$d/answer" examples/pythagoras.no
-```
-
-The [natural source reader](formal/README.md#checking-a-source-relation)
-accepts one scalar definition and query. For a plan supplied independently,
-`no-lean PLAN RECORD` checks the decoded constraints alone.
-
-To compare [ordinary search and a ranked draw](PROOFS.md#two-roots-one-plan),
-use two independent signed variables. Lean enumerates the 15 distinct
-answers, then links each chosen witness and its original arithmetic
-inputs to the same plan. A prover that retains the AD tape reports
-how many inputs it parses and how many exact gate checks it reuses.
-Each proof must match a fresh direct evaluation byte for byte.
-
-For a direct [core check](formal/README.md#explicit-lf-graphs) of a
-closed LF declaration, run
-
-```sh
-"$no" --core contradict examples/units.no > "$d/contradict.core"
-formal/.lake/build/bin/no-lean --core "$d/contradict.core"
-```
-
-To [link a ground declaration](formal/README.md#linking-a-particular-arithmetic-derivation)
-to the Pythagorean example above, use the same plan and record.
-
-```sh
-sed '/^%query/,$d' examples/pythagoras.no > "$d/answer.no"
-echo 'result : triple 7 24 25 = decide.' >> "$d/answer.no"
-"$no" --core result "$d/answer.no" > "$d/answer.core"
-formal/.lake/build/bin/no-lean --link-relation "$d/answer.core" examples/pythagoras.no "$d/plan" "$d/record"
-```
-
-The same executable also checks [postfix proof bodies](formal/README.md#executable-term-checker)
-exported from the simple linear and additive fragment, and [bounded
-counterexamples](formal/README.md#natural-quantification) directly from a
-single natural `%find` query.
-
-## Checked specifications
-
-[Lean specifications](formal/README.md) cover [eliminator result sorts](LF.md#eliminator-result-sorts),
-[consistency of the propositional fragment](formal/Core.lean), replay, combining tiles
-and the column-link identity. They use Lean 4.24.0 and its standard library.
-
-## Proofs
-
-The [affine tape experiment](PROOFS.md#affine-tape-experiment) follows
-independently supplied and solver-generated answers through LF replay,
-Lean checking and the late-prime prover. For each trace layout,
-the tape and an independent evaluation of the columns must agree
-on every proof byte.
-
-See [what the verifier checks](PROOFS.md) for LF certificates and STARKs
-for bounded arithmetic, application trees and short searches. The Sudoku
-example separates [checking one grid](PROOFS.md#checking-a-sudoku-grid)
-from [proving uniqueness](PROOFS.md#positive-uniqueness-and-constructive-rivals).
-The [backend design](BACKEND.md), [late-prime soundness](SOUNDNESS.md)
-and [benchmarks](PERFORMANCE.md) cover the remaining research questions.
-
-## Optional fixed-field comparisons
-
-Run `./demo.sh --comparison` to add the Winterfell proof of additive
-inhabitation and the linked arithmetic tiles. These comparison proofs
-use Goldilocks independently of the sampled replay prime.
+- [Search in No](RELATIONS.md) introduces queries, arithmetic and
+  [Sudoku](RELATIONS.md#sudoku-three-ways).
+- [Quantitative LF](LF.md) covers dependent types and program synthesis.
+  [Language semantics](TWELF.md) shows how to write typing and evaluation
+  rules.
+- [Rust sessions](LF.md#running-a-native-session) cover pausing and
+  resuming a computation. Run `cargo run --release --locked -p no_runtime --example resume`.
+- [Editor setup](EDITOR.md) shows how to use `no --lsp` with `.no` files.
+- [Lean specifications](formal/README.md) describe the checked
+  fragments. See the [backend design](BACKEND.md) and
+  [benchmarks](PERFORMANCE.md) for implementation details.
 
 ## Acknowledgments
 
