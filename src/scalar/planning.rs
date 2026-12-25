@@ -61,9 +61,10 @@ fn close(
         p,
         None,
         &(0..graph.factors.len()).collect::<Vec<_>>(),
+        false,
         budget,
     )?;
-    for (i, _) in trace {
+    for (i, _) in trace.steps {
         work.deductions += 1;
         step(graph.factors[i].relation, p, &mut checked, budget)?;
     }

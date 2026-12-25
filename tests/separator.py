@@ -101,9 +101,9 @@ def tiled(pitch, width, shift, holes, *, origin=0, reverse=False):
     return b, m, e
 
 
-def batch(text, *, cut=2, cold=False, reject=False):
+def batch(text, *, cut=2, cold=False, reject=False, bits=16):
     cases.write_text(text)
-    return run(no, "--separator", "16", str(cut), *(["--cold"] if cold else []),
+    return run(no, "--separator", str(bits), str(cut), *(["--cold"] if cold else []),
                "--cases", cases, source, reject=reject)
 
 
@@ -247,6 +247,48 @@ with tempfile.TemporaryDirectory() as tmp:
     assert cached[0]["exclusions"] == cached[1]["exclusions"] == len(support)
     assert cached[1]["split_reuses"] > 0
 
+    # Reject a disconnected contradiction without stepping across the
+    # entire word range. Both manual and planned searches must finish.
+    source.write_text("""
+        %rule p : between 0 15 S -> between 0 15 X -> between 0 15 Y -> S=X+Y ->
+                  between 0 15 I -> between 0 15 J -> S=I+J -> U=U+1 -> join S.
+        %query join _.
+    """)
+    for cut, bits in [(1, 32), (1, 512), ("auto", 512)]:
+        rows, _ = separate(cut, bits=bits, options=("--steps", "2000"))
+        assert not rows
+
+    # The return path cancels even a multiword translation or reflection.
+    # Strictness is the difference between a negative cycle and equality.
+    n = 2**300+19
+    for path, left, right in [(f"B={n}-A", "A+B", n),
+                              (f"B=A+{n} -> C=B-1", "C", f"A+{n-1}")]:
+        for op, expected in [("<", 0), ("<=", 3)]:
+            source.write_text(f"""
+                %rule q : between 0 2 I -> S=I -> between 0 2 J -> S=J ->
+                          A=S -> {path} -> {left} {op} {right} -> join S.
+                %query join _.
+            """)
+            rows, report = separate(1, bits=512, options=("--steps", "10000"))
+            assert len(rows) == expected
+            assert bool(report["cycles"]) == (expected == 0)
+
+    # Only K is needed for the contradiction. Dropping that pin lets
+    # the equation choose zero, leaving the unrelated disequality live.
+    source.write_text("""
+        %rule r : U=S -> U=U+K -> U!=H -> between 0 2 Y -> S=Y -> test S K H.
+        %query test _ _ _.
+    """)
+    edits = f"2=1 3=4\n2=1 3=5\n2=0 3=0\n2={n} 3=0\n3=5\n"
+    charges = []
+    for cold in (True, False):
+        run_cases = batch(edits, cut=1, bits=512, cold=cold)
+        reports = [stats(line) for line in run_cases.stderr.splitlines()]
+        assert [r["witnesses"] for r in reports] == [0, 0, 2, 0, 3]
+        assert reports[1]["cycles"]
+        charges.append(reports[1]["cycle_steps"])
+    assert charges[1] < charges[0]
+
     # Contradicting a shared literal on the left must not poison the
     # cached explanation on the right when the pin subsequently changes.
     source.write_text("""
@@ -317,3 +359,30 @@ with tempfile.TemporaryDirectory() as tmp:
         %query possible _.
     """)
     batch("1=1\n1=0\n", cut="auto", reject=True)
+
+    # A fixed reflection may have a unique integral fixed point. It
+    # cannot be refuted solely by returning to the opposite signed view.
+    source.write_text("""
+        %rule t : between 0 8 I -> S=I -> between 0 8 J -> S=J ->
+                  S=K-S -> midpoint S K.
+        %query midpoint _ _.
+    """)
+    edits = "".join(f"2={k}\n" for k in range(18))
+    trial = batch(edits, cut=1, bits=512)
+    reports = [stats(line) for line in trial.stderr.splitlines()]
+    assert [r["witnesses"] for r in reports] == [1, 0]*9
+
+    # Equal pins retain their separate dependencies. Changing either
+    # invalidates the corresponding explanation. Repeating a source
+    # coordinate instead identifies both ports before planning.
+    body = """%rule t : between 0 3 I -> S=I -> between 0 3 J -> S=J ->
+                       S+K=V -> S+H=V -> shift S K H."""
+    source.write_text(body+" %query shift _ _ _.")
+    edits = "2=5 3=5\n2=4 3=5\n2=4 3=4\n2=5 3=4\n2=5 3=5\n"
+    for cold in (True, False):
+        trial = batch(edits, cut=1, bits=512, cold=cold)
+        reports = [stats(line) for line in trial.stderr.splitlines()]
+        assert [r["witnesses"] for r in reports] == [4, 0, 4, 0, 4]
+    source.write_text(body+" %query shift _ A A.")
+    trial = batch("2=5\n3=5\n", cut=1, bits=512)
+    assert [stats(line)["witnesses"] for line in trial.stderr.splitlines()] == [4, 4]

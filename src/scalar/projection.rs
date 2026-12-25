@@ -6,6 +6,9 @@ use super::*;
 use crate::number::one;
 use std::collections::VecDeque;
 
+#[path = "difference.rs"]
+mod difference;
+
 #[cfg(all(test, feature = "bench"))]
 #[path = "planning.rs"]
 mod planning;
@@ -212,7 +215,7 @@ fn step(
             narrow(x, old[1].clone(), p);
             narrow(y, old[0].clone(), p);
         }
-        Relation::Different(_, [x, y]) if x == y => {
+        Relation::Different(_, [x, y]) | Relation::Less(_, [x, y]) if x == y => {
             state[x] = Cover::interval(p, Span(one(), zero()));
         }
         Relation::Different(_, [x, y]) => {
@@ -275,13 +278,15 @@ pub(super) struct Work {
     irrelevant: usize,
     split_reuses: usize,
     split_steps: usize,
+    cycles: usize,
+    cycle_steps: usize,
 }
 
 impl std::fmt::Display for Work {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "visits={} reads={} deductions={} reuses={} changed={} irrelevant={} split_reuses={} split_steps={}",
+            "visits={} reads={} deductions={} reuses={} changed={} irrelevant={} split_reuses={} split_steps={} cycles={} cycle_steps={}",
             self.visits,
             self.reads,
             self.deductions,
@@ -289,7 +294,9 @@ impl std::fmt::Display for Work {
             self.changed,
             self.irrelevant,
             self.split_reuses,
-            self.split_steps
+            self.split_steps,
+            self.cycles,
+            self.cycle_steps
         )
     }
 }
@@ -302,6 +309,7 @@ impl std::fmt::Display for Work {
 struct Reason {
     factors: Vec<usize>,
     requires: Vec<(Id, Word)>,
+    cycle: Option<difference::Cycle>,
     // The wire and branch count reconstruct the balanced partition
     // from the checked bounds. No branch assumption survives.
     split: Option<(Id, usize)>,
@@ -319,6 +327,12 @@ struct Derivation<'a> {
     work: &'a mut Work,
 }
 
+#[derive(Default)]
+struct Trace {
+    steps: Vec<(usize, Vec<Id>)>,
+    cycle: Option<difference::Cycle>,
+}
+
 impl Derivation<'_> {
     fn derive(
         &mut self,
@@ -326,8 +340,9 @@ impl Derivation<'_> {
         p: &mut Pool,
         cut: Option<Id>,
         part: &[usize],
+        cyclic: bool,
         fuel: &mut usize,
-    ) -> Result<Vec<(usize, Vec<Id>)>, String> {
+    ) -> Result<Trace, String> {
         let state = &mut self.state;
         let pending = &mut self.pending;
         let mut todo = VecDeque::new();
@@ -335,7 +350,8 @@ impl Derivation<'_> {
             pending[i] = true;
             todo.push_back(i);
         }
-        let mut proof = Vec::new();
+        let mut proof = Trace::default();
+        let mut reconsider = part.len();
         while let Some(i) = todo.pop_front() {
             pending[i] = false;
             self.work.visits += 1;
@@ -344,7 +360,7 @@ impl Derivation<'_> {
                 continue;
             }
             if changed.iter().any(|&id| state[id].hull.empty(p)) {
-                proof.push((i, changed));
+                proof.steps.push((i, changed));
                 break;
             }
             for &id in &changed {
@@ -362,7 +378,19 @@ impl Derivation<'_> {
                     }
                 }
             }
-            proof.push((i, changed));
+            proof.steps.push((i, changed));
+            // More productive visits than factors implies repeated
+            // tightening. Check for drift, revisiting if new bounds
+            // accumulate. A missing certificate never rejects a branch.
+            if cyclic && proof.steps.len() > reconsider && !todo.is_empty() {
+                let start = *fuel;
+                proof.cycle = difference::propose(graph, part, p, state, fuel)?;
+                self.work.cycle_steps += start - *fuel;
+                if proof.cycle.is_some() {
+                    break;
+                }
+                reconsider = reconsider.saturating_mul(2);
+            }
         }
         Ok(proof)
     }
@@ -375,27 +403,36 @@ fn slice(
     graph: &Graph<'_>,
     p: &Pool,
     cut: Id,
-    trace: Vec<(usize, Vec<Id>)>,
+    trace: &Trace,
     state: &[Cover],
     needed: &mut [bool],
     pins: &[Option<Word>],
 ) -> (Vec<usize>, Vec<(Id, Word)>) {
     let mut factors = Vec::new();
     let mut requires = Vec::new();
-    needed[cut] = true;
-    for (i, changed) in trace.into_iter().rev() {
+    let mark = |v: Id, needed: &mut [bool], requires: &mut Vec<_>| {
+        if !needed[v] {
+            needed[v] = true;
+            if let Some(n) = pins[v] {
+                requires.push((v, n))
+            }
+        }
+    };
+    if let Some(cycle) = &trace.cycle {
+        for v in cycle.reads(graph) {
+            mark(v, needed, &mut requires)
+        }
+    } else {
+        needed[cut] = true;
+    }
+    for (i, changed) in trace.steps.iter().rev() {
         if changed.iter().any(|&v| {
             let d = &state[v];
             needed[v] || d.hull.empty(p) || d.mask == 0 || d.runs.is_empty()
         }) {
-            factors.push(i);
-            for &v in graph.factors[i].relation.ports() {
-                if !needed[v] {
-                    needed[v] = true;
-                    if let Some(value) = pins[v] {
-                        requires.push((v, value))
-                    }
-                }
+            factors.push(*i);
+            for &v in graph.factors[*i].relation.ports() {
+                mark(v, needed, &mut requires);
             }
         }
     }
@@ -438,6 +475,7 @@ fn replay(
 struct Component {
     factors: Vec<usize>,
     ports: Vec<Id>,
+    cyclic: bool,
     reason: Option<Reason>,
 }
 
@@ -533,12 +571,23 @@ impl<'g, 'a> Cache<'g, 'a> {
             .into_iter()
             .enumerate()
             .map(|(i, factors)| {
+                // Each connected group has a cycle precisely when it has
+                // at least as many incidences as wire and factor vertices.
+                // Count repeated operands but omit shared literals.
+                let mut repeated = 0;
                 let ports = factors
                     .iter()
                     .flat_map(|&f| graph.factors[f].relation.ports().iter().copied())
-                    .filter(|&v| seen[v].replace(i) != Some(i))
+                    .filter(|&v| {
+                        let fresh = seen[v].replace(i) != Some(i);
+                        if !fresh && !matches!(graph.wires[v].source, Source::Constant(_)) {
+                            repeated += 1;
+                        }
+                        fresh
+                    })
                     .collect();
                 Component {
+                    cyclic: repeated >= factors.len(),
                     factors,
                     ports,
                     reason: None,
@@ -663,6 +712,7 @@ impl<'g, 'a> Cache<'g, 'a> {
                 factors: part,
                 ports,
                 reason: cache,
+                cyclic,
             } = component;
             if part.is_empty() {
                 continue;
@@ -694,16 +744,23 @@ impl<'g, 'a> Cache<'g, 'a> {
                         None => checked[v].clone(),
                     };
                 }
-                let trace = discovery.derive(graph, p, Some(cut), part, fuel)?;
-                spend(fuel, trace.len())?;
+                let trace = discovery.derive(graph, p, Some(cut), part, *cyclic, fuel)?;
+                spend(fuel, trace.steps.len())?;
                 let (factors, requires) =
-                    slice(graph, p, cut, trace, &discovery.state, &mut needed, pins);
+                    slice(graph, p, cut, &trace, &discovery.state, &mut needed, pins);
                 for &(v, n) in &requires {
                     checked[v] = Cover::interval(p, Span(n, n));
                 }
                 let start = *fuel;
-                let (conclusion, steps) = replay(graph, p, &factors, cut, &mut checked, fuel)?;
+                let (mut conclusion, steps) = replay(graph, p, &factors, cut, &mut checked, fuel)?;
                 discovery.work.deductions += steps;
+                if let Some(cycle) = &trace.cycle {
+                    if !cycle.check(graph, part, p, &checked, fuel)? {
+                        return Err("invalid difference cycle".into());
+                    }
+                    discovery.work.cycle_steps += start - *fuel;
+                    conclusion = Cover::interval(p, Span(one(), zero()));
+                }
                 if !conclusion.hull.empty(p) && proposal.is_none() {
                     spend(fuel, factors.len())?;
                     discovery.work.split_steps += factors.len();
@@ -715,6 +772,7 @@ impl<'g, 'a> Cache<'g, 'a> {
                 *cache = Some(Reason {
                     factors,
                     requires,
+                    cycle: trace.cycle,
                     split: None,
                     conclusion,
                 });
@@ -723,6 +781,7 @@ impl<'g, 'a> Cache<'g, 'a> {
             // A pinned private wire belongs to exactly one group.
             discovery.work.irrelevant -= reason.requires.len();
             discovery.work.split_reuses += usize::from(reason.split.is_some());
+            discovery.work.cycles += usize::from(reason.cycle.is_some());
             let result = &reason.conclusion;
             spend(fuel, summary.runs.len() + result.runs.len())?;
             summary.meet(p, result);

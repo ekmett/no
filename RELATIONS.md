@@ -491,6 +491,51 @@ after a change (`reads`), and nontrivial projections used again (`reuses`).
 `irrelevant` counts current pins absent from all retained derivations.
 Those pins can still affect the answers.
 
+### Checking a cycle of bounds
+
+The [projection solver](src/scalar/difference.rs) can rule out a whole
+component by adding inequalities around a cycle. For example, in
+`U = U + K`, a proved lower bound `K ≥ 1` would force `U ≤ U − 1`.
+The same deduction would be invalid after removing that bound.
+
+An edge from `a` to `b` with weight `k` asserts `b ≤ a + k`. Each endpoint
+denotes an original wire or its negative. Strict comparisons contribute
+−1. Addition and exact subtraction can use bounds on a third wire, as in
+`x + y = z` giving `x ≤ z − lower(y)` and `x ≤ −y + upper(z)`.
+Following a path back to the same **signed** endpoint with negative total
+weight gives a contradiction. Returning to the opposite sign can instead
+fix a value. For instance, `x = 10 − x` admits `x = 5`.
+
+For a connected group with `V` nonliteral wires and `F` factors, at least
+`V + F` nonliteral port occurrences are needed for an incidence cycle.
+Repeated operands count separately. Giving two wires the same value
+leaves them distinct. The search checks for a negative cycle only in
+such groups, after more than `F` visits have narrowed a domain and work
+remains. After an unsuccessful check it doubles this threshold.
+
+The checker replays the original factors and required pins for each
+bound, then reconstructs the edges and checks their order, closure and
+exact total. [Lean](formal/Separator.lean) proves the edge, path and
+refutation laws. `cycles` counts checked contradictions, including reused
+ones. `cycle_steps` reports work charged to finding and checking new
+cycles. An unfinished search cannot justify rejection.
+
+```
+%rule q : between 0 15 S -> between 0 15 X -> between 0 15 Y ->
+          S=X+Y -> between 0 15 I -> between 0 15 J -> S=I+J ->
+          U=U+1 -> join S.
+%query join _.
+```
+
+At 16 bits with `auto`, this query took 65,545 projection visits on
+`70445ba` and 12 with cycle checking. The latter also took 12 visits
+at 32 and 512 bits, charging 52 cycle steps at every width. Median CPU
+time including launch at 16 bits fell from 68.33 to 0.59 ms across nine
+paired release runs on one i9-12900K thread. In 128 cold overlap cases
+the same comparison measured 11.78 and 11.67 ms, and in 128 cases with
+a reverse-ordered chain of 26 translations it measured 108.48 and
+109.50 ms. Both controls charged zero cycle steps.
+
 ### Discharging a private choice
 
 Intervals and residues can lose the correlation between the two

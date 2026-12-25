@@ -241,6 +241,105 @@ theorem pinned_exclusion (scope : Scoped p) {j : Fin n} {used required now test 
   obtain ⟨fits,valid⟩ := (checked_iff scope _).mp ⟨data,xs,ready,ok,rfl⟩
   exact excluded (reason.reuse (fun _ h => included (gates h)) pins _ fits valid fixed)
 
+namespace Difference
+
+-- The wire still names an original natural slot. Its signed view and
+-- the offsets on edges are mathematical integers.
+inductive View where
+  | pos (wire : Nat)
+  | neg (wire : Nat)
+
+def View.eval (v : Values) : View → Int
+  | .pos x => v x
+  | .neg x => -(v x : Int)
+
+def View.flip : View → View
+  | .pos x => .neg x
+  | .neg x => .pos x
+
+private theorem flip_eval (v : Values) (a : View) : a.flip.eval v = -a.eval v := by
+  cases a <;> simp [View.eval, View.flip]
+
+-- Reversing a bounded subtraction gives an addition gate. Either
+-- summand can supply the conditional bound for the same occurrence.
+def SumAt (gs : List Gate) (i x y z : Nat) :=
+  gs[i]? = some (.add x y z) ∨ gs[i]? = some (.add y x z)
+
+-- An edge i a b k asserts b ≤ a + k using gate number i and the
+-- recorded bounds. The two bounds in a between guard lower to two le gates.
+inductive Edge (p : Plan) (gs : List Gate) (pins : Pins) :
+    Nat → View → View → Int → Prop where
+  | le {i x y} : gs[i]? = some (.le x y) → Edge p gs pins i (.pos y) (.pos x) 0
+  | lt {i x y} : gs[i]? = some (.lt x y) → Edge p gs pins i (.pos y) (.pos x) (-1)
+  | eq {i x y} : (gs[i]? = some (.eq x y) ∨ gs[i]? = some (.eq y x)) →
+      Edge p gs pins i (.pos y) (.pos x) 0
+  | addHi {i x y z k} : SumAt gs i x y z → Conditional p gs pins y (· ≤ k) →
+      Edge p gs pins i (.pos x) (.pos z) k
+  | addLo {i x y z k} : SumAt gs i x y z → Conditional p gs pins y (k ≤ ·) →
+      Edge p gs pins i (.pos z) (.pos x) (-(k : Int))
+  | sumHi {i x y z k} : SumAt gs i x y z → Conditional p gs pins z (· ≤ k) →
+      Edge p gs pins i (.neg y) (.pos x) k
+  | sumLo {i x y z k} : SumAt gs i x y z → Conditional p gs pins z (k ≤ ·) →
+      Edge p gs pins i (.pos y) (.neg x) (-(k : Int))
+  | reflect {i a b k} : Edge p gs pins i a b k → Edge p gs pins i b.flip a.flip k
+
+theorem Edge.bound {gs pins i a b k v} (edge : Edge p gs pins i a b k)
+    (fits : Fits p v) (ok : Accept gs v) (fixed : Pinned pins v) :
+    b.eval v ≤ a.eval v + k := by
+  have read : ∀ {j : Nat} {g : Gate}, gs[j]? = some g → g.holds v := by
+    intro j g found
+    obtain ⟨lt, eq⟩ := List.getElem?_eq_some_iff.mp found
+    exact ok g (eq ▸ List.getElem_mem lt)
+  have add : ∀ {j x y z}, SumAt gs j x y z → v x + v y = v z := by
+    intro j x y z h
+    rcases h with h | h
+    · exact read h
+    · exact (Nat.add_comm _ _).trans (read h)
+  induction edge with
+  | le h | lt h =>
+    have := read h
+    simp only [Gate.holds, View.eval] at *
+    omega
+  | eq h =>
+    rcases h with h | h <;> have := read h <;>
+      simp only [Gate.holds, View.eval] at * <;> omega
+  | addHi h bound | addLo h bound | sumHi h bound | sumLo h bound =>
+    have sum := add h
+    have := bound v fits ok fixed
+    simp only [View.eval]
+    omega
+  | reflect _ ih =>
+    rw [flip_eval, flip_eval]
+    omega
+
+-- The path records gate occurrences in traversal order. Each step
+-- starts at exactly the previous signed endpoint.
+inductive Path (p : Plan) (gs : List Gate) (pins : Pins) :
+    List Nat → View → View → Int → Prop where
+  | nil {a} : Path p gs pins [] a a 0
+  | cons {i a b c k l rest} : Edge p gs pins i a b k → Path p gs pins rest b c l →
+      Path p gs pins (i :: rest) a c (k + l)
+
+theorem Path.bound {gs pins ids a b k v} (path : Path p gs pins ids a b k)
+    (fits : Fits p v) (ok : Accept gs v) (fixed : Pinned pins v) :
+    b.eval v ≤ a.eval v + k := by
+  induction path with
+  | nil => omega
+  | cons step _ ih =>
+    have := step.bound fits ok fixed
+    omega
+
+theorem Path.reject (scope : Scoped p) {required now ids a k}
+    (loop : Path p p.gates required ids a a k) (negative : k < 0)
+    (retained : required ⊆ now) :
+    ¬ ∃ data xs, prepare p data = some xs ∧ check p data = true ∧ Pinned now (values xs) := by
+  rintro ⟨data,xs,ready,ok,fixed⟩
+  obtain ⟨fits,valid⟩ := (checked_iff scope _).mp ⟨data,xs,ready,ok,rfl⟩
+  have := loop.bound fits valid (fun q h => fixed q (retained h))
+  omega
+
+end Difference
+
 structure Interval where
   lo : Nat
   hi : Nat
@@ -440,6 +539,9 @@ theorem skipped_tile {stride lane tile base hole : Nat}
 #print axioms Conditional.reuse
 #print axioms Conditional.meet
 #print axioms pinned_exclusion
+#print axioms Difference.Edge.bound
+#print axioms Difference.Path.bound
+#print axioms Difference.Path.reject
 #print axioms Partition.unique
 #print axioms Conditional.discharge
 #print axioms image_sound
