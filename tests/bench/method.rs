@@ -1914,7 +1914,6 @@ fn repeated_case(input: &mut Batch, prefix: &str, ty: &str) -> Result<(), String
 // A true subject-dependent predicate cannot use the projected event
 // path. Read the actual dispatch before projecting the named handler.
 fn named_cases(input: &mut Batch) -> Result<(), String> {
-    let modules = Modules::default();
     let live = "(1 x : tree i) (w y : tree i)";
     let erased = "(0 x : tree i) (1 y : tree i)";
     let hypothesis = "(0 x y : tree i) (0 hx : q i x). q i y -o";
@@ -1949,7 +1948,6 @@ fn named_cases(input: &mut Batch) -> Result<(), String> {
             atYes : q 0 yes. atNo : q 0 no.
             combine : pi (0 i : nat) {method} q (add i 1) {open}."
         );
-        let mode = format!("{rule}\n");
         let scope = format!("pi (0 i : nat) {children}. ");
         for (binders, scope, index, subject) in [
             ("i x => ", "pi (0 i : nat) (1 x : tree i). ", "i", "x"),
@@ -1962,61 +1960,138 @@ fn named_cases(input: &mut Batch) -> Result<(), String> {
             } else {
                 index.to_string()
             };
-            let source = format!("{signature} %synth use : {scope}q {slot} {subject}.");
+            let target = format!("{scope}q {slot} {subject}");
             let term = format!(
                 "use = {binders}tree_{rule} (j v => q j v) {{{index}}} {subject} <atYes,<atNo,combine>>."
             );
-            let mut claim = modules.statement(&source, BUDGET)?;
-            let dag = claim.compile_proof(&term)?;
-            assert_eq!(claim.replay(&dag)?, 1);
-            let mut k = Kernel::new(BUDGET);
-            Parser::new(&signature)?.run(&mut k, false)?;
-            let (goal, original) = judgment(&mut k, &dag)?;
-            k.check_closed(original, goal, true)?;
-            if subject == "x" {
-                let (head, site) = trace_head(&mut k, original)?;
-                assert!(site.is_none());
-                assert_eq!(graph(&mut k, goal, head)?, dag);
-                input.push("named-stuck", 0, &source, &dag, &mode);
-                continue;
-            }
-            let live = trace_step(&mut k, original, Stage::Demand)?;
-            assert_eq!(graph(&mut k, goal, live.reached)?, dag);
-            let method = graph(&mut k, goal, live.step.method)?;
-            let selected = graph(&mut k, goal, live.head)?;
-            assert_eq!(claim.replay(&method)?, 1);
-            assert_eq!(claim.replay(&selected)?, 1);
-            assert_ne!(method, selected);
-            let mut wrong = vec![selected];
-            let (op, mut args) = spine(&k, live.site.result);
-            if args.is_empty() {
-                let right = k.push(Proj(false, live.site.handlers));
-                let second = k.push(Proj(true, right));
-                let swapped = live.site.plug(&mut k, second);
-                wrong.push(graph(&mut k, goal, swapped)?);
+            let kind = if subject == "x" {
+                "named-stuck"
             } else {
-                let mut change = |left, right| -> Result<String, String> {
-                    args.swap(left, right);
-                    let other = apply(&mut k, op, &args);
-                    args.swap(left, right);
-                    let changed = live.site.plug(&mut k, other);
-                    graph(&mut k, goal, changed)
-                };
-                wrong.push(change(1, 2)?);
-                if rule == "ind" {
-                    wrong.push(change(3, 4)?);
-                }
-            }
-            for altered in &wrong[1..] {
-                assert!(claim.replay(altered).is_err());
-            }
-            input.push("named", wrong.len(), &source, &dag, &mode);
-            writeln!(input.data, "{method}").unwrap();
-            for changed in wrong {
-                assert_ne!(changed, method);
-                writeln!(input.data, "{changed}").unwrap();
+                "named"
+            };
+            named_step(input, rule, &signature, &target, &term, kind)?;
+        }
+    }
+
+    // A computed predicate can identify two leaves. Swapping the fields
+    // or the hypotheses then preserves typing only for concrete children.
+    // The hidden child and its erased hypothesis still occupy distinct slots.
+    for blue in [14, 23] {
+        let at = |i, x| format!("q (tree_case {{nat}} {{{i}}} {x} <23,<{blue},n a b => 7>>)");
+        let hypothesis = format!(
+            "(0 x y : tree i) (0 hx : {}). {} -o",
+            at("i", "x"),
+            at("i", "y")
+        );
+        for (rule, method) in [
+            ("ind", hypothesis.as_str()),
+            ("caseDep", "(0 x : tree i) (1 y : tree i)."),
+        ] {
+            let signature = format!(
+                "%data tree : nat -> type where
+                  yes : tree 0. no : tree 0.
+                  fork : {{0 i : nat}} -> {{0 x : tree i}} -> pi (1 y : tree i). tree (add i 1).
+                %end.
+                q : nat -> type. atYes : q 23. atNo : q {blue}.
+                combine : pi (0 i : nat) {method} q 7."
+            );
+            let mut check = |target: &str, binders: &str, call: &str, typed: bool| {
+                let term = format!(
+                    "use = {binders}tree_{rule} (j v => {}) {call} <atYes,<atNo,combine>>.",
+                    at("j", "v")
+                );
+                let kind = if typed { "tagged-typed" } else { "tagged" };
+                named_step(input, rule, &signature, target, &term, kind)
+            };
+            check("q 23", "", "{0} yes", blue == 23)?;
+            let fork = "{1} (fork {0} {yes} no)";
+            if rule == "ind" {
+                check("q 7", "", fork, blue == 23)?;
+                check(
+                    "pi (0 i : nat) (0 x : tree i) (1 y : tree i). q 7",
+                    "i x y => ",
+                    "{add i 1} (fork {i} {x} y)",
+                    false,
+                )?;
+            } else if blue != 23 {
+                // With no hypotheses, even differently tagged fields
+                // can trade places in this closed application.
+                check("q 7", "", fork, true)?;
             }
         }
+    }
+    Ok(())
+}
+
+fn named_step(
+    input: &mut Batch,
+    rule: &str,
+    signature: &str,
+    target: &str,
+    term: &str,
+    kind: &str,
+) -> Result<(), String> {
+    let modules = Modules::default();
+    let mode = format!("{rule}\n");
+    let source = format!("{signature} %synth use : {target}.");
+    let mut claim = modules.statement(&source, BUDGET)?;
+    let dag = claim.compile_proof(term)?;
+    assert_eq!(claim.replay(&dag)?, 1);
+    let mut k = Kernel::new(BUDGET);
+    Parser::new(signature)?.run(&mut k, false)?;
+    let (goal, original) = judgment(&mut k, &dag)?;
+    k.check_closed(original, goal, true)?;
+    if kind == "named-stuck" {
+        let (head, site) = trace_head(&mut k, original)?;
+        assert!(site.is_none());
+        assert_eq!(graph(&mut k, goal, head)?, dag);
+        input.push(kind, 0, &source, &dag, &mode);
+        return Ok(());
+    }
+    let live = trace_step(&mut k, original, Stage::Demand)?;
+    assert_eq!(graph(&mut k, goal, live.reached)?, dag);
+    let method = graph(&mut k, goal, live.step.method)?;
+    let selected = graph(&mut k, goal, live.head)?;
+    assert_eq!(claim.replay(&method)?, 1);
+    assert_eq!(claim.replay(&selected)?, 1);
+    assert_ne!(method, selected);
+    let mut wrong = vec![selected];
+    let (op, args) = spine(&k, live.site.result);
+    if args.is_empty() {
+        let right = k.push(Proj(false, live.site.handlers));
+        let second = k.push(Proj(true, right));
+        let swapped = live.site.plug(&mut k, second);
+        wrong.push(graph(&mut k, goal, swapped)?);
+    } else {
+        let mut change = |edit: fn(&mut [Id])| {
+            let mut fields = args.clone();
+            edit(&mut fields);
+            let other = apply(&mut k, op, &fields);
+            let changed = live.site.plug(&mut k, other);
+            graph(&mut k, goal, changed)
+        };
+        wrong.push(change(|a| a.swap(1, 2))?);
+        if rule == "ind" {
+            wrong.push(change(|a| a.swap(3, 4))?);
+            if matches!(kind, "tagged" | "tagged-typed") {
+                // Only the erased hypothesis changes. The second child
+                // still occurs in exactly one live recursive call.
+                wrong.push(change(|a| a[3] = a[4])?);
+            }
+        }
+    }
+    for altered in &wrong[1..] {
+        if kind == "tagged-typed" {
+            assert_eq!(claim.replay(altered)?, 1);
+        } else {
+            assert!(claim.replay(altered).is_err());
+        }
+    }
+    input.push(kind, wrong.len(), &source, &dag, &mode);
+    writeln!(input.data, "{method}").unwrap();
+    for changed in wrong {
+        assert_ne!(changed, method);
+        writeln!(input.data, "{changed}").unwrap();
     }
     Ok(())
 }

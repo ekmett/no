@@ -45,43 +45,6 @@ private theorem key_forward (σ : Eliminators.Signature) (a : Raw) :
   rw [spine_eq] at done
   exact done
 
-private def fit (σ : Eliminators.Signature) (a : Raw) (out : Raw × Flow) : Option Flow :=
-  if key σ out.1 = key σ a then some out.2 else none
-
-private def feed (f : Raw × Flow) (x : Raw) (arg : Raw → Option Flow) : Option (Raw × Flow) := do
-  let next ← Signature.push ⟨f.1,[],f.2⟩ x arg
-  guard (CoreReduct.fitsFields next.rest [x])
-  return (next.ty,next.flow)
-
--- Ordinary leaves and lambda operands use the existing signature
--- checker. A projected method inherits both arms' shared flow.
-def infer (σ : Eliminators.Signature) : Raw → Option (Raw × Flow)
-  | .pair l r => do
-    let (a,u) ← infer σ l
-    let (b,v) ← infer σ r
-    guard (CoreReduct.fitsFields (.both a b) [])
-    return (.both a b,.alt u v)
-  | .proj side t => do
-    let (.both a b,u) ← infer σ t | failure
-    return (if side then a else b,u)
-  | .app f x => do
-    let head ← infer σ f
-    feed head x fun a => match x with
-      | .lam _ => σ.check a x
-      | _ => (infer σ x).bind (fit σ a)
-  | t => do
-    let e ← σ.infer t
-    return (e.ty,e.flow)
-
-def check (σ : Eliminators.Signature) (goal t : Raw) :=
-  (infer σ t).bind (fit σ goal)
-
-def action : Eliminators.Signature.Action := fun σ goal t => do
-  return (t,← check σ goal t)
-
-def checkUnder (s : Source) (g : Graph) (t : Raw) :=
-  (Signature.under action (signature s g) g.goal t).map Prod.snd
-
 -- The base rule reuses the existing quantitative spine checker.
 -- Additional rules carry the actual grade through every application.
 inductive Has : Eliminators.Signature → Raw → Raw → Flow → Prop where
@@ -97,11 +60,85 @@ inductive Has : Eliminators.Signature → Raw → Raw → Flow → Prop where
 
 variable {σ : Eliminators.Signature} {a b t x : Raw} {u v : Flow}
 
-private theorem Has.meets (src : Has σ t a u)
-    (ok : fit σ b (a,u) = some v) : Has σ t b v := by
+-- The plain motive introduces only a lambda and needs no further
+-- conversion. Other motives must justify their own introductions and
+-- the reduction of each compared type in the very same signature.
+structure Rules where
+  normalize : Raw → Raw := id
+  intro : Eliminators.Signature → Raw → Raw → Option Flow := fun σ a t =>
+    match t with
+    | .lam _ => σ.check a t
+    | _ => none
+
+structure Rules.Sound (r : Rules) (env : Prefix) : Prop where
+  valid : ∀ a, ∃ mid, CaseReduction env a mid (r.normalize a)
+  introduced : ∀ {σ : Eliminators.Signature} {a t u},
+    r.intro σ a t = some u → Has σ t a u
+
+theorem plain (env : Prefix) : Rules.Sound {} env := by
+  refine ⟨fun a => ⟨a,⟨_,.refl,.refl⟩,.refl⟩,?_⟩
+  intro σ a t u hit
+  cases t <;> try contradiction
+  exact .spine hit
+
+private def fit (r : Rules) (σ : Eliminators.Signature) (a : Raw) (out : Raw × Flow) : Option Flow :=
+  if r.normalize (key σ out.1) = r.normalize (key σ a) then some out.2 else none
+
+private def feed (f : Raw × Flow) (x : Raw) (arg : Raw → Option Flow) : Option (Raw × Flow) := do
+  let next ← Signature.push ⟨f.1,[],f.2⟩ x arg
+  guard (CoreReduct.fitsFields next.rest [x])
+  return (next.ty,next.flow)
+
+-- Ordinary leaves and lambda operands use the existing signature
+-- checker. A projected method inherits both arms' shared flow.
+def synth (rules : Rules) (σ : Eliminators.Signature) : Raw → Option (Raw × Flow)
+  | .pair l r => do
+    let (a,u) ← synth rules σ l
+    let (b,v) ← synth rules σ r
+    guard (CoreReduct.fitsFields (.both a b) [])
+    return (.both a b,.alt u v)
+  | .proj side t => do
+    let (.both a b,u) ← synth rules σ t | failure
+    return (if side then a else b,u)
+  | .app f x => do
+    let head ← synth rules σ f
+    feed head x fun a => match synth rules σ x with
+      | none => rules.intro σ a x
+      | some out => fit rules σ a out
+  | t => do
+    let e ← σ.infer t
+    return (e.ty,e.flow)
+
+def test (r : Rules) (σ : Eliminators.Signature) (goal t : Raw) :=
+  (synth r σ t).bind (fit r σ goal)
+
+def act (r : Rules) : Eliminators.Signature.Action := fun σ goal t => do
+  return (t,← test r σ goal t)
+
+def under (r : Rules) (σ : Eliminators.Signature) (goal t : Raw) :=
+  (Signature.under (act r) σ goal t).map Prod.snd
+
+abbrev infer := synth {}
+abbrev check := test {}
+abbrev action := act {}
+
+def checkUnder (s : Source) (g : Graph) (t : Raw) := under {} (signature s g) g.goal t
+
+private theorem Has.change (src : Has σ t a u) {x} (eq : CaseReduction σ.env a x b) :
+    Has σ t b u :=
+  .convert (.convert src eq.1) ⟨_,eq.2,.refl⟩
+
+private theorem Has.meets {r : Rules} (sound : r.Sound σ.env) (src : Has σ t a u)
+    (ok : fit r σ b (a,u) = some v) : Has σ t b v := by
   simp [fit] at ok
   obtain ⟨same,rfl⟩ := ok
-  exact .convert src ⟨_,key_forward σ a,by rw [same]; exact key_forward σ b⟩
+  obtain ⟨_,lhs⟩ := sound.valid (key σ a)
+  obtain ⟨_,⟨_,mid,common⟩,rhs⟩ := sound.valid (key σ b)
+  have prior : Has σ t (key σ a) u := .convert src ⟨_,key_forward σ a,.refl⟩
+  have now := prior.change lhs
+  rw [same] at now
+  exact .convert (.convert (.convert now ⟨_,.refl,rhs⟩) ⟨_,common,mid⟩)
+    ⟨_,.refl,key_forward σ b⟩
 
 -- Even when two constructors share all normalized indices, the final
 -- predicate argument retains the constructor slot. A flow carrying a
@@ -147,7 +184,7 @@ theorem constructor_slot {p q : Nat} {is js xs ys : List Raw} {j k}
     (actual : infer σ t = some (.app (apps (.atom p) is) (apps (.atom j) xs),u))
     (ok : check σ (.app (apps (.atom q) js) (apps (.atom k) ys)) t = some v) :
     j = k := by
-  simp only [check,actual,Option.bind_some,fit] at ok
+  simp only [check,test,actual,Option.bind_some,fit,id_eq] at ok
   split at ok <;> try contradiction
   rename_i same
   rw [show Raw.app (apps (.atom p) is) (apps (.atom j) xs) =
@@ -176,48 +213,53 @@ private theorem feed_step {z : Raw} {u result}
   rw [show instantiate [] 0 _ = _ from (serial_parallel [] _).symm] at got
   exact .app fn (arg got)
 
-theorem inferred (ok : infer σ t = some (a,u)) : Has σ t a u := by
-  induction t using infer.induct generalizing a u with
+theorem synthesized {r : Rules} (sound : r.Sound σ.env) (ok : synth r σ t = some (a,u)) : Has σ t a u := by
+  induction t using synth.induct generalizing a u with
   | case1 l r ih ik =>
-    simp [infer,Option.bind_eq_some_iff] at ok
+    simp [synth,Option.bind_eq_some_iff] at ok
     obtain ⟨_,_,left,_,_,right,_,rfl,rfl⟩ := ok
     exact .pair (ih left) (ik right)
   | case2 side t ih =>
-    rw [infer] at ok
+    rw [synth] at ok
     obtain ⟨⟨ty,v⟩,step,ok⟩ := Option.bind_eq_some_iff.mp ok
     cases ty <;> try contradiction
     cases ok
     exact .project (ih step)
   | case3 f y ih ik =>
-    rw [infer] at ok
+    rw [synth] at ok
     obtain ⟨⟨t,v⟩,first,rest⟩ := Option.bind_eq_some_iff.mp ok
     apply feed_step (ih first) _ rest
     intro expected w witness
     split at witness
-    · exact .spine witness
-    · obtain ⟨⟨_,_⟩,right,yes⟩ := Option.bind_eq_some_iff.mp witness
-      exact (ik right).meets yes
+    · exact sound.introduced witness
+    · rename_i result right
+      obtain ⟨_,_⟩ := result
+      exact (ik right).meets sound witness
   | case4 t pair proj app =>
-    rw [infer.eq_4 σ t pair proj app] at ok
+    rw [synth.eq_4 r σ t pair proj app] at ok
     obtain ⟨e,step,eq⟩ := Option.bind_eq_some_iff.mp ok
     obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj eq)
     exact leaf step
 
-theorem checked (ok : check σ a t = some u) : Has σ t a u := by
+theorem tested {r : Rules} (sound : r.Sound σ.env) (ok : test r σ a t = some u) : Has σ t a u := by
   obtain ⟨⟨_,_⟩,read,yes⟩ := Option.bind_eq_some_iff.mp ok
-  exact (inferred read).meets yes
+  exact (synthesized sound read).meets sound yes
+
+theorem inferred (ok : infer σ t = some (a,u)) : Has σ t a u := synthesized (plain _) ok
+
+theorem checked (ok : check σ a t = some u) : Has σ t a u := tested (plain _) ok
 
 def wrap (bs : Telescope) (u : Flow) :=
   bs.foldr (fun b rest => Quantitative.scope b.1 rest) u
 
 def slots (bs : Telescope) := (bs.map Prod.fst).count Grade.one
 
-theorem entered {bs : Telescope} {p y out : Raw}
-    (ok : Signature.under action σ (products bs (.app p y)) (closeLams bs.length t) =
+theorem enteredWith {r : Rules} (sound : r.Sound σ.env) {bs : Telescope} {p y out : Raw}
+    (ok : Signature.under (act r) σ (products bs (.app p y)) (closeLams bs.length t) =
       some (out,u)) :
     out = closeLams bs.length t ∧ Has σ out (products bs (.app p y)) u ∧
       ∃ v, u = wrap bs v ∧
-        check {σ with locals := bs.reverse ++ σ.locals} (.app p y) t = some v := by
+        test r {σ with locals := bs.reverse ++ σ.locals} (.app p y) t = some v := by
   induction bs generalizing σ out u with
   | nil =>
     have plain : ∀ b, t ≠ .lam b := by
@@ -226,15 +268,15 @@ theorem entered {bs : Telescope} {p y out : Raw}
     rw [List.length_nil,closeLams,Signature.under.eq_3 _ _ _ _ plain] at ok
     obtain ⟨flow,read,eq⟩ := Option.bind_eq_some_iff.mp ok
     obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj eq)
-    exact ⟨rfl,checked read,_,rfl,read⟩
+    exact ⟨rfl,tested sound read,_,rfl,read⟩
   | cons b bs ih =>
     obtain ⟨q,a⟩ := b
     simp only [List.length_cons,closeLams] at ok
-    change Signature.under action σ (.pi q a (products bs (.app p y))) _ = _ at ok
+    change Signature.under (act r) σ (.pi q a (products bs (.app p y))) _ = _ at ok
     rw [Signature.under] at ok
     obtain ⟨⟨_,_⟩,read,eq⟩ := Option.bind_eq_some_iff.mp ok
     obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj eq)
-    obtain ⟨rfl,whole,v,rfl,inner⟩ := ih read
+    obtain ⟨rfl,whole,v,rfl,inner⟩ := ih (σ:={σ with locals := (q,a)::σ.locals}) sound read
     exact ⟨rfl,.lam whole,v,rfl,by simpa using inner⟩
 
 theorem unbind {bs : Telescope} {r s : Usage.Env} (ok : run (wrap bs u) r = some s) :
@@ -251,13 +293,27 @@ theorem unbind {bs : Telescope} {r s : Usage.Env} (ok : run (wrap bs u) r = some
 
 def conclusion (s : Source) := Raw.app (apps (.atom (predicateKey s.h)) s.indices) s.subject
 
-structure AtScope (s : Source) (g : Graph) (body : Raw) (u : Flow) : Prop where
-  full : Has (signature s g) (closeLams s.scope.length body) g.goal u
-  under : ∃ v, u = wrap s.scope v ∧
-    Has {signature s g with locals := s.scope.reverse} body (conclusion s) v ∧
-    (∀ tail, run v (List.replicate (slots s.scope) true ++ tail) =
-      some (List.replicate (slots s.scope) false ++ tail)) ∧
-    ∀ x, Path v x → ∀ i < slots s.scope, x i = 1
+structure InScope (σ : Eliminators.Signature) (bs : Telescope)
+    (target body : Raw) (u : Flow) : Prop where
+  full : Has σ (closeLams bs.length body) (products bs target) u
+  under : ∃ v, u = wrap bs v ∧
+    Has {σ with locals := bs.reverse ++ σ.locals} body target v ∧
+    (∀ tail, run v (List.replicate (slots bs) true ++ tail) =
+      some (List.replicate (slots bs) false ++ tail)) ∧
+    ∀ x, Path v x → ∀ i < slots bs, x i = 1
+
+theorem scoped_with {r : Rules} (sound : r.Sound σ.env) {bs : Telescope} {p y body}
+    (read : under r σ (products bs (.app p y)) (closeLams bs.length body) = some u)
+    (paid : ∀ tail, run u tail = some tail) : InScope σ bs (.app p y) body u := by
+  obtain ⟨⟨out,_⟩,hit,rfl⟩ := Option.map_eq_some_iff.mp read
+  obtain ⟨eq,whole,v,same,inner⟩ := enteredWith sound hit
+  rw [same] at paid
+  have direct := fun tail => unbind (paid tail)
+  refine ⟨by rw [←eq]; exact whole,v,same,tested sound inner,direct,?_⟩
+  intro x path i limit
+  simpa [units,List.getElem?_replicate,limit] using balance (direct []) path i
+
+abbrev AtScope (s : Source) (g : Graph) := InScope (signature s g) s.scope (conclusion s)
 
 theorem scoped_check {s : Source} {g : Graph} {body}
     (goal : g.goal = s.goal)
@@ -265,20 +321,15 @@ theorem scoped_check {s : Source} {g : Graph} {body}
     (paid : ∀ tail, run u tail = some tail) : AtScope s g body u := by
   unfold checkUnder at read
   rw [goal] at read
-  obtain ⟨⟨out,_⟩,hit,rfl⟩ := Option.map_eq_some_iff.mp read
-  obtain ⟨eq,whole,v,same,inner⟩ := entered hit
-  have valid := checked inner
-  rw [same] at paid
-  have direct := fun tail => unbind (paid tail)
-  refine ⟨by rw [goal,←eq]; exact whole,v,same,?_,direct,?_⟩
-  · simpa [signature] using valid
-  · intro x path i limit
-    simpa [units,List.getElem?_replicate,limit] using balance (direct []) path i
+  exact scoped_with (plain _) read paid
 
+#print axioms synthesized
+#print axioms tested
+#print axioms scoped_with
 #print axioms Graph.declared
 #print axioms inferred
 #print axioms checked
-#print axioms entered
+#print axioms enteredWith
 #print axioms scoped_check
 end Replay
 end No.EventText.Subject

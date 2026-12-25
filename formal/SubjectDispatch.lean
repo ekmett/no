@@ -74,19 +74,24 @@ def observe (text dag : String) (mode : Rule) (after : Option String) : Bool :=
   (source text mode).any fun s =>
     (read s.h s.extra dag).any fun g => aligns s g && observedResidual s after
 
-private theorem dispatch_eq (s : Source) :
-    s.dispatch = (s.fire s.call).map (closeLams s.scope.length) := by
-  change underLams s.fire (closeLams s.scope.length s.call) = _
-  generalize s.scope.length = n
+theorem under_call (fire : Raw → Option Raw) (n : Nat) (op : Nat)
+    (motive : Raw) (indices : List Raw) (x h : Raw) :
+    let call := apps (.atom op) ([motive] ++ indices ++ [x,h])
+    underLams fire (closeLams n call) = (fire call).map (closeLams n) := by
+  intro call
   induction n with
   | zero =>
-    have last : s.call = .app (.app (apps (.atom s.op) ([s.motive] ++ s.indices))
-        s.subject) s.algebra := by simp [Source.call,apps]
+    have last : call = .app (.app (apps (.atom op) ([motive] ++ indices)) x) h := by
+      simp [call,apps]
     rw [last,closeLams,underLams.eq_2 _ _ (by simp)]
     simp [closeLams]
   | succ n ih =>
     rw [closeLams,underLams,ih]
-    cases s.fire s.call <;> rfl
+    cases fire call <;> rfl
+
+private theorem dispatch_eq (s : Source) :
+    s.dispatch = (s.fire s.call).map (closeLams s.scope.length) :=
+  under_call s.fire s.scope.length s.op s.motive s.indices s.subject s.algebra
 
 theorem Source.neutral {s : Source} (h : s.subject = .var 0) : s.dispatch = none := by
   simp [dispatch_eq,Source.fire,stepBy,Source.call,spine_apps,spine,h,guard]
@@ -233,7 +238,7 @@ def Delivered (s : Source) (g : Graph) (rhs : Raw) : Prop :=
     ∀ flows algebra r rest, Usage.run (redexFlow s.mode c flows algebra) r = some rest →
       Usage.run (reductFlow s.mode family.id c flows algebra) r = some rest
 
-private theorem close_forward {env a b} (step : Forward env a b) (n) :
+theorem close_forward {env a b} (step : Forward env a b) (n) :
     Forward env (closeLams n a) (closeLams n b) := by
   induction n with
   | zero => exact step

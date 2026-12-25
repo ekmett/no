@@ -175,6 +175,8 @@ roots = [
   "SubjectDispatch",
   "SubjectFlow",
   "SubjectReplay",
+  "SelectorFlow",
+  "SelectorReplay",
   "CaseTrack",
   "CaseProjectedHead",
   "ProjectedStep",

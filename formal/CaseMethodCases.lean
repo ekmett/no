@@ -1,5 +1,5 @@
 import CaseChain
-import SubjectReplay
+import SelectorReplay
 
 /- Each observation shares one source, input graph, event table and
    immediate result across its nonempty list of negative candidates.
@@ -431,15 +431,26 @@ private def witness : Usage.Flow → Option Slots
     let r ← witness b
     return ⟨l.bits,l.count,r.words++l.words⟩
 
-open EventText.Subject in
-private def openings (src dag actual : String) (mode : Eliminators.Rule) :
-    Option (Replay.Program src dag actual mode × (String → Bool)) := do
+section
+open EventText.Subject
+
+private def prepare (tagged : Bool) (src dag actual : String) (mode : Eliminators.Rule) :
+    Option (Σ s g, Replay.Receipt src dag actual s g) := do
+  if tagged then
+    let p ← Tag.program src dag actual mode
+    return ⟨_,_,p.step⟩
   let p ← Replay.program src dag actual mode
+  return ⟨_,_,p.step⟩
+
+private def openings (tagged : Bool) (src dag actual : String) (mode : Eliminators.Rule) :
+    Option (Replay.Site × EventText.Subject.Graph × (String → Bool)) := do
+  let ⟨site,g,p⟩ ← prepare tagged src dag actual mode
+  let opens := if tagged then Tag.opens else Replay.opens
   let tape := Compare.render p.plan
   let full := (← witness p.flow).words
   let xs ← Record.prepare p.plan full
   let compact := Boundary.pack p.plan xs
-  let ok := Replay.opens src dag actual mode tape
+  let ok := opens src dag actual mode tape
   let values := Compare.words full ++ "\n"
   let small := Boundary.render compact
   guard (ok values && ok small)
@@ -448,14 +459,14 @@ private def openings (src dag actual : String) (mode : Eliminators.Rule) :
   -- A different public statement with identical use still needs its
   -- own plan. Whitespace preserves the entire declaration telescope.
   let fresh := src ++ " "
-  let _ ← Replay.program fresh dag actual mode
-  guard (!Replay.opens fresh dag actual mode tape small)
-  return (p,fun changed => Replay.opens src dag changed mode tape small)
+  let _ ← prepare tagged fresh dag actual mode
+  guard (!opens fresh dag actual mode tape small)
+  return (site,g,fun changed => opens src dag changed mode tape small)
 
 -- A source-level predicate retains the subject. A legitimate
 -- neutral result still requires a checked input and a real open call.
-private def named (src dag kind : String) (n : Nat) : Reader Unit := do
-  let mode ← match kind with
+private def named (src dag rule kind : String) (n : Nat) : Reader Unit := do
+  let mode ← match rule with
     | "caseDep" => pure Eliminators.Rule.dependent
     | "ind" => pure Eliminators.Rule.induction
     | _ => failure
@@ -465,27 +476,32 @@ private def named (src dag kind : String) (n : Nat) : Reader Unit := do
     guard (EventText.Subject.Replay.program src dag dag mode).isNone
     return ()
   let actual ← graph
-  guard (seen (some actual) && !seen none)
-  let (p,reuse) ← liftM (openings src dag actual mode)
-  let s := p.s
+  let tagged := kind != "named"
+  guard (seen (some actual) == !tagged && !seen none)
+  let (s,input,reuse) ← liftM (openings tagged src dag actual mode)
   for i in [:n] do
     let changed ← graph
     let g ← liftM (EventText.Subject.read s.h s.extra changed)
-    guard (g.name = s.h.name ∧ g.goal = s.goal ∧ g.binders = s.binders)
+    guard (g.name = s.h.name ∧ g.goal = s.goal ∧ g.binders = input.binders)
     guard (!seen (some changed) && !reuse changed)
-    -- Only the first alternative (premature projection) still has
-    -- the right type. The others change subjects at equal indices.
-    let typed := EventText.Subject.Replay.checkUnder s p.g g.term
-    guard (typed.isSome == (i == 0))
+    guard (prepare tagged src dag changed mode).isNone
+    -- The premature projection always type-checks. Some closed
+    -- alternatives can also exchange fields or hypotheses while
+    -- preserving their types. Rust replay checked the same distinction.
+    let typed := s.check input g.term
+    guard (typed.isSome == (i == 0 || kind == "tagged-typed"))
+    if let some u := typed then guard (Usage.run u [] = some [])
+
+end
 
 private def comparison : Reader Nat := do
   let [kind,count] := (← takeBlock).splitOn " " | failure
   let some n := count.toNat? | failure
   let src ← takeBlock
   let dag ← graph
-  if kind == "named" || kind == "named-stuck" then
+  if ["named","named-stuck","tagged","tagged-typed"].contains kind then
     guard ((kind == "named-stuck") == (n == 0))
-    named src dag (← takeBlock) n
+    named src dag (← takeBlock) kind n
     return n
   let rows ← graph
   if kind == "blocked" then

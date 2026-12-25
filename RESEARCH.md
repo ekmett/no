@@ -273,6 +273,9 @@ A [computed predicate](formal/SubjectTagProof.lean)
 selects a natural tag by ordinary case on the subject, including
 each recursive child in an induction method. The selector keeps
 the child's own indices and the hypothesis inherits its grade.
+[Replay with computed tags](formal/SelectorReplay.lean) checks the
+original projection and arguments even when two methods have the
+same result type.
 Extend these certificates to checked method bodies and the
 independent Core replay.
 Other source declarations still need their own interpretation.
