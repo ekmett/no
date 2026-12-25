@@ -259,7 +259,7 @@ def payload (v : Values) : Nat → Slots → List Nat
   | i, some _::ws => payload v (i+1) ws
   | i, none::ws => v i :: payload v (i+1) ws
 
-private theorem payload_append (v i xs ys) :
+theorem payload_append (v i xs ys) :
     payload v i (xs ++ ys) = payload v i xs ++ payload v (i+xs.length) ys := by
   induction xs generalizing i with
   | nil => simp [payload]
@@ -358,7 +358,7 @@ theorem canonical {v : Values} (emitted : build supply demand i = some b)
   rw [if_pos bounded]
   rfl
 
-private theorem bound_words {ws inputs xs v start} (h : Binds ws inputs xs)
+theorem bound_words {ws inputs xs v start} (h : Binds ws inputs xs)
     (read : ∀ j x, xs[j]? = some x → v (start+j) = x) :
     payload v start ws = inputs := by
   induction h generalizing start with
@@ -465,6 +465,427 @@ theorem local_addresses (emitted : build supply demand i = some b) :
       have bound := reads x (positions_subset hit)
       exact ⟨bound.1,Nat.lt_of_succ_lt bound.2⟩
 
+-- Completeness for one block. An assignment alone forces all the
+-- class checks, including for labels that appear on only one side.
+variable {order : List Nat}
+
+private theorem lengths (h : Assigned supply demand order) : supply.length = demand.length :=
+  (show order.length = supply.length by simpa using h.2.length_eq).symm.trans
+    (assigned_iff.mp h).1
+
+private theorem positive {xs : List α} {a : α} (h : a ∈ xs) :
+    0 < (positions xs a).length := by
+  obtain ⟨j,lt,rfl⟩ := List.getElem_of_mem h
+  exact List.length_pos_of_mem (mem_positions.mpr (List.getElem?_eq_getElem lt))
+
+private def weights (order : List Nat) (g : Group) :=
+  g.demand.map (fun j => 2^(order[j]?.getD 0))
+
+private theorem class_data (h : Assigned supply demand order)
+    (width : supply.length ≤ 256) (g : Group) (hit : g ∈ groups supply demand) :
+    g.valid ∧ (weights order g).sum = mask g.supply ∧ mask g.supply < 2^256 := by
+  obtain ⟨a,seen,rfl⟩ := List.mem_map.mp hit
+  have mem := mem_eraseDups.mp seen
+  obtain ⟨sum,count⟩ := (assigned_iff.mp h).2 _ mem
+  have used : 0 < (positions demand a).length := by
+    rcases List.mem_append.mp mem with prior | needed
+    · exact count.symm ▸ positive prior
+    · exact positive needed
+  rw [powerSum,List.map_map] at sum
+  exact ⟨⟨used,count⟩,sum,mask_width width a⟩
+
+-- Count the actual space used by a label, including the public mask
+-- and only those sums before the final one. No witness is inspected.
+def required (supply demand : List α) :=
+  (if demand.length = 0 then 0 else 1 + 2*demand.length) +
+  ((supply ++ demand).eraseDups.map (fun a => 1 + ((positions demand a).length - 2))).sum
+
+private theorem space (supply demand : List α) (i : Nat) :
+    (emit demand.length i (groups supply demand)).slots.length = required supply demand := by
+  simp only [required,emit,List.length_append,List.length_flatMap,groups,List.map_map,
+    Function.comp_def,group,Group.slots,List.length_cons,List.length_replicate]
+  simp [prefixSlots,Nat.add_comm 1,apply_ite List.length]
+
+theorem capacity (h : Assigned supply demand order) :
+    (build supply demand i).isSome ↔ supply.length ≤ 256 ∧ i + required supply demand ≤ 4096 := by
+  constructor
+  · intro someBlock
+    obtain ⟨block,ok⟩ := Option.isSome_iff_exists.mp someBlock
+    obtain ⟨len,small,_,bound,rfl⟩ := built ok
+    exact ⟨len.symm ▸ small,by rwa [← space supply demand i]⟩
+  · rintro ⟨small,room⟩
+    have classes : valid (groups supply demand) = true :=
+      List.all_eq_true.mpr (fun g m => decide_eq_true (class_data h small g m).1)
+    have guardLen : supply.length = demand.length ∧ demand.length ≤ 256 :=
+      ⟨lengths h,lengths h ▸ small⟩
+    rw [← space supply demand i] at room
+    simp [build,guard,classes,guardLen.1,guardLen.2,room]
+
+private def pairs (order : List Nat) := order.flatMap fun j => [2^j,2^(255-j)]
+
+private def initial (order : List Nat) : List Nat :=
+  if order.length = 0 then [] else 2^255 :: pairs order
+
+private def placed (order : List Nat) (g : Group) :=
+  mask g.supply :: sums order g
+
+theorem bind_append {a b x y u v}
+    (l : Binds a x u) (r : Binds b y v) : Binds (a ++ b) (x ++ y) (u ++ v) := by
+  induction l with
+  | nil => exact r
+  | constant _ ih => exact .constant ih
+  | variableSlot _ ih => exact .variableSlot ih
+
+private theorem variableCells (xs : List Nat) :
+    Binds (List.replicate xs.length none) xs xs := by
+  induction xs with
+  | nil => exact .nil
+  | cons _ _ ih => exact .variableSlot ih
+
+private theorem initial_bind (order : List Nat) :
+    Binds (prefixSlots order.length) (pairs order) (initial order) := by
+  have len : (pairs order).length = 2*order.length := by
+    induction order with
+    | nil => rfl
+    | cons x xs ih =>
+      change (pairs xs).length + 2 = _
+      rw [List.length_cons,Nat.mul_succ,ih]
+  unfold initial prefixSlots
+  split
+  · rename_i h
+    rw [List.length_eq_zero_iff.mp h]
+    exact .nil
+  · rw [←len]
+    exact .constant (variableCells _)
+
+private theorem partial_count (z : Nat) (xs : List Nat) :
+    (partials z xs).length = xs.length - 1 := by
+  induction xs generalizing z with
+  | nil => rfl
+  | cons x xs ih =>
+    cases xs with
+    | nil => rfl
+    | cons y ys => rw [partials,List.length_cons,ih]; rfl
+
+private theorem class_bind (g : Group) (ord : List Nat) :
+    Binds g.slots (sums ord g) (placed ord g) := by
+  have len : (sums ord g).length = g.demand.length - 2 := by
+    have size : (weights ord g).length = g.demand.length := List.length_map _
+    rw [← size]
+    unfold sums weights
+    split <;> rename_i eq <;> rw [eq]
+    · rfl
+    · rw [partial_count]; rfl
+  rw [Group.slots,←len]
+  exact .constant (variableCells _)
+
+private theorem classes_bind (gs : List Group) (ord : List Nat) :
+    Binds (gs.flatMap Group.slots) (gs.flatMap (sums ord)) (gs.flatMap (placed ord)) := by
+  induction gs with
+  | nil => exact .nil
+  | cons g gs ih => exact bind_append (class_bind g ord) ih
+
+-- Every intermediate sum is a prefix of a sum with nonnegative terms.
+-- A valid class total is its sparse mask, so the last addition cannot
+-- conceal an overflow in an earlier one.
+private theorem partial_bound (z : Nat) (xs : List Nat) :
+    ∀ y ∈ partials z xs, y ≤ z + xs.sum := by
+  induction xs generalizing z with
+  | nil => simp [partials]
+  | cons x xs ih =>
+    cases xs with
+    | nil => simp [partials]
+    | cons y ys =>
+      have tail := ih (z+x)
+      rw [partials,List.forall_mem_cons,List.sum_cons,← Nat.add_assoc]
+      exact ⟨Nat.le_add_right _ _,tail⟩
+
+private theorem sums_bound (g : Group) :
+    ∀ y ∈ sums order g, y ≤ (weights order g).sum := by
+  unfold sums weights
+  split <;> rename_i eq <;> rw [eq]
+  · simp
+  · rw [List.sum_cons]; exact partial_bound _ _
+
+private theorem initial_range (short : ∀ j ∈ order, j < 256) :
+    ∀ y ∈ initial order, y < 2^256 := by
+  unfold initial
+  split
+  · simp
+  rw [List.forall_mem_cons,pairs,List.forall_mem_flatMap]
+  refine ⟨by decide,?_⟩
+  intro j hj
+  rw [List.forall_mem_cons,List.forall_mem_cons]
+  refine ⟨?_,?_,by simp⟩
+  · exact Nat.pow_lt_pow_right (by decide) (short _ hj)
+  · exact Nat.pow_lt_pow_right (by decide) (by omega)
+
+private theorem totals_range (h : Assigned supply demand order) (width : supply.length ≤ 256) :
+    ∀ y ∈ (groups supply demand).flatMap (placed order), y < 2^256 := by
+  rw [List.forall_mem_flatMap]
+  intro g hg
+  obtain ⟨_,sum,cap⟩ := class_data h width g hg
+  rw [placed,List.forall_mem_cons]
+  refine ⟨cap,fun y hy => Nat.lt_of_le_of_lt (sums_bound g y hy) ?_⟩
+  rwa [sum]
+
+private theorem at_pair {v : Values} (store : Compare.Stores v (i+1) (pairs order)) :
+    ∀ j < order.length, let r := order[j]?.getD 0
+    v (address i j) = 2^r ∧ v (address i j+1) = 2^(255-r) := by
+  induction order generalizing i with
+  | nil => simp
+  | cons r rs ih =>
+    change v (i+1) = 2^r ∧ v (i+1+1) = 2^(255-r) ∧
+        Compare.Stores v (i+2+1) (pairs rs) at store
+    rintro (_|j) hj
+    · exact ⟨store.1,store.2.1⟩
+    · simpa [address,Nat.mul_add,show i+1+(2*j+2) = i+2+1+2*j by omega] using
+        ih store.2.2 j (by simpa using hj)
+
+private theorem initial_correct {v : Values}
+    (short : ∀ j ∈ order, j < 256) (store : Compare.Stores v i (initial order)) :
+    Accept (factors i order.length) v ∧ decode order.length i v = order ∧
+      ∀ j < order.length, v (address i j) = 2^(order[j]?.getD 0) := by
+  unfold initial at store
+  split at store
+  · rename_i h
+    rw [List.length_eq_zero_iff.mp h]
+    exact ⟨by simp [Accept,factors],rfl,by simp⟩
+  rw [Compare.Stores] at store
+  have placed := at_pair store.2
+  refine ⟨?_,?_,fun j inside => (placed j inside).1⟩
+  · intro g used
+    obtain ⟨j,hj,rfl⟩ := List.mem_map.mp used
+    have inside := List.mem_range.mp hj
+    have le : order[j]?.getD 0 ≤ 255 := by
+      rw [List.getElem?_eq_getElem inside,Option.getD_some]
+      exact Nat.le_of_lt_succ (short _ (List.getElem_mem inside))
+    simp only [Gate.holds,(placed j inside).1,(placed j inside).2,store.1]
+    rw [Nat.mul_comm,Nat.pow_sub_mul_pow _ le]
+  · apply List.ext_getElem (by simp [decode])
+    intro j _ inside
+    simp [decode,(placed j inside).1,List.getElem?_eq_getElem inside]
+
+private theorem chain_complete {v : Values} {t j prev xs}
+    (sum : v prev + (List.map v xs).sum = v t)
+    (store : Compare.Stores v j (partials (v prev) (xs.map v))) :
+    Accept (chain t j prev xs) v := by
+  induction xs generalizing j prev with
+  | nil => simpa [chain,Accept,Gate.holds] using sum
+  | cons x xs ih =>
+    cases xs with
+    | nil => simpa [chain,Accept,Gate.holds] using sum
+    | cons y ys =>
+      simp only [List.map_cons,partials,Compare.Stores] at store
+      rw [List.map_cons,List.sum_cons,← Nat.add_assoc,← store.1] at sum
+      rw [chain,Accept,List.forall_mem_cons]
+      refine ⟨store.1.symm,ih (prev:=j) (j:=j+1) sum ?_⟩
+      rw [store.1]
+      exact store.2
+
+private theorem totals_complete {v : Values} {gs : List Group} {j : Nat}
+    (sum : ∀ g ∈ gs, (weights order g).sum = mask g.supply)
+    (reads : ∀ g ∈ gs, ∀ x ∈ g.demand, v (address i x) = 2^(order[x]?.getD 0))
+    (store : Compare.Stores v j (gs.flatMap (placed order))) :
+    Accept (totals i j gs) v := by
+  induction gs generalizing j with
+  | nil => simp [totals,Accept]
+  | cons g gs ih =>
+    rw [List.flatMap_cons,Compare.stores_append,(class_bind g order).width] at store
+    rw [totals,independent]
+    refine ⟨?_,ih (fun c mem => sum c (by simp [mem])) (fun c mem => reads c (by simp [mem])) store.2⟩
+    have prefixSum := sum g (by simp)
+    have eq : (g.demand.map (address i)).map v = weights order g :=
+      (List.map_map ..).trans (List.map_congr_left (reads g (by simp)))
+    have words := store.1
+    rw [placed,Compare.Stores] at words
+    have running : sums order g = match (g.demand.map (address i)).map v with
+        | [] => []
+        | z::zs => partials z zs := by rw [eq]; rfl
+    rw [running] at words
+    rw [← eq,← words.1] at prefixSum
+    cases e : g.demand.map (address i) with
+    | nil => simp [Accept]
+    | cons x xs =>
+      rw [e,List.map_cons,List.sum_cons] at prefixSum
+      rw [e] at words
+      exact chain_complete prefixSum words.2
+
+-- The producer computes the certificate. Any ambient value function
+-- containing its filled slice, including one in a concatenated plan,
+-- passes all the block's equations and reads back the supplied order.
+theorem complete (emitted : build supply demand i = some b)
+    (h : Assigned supply demand order) :
+    ∃ full xs, b.inputs order = some full ∧ Binds b.slots full xs ∧
+      (∀ x ∈ xs, x < 2^256) ∧
+      ∀ v, Compare.Stores v i xs → Accept b.gates v ∧ b.order v = order := by
+  obtain ⟨same,width,_,_,rfl⟩ := built emitted
+  let gs := groups supply demand
+  have len := h.1.length_eq
+  have small : supply.length ≤ 256 := same.symm ▸ width
+  have inside : ∀ j ∈ order, j < demand.length :=
+    fun j mem => same ▸ List.mem_range.mp (h.2.subset mem)
+  have short : ∀ j ∈ order, j < 256 := fun j mem => Nat.lt_of_lt_of_le (inside j mem) width
+  refine ⟨pairs order ++ gs.flatMap (sums order), initial order ++ gs.flatMap (placed order),
+    ?_,?_,?_,?_⟩
+  · change encode demand.length gs order = _
+    simp [encode,guard,len]
+    rw [if_pos inside]
+    rfl
+  · have init := initial_bind order
+    rw [len] at init
+    exact bind_append init (classes_bind gs order)
+  · exact List.forall_mem_append.mpr ⟨initial_range short,totals_range h small⟩
+  · intro v store
+    obtain ⟨init,later⟩ := (Compare.stores_append ..).mp store
+    obtain ⟨mul,decoded,weights⟩ := initial_correct short init
+    rw [(initial_bind order).width,len] at later
+    simp only [emit,independent,← len]
+    refine ⟨⟨mul,?_⟩,decoded⟩
+    rw [len]
+    apply totals_complete (order:=order) _ _ later
+    · exact fun g mem => (class_data h small g mem).2.1
+    · intro g mem x hx
+      obtain ⟨_,_,rfl⟩ := List.mem_map.mp mem
+      exact weights x (len.symm ▸ positions_subset hx)
+
+theorem required_le (h : Assigned supply demand order) (width : supply.length ≤ 256) :
+    required supply demand ≤ 1 + 3*demand.length := by
+  have size := (group_cost 0 0 _ (fun g mem => (class_data h width g mem).1)).1
+  have sum : ((groups supply demand).map (fun g => g.demand.length)).sum = demand.length := by
+    simp only [groups,List.map_map,Function.comp_def,group]
+    exact total_positions supply demand
+  rw [sum] at size
+  rw [← space supply demand 0]
+  simp only [emit,List.length_append,prefixSlots]
+  split <;> simp only [List.length_cons,List.length_replicate,List.length_nil] <;> omega
+
+-- A block surrounded by public words, for example the source literals
+-- appended to an atomic spine. No assumptions about private slots in
+-- unrelated blocks are needed in the local theorem above.
+def framed (pre : List Nat) (b : Block) (post : List Nat) : Plan :=
+  ⟨256,pre.map some ++ b.slots ++ post.map some,b.gates⟩
+
+theorem public_bind (ks : List Nat) : Binds (ks.map some) [] ks := by
+  induction ks with
+  | nil => exact .nil
+  | cons k ks ih => exact .constant ih
+
+theorem public_payload (v : Values) (start : Nat) (ks : List Nat) :
+    payload v start (ks.map some) = [] := by
+  induction ks generalizing start with
+  | nil => rfl
+  | cons x xs ih => exact ih (start+1)
+
+private theorem stored (pre xs post : List Nat) :
+    Compare.Stores (values (pre ++ xs ++ post)) pre.length xs := by
+  rw [Compare.stores_values]
+  intro j hj
+  simp only [values,List.getElem?_toArray,List.append_assoc,
+    List.getElem?_append_right (Nat.le_add_right pre.length j),
+    Nat.add_sub_cancel_left,List.getElem?_append_left hj,List.getElem?_eq_getElem hj,Option.getD_some]
+
+theorem readback {pre post full xs}
+    (emitted : build supply demand (List.length pre) = some b)
+    (ready : prepare (framed pre b post) full = some xs)
+    (ok : check (framed pre b post) full = true) :
+    Assigned supply demand (b.order (values xs)) ∧ b.inputs (b.order (values xs)) = some full := by
+  have atStart : build supply demand (pre.map some).length = some b := by simpa using emitted
+  obtain ⟨perm,⟨words,encode,eq⟩,_⟩ :=
+    opening (post:=post.map some) atStart rfl (fun _ m => m) ready ok
+  simp only [public_payload,List.nil_append,List.append_nil] at eq
+  exact ⟨perm,eq.symm ▸ encode⟩
+
+theorem record {pre post : List Nat}
+    (emitted : build supply demand pre.length = some b)
+    (h : Assigned supply demand order)
+    (literalWidth : ∀ x ∈ pre ++ post, x < 2^256) :
+    let p := framed pre b post
+    ∃ full xs, b.inputs order = some full ∧ prepare p full = some xs ∧
+      check p full = true ∧ b.order (values xs) = order ∧
+      (∀ other ys, prepare p other = some ys → check p other = true →
+        (b.order (values ys) = order ↔ other = full)) ∧
+      ∀ data, Boundary.reconstruct p data = some full ↔ data = Boundary.pack p xs := by
+  obtain ⟨full,xs,encoded,bind,width,run⟩ := complete emitted h
+  obtain ⟨gates,decoded⟩ := run _ (stored pre xs post)
+  have layout : Binds (framed pre b post).slots full (pre ++ xs ++ post) := by
+    simpa [framed] using bind_append (bind_append (public_bind pre) bind) (public_bind post)
+  have limits : InRange (framed pre b post) (pre ++ xs ++ post) := by
+    refine ⟨?_,?_⟩
+    · obtain ⟨l,r⟩ := List.forall_mem_append.mp literalWidth
+      exact List.forall_mem_append.mpr ⟨List.forall_mem_append.mpr ⟨l,width⟩,r⟩
+    · intro g mem j hit
+      have := (local_addresses emitted g mem j hit).2
+      rw [List.length_append,List.length_append,bind.width]
+      omega
+  let p := framed pre b post
+  have ready : prepare p full = some (pre ++ xs ++ post) := prepare_iff.mpr ⟨layout,limits⟩
+  have checked : check p full = true := check_iff.mpr ⟨_,layout,limits,gates⟩
+  refine ⟨full,_,encoded,ready,checked,decoded,?_,Boundary.unique_payload ready checked⟩
+  intro other ys parsed valid
+  constructor
+  · intro chosen
+    have unique := (readback emitted parsed valid).2
+    rw [chosen,encoded] at unique
+    exact (Option.some.inj unique).symm
+  · rintro rfl
+    obtain rfl := Option.some.inj (parsed.symm.trans ready)
+    exact decoded
+
+-- Factor pairs precede every class sum. Their exponents can be
+-- recovered even before the totals have been checked.
+private theorem pairs_injective {a b left right : List Nat} (len : a.length = b.length)
+    (eq : pairs a ++ left = pairs b ++ right) : a = b := by
+  induction a generalizing b with
+  | nil => exact (List.length_eq_zero_iff.mp len.symm).symm
+  | cons j js ih =>
+    cases b with
+    | nil => contradiction
+    | cons k ks =>
+      simp only [pairs,List.flatMap_cons,List.cons_append,List.nil_append,List.cons.injEq] at eq
+      have head := congrArg Nat.log2 eq.1
+      rw [Nat.log2_two_pow,Nat.log2_two_pow] at head
+      exact congr (congrArg List.cons head) (ih (Nat.succ.inj len) eq.2.2)
+
+theorem inputs_injective {a c full}
+    (emitted : build supply demand i = some b)
+    (left : b.inputs a = some full) (right : b.inputs c = some full) : a = c := by
+  obtain ⟨_,_,_,_,rfl⟩ := built emitted
+  simp [emit,encode,guard,Option.bind_eq_some_iff] at left right
+  exact pairs_injective (left.1.1.trans right.1.1.symm) (left.2.trans right.2.symm)
+
+theorem projects {pre post full xs}
+    (emitted : build supply demand (List.length pre) = some b)
+    (ready : prepare (framed pre b post) full = some xs)
+    (ok : check (framed pre b post) full = true) :
+    b.inputs order = some full ↔ b.order (values xs) = order := by
+  have exactInputs := (readback emitted ready ok).2
+  exact ⟨fun saved => inputs_injective emitted exactInputs saved,fun eq => eq ▸ exactInputs⟩
+
+-- A standalone block always fits within the plan limits at up to
+-- 256 reads. No premise requires an emitted plan, a passing gate,
+-- or an accepted input vector. The empty block has the empty record.
+theorem record_iff :
+    (∃ b full, build supply demand 0 = some b ∧ b.inputs order = some full ∧
+      check ⟨256,b.slots,b.gates⟩ full = true) ↔
+    Assigned supply demand order ∧ supply.length ≤ 256 := by
+  constructor
+  · rintro ⟨b,full,emitted,encoded,ok⟩
+    have accept : check (framed [] b []) full = true := by simpa [framed] using ok
+    obtain ⟨xs,bind,bounded,_⟩ := check_iff.mp accept
+    have ready := prepare_iff.mpr (And.intro bind bounded)
+    obtain ⟨assigned,actual⟩ := readback (pre:=[]) (post:=[]) emitted ready accept
+    rw [inputs_injective emitted actual encoded] at assigned
+    exact ⟨assigned,((capacity assigned).mp (Option.isSome_iff_exists.mpr ⟨_,emitted⟩)).1⟩
+  · rintro ⟨h,width⟩
+    have room : 0 + required supply demand ≤ 4096 := by
+      have := required_le h width
+      have := lengths h
+      omega
+    obtain ⟨b,emitted⟩ := Option.isSome_iff_exists.mp ((capacity h).mpr ⟨width,room⟩)
+    obtain ⟨full,_,encoded,_,checked,_⟩ := record (pre:=[]) (post:=[]) emitted h (by simp)
+    exact ⟨b,full,emitted,encoded,by simpa [framed] using checked⟩
+
 -- Exercise the arithmetic width independently of the source parser's
 -- lower nesting limit. The single class fills every bit of the mask.
 private def dense (n : Nat) : Option Nat := do
@@ -485,6 +906,16 @@ private def dense (n : Nat) : Option Nat := do
 #guard (build [true] [true] 4093).isNone
 #guard (build [false,true] [true,true] 0).isNone
 
+-- The two equal labels share one mask, so this mixed block occupies
+-- nine slots and reaches the final address exactly at offset 4087.
+#guard (build [7,4,7] [7,7,4] 4087).isSome
+#guard (build [7,4,7] [7,7,4] 4088).isNone
+
+#print axioms capacity
+#print axioms complete
+#print axioms record
+#print axioms projects
+#print axioms record_iff
 #print axioms local_addresses
 #print axioms canonical
 #print axioms opening

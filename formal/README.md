@@ -557,8 +557,22 @@ the mask of the original binder ranks in that class. With exactly
 as many reads as set bits, a carry is impossible.
 [PermutationTape.lean](PermutationTape.lean) checks each weight by
 factoring `2^255` and computes a separate total for each class.
-`PermutationTape.opening` identifies the canonical private values
-inside a larger plan and the unique compact opening for that record.
+`PermutationTape.record_iff` proves the converse for the arithmetic
+block. An order produces an accepted standalone record exactly when
+it assigns each supplied position once at the required type and there
+are at most 256 positions. At a nonzero offset, `capacity` accounts for
+the exact number of slots up to the 4,096-slot limit. Each partial sum
+is bounded by its class mask. `complete` proves that the filled block
+satisfies its gates and reads back the original order in any surrounding
+assignment. With bounded public words on either side, `record` yields
+the unique accepted full record for that order and its unique compact
+opening. `opening` recovers the block inside a larger accepted plan.
+
+These laws start from fixed supply and demand lists. Finding an
+application tree that determines those lists is a separate problem.
+An empty block has an empty internal record. The text reader still
+requires a plan with at least one private slot and one gate.
+
 [Spine.lean](Spine.lean) turns the selected order into a closed
 application of the fixed function.
 
