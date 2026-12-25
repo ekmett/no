@@ -1095,6 +1095,44 @@ and 65,536 bytes. A separate work budget charges for all recursive
 calls and expanded trees, including duplicated outputs. Running out of
 budget produces no certificate and says nothing about totality.
 
+### Matching a schedule to a ground proof
+
+For the free constructor fragment, Lean can check the recursive
+schedule and rule tree together. Supply the input to emit a proof, or
+omit it to check only the two projections.
+
+```sh
+d=$(mktemp -d)
+p=examples/parity.no
+target/release/no --schedule even "$p" > "$d/schedule"
+target/release/no --rule-tree even "$p" > "$d/rules"
+target/release/no-check --verify-schedule even "$d/schedule" "$p"
+target/release/no-check --verify-rule-tree even "$d/rules" "$p"
+formal/.lake/build/bin/no-lean --schedule "$d/schedule" --rule-tree "$d/rules" \
+  '(s (s z))' > "$d/proof"
+target/release/no-check --compile-proof "$d/proof" "$p" > "$d/graph"
+target/release/no-check --verify-proof "$d/graph" "$p"
+```
+
+In `evenS`, the first two arguments are hidden. For this input they are
+`s z` and `yes`. The third argument must prove `odd (s z) yes`. Redirecting
+the call to `even` can preserve the final bit while changing that premise.
+The combined check compares the entry point, families, constructor
+arities and grades, and every clause's name, telescope, head and return.
+
+[ScheduleGround.lean](formal/ScheduleGround.lean) proves that for any
+typed input and output trees, a derivation of their scheduled patterns
+exists exactly when there is a ground proof of those trees in the
+specified family. Reading the argument spine recovers the substitution
+at every parameter level. Recursive coverage supplies a ground answer
+for each canonical input. When clauses overlap, the proof emitted by
+the existing fold has a schedule derivation for its own answer.
+
+Both projections use the same single input and single output interface,
+including in a mutual group. The Lean result is about the parsed plans
+and proof term. Rust checks the source declarations against both
+projections and independently elaborates and verifies the LF graph.
+
 ## What a totality checker must verify
 
 The table links to Twelf's reference for each obligation. No currently

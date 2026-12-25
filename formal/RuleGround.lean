@@ -80,7 +80,7 @@ private theorem Inst.unique {o u v} (l : Inst a o u) (q : Inst a o v) : u = v :=
         subst w
         exact Option.some.inj (left.trans right.symm)
 
-private theorem field_index {α} [BEq α] [LawfulBEq α] {xs : List α} {i x} (n : xs.Nodup)
+theorem field_index {α} [BEq α] [LawfulBEq α] {xs : List α} {i x} (n : xs.Nodup)
     (atIx : xs[i]? = some x) : xs.idxOf x = i := by
   induction xs generalizing i with
   | nil => cases i <;> cases atIx
@@ -166,7 +166,7 @@ private theorem input_iff {s} {t : Tree s} (n : r.fields.Nodup) :
 private def Results {s} (a : Spine) (env : Env s) (ys : List Nat) : Prop :=
   ∀ i ∈ ys, ∃ y, env.lookup i = some y ∧ read a i = some (encode y)
 
-private theorem picked {s} {env : Env s} {ys us} (ok : pick env ys = some us) :
+theorem picked {s} {env : Env s} {ys us} (ok : pick env ys = some us) :
     us.length = ys.length ∧
     ∀ (i k : Nat), ys[i]? = some k → us[i]? = env.lookup k := by
   induction ys generalizing us with
@@ -222,7 +222,7 @@ private theorem bound {i sort} (h : r.param i sort = true) :
     exact ⟨hidden,h ▸ hit⟩
   · contradiction
 
-private theorem parameter {i h sort} (valid : r.valid p = true)
+theorem parameter {i h sort} (valid : r.valid p = true)
     (given : r.telescope[i]? = some (.param h sort)) :
     (i ∈ r.fields ∧ sort = p.src) ∨
     (i ∈ r.calls.map Call.result ∧ sort = p.dst) := by
@@ -299,7 +299,7 @@ theorem recover {f t u d} (valid : ∀ r ∈ p.rules, r.valid p = true)
     subst v
     exact .apply mem shape ps hv
 
-private def Evidence (p : Plan) (r : Clause) (t : Tree p.inputs)
+def Evidence (p : Plan) (r : Clause) (t : Tree p.inputs)
     (cs : List Call) (env : Env p.outputs) : Prop :=
   ∀ c ∈ cs, ∃ x y d, child r t c.input = some x ∧ env.lookup c.result = some y ∧
     Ground p c.family x y d
@@ -331,7 +331,7 @@ private theorem tabulate {xs : List α} {P : Nat → α → β → Prop}
     | zero => have : x = z := Option.some.inj given; subst z; exact ⟨y,rfl,hy⟩
     | succ i => exact atIx i z given
 
-private theorem fill {t env} (valid : r.valid p = true)
+theorem fill {t env} (valid : r.valid p = true)
     (shape : (r.ctor,r.fields.length) = head t) (ps : Evidence p r t r.calls env) :
     ∃ a : Spine, a.length = r.telescope.length ∧
       ∀ i b, r.telescope[i]? = some b → ∃ d, a[i]? = some d ∧ Fills p r t env i b d := by

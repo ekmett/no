@@ -12,13 +12,15 @@ lean = Path(sys.argv[3]).resolve() if len(sys.argv) == 4 else None
 example = Path(__file__).resolve().parents[1] / "examples/tree-fold.no"
 
 
-def run(tool, *args, reject=False):
+def run(tool, *args, reject=False, usage=False):
     p = subprocess.run([tool, *args], cwd=root, timeout=10, capture_output=True,
                        env={"PATH": "/nonexistent", "HOME": str(root)}, text=True)
-    expected = (1 if tool == lean else 2) if reject else 0
+    expected = (1 if tool == lean else 2) if reject else (2 if usage else 0)
     assert p.returncode == expected, (args, p.returncode, p.stdout[:200], p.stderr)
-    if reject:
+    if reject or usage:
         assert not p.stdout and p.stderr, args
+    if usage:
+        assert "usage: no-lean --schedule" in p.stderr, args
     return p.stdout
 
 
@@ -44,8 +46,15 @@ def accept(path, family="fold"):
     return data
 
 
+def project(path, family):
+    schedule.write_text(run(no, "--schedule", family, path))
+    run(checker, "--verify-schedule", family, schedule, path)
+
+
 def replay(path, tree):
-    text = run(lean, "--rule-tree", plan, tree)
+    project(path, plan.read_text().split()[1])
+    text = run(lean, *joined, tree)
+    assert text == run(lean, "--rule-tree", plan, tree)
     witness.write_text(text)
     run(checker, "--verify-proof", witness, path)
     graph.write_text(run(checker, "--compile-proof", witness, path))
@@ -108,6 +117,8 @@ def mutual():
         run(lean, "--rule-tree", plan)
         wrong = run(lean, "--rule-tree", plan, tree)
         assert f"(even {tree} yes)" in wrong
+        project(parity, "even")
+        run(lean, *joined, tree, reject=True)
         witness.write_text(wrong)
         run(checker, "--verify-proof", witness, parity, reject=True)
         for bad in [change(even, "member odd", "member even"),
@@ -157,6 +168,8 @@ def mutual():
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, plan = root / "case.no", root / "rules"
+    schedule = root / "schedule"
+    joined = ("--schedule", schedule, "--rule-tree", plan)
     base = example.read_text()
     assert run(no, example).strip() == "fold (fork red (wrap blue)) (pair right left)"
     witness, graph = root / "witness", root / "graph"
@@ -166,11 +179,25 @@ with tempfile.TemporaryDirectory() as tmp:
     run(checker, "--verify-proof", witness, example)
     claim = accept(example)
     if lean:
+        help_text = run(lean, "--help")
+        assert "--rule-tree PLAN [INPUT]" in help_text and "--rule-tree RULES [INPUT]" in help_text
         # Compare independently generated terms after elaboration. Both
         # the text witness and its explicit graph must replay on the query.
         reference = run(checker, "--compile-proof", witness, example)
         proof = replay(example, tree)
         assert graph.read_text() == reference
+        assert "fold" in run(lean, *joined)
+        for bad in (joined[:-1], (*joined, tree, tree), (*joined, "--help")):
+            run(lean, *bad, usage=True)
+        run(lean, *joined[:-1], root / "missing", reject=True)
+        run(lean, *joined, "(fork red)", reject=True)
+        # A changed grade on a constructor field still describes a
+        # schedule. The tree signature requires unrestricted fields.
+        original = schedule.read_text()
+        schedule.write_text(change(original, " many\n", " 1\n"))
+        run(lean, "--schedule", schedule, "--recursive")
+        run(lean, *joined, tree, reject=True)
+        schedule.write_text(original)
         witness.write_text(change(proof, "atBlue", "atRed"))
         run(checker, "--verify-proof", witness, example, reject=True)
         witness.write_text(run(lean, "--rule-tree", plan, "blue"))
@@ -207,6 +234,10 @@ with tempfile.TemporaryDirectory() as tmp:
         if lean:
             replay(source, tree)
         verify(source, claim, reject=True)
+        if lean:
+            # Both plans pass independently. Their exact hidden levels,
+            # call operands, clause names and result spines must agree.
+            run(lean, *joined, tree, reject=True)
         verify(example, other, reject=True)
 
     # A premise is a binder too. Later parameters retain their original
@@ -235,10 +266,11 @@ with tempfile.TemporaryDirectory() as tmp:
     overlapping = change(base, "%worlds", "alsoRed : fold red right.\n%worlds")
     source.write_text(overlapping.split("%query")[0] + "%query all fold red _.")
     assert sorted(run(no, source).splitlines()) == ["fold red left", "fold red right"]
-    accept(source)
+    overlap = accept(source)
     verify(source, claim, reject=True)
     if lean:
         source.write_text(overlapping.split("%query")[0] + "%query fold red _.")
+        plan.write_text(overlap)
         assert "atRed" in replay(source, "red")
 
     # The same family may supply both arguments. Swapping the family name

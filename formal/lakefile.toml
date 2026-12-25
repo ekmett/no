@@ -27,6 +27,7 @@ roots = [
   "RuleTree",
   "RuleGround",
   "RuleReplay",
+  "ScheduleGround",
   "HoasUsage",
   "HoasBudget",
   "Hoas",

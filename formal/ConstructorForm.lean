@@ -93,7 +93,7 @@ private theorem grammar (ok : homogeneous p = true) : Grammar p := by
   have closed : vars f.domain = [] := by rw [dom,out,vars]
   simp [direct,args,hj,closed,named]
 
-private theorem instantiate (u : Sub) (ids : List Nat) (t : P) :
+theorem instantiate (u : Sub) (ids : List Nat) (t : P) :
     act u ((ids.map P.var).foldl P.app t) = (ids.map u).foldl P.app (act u t) := by
   induction ids generalizing t with
   | nil => rfl

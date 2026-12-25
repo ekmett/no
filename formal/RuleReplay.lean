@@ -195,22 +195,33 @@ def statement (p : Plan) (t : Tree p.inputs) (u : Tree p.outputs) (d : Term) : S
   let goal := Term.app p.family [(false,encode t),(false,encode u)]
   "%check " ++ render d ++ " : " ++ render goal ++ "."
 
-def certificate (plan input : String) : Option String := do
-  let p ← decode plan
-  guard (validate p)
+def issue (p : Plan) (input : String) : Option String := do
   let t ← inputTree p.inputs input
   guard (render (encode t) = input)
   let w ← derive p (rank t + 1) p.root t 262144
   return statement p t w.value w.proof
+
+theorem issued {p : Plan} (valid : validate p = true) {input text}
+    (h : issue p input = some text) :
+    ∃ t u d, render (encode t) = input ∧ run (rules p) (rank t + 1) (p.root,t) = some u ∧
+      Ground p p.family t u d ∧ text = statement p t u d := by
+  simp [issue,Option.bind_eq_some_iff,guard] at h
+  obtain ⟨t,_,given,w,ok,rfl⟩ := h
+  obtain ⟨result,ground⟩ := sound valid ok
+  exact ⟨t,w.value,w.proof,given,result,ground,rfl⟩
+
+def certificate (plan input : String) : Option String := do
+  let p ← decode plan
+  guard (validate p)
+  issue p input
 
 theorem certified {plan input text} (h : certificate plan input = some text) :
     ∃ p, decode plan = some p ∧ validate p = true ∧
       ∃ t u d, render (encode t) = input ∧ run (rules p) (rank t + 1) (p.root,t) = some u ∧
         Ground p p.family t u d ∧ text = statement p t u d := by
   simp [certificate,Option.bind_eq_some_iff,guard] at h
-  obtain ⟨p,parsed,valid,t,_,given,w,ok,rfl⟩ := h
-  obtain ⟨result,ground⟩ := sound valid ok
-  exact ⟨p,parsed,valid,t,w.value,w.proof,given,result,ground,rfl⟩
+  obtain ⟨p,parsed,valid,ok⟩ := h
+  exact ⟨p,parsed,valid,issued valid ok⟩
 
 #print axioms sound
 #print axioms certified

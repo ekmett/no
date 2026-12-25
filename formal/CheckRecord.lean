@@ -4,8 +4,7 @@ import LinkedText
 import ArithmeticText
 import BoardText
 import Normalized
-import ScheduleGroup
-import RuleReplay
+import ScheduleGround
 import CoreText
 import ChuReader
 import CompareText
@@ -41,6 +40,16 @@ private def checkPair (src input : String) : Option String :=
   else none
 
 private def schedule (rest : List String) : IO UInt32 := do
+  if let file :: "--rule-tree" :: tree :: args := rest then
+    if args.length > 1 || (file :: tree :: args).any isFlag then return 2
+    match No.Coverage.Schedule.Ground.check (← read file) (← read tree) with
+    | .error reason => return ← reject reason
+    | .ok checked =>
+      if let [input] := args then
+        return ← output (No.RuleTree.Replay.issue checked.plan input)
+          "noncanonical rule-tree input or fold budget exhausted"
+      IO.println s!"accept ground schedule {checked.group.root} {checked.group.members.length} members"
+      return 0
   let (file,mode) ← match rest with
     | [file] => pure (file,"local")
     | [file,"--termination"] => pure (file,"termination")
@@ -234,7 +243,7 @@ private def commands : List Command := [
         return 0
     reject "rejected output coverage",
   positional "--rule-tree" "PLAN [INPUT]" ruleTree,
-  ⟨"--schedule", "PLAN [--termination|--recursive|--normalized]", schedule⟩
+  ⟨"--schedule", "PLAN [--termination|--recursive|--normalized|--rule-tree RULES [INPUT]]", schedule⟩
 ]
 
 private def batchUsage := "no-lean [--] PLAN RECORD [PLAN RECORD ...]"
