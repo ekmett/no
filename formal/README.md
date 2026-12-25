@@ -5660,32 +5660,55 @@ exactly when its projected rows cover each numeric column once.
 `accept_iff` and `replay_ok` recover that valuation from returned rows
 in any order and preserve the previous values of unrelated wires.
 
-The [matrix search](../src/solver/cover.rs) may project away extra
-scalar goals, even ones sharing wires. `reject` justifies a negative
-answer if there is no cover. A positive result can still violate an
-omitted guard. `combine` allows reusing a solution of the remaining
-goals when they depend only on untouched values. The [comparison](../tests/bench/cover.rs)
-checks actual rows and columns against [Lean](PermutationCoverCases.lean),
-validates selected assignments and enumerates the small negative cases.
-The proof assumes faithful group extraction.
+[ResourceCover.lean](ResourceCover.lean) extends the same matrix with
+unit-capacity resources. Both `allDifferent` and [`atMost 1`](Capacity.lean)
+require distinct values, including fixed pins. A resource can share
+wires with several permutations and other resources. Its free wires
+must already have primary columns. Repeating a wire or pin within
+one resource violates distinctness.
+
+`Projection.row_iff` intersects the original rows with unary domains
+and all incident pin exclusions. A pin outside 1 through 64 cannot
+collide with a permutation value. After these intersections,
+`shared_iff` identifies the dates supported by at least two free members.
+Only those dates get secondary columns, numbered in resource order and
+by the count of lower set bits within each resource. An unused secondary
+column is allowed. No pair of selected rows may share one.
+
+`pure_iff` recovers the original permutation covering condition.
+`Projection.project_iff` and `replay_ok` give both directions for the
+represented constraints, assuming distinct pins and free IDs within
+each resource. The [solver](../src/solver/cover.rs) checks these
+conditions before suspension. It can propose a positive resource
+assignment only for a fully represented store. The ordinary constructor
+and proof checks still apply.
+
+A projection may instead relax a mixed store by omitting scalar
+guards. `Projection.reject` needs only that every joint solution
+respects the retained domains, even when omitted goals share wires.
+A cover alone cannot establish those omitted guards. These results
+assume faithful extraction of the groups, pins and domain masks.
+They do not assign decoder addresses or justify pruning an enumeration.
 
 [CoverTrace.lean](CoverTrace.lean) checks a negative traversal against
-the original matrix. At each uncovered column, `branch` derives every
-row still compatible with the selected path. At least one such row
-must belong to each possible completion. Trying a row leaves the other
+the original matrix. Only an uncovered primary may start a branch.
+`branch` derives the remaining alternatives by testing every column
+of each candidate against the current path. At least one such row must
+belong to each possible completion. Trying a row leaves the other
 alternatives pending. Before resuming them the checker expects a
 restoration event for that row. Closing a column requires that all its
-alternatives have been discharged. `rejected` rules out a joint solution
-when the checked stack empties. `unfinished` shows that a proper prefix
+alternatives have been discharged. `refuted` rules out a cover when
+the checked stack empties. `unfinished` shows that a proper prefix
 of a valid traversal still has obligations.
 
-The [test instrumentation](../tests/bench/cover.rs) checks restored
-links and column sizes against their saved state, including during
-backtracking to a successful sibling. On the small pure matrices it
-tries every shorter search budget. All interrupted traces must leave
-work pending. Production search emits no trace. The proof applies to
-checked traces and does not verify that every native search or link
-update implements those transitions.
+The [comparison](../tests/bench/cover.rs) checks actual rows, primary
+headers and optional links against [Lean](PermutationCoverCases.lean).
+It checks restored links and sizes against their saved state, validates
+selected assignments and enumerates the small negative cases. On each
+distinct matrix it tries every shorter search budget. All interrupted
+traces must leave work pending. Production search emits no trace.
+The proof applies to checked traces and does not verify every native
+search or link update.
 
 [Shared affine forms](../src/scalar/forms.rs) can sometimes rule out
 two original equalities before direct search. The optional check must
@@ -6838,7 +6861,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.DynamicReplay.Capacity.holds_iff, one and preserve](Capacity.lean) | Each occurrence consumes one place. Tight cuts preserve every legal assignment across repeated wires and pinned values. | [Per-value capacity](../src/solver/capacity.rs) |
 | [No.DynamicReplay.Capacity.Table.preserve, published and invariant](CapacityTable.lean) | Capacity cuts on a reordered subset retain legal assignments and publish only the corresponding original exclusions. | [Bounded occurrence blocks](../src/solver/coordinates.rs) |
 | [No.DynamicReplay.Cover.project_iff, replay_ok, reject and combine](PermutationCover.lean) | A solution projects to a cover of the numbered columns. A cover assigns the original wires and preserves independent residuals. | [Permutation incidence and search](../tests/bench/cover.rs) |
-| [No.DynamicReplay.Cover.Search.branch, unfinished and rejected](CoverTrace.lean) | Every completion retains a pending branch. A checked traversal that closes all siblings proves absence of a cover. | [Column, row and restoration events](../tests/bench/cover.rs) |
+| [No.DynamicReplay.Cover.Projection.project_iff, replay_ok and reject](ResourceCover.lean) | Required columns assign wires and fill permutations. Optional columns prevent two resource members from using the same date. | [Mask, pin and overlap cases](PermutationCoverCases.lean) |
+| [No.DynamicReplay.Cover.Search.branch, unfinished and refuted](CoverTrace.lean) | Every completion retains a pending branch. A checked traversal that closes all siblings proves absence of a cover. | [Column, row and restoration events](../tests/bench/cover.rs) |
 | [No.DynamicReplay.Cache.step_ok and run_eq](DynamicReplay.lean) | With a shared cell bank, each ordered support query agrees with a cold scan across arbitrary edits. Equal results can retain their change revision with fresh dependencies. | [Permutation support](../RELATIONS.md#reusing-deterministic-work) |
 | [No.incremental](Replay.lean) | Reuse of previously checked gates is valid if every read, including the recorded output, agrees and all other gates are checked. | [Revision checking](../proof/src/record.rs) |
 | [No.TapeRevision.Index.read_build](RevisionIndex.lean), [Valid.overlay](RevisionWords.lean) and [warm](RevisionWarm.lean) | Distinct in-range edits on fewer than 65,535 wires give valid sparse addresses. Spelling-only edits preserve the limb reader. Successful warm publication preserves the prior slot order, even when replacements arrive in another order. | [Revision arena](../proof/src/tape/revisions.rs) |

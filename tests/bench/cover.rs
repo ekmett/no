@@ -1,7 +1,7 @@
 //! Compare actual matrix incidence, selected wire IDs and search
 //! failures with the permutation semantics on small overlapping groups.
 use super::*;
-use crate::solver::Permutation;
+use crate::solver::{Permutation, Pool, Word};
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::process::{Command, Stdio};
@@ -53,10 +53,10 @@ impl Matrix {
     }
 }
 
-fn interruptions(c: &Constraints, cost: usize) -> Vec<Events> {
+fn interruptions(build: impl Fn(&mut Work) -> Matrix, cost: usize) -> Vec<Events> {
     let mut stops = Vec::new();
     for credit in 0..cost {
-        let mut probe = Matrix::build(c, false, &mut Work(crate::DEFAULT_STEPS)).unwrap();
+        let mut probe = build(&mut Work(crate::DEFAULT_STEPS));
         probe.trace = Some(Trace::default());
         assert!(probe.search(&mut Work(credit)).is_none());
         let path = probe.trace.unwrap().events;
@@ -67,10 +67,17 @@ fn interruptions(c: &Constraints, cost: usize) -> Vec<Events> {
     stops
 }
 
-fn observe(batch: &mut String, groups: &[[Vec<usize>; 2]]) {
-    for mixed in [false, true] {
+type Group = [Vec<usize>; 2];
+
+fn observe(batch: &mut String, groups: &[Group]) {
+    compare(batch, groups, &[], &[]);
+}
+
+fn compare(batch: &mut String, groups: &[Group], sides: &[Group], holes: &[[usize; 2]]) {
+    for unrelated in [false, true] {
+        let mixed = unrelated || !sides.is_empty();
         let mut c = Constraints::default();
-        if mixed {
+        if unrelated {
             // Neither unrelated bound owns a wire column.
             c.bounds.entry(0).or_default();
             c.bounds.entry(11).or_default();
@@ -86,8 +93,51 @@ fn observe(batch: &mut String, groups: &[[Vec<usize>; 2]]) {
                 used: used.clone(),
             });
         }
+        let pool = Pool::new();
+        for domain in c.bounds.values_mut() {
+            domain.lower(&pool, Word::small(1));
+            domain.upper(&pool, Word::small(64));
+        }
+        for &[wire, date] in holes {
+            c.bounds
+                .get_mut(&wire)
+                .unwrap()
+                .exclude(&[Word::small(date)]);
+        }
+        let build = |work: &mut Work| {
+            if sides.is_empty() {
+                return Matrix::build(&c, mixed, work).unwrap();
+            }
+            let resources = sides
+                .iter()
+                .map(|[free, pins]| Resource {
+                    free: free.clone(),
+                    occupied: pins
+                        .iter()
+                        .filter(|d| (1..=64).contains(*d))
+                        .fold(0, |bits, &d| bits | (1 << (d - 1))),
+                })
+                .collect();
+            Matrix::with_resources(&c, mixed, resources, work).unwrap()
+        };
         let mut work = Work(crate::DEFAULT_STEPS);
-        let mut m = Matrix::build(&c, mixed, &mut work).unwrap();
+        let mut m = build(&mut work);
+        // Only primary headers occur on the pivot ring, in any tie order.
+        let mut primary = 0;
+        let mut prev = 0;
+        loop {
+            let i = m.columns[prev].next;
+            assert_eq!(m.columns[i].prev, prev);
+            if i == 0 {
+                break;
+            }
+            primary += 1;
+            assert!(primary < m.columns.len());
+            prev = i;
+        }
+        for (j, c) in m.columns.iter().enumerate().skip(primary + 1) {
+            assert_eq!((c.prev, c.next), (j, j));
+        }
         let width = m.columns.len() - 1;
         let rows: Vec<_> = m
             .rows
@@ -106,12 +156,12 @@ fn observe(batch: &mut String, groups: &[[Vec<usize>; 2]]) {
         if found.is_none() {
             assert!(trace.saved.is_empty());
         }
-        // Once built, projected and pure stores have the same columns.
-        // Exercise every shorter search budget on one of the two.
-        let stops = if mixed {
+        // The unrelated bounds cannot change any column. Exercise
+        // every shorter budget once for each distinct matrix.
+        let stops = if unrelated {
             Vec::new()
         } else {
-            interruptions(&c, before - work.0)
+            interruptions(build, before - work.0)
         };
         let answer = match found {
             Some(pairs) => format!(
@@ -122,7 +172,7 @@ fn observe(batch: &mut String, groups: &[[Vec<usize>; 2]]) {
         };
         writeln!(
             batch,
-            r#"{{"groups":{groups:?},"width":{width},"rows":{rows:?},"answer":{answer},"events":{events:?},"stops":{stops:?}}}"#
+            r#"{{"groups":{groups:?},"sides":{sides:?},"holes":{holes:?},"primary":{primary},"width":{width},"rows":{rows:?},"answer":{answer},"events":{events:?},"stops":{stops:?}}}"#
         )
         .unwrap();
     }
@@ -165,6 +215,33 @@ fn layouts() {
     observe(
         &mut batch,
         &[[vec![8, 2], vec![1, 2]], [vec![2, 15], vec![]]],
+    );
+    // 8 and 15 must agree through wire 2. Only the resource makes
+    // the two permutations incompatible, including at the high bit.
+    for pins in [vec![], (2..64).collect()] {
+        compare(
+            &mut batch,
+            &[[vec![8, 2], pins.clone()], [vec![2, 15], pins]],
+            &[[vec![8, 15], vec![]]],
+            &[],
+        );
+    }
+    // Two users, three possible dates. One optional column stays unused.
+    // The later resource can remove a date from an earlier one. Exercise
+    // repeated resources, exterior pins and non-contiguous unary masks.
+    let games = [[vec![8, 2, 15], vec![]], [vec![15, 4, 6], vec![]]];
+    let side = [vec![8, 4], vec![]];
+    compare(&mut batch, &games, std::slice::from_ref(&side), &[]);
+    compare(
+        &mut batch,
+        &games,
+        &[
+            side.clone(),
+            side,
+            [vec![2, 6], vec![0, 3, 65]],
+            [vec![8], vec![1]],
+        ],
+        &[[2, 2]],
     );
     let mut lean = Command::new("lake")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/formal"))

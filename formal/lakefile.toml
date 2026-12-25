@@ -329,6 +329,7 @@ roots = [
   "Capacity",
   "CapacityTable",
   "PermutationCover",
+  "ResourceCover",
   "CoverTrace",
   "Bridge",
   "Polynomial",

@@ -8,20 +8,29 @@ use super::{
 use crate::number::Digits;
 use std::collections::HashSet;
 
-struct Scan<'a> {
+pub(super) struct Scan<'a> {
     state: &'a State,
     left: &'a mut usize,
     high: Word,
     width: usize,
 }
 
-impl Scan<'_> {
-    fn pay(&mut self, n: usize) -> Option<()> {
+impl<'a> Scan<'a> {
+    pub(super) fn new(state: &'a State, left: &'a mut usize) -> Self {
+        Self {
+            state,
+            left,
+            high: zero(),
+            width: 1,
+        }
+    }
+
+    pub(super) fn pay(&mut self, n: usize) -> Option<()> {
         *self.left = self.left.checked_sub(n)?;
         Some(())
     }
 
-    fn root(&mut self, mut id: Id) -> Option<Id> {
+    pub(super) fn root(&mut self, mut id: Id) -> Option<Id> {
         loop {
             self.pay(1)?;
             match self.state.heap[id] {
@@ -54,7 +63,7 @@ impl Scan<'_> {
     // Every public and hidden argument must close with just these roots.
     // Traverse shared tails and links as graph nodes. No evaluation here:
     // actual groundness and LF checking still follow ordinary replay.
-    fn closed(&mut self, q: &Query, mut seen: HashSet<Id>) -> Option<()> {
+    pub(super) fn closed(&mut self, q: &Query, mut seen: HashSet<Id>) -> Option<()> {
         self.pay(1 + q.inputs().len())?;
         let mut todo = vec![q.root];
         todo.extend_from_slice(q.inputs());
@@ -97,12 +106,7 @@ pub(super) fn propose(
     p: &Pool,
     left: &mut usize,
 ) -> Option<Step> {
-    let mut scan = Scan {
-        state: s,
-        left,
-        high: zero(),
-        width: 1,
-    };
+    let mut scan = Scan::new(s, left);
     // Each entered frame records at most one constructor. In particular
     // text proof output may have entered a search-only rule.
     if s.plans.is_some() || s.calls.len() != s.proofs.len() {

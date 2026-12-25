@@ -126,7 +126,7 @@ enum Step {
     Wait,
     Exhausted,
     Fail,
-    Cover(Vec<(Id, usize)>),
+    Cover(Vec<(Id, usize)>, bool),
     Complete(Word, Vec<Id>),
     Enumerate(Id, Candidates, Option<(Id, Vec<Id>)>),
     Error(String),
@@ -1943,7 +1943,7 @@ impl State {
             return Step::Fail;
         }
         if try_cover {
-            if let Some(step) = cover::first(self, &c, left) {
+            if let Some(step) = cover::first(self, &c, complete.then_some((prog, query)), left) {
                 return step;
             }
         }
@@ -2343,8 +2343,9 @@ fn within_limits(heap: usize, suspended: usize) -> bool {
     heap <= 2_000_000 && suspended <= 10_000
 }
 
-// A permutation proposal yields to any further choice. Ground atMost
-// constructors can still branch, so a completion keeps its own DFS depth.
+// A pure permutation proposal yields to any further choice. Both
+// resource covers and completions can encounter branching atMost
+// constructors, so keep their alternatives inside the trial.
 struct Trial {
     depth: Option<usize>,
     branch: Branch,
@@ -2650,8 +2651,14 @@ fn drive(
                         s.assign(wire, high);
                     }
                 }
-                Step::Cover(row) => {
-                    *trial = Some(Trial::save(&mut s, p, &watched, unresolved, None));
+                Step::Cover(row, nested) => {
+                    *trial = Some(Trial::save(
+                        &mut s,
+                        p,
+                        &watched,
+                        unresolved,
+                        nested.then_some(stack.len()),
+                    ));
                     for (wire, value) in row {
                         s.assign(wire, Word::small(value));
                     }

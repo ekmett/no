@@ -1,8 +1,9 @@
-//! Exact cover of a closed permutation store. One row (wire, value)
-//! covers its wire and that value in every group containing the wire.
-//! Thus a cover assigns each wire once and uses each missing value once.
-//! Conversely every simultaneous solution selects just those rows.
-use super::{Constraints, Goal, Id, State, Step};
+//! A permutation row covers its wire and the chosen value in each
+//! incident permutation exactly once. A unit resource can forbid a
+//! second occurrence of the same value without requiring the first.
+use super::{
+    builtin, completion::Scan, Aggregate, Constraints, Goal, Id, Program, Query, State, Step, Term,
+};
 
 // The private trial can be discarded even halfway through a splice.
 // A failed withdrawal does no work. Only exhausting the whole search
@@ -16,7 +17,12 @@ impl Work {
     }
 }
 
-pub(super) fn first(s: &State, c: &Constraints, left: &mut usize) -> Option<Step> {
+pub(super) fn first(
+    s: &State,
+    c: &Constraints,
+    checked: Option<(&Program, &Query)>,
+    left: &mut usize,
+) -> Option<Step> {
     if c.groups.len() < 2 || c.bounds.is_empty() || c.groups.len() > *left {
         return None;
     }
@@ -24,39 +30,213 @@ pub(super) fn first(s: &State, c: &Constraints, left: &mut usize) -> Option<Step
     // additional step per such volume of matrix work, even on interruption.
     let scan = c.natural_guards + c.groups.iter().map(|g| g.size).sum::<usize>();
     let mut work = Work(*left - c.groups.len());
-    let mixed = c.groups.len() + c.natural_guards != s.delayed.len();
-    let result = if mixed && !scalar_remainder(s, c, &mut work) {
-        None
-    } else {
-        Matrix::build(c, mixed, &mut work).and_then(|mut matrix| matrix.search(&mut work))
-    };
+    let result = attempt(s, c, checked, &mut work);
     *left -= (*left - work.0).div_ceil(scan);
-    match result? {
-        None => Some(Step::Fail),
-        // Dropping guards is a relaxation even if they share variables:
-        // every joint solution induces a cover. A cover alone need not
-        // satisfy a single omitted guard, so keep all ordinary choices.
-        Some(_) if mixed => None,
-        Some(row) if super::within_limits(s.heap.len() + row.len(), 0) => Some(Step::Cover(row)),
-        Some(_) => None,
-    }
+    result
 }
 
-// Collection records complete groups in delayed-goal order. Permit the
-// same fixed scalar ports used by scalar search, including aliases. Leave
-// open lists, callbacks and unresolved structural equations untouched.
-fn scalar_remainder(s: &State, c: &Constraints, work: &mut Work) -> bool {
-    let mut groups = c.groups.iter().peekable();
-    for &goal in &s.delayed {
-        let Goal::Run(id) = goal else { return false };
-        if work.take(1).is_none() {
-            return false;
+fn attempt(
+    s: &State,
+    c: &Constraints,
+    checked: Option<(&Program, &Query)>,
+    work: &mut Work,
+) -> Option<Step> {
+    let mixed = c.groups.len() + c.natural_guards != s.delayed.len();
+    let (resources, exact) = if mixed {
+        remainder(s, c, checked.map(|(p, _)| p), work)?
+    } else {
+        (Vec::new(), true)
+    };
+    let nested = !resources.is_empty();
+    let mut matrix = if nested {
+        Matrix::with_resources(c, true, resources, work)?
+    } else {
+        Matrix::build(c, mixed, work)?
+    };
+    let Some(row) = matrix.search(work)? else {
+        return Some(Step::Fail);
+    };
+    // Dropping a guard only permits refutation. Keep the original
+    // primary-only policy for mixed scalar stores without resources.
+    if !exact || (mixed && !nested) || !super::within_limits(s.heap.len() + row.len(), 0) {
+        return None;
+    }
+    if nested {
+        // Every unary guard registered its root in bounds. Every wire
+        // in row is a distinct permutation root, also in bounds.
+        if row.len() != c.bounds.len() || s.calls.len() != s.proofs.len() {
+            return None;
         }
-        if groups.next_if(|g| g.goal == id).is_none() && !s.scalar_goal(s.get(id)) {
-            return false;
+        work.take(row.len() + s.delayed.len())?;
+        Scan::new(s, &mut work.0).closed(checked?.1, row.iter().map(|&(id, _)| id).collect())?;
+    }
+    Some(Step::Cover(row, nested))
+}
+
+// Collection records complete groups in delayed-goal order. Read the
+// remaining closed lists in that same order. Only the checked library
+// can supply a resource, never an extension with the same spelling.
+fn remainder(
+    s: &State,
+    c: &Constraints,
+    prog: Option<&Program>,
+    work: &mut Work,
+) -> Option<(Vec<Resource>, bool)> {
+    let mut exact = true;
+    let mut scan = Scan::new(s, &mut work.0);
+    let mut groups = c.groups.iter().peekable();
+    let mut resources = Vec::new();
+    let mut ports = 0;
+    for &goal in &s.delayed {
+        scan.pay(1)?;
+        let Goal::Run(id) = goal else { return None };
+        if groups.next_if(|g| g.goal == id).is_some() {
+            continue;
+        }
+        let id = scan.root(id)?;
+        let resource = match (&s.heap[id], prog) {
+            (Term::Call(name, args), Some(p)) if s.plans.is_none() => {
+                match p.aggregate(name, args.len()) {
+                    Some(Aggregate::AllDifferent) => Some(args[0]),
+                    Some(Aggregate::AtMost) => {
+                        let Term::Num(k) = s.heap[scan.root(args[0])?] else {
+                            return None;
+                        };
+                        if k.index_value() != Some(1) {
+                            return None;
+                        }
+                        Some(args[1])
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let Some(mut list) = resource else {
+            let mut free = 0;
+            if !s.scalar_goal_with(id, |&x| match scan.root(x).map(|i| &s.heap[i]) {
+                Some(Term::Free) => {
+                    free += 1;
+                    true
+                }
+                Some(Term::Num(_)) => true,
+                _ => false,
+            }) {
+                return None;
+            }
+            // Exactly one free port: collect_for put this entire guard
+            // in that wire's bounds. All other scalars are negative-only.
+            exact &= free == 1
+                && matches!(&s.heap[id],Term::Call(name,_) if matches!(name.as_str(),builtin::NATURAL | "ne" | "lt"));
+            continue;
+        };
+        // State::cells and capacity::suspend have already rejected a
+        // repeated root or equal pins, including pins outside 1..=64.
+        let mut free = Vec::new();
+        let mut occupied = 0;
+        loop {
+            let (x, t) = match s.heap[scan.root(list)?] {
+                Term::Nil(_) => break,
+                Term::Cons(_, x, t) => (x, t),
+                _ => return None,
+            };
+            ports += 1;
+            if !super::within_limits(ports, 0) {
+                return None;
+            }
+            list = t;
+            let id = scan.root(x)?;
+            match s.heap[id] {
+                Term::Free => free.push(id),
+                Term::Num(w) => {
+                    if let Some(v @ 1..=64) = w.index_value() {
+                        occupied |= 1 << (v - 1);
+                    }
+                }
+                _ => return None,
+            }
+        }
+        resources.push(Resource { free, occupied });
+    }
+    groups.next().is_none().then_some((resources, exact))
+}
+
+// Resolved wire IDs in the original list. An exterior pin cannot collide
+// with a permutation value. Bit v-1 denotes the pin v in 1..=64.
+struct Resource {
+    free: Vec<Id>,
+    occupied: u64,
+}
+
+type Incidence = Vec<(usize, u64)>;
+
+// First intersect *all* domains and pins. Only then count which dates
+// can collide in each resource. A date with one candidate is optional
+// and already unique, so it needs neither a header nor a link.
+fn optional(
+    c: &Constraints,
+    wires: &[Id],
+    mut resources: Vec<Resource>,
+    allowed: &mut [u64],
+    incident: &mut [Incidence],
+    count: &mut usize,
+    work: &mut Work,
+) -> Option<Vec<(usize, usize)>> {
+    let n = wires.len();
+    work.take(n * (3 + c.bounds.len().ilog2() as usize))?;
+    for (&wire, mask) in wires.iter().zip(&mut *allowed) {
+        let domain = c.bounds.get(&wire)?;
+        work.take(domain.extent().2)?;
+        *mask &= domain.exact_mask(1)?;
+    }
+    for resource in &mut resources {
+        work.take(1 + resource.free.len() * (2 + n.ilog2() as usize))?;
+        for id in &mut resource.free {
+            *id = wires.binary_search(id).ok()?;
+            allowed[*id] &= !resource.occupied;
         }
     }
-    groups.next().is_none()
+
+    let mut order = Vec::new();
+    for resource in resources {
+        work.take(1 + 2 * resource.free.len())?;
+        let (mut any, mut shared) = (0, 0);
+        for &i in &resource.free {
+            shared |= any & allowed[i];
+            any |= allowed[i];
+        }
+        if shared == 0 {
+            continue;
+        }
+        let width = shared.count_ones() as usize;
+        work.take(width)?;
+        let base = *count + 1;
+        *count += width;
+        if !super::within_limits(*count + 1, 0) {
+            return None;
+        }
+        if order.is_empty() {
+            work.take(n)?;
+            order.extend((1..=n).map(|i| (0, i)));
+        }
+        for i in resource.free {
+            if allowed[i] & shared != 0 {
+                incident[i].push((base, shared));
+                order[i].0 += 1;
+            }
+        }
+    }
+    // Among equally small primary columns try the wire whose choice
+    // constrains more resources first. Keep numeric order within ties.
+    if !order.is_empty() {
+        work.take(n)?;
+        if order.iter().all(|item| item.0 == order[0].0) {
+            return Some(Vec::new());
+        }
+        work.take(n * (2 + n.ilog2() as usize))?;
+        order.sort_unstable_by_key(|&(degree, id)| (std::cmp::Reverse(degree), id));
+    }
+    Some(order)
 }
 
 struct Column {
@@ -89,6 +269,15 @@ struct Matrix {
 
 impl Matrix {
     fn build(c: &Constraints, mixed: bool, work: &mut Work) -> Option<Self> {
+        Self::with_resources(c, mixed, Vec::new(), work)
+    }
+
+    fn with_resources(
+        c: &Constraints,
+        mixed: bool,
+        resources: Vec<Resource>,
+        work: &mut Work,
+    ) -> Option<Self> {
         let mut open = 0;
         let mut count = 0;
         for group in &c.groups {
@@ -149,7 +338,20 @@ impl Matrix {
             }
             base += group.free.len();
         }
-        // Every remaining natural guard must be on a permutation wire.
+        let primary = count;
+        let order = if resources.is_empty() {
+            Vec::new()
+        } else {
+            optional(
+                c,
+                &wires,
+                resources,
+                &mut allowed,
+                &mut incident,
+                &mut count,
+                work,
+            )?
+        };
         work.take(n)?;
         let mut rows = 0;
         let mut nodes = count + 1;
@@ -161,7 +363,17 @@ impl Matrix {
             let links = choices * (1 + groups.len());
             work.take(choices + links)?;
             rows += choices;
-            nodes += links;
+            // Pay for testing every mask but allocate only actual links.
+            nodes += if count == primary {
+                links
+            } else {
+                work.take(groups.len())?;
+                choices
+                    + groups
+                        .iter()
+                        .map(|&(_, dates)| (dates & mask).count_ones() as usize)
+                        .sum::<usize>()
+            };
         }
         if !super::within_limits(nodes, 0) {
             return None;
@@ -175,9 +387,19 @@ impl Matrix {
             rows: Vec::with_capacity(rows),
         };
         for i in 0..=count {
+            // Optional headers stay off the pivot ring. Splicing one
+            // still removes every competing row from its other columns.
+            let (prev, next) = if i > primary {
+                (i, i)
+            } else {
+                (
+                    if i == 0 { primary } else { i - 1 },
+                    if i == primary { 0 } else { i + 1 },
+                )
+            };
             m.columns.push(Column {
-                prev: if i == 0 { count } else { i - 1 },
-                next: if i == count { 0 } else { i + 1 },
+                prev,
+                next,
                 size: 0,
             });
             m.nodes.push(Node {
@@ -186,6 +408,16 @@ impl Matrix {
                 column: i,
                 row: 0,
             });
+        }
+        if !order.is_empty() {
+            let mut prev = 0;
+            for (_, i) in order {
+                m.columns[prev].next = i;
+                m.columns[i].prev = prev;
+                prev = i;
+            }
+            m.columns[prev].next = n + 1;
+            m.columns[n + 1].prev = prev;
         }
         for (i, &wire) in wires.iter().enumerate() {
             let mut values = allowed[i];
@@ -196,7 +428,9 @@ impl Matrix {
                 let start = m.nodes.len();
                 m.append(i + 1);
                 for &(offset, missing) in &incident[i] {
-                    m.append(offset + (missing & lower).count_ones() as usize);
+                    if missing & (1 << (value - 1)) != 0 {
+                        m.append(offset + (missing & lower).count_ones() as usize);
+                    }
                 }
                 m.rows.push(Row {
                     nodes: start..m.nodes.len(),
@@ -334,6 +568,71 @@ impl Matrix {
 }
 
 #[test]
+fn resource_trial_is_bounded_and_read_only() {
+    use super::{Pool, Word};
+    let mut prog = Program::default();
+    prog.aggregates
+        .extend([Aggregate::Permutation, Aggregate::AtMost]);
+    let mut p = Pool::new();
+    for possible in [false, true] {
+        let mut s = State::default();
+        let [a, b, d] = [(); 3].map(|_| s.push(Term::Free));
+        let one = s.push(Term::Num(Word::small(1)));
+        let three = s.push(Term::Num(Word::small(3)));
+        let outside = s.push(Term::Num(p.integer(&"9".repeat(90))));
+        let alias = s.push(Term::Link(a));
+        // Equal permutation pins force a=d. Changing just one pin
+        // permits exactly (1,2,3), even with a large exterior pin.
+        for (name, k, ports) in [
+            ("permutation", three, vec![a, b, three]),
+            (
+                "permutation",
+                three,
+                vec![b, d, if possible { one } else { three }],
+            ),
+            ("atMost", one, vec![alias, d, outside]),
+        ] {
+            let xs = s.cons(ports);
+            let id = s.push(Term::Call(name.into(), vec![k, xs]));
+            assert!(matches!(s.call(id, &prog, &mut p, false), Step::Wait));
+            s.delayed.push(Goal::Run(id));
+        }
+        let goal = s.push(Term::Call("chain".into(), vec![a, b, d]));
+        let q = Query::new(s.heap.clone(), vec![], goal, false);
+        let c = Constraints::collect(&s, &mut p, &prog);
+        let checked = Some((&prog, &q));
+        let mut work = Work(crate::DEFAULT_STEPS);
+        match attempt(&s, &c, checked, &mut work).unwrap() {
+            Step::Fail => assert!(!possible),
+            Step::Cover(mut row, true) => {
+                assert!(possible);
+                row.sort_unstable();
+                assert_eq!(row, [(a, 1), (b, 2), (d, 3)]);
+            }
+            _ => panic!("unexpected proposal"),
+        }
+        let cost = crate::DEFAULT_STEPS - work.0 + c.groups.len();
+        for credit in c.groups.len()..cost {
+            let mut left = credit;
+            assert!(first(&s, &c, checked, &mut left).is_none());
+            assert!(left < credit);
+        }
+        assert!(s.heap == q.nodes && s.goals.is_empty());
+        // A comparison between free ports can use a refutation only.
+        let cmp = s.push(Term::Call("lt".into(), vec![d, a]));
+        s.delayed.push(Goal::Run(cmp));
+        let c = Constraints::collect(&s, &mut p, &prog);
+        let mut left = crate::DEFAULT_STEPS;
+        let step = first(&s, &c, checked, &mut left);
+        if possible {
+            assert!(step.is_none());
+        } else {
+            assert!(matches!(step, Some(Step::Fail)));
+        }
+    }
+}
+
+#[test]
 fn incomplete_is_not_empty() {
     use super::Permutation;
 
@@ -368,11 +667,11 @@ fn incomplete_is_not_empty() {
         let scan = 3 * c.groups.len();
         for credit in 0..=required {
             let mut left = credit;
-            let result = first(&s, &c, &mut left);
+            let result = first(&s, &c, None, &mut left);
             if credit < required {
                 assert!(result.is_none());
             } else {
-                assert!(matches!(result, Some(Step::Cover(_))) == possible);
+                assert!(matches!(result, Some(Step::Cover(_, false))) == possible);
                 assert!(matches!(result, Some(Step::Fail)) != possible);
                 assert_eq!(credit - left, required.div_ceil(scan));
             }

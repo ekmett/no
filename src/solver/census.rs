@@ -17,8 +17,14 @@ impl State {
     }
 
     pub(super) fn scalar_goal(&self, g: Id) -> bool {
+        self.scalar_goal_with(g, |&i| {
+            matches!(self.heap[self.get(i)], Term::Free | Term::Num(_))
+        })
+    }
+
+    // The cover probe charges each representative hop against its own balance.
+    pub(super) fn scalar_goal_with(&self, g: Id, numeric: impl FnMut(&Id) -> bool) -> bool {
         let nodes = &self.heap;
-        let numeric = |&i: &Id| matches!(nodes[self.get(i)], Term::Free | Term::Num(_));
         match &nodes[g] {
             Term::Define(out, expr) => Equation::from_anf(nodes, *out, *expr)
                 .is_some_and(|eq| eq.ports.iter().all(numeric)),

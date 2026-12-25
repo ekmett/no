@@ -1,47 +1,42 @@
-import PermutationCover
+import ResourceCover
 
 /- A negative exact-cover trace. Derive every sibling from the original
    incidence relation, regardless of the order chosen for traversal. -/
 namespace No.DynamicReplay.Cover.Search
 
-variable {s : Store} {solution path : List Row} {c : Nat}
+variable {s : Incidence} {solution path : List Row} {c : Nat}
 
-def Active (s : Store) (path : List Row) (c : Nat) : Bool :=
-  0 < c && c ≤ s.width && path.all fun r => !(s.columns r).contains c
+-- Secondary columns are conflict checks only. In particular, an
+-- unused optional column with no remaining rows cannot refute a branch.
+def clear (s : Incidence) (path : List Row) (c : Nat) : Bool :=
+  path.all fun r => !(s.columns r).contains c
 
-def alternatives (s : Store) (path : List Row) (c : Nat) :=
-  s.rows.filter fun r => (s.columns r).contains c && (s.columns r).all (Active s path)
+def Active (s : Incidence) (path : List Row) (c : Nat) : Bool :=
+  0 < c && c ≤ s.primary && clear s path c
 
-private theorem owner (exact : Exact s solution) (lo : 0 < c) (hi : c ≤ s.width) :
-    ∃ r ∈ solution, c ∈ s.columns r ∧ ∀ q ∈ solution, c ∈ s.columns q → q = r := by
-  have one := exact.2 (c-1) (by omega)
-  rw [List.countP_eq_length_filter,show 1 + (c-1) = c by omega] at one
-  obtain ⟨r,eq⟩ := List.length_eq_one_iff.mp one
-  have same (q : Row) : q ∈ solution ∧ c ∈ s.columns q ↔ q = r := by
-    simpa using (show q ∈ solution.filter (fun a => (s.columns a).contains c) ↔ q = r by
-      rw [eq]; simp)
-  obtain ⟨mem,touch⟩ := (same r).mpr rfl
-  exact ⟨r,mem,touch,fun q h hit => (same q).mp ⟨h,hit⟩⟩
+def alternatives (s : Incidence) (path : List Row) (c : Nat) :=
+  s.rows.filter fun r => (s.columns r).contains c && (s.columns r).all (clear s path)
 
--- The row using an uncovered column in a completion cannot touch
--- any column already covered by the selected path.
-theorem branch (ok : Ready s) (exact : Exact s solution)
+-- Every completion must use one of the remaining rows of an active
+-- primary. That row cannot touch any previously used column.
+theorem branch (exact : Covers s solution)
     (soFar : path ⊆ solution) (openCol : Active s path c) :
     ∃ r ∈ alternatives s path c, r ∈ solution := by
-  simp [Active,List.all_eq_true,-Prod.forall] at openCol
-  obtain ⟨⟨lo,hi⟩,clear⟩ := openCol
-  obtain ⟨r,mem,touch,_⟩ := owner exact lo hi
+  simp [Active,clear,List.all_eq_true,-Prod.forall] at openCol
+  obtain ⟨⟨lo,hi⟩,unused⟩ := openCol
+  have one := exact.required (c-1) (by omega)
+  rw [show 1 + (c-1) = c by omega] at one
+  obtain ⟨r,mem,h⟩ := List.countP_pos_iff.mp (Nat.lt_of_lt_of_eq (by decide : 0 < 1) one.symm)
+  have touch := List.contains_iff_mem.mp h
   refine ⟨r,?_,mem⟩
   simp only [alternatives,List.mem_filter,Bool.and_eq_true,List.contains_iff_mem,
     List.all_eq_true]
-  refine ⟨exact.1 mem,touch,?_⟩
+  refine ⟨exact.selected mem,touch,?_⟩
   intro j hit
-  obtain ⟨low,high⟩ := (layout ok (exact.1 mem)).2 j hit
-  obtain ⟨_,_,_,only⟩ := owner exact low high
-  simp [Active,show 0 < j by omega,high,List.all_eq_true,-Prod.forall]
+  simp [clear,List.all_eq_true,-Prod.forall]
   intro q prior overlap
-  have eq := (only q (soFar prior) overlap).trans (only r mem hit).symm
-  exact clear q prior (eq.symm ▸ touch)
+  have eq := exact.exclusive r mem q (soFar prior) j hit overlap
+  exact unused q prior (eq ▸ touch)
 
 inductive Event
   | column (c : Nat)
@@ -56,7 +51,7 @@ inductive Task
 
 -- The column remains hidden between siblings. Return to the saved
 -- path only after restoring the picked row's other columns.
-def step (s : Store) : List Task → Event → Option (List Task)
+def step (s : Incidence) : List Task → Event → Option (List Task)
   | .descend p :: ts, .column j =>
     if Active s p j then some (.siblings p j (alternatives s p j) :: ts) else none
   | .siblings p j rs :: ts, .pick r =>
@@ -78,7 +73,7 @@ private def Live (solution : List Row) : List Task → Prop
 
 -- At a pick the solution goes down that child, or it stays among
 -- the unvisited alternatives. Restoring a link cannot erase it.
-private theorem live_step (ok : Ready s) (exact : Exact s solution)
+private theorem live_step (exact : Covers s solution)
     {before after : List Task} {e : Event}
     (live : Live solution before) (hit : step s before e = some after) :
     Live solution after := by
@@ -92,7 +87,7 @@ private theorem live_step (ok : Ready s) (exact : Exact s solution)
       cases hit
       simp only [Live,Extends] at live ⊢
     · rename_i active
-      exact live.imp_left fun sub => ⟨sub,branch ok exact sub active⟩
+      exact live.imp_left fun sub => ⟨sub,branch exact sub active⟩
     · rename_i p j rs r member
       rcases live with ⟨sub,q,hq,used⟩|tail
       · by_cases same : q = r
@@ -103,10 +98,10 @@ private theorem live_step (ok : Ready s) (exact : Exact s solution)
       simpa [done.2] using live
     · exact live.resolve_left id
 
-def run (s : Store) (events : List Event) :=
+def run (s : Incidence) (events : List Event) :=
   events.foldlM (step s) [.descend []]
 
-theorem pending (ok : Ready s) (exact : Exact s solution)
+theorem pending (exact : Covers s solution)
     {events after} (accepted : run s events = some after) : after ≠ [] := by
   have many (tasks : List Task) (live : Live solution tasks)
       (done : events.foldlM (step s) tasks = some after) : Live solution after := by
@@ -116,7 +111,7 @@ theorem pending (ok : Ready s) (exact : Exact s solution)
     | cons e es ih =>
       rw [List.foldlM_cons] at done
       obtain ⟨_,first,rest⟩ := Option.bind_eq_some_iff.mp done
-      exact ih _ (live_step ok exact live first) rest
+      exact ih _ (live_step exact live first) rest
   have remains := many [.descend []] (.inl (List.nil_subset _)) accepted
   rintro rfl
   simp [Live] at remains
@@ -133,14 +128,21 @@ theorem unfinished {earlier suffix : List Event} {e last}
   rw [List.foldlM_cons] at rest
   contradiction
 
-theorem rejected (ok : Ready s) {events} (done : run s events = some [])
-    (rest : Values → Prop) : ¬∃ v, Solves s.groups v ∧ rest v := by
+theorem refuted {events} (done : run s events = some []) :
+    ¬∃ rs, Covers s rs := by
+  rintro ⟨_,hit⟩
+  exact pending hit done rfl
+
+theorem rejected {store : Store} (ok : Ready store) {events}
+    (done : run store.incidence events = some []) (rest : Values → Prop) :
+    ¬∃ v, Solves store.groups v ∧ rest v := by
   apply reject ok _ rest
-  rintro ⟨_,exact⟩
-  exact pending ok exact done rfl
+  rintro ⟨rs,hit⟩
+  exact refuted done ⟨rs,(pure_iff ok).mpr hit⟩
 
 #print axioms branch
 #print axioms pending
 #print axioms unfinished
+#print axioms refuted
 #print axioms rejected
 end No.DynamicReplay.Cover.Search

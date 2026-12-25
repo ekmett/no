@@ -78,10 +78,10 @@ private theorem increasing {xs : List Nat} {x y : Nat} (hit : x ∈ xs) (lt : x 
     · specialize ih mem
       split <;> split <;> omega
 
-private theorem ranked {xs : List Nat} {x : Nat} (hit : x ∈ xs) : rank xs x < xs.length :=
+theorem ranked {xs : List Nat} {x : Nat} (hit : x ∈ xs) : rank xs x < xs.length :=
   Nat.lt_of_lt_of_le (increasing hit (Nat.lt_succ_self _)) List.countP_le_length
 
-private theorem same_rank {xs : List Nat} {x y : Nat} (hx : x ∈ xs) (hy : y ∈ xs) :
+theorem same_rank {xs : List Nat} {x y : Nat} (hx : x ∈ xs) (hy : y ∈ xs) :
     rank xs x = rank xs y ↔ x = y := by
   constructor
   · intro eq
@@ -159,6 +159,19 @@ private theorem lower (k : Nat) :
   rw [BitVec.not_eq_neg_add,BitVec.shiftLeft_eq_mul_twoPow,BitVec.shiftLeft_eq_mul_twoPow,
     show BitVec.allOnes 64 = -1#64 by decide,BitVec.neg_mul,BitVec.neg_neg]
 
+theorem rank_bits (bits : BitVec 64) (x : Nat) :
+    (Distinct.values (bits &&& ((1#64 <<< (x-1)) - 1#64))).length =
+      rank (Distinct.values bits) x := by
+  rw [rank,Distinct.values,← List.countP_eq_length_filter,
+    Distinct.values,List.countP_filter,lower]
+  apply List.countP_congr
+  intro y mem
+  obtain ⟨lo,hi⟩ := List.mem_range'_1.mp mem
+  simp only [has,BitVec.getLsbD_and,BitVec.getLsbD_not,BitVec.getLsbD_shiftLeft,
+    BitVec.getLsbD_allOnes]
+  simp [show y-1 < 64 by omega]
+  grind
+
 theorem compressed (ok : Valid g) (x : Nat) :
     (Distinct.values (missing g &&& ((1#64 <<< (x-1)) - 1#64))).length = rank g.pending x := by
   have masks : (Distinct.values (missing g)).Perm g.pending := by
@@ -174,15 +187,7 @@ theorem compressed (ok : Valid g) (x : Nat) :
       exact ⟨fun h => (missing_bit g h.1).mp h.2,
         fun h => ⟨in_slots ok h,(missing_bit g (in_slots ok h)).mpr h⟩⟩
     simp only [same]
-  rw [rank,← masks.countP_eq,Distinct.values,← List.countP_eq_length_filter,
-    Distinct.values,List.countP_filter,lower]
-  apply List.countP_congr
-  intro y mem
-  obtain ⟨lo,hi⟩ := List.mem_range'_1.mp mem
-  simp only [has,BitVec.getLsbD_and,BitVec.getLsbD_not,BitVec.getLsbD_shiftLeft,
-    BitVec.getLsbD_allOnes]
-  simp [show y-1 < 64 by omega]
-  grind
+  rw [rank_bits,rank,rank,masks.countP_eq]
 
 def Once (rs : List Row) (base width : Nat) (cols : Row → List Nat) :=
   ∀ j < width, rs.countP (fun r => (cols r).contains (base+j)) = 1

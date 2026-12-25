@@ -359,6 +359,34 @@ pair = ("%use constraints. chain : nat -> nat -> nat -> type. "
 assert run(pair + "chain A B C. %query chain X Y X.")[0] in ("chain 1 2 1", "chain 2 1 2")
 assert run(pair + "chain A B C. %query chain X Y Y.") == ["no_answer"]
 assert run(pair + "lt B A -o chain A B C. %query chain _ _ _.") == ["chain 2 1 2"]
+
+
+def check_resources():
+    # Two permutations share B. The external resource need not use every
+    # colour. A late pin in a second resource removes a candidate from A.
+    for resource in ("allDifferent", "atMost 1"):
+        for pin in (1, 2, 3):
+            for block in (0, 2):
+                rules = ("%use constraints. chain : nat -> nat -> nat -> type. "
+                         f"both : permutation 3 [A,B,3] -o permutation 3 [B,C,{pin}] -o "
+                         f"{resource} [A,C] -o allDifferent [A,{block}] -o chain A B C.")
+                expect = [f"chain {a} {b} {c}" for a, b, c in itertools.product(range(1,4), repeat=3)
+                          if len({a,b,3}) == len({b,c,pin}) == 3 and a != c and a != block]
+                source_query = rules + " %query chain _ _ _."
+                assert run(source_query)[0] in (expect or ["no_answer"])
+                assert sorted(run(rules + " %query all chain _ _ _.")) == (expect or ["no_answer"])
+                assert run(rules + " %query chain X _ X.") == ["no_answer"]
+                if pin == 1 and block == 0:
+                    assert run(source_query, "--witness")[0] in expect
+                    with tempfile.TemporaryDirectory() as folder:
+                        evidence = Path(folder) / "claim"
+                        for mode in ("--proof", "--proof-graph"):
+                            evidence.write_text("\n".join(run(source_query, mode)) + "\n")
+                            assert run(source_query, "--verify-proof", evidence) == ["verified 1 LF obligation"]
+                            run(source_query.replace("[A,C]", "[A,A]"), "--verify-proof", evidence, error=True)
+
+
+check_resources()
 # A complete cover need not ground unrelated result fields. Retry
 # ordinary search and retain the enclosing alternatives and their evidence.
 pending = """%use constraints.

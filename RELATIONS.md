@@ -330,27 +330,40 @@ groups have more free occurrences than distinct free variables. Open lists
 and delayed structural goals stay with ordinary search.
 
 A row assigns one value to a free variable. It covers that variable and
-the missing value in each group where it occurs. Covering each column once
-therefore satisfies all the groups, and any solution selects such a cover.
+the missing value in each permutation where it occurs. Each of these
+primary columns must be covered exactly once.
 
-If the remaining constraints are scalar goals on numbers and free
-variables, the solver can still reject the branch when there is no
-cover. Every solution must cover the permutation
-columns, even if an extra guard shares a variable with a group. A cover
-may violate such a guard, so ordinary search retains every choice when
-a cover exists. Natural-number guards on participating variables allow a
-positive proposal because every permutation value is already positive.
+For a checked first answer, a closed `allDifferent` or `atMost 1` list
+can share those same variables. For example, two matches that require the
+same crew must use different dates, but the crew can have a day off.
+Repeated variables or pins already violate either constraint. Remove
+occupied values from the candidates of every member, intersecting all
+unary bounds and exclusions first. Add an optional column for each
+remaining value available to two or more members of the list. Selecting
+a row removes all competitors in that column. No row has to use it.
+Values available to at most one member cannot cause a conflict.
 
-Choosing the smallest column can change the first solution. The ordinary
-solver replays the proposed bindings and checks all remaining obligations,
-including the original LF constructors. A stalled or rejected proposal
-restores the previous branch. Enumeration, decoder paths and ordered
-assignment callbacks retain their original choices.
+Every solution selects compatible rows. With extra scalar goals a
+completed search finding no cover can still reject the branch. A cover
+that omits a guard can never supply bindings. Positive resource proposals
+require every free member to be a permutation variable and every remaining
+guard to be a natural guard or a literal `lt` or `ne` comparison represented
+in its domain. Without resources the original proposal allows only
+permutations and their natural guards.
+
+Search chooses a smallest live primary column. Among tied variables it
+prefers those in more lists with a possible conflict on that variable.
+This can change the first solution. The ordinary solver replays the
+bindings and checks all remaining obligations, including the original
+LF constructors. A stalled or rejected proposal restores the previous
+branch. Enumeration, decoder paths and ordered assignment callbacks
+retain their original choices.
 
 The attempt can visit at most as many matrix entries as there are remaining
-search steps. Setup (including sorting and deduplicating the free
-permutation variables in a mixed query), column scans, row selection,
-removals and restorations consume that allowance. Each started batch the size of one scan of the
+search steps. Setup (including representative lookups, list and domain
+scans, wire sorting and row construction), column scans, row selection,
+removals and restorations consume that allowance. Each started batch
+the size of one scan of the
 delayed permutation cells and natural guards costs one search step, even
 if interrupted. Replay pays the usual goal costs. Only a completed search
 of the matrix can reject the branch for lack of a cover.
