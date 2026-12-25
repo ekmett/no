@@ -1,3 +1,4 @@
+import SpanRows
 import ProbeValues
 import ReaderIndex
 import DirectedBounds
@@ -10,10 +11,9 @@ namespace No.ZeroProbe
 open AffineView (Assignment)
 open Separator.Incidence (Factor Readers posted buildIndex)
 open DirectedBounds (holds)
-open SpanRows (Poly constant)
-open SpanCheck (eval)
+open Plane (constant)
 
-variable {v : Assignment} {r : Int} {i : Nat} {h : Store}
+variable {v : Assignment} {r : Parameters} {i : Nat} {h : Store}
 
 def guardHolds (v : Assignment) : Factor → Bool
   | .domain i => decide (0 ≤ v i)
@@ -24,25 +24,48 @@ def guardHolds (v : Assignment) : Factor → Bool
   | .between l u i => decide (v l ≤ v i ∧ v i ≤ v u)
   | .define .. => true
 
-private def read (h : Store) : Assignment := fun i => (h.read i).getD 0
+-- Comparisons are translation invariant. Read only the constant
+-- terms when every operand has the same nonconstant part. A natural
+-- domain test compares against zero and requires a genuine constant.
+private def read (h : Store) : Assignment :=
+  fun i => ((h.get i).map Plane.base).getD 0
+
+private def comparable (h : Store) (f : Factor) :=
+  (f.ports.head?.bind h.get).any fun a =>
+    f.ports.all fun i => (h.get i).any a.parallel
 
 def violated (h : Store) (f : Factor) :=
-  f.ports.all (fun i => (h.read i).isSome) && !guardHolds (read h) f
+  match f with
+  | .domain i => (h.read i).any fun z => decide (z < 0)
+  | _ => comparable h f && !guardHolds (read h) f
+
+private theorem translates {f : Factor} (ok : Represents v r h)
+    (all : comparable h f = true) :
+    ∃ shift, ∀ i ∈ f.ports, v i = read h i + shift := by
+  obtain ⟨a,_,same⟩ := (Option.any_eq_true ..).mp all
+  refine ⟨a.eval r.1 r.2 - a.base,?_⟩
+  intro i here
+  obtain ⟨b,seen,equal⟩ := (Option.any_eq_true ..).mp (List.all_eq_true.mp same i here)
+  have eq := Plane.parallel_ok equal r.1 r.2
+  simp only [read,seen,Option.map_some,Option.getD_some,←ok _ _ seen]
+  omega
 
 theorem check_ok {f : Factor} (ok : Represents v r h) (held : guardHolds v f = true) :
     violated h f = false := by
   unfold violated
-  cases known : f.ports.all (fun i => (h.read i).isSome) with
-  | false => rfl
-  | true =>
-    have same : ∀ i ∈ f.ports, read h i = v i := by
-      intro i here
-      have has := List.all_eq_true.mp known i here
-      obtain ⟨z,seen⟩ := Option.isSome_iff_exists.mp has
-      simp only [read,seen,Option.getD_some,ok.read seen]
-    have lift : guardHolds (read h) f = guardHolds v f := by
-      cases f <;> simp [Factor.ports,guardHolds] at same ⊢ <;> grind
-    simp [lift,held]
+  split
+  · next i =>
+    apply Bool.eq_false_iff.mpr
+    intro hit
+    obtain ⟨z,known,neg⟩ := (Option.any_eq_true ..).mp hit
+    simp [guardHolds,ok.read known] at held
+    exact (Int.not_lt.mpr held) (of_decide_eq_true neg)
+  · next _ other =>
+    cases agree : comparable h f with
+    | false => rfl
+    | true =>
+      obtain ⟨c,eq⟩ := translates ok agree
+      cases f <;> simp [guardHolds,Factor.ports] at held other eq ⊢ <;> grind
 
 -- Integer-domain checks are tautologies, but still occupy an
 -- occurrence and consume a visit. A .domain factor is natural.
@@ -89,15 +112,30 @@ theorem jobs_eq (s : Snapshot) (k : Nat) :
       (Separator.Incidence.subscribers Rule.ports s.rules.toList k).map (k,·) := by
   rw [jobs,prepare,Separator.Incidence.posted_eq]
 
-def assign (p : Index) (t : Trial) (k : Nat) (z : Poly) : Trial :=
+def assign (p : Index) (t : Trial) (k : Nat) (z : Plane) : Trial :=
   ⟨t.values.put k z,t.pending ++ (jobs p k).toArray⟩
 
 private def blank (p : Index) : Trial := ⟨{pins := p.source.literals},#[]⟩
 
 def begin (p : Index) (k : Nat) := assign p (blank p) k (constant 0)
 
+private def along (f : AffineView.View) : Plane :=
+  ⟨SpanRows.constant 0,SpanRows.view f⟩
+
+private def identity : Plane := along ⟨false,0⟩
+private def variableY : Plane := ⟨SpanRows.constant 1,SpanRows.constant 0⟩
+
+private theorem along_eval (f t y) : (along f).eval t y = f.eval t := by
+  simp [along,Plane.eval,SpanRows.eval_view,SpanRows.eval_constant]
+
 def paired (p : Index) (pivot : Nat) (value : Int) (input : Nat) :=
-  assign p (assign p (blank p) pivot (constant value)) input ⟨1,0,0⟩
+  assign p (assign p (blank p) pivot (constant value)) input identity
+
+-- At a shared slope, left = f(right). Keep right and the free
+-- input independent, even if they happen to have the same value.
+def related (p : Index) (left right input : Nat) (f : AffineView.View) :=
+  let first := assign p (blank p) left (along f)
+  assign p (assign p first right identity) input variableY
 
 inductive Move where
   | halt (contradiction : Bool)
@@ -112,13 +150,13 @@ def visit (p : Index) (t : Trial) (j : Nat) : Move :=
     | .wait => .next t
     | .stop => .halt false
     | .value k z =>
-      if !(fits p.source.limit z) then .halt false else
+      if !(Plane.fits p.source.limit z) then .halt false else
       match t.values.get k with
       | none => .next (assign p t k z)
-      | some old => if clash old z then .halt true else .next t
+      | some old => if Plane.clash old z then .halt true else .next t
   | some (.factor f) => if violated t.values f then .halt true else .next t
 
-def Move.preserves (v : Assignment) (r : Int) : Move → Prop
+def Move.preserves (v : Assignment) (r : Parameters) : Move → Prop
   | .halt b => b = false
   | .next t => Represents v r t.values
 
@@ -142,7 +180,7 @@ theorem visit_ok (ok : Satisfies p.source v) (prior : Represents v r t.values) :
       split
       · exact prior.write eq
       next old seen =>
-        simp only [same ((prior _ _ seen).trans eq.symm),Bool.false_eq_true,if_false]
+        simp only [Plane.same ((prior _ _ seen).trans eq.symm),Bool.false_eq_true,if_false]
         exact prior
   · next f other hit =>
     have held : guardHolds v f = true := by
@@ -187,7 +225,7 @@ def exclude (p : Index) (k work : Nat) : Bool × Nat :=
 theorem exclude_ok (ok : Satisfies p.source v)
     (refuted : (exclude p i work).1 = true) : v i ≠ 0 := by
   intro zero
-  have seed := (initial ok.pins 0).write (i:=i) ((SpanRows.eval_constant 0 0).trans zero.symm)
+  have seed := (initial ok.pins (0,0)).write (i:=i) ((Plane.eval_constant 0 _ _).trans zero.symm)
   have test := run_ok (t:=begin p i) ok seed 0 (work-1)
   exact Bool.false_ne_true (test.symm.trans refuted)
 
@@ -202,11 +240,28 @@ theorem singular_ok {pivot value input} (ok : Satisfies p.source v)
   intro eq
   unfold singular at refuted
   split at refuted <;> try contradiction
-  have atPivot := (initial ok.pins (v input)).write (i:=pivot)
-    ((SpanRows.eval_constant value _).trans eq.symm)
-  have ident : eval ⟨1,0,0⟩ (v input) = v input := by simp [eval,QuadraticBounds.term]
+  have atPivot := (initial ok.pins (v input,0)).write (i:=pivot)
+    ((Plane.eval_constant value _ _).trans eq.symm)
+  have ident : identity.eval (v input) 0 = v input := by simp [identity,along_eval,AffineView.View.eval]
   have test := run_ok (t:=paired p pivot value input) ok (atPivot.write (i:=input) ident) 0 (work-2)
   exact Bool.false_ne_true (test.symm.trans refuted)
+
+def diagonal (p : Index) (i j input : Nat) (f : AffineView.View) (work : Nat) : Bool × Nat :=
+  if i = j ∨ i = input ∨ j = input then (false,work)
+  else run p (work-3) (related p i j input f) 0
+
+theorem diagonal_ok {input f} (ok : Satisfies p.source v)
+    (excluded : (diagonal p i j input f work).1 = true) : v i ≠ f.eval (v j) := by
+  intro eq
+  unfold diagonal at excluded
+  split at excluded <;> try contradiction
+  have first := (initial ok.pins (v j,v input)).write (i:=i) ((along_eval f _ _).trans eq.symm)
+  have second := first.write (i:=j) (f:=identity)
+    (by simp [identity,along_eval,AffineView.View.eval])
+  have tail := second.write (i:=input) (f:=variableY)
+    (by simp [variableY,Plane.eval,SpanRows.eval_constant])
+  have test := run_ok (t:=related p i j input f) ok tail 0 (work-3)
+  exact Bool.false_ne_true (test.symm.trans excluded)
 
 -- The work queue is the concatenation of whole reader lists, in
 -- the order in which the corresponding wires first became known.
@@ -307,6 +362,25 @@ theorem singular_budget (s : Snapshot) (pivot : Nat) (value : Int) (input work :
     have second : Posted (prepare s) (paired (prepare s) pivot value input) :=
       first.fresh (by simp [blank,assign,Store.put,different]) _
     have proof := run_bound (work-2) 0 second
+    simp only at *
+    omega
+
+theorem diagonal_budget (s : Snapshot) (i j input : Nat) (f : AffineView.View) (work) :
+    let left := (diagonal (prepare s) i j input f work).2
+    left ≤ work ∧ work ≤ left + 3 + occurrences s := by
+  unfold diagonal
+  split
+  · simp; omega
+  next different =>
+    have ij : i ≠ j := by omega
+    have ix : i ≠ input := by omega
+    have jx : j ≠ input := by omega
+    have first : Posted (prepare s) (assign (prepare s) (blank (prepare s)) i (along f)) :=
+      ⟨[i],by simp,by simp [assign,Store.put],by simp [blank,assign]⟩
+    have second := first.fresh (i:=j) (by simp [blank,assign,Store.put,ij]) identity
+    have third : Posted (prepare s) (related (prepare s) i j input f) :=
+      second.fresh (by simp [blank,assign,Store.put,ix,jx]) variableY
+    have proof := run_bound (work-3) 0 third
     simp only at *
     omega
 
@@ -412,6 +486,8 @@ theorem determined {cache : Cache p} {prior : Nat → Bool} {t : DirectedBounds.
   return (exclude (prepare s) 1 3).1 &&
     !(exclude (prepare {s with literals := s.literals.insert 2 0}) 1 3).1
 
+#print axioms diagonal_budget
+#print axioms diagonal_ok
 #print axioms singular_budget
 #print axioms singular_ok
 #print axioms ask_ok

@@ -3055,6 +3055,23 @@ intersects the raw interval with one centered at its first legal rank
 when the width and translated coefficients fit. Both enclosures cover
 the same values. The original interval remains valid on its own.
 
+Two slopes can instead belong to independent pivots. In
+`x*y = z*y + w`, a nonzero `w` already forces `x ≠ z`. Otherwise
+[FiberCross.lean](FiberCross.lean) checks whether equality identifies
+the two coordinates by a translation or reflection. A nonintegral
+offset rules out the identification. [RunIntersection.lean](RunIntersection.lean)
+walks the legal runs in matching order, including reversed endpoint
+order for a reflection. Its work is linear in the number of runs.
+
+When runs overlap, [ProbePlane.lean](ProbePlane.lean) represents a
+wire by `A(T)*Y+B(T)` with degree at most two in `T`. On `x = z = T`
+the input `y = Y` is still independent of `T`. A guard `x ≠ z`
+contradicts the identification, while `x ≠ y` can still hold. Comparing
+constant terms is valid only when all nonconstant terms agree.
+`diagonal_ok` checks that a contradiction rules out the identification.
+`cross_budget` accounts for the run comparisons and the remaining
+allowance passed to this probe.
+
 After recheck the complete vector of digits determines the full
 witness. The narrowest axis wins, with the supplied address breaking
 ties. These laws check proposals. They leave discovery of the proposal,
@@ -4911,6 +4928,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.DirectedBounds.Writes.exact](ProducerOwnership.lean), [certified, safe_prefix and completion](DirectedBounds.lean) | Every alternative prefix respects the checked orientation, signed bounds and repeated-output checks. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.Separator.Incidence.posted_eq](ReaderIndex.lean), [No.ZeroProbe.exclude_ok, budget and ask_ok](ZeroProbe.lean) | Each zero probe uses original rule occurrences and supplies nonzero evidence only through a checked contradiction. | [Late choices](#late-choices-on-original-coordinates) |
 | [No.ZeroProbe.singular_ok](ZeroProbe.lean), [No.Fiber.certified](FiberRecovery.lean), [No.WriterBounds.Certificate.safe](WriterBounds.lean) | A checked slope determines one input after every feasible zero is ruled out. Original computations remain bounded in the presence of multiple writers. | [Late choices](#late-choices-on-original-coordinates) |
+| [No.RankedRuns.separated_iff](RunIntersection.lean), [No.ZeroProbe.diagonal_ok](ZeroProbe.lean), [No.Fiber.cross_ok](FiberCross.lean) | Equal slopes at two independent pivots require compatible offsets, legal runs and a surviving symbolic test. | [Late choices](#late-choices-on-original-coordinates) |
 | [No.LateChoice.Covered.unique and restored](LateChoice.lean), [target_iff](LateInverse.lean), [rank_zero_iff, admitted and discovered](LateSupply.lean) | A finite projected digit covers each source witness once. Deferred cross-owner obligations remain necessary at replay. | [Late choices](#late-choices-on-original-coordinates) |
 | [No.AffineCover.Plan.rank_iff](AffineCover.lean) and [No.AffineCover.Sampler.projected](AffineSampler.lean) | Merging affine alternatives gives one rank per original candidate. Exact private probes recover supported keys with the same conditional count law. | [Correlated coordinates](#ranking-one-correlated-group) |
 | [No.AnswerSupport.coverage, exact, visible_exact and rank_exact](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |

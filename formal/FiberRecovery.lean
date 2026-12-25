@@ -1,5 +1,5 @@
 import WriterBounds
-import FiberLabels
+import FiberCross
 
 /- Check a proposed difference argument for an original input.
    Every update names its actual equation. The proof is independent
@@ -86,34 +86,48 @@ theorem separated {work d} (ok : Pair s v w)
   obtain ⟨rs,ready⟩ := Option.isSome_iff_exists.mp present
   simpa [ready] using ok.covered k rs ready
 
+-- Distinct pivot coordinates cannot be subtracted as if they were
+-- the same parameter. Use the two-coordinate test in that case.
+def Data.different (s : Data) (input work : Nat) (l r : Label) : Bool :=
+  if l.slope.separate r.slope then (s.cross input work l r).1 else
+  (Label.apply s.index.source.limit .sub l r).any fun d =>
+    s.separates input work d.slope
+
 def Data.collision (s : Data) (input work : Nat) (next old : Label) : Option Nat := do
-  let d ← Label.apply s.index.source.limit .sub next old
-  guard (s.separates input work d.slope)
+  guard (s.different input work next old)
   radius next.offset old.offset
 
 variable {work bound : Nat}
+
+theorem different_ok {m : Label} (ok : Pair s v w)
+    (new : l.valid v (v i) (w i) (v input) (w input))
+    (prior : m.valid v (v i) (w i) (v input) (w input))
+    (hit : s.different input work l m = true) : l.slope.eval v ≠ m.slope.eval v := by
+  unfold Data.different at hit
+  split at hit
+  · exact cross_ok ok new prior hit
+  obtain ⟨d,applied,against⟩ := (Option.any_eq_true ..).mp hit
+  have live := separated ok against
+  obtain ⟨slope,sub,checked⟩ := Option.bind_eq_some_iff.mp applied
+  obtain ⟨_,_,same⟩ := Option.bind_eq_some_iff.mp checked
+  cases same
+  intro eq
+  apply live
+  simpa [DirectedBounds.signed,SignedText.Op.eval,eq] using Delta.apply_ok sub v
 
 theorem collision_ok {m : Label} (ok : Pair s v w)
     (new : l.valid v (v i) (w i) (v input) (w input))
     (prior : m.valid v (v i) (w i) (v input) (w input))
     (hit : s.collision input work l m = some bound) :
     v input = w input ∧ (v input).natAbs ≤ bound := by
-  obtain ⟨d,applied,rest⟩ := Option.bind_eq_some_iff.mp hit
-  obtain ⟨_,against,h⟩ := Option.bind_eq_some_iff.mp rest
-  have live : d.slope.eval v ≠ 0 :=
-    separated ok (input:=input) (work:=work) (by simpa [guard] using against)
-  obtain ⟨slope,sub,checked⟩ := Option.bind_eq_some_iff.mp applied
-  obtain ⟨_,_,same⟩ := Option.bind_eq_some_iff.mp checked
-  cases same
-  have ne : l.slope.eval v - m.slope.eval v ≠ 0 := by
-    rw [show l.slope.eval v - m.slope.eval v = slope.eval v from (Delta.apply_ok sub v).symm]
-    exact live
+  obtain ⟨_,passed,h⟩ := Option.bind_eq_some_iff.mp hit
+  have ne := different_ok (work:=work) ok new prior (by simpa [guard] using passed)
   obtain ⟨first,left⟩ := new
   obtain ⟨second,right⟩ := prior
-  refine ⟨?_,covered h left right ?_ sub live⟩
-  · have prod : (l.slope.eval v - m.slope.eval v) * (v input - w input) = 0 := by
-      rw [Int.sub_mul,←first,←second,Int.sub_self]
-    exact Int.sub_eq_zero.mp ((Int.mul_eq_zero.mp prod).resolve_left ne)
+  refine ⟨?_,radius_ok h left right ?_ ne⟩
+  · apply Classical.byContradiction
+    intro unequal
+    exact ne (Int.eq_of_mul_eq_mul_right (show v input - w input ≠ 0 by omega) (first.symm.trans second))
   · omega
 
 -- The source keeps every equation, including the two observations
@@ -243,6 +257,24 @@ theorem certified {js free order t} (ok : Pair s v w)
     (image 5 d p).high.any (16 < ·)
 
 #print axioms probe_budget
+-- x*y = z*y+w. With w=0 we must handle the diagonal x=z.
+-- Testing x≠z suffices. Testing x≠y leaves y independent of x.
+#guard Id.run do
+  let id : View := ⟨false,0⟩
+  let query := fun w test low =>
+    let pins := (∅ : ZeroProbe.Heap).insert 5 w
+    let snap : ZeroProbe.Snapshot := ⟨6,4,32,pins,
+      #[.factor (.define ⟨.mul,0,1,3⟩ true),.factor (.define ⟨.mul,2,1,4⟩ true),
+        .factor (.define ⟨.add,4,5,3⟩ true),.factor (.different 0 test)]⟩
+    Data.mk (ZeroProbe.prepare snap) (fun i => i == 0 || i == 2)
+      (fun i => some ⟨i,id,id⟩)
+      (fun i => if i = 0 then some [⟨-2,2⟩] else some [⟨low,4⟩])
+      #[] (fun _ => none)
+  let run := fun s work => certify s 1 [0,1] 2 work [0,1,2,3,4] [0,1,2]
+  return (run (query 0 2 (-2)) 30).isSome && (run (query 0 2 (-2)) 1).isNone &&
+    (run (query 0 1 (-2)) 30).isNone && (run (query 0 1 3) 2).isSome &&
+    (run (query 1 1 (-2)) 30).isSome
+
 #print axioms certified
 #print axioms recovered
 end No.Fiber

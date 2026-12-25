@@ -273,14 +273,33 @@ theorem read_ok (ok : Pair s v w) (good : Good v w input cells) (hit : s.read ce
 -- Reverse additions and subtractions by choosing a different
 -- destination. A product can only propagate forward through an
 -- independently known multiplier on the first operand.
+def Delta.separate (l r : Delta) :=
+  l.root.isSome && r.root.isSome && l.root != r.root
+
+-- When all three terms are available, keep contributions from the
+-- same pivot on the same side of an additive equation.
+private inductive Direction where
+  | left | right | output
+
+private def direction : Option Label → Option Label → Option Label → Direction
+  | none,_,_ => .left
+  | _,none,_ => .right
+  | some l,some r,some z =>
+    if l.slope.separate r.slope then
+      if !(l.slope.separate z.slope) then .right
+      else if !(r.slope.separate z.slope) then .left else .output
+    else .output
+  | _,_,_ => .output
+
 def Data.orient (s : Data) (cells : Labels) (e : Producer) : Producer :=
   if e.op = .mul then
     if s.fixed e.x then e else ⟨.mul,e.y,e.x,e.z⟩
-  else if (s.read cells e.x).isNone then
-    if e.op = .add then ⟨.sub,e.z,e.y,e.x⟩ else ⟨.add,e.y,e.z,e.x⟩
-  else if (s.read cells e.y).isNone then
-    if e.op = .add then ⟨.sub,e.z,e.x,e.y⟩ else ⟨.sub,e.x,e.z,e.y⟩
-  else e
+  else
+    let read := s.read cells
+    match direction (read e.x) (read e.y) (read e.z) with
+    | .left => if e.op = .add then ⟨.sub,e.z,e.y,e.x⟩ else ⟨.add,e.y,e.z,e.x⟩
+    | .right => if e.op = .add then ⟨.sub,e.z,e.x,e.y⟩ else ⟨.sub,e.x,e.z,e.y⟩
+    | .output => e
 
 theorem orient_ok {e} (held : holds v e) : holds v (s.orient cells e) := by
   cases op : e.op <;> simp [Data.orient,op]
