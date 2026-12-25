@@ -324,11 +324,17 @@ fn numerical_ranks_and_rejections() {
         for seed in 0..1024 {
             let slot = decoder::indices(seed)(n);
             if seen.insert(slot) {
+                METER.set(Some(Validation::default()));
                 let expected = census(&prog, &mut k, seed);
+                let checks = METER.take().unwrap().proofs;
                 let (answer, work) = run(&prog, &mut k, decoder::indices(seed), 1, Cover::Factored);
                 assert_eq!(work.ranks, 1);
                 assert_eq!(answer, expected);
                 if rectangle(&plan) {
+                    // PAIR's first half has a negative first coordinate.
+                    // Only those keys need a second full LF replay.
+                    let extra = text == PAIR && slot < n / 2;
+                    assert_eq!(checks, 1 + usize::from(extra));
                     let mut cursor = Pending {
                         rank: slot,
                         branch: 0,

@@ -169,12 +169,15 @@ impl Clause {
         let Ok(head) = k.lookup(&self.name) else {
             return false;
         };
+        // The proof's choice of numeral signs must not switch elaboration
+        // modes, including when only a private argument is signed.
+        let scalar = |domain| domain == NAT || domain == INT && k.signed;
         let mut kind = k.constant_type(head);
         for _ in &self.head {
-            let Node::Pi(_, NAT | INT, rest, _) = k.node(kind) else {
-                return false;
+            kind = match k.node(kind) {
+                Node::Pi(_, domain, rest, _) if scalar(domain) => rest,
+                _ => return false,
             };
-            kind = rest;
         }
         if kind != TYPE {
             return false;
@@ -208,7 +211,7 @@ impl Clause {
             match (a, binder) {
                 (Argument::Explicit(_), Binder::Named(_))
                 | (Argument::Implicit(_), Binder::Implicit)
-                    if matches!(domain, NAT | INT) => {}
+                    if scalar(domain) => {}
                 (Argument::Decide, Binder::Arrow) if guards(k, domain) => (),
                 _ => return false,
             }

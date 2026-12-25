@@ -306,7 +306,9 @@ pub fn walk(
                         Tape::new().below(n, &mut Draw(mode.seed))
                     });
                     p.rewind(mark);
-                    return answers::selected(kernel, q, program, &path?).map(Some);
+                    let (path, corner) = path?;
+                    return answers::selected(kernel, q, program, &path, corner.as_deref())
+                        .map(Some);
                 }
                 solver::Census::Exhaust => {
                     p.rewind(mark);

@@ -196,10 +196,15 @@ pub(super) fn selected(
     q: &Query,
     program: &Program,
     path: &str,
+    corner: Option<&str>,
 ) -> Result<String, String> {
     let Term::Call(head, _) = &q.nodes[q.root] else {
         return Err("expected a predicate".into());
     };
+    // The key read shares the LF answer budget with the proof check.
+    if let Some(maximum) = corner {
+        checked(k, q, maximum)?;
+    }
     let key = checked(k, q, path)?;
     Ok(format!("{}\n", render(&key, head, program)))
 }

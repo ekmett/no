@@ -330,18 +330,22 @@ with tempfile.TemporaryDirectory() as directory:
     assert run(singleton,"--draw-answers","--steps","90")==["p (-1000)"]
     # Permute the hidden and public binder order. Lexicographic rank
     # still follows the implicit signed slot and then the visible natural.
-    rect=("p : {0 first : int} -> nat -> type. "
-          "c : pi (0 b : nat) (0 h a : int). lt b 6 -> ne b 1 -> ne b 1 -> "
-          "lt -4 h -> lt h 0 -> lt -7 a -> lt a 0 -> ne a -4 -> p {a} b. %query p _.")
-    rows=[f"p {{{a}}} {b}" for a in range(-6,0) if a!=-4 for b in range(6) if b!=1]
-    ranks=f"r : nat -> type = n => lt n {len(rows)}. %query all r _."
-    for seed in ("0","3","17","27"):
-        draw=["--draw-answers","--seed",seed]
-        expected=[rows[int(run(ranks,*draw)[0].split()[1])]]
-        assert run(rect,*draw,"--steps","64")==expected
-        assert run(rect,*draw,"--trace-draws")==expected
-        assert run(rect.replace("query","query all"),*draw)[:1]==expected
-        assert run(rect,*draw,"--proof")==run(rect,*draw,"--proof","--trace-draws")
+    # With mixed signs the greatest legal public and private values
+    # require a widening. Their raw upper endpoints are both excluded.
+    for top in (0,2):
+        rect=("p : {0 first : int} -> nat -> type. "
+              "c : pi (0 b : nat) (0 h a : int). lt b 6 -> ne b 1 -> ne b 1 -> "
+              f"lt -4 h -> lt h {top} -> ne h 1 -> lt -7 a -> lt a {top} -> "
+              "ne a 1 -> ne a -4 -> p {a} b. %query p _.")
+        rows=[f"p {{{a}}} {b}" for a in range(-6,top) if a not in (-4,1) for b in range(6) if b!=1]
+        ranks=f"r : nat -> type = n => lt n {len(rows)}. %query all r _."
+        for seed in ("0","3","17","27"):
+            draw=["--draw-answers","--seed",seed]
+            expected=[rows[int(run(ranks,*draw)[0].split()[1])]]
+            assert run(rect,*draw,"--steps","64")==expected
+            assert run(rect,*draw,"--trace-draws")==expected
+            assert run(rect.replace("query","query all"),*draw)[:1]==expected
+            assert run(rect,*draw,"--proof")==run(rect,*draw,"--proof","--trace-draws")
     # A successful path alone does not suffice to authorize a draw.
     assert "budget_exhausted" in run(single,"--steps","12","--draw-answers",error=True)
     partial=scalar(["a : p 1.","b : pi (0 x : nat). p x."])

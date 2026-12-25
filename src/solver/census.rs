@@ -188,7 +188,7 @@ impl Extent {
 pub(crate) struct Rectangle {
     state: State,
     axes: Vec<(Id, RankedRuns)>,
-    shown: usize,
+    crossing: bool,
     size: usize,
 }
 
@@ -200,7 +200,7 @@ pub(crate) enum Census {
 
 impl Rectangle {
     fn build(
-        s: State,
+        mut s: State,
         bounds: &Domains,
         p: &mut Pool,
         args: &[Id],
@@ -257,31 +257,40 @@ impl Rectangle {
         }
         let mut axes = Vec::new();
         let mut size = 1usize;
+        let mut crossing = false;
         for id in ids {
             left = left.checked_sub(1)?;
             let domain = bounds.get(&id)?;
             let (lo, hi) = domain.endpoints()?;
-            // A fixed sign makes the elaborated numeral shape independent
-            // of the choice. No query inputs or aliases are involved.
-            if p.negative(lo) != p.negative(hi) {
-                return None;
-            }
             let window = domain.ranked_window(p)?;
-            if window.len() == 0 {
-                return None;
+            let last = window.len().checked_sub(1)?;
+            if axes.len() == shown {
+                // Nonnegative int literals elaborate with an extra of_nat.
+                // Use the most expensive legal shape for private evidence.
+                s.heap[id] = Term::Num(window.select(p, last));
+                continue;
             }
-            if axes.len() < shown {
-                size = size.checked_mul(window.len())?;
+            size = size.checked_mul(window.len())?;
+            if !crossing && p.negative(lo) != p.negative(hi) {
+                let first = window.select(p, 0);
+                let high = window.select(p, last);
+                crossing = p.negative(first) != p.negative(high);
             }
             axes.push((id, window));
         }
-        // Reserve exactly the remaining calls and final claim before
-        // taking a random slot. Otherwise leave the ordinary walk intact.
+        // Reserve both replays before drawing if the selected signs
+        // might differ from those of the most expensive legal tuple.
+        if crossing {
+            left = left
+                .checked_sub(shown)?
+                .checked_sub(s.goals.len())?
+                .checked_sub(1)?;
+        }
         left.checked_sub(s.goals.len())?.checked_sub(1)?;
         Some(Self {
             state: s,
             axes,
-            shown,
+            crossing,
             size,
         })
     }
@@ -292,30 +301,48 @@ impl Rectangle {
         query: &Query,
         p: &mut Pool,
         draw: impl FnOnce(usize) -> usize,
-    ) -> Result<String, String> {
+    ) -> Result<(String, Option<String>), String> {
         let mut index = draw(self.size);
-        for (i, (id, w)) in self.axes.iter().enumerate().rev() {
-            let ordinal = if i < self.shown {
-                let digit = index % w.len();
-                index /= w.len();
-                digit
-            } else {
-                0
-            };
-            self.state.heap[*id] = Term::Num(w.select(p, ordinal));
+        let mut replay = false;
+        for (id, w) in self.axes.iter().rev() {
+            let value = w.select(p, index % w.len());
+            index /= w.len();
+            self.state.heap[*id] = Term::Num(value);
+            if self.crossing && !replay && p.negative(value) {
+                let high = w.select(p, w.len() - 1);
+                replay = !p.negative(high);
+            }
         }
-        while let Some(goal) = self.state.goals.pop() {
+        let corner = if replay {
+            let mut state = self.state.clone();
+            for (id, w) in self.axes {
+                state.heap[id] = Term::Num(w.select(p, w.len() - 1));
+            }
+            Some(Self::claim(state, program, query, p)?)
+        } else {
+            None
+        };
+        Ok((Self::claim(self.state, program, query, p)?, corner))
+    }
+
+    fn claim(
+        mut state: State,
+        program: &Program,
+        query: &Query,
+        p: &mut Pool,
+    ) -> Result<String, String> {
+        while let Some(goal) = state.goals.pop() {
             let Goal::Run(i) = goal else {
                 return Err("unresolved answer goal".into());
             };
-            if !matches!(self.state.call(i, program, p, false), Step::Done) {
+            if !matches!(state.call(i, program, p, false), Step::Done) {
                 return Err("unresolved answer in certified rectangle".into());
             }
         }
-        if !self.state.ground(query, p) {
+        if !state.ground(query, p) {
             return Err("unresolved answer".into());
         }
-        self.state.claim(query.root, p, program)
+        state.claim(query.root, p, program)
     }
 }
 
@@ -472,13 +499,14 @@ mod tests {
             return None;
         };
         let mut count = 0;
-        let cert = r
+        let (cert, corner) = r
             .select(&program, q, &mut p, |n| {
                 count = n;
                 assert!(rank < n);
                 rank
             })
             .unwrap();
+        assert!(corner.is_none());
         let values = lf_parse::read_answer(&mut k, q, &cert, |k, mut g| {
             let mut fields = Vec::new();
             while let Node::App(f, x) = k.node(g) {

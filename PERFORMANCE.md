@@ -937,9 +937,10 @@ planner and its LF checks to those laws remains open.
 ### Direct selection from independent fields
 
 For [independent scalar fields](RELATIONS.md#independent-scalar-fields),
-the solver can select a numerical rank and check one assignment. These
-process times include startup, parsing, the LF kernel, eligibility,
-selection and replay. The reference is `e5a743d`. Use release builds
+the solver can select a numerical rank and check at most two assignments.
+The following cases need only one. These process times include startup,
+parsing, the LF kernel, eligibility, selection and replay. The reference
+is `e5a743d`. Use release builds
 with Rust 1.91.0, `--draw-answers --seed N`, one fresh process per
 source and seed, CPU 11 on a Linux i9-12900K. Alternate order for
 seeds 0 through 6. The table reports median milliseconds and the
@@ -962,10 +963,12 @@ coordinate, and `p : nat -> nat -> type = x y => lt x 64 & lt y 64.
 pair uses `lt -65 x & lt x 0 & lt y 64 & ne y 1`. The wide interval
 is `−2²⁷⁰−1024 < x < −2²⁷⁰+1` with decimal endpoints.
 
-The same query with a sign-changing interval or coupled product
-remained on the existing walk in the controls. A small support can
-leave little time to save. The main gain comes from eliminating
-repeated proof checks and traversal of the full product.
+These measurements precede support for sign-changing intervals.
+The solver now checks an additional assignment when a selected signed
+coordinate is negative and has a legal nonnegative alternative.
+Coupled products still use the ordinary traversal. A small support can
+leave little time to save. The main gain comes from eliminating repeated
+proof checks and traversal of the full product.
 
 ### Collecting checked support
 

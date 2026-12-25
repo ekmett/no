@@ -1309,7 +1309,7 @@ c : pi (0 x h : nat). lt x 64 -> lt h 64 -> p x.
 %query p _.
 ```
 
-Here the 64 visible keys each have 64 witnesses. The first private
+Here the 64 visible keys each have 64 witnesses. The greatest private
 value works at every visible key. The usual random index therefore
 selects the same key as sorting and deduplicating 4,096 checked paths.
 For several visible fields the last field varies fastest. The solver
@@ -1324,22 +1324,31 @@ primitive comparisons between one field and a literal. Each original
 variable must have a nonempty, explicit finite window. The compiler
 can therefore account for every guard in the domain of one field.
 The optimization declines aliases in the guards, computed inputs,
-intervals crossing zero, oversized public products and unresolved
-domains. Proof output, tracing, weights, adaptive or mutated search
-and requests for all keys retain their usual traversal.
+oversized public products and unresolved domains. Proof output,
+tracing, weights, adaptive or mutated search and requests for all
+keys retain their usual traversal.
 
-Each integer window stays on one side of the sign boundary. Changing
-a numeral within a window preserves the parsed literal shape, the
-coercions required by its declared sort and the truth of every
-comparison. The same constructor application or decision checks at
-every assignment. The solver runs every original goal at the selected
-assignment and the LF checker validates its certificate before returning
-the key. This argument about the Rust implementation relies on the
-current scalar projection and LF checker. The Lean proof establishes
-the arithmetic coverage and rank laws for decoded statements.
+Each field's legal values satisfy the same comparisons, so changing
+the assignment preserves the constructor application or decision.
+Its LF cost can vary with signs. A negative integer parses directly
+whereas a nonnegative integer requires an extra `of_nat`. The checked
+scalar telescope fixes the elaboration mode. Decimal digits cost no
+LF steps here, and widening adds work during checking, comparison and
+public key extraction. The greatest legal value of every field, after
+excluding holes, therefore gives a joint upper bound on replay cost.
+
+The solver draws one public rank and assigns each private field its
+greatest legal value. It runs all original goals and checks the selected
+certificate through the key read. If any selected public sign differs
+from its maximum's sign, the solver checks the worst-case tuple of legal
+maxima too. This extra check uses no random draw. Both checks must
+succeed before returning a key. The cost argument relies on the current
+Rust scalar projection and LF checker. The Lean proof establishes the
+arithmetic coverage and rank laws for decoded statements.
 
 The step budget covers root dispatch, head matching, variable-domain
 restrictions, field bindings, remaining goals and the final answer.
+It reserves the second replay when the public signs can vary.
 If the direct plan cannot fit, the ordinary walk still applies. A
 successful direct draw can use fewer steps than a full census.
 
