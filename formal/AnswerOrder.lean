@@ -154,6 +154,17 @@ theorem prefix_count {xs seen rest : List α} {p : α → Bool}
           List.filter_cons_of_neg (p:=p) (a:=x) (by simp [px])]
         exact sub
 
+-- With no rejected keys, fixing a feasible prefix leaves exactly
+-- one full order for every permutation of the unreported suffix.
+theorem dense_count {xs seen rest : List α} {p : α → Bool}
+    (distinct : xs.Nodup) (all : xs.filter p = xs) (valid : (seen ++ rest).Perm xs) :
+    ways xs p seen = factorial rest.length := by
+  have h := prefix_count distinct (p:=p) (seen:=seen) (rest:=rest) (by rwa [all])
+  rw [all,Nat.mul_comm (ways xs p seen)] at h
+  exact Nat.mul_left_cancel (positive _) h
+
+#print axioms dense_count
+
 theorem feasible {xs seen : List α} {p : α → Bool} (distinct : xs.Nodup) :
     0 < ways xs p seen ↔ ∃ rest, (seen ++ rest).Perm (xs.filter p) := by
   constructor

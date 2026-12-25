@@ -320,6 +320,7 @@ roots = [
   "RunEnvelope",
   "AffineEndpoints",
   "AffineLine",
+  "AffineInverse",
   "CandidateMask",
   "Limbs",
   "Borrow",
