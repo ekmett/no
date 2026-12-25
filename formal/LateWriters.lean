@@ -87,13 +87,11 @@ private theorem readable_ok {q ids t} (ok : readable q ids t = true)
   | none => rfl
   | some j => exact List.all_eq_true.mp ok j (List.mem_filterMap.mpr ⟨i,mem,hit⟩)
 
--- The equation is constant after substitution. A different result
--- refutes this branch immediately. Otherwise all fully supplied source
--- comparisons must still agree.
-private def conflict (q : Query) (ids : List Nat) (h : Heap) (value : Int) : Option Bool := do
-  if value ≠ 0 then return true
-  let ok ← (q.atoms.toList.filter (readable q ids)).foldlM (observe (fetch q h)) true
-  return !ok
+-- No assignment changes between writers for one job. The first
+-- compatible zero forces these guards, subsequent zeros share the
+-- same result. A nonzero residual refutes a row without forcing them.
+private def supplied (q : Query) (ids : List Nat) (h : Heap) : Thunk (Option Bool) :=
+  Thunk.mk fun _ => (q.atoms.toList.filter (readable q ids)).foldlM (observe (fetch q h)) true
 
 -- Only a compatible constant permits another attempt. A failed
 -- arithmetic check or unsupported inversion cannot be retried.
@@ -125,7 +123,6 @@ private inductive Priority where
 
 private structure Link where
   origin : Nat
-  known : List Nat
   equation : Equation
   priority : Priority
 
@@ -137,7 +134,7 @@ private def prepare (ids : List Nat) (e : Equation) : Option Link := do
   let priority :=
     if !l.isEmpty && !r.isEmpty then Priority.shared
     else if (if l.isEmpty then e.2 else e.1).affine then .fixed else .dependent
-  return ⟨i,ids,e,priority⟩
+  return ⟨i,e,priority⟩
 
 -- Keep the established unilateral writers first in their original order.
 private def candidates (es : List Equation) (ids : List Nat) :=
@@ -146,6 +143,7 @@ private def candidates (es : List Equation) (ids : List Nat) :=
     options.filter (·.priority == .shared)
 
 private structure Job where
+  known : List Nat
   first : Link
   more : List Link
 
@@ -153,7 +151,7 @@ private structure Job where
 -- supply exactly the same original coordinate.
 private def job (es : List Equation) (ids : List Nat) : Option Job := do
   let first::others := candidates es ids | none
-  return ⟨first,others.filter (·.origin == first.origin)⟩
+  return ⟨ids,first,others.filter (·.origin == first.origin)⟩
 
 private def schedule (q : Query) (es : List Equation) :
     Nat → List Nat → Option (List Job)
@@ -167,8 +165,8 @@ private def schedule (q : Query) (es : List Equation) :
 
 -- Both original operands must lower within bounds before cancellation.
 -- The difference itself costs one subtraction per coefficient.
-private def difference (q : Query) (h : Heap) (e : Link) : Option SpanRows.Poly := do
-  let read := lower q e.known h e.origin
+private def difference (q : Query) (ids : List Nat) (h : Heap) (e : Link) : Option SpanRows.Poly := do
+  let read := lower q ids h e.origin
   let l ← read e.equation.1.expr
   let r ← read e.equation.2.expr
   guard (l.y = r.y)
@@ -176,30 +174,35 @@ private def difference (q : Query) (h : Heap) (e : Link) : Option SpanRows.Poly 
 
 private def divide (f : {t : Target // t.slope ≠ 0}) := f.val.invert 0
 
-private def evaluate (q : Query) (h : Heap) (fuel : Nat) (e : Link) : Attempt (Option Int) := do
-  let p ← requireSome (difference q h e)
+private def evaluate (q : Query) (ids : List Nat) (h : Heap)
+    (checked : Thunk (Option Bool)) (fuel : Nat) (e : Link) : Attempt (Option Int) := do
+  let p ← requireSome (difference q ids h e)
   if nz : p.x ≠ 0 then
     return divide ⟨⟨e.origin,p.x,p.bias⟩,nz⟩
+  else if p.bias ≠ 0 then return none
   else
-    let bad ← requireSome (conflict q e.known h p.bias)
-    if bad then return none else throw (.compatible fuel)
+    let valid ← requireSome checked.get
+    if valid then throw (.compatible fuel) else return none
 
-private def offer (q : Query) (h : Heap) :
+private def offer (q : Query) (ids : List Nat) (h : Heap) (checked : Thunk (Option Bool)) :
     Nat → Link → List Link → Attempt (Nat × Option Int)
   | fuel,e,es =>
-    match evaluate q h fuel e with
+    match evaluate q ids h checked fuel e with
     | .ok x => .ok (fuel,x)
     | .error .declined => .error .declined
     | .error (.compatible _) =>
       match es with
       | [] => .error (.compatible fuel)
       | next::rest =>
-        if fuel = 0 then .error .declined else offer q h (fuel-1) next rest
+        if fuel = 0 then .error .declined else offer q ids h checked (fuel-1) next rest
+
+private def attempt (q : Query) (h : Heap) (fuel : Nat) (j : Job) :=
+  offer q j.known h (supplied q j.known h) fuel j.first j.more
 
 private def replay (q : Query) : Nat → Heap → List Job → Attempt (Nat × Option (List Int))
   | fuel,h,[] => .ok (fuel,some (Rectangle.display q.args.toList h))
   | fuel,h,j::es => do
-    let (left,choice) ← offer q h fuel j.first j.more
+    let (left,choice) ← attempt q h fuel j
     let some z := choice | return (left,none)
     let v ← requireSome (checkedValue z)
     replay q left (fun i => if i = j.first.origin then v else h i) es
@@ -245,16 +248,14 @@ private theorem lower_ok {i e p} (stmt : Statement q v) (old : Agrees v h ids)
   · contradiction
 
 private theorem consistent (stmt : Statement q v) (old : Agrees v h ids) :
-    conflict q ids h 0 ≠ some true := by
-  intro done
-  rw [conflict,if_neg (by simp)] at done
-  obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp done
-  obtain ⟨ok,checked,no⟩ := Option.bind_eq_some_iff.mp rest
-  have valid := observed (a:=v) (fun t mem i used =>
-    fetch_ok stmt old (readable_ok (List.mem_filter.mp mem).2 i used)) checked
-  have yes := valid.mpr ⟨rfl,fun t mem =>
-    stmt.2.2 _ (Array.mem_toList_iff.mp (List.mem_filter.mp mem).1)⟩
-  simp [yes] at no
+    (supplied q ids h).get ≠ some false := by
+  intro checked
+  have valid := observed (a:=v) (tests:=q.atoms.toList.filter (readable q ids))
+    (read:=fetch q h) (init:=true) (out:=false)
+    (fun t mem i used =>
+      fetch_ok stmt old (readable_ok (List.mem_filter.mp mem).2 i used)) checked
+  exact Bool.noConfusion (valid.mpr ⟨rfl,fun t mem =>
+    stmt.2.2 _ (Array.mem_toList_iff.mp (List.mem_filter.mp mem).1)⟩)
 
 private theorem candidate {e es} (hit : e ∈ candidates es ids) :
     e ∈ es.filterMap (prepare ids) := by
@@ -263,7 +264,7 @@ private theorem candidate {e es} (hit : e ∈ candidates es ids) :
 
 private theorem prepared {e fuel result} (stmt : Statement q v) (old : Agrees v h ids)
     (scope : q.Scoped) (hit : e ∈ candidates (links q) ids)
-    (done : evaluate q h fuel e = .ok result) : result = some (v[e.origin]?.getD 0) := by
+    (done : evaluate q ids h (supplied q ids h) fuel e = .ok result) : result = some (v[e.origin]?.getD 0) := by
   obtain ⟨pair,mem,ready⟩ := List.mem_filterMap.mp (candidate hit)
   obtain ⟨⟨l,r⟩,present,rfl⟩ := List.mem_map.mp mem
   obtain ⟨_,_,eq⟩ := List.mem_filterMap.mp present
@@ -290,16 +291,16 @@ private theorem prepared {e fuel result} (stmt : Statement q v) (old : Agrees v 
     have sameRoot : a.x = b.x := by simpa [SpanRows.minus,Int.sub_eq_zero] using zero
     rw [sameRoot] at linear
     have fixed : (SpanRows.minus a b).bias = 0 := by simp only [SpanRows.minus]; omega
-    obtain ⟨flag,h,closed⟩ := bind_ok.mp rest
+    rw [if_neg (fun ne => ne fixed)] at rest
+    obtain ⟨flag,paid,closed⟩ := bind_ok.mp rest
     cases flag
+    · exact False.elim (consistent stmt old (required.mp paid))
     · contradiction
-    · rw [fixed] at h
-      exact False.elim (consistent stmt old (required.mp h))
 
 -- A successful visit pays exactly the position of the selected writer.
-private theorem located {q h fuel e es left result}
-    (done : offer q h fuel e es = .ok (left,result)) :
-    ∃ n f, left + n = fuel ∧ (e::es)[n]? = some f ∧ evaluate q h left f = .ok result := by
+private theorem located {q ids h checked fuel e es left result}
+    (done : offer q ids h checked fuel e es = .ok (left,result)) :
+    ∃ n f, left + n = fuel ∧ (e::es)[n]? = some f ∧ evaluate q ids h checked left f = .ok result := by
   induction es generalizing fuel e with
   | nil | cons a es ih =>
     rw [offer] at done
@@ -317,21 +318,23 @@ private theorem located {q h fuel e es left result}
 
 private theorem offered {j fuel left result} (stmt : Statement q v) (old : Agrees v h ids)
     (scope : q.Scoped) (hit : job (links q) ids = some j)
-    (done : offer q h fuel j.first j.more = .ok (left,result)) :
+    (done : attempt q h fuel j = .ok (left,result)) :
     result = some (v[j.first.origin]?.getD 0) := by
+  unfold attempt at done
   obtain ⟨_,f,_,pos,found⟩ := located done
   have mem := List.mem_of_getElem? pos
-  have choice : f ∈ candidates (links q) ids ∧ f.origin = j.first.origin := by
+  have choice : f ∈ candidates (links q) ids ∧ f.origin = j.first.origin ∧ j.known = ids := by
     unfold job at hit
     split at hit <;> try contradiction
     next e es eq =>
       cases hit
       rw [eq]
       rcases List.mem_cons.mp mem with rfl|other
-      · exact ⟨List.mem_cons_self,rfl⟩
+      · exact ⟨List.mem_cons_self,rfl,rfl⟩
       · obtain ⟨inside,slot⟩ := List.mem_filter.mp other
-        exact ⟨List.mem_cons_of_mem _ inside,beq_iff_eq.mp slot⟩
-  rw [←choice.2]
+        exact ⟨List.mem_cons_of_mem _ inside,beq_iff_eq.mp slot,rfl⟩
+  rw [←choice.2.1]
+  rw [choice.2.2] at found
   exact prepared stmt old scope choice.1 found
 
 private theorem finished (stmt : Statement q v) (old : Agrees v h ids)
@@ -469,8 +472,8 @@ private theorem paid_less {α} {a b : Nat} {r : Attempt (Nat × α)}
     · exact Nat.le_trans paid le
     · trivial
 
-private theorem offer_paid (q h fuel e es) :
-    Paid fuel (offer q h fuel e es) := by
+private theorem offer_paid (q ids h checked fuel e es) :
+    Paid fuel (offer q ids h checked fuel e es) := by
   induction es generalizing e fuel with
   | nil | cons a es ih =>
     rw [offer]
@@ -488,8 +491,8 @@ private theorem replay_paid (q fuel h es) : Paid fuel (replay q fuel h es) := by
   | nil => exact Nat.le_refl _
   | cons j es ih =>
     rw [replay]
-    have paid := offer_paid q h fuel j.first j.more
-    cases got : offer q h fuel j.first j.more with
+    have paid : Paid fuel (attempt q h fuel j) := offer_paid ..
+    cases got : attempt q h fuel j with
     | error stop =>
       rw [got] at paid
       cases stop <;> exact paid
