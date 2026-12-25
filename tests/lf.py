@@ -1,5 +1,6 @@
 """Black-box LF and compiler checks. No compiler implementation is trusted by LF."""
 import ast
+import itertools
 from pathlib import Path
 import random
 import subprocess
@@ -851,6 +852,21 @@ run(bad_eval,"mode error in evApp: premise 1 input")
 bad_pres=source.replace("  pres e3 (db v dv) dw ->","").replace(
     "  pres e1 d1 (ofLam db) ->","  pres e3 (db v dv) dw -> pres e1 d1 (ofLam db) ->")
 run(bad_pres,"mode error in presApp: premise 1 input")
+# All six schedules for each application rule. The third call
+# must follow both of its producers, in either order.
+for name in ["stlc","linear-stlc"]:
+    prefix=(examples/(name+".no")).read_text().split("# Synthesize")[0]
+    for calls,sep,rule in [
+            (["eval M (lam F)", "eval N V", "eval (F V) W"], " -> ", "evApp"),
+            (["pres e1 d1 (ofLam db)", "pres e2 d2 dv", "pres e3 (db v dv) dw"],
+             " ->\n  ", "presApp")]:
+        # A reordered evApp has a different type, so check that
+        # judgment before the declaration of its client presApp.
+        signature = prefix.split("pres :")[0] if rule=="evApp" else prefix
+        assert sep.join(calls) in signature
+        for order in itertools.permutations(calls):
+            run(signature.replace(sep.join(calls),sep.join(order)),
+                None if order[-1]==calls[-1] else "mode error in "+rule)
 # Well-moded recursion may still be partial or loop.
 run(mode+check_mode+"loop : r X Y -> r X Y.")
 print(f"PASS: {runs} isolated runs")

@@ -115,6 +115,14 @@ produced yet. Modes do not control search order or change the grade of
 a binder. In particular, `%mode eval +M -V.` does not promise that
 every term evaluates.
 
+[The Lean data-flow theorem](formal/Modes.lean) considers two assignments
+that agree on the observed inputs. They must agree up to conversion on
+the inputs of the first call. If its outputs also agree, they must agree
+on the next call's inputs, and so on. This conditional formulation allows
+nondeterministic relations. It uses an abstract pattern language with
+explicit constructor cancellation laws. Extracting patterns and inferring
+the implicit modes from LF types are outside the theorem.
+
 This first fragment supports direct heads with arrow premises, one
 mode per family, and no local world extension inside a premise.
 Definitions that hide a clause head, higher-order mode reconstruction,
