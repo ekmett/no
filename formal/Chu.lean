@@ -15,6 +15,18 @@ structure Map (A B : Space R) where
   neg : B.Neg → A.Neg
   coherent : ∀ x n, B.cut (pos x) n = A.cut x (neg n)
 
+-- Equality of actions determines a coherent map. The only remaining
+-- field is a proposition.
+theorem Map.ext {f g : Map A B} (p : ∀ x, f.pos x = g.pos x)
+    (n : ∀ y, f.neg y = g.neg y) : f = g := by
+  have P := funext p
+  have N := funext n
+  cases f
+  cases g
+  cases P
+  cases N
+  rfl
+
 def dual (A : Space R) : Space R := ⟨A.Neg, A.Pos, fun n x => A.cut x n⟩
 
 def transpose (f : Map A B) : Map (dual B) (dual A) :=
@@ -172,13 +184,7 @@ theorem round_iff (f : Map A B) (g : Map B A) :
     Round f g ↔ compose g f = identity A := by
   constructor
   · rintro ⟨p,n⟩
-    have hp : (compose g f).pos = (identity A).pos := funext p
-    have hn : (compose g f).neg = (identity A).neg := funext n
-    generalize compose g f = h at hp hn ⊢
-    cases h
-    cases hp
-    cases hn
-    rfl
+    exact Map.ext p n
   · intro h
     exact ⟨congrFun (congrArg Map.pos h), congrFun (congrArg Map.neg h)⟩
 
@@ -207,6 +213,139 @@ theorem negative_needed :
   have bad : false = true := congrFun (congrArg Map.neg h) true
   cases bad
 
+-- An LF package supports a case operation and its constructor rule.
+-- The carrier can have values outside the image of the constructor.
+structure Package (A B : Space R) where
+  Carrier : Type
+  pair : A.Pos → B.Pos → Carrier
+  unpack : {X : Type} → Carrier → (A.Pos → B.Pos → X) → X
+  beta : ∀ {X : Type} x y (f : A.Pos → B.Pos → X), unpack (pair x y) f = f x y
+
+variable {T : Package A B}
+
+def Package.View (t : Package A B) (p : t.Carrier) :=
+  ∀ P : t.Carrier → Prop, (∀ x y, P (t.pair x y)) → P p
+
+theorem Package.known (t : Package A B) (x y) : t.View (t.pair x y) :=
+  fun _ branch => branch x y
+
+def Package.through (t : Package A B) (f : t.Carrier → U) (p : t.Carrier) :=
+  t.unpack p fun x y => f (t.pair x y)
+
+theorem Package.round (f : T.Carrier → U) (p : T.Carrier) :
+    T.through (T.through f) p = T.through f p := by
+  simp [through,T.beta]
+
+theorem Package.apply_round (f : T.Carrier → U) (p : T.Carrier) (view : T.View p) :
+    T.through f p = f p :=
+  view (fun q => T.through f q = f q) (fun _ _ => T.beta ..)
+
+def Package.openPair (t : Package A B) (p : t.Carrier) := t.unpack p Prod.mk
+
+theorem Package.view_iff (p : T.Carrier) :
+    T.View p ↔ T.pair (T.openPair p).1 (T.openPair p).2 = p := by
+  constructor
+  · exact fun h => h (fun q => T.pair (T.openPair q).1 (T.openPair q).2 = q)
+      (by simp [openPair,T.beta])
+  · intro h P branch
+    rw [← h]
+    apply branch
+
+-- The exact boundary for observing arbitrary consumers. The converse
+-- compares identity with repacking through the ordinary pair carrier.
+theorem Package.direct_iff (p : T.Carrier) :
+    T.View p ↔ ∀ f : T.Carrier → T.Carrier, T.through f p = f p := by
+  refine ⟨fun h f => apply_round f p h,fun test => ?_⟩
+  let rebuild := fun q => T.pair (T.openPair q).1 (T.openPair q).2
+  have fields : (fun x y => rebuild (T.pair x y)) = T.pair :=
+    funext fun x => funext fun y => by simp [rebuild,openPair,T.beta]
+  have same : T.through rebuild p = T.through id p := by
+    unfold through
+    rw [fields]
+    rfl
+  exact (view_iff p).mpr (((test rebuild).symm.trans same).trans (test id))
+
+-- The three LF actions before imposing their equations. The positive
+-- one can see the package itself. Both negative ones see only fields.
+structure Actions (t : Package A B) (C : Space R) where
+  pos : t.Carrier → C.Pos
+  left : C.Neg → B.Pos → A.Neg
+  right : C.Neg → A.Pos → B.Neg
+
+def Actions.Coherent (u : Actions T C) :=
+  ∀ x y n, C.cut (u.pos (T.pair x y)) n = B.cut y (u.right n x) ∧
+           B.cut y (u.right n x) = A.cut x (u.left n y)
+
+-- The field equations extend to every presented package. The two
+-- tests on the right may use different handlers of the same package.
+theorem Actions.cuts (u : Actions T C) :
+    u.Coherent ↔ ∀ p, T.View p → ∀ n,
+      let right := T.unpack p fun x y => B.cut y (u.right n x)
+      C.cut (u.pos p) n = right ∧
+        right = T.unpack p fun x y => A.cut x (u.left n y) := by
+  constructor
+  · intro law p view n
+    exact view (fun q =>
+      C.cut (u.pos q) n = T.unpack q (fun x y => B.cut y (u.right n x)) ∧
+      T.unpack q (fun x y => B.cut y (u.right n x)) =
+        T.unpack q (fun x y => A.cut x (u.left n y)))
+      (fun x y => by simpa [T.beta] using law x y n)
+  · intro law x y n
+    simpa [T.beta] using law _ (T.known x y) n
+
+def Actions.Realizes (u : Actions T C) (m : Map (tensor A B) C) :=
+  (∀ p, T.View p → u.pos p = m.pos (T.openPair p)) ∧
+  (∀ n y, u.left n y = (m.neg n).neg y) ∧
+  (∀ n x, u.right n x = (m.neg n).pos x)
+
+theorem Actions.coherent_iff (u : Actions T C) :
+    u.Coherent ↔ ∃ m, u.Realizes m ∧ ∀ f, u.Realizes f → f = m := by
+  constructor
+  · intro law
+    let m : Map (tensor A B) C :=
+      ⟨fun t => u.pos (T.pair t.1 t.2),
+       fun n => ⟨u.right n,u.left n,fun x y => (law x y n).2⟩,
+       fun t n => (law t.1 t.2 n).1⟩
+    refine ⟨m, ⟨?_,fun _ _ => rfl,fun _ _ => rfl⟩,?_⟩
+    · intro p view
+      exact congrArg u.pos ((Package.view_iff p).mp view).symm
+    · rintro f ⟨pos,left,right⟩
+      apply Map.ext
+      · rintro ⟨x,y⟩
+        simpa [Package.openPair,T.beta,m] using (pos _ (T.known x y)).symm
+      · intro n
+        exact Map.ext (fun x => (right n x).symm) (fun y => (left n y).symm)
+  · rintro ⟨m,⟨pos,left,right⟩,_⟩ x y n
+    rw [pos _ (T.known x y),Package.openPair,T.beta,right,left]
+    exact ⟨m.coherent (x,y) n,tensor_cut x y (m.neg n)⟩
+
+-- All views can be generated from products, but a carrier can have
+-- another observable value. Its eliminator still obeys constructor beta.
+private def tests : Space Bool := ⟨Bool,Bool → Bool,fun x f => f x⟩
+
+private def extra : Package tests tests where
+  Carrier := Option (Bool × Bool)
+  pair x y := some (x,y)
+  unpack p f := let t := p.getD (false,false); f t.1 t.2
+  beta _ _ _ := rfl
+
+theorem outside :
+    ∃ (a : Space Bool) (t : Package a a) (u : Actions t a) (p : t.Carrier),
+      u.Coherent ∧ ¬t.View p ∧ t.through u.pos p ≠ u.pos p := by
+  refine ⟨tests,extra,⟨Option.isNone,fun n _ _ => n false,fun n _ _ => n false⟩,none,
+    fun _ _ _ => ⟨rfl,rfl⟩,?_,?_⟩
+  · intro h
+    exact Option.noConfusion ((Package.view_iff _).mp h)
+  · exact Bool.noConfusion
+
+#print axioms Map.ext
+#print axioms Package.round
+#print axioms Package.apply_round
+#print axioms Actions.cuts
+#print axioms Package.view_iff
+#print axioms Package.direct_iff
+#print axioms Actions.coherent_iff
+#print axioms outside
 #print axioms transpose_twice
 #print axioms swap_twice
 #print axioms par_cut

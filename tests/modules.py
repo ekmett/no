@@ -127,7 +127,22 @@ with tempfile.TemporaryDirectory() as path:
     # Preserving the three cuts does not identify the alternatives
     # offered by a raw map. A neutral map has no such conversion.
     adjunction=(examples/"adjunction.no").read_text()
-    assert "ok %norm = 42\n" in run(adjunction)
+    cuts=run(adjunction+"""
+        %check refl nat 43 : eq nat output 43.
+        %norm eval 1 (fst fault 2) : nat.
+        %norm eval 2 (snd fault 1) : nat.
+    """)
+    assert "ok %norm = 42\n" in cuts
+    assert cuts.splitlines()[-2:] == ["ok %norm = 3","ok %norm = 2"]
+    run(adjunction+"%check plusOK : fieldsAgree nat reader nat reader nat eval eval fault.",
+        reject="type mismatch")
+    # A constructor view gives a proof for this package. Conversion
+    # alone still cannot restore an arbitrary neutral input.
+    run(adjunction+"""
+        eta : pi (0 a b : type) (0 p : tensor a b).
+          eq (tensor a b) (unpack p (x y => tensorI x y)) p =
+          a b p => refl (tensor a b) p.
+    """,reject="type mismatch")
     run(adjunction+"""
         bad : pi (0 a b c : type) (0 f : uncurried a b c)
           (0 x : a) (0 y : b) (0 n : not c).

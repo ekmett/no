@@ -1037,11 +1037,63 @@ erased type and two linear fields.
 
 The [Chu model](formal/Chu.lean) requires agreement as part of each
 map. It proves the natural tensor–hom adjunction for an arbitrary cut
-result. The LF round trips observe tensors built from open fields.
-Repacking a neutral `p` with `unpack p (x y => counter x y)` still gets
-stuck. A dependent second field can mention the first, and a grade
-other than one changes its witness's use. The exchange here requires
-independent linear fields.
+result.
+
+### Neutral tensor inputs
+
+A variable `p : tensor a b` does not expose its fields. For any linear
+consumer `f`, define
+
+```
+through a b c f p = unpack p (x y => f (tensorI x y)).
+```
+
+Opening the package first makes a second opening redundant. In
+[adjunction.no](examples/adjunction.no), `tensorContext` and
+`homContext` prove the two round trips at **every** input observed this
+way. A direct application can distinguish a neutral package from
+its reconstruction. In particular, conversion leaves
+`unpack p (x y => counter x y)` stuck.
+
+For a direct application the caller can instead supply a constructor
+view for this one value. The second field can depend on the first.
+
+```
+indexed a b = not (pi (1 x : a). not (b x)).
+view a b p = pi (0 pred : indexed a b -> type).
+  (pi (0 x : a) (0 y : b x). pred (counter x y)) -o pred p.
+```
+
+A view proves any predicate at `p` given a proof at every constructor.
+`known` builds it for `counter x y`. To transport it along `mapped`,
+the first field goes through `f : a -o c`. The map on the second
+field reads `x` at grade zero and sends `b x` to `d (f x)`.
+`mapCertified` does this for a [refinement](#refinement-and-behavioral-quotients)
+with the view erased. The example increments 42 and transports its
+equality proof, yielding 43. Given the view as a proof,
+`applyRound` identifies the result of opening first with direct
+application. Repacking and both direct adjunction laws follow by
+specialization. The exchange of the two fields still requires independent
+linear types.
+
+The same view lets us compare the two ways of cutting a par offer
+against a tensor. `coherent` extends agreement on constructor fields
+to all viewed packages. `requireFields` proves the converse. Equality
+of the whole handlers suffices even without a view, by `sameHandlers`.
+Using a natural number as the cut result exposes a distinction that
+`void` can hide. The offer `fault` adds on one branch and multiplies
+on the other. At (1, 2) its answers are 3 and 2. `faultDiffers`
+separates them using the predicate `n => lt 2 n`.
+
+In the [Chu model](formal/Chu.lean), the two cut equations on fields
+are necessary and sufficient for a unique map realizing all three
+actions on viewed packages. `Package.direct_iff` characterizes those
+packages by agreement with every package-valued consumer after opening
+first. The proof needs only two such consumers for the converse.
+`outside` gives a carrier with an extra
+point where even a coherent offer can distinguish opening first from
+direct application. This is a semantic counterexample under the
+constructor rule alone.
 
 ## Applying a linear implication or an isomorphism
 
@@ -1697,8 +1749,9 @@ The kernel does not reduce addition on an unknown natural.
 
 ## Remaining work
 
-- Relate LF tensor and par offers to coherent Chu maps beyond the
-  constructor laws, including dependent and graded packages.
+- Interpret graded tensor challenges and dependent fibers in the
+  [Chu model](formal/Chu.lean). Relate LF proofs of coherence to the
+  semantic cut equations for arbitrary checked terms.
 - Each generator step still has to return a command. Model a generator
   that can itself block.
 - Relate a native backend to the checked stack evaluator. There is no

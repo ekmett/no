@@ -85,3 +85,135 @@ unit_cuts : pi (0 a : type) (0 y : a) (0 n : not a).
 
 %norm snd (uncurry () nat nat (curry () nat nat (applyUnit nat))) (tensorI unit 42) : nat.
 %norm (n => fst (curry () nat nat (applyUnit nat)) (tensorI 42 n)) : not nat -o bot.
+
+# Observe a linear consumer by opening the package first. No view
+# evidence is needed here, even when the package variable is neutral.
+through : pi (0 a b c : type). (tensor a b -o c) -o tensor a b -o c =
+  a b c f p => unpack p (x y => f (tensorI x y)).
+tensorContext : pi (0 a b c : type) (0 f : uncurried a b c) (0 p : tensor a b).
+  eq c (through a b c (snd (uncurry a b c (curry a b c f))) p)
+       (through a b c (snd f) p) =
+  a b c f p => refl c (through a b c (snd f) p).
+homContext : pi (0 a b c : type) (0 g : curried a b c) (0 p : tensor b (not c)).
+  eq (not a) (through b (not c) (not a) (fst (curry a b c (uncurry a b c g))) p)
+             (through b (not c) (not a) (fst g) p) =
+  a b c g p => refl (not a) (through b (not c) (not a) (fst g) p).
+
+# A view is a constructor induction principle for this one value.
+# Its second field may have a type indexed by the first.
+indexed : pi (0 a : type) (0 b : a -> type). type =
+  a b => not (pi (1 x : a). not (b x)).
+view : pi (0 a : type) (0 b : a -> type) (0 p : indexed a b). type =
+  a b p => pi (0 pred : indexed a b -> type).
+    (pi (0 x : a) (0 y : b x). pred (counter x y)) -o pred p.
+known : pi (0 a : type) (0 b : a -> type) (0 x : a) (0 y : b x).
+  view a b (counter x y) =
+  a b x y pred branch => branch x y.
+
+# The live map spends x once. The map on the second field sees
+# x only at grade zero. Its output lives in the fiber over f x.
+mapped : pi (0 a : type) (0 b : a -> type)
+  (0 c : type) (0 d : c -> type) (1 f : a -o c).
+  (pi (0 x : a). b x -o d (f x)) -o indexed a b -o indexed c d =
+  a b c d f g p => unpack p (x y => counter (f x) (g x y)).
+mapView : pi (0 a : type) (0 b : a -> type)
+  (0 c : type) (0 d : c -> type) (0 f : a -o c)
+  (0 g : pi (0 x : a). b x -o d (f x)) (0 p : indexed a b).
+  view a b p -o view c d (mapped a b c d f g p) =
+  a b c d f g p witness =>
+    witness (t => view c d (mapped a b c d f g t))
+            (x y => known c d (f x) (g x y)).
+
+# The refinement keeps the view erased. The map works under
+# the eliminator even with a variable as its input.
+certified : pi (0 a : type) (0 b : a -> type). type =
+  a b => refine (indexed a b) (p => view a b p).
+supply : pi (0 a : type) (0 b : a -> type) (1 x : a).
+  b x -o certified a b =
+  a b x y => pack (indexed a b) (p => view a b p)
+                  (counter x y) (known a b x y).
+mapCertified : pi (0 a : type) (0 b : a -> type)
+  (0 c : type) (0 d : c -> type) (1 f : a -o c).
+  (pi (0 x : a). b x -o d (f x)) -o certified a b -o certified c d =
+  a b c d f g u => u (certified c d) (p h =>
+    pack (indexed c d) (q => view c d q)
+         (mapped a b c d f g p) (mapView a b c d f g p h)).
+
+# Opening the package first agrees with applying the original
+# consumer directly, for every package supplied with its view.
+applyRound : pi (0 a : type) (0 b : a -> type) (0 c : type)
+  (0 f : indexed a b -o c) (0 p : indexed a b).
+  view a b p -o eq c (unpack p (x y => f (counter x y))) (f p) =
+  a b c f p witness =>
+    witness (t => eq c (unpack t (x y => f (counter x y))) (f t))
+            (x y => refl c (f (counter x y))).
+repack : pi (0 a : type) (0 b : a -> type) (0 p : indexed a b).
+  view a b p -o eq (indexed a b) (unpack p (x y => counter x y)) p =
+  a b p => applyRound a b (indexed a b) (t => t) p.
+tensorRound : pi (0 a b c : type) (0 f : uncurried a b c) (0 p : tensor a b).
+  view a (_ => b) p -o eq c (snd (uncurry a b c (curry a b c f)) p) (snd f p) =
+  a b c f p => applyRound a (_ => b) c (snd f) p.
+homRound : pi (0 a b c : type) (0 g : curried a b c) (0 p : tensor b (not c)).
+  view b (_ => not c) p -o eq (not a) (fst (curry a b c (uncurry a b c g)) p) (fst g p) =
+  a b c g p => applyRound b (_ => not c) (not a) (fst g) p.
+
+# The second field is a live proof indexed by the first.
+self : nat -> type = n => eq nat n n.
+inc : nat -o nat = n => add n 1.
+selfInc : pi (0 n : nat). self n -o self (inc n) =
+  n h => cong nat nat inc n n h.
+output : nat =
+  unpack (value (indexed nat self) (p => view nat self p)
+    (mapCertified nat self nat self inc selfInc
+      (supply nat self 42 (refl nat 42))))
+    (x h => h (_ => nat) x).
+%norm output : nat.
+
+# Compare cuts at a result type r. The two chosen challenges are
+# independent until someone supplies the coherence law.
+agree : pi (0 a na b nb r : type) (0 l : a -o na -o r) (0 h : b -o nb -o r)
+  (0 f : parBy na a nb b) (0 p : tensor a b). type =
+  a na b nb r l h f p =>
+    eq r (unpack p (x y => l x (fst f y)))
+         (unpack p (x y => h y (snd f x))).
+fieldsAgree : pi (0 a na b nb r : type) (0 l : a -o na -o r) (0 h : b -o nb -o r)
+  (0 f : parBy na a nb b). type =
+  a na b nb r l h f => pi (0 x : a) (0 y : b). eq r (l x (fst f y)) (h y (snd f x)).
+coherent : pi (0 a na b nb r : type) (0 l : a -o na -o r) (0 h : b -o nb -o r)
+  (0 f : parBy na a nb b).
+  fieldsAgree a na b nb r l h f -o
+  pi (0 p : tensor a b). view a (_ => b) p -o agree a na b nb r l h f p =
+  a na b nb r l h f law p witness =>
+    witness (t => agree a na b nb r l h f t) (x y => law x y).
+requireFields : pi (0 a na b nb r : type) (0 l : a -o na -o r) (0 h : b -o nb -o r)
+  (0 f : parBy na a nb b).
+  (pi (0 p : tensor a b). view a (_ => b) p -o agree a na b nb r l h f p) -o
+  fieldsAgree a na b nb r l h f =
+  a na b nb r l h f law x y =>
+    law (tensorI x y) (known a (_ => b) x y).
+
+# Equality of the whole handlers also covers unviewed tensors.
+sameHandlers : pi (0 a na b nb r : type) (0 l : a -o na -o r) (0 h : b -o nb -o r)
+  (0 f : parBy na a nb b).
+  eq (a -o b -o r) (x y => l x (fst f y)) (x y => h y (snd f x)) -o
+  pi (0 p : tensor a b). agree a na b nb r l h f p =
+  a na b nb r l h f law p =>
+    cong (a -o b -o r) r (k => unpack p k)
+      (x y => l x (fst f y)) (x y => h y (snd f x)) law.
+
+# Each reader observes its own input. At (1,2), the two
+# challenges in fault return 3 and 2. The test 2<n separates them.
+reader = nat -o nat.
+eval : nat -o reader -o nat = x k => k x.
+sum : parBy reader nat reader nat = <y x => add x y, x y => add x y>.
+fault : parBy reader nat reader nat = <y x => add x y, x y => mul x y>.
+plusOK : fieldsAgree nat reader nat reader nat eval eval sum =
+  x y => refl nat (add x y).
+sumOK : pi (0 p : tensor nat nat). view nat (_ => nat) p -o
+  agree nat reader nat reader nat eval eval sum p =
+  coherent nat reader nat reader nat eval eval sum plusOK.
+faultDiffers : not (fieldsAgree nat reader nat reader nat eval eval fault) =
+  counter 1 (counter 2 (counter (n => lt 2 n) (counter decide decide))).
+rawSumOK : pi (0 p : tensor nat nat). agree nat reader nat reader nat eval eval sum p =
+  sameHandlers nat reader nat reader nat eval eval sum
+    (refl (nat -o nat -o nat) (x y => add x y)).

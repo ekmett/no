@@ -263,11 +263,22 @@ two functions of the right types and no coherent pair. The dual of
 `tensor A (dual B)` is `hom A B`. The bijection between maps
 from `tensor A B` to `C` and maps from `A` to `hom B C` preserves both
 actions. `curry_natural` proves that it commutes with maps in all three
-arguments. The [LF example](../examples/adjunction.no) checks the
-corresponding operations on constructor fields. The [graph
-tests](../tests/core.py) recheck both implementations and their three
-cuts in the explicit core fragment. An interpretation of arbitrary
-checked LF terms as coherent maps remains open.
+arguments.
+
+A `Package` adds a carrier with pairing and elimination subject only
+to the constructor rule. `Package.round` shows that opening a package
+before observing it is idempotent. `Package.view_iff` characterizes
+the values obtainable by pairing. `Package.direct_iff` proves these are
+exactly the inputs for which opening first preserves the result of
+every package-valued consumer. `Actions.cuts` extends the two cut
+equations on fields to every such value. `Actions.coherent_iff` gives
+the exact criterion for a unique Chu map realizing a raw offer there.
+`outside` separates the two observations on an extra carrier element.
+The [LF example](../examples/adjunction.no) also carries constructor
+views through a dependent map. The [graph tests](../tests/core.py)
+check the two implementations, the three cuts and the opening context
+in the explicit core fragment. An interpretation of arbitrary checked
+LF terms as coherent maps remains open.
 
 [Modal.lean](Modal.lean) checks explicit certificates for
 [whyNot introduction, joining, contraction and par exchange](../examples/Modal.no).
