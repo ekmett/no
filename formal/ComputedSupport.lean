@@ -378,28 +378,33 @@ theorem checkedValue_eq {x y} (ok : checkedValue x = some y) : x = y := by
   unfold checkedValue at ok
   split at ok <;> simp_all
 
--- Definition replay and signed inversion share this arithmetic check.
-def checkedExpr (read : Nat → Int) : Expr → Option Int
-  | .arg i => checkedValue (read i)
-  | .lit z => checkedValue z
-  | .bin op x y => do checkedValue (op.eval (← checkedExpr read x) (← checkedExpr read y))
+-- Reuse the typed source operands for every candidate. Their erasure
+-- is needed only in the correctness proof.
+def checkedOperand (read : Nat → Int) : Operand → Option Int
+  | .arg i _ => checkedValue (read i)
+  | .lit z _ => checkedValue z
+  | .widen x => checkedOperand read x
+  | .bin op _ x y => do checkedValue (op.eval (← checkedOperand read x) (← checkedOperand read y))
 
-theorem checkedExpr_eq {a : Array Int} {read e x} (hit : checkedExpr read e = some x)
-    (seen : ∀ i ∈ Components.reads e, read i = a[i]?.getD 0) : e.eval a = x := by
+theorem checkedOperand_eq {a : Array Int} {read e x} (hit : checkedOperand read e = some x)
+    (seen : ∀ i ∈ Components.reads e.erase, read i = a[i]?.getD 0) : e.erase.eval a = x := by
   induction e generalizing x with
-  | arg i => rw [Expr.eval,←seen i (by simp [Components.reads])]; exact checkedValue_eq hit
+  | arg i _ =>
+    rw [Operand.erase,Expr.eval,← seen i (by simp [Operand.erase,Components.reads])]
+    exact checkedValue_eq hit
   | lit => exact checkedValue_eq hit
-  | bin op l r left right =>
-    rw [checkedExpr] at hit
+  | widen _ ih => exact ih hit seen
+  | bin op n l r left right =>
+    rw [checkedOperand] at hit
     obtain ⟨_,hl,rest⟩ := Option.bind_eq_some_iff.mp hit
     obtain ⟨_,hr,ok⟩ := Option.bind_eq_some_iff.mp rest
-    rw [Expr.eval,left hl (fun i h => seen i (List.mem_append_left _ h)),
+    rw [Operand.erase,Expr.eval,left hl (fun i h => seen i (List.mem_append_left _ h)),
       right hr (fun i h => seen i (List.mem_append_right _ h))]
     exact checkedValue_eq ok
 
 private def checkedStep (ops : Fields) (a : Array Int) (i : Nat) : Option (Array Int) := do
   let some e := ops[i]?.join | return a
-  return a.setIfInBounds i (← checkedExpr (fun j => a[j]?.getD 0) e.erase)
+  return a.setIfInBounds i (← checkedOperand (fun j => a[j]?.getD 0) e)
 
 private theorem checkedStep_eq {ops a i b} (ok : checkedStep ops a i = some b) :
     step ops a i = b := by
@@ -407,7 +412,7 @@ private theorem checkedStep_eq {ops a i b} (ok : checkedStep ops a i = some b) :
   cases h : ops[i]?.join <;> simp [h,Option.bind_eq_some_iff] at ok ⊢
   · exact ok
   · obtain ⟨v,h,rfl⟩ := ok
-    rw [Operand.run_eq,checkedExpr_eq (a:=a) h (fun _ _ => rfl)]
+    rw [Operand.run_eq,checkedOperand_eq (a:=a) h (fun _ _ => rfl)]
 
 private def checkedRow (ops : Fields) (seed : Row) : Option Row := do
   let a ← (List.range seed.length).foldlM (checkedStep ops) seed.toArray

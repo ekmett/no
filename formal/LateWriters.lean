@@ -9,7 +9,7 @@ import Rectangle
    Unsupported arithmetic declines the whole attempt. -/
 namespace No.LateChoice.Writers
 open SignedText AnswerSupport.Components
-open AnswerSupport (checkedValue checkedValue_eq checkedExpr checkedExpr_eq)
+open AnswerSupport (checkedValue checkedValue_eq checkedOperand checkedOperand_eq)
 
 private abbrev Heap := Nat → Int
 
@@ -53,8 +53,8 @@ private def links (q : Query) : List Equation :=
 -- source obligation. Check both operands of every guard before deciding
 -- the row, including any row ruled out by an earlier comparison.
 private def observe (read : Nat → Int) (ok : Bool) (t : Atom) : Option Bool := do
-  let x ← checkedExpr read t.left
-  let y ← checkedExpr read t.right
+  let x ← checkedOperand read t.lhs
+  let y ← checkedOperand read t.rhs
   return ok && decide ((if t.less then x < y else x ≠ y) ↔ t.negated = false)
 
 private theorem observed {a : Array Int} {read tests init out}
@@ -72,12 +72,20 @@ private theorem observed {a : Array Int} {read tests init out}
     obtain ⟨now,later⟩ := List.forall_mem_cons.mp seen
     obtain ⟨l,r⟩ := List.forall_mem_append.mp now
     rw [ih later rest,List.forall_mem_cons]
-    simp only [Bool.and_eq_true,decide_eq_true_eq,Atom.holds,
-      checkedExpr_eq left l,checkedExpr_eq right r,
+    simp only [Bool.and_eq_true,decide_eq_true_eq,Atom.holds,Atom.left,Atom.right,
+      checkedOperand_eq left l,checkedOperand_eq right r,
       and_assoc]
 
 private def readable (q : Query) (ids : List Nat) (t : Atom) :=
-  (reads t.left ++ reads t.right).all (known q ids)
+  (ports q t).all ids.contains
+
+private theorem readable_ok {q ids t} (ok : readable q ids t = true)
+    (i) (mem : i ∈ reads t.left ++ reads t.right) : known q ids i = true := by
+  rw [readable,ports_eq] at ok
+  rw [known]
+  cases hit : origin q i with
+  | none => rfl
+  | some j => exact List.all_eq_true.mp ok j (List.mem_filterMap.mpr ⟨i,mem,hit⟩)
 
 -- The equation is constant after substitution. A different result
 -- refutes this branch immediately. Otherwise all fully supplied source
@@ -243,7 +251,7 @@ private theorem consistent (stmt : Statement q v) (old : Agrees v h ids) :
   obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp done
   obtain ⟨ok,checked,no⟩ := Option.bind_eq_some_iff.mp rest
   have valid := observed (a:=v) (fun t mem i used =>
-    fetch_ok stmt old (List.all_eq_true.mp (List.mem_filter.mp mem).2 i used)) checked
+    fetch_ok stmt old (readable_ok (List.mem_filter.mp mem).2 i used)) checked
   have yes := valid.mpr ⟨rfl,fun t mem =>
     stmt.2.2 _ (Array.mem_toList_iff.mp (List.mem_filter.mp mem).1)⟩
   simp [yes] at no
