@@ -470,10 +470,10 @@ Two obligations govern the next implementation steps.
   This gives exact source reconstruction. A [family argument](BACKEND.md#inferring-a-family-argument-from-a-premise)
   can occur between other operands when independent inputs fix its
   formal indices. [Several families](BACKEND.md#checking-interacting-family-arguments)
-  can share observations from one typed input. When rigid markers
-  supply all indices, [one application plan](BACKEND.md#permuting-erased-indices)
-  covers every order preserving the marker multiplicities, even for
-  overlapping families. Conversion and inference without an independent
+  can share observations from one typed input. When unary markers
+  expose every index, [one application plan](BACKEND.md#permuting-erased-indices)
+  covers whole classes of orders, including overlaps and repeated
+  observations with an available producer. Conversion and inference without an independent
   index observation remain open.
 - **Projection.** The [reverse pass](formal/WireOpening.lean) reduces
   residual column openings to

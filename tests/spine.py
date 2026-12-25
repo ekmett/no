@@ -719,6 +719,42 @@ with tempfile.TemporaryDirectory() as tmp:
     compile_term("n x y z => sink (i j => p i j) n n x y z")
     run(lean, "--spine-plan", source, reject=True)
 
+    def check_marker_producers():
+        # A generated proof and a local read can trade places. Even
+        # the last family instance can come from this same observation.
+        # Only flag requires a separate local marker on each occurrence.
+        sig = ("tag : nat -> type. flag : nat -> type. o : type. "
+               "fresh : pi (0 i : nat). tag i. ")
+        plan_for(sig + "k : pi (0 f : nat -> nat -> nat -> nat -> nat -> type) (0 i j s l m : nat). "
+                 "tag i -o tag j -o tag s -o tag l -o tag m -o flag i -o flag s -o f i j s l m -o o. "
+                 "%synth use : pi (0 a b c d e : nat). tag a -o tag b -o tag c -o tag d -o tag e -o "
+                 "flag a -o flag c -o o.")
+        start = "a b c d e x y z u v g h => k (i j s l m => tag "
+        records = set()
+        for lhs, rhs in permutations(["x", "(fresh a)"]):
+            for args in [f"i) a b c d e {lhs} y z u v g h", f"s) c e a d b z v {lhs} u y h g"]:
+                records.add(tuple(boundary(start + args + " " + rhs)))
+        assert len(records) == 4
+        compile_term(start + "a) a b c d e x y z u v g h (fresh a)")
+        run(lean, "--spine-values", dag, source, reject=True)
+
+        # Reusing the first example twice does not give a common
+        # exchange of ports. Keep both concrete specialized orders.
+        plan_for(sig + "k : pi (0 f : nat -> nat -> type) (0 i j : nat). "
+                 "tag i -o tag i -o tag j -o f i j -o o. "
+                 "%synth use : pi (0 a b : nat) (0 p : nat -> nat -> type). tag a -o tag b -o p a b -o o.")
+        start = "a b p x y z => k "
+        assert boundary(start + "(i j => p i j) a b x (fresh a) y z") != \
+            boundary(start + "(i j => p j i) b a y (fresh b) x z")
+
+        # A provider alone does not choose the second observation.
+        source.write_text(sig + "k : pi (0 f : nat -> nat -> type) (0 i j : nat). "
+                          "tag i -o tag j -o f i j -o o. %synth use : pi (0 a b : nat). tag a -o o.")
+        compile_term("a b x => k (i j => tag i) a b x (fresh b) (fresh a)")
+        run(lean, "--spine-plan", source, reject=True)
+
+    check_marker_producers()
+
     # Two family arguments are separated by an erased index and a
     # linear input. The cell supplies i and t. One link supplies both
     # family observations in a single row inside the generated method.

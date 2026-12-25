@@ -118,6 +118,29 @@ theorem rankable_iff {s : Scope} {goal o ds} (legal : Legal s goal o ds)
   exact and_congr ⟨fun p => equivalent.mpr (shape.symm.trans p),
     fun h => shape.trans (equivalent.mp h)⟩ Iff.rfl
 
+-- When observations admit compression, the actual order digits cover
+-- exactly the distinct tuples supported by the ordinary matching rule.
+theorem eligible_iff {s : Scope} {goal o ds} (legal : Legal s goal o ds)
+    {xs : List Nat} (arity : o.indices.length = xs.length)
+    {rigid : Nat → Bool} {stock labels}
+    (ok : Markers.regular o.indices.length (Markers.observations rigid o.refs) o.refs)
+    (seen : (Exchange.align (Capacity.slots (Markers.charge rigid) stock labels)
+      (Markers.project (Markers.observations rigid o.refs) o.indices)).isSome) :
+    (OrderCode.rank o.profile o.indices xs).isSome ↔
+      xs.Nodup ∧ Capacity.Supports (Markers.charge rigid) stock labels (Markers.project o.refs xs) := by
+  obtain ⟨nd,_,covered,bounds,_⟩ := legal
+  have support := fun (distinct : xs.Nodup) =>
+    Markers.supported_iff nd distinct arity bounds
+      (fun i lt => covered i (List.mem_range.mpr lt)) ok (Exchange.align_iff.mp seen).symm
+  rw [OrderCode.rankable nd]
+  constructor
+  · intro admitted
+    have distinct := admitted.1.nodup nd
+    exact ⟨distinct,(support distinct).mpr
+      ⟨admitted.1,(admissible_iff (o:=o) nd covered arity).mp admitted⟩⟩
+  · rintro ⟨distinct,hit⟩
+    exact (admissible_iff (o:=o) nd covered arity).mpr ((support distinct).mp hit).2
+
 def active (goal : Ty) (o : Orbit) (ds : List Port) (xs : List Nat) : Heads :=
   let order := (Exchange.align ds (o.ports xs)).getD []
   ⟨[],ds,[⟨o.id,steps o goal xs⟩],({} : Orders).insert o.id order,none⟩
@@ -269,6 +292,7 @@ theorem captures_iff {s : Scope} {goal ds} {o : Orbit} {ids : List Nat}
 
 #print axioms admissible_iff
 #print axioms rankable_iff
+#print axioms eligible_iff
 #print axioms accepted_order
 #print axioms payload_key
 #print axioms route

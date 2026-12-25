@@ -287,6 +287,9 @@ private theorem unique [BEq α] [LawfulBEq α] (xs : List α) :
       by_cases e : a = x <;> simp [ys,e]
 termination_by xs.length
 
+theorem nodup_eraseDups [BEq α] [LawfulBEq α] (xs : List α) :
+    xs.eraseDups.Nodup := (unique xs).1
+
 theorem mem_eraseDups [BEq α] [LawfulBEq α] {a : α} {xs : List α} :
     a ∈ xs.eraseDups ↔ a ∈ xs := (unique xs).2 a
 

@@ -90,15 +90,6 @@ private theorem positions_count (xs : List (List Nat)) (a : List Nat) :
     simp [read,keep,hit]
   rw [index,← List.length_map (f:=read),← List.filter_map,restore,List.count_eq_length_filter]
 
-private theorem distinct (xs : List (List Nat)) : xs.eraseDups.Nodup := by
-  cases xs with
-  | nil => exact .nil
-  | cons a xs =>
-    rw [List.eraseDups_cons]
-    exact List.nodup_cons.mpr ⟨by simp [Permutation.mem_eraseDups],distinct _⟩
-termination_by xs.length
-decreasing_by exact Nat.lt_succ_of_le (List.length_filter_le ..)
-
 private theorem forced (xs : List (List Nat)) :
     ChoiceTape.variableCount (Relative.bases xs) + xs.eraseDups.length = xs.length := by
   induction xs with
@@ -110,7 +101,7 @@ private theorem forced (xs : List (List Nat)) :
     · have same : (a::xs).eraseDups.Perm xs.eraseDups := by
         apply List.perm_iff_count.mpr
         intro b
-        simp only [(distinct _).count,Permutation.mem_eraseDups]
+        simp only [(Permutation.nodup_eraseDups _).count,Permutation.mem_eraseDups]
         by_cases e : b = a <;> simp [e,h]
       rw [same.length_eq]
       simp [List.count_pos_iff,h]

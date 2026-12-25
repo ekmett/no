@@ -724,12 +724,11 @@ independent of the index order.
 
 This rule recognizes a leading family binder, erased indices, an
 ordered list of markers and a family applied to the indices before
-a fixed result. Every index must occur in the markers. Each marker
-family must be rigid and unary. Its local inventory must match the
-references after reserving the markers required by direct siblings.
-Each distinct remaining input type offers one payload. The planner
-checks a representative for each. Other shapes keep the general
-matching rules and their usual limits.
+a fixed result. Every index must occur in the unary markers. A
+rigid family needs one available occurrence per reference after
+reserving the markers required by direct siblings. Each distinct
+remaining input type offers one payload. The planner checks a
+representative for each.
 
 For example, a sibling requiring `tag n` reserves one occurrence
 when every way to fill it reads that type. If there are two copies,
@@ -745,6 +744,30 @@ Readback applies the recorded motive to its own ordered arguments
 to recover the payload type. The chosen branch then checks the exact
 motive body, including the distinction between a bound variable and
 an ambient copy.
+
+If a producer can supply `tag`, one example of `tag n` suffices to
+observe `n` at several premises. This also makes `tag n` itself a
+candidate payload. The following query uses the three-index `sink`
+above with a closed producer for each `tag`.
+
+```no
+fresh : pi (0 i : nat). tag i.
+%synth choose : pi (0 n m l : nat). tag n -o tag m -o tag l -o o.
+```
+
+Both terms use the same order and the same family body.
+
+```no
+choose = n m l x y z => sink (i j k => tag i) n m l x y z (fresh n).
+choose = n m l x y z => sink (i j k => tag i) n m l (fresh n) y z x.
+```
+
+There are 36 choices across the six orders, three payloads and two
+placements of the local read. Every operand must still be supplied
+and each linear input must be read exactly once. The planner shares
+an argument plan only when every exchange of observations preserves
+the full multiplicities of its inputs. Other shapes keep the general
+matching rules and their usual limits.
 
 #### Inferring a dependent case motive
 

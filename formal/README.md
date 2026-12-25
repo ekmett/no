@@ -1407,6 +1407,15 @@ applying the leading motive to its stamped arguments. Two branches
 with identical marker reads and different payloads stay distinct.
 Each opening reconstructs only its selected order.
 
+[`Capacity.supports_cons`](PlanCapacity.lean) distinguishes a rigid
+occurrence from an observation with a possible producer. At full
+capacity, `saturated` turns those requirements into a permutation.
+[`Markers.supported_iff`](PlanProfile.lean) checks that an exchange of
+observations also preserves the actual input multiplicities.
+[`Symbolic.eligible_iff`](PlanOrbit.lean) relates every admissible
+distinct tuple to its exact order digits. Actual linear use is still
+checked for each concrete operand.
+
 [PlanAbstract.lean](PlanAbstract.lean) abstracts the ordered index
 variables of an exposed subject simultaneously. For distinct variables,
 `abstractMotive_eq_iff` characterizes the unique body which specializes

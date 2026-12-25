@@ -4,12 +4,13 @@ import PlanCounts
    premise. Labels can repeat. The original supply still determines
    which actual addresses may realize each demand. -/
 namespace No.PlanTree.Capacity
-variable {α : Type} [DecidableEq α]
+variable {α : Type} [BEq α] [LawfulBEq α]
 
 -- Reserve one copy at a time. Overdrafts saturate at zero.
 def remove (available spent : List α) : List α :=
   spent.foldl List.erase available
 
+omit [LawfulBEq α] in
 theorem remove_sublist (available spent : List α) :
     (remove available spent).Sublist available := by
   induction spent generalizing available with
@@ -35,7 +36,7 @@ theorem fits {prior sibling all : List α}
 
 -- Complete a sparse placement by appending the still-unused slots in
 -- their original order. The chosen addresses may have any order.
-omit [DecidableEq α] in
+omit [BEq α] [LawfulBEq α] in
 theorem completion {all demand : List α} {js}
     (reads : Permutation.Matches all demand js) (nd : js.Nodup) :
     ∃ rest, (demand ++ rest).Perm all := by
@@ -175,6 +176,82 @@ theorem remainder_iff {supply used : List α}
   omega
 
 #guard remainder [7,2,7,3,2] [7,2] == [7,2,3]
+
+-- A rigid observation spends one occurrence. With an open producer
+-- the same exposed label may be matched repeatedly. Its actual use
+-- is determined later by the ordinary input plans.
+def Supports (rigid : α → Bool) (stock exposed demand : List α) : Prop :=
+  ∀ x, if rigid x then demand.count x ≤ stock.count x else x ∈ demand → x ∈ exposed
+
+theorem supports_cons (rigid : α → Bool) (stock exposed : List α) (a : α) (ds : List α) :
+    Supports rigid stock exposed (a :: ds) ↔
+      (if rigid a then a ∈ stock else a ∈ exposed) ∧
+      Supports rigid (if rigid a then stock.erase a else stock) exposed ds := by
+  constructor
+  · intro ok
+    have hit := ok a
+    constructor
+    · cases eq : rigid a <;> simp [eq,← List.count_pos_iff] at hit ⊢ <;> omega
+    · intro x
+      have bound := ok x
+      by_cases eq : a = x
+      · subst x
+        cases h : rigid a <;> simp [h,← List.count_pos_iff] at bound ⊢ <;> omega
+      · cases rigid a <;> simp [List.count_cons_of_ne eq,List.count_erase_of_ne (Ne.symm eq),
+          Ne.symm eq] at bound ⊢ <;> assumption
+  · rintro ⟨hit,ok⟩ x
+    have bound := ok x
+    by_cases eq : a = x
+    · subst x
+      cases h : rigid a <;> simp [h,← List.count_pos_iff] at bound hit ⊢ <;> omega
+    · cases h : rigid a <;> simp [h,List.count_cons_of_ne eq,List.count_erase_of_ne (Ne.symm eq),
+        Ne.symm eq] at bound ⊢ <;> assumption
+
+-- Preserve the order of the exposed representatives in each class.
+def slots (rigid : α → Bool) (stock exposed : List α) :=
+  stock.filter rigid ++ (exposed.filter (fun x => !(rigid x))).eraseDups
+
+theorem slots_count (rigid : α → Bool) (stock exposed : List α) (x : α) :
+    (slots rigid stock exposed).count x =
+      if rigid x then stock.count x else min 1 (exposed.count x) := by
+  simp only [slots,List.count_append,(Permutation.nodup_eraseDups _).count,Permutation.mem_eraseDups]
+  cases h : rigid x with
+  | true => simp [List.count_filter h,h]
+  | false =>
+    have absent : x ∉ stock.filter rigid := by simp [h]
+    simp [List.count_eq_zero_of_not_mem absent,h,← List.count_pos_iff]
+    split <;> omega
+
+theorem supports_iff (rigid : α → Bool) (stock exposed demand : List α) :
+    Supports rigid stock exposed demand ↔
+      ∀ x, (slots rigid demand demand).count x ≤ (slots rigid stock exposed).count x := by
+  unfold Supports
+  apply forall_congr'
+  intro x
+  rw [slots_count,slots_count]
+  cases h : rigid x <;> simp [← List.count_pos_iff] <;> omega
+
+theorem saturated (rigid : α → Bool) (stock exposed demand : List α)
+    (size : (slots rigid demand demand).length = (slots rigid stock exposed).length) :
+    Supports rigid stock exposed demand ↔
+      (slots rigid demand demand).Perm (slots rigid stock exposed) := by
+  rw [supports_iff]
+  constructor
+  · intro le
+    let ds := slots rigid demand demand
+    let xs := slots rigid stock exposed
+    have equal : ds.Perm (meet xs ds) := by
+      apply List.perm_iff_count.mpr
+      intro x
+      exact ((meet_count x xs ds).trans (Nat.min_eq_right (le x))).symm
+    change ds.Perm xs
+    exact (meet_sublist xs ds).eq_of_length (equal.length_eq.symm.trans size) ▸ equal
+  · exact fun perm x => Nat.le_of_eq (perm.count_eq x)
+
+#print axioms supports_cons
+#print axioms slots_count
+#print axioms supports_iff
+#print axioms saturated
 
 #print axioms remainder_count
 #print axioms remainder_sublist

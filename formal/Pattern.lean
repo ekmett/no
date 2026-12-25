@@ -1,7 +1,7 @@
 import PlanLinear
 import PlanTelescope
 import PlanTower
-import PlanMarkers
+import PlanProfile
 import PlanRelation
 import Relative
 import PlanScope
@@ -1106,8 +1106,9 @@ private def prefixMarkers (k : Nat) : Nat → Ty → Option (List (Nat × Nat))
 -- follow the local inventory at that observation, even if another family
 -- lists the same indices in a different order. Remove the entire index
 -- from further consideration, leaving physical copies for the tape.
-private def seed (k : Nat) (refs offered : List (Nat × Nat)) : Option (List Nat) := do
-  guard (k ≤ refs.length ∧ refs.length = offered.length)
+private def seed (k : Nat) (refs view offered : List (Nat × Nat)) : Option (List Nat) := do
+  guard (k ≤ view.length ∧ view.length = offered.length)
+  guard (Markers.regular k view refs)
   let ids := (offered.map Prod.snd).eraseDups
   guard (ids.length = k)
   let classes := ids.map fun i => (i,Markers.profile offered i)
@@ -1115,28 +1116,33 @@ private def seed (k : Nat) (refs offered : List (Nat × Nat)) : Option (List Nat
   let mut assigned := []
   for (key,j) in refs do
     if (assigned.lookup j).isSome then continue
-    let profile := Markers.profile refs j
+    let profile := Markers.profile view j
     let some ((_,i),_) := options.find? fun ((p,_),seen) => key == p && some profile == seen
       | failure
     assigned := (j,i)::assigned
     options := options.filter (·.1.2 != i)
   guard options.isEmpty
-  (List.range k).mapM fun j => assigned.lookup j
+  let xs ← (List.range k).mapM fun j => assigned.lookup j
+  guard (Exchange.align offered (Markers.project view xs)).isSome
+  return xs
 
--- Recognize only a complete collection of marker positions. All
--- attached families must be rigid. Each distinct residual type
--- supplies a candidate payload, in order of its first occurrence.
+-- Apply the same reservation rule as ordinary matching. An open
+-- producer means a label remains available as an observation, including
+-- for the payload. The actual application still pays every occurrence.
 private def recognize (src : Sources) (goal : Ty) (d : Declaration) : Option (List Orbit) := do
   guard d.ordinary
   let .allMotive k b := d.type | failure
   guard (1 < k)
   let refs ← prefixMarkers k k b
-  let keys := refs.map Prod.fst
-  guard (keys.all (rigidFamily src))
   guard (b = Tower.body refs k goal)
-  let (offered,_) := Markers.split keys (src.capacity.map Label.ty)
-  let xs ← seed k refs offered
-  let (_,others) := Markers.split keys src.supply
+  let keys := (refs.map Prod.fst).eraseDups
+  let rigid := rigidFamily src
+  let view := Markers.observations rigid refs
+  let (stock,_) := Markers.split keys (src.capacity.map Label.ty)
+  let (labels,_) := Markers.split keys src.supply
+  let offered := PlanTree.Capacity.slots (Markers.charge rigid) stock labels
+  let xs ← seed k refs view offered
+  let (_,others) := Markers.split (keys.filter rigid) src.supply
   return others.eraseDups.map fun p => ⟨d.id,refs,xs,p⟩
 
 -- Check and charge one representative for each candidate payload.
