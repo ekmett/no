@@ -63,6 +63,8 @@ pub(crate) struct Reads {
 }
 
 mod boundary;
+#[cfg(test)]
+pub(crate) mod pressure;
 pub(crate) use boundary::{Boundary, Pending};
 mod revisions;
 pub use revisions::RevisionProver;
@@ -507,8 +509,12 @@ impl<'a> Tape<'a> {
         mut observe: impl FnMut(&Step<'_>, &[Element]) + 'b,
     ) -> impl Iterator<Item = [Element; 5]> + 'b {
         let mut live = vec![ZERO; self.live_slots()];
+        #[cfg(test)]
+        let lifetime = pressure::hold(&live);
         let slot = |id: usize| usize::from(self.wires[id].slot);
         self.steps(layout).filter_map(move |step| {
+            #[cfg(test)]
+            let _ = &lifetime;
             let e = step.gate;
             for (j, &id) in e.reads().iter().enumerate() {
                 let wire = self.wires[id];
@@ -594,6 +600,8 @@ impl<'a> Tape<'a> {
             }
         };
         let mut adj = vec![[ZERO; 3]; self.peak];
+        #[cfg(test)]
+        let _lifetime = pressure::hold(&adj);
         let slot = |id: usize| usize::from(self.wires[id].slot);
         let mut out = [ZERO; 5];
         for step in self.steps(layout).rev() {

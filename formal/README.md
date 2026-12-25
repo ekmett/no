@@ -4836,8 +4836,27 @@ recovers its declaration bytes, forward rows and reverse observations
 for any cast and weights. The comparison uses the same word emitter
 as Rust's declaration stream and checks every byte before publication.
 
+[RevisionPressure.lean](RevisionPressure.lean) relates the row count
+emitted by each forward lane to the exact weight count accepted by the
+reverse lane. With `P` live slots and `U` active rows, the forward vector
+holds `P` field elements. The iterator releases it before extension.
+The reverse sweep holds `U` interpolation prefixes and `3*P` adjoints
+together. The prefix iterator keeps its original buffer until release,
+even as it consumes weights. An all-affine residual plan still uses
+slots when `U = 0`.
+
+Until publication the old bank stays resident alongside the proposal.
+An integer rejection leaves only the last proposal to discard. A failed
+extension has already paid for the forward vector. The checked maximum
+for the initialized proposal and sweep vectors is below two MiB for
+16-byte borrowed strings, 24-byte deferred edits and 32-byte elements.
+The Rust comparison observes vector scopes and checks used bytes against
+capacity. It accounts separately for old entries and owned token text.
+The bound excludes spare capacity, the retained session, proof tables,
+stack storage and allocator overhead.
+
 ```sh
-(cd formal && lake --wfail build RevisionChronology)
+(cd formal && lake --wfail build RevisionPressure)
 cargo test --locked --release --manifest-path proof/Cargo.toml --features bench --lib \
   tape::revisions::tests::compare_arenas -- --exact --ignored --nocapture
 ```

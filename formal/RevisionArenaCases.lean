@@ -1,4 +1,4 @@
-import RevisionChronology
+import RevisionPressure
 
 /- Read a plan and a sequence of actual full or compact word records.
    Reconstruct omitted outputs from the plan in gate order. -/
@@ -31,9 +31,13 @@ private def stageLabel : Stage → String
   | .append i k => s!"a{i}:{k}"
   | .defer i k => s!"d{i}:{k}"
 
-private def observe (p : Plan) (h : Snapshot) (m : Memory) (line : String) :
+private def observe (w : Pressure.Widths) (p : Plan) (h : Snapshot) (m : Memory) (line : String) :
     Option (Snapshot × Memory × String) := do
-  let status::bytes := line.splitOn " " | failure
+  let status::layout::bytes := line.splitOn " " | failure
+  let mode : ResidualSweep.Mode ← match layout with
+    | "Expanded" => some .expanded
+    | "Residual" => some .residual
+    | _ => failure
   let raw ← bytes.mapM fun byte => do
     let b ← byte.toNat?
     guard (b < 256)
@@ -100,17 +104,26 @@ private def observe (p : Plan) (h : Snapshot) (m : Memory) (line : String) :
   guard (numeric.map Prod.fst ++ queue.map Prod.fst).Nodup
   guard (queue.map Prod.snd).Nodup
   let stages := supplied.map stageLabel ++ generated.map fun (i,k) => s!"g{i}:{k}"
+  let stop := Pressure.reached result (if status == "accept" then .reverse else .forward)
+  let fieldSlots := (FieldAllocation.allocate p).peak
+  let rows := Pressure.used p mode
+  let seen := (Pressure.samples fieldSlots rows stop).map (Pressure.live w m final)
+  guard (seen.foldl max 0 == Pressure.live w m final (Pressure.peak fieldSlots rows stop))
+  guard (Pressure.proposal w final ≤ Pressure.limit w p)
+  let payload := [Pressure.prior w m, Pressure.proposal w final] ++ seen ++ [Pressure.prior w post]
   return (next,post,String.intercalate "|"
     [status,locations,declarations,String.intercalate " " slots,String.intercalate " " spelling,
       String.intercalate " " events,String.intercalate " " moved,
       String.intercalate " " attempts,emitted,
-      String.intercalate " " stages])
+      String.intercalate " " stages,String.intercalate " " (payload.map toString)])
 
 def main : IO Unit := do
-  let spaces::rest := (← (← IO.getStdin).readToEnd).trim.splitOn "\n"
+  let spaces::sizes::rest := (← (← IO.getStdin).readToEnd).trim.splitOn "\n"
     | throw (IO.userError "missing whitespace table")
   unless spaces.trim = String.intercalate " " (RecordText.separators.map toString) do
     throw (IO.userError "different whitespace classifier")
+  let some [a,b,c,d] := (sizes.splitOn " ").mapM String.toNat?
+    | throw (IO.userError "missing host record sizes")
   let blocks := (String.intercalate "\n" rest).splitOn "\n\n"
   for (block,index) in blocks.zipIdx do
     let head :: rest := block.splitOn "\n" | throw (IO.userError "expected count")
@@ -120,7 +133,7 @@ def main : IO Unit := do
     let mut h := (none : Snapshot)
     let mut m := image (packed p none)
     for (line,j) in (rest.take count).zipIdx do
-      let some (post,after,trace) := observe p h m line |
+      let some (post,after,trace) := observe ⟨a,b,c,d⟩ p h m line |
         throw (IO.userError s!"unexpected step {j} in block {index}")
       IO.println trace
       h := post

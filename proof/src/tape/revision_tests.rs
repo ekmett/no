@@ -1,13 +1,42 @@
 //! Observe the numeric overlay that supplies both sweeps. The slot
 //! indices below stay local to the Rust and Lean comparisons.
 use super::{Checked, Event, Field, Layout, Plan, RevisionProver, Stage, Tape, Visit};
-use crate::{field::Element, Producer};
+use crate::{
+    field::Element,
+    tape::pressure::{self, Bytes},
+    Producer,
+};
 use std::{
     cell::RefCell,
     fmt::Write as _,
     io::Write as _,
     process::{Command, Stdio},
 };
+
+fn bank<T>(words: &super::Words<T>) -> Bytes {
+    Bytes::from(&words.slots) + Bytes::from(&words.tokens) + Bytes::from(&words.digits)
+}
+
+pub(super) fn stage(edits: &super::Words<&str>, delayed: &Vec<(usize, &str)>) {
+    pressure::stage(bank(edits) + Bytes::from(delayed));
+}
+
+// Exclude the fixed session/recipe from the per-assignment payload.
+// The retained bank owns its text. A proposal borrows every spelling.
+fn retained(session: &RevisionProver<'_>) -> usize {
+    let bytes = bank(&session.previous);
+    let text = session
+        .previous
+        .tokens
+        .iter()
+        .map(|s| s.len())
+        .sum::<usize>();
+    assert_eq!(
+        session.retained_bytes(),
+        size_of_val(session) + session.tape.bytes() + bytes.reserved + text
+    );
+    bytes.used + text
+}
 
 #[derive(Debug, PartialEq)]
 struct Sweeps {
@@ -117,13 +146,9 @@ fn attempt(
     outcome: Outcome,
     text: &str,
     i: usize,
+    layout: Layout,
 ) -> Result<String, String> {
     let nonce = [i as u8; 32];
-    let layout = if i % 2 == 0 {
-        Layout::Expanded
-    } else {
-        Layout::Residual
-    };
     let plan = session.tape.graph;
     let record = plan.record(text);
     let pin = record.as_ref().map_or([0; 32], |r| r.root(&nonce));
@@ -200,13 +225,25 @@ fn attempt(
         }
         Event::Spelling(slot) => writes.push(format!("s{slot}")),
     };
-    let result = session.prove_using(pin, &nonce, layout, text, watch, |view, f, table, point| {
-        trace = Some(observe(view, f, text)?);
-        if outcome == Fail {
-            return Err("injected after forward sweep".into());
-        }
-        f.extend(table, point)
+    let prior = retained(session);
+    let (result, log) = pressure::measure(|| {
+        session.prove_using(pin, &nonce, layout, text, watch, |view, f, table, point| {
+            trace = Some(pressure::measure(|| observe(view, f, text)).0?);
+            if outcome == Fail {
+                return Err("injected after forward sweep".into());
+            }
+            f.extend(table, point)
+        })
     });
+    let mut payload = vec![prior, log.proposal.used];
+    let field = std::iter::once(Bytes::default()).chain(log.samples);
+    for cells in field {
+        let extra = log.proposal + cells;
+        assert!(extra.used <= extra.reserved);
+        assert!(prior + extra.used <= before.3 + extra.reserved);
+        payload.push(prior + extra.used);
+    }
+    payload.push(retained(session));
     let status = match outcome {
         Accept => {
             let proof = result?;
@@ -290,13 +327,18 @@ fn attempt(
         assert_eq!(values.join(" "), words);
     }
     Ok(format!(
-        "{status}|{sources}|{words}|{}|{}|{}|{}|{}|{emitted}|{}",
+        "{status}|{sources}|{words}|{}|{}|{}|{}|{}|{emitted}|{}|{}",
         slots.join(" "),
         tokens.join(" "),
         events.join(" "),
         writes.join(" "),
         decoded.join(" "),
-        staged.join(" ")
+        staged.join(" "),
+        payload
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(" ")
     ))
 }
 
@@ -372,30 +414,63 @@ fn histories() -> Result<(String, String), String> {
         [(Reject, "$boundary 4\t4 91"); 2],
         [(Reject, " $boundary 4 4 91"); 2],
     ];
-    let mut input = [String::new(), String::new()];
-    let mut expected = [String::new(), String::new()];
-    for header in &mut input {
-        writeln!(header, "{}", steps.len()).unwrap();
-    }
+    let mut input = [String::new(), String::new(), String::new()];
+    let mut expected = [String::new(), String::new(), String::new()];
+    let mut probe = |j: usize,
+                     session: &mut RevisionProver<'_>,
+                     i: usize,
+                     action: Outcome,
+                     text: &str|
+     -> Result<(), String> {
+        let name = match action {
+            Accept => "accept",
+            Fail => "fail",
+            Reject => "reject",
+        };
+        // Encode original bytes so LF, CR and non-ASCII separators
+        // reach the independent reader unchanged.
+        let layout = if i % 2 == 0 {
+            Layout::Expanded
+        } else {
+            Layout::Residual
+        };
+        write!(input[j], "{name} {layout:?}").unwrap();
+        for byte in text.as_bytes() {
+            write!(input[j], " {byte}").unwrap();
+        }
+        input[j].push('\n');
+        let line = attempt(session, action, text, i, layout)?;
+        writeln!(expected[j], "{line}").unwrap();
+        Ok(())
+    };
     for (i, pair) in steps.into_iter().enumerate() {
         for (j, (action, text)) in pair.into_iter().enumerate() {
-            let name = match action {
-                Accept => "accept",
-                Fail => "fail",
-                Reject => "reject",
-            };
-            // Encode original bytes so LF, CR and non-ASCII separators
-            // reach the independent reader unchanged.
-            write!(input[j], "{name}").unwrap();
-            for byte in text.as_bytes() {
-                write!(input[j], " {byte}").unwrap();
-            }
-            input[j].push('\n');
-            let line = attempt(&mut sessions[j], action, text, i)?;
-            writeln!(expected[j], "{line}").unwrap();
+            probe(j, &mut sessions[j], i, action, text)?;
         }
     }
-    for (buffer, source) in input.iter_mut().zip(&sources) {
+    // The only arithmetic row is omitted by the residual layout.
+    // A read-only comparison may stop before that destination exists.
+    let only = "NO-NAT-1 512\nv\nv\nv\nv\nv\nv\nv\nv\nle 0 1\nadd 0 1 2\n";
+    let plan = Plan::parse(only)?;
+    let mut affine = plan.prover()?;
+    for (i, (action, text)) in [
+        (Reject, "$boundary ?"),
+        (Accept, "$boundary 2 5 1 1 1 1 1"),
+        (Reject, "$boundary 6 3 2 2 2 2 ?"),
+        (Reject, "$boundary 6 3 2 2 2 2 2"),
+        (Accept, "$values 02 05 007 01 1 1 1 1"),
+        (Accept, "$boundary 2 5 1 1 1 1 1"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        probe(2, &mut affine, i, action, text)?;
+    }
+    for (buffer, source) in input
+        .iter_mut()
+        .zip([sources[0].as_str(), sources[1].as_str(), only])
+    {
+        buffer.insert_str(0, &format!("{}\n", buffer.lines().count()));
         buffer.push_str(source);
     }
     Ok((input.join("\n"), expected.concat()))
@@ -431,6 +506,15 @@ fn compare_arenas() -> Result<(), String> {
         write!(stdin, "{} ", u32::from(c)).unwrap();
     }
     writeln!(stdin).unwrap();
+    writeln!(
+        stdin,
+        "{} {} {} {}",
+        size_of::<Box<str>>(),
+        size_of::<&str>(),
+        size_of::<(usize, &str)>(),
+        size_of::<Element>()
+    )
+    .unwrap();
     stdin.write_all(input.as_bytes()).unwrap();
     drop(stdin);
     let out = lean.wait_with_output().unwrap();

@@ -212,7 +212,11 @@ impl Field {
             right = self.mul(right, self.sub(z, pad));
             pad = self.mul(pad, step);
         }
+        #[cfg(test)]
+        let lifetime = crate::tape::pressure::hold(&prefix);
         prefix.into_iter().rev().map(move |left| {
+            #[cfg(test)]
+            let _ = &lifetime;
             root = self.mul(root, back);
             let w = self.mul(root, self.mul(left, right));
             right = self.mul(right, self.sub(z, root));

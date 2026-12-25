@@ -364,6 +364,7 @@ roots = [
   "RevisionStaging",
   "RevisionGenerated",
   "RevisionChronology",
+  "RevisionPressure",
   "SparseSweep",
   "CorrectionCheck",
   "CorrectionRepair",

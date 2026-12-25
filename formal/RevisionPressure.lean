@@ -1,0 +1,226 @@
+import RevisionChronology
+import ForwardSweep
+import FieldAllocation
+
+/- Lifetimes of the revision and tape vectors up to publication.
+   The field proof owns its output table and extension separately.
+   Count initialized entries here, never allocator spare capacity. -/
+namespace No.TapeRevision.Pressure
+open Record AffineTape ResidualSweep
+
+variable {p : Plan} {m : Memory} {h : Snapshot} {s : Overlay} {source : String}
+
+-- Padding has no row in this list. An affine definition can occupy
+-- a slot in both passes while consuming no residual opening weight.
+def used (p : Plan) (layout : Mode) := (ForwardSweep.active layout p).length
+
+private theorem aligned {F : Type} [Lean.Grind.Field F] (es : List ResidualSweep.Event)
+    (ws : List F) :
+    (attach es ws).isSome ↔ ws.length = (es.filterMap ResidualSweep.Event.seed).length := by
+  induction es generalizing ws with
+  | nil => cases ws <;> simp [attach]
+  | cons e es ih =>
+    cases choose : e.seed <;> cases ws <;> simp [attach,choose,ih]
+
+theorem weight_count {F : Type} [Lean.Grind.Field F] (p : Plan) (c : SlotSweep.Colors)
+    (mode : Mode) (j : Extraction.Slot) (ws : List F) (input : Nat → F) :
+    (TapeRevision.reverse p c mode j ws input).isSome ↔ ws.length = used p mode := by
+  simp only [TapeRevision.reverse,Option.isSome_map]
+  cases mode with
+  | expanded =>
+    have len := congrArg List.length (full_columns p.slots.toArray j p.gates ∅ [])
+    simp only [List.length_map] at len
+    rw [FusedSweep.pair,len]
+    change _ ↔ ws.length = (p.gates.filterMap Wiring.layout).length
+    split <;> simp <;> omega
+  | residual =>
+    rw [FusedSweep.pair,aligned,seeds,List.length_map]
+    rfl
+
+private theorem emitted {F : Type} [Lean.Grind.Field F] (p : Plan) (c : SlotSweep.Colors)
+    (mode : Mode) (j : Extraction.Slot) (input : Nat → F) :
+    (TapeRevision.forward p c mode j input).length = used p mode := by
+  let es := timeline p.slots.toArray j p.gates ∅ []
+  let ids := CurrentSweep.indices p.gates
+  have len : ids.length = es.length := (CurrentSweep.positions ..).1
+  have measured : (es.filterMap (CurrentSweep.projection mode)).length = used p mode := by
+    cases mode with
+    | expanded =>
+      have rows := congrArg List.length (full_columns p.slots.toArray j p.gates ∅ [])
+      change (es.filterMap (fun t => some t.full)).length = _
+      simpa [es,used,ForwardSweep.active,ForwardSweep.chosen] using rows
+    | residual =>
+      exact (congrArg List.length (seeds p.slots.toArray j p.gates ∅ [])).trans (List.length_map _)
+  rw [← measured,TapeRevision.forward]
+  clear measured
+  change (CurrentSweep.run c input (CurrentSweep.emit mode) []
+    (Array.replicate c.peak 0) (ids.zip es)).length = _
+  generalize Array.replicate c.peak (0:F) = buf
+  clear_value ids es
+  induction es generalizing ids buf with
+  | nil => simp [CurrentSweep.run]
+  | cons t es ih =>
+    cases ids with
+    | nil => contradiction
+    | cons i ids =>
+      have more := ih ids (by simpa using len)
+      cases choose : CurrentSweep.projection mode t <;>
+        simp only [List.zip_cons_cons,CurrentSweep.run,CurrentSweep.emit,choose,
+          List.length_cons,List.filterMap_cons] <;> simp [more]
+
+-- One reverse lane per data column. Weights have exactly the length
+-- emitted by the borrowed forward run, and every slot is released.
+theorem sweeps {F : Type} [Lean.Grind.Field F] (plan : TextRecord.decodePlan source = some p)
+    (mode : Mode) (j : Extraction.Slot) (ws : List F) (input : Nat → F) :
+    let c := FieldAllocation.allocate p
+    let rows := TapeRevision.forward p c mode j input
+    rows.length = used p mode ∧
+    ((∃ r, TapeRevision.reverse p c mode j ws input = some r ∧
+      r.data = Array.replicate c.peak 0) ↔ ws.length = rows.length) := by
+  intro c rows
+  have len := emitted p c mode j input
+  refine ⟨len,?_⟩
+  rw [show rows.length = _ from len, ← weight_count p c mode j ws input]
+  constructor
+  · rintro ⟨r,result,_⟩; simp [result]
+  · intro ok
+    obtain ⟨state,returned⟩ := Option.isSome_iff_exists.mp ok
+    refine ⟨state,returned,?_⟩
+    rw [TapeRevision.reverse] at returned
+    obtain ⟨ts,pair,rfl⟩ := Option.map_eq_some_iff.mp returned
+    exact (SlotSweep.refine_order _ (FieldAllocation.checked plan) (FusedSweep.paired pair)).1
+
+-- Exit after checking integers, after projection, or after opening.
+-- An integer failure never enters the field computation.
+inductive Through where
+  | staging | forward | reverse
+
+def reached (t : Trace) (stop : Through) := if t.output.isSome then stop else .staging
+
+-- The first sample is the proposal alone. Forward storage belongs
+-- to the row iterator, which is dropped before extension. A reverse
+-- sweep keeps the prefix iterator live for the three adjoint lanes.
+def samples (slots rows : Nat) : Through → List Nat
+  | .staging => [0]
+  | .forward => [0, slots, 0]
+  | .reverse => [0, slots, 0, rows, rows + 3*slots, rows, 0]
+
+def peak (slots rows : Nat) : Through → Nat
+  | .staging => 0
+  | .forward => slots
+  | .reverse => rows + 3*slots
+
+theorem tight (slots rows : Nat) (stop : Through) :
+    peak slots rows stop ∈ samples slots rows stop ∧
+    ∀ v ∈ samples slots rows stop, v ≤ peak slots rows stop := by
+  cases stop <;> simp [samples,peak] <;> omega
+
+-- The minimum is over checked colorings of this fixed gate order.
+theorem minimum (plan : TextRecord.decodePlan source = some p) (mode : Mode)
+    (stop : Through) (c : SlotSweep.Colors) (checked : SlotSweep.check p c = true) :
+    peak (FieldAllocation.allocate p).peak (used p mode) stop ≤ peak c.peak (used p mode) stop := by
+  have le := (FieldAllocation.minimum plan).2 c checked
+  cases stop <;> simp [peak] <;> omega
+
+-- Sizes of host records vary across targets. The old bank owns the
+-- token bytes. Both kinds of staged changes borrow the input text.
+structure Widths where
+  owned : Nat
+  borrowed : Nat
+  delayed : Nat
+  element : Nat
+
+def arrays (token : Nat) (m : Memory) :=
+  2 * m.1.size + token * m.2.tokens.size + 8 * m.2.limbs.size
+
+def prior (w : Widths) (m : Memory) :=
+  arrays w.owned m + (m.2.tokens.toList.map String.utf8ByteSize).sum
+
+def proposal (w : Widths) (s : Overlay) :=
+  arrays w.borrowed (image s.index) + w.delayed * s.deferred.length
+
+def limit (w : Widths) (p : Plan) :=
+  (2 + max (w.borrowed + 8*(p.width/16)) w.delayed) * p.slots.length
+
+theorem bounded (ok : BoundedPrefix p m s) (w : Widths) :
+    proposal w s ≤ limit w p := by
+  let high := max (w.borrowed + 8*(p.width/16)) w.delayed
+  have size : (image s.index).2.tokens.size = s.index.entries.size := by
+    simp [image,store]
+  have nums := Nat.mul_le_mul_right s.index.entries.size
+    (Nat.le_max_left (w.borrowed + 8*(p.width/16)) w.delayed)
+  have rest := Nat.mul_le_mul_right s.deferred.length
+    (Nat.le_max_right (w.borrowed + 8*(p.width/16)) w.delayed)
+  have together := Nat.mul_le_mul_left high ok.capacity
+  have slots := Nat.mul_le_mul_left 2 ok.proposal.slots
+  rw [Nat.mul_add] at together
+  simp only [proposal,arrays,ok.proposal.limbs,size,limit,Nat.add_mul]
+  rw [Nat.mul_comm s.index.entries.size (p.width/16), ← Nat.mul_assoc]
+  rw [Nat.add_mul] at nums
+  unfold high at together
+  omega
+
+-- A comparison makes no ring row. Omitting a definition may remove
+-- a weight, but never adds one.
+private theorem row_bound (p : Plan) (mode : Mode) : used p mode ≤ p.gates.length := by
+  have kept {gs ds rs} (d : Boundary.Split gs ds rs) : rs.length ≤ gs.length := by
+    induction d with
+    | nil => exact Nat.le_refl _
+    | emit _ _ ih => exact Nat.succ_le_succ ih
+    | «omit» _ _ ih => exact Nat.le_succ_of_le ih
+  apply Nat.le_trans (List.length_filterMap_le Wiring.layout (ForwardSweep.chosen mode p))
+  cases mode with
+  | expanded => exact Nat.le_refl _
+  | residual => exact kept (Boundary.partition .affine p)
+
+-- The temporary vector payload fits within two MiB on hosts with
+-- at most these record widths, even if every declaration is edited.
+-- Old owned text, capacity slack and field-proof tables are separate.
+theorem temporary (plan : TextRecord.decodePlan source = some p) (mode : Mode) (stop : Through)
+    (w : Widths) (token : w.borrowed ≤ 16) (delay : w.delayed ≤ 24) (field : w.element ≤ 32) :
+    limit w p + w.element * peak (FieldAllocation.allocate p).peak (used p mode) stop < 2^21 := by
+  obtain ⟨_,_,_,_,count,gates⟩ := TextRecord.decoded_layout plan
+  have limbs := (layout_of_plan plan).bound
+  have stride : 2 + max (w.borrowed + 8*(p.width/16)) w.delayed ≤ 274 := by omega
+  have fits : (FieldAllocation.allocate p).peak ≤ p.slots.length :=
+    of_decide_eq_true (Bool.and_eq_true_iff.mp
+      (Bool.and_eq_true_iff.mp (FieldAllocation.checked plan)).1).1
+  have rows := row_bound p mode
+  have cells : peak (FieldAllocation.allocate p).peak (used p mode) stop ≤ 16384 + 3*4096 := by
+    cases stop <;> simp [peak] <;> omega
+  exact Nat.lt_of_le_of_lt (Nat.add_le_add (Nat.mul_le_mul stride count)
+    (Nat.mul_le_mul field cells)) (by decide)
+
+-- The sparse proposal remains borrowed until a proof returns. Only
+-- afterwards may publication replace a retained slot. The prior here
+-- counts initialized entries, independent of the compiled plan.
+def live (w : Widths) (m : Memory) (s : Overlay) (cells : Nat) :=
+  prior w m + (proposal w s + w.element * cells)
+
+theorem maximum (saved : Retained p h m) (plan : TextRecord.decodePlan source = some p)
+    (text : String) (mode : Mode) (stop : Through) (w : Widths) :
+    let trial := m.attempt p text
+    let last := lastProposal m p text (m.intake p text).state trial
+    let slots := (FieldAllocation.allocate p).peak
+    let rows := used p mode
+    let path := reached trial stop
+    let seen := (samples slots rows path).map (live w m last)
+    let top := peak slots rows path
+    live w m last top ∈ seen ∧ (∀ b ∈ seen, b ≤ live w m last top) ∧
+      live w m last top ≤ prior w m + (limit w p + w.element * top) := by
+  intro trial last slots rows path seen top
+  obtain ⟨hit,most⟩ := tight slots rows path
+  refine ⟨List.mem_map_of_mem hit,?_,?_⟩
+  · intro b member
+    obtain ⟨v,found,rfl⟩ := List.mem_map.mp member
+    exact Nat.add_le_add_left (Nat.add_le_add_left (Nat.mul_le_mul_left _ (most v found)) _) _
+  · have safe : BoundedPrefix p m last := (saved.chronology plan text).1
+    exact Nat.add_le_add_left (Nat.add_le_add_right (bounded safe w) _) _
+
+#print axioms sweeps
+#print axioms temporary
+#print axioms maximum
+#print axioms weight_count
+#print axioms minimum
+#print axioms bounded
+end No.TapeRevision.Pressure

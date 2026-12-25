@@ -224,6 +224,8 @@ impl RevisionProver<'_> {
             edits.digits.reserve_exact(count * limbs);
         }
         let mut spellings = Vec::new();
+        #[cfg(test)]
+        tests::stage(&edits, &spellings);
         let mut parsed = 0;
         let mut digits = [0; 32];
         let mut take = |id: usize, token| {
@@ -244,11 +246,15 @@ impl RevisionProver<'_> {
                     // The new spelling is valid but all numeric reads
                     // still agree. Defer ownership until publication.
                     spellings.push((i, token));
+                    #[cfg(test)]
+                    tests::stage(&edits, &spellings);
                     observe(Event::Stage(Stage::Deferred, id, i));
                     return Ok(());
                 }
             }
             let slot = edits.put(graph.wires.len(), id, token, word);
+            #[cfg(test)]
+            tests::stage(&edits, &spellings);
             observe(Event::Stage(Stage::Supplied, id, slot));
             Ok(())
         };
@@ -282,6 +288,8 @@ impl RevisionProver<'_> {
                         observe(Event::Gate(i, Visit::Same));
                     } else {
                         let slot = edits.put(graph.wires.len(), id, "", &out[..limbs]);
+                        #[cfg(test)]
+                        tests::stage(&edits, &spellings);
                         observe(Event::Stage(Stage::Generated, id, slot));
                         observe(Event::Gate(i, Visit::Generated));
                     }
