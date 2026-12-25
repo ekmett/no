@@ -386,10 +386,15 @@ theorem computed_exact {d rows} (ok : computed d = some rows) :
 
 #print axioms computed_exact
 
-private def argument (x : Int) := if x < 0 then s!"({x})" else toString x
+-- Preserve the concrete minus sign in the checked spelling.
+-- Positive explicit arguments use the decimal string directly.
+def argument (hidden : Bool) (x : Int) :=
+  let digits := toString x.natAbs
+  if hidden then (if x < 0 then "{-" else "{") ++ digits ++ "}"
+  else if x < 0 then "(-" ++ digits ++ ")" else digits
 
 def render (q : Query) (xs : List Int) :=
-  String.intercalate " " (q.name :: xs.map argument)
+  String.intercalate " " (q.name :: xs.map (argument false))
 
 -- The family telescope is exactly the visible prefix. Project before
 -- drawing, since the private suffix may have many completions.

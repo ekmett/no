@@ -27,7 +27,7 @@ def Digits.append : Digits → List UInt32
   | .inline xs => (xs.reverse.flatMap halves).dropWhile (· == 0)
   | .pooled xs => xs.reverse
 
-private theorem unpad (xs : List UInt32) :
+theorem unpad (xs : List UInt32) :
     let ds := (xs.dropWhile (· == 0)).reverse.map UInt32.toNat
     LimbOrder.Trimmed ds ∧
       Limbs.value base ds = Limbs.value base (xs.reverse.map UInt32.toNat) := by
@@ -178,6 +178,11 @@ private theorem grouped (xs : List Frame) :
     rw [List.flatMap_cons,Frame.parts,List.cons_append,group,aux,ih]
     simp
 
+def arguments (ps : List Part) := (group ps).2
+
+theorem arguments_eq (xs : List Cell) : arguments (encode xs) = xs.map Cell.frame := by
+  rw [arguments,encoded,grouped]
+
 -- The Rust loop zips corresponding arguments. Only when every
 -- visited pair ties does it compare the full packed storage lengths.
 private def zipped : List Frame → List Frame → Ordering
@@ -185,7 +190,7 @@ private def zipped : List Frame → List Frame → Ordering
   | _,_ => .eq
 
 def cmp (xs ys : List Part) :=
-  (zipped (group xs).2 (group ys).2).then (compare xs.length ys.length)
+  (zipped (arguments xs) (arguments ys)).then (compare xs.length ys.length)
 
 private theorem fallback (xs ys : List Frame) (n : Nat) :
     (zipped xs ys).then (compare
@@ -208,7 +213,7 @@ private theorem fallback (xs ys : List Frame) (n : Nat) :
 
 theorem cmp_eq (xs ys : List Cell) :
     cmp (encode xs) (encode ys) = List.compareLex Frame.cmp (xs.map Cell.frame) (ys.map Cell.frame) := by
-  rw [cmp,encoded,encoded,grouped,grouped]
+  rw [cmp,arguments_eq,arguments_eq,encoded,encoded]
   simpa using fallback (xs.map Cell.frame) (ys.map Cell.frame) 0
 
 def Valid (xs : List Cell) := ∀ x ∈ xs, x.Valid
@@ -321,9 +326,11 @@ theorem sorted_table {a p} (ok : AffineLine.compile a = some p) {rows : List (Li
     cmp (encode [z,x]) (encode [z,y,m]) == .lt &&
     cmp (encode [z]) (encode [⟨.nonnegative,z.digits⟩]) == .lt
 
+#print axioms unpad
 #print axioms Digits.exact
 #print axioms frame_cmp
 #print axioms encoded
+#print axioms arguments_eq
 #print axioms cmp_eq
 #print axioms tie
 #print axioms injective

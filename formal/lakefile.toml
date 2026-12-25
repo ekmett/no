@@ -362,6 +362,7 @@ roots = [
   "BitTape",
   "SlotBits",
   "AnswerKey",
+  "AnswerDecimal",
   "WordPool",
   "PoolChains",
   "CandidateMask",

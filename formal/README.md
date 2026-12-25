@@ -2388,7 +2388,7 @@ no valid assignment inside it. Different formulas or checker shapes
 need separate coverage.
 
 ```sh
-(cd formal && lake --wfail build SlotBits PoolChains)
+(cd formal && lake --wfail build SlotBits PoolChains AnswerDecimal)
 cargo test --locked --release --features bench -p no --lib lf::answer_trace
 cargo test --locked --release --features bench -p no --bin no decoder::answers::bit_tape -- --exact --ignored
 ```
@@ -2451,6 +2451,17 @@ complete census of the declared sorts, `sorted_table` identifies
 the resulting deck with the affine source order. The
 [decoder test](../tests/decoder.py) compares mixed signed, natural
 and implicit arguments with Python integer tuples.
+
+[AnswerDecimal.lean](AnswerDecimal.lean) follows the [decimal
+printer](../numbers/src/nat.rs) one high-to-low division by ten at
+a time. Each remainder fits below ten, the next intermediate fits
+in 64 bits and the quotient fits back in the same 32-bit limb.
+`decimal_eq` proves the exact spelling for any magnitude, including
+zero and high padding. `write_eq` restores every argument from the
+packed key. An implicit negative argument prints as `{-3}` and an
+explicit one as `(-3)`. For an explicit spine, `explicit` proves
+agreement with `AnswerSupport.render`. This output law imposes no
+record width or source token limit and does not imply LF acceptance.
 
 [WordPool.lean](WordPool.lean) pairs the 32-bit digits of a
 canonical magnitude into four 64-bit words. The first positive
@@ -3056,6 +3067,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AffineLine.index_iff, recover_iff and publication_count](AffineInverse.lean) | An original affine key determines one private assignment. A failed replay withholds the whole ordered result. | [Checked publication](#one-affine-class-in-source-order) |
 | [No.SwapRemove.rank_step, census and sorted_table](SwapRemove.lean) | Dense removal and sparse replacement give the same selected rank and remaining slot order. | [Census traversal](../src/decoder/answers.rs) |
 | [No.LimbOrder.fixed and canonical](LimbOrder.lean) and [No.AnswerKey.injective, numeric and sorted_table](AnswerKey.lean) | Packed keys retain the sorts and values of every argument. At fixed sorts the table has the numeric tuple order. | [Key comparison](../src/decoder/answers.rs) |
+| [No.AnswerKey.division, decimal_eq and write_eq](AnswerDecimal.lean) | Decimal division preserves each limb and remainder bound. Rendering uses the recovered values and original implicit positions. | [Answer rendering](../src/decoder/answers.rs) |
 | [No.WordPool.inline_some, signed_ok and import_ok](WordPool.lean) | Packing, index extraction and cross-pool import preserve the integer and its typed key under the live-pool contract. | [Number pool](../numbers/src/lib.rs) |
 | [No.WordPool.History.chain_exact, same, imported and copy_eq](PoolChains.lean) | Hash collisions preserve value equality inside a live pool. Prefix copy and rewind agree on every retained chain and address. | [Pool lifetime](../numbers/src/lib.rs) |
 | [No.BitTape.below_iff](BitTape.lean) and [draw_iff, unique and publication_count](SlotBits.lean) | Rejection sampling preserves the exact suffix and gives each checked order the same bit-prefix count at fixed retries. | [Word replay](TapeCases.lean) |
