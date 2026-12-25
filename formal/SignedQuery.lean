@@ -87,6 +87,199 @@ def fields (d : Declaration) : Option (Array Calc × Nat) := do
   guard (xs = ["."])
   return (result,names.count)
 
+-- A source variable must precede the range used by generated arithmetic
+-- definitions. The name table stores only ordinals already allocated.
+private def Names.Valid (ns : Names) :=
+  ∀ (name : String) i, ns.seen[name]? = some i → i < ns.count
+
+private def Inside (x : Calc) (n : Nat) := ∀ i ∈ x.variables, i < n
+
+private structure Parsed (ns out : Names) (x : Calc) : Prop where
+  grows : ns.count ≤ out.count
+  valid : out.Valid
+  inside : Inside x out.count
+
+private theorem Parsed.earlier {ns out x} (done : Parsed ns out x)
+    {start : Names} (le : start.count ≤ ns.count) : Parsed start out x :=
+  ⟨Nat.le_trans le done.grows,done.valid,done.inside⟩
+
+private theorem Parsed.binary {ns out x} (done : Parsed ns out x)
+    {lhs : Calc} (left : Inside lhs ns.count) (op sign) :
+    Parsed ns out (.bin op sign lhs x) := by
+  refine ⟨done.grows,done.valid,?_⟩
+  intro i hit
+  rcases List.mem_append.mp hit with h|h
+  · exact Nat.lt_of_lt_of_le (left i h) done.grows
+  · exact done.inside i h
+
+-- A named occurrence can reuse an old ordinal. Each underscore and
+-- every new name receive the old count, strictly below the new count.
+private theorem variable_bound {name ns x out} (ok : Names.Valid ns)
+    (read : (variableAt name).run ns = some (x,out)) : Parsed ns out x := by
+  have allocate : Parsed ns
+      ⟨ns.count+1,if name = "_" then ns.seen else ns.seen.insert name ns.count⟩
+      (.var ns.count) := by
+    refine ⟨Nat.le_succ _,?_,by simp [Inside,variables]⟩
+    intro key i hit
+    simp only at hit ⊢
+    split at hit
+    · exact Nat.lt_succ_of_lt (ok _ _ hit)
+    · rw [Std.HashMap.getElem?_insert] at hit
+      split at hit
+      · cases hit; exact Nat.lt_succ_self _
+      · exact Nat.lt_succ_of_lt (ok _ _ hit)
+  unfold variableAt guard at read
+  split at read
+  · simp only [pure_bind,StateT.run_bind,StateT.run_get] at read
+    by_cases anon : name = "_"
+    · simp [anon,StateT.run_set] at read
+      obtain ⟨rfl,rfl⟩ := read
+      simpa [anon] using allocate
+    · cases hit : ns.seen[name]? with
+      | none =>
+        simp [anon,hit,StateT.run_set] at read
+        obtain ⟨rfl,rfl⟩ := read
+        simpa [anon] using allocate
+      | some i =>
+        simp [anon,hit] at read
+        obtain ⟨rfl,rfl⟩ := read
+        exact ⟨Nat.le_refl _,ok,by simpa [Inside,variables] using ok _ _ hit⟩
+  · contradiction
+
+private theorem lift_same {o : Option Int} {s t v}
+    (ok : (liftM o : Read Int).run s = some (v,t)) : t = s := by
+  cases o <;> cases ok
+  rfl
+
+private theorem bind_read {r : Read (Calc × List String)} {f : Calc × List String → Read α}
+    {ns x out} (h : (r >>= f).run ns = some (x,out)) :
+    ∃ y more mid, r.run ns = some ((y,more),mid) ∧ (f (y,more)).run mid = some (x,out) := by
+  rw [StateT.run_bind] at h
+  obtain ⟨⟨⟨y,more⟩,mid⟩,left,right⟩ := Option.bind_eq_some_iff.mp h
+  exact ⟨y,more,mid,left,right⟩
+
+private def Reads (ns : Names) (p : Read (Calc × List String)) :=
+  ∀ {x tail out}, p.run ns = some ((x,tail),out) → Parsed ns out x
+
+-- An infix continuation inherits the whole left operand. The terms
+-- it parses next may allocate further variables before it combines them.
+private theorem parser_bound (fuel : Nat) :
+    (∀ input ns, Names.Valid ns → Reads ns (term fuel input)) ∧
+    (∀ low lhs input ns, Names.Valid ns → Inside lhs ns.count →
+      Reads ns (infixes fuel low lhs input)) := by
+  induction fuel with
+  | zero =>
+    constructor
+    · intro input ns ok x tail out read
+      rw [term] at read
+      contradiction
+    · intro low lhs input ns ok left x tail out read
+      contradiction
+  | succ fuel ih =>
+    constructor
+    · intro input ns ok x tail out read
+      rw [term.eq_def] at read
+      split at read
+      · contradiction
+      · contradiction
+      · simp_all only [Nat.succ.injEq]
+        subst_vars
+        split at read
+        · rw [StateT.run_bind] at read
+          obtain ⟨⟨z,mid⟩,transfer,rest⟩ := Option.bind_eq_some_iff.mp read
+          obtain rfl := lift_same transfer
+          dsimp only at rest
+          unfold guard at rest
+          split at rest
+          · cases rest; exact ⟨Nat.le_refl _,ok,by simp [Inside,variables]⟩
+          · contradiction
+        · obtain ⟨y,ys,mid,first,rest⟩ := bind_read read
+          have sub := ih.1 _ _ ok first
+          split at rest
+          · rename_i pair
+            cases pair
+            cases rest
+            exact ⟨sub.grows,sub.valid,sub.inside⟩
+          · contradiction
+        · split at read
+          · obtain ⟨y,ys,mid,first,rest⟩ := bind_read read
+            have l := ih.1 _ _ ok first
+            obtain ⟨z,zs,final,second,done⟩ := bind_read rest
+            have r := ih.1 _ _ l.valid second
+            split at done
+            · rename_i pair
+              cases pair
+              cases done
+              exact (r.binary l.inside _ _).earlier l.grows
+            · contradiction
+          · rw [pure_bind] at read
+            obtain ⟨y,ys,mid,first,rest⟩ := bind_read read
+            have l := ih.1 _ _ ok first
+            obtain ⟨z,zs,final,second,done⟩ := bind_read rest
+            have r := ih.2 _ _ _ _ l.valid l.inside second
+            split at done
+            · rename_i pair
+              cases pair
+              cases done
+              exact r.earlier l.grows
+            · contradiction
+        · contradiction
+      · dsimp only at read
+        split at read
+        · cases read
+          exact ⟨Nat.le_refl _,ok,by simp [Inside,variables]⟩
+        · rw [pure_bind,StateT.run_bind] at read
+          obtain ⟨⟨y,mid⟩,first,done⟩ := Option.bind_eq_some_iff.mp read
+          cases done
+          exact variable_bound ok first
+    · intro low lhs input ns ok left x tail out read
+      cases input with
+      | nil => cases read; exact ⟨Nat.le_refl _,ok,left⟩
+      | cons op rest =>
+        rw [infixes] at read
+        dsimp only at read
+        split at read
+        · cases read; exact ⟨Nat.le_refl _,ok,left⟩
+        · rw [pure_bind] at read
+          obtain ⟨y,ys,mid,first,more⟩ := bind_read read
+          have l := ih.1 _ _ ok first
+          obtain ⟨z,zs,final,second,done⟩ := bind_read more
+          have r := (ih.2 _ _ _ _ l.valid l.inside second).earlier l.grows
+          exact (ih.2 _ _ _ _ r.valid (r.binary left _ _).inside done).earlier r.grows
+
+-- Thread the same scope invariant through the argument loop. Reading
+-- another field can allocate new names but never invalidates earlier ones.
+private theorem fields_spec {d xs n} (ok : fields d = some (xs,n)) :
+    xs.size = d.sorts.size ∧ ∀ x ∈ xs, Inside x n := by
+  unfold fields at ok
+  obtain ⟨⟨names,out,tail⟩,start,rest⟩ := Option.bind_eq_some_iff.mp ok
+  simp [guard,Option.bind_eq_some_iff] at rest
+  obtain ⟨_,rfl,rfl⟩ := rest
+  rw [← Array.forIn_toList] at start
+  have done := forIn_ok start (fun k state =>
+    state.2.1.size + k = d.sorts.size ∧ state.1.Valid ∧
+    ∀ x ∈ state.2.1, Inside x state.1.count)
+  suffices finish : out.size + 0 = d.sorts.size ∧ names.Valid ∧
+      ∀ x ∈ out, Inside x names.count from ⟨finish.1,finish.2.2⟩
+  apply done
+  · simp [Names.Valid]
+  rintro a ⟨ns,prior,input⟩ k t ⟨size,valid,seen⟩ hit
+  obtain ⟨⟨⟨x,more⟩,next⟩,read,last⟩ := Option.bind_eq_some_iff.mp hit
+  simp at last
+  subst t
+  have step := (parser_bound 256).1 input ns valid read
+  refine ⟨?_,step.valid,?_⟩
+  · simp at size ⊢; omega
+  intro y mem
+  rcases Array.mem_push.mp mem with old | rfl
+  · exact fun i h => Nat.lt_of_lt_of_le (seen y old i h) step.grows
+  · exact step.inside
+
+theorem fields_bound {d xs n} (ok : fields d = some (xs,n)) :
+    ∀ x ∈ xs, ∀ i ∈ x.variables, i < n := (fields_spec ok).2
+
+#print axioms fields_bound
+
 def remap (slots : Array Nat) : Calc → Option Calc
   | .var i => return .var (← slots[i]?)
   | .lit z n => some (.lit z n)
@@ -151,6 +344,11 @@ def ready (d : Application) : Bool :=
   (d.equations.all (typed d.args)) &&
   (d.query.atoms.all fun t => exprFits d.args.size t.left && exprFits d.args.size t.right)
 
+-- Relocating the inputs leaves each output at its declaration
+-- position, with the sort assigned to that very field.
+def project (slots : Array Nat) : Nat × Bool × Calc → Option Equation :=
+  fun (i,n,t) => do return Equation.mk i n (← t.remap slots)
+
 private def layout (d : Declaration) (fields : Array Calc) (count : Nat) :
     Option Application := do
   let mut args : Array Arg := #[]
@@ -184,8 +382,7 @@ private def layout (d : Declaration) (fields : Array Calc) (count : Nat) :
     else
       let (j,_) ← direct[i]?
       slots := slots.push j
-  let eqs ← calculations.toList.mapM fun (i,n,t) => do
-    return Equation.mk i n (← t.remap slots)
+  let eqs ← calculations.toList.mapM (project slots)
   let result := Application.mk d args eqs (fields.map Calc.cast) (queryRows d.name count fields)
   guard result.ready
   return result
@@ -224,23 +421,8 @@ theorem parsed {source allowAll d} (ok : parse source allowAll = some d) :
 -- Successful field elaboration retains a visible prefix in the
 -- original declaration order. An explicit widening may strengthen a
 -- signed variable's local domain, but never weakens a natural one.
-private theorem fields_size {f xs n} (ok : Calc.fields f = some (xs,n)) :
-    xs.size = f.sorts.size := by
-  unfold Calc.fields at ok
-  obtain ⟨⟨names,out,tail⟩,start,rest⟩ := Option.bind_eq_some_iff.mp ok
-  simp [guard,Option.bind_eq_some_iff] at rest
-  obtain ⟨_,rfl,rfl⟩ := rest
-  rw [← Array.forIn_toList] at start
-  have done := forIn_ok start (fun k state => state.2.1.size + k = f.sorts.size)
-  simp only [Nat.add_zero] at done
-  apply done
-  · simp
-  rintro a ⟨_,_,_⟩ k t prev hit
-  obtain ⟨⟨_,_⟩,_,last⟩ := Option.bind_eq_some_iff.mp hit
-  simp at last
-  subst t
-  simp at prev ⊢
-  omega
+theorem fields_size {f xs n} (ok : Calc.fields f = some (xs,n)) :
+    xs.size = f.sorts.size := (Calc.fields_spec ok).1
 
 -- Both layout passes visit their inputs to completion. Track the
 -- consumed prefix of the zipped fields, then the next local ordinal.
@@ -304,12 +486,23 @@ def computedField (x : Calc) : Bool :=
   | .bin .. => true
   | _ => false
 
+-- Number every field before selecting computations. Literals and
+-- direct variables still occupy positions in the original telescope.
+def originals (xs : List (Calc × Bool)) : List (Nat × Bool × Calc) :=
+  xs.zipIdx.filterMap fun ((t,n),i) => if computedField t then some (i,n,t) else none
+
+private theorem originals_push (xs : List (Calc × Bool)) (t n) :
+    originals (xs ++ [(t,n)]) =
+      originals xs ++ if computedField t then [(xs.length,n,t)] else [] := by
+  cases eq : computedField t <;>
+    simp [originals,List.zipIdx_append,eq]
+
 private structure Prefix (xs : List (Calc × Bool)) (args : Array Arg)
     (cs : Array (Nat × Bool × Calc)) (used : Std.HashSet Nat) : Prop where
   pending : Pending args cs
   domains : args.toList.map Arg.natural = xs.map localDomain
   accepted : ∀ t ∈ xs.map Prod.fst, ∃ n ids, t.require n = some ids
-  computed : cs.toList.map (·.2.2) = (xs.map Prod.fst).filter computedField
+  computed : cs.toList = originals xs
   marked : ∀ i, i ∈ used ↔ i ∈ (xs.map Prod.fst).flatMap Calc.computedVars
 
 -- The suffix has one address per distinct marked name. Skipped
@@ -353,54 +546,34 @@ private theorem Suffix.skip {used start n args slots} (old : Suffix used start n
   have lt := (Array.getElem?_eq_some_iff.mp before).choose
   rwa [Array.getElem?_push,if_neg (Nat.ne_of_lt lt)]
 
-private theorem remap_scope {slots t u} (ok : Calc.remap slots t = some u) :
-    ∀ i ∈ t.variables, i < slots.size := by
-  induction t generalizing u with
-  | var i =>
-    simp [Calc.remap,Option.bind_eq_some_iff] at ok
-    simpa [Calc.variables] using (Array.getElem?_eq_some_iff.mp ok.choose_spec.1).choose
-  | lit => simp [Calc.variables]
-  | widen x ih =>
-    obtain ⟨_,hit,_⟩ := Option.bind_eq_some_iff.mp ok
-    exact ih hit
-  | bin _ _ x y left right =>
-    obtain ⟨_,l,rest⟩ := Option.bind_eq_some_iff.mp ok
-    obtain ⟨_,r,_⟩ := Option.bind_eq_some_iff.mp rest
-    rw [Calc.variables,List.forall_mem_append]
-    exact ⟨left l,right r⟩
-
 private theorem mapped {args : Array Arg} {xs : List (Nat × Bool × Calc)} {slots : Array Nat}
     {es : List Equation} (kept : ∀ p ∈ xs, Output args p.1)
-    (ok : xs.mapM (fun (i,n,t) => do return Equation.mk i n (← t.remap slots)) = some es) :
-    (∀ e ∈ es, Output args e.output) ∧
-    ((xs.map (·.2.2)).mapM (·.remap slots) = some (es.map Equation.expr)) ∧
-    (∀ t ∈ xs.map (·.2.2), ∀ i ∈ t.variables, i < slots.size) := by
+    (ok : xs.mapM (project slots) = some es) : ∀ e ∈ es, Output args e.output := by
   induction xs generalizing es with
   | nil => simp at ok; subst es; simp
   | cons p ps ih =>
     obtain ⟨i,n,t⟩ := p
-    simp [List.mapM_cons,Option.bind_eq_some_iff] at ok
+    simp [List.mapM_cons,project,Option.bind_eq_some_iff] at ok
     obtain ⟨_,⟨u,read,rfl⟩,tail,rest,rfl⟩ := ok
     obtain ⟨here,others⟩ := List.forall_mem_cons.mp kept
-    obtain ⟨outs,eqs,scope⟩ := ih others rest
-    simp only [List.map_cons,List.forall_mem_cons,List.mapM_cons]
-    refine ⟨⟨here,outs⟩,?_,remap_scope read,scope⟩
-    rw [read,eqs]; rfl
+    exact List.forall_mem_cons.mpr ⟨here,ih others rest⟩
 
 private theorem Prefix.extend {xs args cs used} (old : Prefix xs args cs used)
     {t : Calc} {n : Bool} {ids : List Nat} (req : t.require n = some ids)
     (arg : Arg) (domain : arg.natural = localDomain (t,n))
     {cs' : Array (Nat × Bool × Calc)} {used' : Std.HashSet Nat}
     (pending : Pending (args.push arg) cs')
-    (kept : cs'.toList.map (·.2.2) = cs.toList.map (·.2.2) ++ [t].filter computedField)
+    (kept : cs'.toList = cs.toList ++ if computedField t then [(args.size,n,t)] else [])
     (marks : ∀ i, i ∈ used' ↔ i ∈ used ∨ i ∈ t.computedVars) :
     Prefix (xs ++ [(t,n)]) (args.push arg) cs' used' := by
-  refine ⟨pending,by simp [old.domains,domain],?_,by simp [kept,old.computed],?_⟩
+  have width : args.size = xs.length := by simpa using congrArg List.length old.domains
+  refine ⟨pending,by simp [old.domains,domain],?_,?_,?_⟩
   · intro x mem
     simp only [List.map_append,List.map_cons,List.map_nil,List.mem_append,List.mem_singleton] at mem
     rcases mem with prior | rfl
     · exact old.accepted _ prior
     · exact ⟨n,ids,req⟩
+  · rw [kept,width,old.computed,originals_push]
   · intro i
     simp [marks,old.marked]
 
@@ -415,7 +588,7 @@ def InputOrder (d : Application) (xs : Array Calc) (count : Nat) : Prop :=
   d.args.size = d.arity + names.length ∧
   ∃ slots : Array Nat, slots.size = count ∧
     (∀ j i, names[j]? = some i → slots[i]? = some (d.arity + j)) ∧
-    (xs.toList.filter computedField).mapM (·.remap slots) = some (d.equations.map Equation.expr)
+    (originals (xs.toList.zip d.family.sorts.toList)).mapM (project slots) = some d.equations
 
 private theorem positions {source allowAll d} (ok : parse source allowAll = some d) :
     (∀ i, d.family.sorts[i]? = some true → base d.args i = true) ∧
@@ -434,7 +607,7 @@ private theorem positions {source allowAll d} (ok : parse source allowAll = some
   have first : Prefix (xs.zip decl.sorts).toList args cs used := by
     rw [← Array.forIn_toList] at start
     apply prefix_loop start (fun pre s => Prefix pre s.1 s.2.1 s.2.2.2.2)
-    · constructor <;> simp [Pending]
+    · constructor <;> simp [Pending,originals]
     rintro pre ⟨t,n⟩ ⟨a,c,u,r,v⟩ out prior hit
     obtain ⟨_,reqT,next⟩ := Option.bind_eq_some_iff.mp hit
     dsimp only at next prior
@@ -498,8 +671,7 @@ private theorem positions {source allowAll d} (ok : parse source allowAll = some
       simp at done; subst out
       exact ⟨_,rfl,pending,domains,offset.skip _ miss⟩
   have kept : ∀ p ∈ cs.toList, Output all p.1 := by simpa [Pending] using saved.1
-  obtain ⟨outputs,remapped,bounds⟩ := mapped kept map
-  refine ⟨saved.2.1,outputs,?_⟩
+  refine ⟨saved.2.1,mapped kept map,?_⟩
   intro ys m read
   change Calc.fields decl = _ at read
   rw [fields] at read
@@ -512,20 +684,17 @@ private theorem positions {source allowAll d} (ok : parse source allowAll = some
   have size := suffix.size
   have index := suffix.index
   rw [marks] at size index
-  rw [first.computed,zipped] at remapped bounds
+  rw [first.computed,Array.toList_zip] at map
   have support : ∀ t ∈ xs, Calc.supported n t := by
     intro t mem
-    have inside := Array.mem_toList_iff.mpr mem
-    refine ⟨first.accepted t (by rwa [zipped]),?_⟩
+    refine ⟨first.accepted t (by rwa [zipped,Array.mem_toList_iff]),?_⟩
     intro i usedBy
     unfold Calc.computedVars at usedBy
     split at usedBy <;> try contradiction
-    next h =>
-      rw [← suffix.count]
-      exact bounds t (List.mem_filter.mpr ⟨inside,by simp [computedField,h]⟩) i usedBy
+    exact Calc.fields_bound fields t mem i usedBy
   refine ⟨support,?_⟩
   rw [ordinals,QueryRows.resolve_eq n xs support]
-  exact ⟨size,slots,suffix.count,index,remapped⟩
+  exact ⟨size,slots,suffix.count,index,map⟩
 
 theorem input_order {source all d} (ok : parse source all = some d) {xs count}
     (read : Calc.fields d.family = some (xs,count)) : d.InputOrder xs count :=

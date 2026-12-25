@@ -2710,6 +2710,23 @@ The declared natural slots retain their domain through query layout.
 This lets `key_value` prove that reading a natural cannot truncate
 a negative source value.
 
+[SharedCalc.lean](SharedCalc.lean) evaluates the generated arithmetic
+bindings in definition order, using the original operand slots and
+typed literal table. `walk_eq` proves agreement with evaluating each
+source expression. Each visible use of a shared result still receives
+its own check. For example, `X-2` and `of_nat (X-2)` share a subtraction.
+At `X = 1`, the negative result fails the cast even if both proposed
+outputs equal minus one.
+
+[ApplicationCalc.lean](ApplicationCalc.lean) constructs the input
+assignment in the order recovered from the bindings. The parser
+bounds each original variable, and the equation layout retains the
+output index and sort at every occurrence. `accepts_shared` proves
+that using this walk gives the same answer for valid and invalid
+assignments. It assumes mathematical integer operations. The
+[Rust reader](../src/core/frontend/computed.rs) separately performs
+LF reduction, pool access and fuel accounting.
+
 [ComputedReplay.lean](ComputedReplay.lean) scans the generated
 `%inputs` suffix, checks pins, aliases and the typed source equations,
 and verifies the family predicate. Every accepted stream determines
@@ -3450,6 +3467,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.RunProfiles.transition and test_iff](RunProfiles.lean) | When each profile occupies a single interval, bisection finds every adjacent change across all legal runs. | [Computed input ticks](ComputedLine.lean) |
 | [No.ComputedLine.compact, first_rank and published](ComputedLine.lean) | A checked visible pivot fixes hidden inputs. Signed digit profiles suffice under the stated reader correspondence. | [Computed affine line](#one-affine-class-in-source-order) |
 | [No.AnswerPhases.shared, key_trace and key_value](AnswerPhases.lean) | Shared definitions and repeated result uses receive separate charges. Reverse key reads restore every declared argument. | [Source key visits](../src/core/lf.rs) |
+| [No.SharedCalc.walk_eq](SharedCalc.lean), [computations_iff](ApplicationCalc.lean) and [No.ComputedReplay.accepts_shared](ComputedReplay.lean) | Evaluating shared arithmetic bindings and checking every use gives the same result as checking the source equations. | [Computed queries](../src/core/frontend/computed.rs) |
 | [No.ComputedReplay.recovered, correspondence and paid_eq](ComputedReplay.lean) | The interpreter checks every input against its source use and preserves the full paid prefix within each profile. | [Answer phases](../tests/bench/answer_trace.rs) |
 | [No.ReplayBudget.additive, reference and maximum](ReplayBudget.lean) | One-class trials against a shared reference determine the exact charge of the assembled source witness. | [Independent replay costs](#combining-independent-replay-costs) |
 | [No.ReplayBudget.from_roots, joint and admitted](ReplayProbes.lean) | Legal-rank probes produce an attaining witness and decide strict budget admission for the fixed reader. | [Original positions](SourceComponents.lean) |

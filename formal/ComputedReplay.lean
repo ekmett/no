@@ -1,5 +1,6 @@
 import AnswerPhases
 import InputCharge
+import ApplicationCalc
 
 namespace No.ComputedReplay
 open SignedText AnswerPhases
@@ -16,9 +17,12 @@ private instance (args vs) : Decidable (Bindings args vs) := by
   unfold Bindings
   infer_instance
 
-def accepts (d : Application) (vs : Array Int) :=
+def premises (d : Application) (vs : Array Int) :=
   decide (d.args.size = vs.size ∧ Bindings d.args vs ∧ d.arity = (d.shown vs).size ∧
-    ∀ t ∈ d.family.atoms, t.holds (d.shown vs)) && d.equations.all (equation d vs)
+    ∀ t ∈ d.family.atoms, t.holds (d.shown vs))
+
+def accepts (d : Application) (vs : Array Int) :=
+  premises d vs && d.equations.all (equation d vs)
 
 private theorem equation_iff (d vs e) :
     equation d vs e = true ↔
@@ -28,8 +32,20 @@ private theorem equation_iff (d vs e) :
   exact ⟨fun ⟨z,n,hit,h,t⟩ => ⟨z,n,h,hit,t⟩,fun ⟨z,n,h,hit,t⟩ => ⟨z,n,hit,h,t⟩⟩
 
 theorem accepts_iff (d vs) : accepts d vs = true ↔ d.Realizes vs := by
-  simp only [accepts,Bool.and_eq_true,decide_eq_true_eq,List.all_eq_true,equation_iff,
+  simp only [accepts,premises,Bool.and_eq_true,decide_eq_true_eq,List.all_eq_true,equation_iff,
     Application.Realizes,and_assoc]
+
+-- A successful parser supplies the variable scope, exact slot layout
+-- and output domains needed by shared arithmetic. This holds for
+-- invalid witnesses too, before any assumption of LF acceptance.
+theorem accepts_shared {source all d} (parsed : Application.parse source all = some d)
+    (vs : Array Int) :
+    accepts d vs = (premises d vs && SharedCalc.computations d vs) := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [accepts,Bool.and_eq_true,List.all_eq_true,equation_iff,
+    SharedCalc.computations_iff parsed]
+
+#print axioms accepts_shared
 
 def reader (s : Shape) (b : Program) : ComputedLine.Reader :=
   ⟨sites s,fun _ => b.before ++ b.after⟩

@@ -323,6 +323,8 @@ roots = [
   "Calculation",
   "QueryRows",
   "SignedQuery",
+  "SharedCalc",
+  "ApplicationCalc",
   "SignedText",
   "SignedGraph",
   "SignedOpening",

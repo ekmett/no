@@ -29,7 +29,7 @@ def Binding.render (d : Binding) :=
 def goal (name : String) (args : List Ref) :=
   "query (" ++ args.foldl (fun s x => s ++ " " ++ x.text) name ++ ")"
 
-private def binary : Op → Bool → String
+def binary : Op → Bool → String
   | .add, true => "int_add"
   | .mul, true => "int_mul"
   | .sub, true => "sub"
@@ -39,18 +39,18 @@ private def binary : Op → Bool → String
 
 -- Allocation order includes the expression and definition slots after
 -- each new output. The surface row names only the output.
-private structure Builder where
+structure Builder where
   next : Nat
   literals : Std.HashMap (Int × Bool) Nat := {}
   terms : Std.HashMap (String × Nat × Nat) Nat := {}
   bindings : List Binding := []
 
-private def emit (s : Builder) (name : String) (x y : Ref) : Builder :=
+def emit (s : Builder) (name : String) (x y : Ref) : Builder :=
   {s with next := s.next+3
           terms := s.terms.insert (name,x.index,y.index) s.next
           bindings := ⟨s.next,name,x,y⟩ :: s.bindings}
 
-private def lower : Calc → Builder → Ref × Builder
+def lower : Calc → Builder → Ref × Builder
   | .var i, s => (ref i,s)
   | .lit z n, s =>
     let text := if z == 0 && !n then "-0" else toString z
@@ -70,7 +70,7 @@ private def lower : Calc → Builder → Ref × Builder
     | some i => (ref i,c)
     | none => (ref c.next,emit c name x y)
 
-private def field (a : List Ref × Builder) (x : Calc) :=
+def field (a : List Ref × Builder) (x : Calc) :=
   let (r,b) := lower x a.2
   (r :: a.1,b)
 
@@ -78,7 +78,7 @@ def layout (count : Nat) (args : Array Calc) : List Ref × List Binding × Nat :
   let (fields,b) := args.toList.foldl field ([],{next := count})
   (fields.reverse,b.bindings.reverse,b.next)
 
-private theorem wrapped_at (x : Calc) (s : Builder) :
+theorem wrapped_at (x : Calc) (s : Builder) :
     (lower x s).1.wrapped.isSome = x.cast := by
   cases x with
   | var => rfl
@@ -201,6 +201,7 @@ theorem wrapped_binding (count) (prior : List Calc) (op force l r) (later : List
   exact all.2 owned
 
 #print axioms wrapped_binding
+#print axioms wrapped_at
 
 #print axioms layout_casts
 #print axioms wrapped_source
