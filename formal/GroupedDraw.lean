@@ -111,6 +111,47 @@ theorem total (d full allow order fault) :
     simp [Plan.extent,widths (table_read table allow bound),
       RowTable.privateRows,KeyedRows.size]
 
+-- A successful recorded inspection identifies its actual private
+-- offset even if the order is partial or never used for another key.
+def recover (t : RowTable) (order : Order) (c : Cursor) : Option (Key × Key) := do
+  guard (c.branch = 0)
+  let key ← t.keys[c.rank]?
+  let entries := t.group key
+  guard (c.row < entries.size)
+  return (key,←entries[order key c.row]?)
+
+theorem found_witness {state fuel}
+    (hit : (next (plan t allow order fault) state fuel).status = .found c) :
+    ∃ key, (t.project allow).key? c.rank = some key ∧
+      (c.branch = 0 ∧ c.row < (t.group key).size) ∧ witness t allow order c key := by
+  obtain ⟨_,_,_,status⟩ := accounted (plan t allow order fault) state fuel
+  rw [hit] at status
+  obtain ⟨_,_,reply,live⟩ := status
+  cases read : t.keys[c.rank]? with
+  | none => simp [plan,read] at reply
+  | some key =>
+    have keyAt : (t.project allow).key? c.rank = some key := by
+      simpa only [Projection.key_eq,RowTable.project,Projection.keys_index,
+        Array.getElem?_toList] using read
+    refine ⟨key,keyAt,(inside keyAt).mp live,?_⟩
+    cases cell : (t.group key)[order key c.row]? with
+    | none => simp [plan,read,cell] at reply
+    | some row =>
+      refine ⟨row,cell,?_⟩
+      cases pass : allow row.toArray
+      · simp [plan,read,cell,pass] at reply
+      · rfl
+
+theorem recovered {row}
+    (read : (t.project allow).key? c.rank = some k)
+    (live : c.branch = 0 ∧ c.row < (t.group k).size)
+    (cell : (t.group k)[order k c.row]? = some row) :
+    recover t order c = some (k,row) := by
+  simp [recover,live.1,live.2,guard,at_rank read,cell]
+
+#print axioms found_witness
+#print axioms recovered
+
 -- The checker receives exactly the original complete row at the
 -- scheduled private offset, with the displayed key as its prefix.
 def Original (d : Application) (full : List Key) (allow : Array Int → Bool)

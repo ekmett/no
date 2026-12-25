@@ -82,6 +82,55 @@ private def paused (dir : String) (d : SignedText.Problem) (p : AnswerSupport.Pr
   unless opened.contains left && opened.contains right do
     throw (IO.userError "private scheduling lost a checked opening")
 
+-- Reversing a two-row group changes the opened record at one public
+-- rank. A failed checker retains that row. A failed width test advances
+-- to the next candidate and spends no additional public choice.
+private def grouped (dir : String) (d : SignedText.Problem) (rows : List (List Int))
+    (key : List Int) (narrow : Option SignedText.Problem := none) : IO Unit := do
+  let t := AnswerSupport.tabulate d.call rows
+  let rank := t.keys.idxOf key
+  let original := rows.filter fun row => (d.call.shown row.toArray).toList == key
+  let start := DrawCursor.start t.keys.size [rank]
+  let mut opened := []
+  let mut pauses := 0
+  for rev in [false,true] do
+    let order := fun k i => if rev then (t.group k).size-1-i else i
+    let make := fun src fail => DrawCursor.Grouped.plan t (SignedText.within src) order
+      (fun _ _ => fail)
+    let failed := DrawCursor.next (make d true) start 1
+    let .error held := failed.status | throw (IO.userError "missing checker fault")
+    let done := DrawCursor.next (make d false) failed.state 1
+    let .found c := done.status | throw (IO.userError "retry failed")
+    let (k,row) ← requireSome "no original row" (DrawCursor.Grouped.recover t order c)
+    -- Reversing an invalid natural offset could otherwise alias zero.
+    if (DrawCursor.Grouped.recover t order {c with row := original.length}).isSome then
+      throw (IO.userError "accepted an exhausted cursor")
+    let expected := if rev then original.reverse else original
+    unless c == held && k == key && done.state.slots.isEmpty && expected.head? == some row do
+      throw (IO.userError "wrong private retry")
+    let (_,raw) ← requireSome "missing grouped opening" (ProbeOpening.write d row.toArray)
+    opened := raw :: opened
+    if let some small := narrow then
+      let p := make small false
+      let first := DrawCursor.next p start 1
+      if first.status == .pause then pauses := pauses+1
+      let .found atRow := (DrawCursor.resume p 1 first).status
+        | throw (IO.userError "narrowed cursor lost the fitting row")
+      let exact ← requireSome "missing narrowed witness" (DrawCursor.Grouped.recover t order atRow)
+      unless exact == (key,[4,124]) do throw (IO.userError "wrong width-limited witness")
+  let left ← IO.FS.readBinFile s!"{dir}/left.compact"
+  let right ← IO.FS.readBinFile s!"{dir}/right.compact"
+  unless left != right && opened.contains left && opened.contains right &&
+      pauses == (if narrow.isSome then 1 else 0) do
+    throw (IO.userError "grouped cursor changed the opening or width charge")
+
+private def late (dir : String) : IO Unit := do
+  let source ← IO.FS.readFile s!"{dir}/source.no"
+  let d ← requireSome "bad late source" (SignedText.problem "8" source)
+  let rows ← requireSome "no late groups" (LateChoice.rows d.call.query)
+  unless (AnswerSupport.computed d.call).isNone do throw (IO.userError "expected late rows")
+  grouped dir d rows [0,0,1]
+
 -- The shifted square has two witnesses at 16 bits. At 8 bits the
 -- larger input no longer fits. The displayed answer keeps its rank.
 private def square (dir source : String) (wide : SignedText.Problem) : IO Unit := do
@@ -92,6 +141,7 @@ private def square (dir source : String) (wide : SignedText.Problem) : IO Unit :
   let key := [4]
   let rank := p.keys.idxOf key
   paused dir wide p key
+  grouped dir wide rows key (some narrow)
   let both := OpeningRanks.eligible wide rows key
   let one := OpeningRanks.eligible narrow rows key
   unless p.key? rank == some key && q.key? rank == some key && p.accepts key && q.accepts key &&
@@ -133,4 +183,6 @@ def main (args : List String) : IO Unit := do
       check dir width source d
       if name == "square" then square dir source d
     | _ => throw (IO.userError "unknown test mode")
-  if mode == "check" then shifted (← IO.FS.readFile s!"{root}/shift.no")
+  if mode == "check" then
+    shifted (← IO.FS.readFile s!"{root}/shift.no")
+    late s!"{root}/late"

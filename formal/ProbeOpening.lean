@@ -1,3 +1,4 @@
+import GroupedDraw
 import AffineCursor
 import OpeningRanks
 import BoundaryWriter
@@ -66,19 +67,7 @@ theorem resumed {p rows fuel deck ts u i rest extra row}
     (held : first p rows fuel deck ts = .waiting u i rest)
     (hit : advance rows u.key i extra = .done (some row)) :
     first p rows (fuel+extra) deck ts = .found u.key row := by
-  induction ts generalizing deck with
-  | nil => rw [first] at held; split at held <;> contradiction
-  | cons slot ts ih =>
-    rw [first] at held ⊢
-    split at held
-    · contradiction
-    · split at held
-      · next wait =>
-        cases held
-        simp [advance_add,wait,continueWith,hit]
-      · next miss =>
-        simpa [advance_add,miss,continueWith] using ih held
-      · contradiction
+  rw [←first_add,held,retry,hit]
 
 private theorem inspection {p rows fuel deck ts key row}
     (hit : first p rows fuel deck ts = .found key row) :
@@ -130,6 +119,30 @@ theorem cursor_hit {n width source d wire state fuel c} {s : AffineCover.Sampler
     simpa [AffineCover.Sampler.input,display_eq] using shown
   exact ⟨row,by rw [visible,read],recovered,issue src chosen built⟩
 
+-- Issue the exact row reached by a grouped cursor. No assumption about
+-- earlier choices, a canonical private order, or acceptance of all
+-- siblings is needed. A claim about the public order additionally uses
+-- DrawCursor.Grouped.sampled.
+theorem grouped_hit {width source d wire rows order fault state fuel c}
+    (src : problem width source = some d) (chosen : statement d = some wire)
+    (built : computed d.call = some rows ∨ LateChoice.rows d.call.query = some rows)
+    (hit : (DrawCursor.next (DrawCursor.Grouped.plan (tabulate d.call rows) (within d)
+      order fault) state fuel).status = .found c) :
+    ∃ key row, (index d.call rows (within d)).key? c.rank = some key ∧
+      DrawCursor.Grouped.recover (tabulate d.call rows) order c = some (key,row) ∧
+      (preimages d.call rows key)[order key c.row]? = some row ∧
+      key ++ (d.call.hidden row.toArray).toList = row ∧
+      Issued width source d wire row.toArray := by
+  obtain ⟨key,read,live,valid⟩ := DrawCursor.Grouped.found_witness hit
+  rw [DrawCursor.Grouped.original (problem_ok src).1 built] at valid
+  obtain ⟨row,cell,real,passed,join⟩ := valid
+  have fits := (application_iff src row.toArray).mpr ⟨real,within_iff.mp passed⟩
+  obtain ⟨_,made⟩ := Option.isSome_iff_exists.mp fits
+  exact ⟨key,row,read,DrawCursor.Grouped.recovered read live
+    (by simpa only [tabulate_group,List.getElem?_toArray] using cell),
+    cell,join,issue src chosen made⟩
+
+#print axioms grouped_hit
 #print axioms cursor_hit
 #print axioms issue
 #print axioms write_iff

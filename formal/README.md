@@ -2446,6 +2446,14 @@ correct public projection and a live slot prefix additionally fix the
 first displayed key for every continuation. The [driver](../tests/signed_opening.py)
 compares both private orders with the files emitted by Rust.
 
+`grouped_hit` follows a successful [grouped draw](GroupedDraw.lean)
+back to the exact private offset in either an ordinary or a late table.
+The opening contains the full row at that offset. A checker fault
+revisits the same position. A width rejection advances to the next
+private row. In the shifted square example both 124 and 128 encode
+the visible 4 at 16 bits, while only 124 fits at 8 bits. The same
+test also opens a late key with two possible hidden inputs.
+
 ### Enumerating bounded scalar answers
 
 `no-lean --answer-support SOURCE` reads one `%query` or `%query all`,

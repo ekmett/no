@@ -75,6 +75,31 @@ def prepare(folder, name, width, expression, answers):
         run(check, "--verify-proof", graph, source)
 
 
+def late(folder):
+    """Independently encode two private completions of one late key."""
+    folder.mkdir()
+    source = folder / "source.no"
+    source.write_text(
+        "p : int -> int -> int -> type = x y z => "
+        "lt (int_mul (int_add x x) (int_add x 2)) 30 & "
+        "not (ne (int_mul 2 x) (int_mul 3 y)) & ne z (-1). "
+        "%query p _ _ (int_add (int_mul 0 (of_nat (2-T))) (int_mul (sub T 1) (sub T 1))).")
+    plan = folder / "original.air"
+    plan.write_text(run(lean, "--signed-plan", "8", source))
+    for label, hidden in (("left", 0), ("right", 2)):
+        answer = folder / f"{label}.answer"
+        answer.write_text(f"$values 0 0 1 {hidden}\n")
+        full = folder / f"{label}.original"
+        full.write_text(run(lean, "--signed-values", "8", source, answer))
+        compact = folder / f"{label}.compact"
+        compact.write_text(run(proof, "--boundary", plan, full))
+        claim = folder / f"{label}.claim"
+        claim.write_text(run(lean, "--link-signed", "8", source, plan, compact))
+        assert claim.read_text().splitlines() == ["%check decide : (p 0 0 1).",
+                                                  f"%inputs {hidden}."]
+        run(check, "--verify-proof", claim, source)
+
+
 def prove(folder, label, kind, boundary):
     width = (folder / "width").read_text()
     plan = folder / f"{kind}.air"
@@ -143,6 +168,7 @@ with tempfile.TemporaryDirectory() as work:
     driver("prepare", directory)
     for name in cases:
         verify(directory / name)
+    late(directory / "late")
     driver("check", directory)
     for name in cases:
         folder = directory / name
