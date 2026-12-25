@@ -1,4 +1,5 @@
 %use constraints.
+%use relations.
 
 # List each game once, in team order. For six teams the rows give
 # AB AC AD AE AF, then BC BD BE BF, then CD CE CF, then DE DF, then EF.
@@ -18,12 +19,8 @@ addTeam : expand Games Teams -o share First Teams Rest -o
   expand [First|Games] [First|Rest].
 
 # Every team plays exactly once in each of the N rounds.
-eachTeam : nat -> fixtures -> type.
-noTeams : eachTeam N [].
-play : permutation N Row -o eachTeam N Teams -o eachTeam N [Row|Teams].
-
 calendar : nat -> fixtures -> type.
-season : expand Games Teams -o eachTeam N Teams -o calendar N Games.
+season : expand Games Teams -o each Teams (permutation N) -o calendar N Games.
 
 # Open with AB, CD and EF. Save AF and BC for the final round.
 %query calendar 5 [[1,_,_,_,5], [5,_,_,_], [1,_,_], [_,_], [1]].

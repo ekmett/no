@@ -48,6 +48,13 @@ of the round numbers. Equivalently, each round is a perfect matching
 of the teams. The [small-instance test](test_round_robin.py) constructs
 seasons from disjoint perfect matchings and checks the bookings independently.
 
+The checked premise `each Teams (permutation N)` applies the same
+round constraint to every team. The type of `Teams` and the partially
+applied predicate determine the element type `list nat`.
+Revision `372afea` used a local `eachTeam` traversal. To compare with
+a binary predating `%use relations.`, use the driver and example from
+that revision for both binaries and check the input hashes.
+
 ## Opt-in workloads
 
 The [generator](round_robin.py) reuses the calendar program. Each number
