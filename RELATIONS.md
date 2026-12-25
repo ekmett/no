@@ -917,6 +917,22 @@ A forced move or missing value needs the entire sequence. Recomputing
 refreshes the dependencies even if the answer stays the same. `--cold`
 disables both caches.
 
+[Lean's replay theorem](formal/DynamicReplay.lean) covers a sequence of
+edits to the bounds and ordered groups. The groups in one revision share
+a single snapshot of the bounds. Each group consults cell masks. The
+consumer takes the first forced move or missing value, skipping later
+groups. Every revision returns the same action as a cold scan, even if
+the skipped groups reappear in another order. A consumer could preserve
+its change revision exactly when this action stays equal. Rust currently
+timestamps the masks.
+
+The Lean scan updates two 64-bit words. One records which values have
+appeared. The other records unoccupied values with fewer than two
+supports. [The mask invariant](formal/DynamicReplay.lean) gives the same
+prefix and answer as counting each occurrence, including aliases. The
+proof assumes unbounded revisions. Translating Rust to Lean and deriving
+the initial bounds from solver state remain separate obligations.
+
 On `examples/grids.no` followed by `%query all sudoku _ 2.`, the default
 seed with `--draw --adaptive` enumerates 288 answers. The regression
 test compares the complete output including every address against cold

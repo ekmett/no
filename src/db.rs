@@ -237,6 +237,40 @@ fn stable_support_reads_only_a_sufficient_prefix() {
 }
 
 #[test]
+fn ordered_support_refreshes_shared_dependencies() {
+    use super::{Constraints, Permutation};
+    let mut db = Db::default();
+    let p = Pool::new();
+    let group = |goal, free| Permutation {
+        goal,
+        free,
+        size: 3,
+        used: vec![],
+    };
+    let mut c = Constraints {
+        bounds: (0..5).map(|id| (id, Domain::default())).collect(),
+        groups: vec![group(7, vec![0, 1, 2]), group(8, vec![1, 3, 4])],
+        ..Constraints::default()
+    };
+    let mut check = |c: &Constraints, expected| {
+        assert_eq!(c.support(&p, None), expected);
+        assert_eq!(c.support(&p, Some(&mut db)), expected);
+    };
+    check(&c, Support::Stable);
+    // Both groups must now consult their third cell to support 3.
+    c.bounds.get_mut(&1).unwrap().exclude(&[Word::small(3)]);
+    check(&c, Support::Stable);
+    for id in [2, 4] {
+        c.bounds.get_mut(&id).unwrap().exclude(&[Word::small(3)]);
+    }
+    // The second group was skipped at the first forced move. Put it
+    // first without changing any bounds and observe its new dependency.
+    check(&c, Support::Forced(0, 3));
+    c.groups.reverse();
+    check(&c, Support::Forced(3, 3));
+}
+
+#[test]
 fn incremental_support_agrees_with_counting() {
     let mut db = Db::default();
     let p = Pool::new();

@@ -1,8 +1,8 @@
 import Replay
 
-/- Dynamic dependencies of a permutation support query in src/db.rs.
+/- Permutation support in src/db.rs and Constraints::support in src/solver.rs.
    A cache is scoped to one immutable program, query and integer pool.
-   Lists model the bits of masks, counting occurrences even for aliases.
+   Cell masks denote lists of values. The packed scan counts each alias.
    Stamps use unbounded revisions. Eviction may always fall back to a scan. -/
 namespace No.DynamicReplay
 
@@ -15,32 +15,44 @@ inductive Support where
   | forced (cell value : Nat)
   deriving DecidableEq, Repr
 
-structure Query where
+abbrev Bounds := Nat → Nat → Bool
+
+structure Group where
   goal : Nat
   size : Nat
   free : List Nat
   occupied : List Nat
-  allows : Nat → Nat → Bool
 
-def Query.key (q : Query) := (q.goal, q.size)
+def Group.key (q : Group) := (q.goal, q.size)
 
-def Query.pending (q : Query) :=
+def Group.pending (q : Group) :=
   (List.range' 1 q.size).filter fun v => !q.occupied.contains v
 
-def Query.observe (q : Query) : Observations :=
-  fun i => (List.range' 1 q.size).filter (q.allows i)
+def masks (b : Bounds) (size : Nat) : Observations :=
+  fun i => (List.range' 1 size).filter (b i)
+
+def hits (a : Observations) (seen : List Nat) (v : Nat) :=
+  seen.filter fun i => (a i).contains v
 
 -- Inspect unoccupied values in increasing order. The first with fewer
 -- than two supports determines the result, including the forced cell ID.
 def support (a : Observations) (ids : List Nat) : Mask → Support
   | [] => .stable
   | v :: vs =>
-    match ids.filter (fun i => (a i).contains v) with
+    match hits a ids v with
     | [] => .missing
     | [i] => .forced i v
     | _ :: _ :: _ => support a ids vs
 
-def fresh (q : Query) := support q.observe q.free q.pending
+def fresh (b : Bounds) (q : Group) := support (masks b q.size) q.free q.pending
+
+-- Groups are ordered. A missing value or a forced assignment ends the
+-- search even if a later group would have produced a different action.
+def cold (b : Bounds) : List Group → Support
+  | [] => .stable
+  | q :: qs =>
+    let action := fresh b q
+    if action == .stable then cold b qs else action
 
 theorem congruent {a b : Observations} {ids : List Nat}
     (same : ∀ i ∈ ids, a i = b i) (vs : Mask) :
@@ -48,34 +60,36 @@ theorem congruent {a b : Observations} {ids : List Nat}
   induction vs with
   | nil => rfl
   | cons v vs ih =>
-    have eq : ids.filter (fun i => (a i).contains v) =
-        ids.filter (fun i => (b i).contains v) := by
+    have eq : hits a ids v = hits b ids v := by
       apply List.filter_congr
       intro i hi
       rw [same i hi]
     rw [support, support, eq, ih]
 
+theorem stable_iff (a : Observations) (seen : List Nat) (vs : Mask) :
+    support a seen vs = .stable ↔ ∀ v ∈ vs, 2 ≤ (hits a seen v).length := by
+  induction vs with
+  | nil => simp [support]
+  | cons v vs ih =>
+    rw [support, List.forall_mem_cons]
+    match hits a seen v with
+    | [] | [_] => simp
+    | _ :: _ :: _ => simpa using ih
+
 theorem stable_append (a : Observations) (ids tail : List Nat) {vs : Mask}
     (ok : support a ids vs = .stable) :
     support a (ids ++ tail) vs = .stable := by
-  induction vs with
-  | nil => rfl
-  | cons v vs ih =>
-    rw [support] at ok
-    split at ok
-    · contradiction
-    · contradiction
-    next i j rest eq =>
-      rw [support, List.filter_append, eq]
-      exact ih ok
+  rw [stable_iff] at ok ⊢
+  intro v hv
+  exact Nat.le_trans (ok _ hv) (by simp [hits,List.filter_append])
 
 structure Probe where
   reads : List Nat
   answer : Support
   deriving DecidableEq, Repr
 
--- The executable specification rescans the growing prefix. The Rust
--- loop maintains the equivalent "once" and "pending" masks incrementally.
+-- Reference scan by counting. Tally.probe_eq justifies replacing this
+-- with the two incremental bit masks in the solver.
 def scan (a : Observations) (vs : Mask) (seen : List Nat) : List Nat → Probe
   | [] => ⟨seen, support a seen vs⟩
   | x :: xs =>
@@ -107,6 +121,132 @@ theorem Probe.recover {r : Probe} {ids : List Nat} {a : Observations} {vs : Mask
   · have : tail = [] := by simpa using full
     simpa [this] using ok
 
+-- A group of at most w values fits in one w-bit word. Value 1 occupies
+-- the low bit. The pending bit for a value clears at its second
+-- occurrence, even when both occurrences are aliases of the same cell.
+namespace Tally
+
+def pack (w : Nat) (xs : Mask) : BitVec w :=
+  BitVec.cast (by simp) (BitVec.ofBoolListLE ((List.range w).map fun i => xs.contains (i+1)))
+
+def has (x : BitVec w) (v : Nat) := x.getLsbD (v-1)
+
+theorem has_pack {v : Nat} (lo : 0 < v) (hi : v ≤ w) (xs : Mask) :
+    has (pack w xs) v = xs.contains v := by
+  simp [has,pack,List.getD_eq_getElem?_getD,List.getElem?_range (show v-1 < w by omega),
+    Nat.sub_add_cancel lo]
+
+structure Counts (w : Nat) where
+  once : BitVec w
+  pending : BitVec w
+
+def push (t : Counts w) (word : BitVec w) : Counts w :=
+  ⟨t.once ||| word, t.pending &&& ~~~(t.once &&& word)⟩
+
+def Counts.correct (t : Counts w) (a : Observations) (seen : List Nat) (vs : Mask) :=
+  ∀ v, 0 < v → v ≤ w →
+    (has t.once v ↔ 0 < (hits a seen v).length) ∧
+    (has t.pending v ↔ v ∈ vs ∧ (hits a seen v).length < 2)
+
+def start (w : Nat) (q : Group) : Counts w :=
+  ⟨0, (~~~(0 : BitVec w) >>> (w - q.size)) &&& ~~~(pack w q.occupied)⟩
+
+theorem start_ok (w : Nat) (a : Observations) (q : Group) :
+    (start w q).correct a [] q.pending := by
+  intro v lo hi
+  have bit := has_pack lo hi q.occupied
+  have pending : v ∈ q.pending ↔ v ≤ q.size ∧ v ∉ q.occupied := by
+    simp [Group.pending,List.mem_range'_1]
+    grind
+  unfold has at bit
+  simp [start,hits,has,bit,pending]
+  grind
+
+theorem push_ok {a : Observations} {seen vs : List Nat} {t : Counts w}
+    (ok : t.correct a seen vs) (i : Nat) :
+    (push t (pack w (a i))).correct a (seen ++ [i]) vs := by
+  intro v lo hi
+  have bit := has_pack lo hi (a i)
+  obtain ⟨once,pending⟩ := ok v lo hi
+  simp only [push,hits,List.filter_append,has, BitVec.getLsbD_or,BitVec.getLsbD_and,
+    BitVec.getLsbD_not,decide_eq_true (show v - 1 < w by omega)] at *
+  simp only [bit, List.length_append, List.filter_cons, List.filter_nil]
+  split <;> grind
+
+theorem zero_iff {a : Observations} {seen vs : List Nat} {t : Counts w}
+    (ok : t.correct a seen vs) (bound : ∀ v ∈ vs, 0 < v ∧ v ≤ w) :
+    t.pending = 0 ↔ support a seen vs = .stable := by
+  rw [stable_iff]
+  constructor
+  · intro h v hv
+    obtain ⟨lo,hi⟩ := bound v hv
+    have bit := (ok v lo hi).2
+    simpa [h,hv,has] using bit
+  · intro h
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    specialize h (i+1)
+    have bit := (ok (i+1) (by omega) hi).2
+    simp [has] at bit ⊢
+    grind
+
+-- Test the least pending value first. A set once bit guarantees that
+-- there is a first supporting cell.
+def finish (words : Nat → BitVec w) (seen : List Nat) (t : Counts w) : Mask → Support
+  | [] => .stable
+  | v :: vs =>
+    if has t.pending v then
+      if has t.once v then
+        match seen.find? (fun i => has (words i) v) with
+        | some i => .forced i v
+        | none => .missing
+      else .missing
+    else finish words seen t vs
+
+private theorem finish_eq {a : Observations} {seen vs : List Nat} {t : Counts w}
+    (ok : t.correct a seen vs) (bound : ∀ v ∈ vs, 0 < v ∧ v ≤ w)
+    (rest : Mask) (incl : rest ⊆ vs) :
+    finish (fun i => pack w (a i)) seen t rest = support a seen rest := by
+  induction rest with
+  | nil => rfl
+  | cons v rest ih =>
+    have hv := incl (List.mem_cons_self ..)
+    obtain ⟨lo,hi⟩ := bound v hv
+    obtain ⟨once,pending⟩ := ok v lo hi
+    specialize ih (fun _ h => incl (List.mem_cons_of_mem _ h))
+    have found : seen.find? (fun i => has (pack w (a i)) v) = (hits a seen v).head? := by
+      simp [has_pack lo hi,hits]
+    simp only [finish,found,support,once,pending,hv,true_and]
+    match hits a seen v with
+    | [] | [_] => simp
+    | _ :: _ :: _ => simpa using ih
+
+def read (words : Nat → BitVec w) (vs : Mask) (seen : List Nat) (t : Counts w) : List Nat → Probe
+  | [] => ⟨seen,finish words seen t vs⟩
+  | i :: ids =>
+    if t.pending = 0 then ⟨seen,.stable⟩
+    else read words vs (seen ++ [i]) (push t (words i)) ids
+
+private theorem read_eq {a : Observations} {seen vs : List Nat} {t : Counts w}
+    (ok : t.correct a seen vs) (bound : ∀ v ∈ vs, 0 < v ∧ v ≤ w) (ids : List Nat) :
+    read (fun i => pack w (a i)) vs seen t ids = scan a vs seen ids := by
+  induction ids generalizing seen t with
+  | nil => simp only [read,scan,finish_eq ok bound vs (fun _ h => h)]
+  | cons i ids ih =>
+    simp only [read,scan,zero_iff ok bound,ih (push_ok ok i)]
+
+def probe (w : Nat) (a : Observations) (q : Group) :=
+  read (fun i => pack w (a i)) q.pending [] (start w q) q.free
+
+theorem probe_eq {q : Group} (size : q.size ≤ w) (a : Observations) :
+    probe w a q = scan a q.pending [] q.free := by
+  apply read_eq (start_ok w a q)
+  intro v hv
+  simp only [Group.pending,List.mem_filter,List.mem_range'_1] at hv
+  omega
+
+end Tally
+
 structure Stamp (α : Type) where
   value : α
   changed : Nat
@@ -120,163 +260,264 @@ theorem Stamp.backdate [DecidableEq α] (s : Stamp α) (now : Nat) (x : α)
     (s.update now x).changed = s.changed ↔ s.value = x := by
   simp [update, Nat.ne_of_gt later]
 
--- Cells are keyed by group size and stable cell identity. Stamps must
--- survive intervening queries that touch a different set of cells.
-abbrev Bank := Nat → Nat → Stamp Mask
+-- Cells are shared across goals of the same size. An unobserved cell
+-- starts without a mask, even if it will turn out to allow no values.
+abbrev Bank := Nat → Nat → Stamp (Option Mask)
 
-def observe (bank : Bank) (q : Query) (now : Nat) (ids : List Nat) : Bank :=
-  fun size i =>
-    let old := bank size i
-    if size = q.size ∧ i ∈ ids then old.update now (q.observe i) else old
+def observe (bank : Bank) (b : Bounds) (now size : Nat) (ids : List Nat) : Bank :=
+  fun s i =>
+    let old := bank s i
+    if s = size ∧ i ∈ ids then old.update now (some (masks b s i)) else old
 
 structure Entry where
-  key : Nat × Nat
   pending : Mask
   probe : Probe
   verified : Nat
 
--- An entry can be dirty. Any cell that has not changed since the scan
--- still carries the mask that determined the cached answer.
-def Entry.tracks (e : Entry) (bank : Bank) :=
+-- An older entry can be dirty. Any unchanged dependency still has the
+-- mask from its scan. An entry scanned in this revision already knows its
+-- inputs, since every group in the revision sees the same bounds.
+def Entry.tracks (e : Entry) (bank : Bank) (b : Bounds) (now size : Nat) :=
+  e.verified ≤ now ∧
   ∃ a : Observations, support a e.probe.reads e.pending = e.probe.answer ∧
-    ∀ i ∈ e.probe.reads, (bank e.key.2 i).changed ≤ e.verified → (bank e.key.2 i).value = a i
+    ∀ i ∈ e.probe.reads,
+      ((bank size i).changed ≤ e.verified → (bank size i).value = some (a i)) ∧
+      (e.verified = now → masks b size i = a i)
 
-theorem Entry.observe_tracks {e : Entry} {bank : Bank} (ok : e.tracks bank)
-    (q : Query) {now : Nat} (later : e.verified < now) (ids : List Nat) :
-    e.tracks (observe bank q now ids) := by
-  obtain ⟨a,answer,h⟩ := ok
-  refine ⟨a,answer,?_⟩
-  intro i hi unchanged
-  specialize h i hi
-  simp only [observe] at unchanged ⊢
-  split at *
-  · simp only [Stamp.update] at unchanged ⊢
-    split at unchanged <;> grind
-  · grind
-
-def Entry.hit (e : Entry) (bank : Bank) (q : Query) (now : Nat) :=
-  e.key == q.key && e.pending == q.pending && e.probe.fits q.free &&
-    e.probe.reads.all fun i => decide (((bank q.size i).update now (q.observe i)).changed ≤ e.verified)
-
-theorem Entry.hit_ok {e : Entry} {bank : Bank} {q : Query} {now : Nat}
-    (ok : e.tracks bank) (later : e.verified < now) (hit : e.hit bank q now = true) :
-    fresh q = e.probe.answer := by
-  simp only [Entry.hit, Bool.and_eq_true, beq_iff_eq, List.all_eq_true, decide_eq_true_eq] at hit
-  obtain ⟨⟨⟨key,vs⟩,shape⟩,same⟩ := hit
-  obtain ⟨a,answer,h⟩ := ok
-  rw [key] at h
-  rw [vs] at answer
-  apply Probe.recover shape
-  rw [← answer]
-  apply congruent
+theorem Entry.observe_tracks {e : Entry} {bank : Bank} {b : Bounds} {now size : Nat}
+    (ok : e.tracks bank b now size) (s : Nat) (ids : List Nat) :
+    e.tracks (observe bank b now s ids) b now size := by
+  obtain ⟨le,a,answer,h⟩ := ok
+  refine ⟨le,a,answer,?_⟩
   intro i hi
-  specialize same i hi
-  specialize h i hi
-  simp only [Stamp.update, Query.key] at same h
-  split at same <;> grind
+  obtain ⟨unchanged,current⟩ := h i hi
+  refine ⟨?_,current⟩
+  simp only [observe, Stamp.update]
+  split <;> grind
 
-def collect (q : Query) (now : Nat) : Entry :=
-  ⟨q.key, q.pending, scan q.observe q.pending [] q.free, now⟩
+-- Validation can read more cells than the replacement scan. Record the
+-- prefix through the first change so even a miss updates the shared bank.
+def Entry.validate (e : Entry) (bank : Bank) (b : Bounds) (now : Nat) (q : Group) :=
+  if e.pending == q.pending && e.probe.fits q.free then
+    let reads := e.probe.reads
+    let n := reads.findIdx fun i =>
+      decide (e.verified < ((bank q.size i).update now (some (masks b q.size i))).changed)
+    (n == reads.length, reads.take (n+1))
+  else (false, [])
 
-theorem collect_ok (q : Query) (now : Nat) :
-    (collect q now).probe.answer = fresh q := by
-  obtain ⟨fits,ok⟩ := scan_ok q.observe q.pending [] q.free
-  exact (Probe.recover fits ok).symm
+theorem Entry.hit_ok {e : Entry} {bank : Bank} {q : Group} {b : Bounds} {now : Nat}
+    (ok : e.tracks bank b now q.size) (hit : (e.validate bank b now q).1 = true) :
+    fresh b q = e.probe.answer := by
+  simp only [validate] at hit
+  split at hit
+  · rename_i shape
+    simp only [Bool.and_eq_true, beq_iff_eq] at shape
+    simp only [beq_iff_eq, List.findIdx_eq_length, decide_eq_false_iff_not] at hit
+    obtain ⟨le,a,answer,h⟩ := ok
+    rw [shape.1] at answer
+    apply Probe.recover shape.2
+    rw [← answer]
+    apply congruent
+    intro i hi
+    specialize hit i hi
+    specialize h i hi
+    simp only [Stamp.update] at hit
+    split at hit <;> grind
+  · contradiction
 
--- A failed validation can have read more cells than the new scan needs.
--- Those observations can refresh the shared bank. They do not belong to
--- the new entry's read set unless its own scan inspected them.
-theorem collect_tracks (q : Query) (now : Nat) (bank : Bank) (extra : List Nat) :
-    let e := collect q now
-    e.tracks (observe bank q now (e.probe.reads ++ extra)) := by
-  refine ⟨q.observe,(scan_ok q.observe q.pending [] q.free).2,?_⟩
-  intro i hi _
-  simp only [observe, collect, Query.key] at hi ⊢
-  simp [hi, Stamp.update]
+private def collect (b : Bounds) (now : Nat) (q : Group) : Entry :=
+  ⟨q.pending, Tally.probe 64 (masks b q.size) q, now⟩
 
--- One group entry and the bank it shares with other goals. The additional
--- result stamp describes what a consumer caching this support answer may
--- safely backdate. The Rust implementation currently stamps cells only.
-structure Cache where
-  group : Entry
+private theorem collect_ok (b : Bounds) (now : Nat) (q : Group) (fit : q.size ≤ 64) :
+    let r := (collect b now q).probe
+    r.answer = fresh b q ∧ support (masks b q.size) r.reads q.pending = r.answer := by
+  simp only [collect,Tally.probe_eq fit]
+  obtain ⟨fits,ok⟩ := scan_ok (masks b q.size) q.pending [] q.free
+  exact ⟨(Probe.recover fits ok).symm,ok⟩
+
+structure Db where
   cells : Bank
-  now : Nat
-  changed : Nat
+  groups : Nat × Nat → Option Entry
 
-def Entry.output (e : Entry) := (e.key, e.probe.answer)
-def Cache.valid (c : Cache) :=
-  c.group.tracks c.cells ∧ c.group.verified ≤ c.now ∧ c.changed ≤ c.now
+def Db.valid (d : Db) (b : Bounds) (now : Nat) :=
+  ∀ k e, d.groups k = some e → e.tracks d.cells b now k.2
 
-def start (q : Query) : Cache :=
-  let e := collect q 0
-  ⟨e, observe (fun _ _ => ⟨[],0⟩) q 0 (e.probe.reads ++ []), 0, 0⟩
+theorem Db.next {d : Db} {b : Bounds} {now : Nat} (ok : d.valid b now) (b' : Bounds) :
+    d.valid b' (now+1) := by
+  intro k e hit
+  obtain ⟨le,a,answer,h⟩ := ok k e hit
+  exact ⟨by omega,a,answer,fun i hi => ⟨(h i hi).1, by omega⟩⟩
 
-theorem start_ok (q : Query) :
-    (start q).valid ∧ (start q).group.output = (q.key, fresh q) := by
-  exact ⟨⟨collect_tracks q 0 _ [], Nat.le_refl _, Nat.le_refl _⟩,
-    Prod.ext rfl (collect_ok q 0)⟩
+private def Db.refresh (d : Db) (b : Bounds) (now : Nat) (q : Group) (extra : List Nat) : Db × Support :=
+  let e := collect b now q
+  let cells := observe d.cells b now q.size (e.probe.reads ++ extra)
+  let groups := fun k => if k = q.key then some e else d.groups k
+  (⟨cells, groups⟩, e.probe.answer)
 
-def Cache.step (c : Cache) (q : Query) (extra : List Nat := []) : Cache :=
-  let now := c.now + 1
-  let e := if c.group.hit c.cells q now then c.group else collect q now
-  let output : Stamp ((Nat × Nat) × Support) := ⟨c.group.output,c.changed⟩
-  ⟨e, observe c.cells q now (e.probe.reads ++ extra), now,
-    (output.update now e.output).changed⟩
+private theorem Db.refresh_ok {d : Db} {b : Bounds} {now : Nat} (ok : d.valid b now)
+    (q : Group) (extra : List Nat) (fit : q.size ≤ 64) :
+    let r := d.refresh b now q extra
+    r.1.valid b now ∧ r.2 = fresh b q := by
+  refine ⟨?_,(collect_ok b now q fit).1⟩
+  intro k e hit
+  simp only [refresh] at hit ⊢
+  split at hit
+  · rename_i key
+    cases hit
+    subst k
+    refine ⟨Nat.le_refl _,masks b q.size,(collect_ok b now q fit).2,?_⟩
+    intro i hi
+    exact ⟨by simp [observe,Group.key,Stamp.update,hi],fun _ => rfl⟩
+  · exact Entry.observe_tracks (ok k e hit) _ _
 
-theorem Cache.step_ok {c : Cache} (ok : c.valid) (q : Query) (extra : List Nat) :
-    let n := c.step q extra
-    n.valid ∧ n.group.output = (q.key, fresh q) ∧
-      (n.changed = c.changed ↔ c.group.output = (q.key, fresh q)) := by
-  obtain ⟨tracks, verified, changed⟩ := ok
-  have later := Nat.lt_succ_of_le verified
-  let now := c.now + 1
-  let prior : Stamp ((Nat × Nat) × Support) := ⟨c.group.output,c.changed⟩
-  let e := if c.group.hit c.cells q now then c.group else collect q now
-  have result : e.tracks (observe c.cells q now (e.probe.reads ++ extra)) ∧
-      e.verified ≤ now ∧ e.output = (q.key, fresh q) := by
-    dsimp only [e]
+def Db.query (d : Db) (b : Bounds) (now : Nat) (q : Group) : Db × Support :=
+  if q.size == 0 || q.size > 64 then (d, fresh b q) else
+  match d.groups q.key with
+  | none => d.refresh b now q []
+  | some e =>
+    let v := e.validate d.cells b now q
+    if v.1 then
+      ({ d with cells := observe d.cells b now q.size v.2 }, e.probe.answer)
+    else d.refresh b now q v.2
+
+theorem Db.query_ok {d : Db} {b : Bounds} {now : Nat} (ok : d.valid b now) (q : Group) :
+    let r := d.query b now q
+    r.1.valid b now ∧ r.2 = fresh b q := by
+  simp only [query]
+  split
+  · exact ⟨ok,rfl⟩
+  rename_i eligible
+  have fit : q.size ≤ 64 := by simp at eligible; omega
+  split
+  · exact refresh_ok ok _ _ fit
+  next e found =>
     split
     · rename_i hit
-      have correct := Entry.hit_ok tracks later hit
-      simp only [Entry.hit, Bool.and_eq_true, beq_iff_eq] at hit
-      exact ⟨Entry.observe_tracks tracks q later _, Nat.le_of_lt later, Prod.ext hit.1.1.1 correct.symm⟩
-    · exact ⟨collect_tracks q now c.cells extra, Nat.le_refl _, Prod.ext rfl (collect_ok ..)⟩
-  have clock : prior.changed < now := Nat.lt_succ_of_le changed
-  have le : (prior.update now e.output).changed ≤ now := by
-    simp only [Stamp.update]; split <;> omega
-  refine ⟨⟨result.1,result.2.1,le⟩,result.2.2,?_⟩
-  change (prior.update now e.output).changed = prior.changed ↔ prior.value = (q.key, fresh q)
-  rw [Stamp.backdate _ _ _ clock, result.2.2]
+      exact ⟨fun k entry h => Entry.observe_tracks (ok k entry h) _ _,
+        (Entry.hit_ok (ok q.key e found) hit).symm⟩
+    · exact refresh_ok ok _ _ fit
 
--- A redundant domain edit outside the group size leaves the mask alone.
--- If a support moves from the second cell to the third, the answer still
--- backdates but the new dependency must be checked on a later edit.
+-- The validation order is acyclic. Each group reads only cell stamps.
+-- The outer fold inspects only results of validated or recomputed groups.
+def Db.search (d : Db) (b : Bounds) (now : Nat) : List Group → Db × Support
+  | [] => (d,.stable)
+  | q :: qs =>
+    let r := d.query b now q
+    if r.2 == .stable then r.1.search b now qs else r
+
+theorem Db.search_ok {d : Db} {b : Bounds} {now : Nat} (ok : d.valid b now) (qs : List Group) :
+    let r := d.search b now qs
+    r.1.valid b now ∧ r.2 = cold b qs := by
+  induction qs generalizing d with
+  | nil => exact ⟨ok,rfl⟩
+  | cons q qs ih =>
+    obtain ⟨valid,answer⟩ := query_ok ok q
+    simp only [search,cold,← answer]
+    split
+    · exact ih valid
+    · exact ⟨valid,rfl⟩
+
+-- One revision per call to Constraints::support. The result stamp
+-- describes what a consumer could safely retain. Rust stamps cells only.
+structure Cache where
+  db : Db
+  now : Nat
+  result : Stamp Support
+
+def Cache.valid (c : Cache) :=
+  c.result.changed ≤ c.now ∧ ∃ b, c.db.valid b c.now
+
+def initial : Cache :=
+  ⟨⟨fun _ _ => ⟨none,0⟩, fun _ => none⟩,0,⟨.stable,0⟩⟩
+
+theorem initial_ok : initial.valid := by
+  exact ⟨Nat.le_refl _,fun _ _ => true,fun _ _ h => by contradiction⟩
+
+-- Rust evicts both maps at the start of a revision when its retention
+-- limit is exceeded. Clearing them together is safe at any such boundary.
+theorem Cache.evict {c : Cache} (ok : c.valid) :
+    { c with db := initial.db }.valid := by
+  exact ⟨ok.1,fun _ _ => true,fun _ _ h => by contradiction⟩
+
+def Cache.step (c : Cache) (b : Bounds) (qs : List Group) : Cache :=
+  let now := c.now + 1
+  let r := c.db.search b now qs
+  ⟨r.1,now,c.result.update now r.2⟩
+
+theorem Cache.step_ok {c : Cache} (ok : c.valid) (b : Bounds) (qs : List Group) :
+    let n := c.step b qs
+    n.valid ∧ n.result.value = cold b qs ∧
+      (n.result.changed = c.result.changed ↔ c.result.value = cold b qs) := by
+  obtain ⟨clock,_,valid⟩ := ok
+  obtain ⟨updated,answer⟩ := Db.search_ok (Db.next valid b) qs
+  refine ⟨⟨?_,b,updated⟩,answer,?_⟩
+  · simp only [step,Stamp.update]
+    split <;> omega
+  · simp only [step,Stamp.backdate _ _ _ (Nat.lt_succ_of_le clock),answer]
+
+def Cache.run (c : Cache) : List (Bounds × List Group) → List Support
+  | [] => []
+  | (b,qs) :: rest =>
+    let n := c.step b qs
+    n.result.value :: n.run rest
+
+theorem Cache.run_eq {c : Cache} (ok : c.valid) (edits : List (Bounds × List Group)) :
+    c.run edits = edits.map fun (b,qs) => cold b qs := by
+  induction edits generalizing c with
+  | nil => rfl
+  | cons e es ih =>
+    obtain ⟨b,qs⟩ := e
+    obtain ⟨valid,answer,_⟩ := step_ok ok b qs
+    simp [run,answer,ih valid]
+
+-- At the high bit a repeated cell can provide two occurrences. A
+-- different cell supporting that bit alone still forces an assignment.
 section
-private def test (xs : List Nat) (allow : Nat → Nat → Bool) : Query :=
-  ⟨7, 2, xs, [], allow⟩
-private def init := start (test [1,2,3] fun _ _ => true)
-private def redundant := test [1,2,4] fun _ v => v != 9
-private def moved := test [1,2,3] fun i v => v == 1 || i != 2
-private def refreshed := init.step moved
-private def lost := test [1,2,3] fun i v => v == 1 || i == 1
-
-#guard init.group.probe.reads == [1,2]
-#guard init.group.hit init.cells redundant 1
-#guard !init.group.hit init.cells moved 1
-#guard refreshed.changed == init.changed && refreshed.group.probe.reads == [1,2,3]
-#guard (refreshed.step lost).group.probe.answer == .forced 1 2
-#guard (refreshed.step lost).changed == 2
-#guard !init.group.hit init.cells {redundant with goal := 8} 1
-#guard !init.group.hit init.cells {redundant with size := 3} 1
-#guard !init.group.hit init.cells {redundant with occupied := [1]} 1
-#guard !init.group.hit init.cells {redundant with free := [2,1]} 1
-#guard !(refreshed.step lost).group.hit (refreshed.step lost).cells {lost with free := [1,2,3,4]} 3
+private def high : Group := ⟨9,64,[1,1,2],List.range' 1 61⟩
+#guard Tally.probe 64 (fun _ => [62,63,64]) high == ⟨[1,1],.stable⟩
+#guard Tally.probe 64 (fun i => if i == 2 then [62,63,64] else [62,63]) high ==
+  ⟨[1,1,2],.forced 2 64⟩
 end
 
+-- Both groups share cell 1. Its loss of value 3 changes both read sets
+-- while preserving the answer. A later edit forces different cells in
+-- each group. Whichever appears second can be skipped, then revisited.
+section
+private def left : Group := ⟨7,3,[0,1,2],[]⟩
+private def right : Group := ⟨8,3,[1,3,4],[]⟩
+private def full : Bounds := fun _ _ => true
+private def moved : Bounds := fun i v => v != 3 || i != 1
+private def lost : Bounds := fun i v => v != 3 || i == 0 || i == 3
+private def both := initial.step full [left,right]
+private def refreshed := both.step moved [left,right]
+private def forced := refreshed.step lost [left,right]
+
+private def hit (c : Cache) (b : Bounds) (q : Group) :=
+  (c.db.groups q.key).any fun e => (e.validate c.db.cells b (c.now+1) q).1
+
+#guard hit both (fun _ v => v != 9) {left with free := [0,1,4]}
+#guard !hit both full {left with goal := 9}
+#guard !hit both full {left with size := 2}
+#guard !hit both full {left with occupied := [1]}
+#guard !hit both full {left with free := [1,0,2]}
+#guard !hit both moved left
+#guard refreshed.result.changed == both.result.changed
+#guard hit refreshed moved left && hit refreshed moved right
+#guard !hit refreshed moved {right with free := [1,3,2]}
+#guard forced.result.value == .forced 0 3 && forced.result.changed == forced.now
+#guard !hit forced lost {left with free := [0,1,2,4]}
+#guard (forced.step lost [right,left]).result.value == .forced 3 3
+end
+
+#print axioms Tally.push_ok
+#print axioms Tally.probe_eq
 #print axioms stable_append
 #print axioms scan_ok
 #print axioms Entry.observe_tracks
 #print axioms Entry.hit_ok
-#print axioms start_ok
+#print axioms Db.search_ok
+#print axioms initial_ok
+#print axioms Cache.evict
 #print axioms Cache.step_ok
+#print axioms Cache.run_eq
 end No.DynamicReplay
