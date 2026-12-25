@@ -146,20 +146,31 @@ unchanged prefix in dependency order, with its addresses, modes,
 termination orders and remaining fuel. The entry always binds its
 current imports and opens afresh.
 
-An unchanged sibling after that prefix can also reuse its checked
-declarations. All its imports must be in the prefix. The sibling and
-every intervening file in both revisions must contain only ordinary
-declarations and `%check` after their headers. Even a file outside the
-sibling's direct imports can affect it through a directive like
-`%freeze`. Implicit and signed elaboration settings must agree on entry.
+After that prefix, the checker can also move an unchanged chain or
+diamond of imports. For example, if an edit before `Base` shifts its
+addresses, both of its unchanged clients can move, followed by their
+common importer. Each direct dependency must belong to the prefix or
+have moved successfully in this revision. Checking a dependency afresh
+breaks this chain even when its exported names and types stay the same.
 
-The [kernel](src/core/relocate.rs) keeps references into the shared
-prefix, translates local syntax and binder addresses, and interns
-integers by value in the new pool. It charges the original checking
-cost. If any address falls outside those two regions, or the remaining
-allowance is at or below that cost, the checker takes the ordinary
-checking path. Editor revisions retain discovery costs. Standalone
-replay excludes temporary search projections.
+Both revisions must contain only ordinary declarations and `%check`
+after the headers from the end of the prefix through the file being
+moved. A directive like `%freeze` can affect a family even outside
+the direct imports. Implicit and signed elaboration settings must agree
+on entry. The current header always determines visibility and open-name
+conflicts.
+
+The [kernel](src/core/relocate.rs) keeps addresses in the shared prefix,
+rebases local addresses and interns integers by value. For each completed
+move it records the old and new ranges of syntax nodes and binder names.
+A reference through an imported definition can use those ranges even
+when the underlying name is private. Only the verifier builds these maps.
+They live for one revision and use space linear in the number of files.
+
+An unmapped reference cancels the move. The checker charges the original
+checking cost and takes the ordinary path if the remaining allowance is
+at or below that cost. Editor revisions retain discovery costs.
+Standalone replay excludes temporary search projections.
 
 A failed edit leaves the old revision intact. A change to a private
 definition can invalidate a graph even when the public type and the

@@ -21,6 +21,7 @@ pub mod modes;
 mod nbe;
 #[path = "relocate.rs"]
 mod relocate;
+pub(crate) use relocate::Relocation;
 #[path = "worlds.rs"]
 mod worlds;
 use crate::number::{Pool, Word};

@@ -10,13 +10,31 @@ namespace No.Revision.Relocation
 abbrev Sizes := Nat → Nat
 abbrev Address := Nat × Nat
 
+-- A catalog entry supplies logical references. Only declarations of the
+-- unchanged prefix have absolute addresses. Another stable module is
+-- named by owner and offset, independently of traversal order.
 inductive Ref where
   | external (atSlot : Address)
   | offset (atSlot : Address)
+  | prior (owner : Id) (atSlot : Address)
 
-def emit (start count : Sizes) : Ref → Option Address
-  | .external (k,i) => if i < start k then some (k,i) else none
-  | .offset (k,i) => if i < count k then some (k,start k + i) else none
+structure Span where
+  owner : Id
+  old : Sizes
+  dest : Sizes
+  count : Sizes
+
+def Span.point (m : Span) (target : Bool) := if target then m.dest else m.old
+
+def emit (shared base count : Sizes) (spans : List Span) (target : Bool) :
+    Ref → Option Address
+  | .external (k,i) => if i < shared k then some (k,i) else none
+  | .offset (k,i) => if i < count k then some (k,base k + i) else none
+  | .prior owner (k,i) => do
+    let m ← spans.find? (·.owner == owner)
+    let j := m.point target k + i
+    guard (i < m.count k ∧ shared k ≤ j ∧ j < base k)
+    return (k,j)
 
 -- Addresses in the changed gap never denote a stable global or a
 -- local definition of this segment. An upper endpoint is exclusive.
@@ -28,17 +46,80 @@ def shift (shared old count next : Sizes) (a : Address) : Option Address :=
 
 def start (shared gap : Sizes) : Sizes := fun i => shared i + gap i
 
-theorem shift_exact {shared left right count r a b}
-    (issued : emit (start shared left) count r = some a)
-    (moved : shift shared (start shared left) count (start shared right) a = some b) :
-    emit (start shared right) count r = some b := by
+-- The old traversal may have placed a branch after this file. Only
+-- references strictly before the old segment can use a committed span.
+def transfer (spans : List Span) (shared old count next : Sizes) (a : Address) :
+    Option Address :=
+  let (k,i) := a
+  if shared k ≤ i ∧ i < old k then do
+    let m ← spans.find? fun s => decide (s.old k ≤ i ∧ i < s.old k + s.count k)
+    return (k,m.dest k + (i - m.old k))
+  else shift shared old count next a
+
+-- Checked files have disjoint old ranges. Successful copies append
+-- wholly before the current frontier, with a separate bound per arena.
+structure Placed (shared frontier : Sizes) (spans : List Span) : Prop where
+  sources : ∀ m ∈ spans, ∀ n ∈ spans, ∀ k,
+    m = n ∨ m.old k + m.count k ≤ n.old k ∨ n.old k + n.count k ≤ m.old k
+  bounds : ∀ m ∈ spans, ∀ k,
+    shared k ≤ m.dest k ∧ m.dest k + m.count k ≤ frontier k
+  targets : ∀ m ∈ spans, ∀ n ∈ spans, ∀ k,
+    m = n ∨ m.dest k + m.count k ≤ n.dest k ∨ n.dest k + n.count k ≤ m.dest k
+
+-- The old file can precede or follow an earlier copy. Its destination
+-- always follows every previously committed segment.
+theorem Placed.commit {shared gap spans}
+    (ready : Placed shared (start shared gap) spans) (m : Span)
+    (fresh : ∀ n ∈ spans, ∀ k,
+      m.old k + m.count k ≤ n.old k ∨ n.old k + n.count k ≤ m.old k)
+    (after : ∀ k, start shared gap k ≤ m.dest k) :
+    Placed shared (start m.dest m.count) (m :: spans) := by
+  constructor
+  · intro x ix y iy k
+    rcases List.mem_cons.mp ix with rfl|hx <;> rcases List.mem_cons.mp iy with rfl|hy
+    · exact .inl rfl
+    · exact .inr (fresh _ hy k)
+    · exact .inr (or_comm.mp (fresh _ hx k))
+    · exact ready.sources _ hx _ hy k
+  · intro x hx k
+    have endAt := after k
+    rcases List.mem_cons.mp hx with rfl|hx
+    · simp [start] at *; omega
+    · have before := ready.bounds _ hx k
+      unfold start; omega
+  · intro x ix y iy k
+    rcases List.mem_cons.mp ix with rfl|hx <;> rcases List.mem_cons.mp iy with rfl|hy
+    · exact .inl rfl
+    · exact .inr (.inr (Nat.le_trans (ready.bounds _ hy k).2 (after k)))
+    · exact .inr (.inl (Nat.le_trans (ready.bounds _ hx k).2 (after k)))
+    · exact ready.targets _ hx _ hy k
+
+theorem shift_exact {shared left right count r a b spans}
+    (fit : Placed shared (start shared right) spans)
+    (issued : emit shared (start shared left) count spans false r = some a)
+    (moved : transfer spans shared (start shared left) count (start shared right) a = some b) :
+    emit shared (start shared right) count spans true r = some b := by
   cases r with
   | external x | offset x =>
     obtain ⟨k,i⟩ := x
     simp [emit,start] at issued
     obtain ⟨bound,rfl⟩ := issued
-    simp [emit,shift,start] at moved ⊢
+    simp [emit,transfer,shift,start] at moved ⊢
     split at moved <;> simp_all <;> grind
+  | prior owner x =>
+    obtain ⟨k,i⟩ := x
+    simp [emit,Span.point,guard,Option.bind_eq_some_iff] at issued
+    obtain ⟨m,found,⟨inside,low,high⟩,rfl⟩ := issued
+    simp [transfer,low,high,Option.bind_eq_some_iff] at moved
+    obtain ⟨n,hit,rfl⟩ := moved
+    have mem := List.mem_of_find?_eq_some found
+    have same := fit.sources m mem n (List.mem_of_find?_eq_some hit) k
+    have here := List.find?_some hit
+    simp at here
+    obtain rfl : m = n := by rcases same with eq|l|r <;> first | assumption | omega
+    obtain ⟨lo,hi⟩ := fit.bounds m mem k
+    simp [emit,found,Span.point,guard,inside,show shared k ≤ m.dest k+i by omega,
+      show m.dest k+i < start shared right k by omega]
 
 theorem shift_injective {shared left right count a b y}
     (x : shift shared (start shared left) count (start shared right) a = some y)
@@ -54,11 +135,54 @@ theorem shift_injective {shared left right count a b y}
     subst k
     congr 1 <;> omega
 
-private theorem all_refs {shared left right count xs old moved}
-    (written : List.mapM (emit (start shared left) count) xs = some old)
-    (copied : List.mapM (shift shared (start shared left) count (start shared right)) old =
+private theorem region {shared left right count k i j v spans}
+    (fit : Placed shared (start shared right) spans)
+    (hit : transfer spans shared (start shared left) count (start shared right) (k,i) =
+      some (j,v)) :
+    j = k ∧ ((v < shared k ∧ i = v) ∨
+      (start shared right k ≤ v ∧ i = start shared left k + (v - start shared right k)) ∨
+      (shared k ≤ v ∧ v < start shared right k ∧
+        ∃ m ∈ spans, m.dest k ≤ v ∧ v < m.dest k + m.count k ∧
+          i = m.old k + (v - m.dest k))) := by
+  simp only [transfer] at hit
+  split at hit
+  · obtain ⟨m,found,eq⟩ := Option.bind_eq_some_iff.mp hit
+    cases eq
+    have mem := List.mem_of_find?_eq_some found
+    have bounds := fit.bounds _ mem k
+    have here := List.find?_some found
+    simp at here
+    refine ⟨rfl,.inr (.inr ⟨by omega,by omega,m,mem,?_⟩)⟩
+    omega
+  · simp only [shift] at hit
+    split at hit
+    · cases hit; exact ⟨rfl,.inl ⟨by assumption,rfl⟩⟩
+    · split at hit
+      · cases hit; exact ⟨rfl,.inr (.inl ⟨by omega, by omega⟩)⟩
+      · contradiction
+
+theorem transfer_injective {shared left right count a b y spans}
+    (fit : Placed shared (start shared right) spans)
+    (x : transfer spans shared (start shared left) count (start shared right) a = some y)
+    (z : transfer spans shared (start shared left) count (start shared right) b = some y) :
+    a = b := by
+  obtain ⟨k,i⟩ := a
+  obtain ⟨l,j⟩ := b
+  obtain ⟨h,v⟩ := y
+  obtain ⟨rfl,first⟩ := region fit x
+  obtain ⟨rfl,second⟩ := region fit z
+  congr 1
+  rcases first with early|localHit|⟨lo,hi,m,mem,inside⟩ <;>
+    rcases second with early'|localHit'|⟨lo',hi',n,mem',inside'⟩ <;>
+      try unfold start at * <;> omega
+  rcases fit.targets _ mem _ mem' h with rfl|before|after <;> omega
+
+private theorem all_refs {shared left right count xs old moved spans}
+    (fit : Placed shared (start shared right) spans)
+    (written : List.mapM (emit shared (start shared left) count spans false) xs = some old)
+    (copied : List.mapM (transfer spans shared (start shared left) count (start shared right)) old =
       some moved) :
-    List.mapM (emit (start shared right) count) xs = some moved := by
+    List.mapM (emit shared (start shared right) count spans true) xs = some moved := by
   induction xs generalizing old moved with
   | nil => cases written; exact copied
   | cons x xs ih =>
@@ -66,7 +190,7 @@ private theorem all_refs {shared left right count xs old moved}
     obtain ⟨i,j,issued,tail,rest,rfl⟩ := written
     simp [List.mapM_cons,Option.bind_eq_some_iff] at copied
     obtain ⟨k,l,first,ys,done,rfl⟩ := copied
-    simp [List.mapM_cons,shift_exact issued first,ih rest done]
+    simp [List.mapM_cons,shift_exact fit issued first,ih rest done]
 
 structure Public (α : Type) where
   names : List Id
@@ -145,32 +269,38 @@ private def mapRefs (s : Segment δ ρ) (f : ρ → Option Address) :
     Option (Segment δ Address) := do
   return ⟨s.count,s.code,← s.refs.mapM f,s.names,s.plain⟩
 
+-- The common semantic catalog includes the prefix and successfully
+-- relocated modules. The sizes still describe only the physical prefix.
+-- The span list is an internal correspondence between the two layouts.
 def assemble (compile : Compile α δ) (common : Catalog α) (sizes : Sizes)
-    (here : Boundary α) (f : File) : Option (Receipt δ) := do
+    (here : Boundary α) (f : File) (spans : List Span := []) (target : Bool := false) :
+    Option (Receipt δ) := do
   let catalog := common ++ here.siblings
   let p ← build compile catalog here.flags f
   guard (p.ticks ≤ here.left ∧ available catalog f.1 p.segment.names)
-  return ⟨← mapRefs p.segment (emit (start sizes here.extra) p.segment.count),
+  return ⟨← mapRefs p.segment (emit sizes (start sizes here.extra) p.segment.count spans target),
     here.left - p.ticks⟩
 
 -- A tight budget falls back to the actual checker at its own limit.
 def reuse (common : Catalog α) (sizes : Sizes) (old next : Boundary α)
-    (original candidate : File) (cached : Receipt δ) : Option (Receipt δ) := do
+    (original candidate : File) (cached : Receipt δ) (spans : List Span := []) :
+    Option (Receipt δ) := do
   guard (original = candidate ∧ cached.segment.plain ∧ old.flags = next.flags)
   guard (old.siblings.all (·.2.plain) ∧ next.siblings.all (·.2.plain))
   guard (original.2.header.imports.all (fun i => (common.lookup i).isSome))
   guard (available (common ++ next.siblings) candidate.1 cached.segment.names)
   let cost := old.left - cached.left
   guard (cached.left ≤ old.left ∧ cost < next.left)
-  let move := shift sizes (start sizes old.extra) cached.segment.count (start sizes next.extra)
+  let move := transfer spans sizes (start sizes old.extra) cached.segment.count (start sizes next.extra)
   return ⟨← mapRefs cached.segment move,next.left-cost⟩
 
 variable {compile : Compile α δ} {common : Catalog α} {sizes : Sizes}
-  {old next : Boundary α} {original candidate : File} {saved moved : Receipt δ}
+  {old next : Boundary α} {original candidate : File} {saved moved : Receipt δ} {spans : List Span}
 
-theorem reuse_exact (before : assemble compile common sizes old original = some saved)
-    (checked : reuse common sizes old next original candidate saved = some moved) :
-    assemble compile common sizes next candidate = some moved := by
+theorem reuse_exact (before : assemble compile common sizes old original spans false = some saved)
+    (fit : Placed sizes (start sizes next.extra) spans)
+    (checked : reuse common sizes old next original candidate saved spans = some moved) :
+    assemble compile common sizes next candidate spans true = some moved := by
   simp [assemble,mapRefs,guard,Option.bind_eq_some_iff] at before
   obtain ⟨plan,accepted,⟨enough,_⟩,_,⟨raw,wrote,rfl⟩,rfl⟩ := before
   simp [reuse,mapRefs,guard,List.all_eq_true,Option.bind_eq_some_iff] at checked
@@ -178,28 +308,47 @@ theorem reuse_exact (before : assemble compile common sizes old original = some 
   have direct : ∀ i ∈ original.2.header.imports, (common.lookup i).isSome = true := by
     simpa using known
   have now := (build_stable compile common old next _ direct flags).symm.trans accepted
-  have good := all_refs wrote copy
+  have good := all_refs fit wrote copy
   have paid : old.left - (old.left - plan.ticks) = plan.ticks := by omega
   rw [paid] at cost
   simp [assemble,mapRefs,guard,now,good,free,paid,Nat.le_of_lt cost]
 
+#print axioms Placed.commit
+#print axioms transfer_injective
 #print axioms shift_exact
 #print axioms shift_injective
 #print axioms reuse_exact
 -- If a guard fails, the cold operation sees the untouched destination.
 def revise (compile : Compile α δ) (common : Catalog α) (sizes : Sizes)
-    (old next : Boundary α) (original candidate : File) (cached : Receipt δ) :=
-  match reuse common sizes old next original candidate cached with
+    (old next : Boundary α) (original candidate : File) (cached : Receipt δ) (spans : List Span := []) :=
+  match reuse common sizes old next original candidate cached spans with
   | some answer => some answer
-  | none => assemble compile common sizes next candidate
+  | none => assemble compile common sizes next candidate spans true
 
-theorem revise_eq (before : assemble compile common sizes old original = some saved)
-    (next candidate) :
-    revise compile common sizes old next original candidate saved =
-      assemble compile common sizes next candidate := by
+-- A changed or freshly checked dependency forces a cold check even
+-- when every raw address in the saved receipt happens to translate.
+-- No correctness assumption on that receipt is needed in this case.
+theorem recheck_dependency {dep} (used : dep ∈ original.2.header.imports)
+    (missing : common.lookup dep = none) :
+    revise compile common sizes old next original candidate saved spans =
+      assemble compile common sizes next candidate spans true := by
+  have absent : original.2.header.imports.all (fun i => (common.lookup i).isSome) = false := by
+    apply Bool.eq_false_iff.mpr
+    intro ok
+    have found := List.all_eq_true.mp ok dep used
+    simp [missing] at found
   unfold revise
   split
-  · exact (reuse_exact before (by assumption)).symm
+  · next hit => simp [reuse,absent,guard,Option.bind_eq_some_iff] at hit
+  · rfl
+
+theorem revise_eq (before : assemble compile common sizes old original spans false = some saved)
+    (next candidate) (fit : Placed sizes (start sizes next.extra) spans) :
+    revise compile common sizes old next original candidate saved spans =
+      assemble compile common sizes next candidate spans true := by
+  unfold revise
+  split
+  · exact (reuse_exact before fit (by assumption)).symm
   · rfl
 
 -- The address map commutes with reading any immutable payload, in
@@ -225,6 +374,7 @@ theorem read_shift {stable left right cells : Arenas α} {i j}
       simp
     · contradiction
 
+#print axioms recheck_dependency
 #print axioms revise_eq
 #print axioms read_shift
 
@@ -249,5 +399,23 @@ theorem read_shift {stable left right cells : Arenas α} {i j}
     !eligible next gap && !eligible next after && !eligible conflict saved &&
     !eligible barrier saved && !eligible {next with left := 12} saved &&
     (revise compile [] parent old {next with left := 12} file file saved).isSome
+
+-- Swapped owners, with a gap before them. Matching addresses alone
+-- cannot promote an unverified dependency to the stable catalog.
+#guard Id.run do
+  let atN := fun (n : Nat) (_ : Nat) => n
+  let old : Boundary Unit := ⟨[],atN 7,⟨false,false,[]⟩,20⟩
+  let next := {old with extra := atN 9}
+  let spans : List Span := [⟨1,atN 3,atN 8,atN 2⟩,⟨2,atN 6,atN 4,atN 2⟩]
+  let stable : Catalog Unit := [(1,⟨[3],(),true⟩),(2,⟨[5],(),true⟩)]
+  let file : File := (4,⟨7,⟨[1,2],[2]⟩⟩)
+  let compile : Compile Unit Nat := fun _ _ _ _ => some
+    ⟨⟨atN 2,7,[.prior 1 (0,1),.prior 2 (1,0),.offset (1,1)],[6],true⟩,4⟩
+  let some saved := assemble compile stable (atN 2) old file spans | return false
+  let some moved := reuse stable (atN 2) old next file file saved spans | return false
+  let hole := {saved with segment := {saved.segment with refs := [(0,5)]}}
+  return moved.segment.refs == [(0,9),(1,4),(1,12)] &&
+    (reuse stable.tail (atN 2) old next file file saved spans).isNone &&
+    (reuse stable (atN 2) old next file file hole spans).isNone
 
 end No.Revision.Relocation

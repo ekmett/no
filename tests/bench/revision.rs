@@ -162,6 +162,16 @@ pub(super) fn cases() {
         add_case(false, budget, &[2], &[], &[b]); // missing dependency
         add_case(false, budget, &[2, 3], &[2, 3], &[a, b, c]);
     }
+    // A diamond after the changed file. Reversing the roots swaps
+    // the two middle segments while the join keeps its own header.
+    let join = unit(4, &[2, 3], &[2], [3, 0, 2, 1]);
+    let small = unit(5, &[], &[], [0, 0, 0, 7]);
+    let large = unit(5, &[], &[], [1, 0, 7, 8]);
+    let limit = literal + 4 * add;
+    for budget in [limit + 1, limit, limit - 1] {
+        add_case(true, budget, &[5, 3, 4], &[], &[small, a, b, c, join]);
+        add_case(false, budget, &[5, 2, 4], &[4], &[large, a, b, c, join]);
+    }
     let mut old: Option<CheckedImports<'_>> = None;
     for (reset, budget, resolved) in &versions {
         if *reset {

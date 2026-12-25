@@ -3,7 +3,7 @@
 //! Certificates supply terms only, never paths, dependencies or imports.
 use super::{ident, Id, Kernel, Parser, Scope, Token};
 use crate::frontend::Program;
-use crate::lf::{Interrupt, Mark};
+use crate::lf::{Interrupt, Mark, Relocation};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -67,12 +67,14 @@ struct Interface {
 pub(super) struct History(Vec<Arc<Interface>>);
 
 // A changed or reordered sibling can move a module's own addresses.
-// Only the common checked prefix may provide external dependencies.
+// An unchanged dependency is stable after the shared prefix only if
+// it too was relocated successfully. A fresh check breaks the chain.
 // Stop at the first ambient command in either suffix, since it could
 // affect even a file which does not import the changed module.
 struct Siblings<'a> {
     kernel: &'a Kernel,
-    shared: Mark,
+    moved: Relocation,
+    stable: HashSet<&'a str>,
     files: HashMap<&'a str, &'a Interface>,
 }
 
@@ -106,18 +108,12 @@ impl History {
             let files = self.0[n..]
                 .iter()
                 .take_while(|m| m.plain)
-                .filter(|m| {
-                    m.file
-                        .header
-                        .imports
-                        .iter()
-                        .all(|dep| stable.contains(dep.as_str()))
-                })
                 .map(|m| (m.file.name.as_str(), m.as_ref()))
                 .collect();
             start.siblings = Some(Siblings {
                 kernel,
-                shared: mark,
+                moved: Relocation::new(mark),
+                stable,
                 files,
             });
         }
@@ -289,18 +285,28 @@ impl Modules {
             // Rebind using the current header even when only the checked
             // arena segment is needed. No discovery program is reusable.
             let scope = bind(&file.header, &checked, k)?;
-            let relocated = siblings.as_ref().and_then(|old| {
-                let prior = old.files.get(name.as_str())?;
-                if prior.file != *file {
+            let relocated = siblings.as_mut().and_then(|old| {
+                let prior = *old.files.get(name.as_str())?;
+                // Only the current direct imports and opens grant visibility.
+                // An old checked body can refer through them to a private
+                // dependency. Its addresses are stable by the same test.
+                if prior.file != *file
+                    || !file
+                        .header
+                        .imports
+                        .iter()
+                        .all(|dep| old.stable.contains(dep.as_str()))
+                {
                     return None;
                 }
                 let objects = k.relocate(
                     old.kernel,
-                    old.shared,
+                    &mut old.moved,
                     prior.before,
                     prior.after,
-                    &prior.objects,
+                    prior.objects.iter().copied(),
                 )?;
+                old.stable.insert(prior.file.name.as_str());
                 Some((prior.names.clone(), objects))
             });
             let (names, objects, plain, program) = if let Some((names, objects)) = relocated {
@@ -611,12 +617,127 @@ mod tests {
     }
 
     #[test]
+    fn moved_diamond_tracks_private_bodies_and_current_scope() {
+        let header = "%import Noise. %import Other.";
+        let main = |first| {
+            format!("{header} %import {first}. %import Join. %open Join. %synth goal : family 4.")
+        };
+        let before = main("Right");
+        let after = main("Left");
+        let files = |main: &str, noise: &str, n: usize| {
+            Modules::resolve("Main", main, |name| {
+                Ok(match name {
+                    "Noise" => noise.to_owned(),
+                    "Other" => "n = 99. witness = 0.".into(),
+                    "Probe" => "%import Join. denied = Other::n.".into(),
+                    "Base" => format!("n = {n}. keep : pi (0 a : type) (1 x : a). a = a x => x."),
+                    "Left" => "%import Base. pick = Base::keep.".into(),
+                    "Right" => "%import Base. %open Base. value = add n 1.".into(),
+                    "Join" => "%import Left. %import Right. %open Left.
+                    result = pick nat Right::value. family : nat -> type. witness : family result."
+                        .into(),
+                    _ => unreachable!(),
+                })
+            })
+            .unwrap()
+        };
+        let changed = "identity : nat -> nat = x => x. n = identity 1.";
+        let old = files(&before, "n = 1.", 3);
+        let now = files(&after, changed, 3);
+        let initial = old.checked(100_000).unwrap();
+        let warm = initial.recheck(&now).unwrap();
+        let fresh = now.checked(100_000).unwrap();
+        let names = |c: &CheckedImports<'_>, name: &str| {
+            c.history
+                .0
+                .iter()
+                .find(|m| m.file.name == name)
+                .unwrap()
+                .names
+                .clone()
+        };
+        for file in ["Other", "Base", "Left", "Right", "Join"] {
+            assert!(
+                Arc::ptr_eq(&names(&initial, file), &names(&warm, file)),
+                "{file}"
+            );
+        }
+        let graph = fresh
+            .clone()
+            .compile_proof(&after, "goal = witness.")
+            .unwrap();
+        assert_eq!(
+            warm.clone()
+                .compile_proof(&after, "goal = Join::witness.")
+                .unwrap(),
+            graph
+        );
+        assert_eq!(warm.clone().replay(&after, &graph), Ok(1));
+        for (entry, reason) in [
+            (
+                after.replace("%open Join.", "%open Other. %open Join."),
+                "ambiguous open",
+            ),
+            (
+                after.replace("family 4", "family Base::n"),
+                "unknown LF name Base::n",
+            ),
+            (after.replace("family 4", "family n"), "unknown LF name n"),
+            // Other has a committed interval, but Probe never imported it.
+            (
+                format!("{header} %import Probe."),
+                "unknown LF name Other::n",
+            ),
+        ] {
+            let invalid = files(&entry, changed, 3);
+            let check = |run: Result<CheckedImports<'_>, String>| {
+                run.and_then(|c| c.replay(&entry, &graph))
+            };
+            let cold = check(invalid.checked(100_000)).unwrap_err();
+            assert!(cold.contains(reason), "{cold}");
+            assert_eq!(check(initial.recheck(&invalid)).unwrap_err(), cold);
+        }
+        let editor = |m: &Modules, main: &str, prev: Option<&super::super::Prefix>| {
+            let mut p = discovery(main);
+            let checked =
+                super::super::Prefix::prepare_after(&mut p, m, &Interrupt::default(), prev)
+                    .unwrap();
+            (p.objects, checked)
+        };
+        let (_, previous) = editor(&old, &before, None);
+        let (objects, moved) = editor(&now, &after, Some(&previous));
+        assert!(!objects.is_empty());
+        assert_eq!(objects, editor(&now, &after, None).0);
+        assert!(Arc::ptr_eq(
+            &moved.history.0.last().unwrap().names,
+            &previous.history.0.last().unwrap().names
+        ));
+        // Same exported names and types. A private value used by both
+        // branches changed. The old graph no longer proves family 4.
+        let bad = files(&after, changed, 9);
+        let updated = warm.recheck(&bad).unwrap();
+        for file in ["Base", "Left", "Right", "Join"] {
+            assert!(
+                !Arc::ptr_eq(&names(&warm, file), &names(&updated, file)),
+                "{file}"
+            );
+        }
+        let rejection = bad
+            .checked(100_000)
+            .unwrap()
+            .replay(&after, &graph)
+            .unwrap_err();
+        assert_eq!(updated.replay(&after, &graph), Err(rejection));
+        assert_eq!(warm.replay(&after, &graph), Ok(1));
+    }
+
+    #[test]
     fn sibling_changes_can_restrict_a_family_without_being_imported() {
         let source = "%import Guard. %import More. %open More. %synth use : nat.";
         let load = |guard: &str| {
             Modules::resolve("Main", source, |m| {
                 Ok(match m {
-                    "Base" => "p : nat -> type.".into(),
+                    "Base" => "p : nat -> type. q : nat -> type.".into(),
                     "Guard" => format!("%import Base. {guard}"),
                     "More" => "%import Base. extra : Base::p 3. answer = 4.".into(),
                     _ => unreachable!(),
@@ -630,6 +751,19 @@ mod tests {
         let failure = frozen.checked(10_000).err().unwrap();
         assert!(failure.contains("frozen"));
         assert_eq!(initial.recheck(&frozen).err().unwrap(), failure);
+        // Even a successful directive on an unrelated family closes
+        // the relocation window, whether added or removed.
+        let other = load("%freeze Base::q.");
+        let forward = initial.recheck(&other).unwrap();
+        let back = forward.recheck(&plain).unwrap();
+        assert!(!Arc::ptr_eq(
+            &initial.history.0[2].names,
+            &forward.history.0[2].names
+        ));
+        assert!(!Arc::ptr_eq(
+            &forward.history.0[2].names,
+            &back.history.0[2].names
+        ));
         assert_eq!(initial.replay(source, "use = answer."), Ok(1));
     }
 

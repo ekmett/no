@@ -951,12 +951,23 @@ the last good state. The entry scope is rebound on every attempt.
 [ModuleRelocation.lean](ModuleRelocation.lean) treats moving a checked
 segment past unrelated siblings separately. Its compiler can observe
 the file, direct imported meanings, scope and ambient controls.
-It emits immutable payloads and references to earlier arenas or local
-offsets. A reference into the changed gap prevents reuse. Under this
-interface `revise_eq` proves that moving the addresses or taking the
-fallback gives the fresh segment and remaining fuel. The correspondence
-of the Rust LF checker to this restricted interface, including the
-classification of plain declarations, remains open.
+It emits immutable payloads, shared prefix addresses and offsets in
+the current or a previously moved module. The common semantic catalog
+contains only stable modules. It can include a private dependency
+through either arm of a diamond. Only direct imports participate in
+the current scope.
+
+`Placed.commit` extends the address correspondence with a disjoint old
+segment at a fresh destination. `transfer_injective` separates all
+successfully translated addresses, including reordered segments.
+`recheck_dependency` forces fresh checking if any direct dependency
+is missing from the stable catalog, regardless of the saved addresses.
+Under this interface `revise_eq` proves that a successful copy or
+fallback yields the fresh segment and remaining fuel. The proof
+assumes matching meanings in the stable catalog and verified segment
+boundaries. The correspondence of Rust LF checking to this restricted
+interface, including the classification of plain declarations, remains
+open.
 
 [RevisionCases.lean](RevisionCases.lean) compares ordered module identities,
 natural definitions, visibility, prefix lengths, fuel and rejected edits
