@@ -534,6 +534,39 @@ with tempfile.TemporaryDirectory() as tmp:
     plan_for(methods.replace("(w h", "(1 h"))
     reject_graph(graph.replace("\npi w ", "\npi 1 "))
 
+    # Identical premises share one search. Each occurrence still
+    # chooses its own operator, method and subject independently.
+    def method_plan(n):
+        names = " ".join(f"x{i}" for i in range(n))
+        plan_for(data + "out : nat -> type. join : pi (0 n : nat). " + "q n -o " * n +
+                 f"out n. %synth use : pi (0 n : nat) (1 {names} : box n) "
+                 "(w h : a -o q 3). out n.")
+        return f"n {names} h => join n"
+
+    def method_call(i, choice):
+        op = ("box_caseDep", "box_ind")[choice // 2]
+        handler = ("h", "(y => h y)")[choice % 2]
+        return f"({op} (j b => q j) {{n}} x{i} {handler})"
+
+    start = method_plan(2)
+    records = {}
+    for order in permutations(range(2)):
+        for choices in product(range(4), repeat=2):
+            args = " ".join(map(method_call, order, choices))
+            records[order, choices] = encode(f"{start} {args}")[1]
+    assert len(set(records.values())) == len(records) == 32
+    # Keep both method choices. Stealing the other subject duplicates
+    # one real address and drops the other.
+    first, second = (records[order, (0, 0)].split() for order in permutations(range(2)))
+    refute(" ".join(splice_reads(first, second)) + "\n")
+
+    # Re-solving every child independently exhausts the search budget
+    # on this family even though there is only one premise type.
+    n = 96
+    start = method_plan(n)
+    args = " ".join(method_call(n-i-1, i % 4) for i in range(n))
+    encode(f"{start} {args}")
+
     # Exchange works on grade and type together. Both heads spend
     # the same sole address. Swapping the grades loses that witness.
     mixed = (families + "c : p 3. f : p 3 -> p 3 -o q 0. g : p 3 -o p 3 -> q 0. "

@@ -338,6 +338,25 @@ theorem prepend_iff (labels : List Label) {s : Scope} {a : Port} {ds e es js} {x
     refine ⟨l.append r,nd,lf++rt,fst.append snd,?_⟩
     simp only [prepend,consInput,← l.length_eq,List.take_left,List.drop_left,← fst.length_eq]
 
+-- Two uses of the same row may select different addresses and
+-- different internal choices. The only joint address condition is
+-- disjointness, including the rest of the application.
+theorem repeated_iff (labels : List Label) {s : Scope} {a : Port} {ds e f es js}
+    {x : Route s a.ty} {tail : Inputs s ds}
+    (ready : Ready s a.ty) (free : a.grade = .many → x.demand = []) :
+    (prepend labels ready x free (prepend labels ready x free tail).toRow).toRow.Captures
+        ((a,e)::(a,f)::es) js ↔
+      js.Nodup ∧ ∃ us vs ws, js = us ++ (vs ++ ws) ∧
+        x.Captures e us ∧ x.Captures f vs ∧ tail.Captures es ws := by
+  rw [prepend_iff]
+  constructor
+  · rintro ⟨nd,us,xs,rfl,left,right⟩
+    obtain ⟨_,vs,ws,rfl,mid,last⟩ := (prepend_iff labels ready free).mp right
+    exact ⟨nd,us,vs,ws,rfl,left,mid,last⟩
+  · rintro ⟨nd,us,vs,ws,rfl,left,mid,last⟩
+    exact ⟨nd,us,vs++ws,rfl,left,(prepend_iff labels ready free).mpr
+      ⟨nd.sublist (List.sublist_append_right _ _),vs,ws,rfl,mid,last⟩⟩
+
 private def key (d : Head) := tag d.id d.steps
 
 private def beginsMotive : List Step → Bool
@@ -483,6 +502,7 @@ def variables (s : Scope) (a : Ty) (ids : List Nat) : Option (Formed s a) :=
 #print axioms appendInputs
 #print axioms reusable_iff
 #print axioms prepend_iff
+#print axioms repeated_iff
 #print axioms ranks_iff
 #print axioms projected_head
 #print axioms invoke

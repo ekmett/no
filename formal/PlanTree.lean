@@ -309,6 +309,32 @@ private def indexVar (s : Scope) (i : Nat) (inside : i < s.indices)
     simp only [e,Proof.flow,Ix.flow,allowed]
     exact .skip⟩,[Telescope.stamp e],by intros; exact List.mem_cons_self⟩
 
+-- Recover the entire graded telescope from one immutable result
+-- per distinct port. Every occurrence of a port sees the same table.
+def expand {α : Type} (key : α → Port) (solved : List α) (ds : List Port) :=
+  ds.mapM fun d => solved.find? fun x => key x == d
+
+theorem expanded {α : Type} {key : α → Port} {solved xs : List α} {ds}
+    (ok : expand key solved ds = some xs) :
+    xs.map key = ds ∧ xs ⊆ solved ∧ ∀ x ∈ xs, ∀ y ∈ xs, key x = key y → x = y := by
+  have spec : xs.map key = ds ∧
+      ∀ x ∈ xs, solved.find? (fun y => key y == key x) = some x := by
+    induction ds generalizing xs with
+    | nil => cases ok; simp
+    | cons d ds ih =>
+      simp [expand,List.mapM_cons,Option.bind_eq_some_iff] at ok
+      obtain ⟨x,found,ys,rest,rfl⟩ := ok
+      have same : key x = d := by simpa using List.find?_some found
+      obtain ⟨rfl,all⟩ := ih rest
+      simp [same,found]
+      exact all
+  obtain ⟨eq,pick⟩ := spec
+  refine ⟨eq,fun _ h => List.mem_of_find?_eq_some (pick _ h),?_⟩
+  intro x hx y hy same
+  have first := pick x hx
+  rw [same,pick y hy] at first
+  exact (Option.some.inj first).symm
+
 private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List Heads)
     (solve : Inventory → Bool → ∀ a, Work (Offers s a × Nat)) (full : Bool) : Work (Offers s goal × Nat) := do
   -- Split the natural class only at levels that a selected head
@@ -333,21 +359,27 @@ private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List
     let used := counts inv.labels (head.levels.map Label.index)
     unless within used inv.limit do continue
     let residual := inv.reserve head.levels
-    let only := full && (Port.demand head.inputs).length == 1
-    let mut children : List (Child s) := []
-    for a in head.inputs do
+    let exhaust := full && (Port.demand head.inputs).length == 1
+    -- The scope, residual resources and recursion path are fixed for
+    -- this head. Share only the search result, before choosing a row
+    -- or assigning addresses. Only a sole linear occurrence can be
+    -- required to exhaust the entire residual.
+    let mut solved : List (Child s) := []
+    for a in head.inputs.eraseDups do
       if ready : Ready s a.ty then
         let (xs,h) ← if a.grade = .many then
             -- This independent closed search can be unsupported
             -- without excluding another head. Its work stays spent.
             solve (inv.closed s) true a.ty <|> pure ({},1)
-          else solve residual only a.ty
+          else solve residual exhaust a.ty
         let lo := xs.keys.foldl (List.zipWith min) inv.limit
         let hi := xs.keys.foldl (List.zipWith max) inv.zero
-        children := ⟨a,ready,xs,h,lo,hi⟩::children
+        solved := ⟨a,ready,xs,h,lo,hi⟩::solved
       else failure
-    if children.any (·.offers.isEmpty) then continue
-    let some group ← schedule residual children.reverse full | continue
+    if solved.any (·.offers.isEmpty) then continue
+    spend head.inputs.length
+    let some children := expand Child.domain solved head.inputs | failure
+    let some group ← schedule residual children full | continue
     let orders ← reorder head group.domains
     let h : Heads := ⟨head.levels,group.domains,head.terms.reverse,orders⟩
     if ok : accepted s goal h then
@@ -752,6 +784,7 @@ theorem unique {source left right xs ys} (p : Program h)
   · rintro rfl
     rw [Option.some.inj (first.symm.trans second)]
 
+#print axioms expanded
 #print axioms complete
 #print axioms Program.case_slot
 #print axioms Program.projection_slot

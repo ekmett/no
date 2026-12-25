@@ -1079,6 +1079,13 @@ demand. Application replay constructs the corresponding
 have the same type. The [binder laws](PlanBinding.lean) preserve
 their distinct lexical positions without allocating a linear address.
 
+Within one application, identical graded premises under the same
+remaining resources share a single table of candidate proofs.
+[`expanded`](PlanTree.lean) recovers the entire ordered list,
+including multiplicities. [`repeated_iff`](PlanApplication.lean)
+proves that even two uses of the same row select independent proofs
+and address lists. Their combined list must have no repetitions.
+
 Several declarations can share a tree of premises when the
 specialized inputs form the same multiset of grade and type pairs.
 `Pattern.Exchange.align_iff` characterizes this test. The first remaining
