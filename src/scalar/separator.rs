@@ -161,16 +161,16 @@ impl<'a> Graph<'a> {
         }
         spend(budget, self.wires.len() + self.factors.len())?;
         let parts = self.partition(cut)?;
-        Ok(self.partitioned(pool, bits, cut, parts))
+        let join = Some(self.join(pool, bits, cut, parts));
+        Ok(Plan {
+            graph: self,
+            pool,
+            bits,
+            join,
+        })
     }
 
-    fn partitioned<'g>(
-        &'g self,
-        pool: &'g mut Pool,
-        bits: usize,
-        cut: Id,
-        parts: Parts,
-    ) -> Plan<'g, 'a> {
+    fn join<'g>(&'g self, pool: &mut Pool, bits: usize, cut: Id, parts: Parts) -> Join<'g, 'a> {
         let (_, factors) = parts.split_last().unwrap();
         let pieces = factors
             .iter()
@@ -178,15 +178,10 @@ impl<'a> Graph<'a> {
             .collect::<Vec<_>>();
         let cache = projection::Cache::new(self, pool, bits, cut, parts);
         let answers = Answers::new(&pieces);
-        Plan {
-            pool,
-            graph: self,
-            bits,
-            join: Some(Join {
-                pieces,
-                cache,
-                answers,
-            }),
+        Join {
+            pieces,
+            cache,
+            answers,
         }
     }
 
@@ -213,15 +208,29 @@ impl<'a> Graph<'a> {
         let mark = pool.mark();
         let choice = cuts::reuse_cut(self, pool, &pinned, cases.len().max(1), budget);
         pool.rewind(mark);
-        match choice? {
-            Some((cut, parts)) => Ok(self.partitioned(pool, bits, cut, parts)),
-            None => Ok(Plan {
-                graph: self,
-                pool,
-                bits,
-                join: None,
-            }),
-        }
+        let join = match choice? {
+            Some(cuts::Candidate { wire, parts, aim }) => {
+                let mut join = self.join(pool, bits, wire, parts);
+                let accepted = match aim {
+                    cuts::Aim::Join => true,
+                    cuts::Aim::Probe(limit) => join.cache.verify_width(pool, limit, budget)?,
+                };
+                if !accepted {
+                    drop(join);
+                    pool.rewind(mark);
+                    None
+                } else {
+                    Some(join)
+                }
+            }
+            None => None,
+        };
+        Ok(Plan {
+            graph: self,
+            pool,
+            bits,
+            join,
+        })
     }
 
     // Use ordinary exhaustive DFS when splitting offers no credible

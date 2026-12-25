@@ -45,6 +45,9 @@ impl Span {
         p.sub(&mut n, self.0);
         n.index_value()?.checked_add(1)
     }
+    fn within(self, p: &mut Pool, limit: usize) -> bool {
+        self.empty(p) || self.width(p).is_some_and(|n| n <= limit)
+    }
     fn mask(self, p: &mut Pool) -> u64 {
         match self.width(p) {
             Some(n) if n < 64 => (u64::MAX >> (64 - n)).rotate_left(p.residue64(self.0)),
@@ -77,6 +80,35 @@ impl Span {
         };
         Self(op.eval(p, self.0, l), op.eval(p, self.1, h))
     }
+}
+
+// Test interval overlap without allocating a cover or visiting any
+// boundary values. No guessed case value contributes an input span.
+pub(super) fn overlap(
+    p: &mut Pool,
+    equations: impl Iterator<Item = Equation>,
+    bounds: &[Option<(Word, Word)>],
+    fuel: &mut usize,
+) -> Result<Option<(Word, usize)>, String> {
+    let mut images = equations.filter_map(|eq| {
+        let [x, y, _] = eq.ports;
+        Some((eq.op, bounds[x]?, bounds[y]?))
+    });
+    let (Some(first), Some(second)) = (images.next(), images.next()) else {
+        return Ok(None);
+    };
+    let image = |p: &mut Pool, (op, (a, b), (u, v))| Span(a, b).image(p, op, Span(u, v));
+    spend(fuel, 1)?;
+    let mut meet = image(p, first);
+    for writer in std::iter::once(second).chain(images) {
+        spend(fuel, 1)?;
+        let span = image(p, writer);
+        meet = meet.meet(p, span);
+        if meet.empty(p) {
+            return Ok(Some((meet.0, 0)));
+        }
+    }
+    Ok(meet.width(p).map(|n| (meet.0, n)))
 }
 
 // Ordered, disjoint runs. Images of ordered runs stay ordered up to a
@@ -963,6 +995,13 @@ impl Split {
     }
 }
 
+struct Analysis {
+    summary: Cover,
+    checked: Vec<Cover>,
+    proposal: Option<(usize, Id, Word, usize, usize)>,
+    work: Work,
+}
+
 // The plan owns the graph, separator and pool borrow for the cache's
 // lifetime. Its initial range and every checked reason use that same pool.
 pub(super) struct Cache<'g, 'a> {
@@ -972,6 +1011,9 @@ pub(super) struct Cache<'g, 'a> {
     initial: Cover,
     groups: Vec<Component>,
     previous: Vec<Option<Word>>,
+    // A check under no case pins is valid across every revision.
+    // Keep its bound apart from the mutable, case-specific reasons.
+    unconditional: Option<(Cover, Work)>,
 }
 
 impl<'g, 'a> Cache<'g, 'a> {
@@ -1018,6 +1060,7 @@ impl<'g, 'a> Cache<'g, 'a> {
             initial: Cover::full(p, bits),
             groups,
             previous: Vec::new(),
+            unconditional: None,
         }
     }
 
@@ -1065,25 +1108,37 @@ impl<'g, 'a> Cache<'g, 'a> {
         })
     }
 
-    pub(super) fn project(
+    fn analyze(
         &mut self,
         p: &mut Pool,
         pins: &[Option<Word>],
         fuel: &mut usize,
-    ) -> Result<Projection, String> {
+        preflight: bool,
+    ) -> Result<Analysis, String> {
         let (graph, _, cut) = self.scope();
-        let mut work = Work {
-            irrelevant: pins.iter().flatten().count(),
-            changed: self
-                .previous
-                .iter()
-                .zip(pins)
-                .filter(|(a, b)| a != b)
-                .count(),
-            ..Work::default()
-        };
         let initial = &self.initial;
-        let mut summary = initial.clone();
+        let (mut summary, mut work) = if let Some((bound, first)) = &mut self.unconditional {
+            spend(fuel, bound.runs.len())?;
+            (bound.clone(), std::mem::take(first))
+        } else {
+            (initial.clone(), Work::default())
+        };
+        work.irrelevant = pins.iter().flatten().count();
+        work.changed = self
+            .previous
+            .iter()
+            .zip(pins)
+            .filter(|(a, b)| a != b)
+            .count();
+        if self.unconditional.is_some() && (work.irrelevant == 0 || summary.hull.empty(p)) {
+            pins.clone_into(&mut self.previous);
+            return Ok(Analysis {
+                summary,
+                work,
+                checked: Vec::new(),
+                proposal: None,
+            });
+        }
         let mut needed = Vec::new();
         let mut discovery = Derivation {
             state: Vec::new(),
@@ -1093,7 +1148,10 @@ impl<'g, 'a> Cache<'g, 'a> {
         let mut proposal = None;
         for group in 0..self.groups.len() {
             let part = &self.groups[group];
-            if part.factors.is_empty() {
+            if preflight && summary.hull.empty(p) {
+                break;
+            }
+            if part.factors.is_empty() || (preflight && part.ports.binary_search(&cut).is_err()) {
                 continue;
             }
             // Added bindings may make a weak projection more precise.
@@ -1134,7 +1192,7 @@ impl<'g, 'a> Cache<'g, 'a> {
                 if proof.cycle.is_some() {
                     discovery.work.cycle_steps += start - *fuel;
                 }
-                if !conclusion.hull.empty(p) && proposal.is_none() {
+                if !preflight && !conclusion.hull.empty(p) && proposal.is_none() {
                     spend(fuel, proof.factors.len())?;
                     discovery.work.split_steps += proof.factors.len();
                     if let Some((width, wire)) =
@@ -1158,8 +1216,46 @@ impl<'g, 'a> Cache<'g, 'a> {
             spend(fuel, summary.runs.len() + reason.conclusion.runs.len())?;
             summary.meet(p, &reason.conclusion);
         }
-        let mut checked = discovery.state;
+        let checked = discovery.state;
         pins.clone_into(&mut self.previous);
+        Ok(Analysis {
+            checked,
+            work,
+            proposal,
+            summary,
+        })
+    }
+
+    // Check the actual projected width before any conversion to a
+    // candidate list. The planner supplies only the target size and
+    // separator. The replay sees the immutable graph and no pins.
+    pub(super) fn verify_width(
+        &mut self,
+        p: &mut Pool,
+        limit: usize,
+        fuel: &mut usize,
+    ) -> Result<bool, String> {
+        let pins = vec![None; self.graph.wires.len()];
+        let result = self.analyze(p, &pins, fuel, true)?;
+        if !result.summary.hull.within(p, limit) {
+            return Ok(false);
+        }
+        self.unconditional = Some((result.summary, result.work));
+        Ok(true)
+    }
+
+    pub(super) fn project(
+        &mut self,
+        p: &mut Pool,
+        pins: &[Option<Word>],
+        fuel: &mut usize,
+    ) -> Result<Projection, String> {
+        let Analysis {
+            summary,
+            mut checked,
+            proposal,
+            mut work,
+        } = self.analyze(p, pins, fuel, false)?;
         let interval = if summary.hull.empty(p) {
             0
         } else {
@@ -1352,6 +1448,20 @@ mod tests {
                 assert_eq!(contains(&input, p, n), contains(&output, p, product));
             }
         }
+    }
+
+    #[test]
+    fn a_failed_probe_never_scans_the_boundary() {
+        // Even all 512-bit values are possible when one factor is one.
+        let text = "%rule f : A*B=S -> U*V=S -> q S. %query q _.";
+        let mut k = Kernel::new(100_000);
+        let mut parser = discovery::parser(text).unwrap();
+        parser.run(&mut k, false).unwrap();
+        let graph = Graph::lower(&parser.program, &parser.program.queries[0], 1000).unwrap();
+        let cut = graph.boundary[0];
+        let p = &mut k.pool().clone();
+        let mut cache = Cache::new(&graph, p, 512, cut, graph.partition(cut).unwrap());
+        assert!(!cache.verify_width(p, 1, &mut 10_000).unwrap());
     }
 
     #[test]

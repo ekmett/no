@@ -736,6 +736,31 @@ with tempfile.TemporaryDirectory() as tmp:
     """)
     separate(1, bits=272, reject=True)
     assert len(separate("auto", bits=272)[0]) == 1
+
+    # The immutable intersection is [6,8]. Closing the first case with
+    # H=0 cannot make that rejection valid under different pins.
+    source.write_text("""
+        %rule sums : between 0 4 X -> between 0 4 Y -> X<H -> X+Y=S ->
+                     between 3 7 U -> between 3 7 V -> U+V=S -> q S X U H X.
+        %query q _ T _ _ T.
+    """)
+    edits = "4=0\n4=5\n5=2 4=3\n3=3 4=5\n4=1\n4=5\n"
+    rows = auto_batch(edits, {2, 3, 4, 5}, [0, 10, 1, 6, 0, 10])
+    assert sorted(rows) == sorted(batch(edits, cut=1).stdout.splitlines())
+
+    # Each individual product covers a span wider than a machine word.
+    # Their hulls can touch at a single witness or miss entirely.
+    m = 1 << 200
+    for gap, count in [(2, 1), (3, 0)]:
+        source.write_text(f"""
+            %rule products : between {m} {m+2} A -> between {m} {m+2} B ->
+                             between {m+gap} {m+gap+2} U -> between {m+gap} {m+gap+2} V ->
+                             A*B=S -> U*V=S -> q S.
+            %query q _.
+        """)
+        rows, info = separate("auto", bits=512)
+        assert len(rows) == info["interval"] == count
+
     # An unresolved suffix invalidates the entire batch.
     source.write_text("""
         %rule open : X*Y=0 -> possible X.

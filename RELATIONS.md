@@ -539,6 +539,22 @@ supplies a singleton span in each case, even without a declared bound.
 Only the actual value can justify a projection. Without a suitable cut
 the solver uses direct search.
 
+Several writers can also put a short bound on a wire even when
+each writer covers a broad range. For example, `X+Y=S` with `X,Y`
+in `[0,4]` and `U+V=S` with `U,V` in `[3,7]` leaves `[6,8]`.
+When the first pass finds no narrow separator, the planner intersects
+interval images from directly bounded inputs. It tries a cut when
+the intersection is no wider than the narrowest available choice,
+or has at most one value. Large overlaps stay with direct search.
+
+This estimate only requests a [checked projection](src/scalar/projection.rs).
+Before sizing any enumeration the checker derives and replays bounds
+on the original graph with **no case pins**. A wider result sends the
+query back to direct search. The verified cover applies to the whole
+batch. A guard `X<H` can exclude every candidate for `H=0`, but the
+next case with `H=5` still has ten private completions. Each revision
+starts from that same cover and rechecks its own conditions.
+
 Consider `S+C=17` with `C` in `[0,1]`, both sums above, each also
 written in reverse, and all four summands in `[0,32]`. The 613 records
 come from the two independent choices at each sum, giving

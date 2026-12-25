@@ -280,6 +280,39 @@ fn independent(
     false
 }
 
+pub(super) enum Aim {
+    Join,
+    Probe(usize),
+}
+
+pub(super) struct Candidate {
+    pub wire: Id,
+    pub parts: separator::Parts,
+    pub aim: Aim,
+}
+
+// The declared outputs may meet at a wire through separate equalities.
+// Preserve every occurrence and omit a writer that itself reads the cut.
+fn writers<'g>(graph: &'g Graph<'_>, wire: Id) -> impl Iterator<Item = Equation> + 'g {
+    graph.wires[wire].incident.iter().filter_map(move |&i| {
+        let f = match graph.factors[i].relation {
+            Relation::Equal([x, y]) => {
+                let v = if wire == x { y } else { x };
+                let Source::Result(f) = graph.wires[v].source else {
+                    return None;
+                };
+                f
+            }
+            Relation::Define(eq) if eq.ports[2] == wire => i,
+            _ => return None,
+        };
+        let Relation::Define(eq) = graph.factors[f].relation else {
+            return None;
+        };
+        (!eq.ports[..2].contains(&wire)).then_some(eq)
+    })
+}
+
 // Use original factor incidence for connectivity. Unit links can
 // put a narrow span on another wire, including a hidden articulation.
 pub(super) fn reuse_cut(
@@ -288,7 +321,7 @@ pub(super) fn reuse_cut(
     pins: &[usize],
     cases: usize,
     budget: &mut usize,
-) -> Result<Option<(Id, separator::Parts)>, String> {
+) -> Result<Option<Candidate>, String> {
     let constant = |i: Id| match graph.wires[i].source {
         Source::Constant(n) => Some(n),
         _ => None,
@@ -312,22 +345,25 @@ pub(super) fn reuse_cut(
     let mut choices = 0;
     let mut least = usize::MAX;
     let mut spans = Vec::new();
+    let mut bounds = vec![None; graph.wires.len()];
     for (v, w) in graph.wires.iter().enumerate() {
-        if matches!(w.source, Source::Constant(_)) {
+        if let Source::Constant(n) = w.source {
+            bounds[v] = Some((n, n));
             continue;
         }
+        let d = domain(graph, p, v, |i| literal[i]);
+        bounds[v] = d.endpoints();
         if pins[v] == cases {
             // A singleton per case, even without a static upper bound.
             // Zero is a trial origin, never a binding for the search.
             spans.push((v, 1, literal[v].unwrap_or_else(zero)));
             continue;
         }
-        let d = domain(graph, p, v, |i| literal[i]);
         let width = d.window(p).map(|w| w.len());
         if width != Some(1) && matches!(w.source, Source::Choice) {
             choices += 1;
         }
-        let (Some(n), Some((sample, _))) = (width, d.endpoints()) else {
+        let (Some(n), Some((sample, _))) = (width, bounds[v]) else {
             continue;
         };
         // Pinned and singleton spans can reach a distant separator.
@@ -337,7 +373,7 @@ pub(super) fn reuse_cut(
         }
         spans.push((v, n, sample));
     }
-    if choices < 2 || spans.is_empty() {
+    if choices < 2 {
         return Ok(None);
     }
     let candidates = cuts(graph, |v| pins[v] == cases);
@@ -351,12 +387,36 @@ pub(super) fn reuse_cut(
         }
     }
     spread(graph, p, &literal, &mut points);
-    let Some(best) = candidates
+    let preferred = candidates
         .iter()
         .filter(|c| pins[c.wire] == 0 && points[c.wire].is_some())
-        .min_by_key(|c| (c.largest, c.pairs, c.wire))
-    else {
-        return Ok(None);
+        .min_by_key(|c| (c.largest, c.pairs, c.wire));
+    let (best, aim) = if let Some(best) = preferred {
+        (*best, Aim::Join)
+    } else {
+        // No direct or transported bound. Try the writer intersection.
+        // Without a finite choice to compare, admit no new branching.
+        let limit = if least == usize::MAX { 1 } else { least };
+        let mut choice = None;
+        for candidate in candidates {
+            let wire = candidate.wire;
+            if pins[wire] != 0 {
+                continue;
+            }
+            if let Some((sample, n)) =
+                projection::overlap(p, writers(graph, wire), &bounds, budget)?
+            {
+                if n <= limit {
+                    points[wire] = Some(sample);
+                    choice = Some((candidate, Aim::Probe(n)));
+                    break;
+                }
+            }
+        }
+        let Some(probe) = choice else {
+            return Ok(None);
+        };
+        probe
     };
     let cut = best.wire;
     spend(budget, graph.wires.len() + graph.factors.len())?;
@@ -364,7 +424,7 @@ pub(super) fn reuse_cut(
     // A surplus of variables over equalities detects many useful
     // products in the first traversal. If redundant writers could
     // hide a free choice, examine this candidate's signed directions.
-    if best.free_groups < 2 {
+    if best.free_groups < 2 && !matches!(aim, Aim::Probe(0 | 1)) {
         spend(budget, graph.wires.len() + graph.factors.len())?;
         let sample = points[cut];
         points.clone_from_slice(&literal);
@@ -379,7 +439,11 @@ pub(super) fn reuse_cut(
             return Ok(None);
         }
     }
-    Ok(Some((cut, parts)))
+    Ok(Some(Candidate {
+        wire: cut,
+        parts,
+        aim,
+    }))
 }
 
 #[cfg(test)]
