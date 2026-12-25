@@ -880,10 +880,33 @@ private theorem apply_code {cells a b i j d}
     · exact ⟨shared_app left right (by assumption),fun hit => (Option.some.inj hit).symm⟩
     · simp [Cell.code]
 
-private def ValidFor (s : Header) (c : Cell) :=
-  ∀ p, c.decl = .projected p → p.owner ∈ s.data ∧
+-- Retain the selector used at declaration checking. Equal projected
+-- slots have equal names, so even a header with competing names must
+-- select the same block and mode for every occurrence.
+private def Registered (s : Header) (p : Projection) : Prop :=
+  s.operators.find? (fun a => a.1.operatorName a.2 == p.owner.operatorName p.mode) =
+      some (p.owner,p.mode) ∧
     ∃ i, p.slot = s.objects.length+i ∧
       s.projections[i]? = some (p.owner.operatorName p.mode,p.form)
+
+private theorem Registered.unique {s p q} (hp : Registered s p) (hq : Registered s q)
+    (slot : p.slot = q.slot) : p = q := by
+  obtain ⟨left,i,pi,first⟩ := hp
+  obtain ⟨right,j,qj,second⟩ := hq
+  have same : i = j := Nat.add_left_cancel (pi.symm.trans (slot.trans qj))
+  subst j
+  obtain ⟨name,form⟩ := Prod.mk.inj (Option.some.inj (first.symm.trans second))
+  rw [name] at left
+  obtain ⟨owner,mode⟩ := Prod.mk.inj (Option.some.inj (left.symm.trans right))
+  cases p
+  cases q
+  simp only at slot form owner mode
+  subst_vars
+  rfl
+
+private def ValidFor (s : Header) (c : Cell) :=
+  (∀ p, c.decl = .projected p → Registered s p) ∧
+  ∀ j, c.decl = .code (.global j) → j < s.objects.length
 
 private theorem atIndex {xs : List α} [BEq α] [LawfulBEq α] {a i}
     (hit : xs.idxOf? a = some i) : xs[i]? = some a := by
@@ -899,17 +922,14 @@ private theorem atIndex {xs : List α} [BEq α] [LawfulBEq α] {a i}
       exact ih found
 
 private theorem certified {s : Header} {name raw form p}
-    (ok : s.certify name raw form = some p) :
-    p.owner ∈ s.data ∧ ∃ i, p.slot = s.objects.length+i ∧
-      s.projections[i]? = some (p.owner.operatorName p.mode,p.form) := by
+    (ok : s.certify name raw form = some p) : Registered s p := by
   obtain ⟨⟨d,m⟩,hit,more⟩ := Option.bind_eq_some_iff.mp ok
   have nameEq : d.operatorName m = name := by simpa using List.find?_some hit
   dsimp only at more
   split at more <;> try contradiction
   obtain ⟨i,lookup,intro⟩ := Option.bind_eq_some_iff.mp more
   obtain rfl := Option.some.inj intro
-  exact ⟨(Header.operator_mem.mp (List.mem_of_find?_eq_some hit)).1,
-    i,rfl,by simpa [nameEq] using atIndex lookup⟩
+  exact ⟨by simpa [nameEq] using hit,i,rfl,by simpa [nameEq] using atIndex lookup⟩
 
 private theorem cell_descends {s m cells line c} (ok : cell s m cells line = some c) :
     Descends cells c ∧ ValidFor s c := by
@@ -923,9 +943,11 @@ private theorem cell_descends {s m cells line c} (ok : cell s m cells line = som
     all_goals try split at ok
     all_goals
       simp [Option.bind_eq_some_iff] at ok
-      obtain ⟨_,checked,rfl⟩ := ok
+      obtain ⟨slot,checked,rfl⟩ := ok
       simp [Descends,ValidFor,Cell.code,nodeChildren]
-    exact certified checked
+    · exact certified checked
+    · simp [guard] at slot
+      exact (List.getElem?_eq_some_iff.mp slot).choose
   · obtain ⟨a,ha,ok⟩ := Option.bind_eq_some_iff.mp ok
     obtain ⟨b,hb,ok⟩ := Option.bind_eq_some_iff.mp ok
     obtain ⟨c,hc,ok⟩ := Option.bind_eq_some_iff.mp ok
@@ -964,11 +986,17 @@ private theorem cell_descends {s m cells line c} (ok : cell s m cells line = som
         obtain rfl := code hit
         simp [nodeChildren,read_ref ha,read_ref hb]
         omega
-      · intro p bad
-        change d = .projected p at bad
-        subst d
-        have impossible := code (refs:=[]) (size:=0) (depth:=0) (n:=.global p.slot) rfl
-        contradiction
+      · constructor
+        · intro p bad
+          change d = .projected p at bad
+          subst d
+          have impossible := code (refs:=[]) (size:=0) (depth:=0) (n:=.global p.slot) rfl
+          contradiction
+        · intro j bad
+          change d = .code (.global j) at bad
+          subst d
+          have impossible := code (refs:=[]) (size:=0) (depth:=0) (n:=.global j) rfl
+          contradiction
     · obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
       obtain rfl := Option.some.inj ok
       simp [Descends,ValidFor,Cell.code,nodeChildren,read_ref ha,read_ref hb]
@@ -1127,6 +1155,19 @@ theorem read_global {h dag g id k} (ok : readGraph h dag = some g)
     (hit : g.code id = some (.global k)) : k ∈ g.objects :=
   (read_global_iff ok).mpr ⟨id,hit⟩
 
+private theorem read_registered {s g text i p} (ok : readGraph s text = some g)
+    (hit : g.projection i = some p) :
+    g.code i = some (.global p.slot) ∧ Registered s p := by
+  obtain ⟨⟨cells,t,flag⟩,parsed,rfl⟩ := Option.map_eq_some_iff.mp ok
+  obtain ⟨c,whereAt,more⟩ := Option.bind_eq_some_iff.mp hit
+  split at more <;> try contradiction
+  rename_i d eq
+  obtain rfl := Option.some.inj more
+  obtain ⟨_,_,cell⟩ := Option.bind_eq_some_iff.mp whereAt
+  refine ⟨?_,((cells_ranked parsed).1 c (Array.mem_of_getElem? cell)).2.2.1 d eq⟩
+  change (atCell cells i).bind Cell.code = _
+  rw [whereAt,Option.bind_some,Cell.code,eq]
+
 -- A projected operator references the exact generated declaration of
 -- a source block. Its slot follows the original source globals and
 -- contains the corresponding projected motive product.
@@ -1134,26 +1175,37 @@ theorem read_projection {s g text i p} (ok : readGraph s text = some g)
     (hit : g.projection i = some p) :
     g.code i = some (.global p.slot) ∧ p.owner ∈ s.data ∧ s.objects.length ≤ p.slot ∧
       (s.objects ++ s.extra g)[p.slot]? = some (p.owner.operatorName p.mode,p.form) := by
-  suffices valid : g.code i = some (.global p.slot) ∧ p.owner ∈ s.data ∧
-      ∃ j, p.slot = s.objects.length+j ∧
-        s.projections[j]? = some (p.owner.operatorName p.mode,p.form) by
-    obtain ⟨code,mem,j,index,saved⟩ := valid
-    have active : g.objects.any (fun k => decide (s.objects.length ≤ k)) = true :=
-      List.any_eq_true.mpr ⟨_,read_global ok code,by simp [index]⟩
-    exact ⟨code,mem,by omega,by
-      rw [Header.extra,if_pos active,List.getElem?_append_right (by omega),index]
-      simpa using saved⟩
-  obtain ⟨⟨cells,t,flag⟩,parsed,rfl⟩ := Option.map_eq_some_iff.mp ok
-  obtain ⟨c,whereAt,more⟩ := Option.bind_eq_some_iff.mp hit
-  split at more <;> try contradiction
-  rename_i d eq
-  obtain rfl := Option.some.inj more
-  have inside : c ∈ cells := by
-    obtain ⟨_,_,cell⟩ := Option.bind_eq_some_iff.mp whereAt
-    exact Array.mem_of_getElem? cell
-  refine ⟨?_,((cells_ranked parsed).1 c inside).2.2 d eq⟩
-  change (atCell cells i).bind Cell.code = _
-  rw [whereAt,Option.bind_some,Cell.code,eq]
+  obtain ⟨code,found,j,index,saved⟩ := read_registered ok hit
+  have active : g.objects.any (fun k => decide (s.objects.length ≤ k)) = true :=
+    List.any_eq_true.mpr ⟨_,read_global ok code,by simp [index]⟩
+  refine ⟨code,(Header.operator_mem.mp (List.mem_of_find?_eq_some found)).1,by omega,?_⟩
+  rw [Header.extra,if_pos active,List.getElem?_append_right (by omega),index]
+  simpa using saved
+
+-- Looking up the same code slot along another demand path recovers
+-- the very same declaration. Ordinary objects end before this slot.
+theorem read_same_projection {s dag g i j p} (graph : readGraph s dag = some g)
+    (hit : g.projection i = some p) (code : g.code j = some (.global p.slot)) :
+    g.projection j = some p := by
+  have first := (read_registered graph hit).2
+  have large := (read_projection graph hit).2.2.1
+  obtain ⟨⟨cells,t,flag⟩,parsed,rfl⟩ := Option.map_eq_some_iff.mp graph
+  obtain ⟨c,whereAt,node⟩ := Option.bind_eq_some_iff.mp code
+  obtain ⟨_,_,cell⟩ := Option.bind_eq_some_iff.mp whereAt
+  have valid := ((cells_ranked parsed).1 c (Array.mem_of_getElem? cell)).2.2
+  obtain ⟨decl,refs,size,depth⟩ := c
+  cases decl <;> try contradiction
+  case projected q =>
+    have same := Registered.unique (valid.1 _ rfl) first
+      (CheckEvents.Node.global.inj (Option.some.inj node))
+    subst q
+    simp [project,whereAt]
+  case code n =>
+    obtain rfl := Option.some.inj node
+    exact (Nat.not_lt_of_le large (valid.2 _ rfl)).elim
+  case ambiguous n _ app =>
+    obtain ⟨_,_,rfl⟩ := app
+    simp [Cell.code] at node
 
 -- A nullary family need not mention indices in its ordinary
 -- declarations. The activated projection itself selects this path.
@@ -1166,6 +1218,7 @@ theorem read_projection_indexed {s g text i p} (ok : readGraph s text = some g)
   obtain ⟨_,_,cell⟩ := Option.bind_eq_some_iff.mp whereAt
   exact (cells_ranked parsed).2 c (Array.mem_of_getElem? cell) d eq
 
+#print axioms read_same_projection
 #print axioms read_projection_indexed
 #print axioms Header.projection_owner
 #print axioms read_projection

@@ -198,11 +198,18 @@ def CaseRoot (g : Graph) (d : DataBlock) : Prop :=
     g.expand 256 g.root = some (apps (.atom (objectKey d.caseSlot))
       ([p] ++ is ++ [apps (.atom c.1) xs,h]))
 
-theorem CaseRoot.progress {g : Graph} {d : DataBlock} (ready : CaseRoot g d) :
-    ∃ rhs, g.caseStep d = some rhs := by
-  obtain ⟨i,name,ty,xs,is,p,h,row,arity,same,root⟩ := ready
-  let c := (objectKey (d.first+i),ty.dataRaw)
-  have slot : d.family.ctors[i]? = some c := (d.constructorAt row).1
+-- Constructor membership fixes the branch ordinal in all three
+-- eliminators. No external lookup or successful step is assumed.
+theorem DataBlock.contract {d : DataBlock} {i c xs is}
+    (slot : d.family.ctors[i]? = some c)
+    (arity : List.length xs = (telescope c.2).1.length)
+    (same : List.map indexKey is = (indicesAt c xs).map indexKey)
+    (m : Rule) (op : Nat) (p h : Raw) :
+    let branch := arm m d.family.id d.family.indices.length
+    ∃ method, Eliminators.project h i (d.family.ctors.map branch) = some (method,branch c) ∧
+      stepBy (List.map indexKey) d.family m op
+        (.app (.app (apps (.atom op) ([p] ++ is)) (apps (.atom c.1) xs)) h) =
+        some (apps method (arguments m d.family.id op c p h xs)) := by
   have position : d.family.ctors.findIdx (fun a => a.1 == c.1) = i := by
     obtain ⟨bound,atI⟩ := List.getElem?_eq_some_iff.mp slot
     apply (List.findIdx_eq bound).mpr
@@ -213,13 +220,25 @@ theorem CaseRoot.progress {g : Graph} {d : DataBlock} (ready : CaseRoot g d) :
       (by simp; omega) (by simpa using bound) lt
     simp [atI] at different
     exact beq_eq_false_iff_ne.mpr different
-  let branch := arm .simple d.family.id d.family.indices.length
+  let branch := arm m d.family.id d.family.indices.length
   have hit : (d.family.ctors.map branch)[i]? = some (branch c) := by
     rw [List.getElem?_map,slot]; rfl
-  obtain ⟨method,projected⟩ := projected hit h
-  simp [Graph.caseStep,DataBlock.fire,root,stepBy,spine_apps,spine,guard]
+  obtain ⟨method,projected⟩ := Eliminators.projected hit h
+  refine ⟨method,projected,?_⟩
+  simp [stepBy,spine_apps,spine,guard]
   rw [position,slot,projected]
-  simp [c,arity,same]
+  simp [arity,same]
+
+theorem CaseRoot.progress {g : Graph} {d : DataBlock} (ready : CaseRoot g d) :
+    ∃ rhs, g.caseStep d = some rhs := by
+  obtain ⟨i,name,ty,xs,is,p,h,row,arity,same,root⟩ := ready
+  let c := (objectKey (d.first+i),ty.dataRaw)
+  have slot : d.family.ctors[i]? = some c := (d.constructorAt row).1
+  obtain ⟨method,_,step⟩ := DataBlock.contract slot arity same .simple (objectKey d.caseSlot) p h
+  rw [Graph.caseStep,root,Option.bind_some]
+  refine ⟨apps method (arguments .simple d.family.id (objectKey d.caseSlot) c p h xs),?_⟩
+  simp only [DataBlock.fire,apps,List.foldl_append,List.foldl_cons,List.foldl_nil] at step ⊢
+  exact step
 
 -- Keep the actual handler, constructor and projected method. The input
 -- budget and operand flows remain parameters, as in checked_step.
@@ -354,6 +373,7 @@ private def indexCase (index : Raw) : Option (Option Raw × Option Raw) := do
 
 #print axioms indexKey_read
 #print axioms Graph.expand_lam
+#print axioms DataBlock.contract
 #print axioms Graph.origin
 #print axioms CaseRoot.progress
 #print axioms Graph.case_at

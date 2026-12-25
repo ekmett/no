@@ -726,14 +726,22 @@ also checks a second link. The tests include a projected inline handler
 whose immediate output cannot be annotated independently and a motive
 replacement that agrees at the chosen index but changes the operand.
 
-[Scrutinee.lean](Scrutinee.lean) follows the graph addresses and raw
-syntax together. An ordinary case, dependent case or induction must
-have a motive, every declared parameter, a subject and handlers before
-the checker enters its subject. Each descent reaches a proper subterm.
-`Demand.Route` records the registered slots, the complete argument
-prefixes and the failed outer contractions. An opaque subject blocks
-the elimination. It cannot transfer demand to a handler. If a shared
-node occurs in both places, only the subject occurrence changes.
+[DemandSpec.lean](DemandSpec.lean) specifies a case by the registered
+constructor, the complete field list, the converted indices and the
+method at that constructor's ordinal. `Demand.Route` permits descent
+into a subject only after the operator receives its motive, every
+declared parameter, a subject and handlers. Constructors and operators
+occupy disjoint slots. This forces the outer elimination to wait for
+a nested case. An opaque subject blocks the elimination. It cannot
+transfer demand to a handler.
+
+[Scrutinee.lean](Scrutinee.lean) follows graph addresses and syntax
+together. Each descent reaches a proper subterm. `Graph.demandStep_iff`
+proves the traversal finds exactly the contractions described by the
+specification. The reverse direction recovers each operand address
+from expansion, including the precise subject occurrence when the
+handler shares its graph node. `read_same_projection` ensures every
+occurrence of a projected slot has the same source declaration.
 
 [GraphOperand.lean](GraphOperand.lean) proves that an object operator
 cannot be hidden in a checked type, motive or index. This includes
@@ -789,15 +797,16 @@ linear footprint, so source and result agree on every budget.
 From the repository root, run the comparison with
 
 ```sh
-(cd formal && lake --wfail build CaseOpen)
+(cd formal && lake --wfail build ProjectedOpen)
 cargo test --locked --release -p no --lib --features bench \
   lf::data::method::case_steps -- --exact --ignored --nocapture
 ```
 
-The comparison checks the Rust result on each supplied input. The
-operator and constructor must already be exposed. Discovering a case
-through unfolding, beta reduction or evaluation of its subject, and
-proving refinement of both Rust evaluators in general, remain open.
+The comparison checks the first Rust contraction on each supplied
+input. The demand path may enter several nested subjects. At the
+selected operator the constructor must already be exposed. Reaching
+it through unfolding or beta reduction, continuing after the first
+step and proving refinement of both Rust evaluators remain open.
 
 `NO-EVENTS-2` records the public type in a single `goal` row. The
 [event checker](IndexEvents.lean) resolves each variable against its
@@ -2388,6 +2397,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.linked_case_flow and witnessed_case_flow](CaseFlow.lean) | The checked graph or row stream supplies the graded field flows and handler for a saturated root case. The reduction preserves the resource run. | [Linked case operands](../tests/event_proofs.py) |
 | [No.EventText.linked_case_reduct and witnessed_case_reduct](CaseReduct.lean) | The immediate method application checks at the original goal with the same linear residual. | [Typed mixed arguments](CaseSpine.lean) |
 | [No.EventText.Header.demanded_iff](CaseDemand.lean) | The syntactic head path identifies exactly the exposed cases beneath applications, projections and sum eliminations. | [Observed demand](../tests/bench/method.rs) |
+| [No.EventText.Graph.demandStep_iff](Scrutinee.lean) | A checked graph traversal agrees in both directions with registered contractions under enclosing lambdas, elimination frames and nested subjects. | [Demand routes](DemandSpec.lean) |
 | [No.EventText.linked_under](CaseOpen.lean) and [witnessed_under](CaseReduct.lean) | The input check derives typing and equal resource runs through the enclosing eliminations and lambda prefix. | [Actual Rust method selection](../tests/bench/method.rs) |
 | [No.EventText.linked_demand and observed_demand](ProjectedOpen.lean) | The first demanded case or induction, including one inside a saturated subject, preserves typing and resource use at the immediate result. Each recursive call gets the same algebra at its own child indices. | [Case and induction comparisons](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |

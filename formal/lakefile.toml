@@ -105,6 +105,7 @@ roots = [
   "CaseTrack",
   "CaseProjectedHead",
   "ProjectedStep",
+  "DemandSpec",
   "Scrutinee",
   "CoreReduct",
   "CaseSpine",
