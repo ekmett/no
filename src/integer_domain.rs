@@ -263,6 +263,10 @@ impl Domain {
         }
     }
 
+    pub(super) fn constrains_image(&self) -> bool {
+        self.low.is_some() || self.high.is_some() || !self.excluded.is_empty()
+    }
+
     pub(super) fn intersect_image(&mut self, p: &mut Pool, view: View, source: &Self) {
         self.intersect_bounds(p, view, source);
         for &x in &source.excluded {

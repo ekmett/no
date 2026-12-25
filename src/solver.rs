@@ -2072,6 +2072,8 @@ fn drive(
                     }
                 }
                 Step::Enumerate(id, values, lookup) => {
+                    #[cfg(all(test, feature = "bench"))]
+                    affine::note_choice(p, id, &values, &lookup);
                     if values.len() == 0 {
                         break;
                     }

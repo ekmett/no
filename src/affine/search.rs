@@ -44,6 +44,14 @@ struct Stats {
     rollback_ns: u128,
     rewind_ns: u128,
     elapsed_ns: u128,
+    decisions: Vec<Decision>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Decision {
+    id: Id,
+    values: Vec<String>,
+    lookup: Option<(Id, Vec<Id>)>,
 }
 
 type Edge = (Id, View, Id);
@@ -62,6 +70,35 @@ struct Experiment {
 // that point, before the next projection or the final pool rewind.
 thread_local! {
     static ACTIVE: Cell<Option<Box<Experiment>>> = const { Cell::new(None) };
+    static DECISIONS: Cell<Option<Vec<Decision>>> = const { Cell::new(None) };
+}
+
+// Compare actual DFS choices, including candidates which later fail.
+// Only decimal values escape this scratch scope. The timed pass never
+// materializes the choices or touches the pool for instrumentation.
+pub(in crate::solver) fn note_choice(
+    p: &mut Pool,
+    id: Id,
+    candidates: &Candidates,
+    lookup: &Option<(Id, Vec<Id>)>,
+) {
+    let Some(mut trace) = DECISIONS.take() else {
+        return;
+    };
+    let mark = p.mark();
+    let values = (0..candidates.len())
+        .map(|i| {
+            let value = candidates.value(i, p);
+            p.show(value)
+        })
+        .collect();
+    p.rewind(mark);
+    trace.push(Decision {
+        id,
+        values,
+        lookup: lookup.clone(),
+    });
+    DECISIONS.set(Some(trace));
 }
 
 impl Drop for Projection {
@@ -146,7 +183,7 @@ impl Experiment {
         let f = &self.trail.forest;
         self.stats.reads += f.nodes.len();
         if self.mode == Mode::Trail {
-            return f.root_domains(p, bounds);
+            return dense_domains(f, p, bounds);
         }
         let mut roots = Domains::new();
         self.trail.visit(p, |p, root, i, view| {
@@ -238,6 +275,9 @@ fn run(case: &Case, mode: Mode, pass: Pass) -> (String, Stats) {
     let mark = p.mark();
     assert!(ACTIVE.take().is_none());
     snapshots::TOTAL.with(|c| c.take());
+    if pass == Pass::Compare {
+        DECISIONS.set(Some(Vec::new()));
+    }
     if mode != Mode::Cold || pass == Pass::Profile {
         ACTIVE.set(Some(Box::new(Experiment {
             mode,
@@ -296,6 +336,9 @@ fn run(case: &Case, mode: Mode, pass: Pass) -> (String, Stats) {
         Stats::default()
     };
     stats.steps = 10_000_000 - budget;
+    if pass == Pass::Compare {
+        stats.decisions = DECISIONS.take().unwrap();
+    }
     stats.resumed = snapshots::TOTAL.with(|c| c.take()).resumed;
     stats.words = p.mark() - mark;
     let rewind = (pass == Pass::Profile).then(Instant::now);
@@ -315,6 +358,9 @@ enum Shape {
     Chain,
     Balanced,
     VaryFirst,
+    VaryMiddle,
+    Constrained,
+    Excluded,
     Cycle,
     Wide,
     Dense,
@@ -492,8 +538,20 @@ fn family(shape: Shape, size: usize, choices: i32) -> Case {
             step *= 2;
         }
     }
-    if shape != Shape::VaryFirst {
-        guards.push(changing);
+    match shape {
+        Shape::VaryFirst => (),
+        Shape::VaryMiddle => guards.insert(guards.len() - size / 2, changing),
+        _ => guards.push(changing),
+    }
+    if shape == Shape::Constrained {
+        for i in 0..size {
+            guards.push(format!("between (-80) 80 V{i}"));
+        }
+    }
+    if shape == Shape::Excluded {
+        for i in 0..size {
+            guards.push(format!("V{i}!={}", number(point(i).1 - 8)));
+        }
     }
     let vars = (0..size)
         .map(|i| format!("V{i}"))
@@ -551,6 +609,7 @@ fn verify(case: &Case) -> (String, Stats) {
     assert_eq!(got, case.answers, "{}", case.text);
     for &mode in &METHODS[1..] {
         let (out, summary) = run(case, mode, Pass::Compare);
+        assert_eq!(summary.decisions, cold.decisions, "{mode:?} {}", case.text);
         assert_eq!(out, original);
         assert_eq!((summary.steps, summary.resumed), (cold.steps, cold.resumed));
     }
@@ -585,6 +644,9 @@ fn affine_search_law() {
         Shape::Balanced,
         Shape::Chain,
         Shape::VaryFirst,
+        Shape::VaryMiddle,
+        Shape::Constrained,
+        Shape::Excluded,
         Shape::Cycle,
         Shape::Wide,
         Shape::Dense,
@@ -612,6 +674,42 @@ fn affine_search_law() {
     }
 }
 
+// Both paths reuse addresses with different signed links. The product
+// bounds X only after K is chosen. Every hidden X still counts.
+#[test]
+fn migrating_constraints_keep_decisions_and_hidden_paths() {
+    let text = "%rule first : between 0 15 K -> Y=K-X ->
+          int_lt (-13) (X*Y) -> int_lt (X*Y) 15 ->
+          A=X+3 -> B=K-A -> C=B+1 -> E=C+K -> E != 4 -> out K.
+        %rule second : between 0 15 K -> Y=K-X ->
+          int_lt (-13) (X*Y) -> int_lt (X*Y) 15 ->
+          A=3-X -> B=K+A -> C=B-1 -> E=K-C -> E != 4 -> out K.
+        %query all out _.";
+    let mut answers = Vec::new();
+    for k in 0..16 {
+        // Outside this range x*(k-x) is already below -13.
+        for x in -4..20 {
+            if (-12..15).contains(&(x * (k - x))) {
+                for e in [2 * k - x - 2, x - 2] {
+                    if e != 4 {
+                        answers.push(format!("out {k}"));
+                    }
+                }
+            }
+        }
+    }
+    answers.sort();
+    let case = Case {
+        text: text.into(),
+        answers,
+        typed: false,
+    };
+    let (cold, _) = verify(&case);
+    let (actual, report) = run(&case, Mode::Defer, Pass::Profile);
+    assert_eq!(actual, cold);
+    assert!(report.reuse > 0 && report.reset > 0, "{report:?}");
+}
+
 #[test]
 #[ignore = "whole DFS timing comparison"]
 fn affine_search_cost() {
@@ -622,6 +720,9 @@ fn affine_search_cost() {
         (Shape::Chain, 64, 32),
         (Shape::Balanced, 64, 32),
         (Shape::VaryFirst, 64, 32),
+        (Shape::VaryMiddle, 32, 12),
+        (Shape::Constrained, 64, 32),
+        (Shape::Excluded, 64, 32),
         (Shape::Cycle, 64, 32),
         (Shape::Wide, 64, 32),
         (Shape::Dense, 16, 8),

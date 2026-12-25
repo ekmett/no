@@ -157,6 +157,21 @@ impl Trail {
     }
 }
 
+// Independent dense control. Pull every original wire through find,
+// including wires without any explicit endpoint or exclusion.
+fn dense_domains(forest: &Forest, p: &mut Pool, bounds: &Domains) -> Result<Domains, ()> {
+    let mut roots = Domains::new();
+    for &id in forest.nodes.keys() {
+        let (root, view) = forest.find(p, id);
+        let d = roots.entry(root).or_default();
+        if let Some(source) = bounds.get(&id) {
+            let inverse = view.inverse(p);
+            d.intersect_image(p, inverse, source);
+        }
+    }
+    forest.finish(p, roots)
+}
+
 // Re-evaluate each original read h(x) against the freshly rebuilt forest.
 fn eager(
     forest: &Forest,
@@ -190,7 +205,9 @@ fn checked(
     watches: &[Watch],
 ) -> Vec<Domain> {
     let proj = Projection::collect(s, p, bounds, equations).unwrap();
-    let expected = eager(&proj.forest, &proj.roots, p, bounds, watches);
+    let dense = dense_domains(&proj.forest, p, bounds).unwrap();
+    assert!(dense == proj.roots);
+    let expected = eager(&proj.forest, &dense, p, bounds, watches);
     let roots = trail.forest.root_domains(p, bounds).unwrap();
     let got = trail.force(p, &roots, bounds);
     assert!(
@@ -268,6 +285,90 @@ fn listeners_survive_reparenting_and_restore() {
     assert!(before == checked(&trail, s, p, &bounds, &edges[..2], &watches));
     trail.rollback(early);
     assert!(before[..2] == checked(&trail, s, p, &bounds, &edges[..2], &watches[..2]));
+}
+
+#[test]
+fn observers_follow_both_inverse_links_and_rollback() {
+    // Register every listener before any union. Build two separate
+    // queues and attach first one, then the other, by varying sizes.
+    let p = &mut Pool::new();
+    let watch = [
+        (0, identity()),
+        (1, View::translation(Word::small(4))),
+        (2, View::reflection(Word::small(2))),
+        (3, identity()),
+        (1, identity()),
+    ];
+    for larger_left in [false, true] {
+        let mut trail = Trail::default();
+        for &w in &watch {
+            trail.register(p, w);
+        }
+        // x = a + 2, b = 5 - y. One more identity link determines
+        // which concatenation moves with the smaller component.
+        trail
+            .relate(p, (0, View::translation(Word::small(2)), 2))
+            .unwrap();
+        trail
+            .relate(p, (3, View::reflection(Word::small(5)), 1))
+            .unwrap();
+        trail
+            .relate(p, (4, identity(), if larger_left { 2 } else { 1 }))
+            .unwrap();
+        let mark = trail.mark();
+        let words = p.mark();
+        for sign in [-1, 1] {
+            let relation = View {
+                reflected: sign < 0,
+                offset: Word::small(3),
+            };
+            trail.relate(p, (0, relation, 1)).unwrap();
+            let expected_root = if larger_left { 2 } else { 1 };
+            assert_eq!(trail.forest.find(p, 0).0, expected_root);
+            // A late registration must agree with the one installed
+            // before the join, whether this wire is a root or a child.
+            trail.register(p, (1, identity()));
+            let mut bounds = Domains::new();
+            let x = bounds.entry(0).or_default();
+            x.lower(p, Word::small(10));
+            x.upper(p, Word::small(13));
+            // Y contributes only an exclusion, ruling out X = 11.
+            let hole = p.integer(&(sign * 8).to_string());
+            bounds.entry(1).or_default().exclude(&[hole]);
+            let roots = trail.forest.root_domains(p, &bounds).unwrap();
+            let got = trail.force(p, &roots, &bounds);
+            assert_eq!(got.len(), watch.len() + 1);
+            for (i, d) in got.iter().enumerate() {
+                // Independent signed arithmetic in original coordinates.
+                let mut want = [10, 12, 13].map(|x: i32| {
+                    let y = sign * (x - 3);
+                    [x, y + 4, 2 - (x - 2), 5 - y, y, y][i]
+                });
+                want.sort_unstable();
+                let win = d.window(p).unwrap();
+                assert_eq!(win.len(), want.len());
+                for (off, value) in win.offsets().into_iter().zip(want) {
+                    let mut seen = win.base;
+                    p.add(&mut seen, Word::small(off));
+                    assert_eq!(p.show(seen), value.to_string());
+                }
+            }
+            // One-sided information must move to the opposite endpoint
+            // on reflection. No implicit lower bound is an observation.
+            let mut one_side = Domains::new();
+            one_side.entry(0).or_default().lower(p, Word::small(10));
+            let roots = trail.forest.root_domains(p, &one_side).unwrap();
+            let moved = trail.force(p, &roots, &one_side);
+            assert_eq!(moved[1].bounded_below(), sign > 0);
+            assert_eq!(moved[1].bounded_above(), sign < 0);
+            let (lo, hi) = moved[1].limits();
+            assert_eq!(p.show(lo.or(hi).unwrap()), (4 + sign * 7).to_string());
+            trail.rollback(mark);
+            assert_eq!(trail.listeners, watch.len());
+            assert_ne!(trail.forest.find(p, 0).0, trail.forest.find(p, 1).0);
+            p.rewind(words);
+        }
+    }
 }
 
 #[test]

@@ -109,14 +109,19 @@ struct Forest {
 }
 
 impl Forest {
-    fn find(&self, p: &mut Pool, mut x: Id) -> (Id, View) {
+    fn find(&self, p: &mut Pool, x: Id) -> (Id, View) {
+        self.find_from(p, x, self.nodes.get(&x))
+    }
+
+    fn find_from<'a>(&'a self, p: &mut Pool, mut x: Id, mut node: Option<&'a Node>) -> (Id, View) {
         let mut view = View::translation(zero());
-        while let Some(n) = self.nodes.get(&x) {
+        while let Some(n) = node {
             if n.parent == x {
                 break;
             }
             view = view.compose(p, n.edge);
             x = n.parent;
+            node = self.nodes.get(&x);
         }
         (x, view)
     }
@@ -191,13 +196,22 @@ impl Forest {
 
     fn root_domains(&self, p: &mut Pool, bounds: &Domains) -> Result<Domains, ()> {
         let mut roots = BTreeMap::new();
-        for &id in self.nodes.keys() {
-            let (root, view) = self.find(p, id);
-            let domain = roots.entry(root).or_insert_with(Domain::default);
-            if let Some(d) = bounds.get(&id) {
-                let inverse = view.inverse(p);
-                domain.intersect_image(p, inverse, d);
-            }
+        // Every representative needs an entry, even an unbounded
+        // one fixed by a reflected cycle. Other coordinates contribute
+        // only explicit endpoints and exclusions, never their origin.
+        for (&id, node) in &self.nodes {
+            let Some(d) = bounds.get(&id).filter(|d| d.constrains_image()) else {
+                if id == node.parent {
+                    roots.entry(id).or_insert_with(Domain::default);
+                }
+                continue;
+            };
+            let (root, view) = self.find_from(p, id, Some(node));
+            let inverse = view.inverse(p);
+            roots
+                .entry(root)
+                .or_default()
+                .intersect_image(p, inverse, d);
         }
         self.finish(p, roots)
     }
@@ -365,3 +379,6 @@ impl Projection {
 #[cfg(test)]
 #[path = "affine/observers.rs"]
 mod observers;
+
+#[cfg(all(test, feature = "bench"))]
+pub(super) use observers::search::note_choice;

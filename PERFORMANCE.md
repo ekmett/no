@@ -1255,7 +1255,10 @@ If the representative changes by `new = d(old)`, a read `h(old)` becomes
 list before joining it to another records this change without rewriting
 the individual reads. Reflection swaps endpoint roles. The [view
 laws](formal/AffineView.lean) justify composition, and the tests compare
-with eager reads across joins, late registrations and rollback.
+with eager reads across joins, late registrations and rollback. The
+[inverse listener regressions in Guanxi](https://github.com/ekmett/guanxi/commit/156d3679a506143ea25cd70c94e7aa5f799f9dca)
+motivated an independent signed arithmetic check of both union directions,
+including a shifted observer, an exclusion and a one-sided interval.
 
 ```sh
 cargo test --release --locked --bin no --features bench affine_cost -- --ignored --nocapture
@@ -1281,6 +1284,42 @@ The CSV separates registration, linking, projection, reads and rollback
 including integer arena rewind. Rebuild charges linking to projection.
 Both single choices with one read per coordinate favored rebuilding.
 
+### Selective reads during rebuilding
+
+The [solver](src/affine.rs) rebuilds the signed links at each choice.
+Only explicit endpoints and exclusions contribute to the image of a
+[domain](src/integer_domain.rs). A wire carrying only a signed or
+computed tag needs no pullback. Every representative still gets an
+entry so that a reflected cycle can fix it even without a bound.
+For the remaining reads, the forest walk starts with the node already
+in hand. The original equation ports, choice order and checkpoint
+lifetimes stay unchanged.
+
+The table compares uninstrumented release binaries before and after
+this change, based on `2e0b0e7`. Each process reads one file containing
+the indicated number of queries over the same rule. Inputs use the
+[whole-search shapes](src/affine/search.rs). The percentage is the median
+of five ratios of median process times, alternating binaries over 19
+pairs per run on Linux, i9-12900K CPUs 6 and 11, Rust 1.91.0. Smaller
+is faster. Before timing each input, the harness compared ordered
+stdout byte for byte.
+
+| Shape | Coordinates | Siblings | Queries | Selective / full |
+| --- | ---: | ---: | ---: | ---: |
+| Balanced | 8 | 1 | 100 | 98.1% |
+| Balanced | 64 | 32 | 4 | 82.0% |
+| Changing link first | 64 | 32 | 4 | 82.9% |
+| Chain | 64 | 32 | 4 | 93.1% |
+| Reflected cycle | 64 | 32 | 4 | 88.9% |
+| Every offset changes | 64 | 32 | 4 | 99.2% |
+| Endpoints on every coordinate | 64 | 32 | 3 | 99.0% |
+| Exclusions on every coordinate | 64 | 32 | 3 | 98.6% |
+
+The individual `bits`, `signed`, `integers`, `basics`, `structured` and
+`sudoku` examples ranged from 99.5% to 100.5%. On these small workloads
+the comparison shows little change. The dense reference remains in
+[the tests](src/affine/observers.rs) to catch missing restrictions.
+
 ### Affine reuse during search
 
 The [whole-search comparison](src/affine/search.rs) runs the ordinary
@@ -1293,17 +1332,20 @@ requires both endpoints, orientation and offset in the current pool.
 The original goals, incidence graph and answer coordinates stay intact.
 
 ```sh
-cargo test --release --locked --bin no --features bench affine_search_law
+cargo test --release --locked --bin no --features bench affine::observers
 taskset -c 6 cargo test --release --locked --bin no --features bench affine_search_cost -- --ignored --nocapture
 ```
 
 Before timing, the harness checks projection failures, bounds and
 exclusions in the original coordinates against a fresh forest. It also
-compares the ordered answers and checks multiplicities against direct
+compares each enumerated wire, ordered candidate values and lookup
+identity, then checks ordered answers and multiplicities against direct
 enumeration. Elapsed time includes parsing, setup, failed branches,
 answer reconstruction, rollback and the final integer pool rewind.
 The two typed cases also check each LF answer.
 
+The following measurements used the full rebuild before selective
+reads. The harness now uses the selective rebuild as its cold control.
 Each column gives elapsed time as a percentage of cold rebuilding.
 Lower is faster. Each run rotates method order over 17 trials and
 compares medians. The table takes the median ratio over five runs
