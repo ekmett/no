@@ -17,6 +17,18 @@ impl Field {
         g
     }
 
+    pub(super) fn query_domain(&self, size: usize) -> QueryDomain<'_> {
+        let mut powers = Vec::with_capacity(size.ilog2() as usize + 1);
+        powers.push(self.generator(size));
+        for bit in 0..size.ilog2() as usize {
+            powers.push(self.mul(powers[bit], powers[bit]));
+        }
+        QueryDomain {
+            field: self,
+            powers,
+        }
+    }
+
     pub(super) fn outside_point(
         &self,
         integer: [u8; 32],
@@ -69,6 +81,42 @@ impl Field {
     pub(super) fn points(&self, size: usize, shift: Element) -> impl Iterator<Item = Element> + '_ {
         let g = self.generator(size);
         std::iter::successors(Some(shift), move |x| Some(self.mul(*x, g))).take(size)
+    }
+}
+
+// Powers of the verifier's public domain generator, local to this field
+// and claim. The same table supports all fold layers and the composition.
+pub(super) struct QueryDomain<'a> {
+    field: &'a Field,
+    powers: Vec<Element>,
+}
+
+impl QueryDomain<'_> {
+    /// Visit shift * g^i at nondecreasing indices 0 <= i <= n.
+    /// Keep only g^(2^b) for this domain. An index gap costs one
+    /// multiplication per set bit, including none for a repeated index.
+    pub(super) fn ordered_points(
+        &self,
+        n: usize,
+        shift: Element,
+    ) -> impl FnMut(usize) -> Result<Element, String> + '_ {
+        debug_assert!(n.is_power_of_two());
+        // Halving the domain squares its generator. Drop one power per fold.
+        let powers = &self.powers[self.powers.len() - (n.ilog2() as usize + 1)..];
+        let mut previous = 0;
+        let mut point = shift;
+        move |i| {
+            if i < previous || i > n {
+                return Err("invalid ordered domain index".into());
+            }
+            let mut gap = i - previous;
+            while gap != 0 {
+                point = self.field.mul(point, powers[gap.trailing_zeros() as usize]);
+                gap &= gap - 1;
+            }
+            previous = i;
+            Ok(point)
+        }
     }
 }
 
@@ -416,4 +464,39 @@ fn a_weight_error_cannot_interrupt_an_exact_walk() {
         .unwrap_err();
     assert_eq!(visited, 65);
     assert_eq!(error, "last gate");
+}
+
+#[test]
+fn ordered_points_agree_with_direct_evaluation() {
+    for seed in [7, 42] {
+        let f = Field::select(&[seed; 32]).unwrap();
+        for log in 2..=17 {
+            let domain = f.query_domain(1 << log);
+            let shift = f.coset_shift(1 << log);
+            let inv_shift = f.inverse(shift);
+            for layer in (1..=log).rev() {
+                let n = 1usize << layer;
+                let g = f.generator(n);
+                // Include a dense interval, sparse gaps, repeated positions
+                // and the closed endpoint on every folded domain.
+                let mut indices = vec![0, 0, n / 2 - 1, n / 2, n / 2 + 1, n - 1, n, n];
+                indices.extend(0..n.min(32));
+                indices.extend((0..32).map(|i| (i * i * 29 + 1) % n));
+                indices.sort_unstable();
+                let direct = |i| f.mul(shift, f.pow(g, i as u128));
+                let mut point = domain.ordered_points(n, shift);
+                for &i in &indices {
+                    assert_eq!(point(i).unwrap(), direct(i));
+                }
+                assert!(point(n - 1).is_err());
+                assert!(point(n + 1).is_err());
+                assert_eq!(point(n).unwrap(), shift);
+                let mut inverse = domain.ordered_points(n, inv_shift);
+                for &i in indices.iter().rev() {
+                    assert_eq!(f.mul(inverse(n - i).unwrap(), direct(i)), f.one);
+                }
+                assert_eq!(domain.ordered_points(n, shift)(n).unwrap(), shift);
+            }
+        }
+    }
 }

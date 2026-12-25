@@ -598,6 +598,41 @@ format is required by the current verifier. See [the sampling
 bound](SOUNDNESS.md#many-round-bound-for-inputs-far-from-the-code)
 for the distance assumptions behind this choice.
 
+### Ordered domain positions
+
+The [verifier](proof/src/field/deep.rs) keeps the powers
+`g, g², g⁴, …, gᴺ` of the generator for the current N-point domain.
+Each fold drops the first entry. At most 18 field elements (576 bytes)
+are needed for the supported sizes. The table belongs to one verification
+call, even when the same plan or [prepared opening](#repeated-projection-checks)
+is used again.
+
+For increasing exponents the cost of advancing is one multiplication
+per set bit of the gap. Equal exponents cost none. The composition
+check visits positions in ascending order. After authentication, the
+fold check visits lower-half indices i in descending order, so the
+inverse positions use increasing exponents `n − i` on a layer of size n.
+The proof byte order, transcript and number of checked pairs stay fixed.
+
+Compare with `3990fb2` using the same [trace harness](proof/examples/trace_cost.rs)
+in each checkout.
+
+```sh
+cargo build --release --locked --manifest-path proof/Cargo.toml --example trace_cost
+taskset -c 2 proof/target/release/examples/trace_cost 5 16 8 64 1024
+```
+
+Five-run medians in milliseconds for `Products,Expanded,compact` on a
+shared i9-12900K with portable rustc 1.91.0. The digest-first column
+includes integer validation and field selection. Warm checks reuse
+the same prepared opening. Small domains showed little change.
+
+| Products | Digest first, direct powers → ordered | Warm, direct powers → ordered |
+| ---: | ---: | ---: |
+| 8 | 1.175 → 1.176 | 0.311 → 0.283 |
+| 64 | 1.795 → 1.541 | 1.601 → 1.360 |
+| 1,024 | 8.501 → 7.341 | 7.056 → 5.935 |
+
 ## LF conversion
 
 Run the [benchmark](tests/bench/bench_nbe.rs) from the repository root.

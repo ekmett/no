@@ -210,8 +210,9 @@ impl Field {
                 return Err("out-of-domain opening disagrees with committed rows".into());
             }
         }
-        let cells = self.verify_layers(claim, &mut input)?;
-        self.verify_composition(claim, &cells, &mut input)?;
+        let domain = self.query_domain(size);
+        let cells = self.verify_layers(claim, &domain, &mut input)?;
+        self.verify_composition(claim, &domain, &cells, &mut input)?;
         if !input.is_empty() {
             return Err("trailing FRI proof bytes".into());
         }
@@ -282,6 +283,7 @@ impl Field {
     fn verify_layers(
         &self,
         statement: Statement,
+        domain: &super::deep::QueryDomain<'_>,
         input: &mut &[u8],
     ) -> Result<BTreeMap<usize, [Element; 1]>, String> {
         let mut h = statement.start(self)?;
@@ -317,13 +319,12 @@ impl Field {
                 }
             }
             expected = BTreeMap::new();
-            let mut generator = self.root;
-            for _ in n.ilog2()..128 {
-                generator = self.mul(generator, generator);
-            }
-            for (&i, &[a]) in rows.range(..n / 2) {
+            // Read authenticated pairs in descending index order so that
+            // n - i advances, giving inv_shift * g^(n-i) at each pair.
+            let mut inverse = domain.ordered_points(n, inv_shift);
+            for (&i, &[a]) in rows.range(..n / 2).rev() {
                 let b = rows[&(i + n / 2)][0];
-                let inv_x = self.mul(inv_shift, self.pow(generator, (n - i) as u128));
+                let inv_x = inverse(n - i)?;
                 let even = self.mul(half, self.add(a, b));
                 let odd = self.mul(self.mul(half, inv_x), self.sub(a, b));
                 expected.insert(i, self.add(even, self.mul(beta, odd)));
@@ -345,7 +346,11 @@ impl Field {
                 return Err("changed trace opening".into());
             }
         }
-        self.verify_layers(statement, &mut input)?;
+        self.verify_layers(
+            statement,
+            &self.query_domain(statement.public.size),
+            &mut input,
+        )?;
         if !input.is_empty() {
             return Err("extra test data".into());
         }

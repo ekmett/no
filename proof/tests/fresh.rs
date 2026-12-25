@@ -137,3 +137,36 @@ fn proposed_values_still_require_validation() -> Result<(), String> {
     }
     Ok(())
 }
+
+// Switching between valid claims for the same schedule must not carry
+// query positions, shifts or powers from one transcript into another.
+#[test]
+fn domains_are_local_to_each_claim() -> Result<(), String> {
+    let mut source = String::from("NO-NAT-1 16\nv\nv\nv\nv\nmul 0 1 2\nadd 2 2 3\n");
+    source.push_str(&"mul 0 1 2\neq 3 3\n".repeat(128));
+    let plan = Plan::parse(&source)?;
+    let mut claims = Vec::new();
+    for (input, nonce) in [("$boundary 3 4", [7; 32]), ("$boundary 5 6", [8; 32])] {
+        let pin = plan.opening(input)?.commitment(&nonce)?;
+        let proof = plan
+            .opening(input)?
+            .prove(pin, &nonce, Layout::Residual, Producer::Horner)?;
+        let prepared = plan.prepare_projection(pin, &nonce, Layout::Residual, input)?;
+        claims.push((input, nonce, pin, proof, prepared));
+    }
+    for i in [0, 1, 0] {
+        let (input, nonce, pin, proof, prepared) = &claims[i];
+        let public = &proof.statement;
+        let bytes = &proof.proof;
+        plan.opening(input)?
+            .verify_projection(*pin, nonce, public, bytes, DigestFirst)?;
+        prepared.verify(public, bytes)?;
+        assert!(prepared.verify(public, &claims[1 - i].3.proof).is_err());
+        let mut changed = bytes.clone();
+        // Alter the first intermediate layer root after the five openings.
+        changed[5 * 32] ^= 1;
+        assert!(prepared.verify(public, &changed).is_err());
+        prepared.verify(public, bytes)?;
+    }
+    Ok(())
+}

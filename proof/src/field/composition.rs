@@ -79,6 +79,7 @@ impl Field {
     pub(super) fn verify_composition(
         &self,
         statement: Statement,
+        domain: &super::deep::QueryDomain<'_>,
         cells: &BTreeMap<usize, [Element; 1]>,
         input: &mut &[u8],
     ) -> Result<(), String> {
@@ -107,14 +108,11 @@ impl Field {
             statement.public.size,
             statement.shift,
         )?;
-        let gen = self.generator(statement.public.size);
-        let mut inverses: Vec<_> = rows
-            .keys()
-            .map(|&i| {
-                let x = self.mul(statement.shift, self.pow(gen, i as u128));
-                self.sub(x, z)
-            })
-            .collect();
+        let mut point = domain.ordered_points(statement.public.size, statement.shift);
+        let mut inverses = Vec::with_capacity(rows.len());
+        for &i in rows.keys() {
+            inverses.push(self.sub(point(i)?, z));
+        }
         self.invert_all(&mut inverses)?;
         for ((i, row), inv) in rows.into_iter().zip(inverses) {
             let (_, value) = self.compose_row(&mix, i, row, inv);
