@@ -13,7 +13,7 @@ mod integer_domain;
 mod residues;
 use crate::anf::arithmetic;
 use crate::decoder::Decoder;
-use crate::frontend::{builtin, Argument, Clause, HeadIndex, Id, Program, Query, Term};
+use crate::frontend::{builtin, Argument, Clause, Element, HeadIndex, Id, Program, Query, Term};
 use crate::lf::{Decision, Kernel};
 use crate::number::{one, zero, Pool, Word};
 use crate::scalar::{Equation, Op, Sort};
@@ -828,6 +828,47 @@ impl State {
         }
     }
 
+    // Follow the type argument selected at this occurrence, including
+    // when it is itself a list type. Numeric heap slots can be shared
+    // by a natural list and an integer list in the very same judgment.
+    fn integer_list(
+        &self,
+        prog: &Program,
+        name: &str,
+        i: usize,
+        id: Id,
+        argument: impl FnOnce(usize) -> Option<Id>,
+    ) -> bool {
+        if !self.reconstruct || !matches!(self.heap[self.get(id)], Term::Cons(..)) {
+            return false;
+        }
+        let mut next = match prog.element(name, Some(i)) {
+            Element::Other => return false,
+            Element::Integer => return true,
+            Element::Parameter(j) => argument(j),
+        };
+        while let Some(id) = next {
+            let Term::Call(name, args) = &self.heap[self.get(id)] else {
+                return false;
+            };
+            next = match prog.element(name, None) {
+                Element::Other => return false,
+                Element::Integer => return true,
+                Element::Parameter(j) => args.get(j).copied(),
+            };
+        }
+        false
+    }
+
+    fn numeral(p: &Pool, n: Word, integer: bool) -> String {
+        let text = p.show(n);
+        if integer && !p.negative(n) {
+            format!("(of_nat {text})")
+        } else {
+            text
+        }
+    }
+
     // Only identifier-headed applications and numeric literals cross
     // this boundary. A solution can never supply an LF declaration.
     fn lf_term(
@@ -837,11 +878,22 @@ impl State {
         depth: usize,
         prog: &Program,
     ) -> Result<String, String> {
+        self.lf_value(id, p, depth, prog, false)
+    }
+
+    fn lf_value(
+        &self,
+        id: Id,
+        p: &mut Pool,
+        depth: usize,
+        prog: &Program,
+        integer: bool,
+    ) -> Result<String, String> {
         if depth > 128 {
             return Err("certificate too deep".to_string());
         }
         if let Some(n) = self.num(id, p) {
-            return Ok(p.show(n));
+            return Ok(Self::numeral(p, n, integer));
         }
         if self.reconstruct && matches!(self.heap[self.get(id)], Term::Nil | Term::Cons(_, _)) {
             let List::Ready(items) = self.list(id) else {
@@ -849,7 +901,7 @@ impl State {
             };
             let mut parts = Vec::new();
             for item in items {
-                parts.push(self.lf_term(item, p, depth + 1, prog)?);
+                parts.push(self.lf_value(item, p, depth + 1, prog, integer)?);
             }
             return Ok(format!("[{}]", parts.join(", ")));
         }
@@ -858,6 +910,10 @@ impl State {
         };
         if matches!(self.head_index(self.get(id)), Some(HeadIndex::Private)) {
             return Err("opaque index outside the source scope".into());
+        }
+        if integer && prog.returns_nat(f, args.len()) {
+            let item = self.lf_term(id, p, depth + 1, prog)?;
+            return Ok(format!("(of_nat {item})"));
         }
         let name = builtin::spelling(f);
         if !name.split("::").all(|x| {
@@ -878,7 +934,8 @@ impl State {
         let mut out = format!("({}", name);
         for (i, &arg) in args.iter().enumerate() {
             out.push(' ');
-            let term = self.lf_term(arg, p, depth + 1, prog)?;
+            let signed = self.integer_list(prog, f, i, arg, |j| args.get(j).copied());
+            let term = self.lf_value(arg, p, depth + 1, prog, signed)?;
             if self.reconstruct && prog.implicit(f, i) {
                 out.push('{');
                 out.push_str(&term);
@@ -916,14 +973,25 @@ impl State {
             return Ok(instance.name.clone());
         }
         let mut s = format!("({}", instance.name);
-        for &arg in &instance.args {
+        for (i, &arg) in instance.args.iter().enumerate() {
             s.push(' ');
             match arg {
-                Argument::Explicit(x) => s.push_str(&self.lf_term(x, p, depth + 1, prog)?),
-                Argument::Implicit(x) => {
-                    s.push('{');
-                    s.push_str(&self.lf_term(x, p, depth + 1, prog)?);
-                    s.push('}');
+                Argument::Explicit(x) | Argument::Implicit(x) => {
+                    let signed = self.integer_list(prog, &instance.name, i, x, |j| match instance
+                        .args
+                        .get(j)?
+                    {
+                        Argument::Explicit(y) | Argument::Implicit(y) => Some(*y),
+                        _ => None,
+                    });
+                    let term = self.lf_value(x, p, depth + 1, prog, signed)?;
+                    if matches!(arg, Argument::Implicit(_)) {
+                        s.push('{');
+                        s.push_str(&term);
+                        s.push('}');
+                    } else {
+                        s.push_str(&term);
+                    }
                 }
                 Argument::Premise(x) => s.push_str(&self.evidence(x, p, depth + 1, prog)?),
                 Argument::Decide => s.push_str("decide"),
@@ -1024,26 +1092,45 @@ impl State {
         depth: usize,
         prog: &Program,
     ) -> Result<String, DisplayError> {
+        self.render_value(id, p, depth, prog, false)
+    }
+    fn render_value(
+        &self,
+        id: Id,
+        p: &mut Pool,
+        depth: usize,
+        prog: &Program,
+        integer: bool,
+    ) -> Result<String, DisplayError> {
         if depth > 128 {
             return Err(DisplayError::TooDeep);
         }
         match self.value(id, p).ok_or(DisplayError::Open)? {
-            Value::Number(w) => Ok(p.show(w)),
+            Value::Number(w) => Ok(Self::numeral(p, w, integer)),
             Value::List(xs) => {
                 let mut out = String::from("[");
                 for (i, v) in xs.into_iter().enumerate() {
                     if i != 0 {
                         out.push_str(", ");
                     }
-                    out.push_str(&self.render(v, p, depth + 1, prog)?);
+                    out.push_str(&self.render_value(v, p, depth + 1, prog, integer)?);
                 }
                 out.push(']');
                 Ok(out)
             }
             Value::Call(f, args) => {
+                if integer && prog.returns_nat(f, args.len()) {
+                    let item = self.render(id, p, depth + 1, prog)?;
+                    return Ok(if args.is_empty() {
+                        format!("(of_nat {item})")
+                    } else {
+                        format!("(of_nat ({item}))")
+                    });
+                }
                 let mut s = builtin::spelling(f).to_owned();
                 for (i, &j) in args.iter().enumerate() {
-                    let a = self.render(j, p, depth + 1, prog)?;
+                    let signed = self.integer_list(prog, f, i, j, |k| args.get(k).copied());
+                    let a = self.render_value(j, p, depth + 1, prog, signed)?;
                     s.push(' ');
                     if self.reconstruct && prog.implicit(f, i) {
                         s.push('{');

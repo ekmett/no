@@ -6,6 +6,7 @@ use crate::number::Word;
 use std::collections::{HashMap, HashSet};
 mod aliases;
 mod applications;
+pub use applications::Element;
 pub mod builtin;
 mod computed;
 pub type Id = usize;

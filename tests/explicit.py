@@ -138,6 +138,45 @@ with tempfile.TemporaryDirectory() as tmp:
         signature = boxes + f"p : {domain} -> type. a : p {fact}. "
         source.write_text(signature + f"%query p {pattern}.")
         compile_proof(source, run(no, "--proof", source))
+    # In a bracket literal each number must infer the element type.
+    # The same natural can occur at both types in a single answer.
+    signed = "%use lists. p : list int -> type. z : p [-0]. %query p _."
+    source.write_text(signed)
+    displayed = run(no, source).strip()
+    compile_proof(source, f"%check z : {displayed}.")
+    compile_proof(source, run(no, "--proof", source))
+    compile_proof(source, "%check z : p (cons {int} 0 (nil {int})).")
+    verify(source, "%check z : p [0].", reject=True)
+    source.write_text("%use lists. p : list int -> list nat -> type. "
+                      "use : pi (0 n : nat). p [(of_nat n)] [n]. %query p _ [3].")
+    displayed = run(no, source).strip()
+    compile_proof(source, f"%check (use 3) : {displayed}.")
+    compile_proof(source, run(no, "--proof", source))
+    # A cast of an opaque natural must retain the selected atom.
+    source.write_text("%use lists. n : nat. m : nat. p : list int -> type. "
+                      "item : p [(of_nat n)]. %query p _.")
+    atom = run(no, "--proof", source)
+    compile_proof(source, atom)
+    verify(source, "%check item : p [(of_nat m)].", reject=True)
+    # Empty rows inherit their type from the surrounding application.
+    # Check both the returned list and the earlier type argument.
+    many = "%use lists. many : type -> type = a => list a. "
+    source.write_text(many + "p : pi (0 a : type). a -> type. "
+                      f"item : p (many (many int)) [[],[(int_add {2**270} 0)],[]]. %query p _ _.")
+    assert str(2**270) in run(no, source)
+    compile_proof(source, run(no, "--proof", source))
+    source.write_text(many + "n : type = nat. i : type = int. "
+                      "p : {0 a : type} -> many (many a) -> type. "
+                      "zero : p {n} [[0]]. good : p {i} [[-0]]. %query p [[(X+1)]].")
+    computed = run(no, "--proof", source)
+    assert "good" in computed
+    compile_proof(source, computed)
+    verify(source, replace(computed, "%inputs -1.", "%inputs 0."), reject=True)
+    # The list occurs in the proof spine as well as in the result.
+    source.write_text("%use lists. row : list int -> type. rows : list (list int) -> type. "
+                      "lift : pi (0 xs : list int). row xs -> rows [xs]. "
+                      "r : row [-0]. %query rows _.")
+    compile_proof(source, run(no, "--proof", source))
     # A family argument's own domain can depend on an earlier argument.
     source.write_text(boxes + "f : nat -> type = n => box. "
                       "p : pi (0 a : type) (0 g : a -> type) (0 x : a). g x -> type. "

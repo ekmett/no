@@ -6,10 +6,41 @@ use crate::lf::{MAX_CHECK_DEPTH, NAT, TYPE};
 use crate::usage::Qty;
 use std::collections::BTreeMap;
 
-// Visibility belongs to the declaration. A domain can depend on the
-// actual prefix of the application and must be read at the occurrence.
+// Brackets infer their element type from the items. An earlier
+// argument can determine that type only after search has run.
+#[derive(Clone, Copy, Default)]
+pub enum Element {
+    #[default]
+    Other,
+    Integer,
+    Parameter(usize),
+}
+
+fn element(k: &mut Kernel, mut ty: Id, depth: usize) -> Result<Element, String> {
+    loop {
+        ty = k.whnf(ty)?;
+        if let Some(item) = k.list_element(ty) {
+            ty = item;
+        } else {
+            return Ok(match k.node(ty) {
+                _ if ty == crate::lf::INT => Element::Integer,
+                Node::Var(i) if i < depth => Element::Parameter(depth - 1 - i),
+                _ => Element::Other,
+            });
+        }
+    }
+}
+
 #[derive(Default)]
-pub(super) struct Signatures(HashMap<String, Vec<bool>>);
+struct Signature {
+    implicit: Vec<bool>,
+    domains: Vec<Element>,
+    value: Element,
+    natural: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Signatures(HashMap<String, Signature>);
 
 impl Signatures {
     fn parameters(&mut self, k: &mut Kernel, name: &str) -> Result<&[bool], String> {
@@ -18,18 +49,39 @@ impl Signatures {
                 return Ok(&[]);
             };
             let mut ty = k.constant_type(head);
-            let mut fields = Vec::new();
+            let mut sig = Signature::default();
             loop {
-                let shape = k.whnf(ty)?;
-                let Node::Pi(_, _, body, binder) = k.node(shape) else {
+                ty = k.whnf(ty)?;
+                let Node::Pi(_, domain, body, binder) = k.node(ty) else {
                     break;
                 };
-                fields.push(binder == Binder::Implicit);
+                if k.list_ops().is_some() {
+                    sig.domains.push(element(k, domain, sig.implicit.len())?);
+                }
+                sig.implicit.push(binder == Binder::Implicit);
                 ty = body;
             }
-            self.0.insert(name.to_owned(), fields);
+            if k.list_ops().is_some() {
+                sig.natural = ty == NAT;
+                // A type argument may itself be an alias for a list,
+                // including a parameterized alias such as a => list a.
+                if ty == TYPE {
+                    let mut t = k.whnf(head)?;
+                    let mut n = 0;
+                    while let Node::Lam(_, body) = k.node(t) {
+                        n += 1;
+                        t = k.whnf(body)?;
+                    }
+                    if Some(t) == k.list_family() {
+                        sig.value = Element::Parameter(n);
+                    } else if n == sig.implicit.len() {
+                        sig.value = element(k, t, n)?;
+                    }
+                }
+            }
+            self.0.insert(name.to_owned(), sig);
         }
-        Ok(&self.0[name])
+        Ok(&self.0[name].implicit)
     }
 }
 
@@ -221,7 +273,7 @@ impl Projection<'_, '_> {
                 return Ok(None);
             };
             head = self.k.push(Node::App(head, value));
-            if self.signatures.0[name][i] {
+            if self.signatures.0[name].implicit[i] {
                 written.insert(head);
             }
         }
@@ -476,11 +528,28 @@ impl Query {
 }
 
 impl Program {
+    pub fn returns_nat(&self, name: &str, arity: usize) -> bool {
+        self.signatures
+            .0
+            .get(name)
+            .is_some_and(|sig| sig.natural && sig.implicit.len() == arity)
+    }
+
+    pub fn element(&self, name: &str, field: Option<usize>) -> Element {
+        let Some(sig) = self.signatures.0.get(name) else {
+            return Element::Other;
+        };
+        match field {
+            None => sig.value,
+            Some(i) => sig.domains.get(i).copied().unwrap_or_default(),
+        }
+    }
+
     pub fn implicit(&self, name: &str, i: usize) -> bool {
         self.signatures
             .0
             .get(name)
-            .and_then(|fields| fields.get(i))
+            .and_then(|sig| sig.implicit.get(i))
             .copied()
             .unwrap_or(false)
     }
@@ -495,13 +564,21 @@ impl Program {
     ) -> Result<(), String> {
         let mut sorts = HashMap::new();
         for c in self.clauses.iter_mut().filter(|c| c.constructor.is_some()) {
+            if k.list_ops().is_some() && !c.spine.is_empty() {
+                if let Some(name) = c.constructor.as_deref().filter(|name| visible(name)) {
+                    self.signatures.parameters(k, name)?;
+                }
+            }
             for (i, node) in c.nodes.iter().enumerate() {
                 if let Term::Call(name, args) = node {
                     if !visible(name) {
                         c.indices.push((i, HeadIndex::Private));
-                    } else if !args.is_empty() {
+                        continue;
+                    }
+                    if !args.is_empty() || k.list_ops().is_some() {
                         self.signatures.parameters(k, name)?;
-                    } else if dependent && k.declared(name) {
+                    }
+                    if args.is_empty() && dependent && k.declared(name) {
                         // A type selected by a constructor can itself be
                         // nested. Only visible, checked sorts can resolve it.
                         let decl = k.lookup(name)?;
