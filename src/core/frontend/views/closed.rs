@@ -34,6 +34,37 @@ impl<'a> Reader<'a> {
         }
     }
 
+    fn judgment(
+        &mut self,
+        k: &mut Kernel,
+        shape: &[super::decision::Part],
+        args: &[Id],
+        off: usize,
+    ) -> Result<Option<Id>, String> {
+        // Private calls have no LF declaration. Rebuild each
+        // operand at the exact sort of its source comparison.
+        let mut fields = Vec::new();
+        for part in shape {
+            k.tick()?;
+            let super::decision::Part::Compare(op) = *part else {
+                continue;
+            };
+            let Node::Pi(_, sort, _, _) = k.node(k.constant_type(op)) else {
+                return Ok(None);
+            };
+            for _ in 0..2 {
+                let Some(&arg) = args.get(fields.len()) else {
+                    return Ok(None);
+                };
+                let Some(field) = self.term(k, off + arg, Some(sort), 0)? else {
+                    return Ok(None);
+                };
+                fields.push(field);
+            }
+        }
+        super::decision::assemble(k, shape, &fields).map(Some)
+    }
+
     fn checked(&mut self, k: &mut Kernel, id: Id) -> Result<Option<(Id, Id, Id)>, String> {
         let Some(term) = self.term(k, id, None, 0)? else {
             return Ok(None);
@@ -245,14 +276,49 @@ impl Program {
         use crate::frontend::Argument;
         k.isolated(left, |k| {
             let mut reader = Reader::new(pool, heap, indices, &self.scope);
-            let Some(goal) = reader.term(k, id, None, 0)? else {
-                return Ok(None);
+            let shape = match &heap[id] {
+                Term::Call(name, args) => self
+                    .decisions
+                    .get(name)
+                    .and_then(|d| d.compound.as_deref())
+                    .map(|shape| (shape, args)),
+                _ => None,
+            };
+            let goal = if let Some((shape, args)) = shape {
+                let Some(goal) = reader.judgment(k, shape, args, 0)? else {
+                    return Ok(None);
+                };
+                goal
+            } else {
+                let Some(goal) = reader.term(k, id, None, 0)? else {
+                    return Ok(None);
+                };
+                goal
             };
             if k.check_closed(goal, TYPE, false).is_err() {
                 k.check_budget()?;
                 return Ok(None);
             }
             let c = &self.clauses[rule];
+            // The pair is an introduction rule, never an LF constant.
+            // Compare its supplied fields at the original checked shape.
+            if c.constructor.as_deref() == Some("$pair") {
+                let Some(shape) = self
+                    .decisions
+                    .get(&c.name)
+                    .and_then(|d| d.compound.as_deref())
+                else {
+                    return Ok(None);
+                };
+                let Some(ty) = reader.judgment(k, shape, &c.head, off)? else {
+                    return Ok(None);
+                };
+                if k.check_closed(ty, TYPE, false).is_err() {
+                    k.check_budget()?;
+                    return Ok(None);
+                }
+                return k.equal(goal, ty).map(Some);
+            }
             let mut ty = k.constant_type(k.lookup(&c.label)?);
             for arg in &c.spine {
                 k.tick()?;

@@ -271,6 +271,9 @@ impl Program {
                 || !q.computed.signed.is_empty()
                 || q.computed.natural.iter().any(|(_, ty)| ty.is_some())
         });
+        // A whole arithmetic premise can acquire a named alternative.
+        // Resolve those calls before reifying operands in either frame.
+        self.resolve_decisions(k)?;
         let mut known = HashMap::new();
         for c in &mut self.clauses {
             if c.constructor.is_none() {

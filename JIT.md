@@ -26,8 +26,10 @@ no replay.no
 enabled, a known list spine can suspend as one `allDifferent`, `atMost`
 or `permutation` goal. The selector starts at the checked declaration and
 follows its premise families through the projected library clauses. An
-extra user clause for any reachable family disables that plan. An
-unrelated declaration with the same spelling in another signature
+extra user clause for any reachable family disables that plan. A named
+proof of the entire interval condition in `domainCons` can also extend
+`inDomain`, so it disables the permutation plan. An unrelated
+declaration with the same spelling in another signature
 selects no plan.
 
 For a closed spine `Xs`, `permutation N Xs` requires `N = length Xs`,

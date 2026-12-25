@@ -819,10 +819,22 @@ impl Program {
     pub fn clause(
         &mut self,
         k: &mut Kernel,
+        t: Id,
+        line: usize,
+        label: &str,
+        typed: bool,
+    ) -> Result<bool, String> {
+        self.project_clause(k, t, line, label, typed, &HashMap::new())
+    }
+
+    fn project_clause(
+        &mut self,
+        k: &mut Kernel,
         mut t: Id,
         line: usize,
         label: &str,
         typed: bool,
+        decisions: &HashMap<usize, (String, Vec<Id>)>,
     ) -> Result<bool, String> {
         let mut spine = Vec::new();
         let mut f = Frame {
@@ -856,9 +868,21 @@ impl Program {
                     Some("int") => guards.push(("$integer", v)),
                     _ => (),
                 }
+            } else if let Some((name, fields)) = decisions.get(&spine.len()) {
+                // Pass all operands in logical order, before complementing
+                // or splitting comparisons in the decision arm.
+                f.named_field = true;
+                let args = fields
+                    .iter()
+                    .map(|&x| f.operand(k, x).unwrap_or_else(|| f.put(Term::Pending)))
+                    .collect();
+                f.named_field = false;
+                let slot = f.put(Term::Call(name.clone(), args));
+                body.push(slot);
+                spine.push(Argument::Premise(slot));
+                f.binders.push(None);
             } else if typed && Arithmetic::decision(k, dom) {
-                // Only a direct positive comparison can select a named
-                // proof. Its slot survives ANF until the scope is closed.
+                // Direct comparisons retain a proof slot through ANF.
                 let start = body.len();
                 if f.decision(k, dom, &mut body).is_none() {
                     body.push(f.put(Term::Pending));

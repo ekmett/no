@@ -233,12 +233,13 @@ impl Program {
                 body.extend(setup.map(|(_, d)| d));
             }
         }
+        let compound = self.decisions.values().any(|d| d.compound.is_some());
         if !self.decisions.is_empty() {
             for (rule, c) in self.clauses.iter().enumerate() {
                 if c.constructor.as_deref().is_some_and(|f| f != "decide")
-                    && self.decisions.contains_key(&c.name)
+                    && (self.decisions.contains_key(&c.name) || compound)
                 {
-                    head_equations(k, c, |g| {
+                    field_equations(k, c, &self.decisions, |g| {
                         self.head_equations.insert((rule, g));
                     })?;
                 }
@@ -251,11 +252,16 @@ impl Program {
     }
 }
 
-// ANF and later calculation sharing can give the same writer to both
-// a premise and a head. Trace all ordinary consumers first. A second
-// walk from the head sees only its private equations, independently of
-// goal order. Each slot expands at most once across both walks.
-fn head_equations(k: &mut Kernel, c: &Clause, mut record: impl FnMut(Id)) -> Result<(), String> {
+// Trace ordinary consumers first. A writer shared with an arithmetic
+// guard still has to produce a number. Only a field used exclusively
+// by a named conclusion or whole premise can keep a neutral LF value.
+fn field_equations(
+    k: &mut Kernel,
+    c: &Clause,
+    decisions: &HashMap<String, super::decision::Decision>,
+    mut record: impl FnMut(Id),
+) -> Result<(), String> {
+    let mut fields = Vec::new();
     let mut writers = HashMap::new();
     let mut todo = Vec::new();
     for &g in &c.body {
@@ -264,6 +270,11 @@ fn head_equations(k: &mut Kernel, c: &Clause, mut record: impl FnMut(Id)) -> Res
             Term::Define(out, rhs) | Term::Calculate(out, rhs) => {
                 writers.insert(out, (g, rhs));
             }
+            Term::Call(ref name, _)
+                if decisions.get(name).is_some_and(|d| d.compound.is_some()) =>
+            {
+                fields.push(g)
+            }
             _ => todo.push(g),
         }
     }
@@ -271,17 +282,17 @@ fn head_equations(k: &mut Kernel, c: &Clause, mut record: impl FnMut(Id)) -> Res
         return Ok(());
     }
     let mut seen = HashSet::new();
-    for head in [false, true] {
-        if head {
-            todo.extend_from_slice(&c.head);
-        }
+    if decisions.contains_key(&c.name) {
+        fields.extend_from_slice(&c.head);
+    }
+    for (mut todo, field) in [(todo, false), (fields, true)] {
         while let Some(i) = todo.pop() {
             k.tick()?;
             if !seen.insert(i) {
                 continue;
             }
             if let Some(&(g, rhs)) = writers.get(&i) {
-                if head {
+                if field {
                     record(g);
                 }
                 todo.push(rhs);

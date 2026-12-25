@@ -258,6 +258,191 @@ with tempfile.TemporaryDirectory() as tmp:
     assert sorted(run(no, source).splitlines()) == sorted(expected)
     assert sorted(run(no, "--draw-answers", source).splitlines()) == sorted(set(expected))
 
+    # A direct conjunction can use a proof of the entire judgment, even
+    # if its declaration follows the use. Child proofs remain independent.
+    premise = ("p : nat -> nat -> type. hit : (lt X 2 & ne X 4) -> p X X. ")
+    pair = "left : lt 3 2. right : ne 3 4. "
+    whole = "pass : lt 3 2 & ne 3 4. "
+    source.write_text(premise + pair + "%query p X X.")
+    verify(source, "%check (hit {3} <left,right>) : p 3 3.")
+    verify(source, "%check (hit {3} left) : p 3 3.", reject=True)
+    source.write_text(premise + pair + "%query all p X X.")
+    assert run(no, source).splitlines() == ["p 0 0", "p 1 1", "p 3 3", "p 3 3"]
+    assert sorted(run(no, "--draw-answers", source).splitlines()) == ["p 0 0", "p 1 1", "p 3 3"]
+    source.write_text(premise + pair + "pass : lt 3 2 & ne 3 4 = <left,right>. %query p X X.")
+    graph = compile_proof(source, "%check (hit {3} pass) : p 3 3.")
+    assert run(no, "--bits", "01", "--proof-graph", source) == graph
+    for bits, child in (("100", "decide"), ("101", "right")):
+        graph = compile_proof(source, f"%check (hit {{3}} <left, {child}>) : p 3 3.")
+        assert run(no, "--bits", bits, "--proof-graph", source) == graph
+    source.write_text(premise + whole + "%query p X X.")
+    graph = compile_proof(source, "%check (hit {3} pass) : p 3 3.")
+    assert run(no, "--bits", "1", "--proof-graph", source) == graph
+    source.write_text(premise + whole + "%query all p X X.")
+    for flags in ((), ("--no-jit",), ("--draw-answers",),
+                  ("--draw-answers", "--trace-draws"),
+                  ("--draw-answers", "--trace-draws", "--cold")):
+        assert sorted(run(no, *flags, source).splitlines()) == ["p 0 0", "p 1 1", "p 3 3"]
+    source.write_text(premise + whole.replace("ne 3 4", "ne 3 5") + "%query p X X.")
+    verify(source, graph, reject=True)
+    source.write_text(premise + whole.replace("ne 3 4", "ne 3 5") + "%query all p X X.")
+    assert run(no, source).splitlines() == ["p 0 0", "p 1 1"]
+
+    # Both comparisons are false at 3. Only the pair of visible
+    # assumptions proves it. No scalar export may claim the smaller set.
+    (root / "Left.no").write_text("lo : lt 3 2.")
+    (root / "Right.no").write_text("hi : ne 3 3.")
+    header = "%import Left. %import Right. %open Left. "
+    family = "p : nat -> type = x => lt x 2 & ne x 3. "
+    source.write_text(header + "%open Right. " + family + "%query p _.")
+    graph = compile_proof(source, "%check <Left::lo,Right::hi> : p 3.")
+    assert run(no, "--bits", "10100", "--proof-graph", source) == graph
+    for proof in ("decide", "<Left::lo,decide>", "<decide,Right::hi>"):
+        verify(source, f"%check {proof} : p 3.", reject=True)
+    for flags in (("--air", "16"), ("--air-witness", "16"), ("--separator", "16", "auto")):
+        run(no, *flags, source, reject=True)
+    source.write_text("%import Left. %open Left. " + family + "%query p _.")
+    verify(source, graph, reject=True)
+    source.write_text(header + "%open Right. " + family + "%query all p _.")
+    for flags in ((), ("--no-jit",), ("--draw-answers",), ("--draw-answers", "--cold")):
+        assert sorted(run(no, *flags, source).splitlines()) == ["p 0", "p 1", "p 3"]
+    # Every producer clashes with a literal of its own component.
+    source.write_text("lo : lt 3 7. hi : ne 3 4. " + family + "%query p _.")
+    assert run(no, "--air", "16", source).startswith("NO-NAT-1 ")
+    source.write_text("%use constraints. low : not (lt 2 1). high : not (lt 1 2). "
+                      "%query permutation 1 [2].")
+    for flags in ((), ("--no-jit",)):
+        proof = run(no, *flags, "--proof", source)
+        assert "<low, high>" in proof
+        verify(source, proof)
+
+    nested = ("p : nat -> type = x => lt x 2 & (ne x 3 & ne x 4). "
+              "left : lt 3 2. right : ne 3 3. third : ne 3 4. ")
+    source.write_text(nested + "%query p _.")
+    for bits, last in (("011110", "decide"), ("10000", "third")):
+        graph = compile_proof(source, f"%check <left, <right, {last}>> : p 3.")
+        assert run(no, "--bits", bits, "--proof-graph", source) == graph
+    source.write_text(nested + "%query all p _.")
+    assert run(no, source).splitlines() == ["p 0", "p 1", "p 3", "p 3"]
+
+    # A pair is never a call to an LF object named pair. A later
+    # component may supply the argument needed to compare a neutral.
+    rigid = ("f : nat -> nat. p : nat -> type = x => lt (f x) 1 & ne x 1. "
+             "left : lt (f 1) 1. right : ne 1 1. %query p _.")
+    for prefix in ("", "pair : type. "):
+        source.write_text(prefix + rigid)
+        graph = compile_proof(source, "%check <left, right> : p 1.")
+        assert run(no, "--bits", "10100", "--proof-graph", source) == graph
+        source.write_text(prefix + rigid.replace("left : lt (f 1)", "left : lt (f 2)"))
+        verify(source, graph, reject=True)
+        assert run(no, "--bits", "10100", "--proof-graph", source) == compile_proof(
+                source, "%check <left, decide> : p 2.")
+    alias = rigid.replace("left : lt (f 1) 1.", "a : nat -> type = n => lt (f n) 1. left : a 1.")
+    source.write_text(alias)
+    graph = compile_proof(source, "%check <left, right> : p 1.")
+    assert run(no, "--bits", "10100", "--proof-graph", source) == graph
+    source.write_text(alias.replace("left : a 1", "left : a 2"))
+    verify(source, graph, reject=True)
+    assert run(no, "--bits", "10100", "--proof-graph", source) == compile_proof(
+                source, "%check <left, decide> : p 2.")
+    source.write_text("u : nat. identity : nat -> nat = n => n. "
+                      "p : nat -> type = x => lt (identity u) 1 & ne x 1. "
+                      "left : lt u 1. right : ne 1 1. %query p 1.")
+    verify(source, run(no, "--proof-graph", source))
+    # A closed opaque value is available to both private children even
+    # if neither child can compute that value from arithmetic.
+    for first in ("lt u 1", "not (ne u 1)"):
+        source.write_text(f"u : nat. p : nat -> type = x => {first} & ne x 1. "
+                          f"a : type = {first}. left : a. right : ne 1 1. %query p 1.")
+        graph = compile_proof(source, "%check <left, right> : p 1.")
+        assert run(no, "--proof-graph", source) == graph
+
+    # A recovered neutral and a primitive head share the original
+    # natural wire even when the comparison widens it to int.
+    for left in ("left : int_lt (of_nat u) 1.", "a : type = int_lt (of_nat u) 1. left : a."):
+        source.write_text("u : nat. p : nat -> type = x => int_lt (of_nat u) 1 & ne x 1. "
+                          + left + " right : ne 1 1. %query p 1.")
+        graph = compile_proof(source, "%check <left,right> : p 1.")
+        assert run(no, "--proof-graph", source) == graph
+
+    # Only a complete conversion cancels both negations. One negation
+    # changes the proof obligation even when the inner operand matches.
+    double = ("p : nat -> type. hit : not (not (lt 2 1)) -> p 9. "
+              "bad : lt 2 1. %query p _.")
+    source.write_text(double)
+    graph = compile_proof(source, "%check (hit bad) : p 9.")
+    assert run(no, "--proof-graph", "--bits", "1", source) == graph
+    source.write_text(double.replace("not (not (lt 2 1))", "not (lt 2 1)"))
+    verify(source, graph, reject=True)
+    assert run(no, "--proof", source).strip() == "%check (hit decide) : (p 9)."
+
+    # Keep the outer negation and exact tree. The pin can arrive later.
+    source.write_text("p : nat -> type. pin : nat -> type. two : pin 2. "
+                      "hit : not (lt (mul 0 X) 1 & ne 0 1) -> pin X -> p X. "
+                      "pass : not (lt 0 1 & ne 0 1). %query p _.")
+    graph = compile_proof(source, "%check (hit {2} pass two) : p 2.")
+    assert run(no, "--proof-graph", source) == graph
+    source.write_text("p : nat -> type. hit : not (ne X 3) -> p X. "
+                      "pass : not (ne 4 3). %query all p _.")
+    assert run(no, source).splitlines() == ["p 3", "p 4"]
+
+    # The caller's scope determines which complete proofs are active.
+    (root / "Complete.no").write_text(whole)
+    (root / "Wrapped.no").write_text("%import Complete. " + premise)
+    header = "%import Wrapped. %import Complete. %open Wrapped. "
+    source.write_text(header + "%query all p X X.")
+    assert run(no, source).splitlines() == ["Wrapped::p 0 0", "Wrapped::p 1 1"]
+    source.write_text(header + "%open Complete. %query p X X.")
+    graph = compile_proof(source, "%check (Wrapped::hit {3} Complete::pass) : Wrapped::p 3 3.")
+    assert run(no, "--bits", "1", "--proof-graph", source) == graph
+
+    # The private decision must prevent a closed permutation shortcut.
+    source.write_text("%use constraints. "
+                      "band : nat -> type = x => not (lt x 1) & not (lt 1 x). "
+                      "pass : band 2. %query permutation 1 [2].")
+    proof = run(no, "--proof", source)
+    assert " pass " in proof and run(no, "--no-jit", "--proof", source) == proof
+    verify(source, proof)
+
+    # The ANF writer of add X 1 is shared by a premise and a named head.
+    shared = ("pin : nat -> type. two : pin 2. "
+              "hit : pin X -> (lt (add X 1) 3 & ne X 8) -> lt (add X 1) 1. "
+              "pass : lt 3 3 & ne 2 8. a : nat -> type = x => lt x 1. %query a 3.")
+    source.write_text(shared)
+    verify(source, run(no, "--proof-graph", source))
+    source.write_text(shared.replace("pass : lt 3", "pass : lt 4"))
+    assert run(no, source).strip() == "no_answer"
+
+    # A complete proof can mention a neutral field. Conversion uses
+    # the selected branch and does not assume that field is a numeral.
+    neutral_guard = ("%data color : type where red : color. blue : color. %end. "
+                     "cost : color -> nat = x => case x of red => 2 | blue => 3 end. "
+                     "u : color. pin : color -> type. warm : pin red. other : pin u. "
+                     "pass : lt (add (cost u) 1) 1 & ne 1 1. p : nat -> type. ")
+    test = "(lt (add (cost X) 1) 1 & ne 1 1)"
+    for premises, proof in ((f"{test} -> pin X", "pass other"), (f"pin X -> {test}", "other pass")):
+        task = neutral_guard + f"hit : {premises} -> p 3. %query p _."
+        source.write_text(task)
+        graph = compile_proof(source, f"%check (hit {{u}} {proof}) : p 3.")
+        assert run(no, "--bits", "11", "--proof-graph", source) == graph
+        source.write_text(task.replace("query p", "query all p"))
+        for flags in ((), ("--draw-answers",), ("--draw-answers", "--cold")):
+            assert run(no, *flags, source).splitlines() == ["p 3"]
+        source.write_text(task.replace("(cost u) 1", "(cost u) 2"))
+        verify(source, graph, reject=True)
+        assert run(no, source).strip() == "no_answer"
+    # Numeric guards sharing the same calculation remain arithmetic.
+    same = "not (ne (add (cost X) 1) (add (cost X) 1))"
+    source.write_text(neutral_guard + f"hit : {test} -> {same} -> pin X -> p 3. %query p _.")
+    assert run(no, source).strip() == "unresolved"
+    source.write_text("u : nat. pass : not (ne u u). p : nat -> type. "
+                      "hit : not (ne u u) -> p 1. %query p _.")
+    assert run(no, "--bits", "0", source).endswith(" unresolved\n")
+    verify(source, "%check (hit decide) : p 1.", reject=True)
+    graph = compile_proof(source, "%check (hit pass) : p 1.")
+    assert run(no, "--bits", "1", "--proof-graph", source) == graph
+    run(no, "--draw-answers", source, reject=True)
+
     # A comparison can have an empty telescope or depend on data.
     source.write_text("b : type = lt 0 1. dead : ne 0 0 -o b. %query b.")
     assert run(no, "--bits", "0", "--proof-graph", source) == compile_proof(

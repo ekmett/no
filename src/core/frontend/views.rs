@@ -254,6 +254,11 @@ impl Program {
         for c in &self.clauses {
             collect(&c.nodes, &c.body, None, c.constructor.is_some());
         }
+        // A recovered pair field can contain a reducible child even
+        // if the original arithmetic clause kept a pending guard.
+        for d in self.decisions.values().filter(|d| d.recovered) {
+            collect(&d.template.nodes, &[], None, true);
+        }
         for c in self.clauses.iter().filter(|c| c.constructor.is_some()) {
             if let Ok(id) = k.lookup(&c.name) {
                 if k.definition(id).is_some() {
@@ -261,7 +266,6 @@ impl Program {
                 }
             }
         }
-        self.resolve_decisions(k)?;
         self.resolve_predicates(k, predicates, &mut used)?;
         // A neutral application can gain arguments only after its
         // constructor is known. Include each aligned arity in data lookup.

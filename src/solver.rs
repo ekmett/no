@@ -1645,6 +1645,14 @@ impl State {
                     "proof requires a typed LF constructor for every premise",
                 ));
         };
+        if instance.name == "$pair" {
+            let [Argument::Premise(l), Argument::Premise(r)] = instance.args[..] else {
+                return Err(ReadbackError::Invalid("incomplete pair proof"));
+            };
+            let l = self.evidence(index, l, p, depth + 1, prog)?;
+            let r = self.evidence(index, r, p, depth + 1, prog)?;
+            return Ok(format!("<{l}, {r}>"));
+        }
         if instance.args.is_empty() {
             return Ok(instance.name.clone());
         }

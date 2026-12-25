@@ -164,7 +164,7 @@ fn family(k: &mut Kernel, body: Id, arity: usize) -> Result<Id, String> {
     Ok(result)
 }
 
-fn premises(k: &mut Kernel, ty: Id) -> Result<Id, String> {
+pub(super) fn premises(k: &mut Kernel, ty: Id) -> Result<Id, String> {
     let mut binders = Vec::new();
     let mut t = ty;
     // A plain positive premise still calls its predicate with all of its

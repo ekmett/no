@@ -525,8 +525,14 @@ ask : nat -> type. valid : ask 7.
     # family, retaining its proof even when decide has the same result.
     direct = "a : nat -> type = x => lt x 3. hit : a 1. %query all lt 1 3."
     assert classes(direct)[1] == {"lt 1 3": (2, 1)}
-    for guard in ("(lt 2 1 & lt 1 2)", "not (not (lt 2 1))"):
-        assert run(trust.replace("lt 2 1 ->", guard + " ->")) == ["p 8"]
+    assert run(trust.replace("lt 2 1 ->", "(lt 2 1 & lt 1 2) ->")) == ["p 9", "p 8"]
+    # Double negation reduces to the same checked judgment. The
+    # primitive keeps its decoder label even with an unrelated proof.
+    both = trust.replace("lt 2 1 ->", "not (not (lt 2 1)) ->")
+    for extra in ("", "other : lt 2 1 & ne 0 1. "):
+        assert run(extra + both) == run(trust)
+        for flags in (("--weight", "lt=3"), ("--cold", "--weight", "bad=3")):
+            assert classes(extra + both, *flags) == classes(trust, *flags)
     assert run("bad : lt 2 1. %rule t : lt 2 1 -> p 1. %query p 1.") == ["no_answer"]
     # An application nested in a raw comparison head leaves the
     # original arithmetic choice and both successful intervals intact.
@@ -615,8 +621,17 @@ ask : nat -> type. valid : ask 7.
     aliases=("small : nat -> type = x => lt x 2. extra : small 0. yes : type = lt 0 1. "
              "p : nat -> type. via : (small 0 & yes) -> p 0. direct : small 0 -> p 1. "
              "%query all p _.")
-    _,counts,failed=classes(aliases)
-    assert counts=={"p 0":(1,Fraction(1,2)),"p 1":(2,Fraction(1,2))} and failed==(0,0)
+    assert run(aliases) == ["p 0", "p 0", "p 1", "p 1"]
+    assert run(aliases, "--draw") == run(aliases, "--draw", "--cold")
+    assert {key: count for key,(count,_) in classes(aliases)[1].items()} == {"p 0":2,"p 1":2}
+    # Each answer has one canonical all-decision proof. A named left
+    # and right can also be used independently, or together.
+    product = ("p : nat -> type = x => lt x 2 & ne x 4. "
+               "left : lt 1 2. right : ne 1 4. both : p 1. %query all p _.")
+    assert Counter(run(product)) == Counter({"p 0":1,"p 1":5})
+    for opts in ((), ("--weight","pair=3"), ("--cold",)):
+        _,counts,_ = classes(product,*opts)
+        assert counts["p 0"][0] == 1 and counts["p 1"][0] == 5
     family=("small : nat -> type = x => lt x 2. p : nat -> type = small. "
             "extra : p 1. %query all p _.")
     assert Counter(run(family))==Counter({"p 0":1,"p 1":2})

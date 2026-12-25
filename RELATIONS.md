@@ -761,10 +761,38 @@ The primitive's decision comes first with weight label `lt`, followed
 by the matching named constructors in source order. This applies to
 `ne`, `int_lt` and `int_ne` as well.
 
-Comparisons within a conjunction or negation, generated bounds and
-untyped rule guards still check arithmetic. For example, the assumption
-`first` cannot discharge `lt 5 3 & ne 5 3`. A bounded arithmetic export
-declines a predicate when extra proof choices can change its answers.
+A constructor premise written as a conjunction or a negation can also
+use a named proof of that entire judgment. For example,
+
+```
+p : nat -> type.
+hit : (lt X 2 & ne X 4) -> p X.
+pass : lt 3 2 & ne 3 4.
+%query all p _.
+```
+
+The decision gives `p 0` and `p 1`. The proof `hit {3} pass` gives
+`p 3`. Search tries one decision, then named proofs in declaration
+order. A positive conjunction also admits pairs. If the signature
+contains `left : lt 3 2.`, the proof `hit {3} <left, decide>` gives
+another path to `p 3`. An assumption about the first component alone
+cannot establish the second.
+
+Search represents a fully arithmetic proof with a single `decide`.
+Every additional pair uses a named proof somewhere in its tree. Search
+first tries a named or nested proof on the left with any proof on the
+right, then a decision on the left with a named or nested proof on
+the right. Both choices use the weight label `pair`. The same argument
+slots feed both sides. The LF checker checks the pair at the original
+premise with its original grade.
+
+Search never splits a negated conjunction into such choices.
+LF conversion cancels double negation, so a premise `not (not (lt X 2))`
+has the same proof choices and weights as `lt X 2`.
+Generated bounds and untyped rule guards still check arithmetic.
+Bounded arithmetic export declines a predicate when a visible proof
+could change its answers, including through a component of a pair.
+A literal clash with all visible producers can exclude that component.
 
 A definition such as `b : type = lt 0 1.` has one `decide` branch
 even though it has no parameters. Other decisions can take data as

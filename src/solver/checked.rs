@@ -177,6 +177,10 @@ impl Graph<'_, '_> {
                 None
             };
         };
+        // Additive pairs use the checked surface reader.
+        if instance.name == "$pair" {
+            return None;
+        }
         let mut f = self.constant(&instance.name)?;
         for (i, &arg) in instance.args.iter().enumerate() {
             let x = match arg {

@@ -392,9 +392,9 @@ for declaration in [
     "p : nat -> type. use : pi (0 x : nat). (small x & yes) -> p x.",
     "p : nat -> type = x => small x & yes.",
 ]:
-    assert run(pred+declaration+" %query all p _.")==["p 0","p 1"]
+    assert run(pred+declaration+" %query all p _.")==["p 0","p 1","p 0"]
 # A predicate with the same checked decision admits the earlier named
-# proof as well as both decision answers. A compound guard above does not.
+# proof as well as both decision answers. The pair above uses it on the left.
 for body in ("x => small x", "small", "x => lt x 2"):
     declarations = pred + f"p : nat -> type = {body}. "
     assert run(declarations + "%query all p _.") == ["p 0", "p 0", "p 1"]
