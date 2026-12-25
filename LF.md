@@ -2017,6 +2017,8 @@ address and availability. A successful test also records the value fetch.
 The native result includes the first unread pulse and the checkpoint.
 
 [ProbeTrace](examples/ProbeTrace.no) checks an advance with `traceAt`.
+The checkpoint stays linear. The log is reusable evidence, so the proof
+can inspect its length and the final checkpoint separately.
 Starting from the preceding checkpoint, `openWindow` restores the read
 or reply offset and adds the new command budget. A fresh request starts
 at zero. Each `probe` takes one pulse. It uses `issuedAt` or `issueLoad`
@@ -2024,19 +2026,35 @@ with silent continuations so that the existing machine runs local
 instructions up to the next request. The checker compares the complete
 record after as many pulses as the log claims, then checks that one more
 step would leave it unchanged. Omitting a silent pulse can preserve the
-checkpoint and yield a valid shorter prefix. The final check rejects it.
+checkpoint and yield a valid shorter prefix. The stopping check rejects
+it. Reopening the reported checkpoint at the new horizons with zero
+extra commands must also recover the reported unread offset.
 
 Given one previous checkpoint, fixed providers and bounds,
 `traceUnique` proves equality of any two accepted logs, offsets and
 checkpoints. Even if the proposed pulse counts differ, both iterations
 give the same result at their sum.
-Separately, `traceAt` checks the checkpoint against `retryWindow`.
-Given the preceding `beginAt` equality, `traceBounds` uses `scanBounds`
-to recover that equality at the new bounds.
+
+[ProbeWindow](examples/ProbeWindow.no) derives agreement with
+`retryWindow` from the log. The function `finish` scans the unread
+interval for the pending request, then uses both full timelines for the
+continuation. `singlePulse` proves that taking one pulse preserves this
+result. Silence shortens the interval by one. A conclusive response
+starts a fresh request, even if the same cursor is visited again.
+
+By induction, `finishRun` preserves the result over the entire log.
+Finishing the initial sample gives `retryWindow`. Finishing the reopened
+terminal sample gives its saved checkpoint. Combining these two laws
+gives `traceWindow` for any previous checkpoint. Given its `beginAt`
+equality, `traceBounds` uses `scanBounds` to recover that equality at
+the new bounds.
 
 Run `cargo test --release --test resumption` to check these observations.
 Both text and graph replay reject altered histories, replies, offsets,
 probe order and fetch values with the final checkpoint held fixed.
+The log checker runs at the default budget. To check the general proof
+separately, run `no --steps 1600000 examples/ProbeWindow.no`. It used
+about 1.38 million steps including imports.
 
 ### Quotients for interrupted execution
 
@@ -2086,11 +2104,10 @@ The kernel does not reduce addition on an unknown natural.
   arithmetic index maps. Relate LF proofs of coherence to the semantic
   cut equations for arbitrary checked terms.
 - Prove that every Rust advance produces an
-  [accepted log](#checking-native-probe-logs). The tests check individual
-  runs. A general proof must relate mutable state and iterator order to
-  the transition and justify the correspondence with `retryWindow`
-  independently of the per-run checkpoint comparison. The native
-  experiment uses an interpreter. A JIT remains future work.
+  [accepted log](#checking-native-probe-logs). The No law covers every
+  accepted log. Relating Rust's mutable state, slice lifetimes and
+  iterator order to that law remains open. The native experiment uses
+  an interpreter. A JIT remains future work.
 - Arithmetize certificate checking for a general STARK backend. The current
   [backends](PROOFS.md) cover bounded natural arithmetic, arrow and additive
   inhabitation and ordered short synthesis.

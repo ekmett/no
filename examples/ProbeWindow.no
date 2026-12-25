@@ -1,0 +1,420 @@
+# Check this proof and its imports with no --steps 1600000 examples/ProbeWindow.no.
+%import Caller.
+%import resumption.
+%import Pulse.
+%import PulseResume.
+%import ProbeTrace.
+%open Caller.
+%open resumption.
+%open Pulse.
+%open PulseResume.
+%open ProbeTrace.
+%use foundation.
+
+distancePlus : pi (1 n : depth) (w m : depth).
+    eq depth (distance n (plusDepth n m)) m =
+  n => byDepth (d => pi (w m : depth). eq depth (distance d (plusDepth d m)) m)
+    (m => refl depth m)
+    (d ih m => tickPlus d m (v => eq depth (previous (distance d v)) m)
+      (cong depth depth previous (distance d (plusDepth d (tick m))) (tick m) (ih (tick m)))) n.
+distanceBudget : pi (w r : depth) (0 s : depth) (w growth : budget r s).
+    eq depth (distance r s) (leftover r s growth) =
+  r s growth => budgetSum r s growth
+    (v => eq depth (distance r v) (leftover r s growth)) (distancePlus r (leftover r s growth)).
+
+# A checkpoint may have come from anywhere in the program. Rebuild
+# reusable data from the linear fields when eliminating its shape.
+withCode : pi (1 c : code) (0 p : code -> type).
+    (pi (w v : code). p v) -o p c =
+  c => code_ind (t => pi (0 p : code -> type). (pi (w v : code). p v) -o p t) c
+    <p k => k halt,
+    <n t ih p k => ih (v => p (push_op n v)) (v => k (push_op n v)),
+    <i t ih p k => ih (v => p (load_op i v)) (v => k (load_op i v)),
+     t ih p k => ih (v => p (add_op v)) (v => k (add_op v))>>>.
+
+byPoint : pi (0 a : type) (1 point : checkpoint a) (0 test : checkpoint a -> type).
+    (pi (w u : state). test (finished u)) ->
+    (pi (w p : a) (w s : stack) (w h : history). test (atCaller zero p s h)) ->
+    (pi (w n : depth) (w p : a) (w s : stack) (w h : history).
+      test (atCaller (tick n) p s h)) ->
+    (pi (w d : depth) (w p : a) (w i : nat) (w k : code) (w s : stack) (w h : history).
+      test (atLoad d p i k s h)) ->
+    test point =
+  a point => case point return (b y => pi (0 test : checkpoint b -> type).
+    (pi (w u : state). test (finished u)) ->
+    (pi (w p : b) (w s : stack) (w h : history). test (atCaller zero p s h)) ->
+    (pi (w n : depth) (w p : b) (w s : stack) (w h : history).
+      test (atCaller (tick n) p s h)) ->
+    (pi (w d : depth) (w p : b) (w i : nat) (w k : code) (w s : stack) (w h : history).
+      test (atLoad d p i k s h)) -> test y) of
+    | finished u => test done fresh ask load =>
+      onState (v => test (finished v)) u
+        <s h => done (ready s h), h => done (underflow h)>
+    | atCaller d p s h => test done fresh ask load =>
+      reuseStack s (u => test (atCaller d p u h)) (u =>
+        reuseHistory h (v => test (atCaller d p u v)) (v =>
+          case d return (n => test (atCaller n p u v)) of
+            | zero => fresh p u v
+            | tick n => ask n p u v
+          end))
+    | atLoad d p i k s h => test done fresh ask load =>
+      withCode k (c => test (atLoad d p i c s h)) (c =>
+        reuseStack s (u => test (atLoad d p i c u h)) (u =>
+          reuseHistory h (v => test (atLoad d p i c u v)) (load d p i c u)))
+  end.
+
+# One observation per unfinished request. Complete it from its own
+# offset, then run the continuation on both full timelines.
+settle : pi (0 a : type). checkpoint a -o generator a -> pulses -> env ->
+    depth -> depth -> depth -> checkpoint a =
+  a point => case point return (b x => generator b -> pulses -> env ->
+      depth -> depth -> depth -> checkpoint b) of
+    | finished u => gen send rho r t j => finished u
+    | atCaller {b} d p s h => gen send rho r t j =>
+      case d return (n => checkpoint b) of
+        | zero => atCaller zero p s h
+        | tick n => issuedAt b (poll b gen r) (seen send t) rho n p
+            (newReplies b gen p (distance j r) j) (ready s h)
+      end
+    | atLoad {b} d p i k s h => gen send rho r t j =>
+      tryLoad b d p (u n => newReads send u n (distance j t) j) rho i
+        (planSuffix b d p (seen send t) rho
+          (runCaller b (poll b gen r) (seen send t) rho d p) k) (ready s h)
+  end.
+
+finish : pi (0 a : type). sample a -o generator a -> pulses -> env ->
+    depth -> depth -> checkpoint a =
+  a obs => case obs return (b x => generator b -> pulses -> env -> depth -> depth -> checkpoint b) of
+    | recorded {b} j point xs => gen send rho r t => settle b point gen send rho r t j
+  end.
+
+newCaller : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t : depth) (1 d : depth) (w p : a) (w s : stack) (w h : history).
+    eq (checkpoint a)
+      (settle a (atCaller d p s h) gen send rho r t zero)
+      (runCaller a (poll a gen r) (seen send t) rho d p (ready s h)) =
+  a gen send rho r t d => case d return (n => pi (w p : a) (w s : stack) (w h : history).
+    eq (checkpoint a) (settle a (atCaller n p s h) gen send rho r t zero)
+      (runCaller a (poll a gen r) (seen send t) rho n p (ready s h))) of
+    | zero => p s h => refl (checkpoint a) (atCaller zero p s h)
+    | tick n => p s h => cong (command a) (checkpoint a)
+      (cmd => issuedAt a (poll a gen r) (seen send t) rho n p cmd (ready s h))
+      (newReplies a gen p r zero) (poll a gen r p)
+      (repliesSince a gen p zero r (fromZero r) (refl (command a) await))
+  end.
+
+finishWindow : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r s t v : depth) (w replies : budget r s) (w loads : budget t v)
+    (w extra : depth) (1 prior : checkpoint a).
+    eq (checkpoint a) (finish a (openWindow a prior r t extra) gen send rho s v)
+      (retryWindow a prior gen send rho r s t v replies loads extra) =
+  a gen send rho r s t v replies loads extra prior =>
+    byPoint a prior (z => eq (checkpoint a)
+      (finish a (openWindow a z r t extra) gen send rho s v)
+      (retryWindow a z gen send rho r s t v replies loads extra))
+      (u => refl (checkpoint a) (finished u))
+      (newCaller a gen send rho s v extra)
+      (n p stk h => cong depth (checkpoint a)
+        (k => issuedAt a (poll a gen s) (seen send v) rho (plusDepth n extra) p
+          (newReplies a gen p k r) (ready stk h))
+        (distance r s) (leftover r s replies) (distanceBudget r s replies))
+      (d p i k stk h => cong depth (checkpoint a)
+        (w => tryLoad a (plusDepth d extra) p (u x => newReads send u x w t) rho i
+          (planSuffix a (plusDepth d extra) p (seen send v) rho
+            (runCaller a (poll a gen s) (seen send v) rho (plusDepth d extra) p) k)
+          (ready stk h))
+        (distance t v) (leftover t v loads) (distanceBudget t v loads)).
+
+zeroWindow : pi (0 a : type) (1 x : checkpoint a).
+    eq (sample a) (openWindow a x zero zero zero) (recorded zero x noVisits) =
+  a x => byPoint a x (z => eq (sample a)
+      (openWindow a z zero zero zero) (recorded zero z noVisits))
+    (u => refl (sample a) (recorded zero (finished u) noVisits))
+    (p s h => refl (sample a) (recorded zero (atCaller zero p s h) noVisits))
+    (n p s h => cong depth (sample a) (d => recorded zero (atCaller d p s h) noVisits)
+      (plusDepth (tick n) zero) (tick n) (zeroExtra (tick n)))
+    (n p i k s h => cong depth (sample a) (d => recorded zero (atLoad d p i k s h) noVisits)
+      (plusDepth n zero) n (zeroExtra n)).
+
+# Running one segment with silent continuations reaches the next
+# demand. Its offset is zero, so finishing it uses both full timelines.
+finishSilent : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t d : depth) (w p : a) (w c : code) (w u : state).
+    eq (checkpoint a)
+      (settle a (launch a (q => await) unavailable rho d p c u) gen send rho r t zero)
+      (beginAt a gen send rho r t d p c u) =
+  a gen send rho r t d p c u =>
+    zeroWindow a (beginAt a gen send rho zero zero d p c u)
+      (z => eq (checkpoint a) (finish a z gen send rho r t)
+        (beginAt a gen send rho r t d p c u))
+      (trans (checkpoint a)
+        (finish a (openWindow a (beginAt a gen send rho zero zero d p c u) zero zero zero)
+          gen send rho r t)
+        (retryWindow a (beginAt a gen send rho zero zero d p c u) gen send rho
+          zero r zero t (fromZero r) (fromZero t) zero)
+        (beginAt a gen send rho r t d p c u)
+        (finishWindow a gen send rho zero r zero t (fromZero r) (fromZero t) zero
+          (beginAt a gen send rho zero zero d p c u))
+        (emptyInterval d (sameBudget d)
+          (extra => eq (checkpoint a)
+            (retryWindow a (beginAt a gen send rho zero zero d p c u) gen send rho
+              zero r zero t (fromZero r) (fromZero t) extra)
+            (beginAt a gen send rho r t d p c u))
+          (scanBounds a gen send rho zero r zero t d d (fromZero r) (fromZero t)
+            (sameBudget d) p c u))).
+
+distanceEmpty : pi (w n : depth). eq depth (distance n n) zero =
+  n => trans depth (distance n n) (leftover n n (sameBudget n)) zero
+    (distanceBudget n n (sameBudget n)) (emptyInterval n (sameBudget n)).
+
+# No probes remain when the checkpoint already carries the new
+# bounds. In both blocked states the stored continuation is unchanged.
+finishClosed : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t : depth) (1 point : checkpoint a).
+    eq (checkpoint a) (finish a (openWindow a point r t zero) gen send rho r t) point =
+  a gen send rho r t point => byPoint a point (z => eq (checkpoint a)
+      (finish a (openWindow a z r t zero) gen send rho r t) z)
+    (u => refl (checkpoint a) (finished u))
+    (p s h => refl (checkpoint a) (atCaller zero p s h))
+    (n p s h => sym depth (plusDepth n zero) n (zeroExtra n)
+      (v => eq (checkpoint a)
+        (settle a (atCaller (tick v) p s h) gen send rho r t r) (atCaller (tick n) p s h))
+      (sym depth (distance r r) zero (distanceEmpty r)
+        (k => eq (checkpoint a)
+          (issuedAt a (poll a gen r) (seen send t) rho n p (newReplies a gen p k r) (ready s h))
+          (atCaller (tick n) p s h))
+        (cong depth (checkpoint a) (d => atCaller (tick d) p s h)
+          (fst (planCaller a (poll a gen r) (seen send t) rho n)) n
+          (remaining a (poll a gen r) (seen send t) rho n))))
+    (d p i k s h => sym depth (plusDepth d zero) d (zeroExtra d)
+      (v => eq (checkpoint a)
+        (settle a (atLoad v p i k s h) gen send rho r t t) (atLoad d p i k s h))
+      (sym depth (distance t t) zero (distanceEmpty t)
+        (w => eq (checkpoint a)
+          (tryLoad a d p (u x => newReads send u x w t) rho i
+            (planSuffix a d p (seen send t) rho
+              (runCaller a (poll a gen r) (seen send t) rho d p) k) (ready s h))
+          (atLoad d p i k s h))
+        (trans (checkpoint a)
+          (tryLoad a d p unavailable rho i
+            (planSuffix a d p (seen send t) rho
+              (runCaller a (poll a gen r) (seen send t) rho d p) k) (ready s h))
+          (atGate a (poll a gen r) (seen send t) rho d p k i s h waiting)
+          (atLoad d p i k s h)
+          (loadAt a d p unavailable rho i
+            (planSuffix a d p (seen send t) rho
+              (runCaller a (poll a gen r) (seen send t) rho d p) k) s h)
+          (cong code (checkpoint a) (v => atLoad d p i v s h)
+            (fst (planSuffix a d p (seen send t) rho
+              (runCaller a (poll a gen r) (seen send t) rho d p) k)) k
+            (restCode a d p (seen send t) rho
+              (runCaller a (poll a gen r) (seen send t) rho d p) k))))).
+
+# Split off the next pulse. The remainder starts at the successor and
+# has precisely one fewer pulse, regardless of either absolute horizon.
+splitInterval : pi (w j limit : depth) (0 p : depth -> type). p zero ->
+    (pi (w n : depth). eq depth (distance j limit) (tick n) ->
+      eq depth (distance (tick j) limit) n -> p (tick n)) ->
+    p (distance j limit) =
+  j limit p idle step =>
+    (case (distance j limit) return (v =>
+       eq depth (distance j limit) v -> p v) of
+      | zero => eqv => idle
+      | tick n => eqv => step n eqv (cong depth depth previous (distance j limit) (tick n) eqv)
+    end) (refl depth (distance j limit)).
+
+# Silence retains the whole pending command, with only the pulse index
+# advanced. Issuing a segment starts a fresh scan at the next request.
+replyStep : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t j n : depth) (w p : a) (w s : stack) (w h : history) (w xs : visits a)
+    (1 cmd : command a).
+    eq (checkpoint a)
+      (finish a (probeCaller a j cmd rho n p s h xs) gen send rho r t)
+      (issuedAt a (poll a gen r) (seen send t) rho n p
+        (commit a cmd (newReplies a gen p (distance (tick j) r) (tick j))) (ready s h)) =
+  a gen send rho r t j n p s h xs cmd =>
+    byCommand a cmd (c => eq (checkpoint a)
+      (finish a (probeCaller a j c rho n p s h xs) gen send rho r t)
+      (issuedAt a (poll a gen r) (seen send t) rho n p
+        (commit a c (newReplies a gen p (distance (tick j) r) (tick j))) (ready s h)))
+      (cong depth (checkpoint a) (v =>
+          settle a (atCaller (tick v) p s h) gen send rho r t (tick j))
+        (fst (planCaller a (q => await) unavailable rho n)) n
+        (remaining a (q => await) unavailable rho n))
+      (refl (checkpoint a) (finished (ready s h)))
+      (c q => sym (checkpoint a)
+        (issuedAt a (u => await) unavailable rho n p (segment c q) (ready s h))
+        (launch a (u => await) unavailable rho n q c (ready s h))
+        (issueSegment a (u => await) unavailable rho n p q c s h)
+        (z => eq (checkpoint a) (settle a z gen send rho r t zero)
+          (issuedAt a (poll a gen r) (seen send t) rho n p (segment c q) (ready s h)))
+        (sym (checkpoint a)
+          (issuedAt a (poll a gen r) (seen send t) rho n p (segment c q) (ready s h))
+          (beginAt a gen send rho r t n q c (ready s h))
+          (issueSegment a (poll a gen r) (seen send t) rho n p q c s h)
+          (z => eq (checkpoint a)
+            (settle a (launch a (u => await) unavailable rho n q c (ready s h))
+              gen send rho r t zero) z)
+          (finishSilent a gen send rho r t n q c (ready s h)))).
+
+sameFinish : pi (0 a : type). generator a -> pulses -> env -> depth -> depth -> sample a -> type =
+  a gen send rho r t x => eq (checkpoint a)
+    (finish a (probe a x gen send rho r t) gen send rho r t)
+    (finish a x gen send rho r t).
+
+callerStep : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t j n : depth) (w p : a) (w s : stack) (w h : history) (w xs : visits a).
+    sameFinish a gen send rho r t (recorded j (atCaller (tick n) p s h) xs) =
+  a gen send rho r t j n p s h xs =>
+    splitInterval j r (count => eq (checkpoint a)
+      (finish a (whenOpen (sample a) count
+          <recorded j (atCaller (tick n) p s h) xs,
+           probeCaller a j (gen j p) rho n p s h xs>) gen send rho r t)
+      (settle a (atCaller (tick n) p s h) gen send rho r t j))
+    (refl (checkpoint a) (settle a (atCaller (tick n) p s h) gen send rho r t j))
+    (m size tail => sym depth (distance j r) (tick m) size
+      (count => eq (checkpoint a)
+        (finish a (probeCaller a j (gen j p) rho n p s h xs) gen send rho r t)
+        (issuedAt a (poll a gen r) (seen send t) rho n p
+          (newReplies a gen p count j) (ready s h)))
+      (tail (z => eq (checkpoint a)
+          (finish a (probeCaller a j (gen j p) rho n p s h xs) gen send rho r t)
+          (issuedAt a (poll a gen r) (seen send t) rho n p
+            (newReplies a gen p (tick z) j) (ready s h)))
+        (replyStep a gen send rho r t j n p s h xs (gen j p)))).
+
+# Resolve a blocked load at the exact successful history of this
+# checkpoint. The suffix sees the full timelines on the next request.
+settleLoad : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t j d : depth) (w p : a) (w i : nat) (w k : code) (w s : stack) (w h : history).
+    eq (checkpoint a)
+      (settle a (atLoad d p i k s h) gen send rho r t j)
+      (atGate a (poll a gen r) (seen send t) rho d p k i s h
+        (newReads send h i (distance j t) j)) =
+  a gen send rho r t j d p i k s h =>
+    loadAt a d p (u x => newReads send u x (distance j t) j) rho i
+      (planSuffix a d p (seen send t) rho (runCaller a (poll a gen r) (seen send t) rho d p) k) s h.
+
+readStep : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t j d : depth) (w p : a) (w i : nat) (w k : code)
+    (w s : stack) (w h : history) (w xs : visits a) (1 g : gate).
+    eq (checkpoint a)
+      (finish a (probeLoad a j g rho d p i k s h xs) gen send rho r t)
+      (atGate a (poll a gen r) (seen send t) rho d p k i s h
+        (firstSupply g (newReads send h i (distance (tick j) t) (tick j)))) =
+  a gen send rho r t j d p i k s h xs g => case g return (v => eq (checkpoint a)
+      (finish a (probeLoad a j v rho d p i k s h xs) gen send rho r t)
+      (atGate a (poll a gen r) (seen send t) rho d p k i s h
+        (firstSupply v (newReads send h i (distance (tick j) t) (tick j))))) of
+    | waiting => sym code
+      (fst (planSuffix a d p unavailable rho (runCaller a (q => await) unavailable rho d p) k)) k
+      (restCode a d p unavailable rho (runCaller a (q => await) unavailable rho d p) k)
+      (c => eq (checkpoint a) (settle a (atLoad d p i c s h) gen send rho r t (tick j))
+        (atGate a (poll a gen r) (seen send t) rho d p k i s h
+          (newReads send h i (distance (tick j) t) (tick j))))
+      (settleLoad a gen send rho r t (tick j) d p i k s h)
+    | supplied => finishSilent a gen send rho r t d p k (loadStep rho i (ready s h))
+  end.
+
+loadPulse : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t j d : depth) (w p : a) (w i : nat) (w k : code)
+    (w s : stack) (w h : history) (w xs : visits a).
+    sameFinish a gen send rho r t (recorded j (atLoad d p i k s h) xs) =
+  a gen send rho r t j d p i k s h xs =>
+    splitInterval j t (count => eq (checkpoint a)
+      (finish a (whenOpen (sample a) count
+        <recorded j (atLoad d p i k s h) xs,
+         withHistory (sample a) h (u => probeLoad a j (send j u i) rho d p i k s u xs)>)
+        gen send rho r t)
+      (settle a (atLoad d p i k s h) gen send rho r t j))
+    (refl (checkpoint a) (settle a (atLoad d p i k s h) gen send rho r t j))
+    (m size tail => sym (sample a)
+      (withHistory (sample a) h (u => probeLoad a j (send j u i) rho d p i k s u xs))
+      (probeLoad a j (send j h i) rho d p i k s h xs)
+      (historyOK (sample a) h (u => probeLoad a j (send j u i) rho d p i k s u xs))
+      (z => eq (checkpoint a) (finish a z gen send rho r t)
+        (settle a (atLoad d p i k s h) gen send rho r t j))
+      (sym (checkpoint a) (settle a (atLoad d p i k s h) gen send rho r t j)
+        (atGate a (poll a gen r) (seen send t) rho d p k i s h
+          (newReads send h i (distance j t) j))
+        (settleLoad a gen send rho r t j d p i k s h)
+        (z => eq (checkpoint a)
+          (finish a (probeLoad a j (send j h i) rho d p i k s h xs) gen send rho r t) z)
+        (sym depth (distance j t) (tick m) size
+          (count => eq (checkpoint a)
+            (finish a (probeLoad a j (send j h i) rho d p i k s h xs) gen send rho r t)
+            (atGate a (poll a gen r) (seen send t) rho d p k i s h
+              (newReads send h i count j)))
+          (tail (z => eq (checkpoint a)
+              (finish a (probeLoad a j (send j h i) rho d p i k s h xs) gen send rho r t)
+              (atGate a (poll a gen r) (seen send t) rho d p k i s h
+                (newReads send h i (tick z) j)))
+            (readStep a gen send rho r t j d p i k s h xs (send j h i)))))).
+
+# One pulse leaves the result of finishing the scan invariant.
+singlePulse : pi (0 a : type) (1 obs : sample a) (w gen : generator a)
+    (w send : pulses) (w rho : env) (w r t : depth).
+    sameFinish a gen send rho r t obs =
+  a obs => case obs return (b x => pi (w gen : generator b)
+      (w send : pulses) (w rho : env) (w r t : depth).
+      sameFinish b gen send rho r t x) of
+    | recorded {b} j point xs => gen send rho r t =>
+      byPoint b point (z => sameFinish b gen send rho r t (recorded j z xs))
+        (u => refl (checkpoint b) (finished u))
+        (p s h => refl (checkpoint b) (atCaller zero p s h))
+        (n p s h => callerStep b gen send rho r t j n p s h xs)
+        (d p i k s h => loadPulse b gen send rho r t j d p i k s h xs)
+  end.
+
+finishRun : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t : depth) (w x : sample a) (1 steps : depth).
+    eq (checkpoint a)
+      (finish a (iterate (sample a) (o => probe a o gen send rho r t) steps x) gen send rho r t)
+      (finish a x gen send rho r t) =
+  a gen send rho r t x steps => byDepth (n => eq (checkpoint a)
+      (finish a (iterate (sample a) (o => probe a o gen send rho r t) n x) gen send rho r t)
+      (finish a x gen send rho r t))
+    (refl (checkpoint a) (finish a x gen send rho r t))
+    (n ih => trans (checkpoint a)
+       (finish a (iterate (sample a) (o => probe a o gen send rho r t) (tick n) x) gen send rho r t)
+       (finish a (iterate (sample a) (o => probe a o gen send rho r t) n x) gen send rho r t)
+       (finish a x gen send rho r t)
+       (singlePulse a (iterate (sample a) (o => probe a o gen send rho r t) n x)
+         gen send rho r t) ih) steps.
+
+# Replay and the terminal offset suffice to recover the uninstrumented
+# window transition. No waiting-prefix hypothesis on prior is needed.
+traceWindow : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r s t v : depth) (w replies : budget r s) (w loads : budget t v)
+    (w extra : depth) (w prior : checkpoint a)
+    (w log : visits a) (w j : depth) (w point : checkpoint a).
+    traceAt a gen send rho r s t v replies loads extra prior log j point ->
+    eq (checkpoint a) (retryWindow a prior gen send rho r s t v replies loads extra) point =
+  a gen send rho r s t v replies loads extra prior log j point trace =>
+    finishWindow a gen send rho r s t v replies loads extra prior
+      (x => eq (checkpoint a) x point)
+      (finishRun a gen send rho s v (openWindow a prior r t extra) (visitCount a log)
+        (x => eq (checkpoint a) x point)
+        (sym (sample a)
+          (iterate (sample a) (o => probe a o gen send rho s v)
+            (visitCount a log) (openWindow a prior r t extra))
+          (recorded j point log) (fst trace)
+          (x => eq (checkpoint a) (finish a x gen send rho s v) point)
+          (snd (snd trace) (x => eq (checkpoint a) (finish a x gen send rho s v) point)
+            (finishClosed a gen send rho s v point)))).
+
+traceBounds : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r s t v d e : depth) (w replies : budget r s) (w loads : budget t v)
+    (w commands : budget d e) (w p : a) (w c : code) (w u : state)
+    (w prior : checkpoint a) (w log : visits a) (w j : depth) (w point : checkpoint a).
+    eq (checkpoint a) (beginAt a gen send rho r t d p c u) prior -o
+    traceAt a gen send rho r s t v replies loads (leftover d e commands) prior log j point ->
+    eq (checkpoint a) (beginAt a gen send rho s v e p c u) point =
+  a gen send rho r s t v d e replies loads commands p c u prior log j point first trace =>
+    scanBounds a gen send rho r s t v d e replies loads commands p c u
+      (x => eq (checkpoint a) x point)
+      (sym (checkpoint a) (beginAt a gen send rho r t d p c u) prior first
+        (x => eq (checkpoint a)
+          (retryWindow a x gen send rho r s t v replies loads (leftover d e commands)) point)
+        (traceWindow a gen send rho r s t v replies loads (leftover d e commands)
+          prior log j point trace)).

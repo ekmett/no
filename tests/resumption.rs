@@ -140,9 +140,13 @@ fn modules(source: &str) -> Result<Modules, String> {
 }
 
 fn check(source: &str) -> Result<(), String> {
+    check_with(source, 1_000_000)
+}
+
+fn check_with(source: &str, steps: usize) -> Result<(), String> {
     let modules = modules(source)?;
     let mut parser = Parser::new(source)?;
-    let mut kernel = Kernel::new(1_000_000);
+    let mut kernel = Kernel::new(steps);
     modules.prepare(&mut parser, &mut kernel)?;
     parser.run(&mut kernel, false)
 }
@@ -394,13 +398,12 @@ fn budget(from: usize, to: usize) -> String {
 }
 
 // At zero horizons the uninstrumented machine reaches the first request.
-// Each native receipt then supplies the premise for the next checked step.
+// Check the observed pulses and the fresh execution independently.
 fn replay(pool: &Pool, cursor: usize, windows: &[Window], source_view: bool) -> String {
     let cursor = depth(cursor);
     let mut text = format!(
         "
-      saved0 = beginAt depth wire send rho zero zero zero {cursor} tape initial.
-      law0 = refl (checkpoint depth) saved0."
+      saved0 = beginAt depth wire send rho zero zero zero {cursor} tape initial."
     );
     for (prev, w) in windows.iter().enumerate() {
         let j = prev + 1;
@@ -417,13 +420,13 @@ fn replay(pool: &Pool, cursor: usize, windows: &[Window], source_view: bool) -> 
           log{j} : visits depth = {}.
           index{j} = {}.
           sample{j} : sample depth = recorded index{j} saved{j} log{j}.
+          trace{j} : traceAt depth wire send rho {r} {s} {t} {v}
+            {replies} {loads} (leftover {d} {e} {commands}) saved{prev} log{j} index{j} saved{j} =
+            <refl (sample depth) sample{j},
+             <refl (sample depth) sample{j},refl (sample depth) (recorded index{j} saved{j} noVisits)>>.
           law{j} : eq (checkpoint depth)
             (beginAt depth wire send rho {s} {v} {e} {cursor} tape initial) saved{j} =
-            traceBounds depth wire send rho {r} {s} {t} {v} {d} {e}
-              {replies} {loads} {commands} {cursor} tape initial
-              saved{prev} log{j} index{j} saved{j} law{prev}
-              <refl (sample depth) sample{j},
-               <refl (sample depth) sample{j},refl (checkpoint depth) saved{j}>>.",
+            refl (checkpoint depth) saved{j}.",
             w.point,
             visits(pool, &w.probes),
             depth(w.scanned)
@@ -746,6 +749,29 @@ fn unread_pulses_are_local_to_one_request() {
     check(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
 }
 
+// Import the universal proof once. Ordinary log checking only needs
+// ProbeTrace, and stays within the default per-document budget.
+#[test]
+fn single_pulse_preserves_the_window_result() {
+    let mut pool = Pool::new();
+    let windows = laps(&mut pool, &[(1, 1, 2), (3, 1, 2), (3, 2, 2)]);
+    let source = format!(
+        "%import ProbeWindow. %open ProbeWindow.
+        {REVISIT}
+        wire = again.
+        send = feed.
+        initial = ready empty start.
+        tape = halt.
+        {}
+        %check traceBounds depth wire send rho three three one two two two
+          (sameBudget three) (nextBudget one) (sameBudget two) three tape initial
+          saved2 log3 index3 saved3 law2 trace3 :
+          eq (checkpoint depth) (beginAt depth wire send rho three two two three tape initial) saved3.",
+        replay(&pool,3,&windows,false)
+    );
+    check_with(&source, 1_600_000).unwrap();
+}
+
 // Keep the same uninstrumented checkpoint for every mutation. A silent
 // pulse is particularly easy to skip without changing that checkpoint.
 #[test]
@@ -779,7 +805,8 @@ fn replay_binds_the_entire_provider_interaction() {
         )
     };
     let claim = "%check <refl (sample depth) report,
-      <refl (sample depth) report,refl (checkpoint depth) actual>> : accepts observed offset.";
+      <refl (sample depth) report,refl (sample depth) (recorded offset actual noVisits)>> :
+        accepts observed offset.";
     let initial = "atCaller zero three empty start";
     let imports = modules(&source(initial, &windows[0])).unwrap();
     let checked = imports.checked(1_000_000).unwrap();

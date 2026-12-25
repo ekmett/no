@@ -545,10 +545,11 @@ law](LF.md#scanning-only-new-pulses) shows that retrying just the unread
 interval for an outstanding request preserves the checkpoint, including
 on repeated visits to a cursor. [Native log replay](LF.md#checking-native-probe-logs)
 checks each observed pulse, the first unread offset and the checkpoint.
-No proves uniqueness of the accepted log and agreement with fresh
-execution for a chain of accepted advances. Next prove that arbitrary
-Rust advances satisfy the relation, including that replaying individual
-probes agrees with the uninstrumented window transition.
+The [single-pulse law](examples/ProbeWindow.no) proves that each probe
+preserves the result of finishing the remaining scan. This connects
+any accepted log to the uninstrumented window transition, and a chain
+of advances to fresh execution. Next prove that the Rust iterator and
+mutable state produce an accepted log on every advance.
 
 ## Reproduction
 
