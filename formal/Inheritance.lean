@@ -208,7 +208,7 @@ theorem inherited_input (ok : shapes p = true) (ha : a ∈ p.axes)
 def directCalls (p : Plan) (r : Clause) :=
   r.calls.all fun c => c.inputs.length == p.inputs.length && p.axes.all (inherited p r c)
 
-def closedRequests (p : Plan) := p.world.isNone && shapes p && p.clauses.all (directCalls p)
+def closedRequests (p : Plan) := p.world.isEmpty && shapes p && p.clauses.all (directCalls p)
 
 def recursive (p : Plan) := accepts p && closedRequests p
 

@@ -167,6 +167,64 @@ def open_world(original, demand):
         run(no, "--schedule", "pres", source, reject=True)
 
 
+def mixed_world(original, demand):
+    # A block set is unordered. Each occurrence still points to its own
+    # object, with the declared evidence grade. Keep the outer linear
+    # hypothesis for later use and capture the inner reusable one twice.
+    other = "1" if demand == "ordinary" else "w"
+    extra = f"%block other : some {{B : tp}} block {{0 v : tm}} {{{other} d : of v B}}."
+    source_text = replace(original, "%worlds (bind) (of", extra + "\n%worlds (bind | other) (of")
+    source_text = replace(source_text, "%worlds () (eval", "%worlds (other | bind) (eval")
+    source_text = replace(source_text, "%covers pres +E +D -Result.", "")
+    capture = """
+        mixedCapture : pi (0 y : tm) (1 hy : of y base)
+          (0 f : tm) (w hf : of f (arr base base))
+          (1 use : of y base -o of (lam (x => app f (app f x))) (arr base base) -o of y base).
+          of y base =
+          y hy f hf use => use hy (ofLam (x hx => ofApp hf (ofApp hf hx))).
+    """
+    source.write_text(source_text + capture)
+    text = run(no, "--schedule", "pres", source)
+    validate(text, reject=True)
+    validate(text, mode="--recursive", reject=True)
+    assert f"open {demand}" in validate(text, mode="--normalized")
+    reordered = replace(source_text, "(other | bind)", "(bind | other)")
+    source.write_text(reordered + capture)
+    assert run(no, "--schedule", "pres", source) == text
+    headers = [line for line in text.splitlines() if line.startswith("world ")]
+    assert len(headers) == 2
+    lines = text.splitlines()
+    a, b = (lines.index(header) for header in headers)
+    swapped = lines[:a] + lines[b:b+4] + lines[a:b] + lines[b+4:]
+    validate("\n".join(swapped) + "\n", mode="--normalized")
+    # Reject any malformed alternative, even when another schema suffices
+    # for the lambda field, and keep each block's levels independent.
+    for i in (0, 1):
+        name = headers[1-i].split()[1]
+        validate(replace(text, headers[i], "world " + name + " " + headers[i].split(" ", 2)[2]),
+                 mode="--normalized", reject=True)
+        # The implicit type index must agree in both alternatives.
+        words = headers[i].split()
+        words[-1] = words[-2]
+        validate(replace(text, headers[i], " ".join(words)), mode="--normalized", reject=True)
+        j = lines.index(headers[i]) + 3
+        for bad in (replace(lines[j], "v1 v0", "v0 v1"),
+                    replace(lines[j], "v1 v0", "v4 v0"),
+                    " ".join(lines[j].split()[:2] + ["0"] + lines[j].split()[3:])):
+            altered = lines.copy()
+            altered[j] = bad
+            validate("\n".join(altered) + "\n", mode="--normalized", reject=True)
+
+    # Only the opposite grade is left. A block at the lambda's grade
+    # is required even if the particular input has no hypotheses.
+    lines = text.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("world bind "))
+    del lines[start:start+4]
+    validate("\n".join(lines) + "\n", mode="--normalized", reject=True)
+    source.write_text(source_text + replace(capture, "(w hf :", "(1 hf :"))
+    run(no, "--schedule", "pres", source, reject=True)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, plan = root / "case.no", root / "schedule"
@@ -179,6 +237,7 @@ with tempfile.TemporaryDirectory() as tmp:
         demand = "linear" if name == "linear-stlc" else "ordinary"
         assert f"closed {demand}" in validate(schedule, mode="--normalized")
         open_world(original, demand)
+        mixed_world(original, demand)
         source.write_text(replace(original, "(ofLam d) (ofLam d)", "(ofLam d) (ofLam f)"))
         run(no, "--schedule", "pres", source, reject=True)
         grade = "1" if name == "linear-stlc" else "w"

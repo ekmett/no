@@ -156,9 +156,8 @@ theorem scheduled {Γ m n f v w a b}
       Typed Γ (encode object child.m) b (proof child.typing) ∧
       Run (encode object child.m) (encode object w) ∧
       Levels.exec (blocks .many Γ) (project .many (proof child.typing)) [] = some [] ∧
-      ∀ s r, List.length s ≤ Γ.length →
-        Levels.exec (blocks .one Γ) (project .one (proof (.app d₁ d₂))) (liveSet Γ s) = some r →
-        Levels.exec (blocks .one Γ) (project .one (proof child.typing)) (liveSet Γ s) = some r := by
+      ∀ q gs bits rest, LiveAt q gs (.app d₁ d₂) bits rest →
+        LiveAt q gs child.typing bits rest := by
   intro root fuel
   obtain ⟨l,m,r⟩ := Descent.application e₁ e₂ e₃
   obtain ⟨df,fn,pf⟩ := Totality.total Schedule.ready Schedule.builds fuel (Schedule.goal e₁ d₁) l
@@ -170,7 +169,7 @@ theorem scheduled {Γ m n f v w a b}
     obtain ⟨dw,third,pw⟩ := Totality.total Schedule.ready Schedule.builds fuel
       (Schedule.goal e₃ (db.apply dv)) r
     refine ⟨db,dv,dw,fn,arg,third,?_,typed,forward object e₃,typed.unlimited,
-      fun _ _ fit ok => third_residual e₁ e₂ d₁ d₂ db dv fit ok⟩
+      fun _ _ _ _ live => live_third e₁ e₂ d₁ d₂ db dv live⟩
     have proof : Pres (.app e₁ e₂ e₃) (.app d₁ d₂) dw := .app pf pv pw
     exact (Schedule.agrees _ _ (Nat.lt_succ_self _)).trans
       (congrArg some (Pres.functional (preserve _ _).property proof))

@@ -1,5 +1,5 @@
 import Adequacy
-import Footprint
+import HoasBudget
 
 /- Applying the hypothetical typing in presApp. A block in the object
    derivation becomes two LF binders, x followed by h : of x A. The term
@@ -130,130 +130,151 @@ theorem Typed.unlimited {Γ m a p} (d : Typed Γ m a p) :
   have h := Levels.same (evidence .many t) (blocks .many Γ) [] (by simp)
   simpa [project_ok,Hoas.unlimited] using h
 
-private theorem footprint {Γ m a s r} (d : Of Γ m a) (ok : run (actions m) s = some r) :
-    Footprint.Uses (actions m) (uses m) := by
-  obtain ⟨x,h,_⟩ := Footprint.extract ok
-  rw [← agree ok h.path d.path]
-  exact h
+-- The constructor grade q controls new binders and the treatment of
+-- premises. Existing hypotheses keep the grades of their own blocks.
+structure LiveAt (q : Kernel.Grade) (gs : Grades) {Γ m a} (d : Of Γ m a)
+    (bits : Env) (rest : Levels.Levels) : Prop where
+  slots : Fits gs Γ
+  bound : bits.length ≤ (Levels.keys (layout gs)).length
+  linear : q = .one →
+    Levels.exec (layout gs) (project .one (proof d)) (initial gs bits) = some rest
+  reusable : q = .many → Independent gs m ∧ rest = initial gs bits
 
--- The third request needs a typing derivation before it evaluates the
--- instantiated term. No evaluation of that term is assumed here.
-theorem apply_residual {Γ t v a b s r} (db : Of (a::Γ) t b) (dv : Of Γ v a)
-    (ok : run (actions (.app (.lam t) v)) s = some r) :
-    run (actions (subst v t)) s = some r := by
-  have input := Of.app (.lam db) dv
-  have lin := input.necessary ok
-  have counts : uses (subst v t) = uses (.app (.lam t) v) := by
-    funext i
-    rw [substitution_uses,lin.1.2,Nat.one_mul]
-    rfl
-  have before := footprint input ok
-  obtain ⟨_,after⟩ := (db.apply dv).sufficient (open_subst lin.1.1 lin.2) (s:=s) (by
-    intro i
-    rw [counts]
-    have := balance ok input.path i
-    omega)
-  have result := footprint (db.apply dv) after
-  rw [counts] at result
-  exact before.replay result ok
-
-theorem Typed.linear_instantiate {Γ f a b db v dv s r}
-    (body : Typed (a::Γ) (ren Nat.succ f) b db) (value : Typed Γ v a dv)
-    (fit : List.length s ≤ Γ.length)
-    (ok : Levels.exec (blocks .one Γ) (project .one (elim (intro db) dv))
-      (liveSet Γ s) = some r) :
-    Levels.exec (blocks .one Γ) (project .one (Hoas.instantiate db v dv))
-      (liveSet Γ s) = some r := by
-  obtain ⟨_,d,rfl,rfl⟩ := body.body
-  obtain ⟨_,u,rfl,rfl⟩ := recover value
-  let source := Of.app (.lam d) u
-  change Levels.exec _ (project .one (proof source)) _ = _ at ok
-  rw [project_ok,residual source fit] at ok
-  obtain ⟨_,h,rfl⟩ := Option.map_eq_some_iff.mp ok
-  rw [← proof_apply,project_ok,residual _ fit,apply_residual d u h]
-  rfl
-
--- The first two evaluations preserve the budgets of their respective
--- inputs. Together they discharge linear_instantiate's premise using
--- just the budget at the parent, even with reserved ambient slots.
-theorem third_residual {Γ m n f v a b s r}
-    (first : Eval m (.lam f)) (second : Eval n v)
-    (d₁ : Of Γ m (.arr a b)) (d₂ : Of Γ n a)
-    (db : Of (a::Γ) f b) (dv : Of Γ v a)
-    (fit : List.length s ≤ Γ.length)
-    (ok : Levels.exec (blocks .one Γ) (project .one (proof (.app d₁ d₂)))
-      (liveSet Γ s) = some r) :
-    Levels.exec (blocks .one Γ) (project .one (proof (db.apply dv)))
-      (liveSet Γ s) = some r := by
-  rw [project_ok,residual _ fit] at ok
-  obtain ⟨endSlots,budget,rfl⟩ := Option.map_eq_some_iff.mp ok
-  obtain ⟨mid,left,right⟩ := Option.bind_eq_some_iff.mp budget
-  have fn := Of.lam db
-  have firstOk := preserve_residual first d₁ fn (s:=s) (r:=mid) (by rw [d₁.actions_eq]; exact left)
-  have secondOk := preserve_residual second d₂ dv (s:=mid) (r:=endSlots)
-    (by rw [d₂.actions_eq]; exact right)
-  rw [fn.actions_eq] at firstOk
-  rw [dv.actions_eq] at secondOk
-  have paired : run (actions (.app (.lam f) v)) s = some endSlots :=
-    Option.bind_eq_some_iff.mpr ⟨mid,firstOk,secondOk⟩
-  rw [project_ok,residual _ fit,apply_residual db dv paired]
-  rfl
-
--- Linear blocks contribute one bit each to the initial budget, and
--- the output lists the exact remaining LF levels. Reusable hypotheses
--- contribute no linear slots.
-def LiveAt (q : Kernel.Grade) {Γ m a} (d : Of Γ m a) (bits : Env) (rest : Levels.Levels) :=
-  q = .one → bits.length ≤ Γ.length ∧
-    Levels.exec (blocks .one Γ) (project .one (proof d)) (liveSet Γ bits) = some rest
-
-def initial (q : Kernel.Grade) (Γ : Context) (bits : Env) :=
-  if q = .one then liveSet Γ bits else []
-
-def residualAt (q : Kernel.Grade) (rest : Levels.Levels) :=
-  if q = .one then rest else []
-
-variable {q : Kernel.Grade} {Γ : Context} {m n f v : Term} {a b : Tp}
+variable {q : Kernel.Grade} {gs : Grades} {Γ : Context} {m n f v : Term} {a b : Tp}
   {bits : Env} {rest : Levels.Levels}
 
-theorem LiveAt.exec {d : Of Γ m a} (allowed : q ≠ .zero) (live : LiveAt q d bits rest) :
-    Levels.exec (blocks q Γ) (project q (proof d)) (initial q Γ bits) =
-      some (residualAt q rest) := by
+theorem LiveAt.closed {d : Of [] m a}
+    (h : q = .one → Levels.exec [] (project .one (proof d)) [] = some []) :
+    LiveAt q [] d [] [] :=
+  ⟨⟨rfl,by simp⟩,by simp,h,fun _ => ⟨fun i hit => by simp at hit,rfl⟩⟩
+
+private theorem byBits {d : Of Γ m a} (bound : bits.length ≤ (Levels.keys (layout gs)).length) :
+    Levels.exec (layout gs) (project q (proof d)) (initial gs bits) =
+      (run (budgetFlow q gs d) bits).map (initial gs) := by
+  rw [project_ok]
+  exact Levels.same _ _ _ bound
+
+theorem LiveAt.exec {d : Of Γ m a} (allowed : q ≠ .zero) (live : LiveAt q gs d bits rest) :
+    Levels.exec (layout gs) (project q (proof d)) (initial gs bits) = some rest := by
   cases q with
-  | one => exact (live rfl).2
-  | many => exact (represents d).unlimited
+  | one => exact live.linear rfl
+  | many =>
+    obtain ⟨free,rfl⟩ := live.reusable rfl
+    rw [byBits live.bound,many_exec live.slots d free]
+    rfl
   | zero => contradiction
 
-theorem LiveAt.preserve {d : Of Γ m a} (e : Eval m v) (out : Of Γ v a)
-    (live : LiveAt q d bits rest) : LiveAt q out bits rest := by
-  intro linear
-  obtain ⟨fit,start⟩ := live linear
-  rw [project_ok,residual d fit] at start
-  obtain ⟨r,h,rfl⟩ := Option.map_eq_some_iff.mp start
-  have result := preserve_residual (s:=bits) (r:=r) e d out (by rw [d.actions_eq]; exact h)
-  rw [out.actions_eq] at result
-  exact ⟨fit,by rw [project_ok,residual out fit,result]; rfl⟩
+-- Evaluated heads are constructors. In the ordinary signature all
+-- their premises are checked at empty ambient budget, so a successful
+-- level run already implies independence of every ambient linear slot.
+theorem LiveAt.ofHead (head : ∀ i, m ≠ .var i) {d : Of Γ m a} (ok : Fits gs Γ)
+    (bound : bits.length ≤ (Levels.keys (layout gs)).length)
+    (h : Levels.exec (layout gs) (project q (proof d)) (initial gs bits) = some rest) :
+    LiveAt q gs d bits rest := by
+  refine ⟨ok,bound,fun linear => linear ▸ h,fun many => ?_⟩
+  subst q
+  rw [byBits bound] at h
+  obtain ⟨r,pass,rfl⟩ := Option.map_eq_some_iff.mp h
+  have same : run (budgetFlow .many gs d) [] = some [] ∧ r = bits := by
+    cases d with
+    | hyp => exact (head _ rfl).elim
+    | lit => exact ⟨rfl,(Option.some.inj pass).symm⟩
+    | lam =>
+      simp [budgetFlow,evidence,Levels.compact,Levels.argument,Quantitative.scope,run] at pass ⊢
+      exact ⟨pass.1,pass.2.symm⟩
+    | app =>
+      simp [budgetFlow,evidence,Levels.compact,Levels.argument,run] at pass ⊢
+      split at pass <;> simp_all
+  exact ⟨(many_iff ok d).mp same.1,congrArg (initial gs) same.2⟩
 
--- Both children start in the same lexical context, but only the
--- hypotheses left by the function are available to the argument.
+theorem LiveAt.isLinear {d : Of Γ m a} (live : LiveAt .one gs d bits rest) : Linear m := by
+  have start := live.linear rfl
+  rw [byBits live.bound] at start
+  obtain ⟨_,h,_⟩ := Option.map_eq_some_iff.mp start
+  exact need live.slots d h
+
+theorem LiveAt.transfer {d : Of Γ m a} (out : Of Γ v a)
+    (counts : Linear m → Linear v ∧ ∀ i, uses v i = uses m i)
+    (free : Independent gs m → Independent gs v)
+    (live : LiveAt q gs d bits rest) : LiveAt q gs out bits rest := by
+  refine ⟨live.slots,live.bound,fun linear => ?_,fun many =>
+    ⟨free (live.reusable many).1,(live.reusable many).2⟩⟩
+  have start := live.linear linear
+  rw [byBits live.bound] at start ⊢
+  obtain ⟨_,h,rfl⟩ := Option.map_eq_some_iff.mp start
+  obtain ⟨lin,same⟩ := counts (need live.slots d h)
+  rw [transport_usage live.slots d out h lin (congrArg (tally gs) (funext same))]
+  rfl
+
+theorem LiveAt.preserve {d : Of Γ m a} (e : Eval m v) (out : Of Γ v a)
+    (live : LiveAt q gs d bits rest) : LiveAt q gs out bits rest :=
+  live.transfer out e.resources (fun h => h.eval e)
+
+-- Both children have the same lexical context. Only levels left by
+-- the function are available to the argument.
 theorem live_children_at (d₁ : Of Γ m (.arr a b)) (d₂ : Of Γ n a)
-    (live : LiveAt q (.app d₁ d₂) bits rest) :
-    ∃ mid : Env, LiveAt q d₁ bits (liveSet Γ mid) ∧ LiveAt q d₂ mid rest := by
-  by_cases linear : q = .one
-  · obtain ⟨fit,start⟩ := live linear
-    obtain ⟨levels,left,right⟩ := Option.bind_eq_some_iff.mp start
-    have first : Levels.exec (blocks .one Γ) (project .one (proof d₁)) (liveSet Γ bits) =
-        some levels := left
-    rw [project_ok,residual _ fit] at first
-    obtain ⟨mid,run,rfl⟩ := Option.map_eq_some_iff.mp first
-    exact ⟨mid,fun _ => ⟨fit,left⟩,fun _ => ⟨by rwa [Levels.length_run run],right⟩⟩
-  · exact ⟨[],fun h => (linear h).elim,fun h => (linear h).elim⟩
+    (live : LiveAt q gs (.app d₁ d₂) bits rest) :
+    ∃ mid : Env, LiveAt q gs d₁ bits (initial gs mid) ∧ LiveAt q gs d₂ mid rest := by
+  cases q with
+  | one =>
+    have first := live.linear rfl
+    rw [byBits live.bound] at first
+    obtain ⟨_,run,rfl⟩ := Option.map_eq_some_iff.mp first
+    obtain ⟨mid,left,right⟩ := Option.bind_eq_some_iff.mp run
+    have fit : mid.length ≤ (Levels.keys (layout gs)).length := by
+      rw [Levels.length_run left]; exact live.bound
+    refine ⟨mid,⟨live.slots,live.bound,fun _ => ?_,by simp⟩,
+      ⟨live.slots,fit,fun _ => ?_,by simp⟩⟩
+    · rw [byBits live.bound]; exact congrArg (Option.map (initial gs)) left
+    · rw [byBits fit]; exact congrArg (Option.map (initial gs)) right
+  | many =>
+    obtain ⟨free,rfl⟩ := live.reusable rfl
+    obtain ⟨l,r⟩ := independent_app.mp free
+    exact ⟨bits,⟨live.slots,live.bound,by simp,fun _ => ⟨l,rfl⟩⟩,
+      ⟨live.slots,live.bound,by simp,fun _ => ⟨r,rfl⟩⟩⟩
+  | zero => exact ⟨bits,⟨live.slots,live.bound,by simp,by simp⟩,
+      ⟨live.slots,live.bound,by simp,by simp⟩⟩
 
 theorem live_third (e₁ : Eval m (.lam f)) (e₂ : Eval n v)
     (d₁ : Of Γ m (.arr a b)) (d₂ : Of Γ n a) (db : Of (a::Γ) f b) (dv : Of Γ v a)
-    (live : LiveAt q (.app d₁ d₂) bits rest) : LiveAt q (db.apply dv) bits rest := by
-  intro linear
-  obtain ⟨fit,ok⟩ := live linear
-  exact ⟨fit,third_residual e₁ e₂ d₁ d₂ db dv fit ok⟩
+    (live : LiveAt q gs (.app d₁ d₂) bits rest) : LiveAt q gs (db.apply dv) bits rest := by
+  apply live.transfer
+  · intro lin
+    obtain ⟨fn,first⟩ := e₁.resources lin.1
+    obtain ⟨arg,second⟩ := e₂.resources lin.2
+    refine ⟨open_subst fn.1 arg,fun i => ?_⟩
+    rw [substitution_uses,fn.2,Nat.one_mul,second,uses,← first]
+    rfl
+  · intro free i hit
+    obtain ⟨l,r⟩ := independent_app.mp free
+    rw [substitution_uses,r.eval e₂ i hit,Nat.mul_zero,Nat.add_zero]
+    exact l.eval e₁ i hit
+
+-- Applying a hypothetical derivation itself requires no evaluation
+-- premise. This is the same resource transfer with a lambda and the
+-- supplied value already in place.
+theorem Typed.instantiate_usage {f : Raw} {db v dv : Raw}
+    (body : Typed (a::Γ) (ren Nat.succ f) b db) (value : Typed Γ v a dv)
+    (allowed : q ≠ .zero) (scope : Fits gs Γ)
+    (bound : bits.length ≤ (Levels.keys (layout gs)).length)
+    (input : Levels.exec (layout gs) (project q (elim (intro db) dv))
+      (initial gs bits) = some rest) :
+    Levels.exec (layout gs) (project q (Hoas.instantiate db v dv))
+      (initial gs bits) = some rest := by
+  obtain ⟨_,d,rfl,rfl⟩ := body.body
+  obtain ⟨_,u,rfl,rfl⟩ := recover value
+  have start := LiveAt.ofHead (d:=.app (.lam d) u) (q:=q) (by simp) scope bound input
+  rw [← proof_apply]
+  apply LiveAt.exec allowed
+  apply start.transfer
+  · intro lin
+    refine ⟨open_subst lin.1.1 lin.2,fun i => ?_⟩
+    rw [substitution_uses,lin.1.2,Nat.one_mul]
+    rfl
+  · intro free i hit
+    obtain ⟨l,r⟩ := independent_app.mp free
+    rw [substitution_uses,r i hit,Nat.mul_zero,Nat.add_zero]
+    exact l i hit
 
 private theorem live_member {ks : Levels.Levels} {i k : Nat}
     (unique : ks.Nodup) (hit : ks[i]? = some k) (bs : Env) :
@@ -280,18 +301,24 @@ private theorem live_member {ks : Levels.Levels} {i k : Nat}
 
 -- This characterizes every leftover hypothesis, including a live slot
 -- reserved by the caller and a slot already spent before the request.
-theorem LiveAt.retained {d : Of Γ m a} (live : LiveAt .one d bits rest)
-    {i} (inside : i < Γ.length) :
-    (blocks .one Γ).length - 1 - i*2 ∈ rest ↔ bits[i]? = some true ∧ uses m i = 0 := by
-  obtain ⟨fit,exec⟩ := live rfl
-  rw [project_ok,residual _ fit] at exec
-  obtain ⟨r,run,rfl⟩ := Option.map_eq_some_iff.mp exec
-  have key := Levels.address (position inside .one).1
-  rw [rank inside] at key
-  rw [liveSet,live_member (Levels.fresh _) key]
-  have eq := balance run d.path i
-  unfold units at eq
-  split at eq <;> split at eq <;> simp_all
+theorem LiveAt.retained {d : Of Γ m a} (allowed : q ≠ .zero) (live : LiveAt q gs d bits rest)
+    {i : Nat} (slot : gs[i]? = some .one) :
+    (layout gs).length - 1 - 2*i ∈ rest ↔
+      bits[index gs i]? = some true ∧ uses m i = 0 := by
+  have key := Levels.address (field slot).1
+  by_cases lin : q = .one
+  · have exec := live.linear lin
+    rw [byBits live.bound] at exec
+    obtain ⟨r,run,rfl⟩ := Option.map_eq_some_iff.mp exec
+    rw [initial,live_member (Levels.fresh _) key]
+    have eq := balance run (counts live.slots d) (index gs i)
+    rw [tally_at slot] at eq
+    unfold index units at *
+    split at eq <;> split at eq <;> simp_all
+  · have many : q = .many := by cases q <;> first | rfl | contradiction
+    obtain ⟨free,rfl⟩ := live.reusable many
+    rw [initial,live_member (Levels.fresh _) key,free i slot,eq_self,and_true]
+    rfl
 
 -- The free evidence crosses two binders. A single shift would refer
 -- to the erased object variable instead of its typing hypothesis.
@@ -336,8 +363,8 @@ private def start := [true,true,true,false]
 example : Levels.exec (blocks .one ctx) (project .one (proof (.lam left)))
     (liveSet ctx start) = some [5,3] := by decide
 
-example : LiveAt .one (left.apply right) start [3] :=
-  live_third .lam .lam (.lam left) right left right (fun _ => ⟨by decide,by decide⟩)
+example : LiveAt .one [.one,.one,.one,.one] (left.apply right) start [3] :=
+  live_third .lam .lam (.lam left) right left right ⟨⟨rfl,by decide⟩,by decide,fun _ => by decide,by simp⟩
 
 -- Under both x and y, g has proof index 6. A missing block shift
 -- captures f at index 4 and tries to spend it twice.
@@ -351,15 +378,14 @@ example : Levels.exec (blocks .one ctx) (project .one (applied 6))
 
 end OpenExample
 
+#print axioms LiveAt.ofHead
 #print axioms LiveAt.preserve
 #print axioms LiveAt.retained
 #print axioms live_children_at
 #print axioms live_third
-#print axioms third_residual
 #print axioms proof_shift
 #print axioms proof_apply
 #print axioms Typed.instantiate
 #print axioms Typed.unlimited
-#print axioms apply_residual
-#print axioms Typed.linear_instantiate
+#print axioms Typed.instantiate_usage
 end No.Stlc.Hoas

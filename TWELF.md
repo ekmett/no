@@ -598,14 +598,29 @@ for name in stlc linear-stlc; do
 done
 ```
 
-The projection checks that the relation and all constructor families
-it splits share exactly one declared block. It records the implicit
-index domains, the erased type parameter and the two local declarations.
-[OpenBlocks.lean](formal/OpenBlocks.lean) checks the telescope against
-the typing constructor's grade, instantiates it at every type in the
-context and proves that the world checker accepts the resulting fields.
-The type parameter is supplied by the prefix. Each block contributes
-an erased object and its adjacent typing hypothesis.
+The projection checks that the relation and every input and output
+family share the same nonempty set of blocks. The order in a declaration
+does not matter. Each `world` row starts a separate telescope. The erased
+type parameter belongs to the prefix. Each occurrence adds an erased
+object followed by evidence for its type.
+
+The same check accepts mixtures. For example, in `linear-stlc.no`, add
+a reusable alternative next to `bind`, remove `%covers` and replace both
+world declarations. Keep the declaration for `of` before its constructors
+and the second declaration after the preservation clauses.
+
+```no
+%block shared : some {B : tp} block {0 v : tm} {w d : of v B}.
+%worlds (bind | shared) (of _ _).
+%worlds (shared | bind) (eval _ _) (pres _ _ _).
+```
+
+[OpenBlocks.lean](formal/OpenBlocks.lean) checks each telescope
+against the recovered term, type and typing families. At least one
+alternative must have the evidence grade that `ofLam` introduces.
+For a context of any length, choose one admitted grade per variable.
+The proof instantiates the selected blocks at the corresponding types
+and shows that the world checker accepts those fields in sequence.
 
 A local typing proof is a possible input to `of`. It types a variable,
 and the projected evaluation constructors cannot evaluate a bare
@@ -613,18 +628,26 @@ variable. [Joint inversion](formal/HoasTyping.lean) therefore excludes
 that case at an evaluated head and its immediate subcalls. A lambda body
 can still capture ambient hypotheses.
 
-The same [normalized theorem](formal/Normalized.lean) now covers any
-number of these blocks. In the linear interpretation the function
-typing receives the initial budget and the argument receives the
-function's residual. The substituted typing and the final answer both
-leave precisely the levels left by the parent. A level remains exactly
-when it was initially available and the input term does not use it.
-The [two-block checks](tests/schedule.py) capture the typing of `f`
-inside a lambda and reserve `y` for a later application.
+The [normalized theorem](formal/Normalized.lean) takes a canonical
+evaluation, its input typing and a successful resource check of that
+typing. Its proof uses [the mixed budget](formal/HoasBudget.lean).
+An ambient hypothesis of grade `w` occupies a lexical level and can be
+used any number of times. Only grade `1` contributes a bit to the
+available budget. In the linear signature the argument receives the
+function's exact residual. In the ordinary signature the premises
+themselves must be reusable, so a closure cannot capture linear evidence.
 
-An empty declaration still selects the closed theorem. Mixed blocks,
-local evaluation rules and arbitrary user-defined worlds remain outside
-the normalized interpretation.
+In both signatures the substituted typing and the final result leave
+exactly the levels left by the parent. Each linear level remains if and
+only if it was initially available and the input term never used it.
+For example, under an outer linear `y` and an inner reusable `f`, the
+[closure](tests/schedule.py) `x => app f (app f x)` uses the evidence
+for `f` twice and leaves the evidence for `y` available. Giving `f`
+grade `1` makes that typing fail.
+
+An empty world still requires an empty context. Local evaluation rules,
+different shapes of hypothesis blocks and arbitrary user-defined worlds
+remain outside this normalized interpretation.
 
 ## Totality of a typed rule tree
 

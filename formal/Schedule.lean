@@ -56,7 +56,7 @@ structure Plan where
   choices : List (P × P)
   clauses : List Clause
   fields : List Field
-  world : Option Schema
+  world : List Schema
 
 def Clause.params (r : Clause) :=
   r.slots.zipIdx.filterMap fun (b,i) => match b with

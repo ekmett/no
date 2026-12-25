@@ -101,11 +101,15 @@ private def propose (p : Plan) (a : Axis) (extra : List String) :
   let heads := [(family,"of"),(tm,"tm"),(base,"base"),(arr,"arr"),(literal,"lit"),
     (lambda,"lam"),(apply,"app"),(← Coverage.Schedule.head lit.1,"ofLit"),
     (← Coverage.Schedule.head lam.1,"ofLam"),(← Coverage.Schedule.head app.1,"ofApp")]
-  -- In a repeated world, the third implicit argument identifies the
-  -- type sort. It must not occupy the role of any other constructor.
-  let heads := match p.world.bind (·.indices[2]?) with
-    | some (.symbol tp) => (tp,"tp") :: heads
-    | _ => heads
+  -- Every alternative must supply the same implicit type sort.
+  -- The assignment is independent of the order of the alternatives.
+  let sort ← p.world.foldlM (fun (seen : Option Nat) b => do
+    let [_,_,.symbol tp] := b.indices | failure
+    guard (seen.all (· == tp))
+    pure (some tp)) none
+  let heads := match sort with
+    | some tp => (tp,"tp") :: heads
+    | none => heads
   let labels := (List.range p.names.length).map fun n =>
     (heads.lookup (2*n)).getD (extra[n]?.getD "")
   return (labels,field.grade)

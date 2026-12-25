@@ -169,13 +169,13 @@ def main (args : List String) : IO UInt32 := do
       let calls := (p.clauses.map fun r => r.calls.length).sum
       if mode == "normalized" then
         if let some (_,q) := No.Stlc.Hoas.Normalized.recognize p then
-          let scope := if p.world.isSome then "open" else "closed"
+          let scope := if !p.world.isEmpty then "open" else "closed"
           let grade := if q == .one then "linear" else "ordinary"
           IO.println s!"accept normalized schedule {p.family} for canonical {scope} {grade} STLC inputs"
           return 0
         IO.eprintln "no matching normalized interpretation"
         return 1
-      if p.world.isSome then
+      if !p.world.isEmpty then
         IO.eprintln "a nonempty schedule world requires --normalized"
         return 1
       if mode == "recursive" && !No.Coverage.Schedule.closedRequests p then

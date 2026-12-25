@@ -27,34 +27,33 @@ fn context(
                 .ok_or("expected an indexed input family")?,
         );
     }
-    let Some((name, count, mut telescope)) = e.k.schedule_block(m.family, &axes)? else {
-        return Ok(());
-    };
-    // Project the hidden input domains and the actual block in separate
-    // namespaces. The block parameter is scoped before the local fields.
-    let tag = format!("world {name} {count}");
+    // The hidden input domains share a namespace. Each alternative
+    // starts a fresh telescope with parameters before the local fields.
     let indices: Vec<_> = goal
         .slots
         .iter()
         .filter(|s| s.binder == Binder::Implicit)
         .map(|s| s.domain)
         .collect();
-    row(e.k, &tag, &indices, &mut levels(goal), text, names, true)?;
-    let mut vars = HashMap::new();
-    while let Pi(q, domain, body, _) = e.k.node(telescope) {
-        let i = vars.len();
-        row(
-            e.k,
-            &format!("local {i} {}", q.name()),
-            &[domain],
-            &mut vars,
-            text,
-            names,
-            true,
-        )?;
-        let x = e.fresh(m.family, i);
-        vars.insert(x, i);
-        telescope = e.k.subst(body, x)?;
+    for (name, count, mut telescope) in e.k.schedule_blocks(m.family, &axes)? {
+        let tag = format!("world {name} {count}");
+        row(e.k, &tag, &indices, &mut levels(goal), text, names, true)?;
+        let mut vars = HashMap::new();
+        while let Pi(q, domain, body, _) = e.k.node(telescope) {
+            let i = vars.len();
+            row(
+                e.k,
+                &format!("local {i} {}", q.name()),
+                &[domain],
+                &mut vars,
+                text,
+                names,
+                true,
+            )?;
+            let x = e.fresh(m.family, i);
+            vars.insert(x, i);
+            telescope = e.k.subst(body, x)?;
+        }
     }
     Ok(())
 }

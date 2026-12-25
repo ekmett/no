@@ -12,6 +12,7 @@ pub(super) struct Block {
 #[derive(Clone)]
 pub(super) struct World {
     family: Id,
+    // A set stored in declaration order, independent of %worlds order.
     blocks: Vec<usize>,
 }
 
@@ -133,7 +134,11 @@ impl Kernel {
                             name, premise
                         )
                     })?;
-                if !world.blocks.iter().all(|i| target.blocks.contains(i)) {
+                if world
+                    .blocks
+                    .iter()
+                    .any(|i| target.blocks.binary_search(i).is_err())
+                {
                     return Err(format!(
                         "world error in {}: premise {} excludes a caller block",
                         name, premise
@@ -163,10 +168,11 @@ impl Kernel {
                 .iter()
                 .position(|b| &b.name == name)
                 .ok_or_else(|| format!("unknown context block {}", name))?;
-            if blocks.contains(&i) {
-                return Err("duplicate context block".into());
-            }
             blocks.push(i);
+        }
+        blocks.sort_unstable();
+        if blocks.windows(2).any(|ids| ids[0] == ids[1]) {
+            return Err("duplicate context block".into());
         }
         if families.is_empty() {
             return Err("expected at least one family in %worlds".into());
@@ -213,13 +219,13 @@ impl Kernel {
 }
 
 impl Kernel {
-    // A repeated-block schedule must use one and the same declared
-    // schema for the relation and for every input and output axis.
-    pub(crate) fn schedule_block(
+    // Nonempty schedules share one world across the relation and its
+    // axes. World declarations are duplicate-free sets of block IDs.
+    pub(crate) fn schedule_blocks(
         &self,
         family: Id,
         axes: &[Id],
-    ) -> Result<Option<(&str, usize, Id)>, String> {
+    ) -> Result<Vec<(String, usize, Id)>, String> {
         let blocks = |id| {
             self.worlds
                 .iter()
@@ -227,15 +233,16 @@ impl Kernel {
                 .map(|w| w.blocks.as_slice())
         };
         let caller = blocks(family).ok_or("schedule requires a declared world")?;
-        let block = match caller {
-            [] => return Ok(None),
-            [i] => &self.blocks[*i],
-            _ => return Err("schedule supports one repeated context block".into()),
-        };
-        if axes.iter().any(|&id| blocks(id) != Some(caller)) {
-            return Err("schedule axes must admit exactly the caller's context block".into());
+        if !caller.is_empty() && axes.iter().any(|&id| blocks(id) != Some(caller)) {
+            return Err("schedule axes must share the caller's context blocks".into());
         }
-        Ok(Some((&block.name, block.parameters, block.telescope)))
+        Ok(caller
+            .iter()
+            .map(|&i| {
+                let b = &self.blocks[i];
+                (b.name.clone(), b.parameters, b.telescope)
+            })
+            .collect())
     }
 
     pub fn empty_world(&self, family: Id) -> bool {

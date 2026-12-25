@@ -54,8 +54,8 @@ private def readArgument (tag line : String) : Option Argument := do
   let [ty] ← readTerms xs | failure
   return ⟨← number j,← grade q,ty⟩
 
-private def readWorld : List String → Option (Option Schema)
-  | [] => some none
+private def readSchema : List String → Option Schema
+  | [] => none
   | hdr :: rows => do
     let "world" :: label :: count :: xs := hdr.splitOn " " | failure
     guard (name label ∧ rows.length ≤ 256)
@@ -64,7 +64,7 @@ private def readWorld : List String → Option (Option Schema)
     guard (n < fields.length)
     guard (fields.zipIdx.all fun (slot,i) => slot.level == i &&
       (i ≥ n || decide (slot.grade = .zero)) && (vars slot.domain).all (· < i))
-    return some ⟨label,← readTerms xs,n,fields⟩
+    return ⟨label,← readTerms xs,n,fields⟩
 
 private def readField (lines : List String) : Option Field := do
   let first :: rest := lines | failure
@@ -112,13 +112,13 @@ private def fieldOK (p : Plan) (f : Field) : Bool :=
     f.args.zipIdx.all fun (arg,i) => inScope arg.domain (earlier ++ locals.take i)
 
 private def wellFormed (p : Plan) : Bool :=
-  let labels := p.family :: p.names ++ p.clauses.map Clause.name
+  let labels := p.family :: p.names ++ p.clauses.map Clause.name ++ p.world.map Schema.name
   let count := p.names.length
   let fields := p.axes.flatMap fun axis => axis.choices.flatMap fun q => vars q.1
   let calls := (p.clauses.map fun r => r.calls.length).sum
   calls ≤ 512 && calls * p.choices.length ≤ 4096 && fields.length ≤ 4096 &&
     labels.all name && decide labels.Nodup &&
-    (p.world.all fun b => !labels.contains b.name && b.indices.all (term count true) &&
+    (p.world.all fun b => b.indices.all (term count true) &&
       b.telescope.all fun arg => term count true arg.domain) &&
     decide (p.inputs = (List.range p.inputs.length).map P.var) &&
     (p.axes.map Axis.input).contains (.var p.order) &&
@@ -151,13 +151,14 @@ def parse (text : String) : Option Plan := do
     let [x,ty] ← readTerms ws | failure
     options := (x,ty) :: options
   let (world,rest) := rest.span (fun l => l.startsWith "world " || l.startsWith "local ")
+  let schemas := world.splitBy (fun _ l => !l.startsWith "world ")
   let (signatures,rest) := rest.span (fun l => !l.startsWith "clause ")
   let fields := signatures.splitBy (fun _ l => !l.startsWith "field ")
   guard (fields.length ≤ 4096)
   let blocks := rest.splitBy (fun l _ => l != "end")
-  guard (names.length + blocks.length + choices.length ≤ 4096)
+  guard (names.length + blocks.length + choices.length + schemas.length ≤ 4096)
   let plan := Plan.mk family names (← number pos) input.inputs input.axes y
-    options.reverse (← blocks.mapM readClause) (← fields.mapM readField) (← readWorld world)
+    options.reverse (← blocks.mapM readClause) (← fields.mapM readField) (← schemas.mapM readSchema)
   guard (wellFormed plan)
   return plan
 
