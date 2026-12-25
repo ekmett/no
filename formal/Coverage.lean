@@ -56,6 +56,7 @@ def check (rules : List Row) : Certificate → Row → Equations → Bool
   | .matchRow index args, input, _ =>
       rules[index]?.any fun row => decide (row.map (act (assignment args)) = input)
   | .clash, _, (.symbol i,.symbol j)::_ => i != j
+  | .clash, _, (.symbol _,.app ..)::_ | .clash, _, (.app ..,.symbol _)::_ => true
   | .orient k, input, (x,y)::es => check rules k input ((y,x)::es)
   | .remove k, input, (x,y)::es => decide (x=y) && check rules k input es
   | .solve k, input, (.var i,p)::es =>
@@ -82,6 +83,9 @@ theorem sound {rules c input eqs s}
     · have eq := sat _ (.head _)
       simp [act] at eq
       simp [eq] at h
+    all_goals
+      have eq := sat _ (.head _)
+      simp [act] at eq
   | orient _ ih =>
     rw [check.eq_def] at h
     split at h <;> try contradiction

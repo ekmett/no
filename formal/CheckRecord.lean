@@ -1,6 +1,7 @@
 import TermText
 import SourceText
 import BoardText
+import CoverageText
 
 private def run : List String → IO UInt32
   | [] => return 0
@@ -19,6 +20,15 @@ private def run : List String → IO UInt32
   | _ => return 2
 
 def main (args : List String) : IO UInt32 := do
+  if let ["--coverage", file] := args then
+    match No.Coverage.decode (← IO.FS.readFile file) with
+    | some m =>
+      if No.Coverage.validate m then
+        IO.println s!"accept coverage {(No.Coverage.branches m.axes).length} cases"
+        return 0
+    | none => pure ()
+    IO.eprintln "rejected coverage matrix"
+    return 1
   if let ["--board", clues, answer] := args then
     match No.Board.emit (← IO.FS.readFile clues) (← IO.FS.readFile answer) with
     | some text => IO.println text; return 0
@@ -36,6 +46,6 @@ def main (args : List String) : IO UInt32 := do
     | none => IO.eprintln "rejected relation"; return 1
     | some text => IO.println text; return 0
   if args.isEmpty || args.length % 2 != 0 then
-    IO.eprintln "usage: no-check PLAN RECORD [PLAN RECORD ...] | no-check --relation SOURCE PLAN RECORD | no-check (--sudoku|--board) CLUES GRID"
+    IO.eprintln "usage: no-check PLAN RECORD [PLAN RECORD ...] | no-check --relation SOURCE PLAN RECORD | no-check (--sudoku|--board) CLUES GRID | no-check --coverage MATRIX"
     return 2
   run args

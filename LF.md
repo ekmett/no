@@ -562,6 +562,10 @@ explicit input, as in `%terminates E (pres E _ _).`. In the supported
 fragment each recursive call must take a strict constructor subterm in
 that position. A terminating relation can still fail to produce an answer.
 
+No can export the unsplit [input coverage matrix](TWELF.md#input-coverage)
+with `no --coverage pres examples/stlc.no`. The Lean command
+`no-check --coverage MATRIX` verifies the resulting first-order problem.
+
 ### Dependent premises
 
 A named parameter can be determined by the conclusion.

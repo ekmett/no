@@ -118,7 +118,15 @@ impl Elab<'_> {
     }
 }
 
-pub fn covers(k: &mut Kernel, name: &str, dirs: &[Direction]) -> Result<String, String> {
+struct Matrix {
+    family: Id,
+    inputs: Vec<usize>,
+    split: Vec<usize>,
+    axes: Vec<Vec<Id>>,
+    rules: Vec<Id>,
+}
+
+fn matrix(k: &mut Kernel, name: &str, dirs: Option<&[Direction]>) -> Result<Matrix, String> {
     let family = k.lookup(name)?;
     let (inputs, split) = k.coverage_inputs(family, dirs)?;
     if !k.empty_world(family) {
@@ -145,6 +153,23 @@ pub fn covers(k: &mut Kernel, name: &str, dirs: &[Direction]) -> Result<String, 
         j += 1;
         ty = body;
     }
+    Ok(Matrix {
+        family,
+        inputs,
+        split,
+        axes,
+        rules,
+    })
+}
+
+pub fn covers(k: &mut Kernel, name: &str, dirs: &[Direction]) -> Result<String, String> {
+    let Matrix {
+        family,
+        inputs,
+        split,
+        axes,
+        rules,
+    } = matrix(k, name, Some(dirs))?;
     let mut cursor = vec![0; axes.len()];
     let written = HashSet::new();
     let mut matched = 0;
@@ -196,4 +221,105 @@ pub fn covers(k: &mut Kernel, name: &str, dirs: &[Direction]) -> Result<String, 
         "%covers {} ({} covered, {} incompatible)",
         name, matched, clashes
     ))
+}
+
+// Export the unsplit problem. Each axis contains the entire input
+// constructor signature. The independent checker regenerates all tuples.
+fn encode(
+    k: &mut Kernel,
+    t: Id,
+    vars: &mut HashMap<Id, usize>,
+    out: &mut String,
+) -> Result<(), String> {
+    k.tick()?;
+    match k.node(t) {
+        Symbol(_) => {
+            let next = vars.len();
+            let id = vars.entry(t).or_insert(next);
+            out.push_str(&format!(" v{}", id));
+        }
+        Const => out.push_str(&format!(" c{}", t)),
+        Num(n) => out.push_str(&format!(" n{}", k.pool.show(n))),
+        App(f, x) => {
+            out.push_str(" @");
+            encode(k, f, vars, out)?;
+            encode(k, x, vars, out)?;
+        }
+        Lam(_, body) => {
+            // 'pattern' has established that this is exactly λx. F x.
+            if let App(f, _) = k.node(body) {
+                encode(k, f, vars, out)?;
+            } else {
+                return Err("unsupported coverage abstraction".into());
+            }
+        }
+        _ => return Err("unsupported coverage expression".into()),
+    }
+    Ok(())
+}
+
+fn line(
+    k: &mut Kernel,
+    tag: &str,
+    terms: &[Id],
+    vars: &mut HashMap<Id, usize>,
+    out: &mut String,
+) -> Result<(), String> {
+    out.push_str(tag);
+    for &t in terms {
+        pattern(k, t)?;
+        encode(k, t, vars, out)?;
+    }
+    out.push('\n');
+    Ok(())
+}
+
+pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
+    let Matrix {
+        family,
+        inputs,
+        split,
+        axes,
+        rules,
+    } = matrix(k, name, None)?;
+    let written = HashSet::new();
+    let mut e = Elab::new(k, &written, &[], None);
+    let mut out = format!("NO-COVER-1 {} {}\n", axes.len(), rules.len());
+    let mut vars = HashMap::new();
+    let goal = e.instance(family)?;
+    let args: Vec<_> = inputs.iter().map(|&i| goal.slots[i].1).collect();
+    line(e.k, "inputs", &args, &mut vars, &mut out)?;
+    for (i, heads) in split.into_iter().zip(axes) {
+        let (ty, x) = goal.slots[i];
+        line(
+            e.k,
+            &format!("axis {}", heads.len()),
+            &[x, ty],
+            &mut vars,
+            &mut out,
+        )?;
+        for head in heads {
+            let head = e.instance(head)?;
+            line(
+                e.k,
+                "choice",
+                &[head.value, head.result],
+                &mut vars,
+                &mut out,
+            )?;
+        }
+    }
+    for rule in rules {
+        let mut t = e.instance(rule)?.result;
+        let mut fields = Vec::new();
+        while let App(f, x) = e.k.node(t) {
+            fields.push(x);
+            t = f;
+        }
+        fields.reverse();
+        let row: Vec<_> = inputs.iter().map(|&i| fields[i]).collect();
+        // Each clause's variables have their own namespace.
+        line(e.k, "rule", &row, &mut HashMap::new(), &mut out)?;
+    }
+    Ok(out)
 }

@@ -32,6 +32,43 @@ def trial(plan, record, accept, bound=None):
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
+    matrix=root/"cases"
+    def covered(text, expected):
+        matrix.write_text(text)
+        got=subprocess.run([lean,"--coverage",matrix],text=True,capture_output=True,timeout=10)
+        assert got.returncode==(0 if expected else 1),(text,got)
+        assert got.stdout==(f"accept coverage {expected} cases\n" if expected else ""),got
+    for name in ["stlc","linear-stlc"]:
+        path=examples/(name+".no")
+        text=subprocess.check_output([no,"--coverage","pres",path],text=True,timeout=10)
+        covered(text,9)
+        header,inputs,*lines=text.splitlines()
+        assert header=="NO-COVER-1 2 3" and inputs=="inputs v0 v1 v2 v3 v4"
+        assert sum(line.startswith("choice ") for line in lines)==6
+        covered(text+"junk\n",False)
+        covered(text.replace("axis 3","axis 2",1),False)
+        covered(text.replace(" v0"," v5000",1),False)
+        for i,line in enumerate(lines):
+            if line.startswith("rule "):
+                # Adjust the count too, so this is a legal but incomplete signature.
+                covered("\n".join(["NO-COVER-1 2 2",inputs,*lines[:i],*lines[i+1:]]),False)
+        altered=root/"missing.no"
+        # Regenerate from the changed declarations, keeping the frozen
+        # signature but omitting the frontend's own coverage request.
+        sig=path.read_text().split("%covers")[0]
+        for part in ["Lit","Lam","App"]:
+            missing=re.sub(r"^pres"+part+r" : .*?\.\n","",sig,flags=re.M|re.S)
+            altered.write_text(missing)
+            covered(subprocess.check_output([no,"--coverage","pres",altered],text=True),False)
+    # The two fields of pair are independent, even though a single
+    # diagonal pattern could match by identifying case variables.
+    colors=root/"color.no"
+    for pattern,expected in [("pair X Y",3),("pair X X",False)]:
+        colors.write_text("color : type. r : color. b : color. pair : color -> color -> color. "
+            "p : color -> type. %mode p +C. %worlds () (p _). red : p r. blue : p b. "
+            f"step : p ({pattern}). %freeze color p.")
+        covered(subprocess.check_output([no,"--coverage","p",colors],text=True),expected)
+    print("Coverage: two nine-case matrices, missing clauses, diagonal and framing controls")
     grid_path = root/"grid"
     clue_path = root/"clues"
     actual_clues = (examples/"sudoku.clues").read_text()

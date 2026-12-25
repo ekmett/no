@@ -309,19 +309,20 @@ impl Kernel {
     pub fn coverage_inputs(
         &self,
         family: Id,
-        args: &[Direction],
+        args: Option<&[Direction]>,
     ) -> Result<(Vec<usize>, Vec<usize>), String> {
         let mode = self
             .modes
             .iter()
             .find(|m| m.family == family)
             .ok_or("coverage requires a declared mode")?;
-        if !mode
-            .explicit
-            .iter()
-            .map(|&i| mode.args[i])
-            .eq(args.iter().copied())
-        {
+        if args.is_some_and(|dirs| {
+            !mode
+                .explicit
+                .iter()
+                .map(|&i| mode.args[i])
+                .eq(dirs.iter().copied())
+        }) {
             return Err("coverage pattern differs from declared mode".into());
         }
         let inputs = mode

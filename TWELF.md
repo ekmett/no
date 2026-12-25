@@ -253,8 +253,34 @@ Unresolved equations and unsupported syntax are errors. The projection
 assumes canonical constructor-headed evidence. The first-order
 [Lean certificate checker](formal/Coverage.lean) proves soundness of
 refining equations and fitting a clause to a case. It also proves the
-STLC head matrix exhaustive in the reference model. The executable
-does not yet export its refinements to that checker.
+STLC head matrix exhaustive in the reference model.
+
+To check the projected problem independently, run
+
+```sh
+(cd formal && lake build no-check)
+d=$(mktemp -d)
+target/release/no --coverage pres examples/stlc.no > "$d/input.cases"
+formal/.lake/build/bin/no-check --coverage "$d/input.cases"
+```
+
+`NO-COVER-1` records the unsplit inputs, the full constructor choices
+per explicit input, and the rule patterns. Variables in different
+rules are local to their rules. Instance variables are shared across
+the inputs and constructor axes. [The Lean verifier](formal/CoverageMatrix.lean)
+constructs the Cartesian product itself. For each tuple it proposes
+a sequence of equation refinements and checks it independently.
+`all_cases` proves that for every choice of one constructor per axis,
+all satisfying substitutions are covered by a rule. It does not assume
+the proposal algorithm finds a certificate whenever one exists.
+The executable limits the product to 4,096 tuples across 16 axes and
+bounds refinement and expansion. Exceeding a bound cannot prove coverage.
+
+The matrix is a statement supplied by the verifier. Regenerate it
+from the intended source. A different constructor list changes the
+statement. The Rust projection of LF declarations, the reader of
+the text format, and adequacy of the constructor fragment remain
+outside this theorem.
 
 A matching input head says nothing about the success of its premises.
 For instance, an intentionally looping rule may cover an input and
