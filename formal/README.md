@@ -3164,9 +3164,24 @@ of fresh writes, every legal alternative prefix uses the same writer
 for each slot it supplies. `safe_prefix` bounds those writes assuming
 only the initial values and the equations used so far. `completion`
 then gives agreement of the requested fields for full solutions at
-the same seed. A rejected schedule leaves the search unresolved.
-The model takes the original ports, legal runs, magnitude limit and
-pop positions as inputs.
+the same seed. The model takes the original ports, legal runs,
+magnitude limit and pop positions as inputs.
+
+When more equations than writes are active, two producers may both
+supply the same slot. For example, `y=x²` and `y=(x+1)²−5` agree
+only at `x=2`, giving `y=4` and `z=y²=16`. After the interval pass
+bounds every computation, [PointReplay.lean](PointReplay.lean) checks
+the recorded writes at each retained seed and tests every arithmetic
+equation against the resulting row. A nonconstant quadratic difference
+leaves at most two ranks. Identical formulas can leave many more.
+
+`checked` accounts for one selection, all recorded writes and every
+equation per rank. The caller supplies a separate ceiling on the total.
+`Checked.safe` shows that every legal prefix agrees with the same
+arithmetic row, including inverse writes through a competing producer
+and early zero products. Logical guards can still reject a rank. An
+unpaid check, a nonintegral inverse or a single incompatible equation
+leaves this attempt inconclusive, even after earlier ranks succeeded.
 
 #### Late choices on original coordinates
 
@@ -5398,6 +5413,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.PolynomialFields.covers](PolynomialFields.lean), [PolynomialRuns.collect_ok](PolynomialRuns.lean) and [PolynomialSupport.rows_ok](PolynomialSupport.lean) | Intersecting all one-parameter polynomial restrictions gives each original source row exactly once, including computed inputs. | [Scaled products and reflected inputs](../tests/answer_support.py) |
 | [No.PolynomialFields.subscriber_count, wake_count and ready_origin](PolynomialFields.lean) | Filling a source slot releases every occurrence, including aliases. A successful inverse identifies exactly one unresolved operand. | [Competing polynomial definitions](../tests/answer_support.py) |
 | [No.WriterPlan.alternate, rejected](WriterPlan.lean), [dispatch_order, ticket_bound and execute](WriterQueue.lean) | Choosing a lower-degree formula keeps all original obligations and preserves each accepted physical assignment. | [Competing definitions](#competing-definitions-at-one-original-coordinate) |
+| [No.DirectedBounds.PointReplay.checked, Checked.safe and debit](PointReplay.lean) | A checked arithmetic completion at each legal rank bounds all speculative writes in any order, including inverse steps. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.DirectedBounds.Writes.exact](ProducerOwnership.lean), [certified, safe_prefix and completion](DirectedBounds.lean) | Every alternative prefix respects the checked orientation, signed bounds and repeated-output checks. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.Separator.Incidence.posted_eq](ReaderIndex.lean), [No.ZeroProbe.exclude_ok, budget and ask_ok](ZeroProbe.lean) | Each zero probe uses original rule occurrences and supplies nonzero evidence only through a checked contradiction. | [Late choices](#late-choices-on-original-coordinates) |
 | [No.ZeroProbe.singular_ok](ZeroProbe.lean), [No.Fiber.certified](FiberRecovery.lean), [No.WriterBounds.Certificate.safe](WriterBounds.lean) | A checked slope determines one input after every feasible zero is ruled out. Original computations remain bounded in the presence of multiple writers. | [Late choices](#late-choices-on-original-coordinates) |

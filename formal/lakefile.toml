@@ -482,6 +482,7 @@ roots = [
   "LateInverse",
   "LateSupply",
   "DirectedBounds",
+  "PointReplay",
   "ReaderIndex",
   "ProbePlane",
   "ProbeValues",
