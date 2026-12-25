@@ -239,6 +239,47 @@ theorem retain_ok {xs : List Nat} {ys : List Interval} (asc : xs.Pairwise (· �
       simp only [List.length_cons] at cost ⊢
       omega
 
+-- A union of singleton runs can remove duplicates, but it cannot
+-- erase a boundary between consecutive, distinct values.
+private theorem fold_points {xs rev : List Interval}
+    (order : xs.Pairwise fun a b => a.lo ≤ b.lo) (good : Good rev)
+    (before : ∀ j ∈ rev, ∀ i ∈ xs, j.lo ≤ i.lo)
+    (points : ∀ i ∈ xs, i.lo = i.hi) (old : ∀ i ∈ rev, i.lo = i.hi) :
+    ∀ i ∈ xs.foldl push rev, i.lo = i.hi := by
+  induction xs generalizing rev with
+  | nil => exact old
+  | cons i xs ih =>
+    obtain ⟨early,sorted⟩ := List.pairwise_cons.mp order
+    obtain ⟨one,rest⟩ := List.forall_mem_cons.mp points
+    have le := fun j hj => before j hj i List.mem_cons_self
+    obtain ⟨next,last,_⟩ := push_ok good le
+    refine ih sorted next (fun j h k hk => Nat.le_trans (last j h) (early k hk)) rest ?_
+    have valid : ¬ i.hi < i.lo := by omega
+    cases rev with
+    | nil => simp [push,one]
+    | cons j js =>
+      have past := le j List.mem_cons_self
+      obtain ⟨point,previous⟩ := List.forall_mem_cons.mp old
+      simp only [push,if_neg valid]
+      split
+      · exact List.forall_mem_cons.mpr ⟨by dsimp; omega,previous⟩
+      · exact List.forall_mem_cons.mpr ⟨one,old⟩
+
+theorem unite_points (xs : List Interval) (points : ∀ i ∈ xs, i.lo = i.hi) :
+    ∀ i ∈ unite xs, i.lo = i.hi := by
+  have h := fold_points (rev:=[]) (sorted xs) (by simp [Good]) (by simp)
+    (fun i hi => points i (List.mem_mergeSort.mp hi)) (by simp)
+  simpa [unite,runs] using h
+
+theorem unite_ordered (xs : List Interval) : (unite xs).Pairwise fun i j => i.hi < j.lo :=
+  runs_ordered _ (sorted xs)
+
+theorem unite_length (xs : List Interval) : (unite xs).length ≤ xs.length := by
+  simpa [unite] using runs_length (xs.mergeSort le)
+
+#print axioms unite_points
+#print axioms unite_ordered
+#print axioms unite_length
 #print axioms runs_iff
 #print axioms runs_eq_unite
 #print axioms runs_length

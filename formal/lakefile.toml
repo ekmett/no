@@ -602,6 +602,7 @@ roots = [
   "ProjectionMeet",
   "ProjectionImage",
   "VariableScale",
+  "SparseSupport",
   "WordSplit",
   "PrivateSplit",
   "WordWindow",

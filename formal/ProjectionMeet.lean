@@ -53,12 +53,17 @@ theorem cost (xs ys : List Interval) :
 private structure Facts (xs ys out : List Interval) : Prop where
   valid : ∀ i ∈ out, i.lo ≤ i.hi
   order : Ordered out
+  source : ∀ t ∈ out, ∃ a ∈ xs, ∃ b ∈ ys, t = clip a b
   exact : ∀ x, covered out x ↔ covered xs x ∧ covered ys x
 
 variable {xs ys out : List Interval} {i j : Interval}
 
 private theorem Facts.flip (h : Facts xs ys out) : Facts ys xs out :=
-  ⟨h.valid,h.order,fun x => (h.exact x).trans and_comm⟩
+  ⟨h.valid,h.order,by
+    intro t member
+    obtain ⟨a,ha,b,hb,rfl⟩ := h.source t member
+    exact ⟨b,hb,a,ha,by simp [clip,Nat.max_comm,Nat.min_comm]⟩,
+    fun x => (h.exact x).trans and_comm⟩
 
 theorem clip_iff (a b : Interval) (x : Nat) : (clip a b).has x ↔ a.has x ∧ b.has x := by
   simp only [clip,Interval.has]
@@ -78,7 +83,7 @@ private theorem emit_iff (a : Interval) (as : List Interval) (x : Nat) :
 private theorem advance (rest : Facts xs (j::ys) out)
     (past : ∀ a ∈ xs, i.hi < a.lo) (later : ∀ b ∈ ys, j.hi < b.lo)
     (before : i.hi ≤ j.hi) : Facts (i::xs) (j::ys) (emit (clip i j) out) := by
-  refine ⟨?_,?_,?_⟩
+  refine ⟨?_,?_,?_,?_⟩
   · unfold emit
     split
     · exact List.forall_mem_cons.mpr ⟨by assumption,rest.valid⟩
@@ -92,6 +97,16 @@ private theorem advance (rest : Facts xs (j::ys) out)
       simp only [clip]
       omega
     · exact rest.order
+  · intro t member
+    have fallback (h : t ∈ out) : ∃ a ∈ i::xs, ∃ b ∈ j::ys, t = clip a b := by
+      obtain ⟨a,ha,b,hb,eq⟩ := rest.source t h
+      exact ⟨a,List.mem_cons_of_mem _ ha,b,hb,eq⟩
+    unfold emit at member
+    split at member
+    · rcases List.mem_cons.mp member with rfl | old
+      · exact ⟨i,List.mem_cons_self,j,List.mem_cons_self,rfl⟩
+      · exact fallback old
+    · exact fallback member
   · intro x
     rw [emit_iff,clip_iff,rest.exact,cons_iff i,cons_iff j]
     have apart : i.has x → ¬covered ys x := by
@@ -139,6 +154,10 @@ theorem intersect_iff (left : Ordered xs) (right : Ordered ys) (x : Nat) :
 
 theorem ordered (left : Ordered xs) (right : Ordered ys) :
     (intersect xs ys).spans.Pairwise (fun a b => a.hi < b.lo) := (result left right).order
+
+theorem source (left : Ordered xs) (right : Ordered ys) :
+    ∀ t ∈ (intersect xs ys).spans, ∃ a ∈ xs, ∃ b ∈ ys, t = clip a b :=
+  (result left right).source
 
 theorem valid (left : Ordered xs) (right : Ordered ys) :
     ∀ i ∈ (intersect xs ys).spans, i.lo ≤ i.hi := (result left right).valid
@@ -221,6 +240,7 @@ theorem Conditional.meetSummary {p g h xs ys i m} {a b : Summary}
 
 #print axioms ProjectionMeet.intersect_iff
 #print axioms ProjectionMeet.ordered
+#print axioms ProjectionMeet.source
 #print axioms ProjectionMeet.valid
 #print axioms ProjectionMeet.cost
 #print axioms Summary.restrictRuns_iff
