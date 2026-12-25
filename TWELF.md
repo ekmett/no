@@ -845,6 +845,31 @@ earlier matching clause never triggers a cheaper later one. The
 left-to-right calls and justifies the parameter values printed on
 return. The general coverage theorem still permits other derivations.
 
+#### Checking the frozen declarations
+
+Changing the second pulse to use the original lamp still gives a typed,
+terminating schedule. It changes which rule the source declares. The
+[full differential law](tests/bench/schedule.rs) asks the Rust kernel for
+the whole frozen group before schedule export. It visits every opaque
+declaration in order, including the rules absent from the example proof.
+The resulting `NO-LF-1` declaration rows and the checked entry point and
+descent positions supply an independent reference for the schedule.
+
+[ScheduleSource.lean](formal/ScheduleSource.lean) checks each relation,
+sort, constructor and rule against that reference. The link follows the
+actual product and application edges, converting each parameter level
+to a de Bruijn index at its use. Thus an intervening premise still takes
+a slot. `Source.first` locates the chosen clause in the source order.
+`Source.certified` ties the printed certificate to the same declarations.
+The law sends the lamp-echo certificate back through Rust graph
+compilation and replay.
+
+This comparison covers first-order schedules with empty worlds and
+ordinary opaque declarations. It trusts Rust elaboration, freezing,
+visibility of the exported constants, and extraction of the graph and
+descent metadata. The command-line source check remains
+`no-check --verify-schedule`.
+
 ### Re-entering the schedule after substitution
 
 The STLC examples inherit `e1`, `d1`, `e2` and `d2` directly.

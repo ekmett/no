@@ -18,6 +18,9 @@ pub mod events;
 mod library;
 #[path = "modules.rs"]
 mod modules;
+#[cfg(all(test, feature = "bench"))]
+#[path = "../../tests/bench/schedule.rs"]
+mod schedule_cases;
 pub use modules::{CheckedImports, Modules};
 
 // Only a parser explicitly opened for discovery has either capability.

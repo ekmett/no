@@ -33,6 +33,7 @@ private def environment (ps : Parameters) : Env := fun i =>
 structure Checked where
   group : Group
   names : List String
+  sorts : List (Nat × List Parameter)
   sig : Signature
   family : String → Telescope
   parameters : Clause → Parameters
@@ -146,7 +147,7 @@ private def attach (g : Group) (lines : List String) : Option Checked := do
   if aligned : declarations g q.names db then
     if unique : q.names.Nodup then
       if valid : registry q.names db.sorts db.constructors then
-        return ⟨g,q.names,db.constructors,db.family,db.parameters,unique,labels valid,roles aligned⟩
+        return ⟨g,q.names,db.sorts,db.constructors,db.family,db.parameters,unique,labels valid,roles aligned⟩
       else failure
     else failure
   else failure

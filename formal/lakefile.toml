@@ -45,6 +45,7 @@ roots = [
   "MixedGround",
   "MixedUsage",
   "MixedReplay",
+  "ScheduleSource",
   "HoasUsage",
   "HoasBudget",
   "Hoas",
