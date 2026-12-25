@@ -175,13 +175,12 @@ private theorem ext {x y : Env} (len : x.length = y.length)
 -- For any supplied collection of live assumptions, including ones
 -- reserved for later premises, the computed typing returns precisely
 -- the incoming derivation's residual, slot for slot.
-theorem preserve_residual {Γ m v a s r} (e : Eval m v) (d : Of Γ m a)
+theorem preserve_residual {Γ m v a s r} (e : Eval m v) (d : Of Γ m a) (out : Of Γ v a)
     (ok : run (flow (List.replicate Γ.length .one) (translate .one a)
       (d.cert .one)) s = some r) :
     run (flow (List.replicate Γ.length .one) (translate .one a)
-      ((preserve e d).val.cert .one)) s = some r := by
+      (out.cert .one)) s = some r := by
   rw [d.actions_eq] at ok
-  let out := (preserve e d).val
   have before := balance ok d.path
   obtain ⟨lin,same⟩ := e.resources (d.necessary ok)
   obtain ⟨r',after⟩ := out.sufficient lin (s:=s) (fun i => by
@@ -195,18 +194,24 @@ theorem preserve_residual {Γ m v a s r} (e : Eval m v) (d : Of Γ m a)
   rw [out.actions_eq,← eq]
   exact after
 
+theorem output_checked {Γ m v a s r} (e : Eval m v) (d : Of Γ m a) (out : Of Γ v a)
+    (ok : verify (Γ.map (translate .one)) (List.replicate Γ.length .one)
+      (translate .one a) (d.cert .one) s = some r) :
+    verify (Γ.map (translate .one)) (List.replicate Γ.length .one)
+      (translate .one a) (out.cert .one) s = some r := by
+  unfold verify at ok ⊢
+  split at ok
+  · rename_i valid
+    rw [if_pos ⟨valid.1,valid.2.1,out.typed .one⟩]
+    exact preserve_residual e d out ok
+  · contradiction
+
 theorem open_preservation {Γ m v a s r} (e : Eval m v) (d : Of Γ m a)
     (ok : verify (Γ.map (translate .one)) (List.replicate Γ.length .one)
       (translate .one a) (d.cert .one) s = some r) :
     ∃ out, Pres e d out ∧ verify (Γ.map (translate .one)) (List.replicate Γ.length .one)
       (translate .one a) (out.cert .one) s = some r := by
-  refine ⟨(preserve e d).val,(preserve e d).property,?_⟩
-  unfold verify at ok ⊢
-  split at ok
-  · rename_i valid
-    rw [if_pos ⟨valid.1,valid.2.1,(preserve e d).val.typed .one⟩]
-    exact preserve_residual e d ok
-  · contradiction
+  exact ⟨(preserve e d).val,(preserve e d).property,output_checked e d _ ok⟩
 
 -- (λz.z) (λx.f x) in the context [f : base → base, y : base].
 -- Evaluation uses f and leaves y available to the next premise.

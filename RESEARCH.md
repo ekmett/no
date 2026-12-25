@@ -106,8 +106,11 @@ postulates changes the signature and makes the claim false.
 [The Twelf target](TWELF.md) extends these obligations to open
 derivations. A mode states which arguments a relation must produce.
 A world describes admissible contexts. Each successful output must
-meet its own resource contract. Coverage and termination make the
-relation a metatheorem over that domain.
+meet its own resource contract. [Typed rule trees](formal/Totality.lean) now have a totality theorem
+and an executable STLC instance. Next prove that an LF signature and
+its checked projections elaborate to a tree satisfying the two hypotheses.
+This requires tying each matrix to its clause and deriving all live
+output obligations, including for implicit parameters.
 
 ### 2. Stabilize explicit evidence
 

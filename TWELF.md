@@ -318,6 +318,39 @@ The theorem does not prove that the projection found every call, or that
 the matched fields themselves have well-typed inhabitants. Passing these
 checks does not install an LF theorem.
 
+## Totality of a typed rule tree
+
+[Totality.lean](formal/Totality.lean) separates a missing branch, a
+completed output, and a recursive call whose continuation depends on
+the returned evidence. This gives two obligations per rule tree.
+
+* `Ready` excludes missing branches, requires a smaller argument at every
+  call and checks the continuation for every typed output that could
+  come back.
+* `Builds` justifies each completed output. It can assume the claimed
+  relation for a returned output when checking the rest of a rule.
+
+Given these obligations for all inputs, `No.Totality.total` proves that
+the executable interpreter succeeds and establishes the relation whenever
+its depth budget exceeds the input rank. Each sibling call has its own
+smaller rank. Depth bounds the call stack, not the total work.
+
+The STLC instance uses the size of the evaluation derivation as its rank.
+`Schedule.complete_linear` proves that running this schedule returns a
+typing derivation, preservation evidence and exactly the original residual
+in every modeled context. The [comparison](tests/stlc.py) executes both
+this generic interpreter and the direct preservation function.
+`Pres.functional` proves that the relation determines its output
+derivation given the two input derivations. Consequently `Schedule.agrees`
+identifies the interpreter's output with the direct function at every
+sufficient depth, including in open contexts.
+
+The tree and its obligations are currently written in Lean. To justify
+a general `%total` command, elaborate a checked signature to such a tree
+and show that its inferred modes, splits, output inversions and recursive
+arguments correspond to the tree's actual clauses. Individually verified
+matrices do not by themselves establish that correspondence.
+
 ## What a totality checker must verify
 
 The table links to Twelf's reference for each obligation. No currently

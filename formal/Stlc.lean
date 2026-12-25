@@ -233,6 +233,19 @@ theorem total_linear {Γ m v a} (e : Eval m v) (d : Of Γ m a) (h : Linear m) :
   obtain ⟨out,p⟩ := total e d
   exact ⟨out,p,(e.resources h).1⟩
 
+-- Preservation is functional on the two input derivations. This is
+-- stronger than uniqueness of the result term of evaluation.
+theorem Pres.functional {Γ m v a} {e : Eval m v} {d : Of Γ m a}
+    {x y : Of Γ v a} (p : Pres e d x) (q : Pres e d y) : x = y := by
+  induction p with
+  | lit | lam => cases q; rfl
+  | app _ _ _ ih1 ih2 ih3 =>
+    cases q with
+    | app f u b =>
+      cases Of.lam.inj (ih1 f)
+      cases ih2 u
+      exact ih3 b
+
 -- Determinism concerns the result syntax, independently of typing.
 theorem unique {m v w} (e : Eval m v) (other : Eval m w) : v = w := by
   induction e generalizing w with
@@ -245,6 +258,7 @@ theorem unique {m v w} (e : Eval m v) (other : Eval m w) : v = w := by
       cases second b
       exact third c
 
+#print axioms Pres.functional
 #print axioms unique
 #print axioms total_linear
 #print axioms total
