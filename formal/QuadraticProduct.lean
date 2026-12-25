@@ -149,37 +149,113 @@ theorem source (parsed : Application.parse src all = some d) (ok : Checked d c)
     (vs:=SpanRows.values (slice d c k).fields (r k)) ⟨r k,inside k mem,rfl⟩
   exact restrict ((Application.realizes_iff parsed).mpr one)
 
--- Compile each owner on its own source atoms. Missing owners are
--- never read by checked requests, including hidden occurrences.
--- A listing may limit the remaining number of rows. Consume an axis
--- before compiling the next one. Every checked axis has a first digit.
-private def gather (q : Query) (p : Partition) : List Nat → Option Nat → Option Deck
-  | [], _ => some (fun _ => (#[],[]))
-  | k::ks, limit => do
-    let piece ← PolynomialSupport.compile (freeze q p k)
-    let width := RankedRuns.size piece.2
-    guard (limit.all fun n => decide (0 < width ∧ width ≤ n))
-    let tail ← gather q p ks (limit.map (· / width))
-    return fun i => if i = k then piece else tail i
+-- Failure to construct a finite product is distinct from proving a
+-- component empty. A failed or oversized prefix can no longer supply
+-- ranks, but a later local contradiction still settles the query.
+inductive Plan where
+  | empty
+  | table (c : Deck)
 
-def generate (d : Application) (maxRows : Option Nat := none) : Option Deck := do
+private abbrev Partial := Option (Deck × Option Nat)
+
+private def extend (prior : Partial) (k : Nat) (piece : Option (SpanRows.Row × Axis)) :
+    Partial := do
+  let (a,limit) ← prior
+  let x ← piece
+  let width := RankedRuns.size x.2
+  guard (limit.all fun n => decide (0 < width ∧ width ≤ n))
+  return (fun i => if i = k then x else a i,limit.map (· / width))
+
+-- Each inspection spends one full-width field row. There is no
+-- requirement to fund the entire product just to disprove one factor.
+private def gather (q : Query) (p : Partition) : List Nat → Nat → Partial → Option Plan
+  | [], _, prior => prior.map fun a => .table a.1
+  | _::_, 0, _ => none
+  | k::ks, fuel+1, prior =>
+    let piece := PolynomialSupport.compile (freeze q p k)
+    if piece.any (fun x => RankedRuns.size x.2 == 0) then some .empty
+    else gather q p ks fuel (extend prior k piece)
+
+def inspect (d : Application) (limit : Option Nat) : Option Plan :=
   let p := owners d
-  let c ← gather d.query p (AnswerSupport.Components.keys d.query p) maxRows
-  guard (check d c)
-  return c
+  let ks := AnswerSupport.Components.keys d.query p
+  let initial : Deck := fun _ => (#[],[])
+  (gather d.query p ks (limit.getD ks.length) (some (initial,limit))).filter fun
+    | .empty => true
+    | .table c => check d c
 
-private theorem local_compile {ks : List Nat} {limit : Option Nat}
-    (built : gather d.query (owners d) ks limit = some c) :
-    ∀ k ∈ ks, PolynomialSupport.compile (freeze d.query (owners d) k) = some (c k) := by
-  induction ks generalizing c limit with
-  | nil => simp
+def generate (d : Application) (maxRows : Option Nat := none) : Option Deck :=
+  (inspect d maxRows).bind fun
+    | .empty => none
+    | .table c => some c
+
+theorem generate_iff {limit} : generate d limit = some c ↔ inspect d limit = some (.table c) := by
+  rw [generate]
+  cases inspect d limit with
+  | none => simp
+  | some r => cases r <;> simp
+
+private theorem local_compile {q p ks fuel prior}
+    (built : gather q p ks fuel prior = some (.table c)) :
+    ∃ a limit, prior = some (a,limit) ∧
+      ∀ i, if i ∈ ks then PolynomialSupport.compile (freeze q p i) = some (c i)
+           else c i = a i := by
+  induction ks generalizing prior fuel with
+  | nil =>
+    simp [gather,Option.map_eq_some_iff] at built
+    obtain ⟨a,n,rfl,rfl⟩ := built
+    simp
   | cons j ks ih =>
-    simp [gather,guard,Option.bind_eq_some_iff] at built
-    obtain ⟨fields,runs,eq,_,tail,more,rfl⟩ := built
-    intro k mem
-    by_cases h : k = j
-    · simpa [h] using eq
-    · simpa [h] using ih more k ((List.mem_cons.mp mem).resolve_left h)
+    cases fuel with
+    | zero => contradiction
+    | succ n =>
+      rw [gather] at built
+      split at built
+      · cases built
+      obtain ⟨b,lim,next,rest⟩ := ih built
+      simp [extend,guard,Option.bind_eq_some_iff] at next
+      obtain ⟨a,room,eq,fields,runs,hit,_,rfl,_⟩ := next
+      refine ⟨a,room,eq,?_⟩
+      intro i
+      have h := rest i
+      by_cases seen : i ∈ ks
+      · simpa [seen] using h
+      · by_cases same : i = j
+        · subst i
+          simp [seen] at h
+          simp [h,hit]
+        · simpa [seen,same] using h
+
+private theorem local_empty {q p ks fuel prior}
+    (built : gather q p ks fuel prior = some .empty) :
+    ∃ k ∈ ks.take fuel, ∃ r rs, PolynomialSupport.compile (freeze q p k) = some (r,rs) ∧
+      RankedRuns.size rs = 0 := by
+  induction ks generalizing prior fuel with
+  | nil => simp [gather,Option.map_eq_some_iff] at built
+  | cons j ks ih =>
+    cases fuel with
+    | zero => contradiction
+    | succ n =>
+      rw [gather] at built
+      split at built
+      · rename_i zero
+        simp only [Option.any_eq_true] at zero
+        obtain ⟨⟨r,rs⟩,hit,eq⟩ := zero
+        exact ⟨j,List.mem_cons_self,r,rs,hit,beq_iff_eq.mp eq⟩
+      · obtain ⟨k,mem,h⟩ := ih built
+        exact ⟨k,List.mem_cons_of_mem _ mem,h⟩
+
+theorem empty {limit} (parsed : Application.parse src all = some d)
+    (hit : inspect d limit = some .empty) (vs) : ¬ d.Realizes vs := by
+  obtain ⟨k,mem,r,rs,built,zero⟩ := local_empty (Option.filter_eq_some_iff.mp hit).1
+  have scope := Application.wellScoped (Application.legal parsed).2
+  have first := List.mem_of_mem_take mem
+  have separate := AnswerSupport.Components.independent scope (List.ne_nil_of_mem first)
+  intro realized
+  obtain ⟨row,valid,_⟩ := freeze_ok scope separate k ((Application.realizes_iff parsed).mpr realized)
+  obtain ⟨x,inside,_⟩ := ((PolynomialSupport.compile_ok built).2.2.2 row).mp valid
+  have h := List.eq_nil_of_length_eq_zero ((RankedRuns.length rs).trans zero)
+  simp [h] at inside
 
 theorem owned {i} (scope : d.query.Scoped) (slot : i ∈ ComputedPivots.ids d) :
     (owners d).owner i ∈ active d := by
@@ -207,9 +283,9 @@ structure Exact (d : Application) (c : Deck) : Prop extends Checked d c where
 -- windows of each part. No completeness of an opaque filter is needed.
 theorem generated {limit : Option Nat} (parsed : Application.parse src all = some d)
     (hit : generate d limit = some c) : Exact d c := by
-  simp [generate,guard,Option.bind_eq_some_iff] at hit
-  obtain ⟨built,ready⟩ := hit
-  have ok := checked ready
+  obtain ⟨found,ready⟩ := Option.filter_eq_some_iff.mp (generate_iff.mp hit)
+  obtain ⟨_,_,_,built⟩ := local_compile found
+  have ok : Checked d c := checked ready
   have scope := Application.wellScoped (Application.legal parsed).2
   have independent := AnswerSupport.Components.independent scope ok.live
   refine ⟨ok,?_⟩
@@ -219,7 +295,10 @@ theorem generated {limit : Option Nat} (parsed : Application.parse src all = som
       ∃ x ∈ RankedRuns.values (c k).2,
         ∀ i, (owners d).owner i = k → (SpanRows.values (c k).1 x)[i]? = vs[i]? := by
     obtain ⟨b,valid,same⟩ := freeze_ok scope independent k stmt
-    have rows := (PolynomialSupport.compile_ok (local_compile built k mem)).2.2.2
+    have localTable : PolynomialSupport.compile (freeze d.query (owners d) k) = some (c k) := by
+      simp only [active] at mem
+      simpa only [if_pos mem] using built k
+    have rows := (PolynomialSupport.compile_ok localTable).2.2.2
     obtain ⟨x,inside,rfl⟩ := (rows b).mp valid
     exact ⟨x,inside,same⟩
   let r (k : Nat) := if h : k ∈ active d then Classical.choose (localRow k h) else 0
@@ -243,6 +322,7 @@ theorem exact_iff (parsed : Application.parse src all = some d) (ok : Exact d c)
 #print axioms present
 #print axioms checked
 #print axioms source
+#print axioms empty
 #print axioms generated
 #print axioms exact_iff
 end No.QuadraticProduct

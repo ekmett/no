@@ -122,6 +122,37 @@ with tempfile.TemporaryDirectory() as tmp:
     src.write_text(product_box(65))
     run(lean, "--answer-support", src, reject=True)
 
+    # Remove every root of the first quadratic. One local contradiction
+    # settles even a sibling with no finite bounds, an excessive width
+    # or an unsupported degree. Restoring a root must reveal that failure.
+    holes = " & ".join(f"ne x {argument(x)}" for x in roots[:-1])
+    empty = holes + f" & ne x {argument(roots[-1])}"
+    src.write_text(f"p : int -> int -> int -> type = x y k => {independent} & {empty}. "
+                   "%query p (sub 1 X) (int_add Y 2) 2.")
+    assert compare(src) == ["no_answer"]
+    for order in ("x y", "y x"):
+        for sibling in ("lt 0 y", "lt 0 y & lt y 100000",
+                        "lt (int_mul y (int_mul y y)) 7"):
+            prefix = f"p : int -> int -> type = {order} => {scaled} & {sibling} & "
+            query = ". %query all p (sub 1 X) (int_add Y 2)."
+            src.write_text(prefix + empty + query)
+            assert run(lean, "--answer-support", src) == ["no_answer"]
+            src.write_text(prefix + holes + query)
+            run(lean, "--answer-support", src, reject=True)
+
+    # Only the inspected prefix is charged. At width 257 exactly 255
+    # local field rows fit. An uninspected contradiction cannot count.
+    siblings = [f"u{i}" for i in range(256)]
+    guards = " & ".join(f"lt 0 {x}" for x in siblings)
+    for slot in (254, 255):
+        names = siblings[:slot] + ["x"] + siblings[slot:]
+        src.write_text("p : " + "int -> "*257 + "type = " + " ".join(names) +
+                       f" => {scaled} & {empty} & {guards}. %query all p" + " _"*257 + ".")
+        if slot == 254:
+            assert run(lean, "--answer-support", src) == ["no_answer"]
+        else:
+            run(lean, "--answer-support", src, reject=True)
+
     # One insertion supplies both occurrences of U. The earlier
     # definition of y must now precede the competing square. Using
     # the square to define y would make the final z quartic.

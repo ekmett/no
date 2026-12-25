@@ -6,18 +6,21 @@ import QuadraticOrder
 namespace No.AnswerSupport
 open SignedText
 
--- A local polynomial row has a field for every original slot. Bound
--- that table before construction, then divide the available rank count
--- at each axis. Check the exact product before decoding the first key.
+private def vacant : Projection := ⟨0,fun _ => [],fun _ => none⟩
+
+-- Charge one full-width field row per local inspection. A certified
+-- contradiction needs no ranks. Otherwise check the whole product
+-- before decoding the first key.
 private def product (d : Application) : Option Projection := do
   let n := d.args.size
   guard (0 < n ∧ n ≤ cellLimit)
-  let count := (QuadraticProduct.active d).length
-  guard (2 ≤ count ∧ count * n ≤ cellLimit)
-  let c ← QuadraticProduct.generate d (some (cellLimit / n))
-  let p := QuadraticProduct.projection d c
-  guard (n * p.size ≤ cellLimit)
-  return p
+  guard (2 ≤ (QuadraticProduct.active d).length)
+  match ← QuadraticProduct.inspect d (some (cellLimit / n)) with
+  | .empty => return vacant
+  | .table c =>
+    let p := QuadraticProduct.projection d c
+    guard (n * p.size ≤ cellLimit)
+    return p
 
 def resolve (d : Application) := support d <|> product d
 
@@ -34,8 +37,23 @@ theorem resolve_ok {source all d p} (read : Application.parse source all = some 
     exact ⟨support_ok prior,support_bound prior⟩
   | none =>
     simp [resolve,prior,product,guard,Option.bind_eq_some_iff] at hit
-    obtain ⟨_,_,c,found,bound,rfl⟩ := hit
-    exact ⟨QuadraticProduct.full read (QuadraticProduct.generated read found),bound⟩
+    obtain ⟨_,_,plan,found,result⟩ := hit
+    cases plan with
+    | empty =>
+      simp at result
+      subst p
+      have impossible (row : List Int) : ¬Statement d.query row.toArray :=
+        fun ok => QuadraticProduct.empty read found _ ((Application.realizes_iff read).mp ok)
+      refine ⟨⟨by simp [vacant,Projection.keys],?_,?_⟩,by simp [vacant]⟩
+      · intro key
+        simp [vacant,Projection.keys,impossible]
+      · intro key row accepted
+        contradiction
+    | table c =>
+      simp [Option.bind_eq_some_iff] at result
+      obtain ⟨bound,rfl⟩ := result
+      have ok := QuadraticProduct.generate_iff.mpr found
+      exact ⟨QuadraticProduct.full read (QuadraticProduct.generated read ok),bound⟩
 
 def lines (source : String) : Option (List String) := do
   let d ← Application.parse source (allowAll := true)

@@ -2533,10 +2533,19 @@ p : int -> int -> int -> type = x y k =>
 %query all p (sub 1 X) (int_add Y 2) 2.
 ```
 
-The full row width includes the hidden inputs. The component field
-table and the complete answer product must each fit 65,536 cells.
-Each axis divides the remaining rank allowance by its size. A failed
-axis or an excessive product declines before the first key is printed.
+The full row width includes the hidden inputs. Each inspected component
+costs one full row of the 65,536-cell field table. A local polynomial
+with no surviving integer rules out every global assignment. For
+example, excluding all seven values of `x` settles the query even if
+`y` has no upper bound. `QuadraticProduct.empty` proves this by
+restricting any proposed witness to the contradictory component.
+
+A component whose coverage is unknown cannot justify an empty answer.
+The checker can still inspect later components for a contradiction
+while the field allowance lasts. Otherwise every component must provide
+a checked axis. Each axis divides the remaining rank allowance by its
+size, and the complete product must fit the 65,536-cell output bound.
+An unresolved or excessive product declines before any output.
 
 A wide query can also have disconnected coordinates. Remove the
 condition `x < u` from the two-scale example. Each independent triple
