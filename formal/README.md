@@ -2848,6 +2848,13 @@ seven candidate values. Under `2x = 3y` only `(−3,−2)` and `(0,0)`
 have integral quotients. A nonintegral quotient rules out one candidate.
 A missing source field or failed arithmetic bound declines the census.
 
+When the coefficient depends on an earlier digit, the schedule
+substitutes known reads into the chosen side of the equation.
+For example, `z = 5(xy − x) + x` supplies `y` after `x` and `z` are
+known. Each inversion requires a proved nonzero coefficient. If
+`x = 0` is still possible, this plan declines the whole table, even
+after earlier candidates succeeded.
+
 `completeRows_ok` accepts any covering axes and proves that the resulting
 full rows give exactly the source witnesses. Every recovered tuple
 passes the original statement before grouping by its public key.

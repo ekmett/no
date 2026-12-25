@@ -96,6 +96,21 @@ with tempfile.TemporaryDirectory() as tmp:
                    "not (ne (int_mul 2 x) (int_mul 0 y)). %query p _ _.")
     run(lean, "--answer-support", src, reject=True)
 
+    # A coefficient known only after choosing x. Dropping the
+    # exclusion exposes an unbounded slice at (x,z) = (0,0) after
+    # successful earlier candidates, so no subset may be published.
+    variable = (f"p : int -> int -> int -> type = x y z => {scaled} & "
+                f"{scaled.replace('x', 'z')} & "
+                "not (ne z (int_add (int_mul (sub (int_mul x y) x) 5) x))")
+    inputs = ". %query p (sub 1 X) (int_add Y 2) (sub 2 Z)."
+    src.write_text(variable + " & ne x 0" + inputs)
+    nested = {f"p {argument(x)} {argument(y)} {argument(z)}": [(1-x, y-2, 2-z)]
+              for x, z in product(roots, repeat=2) if x and (z+4*x) % (5*x) == 0
+              for y in [(z+4*x)//(5*x)]}
+    assert compare(src, nested) == list(nested)
+    src.write_text(variable + inputs)
+    run(lean, "--answer-support", src, reject=True)
+
     # The inversion leaves one answer. Charge the full box before
     # discounting the fractional candidates.
     for k in (16384, 16385):

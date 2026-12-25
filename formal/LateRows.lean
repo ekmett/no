@@ -10,42 +10,86 @@ namespace No.LateChoice
 open SignedText AnswerSupport.Components
 open AnswerSupport (checkedValue checkedValue_eq checkedExpr checkedExpr_eq cellLimit setup)
 
-private abbrev Link := Target × Expr
-
-private def links (q : Query) : List Link :=
-  ((List.range q.atoms.size).flatMap fun i => [Step.mk i false,Step.mk i true]).filterMap
-    (equation q)
+private abbrev Heap := Nat → Int
 
 private def known (q : Query) (ids : List Nat) (i : Nat) :=
   (origin q i).all ids.contains
-
--- Write each original coordinate once. The source equalities used for
--- recovery, including any alternative writers, all remain in the query.
-private def schedule (q : Query) (es : List Link) :
-    Nat → List Nat → Option (List Link)
-  | fuel,ids =>
-    if (List.range q.args.size).all (known q ids) then some [] else
-    match fuel with
-    | 0 => none
-    | k+1 => do
-      let e ← es.find? fun ⟨f,x⟩ =>
-        !(ids.contains f.origin) && (reads x).all (known q ids)
-      return e :: (← schedule q es k (e.1.origin::ids))
-
-private abbrev Heap := Nat → Int
 
 private def fetch (q : Query) (h : Heap) (i : Nat) : Int :=
   match q.args[i]? with
   | some a => a.value.getD (h a.origin)
   | none => 0
 
+-- A zero coefficient cannot license an inversion, even on a candidate
+-- which will eventually fail its other guards.
+private abbrev Scale := {f : Target // f.slope ≠ 0}
+
+private theorem nonzero_scale {q x f} (ok : target q x = some f) : f.slope ≠ 0 := by
+  simp [target,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨_,_,_,_,⟨_,_,nz⟩,rfl⟩ := ok
+  exact nz
+
+private def scale (q : Query) (x : Expr) : Option Scale :=
+  match ok : target q x with
+  | none => none
+  | some f => some ⟨f,nonzero_scale ok⟩
+
+private theorem scale_ok {q x f} (ok : scale q x = some f) : target q x = some f.val := by
+  unfold scale at ok
+  split at ok <;> cases ok
+  assumption
+
+-- Substitute only reads supplied by the preceding schedule. All
+-- occurrences of the missing field remain visible to signed lowering.
+private def specializeReads (q : Query) (ids : List Nat) (h : Heap) : Expr → Expr
+  | .arg i => if known q ids i then .lit (fetch q h i) else .arg i
+  | .lit z => .lit z
+  | .bin op l r => .bin op (specializeReads q ids h l) (specializeReads q ids h r)
+
+private structure Equation where
+  left : Expr
+  right : Expr
+  fixed : Option Scale
+
+private def links (q : Query) :=
+  let steps := (List.range q.atoms.size).flatMap fun i => [Step.mk i false,Step.mk i true]
+  let es := (steps.filterMap (oriented q)).map fun ⟨l,r⟩ => Equation.mk l r (scale q l)
+  -- Preserve every schedule already resolved by constant coefficients.
+  es.filter (·.fixed.isSome) ++ es.filter (·.fixed.isNone)
+
+private structure Link where
+  origin : Nat
+  right : Expr
+  resolve : Heap → Option Scale
+
+private def prepare (q : Query) (ids : List Nat) (e : Equation) : Option Link := do
+  guard ((reads e.right).all (known q ids))
+  let i::is := ((reads e.left).filterMap (origin q)).filter fun j => !(ids.contains j)
+    | none
+  guard (is.all (· == i))
+  return ⟨i,e.right,fun h => e.fixed <|> scale q (specializeReads q ids h e.left)⟩
+
+-- Write each original coordinate once. The source equalities used for
+-- recovery, including any alternative writers, all remain in the query.
+private def schedule (q : Query) (es : List Equation) :
+    Nat → List Nat → Option (List Link)
+  | fuel,ids =>
+    if (List.range q.args.size).all (known q ids) then some [] else
+    match fuel with
+    | 0 => none
+    | k+1 => do
+      let e ← es.findSome? (prepare q ids)
+      return e :: (← schedule q es k (e.origin::ids))
+
 private def replay (q : Query) : Heap → List Link → Option (Option (List Int))
   | h,[] => some (some (Rectangle.display q.args.toList h))
-  | h,(f,x)::es => do
-    let y ← checkedExpr (fetch q h) x
-    let some z := f.invert y | return none
+  | h,e::es => do
+    let f ← e.resolve h
+    guard (f.val.origin = e.origin)
+    let y ← checkedExpr (fetch q h) e.right
+    let some z := f.val.invert y | return none
     let v ← checkedValue z
-    replay q (fun i => if i = f.origin then v else h i) es
+    replay q (fun i => if i = e.origin then v else h i) es
 
 private def Agrees (v : Array Int) (h : Heap) (ids : List Nat) :=
   ∀ i ∈ ids, h i = v[i]?.getD 0
@@ -69,6 +113,43 @@ private theorem fetch_ok (stmt : Statement q v) (old : Agrees v h ids)
       obtain ⟨_,read,root⟩ := read_original live stmt
       have mem : a.origin ∈ ids := by simpa [known,live] using ok
       simp [fetch,hit,val,old _ mem,read,root]
+
+private theorem specialized (stmt : Statement q v) (old : Agrees v h ids) (x) :
+    (specializeReads q ids h x).eval v = x.eval v := by
+  induction x with
+  | arg i =>
+    rw [specializeReads]
+    split
+    · next ok => exact fetch_ok stmt old ok
+    · rfl
+  | lit => rfl
+  | bin _ _ _ l r => rw [specializeReads,Expr.eval,l,r,Expr.eval]
+
+private theorem prepared {e f} (stmt : Statement q v) (old : Agrees v h ids) (scope : q.Scoped)
+    (hit : (links q).findSome? (prepare q ids) = some e) (built : e.resolve h = some f) :
+    (∀ i ∈ reads e.right, known q ids i = true) ∧
+      f.val.invert (e.right.eval v) = some (v[f.val.origin]?.getD 0) := by
+  obtain ⟨_,a,_,pos,go,_⟩ := List.findSome?_eq_some_iff.mp hit
+  have mem : a ∈ links q := by simp [pos]
+  have raw := (List.mem_append.mp mem).elim
+    (fun p => (List.mem_filter.mp p).1) (fun p => (List.mem_filter.mp p).1)
+  obtain ⟨⟨l,r⟩,present,rfl⟩ := List.mem_map.mp raw
+  obtain ⟨_,_,eq⟩ := List.mem_filterMap.mp present
+  obtain ⟨_,_,same⟩ := oriented_ok scope stmt eq
+  obtain ⟨_,ready,rest⟩ := Option.bind_eq_some_iff.mp go
+  split at rest <;> try contradiction
+  obtain ⟨_,_,found⟩ := Option.bind_eq_some_iff.mp rest
+  cases found
+  refine ⟨by simpa [guard] using ready,?_⟩
+  change (scale q l <|> scale q (specializeReads q ids h l)) = some f at built
+  cases initial : scale q l with
+  | some s =>
+    simp [initial] at built
+    subst s
+    exact (target_iff stmt.1 stmt.2.1 (scale_ok initial) _).mp same
+  | none =>
+    simp [initial] at built
+    exact (target_iff stmt.1 stmt.2.1 (scale_ok built) _).mp ((specialized stmt old l).trans same)
 
 private theorem finished (stmt : Statement q v) (old : Agrees v h ids)
     (ok : (List.range q.args.size).all (known q ids) = true) :
@@ -102,18 +183,19 @@ private theorem restored {fuel es result} (scope : q.Scoped) (stmt : Statement q
       cases built
       rw [replay,finished stmt old ok] at done
       exact (Option.some.inj done).symm
-    · obtain ⟨⟨f,x⟩,hit,step⟩ := Option.bind_eq_some_iff.mp built
+    · obtain ⟨e,hit,step⟩ := Option.bind_eq_some_iff.mp built
       obtain ⟨tail,next,eq⟩ := Option.bind_eq_some_iff.mp step
       cases eq
-      obtain ⟨_,_,link⟩ := List.mem_filterMap.mp (List.mem_of_find?_eq_some hit)
-      have start := List.find?_some hit
-      have ready := List.all_eq_true.mp (Bool.and_eq_true_iff.mp start).2
       rw [replay] at done
-      obtain ⟨y,eval,rest⟩ := Option.bind_eq_some_iff.mp done
+      obtain ⟨f,selected,rest⟩ := Option.bind_eq_some_iff.mp done
+      obtain ⟨_,guarded,rest⟩ := Option.bind_eq_some_iff.mp rest
+      obtain ⟨y,eval,rest⟩ := Option.bind_eq_some_iff.mp rest
+      obtain ⟨ready,solve⟩ := prepared stmt old scope hit selected
+      have slot : f.val.origin = e.origin := by simpa [guard] using guarded
       have val := checkedExpr_eq eval (fun i hi => fetch_ok stmt old (ready i hi))
-      rw [←val,(equation_ok scope stmt link).2] at rest
+      rw [←val,solve,slot] at rest
       obtain ⟨z,safe,go⟩ := Option.bind_eq_some_iff.mp rest
-      refine ih (h:=fun i => if i = f.origin then z else h i) ?_ next go
+      refine ih (h:=fun i => if i = e.origin then z else h i) ?_ next go
       intro i mem
       dsimp only
       split
