@@ -4262,6 +4262,21 @@ Selective reads may allocate words in a different order. These laws
 start with the chosen signed links and retain the separate factor
 constraints on the original observation ports.
 
+[ForestSlots.lean](ForestSlots.lean) checks the
+[compact parent array](../src/affine.rs) against that original-ID
+model. The index and stored IDs are mutual inverses. Each translated
+parent is in the array and carries the same signed edge and size.
+Inserting an existing ID reuses its slot. Inserting a missing ID
+appends one self-root without renumbering the others.
+
+[ForestJoin.lean](ForestJoin.lean) connects the indexed operations
+to the full link fold, including inverse links, pin order, cycle
+rejection and the resulting word store. The slot order is a
+permutation of the original positions. Lookup still reports the
+original parent ID to the [listener queue](../src/affine/observers.rs).
+Moving a queue to that parent composes its signed tag with the
+child edge and preserves the registration slots.
+
 [WordEdges.lean](WordEdges.lean) derives the links from the original
 three [producer ports](ProducerQueue.lean) and their free, numeric
 or other heap entries. For addition and subtraction, any one fixed
@@ -5181,6 +5196,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WordPool.Project.root_domains, candidates_ok and original](WordProjection.lean) | Fixed points reach the final representative. Product choices retain the original positions and all remaining obligations. | [Affine choice](../src/affine/products.rs) |
 | [No.WordPool.Links.Tracks.read and sum_bound](WordFind.lean) | A live walk takes at most the floor of the base-two logarithm of the component size. | [Parent traversal](../src/affine.rs) |
 | [No.WordPool.Links.relate_ok](WordRelate.lean) and [execute, rejected and projected](WordForest.lean) | Ordered signed links preserve original IDs through joins and fixed cycles. Accepted forests supply the live projection. | [Affine forest](../src/affine.rs) |
+| [No.WordPool.Links.Slots.walk_ok](ForestSlots.lean) and [relate_ok, projected and wake_ok](ForestJoin.lean) | Indexed links preserve the original representative, reflected offset, component size and listener registration. | [Compact parent array](../src/affine.rs) |
 | [No.WordPool.Edges.collect_ok, reconstruct and incidence](WordEdges.lean) | Signed links account for exactly the selected producer equalities. Residual factors still use the original positions. | [Scalar producers](../src/scalar.rs) |
 | [No.WordPool.Review.transport_ok](WordQuestion.lean) and [clip_ok](WordClip.lean) | Signed links transport a live comparison window. Incident restrictions preserve any satisfying peer in that window. | [Guard clipping](../src/scalar/guard.rs) |
 | [No.WordPool.Review.retry, reviewed and at_entry](WordGuard.lean) | A successful exclusion justifies skipping the comparison at this key. The charged trace gives the minimum replay allowance. | [Guard review](../src/scalar/guard.rs) |

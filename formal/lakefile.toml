@@ -561,6 +561,8 @@ roots = [
   "WordFind",
   "WordRelate",
   "WordForest",
+  "ForestSlots",
+  "ForestJoin",
   "WordEdges",
   "WordQuestion",
   "WordClip",
