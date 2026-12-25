@@ -1,6 +1,6 @@
-//! Each independent component has one visible pivot. A common
-//! producer sweep derives its wires before the original definitions
-//! and guards restrict each pivot in its own coordinate system.
+//! Each varying component has a visible pivot. A private pivot must
+//! be forced to one legal rank. The same producer sweep derives the
+//! wires before original definitions and guards restrict each pivot.
 use super::*;
 use crate::scalar::Relation;
 use affine::negate;
@@ -422,7 +422,8 @@ fn restrict(
     let mut axes = Vec::new();
     let mut missing = false;
     let region = components.residual.map(|i| components.pivots[i]);
-    for (&root, d) in components.pivots.iter().zip(domains) {
+    let visible = components.pivots.len() - components.private;
+    for (i, (&root, d)) in components.pivots.iter().zip(domains).enumerate() {
         if !matches!(order, Order::Public(..)) {
             *left = left.checked_sub(1)?;
         }
@@ -435,6 +436,12 @@ fn restrict(
         };
         if runs.len() == 0 {
             return Some(Restricted::Empty);
+        }
+        // A private component contributes no public digit. Keep a
+        // singleton in the original row so every proof operand is bound.
+        // Multiple survivors need ordinary search, even at equal cost.
+        if i >= visible && runs.len() != 1 {
+            incomplete = true;
         }
         axes.push(Axis { root, runs });
     }

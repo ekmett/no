@@ -396,6 +396,24 @@ with tempfile.TemporaryDirectory() as directory:
     complete=computed.replace("query","query all")
     assert run(complete,*draw)==run(complete,*draw,"--trace-draws")
     assert run(computed,*draw,"--proof")==run(computed,*draw,"--proof","--trace-draws")
+    # A private square with one surviving sign adds no public digit.
+    # The same seed selects the original key and complete signed proof.
+    hidden=(examples.parent/"src"/"solver"/"private_spine.no").read_text()
+    for source in (hidden,hidden.replace("ne h -3","ne h 3")):
+        entire=source.replace("query p","query all p")
+        keys=run(entire,*draw,"--trace-draws")
+        assert run(entire,*draw)==keys and run(source,*draw)==keys[:1]
+        assert run(source,*draw,"--proof")==run(source,*draw,"--proof","--trace-draws")
+    wide=hidden.replace("lt 94 x","lt -10000 x").replace("lt x 110","lt x 10000")
+    # There are more public keys than steps available for a census.
+    short=(*draw,"--steps","2048","--proof")
+    witness=run(wide,*short)
+    evidence.write_text("\n".join(witness)+"\n")
+    assert run(wide,"--verify-proof",evidence)==["verified 1 LF obligation"]
+    either=wide.replace("ne h -3 ->","")
+    assert "budget_exhausted" in run(either,*short,error=True)
+    neither=wide.replace("ne h -3 ->","ne h -3 -> ne h 3 ->")
+    assert "no_answer" in run(neither,*short,error=True)
     # Pivot order is a,b despite c,d observing the same roots.
     axes=("p : int -> int -> int -> int -> type = a b c d => "
           "lt -5 a & lt a 4 & lt -5 b & lt b 5 & ne b 1 & "

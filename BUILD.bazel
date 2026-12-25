@@ -11,7 +11,7 @@ rattle_library(
 rattle_binary(
     name = "no",
     root = "src/main.rs",
-    srcs = glob(["src/**/*.rs"], exclude = ["src/verify.rs", "src/core/**"]),
+    srcs = glob(["src/**/*.rs", "src/**/*.no"], exclude = ["src/verify.rs", "src/core/**"]),
     deps = [":no_core", "@rattle//library/std"],
 )
 

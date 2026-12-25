@@ -439,6 +439,37 @@ fn input_digit_budget() {
     }
 }
 
+// A singleton component can contribute signed proof arguments without
+// providing a public digit. Follow the implicit and original input order.
+#[test]
+fn fixed_private_spine() {
+    let mut state = query(include_str!("../../src/solver/private_spine.no"));
+    let cert = |x: i32| {
+        let y = 202 - x;
+        format!("%check (c {{3}} {x} -2 {y} decide decide decide decide decide decide) : (p {x} {y}).\n%inputs {} {}.",x-1,y-1)
+    };
+    let peak = accepted(&mut state, &cert(101));
+    let limit = peak.allowance - peak.left();
+    for x in 95..110 {
+        let t = accepted(&mut state, &cert(x));
+        t.embeds(&peak);
+        let (partial, result) = trial(&mut state, &cert(x), Some(limit));
+        if x == 101 {
+            assert_eq!(result.unwrap_err(), "LF answer budget exhausted");
+            assert_eq!(partial.phases.last().unwrap().0, Key);
+        } else {
+            result.unwrap();
+        }
+    }
+    for wrong in [
+        cert(100).replace("{3}", "{-3}"),
+        cert(100).replace("-2", "-1"),
+        cert(100).replace("99 101.", "101 99."),
+    ] {
+        assert!(replay(&mut state, &wrong).1.is_err());
+    }
+}
+
 // The first computation consumes Y and Z. X still comes first in
 // the input row, while U has no arithmetic use and is never charged.
 #[test]

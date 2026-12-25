@@ -432,6 +432,10 @@ to 201 both require three digits only at (100,101) and (101,100).
 Sign probes alone miss that peak. The [fixed `decide` model](formal/ScalarTrial.lean)
 derives ordered visits through key extraction. [Independent components](formal/ReplayBudget.lean)
 allow local maxima to be combined into a legal joint witness.
+A [private component](formal/PrivateComponent.lean) with a unique
+surviving rank contributes fixed operands at their original positions.
+The [constructor test](src/solver/private_spine.no) combines a hidden
+implicit, a reflected alias and an interior input-width peak.
 Establish agreement with the Rust reader on every eligible declaration,
 including its original argument spine. The measured phase comparisons
 cover particular sources.

@@ -274,6 +274,55 @@ mod tests {
     }
 
     #[test]
+    fn singleton_private_components() {
+        // h² = 9, h ≠ -3. The reflected alias z stays between x and
+        // y on the proof spine. Only x = y = 101 has six input digits.
+        let text = include_str!("private_spine.no");
+        let mut k = Kernel::new(1_000_000);
+        let mut parser = discovery::parser(text).unwrap();
+        parser.run(&mut k, false).unwrap();
+        let program = parser.into_program().0;
+        let q = &program.queries[0];
+        let mut pool = k.pool().clone();
+        let Census::Ranked(mut plan) =
+            census_plan(&program, q, &mut pool, true, Some((&k, 1_000_000)))
+        else {
+            panic!("private singleton did not rank")
+        };
+        let mut claim = lf_parse::Modules::default()
+            .statement(text, 1_000_000)
+            .unwrap();
+        let mut expected = Vec::new();
+        assert_eq!(plan.size(), 15);
+        for (rank, x) in (95..110).enumerate() {
+            let y = 202 - x;
+            let original = format!("%check (c {{3}} {x} -2 {y} decide decide decide decide decide decide) : (p {x} {y}).\n%inputs {} {}.",x-1,y-1);
+            let mark = pool.mark();
+            let (issued, _) = plan
+                .row(&program, q, &mut pool, rank, &mut expected)
+                .unwrap();
+            pool.rewind(mark);
+            let graph = claim.compile_proof(&issued).unwrap();
+            assert_eq!(graph, claim.compile_proof(&original).unwrap());
+            assert_eq!(claim.replay(&graph), Ok(1));
+        }
+        assert_eq!(select(text, 0, None), Some((15, vec![95, 107])));
+        assert_eq!(select(text, 0, Some(101)), None);
+        // A second private value or a mixed restriction cannot be
+        // discharged by selecting a single fixed completion.
+        assert_eq!(select(&text.replace("ne h -3 ->", ""), 0, None), None);
+        assert_eq!(
+            select(&text.replace("-> p x y", "-> ne z x -> p x y"), 0, None),
+            None
+        );
+        let wide = text.replace(
+            "not (ne (int_mul h h) 9)",
+            &format!("lt -1 h -> lt h {}", "9".repeat(90)),
+        );
+        assert_eq!(select(&wide, 0, None), None);
+    }
+
+    #[test]
     fn interleaved_axes() {
         // The first pivot is implicit. Each axis has a reflected
         // observation or input, with witnesses in a different order.

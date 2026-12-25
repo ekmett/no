@@ -2828,7 +2828,7 @@ p : int -> int -> int -> int -> type = a b c d =>
 
 Here `a` and `b` contribute the two digits of a 64 × 64 product. Reading
 them fixes `c = 9 − a`, `d = b − 4` and the original inputs
-`1 − a, b − 2, 6 − a, 6 − b`. In general, each root contributes one
+`1 − a, b − 2, 6 − a, 6 − b`. In general, each varying root contributes one
 mixed-radix digit at its first public occurrence, ordered by that
 field's value. Pins and later occurrences cannot decide the first
 difference. The same [rank decoder](src/solver/census.rs) handles
@@ -2839,6 +2839,19 @@ for every varying component. It checks the original ports of each
 active arithmetic definition and guard. Its varying operands must all
 belong to the same component. A relation such as `a + b = c` on three
 separately bounded roots still requires search.
+
+A private component can supply a fixed part of the proof. In the
+[constructor example](src/solver/private_spine.no), `h² = 9` and
+`h ≠ −3` force `h = 3`. Its reflected alias `z = 1 − h` is therefore
+`−2`. The solver binds both at their original argument positions,
+including the implicit argument, without changing any public rank.
+
+Only after processing every public field does the solver scan the
+remaining slots for private roots without producers. It charges one
+step per slot inspected in this scan. After all original restrictions
+and holes, each private component must have exactly one surviving
+rank. No survivor rules out the whole answer. Removing `h ≠ −3`
+leaves two private choices and sends this example back to search.
 
 For a first draw, the solver checks a reference row at public rank
 zero. It then varies one digit at a time, holding all others fixed.

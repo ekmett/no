@@ -568,6 +568,7 @@ roots = [
   "AnswerPhases",
   "ComputedReplay",
   "ReplayBudget",
+  "PrivateComponent",
   "ReplayProbes",
   "AffineOffsets",
   "AffineInspection",

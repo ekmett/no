@@ -4494,6 +4494,20 @@ answers after successful generation. These results concern the
 decoded signed fragment. They do not establish that the Rust producer
 queue finds every polynomial accepted by this compiler.
 
+[PrivateComponent.lean](PrivateComponent.lean) checks a separate
+scalar component after the public pivots have been chosen. It freezes
+unrelated slots and compiles the original equations, bounds and
+exclusions at the private pivot. An empty local support rules out any
+full row. Two or more survivors give distinct local assignments.
+
+With one survivor, `fixed` identifies the private values at every
+original occurrence and preserves any list of charges on those slots.
+`same_rank` proves that appending this component leaves all public
+indices and the total width unchanged. The component assignment comes
+from the decoded scalar query. Parsing the corresponding named LF
+constructor and ordering its argument spine are checked in the
+[Rust comparison](../tests/bench/answer_trace.rs).
+
 #### Ranking one correlated group
 
 [AffineSampler.lean](AffineSampler.lean) takes alternative scalar queries,
@@ -6458,6 +6472,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SharedCalc.Stream.lookup, stopped, unpublished and replay_eq](StreamCalc.lean) | Grouped observations preserve the first failure and the register table of the successful prefix. | [Forward replay](../src/core/frontend/computed.rs) |
 | [No.SharedCalc.Pooled.replay_ok, trial_eq and application](PooledCalc.lean) | Pooled registers preserve values and errors through the shared arithmetic walk. Rewind restores the caller’s pool. | [Isolated answer trials](../tests/bench/answer_trace.rs) |
 | [No.ComputedReplay.recovered, correspondence and paid_eq](ComputedReplay.lean) | The interpreter checks every input against its source use and preserves the full paid prefix within each profile. | [Answer phases](../tests/bench/answer_trace.rs) |
+| [No.PrivateComponent.fixed, same_rank, empty and alternatives](PrivateComponent.lean) | A sole surviving private root fixes its original fields and charges while leaving each public rank unchanged. | [Hidden proof arguments](../RELATIONS.md#independent-affine-classes) |
 | [No.ReplayBudget.additive, reference and maximum](ReplayBudget.lean) | One-class trials against a shared reference determine the exact charge of the assembled source witness. | [Independent replay costs](#combining-independent-replay-costs) |
 | [No.ReplayBudget.from_roots, joint and admitted](ReplayProbes.lean) | Legal-rank probes produce an attaining witness and decide strict budget admission for the fixed reader. | [Original positions](SourceComponents.lean) |
 | [No.RankTransport.permutation, compose, inverse and No.AffineView.View.ranks](RankTransport.lean) | A support bijection reindexes ranks. Monotone and antitone maps simplify the permutation to the original or reversed order. | [Ranking interleaved affine classes](#ranking-interleaved-affine-classes) |

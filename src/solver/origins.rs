@@ -249,6 +249,8 @@ impl Ready {
 
 pub(super) struct Components {
     pub pivots: Vec<Id>,
+    // Trailing axes without a displayed pivot must have exactly one legal rank.
+    pub private: usize,
     pub cells: Vec<Option<Binding>>,
     pub gates: Vec<Option<Owner>>,
     // Only ordinary discovery may leave coupled gates to search.
@@ -458,6 +460,8 @@ pub(super) fn expressions(
     };
     let mut ready = Ready::default();
     let mut cycles = None;
+    let mut unseen = 0..coordinates.len();
+    let mut private = 0;
     let mut seeds = args.iter().map(|&i| s.get(i)).filter(|&id| s.free(id));
     loop {
         loop {
@@ -533,10 +537,20 @@ pub(super) fn expressions(
         }
         let pivot = if let Some(id) = seeds.find(|&id| cells[root(id)].is_none()) {
             id
+        } else if matches!(order, Order::Public(..)) {
+            // All visible slots are assigned. Start only unproduced
+            // private sources, draining their wakes before proceeding.
+            // Never use a hidden pivot to orient a public coordinate.
+            let id = loop {
+                let id = unseen.next()?;
+                *left = left.checked_sub(1)?;
+                if coordinates[id].is_some_and(|(r, _)| produced[r] == 0 && cells[r].is_none()) {
+                    break id;
+                }
+            };
+            private += 1;
+            id
         } else {
-            if matches!(order, Order::Public(..)) {
-                return None;
-            }
             if cycles.is_none() {
                 cycles = Some(stalled(s, &coordinates, &cells, &pending, left)?);
             }
@@ -598,6 +612,7 @@ pub(super) fn expressions(
     }
     Some(Components {
         pivots,
+        private,
         cells,
         gates: owners,
         refute_only,
