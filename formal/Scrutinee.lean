@@ -1,3 +1,4 @@
+import DemandCursor
 import DemandSpec
 
 /- A registered operator demands its subject only at saturation.
@@ -36,44 +37,29 @@ end Operator
 
 namespace Demand
 
--- The function side of any application can be examined immediately.
--- Its argument can be entered only via a complete registered call.
-inductive Frame where
-  | arg (node : Nat) (term : Raw)
-  | proj (side : Bool)
-  | cases (l r : Raw)
-
-def Frame.forget : Frame → Demand
-  | .arg _ x => .arg x
-  | .proj b => .proj b
-  | .cases l r => .cases l r
-
 private def rebuild (frames : List Frame) := plug (frames.map Frame.forget).reverse
 
 private theorem rebuild_cons (f : Frame) (fs : List Frame) (t : Raw) :
     rebuild (f::fs) t = rebuild fs (f.forget.fill t) := by
   simp [rebuild,plug]
 
-private def cursor (g : Graph) (k : Nat) : Raw → List Frame → Option (Nat × Nat × List Frame)
-  | .atom key,fs => do
-    let .global slot ← g.code k | failure
-    guard (key = objectKey slot)
-    return (k,slot,fs)
-  | .app f x,fs => do
-    let .app i j ← g.code k | failure
-    cursor g i f (.arg j x :: fs)
-  | .proj side t,fs => do
-    let .proj _ i ← g.code k | failure
-    cursor g i t (.proj side :: fs)
-  | .cases t l r,fs => do
-    let .cases i _ _ ← g.code k | failure
-    cursor g i t (.cases l r :: fs)
-  | _,_ => none
+private theorem frames (fs : List Frame) : (fs.map Frame.forget).reverse.all outer := by
+  simp only [List.all_reverse,List.all_map,List.all_eq_true]
+  intro a _
+  cases a <;> rfl
+
+private theorem at_atom (pos : Nat) {fs} (ok : List.all fs outer) :
+    Trail pos (plug fs (.atom (objectKey pos))) fs := by
+  induction fs with
+  | nil => exact .atom .same
+  | cons f _ ih =>
+    obtain ⟨yes,tail⟩ := Bool.and_eq_true_iff.mp ok
+    exact .frame f yes .same (ih tail)
 
 private theorem cursor_ok {g k t fs j pos stack}
     (ok : cursor g k t fs = some (j,pos,stack)) :
     g.code j = some (.global pos) ∧
-    rebuild fs t = rebuild stack (.atom (objectKey pos)) := by
+    Trail pos (rebuild fs t) (stack.map Frame.forget).reverse := by
   induction t generalizing k fs with
   | atom n =>
     simp [cursor,Option.bind_eq_some_iff] at ok
@@ -81,7 +67,7 @@ private theorem cursor_ok {g k t fs j pos stack}
     cases node <;> try contradiction
     simp [guard,Option.bind_eq_some_iff] at h
     obtain ⟨rfl,rfl,rfl,rfl⟩ := h
-    exact ⟨read,rfl⟩
+    exact ⟨read,at_atom _ (frames _)⟩
   | app f x ih | proj _ f ih | cases f _ _ ih =>
     simp [cursor,Option.bind_eq_some_iff] at ok
     obtain ⟨node,_,h⟩ := ok
@@ -89,6 +75,21 @@ private theorem cursor_ok {g k t fs j pos stack}
     have step := ih h
     rw [rebuild_cons] at step
     exact step
+  | pair l r ih ik =>
+    cases fs with
+    | nil => contradiction
+    | cons f fs =>
+      cases f with
+      | arg | cases => contradiction
+      | proj side =>
+        obtain ⟨node,_,step⟩ := Option.bind_eq_some_iff.mp ok
+        cases node <;> try contradiction
+        rw [rebuild_cons]
+        cases side
+        · obtain ⟨code,tr⟩ := ik step
+          exact ⟨code,Trail.insert tr (frames fs) (.right .same .same)⟩
+        · obtain ⟨code,tr⟩ := ih step
+          exact ⟨code,Trail.insert tr (frames fs) (.left .same .same)⟩
   | _ => simp [cursor] at ok
 
 private structure Site where
@@ -98,7 +99,6 @@ private structure Site where
   handlers : Raw
   outer : List Demand
 
-private def Site.redex (c : Site) := Raw.app (.app c.fn c.subject) c.handlers
 private def Site.reached (c : Site) :=
   Raw.app (.app c.fn (exposePairs c.subject)) c.handlers
 private def Site.context (c : Site) := c.outer ++ [.arg c.handlers,.subject c.fn]
@@ -112,7 +112,8 @@ private def splitCall : Nat → Raw → List Frame → Option Site
 
 private theorem splitCall_ok {n op fs site} (hit : splitCall n op fs = some site) :
     ∃ xs, site.fn = apps op xs ∧ xs.length = n ∧ site.outer.all outer ∧
-      rebuild fs op = plug site.outer site.redex := by
+      (fs.map Frame.forget).reverse =
+        site.outer ++ ((xs ++ [site.subject,site.handlers]).map arg).reverse := by
   induction n generalizing op fs with
   | zero =>
     match fs with
@@ -122,8 +123,7 @@ private theorem splitCall_ok {n op fs site} (hit : splitCall n op fs = some site
       · simp only [List.all_reverse,List.all_map,List.all_eq_true]
         intro a _
         cases a <;> rfl
-      · rw [rebuild_cons,rebuild_cons]
-        rfl
+      · simp [Frame.forget]
     | [] | .arg .. :: [] | .arg .. :: .proj .. :: _ | .arg .. :: .cases .. :: _
       | .proj .. :: _ | .cases .. :: _ => contradiction
   | succ n ih =>
@@ -134,30 +134,34 @@ private theorem splitCall_ok {n op fs site} (hit : splitCall n op fs = some site
       | proj | cases => contradiction
       | arg i x =>
         obtain ⟨xs,fn,len,ok,plugged⟩ := ih hit
-        exact ⟨x::xs,fn,by simp [len],ok,(rebuild_cons _ _ _).trans plugged⟩
+        exact ⟨x::xs,fn,by simp [len],ok,by simp [Frame.forget,plugged]⟩
 
-private theorem Site.enter (c : Site) (x : Raw) :
-    plug c.context x = plug c.outer (.app (.app c.fn x) c.handlers) := by
-  simp [Site.context,plug,fill]
 
-private theorem plugged_size (fs : List Demand) (t : Raw) :
-    sizeOf t ≤ sizeOf (plug fs t) := by
-  induction fs with
-  | nil => exact Nat.le_refl _
-  | cons f fs ih =>
-    apply Nat.le_trans ih
-    cases f <;> simp [plug_cons,fill] <;> omega
+private theorem site_path {g k t j pos fs n c}
+    (walk : cursor g k t [] = some (j,pos,fs))
+    (atCall : splitCall n (.atom (objectKey pos)) fs = some c) :
+    ∃ xs source, c.fn = apps (.atom (objectKey pos)) xs ∧ xs.length = n ∧
+      c.outer.all outer ∧ Path t c.outer source ∧
+      HeadPath pos source (xs ++ [c.subject,c.handlers]) := by
+  obtain ⟨xs,fn,len,straight,site⟩ := splitCall_ok atCall
+  have path := (cursor_ok walk).2
+  rw [site] at path
+  obtain ⟨source,ctx,tr⟩ := path.cut
+  exact ⟨xs,source,fn,len,straight,ctx,tr.args⟩
 
 private theorem smaller {g k t j pos fs n c}
     (walk : cursor g k t [] = some (j,pos,fs))
     (atCall : splitCall n (.atom (objectKey pos)) fs = some c) :
     sizeOf c.subject < sizeOf t := by
-  have outer := (cursor_ok walk).2
-  obtain ⟨_,_,_,_,parts⟩ := splitCall_ok atCall
-  have same : t = plug c.outer c.redex := outer.trans parts
-  rw [same]
-  apply Nat.lt_of_lt_of_le _ (plugged_size ..)
-  simp [Site.redex]
+  obtain ⟨xs,_,_,_,_,path,call⟩ := site_path walk atCall
+  rw [show [c.subject,c.handlers] = [c.subject] ++ [c.handlers] from rfl,
+    ← List.append_assoc] at call
+  obtain ⟨_,last,first⟩ := call.pop
+  obtain ⟨_,before,_⟩ := first.pop
+  have l := path.size
+  have h := last.size
+  have b := before.size
+  simp at h b
   omega
 
 -- Every recursive call enters a proper subterm of the original
@@ -183,23 +187,23 @@ theorem seek_ok {s g k t u} (seen : seek s g k t = some u) :
   fun_induction seek s g k t generalizing u <;> try contradiction
   case case4 k t j pos fs walk op which c site rhs step =>
     obtain ⟨valid,rfl⟩ := Operator.found (cursor_ok walk).1 which
-    obtain ⟨_,_,_,outer,back⟩ := splitCall_ok site
+    obtain ⟨xs,source,fn,len,straight,ctx,call⟩ := site_path walk site
     obtain rfl := Option.some.inj seen
-    exact ⟨op,c.outer,c.redex,c.reached,rhs,valid,.direct outer,
-      (cursor_ok walk).2.trans back,rfl,rfl,Operator.exposes_iff.mpr ⟨rfl,step⟩⟩
+    refine ⟨op,c.outer,source,c.reached,rhs,valid,.direct straight,ctx,rfl,rfl,?_⟩
+    rw [Site.reached,fn] at step ⊢
+    exact .of_fire call len step
   case case5 k t j pos fs walk op which c site step ih =>
     obtain ⟨valid,rfl⟩ := Operator.found (cursor_ok walk).1 which
-    obtain ⟨xs,fn,len,outer,back⟩ := splitCall_ok site
-    have input : t = plug c.outer c.redex := (cursor_ok walk).2.trans back
+    obtain ⟨xs,source,fn,len,straight,ctx,call⟩ := site_path walk site
     obtain ⟨⟨middle,endTerm⟩,hit,rfl⟩ := Option.map_eq_some_iff.mp seen
     obtain ⟨inner,inside,a,m,b,reg,path,before,left,right,fire⟩ := ih hit
     change middle = _ at left
     change endTerm = _ at right
     refine ⟨inner,c.context ++ inside,a,m,b,reg,?_,?_,?_,?_,fire⟩
     · rw [Site.context,fn]
-      exact Route.subject valid len outer path
-    · rw [input,Site.redex,before,← Site.enter]
-      simp [plug]
+      exact Route.subject valid len straight path
+    · rw [Site.context,fn]
+      exact (ctx.append call.subject).append before
     · simp [left,plug]
     · simp [right,plug]
 
@@ -218,57 +222,34 @@ private theorem cursor_frame {g k i n t f} (before : Source g n k i f)
     obtain ⟨_,_,code,_⟩ := before
     exact ⟨.cases l r,rfl,by intro acc; simp [fill,cursor,code]⟩
 
--- Descend ordinary elimination frames, carrying the precise graph
--- address for every operand on the raw head's application spine.
-private theorem cursor_outer {g : Graph} {n k fs t key}
+-- Follow the graph through the residual context and the selections
+-- that it crossed. Only the residual eliminations remain on the stack.
+private theorem cursor_outer {g : Graph} {n k src fs t key} (path : Path src fs t)
     (straight : List.all fs outer)
     (hit : Ref.global (objectKey key) ∈ refs 0 t)
-    (exp : g.expand n k = some (plug fs t)) :
+    (exp : g.expand n k = some src) :
     ∃ i fuel, ∃ stack : List Frame, g.expand fuel i = some t ∧
       stack.map Frame.forget = fs.reverse ∧
-      ∀ acc, cursor g k (plug fs t) acc = cursor g i t (stack ++ acc) := by
-  induction fs generalizing n k with
-  | nil => exact ⟨k,n,[],exp,rfl,fun _ => rfl⟩
-  | cons f fs ih =>
+      ∀ acc, cursor g k src acc = cursor g i t (stack ++ acc) := by
+  induction path generalizing n k with
+  | here => exact ⟨k,n,[],exp,rfl,fun _ => rfl⟩
+  | pick choose _ ih =>
+    obtain ⟨_,_,sub,step⟩ := cursor_select exp choose
+    obtain ⟨_,_,_,term,shape,walk⟩ := ih straight hit sub
+    exact ⟨_,_,_,term,shape,fun acc => (step acc).trans (walk acc)⟩
+  | subject => contradiction
+  | frame f rest ih =>
     cases n with
     | zero => contradiction
     | succ n =>
-      have present : Ref.global (objectKey key) ∈ refs 0 (plug fs t) := by
-        clear exp ih straight
-        induction fs with
-        | nil => exact hit
-        | cons f _ ih => cases f <;> simp [plug_cons,fill,refs,ih]
-      obtain ⟨i,child,source⟩ := expose f present exp
+      obtain ⟨i,child,source⟩ := expose f (rest.occurs hit) exp
       obtain ⟨head,tail⟩ := Bool.and_eq_true_iff.mp straight
-      obtain ⟨x,rflx,next⟩ := cursor_frame (t:=plug fs t) source head
-      obtain ⟨j,fuel,stack,sub,shape,walk⟩ := ih tail child
+      obtain ⟨x,rflx,next⟩ := cursor_frame source head
+      obtain ⟨j,fuel,stack,sub,shape,walk⟩ := ih tail hit child
       refine ⟨j,fuel,stack ++ [x],sub,by simp [shape,rflx],?_⟩
       intro acc
-      rw [plug_cons,next,walk,List.append_assoc]
+      rw [next,walk,List.append_assoc]
       rfl
-
-private theorem head_code {g : Graph} {n k slot}
-    (hit : g.expand n k = some (.atom (objectKey slot))) :
-    g.code k = some (.global slot) := by
-  cases n with
-  | zero => contradiction
-  | succ n =>
-    rw [Graph.expand] at hit
-    cases code : g.code k with
-    | none =>
-      have ref : Ref.global (objectKey slot) ∈ refs 0 (.atom (objectKey slot)) := by simp [refs]
-      rw [code] at hit
-      cases ix : g.index k with
-      | some x =>
-        rw [ix] at hit
-        exact False.elim (ix_not_object x slot 0 (by rwa [Option.some.inj hit]))
-      | none =>
-        rw [ix] at hit
-        obtain ⟨x,_,eq⟩ := Option.map_eq_some_iff.mp hit
-        exact False.elim (x.not_object slot 0 (by rwa [eq]))
-    | some a =>
-      cases a <;> simp [code,Option.bind_eq_some_iff,objectKey] at hit ⊢
-      omega
 
 private theorem splitCall_args {stack : List Frame} {xs : List Raw}
     (shape : stack.map Frame.forget = xs.map arg)
@@ -285,41 +266,20 @@ private theorem splitCall_args {stack : List Frame} {xs : List Raw}
       obtain ⟨rfl,eq⟩ := shape
       exact ih eq (.app op _)
 
--- Inverting expansion at a saturated call recovers one particular
--- argument address, including in a graph with repeated subterms.
-private theorem cursor_call {g : Graph} {n k slot fs xs x h}
+private theorem cursor_call {g : Graph} {n k slot fs xs x h src call}
     (straight : List.all fs outer)
-    (exp : g.expand n k =
-      some (plug fs (.app (.app (apps (.atom (objectKey slot)) xs) x) h))) :
+    (ctx : Path src fs call) (head : HeadPath slot call (xs ++ [x,h]))
+    (exp : g.expand n k = some src) :
     ∃ j stack i fuel, g.code j = some (.global slot) ∧
-      cursor g k (plug fs (.app (.app (apps (.atom (objectKey slot)) xs) x) h)) [] =
-        some (j,slot,stack) ∧
+      cursor g k src [] = some (j,slot,stack) ∧
       splitCall xs.length (.atom (objectKey slot)) stack =
         some ⟨apps (.atom (objectKey slot)) xs,x,i,h,fs⟩ ∧
       g.expand fuel i = some x := by
-  have head : Ref.global (objectKey slot) ∈ refs 0 (apps (.atom (objectKey slot)) xs) :=
-    CaseFlow.head_ref (by simp [spine_apps,spine])
-  obtain ⟨j₀,n₀,rest,top,outer,walk⟩ := cursor_outer (key:=slot) straight
-    (by simp [refs,head]) exp
-  cases n₀ with
-  | zero => contradiction
-  | succ n₀ =>
-    obtain ⟨j₁,pre,jh,high,_⟩ := expose (.arg h) (t:=.app (apps (.atom (objectKey slot)) xs) x)
-      (slot:=slot) (by simp [refs,head]) top
-    cases n₀ with
-    | zero => contradiction
-    | succ n₀ =>
-      obtain ⟨j₂,partialCall,i,low,sub⟩ := expose (.arg x) head pre
-      rw [← plug_args] at partialCall
-      obtain ⟨j,_,args,atom,shape,step⟩ := cursor_outer
-        (fs:=(xs.map arg).reverse) (key:=slot) (by simp [Demand.outer]) (by simp [refs]) partialCall
-      rw [plug_args] at step
-      rw [List.reverse_reverse] at shape
-      have found := head_code atom
-      refine ⟨j,args ++ Frame.arg i x :: Frame.arg jh h :: rest,i,n₀,found,?_,?_,sub⟩
-      · rw [walk,List.append_nil,cursor,high]
-        simp [cursor,low,step,found,guard]
-      · rw [splitCall_args shape,outer,List.reverse_reverse]
+  obtain ⟨_,_,rest,top,beyond,walk⟩ := cursor_outer ctx straight (head.refs 0) exp
+  obtain ⟨j,i,fuel,jh,args,found,sub,shape,step⟩ := cursor_args top head
+  refine ⟨j,args ++ Frame.arg i x :: Frame.arg jh h :: rest,i,fuel,found,?_,?_,sub⟩
+  · rw [walk,List.append_nil,step]
+  · rw [splitCall_args shape,beyond,List.reverse_reverse]
 
 private theorem find_at {s g dag j op} (graph : readGraph s dag = some g)
     (reg : Operator.Registered s g op) (code : g.code j = some (.global op.slot)) :
@@ -342,20 +302,20 @@ private theorem find_at {s g dag j op} (graph : readGraph s dag = some g)
     refine ⟨.projected j p,?_,rfl,rfl⟩
     simp [Operator.find,Operator.slot,read_same_projection graph hit code,mode,guard]
 
-private theorem seek_call {s g dag n k op fs xs x h}
+private theorem seek_call {s g dag n k op fs xs x h src call}
     (graph : readGraph s dag = some g) (reg : Operator.Registered s g op)
     (straight : List.all fs outer) (arity : List.length xs = op.owner.params.length + 1)
-    (exp : g.expand n k =
-      some (plug fs (.app (.app (apps (.atom (objectKey op.slot)) xs) x) h))) :
+    (ctx : Path src fs call) (head : HeadPath op.slot call (xs ++ [x,h]))
+    (exp : g.expand n k = some src) :
     let fn := apps (.atom (objectKey op.slot)) xs
     ∃ i fuel, g.expand fuel i = some x ∧
-      seek s g k (plug fs (.app (.app fn x) h)) =
+      seek s g k src =
         match op.fire (.app (.app fn (exposePairs x)) h) with
         | some rhs => some (plug fs (.app (.app fn (exposePairs x)) h),plug fs rhs)
         | none =>
           let fill := plug (fs ++ [.arg h,.subject fn])
           (seek s g i x).map (Prod.map fill fill) := by
-  obtain ⟨j,stack,i,fuel,code,walk,cut,sub⟩ := cursor_call straight exp
+  obtain ⟨j,stack,i,fuel,code,walk,cut,sub⟩ := cursor_call straight ctx head exp
   obtain ⟨_,found,owner,action⟩ := find_at graph reg code
   refine ⟨i,fuel,sub,?_⟩
   dsimp only
@@ -372,42 +332,31 @@ private theorem seek_call {s g dag n k op fs xs x h}
       rw [action]
       rfl
 
-private theorem Route.complete {s g dag op fs a middle b n k} (route : Route s g fs)
+private theorem Route.complete {s g dag op fs a middle b n k src} (route : Route s g fs)
     (graph : readGraph s dag = some g)
     (reg : Operator.Registered s g op) (redex : op.Exposes a middle b)
-    (exp : g.expand n k = some (plug fs a)) :
-    seek s g k (plug fs a) = some (plug fs middle,plug fs b) := by
-  induction route generalizing n k with
+    (origin : Path src fs a) (exp : g.expand n k = some src) :
+    seek s g k src = some (plug fs middle,plug fs b) := by
+  induction route generalizing n k src with
   | direct straight =>
-    obtain ⟨fn,x,y,h,rfl,chosen,rfl,principal⟩ := redex
-    have done := Operator.fire_iff.mpr principal
-    obtain ⟨i,c,p,handlers,xs,is,_,_,count,_,eq,_⟩ := principal
-    obtain ⟨⟨rfl,rfl⟩,rfl⟩ := And.intro (Raw.app.inj (Raw.app.inj eq).1) (Raw.app.inj eq).2
-    obtain ⟨_,_,_,action⟩ := seek_call graph reg straight (by simp [count]) exp
-    have final (side z) : apps (.atom c.1) xs ≠ .proj side z := by
-      intro bad
-      have head := congrArg (fun a => (spine a).1) bad
-      simp [spine_apps,spine] at head
-    rw [action,chosen.complete final,done]
+    obtain ⟨xs,x,h,path,len,rfl,done⟩ := redex.raw
+    obtain ⟨_,_,_,action⟩ := seek_call graph reg straight len origin path exp
+    rw [action,done]
   | @subject next xs fs inner h valid len straight path ih =>
-    have wrap (x : Raw) :
-        plug (fs ++ [.arg h,.subject (apps (.atom (objectKey next.slot)) xs)] ++ inner) x =
-          plug fs (.app (.app (apps (.atom (objectKey next.slot)) xs) (plug inner x)) h) := by
-      simp [plug,fill]
-    rw [wrap] at exp
-    rw [wrap,wrap,wrap]
-    obtain ⟨_,_,sub,action⟩ := seek_call graph valid straight len exp
-    have miss := path.waits graph reg redex valid
-    rw [action,miss]
-    simp only [ih sub]
+    rw [List.append_assoc] at origin
+    obtain ⟨_,ctx,inside⟩ := origin.cut
+    obtain ⟨_,head,source⟩ := inside.call
+    obtain ⟨_,_,sub,action⟩ := seek_call graph valid straight len ctx head exp
+    rw [action,path.waits graph reg redex source valid]
+    simp only [ih source sub]
     simp [plug,fill]
 
 theorem seek_iff {s g dag k t middle u n} (graph : readGraph s dag = some g)
     (exp : g.expand n k = some t) :
     seek s g k t = some (middle,u) ↔ FiredAt s g t middle u := by
   refine ⟨fun hit => seek_ok hit,?_⟩
-  rintro ⟨op,fs,a,m,b,reg,route,rfl,rfl,rfl,redex⟩
-  exact route.complete graph reg redex exp
+  rintro ⟨op,fs,a,m,b,reg,route,origin,rfl,rfl,redex⟩
+  exact route.complete graph reg redex origin exp
 
 end Demand
 

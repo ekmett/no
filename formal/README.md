@@ -743,12 +743,22 @@ from expansion, including the precise subject occurrence when the
 handler shares its graph node. `read_same_projection` ensures every
 occurrence of a projected slot has the same source declaration.
 
-[Selection.lean](Selection.lean) follows leading `fst` and `snd` in a
-demanded subject. A projection selects a child only after its operand
-exposes an actual pair. The choice may expose another projection.
-The traversal returns the reached call and the immediate method
-application under the same enclosing frames. It never changes an
-unselected sibling, even when the same graph node occurs there.
+[DemandCursor.lean](DemandCursor.lean) keeps the pending eliminations
+on a stack. An actual pair consumes the projection at the top and
+continues with the chosen child's graph address. An application
+outside the pair can complete a partial operator selected inside it.
+For example, `fst <token_case {a} here, token_case {a} there> h`
+reaches `token_case {a} here h` before selecting the first method of
+`h`. Without the trailing `h` the case remains partial.
+
+[Selection.lean](Selection.lean) relates the selected function prefixes
+and the constructor reached by projecting a demanded subject.
+[DemandPath.lean](DemandPath.lean) distinguishes projections consumed
+at pairs from frames that still surround the call. A selection may
+expose another case inside an outer subject. Both the reached call
+and the immediate method keep exactly the remaining frames. An
+unselected sibling stays untouched, even if it shares the same graph
+node.
 
 `CaseVisit` and [SelectionNode.lean](SelectionNode.lean)
 recover the typed constructor occurrence in its original scope.
@@ -818,10 +828,11 @@ cargo test --locked --release -p no --lib --features bench \
 ```
 
 The comparison checks the first Rust contraction on each supplied
-input. The demand path may enter several nested subjects. At the
-selected operator it can pass through leading projections of additive
-pairs. The [comparison](../tests/bench/method.rs) records the actual
-subject used for dispatch and the unreduced method separately.
+input. The demand path may enter several nested subjects. The
+[test hook](../tests/bench/method.rs) records the actual operator,
+subject, handlers and unreduced method, then collects the enclosing
+frames as the evaluator returns. This distinguishes two occurrences
+of a shared term without searching for its identifier afterward.
 Reaching the constructor through unfolding or beta reduction, continuing
 after the first case step and proving refinement of both Rust evaluators
 remain open.
@@ -2548,7 +2559,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.linked_case_flow and witnessed_case_flow](CaseFlow.lean) | The checked graph or row stream supplies the graded field flows and handler for a saturated root case. The reduction preserves the resource run. | [Linked case operands](../tests/event_proofs.py) |
 | [No.EventText.linked_case_reduct and witnessed_case_reduct](CaseReduct.lean) | The immediate method application checks at the original goal with the same linear residual. | [Typed mixed arguments](CaseSpine.lean) |
 | [No.EventText.Header.demanded_iff](CaseDemand.lean) | The syntactic head path identifies exactly the exposed cases beneath applications, projections and sum eliminations. | [Observed demand](../tests/bench/method.rs) |
-| [No.EventText.Graph.demandStep_iff](Scrutinee.lean) | A checked graph traversal agrees in both directions with registered contractions under enclosing lambdas, elimination frames and nested subjects. | [Demand routes](DemandSpec.lean) |
+| [No.EventText.Graph.demandStep_iff](Scrutinee.lean) | A checked traversal agrees in both directions with registered contractions under lambdas, nested subjects and selected application prefixes. | [Demand routes](DemandSpec.lean) |
 | [No.EventText.linked_under](CaseOpen.lean) and [witnessed_under](CaseReduct.lean) | The input check derives typing and equal resource runs through the enclosing eliminations and lambda prefix. | [Actual Rust method selection](../tests/bench/method.rs) |
 | [No.EventText.linked_demand, observed_demand and Demanded.composed](ProjectedOpen.lean) | The input types both the call reached through subject projections and its immediate method. Both preserve the resource run. Each recursive call gets the same algebra at its own child indices. | [Case and induction comparisons](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |

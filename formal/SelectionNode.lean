@@ -14,9 +14,9 @@ open Eliminators (Ref refs)
 variable {g : Graph} {h : Header} {dag : String} {Γ : Context}
   {x y hnd : Raw} {a b t r : Ty} {u v : Flow} {k slot : Nat}
 
-private theorem Node.project {side} (graph : readGraph h dag = some g)
+theorem Node.project {side} (graph : readGraph h dag = some g)
     (node : Node g Γ (.proj side x) t u) :
-    ∃ s, Node g Γ x (if side then .both t s else .both s t) u := by
+    ∃ s, Γ.fits s ∧ Node g Γ x (if side then .both t s else .both s t) u := by
   obtain ⟨fuel,_,_,raw,read,ok,fit,rfl⟩ := node
   cases fuel with
   | zero => contradiction
@@ -30,7 +30,7 @@ private theorem Node.project {side} (graph : readGraph h dag = some g)
       obtain ⟨rfl,rfl⟩ := eq
       simp only [Context.fitsTerm,Proof.fitsIn,Bool.and_eq_true] at fit
       rw [Index.check] at ok
-      exact ⟨_,_,_,_,part,prior,ok,fit.2,rfl⟩
+      exact ⟨_,fit.1,_,_,_,part,prior,ok,fit.2,rfl⟩
 
 private theorem Node.split (graph : readGraph h dag = some g)
     (node : Node g Γ (.pair x y) (.both a b) u) :
@@ -55,19 +55,19 @@ theorem Node.select (graph : readGraph h dag = some g)
   induction choose generalizing t u with
   | same => exact ⟨_,node,Simulates.refl _⟩
   | left _ _ pair next =>
-    obtain ⟨_,src⟩ := node.project graph
+    obtain ⟨_,_,src⟩ := node.project graph
     obtain ⟨_,got,step⟩ := pair src
     obtain ⟨_,_,left,_,rfl⟩ := got.split graph
     obtain ⟨_,out,tail⟩ := next left
     exact ⟨_,out,step.trans (Simulates.trans (Simulates.left _ _) tail)⟩
   | right _ _ pair next =>
-    obtain ⟨_,src⟩ := node.project graph
+    obtain ⟨_,_,src⟩ := node.project graph
     obtain ⟨_,got,step⟩ := pair src
     obtain ⟨_,_,_,right,rfl⟩ := got.split graph
     obtain ⟨_,out,tail⟩ := next right
     exact ⟨_,out,step.trans (Simulates.trans (Simulates.right _ _) tail)⟩
 
-private theorem Edge.retain {charge : Flow → Flow}
+theorem Edge.retain {charge : Flow → Flow}
     (last : Edge g Γ a hnd b charge) (used : Simulates u v) :
     Simulates (charge u) (charge v) := by
   cases last with
@@ -99,6 +99,22 @@ theorem Spine.select {pre : List Raw} (graph : readGraph h dag = some g)
     exact (expanded_type graph ty exp hit).elim
   | atMotive _ exp arg => exact (expanded_motive graph arg exp hit).elim
 
+theorem head_path {lhs xs}
+    (graph : readGraph h dag = some g) (free : Γ.free slot)
+    (node : Node g Γ lhs t u) (path : HeadPath slot lhs xs) :
+    ∃ v, Spine g Γ slot xs t v ∧ Simulates u v := by
+  induction path generalizing t u with
+  | atom pick =>
+    obtain ⟨_,⟨_,_,_,exp,src,ok,fit,rfl⟩,used⟩ := node.select graph pick
+    exact ⟨_,from_graph (xs:=[]) graph free src ok fit exp,used⟩
+  | app pick path ih =>
+    obtain ⟨_,atApp,used⟩ := node.select graph pick
+    obtain ⟨_,_,_,prior,edge,rfl⟩ :=
+      atApp.application graph (List.mem_append_left _ (path.refs 0))
+    obtain ⟨_,sp,more⟩ := ih prior
+    exact ⟨_,sp.push edge,used.trans (edge.retain more)⟩
+
+#print axioms head_path
 #print axioms Node.select
 #print axioms Spine.select
 end No.EventText.MixedReduct

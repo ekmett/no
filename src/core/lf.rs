@@ -273,10 +273,8 @@ struct Declaration {
 
 #[derive(Clone)]
 pub struct Kernel {
-    // Original call, reached subject, and immediate method of the
-    // first successful constructor step in the differential test.
     #[cfg(all(test, feature = "bench"))]
-    observed_case: Option<(Id, Id, Id)>,
+    observed_case: Option<data::method::Observation>,
     #[cfg(all(test, feature = "bench"))]
     answer_trace: Option<Box<answer_trace::Trace>>,
     // Surface application notation, indexed by the declaring family.
@@ -1051,6 +1049,8 @@ impl Kernel {
     fn reduce_head(&mut self, mut t: Id, stop: bool) -> Result<Id, String> {
         loop {
             self.tick()?;
+            #[cfg(all(test, feature = "bench"))]
+            let pending = self.observed_case.is_none();
             match self.nodes[t] {
                 Const if stop && self.projections.iter().any(|(id, _)| *id == t) => return Ok(t),
                 Const => match self.decl(t).body {
@@ -1059,16 +1059,13 @@ impl Kernel {
                 },
                 App(f, a) => {
                     let g = self.reduce_head(f, stop)?;
+                    #[cfg(all(test, feature = "bench"))]
+                    self.retain_frame(pending, data::method::Frame::Apply(a));
                     if let Lam(_, b) = self.nodes[g] {
                         t = self.subst(b, a)?;
                         continue;
                     }
-                    if let Some(reduced) = self.data_step(
-                        g,
-                        a,
-                        #[cfg(all(test, feature = "bench"))]
-                        t,
-                    )? {
+                    if let Some(reduced) = self.data_step(g, a)? {
                         t = reduced;
                         continue;
                     }
@@ -1132,6 +1129,8 @@ impl Kernel {
                 }
                 Cases(s, l, r) => {
                     let v = self.whnf(s)?;
+                    #[cfg(all(test, feature = "bench"))]
+                    self.retain_frame(pending, data::method::Frame::Cases(l, r));
                     if let Inj(left, x) = self.nodes[v] {
                         t = self.push(App(if left { l } else { r }, x));
                     } else {
@@ -1140,6 +1139,8 @@ impl Kernel {
                 }
                 Proj(l, a) => {
                     let p = self.whnf(a)?;
+                    #[cfg(all(test, feature = "bench"))]
+                    self.retain_frame(pending, data::method::Frame::Project(l));
                     if let Pair(x, y) = self.nodes[p] {
                         t = if l { x } else { y };
                     } else {

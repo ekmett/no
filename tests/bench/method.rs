@@ -38,36 +38,56 @@ fn judgment(k: &mut Kernel, text: &str) -> Result<(Id, Id), String> {
     .judgment(k)
 }
 
-// Rebuild exactly one occurrence, preserving even an identical
-// subterm in an argument or branch outside the demanded path.
-fn plug(k: &mut Kernel, t: Id, redex: Id, result: Id) -> Result<(Id, usize), String> {
-    if t == redex {
-        return Ok((result, 0));
+// Record the actual weak-head stack on the way out of the first data
+// step. Leading pair selections have already returned by then. An open
+// elimination that still awaits the step remains in its context.
+#[derive(Clone, Copy)]
+pub(in crate::lf) enum Frame {
+    Apply(Id),
+    Project(bool),
+    Cases(Id, Id),
+    Subject(Id, Id),
+}
+
+impl Frame {
+    fn plug(self, k: &mut Kernel, t: Id) -> Id {
+        let node = match self {
+            Self::Apply(x) => App(t, x),
+            Self::Project(side) => Proj(side, t),
+            Self::Cases(l, r) => Cases(t, l, r),
+            Self::Subject(prefix, handlers) => App(k.push(App(prefix, t)), handlers),
+        };
+        k.push(node)
     }
-    let (frame, subjects) = match k.node(t) {
-        App(f, x) => {
-            // Only a saturated eliminator demands the subject before
-            // choosing a handler. Its indices and the handler stay put.
-            let (op, count) = match k.node(f) {
-                App(prefix, subject) if k.eliminator_prefix(prefix).is_some() => {
-                    let (value, count) = plug(k, subject, redex, result)?;
-                    (k.push(App(prefix, value)), count + 1)
-                }
-                _ => plug(k, f, redex, result)?,
-            };
-            (App(op, x), count)
+}
+
+#[derive(Clone)]
+pub(in crate::lf) struct Observation {
+    prefix: Id,
+    value: Id,
+    handlers: Id,
+    result: Id,
+    frames: Vec<Frame>,
+}
+
+impl Kernel {
+    pub(super) fn record_case(&mut self, prefix: Id, value: Id, handlers: Id, result: Id) {
+        self.observed_case.get_or_insert_with(|| Observation {
+            prefix,
+            value,
+            handlers,
+            result,
+            frames: Vec::new(),
+        });
+    }
+
+    pub(in crate::lf) fn retain_frame(&mut self, pending: bool, frame: Frame) {
+        if pending {
+            if let Some(first) = &mut self.observed_case {
+                first.frames.push(frame);
+            }
         }
-        Proj(side, p) => {
-            let (value, count) = plug(k, p, redex, result)?;
-            (Proj(side, value), count)
-        }
-        Cases(s, l, r) => {
-            let (value, count) = plug(k, s, redex, result)?;
-            (Cases(value, l, r), count)
-        }
-        _ => return Err("observed case outside the original demand path".into()),
-    };
-    Ok((k.push(frame), subjects))
+    }
 }
 
 struct Step {
@@ -96,30 +116,26 @@ fn step(k: &mut Kernel, t: Id) -> Result<Step, String> {
     }
     k.observed_case = None;
     let head = k.whnf(t)?;
-    let (redex, value, result) = k.observed_case.take().ok_or("no demanded case")?;
-    let App(caller, handlers) = k.node(redex) else {
-        return Err("expected a handler".into());
-    };
-    let App(prefix, subject) = k.node(caller) else {
-        return Err("expected a subject".into());
-    };
-    // Keep the original motive, indices and handler. Only the operand
-    // found by the evaluator replaces the demanded subject.
-    let reached = if subject == value {
-        t
-    } else {
-        let applied = k.push(App(prefix, value));
-        let call = k.push(App(applied, handlers));
-        plug(k, t, redex, call)?.0
-    };
+    let Observation {
+        prefix,
+        value,
+        handlers,
+        result,
+        frames,
+    } = k.observed_case.take().ok_or("no demanded case")?;
+    let applied = k.push(App(prefix, value));
+    let call = k.push(App(applied, handlers));
     let operator = spine(k, prefix).0;
-    let (immediate, subjects) = plug(k, t, redex, result)?;
+    let mut plug = |t| frames.iter().fold(t, |x, frame| frame.plug(k, x));
     Ok(Step {
-        reached,
-        immediate,
-        subjects,
+        reached: plug(call),
+        immediate: plug(result),
+        subjects: frames
+            .iter()
+            .filter(|f| matches!(f, Frame::Subject(..)))
+            .count(),
         head,
-        contextual: t != redex,
+        contextual: !frames.is_empty(),
         projected: k
             .constructors
             .values()
@@ -282,28 +298,47 @@ fn blocked_subjects(input: &mut String, token: &str) -> Result<(), String> {
     let modules = Modules::default();
     let mut k = Kernel::new(BUDGET);
     Parser::new(&signature)?.run(&mut k, false)?;
-    for (target, term) in [
+    for (target, term, reduced) in [
         (
             "(nat & nat) -o nat",
             "token_case {nat} (token_case {token} here h)",
+            None,
         ),
         (
             "nat",
             "token_case {nat} opaque <token_case {nat} here g, 0>",
+            None,
         ),
         (
             "nat",
             "token_case {nat} (fst <opaque, token_case {token} here h>) g",
+            None,
+        ),
+        (
+            "(nat & nat) -o nat",
+            "fst <token_case {nat} (token_case {token} here h), token_case {nat} here>",
+            Some("token_case {nat} (token_case {token} here h)"),
+        ),
+        (
+            "nat",
+            "fst <token_case {nat} opaque, token_case {nat} here> g",
+            Some("token_case {nat} opaque g"),
         ),
     ] {
         let source = format!("{signature} %synth use : {target}.");
         let mut claim = modules.statement(&source, BUDGET)?;
         let before = claim.compile_proof(&format!("use = {term}."))?;
         let rows = events::run(&modules, &source, &before, None, BUDGET)?;
-        let (_, value) = judgment(&mut k, &before)?;
+        let (ty, value) = judgment(&mut k, &before)?;
         k.observed_case = None;
-        assert_eq!(k.whnf(value)?, value);
+        let weak = k.whnf(value)?;
         assert!(k.observed_case.is_none());
+        if let Some(result) = reduced {
+            let expected = claim.compile_proof(&format!("use = {result}."))?;
+            assert_eq!(graph(&mut k, ty, weak)?, expected);
+        } else {
+            assert_eq!(weak, value);
+        }
         write!(input, "{source}\n\n{before}\n{rows}\nblocked\n\n").unwrap();
     }
     Ok(())
@@ -332,6 +367,113 @@ fn check_induction_boundary(token: &str) -> Result<(), String> {
         assert_eq!(step(&mut k, value)?.head, z);
         assert!(events::run(&modules, &source, &before, None, BUDGET).is_err());
     }
+    Ok(())
+}
+
+fn projection_paths(input: &mut String, token: &str, open: &str) -> Result<(), String> {
+    use Alternative::Selection;
+    // The subject selection exposes a case and leaves a pending outer
+    // method. Choosing the other element still yields a typed call.
+    let token_globals = format!("{token} h : token & token. g : nat & nat.");
+    probe(
+        input,
+        &token_globals,
+        "nat",
+        "token_case {nat} (fst <token_case {token} here h, there>) g",
+        "token_case {nat} (fst h) g",
+        &[Selection {
+            reached: "token_case {nat} (token_case {token} here h) g",
+            wrong_call: "token_case {nat} there g",
+            wrong_result: "token_case {nat} (snd h) g",
+        }],
+    )?;
+    // These projections have selected a partial operator. The final
+    // handler comes from the application outside both pairs.
+    probe(
+        input,
+        &token_globals,
+        "nat",
+        "fst (snd <here, <token_case {nat} here, token_case {nat} there>>) g",
+        "fst g",
+        &[Selection {
+            reached: "token_case {nat} here g",
+            wrong_call: "token_case {nat} there g",
+            wrong_result: "snd g",
+        }],
+    )?;
+    // A completed partial call may itself have to demand its subject.
+    // Rebuild its selected prefix, leaving the later handler intact.
+    probe(
+        input,
+        &token_globals,
+        "nat",
+        "fst <token_case {nat} (token_case {token} here h), token_case {nat} there> g",
+        "token_case {nat} (fst h) g",
+        &[Selection {
+            reached: "token_case {nat} (token_case {token} here h) g",
+            wrong_call: "token_case {nat} (token_case {token} there h) g",
+            wrong_result: "token_case {nat} (snd h) g",
+        }],
+    )?;
+    // Selection consumes h exactly once on either side. The trailing
+    // linear argument is still pending when the chosen method fires.
+    probe(
+        input,
+        token,
+        "((nat -o nat) & (nat -o nat)) -o nat -o nat",
+        "h x => snd <token_case {nat -o nat} here h, token_case {nat -o nat} there h> x",
+        "h x => snd h x",
+        &[Selection {
+            reached: "h x => token_case {nat -o nat} there h x",
+            wrong_call: "h x => token_case {nat -o nat} here h x",
+            wrong_result: "h x => fst h x",
+        }],
+    )?;
+    // Only the first of two occurrences of one shared projection is
+    // forced. The sibling in the handler remains literally untouched.
+    let pick = "(fst <stamp_case {stamp} press ink, press>)";
+    probe(
+        input,
+        "%data stamp : type where press : stamp. %end. ink : stamp.",
+        "stamp",
+        &format!("stamp_case {{stamp}} {pick} {pick}"),
+        &format!("stamp_case {{stamp}} ink {pick}"),
+        &[Selection {
+            reached: &format!("stamp_case {{stamp}} (stamp_case {{stamp}} press ink) {pick}"),
+            wrong_call: &format!("stamp_case {{stamp}} {pick} (stamp_case {{stamp}} press ink)"),
+            wrong_result: &format!("stamp_case {{stamp}} {pick} ink"),
+        }],
+    )?;
+    // The inner step is demanded through a selected operator. Both
+    // prefixes have the same residual type, but only one was selected.
+    probe(
+        input,
+        &token_globals,
+        "nat",
+        "fst <token_case {nat}, token_caseDep (b => nat)> (token_case {token} here h) g",
+        "token_case {nat} (fst h) g",
+        &[Selection {
+            reached: "token_case {nat} (token_case {token} here h) g",
+            wrong_call: "token_caseDep (b => nat) (token_case {token} here h) g",
+            wrong_result: "token_caseDep (b => nat) (fst h) g",
+        }],
+    )?;
+    // A projected induction operator is completed by a reusable algebra.
+    // Both alternatives consume the same linear pair at the same index.
+    let arm = "pi (0 i : nat). nat -o nat -o nat";
+    let op = "parcel_ind (i b => nat) {add n (add 1 1)}";
+    probe(
+        input,
+        &format!("{open} h : ({arm}) & ({arm})."),
+        "pi (0 n : nat). nat -o nat -o nat",
+        &format!("n x y => snd <{op} (send n x y), {op} (save n y x)> h"),
+        "n x y => snd h n y x",
+        &[Selection {
+            reached: &format!("n x y => {op} (save n y x) h"),
+            wrong_call: &format!("n x y => {op} (save n x y) h"),
+            wrong_result: "n x y => snd h n x y",
+        }],
+    )?;
     Ok(())
 }
 
@@ -734,6 +876,7 @@ fn case_steps() -> Result<(), String> {
             wrong_result: "press",
         }],
     )?;
+    projection_paths(&mut input, token, open)?;
     let mut child = Command::new("lake")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/formal"))
         .args([

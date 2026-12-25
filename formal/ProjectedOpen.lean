@@ -89,11 +89,11 @@ end Operator
 -- final step retains the exact method syntax and constructor arguments.
 def Demanded (s : Header) (g : Graph) (op : Operator) (reached rhs : Raw) : Prop :=
   op.Registered s g ∧ op.owner ∈ selected s g ∧ op.declaration s g ∧
-    ∃ n fs t m u exact, Demand.Route s g fs ∧
-      g.expand 256 g.root = some (closeLams n (Demand.plug fs t)) ∧
+    ∃ n fs raw t m u exact, Demand.Route s g fs ∧ Demand.Path raw fs t ∧
+      g.expand 256 g.root = some (closeLams n raw) ∧
       reached = closeLams n (Demand.plug fs m) ∧ rhs = closeLams n (Demand.plug fs u) ∧
       op.Exposes t m u ∧
-      Forward (op.registry s) (closeLams n (Demand.plug fs t)) reached ∧
+      Forward (op.registry s) (closeLams n raw) reached ∧
       Converted op.owner.family (generated op.owner.family) op.mode (objectKey op.slot) m u ∧
       CaseReduction (op.registry s) reached (closeLams n (Demand.plug fs exact)) rhs
 
@@ -102,15 +102,15 @@ def Demanded (s : Header) (g : Graph) (op : Operator) (reached rhs : Raw) : Prop
 theorem Demanded.composed {s g op reached rhs} (path : Demanded s g op reached rhs) :
     ∃ before exact, g.expand 256 g.root = some before ∧
       CaseReduction (op.registry s) before exact rhs := by
-  obtain ⟨_,_,_,_,_,_,_,_,_,_,input,_,_,_,selected,_,⟨mid,l,r⟩,step⟩ := path
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,input,_,_,_,selected,_,⟨mid,l,r⟩,step⟩ := path
   exact ⟨_,_,input,⟨mid,.trans selected l,r⟩,step⟩
 
-private theorem preserve_visit {op : Operator} {s g j dag t u fs n}
+private theorem preserve_visit {op : Operator} {s g j dag t u raw fs n}
     (graph : readGraph s dag = some g) (built : EventProof.interpret s dag = some j)
     (valid : j.valid) (reg : op.Registered s g)
-    (expanded : g.expand 256 g.root = some (closeLams n (Demand.plug fs t)))
-    (visit : CaseVisit op.fire t u) : TypedReduct g j (closeLams n (Demand.plug fs u)) := by
-  apply typed_registered graph built valid expanded
+    (expanded : g.expand 256 g.root = some (closeLams n raw))
+    (path : Demand.Path raw fs t) (visit : CaseVisit op.fire t u) : TypedReduct g j (closeLams n (Demand.plug fs u)) := by
+  apply typed_registered graph built valid expanded path
   cases op with
   | simple _ _ => exact .simple reg.2 visit
   | projected _ _ => exact .projected reg.2.1 reg.2.2 visit
@@ -133,9 +133,9 @@ theorem linked_demand {source dag tape record}
   rw [Graph.demandStep_iff graph]
   constructor
   case mpr =>
-    rintro ⟨_,op,⟨reg,_,_,n,fs,t,m,u,_,route,exp,rfl,rfl,visit,_⟩,_⟩
-    exact ⟨n,_,_,_,exp,rfl,rfl,op,fs,t,m,u,reg,route,rfl,rfl,rfl,visit⟩
-  rintro ⟨n,_,_,_,expanded,rfl,rfl,op,fs,t,m,u,reg,route,rfl,rfl,rfl,visit⟩
+    rintro ⟨_,op,⟨reg,_,_,n,fs,raw,t,m,u,_,route,path,exp,rfl,rfl,visit,_⟩,_⟩
+    exact ⟨n,_,_,_,exp,rfl,rfl,op,fs,t,m,u,reg,route,path,rfl,rfl,visit⟩
+  rintro ⟨n,_,_,_,expanded,rfl,rfl,op,fs,t,m,u,reg,route,path,rfl,rfl,visit⟩
   have exactCall := Operator.fire_iff.mpr visit.principal
   rw [Operator.fire_eq] at exactCall
   obtain ⟨decl,entry⟩ := Operator.registration graph reg
@@ -149,11 +149,11 @@ theorem linked_demand {source dag tape record}
     cases empty : j.payload.isEmpty with
     | false => rfl
     | true => rw [(manifest_empty bytes).mp empty] at owned; contradiction
-  exact ⟨payload,op,⟨reg,owned,decl,n,fs,t,m,u,exact,route,expanded,rfl,rfl,visit,
-    close_forward (Demand.map_forward (visit.forward _) fs) n,
+  exact ⟨payload,op,⟨reg,owned,decl,n,fs,_,t,m,u,exact,route,path,expanded,rfl,rfl,visit,
+    close_forward (.trans (path.forward _) (Demand.map_forward (visit.forward _) fs)) n,
     checked_conversion op.owner.valid_products exactCall,(Demand.reduction step fs).close n⟩,
-    preserve_visit graph built valid reg expanded visit.visit.1,
-    preserve_visit graph built valid reg expanded visit.visit.2⟩
+    preserve_visit graph built valid reg expanded path visit.visit.1,
+    preserve_visit graph built valid reg expanded path visit.visit.2⟩
 
 -- The two observed graphs identify the exact terms by expansion. The
 -- only event opening is the one for the original input.

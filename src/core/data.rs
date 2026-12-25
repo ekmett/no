@@ -239,12 +239,7 @@ impl Kernel {
         (self.eliminators.get(&head) == Some(&params.len())).then_some((head, params))
     }
 
-    pub(super) fn data_step(
-        &mut self,
-        g: Id,
-        handlers: Id,
-        #[cfg(all(test, feature = "bench"))] original: Id,
-    ) -> Result<Option<Id>, String> {
+    pub(super) fn data_step(&mut self, g: Id, handlers: Id) -> Result<Option<Id>, String> {
         if self.eliminators.is_empty() {
             return Ok(None);
         }
@@ -254,7 +249,11 @@ impl Kernel {
         let Some((head, params)) = self.eliminator_prefix(prefix) else {
             return Ok(None);
         };
+        #[cfg(all(test, feature = "bench"))]
+        let pending = self.observed_case.is_none();
         let value = self.whnf(s)?;
+        #[cfg(all(test, feature = "bench"))]
+        self.retain_frame(pending, method::Frame::Subject(prefix, handlers));
         let (c, args) = spine(self, value);
         let Some(method) = self.case_method(head, c, args.len()) else {
             return Ok(None);
@@ -282,14 +281,14 @@ impl Kernel {
             }
         }
         #[cfg(all(test, feature = "bench"))]
-        self.observed_case.get_or_insert((original, value, h));
+        self.record_case(prefix, value, handlers, h);
         Ok(Some(h))
     }
 }
 
 #[cfg(all(test, feature = "bench"))]
 #[path = "../../tests/bench/method.rs"]
-mod method;
+pub(super) mod method;
 
 #[test]
 fn only_saturated_registered_cases_select_methods() -> Result<(), String> {

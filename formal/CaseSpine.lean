@@ -7,7 +7,7 @@ import CaseTrack
 namespace No.EventText.MixedReduct
 open Index IndexEvents Usage CasePrefix
 open Explicit (Raw)
-open Eliminators (apps spine spine_apps)
+open Eliminators (apps spine_apps Ref refs)
 open Kernel (Grade)
 open Quantitative (arg)
 open CaseFlow (mixedGrades)
@@ -80,78 +80,106 @@ inductive Spine (g : Graph) (Γ : Context) (slot : Nat) : List Raw → Ty → Fl
 variable {g : Graph} {Γ : Context} {h : Header} {dag : String} {k n slot : Nat}
   {a b c t r : Ty} {xs : List Raw} {f x : Raw} {e : Proof} {u v : Flow} {charge : Flow → Flow}
 
-private theorem expose (graph : readGraph h dag = some g) (free : Γ.free slot)
-    (read : IndexEvents.Reads g Γ.roles k e)
-    (checked : Index.check Γ.objects t e) (fits : Γ.fitsTerm e)
-    (exp : g.expand n k = some f) (hit : (spine f).1 = .atom (objectKey slot)) :
-    Spine g Γ slot (spine f).2 t (e.flow Γ.grades) := by
-  induction n generalizing k e t f with
+-- The head can itself be selected from a pair. Keep the argument read
+-- from the original application, including its checked specialization.
+theorem Node.application {f x}
+    (graph : readGraph h dag = some g) (node : Node g Γ (.app f x) t u)
+    (present : Ref.global (objectKey slot) ∈ refs 0 (.app f x)) :
+    ∃ a w charge, Node g Γ f a w ∧ Edge g Γ a x t charge ∧ u = charge w := by
+  obtain ⟨fuel,pos,_,raw,read,checked,fits,rfl⟩ := node
+  cases fuel with
   | zero => contradiction
-  | succ n ih =>
+  | succ n =>
+    have parts : ∃ i j, g.code pos = some (.app i j) ∧
+        g.expand n i = some f ∧ g.expand n j = some x := by
+      rcases List.mem_append.mp present with left | right
+      · obtain ⟨i,fn,j,src,arg⟩ := Demand.expose (.arg x) left raw
+        exact ⟨i,j,src,fn,arg⟩
+      · obtain ⟨j,arg,i,src,fn⟩ := Demand.expose (.subject f) right raw
+        exact ⟨i,j,src,fn,arg⟩
+    obtain ⟨i,j,src,fn,operand⟩ := parts
+    cases read
+    case natural arg => exact (CaseFlow.no_ix graph src (by simp) arg).elim
+    case atMotive sf sx link =>
+      obtain ⟨rfl,rfl⟩ := CheckEvents.Node.app.inj (Option.some.inj (src.symm.trans link))
+      simp only [Index.check,Bool.and_eq_true,decide_eq_true_eq] at checked
+      simp [Context.fitsTerm,Proof.fitsIn] at fits
+      obtain ⟨⟨rfl,arity⟩,tf⟩ := checked
+      exact ⟨_,_,id,⟨_,_,_,fn,sf,tf,fits.2,rfl⟩,
+        .atMotive src operand sx arity fits.1.1 fits.1.2,rfl⟩
+    all_goals simp only [src,Option.some.injEq,CheckEvents.Node.app.injEq,reduceCtorEq] at *
+    all_goals simp [Index.check] at checked
+    all_goals simp [Context.fitsTerm,Proof.fitsIn] at fits
+    case app sf sx eq =>
+      obtain ⟨rfl,rfl⟩ := eq
+      exact ⟨_,_,fun v => .seq v _,⟨_,_,_,fn,sf,checked.1,fits.1.2,rfl⟩,
+        .app ⟨_,_,_,operand,sx,checked.2,fits.2,rfl⟩ fits.1.1,rfl⟩
+    case atNat sf sx eq =>
+      obtain ⟨rfl,rfl⟩ := eq
+      obtain ⟨rfl,tf⟩ := checked
+      exact ⟨_,_,fun v => .seq v _,⟨_,_,_,fn,sf,tf,fits.1.2,rfl⟩,
+        .atNat operand sx fits.1.1 fits.2,rfl⟩
+    case atTy sf sx eq =>
+      obtain ⟨rfl,rfl⟩ := eq
+      obtain ⟨rfl,tf⟩ := checked
+      exact ⟨_,_,id,⟨_,_,_,fn,sf,tf,fits.2,rfl⟩,.atTy operand sx fits.1.1 fits.1.2,rfl⟩
+
+-- The base of a constructor or operator spine is an actual global in
+-- the source graph. Type and index cells cannot provide this object.
+private theorem Node.global (graph : readGraph h dag = some g) (free : Γ.free slot)
+    (node : Node g Γ (.atom (objectKey slot)) t u) : Spine g Γ slot [] t u := by
+  obtain ⟨n,k,e,exp,read,checked,fit,rfl⟩ := node
+  clear fit
+  cases n with
+  | zero => contradiction
+  | succ n =>
     rw [Graph.expand] at exp
     cases src : g.code k with
     | none =>
       rw [src] at exp
-      have impossible := CaseFlow.head_ref hit
       cases idx : g.index k with
-      | some z => rw [idx] at exp; cases exp; exact (ix_not_object z slot _ impossible).elim
+      | some z => rw [idx] at exp; cases z <;> simp [indexRaw] at exp
       | none =>
         rw [idx] at exp
-        obtain ⟨z,_,rfl⟩ := Option.map_eq_some_iff.mp exp
-        exact (z.not_object slot _ impossible).elim
-    | some node =>
-      cases node with
-      | global s =>
-        simp [src] at exp
-        subst f
-        simp [spine,objectKey] at hit
-        have eq : s = slot := by omega
-        subst s
-        cases read
-        case natural arg => exact (CaseFlow.no_ix graph src (by simp) arg).elim
-        all_goals simp [src] at *
-        subst_vars
-        rw [Proof.flow,free]
-        exact .start (by simpa [Index.check,Context.lookup] using checked)
-      | app i j =>
-        simp [src,Option.bind_eq_some_iff] at exp
-        obtain ⟨f,fn,x,operand,rfl⟩ := exp
-        cases read
-        case natural arg => exact (CaseFlow.no_ix graph src (by simp) arg).elim
-        case atMotive sf sx link =>
-          obtain ⟨rfl,rfl⟩ := CheckEvents.Node.app.inj (Option.some.inj (src.symm.trans link))
-          simp only [Index.check,Bool.and_eq_true,decide_eq_true_eq] at checked
-          simp [Context.fitsTerm,Proof.fitsIn] at fits
-          obtain ⟨⟨rfl,arity⟩,tf⟩ := checked
-          exact .push (charge:=id) (ih sf tf fits.2 fn hit)
-            (.atMotive src operand sx arity fits.1.1 fits.1.2)
-        all_goals simp only [src,Option.some.injEq,CheckEvents.Node.app.injEq,reduceCtorEq] at *
-        all_goals simp [Index.check] at checked
-        all_goals simp [Context.fitsTerm,Proof.fitsIn] at fits
-        case app sf sx eq =>
-          obtain ⟨rfl,rfl⟩ := eq
-          exact .push (charge:=fun v => .seq v _) (ih sf checked.1 fits.1.2 fn hit)
-            (.app ⟨_,_,_,operand,sx,checked.2,fits.2,rfl⟩ fits.1.1)
-        case atNat sf sx eq =>
-          obtain ⟨rfl,rfl⟩ := eq
-          obtain ⟨rfl,tf⟩ := checked
-          exact .push (charge:=fun v => .seq v _) (ih sf tf fits.1.2 fn hit)
-            (.atNat operand sx fits.1.1 fits.2)
-        case atTy sf sx eq =>
-          obtain ⟨rfl,rfl⟩ := eq
-          obtain ⟨rfl,tf⟩ := checked
-          exact .push (charge:=id) (ih sf tf fits.2 fn hit) (.atTy operand sx fits.1.1 fits.1.2)
-      | var | lam | pair | proj | inj | cases =>
-        simp [src,Option.bind_eq_some_iff] at exp
-        all_goals grind [spine]
+        obtain ⟨z,_,eq⟩ := Option.map_eq_some_iff.mp exp
+        have impossible := z.not_object slot 0
+        simp [eq,refs] at impossible
+    | some op =>
+      cases op <;> simp [src,Option.bind_eq_some_iff] at exp
+      rename_i s
+      have same : s = slot := by unfold objectKey at exp; omega
+      subst s
+      cases read
+      case natural arg => exact (CaseFlow.no_ix graph src (by simp) arg).elim
+      all_goals simp [src] at *
+      subst_vars
+      rw [Proof.flow,free]
+      exact .start (by simpa [Index.check,Context.lookup] using checked)
+
+private theorem Node.spine (graph : readGraph h dag = some g) (free : Γ.free slot)
+    (node : Node g Γ (apps (.atom (objectKey slot)) xs) t u) :
+    Spine g Γ slot xs t u := by
+  rw [← List.reverse_reverse xs] at node ⊢
+  generalize xs.reverse = ys at node ⊢
+  induction ys generalizing t u with
+  | nil => exact Node.global graph free node
+  | cons x ys ih =>
+    rw [List.reverse_cons] at node ⊢
+    let f := apps (.atom (objectKey slot)) ys.reverse
+    have eq : apps (.atom (objectKey slot)) (ys.reverse ++ [x]) = .app f x := by
+      simp [f,apps,List.foldl_append]
+    rw [eq] at node
+    have present : Ref.global (objectKey slot) ∈ refs 0 f :=
+      CaseFlow.head_ref (by simp [f,spine_apps,Eliminators.spine])
+    obtain ⟨_,_,_,prior,edge,rfl⟩ := node.application graph (List.mem_append_left _ present)
+    exact (ih prior).push edge
 
 theorem from_graph (graph : readGraph h dag = some g) (free : Γ.free slot)
     (read : IndexEvents.Reads g Γ.roles k e)
     (checked : Index.check Γ.objects t e) (fits : Γ.fitsTerm e)
     (exp : g.expand n k = some (apps (.atom (objectKey slot)) xs)) :
-    Spine g Γ slot xs t (e.flow Γ.grades) := by
-  have exposed := expose (slot:=slot) graph free read checked fits exp (by simp [spine_apps,spine])
-  simpa [spine_apps,spine] using exposed
+    Spine g Γ slot xs t (e.flow Γ.grades) :=
+  Node.spine graph free ⟨n,k,e,exp,read,checked,fits,rfl⟩
 
 theorem Spine.pop (sp : Spine g Γ slot (xs ++ [x]) t v) :
     ∃ a u charge, Spine g Γ slot xs a u ∧ Edge g Γ a x t charge ∧ v = charge u := by
@@ -416,6 +444,7 @@ theorem Spine.replay (sp : Spine g Γ slot xs t u) (init : Γ.lookup slot = some
       edge.replay nf ((prev.push edge).normalized init) (by omega) relation fit read
     exact ⟨_,_,next,closed,out,edge.prepend flow⟩
 
+#print axioms Node.application
 #print axioms from_graph
 #print axioms Spine.replay
 

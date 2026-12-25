@@ -1,4 +1,4 @@
-import Selection
+import DemandPath
 import CaseResource
 
 /- A saturated Core case consumes just a result type, its subject and
@@ -344,66 +344,105 @@ private theorem Applied.append {xs ys a b c u v w} (left : Applied F g a u xs b 
   | term actual src typed _ ih => exact .term actual src typed (ih right)
   | instTy actual read _ ih => exact .instTy actual read (ih right)
 
-private theorem expose {slot k n t x e}
+-- The selected subgraph retains the context and type checked at the
+-- subject. Both paths were checked, but only the chosen path remains.
+private theorem selected {x y} (pick : Selection x y) {e k target fuel}
     (source : CheckEvents.Reads (g.statement s) F.raw k e)
-    (ok : check F.terms t e = true)
-    (exp : g.expand n k = some x)
-    (hit : (spine x).1 = .atom (objectKey slot)) :
-    ∃ a, s.globals[slot]? = some a ∧
-      Applied F g (replaceTy F.rename a) .skip (spine x).2 t (flow F.grades t e) := by
-  induction n generalizing k t x e with
-  | zero => contradiction
-  | succ n ih =>
-    rw [Graph.expand] at exp
-    cases src : g.code k with
-    | none =>
-      cases source <;> simp [Graph.statement,src] at *
-    | some node =>
-      cases node with
-      | global j =>
-        simp [src] at exp
-        subst x
-        simp [spine,objectKey] at hit
-        have eq : j = slot := by omega
-        subst j
-        cases source <;> simp [Graph.statement,src] at *
+    (checked : check F.terms target e = true) (expanded : g.expand fuel k = some x) :
+    ∃ z i n, g.expand n i = some y ∧ CheckEvents.Reads (g.statement s) F.raw i z ∧
+      check F.terms target z = true ∧
+      Simulates (flow F.grades target e) (flow F.grades target z) := by
+  induction pick generalizing e k target fuel with
+  | same => exact ⟨_,_,_,expanded,source,checked,Simulates.refl _⟩
+  | left _ _ ih next | right _ _ ih next =>
+    cases fuel with
+    | zero => contradiction
+    | succ fuel =>
+      obtain ⟨i,code,operand⟩ := Graph.expand_proj expanded
+      cases source <;>
+        simp only [Graph.statement,code,Option.some.injEq,CheckEvents.Node.proj.injEq,
+          reduceCtorEq,true_and,false_and] at *
+      all_goals
+        rename_i read eq
         subst_vars
-        simp [Core.check] at ok
-        rw [F.lookup] at ok
-        obtain ⟨a,slotAt,rfl⟩ := Option.map_eq_some_iff.mp ok
-        refine ⟨a,slotAt,?_⟩
-        simp [flow,Quantitative.lookup,F.free _ (List.getElem?_eq_some_iff.mp slotAt).choose]
-        exact .stop
-      | app i j =>
-        simp [src,Option.bind_eq_some_iff] at exp
-        obtain ⟨f,fn,y,operand,rfl⟩ := exp
-        cases source <;>
-          simp only [Graph.statement,src,Option.some.injEq,CheckEvents.Node.app.injEq,
-            reduceCtorEq] at *
-        case app sf sx eq =>
+        rw [check] at checked
+        obtain ⟨z,j,n,raw,src,ok,used⟩ := ih read checked operand
+        cases n with
+        | zero => contradiction
+        | succ n =>
+          obtain ⟨l,r,pair,fst,snd⟩ := Graph.expand_pair raw
+          cases src <;>
+            simp only [pair,Option.some.injEq,CheckEvents.Node.pair.injEq,reduceCtorEq] at *
+          rename_i left right eq
           obtain ⟨rfl,rfl⟩ := eq
-          simp [Core.check] at ok
-          obtain ⟨a,ha,left⟩ := ih sf ok.1 fn hit
-          exact ⟨a,ha,left.append (.term operand sx ok.2 .stop)⟩
-        case inst sf sa eq =>
-          obtain ⟨rfl,rfl⟩ := eq
-          simp [Core.check] at ok
-          obtain ⟨rfl,tf⟩ := ok
-          obtain ⟨a,ha,left⟩ := ih sf tf fn hit
-          exact ⟨a,ha,left.append (.instTy operand sa .stop)⟩
-      | var | lam | pair | proj | inj | cases =>
-        simp [src,Option.bind_eq_some_iff] at exp
-        all_goals grind [spine]
+          simp [check] at ok
+          first
+          | obtain ⟨_,_,_,term,fromGraph,good,same⟩ := next left ok.1 fst
+            exact ⟨_,_,_,term,fromGraph,good,used.trans (Simulates.trans (Simulates.left _ _) same)⟩
+          | obtain ⟨_,_,_,term,fromGraph,good,same⟩ := next right ok.2 snd
+            exact ⟨_,_,_,term,fromGraph,good,used.trans (Simulates.trans (Simulates.right _ _) same)⟩
 
-private theorem slot {slot k n t xs e name f}
-    (head : core h = some s)
-    (decl : h.objects[slot]? = some (name,f))
+-- Selection may occur at each prefix of the operator. Rebuild the
+-- reached application from the actual selected nodes. The Applied
+-- witness also lets a constructor transfer its fields to its method.
+private theorem expose {slot k n t x e xs}
+    (path : HeadPath slot x xs)
     (source : CheckEvents.Reads (g.statement s) F.raw k e)
-    (ok : check F.terms t e = true)
-    (exp : g.expand n k = some (apps (.atom (objectKey slot)) xs)) :
-    ∃ a, read [] f = some a ∧ Applied F g (replaceTy F.rename a) .skip xs t (flow F.grades t e) := by
-  obtain ⟨a,ty,proof⟩ := expose source ok exp (slot:=slot) (by simp [Eliminators.spine_apps,spine])
-  exact ⟨a,core_slot head decl ty,by simpa [Eliminators.spine_apps,spine] using proof⟩
+    (ok : check F.terms t e = true) (exp : g.expand n k = some x) :
+    ∃ a z, s.globals[slot]? = some a ∧
+      At s g F.raw (apps (.atom (objectKey slot)) xs) z ∧ check F.terms t z = true ∧
+      Applied F g (replaceTy F.rename a) .skip xs t (flow F.grades t z) ∧
+      Simulates (flow F.grades t e) (flow F.grades t z) := by
+  induction path generalizing k n t e with
+  | atom pick =>
+    obtain ⟨z,j,m,raw,src,typed,used⟩ := selected pick source ok exp
+    have start : ∃ a, s.globals[slot]? = some a ∧
+        Applied F g (replaceTy F.rename a) .skip [] t (flow F.grades t z) := by
+      cases m with
+      | zero => contradiction
+      | succ m =>
+        rw [Graph.expand] at raw
+        cases code : g.code j with
+        | none => cases src <;> simp [Graph.statement,code] at *
+        | some node =>
+          cases node <;> simp [code,Option.bind_eq_some_iff,objectKey] at raw
+          rename_i i
+          have eq : i = slot := by omega
+          subst i
+          cases src <;> simp [Graph.statement,code] at *
+          subst_vars
+          simp [Core.check,F.lookup] at typed
+          obtain ⟨a,slotAt,rfl⟩ := typed
+          refine ⟨a,slotAt,?_⟩
+          simp [flow,Quantitative.lookup,F.free _ (List.getElem?_eq_some_iff.mp slotAt).choose]
+          exact .stop
+    obtain ⟨a,slotAt,proof⟩ := start
+    exact ⟨a,z,slotAt,.source raw src,typed,proof,used⟩
+  | @app _ f x xs pick prior ih =>
+    obtain ⟨_,_,m,raw,src,typed,used⟩ := selected pick source ok exp
+    cases m with
+    | zero => contradiction
+    | succ m =>
+      obtain ⟨_,fn,_,link,operand⟩ := (Demand.arg x).expose (prior.refs 0) raw
+      rw [show apps (.atom (objectKey slot)) (xs ++ [x]) =
+          .app (apps (.atom (objectKey slot)) xs) x by simp [apps,List.foldl_append]]
+      cases src <;>
+        simp only [Graph.statement,link,Option.some.injEq,CheckEvents.Node.app.injEq,
+          reduceCtorEq] at *
+      case app sf sx eq =>
+        obtain ⟨rfl,rfl⟩ := eq
+        simp [Core.check] at typed
+        obtain ⟨a,z,ha,rep,checked,left,sim⟩ := ih sf typed.1 fn
+        refine ⟨a,_,ha,.app rep (.source operand sx),Bool.and_eq_true_iff.mpr ⟨checked,typed.2⟩,
+          left.append (.term operand sx typed.2 .stop),used.trans ?_⟩
+        exact sim.after _
+      case inst sf sa eq =>
+        obtain ⟨rfl,rfl⟩ := eq
+        simp [Core.check] at typed
+        obtain ⟨rfl,tf⟩ := typed
+        obtain ⟨a,z,ha,rep,checked,left,sim⟩ := ih sf tf fn
+        exact ⟨a,_,ha,.inst rep operand sa,by simp [check,checked],
+          left.append (.instTy operand sa .stop),used.trans sim⟩
 
 -- Replay a constructor's arguments on the selected arm. Its own flow
 -- precedes all field uses, while the original constructor charged none.
@@ -476,44 +515,6 @@ private theorem argument_free {cs n i t a slot}
         obtain ⟨f,_,rfl⟩ := Option.map_eq_some_iff.mp exp
         exact f.not_object slot 0
 
--- The selected subgraph retains the context and type checked at the
--- subject. Both paths were checked, but only the chosen path remains.
-private theorem selected {x y} (pick : Selection x y) {e k target fuel}
-    (source : CheckEvents.Reads (g.statement s) F.raw k e)
-    (checked : check F.terms target e = true) (expanded : g.expand fuel k = some x) :
-    ∃ z i n, g.expand n i = some y ∧ CheckEvents.Reads (g.statement s) F.raw i z ∧
-      check F.terms target z = true ∧
-      Simulates (flow F.grades target e) (flow F.grades target z) := by
-  induction pick generalizing e k target fuel with
-  | same => exact ⟨_,_,_,expanded,source,checked,Simulates.refl _⟩
-  | left _ _ ih next | right _ _ ih next =>
-    cases fuel with
-    | zero => contradiction
-    | succ fuel =>
-      obtain ⟨i,code,operand⟩ := Graph.expand_proj expanded
-      cases source <;>
-        simp only [Graph.statement,code,Option.some.injEq,CheckEvents.Node.proj.injEq,
-          reduceCtorEq,true_and,false_and] at *
-      all_goals
-        rename_i read eq
-        subst_vars
-        rw [check] at checked
-        obtain ⟨z,j,n,raw,src,ok,used⟩ := ih read checked operand
-        cases n with
-        | zero => contradiction
-        | succ n =>
-          obtain ⟨l,r,pair,fst,snd⟩ := Graph.expand_pair raw
-          cases src <;>
-            simp only [pair,Option.some.injEq,CheckEvents.Node.pair.injEq,reduceCtorEq] at *
-          rename_i left right eq
-          obtain ⟨rfl,rfl⟩ := eq
-          simp [check] at ok
-          first
-          | obtain ⟨_,_,_,term,fromGraph,good,same⟩ := next left ok.1 fst
-            exact ⟨_,_,_,term,fromGraph,good,used.trans (Simulates.trans (Simulates.left _ _) same)⟩
-          | obtain ⟨_,_,_,term,fromGraph,good,same⟩ := next right ok.2 snd
-            exact ⟨_,_,_,term,fromGraph,good,used.trans (Simulates.trans (Simulates.right _ _) same)⟩
-
 -- Both the reached call and the method are checked in the surrounding
 -- eliminations. Each untouched operand keeps its original evidence.
 private def Moves (F : Frame s) (g : Graph) (x y : Raw) : Prop :=
@@ -522,22 +523,51 @@ private def Moves (F : Frame s) (g : Graph) (x y : Raw) : Prop :=
     ∃ out, At s g F.raw y out ∧ check F.terms target out = true ∧
       Simulates (flow F.grades target e) (flow F.grades target out)
 
-private theorem Moves.through {key t u} (step : Moves F g t u)
-    (hit : Eliminators.Ref.global (objectKey key) ∈ Eliminators.refs 0 t) (fs : List Demand) :
-    Moves F g (Demand.plug fs t) (Demand.plug fs u) := by
-  have present (as : List Demand) :
-      Eliminators.Ref.global (objectKey key) ∈ Eliminators.refs 0 (Demand.plug as t) := by
-    induction as with
-    | nil => exact hit
-    | cons f _ ih => cases f <;> simp [Demand.plug_cons,Demand.fill,Eliminators.refs,ih]
-  induction fs with
-  | nil => exact step
-  | cons frame fs ih =>
+-- When descending into a subject the function may itself have been
+-- selected through a chain of pairs. Its charge precedes the operand.
+private theorem Moves.subject {key f f' x y} (fn : Moves F g f f') (arg : Moves F g x y)
+    (hit : Eliminators.Ref.global (objectKey key) ∈ Eliminators.refs 0 x) :
+    Moves F g (.app f x) (.app f' y) := by
+  intro e k target fuel source checked expanded
+  cases fuel with
+  | zero => contradiction
+  | succ fuel =>
+    obtain ⟨_,sub,_,code,function⟩ := (Demand.subject f).expose hit expanded
+    cases source <;> simp [Graph.statement,code] at *
+    case app sf sx eq =>
+      obtain ⟨rfl,rfl⟩ := eq
+      simp [check] at checked
+      obtain ⟨_,left,ok,used⟩ := fn sf checked.1 function
+      obtain ⟨_,right,valid,same⟩ := arg sx checked.2 sub
+      refine ⟨_,.app left right,Bool.and_eq_true_iff.mpr ⟨ok,valid⟩,?_⟩
+      exact Simulates.trans (used.after _) (same.argument _ _)
+    case inst _ sa eq =>
+      obtain ⟨rfl,rfl⟩ := eq
+      exact (argument_free (s:=s) sa sub hit).elim
+
+private theorem Moves.through {key t u raw fs} (step : Moves F g t u)
+    (hit : Eliminators.Ref.global (objectKey key) ∈ Eliminators.refs 0 t)
+    (path : Demand.Path raw fs t) :
+    Moves F g raw (Demand.plug fs u) := by
+  induction path with
+  | here => exact @step
+  | pick sel _ ih =>
+    intro e k target fuel source checked expanded
+    obtain ⟨_,_,_,raw,src,ok,used⟩ := selected sel source checked expanded
+    obtain ⟨_,out,valid,sim⟩ := ih step hit src ok raw
+    exact ⟨_,out,valid,used.trans sim⟩
+  | subject head tail ih =>
+    refine Moves.subject ?_ (ih step hit) (tail.occurs hit)
+    intro e k target fuel source checked expanded
+    obtain ⟨_,_,_,rep,valid,_,sim⟩ := expose head source checked expanded
+    exact ⟨_,rep,valid,sim⟩
+  | frame frame tail ih =>
+    have ih : Moves F g _ _ := ih step hit
     intro e k target fuel source checked expanded
     cases fuel with
     | zero => contradiction
     | succ fuel =>
-      obtain ⟨i,sub,src⟩ := frame.expose (present fs) expanded
+      obtain ⟨i,sub,src⟩ := frame.expose (tail.occurs hit) expanded
       rw [Demand.plug_cons]
       cases frame with
       | arg x =>
@@ -555,17 +585,8 @@ private theorem Moves.through {key t u} (step : Moves F g t u)
           obtain ⟨out,rep,ok,same⟩ := ih sf checked.2 sub
           exact ⟨_,.inst rep operand sa,Bool.and_eq_true_iff.mpr ⟨decide_eq_true checked.1,ok⟩,same⟩
       | subject fn =>
-        obtain ⟨j,code,function⟩ := src
-        cases source <;> simp [Graph.statement,code] at *
-        case app sf sx eq =>
-          obtain ⟨rfl,rfl⟩ := eq
-          simp [check] at checked
-          obtain ⟨out,rep,ok,same⟩ := ih sx checked.2 sub
-          refine ⟨_,.app (.source function sf) rep,Bool.and_eq_true_iff.mpr ⟨checked.1,ok⟩,?_⟩
-          exact same.argument _ _
-        case inst _ sa eq =>
-          obtain ⟨rfl,rfl⟩ := eq
-          exact (argument_free (s:=s) sa sub (present fs)).elim
+        exact Moves.subject (fun read ok exp => ⟨_,.source exp read,ok,Simulates.refl _⟩)
+          ih (tail.occurs hit) source checked expanded
       | proj side =>
         simp only [Demand.Source] at src
         cases source <;> simp [Graph.statement,src] at *
@@ -595,7 +616,7 @@ private theorem Moves.through {key t u} (step : Moves F g t u)
 private theorem body {d lhs rhs}
     (head : core h = some s) (mem : d ∈ h.data) (done : CaseVisit d.fire lhs rhs) :
     Moves F g lhs rhs := by
-  obtain ⟨i,name,ty,p,hnd,xs,is,x,rfl,pick,count,hit,len,route⟩ :=
+  obtain ⟨i,name,ty,p,hnd,xs,is,x,path,pick,count,hit,len,route⟩ :=
     CaseVisit.shape (d:=d) (m:=.simple) (slot:=d.caseSlot) done
   rcases route with rfl|rfl
   · have sel : Moves F g x (apps (.atom (objectKey (d.first+i))) xs) := by
@@ -604,12 +625,12 @@ private theorem body {d lhs rhs}
       exact ⟨_,.source raw src,ok,used⟩
     have key := pick.refs 0 (CaseFlow.head_ref (slot:=d.first+i)
       (by simp [Eliminators.spine_apps,spine]) 0)
-    have lift : Moves F g _ _ := sel.through key
-      [.arg hnd,.subject (apps (.atom (objectKey d.caseSlot)) ([p] ++ is))]
+    have lift : Moves F g _ _ := sel.through key path.subject
     simp [apps,List.foldl_append,Demand.plug,Demand.fill] at lift ⊢
     exact @lift
   intro e k target fuel source checked expanded
-  obtain ⟨T,readT,call⟩ := slot head (h.history.slots _ mem).caseAt source checked expanded
+  obtain ⟨_,_,decl,_,_,call,before⟩ := expose path source checked expanded
+  have readT := core_slot head (h.history.slots _ mem).caseAt decl
   obtain ⟨c,cs,ctors,caseTy⟩ := d.shape
   rw [caseTy] at readT
   have empty := no_params readT
@@ -619,7 +640,8 @@ private theorem body {d lhs rhs}
   subst is
   obtain ⟨n,j,v,f,raw,src,subj,handlerTerm,handler,trace⟩ := eliminate call
   obtain ⟨_,_,_,con,reads,ok,sim⟩ := selected pick src subj raw
-  obtain ⟨start,readStart,args⟩ := slot head ((h.history.slots _ mem).ctorAt hit) reads ok con
+  obtain ⟨_,_,ctor,_,_,args,after⟩ := expose (HeadPath.plain _ _) reads ok con
+  have readStart := core_slot head ((h.history.slots _ mem).ctorAt hit) ctor
   have atArm : (c::cs)[i]? = some ty := by
     rw [← ctors,List.getElem?_map,hit]
     rfl
@@ -635,22 +657,24 @@ private theorem body {d lhs rhs}
   rw [Eliminators.commute] at runs
   have size : d.ctors.length = (c::cs).length := by rw [← ctors,List.length_map]
   simp only [size,Eliminators.arguments,Eliminators.simple_children,List.map_nil,List.append_nil]
-  exact ⟨z,fromGraph,good,Simulates.trans (Simulates.of_eq trace.symm)
-    (Simulates.trans (sim.after _) (Simulates.of_eq runs))⟩
+  refine ⟨z,fromGraph,good,before.trans ?_⟩
+  exact Simulates.trans (Simulates.of_eq trace.symm)
+    (Simulates.trans (Simulates.after (sim.trans after) _) (Simulates.of_eq runs))
 
-private theorem lift_step {d e k target fuel n t u fs}
+private theorem lift_step {d e k target fuel n raw t u fs}
     (head : core h = some s)
     (mem : d ∈ h.data)
     (source : CheckEvents.Reads (g.statement s) F.raw k e)
     (checked : check F.terms target e = true)
-    (expanded : g.expand fuel k = some (closeLams n (Demand.plug fs t)))
+    (expanded : g.expand fuel k = some (closeLams n raw))
+    (path : Demand.Path raw fs t)
     (done : CaseVisit d.fire t u) :
     ∃ out, At s g F.raw (closeLams n (Demand.plug fs u)) out ∧ check F.terms target out = true ∧
       Simulates (flow F.grades target e) (flow F.grades target out) := by
   induction n generalizing k e target fuel F with
   | zero =>
     have hit := CaseVisit.occurs (s:=d.family) (m:=.simple) (slot:=d.caseSlot) done [] 0
-    exact Moves.through (body head mem done) hit fs source checked expanded
+    exact Moves.through (body head mem done) hit path source checked expanded
   | succ n ih =>
     cases fuel with
     | zero => contradiction
@@ -673,13 +697,14 @@ private theorem lift_step {d e k target fuel n t u fs}
 
 -- The same residual works for every initial budget, even when the
 -- method and its operands use different local linear variables.
-theorem preserve_under {d e n t u fs}
+theorem preserve_under {d e n raw t u fs}
     (head : core h = some s)
     (mem : d ∈ h.data)
     (source : CheckEvents.Reads (g.statement s) [] g.root e)
     (ok : Quantitative.verify s.globals (List.replicate s.globals.length .many)
       s.target.ty e [] = some [])
-    (expanded : g.expand 256 g.root = some (closeLams n (Demand.plug fs t)))
+    (expanded : g.expand 256 g.root = some (closeLams n raw))
+    (path : Demand.Path raw fs t)
     (done : CaseVisit d.fire t u) :
     ∃ out, Represents s g (closeLams n (Demand.plug fs u)) out ∧ Quantitative.verify s.globals
       (List.replicate s.globals.length .many) s.target.ty out [] = some [] ∧
@@ -690,7 +715,7 @@ theorem preserve_under {d e n t u fs}
   case isFalse => contradiction
   rename_i checked
   obtain ⟨out,rep,typed,used⟩ := lift_step (F:=Frame.start s) head mem source
-    checked.2.2 expanded done
+    checked.2.2 expanded path done
   have used := used.run_eq ok
   exact ⟨out,rep,if_pos ⟨checked.1,checked.2.1,typed⟩ |>.trans
     ((congrFun used []).trans ok),used⟩

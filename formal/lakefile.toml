@@ -105,6 +105,8 @@ roots = [
   "CaseFlow",
   "CaseDemand",
   "Selection",
+  "DemandPath",
+  "DemandCursor",
   "CasePrefix",
   "CaseHead",
   "IndexPositive",
