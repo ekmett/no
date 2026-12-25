@@ -15,7 +15,7 @@ def values (r : Row) (x : Int) : Array Int := r.map (eval · x)
 
 def constant (z : Int) : Poly := ⟨0,0,z⟩
 private def plus (p q : Poly) : Poly := ⟨p.x+q.x,p.y+q.y,p.bias+q.bias⟩
-private def minus (p q : Poly) : Poly := ⟨p.x-q.x,p.y-q.y,p.bias-q.bias⟩
+def minus (p q : Poly) : Poly := ⟨p.x-q.x,p.y-q.y,p.bias-q.bias⟩
 
 -- Reject a product if a cubic or quartic term remains. Large
 -- coefficients change the arithmetic cost, never the number of rows.
@@ -30,7 +30,7 @@ private theorem eval_plus (p q x) : eval (plus p q) x = eval p x + eval q x := b
   simp only [eval,plus,QuadraticBounds.term]
   grind
 
-private theorem eval_minus (p q x) : eval (minus p q) x = eval p x - eval q x := by
+theorem eval_minus (p q x) : eval (minus p q) x = eval p x - eval q x := by
   simp only [eval,minus,QuadraticBounds.term]
   grind
 
@@ -70,16 +70,28 @@ private theorem lower_ok {r e p} (ok : lower r e = some p) (x) :
     | mul => exact eval_times done x
     | sub => cases done; exact eval_minus p q x
 
--- An affine disequality can remove a single root. Confirm the
--- proposed point against the two original expressions, so truncating
--- a nonintegral quotient cannot exclude a satisfying assignment.
-private def forbidden (r : Row) (t : Atom) : Option Int := do
-  guard (!t.less && !t.negated)
+def residual (r : Row) (t : Atom) : Option Poly := do
   let p ← lower r t.left
   let q ← lower r t.right
-  guard (p.y = q.y ∧ p.x ≠ q.x)
-  let x := (q.bias-p.bias)/(p.x-q.x)
-  guard (eval p x = eval q x)
+  return minus p q
+
+theorem holds_iff {r t p} (found : residual r t = some p) (x) :
+    t.holds (values r x) ↔
+      ((if t.less then eval p x < 0 else eval p x ≠ 0) ↔ t.negated = false) := by
+  simp [residual,Option.bind_eq_some_iff] at found
+  obtain ⟨_,left,_,right,rfl⟩ := found
+  rw [Atom.holds,eval_minus,lower_ok left,lower_ok right]
+  cases t.less <;> simp <;> omega
+
+-- An affine disequality can remove a single root. Confirm the
+-- proposed point against the residual, so a nonintegral quotient
+-- cannot exclude a satisfying assignment.
+private def forbidden (r : Row) (t : Atom) : Option Int := do
+  guard (!t.less && !t.negated)
+  let p ← residual r t
+  guard (p.y = 0 ∧ p.x ≠ 0)
+  let x := -p.bias/p.x
+  guard (eval p x = 0)
   return x
 
 def exclusions (q : Query) (r : Row) := q.atoms.toList.filterMap (forbidden r)
@@ -89,10 +101,20 @@ theorem exclusions_ok {q r x} (ok : Statement q (values r x)) :
   intro mem
   obtain ⟨t,atom,found⟩ := List.mem_filterMap.mp mem
   simp [forbidden,guard,Option.bind_eq_some_iff] at found
-  obtain ⟨⟨less,neg⟩,p,left,h,right,_,equal,rfl⟩ := found
-  have valid := ok.2.2 t (Array.mem_toList_iff.mp atom)
-  rw [lower_ok left,lower_ok right] at equal
-  simp [Atom.holds,less,neg,equal] at valid
+  obtain ⟨⟨less,neg⟩,p,ready,_,zero,rfl⟩ := found
+  have valid := (holds_iff ready _).mp (ok.2.2 t (Array.mem_toList_iff.mp atom))
+  simp [less,neg,zero] at valid
+
+theorem excluded {q : Query} {t r p x} (member : t ∈ q.atoms)
+    (ne : t.less = false) (direct : t.negated = false)
+    (found : residual r t = some p) (flat : p.y = 0)
+    (vary : p.x ≠ 0) (root : eval p x = 0) : x ∈ exclusions q r := by
+  have eq : -p.bias = p.x*x := by
+    simp [eval,QuadraticBounds.term,flat] at root
+    omega
+  have div : -p.bias/p.x = x := by rw [eq,Int.mul_ediv_cancel_left _ vary]
+  exact List.mem_filterMap.mpr ⟨t,Array.mem_toList_iff.mpr member,by
+    simp [forbidden,guard,found,flat,vary,ne,direct,div,root]⟩
 
 private def equal (s : Span) (p q : Poly) := check s (minus p q) false true
 
@@ -103,20 +125,13 @@ private theorem equal_ok {s p q x} (ok : equal s p q = true) (live : s.has x) :
   omega
 
 private def guardHolds (s : Span) (r : Row) (t : Atom) : Bool :=
-  match lower r t.left,lower r t.right with
-  | some p,some q => check s (minus p q) t.less t.negated
-  | _,_ => false
+  (residual r t).any fun p => check s p t.less t.negated
 
 private theorem guard_ok {s r t x} (ok : guardHolds s r t = true) (live : s.has x) :
     t.holds (values r x) := by
-  unfold guardHolds at ok
-  split at ok
-  · next p q l h =>
-    have := check_ok ok live
-    rw [eval_minus,lower_ok l,lower_ok h] at this
-    unfold Atom.holds
-    split <;> split at this <;> grind
-  · contradiction
+  simp [guardHolds,Option.any_eq_true] at ok
+  obtain ⟨_,found,valid⟩ := ok
+  exact (holds_iff found _).mpr (check_ok valid live)
 
 private def bound (s : Span) (r : Row) (a : Arg) (p : Poly) : Bool :=
   (!a.natural || check s p true true) &&
@@ -240,6 +255,8 @@ theorem through_affine {s left right r} (ok : through s left right = some r) :
     obtain ⟨_,rfl⟩ := head
     rfl
 
+#print axioms holds_iff
+#print axioms excluded
 #print axioms exclusions_ok
 #print axioms through_affine
 #print axioms validates_ok

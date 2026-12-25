@@ -1,5 +1,5 @@
 import Rectangle
-import RunEnvelope
+import AffineEndpoints
 
 /- One affine class, in original source coordinates. The arithmetic
    proof includes the private fields. The first varying public field
@@ -92,15 +92,26 @@ private theorem retained {g : AnswerSupport.Group} {q r x}
   obtain ⟨t,fragment,live⟩ := (mem_values ..).mp keep
   exact (RankedRuns.mem ..).mpr ⟨t,List.mem_flatMap.mpr ⟨s,member,fragment⟩,live⟩
 
+private theorem cleared (g : AnswerSupport.Group) (q : Query) (r : Row) :
+    ∀ x ∈ RankedRuns.values (surviving g q r), x ∉ exclusions q r := by
+  intro x mem
+  obtain ⟨t,fragment,live⟩ := (RankedRuns.mem ..).mp mem
+  obtain ⟨s,_,part⟩ := List.mem_flatMap.mp fragment
+  exact ((Rectangle.remaining_mem (exclusions q r) s x).mp
+    ((mem_values ..).mpr ⟨t,part,live⟩)).2
+
 def compile (a : Alternative) : Option Line := do
   let args := a.query.args.toList
   guard (a.mask.length = args.length)
   let g ← AnswerSupport.enclose a.query (free args)
-  let fs ← restore args (g.anchor :: g.members)
-  let rev ← direction (AnswerSupport.select a.mask fs)
-  let runs := surviving g a.query fs.toArray
-  guard (runs.all fun s => validates s a.query fs.toArray)
-  return ⟨runs,fs.toArray,rev⟩
+  match h : restore args (g.anchor :: g.members) with
+  | none => failure
+  | some fs =>
+    let rev ← direction (AnswerSupport.select a.mask fs)
+    let runs := surviving g a.query fs.toArray
+    guard (AffineEndpoints.reduced a.query fs.toArray runs
+      (by simpa using affine h) (cleared g a.query fs.toArray))
+    return ⟨runs,fs.toArray,rev⟩
 
 structure Exact (a : Alternative) (p : Line) : Prop where
   normal : Normal p.runs
@@ -110,10 +121,16 @@ structure Exact (a : Alternative) (p : Line) : Prop where
     ∃ x ∈ RankedRuns.values p.runs, SpanRows.values p.fields x = vs
 
 theorem compiled {a p} (ok : compile a = some p) : Exact a p := by
-  simp only [compile,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
-    Option.some.injEq] at ok
-  obtain ⟨_,_,g,enclosed,fs,restoredFields,rev,way,_,pass,rfl⟩ := ok
-  simp [guard,List.all_eq_true] at pass
+  simp only [compile,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def] at ok
+  obtain ⟨_,_,g,enclosed,ok⟩ := ok
+  split at ok
+  · contradiction
+  rename_i fs restoredFields
+  simp only [Option.bind_eq_some_iff,Option.some.injEq] at ok
+  obtain ⟨rev,way,_,pass,rfl⟩ := ok
+  simp [guard] at pass
+  have normalized : Normal (surviving g a.query fs.toArray) := normal _
+  rw [AffineEndpoints.reduced_eq normalized] at pass
   refine ⟨normal _,by simpa using affine restoredFields,?_,?_⟩
   · simpa using way
   intro vs
@@ -132,8 +149,7 @@ theorem compiled {a p} (ok : compile a = some p) : Exact a p := by
       simpa [SpanRows.values] using plain.symm
     exact ⟨x,retained found (by rw [same]; exact stmt),same⟩
   · rintro ⟨x,known,rfl⟩
-    obtain ⟨s,mem,inside⟩ := (mem_values ..).mp known
-    exact validates_ok (pass _ mem) inside
+    exact AffineEndpoints.validate_ok (normal _) pass x known
 
 private theorem compare {ps : List Poly} {rev x y}
     (linear : ∀ f ∈ ps, f.y = 0) (order : direction ps = some rev)

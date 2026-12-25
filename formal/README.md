@@ -2078,7 +2078,7 @@ sign pattern can occur strictly inside the interval. A fixed shape
 with a base charge and nonnegative widening costs satisfies the
 assumption by `additive`.
 
-Failed preparation means ordinary traversal before drawing. Preparation
+The Lean model characterizes successful preparation. Preparation
 requires the direct certificate, a nonempty count within the rank
 limit and successful checks strictly below the replay budget. It
 excludes `%inputs` because each serialized digit incurs an extra tick.
@@ -2142,8 +2142,23 @@ The first varying visible field determines the order. For
 reads the roots in the opposite direction to displaying `(7,x)`.
 The check also excludes `x = 0` and `y = 2`. Both masks retain nine
 keys, and selection agrees at every rank with the sorted independent
-census. The proof includes
-both directions between legal roots and satisfying source assignments.
+census. The proof includes both directions between legal roots and
+satisfying source assignments.
+
+[AffineEndpoints.lean](AffineEndpoints.lean) checks a row whose argument
+formulas and guard differences are affine. On any normalized collection
+of legal runs, checking the first and last surviving assignments and
+excluding each forbidden disequality root is equivalent to checking all
+assignments. This covers natural ranges, pins and repeated fields too.
+The compiler proves that its run splitter removed every such root, so
+it only needs the two endpoint checks. If any residual is nonlinear,
+the original [whole-span checks](SpanRows.lean) still apply to each run.
+
+The [Rust path](../src/solver/line.rs) admits a narrower additive
+fragment. It tests both surviving extrema against the original goals
+and checks forbidden-root absence in the projected runs. Insufficient
+arithmetic coverage leaves the ordinary walk available. A failed LF
+check or typed-key mismatch during these probes aborts before a draw.
 
 The first-answer law checks both legal endpoints, one witness per
 reachable sign profile and the selected row. It assumes eligibility,
@@ -2653,6 +2668,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ReplayTrace.joined, subtrace and first_rank](ReplayTrace.lean) | Scoped literal replay preserves ordered tick sites under widening. Exact reader correspondence implies sign-monotone charges. | [Measured LF phases](../tests/bench/answer_trace.rs) |
 | [No.RunEnvelope.earliest, representative and replay](RunEnvelope.lean) | Legal-rank search covers every reachable sign pattern for a fixed affine row across gaps. | [Opposing signs](../tests/bench/answer_trace.rs) |
 | [No.AffineLine.compiled, canonical, census and first_rank](AffineLine.lean) | A single affine class uses the first varying visible slope to restore sorted ranks while retaining hidden arguments for replay. | [One affine class](#one-affine-class-in-source-order) |
+| [No.AffineEndpoints.check_iff and reduced_eq](AffineEndpoints.lean) | Affine bounds and equalities need only the two extrema. Disequalities additionally require their forbidden roots to be absent. | [Single affine class](../RELATIONS.md#a-single-affine-class) |
 | [No.Rectangle.compile_ok, source_witness and census_rank](Rectangle.lean) | Each independent public tuple has its numerical census rank and a private completion whenever every private field is inhabited. | [Independent fields](#ranking-independent-scalar-fields) |
 | [No.AnswerOrder.prefix_count, source and visible_next](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/field.rs) |

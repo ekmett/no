@@ -49,7 +49,7 @@ def index (rs : List Span) (cut : Option Int) :=
 
 def first (rs : List Span) (cut : Option Int) := select rs (index rs cut)
 
-private theorem sorted_at {rs : List Span} (normal : Normal rs)
+theorem sorted_at {rs : List Span} (normal : Normal rs)
     {i j : Nat} (lt : j < (values rs).length) (le : i ≤ j) :
     (values rs)[i] ≤ (values rs)[j] := by
   rcases Nat.eq_or_lt_of_le le with rfl | earlier
