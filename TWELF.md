@@ -588,8 +588,9 @@ input arities and measured positions can differ.
 output schema and constructor choices in the shared symbol table.
 There are two ways to establish that recursive requests are legal.
 
-* [Inherited inputs](#inherited-recursive-inputs) use identical input
-  axes, arity and recursive fields across the group.
+* [Inherited inputs](#inherited-recursive-inputs) take each callee
+  argument from a direct field of a caller input. Argument positions
+  can differ between the two families.
 * [Constructor trees](#recursive-inputs-from-earlier-answers) allow
   different input arities. All members use the same free, unindexed
   sort for every argument and answer. The callee determines the number
@@ -623,6 +624,15 @@ formal/.lake/build/bin/no-lean --schedule "$d/zip" --recursive
 target/release/no --proof examples/tree-zip.no > "$d/proof"
 target/release/no-check --verify-proof "$d/proof" examples/tree-zip.no
 ```
+
+In [paired-parity.no](examples/paired-parity.no), `left` consumes a
+length-indexed path and a clock, while `right` takes them in reverse
+order. A step passes both children to the other relation, which returns
+a third sort, `side`. The path child has the shorter length index. The
+clock child may start with any clock constructor, even `pause`, which
+never starts a recursive call itself. The checker therefore matches
+all possible constructors, including the grades and indexed domains
+of their direct fields, across the two lexical namespaces.
 
 The projected input constructors carry their recursive fields, their
 types and their grades. The checker matches the parent constructor,

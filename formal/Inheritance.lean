@@ -169,18 +169,80 @@ theorem localFollows {d} (valid : CoverageAt d p) (ok : shapes p = true)
 
 def part (xs : Row) (pattern : P) := act (assignment xs) pattern
 
+-- Constructor fields live in each member's lexical namespace. Compare
+-- in binder order so unrelated fields and the order of exported lines
+-- cannot change the correspondence.
+private def children (p : Plan) (q : Choice) :=
+  (p.fields.filter (direct p q)).mergeSort fun x y => x.level ≤ y.level
+
+private def domains (fs : List Field) : Row :=
+  fs.flatMap fun f => [P.var f.level,f.domain]
+
+private def fitsChoice (p : Plan) (q : Choice) (dst : Plan) (other : Choice) :=
+  let src := children p q
+  let next := children dst other
+  decide (src.map Field.grade = next.map Field.grade) &&
+    matchesRow (q.1 :: q.2 :: domains src) (other.1 :: other.2 :: domains next)
+
+def carries (p : Plan) (a : Axis) (dst : Plan) (b : Axis) :=
+  a.choices.all fun q =>
+    (b.choices.find? fun other => head other.1 == head q.1).any (fitsChoice p q dst)
+
+-- Each pair is the variable for one recursive field and its full
+-- indexed domain. Both columns must be equal under the very same
+-- substitutions used for the constructors above them.
+private theorem aligned {src dst : List Field} {t : Sub} {R : P → P → Prop}
+    (same : request t (domains dst) = request s (domains src))
+    (given : ∀ f ∈ src, R (s f.level) (act s f.domain)) :
+    ∀ f ∈ dst, R (t f.level) (act t f.domain) := by
+  induction dst generalizing src with
+  | nil => simp
+  | cons f fs ih =>
+    cases src with
+    | nil => simp [request,domains] at same
+    | cons g gs =>
+      simp only [request,domains,List.flatMap_cons,List.cons_append,List.nil_append,
+        List.map_cons,List.cons.injEq,act] at same
+      obtain ⟨first,domain,rest⟩ := same
+      obtain ⟨here,later⟩ := List.forall_mem_cons.mp given
+      exact List.forall_mem_cons.mpr ⟨by rw [first,domain]; exact here,ih rest later⟩
+
+theorem carry {dst : Plan} {b : Axis} {x ty : P}
+    (compatible : carries p a dst b = true) (tree : Canonical p a x ty) :
+    Canonical dst b x ty := by
+  induction tree with
+  | hyp h => contradiction
+  | @node q u hq _ ih =>
+    have hit := List.all_eq_true.mp compatible _ hq
+    rw [Option.any_eq_true] at hit
+    obtain ⟨other,found,check⟩ := hit
+    obtain ⟨t,eq⟩ := instanceOf (Bool.and_eq_true_iff.mp check).2 u
+    simp only [List.map_cons,List.cons.injEq] at eq
+    obtain ⟨term,ty,fields⟩ := eq
+    rw [←term,←ty]
+    refine .node (List.mem_of_find?_eq_some found) ?_
+    intro f hf directField
+    have child (g) (hg : g ∈ children p q) := by
+      obtain ⟨mem,direct⟩ := List.mem_filter.mp (List.mem_mergeSort.mp hg)
+      exact ih g mem direct
+    exact aligned fields child f (List.mem_mergeSort.mpr (List.mem_filter.mpr ⟨hf,directField⟩))
+
 -- Check the parent and child with a *single* assignment to the fields
 -- of the selected input constructor. Equal proof heads alone do not fix
 -- their indices.
-def fits (a : Axis) (r : Clause) (c : Call) (q : Choice) (f : Field) : Bool :=
+private def fitChild (a b : Axis) (r : Clause) (c : Call) (q : Choice) (f : Field) : Bool :=
   validate ⟨[part r.inputs a.input,part r.inputs a.domain,
-    part c.inputs a.input,part c.inputs a.domain],[],
+    part c.inputs b.input,part c.inputs b.domain],[],
     [[q.1,q.2,.var f.level,f.domain]]⟩
 
-def inherited (p : Plan) (r : Clause) (c : Call) (a : Axis) : Bool :=
+def fits (a : Axis) := fitChild a a
+
+private def childAt (p : Plan) (r : Clause) (c : Call) (a b : Axis) : Bool :=
   let parent := head (part r.inputs a.input)
   a.choices.any fun q => head q.1 == parent &&
-    p.fields.any fun f => direct p q f && fits a r c q f
+    p.fields.any fun f => direct p q f && fitChild a b r c q f
+
+def inherited (p : Plan) (r : Clause) (c : Call) (a : Axis) := childAt p r c a a
 
 private theorem through {term : P} (s : Sub) (n : ∀ i ∈ vars term, i < xs.length) :
     act s (part xs term) = part (request s xs) term := by
@@ -191,30 +253,57 @@ private theorem through {term : P} (s : Sub) (n : ∀ i ∈ vars term, i < xs.le
   have := n i hi
   simp [assignment,request,this]
 
-theorem inherited_input (ok : shapes p = true) (ha : a ∈ p.axes)
-    (valid : inherited p r c a = true)
-    (len : c.inputs.length = p.inputs.length)
-    (parent : Input p (request s r.inputs)) :
-    Canonical p a (part (request s c.inputs) a.input) (part (request s c.inputs) a.domain) := by
+private theorem inheritedFrom {dst : Plan} {b : Axis}
+    (ok : shapes p = true) (other : shapes dst = true)
+    (ha : a ∈ p.axes) (hb : b ∈ dst.axes) (valid : childAt p r c a b = true)
+    (len : c.inputs.length = dst.inputs.length) (parent : Input p (request s r.inputs)) :
+    Canonical p a (part (request s c.inputs) b.input) (part (request s c.inputs) b.domain) := by
   obtain ⟨q,hq,field⟩ := List.any_eq_true.mp valid
   obtain ⟨f,hf,pair⟩ := List.any_eq_true.mp (Bool.and_eq_true_iff.mp field).2
   obtain ⟨scope,test⟩ := Bool.and_eq_true_iff.mp pair
   obtain ⟨row,mem,u,matched⟩ := all_cases (s:=s) test .nil (by simp [Satisfies])
   obtain rfl := List.mem_singleton.mp mem
-  have bound := (shape_facts ok ha).1
   have root : r.inputs.length = p.inputs.length := by simpa [request] using parent.1
-  have left {ys : Row} (l : ys.length = p.inputs.length) :=
-    through (term:=a.input) (xs:=ys) s (fun i hi => l.symm ▸ bound i (List.mem_append_left _ hi))
-  have right {ys : Row} (l : ys.length = p.inputs.length) :=
-    through (term:=a.domain) (xs:=ys) s (fun i hi => l.symm ▸ bound i (List.mem_append_right _ hi))
+  have left {a : Axis} {p : Plan} {ys : Row} (shape : shapes p = true) (mem : a ∈ p.axes)
+      (l : ys.length = p.inputs.length) :=
+    through (term:=a.input) (xs:=ys) s
+      (fun i hi => l.symm ▸ (shape_facts shape mem).1 i (List.mem_append_left _ hi))
+  have right {a : Axis} {p : Plan} {ys : Row} (shape : shapes p = true) (mem : a ∈ p.axes)
+      (l : ys.length = p.inputs.length) :=
+    through (term:=a.domain) (xs:=ys) s
+      (fun i hi => l.symm ▸ (shape_facts shape mem).1 i (List.mem_append_right _ hi))
   simp only [List.map_cons,List.map_nil,List.cons.injEq,act,and_true,
-    left root,right root,left len,right len] at matched
+    left ok ha root,right ok ha root,left other hb len,right other hb len] at matched
   have tree : Canonical p a (part (request s r.inputs) a.input) (part (request s r.inputs) a.domain) :=
     parent.2.2 a ha
   obtain ⟨term,ty,child,target⟩ := matched
   rw [←term,←ty] at tree
   rw [←child,←target]
   exact project ok ha hq hf scope tree
+
+theorem inherited_input (ok : shapes p = true) (ha : a ∈ p.axes)
+    (valid : inherited p r c a = true)
+    (len : c.inputs.length = p.inputs.length)
+    (parent : Input p (request s r.inputs)) :
+    Canonical p a (part (request s c.inputs) a.input) (part (request s c.inputs) a.domain) := by
+  exact inheritedFrom ok ok ha ha valid len parent
+
+-- For each requested axis, find a parent axis whose constructor offers
+-- that field, at the exact child indices. A call may reorder its axes.
+def directRequest (p dst : Plan) (r : Clause) (c : Call) : Bool :=
+  dst.axes.all fun b => p.axes.any fun a =>
+    head a.domain == head b.domain && childAt p r c a b && carries p a dst b
+
+theorem direct_input {dst : Plan} (ok : shapes p = true) (other : shapes dst = true)
+    (valid : directRequest p dst r c = true)
+    (len : c.inputs.length = dst.inputs.length) (parent : Input p (request s r.inputs))
+    (ground : ∀ x ∈ request s c.inputs, Closed x) : Input dst (request s c.inputs) := by
+  refine ⟨by simpa [request] using len,ground,?_⟩
+  intro b hb
+  have someAxis := List.all_eq_true.mp valid b hb
+  obtain ⟨a,ha,matchAt⟩ := List.any_eq_true.mp someAxis
+  obtain ⟨child,shape⟩ := Bool.and_eq_true_iff.mp matchAt
+  exact carry shape (inheritedFrom ok other ha hb (Bool.and_eq_true_iff.mp child).2 len parent)
 
 def directCalls (p : Plan) (r : Clause) :=
   r.calls.all fun c => c.inputs.length == p.inputs.length && p.axes.all (inherited p r c)
@@ -324,15 +413,12 @@ theorem Reentry.complete {good} (law : Reentry p good)
 
 -- Inheritance needs no property of the answer. Each recursive input is
 -- already present in the parent at the requested indices.
-theorem inherited_reentry {d : Callees} (closed : closedRequests p = true)
-    (move : ∀ c m, d.resolve c = some m → ∀ xs, Input p xs → Input (d.plan m) xs) :
-    shapes p = true ∧ Reentry p (fun _ => True) d := by
+theorem inherited_reentry (closed : closedRequests p = true) :
+    shapes p = true ∧ Reentry p (fun _ => True) := by
   simp only [closedRequests,directCalls,Bool.and_eq_true,List.all_eq_true] at closed
   obtain ⟨⟨_,shape⟩,direct⟩ := closed
   refine ⟨shape,fun _ _ _ _ => trivial,?_,fun _ _ _ _ _ => trivial,fun _ _ => trivial⟩
-  intro r c s hr hc parent m found _ ground _
-  apply move c m found
-  have length := beq_iff_eq.mp (direct r hr c hc).1
+  intro r c s hr hc parent _ _ length ground _
   refine ⟨by simpa [request] using length,ground,?_⟩
   intro a ha
   exact inherited_input shape ha ((direct r hr c hc).2 a ha) length parent
@@ -340,7 +426,7 @@ theorem inherited_reentry {d : Callees} (closed : closedRequests p = true)
 theorem inherited_complete (valid : covers p = true) (closed : closedRequests p = true)
     (wf : WellFounded (Calls p)) (given : Input p xs) :
     ∃ y : Result p xs, Derives p xs y.val := by
-  obtain ⟨shape,law⟩ := inherited_reentry (d := .single p) closed (fun _ _ _ _ input => input)
+  obtain ⟨shape,law⟩ := inherited_reentry closed
   obtain ⟨y,proof,_⟩ := law.complete valid shape wf given
   exact ⟨y,proof⟩
 
@@ -357,6 +443,8 @@ theorem checked_recursive {text : String} (localOk : checkText text = some p)
   exact complete (Bool.and_eq_true_iff.mpr ⟨localOk.2,closed⟩) given
 
 #print axioms localFollows
+#print axioms carry
+#print axioms direct_input
 #print axioms inherited_input
 #print axioms Reentry.step
 #print axioms Reentry.complete

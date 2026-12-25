@@ -604,6 +604,35 @@ def group_schedules():
     """)
     group(source, "p", recursive=False)
 
+    # The two input sorts exchange positions across every call. The
+    # hidden length belongs to the path. Even a path of the correct
+    # sort and depth would be invalid at its parent's length.
+    paired = examples / "paired-parity.no"
+    routed = group(paired, "left")
+    group(paired, "right")
+    evidence.write_text(run(no, "--proof", paired))
+    expected = replace(paired.read_text(), "(tick (tick idle)) _.", "(tick (tick idle)) alice.")
+    source.write_text(replace(expected, "(tick (pause idle)) _.", "(tick (pause idle)) bob."))
+    run(checker, "--verify-proof", evidence, source)
+    symbols = routed.splitlines()[1].split()[1:]
+    more = "c" + str(symbols.index("more"))
+    pause = "c" + str(symbols.index("pause"))
+    call = next(s for s in routed.splitlines() if s.startswith("call ") and " right " in s)
+    _, slot, family, length, clock, path = call.split()
+    # A paused clock never heads a recursive call, but can be passed
+    # as the entire child of tick. Its field must transfer too.
+    left, right = routed.split("member right ")
+    field = next(s for s in right.splitlines() if s.startswith(f"choice @ {pause} ")).split()[3]
+    ungraded = replace(right, f"field {field[1:]} many", f"field {field[1:]} 1")
+    for bad in [
+        replace(routed, call, f"call {slot} {family} @ {more} {length} {clock} {path}"),
+        replace(routed, call, f"call {slot} {family} {length} {path} {path}"),
+        left + "member right " + ungraded,
+    ]:
+        validate(bad, mode="--termination")
+        validate(bad, mode="--recursive", reject=True)
+        run(checker, "--verify-schedule", "left", plan, paired, reject=True)
+
 
 def check_termination():
     example = examples / "ackermann.no"
