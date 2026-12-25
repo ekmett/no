@@ -36,6 +36,8 @@ impl State {
                 if self.proofs.is_empty() || !q.setup.is_empty() {
                     return None;
                 }
+                // Reserve only for applications in this derivation.
+                parts.reserve_applications(self.proofs.iter().map(|i| i.args.len()).sum());
                 let mut graph = Graph {
                     state: self,
                     index: &index,

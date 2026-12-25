@@ -1946,7 +1946,8 @@ pub struct Proposal<'a> {
     nodes: Vec<(Id, usize)>,
     // Share only exact syntax inside one answer. Each proposed edge
     // still pays its own tick and checks its own depth.
-    applications: HashMap<(Id, Id), Id>,
+    direct: Vec<Id>,
+    collisions: HashMap<(Id, Id), Id>,
     decide: Option<Id>,
 }
 
@@ -1956,8 +1957,22 @@ impl<'a> Proposal<'a> {
             kernel,
             query,
             nodes: Vec::new(),
-            applications: HashMap::new(),
+            direct: Vec::new(),
+            collisions: HashMap::new(),
             decide: None,
+        }
+    }
+
+    // A fixed direct table stores a single arena ID per slot. Resolve
+    // collisions in a separate map, even if no table was reserved.
+    pub fn reserve_applications(&mut self, count: usize) {
+        if !self.nodes.is_empty() || count == 0 {
+            return;
+        }
+        if let Some(size) = count.checked_next_power_of_two() {
+            if self.direct.try_reserve_exact(size).is_ok() {
+                self.direct.resize(size, KIND);
+            }
         }
     }
 
@@ -2000,10 +2015,22 @@ impl<'a> Proposal<'a> {
                 if depth > crate::lf::MAX_CHECK_DEPTH {
                     return None;
                 }
-                let node = *self
-                    .applications
-                    .entry((f, x))
-                    .or_insert_with(|| k.push(Node::App(f, x)));
+                // Mix consecutive addresses. A slot only identifies a
+                // candidate. Never evict it: two identical keys must
+                // always return the same node, even after collisions.
+                let hash = f.wrapping_mul(0x9e37_79b1) ^ x;
+                let slot = hash & self.direct.len().saturating_sub(1);
+                let node = match self.direct.get_mut(slot) {
+                    Some(id) if *id == KIND => {
+                        *id = k.push(Node::App(f, x));
+                        *id
+                    }
+                    Some(id) if k.node(*id) == Node::App(f, x) => *id,
+                    _ => *self
+                        .collisions
+                        .entry((f, x))
+                        .or_insert_with(|| k.push(Node::App(f, x))),
+                };
                 (node, depth)
             }
         };
@@ -2496,6 +2523,32 @@ mod tests {
             Parser::new("injected : void.")?.run(k, false)?;
             Ok("injected".into())
         });
+    }
+
+    #[test]
+    fn colliding_applications_keep_their_exact_children() -> Result<(), String> {
+        use Part::{App, Constant, Number};
+        let mut k = Kernel::new(10_000);
+        let mut parser = Parser::new("%query lt 0 1.")?;
+        parser.run(&mut k, false)?;
+        let q = &parser.program.queries[0];
+        for count in [0, 1, 32] {
+            let mut p = Proposal::new(&mut k, q);
+            p.reserve_applications(count);
+            let add = p.push(Constant("add")).unwrap();
+            let mul = p.push(Constant("mul")).unwrap();
+            let zero = p.push(Number(0)).unwrap();
+            let one = p.push(Number(1)).unwrap();
+            let pairs = [(add, zero), (add, one), (mul, zero)];
+            let ids = pairs.map(|(f, x)| p.push(App(f, x)).unwrap());
+            p.reserve_applications(64);
+            for (i, (f, x)) in pairs.into_iter().enumerate().rev() {
+                let again = p.push(App(f, x)).unwrap();
+                assert_eq!(p.nodes[again], p.nodes[ids[i]]);
+                assert!(p.kernel.node(p.nodes[again].0) == Node::App(p.nodes[f].0, p.nodes[x].0));
+            }
+        }
+        Ok(())
     }
 
     #[test]
