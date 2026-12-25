@@ -635,6 +635,73 @@ fn contexts(input: &mut String) -> Result<(), String> {
         case("outside", &stale, &shared)?
     );
 
+    // Retain both legal value blocks. The claim now returns dy at y
+    // but the continuation still takes d at x.
+    let other = sibling.replace(
+        " e e) (ofApp proofId d) d ->",
+        " ey ey) (ofApp proofId dy) dy ->",
+    );
+    let switched = shared
+        .replace("{id} {x} {x} {x}", "{id} {y} {y} {y}")
+        .replace(
+            "{e} {e} {proofId} {d} {(z dz => dz)} {d} {d}",
+            "{ey} {ey} {proofId} {dy} {(z dz => dz)} {dy} {dy}",
+        )
+        .replace("h h) d.", "hy hy) d.");
+    case("crossed", &other, &switched)?;
+
+    // Same source, subject, result type and erased evidence. The hidden
+    // argument type of the inner application distinguishes the proofs.
+    let ordinary = include_str!("../../examples/stlc.no")
+        .split_once("%synth typed")
+        .unwrap()
+        .0
+        .replace("%worlds () (eval", "%worlds (bind) (eval")
+        .replace("%covers pres +E +D -Result.", "");
+    let f = "(z => app (lam (f => x)) (lam (u => u)))";
+    let via = |a: &str| {
+        format!(
+            "(z dz => ofApp {{(lam (f => x))}} {{(arr {a} {a})}} {{base}} {{(lam (u => u))}}
+          (ofLam (f df => d)) (ofLam (u du => du)))"
+        )
+    };
+    let body = via("base");
+    let typing = |d: &str| format!("(ofLam {{base}} {{{f}}} {{base}} {d})");
+    let claim = typing(&body);
+    let nested = format!(
+        "{ordinary}
+        %synth under : pi (0 x : tm) (w d : of x base)
+          (1 k : pres (evLam {{{f}}}) {claim} {claim} ->
+                 of (lam {f}) (arr base base) -o of (lam {f}) (arr base base)).
+          of (lam {f}) (arr base base)."
+    );
+    let send = |out: &str| {
+        format!("under = x d k => k (presLam {{{f}}} {{base}} {{base}} {{{body}}}) {out}.")
+    };
+    let expected = case("same", &nested, &send(&claim))?;
+    let alternate = typing(&via("(arr base base)"));
+    assert_eq!(case("different", &nested, &send(&alternate))?, expected);
+
+    // Both definitions have the very same body. The unchanged address
+    // can be shared through k. Replaying another declaration cannot.
+    let literal = format!(
+        "{ordinary}
+        exactLit : of (lit 42) base = ofLit {{42}}.
+        aliasLit : of (lit 42) base = ofLit {{42}}.
+        %synth under : pi (0 x : tm) (w d : of x base)
+          (1 k : pres (evLit {{42}}) exactLit exactLit ->
+                 of (lit 42) base -o of (lit 42) base). of (lit 42) base."
+    );
+    let value = "under = x d k => k (presLit {42}) exactLit.";
+    assert_eq!(
+        case("same", &literal, value)?,
+        case(
+            "different",
+            &literal,
+            &value.replace("exactLit", "aliasLit")
+        )?
+    );
+
     // The step x -> y is inside a distinct binding for f. Its two
     // reusable facts separate the physical and semantic addresses.
     let directed = prefix(
@@ -664,6 +731,12 @@ fn contexts(input: &mut String) -> Result<(), String> {
              (presLam {(b => app f (app y b))} {base} {base} {(b db => ofApp df (ofApp dy db))}))
           (ofLam (b db => ofApp df (ofApp dy db))).";
     case("step", &directed, routed)?;
+    // The graph must use symbol positions recovered from this plan.
+    case(
+        "step",
+        &directed.replace("of", "typedBy"),
+        &routed.replace("of", "typedBy"),
+    )?;
     Ok(())
 }
 

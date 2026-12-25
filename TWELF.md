@@ -1386,6 +1386,33 @@ resource check of the input. It does not reconstruct these judgments
 from arbitrary LF terms. The LF checker verifies the source, the full
 continuation type and its body independently.
 
+### Matching the live typing derivation
+
+A continuation can receive two different proofs of exactly the same
+typing judgment. In ordinary STLC, consider the function
+`λz. (λf. x) (λu. u)` under `x : base`. The ignored argument can have
+type `base → base` or `(base → base) → (base → base)`. Either choice
+gives the whole function type `base → base`. Both proofs also have the
+same erasure. But `presLam` returns the particular typing supplied as
+its input. Theorem [same_erasure](formal/ContextEvidence.lean) exhibits
+this distinction in the canonical model.
+
+The [full comparison](tests/bench/schedule.rs) compiles both proofs at
+the same LF goal. The stronger check follows the sixth argument of
+`pres` in the type of `k` to the live argument in `k proof answer`.
+It checks the result subject and type under each intervening arrow, then
+checks the complete derivation under the additional binder for `k`.
+Only the original derivation passes.
+
+[ContextSyntax.lean](formal/ContextSyntax.lean) retains hidden arguments,
+keeps the actual graph addresses of global references and visits each
+use of a shared term at its own depth. The comparison supports variables,
+numerals, LF abstractions, applications and references to declarations.
+It uses syntactic equality after weakening, so a distinct alias for the
+same definition can also fail. This extra check validates the connection
+between the two positions in a supplied graph. Canonical preservation
+and ordinary LF verification keep their separate premises.
+
 ## Totality of a typed rule tree
 
 [Totality.lean](formal/Totality.lean) separates a missing branch, a

@@ -1,7 +1,7 @@
 import ScheduleDescent
 import OrderedContinuation
 import AmbientBudget
-import ContextGoal
+import ContextEvidence
 
 /- The differential checks run first against the whole frozen source.
    Rust compiles the requested certificates against the actual queries.
@@ -219,9 +219,16 @@ private def contextCase (tag text graph : String) : Bool := Id.run do
   let some p := checkText text | return false
   unless (No.Stlc.Hoas.Normalized.recognize p).isSome do return false
   let some x := No.Stlc.Hoas.Contextual.check text "under" graph | return tag == "outside"
+  let linked := No.Stlc.Hoas.Contextual.replay text "under" graph
+  if tag == "different" || tag == "crossed" then
+    let some focus := No.Stlc.Hoas.Contextual.locate text "under" graph | return false
+    let agrees := (No.Stlc.Hoas.Contextual.domains focus).isSome
+    return linked.isNone && agrees == (tag == "different")
+  unless linked.isSome do return false
   let targets := No.Stlc.Hoas.Contextual.targets x.path
   let address := No.Stlc.Hoas.Contextual.address x.path
   match tag, x.path with
+  | "same", [.bind .many .base] => return targets == [none]
   | "value", [.value .one .base] => return targets == [some 0] && [address 0,address 1] == [2,3]
   | "siblings", [.value .many .base,.value .one .base] =>
     return targets == [some 0,some 1] && (List.range 4).map address == [2,3,6,7]

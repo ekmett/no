@@ -77,6 +77,8 @@ roots = [
   "ContextRows",
   "ContextCursor",
   "ContextGoal",
+  "ContextSyntax",
+  "ContextEvidence",
   "Preservation",
   "Tracked",
   "GradedSubstitution",

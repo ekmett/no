@@ -65,7 +65,13 @@ structure Observed where
   grade : Grade
   path : Path
 
-def check (text name dag : String) : Option Observed := do
+structure Located where
+  seen : Observed
+  rows : Rows
+  ty : Nat
+  term : Nat
+
+def locate (text name dag : String) : Option Located := do
   let p ← Coverage.Schedule.checkText text
   let (roles,q) ← Normalized.recognize p
   let footer::rest := (← EventText.tableBody "NO-LF-1" dag 1048576).reverse | failure
@@ -75,8 +81,11 @@ def check (text name dag : String) : Option Observed := do
   guard (footer = s!"bind {name} {ty} {tm}")
   let g := rest.reverse
   let bs ← segments g (← gather g 256 ty [])
-  guard (accepted p roles bs && visit p g 0 ty tm (telescope p roles bs))
-  return ⟨p,roles,q,bs⟩
+  guard (accepted p roles bs)
+  let (claim,body) ← focus p g 0 ty tm (telescope p roles bs)
+  return ⟨⟨p,roles,q,bs⟩,g,claim,body⟩
+
+def check (text name dag : String) := (locate text name dag).map Located.seen
 
 structure Bound (text name dag : String) (x : Observed) : Prop where
   plan : Coverage.Schedule.checkText text = some x.plan
@@ -86,9 +95,13 @@ structure Bound (text name dag : String) (x : Observed) : Prop where
     some (g ++ [s!"bind {name} {ty} {tm}"]) ∧
     Cursor x.plan g 0 ty tm (telescope x.plan x.roles x.path)
 
-theorem checked {text name dag x} (hit : check text name dag = some x) :
-    Bound text name dag x := by
-  unfold check at hit
+theorem located {text name dag z} (hit : locate text name dag = some z) :
+    Bound text name dag z.seen ∧ ∃ ty tm : Nat,
+      EventText.tableBody "NO-LF-1" dag 1048576 =
+        some (z.rows ++ [s!"bind {name} {ty} {tm}"]) ∧
+      focus z.seen.plan z.rows 0 ty tm (telescope z.seen.plan z.seen.roles z.seen.path) =
+        some (z.ty,z.term) := by
+  unfold locate at hit
   obtain ⟨p,ok,hit⟩ := Option.bind_eq_some_iff.mp hit
   obtain ⟨⟨roles,q⟩,model,hit⟩ := Option.bind_eq_some_iff.mp hit
   obtain ⟨lines,read,hit⟩ := Option.bind_eq_some_iff.mp hit
@@ -96,9 +109,17 @@ theorem checked {text name dag x} (hit : check text name dag = some x) :
   next footer rest rows =>
     split at hit <;> try contradiction
     simp [guard,Option.bind_eq_some_iff] at hit
-    obtain ⟨ty,_,tm,_,row,_,_,bs,_,⟨scopedOk,seen⟩,rfl⟩ := hit
-    refine ⟨ok,model,scopedOk,rest.reverse,ty,tm,?_,visited seen⟩
-    rw [read,← List.reverse_reverse lines,rows,row]; simp
+    obtain ⟨ty,_,tm,_,row,_,_,bs,_,scopedOk,a,b,seen,rfl⟩ := hit
+    have body : EventText.tableBody "NO-LF-1" dag 1048576 =
+        some (rest.reverse ++ [s!"bind {name} {ty} {tm}"]) := by
+      rw [read,← List.reverse_reverse lines,rows,row]; simp
+    exact ⟨⟨ok,model,scopedOk,rest.reverse,ty,tm,body,
+      visited (Option.isSome_iff_exists.mpr ⟨_,seen⟩)⟩,ty,tm,body,seen⟩
+
+theorem checked {text name dag x} (hit : check text name dag = some x) :
+    Bound text name dag x := by
+  obtain ⟨_,atRow,rfl⟩ := Option.map_eq_some_iff.mp hit
+  exact (located atRow).1
 
 variable {text name dag : String} {x : Observed}
 

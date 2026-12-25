@@ -18,7 +18,7 @@ def children (g : Rows) (tag : String) (i : Nat) : Option (Nat × Nat) := do
   guard (j < i ∧ k < i ∧ row = s!"{tag} {j} {k}")
   return (j,k)
 
-private def lambdaBody (g : Rows) (i : Nat) : Option Nat := do
+def lambdaBody (g : Rows) (i : Nat) : Option Nat := do
   let row ← g[i]?
   let [_,body] := row.splitOn " " | failure
   let j ← EventText.number body
@@ -28,7 +28,7 @@ private def lambdaBody (g : Rows) (i : Nat) : Option Nat := do
 def Edge (g : Rows) (tag : String) (i j k : Nat) :=
   j < i ∧ k < i ∧ g[i]? = some s!"{tag} {j} {k}"
 
-private theorem edge {g tag i j k} (hit : children g tag i = some (j,k)) :
+theorem edge {g tag i j k} (hit : children g tag i = some (j,k)) :
     Edge g tag i j k := by
   unfold children at hit
   obtain ⟨row,pos,hit⟩ := Option.bind_eq_some_iff.mp hit
@@ -37,7 +37,7 @@ private theorem edge {g tag i j k} (hit : children g tag i = some (j,k)) :
   obtain ⟨_,_,_,_,⟨a,b,rfl⟩,rfl,rfl⟩ := hit
   exact ⟨a,b,pos⟩
 
-private theorem body {g i j} (hit : lambdaBody g i = some j) :
+theorem body {g i j} (hit : lambdaBody g i = some j) :
     j < i ∧ g[i]? = some s!"lam {j}" := by
   unfold lambdaBody at hit
   obtain ⟨row,pos,hit⟩ := Option.bind_eq_some_iff.mp hit
@@ -90,12 +90,20 @@ private theorem final {p g ty tm} (hit : (terminal p g ty tm).isSome) :
   exact ⟨⟨_,_,_,_,_,_,_,edge e,edge f,edge t,⟨_,Coverage.Schedule.Source.named_ok decl⟩,
     followed sp⟩,_,_,_,_,_,(body l).1,(body l).2,edge m,edge r,pos⟩
 
-def visit (p : Plan) (g : Rows) : Nat → Nat → Nat → List (Grade × P) → Bool
-  | _,ty,tm,[] => (terminal p g ty tm).isSome
-  | n,ty,tm,(q,d)::rest =>
-    (children g s!"pi {quantity q}" ty).any fun (a,b) =>
-      patternAt g p.names n d == some a &&
-      (lambdaBody g tm).any fun u => visit p g (n+1) b u rest
+-- Retain the two addresses reached by this exact binder path so an
+-- optional stronger check can compare the terms at the continuation.
+def focus (p : Plan) (g : Rows) :
+    Nat → Nat → Nat → List (Grade × P) → Option (Nat × Nat)
+  | _,ty,tm,[] => do
+    terminal p g ty tm
+    return (ty,tm)
+  | n,ty,tm,(q,d)::rest => do
+    let (a,b) ← children g s!"pi {quantity q}" ty
+    guard (patternAt g p.names n d = some a)
+    focus p g (n+1) b (← lambdaBody g tm) rest
+
+def visit (p : Plan) (g : Rows) (n ty tm : Nat) (ds : List (Grade × P)) :=
+  (focus p g n ty tm ds).isSome
 
 inductive Cursor (p : Plan) (g : Rows) : Nat → Nat → Nat → List (Grade × P) → Prop where
   | done : Terminal p g ty tm → Cursor p g n ty tm []
@@ -105,12 +113,16 @@ inductive Cursor (p : Plan) (g : Rows) : Nat → Nat → Nat → List (Grade × 
 
 theorem visited {p g n ty tm ds} (hit : visit p g n ty tm ds) :
     Cursor p g n ty tm ds := by
+  obtain ⟨pair,read⟩ := Option.isSome_iff_exists.mp hit
+  clear hit
   induction ds generalizing n ty tm with
-  | nil => exact .done (final hit)
-  | cons pair ds ih =>
-    cases pair
-    simp only [visit,Option.any_eq_true,Bool.and_eq_true,beq_iff_eq] at hit
-    obtain ⟨⟨a,b⟩,step,domain,u,lam,rest⟩ := hit
+  | nil =>
+    obtain ⟨_,terminalHit,_⟩ := Option.bind_eq_some_iff.mp read
+    exact .done (final (Option.isSome_iff_exists.mpr ⟨_,terminalHit⟩))
+  | cons field ds ih =>
+    cases field
+    simp [focus,guard,Option.bind_eq_some_iff] at read
+    obtain ⟨a,b,step,domain,u,lam,rest⟩ := read
     exact .field (edge step) (Coverage.Schedule.Source.pattern_ok domain)
       (body lam).1 (body lam).2 (ih rest)
 
