@@ -158,10 +158,15 @@ private def accepted (d : Checked) :=
   d.group.members.all fun q => q.world.isEmpty && shapes q.toPlan &&
     matchesInputs d.sig (d.family q.family).params q.toPlan
 
-def check (text : String) : Option Checked := do
+-- Reading the typed declarations does not by itself provide coverage,
+-- a closed world or permission to run the recursive interpreter.
+def declarationsAt (text : String) : Option Checked := do
   let g ← Ground.readSchedule text
   let (decls,_) ← splitSignature ((text.trim.splitOn "\n").drop 2)
-  let d ← attach g decls
+  attach g decls
+
+def check (text : String) : Option Checked := do
+  let d ← declarationsAt text
   guard (accepted d)
   return d
 
@@ -188,9 +193,10 @@ theorem projection {text d} (ok : check text = some d) :
     Ground.Parsed Ground.readSchedule text d.group ∧ Valid d ∧ ∀ q ∈ d.group.members,
       q.names = d.names ∧ q.output = (d.family q.family).result ∧ matchesOutput d.sig q.toPlan := by
   unfold check at ok
-  obtain ⟨g,read,rest⟩ := Option.bind_eq_some_iff.mp ok
-  obtain ⟨⟨_,_⟩,_,rest⟩ := Option.bind_eq_some_iff.mp rest
-  obtain ⟨_,linked,rest⟩ := Option.bind_eq_some_iff.mp rest
+  obtain ⟨_,table,rest⟩ := Option.bind_eq_some_iff.mp ok
+  unfold declarationsAt at table
+  obtain ⟨g,read,table⟩ := Option.bind_eq_some_iff.mp table
+  obtain ⟨⟨_,_⟩,_,linked⟩ := Option.bind_eq_some_iff.mp table
   simp [guard,Option.bind_eq_some_iff,accepted,List.all_eq_true] at rest
   obtain ⟨⟨covered,typed,profiles⟩,rfl⟩ := rest
   obtain ⟨rfl,bound⟩ := attached linked

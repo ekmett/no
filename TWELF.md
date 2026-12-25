@@ -802,6 +802,60 @@ every ambient budget. These are closed terms in the checked projection.
 The result does not establish resource transport across open worlds.
 Rust independently binds the plan to the source and checks the LF proof.
 
+### Live objects under repeated assumptions
+
+In [linear-mirror.no](examples/linear-mirror.no), `leaf` has a linear
+payload, `tag` has an erased label and a linear payload, and `shared`
+requires a reusable argument. Reversing the children exchanges their
+uses of two distinct linear assumptions. A second live read of the same
+assumption fails. Repeating it as an erased label costs nothing.
+
+A single-member schedule can retain its typed signature in a nonempty
+world of fixed blocks. Every block field must have a closed atomic sort
+and all the relevant declarations must be frozen. This includes a sort
+that occurs only in a block. To see a grade change on the ordinary CLI,
+run the following after building both binaries.
+
+```sh
+d=$(mktemp -d)
+p=examples/linear-mirror.no
+sed 's/^leaf : coin -o/leaf : coin ->/' "$p" > "$d/reusable.no"
+target/release/no --schedule mirror "$p" > "$d/one"
+target/release/no --schedule mirror "$d/reusable.no" > "$d/many"
+target/release/no-check --verify-schedule mirror "$d/one" "$p"
+diff -U 1 "$d/one" "$d/many" || test "$?" -eq 1
+# This comparison must fail.
+! target/release/no-check --verify-schedule mirror "$d/one" "$d/reusable.no"
+```
+
+Only the `leaf` binder changes from `1 visible` to `many visible`.
+Earlier plans without the table fail this comparison too. If a block
+sort remains unfrozen, the smaller projection is still available.
+Two sources with different nonrecursive payload grades can then have
+identical bytes. Verification of that projection gives no live-use
+claim.
+
+[ScheduleWorld.lean](formal/ScheduleWorld.lean) checks the table against
+the frozen graph and the block fields observed in the kernel. It admits
+whole blocks repeatedly, retaining the grade and position of each
+occurrence. [ScheduleBalance.lean](formal/ScheduleBalance.lean) compares
+the demand on each clause level on two sides. One side adds the input and
+all recursive results. The other adds the final result and all recursive
+inputs. Equal demands for recursive calls cancel, so balance survives
+substitution and recursion.
+
+[ScheduleUsage.lean](formal/ScheduleUsage.lean) connects this calculation
+to the live LF levels. An erased field contributes zero, a linear field
+one copy and a reusable field two copies. Two copies already fail for
+any captured linear slot. The law compares the input and answer as
+standalone live objects. For an existing single-input execution at the
+checked types, both fail or leave precisely the same residual levels,
+even if some were spent initially. The [full differential
+law](tests/bench/schedule.rs) exercises all three grades and rejects
+typed rules that lose or duplicate a sibling's payload. It establishes
+neither coverage of arbitrary local objects nor existence of an open
+execution. The recursive interpreter still requires empty worlds.
+
 ### Indexed answers as inputs
 
 In [lamp echo](examples/lamp-echo.no), `echoStep` calls `pulse x p y`

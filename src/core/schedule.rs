@@ -215,6 +215,27 @@ fn symbols(k: &Kernel, ids: HashMap<Id, usize>) -> Result<String, String> {
     Ok(labels.join(" "))
 }
 
+// A fixed first-order block can use the same table as the object
+// constructors. A local sort can be wholly absent from the rule heads.
+// Parameterized and higher-order worlds keep their original projection.
+fn open_signature(k: &Kernel, relation: Id, families: &BTreeSet<Id>) -> Option<BTreeSet<Id>> {
+    let blocks = k.schedule_blocks(relation, &[]).ok()?;
+    let mut roots = families.clone();
+    for (_, parameters, mut ty) in blocks {
+        if parameters != 0 {
+            return None;
+        }
+        while let Pi(_, domain, body, _) = k.node(ty) {
+            if !matches!(k.node(domain), Const) || k.constant_type(domain) != TYPE {
+                return None;
+            }
+            roots.insert(domain);
+            ty = body;
+        }
+    }
+    k.frozen_closure(&roots)
+}
+
 // A single global symbol table identifies shared constructors. Member
 // bodies keep disjoint lexical levels, including their output schemas.
 pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
@@ -251,10 +272,11 @@ pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
     // Reach the sorts of hidden indices and nonrecursive payloads even
     // when all visible axes have the same head. Open dependencies still
     // permit the ordinary coverage projection without a ground table.
-    let schemas = if outputs.keys().all(|&f| e.k.empty_world(f)) {
-        e.k.frozen_closure(&families)
+    let open = !e.k.empty_world(relation);
+    let schemas = if open {
+        open_signature(e.k, relation, &families)
     } else {
-        None
+        e.k.frozen_closure(&families)
     };
     let selected = schemas.as_ref().unwrap_or(&families);
     let declarations = e.k.frozen_members(selected)?;
@@ -262,7 +284,7 @@ pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
     for (id, owner) in declarations {
         heads.get_mut(&owner).unwrap().push(id);
     }
-    let schemas = schemas.filter(|_| !compact(e.k, &members, &heads));
+    let schemas = schemas.filter(|_| open || !compact(e.k, &members, &heads));
     let mut names = Names::Indexed(HashMap::new());
     let mut text = String::new();
     let mut header = if outputs.len() > 1 {

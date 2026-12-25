@@ -26,9 +26,6 @@ fn observed(source: &str, entry: &str) -> Result<Snapshot, String> {
     let mut roots = BTreeSet::new();
     let mut header = name.clone();
     for (&f, order) in group {
-        if !k.empty_world(f) {
-            return Err("expected empty worlds".into());
-        }
         k.final_output(f)?;
         write!(header, "\nmember {}", k.spelling(f).unwrap()).unwrap();
         for i in order {
@@ -38,6 +35,15 @@ fn observed(source: &str, entry: &str) -> Result<Snapshot, String> {
         let mut ty = k.constant_type(f);
         while let Node::Pi(_, domain, body, _) = k.node(ty) {
             roots.insert(k.rigid_head(domain).ok_or("nonrigid family")?);
+            ty = body;
+        }
+    }
+    for (block, count, mut ty) in k.schedule_blocks(family, &[])? {
+        assert_eq!(count, 0);
+        write!(header, "\nblock {block}").unwrap();
+        while let Node::Pi(q, domain, body, _) = k.node(ty) {
+            write!(header, " {} {}", q.name(), k.spelling(domain).unwrap()).unwrap();
+            roots.insert(domain);
             ty = body;
         }
     }
@@ -96,6 +102,42 @@ fn variants(
     Ok(())
 }
 
+// Open schedules contribute complete constructor telescopes, but do not
+// authorize the closed interpreter. Each candidate is projected afresh.
+fn resources(input: &mut String) -> Result<(), String> {
+    let source = include_str!("../../examples/linear-mirror.no");
+    let original = observed(source, "mirror")?;
+    write!(input, "linear\n{}\n{}\n", original.frozen, original.plan).unwrap();
+    for (status, change) in [
+        ("reuse", source.replace("leaf : coin -o", "leaf : coin ->")),
+        (
+            "erased",
+            source.replace("leaf : coin -o", "leaf : pi (0 c : coin)."),
+        ),
+    ] {
+        let altered = observed(&change, "mirror")?;
+        write!(
+            input,
+            "{status}\n{}\n{}\nstale\n{}\n{}\n",
+            altered.frozen, altered.plan, original.frozen, altered.plan
+        )
+        .unwrap();
+    }
+    let changed = observed(
+        &source.replace("borrow : block {w", "borrow : block {1"),
+        "mirror",
+    )?;
+    write!(input, "stale\n{}\n{}\n", original.frozen, changed.plan).unwrap();
+    // Both projections are still typed. The return has lost its second
+    // premise's payload, and in one version it copies the first instead.
+    let (rules, _) = source.split_once("witness :").unwrap();
+    for output in ["(node c c)", "c"] {
+        let altered = observed(&rules.replace("(node d c)", output), "mirror")?;
+        write!(input, "imbalance\n{}\n{}\n", altered.frozen, altered.plan).unwrap();
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "compare checked indexed declarations and schedule rows with Lean"]
 fn checked_schedules() -> Result<(), String> {
@@ -109,6 +151,7 @@ fn checked_schedules() -> Result<(), String> {
         "pulse x p y ->\n  {0 t : lamp n} ->",
     );
     let mut input = String::new();
+    resources(&mut input)?;
     variants(
         &mut input,
         source,

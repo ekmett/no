@@ -108,6 +108,9 @@ impl Kernel {
     // the constructors of those dependencies. Ground replay needs both.
     pub(crate) fn frozen_closure(&self, roots: &BTreeSet<Id>) -> Option<BTreeSet<Id>> {
         let frozen: HashSet<Id> = self.frozen.iter().map(|(f, _)| *f).collect();
+        if !roots.iter().all(|id| frozen.contains(id)) {
+            return None;
+        }
         let mut all = roots.clone();
         for (owner, deps) in &self.frozen {
             if roots.contains(owner) {

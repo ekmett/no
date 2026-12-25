@@ -1,8 +1,10 @@
 import ScheduleDescent
+import ScheduleWorld
 
 /- The differential checks run first against the whole frozen source.
    Rust compiles the requested certificates against the actual queries.
    The second pass compares those independently numbered DAGs. -/
+open No.Coverage (P assignment act)
 open No.Coverage.Schedule
 open No.Coverage.Schedule.Source.Descent
 
@@ -39,6 +41,43 @@ private def words (d : Data.Checked) :=
   if d.group.root == "rel" then ["(s z)","(s z)"] else
   ["(s (s z))","(step {(s z)} (step {z} stop))","(cover {(s z)} (cover {z} red))"]
 
+private def resourceCase (tag : String) (metadata headers : List String)
+    (graph plan : String) : Bool := Id.run do
+  let some d := Data.declarationsAt plan | return false
+  let [p] := d.group.members | return false
+  unless (Data.check plan).isNone && Data.Live.eligible d do return false
+  let checked := Data.Live.check metadata headers graph plan
+  if tag == "stale" then return checked.isNone
+  if tag == "imbalance" then return checked.isNone && !Data.Live.balancedGroup d
+  unless checked.isSome do return false
+  let symbol := Ground.symbol d.names
+  let coin := symbol "coin"
+  let ctx : Data.Live.Context := [(.zero,coin),(.one,coin),(.many,coin),(.one,coin),(.one,coin)]
+  let full := [true,true,true]
+  let run := Data.Live.execute d ctx
+  let live := run full
+  let node := fun x y => P.app (.app (symbol "node") x) y
+  let leaf := fun i => P.app (symbol "leaf") (.var i)
+  let mark := fun i j => P.app (.app (symbol "tag") (.var i)) (.var j)
+  let reuse := fun i => P.app (symbol "shared") (.var i)
+  let a := node (mark 0 1) (leaf 3)
+  let b := node (leaf 3) (mark 0 1)
+  let some r := p.clauses.find? (·.name == "mirNode") | return false
+  let s := assignment [mark 0 1,leaf 3,mark 0 1,leaf 3]
+  unless decide (request s r.inputs = [a] ∧ act s r.result = b) do return false
+  unless Data.Live.admits ctx p && Data.Live.typed d ctx p.family a b &&
+      !Data.Live.typed d ctx p.family (mark 5 1) b &&
+      live a == live b && (run [false,true,true] a).isNone &&
+      live (mark 1 1) == some [1,0] && (live (mark 1 0)).isNone &&
+      (live (node (mark 0 1) (mark 0 1))).isNone &&
+      live (node (reuse 2) (reuse 2)) == some [3,1,0] && (live (reuse 1)).isNone do
+    return false
+  match tag with
+  | "linear" => return live a == some [0] && (run [true,false,true] a).isNone
+  | "reuse" => return (live a).isNone
+  | "erased" => return live a == some [1,0] && run [true,false,true] a == some [0]
+  | _ => return false
+
 def main (args : List String) : IO Unit := do
   let data ← (← IO.getStdin).readToEnd
   let entries := data.trim.splitOn "\n\n"
@@ -49,6 +88,12 @@ def main (args : List String) : IO Unit := do
     let expect :: header := entries[n*i]!.splitOn "\n" | throw (IO.userError "missing source")
     let graph := entries[n*i+1]! ++ "\n"
     let plan := entries[n*i+2]!
+    if ["linear","reuse","erased","stale","imbalance"].contains expect then
+      let (metadata,tail) := header.span fun row => !row.startsWith "block "
+      let (blocks,_) := tail.span (·.startsWith "block ")
+      unless resourceCase expect metadata blocks graph plan do
+        throw (IO.userError s!"resource case failed at {i} ({expect})")
+      continue
     -- This source has the same strict calls as its complete variant.
     if expect == "partial" then
       unless (Group.checkTermination plan).isSome && (Data.check plan).isNone do

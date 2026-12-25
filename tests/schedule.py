@@ -974,6 +974,72 @@ def interleaved():
     run(lean, "--schedule", plan, "--recursive", *inputs, reject=True)
 
 
+def live_blocks():
+    text = (examples / "linear-mirror.no").read_text()
+    verify = ("--verify-schedule", "mirror", plan)
+
+    def check_grade(declarations):
+        # The clauses only mention leaf under erasure. The constructor's
+        # own live grade must still be recoverable from this projection.
+        source.write_text(declarations)
+        linear = run(no, "--schedule", "mirror", source)
+        names = linear.splitlines()[1].split()[1:]
+        leaf, tree, coin = (f"c{names.index(n)}" for n in ("leaf", "tree", "coin"))
+        field = f"constructor {leaf} {tree}\nbind 0 1 visible {coin}"
+        plan.write_text(linear)
+        run(checker, *verify, source)
+        source.write_text(replace(declarations, "leaf : coin -o", "leaf : coin ->"))
+        reusable = run(no, "--schedule", "mirror", source)
+        assert reusable == replace(linear, field, replace(field, "0 1 visible", "0 many visible"))
+        run(checker, *verify, source, reject=True)
+        plan.write_text(reusable)
+        run(checker, *verify, source)
+        source.write_text(declarations)
+        run(checker, *verify, source, reject=True)
+        return linear
+
+    linear = check_grade(text)
+    validate(linear, mode="--termination")
+    validate(linear, mode="--recursive", reject=True)
+    run(lean, "--schedule", plan, "--recursive", "(leaf bill)", reject=True)
+
+    # The block field has its own grade even when no clause mentions it.
+    source.write_text(replace(text, "borrow : block {w", "borrow : block {1"))
+    borrowed = "world borrow 0\nlocal 0 many "
+    changed = replace(linear, borrowed, replace(borrowed, "many", "1"))
+    assert run(no, "--schedule", "mirror", source) == changed
+    run(checker, *verify, source, reject=True)
+    spare = "spare : type.\n" + replace(text, "{w x : coin}", "{w x : spare}")
+    source.write_text(spare)
+    run(checker, *verify, source, reject=True)
+    open_plan = run(no, "--schedule", "mirror", source)
+    validate(open_plan, mode="--recursive", reject=True)
+    frozen = check_grade(replace(spare, "%freeze coin tree mirror.",
+                                 "%freeze coin tree mirror spare."))
+    symbols = frozen.splitlines()[1].split()[1:]
+    assert f"sort c{symbols.index('spare')}" in frozen.splitlines()
+
+    # Replay genuine LF proofs under the same schedule. Erased labels
+    # neither consume an assumption nor compensate for an unused payload.
+    plan.write_text(linear)
+    proof = root / "live.proof"
+    for binders, term, valid in [
+        ("(1 a b : coin)", "a b => node (leaf b) (leaf a)", True),
+        ("(1 a b : coin)", "a b => leaf a", False),
+        ("(1 a : coin)", "a => node (leaf a) (leaf a)", False),
+        ("(1 a : coin)", "a => shared a", False),
+        ("(w a : coin)", "a => node (shared a) (leaf a)", True),
+        ("(0 a : coin) (1 b : coin)", "a b => tag {a} b", True),
+        ("(1 a b : coin)", "a b => tag {a} b", False),
+        ("(0 a : coin)", "a => tag {bill} a", False),
+        ("(1 a : coin) (0 x : coin) (1 b : coin)",
+         "a x b => node (tag {x} b) (tag {x} a)", True),
+    ]:
+        source.write_text(text + f"\n%synth probe : pi {binders}. tree.")
+        proof.write_text(f"probe = {term}.")
+        run(checker, *verify, "--evidence", proof, source, reject=not valid)
+
+
 def constructor_visibility():
     # Both signatures have exactly the same grades and arities. Even an
     # unrestricted field can require braces in the generated certificate.
@@ -1013,6 +1079,7 @@ with tempfile.TemporaryDirectory() as tmp:
     ordered_replay()
     interleaved()
     constructor_visibility()
+    live_blocks()
     source_binding()
     for name in ("stlc", "linear-stlc"):
         example = examples / (name + ".no")
