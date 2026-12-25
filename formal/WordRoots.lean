@@ -139,7 +139,7 @@ private theorem ordered (d : Domain) (c rad : Int) (pos : 0 ≤ rad) :
   obtain ⟨_,second⟩ := (half_iff ..).mp b
   split <;> simp <;> omega
 
-private theorem square {D : Int} (hit : ∃ n : Nat, D = (n*n : Nat)) :
+theorem square {D : Int} (hit : ∃ n : Nat, D = (n*n : Nat)) :
     0 ≤ ScalarBounds.radius D ∧ D = ScalarBounds.radius D * ScalarBounds.radius D := by
   obtain ⟨n,rfl⟩ := hit
   have pos : 0 ≤ ((n*n : Nat) : Int) := by omega

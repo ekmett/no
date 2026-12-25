@@ -658,6 +658,7 @@ roots = [
   "PrivateSplit",
   "WordWindow",
   "WordRoots",
+  "SquareChoice",
   "WordResidue",
   "WordProjection",
   "WordFind",

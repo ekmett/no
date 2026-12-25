@@ -5287,6 +5287,29 @@ in the first position for that local equation. A full solution must
 still satisfy every independent constraint on the same original
 assignment.
 
+[SquareChoice.lean](SquareChoice.lean) covers the separate
+[square inversion](../src/solver.rs) at an original typed query site.
+`solve` relates the exact numeric result to the restoring square root.
+`retained` uses the signed forest and the original domains to show
+that every legal negative operand passes the inverse-view test. After
+the other obligations are imposed on the same assignment, selecting
+the candidates is equivalent to imposing the square equation. The
+principal root can still need rejection by a remaining constraint.
+
+A natural input may produce a negative intermediate. For
+`(X−5)² = 4`, the operand order `−2,2` gives inputs `3,7`. Reflection
+to `5−X` gives `7,3`. A direct natural demand keeps only the principal
+root. `charged` characterizes the late two-way decoder choice and
+`ordered` excludes duplicate roots, including zero. When inversion
+defers to an existing finite window, `deferred` preserves its wire
+and every ordered position at this decision.
+
+The law assumes correct extraction of the operand, original query
+site, domains and unit equations. The typed gate requires an expression
+inside the query prefix with registered computed inputs. Earlier
+support decisions and subsequent window refinements remain separate.
+The untyped default carries no completeness claim.
+
 [WordFind.lean](WordFind.lean) follows parent pointers, accumulating
 each live signed edge on the right. At a root the stored size equals
 the [number of original positions](ComponentSizes.lean) in its
@@ -6603,6 +6626,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WordPool.Distances.measured](WordDistance.lean) and [No.WindowOffsets.filtered](WindowOffsets.lean) | Rebased offsets enumerate exactly the ordered surviving labels after checked subtraction, clipping and deduplication. | [Window offsets](../src/integer_domain.rs) |
 | [No.WordPool.Windows.restrict_ok and ranked](LiveWindow.lean) | Both width checks succeed on an admitted window. Failure restores the pool. Success preserves the chosen coordinate and supplies each surviving ranked value. | [Candidate values](../src/solver.rs) |
 | [No.WordPool.Project.root_domains, candidates_ok and original](WordProjection.lean) | Fixed points reach the final representative. Product choices retain the original positions and all remaining obligations. | [Affine choice](../src/affine/products.rs) |
+| [No.AffineView.Square.retained, charged and deferred](SquareChoice.lean) | Typed inverse squares retain the original operand witness and preserve any deferred window. | [Decoded signs and recovered inputs](../tests/decoder.py) |
 | [No.WordPool.Links.Tracks.read and sum_bound](WordFind.lean) | A live walk takes at most the floor of the base-two logarithm of the component size. | [Parent traversal](../src/affine.rs) |
 | [No.WordPool.Links.relate_ok](WordRelate.lean) and [execute, rejected and projected](WordForest.lean) | Ordered signed links preserve original IDs through joins and fixed cycles. Accepted forests supply the live projection. | [Affine forest](../src/affine.rs) |
 | [No.WordPool.Links.Slots.walk_ok](ForestSlots.lean) and [relate_ok, projected and wake_ok](ForestJoin.lean) | Indexed links preserve the original representative, reflected offset, component size and listener registration. | [Compact parent array](../src/affine.rs) |
