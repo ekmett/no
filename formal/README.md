@@ -1969,7 +1969,11 @@ for replay with `no --verify-proof`. See the [worked run](../README.md#independe
 The reader accepts an explicit `nat -> ... -> type = ... => ...`
 signature, `lt` and `ne` comparisons, their atomic negations, conjunctions
 and parenthesized binary applications of `add` and `mul`. Arguments may
-be literal naturals, `_`, or repeated named logic variables.
+be literal naturals, `_`, named logic variables or parenthesized queries
+using natural addition and multiplication. The single-answer reader
+rejects `%query all`, signed operations and subtraction. Every query
+calculation must have a gate in the plan, and every gate must occur in
+the instantiated formula. An unused calculation can fail this check.
 
 To supply an answer without choosing wire positions, use
 `no-lean --relation-values SOURCE PLAN ANSWER`. Write one `$values`
@@ -1978,6 +1982,17 @@ each occurrence of a repeated variable. For example, `$values 7 24 25`
 answers `%query triple _ _ 25.`. The command reconstructs the arithmetic
 intermediates and checks that the certified answer agrees with the input.
 Its output is a record for `--relation` or `--ring-values`.
+
+For a computed query, follow the displayed arguments on that line with
+the variables inside arithmetic expressions, once each in order of first
+occurrence in the query. A variable that also appears directly must agree
+in both places. For example, `%query pair (X+Y) (J+(K*2)) X.` takes
+`$values 1 2 0 0 1 2 0` for the answer `pair 1 2 0` with inputs
+`X Y J K = 0 1 2 0`. The final four numbers can also be `0 1 0 1`.
+The two records are distinct. `--relation` emits the same claim for
+each with its own `%inputs` line. `computed_order` connects that order
+to the source variables read by the query definitions. The source
+positions assigned to physical wires remain part of the reader.
 
 [SourceText.lean](SourceText.lean) parses the files and proposes wire
 annotations by looking up literal and arithmetic slots. [Source.lean](Source.lean)
@@ -5156,7 +5171,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Index.least and exhausted](Find.lean) | Successful bounded search returns the least false natural instance. Exhaustion certifies only the scanned range. | [Search comparisons](../tests/indexed.py) |
 | [No.Index.accept_sound and accepts_first](Counterexample.lean) | A passing answer has the requested name and refutes the fiber within the bound. The least false instance always gives such an answer for a well-scoped query. | [Counterexample reader](FindText.lean) |
 | [No.Source.exact, certify and frequent](Source.lean) | The checked wire annotations describe the input proposition. Accepted answers carry evidence for the actual vector of natural arguments. | [Source comparison](SourceText.lean) |
-| [No.SourceText.relationValues_ok](SourceText.lean) | Successful reconstruction yields a checked record and proves the decoded relation for the supplied arguments. | [Independent witnesses](../tests/judgment.py) |
+| [No.SourceText.relationValues_ok](SourceText.lean) | Reconstruction checks the visible answer and the separate input suffix against the prepared record and proves the relation on the visible arguments. | [Independent witnesses](../tests/judgment.py) |
 | [No.Scalar.validated_iff and frequent_decide](Scalar.lean) | For a checked lowering and a prepared assignment, exact replay is equivalent to intermediate coherence and ground LF inhabitation. The nested counting criterion implies `decide`. | [Scalar compilation](../src/jit.rs) |
 | [No.Judgment.iff_record and frequent_to_decide](Judgment.lean) | Logical inhabitation coincides with a bounded completion for the specific triangle family. The sampled counting criterion implies a checked ground decision in the core. | [One source definition](../examples/pythagoras.no) |
 | [No.Triangle.checked_iff and wrong_pair_count](Triangle.lean) | Characterization of both solutions and the deterministic projection bound for a fixed invalid record. | [Triangle exports](TrianglePlans.lean) |

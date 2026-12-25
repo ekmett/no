@@ -13,7 +13,8 @@ lean = Path(sys.argv[2]).resolve() if len(sys.argv) == 3 else None
 
 def run(*args, reject=False):
     p = subprocess.run(args, text=True, capture_output=True, cwd=root, timeout=15)
-    assert p.returncode == (2 if reject else 0), (args, p, source.read_text())
+    failure = 1 if args[0] == lean else 2
+    assert p.returncode == (failure if reject else 0), (args, p, source.read_text())
     if reject:
         assert not p.stdout and p.stderr, p
     return p
@@ -150,9 +151,59 @@ def sweep(holes):
     assert next(alternative, None) is None
 
 
+def computed_query():
+    # K*2 is allocated before J. X occurs both directly and in a sum.
+    # Equal visible triples can have different private preimages.
+    family = ("pair : nat -> nat -> nat -> type = s t x => "
+              "lt s 4 & lt t 4 & lt x 4 & not (ne (add s t) 3).\n")
+    source.write_text(family + "%query pair (X+Y) (J+(K*2)) X.\n")
+    rows, _ = separate(1)
+    assert sorted(rows) == sorted(separate(2)[0])
+    compare(rows, [(x+y, j+2*k, x, x, y, j, k) for x, y, j, k in product(range(4), repeat=4)
+                   if x + y + j + 2*k == 3])
+    if not lean:
+        return
+
+    def recover(private, reject=False):
+        answer.write_text(f"$values 1 2 0 {private}\n")
+        return run(lean, "--relation-values", source, plan, answer, reject=reject).stdout
+
+    for bad in ("1 0 0 1", "0 1 1 0", "0 1 0", "0 1 0 1 0"):
+        recover(bad, reject=True)
+    original = source.read_text()
+    source.write_text(original.replace(" X.", " Y."))
+    recover("0 1 0 1", reject=True)
+    source.write_text(original)
+    cert, ground, graph = (root / name for name in ("cert", "ground.no", "graph"))
+    ground.write_text(family + "solved : pair (add 0 1) (add 0 (mul 1 2)) 0 = decide.\n"
+                      "plain : pair 1 2 0 = decide.\n")
+    graph.write_text(run(no, "--core", "solved", ground).stdout)
+    for extras in ("0 1 0 1", "0 1 2 0"):
+        record = recover(extras)
+        assert record.strip() in rows
+        answer.write_text(record)
+        proof = run(lean, "--relation", source, plan, answer).stdout
+        assert proof == f"%check decide : (pair 1 2 0).\n%inputs {extras}.\n"
+        cert.write_text(proof)
+        run(no, "--verify-proof", cert, source)
+        run(lean, "--link-relation", graph, source, plan, answer, reject=extras != "0 1 0 1")
+    graph.write_text(run(no, "--core", "plain", ground).stdout)
+    run(lean, "--link-relation", graph, source, plan, answer, reject=True)
+
+    # An unused calculation cannot be made admissible by deleting its gate.
+    source.write_text("p : nat -> nat -> type = x y => lt y 5. %query p (X+Y) _.\n")
+    actual = run(no, "--air", "16", source).stdout
+    answer.write_text("$values 1 2 1 3\n")
+    plan.write_text(actual)
+    run(lean, "--relation", source, plan, answer, reject=True)
+    plan.write_text("".join(line for line in actual.splitlines(True) if not line.startswith("add ")))
+    run(lean, "--relation", source, plan, answer, reject=True)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, plan, answer, cases = (root / name for name in ("case.no", "plan", "answer", "cases"))
+    computed_query()
     for holes in (False, True):
         totals = [sum(stage) for stage in zip(*(tiled(8, 4, k, holes) for k in range(32)))]
         print("Missing tiles" if holes else "Dense", *totals)
