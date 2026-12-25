@@ -8,11 +8,12 @@ mod db;
 mod integer_domain;
 #[path = "residues.rs"]
 mod residues;
-use crate::anf::{arithmetic, signed_arithmetic};
+use crate::anf::arithmetic;
 use crate::decoder::Decoder;
 use crate::frontend::{Clause, Id, Program, Query, Term};
 use crate::lf::{Binder, Kernel};
 use crate::number::{one, zero, Pool, Word};
+use crate::scalar::{Equation, Op, Sort};
 pub use checkpoint::Cache;
 use checkpoint::Choice;
 use integer_domain::{Domain, Window};
@@ -921,7 +922,7 @@ struct Constraints {
     bounds: Domains,
     groups: Vec<Permutation>,
     square: Option<(Id, Word)>,
-    arithmetic: bool,
+    equations: Vec<Equation>,
 }
 
 impl Constraints {
@@ -933,20 +934,24 @@ impl Constraints {
         if s.free(output) {
             self.bounds.entry(output).or_default().computed();
         }
-        if signed_arithmetic(f, args.len()).is_some() {
-            for &id in args.iter().chain(std::iter::once(&output)) {
-                if s.free(id) {
-                    self.bounds.entry(s.get(id)).or_default().signed();
+        let [x, y] = args[..] else {
+            return;
+        };
+        let square = if let Some(mut equation) = Equation::from_anf(&s.heap, output, rhs) {
+            equation.ports = equation.ports.map(|i| s.get(i));
+            if equation.sort == Sort::Int {
+                for id in equation.ports {
+                    if s.free(id) {
+                        self.bounds.entry(id).or_default().signed();
+                    }
                 }
             }
-        }
-        let [x, y] = args[..] else { return };
-        let op = arithmetic(f, 2);
-        self.arithmetic |= matches!(op, Some("+" | "-" | "*"));
-        if s.free(x)
-            && ((op == Some("*") && s.get(x) == s.get(y))
-                || (f == "**" && s.index(y, p) == Some(2)))
-        {
+            self.equations.push(equation);
+            equation.op == Op::Mul && equation.ports[0] == equation.ports[1]
+        } else {
+            f == "**" && s.index(y, p) == Some(2)
+        };
+        if s.free(x) && square {
             if let Some(target) = s.num(output, p) {
                 self.square = Some((s.get(x), target));
                 self.bounds.entry(s.get(x)).or_default();
@@ -1134,8 +1139,8 @@ impl State {
         if c.bounds.values().any(|d| d.empty(p)) {
             return Step::Fail;
         }
-        let projection = if c.arithmetic {
-            let result = affine::Projection::collect(self, p, &c.bounds);
+        let projection = if !c.equations.is_empty() {
+            let result = affine::Projection::collect(self, p, &c.bounds, &c.equations);
             if let Ok(joined) = &result {
                 joined.recover_lower_bounds(p, &mut c.bounds);
             }
@@ -1185,7 +1190,8 @@ impl State {
             }
             // Even a dead subtree has a decoder address. Only plain DFS
             // may reject it. An assumed lower bound is never a residue fact.
-            if !decoded && c.arithmetic && d.bounded_below() && w.high < residues::PERIOD {
+            if !decoded && !c.equations.is_empty() && d.bounded_below() && w.high < residues::PERIOD
+            {
                 masks.seed(id, p.residue64(w.base), w.high, &w.excluded);
             }
             if best.as_ref().is_none_or(|(_, old)| w.len() < old.len()) {
@@ -1203,12 +1209,12 @@ impl State {
                 return Step::Done;
             }
         }
-        if !masks.is_empty() && !self.residue_support(p, masks) {
+        if !masks.is_empty() && !self.residue_support(p, masks, &c.equations) {
             return Step::Fail;
         }
         // Keep every existing decoder edge, even a dead one. When there is
         // no individual finite choice, a whole component may still be finite.
-        if c.arithmetic && (!decoded || best.is_none()) {
+        if !c.equations.is_empty() && (!decoded || best.is_none()) {
             let Ok(choice) = projection.and_then(|joined| joined.refine(p, best)) else {
                 return Step::Fail;
             };
@@ -1225,7 +1231,12 @@ impl State {
     }
 }
 
+// The projection sees only the values chosen for the original free
+// variables. A rejected candidate leaves the rest of DFS available.
+type Assignment<'a> = dyn FnMut(&mut Pool, &[(Id, Word)]) -> Option<String> + 'a;
+
 pub enum Output<'a> {
+    Assignment(&'a mut Assignment<'a>),
     Search,
     Checked(&'a mut Kernel),
     Proof,
@@ -1333,6 +1344,20 @@ fn drive(
                     )
                 }
                 None => {
+                    if let Output::Assignment(accept) = &mut output {
+                        let Term::Call(_, ids) = &query.nodes[query.root] else {
+                            return Err("expected scalar choices".into());
+                        };
+                        let mut choices = Vec::with_capacity(ids.len());
+                        for &id in ids {
+                            let n = s.num(id, p).ok_or("unresolved scalar choice")?;
+                            choices.push((id, n));
+                        }
+                        if let Some(answer) = accept(p, &choices) {
+                            return Ok(answer);
+                        }
+                        break;
+                    }
                     if let Some(answer) = s.answer(query, p) {
                         if reconstruct {
                             let proof = s.evidence(query.root, p, 0, prog)?;

@@ -2,7 +2,7 @@
 //! bit (v[i] mod 64) in mask i. Reduction commutes with +, - and *, so
 //! the Cartesian image is sound even for shared inputs. Definitions of
 //! the same output meet by intersection. Only emptiness refutes.
-use super::{arithmetic, Goal, Id, Pool, State, Term};
+use super::{Equation, Id, Op, Pool, State, Term};
 use std::collections::HashMap;
 
 pub(super) const PERIOD: usize = u64::BITS as usize;
@@ -38,9 +38,9 @@ impl Support {
     }
 }
 
-fn image(op: &str, x: u64, mut y: u64) -> u64 {
+fn image(op: Op, x: u64, mut y: u64) -> u64 {
     // Limit work on dense products to one word's worth of pairs.
-    if op == "*" && x.count_ones() * y.count_ones() > u64::BITS {
+    if op == Op::Mul && x.count_ones() * y.count_ones() > u64::BITS {
         return u64::MAX;
     }
     let mut out = 0;
@@ -48,16 +48,15 @@ fn image(op: &str, x: u64, mut y: u64) -> u64 {
         let b = y.trailing_zeros();
         y &= y - 1;
         match op {
-            "+" => out |= x.rotate_left(b),
-            "-" => out |= x.rotate_right(b),
-            "*" => {
+            Op::Add => out |= x.rotate_left(b),
+            Op::Sub => out |= x.rotate_right(b),
+            Op::Mul => {
                 let mut xs = x;
                 while xs != 0 {
                     out |= 1u64.rotate_left(b * xs.trailing_zeros());
                     xs &= xs - 1;
                 }
             }
-            _ => unreachable!(),
         }
         if out == u64::MAX {
             break;
@@ -67,23 +66,17 @@ fn image(op: &str, x: u64, mut y: u64) -> u64 {
 }
 
 impl State {
-    pub(super) fn residue_support(&self, p: &Pool, mut masks: Support) -> bool {
-        for &goal in &self.delayed {
-            let Goal::Run(i) = goal else { continue };
-            let Term::Define(output, rhs) = self.heap[i] else {
-                continue;
-            };
-            let Term::Call(name, args) = &self.heap[rhs] else {
-                continue;
-            };
-            let [left, right] = args[..] else { continue };
-            let Some(op @ ("+" | "-" | "*")) = arithmetic(name, args.len()) else {
-                continue;
-            };
-            let x = masks.lookup(self, p, self.get(left));
-            let y = masks.lookup(self, p, self.get(right));
-            let id = self.get(output);
-            let mask = image(op, x, y) & masks.lookup(self, p, id);
+    pub(super) fn residue_support(
+        &self,
+        p: &Pool,
+        mut masks: Support,
+        equations: &[Equation],
+    ) -> bool {
+        for eq in equations {
+            let [left, right, id] = eq.ports;
+            let x = masks.lookup(self, p, left);
+            let y = masks.lookup(self, p, right);
+            let mask = image(eq.op, x, y) & masks.lookup(self, p, id);
             if mask == 0 {
                 return false;
             }

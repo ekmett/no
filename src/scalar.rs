@@ -1,0 +1,578 @@
+//! A scalar factor's ports always name original coordinates. Solver
+//! representatives and the order in which a witness becomes known are
+//! deliberately absent. Each call instantiates its own binding environment.
+use crate::anf::signed_arithmetic;
+use crate::frontend::{Clause, Id, Program, Query, Term};
+use crate::number::{zero, Pool, Word};
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Op {
+    Add,
+    Sub,
+    Mul,
+}
+
+impl Op {
+    fn symbol(self, sort: Sort) -> &'static str {
+        match (self, sort) {
+            (Self::Add, Sort::Nat) => "+",
+            (Self::Sub, Sort::Nat) => "-",
+            (Self::Mul, Sort::Nat) => "*",
+            (Self::Add, Sort::Int) => "int_add",
+            (Self::Sub, Sort::Int) => "sub",
+            (Self::Mul, Sort::Int) => "int_mul",
+        }
+    }
+
+    fn eval(self, p: &mut Pool, mut x: Word, y: Word) -> Word {
+        match self {
+            Self::Add => p.add(&mut x, y),
+            Self::Sub => p.sub(&mut x, y),
+            Self::Mul => p.mul(&mut x, y),
+        }
+        x
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Sort {
+    Nat,
+    Int,
+}
+
+// A single semantic equation view for immutable factors and delayed ANF
+// equations. IDs belong to the caller; this view never chases aliases.
+#[derive(Clone, Copy)]
+pub struct Equation {
+    pub op: Op,
+    pub sort: Sort,
+    pub ports: [Id; 3],
+}
+
+impl Equation {
+    pub fn from_anf(nodes: &[Term], z: Id, rhs: Id) -> Option<Self> {
+        let Term::Call(name, args) = &nodes[rhs] else {
+            return None;
+        };
+        let [x, mut y] = args[..] else {
+            return None;
+        };
+        let signed = signed_arithmetic(name, 2);
+        let op = match signed.unwrap_or(name) {
+            "+" => Op::Add,
+            "-" => Op::Sub,
+            "*" => Op::Mul,
+            "**" if matches!(nodes[y],Term::Num(n) if n.index_value()==Some(2)) => {
+                y = x;
+                Op::Mul
+            }
+            _ => return None,
+        };
+        Some(Self {
+            op,
+            sort: if signed.is_some() {
+                Sort::Int
+            } else {
+                Sort::Nat
+            },
+            ports: [x, y, z],
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Relation {
+    Domain(Sort, [Id; 1]),
+    Between([Id; 3]), // lower, upper, value
+    Equal([Id; 2]),
+    Different(Sort, [Id; 2]),
+    Less(Sort, [Id; 2]),
+    AtMost([Id; 2]),
+    Define(Equation),
+}
+
+impl Relation {
+    pub fn sort(&self) -> Sort {
+        match self {
+            Self::Domain(s, _) | Self::Different(s, _) | Self::Less(s, _) => *s,
+            Self::Define(eq) => eq.sort,
+            _ => Sort::Nat,
+        }
+    }
+
+    fn ports(&self) -> &[Id] {
+        match self {
+            Self::Domain(_, xs) => xs,
+            Self::Between(xs) => xs,
+            Self::Equal(xs) | Self::Different(_, xs) | Self::Less(_, xs) | Self::AtMost(xs) => xs,
+            Self::Define(eq) => &eq.ports,
+        }
+    }
+
+    fn goal(self, nodes: &mut Vec<Term>) -> Term {
+        let name = match self {
+            Self::Domain(Sort::Nat, _) => "natural",
+            Self::Domain(Sort::Int, _) => "$integer",
+            Self::Between(_) => "between",
+            Self::Equal(_) => "=",
+            Self::Different(Sort::Nat, _) => "!=",
+            Self::Different(Sort::Int, _) => "int_ne",
+            Self::Less(Sort::Nat, _) => "<",
+            Self::Less(Sort::Int, _) => "int_lt",
+            Self::AtMost(_) => "<=",
+            Self::Define(Equation {
+                op,
+                ports: [a, b, z],
+                sort,
+            }) => {
+                let id = nodes.len();
+                nodes.push(Term::Call(op.symbol(sort).into(), vec![a, b]));
+                return Term::Define(z, id);
+            }
+        };
+        Term::Call(name.into(), self.ports().to_vec())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Source {
+    Constant(Word),
+    Choice,
+    // Exactly this factor may fill a missing value during reconstruction.
+    Result(usize),
+}
+
+pub struct Wire {
+    pub source: Source,
+    incident: Vec<usize>,
+}
+
+pub struct Factor {
+    pub relation: Relation,
+    pub scope: usize,
+    pub declared: usize,
+}
+
+struct Scope<'a> {
+    caller: Option<usize>,
+    clause: Option<&'a Clause>,
+    locals: HashMap<Id, Id>,
+}
+
+#[derive(Default)]
+pub struct Graph<'a> {
+    wires: Vec<Wire>,
+    factors: Vec<Factor>,
+    scopes: Vec<Scope<'a>>,
+    // Preserve source argument order and repetitions. Hidden choices
+    // may change while the same observable tuple remains fixed.
+    boundary: Vec<Id>,
+}
+
+impl<'a> Graph<'a> {
+    pub fn lower(program: &'a Program, query: &Query, fuel: usize) -> Result<Self, String> {
+        let mut b = Builder {
+            program,
+            graph: Self::default(),
+            literals: HashMap::new(),
+            expressions: HashMap::new(),
+            fuel,
+        };
+        let top = b.scope(None, None);
+        for &g in query.setup.iter().chain([&query.root]) {
+            b.goal(top, &query.nodes, g)?;
+        }
+        let Term::Call(_, ports) = &query.nodes[query.root] else {
+            return Err("expected scalar query".into());
+        };
+        for &port in ports {
+            let wire = b
+                .known(top, &query.nodes, port)
+                .ok_or("missing scalar argument")?;
+            b.graph.boundary.push(wire);
+        }
+        Ok(b.graph)
+    }
+
+    pub fn wires(&self) -> &[Wire] {
+        &self.wires
+    }
+    pub fn factors(&self) -> &[Factor] {
+        &self.factors
+    }
+
+    // Each edge in the call tree records the original clause and its
+    // actual binding map. Sharing a wire never identifies two invocations.
+    pub fn location(&self, mut scope: usize) -> String {
+        let mut path = Vec::new();
+        while let Some(parent) = self.scopes[scope].caller {
+            let clause = self.scopes[scope].clause.unwrap();
+            path.push(format!("{} at line {}", clause.label, clause.line));
+            scope = parent;
+        }
+        path.push("%query".to_string());
+        path.reverse();
+        path.join(" -> ")
+    }
+
+    // Each original port occurs in the boundary; a repeated reference
+    // denotes only one choice. Hidden choices follow in declaration order.
+    fn choices(&self) -> Vec<Id> {
+        let mut supplied = vec![false; self.wires.len()];
+        self.boundary
+            .iter()
+            .copied()
+            .chain(0..self.wires.len())
+            .filter(|&i| {
+                matches!(self.wires[i].source, Source::Choice)
+                    && !std::mem::replace(&mut supplied[i], true)
+            })
+            .collect()
+    }
+
+    // Wire IDs are the initial prefix of the search heap, while term IDs
+    // and pending-goal order are private to this one execution.
+    pub fn query(&self) -> Query {
+        let mut nodes = Vec::new();
+        for wire in &self.wires {
+            nodes.push(match wire.source {
+                Source::Constant(k) => Term::Num(k),
+                Source::Choice | Source::Result(_) => Term::Free,
+            });
+        }
+        let mut setup = Vec::new();
+        for f in &self.factors {
+            let goal = f.relation.goal(&mut nodes);
+            setup.push(nodes.len());
+            nodes.push(goal);
+        }
+        let root = nodes.len();
+        nodes.push(Term::Call("$values".into(), self.choices()));
+        Query {
+            bindings: Vec::new(),
+            nodes,
+            setup,
+            root,
+            all: false,
+        }
+    }
+
+    // For an assignment to the free choices, at most one full record
+    // extends it. Wake only incident obligations. Both x ports of x*x must
+    // be read even though x is registered as a dependency just once.
+    pub fn reconstruct(
+        &self,
+        pool: &mut Pool,
+        choices: impl IntoIterator<Item = (Id, Word)>,
+        bits: usize,
+    ) -> Option<Vec<Word>> {
+        let valid = |p: &Pool, x: Word| !p.negative(x) && p.fits_bits(x, bits);
+        let mut ready = Vec::new();
+        let mut cells = vec![None; self.wires.len()];
+        for (id, w) in self.wires.iter().enumerate() {
+            if let Source::Constant(k) = w.source {
+                if !valid(pool, k) {
+                    return None;
+                }
+                cells[id] = Some(k);
+                ready.push(id);
+            }
+        }
+        for (id, n) in choices {
+            if !matches!(self.wires.get(id)?.source, Source::Choice)
+                || !valid(pool, n)
+                || cells[id].replace(n).is_some()
+            {
+                return None;
+            }
+            ready.push(id);
+        }
+        let mut done = vec![false; self.factors.len()];
+        while let Some(id) = ready.pop() {
+            for &i in &self.wires[id].incident {
+                if done[i] {
+                    continue;
+                }
+                let f = self.factors[i].relation;
+                let mut values = [zero(); 3];
+                let mut missing = false;
+                for (dst, &wire) in values.iter_mut().zip(f.ports()) {
+                    if let Some(n) = cells[wire] {
+                        *dst = n;
+                    } else if !matches!(self.wires[wire].source, Source::Result(j) if i == j) {
+                        missing = true;
+                        break;
+                    }
+                }
+                if missing {
+                    continue;
+                }
+                let [x, y, z] = values;
+                let holds = match f {
+                    Relation::Domain(Sort::Nat, _) => !pool.negative(x),
+                    Relation::Domain(Sort::Int, _) => true,
+                    Relation::Equal(_) => x == y,
+                    Relation::Different(_, _) => x != y,
+                    Relation::Less(_, _) => pool.less(x, y),
+                    Relation::AtMost(_) => !pool.less(y, x),
+                    Relation::Between(_) => !pool.less(z, x) && !pool.less(y, z),
+                    Relation::Define(eq) => {
+                        let out = eq.ports[2];
+                        let n = eq.op.eval(pool, x, y);
+                        if let Some(given) = cells[out] {
+                            given == n
+                        } else {
+                            cells[out] = Some(n);
+                            ready.push(out);
+                            valid(pool, n)
+                        }
+                    }
+                };
+                if !holds {
+                    return None;
+                }
+                done[i] = true;
+            }
+        }
+        if !done.iter().all(|&x| x) {
+            return None;
+        }
+        cells.into_iter().collect()
+    }
+}
+
+struct Builder<'a> {
+    program: &'a Program,
+    graph: Graph<'a>,
+    literals: HashMap<Word, Id>,
+    expressions: HashMap<(Sort, Op, Id, Id), Id>,
+    fuel: usize,
+}
+
+impl<'a> Builder<'a> {
+    fn scope(&mut self, caller: Option<usize>, clause: Option<&'a Clause>) -> usize {
+        let id = self.graph.scopes.len();
+        self.graph.scopes.push(Scope {
+            caller,
+            clause,
+            locals: HashMap::new(),
+        });
+        id
+    }
+
+    fn factor(&mut self, scope: usize, relation: Relation) {
+        let i = self.graph.factors.len();
+        let ports = relation.ports();
+        for (n, &v) in ports.iter().enumerate() {
+            if !ports[..n].contains(&v) {
+                self.graph.wires[v].incident.push(i);
+            }
+        }
+        self.graph.factors.push(Factor {
+            relation,
+            scope,
+            declared: self.graph.wires.len(),
+        });
+    }
+
+    fn known(&self, scope: usize, nodes: &[Term], i: Id) -> Option<Id> {
+        match nodes[i] {
+            Term::Num(n) => self.literals.get(&n).copied(),
+            _ => self.graph.scopes[scope].locals.get(&i).copied(),
+        }
+    }
+
+    fn scalar(&mut self, scope: usize, nodes: &[Term], i: Id) -> Result<Id, String> {
+        if let Some(v) = self.known(scope, nodes, i) {
+            return Ok(v);
+        }
+        let id = self.graph.wires.len();
+        let source = match nodes[i] {
+            Term::Free => Source::Choice,
+            Term::Num(n) => {
+                self.literals.insert(n, id);
+                Source::Constant(n)
+            }
+            _ => return Err("AIR requires scalar natural operands".into()),
+        };
+        self.graph.wires.push(Wire {
+            source,
+            incident: Vec::new(),
+        });
+        self.graph.scopes[scope].locals.insert(i, id);
+        Ok(id)
+    }
+
+    fn call(&mut self, parent: usize, name: &str, args: &[Id]) -> Result<(), String> {
+        let guard = match (name, args) {
+            ("natural", &[x]) => Relation::Domain(Sort::Nat, [x]),
+            ("$integer", &[x]) => Relation::Domain(Sort::Int, [x]),
+            ("int_lt", &[x, y]) => Relation::Less(Sort::Int, [x, y]),
+            ("int_ne", &[x, y]) => Relation::Different(Sort::Int, [x, y]),
+            ("between" | "$between", &[l, h, x]) => Relation::Between([l, h, x]),
+            ("=", &[x, y]) => Relation::Equal([x, y]),
+            ("!=" | "neq" | "ne", &[x, y]) => Relation::Different(Sort::Nat, [x, y]),
+            ("<" | "lt", &[x, y]) | (">", &[y, x]) => Relation::Less(Sort::Nat, [x, y]),
+            ("<=", &[x, y]) | (">=", &[y, x]) => Relation::AtMost([x, y]),
+            _ => return self.expand(parent, name, args),
+        };
+        self.factor(parent, guard);
+        Ok(())
+    }
+
+    fn expand(&mut self, parent: usize, name: &str, args: &[Id]) -> Result<(), String> {
+        let mut ancestor = parent;
+        for depth in 0.. {
+            let here = &self.graph.scopes[ancestor];
+            if depth >= 64 || here.clause.is_some_and(|c| c.name == name) {
+                return Err(format!("recursive or deep AIR call to {}", name));
+            }
+            if let Some(caller) = here.caller {
+                ancestor = caller;
+            } else {
+                break;
+            }
+        }
+        let mut matching = self
+            .program
+            .clauses
+            .iter()
+            .filter(|c| c.name == name && c.head.len() == args.len());
+        let clause = matching
+            .next()
+            .ok_or_else(|| format!("unsupported AIR goal {}/{}", name, args.len()))?;
+        if matching.next().is_some() || clause.constructor.as_deref().is_some_and(|n| n != "decide")
+        {
+            return Err(format!(
+                "AIR needs one arithmetic definition or %rule for {}",
+                name
+            ));
+        }
+        let scope = self.scope(Some(parent), Some(clause));
+        for (&h, &v) in clause.head.iter().zip(args) {
+            if matches!(clause.nodes[h], Term::Free)
+                && !self.graph.scopes[scope].locals.contains_key(&h)
+            {
+                self.graph.scopes[scope].locals.insert(h, v);
+            } else {
+                let bound = self.scalar(scope, &clause.nodes, h)?;
+                self.factor(scope, Relation::Equal([v, bound]));
+            }
+        }
+        for &g in &clause.body {
+            self.goal(scope, &clause.nodes, g)?;
+        }
+        Ok(())
+    }
+
+    fn goal(&mut self, scope: usize, nodes: &[Term], g: Id) -> Result<(), String> {
+        self.fuel = self
+            .fuel
+            .checked_sub(1)
+            .ok_or("AIR expansion budget exhausted")?;
+        match &nodes[g] {
+            Term::Call(name, args) => {
+                let values = args
+                    .iter()
+                    .map(|&i| self.scalar(scope, nodes, i))
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.call(scope, name, &values)
+            }
+            Term::Define(z, rhs) => {
+                let mut equation = Equation::from_anf(nodes, *z, *rhs).ok_or_else(|| {
+                    format!("unsupported AIR operator at {}", self.graph.location(scope))
+                })?;
+                let [x, y, _] = equation.ports;
+                let x = self.scalar(scope, nodes, x)?;
+                // Only a fresh ANF destination may be replaced by a shared
+                // result. A pre-bound variable contributes an obligation.
+                let fresh = self.known(scope, nodes, *z).is_none();
+                if fresh {
+                    if let Some(old) = self
+                        .known(scope, nodes, y)
+                        .and_then(|y| self.expressions.get(&(equation.sort, equation.op, x, y)))
+                    {
+                        self.graph.scopes[scope].locals.insert(*z, *old);
+                        return Ok(());
+                    }
+                }
+                let out = self.scalar(scope, nodes, *z)?;
+                let y = self.scalar(scope, nodes, y)?;
+                equation.ports = [x, y, out];
+                if fresh {
+                    self.expressions
+                        .insert((equation.sort, equation.op, x, y), out);
+                    self.graph.wires[out].source = Source::Result(self.graph.factors.len());
+                }
+                self.factor(scope, Relation::Define(equation));
+                Ok(())
+            }
+            _ => Err("higher-order calls are outside the arithmetic AIR".into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{discovery, lf::Kernel};
+
+    fn with_graph(source: &str, run: impl FnOnce(&Graph, &mut Pool)) {
+        let mut kernel = Kernel::new(100_000);
+        let mut parser = discovery::parser(source).unwrap();
+        parser.run(&mut kernel, false).unwrap();
+        let graph = Graph::lower(&parser.program, &parser.program.queries[0], 1000).unwrap();
+        run(&graph, &mut kernel.pool().clone())
+    }
+
+    #[test]
+    fn private_choices_survive_same_result_and_reordered_assignment() {
+        // Each call may choose 0 or 1 independently; both choices give 0.
+        // Equating the outputs alone must preserve all four derivations.
+        with_graph(
+            "%rule choose : between 0 1 X -> X*0 = Z -> pick Z. \
+                    %rule both : pick A -> pick A -> pair A. %query pair 0.",
+            |g, p| {
+                let inputs = g.choices();
+                let [a, b] = inputs[..] else {
+                    panic!("each call needs one independent input")
+                };
+                for x in [zero(), Word::small(1)] {
+                    for y in [zero(), Word::small(1)] {
+                        let actual = g.reconstruct(p, [(a, x), (b, y)], 16).unwrap();
+                        assert!(actual[a] == x && actual[b] == y);
+                        assert!(g.boundary.iter().all(|&port| actual[port] == zero()));
+                        assert!(g.reconstruct(p, [(b, y), (a, x)], 16).unwrap() == actual);
+                        assert!(g.reconstruct(p, [(a, x), (a, y)], 16).is_none());
+                    }
+                }
+                assert!(g
+                    .reconstruct(p, [(a, zero()), (b, Word::small(2))], 16)
+                    .is_none());
+            },
+        );
+    }
+
+    #[test]
+    fn a_shared_square_still_checks_its_destination_and_width() {
+        with_graph(
+            "%rule step : (X*X)+(X*X)=Y -> square X Y. %query square _ _.",
+            |g, p| {
+                let choices = g.choices();
+                let [x, y] = choices[..] else {
+                    panic!("input and named result are supplied")
+                };
+                for i in 0..=255 {
+                    let expected = 2 * i * i;
+                    let valid = |p: &mut Pool, k| {
+                        g.reconstruct(p, [(x, Word::small(i)), (y, Word::small(k))], 16)
+                            .is_some()
+                    };
+                    assert_eq!(valid(p, expected), expected < 65536);
+                    assert!(!valid(p, expected ^ 1));
+                }
+            },
+        );
+    }
+}

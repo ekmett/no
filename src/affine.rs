@@ -4,7 +4,7 @@
 //! Nothing is written to the heap or checkpoints, so restoring a branch
 //! and collecting again gives exactly the forest of its active equations.
 use super::{
-    arithmetic, one, zero, BTreeMap, Domain, Domains, Goal, Id, Pool, State, Term, Window, Word,
+    one, zero, BTreeMap, Domain, Domains, Equation, Id, Op, Pool, State, Term, Window, Word,
 };
 
 #[derive(Clone, Copy)]
@@ -119,25 +119,17 @@ impl Forest {
 
     // One known summand, difference, or sum determines the entire map
     // between the other two coordinates. Multiplication must be invertible.
-    fn equation(
-        &mut self,
-        s: &State,
-        p: &mut Pool,
-        op: &str,
-        x: Id,
-        y: Id,
-        z: Id,
-    ) -> Result<(), ()> {
+    fn equation(&mut self, s: &State, p: &mut Pool, equation: Equation) -> Result<(), ()> {
         use Term::{Free, Num};
-        let (x, y, z) = (s.get(x), s.get(y), s.get(z));
-        let (a, h, b) = match (op, &s.heap[x], &s.heap[y], &s.heap[z]) {
-            ("+", Free, Num(k), Free) => (z, View::translation(*k), x),
-            ("+", Num(k), Free, Free) => (z, View::translation(*k), y),
-            ("+", Free, Free, Num(k)) => (x, View::reflection(*k), y),
-            ("-", Free, Num(k), Free) => (x, View::translation(*k), z),
-            ("-", Num(k), Free, Free) => (z, View::reflection(*k), y),
-            ("-", Free, Free, Num(k)) => (x, View::translation(*k), y),
-            ("*", Free, Num(k), Free) | ("*", Num(k), Free, Free)
+        let [x, y, z] = equation.ports;
+        let (a, h, b) = match (equation.op, &s.heap[x], &s.heap[y], &s.heap[z]) {
+            (Op::Add, Free, Num(k), Free) => (z, View::translation(*k), x),
+            (Op::Add, Num(k), Free, Free) => (z, View::translation(*k), y),
+            (Op::Add, Free, Free, Num(k)) => (x, View::reflection(*k), y),
+            (Op::Sub, Free, Num(k), Free) => (x, View::translation(*k), z),
+            (Op::Sub, Num(k), Free, Free) => (z, View::reflection(*k), y),
+            (Op::Sub, Free, Free, Num(k)) => (x, View::translation(*k), y),
+            (Op::Mul, Free, Num(k), Free) | (Op::Mul, Num(k), Free, Free)
                 if *k == one() || (p.negative(*k) && *k == negate(p, one())) =>
             {
                 (
@@ -162,20 +154,15 @@ pub(super) struct Projection {
 }
 
 impl Projection {
-    pub fn collect(s: &State, p: &mut Pool, bounds: &Domains) -> Result<Self, ()> {
+    pub fn collect(
+        s: &State,
+        p: &mut Pool,
+        bounds: &Domains,
+        equations: &[Equation],
+    ) -> Result<Self, ()> {
         let mut forest = Forest::default();
-        for &goal in &s.delayed {
-            let Goal::Run(i) = goal else { continue };
-            let Term::Define(z, rhs) = s.heap[i] else {
-                continue;
-            };
-            let Term::Call(name, args) = &s.heap[rhs] else {
-                continue;
-            };
-            let [x, y] = args[..] else { continue };
-            if let Some(op) = arithmetic(name, 2) {
-                forest.equation(s, p, op, x, y, z)?;
-            }
+        for &eq in equations {
+            forest.equation(s, p, eq)?;
         }
         let mut roots = BTreeMap::new();
         for &id in forest.nodes.keys() {

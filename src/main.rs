@@ -12,6 +12,7 @@ mod prelude;
 mod range;
 mod recurrence;
 mod relational;
+mod scalar;
 mod solver;
 mod synth;
 mod tape;

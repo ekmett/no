@@ -256,6 +256,33 @@ introduce LF assumptions. Use `--certify` with a trusted signature to check
   the search stopped early. Each of these is a search outcome. Only checked
   evidence establishes a refutation.
 
+### From a scalar query to an assignment
+
+For the [bounded arithmetic fragment](PROOFS.md#supported-arithmetic),
+the [scalar graph](src/scalar.rs) records calls, equations and guards
+before choosing a search order. Each call binds its own locals to wires.
+The query's ordered arguments form the observable boundary. A repeated
+argument still names one wire. Two calls can return the same result
+while making independent private choices.
+
+The solver proposes values for the free wires. The graph indexes each
+wire by the factors that read or constrain it. As values become available,
+those factors reconstruct deterministic results and check the original
+obligations. Given all free values, a valid extension is unique. Supplying
+the choices in another order yields the same record. The proof plan and
+record use declaration order, independent of the solver's representatives.
+
+```
+%rule step : between 0 1 X -> (65535 + (1-X)) - (1-X) = Y -> step X Y.
+%query step _ _.
+```
+
+Both choices give `Y = 65535`. For `X = 0` the intermediate sum reaches
+65536. The [witness producer](src/air.rs) for `--air-witness 16` rejects
+that candidate and continues with `X = 1`. Every input, intermediate and
+output of the selected assignment must fit, even when the observable
+answer alone would fit for either choice.
+
 ### Sharing integer coordinates
 
 Two unbounded intervals can determine a finite choice together.

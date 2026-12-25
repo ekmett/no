@@ -79,6 +79,12 @@ with tempfile.TemporaryDirectory() as tmp:
     prove(perm+"%query perm9 9 8 7 6 5 4 3 2 _.",16)
     prove("inside : nat -> type = x => lt 6 x & lt x 12 & ne x 7. %query inside _.",16)
 
+    # Projection may reject a candidate even when the visible answer fits.
+    # A hidden overflow must leave later branches available.
+    _, record, _ = prove("%rule step : between 0 1 X -> (65535 + (1-X)) - (1-X) = Y -> step X Y."
+                         " %query step _ _.",16)
+    assert record.split()[1:3] == [b"1", b"65535"]
+
     for body in [
         "%rule inv : X / 2 = Y -> half X Y. %query half 4 _.",
         "%rule r : cycle X -> cycle X. %query cycle _.",
