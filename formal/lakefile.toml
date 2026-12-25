@@ -381,6 +381,8 @@ roots = [
   "ReplayTrace",
   "RunEnvelope",
   "RunProfiles",
+  "ProbeWork",
+  "CellProfiles",
   "AffineEndpoints",
   "AffineLine",
   "AffineInverse",

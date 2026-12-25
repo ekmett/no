@@ -8,14 +8,53 @@ open RankedRuns
 
 variable {α : Type} [DecidableEq α]
 
-def cuts (observe : Nat → α) (lo hi : Nat) : List Nat :=
-  if observe lo = observe hi then []
+structure Search where
+  ranks : List Nat
+  midpoints : Nat
+  comparisons : Nat
+
+-- Cache the endpoints exactly as in the per-cell probe search.
+-- A split computes one new observation and tests both subranges.
+private def bisect (observe : Nat → α) (lo : Nat) (a : α) (hi : Nat) (b : α) : Search :=
+  if a = b then ⟨[],0,1⟩
   else if lo+1 < hi then
     let mid := lo+(hi-lo)/2
-    cuts observe lo mid ++ cuts observe mid hi
-  else [hi]
+    let c := observe mid
+    let l := bisect observe lo a mid c
+    let r := bisect observe mid c hi b
+    ⟨l.ranks ++ r.ranks,1+l.midpoints+r.midpoints,1+l.comparisons+r.comparisons⟩
+  else ⟨[hi],0,1⟩
 termination_by hi-lo
 decreasing_by all_goals omega
+
+def search (observe : Nat → α) (lo hi : Nat) :=
+  bisect observe lo (observe lo) hi (observe hi)
+
+def Search.evaluations (t : Search) := 2 + t.midpoints
+
+def cuts (observe : Nat → α) (lo hi : Nat) := (search observe lo hi).ranks
+
+theorem search_step (observe : Nat → α) (lo hi : Nat) :
+    search observe lo hi =
+      if observe lo = observe hi then ⟨[],0,1⟩
+      else if lo+1 < hi then
+        let mid := lo+(hi-lo)/2
+        let l := search observe lo mid
+        let r := search observe mid hi
+        ⟨l.ranks ++ r.ranks,1+l.midpoints+r.midpoints,1+l.comparisons+r.comparisons⟩
+      else ⟨[hi],0,1⟩ := by
+  rw [search,bisect]
+  rfl
+
+theorem cuts_step (observe : Nat → α) (lo hi : Nat) :
+    cuts observe lo hi =
+      if observe lo = observe hi then []
+      else if lo+1 < hi then
+        let mid := lo+(hi-lo)/2
+        cuts observe lo mid ++ cuts observe mid hi
+      else [hi] := by
+  rw [cuts,search_step]
+  split <;> first | rfl | split <;> rfl
 
 def Convex (view : Int → α) :=
   ∀ {a x b}, a ≤ x → x ≤ b → view a = view b → view a = view x
@@ -24,7 +63,7 @@ private theorem cuts_iff (observe : Nat → α) (lo hi : Nat) (order : lo ≤ hi
     (steady : ∀ i j k, lo ≤ i → i ≤ j → j ≤ k → k ≤ hi →
       observe i = observe k → observe i = observe j) (i : Nat) :
     i ∈ cuts observe lo hi ↔ lo < i ∧ i ≤ hi ∧ observe (i-1) ≠ observe i := by
-  rw [cuts]
+  rw [cuts_step]
   split
   · next same =>
     simp only [List.not_mem_nil,false_iff]
@@ -72,6 +111,18 @@ theorem legal {runs view x} (hit : x ∈ probes (α := α) runs view) : x ∈ va
   rw [select_eq] at sel
   exact List.mem_of_getElem? sel
 
+omit [DecidableEq α] in
+theorem between {runs} {view : Int → α} (normal : Normal runs) (constant : Convex view)
+    {i j k : Nat} (left : i ≤ j) (right : j ≤ k) (bound : k < size runs)
+    (same : atRank runs view i = atRank runs view k) :
+    atRank runs view i = atRank runs view j := by
+  have hk : k < (values runs).length := by rw [length]; exact bound
+  have hj : j < (values runs).length := by omega
+  have hi : i < (values runs).length := by omega
+  simp only [atRank,select_eq,List.getElem?_eq_getElem hi,List.getElem?_eq_getElem hj,
+    List.getElem?_eq_getElem hk,Option.map_some,Option.some.injEq] at same ⊢
+  exact constant (RunEnvelope.sorted_at normal hj left) (RunEnvelope.sorted_at normal hk right) same
+
 theorem transition {runs} {view : Int → α}
     (normal : Normal runs) (constant : Convex view) (i : Nat) :
     i ∈ cuts (atRank runs view) 0 (size runs-1) ↔
@@ -80,13 +131,8 @@ theorem transition {runs} {view : Int → α}
   · rw [cuts_iff _ _ _ (Nat.zero_le _)]
     · rw [show i ≤ size runs-1 ↔ i < size runs by omega]
     intro i j k _ left right bound same
-    have hk : k < (values runs).length := by rw [length]; omega
-    have hj : j < (values runs).length := by omega
-    have hi : i < (values runs).length := by omega
-    simp only [atRank,select_eq,List.getElem?_eq_getElem hi,List.getElem?_eq_getElem hj,
-      List.getElem?_eq_getElem hk,Option.map_some,Option.some.injEq] at same ⊢
-    exact constant (RunEnvelope.sorted_at normal hj left) (RunEnvelope.sorted_at normal hk right) same
-  · rw [show size runs = 0 by omega,cuts]
+    exact between normal constant left right (by omega) same
+  · rw [show size runs = 0 by omega,cuts_step]
     simp
 
 theorem representative {runs x} {view : Int → α}

@@ -2741,6 +2741,30 @@ and first failing definition. At a mismatched use, `unpublished`
 proves that the result and all later destinations remain absent.
 The success decision agrees with the arithmetic walk above.
 
+[ProbeWork.lean](ProbeWork.lean) accounts separately for the
+bisection work on one cell. If there are `n` legal ranks and `c`
+transitions, the number of midpoints is at most both `max(0,n−2)`
+and `d × c`, where `d` is the least nonnegative integer with
+`n−1 ≤ 2ᵈ`. The two endpoint observations are cached.
+With `m` midpoints, the search evaluates `2 + m` profiles and makes
+`1 + 2m` profile comparisons.
+
+[CellProfiles.lean](CellProfiles.lean) bounds transitions for affine
+views. A sign-only cell changes at most once. For an input, let `B`
+be the larger of the two endpoint magnitude widths. There are at most
+`2B − 1` changes because a sign and width occupy a single interval.
+After the searches share their ranks, reflection and removal of the
+reference leave at most `n−1` local LF trials, also bounded by one
+plus the sum of these transition bounds.
+
+For forty independent equations `aᵢ = Xᵢ + 1` with `−1 ≤ aᵢ ≤ 1`,
+each of the eighty cells needs a midpoint. That gives 240 profile
+evaluations and 240 comparisons. The [solver](../src/solver/line.rs)
+reserves 83 LF trials for this example, comprising a common reference,
+two changed ranks per axis, one combined maximum and one selected
+answer. If fewer than two axes improve the reference, it can skip
+the combined trial.
+
 [ComputedReplay.lean](ComputedReplay.lean) scans the generated
 `%inputs` suffix, checks pins, aliases and the typed source equations,
 and verifies the family predicate. Every accepted stream determines
@@ -3488,6 +3512,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AffineLine.compiled, canonical, census and first_rank](AffineLine.lean) | A single affine class uses the first varying visible slope to restore sorted ranks while retaining hidden arguments for replay. | [One affine class](#one-affine-class-in-source-order) |
 | [No.AffineLine.index_iff, recover_iff and publication_count](AffineInverse.lean) | An original affine key determines one private assignment. A failed replay withholds the whole ordered result. | [Checked publication](#one-affine-class-in-source-order) |
 | [No.RunProfiles.transition and test_iff](RunProfiles.lean) | When each profile occupies a single interval, bisection finds every adjacent change across all legal runs. | [Computed input ticks](ComputedLine.lean) |
+| [No.RunProfiles.accounting](ProbeWork.lean) and [No.CellProfiles.work, axis and combined](CellProfiles.lean) | Cached bisection, decimal changes and shared LF trials have separate bounds over the legal ranks. | [Profile search](../src/solver/line.rs) |
 | [No.ComputedLine.compact, first_rank and published](ComputedLine.lean) | A checked visible pivot fixes hidden inputs. Signed digit profiles suffice under the stated reader correspondence. | [Computed affine line](#one-affine-class-in-source-order) |
 | [No.AnswerPhases.shared, key_trace and key_value](AnswerPhases.lean) | Shared definitions and repeated result uses receive separate charges. Reverse key reads restore every declared argument. | [Source key visits](../src/core/lf.rs) |
 | [No.SharedCalc.walk_eq](SharedCalc.lean), [computations_iff](ApplicationCalc.lean) and [No.ComputedReplay.accepts_shared](ComputedReplay.lean) | Evaluating shared arithmetic bindings and checking every use gives the same result as checking the source equations. | [Computed queries](../src/core/frontend/computed.rs) |
