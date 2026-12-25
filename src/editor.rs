@@ -233,7 +233,8 @@ impl Document {
             let tag = parser.tokens[first].text.clone();
             let named = !matches!(
                 tag.as_str(),
-                "%freeze"
+                "%covers"
+                    | "%freeze"
                     | "%worlds"
                     | "%terminates"
                     | "%mode"
@@ -284,7 +285,9 @@ impl Document {
                 }
             }
             for i in first..next {
-                if (tag == "%mode" && i > name) || (tag == "%terminates" && i != first + 3) {
+                if (matches!(tag.as_str(), "%mode" | "%covers") && i > name)
+                    || (tag == "%terminates" && i != first + 3)
+                {
                     continue;
                 }
                 let t = &mut parser.tokens[i];
@@ -504,6 +507,7 @@ impl Document {
                 "%synth" => "Search for a term and check it at the given type",
                 "%query" => "Find a ground answer",
                 "%rule" => "Introduce a search clause",
+                "%covers" => "Check constructor input coverage in a frozen empty world",
                 "%freeze" => "Close LF families to new constructors and incoming dependencies",
                 "%worlds" => "Check which blocks can extend each judgment's context",
                 "%block" => "Declare a dependent block of local hypotheses",
@@ -581,6 +585,7 @@ impl Document {
             "%block",
             "%worlds",
             "%freeze",
+            "%covers",
             "%query",
             "%data",
             "%end",

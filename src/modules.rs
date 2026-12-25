@@ -113,6 +113,7 @@ impl Modules {
                             | "%block"
                             | "%worlds"
                             | "%freeze"
+                            | "%covers"
                     )
                 {
                     return Err(format!(

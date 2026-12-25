@@ -1,6 +1,8 @@
 //! Bidirectional elaboration for implicit LF arguments. Holes exist for one
 //! declaration only. Every result goes back through the explicit checker.
 //! A hole is an opaque symbol during conversion. The kernel rejects symbols.
+#[path = "coverage.rs"]
+pub mod coverage;
 #[path = "relational.rs"]
 pub mod relational;
 use crate::lf::{Binder, Id, Kernel, Node::*, KIND, NAT, TYPE};

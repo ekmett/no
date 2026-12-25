@@ -17,6 +17,7 @@ period. Use `#` for comments.
 | `%find h through n : A.` | Search for and check a natural counterexample |
 | `%block b : block {1 h : a}.` | Declare a graded block of local hypotheses |
 | `%worlds (b) (p _ _).` | Check hypothetical extensions against a family’s context schema |
+| `%covers p +X -Y.` | Check one layer of frozen constructor inputs in the empty world |
 | `%freeze p q.` | Reject new constructors and incoming product dependencies for these families |
 | `%terminates X (p X _).` | Check direct recursive descent on a known input |
 | `%mode p +X -Y.` | Check input and output dependencies in direct LF clauses |

@@ -34,7 +34,7 @@ fn higher(k: &Kernel, objects: &[Id], family: Id) -> bool {
 impl Elab<'_> {
     // A constructor clash cannot disappear after solving another hole.
     // Keep stuck computations and unsolved applications for the final check.
-    fn compatible(&mut self, x: Id, y: Id, d: usize) -> Result<bool, String> {
+    pub(super) fn compatible(&mut self, x: Id, y: Id, d: usize) -> Result<bool, String> {
         let x = self.normal(x, d)?;
         let y = self.normal(y, d)?;
         if let (Num(m), Num(n)) = (self.k.node(x), self.k.node(y)) {

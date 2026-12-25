@@ -105,3 +105,44 @@ impl Kernel {
         Ok(())
     }
 }
+
+impl Kernel {
+    pub fn frozen_heads(&mut self, family: Id) -> Result<Vec<Id>, String> {
+        if family == self.lt || family == self.ne {
+            return Err("coverage cannot enumerate built-in arithmetic evidence".into());
+        }
+        if !self.frozen.iter().any(|(id, _)| *id == family) {
+            return Err(format!(
+                "coverage requires frozen family {}",
+                self.render(family, 2)
+            ));
+        }
+        let mut ids: Vec<_> = self
+            .decls
+            .iter()
+            .filter_map(|(&id, &(_, v))| v.is_none().then_some(id))
+            .collect();
+        ids.sort_unstable();
+        let mut result = Vec::new();
+        for id in ids {
+            let mut t = self.constant_type(id);
+            loop {
+                t = self.whnf(t)?;
+                if let Pi(_, _, body, _) = self.node(t) {
+                    t = body;
+                } else {
+                    break;
+                }
+            }
+            if self.rigid_head(t) == Some(family) {
+                result.push(id);
+            } else if t != TYPE && self.rigid_head(t).is_none() {
+                return Err(format!(
+                    "coverage requires a rigid result for {}",
+                    self.render(id, 2)
+                ));
+            }
+        }
+        Ok(result)
+    }
+}

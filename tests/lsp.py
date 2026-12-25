@@ -413,6 +413,14 @@ def run():
     assert "extends frozen family" in replace(2,frozen+"late : p.")[0]["message"]
     assert replace(3,"p : type. late : p.")==[]
     close(3)
+    cover="color : type. red : color. blue : color. p : color -> type.\n%mode p +C. %worlds () (p _).\n"
+    cases="r : p red. b : p blue.\n"
+    test="%freeze color p.\n%covers p +C."
+    assert open_doc(cover+cases+test)==[]
+    assert doc("definition",position=pos(4,8))[0]["range"]==span(0,41,42)
+    assert "uncovered input of p: blue" in replace(2,cover+"r : p red.\n"+test)[0]["message"]
+    assert replace(3,cover+cases+test)==[]
+    close(3)
     # All imported text comes from unsaved sibling buffers.
     lib="file:///private/project/Lib.no"
     client="file:///private/project/Main.no"

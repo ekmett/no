@@ -302,3 +302,40 @@ impl Kernel {
         Ok(())
     }
 }
+
+impl Kernel {
+    // Return all known positions, plus the explicit inputs to split.
+    // Hidden indices are recovered from the latter, not split afresh.
+    pub fn coverage_inputs(
+        &self,
+        family: Id,
+        args: &[Direction],
+    ) -> Result<(Vec<usize>, Vec<usize>), String> {
+        let mode = self
+            .modes
+            .iter()
+            .find(|m| m.family == family)
+            .ok_or("coverage requires a declared mode")?;
+        if !mode
+            .explicit
+            .iter()
+            .map(|&i| mode.args[i])
+            .eq(args.iter().copied())
+        {
+            return Err("coverage pattern differs from declared mode".into());
+        }
+        let inputs = mode
+            .args
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &m)| (m == Input).then_some(i))
+            .collect();
+        let split = mode
+            .explicit
+            .iter()
+            .copied()
+            .filter(|&i| mode.args[i] == Input)
+            .collect();
+        Ok((inputs, split))
+    }
+}

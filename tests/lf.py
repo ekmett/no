@@ -1,6 +1,7 @@
 """Black-box LF and compiler checks. No compiler implementation is trusted by LF."""
 import ast
 import itertools
+import re
 from pathlib import Path
 import random
 import subprocess
@@ -826,7 +827,19 @@ for linear in [False,True]:
     run(base+dropped,"unused at scope exit" if linear else None)
     changed=source.replace("{0 n : nat} -> pres (evLit {n}) (ofLit {n}) (ofLit {n}).",
                            "pres (evLit {99}) (ofLit {99}) (ofLit {99}).")
-    run(changed,"no ground certificate",flags=("--proof",))
+    run(changed,"uncovered input of pres: evLit ofLit",flags=("--proof",))
+    run(changed.replace("%covers pres +E +D -Result.",""),"no ground certificate",flags=("--proof",))
+    fragment=source.split("# Synthesize")[0]
+    assert run(fragment)[-1]=="ok %covers pres (3 covered, 6 incompatible)"
+    for part in ["Lit","Lam","App"]:
+        removed=re.sub(r"^pres"+part+r" : .*?\.\n","",fragment,flags=re.M|re.S)
+        run(removed,f"uncovered input of pres: ev{part} of{part}")
+    run(fragment.replace("%freeze tp tm of eval pres.","%freeze tp tm eval pres."),
+        "coverage requires frozen family of")
+    run(fragment.replace("%covers pres +E +D -Result.", "%covers pres +E -D -Result."),
+        "coverage pattern differs")
+    run(fragment.replace("() (eval _ _) (pres _ _ _)", "(bind) (eval _ _) (pres _ _ _)"),
+        "coverage requires a declared empty world")
 mode="r : nat -> nat -> type. "
 check_mode="%mode r +in -out. "
 run(mode+check_mode+"ok : r X X.")
@@ -932,4 +945,20 @@ run(freeze+"%freeze start.", "expected a declared LF family")
 run(freeze+"%freeze.", "expected a family")
 run(freeze+"%freeze a. more : a.", "extends frozen family a")
 run(source+"extra : eval (lit 77) (lit 77).", "extends frozen family eval")
+colors="color : type. red : color. blue : color. p : color -> type. %mode p +C. %worlds () (p _). "
+close="%freeze p color. %covers p +C."
+run(colors+"allColors : p C. "+close)
+run(colors+"redOnly : p red. "+close,"uncovered input of p: blue")
+run(colors+"redOnly : p red. blueLoop : p blue -> p blue. "+close)
+run(colors+"x : p red. "+close.replace("%freeze p color.",""),"coverage requires frozen family p")
+run(colors+"id : pi (0 a : type). a. coversAll : p X. "+close,"coverage requires a rigid result")
+# Distinct constructor fields are universally quantified, never solved
+# by a specialized clause or by unifying the two fields with each other.
+shape="pair : color -> color -> color. r : p red. b : p blue. "
+run(colors+shape+"diag : p (pair X X). "+close,"uncovered input of p: pair")
+run(colors+shape+"both : p (pair X Y). "+close)
+run("p : LT 0 1 -> type. %mode p +E. %worlds () (p _). %freeze LT p. %covers p +E.",
+    "cannot enumerate built-in arithmetic evidence")
+run("p : nat -> type. %mode p +N. %worlds () (p _). %freeze p. %covers p +N.",
+    "cannot split the unbounded nat family")
 print(f"PASS: {runs} isolated runs")

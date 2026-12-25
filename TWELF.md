@@ -225,10 +225,47 @@ or indirect evidence obtained from other connectives. A coverage theorem
 must separately justify that its canonical cases are exhaustive for
 the permitted fragment.
 
+## Input coverage
+
+In both examples, `%covers pres +E +D -Result.` checks one layer of
+[constructor coverage](https://twelf.org/wiki/percent-covers/). No splits
+the two explicit inputs on the heads of their frozen families. They
+share a source term index. This leaves the following cases.
+
+| Evaluation | `ofLit` | `ofLam` | `ofApp` |
+| --- | --- | --- | --- |
+| `evLit` | `presLit` | clash | clash |
+| `evLam` | clash | `presLam` | clash |
+| `evApp` | clash | clash | `presApp` |
+
+[The checker](src/coverage.rs) instantiates the constructors with fresh
+parameters, refines the shared indices and rules out rigid clashes. It
+then treats the remaining case parameters as rigid. Only parameters of a
+candidate rule may be solved. For example, a rule for `lit 42` cannot
+cover the case of an arbitrary literal. A rule that repeats a variable
+cannot cover two independent fields.
+
+The check requires a declared mode, a declared empty world for the
+relation, and frozen constructor families for the relation and the
+explicit inputs. It supports first-order indices, including an
+eta-expanded family parameter. It can reject valid deeper splits.
+Unresolved equations and unsupported syntax are errors. The projection
+assumes canonical constructor-headed evidence. The first-order
+[Lean certificate checker](formal/Coverage.lean) proves soundness of
+refining equations and fitting a clause to a case. It also proves the
+STLC head matrix exhaustive in the reference model. The executable
+does not yet export its refinements to that checker.
+
+A matching input head says nothing about the success of its premises.
+For instance, an intentionally looping rule may cover an input and
+fail the descent test. The lambda result of the first recursive call
+in `presApp` still requires an output inversion check.
+
 ## What a totality checker must verify
 
 The table links to Twelf's reference for each obligation. No currently
-checks the mode, regular block, simple descent and freezing fragments above.
+checks the mode, regular block, simple descent, freezing and single-layer
+input coverage fragments above.
 
 | Obligation | No requirement | Regression to reject |
 | --- | --- | --- |

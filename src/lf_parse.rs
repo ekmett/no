@@ -254,7 +254,7 @@ impl Parser {
                 // In a mode declaration -out is a minus followed by
                 // the label out, not the start of a linear arrow.
                 match &s[start..i] {
-                    "%mode" => mode_labels = true,
+                    "%mode" | "%covers" => mode_labels = true,
                     "." => mode_labels = false,
                     _ => (),
                 }
@@ -1210,7 +1210,8 @@ impl Parser {
             k.order(&name, arity, pos.ok_or("missing termination argument")?)?;
             return Ok(format!("%terminates {}", name));
         }
-        if self.eat("%mode") {
+        let coverage = self.eat("%covers");
+        if coverage || self.eat("%mode") {
             use crate::lf::modes::Direction;
             let input = self.reference()?;
             let name = self.resolved(input)?;
@@ -1231,6 +1232,9 @@ impl Parser {
                     return Err("mode argument names must be distinct".into());
                 }
                 args.push(dir);
+            }
+            if coverage {
+                return crate::elab::coverage::covers(k, &name, &args);
             }
             k.mode(&name, &args)?;
             return Ok(format!("%mode {}", name));

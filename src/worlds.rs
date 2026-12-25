@@ -207,3 +207,11 @@ impl Kernel {
         Ok(())
     }
 }
+
+impl Kernel {
+    pub fn empty_world(&self, family: Id) -> bool {
+        self.worlds
+            .iter()
+            .any(|w| w.family == family && w.blocks.is_empty())
+    }
+}
