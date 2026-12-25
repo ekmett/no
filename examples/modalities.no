@@ -72,3 +72,19 @@ apart_l : pi (0 a b : type) (0 na : not a) (0 y : b).
 apart_r : pi (0 a b : type) (0 x : a) (0 nb : not b).
   eq (apart b a) (collapse a b (challenge a b (inr (counter x nb)))) (inr (counter x nb)) =
   a b x nb => refl (apart b a) (inr (counter x nb)).
+
+# One name at three different expected types.
+%check inv : iso (iso nat ()) (iso () nat).
+%check inv : lol (iso nat ()) (iso () nat).
+%check inv : iso nat () -o iso () nat.
+%check contra : lol nat () -o lol (not ()) (not nat).
+%check contra : lol (lol nat ()) (lol (not ()) (not nat)).
+%check (i => i) : iso nat nat -o lol nat nat.
+%check (i => i) : iso nat nat -o (nat -o nat).
+%check (f => f) : lol nat nat -o (nat -o nat).
+take_arrow : (iso nat nat -o iso nat nat) -o iso nat nat = f => f (iso_id nat).
+take_lol : lol (iso nat nat) (iso nat nat) -o iso nat nat = f => f (iso_id nat).
+take_iso : iso (iso nat nat) (iso nat nat) -o iso nat nat = f => inv f (iso_id nat).
+%norm take_arrow inv 51 : nat.
+%norm take_lol inv 52 : nat.
+%norm take_iso inv 53 : nat.

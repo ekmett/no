@@ -797,10 +797,27 @@ iso : type -> type -> type = a b => lol b a & lol a b.
 
 `%apply` gives a local type family one path through additive projections.
 The path runs left to right and must end at a function for arbitrary
-parameters. The elaborator follows it when an argument is present. The
-explicit checker sees only projections and applications. A bare value
-keeps its whole type. To pass a function to a higher-order consumer,
-write the projection or a lambda such as `x => i x`.
+parameters. Application follows the path to the function. When an
+argument position expects a named callable family on the path, the
+elaborator stops at that family. An expected arrow takes the whole
+path. With no expected type a bare value keeps its full type. The
+explicit checker sees ordinary projections and applications.
+
+For example, `inv` is itself an isomorphism. All three checks below
+use the same declaration in [Modal.no](examples/Modal.no).
+
+```
+inv : iso (iso A B) (iso B A) = swap_with {lol B A} {lol A B}.
+%check inv : iso (iso nat ()) (iso () nat).
+%check inv : lol (iso nat ()) (iso () nat).
+%check inv : iso nat () -o iso () nat.
+```
+
+The corresponding [higher-order calls](examples/modalities.no) pass
+`inv` unchanged, as `snd inv`, or as `snd (snd inv)`. This rule only
+projects the supplied value. It never supplies a missing inverse,
+guesses a direction, or rewrites the result type underneath an arrow.
+Use a lambda when the result needs another projection.
 
 | Expression | Selected operation |
 | --- | --- |

@@ -68,12 +68,19 @@ compose : pi (0 a b c : type). lol b c -o lol a b -o lol a c =
   a b c f g => <n => fst g (fst f n), x => snd f (snd g x)>.
 
 %apply lol = snd.
-contra : lol A B -o not B -o not A = f => fst f.
 
 # Match the order of the two choices in linear-logic's (⧟).
 iso : type -> type -> type = a b => lol b a & lol a b.
 %apply iso = snd snd.
-inv : iso A B -o iso B A = i => <snd i, fst i>.
+
+# Either polarity of the swap, offered in either direction.
+swap_with : iso (A & B) (B & A) =
+  <<s => cases s (x => inr x) (y => inl y), p => <snd p, fst p>>,
+   <s => cases s (x => inr x) (y => inl y), p => <snd p, fst p>>>.
+inv : iso (iso A B) (iso B A) = swap_with {lol B A} {lol A B}.
+contra : iso (lol A B) (lol (not B) (not A)) = swap_with {not B -o not A} {A -o B}.
+swap_par : iso (par A B) (par B A) = swap_with {not B -o A} {not A -o B}.
+
 iso_id : pi (0 a : type). iso a a = a => <identity a, identity a>.
 iso_compose : pi (0 a b c : type). iso b c -o iso a b -o iso a c =
   a b c f g =>

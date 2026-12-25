@@ -41,9 +41,9 @@ with tempfile.TemporaryDirectory() as tmp:
     for example,names in [
         ("units",["unit","absurd","contradict","toTop","runBot","pass","keep","through"]),
         ("Modal",["identity","compose","inv","iso_id","iso_compose","challenge",
-                  "collapse","contra","parL","parR","iso_prop"]),
-        ("modalities",["exchange","swap","unswap","swap_refute","unswap_refute","round_trip"]),
-        ("isomorphism",["par_as_lol","lol_as_par","swap_par","select_again","project_dual",
+                  "collapse","contra","swap_with","swap_par","parL","parR","iso_prop"]),
+        ("modalities",["exchange","swap","unswap","swap_refute","unswap_refute","round_trip","take_arrow","take_lol","take_iso"]),
+        ("isomorphism",["par_as_lol","lol_as_par","select_again","project_dual",
                          "project_again","project_offer","one_sided","lossy","supply","run_both","directions"]),
         ("apply",["apply"]),("exchange",["exchange"]),("swap",["swap"]),
         ("evidence",["merge","reject","apart","exclude"]),("tensor",["exchange"])]:
@@ -54,6 +54,13 @@ with tempfile.TemporaryDirectory() as tmp:
                       "use : offer -o nat = i => i 7.")
     chosen = export("use",source)
     mutate(chosen, "snd ", "fst ")
+    # Pass an offer to an arrow consumer with no application at that site.
+    # The projected argument must also be present in the evidence graph.
+    source.write_text("offer : type = nat & (nat -o nat). %apply offer = snd. "
+                      "go : (nat -o nat) -o nat = f => f 5. use : offer -o nat = i => go i.")
+    passed = export("use",source)
+    assert passed.count("snd ")==1
+    mutate(passed, "snd ", "fst ")
     export("par_chu",examples/"isomorphism.no",False) # dependent equality
     mutate(stock["unit"],"pi 1 ","pi 0 ")
     mutate(stock["unit"],"lam 5","lam 99")

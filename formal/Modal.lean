@@ -71,6 +71,42 @@ def swapTerm : Evidence :=
            (.fst (arr (atom 2) (atom 1)) (.var 0)))))))
 theorem swap_checked : closed swapType swapTerm = true := by decide
 
+-- The elaborator can stop at any prefix of an application path.
+-- Reconstruct the unused sibling type from the offer, never from the caller.
+def project : List Bool → Ty → Evidence → Option (Ty × Evidence)
+  | [], t, e => some (t,e)
+  | true :: rest, .both a b, e => project rest a (.fst b e)
+  | false :: rest, .both a b, e => project rest b (.snd a e)
+  | _ :: _, _, _ => none
+
+theorem project_ok {path t e u f} (ok : project path t e = some (u,f))
+    (ctx : Ctx) (gs : List Grade) :
+    check ctx u f = check ctx t e ∧ flow gs u f = flow gs t e := by
+  induction path generalizing t e with
+  | nil =>
+    simp [project] at ok
+    obtain ⟨rfl,rfl⟩ := ok
+    exact ⟨rfl,rfl⟩
+  | cons side rest ih =>
+    cases side <;> cases t <;> simp [project] at ok
+    · simpa [check,flow] using ih ok
+    · simpa [check,flow] using ih ok
+
+theorem apply_ok {path t e dom cod q f}
+    (ok : project path t e = some (.arr dom cod q,f))
+    (ctx : Ctx) (gs : List Grade) (x : Evidence) (budget : Usage.Env) :
+    verify ctx gs cod (.app q dom f x) budget =
+      (if gs.length = ctx.length ∧ budget.length = gs.countP linear ∧
+        (check ctx t e && check ctx dom x) = true then
+        (Usage.run (flow gs t e) budget).bind (Usage.run (arg q (flow gs dom x)))
+       else none) := by
+  obtain ⟨same,units⟩ := project_ok ok ctx gs
+  unfold verify
+  rw [check, flow, same, units, Usage.run]
+
+#print axioms project_ok
+#print axioms apply_ok
+
 #print axioms return_checked
 #print axioms join_checked
 #print axioms contract_checked

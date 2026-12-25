@@ -29,7 +29,6 @@ offer : par (not (nat & ())) nat = <reject, select>.
 
 # Exchanging the two views twice preserves each projection on a
 # neutral offer. These proofs use no extensionality assumption.
-swap_par : par A B -o par B A = p => <snd p, fst p>.
 swap_laws : pi (0 a b : type) (0 p : par a b).
     eq (not b -o a) (fst (swap_par (swap_par p))) (fst p) &
     eq (not a -o b) (snd (swap_par (swap_par p))) (snd p) =

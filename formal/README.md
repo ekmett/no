@@ -117,6 +117,13 @@ of arbitrary checked LF terms as these maps remains open.
 
 [Modal.lean](Modal.lean) checks explicit certificates for
 [whyNot introduction, joining, contraction and par exchange](../examples/Modal.no).
+`project_ok` proves that following any valid prefix of an application
+path preserves both the explicit type check and the entire usage flow.
+`apply_ok` gives the residual budget of the resulting call at each grade.
+These two results concern the inserted projections and their application.
+The decision about which prefix fits an expected family is made by the
+elaborator and checked again as an explicit term.
+
 The box type and its unrestricted constructor are parameters.
 Every usage path of the contraction body consumes the par offer once.
 Changing the refutation input to linear preserves ungraded typing and

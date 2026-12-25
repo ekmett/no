@@ -666,7 +666,7 @@ impl Kernel {
         self.has_implicits = true;
         Ok(())
     }
-    pub fn application_path(&mut self, ty: Id) -> Result<Option<&[bool]>, String> {
+    pub fn application_path(&mut self, ty: Id) -> Result<Option<(Id, &[bool])>, String> {
         if self.projections.is_empty() {
             return Ok(None);
         }
@@ -678,7 +678,7 @@ impl Kernel {
             .projections
             .iter()
             .find(|(id, _)| *id == h)
-            .map(|(_, p)| p.as_slice()))
+            .map(|(id, p)| (*id, p.as_slice())))
     }
     pub fn rigid_head(&self, mut t: Id) -> Option<Id> {
         while let App(f, _) = self.node(t) {

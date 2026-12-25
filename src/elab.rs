@@ -721,8 +721,19 @@ impl Elab<'_> {
             Num(_) => (t, NAT),
             _ => return Err("invalid LF term".to_string()),
         };
-        if let Some(a) = want {
+        if let (Some(expected), Some(a)) = (expected, want) {
+            // A consumer can demand an intermediate named offer or an
+            // arrow. A hole never chooses a projection on its own.
+            let (v, ty) = match self.k.node(a) {
+                Pi(..) => self.project(v, ty, None)?,
+                With(..) => match self.k.application_path(expected)? {
+                    Some((id, _)) => self.project(v, ty, Some(id))?,
+                    None => (v, ty),
+                },
+                _ => (v, ty),
+            };
             self.constrain(ty, a, d)?;
+            return Ok((v, ty));
         }
         Ok((v, ty))
     }
@@ -794,6 +805,34 @@ impl Elab<'_> {
         self.bind(meta, result, 0)?;
         Ok((f, want))
     }
+    // Follow the unique declared path. Never guess a direction by
+    // testing conversion or by solving holes against competing branches.
+    fn project(&mut self, v: Id, ty: Id, target: Option<Id>) -> Result<(Id, Id), String> {
+        let Some((head, path)) = self.k.application_path(ty)? else {
+            return Ok((v, ty));
+        };
+        if target == Some(head) {
+            return Ok((v, ty));
+        }
+        let path = path.to_vec();
+        let (mut value, mut current) = (v, ty);
+        for left in path {
+            let shape = self.normal(current, self.locals.len())?;
+            let With(a, b) = self.k.node(shape) else {
+                return Err("invalid %apply projection".into());
+            };
+            value = self.k.push(Proj(left, value));
+            current = if left { a } else { b };
+            if target.is_some() && self.k.application_path(current)?.map(|(id, _)| id) == target {
+                return Ok((value, current));
+            }
+        }
+        Ok(if target.is_none() {
+            (value, current)
+        } else {
+            (v, ty)
+        })
+    }
     fn spine(&mut self, mut head: Id, want: Option<Id>) -> Result<(Id, Id), String> {
         let mut args = Vec::new();
         while let App(f, x) = self.k.node(head) {
@@ -823,17 +862,8 @@ impl Elab<'_> {
         loop {
             let mut t = self.normal(ty, d)?;
             if !args.is_empty() && matches!(self.k.node(t), With(..)) {
-                // Project only a value in function position. A bare
-                // value retains its whole offer, even at higher order.
-                if let Some(path) = self.k.application_path(ty)?.map(<[_]>::to_vec) {
-                    for left in path {
-                        let With(a, b) = self.k.node(t) else {
-                            return Err("invalid %apply projection".into());
-                        };
-                        f = self.k.push(Proj(left, f));
-                        t = self.normal(if left { a } else { b }, d)?;
-                    }
-                }
+                (f, ty) = self.project(f, ty, None)?;
+                t = self.normal(ty, d)?;
             }
             let Pi(q, dom, cod, vis) = self.k.node(t) else {
                 if !args.is_empty() {
