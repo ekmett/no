@@ -45,23 +45,38 @@ def applyArgs (goal : Ty) : List Step → List Arg → Proof → Proof
   | .erased b x :: ts, xs, e => applyArgs goal ts xs (.atNat .zero b e x)
   | .typeArg b a :: ts, xs, e => applyArgs goal ts xs (.atTy b a e)
 
--- A direct natural operand also uses atNat. Its codomain is an exact
--- weakening, so it contributes nothing to the dependent head tag.
-private def record (b : Ty) (x : Ix) (acc : List Ix) :=
-  if (IndexEvents.strengthen? b).isSome then acc else x :: acc
+-- Specializations of one declaration can differ only in an erased
+-- argument. Keep every fixed choice in the branch key. An ordinary
+-- natural operand has a weakened codomain and remains in the operand list.
+inductive Mark where
+  | typeArg (a : Ty)
+  | erased (x : Ix)
+  | live (x : Ix)
+  deriving DecidableEq
 
-def stamp : Proof → Nat × List Ix
-  | .app _ _ f _ | .atTy _ _ f | .atNat .zero _ f _ => stamp f
+private def record (b : Ty) (x : Ix) (acc : List Mark) :=
+  if (IndexEvents.strengthen? b).isSome then acc else .live x :: acc
+
+def stamp : Proof → Nat × List Mark
+  | .app _ _ f _ => stamp f
+  | .atTy _ a f =>
+    let k := stamp f
+    (k.1,.typeArg a :: k.2)
+  | .atNat .zero _ f x =>
+    let k := stamp f
+    (k.1,.erased x :: k.2)
   | .atNat .one b f x =>
     let k := stamp f
     (k.1,record b x k.2)
   | .localVar id => (id,[])
   | _ => (0,[])
 
-private def marks : List Step → List Ix → List Ix
+private def marks : List Step → List Mark → List Mark
   | [], acc => acc
   | .live b x _ :: ts, acc => marks ts (record b x acc)
-  | _ :: ts, acc => marks ts acc
+  | .typeArg _ a :: ts, acc => marks ts (.typeArg a :: acc)
+  | .erased _ x :: ts, acc => marks ts (.erased x :: acc)
+  | .input _ :: ts, acc => marks ts acc
 
 def tag (id : Nat) (ts : List Step) := (id, marks ts [])
 

@@ -537,8 +537,9 @@ The [indexed planner](formal/PlanTree.lean) follows leading binders
 and additive pairs. Erased binders affect lexical scope and leave
 the linear ranks unchanged. A linear input at an atomic type can compete with
 reusable constants at that type. For other demands the planner can introduce
-a binder, form a pair or try the global declarations. It determines a
-declaration's erased arguments by [matching its result](formal/Pattern.lean).
+a binder, form a pair or try the global declarations. It first
+[matches the result](formal/Pattern.lean) and can use exposed linear
+inputs to determine missing erased arguments.
 Declarations with the same multiset of linear premises share their
 argument plans. Different trees can share the same linear inputs after
 their intermediate premises are solved. The leaf types must agree with
@@ -553,6 +554,41 @@ back recovers every later premise and the result.
 The whole mixed plan shares a work budget of 16,384. If matching
 fixes a parameter at `3`, a graph supplying `add 1 2` can pass LF
 conversion but falls outside this plan.
+
+#### Planning an ordinary generated case
+
+```no
+a : type.
+q : nat -> type.
+%data box : nat -> type where
+  wrap : a -o box 3.
+%end.
+%synth use : box 3 -o (a -o q 5) -o q 5.
+```
+
+The opening for `use = x h => box_case {q 5} {3} x h.` supplies
+the addresses of `x` and `h`. The goal fixes the result type `q 5`.
+The type `box 3` of the subject fixes the index `3`, which does not
+appear in the goal. The [source declaration](formal/DataSignature.lean)
+already supplies the checked type of `box_case`.
+
+The same rule handles a user declaration whose result is a type
+parameter or whose erased arguments occur only in the premises.
+The planner matches ordinary domains against available linear types,
+accounting for later binders when locating each parameter. Every
+ordinary operand must have a matching local input. An additive
+operand can also share an exposed input across its arms. A choice
+of specialization can determine several possible address orders.
+Conversely, different erased arguments can yield the same input types
+in different orders. Readback distinguishes the erased arguments and
+recovers the original addresses independently.
+
+This rule requires exposed subjects and handlers. It does not search
+for arbitrary intermediate proofs to infer missing parameters.
+The projected `_caseDep` and `_ind` declarations remain available
+through [graph-based checking](#proving-typing-and-linear-usage).
+Their activation and motive arguments are outside this source-only
+rule.
 
 #### Sharing sites between locals and constants
 
@@ -771,7 +807,8 @@ a natural from other inputs.
 #### Resolving live indices from local premises
 
 An input family with no global producer must draw its proof from the
-available local labels. [PlanSupport](formal/PlanSupport.lean) matches
+available local labels. A polymorphic consumer can also produce
+a family when its exposed arguments allow that result type. [PlanSupport](formal/PlanSupport.lean) matches
 exposed natural variables and literal positions in those labels. If
 a declaration could produce the family, the planner leaves the slot
 open to avoid losing a global alternative.

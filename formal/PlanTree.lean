@@ -112,9 +112,9 @@ private structure Inventory where
   sources : Sources
   zero : List Nat
   limit : List Nat
-  globals : List (Ty × Nat)
-  fixed : Array (List (Ty × Nat))
-  generic : List (Ty × Nat)
+  globals : List Declaration
+  fixed : Array (List Declaration)
+  generic : List Declaration
 
 -- The original scope is still required for lexical readback. Remove a
 -- chosen level from the available resources, including under binders,
@@ -132,23 +132,44 @@ private def Inventory.localClass (inv : Inventory) (a : Ty) : Option Nat := do
   guard (inv.reserved.isEmpty || (inv.types.zip inv.limit).any fun (b,n) => a == b && n > 0)
   return first
 
+-- Inspect the actual classes after reserving dependent arguments.
+-- Multiplicities and addresses are still checked by the operand rows.
+private def Inventory.capture (inv : Inventory) (a : Ty) : Option Ty := do
+  if (inv.localClass a).isSome then return a
+  let .both l r := a | failure
+  let left ← inv.capture l
+  guard (left = (← inv.capture r))
+  return left
+termination_by structural a
+
+private def Inventory.exposed (inv : Inventory) (pins : List Nat) (ds : List Ty) :=
+  (ds.mapM (inv.reserve pins).capture).isSome
+
+-- A single matching input cannot consume the rest of a full context.
+-- In that case try a complete application of exactly those inputs.
+private def Inventory.covers (inv : Inventory) (h : Heads) : Bool := Id.run do
+  let some labels := h.inputs.mapM (inv.reserve h.levels).capture | return false
+  let supply := (inv.labels.zip inv.limit).flatMap fun (a,n) => List.replicate n a.ty
+  let need := List.replicate h.levels.length (Ty.base .nat) ++ labels
+  return (Exchange.align supply need).isSome
+
 private def inventory (s : Scope) (reserved : List Nat := []) : Inventory := Id.run do
   let labels := s.supply.eraseDups
   let types := labels.map Label.ty
   let levels := s.liveLevels
-  let globals := s.globals.zipIdx s.objects.length
+  let globals := declarations s.globals s.objects.length
   let mut fixed := Array.replicate labels.length []
   let mut generic := []
-  for (a,i) in globals.reverse do
-    match a with
+  for d in globals.reverse do
+    match d.type with
     | .base .. | .family .. =>
-      if let some j := types.idxOf? a then
-        fixed := fixed.modify j ((a,i)::·)
+      if let some j := types.idxOf? d.type then
+        fixed := fixed.modify j (d::·)
     | .allTy .. | .pi .. =>
-      if Pattern.leaf a then generic := (a,i)::generic
+      if d.leaf then generic := d::generic
     | _ => continue
   let inv : Inventory :=
-    ⟨labels,levels,[],types,sources types s.globals,counts labels [],counts labels s.supply,
+    ⟨labels,levels,[],types,sources s.locals globals,counts labels [],counts labels s.supply,
       globals,fixed,generic⟩
   return inv.reserve reserved
 
@@ -306,8 +327,8 @@ private def solve : Nat → (s : Scope) → Inventory → List Ty → Bool →
       let mut height := 1
       if !full then
         let exact := inv.fixed[j]?.getD []
-        let candidates := exact.merge inv.generic (fun x y => x.2 ≤ y.2)
-        let found ← select inv.sources candidates goal s.indices inv.levels true
+        let candidates := exact.merge inv.generic (fun x y => x.id ≤ y.id)
+        let found ← select inv.sources candidates goal s.indices inv.levels inv.exposed true
         let (alternatives,h) ← applications inv goal found child false
         table := alternatives
         height := h
@@ -316,6 +337,9 @@ private def solve : Nat → (s : Scope) → Inventory → List Ty → Bool →
           let reads := counts inv.labels [a]
           if within reads inv.limit && (!full || reads == inv.limit) then
             table := table.insert reads (eq ▸ direct s a)
+      if full && table.isEmpty then
+        let found ← select inv.sources inv.globals goal s.indices inv.levels inv.exposed
+        return ← applications inv goal (found.filter inv.covers) child true
       return (table,height)
     guard (!path.contains goal)
     match goal with
@@ -364,7 +388,7 @@ private def solve : Nat → (s : Scope) → Inventory → List Ty → Bool →
           table := table.insert profile (share x y order (Exchange.aligned eq))
       return (table,h+1)
     | target =>
-      let found ← select inv.sources inv.globals target s.indices inv.levels
+      let found ← select inv.sources inv.globals target s.indices inv.levels inv.exposed
       applications inv target found child full
 
 private def planBody (s : Scope) (goal : Ty) (i : Nat) : Work (Block s goal i) := do
@@ -464,6 +488,18 @@ def Program.plan (p : Program h) (source : String) : Plan :=
 
 def Program.evidence (p : Program h) (v : Values) := p.tree.term v
 
+-- Ordinary eliminators occupy checked source slots. Planning reads
+-- exactly the type derived from the registered data declaration.
+theorem Program.case_slot (p : Program h) {d : EventText.DataBlock} (member : d ∈ h.data) :
+    d.caseType.dataRaw = Eliminators.generated d.family .simple ∧
+    ∃ a, IndexEvents.readTy [] d.caseType = some a ∧ p.declarations[d.caseSlot]? = some a ∧
+      (p.declarations.map normal)[d.caseSlot]? = some (normal a) := by
+  have source := p.source
+  simp [IndexEvents.profile,Option.bind_eq_some_iff] at source
+  obtain ⟨done,_⟩ := source
+  obtain ⟨a,read,hit⟩ := EventText.mapped_slot done (h.history.slots d member).caseAt
+  exact ⟨d.exactCase,a,read,hit,by simp [hit]⟩
+
 theorem replay {source inputs xs} (p : Program h)
     (ready : prepare (p.plan source) inputs = some xs)
     (ok : Record.check (p.plan source) inputs = true) :
@@ -513,6 +549,7 @@ theorem unique {source left right xs ys} (p : Program h)
     rw [Option.some.inj (first.symm.trans second)]
 
 #print axioms complete
+#print axioms Program.case_slot
 #print axioms replay
 #print axioms unique
 #print axioms transfer

@@ -411,6 +411,73 @@ with tempfile.TemporaryDirectory() as tmp:
              "%synth use : pi (0 a : type). a -o tag a.")
     assert encode("a x => left a x")[1] != encode("a x => right a x")[1]
 
+    # The generated ordinary eliminator is a checked source object.
+    # Its result type comes from the goal, its other erased arguments
+    # from the exposed subject. Both live arguments recover their ranks.
+    data = ("a : type. q : nat -> type. %data box : nat -> type where "
+            "wrap : a -o box 3. %end. ")
+    plan_for(data + "%synth use : box 3 -o (a -o q 5) -o q 5.")
+    graph, short, _ = prove("case", "x h => box_case {q 5} {3} x h")
+    assert short.read_text() == record("xh", (2, 1), compact=True)
+    reject_graph(swap_arguments(graph, 1, 2))
+    compile_term("x h => box_case {q 5} {add 1 2} x h")
+    run(lean, "--spine-values", dag, source, reject=True)
+
+    plan_for(data + "%synth use : pi (0 n : nat) (0 t : type) "
+             "(1 x : box n) (1 h : a -o t). t.")
+    encode("n t x h => box_case {t} {n} x h")
+    plan_for("a : type. q : nat -> type. %data box : nat -> type -> type where "
+             "wrap : a -o box 3 a. %end. %synth use : box 3 a -o (a -o q 5) -o q 5.")
+    encode("x h => box_case {q 5} {3} {a} x h")
+
+    # The extra projected slot of a dependent graph is unavailable
+    # from the ordinary declaration, even at the same result type.
+    plan_for(data + "%synth use : box 3 -o (a -o q 3) -o q 3.")
+    encode("x h => box_case {q 3} {3} x h")
+    compile_term("x h => box_caseDep (i b => q i) {3} x h")
+    run(lean, "--spine-values", dag, source, reject=True)
+
+    # Each branch sees the same input. A local matching the result
+    # cannot discharge the subject on its own.
+    plan_for("q : nat -> type. %data flag : type where "
+             "first : flag. second : flag. %end. %synth use : flag -o q 3 -o q 3.")
+    encode("x z => flag_case {q 3} x <z,z>")
+    shared = ("a : type. q : nat -> type. %data box : nat -> type where "
+              "left : a -o box 3. right : a -o box 4. %end. "
+              "join : q 5 -o q 5 -o q 6. "
+              "%synth use : pi (1 x y : box 3) (1 h j : a -o q 5). q 6.")
+    good = "x y h j => join (box_case {q 5} {3} x <h,h>) (box_case {q 5} {3} y <j,j>)"
+    source.write_text(shared.replace("1 h j", "w h j"))
+    reusable = compile_term(good)
+    wrong = compile_term(good.replace("<h,h>", "<h,j>").replace("<j,j>", "<j,h>"))
+    plan_for(shared)
+    assert reusable.replace("pi w ", "pi 1 ") == compile_term(good)
+    reject_graph(wrong.replace("pi w ", "pi 1 "))
+    openings = set()
+    for (x, y), (h, j) in product(permutations("xy"), permutations("hj")):
+        left = f"box_case {{q 5}} {{3}} {x} <{h},{h}>"
+        right = f"box_case {{q 5}} {{3}} {y} <{j},{j}>"
+        openings.add(tuple(boundary(f"x y h j => join ({left}) ({right})")))
+    assert len(openings) == 4
+
+    # Different specializations of one ordinary declaration can
+    # consume exactly the same labels, in opposite orders.
+    plan_for(families + "f : pi (0 i j : nat). p i -o p j -o q 0. "
+             "%synth use : p 3 -o p 4 -o q 0.")
+    assert boundary("x y => f 3 4 x y") != boundary("x y => f 4 3 y x")
+    plan_for("a : type. b : type. q : nat -> type. "
+             "f : pi (0 r s : type). r -o s -o q 0. %synth use : a -o b -o q 0.")
+    assert boundary("x y => f a b x y") != boundary("x y => f b a y x")
+
+    # A polymorphic eliminator can be the only producer of p. An
+    # unrelated case or identity adds no new p labels for pruning.
+    plan_for(data + "p : nat -> type. g : pi (1 i : nat). p i -o q 0. "
+             "%synth use : pi (1 j : nat) (1 x : box 3) (1 h : a -o p j). q 0.")
+    encode("j x h => g j (box_case {p j} {3} x h)")
+    plan_for(data + "p : nat -> type. identity : pi (0 t : type). t -o t. "
+             "g : pi (1 i : nat). p i -o q 0. %synth use : p 3 -o q 0.")
+    encode("x => g 3 x")
+
     # Solving a function premise can introduce a fresh linear object.
     # When the required function is available, use it directly.
     closure = ("a : type. b : type. c : type. p : nat -> type. "

@@ -309,43 +309,58 @@ private inductive Site where
   | erased (slot : Nat)
   | typeArg (slot : Nat)
 
+-- Each ordinary domain occurs before its remaining telescope. Matching
+-- in the final result's slot numbering must skip those later binders.
+private structure Domain where
+  raw : Ty
+  indices : Nat
+  types : Nat
+
+private def Domain.pattern (d : Domain) :=
+  renAll (· + d.indices) (· + d.types) id d.raw
+
 private structure Scheme where
   result : Ty
   sites : List Site := []
   indices : Nat := 0
   types : Nat := 0
   premises : List Rigid.Premise := []
+  domains : List Domain := []
 
-private def parameters : Ty → Option Scheme
-  | .arr .one a b => do
-    let t ← parameters b
+private def parameters : Ty → Scheme
+  | .arr .one a b =>
+    let t := parameters b
     let premises := match a with
       | .family key args => ⟨key,t.indices,args⟩ :: t.premises
       | _ => t.premises
-    return { t with sites := .input :: t.sites, premises }
-  | .pi .one b => do
-    let t ← parameters b
-    let site := if (IndexEvents.strengthen? b).isSome then .input else .live t.indices
-    return { t with sites := site :: t.sites, indices := t.indices+1 }
-  | .pi .zero b => do
-    let t ← parameters b
-    return { t with sites := .erased t.indices :: t.sites, indices := t.indices+1 }
-  | .allTy b => do
-    let t ← parameters b
-    return { t with sites := .typeArg t.types :: t.sites, types := t.types+1 }
-  | a@(.base _) | a@(.family ..) => some { result := a }
-  | _ => none
+    { t with
+      sites := .input :: t.sites
+      premises := premises
+      domains := ⟨a,t.indices,t.types⟩ :: t.domains }
+  | .pi .one b =>
+    let t := parameters b
+    let (site,domains) := if (IndexEvents.strengthen? b).isSome then
+        (Site.input,⟨.base .nat,t.indices,t.types⟩ :: t.domains)
+      else (.live t.indices,t.domains)
+    { t with sites := site :: t.sites, indices := t.indices+1, domains }
+  | .pi .zero b =>
+    let t := parameters b
+    { t with sites := .erased t.indices :: t.sites, indices := t.indices+1 }
+  | .allTy b =>
+    let t := parameters b
+    { t with sites := .typeArg t.types :: t.sites, types := t.types+1 }
+  | result => { result }
 
 private def Scheme.leaf (t : Scheme) := t.sites.all fun | .input => false | _ => true
 
-def leaf (a : Ty) := (parameters a).any Scheme.leaf
-
--- Missing erased arguments cannot be supplied by routing. In contrast,
--- an unknown live variable has a finite set of candidates in scope.
-private def Scheme.resolved (t : Scheme) (s : Answers) := t.sites.all fun
-  | .typeArg i => s.types[i]?.join.isSome
+-- A producer query may leave its result open. An actual specialization
+-- requires every erased slot. Live variables have their own finite domains.
+private def Scheme.assigned (t : Scheme) (s : Answers) (result : Option Nat) := t.sites.all fun
+  | .typeArg i => result == some i || s.types[i]?.join.isSome
   | .erased i => s.indices[i]?.join.isSome
   | _ => true
+
+private def Scheme.resolved (t : Scheme) (s : Answers) := t.assigned s none
 
 -- The budget is outside both failure and refinement. A request for
 -- additional lexical distinctions cannot restore work already spent.
@@ -364,20 +379,120 @@ def spend (cost := 1) : Work Unit := do
   guard (cost ≤ n)
   set (n-cost)
 
--- A direct family input can constrain a slot only if no declaration
--- can produce that family. Otherwise even an absent local label is
--- inconclusive. Build this index once per scope, preserving local types.
-private def resultFamily : Ty → Option Nat
-  | .family p _ => some p
-  | .arr _ _ b | .pi _ b | .allTy b | .allMotive _ b => resultFamily b
-  | _ => none
+-- Cache the telescope once per lexical scope. The terminal type can
+-- be a parameter supplied by the caller, as in a checked case type.
+structure Declaration where
+  id : Nat
+  type : Ty
+  private scheme : Scheme
+
+def declarations (globals : List Ty) (start : Nat) : List Declaration :=
+  (globals.zipIdx start).map fun (a,i) => ⟨i,a,parameters a⟩
+
+def Declaration.leaf (d : Declaration) := d.scheme.leaf
+
+private def Scheme.empty (sc : Scheme) : Answers :=
+  ⟨Array.replicate sc.indices none,Array.replicate sc.types none,[]⟩
 
 structure Sources where
+  supply : List Ty
   localTypes : List Ty
   producers : Std.HashSet Nat
+  private consumers : List (Nat × Scheme)
 
-def sources (localTypes globals : List Ty) : Sources :=
-  ⟨localTypes,Std.HashSet.ofList (globals.filterMap resultFamily)⟩
+def sources (supply : List Ty) (globals : List Declaration) : Sources := Id.run do
+  let mut fixed := {}
+  let mut consumers := []
+  for d in globals do
+    match d.scheme.result with
+    | .family key _ => fixed := fixed.insert key
+    | .tvar slot => consumers := (slot,d.scheme)::consumers
+    | _ => continue
+  return ⟨supply,supply.eraseDups,fixed,consumers⟩
+
+-- Learn only erased slots. Operational indices still pass through
+-- live-level selection and rigid-family support. In particular, a
+-- speculative match cannot force a live variable to be a constant.
+private def learn (sc : Scheme) (known found : Answers) : Answers := Id.run do
+  let mut indices := known.indices
+  for site in sc.sites do
+    if let .erased i := site then
+      indices := indices.setIfInBounds i (found.indices[i]?.join)
+  return {known with indices,types := found.types}
+
+-- Reserve a type occurrence when an atomic family has no alternative
+-- source. Equal labels can stand for different addresses. Keep their
+-- multiplicity here and leave the actual permutation to the tape.
+private structure Partial where
+  assignment : Answers
+  remaining : List Ty
+
+private def retain (s : Partial) (rows : List Partial) : Work (List Partial) := do
+  for t in rows do
+    spend
+    if s.assignment.indices == t.assignment.indices &&
+        s.assignment.types == t.assignment.types && s.remaining == t.remaining then return rows
+  return s::rows
+
+-- A pair can be supplied directly or introduced by sharing one
+-- available input across both arms. Its arms do not reserve separate
+-- occurrences. The checked operand rows require the same addresses.
+private def offers (src : Sources) (sc : Scheme) (pat : Ty) (known : Partial)
+    (acc : List Partial) (reserve : Bool) : Work (List Partial) := do
+  let mut out := acc
+  for label in src.localTypes do
+    spend
+    if reserve && !known.remaining.contains label then continue
+    let some found := matchTy {} pat label known.assignment | continue
+    let rest := if reserve then known.remaining.erase label else known.remaining
+    out ← retain ⟨learn sc known.assignment found,rest⟩ out
+    if !reserve && sc.resolved known.assignment then return out
+  if let .both a b := pat then
+    spend
+    for left in ← offers src sc a known [] false do
+      out ← offers src sc b left out false
+  return out
+termination_by structural pat
+
+-- A result variable can match any goal. Require exposed arguments
+-- for each ordinary domain so that the match never recursively
+-- reopens the original goal by merely choosing a result type.
+private def completeErased (src : Sources) (sc : Scheme) (seed : Answers) :
+    Work (List Answers) := do
+  let mut choices : List Partial := [⟨seed,src.supply⟩]
+  for d in sc.domains do
+    if choices.isEmpty then break
+    let pat := d.pattern
+    let reserve := match pat with
+      | .family p _ => src.consumers.isEmpty && !src.producers.contains p
+      | _ => false
+    let mut next := []
+    for known in choices do
+      next ← offers src sc pat known next reserve
+    choices := next.reverse
+  -- Distinct ways to expose a parameter are not new specializations.
+  let mut unique := []
+  for c in choices do unique ← retain ⟨c.assignment,[]⟩ unique
+  return unique.reverse.map Partial.assignment
+
+-- Pruning a family by its local labels is safe only in the absence
+-- of a producer. A polymorphic consumer may also produce a family:
+-- the same exposed-domain join identifies its possible result types.
+-- A surviving unbound result prevents any such exclusion.
+private def produced (src : Sources) : Work (Option (Std.HashSet Nat)) := do
+  let mut out := src.producers
+  for (slot,sc) in src.consumers do
+    spend
+    for candidate in ← completeErased src sc sc.empty do
+      unless sc.assigned candidate (some slot) do continue
+      match candidate.types[slot]?.join with
+      | none => return none
+      | some t@(.family key _) =>
+        -- Producing a type already in the local support adds no
+        -- alternative to the labels used for rigid pruning.
+        unless src.localTypes.contains t do out := out.insert key
+      | _ => continue
+  return some out
 
 private structure Factor where
   slots : List Nat
@@ -397,8 +512,10 @@ private def compileTables (src : Sources) (sc : Scheme) (s : Answers) : Work Tab
     let factor : Factor := ⟨slots,[[.equation e]]⟩
     for i in slots do
       out := out.modify i (factor :: ·)
+  if sc.premises.isEmpty then return out
+  let some producers ← produced src | return out
   for p in sc.premises do
-    if src.producers.contains p.key then continue
+    if producers.contains p.key then continue
     let slots := p.slots.filter fun i => s.indices[i]?.join.isNone
     if slots.isEmpty then continue
     spend src.localTypes.length
@@ -575,13 +692,15 @@ private def replay (a : Ty) (sites : List Site) (s : Answers) (depth : Nat) :
 
 -- Depth-first search keeps one partial assignment per depth. Selecting
 -- a variable removes its original level from every remaining domain.
-private def search (a goal : Ty) (id depth : Nat) (sites : List Site) (tables : Tables) :
-    List Nat → Answers → List Nat → List Heads → Work (List Heads)
+private def search (a goal : Ty) (id depth : Nat) (sites : List Site) (tables : Tables)
+    (allow : List Nat → List Ty → Bool) : List Nat → Answers → List Nat → List Heads → Work (List Heads)
   | [],s,_,found => do
     let (t,steps) ← replay a sites s depth
     -- Deferred arithmetic equalities must agree after specialization.
-    if t != goal then return found
-    group (Telescope.levels steps) (Telescope.inputs steps) ⟨id,steps⟩ found
+    let pins := Telescope.levels steps
+    let ds := Telescope.inputs steps
+    if t != goal || !allow pins ds then return found
+    group pins ds ⟨id,steps⟩ found
   | slot::rest,s,levels,found => do
     let mut found := found
     for (x,level) in ← candidates depth levels s.indices tables slot do
@@ -590,25 +709,31 @@ private def search (a goal : Ty) (id depth : Nat) (sites : List Site) (tables : 
       let remaining := match level with
         | none => levels
         | some l => levels.erase l
-      found ← search a goal id depth sites tables rest next remaining found
+      found ← search a goal id depth sites tables allow rest next remaining found
     return found
 
-def select (src : Sources) (globals : List (Ty × Nat)) (goal : Ty) (depth : Nat) (levels : List Nat)
-    (leaves := false) : Work (List Heads) := do
+def select (src : Sources) (globals : List Declaration) (goal : Ty) (depth : Nat) (levels : List Nat)
+    (exposed : List Nat → List Ty → Bool) (leaves := false) : Work (List Heads) := do
   let mut found := []
-  for (a,i) in globals do
+  for declaration in globals do
     spend
-    let some schema := parameters a | continue
+    let schema := declaration.scheme
     if leaves && !schema.leaf then continue
-    let empty : Answers := ⟨Array.replicate schema.indices none,Array.replicate schema.types none,[]⟩
-    let some args := matchTy {} schema.result goal empty | continue
-    if !schema.resolved args then
-      if leaves then continue
+    let some args := matchTy {} schema.result goal schema.empty | continue
+    let flexible := match schema.result with | .tvar _ => true | _ => false
+    let direct := flexible || !schema.resolved args
+    let variants ← if direct then completeErased src schema args else pure [args]
+    let variants := variants.filter schema.resolved
+    if variants.isEmpty then
+      if leaves || flexible then continue
       failure
-    let tables ← compileTables src schema args
-    let some args ← propagate tables args | continue
-    let order ← schedule tables args schema.sites
-    found ← search a goal i depth schema.sites tables order args levels found
+    for variant in variants do
+      let tables ← compileTables src schema variant
+      let some resolved ← propagate tables variant | continue
+      let order ← schedule tables resolved schema.sites
+      let accept := if direct then exposed else fun _ _ => true
+      found ← search declaration.type goal declaration.id depth schema.sites tables accept
+        order resolved levels found
   return found
 
 -- A shape-changing choice has one bounded ordinal. Never multiply

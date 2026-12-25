@@ -1004,8 +1004,20 @@ application of the fixed function. `Spine.projected` proves that
 reading the arguments back out recovers the accepted full record.
 
 For mixed binders, [Pattern.lean](Pattern.lean) matches each required
-result against the output of a declaration to determine its erased
-arguments. Several declarations can share a tree of premises when the
+result against the output of a declaration. A result parameter or
+a missing erased argument can use the [exposed ordinary domains](../BACKEND.md#planning-an-ordinary-generated-case).
+The matcher first lifts each domain into the final slot numbering.
+It retains only erased assignments from this pass. Live operands
+still require a checked permutation, including exact sharing across
+additive arms. The same matches identify polymorphic producers before
+pruning a family by its local labels.
+
+For an ordinary generated case, `Program.case_slot` in
+[PlanTree.lean](PlanTree.lean) relates the registered slot and its
+normalized declaration to `DataBlock.exactCase`. The source profile
+supplies that slot without graph-dependent extensions.
+
+Several declarations can share a tree of premises when the
 specialized linear input types form the same multiset.
 `Pattern.Exchange.align_iff` characterizes this test. The first remaining
 occurrence of the required type supplies each argument. The permutation
@@ -1069,7 +1081,8 @@ unary propagation share the same partial assignment and work budget.
 [PlanTelescope.lean](PlanTelescope.lean) records these steps in
 declaration order. `peel_apply` recovers the head and the complete list
 of ordinary operands. `apply_stamp` recovers the branch tag, including
-dependent arguments of the same declaration. [PlanApplication.lean](PlanApplication.lean)
+erased types, erased indices and dependent live arguments. This
+distinguishes several specializations of the same declaration. [PlanApplication.lean](PlanApplication.lean)
 checks the required type before each step and its specialized result.
 The proof of `invoke` combines these checks with the usage certificate
 for every operand and live index.
@@ -2532,6 +2545,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.IntegerRows.entails](IntegerRows.lean) and [No.Pattern.Rigid.Linear.infer_keeps](PlanLinear.lean) | Mandatory affine rows can determine a literal without guessing the remaining indices. | [Joint constraints](../BACKEND.md#combining-arithmetic-constraints) |
 | [No.Index.Ix.inverse_iff](IndexInverse.lean) and [No.Pattern.Rigid.Equation.replay](PlanEquation.lean) | A unique unary inverse gives a literal whose substitution normalizes to the requested value. | [Arithmetic indices](../BACKEND.md#inferring-a-literal-from-arithmetic) |
 | [No.Pattern.Rigid.selected, keeps_level and literal_forced](PlanSupport.lean) | Local labels constrain live index choices without losing a compatible selected level. | [Rigid premises](../BACKEND.md#resolving-live-indices-from-local-premises) |
+| [No.PlanTree.Program.case_slot](PlanTree.lean) | An ordinary case operator has the generated type at its source-registered slot. | [Ordinary cases](../BACKEND.md#planning-an-ordinary-generated-case) |
 | [No.Pattern.Telescope.peel_apply and apply_stamp](PlanTelescope.lean) | Readback recovers all ordinary operands and the selected dependent arguments in a mixed telescope. | [Interleaved applications](../BACKEND.md#dependent-natural-arguments) |
 | [No.PlanTree.index_iff](PlanScope.lean) and [ranks_iff](PlanApplication.lean) | A dependent natural argument uses its own lexical variable and exact linear address. | [Live index](../examples/dependent.no) |
 | [No.PlanTree.complete, replay and unique](PlanTree.lean) | Each legal filling of a validated application tree has bounded cells at its declared offset. Distinct accepted records under one mixed plan give distinct proofs. | [Source-only plans](#linear-applications-from-the-source-alone) |

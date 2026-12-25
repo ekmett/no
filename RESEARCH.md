@@ -409,8 +409,14 @@ Two obligations govern the next implementation steps.
   [Alternative declarations](BACKEND.md#choosing-a-declaration) can
   reorder their premises. [Different application trees](BACKEND.md#sharing-inputs-across-different-application-trees)
   can share a permutation when their linear leaves agree with multiplicity.
-  Both linkers still check every integer equation. Extend the source-only
-  approach to conversion and live dependencies in eliminators.
+  For an [ordinary generated case](BACKEND.md#planning-an-ordinary-generated-case),
+  the goal can determine the result type and an exposed subject can
+  determine the erased family parameters. The planner uses the
+  registered case declaration and requires exposed handler inputs.
+  Both linkers still check every integer equation. This gives exact
+  source reconstruction. Conversion, general handler search and
+  graph-dependent motive projections for `_caseDep` and `_ind` remain
+  open for source-only planning.
 - **Projection.** The [reverse pass](formal/WireOpening.lean) reduces
   residual column openings to
   [three linear requests](BACKEND.md#three-requests-on-the-integer-opening)
