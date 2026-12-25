@@ -2788,6 +2788,22 @@ and first failing definition. At a mismatched use, `unpublished`
 proves that the result and all later destinations remain absent.
 The success decision agrees with the arithmetic walk above.
 
+[PooledCalc.lean](PooledCalc.lean) uses the same prepared rows and
+groups with four-word handles and a live [number pool](PoolChains.lean).
+Arithmetic produces a mathematical integer. Storing it can extend
+the pool before a later observation rejects the result. `replay_ok`
+proves that the live register values and first failure still agree
+with the streaming evaluator. `application` restores the caller’s pool
+on both outcomes, given space for at most one new address per initial
+register and definition. The Rust arithmetic kernels remain outside
+this proof.
+
+The [Rust trial](../tests/bench/answer_trace.rs) computes `(X+1)-1`
+twice with `X` just below the inline limit. The intermediate needs a
+pool entry even though the result fits inline. The test observes the
+allocation and checks rollback on failure at the second use and on
+successful replay.
+
 [ProbeWork.lean](ProbeWork.lean) accounts separately for the
 bisection work on one cell. If there are `n` legal ranks and `c`
 transitions, the number of midpoints is at most both `max(0,n−2)`
@@ -3582,6 +3598,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AnswerPhases.shared, key_trace and key_value](AnswerPhases.lean) | Shared definitions and repeated result uses receive separate charges. Reverse key reads restore every declared argument. | [Source key visits](../src/core/lf.rs) |
 | [No.SharedCalc.walk_eq](SharedCalc.lean), [computations_iff](ApplicationCalc.lean) and [No.ComputedReplay.accepts_shared](ComputedReplay.lean) | Evaluating shared arithmetic bindings and checking every use gives the same result as checking the source equations. | [Computed queries](../src/core/frontend/computed.rs) |
 | [No.SharedCalc.Stream.lookup, stopped, unpublished and replay_eq](StreamCalc.lean) | Grouped observations preserve the first failure and the register table of the successful prefix. | [Forward replay](../src/core/frontend/computed.rs) |
+| [No.SharedCalc.Pooled.replay_ok, trial_eq and application](PooledCalc.lean) | Pooled registers preserve values and errors through the shared arithmetic walk. Rewind restores the caller’s pool. | [Isolated answer trials](../tests/bench/answer_trace.rs) |
 | [No.ComputedReplay.recovered, correspondence and paid_eq](ComputedReplay.lean) | The interpreter checks every input against its source use and preserves the full paid prefix within each profile. | [Answer phases](../tests/bench/answer_trace.rs) |
 | [No.ReplayBudget.additive, reference and maximum](ReplayBudget.lean) | One-class trials against a shared reference determine the exact charge of the assembled source witness. | [Independent replay costs](#combining-independent-replay-costs) |
 | [No.ReplayBudget.from_roots, joint and admitted](ReplayProbes.lean) | Legal-rank probes produce an attaining witness and decide strict budget admission for the fixed reader. | [Original positions](SourceComponents.lean) |

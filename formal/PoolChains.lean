@@ -347,6 +347,16 @@ private def discard (h : Hash) (s : Store) : Nat → Store
 def Store.rewind (s : Store) (h : Hash) (mark : Nat) :=
   discard h s (s.values.size - mark)
 
+theorem Store.rewind_push (s : Store) (h e) {mark : Nat} (keep : mark ≤ s.values.size) :
+    (s.push h e).rewind h mark = s.rewind h mark := by
+  have len : (s.push h e).values.size - mark = s.values.size - mark + 1 := by
+    simp [Store.push]
+    omega
+  rw [Store.rewind,len,discard,step_back,Store.rewind]
+
+theorem Store.rewind_here (s : Store) (h) : s.rewind h s.values.size = s := by
+  rw [Store.rewind,Nat.sub_self,discard]
+
 -- Copying keeps all retained next links. Rebuild only the bucket heads
 -- by visiting the retained entries in ascending index order.
 private def rebuild (h : Hash) (values : List Entry) : Heads :=
@@ -373,11 +383,7 @@ private theorem replay (live : History h s) (mark) :
   | empty => simp [Store.rewind,Store.empty,discard]; exact .empty
   | @push old e prior valid fresh ih =>
     by_cases keep : mark ≤ old.values.size
-    · have back : (old.push h e).rewind h mark = old.rewind h mark := by
-        have len : (old.push h e).values.size - mark = old.values.size - mark + 1 := by
-          simp [Store.push]
-          omega
-        rw [Store.rewind,len,discard,step_back,Store.rewind]
+    · have back := old.rewind_push h e keep
       have cells : mark ≤ old.values.toList.length := by simpa using keep
       have links : mark ≤ old.links.length := by rw [prior.shape]; exact keep
       rw [back]
@@ -444,6 +450,8 @@ theorem History.provenance (live : History h s) {w natural x mark}
 #print axioms initial
 #print axioms History.canonical
 #print axioms History.imported
+#print axioms Store.rewind_push
+#print axioms Store.rewind_here
 #print axioms History.copy_eq
 #print axioms History.scope
 #print axioms History.provenance

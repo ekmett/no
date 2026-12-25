@@ -331,6 +331,7 @@ roots = [
   "SharedCalc",
   "ApplicationCalc",
   "StreamCalc",
+  "PooledCalc",
   "SignedText",
   "SignedGraph",
   "SignedOpening",

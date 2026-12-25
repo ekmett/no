@@ -451,3 +451,46 @@ fn original_operands() {
         assert!(replay(&mut state, &bad).1.is_err());
     }
 }
+
+// The argument fits inline but X+1 has three all-one high limbs.
+// Subtracting one recovers X. The caller's pool must survive both a
+// stale second use and a subsequent successful replay of the same row.
+#[test]
+fn pooled_calculation() {
+    use crate::number::{one, Word};
+
+    let mut state = query(
+        "p : int -> int -> type = x y => ne x 0.
+         %query p (sub (int_add X 1) 1) (sub (int_add X 1) 1).",
+    );
+    let x = Word::from_limbs([u64::MAX, u64::MAX - 1, u64::MAX, u64::MAX]).unwrap();
+    let old = state.0.pool.integer("-7");
+    let mark = state.0.pool.mark();
+    let digits = state.0.pool.show(x);
+    for (second, valid) in [(one(), false), (x, true)] {
+        let (k, q) = &mut state;
+        let result = k.isolated(&mut 1_000_000, |k| {
+            let p = k.lookup("p").unwrap();
+            let a = k.push(Node::Integer(x));
+            let b = k.push(Node::Integer(second));
+            let applied = k.push(Node::App(p, a));
+            let goal = k.push(Node::App(applied, b));
+            let matched = q.matches_claim(k, goal, &[x]);
+            assert!(k.pool.mark() > mark);
+            matched
+        });
+        assert_eq!(result.is_ok(), valid);
+        assert_eq!(k.pool.mark(), mark);
+
+        let other = k.pool.show(second);
+        let cert = format!("%check decide : (p {digits} {other}).\n%inputs {digits}.");
+        let (trace, checked) = replay(&mut state, &cert);
+        assert_eq!(checked.is_ok(), valid);
+        assert_eq!(
+            trace.phases.last().unwrap().0,
+            if valid { Key } else { Match }
+        );
+        assert_eq!(state.0.pool.mark(), mark);
+        assert_eq!(state.0.pool.show(old), "-7");
+    }
+}

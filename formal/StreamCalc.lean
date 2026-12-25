@@ -86,18 +86,24 @@ inductive Failure where
 def reject (check : Check) (value : Scalar) (p : Use) :=
   !(coerce p.1.wrapped.isSome (some value)).any (check p.2)
 
-def inspect (g : Groups) (check : Check) (m : Memory) (b : Binding) : Except Failure Scalar :=
-  let x := read m b.left
-  let y := read m b.right
-  match calculate b.name x y with
-  | none =>
-    if x.isNone then .error (.left b.left.input)
-    else if y.isNone then .error (.right b.right.input)
-    else .error .operation
+def missing (b : Binding) (x y : Option Scalar) : Failure :=
+  if x.isNone then .left b.left.input
+  else if y.isNone then .right b.right.input
+  else .operation
+
+def observe (g : Groups) (check : Check) (b : Binding)
+    (x y result : Option Scalar) : Except Failure Scalar :=
+  match result with
+  | none => .error (missing b x y)
   | some value =>
     match (uses g b.out).find? (reject check value) with
     | some p => .error (.result p.2)
     | none => .ok value
+
+def inspect (g : Groups) (check : Check) (m : Memory) (b : Binding) : Except Failure Scalar :=
+  let x := read m b.left
+  let y := read m b.right
+  observe g check b x y (calculate b.name x y)
 
 -- Earlier checks for the same result all passed. A later bad use
 -- cannot shadow this one or cause the same definition to run twice.
@@ -108,10 +114,11 @@ theorem mismatch (g check m b i) :
         (∀ u ∈ prior, reject check value u = false) ∧ reject check value (r,i) = true := by
   constructor
   · intro failed
-    unfold inspect at failed
+    unfold inspect observe at failed
     dsimp only at failed
     split at failed
-    · split at failed
+    · unfold missing at failed
+      split at failed
       · cases failed
       · split at failed <;> cases failed
     · next value found =>
@@ -124,7 +131,7 @@ theorem mismatch (g check m b i) :
   · rintro ⟨value,xs,r,ys,found,eq,all,hit⟩
     have bad : (uses g b.out).find? (reject check value) = some (r,i) :=
       List.find?_eq_some_iff_append.mpr ⟨hit,xs,ys,eq,by simpa using all⟩
-    simp [inspect,found,bad]
+    simp [inspect,observe,found,bad]
 
 structure Report where
   memory : Registers
@@ -204,10 +211,9 @@ private theorem simulate {g fields check bs m model}
       rw [read,read,reads _ (.inl rfl)]
     have right : read (fun i => m[i]?) b.right = read model b.right := by
       rw [read,read,reads _ (.inr rfl)]
-    rw [scan,inspect,left,right,List.foldlM_cons,step]
+    rw [scan,inspect,left,right,observe.eq_def,List.foldlM_cons,step]
     cases result : calculate b.name (read model b.left) (read model b.right) with
-    | none =>
-      cases (read model b.left).isNone <;> cases (read model b.right).isNone <;> rfl
+    | none => rfl
     | some v =>
       have yes := no_rejection (b:=b) grouped check v
       cases miss : (uses g b.out).find? (reject check v) with
@@ -274,21 +280,36 @@ theorem unpublished {n xs f a check i why} (terms : ∀ x ∈ xs, Calc.supported
   rw [seed,installed,if_neg skip,literal_at]
   simpa only [load,if_neg (Nat.not_lt_of_ge fresh)] using empty (inputs f a)
 
+structure Program where
+  groups : Groups
+  check : Check
+  rows : List Binding
+  seed : Registers
+
 -- Construct the source index, setup rows and groups once per
 -- replay, sharing the same source order with the loaded values.
-def replay (d : Application) (vs : Array Int) : Option Report := do
+def prepare (d : Application) (vs : Array Int) : Option Program := do
   let (xs,count) ← Calc.fields d.family
   let (fields,s) := xs.toList.foldl field ([],{next:=count})
   let rows := s.bindings.reverse
   let ids := resolve count rows
   let (kinds,values) := positioned d ids count vs
   let start := seed ids (inputs kinds values) s
-  return scan (group rows fields.reverse) (demand d vs) rows start
+  return ⟨group rows fields.reverse,demand d vs,rows,start⟩
+
+def replay (d : Application) (vs : Array Int) : Option Report :=
+  (prepare d vs).map fun p => scan p.groups p.check p.rows p.seed
+
+theorem prepared {source all d} (parsed : Application.parse source all = some d) (vs) :
+    (prepare d vs).isSome = true := by
+  obtain ⟨_,_,xs,count,read,_,_⟩ := Application.parsed parsed
+  rw [prepare,read]
+  rfl
 
 theorem replay_eq {source all d} (parsed : Application.parse source all = some d) (vs) :
     (replay d vs).any (fun r => r.failure.isNone) = computations d vs := by
   obtain ⟨_,_,xs,count,read,_,_⟩ := Application.parsed parsed
-  rw [replay,computations,read]
+  rw [replay,prepare,computations,read]
   exact execute_eq (Application.input_order parsed read).1 _ _ _
 
 -- The first row computes an internal operand. The second has two
@@ -313,5 +334,6 @@ theorem replay_eq {source all d} (parsed : Application.parse source all = some d
 #print axioms stopped
 #print axioms unpublished
 #print axioms execute_eq
+#print axioms prepared
 #print axioms replay_eq
 end No.SharedCalc.Stream
