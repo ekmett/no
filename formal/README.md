@@ -6233,6 +6233,13 @@ in the original population and counts only successful bad replies.
 The field, request arguments and relevant earlier replies must be fixed
 at issue. Reusing the same request across files supplies no new draw.
 
+[NativeEntryCharge.lean](NativeEntryCharge.lean) applies the three
+charges to optional cache entries. The mixing step assumes the earlier
+outside reply is fixed, including a possible refusal. It proves that a
+decoded row re-encodes to the exact bytes in the key. The fold step
+derives its degree and domain conditions from the validated prefix and
+the initial domain. Missing entries contribute no exceptional answer.
+
 [CausalFri.lean](CausalFri.lean) fixes one honest folding strategy
 before sampling any fold challenge. Every step commits its evaluation
 vector, asks for the native challenge on the extended transcript, then
