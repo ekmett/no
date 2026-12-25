@@ -272,11 +272,16 @@ private def close (q : Query) (start : Table) :=
   let ports := q.atoms.toList.map (waiting q start)
   propagate q (register ports) q.atoms.size start (initial ports)
 
-def build (q : Query) : Option Row := do
-  let a ← q.args.toList.find? (·.value.isNone)
-  let start : Table := (∅ : Table).insert a.origin ⟨1,0,0⟩
+-- A stalled producer cycle may be opened at any original
+-- origin. Its remaining incoming equations are still obligations.
+def buildAt (q : Query) (i : Nat) : Option Row := do
+  let start : Table := (∅ : Table).insert i ⟨1,0,0⟩
   let fields ← q.args.toList.mapM (field (close q start))
   return fields.toArray
+
+def build (q : Query) : Option Row := do
+  let a ← q.args.toList.find? (·.value.isNone)
+  buildAt q a.origin
 
 variable {q : Query} {vs : Array Int} {x : Int} {h : Table}
 
@@ -382,21 +387,20 @@ private theorem mapped {α β : Type} {xs : List α} {ys : List β} {f : α → 
     refine ⟨by simp [len],fun i => ?_⟩
     cases i <;> simp [read,holds]
 
-theorem covers {r} (built : build q = some r) (stmt : Statement q vs) :
-    ∃ t, values r t = vs := by
-  simp only [build,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,Option.some.injEq] at built
-  obtain ⟨a,_,fs,complete,rfl⟩ := built
-  let t := vs[a.origin]?.getD 0
-  have base : Valid vs t ((∅ : Table).insert a.origin ⟨1,0,0⟩) := by
+theorem coversAt {i r} (built : buildAt q i = some r) (stmt : Statement q vs) :
+    values r (vs[i]?.getD 0) = vs := by
+  simp only [buildAt,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,Option.some.injEq] at built
+  obtain ⟨fs,complete,rfl⟩ := built
+  let t := vs[i]?.getD 0
+  have base : Valid vs t ((∅ : Table).insert i ⟨1,0,0⟩) := by
     intro i p found
     simp [Std.HashMap.getElem?_insert] at found
     obtain ⟨rfl,rfl⟩ := found
     simp [eval,QuadraticBounds.term,t]
-  let start := (∅ : Table).insert a.origin ⟨1,0,0⟩
+  let start := (∅ : Table).insert i ⟨1,0,0⟩
   have done : Valid vs t (close q start) := preserved stmt _ _ _ base
   have reads := read_ok stmt done
   obtain ⟨len,hit⟩ := mapped complete
-  refine ⟨t,?_⟩
   apply Array.ext (by simp [values,len,stmt.1])
   intro i hi hv
   have bound : i < fs.length := by simpa [values] using hi
@@ -404,6 +408,12 @@ theorem covers {r} (built : build q = some r) (stmt : Statement q vs) :
   rw [Array.getElem?_toList,List.getElem?_eq_getElem bound] at eq
   simpa [values,bound,hv] using reads _ _ eq
 
+theorem covers {r} (built : build q = some r) (stmt : Statement q vs) :
+    ∃ t, values r t = vs := by
+  obtain ⟨_,_,hit⟩ := Option.bind_eq_some_iff.mp built
+  exact ⟨_,coversAt hit stmt⟩
+
+#print axioms coversAt
 #print axioms subscriber_count
 #print axioms wake_count
 #print axioms ready_origin

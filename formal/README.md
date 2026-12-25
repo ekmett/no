@@ -2711,6 +2711,41 @@ account for setup, the optional probe and graph scan, each branch
 and the retained rows. An unresolved slice declines this enumeration.
 No choice of separator guarantees that every finite set will fit.
 
+#### Late choices on original coordinates
+
+Ordinary search can use a finite *necessary* set after the existing
+choices stall. Consider `2x(x+2) < 30`, `2y(y+2) < 30` and `x < y`.
+Each independent projection gives seven integers from −4 through 2.
+The two runs include 49 pairs, but only 21 satisfy the source. The
+digit for `x = 2` has no completion. Empty candidate runs prove
+infeasibility. A missing certificate or excessive width leaves the
+branch unresolved.
+
+[LateBindings.lean](LateBindings.lean) supplies equivalent reads of
+shared arithmetic and unit products. [The producer sweep](PolynomialFields.lean)
+can start from a supplied free origin, including a private input or a
+member of a cycle. For example, choosing `x` in `x = 2y`, `y = 2x+3`
+lets the second equation supply `y`. Rechecking the first leaves only
+`x = −2`. [PolynomialSupport.lean](PolynomialSupport.lean) checks
+every retained equation, even when its output was already populated.
+
+[LateChoice.lean](LateChoice.lean) keeps occurrences by their source
+positions. It projects each requested component with the same source
+labels and placeholder construction used for polynomial products.
+`restored` connects each recovered field to its original port path.
+Each full witness belongs to one digit of the selected axis. Every
+branch reinstates all source obligations at that value, including
+comparisons between owners.
+
+[LateSupply.lean](LateSupply.lean) checks a proposed set of pivots
+and a directed list of original equalities. All independent axes must
+have finite runs within the supplied limit. A remaining field such
+as `z = x*y` must be determined by available inputs when its step
+runs. After recheck the complete vector of digits determines the full
+witness. The narrowest axis wins, with the supplied address breaking
+ties. These laws check proposals. They leave discovery of the proposal,
+the heap address mapping and execution of Rust wakeups open.
+
 ### Filtering a uniform permutation
 
 Take a list of `n` distinct candidate keys. A fixed predicate accepts
@@ -4239,6 +4274,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AnswerSupport.computed_exact, preimages_exact and index_order](ComputedSupport.lean) | Independent representatives recover all complete witnesses once, with one lexicographic rank per displayed key. | [Computed argument enumeration](#enumerating-bounded-scalar-answers) |
 | [No.PolynomialFields.covers](PolynomialFields.lean), [PolynomialRuns.collect_ok](PolynomialRuns.lean) and [PolynomialSupport.rows_ok](PolynomialSupport.lean) | Intersecting all one-parameter polynomial restrictions gives each original source row exactly once, including computed inputs. | [Scaled products and reflected inputs](../tests/answer_support.py) |
 | [No.PolynomialFields.subscriber_count, wake_count and ready_origin](PolynomialFields.lean) | Filling a source slot releases every occurrence, including aliases. A successful inverse identifies exactly one unresolved operand. | [Competing polynomial definitions](../tests/answer_support.py) |
+| [No.LateChoice.Covered.unique and restored](LateChoice.lean), [admitted and discovered](LateSupply.lean) | A finite projected digit covers each source witness once. Deferred cross-owner obligations remain necessary at replay. | [Late choices](#late-choices-on-original-coordinates) |
 | [No.AffineCover.Plan.rank_iff](AffineCover.lean) and [No.AffineCover.Sampler.projected](AffineSampler.lean) | Merging affine alternatives gives one rank per original candidate. Exact private probes recover supported keys with the same conditional count law. | [Correlated coordinates](#ranking-one-correlated-group) |
 | [No.AnswerSupport.coverage, exact, visible_exact and rank_exact](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |
 | [No.AnswerShuffle.remove_perm, same_keys, exhaustive and next](AnswerShuffle.lean) | Sparse slot removal samples projected keys without replacement under independent uniform slot choices. | [Bounded source support](#enumerating-bounded-scalar-answers) |

@@ -350,7 +350,7 @@ theorem assemble_read {d : Partition}
   have live : i < (rows (d.owner i)).size := size ▸ bound
   simp [assemble,bound,live]
 
-private theorem fixed_read {arg : Arg} {z} (stmt : Statement q a)
+theorem fixed_read {arg : Arg} {z} (stmt : Statement q a)
     (slot : q.args[i]? = some arg) (pin : arg.value = some z) : a[i]? = some z := by
   have bound : i < a.size := stmt.1 ▸ (Array.getElem?_eq_some_iff.mp slot).choose
   have mem : (arg,a[i]) ∈ q.args.zip a :=
@@ -359,7 +359,7 @@ private theorem fixed_read {arg : Arg} {z} (stmt : Statement q a)
   rw [pin] at fixed
   exact (Array.getElem?_eq_getElem bound).trans (fixed.resolve_left (by simp)).symm
 
-private theorem eval_reads {n : Nat} {b : Array Int} {x : Expr} (ok : x.Scoped n)
+theorem eval_reads {n : Nat} {b : Array Int} {x : Expr} (ok : x.Scoped n)
     (agree : ∀ i ∈ reads x, i < n → a[i]? = b[i]?) : x.eval a = x.eval b := by
   induction x with
   | lit => rfl

@@ -74,15 +74,22 @@ private theorem bindings (q : Query) (r : Row) (x : Int) :
 
 -- All coefficients come from a bounded producer table. Check the
 -- remaining residuals before taking discriminants of source guards.
-def compile (q : Query) : Option (Row × List Span) := do
-  let r ← PolynomialFields.build q
+private def restrict (q : Query) (r : Row) : Option (List Span) := do
   guard (q.args.size = r.size)
   guard (r.any fun p => decide (p.x ≠ 0 ∧ p.y = 0))
   let args ← (q.args.zip r).toList.mapM (binding r)
   let tests ← q.atoms.toList.mapM (condition r)
   let cs := args.flatten ++ tests.flatten
   guard (cs.all fun c => PolynomialFields.within c.1)
-  return (r,← PolynomialRuns.collect cs)
+  PolynomialRuns.collect cs
+
+def compile (q : Query) : Option (Row × List Span) := do
+  let r ← PolynomialFields.build q
+  return (r,← restrict q r)
+
+def compileAt (q : Query) (i : Nat) : Option (Row × List Span) := do
+  let r ← PolynomialFields.buildAt q i
+  return (r,← restrict q r)
 
 private theorem injective {r : Row} (live : r.any (fun p => decide (p.x ≠ 0 ∧ p.y = 0)))
     {x y} (eq : values r x = values r y) : x = y := by
@@ -92,14 +99,12 @@ private theorem injective {r : Row} (live : r.any (fun p => decide (p.x ≠ 0 �
   simp [values,bound,eval,QuadraticBounds.term,flat] at same
   exact Int.eq_of_mul_eq_mul_left slope same
 
-theorem compile_ok {q r rs} (hit : compile q = some (r,rs)) :
+private theorem restricted {q r rs} (hit : restrict q r = some rs) :
     q.args.size = r.size ∧ RankedRuns.Normal rs ∧
     (∀ x y, values r x = values r y → x = y) ∧
-    ∀ vs, Statement q vs ↔ ∃ x ∈ RankedRuns.values rs, values r x = vs := by
-  simp only [compile,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
-    Option.some.injEq,Prod.mk.injEq] at hit
-  obtain ⟨r0,built,_,width,_,live,args,ar,tests,ts,_,_,rs0,domain,eqr,eqrs⟩ := hit
-  subst r0 rs0
+    ∀ x, x ∈ RankedRuns.values rs ↔ Statement q (values r x) := by
+  simp only [restrict,Option.bind_eq_bind,Option.bind_eq_some_iff] at hit
+  obtain ⟨_,width,_,live,args,ar,tests,ts,_,_,domain⟩ := hit
   have size : q.args.size = r.size := by simpa [guard] using width
   obtain ⟨normal,all⟩ := PolynomialRuns.collect_ok domain
   have exactly (x : Int) : x ∈ RankedRuns.values rs ↔ Statement q (values r x) := by
@@ -109,7 +114,16 @@ theorem compile_ok {q r rs} (hit : compile q = some (r,rs)) :
     rw [grouped ar x (pred:=bound r x) (fun _ _ h => binding_iff h x),bindings,
       grouped ts x (pred:=fun t => t.holds (values r x)) (fun _ _ h => condition_iff h x)]
     simp [Statement,values,size]
-  refine ⟨size,normal,fun _ _ h => injective (by simpa [guard] using live) h,fun vs => ?_⟩
+  exact ⟨size,normal,fun _ _ h => injective (by simpa [guard] using live) h,exactly⟩
+
+theorem compile_ok {q r rs} (hit : compile q = some (r,rs)) :
+    q.args.size = r.size ∧ RankedRuns.Normal rs ∧
+    (∀ x y, values r x = values r y → x = y) ∧
+    ∀ vs, Statement q vs ↔ ∃ x ∈ RankedRuns.values rs, values r x = vs := by
+  simp [compile,Option.bind_eq_some_iff] at hit
+  obtain ⟨built,domain⟩ := hit
+  obtain ⟨size,normal,inj,exactly⟩ := restricted domain
+  refine ⟨size,normal,inj,fun vs => ?_⟩
   constructor
   · intro sat
     obtain ⟨x,rfl⟩ := PolynomialFields.covers built sat
@@ -117,6 +131,26 @@ theorem compile_ok {q r rs} (hit : compile q = some (r,rs)) :
   · rintro ⟨x,h,rfl⟩
     exact (exactly x).mp h
 
+-- The range digit is the supplied coordinate itself. In particular,
+-- aliases of the pivot do not acquire another independent digit.
+theorem compileAt_ok {q i r rs} (hit : compileAt q i = some (r,rs)) :
+    RankedRuns.Normal rs ∧
+    (∀ x ∈ RankedRuns.values rs, (values r x)[i]?.getD 0 = x) ∧
+    ∀ vs, Statement q vs ↔ vs[i]?.getD 0 ∈ RankedRuns.values rs ∧
+      values r (vs[i]?.getD 0) = vs := by
+  simp [compileAt,Option.bind_eq_some_iff] at hit
+  obtain ⟨built,domain⟩ := hit
+  obtain ⟨_,normal,inj,exactly⟩ := restricted domain
+  refine ⟨normal,fun x live => inj _ _ (PolynomialFields.coversAt built ((exactly x).mp live)),
+    fun vs => ?_⟩
+  constructor
+  · intro stmt
+    have eq := PolynomialFields.coversAt built stmt
+    exact ⟨(exactly _).mpr (eq.symm ▸ stmt),eq⟩
+  · rintro ⟨live,eq⟩
+    exact eq ▸ (exactly _).mp live
+
+#print axioms compileAt_ok
 def rows (q : Query) : Option (List (List Int)) := do
   let (r,rs) ← compile q
   guard (q.args.size * RankedRuns.size rs ≤ 65536)
