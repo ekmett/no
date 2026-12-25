@@ -576,15 +576,8 @@ impl Draws {
         }
     }
 
-    // Absent entries are the identity permutation. After swapping with
-    // the last rank, only the selected slot can require a new entry.
     fn remove(&mut self, slot: usize) -> usize {
-        self.left -= 1;
-        let rank = self.swaps.remove(&slot).unwrap_or(slot);
-        if slot != self.left {
-            let tail = self.swaps.remove(&self.left).unwrap_or(self.left);
-            self.swaps.insert(slot, tail);
-        }
+        let rank = decoder::remove_rank(&mut self.left, &mut self.swaps, slot);
         self.stats.ranks += 1;
         self.stats.peak = self.stats.peak.max(self.swaps.len());
         rank

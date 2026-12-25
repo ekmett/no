@@ -1051,6 +1051,51 @@ and `%query p _.` The smaller interval uses `-33 < x < 32`.
 When checking every sign pattern and the final choice would cost
 at least one LF replay per key, the solver keeps the ordinary walk.
 
+### Complete permutations by rank
+
+For [plain complete draws](RELATIONS.md#complete-permutations-by-rank),
+compare the checked key table at `ca2bcb7` with a sparse map of moved
+ranks. Both replay LF evidence through the public key read. The ranked
+path keeps the projection, output text and live swaps, reusing two key
+buffers. In a rectangle it checks one private completion per key at the
+most expensive legal signs.
+
+The first table gives median microseconds **per output** for nine
+alternating batches of the answer walk, including arithmetic, LF replay,
+key extraction, shuffling and formatting. The program is already parsed.
+Preparing a kernel and parsing the 4,096-key sources separately took
+about 0.15–0.19 ms. Hosts, seeds and output order were shared across
+the two release builds with Rust 1.87.0 on Linux i9-12900K CPU 9.
+
+| Source | Keys | Table µs | Ranks µs |
+| --- | ---: | ---: | ---: |
+| Signed sum | 8 | 5.60 | 4.76 |
+| Signed sum | 1,024 | 4.87 | 4.51 |
+| Signed sum | 4,096 | 5.00 | 4.53 |
+| Signed sum with second field private | 4,096 | 6.72 | 5.98 |
+| Natural interval | 4,096 | 1.97 | 1.61 |
+| Natural interval with eight private completions | 4,096 | 25.38 | 2.93 |
+
+The second table includes process startup and parsing. Run each source
+with `/usr/bin/time -f %M no --draw-answers --steps 5000000 --seed N FILE`,
+alternating the builds at seeds 0 through 4. These are median wall times
+and peak resident sizes. The two builds produced byte-identical output
+at every seed. At eight keys the elapsed difference is small relative
+to startup.
+
+| Source | Keys | Table ms | Ranks ms | Table KiB | Ranks KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Signed sum | 8 | 2.64 | 2.54 | 4,032 | 4,032 |
+| Signed sum | 65,536 | 310.88 | 271.56 | 18,604 | 5,760 |
+| Signed sum with second field private | 65,536 | 438.78 | 390.60 | 17,628 | 5,504 |
+| Natural interval | 65,536 | 129.78 | 99.62 | 13,708 | 5,184 |
+
+For `n` keys use `-n/2-1 < x < n/2+1`, `x+y=8` and `y≠8` with the
+two signed declarations above and `%query all`. The natural interval
+uses `lt x n`, optionally with a private `h` and `lt h 8`. The sparse
+map can still grow linearly in the number of keys. It starts empty even
+when a large budget admits a very large Cartesian product.
+
 ### Collecting checked support
 
 For [bounded scalar decisions](RELATIONS.md#drawing-distinct-scalar-answers),

@@ -303,8 +303,9 @@ with tempfile.TemporaryDirectory() as directory:
             assert run(single_query,*draw)==reference[:1]
             if reference != ["no_answer"]:
                 assert run(single_query,*draw,"--proof")==run(single_query,*draw,"--proof","--trace-draws")
-    # A single independent interval has no rejected rank. A proof,
-    # trace or full permutation still requires its original walk.
+    # A single independent interval has no rejected rank. A proof
+    # or trace still requires its original walk. A full permutation
+    # reserves work for every checked key before returning any.
     limited="p : nat -> type = x => lt x 128. %query p _."
     assert run(limited,"--draw-answers","--steps","32")==run(limited,"--draw-answers")
     assert "budget_exhausted" in run(limited,"--draw-answers","--steps","1",error=True)
@@ -315,6 +316,13 @@ with tempfile.TemporaryDirectory() as directory:
     for text in (limited.replace("query p","query all p"),
                  limited.replace("lt x 128","lt x 128 & ne (mul x x) 49")):
         assert "budget_exhausted" in run(text,"--draw-answers","--steps","32",error=True)
+    # Hidden signs and holes affect the checked witness but never
+    # enlarge the public deck. Compare against the full path control.
+    private=("p : nat -> type. c : pi (0 h : int) (0 x : nat). lt -65536 h -> lt h 3 -> "
+             "ne h 2 -> lt x 5 -> p x. %query all p _.")
+    visible="p : nat -> type = x => lt x 5. %query all p _."
+    draw=["--draw-answers","--seed","31"]
+    assert run(private,*draw,"--steps","64")==run(visible,*draw,"--trace-draws")
     # A primitive takes precedence over clauses, even if a unique
     # constructor appears to provide finite domains for all arguments.
     for name,ty in (("lt","nat"),("ne","nat"),("int_lt","int"),("int_ne","int")):
@@ -344,7 +352,9 @@ with tempfile.TemporaryDirectory() as directory:
             expected=[rows[int(run(ranks,*draw)[0].split()[1])]]
             assert run(rect,*draw,"--steps","64")==expected
             assert run(rect,*draw,"--trace-draws")==expected
-            assert run(rect.replace("query","query all"),*draw)[:1]==expected
+            full=rect.replace("query","query all")
+            actual=run(full,*draw)
+            assert actual[:1]==expected and actual==run(full,*draw,"--trace-draws")
             assert run(rect,*draw,"--proof")==run(rect,*draw,"--proof","--trace-draws")
     # Repetition requires LF equality of both printed occurrences. The
     # signed zero pin closes a guard, and h is entirely private.
@@ -360,12 +370,16 @@ with tempfile.TemporaryDirectory() as directory:
           "not (ne (int_add x y) 8) & ne y 2. %query p _ _.")
     draw=["--draw-answers","--seed","13"]
     assert run(line,*draw,"--steps","150")==run(line,*draw,"--trace-draws")
+    full=line.replace("query","query all")
+    assert run(full,*draw)==run(full,*draw,"--trace-draws")
+    assert "budget_exhausted" in run(full,*draw,"--steps","150",error=True)
     for flags in (("--proof",),("--trace-draws",),("--adaptive",),("--mutate",),("--weight","p=3")):
         assert "budget_exhausted" in run(line,*draw,"--steps","150",*flags,error=True)
     # The first equation joins x and y. The second only holds at zero,
     # so failed endpoint certification must leave the full walk available.
     coupled=line.replace("8) & ne y 2", "0) & not (ne (int_add x x) y)")
     assert run(coupled,*draw)==["p 0 0"]
+    assert run(coupled.replace("query","query all"),*draw)==["p 0 0"]
     # A successful path alone does not suffice to authorize a draw.
     assert "budget_exhausted" in run(single,"--steps","12","--draw-answers",error=True)
     partial=scalar(["a : p 1.","b : pi (0 x : nat). p x."])

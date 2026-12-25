@@ -6,6 +6,8 @@ use crate::number::{one, zero, Pool, Word};
 use crate::solver;
 use std::collections::HashMap;
 mod answers;
+#[cfg(test)]
+pub(crate) use answers::remove_rank;
 #[path = "frontier.rs"]
 mod frontier;
 use frontier::Frontier;
@@ -299,36 +301,38 @@ pub fn walk(
         let table = answers::Table::new(proof, mode.log);
         if !mode.log && !mode.adaptive && !mode.mutate && mode.weights.is_empty() {
             let mark = p.mark();
-            let direct = (!proof && !q.all).then_some((&*kernel, budget));
-            match solver::census_plan(program, q, p, proof, direct) {
-                solver::Census::Direct(r) => {
-                    let path = r.select(program, q, p, |n| {
-                        Tape::new().below(n, &mut Draw(mode.seed))
-                    });
-                    p.rewind(mark);
-                    let (path, corner) = path?;
-                    return answers::selected(kernel, q, program, &path, corner.as_deref())
-                        .map(Some);
-                }
-                solver::Census::Line(r) => {
-                    let result = r.select(
+            let direct = (!proof).then_some((&*kernel, budget));
+            let plan = solver::census_plan(program, q, p, proof, direct);
+            let decoder = matches!(plan, solver::Census::Decoder);
+            let ranked = match plan {
+                solver::Census::Ranked(r) if q.all => answers::all(
+                    kernel,
+                    q,
+                    program,
+                    p,
+                    mode.seed,
+                    r.size(),
+                    |p, rank, expected| {
+                        r.row(program, q, p, rank, expected).map(|(claim, _)| claim)
+                    },
+                ),
+                solver::Census::Ranked(r) => r
+                    .first(
                         program,
                         q,
                         p,
                         |n| Tape::new().below(n, &mut Draw(mode.seed)),
                         |p, path, expected| answers::projected(kernel, q, p, path, expected),
-                    );
-                    p.rewind(mark);
-                    if let Some(key) = result? {
-                        return answers::output(q, program, &key).map(Some);
-                    }
-                    return table.exhaust(kernel, q, program, p, budget, mode.seed);
-                }
-                solver::Census::Exhaust => {
-                    p.rewind(mark);
-                    return table.exhaust(kernel, q, program, p, budget, mode.seed);
-                }
-                solver::Census::Decoder => p.rewind(mark),
+                    )
+                    .and_then(|key| key.map(|k| answers::output(q, program, &k)).transpose()),
+                _ => Ok(None),
+            };
+            p.rewind(mark);
+            if let Some(output) = ranked? {
+                return Ok(Some(output));
+            }
+            if !decoder {
+                return table.exhaust(kernel, q, program, p, budget, mode.seed);
             }
         }
         Some((kernel, table))

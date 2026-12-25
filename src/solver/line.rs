@@ -4,9 +4,7 @@
 use super::*;
 use std::collections::BTreeSet;
 
-pub(crate) struct Line {
-    state: State,
-    fields: Vec<(Id, bool)>,
+pub(super) struct Line {
     views: Vec<(Id, affine::View)>,
     runs: RankedRuns,
     reverse: bool,
@@ -15,12 +13,12 @@ pub(crate) struct Line {
 
 impl Line {
     pub(super) fn build(
-        s: State,
+        s: &State,
         program: &Program,
         p: &mut Pool,
         projection: &affine::Projection,
         args: &[Id],
-        signed: Vec<bool>,
+        all: bool,
         mut left: usize,
     ) -> Option<Self> {
         left = left.checked_sub(args.len())?;
@@ -30,7 +28,10 @@ impl Line {
         let (root, first, domain) = projection.coordinate(p, *public.slots.first()?);
         let runs = domain?.ranked_window(p)?;
         let last = runs.len().checked_sub(1)?;
-        let mut probes = BTreeSet::from([0, last]);
+        let mut probes = BTreeSet::new();
+        if !all {
+            probes.extend([0, last]);
+        }
         let mut views = Vec::new();
 
         // Include all unbound cells, even a private proof argument or
@@ -45,6 +46,9 @@ impl Line {
                 return None;
             }
             views.push((id, v));
+            if all {
+                continue;
+            }
             // Find the first legal nonnegative for a rising view or
             // the first negative for a falling one, skipping holes.
             let mut lo = 0;
@@ -107,19 +111,20 @@ impl Line {
         if definitions == 0 || !within_limits(s.heap.len().checked_add(growth)?, views.len()) {
             return None;
         }
-        // Each rank fixes every private coordinate. The ordinary walk
-        // needs one LF check per key, so keep it if we save none.
-        let checks = probes.len().checked_add(1)?;
-        if checks >= runs.len() {
-            return None;
-        }
-        // Reserve every witness, including a separate selected replay,
-        // before asking for entropy. LF replays have isolated allowances.
+        // A complete permutation rechecks every row. A first-only
+        // request saves work only when its probes cost less.
+        let checks = if all {
+            runs.len()
+        } else {
+            let n = probes.len().checked_add(1)?;
+            if n >= runs.len() {
+                return None;
+            }
+            n
+        };
         let work = views.len().checked_add(s.goals.len())?.checked_add(1)?;
         left.checked_sub(work.checked_mul(checks)?)?;
         Some(Self {
-            fields: args.iter().map(|&i| s.get(i)).zip(signed).collect(),
-            state: s,
             views,
             runs,
             reverse: first.reflected,
@@ -127,57 +132,29 @@ impl Line {
         })
     }
 
-    fn witness(
-        &self,
-        program: &Program,
-        q: &Query,
-        p: &mut Pool,
-        rank: usize,
-    ) -> Result<(String, Vec<crate::lf::Node>), String> {
-        let x = self.runs.select(p, rank);
-        let mut row = self.state.clone();
+    pub(super) fn size(&self) -> usize {
+        self.runs.len()
+    }
+
+    // The same reflection maps a public rank back to its root
+    // and a root probe forward to the corresponding public rank.
+    fn orient(&self, i: usize) -> usize {
+        if self.reverse {
+            self.size() - 1 - i
+        } else {
+            i
+        }
+    }
+
+    pub(super) fn probes(&self) -> impl Iterator<Item = usize> + '_ {
+        self.probes.iter().map(|&i| self.orient(i))
+    }
+
+    pub(super) fn bind(&self, row: &mut State, p: &mut Pool, index: usize) {
+        let x = self.runs.select(p, self.orient(index));
         for &(id, v) in &self.views {
             row.heap[id] = Term::Num(v.eval(p, x));
         }
-        let mut expected = Vec::with_capacity(self.fields.len());
-        for &(id, signed) in &self.fields {
-            let Term::Num(n) = row.heap[id] else {
-                return Err("missing public value".into());
-            };
-            expected.push(if signed {
-                crate::lf::Node::Integer(n)
-            } else {
-                crate::lf::Node::Num(n)
-            });
-        }
-        Ok((row.checked_claim(program, q, p)?, expected))
-    }
-
-    // Equal-sign rows follow the same elaboration, comparison and key
-    // extraction paths. Insufficient arithmetic coverage returns to
-    // the full walk. LF or typed-key failure aborts without a draw.
-    pub(crate) fn select<T>(
-        self,
-        program: &Program,
-        q: &Query,
-        p: &mut Pool,
-        draw: impl FnOnce(usize) -> usize,
-        mut check: impl FnMut(&Pool, &str, &[crate::lf::Node]) -> Result<T, String>,
-    ) -> Result<Option<T>, String> {
-        for &rank in &self.probes {
-            let mark = p.mark();
-            let result = self
-                .witness(program, q, p, rank)
-                .map(|(claim, expected)| check(p, &claim, &expected));
-            p.rewind(mark);
-            let Ok(checked) = result else { return Ok(None) };
-            checked?;
-        }
-        let size = self.runs.len();
-        let i = draw(size);
-        let (claim, expected) =
-            self.witness(program, q, p, if self.reverse { size - 1 - i } else { i })?;
-        check(p, &claim, &expected).map(Some)
     }
 }
 
@@ -195,11 +172,15 @@ mod tests {
         let prog = parser.into_program().0;
         let q = &prog.queries[0];
         let mut p = k.pool().clone();
-        let Census::Line(line) = census_plan(&prog, q, &mut p, false, Some((&k, 1_000_000))) else {
+        let Census::Ranked(line) = census_plan(&prog, q, &mut p, false, Some((&k, 1_000_000)))
+        else {
+            return None;
+        };
+        let Shape::Line(_) = line.shape else {
             return None;
         };
         let mut count = None;
-        let result = line.select(
+        let result = line.first(
             &prog,
             q,
             &mut p,

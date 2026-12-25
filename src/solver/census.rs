@@ -2,7 +2,7 @@
 //! rectangle additionally certifies every combination of its fields.
 //! The chosen proof goes through ordinary goal execution and LF replay.
 use super::*;
-use crate::frontend::ScalarFields;
+use crate::lf::Node;
 #[path = "line.rs"]
 mod line;
 
@@ -221,8 +221,7 @@ impl Coordinates {
 // A complete rectangular product has no rejected ranks. Each free
 // coordinate is a direct scalar binder. No arithmetic may compute a
 // premise argument or relate two distinct binders.
-pub(crate) struct Rectangle {
-    state: State,
+struct Rectangle {
     axes: Vec<(Id, RankedRuns)>,
     crossing: bool,
     size: usize,
@@ -231,17 +230,100 @@ pub(crate) struct Rectangle {
 pub(crate) enum Census {
     Decoder,
     Exhaust,
-    Direct(Box<Rectangle>),
-    Line(Box<line::Line>),
+    Ranked(Box<Ranked>),
+}
+
+enum Shape {
+    Rectangle(Rectangle),
+    Line(line::Line),
+}
+
+// Only the query spine supplies projected fields. The original state
+// retains every private binder needed to replay its proof.
+pub(crate) struct Ranked {
+    state: State,
+    fields: Vec<(Id, bool)>,
+    shape: Shape,
+}
+
+impl Ranked {
+    pub(crate) fn size(&self) -> usize {
+        match &self.shape {
+            Shape::Rectangle(r) => r.size,
+            Shape::Line(r) => r.size(),
+        }
+    }
+
+    // The flag requests a separate maximum-cost rectangle check when
+    // selecting just one rank. A full run checks every public sign.
+    pub(crate) fn row(
+        &self,
+        program: &Program,
+        query: &Query,
+        p: &mut Pool,
+        index: usize,
+        expected: &mut Vec<Node>,
+    ) -> Result<(String, bool), String> {
+        let mut row = self.state.clone();
+        let corner = match &self.shape {
+            Shape::Rectangle(r) => r.bind(&mut row, p, index),
+            Shape::Line(r) => {
+                r.bind(&mut row, p, index);
+                false
+            }
+        };
+        expected.clear();
+        for &(id, signed) in &self.fields {
+            let Term::Num(value) = row.heap[id] else {
+                return Err("missing public value".into());
+            };
+            expected.push(if signed {
+                Node::Integer(value)
+            } else {
+                Node::Num(value)
+            });
+        }
+        Ok((row.checked_claim(program, query, p)?, corner))
+    }
+
+    pub(crate) fn first<T>(
+        self,
+        program: &Program,
+        query: &Query,
+        p: &mut Pool,
+        draw: impl FnOnce(usize) -> usize,
+        mut check: impl FnMut(&Pool, &str, &[Node]) -> Result<T, String>,
+    ) -> Result<Option<T>, String> {
+        let mut expected = Vec::with_capacity(self.fields.len());
+        if let Shape::Line(line) = &self.shape {
+            for rank in line.probes() {
+                let mark = p.mark();
+                let result = self
+                    .row(program, query, p, rank, &mut expected)
+                    .map(|(claim, _)| check(p, &claim, &expected));
+                p.rewind(mark);
+                let Ok(checked) = result else { return Ok(None) };
+                checked?;
+            }
+        }
+        let (claim, corner) = self.row(program, query, p, draw(self.size()), &mut expected)?;
+        if corner {
+            let mut maximum = Vec::with_capacity(self.fields.len());
+            let (other, _) = self.row(program, query, p, self.size() - 1, &mut maximum)?;
+            check(p, &other, &maximum)?;
+        }
+        check(p, &claim, &expected).map(Some)
+    }
 }
 
 impl Rectangle {
     fn build(
-        mut s: State,
+        s: &mut State,
         bounds: &Domains,
         program: &Program,
         p: &mut Pool,
         args: &[Id],
+        all: bool,
         mut left: usize,
     ) -> Option<Self> {
         left = left.checked_sub(args.len())?;
@@ -311,58 +393,39 @@ impl Rectangle {
                 continue;
             }
             size = size.checked_mul(window.len())?;
-            if !crossing && p.negative(lo) != p.negative(hi) {
+            if !all && !crossing && p.negative(lo) != p.negative(hi) {
                 let first = window.select(p, 0);
                 let high = window.select(p, last);
                 crossing = p.negative(first) != p.negative(high);
             }
             axes.push((id, window));
         }
-        // Reserve both replays before drawing if the selected signs
-        // might differ from those of the most expensive legal tuple.
-        if crossing {
-            left = left
-                .checked_sub(shown)?
-                .checked_sub(s.goals.len())?
-                .checked_sub(1)?;
-        }
-        left.checked_sub(s.goals.len())?.checked_sub(1)?;
+        // Field collection already charged for the first assignment.
+        // Every additional rank replays every visible binder and goal.
+        let extra = if all { size - 1 } else { usize::from(crossing) };
+        let replay = shown.checked_add(s.goals.len())?.checked_add(1)?;
+        left.checked_sub(s.goals.len())?
+            .checked_sub(1)?
+            .checked_sub(extra.checked_mul(replay)?)?;
         Some(Self {
-            state: s,
             axes,
             crossing,
             size,
         })
     }
 
-    pub(crate) fn select(
-        mut self,
-        program: &Program,
-        query: &Query,
-        p: &mut Pool,
-        draw: impl FnOnce(usize) -> usize,
-    ) -> Result<(String, Option<String>), String> {
-        let mut index = draw(self.size);
+    fn bind(&self, row: &mut State, p: &mut Pool, mut index: usize) -> bool {
         let mut replay = false;
         for (id, w) in self.axes.iter().rev() {
             let value = w.select(p, index % w.len());
             index /= w.len();
-            self.state.heap[*id] = Term::Num(value);
+            row.heap[*id] = Term::Num(value);
             if self.crossing && !replay && p.negative(value) {
                 let high = w.select(p, w.len() - 1);
                 replay = !p.negative(high);
             }
         }
-        let corner = if replay {
-            let mut state = self.state.clone();
-            for (id, w) in self.axes {
-                state.heap[id] = Term::Num(w.select(p, w.len() - 1));
-            }
-            Some(state.checked_claim(program, query, p)?)
-        } else {
-            None
-        };
-        Ok((self.state.checked_claim(program, query, p)?, corner))
+        replay
     }
 }
 
@@ -448,7 +511,6 @@ pub(crate) fn census_plan(
     let eligible = direct
         .filter(|_| {
             !proof
-                && !query.all
                 && !args.is_empty()
                 && setup.is_empty()
                 && query.inputs().is_empty()
@@ -508,17 +570,21 @@ pub(crate) fn census_plan(
     };
     if covered(&all) {
         if let Some((left, fields)) = remaining {
-            return match fields {
-                ScalarFields::Independent => {
-                    Rectangle::build(s, &facts.bounds, program, p, args, left)
-                        .map(|r| Census::Direct(Box::new(r)))
-                }
-                ScalarFields::Additive { signed } => {
-                    line::Line::build(s, program, p, &projection, args, signed, left)
-                        .map(|r| Census::Line(Box::new(r)))
-                }
+            let shape = if fields.additive {
+                line::Line::build(&s, program, p, &projection, args, query.all, left)
+                    .map(Shape::Line)
+            } else {
+                Rectangle::build(&mut s, &facts.bounds, program, p, args, query.all, left)
+                    .map(Shape::Rectangle)
+            };
+            if let Some(shape) = shape {
+                let fields = args.iter().map(|&i| s.get(i)).zip(fields.signed).collect();
+                return Census::Ranked(Box::new(Ranked {
+                    state: s,
+                    fields,
+                    shape,
+                }));
             }
-            .unwrap_or(Census::Exhaust);
         }
         return Census::Exhaust;
     }
@@ -545,18 +611,31 @@ mod tests {
         let program = parser.into_program().0;
         let q = &program.queries[0];
         let mut p = k.pool().clone();
-        let Census::Direct(r) = census_plan(&program, q, &mut p, false, Some((&k, 128))) else {
+        let Census::Ranked(r) = census_plan(&program, q, &mut p, false, Some((&k, 128))) else {
+            return None;
+        };
+        let Shape::Rectangle(_) = r.shape else {
             return None;
         };
         let mut count = 0;
-        let (cert, corner) = r
-            .select(&program, q, &mut p, |n| {
-                count = n;
-                assert!(rank < n);
-                rank
-            })
-            .unwrap();
-        assert!(corner.is_none());
+        let mut reads = 0;
+        let cert = r
+            .first(
+                &program,
+                q,
+                &mut p,
+                |n| {
+                    count = n;
+                    assert!(rank < n);
+                    rank
+                },
+                |_, path, _| {
+                    reads += 1;
+                    Ok(path.to_string())
+                },
+            )
+            .unwrap()?;
+        assert_eq!(reads, 1);
         let values = lf_parse::read_answer(&mut k, q, &cert, |k, g| {
             let mut fields = Vec::new();
             k.visit_arguments(g, |_, value| {

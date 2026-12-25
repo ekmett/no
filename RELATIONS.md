@@ -1410,6 +1410,8 @@ because then `|Y| ≤ |X*Y|`.
 When the check succeeds, the usual plain `--draw-answers` path uses
 a depth-first walk. Every successful derivation must pass LF replay,
 and the solver must exhaust the stack before drawing from that table.
+Independent scalar fields and single affine classes can also supply
+[public ranks directly](#complete-permutations-by-rank).
 
 With `--trace-draws`, weights, adaptive scheduling or mutation, the
 decoder exhausts its range intervals on a fixed exploration seed.
@@ -1421,7 +1423,7 @@ The widths of failures and all classes must sum to one.
 
 Both walks use the same sorted typed keys and the same seeded draw.
 Their step counts can differ. Unresolved work, exhausted resources or
-a rejected certificate abort the run before any answer draw. See the
+a rejected certificate abort the run before any answer is printed. See the
 [comparison](PERFORMANCE.md#collecting-checked-support) for costs.
 For a computed argument, the key uses its checked value. For example,
 the two inputs to `int_mul X X` that yield
@@ -1448,7 +1450,7 @@ unless tracing. An unresolved branch can invalidate a partial census.
 
 #### Independent scalar fields
 
-For a single plain draw, the solver can establish the complete support
+For plain draws, the solver can establish the complete support
 as a [Cartesian product](formal/README.md#ranking-independent-scalar-fields).
 For example,
 
@@ -1473,8 +1475,7 @@ numeric pin. The solver checks each newly ground guard before drawing.
 Each free field needs a nonempty, explicit finite window satisfying all
 its occurrences. Computed inputs, named definitions in guards, oversized
 public products and unresolved domains retain the ordinary traversal,
-as do proof output, tracing, weights, adaptive or mutated search and
-requests for all keys.
+as do proof output, tracing, weights and adaptive or mutated search.
 
 Each free coordinate contributes a digit at its first public occurrence,
 including any implicit argument. A pin or a repeated occurrence can never
@@ -1496,11 +1497,11 @@ even `(-0)`, cannot be narrowed to a natural. Taking the greatest legal
 value of every field after excluding holes therefore gives a joint
 upper bound on replay cost.
 
-The solver draws one public rank and assigns each private field its
-greatest legal value. It runs all original goals and checks the selected
-certificate through the key read. If any selected public sign differs
-from its maximum's sign, the solver checks the worst-case tuple of legal
-maxima too. This extra check uses no random draw. Both checks must
+For a single draw, the solver selects a public rank and assigns each
+private field its greatest legal value. It runs all original goals
+and checks the selected certificate through the key read. If any
+selected public sign differs from its maximum's sign, the solver checks
+the worst-case tuple of legal maxima too. This extra check uses no random draw. Both checks must
 succeed before returning a key. The cost argument relies on the current
 Rust scalar projection and LF checker. The Lean proof establishes the
 arithmetic coverage and rank laws for decoded statements.
@@ -1546,13 +1547,40 @@ Within one pattern the checked arithmetic visits both operands, and
 literal casts, repeated-variable comparisons and key reads have fixed
 shape. This last property relies on the current Rust checker.
 
-The plan reserves the bindings, original goal calls and claims for
-all probes and the selected witness before drawing. If coverage fails,
-the plan exceeds its budget or the replays would save no checks, the
-ordinary walk applies. Each probe goes through the full LF check and
+For a single draw, the plan reserves the bindings, original goal calls
+and claims for all probes and the selected witness before drawing. If
+coverage fails, the plan exceeds its budget or the replays would save
+no checks, the ordinary walk applies. Each probe goes through the full LF check and
 must return the expected typed key. A failed check aborts the draw.
 After all probes pass, a single random choice selects the rank and
 the solver checks that actual witness before returning its key.
+
+#### Complete permutations by rank
+
+For `%query all` the same two shapes can replay one full witness per
+public rank without building a table of keys. The solver checks that
+the budget covers the entire run before starting. Each emitted rank
+binds every affine coordinate, or each public rectangle digit together
+with the greatest legal value of every independent private field. Every
+public sign occurs in the run, so separate sign probes are unnecessary.
+
+The [rank map](src/decoder/answers.rs) starts empty. An absent slot means
+its own rank. Removing a slot moves the last live rank into that slot
+and forgets the old last slot. The same rejection samples, including
+leftover bits in the current random word, give the same permutation
+as swapping elements of the sorted key array. The map grows only with
+the draws made. A large step allowance never reserves a full rank array.
+
+The solver executes the original arithmetic and checks each claim
+through LF key extraction. It compares that key to the typed public
+projection, including implicit, pinned and repeated fields. Proof-only
+arguments stay private. The text stays buffered until every check
+succeeds. Failed arithmetic coverage discards the trial and restarts
+the ordinary census from the same seed. A rejected LF check or a
+different typed key aborts the run. The [affine inverse](formal/AffineInverse.lean)
+relates a decoded key to its full witness and slot order. The Rust
+planner and LF implementation are checked separately by tests. See
+[time and memory measurements](PERFORMANCE.md#complete-permutations-by-rank).
 
 The distribution claim covers the finite observed support.
 Exhausting a search strategy alone cannot show

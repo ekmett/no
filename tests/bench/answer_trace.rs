@@ -235,3 +235,35 @@ fn opposing_private_signs() {
     let (_, result) = trial(&mut state, &cert(0), Some(limit));
     assert_eq!(result.unwrap_err(), "LF answer budget exhausted");
 }
+
+// For each public rank the greatest legal private tuple must cover
+// every hidden sign profile through the final repeated key read.
+#[test]
+fn private_corner_for_every_public_sign() {
+    let mut state = prepare(
+        "p : {0 i : int} -> int -> int -> int -> type.
+         c : {0 a h : int} -> pi (0 b f k : int).
+             (lt -4 a & lt a 4) -> (lt -3 h & ne h 2 & lt h 3) ->
+             (lt -4 b & lt b 4) -> (lt -3 k & ne k 1 & lt k 2) -> p {a} f a b.
+         %query all p (-0) X X.",
+    );
+    for x in [-1, 0, 3] {
+        let claim = |h: i32, k: i32| {
+            format!(
+            "%check (c {{{x}}} {{{h}}} {x} 0 {k} decide decide decide decide) : (p {{{x}}} 0 {x} {x})."
+        )
+        };
+        let maximum = claim(1, 0);
+        let full = accepted(&mut state, &maximum);
+        for h in -2..=1 {
+            for k in -2..=0 {
+                accepted(&mut state, &claim(h, k)).embeds(&full);
+            }
+        }
+        let cost = full.allowance - full.left();
+        let (boundary, failed) = trial(&mut state, &maximum, Some(cost));
+        assert_eq!(failed.unwrap_err(), "LF answer budget exhausted");
+        assert_eq!(boundary.phases.last().unwrap().0, Key);
+        trial(&mut state, &maximum, Some(cost + 1)).1.unwrap();
+    }
+}

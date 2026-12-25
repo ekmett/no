@@ -5,7 +5,7 @@ use crate::frontend::{Program, Query, Term};
 use crate::lf::{Id, Kernel, Node};
 use crate::number::{decimal_limbs, Digits, Pool};
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 
 // Each key owns its typed arguments in a single allocation. Keep the
@@ -21,15 +21,13 @@ enum Part {
 #[derive(Eq, PartialEq)]
 pub(super) struct Key(Box<[Part]>);
 
-impl Key {
-    fn arguments(&self) -> impl Iterator<Item = &[Part]> {
-        self.0.chunk_by(|_, b| matches!(b, Part::Limb(_)))
-    }
+fn arguments(parts: &[Part]) -> impl Iterator<Item = &[Part]> {
+    parts.chunk_by(|_, b| matches!(b, Part::Limb(_)))
 }
 
 impl Ord for Key {
     fn cmp(&self, other: &Self) -> Ordering {
-        for (a, b) in self.arguments().zip(other.arguments()) {
+        for (a, b) in arguments(&self.0).zip(arguments(&other.0)) {
             let tag = a[0].cmp(&b[0]);
             if tag != Ordering::Equal {
                 return tag;
@@ -80,18 +78,24 @@ fn append(key: &mut Vec<Part>, pool: &Pool, value: Node) -> Result<(), String> {
     Ok(())
 }
 
-fn read(k: &mut Kernel, goal: Id) -> Result<Key, String> {
-    let mut key = Vec::new();
+fn read(k: &mut Kernel, goal: Id, key: &mut Vec<Part>) -> Result<(), String> {
+    key.clear();
     // The spine visits arguments from right to left. Reverse their limbs
     // too, then restore source order before the LF trial rewinds its pool.
-    k.visit_arguments(goal, |pool, value| append(&mut key, pool, value))?;
+    k.visit_arguments(goal, |pool, value| append(key, pool, value))?;
     key.reverse();
-    Ok(Key(key.into_boxed_slice()))
+    Ok(())
 }
 
 fn render(key: &Key, head: &str, program: &Program) -> String {
-    let mut name = head.to_owned();
-    for (i, arg) in key.arguments().enumerate() {
+    let mut name = String::new();
+    write_key(&mut name, &key.0, head, program);
+    name
+}
+
+fn write_key(name: &mut String, key: &[Part], head: &str, program: &Program) {
+    name.push_str(head);
+    for (i, arg) in arguments(key).enumerate() {
         let negative = matches!(arg[0], Part::Negative);
         let (open, close) = if program.implicit(head, i) {
             (" {", "}")
@@ -118,7 +122,6 @@ fn render(key: &Key, head: &str, program: &Program) -> String {
         }
         name.push_str(close);
     }
-    name
 }
 
 // Entry i has weight 2^-i. Paths may be much narrower than f64 or u64.
@@ -185,14 +188,42 @@ pub(super) struct Table {
     evidence: Option<Vec<String>>,
 }
 
-fn checked(k: &mut Kernel, q: &Query, path: &str) -> Result<Key, String> {
+fn checked(k: &mut Kernel, q: &Query, path: &str, key: &mut Vec<Part>) -> Result<(), String> {
     #[cfg(all(test, feature = "bench"))]
     let _timer = crate::solver::validation();
-    crate::lf_parse::read_answer(k, q, path, read)
+    crate::lf_parse::read_answer(k, q, path, |k, g| read(k, g, key))
 }
 
 // A projected tuple and a checked claim live in different number pools.
-// Compare full typed keys, including repeated and implicit arguments.
+// Reuse the same two buffers across the whole deck, comparing full
+// typed keys including repeated and implicit arguments.
+#[derive(Default)]
+struct Readback {
+    key: Vec<Part>,
+    expected: Vec<Part>,
+}
+
+impl Readback {
+    fn check(
+        &mut self,
+        k: &mut Kernel,
+        q: &Query,
+        p: &Pool,
+        path: &str,
+        expected: &[Node],
+    ) -> Result<(), String> {
+        checked(k, q, path, &mut self.key)?;
+        self.expected.clear();
+        for &x in expected.iter().rev() {
+            append(&mut self.expected, p, x)?;
+        }
+        if !self.key.iter().eq(self.expected.iter().rev()) {
+            return Err("checked answer disagrees with its projected key".into());
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn projected(
     k: &mut Kernel,
     q: &Query,
@@ -200,16 +231,9 @@ pub(super) fn projected(
     path: &str,
     expected: &[Node],
 ) -> Result<Key, String> {
-    let key = checked(k, q, path)?;
-    let mut parts = Vec::new();
-    for &x in expected.iter().rev() {
-        append(&mut parts, p, x)?;
-    }
-    parts.reverse();
-    if key.0.as_ref() != parts {
-        return Err("checked answer disagrees with its projected key".into());
-    }
-    Ok(key)
+    let mut read = Readback::default();
+    read.check(k, q, p, path, expected)?;
+    Ok(Key(read.key.into_boxed_slice()))
 }
 
 pub(super) fn output(q: &Query, program: &Program, key: &Key) -> Result<String, String> {
@@ -219,20 +243,36 @@ pub(super) fn output(q: &Query, program: &Program, key: &Key) -> Result<String, 
     Ok(format!("{}\n", render(key, head, program)))
 }
 
-// Read the selected key from the checked claim, just as the table does.
-pub(super) fn selected(
+// Replay each full private completion before retaining its displayed
+// text. Nothing escapes unless the entire permutation succeeds.
+pub(super) fn all(
     k: &mut Kernel,
     q: &Query,
     program: &Program,
-    path: &str,
-    corner: Option<&str>,
-) -> Result<String, String> {
-    // The key read shares the LF answer budget with the proof check.
-    if let Some(maximum) = corner {
-        checked(k, q, maximum)?;
+    p: &mut Pool,
+    seed: u64,
+    size: usize,
+    mut row: impl FnMut(&mut Pool, usize, &mut Vec<Node>) -> Result<String, String>,
+) -> Result<Option<String>, String> {
+    let Term::Call(head, _) = &q.nodes[q.root] else {
+        return Err("expected a predicate".into());
+    };
+    let mut out = String::new();
+    let mut read = Readback::default();
+    let mut expected = Vec::new();
+    let mut swaps = HashMap::new();
+    let mut left = size;
+    for (_, slot) in slots(size, Tape::new(), Draw(seed)) {
+        let i = remove_rank(&mut left, &mut swaps, slot);
+        let mark = p.mark();
+        let result = row(p, i, &mut expected).map(|claim| read.check(k, q, p, &claim, &expected));
+        p.rewind(mark);
+        let Ok(checked) = result else { return Ok(None) };
+        checked?;
+        write_key(&mut out, &read.key, head, program);
+        out.push('\n');
     }
-    let key = checked(k, q, path)?;
-    output(q, program, &key)
+    Ok(Some(out))
 }
 
 impl Table {
@@ -246,7 +286,9 @@ impl Table {
     }
 
     fn insert(&mut self, k: &mut Kernel, q: &Query, path: &str) -> Result<usize, String> {
-        let key = checked(k, q, path)?;
+        let mut parts = Vec::new();
+        checked(k, q, path, &mut parts)?;
+        let key = Key(parts.into_boxed_slice());
         let next = self.classes.len();
         let index = *self.classes.entry(key).or_insert_with(|| {
             if let Some(evidence) = &mut self.evidence {
@@ -378,17 +420,40 @@ impl Table {
     }
 }
 
+// The implicit initial vector is [0, ..., n-1]. Only the selected
+// slot can acquire a new mapping when the last rank moves into it.
+pub(crate) fn remove_rank(
+    left: &mut usize,
+    swaps: &mut HashMap<usize, usize>,
+    slot: usize,
+) -> usize {
+    *left -= 1;
+    let rank = swaps.remove(&slot).unwrap_or(slot);
+    if slot != *left {
+        let tail = swaps.remove(left).unwrap_or(*left);
+        swaps.insert(slot, tail);
+    }
+    rank
+}
+
+// Use one tape for the entire permutation. A permutation never
+// restarts, so the consumed prefix can be discarded while preserving
+// any unconsumed bits and the suffix of the current random word.
+fn slots(count: usize, mut tape: Tape, mut rng: Draw) -> impl Iterator<Item = (usize, usize)> {
+    (1..=count).rev().map(move |n| {
+        let slot = tape.below(n, &mut rng);
+        if tape.used == tape.bits.len() {
+            tape.bits.clear();
+            tape.used = 0;
+        }
+        (n, slot)
+    })
+}
+
 // Each step chooses one of n live keys with probability 1/n under
 // independent fair bits. swap_remove leaves every other key exactly once.
-fn permutation<T>(
-    mut live: Vec<T>,
-    mut tape: Tape,
-    mut rng: Draw,
-) -> impl Iterator<Item = (usize, T)> {
-    std::iter::from_fn(move || {
-        let n = live.len();
-        (n != 0).then(|| (n, live.swap_remove(tape.below(n, &mut rng))))
-    })
+fn permutation<T>(mut live: Vec<T>, tape: Tape, rng: Draw) -> impl Iterator<Item = (usize, T)> {
+    slots(live.len(), tape, rng).map(move |(n, slot)| (n, live.swap_remove(slot)))
 }
 
 #[test]
@@ -405,6 +470,83 @@ fn three_keys_six_equiprobable_orders() {
                 .map(|(_, key)| key)
                 .collect::<Vec<_>>();
             assert!(orders.insert(order));
+        }
+    }
+}
+
+#[test]
+fn ranks_match_dense_permutation() {
+    for size in [0, 1, 3, 17, 129, 257] {
+        for seed in [0, 1, 73, u64::MAX] {
+            let mut tape = Tape::new();
+            let mut draw = Draw(seed);
+            let mut dense = (0..size).collect::<Vec<_>>();
+            let mut left = size;
+            let mut swaps = HashMap::new();
+            for (n, slot) in slots(size, Tape::new(), Draw(seed)) {
+                assert_eq!(n, dense.len());
+                assert_eq!(slot, tape.below(n, &mut draw));
+                assert_eq!(
+                    remove_rank(&mut left, &mut swaps, slot),
+                    dense.swap_remove(slot)
+                );
+            }
+            assert!(dense.is_empty() && swaps.is_empty());
+        }
+    }
+}
+
+#[test]
+fn late_replay_failure() {
+    let mut k = Kernel::new(1_000_000);
+    let mut parser = crate::discovery::parser(
+        "p : int -> int -> type. c : pi (0 x h : int).
+         lt -3 x -> lt x 3 -> lt -2 h -> lt h 2 -> p x x. %query all p X X.",
+    )
+    .unwrap();
+    parser.run(&mut k, false).unwrap();
+    let program = parser.into_program().0;
+    let q = &program.queries[0];
+    let mut p = k.pool().clone();
+    let solver::Census::Ranked(plan) =
+        solver::census_plan(&program, q, &mut p, false, Some((&k, 1000)))
+    else {
+        panic!("expected complete ranks")
+    };
+    assert_eq!(plan.size(), 5);
+    for refusal in [true, false] {
+        let mut calls = 0;
+        let out = all(
+            &mut k,
+            q,
+            &program,
+            &mut p,
+            19,
+            plan.size(),
+            |p, i, expected| {
+                calls += 1;
+                let (claim, _) = plan.row(&program, q, p, i, expected)?;
+                assert!(matches!(
+                    expected.as_slice(),
+                    [Node::Integer(_), Node::Integer(_)]
+                ));
+                if calls == plan.size() {
+                    if refusal {
+                        return Err("incomplete projection".into());
+                    }
+                    expected.pop();
+                }
+                Ok(claim)
+            },
+        );
+        assert_eq!(calls, plan.size());
+        if refusal {
+            assert_eq!(out, Ok(None));
+        } else {
+            assert_eq!(
+                out.unwrap_err(),
+                "checked answer disagrees with its projected key"
+            );
         }
     }
 }

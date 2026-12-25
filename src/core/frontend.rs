@@ -138,9 +138,9 @@ pub struct Clause {
 }
 // The checked declaration controls the admissible replay shapes. An
 // additive expression still requires a separate coverage argument.
-pub enum ScalarFields {
-    Independent,
-    Additive { signed: Vec<bool> },
+pub struct ScalarFields {
+    pub signed: Vec<bool>,
+    pub additive: bool,
 }
 
 impl Clause {
@@ -269,11 +269,7 @@ impl Clause {
                 return None;
             }
         }
-        Some(if additive {
-            ScalarFields::Additive { signed }
-        } else {
-            ScalarFields::Independent
-        })
+        Some(ScalarFields { signed, additive })
     }
 }
 
