@@ -122,6 +122,53 @@ theorem minimum (plan : TextRecord.decodePlan source = some p) (mode : Mode)
   have le := (FieldAllocation.minimum plan).2 c checked
   cases stop <;> simp [peak] <;> omega
 
+-- Warm staging may freeze a whole-word prefix and keep appending to
+-- the suffix. The original slot selects one contiguous slice even
+-- when the two vectors have unrelated base addresses.
+def staged (frozen active : Array UInt64) (n k : Nat) : List UInt64 :=
+  let offset := k*n
+  if offset < frozen.size then
+    (frozen.extract offset (offset+n)).toList
+  else
+    let start := offset - frozen.size
+    (active.extract start (start+n)).toList
+
+theorem staged_eq {frozen active : Array UInt64} {n cut : Nat}
+    (aligned : frozen.size = cut*n) (k : Nat) :
+    staged frozen active n k = RecordLimbs.Scratch.slice n (frozen ++ active) k := by
+  rw [staged,RecordLimbs.Scratch.slice,Array.extract_append]
+  dsimp only
+  split
+  · next early =>
+    have lt : k < cut := Nat.lt_of_mul_lt_mul_right (by rwa [← aligned] : k*n < cut*n)
+    have whole : k*n+n ≤ frozen.size := by
+      rw [aligned,←Nat.succ_mul]
+      exact Nat.mul_le_mul_right n lt
+    rw [Array.extract_eq_empty_of_le (as:=active) (by omega),Array.append_empty]
+  · next late =>
+    rw [Array.extract_eq_empty_of_le (as:=frozen) (by omega),Array.empty_append,
+      show k*n+n-frozen.size = k*n-frozen.size+n by omega]
+
+-- The warm publication copy and both sweeps can use the old logical
+-- addresses. Their initialized limb bytes still sum to the same term
+-- of the proposal bound, including on a rejected prefix.
+theorem staged_slot {frozen active : Array UInt64} {n cut : Nat} {m : Storage}
+    (aligned : frozen.size = cut*n) (contents : m.limbs = frozen ++ active) (k : Nat) :
+    staged frozen active n k = (m.atSlot n k).digits ∧
+      8*frozen.size + 8*active.size = 8*m.limbs.size := by
+  simp [Storage.atSlot,contents,staged_eq aligned,Nat.mul_add]
+
+-- Requests count word slots. A vector may have more capacity than
+-- requested. Even then any subsequent growth fills the final range.
+def requested (limit used : Nat) := used + min (max used 4) (limit-used)
+
+theorem last_growth {limit used later : Nat}
+    (split : limit ≤ 2 * requested limit used)
+    (full : requested limit used ≤ later) (room : later < limit) :
+    requested limit later = limit := by
+  unfold requested at *
+  omega
+
 -- Sizes of host records vary across targets. The old bank owns the
 -- token bytes. Both kinds of staged changes borrow the input text.
 structure Widths where
@@ -345,6 +392,8 @@ theorem stream_balance (p : Plan) (m : Memory) (ts : List (String × Verify)) :
 #print axioms stream_balance
 #print axioms sweeps
 #print axioms temporary
+#print axioms staged_slot
+#print axioms last_growth
 #print axioms maximum
 #print axioms weight_count
 #print axioms minimum

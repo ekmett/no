@@ -440,6 +440,13 @@ recovers the consecutive numeric slots and the ordered retained
 destinations. Each original wire occurs at most once, even in the
 proposal preceding a rejection.
 
+A warm proposal can keep a prefix of whole words in its first
+allocation and append further words to a second. The [slot
+law](formal/RevisionPressure.lean) shows that each read, including
+a publication copy, retrieves the same contiguous word as a flat
+array. Both allocations expire with the proposal. Only the first
+successful assignment can transfer a whole limb vector to the session.
+
 Every gate observes all its operands, including a supplied destination.
 Only a compact opening can omit a fresh definition. If an operand
 changed, recompute the omitted result and check for overflow. An equal

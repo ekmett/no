@@ -5785,6 +5785,15 @@ capacity. It accounts separately for old entries and owned token text.
 The bound excludes spare capacity, the retained session, proof tables,
 stack storage and allocator overhead.
 
+`staged_slot` checks warm proposals split at a whole-word boundary.
+The selected slice agrees with the same slot in the concatenation,
+and the two initialized byte counts add to the original count.
+`last_growth` shows that once a request covers half the private
+words, any later growth covers the rest. The [arena
+test](../proof/src/tape/revision_tests.rs) propagates a changed
+compact input across the split, fails after the forward sweep,
+then checks the original assignment and retries the edit.
+
 Publication accounts for the owned spelling bytes separately. A
 replacement of equal byte length overwrites its retained slice. A
 length change acquires the new spelling and releases the old one.

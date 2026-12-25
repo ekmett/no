@@ -286,10 +286,60 @@ compact one 750,451. Eliminating the packed tape copy alone removed
 262,656 bytes from the proposal. With the sparse proposal, rejecting
 an unchanged submission allocates just the 27-byte error string.
 Rejecting a dense full submission takes 24 allocation or resize requests,
-down from 4,102. Growing the replacement arrays still requests 1,675,299
-bytes cumulatively versus 1,149,255 before. Their live peak falls
-because old buffers can be released. Dense proposals may still hold
-two complete sets of limbs until the proof succeeds.
+down from 4,102. That run requested 1,675,299 bytes
+cumulatively for the growing replacement arrays versus 1,149,255
+before. Their live peak falls because old buffers can be released.
+Dense proposals may still hold two complete sets of limbs until the
+proof succeeds.
+
+### Growing warm proposals
+
+A cold proof can hand its contiguous limb vector to the session.
+Warm proposals only need whole-word reads. At the first growth whose
+target covers at least half the private words, the prover keeps the
+current limb allocation and appends into a second vector. Doubling
+then needs at most one further growth. Each request after the split
+omits the frozen prefix, while the logical capacities stay on the
+same schedule. Both allocations are local to one attempt.
+
+On the same 1,024-product full fixture, a dense change stages 2,049
+of 2,050 private words. The last two targets are 2,048 and 2,050
+words. Each omits 1,024 already staged words of 256 bytes, saving
+524,288 cumulative requested bytes. The following wrong-pin calls
+compare the private-word growth policy at `9c9efe4` with the split.
+The peak column is identical in both runs and includes the 27-byte
+error string. Spare capacity counts unused proposal slots in bytes.
+
+| Products | Products changed | Requests | Cumulative before | Cumulative split | Peak live | Spare capacity |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,024 | 1 | 4 | 5,219 | 5,219 | 5,219 | 272 |
+| 1,024 | 512 | 22 | 1,117,155 | 855,011 | 561,187 | 278,256 |
+| 1,024 | 1,024 | 24 | 1,674,755 | 1,150,467 | 561,731 | 272 |
+| 1,000 | 501 | 20 | 560,003 | 428,931 | 282,563 | 5,712 |
+| 768 | 385 | 20 | 559,075 | 428,003 | 281,635 | 68,816 |
+
+A local counting allocator summed the new requested size on each
+allocation or resize and tracked the live difference from call entry.
+The dense successful retry requested 1,698,184 bytes before and
+1,173,896 after, with the same 567,528-byte peak. The checked full
+session retained 869,009 bytes in both runs. The cold retry requested
+1,991,645 bytes in both. Allocator rounding is separate. Summing
+`malloc_usable_size` on glibc 2.35 gave dense wrong-pin peaks of
+561,760 and 561,768 bytes. These measurements exclude allocator
+metadata, internal resize temporaries and the stack, including the
+additional local vector header.
+
+The comparison covered 164 wrong-pin calls and their successful
+retries across full and compact openings, with public scales at 640,
+768, 1,000, 1,023, 1,024 and 1,152 products and a private scale at
+128. It included unchanged, sparse, partial, dense and spelling-only
+changes. Cumulative requests fell on 91 pairs and stayed equal on the
+rest. All 98 malformed cold prefixes had equal totals. Request counts,
+requested peaks and session sizes matched throughout. Successful proof
+bytes matched fresh Horner proofs. On Linux CPU 2, Rust 1.91.0 release
+with `NO_JOBS=1`, the median of three alternating benchmark runs was
+5.92 versus 5.93 ms for the dense full retry. The saving is in requested
+bytes. Latency was essentially unchanged.
 
 ## Late 254-bit projection
 

@@ -17,8 +17,11 @@ fn bank<T>(words: &super::Words<T>) -> Bytes {
     Bytes::from(&words.slots) + Bytes::from(&words.tokens) + Bytes::from(&words.digits)
 }
 
-pub(super) fn stage(edits: &super::Words<&str>, delayed: &Vec<(usize, &str)>) {
-    let numeric = bank(edits);
+pub(super) fn stage(edits: &super::Edits<'_>, delayed: &Vec<(usize, &str)>) {
+    let numeric = Bytes::from(&edits.slots)
+        + Bytes::from(&edits.tokens)
+        + Bytes::from(&edits.digits.prefix)
+        + Bytes::from(&edits.digits.active);
     if edits.tokens.is_empty() {
         assert_eq!(numeric, Bytes::default());
     }
@@ -88,6 +91,16 @@ fn decimal(word: &[u64]) -> String {
     )
 }
 
+// Independently enumerate the physical slices in staging order.
+pub(super) fn staged_slot(digits: &super::Staged, slot: usize, width: usize) -> &[u64] {
+    digits
+        .prefix
+        .chunks_exact(width)
+        .chain(digits.active.chunks_exact(width))
+        .nth(slot)
+        .unwrap()
+}
+
 // Compare equal-valued wires by actual storage address as well as by
 // contents. A spelling change can reuse a word without staging a slot.
 fn observe(view: Checked<'_>, f: &Field, text: &str) -> Result<(String, String, String), String> {
@@ -113,7 +126,7 @@ fn observe(view: Checked<'_>, f: &Field, text: &str) -> Result<(String, String, 
             assert_ne!(old.word(id, width), Some(got));
             (
                 format!("s{slot}"),
-                &view.edits.digits[slot * width..(slot + 1) * width],
+                staged_slot(&view.edits.digits, slot, width),
             )
         } else {
             let slot = old.slot(id).unwrap();
@@ -151,7 +164,7 @@ fn attempt(
     text: &str,
     i: usize,
     layout: Layout,
-) -> Result<String, String> {
+) -> Result<(String, bool), String> {
     let nonce = [i as u8; 32];
     let plan = session.tape.graph;
     let record = plan.record(text);
@@ -169,6 +182,7 @@ fn attempt(
     let before = snapshot(session);
     let owners: Vec<_> = session.previous.tokens.iter().map(|s| s.as_ptr()).collect();
     let mut trace = None;
+    let mut generated_across_split = false;
     let mut decoded = Vec::new();
     let mut visits = Vec::new();
     let mut staged = Vec::new();
@@ -234,6 +248,9 @@ fn attempt(
     let (result, log) = pressure::measure(|| {
         session.prove_using(pin, &nonce, layout, text, watch, |view, f, table, point| {
             trace = Some(pressure::measure(|| observe(view, f, text)).0?);
+            let cut = view.edits.digits.prefix.len() / width;
+            let (first, last) = view.edits.tokens.split_at(cut);
+            generated_across_split = first.contains(&"") && last.contains(&"");
             if outcome == Fail {
                 return Err("injected after forward sweep".into());
             }
@@ -352,7 +369,7 @@ fn attempt(
     if outcome == Accept {
         assert_eq!(values.join(" "), words);
     }
-    Ok(format!(
+    let line = format!(
         "{status}|{sources}|{words}|{}|{}|{}|{}|{}|{emitted}|{}|{}",
         slots.join(" "),
         tokens.join(" "),
@@ -365,7 +382,8 @@ fn attempt(
             .map(usize::to_string)
             .collect::<Vec<_>>()
             .join(" ")
-    ))
+    );
+    Ok((line, generated_across_split))
 }
 
 // The same full and compact records run against alternating sessions.
@@ -440,14 +458,14 @@ fn histories() -> Result<(String, String), String> {
         [(Reject, "$boundary 4\t4 91"); 2],
         [(Reject, " $boundary 4 4 91"); 2],
     ];
-    let mut input = [const { String::new() }; 4];
-    let mut expected = [const { String::new() }; 4];
+    let mut input = [const { String::new() }; 5];
+    let mut expected = [const { String::new() }; 5];
     let mut probe = |j: usize,
                      session: &mut RevisionProver<'_>,
                      i: usize,
                      action: Outcome,
                      text: &str|
-     -> Result<(), String> {
+     -> Result<bool, String> {
         let name = match action {
             Accept => "accept",
             Fail => "fail",
@@ -455,7 +473,7 @@ fn histories() -> Result<(String, String), String> {
         };
         // Encode original bytes so LF, CR and non-ASCII separators
         // reach the independent reader unchanged.
-        let layout = if i % 2 == 0 {
+        let layout = if i.is_multiple_of(2) {
             Layout::Expanded
         } else {
             Layout::Residual
@@ -465,9 +483,9 @@ fn histories() -> Result<(String, String), String> {
             write!(input[j], " {byte}").unwrap();
         }
         input[j].push('\n');
-        let line = attempt(session, action, text, i, layout)?;
+        let (line, crossed) = attempt(session, action, text, i, layout)?;
         writeln!(expected[j], "{line}").unwrap();
-        Ok(())
+        Ok(crossed)
     };
     for (i, pair) in steps.into_iter().enumerate() {
         for (j, (action, text)) in pair.into_iter().enumerate() {
@@ -499,11 +517,36 @@ fn histories() -> Result<(String, String), String> {
     let mut built = plan.prover()?;
     probe(3, &mut built, 0, Accept, "$boundary")?;
     probe(3, &mut built, 1, Accept, "$boundary")?;
-    for (buffer, source) in
-        input
-            .iter_mut()
-            .zip([sources[0].as_str(), sources[1].as_str(), only, generated])
+    // A single changed input propagates through enough compact
+    // equal-valued destinations to span both physical buffers.
+    // Fail after the sweep, then check the predecessor and retry.
+    let mut chain = String::from("NO-NAT-1 512\nv\nk 0\nv\nmul 0 0 2\n");
+    for id in 3..=13 {
+        writeln!(chain, "v\nadd {} 1 {id}", id - 1).unwrap();
+    }
+    let plan = Plan::parse(&chain)?;
+    let mut cascaded = plan.prover()?;
+    for (i, (action, text)) in [
+        (Accept, "$boundary 2"),
+        (Fail, "$boundary 3"),
+        (Accept, "$boundary 2"),
+        (Accept, "$boundary 3"),
+    ]
+    .into_iter()
+    .enumerate()
     {
+        let crossed = probe(4, &mut cascaded, i, action, text)?;
+        if action == Fail {
+            assert!(crossed);
+        }
+    }
+    for (buffer, source) in input.iter_mut().zip([
+        sources[0].as_str(),
+        sources[1].as_str(),
+        only,
+        generated,
+        &chain,
+    ]) {
         buffer.insert_str(0, &format!("{}\n", buffer.lines().count()));
         buffer.push_str(source);
     }

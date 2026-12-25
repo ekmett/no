@@ -10,18 +10,20 @@ use crate::{
 // Later proposals need slots only for changed values. A slot is local
 // to this block, so compact definitions can arrive out of wire order.
 #[derive(Default)]
-struct Words<T> {
+struct Words<T, D = Vec<u64>> {
     slots: Vec<u16>,
     tokens: Vec<T>,
-    digits: Vec<u64>,
+    digits: D,
 }
 
-impl<T> Words<T> {
+impl<T, D> Words<T, D> {
     fn slot(&self, id: usize) -> Option<usize> {
         let &i = self.slots.get(id)?;
         (i != NONE).then_some(usize::from(i))
     }
+}
 
+impl Words<Box<[u8]>> {
     fn at_slot(&self, slot: usize, width: usize) -> &[u64] {
         let offset = slot * width;
         &self.digits[offset..offset + width]
@@ -30,9 +32,7 @@ impl<T> Words<T> {
     fn word(&self, id: usize, width: usize) -> Option<&[u64]> {
         Some(self.at_slot(self.slot(id)?, width))
     }
-}
 
-impl Words<Box<[u8]>> {
     // Both changed values and spelling-only edits arrive here after
     // proof success. Keep the exact spelling, including leading zeros
     // or the empty marker for a generated value.
@@ -47,11 +47,54 @@ impl Words<Box<[u8]>> {
     }
 }
 
-impl<'a> Words<&'a str> {
+// Cold publication adopts one contiguous vector. A warm update only
+// reads whole words. Once the new capacity covers at least half of
+// all private words, the suffix will grow at most once more. Keep
+// the prefix in place for both requests. Both vectors are call-local.
+#[derive(Default)]
+struct Staged {
+    prefix: Vec<u64>,
+    active: Vec<u64>,
+}
+
+impl Staged {
+    fn reserve(&mut self, limbs: usize, split: bool) {
+        if split && self.prefix.is_empty() {
+            self.prefix = std::mem::take(&mut self.active);
+        }
+        self.active.reserve_exact(limbs);
+    }
+
+    fn at_slot(&self, slot: usize, width: usize) -> &[u64] {
+        let offset = slot * width;
+        let (digits, start) = if offset < self.prefix.len() {
+            (&self.prefix, offset)
+        } else {
+            (&self.active, offset - self.prefix.len())
+        };
+        &digits[start..start + width]
+    }
+
+    fn adopt(self) -> Vec<u64> {
+        debug_assert!(self.prefix.is_empty());
+        self.active
+    }
+}
+
+type Edits<'a> = Words<&'a str, Staged>;
+
+impl<'a> Edits<'a> {
     // Tape::compile bounds the number of wires below NONE. A complete
     // input supplies each wire once. Compact definitions write only
     // the omitted results. Empty spelling marks a generated value.
-    fn put(&mut self, tape: &Tape<'_>, id: usize, token: &'a str, value: &[u64]) -> usize {
+    fn put(
+        &mut self,
+        session: &RevisionProver<'_>,
+        id: usize,
+        token: &'a str,
+        value: &[u64],
+    ) -> usize {
+        let tape = &session.tape;
         if self.slots.is_empty() {
             self.slots.resize(tape.wires.len(), NONE);
         }
@@ -63,18 +106,20 @@ impl<'a> Words<&'a str> {
             let private = tape.wires.len() - tape.literals.len() / value.len();
             let more = index.max(4).min(private - index);
             self.tokens.reserve_exact(more);
-            self.digits.reserve_exact(more * value.len());
+            let warm = !session.previous.slots.is_empty();
+            self.digits
+                .reserve(more * value.len(), warm && 2 * (index + more) >= private);
         }
         self.slots[id] = index as u16;
         self.tokens.push(token);
-        self.digits.extend_from_slice(value);
+        self.digits.active.extend_from_slice(value);
         index
     }
 
     fn publish(self, prior: &mut Words<Box<[u8]>>, width: usize, observe: &mut impl FnMut(Event)) {
         if prior.slots.is_empty() {
             prior.slots = self.slots;
-            prior.digits = self.digits;
+            prior.digits = self.digits.adopt();
             prior.tokens = self
                 .tokens
                 .into_iter()
@@ -90,7 +135,13 @@ impl<'a> Words<&'a str> {
                 prior.spell(old, self.tokens[new]);
                 let src = new * width..(new + 1) * width;
                 let dst = old * width..(old + 1) * width;
-                prior.digits[dst.clone()].copy_from_slice(&self.digits[src.clone()]);
+                let value = self.digits.at_slot(new, width);
+                #[cfg(test)]
+                assert!(std::ptr::eq(
+                    value,
+                    tests::staged_slot(&self.digits, new, width)
+                ));
+                prior.digits[dst.clone()].copy_from_slice(value);
                 observe(Event::Copy { id, src, dst });
             }
         }
@@ -102,7 +153,7 @@ impl<'a> Words<&'a str> {
 #[derive(Clone, Copy)]
 pub(crate) struct Checked<'a> {
     session: &'a RevisionProver<'a>,
-    edits: &'a Words<&'a str>,
+    edits: &'a Edits<'a>,
 }
 
 impl Checked<'_> {
@@ -133,8 +184,8 @@ impl Plan {
     }
 }
 
-// Only tests collect events. A copy names a declaration and the
-// actual source and destination ranges in the two limb arrays.
+// Only tests collect events. A copy names a declaration, the source
+// range in logical staging order and the destination in the old bank.
 #[derive(PartialEq)]
 enum Event {
     Parsed(usize),
@@ -191,13 +242,14 @@ impl RevisionProver<'_> {
             + self.previous.tokens.iter().map(|w| w.len()).sum::<usize>()
     }
 
-    fn word<'a>(&'a self, edits: &'a Words<&str>, id: usize) -> &'a [u64] {
+    fn word<'a>(&'a self, edits: &'a Edits<'_>, id: usize) -> &'a [u64] {
         if self.tape.graph.wires[id].is_some() {
             return self.tape.input(id, &[]);
         }
         let width = self.tape.graph.bits / 16;
         edits
-            .word(id, width)
+            .slot(id)
+            .map(|i| edits.digits.at_slot(i, width))
             .or_else(|| self.previous.word(id, width))
             .expect("every private word is supplied or defined before use")
     }
@@ -269,7 +321,7 @@ impl RevisionProver<'_> {
                     return Ok(());
                 }
             }
-            let slot = edits.put(&self.tape, id, token, word);
+            let slot = edits.put(self, id, token, word);
             #[cfg(test)]
             tests::stage(&edits, &spellings);
             observe(Event::Stage(Stage::Supplied, id, slot));
@@ -304,7 +356,7 @@ impl RevisionProver<'_> {
                     if self.previous.word(id, limbs) == Some(&out[..limbs]) {
                         observe(Event::Gate(i, Visit::Same));
                     } else {
-                        let slot = edits.put(&self.tape, id, "", &out[..limbs]);
+                        let slot = edits.put(self, id, "", &out[..limbs]);
                         #[cfg(test)]
                         tests::stage(&edits, &spellings);
                         observe(Event::Stage(Stage::Generated, id, slot));
