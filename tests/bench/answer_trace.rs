@@ -603,6 +603,10 @@ fn product_phases() -> std::io::Result<()> {
         "p : nat -> int -> int -> int -> type = n x a y =>
         lt n 3 & lt -2 x & lt x 2 & lt -2 y & lt y 3 & ne y 0 &
         not (ne a (int_mul x x)). %query p _ _ _ _.",
+        // A repeated signed literal may force two widenings.
+        // Matching the explicit cast on Y first removes that wrapper.
+        "p : int -> int -> nat -> int -> type = x a y b =>
+        lt -2 x & lt x 2 & lt y 3. %query p X X Y (of_nat Y).",
     ]
     .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "));
     let mut child = Command::new("lake")
@@ -656,11 +660,11 @@ fn verify_product(source: &str, lines: &mut std::str::Lines<'_>) {
     assert!(count > 0 && axes > 1);
     let mut rows: Vec<Row> = Vec::new();
     for i in 0..count {
-        let [rank, previous, parse, matching, key]: [usize; 5] = indices(lines).try_into().unwrap();
+        let [rank, previous, parse, key]: [usize; 4] = indices(lines).try_into().unwrap();
         assert_eq!(rank, i);
         let shown = lines.next().unwrap();
         let visits = indices(lines);
-        let check = indices(lines);
+        let phases = [ClaimCheck, Match].map(|phase| (phase, indices(lines)));
         let single = indices(lines);
         assert_eq!(single.len(), axes);
         assert_eq!(single.iter().sum::<usize>(), rank);
@@ -672,21 +676,27 @@ fn verify_product(source: &str, lines: &mut std::str::Lines<'_>) {
         let trace = accepted(&mut state, &claim);
         assert_eq!(trace.key.join(" "), shown);
         assert_eq!(trace.visits, visits);
-        let (_, paid) = trace.phases.iter().find(|(p, _)| *p == ClaimCheck).unwrap();
-        assert_eq!(classes(paid), classes(&check), "claim at rank {rank}");
-        let start: usize = trace
-            .phases
-            .iter()
-            .take_while(|(p, _)| *p != ClaimCheck)
-            .map(|(_, xs)| xs.len())
-            .sum();
-        for n in 0..=paid.len() {
-            let (short, status) = trial(&mut state, &claim, Some(start + n));
-            assert_eq!(status.unwrap_err(), "LF answer budget exhausted");
-            let (_, prefix) = short.phases.iter().find(|(p, _)| *p == ClaimCheck).unwrap();
-            assert_eq!(prefix, &paid[..n]);
+        for (phase, expected) in phases {
+            let (_, paid) = trace.phases.iter().find(|(p, _)| *p == phase).unwrap();
+            assert_eq!(
+                classes(paid),
+                classes(&expected),
+                "{phase:?} at rank {rank}"
+            );
+            let start: usize = trace
+                .phases
+                .iter()
+                .take_while(|(p, _)| *p != phase)
+                .map(|(_, xs)| xs.len())
+                .sum();
+            for n in 0..=paid.len() {
+                let (short, status) = trial(&mut state, &claim, Some(start + n));
+                assert_eq!(status.unwrap_err(), "LF answer budget exhausted");
+                let (_, prefix) = short.phases.iter().find(|(p, _)| *p == phase).unwrap();
+                assert_eq!(prefix, &paid[..n]);
+            }
         }
-        for (phase, expected) in [(Parse, parse), (Match, matching), (Key, key), (Trailing, 0)] {
+        for (phase, expected) in [(Parse, parse), (Key, key), (Trailing, 0)] {
             let (_, sites) = trace.phases.iter().find(|(p, _)| *p == phase).unwrap();
             assert_eq!(sites.len(), expected, "{phase:?} at rank {rank}");
         }

@@ -501,7 +501,7 @@ private structure Prefix (xs : List (Calc × Bool)) (args : Array Arg)
     (cs : Array (Nat × Bool × Calc)) (used : Std.HashSet Nat) : Prop where
   pending : Pending args cs
   domains : args.toList.map Arg.natural = xs.map localDomain
-  accepted : ∀ t ∈ xs.map Prod.fst, ∃ n ids, t.require n = some ids
+  accepted : ∀ p ∈ xs, ∃ ids, p.1.require p.2 = some ids
   computed : cs.toList = originals xs
   marked : ∀ i, i ∈ used ↔ i ∈ (xs.map Prod.fst).flatMap Calc.computedVars
 
@@ -569,10 +569,10 @@ private theorem Prefix.extend {xs args cs used} (old : Prefix xs args cs used)
   have width : args.size = xs.length := by simpa using congrArg List.length old.domains
   refine ⟨pending,by simp [old.domains,domain],?_,?_,?_⟩
   · intro x mem
-    simp only [List.map_append,List.map_cons,List.map_nil,List.mem_append,List.mem_singleton] at mem
+    simp only [List.mem_append,List.mem_singleton] at mem
     rcases mem with prior | rfl
     · exact old.accepted _ prior
-    · exact ⟨n,ids,req⟩
+    · exact ⟨ids,req⟩
   · rw [kept,width,old.computed,originals_push]
   · intro i
     simp [marks,old.marked]
@@ -590,10 +590,91 @@ def InputOrder (d : Application) (xs : Array Calc) (count : Nat) : Prop :=
     (∀ j i, names[j]? = some i → slots[i]? = some (d.arity + j)) ∧
     (originals (xs.toList.zip d.family.sorts.toList)).mapM (project slots) = some d.equations
 
+-- The matcher sees the argument of an explicit of_nat. Repeated
+-- direct occurrences must agree at that inner sort, even when their
+-- displayed family positions have different sorts.
+def matchSort (d : Application) (i : Nat) :=
+  d.casts[i]?.getD false || d.family.sorts[i]?.getD false
+
+private def matched (xs : List (Calc × Bool)) := xs.map fun p => p.1.cast || p.2
+
+private def Aligned (ds : List Bool) (args : Array Arg) :=
+  ∀ i < ds.length, ∀ a, args[i]? = some a → a.origin < i →
+    ds[i]? = some a.natural ∧ ds[a.origin]? = some a.natural
+
+private theorem Aligned.retain {ds args} (old : Aligned ds args) (size : ds.length ≤ args.size)
+    (x : Arg) : Aligned ds (args.push x) := by
+  intro i lt a hit
+  rw [Array.getElem?_push_lt (Nat.lt_of_lt_of_le lt size)] at hit
+  exact old i lt a ((Array.getElem?_eq_getElem (Nat.lt_of_lt_of_le lt size)).trans hit)
+
+private structure Tracking (ds : List Bool) (args : Array Arg)
+    (direct : Std.HashMap Nat (Nat × Bool)) : Prop where
+  size : args.size = ds.length
+  named : ∀ (i j : Nat) (n : Bool), direct[i]? = some (j,n) → ds[j]? = some n
+  earlier : Aligned ds args
+
+private theorem Tracking.push {ds args direct} (old : Tracking ds args direct) {n : Bool} {a : Arg}
+    (same : a.origin < args.size → a.natural = n ∧ ds[a.origin]? = some n) :
+    Tracking (ds ++ [n]) (args.push a) direct := by
+  have len := old.size
+  refine ⟨by simp [len],?_,?_⟩
+  · intro i j k hit
+    have named := old.named i j k hit
+    rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp named).choose,named]
+  intro i bound arg hit lt
+  simp at bound
+  by_cases prior : i < args.size
+  · have smaller : i < ds.length := by omega
+    rw [Array.getElem?_push_lt prior] at hit
+    rw [List.getElem?_append_left smaller,List.getElem?_append_left (by omega)]
+    exact old.earlier _ smaller _ ((Array.getElem?_eq_getElem prior).trans hit) lt
+  · obtain rfl : i = args.size := by omega
+    rw [Array.getElem?_push_size] at hit
+    obtain rfl := Option.some.inj hit
+    rw [List.getElem?_append_right (by omega),List.getElem?_append_left (by omega)]
+    simp [len,(same lt).1,(same lt).2]
+
+private theorem Tracking.plain {ds args direct} (old : Tracking ds args direct)
+    (n : Bool) (a : Arg) (origin : a.origin = args.size) : Tracking (ds ++ [n]) (args.push a) direct :=
+  old.push (by simp [origin])
+
+private theorem Tracking.bind {ds args direct} (old : Tracking ds args direct) (i n)
+    (agrees : n = (direct.getD i (args.size,n)).2) :
+    let j := (direct.getD i (args.size,n)).1
+    Tracking (ds ++ [n]) (args.push ⟨n,none,j⟩) (direct.insert i (j,n)) := by
+  let j := (direct.getD i (args.size,n)).1
+  have found : j = args.size ∨ ds[j]? = some n := by
+    rw [Std.HashMap.getD_eq_getD_getElem?] at agrees
+    unfold j
+    rw [Std.HashMap.getD_eq_getD_getElem?]
+    cases hit : direct[i]? with
+    | none => exact .inl rfl
+    | some val =>
+      obtain ⟨k,b⟩ := val
+      rw [hit] at agrees
+      exact .inr (agrees.symm ▸ old.named i k b hit)
+  have extend := old.push (a:=⟨n,none,j⟩) (n:=n) (by
+    intro earlier
+    exact ⟨rfl,found.resolve_left (Nat.ne_of_lt earlier)⟩)
+  refine ⟨extend.size,?_,extend.earlier⟩
+  intro k x y hit
+  rw [Std.HashMap.getElem?_insert] at hit
+  split at hit
+  · cases hit
+    change (ds ++ [n])[j]? = some n
+    rcases found with eq | eq
+    · simp [eq,old.size]
+    · rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp eq).choose,eq]
+  · exact extend.named _ _ _ hit
+
 private theorem positions {source allowAll d} (ok : parse source allowAll = some d) :
     (∀ i, d.family.sorts[i]? = some true → base d.args i = true) ∧
     (∀ e ∈ d.equations, Output d.args e.output) ∧
-    ∀ xs count, Calc.fields d.family = some (xs,count) → d.InputOrder xs count := by
+    (∀ xs count, Calc.fields d.family = some (xs,count) → d.InputOrder xs count) ∧
+    (∀ i < d.arity, ∀ a, d.args[i]? = some a → a.origin < i →
+      d.matchSort i = a.natural ∧ d.matchSort a.origin = a.natural) ∧
+    ∀ i : Nat, d.casts[i]? = some true → d.family.sorts[i]? = some false := by
   simp [parse,Option.bind_eq_some_iff] at ok
   obtain ⟨decl,_,xs,n,fields,built⟩ := ok
   unfold layout at built
@@ -604,26 +685,39 @@ private theorem positions {source allowAll d} (ok : parse source allowAll = some
   obtain ⟨eqs,map,rest⟩ := Option.bind_eq_some_iff.mp rest
   obtain ⟨_,_,eq⟩ := Option.bind_eq_some_iff.mp rest
   cases eq
-  have first : Prefix (xs.zip decl.sorts).toList args cs used := by
+  have both : Prefix (xs.zip decl.sorts).toList args cs used ∧
+      Tracking (matched (xs.zip decl.sorts).toList) args direct := by
     rw [← Array.forIn_toList] at start
-    apply prefix_loop start (fun pre s => Prefix pre s.1 s.2.1 s.2.2.2.2)
-    · constructor <;> simp [Pending,originals]
-    rintro pre ⟨t,n⟩ ⟨a,c,u,r,v⟩ out prior hit
+    apply prefix_loop start (fun pre s => Prefix pre s.1 s.2.1 s.2.2.2.2 ∧
+      Tracking (matched pre) s.1 s.2.2.1)
+    · exact ⟨by constructor <;> simp [Pending,originals],
+        by constructor <;> simp [matched,Aligned]⟩
+    rintro pre ⟨t,n⟩ ⟨a,c,u,r,v⟩ out ⟨prior,track⟩ hit
     obtain ⟨_,reqT,next⟩ := Option.bind_eq_some_iff.mp hit
-    dsimp only at next prior
+    dsimp only at next prior track
     split at next
     · next h =>
       simp at next; subst out
-      refine ⟨_,rfl,prior.extend reqT _ ?_ (prior.pending.push _) ?_ ?_⟩ <;>
-        simp [computedField,Calc.computedVars,localDomain,h]
+      refine ⟨_,rfl,prior.extend reqT _ ?_ (prior.pending.push _) ?_ ?_,?_⟩
+      · simp [localDomain,h]
+      · simp [computedField,h]
+      · simp [Calc.computedVars,h]
+      · rename_i z _
+        simpa [matched] using track.plain (t.cast || n) ⟨n,some z,a.size⟩ rfl
     · next h =>
       simp [Option.bind_eq_some_iff] at next
-      obtain ⟨_,rfl⟩ := next
-      refine ⟨_,rfl,prior.extend reqT _ ?_ (prior.pending.push _) ?_ ?_⟩ <;>
-        simp [computedField,Calc.computedVars,localDomain,h]
+      obtain ⟨agree,rfl⟩ := next
+      refine ⟨_,rfl,prior.extend reqT _ ?_ (prior.pending.push _) ?_ ?_,?_⟩
+      · simp [localDomain,h]
+      · simp [computedField,h]
+      · simp [Calc.computedVars,h]
+      · rename_i i
+        have same : (t.cast || n) = (u.getD i (a.size,t.cast || n)).2 := by
+          simpa [guard] using agree
+        simpa [matched] using track.bind i (t.cast || n) same
     · next h =>
       simp at next; subst out
-      refine ⟨_,rfl,prior.extend reqT _ ?_ ?_ ?_ ?_⟩
+      refine ⟨_,rfl,prior.extend reqT _ ?_ ?_ ?_ ?_,?_⟩
       · simp [localDomain,h]
       · intro p mem
         rcases Array.mem_push.mp mem with old | rfl
@@ -631,17 +725,23 @@ private theorem positions {source allowAll d} (ok : parse source allowAll = some
         · exact ⟨⟨n,none,a.size⟩,by simp,rfl,rfl⟩
       · simp [computedField,h]
       · simp [Calc.computedVars,h]
+      · simpa [matched] using track.plain (t.cast || n) ⟨n,none,a.size⟩ rfl
     · contradiction
+  obtain ⟨first,track⟩ := both
   have zipped : (xs.zip decl.sorts).toList.map Prod.fst = xs.toList := by
     rw [Array.toList_zip,List.map_fst_zip (by simp [fields_size fields])]
   have width : args.size = decl.sorts.size := by
     have len := congrArg List.length first.domains
     simpa [fields_size fields] using len
   let natural := fun a => ∀ i, decl.sorts[i]? = some true → base a i = true
-  have saved : Pending all cs ∧ natural all ∧ Suffix used decl.sorts.size n all slots := by
+  let domains := matched (xs.zip decl.sorts).toList
+  have length : domains.length = decl.sorts.size := track.size.symm.trans width
+  have saved : Pending all cs ∧ natural all ∧ Suffix used decl.sorts.size n all slots ∧
+      Aligned domains all := by
     apply range_loop final (fun k s =>
-      Pending s.1 cs ∧ natural s.1 ∧ Suffix used decl.sorts.size k s.1 s.2)
-    · refine ⟨first.pending,?_,by constructor <;> simp [width]⟩
+      Pending s.1 cs ∧ natural s.1 ∧ Suffix used decl.sorts.size k s.1 s.2 ∧
+        Aligned domains s.1)
+    · refine ⟨first.pending,?_,by constructor <;> simp [width],track.earlier⟩
       intro i yes
       have lt := (Array.getElem?_eq_some_iff.mp yes).choose
       have x : i < xs.size := by rw [fields_size fields]; exact lt
@@ -652,14 +752,15 @@ private theorem positions {source allowAll d} (ok : parse source allowAll = some
         Array.getElem_zip,val,Option.map_some] at atI
       simp [base,atI,localDomain]
       split <;> rfl
-    rintro j ⟨a,s⟩ out ⟨pending,domains,offset⟩ hit
+    rintro j ⟨a,s⟩ out ⟨pending,naturalOK,offset,aligned⟩ hit
     dsimp only at hit
     split at hit
     · next yes =>
       simp at hit; subst out
-      refine ⟨_,rfl,pending.push _,?_,offset.push _ yes⟩
+      refine ⟨_,rfl,pending.push _,?_,offset.push _ yes,
+        aligned.retain (by rw [length,offset.size];omega) _⟩
       intro i h
-      have old := domains i h
+      have old := naturalOK i h
       have lt : i < a.size := by
         apply Nat.lt_of_not_ge
         intro out
@@ -669,9 +770,35 @@ private theorem positions {source allowAll d} (ok : parse source allowAll = some
     · next miss =>
       obtain ⟨⟨j,z⟩,_,done⟩ := Option.bind_eq_some_iff.mp hit
       simp at done; subst out
-      exact ⟨_,rfl,pending,domains,offset.skip _ miss⟩
+      exact ⟨_,rfl,pending,naturalOK,offset.skip _ miss,aligned⟩
   have kept : ∀ p ∈ cs.toList, Output all p.1 := by simpa [Pending] using saved.1
-  refine ⟨saved.2.1,mapped kept map,?_⟩
+  refine ⟨saved.2.1,mapped kept map,?_,?_,?_⟩
+  case refine_3 =>
+    intro i cast
+    change (xs.map Calc.cast)[i]? = _ at cast
+    rw [Array.getElem?_map] at cast
+    obtain ⟨t,atI,yes⟩ := Option.map_eq_some_iff.mp cast
+    have ix := (Array.getElem?_eq_some_iff.mp atI).choose
+    have iy : i < decl.sorts.size := by rw [← fields_size fields];exact ix
+    have pair : (xs.zip decl.sorts)[i]? = some (t,decl.sorts[i]) :=
+      Array.getElem?_zip_eq_some.mpr ⟨atI,Array.getElem?_eq_getElem iy⟩
+    obtain ⟨ids,required⟩ := first.accepted _
+      (Array.mem_toList_iff.mpr (Array.mem_iff_getElem?.mpr ⟨_,pair⟩))
+    change decl.sorts[i]? = _
+    rw [Array.getElem?_eq_getElem iy]
+    cases t <;> cases h : decl.sorts[i] <;> simp [Calc.cast,Calc.require,h] at yes required ⊢
+  case refine_2 =>
+    let sort := fun i : Nat => (xs.map Calc.cast)[i]?.getD false || decl.sorts[i]?.getD false
+    have atI (i : Nat) (inside : i < decl.sorts.size) : domains[i]? = some (sort i) := by
+      have count : i < xs.size := by rw [fields_size fields];exact inside
+      have both : i < (xs.zip decl.sorts).size := by simp [Nat.lt_min,count,inside]
+      simp only [domains,matched,sort,List.getElem?_map,Array.getElem?_toList,Array.getElem?_eq_getElem both,
+          Array.getElem_zip,Array.getElem?_map,Array.getElem?_eq_getElem count,
+          Array.getElem?_eq_getElem inside,Option.map_some,Option.getD_some]
+    intro i hi a hit earlier
+    have seen := saved.2.2.2 i (by rw [length];exact hi) a hit earlier
+    rw [atI i hi,atI a.origin (Nat.lt_trans earlier hi)] at seen
+    exact ⟨Option.some.inj seen.1,Option.some.inj seen.2⟩
   intro ys m read
   change Calc.fields decl = _ at read
   rw [fields] at read
@@ -680,14 +807,16 @@ private theorem positions {source allowAll d} (ok : parse source allowAll = some
     funext i
     apply Bool.eq_iff_iff.mpr
     simp only [Std.HashSet.contains_iff_mem,List.contains_iff,first.marked,zipped]
-  have suffix := saved.2.2
+  have suffix := saved.2.2.1
   have size := suffix.size
   have index := suffix.index
   rw [marks] at size index
   rw [first.computed,Array.toList_zip] at map
   have support : ∀ t ∈ xs, Calc.supported n t := by
     intro t mem
-    refine ⟨first.accepted t (by rwa [zipped,Array.mem_toList_iff]),?_⟩
+    have found : t ∈ (xs.zip decl.sorts).toList.map Prod.fst := by rwa [zipped,Array.mem_toList_iff]
+    obtain ⟨⟨t,sort⟩,atI,rfl⟩ := List.mem_map.mp found
+    refine ⟨⟨sort,first.accepted _ atI⟩,?_⟩
     intro i usedBy
     unfold Calc.computedVars at usedBy
     split at usedBy <;> try contradiction
@@ -696,9 +825,20 @@ private theorem positions {source allowAll d} (ok : parse source allowAll = some
   rw [ordinals,QueryRows.resolve_eq n xs support]
   exact ⟨size,slots,suffix.count,index,map⟩
 
+theorem alias_sort {source all d i a} (ok : parse source all = some d)
+    (publicSlot : i < d.arity) (seen : d.args[i]? = some a) (prior : a.origin < i) :
+    d.matchSort i = a.natural ∧ d.matchSort a.origin = a.natural :=
+  (positions ok).2.2.2.1 i publicSlot a seen prior
+
+theorem cast_sort {source all d} {i : Nat} (ok : parse source all = some d)
+    (cast : d.casts[i]? = some true) : d.family.sorts[i]? = some false :=
+  (positions ok).2.2.2.2 i cast
+
+#print axioms alias_sort
+
 theorem input_order {source all d} (ok : parse source all = some d) {xs count}
     (read : Calc.fields d.family = some (xs,count)) : d.InputOrder xs count :=
-  (positions ok).2.2 xs count read
+  (positions ok).2.2.1 xs count read
 
 #print axioms input_order
 

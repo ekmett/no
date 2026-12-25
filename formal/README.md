@@ -3095,6 +3095,16 @@ The declared natural slots retain their domain through query layout.
 This lets `key_value` prove that reading a natural cannot truncate
 a negative source value.
 
+[AliasVisit.lean](AliasVisit.lean) follows a repeated direct variable
+back to its first occurrence. The [source parser](SignedQuery.lean)
+proves the two matching sorts agree after peeling any requested
+`of_nat` wrapper. A shared node ID or two immediate literals bypass
+conversion. Two separately allocated widenings trigger equality
+and force both delayed operands. `matching_eq` derives the matching
+charge from the current scalar reductions at each allowance.
+Equal numeric values in different variables do not introduce an
+alias check.
+
 [SharedCalc.lean](SharedCalc.lean) evaluates the generated arithmetic
 bindings in definition order, using the original operand slots and
 typed literal table. `walk_eq` proves agreement with evaluating each
@@ -3238,9 +3248,9 @@ a nonnegative numeral. The raw input list accepts either spelling.
 `serialized` proves agreement with replay of the generated row.
 `readback` ties every accepted text to its exact affine preimage.
 
-Claim and proof elaboration, proof checking and repeated-variable
-conversion use supplied visits. Proving their agreement with Rust and extending
-the fixed shape to arbitrary proof terms remain open.
+Claim and proof elaboration and proof checking still use supplied
+visits. Proving their agreement with Rust and extending the fixed
+shape to arbitrary proof terms remain open.
 
 #### Combining independent replay costs
 
@@ -3309,11 +3319,12 @@ The [phase comparison](ProductPhaseCases.lean) issues every
 certificate on several small interleaved products. Lean supplies the
 rank, public values, input visits, local offsets, and the sign and
 decimal profiles. The [Rust test](../tests/bench/answer_trace.rs)
-checks the actual isolated reader through key extraction. It compares
-the source-derived parser, input, matching and key work. It compares
-the ordered claim checks up to renaming the tick sites and exercises
-each prefix under a limited allowance. Equal profiles must give the
-same ordered visits within each phase.
+checks the actual isolated reader through key extraction. In addition
+to parser, input and key work, it compares each ordered claim-check
+and matching trace up to renaming the tick sites. It exercises every
+prefix of those traces, including a signed alias alongside a repeated
+natural under an explicit cast. Equal profiles must give the same
+ordered visits within each phase.
 
 For each joint row the test compares the multiplicity of every
 measured site with its multiplicity in the separate component trials,
@@ -4120,6 +4131,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.QuadraticRanks.valid, full and printed_count](QuadraticRanks.lean) | A leading affine pivot gives a checked inverse and exact publication counts on the certified image. Full support additionally requires coverage. | [Ranked witnesses](#one-affine-class-in-source-order) |
 | [No.ComputedLine.compact, first_rank and published](ComputedLine.lean) | A checked visible pivot fixes hidden inputs. Signed digit profiles suffice under the stated reader correspondence. | [Computed affine line](#one-affine-class-in-source-order) |
 | [No.AnswerPhases.shared, key_trace and key_value](AnswerPhases.lean) | Shared definitions and repeated result uses receive separate charges. Reverse key reads restore every declared argument. | [Source key visits](../src/core/lf.rs) |
+| [No.AliasVisit.equal_eq and matching_eq](AliasVisit.lean) | The scalar comparison path determines the matching charge of repeated direct arguments after source casts. | [Kernel equality](../src/core/lf.rs) and [forced values](../src/core/nbe.rs) |
 | [No.SharedCalc.walk_eq](SharedCalc.lean), [computations_iff](ApplicationCalc.lean) and [No.ComputedReplay.accepts_shared](ComputedReplay.lean) | Evaluating shared arithmetic bindings and checking every use gives the same result as checking the source equations. | [Computed queries](../src/core/frontend/computed.rs) |
 | [No.SharedCalc.Stream.lookup, stopped, unpublished and replay_eq](StreamCalc.lean) | Grouped observations preserve the first failure and the register table of the successful prefix. | [Forward replay](../src/core/frontend/computed.rs) |
 | [No.SharedCalc.Pooled.replay_ok, trial_eq and application](PooledCalc.lean) | Pooled registers preserve values and errors through the shared arithmetic walk. Rewind restores the caller’s pool. | [Isolated answer trials](../tests/bench/answer_trace.rs) |

@@ -464,6 +464,7 @@ roots = [
   "PooledSource",
   "ClaimBindings",
   "LiteralSpine",
+  "AliasVisit",
   "FamilyDecision",
   "PooledClaim",
   "ClaimKey",

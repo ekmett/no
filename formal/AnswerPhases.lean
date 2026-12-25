@@ -21,9 +21,21 @@ private def head : Visit → List Nat
   | .fixed | .finish _ => []
   | _ => [1]
 
+-- A successful direct alias uses either two immediate literals or
+-- two separately allocated widenings. Only the latter enter NBE.
+-- Its first application starts equality, both applications evaluate
+-- their heads, and applying of_nat forces the suspended numeral.
+-- Site labels distinguish the equality and evaluation calls from
+-- ordinary head reduction and setup, independently of source lines.
+def aliasSites (current : Nat) : Visit → List Nat
+  | .application r => (if r.slot = current then [] else [2]) ++ [3]
+  | .ofNat _ => [3,3]
+  | _ => []
+
 def sites (s : Shape) : Sites
   | .parse,_,.fixed | .matching,0,.fixed => [0]
   | .key,_,v | .matching,1,v => head v
+  | .matching,i+2,v => aliasSites i v
   | p,i,v => s.sites p i v
 
 -- The claim is elaborated against the declared family telescope.
@@ -44,13 +56,16 @@ def scalar (d : Application) (p : Phase) (i : Nat) : Step :=
 
 -- Compare pins and aliases in public order. Re-reading a direct
 -- operand at an input position uses its first visible occurrence.
-private def matchFields (d : Application) : List Step :=
+def repeated (d : Application) (earlier current : Nat) : Step :=
+  ⟨.matching,current+2,[(addr earlier,literalSort d .matching earlier),
+    (addr current,literalSort d .matching current)]⟩
+
+def matchFields (d : Application) : List Step :=
   d.args.toList.zipIdx.filterMap fun (a,i) =>
     if i < d.arity then
       if a.value.isSome then some (scalar d .matching i)
       else if a.origin < i then
-        some ⟨.matching,i+2,[(addr a.origin,literalSort d .matching a.origin),
-          (addr i,literalSort d .matching i)]⟩
+        some (repeated d a.origin i)
       else none
     else if a.origin < d.arity then some (scalar d .matching a.origin) else none
 

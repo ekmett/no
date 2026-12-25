@@ -45,11 +45,12 @@ private def run (source : String) : IO Unit := do
       position d c (ReplayBudget.single d.query (owners d) (seed d c) owner vs))
       | throw (IO.userError "missing component trial")
     unless indices.sum == i do throw (IO.userError "wrong aggregate rank")
-    IO.println (numbers [i,prior,count .parse,count .matching,count .key])
+    IO.println (numbers [i,prior,count .parse,count .key])
     IO.println (String.intercalate " " (k.map DecimalText.signed))
     IO.println (numbers visits)
-    IO.println (numbers (ticks.filterMap fun (phase,label) =>
-      if phase = .claimCheck then some label else none))
+    for stage in [Phase.claimCheck,.matching] do
+      IO.println (numbers (ticks.filterMap fun (phase,label) =>
+        if phase = stage then some label else none))
     IO.println (numbers indices)
     IO.println text
   for owner in ks do

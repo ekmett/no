@@ -172,6 +172,13 @@ theorem trace_field (sites : Sites) (p : Phase) (i : Nat) (r : Ref) (n : Bool) (
       (sites p i .fixed ++ walk (sites p i) r (elaborate n (vs[r.slot]?.getD 0))).map (p,·) := by
   simp [trace,emit,field]
 
+theorem trace_pair (sites : Sites) (p : Phase) (i : Nat) (l r : Ref)
+    (m n : Bool) (vs : Array Int) :
+    trace sites [⟨p,i,[(l,m),(r,n)]⟩] vs =
+      (sites p i .fixed ++ walk (sites p i) l (elaborate m (vs[l.slot]?.getD 0)) ++
+        walk (sites p i) r (elaborate n (vs[r.slot]?.getD 0))).map (p,·) := by
+  simp [trace,emit,field]
+
 private theorem embeds {u v : Int} (sign : 0 ≤ u → 0 ≤ v)
     (site : Visit → List Nat) (r : Ref) (nat : Bool) :
     (walk site r (elaborate nat u)).Sublist (walk site r (elaborate nat v)) := by
