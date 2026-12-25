@@ -318,8 +318,7 @@ def Program.tags {s} (p : Program s) := IndexTyping.demand s.globals s.goal p.te
 
 theorem verified {s} (p : Program s) (tags : EventTyping.Agree p.tags)
     (used : Footprint.Uses p.flow Footprint.zero) : verify s.globals s.goal p.term = true := by
-  obtain ⟨rest,run,len⟩ := Footprint.runs used (r:=[]) (fun _ => Nat.zero_le _)
-  rw [List.length_eq_zero_iff.mp len] at run
+  have run : Usage.run p.flow [] = some [] := congrFun (used.run_eq .skip) []
   exact Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨p.fits,
     (IndexTyping.typed tags).1⟩,decide_eq_true run⟩
 

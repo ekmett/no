@@ -419,11 +419,13 @@ type must agree with the source goal after normalization. A separate
 proof of equivalence with the Rust parser and producer remains open.
 
 `No.IndexEvents.sound` proves that acceptance supplies evidence for
-the decoded source goal. `IndexEvents.Reads` relates the evidence to
-the `NO-LF-1` root. Even a constant family requires the selected argument
-to match the graph. Quantitative verification from an empty linear
-context leaves no residual resources. Opaque object declarations
-remain unrestricted assumptions.
+the decoded source goal. The checker extracts a witness from the rows
+and independently verifies the program reconstructed from the public
+graph. `IndexEvents.Reads` relates the evidence to the `NO-LF-1` root.
+Even a constant family requires the selected argument to match the
+graph. Quantitative verification from an empty linear context leaves
+no residual resources. Opaque object declarations remain unrestricted
+assumptions. Deriving typing and usage from row replay alone remains open.
 
 [IndexBounds.lean](IndexBounds.lean) measures each substitution before
 expanding it. `fitsNat_iff`, `fitsType_iff` and `fitsMotive_iff` prove
@@ -464,6 +466,13 @@ rows. `--event-plan` and `--link-events` resolve each occurrence in its
 own public context. The linker checks the supplied plan against the
 regenerated one and checks every integer equation after expanding any
 compact opening.
+
+`No.EventProof.values_evidence` proves that the emitted record decodes
+to the exact inputs extracted from the rows for that source and graph.
+Those inputs satisfy the plan's integer equations and yield the
+corresponding judgment. In the Core fragment, this includes a syntactic
+`Has` derivation. With no opaque object declarations,
+`No.EventProof.closed` recovers closed quantitative evidence.
 
 [EventTyping.lean](EventTyping.lean) and [IndexTyping.lean](IndexTyping.lean)
 derive typing from equalities of constructor tags at each lexical read
@@ -735,6 +744,15 @@ receives the same probability as one with a single witness. The counting
 law assumes a uniform permutation and exact membership decisions. It
 does not justify treating a timeout as rejection or assert a distribution
 over pseudorandom seeds.
+
+For [correlated coordinates](../PERFORMANCE.md#ranking-correlated-coordinates),
+`AnswerOrder.Axis.projected` applies the same count to an original anchor
+and signed affine reads of that anchor. Each offset vector has a unique
+lane, and its merged anchor values must have no repetitions. The theorem
+requires every source key to have a corresponding forest observation in
+one lane. It proves that decoding preserves distinctness and coverage
+before filtering by exact membership. It assumes the supplied merged
+intervals satisfy those premises. It does not verify the Rust planner.
 
 ### Executable term checker
 
@@ -1019,12 +1037,12 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Compare.compile_iff](Compare.lean) | Every prepared satisfying record has exactly one bounded extension satisfying the ring equations. | [Width and mutation tests](../tests/ring.py) |
 | [No.Compare.frequent_evidence](CompareLink.lean) | Under the same sampled-trace conditions for the expanded plan, the original arithmetic LF link succeeds. | [Reconstruction](CompareText.lean) |
 | [No.ArithmeticLink.text_sound and frequent_link](ArithmeticLink.lean) | A successful four-way link supplies a checked ground judgment. The same link follows conditionally from the sampled-trace assumptions. | [Text reader](ArithmeticText.lean) |
-| [No.CheckEvents.sound and closed](CheckEvents.lean) | The separate Core row model checks typed references, scope and disjoint linear footprints. An empty signature recovers closed evidence. The mixed binary uses the IndexEvents checker below. | [Fixed-width derivations](../BACKEND.md#fixed-width-events) and [mutation tests](../tests/events.py) |
+| [No.CheckEvents.union_sound, variable_roles and fitsInstance_iff](CheckEvents.lean) | Merging binder addresses adds disjoint footprints in any slot order. Core graph readback distinguishes type and object occurrences and bounds each type instance before expansion. | [Fixed-width derivations](../BACKEND.md#fixed-width-events) and [mutation tests](../tests/events.py) |
 | [No.Index.fitsNat_iff, fitsType_iff and fitsMotive_iff](IndexBounds.lean) | Measuring a substitution before expansion checks the exact size and height of the instance. | [Event replay](#lf-events-against-a-source-signature) |
 | [No.EventTyping.typed](EventTyping.lean) | Equality of the demanded tag pairs implies successful core type checking. Context lookup and elimination annotations use the public term. | [Event plan](../BACKEND.md#proving-typing-and-linear-usage) |
 | [No.IndexEvents.sound and motiveArg_iff](IndexEvents.lean) and [No.IndexTyping.typed](IndexTyping.lean) | An accepted derivation reads back the graph with its actual natural, type and motive arguments. Agreement of the type equations implies checking at the instantiated goal. | [Mixed binders and grades](../tests/events.py) |
 | [No.UseCount.run_iff](UseCount.lean) | The two-number certificate at zero is equivalent to an empty run for supported flows. An erased subterm contributes zero after independent scope and type checks. | [Arithmetic records](EventProof.lean) |
-| [No.EventProof.text_evidence and frequent_link](EventProof.lean) | Link acceptance gives typing and quantitative verification against the decoded source. Frequent residual acceptance at two distinct certified primes suffices for a fixed prepared opening with exact omitted definitions. | [Full and compact links](../tests/event_proofs.py) |
+| [No.EventProof.values_evidence, text_evidence and frequent_link](EventProof.lean) | The producer's record contains the inputs extracted from the rows. Link acceptance gives typing and quantitative verification against the decoded source. Frequent residual acceptance at two distinct certified primes suffices for a fixed prepared opening with exact omitted definitions. | [Full and compact links](../tests/event_proofs.py) |
 | [No.Spine.transfer](Spine.lean) and [No.Routing.compiled](Routing.lean) | A specialized linear application supplies closed evidence. In the general plan active branches yield typed evidence with a checked footprint and inactive branches consume nothing. | [Application trees and projections](../tests/spine.py) |
 | [No.Applications.text_evidence and frequent_link](Applications.lean) | A source-linked opening yields quantitative evidence for the decoded goal under its global assumptions. Frequent residual acceptance at three distinct certified primes suffices for a fixed prepared opening with exact omitted definitions. | [Distinct applications under one plan](../tests/spine.py) |
 | [No.TermLink.physical_compact and physical_masks](TermLink.lean) | Both physical stack models imply closed LF evidence after restoring the public telescope. | [Link tests](../tests/core.py) |

@@ -217,11 +217,16 @@ theorem verified {s dag inputs} (p : Program s)
     Quantitative.verify s.globals (List.replicate s.globals.length .many) s.goal p.term [] =
       some [] := by
   obtain ⟨typed,used⟩ := transfer p ok
-  obtain ⟨rest,pass,len⟩ := Footprint.runs used (r := []) (fun _ => Nat.zero_le _)
-  have eq : rest = [] := List.length_eq_zero_iff.mp len
-  rw [eq] at pass
+  have pass : Usage.run p.flow [] = some [] := congrFun (used.run_eq .skip) []
   simp [Quantitative.verify, List.countP_replicate, Quantitative.linear, typed]
   exact pass
+
+theorem closed {s dag inputs} (p : Program s)
+    (ok : Record.check (plan dag p) inputs = true) (pure : s.globals = []) :
+    CheckEvents.Reads s [] s.root p.term ∧ Quantitative.closed s.goal p.term = true := by
+  have checked := verified p ok
+  rw [pure] at checked
+  exact ⟨p.source,decide_eq_true checked⟩
 
 private theorem gate_bound (f : Flow) (i : Nat) :
     ∀ g ∈ gates f i, Bridge.exponent 256 g ≤ 257 := by
@@ -255,7 +260,7 @@ theorem invalid_count {s dag inputs xs qs} (p : Program s)
 -- and graph lie in Core, compile its stronger syntactic Has judgment
 -- directly. Exactly one annotation pass and one tag table are needed.
 inductive Judgment where
-  | core (header : EventText.Header) (graph : EventText.Graph) {s} (p : Program s)
+  | core (s : EventText.Signature) (g : EventText.Graph) (p : Program (g.statement s))
   | indexed {s} (p : IndexEvents.Program s)
 
 def interpret (h : EventText.Header) (dag : String) : Option Judgment := do
@@ -265,7 +270,7 @@ def interpret (h : EventText.Header) (dag : String) : Option Judgment := do
     return .indexed (← IndexEvents.program s)
   else
     let s ← EventText.core h
-    return .core h g (← program (g.statement s))
+    return .core s g (← program (g.statement s))
 
 def Judgment.flow : Judgment → Flow
   | .core _ _ p => p.flow
@@ -276,10 +281,10 @@ def Judgment.tape (dag : String) : Judgment → Plan
   | .indexed p => compile dag p.flow p.tags
 
 def Judgment.valid : Judgment → Prop
-  | .core _ _ (s:=s) p =>
-    CheckEvents.Reads s [] s.root p.term ∧
-    Quantitative.verify s.globals (List.replicate s.globals.length .many) s.goal p.term [] =
-      some [] ∧ Has s.globals (erase p.term) s.goal
+  | .core s g p =>
+    CheckEvents.Reads (g.statement s) [] g.root p.term ∧
+    Quantitative.verify s.globals (List.replicate s.globals.length .many) s.target.ty p.term [] =
+      some [] ∧ Has s.globals (erase p.term) s.target.ty
   | .indexed (s:=s) p =>
     IndexEvents.Reads s.graph [] s.graph.root p.term ∧
     Index.verify s.globals s.goal p.term = true ∧
@@ -289,7 +294,9 @@ def Judgment.valid : Judgment → Prop
 theorem Judgment.sound {dag inputs} (j : Judgment)
     (ok : Record.check (j.tape dag) inputs = true) : j.valid := by
   cases j with
-  | core _ _ p => exact ⟨p.source,verified p ok,Core.sound (transfer p ok).1⟩
+  | core _ _ p =>
+    have pass := verified p ok
+    exact ⟨p.source,pass,(Quantitative.sound pass).1⟩
   | indexed p =>
     obtain ⟨tags,used⟩ := accepted ok
     have pass := IndexEvents.verified p tags used
@@ -313,14 +320,28 @@ theorem emitted {dag source tape} (ok : planText dag source = some tape) :
   obtain ⟨_,_,⟨h,hs,j,hj,_,rfl,rfl⟩,decode,rfl⟩ := ok
   exact ⟨h,j,hs,hj,rfl,decode⟩
 
-private def inputsFor (rows : String) : Judgment → Option (List Nat)
-  | .core h g _ => do IndexEvents.witness (← IndexEvents.model h g) rows
-  | .indexed (s:=s) _ => IndexEvents.witness s rows
+-- Both plans use the same mixed row interpreter. Reuse the decoded
+-- graph and recover exactly the statement used by --verify-events.
+def Judgment.statement : Judgment → Option IndexEvents.Statement
+  | .core s g _ => IndexEvents.model s.header g
+  | .indexed (s:=s) _ => some s
+
+theorem statement_eq {h dag j} (ok : interpret h dag = some j) :
+    j.statement = IndexEvents.statement h dag := by
+  simp [interpret,Option.bind_eq_some_iff] at ok
+  obtain ⟨g,hg,built⟩ := ok
+  split at built
+  · simp [Option.bind_eq_some_iff] at built
+    obtain ⟨s,hs,p,_,rfl⟩ := built
+    simp [Judgment.statement,IndexEvents.statement,hg,hs]
+  · simp [EventText.core,guard,Option.bind_eq_some_iff] at built
+    obtain ⟨s,⟨_,_,_,_,_,rfl⟩,p,_,rfl⟩ := built
+    simp [Judgment.statement,IndexEvents.statement,hg]
 
 def valuesText (rows dag source : String) : Option String := do
   let (s,p) ← obligation dag source
   guard (TextRecord.decodePlan (Compare.render p) = some p)
-  let inputs ← inputsFor rows s
+  let inputs ← IndexEvents.witness (← s.statement) rows
   guard (Record.check p inputs)
   let record := Compare.words inputs ++ "\n"
   guard (Boundary.record p record = some inputs)
@@ -338,9 +359,23 @@ def linkText (dag source tape record : String) : Bool :=
 theorem produced {rows dag source record} (ok : valuesText rows dag source = some record) :
     ∃ tape, planText dag source = some tape ∧ linkText dag source tape record = true := by
   simp [valuesText,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨s,p,ho,decode,inputs,_,valid,read,rfl⟩ := ok
+  obtain ⟨s,p,ho,decode,_,_,inputs,_,valid,read,rfl⟩ := ok
   exact ⟨Compare.render p,by simp [planText,ho,decode,guard],
     by simp [linkText,ho,decode,read,valid,guard]⟩
+
+-- The row witness and the emitted record supply the same inputs.
+-- Soundness uses the checked equations for the reconstructed program.
+-- Successful witness extraction alone supplies no such hypothesis.
+theorem values_evidence {rows dag source record} (ok : valuesText rows dag source = some record) :
+    ∃ h s j inputs, EventText.header source = some h ∧ IndexEvents.statement h dag = some s ∧
+      interpret h dag = some j ∧ IndexEvents.witness s rows = some inputs ∧
+      Boundary.record (j.tape dag) record = some inputs ∧
+      Record.check (j.tape dag) inputs = true ∧ j.valid := by
+  simp [valuesText,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨j,p,ho,_,s,stmt,inputs,got,valid,read,rfl⟩ := ok
+  simp [obligation,guard,Option.bind_eq_some_iff] at ho
+  obtain ⟨h,hs,j,hj,_,rfl,rfl⟩ := ho
+  exact ⟨h,s,j,inputs,hs,(statement_eq hj).symm.trans stmt,hj,got,read,valid,j.sound valid⟩
 
 -- This is the reduced trace layout. FrequentAt quantifies over many
 -- successful outside challenges and fold paths for an authenticated
@@ -383,6 +418,9 @@ theorem text_evidence {dag source tape record} (ok : linkText dag source tape re
 #print axioms compiled
 #print axioms transfer
 #print axioms verified
+#print axioms closed
+#print axioms statement_eq
+#print axioms values_evidence
 #print axioms invalid_count
 #print axioms emitted
 #print axioms frequent_link

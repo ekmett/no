@@ -1,4 +1,4 @@
-//! Experiment: filter a lazy uniform permutation of an enclosing box.
+//! Experiment: filter a lazy uniform permutation of enclosing coordinates.
 //! Each rank denotes one original question tuple. A tuple survives iff
 //! at least one completely grounded clause has a checked LF completion.
 use super::*;
@@ -10,6 +10,13 @@ struct Axis {
     // Starting value and exclusive cumulative rank of each run.
     ranges: Vec<(Word, usize)>,
     width: usize,
+    // Each distinct vector of dependent offsets owns consecutive ranks.
+    lanes: Vec<Lane>,
+}
+
+struct Lane {
+    end: usize,
+    members: Vec<(Id, bool, Word)>,
 }
 
 struct Product {
@@ -27,6 +34,17 @@ impl Product {
     }
 
     fn bind(&self, s: &mut State, p: &mut Pool, mut rank: usize) -> bool {
+        fn bind(s: &mut State, slot: Id, value: Word) -> bool {
+            let i = s.get(slot);
+            match s.heap[i] {
+                Term::Free => {
+                    s.heap[i] = Term::Num(value);
+                    true
+                }
+                Term::Num(old) => old == value,
+                _ => unreachable!("non-scalar slot"),
+            }
+        }
         assert!(rank < self.size);
         for axis in &self.axes {
             let offset = rank % axis.width;
@@ -35,12 +53,21 @@ impl Product {
             let start = if j == 0 { 0 } else { axis.ranges[j - 1].1 };
             p.add(&mut n, Word::small(offset - start));
             rank /= axis.width;
-            let i = s.get(axis.slot);
-            match s.heap[i] {
-                Term::Free => s.heap[i] = Term::Num(n),
-                Term::Num(old) if old == n => (),
-                Term::Num(_) => return false,
-                _ => unreachable!("non-scalar slot"),
+            if !bind(s, axis.slot, n) {
+                return false;
+            }
+            if !axis.lanes.is_empty() {
+                let i = axis.lanes.partition_point(|lane| lane.end <= offset);
+                for &(id, reflected, mut value) in &axis.lanes[i].members {
+                    if reflected {
+                        p.sub(&mut value, n)
+                    } else {
+                        p.add(&mut value, n)
+                    }
+                    if !bind(s, id, value) {
+                        return false;
+                    }
+                }
             }
         }
         true
@@ -62,18 +89,32 @@ struct Plan<'a> {
 
 // The finite claim concerns only these projected first-order clauses.
 // Accept neither unresolved extents nor an implicit unsigned default.
+struct Coordinate {
+    span: (Word, Word),
+    root: Option<Id>,
+    reflected: bool,
+    offset: Word,
+}
+
 fn interval(
     s: &State,
     p: &mut Pool,
     bounds: &Domains,
+    projection: &affine::Projection,
     slot: Id,
-) -> Result<Option<(Word, Word)>, String> {
+) -> Result<Option<Coordinate>, String> {
     let id = s.get(slot);
     if let Term::Num(n) = s.heap[id] {
-        return Ok(Some((n, n)));
+        return Ok(Some(Coordinate {
+            span: (n, n),
+            root: None,
+            reflected: false,
+            offset: n,
+        }));
     }
-    let d = bounds
-        .get(&id)
+    let (root, view, domain) = projection.coordinate(p, id);
+    let d = domain
+        .or_else(|| bounds.get(&id))
         .filter(|d| d.bounded_below())
         .ok_or("missing lower bound")?;
     if d.empty(p) {
@@ -82,13 +123,24 @@ fn interval(
     let w = d.window(p).ok_or("missing or excessive upper bound")?;
     let mut end = w.base;
     p.add(&mut end, Word::small(w.high));
-    Ok(Some((w.base, end)))
+    let (lo, hi) = if view.reflected {
+        (end, w.base)
+    } else {
+        (w.base, end)
+    };
+    Ok(Some(Coordinate {
+        span: (view.eval(p, lo), view.eval(p, hi)),
+        root: Some(root),
+        reflected: view.reflected,
+        offset: view.eval(p, zero()),
+    }))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Cover {
     Hull,
     Union,
+    Affine,
 }
 
 fn axis(p: &mut Pool, slot: Id, spans: Vec<(Word, Word)>, cover: Cover) -> Result<Axis, String> {
@@ -98,7 +150,106 @@ fn axis(p: &mut Pool, slot: Id, spans: Vec<(Word, Word)>, cover: Cover) -> Resul
         slot,
         ranges,
         width,
+        lanes: Vec::new(),
     })
+}
+
+// Compare roots within each clause. Normalize every column's sign by
+// its first nonconstant observation. Equal signatures then imply a
+// common relative sign in every alternative. A pair of constants permits
+// either orientation, but a fixed and a free slot must stay separate.
+fn coordinates(
+    p: &mut Pool,
+    columns: BTreeMap<Id, Vec<Coordinate>>,
+    cover: Cover,
+) -> Result<Product, String> {
+    let mut groups = BTreeMap::new();
+    for (&slot, column) in &columns {
+        let sign = column
+            .iter()
+            .find(|c| c.root.is_some())
+            .is_some_and(|c| c.reflected);
+        let signature = column
+            .iter()
+            .map(|c| c.root.map(|id| (id, sign != c.reflected)))
+            .collect::<Vec<_>>();
+        groups
+            .entry(signature)
+            .or_insert_with(Vec::new)
+            .push((slot, sign));
+    }
+    let mut axes = Vec::new();
+    for group in groups.into_values() {
+        let (slot, sign) = group[0];
+        let anchors = &columns[&slot];
+        if group.len() == 1 {
+            axes.push(axis(
+                p,
+                slot,
+                anchors.iter().map(|a| a.span).collect(),
+                cover,
+            )?);
+            continue;
+        }
+        // Every tuple determines its offsets y_i − σ_i x, independent
+        // of the clause and the number of private completions.
+        let mut spans = HashMap::<Vec<Word>, Vec<(Word, Word)>>::new();
+        for (j, a) in anchors.iter().enumerate() {
+            let offsets = group[1..]
+                .iter()
+                .map(|&(v, s)| {
+                    let mut d = columns[&v][j].offset;
+                    if sign == s {
+                        p.sub(&mut d, a.offset)
+                    } else {
+                        p.add(&mut d, a.offset)
+                    }
+                    d
+                })
+                .collect();
+            spans.entry(offsets).or_default().push(a.span);
+        }
+        let mut lanes = spans.into_iter().collect::<Vec<_>>();
+        lanes.sort_unstable_by(|(a, _), (b, _)| {
+            a.iter()
+                .zip(b)
+                .find_map(|(&x, &y)| {
+                    (x != y).then(|| {
+                        if p.less(x, y) {
+                            std::cmp::Ordering::Less
+                        } else {
+                            std::cmp::Ordering::Greater
+                        }
+                    })
+                })
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let mut result = Axis {
+            slot,
+            ranges: vec![],
+            width: 0,
+            lanes: vec![],
+        };
+        for (offsets, spans) in lanes {
+            let base = result.width;
+            for (lo, end) in crate::scalar::ranked_runs(p, spans, false)? {
+                result.width = base.checked_add(end).ok_or("axis overflow")?;
+                result.ranges.push((lo, result.width));
+            }
+            let members = group[1..]
+                .iter()
+                .zip(offsets)
+                .map(|(&(id, s), d)| (id, s != sign, d))
+                .collect();
+            result.lanes.push(Lane {
+                end: result.width,
+                members,
+            });
+        }
+        axes.push(result);
+    }
+    axes.sort_unstable_by_key(|a| a.slot);
+    Product::new(axes)
 }
 
 fn scalar_goal(nodes: &[Term], g: Id) -> bool {
@@ -143,7 +294,8 @@ impl<'a> Plan<'a> {
             .filter(|&x| matches!(query.nodes[x], Term::Free))
             .collect();
         let mut pool = k.pool().clone();
-        let mut spans = BTreeMap::<Id, Vec<(Word, Word)>>::new();
+        let mut spans = BTreeMap::<Id, Vec<Coordinate>>::new();
+        let linked = cover == Cover::Affine && slots.len() > 1;
         let mut branches = vec![];
         let mut found = false;
         'clause: for c in program
@@ -191,26 +343,55 @@ impl<'a> Plan<'a> {
                     _ => return Err("unresolved head".into()),
                 }
             }
-            s.delayed.clone_from(&s.goals);
-            let bounds = Constraints::collect(&s, &mut pool, program).bounds;
-            s.delayed.clear();
-            let mut hidden = vec![];
+            if linked {
+                // Alias only scalar equality premises, leaving the
+                // original guards in place for ground membership.
+                for &i in &c.body {
+                    if let Term::Call(op, args) = &s.heap[off + i] {
+                        if op == "=" {
+                            match s.equal(args[0], args[1], &mut pool) {
+                                Step::Done => (),
+                                Step::Fail => continue 'clause,
+                                _ => return Err("incomplete scalar equality".into()),
+                            }
+                        }
+                    }
+                }
+            }
+            std::mem::swap(&mut s.delayed, &mut s.goals);
+            let Constraints {
+                bounds, equations, ..
+            } = Constraints::collect(&s, &mut pool, program);
+            std::mem::swap(&mut s.delayed, &mut s.goals);
+            let projection = if linked {
+                let Ok(result) = affine::Projection::collect(&s, &mut pool, &bounds, &equations)
+                else {
+                    continue 'clause;
+                };
+                result
+            } else {
+                affine::Projection::default()
+            };
+            let mut hidden: Vec<Axis> = vec![];
             for arg in &c.spine {
                 let (Argument::Explicit(x) | Argument::Implicit(x)) = *arg else {
                     continue;
                 };
                 let id = s.get(off + x);
-                if !s.free(id) || slots.iter().any(|&slot| s.get(slot) == id) {
+                if !s.free(id)
+                    || slots.iter().any(|&slot| s.get(slot) == id)
+                    || hidden.iter().any(|a| a.slot == id)
+                {
                     continue;
                 }
-                let Some(span) = interval(&s, &mut pool, &bounds, id)? else {
+                let Some(c) = interval(&s, &mut pool, &bounds, &projection, id)? else {
                     continue 'clause;
                 };
-                hidden.push(axis(&mut pool, id, vec![span], Cover::Union)?);
+                hidden.push(axis(&mut pool, id, vec![c.span], Cover::Union)?);
             }
             let mut region = vec![];
             for &slot in &slots {
-                let Some(span) = interval(&s, &mut pool, &bounds, slot)? else {
+                let Some(span) = interval(&s, &mut pool, &bounds, &projection, slot)? else {
                     continue 'clause;
                 };
                 region.push((slot, span));
@@ -231,11 +412,20 @@ impl<'a> Plan<'a> {
                 axes: vec![],
                 size: 0,
             }
+        } else if linked {
+            coordinates(&mut pool, spans, cover)?
         } else {
             Product::new(
                 spans
                     .into_iter()
-                    .map(|(id, span)| axis(&mut pool, id, span, cover))
+                    .map(|(id, span)| {
+                        axis(
+                            &mut pool,
+                            id,
+                            span.into_iter().map(|c| c.span).collect(),
+                            cover,
+                        )
+                    })
                     .collect::<Result<_, _>>()?,
             )?
         };
@@ -308,6 +498,7 @@ struct Stats {
     ranks: usize,
     rows: usize,
     peak: usize,
+    copied: usize,
 }
 
 struct Draws {
@@ -367,6 +558,7 @@ impl Draws {
             // Commit progress only after a decisive reply. This also keeps
             // a checker error from silently advancing to a different key.
             let mut pending = self.pending.unwrap();
+            self.stats.copied += plan.branches[pending.branch].template.heap.len();
             let mark = plan.pool.mark();
             let answer = plan.row(k, &mut pending);
             plan.pool.rewind(mark);
@@ -445,6 +637,20 @@ fn all_prefix_counts() {
     let text = "p : nat -> type. a : p 0. b : p 0.
       c : pi (0 x : nat) (0 h : nat). lt x 4 -> lt h 5 -> ne x 2 -> lt h x -> p x.
       %query all p _.";
+    prefixes(text, Cover::Union, ["p 0", "p 1", "p 3"]);
+    // Two offset groups with different private multiplicities.
+    // Clauses overlap at the first key. One rank is rejected.
+    prefixes(
+        "p : nat -> nat -> type. a : p 0 0. b : p 0 0.
+        c : pi (0 x : nat) (0 h : nat). lt x 2 -> lt h 3 -> lt h x -> p x x.
+        d : pi (0 x : nat). lt x 2 -> ne x 0 -> p x (add x 1).
+        %query all p _ _.",
+        Cover::Affine,
+        ["p 0 0", "p 1 1", "p 1 2"],
+    );
+}
+
+fn prefixes(text: &str, cover: Cover, expected: [&str; 3]) {
     let (mut k, prog) = parse(text);
     let mut counts = BTreeMap::new();
     for n in 0..24 {
@@ -455,12 +661,14 @@ fn all_prefix_counts() {
                 i
             }
         };
-        let (xs, stats) = run(&prog, &mut k, order(n), 1, Cover::Union);
+        let (xs, stats) = run(&prog, &mut k, order(n), 1, cover);
         assert_eq!(stats.ranks, 4);
-        assert_eq!(xs, run(&prog, &mut k, order(n), usize::MAX, Cover::Union).0);
+        for fuel in [2, 3, usize::MAX] {
+            assert_eq!(xs, run(&prog, &mut k, order(n), fuel, cover).0);
+        }
         assert_eq!(
             xs.iter().map(String::as_str).collect::<BTreeSet<_>>(),
-            BTreeSet::from(["p 0", "p 1", "p 3"])
+            BTreeSet::from(expected)
         );
         for i in 0..=xs.len() {
             *counts.entry(xs[..i].to_vec()).or_insert(0usize) += 1;
@@ -479,6 +687,40 @@ const WALK: &str = "walk : int -> int -> nat -> int -> type. one = 1. same : wal
         %query all walk X X _ (-1).";
 const MANY: &str =
     "p : nat -> type. c : pi (0 x : nat) (0 h : nat). lt x 32 -> lt h 16 -> p x. %query p _.";
+
+const DIAGONAL: &str =
+    "p : nat -> nat -> type. diag : pi (0 x : nat). lt x 64 -> p x x. %query p _ _.";
+const SHIFTED: &str = "p : int -> int -> int -> type = x y k => lt -33 x & lt x 32 &
+    lt -33 y & lt y 32 & not (ne (add x k) y). %query p _ _ (-7).";
+const MIRROR: &str =
+    "p : nat -> nat -> type = x y => lt x 64 & lt y 64 & not (ne (add x y) 63). %query p _ _.";
+const CHAIN: &str = "p : nat -> nat -> nat -> nat -> type = x y z k =>
+    lt x 16 & lt y 16 & lt z 16 & not (ne (add x k) y) & not (ne (add y z) 15).
+    %query p _ _ _ 3.";
+const OVERLAP: &str = "p : nat -> nat -> type.
+    a : pi (0 x : nat) (0 y : nat) (0 h : nat). lt x 16 -> lt y 17 -> lt h 4 -> not (ne x y) -> p x y.
+    b : pi (0 x : nat) (0 y : nat). lt x 24 -> lt y 25 -> not (ne x y) -> p x y.
+    c : pi (0 x : nat) (0 y : nat). lt x 24 -> lt y 25 -> not (ne (add x 1) y) -> p x y.
+    %query p _ _.";
+
+#[test]
+fn affine_support_uses_one_rank_per_original_pair() {
+    for (text, n) in [
+        (DIAGONAL, 64),
+        (MIRROR, 64),
+        (SHIFTED, 57),
+        (CHAIN, 13),
+        (OVERLAP, 48),
+    ] {
+        let (mut k, program) = parse(&text.replace("%query ", "%query all "));
+        let (mut keys, stats) = run(&program, &mut k, decoder::indices(7), 1, Cover::Affine);
+        assert_eq!(stats.ranks, n);
+        keys.sort();
+        let mut checked = census(&program, &mut k, 7);
+        checked.sort();
+        assert_eq!(keys, checked);
+    }
+}
 
 // Cargo runs tests from the package root. Read the same source as the
 // CLI tests without making the example a compiler input.
@@ -558,14 +800,17 @@ fn bounded_work_and_errors() {
         "p : nat -> type. a : p 0. c : pi (0 t : nat). p 1. %query p _.",
         "p : nat -> type. c : p 0 -> p 1. %query p _.",
         "p : nat -> type. k : nat. c : lt k 1 -> p 0. %query p _.",
+        "p : nat -> nat -> type. a : p 0 0.
+         b : pi (0 x : nat) (0 h : int). lt x 4 -> lt h 3 -> p x x. %query p _ _.",
     ] {
         let (mut k, prog) = parse(text);
         assert!(Plan::new(&prog, &mut k, Cover::Union).is_err());
+        assert!(Plan::new(&prog, &mut k, Cover::Affine).is_err());
     }
     // A repeated variable crossing sorts may unify numerically while the
     // checked LF claim fails. A retry must see that same pending obligation.
-    let (mut k, prog) = parse("p : nat -> int -> type. c : p 1 1. %query p X X.");
-    let mut plan = Plan::new(&prog, &mut k, Cover::Union).unwrap();
+    let (mut k, prog) = parse("p : nat -> int -> nat -> type. c : p 1 1 2. %query p X X _.");
+    let mut plan = Plan::new(&prog, &mut k, Cover::Affine).unwrap();
     let mut draws = Draws::new(plan.public.size);
     let mut pick = decoder::indices(1);
     for _ in 0..2 {
@@ -591,11 +836,17 @@ fn ambient_cost() {
         ("triangle", triangle().as_str(), Cover::Union),
         ("gaps-hull", gaps, Cover::Hull),
         ("gaps-union", gaps, Cover::Union),
-        (
-            "diagonal",
-            "p : nat -> nat -> type. diag : pi (0 x : nat). lt x 64 -> p x x. %query p _ _.",
-            Cover::Union,
-        ),
+        ("diagonal", DIAGONAL, Cover::Union),
+        ("diagonal-affine", DIAGONAL, Cover::Affine),
+        ("mirror", MIRROR, Cover::Union),
+        ("mirror-affine", MIRROR, Cover::Affine),
+        ("shift", SHIFTED, Cover::Union),
+        ("shift-affine", SHIFTED, Cover::Affine),
+        ("chain", CHAIN, Cover::Union),
+        ("chain-affine", CHAIN, Cover::Affine),
+        ("overlap", OVERLAP, Cover::Union),
+        ("overlap-affine", OVERLAP, Cover::Affine),
+        ("triangle-affine", triangle().as_str(), Cover::Affine),
     ] {
         let (mut k, mut prog) = parse(source);
         prog.queries[0].all = true;
@@ -604,7 +855,7 @@ fn ambient_cost() {
         let size = Plan::new(&prog, &mut k, cover).unwrap().public.size;
         for all in [false, true] {
             prog.queries[0].all = all;
-            let mut samples = vec![vec![]; 5];
+            let mut samples = vec![vec![]; 6];
             for trial in 0..93 {
                 let seed = trial % 31;
                 for lazy in [trial % 2 == 0, trial % 2 != 0] {
@@ -619,6 +870,7 @@ fn ambient_cost() {
                         samples[2].push(stats.ranks as u128);
                         samples[3].push(stats.rows as u128);
                         samples[4].push(stats.peak as u128);
+                        samples[5].push(stats.copied as u128);
                     }
                     if all {
                         answers.sort();
@@ -637,15 +889,72 @@ fn ambient_cost() {
                 })
                 .collect();
             eprintln!(
-                "{label} all={all} support={}/{} census_us={} lazy_us={} ranks={} rows={} peak={}",
+                "{label} all={all} support={}/{} census_us={} lazy_us={} ranks={} rows={} peak={} copied={}",
                 expected.len(),
                 size,
                 median[0],
                 median[1],
                 median[2],
                 median[3],
-                median[4]
+                median[4],
+                median[5]
             );
         }
+    }
+}
+
+#[test]
+fn offset_groups_survive_duplicates_aliases_and_mixed_signs() {
+    let offset = format!("1{}", "0".repeat(90));
+    let mut orders = vec![];
+    let a = "a : pi (0 x : nat). lt x 5 -> p x (add x 1) x.";
+    let b = "b : pi (0 x : nat) (0 h : nat). lt x 7 -> lt h 3 -> p x (add x 1) x.";
+    let c = "c : pi (0 x : nat). lt x 5 -> p x x x.";
+    for body in [format!("{a} {b} {c}"), format!("{c} {b} {a}")] {
+        let src = format!("p : nat -> nat -> nat -> type. {body} d : p 1 2 1. %query all p X _ X.");
+        let (mut k, program) = parse(&src);
+        let (mut found, stats) = run(&program, &mut k, decoder::indices(12), 1, Cover::Affine);
+        assert_eq!(stats.ranks, 12);
+        orders.push(found.clone());
+        found.sort();
+        let mut expected = census(&program, &mut k, 12);
+        expected.sort();
+        assert_eq!(found, expected);
+    }
+    assert_eq!(orders[0], orders[1]);
+    let wide = format!(
+        "p : int -> int -> type.
+        a : pi (0 x : int). lt -3 x -> lt x 3 -> ne x 0 -> p x (int_add x (-{offset})).
+        b : pi (0 x : int). lt -3 x -> lt x 3 -> ne x 1 -> p x (int_add x {offset}).
+        %query all p _ _."
+    );
+    let mixed = "p : nat -> nat -> type.
+        a : pi (0 x : nat). lt x 7 -> p x x.
+        b : pi (0 x : nat) (0 y : nat). lt x 7 -> lt y 7 -> not (ne (add x y) 6) -> p x y.
+        %query all p _ _.";
+    let unrelated = "p : nat -> nat -> type. diag : pi (0 x : nat). lt x 3 -> p x x.
+        box : pi (0 x : nat) (0 y : nat). lt 6 x -> lt x 10 -> lt 6 y -> lt y 10 -> p x y.
+        %query all p _ _.";
+    for (text, size, n) in [(wide.as_str(), 10, 8), (mixed, 49, 13), (unrelated, 36, 12)] {
+        let (mut k, program) = parse(text);
+        let (mut found, stats) = run(&program, &mut k, decoder::indices(13), 1, Cover::Affine);
+        assert_eq!((stats.ranks, found.len()), (size, n));
+        if text == unrelated {
+            assert_eq!(
+                found,
+                run(
+                    &program,
+                    &mut k,
+                    decoder::indices(13),
+                    usize::MAX,
+                    Cover::Union
+                )
+                .0
+            );
+        }
+        found.sort();
+        let mut expected = census(&program, &mut k, 13);
+        expected.sort();
+        assert_eq!(found, expected);
     }
 }

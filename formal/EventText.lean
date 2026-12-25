@@ -522,7 +522,7 @@ structure Graph where
   indexed : Bool
 
 def Graph.statement (g : Graph) (s : Signature) : Statement :=
-  ⟨s.globals,g.code,g.atom,s.target.ty,g.root,fun i => (g.typeForm i).bind Form.raw⟩
+  ⟨s.globals,g.code,s.target.ty,g.root,fun i => (g.typeForm i).bind Form.raw⟩
 
 def readGraph (s : Header) (text : String) : Option Graph := do
   let footer :: body := (← tableBody "NO-LF-1" text 262144).reverse | failure
@@ -618,8 +618,8 @@ private def row (line : String) : Option Row := do
     | _ => none
   return ⟨rule, ← number c, ← number e, ← number t, ← number l, ← number r, ← number u⟩
 
--- At this layer references are numbers only. This is the input for
--- independent transition checkers and arithmetic lowering.
+-- At this layer references are numbers only. IndexEvents resolves
+-- them after the framing and traversal checks below.
 def readRows (text : String) : Option (List Row) := do
   let lines ← tableBody "NO-EVENTS-2" text 4194304
   guard (lines.length ≤ 65536)
@@ -663,9 +663,8 @@ private def combine (l r : Shape) (sum : Bool) : Shape :=
     ⟨max l.needed.types r.needed.types, max l.needed.naturals r.needed.naturals,
       max l.needed.motives r.needed.motives⟩⟩
 
--- The decoding pass enforces framing and producer order. The independent
--- semantic checker below justifies each read, type and use, even if these
--- syntactic restrictions were relaxed.
+-- Check framing, producer order, scope depth and the size of each shape.
+-- IndexEvents checks typed references against the public graph.
 private def checkOrder (input : List Row) : Option Unit := do
   let mut rows : Array Row := #[]
   let mut schedule := #[]

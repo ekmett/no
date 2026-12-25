@@ -183,6 +183,12 @@ pub(super) struct Projection {
 }
 
 impl Projection {
+    #[cfg(test)]
+    pub(super) fn coordinate(&self, p: &mut Pool, id: Id) -> (Id, View, Option<&Domain>) {
+        let (root, view) = self.forest.find(p, id);
+        (root, view, self.roots.get(&root))
+    }
+
     // If z=k*x and z=f(r) for a signed unit-affine view, then
     // r ≡ f⁻¹(0) modulo |k|. Query the representative in place.
     pub(super) fn forced_product(

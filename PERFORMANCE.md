@@ -765,7 +765,44 @@ allocator capacity, solver state and output.
 The union skips all 4,094 integers between 0 and 4,095 in the two-point case.
 It cannot express the diagonal constraint that two independent arguments
 coincide. Full traversal there costs almost five times as much as the
-census. The default path and answer samplers remain unchanged.
+census.
+
+### Ranking correlated coordinates
+
+The [affine experiment](src/solver/ambient.rs) asks each clause's
+[forest](src/affine.rs) which query slots share a representative. It
+groups slots only when all viable alternatives agree on their relative
+signs. For example, `y = x + 1` and `y = x + 2` have the same sign
+but different offsets. A clause with a fixed pair fits either sign.
+Unrelated coordinates or conflicting signs retain separate axes.
+
+Within a group, keep one original coordinate `x` and the offsets
+`dᵢ = yᵢ − σᵢx`, where `σᵢ` is +1 or −1. Merge the intervals for
+`x` separately for each offset vector. Every tuple determines its own
+offset vector, so the groups of intervals are disjoint even when many
+clauses can establish a tuple. The sampler recovers every original
+coordinate before testing membership. It still checks hidden choices
+and LF evidence. [Lean](formal/AnswerOrder.lean) proves the coordinate
+and filtering laws under coverage and exact membership assumptions.
+
+Median microseconds using the same trial protocol, pinned to CPU 11.
+Each pair compares independent interval unions with affine coordinates.
+**Rows** counts ground membership attempts and integer pool rewinds over
+full traversal. **Copied slots** counts heap entries copied for those
+attempts. **Peak** counts live shuffle entries as above.
+
+| Case | Keys | Ranks available | First | All | Rows | Copied slots | Peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Diagonal | 64 | 4,096 / 64 | 14 / 6 | 1,600 / 173 | 4,096 / 64 | 28,672 / 448 | 1,031 / 17 |
+| Reflected sum | 64 | 4,096 / 64 | 39 / 6 | 2,939 / 165 | 4,096 / 64 | 61,440 / 960 | 1,031 / 17 |
+| Signed shift | 57 | 4,096 / 57 | 157 / 12 | 6,474 / 347 | 4,096 / 57 | 90,112 / 1,254 | 1,031 / 15 |
+| Translation then reflection | 13 | 4,096 / 13 | 282 / 7 | 4,351 / 58 | 4,096 / 13 | 106,496 / 338 | 1,031 / 4 |
+| Overlapping clauses | 48 | 600 / 48 | 51 / 17 | 2,269 / 257 | 3,512 / 128 | 53,856 / 1,920 | 154 / 12 |
+| Pythagorean triples | 2 | 576 / 576 | 223 / 219 | 681 / 652 | 576 / 576 | 16,128 / 16,128 | 148 / 148 |
+
+The nonlinear triangle still explores every pair. Its census finished
+in 482 µs in the affine comparison. These controls are test-only. The
+default path and answer samplers remain unchanged.
 
 ## Signed affine observers
 

@@ -125,8 +125,10 @@ succinct proof.
 [IndexEvents.lean](formal/IndexEvents.lean) checks the decoded source,
 graph and event rows. `No.IndexEvents.sound` recovers quantitative
 evidence for the supplied code and goal under unrestricted global
-assumptions. Equivalence with Rust's parser, interning and concrete
-traversal still needs a refinement proof.
+assumptions. Lean checks the rows and independently verifies the program
+reconstructed from the graph. Deriving that judgment from the rows alone
+and proving equivalence with Rust's parser, interning and traversal remain
+open.
 
 ### Natural indices
 
@@ -265,6 +267,10 @@ two zeros. A linear lambda with result `(w,n)` requires a body with
 one use each of the nearest two. Their counts differ.
 [UseCount.lean](formal/UseCount.lean) proves that any carry causes a
 deficit in the bit count that cannot disappear at the root.
+
+`No.EventProof.values_evidence` proves that the record emitted by
+`--event-values` decodes to the witness extracted from the rows for the
+same source and graph. These inputs satisfy the plan's integer equations.
 
 `--link-events` regenerates the plan and checks every integer equation
 on the full or reconstructed record. `No.EventProof.text_evidence`
