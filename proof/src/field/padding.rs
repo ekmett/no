@@ -1,10 +1,10 @@
 //! Algebraic control for hiding rows on the runtime field.
 //! Public diagnostic only. Full input records and their digests are exposed.
-use super::{canonical, mont, Element, Field, Public, Trace, ZERO};
+use super::{canonical, mont, Element, Field, Public, Table, Trace, ZERO};
 use crate::plan::{Gate, Row};
 use std::io::Read;
 
-const RATE: usize = 4;
+pub(super) const RATE: usize = 4;
 
 type Openings = Result<[Element; 5], String>;
 pub(crate) const HORNER: Option<fn(Element) -> Openings> = None;
@@ -129,26 +129,52 @@ impl Field {
         Ok(certificate)
     }
 
+    pub(crate) fn extend(&self, table: &mut Table, shift: Element) -> Result<(), String> {
+        for col in table {
+            self.fft(col, true);
+            self.extend_coefficients(col, shift);
+        }
+        Ok(())
+    }
+
     pub(crate) fn quotient(
         &self,
-        mut table: [Vec<Element>; 5],
+        table: Table,
         integer_root: [u8; 32],
         trace: Trace,
         audit: bool,
         open: Option<impl FnOnce(Element) -> Openings>,
     ) -> Result<Certificate, String> {
+        self.quotient_with(table, integer_root, trace, audit, open, Self::extend)
+    }
+
+    pub(crate) fn quotient_with(
+        &self,
+        mut table: Table,
+        integer_root: [u8; 32],
+        trace: Trace,
+        audit: bool,
+        open: Option<impl FnOnce(Element) -> Openings>,
+        extend: impl FnOnce(&Self, &mut Table, Element) -> Result<(), String>,
+    ) -> Result<Certificate, String> {
         let n = table[0].len();
         let size = n * RATE;
         let shift = self.coset_shift(size);
-        for col in &mut table {
-            self.fft(col, true);
-        }
-        // The point depends on the commitment. Either preserve the
-        // coefficients for Horner, or recover openings from the tape later.
-        let coeff = open.is_none().then(|| table.clone());
-        for col in &mut table {
-            self.extend_coefficients(col, shift);
-        }
+        // The tape opens after the commitment, so its extension needs no
+        // coefficient copy. Horner always interpolates independently here.
+        let coeff = if open.is_some() {
+            extend(self, &mut table, shift)?;
+            None
+        } else {
+            for col in &mut table {
+                self.fft(col, true);
+            }
+            let coeff = table.clone();
+            for col in &mut table {
+                self.extend_coefficients(col, shift);
+            }
+            Some(coeff)
+        };
         let tree = self.tree(&table);
         let table_root = trace.commitment(integer_root, tree.root());
         let point = self.outside_point(integer_root, table_root, size, shift)?;

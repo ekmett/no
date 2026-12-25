@@ -6,6 +6,9 @@ use sha3::{
     Shake256,
 };
 
+#[cfg(feature = "bench")]
+#[path = "../bench/extension.rs"]
+pub mod bench;
 mod composition;
 mod deep;
 pub(crate) use deep::Projection;
@@ -16,6 +19,7 @@ mod link;
 mod merkle;
 mod padding;
 pub(crate) use padding::HORNER;
+pub(crate) type Table = [Vec<Element>; 5];
 type Limbs = [u64; 4];
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Element(Limbs);

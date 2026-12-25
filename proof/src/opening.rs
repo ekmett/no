@@ -2,7 +2,7 @@
 //! integers. The commitment always absorbs the original words in wire order.
 use crate::{
     field::{
-        Element, Field, Projection, Public, Trace, CANDIDATE_LIMIT, FREE_BITS, HORNER,
+        Element, Field, Projection, Public, Table, Trace, CANDIDATE_LIMIT, FREE_BITS, HORNER,
         PRIME_LOWER_BITS,
     },
     plan::{Gate, Layout, Plan},
@@ -382,6 +382,17 @@ impl Record<'_> {
         layout: Layout,
         producer: Producer,
     ) -> Result<Proof, String> {
+        self.prove_using(pin, nonce, layout, producer, Field::extend)
+    }
+
+    pub(crate) fn prove_using(
+        self,
+        pin: [u8; 32],
+        nonce: &[u8; 32],
+        layout: Layout,
+        producer: Producer,
+        extend: impl FnOnce(&Field, &mut Table, Element) -> Result<(), String>,
+    ) -> Result<Proof, String> {
         let r = self;
         let graph = r.graph;
         let root = r.root(nonce);
@@ -412,7 +423,14 @@ impl Record<'_> {
                 adjoints = cells;
                 Ok(values)
             };
-            let cert = field.quotient(table, root, Trace::new(layout, used), false, Some(open))?;
+            let cert = field.quotient_with(
+                table,
+                root,
+                Trace::new(layout, used),
+                false,
+                Some(open),
+                extend,
+            )?;
             // Opening buffers only. Model a dense Lagrange transpose with the
             // same active prefix products as the live tape for a fair comparison.
             if let Some((full_bytes, exact_words, exact_index_bytes)) = storage {

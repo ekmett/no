@@ -82,7 +82,8 @@ impl Forest {
         (x, view)
     }
 
-    fn relate(&mut self, p: &mut Pool, x: Id, h: View, y: Id) -> Result<(), ()> {
+    // A successful union reports the root that acquired a parent.
+    fn relate(&mut self, p: &mut Pool, x: Id, h: View, y: Id) -> Result<Option<Id>, ()> {
         let (mut a, f) = self.find(p, x);
         let (mut b, g) = self.find(p, y);
         // f(a) = h(g(b)) iff a = (f⁻¹ ∘ h ∘ g)(b).
@@ -96,14 +97,18 @@ impl Forest {
         }
         if a == b {
             if !edge.reflected {
-                return (edge.offset == zero()).then_some(()).ok_or(());
+                return if edge.offset == zero() {
+                    Ok(None)
+                } else {
+                    Err(())
+                };
             }
             let (v, remainder) = p.divide(edge.offset, Word::small(2)).unwrap();
             if remainder != zero() {
                 return Err(());
             }
             self.fixed.push((a, v));
-            return Ok(());
+            return Ok(None);
         }
         if self.nodes[&a].size > self.nodes[&b].size {
             std::mem::swap(&mut a, &mut b);
@@ -114,12 +119,12 @@ impl Forest {
         let child = self.nodes.get_mut(&a).unwrap();
         child.parent = b;
         child.edge = edge;
-        Ok(())
+        Ok(Some(a))
     }
 
     // One known summand, difference, or sum determines the entire map
     // between the other two coordinates. Multiplication must be invertible.
-    fn equation(&mut self, s: &State, p: &mut Pool, equation: Equation) -> Result<(), ()> {
+    fn equation(&mut self, s: &State, p: &mut Pool, equation: Equation) -> Result<Option<Id>, ()> {
         use Term::{Free, Num};
         let [x, y, z] = equation.ports;
         let (a, h, b) = match (equation.op, &s.heap[x], &s.heap[y], &s.heap[z]) {
@@ -141,9 +146,33 @@ impl Forest {
                     if s.free(x) { x } else { y },
                 )
             }
-            _ => return Ok(()),
+            _ => return Ok(None),
         };
         self.relate(p, a, h, b)
+    }
+
+    fn root_domains(&self, p: &mut Pool, bounds: &Domains) -> Result<Domains, ()> {
+        let mut roots = BTreeMap::new();
+        for &id in self.nodes.keys() {
+            let (root, view) = self.find(p, id);
+            let domain = roots.entry(root).or_insert_with(Domain::default);
+            if let Some(d) = bounds.get(&id) {
+                let inverse = view.inverse(p);
+                domain.intersect_image(p, inverse, d);
+            }
+        }
+        // A root fixed by a reflection may have been attached again.
+        for &(id, value) in &self.fixed {
+            let (root, view) = self.find(p, id);
+            let n = view.inverse(p).eval(p, value);
+            let d = roots.get_mut(&root).unwrap();
+            d.lower(p, n);
+            d.upper(p, n);
+        }
+        if roots.values().any(|d| d.empty(p)) {
+            return Err(());
+        }
+        Ok(roots)
     }
 }
 
@@ -164,26 +193,7 @@ impl Projection {
         for &eq in equations {
             forest.equation(s, p, eq)?;
         }
-        let mut roots = BTreeMap::new();
-        for &id in forest.nodes.keys() {
-            let (root, view) = forest.find(p, id);
-            let domain = roots.entry(root).or_insert_with(Domain::default);
-            if let Some(d) = bounds.get(&id) {
-                let inverse = view.inverse(p);
-                domain.intersect_image(p, inverse, d);
-            }
-        }
-        // A root fixed by a reflection may have been attached again.
-        for &(id, value) in &forest.fixed {
-            let (root, view) = forest.find(p, id);
-            let n = view.inverse(p).eval(p, value);
-            let d = roots.get_mut(&root).unwrap();
-            d.lower(p, n);
-            d.upper(p, n);
-        }
-        if roots.values().any(|d| d.empty(p)) {
-            return Err(());
-        }
+        let roots = forest.root_domains(p, bounds)?;
         Ok(Self { forest, roots })
     }
 
@@ -241,3 +251,7 @@ impl Projection {
         Ok(answer.or(best))
     }
 }
+
+#[cfg(test)]
+#[path = "affine/observers.rs"]
+mod observers;

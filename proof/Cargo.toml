@@ -7,6 +7,7 @@ license = "BSD-2-Clause OR Apache-2.0"
 default-run = "no-replay"
 
 [features]
+bench = []
 comparison = ["dep:winterfell"]
 
 [dependencies]

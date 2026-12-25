@@ -167,6 +167,61 @@ per run. They exclude input generation, pool destruction, search, reverse
 accumulation, integer proof constraints and proof generation. A different
 mix of input columns, gates, integer sizes and sharing can move the crossover.
 
+## Residual proofs on CPU and GPU
+
+The [standalone driver](proof/bench/residual.rs) compares the normal compact
+tape prover with the same prover using [CUDA](proof/bench/residual.cu) for
+the five-column extension. The device interpolates each column, applies
+the coset shift and evaluates at 4× the padded length. It rebuilds powers
+for each selected 254-bit prime. Commitments, the reverse tape opening,
+composition, FRI and proof serialization stay on the CPU. Only this driver
+links CUDA. The optional Cargo `bench` feature also works on a CPU alone.
+
+```sh
+cargo test --locked --release --manifest-path proof/Cargo.toml --features bench --lib
+CUDA_VISIBLE_DEVICES=1 taskset -c 2 bash proof/bench/residual.sh 5
+```
+
+Select one idle GPU by index or UUID. The script builds for `sm_89` with
+`NVCC` or `/usr/local/cuda/bin/nvcc`. After the odd repeat count, optional
+arguments choose multiplication table sides from 1 to 96. Affine replay
+recovers one axis from repeated addition. The other axis uses private
+inputs and equal products share wires. A table of side *s* has *s*²
+residual multiplications. Each plan fixes its own root and prime.
+
+Every timed proof must match the full-record Horner statement and proof
+bytes and pass both the linked full-record and sampled CPU verifiers.
+The script also compares the binary results across host builds. Starting
+with a parsed plan, proving includes compact decoding, commitment checks,
+the whole extension and the prover's self-check. The two external verifier
+timings are separate. Runs alternate after one warmup per path.
+
+Median milliseconds for five proofs on one pinned i9-12900K thread,
+rustc 1.91.0, CUDA 12.8 and an RTX 4090. Native uses `-Ctarget-cpu=native`.
+
+| Active / padded | Portable CPU | Portable + CUDA | Native CPU | Native + CUDA | Native linked verify |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 / 2 | 0.686 | 0.716 | 0.712 | 0.762 | 0.556 |
+| 16 / 16 | 1.304 | 1.317 | 1.365 | 1.447 | 0.918 |
+| 36 / 64 | 2.186 | 2.000 | 2.327 | 2.127 | 1.135 |
+| 64 / 64 | 3.829 | 3.693 | 3.912 | 3.807 | 2.776 |
+| 256 / 256 | 6.795 | 5.738 | 6.896 | 5.789 | 2.944 |
+| 1,024 / 1,024 | 20.523 | 14.988 | 20.889 | 15.169 | 5.502 |
+| 4,096 / 4,096 | 70.923 | 45.140 | 74.097 | 45.997 | 10.775 |
+| 9,216 / 16,384 | 296.965 | 158.606 | 295.811 | 154.716 | 16.643 |
+
+The native CPU extension on the largest table took 147.11 ms. The hybrid
+extension took 10.83 ms including packing, staging and checking reduced
+results. CUDA events measured 0.870 ms for 2.5 MiB up, 0.053 ms for powers,
+0.376 ms for the resident transforms and 3.281 ms for 10 MiB down.
+Each time is an independent median. The resulting 1,135,680-byte proof
+took 12.46 ms for sampled verification alone.
+
+The warm crossover fell between 16 and 64 padded rows on these plans.
+CUDA initialization and workspace allocation alone took 106–132 ms once
+per process, before the first kernel launch. Small one-shot proofs and
+repeated proofs with an initialized context have different tradeoffs.
+
 ## SIMD and GPU
 
 ```sh
@@ -175,7 +230,7 @@ CUDA_VISIBLE_DEVICES=1 taskset -c 2 bash proof/bench/run.sh
 
 This optional Linux benchmark uses AVX2, CUDA 12.8, one RTX 4090 and a
 single i9-12900K hardware thread. Set `NVCC` to override the compiler path.
-The script builds for `sm_89`. The current prover continues to use Winterfell.
+The script builds for `sm_89` and exercises the comparison prover's 64-bit field.
 The benchmark checks every output against the installed Winterfell 0.13.1
 implementation using the same Montgomery representation.
 
@@ -389,3 +444,45 @@ NbE creates semantic values and environment nodes but no new syntax
 nodes in these comparisons. The test measures the combined evaluator,
 including memoization and direct comparison. It does not isolate the
 choice of environment structure or estimate whole-program runtime.
+
+## Signed affine observers
+
+The [experiment](src/affine/observers.rs) feeds the solver's signed
+equations to three implementations. **Rebuild** collects a fresh projection
+at each choice. **Find** trails the forest links but still looks up each
+original coordinate for each read. **Relocate** also joins the listener
+lists at each union. All three rebuild the representative bounds, then
+materialize every listener's interval and exclusions.
+
+If the representative changes by `new = d(old)`, a read `h(old)` becomes
+`h(d⁻¹(new))`. The existing forest edge stores exactly `d⁻¹`. Tagging one
+list before joining it to another records this change without rewriting
+the individual reads. Reflection swaps endpoint roles. The [view
+laws](formal/AffineView.lean) justify composition, and the tests compare
+with eager reads across joins, late registrations and rollback.
+
+```sh
+cargo test --release --locked --bin no --features bench affine_cost -- --ignored --nocapture
+```
+
+Each run uses 256 coordinates. The 254 common equations either link one
+new coordinate at a time (skew list, shallow forest) or join equal halves.
+Sibling choices vary the final equation. The harness checks each result
+against a fresh projection before timing. Median total milliseconds over
+nine runs in rotating order on an i9-12900K, Linux CPU 6, Rust 1.91.0.
+
+| Joins | Siblings | Reads per coordinate | Rebuild | Find | Relocate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Skew | 1 | 1 | 0.128 | 0.144 | 0.177 |
+| Skew | 16 | 1 | 1.871 | 0.909 | 0.988 |
+| Balanced | 1 | 1 | 0.248 | 0.263 | 0.268 |
+| Balanced | 16 | 1 | 4.001 | 2.980 | 2.217 |
+| Balanced | 16 | 8 | 17.646 | 16.489 | 9.364 |
+
+For the last row, registration and 270 trailed joins cost 0.064 and
+0.136 ms. Forcing 32,768 reads through the lists cost 8.125 ms.
+The CSV separates registration, linking, projection, reads and rollback
+including integer arena rewind. Rebuild charges linking to projection.
+Repeated deep lookups can justify relocating listeners. In these runs
+both single choices with one read per coordinate favored rebuilding.
+The solver retains that default until comparable reuse is measured in search.
