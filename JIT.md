@@ -47,11 +47,12 @@ spans retain the ordinary exclusions.
 A sufficient total count can still hide a shortage among a subset of
 cells. The solver looks for a matching from the remaining cells to
 their allowed values. A cell can take a vacant value or displace its
-owner along a path ending at a vacancy. If no such path exists, the
-visited values are occupied and their owners have no other choices
-outside that set. Those owners plus the new cell outnumber the
-values they can use. This rejects the branch without committing the
-solver to any particular matching.
+owner along a path ending at a vacancy. A failed attempt returns a
+set of visited values. The solver independently scans all original
+domains, counting cells whose entire domain lies in that set. It
+rejects the branch only if those cells outnumber the visited values.
+Otherwise the attempted matching is inconclusive. This extra linear
+scan runs only on failure and needs no owner identities.
 
 For `n` free cells, a cell with at least `n` choices can wait until
 all others are matched. Each insertion tracks visited values in a

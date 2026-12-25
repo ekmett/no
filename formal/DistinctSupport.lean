@@ -144,15 +144,47 @@ theorem tally_ok (a : Observations) (ids : List Nat) :
     simp [hits,slots,List.mem_range'_1,show j - 1 < 64 by omega]
     omega)
 
+-- A failed search proposes only a value set. Count occurrences in
+-- the original list, including equal masks at distinct positions.
+def shortage (rows : List (BitVec 64)) (seen : BitVec 64) : Support :=
+  let confined := rows.countP fun bits => (bits &&& ~~~seen) == 0
+  if (values seen).length < confined then .missing else .stable
+
+theorem Complete.no_shortage (ok : Complete a ids v) (inside : ∀ i ∈ ids, a i ⊆ slots)
+    (seen : BitVec 64) : shortage (ids.map fun i => pack 64 (a i)) seen = .stable := by
+  rw [shortage,List.countP_eq_length_filter,List.filter_map,List.length_map]
+  let rows := ids.filter fun i => (pack 64 (a i) &&& ~~~seen) == 0
+  have sub : rows.Sublist ids := List.filter_sublist
+  have selected : Complete a rows v :=
+    ⟨ok.different.sublist (sub.map v),fun i h => ok.allowed i (sub.subset h)⟩
+  have cover : ∀ i ∈ rows, a i ⊆ values seen := by
+    intro i member j allowed
+    have bound := inside i (sub.subset member) allowed
+    have zero : pack 64 (a i) &&& ~~~seen = 0 :=
+      eq_of_beq (List.mem_filter.mp member).2
+    obtain ⟨lo,hi⟩ := List.mem_range'_1.mp bound
+    have on := (has_pack (v:=j) (w:=64) (by omega) (by omega) (a i)).trans
+      (List.contains_iff_mem.mpr allowed)
+    have off := congrArg (fun w : BitVec 64 => w.getLsbD (j-1)) zero
+    refine List.mem_filter.mpr ⟨bound,?_⟩
+    simp [has] at on ⊢
+    simp [on,show j-1 < 64 by omega] at off
+    exact off
+  exact if_neg (Nat.not_lt.mpr (selected.hall cover).1)
+
 -- Ascending set positions model popcount and the least set bit.
 -- Tally.finish looks up the first supporting wire in the original order.
-def packed (words : Nat → BitVec 64) (ids : List Nat) : Support :=
+def packed (words : Nat → BitVec 64) (ids : List Nat)
+    (failed : Option (BitVec 64) := none) : Support :=
   let t := tally words ids
   let vs := values t.once
   let unique := t.once &&& t.pending
   if vs.length < ids.length then .missing
-  else if vs.length = ids.length then finish words ids ⟨t.once,unique⟩ vs
-  else .stable
+  else match failed with
+    | some seen => shortage (ids.map words) seen
+    | none =>
+      if vs.length = ids.length then finish words ids ⟨t.once,unique⟩ vs
+      else .stable
 
 theorem packed_eq (a : Observations) (ids : List Nat) :
     packed (fun i => pack 64 (a i)) ids = classify a ids (union a ids) := by
@@ -183,42 +215,24 @@ theorem slack (more : (union a ids).length > ids.length) :
   rw [packed_eq,classify]
   rw [if_neg (Nat.not_lt.mpr (Nat.le_of_lt more)),if_neg (Nat.ne_of_gt more)]
 
--- A witness for a failed insertion supplies the new cell and a
--- distinct owner for each visited value. Ownership refers to original
--- wire IDs, even if two owners have identical domain masks.
-structure Frontier where
-  cell : Nat
-  seen : BitVec 64
-  owner : Nat → Nat
-
-def Frontier.check (f : Frontier) (words : Nat → BitVec 64) (ids : List Nat) : Bool :=
-  let rows := f.cell :: (values f.seen).map f.owner
-  decide rows.Nodup &&
-    rows.all fun i => ids.contains i && (words i &&& ~~~f.seen) == 0
-
-theorem Frontier.rejects {f : Frontier} (inside : ∀ i ∈ ids, a i ⊆ slots)
-    (hit : f.check (fun i => pack 64 (a i)) ids) : ¬ Complete a ids v := by
-  intro ok
-  simp only [Frontier.check,Bool.and_eq_true,decide_eq_true_eq,List.all_eq_true,
-    List.contains_iff_mem,beq_iff_eq] at hit
-  let rows := f.cell :: (values f.seen).map f.owner
-  have each : ∀ i ∈ rows, i ∈ ids ∧ (pack 64 (a i) &&& ~~~f.seen) = 0 := hit.2
-  have selected : Complete a rows v := ok.select (fun i h => (each i h).1) hit.1
-  have cover : ∀ i ∈ rows, a i ⊆ values f.seen := by
-    intro i member j allowed
-    obtain ⟨wire,zero⟩ := each i member
-    have bound := inside i wire allowed
-    obtain ⟨lo,hi⟩ := List.mem_range'_1.mp bound
-    have on := (has_pack (v:=j) (w:=64) (by omega) (by omega) (a i)).trans
-      (List.contains_iff_mem.mpr allowed)
-    have off := congrArg (fun w : BitVec 64 => w.getLsbD (j-1)) zero
-    refine List.mem_filter.mpr ⟨bound,?_⟩
-    simp [has] at on ⊢
-    simp [on,show j-1 < 64 by omega] at off
-    exact off
-  have shortage := (selected.hall cover).1
-  simp [rows] at shortage
-  omega
+-- No assumption about how a search chooses a candidate, or even
+-- whether it found a matching when it returned no candidate.
+theorem Complete.packed_safe (ok : Complete a ids v) (inside : ∀ i ∈ ids, a i ⊆ slots)
+    (failed : Option (BitVec 64)) :
+    Keeps ids v (packed (fun i => pack 64 (a i)) ids failed) := by
+  have cover : ∀ i ∈ ids, a i ⊆ union a ids := by
+    intro i hi j hit
+    exact mem_union.mpr ⟨inside i hi hit,i,hi,hit⟩
+  have normal := ok.safe cover
+  rw [←packed_eq] at normal
+  cases failed with
+  | none => exact normal
+  | some seen =>
+    simp only [packed] at normal ⊢
+    split at normal <;> rename_i test
+    · contradiction
+    · rw [if_neg test,ok.no_shortage inside seen]
+      trivial
 
 -- Keep original values and pins in natural coordinates. Translate
 -- each row into the one-based window consumed by Domain.project.
@@ -246,10 +260,10 @@ def words (base : Nat) (pins : Mask) (d : Nat → Domain) :=
 -- After an exact 65th row no later row is needed. A missing or wide
 -- earlier mask gives no permission to reject.
 def injection (limit base : Nat) (d : Nat → Domain) (pins ids : List Nat)
-    (matched : Bool) : Support :=
+    (failed : Option (BitVec 64)) : Support :=
   if (ids.take 65).all (fun i => fits limit base (d i)) then
-    if ids.length > 64 || !matched then .missing
-    else decode base (packed (words base pins d) ids)
+    if ids.length > 64 then .missing
+    else decode base (packed (words base pins d) ids failed)
   else .stable
 
 variable {base limit : Nat} {pins : Mask} {d : Nat → Domain}
@@ -300,12 +314,9 @@ theorem complete (fit : ∀ i ∈ ids, fits limit base (d i))
     refine ⟨List.mem_range'_1.mpr (by omega),valid i hi,fun bad => ?_⟩
     exact separate (v i) bad (v i) (List.mem_map_of_mem hi) rfl
 
--- The matching search is external. It may decline to detect a
--- conflict. A reported failure requires a checkable obstruction.
 theorem injection_safe (limit base : Nat) (distinct : (pins ++ ids.map v).Nodup)
-    (valid : ∀ i ∈ ids, (d i).allows (v i)) {matched : Bool}
-    (failure : matched = false → ∃ f : Frontier, f.check (words base pins d) ids) :
-    Keeps ids v (injection limit base d pins ids matched) := by
+    (valid : ∀ i ∈ ids, (d i).allows (v i)) (failed : Option (BitVec 64)) :
+    Keeps ids v (injection limit base d pins ids failed) := by
   rw [injection]
   split
   · rename_i fit
@@ -324,20 +335,9 @@ theorem injection_safe (limit base : Nat) (distinct : (pins ++ ids.map v).Nodup)
     rw [List.take_of_length_le (by omega : ids.length ≤ 65)] at fit
     have ok : Complete a ids (index base v) := complete fit distinct valid
     have equal : words base pins d = (fun i => pack 64 (a i)) := words_eq ..
-    have success : matched = true := by
-      cases matched with
-      | true => rfl
-      | false =>
-        obtain ⟨front,hit⟩ := failure rfl
-        rw [equal] at hit
-        exact (Frontier.rejects inside hit ok).elim
-    simp only [success,show ¬ ids.length > 64 by omega,decide_false,Bool.not_true,
-      Bool.or_self,Bool.false_eq_true,if_false,equal,packed_eq]
-    have cover : ∀ i ∈ ids, a i ⊆ union a ids := by
-      intro i hi j hit
-      exact mem_union.mpr ⟨inside i hi hit,i,hi,hit⟩
-    have kept := ok.safe cover
-    cases h : classify a ids (union a ids) with
+    rw [if_neg (Nat.not_lt.mpr small),equal]
+    have kept := ok.packed_safe inside failed
+    cases h : packed (fun i => pack 64 (a i)) ids failed with
     | stable => trivial
     | missing => rw [h] at kept; contradiction
     | forced i j =>
@@ -363,8 +363,8 @@ private theorem sole {i j : Nat} (found : support a ids pool = .forced i j) :
       assumption
     · exact ih found
 
-theorem forced {i x : Nat} {matched : Bool}
-    (hit : injection limit base d pins ids matched = .forced i x) :
+theorem forced {i x : Nat} {failed : Option (BitVec 64)}
+    (hit : injection limit base d pins ids failed = .forced i x) :
     i ∈ ids ∧ x ≤ limit ∧ (d i).allows x ∧ x ∉ pins ∧
       ∀ j ∈ ids, (d j).allows x → j = i := by
   rw [injection] at hit
@@ -372,42 +372,46 @@ theorem forced {i x : Nat} {matched : Bool}
   rename_i fit
   split at hit <;> try contradiction
   rename_i live
-  simp only [Bool.or_eq_true,decide_eq_true_eq,not_or] at live
-  rw [List.take_of_length_le (by omega : ids.length ≤ 65)] at fit
-  let a := residual base pins d
-  have equal : words base pins d = (fun i => pack 64 (a i)) := words_eq ..
-  rw [equal,packed_eq,classify] at hit
-  split at hit <;> try contradiction
-  split at hit <;> try contradiction
-  cases h : support a ids (union a ids) with
-  | stable | missing => rw [h] at hit; contradiction
-  | forced c k =>
-    rw [h] at hit
-    cases hit
-    have exactly := sole h
-    have only (j : Nat) : j ∈ ids ∧ k ∈ a j ↔ j = i := by
-      have : j ∈ hits a ids k ↔ j = i := by simp [exactly]
-      simpa [hits] using this
-    obtain ⟨hi,bit⟩ := (only i).mpr rfl
-    obtain ⟨slot,valid,free⟩ := (mem_residual i k).mp bit
-    exact ⟨hi,(bounds (List.all_eq_true.mp fit _ hi) valid).2.2,valid,free,
-      fun j hj allowed => (only j).mp ⟨hj,(mem_residual j k).mpr ⟨slot,allowed,free⟩⟩⟩
+  cases failed with
+  | some seen =>
+    simp only [packed,shortage] at hit
+    split at hit <;> first | contradiction | split at hit <;> contradiction
+  | none =>
+    rw [List.take_of_length_le (by omega : ids.length ≤ 65)] at fit
+    let a := residual base pins d
+    have equal : words base pins d = (fun i => pack 64 (a i)) := words_eq ..
+    rw [equal,packed_eq,classify] at hit
+    split at hit <;> try contradiction
+    split at hit <;> try contradiction
+    cases h : support a ids (union a ids) with
+    | stable | missing => rw [h] at hit; contradiction
+    | forced c k =>
+      rw [h] at hit
+      cases hit
+      have exactly := sole h
+      have only (j : Nat) : j ∈ ids ∧ k ∈ a j ↔ j = i := by
+        have : j ∈ hits a ids k ↔ j = i := by simp [exactly]
+        simpa [hits] using this
+      obtain ⟨hi,bit⟩ := (only i).mpr rfl
+      obtain ⟨slot,valid,free⟩ := (mem_residual i k).mp bit
+      exact ⟨hi,(bounds (List.all_eq_true.mp fit _ hi) valid).2.2,valid,free,
+        fun j hj allowed => (only j).mp ⟨hj,(mem_residual j k).mpr ⟨slot,allowed,free⟩⟩⟩
 
 -- Only wire 77 admits zero. With a fourth available value the
 -- assignment 2,3,4 leaves it unused. The remote pin costs no bit.
 #guard Id.run do
   let rows := [41,5,77]
   let dom := fun high i => Domain.mk (some 0) (some high) (if i = 77 then [] else [0])
-  let check := fun hi => injection 1000 0 (dom hi) [1,100] rows true
-  return check 3 == .forced 77 0 && check 4 == .stable && check 2 == .missing
+  let check := fun hi => injection 1000 0 (dom hi) [1,100] rows none
+  return check 3 == .forced 77 0 && check 4 == .stable && check 2 == .missing &&
+    injection 1000 0 (dom 3) [1,100] rows (some 0) == .stable
 
--- Three wires restricted to two values. A fourth wire adds slack
--- to the full union. Its domain cannot stand in for either owner.
+-- Three identical masks are confined to two values despite slack
+-- elsewhere. Including a third value gives equality, which cannot reject.
 #guard Id.run do
-  let rows := [12,2,31,9]
-  let data := fun i => if i = 2 then 28#64 else 3#64
-  let check := fun x y => Frontier.check ⟨31,3,fun j => if j = 1 then x else y⟩ data rows
-  return check 12 9 && !check 12 12 && !check 12 2
+  let rows := [3#64,28,3,3]
+  return shortage rows 3 == .missing && shortage rows 7 == .stable &&
+    shortage rows 1 == .stable && shortage (0::rows) 0 == .missing
 
 #print axioms Complete.select
 #print axioms Complete.hall
@@ -418,7 +422,8 @@ theorem forced {i x : Nat} {matched : Bool}
 #print axioms tally_ok
 #print axioms packed_eq
 #print axioms slack
-#print axioms Frontier.rejects
+#print axioms Complete.no_shortage
+#print axioms Complete.packed_safe
 #print axioms words_eq
 #print axioms mem_residual
 #print axioms complete

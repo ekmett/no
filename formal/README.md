@@ -5542,15 +5542,15 @@ and proves the decoded value fits the supplied machine limit.
 
 `injection_safe` preserves every complete assignment. It allows a
 shortage at the 65th exact row, but an earlier unavailable mask makes
-this check decline. The proof assumes a failed matching search has a
-witness accepted by `Frontier.check`. This checks that the new cell and
-one distinct original owner per visited value all have their domains
-inside the visited set. `Frontier.rejects` proves the contradiction
-without relying on the traversal order. Rust stores owner masks and
-does not emit these wire IDs. Establishing the search invariant that
-supplies them remains outside this proof. The assumption is only
-needed for rejecting a branch through matching. The LF proof still
-uses the original [list constructors](../src/core/constraints.no).
+this check decline. A failed matching search can propose any set of
+values. `shortage` counts the original rows whose entire domains lie
+in that set, including repeated masks at distinct wires. It rejects
+only if the count strictly exceeds the number of proposed values.
+An insufficient proposal leaves the group unchanged.
+`Complete.no_shortage` proves this test safe independently of how
+the search produced the set. There is no assumption about the
+owners or the traversal. The LF proof still uses the original
+[list constructors](../src/core/constraints.no).
 
 [Shared affine forms](../src/scalar/forms.rs) can sometimes rule out
 two original equalities before direct search. The optional check must
@@ -6682,7 +6682,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Separator.Wake.run_iff, all_reads and records](IncidentWake.lean) | The incident scans produce a schedule exactly when one exists. Every original factor receives a notification with all ports ready. Replaying the resulting order keeps the same checked records. | [Out-of-order notifications](../src/scalar/columns.rs) |
 | [No.DynamicReplay.Domain.project_eq, indexed_eq, filter_batch and backdate](DynamicReplay.lean) | Clipping signed endpoints and clearing each hole yields the exact packed membership mask. With explicit bounds inside 1 through 64, filtering a shared batch preserves membership for every integer. Equal masks justify keeping the change stamp. | [Domain projection](../src/integer_domain.rs) and [cell stamps](../src/db.rs) |
 | [No.DynamicReplay.Tally.probe_eq](DynamicReplay.lean) | The two bit masks give the same read prefix and action as counting supported values, for every word width that covers the group. | [Hidden singles](../src/db.rs) |
-| [No.DynamicReplay.Distinct.Complete.hall, Frontier.rejects and injection_safe](DistinctSupport.lean) | A deficient subset precludes a complete assignment. Saturated support preserves every legal wire value, assuming a matching refusal has a checked obstruction. | [Finite-domain matching](../src/solver/matching.rs) |
+| [No.DynamicReplay.Distinct.Complete.hall, Complete.no_shortage and injection_safe](DistinctSupport.lean) | A deficient subset precludes a complete assignment. The checked cut and saturated support preserve every legal wire value for any search proposal. | [Finite-domain matching](../src/solver/matching.rs) |
 | [No.DynamicReplay.Cache.step_ok and run_eq](DynamicReplay.lean) | With a shared cell bank, each ordered support query agrees with a cold scan across arbitrary edits. Equal results can retain their change revision with fresh dependencies. | [Permutation support](../RELATIONS.md#reusing-deterministic-work) |
 | [No.incremental](Replay.lean) | Reuse of previously checked gates is valid if every read, including the recorded output, agrees and all other gates are checked. | [Revision checking](../proof/src/record.rs) |
 | [No.TapeRevision.Index.read_build](RevisionIndex.lean), [Valid.overlay](RevisionWords.lean) and [warm](RevisionWarm.lean) | Distinct in-range edits on fewer than 65,535 wires give valid sparse addresses. Spelling-only edits preserve the limb reader. Successful warm publication preserves the prior slot order, even when replacements arrive in another order. | [Revision arena](../proof/src/tape/revisions.rs) |
