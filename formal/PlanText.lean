@@ -47,6 +47,46 @@ def decodePlan (s : String) : Option Plan := do
   guard (slots.any Option.isNone && !gates.isEmpty)
   return ⟨w, slots.toList, gates.toList⟩
 
+-- Each successful row returns both size guards, including the last row.
+private theorem loop_bound {xs : List α} {init out : β} {step : α → β → Option (ForInStep β)}
+    {P : β → Prop} (ok : forIn xs init step = some out)
+    (start : P init) (next : ∀ x b s, step x b = some s → P s.value) : P out := by
+  induction xs generalizing init with
+  | nil => simp at ok; exact ok ▸ start
+  | cons x xs ih =>
+    rw [List.forIn_cons] at ok
+    obtain ⟨s,read,more⟩ := Option.bind_eq_some_iff.mp ok
+    have bound := next _ _ _ read
+    cases s with
+    | done b => cases more; exact bound
+    | yield b => exact ih more bound
+
+theorem decoded_layout {source p} (parsed : decodePlan source = some p) :
+    ∃ n : Nat, p.width = 16*n ∧ 1 ≤ n ∧ n ≤ 32 ∧ p.slots.length ≤ 4096 ∧ p.gates.length ≤ 16384 := by
+  unfold decodePlan at parsed
+  obtain ⟨_,_,body⟩ := Option.bind_eq_some_iff.mp parsed
+  split at body <;> try contradiction
+  split at body <;> try contradiction
+  obtain ⟨w,_,steps⟩ := Option.bind_eq_some_iff.mp body
+  obtain ⟨_,fits,steps⟩ := Option.bind_eq_some_iff.mp steps
+  obtain ⟨r,read,steps⟩ := Option.bind_eq_some_iff.mp steps
+  obtain ⟨_,_,eq⟩ := Option.bind_eq_some_iff.mp steps
+  cases eq
+  simp [guard] at fits
+  refine ⟨w/16,by dsimp; omega,by omega,by omega,?_⟩
+  simp only [Array.length_toList]
+  refine loop_bound (P:=fun t => t.2.size ≤ 4096 ∧ t.1.size ≤ 16384) read (by decide) ?_
+  intro line b s ok
+  dsimp at ok
+  split at ok <;> simp [Option.bind_eq_some_iff,guard] at ok
+  · obtain ⟨good,rfl⟩ := ok
+    simpa [ForInStep.value] using good
+  all_goals
+    obtain ⟨_,_,_,good,rfl⟩ := ok
+    simpa [ForInStep.value] using good
+
+#print axioms decoded_layout
+
 def decodeValues (s : String) : Option (List Nat) := do
   let "$values" :: cells := s.splitOn " " | failure
   cells.mapM number

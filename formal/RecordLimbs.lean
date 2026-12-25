@@ -256,31 +256,6 @@ theorem accepted {xs ys n} (mul) (range : n ≤ 32) (hx : Fits n xs) (hy : Fits 
     (arithmetic mul xs ys).isSome = true ↔ result mul (value xs) (value ys) < 2^(16*n) := by
   rw [exact mul range hx hy, digits_some, Nat.pow_mul]
 
-def calculate (n : Nat) (mul : Bool) (x y : Nat) : Option Nat := do
-  let a ← digits n x
-  let b ← digits n y
-  return value (← arithmetic mul a b)
-
-theorem calculate_eq {n x y} (mul) (range : n ≤ 32)
-    (hx : x < 2^(16*n)) (hy : y < 2^(16*n)) :
-    calculate n mul x y =
-      if result mul x y < 2^(16*n) then some (result mul x y) else none := by
-  rw [Nat.pow_mul] at hx hy ⊢
-  obtain ⟨a,ra⟩ := Option.isSome_iff_exists.mp (digits_some.mpr (show x < base^n from hx))
-  obtain ⟨b,rb⟩ := Option.isSome_iff_exists.mp (digits_some.mpr (show y < base^n from hy))
-  obtain ⟨sa,va⟩ := digits_iff.mp ra
-  obtain ⟨sb,vb⟩ := digits_iff.mp rb
-  simp only [calculate,ra,rb,Option.bind_eq_bind,Option.bind_some,exact mul range sa sb,va,vb]
-  cases h : digits n (result mul x y) with
-  | none =>
-    have no : ¬ result mul x y < base^n := by rw [← digits_some,h]; simp
-    rw [if_neg no]
-    rfl
-  | some c =>
-    have fits : result mul x y < base^n := digits_some.mp (by rw [h]; rfl)
-    rw [if_pos fits]
-    exact congrArg some (digits_iff.mp h).2
-
 -- Comparing all n output cells tests the equality of decoded values.
 -- Matching a wrapped low part can never pass for a larger result.
 theorem matches_iff {xs ys zs n} (mul) (range : n ≤ 32)
@@ -290,17 +265,6 @@ theorem matches_iff {xs ys zs n} (mul) (range : n ≤ 32)
   simp [hz,eq_comm]
 
 open AffineTape Record Boundary
-
--- At a definition, return the newly computed value. At a residual
--- ring gate, the existing destination is an independent observation.
-def compute (n : Nat) (d : Def) (w : Values) :=
-  calculate n (d.op != .add) (w d.x) (w d.y)
-
-theorem compute_eq {n} (range : n ≤ 32) (d : Def) (w : Values)
-    (bound : ∀ i, w i < 2^(16*n)) :
-    compute n d w = if d.result w < 2^(16*n) then some (d.result w) else none := by
-  rw [compute,calculate_eq _ range (bound _) (bound _)]
-  cases h : d.op <;> simp [h,Def.result,result]
 
 -- Like the reversed iterators in record::check_gate, start at the high
 -- end and consult a lower digit only if the higher prefixes agree.
@@ -370,67 +334,278 @@ theorem gate_eq {n w} (range : n ≤ 32) (ok : ∀ i, Fits n (w i)) (g) :
     simp [checkGate,Record.test,order_eq (ok x) (ok y),Nat.compare_eq_ite_lt]
     grind
 
--- A seed or scratch operand has already passed the width check.
--- test_eq proves all reads succeed inside this boundary.
-def test (n : Nat) (w : Values) :=
-  checkGate (fun i => (digits n (w i)).getD [])
+theorem digits_zero {n} : digits n 0 = some (List.replicate n 0) := by
+  induction n <;> simp_all [digits,List.replicate_succ]
 
-theorem test_eq {n} (range : n ≤ 32) (w : Values) (g : Gate)
-    (bound : ∀ i, w i < 2^(16*n)) : test n w g = Record.test w g := by
-  let words := fun i => (digits n (w i)).getD []
-  have fit (i) : Fits n (words i) ∧ value (words i) = w i := by
-    have good := bound i
-    rw [Nat.pow_mul] at good
-    obtain ⟨xs,h⟩ := Option.isSome_iff_exists.mp (digits_some.mpr (show w i < base^n from good))
-    simpa only [words,h,Option.getD_some] using digits_iff.mp h
-  have all : value ∘ words = w := funext fun i => (fit i).2
-  exact (gate_eq range (fun i => (fit i).1) g).trans (congrArg (fun v => Record.test v g) all)
+-- Rust stores reconstructed words in a flat array indexed by physical
+-- slot times the number of limbs per word. Permanent inputs stay separate.
+namespace Scratch
+open SlotSweep (Colors)
+open ExactSweep (Event)
 
-def replay (p : Plan) (c : SlotSweep.Colors) (data : List Nat) :=
-  let n := p.width / 16
-  ExactSweep.replayUsing (compute n) (test n) p c data
+def slice (n : Nat) (m : Array UInt64) (k : Nat) :=
+  (m.extract (k*n) (k*n+n)).toList
+
+def copy (m : Array UInt64) (i : Nat) : Words → Array UInt64
+  | [] => m
+  | x::xs => copy (m.setIfInBounds i x) (i+1) xs
+
+private theorem copy_size (m i xs) : (copy m i xs).size = m.size := by
+  induction xs generalizing m i <;> simp_all [copy]
+
+private theorem get_copy {m : Array UInt64} {i : Nat} {xs : Words} (room : i+xs.length ≤ m.size)
+    (k : Nat) :
+    (copy m i xs)[k]? = if i ≤ k ∧ k < i+xs.length then xs[k-i]? else m[k]? := by
+  induction xs generalizing i m with
+  | nil => simp [copy]; omega
+  | cons x xs ih =>
+    rw [copy,ih (by simp only [Array.size_setIfInBounds]; simp only [List.length_cons] at room; omega)]
+    rw [Array.getElem?_setIfInBounds,List.length_cons]
+    simp only [List.length_cons] at room
+    rcases Nat.lt_trichotomy k i with lt|rfl|gt
+    · rw [if_neg (by omega),if_neg (by omega),if_neg (by omega)]
+    · simp [show k<m.size by omega, show ¬k+1 ≤ k by omega]
+    · rw [if_neg (show i≠k by omega), show k-i = k-(i+1)+1 by omega, List.getElem?_cons_succ]
+      split <;> split <;> first | rfl | omega
+
+-- For a valid slot neither extraction nor copying reaches beyond the
+-- end of scratch. In particular the final slot ends at peak*n.
+theorem window {k peak : Nat} (n : Nat) (inside : k < peak) : k*n+n ≤ peak*n := by
+  rw [← Nat.succ_mul]
+  exact Nat.mul_le_mul_right _ inside
+
+theorem capacity {source p c} (parsed : TextRecord.decodePlan source = some p)
+    (valid : ExactSweep.validate p c = true) :
+    let n := p.width/16
+    c.peak*n ≤ 4096*32 ∧ ∀ i, c.slot i = c.peak ∨ c.slot i*n+n ≤ c.peak*n := by
+  obtain ⟨n,size,_,limit,slots,_⟩ := TextRecord.decoded_layout parsed
+  have peak : c.peak ≤ p.slots.length := by
+    simp only [ExactSweep.validate,Bool.and_eq_true,decide_eq_true_eq] at valid
+    exact valid.1.1.1.1
+  constructor
+  · exact Nat.mul_le_mul (Nat.le_trans peak slots) (by omega)
+  · intro i
+    have addr := ExactSweep.address valid i
+    split at addr
+    · exact Or.inr (window _ addr)
+    · exact Or.inl addr
+
+-- Updating one slot replaces its whole word, including any leading
+-- zeroes. Every disjoint slice retains its old contents.
+theorem read_copy {n peak s k m xs} (size : Array.size m = peak*n)
+    (write : s < peak) (read : k < peak) (len : List.length xs = n) :
+    slice n (copy m (s*n) xs) k = if s = k then xs else slice n m k := by
+  have dest := window n write
+  have src := window n read
+  have room : s*n+xs.length ≤ m.size := by omega
+  apply List.ext_getElem?
+  intro i
+  simp only [slice,Array.getElem?_toList,Array.getElem?_extract,copy_size,size,
+    Nat.min_eq_left src,Nat.add_sub_cancel_left,get_copy room,len]
+  by_cases same : s=k
+  · subst s
+    rw [if_pos rfl]
+    by_cases hi : i < n
+    · rw [if_pos hi,if_pos (by omega),Nat.add_sub_cancel_left]
+    · rw [if_neg hi,List.getElem?_eq_none (by omega)]
+  · rw [if_neg same]
+    simp only [Array.getElem?_toList,Array.getElem?_extract,size,
+      Nat.min_eq_left src,Nat.add_sub_cancel_left]
+    rcases Nat.lt_or_gt_of_ne same with before|after
+    · have := window n before
+      rw [if_neg (by omega : ¬ (s*n ≤ k*n+i ∧ k*n+i < s*n+n))]
+    · have := window n after
+      by_cases hi : i < n
+      · rw [if_neg (by omega : ¬ (s*n ≤ k*n+i ∧ k*n+i < s*n+n))]
+      · rw [if_neg hi,if_neg hi]
+
+-- Relate each physical slice in m to its reference natural in r.
+-- The same slot may represent different wires at successive events.
+private def State (n peak : Nat) (m : Array UInt64) (r : Array Nat) :=
+  m.size = peak*n ∧ r.size = peak ∧
+    ∀ k < peak, digits n (r[k]?.getD 0) = some (slice n m k)
+
+private theorem store {n c m r i x xs} (h : State n (Colors.peak c) m r)
+    (write : c.slot i < c.peak) (ok : digits n x = some xs) :
+    State n c.peak (copy m (c.slot i*n) xs) (ExactSweep.store c r i x) := by
+  refine ⟨by rw [copy_size,h.1],by simp [ExactSweep.store,h.2.1],?_⟩
+  intro k inside
+  rw [read_copy h.1 write inside (digits_iff.mp ok).1.1]
+  simp only [ExactSweep.store,Array.getElem?_setIfInBounds]
+  split
+  · rw [if_pos (by rw [h.2.1]; exact write : c.slot i < r.size)]
+    exact ok
+  · exact h.2.2 _ inside
+
+private def read (n : Nat) (c : Colors) (inputs : Nat → Words) (m : Array UInt64) (i : Nat) :=
+  if c.slot i = c.peak then inputs i else slice n m (c.slot i)
+
+private theorem load {n c m r inputs seed} (h : State n (Colors.peak c) m r)
+    (durable : ∀ i, digits n (seed i) = some (inputs i))
+    (addr : ∀ i, c.slot i ≤ c.peak) (i : Nat) :
+    digits n (ExactSweep.word c seed r i) = some (read n c inputs m i) := by
+  unfold ExactSweep.word read
+  split
+  · exact durable _
+  · have := addr i
+    exact h.2.2 _ (by omega)
+
+private def walk (n : Nat) (c : Colors) (inputs : Nat → Words) :
+    List Event → Array UInt64 → Option (List Words)
+  | [],_ => some []
+  | .emit i :: es,m =>
+    let v := read n c inputs m i
+    (walk n c inputs es m).map (v :: ·)
+  | .test g :: es,m =>
+    if checkGate (read n c inputs m) g then walk n c inputs es m else none
+  | .define d :: es,m =>
+    let atWire := read n c inputs m
+    (arithmetic (d.op != .add) (atWire d.x) (atWire d.y)).bind fun xs =>
+      walk n c inputs es (copy m (c.slot d.z*n) xs)
+
+private theorem walk_eq {n c inputs seed es m r} (range : n ≤ 32)
+    (durable : ∀ i, digits n (seed i) = some (inputs i))
+    (addr : ∀ i, Colors.slot c i ≤ c.peak)
+    (writes : ∀ d ∈ List.filterMap Event.definition es, c.slot d.z < c.peak)
+    (h : State n c.peak m r) :
+    walk n c inputs es m =
+      (ExactSweep.run c seed (2^(16*n)) es r).bind (List.mapM (digits n)) := by
+  induction es generalizing m r with
+  | nil => rfl
+  | cons e es ih =>
+    have good := load h durable addr
+    let w := read n c inputs m
+    let v := ExactSweep.word c seed r
+    have fit (i) : Fits n (w i) := (digits_iff.mp (good i)).1
+    have val (i) : value (w i) = v i := (digits_iff.mp (good i)).2
+    cases e with
+    | emit i =>
+      have small : v i < 2^(16*n) := by
+        rw [Nat.pow_mul]
+        exact digits_some.mp (Option.isSome_iff_exists.mpr ⟨_,good i⟩)
+      rw [walk,ExactSweep.run,if_pos small,ih writes h]
+      cases ExactSweep.run c seed (2^(16*n)) es r with
+      | none => rfl
+      | some xs =>
+        simp [List.mapM_cons,good]
+        cases xs.mapM (digits n) <;> rfl
+    | test g =>
+      have gate : checkGate w g = Record.test v g := by
+        rw [gate_eq range fit,show value ∘ w = v from funext val]
+      rw [walk,ExactSweep.run,gate,ih writes h]
+      split <;> rfl
+    | define d =>
+      simp only [List.filterMap_cons,Event.definition,List.forall_mem_cons] at writes
+      have next : arithmetic (d.op != .add) (w d.x) (w d.y) = digits n (d.result v) := by
+        rw [exact _ range (fit _) (fit _),val,val]
+        cases step : d.op <;> simp [step,Def.result,result]
+      rw [walk,ExactSweep.run,next]
+      by_cases small : d.result v < 2^(16*n)
+      · rw [if_pos small]
+        rw [Nat.pow_mul] at small
+        obtain ⟨xs,x⟩ := Option.isSome_iff_exists.mp (digits_some.mpr (show d.result v < base^n from small))
+        rw [x]
+        exact ih writes.2 (store h writes.1 x)
+      · rw [if_neg small]
+        rw [Nat.pow_mul] at small
+        have no : digits n (d.result v) = none :=
+          Option.not_isSome_iff_eq_none.mp (fun y => small (digits_some.mp y))
+        rw [no]
+        rfl
+
+private theorem initial (n peak : Nat) :
+    State n peak (Array.replicate (peak*n) 0) (Array.replicate peak 0) := by
+  refine ⟨by simp,by simp,?_⟩
+  intro k inside
+  simp only [slice,Array.extract_replicate,Array.toList_replicate,
+    Nat.min_eq_left (window n inside), Nat.add_sub_cancel_left,
+    Array.getElem?_replicate,if_pos inside,Option.getD_some,digits_zero]
+
+private theorem map_seed {n seed words} (h : List.mapM (digits n) seed = some words)
+    (i : Nat) : digits n (values seed i) = some (words[i]?.getD (List.replicate n 0)) := by
+  induction seed generalizing words i with
+  | nil =>
+    simp at h
+    subst words
+    simp [values,digits_zero]
+  | cons x xs ih =>
+    simp only [List.mapM_cons,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,Option.some.injEq] at h
+    obtain ⟨a,ra,as,ras,rfl⟩ := h
+    cases i
+    · simpa [values] using ra
+    · rename_i k
+      simpa [values] using ih ras k
+
+private theorem encode {n xs} (small : ∀ x ∈ xs, x < 2^(16*n)) :
+    ∃ words, List.mapM (digits n) xs = some words := by
+  induction xs with
+  | nil => exact ⟨[],rfl⟩
+  | cons x xs ih =>
+    obtain ⟨h,t⟩ := List.forall_mem_cons.mp small
+    rw [Nat.pow_mul] at h
+    obtain ⟨a,ra⟩ := Option.isSome_iff_exists.mp (digits_some.mpr (show x < base^n from h))
+    obtain ⟨as,ras⟩ := ih t
+    exact ⟨a::as,by simp [List.mapM_cons,ra,ras]⟩
+end Scratch
+
+-- Expand the permanent inputs once. Only generated words use scratch.
+-- Every subsequent arithmetic operation, copy and observation uses limbs.
+def replay (p : Plan) (c : SlotSweep.Colors) (data : List Nat) : Option (List Words) := do
+  let n := p.width/16
+  let seed ← fill (mask p.slots (definitions .opening p)) data
+  let words ← seed.mapM (digits n)
+  let inputs := words.toArray
+  Scratch.walk n c (fun i => inputs[i]?.getD (List.replicate n 0))
+    (ExactSweep.events p) (Array.replicate (c.peak*n) 0)
 
 theorem replay_eq {p : Plan} {n} (size : p.width = 16*n) (range : n ≤ 32)
     {c} (valid : ExactSweep.validate p c = true) (data) :
-    replay p c data = ExactSweep.replayExact p c data := by
-  simp only [replay,size,Nat.mul_div_cancel_left _ (by decide : 0 < 16)]
-  apply ExactSweep.replayUsing_eq _ valid
-  · rw [size]
-    exact compute_eq range
-  · rw [size]
-    exact test_eq range
-
-theorem decoded_width {source p} (parsed : TextRecord.decodePlan source = some p) :
-    ∃ n : Nat, p.width = 16*n ∧ 1 ≤ n ∧ n ≤ 32 := by
-  unfold TextRecord.decodePlan at parsed
-  obtain ⟨_,_,body⟩ := Option.bind_eq_some_iff.mp parsed
-  split at body <;> try contradiction
-  split at body <;> try contradiction
-  obtain ⟨w,_,steps⟩ := Option.bind_eq_some_iff.mp body
-  obtain ⟨_,fits,steps⟩ := Option.bind_eq_some_iff.mp steps
-  obtain ⟨_,_,steps⟩ := Option.bind_eq_some_iff.mp steps
-  obtain ⟨_,_,eq⟩ := Option.bind_eq_some_iff.mp steps
-  cases eq
-  simp [guard] at fits
-  exact ⟨w/16,by dsimp; omega,by omega,by omega⟩
+    replay p c data = (ExactSweep.replayExact p c data).bind (List.mapM (digits n)) := by
+  have width : p.width/16 = n := by omega
+  rw [replay,width]
+  cases h : fill (mask p.slots (definitions .opening p)) data with
+  | none => simp [ExactSweep.replayExact,h]
+  | some seed =>
+    cases s : seed.mapM (digits n) with
+    | none =>
+      cases report : ExactSweep.replayExact p c data with
+      | none => simp [s]
+      | some xs =>
+        have ok := ExactSweep.seed_bound valid h report
+        rw [size] at ok
+        obtain ⟨words,good⟩ := Scratch.encode ok
+        rw [s] at good
+        contradiction
+    | some words =>
+      have address (i : Nat) : c.slot i ≤ c.peak := by
+        have := ExactSweep.address valid i
+        split at this <;> omega
+      have writes : ∀ d ∈ (ExactSweep.events p).filterMap ExactSweep.Event.definition,
+          c.slot d.z < c.peak := by
+        rw [(ExactSweep.traversal p).1]
+        exact fun _ hd => ExactSweep.hidden_slot valid (List.mem_map_of_mem hd)
+      simp only [ExactSweep.replayExact,h,size,Option.bind_eq_bind,Option.bind_some,s,List.getElem?_toArray]
+      exact Scratch.walk_eq range (Scratch.map_seed s) address writes (Scratch.initial n _)
 
 theorem replay_iff {source p} (parsed : TextRecord.decodePlan source = some p)
     {c data words} (valid : ExactSweep.validate p c = true) :
-    replay p c data = some words ↔ ∃ full, reconstruct p data = some full ∧
-        prepare p full = some words ∧ check p full = true := by
-  obtain ⟨_,size,_,range⟩ := decoded_width parsed
-  rw [replay_eq size range valid, ExactSweep.replay_iff valid]
+    replay p c data = some words ↔ ∃ full xs, reconstruct p data = some full ∧
+        prepare p full = some xs ∧ check p full = true ∧
+        xs.mapM (digits (p.width/16)) = some words := by
+  obtain ⟨n,size,_,range,_⟩ := TextRecord.decoded_layout parsed
+  rw [replay_eq size range valid, Option.bind_eq_some_iff,show p.width/16 = n by omega]
+  simp only [ExactSweep.replay_iff valid]
+  grind
 
 #print axioms digits_iff
 #print axioms exact
 #print axioms accepted
-#print axioms calculate_eq
 #print axioms matches_iff
-#print axioms compute_eq
 #print axioms order_eq
 #print axioms gate_eq
-#print axioms test_eq
+#print axioms Scratch.capacity
+#print axioms Scratch.read_copy
 #print axioms replay_eq
-#print axioms decoded_width
 #print axioms replay_iff
+
 end No.RecordLimbs

@@ -1240,6 +1240,10 @@ replay. The test compares those bytes directly with `Plan::emit_word`
 during Rust decoding. At width 512 the bridge accepts
 `(2^256−1)(2^256+1) = 2^512−1`. It rejects adding one to that maximum,
 and rejects `2^256 × 2^256` even though every retained digit is zero.
+The flat replay also overwrites `2^512−1` with `2` in a recycled
+slot. Its neighbor is still live, so a conflicting slot assignment fails
+validation. A separate record fails at the last comparison after every
+word has been emitted.
 
 For two compact records it also sends the current operands and result in read order,
 the gate, slot and value of each previous affine write and the index,

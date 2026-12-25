@@ -1388,6 +1388,15 @@ both writing new destinations and checking existing ones. Equal-width
 digit vectors agree exactly when their values do. Comparing from the
 highest digit first gives the natural order.
 
+Replay stores generated words in a flat array of `peak × n` cells.
+For a physical slot `s`, both reading and copying use the interval
+`[s × n, (s + 1) × n)`. The plan decoder checks at most 4,096 wires,
+so checked scratch never needs more than 131,072 cells. A copy replaces
+every digit of that slot and preserves every other slot. The proof
+compares this memory with the natural-valued scratch of
+[ExactSweep.lean](ExactSweep.lean) after every event. Reusing an address
+cannot pick up high digits from its previous owner.
+
 [RecordBytes.lean](RecordBytes.lean) starts with a decoded plan, checked
 scratch and the tokens of a single `$boundary` line. For at most 160
 ASCII digits, multiplying each cell by ten and adding the incoming carry
@@ -1395,8 +1404,9 @@ computes the decimal value or rejects overflow. The compact format also
 checks canonical spelling. `payload_iff` composes this parser with all
 six gate checks and little-endian byte emission. Success yields exactly
 the bytes of an accepted full assignment, in declaration order. The
-model keeps decoded naturals between callbacks. Rust token splitting,
-array indexing and compilation remain outside the proof.
+model builds a logical table of permanent inputs. Rust token splitting,
+the layout of that table, allocation and compilation remain outside the
+proof.
 
 [ExactPeak.lean](ExactPeak.lean) uses the same overlap check for integer
 scratch. Only a definition starts a lifetime. Exact comparisons and
@@ -1624,6 +1634,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.FusedSweep.value and total_eq](FusedSweep.lean) | Changed products use an affine correction at the old and new endpoints. A single reverse pass gives the weighted current column in either layout. Unchanged outputs stay at the boundary, and aliased operands accumulate both contributions. | [Sparse product updates](../PROOFS.md#producing-a-proof-from-two-checked-records) |
 | [No.DeltaSweep.transport and streamed_opening](DeltaSweep.lean) | For two checked records, the previous opening plus the live change gives the current residual interpolant in every column. Both use the same field, roots and outside point. | [Two-endpoint proof producer](../PROOFS.md#producing-a-proof-from-two-checked-records) |
 | [No.RecordLimbs.exact, order_eq, gate_eq and replay_iff](RecordLimbs.lean) | Delayed carry in 64-bit cells and high-digit-first comparisons implement all six exact gates for every decoded width and checked scratch schedule. | [Integer reconstruction](../proof/src/tape/slot_tests.rs) |
+| [No.RecordLimbs.Scratch.capacity, read_copy and No.RecordLimbs.replay_eq](RecordLimbs.lean) | Every checked scratch slice fits the allocated buffer. A copy changes just one word. Flat replay returns exactly the digits of the reference outputs. | [Decoded dimensions](PlanText.lean) and [Rust scratch](../proof/src/tape/boundary.rs) |
 | [No.RecordLimbs.parse_eq, emit_eq and payload_iff](RecordBytes.lean) | Bounded decimal input, compact reconstruction and little-endian emission agree with the full record and its bytes. | [Rust byte stream](../proof/src/tape/slot_tests.rs) and [Lean comparison](SlotCases.lean) |
 | [No.ExactSweep.gate_order and monitor_eq](ExactSweep.lean) | Observing each checked gate and each declaration in one pass agrees with separate folds over the fully checked assignment, including rejection. | [Checked rows](../proof/src/tape/boundary.rs) |
 | [No.WireOpening.bytes_dot, replies and disclosed](WireOpening.lean) | Three linear forms on the exact preimage bytes plus public offsets and selectors give the five ordered residual openings. A disclosed compact replay agrees. | [Byte requests](../BACKEND.md#three-requests-on-the-integer-opening) |

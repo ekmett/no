@@ -107,9 +107,6 @@ private theorem step {c : Char} (valid : c.isDigit = true) (n v) :
     change push xs (c.toNat - '0'.toNat).toUInt64 = _
     rw [push_eq bound (by rw [eq]; exact small),eq]
 
-private theorem zero {n} : digits n 0 = some (List.replicate n 0) := by
-  induction n <;> simp_all [digits,List.replicate_succ]
-
 private theorem fold_digits (n : Nat) (s : String) (i : String.Pos) (v : Nat)
     (ok : s.anyAux s.endPos (fun c => !c.isDigit) i = false) :
     String.foldlAux accumulate s s.endPos i (digits n v) =
@@ -185,7 +182,7 @@ theorem parse_eq (n : Nat) (s : String) :
     · have check : s.anyAux s.endPos (fun c => !c.isDigit) 0 = false := by
         simp [String.isNat,String.all,String.any] at valid
         exact valid.2
-      simp [parse,TextRecord.number,guard,digit_length valid,size,valid,String.toNat?,String.foldl,← zero,
+      simp [parse,TextRecord.number,guard,digit_length valid,size,valid,String.toNat?,String.foldl,← digits_zero,
         fold_digits _ _ _ _ check]
     · simp [parse,TextRecord.number,guard,digit_length valid,size]
       rfl
@@ -260,7 +257,7 @@ theorem emitAll_eq {n xs} (fit : ∀ x ∈ xs, x < 2^(16*n)) :
 def payload (p : Plan) (c : SlotSweep.Colors) (tokens : List String) := do
   let data ← tokens.mapM (read (p.width/16))
   guard (tokens = data.map toString)
-  emitAll (p.width/16) (← replay p c data)
+  (replay p c data).map (List.flatMap emit)
 
 theorem payload_iff {source p c text line tokens bytes}
     (parsed : TextRecord.decodePlan source = some p)
@@ -269,14 +266,23 @@ theorem payload_iff {source p c text line tokens bytes}
     payload p c tokens = some bytes ↔
       ∃ full xs, record p text = some full ∧ prepare p full = some xs ∧ check p full = true ∧
         bytes = cells (p.width/16) xs := by
-  obtain ⟨n,size,_,_⟩ := decoded_width parsed
+  obtain ⟨n,size,_,range,_⟩ := TextRecord.decoded_layout parsed
   have width : p.width/16 = n := by omega
   have rd : ∀ full, record p text = some full ↔
       ∃ data, tokens.mapM TextRecord.number = some data ∧ tokens = data.map toString ∧
         reconstruct p data = some full := by
     intro full
     simp [record,one,fields,guard,Option.bind_eq_some_iff]
-  simp only [payload, Option.bind_eq_bind, Option.bind_eq_some_iff, tokens_iff, replay_iff parsed safe, rd]
+  have stream (data) : (replay p c data).map (List.flatMap emit) =
+      (ExactSweep.replayExact p c data).bind (emitAll (p.width/16)) := by
+    rw [replay_eq size range safe,width]
+    cases ExactSweep.replayExact p c data with
+    | none => rfl
+    | some xs =>
+      simp [emitAll]
+      cases xs.mapM (digits n) <;> rfl
+  simp only [payload, Option.bind_eq_bind,stream,Option.bind_eq_some_iff,tokens_iff,
+    ExactSweep.replay_iff safe,rd]
   constructor
   · rintro ⟨ds,⟨num,_⟩,_,canonical,xs,⟨full,rec,ready,ok⟩,out⟩
     have spell : tokens = ds.map toString := by

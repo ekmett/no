@@ -307,6 +307,14 @@ fn exact_cases(out: &mut String) {
     exact_case(out, sum, &format!("$boundary {all} 0"), true, &[]);
     exact_case(out, sum, &format!("$boundary {all} 1"), false, &[]);
 
+    // At maximum stride, 5 overwrites all 32 nonzero digits of 3
+    // while 4 is still needed. Reject aliasing with that live neighbor
+    // and a wrong final comparison after every word has been emitted.
+    let reuse = "NO-NAT-1 512\nv\nv\nk 0\nv\nv\nv\nk 2\n\
+        add 0 2 3\nmul 1 1 4\nlt 4 3\nadd 4 1 5\nlt 4 5\neq 5 6\n";
+    exact_case(out, reuse, &format!("$boundary {all} 1"), true, &[(4, 5)]);
+    exact_case(out, reuse, &format!("$boundary {all} 2"), false, &[]);
+
     // 1 and 2 are never read by a later gate. Both wait for declaration 0.
     let blocked = "NO-NAT-1 16\nv\nv\nv\nv\nk 5\nk 2\nadd 3 4 1\nmul 5 3 2\nadd 3 5 0\n";
     exact_controls(
