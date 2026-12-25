@@ -650,6 +650,14 @@ products and applications. It rejects cyclic substitutions and dependencies
 on younger locals. Each declaration must elaborate to an explicit term
 before the ordinary checker validates its typing and usage.
 
+A local variable already in scope is rigid during inference. The
+[kernel](src/core/lf.rs) records how many binders a term needs and marks
+paths to temporary symbols as open. Two fixed terms cannot determine
+an implicit argument, so the elaborator leaves their conversion to the
+checker. A clash test can also stop at a shared fixed subterm. These
+rules keep an unrelated hole from forcing repeated expansion of a
+[shared definition](tests/lf.py).
+
 A bare `empty = nil.` leaves the element type unknown. Write
 `empty = nil {nat}.` or `empty : vec 0 nat = nil.` to supply it.
 The elaborator uses structural matching, higher-order patterns and

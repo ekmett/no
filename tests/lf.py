@@ -170,6 +170,22 @@ run(under.replace("nat -> nat}", "nat -> nat -> nat}").replace("h j", "h j j")
 run("t : nat -> type. f : {0 n : nat} -> pi (0 j : nat). t (add n 1). "
     "%check f : pi (0 j : nat). t (add j 1).", "younger binder")
 
+# Reusing each subtree twice gives a small declaration graph. Omitting
+# the other component's type argument must not unfold it into a tree.
+shared = ("expr : type. e0 : expr. bin : expr -> expr -> expr. "
+          "proof : expr -> type. proved : pi (0 e : expr). proof e. "
+          "token : type -> type. done : {0 a : type} -> token a. " +
+          "".join(f"e{i+1} = bin e{i} e{i}. " for i in range(32)))
+for term in ("done {nat}", "done"):
+    run(shared + f"%check <proved e32, {term}> : proof e31 & token nat.",
+        "type mismatch", flags=("--steps", "100000"))
+
+# Matching this same graph must still infer the source-visible alias.
+assert run(shared + "alias : type = nat. w : expr -> type -> type. "
+           "make : {0 t : type} -> w e32 t. ask : w e32 alias -> type. "
+           "found : ask make. %query ask make.",
+           flags=("--proof",)) == ["%check found : (ask (make {alias}))."]
+
 # These positive examples mirror the impredicative rules in formal/Core.lean.
 core = """gamma : type = not (pi (0 a : type). not nat).
 seven : gamma = counter nat 7.

@@ -575,6 +575,11 @@ impl Elab<'_> {
     // A constructor clash cannot disappear after solving another hole.
     // Keep stuck computations and unsolved applications for the final check.
     fn compatible(&mut self, x: Id, y: Id, d: usize) -> Result<bool, String> {
+        // Shared syntax is reflexive in one telescope. A symbol can
+        // still refer to a younger local, so check its scope as usual.
+        if x == y && self.k.fixed_under(x, d) {
+            return Ok(true);
+        }
         let x = self.normal(x, d)?;
         let y = self.normal(y, d)?;
         if let (Num(m), Num(n)) | (Integer(m), Integer(n)) = (self.k.node(x), self.k.node(y)) {
@@ -831,7 +836,13 @@ impl Elab<'_> {
         let mut work = Vec::new();
         let mut next = Some((l, r, d));
         while let Some((l, r, d)) = next {
-            if l != r && !self.holes.is_empty() {
+            // Only solve equations that can mention a hole. Local
+            // variables in scope are fixed, and the kernel still
+            // decides conversion of the complete instantiated terms.
+            if l != r
+                && !self.holes.is_empty()
+                && !(self.k.fixed_under(l, d) && self.k.fixed_under(r, d))
+            {
                 match self.try_unify(l, r, d, &mut work) {
                     // A younger hole can still become a closed term.
                     // Defer only the equation that would capture it.
@@ -1796,6 +1807,17 @@ fn rejected_matches_restore_outer_bindings() -> Result<(), String> {
             Ok(Some(()))
         })?;
         assert_eq!(m.finish(a)?, INT);
+        Ok(())
+    })
+}
+
+#[test]
+fn matching_a_shared_hole_still_checks_its_scope() -> Result<(), String> {
+    let mut k = Kernel::new(100);
+    matching(&mut k, |m| {
+        let local = m.fresh(TYPE, 1, 1);
+        assert!(m.constrain(local, local, 1)?);
+        assert_eq!(m.constrain(local, local, 0).unwrap_err(), YOUNGER_HOLE);
         Ok(())
     })
 }
