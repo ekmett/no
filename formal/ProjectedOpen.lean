@@ -1,20 +1,20 @@
-import ProjectedStep
+import Scrutinee
 import CaseOpen
 
-/- A dependent case or induction step uses the projected operator reached by
-   the input graph. Its motive can mention the natural indices but not
-   the erased subject. A second graph only identifies the output term. -/
+/- Follow saturated eliminations through their scrutinees. The first
+   demanded operator determines both the raw rule and the context
+   entry. A second graph only identifies the output term. -/
 namespace No.EventText
 open Eliminators
 open Explicit (Raw)
 
-def observesProjected (source dag after : String) : Bool :=
+def observesDemand (source dag after : String) : Bool :=
   (do
     let s ← header source
     let g ← readGraph s dag
     let r ← readGraph s after
     let rhs ← r.expand 256 r.root
-    return decide (g.projectedStep = some rhs)) == some true
+    return decide (g.demandStep s = some rhs)) == some true
 
 -- Extend the ordinary registry by the one projected declaration at
 -- the demand head. Existing rules take precedence. The new entry
@@ -54,58 +54,98 @@ theorem projected_registration {s dag g j p} (graph : readGraph s dag = some g)
       omega
   exact ⟨fresh,by simp [projectedPrefix,fresh,bound,entry]⟩
 
-def ProjectedUnder (s : Header) (g : Graph) (p : Projection) (rhs : Raw) : Prop :=
-  (∃ j, g.demandHead 256 g.root true = some (j,p.slot) ∧
-    g.projection j = some p ∧ g.code j = some (.global p.slot)) ∧
-  p.mode ∈ indexedModes ∧ p.owner ∈ selected s g ∧
-  s.objects.length ≤ p.slot ∧
-  (s.objects ++ s.extra g)[p.slot]? = some (p.owner.operatorName p.mode,p.form) ∧
-  p.raw = generated p.owner.family p.mode ∧ eraseSubject p.raw = some p.form.dataRaw ∧
-  ∃ n fs t u exact, g.expand 256 g.root = some (closeLams n (Demand.plug fs t)) ∧
-    rhs = closeLams n (Demand.plug fs u) ∧ p.fire t = some u ∧
-    Converted p.owner.family (generated p.owner.family) p.mode (objectKey p.slot) t u ∧
-    CaseReduction (projectedPrefix s p) (closeLams n (Demand.plug fs t))
-      (closeLams n (Demand.plug fs exact)) rhs
 
-theorem linked_projected {source dag tape record}
+namespace Operator
+
+def mode : Operator → Rule
+  | .simple _ _ => .simple
+  | .projected _ p => p.mode
+
+def registry (s : Header) : Operator → Prefix
+  | .simple _ _ => installed s.data
+  | .projected _ p => projectedPrefix s p
+
+def declaration (s : Header) (g : Graph) : Operator → Prop
+  | .simple _ d => s.objects[d.caseSlot]? = some (d.name ++ "_case",d.caseType)
+  | .projected j p =>
+      g.projection j = some p ∧ g.code j = some (.global p.slot) ∧
+      s.objects.length ≤ p.slot ∧
+      (s.objects ++ s.extra g)[p.slot]? = some (p.owner.operatorName p.mode,p.form) ∧
+      p.raw = generated p.owner.family p.mode ∧ eraseSubject p.raw = some p.form.dataRaw
+
+theorem registration {s g op dag} (graph : readGraph s dag = some g)
+    (reg : Registered s g op) :
+    declaration s g op ∧
+      (registry s op).elim (objectKey op.slot) = some (op.owner.family,op.mode) := by
+  cases op with
+  | simple _ _ => exact ⟨(s.history.slots _ reg.2).caseAt,case_present s.history.order reg.2⟩
+  | projected j p =>
+    obtain ⟨_,hit,_⟩ := reg
+    obtain ⟨code,_,bound,entry⟩ := read_projection graph hit
+    refine ⟨⟨hit,code,bound,entry,p.exact,?_⟩,(projected_registration graph hit).2⟩
+    rw [p.exact]
+    exact DataBlock.projected_raw p.checked
+
+private theorem step {op : Operator} {t u} (done : op.fire t = some u) :
+    stepBy (List.map indexKey) op.owner.family op.mode (objectKey op.slot) t = some u := by
+  cases op <;> exact done
+
+end Operator
+
+-- The complete route records every enclosing subject position. The
+-- final step retains the exact method syntax and constructor arguments.
+def Demanded (s : Header) (g : Graph) (op : Operator) (rhs : Raw) : Prop :=
+  op.Registered s g ∧ op.owner ∈ selected s g ∧ op.declaration s g ∧
+    ∃ n fs t u exact, Demand.Route s g t fs ∧
+      g.expand 256 g.root = some (closeLams n (Demand.plug fs t)) ∧
+      rhs = closeLams n (Demand.plug fs u) ∧ op.fire t = some u ∧
+      Converted op.owner.family (generated op.owner.family) op.mode (objectKey op.slot) t u ∧
+      CaseReduction (op.registry s) (closeLams n (Demand.plug fs t))
+        (closeLams n (Demand.plug fs exact)) rhs
+
+theorem linked_demand {source dag tape record}
     (link : EventProof.linkText dag source tape record = true) :
     ∃ s g j, header source = some s ∧ readGraph s dag = some g ∧
       EventProof.interpret s dag = some j ∧ j.valid ∧
-      ∀ rhs, g.projectedStep = some rhs → j.payload.isEmpty = false ∧
-        ∃ p, ProjectedUnder s g p rhs ∧ TypedReduct g j rhs := by
-  obtain ⟨s,g,j,src,graph,built,bytes,_,_,valid⟩ := EventProof.linked_manifest link
+      ∀ rhs, g.demandStep s = some rhs → j.payload.isEmpty = false ∧
+        ∃ op, Demanded s g op rhs ∧ TypedReduct g j rhs := by
+  obtain ⟨s,g,j,src,graph,built,bytes,_,reachable,valid⟩ := EventProof.linked_manifest link
   refine ⟨s,g,j,src,graph,built,valid,?_⟩
   intro rhs result
-  obtain ⟨i,p,n,fs,t,u,head,hit,mode,expanded,rfl,done⟩ := Graph.projectedStep_some result
-  obtain ⟨code,_,bound,entry⟩ := read_projection graph hit
-  have owned := projected_used graph hit
+  obtain ⟨n,_,_,expanded,rfl,op,fs,t,u,reg,route,rfl,rfl,done⟩ := Graph.demandStep_some result
+  obtain ⟨decl,entry⟩ := Operator.registration graph reg
+  obtain ⟨exact,step⟩ := converted_forward entry (Operator.step done)
+  have owned : op.owner ∈ selected s g := by
+    cases op with
+    | simple i d =>
+      exact (reachable d reg.2 i d.caseSlot reg.1 (by rw [(s.history.slots _ reg.2).caseAt]; rfl)).1
+    | projected _ _ => exact projected_used graph reg.2.1
   have payload : j.payload.isEmpty = false := by
     cases empty : j.payload.isEmpty with
     | false => rfl
     | true => rw [(manifest_empty bytes).mp empty] at owned; contradiction
-  have registered := (projected_registration graph hit).2
-  obtain ⟨exact,step⟩ := converted_forward registered done
-  refine ⟨payload,p,?_,typed_projected graph built valid hit mode expanded done⟩
-  refine ⟨⟨i,head,hit,code⟩,mode,owned,bound,entry,p.exact,?_,n,fs,t,u,exact,expanded,
-    rfl,done,checked_conversion p.owner.valid_products done,(Demand.reduction step fs).close n⟩
-  rw [p.exact]
-  exact DataBlock.projected_raw p.checked
+  refine ⟨payload,op,⟨reg,owned,decl,n,fs,t,u,exact,route,expanded,rfl,done,
+    checked_conversion op.owner.valid_products (Operator.step done),
+    (Demand.reduction step fs).close n⟩,?_⟩
+  cases op with
+  | simple _ _ => exact typed_under graph built valid reg.2 expanded done
+  | projected _ _ => exact typed_projected graph built valid reg.2.1 reg.2.2 expanded done
 
-theorem observed_projected {source dag after tape record}
+theorem observed_demand {source dag after tape record}
     (link : EventProof.linkText dag source tape record = true)
-    (seen : observesProjected source dag after = true) :
-    ∃ s g j r p rhs, header source = some s ∧
+    (seen : observesDemand source dag after = true) :
+    ∃ s g j r op rhs, header source = some s ∧
       readGraph s dag = some g ∧ EventProof.interpret s dag = some j ∧ j.valid ∧
       readGraph s after = some r ∧ r.expand 256 r.root = some rhs ∧
-      ProjectedUnder s g p rhs ∧ TypedReduct g j rhs := by
-  obtain ⟨s,g,j,src,graph,built,valid,checked⟩ := linked_projected link
-  simp [observesProjected,src,graph,Option.bind_eq_some_iff] at seen
+      Demanded s g op rhs ∧ TypedReduct g j rhs := by
+  obtain ⟨s,g,j,src,graph,built,valid,checked⟩ := linked_demand link
+  simp [observesDemand,src,graph,Option.bind_eq_some_iff] at seen
   obtain ⟨r,result,rhs,afterOK,fired⟩ := seen
-  obtain ⟨_,p,step,typed⟩ := checked rhs fired
-  exact ⟨s,g,j,r,p,rhs,src,graph,built,valid,result,afterOK,step,typed⟩
+  obtain ⟨_,op,step,typed⟩ := checked rhs fired
+  exact ⟨s,g,j,r,op,rhs,src,graph,built,valid,result,afterOK,step,typed⟩
 
 #print axioms projected_prior
 #print axioms projected_registration
-#print axioms linked_projected
-#print axioms observed_projected
+#print axioms linked_demand
+#print axioms observed_demand
 end No.EventText

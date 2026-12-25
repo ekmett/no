@@ -40,7 +40,7 @@ theorem linked_under {source dag tape record}
   intro rhs result
   obtain ⟨_,beforeOK,fired⟩ := Option.bind_eq_some_iff.mp result
   obtain ⟨n,_,_,rfl,rfl,found⟩ := underLams_some fired
-  obtain ⟨d,mem,fs,t,u,rfl,rfl,done⟩ := Header.demanded_iff.mp found
+  obtain ⟨d,mem,fs,t,u,_,rfl,rfl,done⟩ := Header.demanded_iff.mp found
   obtain ⟨op,atOp⟩ := Graph.origin beforeOK (head_under done fs n 0)
   obtain ⟨sel,_,_,_,_,payload⟩ := reachable d mem op _ atOp
     (by rw [(s.history.slots d mem).caseAt]; rfl)

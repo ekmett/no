@@ -11,6 +11,7 @@ const BUDGET: usize = 100_000;
 enum Alternative<'a> {
     Witness(&'a str),
     ChildIndex(&'a str),
+    Sibling,
     Partial,
     Unchanged,
     Normal,
@@ -24,16 +25,36 @@ fn graph(k: &mut Kernel, ty: Id, t: Id) -> Result<String, String> {
     Ok(g.text)
 }
 
+fn judgment(k: &mut Kernel, text: &str) -> Result<(Id, Id), String> {
+    evidence::Reader::new(
+        text.strip_prefix(evidence::HEADER).unwrap(),
+        &Scope::default(),
+    )
+    .judgment(k)
+}
+
 // Rebuild exactly one occurrence, preserving even an identical
 // subterm in an argument or branch outside the demanded path.
-fn plug(k: &mut Kernel, t: Id, redex: Id, result: Id) -> Result<Id, String> {
+fn plug(k: &mut Kernel, t: Id, redex: Id, result: Id, subjects: &mut usize) -> Result<Id, String> {
     if t == redex {
         return Ok(result);
     }
     let frame = match k.node(t) {
-        App(f, x) => App(plug(k, f, redex, result)?, x),
-        Proj(side, p) => Proj(side, plug(k, p, redex, result)?),
-        Cases(s, l, r) => Cases(plug(k, s, redex, result)?, l, r),
+        App(f, x) => {
+            // Only a saturated eliminator demands the subject before
+            // choosing a handler. Its indices and the handler stay put.
+            let op = match k.node(f) {
+                App(prefix, subject) if k.eliminator_prefix(prefix).is_some() => {
+                    *subjects += 1;
+                    let value = plug(k, subject, redex, result, subjects)?;
+                    k.push(App(prefix, value))
+                }
+                _ => plug(k, f, redex, result, subjects)?,
+            };
+            App(op, x)
+        }
+        Proj(side, p) => Proj(side, plug(k, p, redex, result, subjects)?),
+        Cases(s, l, r) => Cases(plug(k, s, redex, result, subjects)?, l, r),
         _ => return Err("observed case outside the original demand path".into()),
     };
     Ok(k.push(frame))
@@ -44,6 +65,7 @@ struct Step {
     head: Id,
     contextual: bool,
     projected: bool,
+    subjects: usize,
 }
 
 // Opening a lambda is a test operation. Weak-head evaluation of the
@@ -57,14 +79,18 @@ fn step(k: &mut Kernel, t: Id) -> Result<Step, String> {
             head: k.push(Lam(name, inside.head)),
             contextual: true,
             projected: inside.projected,
+            subjects: inside.subjects,
         });
     }
     k.observed_case = None;
     let head = k.whnf(t)?;
     let (redex, result) = k.observed_case.take().ok_or("no demanded case")?;
     let operator = spine(k, redex).0;
+    let mut subjects = 0;
+    let immediate = plug(k, t, redex, result, &mut subjects)?;
     Ok(Step {
-        immediate: plug(k, t, redex, result)?,
+        immediate,
+        subjects,
         head,
         contextual: t != redex,
         projected: k
@@ -108,11 +134,7 @@ fn probe(
     let mut k = Kernel::new(BUDGET);
     let mut parser = Parser::new(signature)?;
     parser.run(&mut k, false)?;
-    let mut reader = evidence::Reader::new(
-        before.strip_prefix(evidence::HEADER).unwrap(),
-        &Scope::default(),
-    );
-    let (ty, original) = reader.judgment(&mut k)?;
+    let (ty, original) = judgment(&mut k, &before)?;
     k.check_closed(original, ty, true)?;
     let step = step(&mut k, original)?;
     let raw = step.immediate;
@@ -128,9 +150,9 @@ fn probe(
         _ => "root\n".to_owned(),
     };
     // Where the result can be annotated, Rust checks it above. The
-    // projected comparison in Lean takes only the original opening.
-    let output = if step.projected {
-        "projected\n"
+    // demand comparison in Lean takes only the original opening.
+    let output = if step.subjects > 0 || step.projected {
+        "demand\n"
     } else {
         &output_rows
     };
@@ -146,6 +168,22 @@ fn probe(
                 assert_eq!(claim.replay(&after)?, 1);
                 let term = parser.witness(&mut k, "use", ty, &format!("use = {body}."))?;
                 let candidate = graph(&mut k, ty, term)?;
+                assert_eq!(claim.replay(&candidate)?, 1);
+                candidate
+            }
+            Alternative::Sibling => {
+                // Here the subject and handler are the very same DAG
+                // node. Alter only the undemanded occurrence instead.
+                let (App(f, h), App(g, retained)) = (k.node(original), k.node(raw)) else {
+                    return Err("expected handler applications".into());
+                };
+                let (App(_, s), App(_, value)) = (k.node(f), k.node(g)) else {
+                    return Err("expected subject applications".into());
+                };
+                assert_eq!(s, h);
+                assert_eq!(retained, h);
+                let wrong = k.push(App(f, value));
+                let candidate = graph(&mut k, ty, wrong)?;
                 assert_eq!(claim.replay(&candidate)?, 1);
                 candidate
             }
@@ -189,6 +227,36 @@ fn probe(
     Ok(())
 }
 
+// A neutral subject blocks its handler. A missing handler leaves even
+// a reducible subject untouched. Each term itself has a checked graph.
+fn blocked_subjects(input: &mut String, token: &str) -> Result<(), String> {
+    let signature = format!("{token} h : token & token. g : nat & nat. opaque : token.");
+    let modules = Modules::default();
+    let mut k = Kernel::new(BUDGET);
+    Parser::new(&signature)?.run(&mut k, false)?;
+    for (target, term) in [
+        (
+            "(nat & nat) -o nat",
+            "token_case {nat} (token_case {token} here h)",
+        ),
+        (
+            "nat",
+            "token_case {nat} opaque <token_case {nat} here g, 0>",
+        ),
+    ] {
+        let source = format!("{signature} %synth use : {target}.");
+        let mut claim = modules.statement(&source, BUDGET)?;
+        let before = claim.compile_proof(&format!("use = {term}."))?;
+        let rows = events::run(&modules, &source, &before, None, BUDGET)?;
+        let (_, value) = judgment(&mut k, &before)?;
+        k.observed_case = None;
+        assert_eq!(k.whnf(value)?, value);
+        assert!(k.observed_case.is_none());
+        write!(input, "{source}\n\n{before}\n{rows}\nblocked\n\n").unwrap();
+    }
+    Ok(())
+}
+
 // Conversion may compute through an erased subject or a nested induction
 // in an index. The projected event language permits neither operation.
 fn check_induction_boundary(token: &str) -> Result<(), String> {
@@ -208,11 +276,7 @@ fn check_induction_boundary(token: &str) -> Result<(), String> {
     ] {
         let before = claim.compile_proof(&format!("use = {term}."))?;
         assert_eq!(claim.replay(&before)?, 1);
-        let (_, value) = evidence::Reader::new(
-            before.strip_prefix(evidence::HEADER).unwrap(),
-            &Scope::default(),
-        )
-        .judgment(&mut k)?;
+        let (_, value) = judgment(&mut k, &before)?;
         assert_eq!(step(&mut k, value)?.head, z);
         assert!(events::run(&modules, &source, &before, None, BUDGET).is_err());
     }
@@ -509,6 +573,55 @@ fn case_steps() -> Result<(), String> {
         &format!("m n a x y => {fold} {{add a 2}} {{add n m}} (fork n m x (add a 2) y) {algebra}"),
         &rhs("mul (add a 2) m"),
         &[Normal, ChildIndex(&rhs("mul (add a (add 1 1)) m"))],
+    )?;
+    blocked_subjects(&mut input, token)?;
+    // The inner case is demanded although its result remains neutral.
+    // Keep the outer motive, handlers, and closing lambda exactly intact.
+    for (outer, inner) in [
+        ("token_case {nat}", "token_caseDep (b => token)"),
+        ("token_ind (b => nat)", "token_case {token}"),
+    ] {
+        probe(
+            &mut input,
+            &format!("{token} g : nat & nat."),
+            "(token & token) -o nat",
+            &format!("h => {outer} ({inner} here h) g"),
+            &format!("h => {outer} (fst h) g"),
+            &[Witness(&format!("h => {outer} (snd h) g")), Unchanged],
+        )?;
+    }
+    // Two subjects under a lambda, with different operators on each
+    // layer. Conversion equates the middle indices, but a raw step must
+    // preserve the unreduced spelling outside the inner case.
+    let outer = |index: &str, value: &str| {
+        format!(
+            "n h => token_ind (b => nat)
+              (parcel_caseDep (i b => token) {{{index}}} ({value}) ack) g"
+        )
+    };
+    let index = "add n (add 1 1)";
+    probe(
+        &mut input,
+        &format!(
+            "{token}
+            %data parcel : nat -> type where send : pi (0 i : nat). parcel i. %end.
+            ack : pi (0 i : nat). token. g : nat & nat."
+        ),
+        "pi (0 n : nat). (parcel (add n 2) & parcel (add n 2)) -o nat",
+        &outer(index, "token_case {parcel (add n 2)} here h"),
+        &outer(index, "fst h"),
+        &[Witness(&outer("add n 2", "fst h"))],
+    )?;
+    // Sharing does not transfer demand from subject to handler. A wrong
+    // occurrence and a double update both retain the original type.
+    let shared = "(stamp_ind (b => stamp) press ink)";
+    probe(
+        &mut input,
+        "%data stamp : type where press : stamp. %end. ink : stamp.",
+        "stamp",
+        &format!("stamp_case {{stamp}} {shared} {shared}"),
+        &format!("stamp_case {{stamp}} ink {shared}"),
+        &[Sibling, Witness("stamp_case {stamp} ink ink")],
     )?;
     let mut child = Command::new("lake")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/formal"))

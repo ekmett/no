@@ -487,6 +487,36 @@ private theorem body {d e rhs k target fuel}
   rw [eq,route]
   exact ⟨z,fromGraph,good,runs⟩
 
+-- A Core type argument can be an explicit variable or a type-only
+-- node. Neither can contain the object key of a case in its expansion.
+private theorem argument_free {cs n i t a slot}
+    (read : (g.statement s).argument cs i = some a) (exp : g.expand n i = some t) :
+    Eliminators.Ref.global (objectKey slot) ∉ Eliminators.refs 0 t := by
+  cases n with
+  | zero => contradiction
+  | succ n =>
+    rw [Graph.expand] at exp
+    cases src : g.code i with
+    | some node =>
+      cases node <;> simp [CheckEvents.Statement.argument,Graph.statement,src] at read
+      rw [src] at exp
+      cases exp
+      simp [Eliminators.refs]
+    | none =>
+      rw [src] at exp
+      cases ix : g.index i with
+      | some x =>
+        rw [ix] at exp
+        cases exp
+        exact ix_not_object x slot 0
+      | none =>
+        rw [ix] at exp
+        obtain ⟨f,_,rfl⟩ := Option.map_eq_some_iff.mp exp
+        exact f.not_object slot 0
+
+private theorem graded {x y} (same : run x = run y) (q) : run (arg q x) = run (arg q y) := by
+  cases q <;> funext budget <;> simp [arg,run,same]
+
 -- An enclosing elimination keeps its operands and their original
 -- evidence. Only its demanded child gets the new derivation.
 private theorem through {d e k target fuel t u fs}
@@ -519,6 +549,18 @@ private theorem through {d e k target fuel t u fs}
           simp [check] at checked
           obtain ⟨out,rep,ok,same⟩ := ih sf checked.2 sub
           exact ⟨_,.inst rep operand sa,Bool.and_eq_true_iff.mpr ⟨decide_eq_true checked.1,ok⟩,same⟩
+      | subject fn =>
+        obtain ⟨j,code,function⟩ := src
+        cases source <;> simp [Graph.statement,code] at *
+        case app sf sx eq =>
+          obtain ⟨rfl,rfl⟩ := eq
+          simp [check] at checked
+          obtain ⟨out,rep,ok,same⟩ := ih sx checked.2 sub
+          refine ⟨_,.app (.source function sf) rep,Bool.and_eq_true_iff.mpr ⟨checked.1,ok⟩,?_⟩
+          funext r; simp [flow,run,graded same]
+        case inst _ sa eq =>
+          obtain ⟨rfl,rfl⟩ := eq
+          exact (argument_free (s:=s) sa sub (Demand.occurs done fs 0)).elim
       | proj side =>
         simp only [Demand.Source] at src
         cases source <;> simp [Graph.statement,src] at *

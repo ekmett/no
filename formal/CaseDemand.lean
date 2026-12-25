@@ -9,6 +9,7 @@ open Explicit (Raw)
 
 inductive Demand where
   | arg (x : Raw)
+  | subject (fn : Raw)
   | proj (left : Bool)
   | cases (l r : Raw)
 
@@ -16,6 +17,7 @@ namespace Demand
 
 def fill : Demand → Raw → Raw
   | .arg x,t => .app t x
+  | .subject fn,t => .app fn t
   | .proj side,t => .proj side t
   | .cases l r,t => .cases t l r
 
@@ -39,11 +41,23 @@ theorem path_plug (t : Raw) (acc : List Demand) :
   | cases t l r ih => simpa [path,plug,fill] using ih (.cases l r::acc)
   | _ => rfl
 
-theorem path_context (fs : List Demand) (t : Raw) (acc : List Demand) :
+-- These are the frames followed before consulting the head. Only
+-- the saturation check can introduce a subject position.
+def outer : Demand → Bool
+  | .subject _ => false
+  | _ => true
+
+theorem path_outer (t : Raw) (acc : List Demand) :
+    (path t acc).2.all outer = acc.all outer := by
+  induction t generalizing acc <;> simp_all [path,outer]
+
+theorem path_context {fs : List Demand} (ok : fs.all outer) (t : Raw) (acc : List Demand) :
     path (plug fs t) acc = path t (fs.reverse ++ acc) := by
   induction fs generalizing acc with
   | nil => rfl
-  | cons f fs ih => cases f <;> simp [plug_cons,fill,path,ih]
+  | cons f fs ih =>
+    simp only [List.all_cons,Bool.and_eq_true] at ok
+    cases f <;> simp [plug_cons,fill,path,ih ok.2] <;> exact absurd ok.1 (by simp [outer])
 
 theorem path_apps (op : Raw) (xs : List Raw) (acc : List Demand) :
     path (apps op xs) acc = path op (xs.map arg ++ acc) := by
@@ -64,6 +78,7 @@ private theorem map_forward {env x y} (step : Forward env x y) (fs : List Demand
   | cons f _ ih =>
     cases f with
     | arg => exact .app ih .refl
+    | subject => exact .app .refl ih
     | proj => exact .proj ih
     | cases => exact .cases ih .refl .refl
 
@@ -89,6 +104,7 @@ theorem occurs {d : DataBlock} {x y} (done : d.fire x = some y) (fs : List Deman
 -- The immediate graph operands stay in place. Only the child selected
 -- for head reduction may be replaced.
 def Source (g : Graph) (n k i : Nat) : Demand → Prop
+  | .subject fn => ∃ j, g.code k = some (.app j i) ∧ g.expand n j = some fn
   | .arg x => ∃ j, g.code k = some (.app i j) ∧ g.expand n j = some x
   | .proj left => g.code k = some (.proj left i)
   | .cases l r => ∃ j k', g.code k = some (.cases i j k') ∧
@@ -126,9 +142,13 @@ def atArity (n : Nat) (fire : Raw → Option Raw) (spine : Raw × List Demand) :
   return plug (fs.drop n).reverse (← fire redex)
 
 theorem atArity_some {n fire t u} (done : atArity n fire (path t []) = some u) :
-    ∃ fs lhs rhs, t = plug fs lhs ∧ u = plug fs rhs ∧ fire lhs = some rhs := by
+    ∃ fs lhs rhs, fs.all outer ∧ t = plug fs lhs ∧ u = plug fs rhs ∧ fire lhs = some rhs := by
   obtain ⟨rhs,step,out⟩ := Option.bind_eq_some_iff.mp done
-  refine ⟨_,_,rhs,?_,(Option.some.inj out).symm,step⟩
+  refine ⟨_,_,rhs,?_,?_,(Option.some.inj out).symm,step⟩
+  · rw [List.all_reverse]
+    have valid : (path t []).2.all outer := path_outer t []
+    exact List.all_eq_true.mpr fun x hit =>
+      List.all_eq_true.mp valid x (List.mem_of_mem_drop hit)
   have back := path_plug t []
   simp [plug] at back ⊢
   rw [← List.foldl_append,List.take_append_drop,back]
@@ -141,7 +161,7 @@ def Header.demandCase (s : Header) (t : Raw) : Option Raw := do
   Demand.atArity (d.params.length+3) d.fire path
 
 private theorem Header.demanded {s : Header} {t u} (done : s.demandCase t = some u) :
-    ∃ d ∈ s.data, ∃ fs lhs rhs, t = Demand.plug fs lhs ∧ u = Demand.plug fs rhs ∧
+    ∃ d ∈ s.data, ∃ fs lhs rhs, fs.all Demand.outer ∧ t = Demand.plug fs lhs ∧ u = Demand.plug fs rhs ∧
       d.fire lhs = some rhs := by
   simp [Header.demandCase,Header.findCase,Option.bind_eq_some_iff] at done
   obtain ⟨d,hit,step⟩ := done
@@ -152,16 +172,16 @@ private theorem Header.demanded {s : Header} {t u} (done : s.demandCase t = some
 -- constructor indices, and declaration order recovers the same block.
 theorem Header.demanded_iff {s : Header} {t u} :
     s.demandCase t = some u ↔
-      ∃ d ∈ s.data, ∃ fs lhs rhs, t = Demand.plug fs lhs ∧ u = Demand.plug fs rhs ∧
+      ∃ d ∈ s.data, ∃ fs lhs rhs, fs.all Demand.outer ∧ t = Demand.plug fs lhs ∧ u = Demand.plug fs rhs ∧
         d.fire lhs = some rhs := by
   refine ⟨Header.demanded,?_⟩
-  rintro ⟨d,mem,fs,lhs,rhs,rfl,rfl,done⟩
+  rintro ⟨d,mem,fs,lhs,rhs,outer,rfl,rfl,done⟩
   have full : ∃ xs, lhs = apps (.atom (objectKey d.caseSlot)) xs ∧
       (xs.map Demand.arg).length = d.params.length + 3 := by
     obtain ⟨_,_,_,_,_,_,_,_,_,shape,count,_⟩ := checked_conversion d.valid_products done
     exact ⟨_,shape,by simp [count,d.indexCount]⟩
   obtain ⟨xs,rfl,len⟩ := full
-  simp [Header.demandCase,Demand.atArity,Demand.path_context,Demand.path_apps,List.append_nil,
+  simp [Header.demandCase,Demand.atArity,Demand.path_context outer,Demand.path_apps,List.append_nil,
     Demand.path,Header.findCase_eq mem,List.take_left' len,
     List.drop_left' len,List.reverse_reverse,Demand.plug_args,done]
 

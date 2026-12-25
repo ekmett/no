@@ -726,9 +726,25 @@ also checks a second link. The tests include a projected inline handler
 whose immediate output cannot be annotated independently and a motive
 replacement that agrees at the chosen index but changes the operand.
 
-[ProjectedStep.lean](ProjectedStep.lean) follows the demanded occurrence
-of a dependent case or induction in the same contexts. It checks the exact slot
-of the generated operator and the constructor of its family.
+[Scrutinee.lean](Scrutinee.lean) follows the graph addresses and raw
+syntax together. An ordinary case, dependent case or induction must
+have a motive, every declared parameter, a subject and handlers before
+the checker enters its subject. Each descent reaches a proper subterm.
+`Demand.Route` records the registered slots, the complete argument
+prefixes and the failed outer contractions. An opaque subject blocks
+the elimination. It cannot transfer demand to a handler. If a shared
+node occurs in both places, only the subject occurrence changes.
+
+[GraphOperand.lean](GraphOperand.lean) proves that an object operator
+cannot be hidden in a checked type, motive or index. This includes
+applications that can also denote a local family at a different use.
+The proof can therefore rebuild the enclosing application using the
+checked function and the newly typed subject. This covers an exposed
+case along the demand path. It does not perform beta steps, unfolding
+or other reductions to expose one.
+
+[ProjectedStep.lean](ProjectedStep.lean) checks the exact slot of a
+dependent case or induction and the constructor of its family.
 [ProjectedOpen.lean](ProjectedOpen.lean) adds that declaration to the
 ordinary registry at its fresh slot and proves that every earlier
 rule survives. A successful input link now supplies both a directed
@@ -2345,7 +2361,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.linked_case_reduct and witnessed_case_reduct](CaseReduct.lean) | The immediate method application checks at the original goal with the same linear residual. | [Typed mixed arguments](CaseSpine.lean) |
 | [No.EventText.Header.demanded_iff](CaseDemand.lean) | The syntactic head path identifies exactly the exposed cases beneath applications, projections and sum eliminations. | [Observed demand](../tests/bench/method.rs) |
 | [No.EventText.linked_under](CaseOpen.lean) and [witnessed_under](CaseReduct.lean) | The input check derives typing and equal resource runs through the enclosing eliminations and lambda prefix. | [Actual Rust method selection](../tests/bench/method.rs) |
-| [No.EventText.linked_projected and observed_projected](ProjectedOpen.lean) | Dependent case and induction select the registered method and preserve typing and resource use at the immediate result. Each recursive call gets the same algebra at its own child indices. | [Case and induction comparisons](../tests/bench/method.rs) |
+| [No.EventText.linked_demand and observed_demand](ProjectedOpen.lean) | The first demanded case or induction, including one inside a saturated subject, preserves typing and resource use at the immediate result. Each recursive call gets the same algebra at its own child indices. | [Case and induction comparisons](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |

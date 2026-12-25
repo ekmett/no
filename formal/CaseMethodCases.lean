@@ -43,14 +43,14 @@ example {source dag rows actual other}
   exact EventText.observed_under link seen
 
 example {source dag rows actual other}
-    (ok : compareMethod EventText.observesProjected source dag rows actual other = some ()) :
+    (ok : compareMethod EventText.observesDemand source dag rows actual other = some ()) :
     ∃ h g j r p rhs, EventText.header source = some h ∧ EventText.readGraph h dag = some g ∧
       EventProof.interpret h dag = some j ∧ j.valid ∧ EventText.readGraph h actual = some r ∧
-      r.expand 256 r.root = some rhs ∧ EventText.ProjectedUnder h g p rhs ∧
+      r.expand 256 r.root = some rhs ∧ EventText.Demanded h g p rhs ∧
       EventText.TypedReduct g j rhs := by
   simp [compareMethod,checkRows,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨⟨_,_,_,_,link⟩,seen,_⟩ := ok
-  exact EventText.observed_projected link seen
+  exact EventText.observed_demand link seen
 
 private def compareUnder (source dag rows actual other output : String) : Option Unit := do
   compareMethod EventText.observesUnder source dag rows actual other
@@ -67,12 +67,21 @@ example {source dag rows actual other output}
   obtain ⟨⟨⟨_,_,_,_,link⟩,seen,_⟩,_,_,_,_,checked⟩ := ok
   exact EventText.compared_under link seen checked
 
-def main : IO Unit := do
-  let batches := (← (← IO.getStdin).readToEnd).trim.splitOn "\n\n"
-  unless batches.length % 6 = 0 do throw (IO.userError "incomplete case comparison")
-  for i in [:batches.length / 6] do
-    let src :: dag :: rows :: actual :: other :: output :: _ := batches.drop (6*i)
-      | throw (IO.userError "missing case")
+-- A valid input graph may be neutral or lack its final handler.
+-- Keep these controls in the same batch as the positive reductions.
+private def blocked (src dag rows : String) : Option Unit := do
+  checkRows src dag rows
+  let h ← EventText.header src
+  let g ← EventText.readGraph h dag
+  guard (g.demandStep h).isNone
+
+private def compare : List String → Nat → Nat → IO Unit
+  | [],i,n => IO.println s!"Checked {i} case comparisons and {n} blocked calls"
+  | src :: dag :: rows :: "blocked" :: tail,i,n => do
+    if (blocked src (dag ++ "\n") (rows ++ "\n")).isNone then
+      throw (IO.userError s!"expected no case step in control {n}")
+    compare tail i (n+1)
+  | src :: dag :: rows :: actual :: other :: output :: tail,i,n => do
     let dag := dag ++ "\n"
     let rows := rows ++ "\n"
     let actual := actual ++ "\n"
@@ -81,9 +90,13 @@ def main : IO Unit := do
         compareMethod EventText.observes src dag rows actual other
       else if output = "under" then
         compareMethod EventText.observesUnder src dag rows actual other
-      else if output = "projected" then
-        compareMethod EventText.observesProjected src dag rows actual other
+      else if output = "demand" then
+        compareMethod EventText.observesDemand src dag rows actual other
       else compareUnder src dag rows actual other (output ++ "\n")
     if comparison.isNone then
       throw (IO.userError s!"case reduction disagreed in batch {i}")
-  IO.println s!"Checked {batches.length / 6} case outputs and alternatives"
+    compare tail (i+1) n
+  | _,_,_ => throw (IO.userError "incomplete case comparison")
+
+def main : IO Unit := do
+  compare ((← (← IO.getStdin).readToEnd).trim.splitOn "\n\n") 0 0

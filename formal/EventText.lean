@@ -821,8 +821,16 @@ def nodeChildren : Node → List Nat
   | .app i j | .pair i j => [i,j]
   | .cases i j k => [i,j,k]
 
+-- A shared application is an actual motive prefix followed by an
+-- index. Keep these views of its children when extending the DAG.
+@[simp] private def Shared (cells : Array Cell) : Decl → Prop
+  | .ambiguous (.app i j) _ _ =>
+    (∃ a f, atCell cells i = some a ∧ a.form = some f ∧ f.supported) ∧
+    (∃ b x, atCell cells j = some b ∧ b.index = some x)
+  | _ => True
+
 private def Descends (cells : Array Cell) (c : Cell) : Prop :=
-  0 < c.depth ∧ ∀ n, c.code = some n → ∀ i ∈ nodeChildren n,
+  0 < c.depth ∧ Shared cells c.decl ∧ ∀ n, c.code = some n → ∀ i ∈ nodeChildren n,
     ∃ a, atCell cells i = some a ∧ a.depth < c.depth
 
 private theorem read_ref {cells : Array Cell} {x : String} {p : Nat × Cell}
@@ -834,25 +842,43 @@ private theorem read_ref {cells : Array Cell} {x : String} {p : Nat × Cell}
   obtain rfl := Option.some.inj eq
   simpa [atCell,guard] using hit
 
-private theorem apply_code {a b i j d refs size depth n}
-    (ok : apply a b i j = some d)
-    (hit : (Cell.mk d refs size depth).code = some n) : n = .app i j := by
+private theorem shared_app {cells a b i j f}
+    (left : atCell cells i = some a) (right : atCell cells j = some b)
+    (ok : motiveApp a.decl b.index = some f) :
+    Shared cells (.ambiguous (.app i j) f ⟨i,j,rfl⟩) := by
+  unfold motiveApp at ok
+  split at ok <;> try contradiction
+  all_goals
+    rename_i head arg
+    refine ⟨?_,⟨b,_,right,arg⟩⟩
+    cases a
+    simp at head
+    subst_vars
+    exact ⟨_,_,left,rfl,rfl⟩
+
+private theorem apply_code {cells a b i j d}
+    (left : atCell cells i = some a) (right : atCell cells j = some b)
+    (ok : apply a b i j = some d) :
+    Shared cells d ∧ ∀ {refs size depth n},
+      (Cell.mk d refs size depth).code = some n → n = .app i j := by
   dsimp only [apply] at ok
   split at ok <;> try contradiction
   · split at ok <;> obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp ok <;>
-      split at h <;> obtain rfl := Option.some.inj h <;> contradiction
+      split at h <;> obtain rfl := Option.some.inj h <;> simp [Cell.code]
   · split at ok <;> try contradiction
     obtain rfl := Option.some.inj ok
-    exact (Option.some.inj hit).symm
+    simp [Cell.code]
   · obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp ok
     obtain rfl := Option.some.inj h
-    contradiction
+    simp [Cell.code]
   · obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp ok
     obtain rfl := Option.some.inj h
-    contradiction
+    simp [Cell.code]
   all_goals
     obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp ok
-    split at h <;> obtain rfl := Option.some.inj h <;> exact (Option.some.inj hit).symm
+    split at h <;> obtain rfl := Option.some.inj h
+    · exact ⟨shared_app left right (by assumption),fun hit => (Option.some.inj hit).symm⟩
+    · simp [Cell.code]
 
 private def ValidFor (s : Header) (c : Cell) :=
   ∀ p, c.decl = .projected p → p.owner ∈ s.data ∧
@@ -932,15 +958,16 @@ private theorem cell_descends {s m cells line c} (ok : cell s m cells line = som
         simp [Descends,ValidFor,Cell.code]
     · obtain ⟨d,hd,eq⟩ := Option.bind_eq_some_iff.mp ok
       obtain rfl := Option.some.inj eq
-      refine ⟨⟨Nat.zero_lt_succ _,?_⟩,?_⟩
+      obtain ⟨shared,code⟩ := apply_code (read_ref ha) (read_ref hb) hd
+      refine ⟨⟨Nat.zero_lt_succ _,shared,?_⟩,?_⟩
       · intro n hit
-        obtain rfl := apply_code hd hit
+        obtain rfl := code hit
         simp [nodeChildren,read_ref ha,read_ref hb]
         omega
       · intro p bad
         change d = .projected p at bad
         subst d
-        have impossible := apply_code (refs:=[]) (size:=0) (depth:=0) (n:=.global p.slot) hd rfl
+        have impossible := code (refs:=[]) (size:=0) (depth:=0) (n:=.global p.slot) rfl
         contradiction
     · obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
       obtain rfl := Option.some.inj ok
@@ -966,6 +993,22 @@ private theorem cell_descends {s m cells line c} (ok : cell s m cells line = som
 private def Ranked (s : Header) (cells : Array Cell) : Prop :=
   ∀ c ∈ cells, Descends cells c ∧ c.depth ≤ 256 ∧ ValidFor s c
 
+private theorem atCell_push {cells i b} (hit : atCell cells i = some b) (c : Cell) :
+    atCell (cells.push c) i = some b := by
+  cases i with
+  | zero => contradiction
+  | succ i =>
+    have atI : cells[i]? = some b := by simpa [atCell,guard] using hit
+    have inside := (Array.getElem?_eq_some_iff.mp atI).choose
+    simp [atCell,guard,Array.getElem?_push,Nat.ne_of_lt inside,atI]
+
+private theorem Shared.push {cells decl} (ok : Shared cells decl) (c : Cell) :
+    Shared (cells.push c) decl := by
+  unfold Shared at ok ⊢
+  split <;> try trivial
+  obtain ⟨⟨a,f,left,ty,sup⟩,b,x,right,ix⟩ := ok
+  exact ⟨⟨a,f,atCell_push left c,ty,sup⟩,b,x,atCell_push right c,ix⟩
+
 private theorem Ranked.push {s : Header} {cells : Array Cell} (all : Ranked s cells) {c}
     (smaller : Descends cells c ∧ ValidFor s c) (bound : c.depth ≤ 256) : Ranked s (cells.push c) := by
   intro a ha
@@ -973,16 +1016,10 @@ private theorem Ranked.push {s : Header} {cells : Array Cell} (all : Ranked s ce
     rcases Array.mem_push.mp ha with prior | rfl
     · exact all a prior
     · exact ⟨smaller.1,bound,smaller.2⟩
-  refine ⟨⟨old.1.1,?_⟩,old.2⟩
+  refine ⟨⟨old.1.1,old.1.2.1.push c,?_⟩,old.2⟩
   intro n hit i child
-  obtain ⟨b,found,lt⟩ := old.1.2 n hit i child
-  refine ⟨b,?_,lt⟩
-  cases i with
-  | zero => contradiction
-  | succ i =>
-    have atI : cells[i]? = some b := by simpa [atCell,guard] using found
-    have inside := (Array.getElem?_eq_some_iff.mp atI).choose
-    simp [atCell,guard,Array.getElem?_push,Nat.ne_of_lt inside,atI]
+  obtain ⟨b,found,lt⟩ := old.1.2.2 n hit i child
+  exact ⟨b,atCell_push found c,lt⟩
 
 private theorem loop_invariant {α β : Type} {P : β → Prop}
     {xs : List α} {start out : β} {step : α → β → Option (ForInStep β)}
@@ -1060,7 +1097,7 @@ theorem graph_depth {h dag g} (ok : readGraph h dag = some g) :
       simpa [d,found] using And.intro pos bound
   · intro i n hit j child
     obtain ⟨c,found,code⟩ := Option.bind_eq_some_iff.mp hit
-    obtain ⟨a,earlier,lt⟩ := (ready found).1.2 n code j child
+    obtain ⟨a,earlier,lt⟩ := (ready found).1.2.2 n code j child
     simpa [d,found,earlier] using lt
 
 #print axioms graph_depth
@@ -1167,6 +1204,28 @@ theorem index_code {h dag g k x n} (ok : readGraph h dag = some g)
   case code t =>
     cases t <;> try contradiction
     exact ⟨_,(Option.some.inj code).symm⟩
+
+-- An application shared between type and code remains a type prefix
+-- on the left, with a natural index on the right.
+theorem type_code {h dag g k f n} (ok : readGraph h dag = some g)
+    (ty : g.typeForm k = some f) (hit : g.code k = some n) :
+    (∃ j, n = .var j) ∨
+      ∃ i j t x, n = .app i j ∧ g.typeForm i = some t ∧ g.index j = some x := by
+  obtain ⟨⟨cells,t,indexed⟩,parsed,rfl⟩ := Option.map_eq_some_iff.mp ok
+  obtain ⟨c,found,code⟩ := Option.bind_eq_some_iff.mp hit
+  obtain ⟨_,_,lookup⟩ := Option.bind_eq_some_iff.mp found
+  have shared := ((cells_ranked parsed).1 c (Array.mem_of_getElem? lookup)).1.2.1
+  simp only [project,found] at ty
+  obtain ⟨decl,refs,size,depth⟩ := c
+  cases decl <;> try contradiction
+  case code node =>
+    cases node <;> try contradiction
+    exact Or.inl ⟨_,(Option.some.inj code).symm⟩
+  case ambiguous node candidate app =>
+    obtain ⟨i,j,rfl⟩ := app
+    obtain ⟨⟨a,f,left,form,supported⟩,b,x,right,ix⟩ := shared
+    exact Or.inr ⟨i,j,f,x,(Option.some.inj code).symm,
+      by simp [project,left,form,supported,guard],by simp [project,right,ix]⟩
 
 theorem literal_code {h dag g k n} (ok : readGraph h dag = some g)
     (hit : g.index k = some (.lit n)) : g.code k = none := by
@@ -1502,6 +1561,7 @@ theorem events_recorded {text rs} (ok : events text = some rs) :
 #print axioms events_recorded
 #print axioms read_global_iff
 #print axioms index_code
+#print axioms type_code
 #print axioms core_slot
 #print axioms index_var
 #print axioms index_lit

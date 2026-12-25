@@ -233,6 +233,12 @@ impl Kernel {
         })
     }
 
+    // Exactly the motive and declared indices precede a demanded subject.
+    fn eliminator_prefix(&self, prefix: Id) -> Option<(Id, Vec<Id>)> {
+        let (head, params) = spine(self, prefix);
+        (self.eliminators.get(&head) == Some(&params.len())).then_some((head, params))
+    }
+
     pub(super) fn data_step(&mut self, g: Id, handlers: Id) -> Result<Option<Id>, String> {
         if self.eliminators.is_empty() {
             return Ok(None);
@@ -240,10 +246,9 @@ impl Kernel {
         let App(prefix, s) = self.node(g) else {
             return Ok(None);
         };
-        let (head, params) = spine(self, prefix);
-        if self.eliminators.get(&head) != Some(&params.len()) {
+        let Some((head, params)) = self.eliminator_prefix(prefix) else {
             return Ok(None);
-        }
+        };
         let value = self.whnf(s)?;
         let (c, args) = spine(self, value);
         let Some(method) = self.case_method(head, c, args.len()) else {

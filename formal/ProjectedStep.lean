@@ -59,43 +59,6 @@ theorem Graph.projected_at_node {h dag g j p fuel k lhs rhs}
     rw [refs_apps]
     exact List.mem_append_left _ (by simp [refs])
 
--- Follow exactly the graph edges that can expose an operator. A
--- lambda is transparent only in the initial abstraction prefix.
-def Graph.demandHead (g : Graph) : Nat → Nat → Bool → Option (Nat × Nat)
-  | 0,_,_ => none
-  | n+1,k,outer =>
-    match g.code k with
-    | some (.global slot) => some (k,slot)
-    | some (.lam b) => if outer then g.demandHead n b true else none
-    | some (.app f _) | some (.proj _ f) | some (.cases f _ _) => g.demandHead n f false
-    | _ => none
-
-def Graph.projectedStep (g : Graph) : Option Raw := do
-  let (j,slot) ← g.demandHead 256 g.root true
-  let p ← g.projection j
-  guard (p.slot = slot ∧ p.mode ∈ indexedModes)
-  let lhs ← g.expand 256 g.root
-  let reduce := fun t => Demand.atArity (p.owner.params.length+3) p.fire (Demand.path t [])
-  underLams reduce lhs
-
-theorem Graph.projectedStep_some {g : Graph} {rhs} (ok : g.projectedStep = some rhs) :
-    ∃ j, ∃ p : Projection, ∃ n fs t u, g.demandHead 256 g.root true = some (j,p.slot) ∧
-      g.projection j = some p ∧ p.mode ∈ indexedModes ∧
-      g.expand 256 g.root = some (closeLams n (Demand.plug fs t)) ∧
-      rhs = closeLams n (Demand.plug fs u) ∧ p.fire t = some u := by
-  simp [projectedStep,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨j,_,head,p,hit,⟨rfl,mode⟩,_,exp,found⟩ := ok
-  obtain ⟨n,_,_,rfl,rfl,done⟩ := underLams_some found
-  obtain ⟨fs,t,u,rfl,rfl,reduced⟩ := Demand.atArity_some done
-  exact ⟨j,p,n,fs,t,u,head,hit,mode,exp,rfl,reduced⟩
-
-theorem Graph.projectedStep_wrong_slot {g : Graph} {j slot p}
-    (head : g.demandHead 256 g.root true = some (j,slot))
-    (hit : g.projection j = some p) (wrong : p.slot ≠ slot) : g.projectedStep = none := by
-  simp [projectedStep,head,hit,guard,wrong]
-
 #print axioms Demand.projected_occurs
 #print axioms Graph.projected_at_node
-#print axioms Graph.projectedStep_some
-#print axioms Graph.projectedStep_wrong_slot
 end No.EventText

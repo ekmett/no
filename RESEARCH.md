@@ -196,6 +196,9 @@ typing and resource preservation for the immediate method application.
 The result can depend on the enclosing indices and motives.
 [Elimination contexts](formal/CaseDemand.lean) track applications,
 projections and sum scrutinees that demand the exposed case.
+A [saturated elimination](formal/Scrutinee.lean) can demand a case
+inside its own subject. The checker follows that occurrence, even
+when the same graph node also occurs in an untouched handler.
 The [event reader](formal/CaseMotive.lean) checks dependent cases
 and induction for any number of natural indices, including zero, when
 the motive ignores the erased subject.
@@ -204,9 +207,9 @@ typing and the linear residual at the first demanded method application,
 including under lambdas. The [recursive calls](formal/RecursiveCall.lean)
 reuse the same algebra at the indices of their respective children.
 [Replaying the induction step](formal/InductionReplay.lean) charges
-each hypothesis at its child's original grade. Extend evaluation through cases
-revealed by the subject, support subject-dependent motives and mixed
-type and natural telescopes, and prove evaluator refinement.
+each hypothesis at its child's original grade. Extend this account
+through intervening beta steps and unfolding, support subject-dependent
+motives and mixed type and natural telescopes, and prove evaluator refinement.
 
 The [direct occurrence check](formal/IndexPositive.lean)
 implies monotonicity in the [proposition-valued model](formal/FamilyModel.lean).

@@ -1,3 +1,4 @@
+import GraphOperand
 import CaseReplay
 import CoreReduct
 
@@ -7,6 +8,20 @@ open Explicit (Raw)
 
 variable {g : Graph} {Γ : Context} {h : Header} {dag : String} {k n : Nat}
   {r : Ty}
+
+-- The function has already been checked. Retain its charge and
+-- preserve the argument's run at the grade selected by that function.
+private theorem argument {x y : Flow} (step : Simulates x y) (q : Kernel.Grade) (f : Flow) :
+    Simulates (.seq f (Quantitative.arg q x)) (.seq f (Quantitative.arg q y)) := by
+  intro b r ok
+  obtain ⟨mid,left,right⟩ := Option.bind_eq_some_iff.mp ok
+  refine Option.bind_eq_some_iff.mpr ⟨mid,left,?_⟩
+  cases q with
+  | zero => exact right
+  | one => exact step right
+  | many =>
+    simp [Quantitative.arg,run] at right ⊢
+    exact ⟨step right.1,right.2⟩
 
 attribute [local simp] Context.motives Context.types Context.indices
 
@@ -65,6 +80,29 @@ private theorem through {e fuel lhs rhs fs}
           obtain ⟨out,rep,ok,valid,same⟩ := ih sf typed.2 fit.2 sub
           exact ⟨_,.atTy rep operand sx,Bool.and_eq_true_iff.mpr ⟨typed.1,ok⟩,
             Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr fit.1,valid⟩,same⟩
+      | subject fn =>
+        obtain ⟨j,code,pre⟩ := src
+        cases source
+        case natural arg => exact (CaseFlow.no_ix graph code (by simp) arg).elim
+        case atMotive sf sx link =>
+          obtain ⟨rfl,rfl⟩ := CheckEvents.Node.app.inj (Option.some.inj (code.symm.trans link))
+          exact (expanded_motive graph sx sub hit).elim
+        all_goals simp [code] at *
+        case app sf sx eq =>
+          obtain ⟨rfl,rfl⟩ := eq
+          simp only [Context.fitsTerm,Proof.fitsIn,Bool.and_eq_true] at fit
+          simp only [Index.check,Bool.and_eq_true] at typed
+          obtain ⟨out,rep,ok,valid,same⟩ := ih sx typed.2 fit.2 sub
+          exact ⟨_,.app (.source pre sf) rep,Bool.and_eq_true_iff.mpr ⟨typed.1,ok⟩,
+            Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr fit.1,valid⟩,argument same _ _⟩
+        case atNat sf sx eq =>
+          obtain ⟨rfl,rfl⟩ := eq
+          obtain ⟨_,ix,_⟩ := Option.bind_eq_some_iff.mp sx
+          exact (expanded_index graph ix sub hit).elim
+        case atTy sf sx eq =>
+          obtain ⟨rfl,rfl⟩ := eq
+          obtain ⟨_,ty,_⟩ := Option.bind_eq_some_iff.mp sx
+          exact (expanded_type graph ty sub hit).elim
       | proj side =>
         simp only [Demand.Source] at src
         cases source
