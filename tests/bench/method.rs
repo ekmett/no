@@ -2176,6 +2176,88 @@ fn direct_definition(input: &mut Batch) -> Result<(), String> {
     writeln!(input.data, "{swapped}").unwrap();
     let reordered = format!("{header} other : {change}. turn : {change}. {methods}. {goal}");
     writeln!(input.data, "{reordered}\n").unwrap();
+    direct_chain(input, header, change, methods, goal, call)
+}
+
+// The selected method exposes turn, which exposes back. The two
+// alternatives for back take the same arguments at the same types.
+fn direct_chain(
+    input: &mut Batch,
+    header: &str,
+    change: &str,
+    methods: &str,
+    goal: &str,
+    call: &str,
+) -> Result<(), String> {
+    let modules = Modules::default();
+    let reverse = "pi (0 i : nat) (0 x y : tree i) (w z : tree 0).
+        p (add i 1) (left i x y) -o p (add i 1) (right i y x)";
+    let signature = |back: &str, turn: &str, second: &str| {
+        format!(
+            "{header}
+           dup : tree 0 -> tree 0 -> tree 0.
+           finish : {reverse}. twin : {reverse}.
+           back : {reverse}{back}. turn : {change}{turn}. {methods}{second}."
+        )
+    };
+    let opaque = signature("", "", "");
+    let source = format!("{opaque} {goal}");
+    let mut shadow = modules.statement(&source, BUDGET)?;
+    let dag = shadow.compile_proof(call)?;
+    let mut k = Kernel::new(BUDGET);
+    Parser::new(&opaque)?.run(&mut k, false)?;
+    let (ty, t) = judgment(&mut k, &dag)?;
+    let trace = trace_step(&mut k, t, Stage::Demand)?;
+    let method = graph(&mut k, ty, trace.step.method)?;
+    assert_eq!(shadow.replay(&method)?, 1);
+    input.push("direct-follow", 5, &source, &dag, &method);
+
+    let body = " = i x y => turn i x y (first i y x)";
+    let duplicate = |arg: &str| {
+        let mut t = arg.to_owned();
+        for _ in 0..7 {
+            t = format!("(dup {t} {t})");
+        }
+        t
+    };
+    let seed = duplicate("leaf");
+    let helper = format!(" = i x y h => back i y x {seed} h");
+    let mut observe = |back: &str, turn: &str, target: &str| -> Result<(), String> {
+        let full = signature(back, turn, body);
+        let real = format!("{full} {goal}");
+        let mut claim = modules.statement(&real, BUDGET)?;
+        let before = claim.compile_proof(call)?;
+        let expected = claim.compile_proof(&format!("use = i x y => {target} (first i y x)."))?;
+        for proof in [&before, &expected] {
+            assert_eq!(claim.replay(proof)?, 1);
+        }
+        let mut actual = Kernel::new(BUDGET);
+        Parser::new(&full)?.run(&mut actual, false)?;
+        let (ty, term) = judgment(&mut actual, &before)?;
+        let reached = trace_step(&mut actual, term, Stage::Demand)?;
+        assert_eq!(graph(&mut actual, ty, reached.head)?, expected);
+        writeln!(input.data, "{real}\n\n{before}\n{expected}").unwrap();
+        Ok(())
+    };
+    observe("", "", "turn i x y")?;
+    observe("", &helper, &format!("back i y x {seed}"))?;
+    observe(
+        " = i x y z h => finish i x y z h",
+        &helper,
+        &format!("finish i y x {seed}"),
+    )?;
+    observe(
+        " = i x y z h => twin i x y z h",
+        &helper,
+        &format!("twin i y x {seed}"),
+    )?;
+
+    // Each declaration alone is small and well typed. Substitution
+    // duplicates the unrestricted argument at every leaf.
+    let expansion = format!(" = i x y z h => finish i x y {} h", duplicate("z"));
+    let large = format!("{} {goal}", signature(&expansion, &helper, body));
+    modules.statement(&large, BUDGET)?;
+    writeln!(input.data, "{large}\n").unwrap();
     Ok(())
 }
 

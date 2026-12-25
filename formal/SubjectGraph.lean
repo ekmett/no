@@ -704,6 +704,45 @@ def methodBody (h : SubjectHeader) (extra : List Global) (g : Graph)
     return ⟨body,by simpa only [DefinitionAt,ok.1,ok.2.1,ok.2.2.1,ok.2.2.2.1,ok.2.2.2.2] using site⟩
   failure
 
+
+-- A continuation already knows every body by its source declaration.
+-- A reference is still a single leaf, with an additional earlier edge
+-- on the declaration. Only reachable declarations need to be present.
+abbrev Bindings := List (Global × Raw)
+
+private def linkedLine (metadata : Std.HashMap String (List String)) (table : Table)
+    (bindings : Std.HashMap String (Global × Raw)) (s : State) (text : String) : Option State := do
+  match text.splitOn " " with
+  | ["def",name,ty,node] =>
+    let (e,body) ← bindings[name]?
+    guard (table[name]? = some e.symbol)
+    let j ← number node
+    guard (s.inspect j = some (body,[]))
+    let next ← line metadata table s (String.intercalate " " ["const",name,ty])
+    let order := next.order.modify s.nodes.size fun v => {v with children := v.children ++ [j+1]}
+    return {next with order}
+  | "const" :: name :: _ =>
+    guard (!bindings.contains name)
+    line metadata table s text
+  | _ => line metadata table s text
+
+def readBound (h : SubjectHeader) (extra : List Global) (bindings : Bindings)
+    (dag : String) : Option Graph := do
+  let (rows,["bind",who,goal,term]) ← split dag | failure
+  guard (LFSyntax.constantName who ∧ rows.length ≤ 16384)
+  let table ← dictionary h extra
+  let mut byName : Std.HashMap String (Global × Raw) := ∅
+  for pair in bindings do
+    guard (!byName.contains pair.1.name)
+    byName := byName.insert pair.1.name pair
+  let s ← rows.foldlM (linkedLine h.metadata table byName) {}
+  let a ← number goal
+  let b ← number term
+  guard (postorder s.order [a+1,b+1])
+  let (target,binders) ← s.inspect a
+  let (value,tags) ← s.inspect b
+  return ⟨who,target,binders,value,tags,s.decls.reverse⟩
+
 theorem checked {h extra dag g} (hit : read h extra dag = some g) :
     Checked h extra dag g := by
   obtain ⟨g',_,rfl⟩ := Option.map_eq_some_iff.mp hit

@@ -83,6 +83,31 @@ theorem fitsFields_iff (b xs) (rest : List Raw := []) : fitsFields b xs rest ↔
   rw [pending_apps]
   simp [fitsFields,dimensions,size_exact]
 
+-- Charge the enclosing lambdas as well as every use of each argument.
+-- Dimensions count the full tree even for a heavily shared input DAG.
+def fitsClosed (binders : Nat) (body : Raw) (xs : List Raw) : Bool :=
+  let (size,depth) := extent (xs.reverse.map dimensions) 0 body
+  size + binders ≤ 32768 && depth + binders ≤ 256
+
+theorem fitsClosed_iff (n body xs) : fitsClosed n body xs ↔
+    let out := dimensions (closeLams n (instantiate xs.reverse 0 body))
+    out.1 ≤ 32768 ∧ out.2 ≤ 256 := by
+  let raw := extent (xs.reverse.map dimensions) 0 body
+  have size (k : Nat) : ∀ j,
+      extent [] j (closeLams k (instantiate xs.reverse 0 body)) = (raw.1+k,raw.2+k) := by
+    induction k with
+    | zero => intro j; exact size_exact _ _ _ _
+    | succ k ih =>
+      intro j
+      rw [closeLams,extent,ih]; rfl
+  simp only [dimensions,size]
+  simp [fitsClosed,raw,dimensions]
+
+theorem fitsClosed.fits {n body xs} (hit : fitsClosed n body xs) : fitsFields body xs := by
+  simp [fitsClosed,fitsFields,pending] at *
+  omega
+
+#print axioms fitsClosed_iff
 #print axioms fitsFields_iff
 end CoreReduct
 end No.EventText

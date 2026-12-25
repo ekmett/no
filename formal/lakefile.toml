@@ -187,6 +187,7 @@ roots = [
   "OperandAction",
   "MethodSubstitution",
   "DirectMethod",
+  "MethodContinuation",
   "CaseTrack",
   "CaseProjectedHead",
   "ProjectedStep",

@@ -1,5 +1,5 @@
 import CaseChain
-import DirectMethod
+import MethodContinuation
 
 /- Each observation shares one source, input graph, event table and
    immediate result across its nonempty list of negative candidates.
@@ -573,6 +573,44 @@ private def directApplication (src dag current : String) : Reader Unit := do
   guard (!p.opensDirect tape packed real raw wrong)
   guard (!p.opensDirect tape packed real raw altered)
 
+
+-- Each source adds one earlier definition. The one-step observation,
+-- both two-step results and the full and compact records share one
+-- opaque input. A well-typed body at another source is not a match.
+private def directFollow (src dag current : String) : Reader Unit := do
+  let some p := Replay.programWith 5 src dag current .dependent | failure
+  let some words := witness p.step.flow | failure
+  let some full := Record.prepare p.step.plan words.words | failure
+  let tape := Compare.render p.step.plan
+  let packed := Boundary.render (Boundary.pack p.step.plan full)
+  let triple : Reader (String × String × String) := do
+    return (← takeBlock,← graph,← graph)
+  let (base,initial,first) ← triple
+  let (more,a,x) ← triple
+  let (last,b,y) ← triple
+  let (other,c,z) ← triple
+  let check := p.follows tape packed base initial first
+  guard (check [more] a x && check [more,last] b y && check [more,other] c z)
+  guard (p.follows tape (Compare.words words.words ++ "\n") base initial first [more,last] b y)
+  guard (!check [more,last] c z && !check [more,last] b z)
+  guard (!check [last] b y && !check [more,last] a y)
+  -- A second duplicating body checks at the original product. It
+  -- would copy the already expanded argument into every leaf. Check
+  -- its size from the actual spine before materializing the result.
+  let large ← takeBlock
+  let site := Replay.site p.s
+  let some start := Method.direct site p.g p.r.term src base initial first | failure
+  let some one := Method.move site p.g start.start more | failure
+  let some two := Method.move site p.g one.result last | failure
+  let some defn := Method.text site two.j two.method more large | failure
+  let some code := defn.term | failure
+  let some term := EventText.strip one.result.args.length code | failure
+  let some flow := Replay.under {} (Method.environment site p.g) two.method.ty code | failure
+  guard (Usage.run flow [] = some [])
+  guard (EventText.CoreReduct.fitsFields code [] one.result.args)
+  guard (!EventText.CoreReduct.fitsClosed site.scope.length term one.result.args)
+  guard (Method.move site p.g one.result large).isNone
+
 end
 
 private def comparison : Reader Nat := do
@@ -580,6 +618,10 @@ private def comparison : Reader Nat := do
   let some n := count.toNat? | failure
   let src ← takeBlock
   let dag ← graph
+  if kind == "direct-follow" then
+    guard (n = 5)
+    directFollow src dag (← graph)
+    return n
   if kind == "direct-apply" then
     guard (n = 2)
     directApplication src dag (← graph)

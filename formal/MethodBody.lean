@@ -173,6 +173,7 @@ structure Attachment (s : Site) (g : Graph) (out : Raw) (src real raw after : St
   written : text s j method src real = some defn
   parsed : defn.term = some (closeLams fields.length body)
   declared : DefinitionAt s.h s.ledger g method raw (closeLams fields.length body)
+  fits : CoreReduct.fitsClosed s.scope.length body fields
   prior : Delta.earlier (s.h.objects.length+j) (closeLams fields.length body)
   observed : (read s.h s.ledger after = some reduced ∧ method.name ∉ reduced.uses) ∨
     DefinitionAt s.h s.ledger reduced method after (closeLams fields.length body)
@@ -189,7 +190,8 @@ def attach (s : Site) (g : Graph) (out : Raw) (src real raw after : String) :
   let ⟨defn,written⟩ ← (text s j e src real).attach
   let ⟨term,parsed⟩ ← defn.term.attach
   let ⟨body,peeled⟩ ← (strip xs.length term).attach
-  guard (CoreReduct.fitsFields body xs && CoreReduct.fitsFields (apps term xs) [])
+  let ⟨_,room⟩ ← (guard (CoreReduct.fitsClosed s.scope.length body xs) : Option Unit).attach
+  guard (CoreReduct.fitsFields term [] xs)
   have eq := strip_exact peeled
   let ⟨value,site⟩ ← methodBody s.h s.ledger g e raw
   let ⟨actual,readback⟩ ← observation s e (closeLams xs.length body) after
@@ -202,7 +204,7 @@ def attach (s : Site) (g : Graph) (out : Raw) (src real raw after : String) :
     let ⟨chosen,active,key,installed,free,header,answer⟩ := ok
     return ⟨j,e,xs,body,defn,actual,picked.trans (congrArg some chosen),
       entry,active,key,written,parsed.trans (congrArg some eq),
-      installed ▸ site,free,readback,header,answer⟩
+      installed ▸ site,by simpa [guard] using room,free,readback,header,answer⟩
   failure
 
 section
@@ -226,14 +228,16 @@ theorem Attachment.closed : Scoped 0 d.definition ∧ Earlier d.registry d.metho
     simp [installed,methodKey,objectKey] at bound ⊢
     split <;> omega
 
+theorem Attachment.forward_at {env : Prefix} (installed : env.body d.method.key = some d.definition) :
+    ∃ selected, s.selection out = some selected ∧
+      Forward env selected (closeLams s.scope.length (instantiate d.fields.reverse 0 d.body)) := by
+  refine ⟨_,d.selected,close_forward ?_ _⟩
+  exact .trans (applied (.delta installed) d.fields) ((CoreReduct.beta_parallel d.fields d.body).2 env)
+
 theorem Attachment.forward :
     ∃ selected, s.selection out = some selected ∧ Forward d.registry selected d.reduced.term := by
-  refine ⟨_,d.selected,?_⟩
   rw [d.answer]
-  apply close_forward
-  have head : Forward d.registry (.atom d.method.key) d.definition :=
-    .delta (by simp [Attachment.registry])
-  exact .trans (applied head d.fields) ((CoreReduct.beta_parallel d.fields d.body).2 d.registry)
+  exact d.forward_at (by simp [Attachment.registry])
 
 theorem Attachment.arguments (pass : s.Passed g left out subject method)
     (decl : ∀ e ∈ s.extra, g.globals e.key = some e.ty) :
@@ -287,6 +291,14 @@ def link (s : Site) (g : Graph) (out : Raw) (src real raw after : String) :
 variable {left : Flow} {subject : Raw} {method : Nat → Form → Declaration → Prop}
   (d : Link s g out src real raw after)
 
+theorem wrap_same {u v : Flow} (same : run u = run v) (bs : Telescope) :
+    run (wrap bs u) = run (wrap bs v) := by
+  induction bs with
+  | nil => exact same
+  | cons b bs ih =>
+    obtain ⟨q,a⟩ := b
+    cases q <;> first | exact ih | funext i; simp [wrap,Quantitative.scope,run] at ih ⊢; rw [ih]
+
 theorem Link.in_scope (pass : s.Passed g left out subject method)
     (decl : ∀ e ∈ s.extra, g.globals e.key = some e.ty)
     (paid : ∀ r, run left r = some r) :
@@ -307,15 +319,7 @@ theorem Link.in_scope (pass : s.Passed g left out subject method)
     rw [←agree]
     simpa using unbind (paid [])
   rw [eq]
-  funext r
-  have keep : ∀ bs, run (wrap bs (charge d.flow uses)) = run (wrap bs caller) := by
-    intro bs
-    induction bs with
-    | nil => exact agree.symm
-    | cons b bs ih =>
-      obtain ⟨q,a⟩ := b
-      cases q <;> first | exact ih | funext i; simp [wrap,Quantitative.scope,run] at ih ⊢; rw [ih]
-  exact congrFun (keep _) r
+  exact wrap_same agree.symm _
 
 -- The open Core application is checked independently. Its reduct
 -- needs neither a new annotation nor another successful verification.

@@ -119,14 +119,21 @@ structure Direct (s : Site) (g : Graph) (out : Raw) (src real raw after : String
   typed : under {} (environment s g) method.ty (closeLams fields.length body) = some flow
   paid : run flow [] = some []
 
+-- Check each opened declaration once at its original product.
+def bodyFlow (σ : Eliminators.Signature) (ty : Raw) (n : Nat) (body : Raw) :
+    Option {u // applicable σ.globals body ∧
+      under {} σ ty (closeLams n body) = some u ∧ run u [] = some []} := do
+  let ⟨u,checked⟩ ← (under {} σ ty (closeLams n body)).attach
+  if ok : applicable σ.globals body ∧ run u [] = some [] then
+    return ⟨u,ok.1,checked,ok.2⟩
+  failure
+
 def direct (s : Site) (g : Graph) (out : Raw) (src real raw after : String) :
     Option (Direct s g out src real raw after) := do
   let ⟨_,formed⟩ ← (guard (premisesOK s g) : Option Unit).attach
   let d ← attach s g out src real raw after
-  let ⟨u,hit⟩ ← (under {} (environment s g) d.method.ty d.definition).attach
-  if ok : applicable (environment s g).globals d.body ∧ run u [] = some [] then
-    return ⟨d,u,by simpa [guard] using formed,ok.1,hit,ok.2⟩
-  failure
+  let ⟨u,supported,typed,paid⟩ ← bodyFlow (environment s g) d.method.ty d.fields.length d.body
+  return ⟨d,u,by simpa [guard] using formed,supported,typed,paid⟩
 
 private theorem same_result {a b : Raw} (bs : Telescope)
     (eq : products bs a = products bs b) : a = b := by
@@ -156,6 +163,7 @@ structure Realizes (p : Replay.Program src dag immediate mode count)
       p.left = wrap p.s.scope caller ∧
       Supplied localSig [] (telescope d.method.ty).1 d.fields uses ∧
       Has localSig value (result d.method d.fields) v ∧
+      Continuation localSig d.body value (Replay.conclusion p.s) v ∧
       run caller = run (charge .skip uses) ∧ run caller = run v ∧
       InScope σ p.s.scope (Replay.conclusion p.s) (apps d.definition d.fields)
         (wrap p.s.scope (charge d.flow uses)) ∧
@@ -183,7 +191,7 @@ theorem Direct.realizes (p : Replay.Program src dag immediate mode count)
   rw [same] at live
   have input := d.typed
   rw [←rebuild d.method.ty, len] at input
-  obtain ⟨fn,v,term,moved⟩ := method_beta (σ:=localSig) supplied rfl d.supported input d.paid live
+  obtain ⟨fn,v,term,moved⟩ := method_continuation (σ:=localSig) supplied rfl d.supported input d.paid live
   have declared : Has σ d.definition d.method.ty d.flow := by
     rw [rebuild] at fn
     rw [Attachment.definition,len]
@@ -193,22 +201,16 @@ theorem Direct.realizes (p : Replay.Program src dag immediate mode count)
       weaken_has declared p.s.scope.reverse (more:=σ.globals) (fun hit => hit)
   have used := same.trans (charge_same (Usage.reusable d.paid) us).symm
   have afterUse := same.trans moved.symm
-  have result := carry (σ:=σ) (bs:=p.s.scope) (to_goal term conv) (congrFun paid) afterUse
+  have continued := term.convert (goal:=Replay.conclusion p.s) (fun h => to_goal h conv)
+  have result := carry (σ:=σ) (bs:=p.s.scope) continued.typed (congrFun paid) afterUse
   have finished : Has σ d.reduced.term p.g.goal (wrap p.s.scope v) := by
     rw [d.answer,goal]
     exact result.full
   refine ⟨fun slot => premise_at d.formed slot,d.declared,d.closed.1,d.closed.2,
-    d.forward,declared,finished.closed_at,caller,us,v,frame,supplied,term,same,afterUse,
+    d.forward,declared,finished.closed_at,caller,us,v,frame,supplied,term.typed,continued,same,afterUse,
     carry (to_goal (args.apply lifted) conv) (congrFun paid) used,result,finished,?_⟩
   rw [Program.left,frame]
-  have preserve : ∀ bs, run (wrap bs v) = run (wrap bs caller) := by
-    intro bs
-    induction bs with
-    | nil => exact afterUse.symm
-    | cons b bs ih =>
-      obtain ⟨q,a⟩ := b
-      cases q <;> first | exact ih | funext i; simp [wrap,Quantitative.scope,run] at ih ⊢; rw [ih]
-  exact preserve _
+  exact wrap_same afterUse.symm _
 
 #print axioms Direct.realizes
 end Method

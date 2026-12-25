@@ -457,6 +457,40 @@ type. A faithful extension needs a codomain whose subject changes
 under term substitution, together with a preservation law for that
 substitution. This direct result remains an LF judgment.
 
+#### Following earlier definitions
+
+A substituted method can expose an earlier helper at the head.
+[`Continuation.resume`](MethodSubstitution.lean) preserves the
+declaration, typed argument order and final result conversion from
+the original derivation. It checks the helper at its declared product,
+then applies simultaneous substitution again. The next application
+has the same LF goal and the same resource run. It carries the same
+evidence for a further step.
+
+[`Replay.Program.follows`](MethodContinuation.lean) starts with the
+original direct opening. Each additional source supplies one earlier
+definition. All other declaration tokens stay fixed. A single ordered
+table links the completed source to the original caller graph and the
+last observed graph. A declaration may disappear when it is no longer
+reachable. A surviving reference must still carry its checked body.
+The new head must be a saturated global written in the preceding body.
+A function supplied through a variable has no such order guarantee.
+
+`Live.descend` proves a strict decrease in object slot for each step.
+Separately, the [expansion guard](RawBounds.lean) counts every copy
+of every argument before substituting, including unrestricted uses.
+`Live.prefix_bounds` limits each accepted intermediate tree, with
+the caller's lambdas, to 32,768 nodes and depth 256. The readers keep
+their per-document limits. These bounds do not measure total CPU time
+or heap consumption across the source sequence.
+
+The [native comparison](../tests/bench/method.rs) follows two earlier
+helpers. The first exchanges two erased operands and forwards the
+linear proof. Two implementations of the second have identical types
+and use. Crossing their caller or result graphs fails. A further
+control nests two small duplicating expressions. Both declarations
+check separately, but the next substitution exceeds the tree limit.
+
 #### Inspecting the method obligations
 
 Run `no-lean --inspect-subject DAG SOURCE` on the same two files as
@@ -1228,7 +1262,7 @@ linear footprint, so source and result agree on every budget.
 From the repository root, run the comparison with
 
 ```sh
-(cd formal && lake --wfail build CaseChain DirectMethod)
+(cd formal && lake --wfail build CaseChain MethodContinuation)
 cargo test --locked --release -p no --lib --features bench \
   lf::data::method::case_steps -- --exact --ignored --nocapture
 ```
@@ -6109,6 +6143,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.Subject.Tag.certified](SubjectTagProof.lean) | An ordinary case computes the predicate argument at the actual constructor. The generated product and live method agree after substitution. | [Computed subject tags](../tests/subjects.py) |
 | [No.EventText.Subject.Tag.opened](SelectorReplay.lean) | A computed result tag permits type conversion while the input still fixes the immediate method, fields and recursive calls. | [Equal and distinct tags](../tests/bench/method.rs) |
 | [No.EventText.Subject.Replay.method_beta](MethodSubstitution.lean) and [operand_action](OperandAction.lean) | Substituting the actual operands into an applicative LF body preserves its dependent result and the entire run of the charged arguments. | [Substitution for direct predicates](#substitution-for-direct-predicates) |
+| [No.EventText.Subject.Replay.Program.followed and Method.Live.prefix_bounds](MethodContinuation.lean) | Following a lexical helper preserves the caller's judgment and budget. Source positions decrease and every accepted substitution fits the expansion limit. | [Following earlier definitions](#following-earlier-definitions) |
 | [No.EventText.Subject.Replay.Program.direct_body](DirectMethod.lean) | Direct case and induction bodies preserve the actual subject, declaration slots and linear usage through unfolding and simultaneous substitution. | [Substitution for direct predicates](#substitution-for-direct-predicates) |
 | [No.EventText.Subject.Tag.Program.body](MethodBody.lean) and [Method.Application.reduce](MethodReplay.lean) | A linked definition opens at the selected slot. The open LF and Core applications agree on linear use, and the exact substituted result has a Core certificate with the same verifier behavior. | [Checking a selected method body](#checking-a-selected-method-body) |
 | [No.EventText.Subject.Replay.Site.pass, Replay.Program.passed and Tag.Program.passed](DependentBranch.lean) | The incoming case or induction supplies ordered fields and any recursive hypotheses at their declared grades. The projected and selected applications preserve the open linear run. | [Observed choices](CaseMethodCases.lean) |

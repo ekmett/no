@@ -165,11 +165,52 @@ private theorem transport_fit {source : Eliminators.Signature} (same : source.en
   rw [←same]
   exact ⟨_,stable_key source fuel env _,by rw [eq]; exact stable_key source fuel env _⟩
 
+-- A lexical global remains at the head after substitution. Keep
+-- its original declaration and the checked spine at the new operands.
+-- A head supplied by a variable gives no declaration-order guarantee.
+def HeadAt (σ : Eliminators.Signature) (source value ty : Raw) (u : Flow) :=
+  ∀ k, (spine source).1 = .atom k →
+    (spine value).1 = .atom k ∧ ∃ decl uses, σ.globals k = some decl ∧
+      Operands σ decl (spine value).2 ty uses ∧ u = charge .skip uses
+
+private theorem snoc {decl args uses x q a b v}
+    (typed : Operands σ decl args (.pi q a b) uses) (term : Has σ x a v) :
+    Operands σ decl (args ++ [x]) (instantiate [x] 0 b) (uses ++ [(q,v)]) := by
+  generalize eq : Raw.pi q a b = ty at typed
+  induction typed with
+  | done => cases eq; exact .arg term .done
+  | arg t _ ih => exact .arg t (ih eq)
+
+private theorem HeadAt.apply {f g y x q a b v}
+    (head : HeadAt σ f g (.pi q a b) u) (term : Has σ x a v) :
+    HeadAt σ (.app f y) (.app g x) (instantiate [x] 0 b) (.seq u (arg q v)) := by
+  intro k atHead
+  obtain ⟨same,decl,uses,entry,typed,rfl⟩ := head k atHead
+  exact ⟨same,decl,_,entry,snoc typed term,by simp [charge]⟩
+
+-- Carry the final conversion separately. It applies equally to a
+-- later result at the synthesized type and preserves its own usage.
+def Continuation (σ : Eliminators.Signature) (source value goal : Raw) (u : Flow) :=
+  ∃ ty, Has σ value ty u ∧ HeadAt σ source value ty u ∧
+    ∀ {x v}, Has σ x ty v → Has σ x goal v
+
+theorem Continuation.typed {source goal}
+    (h : Continuation σ source t goal u) : Has σ t goal u := by
+  obtain ⟨_,actual,_,cast⟩ := h
+  exact cast actual
+
+theorem Continuation.convert {source goal}
+    (h : Continuation σ source t a u) (next : ∀ {x v}, Has σ x a v → Has σ x goal v) :
+    Continuation σ source t goal u := by
+  obtain ⟨ty,actual,head,cast⟩ := h
+  exact ⟨ty,actual,head,fun term => next (cast term)⟩
+
 private theorem moved (given : Supplied σ [] bs xs us)
     (action : MapsUses m us.reverse) (fuel : σ.fuel = 0)
     (ready : applicable σ.globals t)
     (hit : infer {σ with locals := bs.reverse} t = some (a,u)) :
-    ∃ v, Has σ (instantiate xs.reverse 0 t) (instantiate xs.reverse 0 a) v ∧ Moves m u v := by
+    ∃ v, Has σ (instantiate xs.reverse 0 t) (instantiate xs.reverse 0 a) v ∧
+      Moves m u v ∧ HeadAt σ t (instantiate xs.reverse 0 t) (instantiate xs.reverse 0 a) v := by
   induction t generalizing a u with
   | var i =>
     cases found : bs.reverse[i]? with
@@ -178,7 +219,8 @@ private theorem moved (given : Supplied σ [] bs xs us)
       obtain ⟨q,dom⟩ := pair
       simp [infer,synth,Signature.infer,Spine.ty,←serial_parallel [],serial,found] at hit
       obtain ⟨rfl,rfl⟩ := hit
-      simpa only [List.map_reverse] using supply_lookup given action found
+      obtain ⟨v,typed,use⟩ := supply_lookup given action found
+      exact ⟨v,typed,by simpa only [List.map_reverse] using use,by simp [HeadAt,spine]⟩
   | atom k =>
     cases found : σ.globals k with
     | none => simp [infer,synth,Signature.infer,found] at hit
@@ -188,28 +230,64 @@ private theorem moved (given : Supplied σ [] bs xs us)
       simp only [applicable,found,Option.any_some,List.all_eq_true] at ready
       have closed : Scoped 0 ty := fun i mem => by have := ready (.bound i) mem; contradiction
       rw [closed.instantiate_fixed]
-      exact ⟨_,of_global _ found,Moves.skip _⟩
+      refine ⟨_,of_global _ found,Moves.skip _,?_⟩
+      intro r eq
+      cases Raw.atom.inj eq
+      exact ⟨rfl,_,[],found,.done,rfl⟩
   | num n | nat | add | mul =>
     simp [infer,synth,Signature.infer,Spine.ty,←serial_parallel [],serial] at hit
     obtain ⟨rfl,rfl⟩ := hit
     exact ⟨.skip,synthesized (plain _) (by
-      simp [synth,Signature.infer,Spine.ty,instantiate]),Moves.skip _⟩
+      simp [synth,Signature.infer,Spine.ty,instantiate]),Moves.skip _,by simp [HeadAt,spine]⟩
   | app f x l r =>
     obtain ⟨q,dom,cod,w,z,head,arg,rfl,rfl,_⟩ := application_read hit
     obtain ⟨fn,val⟩ := Bool.and_eq_true_iff.mp ready
-    obtain ⟨_,typed,movedF⟩ := l fn head
+    obtain ⟨_,typed,movedF,route⟩ := l fn head
     rcases arg with checked|intro
     · obtain ⟨ty,read,eq⟩ := check_key checked
-      obtain ⟨_,term,movedX⟩ := r val read
+      obtain ⟨_,term,movedX,_⟩ := r val read
       have actual := transport_fit (σ:=σ) rfl fuel eq term
       rw [instantiate,show instantiate xs.reverse 0 (instantiate [x] 0 cod) = _
         from substitute_beta xs.reverse x cod 0 0]
-      exact ⟨_,.app typed actual,movedF.seq (movedX.arg q)⟩
+      exact ⟨_,.app typed actual,movedF.seq (movedX.arg q),route.apply actual⟩
     · cases x <;> contradiction
   | _ => contradiction
 
 -- The declaration and supplied terms are checked independently.
 -- A successful application budget bounds each substituted subflow.
+theorem Supplied.resume {r o : Env} (given : Supplied σ [] bs xs us)
+    (fuel : σ.fuel = 0) (ready : applicable σ.globals t)
+    (typed : check {σ with locals := bs.reverse} a t = some u)
+    (covered : run u (List.replicate (slots bs) true) = some (List.replicate (slots bs) false))
+    (paid : run (charge .skip us) r = some o) :
+    ∃ v, Continuation σ t (instantiate xs.reverse 0 t) (instantiate xs.reverse 0 a) v ∧
+      run v = run (charge .skip us) := by
+  obtain ⟨z,used,_⟩ := extract paid
+  obtain ⟨m,action,total⟩ := operand_action used
+  rw [given.grades] at total
+  obtain ⟨ty,hit,same⟩ := check_key typed
+  obtain ⟨v,term,moves,route⟩ := moved given action fuel ready hit
+  have exact := moves ((exhausts _ _).mp covered) (by rw [slots,total]; exact used.bit)
+  rw [slots,total] at exact
+  exact ⟨v,⟨_,term,route,fun h => transport_fit rfl fuel same h⟩,exact.run_eq used⟩
+
+-- Simultaneous beta at any checked actuals. The declaration can
+-- depend on erased indices as well as the live object arguments.
+theorem method_continuation {r o : Env} {flow : Flow}
+    (given : Supplied σ [] bs xs us)
+    (fuel : σ.fuel = 0) (ready : applicable σ.globals t)
+    (typed : under {} {σ with locals := []} (products bs a)
+      (closeLams bs.length t) = some flow)
+    (closed : run flow [] = some []) (paid : run (charge .skip us) r = some o) :
+    Has {σ with locals := []} (closeLams bs.length t) (products bs a) flow ∧
+    ∃ v, Continuation σ t (instantiate xs.reverse 0 t) (instantiate xs.reverse 0 a) v ∧
+      run v = run (charge .skip us) := by
+  obtain ⟨⟨_,_⟩,entered,rfl⟩ := Option.map_eq_some_iff.mp typed
+  obtain ⟨rfl,whole,u,wrapEq,checked⟩ := enteredAt (plain _) (.inl (node ready)) entered
+  rw [wrapEq] at closed
+  simp only [List.append_nil] at checked
+  exact ⟨whole,given.resume fuel ready checked (by simpa using unbind closed) paid⟩
+
 theorem Supplied.substitute {r o : Env} (given : Supplied σ [] bs xs us)
     (fuel : σ.fuel = 0) (ready : applicable σ.globals t)
     (typed : check {σ with locals := bs.reverse} a t = some u)
@@ -217,17 +295,9 @@ theorem Supplied.substitute {r o : Env} (given : Supplied σ [] bs xs us)
     (paid : run (charge .skip us) r = some o) :
     ∃ v, Has σ (instantiate xs.reverse 0 t) (instantiate xs.reverse 0 a) v ∧
       run v = run (charge .skip us) := by
-  obtain ⟨z,used,_⟩ := extract paid
-  obtain ⟨m,action,total⟩ := operand_action used
-  rw [given.grades] at total
-  obtain ⟨ty,hit,same⟩ := check_key typed
-  obtain ⟨v,term,moves⟩ := moved given action fuel ready hit
-  have exact := moves ((exhausts _ _).mp covered) (by rw [slots,total]; exact used.bit)
-  rw [slots,total] at exact
-  exact ⟨v,transport_fit rfl fuel same term,exact.run_eq used⟩
+  obtain ⟨v,continued,same⟩ := given.resume fuel ready typed covered paid
+  exact ⟨v,continued.typed,same⟩
 
--- Simultaneous beta at any checked actuals. The declaration can
--- depend on erased indices as well as the live object arguments.
 theorem method_beta {r o : Env} {flow : Flow}
     (given : Supplied σ [] bs xs us)
     (fuel : σ.fuel = 0) (ready : applicable σ.globals t)
@@ -237,12 +307,41 @@ theorem method_beta {r o : Env} {flow : Flow}
     Has {σ with locals := []} (closeLams bs.length t) (products bs a) flow ∧
     ∃ v, Has σ (instantiate xs.reverse 0 t) (instantiate xs.reverse 0 a) v ∧
       run v = run (charge .skip us) := by
-  obtain ⟨⟨_,_⟩,entered,rfl⟩ := Option.map_eq_some_iff.mp typed
-  obtain ⟨rfl,whole,u,wrapEq,checked⟩ := enteredAt (plain _) (.inl (node ready)) entered
-  rw [wrapEq] at closed
-  simp only [List.append_nil] at checked
-  exact ⟨whole,given.substitute fuel ready checked (by simpa using unbind closed) paid⟩
+  obtain ⟨head,v,continued,same⟩ := method_continuation given fuel ready typed closed paid
+  exact ⟨head,v,continued.typed,same⟩
 
+-- Open a saturated global that was already present in the declaration.
+-- Substitution may introduce other redexes through variables, but those
+-- do not have the descending declaration order used by this rule.
+theorem Continuation.resume {source value goal decl body flow k} {r o : Env}
+    (current : Continuation σ source value goal u)
+    (head : (spine source).1 = .atom k) (global : σ.globals k = some decl)
+    (arity : (spine value).2.length = (telescope decl).1.length)
+    (fuel : σ.fuel = 0) (ready : applicable σ.globals body)
+    (typed : under {} {σ with locals := []} decl
+      (closeLams (spine value).2.length body) = some flow)
+    (closed : run flow [] = some []) (paid : run u r = some o) :
+    (spine value).1 = .atom k ∧
+    Has {σ with locals := []} (closeLams (spine value).2.length body) decl flow ∧
+    ∃ v, Continuation σ body (instantiate (spine value).2.reverse 0 body) goal v ∧
+      run v = run u := by
+  obtain ⟨ty,_,keep,cast⟩ := current
+  obtain ⟨atHead,entry,uses,read,args,rfl⟩ := keep k head
+  obtain rfl := Option.some.inj (read.symm.trans global)
+  have exposed : instantiate [] 0
+      (products (telescope entry).1 (telescope entry).2) = entry := by
+    rw [rebuild,←serial_parallel [],serial]
+  rw [←exposed] at args
+  obtain ⟨given,result⟩ := (supplied_iff arity).mp args
+  simp only [List.append_nil] at result
+  subst ty
+  rw [←rebuild entry,arity] at typed
+  obtain ⟨fn,v,next,same⟩ := method_continuation given fuel ready typed closed paid
+  rw [rebuild] at fn
+  exact ⟨atHead,by rw [arity]; exact fn,v,next.convert cast,same⟩
+
+#print axioms Continuation.resume
+#print axioms method_continuation
 #print axioms substitute_beta
 #print axioms Supplied.substitute
 #print axioms method_beta
