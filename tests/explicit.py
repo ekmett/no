@@ -52,6 +52,30 @@ with tempfile.TemporaryDirectory() as tmp:
         path = examples / (name + ".no")
         compile_proof(path, run(no, "--proof", path))
 
+    # Replay a single answer to each structured query, including the
+    # positions and permutations that the example normally enumerates.
+    (root / "GridLayout.no").write_bytes((examples / "GridLayout.no").read_bytes())
+    structured = (examples / "structured.no").read_text()
+    source.write_text(structured.replace("%query all ", "%query "))
+    compile_proof(source, run(no, "--proof", source))
+    verify(source, run(no, "--proof-graph", source))
+    signature = structured.split("%query", 1)[0]
+    # Compare the checked squared difference with numeric reification.
+    source.write_text(signature + """
+        %query residual (-2) (2*reify ((-2)=3)).
+        %query residual 3 (2*reify (3=3)).
+        %query red (ap (ap k k) (ap s k)) k.
+        %query rev {sk} [s,k,k] [k,k,s].
+        %query chunks {nat} 0 [] [].
+    """)
+    graph = compile_proof(source, run(no, "--proof", source))
+    source.write_text(source.read_text().replace("residual (-2)", "residual 8"))
+    verify(source, graph, reject=True)
+    source.write_text(signature + "%query all residual _ 50. %query all residual _ 0.")
+    assert sorted(run(no, source).splitlines()) == ["residual (-2) 50", "residual 3 0", "residual 8 50"]
+    source.write_text(signature + "%query all chunks {nat} 0 [1] _. %query chunks {nat} 2 [1,2,3] _.")
+    assert run(no, source).splitlines() == ["no_answer", "no_answer"]
+
     # Different roots reuse arena slots when each answer trial rewinds.
     # Structural sharing must be global to the file, never to an old slot.
     module = root / "Base.no"

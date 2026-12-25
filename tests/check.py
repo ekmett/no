@@ -41,13 +41,22 @@ assert run("%use relations. %query all append {nat} [] [] [].") == ["append {nat
 assert run("%use relations. %query append [] [] [].") == ["unresolved"]
 assert "cannot conclude LF name append" in run(
     "%use relations. %rule extra : append [] [] [].", error=True)[0]
-assert run(source("structured")) == [
-    "tree [[[0, 0], 0], 0] 3", "red [[[0, 1], 1], 0] 0",
-    "rev [1, 2, 3] [3, 2, 1]", "residual 8 50",
-    "nth 1 [5, 7, 5] 5", "nth 3 [5, 7, 5] 5",
-    "chunk 2 [1, 2, 3, 4] [[1, 2], [3, 4]]",
-    "column [[1, 2], [3, 4]] [[1, 3], [2, 4]]",
-    *[f"permutation 3 {list(p)}" for p in itertools.permutations([1,2,3])]]
+positions = [f"{i} [5, 7, 5] 5" for i in (1, 3)]
+parts = "2 [1, 2, 3, 4] [[1, 2], [3, 4]]"
+columns = "[[1, 2], [3, 4]] [[1, 3], [2, 4]]"
+orders = [f"permutation 3 {list(p)}" for p in itertools.permutations([1, 2, 3])]
+assert sorted(run(root / "examples" / "structured.no")) == sorted([
+    "branches (fork (fork (fork leaf leaf) leaf) leaf) 3", "red (ap (ap (ap s k) k) s) s",
+    "rev {nat} [1, 2, 3] [3, 2, 1]", "residual 8 50",
+    *["element {nat} " + p for p in positions],
+    "chunks {nat} " + parts, "GridLayout::columns " + columns, *orders])
+# Exercise the search-only operations independently on the same inputs.
+assert sorted(run("""
+%query all nth _ [5,7,5] 5.
+%query chunk 2 [1,2,3,4] _.
+%query column [[1,2],[3,4]] _.
+%query all permutation 3 [_,_,_].
+""")) == sorted([*["nth " + p for p in positions], "chunk " + parts, "column " + columns, *orders])
 a=1234567890123456789012345678901234567890
 b=1234567
 inverse = source("inverse")

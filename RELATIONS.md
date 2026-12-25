@@ -601,8 +601,13 @@ introduce LF assumptions. Use `--certify` with a trusted signature to check
 - Lists support nested patterns and `[Head | Tail]`. Double-quoted strings
   are lists of Unicode scalar values. The [prelude](src/prelude.rs) defines
   `each`, `map`, `append`, `concat`, `split`, `chunk` and `absent`.
-- [Structured queries](examples/structured.no) use list and tree patterns.
-  [Generic grids](examples/grids.no) use lists and partial applications.
+- [Structured queries](examples/structured.no) count forks in a tree,
+  reduce SK expressions to S or K and reverse lists of any element type.
+  The signed relation `squaredGap X Y V` checks the numeric meaning of
+  `V = reify (X=Y)`. The `chunks` relation uses [groups](examples/GridLayout.no)
+  to infer the number of equal-width parts. A nonempty input requires
+  positive width and no partial final group.
+- [Generic grids](examples/grids.no) use lists and partial applications.
 - Arithmetic supports signed intermediates, Euclidean division and remainder,
   nonnegative powers and reified numeric equality. A guarded pair of additive
   recurrence calls can be accelerated by matrix powering.

@@ -1,18 +1,51 @@
-%rule leaf : tree 0 0.
-%rule branch : tree L A -> tree R B -> N = 1 + A + B -> tree [L,R] N.
-%rule s : red 0 0.
-%rule k : red 1 1.
-%rule elimK : red X V -> red [[1,X],_] V.
-%rule elimS : red [[X,Z],[Y,Z]] V -> red [[[0,X],Y],Z] V.
-%rule revNil : rev [] [].
-%rule revCons : rev T R -> append R [H] Out -> rev [H | T] Out.
-%rule reified : V = reify (X = 3) -> Y = 2 * V -> residual X Y.
+%import GridLayout.
+%open GridLayout.
+%use relations.
+%use constraints.
 
-%query tree [[[0,0],0],0] _.
-%query red [[[0,1],1],0] _.
-%query rev [1,2,3] _.
+%data tree : type where
+  leaf : tree.
+  fork : tree -o tree -o tree.
+%end.
+branches : tree -> nat -> type.
+countLeaf : branches leaf 0.
+countFork : branches L A -o branches R B -o branches (fork L R) (add 1 (add A B)).
+
+# A successful reduction reaches S or K. K ignores its second argument.
+%data sk : type where
+  s : sk.
+  k : sk.
+  ap : sk -o sk -o sk.
+%end.
+red : sk -> sk -> type.
+redS : red s s.
+redK : red k k.
+elimK : red X V -o red (ap (ap k X) Y) V.
+elimS : red (ap (ap X Z) (ap Y Z)) V -o red (ap (ap (ap s X) Y) Z) V.
+
+# Prepend the reversed input to a suffix, one element per step.
+onto : {0 a : type} -> list a -> list a -> list a -> type.
+ontoNil : onto {A} [] Ys Ys.
+ontoCons : onto {A} Xs [X|Ys] Zs -o onto {A} [X|Xs] Ys Zs.
+rev : {0 a : type} -> list a -> list a -> type.
+revOnto : onto {A} Xs [] Ys -o rev {A} Xs Ys.
+
+# Reifying X = Y gives the squared difference, including when X < Y.
+squaredGap : int -> int -> int -> type.
+gap : squaredGap X Y (int_mul (sub X Y) (sub X Y)).
+residual : int -> int -> type.
+double : squaredGap X 3 V -o residual X (int_mul 2 V).
+
+# Infer the number of groups. Each nonempty input must make progress.
+chunks : {0 a : type} -> nat -> list a -> list (list a) -> type.
+chunksNil : chunks {A} W [] [].
+chunksCons : lt 0 W -o groups {A} 0 N W [X|Xs] Parts -o chunks {A} W [X|Xs] Parts.
+
+%query branches (fork (fork (fork leaf leaf) leaf) leaf) _.
+%query red (ap (ap (ap s k) k) s) _.
+%query rev {nat} [1,2,3] _.
 %query residual 8 _.
-%query all nth _ [5,7,5] 5.
-%query chunk 2 [1,2,3,4] _.
-%query column [[1,2],[3,4]] _.
+%query all element {nat} _ [5,7,5] 5.
+%query chunks {nat} 2 [1,2,3,4] _.
+%query columns [[1,2],[3,4]] _.
 %query all permutation 3 [_,_,_].
