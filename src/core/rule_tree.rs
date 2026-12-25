@@ -4,6 +4,7 @@
 use super::spine;
 use crate::lf::{Binder, Id, Kernel, Node, INT, NAT, TYPE};
 use crate::usage::Qty;
+use std::collections::BTreeSet;
 use std::fmt::Write;
 
 fn name(k: &Kernel, t: Id) -> Result<&str, String> {
@@ -64,8 +65,7 @@ fn fields(k: &Kernel, obj: Id, depth: usize, heads: &[Id], out: &mut String) -> 
     Ok(())
 }
 
-pub fn export(k: &mut Kernel, family: &str) -> Result<String, String> {
-    let relation = k.lookup(family)?;
+fn signature(k: &Kernel, relation: Id) -> Result<(Id, Id), String> {
     let (input, ty) = arrow(k, k.constant_type(relation))?;
     let (output, kind) = arrow(k, ty)?;
     if kind != TYPE
@@ -75,15 +75,35 @@ pub fn export(k: &mut Kernel, family: &str) -> Result<String, String> {
     {
         return Err("rule tree needs an empty world and descent on its explicit input".into());
     }
-    let rules = k.frozen_heads(relation)?;
+    Ok((input, output))
+}
+
+pub fn export(k: &mut Kernel, family: &str) -> Result<String, String> {
+    let relation = k.lookup(family)?;
+    let (input, output) = signature(k, relation)?;
+    let members = k
+        .descent_group(relation)
+        .ok_or("missing termination order")?
+        .keys()
+        .copied()
+        .collect::<BTreeSet<_>>();
     let mut text = format!(
         "NO-RULE-TREE-1 {family} {} {}\n",
         name(k, input)?,
         name(k, output)?
     );
+    for &member in &members {
+        if member != relation {
+            if signature(k, member)? != (input, output) {
+                return Err("rule tree members must have the same input and output sorts".into());
+            }
+            writeln!(text, "member {}", name(k, member)?).unwrap();
+        }
+    }
+    let rules = k.frozen_members(&members)?;
     let ins = constructors(k, input, "input", &mut text)?;
     let outs = constructors(k, output, "output", &mut text)?;
-    for rule in rules {
+    for (rule, owner) in rules {
         writeln!(text, "clause {}", name(k, rule)?).unwrap();
         let mut ty = k.constant_type(rule);
         let mut depth = 0;
@@ -102,12 +122,13 @@ pub fn export(k: &mut Kernel, family: &str) -> Result<String, String> {
                 }
                 (Qty::Many, Binder::Arrow) => {
                     let (callee, args) = spine(k, dom);
-                    if callee != relation || args.len() != 2 {
-                        return Err("expected a direct recursive premise".into());
+                    if !members.contains(&callee) || args.len() != 2 {
+                        return Err("expected a direct premise in the termination group".into());
                     }
                     writeln!(
                         text,
-                        "call {depth} w {family} {} {}",
+                        "call {depth} w {} {} {}",
+                        name(k, callee)?,
                         level(k, args[0], depth)?,
                         level(k, args[1], depth)?
                     )
@@ -121,10 +142,10 @@ pub fn export(k: &mut Kernel, family: &str) -> Result<String, String> {
             ty = body;
         }
         let (head, args) = spine(k, ty);
-        if head != relation || args.len() != 2 {
+        if head != owner || args.len() != 2 {
             return Err("expected a direct family head".into());
         }
-        write!(text, "head {family} ").unwrap();
+        write!(text, "head {} ", name(k, head)?).unwrap();
         fields(k, args[0], depth, &ins, &mut text)?;
         if let Node::Var(_) = k.node(args[1]) {
             writeln!(text, "alias {}", level(k, args[1], depth)?).unwrap();

@@ -1561,6 +1561,23 @@ run(tree+order,"requires a mode")
 run(tree+directive+"%terminates X (r X).","wrong termination pattern arity")
 run(tree+directive+"%terminates X (r X X).","one termination argument")
 run(tree+directive+order+order,"duplicate termination order")
+# Each member chooses its own explicit input, checked on both sides
+# of the directive. A different input may grow on a decreasing call.
+mutual=tree+directive+"u : tm -> tm -> tm -> type. %mode u +K +X -Y. "
+group="%terminates X (r X _) (u _ X _). "
+steps="rs : u (s X) X Y -> r (s X) Y. us : r X Y -> u K (s X) Y. "
+run(mutual+steps+group)
+run(mutual+group+steps)
+run(mutual+group+steps.replace("u (s X) X","u X (s X)"),"does not decrease")
+run(mutual+steps.replace("u K (s X)","u (s X) X")+group,"does not decrease")
+run(mutual+steps+order,"outside the declared group")
+run(mutual+group+"v : tm -> tm -> type. %mode v +X -Y. %terminates X (v X _). "
+    "escape : v X Y -> r (s X) Y.","outside the declared group")
+run(mutual+"%terminates X.","expected a termination pattern")
+run(mutual+group.replace("u _ X _","u _ _ _"),"missing termination argument")
+run(mutual+group.replace("u _ X _","u _ _ X"),"must be an input")
+run(mutual+group.replace("u _ X _","r X _"),"duplicate termination order")
+run(mutual+group+"%terminates X (u _ X _).","duplicate termination order")
 run(tree+directive+order+"alias : tm -> tm = x => x. bad : r X Y -> r (alias X) Y.",
     "input pattern")
 run(source.replace("%terminates E (pres E _ _).","%terminates E (eval E _)."),

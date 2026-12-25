@@ -746,7 +746,9 @@ parameter belongs to the context preceding its block.
 [A termination order](TWELF.md#descent-on-derivations) selects one
 explicit input, as in `%terminates E (pres E _ _).`. In the supported
 fragment each recursive call must take a strict constructor subterm in
-that position. A terminating relation can still fail to produce an answer.
+the selected position. [Mutual calls](TWELF.md#mutually-recursive-rule-trees)
+share one directive, as in `%terminates N (even N _) (odd N _).`.
+A terminating relation can still fail to produce an answer.
 
 No can export the unsplit [input coverage matrix](TWELF.md#input-coverage)
 with `no --coverage pres examples/stlc.no`. The Lean command

@@ -442,6 +442,17 @@ def run():
     assert "does not decrease" in replace(2,relation+modes+order+"loop : rel X Y -> rel X Y.")[0]["message"]
     assert replace(3,relation+modes+"loop : rel X Y -> rel X Y.")==[]
     close(3)
+    # A group is one incremental declaration. Rewinding it releases
+    # every member, and navigation resolves each parenthesized family.
+    pair=relation+modes+"next : nat -> nat -> type.\n%mode next +X -Y.\n"
+    group="%terminates X (rel X _) (next X _).\n"
+    cross="cross : rel X Y -> next X Y."
+    assert open_doc(pair+group)==[]
+    assert doc("definition",position=pos(4,group.index("next")))[0]["range"]==span(2,0,4)
+    assert "does not decrease" in replace(2,pair+group+cross)[0]["message"]
+    assert replace(3,pair+order+cross)==[]
+    assert replace(4,pair+group)==[]
+    close(4)
     blocks="a : type. p : type.\n%block local : block {1 u : a}.\n%worlds (local) (p).\n"
     use="under : (a -o p) -> p."
     assert open_doc(blocks+use)==[]

@@ -1566,23 +1566,30 @@ impl Parser {
             if key == "_" {
                 return Err("expected a named termination argument".into());
             }
-            self.expect("(")?;
-            let input = self.reference()?;
-            let name = self.resolved(input)?;
-            let mut pos = None;
-            let mut arity = 0;
-            while !self.eat(")") {
-                let arg = self.name()?;
-                if arg == key && pos.is_none() {
-                    pos = Some(arity);
-                } else if arg != "_" {
-                    return Err("expected one termination argument and underscores".into());
+            let mut patterns = Vec::new();
+            while self.eat("(") {
+                let input = self.reference()?;
+                let name = self.resolved(input)?;
+                let mut pos = None;
+                let mut arity = 0;
+                while !self.eat(")") {
+                    let arg = self.name()?;
+                    if arg == key && pos.is_none() {
+                        pos = Some(arity);
+                    } else if arg != "_" {
+                        return Err("expected one termination argument and underscores".into());
+                    }
+                    arity += 1;
                 }
-                arity += 1;
+                patterns.push((name, arity, pos.ok_or("missing termination argument")?));
             }
             self.expect(".")?;
-            k.order(&name, arity, pos.ok_or("missing termination argument")?)?;
-            return Ok(format!("%terminates {}", name));
+            k.order(&patterns)?;
+            let names = patterns
+                .into_iter()
+                .map(|(name, _, _)| name)
+                .collect::<Vec<_>>();
+            return Ok(format!("%terminates {}", names.join(" ")));
         }
         let coverage = self.eat("%covers");
         if coverage || self.eat("%mode") {

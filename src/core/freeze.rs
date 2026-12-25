@@ -2,7 +2,7 @@
 //! Edges point from the result of a product to the head of an argument.
 //! An argument that is itself a product contributes its own edges.
 use super::{Id, Kernel, Node::*, TYPE};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 type Edges = Vec<(Id, Id)>;
 
@@ -104,7 +104,7 @@ impl Kernel {
 }
 
 impl Kernel {
-    pub fn frozen_heads(&mut self, family: Id) -> Result<Vec<Id>, String> {
+    fn require_frozen(&self, family: Id) -> Result<(), String> {
         if family == self.lt || family == self.ne {
             return Err("coverage cannot enumerate built-in arithmetic evidence".into());
         }
@@ -114,6 +114,27 @@ impl Kernel {
                 self.render(family, 2)
             ));
         }
+        Ok(())
+    }
+
+    pub fn frozen_heads(&mut self, family: Id) -> Result<Vec<Id>, String> {
+        self.require_frozen(family)?;
+        self.collect_heads(|id, head| (head == family).then_some(id))
+    }
+
+    // A mutually recursive group shares a single declaration-order scan.
+    // Keep the owner to check the original, unnormalized clause head.
+    pub(crate) fn frozen_members(
+        &mut self,
+        families: &BTreeSet<Id>,
+    ) -> Result<Vec<(Id, Id)>, String> {
+        for &family in families {
+            self.require_frozen(family)?;
+        }
+        self.collect_heads(|id, head| families.contains(&head).then_some((id, head)))
+    }
+
+    fn collect_heads<T>(&mut self, select: impl Fn(Id, Id) -> Option<T>) -> Result<Vec<T>, String> {
         let mut result = Vec::new();
         for i in 0..self.decls.len() {
             let d = &self.decls[i];
@@ -130,9 +151,11 @@ impl Kernel {
                     break;
                 }
             }
-            if self.rigid_head(t) == Some(family) {
-                result.push(id);
-            } else if t != TYPE && self.rigid_head(t).is_none() {
+            if let Some(head) = self.rigid_head(t) {
+                if let Some(entry) = select(id, head) {
+                    result.push(entry);
+                }
+            } else if t != TYPE {
                 return Err(format!(
                     "coverage requires a rigid result for {}",
                     self.render(id, 2)

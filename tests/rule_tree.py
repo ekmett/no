@@ -58,12 +58,109 @@ def change(text, before, after):
     return text.replace(before, after, 1)
 
 
+def mutual():
+    # The requested family matters at the root and at every recursive
+    # edge. Both members have exactly the same input and output sorts.
+    parity = example.with_name("parity.no")
+    text = parity.read_text()
+    tree = "(s (s z))"
+    even = accept(parity, "even")
+    for entry, expected in [("even", "yes"), ("odd", "no")]:
+        source.write_text(change(text, "%query even ", f"%query {entry} "))
+        assert run(no, source).strip() == f"{entry} {tree} {expected}"
+        data = accept(source, entry)
+        if lean:
+            proof = replay(source, tree)
+            assert all(name in proof for name in ("evenS", "oddS"))
+            witness.write_text(run(no, "--proof", source))
+            assert graph.read_text() == run(checker, "--compile-proof", witness, source)
+        other = "odd" if entry == "even" else "even"
+        verify(source, data, other, reject=True)
+
+    # Members are a simultaneous order, independent of the names of
+    # the measures and the order used to list them.
+    grouped = "%terminates N (even N _) (odd N _)."
+    source.write_text(change(text, grouped, "%terminates K (odd K _) (even K _)."))
+    assert accept(source, "even") == even
+    for bad in [change(text, "unary bit even odd.", "unary bit even."),
+                change(text, "() (even _ _) (odd _ _).", "() (even _ _).")]:
+        source.write_text(bad)
+        for tool in tools:
+            run(tool, "--rule-tree", "even", source, reject=True)
+
+    # This query never calls odd at z. Its proof still checks even
+    # though another member lacks a case. An overlapping even clause
+    # keeps the number of clauses equal to the number of required pairs.
+    source.write_text(change(text, "oddZ : odd z no.", "extra : even z yes."))
+    witness.write_text(run(no, "--proof", source))
+    run(checker, "--verify-proof", witness, source)
+    incomplete = export(source, "even")
+    verify(source, incomplete, "even")
+    if lean:
+        run(lean, "--rule-tree", plan, reject=True)
+        run(lean, "--rule-tree", plan, tree, reject=True)
+
+    # A different, terminating call graph returns the same final bit.
+    # The caller needs a proof for odd at the recursive field.
+    redirected = change(even, "w odd 0 1", "w even 0 1")
+    verify(parity, redirected, "even", reject=True)
+    if lean:
+        run(lean, "--rule-tree", plan)
+        wrong = run(lean, "--rule-tree", plan, tree)
+        assert f"(even {tree} yes)" in wrong
+        witness.write_text(wrong)
+        run(checker, "--verify-proof", witness, parity, reject=True)
+        for bad in [change(even, "member odd", "member even"),
+                    change(even, "member odd\n", ""),
+                    change(even, "w odd 0 1", "w absent 0 1"),
+                    change(even, "w odd 0 1", "w odd 1 0"),
+                    change(even, "head odd z", "head even z")]:
+            plan.write_text(bad)
+            run(lean, "--rule-tree", plan, reject=True)
+
+    # A group can compare input positions across independent modes.
+    # The tree fragment additionally requires the two shared sorts.
+    spare = ("same : unary -> unary -> type. %mode same +X -Y. "
+             "%worlds () (same _ _). %terminates N (even N _) (odd N _) (same N _).")
+    source.write_text(change(text, grouped, spare).replace("bit even odd.", "bit even odd same."))
+    run(no, source)
+    for tool in tools:
+        run(tool, "--rule-tree", "even", source, reject=True)
+
+    # Siblings can call different relations, and call results still
+    # follow the telescope even when one is returned twice.
+    source.write_text("""tree : type. tip : tree. node : tree -> tree -> tree.
+        value : type. a : value. b : value. c : value. both : value -> value -> value.
+        r : tree -> value -> type. l : tree -> value -> type. t : tree -> value -> type.
+        %mode r +I -O. %mode l +I -O. %mode t +I -O.
+        ra : r tip a. lb : l tip b. tc : t tip c.
+        rr : {0 i : tree} -> {0 x : value} -> l i x ->
+          pi (0 j : tree) (0 y : value). t j y -> r (node i j) (both y x).
+        ll : {0 i j : tree} -> {0 x : value} -> r i x -> l (node i j) x.
+        tt : {0 i j : tree} -> {0 x : value} -> r j x -> t (node i j) (both x x).
+        %worlds () (l _ _) (r _ _) (t _ _).
+        %terminates I (t I _) (r I _) (l I _).
+        %freeze tree value r t l. %query r (node tip (node tip tip)) _.""")
+    accept(source, "r")
+    assert "both (both a a) b" in run(no, source)
+    if lean:
+        assert "both (both a a) b" in replay(source, "(node tip (node tip tip))")
+
+    # A group from an imported signature preserves all qualified names.
+    (root / "Parity.no").write_text(text.split("%query")[0])
+    source.write_text("%import Parity. %query Parity::odd (Parity::s Parity::z) _.")
+    accept(source, "Parity::odd")
+    if lean:
+        replay(source, "(Parity::s Parity::z)")
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, plan = root / "case.no", root / "rules"
     base = example.read_text()
     assert run(no, example).strip() == "fold (fork red (wrap blue)) (pair right left)"
     witness, graph = root / "witness", root / "graph"
+    mutual()
     tree = "(fork red (wrap blue))"
     witness.write_text(run(no, "--proof", example))
     run(checker, "--verify-proof", witness, example)

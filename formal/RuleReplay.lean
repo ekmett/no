@@ -21,21 +21,25 @@ private def Answers.insert {s} (a : Answers s) (i : Nat) (w : Witness s) : Answe
 
 -- Return levels are fresh. Use the same keys for results and proofs,
 -- then put each proof in the position of its premise in the telescope.
+-- Recurse at the declared family of each call, including when siblings
+-- consume the same child or happen to return the same output.
 private def gather (p : Plan) (r : Clause) (t : Tree p.inputs)
-    (recur : Tree p.inputs → Nat → Option (Witness p.outputs)) :
+    (recur : Member p → Tree p.inputs → Nat → Option (Witness p.outputs)) :
     List Call → Answers p.outputs → Option (Answers p.outputs)
   | [],a => some a
-  | c :: cs,a => do
-    let x ← child r t c.input
-    let w ← recur x a.left
-    gather p r t recur cs (a.insert c.result w)
+  | c :: cs,a =>
+    if h : c.family ∈ p.families then do
+      let x ← child r t c.input
+      let w ← recur ⟨c.family,h⟩ x a.left
+      gather p r t recur cs (a.insert c.result w)
+    else none
 
 private def argument (p : Plan) (r : Clause) (t : Tree p.inputs) (a : Answers p.outputs) :
     Binder × Nat → Option (Bool × Term)
   | (.param h _,i) => do
     if r.fields.contains i then return (h, encode (← child r t i))
     else return (h, encode (← a.values.lookup i))
-  | (.call _ v,_) => return (false, ← a.proofs.lookup v)
+  | (.call _ _ v,_) => return (false, ← a.proofs.lookup v)
 
 -- Pay for an expanded tree before encoding it. A clause can duplicate
 -- a returned variable or revisit a child, even at small recursion depth.
@@ -45,10 +49,10 @@ private def charge {s} : Tree s → Nat → Option Nat
     guard (price ≤ n)
     (List.finRange op.val.2).foldlM (fun k i => charge (xs i) k) (n-price)
 
-def derive (p : Plan) : Nat → Tree p.inputs → Nat → Option (Witness p.outputs)
-  | 0,_,_ => none
-  | n+1,t,budget => do
-    let r ← p.rules.find? (fun r => decide ((r.ctor,r.fields.length) = head t))
+def derive (p : Plan) : Nat → Member p → Tree p.inputs → Nat → Option (Witness p.outputs)
+  | 0,_,_,_ => none
+  | n+1,f,t,budget => do
+    let r ← select p f t
     let overhead := r.name.utf8ByteSize + 3 * (r.telescope.length + 1)
     guard (overhead ≤ budget)
     let left ← charge t (budget - overhead)
@@ -58,19 +62,19 @@ def derive (p : Plan) : Nat → Tree p.inputs → Nat → Option (Witness p.outp
     let spine ← r.telescope.zipIdx.mapM (argument p r t a)
     return ⟨value,.app r.name spine,left⟩
 
-variable {p : Plan} {r : Clause} {t : Tree p.inputs}
+variable {p : Plan} {r : Clause} {f : Member p} {t : Tree p.inputs}
 
 private def Returns (p : Plan) (r : Clause) (t : Tree p.inputs)
     (cs : List Call) (a : Answers p.outputs) : Prop :=
   ∀ c ∈ cs, ∃ x y d, child r t c.input = some x ∧ a.values.lookup c.result = some y ∧
-    a.proofs.lookup c.result = some d ∧ Ground p x y d
+    a.proofs.lookup c.result = some d ∧ Ground p c.family x y d
 
 private theorem gather_ok {n} {cs : List Call} {a final : Answers p.outputs}
-    (ih : ∀ x budget w, derive p n x budget = some w →
-      run (rules p) n x = some w.value ∧ Ground p x w.value w.proof)
+    (ih : ∀ g x budget w, derive p n g x budget = some w →
+      run (rules p) n (g,x) = some w.value ∧ Ground p g.val x w.value w.proof)
     (fresh : (cs.map Call.result).Nodup)
     (ok : gather p r t (derive p n) cs a = some final) :
-    perform (run (rules p) n) (follow p r t cs a.values) = r.result.construct final.values ∧
+    perform (run (rules p) n) (follow p f r t cs a.values) = r.result.construct final.values ∧
     Returns p r t cs final ∧
     ∀ i ∉ cs.map Call.result, final.values.lookup i = a.values.lookup i ∧
       final.proofs.lookup i = a.proofs.lookup i := by
@@ -82,13 +86,15 @@ private theorem gather_ok {n} {cs : List Call} {a final : Answers p.outputs}
     split <;> rename_i h <;> exact h.symm
   | cons c cs next =>
     rw [gather] at ok
+    split at ok <;> try contradiction
+    rename_i member
     obtain ⟨x,hx,more⟩ := Option.bind_eq_some_iff.mp ok
     obtain ⟨w,hw,rest⟩ := Option.bind_eq_some_iff.mp more
-    obtain ⟨runx,ground⟩ := ih x a.left w hw
+    obtain ⟨runx,ground⟩ := ih ⟨c.family,member⟩ x a.left w hw
     obtain ⟨absent,tail⟩ := List.nodup_cons.mp fresh
     obtain ⟨value,returns,old⟩ := next tail rest
     refine ⟨?_,?_,?_⟩
-    · simpa [follow,hx,perform,runx,Answers.insert] using value
+    · simpa [follow,member,hx,perform,runx,Answers.insert] using value
     · intro k hk
       rcases List.mem_cons.mp hk with rfl | more
       · obtain ⟨y,d⟩ := old _ absent
@@ -130,26 +136,26 @@ private theorem argument_ok {a i b arg} (valid : r.valid p = true)
     · rename_i miss
       obtain ⟨y,hy,e⟩ := Option.bind_eq_some_iff.mp ok
       exact ⟨fun hx => (miss hx).elim,fun _ => ⟨y,hy,(Option.some.inj e).symm⟩⟩
-  | call u v =>
-    obtain ⟨x,y,d,hx,hy,hd,g⟩ := entries ⟨i,u,v⟩ (call_iff.mpr atIx)
+  | call g u v =>
+    obtain ⟨x,y,d,hx,hy,hd,g⟩ := entries ⟨i,g,u,v⟩ (call_iff.mpr atIx)
     change a.proofs.lookup v = some d at hd
     exact ⟨x,y,d,hx,hy,g,by simpa [argument,hd] using ok.symm⟩
 
 theorem sound {n budget w} (valid : validate p = true)
-    (ok : derive p n t budget = some w) :
-    run (rules p) n t = some w.value ∧ Ground p t w.value w.proof := by
-  induction n generalizing t budget w with
+    (ok : derive p n f t budget = some w) :
+    run (rules p) n (f,t) = some w.value ∧ Ground p f.val t w.value w.proof := by
+  induction n generalizing f t budget w with
   | zero => contradiction
   | succ n ih =>
     simp [derive,Option.bind_eq_some_iff,guard] at ok
     obtain ⟨r,found,_,_,_,a,gathered,u,out,_,_,spine,filled,rfl⟩ := ok
-    have mem := List.mem_of_find?_eq_some found
-    have shape : (r.ctor,r.fields.length) = head t := by simpa using List.find?_some found
+    obtain ⟨mem,family,shape⟩ := selected found
     have hr := (coverage valid).1 _ mem
     have fresh := (List.nodup_append.mp (schedule hr).1).2.1
-    obtain ⟨result,entries,_⟩ := gather_ok (fun _ _ _ => ih) fresh gathered
+    obtain ⟨result,entries,_⟩ := gather_ok (f:=f) (fun _ _ _ _ => ih) fresh gathered
     obtain ⟨len,slots⟩ := mapped filled
     refine ⟨by rw [run,rules,found]; exact result.trans out,?_⟩
+    rw [← family]
     refine apply_spine mem hr shape (by simpa using len) ?_ out
     intro i b hit
     obtain ⟨arg,atIx,fit⟩ := slots i (b,i) (by simp [List.getElem?_zipIdx,hit])
@@ -194,13 +200,13 @@ def certificate (plan input : String) : Option String := do
   guard (validate p)
   let t ← inputTree p.inputs input
   guard (render (encode t) = input)
-  let w ← derive p (rank t + 1) t 262144
+  let w ← derive p (rank t + 1) p.root t 262144
   return statement p t w.value w.proof
 
 theorem certified {plan input text} (h : certificate plan input = some text) :
     ∃ p, decode plan = some p ∧ validate p = true ∧
-      ∃ t u d, render (encode t) = input ∧ run (rules p) (rank t + 1) t = some u ∧
-        Ground p t u d ∧ text = statement p t u d := by
+      ∃ t u d, render (encode t) = input ∧ run (rules p) (rank t + 1) (p.root,t) = some u ∧
+        Ground p p.family t u d ∧ text = statement p t u d := by
   simp [certificate,Option.bind_eq_some_iff,guard] at h
   obtain ⟨p,parsed,valid,t,_,given,w,ok,rfl⟩ := h
   obtain ⟨result,ground⟩ := sound valid ok

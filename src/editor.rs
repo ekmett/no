@@ -368,7 +368,7 @@ impl Analysis {
             }
             for i in first..next {
                 if (matches!(tag.as_str(), "%mode" | "%covers") && i > name)
-                    || (tag == "%terminates" && i != first + 3)
+                    || (tag == "%terminates" && (i == first || parser.tokens[i - 1].text != "("))
                 {
                     continue;
                 }

@@ -204,12 +204,14 @@ postulates changes the signature and makes the claim false.
 derivations. A mode states which arguments a relation must produce.
 A world describes admissible contexts. Each successful output must
 meet its own resource contract. The [preservation example](TWELF.md#preservation-under-a-repeated-block)
-admits mixed linear and reusable typing hypotheses. It still requires
-a generic block for a fresh lambda binder. Extend it to local evaluation
-rules and prove descent for mutual calls. [Typed rule trees](formal/Totality.lean)
-have a totality theorem and an executable STLC instance. To derive its
-hypotheses from the signature, tie each matrix to its clause and
-derive all live output obligations, including for implicit parameters.
+admits mixed linear and reusable typing hypotheses and licensed local
+evaluation results. It still requires a generic block for a fresh
+lambda binder. [Typed rule trees](formal/Totality.lean) have a totality
+theorem and an executable STLC instance. [Mutual folds](TWELF.md#mutually-recursive-rule-trees)
+check every member over shared free sorts, with strict descent on each edge.
+Extend this to indexed families and lexicographic measures. To justify
+totality directly from a signature, tie each matrix to its clause and
+derive every output usage obligation, including for implicit parameters.
 
 ### 2. Stabilize explicit evidence
 

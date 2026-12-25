@@ -2,7 +2,11 @@
 //! checks direct clauses. It neither reorders proof search nor asserts
 //! that every input is covered or that recursive calls terminate.
 use super::{Binder, Id, Kernel, Node::*, TYPE};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+
+// Each directive installs one closed group. Declaration identities give
+// a stable order and each member selects its own full argument position.
+pub(crate) type Order = BTreeMap<Id, usize>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -85,7 +89,7 @@ impl Kernel {
         name: &str,
         mut ty: Id,
         mode: &Mode,
-        order: Option<usize>,
+        order: Option<&Order>,
     ) -> Result<(), String> {
         let mut premises = Vec::new();
         let mut depth = 0;
@@ -144,18 +148,20 @@ impl Kernel {
             if call.args.len() != args.len() {
                 return Err(format!("mode arity mismatch in {}", name));
             }
-            if let Some(pos) = order {
-                if p != family {
-                    return Err(format!(
-                        "termination in {} requires direct self recursion",
-                        name
-                    ));
-                }
+            if let Some(group) = order {
+                let parent = group[&family];
+                let child = *group.get(&p).ok_or_else(|| {
+                    format!(
+                        "termination in {name}: premise {} calls {} outside the declared group",
+                        i + 1,
+                        self.render(p, 3)
+                    )
+                })?;
                 // The two spines live at different binder depths. Compare
                 // levels. Only a variable reached strictly beneath a free
                 // constructor is accepted as the decreasing argument.
-                let smaller = match self.node(args[pos]) {
-                    Var(j) => self.beneath(head[pos], depth, d - 1 - j),
+                let smaller = match self.node(args[child]) {
+                    Var(j) => self.beneath(head[parent], depth, d - 1 - j),
                     _ => false,
                 };
                 if !smaller {
@@ -186,14 +192,20 @@ impl Kernel {
         Ok(())
     }
 
+    fn clause_family(&self, mut t: Id) -> Id {
+        while let Pi(_, _, body, _) = self.node(t) {
+            t = body;
+        }
+        while let App(f, _) = self.node(t) {
+            t = f;
+        }
+        t
+    }
+
     pub(super) fn check_modes(&self, name: &str, ty: Id) -> Result<(), String> {
-        for mode in &self.modes {
-            let order = self
-                .orders
-                .iter()
-                .find(|(id, _)| *id == mode.family)
-                .map(|&(_, i)| i);
-            self.clause_mode(name, ty, mode, order)?
+        let family = self.clause_family(ty);
+        if let Some(mode) = self.modes.iter().find(|m| m.family == family) {
+            self.clause_mode(name, ty, mode, self.descent_group(family))?
         }
         Ok(())
     }
@@ -274,41 +286,51 @@ impl Kernel {
             })
     }
 
-    pub(crate) fn order(
-        &mut self,
-        name: &str,
-        arity: usize,
-        position: usize,
-    ) -> Result<(), String> {
-        let family = self.lookup(name)?;
-        let mode = self
-            .modes
-            .iter()
-            .find(|m| m.family == family)
-            .ok_or_else(|| format!("termination requires a mode for {}", name))?;
-        if self.orders.iter().any(|(id, _)| *id == family) {
-            return Err(format!("duplicate termination order for {}", name));
+    pub(crate) fn order(&mut self, patterns: &[(String, usize, usize)]) -> Result<(), String> {
+        if patterns.is_empty() {
+            return Err("expected a termination pattern".into());
         }
-        if mode.explicit.len() != arity || position >= arity {
-            return Err("wrong termination pattern arity".into());
+        let mut group = Order::new();
+        for (name, arity, position) in patterns {
+            let family = self.lookup(name)?;
+            let mode = self
+                .modes
+                .iter()
+                .find(|m| m.family == family)
+                .ok_or_else(|| format!("termination requires a mode for {name}"))?;
+            if self.descent_group(family).is_some() || group.contains_key(&family) {
+                return Err(format!("duplicate termination order for {name}"));
+            }
+            if mode.explicit.len() != *arity || *position >= *arity {
+                return Err("wrong termination pattern arity".into());
+            }
+            let pos = mode.explicit[*position];
+            if mode.args[pos] != Input {
+                return Err("termination argument must be an input".into());
+            }
+            group.insert(family, pos);
         }
-        let pos = mode.explicit[position];
-        if mode.args[pos] != Input {
-            return Err("termination argument must be an input".into());
-        }
+        // Validate the entire group before committing anything. The
+        // signature's existing mark/rewind boundary is per directive.
         for decl in &self.decls {
-            self.clause_mode(&decl.name, decl.ty, mode, Some(pos))?;
+            let family = self.clause_family(decl.ty);
+            if group.contains_key(&family) {
+                let mode = self.modes.iter().find(|m| m.family == family).unwrap();
+                self.clause_mode(&decl.name, decl.ty, mode, Some(&group))?;
+            }
         }
-        self.orders.push((family, pos));
+        self.orders.push(group);
         Ok(())
     }
 }
 
 impl Kernel {
+    pub(crate) fn descent_group(&self, family: Id) -> Option<&Order> {
+        self.orders.iter().find(|g| g.contains_key(&family))
+    }
+
     pub(crate) fn descent_input(&self, family: Id) -> Option<usize> {
-        self.orders
-            .iter()
-            .find_map(|&(id, position)| (id == family).then_some(position))
+        self.descent_group(family)?.get(&family).copied()
     }
 
     // Return all known positions, plus the explicit inputs to split.

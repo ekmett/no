@@ -254,8 +254,9 @@ the implicit modes from LF types are outside the theorem.
 
 This first fragment supports direct heads with arrow premises, one
 mode per family, and no local world extension inside a premise.
-Definitions that hide a clause head, higher-order mode reconstruction,
-mutual mode groups and the full form of the directive remain outside
+Declare the mode of each participant before checking its mutual
+calls. Definitions that hide a clause head, higher-order mode
+reconstruction and simultaneous inference of modes remain outside
 the analysis. The checker does not use a mode declaration to justify
 a theorem.
 
@@ -309,7 +310,16 @@ For each direct recursive premise, No checks that its corresponding
 argument is a parameter strictly underneath a rigid constructor in the
 head. Matching uses levels so that the parameter can occur at different
 de Bruijn indices on the two sides. No rechecks the order on later
-clauses. The fragment accepts direct self-recursion only.
+clauses.
+
+A single directive can group several relations, as in
+[`%terminates N (even N _) (odd N _).`](#mutually-recursive-rule-trees).
+Each relation selects a position in its own explicit arguments.
+No checks the caller's selected input against the callee's selected
+input, including when those positions differ. Every call must stay
+inside the group and decrease strictly. No installs the whole order
+only after checking every member. Lexicographic measures and calls
+that rely on a decrease only around an entire cycle remain open.
 
 In `presApp`, the measures are `e1`, `e2` and `e3`, each a subtree
 of `evApp e1 e2 e3`. Choosing the second input instead fails on the
@@ -813,6 +823,47 @@ chooses the first matching clause and makes no uniqueness claim.
 [Tests](tests/rule_tree.py) distinguish a valid plan for a different
 source from a faithful plan with uncovered cases or aliased outputs.
 
+### Mutually recursive rule trees
+
+The [parity example](examples/parity.no) makes the input smaller on
+every call and switches the relation. Its termination order is
+
+```no
+%terminates N (even N _) (odd N _).
+```
+
+Both relations have mode `+N -B`, input sort `unary` and output sort
+`bit`. The base clauses return `yes` for `even z` and `no` for `odd z`.
+At a successor, `even` delegates to `odd` and conversely. The interpreter
+computes `even (s (s z)) yes` via `odd (s z) yes` and `even z yes`.
+
+```sh
+d=$(mktemp -d)
+p=examples/parity.no
+target/release/no --rule-tree even "$p" > "$d/group"
+target/release/no-check --verify-rule-tree even "$d/group" "$p"
+formal/.lake/build/bin/no-lean --rule-tree "$d/group" '(s (s z))' > "$d/proof"
+target/release/no-check --verify-proof "$d/proof" "$p"
+```
+
+Every member must have an empty world, the same free input and output
+sorts, and a frozen signature. The `NO-RULE-TREE-1` header names the
+entry relation. Each additional participant gets a `member` line before
+the inputs. A `head` names the relation it proves and each `call` names
+the relation it requires. The singleton format is unchanged.
+
+[`RuleTree.checked`](formal/RuleTree.lean) covers every combination of
+member and input constructor. The recursive request carries the
+callee and the selected child. Its rank is the child's node count,
+independent of the callee. The same depth bound works for every member.
+
+Removing `oddZ` leaves the specific three-step proof above intact.
+The group certificate fails because `odd z` is then uncovered, even
+if `even z` has two clauses. Conversely, changing `evenS` to call
+`even` on its child yields another total fold. The original signature
+rejects that altered projection and the [replay tests](tests/rule_tree.py)
+reject its proof even when the final answer is the same.
+
 ### Ground applications
 
 [RuleGround.lean](formal/RuleGround.lean) checks what a derivation means
@@ -832,9 +883,12 @@ substitution to the conclusion gives `pair right left`.
 derivation of a given input and output exists exactly when a ground
 proof application exists. This equivalence needs no exhaustiveness
 assumption. `checked_ground` adds input coverage and gives existence of
-a ground proof for the output computed on every finite input. These are
-existence results. They do not identify a unique proof or promise that
-the search procedure will enumerate every proof.
+a ground proof for the output computed on every finite input in every
+member. Each premise must prove the family named by that call.
+`Ground.family_unique` recovers the relation from the outer proof
+constructor. `Ground.unique` recovers the relation and both objects from
+a fixed proof term. Overlapping clauses can still give different proofs
+and results on the same input.
 
 The Rust translation still supplies the link from LF to the projected
 signature. General LF normalization and conversion, indexed output

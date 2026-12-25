@@ -235,7 +235,7 @@ pub struct Kernel {
     worlds: Vec<worlds::World>,
     blocks: Vec<worlds::Block>,
     modes: Vec<modes::Mode>,
-    orders: Vec<(Id, usize)>,
+    orders: Vec<modes::Order>,
     pub(crate) void: Id,
     pub(crate) one: Id,
     constructors: HashMap<Id, data::Constructor>,

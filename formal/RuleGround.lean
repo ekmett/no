@@ -2,7 +2,8 @@ import RuleTree
 
 /- Adequacy for the ground, fully applied fragment of a free signature.
    Ground uses the actual argument spine of each application as a single
-   substitution, including hidden arguments and premise proofs. -/
+   substitution, including hidden arguments and premise proofs. Each
+   premise belongs to the family declared at that telescope position. -/
 namespace No.RuleTree
 
 -- Each argument carries the hidden bit of its formal binder.
@@ -40,20 +41,20 @@ def Inst (a : Spine) : Output → Term → Prop
     ∀ (i x : Nat), xs[i]? = some x → ∃ t, read a x = some t ∧ args[i]? = some (false,t)
 
 mutual
-  inductive Ground (p : Plan) : Tree p.inputs → Tree p.outputs → Term → Prop where
+  inductive Ground (p : Plan) : String → Tree p.inputs → Tree p.outputs → Term → Prop where
     | apply {r : Clause} {a : Spine} {x y} : r ∈ p.rules →
         a.length = r.telescope.length →
         (∀ i b, r.telescope[i]? = some b → Typed p a i b) →
         Inst a (.make r.ctor r.fields) (encode x) →
         Inst a r.result (encode y) →
-        Ground p x y (.app r.name a)
+        Ground p r.family x y (.app r.name a)
 
   inductive Typed (p : Plan) : Spine → Nat → Binder → Prop where
     | input {x : Tree p.inputs} : a[i]? = some (h,encode x) → Typed p a i (.param h p.src)
     | output {y : Tree p.outputs} : a[i]? = some (h,encode y) → Typed p a i (.param h p.dst)
     | premise {x : Tree p.inputs} {y : Tree p.outputs} :
         u < i → v < i → read a u = some (encode x) → read a v = some (encode y) →
-        a[i]? = some (false,d) → Ground p x y d → Typed p a i (.call u v)
+        a[i]? = some (false,d) → Ground p f x y d → Typed p a i (.call f u v)
 end
 
 variable {p : Plan} {r : Clause} {a : Spine}
@@ -79,7 +80,7 @@ private theorem Inst.unique {o u v} (l : Inst a o u) (q : Inst a o v) : u = v :=
         subst w
         exact Option.some.inj (left.trans right.symm)
 
-private theorem field_index {xs : List Nat} {i x} (n : xs.Nodup)
+private theorem field_index {α} [BEq α] [LawfulBEq α] {xs : List α} {i x} (n : xs.Nodup)
     (atIx : xs[i]? = some x) : xs.idxOf x = i := by
   induction xs generalizing i with
   | nil => cases i <;> cases atIx
@@ -94,6 +95,42 @@ private theorem field_index {xs : List Nat} {i x} (n : xs.Nodup)
         exact fresh (List.mem_iff_getElem?.mpr ⟨i,atIx⟩)
       rw [List.idxOf_cons,beq_eq_false_iff_ne.mpr ne,ih tail atIx]
       rfl
+
+-- A validated signature gives each proof constructor a single owner.
+-- This is independent of the chosen object sorts and argument values.
+private theorem clause_unique {r s : Clause} (ok : validate p = true)
+    (left : r ∈ p.rules) (right : s ∈ p.rules) (eq : r.name = s.name) : r = s := by
+  obtain ⟨i,hi⟩ := List.mem_iff_getElem?.mp left
+  obtain ⟨j,hj⟩ := List.mem_iff_getElem?.mp right
+  have l := field_index (names_unique ok) (i:=i) (x:=r.name) (by simp [hi])
+  have u := field_index (names_unique ok) (i:=j) (x:=s.name) (by simp [hj])
+  rw [eq,u] at l
+  subst j
+  exact Option.some.inj (hi.symm.trans hj)
+
+private theorem Ground.origin {f x y name a} (g : Ground p f x y (.app name a)) :
+    ∃ r ∈ p.rules, r.name = name ∧ r.family = f ∧
+      Inst a (.make r.ctor r.fields) (encode x) ∧ Inst a r.result (encode y) := by
+  cases g with
+  | apply mem _ _ src dst => exact ⟨_,mem,rfl,rfl,src,dst⟩
+
+theorem Ground.family_unique {f k t u x y name a b} (ok : validate p = true)
+    (left : Ground p f t u (.app name a)) (right : Ground p k x y (.app name b)) :
+    f = k := by
+  obtain ⟨r,l,hr,rfl,_⟩ := left.origin
+  obtain ⟨s,h,hs,rfl,_⟩ := right.origin
+  exact congrArg Clause.family (clause_unique ok l h (hr.trans hs.symm))
+
+-- The complete evidence fixes both objects as well as the family.
+-- This leaves room for overlapping clauses at one input.
+theorem Ground.unique {f k t u x y d} (ok : validate p = true)
+    (left : Ground p f t u d) (right : Ground p k x y d) :
+    f = k ∧ t = x ∧ u = y := by
+  cases d
+  obtain ⟨r,l,hr,rfl,src,dst⟩ := left.origin
+  obtain ⟨s,h,hs,rfl,src',dst'⟩ := right.origin
+  cases clause_unique ok l h (hr.trans hs.symm)
+  exact ⟨rfl,faithful (src.unique src'),faithful (dst.unique dst')⟩
 
 private def Inputs {s} (a : Spine) (r : Clause) (t : Tree s) : Prop :=
   ∀ i ∈ r.fields, ∃ x, child r t i = some x ∧ read a i = some (encode x)
@@ -167,14 +204,14 @@ private theorem output_ok {s env ys o} {y : Tree s} (valid : Output.valid s ys o
     exact ⟨encode v,ht,by simp [lt,e]⟩
 
 theorem call_iff {c : Call} :
-    c ∈ r.calls ↔ r.telescope[c.position]? = some (.call c.input c.result) := by
+    c ∈ r.calls ↔ r.telescope[c.position]? = some (.call c.family c.input c.result) := by
   simp only [Clause.calls,List.mem_filterMap]
   constructor
   · rintro ⟨⟨b,i⟩,mem,h⟩
     cases b <;> cases h
     exact List.mk_mem_zipIdx_iff_getElem?.mp mem
   · intro h
-    exact ⟨(.call c.input c.result,c.position),List.mk_mem_zipIdx_iff_getElem?.mpr h,rfl⟩
+    exact ⟨(.call c.family c.input c.result,c.position),List.mk_mem_zipIdx_iff_getElem?.mpr h,rfl⟩
 
 private theorem bound {i sort} (h : r.param i sort = true) :
     ∃ hidden, r.telescope[i]? = some (.param hidden sort) := by
@@ -213,7 +250,7 @@ private theorem unchanged {t cs env final i}
 private theorem collect {t : Tree p.inputs} (cs : List Call) (env : Env p.outputs)
     (fresh : (cs.map Call.result).Nodup)
     (given : ∀ c ∈ cs, ∃ x y, child r t c.input = some x ∧
-      read a c.result = some (encode y) ∧ Derives p x y) :
+      read a c.result = some (encode y) ∧ Derives p c.family x y) :
     ∃ final, Premises p r t cs env final ∧ Results a final (cs.map Call.result) := by
   induction cs generalizing env with
   | nil => exact ⟨env,.nil,by simp [Results]⟩
@@ -230,14 +267,14 @@ private theorem collect {t : Tree p.inputs} (cs : List Call) (env : Env p.output
 
 -- Every well-typed clause application supplies all recursive derivations.
 -- Recover their order from the telescope and the environment from the spine.
-theorem recover {t u d} (valid : ∀ r ∈ p.rules, r.valid p = true)
-    (g : Ground p t u d) : Derives p t u := by
+theorem recover {f t u d} (valid : ∀ r ∈ p.rules, r.valid p = true)
+    (g : Ground p f t u d) : Derives p f t u := by
   induction g using Ground.rec (motive_2 := fun a _ b _ =>
-    ∀ i j, b = .call i j → ∃ x y,
-      read a i = some (encode x) ∧ read a j = some (encode y) ∧ Derives p x y) with
+    ∀ family i j, b = .call family i j → ∃ x y,
+      read a i = some (encode x) ∧ read a j = some (encode y) ∧ Derives p family x y) with
   | input | output => intros; contradiction
   | premise _ _ hx hy _ _ ih =>
-    rename_i i j h
+    rename_i family i j h
     cases h
     exact ⟨_,_,hx,hy,ih⟩
   | @apply r a t u mem _ _ input out ih =>
@@ -246,8 +283,8 @@ theorem recover {t u d} (valid : ∀ r ∈ p.rules, r.valid p = true)
     obtain ⟨shape,fields⟩ := (input_iff (List.nodup_append.mp fresh).1).mp input
     have ready (c : Call) (hc : c ∈ r.calls) :
         ∃ x y, child r t c.input = some x ∧ read a c.result = some (encode y) ∧
-          Derives p x y := by
-      obtain ⟨x,y,hx,hy,proof⟩ := ih _ _ (call_iff.mp hc) _ _ rfl
+          Derives p c.family x y := by
+      obtain ⟨x,y,hx,hy,proof⟩ := ih _ _ (call_iff.mp hc) _ _ _ rfl
       obtain ⟨x',get,hx'⟩ := fields c.input (scope c hc).2.2.1
       have := faithful (Option.some.inj (hx.symm.trans hx'))
       subst x'
@@ -265,7 +302,7 @@ theorem recover {t u d} (valid : ∀ r ∈ p.rules, r.valid p = true)
 private def Evidence (p : Plan) (r : Clause) (t : Tree p.inputs)
     (cs : List Call) (env : Env p.outputs) : Prop :=
   ∀ c ∈ cs, ∃ x y d, child r t c.input = some x ∧ env.lookup c.result = some y ∧
-    Ground p x y d
+    Ground p c.family x y d
 
 -- Fill each original position. The proof argument at a call occupies one
 -- position, even though it never binds a variable of the conclusion.
@@ -275,9 +312,9 @@ def Fills (p : Plan) (r : Clause) (t : Tree p.inputs) (env : Env p.outputs)
   | .param h _ =>
     (i ∈ r.fields → ∃ x, child r t i = some x ∧ arg = (h,encode x)) ∧
     (i ∈ r.calls.map Call.result → ∃ y, env.lookup i = some y ∧ arg = (h,encode y))
-  | .call u v =>
+  | .call f u v =>
     ∃ x y d, child r t u = some x ∧ env.lookup v = some y ∧
-      Ground p x y d ∧ arg = (false,d)
+      Ground p f x y d ∧ arg = (false,d)
 
 private theorem tabulate {xs : List α} {P : Nat → α → β → Prop}
     (each : ∀ i x, xs[i]? = some x → ∃ y, P i x y) :
@@ -310,15 +347,15 @@ private theorem fill {t env} (valid : r.valid p = true)
         obtain ⟨_,y,_,_,hy,_⟩ := ps c hc
         exact ⟨(h,encode y),fun hi => (disjoint _ hi _ (List.mem_map_of_mem hc) rfl).elim,
           fun _ => ⟨y,hy,rfl⟩⟩
-    | call u v =>
-      obtain ⟨x,y,d,hx,hy,g⟩ := ps ⟨i,u,v⟩ (call_iff.mpr given)
+    | call f u v =>
+      obtain ⟨x,y,d,hx,hy,g⟩ := ps ⟨i,f,u,v⟩ (call_iff.mpr given)
       exact ⟨(false,d),x,y,d,hx,hy,g,rfl⟩
   exact tabulate slot
 
 theorem apply_spine {t env u} (mem : r ∈ p.rules) (valid : r.valid p = true)
     (shape : (r.ctor,r.fields.length) = head t) (len : a.length = r.telescope.length)
     (slots : ∀ i b, r.telescope[i]? = some b → ∃ d, a[i]? = some d ∧ Fills p r t env i b d)
-    (out : r.result.construct env = some u) : Ground p t u (.app r.name a) := by
+    (out : r.result.construct env = some u) : Ground p r.family t u (.app r.name a) := by
   obtain ⟨n,inputs,calls,returns⟩ := schedule valid
   have fields : Inputs a r t := by
     intro i hi
@@ -345,8 +382,8 @@ theorem apply_spine {t env u} (mem : r ∈ p.rules) (valid : r.valid p = true)
       exact .input hit
     · obtain ⟨_,_,rfl⟩ := atIx.2 ho
       exact .output hit
-  | call k l =>
-    have hc : (⟨i,k,l⟩ : Call) ∈ r.calls := call_iff.mpr given
+  | call f k l =>
+    have hc : (⟨i,f,k,l⟩ : Call) ∈ r.calls := call_iff.mpr given
     obtain ⟨lt,lt',input,_⟩ := calls _ hc
     obtain ⟨x,y,d,hx,hy,g,rfl⟩ := atIx
     obtain ⟨x',hx',left⟩ := fields k input
@@ -357,9 +394,9 @@ theorem apply_spine {t env u} (mem : r ∈ p.rules) (valid : r.valid p = true)
     subst y'
     exact .premise lt lt' left right hit g
 
-theorem represents {t u} (valid : ∀ r ∈ p.rules, r.valid p = true)
-    (d : Derives p t u) :
-    ∃ e, Ground p t u e := by
+theorem represents {f t u} (valid : ∀ r ∈ p.rules, r.valid p = true)
+    (d : Derives p f t u) :
+    ∃ e, Ground p f t u e := by
   induction d using Derives.rec (motive_2 := fun r t cs _ final _ =>
     (cs.map Call.result).Nodup → Evidence p r t cs final) with
   | @apply r t env u mem shape _ out ih =>
@@ -379,21 +416,23 @@ theorem represents {t u} (valid : ∀ r ∈ p.rules, r.valid p = true)
 
 -- Adequacy needs only valid clauses. Exhaustiveness enters at checked_ground.
 -- Overlapping clauses may give distinct proofs or outputs for the same input.
-theorem adequate {t u} (valid : ∀ r ∈ p.rules, r.valid p = true) :
-    Derives p t u ↔ ∃ d, Ground p t u d :=
+theorem adequate {f t u} (valid : ∀ r ∈ p.rules, r.valid p = true) :
+    Derives p f t u ↔ ∃ d, Ground p f t u d :=
   ⟨represents valid,fun ⟨_,g⟩ => recover valid g⟩
 
 theorem checked_ground {s : String} (ok : accept s = true) :
-    ∃ p, decode s = some p ∧ validate p = true ∧ ∀ t : Tree p.inputs,
-      ∃ u d, Totality.run (rules p) (rank t + 1) t = some u ∧ Ground p t u d := by
+    ∃ p, decode s = some p ∧ validate p = true ∧ ∀ (f : Member p) (t : Tree p.inputs),
+      ∃ u d, Totality.run (rules p) (rank t + 1) (f,t) = some u ∧ Ground p f.val t u d := by
   obtain ⟨p,parsed,valid,total⟩ := checked ok
   refine ⟨p,parsed,valid,?_⟩
-  intro t
-  obtain ⟨u,computed,h⟩ := total t
+  intro f t
+  obtain ⟨u,computed,h⟩ := total f t
   obtain ⟨d,g⟩ := represents (coverage valid).1 h
   exact ⟨u,d,computed,g⟩
 
 #print axioms faithful
+#print axioms Ground.family_unique
+#print axioms Ground.unique
 #print axioms adequate
 #print axioms checked_ground
 end No.RuleTree
