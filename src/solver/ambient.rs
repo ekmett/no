@@ -1,0 +1,659 @@
+//! Experiment: filter a lazy uniform permutation of an enclosing box.
+//! Each rank denotes one original question tuple. A tuple survives iff
+//! at least one completely grounded clause has a checked LF completion.
+use super::*;
+use crate::lf::Node;
+use crate::{decoder, discovery, lf_parse};
+use std::collections::{BTreeSet, HashMap};
+
+struct Axis {
+    slot: Id,
+    // Starting value and exclusive cumulative rank of each run.
+    ranges: Vec<(Word, usize)>,
+    width: usize,
+}
+
+struct Product {
+    axes: Vec<Axis>,
+    size: usize,
+}
+
+impl Product {
+    fn new(axes: Vec<Axis>) -> Result<Self, String> {
+        let size = axes
+            .iter()
+            .try_fold(1usize, |n, a| n.checked_mul(a.width))
+            .ok_or("rank space too large")?;
+        Ok(Self { axes, size })
+    }
+
+    fn bind(&self, s: &mut State, p: &mut Pool, mut rank: usize) -> bool {
+        assert!(rank < self.size);
+        for axis in &self.axes {
+            let offset = rank % axis.width;
+            let j = axis.ranges.partition_point(|&(_, end)| end <= offset);
+            let mut n = axis.ranges[j].0;
+            let start = if j == 0 { 0 } else { axis.ranges[j - 1].1 };
+            p.add(&mut n, Word::small(offset - start));
+            rank /= axis.width;
+            let i = s.get(axis.slot);
+            match s.heap[i] {
+                Term::Free => s.heap[i] = Term::Num(n),
+                Term::Num(old) if old == n => (),
+                Term::Num(_) => return false,
+                _ => unreachable!("non-scalar slot"),
+            }
+        }
+        true
+    }
+}
+
+struct Branch {
+    template: State,
+    hidden: Product,
+}
+
+struct Plan<'a> {
+    program: &'a Program,
+    query: &'a Query,
+    pool: Pool,
+    public: Product,
+    branches: Vec<Branch>,
+}
+
+// The finite claim concerns only these projected first-order clauses.
+// Accept neither unresolved extents nor an implicit unsigned default.
+fn interval(
+    s: &State,
+    p: &mut Pool,
+    bounds: &Domains,
+    slot: Id,
+) -> Result<Option<(Word, Word)>, String> {
+    let id = s.get(slot);
+    if let Term::Num(n) = s.heap[id] {
+        return Ok(Some((n, n)));
+    }
+    let d = bounds
+        .get(&id)
+        .filter(|d| d.bounded_below())
+        .ok_or("missing lower bound")?;
+    if d.empty(p) {
+        return Ok(None);
+    }
+    let w = d.window(p).ok_or("missing or excessive upper bound")?;
+    let mut end = w.base;
+    p.add(&mut end, Word::small(w.high));
+    Ok(Some((w.base, end)))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cover {
+    Hull,
+    Union,
+}
+
+fn axis(p: &mut Pool, slot: Id, spans: Vec<(Word, Word)>, cover: Cover) -> Result<Axis, String> {
+    let ranges = crate::scalar::ranked_runs(p, spans, cover == Cover::Hull)?;
+    let width = ranges.last().ok_or("empty axis")?.1;
+    Ok(Axis {
+        slot,
+        ranges,
+        width,
+    })
+}
+
+fn scalar_goal(nodes: &[Term], g: Id) -> bool {
+    let numeric = |&i: &Id| matches!(nodes[i], Term::Free | Term::Num(_));
+    match &nodes[g] {
+        Term::Define(out, expr) => {
+            Equation::from_anf(nodes, *out, *expr).is_some_and(|eq| eq.ports.iter().all(numeric))
+        }
+        Term::Call(op, xs) => {
+            xs.iter().all(numeric)
+                && matches!(
+                    (scalar_op(op), xs.len()),
+                    (builtin::NATURAL | "$integer", 1)
+                        | ("<" | "<=" | "!=" | "=", 2)
+                        | (builtin::BETWEEN, 3)
+                )
+        }
+        _ => false,
+    }
+}
+
+impl<'a> Plan<'a> {
+    fn new(program: &'a Program, k: &mut Kernel, cover: Cover) -> Result<Self, String> {
+        let [query] = program.queries.as_slice() else {
+            return Err("expected one query".into());
+        };
+        let Term::Call(name, args) = &query.nodes[query.root] else {
+            return Err("expected predicate".into());
+        };
+        let (heap, setup) = query.instantiate();
+        if !query.typed(k)
+            || !setup.is_empty()
+            || args
+                .iter()
+                .any(|&x| !matches!(heap[x], Term::Num(_) | Term::Free))
+        {
+            return Err("expected direct scalar query".into());
+        }
+        let slots: BTreeSet<_> = args
+            .iter()
+            .copied()
+            .filter(|&x| matches!(query.nodes[x], Term::Free))
+            .collect();
+        let mut pool = k.pool().clone();
+        let mut spans = BTreeMap::<Id, Vec<(Word, Word)>>::new();
+        let mut branches = vec![];
+        let mut found = false;
+        'clause: for c in program
+            .clauses
+            .iter()
+            .filter(|c| c.name == *name && c.head.len() == args.len())
+        {
+            found = true;
+            let scalar_premises = c.spine.iter().all(|a| match a {
+                Argument::Premise(i) => matches!(&c.nodes[*i], Term::Call(f, _)
+                    if matches!(f.as_str(), "lt" | "ne" | "int_lt" | "int_ne")),
+                _ => true,
+            });
+            if c.constructor.is_none() || !scalar_premises {
+                return Err("unsupported clause".into());
+            }
+            let mut s = State {
+                heap: heap.clone(),
+                goals: vec![],
+                delayed: vec![],
+                changed: false,
+                calls: vec![],
+                proofs: vec![],
+                reconstruct: true,
+            };
+            let off = s.heap.len();
+            s.enter(c, args, query.root);
+            if !c.body.iter().all(|&g| scalar_goal(&s.heap, off + g)) {
+                return Err("unsupported guard".into());
+            }
+            // Permit a closed scalar name only as an unconstrained output.
+            // The ordinary solver uses syntactic equality on other heads.
+            for (&h, &arg) in c.head.iter().zip(args) {
+                if let Term::Call(label, xs) = &s.heap[off + h] {
+                    if !xs.is_empty()
+                        || !slots.contains(&arg)
+                        || args.iter().filter(|&&id| id == arg).count() != 1
+                    {
+                        return Err("expected an unconstrained scalar output".into());
+                    }
+                    let decl = k.lookup(label)?;
+                    let v = k.whnf(decl)?;
+                    let n = match k.node(v) {
+                        Node::Num(n) | Node::Integer(n) => n,
+                        _ => return Err("opaque head".into()),
+                    };
+                    s.heap[off + h] = Term::Num(pool.integer(&k.pool().show(n)));
+                }
+                if !matches!(s.heap[off + h], Term::Num(_) | Term::Free) {
+                    return Err("non-scalar head".into());
+                }
+            }
+            for _ in args {
+                let Some(Goal::Equal(a, b)) = s.goals.pop() else {
+                    unreachable!()
+                };
+                match s.equal(a, b, &mut pool) {
+                    Step::Done => (),
+                    Step::Fail => continue 'clause,
+                    _ => return Err("unresolved head".into()),
+                }
+            }
+            s.delayed.clone_from(&s.goals);
+            let bounds = Constraints::collect(&s, &mut pool, program).bounds;
+            s.delayed.clear();
+            let mut hidden = vec![];
+            for arg in &c.spine {
+                let (Argument::Explicit(x) | Argument::Implicit(x)) = *arg else {
+                    continue;
+                };
+                let id = s.get(off + x);
+                if !s.free(id) || slots.iter().any(|&slot| s.get(slot) == id) {
+                    continue;
+                }
+                let Some(span) = interval(&s, &mut pool, &bounds, id)? else {
+                    continue 'clause;
+                };
+                hidden.push(axis(&mut pool, id, vec![span], Cover::Union)?);
+            }
+            let mut region = vec![];
+            for &slot in &slots {
+                let Some(span) = interval(&s, &mut pool, &bounds, slot)? else {
+                    continue 'clause;
+                };
+                region.push((slot, span));
+            }
+            for (id, span) in region {
+                spans.entry(id).or_default().push(span);
+            }
+            branches.push(Branch {
+                template: s,
+                hidden: Product::new(hidden)?,
+            });
+        }
+        if !found {
+            return Err("missing projected clauses".into());
+        }
+        let public = if branches.is_empty() {
+            Product {
+                axes: vec![],
+                size: 0,
+            }
+        } else {
+            Product::new(
+                spans
+                    .into_iter()
+                    .map(|(id, span)| axis(&mut pool, id, span, cover))
+                    .collect::<Result<_, _>>()?,
+            )?
+        };
+        Ok(Self {
+            program,
+            query,
+            pool,
+            public,
+            branches,
+        })
+    }
+
+    // Exhaust only the private product for this key. All arguments are
+    // ground before the first guard runs, and all gates are in ANF order.
+    fn row(&mut self, k: &mut Kernel, pending: &mut Pending) -> Result<Option<String>, String> {
+        let branch = &self.branches[pending.branch];
+        let mut s = branch.template.clone();
+        let p = &mut self.pool;
+        let fits = self.public.bind(&mut s, p, pending.rank);
+        if fits {
+            assert!(branch.hidden.bind(&mut s, p, pending.row));
+        }
+        pending.row += 1;
+        if !fits || pending.row == branch.hidden.size {
+            pending.row = 0;
+            pending.branch += 1;
+        }
+        if !fits {
+            return Ok(None);
+        }
+        while let Some(g) = s.goals.pop() {
+            let Goal::Run(id) = g else {
+                return Err("unexpected residual equation".into());
+            };
+            match s.call(id, self.program, p, false) {
+                Step::Done => (),
+                Step::Fail => return Ok(None),
+                _ => return Err("incomplete ground membership".into()),
+            }
+        }
+        let root = self.query.root;
+        let cert = format!(
+            "%check {} : {}.\n",
+            s.evidence(root, p, 0, self.program)?,
+            s.lf_term(root, p, 0)?
+        );
+        lf_parse::check_answer(k, self.query, &cert)?;
+        Ok(Some(
+            s.answer(self.query, p)
+                .map_err(|_| "missing ground answer")?,
+        ))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Pending {
+    rank: usize,
+    branch: usize,
+    row: usize,
+}
+
+enum Progress {
+    Found(String),
+    Yield,
+    Done,
+}
+
+#[derive(Default)]
+struct Stats {
+    ranks: usize,
+    rows: usize,
+    peak: usize,
+}
+
+struct Draws {
+    left: usize,
+    swaps: HashMap<usize, usize>,
+    pending: Option<Pending>,
+    stats: Stats,
+}
+
+impl Draws {
+    fn new(n: usize) -> Self {
+        Self {
+            left: n,
+            swaps: HashMap::new(),
+            pending: None,
+            stats: Stats::default(),
+        }
+    }
+
+    // Absent entries are the identity permutation. After swapping with
+    // the last rank, only the selected slot can require a new entry.
+    fn remove(&mut self, slot: usize) -> usize {
+        self.left -= 1;
+        let rank = self.swaps.remove(&slot).unwrap_or(slot);
+        if slot != self.left {
+            let tail = self.swaps.remove(&self.left).unwrap_or(self.left);
+            self.swaps.insert(slot, tail);
+        }
+        self.stats.ranks += 1;
+        self.stats.peak = self.stats.peak.max(self.swaps.len());
+        rank
+    }
+
+    fn next(
+        &mut self,
+        plan: &mut Plan<'_>,
+        k: &mut Kernel,
+        pick: &mut impl FnMut(usize) -> usize,
+        mut fuel: usize,
+    ) -> Result<Progress, String> {
+        loop {
+            if self.pending.is_none() && self.left == 0 {
+                return Ok(Progress::Done);
+            }
+            if fuel == 0 {
+                return Ok(Progress::Yield);
+            }
+            if self.pending.is_none() {
+                self.pending = Some(Pending {
+                    rank: self.remove(pick(self.left)),
+                    branch: 0,
+                    row: 0,
+                });
+            }
+            fuel -= 1;
+            self.stats.rows += 1;
+            // Commit progress only after a decisive reply. This also keeps
+            // a checker error from silently advancing to a different key.
+            let mut pending = self.pending.unwrap();
+            let mark = plan.pool.mark();
+            let answer = plan.row(k, &mut pending);
+            plan.pool.rewind(mark);
+            if let Some(answer) = answer? {
+                self.pending = None;
+                return Ok(Progress::Found(answer));
+            }
+            self.pending = (pending.branch < plan.branches.len()).then_some(pending);
+        }
+    }
+}
+
+fn parse(text: &str) -> (Kernel, Program) {
+    let mut k = Kernel::new(1_000_000);
+    let mut source = discovery::parser(text).unwrap();
+    source.run(&mut k, false).unwrap();
+    (k, source.program)
+}
+
+fn census(program: &Program, k: &mut Kernel, seed: u64) -> Vec<String> {
+    let mode = decoder::Walk {
+        mode: decoder::Mode::Answers,
+        finite: true,
+        weights: Default::default(),
+        seed,
+        adaptive: false,
+        mutate: false,
+        cold: false,
+        log: false,
+    };
+    let mut p = k.pool().clone();
+    decoder::walk(
+        &mode,
+        program,
+        &program.queries[0],
+        &mut p,
+        1_000_000,
+        false,
+        Some(k),
+    )
+    .unwrap()
+    .lines()
+    .filter(|s| *s != "no_answer")
+    .map(str::to_owned)
+    .collect()
+}
+
+fn run(
+    program: &Program,
+    k: &mut Kernel,
+    mut pick: impl FnMut(usize) -> usize,
+    fuel: usize,
+    cover: Cover,
+) -> (Vec<String>, Stats) {
+    let mut plan = Plan::new(program, k, cover).unwrap();
+    let mut draws = Draws::new(plan.public.size);
+    let mut answers = vec![];
+    loop {
+        match draws.next(&mut plan, k, &mut pick, fuel).unwrap() {
+            Progress::Done => return (answers, draws.stats),
+            Progress::Yield => (),
+            Progress::Found(x) => {
+                answers.push(x);
+                if !program.queries[0].all {
+                    return (answers, draws.stats);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn all_prefix_counts() {
+    // 0,1,2,3 have respectively 2,1,0,3 witnesses. Each of the 24
+    // permutations of the box is equiprobable, even across suspensions.
+    let text = "p : nat -> type. a : p 0. b : p 0.
+      c : pi (0 x : nat) (0 h : nat). lt x 4 -> lt h 5 -> ne x 2 -> lt h x -> p x.
+      %query all p _.";
+    let (mut k, prog) = parse(text);
+    let mut counts = BTreeMap::new();
+    for n in 0..24 {
+        let order = |mut code: usize| {
+            move |width: usize| {
+                let i = code % width;
+                code /= width;
+                i
+            }
+        };
+        let (xs, stats) = run(&prog, &mut k, order(n), 1, Cover::Union);
+        assert_eq!(stats.ranks, 4);
+        assert_eq!(xs, run(&prog, &mut k, order(n), usize::MAX, Cover::Union).0);
+        assert_eq!(
+            xs.iter().map(String::as_str).collect::<BTreeSet<_>>(),
+            BTreeSet::from(["p 0", "p 1", "p 3"])
+        );
+        for i in 0..=xs.len() {
+            *counts.entry(xs[..i].to_vec()).or_insert(0usize) += 1;
+        }
+    }
+    assert_eq!(counts.len(), 1 + 3 + 6 + 6);
+    for (prefix, n) in counts {
+        assert_eq!(n, [24, 8, 4, 4][prefix.len()]);
+    }
+}
+
+const WALK: &str = "walk : int -> int -> nat -> int -> type. one = 1. same : walk 0 0 one (-1).
+        step : pi (0 x : int) (0 n : nat) (0 c : int) (0 t : int).
+        lt -4 x -> lt x 4 -> lt n 4 -> lt -3 t -> lt t 3 ->
+        ne x c -> lt (add x (mul t t)) n -> walk x x n c.
+        %query all walk X X _ (-1).";
+const TRIPLE: &str = include_str!("../../examples/pythagoras.no");
+const MANY: &str =
+    "p : nat -> type. c : pi (0 x : nat) (0 h : nat). lt x 32 -> lt h 16 -> p x. %query p _.";
+
+#[test]
+fn checked_support() {
+    // Same statements as tests/answer_support.py, whose transparent
+    // source enumeration is checked independently by Lean.
+    let mut p = Pool::new();
+    let lo = crate::anf::eval(&mut p, "**", Word::small(2), Word::small(270)).unwrap();
+    let mut hi = lo;
+    p.add(&mut hi, one());
+    let wide = format!(
+        "p : nat -> type = x => not (lt x {}) & not (lt {} x). %query all p _.",
+        p.show(lo),
+        p.show(hi)
+    );
+    for (text, n) in [
+        (WALK, 14),
+        (TRIPLE.replace("%query ", "%query all ").as_str(), 2),
+        (&wide, 2),
+        ("p : int -> type = x => lt 1 x & lt x 2. %query all p _.", 0),
+        ("p : nat -> type = x => lt x 4 & ne x x. %query all p _.", 0),
+    ] {
+        let (mut k, prog) = parse(text);
+        let (mut answers, _) = run(&prog, &mut k, decoder::indices(42), 1, Cover::Union);
+        assert_eq!(answers.len(), n);
+        answers.sort();
+        let mut expected = census(&prog, &mut k, 42);
+        expected.sort();
+        assert_eq!(answers, expected);
+    }
+}
+
+#[test]
+fn overlapping_and_separated_projections() {
+    // Duplicates in the overlap never receive a second rank. A gap too
+    // wide for a machine index need not force enumeration of the gap.
+    let mut p = Pool::new();
+    let wide = crate::anf::eval(&mut p, "**", Word::small(2), Word::small(270)).unwrap();
+    let left = "a : pi (0 x : int). lt -4 x -> lt x 2 -> p x.";
+    let right = "b : pi (0 x : int). lt -2 x -> lt x 4 -> p x.";
+    let mut ordered = vec![];
+    for (a, b) in [(left, right), (right, left)] {
+        let text = format!(
+            "p : int -> type. {a} far : p {}. {b} %query all p _.",
+            p.show(wide)
+        );
+        let (mut k, prog) = parse(&text);
+        assert!(Plan::new(&prog, &mut k, Cover::Hull).is_err());
+        let (mut xs, stats) = run(&prog, &mut k, decoder::indices(23), 1, Cover::Union);
+        assert_eq!(stats.ranks, 8);
+        ordered.push(xs.clone());
+        xs.sort();
+        let mut expected = census(&prog, &mut k, 23);
+        expected.sort();
+        assert_eq!(xs, expected);
+    }
+    assert_eq!(ordered[0], ordered[1]);
+}
+
+#[test]
+fn bounded_work_and_errors() {
+    let (mut k, program) = parse(MANY);
+    let (xs, work) = run(&program, &mut k, decoder::indices(0), 1, Cover::Union);
+    assert_eq!((xs.len(), work.ranks, work.rows), (1, 1, 1));
+    for text in [
+        "p : int -> type. c : pi (0 x : int). lt x 3 -> p x. %query p _.",
+        "p : nat -> type. a : p 0. c : pi (0 t : nat). p 1. %query p _.",
+        "p : nat -> type. c : p 0 -> p 1. %query p _.",
+        "p : nat -> type. k : nat. c : lt k 1 -> p 0. %query p _.",
+        "p : nat -> type. one = 1. a : p one. %query p 1.",
+        "p : nat -> nat -> type. one = 1. a : p one 1. %query p X X.",
+    ] {
+        let (mut k, prog) = parse(text);
+        assert!(Plan::new(&prog, &mut k, Cover::Union).is_err());
+    }
+    // A repeated variable crossing sorts may unify numerically while the
+    // checked LF claim fails. A retry must see that same pending obligation.
+    let (mut k, prog) = parse("p : nat -> int -> type. c : p 1 1. %query p X X.");
+    let mut plan = Plan::new(&prog, &mut k, Cover::Union).unwrap();
+    let mut draws = Draws::new(plan.public.size);
+    let mut pick = decoder::indices(1);
+    for _ in 0..2 {
+        assert!(draws.next(&mut plan, &mut k, &mut pick, 1).is_err());
+        assert_eq!(draws.stats.ranks, 1);
+    }
+}
+
+#[cfg(feature = "bench")]
+#[test]
+#[ignore = "wall time comparison"]
+fn ambient_cost() {
+    use std::time::Instant;
+    let gaps = "p : nat -> type. first : p 0. last : p 4095. %query p _.";
+    for (label, source, cover) in [
+        (
+            "dense",
+            "p : nat -> type = x => lt x 256. %query p _.",
+            Cover::Union,
+        ),
+        ("hidden", MANY, Cover::Union),
+        ("signed", WALK, Cover::Union),
+        ("triangle", TRIPLE, Cover::Union),
+        ("gaps-hull", gaps, Cover::Hull),
+        ("gaps-union", gaps, Cover::Union),
+        (
+            "diagonal",
+            "p : nat -> nat -> type. diag : pi (0 x : nat). lt x 64 -> p x x. %query p _ _.",
+            Cover::Union,
+        ),
+    ] {
+        let (mut k, mut prog) = parse(source);
+        prog.queries[0].all = true;
+        let mut expected = census(&prog, &mut k, 0);
+        expected.sort();
+        let size = Plan::new(&prog, &mut k, cover).unwrap().public.size;
+        for all in [false, true] {
+            prog.queries[0].all = all;
+            let mut samples = vec![vec![]; 5];
+            for trial in 0..93 {
+                let seed = trial % 31;
+                for lazy in [trial % 2 == 0, trial % 2 != 0] {
+                    let start = Instant::now();
+                    let (mut answers, stats) = if lazy {
+                        run(&prog, &mut k, decoder::indices(seed), usize::MAX, cover)
+                    } else {
+                        (census(&prog, &mut k, seed), Stats::default())
+                    };
+                    samples[usize::from(lazy)].push(start.elapsed().as_micros());
+                    if lazy {
+                        samples[2].push(stats.ranks as u128);
+                        samples[3].push(stats.rows as u128);
+                        samples[4].push(stats.peak as u128);
+                    }
+                    if all {
+                        answers.sort();
+                        assert_eq!(answers, expected);
+                    } else {
+                        assert_eq!(answers.len(), 1);
+                        assert!(expected.contains(&answers[0]));
+                    }
+                }
+            }
+            let median: Vec<_> = samples
+                .iter_mut()
+                .map(|xs| {
+                    xs.sort();
+                    xs[xs.len() / 2]
+                })
+                .collect();
+            eprintln!(
+                "{label} all={all} support={}/{} census_us={} lazy_us={} ranks={} rows={} peak={}",
+                expected.len(),
+                size,
+                median[0],
+                median[1],
+                median[2],
+                median[3],
+                median[4]
+            );
+        }
+    }
+}

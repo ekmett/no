@@ -3,6 +3,8 @@
 //! deliberately absent. Each call instantiates its own binding environment.
 mod cuts;
 mod projection;
+#[cfg(test)]
+pub(crate) use projection::ranked_runs;
 mod separator;
 
 use crate::anf::signed_arithmetic;

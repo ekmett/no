@@ -114,6 +114,34 @@ fn intersect(p: &Pool, a: &[Span], b: &[Span]) -> Vec<Span> {
     out
 }
 
+// Compute exclusive rank ends for the finite answer experiment.
+#[cfg(test)]
+pub(crate) fn ranked_runs(
+    p: &mut Pool,
+    spans: Vec<(Word, Word)>,
+    hull: bool,
+) -> Result<Vec<(Word, usize)>, String> {
+    let images = spans.into_iter().map(|(a, b)| Span(a, b)).collect();
+    let mut fuel = usize::MAX;
+    let mut runs = ordered_union(p, images, &mut fuel)?;
+    if hull && runs.len() > 1 {
+        runs[0].1 = runs.last().unwrap().1;
+        runs.truncate(1);
+    }
+    if !runs.windows(2).all(|pair| p.less(pair[0].1, pair[1].0)) {
+        return Err("overlapping answer ranges".into());
+    }
+    let mut end = 0usize;
+    runs.into_iter()
+        .map(|r| {
+            end = end
+                .checked_add(r.width(p).ok_or("axis too wide")?)
+                .ok_or("rank overflow")?;
+            Ok((r.0, end))
+        })
+        .collect()
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct Cover {
     hull: Span,

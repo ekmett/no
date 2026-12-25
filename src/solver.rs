@@ -1,5 +1,8 @@
 #[path = "affine.rs"]
 mod affine;
+#[cfg(test)]
+#[path = "solver/ambient.rs"]
+mod ambient;
 #[path = "checkpoint.rs"]
 mod checkpoint;
 #[path = "db.rs"]

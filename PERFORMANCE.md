@@ -541,6 +541,57 @@ nodes in these comparisons. The test measures the combined evaluator,
 including memoization and direct comparison. It does not isolate the
 choice of environment structure or estimate whole-program runtime.
 
+## Filtering a finite answer space
+
+Can the first answer arrive before we know how many there are?
+The [test-only control](src/solver/ambient.rs) uses the solver's
+literal bounds on each original query variable. It sorts and merges
+overlapping intervals across clauses, then ranks their Cartesian
+product. A repeated variable has one coordinate. A sparse Fisher–Yates
+shuffle stores only the positions changed by earlier removals.
+
+For each proposed tuple the control grounds clause parameters, trying
+private coordinates until one completion passes the LF checker or all
+possibilities fail. It retains the pending rank, clause and private
+offset across a yield. Missing bounds, unsupported goals and checking
+errors cannot remove a key as absent. This experiment covers direct
+scalar queries and projected arithmetic clauses whose finite domains
+fit the solver's windows and whose products fit a machine index.
+Exhausting those rows establishes no general LF completeness result.
+
+Under fair bits and exact membership, the [prefix law](formal/README.md#filtering-a-uniform-permutation)
+gives each remaining answer probability `1/r` when `r` remain. The Rust
+test checks all 24 permutations of four candidates with 2, 1, 0 and
+3 witnesses, both continuously and with one row per resumption.
+
+```sh
+cargo test --release --locked --bin no ambient
+taskset -c 3 cargo test --release --locked --bin no --features bench ambient_cost -- --ignored --nocapture
+```
+
+Median microseconds over three passes of seeds 0 through 30, alternating
+execution order on a Linux i9-12900K, Rust 1.91.0. Both methods start
+with the projected program. Times include planning, checking and collecting
+the requested answers. **Census** runs [`--draw-answers`](RELATIONS.md#drawing-distinct-scalar-answers).
+**Ranks** counts proposals before and including the first success.
+**Peak** counts live swap entries over full enumeration, excluding
+allocator capacity, solver state and output.
+
+| Case | Keys / candidates | First census | First lazy | Ranks | All census | All lazy | Peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Dense | 256 / 256 | 1,259 | 9 | 1 | 1,288 | 384 | 68 |
+| 16 witnesses per key | 32 / 32 | 3,437 | 7 | 1 | 3,438 | 92 | 8 |
+| Signed projection | 14 / 28 | 4,592 | 40 | 2 | 4,581 | 318 | 8 |
+| Pythagorean triples | 2 / 576 | 456 | 214 | 175 | 459 | 652 | 148 |
+| Two points, enclosing interval | 2 / 4,096 | 5 | 321 | 1,159 | 5 | 1,152 | 1,031 |
+| Two points, interval union | 2 / 2 | 5 | 2 | 1 | 5 | 3 | 0 |
+| Diagonal | 64 / 4,096 | 317 | 17 | 28 | 335 | 1,590 | 1,031 |
+
+The union skips all 4,094 integers between 0 and 4,095 in the two-point case.
+It cannot express the diagonal constraint that two independent arguments
+coincide. Full traversal there costs almost five times as much as the
+census. The default path and answer samplers remain unchanged.
+
 ## Signed affine observers
 
 The [experiment](src/affine/observers.rs) feeds the solver's signed

@@ -101,6 +101,14 @@ impl Tape {
     }
 }
 
+// The bounded membership experiment needs fresh fair indices, with no
+// address transcript retained beyond the current rejection sample.
+#[cfg(test)]
+pub(crate) fn indices(seed: u64) -> impl FnMut(usize) -> usize {
+    let mut rng = Draw(seed);
+    move |n| Tape::new().below(n, &mut rng)
+}
+
 pub struct Decoder {
     range: Option<crate::range::Range>,
     weights: HashMap<String, u32>,
