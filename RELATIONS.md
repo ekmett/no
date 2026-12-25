@@ -1183,9 +1183,20 @@ The live queue can then use either endpoint. The original products
 remain active for every witness. If both products are zero, fixing
 `x = 0` still leaves `y` open.
 
-The [signed secant laws](formal/ProductSecants.lean) justify transport
-from the normalized observations, both directions of the bound, and
-the orientation tests used in the [hull search](PERFORMANCE.md#many-products-with-a-common-factor).
+The [signed secant laws](formal/ProductSecants.lean) compare points by
+integer cross products. The [upper hull](formal/SecantHull.lean) can
+discard a point below a segment because every line above both endpoints
+is also above that point. Binary search locates the minimum slope to
+the current upper endpoint. Only that slope needs division.
+
+At each repeated offset the [sweep](formal/SecantSweep.lean) keeps the
+largest lower and smallest upper endpoint. It tests the upper endpoint
+before inserting the lower one, so no point is compared with itself.
+[The grouping theorem](formal/SecantGroups.lean) proves that the two
+passes admit exactly the root values allowed by **all** eligible pairs
+of initial observations, including reversed arguments and missing
+endpoints. It makes no claim about later narrowing by the live queue.
+See the [comparison counts](PERFORMANCE.md#many-products-with-a-common-factor).
 
 ### Rejecting impossible arithmetic branches
 

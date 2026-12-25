@@ -247,4 +247,42 @@ mod tests {
             assert!(d.limits() == expected, "{points:?}");
         }
     }
+
+    #[test]
+    fn both_anchor_directions() {
+        // Write x = r-u. With x*(s+5) = 24, x*(s-1) = 0 and
+        // (x-2)*(s+5) = 12, subtraction fixes x = 4 and s = 1.
+        let p = &mut Pool::new();
+        let u = p.integer(&"9".repeat(90));
+        let mut shifted = u;
+        p.add(&mut shifted, Word::small(2));
+        let mut expected = u;
+        p.add(&mut expected, Word::small(4));
+        let a = (0, u);
+        let b = (1, p.integer("-5"));
+        let neg = Domain::point(p.integer("-24"));
+        for conflict in [false, true] {
+            let mut facts = Secants::default();
+            facts.observe(p, [b, a], true, &neg);
+            facts.observe(p, [(0, shifted), b], false, &Domain::point(Word::small(12)));
+            let mut low = Domain::default();
+            low.lower(p, zero());
+            let mut high = Domain::default();
+            high.upper(p, zero());
+            facts.observe(p, [a, (1, one())], false, &low);
+            facts.observe(p, [(1, one()), a], false, &high);
+            // Same numerical offset on another peer gives no bound.
+            facts.observe(p, [a, (2, one())], false, &Domain::point(Word::small(8)));
+            let mut roots = Domains::new();
+            if conflict {
+                roots.insert(0, Domain::point(u));
+            }
+            assert_eq!(facts.apply(p, &mut roots).is_err(), conflict);
+            if !conflict {
+                assert!(roots[&0].endpoints() == Some((expected, expected)));
+                assert!(roots[&1].endpoints() == Some((one(), one())));
+                assert!(!roots.contains_key(&2));
+            }
+        }
+    }
 }
