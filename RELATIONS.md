@@ -796,21 +796,32 @@ arguments. `traversal_exact` supplies these candidate and table premises
 from a budgeted scan of interval bounds and exclusions followed by
 completed component searches.
 
-[Stored columns](formal/ComponentRows.lean) and supplied pins together
-retain the original choices, including hidden ones. Assume the remaining
-variable wires follow from those choices and constants by an acyclic
-list of definitions in the plan. A sum or product determines its output.
-For natural subtraction `x−y=z`, the emitted gate `z+y=x` determines
-`z`. The same dependency order suffices in every component because a
-gate reading a private wire belongs to that component. The live pins and
-choice columns together determine a unique checked [record](PROOFS.md).
-A computed separator is one of the derived values.
+A [stored table](formal/StoredColumns.lean) carries the original wire
+IDs of its unpinned choices, a row count and one flat array. Reading
+row `r` starts at `r*width`. The count distinguishes one successful
+empty tuple from no tuples. Columns can appear in any permutation.
+Changing a clamped pin to its live value preserves every stored tuple.
+If a new signed affine view is needed, the original value determines
+its new representative through the inverse view.
 
-The proof starts from a decoded plan and a cut. The storage theorem also
-requires a choice of columns and a valid definition order. Proving that
-Rust's projections, search heuristics and traversal implement these
-laws remains open, as do extraction of the defining gates and execution
-of the reconstruction queue.
+The scalar graph identifies which port a factor produces. For natural
+subtraction `x−y=z`, the emitted gate is `z+y=x` and the destination
+is `z`. If an output was already bound, the equation checks it instead.
+The [producer scheduler](formal/ProducerQueue.lean) checks every declared
+producer against the original gates. It requires both inputs to be ready
+and the destination to be fresh. Once one schedule completes, any ordering
+of the work list can complete. A producer that becomes ready during an
+incident scan still has a notification from the newly written operand.
+
+`Stored.traversal_records` starts with a scoped natural plan, a cut,
+the producer directions and a successful schedule. Given the completed
+key scan and local traversals, the stored columns, pins and input cut
+recover exactly the checked records in declaration order. A computed
+separator must be reconstructed and checked against the current key.
+The [original-wire test](src/scalar/columns.rs) compares Rust's actual
+local tables and joined records with exhaustive assignments, including
+the computed wires. Formal correspondence of Rust's source lowering,
+incidence lists and search heuristics to the model remains open.
 
 On the product examples above with `H` from 16 through 23, clamping
 reduced component searches from 179 to 95 for `X*(X+1)`, from 72 to 16

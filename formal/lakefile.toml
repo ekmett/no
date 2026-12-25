@@ -145,6 +145,8 @@ roots = [
   "Separator",
   "ComponentRows",
   "ComponentTraversal",
+  "ProducerQueue",
+  "StoredColumns",
   "Stack",
   "Selector",
   "StackAir",

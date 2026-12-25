@@ -1129,3 +1129,7 @@ mod tests {
         assert_eq!(restored.hits, 0);
     }
 }
+
+#[cfg(test)]
+#[path = "columns.rs"]
+mod columns;

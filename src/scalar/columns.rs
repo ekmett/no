@@ -1,0 +1,246 @@
+//! Compare the component tables with the defining relations at the
+//! original wire IDs. The oracle also enumerates computed destinations.
+//! No inverse solver, producer order, or column layout enters the oracle.
+use super::*;
+use crate::{discovery, lf::Kernel};
+
+const BITS: usize = 2;
+const SIDE: usize = 1 << BITS;
+
+fn accepts(r: Relation, v: &[usize]) -> bool {
+    match r {
+        Relation::Domain(..) => true,
+        Relation::Between([l, h, x]) => v[l] <= v[x] && v[x] <= v[h],
+        Relation::Equal([a, b]) => v[a] == v[b],
+        Relation::Different(_, [a, b]) => v[a] != v[b],
+        Relation::Less(_, [a, b]) => v[a] < v[b],
+        Relation::AtMost([a, b]) => v[a] <= v[b],
+        Relation::Define(eq) => {
+            let [x, y, z] = eq.ports.map(|i| v[i]);
+            match eq.op {
+                Op::Add => x + y == z,
+                Op::Sub => z + y == x,
+                Op::Mul => x * y == z,
+            }
+        }
+    }
+}
+
+fn models(g: &Graph<'_>, factors: &[usize], pins: &[Option<Word>]) -> Vec<Vec<usize>> {
+    let mut step = vec![];
+    let mut cells = vec![0; g.wires.len()];
+    for (i, w) in g.wires.iter().enumerate() {
+        if let Source::Constant(n) = w.source {
+            cells[i] = n.index_value().unwrap();
+        } else if factors
+            .iter()
+            .any(|&f| g.factors[f].relation.ports().contains(&i))
+        {
+            if let Some(n) = pins[i] {
+                cells[i] = n.index_value().unwrap();
+            } else {
+                step.push(i);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for mut rank in 0..SIDE.pow(step.len() as u32) {
+        for &i in &step {
+            cells[i] = rank % SIDE;
+            rank /= SIDE;
+        }
+        if factors
+            .iter()
+            .all(|&i| accepts(g.factors[i].relation, &cells))
+        {
+            out.push(cells.clone());
+        }
+    }
+    out
+}
+
+fn unpack(row: &[Word]) -> Vec<usize> {
+    row.iter().map(|w| w.index_value().unwrap()).collect()
+}
+
+// Project validated original assignments through the same public set
+// of choice wires. Keep duplicates, including zero-column tuples.
+fn table(g: &Graph<'_>, part: &[usize], pins: &[Option<Word>], piece: &Piece, rows: &Rows) {
+    let mut ids: Vec<_> = piece.choices[..piece.width].iter().map(|c| c.2).collect();
+    let mut expected: Vec<_> = models(g, part, pins)
+        .iter()
+        .map(|m| ids.iter().map(|&i| m[i]).collect::<Vec<_>>())
+        .collect();
+    assert_eq!(rows.values.len(), rows.count * piece.width);
+    let mut actual: Vec<_> = (0..rows.count)
+        .map(|k| unpack(&rows.values[k * piece.width..(k + 1) * piece.width]))
+        .collect();
+    ids.sort_unstable();
+    let choices: Vec<_> = g
+        .wires
+        .iter()
+        .enumerate()
+        .filter_map(|(i, w)| {
+            (matches!(w.source, Source::Choice)
+                && pins[i].is_none()
+                && part
+                    .iter()
+                    .any(|&f| g.factors[f].relation.ports().contains(&i)))
+            .then_some(i)
+        })
+        .collect();
+    assert_eq!(ids, choices);
+    actual.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn original_columns() {
+    // The head sum must agree with its pre-bound destination. In the
+    // second query the square is the only producer of that destination.
+    // I is a private operand first encountered after the slot for S-I.
+    for args in ["S S P", "(P*P) (P*P) P"] {
+        let text = format!(
+            "%rule split : between 0 3 S -> between 0 2 P ->
+            between 0 1 X -> X<H -> between 0 3 T ->
+            S-I<3 -> between 0 3 I -> join (X+T) S P X T H.
+            %query join {args} _ _ _."
+        );
+        let mut k = Kernel::new(100_000);
+        let mut parser = discovery::parser(&text).unwrap();
+        parser.run(&mut k, false).unwrap();
+        let g = Graph::lower(&parser.program, &parser.program.queries[0], 1000).unwrap();
+        let [cut, alias, p, x, t, h] = g.boundary[..] else {
+            unreachable!()
+        };
+        assert_eq!(cut, alias);
+        let all: Vec<_> = (0..g.factors.len()).collect();
+        let parts = g.partition(cut).unwrap();
+        let (guards, parts) = parts.split_last().unwrap();
+        let mut pieces: Vec<_> = parts.iter().map(|part| Piece::new(&g, part, cut)).collect();
+        let mut pool = k.pool().clone();
+        let mut hot_pool = k.pool().clone();
+        let mut hot = g.separator(&mut hot_pool, BITS, 0, &mut 100_000).unwrap();
+        let mut empty = false;
+        let mut unit = false;
+        let mut clamped = false;
+        // Adding and removing X and T changes the stored prefixes. H
+        // can be observed at a smaller bound than its actual live value.
+        for edit in [
+            &[(5, 3)][..],
+            &[(5, 3), (3, 1)],
+            &[(5, 3), (3, 0), (4, 1)],
+            &[(5, 2), (3, 1), (4, 0)],
+            &[(5, 2)],
+            &[(5, 1)],
+            &[(4, 0), (5, 3)],
+            &[(5, 0)],
+            &[(5, 3)],
+        ] {
+            let mut pins = vec![None; g.wires.len()];
+            for &(arg, n) in edit {
+                pins[g.boundary[arg]] = Some(Word::small(n));
+            }
+            let mut expected = models(&g, &all, &pins);
+            expected.sort_unstable();
+            let inputs = observe(&g, cut, &mut pool, &pins, &mut 100_000).unwrap();
+            clamped |= inputs[h] != pins[h];
+            for piece in &mut pieces {
+                piece
+                    .classify(&inputs, &g, &pool, true, &mut 100_000)
+                    .unwrap();
+                piece.condition(&inputs);
+            }
+            let mut joined = vec![];
+            for s in 0..SIDE {
+                let value = Word::small(s);
+                let mut fixed = pins.clone();
+                fixed[cut] = Some(value);
+                let live: Vec<_> = fixed
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, n)| {
+                        n.filter(|_| matches!(g.wires[i].source, Source::Choice))
+                            .map(|v| (i, v))
+                    })
+                    .collect();
+                let mut products = vec![live];
+                for (part, piece) in parts.iter().zip(&mut pieces) {
+                    let rows = piece.solve(&mut pool, value, BITS, &mut 100_000).unwrap();
+                    table(&g, part, &fixed, piece, &rows);
+                    empty |= piece.width == 0 && rows.count == 0;
+                    unit |= piece.width == 0 && rows.count == 1;
+                    let mut next = vec![];
+                    for old in products {
+                        for i in 0..rows.count {
+                            let mut tuple = old.clone();
+                            for (j, &(_, _, wire)) in
+                                piece.choices[..piece.width].iter().enumerate()
+                            {
+                                tuple.push((wire, rows.values[i * piece.width + j]));
+                            }
+                            next.push(tuple);
+                        }
+                    }
+                    products = next;
+                }
+                if !g.permits(&mut pool, guards, value) {
+                    continue;
+                }
+                for tuple in products {
+                    let row = g
+                        .reconstruct(&mut pool, tuple.iter().rev().copied(), BITS)
+                        .unwrap();
+                    assert!(row[cut] == value && row[h] == pins[h].unwrap());
+                    joined.push(unpack(&row));
+                }
+            }
+            joined.sort_unstable();
+            assert_eq!(joined, expected, "{args} {edit:?}");
+            let bindings: Vec<_> = edit.iter().map(|&(i, n)| (i, n.to_string())).collect();
+            let live: Vec<_> = bindings.iter().map(|(i, n)| (*i, n.as_str())).collect();
+            let mut actual = vec![];
+            hot.enumerate(&live, false, &mut 100_000, |_, row| {
+                actual.push(unpack(row))
+            })
+            .unwrap();
+            actual.sort_unstable();
+            assert_eq!(actual, expected, "{args} {edit:?}");
+        }
+        assert!(empty && unit && clamped);
+
+        // S=0, I=1 would pass S-I<3 on signed values, but a negative
+        // intermediate cannot be represented by the natural record.
+        let mut sample: Vec<_> = g
+            .choices()
+            .iter()
+            .map(|&i| (i, if i == h { Word::small(3) } else { zero() }))
+            .collect();
+        assert!(g
+            .reconstruct(&mut pool, sample.iter().copied(), BITS)
+            .is_some());
+        // The cut must be present exactly once for an input, never for
+        // a computed wire, even if its asserted value would agree.
+        let extra = sample.iter().copied().chain([(cut, zero())]);
+        assert!(g.reconstruct(&mut pool, extra, BITS).is_none());
+        let bad = |i, n| {
+            sample
+                .iter()
+                .map(move |&(j, v)| (j, if i == j { Word::small(n) } else { v }))
+        };
+        let hidden = sample
+            .iter()
+            .find(|(i, _)| !g.boundary.contains(i))
+            .unwrap()
+            .0;
+        for id in [hidden, x, t] {
+            assert!(g.reconstruct(&mut pool, bad(id, 1), BITS).is_none());
+        }
+        if matches!(g.wires[cut].source, Source::Result(_)) {
+            assert!(g.reconstruct(&mut pool, bad(p, 2), BITS).is_none());
+            sample.retain(|&(id, _)| id != p);
+            assert!(g.reconstruct(&mut pool, sample, BITS).is_none());
+        }
+    }
+}
