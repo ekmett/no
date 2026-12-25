@@ -53,8 +53,9 @@ p=examples/apply.no
 "$check" --verify-events "$d/rows" "$d/graph" "$p"
 ```
 
-Both event commands check a signature of opaque declarations ending in a
-single `%synth` goal. They resolve the graph's constants against that
+Both event commands accept opaque declarations and self-contained
+[`%data` blocks](#constructors-and-generated-cases) before a single
+`%synth` goal. They resolve the graph's constants against the source
 signature and check that the canonical graph names the original goal.
 The graph supplies the syntax of the proposed term. The event machine
 checks the term itself independently of LF proof-term inference. It
@@ -128,12 +129,14 @@ evidence for the supplied code and goal under unrestricted global
 assumptions. Lean checks the rows and independently verifies the program
 reconstructed from the graph.
 
-[The resource proof](formal/EventUsage.lean) uses only the decoded
-statement and successful row replay. Each completed term admits a reading
-of its graph node with the exact footprint recorded in the row. At the
-root, `No.IndexEvents.witness_usage` gives a reading with an empty linear
-run. Its typing and equality with the independently reconstructed program
-remain open, as does equivalence with Rust's parser, interning and traversal.
+[The replay proof](formal/EventUsage.lean) uses only the decoded
+statement and successful row replay. At each completed term, one reading
+of its graph node checks at the normalized row type and uses the recorded
+linear footprint. At the root, `No.IndexEvents.witness_typed` recovers a
+reading that checks at the public goal with an empty residual.
+The separate scope check for proof annotations, equality with the
+independently reconstructed program and equivalence with Rust's parser,
+interning and traversal remain open.
 
 ### Natural indices
 
@@ -182,6 +185,44 @@ compares the family, each argument's sort and its value separately.
 The [negative check](tests/event_proofs.py) keeps the goal fixed and
 changes the argument to 1. The public plan then requires `1 = 0`, so
 no private record can satisfy it.
+
+### Constructors and generated cases
+
+Take the `expr` declaration from [data.no](examples/data.no) and give
+the checker a single goal.
+
+```no
+%data expr : type where
+  lit : nat -o expr.
+  plus : expr -o expr -o expr.
+%end.
+%synth mirror : expr -o expr.
+```
+
+Use the following witness as the input to `--compile-proof`.
+
+```no
+mirror = e => case e of | lit n => lit n | plus l r => plus r l end.
+```
+
+The compiler elaborates the body to
+`expr_case {expr} e <n => lit n, l r => plus r l>`. The checker
+derives the case type from the ordered constructors. It checks the
+constructor positions and counts, eliminator arity and binder visibility
+in the LF graph. The existing rules for constants, applications and
+additive pairs account for the linear subject and handlers.
+
+Each block must have at least one constructor. Each constructor must
+return the fully applied family, and recursion is allowed only through
+direct fields. These checks also apply to unused constructors. The
+indexed `vec` block in [data.no](examples/data.no) infers erased
+parameters for `A` and `N`. In signatures containing a data block,
+write the parameter binders of ordinary declarations explicitly.
+Constructor fields become explicit handler arguments in declaration
+order. Dependent cases (`_caseDep`) and induction (`_ind`) remain outside
+the event fragment. Event acceptance checks typing and resource use
+relative to the generated signatures. It gives no equation for the
+result of evaluating a case.
 
 ### Erased motives
 
@@ -245,6 +286,22 @@ and binder indices, derives type annotations and records the graph bytes
 as public constants. Each occurrence of a shared node has its own lexical
 context. Swapping two global handlers of the same type can leave numeric
 event addresses unchanged. The public graph still fixes their names.
+
+When the graph uses a generated `_case`, the planner packs the graph
+and a declaration manifest into public constants. The internal
+`NO-LF-CASE-1` frame gives each part's UTF-8 byte count before its
+contents. The manifest lists the selected families in source order,
+their parameter kinds and their constructors in declaration order.
+It retains global names, binder forms, grades and result indices.
+Local names become de Bruijn indices. Without a generated case, the
+planner packs the original graph alone.
+
+The case type can omit constructor names and result indices.
+For example, changing the result of `cons` from `vec (add N 1) A`
+to `vec (add N 2) A` can preserve the graph and event rows for `vec_case`.
+[The linker tests](tests/event_proofs.py) reject the old plan with
+either opening. A proof using only `cons` can keep its plan when the
+unused `nil` result changes, provided the block still checks.
 
 The planner uses [EventTyping.lean](formal/EventTyping.lean) for the
 core fragment and [IndexTyping.lean](formal/IndexTyping.lean) for

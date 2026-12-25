@@ -97,14 +97,20 @@ enum Change {
 
 type Changes = Vec<(Role, Change)>;
 
+// Signature validation visits even unreachable declarations. Only a
+// derivation tied to the canonical graph can emit or consume event rows.
+struct Trace<'a> {
+    graph: &'a evidence::Graph,
+    stream: &'a mut dyn Write,
+}
+
 struct Machine<'a> {
     k: &'a mut Kernel,
-    graph: &'a evidence::Graph,
+    trace: Option<Trace<'a>>,
     // Builtins have dedicated index syntax. A qualified declaration
     // with the same short name has a different kernel identity.
     add: Id,
     mul: Id,
-    stream: Stream<'a>,
     rows: Vec<Row>,
     // Immutable types, indices and usage lists are interned. The active stack
     // contains the exact bind rows that a de Bruijn index can address.
@@ -115,7 +121,22 @@ struct Machine<'a> {
     stack: Vec<usize>,
 }
 
-impl Machine<'_> {
+impl<'a> Machine<'a> {
+    fn new(k: &'a mut Kernel, trace: Option<Trace<'a>>) -> Result<Self, String> {
+        Ok(Self {
+            add: k.lookup("add")?,
+            mul: k.lookup("mul")?,
+            k,
+            trace,
+            rows: vec![Row::default()],
+            shared: HashMap::new(),
+            types: HashMap::new(),
+            values: HashMap::new(),
+            sizes: vec![(0, 0)],
+            stack: Vec::new(),
+        })
+    }
+
     // Execute one deterministic transition. Validate the supplied stream
     // online, before making this row addressable by subsequent transitions.
     fn step(&mut self, r: Row) -> Result<usize, String> {
@@ -164,12 +185,14 @@ impl Machine<'_> {
             }
         }
         self.sizes.push(shape);
-        writeln!(
-            self.stream,
-            "{} {} {} {} {} {} {}",
-            r.rule, r.code, r.env, r.ty, r.left, r.right, r.uses
-        )
-        .map_err(|_| format!("expected {} at event {}", r.rule, id))?;
+        if let Some(trace) = &mut self.trace {
+            writeln!(
+                trace.stream,
+                "{} {} {} {} {} {} {}",
+                r.rule, r.code, r.env, r.ty, r.left, r.right, r.uses
+            )
+            .map_err(|_| format!("expected {} at event {}", r.rule, id))?;
+        }
         self.rows.push(r);
         Ok(id)
     }
@@ -183,10 +206,17 @@ impl Machine<'_> {
         Ok(id)
     }
 
+    fn address(&self, id: Id) -> Option<usize> {
+        // Source-only validation can use arena identities. A public
+        // derivation must use the canonical graph's addresses.
+        match &self.trace {
+            Some(trace) => trace.graph.index(id).map(|i| i + 1),
+            None => Some(id + 1),
+        }
+    }
+
     fn code(&self, id: Id) -> Result<usize, String> {
-        self.graph
-            .index(id)
-            .map(|i| i + 1)
+        self.address(id)
             .ok_or_else(|| "missing LF code address".into())
     }
 
@@ -266,6 +296,29 @@ impl Machine<'_> {
         self.share(r)
     }
 
+    // A kind has only first-order parameters. In a data signature,
+    // check even an unused family or object against the event fragment.
+    fn parameter(&self, kind: Id) -> Option<(Id, Id)> {
+        match self.k.node(kind) {
+            Node::Pi(Qty::Many, NAT, body, Binder::Arrow) => Some((NAT, body)),
+            Node::Pi(Qty::Zero, TYPE, body, Binder::Arrow) => Some((TYPE, body)),
+            _ => None,
+        }
+    }
+
+    fn declaration(&mut self, id: Id) -> Result<(), String> {
+        let ty = self.k.constant_type(id);
+        let mut kind = ty;
+        while let Some((_, body)) = self.parameter(kind) {
+            self.k.tick()?;
+            kind = body;
+        }
+        if kind != TYPE {
+            self.ty(ty)?;
+        }
+        Ok(())
+    }
+
     // Bound motives take exactly one natural. An opaque global family
     // supplies its own parameter kinds. Both must be fully applied.
     fn family(&mut self, mut id: Id, scope: &mut Vec<Role>) -> Result<usize, String> {
@@ -290,13 +343,11 @@ impl Machine<'_> {
         let mut kind = self.k.constant_type(id);
         let mut prefix = 0;
         for arg in args.into_iter().rev() {
-            let Node::Pi(q, dom, cod, Binder::Arrow) = self.k.node(kind) else {
-                return Err("invalid family application".into());
-            };
-            let actual = match (q, dom) {
-                (Qty::Many, NAT) => self.natural(arg, scope)?,
-                (Qty::Zero, TYPE) => self.read_type(arg, scope)?,
-                _ => return Err("unsupported family parameter".into()),
+            let (dom, cod) = self.parameter(kind).ok_or("unsupported family parameter")?;
+            let actual = if dom == NAT {
+                self.natural(arg, scope)?
+            } else {
+                self.read_type(arg, scope)?
             };
             prefix = self.share(Row {
                 code,
@@ -403,7 +454,7 @@ impl Machine<'_> {
 
     fn is_nat(&self, ty: usize) -> bool {
         let t = self.rows[ty];
-        t.rule == "atom" && self.graph.index(NAT).is_some_and(|i| i + 1 == t.code)
+        t.rule == "atom" && self.address(NAT) == Some(t.code)
     }
 
     // Map a dense de Bruijn index through a mixed telescope change.
@@ -801,9 +852,15 @@ pub fn run(
     budget: usize,
 ) -> Result<String, String> {
     let mut parser = Parser::new(source)?;
+    let data = parser.tokens.iter().any(|t| t.text == "%data");
+    if data && parser.tokens[0].is_module_directive() {
+        return Err("event data declarations require a self-contained signature".into());
+    }
     let mut k = Kernel::new(budget);
     modules.prepare(&mut parser, &mut k)?;
-    let (name, goal) = parser.synthesis_goal(&mut k, Signature::Opaque)?;
+    let mut declarations = Vec::new();
+    let (name, goal) =
+        parser.read_synthesis_goal(&mut k, Signature::Opaque, data.then_some(&mut declarations))?;
     let body = dag
         .strip_prefix(evidence::HEADER)
         .ok_or("expected LF evidence graph")?;
@@ -815,23 +872,37 @@ pub fn run(
     if dag != graph.text {
         return Err("noncanonical or mismatched LF evidence graph".into());
     }
-    let stream = match events {
+    let mut stream = match events {
         Some(s) => Stream::Check(s.strip_prefix(HEADER).ok_or("expected LF event table")?),
         None => Stream::Emit(HEADER.into()),
     };
-    let mut machine = Machine {
-        add: k.lookup("add")?,
-        mul: k.lookup("mul")?,
-        k: &mut k,
-        graph: &graph,
-        stream,
-        rows: vec![Row::default()],
-        shared: HashMap::new(),
-        types: HashMap::new(),
-        values: HashMap::new(),
-        sizes: vec![(0, 0)],
-        stack: Vec::new(),
-    };
+    // A data block may introduce unused constructors. Check their whole
+    // telescope and the generated ordinary case handler using the same
+    // type rules as a reached declaration, without adding evidence roots.
+    if data {
+        let mut signature = Machine::new(&mut k, None)?;
+        for id in declarations {
+            signature.declaration(id)?;
+        }
+        for &id in parser.objects() {
+            let info = signature.k.constructor(id)?;
+            signature.ty(signature.k.constant_type(id))?;
+            if info.position == 0 {
+                let [ordinary, dependent, induction] = info.cases;
+                if graph.index(dependent).is_some() || graph.index(induction).is_some() {
+                    return Err("dependent elimination outside LF event fragment".into());
+                }
+                signature.ty(signature.k.constant_type(ordinary))?;
+            }
+        }
+    }
+    let mut machine = Machine::new(
+        &mut k,
+        Some(Trace {
+            graph: &graph,
+            stream: &mut stream,
+        }),
+    )?;
     let target = machine.ty(goal)?;
     machine.step(Row {
         rule: "goal",
@@ -842,7 +913,7 @@ pub fn run(
     if machine.rows[result].uses != 0 {
         return Err("unconsumed linear footprint".into());
     }
-    match machine.stream {
+    match stream {
         Stream::Emit(text) => Ok(text),
         Stream::Check("") => Ok(format!("verified {result} events, width 7\n")),
         Stream::Check(_) => Err("extra event material".into()),

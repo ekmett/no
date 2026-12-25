@@ -397,7 +397,8 @@ formal/.lake/build/bin/no-lean --verify-events "$d/rows" "$d/dag" "$p"
 ```
 
 [EventText.lean](EventText.lean) reads opaque sorts, family and object
-declarations followed by one `%synth` goal. It supports arrows
+declarations and self-contained `%data` blocks followed by one `%synth`
+goal. It supports arrows
 `->` and `-o`, additive `&` and `+`, explicit `pi` groups and implicit
 erased natural, type and motive binders. Type and motive binders
 have grade `0`. Natural binders allow all three grades. Other object
@@ -410,6 +411,24 @@ constants. The reader limits source and graph to 256 KiB each,
 the signature to 32,768 type nodes after
 expanding grouped binders, the graph to 16,384 nodes and the event
 stream to 4 MiB and 65,536 rows.
+
+For [data declarations](../BACKEND.md#constructors-and-generated-cases),
+the family kind may contain natural and type parameters. The reader
+infers free uppercase natural and type parameters in constructor
+signatures in order of first occurrence. Ordinary declarations require
+explicit parameter binders. The reader checks every block and matches
+LF graph metadata against constructor positions, counts and
+generated case arities. Binder visibility is checked before projecting
+the types to the quantitative model.
+
+[DataSignature.lean](DataSignature.lean) connects the decoded block to
+the [eliminator specification](Eliminators.lean). `DataBlock.constructorAt`
+recovers the constructor at each ordinal and its direct recursion check.
+`DataBlock.exactCase` proves that the projected signature is the generated
+ordinary case type. `DataBlock.caseProducts` gives its erased result and
+indices, linear subject and linear tuple of handlers. The event judgment
+treats these declarations as global assumptions. Dependent elimination,
+induction and evaluation of the generated constants remain outside it.
 
 `NO-EVENTS-2` records the public type in a single `goal` row. The
 [event checker](IndexEvents.lean) resolves each variable against its
@@ -427,16 +446,26 @@ graph. Quantitative verification from an empty linear context leaves
 no residual resources. Opaque object declarations remain unrestricted
 assumptions.
 
-[EventUsage.lean](EventUsage.lean) derives a resource judgment directly
-from replay. At any completed term in a replayed prefix, `term_usage`
-gives a reading of that graph node whose linear footprint is exactly the
-set of binder addresses in the term row, interpreted in its scope. A
-variable counts only binders of its own kind to get its evidence index.
+[EventUsage.lean](EventUsage.lean) derives typing and resource use
+directly from replay. For every completed term in a replayed prefix,
+`term_typed` gives one reading of the graph node that checks at the
+normalized row type and uses the recorded linear footprint in its scope.
+A variable counts only binders of its own kind to get its evidence index.
 Its resource slot counts all intervening linear binders, both natural and
-object. At the root, `witness_usage` gives a reading with zero footprint
-and an empty residual. The proof uses the decoded statement and successful
-row replay alone. Typing this reading and identifying it with the
-independently annotated program remain open.
+object. At the root, `witness_typed` gives a reading that checks at the
+decoded goal, with zero footprint and an empty residual. `witness_holds`
+derives the goal under the declared assumptions. These proofs require
+only the decoded statement and successful replay. The separate scope
+check for proof annotations and the identification of this reading
+with the independently reconstructed program remain distinct obligations.
+
+Two substitution laws connect the raw rows to the typed reading.
+[EventClosed.lean](EventClosed.lean) proves that extending a mixed
+telescope preserves the types of opaque global declarations.
+[IndexNormal.lean](IndexNormal.lean) proves that normalizing a body
+before natural, type or motive substitution gives the same normal
+result as substituting first. This covers a function domain specializing
+to `nat`, which introduces an index binder and raises its codomain.
 
 [IndexBounds.lean](IndexBounds.lean) measures each substitution before
 expanding it. `fitsNat_iff`, `fitsType_iff` and `fitsMotive_iff` prove
@@ -478,11 +507,22 @@ own public context. The linker checks the supplied plan against the
 regenerated one and checks every integer equation after expanding any
 compact opening.
 
+In [DataBinding.lean](DataBinding.lean), `No.EventText.case_used` relates
+selection of a family to a graph reference to its generated `_case`.
+The manifest includes the selected constructor declarations before
+index normalization. `No.EventProof.Judgment.public_slots` locates the
+packed graph and manifest in the arithmetic plan.
+`No.EventProof.linked_manifest` recovers the decoded source, graph,
+manifest and valid judgment from a successful link. For each selected
+family it also recovers the generated, closed case type. These statements
+leave injectivity of the byte encoding and equivalence with Rust's
+source reader open.
+
 `No.EventProof.values_evidence` proves that the emitted record decodes
 to the exact inputs extracted from the rows for that source and graph.
 Those inputs satisfy the plan's integer equations and yield the
 corresponding judgment. In the Core fragment, this includes a syntactic
-`Has` derivation. With no opaque object declarations,
+`Has` derivation. With an empty global object context,
 `No.EventProof.closed` recovers closed quantitative evidence.
 
 [EventTyping.lean](EventTyping.lean) and [IndexTyping.lean](IndexTyping.lean)
@@ -1070,7 +1110,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Index.fitsNat_iff, fitsType_iff and fitsMotive_iff](IndexBounds.lean) | Measuring a substitution before expansion checks the exact size and height of the instance. | [Event replay](#lf-events-against-a-source-signature) |
 | [No.EventTyping.typed](EventTyping.lean) | Equality of the demanded tag pairs implies successful core type checking. Context lookup and elimination annotations use the public term. | [Event plan](../BACKEND.md#proving-typing-and-linear-usage) |
 | [No.IndexEvents.sound and motiveArg_iff](IndexEvents.lean) and [No.IndexTyping.typed](IndexTyping.lean) | An accepted derivation reads back the graph with its actual natural, type and motive arguments. Agreement of the type equations implies checking at the instantiated goal. | [Mixed binders and grades](../tests/events.py) |
-| [No.IndexEvents.term_usage and witness_usage](EventUsage.lean) | Every replayed term admits a graph reading with the recorded linear footprint. The root reading consumes no external resources. | [Dropped and copied inputs, interleaved binders](../tests/events.py) |
+| [No.IndexEvents.globals_fixed](EventClosed.lean) and [No.Index.normal_inst, normal_instTy and normal_instMotive](IndexNormal.lean) | Closed declarations survive weakening. Normalizing a body before substitution preserves the normal form of the result. | [Mixed substitutions](../tests/events.py) |
+| [No.IndexEvents.term_typed, witness_typed and witness_holds](EventUsage.lean) | Each replayed term admits a typed graph reading with the recorded linear footprint. Successful replay yields the goal under the opaque declarations. | [Dropped and copied inputs, interleaved binders](../tests/events.py) |
 | [No.UseCount.run_iff](UseCount.lean) | The two-number certificate at zero is equivalent to an empty run for supported flows. An erased subterm contributes zero after independent scope and type checks. | [Arithmetic records](EventProof.lean) |
 | [No.EventProof.values_evidence, text_evidence and frequent_link](EventProof.lean) | The producer's record contains the inputs extracted from the rows. Link acceptance gives typing and quantitative verification against the decoded source. Frequent residual acceptance at two distinct certified primes suffices for a fixed prepared opening with exact omitted definitions. | [Full and compact links](../tests/event_proofs.py) |
 | [No.Permutation.assigned_iff](Permutation.lean) and [No.PermutationTape.sound](PermutationTape.lean) | Equal counts and matching sums in each class characterize type-preserving permutations. An accepted block selects such an order. | [Permuting linear inputs](../BACKEND.md#permutations-within-a-type) |

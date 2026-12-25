@@ -1,107 +1,12 @@
 import CheckEvents
 import FindText
 import PlanText
+import DataSignature
 
-/- Read NO-LF-1 and NO-EVENTS-2 against a separately supplied opaque
-   signature. Source names resolve before visiting the evidence graph.
-   Only the original statement can assign a type to an object constant. -/
+/- Decode public declarations and evidence before checking events. -/
 namespace No.EventText
 open Core CheckEvents
 open Kernel (Grade)
-
--- Retain binder form while comparing the source with the graph. The
--- quantitative model then forgets the distinction between named and
--- anonymous products, but retains their grade.
-inductive Parameter where
-  | nat | ty
-  deriving DecidableEq
-
-abbrev Families := List (String × List Parameter)
-
-inductive Form where
-  | atom (n : Nat)
-  | bound (i : Nat)
-  | all (hidden : Bool) (body : Form)
-  | allMotive (hidden : Bool) (body : Form)
-  | motive (i : Nat) (arg : Index.Ix)
-  | implicitNat (body : Form)
-  | head (key : Nat)
-  | natArg (f : Form) (arg : Index.Ix)
-  | tyArg (f arg : Form)
-  | arr (named : Bool) (g : Grade) (a b : Form)
-  | both (a b : Form)
-  | neg (a : Form)
-  deriving DecidableEq
-
--- Keep the LF index in the mixed telescope until the occurrence is
--- interpreted. Explicit.readTy only accepts a variable at a type slot.
-def Form.raw : Form → Option Explicit.Raw
-  | .atom n => some (.atom n)
-  | .bound i => some (.var i)
-  | .all _ b => return .pi .zero .universe (← b.raw)
-  | .allMotive .. | .motive .. | .arr _ .zero .. | .implicitNat _ | .head _ | .natArg .. | .tyArg .. => none
-  | .arr _ g a b => return .pi g (← a.raw) (← b.raw)
-  | .both a b => return .both (← a.raw) (← b.raw)
-  | .neg a => return .neg (← a.raw)
-
-def Form.indexed : Form → Bool
-  | .allMotive .. | .motive .. | .implicitNat _ | .head _ | .natArg .. | .tyArg ..
-  | .arr _ .zero .. => true
-  | .all _ b | .neg b => b.indexed
-  | .arr _ _ a b | .both a b => a.indexed || b.indexed
-  | _ => false
-
--- The graph uses negations to spell a sum. Arbitrary negative types
--- have no event type constructor, even as unused erased arguments.
-def Form.supported : Form → Bool
-  | .neg (.both (.neg a) (.neg b)) => a.supported && b.supported
-  | .neg _ => false
-  | .implicitNat a | .all _ a | .allMotive _ a | .natArg a _ => a.supported
-  | .tyArg a b | .arr _ _ a b | .both a b => a.supported && b.supported
-  | .atom _ | .bound _ | .head _ | .motive .. => true
-
--- Each preceding name in a grouped object binder shifts the raw domain.
-private def Form.lift (byN : Nat) (cut : Nat) : Form → Form
-  | .atom n => .atom n
-  | .bound i => .bound (if i < cut then i else i+byN)
-  | .all h b => .all h (b.lift byN (cut+1))
-  | .allMotive h b => .allMotive h (b.lift byN (cut+1))
-  | .motive i x => .motive (if i < cut then i else i+byN)
-      (Index.replace (fun j => .var (if j < cut then j else j+byN)) x)
-  | .implicitNat b => .implicitNat (b.lift byN (cut+1))
-  | .head p => .head p
-  | .natArg f x => .natArg (f.lift byN cut)
-      (Index.replace (fun i => .var (if i < cut then i else i+byN)) x)
-  | .tyArg f a => .tyArg (f.lift byN cut) (a.lift byN cut)
-  | .arr p g a b => .arr p g (a.lift byN cut) (b.lift byN (cut+1))
-  | .both a b => .both (a.lift byN cut) (b.lift byN cut)
-  | .neg a => .neg (a.lift byN cut)
-
-structure Checked where
-  form : Form
-  ty : Ty
-  read : form.raw.bind (Explicit.readTy []) = some ty
-
-private def ixBudget : Nat → Index.Ix → Nat → Option Nat
-  | 0,_,_ | _,_,0 => none
-  | _+1,.lit _,k+1 | _+1,.var _,k+1 => some k
-  | n+1,.add a b,k+1 | n+1,.mul a b,k+1 => do
-    ixBudget n b (← ixBudget n a k)
-
--- A grouped binder repeats its domain once per name. Charge expanded
--- occurrences against one signature budget before converting to Core.
-private def remaining : Nat → Form → Nat → Option Nat
-  | 0, _, _ | _, _, 0 => none
-  | _+1, .atom _, k+1 | _+1, .bound _, k+1 => some k
-  | n+1, .all _ a, k+1 | n+1, .allMotive _ a, k+1
-  | n+1, .implicitNat a, k+1 => remaining n a k
-  | n+1, .motive _ x, k+1 => ixBudget n x k
-  | _+1, .head _, k+1 => some k
-  | n+1, .natArg f x, k+1 => do ixBudget n x (← remaining n f k)
-  | n+1, .tyArg f x, k+1 => do remaining n x (← remaining n f k)
-  | n+1, .neg a, k+1 => remaining n a k
-  | n+1, .arr _ _ a b, k+1 | n+1, .both a b, k+1 => do
-    remaining n b (← remaining n a k)
 
 -- Resolve a common source and graph before assigning a typed
 -- interpretation. Merely declaring an unused family changes no judgment.
@@ -111,6 +16,7 @@ structure Header where
   objects : List (String × Form)
   name : String
   target : Form
+  data : List DataBlock := []
 
 def Header.indexed (s : Header) :=
   s.target.indexed || s.objects.any (·.2.indexed)
@@ -138,11 +44,29 @@ private def quantity : String → Option Grade
   | "w" => some .many
   | _ => none
 
+-- Resolve the nearest local before any global atom or family. A local
+-- of the wrong role blocks the global too. Anonymous arrows still count
+-- towards the raw index. FindText.identifier reserves the builtins.
+private abbrev Names := List (String × Index.Kind)
+
+-- With discovery enabled a free uppercase name has exactly two possible
+-- domains. Its first occurrence determines the order of implicit products.
+private abbrev Parse := StateT (Option Names) Option
+
+private def discover (x : String) (k : Index.Kind) : Parse Unit := do
+  let some names ← get | failure
+  guard (FindText.identifier x)
+  if let some found := names.lookup x then
+    guard (k = found)
+  else
+    guard (names.length < 256)
+    set (some ((x,k)::names))
+
 -- Products bind more tightly than sums. Both associate to the left.
 -- Expand sums exactly as the LF parser does before comparing graph types.
-private def chain (next : List String → Option (Form × List String))
+private def chain (next : List String → Parse (Form × List String))
     (op : String) (join : Form → Form → Form) (input : List String) :
-    Option (Form × List String) := do
+    Parse (Form × List String) := do
   let (first,rest) ← next input
   let mut a := first
   let mut more := rest
@@ -153,11 +77,6 @@ private def chain (next : List String → Option (Form × List String))
     a := join a b
     more := after
   return (a,more)
-
--- Resolve the nearest local before any global atom or family. A local
--- of the wrong role blocks the global too. Anonymous arrows still count
--- towards the raw index. FindText.identifier reserves the builtins.
-private abbrev Names := List (String × Index.Kind)
 
 private inductive Binder where
   | ty
@@ -174,8 +93,8 @@ private def erasedDomain (endToken : String) (xs : List String) :
     if op == endToken then some (.motive,.motive,rest) else none
   | _ => none
 
-private def indexAtom (names : Names) : Nat → List String → Option (Index.Ix × List String)
-  | 0,_ | _,[] => none
+private def indexAtom (names : Names) : Nat → List String → Parse (Index.Ix × List String)
+  | 0,_ | _,[] => failure
   | n+1, "(" :: op :: rest => do
     if op == "add" || op == "mul" then
       let (a,more) ← indexAtom names n rest
@@ -189,12 +108,15 @@ private def indexAtom (names : Names) : Nat → List String → Option (Index.Ix
       let i := slots.idxOf x
       guard ((names[i]?).map Prod.snd = some .index)
       return (.var i,rest)
+    if x.front.isUpper then
+      discover x .index
+      return (.var names.length,rest)
     return (.lit (← literal x),rest)
 
 mutual
 private def leaf (atoms : List String) (families : Families) (names : Names) :
-    Nat → List String → Option (Form × List String)
-  | 0, _ | _, [] => none
+    Nat → List String → Parse (Form × List String)
+  | 0, _ | _, [] => failure
   | n+1, "(" :: rest => do
     let (a,")" :: tail) ← form atoms families names n rest | failure
     return (a,tail)
@@ -206,6 +128,9 @@ private def leaf (atoms : List String) (families : Families) (names : Names) :
         return (.motive i x,after)
       guard (role = .typeVar)
       return (.bound i,rest)
+    if s.front.isUpper then
+      discover s .typeVar
+      return (.bound names.length,rest)
     let key := (families.map Prod.fst).idxOf s
     if let some (_,params) := families[key]? then
       let mut app := Form.head key
@@ -230,8 +155,8 @@ private def leaf (atoms : List String) (families : Families) (names : Names) :
     return (.atom (atoms.idxOf s), rest)
 
 private def products (atoms : List String) (families : Families) (scope : Names) :
-    Nat → List Binder → List String → Option (Form × List String)
-  | 0, _, _ => none
+    Nat → List Binder → List String → Parse (Form × List String)
+  | 0, _, _ => failure
   | n+1, bs, "(" :: rest => do
     let xs := rest.takeWhile (· != ":")
     let ":" :: fields := rest.drop xs.length | failure
@@ -265,11 +190,11 @@ private def products (atoms : List String) (families : Families) (scope : Names)
       | .motive => Form.allMotive false b
       | .obj q a => Form.arr true q a b) b
     return (result,tail)
-  | _, _, _ => none
+  | _, _, _ => failure
 
 private def form (atoms : List String) (families : Families) (scope : Names) :
-    Nat → List String → Option (Form × List String)
-  | 0, _ => none
+    Nat → List String → Parse (Form × List String)
+  | 0, _ => failure
   | n+1, "pi" :: rest => products atoms families scope n [] rest
   | n+1, "{" :: "0" :: rest => do
     let names := rest.takeWhile (· != ":")
@@ -296,43 +221,91 @@ end
 
 -- Only first-order, saturated family applications are object types.
 -- A natural parameter has grade w in a kind and a type parameter grade 0.
-private def kind : Nat → List String → Option (List Parameter × List String)
-  | _+1, "type" :: "." :: tail => some ([],tail)
+private def kind (stop : String) : Nat → List String → Option (List Parameter × List String)
   | n+1, dom :: "->" :: rest => do
     let p ← match dom with
       | "nat" => some Parameter.nat
       | "type" => some Parameter.ty
       | _ => none
-    let (ps,tail) ← kind n rest
+    let (ps,tail) ← kind stop n rest
     return (p::ps,tail)
+  | _+1, "type" :: sep :: tail => if sep == stop then some ([],tail) else none
   | _,_ => none
+
+-- A discovery pass uses placeholders outside the local telescope.
+-- Replay under the inferred scope to assign actual de Bruijn positions.
+-- Ordinary declarations require an explicit telescope as before.
+private def signatureForm (atoms : List String) (families : Families)
+    (infer : Bool) (ty : List String) : Option (Form × List String) := do
+  let ((a,"." :: tail),found) ← (form atoms families [] 260 ty).run
+    (if infer then some [] else none) | failure
+  let some params := found | return (a,tail)
+  if params.isEmpty then return (a,tail)
+  let _ ← remaining 256 a 32768
+  let ((b,"." :: rest),_) ← (form atoms families params 260 ty).run none | failure
+  let closed := params.foldl (fun body slot =>
+    if slot.2 = .index then Form.implicitNat body else Form.all true body) b
+  return (closed,rest)
+
+private def dataBlock (name : String) (head : Form) (params : List Parameter)
+    (ctors : List (String × Form)) : Option DataBlock :=
+  match h : simpleCase head params (ctors.map Prod.snd) with
+  | none => none
+  | some t => some ⟨name,head,params,ctors,t,h⟩
 
 def header (src : String) : Option Header := do
   guard (src.utf8ByteSize ≤ 262144)
   let text := (src.replace "{" " { ").replace "}" " } "
   let mut input := FindText.tokens ((text.replace "-o" " -o ").replace "+" " + ")
-  let mut names := []
+  let mut names : Std.HashSet String := ∅
   let mut atoms := ["int","nat"]
   let mut objs := []
   let mut families := []
+  let mut blocks := []
   let mut budget := 32768
   for _ in [:4096] do
     let s :: rest := input | failure
     let goal := s == "%synth"
-    let name :: ":" :: ty := if goal then rest else input | failure
-    guard (FindText.constantName name && !(names.contains name))
-    names := name :: names
-    if let some (params,tail) := kind 256 ty then
+    let block := s == "%data"
+    let name :: ":" :: ty := if goal || block then rest else input | failure
+    guard (names.size < 4096 && FindText.constantName name && !(names.contains name))
+    names := names.insert name
+    if let some (params,tail) := kind (if block then "where" else ".") 256 ty then
       guard (!goal)
+      let head := if params.isEmpty then Form.atom atoms.length else Form.head families.length
       if params.isEmpty then atoms := name :: atoms
       else families := (name,params) :: families
       input := tail
+      if block then
+        -- All three generated names are reserved, but only the ordinary
+        -- case product belongs to this event fragment.
+        for suffix in ["_case","_caseDep","_ind"] do
+          let generated := name ++ suffix
+          guard (names.size < 4096 ∧ generated ∉ names)
+          names := names.insert generated
+        let mut ctors := []
+        for _ in [:256] do
+          if input.head? == some "%end" then break
+          let ctor :: ":" :: fields := input | failure
+          guard (names.size < 4096 && FindText.constantName ctor && !(names.contains ctor))
+          names := names.insert ctor
+          let (t,after) ← signatureForm atoms.reverse families.reverse true fields
+          budget ← remaining 256 t budget
+          ctors := (ctor,t) :: ctors
+          input := after
+        let "%end" :: "." :: after := input | failure
+        let d ← dataBlock name head params ctors.reverse
+        budget ← remaining 256 d.caseType budget
+        blocks := d :: blocks
+        objs := (name ++ "_case",d.caseType) :: (ctors ++ objs)
+        input := after
     else
-      let (a,"." :: tail) ← form atoms.reverse families.reverse [] 260 ty | failure
+      guard (!block)
+      let (a,tail) ← signatureForm atoms.reverse families.reverse false ty
       budget ← remaining 256 a budget
       if goal then
         guard tail.isEmpty
-        return ⟨atoms.reverse,families.reverse,objs.reverse,name,a⟩
+        return ⟨atoms.reverse,families.reverse,objs.reverse,name,a,blocks.reverse⟩
       objs := (name,a) :: objs
       input := tail
   failure
@@ -440,14 +413,27 @@ private def apply (a b : Cell) (i j : Nat) : Option Decl := do
     return .code (.app i j)
   | _ => failure
 
-private def cell (s : Header) (cells : Array Cell) (line : String) : Option Cell := do
+-- Only the source supplies constructor order, count and generated arity.
+-- Compare the exact suffix, including its absence on an ordinary declaration.
+private def Header.metadata (s : Header) : Std.HashMap String (List String) := Id.run do
+  let mut entries := ∅
+  for b in s.data do
+    let count := toString b.ctors.length
+    for (ctor,i) in b.ctors.zipIdx do
+      entries := entries.insert ctor.1 ["constructor",toString i,count]
+    entries := entries.insert (b.name ++ "_case") ["eliminator",toString (b.params.length+1)]
+  return entries
+
+private def cell (s : Header) (metadata : Std.HashMap String (List String))
+    (cells : Array Cell) (line : String) : Option Cell := do
   let get := fun x => do
     let i ← number x
     let a ← cells[i]?
     pure (i+1,a)
   match line.splitOn " " with
   | ["type"] => return { decl := .universe }
-  | ["const",name,x] =>
+  | "const" :: name :: x :: info =>
+    guard (metadata.getD name [] = info)
     let (i,a) ← get x
     match a.decl with
     | .universe =>
@@ -533,6 +519,7 @@ structure Graph where
   index : Nat → Option Index.Ix
   root : Nat
   indexed : Bool
+  objects : List Nat := []
 
 def Graph.statement (g : Graph) (s : Signature) : Statement :=
   ⟨s.globals,g.code,s.target.ty,g.root,fun i => (g.typeForm i).bind Form.raw⟩
@@ -541,13 +528,14 @@ private def readCells (s : Header) (text : String) : Option (Array Cell × Nat �
   let footer :: body := (← tableBody "NO-LF-1" text 262144).reverse | failure
   let ["bind",name,goal,term] := footer.splitOn " " | failure
   guard (s.name == name)
+  let metadata := s.metadata
   let mut cells : Array Cell := #[]
   let mut indexed := s.indexed
   let mut seen : Std.HashSet String := ∅
   for line in body.reverse do
     guard (cells.size < 16384 && !(seen.contains line))
     seen := seen.insert line
-    let c ← cell s cells line
+    let c ← cell s metadata cells line
     guard (c.depth ≤ 256 ∧ c.size ≤ 32768)
     match c.decl with
     | .natural .. | .pending .. => indexed := true
@@ -572,6 +560,10 @@ private def Cell.code (c : Cell) : Option Node :=
   | .code n | .ambiguous n .. => some n
   | _ => none
 
+private def Cell.object? (c : Cell) : Option Nat := do
+  let .global i ← c.code | failure
+  return i
+
 private def project (cells : Array Cell) (t : Nat) (indexed : Bool) : Graph :=
   let code i := (atCell cells i).bind Cell.code
   let atom := fun i => do
@@ -585,10 +577,35 @@ private def project (cells : Array Cell) (t : Nat) (indexed : Bool) : Graph :=
     let .pending (.head p) ps := (← atCell cells i).decl | failure
     pure (p,ps)
   let index i := (atCell cells i).bind Cell.index
-  ⟨code,atom,typeForm,family,index,t+1,indexed⟩
+  ⟨code,atom,typeForm,family,index,t+1,indexed,cells.toList.filterMap Cell.object?⟩
 
 def readGraph (s : Header) (text : String) : Option Graph :=
   (readCells s text).map fun (cells,t,indexed) => project cells t indexed
+
+-- Collect exactly the object references in the decoded DAG. Syntax
+-- sharing affects multiplicity, never which declarations are referenced.
+theorem read_global_iff {h dag g k} (ok : readGraph h dag = some g) :
+    k ∈ g.objects ↔ ∃ id, g.code id = some (.global k) := by
+  obtain ⟨⟨cells,t,indexed⟩,_,rfl⟩ := Option.map_eq_some_iff.mp ok
+  change k ∈ cells.toList.filterMap Cell.object? ↔
+    ∃ id, (atCell cells id).bind Cell.code = some (.global k)
+  have ref (c : Cell) : c.object? = some k ↔ c.code = some (.global k) := by
+    cases hit : c.code with
+    | none => simp [Cell.object?,hit]
+    | some n => cases n <;> simp [Cell.object?,hit]
+  simp only [List.mem_filterMap,ref,Option.bind_eq_some_iff]
+  constructor
+  · rintro ⟨c,hc,code⟩
+    obtain ⟨i,found⟩ := List.mem_iff_getElem?.mp hc
+    exact ⟨i+1,c,by simpa [atCell,guard] using found,code⟩
+  · rintro ⟨i,c,found,code⟩
+    cases i with
+    | zero => change none = some c at found; contradiction
+    | succ i => exact ⟨c,List.mem_iff_getElem?.mpr ⟨i,by simpa [atCell,guard] using found⟩,code⟩
+
+theorem read_global {h dag g id k} (ok : readGraph h dag = some g)
+    (hit : g.code id = some (.global k)) : k ∈ g.objects :=
+  (read_global_iff ok).mpr ⟨id,hit⟩
 
 theorem index_var {h dag g k i} (ok : readGraph h dag = some g)
     (hit : g.code k = some (.var i)) : g.index k = some (.var i) := by
@@ -863,6 +880,7 @@ theorem events_iff {text rs} :
     events text = some rs ↔ readRows text = some rs ∧ canonical rs = true := by
   simp [events, guard, Option.bind_eq_some_iff]
 
+#print axioms read_global_iff
 #print axioms index_var
 #print axioms index_lit
 #print axioms events_iff

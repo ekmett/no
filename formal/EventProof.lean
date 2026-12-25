@@ -1,6 +1,6 @@
 import Candidates
 import CompareText
-import EventText
+import DataBinding
 import EventTyping
 import IndexEvents
 import Residual
@@ -260,32 +260,49 @@ theorem invalid_count {s dag inputs xs qs} (p : Program s)
 -- and graph lie in Core, compile its stronger syntactic Has judgment
 -- directly. Exactly one annotation pass and one tag table are needed.
 inductive Judgment where
-  | core (s : EventText.Signature) (g : EventText.Graph) (p : Program (g.statement s))
-  | indexed {s} (p : IndexEvents.Program s)
+  | core (s : EventText.Signature) (g : EventText.Graph) (p : Program (g.statement s)) (payload : String)
+  | indexed {s} (p : IndexEvents.Program s) (payload : String)
 
 def interpret (h : EventText.Header) (dag : String) : Option Judgment := do
   let g ← EventText.readGraph h dag
+  let payload ← EventText.manifest h g
   if g.indexed then
     let s ← IndexEvents.model h g
-    return .indexed (← IndexEvents.program s)
+    return .indexed (← IndexEvents.program s) payload
   else
     let s ← EventText.core h
-    return .core s g (← program (g.statement s))
+    return .core s g (← program (g.statement s)) payload
 
 def Judgment.flow : Judgment → Flow
-  | .core _ _ p => p.flow
-  | .indexed p => p.flow
+  | .core _ _ p _ => p.flow
+  | .indexed p _ => p.flow
 
-def Judgment.tape (dag : String) : Judgment → Plan
-  | .core _ _ p => plan dag p
-  | .indexed p => compile dag p.flow p.tags
+def Judgment.payload : Judgment → String
+  | .core _ _ _ bytes | .indexed _ bytes => bytes
+
+def Judgment.tags : Judgment → EventTyping.Tags
+  | .core s _ p _ => EventTyping.demand s.globals s.target.ty p.term ∅
+  | .indexed p _ => p.tags
+
+def Judgment.tape (dag : String) (j : Judgment) : Plan :=
+  compile (EventText.frame dag j.payload) j.flow j.tags
+
+-- The declaration bytes are public constants of the same arithmetic
+-- plan as the graph. They introduce no private cells or additional reads.
+theorem Judgment.public_slots (dag : String) (j : Judgment) :
+    ∃ front tail : Slots, (j.tape dag).slots =
+      front ++ Compare.publicWords (EventText.frame dag j.payload) ++ tail := by
+  let n := max 1 (powers j.flow)
+  let ks := (List.range n).map fun i => some (2^i)
+  exact ⟨some 0 :: (ks ++ List.replicate (cells j.flow) none),
+    EventTyping.literals (EventTyping.ordered j.tags),by simp [tape,compile,n,ks]⟩
 
 def Judgment.valid : Judgment → Prop
-  | .core s g p =>
+  | .core s g p _ =>
     CheckEvents.Reads (g.statement s) [] g.root p.term ∧
     Quantitative.verify s.globals (List.replicate s.globals.length .many) s.target.ty p.term [] =
       some [] ∧ Has s.globals (erase p.term) s.target.ty
-  | .indexed (s:=s) p =>
+  | .indexed (s:=s) p _ =>
     IndexEvents.Reads s.graph [] s.graph.root p.term ∧
     Index.verify s.globals s.goal p.term = true ∧
     (∀ v R ρ δ μ, Index.Valid v R ρ s.globals δ μ → Index.holds v R ρ s.goal δ μ) ∧
@@ -294,10 +311,10 @@ def Judgment.valid : Judgment → Prop
 theorem Judgment.sound {dag inputs} (j : Judgment)
     (ok : Record.check (j.tape dag) inputs = true) : j.valid := by
   cases j with
-  | core _ _ p =>
-    have pass := verified p ok
+  | core _ _ p bytes =>
+    have pass := verified (dag:=EventText.frame dag bytes) p ok
     exact ⟨p.source,pass,(Quantitative.sound pass).1⟩
-  | indexed p =>
+  | indexed p _ =>
     obtain ⟨tags,used⟩ := accepted ok
     have pass := IndexEvents.verified p tags used
     exact ⟨p.source,pass,Index.verifiedIn pass⟩
@@ -323,20 +340,24 @@ theorem emitted {dag source tape} (ok : planText dag source = some tape) :
 -- Both plans use the same mixed row interpreter. Reuse the decoded
 -- graph and recover exactly the statement used by --verify-events.
 def Judgment.statement : Judgment → Option IndexEvents.Statement
-  | .core s g _ => IndexEvents.model s.header g
-  | .indexed (s:=s) _ => some s
+  | .core s g _ _ => IndexEvents.model s.header g
+  | .indexed (s:=s) _ _ => some s
 
-theorem statement_eq {h dag j} (ok : interpret h dag = some j) :
-    j.statement = IndexEvents.statement h dag := by
+theorem interpreted {h dag j} (ok : interpret h dag = some j) :
+    j.statement = IndexEvents.statement h dag ∧
+    ∃ g, EventText.readGraph h dag = some g ∧ EventText.manifest h g = some j.payload := by
   simp [interpret,Option.bind_eq_some_iff] at ok
-  obtain ⟨g,hg,built⟩ := ok
+  obtain ⟨g,hg,bytes,bound,built⟩ := ok
   split at built
   · simp [Option.bind_eq_some_iff] at built
     obtain ⟨s,hs,p,_,rfl⟩ := built
-    simp [Judgment.statement,IndexEvents.statement,hg,hs]
+    exact ⟨by simp [Judgment.statement,IndexEvents.statement,hg,hs],g,hg,bound⟩
   · simp [EventText.core,guard,Option.bind_eq_some_iff] at built
     obtain ⟨s,⟨_,_,_,_,_,rfl⟩,p,_,rfl⟩ := built
-    simp [Judgment.statement,IndexEvents.statement,hg]
+    exact ⟨by simp [Judgment.statement,IndexEvents.statement,hg],g,hg,bound⟩
+
+theorem statement_eq {h dag j} (ok : interpret h dag = some j) :
+    j.statement = IndexEvents.statement h dag := (interpreted ok).1
 
 def valuesText (rows dag source : String) : Option String := do
   let (s,p) ← obligation dag source
@@ -394,7 +415,7 @@ theorem frequent_link {dag source tape record p inputs xs qs}
   have bound : Bridge.bits p.width p.gates ≤ 257 := by
     obtain ⟨_,j,_,_,_,ht⟩ := emitted built
     obtain rfl := Option.some.inj (ht.symm.trans decoded)
-    cases j <;> exact plan_bound _ _ _
+    exact plan_bound _ _ _
   have lower := Residual.bits_le p
   have checked := Residual.frequent ready exactDefs sep large passes (by omega)
   simp [planText,guard,Option.bind_eq_some_iff] at built
@@ -413,6 +434,35 @@ theorem text_evidence {dag source tape record} (ok : linkText dag source tape re
   obtain ⟨h,hs,j,hj,_,rfl,rfl⟩ := build
   exact ⟨h,j,inputs,hs,hj,read,data,valid,j.sound valid⟩
 
+-- For each reachable simple case, recover the checked constructor
+-- family and the public frame used by the verifier. The original graph
+-- remains the complete public payload if no eliminator is reached.
+theorem linked_manifest {dag source tape record} (ok : linkText dag source tape record = true) :
+    ∃ h g j, EventText.header source = some h ∧ EventText.readGraph h dag = some g ∧
+      interpret h dag = some j ∧ EventText.manifest h g = some j.payload ∧
+      TextRecord.decodePlan tape = some (j.tape dag) ∧
+      (∀ d ∈ h.data, ∀ i k, g.code i = some (.global k) →
+        (h.objects[k]?).map Prod.fst = some (d.name ++ "_case") →
+        d ∈ EventText.selected h g ∧ h.objects[k]? = some (d.name ++ "_case",d.caseType) ∧
+        d.caseType.dataRaw = Eliminators.generated d.family .simple ∧
+        Eliminators.Scoped 0 d.caseType.dataRaw ∧
+        (∀ c ∈ d.family.ctors, Eliminators.ctorOK d.family.id d.family.indices.length c.2 = true) ∧
+        j.payload.isEmpty = false) ∧
+      j.valid := by
+  obtain ⟨h,j,_,sourceOK,built,decoded,_,_,valid⟩ := text_evidence ok
+  obtain ⟨g,graph,bound⟩ := (interpreted built).2
+  refine ⟨h,g,j,sourceOK,graph,built,bound,decoded,?_,valid⟩
+  intro d mem i k code name
+  have hit := (EventText.case_used graph).mpr ⟨mem,k,i,code,name⟩
+  refine ⟨hit,EventText.declared_case bound hit name,d.exactCase,d.caseClosed,d.checkedCase.2.2.1,?_⟩
+  cases e : j.payload.isEmpty with
+  | false => rfl
+  | true =>
+    rw [(EventText.manifest_empty bound).mp e] at hit
+    contradiction
+
+#print axioms Judgment.public_slots
+#print axioms linked_manifest
 #print axioms accepted
 #print axioms Judgment.sound
 #print axioms compiled

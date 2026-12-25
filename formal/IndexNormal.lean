@@ -1,0 +1,261 @@
+import Index
+
+/- Normalizing a binder body before specialization does not change its
+   final normal form. The interesting case is a natural arrow: normal
+   introduces an index binder, so substitution has to cross a weakening. -/
+namespace No.Index
+
+private theorem replace_square {σ σ' : Nat → Ix} {ν ν' : Nat → Nat}
+    (h : ∀ i, σ' (ν i) = replace (Ix.var ∘ ν') (σ i)) (x : Ix) :
+    replace σ' (replace (Ix.var ∘ ν) x) = replace (Ix.var ∘ ν') (replace σ x) := by
+  induction x <;> simp_all [replace]
+
+private theorem lifted {σ σ' : Nat → Ix} {ν ν' : Nat → Nat}
+    (h : ∀ i, σ' (ν i) = replace (Ix.var ∘ ν') (σ i)) :
+    ∀ i, lift σ' (Core.liftIndex ν i) = replace (Ix.var ∘ Core.liftIndex ν') (lift σ i) := by
+  intro i
+  cases i with
+  | zero => rfl
+  | succ i =>
+    rw [Core.liftIndex,lift,lift,h]
+    unfold shift
+    exact (replace_square (ν:=Nat.succ) (ν':=Nat.succ)
+      (σ:=Ix.var ∘ ν') (σ':=Ix.var ∘ Core.liftIndex ν') (fun _ => rfl) (σ i)).symm
+
+-- The two substitutions agree at renamed variables. Under a new binder
+-- the renamings change only for the sort bound by that binder.
+mutual
+  theorem mixed_square {σ σ' : Nat → Ix} {τ τ' : Nat → Ty} {ν ν' μ μ' κ : Nat → Nat}
+      (hx : ∀ i, σ' (ν i) = replace (Ix.var ∘ ν') (σ i))
+      (ht : ∀ i, τ' (μ i) = renAll ν' μ' κ (τ i)) (a : Ty) :
+      mixed σ' τ' (renAll ν μ κ a) = renAll ν' μ' κ (mixed σ τ a) := by
+    cases a with
+    | base => rfl
+    | tvar i => exact ht i
+    | family p xs => exact congrArg (Ty.family p) (args_mixed_square hx ht xs)
+    | lt | ne | motive => simp only [mixed,renAll,replace_square hx]
+    | pi q b =>
+      apply congrArg (Ty.pi q)
+      apply mixed_square (lifted hx)
+      intro i
+      simp only [Function.comp_apply,ht,weaken,ren,renAll_comp]
+      rfl
+    | allTy b =>
+      apply congrArg Ty.allTy
+      apply mixed_square hx
+      intro i
+      cases i with
+      | zero => rfl
+      | succ i =>
+        simp only [Core.liftIndex,Core.cons,Function.comp_apply,ht,weakenTy,ren,renAll_comp]
+        rfl
+    | allMotive b =>
+      apply congrArg Ty.allMotive
+      apply mixed_square hx
+      intro i
+      simp only [Function.comp_apply,ht,weakenMotive,renAll_comp]
+      rfl
+    | arr _ a b | both a b =>
+      simp only [mixed,renAll,mixed_square hx ht a,mixed_square hx ht b]
+    | neg a => exact congrArg Ty.neg (mixed_square hx ht a)
+  termination_by structural a
+
+  theorem args_mixed_square {σ σ' : Nat → Ix} {τ τ' : Nat → Ty} {ν ν' μ μ' κ : Nat → Nat}
+      (hx : ∀ i, σ' (ν i) = replace (Ix.var ∘ ν') (σ i))
+      (ht : ∀ i, τ' (μ i) = renAll ν' μ' κ (τ i)) (xs : Args) :
+      Args.mixed σ' τ' (xs.renAll ν μ κ) = (xs.mixed σ τ).renAll ν' μ' κ := by
+    cases xs with
+    | nil => rfl
+    | nat _ xs => simp only [Args.mixed,Args.renAll,replace_square hx,args_mixed_square hx ht xs]
+    | ty a xs => simp only [Args.mixed,Args.renAll,mixed_square hx ht a,args_mixed_square hx ht xs]
+  termination_by structural xs
+end
+
+theorem mixed_weaken (σ τ b) :
+    mixed (lift σ) (weaken ∘ τ) (weaken b) = weaken (mixed σ τ b) :=
+  mixed_square (ν:=Nat.succ) (ν':=Nat.succ) (μ:=id) (μ':=id) (κ:=id)
+    (fun _ => rfl) (fun _ => rfl) b
+
+
+theorem inst_rename (ν μ κ b x) :
+    inst (renAll (Core.liftIndex ν) μ κ b) (replace (Ix.var ∘ ν) x) =
+      renAll ν μ κ (inst b x) := by
+  unfold inst map
+  apply mixed_square
+  · intro i; cases i <;> rfl
+  · intro i; rfl
+
+mutual
+  theorem motives_square {π π' : Nat → Ty} {ν μ κ κ' : Nat → Nat}
+      (h : ∀ i, π' (κ i) = renAll (Core.liftIndex ν) μ κ' (π i)) (a : Ty) :
+      motives π' (renAll ν μ κ a) = renAll ν μ κ' (motives π a) := by
+    cases a with
+    | base | tvar | lt | ne => rfl
+    | motive i x => rw [renAll,motives,motives,h,inst_rename]
+    | family p xs => exact congrArg (Ty.family p) (args_motives_square h xs)
+    | pi q b =>
+      apply congrArg (Ty.pi q)
+      apply motives_square
+      intro i
+      simp only [Function.comp_apply,h,liftFree,ren,renAll_comp]
+      have eq : Core.liftIndex Nat.succ ∘ Core.liftIndex ν =
+          Core.liftIndex (Core.liftIndex ν) ∘ Core.liftIndex Nat.succ := by
+        funext j
+        cases j <;> rfl
+      rw [eq]
+      rfl
+    | allTy b =>
+      apply congrArg Ty.allTy
+      apply motives_square
+      intro i
+      simp only [Function.comp_apply,h,weakenTy,ren,renAll_comp]
+      rfl
+    | allMotive b =>
+      apply congrArg Ty.allMotive
+      apply motives_square
+      intro i
+      cases i with
+      | zero => rfl
+      | succ i =>
+        simp only [Core.liftIndex,Core.cons,Function.comp_apply,h,weakenMotive,renAll_comp]
+        rfl
+    | arr _ a b | both a b =>
+      simp only [motives,renAll,motives_square h a,motives_square h b]
+    | neg a => exact congrArg Ty.neg (motives_square h a)
+  termination_by structural a
+
+  theorem args_motives_square {π π' : Nat → Ty} {ν μ κ κ' : Nat → Nat}
+      (h : ∀ i, π' (κ i) = renAll (Core.liftIndex ν) μ κ' (π i)) (xs : Args) :
+      Args.motives π' (xs.renAll ν μ κ) = (xs.motives π).renAll ν μ κ' := by
+    cases xs with
+    | nil => rfl
+    | nat _ xs => simp only [Args.motives,Args.renAll,args_motives_square h xs]
+    | ty a xs => simp only [Args.motives,Args.renAll,motives_square h a,args_motives_square h xs]
+  termination_by structural xs
+end
+
+theorem motives_weaken (π b) :
+    motives (liftFree ∘ π) (weaken b) = weaken (motives π b) :=
+  motives_square (ν:=Nat.succ) (μ:=id) (κ:=id) (κ':=id) (fun _ => rfl) b
+
+
+-- An index that was folded to a numeral is independent of the
+-- substitution. Indices still open may acquire new redexes.
+theorem Ix.replace_normal {σ σ' : Nat → Ix} (h : ∀ i, (σ i).normal = (σ' i).normal)
+    (x : Ix) : (replace σ x.normal).normal = (replace σ' x).normal := by
+  induction x with
+  | var i => exact h i
+  | lit => rfl
+  | add x y hx hy | mul x y hx hy =>
+    rw [normal,replace]
+    conv => rhs; rw [normal,←hx,←hy]
+    cases x.normal <;> cases y.normal <;> rfl
+
+private theorem lifted_normal {σ σ' : Nat → Ix} (h : ∀ i, (σ i).normal = (σ' i).normal) :
+    ∀ i, (lift σ i).normal = (lift σ' i).normal := by
+  intro i
+  cases i with
+  | zero => rfl
+  | succ i =>
+    change (replace (Ix.var ∘ Nat.succ) (σ i)).normal =
+      (replace (Ix.var ∘ Nat.succ) (σ' i)).normal
+    rw [Ix.normal_ren,Ix.normal_ren,h]
+
+mutual
+  theorem normal_mixed {σ σ' : Nat → Ix} (h : ∀ i, (σ i).normal = (σ' i).normal)
+      (τ : Nat → Ty) (a : Ty) :
+      normal (mixed σ τ (normal a)) = normal (mixed σ' τ a) := by
+    cases a with
+    | base | tvar => rfl
+    | family p xs => exact congrArg (Ty.family p) (args_normal_mixed h τ xs)
+    | lt | ne | motive => simp only [mixed,normal,Ix.replace_normal h]
+    | pi q b => exact congrArg (Ty.pi q) (normal_mixed (lifted_normal h) (weaken ∘ τ) b)
+    | allTy b =>
+      exact congrArg Ty.allTy
+        (normal_mixed h (Core.cons (.tvar 0) (weakenTy ∘ τ)) b)
+    | allMotive b => exact congrArg Ty.allMotive (normal_mixed h (weakenMotive ∘ τ) b)
+    | arr q a b =>
+      rw [normal,arrow]
+      split
+      · rename_i nat
+        have domain := normal_mixed h τ a
+        rw [nat,mixed,normal] at domain
+        rw [mixed,mixed_weaken,normal,weaken,normal_ren,normal_mixed h τ b,
+          mixed,normal,←domain,arrow,if_pos rfl]
+        rfl
+      · rw [mixed,normal,mixed,normal,normal_mixed h τ a,normal_mixed h τ b]
+    | both a b => simp only [mixed,normal,normal_mixed h τ a,normal_mixed h τ b]
+    | neg a => exact congrArg Ty.neg (normal_mixed h τ a)
+  termination_by structural a
+
+  theorem args_normal_mixed {σ σ' : Nat → Ix} (h : ∀ i, (σ i).normal = (σ' i).normal)
+      (τ : Nat → Ty) (xs : Args) :
+      (Args.mixed σ τ xs.normal).normal = (Args.mixed σ' τ xs).normal := by
+    cases xs with
+    | nil => rfl
+    | nat _ xs => simp only [Args.mixed,Args.normal,Ix.replace_normal h,args_normal_mixed h τ xs]
+    | ty a xs => simp only [Args.mixed,Args.normal,normal_mixed h τ a,args_normal_mixed h τ xs]
+  termination_by structural xs
+end
+
+theorem normal_inst (b x) : normal (inst (normal b) x) = normal (inst b x) :=
+  normal_mixed (σ:=Core.cons x Ix.var) (fun _ => rfl) Ty.tvar b
+
+theorem normal_instTy (b x) : normal (instTy (normal b) x) = normal (instTy b x) :=
+  normal_mixed (σ:=Ix.var) (fun _ => rfl) (Core.cons x Ty.tvar) b
+
+
+theorem normal_inst_arg (b : Ty) (x : Ix) :
+    normal (inst b x.normal) = normal (inst b x) := by
+  rw [←normal_inst b x.normal]
+  apply normal_mixed
+  intro i
+  cases i with
+  | zero => exact Ix.normal_idem x
+  | succ => rfl
+
+mutual
+  theorem normal_motives (π : Nat → Ty) (a : Ty) :
+      normal (motives π (normal a)) = normal (motives π a) := by
+    cases a with
+    | base | tvar => rfl
+    | family p xs => exact congrArg (Ty.family p) (args_normal_motives π xs)
+    | lt | ne => simp only [motives,normal,Ix.normal_idem]
+    | motive i x => exact normal_inst_arg (π i) x
+    | pi q b => exact congrArg (Ty.pi q) (normal_motives (liftFree ∘ π) b)
+    | allTy b => exact congrArg Ty.allTy (normal_motives (weakenTy ∘ π) b)
+    | allMotive b =>
+      exact congrArg Ty.allMotive
+        (normal_motives (Core.cons (.motive 0 (.var 0)) (weakenMotive ∘ π)) b)
+    | arr q a b =>
+      rw [normal,arrow]
+      split
+      · rename_i nat
+        have domain := normal_motives π a
+        rw [nat,motives,normal] at domain
+        rw [motives,motives_weaken,normal,weaken,normal_ren,normal_motives π b,
+          motives,normal,←domain,arrow,if_pos rfl]
+        rfl
+      · rw [motives,normal,motives,normal,normal_motives π a,normal_motives π b]
+    | both a b => simp only [motives,normal,normal_motives π a,normal_motives π b]
+    | neg a => exact congrArg Ty.neg (normal_motives π a)
+  termination_by structural a
+
+  theorem args_normal_motives (π : Nat → Ty) (xs : Args) :
+      (Args.motives π xs.normal).normal = (Args.motives π xs).normal := by
+    cases xs with
+    | nil => rfl
+    | nat _ xs => simp only [Args.motives,Args.normal,Ix.normal_idem,args_normal_motives π xs]
+    | ty a xs => simp only [Args.motives,Args.normal,normal_motives π a,args_normal_motives π xs]
+  termination_by structural xs
+end
+
+theorem normal_instMotive (b p) :
+    normal (instMotive (normal b) p) = normal (instMotive b p) :=
+  normal_motives (Core.cons p (fun i => .motive i (.var 0))) b
+
+#print axioms normal_inst
+#print axioms normal_instTy
+#print axioms normal_instMotive
+
+end No.Index

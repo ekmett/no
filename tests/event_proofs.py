@@ -1,5 +1,6 @@
 """Cross-check LF typing and resource flow through the public arithmetic proof interface."""
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -127,10 +128,11 @@ def refute(graph, label, *, typing=False):
 def prove(source, text, name, *, both_layouts=False):
     compile_term(source, text)
     plan.write_text(run(lean, "--event-plan", dag, source))
-    rows.write_text(run(checker, "--events", dag, source))
+    original = run(checker, "--events", dag, source)
+    rows.write_text(original)
     full.write_text(run(lean, "--event-values", rows, dag, source))
     assert propagate(plan.read_text()) == (full.read_text(), False)
-    rows.write_text(rows.read_text().splitlines()[0] + "\n")
+    rows.write_text(original.splitlines()[0] + "\n")
     run(lean, "--event-values", rows, dag, source, reject=True)
     rows.unlink()
     short.write_text(run(replay, "--boundary", plan, full))
@@ -150,8 +152,21 @@ def prove(source, text, name, *, both_layouts=False):
             run(replay, "--verify-projection", pin, plan, record, nonce, public, artifact)
     fields = full.read_text().split()
     fields[-1] = str(int(fields[-1]) ^ 1)
-    full.write_text(" ".join(fields) + "\n")
-    run(lean, "--link-events", dag, source, plan, full, reject=True)
+    wrong = root / "wrong"
+    wrong.write_text(" ".join(fields) + "\n")
+    run(lean, "--link-events", dag, source, plan, wrong, reject=True)
+    return original
+
+
+def replay_declarations(text, original, *, same_plan):
+    source.write_text(text)
+    rows.write_text(original)
+    run(checker, "--verify-proof", dag, source)
+    run(checker, "--verify-events", rows, dag, source)
+    run(lean, "--verify-events", rows, dag, source)
+    assert (run(lean, "--event-plan", dag, source) == plan.read_text()) == same_plan, text
+    for record in (full, short):
+        run(lean, "--link-events", dag, source, plan, record, reject=not same_plan)
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -163,6 +178,46 @@ with tempfile.TemporaryDirectory() as tmp:
         prove(example, run(no, "--proof", example), name)
     example = examples / "transpose.no"
     prove(example, run(no, "--proof", example), "transpose", both_layouts=True)
+
+    # The explicit graph for cons records its type, position and count.
+    # Changing the unused sibling's result leaves this proof unchanged.
+    vec = re.search(r"%data vec\b.*?%end\.", (examples / "data.no").read_text(), re.S)[0]
+    push = " %synth push : pi (0 n : nat) (0 a : type). a -o vec n a -o vec (add n 1) a."
+    source.write_text(vec + push)
+    original = prove(source, "push = n a x xs => cons x xs.", "data-push")
+    changed = vec.replace("vec 0 A", "vec 1 A")
+    assert changed != vec
+    replay_declarations(changed + push, original, same_plan=True)
+
+    # The generated case type omits constructor names and result indices.
+    # The original graph and rows still replay after these edits. The plan
+    # must bind the entire selected family before index normalization.
+    choose = (" %synth choose : pi (0 n : nat) (0 a r : type). vec n a -o "
+              "((pi (0 c : type). r) & (pi (0 c : type) (0 k : nat). c -o vec k c -o r)) -o r.")
+    source.write_text(vec + choose)
+    original = prove(source, "choose = n a r xs h => vec_case {r} {n} {a} xs h.", "choose")
+    spare = " %data spare : type where seed : spare. %end."
+    replay_declarations(vec + spare + choose, original, same_plan=True)
+    for old, new, same in [
+        ("N", "K", True),
+        ("nil : vec 0 A", "nil : {0 a : type} -> vec 0 a", True),
+        ("N 1", "N 2", False),
+        ("vec 0 A", "vec (mul 0 2) A", False),
+        ("nil", "empty", False),
+        ("nil : vec 0 A", "nil : pi (0 a : type). vec 0 a", False),
+    ]:
+        changed = vec.replace(old, new)
+        assert changed != vec
+        replay_declarations(changed + choose, original, same_plan=same)
+
+    # In a family without indices, permuting equal-typed constructors
+    # preserves every handler type but changes which branch fires.
+    signal = "%data signal : type where low : signal. high : signal. idle : signal. %end. "
+    goal = "%synth route : signal -o (signal & (signal & signal)) -o signal."
+    source.write_text(signal + goal)
+    original = prove(source, "route = s => signal_case {signal} s.", "signal")
+    changed = signal.replace("low : signal. high", "high : signal. low")
+    replay_declarations(changed + goal, original, same_plan=False)
 
     # The motive captures f, x and m. Each must shift under the
     # remaining family, type and natural binders. Both uses of i become k.

@@ -1113,9 +1113,22 @@ impl Parser {
         k: &mut Kernel,
         syntax: Signature,
     ) -> Result<(String, Id), String> {
+        self.read_synthesis_goal(k, syntax, None)
+    }
+
+    // Event signatures with local data blocks also check the unused
+    // declarations. Record the ordinary names alongside the constructors
+    // already collected by data(), in the same checked signature.
+    fn read_synthesis_goal(
+        &mut self,
+        k: &mut Kernel,
+        syntax: Signature,
+        mut declarations: Option<&mut Vec<Id>>,
+    ) -> Result<(String, Id), String> {
         let simple = matches!(syntax, Signature::Opaque);
         while self.peek() != "%synth" {
-            if !ident(self.peek()) {
+            let data = declarations.is_some() && self.peek() == "%data";
+            if !data && !ident(self.peek()) {
                 if simple {
                     return Err("expected a simple signature and one %synth".to_string());
                 }
@@ -1124,9 +1137,27 @@ impl Parser {
                 }
             }
             let start = self.at;
-            self.decl(k)?;
+            let name = self.decl(k)?;
             if simple && self.tokens[start..self.at].iter().any(|t| t.text == "=") {
                 return Err("search AIR expects opaque declarations".to_string());
+            }
+            if let Some(ids) = &mut declarations {
+                if data {
+                    // The independent reader infers constructor indices
+                    // by first occurrence. An explicit ordering directive
+                    // would prescribe a different telescope.
+                    if self.tokens[start..self.at]
+                        .windows(2)
+                        .any(|w| w[0].text == "pi" && w[1].text == "{")
+                    {
+                        return Err("event constructors infer parameters in first-use order".into());
+                    }
+                } else {
+                    if !self.inferred.is_empty() {
+                        return Err("event data signatures require explicit parameters outside constructors".into());
+                    }
+                    ids.push(k.lookup(&name)?);
+                }
             }
         }
         self.expect("%synth")?;

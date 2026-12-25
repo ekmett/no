@@ -60,7 +60,7 @@ def atom : Nat → Ty
 
 -- Argument nodes wrap their prefixes in graph order. Reading the spine
 -- backwards conses the ordered arguments without a second reversal.
-private def resolve (ks : Roles) : Form → Args → Option Ty
+def resolve (ks : Roles) : Form → Args → Option Ty
   | .head p,xs => some (.family p xs)
   | .natArg f x,xs => do resolve ks f (.nat (← readIx ks x) xs)
   | .tyArg f t,xs => do resolve ks f (.ty (← resolve ks t .nil) xs)
@@ -168,7 +168,7 @@ private def value (g : Graph) (ks : Roles) (id : Nat) : Option (Fragment g ks id
 -- can turn an object domain into nat. Canonicalize just this change of
 -- binder sort, preserving the written arguments for graph readback.
 mutual
-  private def rebind : Ty → Ty
+  def rebind : Ty → Ty
     | .arr q a b => arrow q (rebind a) (rebind b)
     | .pi q b => .pi q (rebind b)
     | .allTy b => .allTy (rebind b)
@@ -177,7 +177,7 @@ mutual
     | .both a b => .both (rebind a) (rebind b)
     | .neg a => .neg (rebind a)
     | a => a
-  private def argsRebind : Args → Args
+  def argsRebind : Args → Args
     | .nil => .nil
     | .nat x xs => .nat x (argsRebind xs)
     | .ty a xs => .ty (rebind a) (argsRebind xs)
@@ -195,7 +195,7 @@ def specializeTy (b a : Ty) : Option Ty := do
   guard (bounded t)
   return rebind t
 
-private def specializeMotive (b p : Ty) : Option Ty := do
+def specializeMotive (b p : Ty) : Option Ty := do
   guard (fitsMotive b p)
   let t := instMotive b p
   guard (bounded t)
@@ -347,7 +347,7 @@ def extend (id : Nat) (q : Grade) (role : Kind) (domain : Option Ty) (cs : Scope
 -- A checking rule consumes the demanded raw type. Synthesis may
 -- return a distinct but convertible type. A pair propagates a demand
 -- to each component independently, even through further pairs.
-private def accepts (rule : CheckEvents.Rule) (a : Ty) (expected : Ty) : Bool :=
+def accepts (rule : CheckEvents.Rule) (a : Ty) (expected : Ty) : Bool :=
   match rule with
   | .lam | .intro | .mintro | .nintro | .inj _ | .cases => a == expected
   | _ => normal a == normal expected
@@ -377,7 +377,7 @@ def get (db : Table) : Nat → Option Entry
   | 0 => none
   | i+1 => db[i]?
 
-private def typeAt (db : Table) (i : Nat) : Option Ty := do
+def typeAt (db : Table) (i : Nat) : Option Ty := do
   let .ty a ← get db i | failure
   return a
 

@@ -74,15 +74,19 @@ def change(rows, op, field, replacement):
     return "\n".join(lines) + "\n"
 
 
-def reject_graph(rows, changed):
-    original = dag.read_text()
-    assert changed != original
-    dag.write_text(changed)
+def reject_judgment(rows):
     run(checker, "--verify-proof", dag, source, reject=True)
     run(checker, "--events", dag, source, reject=True)
     if lean:
         run(lean, "--event-plan", dag, source, reject=True)
     reject(rows)
+
+
+def reject_graph(rows, changed):
+    original = dag.read_text()
+    assert changed != original
+    dag.write_text(changed)
+    reject_judgment(rows)
     dag.write_text(original)
 
 
@@ -110,6 +114,70 @@ with tempfile.TemporaryDirectory() as tmp:
         trace(source, run(no, "--proof", source))
 
     source = root / "goal.no"
+    # Use the declarations as written, including inferred constructor
+    # parameters. Surface case syntax compiles to the generated eliminator.
+    data = (examples / "data.no").read_text()
+    expr, vec = (re.search(rf"%data {name}\b.*?%end\.", data, re.S)[0] for name in ("expr", "vec"))
+    source.write_text(expr + " %synth mirror : expr -o expr.")
+    rows = trace(source, "mirror = e => case e of | lit n => lit n | plus l r => plus r l end.")
+    graph = dag.read_text()
+    reject_graph(rows, change(graph, "const lit", 4, lambda _: 1))
+    reject_graph(rows, change(graph, "const plus", 5, lambda _: 3))
+    reject_graph(rows, change(graph, "const expr_case", 4, lambda _: 2))
+    reject_graph(rows, graph.replace("pi 1 ", "arrow 1 ", 1))
+    for tag in (" constructor 0 2", " eliminator 1"):
+        reject_graph(rows, graph.replace(tag, ""))
+    reject(change(rows, "const", 1, lambda _: 0))
+
+    goal = " %synth one : pi (0 a : type). a -o vec 1 a."
+    source.write_text(vec + goal)
+    rows = trace(source, "one = a x => cons x nil.")
+    graph = dag.read_text()
+    reject_graph(rows, graph.replace("implicit 0 ", "pi 0 ", 1))
+    # Both constructors still have the same LF types when declared as
+    # opaque constants. Their original graph requires constructor metadata.
+    opaque = ("vec : nat -> type -> type. nil : {0 a : type} -> vec 0 a. "
+              "cons : {0 a : type} -> {0 n : nat} -> a -o vec n a -o vec (add n 1) a.")
+    source.write_text(opaque + goal)
+    reject_judgment(rows)
+    trace(source, "one = a x => cons x nil.")
+
+    # General induction and motives depending on the subject remain
+    # valid LF evidence outside the nondependent event fragment.
+    for name, body in [
+        ("fold", "vec_ind (k b y => vec k b) xs <b => nil, b k x tail ih => cons x ih>"),
+        ("rebuild", "case xs return (k b y => vec k b) of | nil => nil | cons x rest => cons x rest end"),
+    ]:
+        source.write_text(vec + f" %synth {name} : pi (0 n : nat) (0 a : type). vec n a -o vec n a.")
+        outside_fragment(f"{name} = n a xs => {body}.")
+
+    # An unused block must also pass admission. A later family can use
+    # earlier declarations. Its own recursive fields must be direct.
+    box = "%data box : type -> type where pack : pi (0 t : type). t -o box t. %end. "
+    prefix = f"{expr} {box} {vec} %data tree : type where "
+    goal = " consume : pi (0 a : type). a -o expr. %synth take : box expr -o expr."
+    source.write_text(prefix + "c : box expr -o tree. %end. unused : {0 a : type} -> a -o a." + goal)
+    take = "take = x => box_case {expr} {expr} x consume."
+    rows = trace(source, take)
+    for bad in ("", "c : expr.", "c : (tree -o expr) -o tree.", "c : box tree -o tree.",
+                "tree_ind : tree.", "c : vec A A -o tree."):
+        source.write_text(prefix + bad + " %end." + goal)
+        reject_judgment(rows)
+
+    # Even unused declarations must be in the fragment. These valid LF
+    # examples erase an arbitrary object, index by a tree or infer an
+    # ordinary declaration's type parameter outside a constructor.
+    for extra in ("c : pi (0 i : int). tree. %end.",
+                  "c : tree. %end. unused : pi (0 i : int). tree.",
+                  "c : tree. %end. unused : tree -> type.",
+                  "c : tree. %end. unused : A -o A."):
+        source.write_text(prefix + extra + goal)
+        outside_fragment(take)
+    # The event reader needs a self-contained data signature.
+    (root / "Types.no").write_text("expr : type.")
+    source.write_text("%import Types. %open Types. " + box + goal)
+    outside_fragment(take)
+
     # Renaming the library and permuting the dimensions changes both
     # lexical addresses. The generated proof must still check.
     turned = (examples / "transpose.no").read_text().replace("fold", "reduce")
