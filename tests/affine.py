@@ -182,6 +182,37 @@ with tempfile.TemporaryDirectory() as tmp:
     check(bare.replace("Y<=X", "X<=Y"), ["unresolved"])
     check(bare.replace("Y<=X", "between 0 1 X -> int_lt 4 Y"), ["unresolved"])
 
+    # Meeting bounds force Y=X+1, Z=Y+2, Z=7-X. The reflected
+    # cycle fixes X=2, or has no integral solution at offset 8.
+    chain = """%rule chain : A=X+1 -> B=Y+2 -> C=7-X ->
+               A<=Y -> Y<=A -> B<=Z -> Z<=B -> C<=Z -> Z<=C -> out X Y Z.
+               %query all out _ _ _."""
+    check(chain, ["out 2 3 5"])
+    check(chain.replace("7-X", "8-X"), ["no_answer"])
+    check(chain.replace("A=X+1", "between 0 8191 K -> Y!=3 -> A=X+1"),
+          ["no_answer"], "--steps", "512")
+    check("""%rule c : between 0 8191 K -> int_lt (-1) X -> int_lt Y 0 ->
+             X<=Y -> Y<=X -> out K. %query all out _.""",
+          ["no_answer"], "--steps", "512")
+
+    # A width-three band over excluded values. A duplicated hole is
+    # not a substitute for the missing middle point. Reverse the band
+    # and use a pooled offset to exercise both directions.
+    for base, reverse in ((0, False), (-2**300, True)):
+        def edge(shift):
+            return f"{number(base+127+shift)}-X" if reverse else f"X+{number(base+shift)}"
+
+        def band(skip):
+            holes = [3] + [i for i in range(132, 2, -1) if i != skip]
+            guards = " -> ".join(f"Y!={number(base+i)}" for i in holes)
+            return f"""%rule c : between 0 127 X -> A={edge(3)} -> B={edge(5)} ->
+                       A<=Y -> Y<=B -> {guards} -> out X Y. %query all out _ _."""
+
+        check(band(4), answers("out", ((127-i if reverse else i, base+4) for i in (0, 1))),
+              "--steps", "8192")
+        check(band(None), ["budget_exhausted"], "--steps", "512")
+        check(band(None), ["no_answer"], "--steps", "8192")
+
     # The difference is one, so only an odd sum gives integer roots.
     # Exercise both signs across the pool boundary and replay the LF term.
     for y in (2, 2**300, -(2**300)):

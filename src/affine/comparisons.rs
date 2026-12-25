@@ -2,7 +2,7 @@
 //! branching has picked an original wire, intersect that window with
 //! comparisons on its class. Keep the original delayed tests and leave
 //! decoded choices alone.
-use super::super::{compare_numbers, scalar_op, Goal};
+use super::super::{compare_numbers, scalar_op, ComparisonError, Goal};
 use super::*;
 
 pub(super) struct Comparison<'a> {
@@ -115,7 +115,8 @@ impl Projection {
         gaps: &Gaps,
         bounds: &Domains,
         choice: &mut Option<(Id, Window)>,
-    ) -> Result<(), ()> {
+        left: &mut usize,
+    ) -> Result<(), ComparisonError> {
         let free = Domain::default();
         let at = |id| self.available(bounds, id).unwrap_or(&free);
         let mut projected = Domains::new();
@@ -130,15 +131,20 @@ impl Projection {
             let negative = delta.negated_bounds(p);
             for (x, y, difference) in [(a, b, delta), (b, a, &negative)] {
                 if both || selected.is_some_and(|(root, _)| root == x) {
-                    projected
-                        .entry(x)
-                        .or_insert_with(|| at(x).clone())
-                        .project_pair(p, at(y), sum, difference);
+                    let d = projected.entry(x).or_insert_with(|| at(x).clone());
+                    let peer = at(y);
+                    d.project_pair(p, peer, sum, difference);
+                    if selected.is_some_and(|(root, _)| root == x) {
+                        for (band, positive) in [(difference, false), (sum, true)] {
+                            d.exclude_band(p, peer, band, positive, left)
+                                .ok_or(ComparisonError::Exhausted)?;
+                        }
+                    }
                 }
             }
         }
         if projected.values().any(|d| blocked(p, d)) {
-            return Err(());
+            return Err(ComparisonError::Impossible);
         }
         if projected.is_empty() {
             return Ok(());
@@ -153,6 +159,52 @@ impl Projection {
         Ok(())
     }
 
+    // Tight opposing inequalities imply signed equalities among the
+    // current roots. Use a separate forest so listener state, original
+    // equations and priority of existing arithmetic choices are intact.
+    fn join_points(
+        &self,
+        p: &mut Pool,
+        gaps: &Gaps,
+        bounds: &Domains,
+        choice: &mut Option<(Id, Window)>,
+    ) -> Result<(), ComparisonError> {
+        let mut joined = Projection::default();
+        for (&(a, b, reflected), d) in gaps {
+            if let Some((offset, _)) = d.endpoints().filter(|(l, h)| l == h) {
+                joined.forest.relate(p, a, View { reflected, offset }, b)?;
+            }
+        }
+        if joined.forest.nodes.is_empty() {
+            return Ok(());
+        }
+        let restrictions = joined
+            .forest
+            .nodes
+            .keys()
+            .filter_map(|&id| {
+                self.available(bounds, id)
+                    .filter(|d| d.constrains_image())
+                    .map(|d| (id, d.clone()))
+            })
+            .collect();
+        joined.roots = joined.forest.root_domains(p, &restrictions)?;
+        if joined.roots.values().any(|d| blocked(p, d)) {
+            return Err(ComparisonError::Impossible);
+        }
+        if let Some((chosen, w)) = choice {
+            let (a, left) = self.forest.find(p, *chosen);
+            let (b, right) = joined.forest.find(p, a);
+            if let Some(limits) = joined.roots.get(&b) {
+                let view = left.compose(p, right);
+                w.restrict(p, view, limits)?;
+            }
+        } else {
+            *choice = joined.refine(p, None)?;
+        }
+        Ok(())
+    }
+
     // Crossed bounds can reject even when both classes are unbounded.
     // Otherwise keep the selected coordinate and candidate order.
     pub(in crate::solver) fn check_comparisons(
@@ -162,7 +214,8 @@ impl Projection {
         start: usize,
         bounds: &Domains,
         choice: &mut Option<(Id, Window)>,
-    ) -> Result<(), ()> {
+        left: &mut usize,
+    ) -> Result<(), ComparisonError> {
         let mut checked = false;
         let selected = choice.as_ref().map(|(id, _)| {
             self.forest
@@ -210,7 +263,7 @@ impl Projection {
             let (_, g) = self.forest.find_from(p, b);
             if f.reflected == g.reflected {
                 if !compare_numbers(p, op, f.offset, g.offset) {
-                    return Err(());
+                    return Err(ComparisonError::Impossible);
                 }
                 continue;
             }
@@ -222,7 +275,7 @@ impl Projection {
                 continue;
             }
             if d.empty(p) {
-                return Err(());
+                return Err(ComparisonError::Impossible);
             }
             changed = true;
             affected |= root == u;
@@ -231,7 +284,7 @@ impl Projection {
             // An existing hole can now coincide with a newly fixed
             // class, even if this branch plans to choose another one.
             if self.roots.values().any(|d| blocked(p, d)) {
-                return Err(());
+                return Err(ComparisonError::Impossible);
             }
             if affected {
                 let (root, view) = self.forest.find(p, *id);
@@ -254,13 +307,29 @@ impl Projection {
         {
             let mark = p.mark();
             let gaps = self.forest.gaps(s, p, start);
-            let result = if gaps.values().any(|d| blocked(p, d)) {
-                Err(())
-            } else if transfer || paired {
-                self.reduce_pairs(p, &gaps, bounds, choice)
-            } else {
+            let result = (|| {
+                let mut points = false;
+                let mut bands = false;
+                for d in gaps.values() {
+                    if blocked(p, d) {
+                        return Err(ComparisonError::Impossible);
+                    }
+                    if let Some((l, h)) = d.endpoints() {
+                        points |= l == h;
+                        bands |= l != h;
+                    }
+                }
+                if transfer || paired || (bands && choice.is_some()) {
+                    self.reduce_pairs(p, &gaps, bounds, choice, left)?;
+                }
+                if points {
+                    self.join_points(p, &gaps, bounds, choice)?;
+                }
                 Ok(())
-            };
+            })();
+            if result.is_err() {
+                *choice = None;
+            }
             // Only the base of a resulting window can escape the local table.
             if let Some((_, w)) = choice {
                 p.rewind_keep(mark, &mut w.base);

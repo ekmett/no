@@ -350,6 +350,62 @@ impl Domain {
         (self.low, self.high)
     }
 
+    // For x-y in [lo,hi], all possible y lie in [x-hi,x-lo].
+    // For x+y they lie in [lo-x,hi-x]. Reject x if this entire
+    // translated interval occurs among the peer's explicit holes.
+    pub(super) fn exclude_band(
+        &mut self,
+        p: &mut Pool,
+        peer: &Self,
+        band: &Self,
+        plus: bool,
+        left: &mut usize,
+    ) -> Option<()> {
+        if peer.excluded.len() < 2 {
+            return Some(());
+        }
+        let Some((lo, hi)) = band.endpoints().filter(|(l, h)| l != h) else {
+            return Some(());
+        };
+        *left = left.checked_sub(1)?;
+        let Some(width) = distance(p, lo, hi).filter(|&n| n < peer.excluded.len()) else {
+            return Some(());
+        };
+        // Pay for reading the holes, each comparison, the adjacent
+        // duplicate checks, each tested window and each emitted cut.
+        *left = left.checked_sub(peer.excluded.len())?;
+        let mut points = peer.excluded.clone();
+        let mut comparisons = 0;
+        points.sort_unstable_by(|&a, &b| {
+            comparisons += 1;
+            if a == b {
+                std::cmp::Ordering::Equal
+            } else if p.less(a, b) {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Greater
+            }
+        });
+        *left = left
+            .checked_sub(comparisons)?
+            .checked_sub(points.len() - 1)?;
+        points.dedup();
+        for run in points.windows(width + 1) {
+            *left = left.checked_sub(1)?;
+            if distance(p, run[0], run[width]) == Some(width) {
+                *left = left.checked_sub(1)?;
+                let mut x = if plus { lo } else { hi };
+                if plus {
+                    p.sub(&mut x, run[0]);
+                } else {
+                    p.add(&mut x, run[0]);
+                }
+                self.excluded.push(x);
+            }
+        }
+        Some(())
+    }
+
     // x+y in sum and x-y in difference. Intersecting the three
     // intervals for y gives the necessary and sufficient bounds on x.
     // Keep exclusions on x. The original tests still check the others.

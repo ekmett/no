@@ -1525,6 +1525,32 @@ both coordinates. All six answers take 101 minimum passing steps,
 down from 90,169 at `ee626b7`. The decoder still offers the original
 8,191 choices of x.
 
+#### Tight comparisons and exclusions
+
+When the two bounds on a gap meet, they determine an equality.
+`x−y=k` means `x=y+k`, while `x+y=k` means `x=k−y`. A temporary
+[affine forest](src/affine/comparisons.rs) over the existing roots
+passes bounds and exclusions along chains of these equalities.
+For example, `y=x+1`, `z=y+2` and `z=7−x` force `y=3`.
+Excluding 3 on y then rejects the whole branch, even if another
+coordinate was selected. The original factors and choice order
+remain available.
+
+With `l≤x−y≤h`, the possible y values at a selected x lie between
+`x−h` and `x−l`. If the peer excludes every integer in that range,
+the solver can drop x. A sum uses `l−x` through `h−x` instead.
+For either sign the [scan](src/integer_domain.rs) sorts distinct
+exclusions and tests consecutive groups of `h−l+1` entries. A group
+covers the interval precisely when the last entry minus the first
+is `h−l`. Too few exclusions skip the scan. The step budget pays for
+reading, sorting and deduplicating the holes, testing groups and
+emitting cuts. Running short returns `budget_exhausted`.
+
+[Lean](formal/AffineHoles.lean) proves reconstruction through the
+extra links and the coverage test for the holes. [The executable
+checks](tests/affine.py) include a duplicated exclusion, a missing
+middle point and a reflected band at a large negative offset.
+
 ### Recovering a unique multiple
 
 ```

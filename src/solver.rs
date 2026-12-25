@@ -85,6 +85,17 @@ struct Instance {
     args: Vec<Argument>,
 }
 
+enum ComparisonError {
+    Impossible,
+    Exhausted,
+}
+
+impl From<()> for ComparisonError {
+    fn from(_: ()) -> Self {
+        Self::Impossible
+    }
+}
+
 enum Step {
     Choose(Choice),
     Done,
@@ -1753,11 +1764,16 @@ impl State {
                 } else {
                     &mut alternate
                 };
-                if joined
-                    .check_comparisons(self, p, start, &c.bounds, target)
-                    .is_err()
+                if let Err(error) =
+                    joined.check_comparisons(self, p, start, &c.bounds, target, left)
                 {
-                    return Step::Fail;
+                    return match error {
+                        ComparisonError::Impossible => Step::Fail,
+                        ComparisonError::Exhausted => {
+                            *left = 0;
+                            Step::Exhausted
+                        }
+                    };
                 }
             }
         }

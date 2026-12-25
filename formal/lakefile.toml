@@ -454,6 +454,7 @@ roots = [
   "ScalarBounds",
   "AffineComparison",
   "AffinePair",
+  "AffineHoles",
   "QuadraticBounds",
   "QuadraticWindow",
   "QuadraticExtension",
