@@ -58,6 +58,44 @@ theorem emit_quote {x t} (ok : emit d x = some t) : Ground.quoteTerm d.names t =
   obtain ⟨c,seen,done⟩ := Option.bind_eq_some_iff.mp ok
   exact (complete_quote done).trans (built seen)
 
+-- Induct over the actual emitted arguments. Their order and visibility
+-- come from the same telescope lookup that completed the application.
+theorem emit_induct {x t} {R : Term → Prop} (ok : emit d x = some t)
+    (step : ∀ k decl name (args : Spine), d.sig.lookup k = some decl →
+      d.names[k/2]? = some name → args.map Prod.fst = decl.params.map Parameter.hidden →
+      (∀ a ∈ args, R a.2) → R (.app name args)) : R t := by
+  let Fields := fun (c : Nat × Spine) => ∀ decl, d.sig.lookup c.1 = some decl →
+    c.2.map Prod.fst = (decl.params.take c.2.length).map Parameter.hidden ∧
+    ∀ a ∈ c.2, R a.2
+  have finish {c v} (done : complete d c = some v) (valid : Fields c) : R v := by
+    simp [complete,guard,Option.bind_eq_some_iff] at done
+    obtain ⟨decl,found,len,name,entry,rfl⟩ := done
+    obtain ⟨flags,children⟩ := valid _ found
+    rw [len,List.take_length] at flags
+    exact step _ _ _ _ found entry flags children
+  have fields {y c} (read : build d y = some c) : Fields c := by
+    induction y generalizing c with
+    | var => contradiction
+    | symbol => cases read; simp [Fields]
+    | app f a fn arg =>
+      rw [build] at read
+      obtain ⟨⟨k,args⟩,prefixRead,rest⟩ := Option.bind_eq_some_iff.mp read
+      obtain ⟨decl,found,rest⟩ := Option.bind_eq_some_iff.mp rest
+      obtain ⟨p,slot,rest⟩ := Option.bind_eq_some_iff.mp rest
+      obtain ⟨v,child,eq⟩ := Option.bind_eq_some_iff.mp rest
+      obtain ⟨u,body,done⟩ := Option.bind_eq_some_iff.mp child
+      cases eq
+      intro other same
+      cases Option.some.inj (found.symm.trans same)
+      obtain ⟨flags,earlier⟩ := fn prefixRead _ found
+      simp only at flags earlier ⊢
+      constructor
+      · simp [List.take_add_one,slot,flags]
+      · rw [List.forall_mem_append]
+        exact ⟨earlier,List.forall_mem_singleton.mpr (finish done (arg body))⟩
+  obtain ⟨c,read,done⟩ := Option.bind_eq_some_iff.mp ok
+  exact finish done (fields read)
+
 private theorem finish {k decl f args} (known : d.sig.lookup k = some decl)
     (xs : Row) (seen : build d f = some (k,args))
     (len : args.length + xs.length = decl.params.length)
@@ -93,6 +131,7 @@ theorem emit_of_typed {x a} (ok : Typed d.sig x a) :
   obtain ⟨t,hit⟩ := printable (d:=d) ok
   exact ⟨t,hit,emit_quote hit⟩
 
+#print axioms emit_induct
 #print axioms emit_quote
 #print axioms emit_of_typed
 end No.Coverage.Schedule.Data

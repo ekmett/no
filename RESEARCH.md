@@ -252,9 +252,10 @@ calls that consume earlier answers. [Dependent ground replay](TWELF.md#indexed-a
 can feed an indexed answer into a later premise even when the callee
 permutes distinct first-order sorts. It checks each child at its own
 indices and retains erased constructor arguments in the printed proof.
-To justify totality directly from a
-signature, tie each matrix to its clause and derive every output usage
-obligation, including for implicit parameters.
+[Application charges](formal/MixedUsage.lean) follow the checked
+telescopes of the printed proof, answer and query. To justify totality
+directly from a signature, tie each matrix to its source clause and
+extend this closed resource law to live assumptions in open worlds.
 
 ### 2. Stabilize explicit evidence
 

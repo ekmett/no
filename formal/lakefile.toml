@@ -37,6 +37,7 @@ roots = [
   "MixedSchema",
   "MixedEmit",
   "MixedGround",
+  "MixedUsage",
   "MixedReplay",
   "HoasUsage",
   "HoasBudget",

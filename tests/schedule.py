@@ -518,6 +518,7 @@ def dependent_replay(paired, left, right):
         (f"{step}\n{hidden}", f"{step}\n{hidden.replace('implicit', 'visible')}"),
         (child, replace(child, "v0", "v1")),
         (child, replace(child, "many", "1")),
+        (f"rule rightIdle\n{hidden}", f"rule rightIdle\nbind 0 1 implicit {key('length')}"),
         (f"rule rightIdle\n{hidden}", f"rule rightIdle\nbind 0 0 implicit {key('clock')}"),
         (f"constructor {key('pause')} {key('clock')}\nbind 0 many visible {key('clock')}\n", ""),
     ]:

@@ -7,14 +7,37 @@ import ScheduleGround
    The ordinary matrix and descent witnesses stay in the schedule itself. -/
 namespace No.Coverage.Schedule.Data
 
+abbrev Role := Kernel.Grade × Bool
+
+def Parameter.role (p : Parameter) : Role := (p.grade,p.hidden)
+
+-- In this schedule grammar all clause parameters are erased and
+-- premise proofs occupy visible, unrestricted argument positions.
+def slotRole : Slot → Role
+  | .param hidden => (.zero,hidden)
+  | .premise .. => (.many,false)
+
+abbrev Parameters := List (Nat × Parameter)
+
+abbrev Corresponds (r : Clause) (ps : Parameters) :=
+  ps.map (fun (i,p) => (i,p.role)) = r.slots.zipIdx.filterMap fun (b,i) =>
+    match b with
+    | .param _ => some (i,slotRole b)
+    | .premise .. => none
+
+private def environment (ps : Parameters) : Env := fun i => (ps.lookup i).map Parameter.domain
+
 structure Checked where
   group : Group
   names : List String
   sig : Signature
   family : String → Telescope
-  bindings : Clause → Env
+  parameters : Clause → Parameters
   unique : names.Nodup
   labels : ∀ k t, sig.lookup k = some t → k % 2 = 0 ∧ ∃ name, names[k/2]? = some name
+  roles : ∀ q ∈ group.members, ∀ r ∈ q.clauses, Corresponds r (parameters r)
+
+def Checked.bindings (d : Checked) (r : Clause) := environment (d.parameters r)
 
 def hasTable (text : String) : Bool :=
   text.utf8ByteSize ≤ 1048576 && (text.trim.splitOn "\n")[2]? == some "signature"
@@ -36,7 +59,7 @@ private structure Table where
   sorts : List (Nat × List Parameter) := []
   constructors : Signature := []
   relations : List (String × Telescope) := []
-  rules : List (String × List (Nat × Parameter)) := []
+  rules : List (String × Parameters) := []
 
 private def binding (line : String) : Option (Nat × Parameter) := do
   let "bind"::index::q::role::words := line.splitOn " " | failure
@@ -81,18 +104,12 @@ private def readTable (lines : List String) : Option Table := do
 private def Table.family (db : Table) (f : String) :=
   (db.relations.lookup f).getD ⟨[],.var 0⟩
 
-private def Table.bindings (db : Table) (r : Clause) : Env :=
-  let params := (db.rules.lookup r.name).getD []
-  fun i => (params.lookup i).map Parameter.domain
+private def Table.parameters (db : Table) (r : Clause) := (db.rules.lookup r.name).getD []
 
 private def rule (db : Table) (r : Clause) :=
-  let slots := r.slots.zipIdx.filterMap fun (b,i) => match b with
-    | .param h => some (i,h)
-    | .premise .. => none
   (db.rules.lookup r.name).any fun ps =>
-    ps.map (fun p => (p.1,p.2.hidden)) == slots &&
-    ps.all fun (_,p) => decide (p.grade = .zero) &&
-      domain db.sorts db.constructors (db.bindings r) p.domain
+    decide (Corresponds r ps) && ps.all fun (_,p) =>
+      domain db.sorts db.constructors (environment ps) p.domain
 
 private def declarations (g : Group) (names : List String) (db : Table) :=
   db.relations.map Prod.fst == g.members.map (·.family) &&
@@ -103,13 +120,24 @@ private def declarations (g : Group) (names : List String) (db : Table) :=
       wellFormed db.sorts db.constructors profile &&
       matchesOutput db.constructors q.toPlan && q.clauses.all (rule db)
 
+private theorem roles {g names db} (ok : declarations g names db = true) :
+    ∀ q ∈ g.members, ∀ r ∈ q.clauses, Corresponds r (db.parameters r) := by
+  intro q mem r ruleAt
+  have checked := List.all_eq_true.mp (Bool.and_eq_true_iff.mp ok).2 _ mem
+  have found := List.all_eq_true.mp (Bool.and_eq_true_iff.mp checked).2 _ ruleAt
+  rw [rule,Option.any_eq_true] at found
+  obtain ⟨ps,bound,valid⟩ := found
+  rw [Table.parameters,bound,Option.getD_some]
+  exact of_decide_eq_true (Bool.and_eq_true_iff.mp valid).1
+
 private def attach (g : Group) (lines : List String) : Option Checked := do
   let q ← g.members.head?
   let db ← readTable lines
-  guard (declarations g q.names db)
-  if unique : q.names.Nodup then
-    if valid : registry q.names db.sorts db.constructors then
-      return ⟨g,q.names,db.constructors,db.family,db.bindings,unique,labels valid⟩
+  if aligned : declarations g q.names db then
+    if unique : q.names.Nodup then
+      if valid : registry q.names db.sorts db.constructors then
+        return ⟨g,q.names,db.constructors,db.family,db.parameters,unique,labels valid,roles aligned⟩
+      else failure
     else failure
   else failure
 
@@ -134,11 +162,11 @@ private theorem attached {g lines d} (ok : attach g lines = some d) :
   unfold attach at ok
   obtain ⟨q,_,rest⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨db,_,rest⟩ := Option.bind_eq_some_iff.mp rest
-  obtain ⟨_,pass,rest⟩ := Option.bind_eq_some_iff.mp rest
+  split at rest <;> try contradiction
+  rename_i same
   split at rest <;> try contradiction
   split at rest <;> try contradiction
   cases rest
-  have same : declarations g q.names db = true := by simpa [guard] using pass
   refine ⟨rfl,?_⟩
   intro p hp
   have checked := List.all_eq_true.mp (Bool.and_eq_true_iff.mp same).2 p hp

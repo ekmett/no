@@ -782,9 +782,20 @@ length, even when the callee takes the clock first.
 [MixedGround.lean](formal/MixedGround.lean) proves existence of typed
 ground evidence for every legal input row of each checked member.
 [MixedReplay.lean](formal/MixedReplay.lean) ties the printed inputs,
-answer and proof to the scheduled derivation. The theorem concerns
-the checked projection. Rust independently binds it to the source
-and checks the LF proof, including resource use.
+answer and proof to the scheduled derivation.
+
+[MixedUsage.lean](formal/MixedUsage.lean) derives resource use at each
+printed application from its declaration. Clause parameters have grade
+`0`, premise proofs have grade `many`, and constructor fields retain
+their own grades independently of the braces. Replacing any one argument
+flow while keeping its siblings fixed has exactly the effect of the
+declared grade. For a linear read, grade `0` leaves the budget untouched,
+grade `1` consumes the slot and grade `many` rejects the capture.
+
+The proof, the answer on its own and the annotated query each preserve
+every ambient budget. These are closed terms in the checked projection.
+The result does not establish resource transport across open worlds.
+Rust independently binds the plan to the source and checks the LF proof.
 
 ### Indexed answers as inputs
 

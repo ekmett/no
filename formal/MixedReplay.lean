@@ -1,5 +1,5 @@
 import FoldReplay
-import MixedGround
+import MixedUsage
 
 /- Each operand is one complete object in the original family order.
    Retain every hidden index in the assignment. Only the containing
@@ -33,13 +33,24 @@ def issue (d : Checked) (words : List String) : Option String := do
 
 private theorem quote_args {d : Checked} {xs : Row} {args : List Term}
     (seen : xs.mapM (emit d) = some args) :
-    args.map (Ground.quoteTerm d.names) = xs := by
+    args.map (Ground.quoteTerm d.names) = xs ∧
+      ∀ t ∈ args, ∃ f, Charged d t f := by
   induction xs generalizing args with
-  | nil => cases seen; rfl
+  | nil => cases seen; simp
   | cons x xs ih =>
     simp [Option.bind_eq_some_iff] at seen
     obtain ⟨a,printed,tail,more,rfl⟩ := seen
-    simp [emit_quote printed,ih more]
+    obtain ⟨eq,fields⟩ := ih more
+    exact ⟨by simp [emit_quote printed,eq],List.forall_mem_cons.mpr ⟨emit_usage printed,fields⟩⟩
+
+-- The output is checked separately from the annotated query. Its
+-- appearance in a type alone would not justify a live resource claim.
+def Accounted (d : Checked) (t : Term) :=
+  ∃ f, Charged d t f ∧ ∀ r, Usage.run f r = some r
+
+private theorem accounted {d : Checked} {t} (tr : ∃ f, Charged d t f) : Accounted d t := by
+  obtain ⟨f,proof⟩ := tr
+  exact ⟨f,proof,proof.residual⟩
 
 -- The family telescope and input list have exactly the same length.
 -- Neither a hidden column nor an explicit argument is lost by zipping.
@@ -53,6 +64,8 @@ def Printed (d : Checked) (words : List String) (text : String) : Prop :=
     Typed d.sig y (act (assignment xs) (d.family d.group.root).result) ∧
     emit d y = some answer ∧ Ground.quoteTerm d.names answer = y ∧
     Grounded d d.group.root xs y proof ∧ Group.Derives d.group d.group.root xs y ∧
+    Accounted d proof ∧ Accounted d answer ∧
+    Accounted d (.app d.group.root (spine d args ++ [(false,answer)])) ∧
     text = Fold.proofText d.group.root (spine d args) answer proof
 
 theorem issued {d : Checked} {words text} (valid : Valid d) (ok : issue d words = some text) :
@@ -61,12 +74,17 @@ theorem issued {d : Checked} {words text} (valid : Valid d) (ok : issue d words 
   obtain ⟨_,xs,_,given,args,seen,canonical,w,result,answer,out,rfl⟩ := ok
   have trace : Trace d d.group.root xs w.value w.proof := Fold.produced result
   obtain ⟨typed,ground⟩ := Trace.typed valid trace given
-  have values := quote_args seen
+  obtain ⟨values,fields⟩ := quote_args seen
   have len : ((inputs d).map Parameter.hidden).length = args.length := by
     rw [List.length_map,←(arguments_iff.mp given).1,←values,List.length_map]
-  exact ⟨xs,args,w.value,answer,w.proof,given,seen,canonical,values,
-    List.map_fst_zip (Nat.le_of_eq len),List.map_snd_zip (Nat.le_of_eq len.symm),typed,out,emit_quote out,
-    ground,ground.scheduled,rfl⟩
+  have flags : (spine d args).map Prod.fst = (inputs d).map Parameter.hidden :=
+    List.map_fst_zip (Nat.le_of_eq len)
+  have actual : (spine d args).map Prod.snd = args := List.map_snd_zip (Nat.le_of_eq len.symm)
+  have answerUse := emit_usage out
+  have goalUse := query_usage (d:=d) flags (by rwa [actual]) answerUse
+  exact ⟨xs,args,w.value,answer,w.proof,given,seen,canonical,values,flags,actual,typed,out,
+    emit_quote out,ground,ground.scheduled,accounted ground.usage,accounted answerUse,
+    accounted goalUse,rfl⟩
 
 def certificate (src : String) (words : List String) : Option String := do
   let d ← check src
