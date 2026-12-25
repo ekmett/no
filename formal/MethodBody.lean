@@ -142,6 +142,19 @@ def context (s : Site) (g : Graph) (j : Nat) : Context :=
 def result (e : Global) (xs : List Raw) :=
   instantiate xs.reverse 0 (telescope e.ty).2
 
+-- Suspended recursive calls may retain the selected definition inside
+-- their handler tuple. An opaque occurrence cannot replace a definition.
+def observation (s : Site) (method : Global) (body : Raw) (after : String) :
+    Option {g : Graph // (read s.h s.ledger after = some g ∧ method.name ∉ g.uses) ∨
+      DefinitionAt s.h s.ledger g method after body} := do
+  if let some ⟨g,hit⟩ := (read s.h s.ledger after).attach then
+    if free : method.name ∉ g.uses then return ⟨g,.inl ⟨hit,free⟩⟩
+    failure
+  else
+    let ⟨(g,t),site⟩ ← withDefinition s.h s.ledger method after
+    if eq : t = body then return ⟨g,.inr (eq ▸ site)⟩
+    failure
+
 -- A definition is linked to the exact selected application. The
 -- reduced graph observes the computed substitution without supplying
 -- evidence for it.
@@ -157,12 +170,12 @@ structure Attachment (s : Site) (g : Graph) (out : Raw) (src real raw after : St
   entry : s.ledger[j+1]? = some method
   active : method ∈ s.extra
   key : method.key = methodKey s.h j
-  target : g.goal = products s.scope (result method fields)
   written : text s j method src real = some defn
   parsed : defn.term = some (closeLams fields.length body)
   declared : DefinitionAt s.h s.ledger g method raw (closeLams fields.length body)
   prior : Delta.earlier (s.h.objects.length+j) (closeLams fields.length body)
-  observed : read s.h s.ledger after = some reduced
+  observed : (read s.h s.ledger after = some reduced ∧ method.name ∉ reduced.uses) ∨
+    DefinitionAt s.h s.ledger reduced method after (closeLams fields.length body)
   goal : reduced.name = g.name ∧ reduced.goal = g.goal ∧ reduced.binders = g.binders
   answer : reduced.term = closeLams s.scope.length (instantiate fields.reverse 0 body)
 
@@ -179,16 +192,16 @@ def attach (s : Site) (g : Graph) (out : Raw) (src real raw after : String) :
   guard (CoreReduct.fitsFields body xs && CoreReduct.fitsFields (apps term xs) [])
   have eq := strip_exact peeled
   let ⟨value,site⟩ ← methodBody s.h s.ledger g e raw
-  let ⟨actual,readback⟩ ← (read s.h s.ledger after).attach
+  let ⟨actual,readback⟩ ← observation s e (closeLams xs.length body) after
   if ok : selected = closeLams s.scope.length (apps (.atom e.key) xs) ∧
-      e ∈ s.extra ∧ e.key = methodKey s.h j ∧ g.goal = products s.scope (result e xs) ∧
+      e ∈ s.extra ∧ e.key = methodKey s.h j ∧
       value = closeLams xs.length body ∧
       Delta.earlier (s.h.objects.length+j) (closeLams xs.length body) ∧
       (actual.name = g.name ∧ actual.goal = g.goal ∧ actual.binders = g.binders) ∧
       actual.term = closeLams s.scope.length (instantiate xs.reverse 0 body) then
-    let ⟨chosen,active,key,goal,installed,free,header,answer⟩ := ok
+    let ⟨chosen,active,key,installed,free,header,answer⟩ := ok
     return ⟨j,e,xs,body,defn,actual,picked.trans (congrArg some chosen),
-      entry,active,key,goal,written,parsed.trans (congrArg some eq),
+      entry,active,key,written,parsed.trans (congrArg some eq),
       installed ▸ site,free,readback,header,answer⟩
   failure
 
@@ -227,9 +240,12 @@ theorem Attachment.arguments (pass : s.Passed g left out subject method)
     let localSig := {s.signature g with locals := s.scope.reverse ++ (s.signature g).locals}
     ∃ caller uses, left = wrap s.scope caller ∧
       Operands localSig d.method.ty d.fields (result d.method d.fields) uses ∧
-      run caller = run (charge .skip uses) := by
-  obtain ⟨_,_,_,_,row,e,_,_,v,_,_,us,_,_,_,_,_,_,_,_,entry,sym,_,_,chosen,_,wrapped,
-    _,_,_,_,_,_,args,_,_,_,same,_⟩ := pass
+      run caller = run (charge .skip uses) ∧
+      d.fields.length = (telescope d.method.ty).1.length ∧
+      ∃ goal mid, g.goal = products s.scope goal ∧
+        CaseReduction (s.signature g).env goal mid (result d.method d.fields) := by
+  obtain ⟨_,_,_,_,row,e,_,_,v,_,_,us,_,_,_,_,_,_,_,_,entry,sym,goal,_,chosen,_,wrapped,
+    _,_,_,_,_,_,args,_,_,_,same,_,_,_,arity,_,compatible⟩ := pass
   have eq := congrArg (strip s.scope.length) (Option.some.inj (chosen.symm.trans d.selected))
   rw [strip_lams,strip_lams,sym] at eq
   have heads := congrArg spine (Option.some.inj eq)
@@ -239,10 +255,10 @@ theorem Attachment.arguments (pass : s.Passed g left out subject method)
     have a := decl _ (List.mem_of_getElem? entry)
     rw [key] at a
     exact Option.some.inj (a.symm.trans (decl _ d.active))
-  rw [sym,Global.symbol] at args
-  dsimp only at args
-  rw [fields,types] at args
-  exact ⟨v,us,wrapped,args,same⟩
+  rw [sym,Global.symbol] at args arity compatible
+  dsimp only at args arity compatible
+  rw [fields,types] at args arity compatible
+  exact ⟨v,us,wrapped,args,same,arity,_,_,goal,compatible⟩
 
 
 end
@@ -252,6 +268,7 @@ end
 structure Link (s : Site) (g : Graph) (out : Raw) (src real raw after : String)
     extends Attachment s g out src real raw after where
   flow : Flow
+  target : g.goal = products s.scope (result method fields)
   core : Application (context s g j) method.ty (result method fields) body fields
   typed : (s.signature g).check method.ty (closeLams fields.length body) = some flow
   paid : run flow [] = some []
@@ -263,7 +280,8 @@ def link (s : Site) (g : Graph) (out : Raw) (src real raw after : String) :
   let ⟨core,replay⟩ ← (application (context s g d.j) d.method.ty
     (result d.method d.fields) d.body d.fields).attach
   let ⟨u,typed⟩ ← ((s.signature g).check d.method.ty d.definition).attach
-  if paid : run u [] = some [] then return ⟨d,u,core,typed,paid,replay⟩
+  if ok : g.goal = products s.scope (result d.method d.fields) ∧ run u [] = some [] then
+    return ⟨d,u,ok.1,core,typed,ok.2,replay⟩
   failure
 
 variable {left : Flow} {subject : Raw} {method : Nat → Form → Declaration → Prop}
@@ -275,7 +293,7 @@ theorem Link.in_scope (pass : s.Passed g left out subject method)
     ∃ u, InScope (s.signature g) s.scope (result d.method d.fields)
       (apps d.definition d.fields) (wrap s.scope u) ∧ run (wrap s.scope u) = run left ∧
       run (Quantitative.flow (context s g d.j).grades d.core.target d.core.proof) = run u := by
-  obtain ⟨caller,uses,eq,terms,same⟩ := d.arguments pass decl
+  obtain ⟨caller,uses,eq,terms,same,_⟩ := d.arguments pass decl
   have lifted : Has {s.signature g with locals := s.scope.reverse ++ (s.signature g).locals} d.definition d.method.ty d.flow :=
     by
       simpa [Site.signature] using weaken_has (.spine d.typed) s.scope.reverse

@@ -401,7 +401,7 @@ Its two possible bodies permute a pair of linear fields. Both type-check
 and use the same record. Exchanging either the defining graph or the
 observed result between the two runs fails the link.
 
-#### Direct predicates at an open constructor
+#### Substitution for direct predicates
 
 [DirectMethod.lean](DirectMethod.lean) keeps the subject and all its
 indices in LF. `Replay.programWith n` admits `n` opaque premises after
@@ -423,22 +423,39 @@ at the original goal. Two different transport premises of the same
 type cannot exchange their definition graphs. Changing their
 declaration order requires a new plan.
 
-`Replay.Program.direct_body` covers an open `_caseDep` at the
-constructor's own telescope. The checked goal determines the whole
-list of lexical variables. Specializing a closed body at those variables
-preserves its open derivation, including the positions of erased
-indices. The theorem derives the equality of the declared product
-and the caller's type, checks the linked application using the
-transferred operands, and gives the observed substitution the same
-LF judgment and linear run. The only body check is at its declaration.
+`Replay.Program.direct_body` covers both `_caseDep` and `_ind`.
+[Simultaneous substitution](MethodSubstitution.lean) uses the operands
+of the actual method call. At each field the earlier arguments
+instantiate its domain. The full list instantiates the body and its
+result type. The proof transports the original comparisons through
+substitution, including beta steps under binders and reductions of
+arithmetic indices. A computed index and a written numeral can agree
+without changing the caller's spelling of an erased operand.
+
+[OperandAction.lean](OperandAction.lean) maps the formal linear slots
+to the footprints of the actual arguments. The caller's successful
+budget bounds their combined use. The substituted term has the
+same resource run on every input. Both the application and the
+substitution have the caller's LF goal, and closing the caller's
+telescope leaves no free variable. Only the declaration body is
+checked. It must be applicative after the lambda prefix, and the
+types of its referenced globals must be closed. The arguments can
+themselves contain open recursive calls.
+
+The [comparison](../tests/bench/method.rs) supplies two distinct
+leaves and the erased index `add 0 0` to a closed case. Replacing
+that index by `0` can preserve LF typing but changes the observed
+substitution. An open induction example passes its two recursive
+hypotheses in reversed order to an earlier method. Both calls
+still retain the original definition. Replacing that definition
+by an opaque declaration fails replay.
 
 The [fixed-tag translation](MethodReplay.lean) cannot represent a
 constructor-headed predicate argument. With an ordinary monomorphic
 Core arrow, two applications of the same variable have one result
 type. A faithful extension needs a codomain whose subject changes
 under term substitution, together with a preservation law for that
-substitution. Closed constructor arguments and direct induction
-hypotheses also remain outside this open-body theorem.
+substitution. This direct result remains an LF judgment.
 
 #### Inspecting the method obligations
 
@@ -6082,7 +6099,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.Subject.Replay.opened](SubjectReplay.lean) | A direct subject-dependent step uses its registered methods and one shared linear context. | [Full and compact openings](CaseMethodCases.lean) |
 | [No.EventText.Subject.Tag.certified](SubjectTagProof.lean) | An ordinary case computes the predicate argument at the actual constructor. The generated product and live method agree after substitution. | [Computed subject tags](../tests/subjects.py) |
 | [No.EventText.Subject.Tag.opened](SelectorReplay.lean) | A computed result tag permits type conversion while the input still fixes the immediate method, fields and recursive calls. | [Equal and distinct tags](../tests/bench/method.rs) |
-| [No.EventText.Subject.Replay.Program.direct_body](DirectMethod.lean) | A direct open case preserves its entire subject, checked declaration slots and linear usage through unfolding and substitution. | [Direct predicates at an open constructor](#direct-predicates-at-an-open-constructor) |
+| [No.EventText.Subject.Replay.method_beta](MethodSubstitution.lean) and [operand_action](OperandAction.lean) | Substituting the actual operands into an applicative LF body preserves its dependent result and the entire run of the charged arguments. | [Substitution for direct predicates](#substitution-for-direct-predicates) |
+| [No.EventText.Subject.Replay.Program.direct_body](DirectMethod.lean) | Direct case and induction bodies preserve the actual subject, declaration slots and linear usage through unfolding and simultaneous substitution. | [Substitution for direct predicates](#substitution-for-direct-predicates) |
 | [No.EventText.Subject.Tag.Program.body](MethodBody.lean) and [Method.Application.reduce](MethodReplay.lean) | A linked definition opens at the selected slot. The open LF and Core applications agree on linear use, and the exact substituted result has a Core certificate with the same verifier behavior. | [Checking a selected method body](#checking-a-selected-method-body) |
 | [No.EventText.Subject.Replay.Site.pass, Replay.Program.passed and Tag.Program.passed](DependentBranch.lean) | The incoming case or induction supplies ordered fields and any recursive hypotheses at their declared grades. The projected and selected applications preserve the open linear run. | [Observed choices](CaseMethodCases.lean) |
 | [No.EventText.Subject.Replay.Program.chosen and Tag.Program.chosen](SubjectChoice.lean) | The original opening gives the selected method its declared product, ordered arguments and caller budget. | [Observed choices](CaseMethodCases.lean) |

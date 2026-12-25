@@ -24,15 +24,15 @@ namespace Replay
 
 -- Check closed arithmetic only at the outer argument positions.
 -- The entire subject is retained when comparing two predicate calls.
-private def key (σ : Eliminators.Signature) (a : Raw) :=
+def typeKey (σ : Eliminators.Signature) (a : Raw) :=
   let (h,xs) := spine (aliases σ.env σ.fuel a)
   apps h (xs.map indexKey)
 
 private theorem key_forward (σ : Eliminators.Signature) (a : Raw) :
-    Forward σ.env a (key σ a) := by
+    Forward σ.env a (typeKey σ a) := by
   refine .trans (aliases_forward σ.env σ.fuel a) ?_
   generalize step : aliases σ.env σ.fuel a = t
-  unfold key
+  unfold typeKey
   rw [step]
   have fwd (h : Raw) (xs : List Raw) :
       Forward σ.env (apps h xs) (apps h (xs.map indexKey)) := by
@@ -82,7 +82,7 @@ theorem plain (env : Prefix) : Rules.Sound {} env := by
   exact .spine hit
 
 private def fit (r : Rules) (σ : Eliminators.Signature) (a : Raw) (out : Raw × Flow) : Option Flow :=
-  if r.normalize (key σ out.1) = r.normalize (key σ a) then some out.2 else none
+  if r.normalize (typeKey σ out.1) = r.normalize (typeKey σ a) then some out.2 else none
 
 private def feed (f : Raw × Flow) (x : Raw) (arg : Raw → Option Flow) : Option (Raw × Flow) := do
   let next ← Signature.push ⟨f.1,[],f.2⟩ x arg
@@ -132,9 +132,9 @@ private theorem Has.meets {r : Rules} (sound : r.Sound σ.env) (src : Has σ t a
     (ok : fit r σ b (a,u) = some v) : Has σ t b v := by
   simp [fit] at ok
   obtain ⟨same,rfl⟩ := ok
-  obtain ⟨_,lhs⟩ := sound.valid (key σ a)
-  obtain ⟨_,⟨_,mid,common⟩,rhs⟩ := sound.valid (key σ b)
-  have prior : Has σ t (key σ a) u := .convert src ⟨_,key_forward σ a,.refl⟩
+  obtain ⟨_,lhs⟩ := sound.valid (typeKey σ a)
+  obtain ⟨_,⟨_,mid,common⟩,rhs⟩ := sound.valid (typeKey σ b)
+  have prior : Has σ t (typeKey σ a) u := .convert src ⟨_,key_forward σ a,.refl⟩
   have now := prior.change lhs
   rw [same] at now
   exact .convert (.convert (.convert now ⟨_,.refl,rhs⟩) ⟨_,common,mid⟩)
@@ -164,9 +164,9 @@ private theorem atom_alias (env : Prefix) (k : Nat) (xs : List Raw) :
 
 private theorem head_key {σ : Eliminators.Signature} (fuel : σ.fuel = 0)
     (k : Nat) (xs : List Raw) :
-    key σ (apps (.atom k) xs) =
+    typeKey σ (apps (.atom k) xs) =
       apps (.atom k) (xs.map (indexKey ∘ aliases σ.env 0)) := by
-  simp only [key,fuel,atom_alias,spine_apps,spine,List.nil_append,List.map_map]
+  simp only [typeKey,fuel,atom_alias,spine_apps,spine,List.nil_append,List.map_map]
 
 private theorem subject_head (env : Prefix) (k : Nat) (xs : List Raw) :
     (spine (indexKey (aliases env 0 (apps (.atom k) xs)))).1 = .atom k := by
@@ -264,12 +264,13 @@ theorem plain_recover : Rules.Recover {} := by
   intro σ a t u neutral hit
   cases t <;> first | contradiction | exact (neutral _ rfl).elim
 
--- Expose the actual open operand once. Any replacement function
--- with that same product receives the same term, grade and flow.
-theorem synth_application {r : Rules} (sound : r.Sound σ.env)
+-- Keep the expected domain of an argument even when its synthesized
+-- type had to be converted. Substitution needs that exact comparison.
+theorem application_read {r : Rules}
     (ok : synth r σ (.app t x) = some (a,u)) :
-    ∃ q dom cod v w, synth r σ t = some (.pi q dom cod,v) ∧ Has σ x dom w ∧
-      Origin r σ x w ∧ a = instantiate [x] 0 cod ∧ u = .seq v (Quantitative.arg q w) ∧
+    ∃ q dom cod v w, synth r σ t = some (.pi q dom cod,v) ∧
+      (test r σ dom x = some w ∨ r.intro σ dom x = some w) ∧
+      a = instantiate [x] 0 cod ∧ u = .seq v (Quantitative.arg q w) ∧
       ∀ h z, synth r σ h = some (.pi q dom cod,z) →
         synth r σ (.app h x) = some (a,.seq z (Quantitative.arg q w)) := by
   rw [synth] at ok
@@ -281,21 +282,40 @@ theorem synth_application {r : Rules} (sound : r.Sound σ.env)
   cases ty <;> simp [feed,Signature.push,guard,Option.bind_eq_some_iff] at rest
   rename_i q dom cod
   obtain ⟨_,⟨w,accepted,rfl⟩,safe,rfl,rfl⟩ := rest
-  have facts : Has σ x dom w ∧ Origin r σ x w := by
-    rw [←serial_parallel [] dom] at accepted
+  refine ⟨_,_,_,_,_,head,?_,rfl,rfl,?_⟩
+  · rw [←serial_parallel [] dom] at accepted
     unfold arg at accepted
     split at accepted
-    · exact ⟨sound.introduced accepted,_,.inr accepted⟩
-    · rename_i out hit
-      obtain ⟨srcTy,_⟩ := out
-      refine ⟨(synthesized sound hit).meets sound accepted,srcTy,.inl ?_⟩
-      simp [fit] at accepted
-      exact accepted.2 ▸ hit
-  refine ⟨_,_,_,_,_,head,facts.1,facts.2,rfl,rfl,?_⟩
+    · exact .inr accepted
+    · next out hit => exact .inl (by rw [test,hit]; exact accepted)
   · intro h z same
     rw [synth,same]
     change feed (.pi q dom cod,z) x arg = _
     simp [feed,Signature.push,guard,accepted,safe,Spine.ty]
+
+-- Expose the actual open operand once. Any replacement function
+-- with that same product receives the same term, grade and flow.
+theorem synth_application {r : Rules} (sound : r.Sound σ.env)
+    (ok : synth r σ (.app t x) = some (a,u)) :
+    ∃ q dom cod v w, synth r σ t = some (.pi q dom cod,v) ∧ Has σ x dom w ∧
+      Origin r σ x w ∧ a = instantiate [x] 0 cod ∧ u = .seq v (Quantitative.arg q w) ∧
+      ∀ h z, synth r σ h = some (.pi q dom cod,z) →
+        synth r σ (.app h x) = some (a,.seq z (Quantitative.arg q w)) := by
+  obtain ⟨q,dom,cod,v,w,head,arg,out,flow,replay⟩ := application_read ok
+  refine ⟨q,dom,cod,v,w,head,?_,?_,out,flow,replay⟩
+  · exact arg.elim (tested sound) sound.introduced
+  · rcases arg with hit|intro
+    · obtain ⟨⟨ty,_⟩,read,same⟩ := Option.bind_eq_some_iff.mp hit
+      simp [fit] at same
+      exact ⟨ty,.inl (same.2 ▸ read)⟩
+    · exact ⟨dom,.inr intro⟩
+
+theorem check_key (ok : check σ a t = some u) :
+    ∃ ty, infer σ t = some (ty,u) ∧ typeKey σ ty = typeKey σ a := by
+  obtain ⟨⟨ty,v⟩,hit,same⟩ := Option.bind_eq_some_iff.mp ok
+  simp [fit] at same
+  obtain ⟨eq,rfl⟩ := same
+  exact ⟨ty,hit,eq⟩
 
 theorem test_result {r : Rules} (ok : test r σ a t = some u) :
     ∃ ty, synth r σ t = some (ty,u) ∧
@@ -313,17 +333,20 @@ def wrap (bs : Telescope) (u : Flow) :=
 
 def slots (bs : Telescope) := (bs.map Prod.fst).count Grade.one
 
-theorem enteredWith {r : Rules} (sound : r.Sound σ.env) {bs : Telescope} {p y out : Raw}
-    (ok : Signature.under (act r) σ (products bs (.app p y)) (closeLams bs.length t) =
+theorem enteredAt {r : Rules} (sound : r.Sound σ.env) {bs : Telescope} {goal out : Raw}
+    (endAt : (∀ b, t ≠ .lam b) ∨ ∀ q a b, goal ≠ .pi q a b)
+    (ok : Signature.under (act r) σ (products bs goal) (closeLams bs.length t) =
       some (out,u)) :
-    out = closeLams bs.length t ∧ Has σ out (products bs (.app p y)) u ∧
+    out = closeLams bs.length t ∧ Has σ out (products bs goal) u ∧
       ∃ v, u = wrap bs v ∧
-        test r {σ with locals := bs.reverse ++ σ.locals} (.app p y) t = some v := by
+        test r {σ with locals := bs.reverse ++ σ.locals} goal t = some v := by
   induction bs generalizing σ out u with
   | nil =>
     have plain : ∀ b, t ≠ .lam b := by
       rintro b rfl
-      simp [products,closeLams,Signature.under] at ok
+      rcases endAt with stuck|stop
+      · exact stuck b rfl
+      · cases goal <;> first | exact stop _ _ _ rfl | simp [products,closeLams,Signature.under] at ok
     rw [List.length_nil,closeLams,Signature.under.eq_3 _ _ _ _ plain] at ok
     obtain ⟨flow,read,eq⟩ := Option.bind_eq_some_iff.mp ok
     obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj eq)
@@ -331,12 +354,20 @@ theorem enteredWith {r : Rules} (sound : r.Sound σ.env) {bs : Telescope} {p y o
   | cons b bs ih =>
     obtain ⟨q,a⟩ := b
     simp only [List.length_cons,closeLams] at ok
-    change Signature.under (act r) σ (.pi q a (products bs (.app p y))) _ = _ at ok
+    change Signature.under (act r) σ (.pi q a (products bs goal)) _ = _ at ok
     rw [Signature.under] at ok
     obtain ⟨⟨_,_⟩,read,eq⟩ := Option.bind_eq_some_iff.mp ok
     obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj eq)
     obtain ⟨rfl,whole,v,rfl,inner⟩ := ih (σ:={σ with locals := (q,a)::σ.locals}) sound read
     exact ⟨rfl,.lam whole,v,rfl,by simpa using inner⟩
+
+theorem enteredWith {r : Rules} (sound : r.Sound σ.env) {bs : Telescope} {p y out : Raw}
+    (ok : Signature.under (act r) σ (products bs (.app p y)) (closeLams bs.length t) =
+      some (out,u)) :
+    out = closeLams bs.length t ∧ Has σ out (products bs (.app p y)) u ∧
+      ∃ v, u = wrap bs v ∧
+        test r {σ with locals := bs.reverse ++ σ.locals} (.app p y) t = some v :=
+  enteredAt sound (.inr (by simp)) ok
 
 theorem unbind {bs : Telescope} {r s : Usage.Env} (ok : run (wrap bs u) r = some s) :
     run u (List.replicate (slots bs) true ++ r) =

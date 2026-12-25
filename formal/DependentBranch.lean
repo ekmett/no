@@ -317,9 +317,11 @@ def Site.Passed (s : Site) (g : Graph) (left : Flow) (out subject : Raw) (method
     (∀ tail, run (charge .skip sent) (List.replicate (slots s.scope) true ++ tail) =
       some (List.replicate (slots s.scope) false ++ tail)) ∧
     InScope sig s.scope goal (apps fn args) (wrap s.scope (charge head sent)) ∧
-    InScope sig s.scope goal (apps row.symbol.head args) (wrap s.scope (charge .skip sent))
+    InScope sig s.scope goal (apps row.symbol.head args) (wrap s.scope (charge .skip sent)) ∧
+    args.length = (telescope row.symbol.ty).1.length ∧
+    ∃ mid, CaseReduction sig.env goal mid (instantiate args.reverse 0 (telescope row.symbol.ty).2)
 
-private theorem to_goal {σ : Eliminators.Signature} {a t u exact goal}
+theorem to_goal {σ : Eliminators.Signature} {a t u exact goal}
     (ok : Has σ t a u) (join : CaseReduction σ.env goal exact a) : Has σ t goal u := by
   obtain ⟨⟨_,left,right⟩,step⟩ := join
   exact .convert (.convert ok ⟨_,.refl,step⟩) ⟨_,right,left⟩
@@ -396,7 +398,7 @@ theorem Site.pass {subject motive is j name f xs row e fn a b projection ty}
   refine ⟨j,name,f,xs,row,e,fn,_,v,result,us,vs,h,motive,is,slot,count,ctor,member,fromGraph,located,
     address,target,current,choose,before,wrapped,body,tested sound body,
     by rw [ctor]; exact subjectTyped,fields,routed,?_,args,args.grades_at supplied.arity,
-    ?_,transfer,sent,fun tail => by rw [←sent]; exact unbind (paid tail),?_,?_⟩
+    ?_,transfer,sent,fun tail => by rw [←sent]; exact unbind (paid tail),?_,?_,supplied.arity,_,join⟩
   · intro layer
     obtain ⟨calls,shape,_⟩ := routed
     rw [layer] at shape

@@ -159,7 +159,7 @@ theorem shift_lookup (gs : List Grade) (q : Grade) (i : Nat) :
       · rw [shift_single]; exact .read
       · rw [(extend .one).empty]; exact .skip
 
-private theorem unshift_lookup {gs i x q} (u : Uses (lookup (q::gs) (i+1)) x) :
+theorem unshift_lookup {gs i x q} (u : Uses (lookup (q::gs) (i+1)) x) :
     ∃ y, Uses (lookup gs i) y ∧ x = (extend q).map y := by
   cases q with
   | zero | many =>

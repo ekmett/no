@@ -663,8 +663,9 @@ def DefinitionAt (h : SubjectHeader) (extra : List Global) (g : Graph)
     typeBefore h extra opaqueRows a = some (g.goal,g.binders) ∧
     typeBefore h extra opaqueRows b = some (g.term,g.termBinders)
 
-def methodBody (h : SubjectHeader) (extra : List Global) (g : Graph)
-    (method : Global) (dag : String) : Option {t // DefinitionAt h extra g method dag t} := do
+def withDefinition (h : SubjectHeader) (extra : List Global)
+    (method : Global) (dag : String) :
+    Option {out : Graph × Raw // DefinitionAt h extra out.1 method dag out.2} := do
   let ⟨(rows,footer),input⟩ ← (split dag).attach
   let ["bind",who,goal,term] := footer | failure
   guard (rows.length ≤ 16384)
@@ -681,17 +682,26 @@ def methodBody (h : SubjectHeader) (extra : List Global) (g : Graph)
   let order := state.order.modify i fun v => {v with children := v.children ++ [j+1]}
   guard (postorder order [a+1,b+1])
   let ⟨(body,tags),atBody⟩ ← (state.inspect j).attach
-  if ok : who = g.name ∧ name = method.name ∧
-      row = String.intercalate " " ["def",name,ty,node] ∧ j < i ∧ tags = [] ∧
-      state.inspect a = some (g.goal,g.binders) ∧
-      state.inspect b = some (g.term,g.termBinders) then
+  let ⟨(target,binders),actualGoal⟩ ← (state.inspect a).attach
+  let ⟨(expr,termBinders),actualTerm⟩ ← (state.inspect b).attach
+  let g : Graph := ⟨who,target,binders,expr,termBinders,state.decls.reverse⟩
+  if ok : name = method.name ∧
+      row = String.intercalate " " ["def",name,ty,node] ∧ j < i ∧ tags = [] then
     have decode : ∀ k, typeBefore h extra opaqueRows k = state.inspect k := by
       intro k
       simp only [typeBefore,chosen,scanned,Option.bind_eq_bind,Option.bind_some]
-    return ⟨body,by
-      obtain ⟨rfl,rfl,rfl,before,rfl,checked,call⟩ := ok
+    return ⟨(g,body),by
+      obtain ⟨rfl,rfl,before,rfl⟩ := ok
       exact ⟨rows,goal,term,i,ty,node,j,a,b,input,present,index,before,atGoal,atTerm,
-        (decode j).trans atBody,(decode a).trans checked,(decode b).trans call⟩⟩
+        (decode j).trans atBody,(decode a).trans actualGoal,(decode b).trans actualTerm⟩⟩
+  failure
+
+def methodBody (h : SubjectHeader) (extra : List Global) (g : Graph)
+    (method : Global) (dag : String) : Option {t // DefinitionAt h extra g method dag t} := do
+  let ⟨(actual,body),site⟩ ← withDefinition h extra method dag
+  if ok : actual.name = g.name ∧ actual.goal = g.goal ∧ actual.binders = g.binders ∧
+      actual.term = g.term ∧ actual.termBinders = g.termBinders then
+    return ⟨body,by simpa only [DefinitionAt,ok.1,ok.2.1,ok.2.2.1,ok.2.2.2.1,ok.2.2.2.2] using site⟩
   failure
 
 theorem checked {h extra dag g} (hit : read h extra dag = some g) :

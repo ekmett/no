@@ -184,6 +184,8 @@ roots = [
   "DependentBranch",
   "MethodReplay",
   "MethodBody",
+  "OperandAction",
+  "MethodSubstitution",
   "DirectMethod",
   "CaseTrack",
   "CaseProjectedHead",

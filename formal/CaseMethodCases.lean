@@ -550,6 +550,29 @@ private def directBodies (src dag current : String) : Reader Unit := do
   guard (next.step.opens (Compare.render next.step.plan) packed)
   guard (!next.step.opens tape packed)
 
+
+-- The wrong result has the same LF type, budget and earlier-global
+-- layout. The observed expression must be the exact specialization.
+private def directApplication (src dag current : String) : Reader Unit := do
+  let mode ← match ← takeBlock with
+    | "caseDep" => pure Eliminators.Rule.dependent
+    | "ind" => pure Eliminators.Rule.induction
+    | _ => failure
+  let some p := Replay.programWith 2 src dag current mode | failure
+  let some words := witness p.step.flow | failure
+  let some full := Record.prepare p.step.plan words.words | failure
+  let tape := Compare.render p.step.plan
+  let packed := Boundary.render (Boundary.pack p.step.plan full)
+  let real ← takeBlock
+  let raw ← graph
+  let actual ← graph
+  let wrong ← graph
+  let altered ← graph
+  guard (p.opensDirect tape packed real raw actual)
+  guard (p.opensDirect tape (Compare.words words.words ++ "\n") real raw actual)
+  guard (!p.opensDirect tape packed real raw wrong)
+  guard (!p.opensDirect tape packed real raw altered)
+
 end
 
 private def comparison : Reader Nat := do
@@ -557,6 +580,10 @@ private def comparison : Reader Nat := do
   let some n := count.toNat? | failure
   let src ← takeBlock
   let dag ← graph
+  if kind == "direct-apply" then
+    guard (n = 2)
+    directApplication src dag (← graph)
+    return n
   if kind == "direct-body" then
     guard (n = 4)
     directBodies src dag (← graph)

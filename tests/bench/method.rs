@@ -2179,6 +2179,100 @@ fn direct_definition(input: &mut Batch) -> Result<(), String> {
     Ok(())
 }
 
+// Specialize the same dependent transport to a closed tree and to
+// two open recursive calls. Only the erased index is arithmetic.
+fn direct_applications(input: &mut Batch) -> Result<(), String> {
+    let modules = Modules::default();
+    let header = "%data tree : nat -> type where
+         yes : tree 0. no : tree 0.
+         left : pi (0 i : nat) (1 x y : tree i). tree (add i 1).
+         right : pi (0 i : nat) (1 x y : tree i). tree (add i 1).
+       %end.
+       p : pi (0 i : nat) (0 t : tree i). type.";
+    let change = "pi (0 i : nat) (0 x y : tree i).
+       p (add i 1) (left i y x) -o p (add i 1) (right i x y)";
+    let methods = "<a,<b,<first,second>>>";
+    let ind = |x: &str| format!("(tree_ind (j t => p j t) {{i}} {x} {methods})");
+    let recursive = format!(
+        "i x y => turn i x y (first i y x {} {})",
+        ind("y"),
+        ind("x")
+    );
+    for (rule, fields, body, goal, args, expected) in [
+        (
+            "caseDep",
+            "(1 x y : tree i).",
+            "i x y => turn i x y (first i y x)",
+            "p 1 (right (add 0 0) yes no)",
+            "tree_caseDep (j t => p j t) {1} (right (add 0 0) yes no)",
+            "turn (add 0 0) yes no (first (add 0 0) no yes)",
+        ),
+        (
+            "ind",
+            "(0 x y : tree i). p i x -o p i y -o",
+            "i x y hx hy => turn i x y (first i y x hy hx)",
+            "pi (0 i : nat) (1 x y : tree i). p (add i 1) (right i x y)",
+            "i x y => tree_ind (j t => p j t) {add i 1} (right i x y)",
+            recursive.as_str(),
+        ),
+    ] {
+        let prefix = format!(
+            "{header} turn : {change}. other : {change}.
+            a : p 0 yes. b : p 0 no.
+            first : pi (0 i : nat) {fields} p (add i 1) (left i x y).
+            second : pi (0 i : nat) {fields} p (add i 1) (right i x y)"
+        );
+        let call = format!("use = {args} {methods}.");
+        let source = format!("{prefix}. %synth use : {goal}.");
+        let mut shadow = modules.statement(&source, BUDGET)?;
+        let dag = shadow.compile_proof(&call)?;
+        let mut k = Kernel::new(BUDGET);
+        Parser::new(&format!("{prefix}."))?.run(&mut k, false)?;
+        let (ty, t) = judgment(&mut k, &dag)?;
+        let trace = trace_step(&mut k, t, Stage::Demand)?;
+        let method = graph(&mut k, ty, trace.step.method)?;
+        assert_eq!(shadow.replay(&method)?, 1);
+
+        let signature = format!("{prefix} = {body}.");
+        let real = format!("{signature} %synth use : {goal}.");
+        let mut claim = modules.statement(&real, BUDGET)?;
+        let raw = claim.compile_proof(&call)?;
+        let result = claim.compile_proof(&format!("use = {expected}."))?;
+        let wrong =
+            claim.compile_proof(&format!("use = {}.", expected.replace("turn", "other")))?;
+        for proof in [&raw, &result, &wrong] {
+            assert_eq!(claim.replay(proof)?, 1);
+        }
+        let mut actual = Kernel::new(BUDGET);
+        Parser::new(&signature)?.run(&mut actual, false)?;
+        let (ty, term) = judgment(&mut actual, &raw)?;
+        let step = trace_step(&mut actual, term, Stage::Demand)?;
+        assert_eq!(graph(&mut actual, ty, step.head)?, result);
+        let altered = if rule == "caseDep" {
+            // The same natural index by computation, with a different
+            // erased operand. The actual substitution retains its syntax.
+            let changed = claim.compile_proof("use = turn 0 yes no (first 0 no yes).")?;
+            assert_eq!(claim.replay(&changed)?, 1);
+            changed
+        } else {
+            // The recursive calls still refer to the definition. A
+            // graph from the opaque header omits its required body edge.
+            let opaque = shadow.compile_proof(&format!("use = {expected}."))?;
+            assert_eq!(shadow.replay(&opaque)?, 1);
+            assert!(claim.replay(&opaque).is_err());
+            opaque
+        };
+        assert_ne!(altered, result);
+        input.push("direct-apply", 2, &source, &dag, &method);
+        writeln!(
+            input.data,
+            "{rule}\n\n{real}\n\n{raw}\n{result}\n{wrong}\n{altered}"
+        )
+        .unwrap();
+    }
+    Ok(())
+}
+
 fn named_step(
     input: &mut Batch,
     rule: &str,
@@ -3026,6 +3120,7 @@ fn case_steps() -> Result<(), String> {
     named_cases(&mut input)?;
     named_definition(&mut input)?;
     direct_definition(&mut input)?;
+    direct_applications(&mut input)?;
     natural_handlers(&mut input)?;
     prefix_handlers(&mut input)?;
     object_handlers(&mut input)?;
