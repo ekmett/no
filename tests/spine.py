@@ -635,6 +635,38 @@ with tempfile.TemporaryDirectory() as tmp:
                                        f"k (i j l => p i {f}) a {args} x y {inputs} z")))
     assert len(records) == 8
 
+    def check_payload_choices():
+        # Two distinct motive instances can spend exactly the same inputs.
+        # Their erased arguments restore the original payload, even when
+        # the corresponding physical input is used by a sibling instead.
+        signature = ("tag : nat -> type. p : nat -> type. q : nat -> type. "
+                     "o : type. r : nat -> type. "
+                     "up : pi (0 n : nat). p n. uq : pi (0 n : nat). q n. "
+                     "sink : pi (0 f : nat -> nat -> nat -> nat -> nat -> type) (0 i j k l m : nat). "
+                     "tag i -o tag j -o tag k -o tag l -o tag m -o f i j k l m -o o. "
+                     "join : pi (0 n : nat). o -o p n -o q n -o r n. "
+                     "%synth use : pi (0 a b c d e : nat). "
+                     "tag a -o tag b -o tag c -o tag d -o tag e -o p a -o q a -o r a.")
+        plan_for(signature)
+        prefix = "a b c d e x y z w t u v => join a "
+        hidden = "sink (i j k l m => {} m) e d c b a t w z y x "
+        first = hidden.format("p") + "(up a)"
+        second = hidden.format("q") + "(uq a)"
+        choices = [f"({first}) u v", f"({second}) u v",
+                   f"({hidden.format('p')}u) (up a) v", f"({hidden.format('q')}v) u (uq a)"]
+        assert len({tuple(boundary(prefix + body)) for body in choices}) == 4
+        compile_term(prefix + choices[0].replace("p m", "p a"))
+        run(lean, "--spine-values", dag, source, reject=True)
+
+        # An additive sibling can independently choose both the instance
+        # and the erased order while sharing the original marker addresses.
+        plan_for(signature.replace("o -o p n", "(o & o) -o p n"))
+        second = "sink (i j k l m => q i) a b c d e x y z w t (uq a)"
+        assert len({tuple(boundary(prefix + f"<{x}, {y}> u v"))
+                    for x, y in product([first, second], repeat=2)}) == 4
+
+    check_payload_choices()
+
     # An ordinary declaration may solve the same goal. All three
     # forms coexist under one choice of head and its own subchoices.
     symmetric_head = ("tag : nat -> type. o : type. p : nat -> nat -> type. "

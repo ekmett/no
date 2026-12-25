@@ -87,7 +87,7 @@ theorem admissible_iff {o : Orbit} {xs : List Nat}
     exact ⟨order,(Markers.profile_iff nd order).mp same⟩
 
 abbrev Legal (s : Scope) (goal : Ty) (o : Orbit) (ds : List Port) :=
-  o.indices.Nodup ∧ o.indices ≠ [] ∧ (∀ i ∈ o.indices, i < s.indices) ∧
+  o.indices.Nodup ∧ (∀ i ∈ o.indices, i < s.indices) ∧
   (∀ j ∈ List.range o.indices.length, j ∈ o.refs.map Prod.snd) ∧
   (∀ r ∈ o.refs, r.2 < o.indices.length) ∧
   Ready s goal ∧ Ready s o.payload ∧ Ready s (o.signature goal) ∧
@@ -106,7 +106,7 @@ theorem rankable_iff {s : Scope} {goal o ds} (legal : Legal s goal o ds)
     supply.Perm ((Markers.project o.refs xs).map Markers.render ++ rest) ↔
       (OrderCode.rank o.profile o.indices xs).isSome ∧
       (Markers.split (o.refs.map Prod.fst) supply).2.Perm rest := by
-  obtain ⟨nd,_,_,covered,bounds,_⟩ := legal
+  obtain ⟨nd,_,covered,bounds,_⟩ := legal
   have valid : ∀ r ∈ Markers.project o.refs xs, r.1 ∈ o.refs.map Prod.fst :=
     fun _ h => (Markers.projected h).1
   have size : (Markers.project o.refs xs).length =
@@ -125,7 +125,7 @@ def active (goal : Ty) (o : Orbit) (ds : List Port) (xs : List Nat) : Heads :=
 theorem accepted_order {s : Scope} {goal o ds xs} (legal : Legal s goal o ds)
     (valid : Admissible o xs) :
     accepted s goal (active goal o ds xs) ∧ positions (steps o goal xs) = xs := by
-  obtain ⟨nd,_,bounds,covered,_,ready,value,head,arity,ordinary,decl,run,reorder⟩ := legal
+  obtain ⟨nd,bounds,covered,_,ready,value,head,arity,ordinary,decl,run,reorder⟩ := legal
   have order := valid.1
   have bound : ∀ i ∈ xs, i < s.indices := fun i hit => bounds i (order.mem_iff.mpr hit)
   unfold Orbit.signature at head decl
@@ -154,11 +154,26 @@ theorem accepted_order {s : Scope} {goal o ds xs} (legal : Legal s goal o ds)
       lvl,ds',check,typ,decl,run,ordinary,b]
   · exact path.trans (by rw [empty,List.append_nil])
 
--- Other declarations keep all their specialization marks. A symbolic
--- declaration dispatches on its own id, and uses the erased index list
--- for the inverse within that branch. A bare natural has no such list.
-private def project (ids : List Nat) (k : Nat × List Mark) :=
-  if ids.contains k.1 && !(indices k.2).isEmpty then (k.1,[]) else k
+-- Distinct observed payloads may spend the very same physical
+-- addresses. Instantiate the leading motive at its erased arguments
+-- to identify its branch, then let that branch recover the order.
+-- Ordinary applications retain every original specialization mark.
+abbrev BranchKey := (Nat × List Mark) ⊕ (Nat × Ty)
+
+private def project (ids : List Nat) (k : Nat × List Mark) : BranchKey :=
+  if ids.contains k.1 then
+    match k.2.getLast? with
+    | some (.motiveArg _ p) => .inr (k.1,instMany p ((indices k.2).map Ix.var))
+    | _ => .inl k
+  else .inl k
+
+theorem payload_key {s : Scope} {goal ds xs} {o : Orbit} {ids : List Nat}
+    (member : o.id ∈ ids) (legal : Legal s goal o ds) (order : Admissible o xs) :
+    project ids (tag o.id (steps o goal xs)) = .inr (o.id,o.payload) := by
+  have first : (tag o.id (steps o goal xs)).2.getLast? =
+      some (.motiveArg xs.length (abstractMotive xs o.payload)) :=
+    leading_motive _ _ _ _ _
+  simp [project,member,first,indices_tag,(accepted_order legal order).2,inst_abstractMotive]
 
 def branch (ids : List Nat) (e : Proof) := project ids (stamp e)
 
@@ -206,7 +221,7 @@ def route {s : Scope} {goal ds} {o : Orbit} {ids : List Nat}
   have exactRead : ∀ {js es}, Permutation.Matches s.supply args.demand js → js.Nodup →
       ChoiceTape.Within (radix ++ (1::args.bases)) es →
       (Result s goal (fill js es) ⟨Permutation.powerSum js,js.length⟩ ∧
-        read (fill js es) = some (js,es)) ∧ branch ids (fill js es) ∈ [(o.id,[])] := by
+        read (fill js es) = some (js,es)) ∧ branch ids (fill js es) ∈ [.inr (o.id,o.payload)] := by
     intro js es reads nd choices
     obtain ⟨cs,other,rfl,picks,more⟩ := ChoiceTape.Within.append_iff.mp choices
     let ys := selected cs
@@ -219,11 +234,6 @@ def route {s : Scope} {goal ds} {o : Orbit} {ids : List Nat}
       rw [root,indices_tag]
       exact (accepted_order legal ys.property).2
     have decode : OrderCode.rank o.profile o.indices ys.val = some cs := chosen legal.1 picks
-    have nonempty : ys.val ≠ [] := by
-      have len := ys.property.1.length_eq
-      intro empty
-      apply legal.2.1
-      exact List.length_eq_zero_iff.mp (by simp [len,empty])
     simp only [fill,← picks.length_eq,List.take_left,List.drop_left]
     change (Result s goal (r.fill js other) _ ∧ read (r.fill js other) = _) ∧
       branch ids (r.fill js other) ∈ _
@@ -231,10 +241,10 @@ def route {s : Scope} {goal ds} {o : Orbit} {ids : List Nat}
     refine ⟨⟨valid,?_⟩,?_⟩
     · have restore : (instanceAt cs).positions (r.fill js other) = some (js,other) := back
       simp [read,exactOrder,decode,restore]
-    · rw [branch,project,exactOrder,root,tag_id]
-      simp [member,nonempty]
+    · rw [branch,root,payload_key member legal ys.property]
+      exact List.mem_cons_self
   ⟨⟨args.demand,radix ++ (1::args.bases),fill,read,
-    fun h nd c => (exactRead h nd c).1⟩,[(o.id,[])],fun h nd c => (exactRead h nd c).2⟩
+    fun h nd c => (exactRead h nd c).1⟩,[.inr (o.id,o.payload)],fun h nd c => (exactRead h nd c).2⟩
 
 -- Every order remains available, and its children have precisely
 -- their previous captures. No agreement between order digits and
@@ -260,6 +270,7 @@ theorem captures_iff {s : Scope} {goal ds} {o : Orbit} {ids : List Nat}
 #print axioms admissible_iff
 #print axioms rankable_iff
 #print axioms accepted_order
+#print axioms payload_key
 #print axioms route
 #print axioms captures_iff
 end Symbolic

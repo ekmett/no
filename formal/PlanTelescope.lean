@@ -102,6 +102,29 @@ def tag (id : Nat) (ts : List Step) := (id, marks ts [])
 
 @[simp] theorem tag_id (id : Nat) (ts : List Step) : (tag id ts).1 = id := rfl
 
+-- Every recorded later argument extends the list at its front.
+-- The first motive therefore remains visible at the opposite end.
+private theorem marks_append (ts : List Step) (xs ys : List Mark) :
+    marks ts (xs ++ ys) = marks ts xs ++ ys := by
+  induction ts generalizing xs with
+  | nil => rfl
+  | cons t ts ih =>
+    cases t with
+    | atNat q b x l =>
+      simp only [marks,record]
+      split
+      · exact ih xs
+      · exact ih (.atNat q x::xs)
+    | typeArg _ a => exact ih (.typeArg a::xs)
+    | motiveArg k _ p => exact ih (.motiveArg k p::xs)
+    | input _ => exact ih xs
+
+theorem leading_motive (i k : Nat) (b p : Ty) (ts : List Step) :
+    (tag i (.motiveArg k b p :: ts)).2.getLast? = some (.motiveArg k p) := by
+  change (marks ts ([] ++ [.motiveArg k p])).getLast? = _
+  rw [marks_append]
+  simp
+
 -- Erased variable applications are recorded in reverse, just like
 -- other fixed marks. Recover this coordinate before decoding any
 -- ordinary inputs; their address permutation is independent.
@@ -211,6 +234,7 @@ theorem apply_stamp {goal : Ty} {ts : List Step} {args : List Arg} {id : Nat}
     stamp (applyArgs goal ts args (.localVar id)) = tag id ts :=
   apply_marks _ ok
 
+#print axioms leading_motive
 #print axioms indices_tag
 #print axioms peel_apply
 #print axioms apply_stamp

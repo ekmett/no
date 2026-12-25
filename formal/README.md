@@ -1339,8 +1339,11 @@ digits even at sparse lexical positions.
 and erased naturals to the selected marker sequence and the original
 payload. [`Symbolic.accepted_order` and `captures_iff`](PlanOrbit.lean)
 establish the checked head and both directions of the capture law.
-Planning charges one representative. Each opening reconstructs only
-its selected order.
+Planning charges one representative per distinct residual type.
+[`Symbolic.payload_key`](PlanOrbit.lean) recovers that type by
+applying the leading motive to its stamped arguments. Two branches
+with identical marker reads and different payloads stay distinct.
+Each opening reconstructs only its selected order.
 
 [PlanAbstract.lean](PlanAbstract.lean) abstracts the ordered index
 variables of an exposed subject simultaneously. For distinct variables,

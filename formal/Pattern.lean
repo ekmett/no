@@ -1118,9 +1118,9 @@ private def seed (k : Nat) (refs offered : List (Nat × Nat)) : Option (List Nat
   (List.range k).mapM fun j => assigned.lookup j
 
 -- Recognize only a complete collection of marker positions. All
--- attached families must be rigid and the residual labels determine
--- one payload type. Extra inputs or producers retain general search.
-private def recognize (src : Sources) (goal : Ty) (d : Declaration) : Option Orbit := do
+-- attached families must be rigid. Each distinct residual type
+-- supplies a candidate payload, in order of its first occurrence.
+private def recognize (src : Sources) (goal : Ty) (d : Declaration) : Option (List Orbit) := do
   guard d.ordinary
   let .allMotive k b := d.type | failure
   guard (1 < k)
@@ -1129,33 +1129,35 @@ private def recognize (src : Sources) (goal : Ty) (d : Declaration) : Option Orb
   guard (keys.all (rigidFamily src))
   guard (b = Tower.body refs k goal)
   let (offered,others) := Markers.split keys src.supply
-  let [p] := others.eraseDups | failure
   let xs ← seed k refs offered
-  return ⟨d.id,refs,xs,p⟩
+  return others.eraseDups.map fun p => ⟨d.id,refs,xs,p⟩
 
--- Check and charge one representative with the usual bounded
--- specializations. Each other order has the same marker domains up
--- to exchange, and a motive obtained by renaming the same payload.
+-- Check and charge one representative for each candidate payload.
+-- The other orders permute the same marker domains and rename the
+-- same payload. Keep every distinct source specialization.
 private def symbolic (src : Sources) (goal : Ty) (d : Declaration) (t : Template)
-    (exposed : List Nat → List Ty → Bool) : Work (Option Heads) := do
-  let some o := recognize src goal d | return none
-  let k := o.indices.length
-  unless t.rigid.motives == 1 && t.rigid.indices == k && t.rigid.sites.length == k+o.refs.length+2 do
-    return none
-  let ds := o.ports o.indices
-  unless exposed [] (Port.demand ds) do return none
-  spend (src.supply.length + (dimensions o.payload).1)
-  let s := {t.rigid.empty with indices := (o.indices.reverse.map (fun i => some (Ix.var i))).toArray}
-  let some (actual,steps) ← OptionT.lift
-      (replay d.type t.rigid.sites s #[some (abstractMotive o.indices o.payload)]).run | return none
-  unless actual == goal && Telescope.inputs steps == ds && (Telescope.levels steps).isEmpty do
-    return none
-  return some ⟨[],ds,[⟨d.id,steps⟩],{},some o⟩
+    (exposed : List Nat → List Ty → Bool) : Work (Option (List Heads)) := do
+  let some os := recognize src goal d | return none
+  let mut out := []
+  for o in os do
+    let k := o.indices.length
+    unless t.rigid.motives == 1 && t.rigid.indices == k && t.rigid.sites.length == k+o.refs.length+2 do
+      return none
+    let ds := o.ports o.indices
+    unless exposed [] (Port.demand ds) do return none
+    spend (src.supply.length + (dimensions o.payload).1)
+    let s := {t.rigid.empty with indices := (o.indices.reverse.map (fun i => some (Ix.var i))).toArray}
+    let some (actual,steps) ← OptionT.lift
+        (replay d.type t.rigid.sites s #[some (abstractMotive o.indices o.payload)]).run | return none
+    unless actual == goal && Telescope.inputs steps == ds && (Telescope.levels steps).isEmpty do
+      return none
+    out := ⟨[],ds,[⟨d.id,steps⟩],{},some o⟩ :: out
+  return some out.reverse
 
 private def higher (src : Sources) (globals : List Declaration) (t : Template)
     (goal : Ty) (d : Declaration) (exposed : List Nat → List Ty → Bool)
     (found : List Heads) : Work (List Heads) := do
-  if let some h ← symbolic src goal d t exposed then return h :: found
+  if let some hs ← symbolic src goal d t exposed then return hs ++ found
   if let some fixed := t.result then
     unless (matchTy {} fixed goal t.rigid.empty).isSome do return found
   let mut out := ([],found)

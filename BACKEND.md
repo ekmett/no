@@ -726,9 +726,18 @@ This rule recognizes a leading family binder, erased indices, an
 ordered list of markers and a family applied to the indices before
 a fixed result. Every index must occur in the markers. Each marker
 family must be rigid and unary, and its complete local inventory
-must match the references. The remaining labels must determine one
-payload type. Other shapes keep the general matching rules and
-their usual limits.
+must match the references. Each distinct remaining input type
+offers one payload. The planner checks a representative for each.
+Other shapes keep the general matching rules and their usual limits.
+
+Two payloads can consume exactly the same markers. For example, a
+closed proof of `p n` can fill the last operand while a sibling uses
+the local `p n`. A closed proof of `q n` can do the same for `q n`.
+The head and linear addresses alone do not distinguish these proofs.
+Readback applies the recorded motive to its own ordered arguments
+to recover the payload type. The chosen branch then checks the exact
+motive body, including the distinction between a bound variable and
+an ambient copy.
 
 #### Inferring a dependent case motive
 
