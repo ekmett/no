@@ -10,6 +10,7 @@ mod census;
 mod checked;
 #[path = "checkpoint.rs"]
 mod checkpoint;
+mod completion;
 mod coordinates;
 mod cover;
 #[path = "db.rs"]
@@ -126,6 +127,7 @@ enum Step {
     Exhausted,
     Fail,
     Cover(Vec<(Id, usize)>),
+    Complete(Word, Vec<Id>),
     Enumerate(Id, Candidates, Option<(Id, Vec<Id>)>),
     Error(String),
 }
@@ -140,6 +142,21 @@ enum Value<'a> {
     Number(Word),
     List(Vec<Id>, Option<Id>),
     Call(&'a str, &'a [Id]),
+}
+
+// The local renderer can run out of depth before LF replay starts.
+// A speculative candidate may decline that cutoff only.
+enum ReadbackError {
+    TooDeep(&'static str),
+    Invalid(&'static str),
+}
+
+impl From<ReadbackError> for String {
+    fn from(error: ReadbackError) -> Self {
+        match error {
+            ReadbackError::TooDeep(msg) | ReadbackError::Invalid(msg) => msg.into(),
+        }
+    }
 }
 
 enum DisplayError {
@@ -1105,7 +1122,7 @@ impl State {
         p: &mut Pool,
         depth: usize,
         prog: &Program,
-    ) -> Result<String, String> {
+    ) -> Result<String, ReadbackError> {
         self.lf_value(id, p, depth, prog, false)
     }
 
@@ -1116,17 +1133,17 @@ impl State {
         depth: usize,
         prog: &Program,
         integer: bool,
-    ) -> Result<String, String> {
+    ) -> Result<String, ReadbackError> {
         let id = self.presentation(id);
         if depth > 128 {
-            return Err("certificate too deep".to_string());
+            return Err(ReadbackError::TooDeep("certificate too deep"));
         }
         if let Some(n) = self.num(id, p) {
             return Ok(Self::numeral(p, n, integer));
         }
         if self.reconstruct && matches!(self.heap[self.get(id)], Term::Nil(_) | Term::Cons(..)) {
             let Some((items, tail)) = self.brackets(id) else {
-                return Err("certificate expects a closed list".to_string());
+                return Err(ReadbackError::Invalid("certificate expects a closed list"));
             };
             let mut parts = Vec::new();
             for item in items {
@@ -1140,10 +1157,14 @@ impl State {
             return Ok(format!("[{text}]"));
         }
         let Term::Call(f, args) = &self.heap[self.get(id)] else {
-            return Err("certificate expects a ground LF application".to_string());
+            return Err(ReadbackError::Invalid(
+                "certificate expects a ground LF application",
+            ));
         };
         if matches!(self.head_index(self.get(id)), Some(HeadIndex::Private)) {
-            return Err("opaque index outside the source scope".into());
+            return Err(ReadbackError::Invalid(
+                "opaque index outside the source scope",
+            ));
         }
         if integer && prog.returns_nat(f, args.len()) {
             let item = self.lf_term(id, p, depth + 1, prog)?;
@@ -1155,7 +1176,7 @@ impl State {
                 && x.bytes()
                     .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == 39)
         }) {
-            return Err("invalid LF constructor".to_string());
+            return Err(ReadbackError::Invalid("invalid LF constructor"));
         }
         if args.is_empty() {
             return Ok(name.to_owned());
@@ -1202,9 +1223,9 @@ impl State {
         p: &mut Pool,
         depth: usize,
         prog: &Program,
-    ) -> Result<String, String> {
+    ) -> Result<String, ReadbackError> {
         if depth > 128 {
-            return Err("derivation too deep".to_string());
+            return Err(ReadbackError::TooDeep("derivation too deep"));
         }
         if let Term::Call(name, args) = &self.heap[id] {
             if prog.fused(name, args.len())
@@ -1213,9 +1234,9 @@ impl State {
                 return Ok("decide".to_string());
             }
         }
-        let instance = index
-            .get(id)
-            .ok_or("proof requires a typed LF constructor for every premise")?;
+        let instance = index.get(id).ok_or(ReadbackError::Invalid(
+            "proof requires a typed LF constructor for every premise",
+        ))?;
         if instance.args.is_empty() {
             return Ok(instance.name.clone());
         }
@@ -1255,13 +1276,17 @@ impl State {
         query: &Query,
         p: &mut Pool,
         prog: &Program,
+        speculative: bool,
     ) -> Result<Option<String>, String> {
-        let proof = self.evidence(index, query.root, p, 0, prog)?;
-        let mut cert = format!(
-            "%check {} : {}.\n",
-            proof,
-            self.lf_term(query.root, p, 0, prog)?
-        );
+        let mut render = || -> Result<String, ReadbackError> {
+            let proof = self.evidence(index, query.root, p, 0, prog)?;
+            let goal = self.lf_term(query.root, p, 0, prog)?;
+            Ok(format!("%check {proof} : {goal}.\n"))
+        };
+        let mut cert = match render() {
+            Err(ReadbackError::TooDeep(_)) if speculative => return Ok(None),
+            result => result?,
+        };
         if !query.inputs().is_empty() {
             cert.push_str("%inputs");
             for &id in query.inputs() {
@@ -1846,7 +1871,7 @@ impl State {
         p: &mut Pool,
         prog: &Program,
         query: &Query,
-        try_cover: bool,
+        (try_cover, complete): (bool, bool),
         cache: Option<&mut Cache>,
         left: &mut usize,
     ) -> Step {
@@ -2095,7 +2120,18 @@ impl State {
                         let Term::Call(name, args) = &self.heap[self.get(i)] else {
                             continue;
                         };
-                        if prog.aggregate(name, args.len()).is_some() {
+                        if let Some(group) = prog.aggregate(name, args.len()) {
+                            if complete
+                                && matches!(group, Aggregate::AllDifferent | Aggregate::AtMost)
+                            {
+                                if let Some(step) = completion::propose(self, prog, query, p, left)
+                                {
+                                    return step;
+                                }
+                                if *left == 0 {
+                                    return Step::Exhausted;
+                                }
+                            }
                             self.delayed.remove(pos);
                             return self.clauses(i, prog, name.clone(), args.clone(), decoded);
                         }
@@ -2307,6 +2343,50 @@ fn within_limits(heap: usize, suspended: usize) -> bool {
     heap <= 2_000_000 && suspended <= 10_000
 }
 
+// A permutation proposal yields to any further choice. Ground atMost
+// constructors can still branch, so a completion keeps its own DFS depth.
+struct Trial {
+    depth: Option<usize>,
+    branch: Branch,
+    readers: wake::Watch,
+    unresolved: bool,
+    mark: usize,
+}
+
+impl Trial {
+    fn save(
+        s: &mut State,
+        p: &Pool,
+        readers: &wake::Watch,
+        unresolved: bool,
+        depth: Option<usize>,
+    ) -> Self {
+        Self {
+            depth,
+            branch: Branch::save(s),
+            readers: readers.clone(),
+            unresolved,
+            mark: p.mark(),
+        }
+    }
+}
+
+// Search state, readers and nested choices are local to drive. Only the
+// borrowed pool outlives an early return (including budget and LF errors).
+// Text and graph exports already own their literals.
+struct Replay<'a> {
+    pool: &'a mut Pool,
+    trial: Option<Trial>,
+}
+
+impl Drop for Replay<'_> {
+    fn drop(&mut self) {
+        if let Some(saved) = &self.trial {
+            self.pool.rewind(saved.mark);
+        }
+    }
+}
+
 fn drive(
     prog: &Program,
     query: &Query,
@@ -2387,8 +2467,15 @@ fn drive(
             output,
             Output::Census(_) | Output::Assignment(_) | Output::Certify
         );
+    let complete = try_cover && reconstruct && !run.incomplete;
+    let mut retry = false;
+    let mut replay = Replay {
+        pool: p,
+        trial: None,
+    };
+    let p = &mut *replay.pool;
+    let trial = &mut replay.trial;
     loop {
-        let mut trial = None;
         let choice = loop {
             if *budget == 0 || !within_limits(s.heap.len(), suspended) {
                 if matches!(output, Output::Census(_)) {
@@ -2437,7 +2524,10 @@ fn drive(
                         p,
                         prog,
                         query,
-                        std::mem::take(&mut try_cover),
+                        (
+                            std::mem::take(&mut try_cover),
+                            complete && !std::mem::take(&mut retry),
+                        ),
                         decoder.as_mut().map(|(_, cache)| &mut **cache),
                         budget,
                     )
@@ -2465,18 +2555,20 @@ fn drive(
                         break None;
                     }
                     if let Output::Graph(k, g) = &mut output {
-                        if s.check_answer(k, query, prog, p, Some(g))? {
+                        if s.check_answer(k, query, prog, p, Some(g), trial.is_some())? {
                             return Ok(String::new());
                         }
                         unresolved = true;
                         break None;
                     } else if let Output::Checked(k) = &mut output {
-                        if !s.check_answer(k, query, prog, p, None)? {
+                        if !s.check_answer(k, query, prog, p, None, trial.is_some())? {
                             unresolved = true;
                             break None;
                         }
                     } else if reconstruct {
-                        let Some(cert) = s.claim(&s.proof_index(), query, p, prog)? else {
+                        let Some(cert) =
+                            s.claim(&s.proof_index(), query, p, prog, trial.is_some())?
+                        else {
                             unresolved = true;
                             break None;
                         };
@@ -2545,8 +2637,21 @@ fn drive(
                         break None;
                     }
                 }
+                Step::Complete(mut high, roots) => {
+                    *trial = Some(Trial::save(
+                        &mut s,
+                        p,
+                        &watched,
+                        unresolved,
+                        Some(stack.len()),
+                    ));
+                    for wire in roots {
+                        p.add(&mut high, one());
+                        s.assign(wire, high);
+                    }
+                }
                 Step::Cover(row) => {
-                    trial = Some((Branch::save(&mut s), unresolved));
+                    *trial = Some(Trial::save(&mut s, p, &watched, unresolved, None));
                     for (wire, value) in row {
                         s.assign(wire, Word::small(value));
                     }
@@ -2605,12 +2710,19 @@ fn drive(
                 }
             }
         };
-        // A checked aggregate can unfold into more goals after binding.
-        // Return through the usual ground answer and LF checks above. If
-        // replay fails, stalls or needs another choice, retry ordinary DFS.
-        if let Some((saved, before)) = trial {
-            saved.restore(&mut s);
-            unresolved = before;
+        // Only a completed, checked answer commits the trial. Exhaust its
+        // nested alternatives before restoring the stalled branch. Skip
+        // just this proposal on retry, never a later ordinary sibling.
+        if trial
+            .as_ref()
+            .is_some_and(|t| t.depth.is_none_or(|d| choice.is_none() && stack.len() == d))
+        {
+            let saved = trial.take().unwrap();
+            retry = saved.depth.is_some();
+            saved.branch.restore(&mut s);
+            watched = saved.readers;
+            unresolved = saved.unresolved;
+            p.rewind(saved.mark);
             continue;
         }
         let (choice, i) = if let Some(choice) = choice {

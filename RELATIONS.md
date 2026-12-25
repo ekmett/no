@@ -249,6 +249,27 @@ decisions. As with other LF relations, an additional declaration can
 supply new proofs, including proofs of a helper such as `apart`.
 Open the library explicitly in each file that needs its names.
 
+### A first answer without a deadline
+
+When finite choices run out, ordinary typed search can try fresh dates
+for the remaining variables in closed, specialized `allDifferent` and
+`atMost` lists. For example, `%query atMost 2 [X,X,7,7].` can use
+one date other than 7 for both occurrences of `X`. The trial accepts
+natural guards, literal lower bounds and exclusions on those variables.
+It needs a known capacity and every other argument must already close.
+
+[Completion](src/solver/completion.rs) picks distinct naturals above the
+pins and guard literals, once per shared variable. The original list
+still counts every occurrence. Search replays the constructors and
+checks the original query. A failed trial restores the branch, including
+when the local renderer cannot express a proof within its depth limit.
+LF errors still propagate. Inspection, link traversal, argument checks
+and wide arithmetic spend the same search budget across attempts.
+Exhaustion can still interrupt replay.
+
+A single witness gives no upper bound. Enumeration, bit walks, draws,
+ordered assignments and `--certify` keep their original choices.
+
 ### Checking delayed guards before another choice
 
 Ordinary depth-first search can revisit a delayed disequality, distinctness

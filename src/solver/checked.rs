@@ -22,6 +22,7 @@ impl State {
         prog: &Program,
         p: &mut Pool,
         graph: Option<&mut crate::lf_parse::QueryGraph>,
+        speculative: bool,
     ) -> Result<bool, String> {
         let index = self.proof_index();
         crate::lf_parse::check_proposal(
@@ -47,7 +48,7 @@ impl State {
                 let goal = graph.value(q.root, 0, 0, false)?;
                 Some((goal, graph.proof(q.root, 0)?))
             },
-            |p| self.claim(&index, q, p, prog),
+            |p| self.claim(&index, q, p, prog, speculative),
         )
     }
 }

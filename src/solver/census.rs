@@ -553,7 +553,7 @@ impl State {
         if !self.ground(query, p) {
             return Err("unresolved answer".into());
         }
-        self.claim(&self.proof_index(), query, p, program)?
+        self.claim(&self.proof_index(), query, p, program, false)?
             .ok_or_else(|| "unresolved computed input".into())
     }
 }

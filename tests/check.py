@@ -611,10 +611,65 @@ for upper in (None, 8191):
     program = room if upper is None else room.replace(
         "book :", f"book : inDomain 0 {upper} [T] -o")
     plan, = run(program)
-    if upper is None and plan == "unresolved":
-        continue
+    assert plan.startswith("play ")
     a, x, y, t = ast.literal_eval(plan.removeprefix("play "))
     assert a == 1 and {x, y} == {2, 3} and t >= 4 and (upper is None or t <= upper)
+# Shared query ports consume two places. A second wire is repeated
+# within the group, and both must avoid a pair of pooled pins.
+pin = 2**320 + 13
+fresh = f"""%use constraints.
+slot : list nat -> type.
+pick : atMost 2 [A,B,{pin},{pin},C,C] -o allDifferent [B,C] -o
+       lt {pin+1} A -o ne {pin+2} C -o slot [A,B,C].
+%query slot [R,R,_].
+"""
+answer, = run(fresh)
+a, b, c = ast.literal_eval(answer.removeprefix("slot "))
+assert a == b and a > pin+1 and c not in (a, pin, pin+2)
+assert run(fresh, "--witness")[0] == answer
+with tempfile.TemporaryDirectory() as folder:
+    evidence = Path(folder)/"proof"
+    for mode in ("--proof", "--proof-graph"):
+        evidence.write_text("\n".join(run(fresh, mode))+"\n")
+        assert run(fresh, "--verify-proof", evidence) == ["verified 1 LF obligation"]
+        run(fresh.replace("atMost 2", "atMost 1"), "--verify-proof", evidence, error=True)
+# A natural completion cannot fill the first constructor's open token.
+partial = """%use constraints.
+token : type.
+stamp : token.
+ticket : nat -> token -> type.
+later : atMost 2 [X,X,1,1] -o ticket X Y.
+"""
+request = "%query ticket _ _."
+assert run(partial + request) == ["unresolved"]
+good = partial + "now : allDifferent [X,2] -o ticket X stamp. " + request
+label, value, token = run(good)[0].split()
+assert label == "ticket" and int(value) != 2 and token == "stamp"
+# Even a valid fresh assignment can need a proof deeper than the
+# renderer supports. Keep the later clause and the unresolved case.
+deep = f"""%use constraints.
+task : nat -> nat -> type.
+begin : atMost 2 [X,X,{pin},{pin}] -o task 0 X.
+step : lt 0 (add N 1) -o task N X -o task (add N 1) X.
+"""
+request = "%query task 130 _."
+assert run(deep + request) == ["unresolved"]
+later = deep + "last : task 130 9. " + request
+assert run(later) == ["task 130 9"]
+with tempfile.TemporaryDirectory() as folder:
+    evidence = Path(folder)/"proof"
+    for mode in ("--proof", "--proof-graph"):
+        evidence.write_text("\n".join(run(later, mode))+"\n")
+        assert run(later, "--verify-proof", evidence) == ["verified 1 LF obligation"]
+# A single witness gives no enumeration or paid address.
+single = "%use constraints. %query allDifferent [X,2]."
+assert run(single.replace("%query ", "%query all ")) == ["unresolved"]
+assert run(single, "--bits", "-")[0].endswith(" unresolved")
+assert run(single.replace("%query", "extra : apart 1 [1]. %query")) == ["unresolved"]
+assert run("%use constraints. extra : limitCopies 1 0 1 [0]. "
+           "%query atMost 1 [X,2].") == ["unresolved"]
+assert run("%use constraints. %rule make : allDifferent [X,2] -o plain X. "
+           "%query plain _.") == ["unresolved"]
 # Moving a ninth game inside gives a shortage even without the team.
 shortage = venue.replace("allDifferent [X,Y] -o", "").replace(
     "0 4 [X,Y]", "0 3 [X] -o inDomain 0 5 [Y]")
