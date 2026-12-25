@@ -251,6 +251,7 @@ impl Modules {
                     && !matches!(
                         unit.peek(),
                         "%check"
+                            | "%use"
                             | "%data"
                             | "%mode"
                             | "%terminates"
@@ -262,13 +263,16 @@ impl Modules {
                     )
                 {
                     return Err(format!(
-                        "{} line {}: imported files accept LF declarations, modes, orders, context schemas and %check",
+                        "{} line {}: imported files accept LF declarations, %use, modes, orders, context schemas and %check",
                         name, line
                     ));
                 }
                 unit.decl(k)
                     .map_err(|e| format!("{} line {}: {}", name, line, e))?;
             }
+            // Keep the checked constants and their reductions. The direct
+            // imports of the next file do not open this file's bundles.
+            k.close_libraries();
             projection += unit.projection;
             for (key, value) in unit.scope.iter() {
                 if !key.contains("::") && value.starts_with(&unit.prefix) {
@@ -367,7 +371,14 @@ impl Modules {
     }
 
     pub fn prepare(&self, p: &mut Parser, k: &mut Kernel) -> Result<(), String> {
-        self.install(p, k).map(drop)
+        // This entry point borrows its kernel. A rejected import graph
+        // cannot leave aliases or a partial signature with its caller.
+        let start = p.at;
+        let mark = k.mark();
+        self.install(p, k).map(drop).inspect_err(|_| {
+            p.at = start;
+            k.discard_failed(mark);
+        })
     }
 
     fn install(&self, p: &mut Parser, k: &mut Kernel) -> Result<Loaded, String> {
@@ -628,6 +639,77 @@ mod tests {
             }
         }
         assert!(enough < 100_000 && small > 0);
+    }
+
+    #[test]
+    fn library_activation_belongs_to_one_file_and_revision() {
+        let source = "%import First. %import Second. %use lists. %use foundation. \
+                      %synth answer : eq (list nat) [] [].";
+        let proof = "answer = refl (list nat) [].";
+        let graph = |imports: CheckedImports| imports.compile_proof(source, proof);
+        let revision = |old: &Modules, second: &str| {
+            old.revision("Main", source, |file| match file {
+                "First" => Ok("%use lists. %use foundation.".into()),
+                "Second" => Ok(second.into()),
+                _ => unreachable!(),
+            })
+            .unwrap()
+        };
+        let base = revision(&Modules::default(), "extra : nat.");
+        let repeated = revision(&base, "%use foundation. %use lists. extra : nat.");
+        let original = base.checked(100_000).unwrap();
+        for bad in [
+            "x : list nat = [].",
+            "list_ind : nat. %use lists.",
+            "refl : nat. %use foundation.",
+        ] {
+            let broken = revision(&base, bad);
+            assert!(original.recheck(&broken).is_err());
+        }
+        let expected = graph(original.clone()).unwrap();
+        let mut statement = original
+            .recheck(&repeated)
+            .unwrap()
+            .statement(source)
+            .unwrap();
+        assert_eq!(statement.replay(&expected), Ok(1));
+        assert_eq!(statement.compile_proof(proof), Ok(expected));
+
+        // Opening the same checked declarations costs no second installation.
+        // The retained prefix and either cold path agree at the fuel boundary.
+        let (mut lo, mut hi) = (0, 100_000);
+        while hi - lo > 1 {
+            let fuel = (lo + hi) / 2;
+            let cold = base.checked(fuel).and_then(graph);
+            assert_eq!(cold, repeated.checked(fuel).and_then(graph));
+            if let Ok(prior) = base.checked(fuel) {
+                assert_eq!(cold, prior.recheck(&repeated).and_then(graph));
+            }
+            if cold.is_ok() {
+                hi = fuel;
+            } else {
+                lo = fuel;
+            }
+        }
+        assert!(lo > 0 && hi < 100_000);
+    }
+
+    #[test]
+    fn failed_import_restores_the_callers_signature() {
+        let source = "%import Broken.";
+        let modules = Modules::resolve("Main", source, |_| {
+            Ok("%use lists. %use foundation. junk : nat. broken : void = 0.".into())
+        })
+        .unwrap();
+        let mut k = Kernel::new(100_000);
+        let mut p = Parser::new(source).unwrap();
+        assert!(modules.prepare(&mut p, &mut k).is_err());
+        assert!(!k.declared("junk") && !k.declared("Broken::junk"));
+        assert!(!k.declared("eq") && k.list_ops().is_none());
+        Parser::new("eq : nat. list : nat.")
+            .unwrap()
+            .run(&mut k, false)
+            .unwrap();
     }
 
     #[test]

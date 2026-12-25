@@ -58,8 +58,8 @@ Searching with those clauses also requires `%open Arithmetic.`, even
 when the query uses the qualified name. Collisions are errors. Imports are direct.
 Dependencies shared by several modules have one identity per kernel.
 The loader rejects cycles and checks modules before checking the entry
-file. Libraries currently consist of LF declarations, definitions, data blocks and
-`%check`. Keep search commands in the entry file.
+file. Imported files can use `%use`, LF declarations, definitions, data
+blocks and `%check`. Keep search commands in the entry file.
 
 Each invocation checks the dependency graph from the original source.
 `no --proof` checks the imports once, then starts discovery and replay
@@ -72,11 +72,28 @@ which declarations the evidence depends on.
 
 [Startup](src/core/library.rs) checks the [unit definitions](src/core/units.no)
 against the primitive kernel before the entry file's budget starts.
-`%use lists.` and `%use foundation.` check their bundled declarations in
-the caller's scope and budget. List notation and the quotient reduction
-rule refer to the resulting declaration identities. Repeating a successful
-`%use` reuses them. A failed installation rolls back its declarations
-while retaining the cost of the attempt.
+Each of `%use lists.` and `%use foundation.` checks its bundled declarations
+once in the shared kernel, using the caller's budget. Within a file,
+`%use` makes the bundle's names available from that point on. Include
+`%use lists.` in each file that needs LF list literals. For example,
+if `Rows.no` uses lists and defines `empty : list nat = [].`, a client
+can write
+
+```no
+%import Rows.
+%open Rows.
+%use lists.
+%check empty : list nat.
+```
+
+Opening `Rows` exposes `empty`. Only the client's own `%use` exposes
+`list`, the constructors and generated eliminators. The two files share
+the exact same list type, including through diamond imports. Likewise
+quotient reduction follows its checked declaration identities even
+when an imported definition uses the foundation privately. Reopening
+a bundle checks for conflicts with local and opened names. A failed
+installation rolls back its declarations while retaining the cost of
+the attempt.
 
 ### Replaying one statement repeatedly
 

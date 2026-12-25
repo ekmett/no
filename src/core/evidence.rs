@@ -14,6 +14,7 @@ struct Ref {
     index: usize,
     depth: usize,
     hidden: bool,
+    uses: super::Uses,
 }
 
 pub(crate) struct Graph {
@@ -109,8 +110,18 @@ impl Graph {
         let mut work = vec![(root, None)];
         while let Some((t, pending)) = work.pop() {
             k.tick()?;
-            if self.visited.contains_key(&t) {
-                continue;
+            if let Some(old) = self.visited.get_mut(&t) {
+                // A later %use can expose a formerly private dependency.
+                // Keep its graph address and the spelling at first use.
+                // Revisit only hidden expressions in a changed scope.
+                if !old.hidden || old.uses == k.uses {
+                    continue;
+                }
+                if matches!(k.node(t), Const) {
+                    old.hidden = !graph_visible(&self.scope, k.spelling(t).unwrap())?;
+                    old.uses = k.uses;
+                    continue;
+                }
             }
             let Some((mut line, children)) = pending else {
                 let (line, children) = match k.node(t) {
@@ -119,9 +130,10 @@ impl Graph {
                     Integer(n) => (format!("int {}", k.pool.show(n)), vec![]),
                     Const => {
                         let d = k.find_decl(t).ok_or("unnamed LF constant")?;
+                        let name = k.spelling(t).unwrap();
                         match d.body {
-                            Some(v) => (format!("def {}", d.name), vec![d.ty, v]),
-                            None => (format!("const {}", d.name), vec![d.ty]),
+                            Some(v) => (format!("def {name}"), vec![d.ty, v]),
+                            None => (format!("const {name}"), vec![d.ty]),
                         }
                     }
                     node => core_text::syntax(node, true)?,
@@ -178,6 +190,7 @@ impl Graph {
                     index,
                     depth,
                     hidden,
+                    uses: k.uses,
                 },
             );
         }

@@ -1,6 +1,7 @@
 //! Build a public signature by checking ordinary source declarations.
 //! A library has no discovery callbacks or permission to open imports.
-use super::{Kernel, Parser};
+use super::{HashMap, Kernel, Parser};
+pub(super) use crate::lf::Library;
 
 fn bootstrap(units: &str, fuel: usize) -> Result<Kernel, String> {
     let mut k = Kernel::primitives();
@@ -14,33 +15,55 @@ impl Kernel {
     }
 }
 
-pub(super) enum Library {
-    Lists,
-    Foundation,
-}
-
 impl Parser {
-    // Use the caller's opened names and reserved rule labels. Grant
-    // notation or a reduction rule only after the whole file checks.
+    // Install privately once. Reopening checks the caller's own scope,
+    // including generated eliminators and reserved search names.
     pub(super) fn load(&self, k: &mut Kernel, lib: Library) -> Result<(), String> {
-        let text = match lib {
-            Library::Lists if k.list_ops().is_some() => return Ok(()),
-            Library::Foundation if k.has_quotient() => return Ok(()),
-            Library::Lists => include_str!("lists.no"),
-            Library::Foundation => include_str!("foundation.no"),
-        };
-        let mut parser = Self::new(text)?;
-        parser.scope = self.scope.clone();
-        parser.rules = self.rules.clone();
-        parser.search_heads = self.search_heads.clone();
+        if k.using(lib) {
+            return Ok(());
+        }
         let mark = k.mark();
-        let result = parser.run(k, false).and_then(|()| {
-            match lib {
-                Library::Lists => k.install_lists(k.lookup("nil")?, k.lookup("cons")?),
-                Library::Foundation => k.install_quotient(k.lookup("lift")?, k.lookup("classOf")?),
+        let result = (|| {
+            if k.library(lib).is_none() {
+                let text = match lib {
+                    Library::Lists => include_str!("lists.no"),
+                    Library::Foundation => include_str!("foundation.no"),
+                };
+                let mut parser = Self::new(text)?;
+                parser.prefix = lib.prefix().into();
+                parser.run(k, false)?;
+                let aliases = parser
+                    .scope
+                    .iter()
+                    .map(|(short, full)| Ok((short.clone(), k.lookup(full)?)))
+                    .collect::<Result<HashMap<_, _>, String>>()?;
+                let checked = |name: &str| {
+                    aliases
+                        .get(name)
+                        .copied()
+                        .ok_or_else(|| format!("missing bundled declaration {name}"))
+                };
+                match lib {
+                    Library::Lists => k.install_lists(checked("nil")?, checked("cons")?),
+                    Library::Foundation => {
+                        k.install_quotient(checked("lift")?, checked("classOf")?)
+                    }
+                }
+                k.register_library(lib, aliases);
             }
-            Ok(())
-        });
+            let aliases = k.library(lib).unwrap();
+            if let Some(name) = aliases
+                .keys()
+                .filter(|name| {
+                    k.declared(name) || self.scope.contains_key(*name) || self.rules.contains(*name)
+                })
+                .min()
+            {
+                return Err(format!("duplicate LF name {name}"));
+            }
+            k.activate(lib);
+            self.check_heads(k)
+        })();
         if result.is_err() {
             k.discard_failed(mark);
         }

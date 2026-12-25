@@ -533,6 +533,31 @@ def run():
     assert message(lib,4)==[] and "Open Lib.no" in message(client,1)[0]["message"]
     send("textDocument/didClose",{"textDocument":{"uri":client}})
     assert message(client,1)==[]
+    # A bundled signature is shared, but its names are local to each
+    # file. Rewind a failed installation in the client, then edit the
+    # provider without touching the client's text.
+    def edited(path,version,body):
+        send("textDocument/didChange",{"textDocument":{"uri":path,"version":version},
+                                       "contentChanges":[{"text":body}]})
+        return message(path,version)
+    rows="%use lists. row : list nat = [7]."
+    header="%import Lib. %open Lib.\n"
+    checked=header+"%use lists. %check row : list nat."
+    opening(lib,rows)
+    assert message(lib,1)==[]
+    opening(client,checked)
+    assert message(client,1)==[]
+    assert "unknown LF name list" in edited(client,2,header+"%check row : list nat.")[0]["message"]
+    assert "duplicate" in edited(client,3,header+"nil : nat. %use lists.")[0]["message"]
+    assert edited(client,4,checked)==[]
+    assert edited(lib,2,rows.replace("list nat","list int").replace("[7]","[-7]"))==[]
+    assert "type mismatch" in message(client,4)[0]["message"]
+    assert edited(lib,3,rows)==[]
+    assert message(client,4)==[]
+    send("textDocument/didClose",{"textDocument":{"uri":client}})
+    assert message(client,4)==[]
+    send("textDocument/didClose",{"textDocument":{"uri":lib}})
+    assert message(lib,3)==[]
     assert request("shutdown",None) is None
     request("textDocument/hover",{},-32600)
     send("exit",None)

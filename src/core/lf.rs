@@ -196,6 +196,46 @@ struct Local {
     grade: Qty,
     name: Option<usize>,
 }
+// A bundle has one checked identity per kernel. Its source names can
+// be opened independently by each file sharing that signature.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum Library {
+    Lists,
+    Foundation,
+}
+
+impl Library {
+    // @ cannot begin an LF identifier or an import. Even a user module
+    // named lists or foundation has a distinct declaration namespace.
+    pub(crate) fn prefix(self) -> &'static str {
+        match self {
+            Self::Lists => "@lists::",
+            Self::Foundation => "@foundation::",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub(crate) struct Uses {
+    lists: bool,
+    foundation: bool,
+}
+
+impl Uses {
+    fn active(self, lib: Library) -> bool {
+        match lib {
+            Library::Lists => self.lists,
+            Library::Foundation => self.foundation,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Bundle {
+    library: Library,
+    aliases: Arc<HashMap<String, Id>>,
+}
+
 // Only at a declaration boundary in the same kernel. Snapshots refer
 // to immutable prefixes of the arenas and do not clone the signature.
 #[derive(Clone, Copy)]
@@ -215,6 +255,8 @@ pub(crate) struct Mark {
     signed: bool,
     quotient: Option<(Id, Id)>,
     list_ops: Option<(Id, Id)>,
+    bundles: usize,
+    uses: Uses,
 }
 // A global's syntax address is also its declaration order. Keep one
 // spelling shared between the two directions of name resolution.
@@ -263,6 +305,8 @@ pub struct Kernel {
     ne: Id,
     quotient: Option<(Id, Id)>,
     list_ops: Option<(Id, Id)>,
+    bundles: Vec<Bundle>,
+    pub(crate) uses: Uses,
 }
 impl Kernel {
     // The primitive signature contains the number sorts, their operations,
@@ -303,6 +347,8 @@ impl Kernel {
             ne: 0,
             quotient: None,
             list_ops: None,
+            bundles: Vec::new(),
+            uses: Uses::default(),
         };
         k.declare("nat", TYPE, None).unwrap();
         k.declare("int", TYPE, None).unwrap();
@@ -443,6 +489,8 @@ impl Kernel {
             signed: self.signed,
             quotient: self.quotient,
             list_ops: self.list_ops,
+            bundles: self.bundles.len(),
+            uses: self.uses,
         }
     }
     // Equivalent to cloning and rewinding at a checked declaration
@@ -495,6 +543,8 @@ impl Kernel {
             ne: self.ne,
             quotient: m.quotient,
             list_ops: m.list_ops,
+            bundles: self.bundles[..m.bundles].to_vec(),
+            uses: m.uses,
         }
     }
 
@@ -520,6 +570,8 @@ impl Kernel {
         self.signed = m.signed;
         self.quotient = m.quotient;
         self.list_ops = m.list_ops;
+        self.bundles.truncate(m.bundles);
+        self.uses = m.uses;
         self.fuel = m.fuel;
     }
     // An error cannot replenish the per-document checking budget.
@@ -527,12 +579,36 @@ impl Kernel {
         m.fuel = self.fuel;
         self.rewind(m);
     }
+    pub(crate) fn using(&self, lib: Library) -> bool {
+        self.uses.active(lib)
+    }
+    pub(crate) fn library(&self, lib: Library) -> Option<&HashMap<String, Id>> {
+        self.bundles
+            .iter()
+            .find(|b| b.library == lib)
+            .map(|b| b.aliases.as_ref())
+    }
+    pub(crate) fn register_library(&mut self, lib: Library, aliases: HashMap<String, Id>) {
+        self.bundles.push(Bundle {
+            library: lib,
+            aliases: Arc::new(aliases),
+        });
+    }
+    pub(crate) fn activate(&mut self, lib: Library) {
+        match lib {
+            Library::Lists => self.uses.lists = true,
+            Library::Foundation => self.uses.foundation = true,
+        }
+    }
+    pub(crate) fn close_libraries(&mut self) {
+        self.uses = Uses::default();
+    }
     // Only the checked declaration identities are needed at use sites.
     pub(crate) fn install_lists(&mut self, nil: Id, cons: Id) {
         self.list_ops = Some((nil, cons));
     }
     pub fn list_ops(&self) -> Option<(Id, Id)> {
-        self.list_ops
+        self.list_ops.filter(|_| self.uses.lists)
     }
     // Bracket syntax belongs to the installed constructors. Recover
     // their family from nil's result rather than matching a spelling.
@@ -551,9 +627,6 @@ impl Kernel {
             App(head, element) if Some(head) == self.list_family() => Some(element),
             _ => None,
         }
-    }
-    pub(crate) fn has_quotient(&self) -> bool {
-        self.quotient.is_some()
     }
     pub(crate) fn install_quotient(&mut self, lift: Id, class: Id) {
         self.quotient = Some((lift, class));
@@ -659,7 +732,17 @@ impl Kernel {
     pub fn spelling(&self, id: Id) -> Option<&str> {
         match self.nodes[id] {
             Symbol(i) => Some(&self.names[i]),
-            Const => Some(&self.find_decl(id)?.name),
+            Const => {
+                let name = &self.find_decl(id)?.name;
+                if name.starts_with('@') {
+                    if let Some((_, short)) = name.split_once("::") {
+                        if self.global(short) == Some(id) {
+                            return Some(short);
+                        }
+                    }
+                }
+                Some(name)
+            }
             _ => None,
         }
     }
@@ -685,13 +768,19 @@ impl Kernel {
     pub(crate) fn comparison_head(&self, id: Id) -> bool {
         id == self.lt || id == self.ne || id == self.int_lt || id == self.int_ne
     }
+    fn global(&self, name: &str) -> Option<Id> {
+        self.globals.get(name).copied().or_else(|| {
+            self.bundles
+                .iter()
+                .filter(|b| self.uses.active(b.library))
+                .find_map(|b| b.aliases.get(name).copied())
+        })
+    }
     pub fn declared(&self, name: &str) -> bool {
-        self.globals.contains_key(name) || self.blocks.iter().any(|b| b.name == name)
+        self.global(name).is_some() || self.blocks.iter().any(|b| b.name == name)
     }
     pub fn lookup(&self, name: &str) -> Result<Id, String> {
-        self.globals
-            .get(name)
-            .copied()
+        self.global(name)
             .ok_or_else(|| format!("unknown LF name {}", name))
     }
     pub(crate) fn declare(&mut self, name: &str, ty: Id, value: Option<Id>) -> Result<Id, String> {
@@ -1668,7 +1757,7 @@ impl Kernel {
                     Binder::Named(n) => self.binder_name(n).to_string(),
                     _ => format!("x{}", names.len()),
                 };
-                while names.contains(&name) || self.globals.contains_key(name.as_str()) {
+                while names.contains(&name) || self.global(&name).is_some() {
                     name.push('\'');
                 }
                 names.push(name.clone());
@@ -1718,7 +1807,7 @@ impl Kernel {
             Type => "type".to_string(),
             Symbol(i) => self.names[i].clone(),
             Kind => "kind".to_string(),
-            Const => self.decl(t).name.to_string(),
+            Const => self.spelling(t).unwrap().to_string(),
             Num(n) | Integer(n) => self.pool.show(n),
             Var(i) => format!("#{}", i),
             App(f, x) => format!("({} {})", sub(f), sub(x)),

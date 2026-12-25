@@ -62,6 +62,53 @@ with tempfile.TemporaryDirectory() as path:
             for decl in (f"{name} : nat. ", f"%rule {name} : r. "):
                 run(decl + use, reject="duplicate LF name")
                 run(use + decl, reject="duplicate LF name")
+    # A bundle is installed once for the entire diamond, but each file
+    # must open its own names and notation. Quotient conversion remains
+    # attached to the declarations held in a public definition.
+    put("Common", """%use foundation. %use lists.
+        rel : nat -> nat -> type = a b => eq nat a b.
+        q : type = quot nat rel.
+        five : q = classOf nat rel 5.
+        item : type = list nat.
+        empty : item = [].
+        cert : type = eq nat 0 0.
+        ready : cert = refl nat 0.""")
+    put("A", """%import Common. %use lists. %use foundation.
+        elements : list nat = Common::empty.
+        compute : nat = lift nat Common::rel nat (x => x) (x y h => h) Common::five.""")
+    put("B", """%import Common. %use foundation. %use lists.
+        representative : quot nat Common::rel = Common::five.
+        copied : list nat = Common::empty.""")
+    for imports in ("%import A. %import B. ", "%import B. %import A. "):
+        opened=imports+"%open A. %open B. "
+        assert "%norm = 5" in run(opened+"%norm compute : nat.")
+        run(opened+"%use lists. %use foundation. %check elements : list nat. "
+            "%check refl (list nat) copied : eq (list nat) [] [].")
+        run(opened+"%check [] : list nat.",reject="require %use lists")
+        run(opened+"%check refl nat 0 : eq nat 0 0.",reject="unknown LF name refl")
+        run(imports+"eq : nat. list : nat. list_ind : nat.")
+    put("Unrelated","list : nat. refl : nat.")
+    run("%import Common. %import Unrelated. %open Unrelated. %check refl : nat.")
+    run("%import Common. %import Unrelated. %open Unrelated. %use foundation.",
+        reject="duplicate LF name")
+    run("%import Common. %open Common. %check Common::refl : nat.",
+        reject="unknown LF name Common::refl")
+    run("%import Common. %use lists.", "--core", "@lists::nil", reject="unknown LF name")
+
+    # A declaration underneath a public definition first occurs privately.
+    # Opening the same bundle later changes visibility, keeping its graph
+    # address. Reusing it as an earlier explicit proof remains forbidden.
+    entry_text=("%import Common. %synth first : Common::cert. %use foundation. "
+                "%synth second : Common::cert.")
+    cert.write_text("first = Common::ready. second = refl nat 0.")
+    graph=run(entry_text,"--compile-proof",cert)
+    cert.write_text(graph)
+    assert run(entry_text,"--compile-proof",cert)==graph
+    body=next(row.split()[-1] for row in graph.splitlines() if row.startswith("def Common::ready "))
+    first,second=[row for row in graph.splitlines() if row.startswith("bind ")]
+    assert second.split()[-1]==body
+    cert.write_text(graph.replace(first,first.rsplit(" ",1)[0]+" "+body))
+    run(entry_text,"--verify-proof",cert,reject="private import")
     put("Facts","p : nat -> type. fact : p 10.")
     run("%import Facts. %rule bad : Facts::p 11.",reject="cannot conclude LF name Facts::p")
     run("%import Facts. %open Facts. %rule bad : p 11.",reject="cannot conclude LF name Facts::p")
