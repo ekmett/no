@@ -61,10 +61,10 @@ with tempfile.TemporaryDirectory() as tmp:
         maximum = 2**width-1
         text = f"NO-NAT-1 {width}\nv\nv\nle 0 1\nlt 0 1\nne 0 1\nne 1 0\nle 1 1\n"
         result = compile_plan(text)
-        assert result.count("mul ") == 2
-        expected = values(0,maximum,maximum,maximum,maximum-1,
-                          maximum,0,maximum,maximum,maximum-1,
-                          0,maximum,maximum,maximum,maximum-1,0)
+        # The strict guard implies the weak order and both orientations
+        # of disequality. Reflexive order needs no private slack.
+        assert "mul " not in result
+        expected = values(0,maximum,maximum,maximum-1)
         assert lift(values(0,maximum)) == expected
         full.write_text(expected)
         assert "accept B=" in run(lean,expanded,full)
@@ -81,6 +81,29 @@ with tempfile.TemporaryDirectory() as tmp:
                 full.write_text(values(*corrupted))
                 run(lean,expanded,full,bad=True)
                 run(replay,expanded,full,bad=True)
+    # Compare the actual compiled bytes with independent single-guard
+    # specifications. Keep the first orientation when either one works.
+    base = "NO-NAT-1 16\nv\nv\n"
+    for tests, spec, a, b in [
+        ("ne 1 0\n" + "ne 0 1\n"*1024, "ne 1 0\n", 9, 2),
+        ("ne 0 1\nle 1 0\n", "lt 1 0\n", 9, 2),
+        ("le 1 0\nle 0 1\n", "eq 1 0\n", 9, 9),
+    ]:
+        control = compile_plan(base+spec)
+        opened = lift(values(a,b))
+        assert compile_plan(base+tests) == control
+        assert lift(values(a,b)) == opened
+    for impossible in ("lt 1 1\n", "lt 0 1\nle 1 0\n", "le 1 0\nne 0 1\nle 0 1\n"):
+        compile_plan(base+impossible)
+        for a,b in [(0,1),(1,0),(1,1)]:
+            lift(values(a,b),bad=True)
+    # A repeated product still contributes a consistency equation.
+    g = "mul 0 1 2\n"
+    plan = compile_plan(base+"v\nne 0 1\n"+g+"ne 1 0\n"+g)
+    assert plan.count(g) == 2
+    assert lift(values(2,3,6))
+    lift(values(2,3,7),bad=True)
+
     # Biased comparison on signed inputs. Only the two source words
     # receive the offset. Check the exact scratch layout in both orders.
     for width in (16, 256, 512):

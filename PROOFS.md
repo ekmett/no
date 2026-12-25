@@ -1139,10 +1139,18 @@ in the active rows and gives neither a succinct opening nor privacy.
 
 The [Lean compiler](formal/Compare.lean) turns a bounded natural plan
 into a plan containing only addition, multiplication and equality.
-It keeps the original wire order, appends constants zero and one and
-allocates fresh wires in gate order. The plan depends only on the
-original statement. The auxiliary values enter the integer commitment
-before the transcript selects a prime.
+It keeps every original wire in order and appends constants zero and
+one. [Comparison lowering](formal/CompareBasis.lean) collects the order
+requirements on each pair of wire addresses. The first use of a pair
+determines where to emit its equations and auxiliary values. This
+choice depends only on the public plan. The auxiliary values enter
+the integer commitment before the transcript selects a prime.
+
+For example, `x ≤ y` together with `y ≠ x` requires exactly `x < y`.
+Weak orders in both directions require `x = y`. Adding disequality
+to those orders leaves contradictory constraints, so no assignment
+can pass. Repeated additions, multiplications and original equality
+checks keep their order and multiplicity.
 
 | Source | Equations | Auxiliary values |
 | --- | --- | ---: |

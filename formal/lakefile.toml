@@ -273,6 +273,7 @@ roots = [
   "Streaming",
   "Air",
   "Record",
+  "CompareBasis",
   "Compare",
   "CompareText",
   "CompareLink",

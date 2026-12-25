@@ -1531,6 +1531,14 @@ from one serialized proof.
 
 ### Compiling comparisons into equations
 
+[CompareBasis.lean](CompareBasis.lean) collects directed weak orders
+and disequalities by the source wire addresses. A strict order supplies
+both facts. Each pair emits its combined constraint at its first
+occurrence. `basis_iff` proves the result equivalent to the entire
+original conjunction for every valuation, including contradictions.
+`basis_reads` preserves the bounds on each referenced wire, and
+`basis_keeps` retains the sequence of original arithmetic equations.
+
 [Compare.lean](Compare.lean) gives the executable compiler and proves
 `compile_iff` for every prepared input at positive width. An expanded
 record passes exactly when the original passes and the additional

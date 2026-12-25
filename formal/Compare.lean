@@ -1,4 +1,5 @@
 import Record
+import CompareBasis
 
 /- Lower comparisons over bounded naturals to ring equations. The
    additional wires are committed before the characteristic is drawn.
@@ -77,53 +78,76 @@ def Ring : Gate → Prop
 theorem only_ring (z b : Nat) (g : Gate) : ∀ op ∈ emit z b g, Ring op := by
   cases g <;> simp [emit,Ring]
 
-def extra : List Gate → Nat
+private def countAux : List Gate → Nat
   | [] => 0
-  | g::gs => arity g + extra gs
+  | g::gs => arity g + countAux gs
 
-def lower (z b : Nat) : List Gate → List Gate
+private def blocks (z b : Nat) : List Gate → List Gate
   | [] => []
-  | g::gs => emit z b g ++ lower z (b + arity g) gs
+  | g::gs => emit z b g ++ blocks z (b + arity g) gs
 
-def witness (w : Values) (gs : List Gate) := gs.flatMap (aux w)
+private def scratch (w : Values) (gs : List Gate) := gs.flatMap (aux w)
 
-theorem witness_length (w gs) : (witness w gs).length = extra gs := by
-  induction gs <;> simp_all [witness,extra,aux_length]
+private theorem scratch_length (w gs) : (scratch w gs).length = countAux gs := by
+  induction gs <;> simp_all [scratch,countAux,aux_length]
 
-theorem ring (z b gs) : ∀ op ∈ lower z b gs, Ring op := by
+private theorem blocks_ring (z b gs) : ∀ op ∈ blocks z b gs, Ring op := by
   induction gs generalizing b with
-  | nil => simp [lower]
+  | nil => simp [blocks]
   | cons g gs ih =>
-    rw [lower,List.forall_mem_append]
+    rw [blocks,List.forall_mem_append]
     exact ⟨only_ring z b g,ih _⟩
 
-theorem lower_iff {v w : Values} {z} (hz : v z = 0) (ho : v (z+1) = 1)
+private theorem blocks_iff {v w : Values} {z} (hz : v z = 0) (ho : v (z+1) = 1)
     (b : Nat) (gs : List Gate) (agree : ∀ g ∈ gs, ∀ i ∈ g.reads, v i = w i) :
-    Accept (lower z b gs) v ↔ Accept gs w ∧ Stores v b (witness w gs) := by
+    Accept (blocks z b gs) v ↔ Accept gs w ∧ Stores v b (scratch w gs) := by
   induction gs generalizing b with
-  | nil => simp [lower,witness,Accept,Stores]
+  | nil => simp [blocks,scratch,Accept,Stores]
   | cons g gs ih =>
     obtain ⟨head,tail⟩ := List.forall_mem_cons.mp agree
-    rw [lower,independent,emit_iff hz ho,ih _ tail,congr_gate g head,same_aux g head]
-    simp only [witness,List.flatMap_cons,stores_append,aux_length,Accept,List.forall_mem_cons]
+    rw [blocks,independent,emit_iff hz ho,ih _ tail,congr_gate g head,same_aux g head]
+    simp only [scratch,List.flatMap_cons,stores_append,aux_length,Accept,List.forall_mem_cons]
     exact ⟨fun h => ⟨⟨h.1.1,h.2.1⟩,h.1.2,h.2.2⟩, fun h => ⟨⟨h.1.1,h.2.1⟩,h.1.2,h.2.2⟩⟩
 
-theorem bounded {z b : Nat} (space : z+2 ≤ b) {gs}
+private theorem blocks_bounded {z b : Nat} (space : z+2 ≤ b) {gs}
     (h : ∀ g ∈ gs, ∀ i ∈ g.reads, i < z) :
-    ∀ op ∈ lower z b gs, ∀ i ∈ op.reads, i < b + extra gs := by
+    ∀ op ∈ blocks z b gs, ∀ i ∈ op.reads, i < b + countAux gs := by
   induction gs generalizing b with
-  | nil => simp [lower]
+  | nil => simp [blocks]
   | cons g gs ih =>
     obtain ⟨head,tail⟩ := List.forall_mem_cons.mp h
-    rw [lower,List.forall_mem_append,extra,← Nat.add_assoc]
+    rw [blocks,List.forall_mem_append,countAux,← Nat.add_assoc]
     refine ⟨?_,ih (by omega) tail⟩
     intro op ho i hi
     exact Nat.lt_of_lt_of_le (fresh space g head op ho i hi) (Nat.le_add_right _ _)
 
+-- Both the compiler and the witness writer use the public first-use
+-- order. The source slots remain a prefix, including all signed codes.
+def extra (gs : List Gate) := countAux (basis gs)
+def lower (z b : Nat) (gs : List Gate) := blocks z b (basis gs)
+def witness (w : Values) (gs : List Gate) := scratch w (basis gs)
+
+theorem witness_length (w gs) : (witness w gs).length = extra gs :=
+  scratch_length _ _
+
+theorem ring (z b gs) : ∀ op ∈ lower z b gs, Ring op := blocks_ring _ _ _
+
+theorem lower_iff {v w : Values} {z} (hz : v z = 0) (ho : v (z+1) = 1)
+    (b : Nat) (gs : List Gate) (agree : ∀ g ∈ gs, ∀ i ∈ g.reads, v i = w i) :
+    Accept (lower z b gs) v ↔ Accept gs w ∧ Stores v b (witness w gs) := by
+  rw [lower,blocks_iff hz ho _ _ (basis_reads (P:=fun i => v i = w i) agree),basis_iff]
+  rfl
+
+theorem bounded {z b : Nat} (space : z+2 ≤ b) {gs}
+    (h : ∀ g ∈ gs, ∀ i ∈ g.reads, i < z) :
+    ∀ op ∈ lower z b gs, ∀ i ∈ op.reads, i < b + extra gs :=
+  blocks_bounded space (basis_reads h)
+
 def compile (p : Plan) : Plan :=
   let z := p.slots.length
-  ⟨p.width,p.slots ++ (some 0 :: some 1 :: List.replicate (extra p.gates) none),
-    lower z (z+2) p.gates⟩
+  let gs := basis p.gates
+  ⟨p.width,p.slots ++ (some 0 :: some 1 :: List.replicate (countAux gs) none),
+    blocks z (z+2) gs⟩
 
 def extended (xs scratch : List Nat) := xs ++ (0::1::scratch)
 
@@ -182,6 +206,7 @@ theorem compiled_binding {p : Plan} {ins xs scratch}
     (binding : Binds p.slots ins xs) (len : scratch.length = extra p.gates) :
     Binds (compile p).slots (ins ++ scratch) (extended xs scratch) := by
   unfold compile
+  unfold extra at len
   simp only [← len]
   exact append_binding binding scratch
 
@@ -205,7 +230,7 @@ theorem range {p : Plan} {ins xs} (ready : prepare p ins = some xs) (positive : 
     refine ⟨fit,by omega,one,?_⟩
     intro x hx
     obtain ⟨g,hg,used⟩ := List.mem_flatMap.mp hx
-    exact fits g (range_ok (p:=p) (xs:=xs) ⟨fit,scope⟩ g hg) x used
+    exact fits g (basis_reads (range_ok (p:=p) (xs:=xs) ⟨fit,scope⟩) g hg) x used
   · simp only [compile,extended,List.length_append,List.length_cons,witness_length]
     rw [← binding.width]
     have eq : xs.length + (extra p.gates + 1 + 1) = xs.length + 2 + extra p.gates := by omega
