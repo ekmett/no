@@ -289,9 +289,11 @@ Two obligations govern the next implementation steps.
   the source alone fixes the plan. The opening chooses a binder of the
   required type for each argument. For [indexed applications](examples/route.no)
   with a fixed tree, each additive arm checks its own permutation.
-  Grouping reads by type lets one sum per group enforce exact use. Both
-  linkers still check every integer equation. Extend the source-only
-  approach to ambiguous heads, conversion and dependent eliminators.
+  Grouping reads by type lets one sum per group enforce exact use.
+  [Alternative declarations](BACKEND.md#choosing-a-declaration) can
+  share the same ordered premises. Both linkers still check every
+  integer equation. Extend the source-only approach to heads with
+  different premises, conversion and dependent eliminators.
 - **Projection.** Replace linear replay of the integer vector
   with a binding proof of the same bounded row evaluations. Preserve exact side checks or
   discharge them with their own range proofs. Refine the [sampled oracle theorem](formal/SampledTrace.lean) to the

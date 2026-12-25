@@ -1,10 +1,10 @@
 import Pattern
 import CompareText
-import PermutationTape
+import ChoiceTape
 
-/- A source fixes a tree of checked subterms and typed ports. Only the
-   actual linear addresses flow through the opening. The producer has to
-   recover the given graph, including every erased argument. -/
+/- A source fixes a tree of checked head tables and linear ports.
+   The opening selects one whole head per table and a typed address
+   permutation. Readback recovers both selections from the evidence. -/
 namespace No.PlanTree
 open Index Record
 open Kernel (Grade)
@@ -122,7 +122,8 @@ structure Block (s : Scope) (goal : Ty) (i : Nat) where
   gates : List Gate
   term : Values → Proof
   inputs : Proof → Option (List Nat)
-  sound : ∀ {v}, Pinned v i slots → Accept gates v → Complete s goal (term v)
+  sound : ∀ {v}, Pinned v i slots → Accept gates v →
+    Complete s goal (term v) ∧ inputs (term v) = some (PermutationTape.payload v i slots)
 
 private def pair {s : Scope} {a b i} (l : Block s a i)
     (r : Block s b (i+l.slots.length)) : Block s (.both a b) i :=
@@ -134,85 +135,165 @@ private def pair {s : Scope} {a b i} (l : Block s a i)
     intro v fixed ok
     obtain ⟨left,right⟩ := (independent v).mp ok
     obtain ⟨ls,rs⟩ := PermutationTape.split_fixed fixed
-    exact closePair (l.sound ls left) (r.sound rs right)⟩
+    obtain ⟨a,ea⟩ := l.sound ls left
+    obtain ⟨b,eb⟩ := r.sound rs right
+    exact ⟨closePair a b,by simp [ea,eb,PermutationTape.payload_append]⟩⟩
 
 open Pattern
 
+deriving instance DecidableEq for Core.Evidence
+deriving instance DecidableEq for Index.Proof
+
 def demand : Tree → List Ty
   | .port a => [a]
-  | .fixed _ => []
+  | .heads _ => []
   | .app _ f x => demand f ++ demand x
 
--- Repeated occurrences of a shared term have separate positions.
-def fill : Tree → List Nat → Proof
-  | .port _,js => .localVar (js.headD 0)
-  | .fixed e,_ => e
-  | .app a f x,js =>
-    .app .one a (fill f (js.take (demand f).length)) (fill x (js.drop (demand f).length))
+def tables : Tree → List (List Proof)
+  | .port _ => []
+  | .heads es => [es]
+  | .app _ f x => tables f ++ tables x
 
--- Validate the suggested shape without filling any of its ports.
--- Every fixed subtree is fully typed, scoped and independent of the
--- linear context. An application can only join two disjoint uses.
+-- Read addresses in linear occurrence order and head selections in
+-- declaration order at each head. A shared subterm has a position for
+-- every occurrence, including in separate additive arms.
+def fill : Tree → List Nat → List Proof → Proof
+  | .port _,js,_ => .localVar (js.headD 0)
+  | .heads _,_,es => es.headD (.localVar 0)
+  | .app a f x,js,es =>
+    .app .one a (fill f (js.take (demand f).length) (es.take (tables f).length))
+      (fill x (js.drop (demand f).length) (es.drop (tables f).length))
+
+-- The producer routes only the given graph. An address does not
+-- determine a declaration, nor can a later argument choose just one
+-- field of an erased substitution.
+def positions : Tree → Proof → Option (List Nat × List Proof)
+  | .port _,.localVar i => some ([i],[])
+  | .heads _,e => some ([],[e])
+  | .app _ f x,.app .one _ g y => do
+    let (js,es) ← positions f g
+    let (ks,fs) ← positions x y
+    return (js++ks,es++fs)
+  | _,_ => none
+
+-- Every alternative must be fully typed, scoped and independent of
+-- the linear context. The ordered premises are shared by construction.
 def valid (s : Scope) (goal : Ty) : Tree → Bool
   | .port a => decide (a = goal)
-  | .fixed e => e.fitsIn s.motives s.types s.indices && Index.check s.context goal e &&
+  | .heads es => es.all fun e =>
+    e.fitsIn s.motives s.types s.indices && Index.check s.context goal e &&
     decide (Usage.run (e.flow s.grades) [] = some [])
   | .app a f x => a.fitsIn s.motives s.types s.indices &&
     valid s (arrow .one a goal) f && valid s a x
 
-theorem filled {s goal t js}
-    (ok : valid s goal t) (matchReads : Permutation.Matches s.locals (demand t) js) :
-    Result s goal (fill t js) ⟨Permutation.powerSum js,js.length⟩ := by
-  induction t generalizing goal js with
+-- Correctness and a left inverse. Different head or address choices
+-- cannot yield the same proof at this tree.
+theorem filled {s goal t js es}
+    (ok : valid s goal t) (reads : Permutation.Matches s.locals (demand t) js)
+    (picks : ChoiceTape.Picks (tables t) es) :
+    Result s goal (fill t js es) ⟨Permutation.powerSum js,js.length⟩ ∧
+    positions t (fill t js es) = some (js,es) := by
+  induction t generalizing goal js es with
   | port a =>
     obtain rfl := of_decide_eq_true ok
-    cases matchReads with
+    cases picks
+    cases reads with
     | cons hit rest =>
       cases rest
-      simpa [fill,Permutation.powerSum] using port (s:=s) hit
-  | fixed e =>
-    cases matchReads
-    simp only [valid,Bool.and_eq_true,decide_eq_true_eq] at ok
-    exact fixed ok.1.1 ok.1.2 ok.2
+      exact ⟨by simpa [fill,Permutation.powerSum] using port (s:=s) hit,rfl⟩
+  | heads candidates =>
+    cases reads
+    cases picks with
+    | cons mem rest =>
+      cases rest
+      have term := List.all_eq_true.mp ok _ mem
+      simp only [Bool.and_eq_true,decide_eq_true_eq] at term
+      exact ⟨fixed term.1.1 term.1.2 term.2,rfl⟩
   | app d f x hf hx =>
     simp only [valid,Bool.and_eq_true] at ok
-    rw [demand,Permutation.Matches.append_iff] at matchReads
-    obtain ⟨left,right,rfl,l,r⟩ := matchReads
-    have fn := hf ok.1.2 l
-    have arg := hx ok.2 r
-    rw [fill,← l.length_eq,List.take_left,List.drop_left,List.length_append]
+    rw [demand,Permutation.Matches.append_iff] at reads
+    rw [tables,ChoiceTape.Picks.append_iff] at picks
+    obtain ⟨left,right,rfl,l,r⟩ := reads
+    obtain ⟨lf,rt,rfl,fst,snd⟩ := picks
+    obtain ⟨fn,leftOrigin⟩ := hf ok.1.2 l fst
+    obtain ⟨arg,rightOrigin⟩ := hx ok.2 r snd
+    rw [fill,← l.length_eq,List.take_left,List.drop_left,List.length_append,
+        ← fst.length_eq,List.take_left,List.drop_left]
     have sum : Permutation.powerSum (left++right) =
         Permutation.powerSum left + Permutation.powerSum right := by
       simp [Permutation.powerSum]
     rw [sum]
-    refine ⟨?_,Bool.and_eq_true_iff.mpr ⟨fn.2.1,arg.2.1⟩,.seq fn.2.2 arg.2.2⟩
-    simp [Proof.fitsIn,ok.1.1,fn.1,arg.1]
+    refine ⟨⟨?_,Bool.and_eq_true_iff.mpr ⟨fn.2.1,arg.2.1⟩,.seq fn.2.2 arg.2.2⟩,?_⟩
+    · simp [Proof.fitsIn,ok.1.1,fn.1,arg.1]
+    · simp [positions,leftOrigin,rightOrigin]
 
--- This pass recovers tentative addresses only. The producer checks
--- equality of the complete reconstructed term, including fixed parts.
-private def positions : Tree → Proof → Option (List Nat)
-  | .port _,.localVar i => some [i]
-  | .fixed _,_ => some []
-  | .app _ f x,.app .one _ g y => return (← positions f g) ++ (← positions x y)
-  | _,_ => none
+-- Source declaration positions are strictly increasing within
+-- each table. The erased arguments are retained in the actual entry.
+def owner : Proof → Nat
+  | .localVar i => i
+  | .atTy _ _ f | .atNat _ _ f _ | .atMotive _ _ f => owner f
+  | _ => 0
+
+-- Site ordinals and linear addresses use different laws. Adjacent
+-- blocks make the readback order explicit and let all candidate heads
+-- share their arguments, including those containing further choices.
+def assemble {s : Scope} {goal i t} {h : ChoiceTape.Block Proof} {b}
+    (ok : valid s goal t)
+    (heads : ChoiceTape.build owner (tables t) i = some h)
+    (ports : PermutationTape.build s.locals (demand t) (i+h.slots.length) = some b) :
+    Block s goal i :=
+  ⟨h.slots ++ b.slots,h.gates ++ b.gates,
+    fun v => fill t (b.order v) (h.choices v),
+    fun e => do
+      let (js,es) ← positions t e
+      return (← h.inputs es) ++ (← b.inputs js),by
+      intro v fixed pass
+      obtain ⟨ls,rs⟩ := PermutationTape.split_fixed fixed
+      obtain ⟨left,right⟩ := (independent v).mp pass
+      have picks := ChoiceTape.sound heads ls left
+      have assigned := PermutationTape.sound ports rs right
+      obtain ⟨use,origin⟩ := filled ok assigned.1 picks
+      unfold Permutation.powerSum at use
+      rw [Permutation.weight assigned, assigned.2.length_eq,List.length_range] at use
+      refine ⟨use,?_⟩
+      simp [origin,ChoiceTape.canonical heads ls left,
+        PermutationTape.canonical ports rs right,PermutationTape.payload_append]⟩
+
+-- Every legal filling of one planned tree has bounded words. These
+-- cells work in any larger plan at the declared absolute offset.
+theorem complete {s : Scope} {goal i t js es} {h : ChoiceTape.Block Proof} {b}
+    (ok : valid s goal t)
+    (heads : ChoiceTape.build owner (tables t) i = some h)
+    (ports : PermutationTape.build s.locals (demand t) (i+h.slots.length) = some b)
+    (reads : Permutation.Assigned s.locals (demand t) js)
+    (picks : ChoiceTape.Picks (tables t) es) :
+    let r := assemble ok heads ports
+    ∃ full xs, r.inputs (fill t js es) = some full ∧ Binds r.slots full xs ∧
+      (∀ x ∈ xs, x < 2^256) ∧
+      ∀ v, Compare.Stores v i xs → Accept r.gates v ∧ r.term v = fill t js es := by
+  obtain ⟨lh,xh,eh,bh,rh,ph⟩ := ChoiceTape.complete heads picks
+  obtain ⟨lp,xp,ep,bp,rp,pp⟩ := PermutationTape.complete ports reads
+  refine ⟨lh ++ lp,xh ++ xp,?_,PermutationTape.bind_append bh bp,
+    List.forall_mem_append.mpr ⟨rh,rp⟩,?_⟩
+  · simp [assemble,(filled ok reads.1 picks).2,eh,ep]
+  · intro v store
+    obtain ⟨first,second⟩ := (Compare.stores_append ..).mp store
+    rw [bh.width] at second
+    obtain ⟨left,choices⟩ := ph v first
+    obtain ⟨right,order⟩ := pp v second
+    exact ⟨(independent v).mpr ⟨left,right⟩,by simp [assemble,choices,order]⟩
 
 private abbrev Work := StateT Nat Option
 
 private def body (s : Scope) (goal : Ty) (i : Nat) : Work (Block s goal i) := do
-  guard (!s.locals.isEmpty)
   let t ← derive s.locals s.globals goal
   if ok : valid s goal t then
-    match made : PermutationTape.build s.locals (demand t) i with
+    match heads : ChoiceTape.build owner (tables t) i with
     | none => failure
-    | some b =>
-      return ⟨b.slots,b.gates,fun v => fill t (b.order v),
-        fun e => (positions t e).bind b.inputs,by
-          intro v fixed pass
-          have h := PermutationTape.sound made fixed pass
-          have use := filled ok h.1
-          unfold Permutation.powerSum at use
-          rw [Permutation.weight h, h.2.length_eq,List.length_range] at use
-          exact use⟩
+    | some h =>
+      match ports : PermutationTape.build s.locals (demand t) (i+h.slots.length) with
+      | none => failure
+      | some _ => return assemble ok heads ports
   else failure
 
 -- Each alternative must consume the entire scope. Build the two
@@ -226,21 +307,27 @@ private def build : Nat → (s : Scope) → (goal : Ty) → (i : Nat) → Work (
       fun e => match e with
         | .lam .one t => child.inputs t
         | _ => none,
-      fun pins ok => closeObject (child.sound pins ok)⟩
+      fun pins ok =>
+        let cert := child.sound pins ok
+        ⟨closeObject cert.1,cert.2⟩⟩
   | n+1,s,.allTy b,i => do
     let child ← build n s.underType b i
     return ⟨child.slots,child.gates,fun v => .introTy (child.term v),
       fun e => match e with
         | .introTy t => child.inputs t
         | _ => none,
-      fun pins ok => closeType (child.sound pins ok)⟩
+      fun pins ok =>
+        let cert := child.sound pins ok
+        ⟨closeType cert.1,cert.2⟩⟩
   | n+1,s,.allMotive b,i => do
     let child ← build n s.underMotive b i
     return ⟨child.slots,child.gates,fun v => .introMotive (child.term v),
       fun e => match e with
         | .introMotive t => child.inputs t
         | _ => none,
-      fun pins ok => closeMotive (child.sound pins ok)⟩
+      fun pins ok =>
+        let cert := child.sound pins ok
+        ⟨closeMotive cert.1,cert.2⟩⟩
   | n+1,s,.pi q b,i => do
     if h : q ≠ .one then
       let child ← build n (s.underIndex q h) b i
@@ -248,7 +335,9 @@ private def build : Nat → (s : Scope) → (goal : Ty) → (i : Nat) → Work (
         fun e => match e with
           | .intro _ t => child.inputs t
           | _ => none,
-        fun pins ok => closeIndex h (child.sound pins ok)⟩
+        fun pins ok =>
+          let cert := child.sound pins ok
+          ⟨closeIndex h cert.1,cert.2⟩⟩
     else failure
   | n+1,s,.both a b,i => do
     let l ← build n s a i
@@ -279,10 +368,11 @@ def Program.plan (p : Program h) (source : String) : Plan :=
 
 def Program.evidence (p : Program h) (v : Values) := p.tree.term v
 
-theorem transfer {source inputs xs} (p : Program h)
+theorem replay {source inputs xs} (p : Program h)
     (ready : prepare (p.plan source) inputs = some xs)
     (ok : Record.check (p.plan source) inputs = true) :
-    verify (p.declarations.map normal) (normal p.target) (p.evidence (values xs)) = true := by
+    verify (p.declarations.map normal) (normal p.target) (p.evidence (values xs)) = true ∧
+    p.tree.inputs (p.evidence (values xs)) = some inputs := by
   have bind := (prepare_iff.mp ready).1
   obtain ⟨ys,also,_,pass⟩ := check_iff.mp ok
   obtain rfl := also.unique bind
@@ -292,14 +382,39 @@ theorem transfer {source inputs xs} (p : Program h)
     apply Scalar.constant bind
     change (p.tree.slots ++ Compare.publicWords source)[j]? = some (some k)
     rwa [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hit).choose]
-  obtain ⟨fits,typed,cert⟩ := p.tree.sound pinned pass
+  obtain ⟨⟨fits,typed,cert⟩,encoded⟩ := p.tree.sound pinned pass
+  have words : PermutationTape.payload (values ys) 0 (p.plan source).slots = inputs :=
+    PermutationTape.bound_words bind (fun j x hit => by simp [values,hit])
+  simp only [Program.plan,Compare.publicWords,PermutationTape.payload_append,
+    PermutationTape.public_payload,List.append_nil] at words
+  refine ⟨?_,words ▸ encoded⟩
   have used := UseCount.sound cert
   have run := congrFun (used.run_eq .skip) []
   exact Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr
     ⟨Bool.and_eq_true_iff.mpr ⟨p.fits,fits⟩,typed⟩,decide_eq_true run⟩
 
-deriving instance DecidableEq for Core.Evidence
-deriving instance DecidableEq for Index.Proof
+theorem transfer {source inputs xs} (p : Program h)
+    (ready : prepare (p.plan source) inputs = some xs)
+    (ok : Record.check (p.plan source) inputs = true) :
+    verify (p.declarations.map normal) (normal p.target) (p.evidence (values xs)) = true :=
+  (replay p ready ok).1
+
+-- Under one public plan, equality of the complete reconstructed
+-- proofs is exactly equality of their private words. Boundary.unique_payload
+-- also fixes the compact opening of each accepted full record.
+theorem unique {source left right xs ys} (p : Program h)
+    (first : prepare (p.plan source) left = some xs)
+    (second : prepare (p.plan source) right = some ys)
+    (okLeft : Record.check (p.plan source) left = true)
+    (okRight : Record.check (p.plan source) right = true) :
+    p.evidence (values xs) = p.evidence (values ys) ↔ left = right := by
+  constructor
+  · intro same
+    have a := (replay p first okLeft).2
+    rw [same,(replay p second okRight).2] at a
+    exact (Option.some.inj a).symm
+  · rintro rfl
+    rw [Option.some.inj (first.symm.trans second)]
 
 -- The supplied graph must be an actual filling. Merely finding some
 -- other proof of the right shape or of the same goal does not suffice.
@@ -318,6 +433,9 @@ theorem readback {p : Program h} {source g words} (ok : p.inputs source g = some
   exact ⟨xs,prepared,eq.symm ▸ term.source⟩
 
 #print axioms filled
+#print axioms complete
+#print axioms replay
+#print axioms unique
 #print axioms transfer
 #print axioms readback
 end No.PlanTree

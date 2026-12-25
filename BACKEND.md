@@ -387,7 +387,7 @@ uses the [event commands](#proving-typing-and-linear-usage).
 
 #### Permutations within a type
 
-For a fixed application tree, group the required arguments and supplied
+For a fixed tree of premises, group the required arguments and supplied
 linear variables by type. Each group must have the same number of
 arguments as variables. Number variables from zero, nearest first,
 keeping their ranks across groups. A read of rank `j` supplies
@@ -422,6 +422,7 @@ slot per 31 bytes of UTF-8 source, rounding up once for the whole file.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | [Exchange](examples/exchange.no) | 10 | 3 | 4 | 4 | 3 |
 | [Route](examples/route.no) | 28 | 10 | 14 | 12 | 8 |
+| [Route with head choices](#choosing-a-declaration) | 47 | 14 | 22 | 20 | 12 |
 
 Regenerate plans and records that used the previous fixed-head
 layout. At `afa71a2`, exchange needed 17 gates and a compact opening
@@ -439,16 +440,47 @@ limit of 256 admits up to 127 under the leading lambdas.
 
 The [indexed planner](formal/PlanTree.lean) follows leading binders
 and additive pairs. Erased binders affect lexical scope and leave
-the linear ranks unchanged. Each arm needs at least one linear object
-input. A leaf can read a matching linear local.
-Otherwise a unique global head must produce the requested type,
-with its erased type and natural parameters determined by
-[matching the result](formal/Pattern.lean). The planner rechecks
-the specialization and recurses on its linear arguments. The whole
-mixed plan shares a work budget of 16,384. Competing heads, unresolved
-parameters and cycles can prevent a plan even when a supplied graph checks.
-If matching fixes a parameter at `3`, a graph supplying `add 1 2`
-can pass LF conversion but falls outside this plan.
+the linear ranks unchanged. A required type can come from a matching
+local or a table of global declarations. The planner determines each
+declaration's erased arguments by [matching its result](formal/Pattern.lean).
+It checks the specialization and recurses on the common linear premises.
+Both their types and grades must agree in order. A direct local competing
+with a global, different premise lists, unresolved parameters or cycles
+can prevent a plan. The whole mixed plan shares a work budget of 16,384.
+If matching fixes a parameter at `3`, a graph supplying `add 1 2` can
+pass LF conversion but falls outside this plan.
+
+#### Choosing a declaration
+
+Insert these lines before `%synth` in [Route](examples/route.no).
+
+```no
+collect : {0 a : type} -> {0 n : nat} -> vec n a -o vec n a -o chunk n a.
+seal : pi (0 a : type) (0 n : nat). chunk n a -o vec n a -o out n a.
+glue : pi (0 n : nat) (0 a : type). vec n a -o vec n a -o chunk n a.
+```
+
+Each arm can now choose `finish` or `seal`, then `pack`, `collect`
+or `glue`. The premises stay the same even though the erased argument
+orders differ. With six ways to order the inputs, the two arms give
+`(2 × 3 × 6)² = 1,296` choices. The [test](tests/spine.py) uses
+
+```no
+route = n a x y z => <seal a n (collect x y) z, finish (glue n a z y) x>.
+```
+
+For a table of `k > 1` eligible declarations, the opening supplies a
+zero-based ordinal `j` in declaration order and a slack value. The
+[checker](formal/ChoiceTape.lean) requires `j + slack = k − 1`.
+Each occurrence costs three slots and one residual equation. A single
+eligible declaration adds no slots, values or equations. Head choices
+precede the input permutation in each arm. Above, the pairs are
+`(1, 0), (1, 1)` on the left and `(0, 1), (2, 0)` on the right.
+The opening reveals both the chosen declarations and the input order.
+Even a goal with no linear inputs can have head choices. For example,
+`x : p 0` and `y : p 0` give two openings for the goal `p 0`.
+The mixed plan requires at least one head choice or linear read to
+produce an integer equation.
 
 #### Choosing among alternatives
 

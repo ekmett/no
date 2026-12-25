@@ -1,14 +1,14 @@
 import IndexEvents
 
 /- Select a public application tree from a source telescope alone.
-   The leaves that depend on the witness are typed linear reads.
-   Every other leaf replays one checked specialization of a declaration. -/
+   A leaf is a typed linear read or a finite choice of fully specialized
+   declarations. Every candidate at a leaf has the same premises. -/
 namespace No.Pattern
 open Index
 
 inductive Tree where
   | port (a : Ty)
-  | fixed (e : Proof)
+  | heads (es : List Proof)
   | app (domain : Ty) (fn arg : Tree)
 
 -- Erased parameters are initially unknown. A position in the result
@@ -187,24 +187,31 @@ private def domains : Nat → Ty → Option (List Ty)
   | k+1,.pi .one b => return .base .nat :: (← domains k (← IndexEvents.strengthen? b))
   | _,_ => none
 
-private structure Head (Γ : List Ty) (goal : Ty) where
+-- Group only after replaying all erased arguments. Source order fixes
+-- the head ordinals. A declaration has a single lexical address and
+-- the matcher provides at most one specialization for that address.
+private structure Heads where
   inputs : List Ty
-  term : Proof
-  checked : check Γ (inputs.foldr (arrow .one) goal) term = true
+  terms : List Proof
   height : Nat
 
-private def select (locals globals : List Ty) (goal : Ty) :
-    Work (Option (Head (locals ++ globals) goal)) := do
-  let mut found : Option (Head (locals ++ globals) goal) := none
+private def select (locals globals : List Ty) (goal : Ty) : Work (Option Heads) := do
+  let mut found := none
   for a in globals, i in [:globals.length] do
     spend
     let some (pat,arity,s) := parameters a 0 0 | continue
     let some args := matchTy {} pat goal s | continue
     let (t,e) ← specialize a (locals.length+i) args
     let some ds := domains arity t | failure
-    if h : check (locals ++ globals) (ds.foldr (arrow .one) goal) e = true then
-      guard found.isNone
-      found := some ⟨ds,e,h,1+args.indices.size+args.types.size⟩
+    -- Deferred arithmetic equalities must agree after specializing.
+    -- PlanTree.valid checks the assembled terms against the full scope.
+    if t = ds.foldr (arrow .one) goal then
+      let height := 1+args.indices.size+args.types.size
+      match found with
+      | none => found := some (Heads.mk ds [e] height)
+      | some prev =>
+        guard (ds = prev.inputs)
+        found := some ⟨ds,e::prev.terms,max height prev.height⟩
   return found
 
 private def build (locals globals : List Ty) (path : List Ty) (goal : Ty) :
@@ -218,7 +225,7 @@ private def build (locals globals : List Ty) (path : List Ty) (goal : Ty) :
       guard found.isNone
       return (.port goal,1)
     let some head := found | failure
-    let mut tree := Tree.fixed head.term
+    let mut tree := Tree.heads head.terms.reverse
     let mut height := head.height
     for a in head.inputs do
       let (arg,h) ← build locals globals (goal::path) a depth

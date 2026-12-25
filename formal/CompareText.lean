@@ -22,7 +22,7 @@ def render (p : Plan) :=
 
 -- Public text fits 31 bytes per 256-bit word. The leading one in each
 -- word preserves the size and any zero bytes of the final chunk.
-def publicWords (text : String) : Slots := Id.run do
+def publicData (text : String) : List Nat := Id.run do
   let mut words := #[]
   let mut word := 1
   let mut n := 0
@@ -30,11 +30,13 @@ def publicWords (text : String) : Slots := Id.run do
     word := 256*word + byte.toNat
     n := n+1
     if n == 31 then
-      words := words.push (some word)
+      words := words.push word
       n := 0
       word := 1
-  if n != 0 then words := words.push (some word)
+  if n != 0 then words := words.push word
   return words.toList
+
+def publicWords (text : String) : Slots := (publicData text).map some
 
 def supported (p : Plan) : Bool :=
   let c := compile p

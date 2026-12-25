@@ -328,8 +328,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # Conversion alone permits a different erased argument. The
     # source-only plan inferred the literal and has no choice for it.
     families = "p : nat -> type. q : nat -> type. "
-    plan_for(families + "k : pi (0 n : nat). p n -o q n. %synth use : p 3 -o q 3.")
-    encode("x => k 3 x")
+    plan_for(families + "f : p 3 -o q 3. k : pi (0 n : nat). p n -o q n. "
+             "%synth use : p 3 -o q 3.")
+    assert encode("x => f x")[1] != encode("x => k 3 x")[1]
     compile_term("x => k (add 1 2) x")
     run(lean, "--spine-values", dag, source, reject=True)
 
@@ -345,13 +346,31 @@ with tempfile.TemporaryDirectory() as tmp:
     compile_term("x => k 3 x")
     run(lean, "--spine-plan", source, reject=True)
 
-    # Check specialization, grade, ambiguous heads, termination and arity.
+    # A choice can fill the entire proof, with no linear inputs. Both
+    # openings link to the plan. Only the first opens its commitment.
+    plan_for("p : nat -> type. x : p 0. y : p 0. %synth use : p 0.")
+    _, first, (pin, nonce, claim, proof) = prove("constant", "x")
+    assert first.read_text().split() == ["$boundary", "0", "1"]
+    assert encode("y")[1].split() == ["$values", "1", "0"]
+    run(replay, "--verify-projection", pin, plan, full, nonce, claim, proof, reject=True)
+
+    # A generated case declaration does not turn two constructors
+    # with the same type into the same choice.
+    plan_for("%data tag : type -> type where left : pi (0 t : type). t -o tag t. "
+             "right : pi (0 t : type). t -o tag t. %end. "
+             "%synth use : pi (0 a : type). a -o tag a.")
+    assert encode("a x => left a x")[1] != encode("a x => right a x")[1]
+
+    # Matching result types are insufficient. Premise order, nested
+    # grades and overlap with a direct local read also matter.
     # Four demands for three inputs must fail before a carry can make
     # 1 + 1 + 1 + 4 look like 1 + 2 + 4.
     for clause in [
         "k : pi (0 n : nat). p n -o q n. %synth use : p 4 -o q 3.",
         "k : pi (0 n : nat). p n -> q n. %synth use : p 3 -o q 3.",
-        "f : p 3 -o q 3. g : p 3 -o q 3. %synth use : p 3 -o q 3.",
+        "f : p 3 -o p 4 -o q 3. g : p 4 -o p 3 -o q 3. %synth use : p 3 -o p 4 -o q 3.",
+        "f : (p 3 -o p 4) -o q 3. g : (p 3 -> p 4) -o q 3. %synth use : (p 3 -o p 4) -o q 3.",
+        "f : p 3. %synth use : p 3 -o p 3.",
         "k : pi (0 n : nat). q (add n 1) -o q n. %synth use : q 0.",
         "k : pi (0 n : nat). p n -o p n -o p n -o p n -o q n. "
         "%synth use : p 3 -o p 3 -o p 3 -o q 3.",
@@ -359,9 +378,27 @@ with tempfile.TemporaryDirectory() as tmp:
         source.write_text(families + clause)
         run(lean, "--spine-plan", source, reject=True)
 
+    # Extend Route with interleaved declarations. Each arm chooses a
+    # finish operation and a packing operation in that order. The dense
+    # ordinals skip unrelated declarations and preserve erased arguments.
+    route = Path(__file__).resolve().parents[1] / "examples" / "route.no"
+    extra = ("collect : {0 a : type} -> {0 n : nat} -> vec n a -o vec n a -o chunk n a.\n"
+             "seal : pi (0 a : type) (0 n : nat). chunk n a -o vec n a -o out n a.\n"
+             "glue : pi (0 n : nat) (0 a : type). vec n a -o vec n a -o chunk n a.\n")
+    plan_for(route.read_text().replace("%synth", extra + "%synth"))
+    body = "n a x y z => <seal a n (collect x y) z, finish (glue n a z y) x>"
+    _, short, _ = prove("choices", body, "route")
+    for path, compact in ((full, False), (short, True)):
+        left = record("aaa", (4, 2, 1), compact=compact).split()[1:]
+        right = record("aaa", (1, 2, 4), compact=compact).split()[1:]
+        assert path.read_text().split()[1:] == ["1", "0", "1", "1", *left, "0", "1", "2", "0", *right]
+    bad = full.read_text().split()
+    bad[3:5] = ["3", "0"]  # Only ordinals 0 through 2 can choose a packer.
+    refute(" ".join(bad) + "\n", ["add"])
+
     # The source fixes both pack/finish trees. Enumerate the independent
     # input permutations, with the nearest binder z at weight one.
-    source = Path(__file__).resolve().parents[1] / "examples" / "route.no"
+    source = route
     plan.write_text(run(lean, "--spine-plan", source))
     opening = root / "route.boundary"
     arms = {f"finish (pack {x} {y}) {z}": tuple(1 << "zyx".index(v) for v in (x, y, z))

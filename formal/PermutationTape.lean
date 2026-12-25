@@ -902,14 +902,16 @@ private def dense (n : Nat) : Option Nat := do
 
 #guard dense 256 == some 512
 #guard (dense 257).isNone
-#guard (build [true] [true] 4092).isSome
-#guard (build [true] [true] 4093).isNone
 #guard (build [false,true] [true,true] 0).isNone
 
--- The two equal labels share one mask, so this mixed block occupies
--- nine slots and reaches the final address exactly at offset 4087.
-#guard (build [7,4,7] [7,7,4] 4087).isSome
-#guard (build [7,4,7] [7,7,4] 4088).isNone
+-- End at the last legal slot, then shift the entire block one slot
+-- right. Exercise both a single read and ranks sharing a sparse mask.
+private def boundary (supply demand : List Nat) : Bool :=
+  let i := 4096 - required supply demand
+  (build supply demand i).isSome && (build supply demand (i+1)).isNone
+
+#guard boundary [1] [1]
+#guard boundary [7,4,7] [7,7,4]
 
 #print axioms capacity
 #print axioms complete
