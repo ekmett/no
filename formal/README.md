@@ -3036,6 +3036,30 @@ account for setup, the optional probe and graph scan, each branch
 and the retained rows. An unresolved slice declines this enumeration.
 No choice of separator guarantees that every finite set will fit.
 
+#### Competing definitions at one original coordinate
+
+Take `y = x+x`, `y = x*x` and `z = y*y`. Using `x²` first makes the
+expression for `z` quartic. Using `2x` keeps it quadratic. The other
+equation still restricts `x` to 0 or 2. At `x = 3`, the formulas
+disagree on `y` and both fail the original constraints.
+
+[WriterPlan.lean](WriterPlan.lean) checks proposed writes at physical
+pivot addresses through the signed class views. A translated origin
+or reflection preserves degree. Algebraic cancellation may lower it,
+so the comparison uses the actual result. For the same external
+coordinates, `alternate` proves that successfully compiled schedules
+agree on acceptance and on the full accepted assignment. `atRank_ok`
+then reads the requested slots in their original order, including
+private or repeated inputs. Failure to compile is inconclusive.
+
+[WriterQueue.lean](WriterQueue.lean) models the competing offers after
+compulsory writes. It keeps the oldest available offer at the lowest
+degree, with unrepresentable results last. Each strict improvement
+posts one entry, at most four per live class. `dispatch` proves
+that skipping obsolete entries preserves the choice. `execute`
+connects a saved proposal to its original equation after intervening
+writes, provided earlier inputs remain intact and its output is free.
+
 #### Checking signed arithmetic through a producer schedule
 
 An arithmetic definition can outgrow a quadratic projection while
@@ -5246,6 +5270,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AnswerSupport.computed_exact, preimages_exact and index_order](ComputedSupport.lean) | Independent representatives recover all complete witnesses once, with one lexicographic rank per displayed key. | [Computed argument enumeration](#enumerating-bounded-scalar-answers) |
 | [No.PolynomialFields.covers](PolynomialFields.lean), [PolynomialRuns.collect_ok](PolynomialRuns.lean) and [PolynomialSupport.rows_ok](PolynomialSupport.lean) | Intersecting all one-parameter polynomial restrictions gives each original source row exactly once, including computed inputs. | [Scaled products and reflected inputs](../tests/answer_support.py) |
 | [No.PolynomialFields.subscriber_count, wake_count and ready_origin](PolynomialFields.lean) | Filling a source slot releases every occurrence, including aliases. A successful inverse identifies exactly one unresolved operand. | [Competing polynomial definitions](../tests/answer_support.py) |
+| [No.WriterPlan.alternate, rejected](WriterPlan.lean), [dispatch_order, ticket_bound and execute](WriterQueue.lean) | Choosing a lower-degree formula keeps all original obligations and preserves each accepted physical assignment. | [Competing definitions](#competing-definitions-at-one-original-coordinate) |
 | [No.DirectedBounds.Writes.exact](ProducerOwnership.lean), [certified, safe_prefix and completion](DirectedBounds.lean) | Every alternative prefix respects the checked orientation, signed bounds and repeated-output checks. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.Separator.Incidence.posted_eq](ReaderIndex.lean), [No.ZeroProbe.exclude_ok, budget and ask_ok](ZeroProbe.lean) | Each zero probe uses original rule occurrences and supplies nonzero evidence only through a checked contradiction. | [Late choices](#late-choices-on-original-coordinates) |
 | [No.ZeroProbe.singular_ok](ZeroProbe.lean), [No.Fiber.certified](FiberRecovery.lean), [No.WriterBounds.Certificate.safe](WriterBounds.lean) | A checked slope determines one input after every feasible zero is ruled out. Original computations remain bounded in the presence of multiple writers. | [Late choices](#late-choices-on-original-coordinates) |

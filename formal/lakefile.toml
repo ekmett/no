@@ -487,6 +487,8 @@ roots = [
   "RunIntersection",
   "FiberCross",
   "WriterBounds",
+  "WriterPlan",
+  "WriterQueue",
   "FiberRecovery",
   "FiberAgreement",
   "ComputedSupport",
