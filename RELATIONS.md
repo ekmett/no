@@ -404,6 +404,14 @@ introduce LF assumptions. Use `--certify` with a trusted signature to check
   depth of the emitted terms separately. These output errors also stop
   sampling before the affected path can count toward an answer or failure.
 
+Ordinary depth-first search [records mutations](src/solver/trail.rs) so each
+sibling starts with the same bindings, pending goals and evidence as its
+parent had at the choice. Backtracking undoes writes to older heap slots in
+reverse order and discards slots and proof records added since the choice.
+A pending argument alignment can resize the query itself, so that choice
+keeps a full copy. Backtracking never refunds steps. The [decoder](src/checkpoint.rs)
+selects one path at a time and keeps its own checkpoints across walks.
+
 ### From a scalar query to an assignment
 
 For the [bounded arithmetic fragment](PROOFS.md#supported-arithmetic),
@@ -731,15 +739,21 @@ case times. The next two use each case's ratio to direct search.
 
 The original auto policy split 10 graphs. Larger products account for
 most of the savings.
-The median case changed little and some small controls ran slower. Auto
-copied 58,710 heap slots for suspended choices and resumed 2,239 siblings,
+The median case changed little and some small controls ran slower.
+These runs predate rollback. At the time, auto copied 58,710 heap slots
+for suspended choices and resumed 2,239 siblings,
 compared with 110,656 slots and 3,593 resumes for direct search. Peak
 suspended slots fell from 206 to 131. These counts exclude other storage.
 
-These are local release measurements on an i9-12900K. Each case used the
+Current runs report heap slots copied for pending alignments
+(`alignment_slots`), goal entries saved from both active and delayed queues
+(`saved_goals`), writes to the undo log (`edits`), its peak live entry count
+(`peak_edits`) and siblings resumed (`resumed`).
+
+The table gives local release measurements on an i9-12900K. Each case used the
 median of nine interleaved runs, including planning, reconstruction and
 record collection after lowering. The table reports each statistic's
-median over five trials. To repeat one trial, run
+median over five trials. To run one trial with the current solver, use
 
 ```sh
 cargo test --release --features bench --bin no separator_cost -- --ignored --nocapture --test-threads=1

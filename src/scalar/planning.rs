@@ -428,9 +428,9 @@ fn check(held: bool, timing: bool) {
                     Some(v) if matches!(graph.wires[v].source, Source::Choice) => "hidden",
                     _ => "computed",
                 };
-                println!("measure,{split},{name},{policy:?},{},{},{wire},{role},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                println!("measure,{split},{name},{policy:?},{},{},{wire},{role},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 graph.wires.len(),candidates.len(),r.estimate.map_or_else(||"unknown".into(),|v|v.to_string()),
-                r.interval,r.survivors,r.work.visits,r.work.reads,r.searches,expected.len(),r.steps,r.snapshots.copied,r.snapshots.resumed,r.snapshots.pending,r.fallback,r.plan_ns,r.total_ns,trials.last().unwrap().total_ns);
+                r.interval,r.survivors,r.work.visits,r.work.reads,r.searches,expected.len(),r.steps,r.snapshots.alignment_slots,r.snapshots.saved_goals,r.snapshots.edits,r.snapshots.peak_edits,r.snapshots.resumed,r.fallback,r.plan_ns,r.total_ns,trials.last().unwrap().total_ns);
             }
         }
     }
@@ -444,13 +444,13 @@ fn checked_schedules_preserve_original_assignments() {
 #[test]
 #[ignore = "wall time comparison"]
 fn separator_cost_train() {
-    println!("\nmeasure,set,case,policy,wires,cuts,wire,role,estimate,interval,survivors,visits,reads,searches,records,steps,copied,resumed,pending,fallback,planning_ns,total_ns,max_ns");
+    println!("\nmeasure,set,case,policy,wires,cuts,wire,role,estimate,interval,survivors,visits,reads,searches,records,steps,alignment_slots,saved_goals,edits,peak_edits,resumed,fallback,planning_ns,total_ns,max_ns");
     check(false, true);
 }
 
 #[test]
 #[ignore = "held-out wall time comparison"]
 fn separator_cost_held() {
-    println!("\nmeasure,set,case,policy,wires,cuts,wire,role,estimate,interval,survivors,visits,reads,searches,records,steps,copied,resumed,pending,fallback,planning_ns,total_ns,max_ns");
+    println!("\nmeasure,set,case,policy,wires,cuts,wire,role,estimate,interval,survivors,visits,reads,searches,records,steps,alignment_slots,saved_goals,edits,peak_edits,resumed,fallback,planning_ns,total_ns,max_ns");
     check(true, true);
 }

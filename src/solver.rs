@@ -13,6 +13,8 @@ mod db;
 #[path = "integer_domain.rs"]
 mod integer_domain;
 mod progression;
+mod trail;
+use trail::{Branch, History};
 #[path = "residues.rs"]
 mod residues;
 use crate::anf::arithmetic;
@@ -40,18 +42,18 @@ pub(crate) mod snapshots {
 
     #[derive(Default, Clone, Copy)]
     pub struct Traffic {
-        pub copied: usize,
+        pub alignment_slots: usize,
+        pub saved_goals: usize,
+        pub edits: usize,
+        pub peak_edits: usize,
         pub resumed: usize,
-        pub pending: usize,
     }
     thread_local! { pub static TOTAL: Cell<Traffic> = Cell::default(); }
-    pub(super) fn observe(copied: usize, resumed: bool, pending: usize) {
+    pub(super) fn update(record: impl FnOnce(&mut Traffic)) {
         TOTAL.with(|cell| {
-            let mut q = cell.get();
-            q.copied += copied;
-            q.resumed += usize::from(resumed);
-            q.pending = q.pending.max(pending);
-            cell.set(q);
+            let mut traffic = cell.get();
+            record(&mut traffic);
+            cell.set(traffic);
         });
     }
 }
@@ -68,8 +70,7 @@ enum Goal {
 struct State {
     plans: Option<std::sync::Arc<crate::frontend::Plans>>,
     heap: Vec<Term>,
-    // Enabled only while a decoder can save another checkpoint.
-    templates: Option<Vec<checkpoint::Template>>,
+    history: History,
     // Append-only, sorted by the absolute address in this branch.
     indices: Vec<(Id, HeadIndex)>,
     goals: Vec<Goal>,
@@ -104,7 +105,6 @@ enum Step {
     Wait,
     Exhausted,
     Fail,
-    Fork(Vec<State>),
     Enumerate(Id, Candidates, Option<(Id, Vec<Id>)>),
     Error(String),
 }
@@ -306,7 +306,7 @@ impl State {
         if self.occurs(x, t) {
             return Step::Fail;
         }
-        self.heap[x] = Term::Link(t);
+        self.replace(x, Term::Link(t));
         self.changed = true;
         Step::Done
     }
@@ -345,7 +345,7 @@ impl State {
                 if matches!(&self.heap[t],Term::Call(_,xs) if xs.is_empty()) {
                     return self.bind(v, t);
                 }
-                self.heap[v] = Term::Num(n);
+                self.replace(v, Term::Num(n));
                 self.changed = true;
                 return Step::Done;
             }
@@ -797,7 +797,7 @@ impl State {
                 Term::Call(f, mut prefix) => {
                     prefix.extend(suffix);
                     // Suspended callback constraints must be visible to propagation.
-                    self.heap[id] = Term::Call(f.clone(), prefix.clone());
+                    self.replace(id, Term::Call(f.clone(), prefix.clone()));
                     (f, prefix)
                 }
                 Term::Free => return Step::Wait,
@@ -824,7 +824,7 @@ impl State {
                 Some(HeadIndex::IntType) => return Step::Done,
                 Some(HeadIndex::NatType) if args.len() == 1 => return Step::Fail,
                 Some(HeadIndex::NatType) => {
-                    self.heap[id] = Term::Call(builtin::NATURAL.into(), vec![args[1]]);
+                    self.replace(id, Term::Call(builtin::NATURAL.into(), vec![args[1]]));
                     return self.primitive(builtin::NATURAL, &args[1..], p).unwrap();
                 }
                 _ => return Step::Wait,
@@ -909,20 +909,11 @@ impl State {
             self.enter_rule(program, alternatives[0], &args, id);
             return Step::Done;
         }
-        if decoded {
-            return Step::Choose(Choice::Clause {
-                goal: id,
-                args,
-                rules: alternatives,
-            });
-        }
-        let mut forks = Vec::new();
-        for clause in alternatives {
-            let mut s = self.clone();
-            s.enter(&program.clauses[clause], &args, id);
-            forks.push(s);
-        }
-        Step::Fork(forks)
+        Step::Choose(Choice::Clause {
+            goal: id,
+            args,
+            rules: alternatives,
+        })
     }
     fn enter_rule(&mut self, program: &Program, rule: usize, args: &[Id], id: Id) {
         self.enter_frame(&program.clauses[rule], args, id, Some(rule));
@@ -959,7 +950,7 @@ impl State {
             }
         }
         for t in &c.nodes {
-            if let (Some(templates), Some(rule)) = (&mut self.templates, rule) {
+            if let (History::Templates(templates), Some(rule)) = (&mut self.history, rule) {
                 checkpoint::Template::record(templates, t, self.heap.len(), off, rule);
             }
             self.heap.push(t.shift(off));
@@ -2153,42 +2144,14 @@ fn drive(
     if let Some((_, cache)) = &decoder {
         cache.track(&mut initial);
     }
-    // A suspended domain owns one snapshot. Branches are instantiated
-    // on demand, so between(1,100000,x) doesn't copy the heap 100000 times.
-    let mut stack = vec![(
-        initial,
-        None::<(Id, Candidates, usize, Option<(Id, Vec<Id>)>)>,
-    )];
+    let mut s = initial;
+    let mut stack = Vec::<(Branch, Choice, usize)>::new();
+    let mut suspended = 0usize;
     let mut out = String::new();
     let mut unresolved = false;
-    #[cfg(all(test, feature = "bench"))]
-    let mut suspended = 0usize;
-    while let Some((mut s, choice)) = stack.pop() {
-        if let Some((id, values, i, lookup)) = choice {
-            let next = (i + 1 < values.len()).then(|| s.clone());
-            #[cfg(all(test, feature = "bench"))]
-            {
-                if i != 0 {
-                    suspended -= s.heap.len();
-                }
-                let saved = next.as_ref().map_or(0, |x| x.heap.len());
-                suspended += saved;
-                snapshots::observe(saved, i != 0, suspended);
-            }
-            if let Candidates::Tied(groups) = &values {
-                probe = true;
-                rows = Some(groups[i].rows.clone());
-                if next.is_none() {
-                    retained -= groups.capacity() * size_of::<Tied>();
-                }
-            }
-            s.assign_choice(id, values.value(i, p), lookup.as_ref());
-            if let Some(next) = next {
-                stack.push((next, Some((id, values, i + 1, lookup))));
-            }
-        }
-        loop {
-            if *budget == 0 || !within_limits(s.heap.len(), stack.len()) {
+    loop {
+        let choice = loop {
+            if *budget == 0 || !within_limits(s.heap.len(), suspended) {
                 if matches!(output, Output::Census(_)) {
                     return Err(if *budget == 0 {
                         "budget_exhausted"
@@ -2251,20 +2214,20 @@ fn drive(
                         if accept(p, Assignment::Row(&choices), budget)?.is_break() {
                             return Ok(String::new());
                         }
-                        break;
+                        break None;
                     }
                     if (reconstruct || certify) && !s.ground(query, p) {
                         unresolved = true;
-                        break;
+                        break None;
                     }
                     if reconstruct {
                         let Some(cert) = s.claim(query, p, prog)? else {
                             unresolved = true;
-                            break;
+                            break None;
                         };
                         if let Output::Census(visit) = &mut output {
                             visit(&cert)?;
-                            break;
+                            break None;
                         }
                         if let Output::Checked(k) = &mut output {
                             crate::lf_parse::check_answer(k, query, &cert)?;
@@ -2277,7 +2240,7 @@ fn drive(
                     let Some(answer) = displayed(s.answer(query, p, prog), || s.ground(query, p))?
                     else {
                         unresolved = true;
-                        break;
+                        break None;
                     };
                     out.push_str(&answer);
                     out.push('\n');
@@ -2296,33 +2259,36 @@ fn drive(
                     if !query.all {
                         return Ok(out);
                     }
-                    break;
+                    break None;
                 }
             };
             match step {
                 Step::Choose(choice) => {
-                    let (d, cache) = decoder.as_mut().unwrap();
+                    let Some((d, cache)) = decoder.as_mut() else {
+                        probe = false;
+                        break Some(choice);
+                    };
                     if !cache.choose(prog, p, d, &mut s, choice) {
                         return Ok(String::new());
                     }
                 }
                 Step::Done => (),
                 Step::Exhausted => continue, // Return via the shared budget boundary.
-                Step::Fail => break,
+                Step::Fail => break None,
                 Step::Error(msg) => return Err(msg),
                 Step::Wait => {
                     if let Some(g) = job {
                         s.delayed.push(g);
                     } else {
                         unresolved = true;
-                        break;
+                        break None;
                     }
                 }
                 Step::Enumerate(id, mut values, lookup) => {
                     #[cfg(all(test, feature = "bench"))]
                     affine::note_choice(p, id, &values, &lookup);
                     if values.len() == 0 {
-                        break;
+                        break None;
                     }
                     if probe && values.len() > 1 {
                         probe = false;
@@ -2337,7 +2303,7 @@ fn drive(
                                     tied: &mut tied,
                                 };
                                 if accept(p, Assignment::Split(split), budget)?.is_break() {
-                                    break;
+                                    break None;
                                 }
                                 if !tied.is_empty() {
                                     retained += tied.capacity() * size_of::<Tied>();
@@ -2364,17 +2330,51 @@ fn drive(
                         }
                         continue;
                     }
-                    stack.push((s, Some((id, values, 0, lookup))));
-                    break;
-                }
-                Step::Fork(mut branches) => {
-                    probe = false;
-                    while let Some(child) = branches.pop() {
-                        stack.push((child, None));
-                    }
-                    break;
+                    break Some(Choice::Value {
+                        wire: id,
+                        values,
+                        lookup,
+                    });
                 }
             }
+        };
+        let (choice, i) = if let Some(choice) = choice {
+            (choice, 0)
+        } else if let Some((saved, choice, next)) = stack.pop() {
+            saved.restore(&mut s);
+            (choice, next)
+        } else {
+            break;
+        };
+        // Preserve the logical stack charge: each untried clause counts
+        // separately, while an entire suspended scalar domain counts once.
+        if i != 0 {
+            suspended -= 1;
+        }
+        let more = match &choice {
+            Choice::Clause { rules, .. } => {
+                if i == 0 {
+                    suspended += rules.len() - 1;
+                }
+                i + 1 < rules.len()
+            }
+            Choice::Value { values, .. } => {
+                let more = i + 1 < values.len();
+                suspended += usize::from(more);
+                if let Candidates::Tied(groups) = values {
+                    probe = true;
+                    rows = Some(groups[i].rows.clone());
+                    if !more {
+                        retained -= groups.capacity() * size_of::<Tied>();
+                    }
+                }
+                more
+            }
+        };
+        let saved = more.then(|| Branch::save(&mut s));
+        choice.resume(prog, p, &mut s, i);
+        if let Some(saved) = saved {
+            stack.push((saved, choice, i + 1));
         }
     }
     if matches!(output, Output::Census(_)) {

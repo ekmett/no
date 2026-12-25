@@ -58,6 +58,44 @@ with tempfile.TemporaryDirectory() as directory:
         intervals=sorted((l,r) for _,l,r,_ in map(bounded,rows))
         assert intervals[0][0]==0 and intervals[-1][1]==1
         assert all(a[1]==b[0] for a,b in zip(intervals,intervals[1:]))
+    # The first two choices fail a guard suspended before the call. Rewind
+    # their numeric and alias bindings, then check both surviving proofs.
+    bookings = """%use lists.
+offer : nat -> nat -> type.
+high : offer 4 1.
+same : offer X X.
+low : offer 2 5.
+last : offer 6 9.
+book : list nat -> nat -> type.
+select : lt A B -> offer A B -> book [A,B] (add A B).
+"""
+    all_books = bookings + "%query all book _ _."
+    rows = run(all_books, "--witness")
+    lines = {line.split()[0]: i for i, line in enumerate(bookings.splitlines(), 1)}
+    expected = []
+    evidence = Path(directory) / "booking.proof"
+    for rule, a, b in [("low", 2, 5), ("last", 6, 9)]:
+        goal = f"book [{a}, {b}] {a+b}"
+        expected.append([goal, f"  line {lines['select']}  {goal}",
+                         f"  line {lines[rule]}  offer {a} {b}"])
+        single = bookings + f"%query book _ {a+b}."
+        proof, = run(single, "--proof")
+        assert proof.endswith(f" : ({goal}).")
+        evidence.write_text(proof + "\n")
+        assert run(single, "--verify-proof", evidence) == ["verified 1 LF obligation"]
+    assert sorted(rows[i:i+3] for i in range(0, len(rows), 3)) == sorted(expected)
+    # P X is rewritten in place. After the nested alternatives for even,
+    # the outer sibling must recover the original callback and argument.
+    callbacks = """%use lists.
+even : nat -> type. two : even 2. four : even 4.
+odd : nat -> type. three : odd 3.
+pick : pi (0 f : nat -> type). type.
+first : pick even. second : pick odd.
+book : list nat -> type.
+select : pick P -> P X -> book [X].
+%query all book _."""
+    assert sorted(run(callbacks)) == ["book [2]", "book [3]", "book [4]"]
+
     program=(examples/"bits.no").read_text()
     assert run(program,"--bits","-")==["- [0/1, 1/1) need_bit 3"]
     assert run(program,"--bits","01")==["01 [0/1, 1/1) need_bit 3"]

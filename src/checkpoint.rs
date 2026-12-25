@@ -41,7 +41,7 @@ impl Choice {
             }),
         }
     }
-    fn resume(&self, prog: &Program, p: &mut Pool, state: &mut State, index: usize) {
+    pub(super) fn resume(&self, prog: &Program, p: &mut Pool, state: &mut State, index: usize) {
         match self {
             Self::Clause { goal, args, rules } => state.enter_rule(prog, rules[index], args, *goal),
             Self::Value {
@@ -95,9 +95,9 @@ impl Cache {
     }
     pub(super) fn track(&self, state: &mut State) {
         if self.left == 0 {
-            state.templates = None;
-        } else {
-            state.templates.get_or_insert_with(Vec::new);
+            state.history = super::History::Idle;
+        } else if !matches!(state.history, super::History::Templates(_)) {
+            state.history = super::History::Templates(Vec::new());
         }
     }
     pub fn counts(&self) -> (usize, usize, usize) {
@@ -176,7 +176,7 @@ impl Cache {
         } else {
             // Do not attach a descendant by skipping an uncached edge.
             self.left = 0;
-            state.templates = None;
+            state.history = super::History::Idle;
             if let Some(i) = selected {
                 choice.resume(prog, p, state, i);
             }

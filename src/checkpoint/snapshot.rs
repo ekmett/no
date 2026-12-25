@@ -63,12 +63,7 @@ fn payload(term: &Term) -> usize {
 // Heap slots from clause entries are appended in order. Use exactly
 // the same traversal to charge a snapshot and to make its private copy.
 fn slots(state: &State) -> impl Iterator<Item = Option<&Term>> {
-    let mut templates = state
-        .templates
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .peekable();
+    let mut templates = state.templates().iter().peekable();
     state.heap.iter().enumerate().map(move |(i, t)| {
         if templates.next_if(|x| x.slot == i).is_some() {
             None
@@ -89,7 +84,7 @@ impl Snapshot {
         let State {
             plans: _,
             heap,
-            templates,
+            history: _,
             indices,
             goals,
             delayed,
@@ -105,7 +100,7 @@ impl Snapshot {
                 + copied_bytes(delayed)
                 + copied_bytes(calls)
                 + copied_bytes(proofs)
-                + copied_bytes(templates.as_deref().unwrap_or_default()),
+                + copied_bytes(state.templates()),
         )?;
         for term in slots(state).flatten() {
             left = left.checked_sub(payload(term))?;
@@ -117,17 +112,17 @@ impl Snapshot {
     }
 
     pub(super) fn save(state: &State, prog: &Program) -> Self {
-        if state.templates.as_ref().is_none_or(Vec::is_empty) {
+        if state.templates().is_empty() {
             return Self(state.clone());
         }
-        for t in state.templates.iter().flatten() {
+        for t in state.templates() {
             debug_assert!(state.heap[t.slot] == t.restore(prog));
         }
         Self(State {
             heap: slots(state)
                 .map(|t| t.cloned().unwrap_or(Term::Free))
                 .collect(),
-            templates: state.templates.clone(),
+            history: state.history.clone(),
             plans: state.plans.clone(),
             indices: state.indices.clone(),
             goals: state.goals.clone(),
@@ -140,8 +135,10 @@ impl Snapshot {
     }
     pub(super) fn restore(&self, prog: &Program) -> State {
         let mut state = self.0.clone();
-        for t in state.templates.iter().flatten() {
-            state.heap[t.slot] = t.restore(prog);
+        if let super::super::History::Templates(templates) = &state.history {
+            for t in templates {
+                state.heap[t.slot] = t.restore(prog);
+            }
         }
         state
     }
