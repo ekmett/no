@@ -302,16 +302,28 @@ pub(super) enum Support<T> {
     Finite(T),
 }
 
+// Owner numbers are local to one producer orientation. Carry their
+// original slot mapping together with the corresponding forms.
+struct Sources {
+    pivots: Vec<Id>,
+    cells: Vec<Option<origins::Binding>>,
+}
+
 enum Restricted {
     Empty,
     Complete {
-        cells: Vec<Option<origins::Binding>>,
+        sources: Sources,
         axes: Vec<Axis>,
     },
     // These could seed ordinary search. They never authorize a rank.
-    Partial(Vec<Axis>, bool),
+    Partial {
+        sources: Sources,
+        axes: Vec<Axis>,
+        coupled: bool,
+    },
     Residual(Axis, bool),
     Region {
+        sources: Sources,
         axes: Vec<Axis>,
         seed: usize,
         required: Vec<Id>,
@@ -371,7 +383,7 @@ fn restrict(
     let mut axes = Vec::new();
     let mut missing = false;
     let region = components.residual.map(|i| components.pivots[i]);
-    for (root, d) in components.pivots.into_iter().zip(domains) {
+    for (&root, d) in components.pivots.iter().zip(domains) {
         if !matches!(order, Order::Public(..)) {
             *left = left.checked_sub(1)?;
         }
@@ -387,6 +399,10 @@ fn restrict(
         }
         axes.push(Axis { root, runs });
     }
+    let sources = Sources {
+        pivots: components.pivots,
+        cells: components.cells,
+    };
     if incomplete {
         if !assigns && matches!(order, Order::Discovery(..)) {
             return axes
@@ -397,13 +413,14 @@ fn restrict(
         if !assigns && !skipped && matches!(order, Order::Crossings(..)) {
             let id = region?;
             let seed = axes.iter().position(|a| a.root == id)?;
-            let required = components
+            let required = sources
                 .cells
                 .iter()
                 .enumerate()
                 .filter_map(|(id, b)| matches!(b, Some(origins::Binding::Deferred)).then_some(id))
                 .collect();
             return Some(Restricted::Region {
+                sources,
                 axes,
                 seed,
                 required,
@@ -412,17 +429,14 @@ fn restrict(
         return None;
     }
     if missing {
-        let coupled = matches!(order, Order::Discovery(..))
-            && components
-                .cells
-                .iter()
-                .any(|slot| matches!(slot, Some(origins::Binding::Deferred)));
-        return (!axes.is_empty()).then_some(Restricted::Partial(axes, coupled));
+        let coupled = matches!(order, Order::Discovery(..)) && components.mixed;
+        return (!axes.is_empty()).then_some(Restricted::Partial {
+            axes,
+            coupled,
+            sources,
+        });
     }
-    Some(Restricted::Complete {
-        cells: components.cells,
-        axes,
-    })
+    Some(Restricted::Complete { sources, axes })
 }
 
 impl Restrictions {
@@ -439,7 +453,7 @@ type Seeds<'a> = BTreeMap<Id, (affine::View, &'a Axis)>;
 enum Check {
     Agreement,
     Bounded(magnitude::Caps),
-    Singular(usize),
+    Singular(usize, Sources),
 }
 
 // Certify that two solutions agreeing on these seeds agree at every
@@ -462,8 +476,8 @@ fn determined(
     let (mut caps, mut probes) = match check {
         Check::Agreement => (None, None),
         Check::Bounded(bounds) => (Some(bounds), None),
-        Check::Singular(limit) => {
-            let Some(probes) = singular::Probes::new(s, equations, limit, left) else {
+        Check::Singular(limit, sources) => {
+            let Some(probes) = singular::Probes::new(s, equations, limit, sources, left) else {
                 return false;
             };
             (None, Some(probes))
@@ -594,7 +608,7 @@ pub(in crate::solver) fn suspended(
     let partial = match support {
         Some(Restricted::Empty) => return Step::Fail,
         Some(Restricted::Complete { axes, .. }) if !axes.is_empty() => return select(axes),
-        Some(other @ (Restricted::Partial(..) | Restricted::Residual(..))) => Some(other),
+        Some(other @ (Restricted::Partial { .. } | Restricted::Residual(..))) => Some(other),
         _ => None,
     };
     let mark = p.mark();
@@ -616,18 +630,26 @@ pub(in crate::solver) fn suspended(
         }
         _ => p.rewind(mark),
     }
-    let (axes, coupled, check) = match partial {
-        Some(Restricted::Partial(axes, coupled)) => (axes, coupled, Check::Agreement),
+    let (axes, coupled, check, observed) = match partial {
+        Some(Restricted::Partial {
+            axes,
+            coupled,
+            sources,
+        }) => (
+            axes,
+            coupled,
+            Check::Agreement,
+            (!coupled).then_some(sources),
+        ),
         Some(Restricted::Residual(axis, coupled)) => {
             let Some(caps) = magnitude::Caps::new(p, &axis, limit) else {
                 p.rewind(mark);
                 return Step::Wait;
             };
-            (vec![axis], coupled, Check::Bounded(caps))
+            (vec![axis], coupled, Check::Bounded(caps), None)
         }
         _ => return Step::Wait,
     };
-    let ordinary = matches!(check, Check::Agreement);
     let ready = determined(s, p, projection, equations, &axes, check, left);
     p.rewind(mark);
     if *left == 0 {
@@ -637,17 +659,18 @@ pub(in crate::solver) fn suspended(
         return select(axes);
     }
     if !coupled {
-        if ordinary
-            && determined(
-                s,
-                p,
-                projection,
-                equations,
-                &axes,
-                Check::Singular(limit),
-                left,
-            )
-        {
+        let Some(sources) = observed else {
+            return Step::Wait;
+        };
+        if determined(
+            s,
+            p,
+            projection,
+            equations,
+            &axes,
+            Check::Singular(limit, sources),
+            left,
+        ) {
             return select(axes);
         }
         return if *left == 0 {
@@ -675,8 +698,10 @@ pub(in crate::solver) fn suspended(
     if *left == 0 {
         return Step::Exhausted;
     }
-    let (mut axes, selected) = match alternative {
-        Some(Restricted::Partial(axes, _) | Restricted::Complete { axes, .. }) => {
+    let (mut axes, selected, sources) = match alternative {
+        Some(
+            Restricted::Partial { axes, sources, .. } | Restricted::Complete { axes, sources },
+        ) => {
             let ready = determined(s, p, projection, equations, &axes, Check::Agreement, left);
             if *left == 0 {
                 return Step::Exhausted;
@@ -684,9 +709,10 @@ pub(in crate::solver) fn suspended(
             if ready {
                 return select(axes);
             }
-            (axes, None)
+            (axes, None, sources)
         }
         Some(Restricted::Region {
+            sources,
             axes,
             seed,
             required,
@@ -710,7 +736,7 @@ pub(in crate::solver) fn suspended(
             if !ready {
                 return Step::Wait;
             }
-            (axes, Some(seed))
+            (axes, Some(seed), sources)
         }
         _ => return Step::Wait,
     };
@@ -722,7 +748,7 @@ pub(in crate::solver) fn suspended(
         projection,
         equations,
         &axes,
-        Check::Singular(limit),
+        Check::Singular(limit, sources),
         left,
     );
     if *left == 0 {
@@ -764,8 +790,8 @@ impl Product {
             &mut left,
         )? {
             Restricted::Empty => return Some(Support::Empty),
-            Restricted::Complete { cells, axes } => (cells, axes),
-            Restricted::Partial(..) | Restricted::Residual(..) | Restricted::Region { .. } => {
+            Restricted::Complete { sources, axes } => (sources.cells, axes),
+            Restricted::Partial { .. } | Restricted::Residual(..) | Restricted::Region { .. } => {
                 return None
             }
         };

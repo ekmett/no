@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 pub(super) struct Probes {
     pub(super) limit: usize,
+    pub(super) sources: Sources,
     checked: BTreeMap<Id, bool>,
     pub(super) rules: Vec<Relation>,
     pub(super) readers: HashMap<Id, Vec<usize>>,
@@ -37,6 +38,7 @@ impl Probes {
         s: &State,
         equations: &[Equation],
         limit: usize,
+        sources: Sources,
         left: &mut usize,
     ) -> Option<Self> {
         *left = left.saturating_sub(s.heap.len() + s.delayed.len());
@@ -55,6 +57,7 @@ impl Probes {
         let readers = Incidence::index(&rules, |r| r.ports().iter().copied(), |id| s.get(id));
         Some(Self {
             limit,
+            sources,
             checked: BTreeMap::new(),
             rules,
             readers,

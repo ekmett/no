@@ -2,6 +2,7 @@
 //! slot difference is a coefficient times the difference at one free
 //! input. A second read with a different coefficient pins that input.
 use super::*;
+use std::collections::HashMap;
 
 #[derive(Clone)]
 struct Delta {
@@ -63,6 +64,66 @@ impl Delta {
         })
     }
 
+    // Recover a producer already expressed in one of the actual
+    // pivot slots. The position in the remaining finite axes can
+    // differ from its position in the original ownership table.
+    fn producer(
+        p: &mut Pool,
+        projection: &affine::Projection,
+        seeds: &Seeds,
+        src: &Sources,
+        id: Id,
+        limit: usize,
+    ) -> Option<Self> {
+        let (owner, form) = src.cells[id]?.local()?;
+        let Owner::Axis(i) = owner else {
+            return None;
+        };
+        let pivot = src.pivots[i];
+        let root = projection.coordinate(p, pivot).0;
+        let (_, axis) = seeds.get(&root)?;
+        if axis.root != pivot {
+            return None;
+        }
+        let coefficient = form.raw(p);
+        if !coefficient.fits(p, limit) {
+            return None;
+        }
+        let mut span = Domain::default();
+        let lo = axis.runs.select(p, 0);
+        let hi = axis.runs.select(p, axis.runs.len() - 1);
+        span.lower(p, lo);
+        span.upper(p, hi);
+        let [c, b, a] = coefficient.0;
+        let image = span.polynomial(p, a, b);
+        let mut bias = Domain::sum(p, &image, &Domain::point(c));
+        // Expanding a translated square at zero may lose the
+        // cancellation between its large terms. Intersect with the
+        // same image on [0, hi-lo], without visiting individual ranks.
+        if a != zero() && lo != zero() {
+            let shifted = coefficient.shift(p, lo);
+            let mut width = hi;
+            p.sub(&mut width, lo);
+            if shifted.fits(p, limit) && Domain::fits(p, width, limit) {
+                let mut translated = Domain::default();
+                translated.lower(p, zero());
+                translated.upper(p, width);
+                let [offset, linear, square] = shifted.0;
+                let terms = translated.polynomial(p, square, linear);
+                let bound = Domain::sum(p, &terms, &Domain::point(offset));
+                if let Some((l, h)) = bound.endpoints() {
+                    bias.lower(p, l);
+                    bias.upper(p, h);
+                }
+            }
+        }
+        magnitude::covers(p, &bias, limit).then_some(Self {
+            root: (a != zero() || b != zero()).then_some(root),
+            coefficient,
+            bias,
+        })
+    }
+
     fn apply(self, p: &mut Pool, op: Op, other: Self, limit: usize) -> Option<Self> {
         if self.root.is_some() && other.root.is_some() && self.root != other.root {
             return None;
@@ -75,10 +136,10 @@ impl Delta {
         if !magnitude::covers(p, &bias, limit) {
             return None;
         }
-        if !coefficient.fits(p, limit) || coefficient.0[2] != zero() {
+        if !coefficient.fits(p, limit) {
             return None;
         }
-        let root = if coefficient.0[1] == zero() {
+        let root = if coefficient.0[1] == zero() && coefficient.0[2] == zero() {
             None
         } else {
             self.root.or(other.root)
@@ -119,7 +180,8 @@ impl singular::Probes {
         }
         let fixed = |id: Id| known[id] || matches!(s.heap[id], Term::Num(_));
         let mut supplied = BTreeMap::new();
-        let mut attempted = HashSet::new();
+        let mut derived = BTreeMap::new();
+        let mut attempted = HashMap::new();
         for (id, ready) in known.iter().enumerate() {
             if *ready {
                 if let Some(k) = Delta::multiplier(s, p, projection, seeds, id) {
@@ -127,6 +189,10 @@ impl singular::Probes {
                         return None;
                     }
                     supplied.insert(id, k);
+                } else if let Some(k) =
+                    Delta::producer(p, projection, seeds, &self.sources, id, self.limit)
+                {
+                    derived.insert(id, k);
                 }
             }
         }
@@ -151,7 +217,7 @@ impl singular::Probes {
                             bias: Domain::point(n),
                         })
                     } else {
-                        supplied.get(&id).cloned()
+                        supplied.get(&id).or_else(|| derived.get(&id)).cloned()
                     }
                 };
                 let read = |id: Id| {
@@ -193,16 +259,27 @@ impl singular::Probes {
                 let Some(delta) = next.apply(p, Op::Sub, prior, self.limit) else {
                     continue;
                 };
-                if delta.coefficient.0[1] == zero() {
-                    if delta.coefficient.0[0] == zero() {
+                let [c, b, a] = delta.coefficient.0;
+                if a == zero() && b == zero() {
+                    if c == zero() {
                         continue;
                     }
-                } else if let Some(at) = delta.coefficient.linear_zero(p) {
+                } else {
                     let (_, axis) = seeds.get(&delta.root?)?;
-                    if axis.runs.rank(p, at).is_some()
-                        && (!attempted.insert((axis.root, at))
-                            || !self.singular(s, p, axis.root, at, input, left))
-                    {
+                    let mut zeros = Restrictions::default();
+                    if a == zero() {
+                        if let Some(at) = delta.coefficient.linear_zero(p) {
+                            zeros.holes.push((at, at));
+                        }
+                    } else if zeros.require(p, "!=", delta.coefficient).is_err() {
+                        continue;
+                    }
+                    if zeros.holes.iter().any(|&(at, _)| {
+                        axis.runs.rank(p, at).is_some()
+                            && !*attempted
+                                .entry((axis.root, at))
+                                .or_insert_with(|| self.singular(s, p, axis.root, at, input, left))
+                    }) {
                         continue;
                     }
                 }

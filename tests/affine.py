@@ -130,8 +130,26 @@ with tempfile.TemporaryDirectory() as tmp:
         not (ne (int_mul x (int_add (int_mul 2 y) 1)) (int_add (int_mul 3 y) z)).
         %query all p (sub 1 X) (int_add Y 2) (sub 2 Z)."""
     pairs = product(range(-4, 3), repeat=2)
-    check(shared, answers("p", ((x, (z-x)//(2*x-3), z) for x, z in pairs
-                                if (z-x) % (2*x-3) == 0)), "--draw-answers")
+    expected = answers("p", ((x, (z-x)//(2*x-3), z) for x, z in pairs if (z-x) % (2*x-3) == 0))
+    check(shared, expected, "--draw-answers")
+    regrouped = shared.replace("(int_mul x (int_add (int_mul 2 y) 1))",
+                               "(int_add (int_mul (int_mul 2 x) y) x)")
+    check(regrouped, expected, "--draw-answers")
+
+    # At either shifted root the equation forces z=0 for every y.
+    # Excluding just one root leaves the other free. Both shifts
+    # matter to the size of the intermediate interval estimates.
+    h = 2**255 - 1
+    t = f"(sub x {h})"
+    square = f"""p : int -> int -> int -> type = x y z =>
+        {band(t)} & {band("z")} & ne z 0 &
+        not (ne (int_mul (int_mul {t} {t}) y) (int_add y z)).
+        %query all p _ (sub {h} Y) _."""
+    pairs = product(range(-4, 3), repeat=2)
+    check(square, answers("p", ((h+x, z//(x*x-1), z) for x,z in pairs
+                                if z and x*x != 1 and z%(x*x-1) == 0)))
+    for root in ("1", "(-1)"):
+        check(square.replace("ne z 0", f"ne {t} {root}"), ["unresolved"])
 
     # The summand shared by both sides cancels. Its actual value
     # must fit even though it disappears from the final equation.

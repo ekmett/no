@@ -1798,17 +1798,22 @@ sides by `2*(y−y′)`. Hence `y = y′` whenever `x ≠ 2`.
 The [difference walk](src/solver/differences.rs) starts with
 coefficient one for a single remaining input and zero for each
 known slot. Sums and differences propagate in either direction.
-A product can multiply the coefficient by a known literal or
-signed view of a finite pivot. The walk keeps an affine coefficient
-over at most one such pivot. If two readings disagree, the solver
-checks whether their difference has an integral zero at a legal
-rank. This requires no enumeration of pairs of ranks.
+A product can use a literal, a signed view, or an already derived
+polynomial of a finite pivot. The walk keeps coefficients through
+degree two over one pivot. For example, `(2*x)*y` and `x*(2*y)`
+both carry the coefficient `2*x`. Each producer refers back to its
+original pivot slot, even if filtering out other axes changed their
+positions in the list of finite runs.
 
 At the possible zero `x = 2`, the [probe](src/solver/zero.rs)
 keeps `y` symbolic. Cancellation fixes `z = 0`, so a guard
 `z ≠ 0` excludes the case. If `x = 2` and `z = 0` are compatible,
 all values of `y` remain possible and this test cannot authorize
-the split.
+the split. For `x²*y = y + z`, both `−1` and `1` are possible zeros.
+Excluding either one still leaves the other. The [root check](formal/Fiber.lean)
+uses the same integer quadratic inverse as a disequality and tests
+only the distinct roots still in the pivot's runs. There are at
+most two and no enumeration of pairs of ranks.
 
 Each reading also bounds the constant term obtained at `y = 0`.
 Since the difference of coefficients has magnitude at least one
@@ -1819,6 +1824,12 @@ of all writers before releasing readers. A large intermediate still
 matters when it cancels. Cyclic or incomplete bounds decline this
 route. Search retains the original input labels and rechecks the
 two sides at each choice.
+
+To bound a shifted quadratic, the [producer calculation](formal/FiberLabels.lean)
+intersects its ordinary image with the image computed relative
+to the first legal input when that translation fits. This retains
+the cancellation in `(x−h)²` across a narrow range near a large
+`h`, without loosening the limit on intermediate values.
 
 The [recovery](formal/FiberRecovery.lean), [singular case](formal/ZeroProbe.lean)
 and [writer bounds](formal/WriterBounds.lean) laws cover these checks.
