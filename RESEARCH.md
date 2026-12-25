@@ -455,9 +455,11 @@ The [resuming machine](LF.md#resuming-an-interrupted-caller) now saves the
 outstanding load, segment suffix, next caller cursor and unspent command
 budget. The checked law in No gives the same checkpoint as replay from
 the start under any increase of the three horizons. The resulting observations
-agree with direct source evaluation of a compiled expression. Next compare
-a native implementation against these checkpoints, including underflow,
-a delayed response and a wait inside a previously issued segment.
+agree with direct source evaluation of a compiled expression.
+[The native experiment](tests/resumption.rs) compares a Rust evaluator
+with the checked machine on open expressions, underflow and interruptions
+inside issued segments. Proving correspondence for every instruction and
+checkpoint remains open.
 
 ## Reproduction
 
