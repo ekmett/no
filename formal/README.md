@@ -2087,11 +2087,27 @@ hidden inputs in one pool, checks these bindings, runs the shared
 arithmetic, evaluates the family and restores the original pool.
 For the fixed scalar `%check decide` grammar, `trial_eq` derives the
 decision for any decoded submission and digit allowance given the
-stated pool space. The LF adapter still owes weak-head normalization
-of each natural, signed or widened literal at its declared sort.
-`read_eq` combines the funded decision with the existing phase
-model and strict whole-trial budget. LF elaboration and the Rust
-tick trace remain separate obligations.
+stated pool space. `processed` keeps the displayed words available
+to the key visitor up to the final rewind.
+
+[LiteralSpine.lean](LiteralSpine.lean) implements the scalar part of
+[argument visitation](../src/core/lf.rs) with registered node IDs.
+It follows the application spine from right to left. In the current
+LF cost model a natural or signed literal uses one tick. A widening
+uses three, one each for the application, the opaque `of_nat`
+constant and the suspended numeral. Pushing the widened result
+preserves all earlier nodes and does not start a new descent.
+
+[ClaimKey.lean](ClaimKey.lean) uses those reductions for the visible
+fields. It appends the actual magnitude limbs and sort tags, then
+reverses the buffer into source order before rollback. `published`
+ties the owned key to the existing phase model. A trial that spends
+its last tick on the final argument still withholds the key.
+The [partial key test](../tests/bench/answer_trace.rs) checks each
+allowance on a mixed claim, including equal magnitudes at two sorts.
+The proof assumes the checked family and primitive registration and
+the compiled earlier phase costs. General LF elaboration and the
+correspondence with the Rust trace remain independent obligations.
 
 [ProbeOpening.lean](ProbeOpening.lean) builds the canonical compact
 file for the exact witness returned by a private probe. A later hit
@@ -3980,6 +3996,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SharedCalc.PooledSource.trial_ok and certificate](PooledSource.lean) | The ordered input handles feed the original variable IDs and preserve arithmetic status on rewind. | [Computed argument checks](../src/core/frontend/computed.rs) |
 | [No.ClaimBindings.check_iff](ClaimBindings.lean) and [No.PooledClaim.trial_eq and read_eq](PooledClaim.lean) | Live-word checks preserve pins, aliases and the computed answer decision under the stated LF obligations. | [Claim matching](../src/core/frontend.rs) |
 | [No.WordPool.Arithmetic.comparison_eq](IntegerCompare.lean) and [No.FamilyDecision.all_ok](FamilyDecision.lean) | The full conjunction agrees with the family predicates on the displayed tuple under checked operand sorts. | [Closed decision](../src/core/lf.rs) |
+| [No.LiteralSpine.visited](LiteralSpine.lean) and [No.ClaimKey.published](ClaimKey.lean) | Right-to-left weak-head visits preserve the typed public key and withhold it on exhaustion. | [Key extraction](../src/decoder/answers.rs) and [partial visits](../tests/bench/answer_trace.rs) |
 | [No.DecimalText.read_signed, signed_iff and between](DecimalText.lean) and [No.SignedCertificate.readback](SignedCertificate.lean) | All numeric fields of a checked certificate round-trip. Equal endpoint signs and digit counts give the same profile throughout an integer interval. | [Signed words](SignedSource.lean) |
 | [No.ProbeOpening.opened, resumed and write_iff](ProbeOpening.lean) | A successful private probe yields a compact file for its exact witness when the ordered plan fits. Resumption preserves that witness. | [Private orders](../tests/signed_opening.py) |
 | [No.SignedGraph.linked](SignedGraph.lean) | The LF graph uses the recovered tuple and its definition agrees pointwise with the decoded formula. | [Signed declaration graphs](#checking-the-elaborated-signed-definition) |

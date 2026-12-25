@@ -35,7 +35,7 @@ theorem direct_eq (parsed : Application.parse source all = some d)
 
 -- With a successful direct check every visible natural argument is
 -- nonnegative. No property of the family's truth value is needed.
-private theorem domains (parsed : Application.parse source all = some d)
+theorem domains (parsed : Application.parse source all = some d)
     (width : shown.size = d.arity) (valid : Bindings d.args (shown ++ hidden)) :
     FamilyDecision.Domains d.family.sorts shown := by
   refine ⟨width.symm,?_⟩
@@ -113,17 +113,21 @@ theorem finish_ok (parsed : Application.parse source all = some d)
       refine ⟨u,built,?_,grow.compose more⟩
       simp [built,done,← verdict,hit,tested,specification]
 
--- Parse and load the visible field literals first. Reading the private
--- trailer can allocate additional words, but never invalidates an
--- earlier one. The trial exposes just the decision after rollback.
-def trial (h : Hash) (s : Store) (d : Application) (reduce : Reader)
-    (text : String) (fuel : Nat) : Option (Store × Bool) := do
+-- Keep the displayed handles available for the key visitor until
+-- the trial rewinds. No raw handle may cross that boundary.
+def process (h : Hash) (s : Store) (d : Application) (reduce : Reader)
+    (text : String) (fuel : Nat) : Option (Store × List Word × Bool) := do
   let (literals,body) ← InputCharge.openWords d text
   let (visible,t) ← PooledInput.load h s literals
   let hidden ← PooledInput.run h t (d.args.size-d.arity) body fuel
-  if !hidden.complete then return (hidden.pool.rewind h s.values.size,false)
+  if !hidden.complete then return (hidden.pool,visible,false)
   let (u,ok) ← finish h hidden.pool d reduce
     (literals.map InputCharge.Literal.value).toArray visible hidden.words
+  return (u,visible,ok)
+
+def trial (h : Hash) (s : Store) (d : Application) (reduce : Reader)
+    (text : String) (fuel : Nat) : Option (Store × Bool) := do
+  let (u,_,ok) ← process h s d reduce text fuel
   return (u.rewind h s.values.size,ok)
 
 def Capacity (horizon : Nat) (d : Application) :=
@@ -143,12 +147,13 @@ private theorem decoded_words {text labels}
   cases last
   exact ⟨literals,more,words,rfl,scan⟩
 
-theorem trial_eq {text labels} (parsed : Application.parse source all = some d)
+theorem processed {text labels} (parsed : Application.parse source all = some d)
     (decoded : InputCharge.decode d text = some (shown,hidden,labels))
     (live : History h s) (cache : Numeral.Cached s) (room : Capacity s.values.size d)
     (faithful : Correct reduce) (fuel) :
-    trial h s d reduce text fuel =
-      some (s,decide (labels.length ≤ fuel) && ComputedReplay.accepts d (shown ++ hidden)) := by
+    ∃ u ws, process h s d reduce text fuel =
+      some (u,ws,decide (labels.length ≤ fuel) && ComputedReplay.accepts d (shown ++ hidden)) ∧
+      History h u ∧ Row u ws.toArray shown ∧ u.rewind h s.values.size = s := by
   obtain ⟨xs,body,opened,rfl,scan⟩ := decoded_words decoded
   let shown := (xs.map InputCharge.Literal.value).toArray
   have width := InputCharge.openWords_size opened
@@ -159,7 +164,9 @@ theorem trial_eq {text labels} (parsed : Application.parse source all = some d)
   have bound := more.limit
   obtain ⟨r,read,growth,trace,done,sized,actual⟩ :=
     PooledInput.scanned scan more.live (cache.kept more.same) fuel (by omega)
-  rw [trial,opened]
+  have publicRow : Row t ws.toArray shown :=
+    ⟨by simpa using fixed,by simpa [shown] using first⟩
+  rw [process,opened]
   simp only [bind,Option.bind,pure,loaded,read]
   by_cases full : labels.length ≤ fuel
   · have yes := done.mpr full
@@ -167,8 +174,6 @@ theorem trial_eq {text labels} (parsed : Application.parse source all = some d)
     have cost : (InputCharge.charge labels fuel).unpaid = none := by
       simp [InputCharge.charged,List.getElem?_eq_none full]
     simp [cost] at upper
-    have publicRow : Row t ws.toArray shown :=
-      ⟨by simpa using fixed,by simpa [shown] using first⟩
     have privateRow : Row r.pool r.words.toArray hidden := by
       refine ⟨by simpa using sized,?_⟩
       simpa [cost,← Array.length_toList] using actual
@@ -179,9 +184,20 @@ theorem trial_eq {text labels} (parsed : Application.parse source all = some d)
       (by intro program ready; have := allow _ ready;omega)
     rw [show r.complete = true from yes]
     unfold shown at checked
-    simp [full,checked,((more.compose growth).compose extra).restore]
+    exact ⟨u,ws,by simp [full,checked],extra.live,
+      (publicRow.kept growth.same).kept extra.same,((more.compose growth).compose extra).restore⟩
   · have no := mt done.mp full
-    simp [full,no,(more.compose growth).restore]
+    exact ⟨r.pool,ws,by simp [full,no],growth.live,
+      publicRow.kept growth.same,(more.compose growth).restore⟩
+
+theorem trial_eq {text labels} (parsed : Application.parse source all = some d)
+    (decoded : InputCharge.decode d text = some (shown,hidden,labels))
+    (live : History h s) (cache : Numeral.Cached s) (room : Capacity s.values.size d)
+    (faithful : Correct reduce) (fuel) :
+    trial h s d reduce text fuel =
+      some (s,decide (labels.length ≤ fuel) && ComputedReplay.accepts d (shown ++ hidden)) := by
+  obtain ⟨u,ws,done,_,_,rollback⟩ := processed parsed decoded live cache room faithful fuel
+  simp [trial,done,rollback]
 
 -- A body error may be discovered after some earlier inputs were
 -- issued. A header error occurs before any operand is loaded.
@@ -192,7 +208,7 @@ theorem malformed {text} (bad : InputCharge.decode d text = none)
     trial h s d reduce text fuel = none ∨
       trial h s d reduce text fuel = some (s,false) := by
   rw [InputCharge.decode,InputCharge.openClaim] at bad
-  rw [trial]
+  rw [trial,process]
   cases opened : InputCharge.openWords d text with
   | none => exact .inl rfl
   | some pair =>
@@ -242,6 +258,7 @@ theorem read_eq {text labels shape program} (parsed : Application.parse source a
 
 #print axioms direct_eq
 #print axioms finish_ok
+#print axioms processed
 #print axioms trial_eq
 #print axioms malformed
 #print axioms read_eq

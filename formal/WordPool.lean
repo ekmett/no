@@ -327,7 +327,7 @@ def importWord (dst src : Pool) (w : Word) (bucket : List Nat) : Option (Word ×
     return signed dst bucket e.limbs e.negative
   return (w,dst)
 
-private theorem as_field {p w x} (source : read p w false = some x)
+theorem as_field {p w x} (source : read p w false = some x)
     (valid : x.Valid) {natural : Bool} (legal : natural = true → 0 ≤ x.value) :
     ∃ y, read p w natural = some y ∧ y.Valid ∧ y.isInt = !natural ∧ y.value = x.value := by
   have retag (neg : Bool) (d : Digits) (ok : (field false neg d).Valid)

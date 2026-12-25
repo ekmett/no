@@ -144,7 +144,7 @@ structure Correct (reduce : Reader) : Prop where
 theorem normalized : Correct normalize :=
   ⟨fun _ => rfl,fun _ => rfl,fun _ => rfl⟩
 
-private def head (natural : Bool) (w : Word) (x : AnswerKey.Cell) :=
+def head (natural : Bool) (w : Word) (x : AnswerKey.Cell) :=
   if Arithmetic.negative x then Head.integer w
   else if natural then Head.nat w else Head.cast w
 
