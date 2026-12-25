@@ -11,13 +11,15 @@ def tokens (src : String) : List String := Id.run do
   for punct in ["->","(",")",":",".","=","&"] do
     t := t.replace punct (" " ++ punct ++ " ")
   let words := ((t.replace "\t" " " |>.replace "\r" " ").splitOn " ").filter (· != "")
-  return words.map fun w => if w == "Not" then "not" else w
+  return words
 
 def identifier (s : String) : Bool :=
   !s.isEmpty && (s.front.isAlpha || s.front = '_') &&
     s.toList.all (fun c => c.isAlphanum || c = '_' || c = '\'') &&
     !["type","pi","not","decide","counter","cut","case","end","of","return",
-      "inl","inr","cases","unpack","snd","fst","LT","NE","add","mul","void","Void","absurd","nat","unit","top","bot","contradict","runBot","toTop"].contains s
+      "inl","inr","cases","unpack","snd","fst","lt","ne","add","mul","void","absurd","nat","unit","top","bot","contradict","runBot","toTop"].contains s
+
+def constantName (s : String) : Bool := identifier s && s.front.isLower
 
 private def ix (binders : List String) : Nat → List String → Option (Ix × List String)
   | 0, _ => none
@@ -41,10 +43,10 @@ private def atom (binders : List String) : Nat → List String → Option (Ty ×
     let (a, ")" :: tail) ← formula binders fuel rest | failure
     return (.neg a, tail)
   | fuel+1, op :: rest => do
-    guard (op == "LT" || op == "NE")
+    guard (op == "lt" || op == "ne")
     let (x, tail) ← ix binders fuel rest
     let (y, after) ← ix binders fuel tail
-    return (if op == "LT" then .lt x y else .ne x y, after)
+    return (if op == "lt" then .lt x y else .ne x y, after)
 
 def formula (binders : List String) : Nat → List String → Option (Ty × List String)
   | 0, _ => none
@@ -67,7 +69,7 @@ def query (src : String) : Option Query := do
     | x :: ":" :: "nat" :: ")" :: "." :: rest => some ("w",x,rest)
     | q :: x :: ":" :: "nat" :: ")" :: "." :: rest => some (q,x,rest)
     | _ => none
-  guard (identifier name && identifier binder)
+  guard (constantName name && identifier binder)
   let bound ← limit.toNat?
   guard (bound < 2^64)
   let q : Kernel.Grade ← match grade with
@@ -80,7 +82,7 @@ def query (src : String) : Option Query := do
 
 def answer (proof : String) : Option Answer := do
   let [name,"=","counter",number,"decide","."] := tokens proof | failure
-  guard (identifier name)
+  guard (constantName name)
   return ⟨name,← number.toNat?⟩
 
 def validate (src proof : String) :=

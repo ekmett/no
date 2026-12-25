@@ -182,8 +182,8 @@ impl Kernel {
         k.mul = k.declare("mul", binary, None).unwrap();
         let pred = k.push(Pi(Qty::Zero, NAT, TYPE, Binder::Arrow));
         let relation = k.push(Pi(Qty::Zero, NAT, pred, Binder::Arrow));
-        k.ne = k.declare("NE", relation, None).unwrap();
-        k.lt = k.declare("LT", relation, None).unwrap();
+        k.ne = k.declare("ne", relation, None).unwrap();
+        k.lt = k.declare("lt", relation, None).unwrap();
         k.fuel = 100_000;
         k.check_closed(empty, TYPE, false).unwrap();
         k.check_closed(one, TYPE, false).unwrap();
@@ -379,15 +379,11 @@ impl Kernel {
         self.decls[&id].0
     }
     pub fn declared(&self, name: &str) -> bool {
-        name == "Void"
-            || self.globals.contains_key(name)
-            || self.blocks.iter().any(|b| b.name == name)
+        self.globals.contains_key(name) || self.blocks.iter().any(|b| b.name == name)
     }
     pub fn lookup(&mut self, name: &str) -> Result<Id, String> {
-        // Legacy spelling resolves to the same constant. Keep one
-        // canonical name for printing and reverse lookup.
         self.globals
-            .get(if name == "Void" { "void" } else { name })
+            .get(name)
             .copied()
             .ok_or_else(|| format!("unknown LF name {}", name))
     }
@@ -738,7 +734,7 @@ impl Kernel {
             let y = self.decide(r)?;
             return Ok((x && y) != negative);
         }
-        Err("decide requires a closed LT or NE comparison or a conjunction of them".to_string())
+        Err("decide requires a closed lt or ne comparison or a conjunction of them".to_string())
     }
 
     // The sum A + B is defined as Not (Not A & Not B). Injecting

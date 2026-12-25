@@ -82,7 +82,7 @@ both direct checking and certificate replay.
 The [scoped object fragment](formal/Core.lean) admits weakening and
 substitution of terms and types. It includes impredicative quantification
 and small elimination of a hidden type. Its propositional interpretation
-rules out closed inhabitants of `void` and `LT 1 0`. An [indexed
+rules out closed inhabitants of `void` and `lt 1 0`. An [indexed
 fragment](formal/README.md#natural-quantification) now covers natural
 products and bounded counterexamples.
 [Subject reduction](formal/Preservation.lean) covers the principal

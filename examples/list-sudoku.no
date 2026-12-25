@@ -25,19 +25,19 @@ eachNil : each [] P.
 eachCons : P X -> each Xs P -> each [X|Xs] P.
 
 # A row is a permutation of 1 through 9.
-Perm9 : nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> type = a b c d e f g h i =>
-  LT 0 a & LT a 10 & LT 0 b & LT b 10 & LT 0 c & LT c 10 &
-  LT 0 d & LT d 10 & LT 0 e & LT e 10 & LT 0 f & LT f 10 &
-  LT 0 g & LT g 10 & LT 0 h & LT h 10 & LT 0 i & LT i 10 &
-  NE a b & NE a c & NE a d & NE a e & NE a f & NE a g &
-  NE a h & NE a i & NE b c & NE b d & NE b e & NE b f &
-  NE b g & NE b h & NE b i & NE c d & NE c e & NE c f &
-  NE c g & NE c h & NE c i & NE d e & NE d f & NE d g &
-  NE d h & NE d i & NE e f & NE e g & NE e h & NE e i &
-  NE f g & NE f h & NE f i & NE g h & NE g i & NE h i.
+perm9 : nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> type = a b c d e f g h i =>
+  lt 0 a & lt a 10 & lt 0 b & lt b 10 & lt 0 c & lt c 10 &
+  lt 0 d & lt d 10 & lt 0 e & lt e 10 & lt 0 f & lt f 10 &
+  lt 0 g & lt g 10 & lt 0 h & lt h 10 & lt 0 i & lt i 10 &
+  ne a b & ne a c & ne a d & ne a e & ne a f & ne a g &
+  ne a h & ne a i & ne b c & ne b d & ne b e & ne b f &
+  ne b g & ne b h & ne b i & ne c d & ne c e & ne c f &
+  ne c g & ne c h & ne c i & ne d e & ne d f & ne d g &
+  ne d h & ne d i & ne e f & ne e g & ne e h & ne e i &
+  ne f g & ne f h & ne f i & ne g h & ne g i & ne h i.
 
 permutation : nat -> row -> type.
-perm9 : Perm9 A B C D E F G H I -> permutation 9 [A,B,C,D,E,F,G,H,I].
+perm9_intro : perm9 A B C D E F G H I -> permutation 9 [A,B,C,D,E,F,G,H,I].
 
 sudoku : grid -> type.
 board : pi {Rows Cols Blocks}.

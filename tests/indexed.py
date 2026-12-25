@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert output.strip()=="accept counterexample", (line,output)
             found += 1
     if lean:
-        original="%find bad through 20 : Not (pi (w n : nat). LT (mul n n) 100)."
+        original="%find bad through 20 : not (pi (w n : nat). lt (mul n n) 100)."
         source.write_text(original)
         for candidate,good in [(9,False),(10,True),(11,True),(20,True),(21,False)]:
             proof.write_text(f"bad = counter {candidate} decide.")
@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory() as tmp:
             source.write_text(edit)
             assert subprocess.run([lean,source,proof],capture_output=True,timeout=5).returncode==1
         source.write_text(original)
-        proof.write_text("bad = counter 10 decide. extra : Void.")
+        proof.write_text("bad = counter 10 decide. extra : void.")
         assert subprocess.run([lean,source,proof],capture_output=True,timeout=5).returncode==1
 assert found + exhausted == 432 and found and exhausted
 print(f"Indexed: {found} least witnesses replayed, {exhausted} exhausted intervals agreed with Lean")

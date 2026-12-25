@@ -8,8 +8,8 @@ private def cell (x : Nat) :=
   if x >= 11 then String.singleton (Char.ofNat ('a'.toNat + (x - 11))) else toString x
 
 private def render : Ty → String
-  | .lt x y => s!"LT {cell x} {cell y}"
-  | .ne x y => s!"NE {cell x} {cell y}"
+  | .lt x y => s!"lt {cell x} {cell y}"
+  | .ne x y => s!"ne {cell x} {cell y}"
   | .both a b => "(" ++ render a ++ " & " ++ render b ++ ")"
   | _ => "unexpected type"
 

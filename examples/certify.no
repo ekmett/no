@@ -1,15 +1,15 @@
 # Relational proof producer for the signature in compiler.no.
-%rule deriveNum : natural ?n -> derive (num ?n) ?n (lit ?n) (evalNum ?n) (literal ?n).
+%rule deriveNum : natural N -> derive (num N) N (lit N) (evalNum N) (literal N).
 %rule deriveBin :
-  derive ?e ?m ?x ?u ?hx -> derive ?f ?n ?y ?v ?hy -> ?r = ?m + ?n ->
-  derive (bin ?e ?f) ?r (plus ?x ?y) (evalBin ?e ?f ?m ?n ?u ?v)
-         (sum ?m ?n ?x ?y ?hx ?hy).
-%rule emitNum : natural ?n -> emit (num ?n) ?k (PUSH ?n ?k).
+  derive E M X U Hx -> derive F N Y V Hy -> R = M + N ->
+  derive (bin E F) R (plus X Y) (evalBin E F M N U V)
+         (sum M N X Y Hx Hy).
+%rule emitNum : natural N -> emit (num N) K (push_op N K).
 %rule emitBin :
-  emit ?f (ADD ?k) ?tail -> emit ?e ?tail ?code -> emit (bin ?e ?f) ?k ?code.
+  emit F (add_op K) Tail -> emit E Tail Code -> emit (bin E F) K Code.
 %rule certificate :
-  derive ?e ?n ?b ?u ?h -> emit ?e halt ?c ->
-  compile (Agrees ?e ?c ?n) (offer ?u (finish ?n ?b ?h)).
+  derive E N B U H -> emit E halt C ->
+  compile (agrees E C N) (offer U (finish N B H)).
 
-%query compile (Agrees (bin (num 20) (num 22)) _ _) _.
-%query compile (Agrees (bin (bin (num 1) (num 2)) (num 3)) _ _) _.
+%query compile (agrees (bin (num 20) (num 22)) _ _) _.
+%query compile (agrees (bin (bin (num 1) (num 2)) (num 3)) _ _) _.

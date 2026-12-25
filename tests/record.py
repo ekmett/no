@@ -95,7 +95,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # Compare every atom and the left-associated spine against the
     # actual source, including digit positions and comparison order.
     signature=(examples/"list-sudoku.no").read_text()
-    params,body=signature.split("Perm9 :",1)[1].split("=",1)[1].split("=>",1)
+    params,body=signature.split("perm9 :",1)[1].split("=",1)[1].split("=>",1)
     assert params.split()==list("abcdefghi")
     atoms=[" ".join(s.split()) for s in body.split(".",1)[0].split("&")]
     assert len(atoms)==54
@@ -109,7 +109,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # keep every leaf visible to the comparison.
     comparison=root/"perm.no"
     comparison.write_text(signature.split("%query sudoku",1)[0]+
-        "same : pi (0 a b c d e f g h i : nat). Perm9 a b c d e f g h i -o "+
+        "same : pi (0 a b c d e f g h i : nat). perm9 a b c d e f g h i -o "+
         generated.strip()+" = a b c d e f g h i p => p.\n")
     subprocess.run([no,comparison],check=True,stdout=subprocess.DEVNULL,timeout=10)
     assert "".join(re.findall(r"[0-9_]",signature.split("%query sudoku",1)[1])).replace("_","0")==(
@@ -127,7 +127,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if not valid:
             assert not board.stdout
             return
-        assert board.stdout.count("(perm9 decide)")==27 and "{" not in board.stdout
+        assert board.stdout.count("(perm9_intro decide)")==27 and "{" not in board.stdout
         proof=root/"board.proof"
         proof.write_text(board.stdout)
         original=examples/"list-sudoku.no"
@@ -249,23 +249,25 @@ with tempfile.TemporaryDirectory() as tmp:
         trial(wrong,witness,True,1024)
         link(original,wrong,witness,None)
         compare_graph(first,original,wrong,witness,False)
-    for wrong in [original.replace("LT a b", "LT b a"),
+    for wrong in [original.replace("lt a b", "lt b a"),
                   original.replace("_ _ 25", "_ _ 26"),
                   original.replace("mul b b", "mul a b"),
+                  original.replace("_ _ 25","N N 25"),
                   original.replace("_ _ 25","?n ?n 25"),
-                  original+"bogus : Void."]:
+                  original.replace("_ _ 25","x x 25"),
+                  original+"bogus : void."]:
         assert wrong != original
         link(wrong,plan,witness,None)
     link(original,plan,witness.replace(" 576 "," 575 "),None)
     link(original,plan,witness+witness,None)
     for text, answer in [
-        ("same : nat -> nat -> type = x y => Not (NE (add (mul x x) (mul x x)) y). %query same 6 _.",
+        ("same : nat -> nat -> type = x y => not (ne (add (mul x x) (mul x x)) y). %query same 6 _.",
          "same 6 72"),
-        ("same : nat -> nat -> type = x y => Not (NE x 3) & Not (NE y x). %query same ?x ?x.",
+        ("same : nat -> nat -> type = x y => not (ne x 3) & not (ne y x). %query same X X.",
          "same 3 3"),
-        ("pick : nat -> type = x => Not (LT x 8) & LT x 10 & NE x 8. %query pick _.",
+        ("pick : nat -> type = x => not (lt x 8) & lt x 10 & ne x 8. %query pick _.",
          "pick 9"),
-        ("wide : nat -> nat -> type = x y => Not (NE (add x 1) y). %query wide "+str(2**320)+" _.",
+        ("wide : nat -> nat -> type = x y => not (ne (add x 1) y). %query wide "+str(2**320)+" _.",
          f"wide {2**320} {2**320+1}")]:
         source_case.write_text(text)
         ir=subprocess.check_output([no,"--air","512",source_case],text=True)

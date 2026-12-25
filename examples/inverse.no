@@ -1,7 +1,7 @@
 square : nat -> nat -> type.
 sq : pi (0 x : nat). square x (mul x x).
-%rule linear : 3 * ?a + 7 = ?b -> affine ?a ?b.
-%rule euclid : ?d > 0 -> ?q = ?n / ?d -> mod ?n ?d ?r -> divide ?n ?d ?q ?r.
+%rule linear : 3 * A + 7 = B -> affine A B.
+%rule euclid : D > 0 -> Q = N / D -> mod N D R -> divide N D Q R.
 
 %query square _ 144.
 %query square _ 145.

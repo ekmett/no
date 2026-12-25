@@ -1,11 +1,11 @@
 # Both choices leave the same residual. Only b has the required proofs.
-A : type.
-a : A.
-b : A.
-P : A -> type.
-Q : A -> type.
-R : type.
-pb : P b.
-qb : Q b.
-mk : pi (0 x : A). P x -o Q x -o R.
-%synth example : R.
+alpha : type.
+a : alpha.
+b : alpha.
+pred_p : alpha -> type.
+pred_q : alpha -> type.
+pred_r : type.
+pb : pred_p b.
+qb : pred_q b.
+mk : pi (0 x : alpha). pred_p x -o pred_q x -o pred_r.
+%synth example : pred_r.

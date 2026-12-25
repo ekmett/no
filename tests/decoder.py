@@ -66,7 +66,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert run(program,"--bit-depth","2")[-1]=="depth_exhausted"
     assert "binary prefix" in run(program,"--bits","012",error=True)
     assert "one query" in run(program+"%query pick _.","--bits","00",error=True)
-    assert run("%query Permissible 4.","--bits","0",error=True)
+    assert run("%query permissible 4.","--bits","0",error=True)
     for n in range(1,18):
         src=f"%query all between 1 {n} _."
         rows=run(src,"--bit-depth","7")
@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory() as directory:
         assert sorted((l,r) for _,l,r,_ in values)==[(Fraction(i*2**32//n,2**32),Fraction((i+1)*2**32//n,2**32)) for i in range(n)]
         assert Counter(v[3] for v in values)==Counter(run(src))
     for n,m in [(3,5),(5,2),(7,3),(4,4)]:
-        src=(f"%rule pairs : between 1 {n} ?a -> between 1 {m} ?b -> pair ?a ?b."
+        src=(f"%rule pairs : between 1 {n} A -> between 1 {m} B -> pair A B."
              "%query all pair _ _.")
         leaves=run(src,"--bit-depth","9")
         assert len(leaves)==n*m
@@ -84,14 +84,14 @@ with tempfile.TemporaryDirectory() as directory:
             assert run(src,"--range","--bits",prefix)==[line]
         assert sorted(bounded(s)[-1] for s in leaves)==sorted(run(src))
     # Branch order is determined by the active domain heuristic.
-    filtered="%rule ok : between 1 3 ?n -> ?n != 2 -> test ?n. %query all test _."
+    filtered="%rule ok : between 1 3 N -> N != 2 -> test N. %query all test _."
     assert sorted(bounded(s)[-1] for s in run(filtered,"--bit-depth","2"))==["test 1","test 3"]
     first="%rule bad : 1=2 -> pick 0. %rule good : pick 1. %query pick _."
     assert run(first,"--bits","0")==["0 [0/2, 1/2) no_answer"]
     assert run(first,"--bit-depth","1")==["1 [0b0.1, 0b1) pick 1"]
     duplicated="%rule a : p 1. %rule b : p 1. %rule c : p 2. %query all p _."
     assert Counter(bounded(s)[-1] for s in run(duplicated,"--bit-depth","8"))==Counter(["p 1","p 1","p 2"])
-    loop="%rule loop : spin ?x -> spin ?x. %rule l : spin ?x -> p ?x. %rule r : p 7. %query p _."
+    loop="%rule loop : spin X -> spin X. %rule l : spin X -> p X. %rule r : p 7. %query p _."
     assert run(loop,"--steps","1024")==["budget_exhausted"]
     assert run(loop,"--bit-depth","1","--steps","1024")==["1 [0b0.1, 0b1) p 7"]
     assert run("%query nth _ [3,5,6] 5.","--bits","011")[0].endswith("nth 2 [3, 5, 6] 5")
@@ -106,7 +106,7 @@ with tempfile.TemporaryDirectory() as directory:
     sudoku=(examples/"sudoku.no").read_text()
     answer=run(sudoku)[0]
     assert run(sudoku,"--bits","-")==["- [0/1, 1/1) "+answer]
-    names=" ".join("?x"+str(i) for i in range(170))
+    names=" ".join("X"+str(i) for i in range(170))
     body=" -> ".join("between 1 3 "+x for x in names.split())
     wide=f"%rule wide : {body} -> test {names}. %query test {names}."
     word="1"*300
@@ -118,18 +118,18 @@ with tempfile.TemporaryDirectory() as directory:
     assert "unpack" in run(tensor,"--luby","512","--proof")[0]
     swap=(examples/"swap.no").read_text()
     assert run(swap,"--proof","--luby","1024")==run(swap,"--proof")
-    project="A : type. %synth pick : A & A -o A."
+    project="alpha : type. %synth pick : alpha & alpha -o alpha."
     assert run(project,"--proof","--bits","0","--weight","fst=3")==["pick = x => fst (x)."]
     assert run(project,"--proof","--bits","11","--weight","fst=3")==["pick = x => snd (x)."]
-    impossible="A : type. B : type. C : type. use : A -o B -o C. %synth bad : A & B -o C."
+    impossible="alpha : type. beta : type. gamma : type. use : alpha -o beta -o gamma. %synth bad : alpha & beta -o gamma."
     assert run(impossible,"--bit-depth","4")==["no_answer"]
-    evidence="five = 5. fifteen = 15. %synth large : Not (pi (w n : nat). LT n 10)."
+    evidence="five = 5. fifteen = 15. %synth large : not (pi (w n : nat). lt n 10)."
     assert run(evidence,"--bits","0")==["0 [0/2, 1/2) no_answer"]
     assert run(evidence,"--proof","--weight","fifteen=3","--bits","1")==["large = counter (fifteen) (decide)."]
-    assert run("A : type. %synth p : A -o A + A.","--bits","0","--weight","inl=3","--proof")==["p = x => inl (x)."]
-    assert run("A : type. %synth p : A -o A + A.","--bits","11","--weight","inl=3","--proof")==["p = x => inr (x)."]
-    assert run("A : type. %synth absent : Not A.","--luby","512")==["no_answer"]
-    assert "cases" in run("A : type. B : type. %synth swap : A + B -o B + A.","--proof","--bit-depth","5")[0]
+    assert run("alpha : type. %synth p : alpha -o alpha + alpha.","--bits","0","--weight","inl=3","--proof")==["p = x => inl (x)."]
+    assert run("alpha : type. %synth p : alpha -o alpha + alpha.","--bits","11","--weight","inl=3","--proof")==["p = x => inr (x)."]
+    assert run("alpha : type. %synth absent : not alpha.","--luby","512")==["no_answer"]
+    assert "cases" in run("alpha : type. beta : type. %synth swap : alpha + beta -o beta + alpha.","--proof","--bit-depth","5")[0]
     dep=(examples/"dependent.no").read_text()
     assert run(dep,"--proof","--bits","-")==run(dep,"--proof")
     exists=(examples/"choose.no").read_text()
@@ -146,17 +146,17 @@ with tempfile.TemporaryDirectory() as directory:
         assert run(exchange,"--proof","--bits",str(i))==[bounded(line)[-1]]
     assert run(exchange,"--proof","--bit-depth","1")==[bounded(leaves[0])[-1]]
     assert "need_bit" in run(exchange,"--proof","--bits","-",error=True)
-    assert "single final" in run(exchange+"%synth extra : A.","--bits","0",error=True)
+    assert "single final" in run(exchange+"%synth extra : alpha.","--bits","0",error=True)
     assert run(exchange,"--steps","1","--bit-depth","4")==["budget_exhausted"]
     # The choice is between first-premise rules, before solving the second.
-    route=("A : type. B : type. C : type. E : type. f : A -o B. g : C -o B. "
-           "pair : B -o A -o E. %synth t : pi (1 c : C) (1 a : A). E.")
+    route=("alpha : type. beta : type. gamma : type. epsilon : type. f : alpha -o beta. g : gamma -o beta. "
+           "pair : beta -o alpha -o epsilon. %synth t : pi (1 c : gamma) (1 a : alpha). epsilon.")
     assert run(route,"--bits","0")==["0 [0/2, 1/2) no_answer"]
     assert "no_answer" in run(route,"--bits","0","--proof",error=True)
     assert run(route,"--bit-depth","1")==["1 [0b0.1, 0b1) t = c a => pair (g c) a."]
-    assert run(route.replace("B -o A -o E","(B & C) -o A -o E"),"--proof","--bit-depth","3")==["t = c a => pair <g c, c> a."]
-    assert run("A : type. %synth same : A & A -o A & A.","--proof","--bit-depth","1")==["same = x => x."]
-    nested="A : type. B : type. x : A. y : A. z : A. pair : A -o A -o B. %synth p : B."
+    assert run(route.replace("beta -o alpha -o epsilon","(beta & gamma) -o alpha -o epsilon"),"--proof","--bit-depth","3")==["t = c a => pair <g c, c> a."]
+    assert run("alpha : type. %synth same : alpha & alpha -o alpha & alpha.","--proof","--bit-depth","1")==["same = x => x."]
+    nested="alpha : type. beta : type. x : alpha. y : alpha. z : alpha. pair : alpha -o alpha -o beta. %synth p : beta."
     leaves=run(nested,"--bit-depth","6")
     assert len(leaves)==9
     partition(leaves)
@@ -261,18 +261,18 @@ with tempfile.TemporaryDirectory() as directory:
     assert all("keep=0 " in logs[i] for i in (0,1,2,4,5,6))
     assert "keep=0 " not in logs[3],logs
     assert "flips=0" in logs[-1]
-    forced="%rule step : between 1 1 ?a -> between 2 2 ?b -> p ?a ?b. %query all p _ _."
+    forced="%rule step : between 1 1 A -> between 2 2 B -> p A B. %query all p _ _."
     file.write_text(forced)
     one=subprocess.run([binary,"--luby","1","--trace-draws",file],capture_output=True,text=True,check=True)
     assert one.stderr.count("draw=")==1 and "flips=0" in one.stderr
     # Compare all observations. Replay uses semantic choices even when
     # the address for a choice changes after interval removal.
     for src in (program,filtered,duplicated,"%query all nth _ [7,3,8] _.",
-                "%rule pairs : between 1 5 ?a -> between 1 7 ?b -> ?a != ?b -> p ?a ?b. %query all p _ _."):
+                "%rule pairs : between 1 5 A -> between 1 7 B -> A != B -> p A B. %query all p _ _."):
         for mode in (["--draw"],["--luby","2","--adaptive","--mutate"],["--bit-depth","9"]):
             assert run(src,*mode)==run(src,*mode,"--cold")
     assert run(blocked,"--draw","--steps","2048","--proof")==run(blocked,"--cold","--draw","--steps","2048","--proof")
-    prefix="%rule det : "+"1 = 1 -> "*160+"between 1 32 ?a -> pick ?a. %query all pick _."
+    prefix="%rule det : "+"1 = 1 -> "*160+"between 1 32 A -> pick A. %query all pick _."
     file.write_text(prefix)
     def stats(cold):
         result=subprocess.run([binary,"--draw","--trace-draws",*cold,file],text=True,capture_output=True,check=True)

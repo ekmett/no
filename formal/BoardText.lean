@@ -13,7 +13,7 @@ def render (v : Grid) : String :=
   let col := nest "columnCons" "columnNil" 9
   let band := nest "bandCons" "bandNil" 3
   let grouped := s!"(boxes3 {band} {band} {band})"
-  let groups := nest "eachCons (perm9 decide)" "eachNil" 9
+  let groups := nest "eachCons (perm9_intro decide)" "eachNil" 9
   s!"%check (board {col} {grouped} {groups} {groups} {groups}) : (sudoku {rows v})."
 
 def certificate (given v : Grid) : Option String :=

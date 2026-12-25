@@ -1,56 +1,56 @@
 %use foundation.
 
 # Expressions represented by their fold over literals and binary addition.
-Expr : type = pi (0 r : type). (nat -o r) -> (r -o r -o r) -> r.
-num : nat -o Expr = n r lit plus => lit n.
-sum : Expr -o Expr -o Expr =
+expr : type = pi (0 r : type). (nat -o r) -> (r -o r -o r) -> r.
+num : nat -o expr = n r lit plus => lit n.
+sum : expr -o expr -o expr =
   x y r lit plus => plus (x r lit plus) (y r lit plus).
-eval : Expr -o nat = e => e nat (n => n) add.
-Same : Expr -> Expr -> type = x y => Eq nat (eval x) (eval y).
-Behavior = Quot Expr Same.
+eval : expr -o nat = e => e nat (n => n) add.
+same : expr -> expr -> type = x y => eq nat (eval x) (eval y).
+behavior = quot expr same.
 
-reflect : Behavior -o nat =
-  lift Expr Same nat eval (x y h => h).
-reify : nat -o Behavior = n => classOf Expr Same (num n).
+reflect : behavior -o nat =
+  lift expr same nat eval (x y h => h).
+reify : nat -o behavior = n => classOf expr same (num n).
 
-roundTrip : pi (0 n : nat). Eq nat (reflect (reify n)) n =
+roundTrip : pi (0 n : nat). eq nat (reflect (reify n)) n =
   n => refl nat n.
-onClass : pi (0 e : Expr).
-  Eq Behavior (reify (reflect (classOf Expr Same e))) (classOf Expr Same e) =
-    e => sound Expr Same (num (eval e)) e (refl nat (eval e)).
+onClass : pi (0 e : expr).
+  eq behavior (reify (reflect (classOf expr same e))) (classOf expr same e) =
+    e => sound expr same (num (eval e)) e (refl nat (eval e)).
 
 example = sum (num 20) (num 22).
-%check refl nat 42 : Eq nat (reflect (classOf Expr Same example)) 42.
-%check sound Expr Same example (num 42) (refl nat 42) :
-  Eq Behavior (classOf Expr Same example) (reify 42).
+%check refl nat 42 : eq nat (reflect (classOf expr same example)) 42.
+%check sound expr same example (num 42) (refl nat 42) :
+  eq behavior (classOf expr same example) (reify 42).
 
 # Constant folding is a user-defined map on the quotient.
-foldConstants : Behavior -o Behavior =
-  lift Expr Same Behavior (e => reify (eval e))
-    (x y h => sound Expr Same (num (eval x)) (num (eval y)) h).
+foldConstants : behavior -o behavior =
+  lift expr same behavior (e => reify (eval e))
+    (x y h => sound expr same (num (eval x)) (num (eval y)) h).
 
-unchanged : pi (0 e : Expr).
-    Eq Behavior (foldConstants (classOf Expr Same e)) (classOf Expr Same e) =
+unchanged : pi (0 e : expr).
+    eq behavior (foldConstants (classOf expr same e)) (classOf expr same e) =
   e => onClass e.
-%check refl nat 42 : Eq nat (reflect (foldConstants (classOf Expr Same example))) 42.
+%check refl nat 42 : eq nat (reflect (foldConstants (classOf expr same example))) 42.
 
 # Target code supplies a value to any linear continuation.
-Code : type = pi (0 r : type). (nat -o r) -o r.
-push : nat -o Code = n r k => k n.
-combine : Code -o Code -o Code = left right r k =>
+code : type = pi (0 r : type). (nat -o r) -o r.
+push : nat -o code = n r k => k n.
+combine : code -o code -o code = left right r k =>
   left r (a => right r (b => k (add a b))).
-compile : Expr -o Code = e => e Code push combine.
-run : Code -o nat = c => c nat (x => x).
+compile : expr -o code = e => e code push combine.
+run : code -o nat = c => c nat (x => x).
 
-Correct : Expr -> type = e =>
+correct : expr -> type = e =>
   pi (0 r : type) (0 k : nat -o r).
-    Eq r (compile e r k) (k (eval e)).
+    eq r (compile e r k) (k (eval e)).
 
-literalOK : pi (0 n : nat). Correct (num n) =
+literalOK : pi (0 n : nat). correct (num n) =
   n r k => refl r (k n).
 
-additionOK : pi (0 x y : Expr).
-    Correct x -o Correct y -o Correct (sum x y) =
+additionOK : pi (0 x y : expr).
+    correct x -o correct y -o correct (sum x y) =
   x y hx hy r k =>
     trans r
       (compile (sum x y) r k)
@@ -60,64 +60,64 @@ additionOK : pi (0 x y : Expr).
       (hy r (b => k (add (eval x) b))).
 
 # Induction is available for expressions built by the two constructors.
-Built : Expr -> type = e =>
-  pi (0 p : Expr -> type).
+built : expr -> type = e =>
+  pi (0 p : expr -> type).
     (pi (0 n : nat). p (num n)) ->
-    (pi (0 x y : Expr). p x -o p y -o p (sum x y)) ->
+    (pi (0 x y : expr). p x -o p y -o p (sum x y)) ->
     p e.
 
-builtNum : pi (0 n : nat). Built (num n) =
+builtNum : pi (0 n : nat). built (num n) =
   n p lit plus => lit n.
-builtSum : pi (0 x y : Expr). Built x -o Built y -o Built (sum x y) =
+builtSum : pi (0 x y : expr). built x -o built y -o built (sum x y) =
   x y u v p lit plus => plus x y (u p lit plus) (v p lit plus).
 
-compilerOK : pi (0 e : Expr). Built e -o Correct e =
-  e induction => induction Correct literalOK additionOK.
+compilerOK : pi (0 e : expr). built e -o correct e =
+  e induction => induction correct literalOK additionOK.
 
-resultOK : pi (0 e : Expr). Built e -o Eq nat (run (compile e)) (eval e) =
+resultOK : pi (0 e : expr). built e -o eq nat (run (compile e)) (eval e) =
   e h => compilerOK e h nat (x => x).
-builtExample : Built example =
+builtExample : built example =
   builtSum (num 20) (num 22) (builtNum 20) (builtNum 22).
-%check resultOK example builtExample : Eq nat (run (compile example)) 42.
+%check resultOK example builtExample : eq nat (run (compile example)) 42.
 
 # Lift compilation from syntax to behavior. A generating edge has two
 # induction witnesses and a proof that the two evaluations agree.
-Edge : Expr -> Expr -> type = x y =>
-  pi (0 b : type). (Built x -o Built y -o Same x y -o b) -o b.
-edge : pi (0 x y : Expr). Built x -o Built y -o Same x y -o Edge x y =
+step_relation : expr -> expr -> type = x y =>
+  pi (0 b : type). (built x -o built y -o same x y -o b) -o b.
+edge : pi (0 x y : expr). built x -o built y -o same x y -o step_relation x y =
   x y hx hy same b use => use hx hy same.
 
-Source = Quot Expr Edge.
-RunsSame : Code -> Code -> type = x y => Eq nat (run x) (run y).
-Target = Quot Code RunsSame.
+source = quot expr step_relation.
+runs_same : code -> code -> type = x y => eq nat (run x) (run y).
+target = quot code runs_same.
 
-preserves : pi (0 x y : Expr). Edge x y -o RunsSame (compile x) (compile y) =
+preserves : pi (0 x y : expr). step_relation x y -o runs_same (compile x) (compile y) =
   x y evidence =>
-    evidence (RunsSame (compile x) (compile y))
+    evidence (runs_same (compile x) (compile y))
       (hx hy same =>
         trans nat (run (compile x)) (eval x) (run (compile y)) (resultOK x hx)
           (trans nat (eval x) (eval y) (run (compile y)) same
             (sym nat (run (compile y)) (eval y) (resultOK y hy)))).
 
-emit : Expr -o Target = e => classOf Code RunsSame (compile e).
-jit : Source -o Target =
-  lift Expr Edge Target emit
-    (x y h => sound Code RunsSame (compile x) (compile y) (preserves x y h)).
-execute : Target -o nat = lift Code RunsSame nat run (x y h => h).
+emit : expr -o target = e => classOf code runs_same (compile e).
+jit : source -o target =
+  lift expr step_relation target emit
+    (x y h => sound code runs_same (compile x) (compile y) (preserves x y h)).
+execute : target -o nat = lift code runs_same nat run (x y h => h).
 
 # The runtime path consumes the expression and erases construction evidence.
-Program = Refine Expr Built.
-seal : Program -o Source =
-  p => classOf Expr Edge (value Expr Built p).
-executeProgram : Program -o nat = p => execute (jit (seal p)).
-checkedExample = pack Expr Built example builtExample.
-%check refl nat 42 : Eq nat (executeProgram checkedExample) 42.
+program = refine expr built.
+seal : program -o source =
+  p => classOf expr step_relation (value expr built p).
+executeProgram : program -o nat = p => execute (jit (seal p)).
+checkedExample = pack expr built example builtExample.
+%check refl nat 42 : eq nat (executeProgram checkedExample) 42.
 
 # Prove agreement without reducing a particular program.
-executeOK : pi (0 e : Expr) (1 h : Built e).
-  Eq nat (executeProgram (pack Expr Built e h)) (eval e) =
+executeOK : pi (0 e : expr) (1 h : built e).
+  eq nat (executeProgram (pack expr built e h)) (eval e) =
   e h => resultOK e h.
 
 sameExample = edge example (num 42) builtExample (builtNum 42) (refl nat 42).
-%check sound Expr Edge example (num 42) sameExample :
-  Eq Source (seal checkedExample) (classOf Expr Edge (num 42)).
+%check sound expr step_relation example (num 42) sameExample :
+  eq source (seal checkedExample) (classOf expr step_relation (num 42)).

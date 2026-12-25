@@ -108,7 +108,9 @@ impl Frame {
             Node::Var(i) => self.binders[self.binders.len() - 1 - i]?,
             _ => {
                 let s = k.spelling(t)?;
-                if s.starts_with('?') || s == "_" {
+                if matches!(k.node(t), Node::Symbol(_))
+                    && (s == "_" || crate::lf_parse::variable(s))
+                {
                     self.variable(s)
                 } else {
                     let name = match s {

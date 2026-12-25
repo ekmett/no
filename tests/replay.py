@@ -31,8 +31,8 @@ def verify(src, text, *opts, reject=False):
 
 with tempfile.TemporaryDirectory() as d:
     claim, proof = Path(d)/"original.no", Path(d)/"evidence.txt"
-    assert "cannot conclude LF name Void" in verify(
-        "%rule foo : Void. %query Void.", "%check foo : Void.", reject=True)
+    assert "cannot conclude LF name void" in verify(
+        "%rule foo : void. %query void.", "%check foo : void.", reject=True)
     verify("%synth f : void -o nat.", "f = v => absurd v.")
     verify("%synth f : not nat -o nat -o nat.", "f = n x => contradict x n.")
     verify("%synth f : () -o nat.", "f = u => u nat 42.")
@@ -95,8 +95,8 @@ with tempfile.TemporaryDirectory() as d:
             # This is proof of a bounded counterexample, not the first one.
             verify(src,out.replace("counter 10","counter 11"))
         if name=="contra":
-            assert "cut equation" in verify(src.replace("A & B -o A","A & A -o A",1)
-                .replace("reject : Not A -o Not A + Not B","reject : Not A -o Not A + Not A",1),
+            assert "cut equation" in verify(src.replace("alpha & beta -o alpha","alpha & alpha -o alpha",1)
+                .replace("reject : not alpha -o not alpha + not beta","reject : not alpha -o not alpha + not alpha",1),
                 out.replace("inl (negative)","inr (negative)",1),reject=True)
         if name=="sudoku":
             assert "source query" in verify(src.replace("_ _ _ _ _ 3 _ 8 5","_ _ _ _ _ 3 3 8 5"),out,reject=True)
@@ -108,10 +108,10 @@ with tempfile.TemporaryDirectory() as d:
         if name=="list-sudoku":
             # No erased grid, predicate or digit arguments in the term.
             short = re.sub(r" \{[^}]*\}", "", out)
-            assert "{" not in short and short.count("(perm9 decide)") == 27
+            assert "{" not in short and short.count("(perm9_intro decide)") == 27
             assert verify(src,short).startswith("verified ")
             verify(src,short.replace("9, 8", "8, 8", 1),reject=True)
-            verify(src,short.replace("perm9 decide","perm9 0",1),reject=True)
+            verify(src,short.replace("perm9_intro decide","perm9_intro 0",1),reject=True)
             assert "source query" in verify(src.replace("_,_,3,  _,8,5","_,_,3,  3,8,5"),out,reject=True)
             verify(src,out.replace("columnCons","columnNil",1),reject=True)
             verify(src,out.replace("bandCons","bandNil",1),reject=True)
@@ -121,16 +121,16 @@ with tempfile.TemporaryDirectory() as d:
             verify(src.replace("(digits 5 _ _", "(digits 4 _ _"),out,reject=True)
     # An erased argument is still checked. The verifier must reject a
     # function projecting a type out of an impredicative package.
-    hidden="C : type = Not (pi (0 a : type). Not nat). "
-    target="test : pi (0 f : C -> type). nat. %synth t : nat."
+    hidden="gamma : type = not (pi (0 a : type). not nat). "
+    target="test : pi (0 f : gamma -> type). nat. %synth t : nat."
     verify(hidden+target,"t = test (c => nat).")
     bad="t = test (c => unpack c (a n => a))."
     assert "expected an object type" in verify(hidden+target,bad,reject=True)
-    assert "expected an object type" in verify(target.replace("C ->","(nat + nat) ->"),
-        "t = test (s => cases s (x => nat) (x => Void)).",reject=True)
+    assert "expected an object type" in verify(target.replace("gamma ->","(nat + nat) ->"),
+        "t = test (s => cases s (x => nat) (x => void)).",reject=True)
     # Check generated eliminators as well as surface case syntax.
     data="%data box : type where boxIt : pi (0 a : type). nat -o box. %end. "
-    goal=data+target.replace("C ->","box ->")
+    goal=data+target.replace("gamma ->","box ->")
     verify(goal,"t = test (p => nat).")
     for elim in ["case p of boxIt a n => a end",
                  "case p return (x => type) of boxIt a n => a end",
@@ -138,13 +138,13 @@ with tempfile.TemporaryDirectory() as d:
                  "box_caseDep (x => type) p (a n => a)",
                  "box_ind (x => type) p (a n => a)"]:
         assert "type mismatch" in verify(goal,f"t = test (p => {elim}).",reject=True)
-    src="p : nat -> nat -> type. a : p 1 1. b : p 1 2. %query p ?x ?x."
+    src="p : nat -> nat -> type. a : p 1 1. b : p 1 2. %query p X X."
     verify(src,"%check a : p 1 1.")
     verify(src,"%check b : p 1 2.",reject=True)
     verify(src.replace("%query","%query all"),"%check a : p 1 1.",reject=True)
-    verify("A : type. %synth id : A -o A.","id = x => x.")
-    verify("A : type. %synth id : A -o A.","id : A -o A.",reject=True)
-    verify("A : type. %synth id : A -o A.","id = id.",reject=True)
-    mixed="A : type. %synth ident : A -o A. p : nat -> type. here : p 3. %query p _."
+    verify("alpha : type. %synth id : alpha -o alpha.","id = x => x.")
+    verify("alpha : type. %synth id : alpha -o alpha.","id : alpha -o alpha.",reject=True)
+    verify("alpha : type. %synth id : alpha -o alpha.","id = id.",reject=True)
+    mixed="alpha : type. %synth ident : alpha -o alpha. p : nat -> type. here : p 3. %query p _."
     assert verify(mixed,run(mixed,"--proof")).startswith("verified 2")
 print(f"LF replay: {count} runs including search-free replay, changed claims and adversarial input")

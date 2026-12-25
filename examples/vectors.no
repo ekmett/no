@@ -15,14 +15,14 @@ matrix = pair (two nat) (pair nat 1 2) (pair nat 3 4).
 %check matrix : vec 2 (vec 2 nat).
 
 # An arbitrary signature type, linear maps and first-class refutations.
-Token : type.
-pack : Token -o Token -o two Token = pair Token.
-maps : two (Token -o Token) = pair (Token -o Token) (x => x) (y => y).
-refutations : not Token -o vec 1 (not Token) = singleton (not Token).
+token : type.
+pack : token -o token -o two token = pair token.
+maps : two (token -o token) = pair (token -o token) (x => x) (y => y).
+refutations : not token -o vec 1 (not token) = singleton (not token).
 
 # Type arguments may themselves depend on an index.
 rows : pi (0 n : nat) (0 a : type). vec n a -o vec n a -o two (vec n a) =
   n a => pair (vec n a).
-Row = vec 9 nat.
-Board = vec 9 Row.
-%check Board : type.
+row_type = vec 9 nat.
+board = vec 9 row_type.
+%check board : type.

@@ -38,7 +38,7 @@ def count(goal, context):
 
 def types(size):
     if size==1:
-        yield from "AB"
+        yield from "uv"
     for left in range(1,size):
         yield from product(types(left),types(size-left))
 
@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory() as d:
             candidates=rng.sample(candidates,50)
         for t in candidates:
             expected=count(t,())
-            src.write_text("A : type. B : type. %synth f : "+render(t)+".")
+            src.write_text("u : type. v : type. %synth f : "+render(t)+".")
             answer=run("--unique-term",src)
             kind=["empty","unique","rival"][expected]
             assert answer.startswith(kind+" "),(t,expected,answer)
@@ -97,13 +97,13 @@ with tempfile.TemporaryDirectory() as d:
         for t in bad+[result+"unused\n","",result[:-6]]:
             cert.write_text(t)
             run("--verify-unique-term",cert,p,reject=True)
-    for goal in ["A : type. %synth f : A -> A.",
-                 "A : type. a : A. %synth f : A.",
+    for goal in ["u : type. %synth f : u -> u.",
+                 "u : type. a : u. %synth f : u.",
                  "%synth f : nat -o nat.",
-                 "A : type. %synth f : A -o A & A."]:
+                 "u : type. %synth f : u -o u & u."]:
         src.write_text(goal)
         run("--unique-term",src,reject=True)
-    src.write_text("A : type. %synth f : (A -o A) -o A -o A.")
+    src.write_text("u : type. %synth f : (u -o u) -o u -o u.")
     tree=run("--unique-term",src)
     assert tree.startswith("unique split") and "unused" in tree
     cert.write_text(tree.replace("unused","done"))

@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory() as tmp:
     mutate(stock["absurd"],"app 6 7","app 6 0")  # type : type
     mutate(stock["absurd"],"var 1\napp","var 0\napp")
     mutate(stock["contradict"],"cut 21 22","cut 21 21")
-    mutate(stock["apply"],"atom B","atom A")
+    mutate(stock["apply"],"atom beta","atom alpha")
     mutate(stock["apply"],"app 5 6","app 6 5")
     mutate(stock["apart"],"counter 7 8","counter 8 7")
     mutate(stock["merge"],"cases 6 8 10","cases 6 8 9")
@@ -69,7 +69,7 @@ with tempfile.TemporaryDirectory() as tmp:
                       "get : nat = unpack hidden (a n => n).")
     export("hidden",source)
     export("get",source)
-    source.write_text("fine : LT 1 2 & NE 3 4 = decide.")
+    source.write_text("fine : lt 1 2 & ne 3 4 = decide.")
     mutate(export("fine",source),"num 2","num 1")
     source.write_text("id : pi (0 a : type). a -o a = a x => x. "
                       "under : pi (1 x : nat) (0 a : type). nat = x a => id nat x.")
@@ -90,8 +90,8 @@ with tempfile.TemporaryDirectory() as tmp:
     for which in ["apply","swap","exchange","tuple"]:
         if which == "tuple":
             # Table positions include arrow nodes between sort declarations.
-            source.write_text("A : type. B : type. C : type. "
-                              "%synth tuple : (A -o B) -> A -> C -> B & C.")
+            source.write_text("alpha : type. beta : type. gamma : type. "
+                              "%synth tuple : (alpha -o beta) -> alpha -> gamma -> beta & gamma.")
         else:
             source.write_text((examples/(which+".no")).read_text())
         original = export(which,source)
@@ -101,8 +101,8 @@ with tempfile.TemporaryDirectory() as tmp:
         body = subprocess.check_output([no,"--term-witness",assignment,source],text=True)
         link(original,ir,body,True)
         link(original,ir,body+"push 1\n",False)
-        link(original,ir.replace("sort A","sort Fresh"),body,False)
-        link(original.replace("atom A","atom Fresh"),ir,body,False)
+        link(original,ir.replace("sort alpha","sort Fresh"),body,False)
+        link(original.replace("atom alpha","atom Fresh"),ir,body,False)
         if which=="exchange":
             other = "exchange = f x y => f x y."
             assignment.write_text(other)
@@ -112,7 +112,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert subprocess.check_output([lean,plan,code],text=True)=="accept term\n"
             link(original,ir,alternative,False)
             source.write_text(source.read_text().replace("%synth ","").replace(
-                ". B.\n",". B = f x y => f x y.\n"))
+                ". beta.\n",". beta = f x y => f x y.\n"))
             second = export(which,source)
             link(second,ir,alternative,True)
             link(second,ir,body,False)

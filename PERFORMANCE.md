@@ -294,7 +294,7 @@ on macOS arm64 with Rust 1.87.0, optimizations and overflow checks enabled.
 | Two normal lambdas, depth 128 | 5.509 | 1.329 | 0 |
 | 8 nested doublings | 1.524 | 15.975 | 765 |
 | 16 nested doublings | 2.701 | 3,994.166 | 196,605 |
-| Two applications of `Perm9` to digits 1…9 | 11.220 | 17.224 | 1,168 |
+| Two applications of `perm9` to digits 1…9 | 11.220 | 17.224 | 1,168 |
 
 The closures keep a captured value at one stable level. Entering each
 binder extends the environment. Direct substitution repeatedly rewrites

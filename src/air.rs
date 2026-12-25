@@ -65,8 +65,8 @@ impl Builder<'_> {
                 self.emit("le", &[*x, *h]);
             }
             ("=", [_, _]) => self.emit("eq", values),
-            ("!=" | "neq" | "NE", [_, _]) => self.emit("ne", values),
-            ("<" | "LT", [_, _]) => self.emit("lt", values),
+            ("!=" | "neq" | "ne", [_, _]) => self.emit("ne", values),
+            ("<" | "lt", [_, _]) => self.emit("lt", values),
             ("<=", [_, _]) => self.emit("le", values),
             (">", [x, y]) => self.emit("lt", &[*y, *x]),
             (">=", [x, y]) => self.emit("le", &[*y, *x]),

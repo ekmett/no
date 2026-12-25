@@ -1,18 +1,18 @@
 // Loaded into the search index, kept outside user signatures.
 pub const SOURCE: &str = r#"
-%rule eachNil  : each [] ?f.
-%rule eachCons : ?f ?h -> each ?t ?f -> each [?h | ?t] ?f.
-%rule mapNil   : map [] ?f [].
-%rule mapCons  : ?f ?x ?y -> map ?t ?f ?r -> map [?x | ?t] ?f [?y | ?r].
-%rule appNil   : append [] ?b ?b.
-%rule appCons  : append ?a ?b ?c -> append [?x | ?a] ?b [?x | ?c].
+%rule eachNil  : each [] F.
+%rule eachCons : F H -> each T F -> each [H | T] F.
+%rule mapNil   : map [] F [].
+%rule mapCons  : F X Y -> map T F R -> map [X | T] F [Y | R].
+%rule appNil   : append [] B B.
+%rule appCons  : append A B C -> append [X | A] B [X | C].
 %rule catNil   : concat [] [].
-%rule catCons  : concat ?ls ?t -> append ?l ?t ?out -> concat [?l | ?ls] ?out.
-%rule splitZ   : split 0 ?xs [] ?xs.
-%rule splitS   : ?n > 0 -> split (?n - 1) ?xs ?ys ?r -> split ?n [?x | ?xs] [?x | ?ys] ?r.
-%rule chunkNil : chunk ?n [] [].
-%rule chunkCons : ?n > 0 -> split ?n [?x | ?xs] ?part ?r -> chunk ?n ?r ?parts ->
-                 chunk ?n [?x | ?xs] [?part | ?parts].
-%rule absentNil : absent ?v [].
-%rule absentCons : ?v != ?h -> absent ?v ?t -> absent ?v [?h | ?t].
+%rule catCons  : concat Ls T -> append L T Out -> concat [L | Ls] Out.
+%rule splitZ   : split 0 Xs [] Xs.
+%rule splitS   : N > 0 -> split (N - 1) Xs Ys R -> split N [X | Xs] [X | Ys] R.
+%rule chunkNil : chunk N [] [].
+%rule chunkCons : N > 0 -> split N [X | Xs] Part R -> chunk N R Parts ->
+                 chunk N [X | Xs] [Part | Parts].
+%rule absentNil : absent V [].
+%rule absentCons : V != H -> absent V T -> absent V [H | T].
 "#;

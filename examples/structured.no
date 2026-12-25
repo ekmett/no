@@ -1,12 +1,12 @@
 %rule leaf : tree 0 0.
-%rule branch : tree ?l ?a -> tree ?r ?b -> ?n = 1 + ?a + ?b -> tree [?l,?r] ?n.
+%rule branch : tree L A -> tree R B -> N = 1 + A + B -> tree [L,R] N.
 %rule s : red 0 0.
 %rule k : red 1 1.
-%rule elimK : red ?x ?v -> red [[1,?x],_] ?v.
-%rule elimS : red [[?x,?z],[?y,?z]] ?v -> red [[[0,?x],?y],?z] ?v.
+%rule elimK : red X V -> red [[1,X],_] V.
+%rule elimS : red [[X,Z],[Y,Z]] V -> red [[[0,X],Y],Z] V.
 %rule revNil : rev [] [].
-%rule revCons : rev ?t ?r -> append ?r [?h] ?out -> rev [?h | ?t] ?out.
-%rule reified : ?v = reify (?x = 3) -> ?y = 2 * ?v -> residual ?x ?y.
+%rule revCons : rev T R -> append R [H] Out -> rev [H | T] Out.
+%rule reified : V = reify (X = 3) -> Y = 2 * V -> residual X Y.
 
 %query tree [[[0,0],0],0] _.
 %query red [[[0,1],1],0] _.

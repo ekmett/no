@@ -9,11 +9,11 @@ intro : {0 body : tm -o tm} ->
 %check typedId : of (lam (x => x)).
 
 # Each of the two subproofs must get exactly the right resources.
-A : type.
-B : type.
-C : type.
-D : type.
-E : type.
-pair : C -o D -o E.
+alpha : type.
+beta : type.
+gamma : type.
+delta : type.
+epsilon : type.
+pair : gamma -o delta -o epsilon.
 
-%synth routed : (A -o C) -o (B -o D) -o B -o A -o E.
+%synth routed : (alpha -o gamma) -o (beta -o delta) -o beta -o alpha -o epsilon.

@@ -687,7 +687,7 @@ produce identical public constraints.
 ### Supported arithmetic
 
 The [frontend](src/air.rs) expands an acyclic chain of single-clause
-`%rule` definitions, or transparent arithmetic families over `LT`, `NE`
+`%rule` definitions, or transparent arithmetic families over `lt`, `ne`
 and their atomic refutations. A family may use `add` and `mul` under
 either operand. The solver shares structurally identical applications
 within a family.

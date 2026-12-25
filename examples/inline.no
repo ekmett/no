@@ -1,6 +1,6 @@
-%rule shift : between 2 4 (?x + 1) -> shifted ?x.
-%rule square : (?x + 1) * (?x + 1) = 9 -> square_after_shift ?x.
-%rule roots : between 0 10 ?x -> (?x - 5) ** 2 = 9 -> two_roots ?x.
+%rule shift : between 2 4 (X + 1) -> shifted X.
+%rule square : (X + 1) * (X + 1) = 9 -> square_after_shift X.
+%rule roots : between 0 10 X -> (X - 5) ** 2 = 9 -> two_roots X.
 
 %query all shifted _.
 %query square_after_shift _.

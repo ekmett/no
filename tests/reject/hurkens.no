@@ -1,18 +1,18 @@
 # Negative regression supplied by Claude Code. The old checker
-# accepted a closed proof of LT 1 0. Reject the large elimination in El.
-C : type = Not (pi (0 a : type). Not nat).
-El : pi (0 c : C). type = c => unpack c (a n => a).
-P : pi (0 s : type). type = s => pi (w x : s). C.
-Goal : type = LT 1 0.
-V : type = pi (w X : C) (w f : pi (w q : P (P (El X))). El X). P (P (El X)).
-tau : pi (w t : P (P V)). V = t X f p => t (x => p (f (x X f))).
-sigma : pi (w s : V). P (P V) = s => s (counter V 0) tau.
-Delta : P V = y => counter
-  (pi (w h : pi (0 p : P V) (w k : El (sigma y p)). El (p (tau (sigma y)))). Goal) 0.
-Omega : V = tau (p => counter (pi (0 x : V) (w k : El (sigma x p)). El (p x)) 0).
-R : pi (w z : pi (0 p : P V) (w h : pi (0 x : V) (w k : El (sigma x p)). El (p x)). El (p Omega)). Goal =
-  z => z Delta (x two three => three Delta two (p => three (y => p (tau (sigma y))))) (p => z (y => p (tau (sigma y)))).
-L : pi (0 p : P V) (w h : pi (0 x : V) (w k : El (sigma x p)). El (p x)). El (p Omega) =
-  p one => one Omega (x => one (tau (sigma x))).
-bad : LT 1 0 = R L.
-%check bad : LT 1 0.
+# accepted a closed proof of lt 1 0. Reject the large elimination in el.
+codes : type = not (pi (0 a : type). not nat).
+el : pi (0 c : codes). type = c => unpack c (a n => a).
+pred : pi (0 s : type). type = s => pi (w x : s). codes.
+goal : type = lt 1 0.
+v : type = pi (w X : codes) (w f : pi (w q : pred (pred (el X))). el X). pred (pred (el X)).
+tau : pi (w t : pred (pred v)). v = t X f p => t (x => p (f (x X f))).
+sigma : pi (w s : v). pred (pred v) = s => s (counter v 0) tau.
+delta : pred v = y => counter
+  (pi (w h : pi (0 p : pred v) (w k : el (sigma y p)). el (p (tau (sigma y)))). goal) 0.
+omega : v = tau (p => counter (pi (0 x : v) (w k : el (sigma x p)). el (p x)) 0).
+r : pi (w z : pi (0 p : pred v) (w h : pi (0 x : v) (w k : el (sigma x p)). el (p x)). el (p omega)). goal =
+  z => z delta (x two three => three delta two (p => three (y => p (tau (sigma y))))) (p => z (y => p (tau (sigma y)))).
+l : pi (0 p : pred v) (w h : pi (0 x : v) (w k : el (sigma x p)). el (p x)). el (p omega) =
+  p one => one omega (x => one (tau (sigma x))).
+bad : lt 1 0 = r l.
+%check bad : lt 1 0.

@@ -1,14 +1,14 @@
 # Unlimited signature constants, explicit quantities on local variables.
-A : type.
-B : type.
-f : A -o B.
-g : A -o B.
+alpha : type.
+beta : type.
+f : alpha -o beta.
+g : alpha -o beta.
 
-both : A -o B & B = x => <f x, g x>.
-useLeft : A -o B = x => fst (both x).
-cancel : not B -o B -o void = n b => cut n b.
-involution : not (not A) -o A = x => x.
-against : (A -o B) -o not B -o A -o void =
+both : alpha -o beta & beta = x => <f x, g x>.
+useLeft : alpha -o beta = x => fst (both x).
+cancel : not beta -o beta -o void = n b => cut n b.
+involution : not (not alpha) -o alpha = x => x.
+against : (alpha -o beta) -o not beta -o alpha -o void =
   h nb a => cut nb (h a).
 
 # Higher-order abstract syntax with a linear local typing assumption.

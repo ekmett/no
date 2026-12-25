@@ -114,17 +114,17 @@ def run():
     request("initialize",{},-32600)
     request("future/newMethod",{},-32601)
     assert open_doc("")==[]
-    source="A : type.\r\nid : A -o A = x => x.\r\n%check id : A -o A.\r\n"
+    source="u : type.\r\nid : u -o u = x => x.\r\n%check id : u -o u.\r\n"
     assert replace(2,source)==[]
     syms=doc("documentSymbol")
-    assert [x["name"] for x in syms]==["A","id"]
+    assert [x["name"] for x in syms]==["u","id"]
     assert syms[1]["selectionRange"]==span(1,0,2)
-    assert doc("hover",position=pos(2,8))["contents"]["value"]=="id : A -o A"
+    assert doc("hover",position=pos(2,8))["contents"]["value"]=="id : u -o u"
     assert doc("definition",position=pos(2,8))==[{"uri":uri,"range":span(1,0,2)}]
     refs=doc("references",position=pos(0,0),context={"includeDeclaration":True})
     assert len(refs)==5,refs
     assert doc("definition",position=pos(1,19))[0]["range"]==span(1,14,15)
-    assert {e["label"] for e in doc("completion",position=pos(3,0))}>={"A","id","%check"}
+    assert {e["label"] for e in doc("completion",position=pos(3,0))}>={"u","id","%check"}
     ds=change(3,[{"range":span(1,19,20),"text":"bad"}])
     assert len(ds)==1 and "unknown LF name bad" in ds[0]["message"],ds
     assert ds[0]["range"]==span(1,19,22),ds
@@ -132,26 +132,27 @@ def run():
     assert change(4,[{"range":span(1,19,22),"text":"x"}])==[]
     renamed=doc("rename",position=pos(2,8),newName="fn")["documentChanges"][0]
     assert len(renamed["edits"])==2 and all(e["newText"]=="fn" for e in renamed["edits"])
-    assert replace(5,'# 🦀 λ\r\nA : type.\r\n')==[]
+    assert replace(5,'# 🦀 λ\r\nu : type.\r\n')==[]
     assert change(6,[{"range":span(0,2,4),"text":"🌟🌟"},{"range":span(0,8,8),"text":"!"}])==[]
     assert doc("documentSymbol")[0]["range"]["start"]==pos(1,0)
     assert replace(7,"id : nat -o nat = x => 0.")[0]["range"]==span(0,18,19)
     # Automatic checks parse search syntax but must leave nonterminating queries alone.
-    assert replace(8,"%rule loop : forever ?x -> forever ?x. %query forever 0.")==[]
-    assert replace(9,"A : type. f : A -> A -> A = x x => x.")==[]
+    assert replace(8,"%rule loop : forever X -> forever X. %query forever 0.")==[]
+    assert replace(9,"u : type. f : u -> u -> u = x x => x.")==[]
     assert len(doc("references",position=pos(0,28),context={"includeDeclaration":True}))==1
     assert doc("prepareRename",position=pos(0,28)) == span(0,28,29)
     renamed=doc("rename",position=pos(0,30),newName="y")["documentChanges"][0]
     assert len(renamed["edits"])==2 and renamed["textDocument"]["version"]==9
     assert len(doc("documentHighlight",position=pos(0,30)))==2
-    assert replace(10,"A : type. f : A -> A -> A = x y => x.")==[]
+    assert replace(10,"u : type. f : u -> u -> u = x y => x.")==[]
     # The candidate would still typecheck after capturing x. Binding identity must survive.
     request("textDocument/rename",{"textDocument":td,"position":pos(0,28),"newName":"y"},-32602)
-    assert replace(11,"%rule base : path 1.\n%rule again : path ?x -> path ?x.\n%query path _.")==[]
+    assert replace(11,"%rule base : path 1.\n%rule again : path X -> path X.\n%query path _.")==[]
     assert doc("definition",position=pos(2,8))[0]["range"]==span(0,13,17)
     assert len(doc("references",position=pos(2,8),context={"includeDeclaration":True}))==4
-    refs=doc("rename",position=pos(1,19),newName="?y")["documentChanges"][0]["edits"]
-    assert len(refs)==2 and all(e["newText"]=="?y" for e in refs)
+    refs=doc("rename",position=pos(1,19),newName="Y")["documentChanges"][0]["edits"]
+    assert len(refs)==2 and all(e["newText"]=="Y" for e in refs)
+    request("textDocument/rename",{"textDocument":td,"position":pos(1,19),"newName":"lower"},-32602)
     assert replace(12,'%rule word : chars "🌟" 5.\n%query chars _ _.')==[]
     data=doc("semanticTokens/full")["data"]
     assert len(data)%5==0
@@ -190,7 +191,7 @@ def run():
     patch,=fix["edit"]["documentChanges"][0]["edits"]
     assert patch["range"]==where and "zipWith cons" in patch["newText"]
     assert change(6,[{"range":where,"text":patch["newText"]}])==[]
-    missing=replace(7,"A : type. B : type. impossible : A -o B = _.")
+    missing=replace(7,"u : type. v : type. impossible : u -o v = _.")
     assert doc("codeAction",range=missing[0]["range"],context={"diagnostics":missing})==[]
     messy='a:nat=add   3  4. # keep this comment'
     assert replace(8,messy)==[]
@@ -217,10 +218,10 @@ def run():
         ("plus : nat -o nat -o nat = x y => add _ y.","x"),
         ("both : nat -o nat & nat = a => <a,_>.","a"),
         ("use : (nat -o nat) -o nat -o nat = f n => _.","(f n)"),
-        ("A : type. B : type. bad : A -o B = x => _.",None),
+        ("u : type. v : type. bad : u -o v = x => _.",None),
         ("bad : nat -o nat = x => add x _.",None),
         ("bad : pi (0 n : nat). nat = n => _.",None),
-        ("V : nat -> type. id : pi (0 n : nat). V n -o V n = n v => _.","v"),
+        ("family : nat -> type. id : pi (0 n : nat). family n -o family n = n v => _.","v"),
     ]:
         ds=open_doc(body)
         where=ds[0]["range"]
@@ -241,10 +242,10 @@ def run():
         ("both : nat -o nat -o nat & nat = x y => <add _ _,add _ _>.",["y","x","y","x"]),
         ("both : nat -o nat & nat = x => <_,_>.",["x","x"]),
         ("bad : nat -o nat = x => add _ _.",None),
-        ("A : type. B : type. C : type. E : type. f : A -o B. g : C -o B. "
-         "pair : B -o A -o E. test : C -o A -o E = c a => pair _ _.",["(g c)","a"]),
-        ("A : type. a : A. b : A. P : A -> type. E : type. pb : P b. "
-         "pack : pi (1 x : A). P x -o E. result : E = pack _ _.",["b","pb"]),
+        ("u : type. v : type. gamma : type. epsilon : type. f : u -o v. g : gamma -o v. "
+         "pair : v -o u -o epsilon. test : gamma -o u -o epsilon = c a => pair _ _.",["(g c)","a"]),
+        ("u : type. a : u. b : u. pred_p : u -> type. epsilon : type. pb : pred_p b. "
+         "pack : pi (1 x : u). pred_p x -o epsilon. result : epsilon = pack _ _.",["b","pb"]),
         ("plus : nat -o nat -o nat = x y => add (add _ _) _.",None),
         ("plus : nat -o nat -o nat -o nat = x y z => add (add _ _) _.",["z","y","x"]),
     ]:
@@ -263,51 +264,51 @@ def run():
             close(2)
     # Replayed lexical prefixes preserve binders and account for moved
     # source locations. Deleting a suffix must discard its entire signature.
-    hdr = "A : type. id : A -o A = a => a. "
-    assert open_doc(hdr+"B : type. b : B.")==[]
-    assert replace(2,"# 🦀\n"+hdr+"%check id : A -o A.")==[]
+    hdr = "u : type. id : u -o u = a => a. "
+    assert open_doc(hdr+"v : type. b : v.")==[]
+    assert replace(2,"# 🦀\n"+hdr+"%check id : u -o u.")==[]
     assert doc("definition",position=pos(1,hdr.index("=>")+3))[0]["range"]==span(1,hdr.index("a =>"),hdr.index("a =>")+1)
-    assert "unknown LF name B" in replace(3,hdr+"%check 0 : B.")[0]["message"]
-    assert replace(4,hdr+"B : type. b : B.")==[]
-    assert replace(5,hdr+"B : type. b : B. %synth pick : B.")==[]
-    assert "unresolved" in replace(6,hdr+"B : type. %synth pick : B.")[0]["message"]
-    assert replace(7,hdr+"%use foundation. %check refl nat 0 : Eq nat 0 0.")==[]
+    assert "unknown LF name v" in replace(3,hdr+"%check 0 : v.")[0]["message"]
+    assert replace(4,hdr+"v : type. b : v.")==[]
+    assert replace(5,hdr+"v : type. b : v. %synth pick : v.")==[]
+    assert "unresolved" in replace(6,hdr+"v : type. %synth pick : v.")[0]["message"]
+    assert replace(7,hdr+"%use foundation. %check refl nat 0 : eq nat 0 0.")==[]
     assert "unknown LF name refl" in replace(8,hdr+"%check refl nat 0 : nat.")[0]["message"]
-    assert replace(9,hdr+"%use foundation. %check refl nat 1 : Eq nat 1 1.")==[]
+    assert replace(9,hdr+"%use foundation. %check refl nat 1 : eq nat 1 1.")==[]
     assert replace(10,hdr+"%rule alt : p 1. %query p _.")==[]
     assert "duplicate" in replace(11,hdr+"%rule alt : p 1. %rule alt : p 2.")[0]["message"]
     assert replace(12,hdr+"%rule new : p 1. %rule alt : p 2.")==[]
     big=2**397
     for v in range(13,30):
-        body=hdr+f"n = {big}. m = {big+v}. %check decide : LT n m."
+        body=hdr+f"n = {big}. m = {big+v}. %check decide : lt n m."
         assert replace(v,body)==[]
-    assert "wrong polarity" in replace(30,hdr+f"n = {big}. m = {big-1}. %check decide : LT n m.")[0]["message"]
+    assert "wrong polarity" in replace(30,hdr+f"n = {big}. m = {big-1}. %check decide : lt n m.")[0]["message"]
     close(30)
     # Recovery keeps valid declarations after an error, without leaking
     # failed local binders, declarations or partially loaded foundations.
-    errors=("A : type.\nbad : A = missing.\n%check bad : A.\n"
-            "ok : A -o A = x => x.\ndup : nat -o nat = n => add n n.\n"
-            "%check ok : A -o A.\nB : type.")
+    errors=("u : type.\nbad : u = missing.\n%check bad : u.\n"
+            "ok : u -o u = x => x.\ndup : nat -o nat = n => add n n.\n"
+            "%check ok : u -o u.\nv : type.")
     ds=open_doc(errors)
     assert len(ds)==2 and [e["range"]["start"]["line"] for e in ds]==[1,4],ds
-    assert [d["name"] for d in doc("documentSymbol")]==["A","ok","B"]
+    assert [d["name"] for d in doc("documentSymbol")]==["u","ok","v"]
     assert doc("definition",position=pos(5,8))[0]["range"]==span(3,0,2)
-    assert replace(2,errors.replace("bad : A = missing.","bad : A.").replace("add n n","n"))==[]
+    assert replace(2,errors.replace("bad : u = missing.","bad : u.").replace("add n n","n"))==[]
     assert len(replace(3,errors))==2
-    ds=replace(4,"A : type. broken : A -> A = x => missing. bad = x. ok : A.")
+    ds=replace(4,"u : type. broken : u -> u = x => missing. bad = x. ok : u.")
     assert len(ds)==2 and "unknown LF name x" in ds[1]["message"],ds
-    assert [d["name"] for d in doc("documentSymbol")]==["A","ok"]
-    ds=replace(5,"A : type. broken : pi (1 n : unknown). A. ok : A. b : nat = type.")
+    assert [d["name"] for d in doc("documentSymbol")]==["u","ok"]
+    ds=replace(5,"u : type. broken : pi (1 n : unknown). u. ok : u. b : nat = type.")
     assert len(ds)==2,ds
-    assert [d["name"] for d in doc("documentSymbol")]==["A","ok"]
-    ds=replace(6,"A : type. %rule r : . %rule r : p 1. %query p _. %check type : type.")
+    assert [d["name"] for d in doc("documentSymbol")]==["u","ok"]
+    ds=replace(6,"u : type. %rule r : . %rule r : p 1. %query p _. %check type : type.")
     assert len(ds)==2,ds
-    assert [d["name"] for d in doc("documentSymbol")]==["A","r"]
-    ds=replace(7,"A : type. value : type. %use foundation. Eq : type. end : Eq.")
+    assert [d["name"] for d in doc("documentSymbol")]==["u","r"]
+    ds=replace(7,"u : type. value : type. %use foundation. eq : type. end : eq.")
     assert len(ds)==1 and "duplicate" in ds[0]["message"],ds
-    assert [d["name"] for d in doc("documentSymbol")]==["A","value","Eq","end"]
-    assert replace(8,"A : type. %use foundation. %check refl nat 1 : Eq nat 1 1.")==[]
-    assert len(replace(9,"A : type. "+"%check type : type. "*90))==64
+    assert [d["name"] for d in doc("documentSymbol")]==["u","value","eq","end"]
+    assert replace(8,"u : type. %use foundation. %check refl nat 1 : eq nat 1 1.")==[]
+    assert len(replace(9,"u : type. "+"%check type : type. "*90))==64
     close(9)
     # Free uppercase identifiers are declaration-local implicit binders.
     generalized="vec : nat -> type -> type.\ncons : A -o vec N A -o vec (add N 1) A.\nid : A -o A = x => x.\nuse = id 3."
@@ -373,10 +374,10 @@ def run():
     assert patch["newText"]=="{0 Rows : grid} -> {0 Cols : grid} -> {0 Blocks : grid} ->"
     assert change(2,[{"range":patch["range"],"text":patch["newText"]}])==[]
     close(2)
-    lists="%use lists.\nclaim : list nat -> type.\nkeep : claim ?xs -> claim ?xs."
+    lists="%use lists.\nclaim : list nat -> type.\nkeep : claim Xs -> claim Xs."
     assert open_doc(lists)==[]
-    assert doc("hover",position=pos(2,1))["contents"]["value"]=="keep : {0 ?xs : (list nat)} -> claim ?xs -> claim ?xs"
-    assert doc("definition",position=pos(2,28))==[{"uri":uri,"range":span(2,13,16)}]
+    assert doc("hover",position=pos(2,1))["contents"]["value"]=="keep : {0 Xs : (list nat)} -> claim Xs -> claim Xs"
+    assert doc("definition",position=pos(2,25))==[{"uri":uri,"range":span(2,13,15)}]
     assert replace(2,lists+"\nfact : claim [1, 2].")==[]
     assert replace(3,lists.replace("%use lists.", ""))[0]["message"]
     assert replace(4,lists)==[]
@@ -386,7 +387,7 @@ def run():
     assert open_doc(rule)==[]
     assert "already has a search-only %rule" in replace(2,rule+"pick : nat -> type.")[0]["message"]
     assert replace(3,rule+"%query pick _.")==[]
-    assert "cannot conclude LF name Void" in replace(4,"%rule foo : Void.")[0]["message"]
+    assert "cannot conclude LF name void" in replace(4,"%rule foo : void.")[0]["message"]
     close(4)
     relation="rel : nat -> nat -> type.\n"
     modes="%mode rel +X -Y.\n"

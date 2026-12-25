@@ -1,12 +1,12 @@
 # Compare ordinary search with --no-jit on exactly the same constraints.
 arrange : nat -> nat -> nat -> nat -> type = a b c d =>
-  LT 0 a & LT a 5 & LT 0 b & LT b 5 & LT 0 c & LT c 5 & LT 0 d & LT d 5 &
-  NE a b & NE a c & NE a d & NE b c & NE b d & NE c d.
+  lt 0 a & lt a 5 & lt 0 b & lt b 5 & lt 0 c & lt c 5 & lt 0 d & lt d 5 &
+  ne a b & ne a c & ne a d & ne b c & ne b d & ne c d.
 
 # Only d can be 4. Learning d early removes 3 from b's domain.
 %rule pick :
-  arrange ?a ?b ?c ?d ->
-  ?a != 4 -> ?b != 4 -> ?c != 4 -> ?b != (?d - 1) ->
-  r ?a ?b ?c ?d.
+  arrange A B C D ->
+  A != 4 -> B != 4 -> C != 4 -> B != (D - 1) ->
+  r A B C D.
 
 %query all r _ _ _ _.

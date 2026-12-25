@@ -1,6 +1,6 @@
 //! Runtime specialization of transparent arithmetic families. The generic
 //! clause and the LF definition survive compilation. Only search dispatch
-//! changes. The kernel knows LT, NE and &, but no permutation primitive.
+//! changes. The kernel knows lt, ne and &, but no permutation primitive.
 use crate::frontend::{Clause, Id, Program, Term};
 use crate::lf::{Kernel, Node, TYPE};
 use crate::number::Word;
@@ -115,9 +115,9 @@ impl Scalars {
             };
             let relation = k.spelling(op)?;
             let (name, x, y) = match (negative, relation) {
-                (false, "LT" | "NE") => (relation, x, y),
-                (true, "LT") => ("<=", y, x),
-                (true, "NE") => ("=", x, y),
+                (false, "lt" | "ne") => (relation, x, y),
+                (true, "lt") => ("<=", y, x),
+                (true, "ne") => ("=", x, y),
                 _ => return None,
             };
             // Materialize the target of an equation first. Its bounds may
@@ -193,7 +193,7 @@ pub fn lower(
     // Only the unchanged comparison tree can be a permutation candidate.
     if clause.body[..clause.body.len() - arity].iter().all(|&i| {
         matches!(
-            &clause.nodes[i], Term::Call(op,_) if op=="LT" || op=="NE"
+            &clause.nodes[i], Term::Call(op,_) if op=="lt" || op=="ne"
         )
     }) {
         program.candidates.push(Candidate {
@@ -224,9 +224,9 @@ fn schedule(c: &Clause) -> Option<Vec<usize>> {
         };
         let (x, y) = (args[0], args[1]);
         let slot = match op.as_str() {
-            "LT" if y < n && literal(c, x, 0) => 2 * y,
-            "LT" if x < n && literal(c, y, n + 1) => 2 * x + 1,
-            "NE" if x < n && y < n && x != y => {
+            "lt" if y < n && literal(c, x, 0) => 2 * y,
+            "lt" if x < n && literal(c, y, n + 1) => 2 * x + 1,
+            "ne" if x < n && y < n && x != y => {
                 let (a, b) = (x.min(y), x.max(y));
                 2 * n + a * (2 * n - a - 1) / 2 + b - a - 1
             }
@@ -260,7 +260,7 @@ fn assemble(tree: &[Tree], at: usize, leaves: &[String]) -> String {
     }
 }
 
-// Target semantics in canonical slot order. Preserve orientation of NE,
+// Target semantics in canonical slot order. Preserve orientation of ne,
 // whose native interpretation is symmetric. No permutation axiom enters LF.
 fn law(c: &Clause, tree: &[Tree], order: &[usize]) -> String {
     let n = c.head.len();
@@ -273,8 +273,8 @@ fn law(c: &Clause, tree: &[Tree], order: &[usize]) -> String {
     let src = format!("({} {})", c.name, args);
     let mut atoms = Vec::new();
     for x in &names {
-        atoms.push(format!("LT 0 {}", x));
-        atoms.push(format!("LT {} {}", x, n + 1));
+        atoms.push(format!("lt 0 {}", x));
+        atoms.push(format!("lt {} {}", x, n + 1));
     }
     for a in 0..n {
         for b in a + 1..n {
@@ -282,7 +282,7 @@ fn law(c: &Clause, tree: &[Tree], order: &[usize]) -> String {
                 unreachable!()
             };
             let (i, j) = if xs[0] == a { (a, b) } else { (b, a) };
-            atoms.push(format!("NE {} {}", names[i], names[j]));
+            atoms.push(format!("ne {} {}", names[i], names[j]));
         }
     }
     let target = format!("({})", atoms.join(" & "));

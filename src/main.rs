@@ -394,7 +394,7 @@ fn run() -> Result<(), String> {
     let mut program = parser.program;
     // Built-in list operations and constraint names are fallbacks. Typed
     // goals must dispatch to their declared constructors, including in
-    // callbacks. LT and NE are the kernel's own arithmetic predicates.
+    // callbacks. lt and ne are the kernel's own arithmetic predicates.
     for name in [
         "permutation",
         "column",

@@ -1,6 +1,6 @@
 # Runtime specialization
 
-[Perm9](examples/sudoku.no) is an ordinary type family. It uses 18
+[perm9](examples/sudoku.no) is an ordinary type family. It uses 18
 strict bounds and 36 disequalities. Rename the family consistently and
 it still gets the same propagation.
 
@@ -24,13 +24,13 @@ no replay.no
 
 1. [Lowering](src/jit.rs) builds an ordinary search clause from the body
    of a transparent family over natural arguments. The scalar pass handles
-   conjunctions of `LT`, `NE` and atomic refutations over parameters,
+   conjunctions of `lt`, `ne` and atomic refutations over parameters,
    literals, addition and multiplication. It shares repeated applications
    and joins adjacent inclusive constant bounds into a range. Only direct
    positive comparisons enter the permutation recognizer.
 2. The specializer looks for one lower bound of zero and one strict upper
    bound of N+1 per argument, plus each unordered pair exactly once in an
-   `NE`. Extra guards, duplicates, missing comparisons and multiple clauses
+   `ne`. Extra guards, duplicates, missing comparisons and multiple clauses
    of the same name and arity keep the scalar plan. Candidates are limited
    to 16 parameters to bound the generated proof size.
 3. The compiler emits two linear maps between the original family and the

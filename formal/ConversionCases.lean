@@ -13,8 +13,8 @@ private def render (depth : Nat) : Ty → String
   | .both a b => s!"({render depth a} & {render depth b})"
   | .neg t => s!"not ({render depth t})"
   | .nat => "nat"
-  | .lt x y => s!"LT {x} {y}"
-  | .ne x y => s!"NE {x} {y}"
+  | .lt x y => s!"lt {x} {y}"
+  | .ne x y => s!"ne {x} {y}"
 
 private def extend (t : Ty) : List Ty :=
   [neg t, both t nat, arr nat t, arr t nat .zero, arr t t .many,

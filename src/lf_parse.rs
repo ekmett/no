@@ -157,6 +157,11 @@ pub struct Parser {
     pub program: Program,
     pub(crate) objects: Vec<Id>,
 }
+// A qualified name always denotes a module member. Its qualifier
+// can start with an uppercase letter.
+pub fn variable(s: &str) -> bool {
+    s.as_bytes().first().is_some_and(u8::is_ascii_uppercase) && !s.contains("::")
+}
 pub fn ident(s: &str) -> bool {
     let b = s.as_bytes();
     !b.is_empty()
@@ -167,7 +172,6 @@ pub fn ident(s: &str) -> bool {
             "type"
                 | "pi"
                 | "not"
-                | "Not"
                 | "inl"
                 | "inr"
                 | "case"
@@ -200,6 +204,12 @@ impl Parser {
                 if c.is_ascii_whitespace() {
                     continue;
                 }
+                if c == b'?' {
+                    return Err(format!(
+                        "line {}: use an uppercase variable such as X, or _ for a fresh variable",
+                        line
+                    ));
+                }
                 if c == b'"' {
                     while i < bytes.len() && bytes[i] != b'"' {
                         i += 1;
@@ -210,7 +220,6 @@ impl Parser {
                     i += 1;
                 } else if c.is_ascii_alphanumeric()
                     || c == b'_'
-                    || c == b'?'
                     || (c == b'%'
                         && matches!(
                             tokens.last().map(|t| t.text.as_str()).unwrap_or("."),
@@ -355,6 +364,15 @@ impl Parser {
             self.name()
         }
     }
+    fn constant_name(&mut self) -> Result<String, String> {
+        if ident(self.peek()) && !self.peek().as_bytes()[0].is_ascii_lowercase() {
+            return Err(format!(
+                "constant names must start lowercase, found '{}'",
+                self.peek()
+            ));
+        }
+        self.name()
+    }
     fn name(&mut self) -> Result<String, String> {
         if !ident(self.peek()) {
             return Err(format!("expected name, found '{}'", self.peek()));
@@ -362,17 +380,6 @@ impl Parser {
         let s = self.peek().to_string();
         self.at += 1;
         Ok(s)
-    }
-    fn question_name(&self) -> bool {
-        self.peek().starts_with('?') && self.peek().len() > 1
-    }
-    fn binder(&mut self) -> Result<String, String> {
-        if self.question_name() {
-            self.at += 1;
-            Ok(self.tokens[self.at - 1].text.clone())
-        } else {
-            self.name()
-        }
     }
     fn atom(&mut self, k: &mut Kernel) -> Result<Id, String> {
         if self.markers.is_some()
@@ -444,28 +451,14 @@ impl Parser {
                 let z = k.push(Node::Num(zero()));
                 return Ok(Self::op(k, "-", z, n));
             }
-            if self.peek().starts_with('?')
-                || self.peek() == "_"
-                || ident(self.peek())
+            if ident(self.peek())
                 || self.peek().contains("::")
                 || matches!(
                     self.peek(),
-                    "not"
-                        | "Not"
-                        | "decide"
-                        | "counter"
-                        | "inl"
-                        | "inr"
-                        | "cases"
-                        | "cut"
-                        | "fst"
-                        | "snd"
+                    "not" | "decide" | "counter" | "inl" | "inr" | "cases" | "cut" | "fst" | "snd"
                 )
             {
                 let name = self.peek().to_string();
-                if name == "?" {
-                    return Err("expected a named query variable".to_string());
-                }
                 self.at += 1;
                 for (i, (n, location)) in self.locals.iter().rev().enumerate() {
                     if *n == name {
@@ -473,7 +466,11 @@ impl Parser {
                         return Ok(k.push(Node::Var(i)));
                     }
                 }
-                return Ok(k.symbol(self.resolved(name)?));
+                return Ok(k.symbol(if variable(&name) {
+                    name
+                } else {
+                    self.resolved(name)?
+                }));
             }
         }
         if self.eat("<") {
@@ -489,7 +486,7 @@ impl Parser {
         if self.eat("type") {
             return Ok(TYPE);
         }
-        if self.eat("not") || self.eat("Not") {
+        if self.eat("not") {
             let a = self.atom(k)?;
             return Ok(k.push(Node::Not(a)));
         }
@@ -534,16 +531,7 @@ impl Parser {
             self.at += 1;
             return Ok(k.push(Node::Num(n)));
         }
-        let name = if self.peek().starts_with('?')
-            && self.peek().len() > 1
-            && (self.free.is_some() || self.locals.iter().any(|(v, _)| v == self.peek()))
-        {
-            let text = self.peek().to_string();
-            self.at += 1;
-            text
-        } else {
-            self.reference()?
-        };
+        let name = self.reference()?;
         for (i, (n, location)) in self.locals.iter().rev().enumerate() {
             if *n == name {
                 self.tokens[self.at - 1].local = *location;
@@ -567,9 +555,7 @@ impl Parser {
             );
             return Ok(id);
         }
-        if (resolved.as_bytes()[0].is_ascii_uppercase() || resolved.starts_with('?'))
-            && !resolved.contains("::")
-        {
+        if variable(&resolved) {
             if let Some(free) = &mut self.free {
                 let at = self.at - 1;
                 let m = k.symbol(resolved);
@@ -645,7 +631,7 @@ impl Parser {
         let mut i = self.at;
         while let Some(token) = self.tokens.get(i) {
             let s = token.text.as_str();
-            if !(ident(s) || s.starts_with('?') && s.len() > 1) {
+            if !ident(s) {
                 return i > self.at && s == "=>";
             }
             i += 1;
@@ -670,7 +656,7 @@ impl Parser {
                 } else if self.peek() == "w" && self.tokens[self.at + 1].text != ":" {
                     self.at += 1;
                     Qty::Many
-                } else if !implicit && (ident(self.peek()) || self.question_name()) {
+                } else if !implicit && ident(self.peek()) {
                     // A named object binder defaults to the grade of ->.
                     // In (w : nat), w itself is the parameter name.
                     Qty::Many
@@ -678,9 +664,9 @@ impl Parser {
                     return Err("expected quantity 0, 1 or w".to_string());
                 };
                 let first = self.at;
-                let mut names = vec![self.binder()?];
-                while ident(self.peek()) || self.question_name() {
-                    names.push(self.binder()?);
+                let mut names = vec![self.name()?];
+                while ident(self.peek()) {
+                    names.push(self.name()?);
                 }
                 self.expect(":")?;
                 let ty = self.expr(k)?;
@@ -714,7 +700,7 @@ impl Parser {
         if lambda {
             let base = self.locals.len();
             loop {
-                let n = self.binder()?;
+                let n = self.name()?;
                 self.tokens[self.at - 1].local = Some(self.at - 1);
                 self.locals.push((n, Some(self.at - 1)));
                 if self.eat("=>") {
@@ -772,7 +758,7 @@ impl Parser {
         Ok(id)
     }
     fn data(&mut self, k: &mut Kernel) -> Result<String, String> {
-        let name = self.name()?;
+        let name = self.constant_name()?;
         self.expect(":")?;
         self.before_where = true;
         let kind = self.expr(k);
@@ -789,7 +775,7 @@ impl Parser {
                 return Err("expected %end after constructors".to_string());
             }
             let site = self.at;
-            let short = self.name()?;
+            let short = self.constant_name()?;
             self.expect(":")?;
             self.inferred.clear();
             let ty = self.signature(k)?;
@@ -867,7 +853,7 @@ impl Parser {
                     continue;
                 }
                 let site = self.at;
-                let n = self.binder()?;
+                let n = self.name()?;
                 self.tokens[site].local = Some(site);
                 self.locals.push((n, Some(site)));
                 if hidden {
@@ -917,7 +903,7 @@ impl Parser {
             }
             while self.peek() != "}" {
                 let site = self.at;
-                let name = self.binder()?;
+                let name = self.name()?;
                 if name == "_" {
                     return Err("inferred pi binder needs a name".into());
                 }
@@ -1082,7 +1068,7 @@ impl Parser {
         Ok(p.program)
     }
     fn context_block(&mut self, k: &mut Kernel) -> Result<String, String> {
-        let name = self.name()?;
+        let name = self.constant_name()?;
         if self.scope.contains_key(&name) {
             return Err(format!("duplicate LF name {}", name));
         }
@@ -1111,7 +1097,7 @@ impl Parser {
                     Qty::Many
                 };
                 let at = self.at;
-                let label = self.binder()?;
+                let label = self.name()?;
                 self.expect(":")?;
                 let domain = self.expr(k)?;
                 self.expect("}")?;
@@ -1264,7 +1250,7 @@ impl Parser {
             return Ok("query".to_string());
         }
         if self.eat("%rule") {
-            let name = self.name()?;
+            let name = self.constant_name()?;
             if self.scope.contains_key(&name)
                 || self.rules.contains(&name)
                 || (!self.prelude && k.declared(&name))
@@ -1305,7 +1291,7 @@ impl Parser {
             return Ok(format!("%rule {}", name));
         }
         if self.eat("%contra") {
-            let name = self.name()?;
+            let name = self.constant_name()?;
             if self.scope.contains_key(&name)
                 || self.rules.contains(&name)
                 || k.lookup(&name).is_ok()
@@ -1337,7 +1323,7 @@ impl Parser {
             return Ok(format!("%contra {} = {}", name, text));
         }
         if self.eat("%synth") {
-            let name = self.name()?;
+            let name = self.constant_name()?;
             if self.scope.contains_key(&name)
                 || self.rules.contains(&name)
                 || k.lookup(&name).is_ok()
@@ -1362,7 +1348,7 @@ impl Parser {
             return Ok(format!("%synth {} = {}", name, text));
         }
         if self.eat("%find") {
-            let name = self.name()?;
+            let name = self.constant_name()?;
             if self.scope.contains_key(&name) || self.rules.contains(&name) {
                 return Err(format!("duplicate LF name {}", name));
             }
@@ -1413,7 +1399,7 @@ impl Parser {
             }
             return Ok("%check".to_string());
         }
-        let name = self.name()?;
+        let name = self.constant_name()?;
         if self.scope.contains_key(&name) || self.rules.contains(&name) {
             return Err(format!("duplicate LF name {}", name));
         }
@@ -1470,7 +1456,7 @@ impl Parser {
             self.decl(k)?;
         }
         self.expect("%synth")?;
-        let name = self.name()?;
+        let name = self.constant_name()?;
         if self.scope.contains_key(&name) || k.lookup(&name).is_ok() {
             return Err("expected a fresh synthesis name".to_string());
         }
@@ -1497,7 +1483,7 @@ impl Parser {
             }
         }
         self.expect("%synth")?;
-        let name = self.name()?;
+        let name = self.constant_name()?;
         if self.scope.contains_key(&name) || k.lookup(&name).is_ok() {
             return Err("expected a fresh synthesis name".to_string());
         }

@@ -62,26 +62,26 @@ with tempfile.TemporaryDirectory() as tmp:
 
     for width in [16,32,64,128,256,512]:
         n = (1 << (width//2))-1
-        _, values, blob = prove(f"%rule sq : ?x * ?x = ?y -> square ?x ?y. %query square _ {n*n}.",width)
+        _, values, blob = prove(f"%rule sq : X * X = Y -> square X Y. %query square _ {n*n}.",width)
         assert int(values.split()[1])==n
         print(width,"bits, square proof",len(blob),"bytes")
 
     n=2**160-1
-    prove(f"%rule sub : ?x - 1 = ?z -> gap ?x ?z. %query gap {n+1} _.", 176)
-    prove(f"%rule inc : ?x + 1 = ?z -> step ?x ?z. %query step {n} _.", 176)
-    prove("%rule r : ?x != 3 -> ?x <= 5 -> between 3 6 ?x -> ok ?x. %query ok _.",16)
-    prove("%rule dup : ?x = 9 -> same ?x ?x. %query same _ 9.",16)
-    prove("%rule m : ?x = 7 -> ?x**2 = ?y -> sq ?x ?y. %query sq _ _.",16)
-    prove("%rule s : ?n = ?x+1 -> next ?x ?n. %rule t : next ?x ?y -> next ?y ?z -> twice ?x ?z. %query twice 8 _.",16)
+    prove(f"%rule sub : X - 1 = Z -> gap X Z. %query gap {n+1} _.", 176)
+    prove(f"%rule inc : X + 1 = Z -> step X Z. %query step {n} _.", 176)
+    prove("%rule r : X != 3 -> X <= 5 -> between 3 6 X -> ok X. %query ok _.",16)
+    prove("%rule dup : X = 9 -> same X X. %query same _ 9.",16)
+    prove("%rule m : X = 7 -> X**2 = Y -> sq X Y. %query sq _ _.",16)
+    prove("%rule s : N = X+1 -> next X N. %rule t : next X Y -> next Y Z -> twice X Z. %query twice 8 _.",16)
 
     # User-defined typed predicates lower from their original conjunction.
     perm = (examples/"sudoku.no").read_text().split("row :")[0]
-    prove(perm+"%query Perm9 9 8 7 6 5 4 3 2 _.",16)
-    prove("Inside : nat -> type = x => LT 6 x & LT x 12 & NE x 7. %query Inside _.",16)
+    prove(perm+"%query perm9 9 8 7 6 5 4 3 2 _.",16)
+    prove("inside : nat -> type = x => lt 6 x & lt x 12 & ne x 7. %query inside _.",16)
 
     for body in [
-        "%rule inv : ?x / 2 = ?y -> half ?x ?y. %query half 4 _.",
-        "%rule r : cycle ?x -> cycle ?x. %query cycle _.",
+        "%rule inv : X / 2 = Y -> half X Y. %query half 4 _.",
+        "%rule r : cycle X -> cycle X. %query cycle _.",
         "%rule r : step 1. %rule s : step 2. %query step _.",
         "%query all between 0 3 _.",
         "%query between 0 65536 _.",
@@ -91,9 +91,9 @@ with tempfile.TemporaryDirectory() as tmp:
         src.write_text(body)
         command(no,"--air","16",src,reject=True)
     for body in [
-        "%rule r : ?x + 1 = ?y -> f ?x ?y. %query f 65535 _.",
-        "%rule r : ?x - 1 = ?y -> f ?x ?y. %query f 0 _.",
-        "%rule r : ?x * ?x = 10 -> f ?x. %query f _.",
+        "%rule r : X + 1 = Y -> f X Y. %query f 65535 _.",
+        "%rule r : X - 1 = Y -> f X Y. %query f 0 _.",
+        "%rule r : X * X = 10 -> f X. %query f _.",
     ]:
         src.write_text(body)
         command(no,"--air-witness","16",src,reject=True)

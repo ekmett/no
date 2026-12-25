@@ -1,36 +1,36 @@
-A : type.
-B : type.
-C : type.
+alpha : type.
+beta : type.
+gamma : type.
 
-select : A & B -o A = x => fst x.
+select : alpha & beta -o alpha = x => fst x.
 %contra reject = select.
-%check reject : not A -o not A + not B.
+%check reject : not alpha -o not alpha + not beta.
 
-choose : A -o A + B = x => inl x.
+choose : alpha -o alpha + beta = x => inl x.
 %contra project = choose.
-%check project : not A & not B -o not A.
+%check project : not alpha & not beta -o not alpha.
 
-swap : A & B -o B & A = x => <snd x, fst x>.
+swap : alpha & beta -o beta & alpha = x => <snd x, fst x>.
 %contra swapBack = swap.
-%check swapBack : (not B + not A) -o (not A + not B).
+%check swapBack : (not beta + not alpha) -o (not alpha + not beta).
 
-merge : A + A -o A = x => cases x (a => a) (b => b).
+merge : alpha + alpha -o alpha = x => cases x (a => a) (b => b).
 %contra duplicate = merge.
-%check duplicate : not A -o not A & not A.
+%check duplicate : not alpha -o not alpha & not alpha.
 
-nested : A & (B & C) -o C = x => snd (snd x).
+nested : alpha & (beta & gamma) -o gamma = x => snd (snd x).
 %contra rejectC = nested.
-%check rejectC : not C -o not (A & (B & C)).
+%check rejectC : not gamma -o not (alpha & (beta & gamma)).
 
-fixed : A.
-evaluate : (A -o B) -o B = f => f fixed.
+fixed : alpha.
+evaluate : (alpha -o beta) -o beta = f => f fixed.
 %contra counterexample = evaluate.
-%check counterexample : not B -o not (A -o B).
+%check counterexample : not beta -o not (alpha -o beta).
 
 # Supplied maps must give the same contradiction under cut.
-first : A & A -o A = x => fst x.
+first : alpha & alpha -o alpha = x => fst x.
 %contra handmade = first by n => inl n.
 
 # Transposition reverses itself on these structural terms.
 %contra back = swapBack.
-%check back : A & B -o B & A.
+%check back : alpha & beta -o beta & alpha.

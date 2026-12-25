@@ -1,5 +1,5 @@
 # Three ways to start, with a second choice in the middle third.
 %rule small : pick 10.
-%rule middle : between 20 21 ?n -> pick ?n.
+%rule middle : between 20 21 N -> pick N.
 %rule large : pick 30.
 %query all pick _.

@@ -52,8 +52,8 @@ enum List {
 fn scalar_op(s: &str) -> &str {
     match s {
         "$between" => "between",
-        "LT" => "<",
-        "NE" => "!=",
+        "lt" => "<",
+        "ne" => "!=",
         _ => s,
     }
 }
@@ -752,7 +752,7 @@ impl State {
             return Err("derivation too deep".to_string());
         }
         if let Term::Call(name, args) = &self.heap[id] {
-            if prog.fused(name, args.len()) || name == "LT" || name == "NE" {
+            if prog.fused(name, args.len()) || name == "lt" || name == "ne" {
                 return Ok("decide".to_string());
             }
         }

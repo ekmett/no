@@ -237,7 +237,7 @@ formal/.lake/build/bin/no-check examples/counterexample.no counter.proof
 
 The [reader](FindText.lean) accepts a single `%find` with an explicit
 natural `pi` and a proof of the form `name = counter N decide.`.
-Use `LT`, `NE`, `&`, parenthesized negation and parenthesized binary
+Use `lt`, `ne`, `&`, parenthesized negation and parenthesized binary
 `add` or `mul` applications. Definitions, aliases and extra material
 are outside this reader. Its [soundness result](Counterexample.lean)
 starts with decoded claims and answers.
@@ -279,7 +279,7 @@ over natural arguments, one `%query`, an exported arithmetic plan and
 one assignment. On success it prints a closed `%check decide` command
 for replay with `no --verify-proof`. See the [worked run](../README.md#independent-verification).
 The reader accepts an explicit `nat -> ... -> type = ... => ...`
-signature, `LT` and `NE` comparisons, their atomic negations, conjunctions
+signature, `lt` and `ne` comparisons, their atomic negations, conjunctions
 and parenthesized binary applications of `add` and `mul`. Arguments may
 be literal naturals, `_`, or repeated named logic variables.
 
@@ -517,7 +517,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Core.Has.weaken and Has.subst](Core.lean) | Term weakening and capture-avoiding substitution preserve typing. | [Kernel rewriting](../src/lf.rs) |
 | [No.Core.walk_fixed, closed_subst and closed_shift](Scope.lean) | A binder traversal protecting all loose variables is the identity. In particular substitution and shifting can reuse closed core terms. The Rust implementation additionally deals with unresolved symbols. | [Scope cache](../src/lf.rs) |
 | [No.Core.unpack_hide](Core.lean) | With the typing premises of a hidden package and handler, the unpack and its principal reduct have the same outer result type. | [Small projection](../tests/lf.py) |
-| [No.Core.Has.sound](Core.lean) | Every derivation in a valid context has a true interpretation. In particular there are no closed inhabitants of `void` or `LT 1 0`. | [Negative tests](../tests/consistency.py) and [positive examples](../tests/lf.py) |
+| [No.Core.Has.sound](Core.lean) | Every derivation in a valid context has a true interpretation. In particular there are no closed inhabitants of `void` or `lt 1 0`. | [Negative tests](../tests/consistency.py) and [positive examples](../tests/lf.py) |
 | [No.Usage.balance, binder_once and agree](Usage.lean) | All paths of an accepted flow have the same counts, with one use per discharged linear binder. | [Residual checking](../src/lf.rs) |
 | [No.Projection.residual_bound](Projection.lean) | Bounded unsigned wires give signed equality, sum and product residuals of the stated sizes. | [Projection bounds](../SOUNDNESS.md) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/variable.rs) |

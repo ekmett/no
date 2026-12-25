@@ -10,13 +10,13 @@ p3 : pick 3 30.
 p4 : pick 4 40.
 
 %rule totalNil : total [] 0.
-%rule totalCons : total ?t ?rest -> ?n = ?h + ?rest -> total [?h | ?t] ?n.
+%rule totalCons : total T Rest -> N = H + Rest -> total [H | T] N.
 %rule factZ : fact 0 1.
-%rule factS : ?n > 0 -> fact (?n-1) ?z -> ?v = ?n * ?z -> fact ?n ?v.
+%rule factS : N > 0 -> fact (N-1) Z -> V = N * Z -> fact N V.
 %rule pyth :
-  between 1 10 ?a -> between 1 10 ?b -> between 1 10 ?c ->
-  ?a < ?b -> ?b < ?c -> ?a * ?a + ?b * ?b = ?c * ?c ->
-  triples ?a ?b ?c.
+  between 1 10 A -> between 1 10 B -> between 1 10 C ->
+  A < B -> B < C -> A * A + B * B = C * C ->
+  triples A B C.
 
 %query square 12 _.
 %query square 12 145.

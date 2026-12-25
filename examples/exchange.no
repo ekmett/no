@@ -1,3 +1,3 @@
-A : type.
-B : type.
-%synth exchange : pi (1 f : A -o A -o B) (1 x y : A). B.
+alpha : type.
+beta : type.
+%synth exchange : pi (1 f : alpha -o alpha -o beta) (1 x y : alpha). beta.

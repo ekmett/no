@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory() as temp:
         run(prover,"verify-term",plan,proof,reject=True)
 
     # Both choices prove the same statement. Only the first matches search order.
-    choice="A : type. %synth choose : A -> A -> A."
+    choice="alpha : type. %synth choose : alpha -> alpha -> alpha."
     p,_=prove(choice,"choose = x y => x.")
     q,_=prove(choice,"choose = x y => y.")
     assert p==q
@@ -111,32 +111,32 @@ with tempfile.TemporaryDirectory() as temp:
     assert "<snd (x), fst (x)>" in solution
     prove(swap,solution)
     bad("push 1\nfst\npush 1\nfst\npair\n")
-    prove("A : type. %synth nested : A -o (A & A) & A.",
+    prove("alpha : type. %synth nested : alpha -o (alpha & alpha) & alpha.",
           "nested = x => <<x, x>, x>.")
-    prove("A : type. combine : A -o A -o A. %synth split : A -o A -o A & A.",
+    prove("alpha : type. combine : alpha -o alpha -o alpha. %synth split : alpha -o alpha -o alpha & alpha.",
           "split = x y => <combine x y, combine y x>.")
     # The two sides are each well typed but leave different residuals.
     bad("push 1\npush 2\npair\n")
     bad("push 1\npush 1\npush 3\napply\napply\npush 2\npair\n")
-    prove("A : type. use : A & A -o A. ignore : A & A -> A. %synth give : A -o A.",
+    prove("alpha : type. use : alpha & alpha -o alpha. ignore : alpha & alpha -> alpha. %synth give : alpha -o alpha.",
           "give = x => use <x,x>.")
     bad("push 1\npush 1\npair\npush 3\napply\n")
-    prove("A : type. a : A. %synth free : A & A.","free = <a,a>.")
-    src.write_text("A : type. %synth large : "+"A -o "*18+"A & A.")
+    prove("alpha : type. a : alpha. %synth free : alpha & alpha.","free = <a,a>.")
+    src.write_text("alpha : type. %synth large : "+"alpha -o "*18+"alpha & alpha.")
     run(c,"--term-air",src,reject=True)
     # Both type-correct wrong moves are caught by resource accounting.
-    prove("A : type. dup : A -o A -o A. ignore : A -> A. %synth f : A -o A.",
+    prove("alpha : type. dup : alpha -o alpha -o alpha. ignore : alpha -> alpha. %synth f : alpha -o alpha.",
           "f = x => x.")
     bad("push 1\npush 1\npush 2\napply\napply\n")
     bad("push 1\npush 3\napply\n")
-    prove("A : type. c : A. %synth f : A -o A.","f = x => x.")
+    prove("alpha : type. c : alpha. %synth f : alpha -o alpha.","f = x => x.")
     bad("push 2\n")
-    prove("A : type. step : A -o A. ignore : A -> A. %synth f : A -o A.",
+    prove("alpha : type. step : alpha -o alpha. ignore : alpha -> alpha. %synth f : alpha -o alpha.",
           "f = x => step (step (step x)).")
     bad("push 1\npush 2\napply\npush 3\napply\n")
     # Deep composition exceeds the short search grammar. The witness comes
     # from three independently chosen applications, with no enumeration.
-    chain="A : type. B : type. C : type. D : type. f : A -o B. g : B -o C. h : C -o D. %synth r : A -o D."
+    chain="alpha : type. beta : type. gamma : type. delta : type. f : alpha -o beta. g : beta -o gamma. h : gamma -o delta. %synth r : alpha -o delta."
     prove(chain,"r = x => h (g (f x)).")
     src.write_text(chain)
     run(c,"--synth-trace",src,reject=True)

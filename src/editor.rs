@@ -3,7 +3,7 @@
 use crate::json::{quote, Json};
 #[path = "workspace.rs"]
 pub mod workspace;
-use crate::lf_parse::{ident, Parser, Token};
+use crate::lf_parse::{ident, variable, Parser, Token};
 use crate::lf_parse::{Modules, Prefix};
 use std::collections::{HashMap, HashSet};
 
@@ -292,7 +292,7 @@ impl Document {
                 }
                 let t = &mut parser.tokens[i];
                 if t.local.is_none() {
-                    if t.text.starts_with('?') {
+                    if matches!(tag.as_str(), "%query" | "%rule") && variable(&t.text) {
                         let j = vars.get(&t.text).copied().unwrap_or(i);
                         vars.insert(t.text.clone(), j);
                         t.local = Some(j);
@@ -485,7 +485,7 @@ impl Document {
             match t.text.as_str() {
                 "nat" => "nat : type",
                 "type" => "Classifier of object types",
-                "void" | "Void" => "void : type",
+                "void" => "void : type",
                 "top" => "top : type = not void",
                 "bot" => "bot : type = not ()",
                 "unit" => "unit : ()",
@@ -498,8 +498,8 @@ impl Document {
                         quote(&format!("{} : nat -o nat -o nat", t.text))
                     ))
                 }
-                "LT" | "NE" => "nat -> nat -> type",
-                "not" | "Not" => "Involutive refutation",
+                "lt" | "ne" => "nat -> nat -> type",
+                "not" => "Involutive refutation",
                 "absurd" => "absurd : {0 r : type} -> void -o r",
                 "unpack" => "Use the witness and refutation of a negated product",
                 "%contra" => "Derive or check a linear refutation map",
@@ -570,8 +570,8 @@ impl Document {
             "cases",
             "add",
             "mul",
-            "LT",
-            "NE",
+            "lt",
+            "ne",
             "%use",
             "%contra",
             "%synth",
@@ -742,12 +742,9 @@ impl Document {
         let new = j
             .field(p, "newName")
             .ok_or("Expected newName".to_string())?;
-        let var = self.tokens[target].text.starts_with('?');
-        let bare = new.strip_prefix('?').unwrap_or(new);
-        if var != new.starts_with('?')
-            || !ident(bare)
-            || bare == "_"
-            || !bare
+        if !ident(new)
+            || new == "_"
+            || !new
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'\'')
         {
@@ -856,15 +853,11 @@ impl Document {
                 6
             } else if s.as_bytes()[0].is_ascii_digit() {
                 5
-            } else if matches!(
-                s,
-                "type" | "nat" | "void" | "Void" | "top" | "bot" | "LT" | "NE"
-            ) {
+            } else if matches!(s, "type" | "nat" | "void" | "top" | "bot" | "lt" | "ne") {
                 1
             } else if matches!(
                 s,
                 "pi" | "not"
-                    | "Not"
                     | "decide"
                     | "fst"
                     | "snd"
@@ -880,7 +873,9 @@ impl Document {
                     | "all"
             ) {
                 0
-            } else if s.starts_with('?') || s == "_" {
+            } else if s == "_"
+                || (variable(s) && t.local.is_some_and(|i| !self.globals.contains(&i)))
+            {
                 3
             } else if let Some(id) = t.local {
                 if self.globals.contains(&id) {

@@ -29,12 +29,12 @@ Definitions are nonrecursive. Lambdas and evidence such as `decide` require
 an expected type. See [search](RELATIONS.md) for typed proof reconstruction.
 
 ```
-A : type.
-B : type.
-f : A -o B.
-g : A -o B.
-both : A -o B & B = x => <f x, g x>.
-%check (x => fst (both x)) : A -o B.
+alpha : type.
+beta : type.
+f : alpha -o beta.
+g : alpha -o beta.
+both : alpha -o beta & beta = x => <f x, g x>.
+%check (x => fst (both x)) : alpha -o beta.
 ```
 
 ## Modules
@@ -271,8 +271,8 @@ impossible indexed branches are still open.
 ## Inferred LF parameters
 
 [Free uppercase identifiers](examples/generalize.no) in an LF signature
-or synthesis target stand for erased implicit parameters. Earlier declarations
-and lexical bindings take precedence. The elaborator infers the types from
+or synthesis target stand for erased implicit parameters. Explicit local
+binders take precedence. The elaborator infers the types from
 use, orders dependencies before dependents and otherwise uses first occurrence.
 
 ```
@@ -310,10 +310,10 @@ cons : pi (0 n : nat) (0 a : type). a -o vec n a -o vec (add n 1) a.
 singleton : pi (0 a : type). a -o vec 1 a =
   a x => cons 0 a x (nil a).
 
-Row = vec 9 nat.
-Board = vec 9 Row.
+row_type = vec 9 nat.
+board = vec 9 row_type.
 %check singleton nat 42 : vec 1 nat.
-%check Board : type.
+%check board : type.
 ```
 
 This extends LF with erased type parameters. The arrow `type -> B` means
@@ -346,7 +346,7 @@ family kind. A family must be applied before it can be used as an object type.
 | `absurd`, `contradict`, `runBot` | `R : type` | The inferred erased result argument instantiates the universal quantifier of `void`. |
 | `case`, `*_case` | `C : type` | The generated implicit result parameter has domain `type`. |
 | `case … return`, `*_caseDep`, `*_ind` | `P indices subject : type` | The generated motive returns an object type for each set of indices and scrutinee. |
-| `Refine` continuation and quotient `lift` | `b : type` | A checked erased parameter selects the result type. |
+| `refine` continuation and quotient `lift` | `b : type` | A checked erased parameter selects the result type. |
 | Leibniz transport | `p y : type` | The predicate has kind `a -> type`. |
 
 In particular, a motive `x => nat` can select the object type `nat`.
@@ -378,10 +378,11 @@ the original list pattern to the checked constructor applications,
 including the tail and repeated variables. The [Sudoku example](examples/list-sudoku.no)
 uses nested lists, with `board` taking five derivations.
 
-An undeclared `?name` in a signature uses the same inferred quantity-zero
-binder machinery as an uppercase variable. Use the same spelling for
-references to that parameter. In a search query `?name` still denotes a
-logic variable and each `_` introduces a fresh one. Ordinary LF relations
+Use lowercase names for constants. An uppercase initial introduces an
+inferred parameter in a signature and a logic variable in a search goal.
+In `%query pair X X.` both arguments must agree. In `%query pair _ _.`
+they can differ. A qualified name such as `Arithmetic::square` names a
+module member. Ordinary LF relations
 called `column`, `boxes` or `permutation` select their own constructors
 before native solver operations of the same name.
 
@@ -466,7 +467,7 @@ list is outside the pattern fragment, it saves the equation and its
 lexical depth. For example, the result type of `eachCons` can determine
 the predicate `P` after seeing a premise of type `P X`. Once `P` is
 `permutation 9`, the elaborator can recover the omitted digits of
-`perm9 decide` from the row `X`. Each new solution retries pending
+`perm9_intro decide` from the row `X`. Each new solution retries pending
 equations until a round solves no new holes. In
 [deferred inference](examples/deferred.no) the last premise fixes
 `f`. Earlier premises then determine `g` and `h`. The equations may have
@@ -645,10 +646,10 @@ inhabitant of the resulting refutation type.
 ```
 five = 5.
 fifteen = 15.
-%synth large : not (pi (w n : nat). LT n 10).
+%synth large : not (pi (w n : nat). lt n 10).
 ```
 
-Choosing `five` leaves the uninhabited arithmetic goal `not (LT 5 10)`.
+Choosing `five` leaves the uninhabited arithmetic goal `not (lt 5 10)`.
 Choosing `fifteen` succeeds with `counter (fifteen) (decide)`. With
 `--weight fifteen=3 --bits 1 --proof` the decoder takes the latter branch.
 The LF verifier checks both the witness and its evidence. Use `%find` to
@@ -658,20 +659,20 @@ an inhabitant of `A` never supplies a term of `not A`.
 [An example](examples/refute.no) finds, checks and consumes a counterexample.
 
 ```
-Small : type = pi (w n : nat). LT n 10.
-%find bad through 20 : not Small.
-exclude : Small -o void = all => cut all bad.
+small : type = pi (w n : nat). lt n 10.
+%find bad through 20 : not small.
+exclude : small -o void = all => cut all bad.
 ```
 
 For a single explicit product, the independent [Lean verifier](formal/README.md#natural-quantification)
 can check the certificate against the original query. Try
 [the square-bound example](examples/counterexample.no).
 
-The returned term for `Small` is `counter 10 decide`. Replace the find command with
-`bad : not Small = counter 10 decide.` to replay it without search.
+The returned term for `small` is `counter 10 decide`. Replace the find command with
+`bad : not small = counter 10 decide.` to replay it without search.
 The checker instantiates the body at 10 and checks negative evidence for
-`LT 10 10`. The witness field inherits the product's quantity. `decide`
-checks closed `LT` and `NE` comparisons, their conjunctions and their refutations over exact naturals.
+`lt 10 10`. The witness field inherits the product's quantity. `decide`
+checks closed `lt` and `ne` comparisons, their conjunctions and their refutations over exact naturals.
 `%find` tries natural literals from zero through an inclusive machine-sized
 bound, then submits a successful candidate to the checker. Exhaustion is
 unresolved and never counts as evidence. The [Lean search proof](formal/Find.lean)
@@ -697,23 +698,22 @@ synthesize its type, so a bare counterexample needs a typed binding.
 [Tensor](examples/tensor.no) defines the multiplicative pair in No.
 
 ```
-Tensor : type -> type -> type = a b => not (a -o not b).
-tensor : {0 a b : type} -> a -o b -o Tensor a b =
+tensor_type : type -> type -> type = a b => not (a -o not b).
+tensor : {0 a b : type} -> a -o b -o tensor_type a b =
   a b x y => counter x y.
-fold : Tensor nat nat -o nat = p => unpack p add.
+fold : tensor_type nat nat -o nat = p => unpack p add.
 %norm fold (tensor 20 22) : nat.
 ```
 
 The result is 42. Both components are consumed once. For a dependent
-example, the same file uses `%find` to refute `Small` and passes both
-the discovered 10 and evidence of `not (LT 10 10)` to an observer.
+example, the same file uses `%find` to refute `small` and passes both
+the discovered 10 and evidence of `not (lt 10 10)` to an observer.
 The eliminator is a primitive rule of the LF kernel. The STARK term
 checker currently handles arrows and additive products.
 
 ## Refutation and the four units
 
-The built-in family `not` is involutive. The older spellings `Not` and
-`Void` remain valid inputs. These [definitions](src/units.no) use the
+The built-in family `not` is involutive. These [definitions](src/units.no) use the
 ordinary object rules.
 
 | Unit | Definition | Operation |
@@ -742,7 +742,7 @@ first equality gives the second by double negation.
 For an arbitrary family `f`, congruence goes from `A ~ B` to
 `f A ~ f B`. The converse fails for `ignore = a => nat`.
 The elaborator can cancel matching rigid constructors and `not`.
-It also solves `not ?A ~ T` by setting `?A` to `not T`.
+It also solves `not A ~ T` by setting `A` to `not T`.
 A family parameter supplies no such rule. Other constraints must fix
 the index or the caller must write it explicitly. Natural addition
 permits cancellation of a common summand.
@@ -790,11 +790,11 @@ each arm against the same outer linear budget. In search constraints,
 `+` retains its arithmetic meaning.
 
 ```
-A : type.
-B : type.
-select : A & B -o A = x => fst x.
+alpha : type.
+beta : type.
+select : alpha & beta -o alpha = x => fst x.
 %contra reject = select.
-%check reject : not A -o not A + not B.
+%check reject : not alpha -o not alpha + not beta.
 ```
 
 The result is `negative => inl negative`. Given a closed transparent
@@ -849,16 +849,16 @@ natural literals and applications. Only the signature can introduce
 assumptions. For the first tree it checks the conclusion
 
 ```
-Agrees (bin (num 20) (num 22)) (PUSH 20 (PUSH 22 (ADD halt))) 42
+agrees (bin (num 20) (num 22)) (push_op 20 (push_op 22 (add_op halt))) 42
 ```
 
-Unfolding `Agrees` gives the additive pair of a source evaluation derivation
+Unfolding `agrees` gives the additive pair of a source evaluation derivation
 and a machine execution derivation. Both have the same result index.
 
 ## Refinement and behavioral quotients
 
 `%use foundation.` checks the bundled [foundation](src/foundation.no).
-`Eq` is Leibniz equality with linear transport. `Refine` packages a value
+`eq` is Leibniz equality with linear transport. `refine` packages a value
 with an erased obligation by quantifying over result types. [Digits](examples/refinement.no)
 demonstrates construction and consumption.
 
@@ -872,9 +872,9 @@ sorts. Its occurrences leave the caller's residual environment unchanged.
 
 ```
 %use foundation.
-copy : nat -o Refine nat (y => nat) =
+copy : nat -o refine nat (y => nat) =
   x => pack nat (y => nat) x (add x x).
-drop : nat -o Refine nat (y => nat -o nat) =
+drop : nat -o refine nat (y => nat -o nat) =
   x => pack nat (y => nat -o nat) x (z => 0).
 ```
 
@@ -887,7 +887,7 @@ the proof, give that evidence a live linear binder instead.
 
 ### Quotients
 
-The trusted quotient interface adds `Quot`, `classOf`, `sound` and `lift`.
+The trusted quotient interface adds `quot`, `classOf`, `sound` and `lift`.
 Given a generating relation `r`, `sound` turns a proof of `r x y` into
 an equality of the corresponding classes. `lift` requires a proof that
 the proposed map sends related inputs to equal outputs. This obligation
@@ -897,7 +897,7 @@ is keyed by the installed declaration IDs. It does not decide arbitrary
 quotient equalities.
 
 [Reflection](examples/reflection.no) defines expressions by their fold
-over natural literals and addition. Evaluation induces the relation `Same`.
+over natural literals and addition. Evaluation induces the relation `same`.
 A map on the quotient can constant-fold its representative, since the
 result has the same evaluation. Counting literals can distinguish
 `20 + 22` from `42`, and the same proof fails for this observer.
@@ -905,18 +905,18 @@ The example checks both round trips on values and represented classes.
 
 ### Compiling once for all continuations
 
-In the same example, `Code` is a continuation encoding. `Correct e` says
+In the same example, `code` is a continuation encoding. `correct e` says
 that for every result type `r` and linear continuation `k`, running the
 compiled code with `k` agrees with passing `eval e` to `k`. `literalOK`
-and `additionOK` prove the constructor cases. `Built e` supplies structural
+and `additionOK` prove the constructor cases. `built e` supplies structural
 induction for expressions made from the two constructors. `compilerOK`
-uses it to prove `Correct e`. The proof applies uniformly to that fragment.
+uses it to prove `correct e`. The proof applies uniformly to that fragment.
 
-The source quotient uses `Edge`, which supplies induction evidence for
+The source quotient uses `step_relation`, which supplies induction evidence for
 both representatives and equality of evaluations. The target quotient
 uses equality of observable executions. `preserves` composes the
 compiler theorem twice with source equality. This justifies lifting
-the compiler to `jit : Source -o Target`. The entry point
+the compiler to `jit : source -o target`. The entry point
 `executeProgram` consumes a refined expression. `executeOK` checks its
 agreement with evaluation for each packed program.
 
@@ -930,18 +930,18 @@ or a metatheorem for the extended kernel.
 
 [The relational compiler](examples/machine.no) evaluates expression
 trees, emits stack instructions and runs them with arbitrary trailing code.
-[The LF development](examples/compiler.no) specifies execution of PUSH and
-ADD by introduction and inversion rules. Its central family, in mathematical
+[The LF development](examples/compiler.no) specifies execution of push_op and
+add_op by introduction and inversion rules. Its central family, in mathematical
 notation, is
 
 ```
-Correct n c =
+correct n c =
   for every continuation k, initial stack s and result stack r,
-    Exec k (push n s) r  <-->  Exec (c k) s r
+    exec k (push n s) r  <-->  exec (c k) s r
 ```
 
 Here the two directions form an additive pair of linear maps. The proof of
-`sum` composes the hypotheses for both subtrees with the ADD rules. Its
+`sum` composes the hypotheses for both subtrees with the add_op rules. Its
 inverse direction recovers the continuation derivation from one for the
 compiled block. The two maps concern evaluation evidence. Neither uses a
 classical negation principle.

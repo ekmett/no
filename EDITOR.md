@@ -49,8 +49,8 @@ elaborates the printed term again in the context preceding the command.
 Alternatively, put the following in a new buffer.
 
 ```
-A : type.
-identity : A -o A = _.
+alpha : type.
+identity : alpha -o alpha = _.
 ```
 
 The underscore here marks an unfinished definition. A quick fix there

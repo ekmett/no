@@ -11,8 +11,8 @@ private def emitIx : Ix → String
   | .mul a b => s!"(mul {emitIx a} {emitIx b})"
 
 private def render : Ty → String
-  | .lt a b => s!"LT {emitIx a} {emitIx b}"
-  | .ne a b => s!"NE {emitIx a} {emitIx b}"
+  | .lt a b => s!"lt {emitIx a} {emitIx b}"
+  | .ne a b => s!"ne {emitIx a} {emitIx b}"
   | .both p q => s!"({render p} & {render q})"
   | .neg p => s!"not ({render p})"
   | _ => ""

@@ -25,31 +25,32 @@ with tempfile.TemporaryDirectory() as path:
     cert=root/"term.proof"
     def put(name,text):
         (d/(name+".no")).write_text(text)
-    put("Base","A : type. x : A. id : A -o A = x => x.")
-    put("Left","%import Base. %open Base. value : A = id x.")
-    put("Right","%import Base. value : Base::A = Base::x.")
+    put("Base","alpha : type. x : alpha. id : alpha -o alpha = x => x.")
+    put("Left","%import Base. %open Base. value : alpha = id x.")
+    put("Right","%import Base. value : Base::alpha = Base::x.")
     h="%import Left. %import Right. "
-    run(h+"%import Base. %check Left::value : Base::A. %check Right::value : Base::A.")
-    run(h+"%check Right::value : Base::A.",reject="unknown LF name Base::A")
+    run(h+"%import Base. %check Left::value : Base::alpha. %check Right::value : Base::alpha.")
+    run(h+"%check Right::value : Base::alpha.",reject="unknown LF name Base::alpha")
     run(h+"%open Right. %open Left.",reject="ambiguous open")
     run(h+"%open Left. value : nat.",reject="duplicate")
-    run("%import Base. %check x : Base::A.",reject="unknown LF name x")
-    run("%import Base. %synth t : Base::A.",reject="unresolved")
-    goal="%import Base. %open Base. %synth t : A."
+    run("%import Base. %check x : Base::alpha.",reject="unknown LF name x")
+    run("%import Base. %synth t : Base::alpha.",reject="unresolved")
+    goal="%import Base. %open Base. %synth t : alpha."
     assert run(goal,"--proof")=="t = Base::x.\n"
     assert "Base::x" in run(goal,"--proof","--bits","00000")
     cert.write_text("t = Base::x.")
     run(goal,"--verify-proof",cert)
-    put("Base","A : type. x : nat.")
+    put("Base","alpha : type. x : nat.")
     run(goal,"--verify-proof",cert,reject="type mismatch")
-    put("Base","A : type. x : A.")
-    assert "Base::A" in run(goal,"--term-air")
+    put("Base","alpha : type. x : alpha.")
+    assert "Base::alpha" in run(goal,"--term-air")
     assert "push 1" in run(goal,"--term-witness",cert)
     put("Facts","p : nat -> type. fact : p 10.")
     run("%import Facts. %rule bad : Facts::p 11.",reject="cannot conclude LF name Facts::p")
     run("%import Facts. %open Facts. %rule bad : p 11.",reject="cannot conclude LF name Facts::p")
     rel="%import Facts. %open Facts. %query p _."
     answer=run(rel,"--proof")
+    assert run("%import Facts. %open Facts. %query Facts::p X.","--proof")==answer
     assert answer=="%check Facts::fact : (Facts::p 10).\n",answer
     cert.write_text(answer)
     run(rel,"--verify-proof",cert)

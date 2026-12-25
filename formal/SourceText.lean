@@ -23,8 +23,8 @@ private def inputs (words : List String) : Option (List Ix × Record.Slots) := d
     if word == "_" then
       args := args.push (.var slots.size)
       slots := slots.push none
-    else if word.startsWith "?" then
-      guard (word.length > 1 && (word.toList.drop 1).all
+    else if word.front.isUpper then
+      guard (word.toList.all
         (fun c => c.isAlphanum || c = '_' || c = '\''))
       match names.lookup word with
       | some i => args := args.push (.var i)
@@ -40,7 +40,7 @@ private def inputs (words : List String) : Option (List Ix × Record.Slots) := d
 
 def parse (src : String) : Option (String × Source.Query × Record.Slots) := do
   let name :: ":" :: hs := tokens src | failure
-  guard (identifier name)
+  guard (constantName name)
   let (arity, rest) ← header hs
   guard (0 < arity)
   let vars := rest.take arity

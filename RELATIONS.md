@@ -69,7 +69,7 @@ telescope `{0 Rows : grid} -> {0 Cols : grid} -> {0 Blocks : grid} ->`.
 To inhabit `sudoku rows`, instantiate `board` with the three grids and
 supply five derivations. Search runs that rule backwards. It uses
 `columnCons` nine times, `boxes3` once and `eachCons` 27 times. The 27
-applications of `perm9` each supply a checked `decide` term for `Perm9`.
+applications of `perm9_intro` each supply a checked `decide` term for `perm9`.
 
 ```sh
 no --proof examples/list-sudoku.no > grid.proof
@@ -92,15 +92,15 @@ the tests can compare these definitions with the native `column` and
 
 ## Scalar Sudoku
 
-[The 17-clue example](examples/sudoku.no) defines `Perm9` in No.
+[The 17-clue example](examples/sudoku.no) defines `perm9` in No.
 Every argument has a strict lower and upper bound. The remaining
 36 comparisons exclude equality for each pair. The same construction
 works for a smaller row.
 
 ```
 triple : nat -> nat -> nat -> type = a b c =>
-  LT 0 a & LT a 4 & LT 0 b & LT b 4 & LT 0 c & LT c 4 &
-  NE a b & NE a c & NE b c.
+  lt 0 a & lt a 4 & lt 0 b & lt b 4 & lt 0 c & lt c 4 &
+  ne a b & ne a c & ne b c.
 %query triple 1 _ 3.
 ```
 
@@ -117,14 +117,14 @@ derivation with all 27 premises.
 ## Arithmetic judgments
 
 [The triangle](examples/pythagoras.no) is a transparent LF family.
-`not (NE x y)` refutes disequality. `not (LT y x)` expresses x ≤ y.
+`not (ne x y)` refutes disequality. `not (lt y x)` expresses x ≤ y.
 The ground decision procedure checks these claims against exact naturals.
 
 ```
 triple : nat -> nat -> nat -> type = a b c =>
-  not (LT a 1) & not (LT 24 a) &
-  not (LT b 1) & not (LT 24 b) &
-  LT a b & not (NE (add (mul a a) (mul b b)) (mul c c)).
+  not (lt a 1) & not (lt 24 a) &
+  not (lt b 1) & not (lt 24 b) &
+  lt a b & not (ne (add (mul a a) (mul b b)) (mul c c)).
 
 %query triple _ _ 25.
 ```
@@ -173,14 +173,15 @@ checks that output in [a separate signature](examples/compiler.no).
 This search program cannot extend the signature it is checking against.
 
 `%rule` adds a search clause. It has a label, zero or more premises, and a
-conclusion. `?x` is a named logic variable. Each `_` is fresh. Plain names
-refer to constants or predicates. Use parentheses for nested applications
+conclusion. `X` is a named logic variable. Each `_` is fresh. Lowercase names
+refer to constants or predicates. Reusing a variable within one rule or
+query requires both occurrences to agree. Its scope ends at the period. Use parentheses for nested applications
 and arithmetic arguments. `#` starts a comment.
 
 ```
 %rule bounds :
-  between 1 4 ?a -> between 1 4 ?b ->
-  ?a + ?b = 5 -> ?a < ?b -> pair ?a ?b.
+  between 1 4 A -> between 1 4 B ->
+  A + B = 5 -> A < B -> pair A B.
 %query all pair _ _.
 ```
 
@@ -191,7 +192,7 @@ introduce LF assumptions. Use `--certify` with a trusted signature to check
 - `%query` requests one ground answer. `%query all` enumerates derivations
   depth first. Distinct derivations can produce identical answers.
   [Propagation can change the first answer](JIT.md#what-can-change).
-- Lists support nested patterns and `[?head | ?tail]`. Double-quoted strings
+- Lists support nested patterns and `[Head | Tail]`. Double-quoted strings
   are lists of Unicode scalar values. The [prelude](src/prelude.rs) defines
   `each`, `map`, `append`, `concat`, `split`, `chunk` and `absent`.
 - [Structured queries](examples/structured.no) use list and tree patterns.
@@ -320,7 +321,7 @@ The first draw starts at the root. A local draw backs up to the deepest
 prefix on the previous path that still has unexplored mass. Forced
 transitions cost no draws. A draw needing zero random bits also leaves
 the restart allowance unchanged. This implements the [rapid restart idea
-in the Guanxi talk](https://www.youtube.com/watch?v=D7rlJWc3474&t=1608s).
+in the Guanxi talk](https://www.youtube.com/watchV=D7rlJWc3474&t=1608s).
 
 ```sh
 no --draw --trace-draws examples/bits.no
@@ -350,8 +351,8 @@ The optional `--proof` exports only verified evidence.
 ## Arithmetic sharing
 
 ```
-%rule shift : between 2 4 (?x + 1) -> shifted ?x.
-%rule square : (?x + 1) * (?x + 1) = 9 -> square_after_shift ?x.
+%rule shift : between 2 4 (X + 1) -> shifted X.
+%rule square : (X + 1) * (X + 1) = 9 -> square_after_shift X.
 %query all shifted _.
 %query square_after_shift _.
 ```
@@ -368,7 +369,7 @@ square_after_shift %0
 ```
 
 A bounded input can be enumerated before taking an inverse square. Both
-2 and 8 solve `between 0 10 ?x -> (?x-5)**2 = 9`. Unbounded square
+2 and 8 solve `between 0 10 X -> (X-5)**2 = 9`. Unbounded square
 inversion picks the nonnegative root. Enumeration uses nonnegative
 machine-sized bounds with interval width at most 100,000. Exact arithmetic
 uses growable limbs.

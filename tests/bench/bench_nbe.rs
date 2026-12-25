@@ -82,8 +82,8 @@ fn conversion_cost() {
         "perm9",
         &format!(
             "{sudoku}
-        left : type = Perm9 1 2 3 4 5 6 7 8 9.
-        right : type = Perm9 1 2 3 4 5 6 7 8 9."
+        left : type = perm9 1 2 3 4 5 6 7 8 9.
+        right : type = perm9 1 2 3 4 5 6 7 8 9."
         ),
     );
 }
