@@ -3158,6 +3158,21 @@ writers even when a zero product fires early. Agreement on the seed
 and the supplying equations determines the required fields. The
 remaining equations and guards still decide whether a full row survives.
 
+[ExteriorWrites.lean](ExteriorWrites.lean) lets several definitions
+agree on a component controlled by one physical pivot. For example,
+`y=x²` and `y=(x+1)(x−1)+1` agree throughout the input range. A
+further `z=y²` followed by `d+d=z` leaves two equations for the two
+remaining slots. A trial at odd `x` can still fail the division by two.
+
+`retained_ok` checks the local identities over signed runs using the
+transported forms and their physical owners. `partition` counts every
+original equation touching a remaining slot once. When this count
+equals the number of remaining writes, each of those equations has a
+unique destination outside the component. Even a zero shortcut respects
+this assignment because an inverse product required a nonzero divisor.
+`safe` proves that every legal prefix respects the signed interval
+bounds. It requires no completion of the exterior equations.
+
 [ProducerOwnership.lean](ProducerOwnership.lean) explains the count
 check. When the number of initially live equations equals the number
 of fresh writes, every legal alternative prefix uses the same writer
@@ -5413,6 +5428,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.PolynomialFields.covers](PolynomialFields.lean), [PolynomialRuns.collect_ok](PolynomialRuns.lean) and [PolynomialSupport.rows_ok](PolynomialSupport.lean) | Intersecting all one-parameter polynomial restrictions gives each original source row exactly once, including computed inputs. | [Scaled products and reflected inputs](../tests/answer_support.py) |
 | [No.PolynomialFields.subscriber_count, wake_count and ready_origin](PolynomialFields.lean) | Filling a source slot releases every occurrence, including aliases. A successful inverse identifies exactly one unresolved operand. | [Competing polynomial definitions](../tests/answer_support.py) |
 | [No.WriterPlan.alternate, rejected](WriterPlan.lean), [dispatch_order, ticket_bound and execute](WriterQueue.lean) | Choosing a lower-degree formula keeps all original obligations and preserves each accepted physical assignment. | [Competing definitions](#competing-definitions-at-one-original-coordinate) |
+| [No.DirectedBounds.Exterior.retained_ok, partition and safe](ExteriorWrites.lean) | Multiple local writers can share a verified pivot while remaining equations own distinct destinations. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.DirectedBounds.PointReplay.checked, Checked.safe and debit](PointReplay.lean) | A checked arithmetic completion at each legal rank bounds all speculative writes in any order, including inverse steps. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.DirectedBounds.Writes.exact](ProducerOwnership.lean), [certified, safe_prefix and completion](DirectedBounds.lean) | Every alternative prefix respects the checked orientation, signed bounds and repeated-output checks. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.Separator.Incidence.posted_eq](ReaderIndex.lean), [No.ZeroProbe.exclude_ok, budget and ask_ok](ZeroProbe.lean) | Each zero probe uses original rule occurrences and supplies nonzero evidence only through a checked contradiction. | [Late choices](#late-choices-on-original-coordinates) |

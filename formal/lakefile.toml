@@ -483,6 +483,7 @@ roots = [
   "LateSupply",
   "DirectedBounds",
   "PointReplay",
+  "ExteriorWrites",
   "ReaderIndex",
   "ProbePlane",
   "ProbeValues",

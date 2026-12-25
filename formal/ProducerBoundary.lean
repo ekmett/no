@@ -53,7 +53,7 @@ theorem Move.agree {w : Assignment} {known : Nat → Prop}
     rw [←left,←right,←same _ y]
     simp [mul,signed,SignedText.Op.eval,zero]
 
-private theorem Move.port (fire : Move v seen e k) : k ∈ ports e := by
+theorem Move.port (fire : Move v seen e k) : k ∈ ports e := by
   cases fire <;> simp [ports]
 
 -- A zero multiplier that enabled an early output can never serve as
@@ -62,7 +62,7 @@ private theorem Move.spent (fire : Move v seen e k) (keep : ∀ j, seen j → mo
     (hit : more k) {j} (later : Move v more e j) : more j := by
   cases fire <;> cases later <;> grind
 
-private theorem Prefix.retired (read : eqs[i]? = some e) (fire : Move v seen e k)
+theorem Prefix.retired (read : eqs[i]? = some e) (fire : Move v seen e k)
     (rest : Prefix eqs v more alt) (keep : ∀ j, seen j → more j) (hit : more k) :
     i ∉ alt.map Prod.fst := by
   induction rest with
@@ -141,7 +141,7 @@ private theorem release {u : Table} (test : attached src u b e = true) (legal : 
 
 -- A backward product assignment already checked its divisor. Thus
 -- even a zero shortcut in a different order cannot steal its slot.
-private theorem orientation {j d} (ok : Issued eqs limit src.nonzero t (j,d))
+theorem orientation {j d} (ok : Issued eqs limit src.nonzero t (j,d))
     (legal : src.Legal v) (read : eqs[j]? = some e)
     (fire : Move v seen e k) (pending : ¬ seen d) : d = k := by
   obtain ⟨f,u,_,found,_,step,_⟩ := ok
@@ -174,7 +174,7 @@ private theorem keeps {u : Table} (extend : Extends t u) {j} (present : known t 
   split at present <;> try contradiction
   next here => simp [known,extend _ _ here]
 
-private theorem inside {j d} (ok : Issued eqs limit src.nonzero t (j,d))
+theorem inside {j d} (ok : Issued eqs limit src.nonzero t (j,d))
     (read : eqs[j]? = some e) : internal t e = true := by
   obtain ⟨f,u,_,found,extend,step,put,_⟩ := ok
   cases Option.some.inj (found.symm.trans read)
