@@ -58,6 +58,16 @@ def atom : Nat → Ty
   | 0 => .base .nat
   | n+1 => .base (.atom (n+1))
 
+-- The graph reader can introduce erased recursive child domains in
+-- checked induction products. User declarations still exclude them.
+def recursiveDomain : Form → Bool
+  | .natArg (.head _) _ => true
+  | _ => false
+
+private def recursiveType : Ty → Bool
+  | .family _ (.nat _ .nil) => true
+  | _ => false
+
 -- Argument nodes wrap their prefixes in graph order. Reading the spine
 -- backwards conses the ordered arguments without a second reversal.
 def resolve (ks : Roles) : Form → Args → Option Ty
@@ -76,7 +86,7 @@ def resolve (ks : Roles) : Form → Args → Option Ty
   | .implicitNat b,.nil => return .pi .zero (← resolve (.index::ks) b .nil)
   | .arr _ q (.atom 0) b,.nil => return .pi q (← resolve (.index::ks) b .nil)
   | .arr _ q a b,.nil => do
-    guard (q ≠ .zero)
+    guard (q ≠ .zero ∨ recursiveDomain a = true)
     return .arr q (← resolve ks a .nil) (← resolve (.proof::ks) b .nil)
   | .both a b,.nil => return .both (← resolve ks a .nil) (← resolve ks b .nil)
   | .neg a,.nil => return .neg (← resolve ks a .nil)
@@ -514,7 +524,7 @@ def step (s : Statement) (db : Table) (r : Row) : Option Entry := do
   | .arrow =>
     let q ← grade r.ty
     let a ← typeAt db r.left
-    guard (q ≠ .zero ∧ a ≠ .base .nat)
+    guard ((q ≠ .zero ∨ recursiveType a = true) ∧ a ≠ .base .nat)
     return .ty (.arr q a (← typeAt db r.right))
   | .both => return .ty (.both (← typeAt db r.left) (← typeAt db r.right))
   | .sum => return .ty (either (← typeAt db r.left) (← typeAt db r.right))

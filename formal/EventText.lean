@@ -20,6 +20,18 @@ structure Header where
   data : List DataBlock
   history : History objects data
 
+-- The ordinary operator occupies a source slot. The other modes
+-- share the checked projection of a unary natural-indexed motive.
+def indexedModes : List Eliminators.Rule := [.dependent,.induction]
+
+def operatorSuffix : Eliminators.Rule → String
+  | .simple => "_case"
+  | .dependent => "_caseDep"
+  | .induction => "_ind"
+
+def DataBlock.operatorName (d : DataBlock) (m : Eliminators.Rule) :=
+  d.name ++ operatorSuffix m
+
 def Header.indexed (s : Header) :=
   s.target.indexed || s.objects.any (·.2.indexed)
 
@@ -307,8 +319,8 @@ def header (src : String) : Option Header := do
       if block then
         -- Reserve all three names. The ordinary product is a source
         -- object. Only a checked use can activate a projected case.
-        for suffix in ["_case","_caseDep","_ind"] do
-          let generated := name ++ suffix
+        for mode in Eliminators.Rule.simple :: indexedModes do
+          let generated := name ++ operatorSuffix mode
           guard (names.size < 4096 ∧ generated ∉ names)
           names := names.insert generated
         let mut ctors := []
@@ -415,21 +427,37 @@ def tableBody (header text : String) (cap : Nat) : Option (List String) := do
 -- generate both that product and the event interpretation of its motive.
 structure Projection where
   owner : DataBlock
+  mode : Eliminators.Rule
   slot : Nat
   raw : Explicit.Raw
   form : Form
-  exact : raw = Eliminators.generated owner.family .dependent
-  checked : owner.projected = some form
+  exact : raw = Eliminators.generated owner.family mode
+  checked : owner.projected mode = some form
+
+private def Header.operators (s : Header) :=
+  s.data.flatMap fun d => indexedModes.map (d,·)
+
+private theorem Header.operator_mem {s : Header} {d m} :
+    (d,m) ∈ s.operators ↔ d ∈ s.data ∧ m ∈ indexedModes := by
+  simp [operators]
 
 def Header.projections (s : Header) : Objects :=
-  s.data.filterMap fun d => d.projected.map fun t => (d.name ++ "_caseDep",t)
+  s.operators.filterMap fun (d,m) => (d.projected m).map fun t => (d.operatorName m,t)
+
+theorem Header.projection_owner {s : Header} {entry} (hit : entry ∈ s.projections) :
+    ∃ d ∈ s.data, ∃ m ∈ indexedModes, ∃ t,
+      d.projected m = some t ∧ entry = (d.operatorName m,t) := by
+  obtain ⟨⟨d,m⟩,op,found⟩ := List.mem_filterMap.mp hit
+  obtain ⟨mem,active⟩ := operator_mem.mp op
+  obtain ⟨t,actual,rfl⟩ := Option.map_eq_some_iff.mp found
+  exact ⟨d,mem,m,active,t,actual,rfl⟩
 
 private def Header.certify (s : Header) (name : String) (raw : Explicit.Raw)
     (form : Form) : Option Projection := do
-  let d ← s.data.find? fun d => d.name ++ "_caseDep" == name
-  if valid : raw = Eliminators.generated d.family .dependent ∧ d.projected = some form then
+  let (d,m) ← s.operators.find? fun (d,m) => d.operatorName m == name
+  if valid : raw = Eliminators.generated d.family m ∧ d.projected m = some form then
     let i ← s.projections.idxOf? (name,form)
-    return ⟨d,s.objects.length+i,raw,form,valid.1,valid.2⟩
+    return ⟨d,m,s.objects.length+i,raw,form,valid.1,valid.2⟩
   else failure
 
 -- These intermediate pieces can occur only inside the declaration
@@ -514,10 +542,16 @@ private def dependentBinder (cells : Array Cell) (kind q : String) (a b : Cell) 
       | "pi","0",.universe => pure (.zero,.universe,.all false p)
       | "implicit","0",.ty (.atom 0) => pure (.zero,.nat,.implicitNat p)
       | "pi","0",.ty (.atom 0) => pure (.zero,.nat,.arr true .zero (.atom 0) p)
-      | "arrow","1",_ => do
-        -- A singleton nullary method is itself a motive application.
+      | "pi","0",.ty (.natArg (.head f) x) =>
+        -- Only the generated declaration can introduce an erased
+        -- recursive child. The full product fixes its family and index.
+        let t := Form.natArg (.head f) x
+        pure (.zero,t.dataRaw,.arr true .zero t p)
+      | "arrow",_,_ => do
+        -- Both a hypothesis and the algebra consume a motive product.
         let (raw,t) ← part cells a
-        pure (.one,raw,.arr false .one t p)
+        let grade ← quantity q
+        pure (grade,raw,.arr false grade t p)
       | "pi",_,_ => do
         let t ← a.form
         let g ← quantity q
@@ -563,9 +597,9 @@ private def Header.metadata (s : Header) : Std.HashMap String (List String) := I
     let count := toString b.ctors.length
     for (ctor,i) in b.ctors.zipIdx do
       entries := entries.insert ctor.1 ["constructor",toString i,count]
-    if b.params == [.nat] then
-      entries := entries.insert (b.name ++ "_caseDep") ["eliminator","2"]
-    entries := entries.insert (b.name ++ "_case") ["eliminator",toString (b.params.length+1)]
+    let modes := if b.params == [.nat] then indexedModes else []
+    for mode in Eliminators.Rule.simple :: modes do
+      entries := entries.insert (b.operatorName mode) ["eliminator",toString (b.params.length+1)]
   return entries
 
 private def cell (s : Header) (metadata : Std.HashMap String (List String))
@@ -789,7 +823,7 @@ private theorem apply_code {a b i j d refs size depth n}
 private def ValidFor (s : Header) (c : Cell) :=
   ∀ p, c.decl = .projected p → p.owner ∈ s.data ∧
     ∃ i, p.slot = s.objects.length+i ∧
-      s.projections[i]? = some (p.owner.name ++ "_caseDep",p.form)
+      s.projections[i]? = some (p.owner.operatorName p.mode,p.form)
 
 private theorem atIndex {xs : List α} [BEq α] [LawfulBEq α] {a i}
     (hit : xs.idxOf? a = some i) : xs[i]? = some a := by
@@ -807,13 +841,15 @@ private theorem atIndex {xs : List α} [BEq α] [LawfulBEq α] {a i}
 private theorem certified {s : Header} {name raw form p}
     (ok : s.certify name raw form = some p) :
     p.owner ∈ s.data ∧ ∃ i, p.slot = s.objects.length+i ∧
-      s.projections[i]? = some (p.owner.name ++ "_caseDep",p.form) := by
-  obtain ⟨d,hit,more⟩ := Option.bind_eq_some_iff.mp ok
-  have nameEq : d.name ++ "_caseDep" = name := by simpa using List.find?_some hit
+      s.projections[i]? = some (p.owner.operatorName p.mode,p.form) := by
+  obtain ⟨⟨d,m⟩,hit,more⟩ := Option.bind_eq_some_iff.mp ok
+  have nameEq : d.operatorName m = name := by simpa using List.find?_some hit
+  dsimp only at more
   split at more <;> try contradiction
   obtain ⟨i,lookup,intro⟩ := Option.bind_eq_some_iff.mp more
   obtain rfl := Option.some.inj intro
-  exact ⟨List.mem_of_find?_eq_some hit,i,rfl,by simpa [nameEq] using atIndex lookup⟩
+  exact ⟨(Header.operator_mem.mp (List.mem_of_find?_eq_some hit)).1,
+    i,rfl,by simpa [nameEq] using atIndex lookup⟩
 
 private theorem cell_descends {s m cells line c} (ok : cell s m cells line = some c) :
     Descends cells c ∧ ValidFor s c := by
@@ -1016,10 +1052,10 @@ theorem read_global {h dag g id k} (ok : readGraph h dag = some g)
 theorem read_projection {s g text i p} (ok : readGraph s text = some g)
     (hit : g.projection i = some p) :
     g.code i = some (.global p.slot) ∧ p.owner ∈ s.data ∧ s.objects.length ≤ p.slot ∧
-      (s.objects ++ s.extra g)[p.slot]? = some (p.owner.name ++ "_caseDep",p.form) := by
+      (s.objects ++ s.extra g)[p.slot]? = some (p.owner.operatorName p.mode,p.form) := by
   suffices valid : g.code i = some (.global p.slot) ∧ p.owner ∈ s.data ∧
       ∃ j, p.slot = s.objects.length+j ∧
-        s.projections[j]? = some (p.owner.name ++ "_caseDep",p.form) by
+        s.projections[j]? = some (p.owner.operatorName p.mode,p.form) by
     obtain ⟨code,mem,j,index,saved⟩ := valid
     have active : g.objects.any (fun k => decide (s.objects.length ≤ k)) = true :=
       List.any_eq_true.mpr ⟨_,read_global ok code,by simp [index]⟩
@@ -1038,6 +1074,7 @@ theorem read_projection {s g text i p} (ok : readGraph s text = some g)
   change (atCell cells i).bind Cell.code = _
   rw [whereAt,Option.bind_some,Cell.code,eq]
 
+#print axioms Header.projection_owner
 #print axioms read_projection
 
 theorem index_var {h dag g k i} (ok : readGraph h dag = some g)

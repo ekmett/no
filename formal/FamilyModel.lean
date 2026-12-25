@@ -63,6 +63,14 @@ theorem produces_free {j : Nat} (clear : Free k a) :
 
 -- Even the argument of a recursive premise is unchanged. No monotonicity
 -- is assumed of any relation already in the signature.
+theorem field_mono (arg : Free k a ∨ ∃ xs, a = .family k xs ∧ FreeArgs k xs)
+    (le : Sub X Y) (h : holds v (update R k X) ρ a δ μ) :
+    holds v (update R k Y) ρ a δ μ := by
+  rcases arg with free | ⟨xs,rfl,free⟩
+  · simpa only [holds_free a free] using h
+  · simp only [holds,arguments_free xs free,update,if_true] at h ⊢
+    exact le _ h
+
 theorem Positive.mono (pos : Positive k n a) (le : Sub X Y)
     (ready : Produces k v (update R k X) i ρ δ μ a) :
     Produces k v (update R k Y) i ρ δ μ a := by
@@ -73,14 +81,9 @@ theorem Positive.mono (pos : Positive k n a) (le : Sub X Y)
     rw [Produces] at ready ⊢
     obtain ⟨x,h⟩ := ready
     exact ⟨x,ih h⟩
-  | @field _ _ _ dom arg _ ih =>
+  | field arg _ ih =>
     rw [Produces] at ready ⊢
-    refine ⟨?_,ih ready.2⟩
-    have h := ready.1
-    rcases arg with free | ⟨xs,rfl,free⟩
-    · simpa only [holds_free dom free] using h
-    · simp only [holds,arguments_free xs free,update,if_true] at h ⊢
-      exact le _ h
+    exact ⟨field_mono arg le ready.1,ih ready.2⟩
 
 theorem Positive.intro (pos : Positive k n a)
     (closed : ∀ i, Produces k v R i ρ δ μ a → R k i) : holds v R ρ a δ μ := by
@@ -129,7 +132,7 @@ def Realizes (v : Props) (R : Relations) (ds : List DataBlock) : Prop :=
 
 variable {d old : DataBlock} {os : Objects} {ds earlier later : List DataBlock}
 
-private theorem update_self (R : Relations) (k : Nat) : update R k (R k) = R := by
+theorem update_self (R : Relations) (k : Nat) : update R k (R k) = R := by
   funext j
   unfold update
   split <;> simp_all
@@ -139,6 +142,23 @@ theorem Realizes.image (ok : Realizes v R ds) (mem : d ∈ ds) (head : d.head = 
   have eq := fixed (monotone head v R) i
   rw [← ok d mem k head,step,update_self] at eq
   exact eq
+
+-- For induction the method may require both the original child and
+-- its hypothesis. Intersect the proposed invariant with the family.
+-- Monotonicity recovers the first component and the methods the second.
+def strengthen (R : Relations) (k : Nat) (P : Fiber) : Fiber := fun i => R k i ∧ P i
+
+theorem Realizes.induction (ok : Realizes v R ds) (mem : d ∈ ds) (head : d.head = .head k)
+    {P : Fiber} (methods : Sub (step d k v R (strengthen R k P)) P) :
+    Sub (R k) P := by
+  have closed : Sub (step d k v R (strengthen R k P)) (strengthen R k P) := by
+    intro i given
+    refine ⟨(ok.image mem head i).mpr ?_,methods i given⟩
+    have ready := monotone head v R _ (R k) (fun _ h => h.1) i given
+    rwa [step,update_self] at ready
+  intro i value
+  rw [ok d mem k head] at value
+  exact (least_sub closed i value).2
 
 theorem Realizes.constructor (ok : Realizes v R ds) (mem : d ∈ ds)
     (head : d.head = .head k) {j : Nat} {name f} (hit : d.ctors[j]? = some (name,f))
@@ -214,6 +234,7 @@ theorem unrelated (v R) (away : ∀ d ∈ ds, d.head ≠ .head k) : model v R ds
     exact if_neg (show k ≠ j from fun eq => h (eq.symm ▸ e))
 
 #print axioms monotone
+#print axioms Realizes.induction
 #print axioms fixed
 #print axioms prior_step
 #print axioms realizes

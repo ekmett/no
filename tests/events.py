@@ -224,15 +224,75 @@ with tempfile.TemporaryDirectory() as tmp:
                       "%end. %synth use : pi (0 r : nat -> type) (0 n : nat). box n -o r n.")
     trace(source, "use = r n x => box_caseDep (i b => r i) {n} x (h (j => r j)).")
 
-    # A motive can compute on the erased subject in full LF. Dropping
-    # that argument would change this type. General induction and
-    # families with additional indices also lie outside this fragment.
+    # A motive can compute on the erased subject in full LF. Neither
+    # dependent case nor induction may project such a motive away.
     source.write_text("p : nat -> type. z : p 0. %data box : nat -> type where "
                       "empty : box 0. %end. %synth use : p 0.")
-    trace(source, "use = box_caseDep (i b => p i) {0} empty z.")
-    outside_fragment("use = box_caseDep (i b => p (box_case {nat} {i} b 0)) {0} empty z.")
-    outside_fragment("use = box_ind (i b => p i) {0} empty z.")
+    for op in ("box_caseDep", "box_ind"):
+        trace(source, f"use = {op} (i b => p i) {{0}} empty z.")
+        outside_fragment(f"use = {op} (i b => p (box_case {{nat}} {{i}} b 0)) {{0}} empty z.")
 
+    # The first recursive field precedes the second index. Its hypothesis
+    # still refers to i, while the second one uses j+1. Only hypotheses
+    # inherit the live field grades and the entire algebra is reusable.
+    source.write_text("p : nat -> type. z : p 0. "
+                      "join : pi (0 i j : nat). p i -o p (add j 1) -> p (add i j). "
+                      "%data tree : nat -> type where leaf : tree 0. "
+                      "fork : pi (0 i : nat) (1 l : tree i) (0 j : nat) (w r : tree (add j 1)). "
+                      "tree (add i j). %end. %synth use : pi (0 n : nat). tree n -o p n.")
+    rows = trace(source, "use = n x => tree_ind (i b => p i) {n} x "
+                         "<z,i l j r a b => join i j a b>.")
+    binds = [line.split() for line in rows.splitlines() if line.startswith("bind ")]
+    assert [b[5] for b in binds] == ["1", "0", "0", "1", "2"]
+    for binder in binds[1:]:
+        reject(change(rows, "bind " + binder[1], 5, lambda row: 1 if row[5] != "1" else 2))
+    header, *nodes = dag.read_text().splitlines()
+    op = next(row for row in nodes if row.startswith("const tree_ind "))
+    method = int(op.split()[2])
+    for _ in range(3):  # motive, natural and scrutinee
+        method = int(nodes[method].split()[3])
+    assert nodes[method].startswith("arrow w ")
+    nodes[method] = nodes[method].replace("arrow w ", "arrow 1 ")
+    reject_graph(rows, "\n".join([header, *nodes]) + "\n")
+
+    # Changing only the erased subject of an induction hypothesis
+    # leaves the entire unary projection intact. The full product binds it.
+    header, *nodes = dag.read_text().splitlines()
+    arms = int(nodes[method].split()[2])
+    branch = int(nodes[arms].split()[2])
+    while nodes[branch].startswith("pi "):
+        branch = int(nodes[branch].split()[3])
+    assert nodes[branch].startswith("arrow 1 ")
+    hypothesis = int(nodes[branch].split()[2])
+    op, fn, child = nodes[hypothesis].split()
+    assert op == "app" and nodes[int(child)] == "var 2"
+    nodes[hypothesis] = f"app {fn} {nodes.index('var 0')}"
+    reject_graph(rows, "\n".join([header, *nodes]) + "\n")
+
+    # Child and unrestricted hypothesis have the same type. Redirecting
+    # the argument of step changes no linear footprint, yet uses a child
+    # available only to types. Keep step distinct from the constructor.
+    path = ("%data path : nat -> type where start : path 0. "
+            "grow : pi (0 i : nat). path i -> path (add i 1). %end. "
+            "step : pi (0 i : nat). path i -> path (add i 1). ")
+    goal = "%synth use : pi (0 n : nat). path n -o path n."
+    source.write_text(path + goal)
+    term = "use = n x => path_ind (i b => path i) {n} x <start,i child ih => step i ih>."
+    rows = trace(source, term)
+    header, *nodes = dag.read_text().splitlines()
+    step = next(i for i, row in enumerate(nodes) if row.startswith("const step "))
+    fn = nodes.index(f"app {step} {nodes.index('var 2')}")
+    use = nodes.index(f"app {fn} {nodes.index('var 0')}")
+    nodes[use] = f"app {fn} {nodes.index('var 1')}"
+    dag.write_text("\n".join([header, *nodes]) + "\n")
+    run(checker, "--verify-proof", dag, source, reject=True)
+    run(checker, "--events", dag, source, reject=True)
+    reject(rows)
+    # Erased child domains belong only to generated declarations.
+    source.write_text(path + "unused : pi (0 x : path 0). path 0. " + goal)
+    outside_fragment(term)
+
+    # A motive with a second index needs a different projection.
     for name, body in [
         ("fold", "vec_ind (k b y => vec k b) xs <b => nil, b k x tail ih => cons x ih>"),
         ("rebuild", "case xs return (k b y => vec k b) of | nil => nil | cons x rest => cons x rest end"),

@@ -96,6 +96,7 @@ roots = [
   "CaseHead",
   "IndexPositive",
   "FamilyModel",
+  "InductionArm",
   "CaseModel",
   "CoreReduct",
   "CaseSpine",

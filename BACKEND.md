@@ -260,10 +260,34 @@ The event checker projects the motive to a unary family only after
 checking the declaration. It reads the body with the subject slot
 still present, so that slot cannot be mistaken for a natural index.
 
-A bare dependent operator, a motive that uses the subject, dependent
-cases over other family telescopes and induction remain outside this
-fragment. Event acceptance checks typing and resource use relative to
-the generated signatures. It gives no equation for evaluating a case.
+The same projection supports induction. For example, replace the
+`box` block and goal above with
+
+```no
+%data chain : nat -> type where
+  end0 : chain 0.
+  more : pi (0 i : nat). chain i -o chain (add i 1).
+%end.
+%synth follow : pi (0 n : nat). chain n -o p n.
+```
+
+Use this witness with the original `p`, `z` and `step` declarations.
+
+```no
+follow = n s => chain_ind (i x => p i) {n} s <z,i child ih => step i ih>.
+```
+
+The method receives the child at grade zero and the hypothesis `ih`
+at the child's original linear grade. Its type is `p i`. The method
+produces `p (add i 1)`. Multiple children supply hypotheses in field
+order after the original fields. The algebra is reusable, so its
+branches cannot capture an outer linear variable. This rule for
+erasing children is specific to the generated induction product.
+
+Both operators require direct application to the two-binder motive.
+Motives that use the subject and families with other index telescopes
+remain outside this fragment. Event acceptance checks typing and
+resource use. It gives no equation for evaluating a case or induction.
 
 ### Erased motives
 
@@ -329,7 +353,7 @@ as public constants. Each occurrence of a shared node has its own lexical
 context. Swapping two global handlers of the same type can leave numeric
 event addresses unchanged. The public graph still fixes their names.
 
-When the graph uses a generated `_case` or `_caseDep`, the planner packs
+When a graph uses `_case`, `_caseDep` or `_ind`, the planner packs
 the graph and a declaration manifest into public constants. The internal
 `NO-LF-CASE-1` frame gives each part's UTF-8 byte count before its
 contents. The manifest lists the selected families in source order,

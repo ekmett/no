@@ -196,20 +196,20 @@ typing and resource preservation for the immediate method application.
 The result can depend on the enclosing indices and motives.
 [Elimination contexts](formal/CaseDemand.lean) track applications,
 projections and sum scrutinees that demand the exposed case.
-The [event reader](formal/CaseMotive.lean) also checks dependent cases
-for a single natural index when the motive ignores the erased subject.
-Extend evaluation through cases revealed by the subject, support
-subject-dependent motives and induction in the reader, and prove
-evaluator refinement.
+The [event reader](formal/CaseMotive.lean) checks dependent cases
+and induction for one natural index when the motive ignores the erased
+subject. [Induction hypotheses](formal/InductionArm.lean) retain each
+child's index and original grade. Extend evaluation through cases
+revealed by the subject, support subject-dependent motives and more
+general index telescopes, and prove evaluator refinement.
 
 For indexed blocks the [direct occurrence check](formal/IndexPositive.lean)
 implies monotonicity in the [proposition-valued model](formal/FamilyModel.lean).
 Taking least fixed points in declaration order validates constructors,
-ordinary cases and unary case projections whose motives depend only
-on the natural index. In [data-only indexed signatures](formal/CaseModel.lean)
+ordinary cases and unary projections of dependent cases and induction. In [data-only indexed signatures](formal/CaseModel.lean)
 this rules out a witness of the empty object and inhabitants of families
 with no base constructor. Extend semantic validity to unindexed blocks,
-subject-dependent motives and induction. Other source declarations
+subject-dependent motives and multiple indices. Other source declarations
 still need their own interpretation.
 
 The [quotient representative law](formal/Quotient.lean) now derives the

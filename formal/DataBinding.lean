@@ -1,6 +1,6 @@
 import EventText
 
-/- Either case operator binds the source declaration of its family.
+/- Each eliminator binds the source declaration of its family.
    A constructor alone still has its ordinary DAG. -/
 namespace No.EventText
 
@@ -10,15 +10,18 @@ private def used (h : Header) (g : Graph) :=
 
 def selected (h : Header) (g : Graph) :=
   let refs := used h g
-  h.data.filter fun d => refs.contains (d.name ++ "_case") || refs.contains (d.name ++ "_caseDep")
+  h.data.filter fun d => (Eliminators.Rule.simple :: indexedModes).any fun m =>
+    refs.contains (d.operatorName m)
 
 def CaseName (d : DataBlock) (name : Option String) :=
-  name = some (d.name ++ "_case") ∨ name = some (d.name ++ "_caseDep")
+  ∃ m ∈ Eliminators.Rule.simple :: indexedModes, name = some (d.operatorName m)
 
 theorem selected_iff {h g d} :
     d ∈ selected h g ↔ d ∈ h.data ∧
       ∃ i ∈ g.objects, CaseName d (((h.objects ++ h.extra g)[i]?).map Prod.fst) := by
-  simp [selected,used,CaseName,and_or_left,exists_or]
+  simp only [selected,List.mem_filter,List.any_eq_true,CaseName]
+  simp [used]
+  grind
 
 -- Reachability is read from the actual DAG. Neither an unrelated
 -- declaration nor another constructor in the same family suffices.
@@ -38,13 +41,15 @@ theorem ordinary_used {h dag g d i j} (ok : readGraph h dag = some g) (mem : d �
     (name : (h.objects[i]?).map Prod.fst = some (d.name ++ "_case")) :
     d ∈ selected h g := by
   obtain ⟨_,slot,_⟩ := Option.map_eq_some_iff.mp name
-  refine (case_used ok).mpr ⟨mem,i,j,hit,.inl ?_⟩
-  rwa [List.getElem?_append_left (List.getElem?_eq_some_iff.mp slot).choose]
+  refine (case_used ok).mpr ⟨mem,i,j,hit,.simple,by simp,?_⟩
+  rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp slot).choose]
+  exact name
 
 theorem projected_used {h dag g i p} (ok : readGraph h dag = some g)
     (hit : g.projection i = some p) : p.owner ∈ selected h g := by
   obtain ⟨code,mem,_,entry⟩ := read_projection ok hit
-  exact (case_used ok).mpr ⟨mem,_,i,code,.inr (by rw [entry]; rfl)⟩
+  refine (case_used ok).mpr ⟨mem,_,i,code,p.mode,?_,by rw [entry]; rfl⟩
+  cases p.mode <;> simp [indexedModes]
 
 -- Prefix syntax with fixed arities. Each token occupies one line.
 -- Source identifiers cannot contain whitespace. Only global names and

@@ -1,8 +1,8 @@
-import FamilyModel
+import InductionArm
 import CaseHead
 import CaseMotive
 
-/- Interpret ordinary cases and the event reader's unary projections
+/- Interpret ordinary cases, unary dependent cases and unary induction
    at the same fixed point as their constructors. The result is a small
    proposition. Its dependence on the subject is limited to the index. -/
 namespace No.IndexPositive
@@ -161,58 +161,8 @@ theorem Realizes.eliminator (ok : Realizes v R ds) (mem : d ∈ ds)
   rw [Nat.zero_add] at ref
   exact terminal ok mem head items ref
 
--- Before every projected handler we have the subject, index and unary
--- motive. Only the constructor's own binders precede these three slots.
-private def tail : Roles := [.proof,.index,.motive]
-
-private theorem motive_result {ks : Roles} {f t b}
-    (base : resolve ks f .nil = some a)
-    (projected : projectedArm (.head k) (ks.length+2) f = some t)
-    (read : resolve (ks ++ tail) t .nil = some b)
-    (ready : Produces k v R [.inl n] ρ δ μ a) (handler : holds v R ρ b δ μ) :
-    μ (ks.count .motive) n := by
-  induction f generalizing ks a t b ρ δ μ with
-  | all _ _ ih | allMotive _ _ ih | implicitNat _ ih =>
-    simp [projectedArm,resolve,Option.bind_eq_some_iff] at base projected
-    obtain ⟨_,dom,rfl⟩ := base
-    obtain ⟨_,arm,rfl⟩ := projected
-    simp [resolve,Option.bind_eq_some_iff] at read
-    obtain ⟨_,res,rfl⟩ := read
-    obtain ⟨x,body⟩ := ready
-    have next := ih dom arm res body (handler x)
-    simpa [List.count_cons,Core.cons] using next
-  | arr _ _ dom _ _ ih =>
-    simp [projectedArm,Option.bind_eq_some_iff] at projected
-    obtain ⟨_,arm,rfl⟩ := projected
-    by_cases nat : dom = .atom 0
-    · simp [resolve,nat,Option.bind_eq_some_iff] at base read
-      obtain ⟨_,inside,rfl⟩ := base
-      obtain ⟨_,res,rfl⟩ := read
-      obtain ⟨x,body⟩ := ready
-      simpa [List.count_cons] using ih inside arm res body (handler x)
-    · simp [resolve,guard,Option.bind_eq_some_iff] at base read
-      obtain ⟨_,_,field,_,inside,rfl⟩ := base
-      obtain ⟨_,_,arg,_,res,rfl⟩ := read
-      obtain rfl := Option.some.inj (arg.symm.trans (resolve_append field tail))
-      simpa [List.count_cons] using ih inside arm res ready.2 (handler ready.1)
-  | natArg _ x _ =>
-    simp [projectedArm] at projected
-    obtain ⟨rfl,rfl⟩ := projected
-    simp [resolve,Option.bind_eq_some_iff] at base
-    obtain ⟨e,readX,rfl⟩ := base
-    have slot : (ks ++ tail)[ks.length+2]? = some .motive := by
-      simp [tail]
-    have count : ((ks ++ tail).take (ks.length+2)).count .motive = ks.count .motive := by
-      rw [List.take_append]
-      simp [tail,List.take_of_length_le (show ks.length ≤ ks.length+2 by omega)]
-    simp [resolve,guard,slot,count,ix_append readX tail] at read
-    simp [Produces,arguments] at ready
-    subst n b
-    exact handler
-  | _ => simp [projectedArm] at projected
-
-private theorem table_not_nat {head first rest}
-    (arms : (d.ctors.map Prod.snd).mapM (projectedArm head 2) = some (first::rest)) :
+private theorem table_not_nat {m head first rest}
+    (arms : (d.ctors.map Prod.snd).mapM (projectedArm m head 2 []) = some (first::rest)) :
     tupleForm first rest ≠ .atom 0 := by
   cases rest with
   | cons => simp [tupleForm]
@@ -223,15 +173,17 @@ private theorem table_not_nat {head first rest}
     have notNat : t ≠ .atom 0 := by
       intro eq
       rw [eq] at one
-      cases c <;> simp [projectedArm,Option.bind_eq_some_iff] at one
+      cases c <;> simp [projectedArm,projectedResult,Option.bind_eq_some_iff] at one
+      obtain ⟨x,_,branch⟩ := one
+      cases x <;> simp [Option.bind_eq_some_iff] at branch
     cases atF
     exact notNat
 
--- At any natural index the least fixed point supplies a constructor
--- with that exact result. The corresponding handler proves the chosen
--- unary motive there, without inspecting the erased subject.
-theorem Realizes.projected (ok : Realizes v R ds) (mem : d ∈ ds) {t}
-    (proj : d.projected = some t) (read : readTy [] t = some a)
+-- Every method preserves the proposed motive under the strengthened
+-- interpretation. Ordinary cases get no hypotheses. Induction passes
+-- each child's hypothesis at the index computed by its declaration.
+theorem Realizes.projected (ok : Realizes v R ds) (mem : d ∈ ds) {m t}
+    (proj : d.projected m = some t) (read : readTy [] t = some a)
     (ρ δ μ) : holds v R ρ a δ μ := by
   obtain ⟨_,first,rest,arms,rfl⟩ := DataBlock.projected_shape proj
   have key : ∃ k, d.head = .head k := by
@@ -243,17 +195,21 @@ theorem Realizes.projected (ok : Realizes v R ds) (mem : d ∈ ds) {t}
     | _ => simp [h,Form.dataRaw] at eq
   obtain ⟨key,head⟩ := key
   have notNat := table_not_nat arms
+  have live : Eliminators.handlerGrade m ≠ .zero := by cases m <;> decide
   rw [head] at arms read
-  simp [readTy,projectedCase,subject,resolve,readIx,guard,Option.bind_eq_some_iff] at read
+  simp [readTy,projectedCase,subject,resolve,readIx,guard,live,Option.bind_eq_some_iff] at read
   obtain ⟨_,⟨_,⟨_,⟨_,⟨_,table,rfl⟩,rfl⟩,rfl⟩,rfl⟩,_⟩ := read
   intro P n value algebra
-  obtain ⟨i,name,f,a,_,_,_,row,ctor,ready⟩ := (ok.image mem head [.inl n]).mp value
+  suffices all : Sub (R key) (unary P) from all [.inl n] value n rfl
+  refine ok.induction mem head (P:=unary P) ?_
+  rintro _ ⟨i,name,f,a,_,_,_,row,ctor,ready⟩ j rfl
   have hit : (d.ctors.map Prod.snd)[i]? = some f := by simp [row]
   obtain ⟨arm,proj,found⟩ := mapped_slot arms hit
   obtain ⟨_,read,choice⟩ := select_tuple found table
   have given := rebase ctor ready (Core.cons n ρ) δ (Core.cons P μ)
+  have pos := positive head row ctor
   simp [readTy,guard,Option.bind_eq_some_iff] at ctor
-  exact motive_result ctor.2.1 proj read given (pick choice algebra)
+  exact motive_result pos ctor.2.1 proj read given (pick choice algebra)
 
 -- These are the source object slots supplied by indexed blocks.
 -- Other globals, including unindexed blocks and arbitrary postulates,
@@ -296,9 +252,9 @@ private theorem slot_source {os : List α} {ts : List β} {f : α → Option β}
 -- Account for every entry, including those not used by the current term.
 theorem projected {j} (built : IndexEvents.model h g = some s)
     (after : h.objects.length ≤ j) (slot : s.globals[j]? = some a) :
-    ∃ d ∈ h.data, ∃ t, d.projected = some t ∧
-      (h.objects ++ h.extra g)[j]? = some (d.name ++ "_caseDep",t) ∧
-      eraseSubject (Eliminators.generated d.family .dependent) = some t.dataRaw ∧
+    ∃ d ∈ h.data, ∃ m ∈ indexedModes, ∃ t, d.projected m = some t ∧
+      (h.objects ++ h.extra g)[j]? = some (d.operatorName m,t) ∧
+      eraseSubject (Eliminators.generated d.family m) = some t.dataRaw ∧
       ∀ v R ρ δ μ, holds v (model v R h.data) ρ a δ μ := by
   simp [IndexEvents.model,profile,Option.bind_eq_some_iff,-List.mapM_append] at built
   obtain ⟨_,_,⟨table,_⟩,rfl⟩ := built
@@ -309,9 +265,8 @@ theorem projected {j} (built : IndexEvents.model h g = some s)
   rw [List.getElem?_append_right after,Header.extra] at present
   split at present
   case isFalse => simp at present
-  obtain ⟨d,mem,found⟩ := List.mem_filterMap.mp (List.mem_of_getElem? present)
-  obtain ⟨t,proj,rfl⟩ := Option.map_eq_some_iff.mp found
-  refine ⟨d,mem,t,proj,src,DataBlock.projected_raw proj,?_⟩
+  obtain ⟨d,mem,m,mode,t,proj,rfl⟩ := Header.projection_owner (List.mem_of_getElem? present)
+  refine ⟨d,mem,m,mode,t,proj,src,DataBlock.projected_raw proj,?_⟩
   intro v R ρ δ μ
   exact (normal_ok _ _ _ _ _ μ).mpr ((realizes h.history v R).projected mem proj read ρ δ μ)
 
@@ -327,7 +282,7 @@ theorem valid (built : IndexEvents.model h g = some s) (other : Remaining h s v 
   · by_cases owned : Generated h j
     · exact generated built slot owned v R ρ δ μ
     · exact other j a source slot owned
-  · obtain ⟨_,_,_,_,_,_,sound⟩ := projected built (Nat.le_of_not_lt source) slot
+  · obtain ⟨_,_,_,_,_,_,_,_,sound⟩ := projected built (Nat.le_of_not_lt source) slot
     exact sound v R ρ δ μ
 
 theorem witness {dag rows inputs} (decoded : IndexEvents.statement h dag = some s)
@@ -358,8 +313,8 @@ theorem linked_projected {source dag tape record i p}
     (link : EventProof.linkText dag source tape record = true)
     (parsed : header source = some h) (graph : readGraph h dag = some g)
     (hit : g.projection i = some p) :
-    p.owner ∈ selected h g ∧ p.owner.params = [.nat] ∧
-    p.raw = Eliminators.generated p.owner.family .dependent ∧
+    p.owner ∈ selected h g ∧ p.owner.params = [.nat] ∧ p.mode ∈ indexedModes ∧
+    p.raw = Eliminators.generated p.owner.family p.mode ∧
     eraseSubject p.raw = some p.form.dataRaw ∧
     (∀ ks j q, motiveArg g ks i j = some q →
       ∃ b t f, g.code j = some (.lam b) ∧ g.code b = some (.lam t) ∧
@@ -379,7 +334,10 @@ theorem linked_projected {source dag tape record i p}
   rw [which] at ok
   obtain ⟨_,_,sound,_⟩ := ok
   have dep : g.dependent i := by simp [Graph.dependent,hit]
-  refine ⟨chosen,params,raw,erased,fun _ _ _ => projected_motive dep,s,b,built,entry,?_⟩
+  have mode : p.mode ∈ indexedModes := by
+    have notSimple := DataBlock.projected_mode p.checked
+    cases eq : p.mode <;> simp [indexedModes,eq] at notSimple ⊢
+  refine ⟨chosen,params,mode,raw,erased,fun _ _ _ => projected_motive dep,s,b,built,entry,?_⟩
   intro v R ρ δ μ
   have mem := (read_projection graph hit).2.1
   have decl := (realizes h.history v R).projected mem p.checked ty ρ δ μ

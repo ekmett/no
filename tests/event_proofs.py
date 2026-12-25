@@ -295,6 +295,34 @@ with tempfile.TemporaryDirectory() as tmp:
     nodes[subject] = f"app {op} {changed}"
     refute("\n".join([header, *nodes]) + "\n", "shifted dependent subject", typing=True)
 
+    # No opaque assumptions. The index of the first child must survive
+    # a type, a motive and a natural before its hypothesis is introduced.
+    source.write_text("%data tree : nat -> type where leaf : tree 0. "
+                      "fork : pi (0 i : nat) (1 l : tree i) (0 a : type) (0 p : nat -> type) "
+                      "(0 j : nat) (w r : tree (add j 1)). tree (add i j). %end. "
+                      "%synth use : pi (0 n : nat). tree n -o tree n.")
+    prove(source, "use = n x => tree_ind (i b => tree i) {n} x "
+          "<leaf,i l a p j r u v => fork i u a (m => p m) j v>.", "inductive-tree")
+
+    # Index j controls only the second recursive premise. Substituting
+    # i here preserves the result type and every linear footprint.
+    source.write_text("p : nat -> type. z : p 0. "
+                      "join : pi (0 i j : nat). p i -o p (add j 1) -> p i. "
+                      "%data tree : nat -> type where leaf : tree 0. "
+                      "fork : pi (0 i : nat) (1 l : tree i) (0 j : nat) "
+                      "(w r : tree (add j 1)). tree i. %end. "
+                      "%synth use : pi (0 n : nat). tree n -o p n.")
+    prove(source, "use = n x => tree_ind (i b => p i) {n} x "
+          "<z,i l j r a b => join i j a b>.", "inductive-children")
+    header, *nodes = dag.read_text().splitlines()
+    join = next(i for i, row in enumerate(nodes) if row.startswith("const join "))
+    first = next(i for i, row in enumerate(nodes) if row.startswith(f"app {join} "))
+    second = next(i for i, row in enumerate(nodes) if row.startswith(f"app {first} "))
+    arg = nodes[first].split()[2]
+    assert arg != nodes[second].split()[2]
+    nodes[second] = f"app {first} {arg}"
+    refute("\n".join([header, *nodes]) + "\n", "wrong induction hypothesis index", typing=True)
+
     # The motive captures f, x and m. Each must shift under the
     # remaining family, type and natural binders. Both uses of i become k.
     source.write_text("grid : type -> nat -> type. "

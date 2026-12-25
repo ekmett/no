@@ -144,7 +144,7 @@ private theorem projected_slot {h dag g i p s}
   obtain ⟨b,rfl⟩ := top
   exact ⟨b,read,entry,by simp [Statement.globals,entry,normal]⟩
 
--- An active caseDep forces the indexed interpretation since the ordinary
+-- A projected operator forces the indexed interpretation since the ordinary
 -- declaration of the same source family already has a natural parameter.
 private theorem indexed {h : Header} {p : Projection} (mem : p.owner ∈ h.data) :
     h.indexed = true := by
@@ -161,7 +161,7 @@ theorem linked_projection {dag source tape record}
       ∀ i p, g.projection i = some p →
         g.code i = some (.global p.slot) ∧ p.owner ∈ selected h g ∧
         j.payload.isEmpty = false ∧ p.owner.params = [.nat] ∧
-        p.raw = generated p.owner.family .dependent ∧ eraseSubject p.raw = some p.form.dataRaw ∧
+        p.raw = generated p.owner.family p.mode ∧ eraseSubject p.raw = some p.form.dataRaw ∧
         ∃ s t b, model h g = some s ∧ program s = some t ∧ j = .indexed t j.payload ∧
           readTy [] p.form = some (.allMotive b) ∧
           s.declarations[p.slot]? = some (.allMotive b) ∧

@@ -83,9 +83,9 @@ enum Role {
     Type,
     Natural,
     Motive,
-    // Only the outer binder of a checked, generated case type. Its
-    // applications also carry the subject, erased by the supplied motive.
-    CaseMotive,
+    // Only a generated eliminator can erase its subject in motive
+    // applications and its own direct recursive fields in an algebra.
+    CaseMotive(Id),
 }
 
 // A simultaneous map between two telescopes. Keep crosses a binder
@@ -337,12 +337,12 @@ impl<'a> Machine<'a> {
             // The spine was collected right to left. Only applications
             // from the generated signature may drop the subject.
             let arg = match (role, args.as_slice()) {
-                (Role::Motive, [arg]) | (Role::CaseMotive, [_, arg]) => *arg,
+                (Role::Motive, [arg]) | (Role::CaseMotive(_), [_, arg]) => *arg,
                 _ => return Err("expected a unary motive application".into()),
             };
             let rank = inner
                 .iter()
-                .filter(|r| matches!(r, Role::Motive | Role::CaseMotive))
+                .filter(|r| matches!(r, Role::Motive | Role::CaseMotive(_)))
                 .count();
             let index = self.natural(arg, scope)?;
             return self.share(Row::type_node("mref", rank, index));
@@ -389,7 +389,9 @@ impl<'a> Machine<'a> {
         }
         self.k.tick()?;
         let result = self.reify_type(id, scope)?;
-        if self.k.fixed_under(id, 0) {
+        // A generated algebra may contain erased children. Do not let
+        // its privileged reading license the same syntax in user types.
+        if !matches!(scope.first(), Some(Role::CaseMotive(_))) && self.k.fixed_under(id, 0) {
             self.types.insert(id, result);
         }
         Ok(result)
@@ -423,15 +425,24 @@ impl<'a> Machine<'a> {
                     {
                         (Role::Motive, 0)
                     }
-                    (_, Qty::Zero) => return Err("unsupported erased object binder".into()),
-                    _ => (Role::Object, self.read_type(a, scope)?),
+                    _ => {
+                        if q == Qty::Zero
+                            && !matches!(
+                                (scope.first(), self.k.node(a), visibility),
+                                (Some(Role::CaseMotive(f)), Node::App(g, _), Binder::Named(_)) if *f == g
+                            )
+                        {
+                            return Err("unsupported erased object binder".into());
+                        }
+                        (Role::Object, self.read_type(a, scope)?)
+                    }
                 };
                 scope.push(role);
                 let body = self.read_type(b, scope)?;
                 scope.pop();
                 match role {
                     Role::Type => Row::type_node("all", body, 0),
-                    Role::Motive | Role::CaseMotive => Row::type_node("mall", body, 0),
+                    Role::Motive | Role::CaseMotive(_) => Row::type_node("mall", body, 0),
                     Role::Natural => Self::pi(grade(q), body),
                     Role::Object => Row {
                         ty: grade(q),
@@ -649,7 +660,8 @@ impl<'a> Machine<'a> {
 
     // close_data checked the complete eliminator and the canonical graph
     // fixes its original type. Project just the motive, keeping every
-    // constructor field and the actual index at each method result.
+    // constructor field and the actual index at each method result
+    // or induction hypothesis. The generated type supplies all grades.
     fn index_case(&mut self, id: Id) -> Result<usize, String> {
         let Node::Pi(Qty::Zero, motive, body, _) = self.k.node(self.k.constant_type(id)) else {
             return Err("expected a generated case motive".into());
@@ -657,10 +669,13 @@ impl<'a> Machine<'a> {
         let Node::Pi(Qty::Zero, NAT, rest, _) = self.k.node(motive) else {
             return Err("case motive requires a natural index".into());
         };
-        if !matches!(self.k.node(rest), Node::Pi(Qty::Zero, _, TYPE, _)) {
+        let Node::Pi(Qty::Zero, subject, TYPE, _) = self.k.node(rest) else {
             return Err("case motive requires just one natural index".into());
-        }
-        let ty = self.read_type(body, &mut vec![Role::CaseMotive])?;
+        };
+        let Node::App(family, _) = self.k.node(subject) else {
+            return Err("expected an indexed subject".into());
+        };
+        let ty = self.read_type(body, &mut vec![Role::CaseMotive(family)])?;
         self.share(Row::type_node("mall", ty, 0))
     }
 
@@ -715,7 +730,7 @@ impl<'a> Machine<'a> {
                 let b = self.rows[binder];
                 let ty = match self.role(binder) {
                     Role::Natural if b.right != 0 => self.ty(NAT)?,
-                    Role::Object => {
+                    Role::Object if b.right != 0 => {
                         let mut lift = inner
                             .iter()
                             .map(|&i| self.role(i))
@@ -820,8 +835,8 @@ impl<'a> Machine<'a> {
                         _ => return Err("application expects an arrow".into()),
                     };
                     let arg = self.rows[right].uses;
-                    if arrow.ty == MANY && arg != 0 {
-                        return Err("unrestricted argument captures a linear variable".into());
+                    if arrow.ty != LINEAR && arg != 0 {
+                        return Err("nonlinear argument captures a linear variable".into());
                     }
                     let uses = self.merge(self.rows[left].uses, arg)?;
                     ("app", result, left, right, uses)
@@ -953,15 +968,14 @@ pub fn run(
             signature.ty(signature.k.constant_type(id))?;
             if info.position == 0 {
                 let [ordinary, dependent, induction] = info.cases;
-                if graph.index(induction).is_some() {
-                    return Err("induction outside LF event fragment".into());
-                }
                 signature.ty(signature.k.constant_type(ordinary))?;
-                if graph.index(dependent).is_some() {
-                    // Admission is by the generated declaration identity,
-                    // never by a name suffix or the shape of a user global.
-                    signature.index_case(dependent)?;
-                    index_cases.insert(dependent);
+                for op in [dependent, induction] {
+                    if graph.index(op).is_some() {
+                        // Admission is by the generated declaration identity,
+                        // never by a name suffix or the shape of a user global.
+                        signature.index_case(op)?;
+                        index_cases.insert(op);
+                    }
                 }
             }
         }
