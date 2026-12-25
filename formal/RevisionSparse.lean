@@ -22,9 +22,9 @@ private def Overlay.add (s : Overlay) (width : Nat) (prior : Bank) (i : Nat) (ds
 -- Neither operand reads the dense reference index. A retained result
 -- needs no transient slot, even if a new operand triggered arithmetic.
 def generate (p : Plan) (n : Nat) (h : Snapshot) (s : Overlay) (d : Def) : Option Overlay := do
-  if h.isSome ∧ s.index.slot d.x = 65535 ∧ s.index.slot d.y = 65535 then
-    return s
   let prior := packed p h
+  if !prior.slots.isEmpty ∧ s.index.slot d.x = 65535 ∧ s.index.slot d.y = 65535 then
+    return s
   let input := word p n (physical n prior s.index)
   let out ← arithmetic (d.op != .add) (← input d.x) (← input d.y)
   return s.add p.slots.length prior.read d.z out
@@ -46,8 +46,10 @@ theorem Building.generate_eq (batch : Building p n (d::ds) xs) (prior : Session 
   rw [generate]
   split
   · next skip =>
+    rw [prior.has_slots] at skip
     obtain ⟨w,held,_,fresh,_⟩ := batch.reused prior layout gate order slot
-      ((batch.skip_iff slot).mpr skip)
+      ((batch.skip_iff slot).mpr ⟨by simpa [history] using (Bool.and_eq_true_iff.mp skip.1).1,
+        skip.2⟩)
     rw [fresh,Option.map_some,← extend]
     have same : changed (packed p h).read (d.z,⟨"",w.digits⟩) = false := by
       simp [changed,contents,held]
@@ -111,6 +113,23 @@ theorem Session.sparse_eq {source} (prior : Session p (p.width/16) h)
     · simp [eq]
     · rfl
 
+-- A full-record destination is a read too. Test each address against
+-- the staging marker before consulting the decoded digits.
+def Overlay.check (p : Plan) (n : Nat) (h : Snapshot) (s : Overlay) : Bool :=
+  let prior := packed p h
+  let data := physical n prior s.index
+  p.gates.all fun g =>
+    (!prior.slots.isEmpty && g.reads.all (fun i => s.index.slot i == 65535)) ||
+      checkGate (load p n data) g
+
+theorem Session.check_eq (prior : Session p n h) (ok : Prepared p n h xs) :
+    (overlay p h xs).check p n h =
+      recheck p n (history p h) (pending (packed p h).read xs) := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [Overlay.check,overlay,recheck,skips,prior.has_slots,ok.proposed,← proposal.eq_def,
+    List.all_eq_true,Bool.or_eq_true,Bool.and_eq_true,beq_iff_eq,
+    ok.valid.proposal_slot (p := p)]
+
 -- Inspect the staged slots directly. In particular there is no
 -- reconstruction of the compact outputs between staging and commit.
 def submit (p : Plan) (h : Snapshot) (input : Option Overlay) (verify : Verify) : Snapshot :=
@@ -119,7 +138,7 @@ def submit (p : Plan) (h : Snapshot) (input : Option Overlay) (verify : Verify) 
   | some s =>
     let n := p.width/16
     let data := physical n (packed p h) s.index
-    if recheck p n (history p h) s.updates && verify (body p n data) (view p n data)
+    if s.check p n h && verify (body p n data) (view p n data)
     then some (match h with
       | none => s.updates
       | some old => refreshed p.slots.length old s.updates)
@@ -141,9 +160,10 @@ theorem Session.submit_eq (prior : Session p (p.width/16) h)
     submit p h (fromLine (sparse p h) text) verify =
       TapeRevision.step p (p.width/16) h (editsFor p text) verify := by
   rw [prior.sparse_line plan]
-  cases editsFor p text with
+  cases hit : editsFor p text with
   | none => rfl
   | some xs =>
+    simp only [Option.map_some,submit,prior.check_eq (prior.conditions plan hit).1]
     cases h with
     | some => rfl
     | none =>
@@ -151,7 +171,7 @@ theorem Session.submit_eq (prior : Session p (p.width/16) h)
         apply List.filter_eq_self.mpr
         intro e _
         simp [changed,contents,packed,Index.build,Index.read]
-      simp only [Option.map_some,submit,overlay,TapeRevision.step,advance,written,keep]
+      simp only [overlay,TapeRevision.step,advance,written,keep]
 
 -- A prior for the next trial is obtained from the previous success
 -- or rollback. The verifier can be different at each trial.
@@ -168,6 +188,7 @@ theorem Session.repeated (prior : Session p (p.width/16) h)
 #print axioms Building.generate_eq
 #print axioms Building.fold_eq
 #print axioms Session.sparse_eq
+#print axioms Session.check_eq
 #print axioms Session.submit_eq
 #print axioms Session.repeated
 end No.TapeRevision

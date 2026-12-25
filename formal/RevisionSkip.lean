@@ -8,6 +8,40 @@ open Record RecordLimbs AffineTape
 
 variable {p : Plan} {n : Nat} {h : Snapshot} {xs : Edits} {d : Def} {ds : List Def}
 
+-- The 16-bit marker is equivalent to a missing read for every
+-- proposal prefix. No sentinel can alias an actual entry.
+theorem Valid.proposal_slot (ok : Valid p.slots.length xs) (h i) :
+    ((proposal p h xs).read i).isNone = true ↔ (proposal p h xs).slot i = 65535 := by
+  have sub : ((xs.filter (changed (packed p h).read)).map Prod.fst).Sublist
+      (xs.map Prod.fst) := List.filter_sublist.map _
+  rw [Option.isNone_iff_eq_none,numeric,edits]
+  exact (Index.absent_iff ok.fits (fun _ mem => ok.inside _ (sub.subset mem))
+    (ok.unique.sublist sub) i).symm
+
+-- In a published session it is the prior slot array itself that
+-- controls reuse, even for a plan with no private declarations.
+theorem Session.has_slots (prior : Session p n h) :
+    (!(packed p h).slots.isEmpty) = ((history p h).isSome && p.slots.contains none) := by
+  cases h with
+  | none => rfl
+  | some old =>
+    have complete := prior.stored old rfl
+    cases old with
+    | nil =>
+      have blank : none ∉ p.slots := by
+        intro any
+        obtain ⟨i,inside,eq⟩ := List.mem_iff_getElem.mp any
+        exact List.not_mem_nil ((complete.coverage i).mpr
+          ((List.getElem?_eq_getElem inside).trans (congrArg some eq)))
+      simp [history,blank,packed,Index.build]
+    | cons e es =>
+      have someSlot := (complete.coverage e.1).mp List.mem_cons_self
+      have inside := (List.getElem?_eq_some_iff.mp someSlot).choose
+      have privateSlot := List.mem_of_getElem? someSlot
+      simp only [history,packed,Index.build,Index.put,Option.getD_some,Option.map_some]
+      split <;> simp [privateSlot,show p.slots.length ≠ 0 by omega]
+      simpa using ‹¬(Index.build p.slots.length es).slots.isEmpty = true›
+
 -- The destination is still absent. Testing every gate port for an
 -- edit therefore reduces to testing the two input occurrences,
 -- including a square, where they coincide.
@@ -16,15 +50,7 @@ theorem Building.skip_iff (batch : Building p n (d::ds) xs)
     skips p (history p h) (pending (packed p h).read xs) d.gate = true ↔
       h.isSome = true ∧ (proposal p h xs).slot d.x = 65535 ∧
         (proposal p h xs).slot d.y = 65535 := by
-  let updates := changed (packed p h).read
-  have sub : ((xs.filter updates).map Prod.fst).Sublist (xs.map Prod.fst) :=
-    List.filter_sublist.map _
-  have empty (i : Nat) :
-      ((proposal p h xs).read i).isNone = true ↔ (proposal p h xs).slot i = 65535 := by
-    rw [Option.isNone_iff_eq_none,numeric,edits]
-    exact (Index.absent_iff batch.valid.fits
-      (fun _ mem => batch.valid.inside _ (sub.subset mem))
-      (batch.valid.unique.sublist sub) i).symm
+  have empty := batch.valid.proposal_slot (p := p) h
   have missing : xs.lookup d.z = none := by
     apply List.lookup_eq_none_iff.mpr
     rintro ⟨i,w⟩ mem

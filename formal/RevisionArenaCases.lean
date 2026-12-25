@@ -17,7 +17,7 @@ private def observe (p : Plan) (h : Snapshot) (line : String) : Option (Snapshot
   let before := packed p h
   let ids := List.range p.slots.length
   let parsed := fromLine (sparse p h) text
-  let proposalOk := parsed.any fun staged => recheck p n (history p h) staged.updates
+  let proposalOk := parsed.any fun staged => staged.check p n h
   guard (proposalOk = (status != "reject"))
   let next := submit p h parsed (fun _ _ => status == "accept")
   let mut locations := ""
