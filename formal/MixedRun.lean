@@ -36,19 +36,42 @@ private theorem consume {x : Attempt Nat} {next : Nat → Attempt α} {Q}
   | ok n => exact step n
   | error e => cases e <;> first | contradiction | exact .short
 
-private def Answers (d : Checked) (p : Plan) (xs : Row) (v : P) :=
-  Closed v ∧ Compatible p (target p xs) v ∧ (contract d.sig d.family d.bindings).output p xs v
+-- The operational proof needs names for chargeable heads and total
+-- emission on typed objects. It does not require an empty world or a
+-- particular representation for the object arguments of a proof.
+structure Runnable (d : Checked) (sig : Signature) (runner : Fold.Program) : Prop where
+  same : runner.group = d.group
+  covered : ∀ q ∈ d.group.members, d.group.covered q
+  patterns : clauses sig d.family d.bindings d.group
+  profiles : ∀ q ∈ d.group.members, shapes q.toPlan ∧
+    matchesInputs sig (d.family q.family).params q.toPlan
+  named : Named sig runner.names
+  print : ∀ {x ty}, Typed sig x ty → ∃ t, runner.emit x = some t
 
-private def Service (d : Checked) (recur : Recur) :=
+theorem Runnable.coverage {d : Checked} {sig runner q} (ok : Runnable d sig runner)
+    (member : q ∈ d.group.members) : CoverageAt d.group.dispatch q.toPlan :=
+  Group.coverage ok.covered member
+
+theorem Valid.runnable {d : Checked} (ok : Valid d) : Runnable d d.sig (program d) := by
+  refine ⟨rfl,ok.covered,ok.patterns,fun q h => (ok.profiles q h).2,d.named,?_⟩
+  intro x ty typed
+  obtain ⟨t,printed,_⟩ := emit_of_typed typed
+  exact ⟨t,printed⟩
+
+private def Answers (d : Checked) (sig : Signature) (p : Plan) (xs : Row) (v : P) :=
+  Closed v ∧ Compatible p (target p xs) v ∧ (contract sig d.family d.bindings).output p xs v
+
+private def Service (d : Checked) (sig : Signature) (recur : Recur) :=
   ∀ f (q : OrderedPlan), d.group.members.find? (·.family == f) = some q →
-    ∀ xs, arguments d.sig (d.family q.family).params xs → ∀ n,
-      Allowed (fun w => Answers d q.toPlan xs w.value) (recur f xs n)
+    ∀ xs, arguments sig (d.family q.family).params xs → ∀ n,
+      Allowed (fun w => Answers d sig q.toPlan xs w.value) (recur f xs n)
 
 -- A parameter may precede the premise that supplies it. The final
 -- environment must justify every print on the way back out of fill.
-private def Finished (d : Checked) (q : OrderedPlan) (xs : Row) (r : Clause) (a : Frame) :=
-  Answers d q.toPlan xs (act a.sub r.result) ∧
-    ∀ i ∈ r.params, ∃ ty, Typed d.sig (a.sub i) ty
+private def Finished (d : Checked) (sig : Signature) (q : OrderedPlan) (xs : Row)
+    (r : Clause) (a : Frame) :=
+  Answers d sig q.toPlan xs (act a.sub r.result) ∧
+    ∀ i ∈ r.params, ∃ ty, Typed sig (a.sub i) ty
 
 -- The unfinished portion of Clause.calls keeps its original positions.
 private def pending (slots : List Slot) (i : Nat) :=
@@ -62,21 +85,22 @@ private theorem pending_zero (r : Clause) : pending r.slots 0 = r.calls := by
   funext ⟨slot,i⟩
   cases slot <;> rfl
 
-variable {d : Checked} {q : OrderedPlan} {r : Clause} {xs : Row}
+variable {d : Checked} {sig : Signature} {runner : Fold.Program}
+variable {q : OrderedPlan} {r : Clause} {xs : Row}
 
 private theorem fill_allowed {recur slots i s t ks n}
-    (valid : Valid d) (member : q ∈ d.group.members) (clause : r ∈ q.clauses)
-    (entry : arguments d.sig (d.family q.family).params xs)
-    (service : Service d recur)
+    (valid : Runnable d sig runner) (member : q ∈ d.group.members) (clause : r ∈ q.clauses)
+    (entry : arguments sig (d.family q.family).params xs)
+    (service : Service d sig recur)
     (positions : ∀ (j : Nat) b, slots[j]? = some b → r.slots[i+j]? = some b)
     (checks : callsBy d.group.dispatch (fun _ _ _ => true) r ks (pending slots i) = true)
     (root : request s r.inputs = xs)
     (seen : ∀ j ∈ learn r.inputs, j ∈ ks)
-    (facts : Established (contract d.sig d.family d.bindings) r s ks)
+    (facts : Established (contract sig d.family d.bindings) r s ks)
     (tracked : Tracks s t ks)
     (trace : Resumes d.group.dispatch q.toPlan r xs ks (pending slots i) s) :
-    Allowed (Finished d q xs r) (Fold.fill (program d) recur slots i t n) := by
-  obtain ⟨_,shape,profile⟩ := valid.profiles q member
+    Allowed (Finished d sig q xs r) (Fold.fill runner recur slots i t n) := by
+  obtain ⟨shape,profile⟩ := valid.profiles q member
   have law := reentry valid.patterns member shape profile
   induction slots generalizing i s t ks n with
   | nil =>
@@ -108,10 +132,10 @@ private theorem fill_allowed {recur slots i s t ks n}
       refine Allowed.bind (ih tail checks root seen facts tracked trace) ?_
       intro a finish
       obtain ⟨ty,typed⟩ := finish.2 i param
-      obtain ⟨term,printed,_⟩ := emit_of_typed typed
-      apply consume (typed.charge_allowed _ _)
+      obtain ⟨term,printed⟩ := valid.print typed
+      apply consume (valid.named.charge_allowed typed _ _)
       intro left
-      simp only [program,printed,Fold.require,bind_pure_comp]
+      simp only [printed,Fold.require,bind_pure_comp]
       exact .ok finish
     | premise f ys y =>
       let c : Call := ⟨i,f,ys,y⟩
@@ -129,7 +153,7 @@ private theorem fill_allowed {recur slots i s t ks n}
         ⟨w.value,answer.1,answer.2.1⟩
       obtain ⟨u,fixed,returned,rest⟩ := resume actual
       obtain ⟨args,fit,matched,tracked'⟩ := tracked.advance fixed returned answer.1
-        (valid.return_bound member clause call)
+        (return_bound (valid.coverage member) member clause call)
       have prior : Agree s u (learn r.inputs) := fun j hj => fixed j (seen j hj)
       have next := facts.advance law clause call found visible fixed returned answer.2.2
       change callsBy _ _ _ _ (c :: pending slots (i+1)) = true at checks
@@ -143,17 +167,18 @@ private theorem fill_allowed {recur slots i s t ks n}
         (fun j hj => List.mem_append_left _ (seen j hj)) next tracked' rest) ?_
       exact fun _ done => .ok done
 
-private theorem serves (valid : Valid d) (depth slots : Nat) :
-    Service d (Fold.derive (program d) depth slots) := by
+private theorem serves (valid : Runnable d sig runner) (depth slots : Nat) :
+    Service d sig (Fold.derive runner depth slots) := by
   induction depth generalizing slots with
   | zero => intro f q found xs inputs n; exact .short
   | succ depth ih =>
     intro f q found xs inputs n
     have member := List.mem_of_find?_eq_some found
-    obtain ⟨r,args,selected,_,owner,root,tracked,trace⟩ := valid.first member inputs
-    obtain ⟨_,shape,profile⟩ := valid.profiles q member
+    obtain ⟨shape,profile⟩ := valid.profiles q member
+    obtain ⟨r,args,selected,_,owner,root,tracked,trace⟩ :=
+      first_match member (valid.coverage member) shape profile inputs
     have law := reentry valid.patterns member shape profile
-    have facts : Established (contract d.sig d.family d.bindings) r
+    have facts : Established (contract sig d.family d.bindings) r
         (assignment args) (learn r.inputs) := by
       intro t eq
       apply law.enter owner
@@ -161,43 +186,58 @@ private theorem serves (valid : Valid d) (depth slots : Nat) :
       exact inputs
     have checks := coversBy.calls (valid.coverage member).pass owner
     rw [← pending_zero] at checks trace
-    simp only [Fold.derive,program,found,Fold.require,bind_done,selected]
-    refine consume (pay_allowed inputs _) fun paid => ?_
+    simp only [Fold.derive,valid.same,found,Fold.require,bind_done,selected]
+    refine consume (valid.named.pay_allowed inputs _) fun paid => ?_
     refine consume Fold.spend_valid fun left => ?_
     refine consume Fold.spend_valid fun next => ?_
     refine Allowed.bind (fill_allowed (i:=0) (slots:=r.slots) valid member owner inputs
       (ih next) (by simp) checks root (fun _ h => h) facts tracked trace) ?_
     intro frame finish
-    have typed : Typed d.sig (act frame.sub r.result)
+    have typed : Typed sig (act frame.sub r.result)
         (act (assignment xs) (d.family q.family).result) := finish.1.2.2
-    exact consume (typed.charge_allowed (d:=d) _ _) fun _ => .ok finish.1
+    exact consume (valid.named.charge_allowed typed _ _) fun _ => .ok finish.1
 
 -- Field arity, declaration order and output inversion rule out every
 -- non-budget failure, independently of the numeric limits supplied.
-theorem derive_allowed (valid : Valid d) {f}
+theorem Runnable.derive_allowed (valid : Runnable d sig runner) {f}
     (found : d.group.members.find? (·.family == f) = some q)
-    (inputs : arguments d.sig (d.family f).params xs) (depth slots n : Nat) :
-    Allowed (fun w => Typed d.sig w.value (act (assignment xs) (d.family f).result))
-      (Fold.derive (program d) depth slots f xs n) := by
+    (inputs : arguments sig (d.family f).params xs) (depth slots n : Nat) :
+    Allowed (fun w => Typed sig w.value (act (assignment xs) (d.family f).result))
+      (Fold.derive runner depth slots f xs n) := by
   have name : q.family = f := by simpa using List.find?_some found
-  have validInputs : arguments d.sig (d.family q.family).params xs := by rwa [name]
+  have validInputs : arguments sig (d.family q.family).params xs := by rwa [name]
   have step := serves valid depth slots _ _ found _ validInputs n
   apply step.weaken
   intro w done
   rw [←name]
   exact done.2.2
 
-theorem run_allowed (valid : Valid d)
-    (inputs : arguments d.sig (d.family d.group.root).params xs) :
-    Allowed (fun w => Typed d.sig w.value (act (assignment xs) (d.family d.group.root).result))
-      (Fold.run (program d) xs) := by
+theorem Runnable.run_allowed (valid : Runnable d sig runner)
+    (inputs : arguments sig (d.family d.group.root).params xs) :
+    Allowed (fun w => Typed sig w.value (act (assignment xs) (d.family d.group.root).result))
+      (Fold.run runner xs) := by
   obtain ⟨q,member,root⟩ := d.group.selected
   cases found : d.group.members.find? (·.family == d.group.root) with
   | none => exact (List.find?_eq_none.mp found _ member (beq_iff_eq.mpr root)).elim
   | some m =>
-    unfold Fold.run
-    exact consume Fold.spend_valid fun n => derive_allowed valid found inputs 256 2048 n
+    rw [Fold.run,valid.same]
+    exact consume Fold.spend_valid fun n => valid.derive_allowed found inputs 256 2048 n
 
+theorem derive_allowed (valid : Valid d) {f}
+    (found : d.group.members.find? (·.family == f) = some q)
+    (inputs : arguments d.sig (d.family f).params xs) (depth slots n : Nat) :
+    Allowed (fun w => Typed d.sig w.value (act (assignment xs) (d.family f).result))
+      (Fold.derive (program d) depth slots f xs n) :=
+  valid.runnable.derive_allowed found inputs depth slots n
+
+theorem run_allowed (valid : Valid d)
+    (inputs : arguments d.sig (d.family d.group.root).params xs) :
+    Allowed (fun w => Typed d.sig w.value (act (assignment xs) (d.family d.group.root).result))
+      (Fold.run (program d) xs) :=
+  valid.runnable.run_allowed inputs
+
+#print axioms Runnable.derive_allowed
+#print axioms Runnable.run_allowed
 #print axioms derive_allowed
 #print axioms run_allowed
 end No.Coverage.Schedule.Data

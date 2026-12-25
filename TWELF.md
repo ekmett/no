@@ -990,6 +990,21 @@ the answer unchanged. The ordinary open check succeeds. The ordered
 check requires the first rule at both children, even after swapping the
 declarations. This extra comparison is confined to the full law tests.
 
+[Ambient.outcome](formal/AmbientBudget.lean) distinguishes the
+two possible outcomes for the same checked inputs. Either the bounded
+run returns a typed ordered proof and answer with the original live
+residuals, or it reports the resource, amount left and greater cost
+that blocked a step. [MixedRun.lean](formal/MixedRun.lean) proves this
+operational bound once for signatures that name and emit every typed
+object. The original closed program and the extension by local slots
+both meet that requirement.
+
+For example, start with `leaf a` for a linear coin `a` and append
+`leaf bill` on the right with `node` eighty times. The bounded run
+exhausts its expansion allowance. The LF checker can still verify a
+supplied mirror proof. Expanding a proof during execution and checking
+an LF graph have separate costs and limits.
+
 ### Indexed answers as inputs
 
 In [lamp echo](examples/lamp-echo.no), `echoStep` calls `pulse x p y`

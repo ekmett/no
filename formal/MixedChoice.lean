@@ -35,11 +35,16 @@ private theorem returned {d r needed test ks cs}
 
 variable {d : Checked} {q : OrderedPlan}
 
-theorem Valid.return_bound (ok : Valid d) {r : Clause} {c : Call}
+theorem return_bound (ok : CoverageAt d.group.dispatch q.toPlan) {r : Clause} {c : Call}
     (member : q ∈ d.group.members) (clause : r ∈ q.clauses) (call : c ∈ r.calls) :
     ∀ i ∈ vars c.result, i < 4096 := by
-  have checked := coversBy.calls (ok.coverage member).pass clause
+  have checked := coversBy.calls ok.pass clause
   exact fun i hit => bounded (d.roles _ member _ clause) i (returned checked c call i hit)
+
+theorem Valid.return_bound (ok : Valid d) {r : Clause} {c : Call}
+    (member : q ∈ d.group.members) (clause : r ∈ q.clauses) (call : c ∈ r.calls) :
+    ∀ i ∈ vars c.result, i < 4096 :=
+  Data.return_bound (ok.coverage member) member clause call
 
 theorem head_bound (member : q ∈ d.group.members) (ok : CoverageAt d.group.dispatch q.toPlan) :
     ∀ r ∈ q.clauses, ∀ i ∈ learn r.inputs, i < 4096 := by
@@ -53,6 +58,22 @@ theorem Valid.head_bound (ok : Valid d) (member : q ∈ d.group.members) :
     ∀ r ∈ q.clauses, ∀ i ∈ learn r.inputs, i < 4096 :=
   Data.head_bound member (ok.coverage member)
 
+theorem first_match {sig xs} (member : q ∈ d.group.members)
+    (cov : CoverageAt d.group.dispatch q.toPlan) (shape : shapes q.toPlan)
+    (profile : matchesInputs sig (d.family q.family).params q.toPlan)
+    (inputs : arguments sig (d.family q.family).params xs) :
+    ∃ r args, Fold.select xs q.clauses = some (r,args) ∧ Fold.First xs q.clauses r ∧
+      r ∈ q.clauses ∧ request (assignment args) r.inputs = xs ∧
+      Fold.Tracks (assignment args) (assignment args) (learn r.inputs) ∧
+      Resumes d.group.dispatch q.toPlan r xs (learn r.inputs) r.calls (assignment args) := by
+  have canonical := input profile shape inputs
+  obtain ⟨_,member',_,matching,_⟩ := localResume cov shape canonical
+  obtain ⟨r,args,selected,first,owner,head,trace⟩ :=
+    Fold.first_match canonical.2.1 (head_bound member cov) ⟨_,member',_,matching⟩
+  refine ⟨r,args,selected,first,owner,head,trace,?_⟩
+  rw [← head]
+  exact selectedResume cov owner (by rw [head]; exact canonical.2.1)
+
 theorem Valid.first (ok : Valid d) {xs : Row} (member : q ∈ d.group.members)
     (inputs : arguments d.sig (d.family q.family).params xs) :
     ∃ r args, Fold.select xs q.clauses = some (r,args) ∧ Fold.First xs q.clauses r ∧
@@ -60,14 +81,7 @@ theorem Valid.first (ok : Valid d) {xs : Row} (member : q ∈ d.group.members)
       Fold.Tracks (assignment args) (assignment args) (learn r.inputs) ∧
       Resumes d.group.dispatch q.toPlan r xs (learn r.inputs) r.calls (assignment args) := by
   obtain ⟨_,shape,profile⟩ := ok.profiles q member
-  have canonical := input profile shape inputs
-  have cov := ok.coverage member
-  obtain ⟨_,member',_,matching,_⟩ := localResume cov shape canonical
-  obtain ⟨r,args,selected,first,owner,head,trace⟩ :=
-    Fold.first_match canonical.2.1 (ok.head_bound member) ⟨_,member',_,matching⟩
-  refine ⟨r,args,selected,first,owner,head,trace,?_⟩
-  rw [← head]
-  exact selectedResume cov owner (by rw [head]; exact canonical.2.1)
+  exact first_match member (ok.coverage member) shape profile inputs
 
 #print axioms Valid.head_bound
 #print axioms Valid.first

@@ -1,5 +1,6 @@
 import ScheduleDescent
 import OrderedContinuation
+import AmbientBudget
 
 /- The differential checks run first against the whole frozen source.
    Rust compiles the requested certificates against the actual queries.
@@ -44,6 +45,34 @@ private def words (d : Data.Checked) :=
 open No.Coverage.Schedule.Data.Live (admits typed)
 open No.Coverage.Schedule.Data.Live.Ambient
 
+-- A leaf returns without a recursive call. Measure its exact bill,
+-- then remove one unit from each resource. A deep live tree can run
+-- out of expansion or height despite passing the input checks.
+private def limits (d : Data.Checked) (p : OrderedPlan) : Bool := Id.run do
+  let sym := Ground.symbol d.names
+  let ctx : Data.Live.Context := [(.one,sym "coin")]
+  let leaf := P.app (sym "leaf") (.var 0)
+  let bill := P.app (sym "leaf") (sym "bill")
+  let node := fun x y => P.app (.app (sym "node") x) y
+  let closed := act (close d) leaf
+  let run := fun depth slots => Fold.derive (program d ctx) depth slots p.family [closed]
+  let short := fun (call : Fold.Attempt Fold.Witness) (r : Fold.Resource) =>
+    match call with
+    | .error (.exhausted e) => decide (e.resource = r ∧ e.left < e.cost)
+    | _ => false
+  unless admits d ctx p && typed d ctx p.family leaf leaf do return false
+  let .ok w := run 1 1 4096 | return false
+  let paid := 4096 - w.left
+  let .ok exact := run 1 1 paid | return false
+  unless exact.left == 0 && exact.value == closed &&
+      short (run 0 1 paid) .calls && short (run 1 0 paid) .slots &&
+      short (run 1 1 (paid-1)) .expansion do return false
+  let blocked := fun depth resource =>
+    let (x,y) := (List.range depth).foldl (fun (a,b) _ => (node a bill,node bill b)) (leaf,leaf)
+    typed d ctx p.family x y && Data.Live.execute d ctx [true] x == some [] &&
+      short (attempt d ctx x) resource
+  return blocked 80 .expansion && blocked 140 .height
+
 private def worldCases (tag : String) (d : Data.Checked) (p : OrderedPlan) : Bool := Id.run do
   unless d.group.ordered && Data.Live.balancedGroup d do return false
   let sym := Ground.symbol d.names
@@ -70,7 +99,7 @@ private def worldCases (tag : String) (d : Data.Checked) (p : OrderedPlan) : Boo
   -- Two equal sorts, distinct slots, and two answers to the same input.
   let outputs := p.clauses.filterMap fun r =>
     (No.Coverage.fit [first] r.inputs).map fun xs => act (assignment xs) r.result
-  return uniform d && admits d ctx p && covers d ctx &&
+  return uniform d && admits d ctx p && covers d ctx && limits d p &&
     decide (first ∈ outputs ∧ other ∈ outputs ∧ close d 1 ≠ close d 3 ∧ reopen d closed = value) &&
     Data.has (extend d ctx) (fun _ => none) closed (sym "tree") &&
     !Data.has d.sig (Data.Live.env ctx) closed (sym "tree")

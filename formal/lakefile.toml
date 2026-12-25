@@ -59,6 +59,7 @@ roots = [
   "AmbientCoverage",
   "AmbientWorld",
   "AmbientOrder",
+  "AmbientBudget",
   "OrderedContinuation",
   "HoasUsage",
   "HoasBudget",
