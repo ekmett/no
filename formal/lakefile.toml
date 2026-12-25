@@ -301,6 +301,7 @@ roots = [
   "ComputedSupport",
   "AnswerOrder",
   "RankedRuns",
+  "RunDifference",
   "AffineCover",
   "AnswerShuffle",
   "AnswerProbe",

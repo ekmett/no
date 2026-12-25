@@ -1982,6 +1982,16 @@ combine those overlapping intervals into eight anchor values. A third
 clause giving `y = x − 1` on `0 ≤ x ≤ 2` contributes three more ranks.
 An additional proof of `(0,1)` contributes no new rank.
 
+[RunDifference.lean](RunDifference.lean) subtracts one union of integer
+intervals from another. Both input lists are normalized once. Each
+step consumes a run or a blocker and may emit the surviving part of
+a split run. Repeated exclusions count once. `difference_select` proves
+that selecting a surviving rank agrees with filtering the sorted union,
+without enumerating integers in either interval. Independent fields
+and [single affine classes](#one-affine-class-in-source-order) use this
+same operation with singleton blockers. A tail-recursive sum computes
+the width even when many holes leave a long list of surviving runs.
+
 [AffineCover.lean](AffineCover.lean) orders offset vectors lexicographically
 and the signed anchors within each vector in increasing order. Splitting
 a compressed interval at gap boundaries preserves every original value.
@@ -2680,6 +2690,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AnswerShuffle.advance_add, permuted_keys and application_first](AnswerProbe.lean) | Private membership resumes at the same key. A checked hit fixes the first key for every valid continuation of the chosen slots. | [First-answer comparison](../PERFORMANCE.md#probing-the-first-answer) |
 | [No.DrawCursor.next_add, accounted, retry and outcome](DrawCursor.lean) | Global row fuel composes across pauses. A checker error keeps the exact pending cursor and a retry consumes no new slot choice. | [Rust cursor](../src/solver/ambient.rs) and [trace comparison](CursorCases.lean) |
 | [No.DrawCursor.advance_future](DrawSemantics.lean) and [No.AffineCover.Sampler.checked, first_draw and recovered](AffineCursor.lean) | The affine cursor preserves each remaining displayed answer and recovers the exact source row at a hit. | [Overlapping alternatives](#ranking-one-correlated-group) and [signed openings](ProbeOpening.lean) |
+| [No.RankedRuns.difference_mem, difference_normal and difference_select](RunDifference.lean) | Subtracting normalized interval streams preserves every surviving numerical rank. | [Independent fields](Rectangle.lean) and [correlated fields](AffineLine.lean) |
 | [No.AffineCover.Numeric.select_eq and rank_iff](NumericLanes.lean) and [Sampler.computed_order and dense_iff](NumericCursor.lean) | Interleaved affine lanes support numeric rank and selection. Reordering preserves the recovered private row. | [Numeric order](#numeric-order-across-affine-lanes) |
 | [No.SpanCheck.check_iff](SpanCheck.lean), [No.SpanRows.validates_ok](SpanRows.lean) and [No.AffineCover.Dense.issued and source_at](DenseLanes.lean) | A verified formula supplies an original private assignment at every certified answer rank, including the interior of each run. | [Coverage and lookup](#certifying-a-completion-at-every-rank) |
 | [No.SignEnvelope.envelope, checks_iff and first_rank](SignEnvelope.lean) | Testing the sign breakpoints suffices for an eligible monotone checker, including the public key read. | [Replay at sign changes](#replay-at-sign-changes) |

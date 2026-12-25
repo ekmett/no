@@ -25,7 +25,17 @@ def merge (xs : List Span) : List Span :=
   | [] => []
   | s :: ss => scan s [] ss
 
-def size (runs : List Span) := (runs.map Span.width).sum
+-- Fold in traversal order. Sparse exclusions can leave many more
+-- surviving runs than the interpreter can visit by right recursion.
+def size (runs : List Span) := runs.foldl (fun n span => n + span.width) 0
+
+private theorem size_sum (runs : List Span) : size runs = (runs.map Span.width).sum := by
+  have aux (k : Nat) :
+      runs.foldl (fun n span => n + span.width) k = k + (runs.map Span.width).sum := by
+    induction runs generalizing k with
+    | nil => rfl
+    | cons s rs ih => simp [ih,Nat.add_assoc]
+  simpa [size] using aux 0
 
 def select : List Span → Nat → Option Int
   | [], _ => none
@@ -47,7 +57,7 @@ def Span.values (s : Span) := (List.range s.width).map fun (i : Nat) => s.low + 
 def values (runs : List Span) := runs.flatMap Span.values
 
 theorem length (runs : List Span) : (values runs).length = size runs := by
-  simp [values,size,List.length_flatMap,Span.values]
+  simp [values,size_sum,List.length_flatMap,Span.values]
 
 theorem select_eq (runs : List Span) (i : Nat) : select runs i = (values runs)[i]? := by
   induction runs generalizing i with

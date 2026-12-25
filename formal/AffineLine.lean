@@ -81,24 +81,17 @@ structure Line where
 
 private def surviving (g : AnswerSupport.Group) (q : Query) (r : Row) :=
   let spans := AffineCover.spans g.gaps ⟨g.low,g.high⟩
-  merge (spans.flatMap (Rectangle.remaining (exclusions q r)))
+  exclude spans (exclusions q r)
 
 private theorem retained {g : AnswerSupport.Group} {q r x}
     (hit : ∃ s ∈ AffineCover.spans g.gaps ⟨g.low,g.high⟩, s.has x)
     (valid : Statement q (SpanRows.values r x)) :
     x ∈ RankedRuns.values (surviving g q r) := by
-  obtain ⟨s,member,inside⟩ := hit
-  have keep := (Rectangle.remaining_mem (exclusions q r) s x).mpr ⟨inside,exclusions_ok valid⟩
-  obtain ⟨t,fragment,live⟩ := (mem_values ..).mp keep
-  exact (RankedRuns.mem ..).mpr ⟨t,List.mem_flatMap.mpr ⟨s,member,fragment⟩,live⟩
+  exact (exclude_mem ..).mpr ⟨hit,exclusions_ok valid⟩
 
 private theorem cleared (g : AnswerSupport.Group) (q : Query) (r : Row) :
-    ∀ x ∈ RankedRuns.values (surviving g q r), x ∉ exclusions q r := by
-  intro x mem
-  obtain ⟨t,fragment,live⟩ := (RankedRuns.mem ..).mp mem
-  obtain ⟨s,_,part⟩ := List.mem_flatMap.mp fragment
-  exact ((Rectangle.remaining_mem (exclusions q r) s x).mp
-    ((mem_values ..).mpr ⟨t,part,live⟩)).2
+    ∀ x ∈ RankedRuns.values (surviving g q r), x ∉ exclusions q r :=
+  fun _ mem => ((exclude_mem ..).mp mem).2
 
 def compile (a : Alternative) : Option Line := do
   let args := a.query.args.toList
@@ -129,9 +122,9 @@ theorem compiled {a p} (ok : compile a = some p) : Exact a p := by
   simp only [Option.bind_eq_some_iff,Option.some.injEq] at ok
   obtain ⟨rev,way,_,pass,rfl⟩ := ok
   simp [guard] at pass
-  have normalized : Normal (surviving g a.query fs.toArray) := normal _
+  have normalized : Normal (surviving g a.query fs.toArray) := exclude_normal ..
   rw [AffineEndpoints.reduced_eq normalized] at pass
-  refine ⟨normal _,by simpa using affine restoredFields,?_,?_⟩
+  refine ⟨normalized,by simpa using affine restoredFields,?_,?_⟩
   · simpa using way
   intro vs
   constructor
@@ -149,7 +142,7 @@ theorem compiled {a p} (ok : compile a = some p) : Exact a p := by
       simpa [SpanRows.values] using plain.symm
     exact ⟨x,retained found (by rw [same]; exact stmt),same⟩
   · rintro ⟨x,known,rfl⟩
-    exact AffineEndpoints.validate_ok (normal _) pass x known
+    exact AffineEndpoints.validate_ok normalized pass x known
 
 private theorem compare {ps : List Poly} {rev x y}
     (linear : ∀ f ∈ ps, f.y = 0) (order : direction ps = some rev)

@@ -1,4 +1,4 @@
-import RankedRuns
+import RunDifference
 import AffineView
 import AnswerSupport
 
@@ -237,40 +237,10 @@ private theorem rules_ok {cs : List Atom} {ds} (h : cs.mapM rule = some ds)
     simp only [List.mem_cons,Prod.mk.injEq]
     grind
 
--- Removing an isolated value splits only the run containing it.
--- Normalization drops empty fragments and ignores repeated exclusions.
-private def cut (x : Int) (s : Span) : List Span :=
-  [⟨s.low,min (x-1) s.high⟩,⟨max (x+1) s.low,s.high⟩]
-
-def remaining (holes : List Int) (span : Span) : Axis :=
-  holes.foldr (fun x runs => RankedRuns.merge (runs.flatMap (cut x))) (RankedRuns.merge [span])
-
-private theorem remaining_ok (holes span) : RankedRuns.Normal (remaining holes span) := by
-  cases holes <;> apply RankedRuns.normal
-
-theorem remaining_mem (holes span x) :
-    x ∈ RankedRuns.values (remaining holes span) ↔ span.has x ∧ x ∉ holes := by
-  induction holes with
-  | nil => simp [remaining,RankedRuns.mem]
-  | cons n holes ih =>
-    change x ∈ RankedRuns.values (RankedRuns.merge ((remaining holes span).flatMap (cut n))) ↔ _
-    rw [RankedRuns.mem, List.mem_cons]
-    rw [RankedRuns.mem_values] at ih
-    simp only [List.mem_flatMap,cut,List.mem_cons,List.not_mem_nil,or_false]
-    unfold Span.has at *
-    constructor
-    · rintro ⟨t,⟨s,mem,rfl|rfl⟩,hs⟩ <;> dsimp at hs <;>
-        exact ⟨(ih.mp ⟨s,mem,by omega⟩).1,by have := (ih.mp ⟨s,mem,by omega⟩).2; grind⟩
-    · rintro ⟨inside,out⟩
-      obtain ⟨s,mem,low,high⟩ := ih.mpr ⟨inside,fun m => out (.inr m)⟩
-      by_cases h : x < n
-      · exact ⟨_,⟨s,mem,.inl rfl⟩,by dsimp; omega⟩
-      · exact ⟨_,⟨s,mem,.inr rfl⟩,by dsimp; omega⟩
-
 private def collect (ds : List Domain) : Option Axis := do
   let l ← (ds.filterMap Domain.low).max?
   let h ← (ds.filterMap Domain.high).min?
-  return remaining (ds.flatMap Domain.excluded) ⟨l,h⟩
+  return RankedRuns.exclude [⟨l,h⟩] (ds.flatMap Domain.excluded)
 
 private theorem collect_ok {ds runs} (h : collect ds = some runs) :
     RankedRuns.Normal runs ∧
@@ -279,9 +249,8 @@ private theorem collect_ok {ds runs} (h : collect ds = some runs) :
   obtain ⟨lo,a,hi,b,rfl⟩ := h
   haveI : Std.LawfulOrderSup Int := ⟨by intros; omega⟩
   haveI : Std.LawfulOrderInf Int := ⟨by intros; omega⟩
-  refine ⟨remaining_ok ..,fun x => ?_⟩
-  rw [remaining_mem,Span.has]
-  dsimp
+  refine ⟨RankedRuns.exclude_normal ..,fun x => ?_⟩
+  simp only [RankedRuns.exclude_mem,List.mem_singleton,exists_eq_left,Span.has]
   rw [List.max?_le_iff a,List.le_min?_iff b]
   simp only [List.mem_filterMap,List.mem_flatMap,Domain.allows,Option.mem_def]
   grind
