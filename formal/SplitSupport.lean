@@ -82,16 +82,30 @@ private theorem fee_eq (q : Query) (i : Nat) (z : Int) :
   simp only [fee,pin,setup,Array.foldl_push]
   rfl
 
+-- Refusal carries the unused allowance, never a candidate prefix.
+-- The enclosing product can spend that remainder proving a different
+-- component empty. The public census still returns no partial list.
+abbrev Attempt := Except Nat Batch
+
+private theorem bound_ok {a : Attempt} {f : Batch → Attempt} {b}
+    (h : (a >>= f) = .ok b) : ∃ v, a = .ok v ∧ f v = .ok b := by
+  cases a with
+  | error => contradiction
+  | ok v => exact ⟨v,rfl,h⟩
+
+private theorem yielded {r : Attempt} {b} (h : r.toOption = some b) : r = .ok b := by
+  cases r <;> simp_all [Except.toOption]
+
 -- The recursive callback can inspect a child only after its setup
 -- has been paid. Even if the child has no rows its allowance is smaller.
-private abbrev Next (cap : Nat) := Nat → Query → (n : Nat) → n < cap → Option Batch
+private abbrev Next (cap : Nat) := Nat → Query → (n : Nat) → n < cap → Attempt
 
 private def branch {cap} (next : Next cap) (q : Query) (i : Nat) (z : Int) (tail : Batch) :
-    Option Batch := do
+    Attempt := do
   if paid : fee q ≤ tail.remaining ∧ tail.remaining ≤ cap then
     let child ← next (sourceIndex q i) (pin q i z) (tail.remaining - fee q) (by unfold fee at *; omega)
     return ⟨child.remaining, under i z child.rows ++ tail.rows⟩
-  else failure
+  else .error tail.remaining
 
 def eligibleBoundaries (q : Query) (seen : List Nat) (fuel : Nat) (bs : List Boundary) :=
   let perChoice := fee q + q.args.size
@@ -107,27 +121,29 @@ theorem choose_fresh {q seen fuel bs b}
   exact ⟨mem,width,(of_decide_eq_true valid).1⟩
 
 private def splitRows {cap} (next : Next cap) (q : Query) (seen : List Nat) (base : Nat)
-    (options : List Boundary) : Option Batch := do
-  guard (base ≤ cap)
-  let b ← choose q (eligibleBoundaries q seen (cap-base) options)
-  b.choices.foldrM (branch next q b.slot) ⟨cap-base,[]⟩
+    (options : List Boundary) : Attempt := do
+  if base ≤ cap then
+    match choose q (eligibleBoundaries q seen (cap-base) options) with
+    | none => .error (cap-base)
+    | some b => b.choices.foldrM (branch next q b.slot) ⟨cap-base,[]⟩
+  else .error cap
 
 -- Each child receives the remainder from its preceding sibling.
 -- A child only starts after its parent has paid setup.
-private def search (q : Query) (mask : List Bool) (cap : Nat) (seen : List Nat) : Option Batch :=
+private def search (q : Query) (mask : List Bool) (cap : Nat) (seen : List Nat) : Attempt :=
   match grid q mask cap with
-  | .ready spent rows => some ⟨cap-spent,rows⟩
+  | .ready spent rows => .ok ⟨cap-spent,rows⟩
   | .wide options =>
     splitRows (cap:=cap) (fun i c n _ => search c mask n (i::seen)) q seen 0 options
 termination_by cap
 
 private def Sound {cap} (next : Next cap) (mask : List Bool) :=
-  ∀ i q n h b, next i q n h = some b → ValidBatch q mask n b
+  ∀ i q n h b, next i q n h = .ok b → ValidBatch q mask n b
 
 private theorem sweep {q mask i zs fuel batch cap} {next : Next cap}
     (children : Sound next mask) (keep : mask[i]? = some true)
     (unique : List.Nodup zs)
-    (hit : zs.foldrM (branch next q i) (Batch.mk fuel []) = some batch) :
+    (hit : zs.foldrM (branch next q i) (Batch.mk fuel []) = .ok batch) :
     (batch.rows.map (select mask)).Nodup ∧
     batch.remaining + fee q * zs.length + q.args.size * batch.rows.length ≤ fuel ∧
     (∀ row ∈ batch.rows, atSlot i row ∈ zs) ∧
@@ -139,13 +155,13 @@ private theorem sweep {q mask i zs fuel batch cap} {next : Next cap}
     simp
   | cons z zs ih =>
     rw [List.foldrM_cons] at hit
-    obtain ⟨tail,prev,step⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨tail,prev,step⟩ := bound_ok hit
     obtain ⟨fresh,nd⟩ := List.nodup_cons.mp unique
     obtain ⟨distinct,budget,part,cover⟩ := ih nd prev
     unfold branch at step
     split at step <;> try contradiction
     next paid =>
-      obtain ⟨child,solved,joined⟩ := Option.bind_eq_some_iff.mp step
+      obtain ⟨child,solved,joined⟩ := bound_ok step
       cases joined
       obtain ⟨inside,cost,all⟩ := children _ _ _ _ child solved
       refine ⟨?_,?_,?_,?_⟩
@@ -179,12 +195,16 @@ private theorem sweep {q mask i zs fuel batch cap} {next : Next cap}
 
 private theorem split_valid {q mask cap base bs result observed seen} {next : Next cap}
     (children : Sound next mask) (pending : grid q mask observed = .wide bs)
-    (ok : splitRows next q seen base bs = some result) :
+    (ok : splitRows next q seen base bs = .ok result) :
     ValidBatch q mask cap result ∧
     ∃ b ∈ bs, 1 ≤ b.width ∧ ∀ z,
       base + setup (pin q b.slot z) * b.width + q.args.size * result.rows.length ≤ cap := by
-  simp [splitRows,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨fits,b,pick,done⟩ := ok
+  unfold splitRows at ok
+  split at ok <;> try contradiction
+  rename_i fits
+  split at ok <;> try contradiction
+  rename_i b pick
+  have done := ok
   obtain ⟨mem,width,_⟩ := choose_fresh pick
   obtain ⟨keep,unique,seen⟩ := grid_wide pending mem
   obtain ⟨distinct,bound,_,cover⟩ := sweep children keep unique done
@@ -196,7 +216,7 @@ private theorem split_valid {q mask cap base bs result observed seen} {next : Ne
     simp only [Boundary.choices,List.length_map,List.length_range] at bound
     omega
 
-private theorem search_ok {q mask cap seen result} (ok : search q mask cap seen = some result) :
+private theorem search_ok {q mask cap seen result} (ok : search q mask cap seen = .ok result) :
     ValidBatch q mask cap result := by
   induction cap using Nat.strongRecOn generalizing q seen result with
   | ind cap ih =>
@@ -211,15 +231,77 @@ private theorem search_ok {q mask cap seen result} (ok : search q mask cap seen 
     · next options pending =>
       exact (split_valid (fun _ _ _ lt _ hit => ih _ lt hit) pending ok).1
 
--- A component caller pays setup before entering even a direct box.
-def solve (q : Query) (mask : List Bool) (cap : Nat) : Option Batch := do
+-- No failed branch can restore a spent unit. In particular, after the
+-- first unresolved child the complete sibling prefix has already paid.
+private def left : Attempt → Nat
+  | .ok b => b.remaining
+  | .error rest => rest
+
+private theorem balance {cap} {next : Next cap} (child : ∀ i q n h, left (next i q n h) ≤ n)
+    (q : Query) (i : Nat) (zs : List Int) (initial : Batch) :
+    left (zs.foldrM (branch (cap:=cap) next q i) initial) ≤ initial.remaining := by
+  induction zs with
+  | nil => exact Nat.le_refl _
+  | cons z zs ih =>
+    rw [List.foldrM_cons]
+    refine Nat.le_trans ?_ ih
+    cases tail : zs.foldrM (branch next q i) initial with
+    | error => exact Nat.le_refl _
+    | ok b =>
+      change left (branch next q i z b) ≤ b.remaining
+      unfold branch
+      split
+      · rename_i paid
+        have cost := child (sourceIndex q i) (pin q i z) (b.remaining-fee q)
+          (by unfold fee at *; omega)
+        cases found : next _ _ _ _ <;> rw [found] at cost <;>
+          exact Nat.le_trans cost (Nat.sub_le _ _)
+      · exact Nat.le_refl _
+
+private theorem search_left (q m cap seen) : left (search q m cap seen) ≤ cap := by
+  induction cap using Nat.strongRecOn generalizing q seen with
+  | ind cap ih =>
+    rw [search]
+    split
+    · exact Nat.sub_le _ _
+    · unfold splitRows
+      split
+      · split
+        · exact Nat.sub_le _ _
+        · apply Nat.le_trans (balance (fun _ _ _ h => ih _ h _ _) _ _ _ _)
+          exact Nat.sub_le _ _
+      · exact Nat.le_refl _
+
+def trySolve (q : Query) (mask : List Bool) (cap : Nat) : Attempt :=
   let limit := min cap 65536
-  guard (setup q ≤ limit)
-  search q mask (limit-setup q) []
+  if setup q ≤ limit then search q mask (limit-setup q) [] else .error limit
+
+theorem refused {q mask cap rest} (hit : trySolve q mask cap = .error rest) :
+    rest ≤ cap ∧ (setup q ≤ min cap 65536 → setup q + rest ≤ min cap 65536) := by
+  unfold trySolve at hit
+  dsimp only at hit
+  split at hit
+  · have h := search_left q mask (min cap 65536 - setup q) []
+    rw [hit,left] at h
+    omega
+  · cases hit
+    omega
+
+-- A component caller pays setup before entering even a direct box.
+def solve (q : Query) (mask : List Bool) (cap : Nat) : Option Batch :=
+  (trySolve q mask cap).toOption
+
+private theorem done {q mask cap result} (ok : solve q mask cap = some result) :
+    setup q ≤ min cap 65536 ∧ search q mask (min cap 65536 - setup q) [] = .ok result := by
+  have h := yielded ok
+  unfold trySolve at h
+  dsimp only at h
+  split at h <;> try contradiction
+  exact ⟨by assumption,h⟩
 
 theorem solve_cost {q mask cap result} (ok : solve q mask cap = some result) :
     setup q + result.remaining + q.args.size * result.rows.length ≤ min cap 65536 := by
-  simp [solve,guard,Option.bind_eq_some_iff] at ok
+  have ok := done ok
   have bound := (search_ok ok.2).2.1
   omega
 
@@ -227,13 +309,13 @@ theorem solve_ok {q mask cap result} (ok : solve q mask cap = some result) :
     (result.rows.map (select mask)).Nodup ∧ result.remaining + q.args.size * result.rows.length ≤ cap ∧
     ∀ row : List Int, Statement q row.toArray →
       ∃ seed ∈ result.rows, seed.length = row.length ∧ select mask seed = select mask row := by
-  simp [solve,guard,Option.bind_eq_some_iff] at ok
+  have ok := done ok
   obtain ⟨distinct,bound,cover⟩ := search_ok ok.2
   exact ⟨distinct,by omega,cover⟩
 
 -- Reuse a wide grid after an outer caller has debited its own scan.
 def wideWithin (q : Query) (mask : List Bool) (bs : List Boundary) (cap : Nat) : Option Batch :=
-  splitRows (cap:=min cap 65536) (fun i c n _ => search c mask n [i]) q [] (setup q) bs
+  (splitRows (cap:=min cap 65536) (fun i c n _ => search c mask n [i]) q [] (setup q) bs).toOption
 
 theorem wideWithin_ok {q mask bs cap result} (pending : grid q mask 65536 = .wide bs)
     (ok : wideWithin q mask bs cap = some result) :
@@ -241,7 +323,7 @@ theorem wideWithin_ok {q mask bs cap result} (pending : grid q mask 65536 = .wid
     ∀ row : List Int, Statement q row.toArray →
       ∃ seed ∈ result.rows, seed.length = row.length ∧ select mask seed = select mask row := by
   obtain ⟨⟨distinct,bound,cover⟩,_⟩ :=
-    split_valid (fun _ _ _ _ _ hit => search_ok hit) pending ok
+    split_valid (fun _ _ _ _ _ hit => search_ok hit) pending (yielded ok)
   exact ⟨distinct,Nat.le_trans bound (Nat.min_le_left _ _),cover⟩
 
 def wide (q : Query) (mask : List Bool) (bs : List Boundary) : Option (List (List Int)) :=
@@ -265,7 +347,7 @@ theorem split_ok {q mask bs rows} (pending : grid q mask 65536 = .wide bs)
       ∃ seed ∈ rows, seed.length = row.length ∧ select mask seed = select mask row := by
   rw [independent_wide pending] at ok
   obtain ⟨result,done,rfl⟩ := Option.map_eq_some_iff.mp ok
-  obtain ⟨valid,paid⟩ := split_valid (fun _ _ _ _ _ hit => search_ok hit) pending done
+  obtain ⟨valid,paid⟩ := split_valid (fun _ _ _ _ _ hit => search_ok hit) pending (yielded done)
   exact ⟨valid.1,paid,valid.2.2⟩
 
 theorem independent_ok {q mask rows} (ok : independent q mask = some rows) :
@@ -293,6 +375,7 @@ theorem wide_ok {q mask bs rows} (pending : grid q mask 65536 = .wide bs)
 #print axioms choose_fresh
 #print axioms wideWithin_ok
 #print axioms wide_ok
+#print axioms refused
 #print axioms solve_cost
 #print axioms solve_ok
 #print axioms split_ok

@@ -1,4 +1,4 @@
-import SplitSupport
+import ComponentSupport
 import Grouped
 import OrderedDefinitions
 
@@ -48,22 +48,6 @@ private theorem execute_next (ops : Fields) (a n) :
 
 private def rebuild (ops : Fields) (seed : Row) : Row :=
   (execute ops seed.toArray seed.length).toList
-
-private theorem selects {xs ys : Row} (len : xs.length = ys.length) (mask : List Bool) :
-    select mask xs = select mask ys ↔
-    ∀ i : Nat, mask[i]? = some true → xs[i]? = ys[i]? := by
-  induction mask generalizing xs ys with
-  | nil => simp [select]
-  | cons b mask ih =>
-    cases xs <;> cases ys <;> simp at len
-    · simp [select]
-    rename_i x xs y ys
-    have prev := ih len
-    unfold select at prev
-    have step {p : Nat → Prop} : (∀ i, p i) ↔ p 0 ∧ ∀ i, p (i+1) :=
-      ⟨fun h => ⟨h 0,fun i => h _⟩,fun h n => by cases n; exact h.1; exact h.2 _⟩
-    rw [step]
-    cases b <;> simp [select,prev]
 
 private theorem input_preserved (ops : Fields) {i : Nat} (keep : (inputs ops)[i]? = some true)
     (a n) : (execute ops a n)[i]? = a[i]? := by
@@ -242,6 +226,57 @@ theorem analysis_iff (d : Application) (a : Array Int) :
   have valid := stmt.2.2 u (Array.mem_append.mpr (.inl h))
   simpa [instantiated,Atom.holds,Atom.left,Atom.right,substitute_ok stmt] using valid
 
+private theorem substituted_scope {d : Application} (scope : d.query.Scoped) (e : Operand)
+    (ok : e.erase.Scoped d.args.size) :
+    (substitute (outputs d) e).erase.Scoped d.args.size := by
+  induction e with
+  | arg i n =>
+    rw [substitute]
+    cases h : (outputs d)[i]? with
+    | none => exact ok
+    | some x =>
+      cases x with
+      | none => exact ok
+      | some term =>
+        simp [outputs,Array.getElem?_ofFn] at h
+        obtain ⟨_,eqn,found,rfl⟩ := h
+        have mem := List.mem_of_find?_eq_some found
+        have typed (t) (h : t ∈ Application.rules d.args eqn) :=
+          scope.terms t (Array.mem_append.mpr (.inr (by simp; exact ⟨eqn,mem,h⟩)))
+        exact (typed _ (List.mem_cons_self ..)).2
+  | lit => exact ok
+  | widen _ ih => exact ih ok
+  | bin _ _ _ _ l r => exact ⟨l ok.1,r ok.2⟩
+
+theorem analysis_scope {d : Application} (scope : d.query.Scoped) : (analysis d).Scoped := by
+  rw [analysis,withFields]
+  split
+  · exact scope
+  refine ⟨scope.origin,?_⟩
+  intro t mem
+  rcases Array.mem_append.mp mem with old | added
+  · exact scope.terms t old
+  obtain ⟨u,h,rfl⟩ := Array.mem_map.mp added
+  have saved := scope.terms u (Array.mem_append.mpr (.inl h))
+  exact ⟨substituted_scope scope _ saved.1,substituted_scope scope _ saved.2⟩
+
+-- Each component has its own assignment on the original address space.
+-- Reading only its owned coordinates gives precisely the source witness.
+theorem component_source {source all d a} (read : Application.parse source all = some d)
+    (nonempty : 0 < d.args.size) :
+    let q := analysis d
+    let split := Components.partition q
+    d.Realizes a ↔ ∃ rows, (∀ k ∈ Components.keys q split,
+      Statement (Components.part q split k) (rows k)) ∧ Components.assemble q split rows = a := by
+  have scope := analysis_scope (Application.wellScoped (Application.parsed read).2.1)
+  have shape : (analysis d).args = d.args := by rw [analysis,withFields]; split <;> rfl
+  have mem := Components.key_mem (q:=analysis d) (d:=Components.partition (analysis d))
+    (i:=0) (by rwa [shape])
+  rw [←Application.realizes_iff read,←analysis_iff]
+  exact Components.assembly_iff scope (List.ne_nil_of_mem mem)
+
+#print axioms component_source
+
 #print axioms analysis_iff
 
 -- Ordered equalities can repeatedly square a previously computed
@@ -324,7 +359,7 @@ private theorem evaluate_eq {direct ops seeds rows} (ok : evaluate direct ops se
 def computed (d : Application) : Option (List Row) := do
   let ops := fields d
   guard (safe ops)
-  let seeds ← independent (withFields d ops) (inputs ops).toList
+  let seeds ← Components.candidates (withFields d ops) (inputs ops).toList
   let rows ← evaluate d.equations.isEmpty ops seeds
   return rows.filter fun row => decide (Statement d.query row.toArray)
 
@@ -334,7 +369,7 @@ theorem computed_exact {d rows} (ok : computed d = some rows) :
   simp [computed,analysis_fields,Option.bind_eq_some_iff,guard] at ok
   obtain ⟨safe,initial,plan,_,done,rfl⟩ := ok
   rw [← evaluate_eq done]
-  obtain ⟨nd,bound,cover⟩ := independent_ok plan
+  obtain ⟨nd,bound,cover⟩ := Components.candidates_ok plan
   refine ⟨List.Pairwise.filter _ ?_,?_,fun row => ?_⟩
   · unfold List.Nodup at *
     rw [List.pairwise_map] at nd ⊢

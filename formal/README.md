@@ -1976,9 +1976,43 @@ pin during setup. Proving a contradiction pays for that setup alone.
 Every enumerated box pays for all candidate cells before filtering.
 The `solve_cost` and `split_ok` bounds include setup and the
 retained input rows.
-An unresolved branch or an excessive combined charge causes the
-checker to decline the entire census. Successful unsplit boxes keep
+All branches must resolve before a split can yield rows. Exceeding
+the shared budget declines the census. Successful unsplit boxes keep
 their original ranks and charges.
+
+A wide query can also have disconnected coordinates. Remove the
+condition `x < u` from the two-scale example. Each independent triple
+has three solutions. Solving each triple once and joining the results
+gives nine rows. Six copies give 729 rows. A repeated variable keeps
+all its occurrences in one component, while two atoms that share
+only a fixed literal can separate.
+
+[SourceComponents.lean](SourceComponents.lean) labels the original
+argument origins with the same [incidence computation](FactorLabels.lean)
+used for natural factors. Each component retains its own atoms and
+the original argument layout. `component_source` proves that selecting
+the owned positions of local assignments reconstructs exactly a source
+witness. This includes private inputs interleaved across components.
+
+[ComponentSupport.lean](ComponentSupport.lean) passes the remaining
+allowance from one component to the next. A failed search returns
+only its unspent units. Another component can still prove the
+whole query empty. For example, `x² = 2` leaves no integer solution
+regardless of an unbounded `y`. Replacing 2 by 1 leaves the unresolved
+axis and the checker declines.
+
+The solver reserves all intermediate and final product cells before
+assembling any rows. Singleton tables are combined first, preserving
+the relative order of every actual choice. If a join would be too
+large or a component is unresolved, the checker can spend the remainder
+on directly observable local predicates and retry. It never publishes
+a partial product. The incidence scans, local solves, any extra tests
+and every materialized product share the same budget.
+
+[ComponentProduct.lean](ComponentProduct.lean) proves distinctness
+and coverage on the selected positions. Reconstruction and the final
+statement check run on the joined tuples. Several private completions
+can still give a single displayed key.
 
 For example, if `X+Y` and `Y+Z` are natural and both below 20, the
 input box contains at most `20³` triples. Each candidate has five cells,
@@ -3003,6 +3037,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ProbeOpening.opened, resumed and write_iff](ProbeOpening.lean) | A successful private probe yields a compact file for its exact witness when the ordered plan fits. Resumption preserves that witness. | [Private orders](../tests/signed_opening.py) |
 | [No.SignedGraph.linked](SignedGraph.lean) | The LF graph uses the recovered tuple and its definition agrees pointwise with the decoded formula. | [Signed declaration graphs](#checking-the-elaborated-signed-definition) |
 | [No.QuadraticBounds.project_ok](QuadraticRegion.lean), [hints_ok and work](QuadraticSweep.lean) | Signed coefficient aggregation preserves every satisfying root. Reverse emission is bounded by the original observation and producer entries. | [Quadratic bounds](#enumerating-bounded-scalar-answers) |
+| [No.AnswerSupport.component_source](ComputedSupport.lean) and [Components.assembly_iff](SourceComponents.lean) | Independent component assignments assemble to exactly the witnesses of the original query, preserving alias and literal bindings. | [Source labels](FactorLabels.lean) and [disconnected controls](../tests/answer_support.py) |
+| [No.AnswerSupport.Components.Table.join](ComponentProduct.lean) and [candidates_ok](ComponentSupport.lean) | Disjoint selections join without duplicate input rows, under one bound on local solves and product cells. | [Support verification](#enumerating-bounded-scalar-answers) |
 | [No.AnswerSupport.computed_exact, preimages_exact and index_order](ComputedSupport.lean) | Independent representatives recover all complete witnesses once, with one lexicographic rank per displayed key. | [Computed argument enumeration](#enumerating-bounded-scalar-answers) |
 | [No.AffineCover.Plan.rank_iff](AffineCover.lean) and [No.AffineCover.Sampler.projected](AffineSampler.lean) | Merging affine alternatives gives one rank per original candidate. Exact private probes recover supported keys with the same conditional count law. | [Correlated coordinates](#ranking-one-correlated-group) |
 | [No.AnswerSupport.coverage, exact, visible_exact and rank_exact](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |

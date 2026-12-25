@@ -1,4 +1,5 @@
 import StoredColumns
+import FactorLabels
 
 /- The cut deletes only the separator and permanent literals. A batch
    pin remains a vertex. One original factor may emit zero or two gates,
@@ -99,50 +100,14 @@ theorem Path.extend {gs : Graph} (link : Path p w fs i j) (more : fs ⊆ gs) :
   | hop h a b => exact .hop (more h) a b
   | trans _ _ a b => exact .trans a b
 
--- This reference relabels the classes incident on a factor. The
--- implementation can discover the same relation by a stack walk.
-private def identify (touch : List Nat) (i : Nat) :=
-  if i ∈ touch then touch.headD 0 else i
-
-private theorem identify_iff (xs : List Nat) (x y : Nat) :
-    identify xs x = identify xs y ↔ x = y ∨ x ∈ xs ∧ y ∈ xs := by
-  cases xs with
-  | nil => simp [identify]
-  | cons z zs =>
-    have : z ∈ z::zs := List.mem_cons_self
-    simp only [identify,List.headD_cons]
-    grind
-
-private def lookup (a : Array Nat) (i : Nat) := a[i]?.getD i
-
-private def labels (p : Plan) (w : Nat) : Graph → Array Nat
-  | [] => (List.range p.slots.length).toArray
-  | f::fs =>
-    let a := labels p w fs
-    let touched := (active p w f).map (lookup a)
-    a.map (identify touched)
-
-private theorem size (p : Plan) (w : Nat) (fs : Graph) :
-    (labels p w fs).size = p.slots.length := by
-  induction fs <;> simp_all [labels]
+private abbrev labels (p : Plan) (w : Nat) := classes p.slots.length (active p w)
 
 def label (p : Plan) (w : Nat) (fs : Graph) := lookup (labels p w fs)
 
-private theorem update (f : Factor) (fs : Graph) (live : Local p w i) :
-    label p w (f::fs) i = identify ((active p w f).map (label p w fs)) (label p w fs i) := by
-  have h : i < (labels p w fs).size := by rw [size]; exact inside live
-  simp [label,lookup,labels,h]
-
 private theorem same_factor {g : Factor} (hit : g ∈ fs)
     (a : i ∈ active p w g) (b : j ∈ active p w g) :
-    label p w fs i = label p w fs j := by
-  induction fs with
-  | nil => contradiction
-  | cons f fs ih =>
-    rw [update f fs (mem_active.mp a).2,update f fs (mem_active.mp b).2,identify_iff]
-    rcases List.mem_cons.mp hit with rfl | tail
-    · exact .inr ⟨List.mem_map_of_mem a,List.mem_map_of_mem b⟩
-    · exact .inl (ih tail)
+    label p w fs i = label p w fs j :=
+  together hit a b (inside (mem_active.mp a).2) (inside (mem_active.mp b).2)
 
 theorem Path.agree (link : Path p w fs i j) : label p w fs i = label p w fs j := by
   induction link with
@@ -157,11 +122,12 @@ theorem label_iff (x : Local p w i) (y : Local p w j) :
   | nil =>
     have a := inside x
     have b := inside y
-    simp [label,labels,lookup,a,b]
+    simp [label,labels,classes,lookup,a,b]
     rintro rfl
     exact .stay x
   | cons f fs ih =>
-    rw [update f fs x,update f fs y,identify_iff]
+    unfold label labels
+    rw [classes_cons f fs (inside x) (inside y)]
     have more : fs ⊆ f::fs := fun _ h => List.mem_cons_of_mem _ h
     rintro (same | ⟨left,right⟩)
     · exact (ih x y same).extend more
@@ -172,28 +138,6 @@ theorem label_iff (x : Local p w i) (y : Local p w j) :
 
 -- Assign consecutive component IDs to the names actually used. The
 -- last position is reserved for factors with no local port.
-private def distinct : List Nat → List Nat
-  | [] => []
-  | x::xs =>
-    let ys := distinct xs
-    if x ∈ ys then ys else x::ys
-
-private theorem mem_distinct {xs : List Nat} : i ∈ distinct xs ↔ i ∈ xs := by
-  induction xs with
-  | nil => rfl
-  | cons x xs ih =>
-    rw [distinct,List.mem_cons]
-    split <;> grind
-
-private theorem distinct_nodup (xs : List Nat) : (distinct xs).Nodup := by
-  induction xs with
-  | nil => exact .nil
-  | cons x xs ih =>
-    rw [distinct]
-    split
-    · exact ih
-    · exact List.nodup_cons.mpr ⟨by assumption,ih⟩
-
 private theorem position {xs : List Nat} (nd : xs.Nodup) (k : Fin xs.length) :
     xs.idxOf (xs.get k) = k.val := by
   induction xs with
@@ -573,6 +517,7 @@ theorem records {pins : Pins} {trace : List Producer} {keys : List Nat} {budget 
   !(valid p 0 (fs ++ [.domain 7]) back) &&
   !(valid p 0 (fs.set 3 (.domain 5)) ((back.set 4 []).set 5 [1,2,3,5]))
 
+#print axioms together
 #print axioms label_iff
 #print axioms owner_iff
 #print axioms inhabited

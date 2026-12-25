@@ -543,6 +543,68 @@ with tempfile.TemporaryDirectory() as tmp:
             record(8, (0, k, b*b, *witnesses[1]), reject=True)
             record(16, (0, k, b*b, *witnesses[1]))
 
+    # Independent private products are solved in their own input rows.
+    # The displayed coordinates alternate between the two components,
+    # but their preimages retain the original order X Y T U V W.
+    src.write_text("p : int -> int -> int -> int -> int -> int -> type = a d b e c f => "
+                   "not (ne a 0) & not (ne b 96) & not (ne c 9) & "
+                   "not (ne d 0) & not (ne e 96) & not (ne f 9). "
+                   "%query p (sub (int_mul X Y) T) (sub (int_mul U V) W) "
+                   "(sub (int_mul 5 X) T) (sub (int_mul 5 U) W) "
+                   "(int_mul Y Y) (int_mul V V).")
+    triples = [(12, -3, -36), (48, 3, 144)]
+    compare(src, {"p 0 0 96 96 9 9": [a + b for a, b in product(triples, repeat=2)]})
+
+    # Each repeated origin spans a bound and a product at different
+    # positions. Neither the input order nor the aliases can be dropped.
+    src.write_text("p : int -> int -> int -> int -> int -> int -> int -> int -> type = "
+                   "t v x w y u z r => lt 1 y & lt y 5 & lt 1 v & lt v 5 & "
+                   "not (ne (int_mul x z) t) & not (ne (int_mul 5 x) (int_add t 6000030)) & "
+                   "not (ne (int_mul u w) r) & not (ne (int_mul 5 u) (int_add r 6000030)). "
+                   "%query p _ V _ V Y _ Y _.")
+    triples = [(x*y, x, y) for y in (2, 3, 4) for x in [6000030//(5-y)]]
+    assert compare(src) == [f"p {t} {v} {x} {v} {y} {u} {y} {r}"
+                            for (t, x, y), (r, u, v) in product(triples, repeat=2)]
+
+    # Independent tables can settle a larger product than depth-first
+    # specialization. The complete output still has to fit one budget.
+    def independent_products(count):
+        names = [f"{c}{i}" for i in range(count) for c in "txy"]
+        rules = [f"lt 1 y{i} & lt y{i} 5 & not (ne (int_mul x{i} y{i}) t{i}) & "
+                 f"not (ne (int_mul 5 x{i}) (int_add t{i} 6000030))" for i in range(count)]
+        return ("p : " + "int -> " * len(names) + "type = " + " ".join(names) + " => " +
+                " & ".join(rules) + ". %query all p" + " _" * len(names) + ".")
+
+    src.write_text(independent_products(6))
+    expected = ["p " + " ".join(str(v) for triple in row for v in triple)
+                for row in product(triples, repeat=6)]
+    assert run(lean, "--answer-support", src) == expected
+    assert sorted(run(no, "--draw-answers", src)) == sorted(expected)
+    src.write_text(independent_products(8))
+    run(lean, "--answer-support", src, reject=True)
+
+    # A single large component can consume most of the allowance. In
+    # either coordinate order the three small parts have one row each.
+    for names in ["d t x y z w", "t x y d z w"]:
+        src.write_text("p : " + "int -> " * 6 + f"type = {names} => "
+                       "lt 1 y & lt y 5 & not (ne (int_mul x y) t) & "
+                       "not (ne (int_mul 5 x) (int_add t 5)) & lt (-1) d & lt d 5000 & "
+                       "lt (-1) z & lt z 1 & lt (-1) w & lt w 1. %query all p _ _ _ _ _ _.")
+        rows = run(lean, "--answer-support", src)
+        static = {"t": 20, "x": 5, "y": 4, "z": 0, "w": 0}
+        assert rows == ["p " + " ".join(str(d if k == "d" else static[k]) for k in names.split())
+                        for d in range(5000)]
+
+    # At y = 2, x can still take any value. An independent triangle of
+    # bits closes the whole product. A third color makes it unresolved.
+    partial = ("p : int -> int -> int -> nat -> nat -> nat -> type = t x y a b c => "
+               "lt 1 y & lt y 5 & not (ne (int_mul x y) t) & not (ne (int_mul 2 x) t) & "
+               "lt a 2 & lt b 2 & lt c 2 & ne a b & ne b c & ne a c. %query all p _ _ _ _ _ _.")
+    src.write_text(partial)
+    assert run(lean, "--answer-support", src) == ["no_answer"]
+    src.write_text(partial.replace("lt c 2", "lt c 3"))
+    run(lean, "--answer-support", src, reject=True)
+
     # A single displayed tuple can still have unbounded or excessive
     # hidden support. Neither case justifies reporting an empty set.
     for expression in ("int_mul X 0", "int_add X Y"):
@@ -599,10 +661,17 @@ with tempfile.TemporaryDirectory() as tmp:
                    "lt 0 y & lt y 100000000000. %query p _ _.")
     assert run(lean, "--answer-support", src) == ["no_answer"]
 
-    # An unbounded component or an excessive box still declines.
-    # A nonsquare can empty one axis without a same-expression conflict.
-    for guards in ("not (ne (add x y) 1)", "lt 0 x & lt x 2 & lt 0 y & lt y 100000000000",
-                   "not (ne (int_mul x x) 2) & lt 0 y & lt y 100000000000"):
+    # A nonsquare empties its component even without a contradictory
+    # pair of bounds. The other axis may be unbounded or simply too wide.
+    for guards in ("lt 0 y & lt y 100000000000", "ne y 5"):
+        square = ("p : int -> int -> type = x y => not (ne (int_mul x x) 2) & "
+                  f"{guards}. %query p _ _.")
+        src.write_text(square)
+        assert compare(src) == ["no_answer"]
+        src.write_text(square.replace("x x) 2", "x x) 1"))
+        run(lean, "--answer-support", src, reject=True)
+
+    for guards in ("not (ne (add x y) 1)", "lt 0 x & lt x 2 & lt 0 y & lt y 100000000000"):
         src.write_text(f"p : int -> int -> type = x y => {guards}. %query p _ _.")
         run(lean, "--answer-support", src, reject=True)
     for guards in ("lt x 3", "lt 0 x & lt x 100000000000"):
