@@ -1996,6 +1996,26 @@ before `2z = y+1`. Once `y = 1000001` forces `z = 500001`, the checker
 revisits the first equality and obtains `w = 250001` regardless of
 the initial order.
 
+An enclosing sum or product may supply the first useful interval
+only after propagation. The [source reader](AnswerSupport.lean) uses
+the same inverse as the ordinary slot update. It passes the resulting
+endpoints down to nested products and translated differences. For
+example, bounds on `2(xy)` and `2(x(y+u))` can then constrain `ux`.
+The procedure also handles a repeated summand and a negative scale.
+
+[LiveSecants](LiveSecants.lean) models the Rust stack of rule indices.
+Repeated ports and shared roots post a single pending visit. Once a
+rule has been popped, its own writes may post it again. A newly finite
+endpoint bypasses the ordinary numerical allowance. A change to a
+singleton inside a finite interval can consume that allowance.
+`revisited` proves delivery on a draining suffix. `rescan_ok` and
+`narrowed` justify combining retained observations with fresh reads
+of the original source against the same witness. The late sweep clips
+the combined endpoint proposals separately and keeps all existing holes.
+`reopened` shows that changing either endpoint posts every subscriber
+for another drain. These laws assume the supplied root map, bounds and
+notification trace. They do not require propagation to find every bound.
+
 [Translated observations](ShiftedSecants.lean) can also share an
 unknown output. For example, `xy = t`, `x(y+2) = t+6` and
 `(x+2)y = t+2000010` force `x = 3` and `y = 1000005` before there is

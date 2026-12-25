@@ -345,6 +345,7 @@ roots = [
   "AnswerSupport",
   "SplitSupport",
   "SourceComponents",
+  "LiveSecants",
   "ComponentProduct",
   "ComponentSupport",
   "Grouped",

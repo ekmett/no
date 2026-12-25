@@ -290,38 +290,39 @@ private theorem comparison_ok {s p} (hit : comparison s = some p) (a : Array Int
 private def fixed (s : ScalarBounds.Table) := ScalarBounds.singleton ∘ ScalarBounds.atSlot s
 
 private def observation (q : Query) (f : Forest) (bound : ScalarBounds.Table)
-    (t : Atom) : Option ProductBounds.Reading := do
-  let s := combine (← flatten q (fixed bound) t.left false) (← flatten q (fixed bound) t.right true)
+    (lhs rhs : Expr) (less negated : Bool) : Option ProductBounds.Reading := do
+  let s := combine (← flatten q (fixed bound) lhs false) (← flatten q (fixed bound) rhs true)
   let p ← comparison s
   let (i,l) ← factor q f p.x
   let (j,r) ← factor q f p.y
   match p.other with
   | none =>
-    let out := (Window.cutoff t.less t.negated true 0).pull p.outer
+    let out := (Window.cutoff less negated true 0).pull p.outer
     return ⟨ProductBounds.observe i j l r out,none⟩
   | some (k,b) =>
     let v := (View.mk b 0).comp (f.view k)
-    if f.root k = i then return ⟨ProductBounds.aligned i j l r p.outer v t.less t.negated,none⟩
-    if f.root k = j then return ⟨ProductBounds.aligned j i r l p.outer v t.less t.negated,none⟩
+    if f.root k = i then return ⟨ProductBounds.aligned i j l r p.outer v less negated,none⟩
+    if f.root k = j then return ⟨ProductBounds.aligned j i r l p.outer v less negated,none⟩
     let d := (ScalarBounds.atSlot bound k).pull (View.mk b 0).inverse
-    let out := (ScalarBounds.leftBound t.less t.negated d).pull p.outer
-    return ProductBounds.relative i j (f.root k) l r p.outer v t.less t.negated out
+    let out := (ScalarBounds.leftBound less negated d).pull p.outer
+    return ProductBounds.relative i j (f.root k) l r p.outer v less negated out
 
-private theorem observation_ok {q a f t p} (stmt : Statement q a)
-    (lift : Forest.lift f (read a) = read a) (truth : Atom.holds a t)
-    (ok : observation q f (ScalarBounds.infer (.free q) (domain (facts q))) t = some p) :
+private theorem observation_ok {q a f p s lhs rhs less negated} (stmt : Statement q a)
+    (good : ScalarBounds.Good s a) (lift : Forest.lift f (read a) = read a)
+    (truth : (if less then Expr.eval a lhs < Expr.eval a rhs else lhs.eval a ≠ rhs.eval a)
+      ↔ negated = false)
+    (ok : observation q f s lhs rhs less negated = some p) :
     ProductBounds.Reading.valid (read a) p := by
   simp only [observation,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
   obtain ⟨x,hx,y,hy,c,hit,⟨i,l⟩,hl,⟨j,r⟩,hr,done⟩ := ok
-  have cmp : Window.relates t.less t.negated true (c.delta a) := by
-    have pinned : ∀ i z, fixed (ScalarBounds.infer (.free q) (domain (facts q))) i = some z →
-        z = read a i := by
+  have cmp : Window.relates less negated true (c.delta a) := by
+    have pinned : ∀ i z, fixed s i = some z → z = read a i := by
       intro i z found
-      exact ScalarBounds.singleton_ok (ScalarBounds.infer_slot (.free q) stmt (allows stmt) i)
+      exact ScalarBounds.singleton_ok (good i)
         (by simpa [fixed] using found)
     rw [comparison_ok hit,eval_combine,flatten_ok stmt pinned hx,flatten_ok stmt pinned hy]
-    cases lt : t.less <;> cases neg : t.negated <;>
-      simp [signed,Atom.holds,Window.relates,lt,neg] at truth ⊢ <;> omega
+    cases lt : less <;> cases neg : negated <;>
+      simp [signed,Window.relates,lt,neg] at truth ⊢ <;> omega
   have xl := factor_ok stmt lift hl
   have yr := factor_ok stmt lift hr
   split at done
@@ -354,9 +355,9 @@ private theorem observation_ok {q a f t p} (stmt : Statement q a)
         rw [ProductBounds.observe_iff,Domain.transport]
         apply ScalarBounds.leftBound_ok (y := (View.mk b 0).eval (read a k))
         · rw [Domain.transport,View.cancel]
-          exact ScalarBounds.infer_slot (.free q) stmt (allows stmt) k
+          exact good k
         · rw [ev] at cmp
-          cases lt : t.less <;> cases neg : t.negated <;>
+          cases lt : less <;> cases neg : negated <;>
             simp [Window.relates,lt,neg] at cmp ⊢ <;> omega
 
 -- A separate comparison may bound the opposite expression without
@@ -378,6 +379,79 @@ private theorem direct_ok {q a f d e p} (stmt : Statement q a)
   apply ProductBounds.plain_ok
   rw [ProductBounds.observe_iff,factor_ok stmt lift l,factor_ok stmt lift r]
   exact valid
+
+-- A difference such as x*y-t may only acquire an endpoint inside
+-- a larger expression. Use the same signed-target grouping as for a
+-- source comparison. Over integers h is an upper bound iff e < h+1.
+private def translated (q f s e) (d : Domain) :=
+  (d.low.toList.map (fun l => (l,true)) ++ d.high.toList.map (fun h => (h+1,false))).filterMap
+    fun (n,b) => observation q f s e (.lit n) true b
+
+private theorem translated_ok {q a f s e d p} (stmt : Statement q a)
+    (lift : Forest.lift f (read a) = read a) (good : ScalarBounds.Good s a)
+    (valid : Domain.allows d (Expr.eval a e)) (hit : p ∈ translated q f s e d) :
+    ProductBounds.Reading.valid (read a) p := by
+  obtain ⟨⟨n,b⟩,mem,got⟩ := List.mem_filterMap.mp hit
+  apply observation_ok stmt good lift _ got
+  rcases List.mem_append.mp mem with lo|hi
+  · obtain ⟨l,h,eq⟩ := List.mem_map.mp lo
+    cases eq
+    have := valid.1 _ (Option.mem_toList.mp h)
+    simp [Expr.eval]
+    omega
+  · obtain ⟨u,h,eq⟩ := List.mem_map.mp hi
+    cases eq
+    have := valid.2.1 _ (Option.mem_toList.mp h)
+    simp [Expr.eval]
+    omega
+
+private def hasProduct : Expr → Bool
+  | .bin .mul .. => true
+  | .bin _ x y => hasProduct x || hasProduct y
+  | _ => false
+
+-- An enclosing sum or product can supply endpoints only after the
+-- queue has narrowed its other operand. Stop at the first product of
+-- affine factors. Its factors cannot themselves hide another product.
+private def intermediate (q : Query) (f : Forest) (s : ScalarBounds.Table) :
+    Expr → Domain → List ProductBounds.Reading
+  | .bin op x y, d =>
+    match direct q f d (.bin op x y) with
+    | some p => [p]
+    | none =>
+      if hasProduct x || hasProduct y then
+        let pair := ScalarBounds.operands (.free q) s op x y d
+        let first := intermediate q f s x pair.1
+        if op = .add ∧ x = y then first
+        else
+          let extra := if op = .mul then [] else translated q f s (.bin op x y) d
+          extra ++ first ++ intermediate q f s y pair.2
+      else []
+  | _,_ => []
+
+private theorem intermediate_ok {q a f s e d p} (stmt : Statement q a)
+    (lift : Forest.lift f (read a) = read a) (good : ScalarBounds.Good s a)
+    (valid : Domain.allows d (Expr.eval a e)) (hit : p ∈ intermediate q f s e d) :
+    ProductBounds.Reading.valid (read a) p := by
+  induction e generalizing d with
+  | lit | arg => contradiction
+  | bin op x y left right =>
+    rw [intermediate] at hit
+    split at hit
+    · obtain rfl := List.mem_singleton.mp hit
+      exact direct_ok stmt lift valid (by assumption)
+    split at hit <;> try contradiction
+    obtain ⟨l,r⟩ := ScalarBounds.operands_ok (.free q) stmt good valid
+    dsimp only at hit
+    split at hit
+    · exact left l hit
+    · rcases List.mem_append.mp hit with prev|last
+      · rcases List.mem_append.mp prev with first|mid
+        · split at first
+          · contradiction
+          · exact translated_ok stmt lift good valid first
+        · exact left l mid
+      · exact right r last
 
 private structure Restrictions where
   hull : Domain := ⟨none,none,[]⟩
@@ -416,26 +490,34 @@ private theorem insert_ok {a cuts i w} (old : Permits cuts a)
       · exact Gaps.insert_ok (old i).2 valid.2
   · exact old j
 
-private def hints (q : Query) (f : Forest) (bound : ScalarBounds.Table) (t : Atom) :=
-  let (l,r) := ScalarBounds.targets (.free q) bound t
-  [observation q f bound t,direct q f l t.left,direct q f r t.right].filterMap id
+def readings (q : Query) (f : Forest) (s : ScalarBounds.Table) (t : Atom) :=
+  let (l,r) := ScalarBounds.targets (.free q) s t
+  (observation q f s t.left t.right t.less t.negated).toList ++
+    intermediate q f s t.left l ++ intermediate q f s t.right r
+
+theorem readings_ok {q a f s t} (stmt : Statement q a)
+    (lift : Forest.lift f (QuadraticBounds.assignment a) = QuadraticBounds.assignment a)
+    (good : ScalarBounds.Good s a) (member : t ∈ q.atoms) :
+    ∀ p ∈ readings q f s t, ProductBounds.Reading.valid (QuadraticBounds.assignment a) p := by
+  intro p hit
+  have valid := ScalarBounds.targets_ok (.free q) stmt good member
+  simp only [readings,List.mem_append,Option.mem_toList] at hit
+  rcases hit with (yes | yes) | yes
+  · exact observation_ok stmt good lift (stmt.2.2 _ member) yes
+  · exact intermediate_ok stmt lift good valid.1 yes
+  · exact intermediate_ok stmt lift good valid.2 yes
 
 private def products (q : Query) (f : Forest) (bound : ScalarBounds.Table) :=
-  q.atoms.toList.flatMap (hints q f bound)
+  q.atoms.toList.flatMap (readings q f bound)
 
-private theorem products_ok {q a f} (stmt : Statement q a)
-    (lift : Forest.lift f (read a) = read a) :
-    ∀ p ∈ products q f (ScalarBounds.infer (.free q) (domain (facts q))),
-      ProductBounds.Reading.valid (read a) p := by
+private theorem products_ok {q a f s} (stmt : Statement q a)
+    (lift : Forest.lift f (read a) = read a) (good : ScalarBounds.Good s a) :
+    ∀ p ∈ products q f s, ProductBounds.Reading.valid (read a) p := by
   intro p h
   obtain ⟨t,ht,hint⟩ := List.mem_flatMap.mp h
-  have member := Array.mem_toList_iff.mp ht
-  have valid := ScalarBounds.targets_ok (.free q) stmt (allows stmt) member
-  simp [hints] at hint
-  rcases hint with yes | yes | yes
-  · exact observation_ok stmt lift (stmt.2.2 _ member) yes.symm
-  · exact direct_ok stmt lift valid.1 yes.symm
-  · exact direct_ok stmt lift valid.2 yes.symm
+  exact readings_ok stmt lift good (Array.mem_toList_iff.mp ht) p hint
+
+#print axioms readings_ok
 
 private def interval (hint : Nat × Domain) : Nat × Window :=
   (hint.1,⟨hint.2.low,hint.2.high,.none⟩)
@@ -464,8 +546,8 @@ private theorem restrictions_ok {q a f rows} (stmt : Statement q a)
     | cons p xs ih =>
       obtain ⟨h,more⟩ := List.forall_mem_cons.mp good
       exact ih _ (insert_ok init h) more
-  obtain ⟨valid,slopes⟩ := ProductBounds.summarize_ok (products_ok stmt lift)
   have known := ScalarBounds.infer_slot (.free q) stmt (allows stmt)
+  obtain ⟨valid,slopes⟩ := ProductBounds.summarize_ok (products_ok stmt lift known)
   let s := ScalarBounds.infer (.free q) (domain (facts q))
   have extend (cuts : Cuts) (init : Permits cuts a) :
       Permits ((ProductBounds.derive (prior s cuts)

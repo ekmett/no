@@ -26,7 +26,7 @@ theorem meet_ok {l r : Domain} {x} (a : l.allows x) (b : r.allows x) :
 abbrev Table := Std.HashMap Nat Domain
 
 def atSlot (s : Table) (i : Nat) := s[i]?.getD top
-private def Good (s : Table) (a : Array Int) :=
+def Good (s : Table) (a : Array Int) :=
   ∀ i, (atSlot s i).allows (a[i]?.getD 0)
 
 private def narrow (s : Table) (i : Nat) (d : Domain) := s.insert i (meet (atSlot s i) d)
@@ -153,11 +153,22 @@ private theorem range_ok {q a s} (axes : Axes q) (stmt : Statement q a) (good : 
   | lit z => simp [range,Expr.eval,Domain.allows]
   | bin op x y hx hy => exact limit_ok (forward_ok stmt hx hy)
 
+-- Use exactly the same backward step for an intermediate product and
+-- for its descendant slots. The intermediate need not have an address.
+@[inline] def operands {q} (axes : Axes q) (s : Table) (op : Op) (x y : Expr) (d : Domain) :=
+  backward axes op x y d (range axes s x) (range axes s y)
+
+theorem operands_ok {q a s d op x y} (axes : Axes q) (stmt : Statement q a) (good : Good s a)
+    (valid : Domain.allows d (Expr.eval a (.bin op x y))) :
+    (operands axes s op x y d).1.allows (x.eval a) ∧
+    (operands axes s op x y d).2.allows (y.eval a) :=
+  backward_ok stmt (range_ok axes stmt good x) (range_ok axes stmt good y) valid
+
 private def constrain {q} (axes : Axes q) : Expr → Domain → Table → Table
   | .arg i,d,s => narrow s (slot q i) d
   | .lit _,_,s => s
   | .bin op x y,d,s =>
-    let (l,r) := backward axes op x y d (range axes s x) (range axes s y)
+    let (l,r) := operands axes s op x y d
     constrain axes y r (constrain axes x l s)
 
 private theorem constrain_ok {q a s d} (axes : Axes q) (stmt : Statement q a) (good : Good s a)
@@ -166,8 +177,7 @@ private theorem constrain_ok {q a s d} (axes : Axes q) (stmt : Statement q a) (g
   | arg i => exact narrow_ok good (by rw [slot_ok stmt]; exact valid)
   | lit z => exact good
   | bin op x y l r =>
-    have h := backward_ok (axes:=axes) (op:=op) stmt (range_ok axes stmt good x)
-      (range_ok axes stmt good y) valid
+    have h := operands_ok axes stmt good valid
     exact r (l good h.1) h.2
 
 -- Track a zero hole because an unknown integral factor is bounded
@@ -415,14 +425,13 @@ theorem infer_ok {q a seed done} (axes : Axes q) (stmt : Statement q a)
 def targets {q} (axes : Axes q) (s : Table) (t : Atom) :=
   exchange t.less t.negated (range axes s t.left) (range axes s t.right)
 
-theorem targets_ok {q a seed} (axes : Axes q) (stmt : Statement q a)
-    (initial : ∀ {arg x}, (arg,x) ∈ q.args.zip a → Domain.allows (seed arg) x)
+theorem targets_ok {q a s} (axes : Axes q) (stmt : Statement q a) (good : Good s a)
     {t} (mem : t ∈ q.atoms) :
-    let ab := targets axes (infer axes seed) t
-    ab.1.allows (t.left.eval a) ∧ ab.2.allows (t.right.eval a) := by
-  have good := infer_good (done:=bounded) axes stmt initial
-  exact exchange_ok (range_ok axes stmt good t.left) (range_ok axes stmt good t.right) (stmt.2.2 t mem)
+    let ab := targets axes s t
+    ab.1.allows (t.left.eval a) ∧ ab.2.allows (t.right.eval a) :=
+  exchange_ok (range_ok axes stmt good t.left) (range_ok axes stmt good t.right) (stmt.2.2 t mem)
 
+#print axioms operands_ok
 #print axioms infer_slot
 #print axioms leftBound_ok
 #print axioms targets_ok

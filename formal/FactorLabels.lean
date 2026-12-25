@@ -6,6 +6,20 @@ import Std
 namespace No.Separator.Incidence
 variable {i j : Nat}
 
+-- Reverse links keep original occurrence order. Repeated ports,
+-- including aliases after projection, register a rule only once.
+def subscribers (ports : α → List Nat) (fs : List α) (i : Nat) :=
+  (List.range fs.length).filter fun k => fs[k]?.any fun f => decide (i ∈ ports f)
+
+theorem mem_subscribers {ports : α → List Nat} {fs : List α} {k : Nat} :
+    k ∈ subscribers ports fs i ↔ ∃ f, fs[k]? = some f ∧ i ∈ ports f := by
+  simp only [subscribers,List.mem_filter,List.mem_range]
+  cases eq : fs[k]? with
+  | none => simp
+  | some g =>
+    have lt := (List.getElem?_eq_some_iff.mp eq).choose
+    simp [lt]
+
 -- This reference relabels the classes incident on a factor. The
 -- implementation can discover the same relation by a stack walk.
 private def identify (touch : List Nat) (i : Nat) :=

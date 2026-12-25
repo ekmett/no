@@ -212,6 +212,45 @@ with tempfile.TemporaryDirectory() as tmp:
             "not (ne (int_mul x (int_add y 2)) 3000009). %query p _ _.")
     src.write_text(pair)
     assert compare(src) == ["p 3 1000001"]
+
+    # Each interval is wide. Subtracting them bounds shift*x to less
+    # than one shift around the midpoint. A common t cancels as well.
+    shift, x, y = 1_000_000, 300_001, 1_000_003
+    xy = "(int_mul x y)"
+    dx = f"(int_mul x (int_add y {shift}))"
+    dy = f"(int_mul (int_add x {shift}) y)"
+
+    def wrapped(product, middle, scale):
+        if scale is None:
+            term = f"(int_add {product} {product})"
+            scale = 2
+        else:
+            term = f"(int_mul {product} {argument(scale)})"
+        radius = 100_000*abs(scale)
+        lo = argument(middle*scale - radius - 1)
+        hi = argument(middle*scale + radius + 1)
+        return f"lt {lo} {term} & lt {term} {hi}"
+
+    for scale in (2, -2, 7, None):
+        src.write_text("p : int -> int -> type = x y => "
+                       f"{wrapped(xy, x*y, scale)} & {wrapped(dx, x*(y+shift), scale)}. %query p _ _.")
+        assert compare(src) == [f"p {x} {y}"]
+    for scale in (2, -3):
+        left = wrapped(f"(sub {dx} t)", x*shift, scale)
+        right = wrapped(f"(sub {dy} t)", y*shift, scale)
+        src.write_text(f"p : int -> int -> int -> type = x y t => not (ne {xy} t) & "
+                       f"{left} & {right}. %query p _ _ _.")
+        assert compare(src) == [f"p {x} {y} {x*y}"]
+
+    # Half a shift leaves no integer in the resulting interval. Two
+    # intervals containing zero instead leave the whole X = 0 axis.
+    right = wrapped(dx, x*(y+shift) + shift//2, 2)
+    src.write_text(f"p : int -> int -> type = x y => {wrapped(xy, x*y, 2)} & {right}. %query p _ _.")
+    assert compare(src) == ["no_answer"]
+    src.write_text(f"p : int -> int -> type = x y => {wrapped(xy, 0, 2)} & {wrapped(dx, 0, 2)}. "
+                   "%query p _ _.")
+    run(lean, "--answer-support", src, reject=True)
+
     # The new y bound must reach z and then w. Their initial ranges
     # are finite and stay positive, so only a singleton can wake 2w.
     chain = ["not (ne (int_add w w) (int_add z 1))",

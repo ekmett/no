@@ -246,19 +246,11 @@ theorem occurrence_cover (p : Plan) (w : Nat) (fs : Graph) :
     ((List.finRange ((groups p w fs).length+1)).flatMap (bucket p w fs)).Perm fs :=
   gather (tag p w fs) _ (once _) fs (fun _ _ => in_range _)
 
--- Reverse links name occurrences. A repeated port, such as both
--- arguments of a square, contributes only once at its occurrence.
-def incident (fs : Graph) (i : Nat) :=
-  (List.range fs.length).filter fun k => fs[k]?.any fun f => decide (i ∈ f.ports)
+def incident (fs : Graph) (i : Nat) := subscribers Factor.ports fs i
 
 theorem mem_incident {k : Nat} :
-    k ∈ incident fs i ↔ ∃ f, fs[k]? = some f ∧ i ∈ f.ports := by
-  simp only [incident,List.mem_filter,List.mem_range]
-  cases eq : fs[k]? with
-  | none => simp
-  | some g =>
-    have lt := (List.getElem?_eq_some_iff.mp eq).choose
-    simp [lt]
+    k ∈ incident fs i ↔ ∃ f, fs[k]? = some f ∧ i ∈ f.ports :=
+  mem_subscribers
 
 def neighbors (p : Plan) (w : Nat) (fs : Graph) :=
   fs.flatMap fun g => if w ∈ g.ports then active p w g else []
