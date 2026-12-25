@@ -29,6 +29,27 @@ pub fn one() -> Word {
 }
 
 #[test]
+fn single_word_arithmetic_keeps_all_64_bits() {
+    let mut p = Pool::new();
+    let boundary = 1u64 << 32;
+    for n in [boundary - 1, boundary, boundary + 1, u64::MAX] {
+        let token = n.to_string();
+        let w = p.integer(&token);
+        assert_eq!(w.0, [n, 0, 0, 0]);
+        assert_eq!(w.index_value(), usize::try_from(n).ok());
+        assert_eq!(p.show(w), token);
+    }
+    let n = p.integer(&u64::MAX.to_string());
+    let d = p.integer(&boundary.to_string());
+    let (q, r) = p.divide(n, d).unwrap();
+    assert_eq!(q.0, [boundary - 1, 0, 0, 0]);
+    assert_eq!(r.0, [boundary - 1, 0, 0, 0]);
+    let (q, r) = p.divide(n, Word::small(2)).unwrap();
+    assert_eq!(q.0, [u64::MAX / 2, 0, 0, 0]);
+    assert!(r.same(one()));
+}
+
+#[test]
 fn magnitude_never_exposes_a_pool_index() {
     let mut p = Pool::new();
     let limbs = [63, 0, 0, 1];
@@ -379,7 +400,7 @@ impl Pool {
         let digits = if minus { &token[1..] } else { token };
         if let Ok(x) = digits.parse::<u64>() {
             if !minus || x == 0 {
-                return Word::small(x as usize);
+                return Word::single(x);
             }
             if x == 1 {
                 return Word::index(0);
@@ -398,7 +419,7 @@ impl Pool {
         width <= bits
     }
     pub fn show(&self, n: Word) -> String {
-        if let Some(x) = n.index_value() {
+        if let Some(x) = n.single_value() {
             return x.to_string();
         }
         let mut s = String::new();
@@ -411,15 +432,21 @@ impl Pool {
 }
 
 impl Word {
+    // Arithmetic uses the full low limb, even on a narrower host.
+    fn single(n: u64) -> Self {
+        Word([n, 0, 0, 0])
+    }
+    fn single_value(self) -> Option<u64> {
+        match self.0 {
+            [n, 0, 0, 0] => Some(n),
+            _ => None,
+        }
+    }
     pub fn small(n: usize) -> Self {
-        Word([n as u64, 0, 0, 0])
+        Self::single(n as u64)
     }
     pub fn index_value(self) -> Option<usize> {
-        if self.0[1] == 0 && self.0[2] == 0 && self.0[3] == 0 {
-            Some(self.0[0] as usize)
-        } else {
-            None
-        }
+        self.single_value()?.try_into().ok()
     }
     pub fn same(self, b: Self) -> bool {
         self.0 == b.0
@@ -445,8 +472,8 @@ impl Pool {
         if b.same(zero()) {
             return None;
         }
-        if let (Some(x), Some(y)) = (a.index_value(), b.index_value()) {
-            return Some((Word::small(x / y), Word::small(x % y)));
+        if let (Some(x), Some(y)) = (a.single_value(), b.single_value()) {
+            return Some((Word::single(x / y), Word::single(x % y)));
         }
         let (q, r) = self.magnitude(a).divide(&self.magnitude(b));
         let minus = self.negative(a) != self.negative(b);
