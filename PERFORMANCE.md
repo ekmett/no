@@ -273,3 +273,36 @@ The batch opening shares repeated cells and siblings. The 512-draw
 format is required by the current verifier. See [the sampling
 bound](SOUNDNESS.md#many-round-bound-for-inputs-far-from-the-code)
 for the distance assumptions behind this choice.
+
+## LF conversion
+
+Run `bash tests/bench_nbe.sh` from the repository root. The benchmark
+attaches a [test module](tests/bench_nbe.rs) to a temporary copy of
+the kernel, parses and checks each fixture once, then repeatedly compares
+the same two declarations. Each conversion starts with a fresh semantic
+arena. The syntax arena retains capacity but drops temporary nodes.
+The baseline uses the independent substitution check from `%norm`.
+
+Median microseconds per successful equality comparison across nine batches
+on macOS arm64 with Rust 1.87.0, optimizations and overflow checks enabled.
+
+| Input | NbE | Substitution | Temporary syntax nodes from substitution |
+| --- | ---: | ---: | ---: |
+| Capture under 8 binders | 0.844 | 0.401 | 36 |
+| Capture under 32 binders | 1.708 | 3.923 | 528 |
+| Capture under 128 binders | 6.150 | 77.791 | 8,256 |
+| Two normal lambdas, depth 128 | 5.509 | 1.329 | 0 |
+| 8 nested doublings | 1.524 | 15.975 | 765 |
+| 16 nested doublings | 2.701 | 3,994.166 | 196,605 |
+| Two applications of `Perm9` to digits 1…9 | 11.220 | 17.224 | 1,168 |
+
+The closures keep a captured value at one stable level. Entering each
+binder extends the environment. Direct substitution repeatedly rewrites
+the remaining binders. In `twice x = add x x`, the two reads force
+one shared argument. The substitution baseline recomputes the operand.
+Already-normal lambdas need neither operation and favor the simpler walk.
+
+NbE creates semantic values and environment nodes but no new syntax
+nodes in these comparisons. The test measures the combined evaluator,
+including memoization and direct comparison. It does not isolate the
+choice of environment structure or estimate whole-program runtime.

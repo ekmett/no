@@ -132,6 +132,12 @@ The middle example has two incomparable solutions. Solving for omitted
 grades can retain both. Checking a universally quantified grade requires
 the same term to work at every permitted assignment.
 
+When variables range over `1` and `w`, [a symbolic check](formal/GradeSets.lean)
+reduces each grade expression to `0`, `w` or a product of variables.
+The empty product is `1`. A budget of `p*q` always covers a demand of
+`p`. The reverse fails at `p = 1`, `q = w`. This test does not
+enumerate assignments.
+
 ## Conversion and readback
 
 [Conversion](src/nbe.rs) follows Edward Kmett’s
@@ -152,7 +158,8 @@ Run `no examples/levels.no` to see readback. The directive
 index one at depth two. This diagnostic displays explicit core syntax
 with a depth limit of 128. It checks the input and the quoted result
 at the given type and cross-checks them by substitution. Head reduction
-for elaboration and exposing products still uses syntax.
+for elaboration and exposing products still uses syntax. See the
+[comparison with substitution](PERFORMANCE.md#lf-conversion).
 
 ## Data declarations and case analysis
 

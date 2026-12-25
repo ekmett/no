@@ -125,6 +125,15 @@ choice against the production checker and replay. Run
 `python3 tests/multiplicity.py target/release/no`. The LF parser still
 takes concrete grades.
 
+[GradeSets.lean](GradeSets.lean) proves a separate symbolic check for
+grade expressions when only live grades vary. The literal `0` still
+erases a subtree. A nonconstant product is unrestricted when any of
+its variables is unrestricted. For two products, the budget covers
+the demand for every assignment exactly when each variable in the
+demand occurs in the budget. A failed check yields a concrete assignment.
+This result concerns one demand constraint built from addition, scaling
+and additive choice. Dependent typing and search still use concrete grades.
+
 ### Natural quantification
 
 [Index.lean](Index.lean) gives natural expressions their own de Bruijn
@@ -330,6 +339,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |
+| [No.Skew.lookup_iff and capture](Skew.lean) | Skew-tree lookup agrees with a flat environment and quotation increases the index by the number of intervening binders. The model abstracts arena allocation and uses mathematical sizes. | [NbE environments](../src/nbe.rs) |
 | [No.Core.preserve and recheck](Preservation.lean) | An ungraded certificate retains its type through finite sequences of principal reductions under all term constructors. | [Object checker](Checker.lean) |
 | [No.Multiplicity.specializes and compose_iff](Multiplicity.lean) | Successful universal checks specialize at every assignment. Composition scales its input grade by the two argument grades. | [Concrete instances](../tests/multiplicity.py) |
 | [No.Levels.same and address](Levels.lean) | Clearing a linear slot and removing its lexical level leave corresponding residuals. | [LF residual](../src/lf.rs) |
