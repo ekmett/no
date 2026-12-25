@@ -1,5 +1,5 @@
 import FactorLabels
-import SignedSource
+import SignedTerms
 
 /- Project original argument occurrences before any arithmetic rewrites.
    Literals supply values but do not connect factors. Repeated variables

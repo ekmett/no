@@ -1,3 +1,4 @@
+import SignedSource
 import QueryRows
 
 /- A scalar application exposes the LF goal arguments first, then the

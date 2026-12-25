@@ -1876,7 +1876,9 @@ their atomic negations. Expressions can use `add`, `mul`, `sub`, the
 explicit signed operators and `of_nat` on natural arguments. A negative
 query literal needs parentheses. Direct occurrences of the same variable
 must agree on its sort. Query arguments may also contain parenthesized
-arithmetic in prefix form or with infix `+`, `-` and `*`.
+arithmetic in prefix form or with infix `+`, `-` and `*`. The
+[integer statement](SignedTerms.lean) records the original argument
+positions, pins and aliases used by the arithmetic proofs.
 
 - `--signed-plan BITS SOURCE` generates the final ring plan before search.
 - `--signed-values BITS SOURCE ANSWER` checks the complete tuple and

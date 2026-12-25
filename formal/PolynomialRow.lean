@@ -1,4 +1,4 @@
-import SignedSource
+import SignedTerms
 import SpanCheck
 
 /- Degree-two arithmetic at one integer root. The lowerer accepts

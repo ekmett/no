@@ -1,4 +1,4 @@
-import SignedSource
+import SignedTerms
 
 /- Arithmetic in a query can refer to a hidden input or to a variable
    which also occurs directly in the answer. A signed output can accept

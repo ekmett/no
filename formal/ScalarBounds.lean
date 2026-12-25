@@ -1,5 +1,5 @@
 import AffineView
-import SignedSource
+import SignedTerms
 
 /- Interval propagation over unbounded integers. Each missing endpoint
    is independent, so a one-sided fact can survive several operations. -/

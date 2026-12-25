@@ -1,4 +1,4 @@
-import SignedSource
+import SignedTerms
 
 /- A direct argument may itself be determined by earlier source
    arguments. Read the original equality once. Reverse demand and
