@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 mod arithmetic;
 mod closed;
+pub use closed::SubjectIndices;
 pub(super) mod decision;
 use arithmetic::Calculation;
 

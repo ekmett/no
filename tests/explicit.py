@@ -811,6 +811,35 @@ with tempfile.TemporaryDirectory() as tmp:
     displayed = run(no, source).strip()
     compile_proof(source, f"%check (use 3) : {displayed}.")
     compile_proof(source, run(no, "--proof", source))
+    # The checked int domain introduces one widening around a natural
+    # application. Its declaration and its original argument still matter.
+    ops = "small : type = nat. alias : small -> small = x => 1. other : small -> small = x => 1."
+    for module in ("First", "Second"):
+        (root / (module + ".no")).write_text(ops)
+    prefix = "%import First. %import Second. pair : nat -> int -> type. yes : pair 2 1. "
+    supplied = prefix + "%query pair X (First::alias X)."
+    source.write_text(supplied)
+    claim = "%check yes : pair 2 (First::alias 2)."
+    graph = compile_proof(source, claim)
+    assert graph == compile_proof(source, "%check yes : pair 2 (of_nat (First::alias 2)).")
+    assert graph == run(no, "--proof-graph", source)
+    assert graph == compile_proof(source, run(no, "--proof", source))
+    query = next(line for line in graph.splitlines() if line.startswith("query "))
+    for term in ("First::alias 3", "First::other 2", "Second::alias 2", "int_add 0 1", "of_nat 1"):
+        # Each control is a valid proof with a different source pattern.
+        # Restore the requested query line to test the actual term match.
+        bad = f"%check yes : pair 2 ({term})."
+        source.write_text(prefix + "%query pair _ _.")
+        other = compile_proof(source, bad)
+        source.write_text(supplied)
+        verify(source, bad, reject=True)
+        verify(source, replace(other, "query (pair %0 %1)", query), reject=True)
+    source.write_text(prefix + "%query pair X (of_nat (First::alias X)).")
+    compile_proof(source, claim)
+    verify(source, "%check yes : pair 2 (of_nat 1).", reject=True)
+    source.write_text("pair : nat -> int -> type. yes : pair 1 1. %query pair X X.")
+    verify(source, "%check yes : pair 1 (of_nat 1).", reject=True)
+
     # A cast of an opaque natural must retain the selected atom.
     source.write_text("%use lists. n : nat. m : nat. p : list int -> type. "
                       "item : p [(of_nat n)]. %query p _.")

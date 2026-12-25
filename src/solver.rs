@@ -74,6 +74,7 @@ enum Goal {
     Conclusion(Id, usize, usize),
     CompareConclusion([Id; 3]),
     Number(Id, Id),
+    Subject(Id, usize, bool),
     Run(Id),
     Prove(Id),
     Equal(Id, Id),
@@ -2908,6 +2909,51 @@ fn drive(
             let step = match job {
                 Some(Goal::Conflict) => Step::Fail,
                 Some(Goal::Conclusion(id, rule, off)) => s.conclusion(id, rule, off, prog, budget),
+                Some(Goal::Subject(wire, rule, refine)) => {
+                    use crate::frontend::SubjectIndices;
+                    let mark = p.mark();
+                    match prog.subject_indices(
+                        output.kernel(),
+                        p,
+                        &s.heap,
+                        &s.indices,
+                        (wire, rule, refine),
+                        budget,
+                    ) {
+                        Ok(SubjectIndices::Checked(true)) => Step::Done,
+                        Ok(SubjectIndices::Checked(false)) => Step::Fail,
+                        Ok(SubjectIndices::Pending) => {
+                            p.rewind(mark);
+                            Step::Wait
+                        }
+                        Ok(SubjectIndices::Bind(rows)) => {
+                            // Only the first visit can emit equations. Recheck
+                            // conversion on the resulting grounded domains.
+                            s.goals.push(Goal::Subject(wire, rule, false));
+                            for (slot, shape, sort) in rows {
+                                let Some(value) =
+                                    shape.instantiate(wire, &mut s.heap, &mut s.indices, budget)
+                                else {
+                                    *budget = 0;
+                                    break;
+                                };
+                                if let Some(sort) = sort {
+                                    s.indices.push((value, sort));
+                                }
+                                s.goals.push(Goal::Equal(slot, value));
+                            }
+                            Step::Done
+                        }
+                        Err(error) => {
+                            p.rewind(mark);
+                            if *budget == 0 {
+                                Step::Exhausted
+                            } else {
+                                return Err(error);
+                            }
+                        }
+                    }
+                }
                 Some(Goal::Number(out, call)) => {
                     if matches!(output, Output::Assignment(_)) {
                         Step::Wait

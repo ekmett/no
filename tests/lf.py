@@ -1590,6 +1590,70 @@ assert run(late + "%query test (swap X).") == ["test (swap blue)"]
 assert run(late + "join : pin X -> ask (swap X). %query all ask _.") == [
     "ask (swap red)", "ask (swap blue)"]
 
+# The same selected constructor must fit the case and every other field.
+shade = """%data shade : nat -> type where red : shade 0. blue : shade 1. %end.
+methods : nat & nat = <1,1>.
+"""
+select = "(shade_case {nat} {I} X methods)"
+for sort, item, value in [("shade 1", "X", "blue"), ("list (shade 1)", "[X]", "[blue]")]:
+    query = f"%use lists. {shade} gate : {sort} -> nat -> type. ok : gate {item} 1. %query all gate {item} {select}."
+    assert run(query) == [f"gate {value} (shade_case {{nat}} {{1}} blue methods)"]
+    assert run(query.replace("{I}", "{0}")) == ["no_answer"]
+two = shade + "gate : nat -> nat -> type. ok : gate 1 1. "
+assert run(two + "%query all gate (shade_case {nat} {0} X methods) (shade_case {nat} {1} X methods).") == ["no_answer"]
+nested = """idx : type. z : idx. s : idx -> idx. one : idx = s z.
+%data key : idx -> type where k1 : key one. k2 : key (s (s z)). k3 : key z. %end.
+methods : nat & (nat & nat) = <1,<1,1>>.
+read : pi (0 i : idx). key (s i) -> nat = i x => key_case {nat} {s i} x methods.
+gate : nat -> type. ok : gate 1. %query all gate (read I X)."""
+assert run(nested) == ["gate (read z k1)", "gate (read (s z) k2)"]
+# A stuck opponent can match an opaque inhabitant.
+neutral = shade + "u : shade 1. gate : nat -> type. ok : gate (shade_case {nat} {1} u methods). "
+assert run(neutral + "%query gate (shade_case {nat} {1} X methods).") == ["unresolved"]
+
+# Shared syntax retains its sort at each dependent occurrence.
+mixed = """%data key : pi (0 a b : type). a -> b -> type where
+  left : key nat int 1 (of_nat 1).
+  right : key int nat (of_nat 1) 1.
+%end.
+methods : nat & nat = <7,7>.
+gate : nat -> type. ok : gate 7.
+"""
+for expression in ("1", "add 1 0", "add Y 1"):
+    call = f"gate (key_case {{nat}} {{T}} {{U}} {{{expression}}} {{{expression}}} X methods)."
+    assert run(mixed + "%query all " + call) == [
+        "gate (key_case {nat} {nat} {int} {1} {1} left methods)",
+        "gate (key_case {nat} {int} {nat} {1} {1} right methods)"]
+    source = mixed + "%query " + call
+    for bit in ("0", "1"):
+        with tempfile.TemporaryDirectory() as d:
+            cert = Path(d) / "answer"
+            graph = run(source, flags=("--bits", bit, "--proof-graph"))
+            cert.write_text("\n".join(graph) + "\n")
+            assert run(source, flags=("--verify-proof", cert)) == ["verified 1 LF obligation"]
+
+# An applied natural can widen only after the type index is known.
+typed = "id : nat -> nat = z => z. " + mixed
+goal = "gate (key_case {nat} {T} {U} {id 1} {id 1} X methods)."
+both = ["gate (key_case {nat} {nat} {int} {id 1} {id 1} left methods)",
+        "gate (key_case {nat} {int} {nat} {id 1} {id 1} right methods)"]
+for flags in [(), ("--no-jit",)]:
+    assert run(typed + "%query all " + goal, flags=flags) == both
+for bit, expected in enumerate(both):
+    mode = ("--bits", str(bit))
+    source = typed + "%query " + goal
+    assert run(source, flags=mode) == [f"{bit} [{bit}/2, {bit+1}/2) {expected}"]
+    with tempfile.TemporaryDirectory() as d:
+        cert = Path(d) / "answer"
+        cert.write_text("\n".join(run(source, flags=(*mode, "--proof-graph"))) + "\n")
+        assert run(source, flags=("--verify-proof", cert)) == ["verified 1 LF obligation"]
+
+# The same natural argument can be learned from the selected index.
+open_goal = goal.replace("id 1", "id Y")
+assert run(typed + "%query all " + open_goal) == both
+assert run(typed + "%query all " + open_goal, flags=("--draw",)) == run(
+    typed + "%query all " + open_goal, flags=("--draw", "--cold"))
+
 # A supplied motive without the subject and handlers is still data.
 case_prefix = colors.split("gate :")[0] + "gate : (color -o (color & color) -o color) -> type. "
 partial = case_prefix + "ok : gate (color_case {color}). %query gate (color_case {color})."

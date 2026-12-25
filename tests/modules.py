@@ -235,6 +235,39 @@ with tempfile.TemporaryDirectory() as path:
     assert run("%import Colors. %open Colors. " + query) == (
         "PaletteView::pick (PaletteView::turn Colors::blue)\n")
 
+    # A visible typed alias of a particular index does not expose
+    # the underlying constructors until their module is opened.
+    put("Shades", "%data shade : nat -> type where red : shade 0. blue : shade 1. %end. "
+        "methods : nat & nat = <1,1>.")
+    put("ShadeView", "%import Shades. tint : type = Shades::shade 1. cold : tint = Shades::blue. "
+        "read : tint -> nat = x => Shades::shade_case {nat} {1} x Shades::methods. "
+        "gate : nat -> type. ok : gate 1.")
+    query = "%import ShadeView. %open ShadeView. %query gate (read X)."
+    cert.write_text("%check ShadeView::ok : ShadeView::gate (ShadeView::read ShadeView::cold).")
+    run(query, "--verify-proof", cert)
+    assert run(query) == "unresolved\n"
+    opened = "%import Shades. %open Shades. " + query
+    assert run(opened, "--bits", "0") == "0 [0/2, 1/2) no_answer\n"
+    assert run(opened, "--bits", "1") == "1 [1/2, 2/2) ShadeView::gate (ShadeView::read Shades::blue)\n"
+    cert.write_text(run(opened, "--proof-graph"))
+    run(opened, "--verify-proof", cert)
+
+    # Both orders of equal private and public coordinates can supply
+    # the same visible witness without adding a second value choice.
+    put("Dyes", "color : type. red : color.")
+    put("Mix", "%import Dyes. color : type = Dyes::color. hot : color = Dyes::red. "
+        "%data pair : color -> color -> type where "
+        "first : pair Dyes::red hot. second : pair hot Dyes::red. %end. "
+        "methods : nat & nat = <1,1>. gate : nat -> type. ok : gate 1.")
+    query = "%import Mix. %open Mix. %query gate (pair_case {nat} {I} {I} X methods)."
+    for bit, name in [(0, "first"), (1, "second")]:
+        bits = ("--bits", str(bit))
+        assert run(query, *bits) == (
+            f"{bit} [{bit}/2, {bit+1}/2) Mix::gate "
+            f"(Mix::pair_case {{nat}} {{Mix::hot}} {{Mix::hot}} Mix::{name} Mix::methods)\n")
+        cert.write_text(run(query, *bits, "--proof-graph"))
+        run(query, "--verify-proof", cert)
+
     # A public fact can carry a private scalar inside a constructor.
     # Matching the scalar grants no permission to use its private name.
     put("Keys","secret : nat = add 3 4.")

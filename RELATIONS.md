@@ -145,8 +145,8 @@ of the constructors registered for that eliminator. An opaque
 another stuck term such as `swap u`, that reasoning would fail
 because `X = u` could work. Search leaves that comparison unresolved.
 
-At a stalled comparison this split requires an unindexed family with
-every registered constructor visible, active and taking no arguments.
+At a stalled comparison this split requires every registered
+constructor to be visible, active and taking no arguments.
 Search follows aliases and links to the demanded wire. Each branch
 binds it once, in declaration order, and retries every obligation.
 This covers the possible values up to LF conversion. A second spelling
@@ -159,6 +159,32 @@ Weights on proof labels do not weight these values. In this example
 `--bits 0` fails in the lower half and `--bits 1` succeeds in the upper
 half. The scan of delayed jobs, links, clauses and constructor positions
 uses the search allowance. A cutoff leaves the search incomplete.
+
+For indexed families, the result indices constrain every occurrence of
+the chosen subject. For example, these three positions occupy equal
+intervals.
+
+```
+zero : nat = add 0 0.
+%data pair : nat -> nat -> type where
+  xx : pair 0 zero. xy : pair 0 1. yy : pair 1 1.
+%end.
+methods : nat & (nat & nat) = <7,<7,7>>.
+ask : nat -> type. valid : ask 7.
+%query all ask (pair_case {nat} {I} {I} X methods).
+```
+
+The shared index admits `xx` at zero and `yy` at one. The middle
+interval still selects `xy`, but its indices disagree and it fails.
+With two independent indices all three choices can succeed.
+
+On each indexed branch, search inspects the typed argument positions
+that use the subject, including list elements. It compares closed
+indices by LF conversion and can obtain equations for open parameters
+under matching rigid heads. The equations share the original argument
+slots. After they run, search rechecks the resulting domains against
+the declared constructor type. An unsupported open computation can
+leave the branch unresolved. This work uses the same search allowance.
 
 Omission applies at the query head and at fields with a known first-order
 domain. If the domain depends on an earlier argument, search checks

@@ -2,10 +2,12 @@
 //! application. Rebuild it from the current branch, never from a previous
 //! assignment or an unchecked source suggestion.
 use super::{Builder, Reduction, Structure};
+mod indices;
 use crate::frontend::{HashMap, HeadIndex, Id, Kernel, Node, Program, Term};
 use crate::lf::{INT, MAX_CHECK_DEPTH, NAT, TYPE};
 use crate::number::{Digits, Pool};
 use crate::scope::{visible, Scope};
+pub use indices::SubjectIndices;
 
 struct Reader<'a> {
     pool: &'a Pool,
@@ -265,13 +267,25 @@ impl Program {
         if !reader.open {
             return Ok(Reduction::Pending);
         }
+        Ok(match self.closed_value(k, term, 0)? {
+            Some(shape) => Reduction::Structure(shape),
+            None => Reduction::Pending,
+        })
+    }
+
+    fn closed_value(
+        &self,
+        k: &mut Kernel,
+        term: Id,
+        depth: usize,
+    ) -> Result<Option<Structure>, String> {
         let mut b = Builder {
             registered: Some(self),
             ..Builder::default()
         };
-        let root = b.lower(k, &self.scope, term, 0)?;
+        let root = b.lower(k, &self.scope, term, depth)?;
         if matches!(b.nodes[root], Term::Pending) {
-            return Ok(Reduction::Pending);
+            return Ok(None);
         }
         let mut private = Vec::new();
         for (i, node) in b.nodes.iter().enumerate() {
@@ -281,7 +295,7 @@ impl Program {
                 }
             }
         }
-        Ok(Reduction::Structure(Structure {
+        Ok(Some(Structure {
             private,
             cost: b.cost + b.nodes.len(),
             nodes: b.nodes,

@@ -61,7 +61,10 @@ impl Choice {
                     let goal = state.push(super::Term::Call(clause.name.clone(), Vec::new()));
                     state.enter_rule(prog, rule, &[], goal);
                 }
-                state.assign_constructor(*wire, clause.constructor.as_ref().unwrap())
+                state.assign_constructor(*wire, clause.constructor.as_ref().unwrap());
+                if matches!(self, Self::Constructor { .. }) && !clause.head.is_empty() {
+                    state.goals.push(super::Goal::Subject(*wire, rule, true));
+                }
             }
             Self::Clause { goal, args, rules } => state.enter_rule(prog, rules[index], args, *goal),
             Self::Value {

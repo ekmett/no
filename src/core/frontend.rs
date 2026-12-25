@@ -6,7 +6,7 @@ use crate::number::Word;
 use std::collections::{HashMap, HashSet};
 mod aliases;
 mod views;
-pub use views::{Reduction, View};
+pub use views::{Reduction, SubjectIndices, View};
 mod applications;
 pub use applications::Element;
 mod delayed;
@@ -1092,12 +1092,6 @@ impl Query {
                     }
                     continue;
                 }
-                if let Node::App(head, x) = k.node(value) {
-                    if head == k.of_nat && !expected.signed {
-                        stack.push((pattern, x));
-                        continue;
-                    }
-                }
             }
             let ok = match &self.pattern()[pattern] {
                 Term::Free => {
@@ -1128,7 +1122,18 @@ impl Query {
                     }
                 }
                 Term::Call(name, args) => {
-                    let mut h = value;
+                    // Elaboration inserts of_nat when a declared natural
+                    // meets an integer domain, even if a source argument
+                    // was open. The checked goal establishes both sorts.
+                    // An explicit cast remains part of the source spine.
+                    let mut h = match k.node(value) {
+                        Node::App(op, x)
+                            if op == k.of_nat && k.lookup(name).is_ok_and(|decl| decl != op) =>
+                        {
+                            x
+                        }
+                        _ => value,
+                    };
                     for &arg in args.iter().rev() {
                         let Node::App(f, x) = k.node(h) else {
                             return Err("wrong query arity".to_string());

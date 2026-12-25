@@ -425,6 +425,45 @@ gate : color -> type.
         assert sorted(bounded(row)[3] for row in result) == sorted(expected)
     hidden = same + "ok : gate red. h : nat -> type. via : gate (swap X) -> h 1. %query all h _."
     assert classes(hidden) == (["h 1"], {"h 1": (2, 1)}, (0, 0))
+    # Constructor positions survive an index clash. Each branch refines all
+    # occurrences of I together, including a transparent zero.
+    indexed = """zero : nat = add 0 0.
+%data pair : nat -> nat -> type where
+  xx : pair 0 zero. xy : pair 0 1. yy : pair 1 1.
+%end.
+methods : nat & (nat & nat) = <7,<7,7>>.
+ask : nat -> type. valid : ask 7.
+"""
+    diagonal = indexed + "%query all ask (pair_case {nat} {I} {I} X methods)."
+    corners = [f"ask (pair_case {{nat}} {{{i}}} {{{i}}} {c} methods)"
+               for i, c in [(0, "xx"), (1, "yy")]]
+    assert run(diagonal) == corners
+    assert run(diagonal, "--bits", "011") == ["011 [1/3, 2/3) no_answer"]
+    assert run(diagonal.replace("{I} {I}", "{I} {J}")) == [
+        corners[0], "ask (pair_case {nat} {0} {1} xy methods)", corners[1]]
+    assert run(diagonal.replace("{I} {I}", "{1} {zero}")) == ["no_answer"]
+    assert run(diagonal.replace("{I} {I}", "{zero} {0}")) == corners[:1]
+    assert run(diagonal, "--steps", "1") == ["budget_exhausted"]
+    for depth in (6, 12):
+        result = run(diagonal, "--bit-depth", str(depth))
+        assert result == run(diagonal, "--cold", "--bit-depth", str(depth))
+        assert sorted(bounded(row)[3] for row in result) == corners
+    single = diagonal.replace("query all", "query")
+    for bits in ("00", "11"):
+        for mode in ("--proof", "--proof-graph"):
+            cert = run(single, "--bits", bits, mode)
+            proof.write_text("\n".join(cert) + "\n")
+            run(single, "--verify-proof", proof)
+            run(single.replace("xx : pair 0 zero", "xx : pair 0 1")
+                if bits == "00" else single.replace("yy : pair 1 1", "yy : pair 1 0"),
+                "--verify-proof", proof, error=True)
+    indexed_read = indexed + (
+        "read : pi (0 i j : nat). pair j i -> nat = i j x => pair_case {nat} {j} {i} x methods. "
+        "%query all ask (read I J X).")
+    assert run(indexed_read) == ["ask (read 0 0 xx)", "ask (read 1 0 xy)", "ask (read 1 1 yy)"]
+    indexed_hidden = indexed + "test : nat -> type. via : ask (pair_case {nat} {I} {I} X methods) -> test 1. %query all test _."
+    _, support, failed = classes(indexed_hidden)
+    assert support["test 1"][0] == 2 and failed[0] == 1
     # Different inputs to the zero product remain distinct where the
     # second field observes them. An unpinned unused argument stays open.
     zero = "f : nat -> nat = x => mul 0 x. p : nat -> nat -> type. "

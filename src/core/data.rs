@@ -240,7 +240,7 @@ impl Kernel {
     }
 
     // A case can proceed only by inspecting the subject at this
-    // registered prefix. Keep just an unindexed, directly demanded wire.
+    // registered prefix. Keep only a directly demanded wire.
     pub(crate) fn data_subject(&self, term: Id) -> Option<(Id, usize)> {
         let App(g, _) = self.node(term) else {
             return None;
@@ -251,8 +251,8 @@ impl Kernel {
         let Var(slot) = self.node(subject) else {
             return None;
         };
-        let (head, params) = self.eliminator_prefix(prefix)?;
-        (params.len() == 1).then_some((head, slot))
+        let (head, _) = self.eliminator_prefix(prefix)?;
+        Some((head, slot))
     }
 
     pub fn nullary_method(&self, head: Id, name: &str) -> Option<(usize, usize)> {

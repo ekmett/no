@@ -130,7 +130,7 @@ impl State {
                 for (i, c) in prog.clauses.iter().enumerate() {
                     pay(left, 1)?;
                     let Some(name) = &c.constructor else { continue };
-                    if !c.head.is_empty() || !c.spine.is_empty() || !q.in_scope(name) {
+                    if !c.spine.is_empty() || !q.in_scope(name) {
                         continue;
                     }
                     let Some((index, count)) = k.nullary_method(elim, name) else {
