@@ -894,6 +894,46 @@ two erased arguments of `leaf` before its live field. Replacing
 invalidates the prior plan. Higher-order rules continue to use their
 existing projection.
 
+### Linking a supplied open execution
+
+[Linked continuation](examples/linked-continuation.no) asks for a
+function whose last argument `k` has type
+
+```no
+tag (wrap c) (mark c) -> valid (wrap c) -o valid (wrap c)
+```
+
+Both `mark c` and `other c` have the right type for the linear
+argument. You can check both against the same source and schedule.
+
+```sh
+d=$(mktemp -d)
+p=examples/linked-continuation.no
+target/release/no --schedule tag "$p" > "$d/plan"
+for v in mark other; do
+  echo "take = c k => k (make {c}) ($v c)." > "$d/proof"
+  target/release/no-check --compile-proof "$d/proof" "$p" > "$d/$v.dag"
+  target/release/no-check --verify-schedule tag "$d/plan" --evidence "$d/$v.dag" "$p"
+done
+```
+
+Only the first supplies the answer mentioned by `make`. The [full
+comparison](tests/bench/schedule.rs) checks this additional property
+on the actual binding graph. [OpenExecution.lean](formal/OpenExecution.lean)
+recovers the typed arguments of each supplied rule, following every
+recursive premise at its original position. [ScheduleCursor.lean](formal/ScheduleCursor.lean)
+checks the surrounding products and lambdas. The binder for `k`
+shifts all earlier indices by one. Its two application edges must point
+to the supplied proof and the particular answer indexed by that proof.
+
+[OpenContinuation.lean](formal/OpenContinuation.lean) proves the link
+for a single explicit binding of this shape under an admitted sequence
+of blocks. The live input and answer consume all initially available
+linear fields and agree on every partially spent budget. Rust still
+checks the whole LF binding and the canonical graph. This is a check on
+a supplied derivation. A later eligible clause is allowed, and the result
+does not imply first-match search or coverage of open inputs.
+
 ### Indexed answers as inputs
 
 In [lamp echo](examples/lamp-echo.no), `echoStep` calls `pulse x p y`

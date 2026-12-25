@@ -1,0 +1,22 @@
+# Two constructors can give the same item a validity proof.
+token : type.
+coin : token.
+item : type.
+wrap : token -o item.
+valid : item -> type.
+mark : pi (1 t : token). valid (wrap t).
+other : pi (1 t : token). valid (wrap t).
+
+tag : pi (w x : item). valid x -> type.
+%mode tag +I -R.
+make : {0 t : token} -> tag (wrap t) (mark t).
+%block owns : block {1 x : token}.
+%worlds (owns) (token) (item) (valid _) (tag _ _).
+%terminates I (tag I _).
+%freeze token item valid tag.
+
+# k's first argument mentions mark c. LF permits either proof of
+# valid (wrap c) as its second argument. The execution link requires mark c.
+%synth take : pi (1 c : token)
+  (1 k : tag (wrap c) (mark c) -> valid (wrap c) -o valid (wrap c)).
+  valid (wrap c).

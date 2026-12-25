@@ -36,7 +36,7 @@ theorem declared {g e} (hit : e ∈ entries g) :
 
 def named (g : Rows) (label : String) := (entries g).find? (·.label == label)
 
-private def address (g : Rows) (row : String) : Option Nat := do
+def address (g : Rows) (row : String) : Option Nat := do
   let i := g.idxOf row
   guard (g[i]? = some row)
   return i
@@ -81,7 +81,7 @@ theorem named_ok {g label e} (hit : named g label = some e) :
   rw [← name]
   exact declared (List.mem_of_find?_eq_some hit)
 
-private theorem address_ok {g row i} (ok : address g row = some i) :
+theorem address_ok {g row i} (ok : address g row = some i) :
     g[i]? = some row := by
   simp [address,Option.bind_eq_some_iff,guard] at ok
   exact ok.2 ▸ ok.1

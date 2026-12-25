@@ -1,5 +1,5 @@
 import ScheduleDescent
-import ScheduleWorld
+import OpenContinuation
 
 /- The differential checks run first against the whole frozen source.
    Rust compiles the requested certificates against the actual queries.
@@ -130,6 +130,23 @@ def main (args : List String) : IO Unit := do
     let expect :: header := entries[n*i]!.splitOn "\n" | throw (IO.userError "missing source")
     let graph := entries[n*i+1]! ++ "\n"
     let plan := entries[n*i+2]!
+    if ["open","crossed","outside"].contains expect then
+      let (metadata,tail) := header.span fun row => !row.startsWith "block "
+      let (blocks,_) := tail.span (·.startsWith "block ")
+      let name := entries[n*i+3]!
+      let dag := entries[n*i+4]! ++ "\n"
+      let some d := Data.Live.check metadata blocks graph plan
+        | throw (IO.userError s!"missing live schedule at {i}")
+      if expect == "crossed" then
+        let some lines := No.EventText.tableBody "NO-LF-1" dag 1048576
+          | throw (IO.userError "missing graph")
+        let footer :: body := lines.reverse | throw (IO.userError "missing binding")
+        unless (Data.Live.proposal d body.reverse footer).isSome do
+          throw (IO.userError "crossed graph failed before comparing the continuation")
+      let hit := Data.Live.checkOpen metadata blocks graph plan name dag
+      unless hit.isSome == (expect == "open") do
+        throw (IO.userError s!"open execution mismatch at {i} ({expect})")
+      continue
     let typed := ["bind","bind-many","unknown","bind-reusable","stale-block"].contains expect
     if typed || ["linear","reuse","erased","stale","imbalance"].contains expect then
       let (metadata,tail) := header.span fun row => !row.startsWith "block "

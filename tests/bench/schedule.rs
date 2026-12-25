@@ -14,10 +14,14 @@ struct Snapshot {
 }
 
 fn observed(source: &str, entry: &str) -> Result<Snapshot, String> {
+    snapshot(source, entry, None)
+}
+
+fn snapshot(source: &str, entry: &str, proof: Option<&str>) -> Result<Snapshot, String> {
     let (checked, calls) = crate::lf::modes::descent::capture(|| {
         Modules::default()
             .checked(1_000_000)?
-            .projection(source, None)
+            .projection(source, proof)
     });
     let (parser, mut k) = checked?;
     let name = parser.resolved(entry.to_owned())?;
@@ -371,7 +375,88 @@ fn checked_schedules() -> Result<(), String> {
     let later = compile(&same, &proofs[0].replace("echoRed", "echoLater"))?;
     assert_ne!(&later, duplicate_dag);
     pair("no", duplicate, &duplicate.plan, &later);
+    continuations(&mut replay)?;
     assert!(lean(&replay, true).is_empty());
+    Ok(())
+}
+
+// Every submitted graph is a legal LF proof. In the crossed cases the
+// continuation receives a different live value of the very same type.
+fn continuations(input: &mut String) -> Result<(), String> {
+    let mut case =
+        |expected: &str, src: &str, family: &str, name: &str, proof: &str| -> Result<(), String> {
+            let graph = compile(src, proof)?;
+            let checked = snapshot(src, family, Some(&graph))?;
+            write!(
+                input,
+                "{expected}\n{}\n{}\n{name}\n\n{graph}\n",
+                checked.frozen, checked.plan
+            )
+            .unwrap();
+            Ok(())
+        };
+    let tag = include_str!("../../examples/linked-continuation.no");
+    let mark = "take = c k => k (make {c}) (mark c).";
+    case("open", tag, "tag", "take", mark)?;
+    case(
+        "crossed",
+        tag,
+        "tag",
+        "take",
+        &mark.replace("mark c", "other c"),
+    )?;
+    let closed = tag.split_once("%synth").unwrap().0.to_owned()
+        + "
+        %synth use : pi (1 k : tag (wrap coin) (mark coin) ->
+          valid (wrap coin) -o valid (wrap coin)). valid (wrap coin).";
+    case(
+        "open",
+        &closed,
+        "tag",
+        "use",
+        "use = k => k (make {coin}) (mark coin).",
+    )?;
+
+    // The supplied proof can use another eligible clause. A proof of
+    // the application is enough here, regardless of search priority.
+    let late = tag.replace(
+        "%block owns",
+        "also : {0 t : token} -> tag (wrap t) (mark t).\n%block owns",
+    );
+    case("open", &late, "tag", "take", &mark.replace("make", "also"))?;
+
+    let source = include_str!("../../examples/typed-mirror.no").to_owned()
+        + "
+        %synth swap : pi (0 x : tm) (1 d : of x base)
+          (0 y : tm) (1 e : of y (arr base base))
+          (1 k : mirror (node (leaf d) (leaf e)) (node (leaf e) (leaf d)) -> tree -o tree).
+          tree.";
+    let proof = "swap = x d y e k =>
+        k (mirNode {(leaf d)} {(leaf e)} {(leaf d)} {(leaf e)}
+           (mirLeaf {x} {base} {d}) (mirLeaf {y} {arr base base} {e}))
+          (node (leaf e) (leaf d)).";
+    case("open", &source, "mirror", "swap", proof)?;
+    let crossed = proof.replace("node (leaf e) (leaf d)", "node (leaf d) (leaf e)");
+    case("crossed", &source, "mirror", "swap", &crossed)?;
+    let copied = proof.replace("node (leaf e) (leaf d)", "node (leaf d) (leaf d)");
+    assert!(compile(&source, &copied).is_err());
+
+    let outside = source.replace("(1 d : of x base)", "(w d : of x base)");
+    // Reusing this same term at reusable grades isolates consumption
+    // from the separate equality demanded by the continuation.
+    compile(&outside.replace("(1 e : of y", "(w e : of y"), &copied)?;
+    case("outside", &outside, "mirror", "swap", proof)?;
+    let prefix = source
+        .replace(
+            "(0 x : tm) (1 d : of x base)",
+            "(0 a : tp) (0 x : tm) (1 d : of x a)",
+        )
+        .replace("(1 e : of y (arr base base))", "(w e : of y (arr a a))");
+    let shifted = proof
+        .replace("x d y e k", "a x d y e k")
+        .replace("{base}", "{a}")
+        .replace("arr base base", "arr a a");
+    case("open", &prefix, "mirror", "swap", &shifted)?;
     Ok(())
 }
 

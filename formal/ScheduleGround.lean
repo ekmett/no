@@ -229,7 +229,7 @@ theorem address {x : String} (mem : x ∈ ns) : ns[ns.idxOf x]? = some x := by
     · rw [List.idxOf_cons,beq_eq_false_iff_ne.mpr eq]
       exact ih ((List.mem_cons.mp mem).resolve_left (Ne.symm eq))
 
-private def unpack : P → P × Row
+def unpack : P → P × Row
   | .app f x => let (h,as) := unpack f; (h,as ++ [x])
   | h => (h,[])
 
