@@ -45,12 +45,8 @@ struct Step<'a> {
     row: Option<Row>,
 }
 
-/// The integer commitment reads the expanded record. The forward and
-/// reverse sweeps can consume the same checked inputs without repacking it.
-pub struct Boundary {
-    pub words: Vec<Vec<u64>>,
-    pub compact: Vec<u64>,
-}
+mod boundary;
+pub(crate) use boundary::Boundary;
 
 /// A first-use definition can be followed backwards on two checked
 /// assignments even when a witness product must stay in the proof.
@@ -228,19 +224,9 @@ impl<'a> Tape<'a> {
         start..start + n
     }
 
-    /// Check supplied destinations in place. Only expansion creates empty
-    /// slots, and only for definitions whose inputs are already available.
-    fn check_or_fill(&self, words: &mut [Vec<u64>]) -> Result<(), String> {
-        for (i, e) in self.graph.gates.iter().enumerate() {
-            if self.definition(i) && words[e.reads()[2]].is_empty() {
-                let out = record::arithmetic(
-                    matches!(e, Gate::Mul(_)),
-                    &words[e.reads()[0]],
-                    &words[e.reads()[1]],
-                )
-                .ok_or("overflow reconstructing wire")?;
-                words[e.reads()[2]] = out[..self.graph.bits / 16].to_vec();
-            } else if !record::exact(e, words) {
+    fn check(&self, words: &[Vec<u64>]) -> Result<(), String> {
+        for e in &self.graph.gates {
+            if !record::exact(e, words) {
                 return Err(e.error());
             }
         }
@@ -249,7 +235,7 @@ impl<'a> Tape<'a> {
 
     /// Every supplied word, including a value we could recompute, must
     /// pass exact checking before it can be elided.
-    pub fn compact(&self, mut words: Vec<Vec<u64>>) -> Result<Vec<u64>, String> {
+    pub fn compact(&self, words: Vec<Vec<u64>>) -> Result<Vec<u64>, String> {
         if words.len() != self.wires.len()
             || words
                 .iter()
@@ -262,7 +248,7 @@ impl<'a> Tape<'a> {
                 return Err(format!("wrong tape constant at wire {i}"));
             }
         }
-        self.check_or_fill(&mut words)?;
+        self.check(&words)?;
         let mut compact = Vec::with_capacity(self.slots * (self.graph.bits / 16));
         for (id, word) in words.into_iter().enumerate() {
             if self.retained(id) {
@@ -277,7 +263,7 @@ impl<'a> Tape<'a> {
     pub fn encode_boundary(&self, line: &str) -> Result<String, String> {
         let mut text = String::from("$boundary");
         let mut id = 0;
-        let mut words = self.graph.cells(line, |token, word| {
+        let words = self.graph.cells(line, |token, word| {
             if self.retained(id) {
                 let digits = token.trim_start_matches('0');
                 text.push(' ');
@@ -286,13 +272,13 @@ impl<'a> Tape<'a> {
             id += 1;
             word
         })?;
-        self.check_or_fill(&mut words)?;
+        self.check(&words)?;
         Ok(text)
     }
 
     /// The plan supplies both the positions and the widths. Never trust a
     /// producer-supplied mask, address or length to choose what is checked.
-    pub fn decode_boundary(&self, text: &str) -> Result<Boundary, String> {
+    pub fn decode_boundary(self, text: &str) -> Result<Boundary<'a>, String> {
         let mut fields = text.strip_suffix('\n').unwrap_or(text).split(' ');
         if fields.next() != Some("$boundary") {
             return Err("expected $boundary".into());
@@ -309,10 +295,7 @@ impl<'a> Tape<'a> {
         if fields.next().is_some() {
             return Err("extra boundary values".into());
         }
-        Ok(Boundary {
-            words: self.expand(&compact)?,
-            compact,
-        })
+        Boundary::checked(self, compact)
     }
 
     fn input<'b>(&'b self, id: usize, compact: &'b [u64]) -> &'b [u64] {
@@ -431,19 +414,9 @@ impl<'a> Tape<'a> {
         Ok((out, adj.capacity() * 3))
     }
 
+    #[cfg(test)]
     fn expand(&self, compact: &[u64]) -> Result<Vec<Vec<u64>>, String> {
-        let n = self.graph.bits / 16;
-        if compact.len() != self.slots * n || compact.iter().any(|&d| d >= RADIX) {
-            return Err("invalid compact values".into());
-        }
-        let mut words = vec![Vec::new(); self.wires.len()];
-        for (id, w) in self.wires.iter().enumerate() {
-            if w.input != NONE {
-                words[id] = self.input(id, compact).to_vec();
-            }
-        }
-        self.check_or_fill(&mut words)?;
-        Ok(words)
+        Boundary::checked(Self::compile(self.graph)?, compact.to_vec()).map(|b| b.materialize())
     }
 }
 
@@ -645,9 +618,12 @@ mod tests {
                 let text = tape.encode_boundary(&format!("$values {full}")).unwrap();
                 let [a, b] = expected.map(|i| words[i][0]);
                 assert_eq!(text, format!("$boundary {a} {b}"));
-                let decoded = tape.decode_boundary(&text).unwrap();
-                assert_eq!(decoded.words, words);
-                assert_eq!(decoded.compact, tape.compact(words.clone()).unwrap());
+                let decoded = Tape::compile(&graph)
+                    .unwrap()
+                    .decode_boundary(&text)
+                    .unwrap();
+                assert_eq!(decoded.materialize(), words);
+                assert_eq!(decoded.into_tape().1, tape.compact(words.clone()).unwrap());
                 check_laws(&f, &graph, words);
             }
         }
@@ -663,7 +639,11 @@ mod tests {
         );
         assert!(tape.encode_boundary("$values 0 2").is_err());
         assert_eq!(
-            tape.decode_boundary("$boundary 0\n").unwrap().words,
+            Tape::compile(&graph)
+                .unwrap()
+                .decode_boundary("$boundary 0\n")
+                .unwrap()
+                .materialize(),
             graph.words("$values 0 1").unwrap()
         );
         for bad in [
@@ -678,14 +658,17 @@ mod tests {
             "$boundary 65536",
             "$boundary 65535",
         ] {
-            assert!(tape.decode_boundary(bad).is_err(), "{bad:?}");
+            assert!(
+                Tape::compile(&graph).unwrap().decode_boundary(bad).is_err(),
+                "{bad:?}"
+            );
         }
         // The public plan alone determines this record.
         let graph = Plan::parse("NO-NAT-1 16\nk 1\nv\nadd 0 0 1\n").unwrap();
         let tape = Tape::compile(&graph).unwrap();
         assert_eq!(tape.encode_boundary("$values 2").unwrap(), "$boundary");
         assert_eq!(
-            tape.decode_boundary("$boundary").unwrap().words,
+            tape.decode_boundary("$boundary").unwrap().materialize(),
             graph.words("$values 2").unwrap()
         );
     }

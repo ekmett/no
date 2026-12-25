@@ -7,7 +7,7 @@ use crate::{
     },
     plan::{Gate, Layout, Plan},
     record,
-    tape::Tape,
+    tape::{Boundary, Tape},
 };
 use std::fmt::Write as _;
 
@@ -41,20 +41,17 @@ impl Plan {
     pub fn boundary(&self, full: &str) -> Result<String, String> {
         Tape::compile(self)?.encode_boundary(full_line(full)?)
     }
-    /// Parse a full assignment or reconstruct an exact, checked boundary.
-    /// Full assignments may be committed before validation.
+    /// Parse a full assignment or validate the exact reconstruction of a
+    /// compact boundary. Full assignments may be committed before validation.
     pub fn record(&self, input: &str) -> Result<Record<'_>, String> {
-        let (words, checked) = if input.starts_with("$boundary") {
-            let tape = Tape::compile(self)?;
-            let decoded = tape.decode_boundary(input)?;
-            (decoded.words, Some((tape, decoded.compact)))
+        let payload = if input.starts_with("$boundary") {
+            Payload::Compact(Tape::compile(self)?.decode_boundary(input)?)
         } else {
-            (self.words(full_line(input)?)?, None)
+            Payload::Full(self.words(full_line(input)?)?)
         };
         Ok(Record {
             graph: self,
-            words,
-            checked,
+            payload,
         })
     }
 }
@@ -70,25 +67,28 @@ fn full_line(input: &str) -> Result<&str, String> {
 
 pub struct Record<'a> {
     graph: &'a Plan,
-    words: Vec<Vec<u64>>,
-    // Decoding a boundary checks all original integer constraints. A full
-    // record may be committed before checking, including in negative tests.
-    checked: Option<(Tape<'a>, Vec<u64>)>,
+    payload: Payload<'a>,
+}
+
+// Full assignments may be committed before checking. A compact input
+// is accepted only after every bounded integer obligation succeeds.
+enum Payload<'a> {
+    Full(Vec<Vec<u64>>),
+    Compact(Boundary<'a>),
 }
 
 impl<'a> Record<'a> {
     fn kind(&self) -> &'static str {
-        if self.checked.is_some() {
-            "reconstructed"
-        } else {
-            "full"
+        match self.payload {
+            Payload::Compact(_) => "reconstructed",
+            Payload::Full(_) => "full",
         }
     }
 
     fn check(&self, required: impl Fn(usize) -> bool) -> Result<(), String> {
-        if self.checked.is_none() {
+        if let Payload::Full(words) = &self.payload {
             for (i, e) in self.graph.gates.iter().enumerate() {
-                if required(i) && !record::exact(e, &self.words) {
+                if required(i) && !record::exact(e, words) {
                     return Err(e.error());
                 }
             }
@@ -96,38 +96,29 @@ impl<'a> Record<'a> {
         Ok(())
     }
 
-    // Horner and the verifier work directly from the original words.
-    // A compact opening has already passed every exact check and carries
-    // its compiled public schedule. Compile only once per record.
-    fn scheduled(
-        self,
-        required: impl Fn(&Tape, usize) -> bool,
-    ) -> Result<(Tape<'a>, Vec<Vec<u64>>), String> {
-        let tape = if let Some((tape, _)) = self.checked {
-            tape
-        } else {
-            let tape = Tape::compile(self.graph)?;
-            self.check(|i| required(&tape, i))?;
-            tape
-        };
-        Ok((tape, self.words))
+    fn absorb(&self, h: &mut blake3::Hasher) {
+        match &self.payload {
+            Payload::Full(words) => self.graph.absorb(h, words),
+            Payload::Compact(b) => b.visit(|word| self.graph.absorb_word(h, word)),
+        }
     }
 
-    // The full word vector dies here, before projecting any field rows.
     fn into_tape(self) -> Result<(Tape<'a>, Vec<u64>), String> {
-        if let Some(boundary) = self.checked {
-            return Ok(boundary);
+        match self.payload {
+            Payload::Compact(b) => Ok(b.into_tape()),
+            Payload::Full(words) => {
+                let tape = Tape::compile(self.graph)?;
+                let compact = tape.compact(words)?;
+                Ok((tape, compact))
+            }
         }
-        let tape = Tape::compile(self.graph)?;
-        let compact = tape.compact(self.words)?;
-        Ok((tape, compact))
     }
 
     /// BLAKE3 of the expanded little-endian integer payload alone.
     /// For independent encoding checks, not a statement commitment.
     pub fn payload_digest(&self) -> [u8; 32] {
         let mut h = blake3::Hasher::new();
-        self.graph.absorb(&mut h, &self.words);
+        self.absorb(&mut h);
         *h.finalize().as_bytes()
     }
 
@@ -138,7 +129,7 @@ impl<'a> Record<'a> {
         h.update(b"No/integer-opening/v1");
         h.update(&self.graph.digest());
         h.update(nonce);
-        self.graph.absorb(&mut h, &self.words);
+        self.absorb(&mut h);
         *h.finalize().as_bytes()
     }
 }
@@ -158,7 +149,15 @@ impl Record<'_> {
             return Err("integer commitment mismatch".into());
         }
         let field = Field::select(&root)?;
-        let values: Vec<_> = r.words.iter().map(|w| field.project(w)).collect();
+        let expanded;
+        let words = match &r.payload {
+            Payload::Full(w) => w,
+            Payload::Compact(b) => {
+                expanded = b.materialize();
+                &expanded
+            }
+        };
+        let values: Vec<_> = words.iter().map(|w| field.project(w)).collect();
         let mut column = format!("NO-TRACE-1 {digest} {} {}", field.modulus(), values.len());
         for &x in &values {
             column.push('\n');
@@ -179,7 +178,7 @@ impl Record<'_> {
                 return Err(e.error());
             }
         }
-        let link = field.link(root, &r.words, &values)?;
+        let link = field.link(root, words, &values)?;
         Ok(format!(
             "verified {} opening root={digest} q={} attempts={} {link}",
             r.kind(),
@@ -272,7 +271,7 @@ fn compare_openings(shape: &str, graph: &Plan, words: Vec<Vec<u64>>) -> usize {
     assert_eq!(adjoints, 3 * forward);
     assert_eq!(proof.statement, reference.statement);
     assert_eq!(proof.proof, reference.proof);
-    let projection = Projection {
+    let projection = Projection::Dense {
         wires: &wires,
         rows: &mut gates.iter().filter_map(|g| g.row()),
     };
@@ -393,7 +392,10 @@ impl Record<'_> {
         let field = Field::select(&root)?;
         let mut report = None;
         let cert = if let Producer::Tape { stats } = producer {
-            let full_bytes = stats.then(|| word_bytes(&r.words));
+            let storage = stats.then(|| match &r.payload {
+                Payload::Full(words) => (word_bytes(words), 0, 0),
+                Payload::Compact(b) => (0, b.peak_words(), b.index_bytes()),
+            });
             let (tape, compact) = r.into_tape()?;
             let residuals = if stats { tape.gates().count() } else { 0 };
             let (table, used) = field.trace_table(tape.rows(layout, &field, &compact)?, 0)?;
@@ -413,14 +415,14 @@ impl Record<'_> {
             let cert = field.quotient(table, root, Trace::new(layout, used), false, Some(open))?;
             // Opening buffers only. Model a dense Lagrange transpose with the
             // same active prefix products as the live tape for a fair comparison.
-            if let Some(full_bytes) = full_bytes {
+            if let Some((full_bytes, exact_words, exact_index_bytes)) = storage {
                 let omitted = expanded - used;
                 report = Some(format!(
                 "witness_slots={} tape_slots={slots} events={} tape_events={residuals} \
                  expanded_rows={expanded} omitted_rows={omitted} ring_rows={used} domain={n} forward_elements={forward} coefficient_copies=0 \
                  horner_elements={} lagrange_elements={} stream_elements={used} \
                  tape_elements={} adjoint_elements={adjoints} full_bytes={full_bytes} \
-                 flat_full_bytes={flat_full_bytes} compact_bytes={compact_bytes} tape_bytes={tape_bytes}",
+                 exact_words={exact_words} exact_index_bytes={exact_index_bytes} flat_full_bytes={flat_full_bytes} compact_bytes={compact_bytes} tape_bytes={tape_bytes}",
                 graph.wires.iter().filter(|k| k.is_none()).count(),
                 graph.gates.len(),
                 5 * n,
@@ -430,7 +432,14 @@ impl Record<'_> {
             }
             cert
         } else {
-            let (tape, words) = r.scheduled(|_, _| true)?;
+            r.check(|_| true)?;
+            let (tape, words) = match r.payload {
+                Payload::Full(words) => (Tape::compile(graph)?, words),
+                Payload::Compact(b) => {
+                    let words = b.materialize();
+                    (b.into_tape().0, words)
+                }
+            };
             let values: Vec<_> = words.iter().map(|w| field.project(w)).collect();
             drop(words);
             let rows = tape
@@ -481,18 +490,37 @@ pub fn verify_fri(
         // The prover cannot decide which equations go uncommitted. Derive the
         // same ordered schedule independently and require exact equality for
         // every omitted affine definition as well as every side condition.
-        let (tape, words) = r.scheduled(|tape, i| tape.requires_exact(layout, i))?;
-        if Trace::new(layout, tape.committed(layout).count()) != claim.trace {
-            return Err("wrong public trace length".into());
-        }
-        let field = Field::select(&root)?;
-        let wires: Vec<_> = words.iter().map(|w| field.project(w)).collect();
-        drop(words);
-        let query = Projection {
-            wires: &wires,
-            rows: &mut tape.committed(layout),
+        let row_count = |tape: &Tape| -> Result<usize, String> {
+            let used = tape.committed(layout).count();
+            if Trace::new(layout, used) != claim.trace {
+                return Err("wrong public trace length".into());
+            }
+            Ok(used)
         };
-        field.verify_quotient_fri(root, claim, bytes, Some(query))?;
+        match r.payload {
+            Payload::Compact(b) => {
+                let used = row_count(b.tape())?;
+                let field = Field::select(&root)?;
+                let query = Projection::Stream {
+                    rows: &mut b.rows(&field, layout),
+                    used,
+                };
+                field.verify_quotient_fri(root, claim, bytes, Some(query))?;
+            }
+            Payload::Full(ref words) => {
+                let tape = Tape::compile(graph)?;
+                r.check(|i| tape.requires_exact(layout, i))?;
+                row_count(&tape)?;
+                let field = Field::select(&root)?;
+                let wires: Vec<_> = words.iter().map(|w| field.project(w)).collect();
+                drop(r);
+                let query = Projection::Dense {
+                    wires: &wires,
+                    rows: &mut tape.committed(layout),
+                };
+                field.verify_quotient_fri(root, claim, bytes, Some(query))?;
+            }
+        }
         format!("sampled projection with {kind} integer opening")
     } else {
         Field::select(&root)?.verify_quotient_fri(root, claim, bytes, None)?;
@@ -530,4 +558,53 @@ fn all_definitions_leave_only_zero_padding() {
     let bad = p.record("$values 1 3").unwrap();
     let err = verify_fri(bad.root(&nonce), &cert.statement, &[], Some((bad, &nonce))).unwrap_err();
     assert!(err.contains("incorrect add"), "{err}");
+}
+
+#[test]
+fn exact_replay_frontier_follows_reads_and_declaration_order() {
+    // The same chain in two address orders. With the final result
+    // declared first, the hash cannot consume any derived word early.
+    let depth = 1024usize;
+    for reverse in [false, true] {
+        let id = |i| if reverse { depth - i } else { i };
+        let mut src = format!("NO-NAT-1 16\n{}k 1\n", "v\n".repeat(depth + 1));
+        let mut full = "$values".to_string();
+        for i in 0..=depth {
+            write!(full, " {}", id(i) + 1).unwrap();
+            if i > 0 {
+                writeln!(src, "add {} {} {}", id(i - 1), depth + 1, id(i)).unwrap();
+            }
+        }
+        let p = Plan::parse(&src).unwrap();
+        let original = p.record(&full).unwrap();
+        let compact = p.record("$boundary 1").unwrap();
+        assert_eq!(compact.payload_digest(), original.payload_digest());
+        for nonce in [[8; 32], [42; 32]] {
+            assert_eq!(compact.root(&nonce), original.root(&nonce));
+        }
+        let Payload::Compact(boundary) = compact.payload else {
+            panic!("expected a boundary")
+        };
+        let peak = boundary.peak_words();
+        assert_eq!(peak, if reverse { depth } else { 2 });
+        println!("reverse={reverse} wires={} exact_words={peak} exact_index_bytes={} compact_bytes=8 tape_bytes={}",
+            p.wires.len(),boundary.index_bytes(),boundary.tape().bytes());
+    }
+}
+
+#[test]
+fn late_comparisons_keep_the_original_integer_live() {
+    let p = Plan::parse(
+        "NO-NAT-1 16\nv\nk 1\nv\nv\nv\nv\n\
+        add 0 1 2\nadd 0 2 3\nadd 3 1 4\nlt 2 3\n",
+    )
+    .unwrap();
+    let compact = p.record("$boundary 1 99").unwrap();
+    let full = p.record("$values 1 2 3 4 99").unwrap();
+    assert_eq!(compact.payload_digest(), full.payload_digest());
+    // The final retained variable is unused by every gate, but still hashed.
+    assert_ne!(
+        p.record("$boundary 1 98").unwrap().payload_digest(),
+        full.payload_digest()
+    );
 }

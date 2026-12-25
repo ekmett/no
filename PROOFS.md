@@ -14,10 +14,12 @@
 | Inhabitation | Winterfell proof | An application and additive tree has the goal type in the supplied simple signature. |
 | [`no-lean --relation`](formal/README.md#checking-a-source-relation) | Scalar LF family, exported plan and full integer record | The checked plan and exact assignment establish the printed instance of the original decoded formula. |
 | [`no-lean --link-ring`](formal/README.md#compiling-comparisons-into-equations) | Explicit LF graph, source, original and ring plans, full or compact ring record | The decoded ring plan is the specified expansion and the recovered assignment establishes the supplied ground judgment. |
+| [`no-lean --link-signed`](#signed-arithmetic) | Width, typed source, ring plan and opening | The recovered signed answer meets the query, exact comparisons and original bounds. The emitted LF certificate can be checked against the source. |
 | [`no-lean`](formal/README.md#natural-quantification) | Explicit natural `%find` claim and counterexample | The named natural is in range and its comparison is false. |
 | [`no-lean`](formal/README.md#executable-term-checker) | Postfix body | The body has the public goal type relative to the signature, with a balanced linear residual. |
 | [`no-lean`](formal/README.md#executable-integer-checker) | Full integer record | Every decoded assignment respects the plan constants, width and all six arithmetic gate kinds. |
 | `no-replay` | Full integer record | All natural gates agree with the supplied assignment, and ring operations agree under a late test prime. |
+| [`no-replay --audit-delta`](#checking-changes-across-products) | Two or more full revisions | Pulling the change back through shared sums and products gives the same fingerprint difference as evaluating both assignments. |
 | `no-replay --verify-fri` | Sampled FRI openings | Authenticated table openings give the sampled quotient composition values and these pass the fold queries and terminal check. |
 | `no-replay --verify-link` | Full or compact opening and canonical wire column | The externally pinned root matches this plan, nonce and assignment. Every field cell is its prescribed reduction and all integer gates hold. |
 | `no-replay --verify-projection` | Full or compact integer opening and sampled proof | The five outside evaluations match the selected rows. Exact side comparisons, omitted definitions and sampled composition and fold checks pass. Compact decoding also checks every integer equation. |
@@ -100,6 +102,8 @@ The [standalone checker](src/verify.rs) shares the LF parser, elaboration
 and kernel with `no` and excludes proof search, the solver and prover.
 `no --verify-proof` invokes the same replay code.
 Supply the original source and imports independently of the certificate.
+To replay explicit terms without repeating proof elaboration, use
+[`no-check --compile-proof`](LF.md#replaying-compiled-lf-evidence).
 
 The verifier reads the original file, builds a fresh signature, and consumes
 one assignment for each generated definition. It checks the supplied
@@ -394,6 +398,38 @@ also checks the same data by multilinear folding and a Horner fingerprint. Order
 command reads the whole record. It supplies a functional reference for
 the [late-field experiment](BACKEND.md#late-choice-of-characteristic).
 
+### Checking changes across products
+
+For two revisions, let `Δx = x₁ − x₀`. A product changes by
+`Δ(xy) = y₀ Δx + x₁ Δy`. Using the new value of `x` in the second
+term includes the change in both factors. A square therefore contributes
+`(x₀ + x₁) Δx` even though both reads name the same wire.
+
+The [audit](proof/src/field/link/delta.rs) checks each revision normally.
+It then uses the **new** prime and evaluation point `z` for both records.
+It starts with weight `zⁱ` at wire `i` and propagates weights backward through
+first-use definitions, including products of two variables. The resulting
+weighted change at the inputs must equal the difference of the two direct
+Horner evaluations.
+
+```sh
+cargo build --release --locked --manifest-path proof/Cargo.toml
+d=$(mktemp -d)
+printf '%s\n' 'NO-NAT-1 16' v v v v 'mul 0 1 2' 'mul 2 2 3' > "$d/plan"
+printf '%s\n' '$values 2 3 6 36' '$values 5 7 35 1225' > "$d/revisions"
+proof/target/release/no-replay --audit-delta "$d/plan" "$d/revisions"
+```
+
+The second line reports two changed inputs and two product steps.
+`delta_direct_reads` and `delta_pullback_reads` count projections of
+changed old values, including repeated reads. Both methods still
+inspect the record. The audit adds work and produces no proof file.
+[DeltaTape.lean](formal/DeltaTape.lean) proves the identity for arbitrary
+weights. It also explains why the prover keeps nonlinear rows. On four
+roots of unity, `X³ · X³` agrees with `X²`, but away from those roots the
+quotient `(X⁶ − X²)/(X⁴ − 1)` is `X²`. Agreement at rows alone would
+lose that contribution.
+
 ### Commit, project and verify one revision
 
 After building `no` and the default proof crate, use a new directory for
@@ -415,9 +451,9 @@ must pin it independently of the column. The [opening code](proof/src/opening.rs
 accepts one revision. It parses and range-checks all wires, creates a
 fresh 32-byte nonce file with exclusive creation and hashes
 `No/integer-opening/v1`, the BLAKE3 plan digest, nonce and all fixed-width
-little-endian integers in wire order using BLAKE3. Parsing produces the
-checked limbs once. The streaming hash uses at most 64 bytes of scratch
-per wire. [Lean](formal/Encoding.lean) proves uniqueness of this encoding
+little-endian integers in wire order using BLAKE3. Encoding one wire
+for the hash uses at most 64 bytes of scratch.
+[Lean](formal/Encoding.lean) proves uniqueness of this encoding
 for a fixed plan. The deterministic
 multi-revision diagnostic uses a separate domain. Repeating a commitment
 with a fresh nonce spends another trial.
@@ -464,7 +500,7 @@ is just `$boundary`. A single final newline is optional.
 
 `--commit`, `--trace`, `--verify-link`, `--prove-fri`,
 `--prove-fri-reference` and `--verify-projection` accept either line.
-For a compact input the reader reconstructs the full vector in memory,
+For a compact input the reader reconstructs every omitted word,
 rejects overflow and checks every remaining constraint exactly. For a
 full input, `--commit` permits in-range assignments with false equations
 so the diagnostics can test their rejection.
@@ -476,6 +512,14 @@ therefore give identical integer commitments and fields. Within either
 and proof bytes. Measure the two **record files** separately. The header alone
 can make the compact file larger when few slots are omitted. Verification
 still processes the full plan and discloses the whole assignment.
+
+The [compact reader](proof/src/tape/boundary.rs) keeps a reconstructed
+word until both its last read and its turn in the commitment's declaration
+order. It can then recycle the slot. The same boundary supports fresh
+nonces by replaying the definitions for each digest. The default prover
+constructs its field rows from the boundary, and the compact verifier
+replays exact operands again in gate order. Explicit wire-column
+commands and the Horner control still materialize the full assignment.
 
 ### Comparing narrow STARKs
 
@@ -650,18 +694,20 @@ column fits below degree `n`.
 `--verify-projection` additionally verifies the integer opening against
 the pinned root. It derives the rows from the plan, checks every range,
 order and disequality, and checks all omitted definitions exactly. For a
-residual trace it also matches the active count. It traverses the public
-wiring, scattering the root-of-unity Lagrange weight for each active
-row back to the wire used in each of
-its data columns. Repeated occurrences add at the same wire. Selectors
-contribute public sums and padding contributes zero. Evaluating these
-three linear forms against the projected wire vector gives the remaining
-three expected values. [Wiring.lean](formal/Wiring.lean) proves the
-transposition identity and connects it to interpolation. The verifier
-matches these claims without an FFT. With a full record the remaining
-ring checks are sampled. With a [compact record](#compact-integer-openings)
-exact replay also checks every integer gate. Both paths do linear work
-in the number of wires and gates at fixed word width.
+residual trace it also matches the active count.
+
+The verifier interpolates five columns without an FFT. Each active row
+contributes its Lagrange weight times its five entries. Padding contributes
+zero. The full-record path adds weights at repeated addresses before
+evaluating the three data columns against the projected wire vector.
+The two selectors contribute public sums. With a
+[compact record](#compact-integer-openings), the verifier instead projects
+each exact row as it becomes available and accumulates all five sums
+directly, computing weights in bounded batches. It uses neither the
+prover's field replay nor its reverse pass. [Wiring.lean](formal/Wiring.lean)
+proves the corresponding transposition identity. Both paths do linear work
+in the number of wires and gates at fixed word width. The full path samples
+the remaining ring checks. Compact decoding checks every integer gate.
 
 [The Lean opening proof](formal/Opening.lean) covers this interpolation
 formula and an exact agreement bound for the outside test. The sampled
@@ -736,6 +782,47 @@ equality, and links the original LF judgment to that assignment.
 The file limits of 4,096 wires, 16,384 operations and
 256 KiB apply after expansion. The record command accepts one assignment.
 Recompute the projection bound on the new plan.
+
+### Signed arithmetic
+
+The [signed example](examples/signed.no) scales `x` about a center by a
+natural factor. With center −3 and factor 2, the input −5 gives −7.
+Specify the width and source before selecting a witness. The plan is
+identical for every valid answer to this query.
+
+```sh
+cargo build --release --locked
+cargo build --release --locked --manifest-path proof/Cargo.toml
+(cd formal && lake build no-lean)
+d=$(mktemp -d)
+k=formal/.lake/build/bin/no-lean
+r=proof/target/release/no-replay
+p=examples/signed.no
+"$k" --signed-plan 8 "$p" > "$d/ring"
+echo '$values -3 -5 2 -7' > "$d/answer"
+"$k" --signed-values 8 "$p" "$d/answer" > "$d/full"
+"$r" --boundary "$d/ring" "$d/full" > "$d/boundary"
+root=$("$r" --commit "$d/ring" "$d/boundary" "$d/nonce")
+public=$("$r" --prove-fri --stats "$root" "$d/ring" "$d/boundary" "$d/nonce" "$d/proof")
+"$r" --verify-projection "$root" "$d/ring" "$d/boundary" "$d/nonce" "$public" "$d/proof"
+"$k" --link-signed 8 "$p" "$d/ring" "$d/boundary" > "$d/claim"
+target/release/no-check --verify-proof "$d/claim" "$p"
+```
+
+`--signed-values` takes every argument in source order, including constants
+and repeats. Its output is an ordinary unsigned ring record. The
+[signed compiler](formal/README.md#checking-a-signed-relation) checks every
+source value and intermediate at the requested width. In this example,
+signed values range from −128 to 127 and natural values from 0 to 127.
+The wider 16-bit ring accommodates the compiler's scratch values. Rust's
+`--air` continues to accept only the natural fragment.
+
+The verifier supplies the width and source independently. Use the same
+ring bytes and opening in both checks. `--link-signed` accepts either
+`$values` or `$boundary` and emits `%check decide : (scale -3 -5 2 -7).`
+If the claim requires a particular answer, compare the recovered arguments
+with that answer as well. [Tests](tests/signed.py) exercise two valid
+answers to one query and reject mismatched openings and overflow.
 
 ### Affine tape experiment
 
@@ -849,7 +936,7 @@ Count these separately. Each field element occupies 32 bytes.
 These statistics concern memory during the opening. For transmitted
 bytes use `wc -c` on the actual record files. The direct stream retains
 the full record in a single buffer
-(`flat_full_bytes`). The original nested vectors cost `full_bytes`.
+(`flat_full_bytes`). On full input the original nested vectors cost `full_bytes`.
 The scaling test runs the stream directly, while the CLI models its
 cost. Both the tape and the direct stream store the same prefixes, so compare
 `compact_bytes + tape_bytes + 32 × adjoint_elements` with `flat_full_bytes`.
@@ -859,6 +946,19 @@ chains and wide words can do that. A fresh input per row can cost more
 even when few weights are live. These counts exclude setup and compaction
 scratch, the shared plan and trace, Merkle trees and FRI buffers. They
 measure neither peak process memory nor elapsed time.
+
+Measure exact integer scratch separately. On a compact input,
+`full_bytes=0` means there is no dense assignment buffer. During replay
+the omitted words need `exact_words × 8 × (plan width / 16)` bytes at
+peak, plus `exact_index_bytes` for the slot map. This is in addition to
+the retained inputs and tape. The slot allocator also uses a temporary
+last-read array and free list. A chain can use two live exact words in
+dependency order, yet retain every derived word if the first declaration
+is the last value computed. Compare the two schedules with
+
+```sh
+cargo test --release --locked --manifest-path proof/Cargo.toml --lib exact_replay_frontier -- --nocapture
+```
 
 ## Bounded arithmetic STARK
 

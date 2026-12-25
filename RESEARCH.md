@@ -52,8 +52,18 @@ The five extended columns occupy 160 field elements instead of 640.
 Both layouts use the same integer commitment. Each has its own trace
 commitment and interpolation domain. For each layout, direct coefficient
 evaluation and reverse accumulation must produce identical proofs.
-The verifier still processes every integer. Can it authenticate just
-the required linear combinations with less work?
+The [compact verifier](proof/src/tape/boundary.rs) reuses storage as soon
+as a word has served its last reader and entered the hash in declaration
+order. A late definition at the front of that order can keep many values
+live. Even a narrow live set still requires processing every integer.
+Can the verifier authenticate just the required linear combinations?
+
+[Signed scaling](examples/signed.no) uses the same proof machinery.
+The [source link](formal/SignedText.lean) checks the recovered arguments
+over integers. Bias and wider arithmetic scratch let the natural ring
+plan express the signed equations while retaining the original bounds.
+This changes the statement and the size of the plan. Choosing a compact
+opening for that plan changes only how the assignment is transmitted.
 
 Compare four costs separately.
 
@@ -86,13 +96,21 @@ producer and consumer gates concurrently. The optional [tiled prover](proof/src/
 provides a separate fixed-field comparison on the same plan using public
 boundary values.
 
+The [revision audit](PROOFS.md#checking-changes-across-products) asks a
+different question from proof reuse. Given two checked assignments, can
+we account for the change of a column evaluation at the new field and
+point using just the changes at its inputs? A product uses one operand
+from each endpoint. This preserves the cross term even when both
+operands change. Measure the old values projected by each method alongside
+the cost of traversing both records.
+
 ## Decisions that need evidence
 
 | Tension | Current decision | Test that could change it |
 | --- | --- | --- |
 | Exact `nat` semantics and a late prime | Resolve control, reads, ordering and bounds over integers. Project ring operations only. | Replay the same frozen data over independent primes, checking each residue and each exact comparison. Require a proved bridge to the integer commitment before relying on one projected proof. |
 | Small, regular GPU arithmetic and a large choice of characteristic | Keep Goldilocks as a measured control. Explore runtime Montgomery arithmetic separately. | Match domains and security requirements before comparing 64-bit repetitions and a 254-bit field. An extension field retains the base characteristic. |
-| A compressed tape and low-degree extension | Keep linear forms symbolic. Introduce a new degree-bounded column or explicitly account for the quotient at nonlinear cuts. | Check off-domain evaluations against interpolation, including `X³ · X³` on a four-point domain. Reject a compiler that only agrees on the trace. |
+| A compressed tape and low-degree extension | Keep linear forms symbolic. Introduce a new degree-bounded column or explicitly account for the quotient at nonlinear cuts. | Check off-domain evaluations against interpolation. The [four-root example](formal/DeltaTape.lean) gives a nonzero quotient for `X³ · X³` even though it agrees with `X²` on the trace. |
 | Narrow tables and a small verifier | First verify multiple narrow proofs with explicit shared integers. | Measure total proof bytes and verification as the number of cuts grows. Replace public cuts with authenticated links and aggregation if verification grows with the workload. |
 | Skipping work and trusting the prover | Reuse local results only after validating dependencies. A remote checkpoint is a claim to discharge. | Alter an input, substitute an individually valid child from another run, omit an opening and append unused data. Each inconsistent run must fail. |
 | Applicative parallelism and data-dependent control | Parallelize recorded independent checks. A selected continuation must also justify its branch condition. | Compare cold and incremental results when only an untaken branch changes, then when the guard changes. |
@@ -154,12 +172,12 @@ one-layer handlers. [Tensor](examples/tensor.no) demonstrates a witness
 paired with linear refutation evidence. A term of `not A` can participate
 in a cut. A function `A -> void` alone does not supply that evidence.
 
-The [standalone LF checker](src/verify.rs) replays supplied evidence
-with the source parser, elaborator and kernel. It builds independently of
-the solver. Next, define a canonical typed DAG and a versioned module interface.
-Record which assumptions each example actually uses. Make the direct
-checker and the command-line replay path agree on well-scoped inputs
-and on rejected mutations. Keep inferred parameters, hole filling,
+The [standalone LF checker](src/verify.rs) builds independently of the
+solver. Its [explicit graph](LF.md#replaying-compiled-lf-evidence) records
+the term, goal and transitive dependencies. Replay checks the source
+and imports again, then checks the explicit proof directly. Next, connect
+those declarations to a versioned module interface and relate graph replay
+to the declarative judgment. Keep inferred parameters, hole filling,
 renaming and branch heuristics outside the trusted core.
 
 **Exit test.** Replay [transpose](examples/transpose.no), [tensor](examples/tensor.no)
@@ -233,7 +251,7 @@ Two obligations govern the next implementation steps.
 - **Checking.** Replace columns indexed by program size with fixed-width
   events and consistent lookups. Start with the existing linear examples,
   then add binders, conversion and dependent applications.
-- **Projection.** Replace linear reconstruction of the integer vector
+- **Projection.** Replace linear replay of the integer vector
   with a binding proof of the same bounded row evaluations. Preserve exact side checks or
   discharge them with their own range proofs. Refine the [sampled oracle theorem](formal/SampledTrace.lean) to the
   concrete verifier and account for all transcript retries. The [candidate bound](SOUNDNESS.md)

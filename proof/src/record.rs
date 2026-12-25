@@ -95,16 +95,19 @@ impl Plan {
     // at most 64 bytes per wire and never allocate a second full tape.
     pub(crate) fn absorb(&self, h: &mut blake3::Hasher, values: &[Vec<u64>]) {
         debug_assert_eq!(values.len(), self.wires.len());
+        for word in values {
+            self.absorb_word(h, word);
+        }
+    }
+    pub(crate) fn absorb_word(&self, h: &mut blake3::Hasher, word: &[u64]) {
         let mut bytes = [0u8; 64];
         let active = &mut bytes[..self.bits / 8];
-        for word in values {
-            debug_assert_eq!(word.len() * 2, active.len());
-            for (pair, &x) in active.chunks_exact_mut(2).zip(word) {
-                debug_assert!(x < RADIX);
-                pair.copy_from_slice(&(x as u16).to_le_bytes());
-            }
-            h.update(active);
+        debug_assert_eq!(word.len() * 2, active.len());
+        for (pair, &x) in active.chunks_exact_mut(2).zip(word) {
+            debug_assert!(x < RADIX);
+            pair.copy_from_slice(&(x as u16).to_le_bytes());
         }
+        h.update(active);
     }
     fn freeze(&self, values: &[Vec<u64>], audit: Option<usize>) -> [u8; 32] {
         let mut h = blake3::Hasher::new();
@@ -143,15 +146,20 @@ pub(crate) fn arithmetic(mul: bool, a: &[u64], b: &[u64]) -> Option<[u64; 32]> {
 }
 
 pub(crate) fn exact(e: &Gate, words: &[Vec<u64>]) -> bool {
-    let a = &words[e.reads()[0]];
-    let b = &words[e.reads()[1]];
+    exact_at(e, |i| &words[i])
+}
+
+pub(crate) fn exact_at<'a>(e: &Gate, at: impl Fn(usize) -> &'a [u64]) -> bool {
+    let a = at(e.reads()[0]);
+    let b = at(e.reads()[1]);
     match *e {
         Gate::Eq(_) => a == b,
         Gate::Ne(_) => a != b,
         Gate::Lt(_) => a.iter().rev().lt(b.iter().rev()),
         Gate::Le(_) => a.iter().rev().le(b.iter().rev()),
-        Gate::Mul([_, _, z]) | Gate::Add([_, _, z]) => arithmetic(matches!(e, Gate::Mul(_)), a, b)
-            .is_some_and(|out| out[..a.len()] == words[z]),
+        Gate::Mul([_, _, z]) | Gate::Add([_, _, z]) => {
+            arithmetic(matches!(e, Gate::Mul(_)), a, b).is_some_and(|out| &out[..a.len()] == at(z))
+        }
     }
 }
 

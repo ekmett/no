@@ -113,8 +113,8 @@ or reflection, and that all six comparisons can be read from the gaps.
 For a comparison-only plan at a common width, `compiled` relates signed
 truth to the original compiled record checker and its unique scratch
 values. `frequent` transfers the conditional sampled-trace result for
-certified characteristics. The arithmetic identities have no signed
-source compiler attached to them yet.
+certified characteristics. The [signed compiler](#checking-a-signed-relation)
+uses these identities for sums, differences and products.
 
 [Chu.lean](Chu.lean) proves that the four pointwise inverse laws in
 [isomorphism.no](../examples/isomorphism.no) characterize inverse maps in a
@@ -387,6 +387,45 @@ both checks on the same file. [Differential tests](../tests/judgment.py)
 cover the two implementations. The theorems do not establish equivalence
 of the executable readers or verify the hash computation.
 
+### Checking a signed relation
+
+The [signed example](../PROOFS.md#signed-arithmetic) uses one transparent
+family over `int` and `nat`, then one existential query. The
+[reader](SignedText.lean) handles flat conjunctions of `lt`, `ne` and
+their atomic negations. Expressions can use `add`, `mul`, `sub`, the
+explicit signed operators and `of_nat` on natural arguments. A negative
+query literal needs parentheses. Repeated variables must have one sort.
+
+- `--signed-plan BITS SOURCE` generates the final ring plan before search.
+- `--signed-values BITS SOURCE ANSWER` checks the complete answer in
+  source order and produces the ring assignment with both sets of auxiliaries.
+- `--link-signed BITS SOURCE RING RECORD` regenerates the plan, checks
+  the full or compact record and evaluates the decoded statement at the
+  recovered arguments. Replay the emitted certificate with `no-check`.
+
+For a multiple of eight `n` from 8 through 256, set `B = 2^(n−1)` and
+store `x` as `u = x + B`. Every original wire satisfies `0 ≤ u < 2ⁿ`.
+Natural arguments also satisfy `B ≤ u`. If `v` and `w` encode the
+second argument and result, [SignedPlan.lean](SignedPlan.lean) checks
+the following equations over naturals.
+
+| Signed result | Equation on codes |
+| --- | --- |
+| Sum | `u + v = w + B` |
+| Difference | `u + B = v + w` |
+| Product | `uv + B² + B = w + B(u + v)` |
+
+The natural plan uses `2n` bits. Even the product endpoint fits, since
+`(2B−1) + B(4B−2) = 4B²−1`. Widening that storage leaves the original
+range checks intact. `ring_iff` identifies the unique arithmetic and
+comparison witnesses. `frequent` requires the sampled-trace, exact
+definition and certified-prime hypotheses for the same integer vector.
+
+`SignedText.text_evidence` gives both a checked assignment and truth of
+the decoded integer statement. The link checks the latter directly.
+The [cross-checks](../tests/signed.py) test agreement with Rust LF
+elaboration and replay. Equivalence of the two source readers remains open.
+
 ### Executable term checker
 
 The same binary accepts `NO-TERM-1` and the corresponding instruction
@@ -585,6 +624,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Core.Has.sound](Core.lean) | Every derivation in a valid context has a true interpretation. In particular there are no closed inhabitants of `void` or `lt 1 0`. | [Negative tests](../tests/consistency.py) and [positive examples](../tests/lf.py) |
 | [No.Usage.balance, binder_once and agree](Usage.lean) | All paths of an accepted flow have the same counts, with one use per discharged linear binder. | [Residual checking](../src/core/lf.rs) |
 | [No.Projection.residual_bound](Projection.lean) | Bounded unsigned wires give signed equality, sum and product residuals of the stated sizes. | [Projection bounds](../SOUNDNESS.md) |
+| [No.SignedPlan.compile_iff, ring_iff and accepted](SignedPlan.lean) | The widened record enforces the original signed ranges, equations and unique auxiliary values. | [Signed lowering](SignedText.lean) |
+| [No.SignedText.link_iff and text_evidence](SignedText.lean) | The linked ring record recovers arguments satisfying the decoded signed query. | [Signed examples](../tests/signed.py) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/field.rs) |
 | [No.Lowering.compile_iff](Lowering.lean) | The emitted gate plan and resolved scalar clauses have the same bounded assignments. | [Clause expansion](../src/air.rs) |
 | [No.Index.instantiate](Index.lean) | Instantiating an indexed proposition substitutes the actual natural into its meaning. | [Substitution](../src/core/lf.rs) |
@@ -621,6 +662,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Air.false_trace_count](Air.lean) | The full-domain quotient check on linked, covered, degree-bounded traces inherits the public bound on accepting characteristics. | [Projection soundness](../SOUNDNESS.md) |
 | [No.Fingerprint.collisions](Fingerprint.lean) | Two distinct fixed columns with n real wires pass the scaled multilinear and Horner equality at fewer than n distinct admissible challenges, regardless of aligned length. | [Integer and field opening](../proof/src/field/link.rs) |
 | [No.column_link](Link.lean) | Low-bit-first multilinear folding, scaled by the product of the denominators, equals the Horner fingerprint of the first 2^depth values. The challenge lies outside the subgroup. | [Column link](../proof/src/field/link.rs) |
+| [No.DeltaTape.transport, gather_change and fingerprint](DeltaTape.lean) | Propagating weights through sums and products at two checked endpoints preserves the weighted change, including repeated addresses. | [Change audit](../proof/src/field/link/delta.rs) |
+| [No.DeltaTape.one_wrap and four_roots](DeltaTape.lean) | Reduction on the roots can leave a nonzero quotient off the domain. | [Product control](../PROOFS.md#checking-changes-across-products) |
 | [No.incremental](Replay.lean) | Reuse of previously checked gates is valid if every read, including the recorded output, agrees and all other gates are checked. | [Revision checking](../proof/src/record.rs) |
 | [No.independent](Replay.lean) | For one immutable assignment, checking two gate lists separately is equivalent to checking their concatenation. | [Parallel scheduler](../proof/src/record.rs) |
 | [No.glue](Replay.lean) | A cover by valid tiles yields a global assignment if all observations of each wire agree with its owner. | [Public boundaries](../proof/src/comparison/natural/tiles.rs) |

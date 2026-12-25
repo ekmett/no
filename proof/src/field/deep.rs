@@ -72,9 +72,15 @@ impl Field {
     }
 }
 
-pub(crate) struct Projection<'a> {
-    pub wires: &'a [Element],
-    pub rows: &'a mut dyn Iterator<Item = Row>,
+pub(crate) enum Projection<'a> {
+    Dense {
+        wires: &'a [Element],
+        rows: &'a mut dyn Iterator<Item = Row>,
+    },
+    Stream {
+        rows: &'a mut dyn Iterator<Item = [Element; 5]>,
+        used: usize,
+    },
 }
 
 // The three data columns are linear gathers of one wire vector. The
@@ -106,8 +112,13 @@ impl Projection<'_> {
         n: usize,
         z: Element,
     ) -> Result<[Element; 5], String> {
-        let map = field.pullback(n, z, self.wires.len(), self.rows)?;
-        Ok(map.evaluate(field, self.wires))
+        match self {
+            Self::Dense { wires, rows } => {
+                let map = field.pullback(n, z, wires.len(), rows)?;
+                Ok(map.evaluate(field, wires))
+            }
+            Self::Stream { rows, used } => field.interpolate(n, z, used, rows),
+        }
     }
 }
 
@@ -144,6 +155,52 @@ impl Field {
             right = self.mul(right, self.sub(z, root));
             w
         })
+    }
+
+    // The compact verifier consumes exact row projections in forward order.
+    // Weight i is ((z^n - 1)/n) * root_i / (z - root_i), including when
+    // n accounts for zero padding. Bound inversion scratch independently
+    // of the number of wires and avoid storing any projected column.
+    fn interpolate(
+        &self,
+        n: usize,
+        z: Element,
+        used: usize,
+        mut rows: impl Iterator<Item = [Element; 5]>,
+    ) -> Result<[Element; 5], String> {
+        const BATCH: usize = 64;
+        if used.next_power_of_two().max(2) != n {
+            return Err("wrong public trace length".into());
+        }
+        let mut out = [ZERO; 5];
+        let scale = self.mul(
+            self.sub(self.pow(z, n as u128), self.one),
+            self.inverse_size(n),
+        );
+        let step = self.generator(n);
+        let mut root = self.one;
+        let mut diff = Vec::with_capacity(used.min(BATCH));
+        for base in (0..used).step_by(BATCH) {
+            diff.clear();
+            let mut x = root;
+            for _ in 0..(used - base).min(BATCH) {
+                diff.push(self.sub(z, x));
+                x = self.mul(x, step);
+            }
+            self.invert_all(&mut diff)?;
+            for &inv in &diff {
+                let row = rows.next().ok_or("missing projected row")?;
+                let weight = self.mul(self.mul(scale, root), inv);
+                for (o, value) in out.iter_mut().zip(row) {
+                    *o = self.add(*o, self.mul(weight, value));
+                }
+                root = self.mul(root, step);
+            }
+        }
+        if rows.next().is_some() {
+            return Err("extra projected row".into());
+        }
+        Ok(out)
     }
 
     fn lagrange(&self, n: usize, z: Element) -> Result<Vec<Element>, String> {
@@ -288,5 +345,29 @@ fn transpose_accumulates_aliases_and_omits_comparisons() {
             map.evaluate(&f, &wires),
             f.evaluate_rows(&dense, z).unwrap()
         );
+    }
+}
+
+#[test]
+fn streamed_rows_match_interpolation_across_batch_boundaries() {
+    let f = Field::select(&[42; 32]).unwrap();
+    let z = f.encode(31);
+    let rows = |used: usize| {
+        (0..used).map(|i| std::array::from_fn::<_, 5, _>(|j| f.encode(((j + 1) * (i + 2)) as u128)))
+    };
+    for used in [0usize, 1, 63, 64, 65, 128, 173, 511] {
+        let n = used.next_power_of_two().max(2);
+        let mut cols: [Vec<_>; 5] = std::array::from_fn(|_| vec![ZERO; n]);
+        for (i, row) in rows(used).enumerate() {
+            for (col, x) in cols.iter_mut().zip(row) {
+                col[i] = x;
+            }
+        }
+        let expected = f.evaluate_rows(&cols, z).unwrap();
+        assert_eq!(f.interpolate(n, z, used, rows(used)).unwrap(), expected);
+        assert!(f.interpolate(n, z, used, rows(used + 1)).is_err());
+        if used > 0 {
+            assert!(f.interpolate(n, z, used, rows(used - 1)).is_err());
+        }
     }
 }
