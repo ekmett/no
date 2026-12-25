@@ -2083,6 +2083,9 @@ original conjunction for every valuation, including contradictions.
 record passes exactly when the original passes and the additional
 values equal the unique prescribed suffix. The proof preserves the
 original wire numbers and covers saturation at the word limit.
+The same module's `expand_iff` characterizes the executable expansion.
+[CompareText.lean](CompareText.lean) renders the plan and the expanded
+record independently of how a source query was read.
 [CompareLink.lean](CompareLink.lean) transfers the sampled-trace theorem
 to that original record. Its `no_side` theorem discharges all side
 comparison requirements of the compiled gates.
@@ -2096,7 +2099,7 @@ width bound. A product of two private inputs can be absent from the compact
 line while its equation remains in the trace. For either opening, the verifier checks the expanded
 plan against its own compilation and checks the original equations and bounds.
 
-For a `NO-CORE-1` graph, [CompareText.lean](CompareText.lean) checks the
+For a `NO-CORE-1` graph, [ArithmeticText.lean](ArithmeticText.lean) checks the
 exact instantiated syntax and reports `accept ring link`. For a
 `NO-LF-1` graph from `no-check --compile-proof`,
 [CheckedNaturalLink.lean](CheckedNaturalLink.lean) recovers the original
@@ -5391,7 +5394,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.CandidateMask.pack_unpack, unpack_pack and same_iff](CandidateMask.lean) | The first 128-bit word splits into a 124-bit candidate index and four discarded bits, with equal indices precisely for equal candidate moduli. | [Transcript experiment](../tests/late.py) |
 | [No.Candidates.first and ring_evidence](Candidates.lean) | The chosen pair is the first success. Distinct accepted moduli supply the size and coprimality hypotheses of the projection bound. | [Differential test](../tests/late.py) |
 | [No.Compare.compile_iff](Compare.lean) | Every prepared satisfying record has exactly one bounded extension satisfying the ring equations. | [Width and mutation tests](../tests/ring.py) |
-| [No.Compare.frequent_evidence](CompareLink.lean) | Under the same sampled-trace conditions for the expanded plan, the original arithmetic LF link succeeds. | [Reconstruction](CompareText.lean) |
+| [No.Compare.frequent_evidence](CompareLink.lean) | Under the same sampled-trace conditions for the expanded plan, the original arithmetic LF link succeeds. | [Reconstruction](ArithmeticText.lean) |
 | [No.ArithmeticLink.text_sound](ArithmeticText.lean) and [frequent_link](ArithmeticLink.lean) | A successful four-way link supplies a checked ground judgment. The same link follows conditionally from the sampled-trace assumptions. | [Four-way checks](../tests/record.py) |
 | [No.CheckEvents.union_sound, variable_roles and fitsInstance_iff](CheckEvents.lean) | Merging binder addresses adds disjoint footprints in any slot order. Core graph readback distinguishes type and object occurrences and bounds each type instance before expansion. | [Fixed-width derivations](../BACKEND.md#fixed-width-events) and [mutation tests](../tests/events.py) |
 | [No.Index.fitsNat_iff, fitsType_iff and fitsMotive_iff](IndexBounds.lean) | Measuring a substitution before expansion checks the exact size and height of the instance. | [Event replay](#lf-events-against-a-source-signature) |
@@ -5485,7 +5488,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Residual.active_order, check_iff and table_iff](Residual.lean) | After exact replay of the omitted equations, validity of the residual table and exact side checks characterize the full modular check on linked wires. | [Trace selection](../proof/src/tape.rs) |
 | [No.Residual.frequent_evidence](Residual.lean) | The sampled-trace hypotheses on the reduced domain and exact omitted equations give the original LF link for a certified, prepared comparison plan. | [Opening verifier](../proof/src/opening.rs) |
 | [No.Boundary.reconstructed, roundtrip and unique_payload](BoundaryText.lean) | Packing and replaying the boundary of a checked record recovers its full assignment. Only one retained vector reconstructs that assignment. | [Boundary replay](../proof/src/tape.rs) |
-| [No.Compare.text_evidence](CompareText.lean) | For either opening, the reconstructed ring record yields verified explicit evidence and the original source claim. | [Cross-checks](../tests/judgment.py) |
+| [No.Compare.text_evidence](ArithmeticText.lean) | For either opening, the reconstructed ring record yields verified explicit evidence and the original source claim. | [Cross-checks](../tests/judgment.py) |
 | [No.LiveTape.released, transpose and live_opening](LiveTape.lean) | With valid actions and releases, the interleaved reverse sweep clears all weights and computes the same opening as interpolation on the original rows. | [Tape opening](../proof/src/opening.rs) |
 | [No.Streaming.reverse_lagrange and streamed_opening](Streaming.lean) | For distinct roots of unity and an outside point, prefix and suffix products supply the Lagrange weights in reverse order. Zero padding enters the suffix while the tape consumes only active rows. | [Weight generation](../proof/src/field/deep.rs) |
 | [No.FusedSweep.value and total_eq](FusedSweep.lean) | Changed products use an affine correction at the old and new endpoints. A single reverse pass gives the weighted current column in either layout. Unchanged outputs stay at the boundary, and aliased operands accumulate both contributions. | [Sparse product updates](../PROOFS.md#producing-a-proof-from-two-checked-records) |

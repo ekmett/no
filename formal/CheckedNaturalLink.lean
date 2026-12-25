@@ -1,4 +1,5 @@
 import SignedGraph
+import SourceText
 
 /- A natural AIR opening and an LF derivation meet at the same source
    tuple. Only the graph comparison is shared with signed plans. -/

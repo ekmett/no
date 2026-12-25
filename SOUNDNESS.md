@@ -443,7 +443,7 @@ record and canonical decision graph satisfy the executable link check.
 The [textual check](formal/ArithmeticText.lean) can also be run directly
 on disclosed values. It checks that the syntax of the formula agrees
 before evaluating the ground arithmetic. For a compiled comparison plan,
-[`No.Compare.text_evidence`](formal/CompareText.lean) connects either
+[`No.Compare.text_evidence`](formal/ArithmeticText.lean) connects either
 accepted opening format to the same full-record LF link. The theorem
 concerns exact checking. Agreement with the Rust decoder is tested
 separately and supplies no extra estimate of sampling error.

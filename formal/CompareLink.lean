@@ -11,22 +11,6 @@ theorem no_side {p : Plan} (v : Values) : ∀ g ∈ (compile p).gates, Air.side 
   have ok := ring p.slots.length (p.slots.length+2) p.gates g hg
   cases g <;> simp_all [Ring,Air.side]
 
-def expand (p : Plan) (inputs : List Nat) : Option (List Nat) := do
-  let xs ← prepare p inputs
-  let full := inputs ++ witness (values xs) p.gates
-  if 0 < p.width ∧ check (compile p) full = true then some full else none
-
-theorem expand_iff {p inputs full} :
-    expand p inputs = some full ↔
-    ∃ xs, prepare p inputs = some xs ∧ 0 < p.width ∧ check p inputs = true ∧
-      full = inputs ++ witness (values xs) p.gates := by
-  cases h : prepare p inputs with
-  | none => simp [expand,h]
-  | some xs =>
-    by_cases pos : 0 < p.width
-    · simp [expand,h,pos,compile_iff h pos]; intro _; exact eq_comm
-    · simp [expand,h,pos]
-
 theorem frequent {p inputs xs scratch ys qs}
     (ready : prepare p inputs = some xs) (positive : 0 < p.width)
     (compiled : prepare (compile p) (inputs ++ scratch) = some ys)
@@ -86,7 +70,6 @@ theorem recover {q p f expanded full a t}
 
 #print axioms recover
 #print axioms no_side
-#print axioms expand_iff
 #print axioms frequent
 #print axioms frequent_evidence
 end No.Compare

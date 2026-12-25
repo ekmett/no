@@ -266,10 +266,27 @@ theorem compile_iff {p : Plan} {ins xs} (ready : prepare p ins = some xs)
     simp only [Stores] at emitted
     exact emitted.2.2
 
+def expand (p : Plan) (inputs : List Nat) : Option (List Nat) := do
+  let xs ← prepare p inputs
+  let full := inputs ++ witness (values xs) p.gates
+  if 0 < p.width ∧ check (compile p) full = true then some full else none
+
+theorem expand_iff {p inputs full} :
+    expand p inputs = some full ↔
+    ∃ xs, prepare p inputs = some xs ∧ 0 < p.width ∧ check p inputs = true ∧
+      full = inputs ++ witness (values xs) p.gates := by
+  cases h : prepare p inputs with
+  | none => simp [expand,h]
+  | some xs =>
+    by_cases pos : 0 < p.width
+    · simp [expand,h,pos,compile_iff h pos]; intro _; exact eq_comm
+    · simp [expand,h,pos]
+
 #print axioms ne_iff
 #print axioms emit_iff
 #print axioms lower_iff
 #print axioms ring
 #print axioms fits
 #print axioms compile_iff
+#print axioms expand_iff
 end No.Compare

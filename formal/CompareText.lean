@@ -1,7 +1,5 @@
-import CompareLink
-import BoundaryText
-import SourceText
-import CoreText
+import Compare
+import PlanText
 
 namespace No.Compare
 open No.Record No.TextRecord
@@ -96,43 +94,6 @@ theorem record_ok {s record out} (ok : recordText s record = some out) :
             exact ⟨p,line,inputs,_,rfl,eq,v,old,rfl,read,(compile_iff ready pos _).mpr ⟨old,rfl⟩⟩
     · contradiction
 
--- Both representations decode into the same private vector. The linker
--- checks that the supplied plan is the original query's ring expansion.
-def linkText (graph source original expanded record : String) : Bool :=
-  let result : Option Bool := do
-    let (a,t) ← Explicit.decode graph
-    let p ← decodePlan expanded
-    let full ← Boundary.record p record
-    let d ← SourceText.problemWith source original full
-    return linked d.query d.plan d.formula p full a t
-  result == some true
-
-theorem text_evidence {graph source original expanded record}
-    (h : linkText graph source original expanded record = true) :
-    ∃ a t d xs c, Explicit.decode graph = some (a,t) ∧
-      SourceText.problemWith source original d.inputs = some d ∧
-      decodePlan expanded = some (compile d.plan) ∧
-      Boundary.record (compile d.plan) record = some d.inputs ∧
-      check (compile d.plan) d.inputs = true ∧
-      expand d.plan (d.inputs.take (d.plan.slots.count none)) = some d.inputs ∧
-      prepare d.plan (d.inputs.take (d.plan.slots.count none)) = some xs ∧
-      Explicit.verify a t = some c ∧ Core.Has [] (Core.erase c.term) c.ty ∧
-      ∀ v R, Source.statement d.query (values xs) v R := by
-  simp [linkText, Option.bind_eq_some_iff] at h
-  obtain ⟨a,t,ha,p,hp,full,recorded,d,hd,pass⟩ := h
-  have checked : check p full = true := by
-    unfold linked at pass
-    dsimp only at pass
-    split at pass
-    · contradiction
-    · simp only [Bool.and_eq_true] at pass
-      exact pass.1.2
-  obtain ⟨rfl,ext,ok⟩ := recover pass
-  rw [← SourceText.problemWith_inputs hd] at ext ok recorded checked hd
-  obtain ⟨xs,c,prepared,verified,_,typed,truth⟩ := ArithmeticLink.evidence ok
-  exact ⟨a,t,d,xs,c,ha,hd,hp,recorded,checked,ext,prepared,verified,typed,truth⟩
-
-#print axioms text_evidence
 #print axioms plan_ok
 #print axioms record_ok
 end No.Compare
