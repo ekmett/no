@@ -22,11 +22,15 @@ private def collectWords (p : Plan) (ds : List Def) (fields : List String)
 def beginBatch (p : Plan) (n : Nat) (ds : List Def) (fields : List String) :=
   collectWords p ds fields (token n)
 
+-- A token hit supplies the word from this declaration, including
+-- its original spelling. Generated words have no reusable spelling.
+def cachedToken (before : Index Word) (e : Nat × String) : Option Word :=
+  (before.read e.1).filter fun w => e.2 != "" && e.2 == w.token
+
 private def reuse (before : Index Word) (n : Nat) (e : Nat × String) :=
-  match before.read e.1 with
+  match cachedToken before e with
   | none => token n e
-  | some w =>
-    if e.2 ≠ "" ∧ e.2 = w.token then some (e.1,w) else token n e
+  | some w => some (e.1,w)
 
 def cachedBatch (p : Plan) (n : Nat) (h : Snapshot) (ds : List Def) (fields : List String) :=
   collectWords p ds fields (reuse (packed p h) n)
@@ -39,11 +43,10 @@ theorem Session.cached_eq {p n h} (prior : Session p n h) (ds fields) :
     split
     · rfl
     · next w hit =>
-      split
-      · next agree =>
-        have got := (prior.retained hit).2 (agree.2 ▸ agree.1)
-        simp [token,agree.2,got]
-      · rfl
+      obtain ⟨seen,agree⟩ := Option.filter_eq_some_iff.mp hit
+      simp only [Bool.and_eq_true,bne_iff_ne,beq_iff_eq] at agree
+      have got := (prior.retained seen).2 (agree.2 ▸ agree.1)
+      simp [token,agree.2,got]
   rw [cachedBatch,same]
   rfl
 
@@ -80,7 +83,7 @@ def origin (e : Nat × Word) := (e.1,e.2.token)
 
 private theorem parsed {entries : List (Nat × String)}
     (ok : entries.mapM (token n) = some xs) :
-    xs.map origin = entries ∧ ∀ e ∈ xs, Checked n e.2 := by
+    xs.map origin = entries ∧ ∀ e ∈ xs, Checked n e.2 ∧ e.2.token ≠ "" := by
   induction entries generalizing xs with
   | nil => simp at ok; subst xs; simp
   | cons pair entries ih =>
@@ -95,7 +98,12 @@ private theorem parsed {entries : List (Nat × String)}
       rw [parse_eq] at got
       obtain ⟨_,_,encoded⟩ := Option.bind_eq_some_iff.mp got
       exact (digits_iff.mp encoded).1
-    exact ⟨by rw [List.map_cons,keys]; rfl,List.forall_mem_cons.mpr ⟨⟨fit,fun _ => got⟩,checked⟩⟩
+    have sent : pair.2 ≠ "" := by
+      intro bad
+      rw [bad] at got
+      contradiction
+    exact ⟨by rw [List.map_cons,keys]; rfl,List.forall_mem_cons.mpr
+      ⟨⟨⟨fit,fun _ => got⟩,sent⟩,checked⟩⟩
 
 theorem initial {fields : List String} (width : p.slots.length < 65535)
     (ok : beginBatch p n ds fields = some xs) : Building p n ds xs := by
@@ -112,7 +120,7 @@ theorem initial {fields : List String} (width : p.slots.length < 65535)
   have coverage (j) : j ∈ es.reverse.map Prod.fst ↔
       p.slots[j]? = some none ∧ j ∉ ds.map Def.z := by
     rw [shape,List.mem_reverse,supplied_iff,mask_iff]
-  refine ⟨⟨width,?_,?_⟩,coverage,fun e h => checked e (List.mem_reverse.mp h)⟩
+  refine ⟨⟨width,?_,?_⟩,coverage,fun e h => (checked e (List.mem_reverse.mp h)).1⟩
   · exact fun j h => (List.getElem?_eq_some_iff.mp ((coverage j).mp h).1).1
   · rw [shape]
     exact (supplied_once _).perm (List.reverse_perm _).symm
@@ -297,6 +305,19 @@ private theorem emitted_labels {slots : Array (Option Nat)} {table : Index Word}
     refine ⟨later ++ [(d.z,⟨"",out⟩)],?_,?_⟩
     · simpa using eq
     · simp [ids,origin]
+
+theorem supplied_tokens {compact fields} (ok : assemble p compact fields = some xs) :
+    let defs := if compact then Boundary.definitions .opening p else []
+    ∀ e ∈ (supplied (Boundary.mask p.slots defs)).zip fields, e.2 ≠ "" := by
+  obtain ⟨_,_,tail⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,start,_⟩ := Option.bind_eq_some_iff.mp tail
+  obtain ⟨_,_,init⟩ := Option.bind_eq_some_iff.mp start
+  obtain ⟨_,read,_⟩ := Option.bind_eq_some_iff.mp init
+  obtain ⟨labels,valid⟩ := parsed read
+  intro defs e hit
+  rw [← labels] at hit
+  obtain ⟨a,mem,rfl⟩ := List.mem_map.mp hit
+  exact (valid a mem).2
 
 -- Keep each supplied spelling paired with its declaration. Only
 -- computed entries lack a token.

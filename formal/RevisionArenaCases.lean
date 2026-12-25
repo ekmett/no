@@ -1,4 +1,5 @@
 import RevisionPublish
+import RevisionParsed
 
 /- Read a plan and a sequence of actual full or compact word records.
    Reconstruct omitted outputs from the plan in gate order. -/
@@ -47,8 +48,13 @@ private def observe (p : Plan) (h : Snapshot) (line : String) : Option (Snapshot
   let bank := packed p next
   guard (published == bank.slots && storage.tokens == (store bank).tokens &&
     storage.limbs == (store bank).limbs)
+  -- Entering a gate means all the tokens were consumed. A rejected
+  -- input can stop during decoding and leave this prefix unspecified.
+  let parsed ← if result.events.isEmpty then some [] else parsedIds p h text
   let mut moved := []
   if status == "accept" then
+    let changed := fun i => (before.read i).map Word.token != (bank.read i).map Word.token
+    guard (parsed == (inputIds p text).filter changed)
     let agree := sameReads p n h next
     guard (result.events.toList.map Event.reused == p.gates.map agree)
     guard (result.events.countP Event.reused == p.gates.countP agree)
@@ -66,7 +72,8 @@ private def observe (p : Plan) (h : Snapshot) (line : String) : Option (Snapshot
   let events := result.events.toList.mapIdx fun i e => eventLabel e ++ toString i
   return (next,String.intercalate "|"
     [status,locations,declarations,String.intercalate " " slots,String.intercalate " " spelling,
-      String.intercalate " " events,String.intercalate " " moved])
+      String.intercalate " " events,String.intercalate " " moved,
+      String.intercalate " " (parsed.map toString)])
 
 def main : IO Unit := do
   let spaces::rest := (← (← IO.getStdin).readToEnd).trim.splitOn "\n"

@@ -137,11 +137,17 @@ fn attempt(
     };
     let before = snapshot(session);
     let mut trace = None;
+    let mut decoded = Vec::new();
     let mut visits = Vec::new();
     let mut writes = Vec::new();
     let mut copied = vec![false; before.1.len()];
     let width = plan.bits / 16;
     let watch = |event| match event {
+        Event::Parsed(id) => {
+            assert!(visits.is_empty() && writes.is_empty());
+            assert!(plan.wires[id].is_none());
+            decoded.push(id.to_string());
+        }
         Event::Gate(i, result) => {
             assert!(writes.is_empty());
             assert_eq!(visits.len(), i);
@@ -171,6 +177,7 @@ fn attempt(
     let status = match outcome {
         Accept => {
             let proof = result?;
+            assert_eq!(session.parsed_words(), decoded.len());
             assert_eq!(
                 session.exact_reused(),
                 visits.iter().filter(|&&e| e == Visit::Reuse).count()
@@ -228,6 +235,11 @@ fn attempt(
             format!("{kind}{i}")
         })
         .collect();
+    // Entering the first gate certifies that the token loop finished.
+    // Earlier failures may have decoded only a prefix.
+    if visits.is_empty() {
+        decoded.clear();
+    }
     let (sources, words) = trace.unwrap_or_default();
     let mut slots = Vec::new();
     let mut tokens = Vec::new();
@@ -250,11 +262,12 @@ fn attempt(
         assert_eq!(values.join(" "), words);
     }
     Ok(format!(
-        "{status}|{sources}|{words}|{}|{}|{}|{}",
+        "{status}|{sources}|{words}|{}|{}|{}|{}|{}",
         slots.join(" "),
         tokens.join(" "),
         events.join(" "),
-        writes.join(" ")
+        writes.join(" "),
+        decoded.join(" ")
     ))
 }
 

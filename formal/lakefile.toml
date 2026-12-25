@@ -316,6 +316,7 @@ roots = [
   "RevisionWrites",
   "RevisionStorage",
   "RevisionPublish",
+  "RevisionParsed",
   "SparseSweep",
   "CorrectionCheck",
   "CorrectionRepair",

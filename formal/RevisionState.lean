@@ -62,7 +62,7 @@ private theorem lookup_entry {i w} (found : xs.lookup i = some w) : (i,w) ∈ xs
   obtain ⟨left,right,eq,_⟩ := List.lookup_eq_some_iff.mp found
   simp [eq]
 
-private theorem at_slot {i w} (fresh : (xs.map Prod.fst).Nodup) (mem : (i,w) ∈ xs) :
+theorem at_slot {i w} (fresh : (xs.map Prod.fst).Nodup) (mem : (i,w) ∈ xs) :
     xs.lookup i = some w := by
   obtain ⟨left,right,rfl⟩ := List.append_of_mem mem
   apply List.lookup_eq_some_iff.mpr

@@ -110,6 +110,7 @@ impl Plan {
 // actual source and destination ranges in the two limb arrays.
 #[derive(PartialEq)]
 enum Event {
+    Parsed(usize),
     Gate(usize, Visit),
     Adopt,
     Copy {
@@ -221,6 +222,7 @@ impl RevisionProver<'_> {
             let word = &mut digits[..limbs];
             record::parse_digits(token, word)?;
             parsed += 1;
+            observe(Event::Parsed(id));
             if let Some(i) = old {
                 if self.previous.word(id, limbs) == Some(word) {
                     // The new spelling is valid but all numeric reads

@@ -428,7 +428,9 @@ all arithmetic reads unchanged. Compact inputs still require canonical
 spelling. The parser imports up to 14 decimal digits per block. A carry
 below the block base `B` and a 16-bit limb give an accumulator at most
 `65536*B−1`, which fits in 64 bits. Carry beyond the declared width
-rejects the word.
+rejects the word. For a successful revision, [the fresh parse
+count](formal/RevisionParsed.lean) is the number of supplied declarations
+whose spellings changed. Omitted compact destinations consume no tokens.
 
 Every gate observes all its operands, including a supplied destination.
 Only a compact opening can omit a fresh definition. If an operand

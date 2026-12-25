@@ -4100,8 +4100,16 @@ wire and records every omitted output in gate order. The comparison
 transmits record bytes unchanged and checks the whitespace set against
 the running Rust toolchain over all Unicode scalars.
 
+[RevisionParsed.lean](RevisionParsed.lean) recovers the exact sequence
+of fresh decimal parses after a success. Keep only supplied IDs whose
+spelling differs from the prior. A cold input decodes every supplied
+token. An omitted compact destination can change digits without
+consuming a token. The comparison records the IDs during Rust parsing,
+checks the order when the token loop completes and checks the public
+counter after publication. A failed trial leaves the last count intact.
+
 ```sh
-(cd formal && lake --wfail build RevisionPublish)
+(cd formal && lake --wfail build RevisionPublish RevisionParsed)
 cargo test --locked --release --manifest-path proof/Cargo.toml --features bench --lib \
   tape::revisions::tests::compare_arenas -- --exact --ignored --nocapture
 ```
