@@ -1,0 +1,26 @@
+name = "projection"
+defaultTargets = ["no-lean-projection"]
+moreLinkObjs = ["hashShim", "hashArchive"]
+
+[[require]]
+name = "no"
+path = "../../formal"
+
+[[input_file]]
+name = "hashShim"
+path = ".lake/hash.o"
+
+[[input_file]]
+name = "hashArchive"
+path = ".lake/liblean_hash.a"
+
+[[lean_lib]]
+name = "RuntimeHash"
+
+[[lean_exe]]
+name = "hash-vectors"
+root = "HashCases"
+
+[[lean_exe]]
+name = "no-lean-projection"
+root = "CheckProjection"

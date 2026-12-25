@@ -8,6 +8,7 @@ default-run = "no-replay"
 
 [features]
 bench = []
+lean-hash = []
 comparison = ["dep:winterfell"]
 
 [dependencies]
@@ -39,3 +40,10 @@ required-features = ["comparison"]
 [dev-dependencies]
 no_numbers = { path = "../numbers" }
 tracing-core = { version = "=0.1.37", default-features = false }
+
+# Only the optional Lean executable links this archive.
+[[example]]
+name = "lean_hash"
+path = "lean/hash.rs"
+crate-type = ["staticlib"]
+required-features = ["lean-hash"]
