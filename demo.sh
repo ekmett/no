@@ -84,24 +84,43 @@ awk '{printf "%s %s %s %s", $1, $2, $3, $4; for (i=5;i<=NF;i++) if ($i ~ /^(gate
 tail -1 "$out/padding.log"
 echo "Both layouts checked against the same compact opening. This is public replay."
 
+check_graph() {
+  local prefix="$out/$1" input=$2
+  "$NO" --proof "$input" > "$prefix.proof"
+  cat "$input" "$prefix.proof"
+  "$NO_CHECK" --compile-proof "$prefix.proof" "$input" > "$prefix.dag"
+  "$NO_CHECK" --verify-proof "$prefix.dag" "$input"
+  "$NO_CHECK" --events "$prefix.dag" "$input" > "$prefix.events"
+  "$NO_CHECK" --verify-events "$prefix.events" "$prefix.dag" "$input"
+  "$NO_LEAN" --verify-events "$prefix.events" "$prefix.dag" "$input"
+}
+
+prove_compact() {
+  local name=$1 prefix="$out/$1" root
+  "$NO_REPLAY" --boundary "$prefix.air" "$prefix.values" > "$prefix.boundary"
+  root=$("$NO_REPLAY" --commit "$prefix.air" "$prefix.boundary" "$prefix.nonce")
+  printf '%s\n' "$root" > "$prefix.root"
+  prove_layout "$name" "$root" "$prefix.air" "$prefix.boundary" "$prefix.nonce"
+}
+
 if [[ -n ${NO_LEAN:-} ]]; then
-  echo "5. Check a linear application and prove its goal on the AD tape"
+  echo "5. Prove inhabitation of exchange with a plan built from the source alone"
   exchange=examples/exchange.no
   "$NO_LEAN" --spine-plan "$exchange" > "$out/exchange.air"
-  "$NO" --proof "$exchange" > "$out/exchange.proof"
-  cat "$exchange" "$out/exchange.proof"
-  "$NO_CHECK" --compile-proof "$out/exchange.proof" "$exchange" > "$out/exchange.dag"
-  "$NO_CHECK" --verify-proof "$out/exchange.dag" "$exchange"
-  "$NO_CHECK" --events "$out/exchange.dag" "$exchange" > "$out/exchange.events"
-  "$NO_LEAN" --verify-events "$out/exchange.events" "$out/exchange.dag" "$exchange"
-
+  check_graph exchange "$exchange"
   "$NO_LEAN" --spine-values "$out/exchange.dag" "$exchange" > "$out/exchange.values"
-  "$NO_REPLAY" --boundary "$out/exchange.air" "$out/exchange.values" > "$out/exchange.boundary"
-  exchange_root=$("$NO_REPLAY" --commit "$out/exchange.air" "$out/exchange.boundary" "$out/exchange.nonce")
-  printf '%s\n' "$exchange_root" > "$out/exchange.root"
-  prove_layout exchange "$exchange_root" "$out/exchange.air" "$out/exchange.boundary" "$out/exchange.nonce"
+  prove_compact exchange
   "$NO_LEAN" --link-spine "$exchange" "$out/exchange.air" "$out/exchange.boundary"
   echo "The opening reveals the argument order. Lean checked every integer equation."
+
+  echo "6. Prove typing and linear usage for the synthesized transpose graph"
+  transpose=examples/transpose.no
+  check_graph transpose "$transpose"
+  "$NO_LEAN" --event-plan "$out/transpose.dag" "$transpose" > "$out/transpose.air"
+  "$NO_LEAN" --event-values "$out/transpose.events" "$out/transpose.dag" "$transpose" > "$out/transpose.values"
+  prove_compact transpose
+  "$NO_LEAN" --link-events "$out/transpose.dag" "$transpose" "$out/transpose.air" "$out/transpose.boundary"
+  echo "Lean checked this exact term under the vector declarations. Cell order needs separate library laws."
 fi
 
 if ! "$compare"; then exit 0; fi

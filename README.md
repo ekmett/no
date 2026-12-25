@@ -34,23 +34,32 @@ freezing each record. This experiment discloses the witness.
 The demo prints the location of its outputs. To use an existing Rattle
 build, set `NO=bazel-bin/no NO_CHECK=bazel-bin/no_check`.
 
-With Lean 4.24.0, add the triangle's source check and follow a synthesized
-[linear application](examples/exchange.no) through the AD tape.
+With Lean 4.24.0, add the triangle's source check and follow two different
+LF judgments through the AD tape.
 
 ```sh
 (cd formal && lake build no-lean)
 NO_LEAN=formal/.lake/build/bin/no-lean ./demo.sh
 ```
 
-The goal gives a function two inputs of the same type. Either order
-works if both are used exactly once. `no-check` replays the particular
-term and Lean checks its [typing events](BACKEND.md#fixed-width-events).
-The [arithmetic plan](BACKEND.md#linear-applications-from-the-source-alone)
-comes from the source alone. The compact opening reveals which order
-the term chose. The verifier reconstructs 20 witness values from the
-10 supplied. The prover retains 12 values for the field sweeps, including
-two reconstructed products, and leaves 9 of 17 equations in the proof
-trace. Lean checks all 17 over the integers.
+**[Exchange](examples/exchange.no) proves inhabitation.** The
+[source alone](BACKEND.md#linear-applications-from-the-source-alone)
+determines the plan. A function takes two arguments of the same type.
+Either order works if both inputs are used exactly once. The compact
+opening reveals the chosen order and supplies 10 of 20 witness values.
+The prover retains 12 values for the field sweeps, including two
+reconstructed products, and leaves 9 of 17 equations in the proof trace.
+Lean checks all 17 over the integers.
+
+**[Transpose](examples/transpose.no) checks one specific term.**
+The source and `transpose.dag` together determine the plan.
+`no-check` and Lean verify 128 [seven-field events](BACKEND.md#fixed-width-events).
+The compact opening supplies 38 of 41 values. Lean reconstructs the
+rest and checks all 61 equations against the same graph and source.
+This establishes the [indexed type and linear usage](BACKEND.md#erased-motives)
+under the declared vector operations. A [separate Lean theorem](formal/VectorLaw.lean)
+proves [element order](LF.md#element-order-in-transpose) when the graph
+projects to the specified fold and its five operations satisfy their list laws.
 
 The [research program](RESEARCH.md) explains how these pieces connect,
 which tradeoffs remain open and how to test them. The [proof guide](PROOFS.md)

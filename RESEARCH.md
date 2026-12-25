@@ -18,8 +18,9 @@ Run [the demo](demo.sh) from a checkout with Rust, Cargo and Bash.
 ```
 
 The demo leaves evidence, public plans, exact records and the triangle's
-trace in a fresh directory. [Enable Lean](README.md#start-here)
-to send a synthesized linear application through the same prover.
+trace in a fresh directory. [Enable Lean](README.md#start-here) to compare
+an inhabitation proof for exchange with a proof about the exact
+synthesized transpose graph.
 `./demo.sh --comparison` adds the fixed-field STARKs.
 [Proofs](PROOFS.md) specifies each claim. All current proof examples use
 public data. The code is experimental and has no security audit.
@@ -194,18 +195,20 @@ The [standalone LF checker](src/verify.rs) builds independently of the
 solver. Its [explicit graph](LF.md#replaying-compiled-lf-evidence) records
 the term, goal and transitive dependencies. Replay checks the source
 and imports again, then checks the explicit proof directly.
-For a nondependent fragment, Lean [decodes the source, graph and
-typing events](formal/EventText.lean) and derives the quantitative
-judgment for that graph. Next, connect the declarations to a versioned
-module interface and relate Rust replay to the declarative judgment
-for the full language. Keep inferred parameters, hole filling,
-renaming and branch heuristics outside the trusted core.
+For the [supported fragment](BACKEND.md#fixed-width-events),
+[Lean](formal/EventText.lean) decodes the source, graph and typing events
+and derives the quantitative judgment for that graph. Next, connect the
+declarations to a versioned module interface and relate Rust replay
+to the declarative judgment for the full language. Keep inferred
+parameters, hole filling, renaming and branch heuristics outside the
+trusted core.
 
 **Exit test.** Replay [transpose](examples/transpose.no), [tensor](examples/tensor.no)
 and a typed Sudoku certificate in a fresh process without invoking synthesis.
 Change a binder grade, an imported declaration, a constructor or a public
-clue and check the result. Shape preservation alone does not establish
-that a matrix's elements occur in the right order.
+clue and check the result. The [vector tests](tests/vector_law.py) include
+well-typed graphs outside the scope of the
+[element-order theorem](LF.md#element-order-in-transpose).
 
 ### 3. Make search resumable and incremental
 

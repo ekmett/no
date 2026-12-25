@@ -1,0 +1,80 @@
+"""Check the element law against synthesized and separately replayed LF graphs."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+if not __debug__ or len(sys.argv) != 3:
+    raise SystemExit("Usage: python3 tests/vector_law.py NO NO_CHECK (without -O)")
+no, checker = (Path(arg).resolve() for arg in sys.argv[1:])
+repo = Path(__file__).resolve().parents[1]
+formal = repo / "formal"
+stock = repo / "examples/transpose.no"
+
+
+def run(*args):
+    return subprocess.check_output(args, cwd=root, text=True, timeout=15)
+
+
+def check(source, expected="accept", proof=None):
+    if isinstance(source, str):
+        path = root / f"{len(cases)}.no"
+        path.write_text(source)
+        source = path
+    i = len(cases)
+    evidence, graph, rows = (root / f"{i}.{ext}" for ext in ("proof", "dag", "events"))
+    evidence.write_text(proof or run(no, "--proof", source))
+    graph.write_text(run(checker, "--compile-proof", evidence, source))
+    rows.write_text(run(checker, "--events", graph, source))
+    run(no, "--verify-events", rows, graph, source)
+    cases.append((expected, rows, graph, source))
+    return evidence.read_text()
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    cases = []
+    answer = check(stock)
+    original = stock.read_text()
+    check(original.replace("(w m :", "(1 m :").replace("(w n :", "(1 n :"))
+
+    # Shift both family and object numbers, permute the declarations, rename all heads.
+    before, rest = original.split("nil :", 1)
+    empty, rest = rest.split("cons :", 1)
+    library, goal = rest.split("%synth", 1)
+    renamed = ("other : nat -> type -> type. unused : nat.\n" + before +
+               "cons :" + library + "nil :" + empty + "%synth" + goal)
+    for head, name in [("transpose", "swap"), ("vec", "block"), ("fold", "reduce"),
+                       ("nil", "empty"), ("cons", "prepend"), ("zipWith", "combine"),
+                       ("replicate", "copies")]:
+        renamed = renamed.replace(head, name)
+    check(renamed)
+
+    # Each control still checks as LF. A reversal before the fold adds a sixth
+    # operation. A second declaration at the type of cons makes its role ambiguous.
+    rev = "rev : {0 n : nat} -> {0 a : type} -> vec n a -o vec n a.\n"
+    check(original.replace("%synth", rev + "%synth"), "outside",
+          answer.replace("fold x", "fold (rev x)"))
+    snoc = "snoc : {0 n : nat} -> {0 a : type} -> a -o vec n a -o vec (add n 1) a.\n"
+    check(original.replace("%synth", snoc + "%synth"), "outside",
+          answer.replace("zipWith cons", "zipWith snoc"))
+    # Even when the live syntax is unchanged, check the primitive's full type.
+    check(original.replace("b -o c) ->", "b -o c) -o"), "outside", answer)
+    check(original.replace("vec m (vec n a).", "vec n (vec m a)."), "outside")
+
+    # All roles match but the inserted identity fold changes the composition.
+    identity = "(fold x (i => vec i (vec m a)) nil (k => cons))"
+    check(stock, "other", answer.replace("fold x", f"fold {identity}"))
+
+    # The same live tree with the other width grade needs its own LF trace.
+    _, _, graph, source = cases[0]
+    cases.append(("invalid", cases[1][1], graph, source))
+    subprocess.run(["lake", "--wfail", "build", "VectorLaw"], cwd=formal, check=True,
+                   stdout=subprocess.DEVNULL)
+    paths = [path for _, *files in cases for path in files]
+    results = subprocess.check_output(
+        ["lake", "env", "lean", "-DwarningAsError=true", "--run", "VectorCases.lean", *paths],
+        cwd=formal, text=True).splitlines()
+    assert results == [case[0] for case in cases], results
+    print(f"Vector elements: {results.count('accept')} synthesized graphs, "
+          f"{results.count('outside') + results.count('other')} typed controls and {results.count('invalid')} invalid trace")

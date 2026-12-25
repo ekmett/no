@@ -631,10 +631,32 @@ The checker validates the assembled term again.
 Search is bounded to four backward steps per path. An unresolved goal
 can have inhabitants outside these choices.
 
-The checker treats the library operations as assumptions. An independent
-test interprets the suggested term using standard right fold, replication
-and pointwise application on 64 shapes. The type records shape and usage.
-Element order additionally depends on the chosen operations and their laws.
+### Element order in transpose
+
+The LF type records shape and usage. The operations are opaque. For
+example, implementing `cons` by appending the element would reverse each
+column while preserving every length.
+
+[The Lean proof](formal/VectorLaw.lean) gives the five operations a list
+interpretation. It assumes an empty vector, prepending, replication,
+pointwise application on equal lengths and a right fold. Under these
+laws, for every element type and every matrix `x` with `n` rows and `m`
+columns, the result satisfies `result[j][i] = x[i][j]`. The proof equates
+the entire result to the list of input columns. This includes `m` empty columns
+for zero rows and an empty result for zero width.
+
+`No.VectorLaw.checked` requires an accepted LF event trace and a projection
+of the same graph. The projection identifies each operation by its complete
+indexed type at the vector family in the goal. Ambiguous roles fail. It
+erases type, motive and zero-grade arguments, then checks for the composition
+`fold x (replicate m nil) (zipWith cons)`. This sufficient condition leaves
+other well-typed implementations outside the proof, even one that first
+applies an identity fold. The operation laws are separate assumptions.
+
+[The cross-check](tests/vector_law.py) generates the graph from synthesis
+and repeats the check after renaming and reordering declarations and with
+a linear width. [The surface test](tests/lf.py) separately interprets the
+printed suggestion on 64 shapes.
 
 ### Shared unknowns in higher-order judgments
 
