@@ -152,7 +152,7 @@ def compile (q : Query) (m : Model) : Option (List Step) :=
   (phases.flatMap fun phase => (m.code phase).map fun op => (phase,op)).mapM
     (fun (phase,op) => resolve q phase op)
 
-private def walk (site : Visit → List Nat) (r : Ref) : Literal → List Nat
+def walk (site : Visit → List Nat) (r : Ref) : Literal → List Nat
   | .nat _ | .int _ => site (.numeral r)
   | .ofNat arg => site (.application r) ++ site (.ofNat r) ++ walk site r arg ++ site (.finish r)
 
@@ -166,6 +166,11 @@ private def emit (sites : Sites) (vs : Array Int) (step : Step) : List Tick :=
 
 def trace (sites : Sites) (code : List Step) (vs : Array Int) :=
   code.flatMap (emit sites vs)
+
+theorem trace_field (sites : Sites) (p : Phase) (i : Nat) (r : Ref) (n : Bool) (vs : Array Int) :
+    trace sites [⟨p,i,[(r,n)]⟩] vs =
+      (sites p i .fixed ++ walk (sites p i) r (elaborate n (vs[r.slot]?.getD 0))).map (p,·) := by
+  simp [trace,emit,field]
 
 private theorem embeds {u v : Int} (sign : 0 ≤ u → 0 ≤ v)
     (site : Visit → List Nat) (r : Ref) (nat : Bool) :

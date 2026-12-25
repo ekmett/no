@@ -2576,6 +2576,28 @@ with that trace and the input digit charge. Proving that the executable
 reader uses exactly those sites and accounts for every private view
 remains open. The full traversal checks each recovered witness.
 
+For the fixed `%check decide` form, [AnswerPhases.lean](AnswerPhases.lean)
+derives the matching and key visits from the parsed application.
+A shared arithmetic definition costs one tick. Every use of its result
+still reads the corresponding claim argument. Key extraction visits the
+arguments from the outside in, then restores declaration order.
+The declared natural slots retain their domain through query layout.
+This lets `key_value` prove that reading a natural cannot truncate
+a negative source value.
+
+[ComputedReplay.lean](ComputedReplay.lean) scans the generated
+`%inputs` suffix, checks pins, aliases and the typed source equations,
+and verifies the family predicate. Every accepted stream determines
+the same hidden preimage as the checked inverse. For this interpreter,
+`correspondence` derives the reader premise above. Matching profiles
+give identical ordered ticks, including the prefix spent at exhaustion.
+
+The model takes the displayed tuple as given at the end of the claim.
+Claim and proof elaboration, checking and repeated-variable conversion
+use supplied visits. Proving their agreement with Rust remains open.
+The fixed shape excludes outer `of_nat` query wrappers, whose operands
+have separate addresses, and does not cover arbitrary proof terms.
+
 [SwapRemove.lean](SwapRemove.lean) compares the [ordinary census
 iterator](../src/decoder/answers.rs) with the sparse rank deck.
 `rank_step` identifies the removed rank and the entire remaining array.
@@ -3242,6 +3264,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AffineLine.index_iff, recover_iff and publication_count](AffineInverse.lean) | An original affine key determines one private assignment. A failed replay withholds the whole ordered result. | [Checked publication](#one-affine-class-in-source-order) |
 | [No.RunProfiles.transition and test_iff](RunProfiles.lean) | When each profile occupies a single interval, bisection finds every adjacent change across all legal runs. | [Computed input ticks](ComputedLine.lean) |
 | [No.ComputedLine.compact, first_rank and published](ComputedLine.lean) | A checked visible pivot fixes hidden inputs. Signed digit profiles suffice under the stated reader correspondence. | [Computed affine line](#one-affine-class-in-source-order) |
+| [No.AnswerPhases.shared, key_trace and key_value](AnswerPhases.lean) | Shared definitions and repeated result uses receive separate charges. Reverse key reads restore every declared argument. | [Source key visits](../src/core/lf.rs) |
+| [No.ComputedReplay.recovered, correspondence and paid_eq](ComputedReplay.lean) | The interpreter checks every input against its source use and preserves the full paid prefix within each profile. | [Answer phases](../tests/bench/answer_trace.rs) |
 | [No.SwapRemove.rank_step, census and sorted_table](SwapRemove.lean) | Dense removal and sparse replacement give the same selected rank and remaining slot order. | [Census traversal](../src/decoder/answers.rs) |
 | [No.LimbOrder.fixed and canonical](LimbOrder.lean) and [No.AnswerKey.injective, numeric and sorted_table](AnswerKey.lean) | Packed keys retain the sorts and values of every argument. At fixed sorts the table has the numeric tuple order. | [Key comparison](../src/decoder/answers.rs) |
 | [No.AnswerKey.division, decimal_eq and write_eq](AnswerDecimal.lean) | Decimal division preserves each limb and remainder bound. Rendering uses the recovered values and original implicit positions. | [Answer rendering](../src/decoder/answers.rs) |

@@ -236,6 +236,48 @@ theorem parsed {source allowAll d} (ok : parse source allowAll = some d) :
   cases eq
   exact ⟨read,by simpa [guard] using guarded,fields,count,initial,rfl,rfl⟩
 
+-- Successful field elaboration retains a visible prefix in the
+-- original declaration order. An explicit widening may strengthen a
+-- signed variable's local domain, but never weakens a natural one.
+private theorem fields_size {f xs n} (ok : Calc.fields f = some (xs,n)) :
+    xs.size = f.sorts.size := by
+  unfold Calc.fields at ok
+  obtain ⟨⟨names,out,tail⟩,start,rest⟩ := Option.bind_eq_some_iff.mp ok
+  simp [guard,Option.bind_eq_some_iff] at rest
+  obtain ⟨_,rfl,rfl⟩ := rest
+  rw [← Array.forIn_toList] at start
+  have done := forIn_ok start (fun k state => state.2.1.size + k = f.sorts.size)
+  simp only [Nat.add_zero] at done
+  apply done
+  · simp
+  rintro a ⟨_,_,_⟩ k t prev hit
+  obtain ⟨⟨_,_⟩,_,last⟩ := Option.bind_eq_some_iff.mp hit
+  simp at last
+  subst t
+  simp at prev ⊢
+  omega
+
+private theorem loop_map {α β γ : Type} {xs : List α} {init out : β}
+    {f : α → β → Option (ForInStep β)} (ok : forIn xs init f = some out)
+    (project : β → List γ) (field : α → γ)
+    (valid : β → Prop) (initial : valid init)
+    (step : ∀ x s t, valid s → f x s = some t →
+      ∃ u, t = .yield u ∧ valid u ∧ project u = project s ++ [field x]) :
+    valid out ∧ project out = project init ++ xs.map field := by
+  induction xs generalizing init with
+  | nil => simp at ok; simp [← ok,initial]
+  | cons x xs ih =>
+    rw [List.forIn_cons] at ok
+    obtain ⟨t,h,finish⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨u,rfl,next,eq⟩ := step x init t initial h
+    obtain ⟨done,h⟩ := ih finish next
+    exact ⟨done,by simp [h,eq]⟩
+
+private def localDomain (p : Calc × Bool) :=
+  match p.1.inner with
+  | .var _ => p.1.cast || p.2
+  | _ => p.2
+
 -- Only a computed field has a defining equation. Its address remains
 -- free and canonical when later fields and private inputs are appended.
 private def Output (args : Array Arg) (i : Nat) :=
@@ -266,11 +308,11 @@ private theorem maps_output {args : Array Arg} {xs : List (Nat × Bool × Calc)}
     · rw [found,step _ _ hx]; exact old
     · exact ih tail rest pos
 
-theorem parsed_output {source allowAll d} (ok : parse source allowAll = some d)
-    {e} (member : e ∈ d.equations) :
-    ∃ arg, d.args[e.output]? = some arg ∧ arg.origin = e.output ∧ arg.value = none := by
+private theorem positions {source allowAll d} (ok : parse source allowAll = some d) :
+    (∀ i, d.family.sorts[i]? = some true → base d.args i = true) ∧
+    ∀ e ∈ d.equations, Output d.args e.output := by
   simp [parse,Option.bind_eq_some_iff] at ok
-  obtain ⟨_,_,_,_,_,built⟩ := ok
+  obtain ⟨decl,_,xs,n,fields,built⟩ := ok
   unfold layout at built
   obtain ⟨⟨args,cs,direct,req,used⟩,start,rest⟩ := Option.bind_eq_some_iff.mp built
   dsimp only at rest
@@ -279,40 +321,66 @@ theorem parsed_output {source allowAll d} (ok : parse source allowAll = some d)
   obtain ⟨eqs,map,rest⟩ := Option.bind_eq_some_iff.mp rest
   obtain ⟨_,_,eq⟩ := Option.bind_eq_some_iff.mp rest
   cases eq
-  have first : Pending args cs := by
+  have first : Pending args cs ∧
+      args.toList.map Arg.natural = (xs.zip decl.sorts).toList.map localDomain := by
     rw [← Array.forIn_toList] at start
-    apply forIn_ok start (fun _ state => Pending state.fst state.snd.fst)
+    apply loop_map start (fun s => s.1.toList.map Arg.natural) localDomain
+      (fun s => Pending s.1 s.2.1)
     · simp [Pending]
-    rintro ⟨t,n⟩ ⟨a,c,u,r,v⟩ _ out prior hit
+    rintro ⟨t,n⟩ ⟨a,c,u,r,v⟩ out prior hit
     obtain ⟨_,_,next⟩ := Option.bind_eq_some_iff.mp hit
     obtain ⟨_,_,next⟩ := Option.bind_eq_some_iff.mp next
     dsimp only at next prior
     split at next
-    · simp at next; subst out
-      exact prior.push _
-    · simp [Option.bind_eq_some_iff] at next
+    · next h =>
+      simp at next; subst out
+      exact ⟨_,rfl,prior.push _,by simp [localDomain,h]⟩
+    · next h =>
+      simp [Option.bind_eq_some_iff] at next
       obtain ⟨_,rfl⟩ := next
-      exact prior.push _
-    · obtain ⟨_,_,done⟩ := Option.bind_eq_some_iff.mp next
-      simp at done
-      subst out
+      exact ⟨_,rfl,prior.push _,by simp [localDomain,h]⟩
+    · next h =>
+      obtain ⟨_,_,done⟩ := Option.bind_eq_some_iff.mp next
+      simp at done; subst out
+      refine ⟨_,rfl,?_,by simp [localDomain,h]⟩
       intro p mem
       rcases Array.mem_push.mp mem with old | rfl
       · exact prior.push _ _ old
       · exact ⟨⟨n,none,a.size⟩,by simp,rfl,rfl⟩
     · contradiction
-  have saved : Pending all cs := by
+  let natural := fun a => ∀ i, decl.sorts[i]? = some true → base a i = true
+  have saved : Pending all cs ∧ natural all := by
     rw [Std.Range.forIn_eq_forIn_range'] at final
-    apply forIn_ok final (fun _ state => Pending state.fst cs) first
-    rintro i ⟨a,s⟩ _ out prior hit
+    apply forIn_ok final (fun _ s => Pending s.1 cs ∧ natural s.1)
+    · refine ⟨first.1,?_⟩
+      intro i yes
+      have lt := (Array.getElem?_eq_some_iff.mp yes).choose
+      have x : i < xs.size := by rw [fields_size fields]; exact lt
+      have atI := congrArg (fun ls => ls[i]?) first.2
+      have both : i < (xs.zip decl.sorts).size := by simp [Nat.lt_min,x,lt]
+      have n := (Array.getElem?_eq_some_iff.mp yes).choose_spec
+      simp only [List.getElem?_map,Array.getElem?_toList,Array.getElem?_eq_getElem both,
+        Array.getElem_zip,n,Option.map_some] at atI
+      simp [base,atI,localDomain]
+      split <;> rfl
+    rintro j ⟨a,s⟩ _ out prior hit
     dsimp only at hit prior
     split at hit
     · simp at hit; subst out
-      exact prior.push _
+      refine ⟨prior.1.push _,?_⟩
+      intro i yes
+      have old := prior.2 i yes
+      have lt : i < a.size := by
+        apply Nat.lt_of_not_ge
+        intro out
+        simp [base,Array.getElem?_eq_none out] at old
+      change base (a.push _) i = true
+      simpa only [base,Array.getElem?_push_lt lt,Array.getElem?_eq_getElem lt] using old
     · obtain ⟨⟨j,z⟩,_,done⟩ := Option.bind_eq_some_iff.mp hit
-      simp at done; subst out
-      exact prior
-  have kept : ∀ p ∈ cs.toList, Output all p.1 := by simpa [Pending] using saved
+      simp at done; subst out; exact prior
+  refine ⟨saved.2,?_⟩
+  intro e member
+  have kept : ∀ p ∈ cs.toList, Output all p.1 := by simpa [Pending] using saved.1
   change e ∈ eqs at member
   refine maps_output kept ?_ map member
   rintro ⟨i,n,t⟩ e hit
@@ -320,6 +388,16 @@ theorem parsed_output {source allowAll d} (ok : parse source allowAll = some d)
   obtain ⟨_,_,rfl⟩ := hit
   rfl
 
+theorem declared_natural {source allowAll d} (ok : parse source allowAll = some d)
+    {i : Nat} (natural : d.family.sorts[i]? = some true) : base d.args i = true :=
+  (positions ok).1 i natural
+
+theorem parsed_output {source allowAll d} (ok : parse source allowAll = some d)
+    {e} (member : e ∈ d.equations) :
+    ∃ arg, d.args[e.output]? = some arg ∧ arg.origin = e.output ∧ arg.value = none :=
+  (positions ok).2 e member
+
+#print axioms declared_natural
 #print axioms parsed_output
 
 theorem legal {source allowAll d} (ok : parse source allowAll = some d) :
