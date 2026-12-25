@@ -390,6 +390,21 @@ with tempfile.TemporaryDirectory() as tmp:
     verify(index_source,concrete,reject=True)
     assert run(no,index_source).strip()=="unresolved"
 
+    # The checked comparison and the computed index depend on the same
+    # private integer. Its numeral can occur in the proof, its name cannot.
+    base.write_text("hidden : int = sub 0 1.")
+    lib.write_text("%import Base. p : int -> type. step : pi (0 x : int). "
+                   "not (ne x Base::hidden) -> p (int_add x Base::hidden).")
+    index_source.write_text("%import Lib. %open Lib. %query p (-2).")
+    assert run(no, index_source).strip() == "Lib::p (-2)"
+    answer = run(no, "--draw-answers", "--proof", index_source)
+    assert "Base::" not in answer
+    graph = compile_proof(index_source, answer)
+    verify(index_source, replace(answer, "-1", "Base::hidden"), reject=True)
+    base.write_text("hidden : int = 0.")
+    verify(index_source, graph, reject=True)
+    assert run(no, index_source).strip() == "no_answer"
+
     # A visible object's type can determine a private erased argument.
     # This never makes the private type or its inhabitants available by name.
     base.write_text("secret : type. value : secret. other : secret.")

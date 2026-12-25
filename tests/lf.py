@@ -304,12 +304,25 @@ for atom,truth in [("lt x y",lambda x,y:x<y),("ne x y",lambda x,y:x!=y)]:
                         if truth(x,y)!=negative)
         for form in (family,clause):
             assert sorted(run(form+args))==expected,form
+# Bounds, nested operations and explicit widening must resolve the same
+# closed operands in constructor premises and transparent families.
+for sort,low,cap in [("nat",0,3),("int",-3,0),("int",2**270,2**270+3)]:
+    limits=f"lo : {sort} = {low}. hi : {sort} = add {cap-1} 1. "
+    guards="not (lt x lo) & lt x hi & ne (add x 1) hi"
+    family=f"p : {sort} -> type = x => {guards}."
+    rule=f"p : {sort} -> type. a : pi (0 x : {sort}). ({guards}) -> p x."
+    expected=sorted(f"p {integer_term(x)}" for x in range(low,cap-1))
+    for declaration in (family,rule):
+        assert sorted(run(limits+declaration+" %query all p _."))==expected
+cast="hi : nat = 2. p : int -> type. c : pi (0 x : int). lt -2 x -> lt x (of_nat hi) -> p x."
+assert run(cast+" %query all p _.")==["p (-1)","p 0","p 1"]
+
 # An opaque comparison cannot be decided just by unifying its operands.
 # Failing to find evidence for q also gives no evidence for not q.
 opaque = """q : type. unknown : nat. p : nat -> type. ok : p 1.
 missing : not q -> p 2. mixed : (lt 1 2 & q) -> p 3.
 stuck : not (ne unknown unknown) -> p 4. %query all p _."""
-assert run(opaque) == ["p 1"]
+assert run(opaque) == ["p 1","unresolved"]
 
 # Grade zero suspends usage obligations throughout the argument, including
 # newly bound variables. No occurrence there consumes a live resource.

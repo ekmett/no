@@ -149,6 +149,24 @@ with tempfile.TemporaryDirectory() as directory:
     assert sorted(selected)==["p 1","p 2"]
     assert counts=={"p 1":(1,Fraction(1,4)),"p 2":(2,Fraction(1,2))}
     assert rejected==(1,Fraction(1,4))
+    # The same finite relation is presented by a family and by a
+    # constructor with a computed head. Pinning the result selects x=-1.
+    defs = "lo : int = sub 1 4. hi : nat = add 1 1. delta : int = int_add 0 1. "
+    bounds = "lt lo x & not (lt (of_nat hi) x)"
+    expected = ["p (-2) (-1)", "p (-1) 0", "p 0 1", "p 1 2", "p 2 3"]
+    for form in [f"p : int -> int -> type = x y => {bounds} & not (ne y (int_add x delta)).",
+                 "p : int -> int -> type. "
+                 f"step : pi (0 x : int). ({bounds}) -> p x (int_add x delta)."]:
+        for flags in [(), ("--draw-answers",)]:
+            assert sorted(run(defs + form + " %query all p _ _.", *flags)) == sorted(expected)
+            assert run(defs + form + " %query all p _ 0.", *flags) == ["p (-1) 0"]
+    # An opaque guard cannot disappear behind a successful constructor.
+    # A query ruling out the blocked constructor still has a complete census.
+    for guard in ("not (ne hidden hidden)", "lt 0 1 & not (lt (add hidden 1) 3)"):
+        sig = f"hidden : nat. p : nat -> type. ok : p 1. blocked : ({guard}) -> p 2."
+        assert run(sig + " %query all p _.") == ["p 1", "unresolved"]
+        assert "unresolved" in run(sig + " %query p _.", "--draw-answers", error=True)
+        assert run(sig + " %query all p 1.", "--draw-answers") == ["p 1"]
     # The same seed permutes the same support, even when masses, path
     # discovery order and available checkpoints differ.
     single=source.replace("query all","query")

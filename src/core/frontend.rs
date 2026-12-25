@@ -15,6 +15,10 @@ pub enum Term {
     Num(Word),
     // A source integer keeps its sort even when its magnitude is zero.
     Integer(Word),
+    // A checked scalar declaration can be reduced once the projection
+    // trial has ended. Pending obligations have no usable projection.
+    Scalar(Id),
+    Pending,
     Nil,
     Cons(Id, Id),
     Call(String, Vec<Id>),
@@ -29,6 +33,8 @@ impl Term {
             Self::Free => Self::Free,
             Self::Nil => Self::Nil,
             Self::Num(v) | Self::Integer(v) => Self::Num(*v),
+            Self::Scalar(id) => Self::Scalar(*id),
+            Self::Pending => Self::Pending,
             Self::Link(i) => Self::Link(i + off),
             Self::Define(x, e) => Self::Define(x + off, e + off),
             Self::Cons(h, t) => Self::Cons(h + off, t + off),
@@ -116,6 +122,7 @@ pub struct Program {
 pub enum Operand<'a> {
     Variable(usize),
     Literal(Word, bool),
+    Scalar(Id),
     Widen(Id),
     Binary(Id, &'a str, Id, Id),
 }
@@ -125,6 +132,7 @@ impl<'a> Operand<'a> {
             Node::Var(i) => Self::Variable(i),
             Node::Num(n) => Self::Literal(n, false),
             Node::Integer(n) => Self::Literal(n, true),
+            Node::Const => Self::Scalar(t),
             Node::App(f, x) if f == k.of_nat => Self::Widen(x),
             Node::App(f, y) => {
                 let Node::App(op, x) = k.node(f) else {
@@ -148,6 +156,12 @@ pub enum Arithmetic<'a> {
     Compare(&'a str, Id, Id),
 }
 impl<'a> Arithmetic<'a> {
+    // Outside this fragment an ordinary named premise still calls its
+    // predicate. A logical guard must retain every unprojected obligation.
+    pub fn decision(k: &'a Kernel, t: Id) -> bool {
+        matches!(k.node(t), Node::Not(_)) || Self::read(k, t).is_some()
+    }
+
     pub fn read(k: &'a Kernel, t: Id) -> Option<Self> {
         let (negative, atom) = match k.node(t) {
             Node::With(a, b) => return Some(Self::Both(a, b)),
@@ -241,6 +255,13 @@ impl Frame<'_> {
         id
     }
     fn lower(&mut self, k: &Kernel, mut t: Id) -> Option<Id> {
+        // Only checked LF operations carry resolved constant IDs. Search
+        // symbols retain their ordinary first-order interpretation.
+        if let Some(Operand::Binary(op, ..)) = Operand::read(k, t) {
+            if matches!(k.node(op), Node::Const) {
+                return self.operand(k, t);
+            }
+        }
         let mut args = Vec::new();
         let mut marked = Vec::new();
         while let Node::App(f, x) = k.node(t) {
@@ -317,8 +338,12 @@ impl Frame<'_> {
     }
 
     fn operand(&mut self, k: &Kernel, t: Id) -> Option<Id> {
-        match Operand::read(k, t)? {
+        let Some(op) = Operand::read(k, t) else {
+            return Some(self.put(Term::Pending));
+        };
+        match op {
             Operand::Variable(i) => self.binders[self.binders.len().checked_sub(i + 1)?],
+            Operand::Scalar(id) => Some(self.put(Term::Scalar(id))),
             Operand::Literal(n, false) => Some(self.put(Term::Num(n))),
             Operand::Literal(n, true) => Some(self.put(Term::Integer(n))),
             // The LF telescope already supplies the original domain guard.
@@ -332,15 +357,19 @@ impl Frame<'_> {
     }
 
     fn decision(&mut self, k: &Kernel, t: Id, goals: &mut Vec<Id>) -> Option<()> {
-        match Arithmetic::read(k, t)? {
-            Arithmetic::Both(a, b) => {
+        match Arithmetic::read(k, t) {
+            Some(Arithmetic::Both(a, b)) => {
                 self.decision(k, a, goals)?;
                 self.decision(k, b, goals)
             }
-            Arithmetic::Compare(name, x, y) => {
+            Some(Arithmetic::Compare(name, x, y)) => {
                 let left = self.operand(k, x)?;
                 let right = self.operand(k, y)?;
                 goals.push(self.put(Term::Call(name.to_owned(), vec![left, right])));
+                Some(())
+            }
+            None => {
+                goals.push(self.put(Term::Pending));
                 Some(())
             }
         }
@@ -387,9 +416,9 @@ impl Program {
                     Some("int") => guards.push(("$integer", v)),
                     _ => (),
                 }
-            } else if typed && matches!(k.node(dom), Node::With(..) | Node::Not(_)) {
+            } else if typed && Arithmetic::decision(k, dom) {
                 if f.decision(k, dom, &mut body).is_none() {
-                    return Ok(false);
+                    body.push(f.put(Term::Pending));
                 }
                 spine.push(Argument::Decide);
                 f.binders.push(None);

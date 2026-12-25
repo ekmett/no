@@ -52,6 +52,19 @@ fn closed(k: &mut Kernel, decl: Id) -> Result<Option<Value>, String> {
     scalar(k, decl)
 }
 
+fn resolve(
+    k: &mut Kernel,
+    values: &mut HashMap<Id, Option<Value>>,
+    decl: Id,
+) -> Result<Option<Value>, String> {
+    if let Some(&v) = values.get(&decl) {
+        return Ok(v);
+    }
+    let value = closed(k, decl)?;
+    values.insert(decl, value);
+    Ok(value)
+}
+
 impl Program {
     // Clause projection rewinds temporary integers. Resolve the actual
     // declaration indices in the completed signature before search clones
@@ -64,6 +77,31 @@ impl Program {
             let Some(label) = c.constructor.as_deref() else {
                 continue;
             };
+            // These slots carry the declaration IDs of operands in the
+            // checked LF term. No name resolution takes place here.
+            let mut pending = false;
+            for node in &mut c.nodes {
+                if let Term::Scalar(decl) = *node {
+                    *node = resolve(k, &mut known, decl)?.map_or(Term::Pending, Value::literal);
+                }
+                pending |= matches!(node, Term::Pending);
+            }
+            if pending {
+                // In particular, an opaque equality cannot become a call
+                // to first-order unification. Other guards remain live.
+                for &goal in &c.body {
+                    let rhs = match c.nodes[goal] {
+                        Term::Define(_, rhs) => rhs,
+                        _ => goal,
+                    };
+                    let Term::Call(_, args) = &c.nodes[rhs] else {
+                        continue;
+                    };
+                    if args.iter().any(|&x| matches!(c.nodes[x], Term::Pending)) {
+                        c.nodes[goal] = Term::Pending;
+                    }
+                }
+            }
             let bare = |&id: &Id| matches!(&c.nodes[id],Term::Call(_,args) if args.is_empty());
             if !visible(label) || !c.head.iter().any(bare) {
                 continue;
@@ -92,13 +130,7 @@ impl Program {
                 if !matches!(k.node(decl), Node::Const) || k.spelling(decl) != Some(name.as_str()) {
                     continue;
                 }
-                let value = match known.entry(decl) {
-                    std::collections::hash_map::Entry::Vacant(slot) => {
-                        slot.insert(closed(k, decl)?)
-                    }
-                    std::collections::hash_map::Entry::Occupied(slot) => slot.into_mut(),
-                };
-                match (*value, visible(name)) {
+                match (resolve(k, &mut known, decl)?, visible(name)) {
                     (Some(v), true) => c.indices.push((slot, HeadIndex::Named(v.number))),
                     (Some(v), false) => c.nodes[slot] = v.literal(),
                     (None, _) => (),

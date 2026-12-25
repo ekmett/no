@@ -99,6 +99,8 @@ pub fn normalize(nodes: &mut Vec<Term>, head: &mut [Id], goals: &mut Vec<Id>) ->
                 node
             }
             Term::Nil => Term::Nil,
+            Term::Scalar(id) => Term::Scalar(id),
+            Term::Pending => Term::Pending,
             Term::Cons(a, b) => Term::Cons(ids[a], ids[b]),
             Term::Apply(f, args) => Term::Apply(ids[f], args.iter().map(|i| ids[*i]).collect()),
             Term::Call(name, args) => {
@@ -151,6 +153,8 @@ pub(crate) fn term(nodes: &[Term], id: Id, pool: &Pool) -> String {
         Term::Free => format!("%{}", id),
         Term::Integer(n) if *n == zero() => "-0".to_owned(),
         Term::Num(n) | Term::Integer(n) => pool.show(*n),
+        Term::Scalar(_) => "<scalar>".into(),
+        Term::Pending => "<unresolved>".into(),
         Term::Nil => "[]".to_string(),
         Term::Cons(a, b) => format!("[{} | {}]", term(nodes, *a, pool), term(nodes, *b, pool)),
         Term::Define(x, rhs) => format!("%{} := {}", x, term(nodes, *rhs, pool)),

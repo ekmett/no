@@ -661,6 +661,7 @@ impl State {
     }
     fn call(&mut self, id: Id, program: &Program, p: &mut Pool, decoded: bool) -> Step {
         let (name, args) = match self.heap[self.get(id)].clone() {
+            Term::Pending => return Step::Wait,
             Term::Define(v, expr) => return self.equal(v, expr, p),
             Term::Call(f, a) => (f, a),
             Term::Apply(var, suffix) => match self.heap[self.get(var)].clone() {

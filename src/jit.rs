@@ -17,8 +17,16 @@ struct Scalars {
 
 impl Scalars {
     fn operand(&mut self, k: &Kernel, c: &mut Clause, t: Id) -> Option<Id> {
-        match Operand::read(k, t)? {
+        let Some(op) = Operand::read(k, t) else {
+            c.nodes.push(Term::Pending);
+            return Some(c.nodes.len() - 1);
+        };
+        match op {
             Operand::Variable(i) => c.head.get(c.head.len().checked_sub(i + 1)?).copied(),
+            Operand::Scalar(id) => {
+                c.nodes.push(Term::Scalar(id));
+                Some(c.nodes.len() - 1)
+            }
             Operand::Literal(n, signed) => {
                 let id = *self.literals.entry(n).or_insert_with(|| {
                     c.nodes.push(Term::Num(n));
@@ -86,11 +94,11 @@ impl Scalars {
         t: Id,
         shape: &mut Vec<Tree>,
     ) -> Option<usize> {
-        let item = match Arithmetic::read(k, t)? {
-            Arithmetic::Both(l, r) => {
+        let item = match Arithmetic::read(k, t) {
+            Some(Arithmetic::Both(l, r)) => {
                 Tree::Both(self.flatten(k, c, l, shape)?, self.flatten(k, c, r, shape)?)
             }
-            Arithmetic::Compare(name, x, y) => {
+            Some(Arithmetic::Compare(name, x, y)) => {
                 // Materialize the target of an equation first. Its bounds may
                 // already be known while the other side still contains holes.
                 let (a, b) = if name == "=" {
@@ -108,14 +116,19 @@ impl Scalars {
                     leaf
                 }
             }
+            None => {
+                c.body.push(c.nodes.len());
+                c.nodes.push(Term::Pending);
+                Tree::Leaf(c.body.len() - 1)
+            }
         };
         shape.push(item);
         Some(shape.len() - 1)
     }
 }
 
-// Extract only first-order conjunctions over fully abstracted numeric inputs.
-// In particular, a partially recognized formula never becomes a clause.
+// Only fully abstracted numeric families with a decision body qualify.
+// A partial projection retains its pending guards and cannot specialize.
 pub fn lower(
     program: &mut Program,
     k: &Kernel,
@@ -149,7 +162,7 @@ pub fn lower(
         body = rhs;
     }
     let arity = sorts.len();
-    if kind != TYPE || arity == 0 {
+    if kind != TYPE || arity == 0 || !Arithmetic::decision(k, body) {
         return;
     }
     let mut clause = Clause {
