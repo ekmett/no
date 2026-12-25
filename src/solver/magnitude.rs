@@ -2,11 +2,18 @@
 //! All original gates remain active, including checks on fixed outputs.
 use super::*;
 
+// A cold address repeats discovery. Bound the entire speculative
+// replay before reading its first rank, even with a large step budget.
+// Each trial pays for one seed read, all writes and all equations.
+const REPLAY_LIMIT: usize = 16_384;
+
 pub(super) struct Caps {
     limit: usize,
     pub seed: Id,
     pub required: Option<Vec<Id>>,
     values: BTreeMap<Id, Domain>,
+    trial: Option<Vec<(Equation, Id)>>,
+    certified: Option<Sources>,
 }
 
 impl Caps {
@@ -21,9 +28,23 @@ impl Caps {
             seed: axis.root,
             required: None,
             values: BTreeMap::new(),
+            trial: None,
+            certified: None,
         };
         caps.store(p, axis.root, seed)?;
         Some(caps)
+    }
+
+    pub(super) fn record(
+        &mut self,
+        axis: &Axis,
+        equations: &[Equation],
+        certified: Option<Sources>,
+    ) {
+        self.certified = certified;
+        if axis.runs.len().saturating_mul(equations.len()) <= REPLAY_LIMIT {
+            self.trial = Some(Vec::new());
+        }
     }
 
     fn fits(&self, p: &Pool, d: &Domain) -> Option<()> {
@@ -84,12 +105,50 @@ impl Caps {
                 Domain::sum(p, &peer, &m)
             }
         };
-        self.store(p, target, d)
+        self.store(p, target, d)?;
+        if let Some(writes) = &mut self.trial {
+            writes.push((*eq, target));
+        }
+        Some(())
+    }
+
+    // A complete assignment satisfying every defining equation forces
+    // any competing arithmetic prefix to agree, including inversions.
+    // Guards remain obligations of the original search.
+    fn compatible(
+        self,
+        s: &State,
+        p: &mut Pool,
+        axis: &Axis,
+        equations: &[Equation],
+        left: &mut usize,
+    ) -> bool {
+        let Some(writes) = self.trial else {
+            return false;
+        };
+        let cost = 1 + writes.len() + equations.len();
+        if axis.root != self.seed || axis.runs.len().saturating_mul(cost) > REPLAY_LIMIT {
+            return false;
+        }
+        let mut row = BTreeMap::new();
+        (0..axis.runs.len()).all(|rank| {
+            *left = left.saturating_sub(cost);
+            if *left == 0 {
+                return false;
+            }
+            let mark = p.mark();
+            row.insert(axis.root, axis.runs.select(p, rank));
+            let ok = replay(s, p, &mut row, self.limit, &writes, equations).is_some();
+            row.clear();
+            p.rewind(mark);
+            ok
+        })
     }
 
     pub(super) fn complete(
-        &self,
+        self,
         s: &State,
+        axis: &Axis,
         p: &mut Pool,
         equations: &[Equation],
         left: &mut usize,
@@ -103,7 +162,19 @@ impl Caps {
                 return false;
             }
         }
+        // Read owners at the original ports, after transporting the
+        // signed views. Centering never changes their pivot identity.
+        let outside = |id: Id| {
+            self.certified.as_ref().is_some_and(|src| {
+                match src.cells[id].and_then(|cell| cell.local()).map(|p| p.0) {
+                    Some(Owner::Fixed) => false,
+                    Some(Owner::Axis(i)) => src.pivots[i] != self.seed,
+                    None => true,
+                }
+            })
+        };
         let mut active = 0;
+        let mut exterior = 0;
         let mut boundary = None;
         for eq in equations {
             // An exterior row is still suspended until the common port
@@ -142,13 +213,63 @@ impl Caps {
             }
             if eq.ports.iter().any(|&i| i != self.seed && s.free(i)) {
                 active += 1;
+                exterior += usize::from(eq.ports.into_iter().any(outside));
             }
         }
         // Every new slot had a supplying equation, and a firing leaves
         // all three ports known. Thus equality means no extra equation
         // could write an intermediate first on an inconsistent branch.
+        // The same argument applies outside an already checked
+        // polynomial component. If every exterior equation owns an
+        // exterior destination, none can write into that component.
         active == self.values.len() - 1
+            || self.certified.is_some()
+                && !outside(self.seed)
+                && exterior == self.values.keys().filter(|&&id| outside(id)).count()
+            || self.compatible(s, p, axis, equations, left)
     }
+}
+
+// Replay the recorded transfers in order. A nonintegral inverse
+// declines this certificate, leaving the original branch untouched.
+fn replay(
+    s: &State,
+    p: &mut Pool,
+    row: &mut BTreeMap<Id, Word>,
+    limit: usize,
+    writes: &[(Equation, Id)],
+    equations: &[Equation],
+) -> Option<()> {
+    let read = |row: &BTreeMap<Id, Word>, i: Id| match s.heap[i] {
+        Term::Num(n) => Some(n),
+        _ => row.get(&i).copied(),
+    };
+    for &(e, target) in writes {
+        let inputs = e.ports.map(|i| read(row, i));
+        let value = if let Some((id, a, op, b)) = singular::orient(e, inputs) {
+            (id == target).then_some(())?;
+            op.eval(p, a, b)
+        } else {
+            let (divisor, result) = match (e.op, inputs) {
+                (Op::Add, [None, None, Some(z)]) if e.ports[0] == e.ports[1] => (Word::small(2), z),
+                (Op::Mul, [Some(n), None, Some(z)] | [None, Some(n), Some(z)]) => (n, z),
+                _ => return None,
+            };
+            let (q, r) = p.divide(result, divisor)?;
+            (r == zero()).then_some(())?;
+            q
+        };
+        if !Domain::fits(p, value, limit) || row.insert(target, value).is_some() {
+            return None;
+        }
+    }
+    for e in equations {
+        let [x, y, z] = e.ports.map(|i| read(row, i));
+        if e.op.eval(p, x?, y?) != z? {
+            return None;
+        }
+    }
+    Some(())
 }
 
 // The same signed interval image bounds an original computation and

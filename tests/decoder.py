@@ -650,6 +650,30 @@ later : pi (0 x y : int).
         witnesses[x,h]=hi-lo
     assert witnesses=={(x,h):Fraction((3 if x else 1)*(3 if h>0 else 1),16)
                        for x,h in itertools.product((0,2),(-2,2))}
+    # Both writers are quadratic. Their difference permits x=0,2.
+    # The original y²=2z requires exact division on both candidate rows.
+    rival="not (ne y (sub (int_mul (int_mul 2 x) x) (int_add x x)))"
+    tie=(f"p : int -> int -> int -> type = x y z => {band} & {square} & {rival} & "
+         "not (ne (int_add z z) (int_mul y y)) & not (lt y x). "
+         "%query all p (sub 1 X) (int_add Y 3) (sub 4 Z).")
+    assert classes(tie,"--weight","-1=3")[1:]==({
+        "p 0 0 0":(1,Fraction(1,4)), "p 2 4 8":(1,Fraction(3,4))},(0,0))
+    # Move the second root to x=3. The attempted assignment 2z=81
+    # fails and retains the mass attached to its original X=-2.
+    odd=tie.replace(rival,rival.replace("int_add x x","int_mul 3 x")).replace(" 30 &"," 64 &")
+    assert classes(odd,"--weight","-2=3")[1:]==({
+        "p 0 0 0":(1,Fraction(1,4))},(1,Fraction(3,4)))
+    # The original guard rejects every rank despite agreement of the
+    # two different definitions of y on all seven inputs.
+    same="not (ne y (int_add (int_mul (int_add x 1) (sub x 1)) 1))"
+    quartic=(f"p : int -> int -> int -> type = x y z => {band} & {square} & {same} & "
+             "not (ne z (int_mul y y)) & ")
+    lose=quartic+"ne (int_mul (int_mul x z) x) (int_mul y z). %query all p _ _ _."
+    assert classes(lose)==(["no_answer"],{},(7,1))
+    # A second quartic writer needs pointwise compatibility at every rank.
+    both=quartic+"not (ne z (int_mul (int_mul x y) x)). %query all p _ _ _."
+    assert classes(both,"--weight","-4=2")[1:]==({
+        f"p {arg(x)} {x*x} {x**4}":(1,Fraction(1+(x==-4),8)) for x in range(-4,3)},(0,0))
     # The earlier output z depends on a cycle. Substitution leaves
     # y²+y=2. The weight belongs to y, even when y+8 has a lower
     # address than the free cell to which matching has linked y.

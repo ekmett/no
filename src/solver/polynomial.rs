@@ -321,7 +321,11 @@ enum Restricted {
         axes: Vec<Axis>,
         coupled: bool,
     },
-    Residual(Axis, bool),
+    Residual {
+        axis: Axis,
+        coupled: bool,
+        certified: Option<Sources>,
+    },
     Region {
         sources: Sources,
         axes: Vec<Axis>,
@@ -405,10 +409,14 @@ fn restrict(
     };
     if incomplete {
         if !assigns && matches!(order, Order::Discovery(..)) {
-            return axes
-                .into_iter()
-                .min_by_key(|a| (a.runs.len(), a.root))
-                .map(|a| Restricted::Residual(a, components.mixed));
+            let axis = axes.into_iter().min_by_key(|a| (a.runs.len(), a.root))?;
+            // Every definition wholly on this axis has contributed
+            // its original equality unless a local check was skipped.
+            return Some(Restricted::Residual {
+                axis,
+                coupled: components.mixed,
+                certified: (!components.mixed && !skipped).then_some(sources),
+            });
         }
         if !assigns && !skipped && matches!(order, Order::Crossings(..)) {
             let id = region?;
@@ -578,7 +586,9 @@ fn determined(
             .iter()
             .zip(known)
             .all(|(t, k)| k || !matches!(t, Term::Free)))
-        && caps.is_none_or(|limits| limits.complete(s, p, equations, left))
+        && caps.is_none_or(
+            |limits| matches!(axes,[axis] if limits.complete(s, axis, p, equations, left)),
+        )
 }
 
 fn select(axes: Vec<Axis>) -> Step {
@@ -618,7 +628,7 @@ pub(in crate::solver) fn suspended(
     let partial = match support {
         Some(Restricted::Empty) => return Step::Fail,
         Some(Restricted::Complete { axes, .. }) if !axes.is_empty() => return select(axes),
-        Some(other @ (Restricted::Partial { .. } | Restricted::Residual(..))) => Some(other),
+        Some(other @ (Restricted::Partial { .. } | Restricted::Residual { .. })) => Some(other),
         _ => None,
     };
     let mark = p.mark();
@@ -651,11 +661,18 @@ pub(in crate::solver) fn suspended(
             Check::Agreement,
             (!coupled).then_some(sources),
         ),
-        Some(Restricted::Residual(axis, coupled)) => {
-            let Some(caps) = magnitude::Caps::new(p, &axis, limit) else {
+        Some(Restricted::Residual {
+            axis,
+            coupled,
+            certified,
+        }) => {
+            let Some(mut caps) = magnitude::Caps::new(p, &axis, limit) else {
                 p.rewind(mark);
                 return Step::Wait;
             };
+            if !coupled {
+                caps.record(&axis, equations, certified);
+            }
             (vec![axis], coupled, Check::Bounded(caps), None)
         }
         _ => return Step::Wait,
@@ -801,9 +818,9 @@ impl Product {
         )? {
             Restricted::Empty => return Some(Support::Empty),
             Restricted::Complete { sources, axes } => (sources.cells, axes),
-            Restricted::Partial { .. } | Restricted::Residual(..) | Restricted::Region { .. } => {
-                return None
-            }
+            Restricted::Partial { .. }
+            | Restricted::Residual { .. }
+            | Restricted::Region { .. } => return None,
         };
         // Roots are already oriented and ordered by first visible occurrence.
         let mut profiles = Vec::new();

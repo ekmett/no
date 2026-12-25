@@ -1860,14 +1860,53 @@ touching unassigned slots as there are slots to fill excludes
 competing writes, including on branches that fail. A product can
 be inverted here only with a nonzero literal or a nonzero seed.
 The check pays one final visit per equation in addition to the
-queue work. A failed size or ownership check leaves the branch
-unresolved. Success authorizes one ordinary choice and retains
-every guard for replay.
+queue work. A failed size check leaves the branch unresolved.
+Success authorizes one ordinary choice and retains every guard
+for replay.
+
+A complete single-input component can also pass with competing
+writes. Take `y = x²`, `y = 2x²−2x` and `2z = y²`. Comparing the
+two definitions of `y` already restricts `x` to 0 or 2. The solver
+knows the original slots for `x` and `y` at every rank. It still
+checks the signed interval bounds for every computation, including
+the square of `y`.
+
+When every equation within this polynomial component has been
+checked, only the remaining slots need distinct suppliers. Count
+each original equation touching at least one such slot once. If
+that count equals the number of remaining slots and the directed
+walk supplies them all, each of those equations owns a different
+destination outside the component. A competing prefix cannot use
+one of them to overwrite a value inside. Ordinary search still
+checks the guards and exact divisibility. Changing the second
+definition to `y = 2x²−3x` moves the second root to `x = 3`.
+The check `2z = 81` fails with that input's original weight.
+
+Two higher-degree writers can require more work. For `y = x²`,
+both `z = y²` and `z = (x*y)*x` give the same quartic. If the count
+test fails, the solver can replay the recorded writes on each
+legal seed and verify every original arithmetic equation. A
+consistent full row forces every other legal arithmetic prefix
+to agree on its assigned slots.
+
+A cold decoder can repeat discovery at each address. To limit
+the extra work before the first choice, the solver prices this
+pass before examining a single value. With `R` legal ranks,
+`W` recorded writes and `E` original equations the cost is
+`R × (1 + W + E)`. If it exceeds the local replay limit, the
+solver declines the pass even with a large `--steps` budget.
+Otherwise each attempted rank also charges `1 + W + E` steps.
+An incompatible trial leaves the question open. Running out
+of steps reports exhaustion.
 
 [DirectedBounds.lean](formal/DirectedBounds.lean) checks the
 interval transfers and the final computation bounds.
-[ProducerOwnership.lean](formal/ProducerOwnership.lean) relates
-the count to the distinct supplying equations.
+[ProducerOwnership.lean](formal/ProducerOwnership.lean) and
+[ExteriorWrites.lean](formal/ExteriorWrites.lean) relate the
+counts to distinct supplying equations. The second law assumes
+the retained equations hold at every legal rank.
+[PointReplay.lean](formal/PointReplay.lean) checks complete rows,
+their cost and the safety of competing prefixes.
 
 ### Checking a possibly zero multiplier
 
