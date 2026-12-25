@@ -889,9 +889,16 @@ queries also try it before first-order relation search.
 The premises share the unknowns in a constructor instance. Only after
 a branch has filled the unknowns does the checker validate the whole
 term and its linear usage. A failed candidate restores the previous
-substitution and tries another alternative. The bounds are eight
-levels of premises and binders, 96 selected heads and the available
-step budget.
+substitution and tries another alternative. Search uses an explicit stack
+and deepens only after cutting off a matching rule or binder. The depth
+allowance doubles up to the LF reconstruction limit. All passes share the
+step budget. A successful derivation can use many heads at the same depth.
+
+For a higher-order answer, `--witness` prints the answer and its checked
+`%check` derivation. The checker can reject an answer or exhaust its own
+budget independently of discovery. In either case the error is reported.
+See [higher-order query modes](TWELF.md#what-runs-today) for the
+first-order fallback and incomplete searches.
 
 In [the STLC example](examples/stlc.no) the first premise of `evApp`
 determines the lambda body `F`, and the second supplies the argument

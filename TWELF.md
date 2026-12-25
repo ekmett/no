@@ -208,16 +208,28 @@ discard temporary syntax. Completed terms go through ordinary elaboration
 and quantitative checking. Query answers are printed and rechecked
 against the original query.
 
-This is an iterative deepening path for families with higher-order
-parameters or premises, with bounds of eight nested steps and 96
-selected heads, subject to fuel. It handles implicit indices, arrow
-premises and local hypotheses. It participates in ordinary `%synth`
-and direct single typed queries before first-order search.
-Use a named LF definition for a lambda in a query. An implicit prefix
-of the queried family is supplied positionally in the query and
-printed in braces in a certificate. This path does not enumerate
-`%query all`, implement general higher-order unification, or participate
-in decoded bit search. A failed search supplies no refutation.
+Ordinary `%synth` and direct single typed queries try higher-order
+resolution before first-order search. It handles implicit indices,
+arrow premises and local hypotheses. Use a named LF definition for a
+lambda in a query. Supply an implicit prefix of the family positionally
+in the query. A certificate prints those fields in braces.
+
+The resolver searches by the depth of the proposed proof syntax.
+Each application and lambda adds a layer. When a matching alternative
+needs more depth, the next pass doubles the allowance up to the
+[LF reconstruction limit](src/core/lf.rs). Rejected alternatives and
+repeated passes consume the same fuel. `budget_exhausted` reports
+discovery running out of steps. Replaying a candidate against the
+original query has a separate checking budget.
+
+Higher-order search does not enumerate derivations or implement general
+higher-order unification. A first-order projection can still supply a
+checked answer. If it cannot account for an unexplored rule, a failed
+projection reports `unresolved`. This also applies to `%query all`,
+which uses the first-order projection. Decoded search reports an error
+when a higher-order rule lacks a projection that preserves its blocked
+obligations. A retained suspension lets first-order guards rule out its
+branch. Ordinary predicate callbacks still use first-order application.
 
 ## Modes
 

@@ -2218,7 +2218,32 @@ pub fn solve(
     output: Output<'_>,
     budget: &mut usize,
 ) -> Result<String, String> {
-    drive(prog, query, p, witness, output, None, budget)
+    Run {
+        witness,
+        incomplete: false,
+    }
+    .solve(prog, query, p, output, budget)
+}
+
+/// A checked first-order witness remains valid after an incomplete
+/// higher-order search. A failed projection cannot close that branch.
+#[derive(Default)]
+pub struct Run {
+    pub witness: bool,
+    pub incomplete: bool,
+}
+
+impl Run {
+    pub fn solve(
+        self,
+        prog: &Program,
+        query: &Query,
+        p: &mut Pool,
+        output: Output<'_>,
+        budget: &mut usize,
+    ) -> Result<String, String> {
+        drive(prog, query, p, self, output, None, budget)
+    }
 }
 
 pub fn probe(
@@ -2230,7 +2255,15 @@ pub fn probe(
     budget: &mut usize,
     output: Output<'_>,
 ) -> Result<String, String> {
-    drive(prog, query, p, false, output, Some((d, cache)), budget)
+    drive(
+        prog,
+        query,
+        p,
+        Run::default(),
+        output,
+        Some((d, cache)),
+        budget,
+    )
 }
 fn within_limits(heap: usize, suspended: usize) -> bool {
     heap <= 2_000_000 && suspended <= 10_000
@@ -2240,7 +2273,7 @@ fn drive(
     prog: &Program,
     query: &Query,
     p: &mut Pool,
-    witness: bool,
+    run: Run,
     mut output: Output<'_>,
     mut decoder: Option<(&mut Decoder, &mut Cache)>,
     budget: &mut usize,
@@ -2299,7 +2332,7 @@ fn drive(
     let mut stack = Vec::<(Branch, Choice, usize)>::new();
     let mut suspended = 0usize;
     let mut out = String::new();
-    let mut unresolved = false;
+    let mut unresolved = run.incomplete;
     // Offer one complete assignment at the first fixed point. Keep every
     // original choice in paid walks, enumerations and ordered callbacks.
     let mut try_cover = !query.all
@@ -2415,7 +2448,7 @@ fn drive(
                     };
                     out.push_str(&answer);
                     out.push('\n');
-                    if witness {
+                    if run.witness {
                         for &(line, id) in &s.calls {
                             if line == 0 {
                                 continue;

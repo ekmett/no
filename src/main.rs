@@ -260,6 +260,9 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
         if graph_mode && !typed {
             return Err("--proof-graph requires typed queries".into());
         }
+        if typed && relational::needs_resolution(&kernel, &objects, &program, query) {
+            return Err("higher-order LF resolution is unavailable for decoded search".into());
+        }
         let result = decoder::walk(
             &walk,
             &program,
@@ -297,19 +300,21 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
         if graph_mode && !typed {
             return Err("--proof-graph requires typed queries".into());
         }
-        let resolved = if typed && matches!(output, Output::Normal | Output::Proof(_)) {
-            relational::answer(
-                &mut kernel,
-                &objects,
-                &program,
-                q,
-                reconstruct,
-                &mut remaining,
-            )?
-        } else {
-            None
-        };
-        let answer = if let Some(answer) = resolved {
+        let resolved =
+            if typed && matches!(output, Output::Normal | Output::Proof(_) | Output::Witness) {
+                relational::answer(
+                    &mut kernel,
+                    &objects,
+                    &program,
+                    q,
+                    reconstruct,
+                    matches!(output, Output::Witness),
+                    &mut remaining,
+                )?
+            } else {
+                relational::Resolution::FirstOrder
+            };
+        let answer = if let relational::Resolution::Answer(answer) = resolved {
             if let Some(g) = &mut graph {
                 g.record_text(&mut kernel, q, &answer)?;
                 continue;
@@ -326,14 +331,11 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
                 _ if typed => solver::Output::Checked(&mut kernel),
                 _ => solver::Output::Search,
             };
-            solver::solve(
-                &program,
-                q,
-                &mut search_pool,
-                matches!(output, Output::Witness),
-                target,
-                &mut remaining,
-            )?
+            solver::Run {
+                witness: matches!(output, Output::Witness),
+                incomplete: matches!(resolved, relational::Resolution::Incomplete),
+            }
+            .solve(&program, q, &mut search_pool, target, &mut remaining)?
         };
         if graph.is_some() {
             if !answer.is_empty() {

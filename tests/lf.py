@@ -1592,6 +1592,49 @@ assert run(induction.replace("sum (num 19)",f"sum (num {2**290+19})").replace(")
 print("Induction: structural proof, indexed tail, erased subtrees, linear hypotheses and wrong compiler rejected")
 print("Data: recursive and indexed families, checked cases, scope, usage and positivity")
 
+# The complete evaluation has more than 96 selected heads and a nested
+# application path deeper than eight. Its output feeds the next premise.
+twice = (examples / "stlc.no").read_text().split("input :")[0]
+twice += """twice : tm = lam (f => lam (x => app f (app f x))).
+input : tm = app (app twice (app twice (app twice (app twice id)))) (lit 37).
+"""
+query = twice + "%query eval input _."
+assert run(query) == ["eval input (lit 37)"]
+proof, = run(query, flags=("--proof",))
+assert run(query, flags=("--witness",)) == ["eval input (lit 37)", "  " + proof]
+with tempfile.TemporaryDirectory() as d:
+    path = Path(d) / "answer"
+    path.write_text(proof + "\n")
+    assert run(query, flags=("--verify-proof", path)) == ["verified 1 LF obligation"]
+assert run(twice + "%query eval input (lit 38).") == ["no_answer"]
+assert run(twice + "%query all eval input _.") == ["unresolved"]
+assert run(query, flags=("--steps", "80")) == ["budget_exhausted"]
+run(query, "higher-order LF resolution", flags=("--bits", "-"))
+
+# A recursive alternative must not starve a later base rule. A failed
+# attempt must leave the same goal available in a fresh query.
+language = """tm : type. lam : (tm -> tm) -> tm.
+id : tm = lam (x => x). p : tm -> type.
+"""
+recursive = language + "again : p X -> p X. done : p (lam F). "
+assert run(recursive + "%query p id. %query p id.") == ["p id", "p id"]
+assert run(recursive + "%query p id.", flags=("--steps", "1")) == ["budget_exhausted"]
+blocked = language + """pick : pi (0 f : tm -> tm). p (lam f).
+holds : tm -> type. wrap : p (lam F) -> holds (lam F).
+%query holds id.
+"""
+assert run(blocked) == ["unresolved"]
+# The higher-order branch is absent from the first-order projection.
+# Only a rigid clash rules it out. A transparent name can hide a lambda.
+mixed = language + "lit : tm. other : tm. ok : p lit. later : (tm -o tm) -> p (lam F). "
+pinned = mixed + "%query p lit."
+assert run(pinned) == ["p lit"]
+assert run(pinned, flags=("--bits", "-")) == ["- [0/1, 1/1) p lit"]
+assert run(mixed + "%query all p other.") == ["no_answer"]
+assert run(mixed + "%query all p id.") == ["unresolved"]
+run(mixed + "%query p id.", "higher-order LF resolution", flags=("--bits", "-"))
+print("Higher-order search: deep witnesses, deferred premises and bounded alternatives passed")
+
 # Hypothetical judgments with outputs that are inputs to later premises.
 for linear in [False,True]:
     source=(examples/("linear-stlc.no" if linear else "stlc.no")).read_text()

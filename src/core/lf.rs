@@ -84,7 +84,7 @@ impl Decision {
 
 // Limit the longest path in reconstructed syntax before passing it to
 // recursive LF operations. The total visit budget is independent.
-pub(crate) const MAX_CHECK_DEPTH: usize = 256;
+pub const MAX_CHECK_DEPTH: usize = 256;
 
 // Visibility guides elaboration and proof printing. Conversion and
 // resource accounting concern only the underlying dependent product.

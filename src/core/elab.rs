@@ -65,7 +65,7 @@ pub struct Goal {
 /// The caller supplies the traversal. Matching alone never certifies a term.
 pub fn matching<T>(k: &mut Kernel, run: impl FnOnce(&mut Matcher<'_>) -> T) -> T {
     let written = HashSet::new();
-    run(&mut Matcher(Elab::new(k, &written, &[], None)))
+    run(&mut Matcher(Elab::new(k, &written, &[], None), Vec::new()))
 }
 
 // Find erased parameters determined by a saturated application's result
@@ -122,7 +122,15 @@ pub(crate) fn result_fields(
     Ok(fields)
 }
 
-pub struct Matcher<'a>(Elab<'a>);
+pub struct Matcher<'a>(Elab<'a>, Vec<Alternative>);
+
+struct Alternative {
+    boundary: bool,
+    mark: crate::lf::Mark,
+    trail: usize,
+    solved: usize,
+    pending: Vec<(Id, Id, usize)>,
+}
 
 impl Matcher<'_> {
     pub fn kernel(&mut self) -> &mut Kernel {
@@ -151,22 +159,74 @@ impl Matcher<'_> {
         self.0.copy(term, 0, 0, None, true)
     }
 
+    fn push(&mut self, boundary: bool) {
+        let e = &mut self.0;
+        self.1.push(Alternative {
+            boundary,
+            mark: e.k.mark(),
+            trail: e.trail.get_or_insert_with(Vec::new).len(),
+            pending: e.pending.clone(),
+            solved: e.solved,
+        });
+    }
+
+    /// Save an alternative inside an attempt. Reject alternatives in
+    /// reverse order. Ending the attempt commits or rejects any still
+    /// open in its scope, including solutions from successful subattempts.
+    pub fn save(&mut self) -> Result<(), String> {
+        if self.1.is_empty() {
+            return Err("matcher alternative outside an attempt".into());
+        }
+        for _ in 0..self.0.pending.len() {
+            self.0.k.tick()?;
+        }
+        self.push(false);
+        Ok(())
+    }
+
+    /// Reject one alternative without crossing the current attempt or
+    /// restoring fuel. No identifier allocated since save remains valid.
+    pub fn reject(&mut self) -> Result<(), String> {
+        if self.1.last().is_none_or(|saved| saved.boundary) {
+            return Err("no matcher alternative in this attempt".into());
+        }
+        self.rollback();
+        Ok(())
+    }
+
+    fn rollback(&mut self) {
+        let saved = self.1.pop().unwrap();
+        let e = &mut self.0;
+        for (id, old) in e.trail.as_mut().unwrap().drain(saved.trail..).rev() {
+            if let Some(h) = old {
+                e.holes.insert(id, h);
+            } else {
+                e.holes.remove(&id);
+            }
+        }
+        e.k.discard_failed(saved.mark);
+        e.pending = saved.pending;
+        e.solved = saved.solved;
+    }
+
     /// Commit on Some. On rejection or error the next alternative sees the
     /// original equations and kernel arena, but work still consumes fuel.
     pub fn attempt<T>(
         &mut self,
         run: impl FnOnce(&mut Self) -> Result<Option<T>, String>,
     ) -> Result<Option<T>, String> {
-        let mark = self.0.k.mark();
-        let holes = self.0.holes.clone();
-        let pending = self.0.pending.clone();
-        let solved = self.0.solved;
+        let depth = self.1.len();
+        self.push(true);
         let result = run(self);
-        if !matches!(result, Ok(Some(_))) {
-            self.0.k.discard_failed(mark);
-            self.0.holes = holes;
-            self.0.pending = pending;
-            self.0.solved = solved;
+        if matches!(result, Ok(Some(_))) {
+            self.1.truncate(depth);
+        } else {
+            while self.1.len() > depth {
+                self.rollback();
+            }
+        }
+        if depth == 0 {
+            self.0.trail = None;
         }
         result
     }
@@ -184,6 +244,7 @@ struct Elab<'a> {
     written: &'a HashSet<Id>,
     locals: Vec<Id>,
     holes: HashMap<Id, Hole>,
+    trail: Option<Vec<(Id, Option<Hole>)>>,
     pending: Vec<(Id, Id, usize)>,
     solved: usize,
     parameters: HashMap<Id, Id>,
@@ -199,6 +260,7 @@ impl<'a> Elab<'a> {
             slots: &[],
             locals: locals.to_vec(),
             holes: HashMap::new(),
+            trail: None,
             pending: Vec::new(),
             solved: 0,
             parameters: HashMap::new(),
@@ -414,6 +476,9 @@ impl Elab<'_> {
     fn fresh_at(&mut self, head: Id, pos: usize, depth: usize) -> Id {
         let name = format!("argument {} of {}", pos, self.k.render(head, 4));
         let id = self.k.symbol(name);
+        if let Some(log) = &mut self.trail {
+            log.push((id, None));
+        }
         self.holes.insert(
             id,
             Hole {
@@ -661,7 +726,11 @@ impl Elab<'_> {
             sol = self.k.lambda(format!("inferred{}", i), sol);
         }
         self.solved += 1;
-        self.holes.get_mut(&m).unwrap().solution = Some(sol);
+        let hole = self.holes.get_mut(&m).unwrap();
+        if let Some(log) = &mut self.trail {
+            log.push((m, Some(*hole)));
+        }
+        hole.solution = Some(sol);
         Ok(())
     }
 
@@ -1807,6 +1876,34 @@ fn rejected_matches_restore_outer_bindings() -> Result<(), String> {
             Ok(Some(()))
         })?;
         assert_eq!(m.finish(a)?, INT);
+        Ok(())
+    })
+}
+
+#[test]
+fn explicit_alternatives_cannot_cross_attempt_boundaries() -> Result<(), String> {
+    let mut k = Kernel::new(10_000);
+    matching(&mut k, |m| {
+        assert!(m.save().is_err() && m.reject().is_err());
+        let outer = m.fresh(TYPE, 1, 0);
+        m.attempt(|m| {
+            assert!(m.reject().is_err());
+            m.save()?;
+            m.attempt(|m| {
+                assert!(m.reject().is_err());
+                m.save()?;
+                assert!(m.constrain(outer, NAT, 0)?);
+                Ok(Some(()))
+            })?;
+            assert_eq!(m.finish(outer)?, NAT);
+            m.reject()?;
+            assert!(m.finish(outer).is_err());
+            m.save()?;
+            assert!(m.constrain(outer, INT, 0)?);
+            Ok(None::<()>)
+        })?;
+        assert!(m.finish(outer).is_err());
+        assert!(m.reject().is_err());
         Ok(())
     })
 }
