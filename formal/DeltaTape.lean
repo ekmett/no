@@ -10,7 +10,7 @@ open AffineTape Record Wiring
 
 -- Def.scaleRight keeps the multiplication operands in their written order.
 -- Here neither operand has to be a public constant.
-private def select (slots : Array (Option Nat)) (seen : Std.HashSet Nat)
+def select (slots : Array (Option Nat)) (seen : Std.HashSet Nat)
     (g : Gate) : Option Def := do
   let d ← match g with
     | .add x y z => some (Def.mk .add x y z)
@@ -34,7 +34,7 @@ def definitions (p : Plan) := scan p.slots.toArray p.gates ∅
 #guard (definitions ⟨16, [none, none, none, none],
   [.lt 0 1, .mul 0 0 2, .add 2 2 3, .mul 2 3 1]⟩).map Def.z == [2,3]
 
-private theorem selected {slots g seen d} (h : select slots seen g = some d) :
+theorem selected {slots g seen d} (h : select slots seen g = some d) :
     d.gate = g ∧ d.z ∉ seen ∧ d.x ≠ d.z ∧ d.y ≠ d.z := by
   cases g <;> simp [select,guard,Option.bind_eq_some_iff] at h
   all_goals obtain ⟨⟨_,fresh,hx,hy⟩,rfl⟩ := h
@@ -102,7 +102,7 @@ private theorem removed {ds : List Def} (ord : Ordered ds) (u v a : Nat → F)
       have ez : i ≠ d.z := fun eq => fresh (eq ▸ mem)
       cases op : d.op <;> simpa [back,bump,op,ex,ey,ez,reversePass] using ih tail mem
 
-private theorem step_delta {q width} (e : Air.Encoding F q) {l r : Values}
+theorem step_delta {q width} (e : Air.Encoding F q) {l r : Values}
     (a : Nat → F) (d : Def) (scope : ∀ i ∈ d.gate.reads, i < width)
     (left : d.gate.holds l) (right : d.gate.holds r) :
     dot (change (e.cast ∘ l) (e.cast ∘ r)) (back (e.cast ∘ l) (e.cast ∘ r) d a) width =
@@ -135,7 +135,7 @@ def inputs (p : Plan) (u v : Nat → F) (i : Nat) : F :=
 def audit (p : Plan) (u v a : Nat → F) : F :=
   dot (inputs p u v) (reversePass u v (definitions p) a) p.slots.length
 
-private theorem dot_sub (u v a : Nat → F) (n) :
+theorem dot_sub (u v a : Nat → F) (n) :
     dot (change u v) a n = dot v a n - dot u a n := by
   induction n with
   | zero => simp [dot] <;> grind

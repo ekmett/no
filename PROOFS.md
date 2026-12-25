@@ -447,6 +447,15 @@ The two public selectors stay fixed. The verifier needs only the current
 opening. For a fixed claim and layout, changing the previous assignment
 must leave the statement and proof bytes unchanged.
 
+[DeltaSweep.lean](formal/DeltaSweep.lean) proves equality of the five
+openings for the residual layout. It follows the reverse pass at logical
+wire addresses, including retirement at the first forward use. Omitted
+affine definitions propagate weights without consuming a row. A fresh
+nonlinear product receives its row weight before propagating the total
+to its operands. The proof assumes two accepted assignments, the current
+field encoding and a common root domain and outside point. Physical
+slot reuse, transcript generation and proof serialization remain separate.
+
 ```sh
 cargo test --release --locked --manifest-path proof/Cargo.toml --test nonlinear
 cargo test --release --locked --manifest-path proof/Cargo.toml --lib transport_opens

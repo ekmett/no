@@ -13,7 +13,7 @@ files=(
   Compact.lean TermLink.lean LinkedText.lean Counters.lean Projection.lean Replay.lean DynamicReplay.lean Bridge.lean
   Montgomery.lean Proth.lean PrimeCheck.lean CandidateMask.lean Candidates.lean Signed.lean SignedPlan.lean SignedText.lean
   Limbs.lean Borrow.lean Polynomial.lean Composition.lean Opening.lean Wiring.lean AffineTape.lean
-  AffineView.lean BoundaryPlan.lean DeltaTape.lean BoundaryText.lean Residual.lean ResidualSweep.lean LiveTape.lean Streaming.lean Air.lean Record.lean Compare.lean CompareLink.lean CompareText.lean
+  AffineView.lean BoundaryPlan.lean DeltaTape.lean BoundaryText.lean Residual.lean ResidualSweep.lean DeltaSweep.lean LiveTape.lean Streaming.lean Air.lean Record.lean Compare.lean CompareLink.lean CompareText.lean
   Encoding.lean Lowering.lean Triangle.lean Link.lean Fingerprint.lean Mask.lean Fri.lean
   Sampling.lean Distance.lean Agreement.lean Proximity.lean Batch.lean Combined.lean
   Extraction.lean SampledTrace.lean Scalar.lean Judgment.lean Certification.lean Source.lean

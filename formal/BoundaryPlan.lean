@@ -109,6 +109,12 @@ theorem selected {slots seen g d} (pick : select slots seen g = some d) :
   simp [select, guard, Option.bind_eq_some_iff] at pick
   exact ⟨(shape pick.1).1, pick.2.2.1⟩
 
+theorem selected_literal {slots g seen d} (pick : select slots seen g = some d)
+    (mul : d.op ≠ .add) : ∃ c, slots[d.y]? = some (some c) := by
+  simp [select, guard, Option.bind_eq_some_iff] at pick
+  have h := (shape pick.1).2 mul
+  simpa [fixed, Option.isSome_iff_exists, Option.join_eq_some_iff] using h
+
 private theorem split_scan (slots gs seen) :
     Split gs (scan slots gs seen) (keep slots gs seen) := by
   induction gs generalizing seen with

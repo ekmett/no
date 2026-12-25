@@ -1,4 +1,5 @@
 import Residual
+import DeltaTape
 import BoundaryPlan
 import Streaming
 import Extraction
@@ -13,7 +14,7 @@ variable {F : Type} [Lean.Grind.Field F]
 def column (j : Extraction.Slot) (r : Air.Row Source) :=
   Extraction.column (fun _ => r) j .zero
 
-private theorem operand {g : Gate} {r i} (j : Extraction.Slot)
+theorem operand {g : Gate} {r i} (j : Extraction.Slot)
     (row : layout g = some r) (hit : column j r = .wire i) : i ∈ g.reads := by
   cases g <;> simp [layout] at row
   all_goals subst r; cases j <;> simp_all [column, Extraction.column, Gate.reads]
@@ -23,11 +24,15 @@ private theorem operand {g : Gate} {r i} (j : Extraction.Slot)
 structure Event where
   seed : Option Source
   action : Action
+  -- Fresh products remain committed. Two-endpoint replay may also
+  -- transfer their weights at the same occurrence as their row seed.
+  product : Option Def
 
-private def event (j : Extraction.Slot) (g : Gate) (r : Air.Row Source)
-    (d : Option Def) (live : List Nat) : Event :=
+def event (j : Extraction.Slot) (g : Gate) (r : Air.Row Source)
+    (d fresh : Option Def) (live : List Nat) : Event :=
   ⟨if d.isSome then none else some (column j r),
-    d, fun i => decide (i ∈ g.reads ∧ i ∉ live ∧ d.map Def.z ≠ some i)⟩
+    ⟨d, fun i => decide (i ∈ g.reads ∧ i ∉ live ∧ d.map Def.z ≠ some i)⟩,
+    if d.isSome then none else fresh⟩
 
 -- Seen includes comparisons for definition selection. Only earlier ring
 -- reads count towards the live set, just as in the forward pass.
@@ -38,7 +43,7 @@ def timeline (slots : Array (Option Nat)) (j : Extraction.Slot) :
     let next := seen.insertMany g.reads
     match layout g with
     | none => timeline slots j gs next live
-    | some r => event j g r (select slots seen g) live ::
+    | some r => event j g r (select slots seen g) (DeltaTape.select slots seen g) live ::
         timeline slots j gs next (g.reads ++ live)
 
 theorem seeds (slots j gs seen live) :
@@ -92,7 +97,7 @@ private theorem ready {slots width ds gs seen live prior} (j : Extraction.Slot)
         cases op : d.op <;> simp [Def.gate, op, layout] at row
       · exact .inr late
     | some r =>
-      let ev := event j g r (select slots seen g) live
+      let ev := event j g r (select slots seen g) (DeltaTape.select slots seen g) live
       have here (d : Def) (pick : select slots seen g = some d) :
           d.x ∈ g.reads ∧ d.y ∈ g.reads ∧ d.z ∈ g.reads := by
         rw [← (selected pick).1]
@@ -155,8 +160,8 @@ def attach : List Event → List F → Option (List (Event × F))
       | [] => none
       | w :: tail => (attach es tail).map ((e,w) :: ·)
 
-private def source (x : Event × F) := x.1.seed.getD .zero
-private def action (x : Event × F) := x.1.action
+def source (x : Event × F) := x.1.seed.getD .zero
+def action (x : Event × F) := x.1.action
 
 private theorem attach_ok {width ds prior es} (valid : Ready width ds prior es)
     (w : Nat → F) (n : Nat) (z : F) (p : F → F) (xs : List F)
@@ -212,12 +217,16 @@ private theorem pad_zero (p : F → F) (n : Nat) (z : F) (xs ys : List F)
 
 -- The selector is fixed by the requested column, including the two
 -- public columns. The outside point does not influence the row schedule.
-def stream (plan : Record.Plan) (b : Nat → F) (j : Extraction.Slot)
-    (n : Nat) (z : F) (active pad : List F) : Option F := do
+def weighted (plan : Record.Plan) (j : Extraction.Slot) (n : Nat) (z : F)
+    (active pad : List F) : Option (List (Event × F)) :=
   let es := timeline plan.slots.toArray j plan.gates ∅ []
   let seeds := (Streaming.scan (fun _ w tail => w :: tail) [] z (Streaming.factors pad z)
     active (1 / Opening.count n)).2
-  let ts ← attach es seeds
+  attach es seeds
+
+def stream (plan : Record.Plan) (b : Nat → F) (j : Extraction.Slot)
+    (n : Nat) (z : F) (active pad : List F) : Option F := do
+  let ts ← weighted plan j n z active pad
   return (sweep plan.slots.length b source action Prod.snd ts).bias
 
 private theorem supplied (j : Extraction.Slot) (w : Nat → F) (r : Air.Row Source) :
@@ -253,7 +262,7 @@ theorem streamed_opening {q n : Nat} (e : Air.Encoding F q)
     rw [values, seeds]
     simp only [List.map_map, Function.comp_def, supplied, residuals, Residual.active, w]
   obtain ⟨ts,attached,ok,acts,done,pull_eq⟩ := attach_ok valid w n z p active agree
-  rw [stream, Streaming.reverse_lagrange _ _ positive sep length roots away]
+  rw [stream, weighted, Streaming.reverse_lagrange _ _ positive sep length roots away]
   rw [show active.foldr (fun x tail => weight n z x :: tail) [] = active.map (weight n z)
       from (List.map_eq_foldr ..).symm, attached]
   have vanish : eval plan.slots.length w ⟨0, fun _ => 0⟩ = 0 := by
