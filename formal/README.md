@@ -2388,7 +2388,7 @@ no valid assignment inside it. Different formulas or checker shapes
 need separate coverage.
 
 ```sh
-(cd formal && lake --wfail build SlotBits PoolChains AnswerDecimal)
+(cd formal && lake --wfail build PoolChains AnswerDisplay RecordBytes)
 cargo test --locked --release --features bench -p no --lib lf::answer_trace
 cargo test --locked --release --features bench -p no --bin no decoder::answers::bit_tape -- --exact --ignored
 ```
@@ -2462,6 +2462,16 @@ packed key. An implicit negative argument prints as `{-3}` and an
 explicit one as `(-3)`. For an explicit spine, `explicit` proves
 agreement with `AnswerSupport.render`. This output law imposes no
 record width or source token limit and does not imply LF acceptance.
+
+[AnswerDisplay.lean](AnswerDisplay.lean) uses the same
+[decimal spelling lemma](DecimalText.lean) as the record reader.
+With a fixed head, the line determines every argument value and
+each implicit position. The signature supplies the sorts, since
+natural zero and integer zero print alike. At a fixed signature
+and implicit mask, two lines agree exactly when the packed keys
+agree. `printed_count` carries the bit-prefix count to
+prefixes of whole explicit answer lines in the checked single
+affine class.
 
 [WordPool.lean](WordPool.lean) pairs the 32-bit digits of a
 canonical magnitude into four 64-bit words. The first positive
@@ -3078,6 +3088,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SwapRemove.rank_step, census and sorted_table](SwapRemove.lean) | Dense removal and sparse replacement give the same selected rank and remaining slot order. | [Census traversal](../src/decoder/answers.rs) |
 | [No.LimbOrder.fixed and canonical](LimbOrder.lean) and [No.AnswerKey.injective, numeric and sorted_table](AnswerKey.lean) | Packed keys retain the sorts and values of every argument. At fixed sorts the table has the numeric tuple order. | [Key comparison](../src/decoder/answers.rs) |
 | [No.AnswerKey.division, decimal_eq and write_eq](AnswerDecimal.lean) | Decimal division preserves each limb and remainder bound. Rendering uses the recovered values and original implicit positions. | [Answer rendering](../src/decoder/answers.rs) |
+| [No.AnswerKey.displayed, display_injective and printed_count](AnswerDisplay.lean) | Display preserves key identity at fixed sorts and implicit positions. Prefix counts apply to the emitted lines. | [Natural spelling](DecimalText.lean) and [sampling](SlotBits.lean) |
 | [No.WordPool.inline_some, signed_ok and import_ok](WordPool.lean) | Packing, index extraction and cross-pool import preserve the integer and its typed key under the live-pool contract. | [Number pool](../numbers/src/lib.rs) |
 | [No.WordPool.History.chain_exact, same, imported and copy_eq](PoolChains.lean) | Hash collisions preserve value equality inside a live pool. Prefix copy and rewind agree on every retained chain and address. | [Pool lifetime](../numbers/src/lib.rs) |
 | [No.BitTape.below_iff](BitTape.lean) and [draw_iff, unique and publication_count](SlotBits.lean) | Rejection sampling preserves the exact suffix and gives each checked order the same bit-prefix count at fixed retries. | [Word replay](TapeCases.lean) |
