@@ -301,12 +301,14 @@ Extend LF transport to richer terms and to heads supplied by a variable,
 where declaration order need not decrease.
 Other source declarations still need their own interpretation.
 
-The [quotient representative law](formal/Quotient.lean) now derives the
-operand checks and linear residual from a single check of the exposed
-redex in the [application fragment](formal/RawSpine.lean). This includes
-inline maps, respect proofs and representatives. Extend the result to
-general conversion and the checked signature reader before extending
-the consistency argument.
+The [quotient representative law](formal/Quotient.lean) now starts from
+a definition in a [source-authenticated graph](formal/EliminatorGraph.lean).
+The earlier declaration slots supply the installed identities and
+products. The [application fragment](formal/RawSpine.lean) derives
+operand checks and the linear residual through leading lambdas,
+including inline maps, respect proofs and representatives. Extend the
+result to general conversion and derive the authenticated signature
+from source checking before extending the consistency argument.
 
 **Exit test.** In a specified empty signature derive that closed inhabitants
 of `void` are impossible and show that successful checking implies the

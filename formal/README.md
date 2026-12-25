@@ -528,8 +528,8 @@ and distinct tags, swapped same-index children, and changes to a
 hypothesis, its grade or a hidden binder.
 
 [Quotient.lean](Quotient.lean) checks the Leibniz equality definition
-and the four [quotient declarations](../src/core/foundation.no) against
-mixed LF syntax. The [same graph test](../tests/eliminators.py) compares
+and the [formation, introduction and elimination products](../src/core/foundation.no)
+against mixed LF syntax. The [same graph test](../tests/eliminators.py) compares
 principal `lift` steps with conversion and normalization by evaluation.
 The proof exposes aliases at the two heads and derives a `Forward`
 step using the installed `(lift,classOf)` pair. The declaration
@@ -557,9 +557,34 @@ exactly once on each path. The bare lambda in function position cannot
 synthesize a type. The [comparison](EliminatorCases.lean) checks the
 immediate application with its recovered product and proves the next
 beta step separately. Inline respect proofs and representatives also
-check against their domains. The checker assumes a checked signature.
-General conversion, the graph parser and the Rust evaluation algorithms
-remain outside this proof.
+check against their domains.
+
+[EliminatorGraph.lean](EliminatorGraph.lean) reads the same dependency
+rows as the [generated eliminator tests](../tests/eliminators.py).
+For a binding whose proof names a definition, `binding_sound` relates
+the graph roots to that definition and its declared type. `liftAt`
+uses the signature strictly before the definition's row. It checks
+that declarations are closed and their globals refer to earlier slots.
+This order is dependency order and can differ from source order.
+
+The graph must contain exactly one `lift` marker and one `class` marker,
+both earlier than the selected definition. `identities` locates those
+two slots. The result of introduction points to the quotient family.
+The erased respect binder of elimination points to equality. The four
+declarations must have the expected products, including binder grades,
+and the equality definition must implement Leibniz transport.
+An ordinary application needs no `sound` row. When the comparison
+retains that postulate, `annotation_iff` checks its type separately.
+
+`liftAt_sound` derives the application at the exposed target and the
+same residual for every incoming budget. `opened` recovers the exact
+binder prefix, terminal call and operand checks. No proposed reduct
+is needed. The theorem assumes the source declarations have passed
+LF checking and the [Rust replay](../src/core/evidence.rs) authenticates
+the graph, including its markers and references. An ordinary copy of
+the library has identical products. Adding markers to that copy fails
+canonical replay. General conversion and the Rust evaluation algorithms
+remain outside the proof.
 
 The separate interpretation uses Lean's `Quot` for the relation that
 an edge has a witness. A Leibniz transport gives equality by choosing
@@ -6236,6 +6261,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Eliminators.serial_parallel and calls_match](EliminatorStep.lean) | Open child indices agree under the two substitution strategies. Each recursive call has the expected instantiated hypothesis type. | [Substitution](../src/core/data.rs) and [NbE](../src/core/nbe.rs) |
 | [No.Eliminators.checked_step](EliminatorUsage.lean) | A saturated constructor step preserves the instantiated result and the exact residual of the projected application flows. | [Open reductions](../tests/eliminators.py) |
 | [No.Quotient.checked, principal and factors](Quotient.lean) | A lift on a represented class consumes the map and representative once. The respect obligation characterizes maps on classes. | [Quotient controls](../tests/eliminators.py) |
+| [No.Quotient.binding_sound, liftAt_sound and opened](EliminatorGraph.lean) | An installed lift uses the earlier declaration slots and preserves the target and residual budget through the original binders. | [Private imports, shadow declarations and copied products](../tests/eliminators.py) |
 | [No.Eliminators.Forward.declaration and common_roles](Positivity.lean) | Reducing an accepted declaration preserves the direct recursion check. Two accepted signatures reaching a common reduct agree on field grades and recursive positions. | [Data declarations](../LF.md#data-declarations-and-case-analysis) |
 | [No.EventText.History.ordered and forward](DataOrder.lean) | The registered prefix of any decoded data block satisfies declaration order and preserves constructor grades and recursive positions under forward reduction. | [Event headers](EventText.lean) |
 | [No.IndexPositive.monotone, prior_step and realizes](FamilyModel.lean) | The constructor operator is monotone at a fresh indexed family. Taking its least fixed point preserves the meaning of every earlier block. | [Direct occurrence check](IndexPositive.lean) |

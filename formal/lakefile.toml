@@ -113,6 +113,7 @@ roots = [
   "EliminatorUsage",
   "RawSpine",
   "Quotient",
+  "EliminatorGraph",
   "Positivity",
   "GradeSets",
   "Units",

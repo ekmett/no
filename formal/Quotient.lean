@@ -19,7 +19,6 @@ structure Products where
   transport : Raw
   formation : Raw
   intro : Raw
-  sound : Raw
   elim : Raw
   deriving DecidableEq
 
@@ -32,16 +31,20 @@ def equal (d : Ids) (a x y : Raw) := apps (.atom d.eq) [a,x,y]
 private def relation := Raw.pi .many (.var 0) (.pi .many (.var 1) .universe)
 private def over (b : Raw) := Raw.pi .zero .universe (.pi .zero relation b)
 
+-- Soundness is a separate postulate. A dependency graph containing
+-- a representative computation need not mention it.
+def soundType (d : Ids) :=
+  over (.pi .zero (.var 1) (.pi .zero (.var 2)
+    (.pi .one (apps (.var 2) [.var 1,.var 0])
+      (equal d (family d (.var 4) (.var 3)) (pack d (.var 4) (.var 3) (.var 2))
+        (pack d (.var 4) (.var 3) (.var 1))))))
+
 def expected (d : Ids) : Products where
   equality := .pi .zero .universe (.pi .zero (.var 0) (.pi .zero (.var 1) .universe))
   transport := .lam (.lam (.lam (.pi .zero (.pi .many (.var 2) .universe)
     (.pi .one (.app (.var 0) (.var 2)) (.app (.var 1) (.var 2))))))
   formation := over .universe
   intro := over (.pi .one (.var 1) (family d (.var 2) (.var 1)))
-  sound := over (.pi .zero (.var 1) (.pi .zero (.var 2)
-    (.pi .one (apps (.var 2) [.var 1,.var 0])
-      (equal d (family d (.var 4) (.var 3)) (pack d (.var 4) (.var 3) (.var 2))
-        (pack d (.var 4) (.var 3) (.var 1))))))
   elim := over (.pi .zero .universe (.pi .one (.pi .one (.var 2) (.var 1))
     (.pi .zero (.pi .zero (.var 3) (.pi .zero (.var 4)
       (.pi .one (apps (.var 4) [.var 1,.var 0])
@@ -162,13 +165,14 @@ def respectsType (d : Ids) (a r b f : Raw) : Raw :=
 -- The checked equality declaration has the Leibniz interpretation.
 -- Its result transports one premise for a generating edge. The proof
 -- supplied to lift must transport between the images of those endpoints.
-theorem signatures {s d} (ok : s = expected d) (a r b f x y h : Raw) :
-    domain s.sound [a,r,x,y] = some (.one,apps r [x,y]) ∧
-    result s.sound [a,r,x,y,h] = equal d (family d a r) (pack d a r x) (pack d a r y) ∧
+theorem signatures {s d proof} (ok : s = expected d) (annotation : proof = soundType d)
+    (a r b f x y h : Raw) :
+    domain proof [a,r,x,y] = some (.one,apps r [x,y]) ∧
+    result proof [a,r,x,y,h] = equal d (family d a r) (pack d a r x) (pack d a r y) ∧
     domain s.elim [a,r,b,f] = some (.zero,respectsType d a r b f) ∧
-    ∀ read : Raw → Flow, run (applied s.sound ([a,r,x,y,h].map read)) = run (read h) := by
-  subst s
-  simp [domain,result,expected,over,telescope,instantiate,Eliminators.read,equal,family,pack,apps,
+    ∀ read : Raw → Flow, run (applied proof ([a,r,x,y,h].map read)) = run (read h) := by
+  subst s proof
+  simp [domain,result,expected,soundType,over,telescope,instantiate,Eliminators.read,equal,family,pack,apps,
     respectsType]
   intro read
   funext env

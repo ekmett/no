@@ -1,6 +1,4 @@
-import CoreText
-import Quotient
-import CaseConversion
+import EliminatorGraph
 
 /- Test adapter for installed eliminators in a NO-LF-1 dependency graph. Rust
    checks the canonical graph and its proof against the original source.
@@ -34,86 +32,35 @@ example {d s σ goal lhs mid rhs}
   | zero => exact .beta
   | succ _ ih => exact .lam ih
 
-private def constant (tag name : String) (ty : Raw) (info : List String)
-    (slot : Nat) : Option Raw := do
-  match name with
-  | "nat" =>
-    guard (tag = "const" ∧ info = [] ∧ ty = .universe)
-    return .nat
-  | "add" | "mul" =>
-    guard (tag = "const" ∧ info = [] ∧ ty = .pi .one .nat (.pi .one .nat .nat))
-    return if name == "add" then .add else .mul
-  | _ => return .atom slot
-
 private def check (title : String) (lines : List String) : Option Bool := do
   let family :: modes := title.splitOn " " | failure
-  let "NO-LF-1" :: body := lines | failure
-  let footer :: rest := body.reverse | failure
-  let ["bind",_,_,_] := footer.splitOn " " | failure
-  let mut nodes : Array Entry := #[]
-  let mut names : Std.HashMap String (Nat × Raw × List String) := ∅
-  let mut defs : Std.HashMap Nat Raw := ∅
-  let mut ctors : Std.HashMap Nat ((Nat × Raw) × Nat) := ∅
-  let mut unrelated := []
-  for line in rest.reverse do
-    let fields := line.splitOn " "
-    let get := fun (s : String) => do return (← nodes[← s.toNat?]?).raw
-    let e ← match fields with
-      | tag :: name :: ty :: info => do
-        if tag == "const" || tag == "def" then
-          let a ← get ty
-          guard (!names.contains name)
-          names := names.insert name (nodes.size,a,info)
-          if tag == "def" then
-            let [b] := info | failure
-            let t ← get b
-            defs := defs.insert nodes.size t
-            unrelated := a :: t :: unrelated
-          else
-            match info with
-            | ["constructor",position,count] =>
-              let i ← position.toNat?
-              guard (!ctors.contains i)
-              ctors := ctors.insert i ((nodes.size,a),← count.toNat?)
-            | ["eliminator",_] => pure ()
-            | ["class"] => guard (name == "classOf")
-            | ["lift"] => guard (name == "lift")
-            | [] => unrelated := a :: unrelated
-            | _ => failure
-          pure ⟨← constant tag name a info nodes.size,1,1⟩
-        else
-          let row := if tag == "implicit" || tag == "arrow" then "pi" :: fields.tail else fields
-          node nodes [] (fun _ _ => none) row
-      | _ => node nodes [] (fun _ _ => none) fields
-    guard (nodes.size < 16384 && e.size ≤ 32768 && e.depth ≤ 256)
-    nodes := nodes.push e
-  let body := fun name => do
-    let (i,_,_) ← names[name]?
-    defs[i]?
+  if title == "quot step" then return (No.Quotient.binding lines).isSome
+  let g ← Graph.read lines
   if title == "quot lift" || title == "quot beta" then
-    let (e,eq,[_]) ← names["eq"]? | failure
-    let (q,kind,[]) ← names["quot"]? | failure
-    let (c,intro,["class"]) ← names["classOf"]? | failure
-    let (l,elim,["lift"]) ← names["lift"]? | failure
-    let (_,sound,[]) ← names["sound"]? | failure
-    let p : Prefix := ⟨id,fun i => defs[i]?,fun _ => none,some (l,c)⟩
-    let (_,target,_) ← names["lhs"]?
-    let (_,other,_) ← names["rhs"]?
-    guard (target = other)
-    let types := names.fold (fun m _ v => m.insert v.1 v.2.1) (∅ : Std.HashMap Nat Raw)
-    let σ : Signature := ⟨p,fun i => types[i]?,[],defs.size⟩
-    let raw ← No.Quotient.checkedLift ⟨e,q,c,l⟩ ⟨eq,← body "eq",kind,intro,sound,elim⟩
-      σ (expose p defs.size target) (← body "lhs")
+    -- The observer keeps the separate soundness declaration in
+    -- the dependency closure. All addresses come from the graph.
+    let .pair (.atom i) (.pair (.atom j) observer) := g.proof | failure
+    let outer := g.signature g.decls.size
+    let .app (.app _ ty) (.atom sound) := expose outer.env outer.fuel observer | failure
+    let lhs ← g.atSlot i
+    let rhs ← g.atSlot j
+    guard (lhs.ty = rhs.ty ∧ g.goal = .both lhs.ty (.both rhs.ty .nat))
+    let (ids,raw) ← No.Quotient.liftAt g i
+    guard (ty = No.Quotient.soundType ids ∧ No.Quotient.annotation g sound ids)
     let result ← if title == "quot beta" then No.EventText.underLams beta raw else some raw
-    return decide (result = (← body "rhs"))
-  let (f,kind,[]) ← names[family]? | failure
+    return decide (result = (← rhs.body))
+  let ctors := g.ctors
+  let body := fun name => do
+    let (i,_,_) ← g.named name
+    (← g.atSlot i).body
+  let (f,kind,[]) ← g.named family | failure
   let rows ← (List.range ctors.size).mapM fun i => do
     let (c,count) ← ctors[i]?
     guard (count = ctors.size)
     return c
   let s : Family := ⟨f,kind,rows⟩
   let elim := fun suffix => do
-    let (op,a,["eliminator",arity]) ← names[family ++ suffix]? | failure
+    let (op,a,["eliminator",arity]) ← g.named (family ++ suffix) | failure
     guard ((← arity.toNat?) = s.indices.length+1)
     return (op,a)
   let simple ← elim "_case"
@@ -130,7 +77,7 @@ private def check (title : String) (lines : List String) : Option Bool := do
       | "ind" => some Rule.induction
       | _ => none
     return No.EventText.matchesCase s types m (declarations m).1 (← body "lhs") (← body "rhs")
-  return modes.isEmpty && validate s types && unrelated.all (clean f 0)
+  return modes.isEmpty && validate s types && g.unrelated.all (clean f 0)
 
 def main : IO Unit := do
   let stdin ← IO.getStdin

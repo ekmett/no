@@ -113,6 +113,10 @@ def compare(title, signature, lhs, body, equal, extra):
     src.write_text(declarations + "hold : {0 a : type} -> pi (0 x : a). nat. "
                    "%synth use : test & (test & nat).")
     proof.write_text(f"use = <lhs,<rhs,{extra}>>.")
+    return capture(title, equal)
+
+
+def capture(title, equal):
     graph = run(tools[0], "--compile-proof", proof, src)
     assert graph == run(tools[1], "--compile-proof", proof, src)
     proof.write_text(graph)
@@ -249,6 +253,14 @@ def quotients():
     change(find("lift"), -1, "class")
     change(find("classOf"), -1, "lift")
     change(find("eq"), 3, find("eq")[2])
+    # Each installed role is unique and earlier than the checked
+    # declaration, even when the duplicate is outside its dependencies.
+    for role in ("classOf", "lift"):
+        row = find(role)
+        duplicate = f"const late {row[2]} {row[3]}\n"
+        tagged = graph.replace("\nbind ", "\n" + duplicate + "bind ")
+        reject("quot lift", tagged)
+        reject("quot lift", tagged.replace(" ".join(row), " ".join(row[:3])))
     # The same map and representative still form the same output.
     # A wrong erased proof or an unavailable linear map invalidates it.
     call = node(find("lhs")[3])
@@ -258,6 +270,65 @@ def quotients():
     change(respects, 2, node(respects[1])[2])  # f in place of h
     change(node(find("test")[3]), 1, "0")
     check("", lhs, wrong, False)
+
+    # Checking an ordinary copy of the entire library confers no
+    # reduction privilege, even with exactly the same names and types.
+    ordinary = signature.replace("%use foundation.", (repo / "src/core/foundation.no").read_text())
+    copied = compare("quot lift", ordinary, lhs, rhs, False, "hold sound")
+    # On a forged graph identical products and both tags would fool
+    # a standalone metadata check. Canonical source replay rejects it.
+    tags = {"classOf": "class", "lift": "lift"}
+    lines = copied.splitlines()
+    for i, line in enumerate(lines):
+        fields = line.split()
+        if fields[0] == "const" and fields[1] in tags:
+            lines[i] += " " + tags[fields[1]]
+    proof.write_text("\n".join(lines) + "\n")
+    for tool in tools:
+        run(tool, "--verify-proof", proof, src, error=True)
+
+    # An ordinary witness needs neither a soundness observer nor
+    # a second declaration containing the proposed reduct.
+    for kit, installed in [(signature, True), (ordinary, False)]:
+        src.write_text(kit + f" lhs : test = {lhs}. %synth use : test.")
+        proof.write_text("use = lhs.")
+        graph = capture("quot step", installed)
+        assert "const sound " not in graph
+
+    # Retain both the real introduction and an identically typed
+    # postulate before the declaration. Swap only their roles.
+    prelude = """
+        shadow : pi (0 a : type) (0 r : a -> a -> type). a -o quot a r.
+        watch : pi (0 tag : nat -o quot nat rel). nat -o nat."""
+    for box, tag in [("classOf", "shadow"), ("shadow", "classOf")]:
+        arg = f"watch ({tag} nat rel) n"
+        check(prelude, lhs.replace("classOf nat rel n", f"{box} nat rel ({arg})"),
+              f"f h n => f ({arg})", box == "classOf")
+
+    # The proof selects the imported declarations. Independent local
+    # names also occur in the same dependency graph.
+    (root / "Ready.no").write_text(signature + f" lhs : test = {lhs}. rhs : test = {rhs}.")
+    src.write_text("""%import Ready. %use foundation.
+        lhs : Ready::test = Ready::rhs. rhs : Ready::test = Ready::rhs.
+        forget : pi (0 u v : Ready::test). nat.
+        hold : {0 a : type} -> pi (0 x : a). nat = a h => forget lhs rhs.
+        %synth use : Ready::test & (Ready::test & nat).""")
+    proof.write_text("use = <Ready::lhs,<Ready::rhs,hold sound>>.")
+    capture("quot lift", True)
+
+    # Without a public foundation import, the same declaration IDs
+    # are printed with the library's private qualification. Local
+    # lookalikes must have no influence on this reduction.
+    kit = (root / "Ready.no").read_text()
+    (root / "Ready.no").write_text(kit + """
+        hold : {0 a : type} -> pi (0 x : a). nat.
+        obligation : nat = hold sound.""")
+    src.write_text("""%import Ready.
+        lift : nat. classOf : nat. quot : nat. eq : nat.
+        %synth use : Ready::test & (Ready::test & nat).""")
+    proof.write_text("use = <Ready::lhs,<Ready::rhs,Ready::obligation>>.")
+    capture("quot lift", True)
+
     # Both lambdas close over earlier binders. First keep the map
     # neutral so we compare the literal immediate output.
     check("", "f h n => lift nat rel nat f (x y e => h x y e) (classOf nat rel n)", rhs, True)
@@ -302,7 +373,9 @@ def quotients():
     # map's codomain here differs from the type of representatives.
     closed = """%use foundation. rel : nat -> nat -> type.
         domain : type = nat. link : domain -> domain -> type = rel.
-        test : type = nat & nat. observePair : nat -o test.
+        test : type = nat & nat. other : domain -> domain -> type.
+        observeAt : pi (0 tag : domain -> domain -> type). nat -o test.
+        observePair : nat -o test = observeAt other.
         maps : pi (0 x y : nat). rel x y -o eq test (observePair x) (observePair y)."""
     graph = compare("quot lift", closed, "lift nat rel test observePair maps (classOf domain link 77)",
                     "observePair 77", True, "hold sound")
@@ -310,6 +383,11 @@ def quotients():
     find, node, change = mutations(graph, "quot lift")
     link = find("link")
     reject("quot lift", graph.replace(" ".join(link), f"const link {link[2]}"))
+    # Redirect the alias to another earlier declaration of the same kind.
+    rows = graph.splitlines()[1:]
+    other = rows.index(" ".join(find("other")))
+    assert other < rows.index(" ".join(link))
+    change(link, 3, str(other))
     # Reflexivity on the first image has the right map and relation
     # but does not transport along a general generating edge.
     codomain = node(find("maps")[2])
@@ -495,7 +573,7 @@ with tempfile.TemporaryDirectory() as tmp:
     open_indices()
     quotient_start = len(graphs)
     quotients()
-    subprocess.run(["lake", "--wfail", "build", "CoreText", "Quotient", "CaseConversion"],
+    subprocess.run(["lake", "--wfail", "build", "EliminatorGraph", "CaseConversion"],
                    cwd=formal, check=True, stdout=subprocess.DEVNULL)
     cases = "".join(f"{name}\n{text}\n" for name, text, _ in graphs)
     results = subprocess.check_output(
