@@ -34,8 +34,8 @@ def ordered (p : OrderedPlan) :=
   (vars p.output).all (· < p.inputs.length) &&
     p.clauses.all fun r =>
       headFits p.toPlan r &&
-      checkSpine p.toPlan r (vars r.result)
-        (fun _ c => lexSmaller r c p.positions) (learn r.inputs) r.calls
+      checkSpineBy (.single p.toPlan) r (vars r.result)
+        (fun _ c _ => lexSmaller r c p.positions) (learn r.inputs) r.calls
 
 def Calls (p : Plan) (child parent : Row) :=
   ∃ r ∈ p.clauses, ∃ c ∈ r.calls, ∃ s,
@@ -45,7 +45,7 @@ private theorem lexSteps {p : OrderedPlan} (ok : ordered p = true)
     {r : Clause} (member : r ∈ p.clauses) : ∀ c ∈ r.calls, lexSmaller r c p.positions = true := by
   have steps := (Bool.and_eq_true_iff.mp
     (List.all_eq_true.mp (Bool.and_eq_true_iff.mp ok).2 r member)).2
-  exact checkSpine.each steps (fun _ _ h => h)
+  exact checkSpineBy.each steps (fun _ _ _ _ h => h)
 
 theorem terminating {p : OrderedPlan} (ok : ordered p = true) : WellFounded (Calls p.toPlan) := by
   apply Subrelation.wf _ (lexOrder p.positions).wf
@@ -74,9 +74,9 @@ theorem coversWith_ordered {p : OrderedPlan}
   intro r mem
   have checked := List.all_eq_true.mp rules r mem
   obtain ⟨head,calls⟩ := Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp checked).1
-  exact Bool.and_eq_true_iff.mpr ⟨head,checkSpine.weaken calls
+  exact Bool.and_eq_true_iff.mpr ⟨head,checkSpineBy.weaken calls
     (fun _ h => List.mem_append_right _ h)
-    (fun _ _ _ h => (Bool.and_eq_true_iff.mp h).1)⟩
+    (fun _ _ _ _ _ h => (Bool.and_eq_true_iff.mp h).1)⟩
 
 -- One pass through the calls checks exactly the conjunction of the
 -- two independent judgments, for any number of selected coordinates.

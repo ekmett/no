@@ -549,8 +549,8 @@ def group_schedules():
         validate(altered, mode="--termination", reject=True)
         run(checker, "--verify-schedule", "ack", plan, source, reject=True)
 
-    # Result positions come from the callee, even when arities differ.
-    # The shared-shape recursive checker deliberately rejects this case.
+    # The callee's arity determines both the argument row and the result
+    # position. Its previous answer supplies the next unmeasured input.
     source.write_text("""
         tree : type. z : tree. s : tree -> tree.
         short : tree -> tree -> type.
@@ -558,16 +558,51 @@ def group_schedules():
         %mode short +N -R.
         %mode long +T +N -R.
         done : short z z.
-        halt : {0 t : tree} -> long t z z.
-        up : {0 n r : tree} -> long (s n) n r -> short (s n) r.
+        halt : {0 t : tree} -> long t z (s t).
+        up : {0 n a r : tree} ->
+          long (s n) n a -> long (s a) n r -> short (s n) r.
         down : {0 n r t : tree} -> short n r -> long t (s n) r.
         %worlds () (short _ _) (long _ _ _).
         %terminates M (long _ M _) (short M _).
         %freeze tree short long.
-        %query short (s (s z)) _.
+        %query short (s z) _.
     """)
-    group(source, "short", recursive=False)
-    group(source, "long", recursive=False)
+    mixed = group(source, "short")
+    group(source, "long")
+    evidence.write_text(run(no, "--proof", source))
+    result = replace(source.read_text(), "(s z) _.", "(s z) (s (s (s (s z)))).")
+    source.write_text(result)
+    run(checker, "--verify-proof", evidence, source)
+
+    lines = mixed.splitlines()
+    k = next(i for i, line in enumerate(lines) if line.startswith("call ") and " long " in line)
+    first, observed, second, later = lines[k:k + 4]
+    _, _, _, _, constructor, learned, measure = second.split()
+    assert observed == "match " + learned
+    for old, new in [(first, first + " " + measure), (observed, later)]:
+        validate(replace(mixed, old, new), mode="--termination", reject=True)
+    # A partial return match and a mistyped constructor application
+    # both preserve descent. Neither supports recursive coverage.
+    extra = replace(second, "@", "@ @") + " " + measure
+    for old, new in [(observed, f"match @ {constructor} {learned}"), (second, extra)]:
+        altered = replace(mixed, old, new)
+        validate(altered, mode="--termination")
+        validate(altered, mode="--recursive", reject=True)
+
+    # Same arity and decreasing arguments, but incompatible answer sorts.
+    source.write_text("""
+        u : type. z : u. s : u -> u.
+        bit : type. yes : bit. off : bit.
+        p : u -> u -> type. q : u -> bit -> type.
+        %mode p +N -M. %mode q +N -B.
+        pz : p z z. qz : q z yes.
+        ps : {0 n : u} -> {0 b : bit} -> q n b -> p (s n) (s z).
+        qs : {0 n m : u} -> p n m -> q (s n) off.
+        %worlds () (p _ _) (q _ _).
+        %terminates K (p K _) (q K _).
+        %freeze u bit p q.
+    """)
+    group(source, "p", recursive=False)
 
 
 def check_termination():

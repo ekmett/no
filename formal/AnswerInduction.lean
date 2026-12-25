@@ -31,17 +31,21 @@ def constructorClosed (p : Plan) :=
 
 -- The same substitution law reads a tree from the clause head or a
 -- returned pattern and writes it into a new request or the conclusion.
-theorem constructor_reentry {p : Plan} (closed : constructorClosed p = true) :
-    shapes p = true ∧ Reentry p (fun x => Form (signature p) x 0) := by
+theorem constructor_reentry {p : Plan} {d : Callees} (closed : constructorClosed p = true)
+    (targets : ∀ c m, d.resolve c = some m → homogeneous (d.plan m) = true ∧
+      signature (d.plan m) = signature p) :
+    shapes p = true ∧ Reentry p (fun x => Form (signature p) x 0) d := by
   simp only [constructorClosed,constructorClause,Bool.and_eq_true,List.all_eq_true] at closed
   obtain ⟨⟨grammar,shape⟩,rules⟩ := closed
   refine ⟨shape,?_⟩
   constructor
   · intro r s hr initial
     exact (rowForm_iff (rules r hr).1.1 s).mp (input_form grammar initial)
-  · intro r c s hr hc _ length _ known
-    exact form_input grammar (by simpa [request] using length)
-      ((rowForm_iff ((rules r hr).2 c hc).1 s).mpr known)
+  · intro r c s hr hc _ m found length _ known
+    obtain ⟨target,eq⟩ := targets c m found
+    apply form_input target (by simpa [request] using length)
+    rw [eq]
+    exact (rowForm_iff ((rules r hr).2 c hc).1 s).mpr known
   · intro r c s hr hc
     exact (form_act ((rules r hr).2 c hc).2 s).mp
   · intro r s hr
@@ -51,7 +55,8 @@ theorem constructor_complete {p : Plan} {xs}
     (valid : covers p = true) (closed : constructorClosed p = true)
     (wf : WellFounded (Calls p)) (given : Input p xs) :
     Answer p (fun x => Form (signature p) x 0) xs := by
-  obtain ⟨shape,law⟩ := constructor_reentry closed
+  have grammar := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp closed).1).1
+  obtain ⟨shape,law⟩ := constructor_reentry (d := .single p) closed (fun _ _ _ => ⟨grammar,rfl⟩)
   exact law.complete valid shape wf given
 
 -- The two ways to establish closure under recursive requests have

@@ -584,11 +584,24 @@ compares the caller's selected coordinates to the callee's in their
 respective orders. They must have equal measure widths, though their
 input arities and measured positions can differ.
 
-`--recursive` requires a common input arity, identical input axes,
-recursive fields, output schema and constructor choices in the shared
-symbol table. Every member must pass coverage. All calls must support
-[inheritance](#inherited-recursive-inputs) throughout the group, or
-all members must support [constructor trees](#recursive-inputs-from-earlier-answers).
+`--recursive` checks coverage for every member and requires a common
+output schema and constructor choices in the shared symbol table.
+There are two ways to establish that recursive requests are legal.
+
+* [Inherited inputs](#inherited-recursive-inputs) use identical input
+  axes, arity and recursive fields across the group.
+* [Constructor trees](#recursive-inputs-from-earlier-answers) allow
+  different input arities. All members use the same free, unindexed
+  sort for every argument and answer. The callee determines the number
+  of arguments. Each one must be a complete tree after substitution.
+
+For example, the [schedule tests](tests/schedule.py) pass the answer
+`a` from `long (s n) n a` to the next premise `long (s a) n r`.
+Both calls occur in a clause for `short (s n) r`. The two arguments of
+`long` are checked at its own input positions. The return match binds
+the same constructor tree that the callee produced, so applying `s` to
+it builds a well-formed argument for the next call.
+
 For each member and each canonical input the theorem gives a result
 and a projected derivation in that member's relation. Removing `oddZ`
 preserves descent but loses coverage even when the entry point is
