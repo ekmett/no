@@ -209,6 +209,27 @@ go : allDifferent [A,B] -o wire A B -o flip C -o plan A B C.
     checked = Path(directory) / "aligned.proof"
     checked.write_text("\n".join(graph) + "\n")
     run(single, "--verify-proof", checked)
+    # An apparent recursive binding can disappear under a definition.
+    # Reverse both the encounter order and the direction of the equations.
+    cycle = ("color : type. red : color. box : color -> color. "
+             "erase : color -> color{body}. eq : color -> color -> color -> color -> type. "
+             "ok : eq X X Y Y. %query eq ")
+    for sides in ("X (box (erase X)) red red", "X (box (erase Y)) Y (box X)",
+                  "(box X) Y (box (erase Y)) X"):
+        source = cycle.replace("{body}", " = x => red") + sides + "."
+        assert run(source)[0].startswith("eq ")
+        checked.write_text("\n".join(run(source, "--proof-graph")) + "\n")
+        run(source, "--verify-proof", checked)
+        for definition in ("", " = x => x"):
+            assert run(cycle.replace("{body}", definition) + sides + ".") == ["no_answer"]
+    select = ("color : type. red : color. box : color -> color. "
+              "last : color -> color -> color = x => y => y. "
+              "same : color -> color -> type. refl : same X X. "
+              "%query same R (box (last R red)).")
+    assert run(select) == ["same (box red) (box (last (box red) red))"]
+    pending = ("c : type. box : c -> c. hide : (c -> c) -> c. f : c -> c = x => hide (y => x). "
+               "same : c -> c -> type. ok : same X X. %query same X (box (f X)).")
+    assert run(pending) == ["unresolved"]
     # A ground answer beyond the output limit must never be counted as
     # a failed or unresolved branch, including during a finite census.
     nested = "(f " * 128 + "1" + ")" * 128

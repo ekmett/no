@@ -18,6 +18,7 @@ mod db;
 #[path = "integer_domain.rs"]
 mod integer_domain;
 mod matching;
+mod occurrence;
 mod progression;
 mod trail;
 mod wake;
@@ -252,27 +253,37 @@ impl State {
     fn free(&self, i: Id) -> bool {
         matches!(self.heap[self.get(i)], Term::Free)
     }
-    fn occurs(&self, x: Id, i: Id) -> bool {
+    fn children(&self, i: Id, mut visit: impl FnMut(Id)) {
+        match &self.heap[i] {
+            Term::Link(j) => visit(*j),
+            Term::Cons(index, h, t) => {
+                if let Some(ty) = index.slot() {
+                    visit(ty)
+                }
+                visit(*h);
+                visit(*t);
+            }
+            Term::Nil(index) => {
+                if let Some(ty) = index.slot() {
+                    visit(ty)
+                }
+            }
+            Term::Call(_, args) => args.iter().copied().for_each(visit),
+            Term::Apply(f, args) => {
+                visit(*f);
+                args.iter().copied().for_each(visit)
+            }
+            _ => (),
+        }
+    }
+    fn may_occur(&self, x: Id, i: Id, mut slots: usize) -> bool {
         let mut stack = vec![i];
-        while let Some(j) = stack.pop() {
-            let k = self.get(j);
-            if k == x {
+        while let Some(k) = stack.pop() {
+            if k == x || stack.len() >= slots {
                 return true;
             }
-            match &self.heap[k] {
-                Term::Cons(index, h, t) => {
-                    stack.extend(index.slot());
-                    stack.push(*h);
-                    stack.push(*t);
-                }
-                Term::Nil(index) => stack.extend(index.slot()),
-                Term::Call(_, args) => stack.extend_from_slice(args),
-                Term::Apply(f, args) => {
-                    stack.push(*f);
-                    stack.extend_from_slice(args);
-                }
-                _ => (),
-            }
+            slots -= 1;
+            self.children(k, |id| stack.push(id));
         }
         false
     }
@@ -345,9 +356,12 @@ impl State {
         }
     }
     fn bind(&mut self, x: Id, t: Id) -> Step {
-        if self.occurs(x, t) {
+        if self.may_occur(x, t, usize::MAX) {
             return Step::Fail;
         }
+        self.link(x, t)
+    }
+    fn link(&mut self, x: Id, t: Id) -> Step {
         self.replace(x, Term::Link(t));
         self.changed = true;
         Step::Done
@@ -369,7 +383,7 @@ impl State {
         }
         let free = self.free(a) || self.free(b);
         if free {
-            match self.structural_equal(a, b, p) {
+            match self.binding(a, b, p, prog, left) {
                 // An apparent cycle can disappear under reduction.
                 Step::Fail => (),
                 step => return step,
