@@ -57,7 +57,7 @@ impl Op {
         out
     }
 
-    fn eval(self, p: &mut Pool, mut x: Word, y: Word) -> Word {
+    pub(crate) fn eval(self, p: &mut Pool, mut x: Word, y: Word) -> Word {
         match self {
             Self::Add => p.add(&mut x, y),
             Self::Sub => p.sub(&mut x, y),
@@ -140,7 +140,7 @@ impl Relation {
         })
     }
 
-    fn holds(self, pool: &mut Pool, [x, y, z]: [Word; 3]) -> bool {
+    pub(crate) fn holds(self, pool: &mut Pool, [x, y, z]: [Word; 3]) -> bool {
         match self {
             Self::Domain(Sort::Nat, _) => !pool.negative(x),
             Self::Domain(Sort::Int, _) => true,

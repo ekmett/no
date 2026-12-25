@@ -1757,6 +1757,37 @@ interval transfers and the final computation bounds.
 [ProducerOwnership.lean](formal/ProducerOwnership.lean) relates
 the count to the distinct supplying equations.
 
+### Checking a possibly zero multiplier
+
+Suppose `xy = z` and `x` still has a rank for zero. With `z ≠ 0`
+there cannot be a solution at that rank. The same argument works
+for `z³ ≠ 0`, or for a guard on `x³`. But `y ≠ 0` leaves infinitely
+many possibilities when `x = z = 0`.
+
+After the other choices fail, a [zero probe](src/solver/zero.rs)
+temporarily supplies zero at the multiplier's original slot.
+It starts with the literals, follows the affected definitions
+and tests guards only when all their arguments are known.
+Multiplication by zero fixes the result without reading the other
+operand. A mismatched result or a false guard excludes that zero
+case. An unfinished or over-limit computation establishes nothing.
+The solver shares an incidence index across probes, charges each
+visited occurrence and rolls back the temporary values after each
+hypothesis.
+
+For a higher-degree guard the bounded region can meet the remaining
+equations at one free slot. Each outside equation must still be
+waiting before that slot is supplied. Once supplied, its value
+is fixed. This allows an input such as `x = 1−X` to bound a guard
+on `x³` while the outside product reads `x`. The bounded region
+still checks each supplying equation and every computation inside
+it. The [boundary](formal/ProducerBoundary.lean) and
+[zero probe](formal/ZeroProbe.lean) laws cover these two checks.
+
+The hypothesis only justifies an inverse on successful rows.
+Search replays the actual zero choice and retains its failed
+interval. No probe removes ranks or publishes an answer.
+
 ### Rejecting impossible arithmetic branches
 
 Before splitting a finite domain, plain depth-first search can

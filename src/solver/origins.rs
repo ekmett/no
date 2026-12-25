@@ -181,6 +181,8 @@ pub(super) struct Components {
     // Only ordinary discovery may leave coupled gates to search.
     // Higher degrees permit only refutation by other restrictions.
     pub refute_only: bool,
+    pub residual: Option<usize>,
+    pub mixed: bool,
 }
 
 // A source input may be linked to a later slot. Follow it on its
@@ -288,6 +290,8 @@ pub(super) fn expressions(
     let mut coordinates = Vec::with_capacity(s.heap.len());
     let mut open = 0usize;
     let mut refute_only = false;
+    let mut residual = None;
+    let mut mixed = false;
     for (id, t) in s.heap.iter().enumerate() {
         // Account for each public field before any early refutation.
         // Discovery already paid for the whole heap on entry.
@@ -394,6 +398,7 @@ pub(super) fn expressions(
             open -= 1;
             pending.wake(root);
             let Some((owner, a, b)) = l.pair(r) else {
+                mixed |= l.local().is_some() && r.local().is_some();
                 cells[root] = Some(if let Some(&pivot) = first.get(&root) {
                     seed(p, pivot)?
                 } else {
@@ -404,6 +409,9 @@ pub(super) fn expressions(
             let inv = v.inverse(p);
             let (a, b) = (a.raw(p), b.raw(p));
             let Some(value) = a.apply(p, e.op, b) else {
+                if let Owner::Axis(i) = owner {
+                    residual.get_or_insert(i);
+                }
                 refute_only = true;
                 cells[root] = Some(Binding::Deferred);
                 continue;
@@ -508,6 +516,8 @@ pub(super) fn expressions(
         cells,
         gates: owners,
         refute_only,
+        residual,
+        mixed,
     })
 }
 

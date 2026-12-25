@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct Caps {
     limit: usize,
     pub seed: Id,
+    pub required: Option<Vec<Id>>,
     values: BTreeMap<Id, Domain>,
 }
 
@@ -18,6 +19,7 @@ impl Caps {
         let mut caps = Self {
             limit,
             seed: axis.root,
+            required: None,
             values: BTreeMap::new(),
         };
         caps.store(p, axis.root, seed)?;
@@ -105,8 +107,40 @@ impl Caps {
         if *left == 0 {
             return false;
         }
+        if let Some(required) = &self.required {
+            if required.iter().any(|id| !self.values.contains_key(id)) {
+                return false;
+            }
+        }
         let mut active = 0;
+        let mut boundary = None;
         for eq in equations {
+            // An exterior row is still suspended until the common port
+            // is bound. Once numeric, that port cannot be overwritten.
+            if self.required.is_some()
+                && eq
+                    .ports
+                    .iter()
+                    .any(|i| s.free(*i) && !self.values.contains_key(i))
+            {
+                let [x, y, z] = eq.ports;
+                let fixed = |id| matches!(s.heap[id], Term::Num(_));
+                let zero_at = |id| matches!(s.heap[id],Term::Num(v) if v==zero());
+                if eq.ports.iter().filter(|&&id| fixed(id)).count() >= 2
+                    || eq.op == Op::Mul && (zero_at(x) || zero_at(y))
+                    || eq.op == Op::Add && x == y && fixed(z)
+                {
+                    return false;
+                }
+                for id in eq.ports {
+                    if self.values.contains_key(&id)
+                        && boundary.replace(id).is_some_and(|old| old != id)
+                    {
+                        return false;
+                    }
+                }
+                continue;
+            }
             // A pre-bound output does not cap the actual computation.
             if self
                 .forward(s, p, eq)

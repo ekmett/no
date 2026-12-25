@@ -13,6 +13,9 @@ mod origins;
 #[path = "magnitude.rs"]
 mod magnitude;
 
+#[path = "zero.rs"]
+mod singular;
+
 // Coefficients of 1, r, r² in ascending order.
 #[derive(Clone, Copy)]
 struct Coeff([Word; 3]);
@@ -305,7 +308,12 @@ enum Restricted {
     },
     // These could seed ordinary search. They never authorize a rank.
     Partial(Vec<Axis>, bool),
-    Residual(Axis),
+    Residual(Axis, bool),
+    Region {
+        axes: Vec<Axis>,
+        seed: usize,
+        required: Vec<Id>,
+    },
 }
 
 fn restrict(
@@ -336,6 +344,7 @@ fn restrict(
     let mut closed = Restrictions::default();
     let mut incomplete = components.refute_only;
     let mut assigns = false;
+    let mut skipped = false;
     for (g, owner) in gates.into_iter().zip(components.gates.iter().copied()) {
         assigns |= matches!(g, Relation::Equal(_));
         let domain = match owner {
@@ -350,12 +359,16 @@ fn restrict(
         match domain.apply(p, g, ports) {
             Ok(()) => (),
             Err(GuardError::Impossible) => return Some(Restricted::Empty),
-            Err(GuardError::Unsupported) => incomplete = true,
+            Err(GuardError::Unsupported) => {
+                incomplete = true;
+                skipped = true;
+            }
         }
     }
 
     let mut axes = Vec::new();
     let mut missing = false;
+    let region = components.residual.map(|i| components.pivots[i]);
     for (root, d) in components.pivots.into_iter().zip(domains) {
         if !matches!(order, Order::Public(..)) {
             *left = left.checked_sub(1)?;
@@ -377,7 +390,22 @@ fn restrict(
             return axes
                 .into_iter()
                 .min_by_key(|a| (a.runs.len(), a.root))
-                .map(Restricted::Residual);
+                .map(|a| Restricted::Residual(a, components.mixed));
+        }
+        if !assigns && !skipped && matches!(order, Order::Crossings(..)) {
+            let id = region?;
+            let seed = axes.iter().position(|a| a.root == id)?;
+            let required = components
+                .cells
+                .iter()
+                .enumerate()
+                .filter_map(|(id, b)| matches!(b, Some(origins::Binding::Deferred)).then_some(id))
+                .collect();
+            return Some(Restricted::Region {
+                axes,
+                seed,
+                required,
+            });
         }
         return None;
     }
@@ -405,6 +433,12 @@ impl Restrictions {
     }
 }
 
+enum Check {
+    Agreement,
+    Bounded(magnitude::Caps),
+    Singular(usize),
+}
+
 // Certify that two solutions agreeing on these seeds agree at every
 // free slot. Follow the original definitions, not a merged expression.
 // No numeric witness is assigned here. The ordinary wake path must
@@ -415,13 +449,23 @@ fn determined(
     projection: &affine::Projection,
     equations: &[Equation],
     axes: &[Axis],
-    mut caps: Option<magnitude::Caps>,
+    check: Check,
     left: &mut usize,
 ) -> bool {
     *left = left.saturating_sub(equations.len() + axes.len());
     if *left == 0 {
         return false;
     }
+    let (mut caps, mut probes) = match check {
+        Check::Agreement => (None, None),
+        Check::Bounded(bounds) => (Some(bounds), None),
+        Check::Singular(limit) => {
+            let Some(probes) = singular::Probes::new(s, equations, limit, left) else {
+                return false;
+            };
+            (None, Some(probes))
+        }
+    };
     let mut known = vec![false; s.heap.len()];
     let mut seeds = BTreeMap::new();
     for a in axes {
@@ -432,7 +476,7 @@ fn determined(
     // A finite multiplier can still be zero. Transport its zero to
     // the pivot's original coordinates before checking the runs.
     let source = caps.as_ref().map(|limits| limits.seed);
-    let nonzero = |p: &mut Pool, id| {
+    let mut nonzero = |p: &mut Pool, id, left: &mut usize| {
         if let Term::Num(n) = s.heap[id] {
             return n != zero();
         }
@@ -440,12 +484,16 @@ fn determined(
             return false;
         }
         let (root, view, _) = projection.coordinate(p, id);
-        let Some((pivot, runs)) = seeds.get(&root) else {
-            return false;
-        };
-        let z = view.inverse(p).eval(p, zero());
-        let candidate = pivot.eval(p, z);
-        runs.rank(p, candidate).is_none()
+        if let Some((pivot, runs)) = seeds.get(&root) {
+            let z = view.inverse(p).eval(p, zero());
+            let candidate = pivot.eval(p, z);
+            if runs.rank(p, candidate).is_none() {
+                return true;
+            }
+        }
+        probes
+            .as_mut()
+            .is_some_and(|test| test.excludes(s, p, id, left))
     };
     let mut pending = Incidence::new(equations, |e| e.ports, |id| id);
     while let Some(e) = pending.pop() {
@@ -459,8 +507,8 @@ fn determined(
             .map(|id| known[id] || matches!(s.heap[id], Term::Num(_)))
         {
             [true, true, false] => z,
-            [true, false, true] if e.op != Op::Mul || nonzero(p, x) => y,
-            [false, true, true] if e.op != Op::Mul || nonzero(p, y) => x,
+            [true, false, true] if e.op != Op::Mul || nonzero(p, x, left) => y,
+            [false, true, true] if e.op != Op::Mul || nonzero(p, y, left) => x,
             [false, false, true] if x == y && e.op == Op::Add => x,
             _ => continue,
         };
@@ -472,10 +520,14 @@ fn determined(
         known[target] = true;
         pending.wake(target);
     }
-    s.heap
-        .iter()
-        .zip(known)
-        .all(|(t, k)| k || !matches!(t, Term::Free))
+    let local = caps
+        .as_ref()
+        .is_some_and(|limits| limits.required.is_some());
+    (local
+        || s.heap
+            .iter()
+            .zip(known)
+            .all(|(t, k)| k || !matches!(t, Term::Free)))
         && caps.is_none_or(|limits| limits.complete(s, p, equations, left))
 }
 
@@ -538,34 +590,24 @@ pub(in crate::solver) fn suspended(
         }
         _ => p.rewind(mark),
     }
-    let (axes, coupled) = match partial {
-        Some(Restricted::Partial(axes, coupled)) => (axes, coupled),
-        Some(Restricted::Residual(axis)) => {
+    let (axes, coupled, check) = match partial {
+        Some(Restricted::Partial(axes, coupled)) => (axes, coupled, Check::Agreement),
+        Some(Restricted::Residual(axis, coupled)) => {
             let Some(caps) = magnitude::Caps::new(p, &axis, limit) else {
                 p.rewind(mark);
                 return Step::Wait;
             };
-            let supplied = [axis];
-            let ready = determined(s, p, projection, equations, &supplied, Some(caps), left);
-            let [axis] = supplied;
-            p.rewind(mark);
-            if *left == 0 {
-                return Step::Exhausted;
-            }
-            if ready {
-                return Step::Enumerate(axis.root, Candidates::Runs(axis.runs), None);
-            }
-            return Step::Wait;
+            (vec![axis], coupled, Check::Bounded(caps))
         }
         _ => return Step::Wait,
     };
-    let ready = determined(s, p, projection, equations, &axes, None, left);
+    let ready = determined(s, p, projection, equations, &axes, check, left);
     p.rewind(mark);
-    if ready {
-        return select(axes);
-    }
     if *left == 0 {
         return Step::Exhausted;
+    }
+    if ready {
+        return select(axes);
     }
     if !coupled {
         return Step::Wait;
@@ -589,16 +631,67 @@ pub(in crate::solver) fn suspended(
     if *left == 0 {
         return Step::Exhausted;
     }
-    if let Some(Restricted::Partial(axes, _) | Restricted::Complete { axes, .. }) = alternative {
-        let ready = determined(s, p, projection, equations, &axes, None, left);
-        if *left == 0 {
-            return Step::Exhausted;
+    let (mut axes, selected) = match alternative {
+        Some(Restricted::Partial(axes, _) | Restricted::Complete { axes, .. }) => {
+            let ready = determined(s, p, projection, equations, &axes, Check::Agreement, left);
+            if *left == 0 {
+                return Step::Exhausted;
+            }
+            if ready {
+                return select(axes);
+            }
+            (axes, None)
         }
-        if ready {
-            return select(axes);
+        Some(Restricted::Region {
+            axes,
+            seed,
+            required,
+        }) => {
+            let Some(mut cap) = magnitude::Caps::new(p, &axes[seed], limit) else {
+                return Step::Wait;
+            };
+            cap.required = Some(required);
+            let ready = determined(
+                s,
+                p,
+                projection,
+                equations,
+                &axes[seed..=seed],
+                Check::Bounded(cap),
+                left,
+            );
+            if *left == 0 {
+                return Step::Exhausted;
+            }
+            if !ready {
+                return Step::Wait;
+            }
+            (axes, Some(seed))
         }
+        _ => return Step::Wait,
+    };
+    // Only the last attempt may reject a singular fiber using a
+    // contradiction among the original, now fully supplied ports.
+    let ready = determined(
+        s,
+        p,
+        projection,
+        equations,
+        &axes,
+        Check::Singular(limit),
+        left,
+    );
+    if *left == 0 {
+        return Step::Exhausted;
     }
-    Step::Wait
+    if !ready {
+        return Step::Wait;
+    }
+    if let Some(i) = selected {
+        let a = axes.swap_remove(i);
+        return Step::Enumerate(a.root, Candidates::Runs(a.runs), None);
+    }
+    select(axes)
 }
 
 impl Product {
@@ -628,7 +721,9 @@ impl Product {
         )? {
             Restricted::Empty => return Some(Support::Empty),
             Restricted::Complete { cells, axes } => (cells, axes),
-            Restricted::Partial(..) | Restricted::Residual(..) => return None,
+            Restricted::Partial(..) | Restricted::Residual(..) | Restricted::Region { .. } => {
+                return None
+            }
         };
         // Roots are already oriented and ordered by first visible occurrence.
         let mut profiles = Vec::new();

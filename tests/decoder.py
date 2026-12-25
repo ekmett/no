@@ -636,6 +636,17 @@ later : pi (0 x y : int).
     assert sorted(run(recover,*draw))==sorted(
         f"p {arg(x)} {arg(z//x-1)} {arg(z)}"
         for x,z in itertools.product(range(-4,3),repeat=2) if x and not z%x)
+    # At x=0 the equation forces z=0, independent of y. A guard on
+    # either cube can disprove this case. A guard on y alone cannot.
+    for slot in ("x","z"):
+        cube=f"(int_mul (int_mul {slot} {slot}) {slot})"
+        guarded=recover.replace("ne x 0",f"ne {cube} 0")
+        assert sorted(run(guarded,*draw))==sorted(
+            f"p {arg(x)} {arg(z//x-1)} {arg(z)}"
+            for x,z in itertools.product(range(-4,3),repeat=2)
+            if x and not z%x and (slot=="x" or z))
+        live=guarded.replace(f"ne {cube} 0",f"ne {cube} 1")
+        assert "unresolved" in run(live,*draw,error=True)
     # The quadratic gives a finite seed. Only a ground check of
     # the cubic can filter it and recover the other signed input.
     degree=(f"p : int -> int -> type = x y => {band} & "
@@ -651,7 +662,7 @@ later : pi (0 x y : int).
           f"ne (sub {powers[-1]} {powers[-1]}) 1 -> p x. %query all p (sub 1 X).")
     # A finite sibling must not turn a genuinely open component
     # or a suspended opaque test into a new decoder choice.
-    for blocked in [huge, recover.replace("ne x 0 & ",""),
+    for blocked in [huge, recover.replace("ne x 0 & ",""), recover.replace("ne x 0","ne y 0"),
                     cycle.replace("(sub (int_add (int_mul x x) (int_mul 5 y)) 8)","(sub x y)"),
                     complete.replace("lt (int_mul (int_add y y) (int_add y k)) 30","lt 0 y"),
                     "hidden : int. "+complete.replace("30 &","30 & lt hidden x &")]:
