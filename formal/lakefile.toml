@@ -456,6 +456,7 @@ roots = [
   "Candidates",
   "FreshDraw",
   "SingleRun",
+  "CheckedPaths",
   "ResidualRun",
   "Signed",
   "SignedPlan",
