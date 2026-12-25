@@ -17,7 +17,9 @@ pub(super) enum Support {
     Forced(Id, usize),
 }
 struct Group {
-    free: Vec<Id>,
+    // Two supports for every unoccupied value suffice for Stable.
+    // A missing or unique support depends on the entire sequence.
+    reads: Vec<Id>,
     used: u64,
     verified: usize,
     answer: Support,
@@ -92,31 +94,43 @@ impl Db {
                 used |= flag(v);
             }
         }
-        let mut changed = 0;
-        for &id in free {
-            changed = changed.max(self.cell(id, size, &bounds[&id], p));
-        }
-        if let Some(old) = self.groups.get_mut(&key) {
-            if old.free == free && old.used == used && old.verified >= changed {
-                old.verified = self.revision;
+        let mut validated = 0;
+        if let Some(old) = self.groups.get(&key) {
+            let (n, since, answer) = (old.reads.len(), old.verified, old.answer);
+            if old.used == used
+                && (answer == Support::Stable || free.len() == n)
+                && free.starts_with(&old.reads)
+                && free[..n].iter().all(|&id| {
+                    validated += 1;
+                    self.cell(id, size, &bounds[&id], p) <= since
+                })
+            {
                 self.hits += 1;
-                return old.answer;
+                return answer;
             }
         }
         self.checked += 1;
+        // 'pending' holds exactly the values with fewer than two
+        // supports in the prefix. Appending cells can only remove bits.
+        let mut pending = (u64::MAX >> (64 - size)) & !used;
         let mut once = 0;
-        let mut twice = 0;
+        let mut count = 0;
         for &id in free {
+            if pending == 0 {
+                break;
+            }
+            if count >= validated {
+                self.cell(id, size, &bounds[&id], p);
+            }
             let mask = self.cells[&(id, size)].allowed;
-            twice |= once & mask;
+            pending &= !(once & mask);
             once |= mask;
+            count += 1;
         }
-        let universe = u64::MAX >> (64 - size);
-        let interesting = universe & !(used | twice);
-        let answer = if interesting == 0 {
+        let answer = if pending == 0 {
             Support::Stable
         } else {
-            let value = 1 + interesting.trailing_zeros() as usize;
+            let value = 1 + pending.trailing_zeros() as usize;
             if once & flag(value) == 0 {
                 Support::Missing
             } else {
@@ -131,7 +145,7 @@ impl Db {
         self.groups.insert(
             key,
             Group {
-                free: free.to_vec(),
+                reads: free[..count].to_vec(),
                 used,
                 verified: self.revision,
                 answer,
@@ -181,4 +195,88 @@ fn backdate_and_change_dependencies() {
         Support::Forced(2, 2)
     );
     assert_eq!(db.hits, 2);
+}
+
+#[test]
+fn stable_support_reads_only_a_sufficient_prefix() {
+    let mut db = Db::default();
+    let p = Pool::new();
+    let mut domains: Domains = (0..66).map(|id| (id, Domain::default())).collect();
+    let mut cells: Vec<_> = (0..64).collect();
+    let mut query = |domains: &Domains, cells: &[Id], expected, max_reads| {
+        db.advance();
+        assert_eq!(db.support(7, cells, &[], 64, domains, &p), expected);
+        let reads = db
+            .cells
+            .values()
+            .filter(|c| c.verified == db.revision)
+            .count();
+        assert!(
+            reads <= max_reads,
+            "read {reads} cells, expected at most {max_reads}"
+        );
+    };
+    query(&domains, &cells, Support::Stable, 2);
+    // The two witnesses for 64 now include the third cell. A changed
+    // membership beyond the witnesses cannot affect this answer.
+    domains.get_mut(&0).unwrap().exclude(&[Word::small(64)]);
+    query(&domains, &cells, Support::Stable, 3);
+    cells[63] = 65;
+    query(&domains, &cells, Support::Stable, 3);
+    // Lose that third support and every remaining one. Validating only the
+    // original pair would wrongly report stability.
+    for id in 2..66 {
+        domains.get_mut(&id).unwrap().exclude(&[Word::small(64)]);
+    }
+    query(&domains, &cells, Support::Forced(1, 64), 64);
+    domains.get_mut(&1).unwrap().exclude(&[Word::small(64)]);
+    query(&domains, &cells, Support::Missing, 64);
+    domains.insert(0, Domain::default());
+    domains.insert(1, Domain::default());
+    query(&domains, &cells, Support::Stable, 2);
+}
+
+#[test]
+fn incremental_support_agrees_with_counting() {
+    let mut db = Db::default();
+    let p = Pool::new();
+    // All domain subsets for three cells. Reuse one goal through edits,
+    // aliases, and changing membership. The first unoccupied value with
+    // fewer than two supports wins, including a forced value before a gap.
+    for bits in 0..512 {
+        let mut bounds = Domains::new();
+        for id in 0..3 {
+            let domain = bounds.entry(id).or_default();
+            for value in 1..=3 {
+                if bits & (1 << (3 * id + value - 1)) == 0 {
+                    domain.exclude(&[Word::small(value)]);
+                }
+            }
+        }
+        db.advance();
+        for (free, used) in [
+            (&[0, 1, 2][..], &[][..]),
+            (&[0, 1, 0], &[]),
+            (&[2, 1, 0], &[]),
+            (&[2, 1], &[1]),
+            (&[2, 1], &[2]),
+        ] {
+            let mut expected = Support::Stable;
+            for v in 1..=3 {
+                if used.contains(&v) {
+                    continue;
+                }
+                let mut choices = free
+                    .iter()
+                    .filter(|&&id| bounds[&id].allows(&p, Word::small(v)));
+                expected = match (choices.next(), choices.next()) {
+                    (None, _) => Support::Missing,
+                    (Some(&i), None) => Support::Forced(i, v),
+                    _ => continue,
+                };
+                break;
+            }
+            assert_eq!(db.support(7, free, used, 3, &bounds, &p), expected);
+        }
+    }
 }

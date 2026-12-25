@@ -379,9 +379,13 @@ For permutation groups of at most 64 cells, a cell query reports a bitset
 of the values still possible in this group. It records both the revision
 checked and the last revision in which this bitset changed. A bound edit
 that leaves the bitset unchanged preserves the old change revision.
-A group query reads these revisions, its current free cells and the set
-of occupied values. It reuses a forced move, failure or stable result
-only while those observations remain valid. `--cold` disables both caches.
+A group query reads cells until every unoccupied value has at least two
+supports. At that point no suffix can introduce a hidden single. On
+replay, the same occupied values, the same prefix of cell identities
+and unchanged masks on that prefix suffice to reuse the stable result.
+A forced move or missing value needs the entire sequence. Recomputing
+refreshes the dependencies even if the answer stays the same. `--cold`
+disables both caches.
 
 On `examples/grids.no` followed by `%query all sudoku _ 2.`, the default
 seed with `--draw --adaptive` enumerates 288 answers. The regression
