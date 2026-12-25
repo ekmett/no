@@ -457,6 +457,96 @@ with tempfile.TemporaryDirectory() as tmp:
         graph = compile_proof(source, "%check <left,right> : p 1.")
         assert run(no, "--proof-graph", source) == graph
 
+    # A refutation of a conjunction can be introduced by either
+    # component. The projection belongs to the positive source only.
+    family = ("either : nat -> type = x => not (lt 0 x & ne x 0). "
+              "p : nat -> type = x => lt x 5 & either x. ")
+    offered = "offer : not (lt 0 3) & not (ne 3 0). "
+    source.write_text(family + offered + "%query p _.")
+    for bits, side, pick in (("10", "inl", "fst"), ("11", "inr", "snd")):
+        claim = f"%check <decide, ({side} ({pick} offer))> : p 3."
+        graph = compile_proof(source, claim)
+        assert run(no, "--bits", bits, "--proof-graph", source) == graph
+        verify(source, claim.replace(side, "inr" if side == "inl" else "inl"), reject=True)
+    for flags in (("--air", "16"), ("--air-witness", "16"), ("--separator", "16", "auto")):
+        run(no, *flags, source, reject=True)
+    source.write_text(family + offered + "%query all p _.")
+    for flags in ((), ("--no-jit",)):
+        assert run(no, *flags, source).splitlines() == ["p 0", "p 3", "p 3"]
+    assert sorted(run(no, "--draw-answers", source).splitlines()) == ["p 0", "p 3"]
+    source.write_text("refute : nat -> type = x => not (lt 0 x). "
+                      "whole : not (lt 0 3 & ne 3 0). %query refute 3.")
+    verify(source, "%check (fst whole) : refute 3.", reject=True)
+    assert run(no, source).strip() == "no_answer"
+
+    # Direct premises retain the caller's repeated slots and grade.
+    for arrow in ("->", "-o"):
+        source.write_text("p : nat -> nat -> type. "
+                          f"hit : lt X 5 {arrow} not (lt 0 X & ne X 0) {arrow} p X X. "
+                          "right : not (ne 3 0). %query p X X.")
+        graph = compile_proof(source, "%check (hit {3} decide (inr right)) : p 3 3.")
+        assert run(no, "--bits", "1", "--proof-graph", source) == graph
+        source.write_text(source.read_text().replace("ne 3 0", "ne 4 0"))
+        verify(source, graph, reject=True)
+
+    # Nested duals can expose a pair or another injection.
+    for decl, proof in [
+        ("not (not (lt x 2 & ne x 3) & lt 0 1)", "(inl <left, right>)"),
+        ("not ((not (lt x 2) & not (ne x 3)) & lt 0 1)", "(inl (inl left))"),
+        ("lt x 2 + ne x 3", "(inl left)"),
+    ]:
+        source.write_text(f"p : nat -> type = x => {decl}. "
+                          "left : lt 3 2. right : ne 3 3. %query p 3.")
+        graph = compile_proof(source, f"%check {proof} : p 3.")
+        assert run(no, "--proof-graph", source) == graph
+
+    # An injection needs only its selected evidence. The whole decision
+    # still waits for the opaque value and prevents a closed census.
+    source.write_text("u : nat. p : nat -> type = x => not (lt 0 x & ne u 0). "
+                      "left : not (lt 0 3). %query p 3.")
+    graph = compile_proof(source, "%check (inl left) : p 3.")
+    assert run(no, "--bits", "1", "--proof-graph", source) == graph
+    assert run(no, "--bits", "0", source).endswith(" unresolved\n")
+    run(no, "--draw-answers", source, reject=True)
+
+    # A nested injection needs just its own side. The outer pair
+    # still checks its other premise, and a different branch must
+    # compare the rigid operand against the exact caller again.
+    tree = ("f : nat -> nat. "
+            "p : nat -> type = x => lt x 5 & not (lt 0 x & ne (f (add x 1)) 0). "
+            "left : not (lt 0 3). "
+            "r : nat -> type = x => not (ne (f x) 0). right : r 4. %query p 3.")
+    source.write_text(tree)
+    for bits, term in (("10", "inl left"), ("11", "inr right")):
+        graph = compile_proof(source, f"%check <decide, ({term})> : p 3.")
+        assert run(no, "--proof-graph", "--bits", bits, source) == graph
+    source.write_text(tree.replace("query p", "query all p"))
+    assert run(no, "--draw", source) == run(no, "--draw", "--cold", source)
+    run(no, "--draw-answers", source, reject=True)
+    source.write_text(tree.replace("right : r 4", "right : r 5"))
+    verify(source, graph, reject=True)
+    assert run(no, "--bits", "11", source).endswith(" no_answer\n")
+    assert run(no, "--bits", "10", source).endswith(" p 3\n")
+    source.write_text(tree.replace("lt x 5", "lt x 3"))
+    assert run(no, "--bits", "10", source).endswith(" no_answer\n")
+
+    # The nested right injection starts four fields into the caller.
+    # The projected proofs share a label and can resume independently.
+    (root / "Offers.no").write_text("both : not (ne 3 0) & not (ne 3 0).")
+    suffix = ("%import Offers. %open Offers. f : nat -> nat. "
+              "h : nat -> type = x => not (lt 0 x & (lt 0 (f (add x 1)) & ne x 0)). "
+              "p : nat -> type = h. %query p 3.")
+    source.write_text(suffix)
+    for bits, side in (("10", "fst"), ("11", "snd")):
+        claim = f"%check (inr (inr ({side} Offers::both))) : p 3."
+        graph = compile_proof(source, claim)
+        assert run(no, "--bits", bits, "--proof-graph", source) == graph
+    source.write_text(suffix.replace("query p", "query all p"))
+    assert run(no, "--draw", source) == run(no, "--draw", "--cold", source)
+    source.write_text(suffix.replace("ne x 0", "ne (add x 1) 0"))
+    verify(source, graph, reject=True)
+    assert run(no, "--bits", "1", source).endswith(" no_answer\n")
+
     # Only a complete conversion cancels both negations. One negation
     # changes the proof obligation even when the inner operand matches.
     double = ("p : nat -> type. hit : not (not (lt 2 1)) -> p 9. "

@@ -56,6 +56,10 @@ fn parts(k: &mut Kernel, t: Id) -> Result<Option<Formula>, String> {
     }))
 }
 
+pub(super) fn operands(k: &mut Kernel, t: Id) -> Result<Option<Vec<Id>>, String> {
+    Ok(parts(k, t)?.map(|f| f.operands))
+}
+
 // Projection trials are rewound. No temporary expression or integer
 // handle escapes this check; compile from the stable declaration later.
 pub(in crate::frontend) fn raw(k: &mut Kernel, t: Id) -> Result<bool, String> {
@@ -73,10 +77,10 @@ pub struct Decision {
     group: Id,
     primitive: bool,
     decide: Option<usize>,
-    pairable: bool,
+    extendable: bool,
     pub(super) recovered: bool,
     extra_only: bool,
-    pairs: Vec<usize>,
+    introductions: Vec<usize>,
     named: Arc<[usize]>,
     pub(super) template: arithmetic::Template,
     pub(super) compound: Option<Vec<Part>>,
@@ -85,7 +89,7 @@ pub struct Decision {
 }
 
 impl Decision {
-    // A pair's children may both need the same opaque caller value.
+    // An introduction can need the same opaque value as its caller.
     // Recover visible closed values and rigid applications. A link
     // to an open input is a caller slot, not a fresh pattern variable.
     fn caller_fields(
@@ -203,10 +207,10 @@ impl Decision {
                 primitive: k.comparison_head(head),
                 compound: None,
                 decide: None,
-                pairable: false,
+                extendable: false,
                 recovered: false,
                 extra_only: false,
-                pairs: Vec::new(),
+                introductions: Vec::new(),
                 named: Arc::default(),
                 template,
                 fields,
@@ -281,7 +285,7 @@ impl Program {
         let cost = d
             .named
             .len()
-            .saturating_add(d.pairs.len())
+            .saturating_add(d.introductions.len())
             .saturating_mul(1 + d.fields.len())
             .saturating_add(arity);
         // A primitive exists before any user declarations. Its synthetic
@@ -299,7 +303,7 @@ impl Program {
                 .copied()
                 .chain((!d.extra_only).then_some(decide))
                 .chain(after.iter().copied())
-                .chain(d.pairs.iter().copied()),
+                .chain(d.introductions.iter().copied()),
         ))
     }
 
@@ -351,13 +355,13 @@ impl Program {
         Ok(())
     }
 
-    // Only an active proof of the whole judgment or a positive
-    // component can require more than the flattened arithmetic guards.
+    // Keep flattened arithmetic guards unless a visible source can
+    // supply a whole judgment or evidence for an introduction.
     fn compound_calls(
         &mut self,
         k: &mut Kernel,
         groups: &mut HashMap<Vec<Part>, Id>,
-        columns: &HashMap<Id, Fixed>,
+        producers: &Producers<'_>,
     ) -> Result<(), String> {
         let mut compiled = HashMap::new();
         for index in 0..self.clauses.len() {
@@ -390,15 +394,13 @@ impl Program {
                 let Some(Formula { shape, operands }) = parts(k, domain)? else {
                     continue;
                 };
-                let pair = pairable(k, &shape, groups, columns, |k, j| {
-                    match k.node(operands[j]) {
-                        Node::Num(n) | Node::Integer(n) => Some(n),
-                        _ => None,
-                    }
+                let active = producers.extends(k, &shape, |k, j| match k.node(operands[j]) {
+                    Node::Num(n) | Node::Integer(n) => Some(n),
+                    _ => None,
                 })?;
                 let group = match groups.get(&shape) {
-                    Some(&id) if pair || columns.contains_key(&id) => id,
-                    None if pair => {
+                    Some(&id) if active || producers.whole.contains_key(&id) => id,
+                    None if active => {
                         let id = groups.len();
                         groups.insert(shape.clone(), id);
                         id
@@ -412,14 +414,14 @@ impl Program {
                     calls.insert(i, (name.to_owned(), operands));
                     continue;
                 }
-                let name = match compiled.entry((group, pair)) {
+                let name = match compiled.entry((group, active)) {
                     std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                     std::collections::hash_map::Entry::Vacant(e) => {
                         let name = format!("$judgment{}", self.clauses.len());
                         let (clause, mut plan) = compound(k, &name, &shape, operands.len(), group)?;
                         plan.decide = Some(self.clauses.len());
                         self.clauses.push(clause);
-                        plan.pairable = pair;
+                        plan.extendable = active;
                         self.decisions.insert(name.clone(), plan);
                         e.insert(name)
                     }
@@ -512,6 +514,7 @@ impl Program {
                 .observe(plan.fields.iter().map(|&i| plan.literal(i, |j| fixed.0[j])));
         }
         if !columns.is_empty() {
+            let producers = Producers::new(k, &groups, &columns)?;
             let shapes: HashMap<_, _> = groups.iter().map(|(shape, &id)| (id, shape)).collect();
             for index in 0..self.clauses.len() {
                 let name = &self.clauses[index].name;
@@ -519,15 +522,15 @@ impl Program {
                     continue;
                 };
                 if plan.decide == Some(index)
-                    && pairable(k, shapes[&plan.group], &groups, &columns, |_, j| {
+                    && producers.extends(k, shapes[&plan.group], |_, j| {
                         plan.literal(plan.fields[j], |_| None)
                     })?
                 {
-                    plan.pairable = true;
+                    plan.extendable = true;
                     plan.caller_fields(k, name, &self.scope)?;
                 }
             }
-            self.compound_calls(k, &mut groups, &columns)?;
+            self.compound_calls(k, &mut groups, &producers)?;
         }
         // A named proof can project to the primitive even when every
         // declaration used a transparent alias. Supply one decide arm
@@ -566,14 +569,14 @@ impl Program {
             .collect();
         self.decisions.retain(|_, plan| {
             let Some(list) = lists.get(&plan.group) else {
-                return plan.pairable;
+                return plan.extendable;
             };
             // Preserve singleton compilation and census when even one
             // operand rules out all named proofs in this bucket.
             if columns[&plan.group].0.iter().zip(&plan.fields).any(
                 |(&x, &i)| matches!((x,plan.literal(i,|_|None)),(Some(a),Some(b)) if !a.same(b)),
             ) {
-                return plan.pairable;
+                return plan.extendable;
             }
             plan.named = list.clone();
             true
@@ -632,10 +635,10 @@ fn compound(
             primitive: true,
             compound: Some(shape.to_vec()),
             decide: None,
-            pairable: false,
+            extendable: false,
             recovered: false,
             extra_only: false,
-            pairs: Vec::new(),
+            introductions: Vec::new(),
             named: Arc::default(),
             template,
             fields,
@@ -665,53 +668,161 @@ pub(super) fn assemble(k: &mut Kernel, shape: &[Part], fields: &[Id]) -> Result<
     Ok(stack[0])
 }
 
-// A positive conjunction can be proved by two components. Only a
-// checked With permits descent. Never split the operand of a Not.
-// Fixed columns are common to every visible producer of that exact
-// shape, so a contradictory literal excludes the whole child bucket.
-fn pairable(
-    k: &mut Kernel,
-    shape: &[Part],
-    groups: &HashMap<Vec<Part>, Id>,
-    columns: &HashMap<Id, Fixed>,
-    literal: impl Fn(&Kernel, usize) -> Option<Word>,
-) -> Result<bool, String> {
-    let mut todo = vec![(shape, 0)];
-    while let Some((parts, offset)) = todo.pop() {
-        let Some((left, right, width)) = children(k, parts)? else {
-            continue;
-        };
-        for (child, start) in [(left, offset), (right, offset + width)] {
-            if let Some(fixed) = groups.get(child).and_then(|id| columns.get(id)) {
-                let mut clash = false;
-                for (i, &slot) in fixed.0.iter().enumerate() {
-                    k.tick()?;
-                    if matches!((slot, literal(k, start + i)), (Some(a), Some(b)) if !a.same(b)) {
-                        clash = true;
-                        break;
-                    }
-                }
-                if !clash {
-                    return Ok(true);
-                }
-            }
-            if matches!(child.first(), Some(Part::With)) {
-                todo.push((child, start));
-            }
-        }
-    }
-    Ok(false)
+// Intern only subexpressions of visible producer shapes. Comparing
+// one node then needs a fixed-size key, even for a long right spine.
+#[derive(Hash, PartialEq, Eq)]
+enum Shape {
+    Compare(Id),
+    Not(Id),
+    With(Id, Id),
 }
 
-type Children<'a> = (&'a [Part], &'a [Part], usize);
+fn identify(
+    k: &mut Kernel,
+    shape: &[Part],
+    mut lookup: impl FnMut(Shape) -> Option<Id>,
+) -> Result<Vec<Option<Id>>, String> {
+    let mut stack = Vec::<Option<Id>>::new();
+    let mut ids = Vec::with_capacity(shape.len());
+    for part in shape.iter().rev() {
+        k.tick()?;
+        let node = match *part {
+            Part::Compare(op) => Some(Shape::Compare(op)),
+            Part::Not => stack.pop().unwrap().map(Shape::Not),
+            Part::With => {
+                let left = stack.pop().unwrap();
+                let right = stack.pop().unwrap();
+                left.zip(right).map(|(a, b)| Shape::With(a, b))
+            }
+        };
+        // An unknown child excludes its parent from the index. Keep
+        // the IDs of the other children for independent introductions.
+        let id = node.and_then(&mut lookup);
+        ids.push(id);
+        stack.push(id);
+    }
+    Ok(ids)
+}
 
-fn children<'a>(k: &mut Kernel, parts: &'a [Part]) -> Result<Option<Children<'a>>, String> {
-    let [Part::With, rest @ ..] = parts else {
-        return Ok(None);
+struct Producers<'a> {
+    whole: &'a HashMap<Id, Fixed>,
+    nodes: HashMap<Shape, Id>,
+    groups: HashMap<Id, Id>,
+}
+
+impl<'a> Producers<'a> {
+    fn new(
+        k: &mut Kernel,
+        groups: &HashMap<Vec<Part>, Id>,
+        whole: &'a HashMap<Id, Fixed>,
+    ) -> Result<Self, String> {
+        let mut nodes = HashMap::new();
+        let mut indexed = HashMap::new();
+        for (shape, &group) in groups {
+            if whole.contains_key(&group) {
+                let ids = identify(k, shape, |node| {
+                    let next = nodes.len();
+                    Some(*nodes.entry(node).or_insert(next))
+                })?;
+                let root = ids
+                    .last()
+                    .copied()
+                    .flatten()
+                    .ok_or("missing producer shape")?;
+                indexed.insert(root, group);
+            }
+        }
+        Ok(Self {
+            whole,
+            nodes,
+            groups: indexed,
+        })
+    }
+
+    // Each negation flips the polarity passed to the two children.
+    // Their operands always keep the source order. Visit each part
+    // twice, plus one charge per actual fixed-column comparison.
+    fn extends(
+        &self,
+        k: &mut Kernel,
+        shape: &[Part],
+        literal: impl Fn(&Kernel, usize) -> Option<Word>,
+    ) -> Result<bool, String> {
+        if !matches!(shape, [Part::With, ..] | [Part::Not, Part::With, ..]) {
+            return Ok(false);
+        }
+        let ids = identify(k, shape, |node| self.nodes.get(&node).copied())?;
+        let mut signs = vec![false];
+        let mut offset = 0;
+        let mut root = true;
+        for (part, id) in shape.iter().zip(ids.into_iter().rev()) {
+            k.tick()?;
+            let negative = signs.pop().unwrap();
+            let start = offset;
+            match part {
+                Part::Not => {
+                    signs.push(!negative);
+                    continue;
+                }
+                Part::With => signs.extend([negative, negative]),
+                Part::Compare(_) => offset += 2,
+            }
+            if root {
+                root = false;
+                continue;
+            }
+            let key = if negative {
+                id.and_then(|i| self.nodes.get(&Shape::Not(i)).copied())
+            } else {
+                id
+            };
+            let Some(group) = key.and_then(|i| self.groups.get(&i)) else {
+                continue;
+            };
+            let mut clash = false;
+            for (i, &slot) in self.whole[group].0.iter().enumerate() {
+                k.tick()?;
+                if matches!((slot, literal(k, start + i)), (Some(a), Some(b)) if !a.same(b)) {
+                    clash = true;
+                    break;
+                }
+            }
+            if !clash {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+struct Children {
+    sum: bool,
+    left: Vec<Part>,
+    right: Vec<Part>,
+}
+
+// Keep comparison fields in their original order. The additive sum
+// not (L & R) expects not L or not R. WHNF already cancelled all
+// double negations inside the source, so toggle just the leading Not.
+fn children(k: &mut Kernel, parts: &[Part]) -> Result<Option<Children>, String> {
+    let (sum, rest) = match parts {
+        [Part::With, rest @ ..] => (false, rest),
+        [Part::Not, Part::With, rest @ ..] => (true, rest),
+        _ => return Ok(None),
+    };
+    let component = |child: &[Part]| {
+        if !sum {
+            return child.to_vec();
+        }
+        if let [Part::Not, body @ ..] = child {
+            return body.to_vec();
+        }
+        std::iter::once(Part::Not)
+            .chain(child.iter().copied())
+            .collect()
     };
     let mut open = 1;
     let mut split = 0;
-    let mut middle = 0;
     for part in rest {
         k.tick()?;
         split += 1;
@@ -719,7 +830,6 @@ fn children<'a>(k: &mut Kernel, parts: &'a [Part]) -> Result<Option<Children<'a>
             Part::With => open += 1,
             Part::Not => (),
             Part::Compare(_) => {
-                middle += 2;
                 open -= 1;
                 if open == 0 {
                     break;
@@ -728,7 +838,15 @@ fn children<'a>(k: &mut Kernel, parts: &'a [Part]) -> Result<Option<Children<'a>
         }
     }
 
-    Ok(Some((&rest[..split], &rest[split..], middle)))
+    // The left prefix was charged while finding the split.
+    for _ in &rest[split..] {
+        k.tick()?;
+    }
+    Ok(Some(Children {
+        sum,
+        left: component(&rest[..split]),
+        right: component(&rest[split..]),
+    }))
 }
 
 struct Component {
@@ -736,11 +854,11 @@ struct Component {
     decision: String,
     extra: Option<String>,
     width: usize,
-    pairs: Vec<usize>,
+    introductions: Vec<usize>,
 }
 
 impl Program {
-    // Process each positive subtree once, children before parents.
+    // Process each required judgment once, children before parents.
     // The fields follow the original prefix order through every call.
     fn introductions(
         &mut self,
@@ -751,7 +869,7 @@ impl Program {
         let mut required: super::HashSet<_> = self
             .decisions
             .values()
-            .filter(|d| d.pairable)
+            .filter(|d| d.extendable)
             .map(|d| d.group)
             .collect();
         if required.is_empty() {
@@ -767,18 +885,14 @@ impl Program {
         let mut i = 0;
         while i < queue.len() {
             let (id, shape) = &queue[i];
-            // Charge both child slices before copying their prefix codes.
-            for _ in shape {
-                k.tick()?;
-            }
-            if let Some((left, right, _)) = children(k, shape)? {
-                let mut insert = |child: &[Part]| {
+            if let Some(split) = children(k, shape)? {
+                let mut insert = |child: Vec<Part>| {
                     let next = groups.len();
-                    let id = *groups.entry(child.to_vec()).or_insert(next);
-                    (id, child.to_vec())
+                    let id = *groups.entry(child.clone()).or_insert(next);
+                    (id, child)
                 };
-                let children = [insert(left), insert(right)];
-                branches.insert(*id, (children[0].0, children[1].0));
+                let children = [insert(split.left), insert(split.right)];
+                branches.insert(*id, (split.sum, children[0].0, children[1].0));
                 queue.extend(children.into_iter().filter(|(id, _)| required.insert(*id)));
             }
             i += 1;
@@ -793,7 +907,7 @@ impl Program {
                 && seen.insert(&c.name)
             {
                 if let Some(plan) = self.decisions.get_mut(&c.name) {
-                    if !plan.pairable && plan.decide.is_some() && required.contains(&plan.group) {
+                    if !plan.extendable && plan.decide.is_some() && required.contains(&plan.group) {
                         plan.caller_fields(k, &c.name, &self.scope)?;
                     }
                 }
@@ -807,33 +921,47 @@ impl Program {
                 .iter()
                 .filter(|p| matches!(p, Part::Compare(_)))
                 .count();
-            let mut pairs = Vec::new();
-            if let Some(&(l, r)) = branches.get(&id) {
+            let mut introductions = Vec::new();
+            if let Some(&(sum, l, r)) = branches.get(&id) {
                 let (left, right) = (&built[&l], &built[&r]);
-                let mut introduce = |a: &str, b: &str| {
+                let mut introduce = |label: &str, a: Option<&str>, b: Option<&str>| {
                     let mut nodes = vec![Term::Free; width];
-                    nodes.push(Term::Call(a.to_owned(), (0..left.width).collect()));
-                    nodes.push(Term::Call(b.to_owned(), (left.width..width).collect()));
-                    pairs.push(self.clauses.len());
+                    let mut body = Vec::new();
+                    for (call, fields) in [(a, 0..left.width), (b, left.width..width)] {
+                        if let Some(call) = call {
+                            body.push(nodes.len());
+                            nodes.push(Term::Call(call.to_owned(), fields.collect()));
+                        }
+                    }
+                    introductions.push(self.clauses.len());
                     self.clauses.push(Clause {
-                        label: "pair".into(),
-                        constructor: Some("$pair".into()),
-                        spine: vec![Argument::Premise(width), Argument::Premise(width + 1)],
+                        label: label.into(),
+                        constructor: Some(format!("${label}")),
+                        spine: body.iter().copied().map(Argument::Premise).collect(),
                         name: name.clone(),
                         head: (0..width).collect(),
                         indices: Vec::new(),
-                        body: vec![width, width + 1],
+                        body,
                         nodes,
                         line: 0,
                     });
                 };
-                // Partition by the first non-decision child. Two
-                // decisions already have a single canonical proof.
+                // Partition pairs by the first non-decision child.
+                // For an injection only the selected side contributes.
+                // All arithmetic-only proofs share the original decide.
                 if let Some(extra) = &left.extra {
-                    introduce(extra, &right.all);
+                    if sum {
+                        introduce("inl", Some(extra), None)
+                    } else {
+                        introduce("pair", Some(extra), Some(&right.all))
+                    }
                 }
                 if let Some(extra) = &right.extra {
-                    introduce(&left.decision, extra);
+                    if sum {
+                        introduce("inr", None, Some(extra))
+                    } else {
+                        introduce("pair", Some(&left.decision), Some(extra))
+                    }
                 }
             }
             let mut install =
@@ -842,7 +970,7 @@ impl Program {
                     plan.decide = Some(self.clauses.len());
                     plan.extra_only = extra_only;
                     if !decide_only {
-                        plan.pairs = pairs.clone();
+                        plan.introductions = introductions.clone();
                         if let Some(list) = named.get(&id) {
                             plan.named = list.clone();
                         }
@@ -854,7 +982,7 @@ impl Program {
             install(&name, false, false)?;
             let mut decision = name.clone();
             let mut extra = None;
-            if named.contains_key(&id) || !pairs.is_empty() {
+            if named.contains_key(&id) || !introductions.is_empty() {
                 decision = format!("{name}d");
                 install(&decision, false, true)?;
                 let label = format!("{name}e");
@@ -868,16 +996,32 @@ impl Program {
                     decision,
                     extra,
                     width,
-                    pairs,
+                    introductions,
                 },
             );
         }
-        for plan in self.decisions.values_mut().filter(|d| d.pairable) {
-            plan.pairs = built[&plan.group].pairs.clone();
-            if plan.pairs.is_empty() {
-                return Err("missing conjunction introduction".into());
+        for plan in self.decisions.values_mut().filter(|d| d.extendable) {
+            plan.introductions = built[&plan.group].introductions.clone();
+            if plan.introductions.is_empty() {
+                return Err("missing additive introduction".into());
             }
         }
         Ok(())
+    }
+}
+
+impl Clause {
+    // Only the selected component of a generated injection has a proof
+    // argument. Its consecutive slots index the original comparison list.
+    pub fn injection(&self) -> Option<(bool, &str, &[Id])> {
+        let left = match self.constructor.as_deref()? {
+            "$inl" => true,
+            "$inr" => false,
+            _ => return None,
+        };
+        let Term::Call(name, fields) = &self.nodes[self.body[0]] else {
+            unreachable!()
+        };
+        Some((left, name, fields))
     }
 }

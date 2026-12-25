@@ -45,6 +45,7 @@ impl<'a> Reader<'a, '_> {
         shape: &[super::decision::Part],
         args: &[Id],
         off: usize,
+        retained: Option<(&[bool], &[Id])>,
     ) -> Result<Option<Id>, String> {
         // Private calls have no LF declaration. Rebuild each
         // operand at the exact sort of its source comparison.
@@ -61,6 +62,19 @@ impl<'a> Reader<'a, '_> {
                 let Some(&arg) = args.get(fields.len()) else {
                     return Ok(None);
                 };
+                // For a nested injection, the unselected side has no
+                // witness fields. Keep that exact part of the caller.
+                if let Some((skip, supplied)) = retained {
+                    // Injection arguments are positions in the whole
+                    // caller, even for a suffix selected by inr.
+                    let Some((&unused, &actual)) = skip.get(arg).zip(supplied.get(arg)) else {
+                        return Ok(None);
+                    };
+                    if unused {
+                        fields.push(actual);
+                        continue;
+                    }
+                }
                 let Some(field) = self.term(k, off + arg, Some(sort), 0)? else {
                     return Ok(None);
                 };
@@ -310,7 +324,7 @@ impl Program {
         pool: &Pool,
         heap: &[Term],
         indices: &[(Id, HeadIndex)],
-        [id, rule, off]: [Id; 3],
+        ([id, rule, off], skipped): ([Id; 3], &[bool]),
         left: &mut usize,
     ) -> Result<Option<bool>, String> {
         use crate::frontend::Argument;
@@ -325,7 +339,7 @@ impl Program {
                 _ => None,
             };
             let goal = if let Some((shape, args)) = shape {
-                let Some(goal) = reader.judgment(k, shape, args, 0)? else {
+                let Some(goal) = reader.judgment(k, shape, args, 0, None)? else {
                     return Ok(None);
                 };
                 goal
@@ -340,24 +354,44 @@ impl Program {
                 return Ok(None);
             }
             let c = &self.clauses[rule];
-            // The pair is an introduction rule, never an LF constant.
-            // Compare its supplied fields at the original checked shape.
-            if c.constructor.as_deref() == Some("$pair") {
-                let Some(shape) = self
-                    .decisions
-                    .get(&c.name)
-                    .and_then(|d| d.compound.as_deref())
+            // Introductions are not LF constants. Compare the original
+            // goal for a pair, or just the selected dual for an injection.
+            let introduction = if let Some((left, name, fields)) = c.injection() {
+                let (a, b) = k.sum_parts(goal)?;
+                Some((if left { a } else { b }, name, fields))
+            } else {
+                (c.constructor.as_deref() == Some("$pair")).then_some((
+                    goal,
+                    c.name.as_str(),
+                    c.head.as_slice(),
+                ))
+            };
+            if let Some((expected, name, fields)) = introduction {
+                let Some(shape) = self.decisions.get(name).and_then(|d| d.compound.as_deref())
                 else {
                     return Ok(None);
                 };
-                let Some(ty) = reader.judgment(k, shape, &c.head, off)? else {
+                let supplied;
+                let retained = if skipped.contains(&true) {
+                    let Some(values) = super::decision::operands(k, goal)? else {
+                        return Ok(None);
+                    };
+                    if values.len() != skipped.len() {
+                        return Ok(None);
+                    }
+                    supplied = values;
+                    Some((skipped, supplied.as_slice()))
+                } else {
+                    None
+                };
+                let Some(ty) = reader.judgment(k, shape, fields, off, retained)? else {
                     return Ok(None);
                 };
                 if k.check_closed(ty, TYPE, false).is_err() {
                     k.check_budget()?;
                     return Ok(None);
                 }
-                return k.equal(goal, ty).map(Some);
+                return k.equal(expected, ty).map(Some);
             }
             let mut ty = self
                 .projections

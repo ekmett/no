@@ -836,9 +836,31 @@ still return checked witnesses, but reports incomplete coverage and
 declines a finite arithmetic export. A type parameter in an index
 of a fixed family, as in `tag a`, leaves unrelated families unchanged.
 
-Search never splits a negated conjunction into such choices.
-LF conversion cancels double negation, so a premise `not (not (lt X 2))`
-has the same proof choices and weights as `lt X 2`.
+A proof of `not (A & B)` can use `inl` with evidence of `not A` or
+`inr` with evidence of `not B`. These introduction rules also apply to
+`A + B`, which abbreviates `not (not A & not B)`. LF conversion cancels
+double negation, so `not (not (lt X 2))` has the proof choices and
+weights of `lt X 2`. For example,
+
+```
+p : nat -> type = x => lt x 5 & not (lt 0 x & ne x 0).
+left : not (lt 0 3).
+right : not (ne 3 0).
+%query all p _.
+```
+
+The decision proves `p 0` once. Both `<decide, inl left>` and
+`<decide, inr right>` prove `p 3`. Search tries the left injection
+before the right, with weight labels `inl` and `inr`. Within each
+side, named proofs keep their own order and weights. As with pairs,
+additional introductions require a named proof somewhere below them.
+The arithmetic-only case keeps one decision for the whole judgment.
+
+An injection requires evidence only for its chosen side. A blocked
+decision on the whole judgment can still leave the census incomplete.
+Search cannot project a component from a negated conjunction. This
+arithmetic proof grammar does not attempt general proof search by cut.
+
 Generated bounds and untyped rule guards still check arithmetic.
 Bounded arithmetic export declines a predicate when a visible proof
 could change its answers, including through a component of a pair.

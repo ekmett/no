@@ -596,6 +596,12 @@ assert "type mismatch" in run(closed.replace("type = a.", "type = x => lt x 3.")
 assert run(decisions) == ["call 0", "call 1", "call 5", "guard 0", "guard 1", "guard 5"]
 assert run(decisions.replace("type = a.", "type = x => lt x 3.")) == [
     "call 0","call 1","call 2","guard 0","guard 1","guard 2"]
+# An unrelated proof and an incompatible literal both leave the
+# long product arithmetic. Admission must not rescan every suffix.
+tree = "lt x 2 & (" * 191 + "lt x 2" + ")" * 191
+for unrelated in ("ne 0 1", "lt 0 9"):
+    window = f"other : {unrelated}. window : nat -> type = x => {tree}. %query window 1."
+    assert "window %0" in run(window, "--anf", "--steps", "16000")
 print("Permutation plans: both directions, replay, fallback, all 24 solutions, guard mutations passed")
 # The LF law identifies satisfying tuples. Enumeration order is operational.
 choices = source("choices")

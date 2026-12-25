@@ -177,8 +177,10 @@ impl Graph<'_, '_> {
                 None
             };
         };
-        // Additive pairs use the checked surface reader.
-        if instance.name == "$pair" || self.prog.projection(&instance.name).is_some() {
+        // Additive introductions use the checked surface reader.
+        if matches!(instance.name.as_str(), "$pair" | "$inl" | "$inr")
+            || self.prog.projection(&instance.name).is_some()
+        {
             return None;
         }
         let mut f = self.constant(&instance.name)?;

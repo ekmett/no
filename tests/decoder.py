@@ -683,6 +683,26 @@ ask : nat -> type. valid : ask 7.
         assert sorted(run(src)) == expected
         selected, counts, _ = classes(src)
         assert sorted(selected) == expected and all(n == 1 for n, _ in counts.values())
+    # The whole arithmetic decision has one path. Injection weights
+    # choose the side, then the declaration weight chooses its proof.
+    offers = ("p : nat -> type = x => lt x 4 & not (lt 0 x & ne x 0). "
+              "first : not (lt 0 2). next : not (lt 0 1). last : not (ne 3 0). "
+              "%query all p _.")
+    assert run(offers) == ["p 0", "p 2", "p 1", "p 3"]
+    opts = ("--weight", "inl=3", "--weight", "first=3")
+    assert run(offers, "--draw", *opts) == run(offers, "--draw", "--cold", *opts)
+    for cold in ((), ("--cold",)):
+        selected, counts, rejected = classes(offers, *opts, *cold)
+        assert sorted(selected) == ["p 0", "p 1", "p 2", "p 3"]
+        assert counts == {"p 0":(1,Fraction(1,8)), "p 1":(1,Fraction(3,32)),
+                          "p 2":(1,Fraction(9,32)), "p 3":(1,Fraction(1,8))}
+        assert rejected == (3,Fraction(3,8))
+    # Two arithmetic refutations do not multiply the decision. The
+    # two named arms and an explicit whole proof stay distinct.
+    repeated = ("p : nat -> type = x => not (lt 0 x & ne x 0). "
+                "left : not (lt 0 0). right : not (ne 0 0). full : p 0. "
+                "%query all p 0.")
+    assert classes(repeated)[1] == {"p 0":(4,1)}
     # A first-order census cannot silently skip a higher-order premise
     # or an unsupported index. Other head arguments still constrain it.
     signed="z : type = int. f : (nat -o nat) -> nat. p : z -> nat -> type. ok : p -1 0. "

@@ -1250,6 +1250,22 @@ impl State {
             return Step::Exhausted;
         };
         *left = rest;
+        if a.fields.len() != b.fields.len() {
+            return Step::Wait;
+        }
+        let mut range = 0..a.fields.len();
+        if let Some((_, _, fields)) = c.injection() {
+            let Some(&start) = fields.first() else {
+                return Step::Wait;
+            };
+            let Some(end) = start
+                .checked_add(fields.len())
+                .filter(|&end| end <= range.end)
+            else {
+                return Step::Wait;
+            };
+            range = start..end;
+        }
         let mut input = args.clone();
         let mut head: Vec<_> = c.head.iter().map(|i| off + i).collect();
         if !self.resolve_operands(&mut input, left) || !self.resolve_operands(&mut head, left) {
@@ -1260,8 +1276,8 @@ impl State {
         });
         let r = b.instantiate(&head, &mut self.heap, |i| self.goals.push(Goal::Operand(i)));
         let mut pending = false;
-        for (&x, &y) in a.fields.iter().zip(&b.fields).rev() {
-            let (x, y) = (l + x, r + y);
+        for j in range.rev() {
+            let (x, y) = (l + a.fields[j], r + b.fields[j]);
             if matches!(self.heap[self.get(x)], Term::Pending)
                 || matches!(self.heap[self.get(y)], Term::Pending)
             {
@@ -1605,9 +1621,61 @@ impl State {
         out.push(')');
         Ok(out)
     }
-    // Materialize only at a finished answer. Delayed goals can run in
-    // a different order from their proof positions. Preserve the first
-    // recorded constructor for each goal, just as a forward scan does.
+
+    // A private pair can contain a later injection. Only a selected
+    // introduction may release its unused fields. An unselected child
+    // or a named proof keeps the entire corresponding judgment.
+    fn skipped_fields(&self, root: Id, width: usize, left: &mut usize) -> Option<Vec<bool>> {
+        // Indexing visits each proof once and stores at most one
+        // reference per proof. Released field ranges are disjoint.
+        *left = left.checked_sub(width.checked_add(self.proofs.len())?)?;
+        let index = self.proof_index();
+        let mut skipped = vec![false; width];
+        let mut todo = vec![(root, 0, width)];
+        while let Some((id, start, end)) = todo.pop() {
+            *left = left.checked_sub(1)?;
+            let Some(instance) = index.get(id) else {
+                continue;
+            };
+            let [Argument::Premise(first), ..] = instance.args[..] else {
+                continue;
+            };
+            let Some(Term::Call(_, fields)) = self.heap.get(first) else {
+                continue;
+            };
+            // A genuine child is a strict, nonempty subrange. Thus
+            // both start + len and end - len are within start..end.
+            // Any unrecognized frame keeps all its obligations.
+            if fields.is_empty() || fields.len() >= end - start {
+                continue;
+            }
+            match (instance.name.as_str(), instance.args.as_slice()) {
+                ("$pair", [_, Argument::Premise(second)]) => {
+                    let mid = start + fields.len();
+                    if matches!(self.heap.get(*second), Some(Term::Call(_, rest)) if rest.len()==end-mid)
+                    {
+                        todo.extend([(first, start, mid), (*second, mid, end)]);
+                    }
+                }
+                ("$inl", [_]) => {
+                    let mid = start + fields.len();
+                    skipped[mid..end].fill(true);
+                    todo.push((first, start, mid));
+                }
+                ("$inr", [_]) => {
+                    let mid = end - fields.len();
+                    skipped[start..mid].fill(true);
+                    todo.push((first, mid, end));
+                }
+                _ => (),
+            }
+        }
+        Some(skipped)
+    }
+
+    // Delayed goals can run in a different order from their proof
+    // positions. Preserve the first recorded constructor for each goal,
+    // just as a forward scan does.
     fn proof_index(&self) -> ProofIndex<'_> {
         if self.proofs.len() <= 1 {
             return ProofIndex::Single(self.proofs.first());
@@ -1645,6 +1713,13 @@ impl State {
                     "proof requires a typed LF constructor for every premise",
                 ));
         };
+        if matches!(instance.name.as_str(), "$inl" | "$inr") {
+            let [Argument::Premise(child)] = instance.args[..] else {
+                return Err(ReadbackError::Invalid("incomplete injection proof"));
+            };
+            let term = self.evidence(index, child, p, depth + 1, prog)?;
+            return Ok(format!("({} {term})", &instance.name[1..]));
+        }
         if instance.name == "$pair" {
             let [Argument::Premise(l), Argument::Premise(r)] = instance.args[..] else {
                 return Err(ReadbackError::Invalid("incomplete pair proof"));
@@ -3037,12 +3112,25 @@ fn drive(
                     if matches!(output, Output::Assignment(_)) {
                         Step::Wait
                     } else {
+                        let c = &prog.clauses[key[1]];
+                        let skipped = if matches!(
+                            c.constructor.as_deref(),
+                            Some("$pair" | "$inl" | "$inr")
+                        ) {
+                            let Some(slots) = s.skipped_fields(key[0], c.head.len(), budget) else {
+                                *budget = 0;
+                                continue;
+                            };
+                            slots
+                        } else {
+                            Vec::new()
+                        };
                         match prog.compare_conclusion(
                             output.kernel(),
                             p,
                             &s.heap,
                             &s.indices,
-                            key,
+                            (key, &skipped),
                             budget,
                         ) {
                             Ok(Some(true)) => Step::Done,
