@@ -1808,6 +1808,14 @@ same result and the same ordered cache misses with wire IDs remapped.
 The fused reverse pass agrees on the final bias and cleared slots,
 including rejection when the number of weights is wrong.
 
+[SparseRelabel.lean](SparseRelabel.lean) takes the same two accepted
+endpoints in one field. The old-value prefix stops at the same event
+and writes the same physical slots in the same order. Although the
+packed product order can change, the corrections use gate indices.
+The renamed reverse sweep consumes the entire original correction
+stack and returns the fresh weighted result. A new edit can invalidate
+that stack even if the slot assignment stays unchanged.
+
 For a single compact verification, [ExactSweep.monitor_eq](ExactSweep.lean)
 allows a gate observer to read operands and the newly written result
 before scratch reuse. The gate fold agrees with reading the entire final
@@ -2083,6 +2091,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SlotPeak.lower, check_of_fits, minimum and run](SlotPeak.lean) | The overlap certificate bounds storage for any assignment respecting these lifetimes. A matching checked coloring uses the smallest physical adjoint array and preserves the opening. | [Field allocator tests](../proof/src/tape/slot_tests.rs) |
 | [No.Boundary.product_permutation and changed_count](ChangeCount.lean) | Compact product outputs and fresh product events agree up to permutation and count the same integer changes. | [Product suffix](../proof/src/tape/changes.rs) |
 | [No.CurrentSweep.frame, captured and columns](CurrentSweep.lean) | Filling compact inputs at first use and computing affine results in physical slots gives the accepted live reads and the selected column in either layout. | [Current tape](../proof/src/tape.rs) and [live comparison](SlotCases.lean) |
+| [No.Relabel.sparse](SparseRelabel.lean) | For a checked renaming of the same edit in a common field, the original correction stack suffices for the renamed reverse sweep. | [Pythagorean edit](../proof/bench/destinations.py) and [stale correction control](../proof/bench/destinations.rs) |
 | [No.SparseSweep.prefix_replay, cursor and checked](SparseSweep.lean) | Checked compact inputs yield the exact old affine prefix and a single log whose reverse consumption clears all adjoints and gives the weighted current column in either layout. | [Scratch and product comparison](../proof/src/tape/slot_tests.rs) |
 | [No.ResidualSweep.streamed_opening](ResidualSweep.lean) | The reverse sweep propagates through omitted definitions without consuming row weights and evaluates the residual column interpolant. | [Live weights](../proof/src/tape.rs) |
 | [No.AffineView.Window.ranked_iff](AffineProduct.lean) and [No.AffineView.Gaps.restore_iff](Gap.lean) | Signed product bounds select the exact ordered intervals of a shared representative. Removing open gaps preserves the original witness coordinates. | [Scalar answer enumeration](#enumerating-bounded-scalar-answers) |

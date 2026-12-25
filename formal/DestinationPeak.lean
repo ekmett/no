@@ -57,17 +57,6 @@ theorem fits {p c} (safe : validate p c = true) (k : Nat) :
   have held := ExactPeak.fits safe n i (sub i hi)
   exact ⟨held.1,fun j hj => held.2 j (sub j hj)⟩
 
-private theorem stays {p q r s} (ok : valid p q r s = true) {i}
-    (mem : i ∈ hidden p) : index s (index r i) = i ∧ index r i ∈ hidden q := by
-  rw [valid_iff] at ok
-  have inDomain := (List.getElem?_eq_some_iff.mp (Boundary.private_slot .opening p i mem)).choose
-  obtain ⟨bound,back,_⟩ := ok.2 i inDomain
-  refine ⟨back,?_⟩
-  apply Classical.byContradiction
-  intro miss
-  obtain ⟨off,eq⟩ := (ok.2 _ bound).2.2 miss
-  exact off ((eq.symm.trans back).symm ▸ mem)
-
 private theorem renamed {f : Nat → Nat} {gs : List Gate} {i : Nat}
     (mem : i ∈ gs.flatMap Gate.reads) :
     f i ∈ (gs.map (gate f)).flatMap Gate.reads := by

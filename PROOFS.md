@@ -546,9 +546,9 @@ values used by this proof from the second compact buffer. It projects
 each boundary input at its first ring use and computes an affine result
 after loading both operands. The same forward traversal exposes the
 current row to the sparse update and to column extraction. The current
-pass continues after the previous-value prefix ends. The proof
-assumes the field encoding and checked slot assignments. It leaves limb
-representation, the choice of colors and actual memory use to Rust.
+pass continues after the previous-value prefix ends. The proof assumes
+the field encoding and checked slot assignments. [FieldAllocation.lean](formal/FieldAllocation.lean)
+provides the latter for a decoded plan.
 
 ```sh
 cargo test --release --locked --manifest-path proof/Cargo.toml --test nonlinear
@@ -1415,6 +1415,15 @@ assignments the fused reverse passes also agree on all five weighted
 columns, cleared scratch and rejection of the wrong weight count.
 The Rust comparison sends both layouts' actual projection logs to Lean.
 
+For the same edit in one field, [SparseRelabel.lean](formal/SparseRelabel.lean)
+also proves that the renamed tape can use the original correction
+stack. The driver changes the [Pythagorean answer](examples/pythagoras.no)
+from `(7, 24, 25)` to `(15, 20, 25)`, reverses the generated IDs and
+checks the transferred corrections against a fresh sweep. It rejects
+`(7, 20, 25)` and a partially applied record edit. A separate test
+checks a third valid assignment that violates an old correction. The
+prover continues to compute fresh corrections for each edit.
+
 For **fixed gate order**, assigning increasing destination IDs in
 definition order minimizes peak integer scratch over all permutations of
 those IDs and all checked slot assignments.
@@ -1435,7 +1444,7 @@ expanded byte order and commitment can change.
 ```sh
 cargo build --release --locked --bin no-check
 cargo build --release --locked --manifest-path proof/Cargo.toml --bin no-replay
-(cd formal && lake build DestinationOrder SweepRelabel no-lean)
+(cd formal && lake build DestinationOrder SparseRelabel no-lean)
 NO_JOBS=1 python3 proof/bench/destinations.py
 cargo test --release --locked --manifest-path proof/Cargo.toml --features bench --lib \
   tape::slot_tests::destinations::moved_products -- --exact

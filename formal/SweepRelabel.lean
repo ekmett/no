@@ -120,12 +120,6 @@ theorem reverse {p q r s c d left right xs ys us vs}
     direct_rows,direct_rows,rows,count,peaks]
 
 
-private theorem scope {p data xs} (a : accepted p data xs) :
-    ∀ g ∈ p.gates, ∀ i ∈ g.reads, i < p.slots.length := by
-  obtain ⟨_,_,ready,_⟩ := a
-  obtain ⟨bound,_,scope⟩ := prepare_iff.mp ready
-  rwa [bound.width] at scope
-
 private theorem mapped_reads (f : Nat → Nat) (gs : List Gate) :
     (((gs.map (gate f)).filter (fun g => (Wiring.layout g).isSome)).flatMap Gate.reads) =
       (((gs.filter (fun g => (Wiring.layout g).isSome)).flatMap Gate.reads).map f) := by

@@ -16,7 +16,7 @@ replay = root / "proof/target/release/no-replay"
 def run(*args, reject=False):
     result = subprocess.run(args, cwd=root, capture_output=True, text=True, check=not reject)
     if reject and (result.returncode != 1 or result.stdout):
-        raise RuntimeError(f"accepted a reordered plan as its original source: {result}")
+        raise RuntimeError(f"unexpected success or failure mode: {result}")
     return result.stdout
 
 
@@ -67,7 +67,32 @@ def process_peak(p, plan):
     return statistics.median(samples)
 
 
+def edited(directory):
+    source = root / "examples/pythagoras.no"
+    plan = directory / "edit.air"
+    plan.write_text(run(lean, "--signed-plan", "16", source))
+    answer = directory / "edit.answer"
+    full = directory / "edit.full"
+    endpoints = []
+    for name, values in [("old", "7 24 25"), ("new", "15 20 25")]:
+        answer.write_text(f"$values {values}\n")
+        full.write_text(run(lean, "--signed-values", "16", source, answer))
+        compact = run(replay, "--boundary", plan, full)
+        (directory / f"edit.{name}").write_text(compact)
+        endpoints.append(compact.split())
+
+    # Neither a mixed tuple nor a partially applied record edit can
+    # supply the current checked endpoint used by the correction stack.
+    answer.write_text("$values 7 20 25\n")
+    run(lean, "--signed-values", "16", source, answer, reject=True)
+    old, new = endpoints
+    changed = next(i for i, value in enumerate(new) if old[i] != value)
+    old[changed] = new[changed]
+    (directory / "edit.mixed").write_text(" ".join(old) + "\n")
+
+
 def experiment(directory):
+    edited(directory)
     cases = list(examples())
     (directory / "names.txt").write_text("".join(name + "\n" for name, *_ in cases))
     for name, bits, source, answer in cases:

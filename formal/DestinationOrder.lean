@@ -69,25 +69,6 @@ private theorem undo {xs ys n} (perm : ys.Perm xs) (different : xs.Nodup)
     exact List.map_eq_map_iff.mp eq i active
   rw [outside active,outside (fun h => active (perm.subset h))]
 
-private def op (f : Nat → Nat) (d : Def) : Def := ⟨d.op,f d.x,f d.y,f d.z⟩
-
-private theorem select_eq {f : Nat → Nat} {slots : Array (Option Nat)} {seen next}
-    (distinct : ∀ i j, f i = f j → i = j)
-    (literal : ∀ i, slots[f i]? = slots[i]?)
-    (prior : ∀ i, f i ∈ next ↔ i ∈ seen) (m g) :
-    select m slots next (gate f g) = (select m slots seen g).map (op f) := by
-  have program : candidate m slots (gate f g) = (candidate m slots g).map (op f) := by
-    cases g <;> simp [gate,candidate,fixed,literal,op]
-    split <;> simp [op]
-  have eq (a b) : f a = f b ↔ a = b := ⟨distinct a b,congrArg f⟩
-  unfold select
-  rw [program]
-  cases candidate m slots g with
-  | none => rfl
-  | some d =>
-    simp [op,guard,literal,prior,eq]
-    split <;> rfl
-
 private theorem schedules {f : Nat → Nat} {slots : Array (Option Nat)}
     (distinct : ∀ i j, f i = f j → i = j)
     (literal : ∀ i, slots[f i]? = slots[i]?) (gs : List Gate)

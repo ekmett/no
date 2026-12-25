@@ -9,9 +9,17 @@ const NONCE: [u8; 32] = [39; 32];
 const REPS: usize = 9;
 
 fn reorder(p: &Plan, original: &str) -> (String, Vec<usize>, Vec<usize>) {
+    renumber(p, original, |ids| ids.sort_unstable())
+}
+
+fn renumber(
+    p: &Plan,
+    original: &str,
+    arrange: impl FnOnce(&mut [usize]),
+) -> (String, Vec<usize>, Vec<usize>) {
     let source: Vec<_> = p.definitions().map(|d| d.output).collect();
     let mut target = source.clone();
-    target.sort_unstable();
+    arrange(&mut target);
     let mut forward: Vec<_> = (0..p.wires.len()).collect();
     let mut inverse = forward.clone();
     for (from, to) in source.into_iter().zip(target) {
@@ -125,6 +133,9 @@ fn moved_products() -> Result<(), String> {
             };
             let (_, old) = decode("$boundary 2 3 42")?;
             let (tape, new) = decode("$boundary 4 2 42")?;
+            let next = Tape::compile(plan)?
+                .decode_boundary("$boundary 5 3 42")?
+                .materialize();
             let misses = observations(&tape, layout, &f, "$boundary 4 2 42", &new)?;
             let count = tape.committed(layout).count();
             let weights = |n| (1..=n).map(|i| f.project(&[i as u64]));
@@ -134,6 +145,16 @@ fn moved_products() -> Result<(), String> {
                     .rows(&tape, layout, &f, &new)?
                     .eq(tape.rows(layout, &f, &new)?));
                 assert_eq!(changes.count(), 2);
+                // A different accepted edit need not satisfy the old
+                // correction. Check the algebra before using any weights.
+                assert!(changes.notes().iter().any(|line| {
+                    let super::Gate::Mul([x, y, z]) = plan.gates[line.index] else {
+                        unreachable!()
+                    };
+                    let v = |id: usize| f.project(&next[id]);
+                    let [a, b] = line.scales;
+                    f.add(line.offset, f.add(f.mul(a, v(x)), f.mul(b, v(y)))) != v(z)
+                }));
                 changes.open(&tape, layout, &f, &new, weights(n))
             };
             assert!(fused(count - 1).is_err());
@@ -277,7 +298,60 @@ fn measure(dir: &Path, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+// The public Pythagorean query has two distinct accepted assignments.
+// Reverse the generated IDs to move both product cuts and their operands.
+fn edited(dir: &Path) -> Result<(), String> {
+    let read = |name| fs::read_to_string(dir.join(name)).unwrap();
+    let source = read("edit.air");
+    let p = Plan::parse(&source)?;
+    let (text, _, _) = renumber(&p, &source, |ids| ids.reverse());
+    let q = Plan::parse(&text)?;
+    let old = read("edit.old");
+    let new = read("edit.new");
+    let bad = read("edit.mixed");
+    let f = Field::select(&[19; 32])?;
+    for plan in [&p, &q] {
+        assert!(plan.record(&bad).is_err());
+    }
+    for layout in [Layout::Expanded, Layout::Residual] {
+        let changes = |plan| -> Result<_, String> {
+            let decode = |data| {
+                Tape::compile(plan)?
+                    .decode_boundary(data)
+                    .map(|b| b.into_tape(None))
+            };
+            let (_, previous) = decode(&old)?;
+            let (tape, current) = decode(&new)?;
+            let mut delta = super::Changes::new(previous);
+            delta.trace = Some(Default::default());
+            assert!(delta
+                .rows(&tape, layout, &f, &current)?
+                .eq(tape.rows(layout, &f, &current)?));
+            Ok((tape, current, delta))
+        };
+        let (_, _, before) = changes(&p)?;
+        let (renamed, current, after) = changes(&q)?;
+        assert!(!before.notes().is_empty());
+        assert_eq!(before.notes(), after.notes());
+        assert_eq!(before.trace, after.trace);
+        let weights = || (1..=renamed.committed(layout).count()).map(|i| f.project(&[i as u64]));
+        let fresh = renamed.open(layout, &f, &current, weights())?;
+        assert_eq!(
+            before.open(&renamed, layout, &f, &current, weights())?,
+            fresh
+        );
+        assert_eq!(
+            after.open(&renamed, layout, &f, &current, weights())?,
+            fresh
+        );
+    }
+    fs::write(dir.join("edit.candidate"), text).unwrap();
+    fs::write(dir.join("edit.field"), f.decimal_modulus()).unwrap();
+    Ok(())
+}
+
 pub(super) fn run(dir: &Path) -> Result<(), String> {
+    edited(dir)?;
     let names = fs::read_to_string(dir.join("names.txt")).unwrap();
     for n in names.lines() {
         assert!(n

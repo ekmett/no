@@ -162,6 +162,7 @@ roots = [
   "FreeList",
   "FieldAllocation",
   "SweepRelabel",
+  "SparseRelabel",
   "ExactSweep",
   "PlanSchedule",
   "RecordLimbs",

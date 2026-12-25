@@ -5,6 +5,7 @@ import ExactSweep
    compact words unchanged. Arithmetic rows are compared in one field. -/
 namespace No.Relabel
 open Record Boundary
+open AffineTape (Def)
 
 def index (a : Array Nat) (i : Nat) := a[i]?.getD i
 
@@ -46,6 +47,42 @@ def accepted (p : Plan) (data xs : List Nat) :=
   ∃ full, reconstruct p data = some full ∧ prepare p full = some xs ∧ check p full = true
 
 theorem reads (f g) : (gate f g).reads = g.reads.map f := by cases g <;> rfl
+
+theorem scope {p data xs} (a : accepted p data xs) :
+    ∀ g ∈ p.gates, ∀ i ∈ g.reads, i < p.slots.length := by
+  obtain ⟨_,_,ready,_⟩ := a
+  obtain ⟨bound,_,scope⟩ := prepare_iff.mp ready
+  rwa [bound.width] at scope
+
+theorem stays {p q r s} (ok : valid p q r s = true) {i}
+    (mem : i ∈ hidden p) : index s (index r i) = i ∧ index r i ∈ hidden q := by
+  rw [valid_iff] at ok
+  have inDomain := (List.getElem?_eq_some_iff.mp (Boundary.private_slot .opening p i mem)).choose
+  obtain ⟨bound,back,_⟩ := ok.2 i inDomain
+  refine ⟨back,?_⟩
+  apply Classical.byContradiction
+  intro miss
+  obtain ⟨off,eq⟩ := (ok.2 _ bound).2.2 miss
+  exact off ((eq.symm.trans back).symm ▸ mem)
+
+def op (f : Nat → Nat) (d : Def) : Def := ⟨d.op,f d.x,f d.y,f d.z⟩
+
+theorem select_eq {f : Nat → Nat} {slots : Array (Option Nat)} {seen next}
+    (distinct : ∀ i j, f i = f j → i = j)
+    (literal : ∀ i, slots[f i]? = slots[i]?)
+    (prior : ∀ i, f i ∈ next ↔ i ∈ seen) (m g) :
+    select m slots next (gate f g) = (select m slots seen g).map (op f) := by
+  have program : candidate m slots (gate f g) = (candidate m slots g).map (op f) := by
+    cases g <;> simp [gate,candidate,fixed,literal,op]
+    split <;> simp [op]
+  have eq (a b) : f a = f b ↔ a = b := ⟨distinct a b,congrArg f⟩
+  unfold select
+  rw [program]
+  cases candidate m slots g with
+  | none => rfl
+  | some d =>
+    simp [op,guard,literal,prior,eq]
+    split <;> rfl
 
 private theorem truth {f : Nat → Nat} {x y : Values} (h : ∀ i, y (f i) = x i) (g) :
     (gate f g).holds y ↔ g.holds x := by

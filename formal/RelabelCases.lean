@@ -1,6 +1,6 @@
 import DestinationOrder
 import DestinationPeak
-import SweepRelabel
+import SparseRelabel
 
 /- Cross-check the experimental Rust producer against the total order
    construction. The ordinary signed linker still sees its own plan. -/
@@ -50,8 +50,35 @@ private def verify (d : SignedText.Problem) (plan rewritten maps payload : Strin
   guard (SignedText.build d answer = some full)
   return full
 
+private def buffer (p : Plan) (text : String) := do
+  let tokens ← Boundary.compactFields text
+  let data ← tokens.mapM TextRecord.number
+  let xs ← ExactSweep.replayExact p (ExactAllocation.allocate p) data
+  return Boundary.tapeInputs p data xs
+
+private def edited (plan candidate old new mixed modulus : String) : Bool := Id.run do
+  let some p := TextRecord.decodePlan plan | return false
+  let some q := TextRecord.decodePlan candidate | return false
+  let t := DestinationOrder.permute p (Relabel.hidden p).reverse
+  if q != t.plan || !Relabel.valid p q t.forward t.inverse then return false
+  let some (.succ n) := modulus.trim.toNat? | return false
+  let check := fun r => do
+    let prev ← buffer r old
+    let now ← buffer r new
+    SparseSweep.replay r (FieldAllocation.allocate r) (Fin.ofNat (n+1)) prev now .x
+  let some a := check p | return false
+  let some b := check q | return false
+  if (buffer p mixed).isSome || (buffer q mixed).isSome then return false
+  let note := fun z : SparseSweep.Note (Fin (n+1)) => (z.1,z.2.x,z.2.y,z.2.bias)
+  return !a.notes.isEmpty && a.spent == b.spent && a.writes == b.writes &&
+    a.notes.map note == b.notes.map note
+
 def main (args : List String) : IO Unit := do
   let [dir] := args | throw (IO.userError "missing experiment directory")
+  let part := fun name : String => IO.FS.readFile s!"{dir}/edit.{name}"
+  unless edited (← part "air") (← part "candidate") (← part "old") (← part "new")
+      (← part "mixed") (← part "field") do
+    throw (IO.userError "invalid sparse edit or renamed corrections")
   let names := (← IO.FS.readFile s!"{dir}/names.txt").trim.splitOn "\n"
   for name in names do
     let read := fun ext => IO.FS.readFile s!"{dir}/{name}.{ext}"
