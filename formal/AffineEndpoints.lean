@@ -10,7 +10,7 @@ open RankedRuns (Span)
 def linear (q : Query) (fs : Row) :=
   q.atoms.all fun t => (residual fs t).any (fun p => p.y == 0)
 
-private theorem between {f : Poly} (affine : f.y = 0) {lo hi x : Int} (a : lo ≤ x) (b : x ≤ hi) :
+theorem between {f : Poly} (affine : f.y = 0) {lo hi x : Int} (a : lo ≤ x) (b : x ≤ hi) :
     min (eval f lo) (eval f hi) ≤ eval f x ∧ eval f x ≤ max (eval f lo) (eval f hi) := by
   simp only [eval,QuadraticBounds.term,affine,Int.zero_mul,Int.zero_add]
   rcases Int.le_total 0 f.x with rising | falling

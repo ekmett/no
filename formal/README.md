@@ -2504,6 +2504,28 @@ and limit, a feasible prefix leaving `r` answers then has either
 `r!` completing slot sequences or zero. These laws take the slot
 choices as input and leave the random bit source separate.
 
+[ComputedLine.lean](ComputedLine.lean) uses the original family arity
+as the display boundary. Given successful parsing and affine compilation,
+the inverse recovers exactly the rows that realize the source application.
+A displayed answer then fixes its hidden operands in their original
+order. For two associated openings of the same problem, equality of the
+rendered answers is equivalent to equality of the compact fields.
+
+Each decimal digit in `%inputs` costs one tick. With `X + Y = 201`,
+the hidden pairs `(99,102)` and `(100,101)` have the same signs but
+cost five and six ticks respectively. [RunProfiles.lean](RunProfiles.lean)
+bisects legal ranks. For affine views, matching signs and input widths
+at the endpoints guarantee the same profile throughout the range.
+The search records the first rank after each change, even across
+excluded roots.
+
+`preserves` covers input widths, lexical sorts and literal traces,
+including extra affine views supplied for setup and proof fields.
+`first_rank` and `published` assume the reader agrees on each legal row
+with that trace and the input digit charge. Proving that the executable
+reader uses exactly those sites and accounts for every private view
+remains open. The full traversal checks each recovered witness.
+
 [SwapRemove.lean](SwapRemove.lean) compares the [ordinary census
 iterator](../src/decoder/answers.rs) with the sparse rank deck.
 `rank_step` identifies the removed rank and the entire remaining array.
@@ -3167,6 +3189,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.RunEnvelope.earliest, representative and replay](RunEnvelope.lean) | Legal-rank search covers every reachable sign pattern for a fixed affine row across gaps. | [Opposing signs](../tests/bench/answer_trace.rs) |
 | [No.AffineLine.compiled, canonical, census and first_rank](AffineLine.lean) | A single affine class uses the first varying visible slope to restore sorted ranks while retaining hidden arguments for replay. | [One affine class](#one-affine-class-in-source-order) |
 | [No.AffineLine.index_iff, recover_iff and publication_count](AffineInverse.lean) | An original affine key determines one private assignment. A failed replay withholds the whole ordered result. | [Checked publication](#one-affine-class-in-source-order) |
+| [No.RunProfiles.transition and test_iff](RunProfiles.lean) | When each profile occupies a single interval, bisection finds every adjacent change across all legal runs. | [Computed input ticks](ComputedLine.lean) |
+| [No.ComputedLine.compact, first_rank and published](ComputedLine.lean) | A checked visible pivot fixes hidden inputs. Signed digit profiles suffice under the stated reader correspondence. | [Computed affine line](#one-affine-class-in-source-order) |
 | [No.SwapRemove.rank_step, census and sorted_table](SwapRemove.lean) | Dense removal and sparse replacement give the same selected rank and remaining slot order. | [Census traversal](../src/decoder/answers.rs) |
 | [No.LimbOrder.fixed and canonical](LimbOrder.lean) and [No.AnswerKey.injective, numeric and sorted_table](AnswerKey.lean) | Packed keys retain the sorts and values of every argument. At fixed sorts the table has the numeric tuple order. | [Key comparison](../src/decoder/answers.rs) |
 | [No.AnswerKey.division, decimal_eq and write_eq](AnswerDecimal.lean) | Decimal division preserves each limb and remainder bound. Rendering uses the recovered values and original implicit positions. | [Answer rendering](../src/decoder/answers.rs) |
