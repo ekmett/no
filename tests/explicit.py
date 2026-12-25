@@ -289,6 +289,22 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(assignment.replace("%use constraints.", library))
     verify(source, graph)
 
+    # Check both views of a capacity proof with a repeated date and a
+    # large date outside the interval of the remaining choice.
+    booking = f"""%use constraints.
+        date : nat -> type.
+        book : inDomain 0 1 [D] -o atMost 2 [0,D,0,{2**160}] -o date D.
+        %query date _."""
+    source.write_text(booking)
+    assert run(no, source).strip() == "date 1"
+    compile_proof(source, run(no, "--proof", source))
+    graph = run(no, "--proof-graph", source)
+    verify(source, graph)
+    source.write_text(booking.replace("%use constraints.", library))
+    verify(source, graph)
+    source.write_text(booking.replace("atMost 2", "atMost 1"))
+    verify(source, graph, reject=True)
+
     # Three overlapping triples have more than one valid assignment.
     # Single-answer search and both evidence views must agree, even
     # though replay unfolds every premise of the checked permutation.

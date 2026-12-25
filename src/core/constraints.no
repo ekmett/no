@@ -23,3 +23,14 @@ cardinalityOf : countFrom 0 Xs N -o cardinality Xs N.
 
 permutation : nat -> list nat -> type.
 permute : cardinality Xs N -o inDomain 1 N Xs -o allDifferent Xs -o permutation N Xs.
+
+# Check later copies of X, starting with I occurrences already seen.
+# Each hit consumes one place. A miss must be a different value.
+limitCopies : nat -> nat -> nat -> list nat -> type.
+copiesNil : limitCopies K X I [].
+copiesHit : lt I K -o limitCopies K X (add I 1) Xs -o limitCopies K X I [X|Xs].
+copiesMiss : ne X Y -o limitCopies K X I Xs -o limitCopies K X I [Y|Xs].
+
+atMost : nat -> list nat -> type.
+atMostNil : atMost K [].
+atMostCons : lt 0 K -o limitCopies K X 1 Xs -o atMost K Xs -o atMost K [X|Xs].

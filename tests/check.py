@@ -524,6 +524,27 @@ query = "%query guarded 3 1 _. %query permutation 3 [_,2,1]."
 claims = run(globals_lib + query, "--proof")
 assert claims == run(globals_lib + query, "--no-jit", "--proof")
 assert run(globals_lib + "\n".join(claims))[-2:] == ["ok %check", "ok %check"]
+# Capacity counts positions, including aliases, without giving a distinct
+# proof for each way of naming the available slots.
+capacity = """%use constraints.
+book : nat -> list nat -> type.
+reserve : inDomain 0 2 [A,B,C] -o atMost K [A,B,A,C] -o book K [A,B,C].
+"""
+for k in (1, 2, 3):
+    query = capacity + f"%query all book {k} _."
+    bookings = [f"book {k} {[a,b,c]}" for a,b,c in itertools.product(range(3), repeat=3)
+                if max([a,b,a,c].count(i) for i in range(3)) <= k]
+    assert sorted(run(query)) == sorted(run(query, "--no-jit")) == (bookings or ["no_answer"])
+limits = """%use constraints.
+fit : nat -> type.
+withLimit : inDomain 0 3 [K] -o atMost K [0,0,7] -o fit K.
+%query all fit _.
+%query atMost 0 [].
+%query atMost 0 [0].
+%query atMost 2 [1|_].
+"""
+assert run(limits) == run(limits, "--no-jit") == [
+    "fit 2", "fit 3", "atMost 0 []", "no_answer", "atMost 2 [1]"]
 # Repeated free wires and occupied values fail before expanding a proof.
 assert run("%use constraints. %query allDifferent [0,1,A,2,3,A]. "
            "%query permutation 5 [1,2,_,4,4].", "--steps", "20") == ["no_answer"]*2

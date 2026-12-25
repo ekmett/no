@@ -177,12 +177,20 @@ to obtain a checked derivation of one of them.
 | Judgment | Meaning in the bundled signature |
 | --- | --- |
 | `allDifferent Xs` | No two positions in `Xs` have the same number |
+| `atMost K Xs` | Each number occurs in at most `K` positions |
 | `inDomain L H Xs` | Each number is between `L` and `H`, inclusive |
 | `cardinality Xs N` | The list has exactly `N` elements |
 | `permutation N Xs` | The list contains each number from 1 through `N` exactly once |
 
-Distinctness alone supplies no upper bound. `permutation` combines the
-other three judgments. The cardinality proof counts up from zero and
+For example, `atMost 2 [A,B,A,C]` allows two games per date. The two
+occurrences of `A` fill that date, so `B` and `C` must differ from `A`
+but can agree with each other. The proof checks each head against its
+suffix without assigning labels to slots. Zero capacity admits only
+the empty list. Capacity one gives the same relation as `allDifferent`.
+Neither judgment restricts the range of dates. Use `inDomain` to do so.
+
+`permutation` combines `cardinality`, `inDomain` and `allDifferent`.
+The cardinality proof counts up from zero and
 checks the upper bound before recurring. A known size can thus fill an
 open tail. For example, `%query all permutation 3 [2|Xs].` gives
 `[2,1,3]` and `[2,3,1]`. With both the size and tail open the search
