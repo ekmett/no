@@ -1788,6 +1788,41 @@ The hypothesis only justifies an inverse on successful rows.
 Search replays the actual zero choice and retains its failed
 interval. No probe removes ranks or publishes an answer.
 
+### Comparing repeated reads of one missing input
+
+In `x*y = 2*y + z`, both sides may still need `y` after `x` and
+`z` have finite runs. Fix their values and compare two possible
+solutions. Their left sides differ by `x*(y−y′)` and their right
+sides by `2*(y−y′)`. Hence `y = y′` whenever `x ≠ 2`.
+
+The [difference walk](src/solver/differences.rs) starts with
+coefficient one for a single remaining input and zero for each
+known slot. Sums and differences propagate in either direction.
+A product can multiply the coefficient by a known literal or
+signed view of a finite pivot. The walk keeps an affine coefficient
+over at most one such pivot. If two readings disagree, the solver
+checks whether their difference has an integral zero at a legal
+rank. This requires no enumeration of pairs of ranks.
+
+At the possible zero `x = 2`, the [probe](src/solver/zero.rs)
+keeps `y` symbolic. Cancellation fixes `z = 0`, so a guard
+`z ≠ 0` excludes the case. If `x = 2` and `z = 0` are compatible,
+all values of `y` remain possible and this test cannot authorize
+the split.
+
+Each reading also bounds the constant term obtained at `y = 0`.
+Since the difference of coefficients has magnitude at least one
+on any solution, the largest absolute difference of constant terms
+bounds `|y|`. A [forward pass](src/solver/magnitude.rs) checks the
+original computations against the limb limit, joining the ranges
+of all writers before releasing readers. A large intermediate still
+matters when it cancels. Cyclic or incomplete bounds decline this
+route. Search retains the original input labels and rechecks the
+two sides at each choice.
+
+The [recovery](formal/FiberRecovery.lean), [singular case](formal/ZeroProbe.lean)
+and [writer bounds](formal/WriterBounds.lean) laws cover these checks.
+
 ### Rejecting impossible arithmetic branches
 
 Before splitting a finite domain, plain depth-first search can

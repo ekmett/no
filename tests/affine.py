@@ -120,6 +120,31 @@ with tempfile.TemporaryDirectory() as tmp:
     check(offset.replace("y) 1", "y) 2"), ["unresolved"])
     check(offset.replace("2 x", "0 x").replace("y) 1", "y) 4"), ["unresolved"])
 
+    # The two readings of y differ by slope 2*x-3, whose only
+    # zero is nonintegral. The actual y still needs exact division.
+    def band(t):
+        return f"lt (int_mul (int_add {t} {t}) (int_add {t} 2)) 30"
+
+    shared = f"""p : int -> int -> int -> type = x y z =>
+        {band("x")} & {band("z")} &
+        not (ne (int_mul x (int_add (int_mul 2 y) 1)) (int_add (int_mul 3 y) z)).
+        %query all p (sub 1 X) (int_add Y 2) (sub 2 Z)."""
+    pairs = product(range(-4, 3), repeat=2)
+    check(shared, answers("p", ((x, (z-x)//(2*x-3), z) for x, z in pairs
+                                if (z-x) % (2*x-3) == 0)), "--draw-answers")
+
+    # The summand shared by both sides cancels. Its actual value
+    # must fit even though it disappears from the final equation.
+    m = 2**270 + 3
+    term = f"(int_mul {m} y)"
+    both = f"""p : int -> int -> int -> type = x y z =>
+        {band("x")} & {band(f"(sub z {m})")} & ne x 0 &
+        not (ne (int_add (int_mul x y) {term}) (int_add z {term})).
+        %query all p _ _ _."""
+    check(both, answers("p", ((x, z//x, z) for x in range(-4, 3)
+                              for z in range(m-4, m+3) if x and z%x == 0)))
+    check(both.replace(term, f"(int_mul {m} {term})"), ["unresolved"])
+
     # A reflected cycle pins X to -3. Joining a larger component must
     # carry that fact through its new coordinates, including exclusions.
     for guard in ("", "R != 3 ->"):

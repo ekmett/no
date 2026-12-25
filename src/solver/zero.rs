@@ -1,15 +1,35 @@
-//! Rule out a singular product by a contradiction at the actual
-//! multiplier slot. The hypothesis never binds a real search variable.
+//! A singular product cannot supply its other operand. Check whether
+//! the original guards refute this case, without mutating search.
 use super::*;
 use std::collections::HashMap;
 
 pub(super) struct Probes {
-    limit: usize,
+    pub(super) limit: usize,
     checked: BTreeMap<Id, bool>,
-    rules: Vec<Relation>,
-    readers: HashMap<Id, Vec<usize>>,
-    values: Vec<Option<Word>>,
-    trail: Vec<Id>,
+    pub(super) rules: Vec<Relation>,
+    pub(super) readers: HashMap<Id, Vec<usize>>,
+    supplied: Vec<Option<usize>>,
+    trail: Vec<(Id, Coeff)>,
+}
+
+// Direct evaluation or an additive inverse. The same observation
+// order works on supplied values and their signed differences.
+pub(super) fn orient<T>(e: Equation, readings: [Option<T>; 3]) -> Option<(Id, T, Op, T)> {
+    let [x, y, z] = e.ports;
+    Some(match (e.op, readings) {
+        (op, [Some(a), Some(b), _]) => (z, a, op, b),
+        (Op::Add, [Some(a), _, Some(c)]) => (y, c, Op::Sub, a),
+        (Op::Add, [_, Some(b), Some(c)]) => (x, c, Op::Sub, b),
+        (Op::Sub, [Some(a), _, Some(c)]) => (y, a, Op::Sub, c),
+        (Op::Sub, [_, Some(b), Some(c)]) => (x, b, Op::Add, c),
+        _ => return None,
+    })
+}
+
+impl Coeff {
+    fn scalar(self) -> Option<Word> {
+        (self.0[1] == zero() && self.0[2] == zero()).then_some(self.0[0])
+    }
 }
 
 impl Probes {
@@ -23,11 +43,6 @@ impl Probes {
         if *left == 0 {
             return None;
         }
-        let values = s
-            .heap
-            .iter()
-            .map(|t| if let Term::Num(n) = t { Some(*n) } else { None })
-            .collect();
         let mut rules: Vec<_> = equations.iter().copied().map(Relation::Define).collect();
         for job in &s.delayed {
             let Goal::Run(i) = *job else {
@@ -43,51 +58,78 @@ impl Probes {
             checked: BTreeMap::new(),
             rules,
             readers,
-            values,
+            supplied: vec![None; s.heap.len()],
             trail: Vec::new(),
         })
+    }
+
+    fn read(&self, s: &State, id: Id) -> Option<Coeff> {
+        if let Term::Num(n) = s.heap[id] {
+            return Some(Coeff::constant(n));
+        }
+        self.supplied[id].map(|i| self.trail[i].1)
+    }
+
+    fn push(&mut self, id: Id, f: Coeff) {
+        self.supplied[id] = Some(self.trail.len());
+        self.trail.push((id, f));
+    }
+
+    fn ask(&mut self, s: &State, p: &mut Pool, left: &mut usize) -> bool {
+        let mark = p.mark();
+        *left = left.saturating_sub(self.trail.len());
+        let answer = *left != 0 && self.conflict(s, p, left);
+        for (i, _) in self.trail.drain(..) {
+            self.supplied[i] = None;
+        }
+        p.rewind(mark);
+        answer
     }
 
     pub(super) fn excludes(&mut self, s: &State, p: &mut Pool, id: Id, left: &mut usize) -> bool {
         if let Some(&answer) = self.checked.get(&id) {
             return answer;
         }
-        *left = left.saturating_sub(1);
-        if *left == 0 {
-            return false;
-        }
-        let mark = p.mark();
-        self.values[id] = Some(zero());
-        self.trail.push(id);
-        let answer = self.conflict(s, p, left);
-        for i in self.trail.drain(..) {
-            self.values[i] = None;
-        }
-        p.rewind(mark);
+        self.push(id, Coeff::constant(zero()));
+        let answer = self.ask(s, p, left);
         self.checked.insert(id, answer);
         answer
     }
 
-    // Only a newly supplied reader can advance a suspended equation.
-    // A slot enters the queue at most once for this hypothesis.
+    // The one remaining input stays indeterminate. A probe can only
+    // compare constants or expressions with identical higher terms.
+    pub(super) fn singular(
+        &mut self,
+        s: &State,
+        p: &mut Pool,
+        pivot: Id,
+        value: Word,
+        input: Id,
+        left: &mut usize,
+    ) -> bool {
+        self.push(pivot, Coeff::constant(value));
+        self.push(input, Coeff([zero(), one(), zero()]));
+        self.ask(s, p, left)
+    }
+
     fn conflict(&mut self, s: &State, p: &mut Pool, left: &mut usize) -> bool {
         let mut head = 0;
         while head < self.trail.len() {
-            let slot = self.trail[head];
+            let slot = self.trail[head].0;
             head += 1;
             let Some(indices) = self.readers.get(&slot) else {
                 continue;
             };
-            'visit: for &i in indices {
+            'visit: for ix in 0..indices.len() {
                 *left = left.saturating_sub(1);
                 if *left == 0 {
                     return false;
                 }
-                let rule = self.rules[i];
+                let rule = self.rules[self.readers[&slot][ix]];
                 let Relation::Define(e) = rule else {
                     let mut arguments = [zero(); 3];
                     for (&id, v) in rule.ports().iter().zip(&mut arguments) {
-                        let Some(value) = self.values[s.get(id)] else {
+                        let Some(value) = self.read(s, s.get(id)).and_then(Coeff::scalar) else {
                             continue 'visit;
                         };
                         *v = value;
@@ -97,28 +139,33 @@ impl Probes {
                     }
                     continue;
                 };
-                let [x, y, z] = e.ports;
-                let (target, n) = match (e.op, self.values[x], self.values[y], self.values[z]) {
-                    (op, Some(a), Some(b), _) => (z, op.eval(p, a, b)),
-                    (Op::Mul, Some(a), _, _) | (Op::Mul, _, Some(a), _) if a == zero() => {
-                        (z, zero())
-                    }
-                    (Op::Add, Some(a), _, Some(c)) => (y, Op::Sub.eval(p, c, a)),
-                    (Op::Add, _, Some(b), Some(c)) => (x, Op::Sub.eval(p, c, b)),
-                    (Op::Sub, Some(a), _, Some(c)) => (y, Op::Sub.eval(p, a, c)),
-                    (Op::Sub, _, Some(b), Some(c)) => (x, Op::Add.eval(p, b, c)),
-                    _ => continue,
+                let reads = e.ports.map(|id| self.read(s, id));
+                let (target, next) = if let Some((id, a, op, b)) = orient(e, reads) {
+                    let term = if let (Some(u), Some(v)) = (a.scalar(), b.scalar()) {
+                        Some(Coeff::constant(op.eval(p, u, v)))
+                    } else {
+                        a.apply(p, op, b)
+                    };
+                    (id, term)
+                } else if e.op == Op::Mul
+                    && reads[..2]
+                        .iter()
+                        .flatten()
+                        .any(|a| a.scalar() == Some(zero()))
+                {
+                    (e.ports[2], Some(Coeff::constant(zero())))
+                } else {
+                    continue;
                 };
-                if !Domain::fits(p, n, self.limit) {
+                let Some(next) = next.filter(|f| f.fits(p, self.limit)) else {
                     return false;
-                }
-                match self.values[target] {
-                    Some(prior) if prior != n => return true,
-                    Some(_) => (),
-                    None => {
-                        self.values[target] = Some(n);
-                        self.trail.push(target);
+                };
+                match self.read(s, target) {
+                    Some(prior) if prior.0[1..] == next.0[1..] && prior.0[0] != next.0[0] => {
+                        return true
                     }
+                    Some(_) => (),
+                    None => self.push(target, next),
                 }
             }
         }

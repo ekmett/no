@@ -27,9 +27,7 @@ impl Caps {
     }
 
     fn fits(&self, p: &Pool, d: &Domain) -> Option<()> {
-        let (lo, hi) = d.endpoints()?;
-        (!p.less(hi, lo) && Domain::fits(p, lo, self.limit) && Domain::fits(p, hi, self.limit))
-            .then_some(())
+        covers(p, d, self.limit).then_some(())
     }
 
     fn store(&mut self, p: &Pool, id: Id, d: Domain) -> Option<()> {
@@ -49,14 +47,7 @@ impl Caps {
         let [x, y, _] = eq.ports;
         let a = self.read(s, x)?;
         let b = self.read(s, y)?;
-        Some(match eq.op {
-            Op::Add => Domain::sum(p, &a, &b),
-            Op::Sub => {
-                let m = b.negated_bounds(p);
-                Domain::sum(p, &a, &m)
-            }
-            Op::Mul => Domain::product(p, &a, &b, None),
-        })
+        Some(image(p, eq.op, &a, &b))
     }
 
     pub(super) fn assign(
@@ -158,4 +149,88 @@ impl Caps {
         // could write an intermediate first on an inconsistent branch.
         active == self.values.len() - 1
     }
+}
+
+// The same signed interval image bounds an original computation and
+// the part of an affine expression independent of a missing input.
+pub(super) fn image(p: &mut Pool, op: Op, a: &Domain, b: &Domain) -> Domain {
+    match op {
+        Op::Add => Domain::sum(p, a, b),
+        Op::Sub => {
+            let m = b.negated_bounds(p);
+            Domain::sum(p, a, &m)
+        }
+        Op::Mul => Domain::product(p, a, b, None),
+    }
+}
+
+pub(super) fn covers(p: &Pool, d: &Domain, limit: usize) -> bool {
+    d.endpoints().is_some_and(|(lo, hi)| {
+        !p.less(hi, lo) && Domain::fits(p, lo, limit) && Domain::fits(p, hi, limit)
+    })
+}
+
+// Supply a reader only after every original writer has contributed.
+// Joining the intervals covers whichever result a failed branch writes
+// first. A cyclic or incomplete schedule yields no permission to split.
+pub(super) fn envelope(
+    s: &State,
+    p: &mut Pool,
+    equations: &[Equation],
+    mut values: BTreeMap<Id, Domain>,
+    limit: usize,
+    left: &mut usize,
+) -> bool {
+    *left = left.saturating_sub(equations.len());
+    if *left == 0 || values.values().any(|d| !covers(p, d, limit)) {
+        return false;
+    }
+    let mut waiting = vec![0usize; s.heap.len()];
+    for e in equations {
+        waiting[e.ports[2]] += 1;
+    }
+    let mut queue = Incidence::new(equations, |e| [e.ports[0], e.ports[1]], |i| i);
+    while let Some(e) = queue.pop() {
+        *left = left.saturating_sub(1);
+        if *left == 0 {
+            return false;
+        }
+        let [x, y, z] = e.ports;
+        if waiting[x] != 0 || waiting[y] != 0 {
+            continue;
+        }
+        let input = |id: Id| {
+            if let Term::Num(n) = s.heap[id] {
+                Some(Domain::point(n))
+            } else {
+                values.get(&id).cloned()
+            }
+        };
+        let (Some(a), Some(b)) = (input(x), input(y)) else {
+            return false;
+        };
+        let mut d = image(p, e.op, &a, &b);
+        if !covers(p, &d, limit) {
+            return false;
+        }
+        if s.free(z) {
+            if let Some(old) = values.get(&z) {
+                let (lo, hi) = d.endpoints().unwrap();
+                let (a, b) = old.endpoints().unwrap();
+                d = Domain::default();
+                d.lower(p, if p.less(a, lo) { a } else { lo });
+                d.upper(p, if p.less(hi, b) { b } else { hi });
+            }
+            values.insert(z, d);
+        }
+        waiting[z] -= 1;
+        if waiting[z] == 0 {
+            queue.wake(z);
+        }
+    }
+    waiting.iter().all(|n| *n == 0)
+        && s.heap
+            .iter()
+            .enumerate()
+            .all(|(i, t)| !matches!(t, Term::Free) || values.contains_key(&i))
 }

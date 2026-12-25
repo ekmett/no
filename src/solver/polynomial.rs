@@ -13,6 +13,8 @@ mod origins;
 #[path = "magnitude.rs"]
 mod magnitude;
 
+#[path = "differences.rs"]
+mod differences;
 #[path = "zero.rs"]
 mod singular;
 
@@ -433,6 +435,7 @@ impl Restrictions {
     }
 }
 
+type Seeds<'a> = BTreeMap<Id, (affine::View, &'a Axis)>;
 enum Check {
     Agreement,
     Bounded(magnitude::Caps),
@@ -471,54 +474,77 @@ fn determined(
     for a in axes {
         known[a.root] = true;
         let (root, pivot, _) = projection.coordinate(p, a.root);
-        seeds.insert(root, (pivot, &a.runs));
+        seeds.insert(root, (pivot, a));
     }
     // A finite multiplier can still be zero. Transport its zero to
     // the pivot's original coordinates before checking the runs.
-    let source = caps.as_ref().map(|limits| limits.seed);
-    let mut nonzero = |p: &mut Pool, id, left: &mut usize| {
-        if let Term::Num(n) = s.heap[id] {
-            return n != zero();
-        }
-        if source.is_some_and(|seed| seed != id) {
-            return false;
-        }
-        let (root, view, _) = projection.coordinate(p, id);
-        if let Some((pivot, runs)) = seeds.get(&root) {
-            let z = view.inverse(p).eval(p, zero());
-            let candidate = pivot.eval(p, z);
-            if runs.rank(p, candidate).is_none() {
-                return true;
-            }
-        }
-        probes
-            .as_mut()
-            .is_some_and(|test| test.excludes(s, p, id, left))
-    };
     let mut pending = Incidence::new(equations, |e| e.ports, |id| id);
-    while let Some(e) = pending.pop() {
-        *left = left.saturating_sub(1);
-        if *left == 0 {
-            return false;
-        }
-        let [x, y, z] = e.ports;
-        let target = match e
-            .ports
-            .map(|id| known[id] || matches!(s.heap[id], Term::Num(_)))
-        {
-            [true, true, false] => z,
-            [true, false, true] if e.op != Op::Mul || nonzero(p, x, left) => y,
-            [false, true, true] if e.op != Op::Mul || nonzero(p, y, left) => x,
-            [false, false, true] if x == y && e.op == Op::Add => x,
-            _ => continue,
-        };
-        if let Some(limits) = &mut caps {
-            if limits.assign(s, p, e, target).is_none() {
+    let mut retry = probes.is_some();
+    loop {
+        let source = caps.as_ref().map(|limits| limits.seed);
+        let mut nonzero = |p: &mut Pool, id, left: &mut usize| {
+            if let Term::Num(n) = s.heap[id] {
+                return n != zero();
+            }
+            if source.is_some_and(|seed| seed != id) {
                 return false;
             }
+            let (root, view, _) = projection.coordinate(p, id);
+            if let Some((pivot, a)) = seeds.get(&root) {
+                let z = view.inverse(p).eval(p, zero());
+                let candidate = pivot.eval(p, z);
+                if a.runs.rank(p, candidate).is_none() {
+                    return true;
+                }
+            }
+            probes
+                .as_mut()
+                .is_some_and(|test| test.excludes(s, p, id, left))
+        };
+        while let Some(e) = pending.pop() {
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                return false;
+            }
+            let [x, y, z] = e.ports;
+            let target = match e
+                .ports
+                .map(|id| known[id] || matches!(s.heap[id], Term::Num(_)))
+            {
+                [true, true, false] => z,
+                [true, false, true] if e.op != Op::Mul || nonzero(p, x, left) => y,
+                [false, true, true] if e.op != Op::Mul || nonzero(p, y, left) => x,
+                [false, false, true] if x == y && e.op == Op::Add => x,
+                _ => continue,
+            };
+            if let Some(limits) = &mut caps {
+                if limits.assign(s, p, e, target).is_none() {
+                    return false;
+                }
+            }
+            known[target] = true;
+            pending.wake(target);
         }
-        known[target] = true;
-        pending.wake(target);
+        if !retry
+            || s.heap
+                .iter()
+                .enumerate()
+                .all(|(i, t)| known[i] || !matches!(t, Term::Free))
+        {
+            break;
+        }
+        retry = false;
+        let Some(test) = probes.as_mut() else {
+            break;
+        };
+        let Some((slot, bounds)) = test.shared(s, p, projection, &known, &seeds, left) else {
+            break;
+        };
+        if !magnitude::envelope(s, p, equations, bounds, test.limit, left) {
+            break;
+        }
+        known[slot] = true;
+        pending.wake(slot);
     }
     let local = caps
         .as_ref()
@@ -601,6 +627,7 @@ pub(in crate::solver) fn suspended(
         }
         _ => return Step::Wait,
     };
+    let ordinary = matches!(check, Check::Agreement);
     let ready = determined(s, p, projection, equations, &axes, check, left);
     p.rewind(mark);
     if *left == 0 {
@@ -610,7 +637,24 @@ pub(in crate::solver) fn suspended(
         return select(axes);
     }
     if !coupled {
-        return Step::Wait;
+        if ordinary
+            && determined(
+                s,
+                p,
+                projection,
+                equations,
+                &axes,
+                Check::Singular(limit),
+                left,
+            )
+        {
+            return select(axes);
+        }
+        return if *left == 0 {
+            Step::Exhausted
+        } else {
+            Step::Wait
+        };
     }
     // A product such as x*y = z+2 may have masked a finite
     // restriction on z. Give those outputs their own coordinates
