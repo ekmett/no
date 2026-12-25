@@ -38,7 +38,7 @@ No proof can supply an interface or choose a cached revision.
 
 Given a checked source signature and an explicit [LF graph](LF.md#replaying-compiled-lf-evidence),
 the [standalone checker](src/verify.rs) can expose and replay each step of
-a typing derivation. Try `apply`, `swap` or `additive`.
+a typing derivation. Try `apply`, `swap`, `additive` or `dependent`.
 
 ```sh
 cargo build --release --locked
@@ -61,8 +61,8 @@ supports variables, object constants, lambdas, application, additive
 pairs and projections, injections and case analysis. Types include atoms,
 nondependent linear or unrestricted arrows, products `A & B`, sums
 `A + B` and erased quantification `pi (0 a : type). T`. A polymorphic
-function can take a quantified type as its argument. Object dependencies
-and erased object binders remain outside this fragment.
+function can take a quantified type as its argument. A separate fragment
+checks [natural indices](#natural-indices) with the same commands.
 
 Each line after `NO-EVENTS-1` has seven fields.
 
@@ -119,6 +119,39 @@ evidence for the supplied code and goal under unrestricted global
 assumptions. `No.CheckEvents.closed` specializes to an empty signature.
 The source reader, row encoding, interning and concrete traversal still
 need a refinement proof.
+
+### Natural indices
+
+In [dependent.no](examples/dependent.no), `build n p q` uses the linear
+input `n` once. The same index occurs in the types of `p`, `q` and the
+result. Those three occurrences specify which proofs are required or
+produced. They consume no resources. Substitute `p=examples/dependent.no`
+in the commands above to see the derivation.
+
+The checker selects this fragment when an object declaration or the goal
+applies an opaque family such as `p : nat -> type`, or binds an erased
+natural. An unused family declaration alone changes nothing. In this
+fragment natural domains bind indices with grades `0`, `1` or `w`.
+An implicit `{0 n : nat} ->` binder retains its visibility in the graph.
+Index arguments are natural binders or literals below `2^256`.
+Object arrows, additive pairs and projections are supported. Combining
+natural indices with type quantification, sums, computed indices or
+higher-arity families remains open.
+
+| Rule | What the row establishes |
+| --- | --- |
+| `nvar`, `nlit` | Left counts intervening natural binders. A literal's code points to the graph numeral, preserving the entire value. |
+| `fiber` | Code identifies the predicate. Left points to the index at which it is applied. |
+| `npi`, `nbind`, `nintro` | The product carries the grade and body. Extend the index scope, shift outer types and discharge a linear index exactly once. |
+| `narg` | Check the actual graph argument against its index row and binder. An erased argument still requires an in-scope index. Its footprint is empty. |
+| `napp` | Substitute that index into the function's result type. Merge the function and argument footprints disjointly. |
+
+For `k : pi (0 n : nat). p n`, both `k 0` and `k 1` have empty footprints.
+Only `k 0` checks at `p 0`. [IndexTyping.lean](formal/IndexTyping.lean)
+compares the predicate, the kind of index and its value separately.
+The [negative check](tests/event_proofs.py) keeps the goal fixed and
+changes the argument to 1. The public plan then requires `1 = 0`, so
+no private record can satisfy it.
 
 ### Proving typing and linear usage
 
@@ -192,8 +225,9 @@ reveals the assignment and the integer linker performs full replay.
 ### Linear applications from the source alone
 
 The verifier can build a plan before the prover chooses the term.
-This source-only planner handles the fragment without type quantification.
-Use the [public graph](#proving-typing-and-linear-usage) for polymorphic proofs.
+This source-only planner handles nondependent arrows and additives.
+Use the [public graph](#proving-typing-and-linear-usage) for polymorphic
+and indexed proofs.
 In this example one application takes two arguments. Another takes
 one argument computed by a second application. Both consume `f`, `p`
 and `x` exactly once. Use the tools and temporary directory above.

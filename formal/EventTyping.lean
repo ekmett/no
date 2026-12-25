@@ -11,7 +11,7 @@ abbrev Tags := Std.HashSet (Nat × Nat)
 
 def Agree (s : Tags) := ∀ p ∈ s, p.1 = p.2
 
-private theorem insert {s : Tags} {x y} :
+theorem insert {s : Tags} {x y} :
     Agree (s.insert (x,y)) ↔ x = y ∧ Agree s := by
   simp [Agree,Std.HashSet.mem_insert, or_imp, forall_and]
 
@@ -139,8 +139,10 @@ theorem typed {Γ goal e s} (ok : Agree (demand Γ goal e s)) :
 
 -- The order is independent of hash table traversal. Each equation gets
 -- two literal slots so the two inputs are explicit even when they agree.
-def equations (Γ : Ctx) (goal : Ty) (e : Evidence) :=
-  (demand Γ goal e ∅).toList.mergeSort fun x y => x.1 < y.1 || (x.1 == y.1 && x.2 ≤ y.2)
+def ordered (tags : Tags) :=
+  tags.toList.mergeSort fun x y => x.1 < y.1 || (x.1 == y.1 && x.2 ≤ y.2)
+
+def equations (Γ : Ctx) (goal : Ty) (e : Evidence) := ordered (demand Γ goal e ∅)
 
 def literals : List (Nat × Nat) → Slots
   | [] => []
@@ -166,17 +168,22 @@ private theorem lower {ps : List (Nat × Nat)} {v : Values} {i}
     rw [show gates ((x,y)::ps) i = [.eq i (i+1)] ++ gates ps (i+2) from rfl, independent,tail]
     simp [Accept,Gate.holds,left,right]
 
-theorem compiled {Γ goal e pre inputs xs}
-    (bind : Binds (pre ++ literals (equations Γ goal e)) inputs xs)
-    (pass : Accept (gates (equations Γ goal e) pre.length) (values xs)) :
-    Core.check Γ goal e = true := by
-  have fixed (j n) (hit : (literals (equations Γ goal e))[j]? = some (some n)) :
+theorem agreement {tags pre inputs xs}
+    (bind : Binds (pre ++ literals (ordered tags)) inputs xs)
+    (pass : Accept (gates (ordered tags) pre.length) (values xs)) :
+    Agree tags := by
+  have fixed (j n) (hit : (literals (ordered tags))[j]? = some (some n)) :
       values xs (pre.length+j) = n := by
     apply Scalar.constant bind
     rwa [List.getElem?_append_right (by omega), Nat.add_sub_cancel_left]
   have ok := (lower fixed).mp pass
-  simp only [equations,List.mem_mergeSort,Std.HashSet.mem_toList] at ok
-  exact (typed ok).1
+  simpa only [Agree,ordered,List.mem_mergeSort,Std.HashSet.mem_toList] using ok
+
+theorem compiled {Γ goal e pre inputs xs}
+    (bind : Binds (pre ++ literals (equations Γ goal e)) inputs xs)
+    (pass : Accept (gates (equations Γ goal e) pre.length) (values xs)) :
+    Core.check Γ goal e = true :=
+  (typed (agreement bind pass)).1
 
 theorem bound (ps i) : ∀ g ∈ gates ps i, Bridge.exponent 256 g ≤ 257 := by
   induction ps generalizing i <;> simp_all [gates,Bridge.exponent] <;> solve_by_elim

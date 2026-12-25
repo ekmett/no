@@ -371,7 +371,8 @@ formal/.lake/build/bin/no-lean --verify-events "$d/rows" "$d/dag" "$p"
 ```
 
 [EventText.lean](EventText.lean) reads opaque type and object declarations
-followed by one `%synth` goal. It supports arrows `->` and `-o`, additive
+followed by one `%synth` goal. The ordinary fragment supports arrows
+`->` and `-o`, additive
 `&` and `+`, and explicit `pi` groups. Type binders have grade `0` and
 domain `type`. Object binders have grade `1` or `w`. Products bind more
 tightly than sums. The graph expands `A + B` to `not (not A & not B)`.
@@ -406,6 +407,17 @@ pending elimination. Only a matching `cases` row can supply the subject
 and combine its disjoint footprint with the handlers' common footprint.
 An injection preserves the payload's footprint.
 
+For [natural indices](../BACKEND.md#natural-indices), [IndexEvents.lean](IndexEvents.lean)
+separates natural binders from proof variables in the same mixed syntax.
+It checks the application against the actual graph argument and
+[substitutes](Index.lean) that index into the result type. The term
+`build n p q` in [dependent.no](../examples/dependent.no) spends `n`
+once even though its value also occurs in the types of both premises
+and the result. Erased arguments are checked for scope before their
+footprint is set to zero. The [type equations](IndexTyping.lean) retain
+both the predicate name's index and the argument, including whether
+the latter is a literal or a bound variable.
+
 The [event proof commands](../BACKEND.md#proving-typing-and-linear-usage)
 use the same graph and source. Only `--event-values` needs the seven-field
 rows. `--event-plan` and `--link-events` resolve each occurrence in its
@@ -428,8 +440,8 @@ generating equations.
 ### Linear applications from the source alone
 
 The [spine commands](../BACKEND.md#linear-applications-from-the-source-alone)
-move the choice of term into the opening for goals without type
-quantification. Only the producer needs the
+move the choice of term into the opening for nondependent, monomorphic
+goals. Only the producer needs the
 LF graph. [ReadMask.lean](ReadMask.lean) characterizes the equations
 for reading one set bit of a mask. [Spine.lean](Spine.lean) identifies
 the set bits with binders of the required type. The specialized plan
@@ -940,7 +952,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.CheckEvents.sound and closed](CheckEvents.lean) | Decoded events check typed references, scope and disjoint linear footprints under unrestricted global assumptions. With no global assumptions they recover closed quantitative evidence. The proof assumes decoded lookups and semantic list merges. It leaves byte parsing, concrete address interning and physical merge transitions open. | [Fixed-width derivations](../BACKEND.md#fixed-width-events) and [mutation tests](../tests/events.py) |
 | [No.EventText.sound](EventText.lean) | Acceptance of the source, proof graph and seven-field event text implies root readback, typing and quantitative verification under the source assumptions. | [Event replay](#lf-events-against-a-source-signature) and [cross-checks](../tests/events.py) |
 | [No.EventTyping.typed](EventTyping.lean) | Equality of the demanded tag pairs implies successful core type checking. Context lookup and elimination annotations use the public term. | [Event plan](../BACKEND.md#proving-typing-and-linear-usage) |
-| [No.UseCount.run_iff](UseCount.lean) | The two-number certificate at zero is equivalent to an empty run for flows without erased or blocked nodes. | [Arithmetic records](EventProof.lean) |
+| [No.IndexEvents.sound](IndexEvents.lean) and [No.IndexTyping.typed](IndexTyping.lean) | An accepted indexed derivation reads back the actual argument from the graph. The type equations imply checking at the instantiated goal. | [Natural arguments and grades](../tests/events.py) |
+| [No.UseCount.run_iff](UseCount.lean) | The two-number certificate at zero is equivalent to an empty run for supported flows. An erased subterm contributes zero after independent scope and type checks. | [Arithmetic records](EventProof.lean) |
 | [No.EventProof.text_evidence and frequent_link](EventProof.lean) | Link acceptance gives typing and quantitative verification against the decoded source. Frequent residual acceptance at two distinct certified primes suffices for a fixed prepared opening with exact omitted definitions. | [Full and compact links](../tests/event_proofs.py) |
 | [No.Spine.transfer](Spine.lean) and [No.Routing.compiled](Routing.lean) | A specialized linear application supplies closed evidence. In the general plan active branches yield typed evidence with a checked footprint and inactive branches consume nothing. | [Application trees and projections](../tests/spine.py) |
 | [No.Applications.text_evidence and frequent_link](Applications.lean) | A source-linked opening yields quantitative evidence for the decoded goal under its global assumptions. Frequent residual acceptance at three distinct certified primes suffices for a fixed prepared opening with exact omitted definitions. | [Distinct applications under one plan](../tests/spine.py) |

@@ -76,11 +76,57 @@ def change(rows, op, field, replacement):
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     evidence, dag, table = (root / name for name in ("text", "graph", "events"))
-    for name in ("apply", "swap", "additive"):
+    for name in ("apply", "swap", "additive", "dependent"):
         source = examples / (name + ".no")
         trace(source, run(no, "--proof", source))
 
     source = root / "goal.no"
+    # Declaring an unused predicate cannot change ordinary term binders.
+    source.write_text("%synth use : pi (1 n : nat). nat.")
+    identity = trace(source, "use = n => n.")
+    source.write_text("p : nat -> type. %synth use : pi (1 n : nat). nat.")
+    verify(source, identity)
+
+    # The same n may instantiate an erased and a live argument in
+    # either order. Only the latter contributes to the consumption.
+    for first, second in [(0, 1), (1, 0)]:
+        source.write_text("p : nat -> type. q : nat -> type. "
+                          f"f : pi ({first} i : nat) ({second} j : nat). p i -o q j. "
+                          "%synth use : pi (1 n : nat) (1 x : p n). q n.")
+        rows = trace(source, "use = n x => f n n x.")
+        reads = [line.split() for line in rows.splitlines() if line.startswith("narg ")]
+        assert [int(r[6] != "0") for r in reads] == [first, second]
+        reject(change(rows, "narg", 3, lambda _: second))
+        reject(change(rows, "narg", 5, lambda _: 0))
+    for tag, column in [("npi", 4), ("nbind", 5), ("nintro", 4), ("fiber", 1), ("napp", 5)]:
+        reject(change(rows, tag, column, lambda _: 0))
+
+    # Both the inferred witness and its binder visibility are explicit
+    # in the graph, even though the natural cannot consume a resource.
+    hidden = "p : nat -> type. k : {0 n : nat} -> p n -o p n. %synth use : p 6 -o p 6."
+    source.write_text(hidden)
+    rows = trace(source, "use = x => k x.")
+    reject(change(rows, "nlit", 1, lambda _: 0))
+    source.write_text(hidden.replace("{0 n : nat} ->", "pi (0 n : nat)."))
+    run(checker, "--verify-proof", dag, source, reject=True)
+    reject(rows)
+
+    # A later natural binder shifts the index in an earlier object's
+    # type. It leaves the identity of the object binder intact.
+    source.write_text("p : nat -> type. %synth use : pi (0 n : nat) (1 x : p n) (0 m : nat). p n.")
+    shifted = trace(source, "use = n x m => x.")
+    reject(change(shifted, "nvar", 4, lambda _: 1))
+
+    # The full-width endpoint is an index, not a host-size address.
+    for n in (2**256 - 1, 2**256):
+        source.write_text(f"p : nat -> type. k : pi (0 n : nat). p n. %synth use : p {n}.")
+        if n < 2**256:
+            trace(source, f"use = k {n}.")
+        else:
+            outside_fragment(f"use = k {n}.")
+    source.write_text("p : nat -> type. k : pi (0 n : nat). p n. %synth use : p 3.")
+    outside_fragment("use = k (add 1 2).")
+
     # The source supplies the signature. Renaming a binder and adding an
     # unused declaration preserve the judgment. Changing a reachable type,
     # binder form or goal name invalidates the graph.

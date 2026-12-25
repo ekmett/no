@@ -84,6 +84,17 @@ def compile_term(source, text):
     return graph
 
 
+def inner_argument(graph):
+    # Specialize the outermost application at the nearer binder. Both
+    # variables already occur in the types, so graph sharing is unchanged.
+    header, *nodes = graph.splitlines()
+    app = max(i for i, row in enumerate(nodes) if row.startswith("app "))
+    _, fn, arg = nodes[app].split()
+    assert nodes[int(arg)] == "var 1"
+    nodes[app] = f"app {fn} {nodes.index('var 0')}"
+    return "\n".join([header, *nodes]) + "\n"
+
+
 def refute(graph, label, *, typing=False):
     dag.write_text(graph)
     run(checker, "--verify-proof", dag, source, reject=True)
@@ -139,9 +150,37 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     evidence, dag, rows, plan, full, short, source = (
         root / n for n in ("term", "graph", "rows", "plan", "full", "short", "goal.no"))
-    for name in ("apply", "swap", "additive"):
+    for name in ("apply", "swap", "additive", "dependent"):
         example = examples / (name + ".no")
         prove(example, run(no, "--proof", example), name)
+
+    # Changing the witness k 0 to k 1 preserves every linear use.
+    # Build a canonical graph for the wrong fiber by inserting the
+    # new literal before the final application, retaining p 0 as goal.
+    source.write_text("p : nat -> type. k : pi (0 n : nat). p n. %synth use : p 0.")
+    prove(source, "use = k 0.", "fiber")
+    header, *nodes = dag.read_text().splitlines()
+    _, name, target, root_id = nodes.pop().split()
+    app, fn, _ = nodes.pop().split()
+    assert app == "app" and int(root_id) == len(nodes)
+    nodes += ["num 1", f"app {fn} {root_id}", f"bind {name} {target} {int(root_id) + 1}"]
+    refute("\n".join([header, *nodes]) + "\n", "wrong natural instance", typing=True)
+
+    # Substitution under a remaining natural binder must lift x. Picking
+    # y would change just one of two indices of the same predicate.
+    source.write_text("p : nat -> type. f : pi (0 m n : nat). (p m & p n) -o (p m & p n). "
+                      "%synth use : pi (0 x y z : nat). (p x & p z) -o (p x & p z).")
+    prove(source, "use = x y => f x.", "nested-index")
+    refute(inner_argument(dag.read_text()), "wrong bound index", typing=True)
+
+    # An erased application spends no resource, even when n is linear.
+    # Two linear applications spend it twice. Both violate exact use.
+    for params, body in [("(0 i : nat)", "k n"), ("(1 i j : nat)", "k n n")]:
+        raw = f"p : nat -> type. k : pi {params}. p i. %synth use : pi (w n : nat). p n."
+        source.write_text(raw)
+        graph = compile_term(source, f"use = n => {body}.")
+        source.write_text(raw.replace("(w n", "(1 n"))
+        refute(graph.replace("\npi w ", "\npi 1 "), body)
 
     # Two proofs with the same empty usage flow bind different public code.
     source.write_text("a : type. %synth take : a -> a -> a.")
@@ -166,10 +205,7 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text("pick : pi (0 a b : type). (a & b) -o (a & b). "
                       "%synth use : pi (0 x y z : type). (x & z) -o (x & z).")
     prove(source, "use = x y => pick x.", "substitution")
-    header, *graph = dag.read_text().splitlines()
-    app = next(i for i, row in enumerate(graph) if row.startswith("app "))
-    graph[app] = f"app {graph[app].split()[1]} {graph.index('var 0')}"
-    refute("\n".join([header, *graph]) + "\n", "wrong type argument", typing=True)
+    refute(inner_argument(dag.read_text()), "wrong type argument", typing=True)
 
     # Instantiating at a quantified type and then specializing the
     # resulting local function both preserve the captured linear inputs.

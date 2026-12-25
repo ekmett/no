@@ -15,6 +15,7 @@ structure Pair where
 -- A read index counts linear binders, as in Quantitative.lookup.
 inductive Cert : Flow → Pair → Prop
   | skip : Cert .skip ⟨0,0⟩
+  | erased : Cert (.erased b) ⟨0,0⟩
   | read (i : Nat) : Cert (.read i) ⟨2^i,1⟩
   | seq {a b x y} : Cert a x → Cert b y →
       Cert (.seq a b) ⟨x.weight + y.weight, x.count + y.count⟩
@@ -121,7 +122,7 @@ theorem pop_bind (m : Nat) : population (m+m+1) = population m + 1 := by
 
 theorem Cert.lower_bound {f x} (h : Cert f x) : population x.weight ≤ x.count := by
   induction h with
-  | skip | many => simp
+  | skip | many | erased => simp
   | read => simp [pop_pow]
   | @seq a b x y _ _ l r =>
     exact Nat.le_trans (addition x.weight y.weight).1 (Nat.add_le_add l r)
@@ -134,6 +135,7 @@ theorem Cert.tight {f x} (h : Cert f x) (bound : population x.weight = x.count) 
     Uses f (bits x.weight) := by
   induction h with
   | skip => rw [bits_zero]; exact .skip
+  | erased => rw [bits_zero]; exact .erased
   | read i => rw [bits_pow]; exact .read
   | @seq a b x y hx hy l r =>
     obtain ⟨le,eq,plus⟩ := addition x.weight y.weight
@@ -176,12 +178,13 @@ theorem bits_injective {a b : Nat} (he : bits a = bits b) : a = b := by
     simp only [bits] at low
     omega
 
--- The scalar compiler consumes only visible arrow and additive rules.
+-- Erased arguments are checked for scope and type separately. Their
+-- flows have empty footprints even for references blocked in live code.
 def Supported : Flow → Prop
-  | .skip | .read _ => True
+  | .skip | .read _ | .erased _ => True
   | .seq x y | .alt x y => Supported x ∧ Supported y
   | .bind x | .many x => Supported x
-  | .erased _ | .blocked => False
+  | .blocked => False
 
 theorem complete {f x} (h : Uses f x) (shape : Supported f) :
     ∃ w, bits w = x ∧ Cert f ⟨w, population w⟩ := by
@@ -204,7 +207,7 @@ theorem complete {f x} (h : Uses f x) (shape : Supported f) :
     obtain rfl := bits_injective (eq.trans bits_zero.symm)
     rw [pop_zero] at hx
     exact ⟨0,bits_zero,by rw [pop_zero]; exact .many hx⟩
-  | erased => contradiction
+  | erased => exact ⟨0,bits_zero,by rw [pop_zero]; exact .erased⟩
   | bind _ head body =>
     obtain ⟨x,rfl,hx⟩ := body shape
     have odd : x%2 = 1 := head

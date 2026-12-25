@@ -67,7 +67,7 @@ def main (args : List String) : IO UInt32 := do
     IO.eprintln "rejected LF event link"
     return 1
   if let ["--verify-events", rows, dag, source] := args then
-    if No.EventText.validate (← IO.FS.readFile rows) (← IO.FS.readFile dag)
+    if No.EventProof.validate (← IO.FS.readFile rows) (← IO.FS.readFile dag)
         (← IO.FS.readFile source) then
       IO.println "accept events"
       return 0

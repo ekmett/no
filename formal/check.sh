@@ -11,7 +11,7 @@ files=(
   Eliminators.lean EliminatorScope.lean EliminatorStep.lean EliminatorUsage.lean
   Tracked.lean Preservation.lean GradedSubstitution.lean GradedPreservation.lean GradedCut.lean
   Index.lean Indexed.lean IndexedUsage.lean Find.lean Counterexample.lean
-  Postfix.lean Footprint.lean CheckEvents.lean EventText.lean UseCount.lean EventTyping.lean EventProof.lean ReadMask.lean Spine.lean Routing.lean Applications.lean
+  Postfix.lean Footprint.lean CheckEvents.lean EventText.lean UseCount.lean EventTyping.lean IndexTyping.lean IndexEvents.lean EventProof.lean ReadMask.lean Spine.lean Routing.lean Applications.lean
   Separator.lean Stack.lean Selector.lean StackAir.lean StackSignals.lean
   Compact.lean TermLink.lean LinkedText.lean Counters.lean Projection.lean Replay.lean DynamicReplay.lean Bridge.lean
   Montgomery.lean Proth.lean PrimeCheck.lean CandidateMask.lean Candidates.lean Signed.lean SignedPlan.lean SignedText.lean AnswerSupport.lean AnswerOrder.lean

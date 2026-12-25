@@ -567,6 +567,11 @@ impl Kernel {
     pub fn constant_type(&self, id: Id) -> Id {
         self.decls[&id].0
     }
+    // Only constants introduced in this part of the checked signature.
+    pub(crate) fn declarations_since(&self, mark: &Mark) -> impl Iterator<Item = Id> + '_ {
+        let first = mark.nodes;
+        self.decls.keys().copied().filter(move |&id| id >= first)
+    }
     pub fn declared(&self, name: &str) -> bool {
         self.globals.contains_key(name) || self.blocks.iter().any(|b| b.name == name)
     }
