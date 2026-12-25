@@ -3660,6 +3660,25 @@ A missing address prevents success even if no continuation is known.
 Without disjointness, two copies of the same half pass the numerical
 test. The callback law assumes storage and depth fit on the host.
 
+[FrontierCut.lean](FrontierCut.lean) proves the prefix cuts in
+[`Frontier::remove`](../src/frontier.rs) on a list of live binary keys.
+The last key at or below an endpoint is the only possible ancestor
+in a prefix-free set. Splitting at each endpoint and deleting the
+intervening keys removes exactly that interval. The proof compares
+ASCII key order with the arithmetic endpoints at any sufficient depth.
+
+[FrontierRelease.lean](FrontierRelease.lean) separates the active
+round from the persistent frontier. A watchdog can park an interval
+and empty the active round. Retrying restores the persistent keys.
+In the range traversal of [`decoder::walk`](../src/decoder.rs), only
+terminal callbacks remove persistent keys and add mass.
+`release_iff` proves that persistent exhaustion and `is_one` together
+are equivalent to exact coverage. Exhaustion checks the union, and
+the sum counts every occurrence, so the combined result needs no
+disjointness premise. `table_iff` retains the independent check of
+original rows. The model assumes the ordered map returns the specified
+predecessor and models key membership independently of storage slots.
+
 Under a uniform choice among live cells, `live_mass` counts the tickets
 for any selected outcome. Removing one terminal interval consumes its
 entire width, even if another interval yields the same proof. Splitting

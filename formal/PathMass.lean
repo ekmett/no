@@ -266,6 +266,26 @@ theorem accumulated {xs : List Charge} (space : m.length ≤ n+1)
     refine ⟨result,?_,size,by omega⟩
     simpa [accumulate,step] using done
 
+-- Successful additions have an exact sum even if the caller supplied
+-- overlapping intervals. This direction requires no budget premise.
+theorem measured {xs : List Charge} (space : m.length ≤ n+1)
+    (precision : ∀ x ∈ xs, x.2 ≤ n)
+    (ok : accumulate xs m = some out) :
+    out.length ≤ n+1 ∧ units n out = units n m + amount n xs := by
+  induction xs generalizing m with
+  | nil =>
+    cases ok
+    exact ⟨space,by simp [amount]⟩
+  | cons x xs ih =>
+    obtain ⟨current,remaining⟩ := List.forall_mem_cons.mp precision
+    obtain ⟨next,step,done⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨len,_,value⟩ := added space current step
+    have total : amount n (x::xs) = x.1 * 2^(n-x.2) + amount n xs := by simp [amount]
+    obtain ⟨size,sum⟩ := ih (m:=next) (by omega) remaining done
+    exact ⟨size,by rw [total];omega⟩
+
+#print axioms measured
+
 theorem charged {xs : List Charge} (precision : ∀ x ∈ xs, x.2 ≤ n)
     (paid : amount n xs ≤ 2^n) :
     ∃ ds, accumulate xs = some ds ∧ units n ds = amount n xs ∧

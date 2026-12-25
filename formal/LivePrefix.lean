@@ -9,7 +9,8 @@ open List
 
 abbrev Address := List UInt8
 
-private theorem convex {u a b c : Address} (left : u <+: a) (right : u <+: c)
+theorem convex {α : Type} [LT α] [LE α] [Std.IsLinearOrder α] [Std.LawfulOrderLT α]
+    {u a b c : List α} (left : u <+: a) (right : u <+: c)
     (lo : a ≤ b) (hi : b ≤ c) : u <+: b := by
   induction u generalizing a b c with
   | nil => simp
@@ -211,6 +212,7 @@ theorem fallback_iff {len k : Nat} {bucket score : Nat → Prop}
       omega
 
 end No.LivePrefix
+#print axioms No.LivePrefix.convex
 #print axioms No.LivePrefix.choose_iff
 #print axioms No.LivePrefix.positive_decision
 #print axioms No.LivePrefix.fallback_iff

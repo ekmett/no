@@ -98,6 +98,12 @@ theorem amount_eq (live : ∀ c ∈ xs, c.ok) (pick : Option α → Bool) :
       mass pick (normalize (frames xs)) * 2^(placesNeeded xs - precision (frames xs)) := by
   rw [at_depth live (sized xs),resized (precision_le live),(scale_tally ..).2]
 
+private theorem charge_depth (xs : List (Callback α)) (pick : Option α → Bool) :
+    ∀ w ∈ charges pick xs, w.2 ≤ placesNeeded xs := by
+  intro w h
+  obtain ⟨c,hit,rfl⟩ := List.mem_map.mp h
+  exact sized xs c (List.mem_filter.mp hit).1
+
 theorem account (live : ∀ c ∈ xs, c.ok)
     (apart : disjoint (precision (frames xs)) (normalize (frames xs)))
     (pick : Option α → Bool) :
@@ -105,10 +111,6 @@ theorem account (live : ∀ c ∈ xs, c.ok)
       units (placesNeeded xs) ds =
         mass pick (normalize (frames xs)) * 2^(placesNeeded xs - precision (frames xs)) ∧
       (isOne ds = true ↔ mass pick (normalize (frames xs)) = 2^precision (frames xs)) := by
-  have size : ∀ w ∈ charges pick xs, w.2 ≤ placesNeeded xs := by
-    intro w h
-    obtain ⟨c,hit,rfl⟩ := List.mem_map.mp h
-    exact sized xs c (List.mem_filter.mp hit).1
   have shift : 2^placesNeeded xs =
       2^precision (frames xs) * 2^(placesNeeded xs - precision (frames xs)) := by
     rw [←Nat.pow_add,Nat.add_sub_of_le (precision_le live)]
@@ -117,7 +119,7 @@ theorem account (live : ∀ c ∈ xs, c.ok)
   have bound : amount (placesNeeded xs) (charges pick xs) ≤ 2^placesNeeded xs := by
     rw [amount_eq live,shift]
     exact Nat.mul_le_mul_right _ (by omega)
-  obtain ⟨ds,result,value,test⟩ := charged size bound
+  obtain ⟨ds,result,value,test⟩ := charged (charge_depth xs pick) bound
   rw [amount_eq live] at value test
   rw [shift,Nat.mul_right_cancel_iff (Nat.pow_pos (by decide))] at test
   rw [collect_eq live]
@@ -142,6 +144,50 @@ theorem gap (live : ∀ c ∈ xs, c.ok)
   intro paid
   have hit := coverage paid i
   simp [miss,address] at hit
+
+-- This direction uses the observed digit vector, even when the
+-- individual claims have no assumed separation.
+theorem paid (live : ∀ c ∈ xs, c.ok) {ds}
+    (ok : collect (fun _ => true) xs = some ds) (unit : isOne ds = true) :
+    mass (fun _ => true) (normalize (frames xs)) = 2^precision (frames xs) := by
+  rw [collect_eq live] at ok
+  obtain ⟨len,exact⟩ := measured (by simp) (charge_depth xs _) ok
+  have eq := (one_iff len).mp unit
+  have zero : units (placesNeeded xs) [] = 0 := by simp [units,BitTape.number]
+  rw [exact,zero,Nat.zero_add,amount_eq live] at eq
+  apply Nat.mul_right_cancel (Nat.pow_pos (by decide : 0 < 2)
+    (n:=placesNeeded xs - precision (frames xs)))
+  rw [eq,←Nat.pow_add,Nat.add_sub_of_le (precision_le live)]
+
+private theorem bounded {e : Endpoint} (fit : places e ≤ n) :
+    DyadicExposure.units n e ≤ 2^n := by
+  cases e with
+  | none => simp [DyadicExposure.units,places]
+  | some bs =>
+    change bs.length ≤ n at fit
+    change BitTape.number bs * 2^(n-bs.length) ≤ _
+    have top := Nat.mul_le_mul_right (2^(n-bs.length)) (Nat.le_of_lt (BitTape.canonical bs).1)
+    rwa [←Nat.pow_add,Nat.add_sub_of_le fit] at top
+
+theorem endpoints (live : ∀ c ∈ xs, c.ok) :
+    ∀ p ∈ normalize (frames xs), p.lo < p.hi ∧ p.hi ≤ 2^precision (frames xs) := by
+  intro p h
+  obtain ⟨e,mem,rfl⟩ := List.mem_map.mp h
+  have ready := (least (frames xs) _).mp (Nat.le_refl _) e mem
+  refine ⟨?_,bounded (Nat.max_le.mp ready).2⟩
+  obtain ⟨c,hit,rfl⟩ := List.mem_map.mp mem
+  have good := live c hit
+  have width := RangeBound.mass good.1 good.2 c.emitted c.deferred c.answer ready
+  have pos := Nat.mul_pos (Nat.sub_pos_of_lt good.1)
+    (Nat.pow_pos (by decide : 0 < 2) (n:=precision (frames xs)))
+  rw [←width] at pos
+  have nonempty := Nat.pos_of_mul_pos_right pos
+  unfold Path.width at nonempty
+  unfold Callback.observation
+  omega
+
+#print axioms paid
+#print axioms endpoints
 
 theorem released {d row t} (live : ∀ c ∈ xs, c.ok)
     (hit : release d row (frames xs) = some t) :

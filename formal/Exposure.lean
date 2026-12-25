@@ -55,6 +55,13 @@ private theorem scanned (ok : walk lo xs = some hi) :
 
 private theorem arranged : (ordered xs).Perm xs := List.mergeSort_perm ..
 
+private theorem by_start : (ordered xs).Pairwise (fun x y => x.lo ≤ y.lo) := by
+  unfold ordered
+  refine (List.sorted_mergeSort (le:=fun x y : Path α => decide (x.lo ≤ y.lo))
+    ?_ ?_ xs).imp (fun h => of_decide_eq_true h)
+  · simp only [decide_eq_true_eq]; exact fun _ _ _ => Nat.le_trans
+  · simp only [Bool.or_eq_true,decide_eq_true_eq]; exact fun _ _ => Nat.le_total ..
+
 private theorem sorted (ok : walk lo ys = some hi) (perm : xs.Perm ys) :
     ordered xs = ys := by
   have lt := (scanned ok).2.2.1
@@ -64,15 +71,9 @@ private theorem sorted (ok : walk lo ys = some hi) (perm : xs.Perm ys) :
   have moved := arranged.trans perm
   have ne := (moved.map Path.lo).symm.nodup unique
   rw [List.Nodup,List.pairwise_map] at ne
-  have le : (ordered xs).Pairwise (fun x y => x.lo ≤ y.lo) := by
-    unfold ordered
-    refine (List.sorted_mergeSort (le:=fun x y : Path α => decide (x.lo ≤ y.lo))
-      ?_ ?_ xs).imp (fun h => of_decide_eq_true h)
-    · simp only [decide_eq_true_eq]; exact fun _ _ _ => Nat.le_trans
-    · simp only [Bool.or_eq_true,decide_eq_true_eq]; exact fun _ _ => Nat.le_total ..
   apply List.Perm.eq_of_sorted (le:=fun x y => x.lo < y.lo) _ _ lt moved
   · intro a b _ _ _ _; omega
-  · exact (le.and ne).imp (fun ⟨h,neq⟩ => Nat.lt_of_le_of_ne h neq)
+  · exact (by_start.and ne).imp (fun ⟨h,neq⟩ => Nat.lt_of_le_of_ne h neq)
 
 theorem permuted (ok : closed depth xs) (changed : ys.Perm xs) : closed depth ys := by
   have done := beq_iff_eq.mp ok
@@ -171,6 +172,72 @@ theorem balance (ok : disjoint depth xs) :
 
 #print axioms disjoint_of_closed
 #print axioms balance
+
+-- The persistent frontier tests the union. Charged mass counts every
+-- occurrence. The two tests together also rule out overlapping paths.
+def Covers (depth : Nat) (xs : List (Path α)) :=
+  ∀ i, i < 2^depth → ∃ p ∈ xs, owns i p
+
+private theorem consumed (sorted : xs.Pairwise (fun x y => x.lo ≤ y.lo))
+    (fit : ∀ x ∈ xs, x.lo < x.hi ∧ x.hi ≤ hi)
+    (cover : ∀ i, lo ≤ i → i < hi → ∃ x ∈ xs, owns i x)
+    (le : lo ≤ hi) :
+    hi ≤ lo + (xs.map Path.width).sum ∧
+      (lo + (xs.map Path.width).sum = hi → walk lo xs = some hi) := by
+  induction xs generalizing lo with
+  | nil =>
+    have eq : lo = hi := by
+      by_cases endPt : lo = hi
+      · exact endPt
+      · obtain ⟨p,h,_⟩ := cover lo (by omega) (by omega)
+        contradiction
+    simp [eq,walk]
+  | cons x xs ih =>
+    obtain ⟨first,tail⟩ := List.pairwise_cons.mp sorted
+    obtain ⟨⟨pos,bound⟩,range⟩ := List.forall_mem_cons.mp fit
+    simp only [List.map_cons,List.sum_cons,Path.width]
+    by_cases endPt : lo = hi
+    · constructor <;> intros <;> omega
+    have start : x.lo ≤ lo := by
+      obtain ⟨p,h,cell⟩ := cover lo (by omega) (by omega)
+      have left := (of_decide_eq_true cell).1
+      rcases List.mem_cons.mp h with rfl | mem
+      · exact left
+      · exact Nat.le_trans (first p mem) left
+    have more : ∀ i, max lo x.hi ≤ i → i < hi → ∃ p ∈ xs, owns i p := by
+      intro i ge lt
+      obtain ⟨p,h,cell⟩ := cover i (by omega) lt
+      rcases List.mem_cons.mp h with rfl | mem
+      · have := (of_decide_eq_true cell).2
+        omega
+      · exact ⟨p,mem,cell⟩
+    obtain ⟨lower,exact⟩ := ih tail range more (by omega)
+    refine ⟨by omega,?_⟩
+    intro paid
+    have origin : x.lo = lo := by omega
+    rw [walk,if_pos ⟨origin,by omega⟩]
+    rw [Nat.max_eq_right (by omega : lo ≤ x.hi)] at exact
+    exact exact (by omega)
+
+theorem covered_iff (fit : ∀ x ∈ xs, x.lo < x.hi ∧ x.hi ≤ 2^depth) :
+    closed depth xs = true ↔ Covers depth xs ∧ mass (fun _ => true) xs = 2^depth := by
+  constructor
+  · intro ok
+    refine ⟨?_,totals ok⟩
+    intro i bound
+    have one := coverage ok i
+    rw [if_pos bound] at one
+    obtain ⟨p,h⟩ := List.length_eq_one_iff.mp one
+    exact ⟨p,List.mem_filter.mp (by rw [h];simp)⟩
+  · rintro ⟨cover,paid⟩
+    apply beq_iff_eq.mpr
+    refine (consumed by_start (fun x h => fit x (arranged.mem_iff.mp h)) ?_ (Nat.zero_le _)).2 ?_
+    · intro i _ bound
+      obtain ⟨x,mem,own⟩ := cover i bound
+      exact ⟨x,arranged.mem_iff.mpr mem,own⟩
+    · simpa [mass,(arranged.map Path.width).sum_nat] using paid
+
+#print axioms covered_iff
 
 theorem reordered (changed : ys.Perm xs) (pick : Option α → Bool) :
     count pick ys = count pick xs ∧ mass pick ys = mass pick xs :=

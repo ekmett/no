@@ -556,6 +556,8 @@ roots = [
   "PathMass",
   "CallbackMass",
   "LivePrefix",
+  "FrontierCut",
+  "FrontierRelease",
   "SlotBits",
   "AnswerKey",
   "AnswerDecimal",
