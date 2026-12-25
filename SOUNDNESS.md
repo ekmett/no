@@ -349,41 +349,68 @@ rows, exact checks of omitted definitions and the original preparation
 and source premises. The bound on bad characteristics can use the
 residual gate list. The CLI's `--bounds` still uses the whole plan.
 
-For an ideal single interaction with independent uniform challenges at
-the prescribed times, these counts suggest the following union bound
-conditional on correct arithmetic and binding, authenticated oracles.
+### One full-layout oracle interaction
+
+[No.SingleRun.uniform](formal/SingleRun.lean) bounds acceptance of a
+fixed prepared record rejected by the exact integer check. It covers
+one ideal interaction on the full gate list with a prior cap A on
+candidate attempts. Let `L = 2^253`, `d = L−1−5n > 0` and `r = floor(2n/6)`.
+On a nonempty finite list of equally likely tapes the bound is
 
 ```
-ε_projection + (n−1)/(q−1−5n) + 15(2r+1)/q + 2n/q + 2^-134
+Pr[accept] ≤ A D(B)/2^124 + (n−1)/d + 15(2r+1)/L + 2n/L + 2^-134.
 ```
 
-Use the worst permitted q if accounting before field selection.
+Lean proves the integer inequality after multiplying by the number of
+tapes and by `L d`. Using L covers every possible selected characteristic
+before the draw. `SingleRun.sound` also accepts other common denominators
+with explicit upper bounds for each term.
+
+The `Run` relation describes the verifier output on every tape. It
+tests candidate pairs in order and rejects on exhaustion. On success
+the verifier checks all side comparisons and the five opening values
+against the linked rows. It draws one weight per prescribed component
+and one challenge per committed fold layer. Once the terminal constant
+is fixed, the verdict equals the conjunction of `Combined.Checked` over
+512 ordered starting pairs. Each path tests both composition values
+and the fold equations through the constant.
+
 [FreshDraw.lean](formal/FreshDraw.lean) proves local bounds for the
-remaining terms under conditional bounds on individual answers.
+individual terms under conditional bounds on each answer.
 
+- Each tested candidate uses the [masked index bound](#which-probability-is-bounded)
+  of `1/2^124` per index before the witness test.
 - After excluding frequent characteristics, `outside` bounds eligible
-  heavy points for a fixed linked table by `(n−1)/d` if each point has
-  mass at most `1/d`. The expression above uses `d = q−1−5n`.
-- `weight` and `fold` bound one exceptional choice each, using the
+  heavy points for a fixed linked table by `(n−1)/(q−1−5n)` if each
+  point has mass at most `1/(q−1−5n)`.
+- Each weight and fold challenge has mass at most `1/q` per value.
+  `weight` and `fold` bound one exceptional choice each, using the
   current error radius and a column fixed before the draw. The displayed
   sum uses fifteen weight draws and the fold budget for one transcript.
 - At an eligible point that is not heavy, `paths` bounds acceptance
   with regular weights, clean folds and authenticated checks. Each
   ordered sequence must have mass at most `1/m^512` at that history.
 
-`Account.mixed` adds local charges expressed over a common denominator.
-A history can split into branches with different later trials. Each
-branch inherits the same remaining budget. Removing the tapes already
-charged for an exception permits reuse of a response when that same
-exception is ruled out. Stopping early must leave no uncovered failure.
+`SingleRun.sound` constructs the coverage argument for this game.
+At each draw it charges the exceptional answers, then partitions the
+remaining tapes by the answers revealed. The later oracle choices can
+vary by history. Outside the charged events the proof derives
+`Batch.regular` and `Proximity.Clean` by induction. On the last draw
+every accepting tape is charged to the path bound. `Account.mixed`
+adds these costs, including unsuccessful candidate attempts.
 
-Applying this rule to the verifier still requires a proof that its
-accepting false transcripts are covered by such a tree. In particular,
-justify prior fixation and binding of the record, table and layers,
-the conditional challenge laws after each history, and a budget that
-includes retries at every commitment boundary. The single-interaction
-expression excludes those retries. Neither SHAKE nor the concrete
-Fiat–Shamir transcript has been shown to supply these hypotheses.
+The game assumes prior fixation of the integer record, correct field
+encoding and domains, linked ordered rows with idle padding, and
+authenticated reads from the table and each layer fixed before its
+challenge. The mass bounds must hold conditionally at every history.
+Connecting [the Rust verifier](proof/src/field/fri.rs) to this game
+still requires checking the implementation, authentication and binding,
+and the challenge laws including rejection sampling. The theorem
+excludes restarts at other commitments, the residual layout and
+standalone FRI. It establishes no Fiat–Shamir reduction for the concrete
+hash transcript.
+
+### Consequences for arithmetic evidence
 
 The [scalar certificate](formal/Scalar.lean) generalizes the logical
 conclusion to annotated expressions over addition, multiplication,

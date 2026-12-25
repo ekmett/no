@@ -454,6 +454,7 @@ roots = [
   "PrimeCheck",
   "Candidates",
   "FreshDraw",
+  "SingleRun",
   "Signed",
   "SignedPlan",
   "SignedTerms",
