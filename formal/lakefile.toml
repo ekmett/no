@@ -159,6 +159,7 @@ roots = [
   "ProducerQueue",
   "StoredColumns",
   "Incidence",
+  "IncidentWake",
   "Stack",
   "Selector",
   "StackAir",

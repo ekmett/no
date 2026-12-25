@@ -334,3 +334,42 @@ fn original_incidence() {
         }
     }
 }
+
+// The addition can be visited before the square on the same input.
+// The newly written square is then responsible for waking the sum.
+#[test]
+fn original_notifications() {
+    let text = "%rule bounded : S<5 -> pair S X. %query pair ((X*X)+X) X.";
+    let mut kernel = Kernel::new(10_000);
+    let mut parser = discovery::parser(text).unwrap();
+    parser.run(&mut kernel, false).unwrap();
+    let mut g = Graph::lower(&parser.program, &parser.program.queries[0], 1000).unwrap();
+    let mut pool = kernel.pool().clone();
+    let [sum, x] = g.boundary[..] else {
+        unreachable!()
+    };
+    let Source::Result(add) = g.wires[sum].source else {
+        unreachable!()
+    };
+    let Relation::Define(eq) = g.factors[add].relation else {
+        unreachable!()
+    };
+    let square = eq.ports[..2].iter().copied().find(|&i| i != x).unwrap();
+    for early in [false, true] {
+        g.wires[x]
+            .incident
+            .sort_unstable_by_key(|&i| (i == add) != early);
+        for n in 0..8 {
+            let row = g.reconstruct(&mut pool, [(x, Word::small(n))], 3);
+            let actual = row.map(|r| unpack(&[r[sum], r[x], r[square]]));
+            let expected = (n * n + n < 5).then_some(vec![n * n + n, n, n * n]);
+            assert_eq!(actual, expected);
+        }
+    }
+    g.wires[square].incident.retain(|&i| i != add);
+    assert!(g.reconstruct(&mut pool, [(x, Word::small(1))], 3).is_none());
+    assert!(Graph::default()
+        .reconstruct(&mut pool, [], 0)
+        .unwrap()
+        .is_empty());
+}

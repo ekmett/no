@@ -823,6 +823,23 @@ and the destination to be fresh. Once one schedule completes, any ordering
 of the work list can complete. A producer that becomes ready during an
 incident scan still has a notification from the newly written operand.
 
+[The notification queue](formal/IncidentWake.lean) reads producers in
+the incident order supplied for each original wire. For example, when
+evaluating `X*X+X`, the addition can appear first on `X` and wait for
+the square. Writing the square posts the second opportunity. A scan
+finishes every producer that was ready at its start and read that wire.
+Each pop decreases the number of remaining notifications plus pending
+producers by one.
+
+Given checked incidence and any permutation of the initial literal and
+choice notifications, the queue succeeds exactly when a valid producer
+order exists. Every original factor gets a notification with all ports
+available, including a repeated input or a domain check with no emitted
+gate. The proof separates scheduling from arithmetic replay. Rust fuses
+the two and can stop at a failed obligation. The [Rust control](src/scalar/columns.rs)
+reverses the two readers and removes a required notification to check
+both outcomes.
+
 `Stored.traversal_records` starts with a scoped natural plan, a cut,
 the producer directions and a successful schedule. Given the completed
 key scan and local traversals, the stored columns, pins and input cut
