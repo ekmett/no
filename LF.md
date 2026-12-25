@@ -517,8 +517,19 @@ before the ordinary checker validates its typing and usage.
 
 A bare `empty = nil.` leaves the element type unknown. Write
 `empty = nil {nat}.` or `empty : vec 0 nat = nil.` to supply it.
-The elaborator uses structural matching and higher-order patterns. It leaves general higher-order equations and arithmetic inversion to explicit arguments. Inferred arguments are for LF terms. Search patterns use explicit
-arguments and query holes.
+The elaborator uses structural matching, higher-order patterns and
+exact inverses for natural indices. For example, matching `vec (add n 1) a`
+against `vec 1 a` determines `n = 0`. The same rule lets synthesis
+specialize a constructor before searching for a tail of length zero.
+
+Given a natural numeral, search can undo addition by a known natural or
+multiplication by a known positive factor. Each step requires a natural
+difference or an exact quotient. Either operand can be the known one.
+If a later constraint fixes an operand, the elaborator retries the
+equation. Multiplication by zero cannot determine its other operand.
+Signed operations and general higher-order equations still require
+independent constraints or explicit arguments. See also
+[implicit arguments in typed queries](RELATIONS.md#implicit-arguments-in-typed-queries).
 
 ## Higher-order patterns
 

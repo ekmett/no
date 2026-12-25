@@ -120,6 +120,52 @@ run("t : nat -> type. take : {0 n : nat} -> t (add 1 n) -o nat. "
     "ok : pi (0 i : nat). t (add 1 i) -o nat = i x => take x.")
 print("Units: duality, injectivity, abstract families and cancellation passed")
 
+# An equation with one known operand at each step has a unique natural
+# preimage. Check the actual inferred argument in both orientations.
+for expr, value in [("add n 0", lambda n: n), ("add 7 n", lambda n: n + 7),
+                    ("mul n 9", lambda n: n * 9), ("mul 3 (add n 1)", lambda n: 3 * (n+1)),
+                    ("add (mul 5 n) 2", lambda n: 5*n + 2)]:
+    for n in (0, 1, 2**300 + 7):
+        preimage = (f"t : nat -> type. hit : t {value(n)}. "
+                    f"make : {{0 n : nat}} -> t ({expr}). "
+                    f"read : {{1 n : nat}} -> t ({expr}) -> nat = n x => n. ")
+        assert run(preimage + f"%check make : t {value(n)}. %norm read hit : nat.")[-1] == f"ok %norm = {n}"
+run("t : nat -> type. k = add 2 1. shift : nat -> nat = n => add 7 (mul n k). "
+    "one : {0 n : nat} -> t (shift n). %check one : t 13.")
+scale = 2**263 + 91
+run(f"t : nat -> type. mk : {{0 n : nat}} -> t (mul {scale} n). "
+    f"%check mk : t {scale * (scale + 1)}.")
+# A later index can make a previously ambiguous inverse determinate.
+for op, result in [("add", 9), ("mul", 18)]:
+    late = f"r : nat -> nat -> type. mk : {{0 i j : nat}} -> r ({op} i j) j. "
+    run(late + f"%check mk : r {result} 3.")
+# Neither side starts as a numeral. Solving the second index makes
+# the first equation an exact inverse.
+assert run("r : nat -> nat -> type. mk : {0 n : nat} -> r (mul n 2) n. "
+           "read : {1 i : nat} -> r (add i 1) 3 -> nat = i x => i. "
+           "%norm read mk : nat.")[-1] == "ok %norm = 5"
+run("r : nat -> nat -> type. mk : {0 i j : nat} -> r (mul i j) i. "
+    "%check mk : r 0 0.", "cannot infer implicit")
+for expr, target in [("mul n 0", 1), ("mul n 3", 7), ("add 4 n", 3)]:
+    run(f"t : nat -> type. a : pi (0 n : nat). t ({expr}). %synth bad : t {target}.",
+        "unresolved")
+run("t : nat -> type. a : {0 n : nat} -> t (mul 0 n). %check a : t 0.", "cannot infer implicit")
+run("t : nat -> type. a : {0 n m : nat} -> t (add n m). %check a : t 6.", "cannot infer implicit")
+run("t : nat -> type. a : {0 n : nat} -> t (mul n 0). %check a {37} : t 0.")
+for op in ["int_add", "int_mul", "sub"]:
+    run(f"t : int -> type. a : {{0 i : int}} -> t ({op} i 3). %check a : t 12.",
+        "cannot infer implicit")
+run("t : int -> type. a : {0 n : nat} -> t (int_add (of_nat n) 3). "
+    "%check a : t 12.", "cannot infer implicit")
+# Inversion may expose a higher-order pattern, subject to the same
+# scope and distinct-variable checks as a direct equation.
+under = "t : nat -> type. f : {0 h : nat -> nat} -> pi (0 j : nat). t (add (h j) 1). "
+run(under + "%check f : pi (0 j : nat). t 5.")
+run(under.replace("nat -> nat}", "nat -> nat -> nat}").replace("h j", "h j j")
+    + "%check f : pi (0 j : nat). t 5.", "cannot infer implicit")
+run("t : nat -> type. f : {0 n : nat} -> pi (0 j : nat). t (add n 1). "
+    "%check f : pi (0 j : nat). t (add j 1).", "younger binder")
+
 # These positive examples mirror the impredicative rules in formal/Core.lean.
 core = """gamma : type = not (pi (0 a : type). not nat).
 seven : gamma = counter nat 7.
@@ -892,6 +938,22 @@ run(dep.replace("pred_p n -o pred_q n", "pred_p n -> pred_q n"),"unresolved")
 run(dep.replace("(1 n : nat)","(0 n : nat)"))
 run(dep.replace("(1 n : nat)","(w n : nat)"))
 run(dep.replace("pred_p n -o pred_q n -o pred_r n", "pred_p n -o pred_q n -o pred_r (add n 1)").replace("pred_q n). pred_r n", "pred_q n). pred_r (add n 1)"))
+# The result fixes n before the tail proof is chosen. This consumes no
+# decoder bits. The synthesized term still has to spend each input once.
+vectors = ("vec : nat -> type -> type. nil : pi (0 a : type). vec 0 a. "
+           "cons : pi (0 n : nat) (0 a : type). a -o vec n a -o vec (add n 1) a. ")
+single = vectors + "%synth singleton : pi (0 a : type). a -o vec 1 a."
+proof = run(single, flags=("--proof",))
+assert proof == run(single, flags=("--proof", "--bits", "-"))
+assert "cons 0" in proof[0]
+run(single.replace("vec 1 a.", "vec 2 a."), "unresolved")
+run(single.replace("a -o vec 1 a.", "a -o a -o vec 2 a."))
+run("p : nat -> type. make : pi (1 i : nat). p (add 1 i). "
+    "%synth bad : nat -o p 4.", "unresolved")
+alternatives = ("p : nat -> type. shift : pi (0 n : nat). p (add 2 n). "
+                "scale : pi (0 n : nat). p (mul n 2). %synth hit : p 8.")
+answers = run(alternatives, flags=("--bit-depth", "1"))
+assert sorted(row.split("hit = ")[1] for row in answers) == ["scale 4.", "shift 6."]
 # A left-over choice of erased argument has identical resources in
 # both branches, but only one choice makes the rest of the type work.
 exists=(examples/"choose.no").read_text()

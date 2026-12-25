@@ -64,6 +64,11 @@ pub enum Binder {
     Implicit,
 }
 
+pub(crate) enum NaturalOp {
+    Add,
+    Mul,
+}
+
 #[derive(Clone, Copy)]
 pub enum Node {
     Symbol(usize), // untrusted search syntax, excluded from kernel judgments
@@ -916,15 +921,19 @@ impl Kernel {
             }
         }
     }
-    pub fn addends(&self, t: Id) -> Option<(Id, Id)> {
-        if let App(f, y) = self.node(t) {
-            if let App(op, x) = self.node(f) {
-                if op == self.add {
-                    return Some((x, y));
-                }
-            }
-        }
-        None
+    pub(crate) fn natural_application(&self, t: Id) -> Option<(NaturalOp, Id, Id)> {
+        let App(f, y) = self.node(t) else { return None };
+        let App(op, x) = self.node(f) else {
+            return None;
+        };
+        let op = if op == self.add {
+            NaturalOp::Add
+        } else if op == self.mul {
+            NaturalOp::Mul
+        } else {
+            return None;
+        };
+        Some((op, x, y))
     }
     pub(crate) fn register_application(&mut self, id: Id, path: Vec<bool>) -> Result<(), String> {
         if self.projections.iter().any(|(head, _)| *head == id) {

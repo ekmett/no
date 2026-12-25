@@ -179,7 +179,9 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(vec + "nil : pi (0 a : type). vec 0 a. "
                             "cons : pi (0 n : nat) (0 a : type). a -o vec n a -o vec (add n 1) a. "
                             "%synth singleton : pi (0 a : type). a -o vec 1 a.")
-    prove(source, "singleton = a x => cons 0 a x (nil a).", "singleton")
+    expected = compile_term(source, "singleton = a x => cons 0 a x (nil a).")
+    prove(source, run(no, "--proof", source), "singleton")
+    assert dag.read_text() == expected
     source.write_text(vec + "pair : pi (0 t : type). t -o t -o vec 2 t. "
                             "%synth rows : pi (0 n : nat) (0 a : type). "
                             "vec n a -o vec n a -o vec 2 (vec n a).")

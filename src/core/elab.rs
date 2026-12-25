@@ -3,8 +3,9 @@
 //! A hole is an opaque symbol during conversion. The kernel rejects symbols.
 #[path = "coverage.rs"]
 pub mod coverage;
-use crate::lf::{Binder, Id, Kernel, Node::*, INT, KIND, NAT, TYPE};
+use crate::lf::{Binder, Id, Kernel, NaturalOp, Node::*, INT, KIND, NAT, TYPE};
 use crate::lf_parse::{visible, Scope};
+use crate::number::{zero, Word};
 use crate::usage::{Qty, Tape, Use};
 use std::collections::{HashMap, HashSet};
 
@@ -663,6 +664,51 @@ impl Elab<'_> {
                 _ => false,
             })
     }
+    // Peel a natural equation only where the remaining operand has a
+    // unique preimage. The ordinary scoped unifier handles the leaf, and
+    // conversion still checks the original equation after substitution.
+    fn invert_natural(&mut self, mut expr: Id, mut value: Word, d: usize) -> Result<(), String> {
+        while let Some((op, x, y)) = self.k.natural_application(expr) {
+            let x = self.k.whnf(x)?;
+            let y = self.k.whnf(y)?;
+            let (known, rest) = match (self.k.node(x), self.k.node(y)) {
+                (Num(n), _) => (n, y),
+                (_, Num(n)) => (n, x),
+                _ => {
+                    // A later index or premise may determine one operand.
+                    if !self.k.fixed_under(expr, d) {
+                        let target = self.k.push(Num(value));
+                        self.pending.push((expr, target, d));
+                    }
+                    return Ok(());
+                }
+            };
+            match op {
+                NaturalOp::Add => {
+                    if self.k.pool.less(value, known) {
+                        return Ok(());
+                    }
+                    self.k.pool.sub(&mut value, known);
+                }
+                NaturalOp::Mul => {
+                    // Division by zero has no unique inverse, even at zero.
+                    let Some((quotient, remainder)) = self.k.pool.divide(value, known) else {
+                        return Ok(());
+                    };
+                    if !remainder.same(zero()) {
+                        return Ok(());
+                    }
+                    value = quotient;
+                }
+            }
+            expr = rest;
+        }
+        if self.flexible(expr).is_some() {
+            let target = self.k.push(Num(value));
+            self.unify(expr, target, d)?;
+        }
+        Ok(())
+    }
     fn unify(&mut self, l: Id, r: Id, d: usize) -> Result<(), String> {
         // An unsolved hole under a binder may later become a closed
         // term. Defer the equation, never a capture of an actual local.
@@ -737,19 +783,30 @@ impl Elab<'_> {
             _ => (),
         }
         match (self.k.node(a), self.k.node(b)) {
+            (App(..), Num(n)) => self.invert_natural(a, n, d),
+            (Num(n), App(..)) => self.invert_natural(b, n, d),
             // Congruence is one-way for an arbitrary family. Decompose
             // only a common free constructor, after unfolding definitions.
             // An independent premise can still determine either index.
             (App(f, x), App(g, y)) => {
                 // Addition is cancellative in either argument when
                 // the other one agrees. It is not jointly injective.
-                if let (Some((u, v)), Some((s, t))) = (self.k.addends(a), self.k.addends(b)) {
-                    if self.same_summand(v, t, d)? {
-                        return self.unify(u, s, d);
+                if let (Some((left, u, v)), Some((right, s, t))) =
+                    (self.k.natural_application(a), self.k.natural_application(b))
+                {
+                    if matches!((left, right), (NaturalOp::Add, NaturalOp::Add)) {
+                        if self.same_summand(v, t, d)? {
+                            return self.unify(u, s, d);
+                        }
+                        if self.same_summand(u, s, d)? {
+                            return self.unify(v, t, d);
+                        }
                     }
-                    if self.same_summand(u, s, d)? {
-                        return self.unify(v, t, d);
+                    // One side may become a numeral after another equation.
+                    if !self.k.fixed_under(a, d) || !self.k.fixed_under(b, d) {
+                        self.pending.push((a, b, d));
                     }
+                    return Ok(());
                 }
                 if let Some(head) = self.k.rigid_head(a) {
                     if self.k.rigid_head(b) == Some(head) {
