@@ -10,7 +10,19 @@ src=examples/round-robin.no
 target/release/no "$src"
 target/release/no --proof "$src" > calendar.proof
 target/release/no-check --verify-proof calendar.proof "$src"
+target/release/no --proof-graph "$src" > calendar.graph
+target/release/no-check --verify-proof calendar.graph "$src"
+target/release/no-check --compile-proof calendar.graph "$src" > replay.graph
+target/release/no-check --verify-proof replay.graph "$src"
 ```
+
+For the same query, build and search strategy, ordinary output,
+`--proof`, `--proof-graph` and `--witness` select the same calendar.
+Another build or strategy may find a different calendar first.
+`--proof` writes an LF claim as text. `--proof-graph` writes the checked
+graph directly, retaining shared terms. The representations may differ
+after elaboration. Both formats can be verified and compiled against
+the source.
 
 One possible answer is
 
@@ -69,15 +81,28 @@ python3 benchmarks/solve.py --case booked6 --case league10 --case last10 \
   --case complete10 --case clash10 --case division10 --case flex10
 ```
 
-Run the larger cases individually, for example
-`python3 benchmarks/solve.py --case flex14 --json flex14.json`.
-[First-answer time](README.md#reading-a-result) includes setup and, on
-success, constructing and checking the LF answer. A complete input still
-pays that cost. Warm queries share the loaded program. Exporting proof
-text and checking it with `no-check` are separate operations.
+For a larger contrast, run the two fourteen-team requests together.
 
-The largest cases probe different limits. Search can run out of steps
-on `division14`. LF answer checking can exhaust its own budget even on
-`complete16`. A checked answer can also fit when replay of exported
-proof text exceeds the LF budget. Only `no_answer` on a mathematically
-impossible request counts as a successful negative measurement.
+```sh
+python3 benchmarks/solve.py --case division14 --case flex14 --json fourteen.json
+```
+
+With seven teams per division, `division14` books all 49 cross games.
+The solver returns `no_answer`. The 42 bookings in `flex14` leave seven
+cross games for the seven remaining rounds. Each of these rounds must
+have at least one cross game by parity, so each has exactly one. The
+solver returns a checked calendar.
+
+[First-answer time](README.md#reading-a-result) includes setup and, on
+success, constructing and checking the LF answer. Warm queries share
+the loaded program. Proof export and independent verification are
+separate runs. At the default budgets, `league14` and `flex14` both
+exported graphs that `no-check` verified and recompiled. Exporting text
+hit the LF step limit on both. Even when text verifies, compiling it
+can require more work, as on `league10`.
+
+Run `complete16` separately to probe LF answer checking. In this fully
+booked case the LF answer budget ran out despite all dates being given.
+Neither a checking limit nor a search limit establishes impossibility.
+Only `no_answer` on a mathematically impossible request counts as a
+successful negative measurement.

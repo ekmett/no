@@ -90,6 +90,14 @@ class RoundRobin(unittest.TestCase):
             claim.write_bytes(subprocess.check_output([no, "--proof", example]))
             subprocess.check_output([checker, "--verify-proof", claim, example])
 
+            graph = Path(d) / "games.graph"
+            data = subprocess.check_output([no, "--proof-graph", example])
+            self.assertTrue(data.startswith(b"NO-LF-1\n"))
+            graph.write_bytes(data)
+            subprocess.check_output([checker, "--verify-proof", graph, example])
+            replay = subprocess.check_output([checker, "--compile-proof", graph, example])
+            self.assertEqual(replay, data)
+
 
 if __name__ == "__main__":
     unittest.main()
