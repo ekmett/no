@@ -81,6 +81,104 @@ assert run(f"%rule sqI : Y=X**2 -> sq X Y. %query sq _ {big*big}. %query sq _ {b
     f"sq {big} {big*big}","no_answer"]
 print("wide signed arithmetic and exact inverse squares: pass")
 
+# A constructor's arithmetic indices must have the same values under
+# relational search as under LF conversion. Widening a natural binder
+# inside a signed expression leaves the original binder constraint intact.
+signed = """
+reading : int -> type.
+sense : reading (sub 2 6).
+affine : nat -> int -> type.
+line : pi (0 x : nat). affine x (add (mul -3 x) 1).
+doubled : int -> int -> type.
+twice : pi (0 x : int). doubled x (add x x).
+partial : (int -o int) -> type.
+minusFrom : partial (sub 8).
+"""
+assert run(signed + """
+%check sense : reading -4.
+%check line 5 : affine 5 -14.
+%query reading (-4).
+%query affine 5 _.
+%query affine _ (-14).
+%query affine _ 4.
+%query doubled _ (-14).
+%query doubled _ (-15).
+%query partial _.
+""") == ["reading (-4)", "affine 5 (-14)", "affine 5 (-14)", "no_answer",
+         "doubled (-7) (-14)", "no_answer", "partial (sub 8)"]
+assert len(run(signed + "%query reading (-4). %query affine _ (-14).", "--proof")) == 2
+
+# Explicit widening preserves both the value and the natural domain.
+# A shared variable under a cast is still the same variable.
+casts = """reading : int -> type. cold : reading -1. warm : reading 1.
+    both : nat -> int -> type. different : both 1 2. same : both 1 1.
+"""
+queries = "%query reading (of_nat 1). %query both X (of_nat X)."
+assert run(casts + queries) == ["reading 1", "both 1 1"]
+assert len(run(casts + queries, "--proof")) == 2
+assert run(casts + "%query all reading (of_nat _).") == ["reading 1"]
+assert run("%query lt _ 3.", "--air", "16")
+assert run("%query lt (of_nat _) 3.", "--air", "16", error=True)
+comparisons = run("%query lt (sub 1 2) 3. %query lt (sub 3 1) 3.")
+assert [line.split()[1:] for line in comparisons] == [["(-1)", "3"], ["2", "3"]]
+
+# Even with a nonnegative result, an explicitly signed operation cannot
+# silently enter a natural-only plan.
+computed = "%rule go : r (sub 6 4). %query r _."
+assert run(computed) == ["r 2"]
+assert "unsupported AIR operator" in run(computed, "--air", "16", error=True)[0]
+
+# An integer's finite search domain is determined by its endpoints.
+# Translating both endpoints must translate all answers, even through zero.
+for origin in (-2**300, -2, 0, 2**300):
+    lo, hi = origin-1, origin+4
+    bounded = f"""window : int -> type.
+       point : pi (0 x : int). lt {lo} x -> lt x {hi} -> ne x {origin} -> window x.
+       %query all window _."""
+    expected = [f"window {number(x)}" for x in range(lo+1, hi) if x != origin]
+    assert sorted(run(bounded)) == sorted(expected)
+for guard in ("lt x 2", "lt x 0", "lt -3 x"):
+    assert run(f"""partialWindow : int -> type.
+       point : pi (0 x : int). {guard} -> partialWindow x.
+       %query all partialWindow _.""") == ["unresolved"]
+
+# Independent holes range over a product. Aliasing them restricts that
+# product to its diagonal, including bounds carried by either binder.
+pair = """pair : int -> int -> type.
+point : pi (0 x : int) (0 y : int).
+  lt -3 x -> lt y 2 -> lt x 1 -> lt -2 y -> pair x y.
+"""
+for query in ("_ _", "X X"):
+    expected = [f"pair {number(x)} {number(y)}"
+                for x, y in itertools.product(range(-2, 1), range(-1, 2))
+                if query == "_ _" or x == y]
+    assert sorted(run(pair + f"%query all pair {query}.")) == sorted(expected)
+assert sorted(run("""pair : int -> int -> type.
+    p : pi (0 x : int) (0 y : nat). lt -3 x -> lt x 2 -> pair x (of_nat y).
+    %query all pair A A.""")) == ["pair 0 0", "pair 1 1"]
+
+# A transparent alias cannot change the domain of a parameter.
+for ty, term, lo in [("nat", "(of_nat x)", 0), ("int", "x", -2)]:
+    alias = f"""z : type = {ty}. g : int -> type.
+        c : pi (0 x : z). lt -3 {term} -> lt {term} 2 -> g {term}.
+        %query all g _."""
+    assert sorted(run(alias)) == sorted(f"g {number(n)}" for n in range(lo, 2))
+
+# Squaring identifies opposite integers. Inversion must recover each
+# distinct preimage inside the domain, even when the root is multiword.
+for guards, target, roots in [("", big*big, [-big, big]), ("", 0, [0]), ("", 2, []),
+                              ("lt -3 x -> lt x 3 ->", 4, [-2, 2]), ("lt x 0 ->", 4, [-2])]:
+    square = f"""sq : int -> int -> type.
+        sqI : pi (0 x : int). {guards} sq x (mul x x).
+        %query all sq _ {target}."""
+    expected = [f"sq {number(x)} {target}" for x in roots] or ["no_answer"]
+    assert sorted(run(square)) == sorted(expected)
+shifted = """sq : nat -> int -> type.
+    sqI : pi (0 x : nat). sq x (mul (sub x 10) (sub x 10)).
+    %query all sq _ 4."""
+assert sorted(run(shifted)) == sorted(["sq 8 4", "sq 12 4"])
+print("Signed LF: casts, interval translation, aliasing and inverse squares passed")
+
 
 def check_grid(grid, b, clues):
     n=b*b

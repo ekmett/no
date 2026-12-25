@@ -1,0 +1,28 @@
+# Mixed arithmetic promotes the natural input exactly once.
+offset : nat -o int -o int = n i => add n i.
+scale : int -o nat -o int = i n => mul i n.
+difference : nat -o nat -o int = x y => sub x y.
+widen : nat -o int = n => n.
+%norm offset 7 -11 : int.
+%norm scale -6 7 : int.
+%norm difference 3 8 : int.
+%norm add -6 (mul 7 2) : int.
+%norm sub -3 -7 : int.
+%norm widen 23 : int.
+%norm offset : nat -o int -o int.
+%check decide : lt -3 5 & lt 0 (sub 4 3).
+%check decide : not (ne (add -3 5) 2).
+%check decide : not (lt -2 -3).
+%check decide : ne (mul -2 -4) -8.
+%norm add -1 1 : int.
+
+# A counterexample carries an actual negative integer.
+below : not (pi (1 x : int). lt 0 x) = counter -3 decide.
+%check below : not (pi (1 x : int). lt 0 x).
+
+reading : int -> type.
+cold : reading -3.
+warm : reading 9.
+%query reading (-3).
+%query reading 9.
+%query lt (-3) 5.

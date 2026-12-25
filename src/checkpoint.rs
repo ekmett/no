@@ -1,7 +1,7 @@
 //! Checkpoints for one immutable query, program, reconstruction mode and
 //! integer pool. Randomness, frontier mass and step limits belong to the
 //! caller. A path key consists of semantic choices, independent of its bits.
-use super::{Decoder, Goal, Id, Pool, Program, State, Word};
+use super::{Candidates, Decoder, Id, Pool, Program, State};
 use std::collections::HashMap;
 
 pub(super) enum Choice {
@@ -12,7 +12,7 @@ pub(super) enum Choice {
     },
     Value {
         wire: Id,
-        values: Vec<usize>,
+        values: Candidates,
         lookup: Option<(Id, Vec<Id>)>,
     },
 }
@@ -20,12 +20,20 @@ impl Choice {
     fn select(&self, prog: &Program, d: &mut Decoder, p: &mut Pool) -> Option<usize> {
         match self {
             Self::Clause { rules, .. } => {
-                d.select(rules.len(), p, |i| prog.clauses[rules[i]].label.clone())
+                d.select(rules.len(), p, |i, _| prog.clauses[rules[i]].label.clone())
             }
-            Self::Value { values, .. } => d.select(values.len(), p, |i| values[i].to_string()),
+            Self::Value { values, .. } => d.select(values.len(), p, |i, pool| {
+                // The weight label is the value resume will assign. Only
+                // its text escapes, so discard any temporary wide integer.
+                let mark = pool.mark();
+                let value = values.value(i, pool);
+                let label = pool.show(value);
+                pool.rewind(mark);
+                label
+            }),
         }
     }
-    fn resume(&self, prog: &Program, state: &mut State, index: usize) {
+    fn resume(&self, prog: &Program, p: &mut Pool, state: &mut State, index: usize) {
         match self {
             Self::Clause { goal, args, rules } => {
                 state.enter(&prog.clauses[rules[index]], args, *goal)
@@ -34,20 +42,14 @@ impl Choice {
                 wire,
                 values,
                 lookup,
-            } => {
-                let v = values[index];
-                state.assign(*wire, Word::small(v));
-                if let Some((cell, xs)) = lookup {
-                    state.goals.push(Goal::Equal(*cell, xs[v - 1]));
-                }
-            }
+            } => state.assign_choice(*wire, values.value(index, p), lookup.as_ref()),
         }
     }
     fn cost(&self) -> usize {
         match self {
             Self::Clause { args, rules, .. } => args.len() + rules.len(),
             Self::Value { values, lookup, .. } => {
-                values.len() + lookup.as_ref().map_or(0, |(_, xs)| xs.len())
+                values.cost() + lookup.as_ref().map_or(0, |(_, xs)| xs.len())
             }
         }
     }
@@ -96,7 +98,7 @@ impl Cache {
                 id = child;
             } else {
                 let mut state = entry.state.clone();
-                entry.choice.resume(prog, &mut state, i);
+                entry.choice.resume(prog, p, &mut state, i);
                 self.parent = Some((id, i));
                 return Some(state);
             }
@@ -129,7 +131,7 @@ impl Cache {
             let saved = state.clone();
             if let Some(i) = selected {
                 self.parent = Some((id, i));
-                choice.resume(prog, state, i);
+                choice.resume(prog, p, state, i);
             }
             self.nodes.push(Saved {
                 state: saved,
@@ -140,7 +142,7 @@ impl Cache {
             // Do not attach a descendant by skipping an uncached edge.
             self.left = 0;
             if let Some(i) = selected {
-                choice.resume(prog, state, i);
+                choice.resume(prog, p, state, i);
             }
         }
         selected.is_some()

@@ -4,7 +4,7 @@
 #[path = "coverage.rs"]
 pub mod coverage;
 discovery_module!(relational, "relational.rs");
-use crate::lf::{Binder, Id, Kernel, Node::*, KIND, NAT, TYPE};
+use crate::lf::{Binder, Id, Kernel, Node::*, INT, KIND, NAT, TYPE};
 use crate::usage::{Qty, Tape, Use};
 use std::collections::{HashMap, HashSet};
 
@@ -237,12 +237,16 @@ impl Elab<'_> {
     }
 
     fn fresh(&mut self, head: Id, pos: usize) -> Id {
+        self.fresh_at(head, pos, self.locals.len())
+    }
+
+    fn fresh_at(&mut self, head: Id, pos: usize, depth: usize) -> Id {
         let name = format!("argument {} of {}", pos, self.k.render(head, 4));
         let id = self.k.symbol(name);
         self.holes.insert(
             id,
             Hole {
-                depth: self.locals.len(),
+                depth,
                 solution: None,
             },
         );
@@ -371,7 +375,7 @@ impl Elab<'_> {
     fn compatible(&mut self, x: Id, y: Id, d: usize) -> Result<bool, String> {
         let x = self.normal(x, d)?;
         let y = self.normal(y, d)?;
-        if let (Num(m), Num(n)) = (self.k.node(x), self.k.node(y)) {
+        if let (Num(m), Num(n)) | (Integer(m), Integer(n)) = (self.k.node(x), self.k.node(y)) {
             return Ok(m.same(n));
         }
         // Under an LF binder the parameter itself is rigid. A constructor
@@ -747,6 +751,7 @@ impl Elab<'_> {
             ),
             Type => (t, KIND),
             Num(_) => (t, NAT),
+            Integer(_) => (t, INT),
             _ => return Err("invalid LF term".to_string()),
         };
         if let (Some(expected), Some(a)) = (expected, want) {
@@ -760,20 +765,26 @@ impl Elab<'_> {
                 },
                 _ => (v, ty),
             };
+            if a == INT && self.normal(ty, d)? == NAT {
+                return Ok((self.k.push(App(self.k.of_nat, v)), INT));
+            }
             self.constrain(ty, a, d)?;
             return Ok((v, ty));
         }
         Ok((v, ty))
     }
-    // An undeclared head in a signature can stand for a type family.
-    fn parameter_sort(&self, mut t: Id) -> Option<Id> {
+    fn parameter_meta(&self, mut t: Id) -> Option<Id> {
         if self.parameters.is_empty() {
             return None;
         }
         while let App(f, _) = self.k.node(t) {
             t = f;
         }
-        self.parameters.contains_key(&t).then_some(TYPE)
+        self.parameters.get(&t).copied()
+    }
+    // An undeclared head in a signature can stand for a type family.
+    fn parameter_sort(&self, t: Id) -> Option<Id> {
+        self.parameter_meta(t).map(|_| TYPE)
     }
     // Infer the telescope of a rigid parameter from its use. Each new
     // argument may depend on earlier rigid locals, and a result may refer
@@ -861,11 +872,71 @@ impl Elab<'_> {
             (v, ty)
         })
     }
+    // A saturated arithmetic head selects its domain from its inputs.
+    // Bare/partial heads keep their declared type. The final LF graph
+    // contains a specific operator and every widening is explicit.
+    fn numeric(&mut self, head: Id, signed: Id, x: Id, y: Id) -> Result<(Id, Id), String> {
+        let d = self.locals.len();
+        let mut args = [x, y];
+        let mut types = [None, None];
+        for (i, a) in args.iter_mut().enumerate() {
+            if matches!(self.k.node(*a), Cases(..) | Unpack(..))
+                || self.focus == Some(*a)
+                || self.slots.iter().any(|&(id, v)| id == *a && v.is_none())
+            {
+                continue;
+            }
+            // Infer a generalized head's telescope on its first occurrence,
+            // even when the next operand needs that telescope. Its numeric
+            // result hole must live at the parameter's own binding depth.
+            let expected = self.parameter_meta(*a).and_then(|m| {
+                let h = self.holes[&m];
+                h.solution
+                    .is_none()
+                    .then(|| self.fresh_at(head, i + 1, h.depth))
+            });
+            let (t, ty) = self.term(*a, expected)?;
+            *a = t;
+            types[i] = Some(ty);
+        }
+        // Either operand may have solved a hole shared with the other.
+        // A known integer selects int. Otherwise use the natural domain.
+        for ty in types.iter_mut().flatten() {
+            *ty = self.normal(*ty, d)?;
+        }
+        let integer = types.contains(&Some(INT));
+        let mut f = if integer { signed } else { head };
+        let mut ty = self.k.constant_type(f);
+        for (a, actual) in args.into_iter().zip(types) {
+            let Pi(q, dom, cod, _) = self.k.node(ty) else {
+                unreachable!()
+            };
+            let arg = match actual {
+                None => self.term(a, Some(dom))?.0,
+                Some(NAT) if integer => self.k.push(App(self.k.of_nat, a)),
+                Some(t) => {
+                    self.constrain(t, dom, d)?;
+                    a
+                }
+            };
+            f = self.k.push(App(f, arg));
+            if self.focus.is_some() {
+                self.weights.insert(f, q);
+            }
+            ty = cod;
+        }
+        Ok((f, ty))
+    }
     fn spine(&mut self, mut head: Id, want: Option<Id>) -> Result<(Id, Id), String> {
         let mut args = Vec::new();
         while let App(f, x) = self.k.node(head) {
             args.push((x, self.written.contains(&head)));
             head = f;
+        }
+        if self.k.signed {
+            if let (Some(op), [(y, false), (x, false)]) = (self.k.promoted(head), args.as_slice()) {
+                return self.numeric(head, op, *x, *y);
+            }
         }
         if let Some(&meta) = self.parameters.get(&head) {
             if self.holes[&meta].solution.is_none() {

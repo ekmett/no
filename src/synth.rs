@@ -220,7 +220,7 @@ impl Search<'_> {
             ),
             Pair(a, b) => format!("<{}, {}>", self.display(a)?, self.display(b)?),
             Var(i) => self.names[self.names.len() - 1 - i].clone(),
-            Num(_) | Const => self.k.render(t, 1),
+            Num(_) | Integer(_) | Const => self.k.render(t, 1),
             _ => return Err("unsupported synthesis output form".to_string()),
         })
     }
@@ -378,7 +378,7 @@ impl Search<'_> {
             if !hits.is_empty() {
                 let (decoder, pool) = self.address.as_mut().unwrap();
                 return Ok(decoder
-                    .select(hits.len(), pool, |i| label(self.k, &self.names, hits[i]))
+                    .select(hits.len(), pool, |i, _| label(self.k, &self.names, hits[i]))
                     .map(|i| hits[i]));
             }
         }
@@ -455,7 +455,7 @@ impl Search<'_> {
                 return Ok(None);
             }
             let (decoder, pool) = self.address.as_mut().unwrap();
-            let Some(i) = decoder.select(count, pool, |i| {
+            let Some(i) = decoder.select(count, pool, |i, _| {
                 if i < choices.len() {
                     return label(self.k, &self.names, choices[i].head);
                 }
@@ -548,7 +548,7 @@ impl Search<'_> {
         }
         if !options.is_empty() {
             if let Some((decoder, pool)) = &mut self.address {
-                let Some(i) = decoder.select(options.len(), pool, |j| {
+                let Some(i) = decoder.select(options.len(), pool, |j, _| {
                     label(self.k, &self.names, options[j].0)
                 }) else {
                     return Ok(Vec::new());
@@ -843,7 +843,7 @@ impl Search<'_> {
                 self.abstract_index(f, index)?,
                 self.abstract_index(x, index)?,
             ),
-            Const | Num(_) => return Some(t),
+            Const | Num(_) | Integer(_) => return Some(t),
             _ => return None,
         };
         Some(self.k.push(node))

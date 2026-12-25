@@ -457,6 +457,12 @@ impl Parser {
             }
             if self.eat("-") {
                 let n = self.infix(k, 7)?;
+                if let Node::Num(v) = k.node(n) {
+                    // Preserve a literal as a literal for typed query replay.
+                    let mut negative = zero();
+                    k.pool.sub(&mut negative, v);
+                    return Ok(k.push(Node::Integer(negative)));
+                }
                 let z = k.push(Node::Num(zero()));
                 return Ok(Self::op(k, "-", z, n));
             }
@@ -535,6 +541,15 @@ impl Parser {
             let a = self.atom(k)?;
             return Ok(k.push(Node::Proj(left, a)));
         }
+        if !self.search && self.eat("-") {
+            if self.peek().is_empty() || !self.peek().bytes().all(|c| c.is_ascii_digit()) {
+                return Err("expected digits in a negative integer".into());
+            }
+            let n = k.pool.integer(&format!("-{}", self.peek()));
+            self.at += 1;
+            k.signed = true;
+            return Ok(k.push(Node::Integer(n)));
+        }
         if !self.peek().is_empty() && self.peek().bytes().all(|c| c.is_ascii_digit()) {
             let n = k.pool.integer(self.peek());
             self.at += 1;
@@ -558,6 +573,7 @@ impl Parser {
         let resolved = self.resolved(name)?;
         if let Ok(id) = k.lookup(&resolved) {
             // Preserve the fast path for files with no omitted arguments.
+            k.signed |= k.integer_head(id);
             k.has_implicits |= matches!(
                 k.node(k.constant_type(id)),
                 Node::Pi(_, _, _, Binder::Implicit)
@@ -820,7 +836,7 @@ impl Parser {
                 self.tokens[self.members[i].0].line,
                 &full,
                 true,
-            );
+            )?;
         }
         self.inferred.clear();
         Ok(format!("%data {}", name))
@@ -951,7 +967,7 @@ impl Parser {
         Ok(t)
     }
     fn elaborate(&self, k: &mut Kernel, t: Id, expected: Option<Id>) -> Result<Id, String> {
-        if !k.has_implicits && self.written.is_empty() {
+        if !k.has_implicits && !k.signed && self.written.is_empty() {
             return Ok(t);
         }
         crate::elab::elaborate(k, &self.written, t, expected)
@@ -984,11 +1000,19 @@ impl Parser {
             .push_str(&format!("{} = {}.\n", name, text));
         Ok((term, text))
     }
-    fn register(&mut self, k: &Kernel, name: &str, ty: Id, id: Id, line: usize) {
+    fn register(
+        &mut self,
+        k: &mut Kernel,
+        name: &str,
+        ty: Id,
+        id: Id,
+        line: usize,
+    ) -> Result<(), String> {
         if self.discovery.is_some() {
             self.objects.push(id);
-            self.program.clause(k, ty, line, name, true);
+            self.program.clause(k, ty, line, name, true)?;
         }
+        Ok(())
     }
     pub fn decl(&mut self, k: &mut Kernel) -> Result<String, String> {
         self.declaration(k, None)
@@ -1244,9 +1268,9 @@ impl Parser {
                     ));
                 }
             }
-            self.program
-                .clause(k, t, line, &name, false)
-                .ok_or("expected a relation in a first-order rule".to_string())?;
+            if !self.program.clause(k, t, line, &name, false)? {
+                return Err("expected a relation in a first-order rule".to_string());
+            }
             self.search_heads
                 .insert(self.program.clauses.last().unwrap().name.clone());
             self.rules.insert(name.clone());
@@ -1274,7 +1298,7 @@ impl Parser {
             self.expect(".")?;
             crate::contra::validate(k, f, term, ty)?;
             let id = k.declare(&name, ty, Some(term))?;
-            self.register(k, &name, ty, id, line);
+            self.register(k, &name, ty, id, line)?;
             return Ok(format!("%contra {} = {}", name, text));
         }
         if self.eat("%synth") {
@@ -1291,7 +1315,7 @@ impl Parser {
             k.check_closed(a, TYPE, false)?;
             let (v, text) = self.evidence(k, replay, &name, a, Request::Synthesize(a))?;
             let id = k.declare(&name, a, Some(v))?;
-            self.register(k, &name, a, id, line);
+            self.register(k, &name, a, id, line)?;
             return Ok(format!("%synth {} = {}", name, text));
         }
         if self.eat("%find") {
@@ -1375,7 +1399,7 @@ impl Parser {
         };
         let id = k.declare(&name, a, value)?;
         if sort == TYPE {
-            self.register(k, &name, a, id, line);
+            self.register(k, &name, a, id, line)?;
         } else if let (Some(driver), Some(rhs)) = (self.discovery, value) {
             (driver.lower)(&mut self.program, k, &name, a, rhs, line);
         }

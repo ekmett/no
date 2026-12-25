@@ -136,6 +136,36 @@ uses unrestricted naturals and the exported claim bounds every wire.
 The [Lean equivalence](formal/Judgment.lean) shows the two agree for
 this particular hypotenuse at every supported width.
 
+### Signed search
+
+An [`int` parameter](LF.md#experimental-signed-integers) can range
+across zero. Give it lower and upper bounds to enumerate a finite interval.
+
+```
+near : int -> type.
+point : pi (0 x : int). lt -3 x -> lt x 2 -> ne x 0 -> near x.
+%query all near _.
+```
+
+The answers are `near (-2)`, `near (-1)` and `near 1`. Shifting both
+bounds and the excluded value by the same amount shifts every answer
+by that amount. The endpoints can be arbitrarily large. The current
+solver enumerates intervals with `high - low ≤ 100,000`, using inclusive
+endpoints before exclusions.
+
+An upper bound alone leaves infinitely many integers below it. If no
+other constraint determines the value or bounds the search, the query
+returns `unresolved`. A `nat` parameter retains its lower bound of zero
+even when used in signed arithmetic.
+
+To relate a natural and its signed image, write the conversion explicitly.
+For `both : nat -> int -> type.`, the pattern `%query both X (of_nat X).`
+uses one natural argument and its widening. Repeating `X` alone would
+ask the checker to match a single LF term at two different types.
+The [natural `--air` exporter](PROOFS.md#supported-arithmetic) can encode
+an exact nonnegative difference `X - Y` in a rule. It rejects a signed
+operation such as `sub X Y` even when its result is positive.
+
 ## Querying an equation
 
 ```
@@ -332,7 +362,8 @@ no --bits 11 --weight y=3 --proof examples/exchange.no
 Weights are local to a choice. Each surviving child starts at weight one.
 Repeat `--weight NAME=N` to set positive 32-bit weights by rule label,
 constructor name, local name in synthesis, or decimal value in a finite
-domain. A name applies at every matching choice. Other names have no
+domain. For example, `--weight -1=3` gives the value `-1` weight three
+wherever it occurs. A name applies at every matching choice. Other names have no
 effect. Additive introduction uses `pair-intro`. Projection heads use `fst` and `snd`. In the first command
 the rule weights are 1, 2, 1. The middle rule then splits its half equally,
 so all four results have probability 1/4 under fair input bits. These are
@@ -402,7 +433,7 @@ square_after_shift %0
 ```
 
 A bounded input can be enumerated before taking an inverse square. Both
-2 and 8 solve `between 0 10 X -> (X-5)**2 = 9`. Unbounded square
-inversion picks the nonnegative root. Enumeration uses nonnegative
-machine-sized bounds with interval width at most 100,000. Exact arithmetic
-uses growable limbs.
+2 and 8 solve `between 0 10 X -> (X-5)**2 = 9`. When inverting `mul x x`
+in a constructor index, search tries the nonnegative square root for
+`x : nat` and both signs for `x : int`, subject to the other constraints.
+Zero has a single preimage. Exact arithmetic uses growable limbs.

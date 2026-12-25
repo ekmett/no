@@ -2,15 +2,19 @@
 mod checkpoint;
 #[path = "db.rs"]
 mod db;
+#[path = "integer_domain.rs"]
+mod integer_domain;
 #[path = "residues.rs"]
 mod residues;
-use crate::anf::arithmetic;
+use crate::anf::{arithmetic, signed_arithmetic};
 use crate::decoder::Decoder;
 use crate::frontend::{Clause, Id, Program, Query, Term};
 use crate::lf::{Binder, Kernel};
 use crate::number::{one, zero, Pool, Word};
 pub use checkpoint::Cache;
 use checkpoint::Choice;
+use integer_domain::IntegerDomain;
+use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
 enum Goal {
@@ -42,7 +46,7 @@ enum Step {
     Wait,
     Fail,
     Fork(Vec<State>),
-    Enumerate(Id, Vec<usize>, Option<(Id, Vec<Id>)>),
+    Enumerate(Id, Candidates, Option<(Id, Vec<Id>)>),
     Error(String),
 }
 enum List {
@@ -51,11 +55,43 @@ enum List {
     Invalid,
 }
 
+// Both the DFS stack and the decoder select by the same ordered index.
+// Don't intern a large integer for every offset when only one is visited.
+enum Candidates {
+    Offsets(Word, Vec<usize>),
+    Roots(Vec<Word>),
+}
+impl Candidates {
+    fn len(&self) -> usize {
+        match self {
+            Self::Offsets(_, xs) => xs.len(),
+            Self::Roots(xs) => xs.len(),
+        }
+    }
+    fn value(&self, i: usize, p: &mut Pool) -> Word {
+        match self {
+            Self::Offsets(base, xs) => {
+                let mut n = Word::small(xs[i]);
+                p.add(&mut n, *base);
+                n
+            }
+            Self::Roots(xs) => xs[i],
+        }
+    }
+    fn cost(&self) -> usize {
+        let words = size_of::<Word>() / size_of::<usize>();
+        match self {
+            Self::Offsets(_, xs) => words + xs.len(),
+            Self::Roots(xs) => words * xs.len(),
+        }
+    }
+}
+
 fn scalar_op(s: &str) -> &str {
     match s {
         "$between" => "between",
-        "lt" => "<",
-        "ne" => "!=",
+        "lt" | "int_lt" => "<",
+        "ne" | "int_ne" => "!=",
         _ => s,
     }
 }
@@ -136,7 +172,8 @@ impl State {
         match &self.heap[self.get(i)] {
             Term::Num(n) => Some(*n),
             Term::Call(f, a) if f == "reify" && a.len() == 1 => self.num(a[0], p),
-            Term::Call(f, a) if arithmetic(f) && a.len() == 2 => {
+            Term::Call(f, a) if a.len() == 2 => {
+                let f = arithmetic(f, a.len())?;
                 let x = self.num(a[0], p);
                 let y = self.num(a[1], p);
                 if f == "*"
@@ -178,6 +215,14 @@ impl State {
     fn assign(&mut self, id: Id, w: Word) {
         let i = self.push(Term::Num(w));
         self.goals.push(Goal::Equal(id, i));
+    }
+    fn assign_choice(&mut self, id: Id, value: Word, lookup: Option<&(Id, Vec<Id>)>) {
+        self.assign(id, value);
+        if let Some((cell, xs)) = lookup {
+            // Only nth generates a lookup, with indices in 1..=xs.len().
+            let index = value.index_value().unwrap();
+            self.goals.push(Goal::Equal(*cell, xs[index - 1]));
+        }
     }
     fn bind(&mut self, x: Id, t: Id) -> Step {
         if self.occurs(x, t) {
@@ -221,8 +266,8 @@ impl State {
                 self.changed = true;
                 return Step::Done;
             }
-            if let Term::Call(f, _) = &self.heap[t] {
-                if arithmetic(f) {
+            if let Term::Call(f, args) = &self.heap[t] {
+                if arithmetic(f, args.len()).is_some() {
                     return Step::Wait;
                 }
             }
@@ -242,7 +287,7 @@ impl State {
                 Step::Done
             }
             (Term::Call(f, xs), Term::Call(g, ys)) => {
-                if arithmetic(f) || arithmetic(g) {
+                if arithmetic(f, xs.len()).is_some() || arithmetic(g, ys.len()).is_some() {
                     return Step::Wait;
                 }
                 if f != g || xs.len() != ys.len() {
@@ -260,9 +305,9 @@ impl State {
         let Term::Call(f, a) = &self.heap[id] else {
             return Step::Fail;
         };
-        if !arithmetic(f) {
+        let Some(f) = arithmetic(f, a.len()) else {
             return Step::Fail;
-        }
+        };
         if a.len() != 2 {
             return Step::Wait;
         }
@@ -292,7 +337,7 @@ impl State {
             _ => return Step::Wait,
         };
         let mut value = target;
-        match f.as_str() {
+        match f {
             "+" => p.sub(&mut value, known),
             "-" if first => p.add(&mut value, known),
             "-" => {
@@ -427,8 +472,8 @@ impl State {
         let ok = |holds: bool| if holds { Step::Done } else { Step::Fail };
         match (f, a.len()) {
             ("=", 2) => Some(self.equal(a[0], a[1], p)),
-            ("natural", 1) => Some(match self.num(a[0], p) {
-                Some(x) => ok(!p.negative(x)),
+            ("natural" | "$integer", 1) => Some(match self.num(a[0], p) {
+                Some(x) => ok(f == "$integer" || !p.negative(x)),
                 None if matches!(self.heap[self.get(a[0])], Term::Nil | Term::Cons(_, _)) => {
                     Step::Fail
                 }
@@ -572,7 +617,7 @@ impl State {
                     }
                     return Some(self.equal(a[2], xs[n - 1], p));
                 }
-                let indices = (1..=xs.len()).collect();
+                let indices = Candidates::Offsets(zero(), (1..=xs.len()).collect());
                 Some(Step::Enumerate(a[0], indices, Some((a[2], xs))))
             }
             _ => None,
@@ -695,16 +740,13 @@ impl State {
         }
     }
 
-    // Only identifier-headed applications and nonnegative literals cross
+    // Only identifier-headed applications and numeric literals cross
     // this boundary. A solution can never supply an LF declaration.
     fn lf_term(&self, id: Id, p: &mut Pool, depth: usize) -> Result<String, String> {
         if depth > 128 {
             return Err("certificate too deep".to_string());
         }
         if let Some(n) = self.num(id, p) {
-            if p.negative(n) {
-                return Err("negative LF literal".to_string());
-            }
             return Ok(p.show(n));
         }
         if self.reconstruct && matches!(self.heap[self.get(id)], Term::Nil | Term::Cons(_, _)) {
@@ -754,7 +796,9 @@ impl State {
             return Err("derivation too deep".to_string());
         }
         if let Term::Call(name, args) = &self.heap[id] {
-            if prog.fused(name, args.len()) || name == "lt" || name == "ne" {
+            if prog.fused(name, args.len())
+                || matches!(name.as_str(), "lt" | "ne" | "int_lt" | "int_ne")
+            {
                 return Ok("decide".to_string());
             }
         }
@@ -837,7 +881,7 @@ impl State {
                 out.push(']');
                 Some(out)
             }
-            Term::Call(f, args) if !arithmetic(f) => {
+            Term::Call(f, args) if arithmetic(f, args.len()).is_none() => {
                 let mut s = f.clone();
                 for &j in args {
                     let a = self.render(j, p, depth + 1)?;
@@ -893,7 +937,8 @@ impl State {
             let Term::Call(op, args) = &self.heap[rhs] else {
                 return false;
             };
-            if !matches!(op.as_str(), "+" | "-" | "*" | "=") || args.len() != 2 {
+            if args.len() != 2 || !matches!(arithmetic(op, args.len()), Some("+" | "-" | "*" | "="))
+            {
                 return false;
             }
             for &a in args {
@@ -932,11 +977,25 @@ impl State {
         // Give finite input domains priority over inverting a square.
         // Otherwise taking only the principal root of (x-5)^2 loses x=2.
         let mut square = None;
-        let mut arithmetic = false;
+        let mut check_residues = false;
+        // Discover the sort before collecting bounds. A signed value has no
+        // implicit lower endpoint, even when an upper bound appears first.
+        // Use the same representative throughout, including aliased inputs.
+        let mut integers = HashMap::<Id, IntegerDomain>::new();
         for job in &self.delayed {
             let Goal::Run(i) = *job else {
                 continue;
             };
+            if let Term::Call(name, args) = &self.heap[self.get(i)] {
+                if matches!(name.as_str(), "$integer" | "int_lt" | "int_ne") {
+                    for &x in args {
+                        if self.free(x) {
+                            integers.entry(self.get(x)).or_default();
+                        }
+                    }
+                }
+                continue;
+            }
             let Term::Define(v, expr) = self.heap[i] else {
                 continue;
             };
@@ -944,16 +1003,27 @@ impl State {
             let Term::Call(f, a) = &self.heap[expr] else {
                 continue;
             };
-            arithmetic |= !decoded && matches!(f.as_str(), "+" | "*");
+            check_residues |= !decoded && matches!(f.as_str(), "+" | "*");
+            let op = arithmetic(f, a.len());
+            if signed_arithmetic(f, a.len()).is_some() {
+                for &x in a.iter().chain(std::iter::once(&v)) {
+                    if self.free(x) {
+                        integers.entry(self.get(x)).or_default();
+                    }
+                }
+            }
             if a.len() == 2
                 && self.free(a[0])
-                && ((f == "*" && self.get(a[0]) == self.get(a[1]))
+                && ((op == Some("*") && self.get(a[0]) == self.get(a[1]))
                     || (f == "**" && self.index(a[1], p) == Some(2)))
             {
                 if let Some(target) = self.num(v, p) {
-                    square = Some((a[0], target));
+                    square = Some((self.get(a[0]), target));
                 }
             }
+        }
+        for &id in integers.keys() {
+            bounds[id].low = None;
         }
         let mut groups = Vec::new();
         let mut intervals = Vec::new();
@@ -972,14 +1042,22 @@ impl State {
             match name {
                 "natural" => bounds[self.get(a[0])].lower(0),
                 "between" => {
-                    let (Some(l), Some(h)) = (self.index(a[0], p), self.index(a[1], p)) else {
+                    let (Some(l), Some(h)) = (self.num(a[0], p), self.num(a[1], p)) else {
                         continue;
                     };
                     let id = self.get(a[2]);
+                    if let Some(integer) = integers.get_mut(&id) {
+                        integer.lower(p, l);
+                        integer.upper(p, h);
+                        continue;
+                    }
+                    let (Some(l), Some(h)) = (l.index_value(), h.index_value()) else {
+                        continue;
+                    };
                     let d = &mut bounds[id];
                     d.lower(l);
                     d.high = d.high.min(h);
-                    if arithmetic && self.free(id) {
+                    if check_residues && self.free(id) {
                         intervals.push(id);
                     }
                 }
@@ -989,7 +1067,14 @@ impl State {
                     } else {
                         (a[1], a[0], true)
                     };
-                    let Some(b) = self.index(n, p) else {
+                    let Some(endpoint) = self.num(n, p) else {
+                        continue;
+                    };
+                    if let Some(integer) = integers.get_mut(&self.get(v)) {
+                        integer.compare(p, name, rev, endpoint);
+                        continue;
+                    }
+                    let Some(b) = endpoint.index_value() else {
                         continue;
                     };
                     let d = &mut bounds[self.get(v)];
@@ -1042,6 +1127,29 @@ impl State {
                 _ => (),
             }
         }
+        for (&id, d) in &mut integers {
+            d.intersect(p, &bounds[id]);
+            if d.empty(p) {
+                return Step::Fail;
+            }
+        }
+        if let Some((id, target)) = square {
+            if let Some(d) = integers.get(&id) {
+                let Some(root) = p.square_root(target) else {
+                    return Step::Fail;
+                };
+                let mut negative = zero();
+                p.sub(&mut negative, root);
+                let mut roots = Vec::new();
+                if negative != root && d.allows(p, negative) {
+                    roots.push(negative);
+                }
+                if d.allows(p, root) {
+                    roots.push(root);
+                }
+                return Step::Enumerate(id, Candidates::Roots(roots), None);
+            }
+        }
         // Hidden singles are forced by the coverage half of permutation.
         if let Some(db) = db.as_deref_mut() {
             db.advance();
@@ -1080,10 +1188,21 @@ impl State {
         }
         let mut best = usize::MAX;
         let mut candidates = Vec::new();
+        let mut base = zero();
         for (i, d) in bounds.iter().enumerate() {
             if !matches!(self.heap[i], Term::Free) {
                 continue;
             }
+            let translated;
+            let (origin, d) = if let Some(integer) = integers.get(&i) {
+                let Some((origin, offsets)) = integer.offsets(p) else {
+                    continue;
+                };
+                translated = offsets;
+                (origin, &translated)
+            } else {
+                (zero(), d)
+            };
             let Some(low) = d.low else {
                 continue;
             };
@@ -1106,12 +1225,15 @@ impl State {
                 return Step::Fail;
             }
             if values.len() == 1 {
-                self.assign(i, Word::small(values[0]));
+                let mut value = Word::small(values[0]);
+                p.add(&mut value, origin);
+                self.assign(i, value);
                 return Step::Done;
             }
             if best == usize::MAX || values.len() < candidates.len() {
                 best = i;
                 candidates = values;
+                base = origin;
             }
         }
         if let Some((id, target)) = square {
@@ -1135,7 +1257,7 @@ impl State {
         if !intervals.is_empty() && !self.residue_support(&bounds, &intervals) {
             return Step::Fail;
         }
-        Step::Enumerate(best, candidates, None)
+        Step::Enumerate(best, Candidates::Offsets(base, candidates), None)
     }
 }
 
@@ -1189,10 +1311,11 @@ fn drive(
         None
     };
     let initial = resume.unwrap_or_else(|| {
+        let (heap, setup) = query.instantiate();
         let mut goals = vec![Goal::Run(query.root)];
-        goals.extend(query.setup.iter().rev().map(|&id| Goal::Run(id)));
+        goals.extend(setup.into_iter().rev().map(Goal::Run));
         State {
-            heap: query.nodes.clone(),
+            heap,
             goals,
             delayed: Vec::new(),
             changed: false,
@@ -1203,21 +1326,18 @@ fn drive(
     });
     // A suspended domain owns one snapshot. Branches are instantiated
     // on demand, so between(1,100000,x) doesn't copy the heap 100000 times.
-    let mut stack = vec![(initial, None::<(Id, Vec<usize>, Option<(Id, Vec<Id>)>)>)];
+    let mut stack = vec![(
+        initial,
+        None::<(Id, Candidates, usize, Option<(Id, Vec<Id>)>)>,
+    )];
     let mut out = String::new();
     let mut unresolved = false;
     while let Some((mut s, choice)) = stack.pop() {
-        if let Some((id, mut values, lookup)) = choice {
-            let Some(n) = values.pop() else {
-                continue;
-            };
-            let extra = lookup.as_ref().map(|(v, xs)| Goal::Equal(*v, xs[n - 1]));
-            if !values.is_empty() {
-                stack.push((s.clone(), Some((id, values, lookup))));
-            }
-            s.assign(id, Word::small(n));
-            if let Some(g) = extra {
-                s.goals.push(g);
+        if let Some((id, values, i, lookup)) = choice {
+            let next = (i + 1 < values.len()).then(|| s.clone());
+            s.assign_choice(id, values.value(i, p), lookup.as_ref());
+            if let Some(next) = next {
+                stack.push((next, Some((id, values, i + 1, lookup))));
             }
         }
         loop {
@@ -1301,16 +1421,13 @@ fn drive(
                         break;
                     }
                 }
-                Step::Enumerate(id, mut values, lookup) => {
+                Step::Enumerate(id, values, lookup) => {
+                    if values.len() == 0 {
+                        break;
+                    }
                     if let Some((d, cache)) = &mut decoder {
-                        if values.is_empty() {
-                            break;
-                        }
                         if values.len() == 1 {
-                            s.assign(id, Word::small(values[0]));
-                            if let Some((v, xs)) = lookup {
-                                s.goals.push(Goal::Equal(v, xs[values[0] - 1]));
-                            }
+                            s.assign_choice(id, values.value(0, p), lookup.as_ref());
                         } else if !cache.choose(
                             prog,
                             p,
@@ -1326,8 +1443,7 @@ fn drive(
                         }
                         continue;
                     }
-                    values.reverse();
-                    stack.push((s, Some((id, values, lookup))));
+                    stack.push((s, Some((id, values, 0, lookup))));
                     break;
                 }
                 Step::Fork(mut branches) => {

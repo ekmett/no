@@ -17,7 +17,7 @@ def identifier (s : String) : Bool :=
   !s.isEmpty && (s.front.isAlpha || s.front = '_') &&
     s.toList.all (fun c => c.isAlphanum || c = '_' || c = '\'') &&
     !["type","pi","not","decide","counter","cut","case","end","of","return",
-      "inl","inr","cases","unpack","snd","fst","lt","ne","add","mul","void","absurd","nat","unit","top","bot","contradict","runBot","toTop"].contains s
+      "inl","inr","cases","unpack","snd","fst","lt","ne","add","mul","sub","int","of_nat","int_add","int_mul","int_ne","int_lt","void","absurd","nat","unit","top","bot","contradict","runBot","toTop"].contains s
 
 def constantName (s : String) : Bool := identifier s && s.front.isLower
 

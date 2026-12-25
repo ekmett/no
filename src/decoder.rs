@@ -149,7 +149,7 @@ impl Decoder {
         &mut self,
         n: usize,
         p: &mut Pool,
-        label: impl Fn(usize) -> String,
+        label: impl Fn(usize, &mut Pool) -> String,
     ) -> Option<usize> {
         if n == 1 {
             return Some(0);
@@ -162,7 +162,7 @@ impl Decoder {
             let mut w = Vec::new();
             if !self.weights.is_empty() {
                 for i in 0..n {
-                    w.push(*self.weights.get(&label(i)).unwrap_or(&1));
+                    w.push(*self.weights.get(&label(i, p)).unwrap_or(&1));
                 }
             }
             let choice = range.select(n, &w, || {

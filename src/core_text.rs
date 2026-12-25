@@ -45,6 +45,10 @@ impl Graph {
         }
         let line = match k.node(t) {
             Type => "type".into(),
+            Integer(_) => return Err("signed integer outside the natural core graph".into()),
+            Const if k.integer_head(t) => {
+                return Err("signed integer outside the natural core graph".into())
+            }
             Const if t == NAT => "nat".into(),
             Const if t == k.add => "add".into(),
             Const if t == k.mul => "mul".into(),

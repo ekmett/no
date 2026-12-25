@@ -485,6 +485,10 @@ impl Document {
         } else {
             match t.text.as_str() {
                 "nat" => "nat : type",
+                "int" => "int : type",
+                "of_nat" => "of_nat : nat -o int",
+                "int_add" | "int_mul" | "sub" => "int -o int -o int",
+                "int_lt" | "int_ne" => "int -> int -> type",
                 "type" => "Classifier of object types",
                 "void" => "void : type",
                 "top" => "top : type = not void",
@@ -549,6 +553,13 @@ impl Document {
         }
         for name in [
             "nat",
+            "int",
+            "of_nat",
+            "sub",
+            "int_add",
+            "int_mul",
+            "int_lt",
+            "int_ne",
             "void",
             "top",
             "bot",
@@ -856,7 +867,10 @@ impl Document {
                 6
             } else if s.as_bytes()[0].is_ascii_digit() {
                 5
-            } else if matches!(s, "type" | "nat" | "void" | "top" | "bot" | "lt" | "ne") {
+            } else if matches!(
+                s,
+                "type" | "nat" | "int" | "void" | "top" | "bot" | "lt" | "ne"
+            ) {
                 1
             } else if matches!(
                 s,

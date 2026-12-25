@@ -22,6 +22,7 @@ pub type Id = usize;
 pub const KIND: Id = 0;
 pub const TYPE: Id = 1;
 pub const NAT: Id = 2;
+pub const INT: Id = 3;
 
 // Visibility guides elaboration and proof printing. Conversion and
 // resource accounting concern only the underlying dependent product.
@@ -40,6 +41,7 @@ pub enum Node {
     Const,
     Var(usize),
     Num(Word),
+    Integer(Word),
     Pi(Qty, Id, Id, Binder),
     Lam(usize, Id),
     App(Id, Id),
@@ -109,6 +111,7 @@ pub struct Mark {
     values: usize,
     fuel: usize,
     implicit: bool,
+    signed: bool,
     quotient: Option<(Id, Id)>,
     list_ops: Option<(Id, Id)>,
 }
@@ -128,6 +131,13 @@ pub struct Kernel {
     nodes: Vec<Node>,
     loose: Vec<usize>,
     pub has_implicits: bool,
+    pub signed: bool,
+    pub of_nat: Id,
+    int_add: Id,
+    int_mul: Id,
+    int_sub: Id,
+    int_lt: Id,
+    int_ne: Id,
     names: Vec<String>,
     globals: HashMap<String, Id>,
     decls: HashMap<Id, (Id, Option<Id>)>,
@@ -157,6 +167,13 @@ impl Kernel {
             nodes: vec![Kind, Type],
             loose: vec![0, 0],
             has_implicits: false,
+            signed: false,
+            of_nat: 0,
+            int_add: 0,
+            int_mul: 0,
+            int_sub: 0,
+            int_lt: 0,
+            int_ne: 0,
             names: Vec::new(),
             globals: HashMap::new(),
             decls: HashMap::new(),
@@ -171,6 +188,7 @@ impl Kernel {
             list_ops: None,
         };
         k.declare("nat", TYPE, None).unwrap();
+        k.declare("int", TYPE, None).unwrap();
         // Church encodings of the two positive units. In each body
         // the erased result parameter is the outermost binder.
         let r = k.remember_name("r".to_string());
@@ -189,6 +207,17 @@ impl Kernel {
         let relation = k.push(Pi(Qty::Zero, NAT, pred, Binder::Arrow));
         k.ne = k.declare("ne", relation, None).unwrap();
         k.lt = k.declare("lt", relation, None).unwrap();
+        let promote = k.arrow(NAT, INT).unwrap();
+        k.of_nat = k.declare("of_nat", promote, None).unwrap();
+        let unary = k.arrow(INT, INT).unwrap();
+        let binary = k.arrow(INT, unary).unwrap();
+        k.int_add = k.declare("int_add", binary, None).unwrap();
+        k.int_mul = k.declare("int_mul", binary, None).unwrap();
+        k.int_sub = k.declare("sub", binary, None).unwrap();
+        let pred = k.push(Pi(Qty::Zero, INT, TYPE, Binder::Arrow));
+        let relation = k.push(Pi(Qty::Zero, INT, pred, Binder::Arrow));
+        k.int_ne = k.declare("int_ne", relation, None).unwrap();
+        k.int_lt = k.declare("int_lt", relation, None).unwrap();
         k.fuel = 100_000;
         k.check_closed(empty, TYPE, false).unwrap();
         k.check_closed(one, TYPE, false).unwrap();
@@ -199,6 +228,39 @@ impl Kernel {
         k.fuel = fuel;
         k.has_implicits = false;
         k
+    }
+    pub fn integer_head(&self, id: Id) -> bool {
+        id == INT
+            || id == self.of_nat
+            || self.integer_op(id)
+            || id == self.int_lt
+            || id == self.int_ne
+    }
+    pub fn promoted(&self, op: Id) -> Option<Id> {
+        if op == self.add {
+            Some(self.int_add)
+        } else if op == self.mul {
+            Some(self.int_mul)
+        } else if op == self.lt {
+            Some(self.int_lt)
+        } else if op == self.ne {
+            Some(self.int_ne)
+        } else {
+            None
+        }
+    }
+    fn integer_op(&self, op: Id) -> bool {
+        op == self.int_add || op == self.int_mul || op == self.int_sub
+    }
+    fn calculate(&mut self, op: Id, mut x: Word, y: Word) -> Word {
+        if op == self.int_add {
+            self.pool.add(&mut x, y);
+        } else if op == self.int_sub {
+            self.pool.sub(&mut x, y);
+        } else {
+            self.pool.mul(&mut x, y);
+        }
+        x
     }
     pub fn mark(&self) -> Mark {
         Mark {
@@ -213,6 +275,7 @@ impl Kernel {
             values: self.pool.mark(),
             fuel: self.fuel,
             implicit: self.has_implicits,
+            signed: self.signed,
             quotient: self.quotient,
             list_ops: self.list_ops,
         }
@@ -233,6 +296,7 @@ impl Kernel {
         self.constructors.retain(|id, _| *id < m.nodes);
         self.pool.rewind(m.values);
         self.has_implicits = m.implicit;
+        self.signed = m.signed;
         self.quotient = m.quotient;
         self.list_ops = m.list_ops;
         self.fuel = m.fuel;
@@ -344,7 +408,7 @@ impl Kernel {
                 self.loose[f].max(self.loose[x])
             }
             Cases(x, l, r) => self.loose[x].max(self.loose[l]).max(self.loose[r]),
-            Kind | Type | Const | Num(_) | Decide => 0,
+            Kind | Type | Const | Num(_) | Integer(_) | Decide => 0,
         };
         self.loose.push(loose);
         self.nodes.push(n);
@@ -553,7 +617,21 @@ impl Kernel {
                         t = reduced;
                         continue;
                     }
+                    if g == self.of_nat {
+                        let v = self.whnf(a)?;
+                        if let Num(n) = self.node(v) {
+                            return Ok(self.push(Integer(n)));
+                        }
+                    }
                     if let App(op, x) = self.nodes[g] {
+                        if self.integer_op(op) {
+                            let i = self.whnf(x)?;
+                            let j = self.whnf(a)?;
+                            if let (Integer(m), Integer(n)) = (self.node(i), self.node(j)) {
+                                let value = self.calculate(op, m, n);
+                                return Ok(self.push(Integer(value)));
+                            }
+                        }
                         if op == self.add || op == self.mul {
                             let i = self.whnf(x)?;
                             let j = self.whnf(a)?;
@@ -690,6 +768,7 @@ impl Kernel {
             && !self.eliminators.contains_key(&t)
             && t != self.add
             && t != self.mul
+            && !self.integer_op(t)
         {
             return Some(t);
         }
@@ -704,7 +783,7 @@ impl Kernel {
         }
         match (self.node(a), self.node(b)) {
             (Var(i), Var(j)) => return Ok(i == j),
-            (Num(i), Num(j)) => return Ok(i.same(j)),
+            (Num(i), Num(j)) | (Integer(i), Integer(j)) => return Ok(i.same(j)),
             (Const, Const) if self.decls[&a].1.is_none() && self.decls[&b].1.is_none() => {
                 return Ok(false)
             }
@@ -732,7 +811,7 @@ impl Kernel {
         }
         Ok(match (self.nodes[l], self.nodes[r]) {
             (Decide, Decide) => true,
-            (Num(x), Num(y)) => x.same(y),
+            (Num(x), Num(y)) | (Integer(x), Integer(y)) => x.same(y),
             (Var(x), Var(y)) => x == y,
             (Not(x), Not(y)) | (Lam(_, x), Lam(_, y)) => self.syntax_equal(x, y)?,
             // Extensional comparison when only one side exposes a lambda.
@@ -764,7 +843,7 @@ impl Kernel {
         let applied = self.push(App(f, x));
         self.syntax_equal(body, applied)
     }
-    // Only closed natural comparisons are decidable here. A stuck
+    // Only closed numeric comparisons are decidable here. A stuck
     // computation, missing derivation or failed search proves neither side.
     pub(crate) fn decide(&mut self, ty: Id) -> Result<bool, String> {
         let (head, negative) = match self.nodes[ty] {
@@ -773,11 +852,17 @@ impl Kernel {
         };
         if let App(f, y) = self.nodes[head] {
             if let App(op, x) = self.nodes[f] {
-                if op == self.lt || op == self.ne {
+                let signed = op == self.int_lt || op == self.int_ne;
+                if signed || op == self.lt || op == self.ne {
                     let a = self.whnf(x)?;
                     let b = self.whnf(y)?;
-                    if let (Num(m), Num(n)) = (self.nodes[a], self.nodes[b]) {
-                        let truth = if op == self.lt {
+                    let values = match (self.node(a), self.node(b)) {
+                        (Integer(m), Integer(n)) if signed => Some((m, n)),
+                        (Num(m), Num(n)) if !signed => Some((m, n)),
+                        _ => None,
+                    };
+                    if let Some((m, n)) = values {
+                        let truth = if op == self.lt || op == self.int_lt {
                             self.pool.less(m, n)
                         } else {
                             !m.same(n)
@@ -1089,7 +1174,9 @@ impl Kernel {
             Kind => Err("invalid kind".to_string()),
             Type => Ok((KIND, env)),
             Const => Ok((self.decls[&t].0, env)),
+            Num(n) if self.pool.negative(n) => Err("negative natural literal".into()),
             Num(_) => Ok((NAT, env)),
+            Integer(_) => Ok((INT, env)),
             Var(i) => {
                 let level = self.context.len() - i - 1;
                 let local = &self.context[level];
@@ -1245,7 +1332,7 @@ impl Kernel {
                 .unwrap()
                 .0
                 .clone(),
-            Num(n) => self.pool.show(n),
+            Num(n) | Integer(n) => self.pool.show(n),
             Var(i) => format!("#{}", i),
             App(f, x) => format!("({} {})", sub(f), sub(x)),
             Pi(q, a, b, _) => format!("(pi ({} _ : {}). {})", q.name(), sub(a), sub(b)),

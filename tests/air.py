@@ -67,7 +67,7 @@ with tempfile.TemporaryDirectory() as tmp:
         print(width,"bits, square proof",len(blob),"bytes")
 
     n=2**160-1
-    prove(f"%rule sub : X - 1 = Z -> gap X Z. %query gap {n+1} _.", 176)
+    prove(f"%rule gap_step : X - 1 = Z -> gap X Z. %query gap {n+1} _.", 176)
     prove(f"%rule inc : X + 1 = Z -> step X Z. %query step {n} _.", 176)
     prove("%rule r : X != 3 -> X <= 5 -> between 3 6 X -> ok X. %query ok _.",16)
     prove("%rule dup : X = 9 -> same X X. %query same _ 9.",16)

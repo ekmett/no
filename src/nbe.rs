@@ -13,6 +13,7 @@ enum Value {
     LazyApp(V, V),
     Atom(Id),
     Nat(Word),
+    Integer(Word),
     Decide,
     Rigid(usize),
     Lam(usize, Id, Env),
@@ -152,6 +153,7 @@ impl<'a> Eval<'a> {
             Node::Kind | Node::Type | Node::Symbol(_) => Atom(t),
             Node::Decide => Decide,
             Node::Num(n) => Nat(n),
+            Node::Integer(n) => Integer(n),
             Node::Lam(n, b) => Lam(n, b, e),
             Node::Pi(q, a, b, vis) => Pi(q, self.delay(a, e), b, e, vis),
             Node::App(f, a) => {
@@ -261,8 +263,18 @@ impl<'a> Eval<'a> {
                 let local = self.cons(x, e);
                 return self.eval(b, local);
             }
+            Atom(c) if c == self.k.of_nat => {
+                if let Nat(n) = self.force(x)? {
+                    return Ok(Integer(n));
+                }
+            }
             App(op, a) => {
                 if let Atom(c) = self.vals[op] {
+                    if self.k.integer_op(c) {
+                        if let (Integer(m), Integer(n)) = (self.force(a)?, self.force(x)?) {
+                            return Ok(Integer(self.k.calculate(c, m, n)));
+                        }
+                    }
                     if c == self.k.add || c == self.k.mul {
                         if let (Nat(mut m), Nat(n)) = (self.force(a)?, self.force(x)?) {
                             if c == self.k.add {
@@ -397,7 +409,7 @@ impl<'a> Eval<'a> {
         }
         Ok(match (self.force(a)?, self.force(b)?) {
             (Atom(x), Atom(y)) | (Rigid(x), Rigid(y)) => x == y,
-            (Nat(x), Nat(y)) => x.same(y),
+            (Nat(x), Nat(y)) | (Integer(x), Integer(y)) => x.same(y),
             (Decide, Decide) => true,
             (Lam(..) | Arm(..), _) | (_, Lam(..) | Arm(..)) => {
                 let v = self.alloc(Rigid(d));
@@ -445,6 +457,7 @@ impl<'a> Eval<'a> {
             Lazy(..) | LazyApp(..) => unreachable!(),
             Atom(i) => return Ok(i),
             Nat(x) => Node::Num(x),
+            Integer(x) => Node::Integer(x),
             Decide => Node::Decide,
             Rigid(l) => Node::Var(
                 d.checked_sub(l + 1)

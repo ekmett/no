@@ -125,6 +125,32 @@ each variable zero times and once. Since the operations are coordinatewise,
 two traversals cover the whole context. The checker validates the filled
 declaration independently.
 
+### Experimental signed integers
+
+The [integer example](examples/integers.no) explores one-way widening.
+For `n : nat`, the explicit conversion `of_nat n : int` preserves the
+value and usage of `n`. The elaborator can insert this conversion where
+an argument of type `int` is expected. A signed result stays signed even
+when its value happens to be positive.
+
+```
+shift : nat -o int -o int = n i => add n i.
+%norm shift 3 -4 : int.
+%check decide : lt (sub 3 8) 0.
+```
+
+Here `shift 3 -4` computes `-1`. Fully applied `add`, `mul`, `lt` and
+`ne` select signed arithmetic when an operand has type `int`. Two
+natural operands retain the natural operation. Subtraction with `sub`
+returns an integer. The choice of widening rules is experimental.
+
+The Rust LF checkers support signed conversion and closed comparisons.
+Use parentheses around negative query arguments, as in `%query reading (-3).`
+See [signed search](RELATIONS.md#signed-search) for bounded enumeration.
+`%find` still enumerates naturals. A signed LF calculation can check
+successfully even when it lies outside the
+[bounded natural arithmetic fragment](PROOFS.md#supported-arithmetic).
+
 ### Multiplicity variables
 
 The parser accepts concrete grades. The [Lean reference](formal/Multiplicity.lean)
@@ -672,7 +698,8 @@ The returned term for `small` is `counter 10 decide`. Replace the find command w
 `bad : not small = counter 10 decide.` to replay it without search.
 The checker instantiates the body at 10 and checks negative evidence for
 `lt 10 10`. The witness field inherits the product's quantity. `decide`
-checks closed `lt` and `ne` comparisons, their conjunctions and their refutations over exact naturals.
+checks closed `lt` and `ne` comparisons, their conjunctions and their refutations
+over exact naturals and integers.
 `%find` tries natural literals from zero through an inclusive machine-sized
 bound, then submits a successful candidate to the checker. Exhaustion is
 unresolved and never counts as evidence. The [Lean search proof](formal/Find.lean)
@@ -947,7 +974,7 @@ signature when replaying the printed claims.
 [The proof producer](examples/certify.no) uses ordinary relational
 clauses. Applications such as `num 20` retain their LF syntax.
 `offer x y` becomes an additive pair. This restricted translation accepts
-natural literals and applications. Only the signature can introduce
+numeric literals and applications. Only the signature can introduce
 assumptions. For the first tree it checks the conclusion
 
 ```

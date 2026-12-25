@@ -5,8 +5,22 @@ use crate::frontend::{Id, Term};
 use crate::number::{Pool, Word};
 use std::collections::HashMap;
 
-pub fn arithmetic(name: &str) -> bool {
-    matches!(name, "+" | "-" | "*" | "/" | "%" | "**" | "reify" | "=")
+// Keep the resolved LF operation in the graph (including its signed sort)
+// and share only the integer evaluator. A partial application stays data.
+pub fn signed_arithmetic(name: &str, arity: usize) -> Option<&'static str> {
+    match name {
+        "int_add" if arity == 2 => Some("+"),
+        "int_mul" if arity == 2 => Some("*"),
+        "sub" if arity == 2 => Some("-"),
+        _ => None,
+    }
+}
+
+pub fn arithmetic(name: &str, arity: usize) -> Option<&str> {
+    match name {
+        "+" | "-" | "*" | "/" | "%" | "**" | "reify" | "=" => Some(name),
+        _ => signed_arithmetic(name, arity),
+    }
 }
 
 // The parser emits operands before their users, except a callback can be
@@ -44,7 +58,7 @@ pub fn normalize(nodes: &mut Vec<Term>, head: &mut [Id], goals: &mut Vec<Id>) ->
             Term::Apply(f, args) => Term::Apply(ids[f], args.iter().map(|i| ids[*i]).collect()),
             Term::Call(name, args) => {
                 let args: Vec<_> = args.iter().map(|i| ids[*i]).collect();
-                if !is_goal[old] && arithmetic(&name) {
+                if !is_goal[old] && arithmetic(&name, args.len()).is_some() {
                     let key = (name, args);
                     if let Some(&i) = values.get(&key) {
                         ids[old] = i;
@@ -96,7 +110,7 @@ fn term(nodes: &[Term], id: Id, pool: &Pool) -> String {
         Term::Define(x, rhs) => format!("%{} := {}", x, term(nodes, *rhs, pool)),
         Term::Call(f, args) => call(f, args),
         Term::Apply(f, args) => call(&format!("%{}", f), args),
-        Term::Link(_) => unreachable!(),
+        Term::Link(i) => term(nodes, *i, pool),
     }
 }
 

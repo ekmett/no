@@ -78,6 +78,16 @@ struct Frame {
     nodes: Vec<Term>,
 }
 impl Frame {
+    fn signed_operand(&self, k: &Kernel, id: Id) -> bool {
+        match &self.nodes[id] {
+            Term::Num(n) => k.pool.negative(*n),
+            Term::Call(op, args) => {
+                (op == "of_nat" && args.len() == 1)
+                    || crate::anf::signed_arithmetic(op, args.len()).is_some()
+            }
+            _ => false,
+        }
+    }
     fn put(&mut self, term: Term) -> Id {
         let id = self.nodes.len();
         self.nodes.push(term);
@@ -100,6 +110,11 @@ impl Frame {
             t = f;
         }
         args.reverse();
+        // Widening preserves the mathematical integer. The original
+        // binder constraints and the checked LF claim retain the sort.
+        if t == k.of_nat && args.len() == 1 {
+            return self.lower(k, args[0]);
+        }
         // Erase only the element parameter of the checked list constructors.
         if let Some((nil, cons)) = k.list_ops() {
             if t == nil && args.len() == 1 {
@@ -115,7 +130,9 @@ impl Frame {
             *x = self.lower(k, *x)?;
         }
         let variable = match k.node(t) {
-            Node::Num(n) if args.is_empty() => return Some(self.put(Term::Num(n))),
+            Node::Num(n) | Node::Integer(n) if args.is_empty() => {
+                return Some(self.put(Term::Num(n)))
+            }
             Node::Var(i) => self.binders[self.binders.len() - 1 - i]?,
             _ => {
                 let s = k.spelling(t)?;
@@ -128,6 +145,17 @@ impl Frame {
                         "[]" if args.is_empty() => return Some(self.put(Term::Nil)),
                         "::" if args.len() == 2 => {
                             return Some(self.put(Term::Cons(args[0], args[1])))
+                        }
+                        "lt" | "ne" | "add" | "mul"
+                            if args.len() == 2
+                                && args.iter().any(|&id| self.signed_operand(k, id)) =>
+                        {
+                            match s {
+                                "lt" => "int_lt",
+                                "ne" => "int_ne",
+                                "add" => "int_add",
+                                _ => "int_mul",
+                            }
                         }
                         "add" if args.len() == 2 => "+",
                         "mul" if args.len() == 2 => "*",
@@ -160,44 +188,61 @@ impl Program {
 
     pub fn clause(
         &mut self,
-        k: &Kernel,
+        k: &mut Kernel,
         mut t: Id,
         line: usize,
         label: &str,
         typed: bool,
-    ) -> Option<()> {
+    ) -> Result<bool, String> {
         let mut spine = Vec::new();
         let mut f = Frame::default();
         let mut body = Vec::new();
-        let mut naturals = Vec::new();
+        let mut guards = Vec::new();
         while let Node::Pi(_, dom, cod, visibility) = k.node(t) {
             if visibility != Binder::Arrow {
                 let v = f.put(Term::Free);
                 f.binders.push(Some(v));
                 spine.push((v, visibility));
-                if k.spelling(dom) == Some("nat") {
-                    naturals.push(v);
+                // A transparent alias preserves the domain, including the
+                // nonnegativity of an input that is later widened to int.
+                let dom = if typed
+                    && matches!(k.node(dom), Node::Const | Node::App(_, _))
+                    && k.rigid_head(dom).is_none()
+                {
+                    k.whnf(dom)?
+                } else {
+                    dom
+                };
+                match k.spelling(dom) {
+                    Some("nat") => guards.push(("natural", v)),
+                    Some("int") => guards.push(("$integer", v)),
+                    _ => (),
                 }
             } else {
-                let g = f.goal(k, dom)?;
+                let Some(g) = f.goal(k, dom) else {
+                    return Ok(false);
+                };
                 body.push(g);
                 spine.push((g, Binder::Arrow));
                 f.binders.push(None);
             }
             t = cod;
         }
-        let head_id = f.goal(k, t)?;
+        let Some(head_id) = f.goal(k, t) else {
+            return Ok(false);
+        };
         let Term::Call(name, mut head) = f.nodes[head_id].clone() else {
-            return None;
+            return Ok(false);
         };
         f.nodes.pop();
-        for v in naturals {
-            body.push(f.put(Term::Call("natural".to_string(), vec![v])));
+        for (guard, v) in guards {
+            body.push(f.put(Term::Call(guard.to_string(), vec![v])));
         }
         let ids = crate::anf::normalize(&mut f.nodes, &mut head, &mut body);
         for (id, _) in &mut spine {
             *id = ids[*id];
         }
+        lower_casts(&mut f.nodes, &mut body);
         self.clauses.push(Clause {
             label: label.to_string(),
             constructor: typed.then(|| label.to_string()),
@@ -208,7 +253,7 @@ impl Program {
             nodes: f.nodes,
             line,
         });
-        Some(())
+        Ok(true)
     }
     pub fn query(&mut self, k: &Kernel, t: Id, all: bool) -> Result<(), String> {
         let mut f = Frame::default();
@@ -234,9 +279,32 @@ impl Program {
     }
 }
 
+// In the search heap, of_nat x has exactly the value of x, restricted to
+// nonnegative inputs. Keep the explicit cast in the original query so that
+// the LF checker still sees its argument, result sort and variable sharing.
+fn lower_casts(nodes: &mut Vec<Term>, goals: &mut Vec<Id>) {
+    for i in 0..nodes.len() {
+        if let Term::Call(name, args) = &nodes[i] {
+            if name == "of_nat" && args.len() == 1 {
+                let x = args[0];
+                nodes[i] = Term::Link(x);
+                goals.push(nodes.len());
+                nodes.push(Term::Call("natural".to_string(), vec![x]));
+            }
+        }
+    }
+}
+
 // Check that the certificate instantiates the original query. Ground
 // arguments, constructor names, and repeated variables are all significant.
 impl Query {
+    pub fn instantiate(&self) -> (Vec<Term>, Vec<Id>) {
+        let mut heap = self.nodes.clone();
+        let mut setup = self.setup.clone();
+        lower_casts(&mut heap, &mut setup);
+        (heap, setup)
+    }
+
     pub fn typed(&self, k: &Kernel) -> bool {
         matches!(&self.nodes[self.root],Term::Call(name,_) if k.declared(name))
     }
@@ -255,7 +323,7 @@ impl Query {
                 }
                 Term::Num(n) => {
                     let wh = k.whnf(value)?;
-                    matches!(k.node(wh),Node::Num(x) if x.same(*n))
+                    matches!(k.node(wh),Node::Num(x) | Node::Integer(x) if x.same(*n))
                 }
                 Term::Nil => matches!((k.list_ops(),k.node(value)),
                     (Some((nil,_)),Node::App(head,_)) if head==nil),

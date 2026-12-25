@@ -70,6 +70,18 @@ with tempfile.TemporaryDirectory() as d:
     assert "natural domain" in verify(
         "%find invalid through 5 : not (pi (w x : ()). lt 1 0).",
         "invalid = counter unit decide.", reject=True)
+    # A valid signed proof answers a widened query only when its argument
+    # is the image of a natural. Repeated variables still bind one value.
+    source = "%query lt (of_nat X) 3."
+    verify(source, "%check decide : int_lt 1 3.")
+    verify(source, "%check decide : int_lt -1 3.", reject=True)
+    readings = "reading : int -> type. cold : reading -1. %query reading "
+    verify(readings + "_.", "%check cold : reading -1.")
+    verify(readings + "(of_nat X).", "%check cold : reading -1.", reject=True)
+    both = "both : nat -> int -> type. same : both 1 1. other : both 1 2. "
+    verify(both + "%query both X (of_nat X).", "%check same : both 1 1.")
+    verify(both + "%query both X (of_nat X).", "%check other : both 1 2.", reject=True)
+    verify(both + "%query both X X.", "%check same : both 1 1.", reject=True)
     # Both invalid terms would type-check if the linear binder were unrestricted.
     same = "alpha : type. %synth apply : (alpha -o alpha) -o alpha -o alpha."
     verify(same, "apply = f x => f x.")

@@ -196,6 +196,30 @@ with tempfile.TemporaryDirectory() as directory:
     partition(rows)
     assert len(rows)==4
     assert min(r-l for _,l,r,_ in map(bounded,rows))==Fraction(1,1<<32)
+    # Translate the domain and its weights together. Address mass belongs
+    # to each actual integer, including when its label exceeds a machine word.
+    certificate=Path(directory)/"draw.proof"
+    translated=set()
+    for middle in (-1, -2**260, 2**260):
+        family=(f"s : int -> type. witness : pi (0 x : int). "
+                f"lt {middle-2} x -> lt x {middle+2} -> s x. ")
+        src=family+"%query all s _."
+        weights=["--weight",f"{middle}=2"]
+        options=["--draw","--seed","73",*weights]
+        rows=run(src,*options)
+        assert rows==run(src,*options,"--cold")
+        partition(rows)
+        draws=[]
+        for bits,left,right,answer in map(bounded,rows):
+            offset=int(answer.split()[1].strip("()"))-middle
+            draws.append((bits,left,right,offset))
+            # The proof at this address must check for this particular result.
+            proof,=run(family+"%query s _.","--proof","--bits",bits,*weights)
+            certificate.write_text(proof+"\n")
+            assert run(family+f"%query {answer}.","--verify-proof",certificate)==["verified 1 LF obligation"]
+        assert {d:r-l for _,l,r,d in draws}=={-1:Fraction(1,4),0:Fraction(1,2),1:Fraction(1,4)},draws
+        translated.add(tuple(draws))
+    assert len(translated)==1,translated
     for n in ("0","-1","4294967296","NaN"):
         assert "positive" in run(domain,"--weight","2="+n,"--bits","0",error=True)
     for opts in (["--range"],["--weight","2=1"],["--seed","1"],["--luby","0"],

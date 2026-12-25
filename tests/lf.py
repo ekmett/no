@@ -281,7 +281,29 @@ run("%check fst 1 : nat.", "projection")
 run("%check (x => x) : pi (2 x : nat). nat.", "quantity")
 run("alpha : type. %check (x => x) : alpha -o alpha.", "budget", flags=("--steps", "1"))
 run("x : nat", "expected '.'")
-run("%check -1 : nat.", "expected name")
+
+# Widening preserves values and linear use. A signed result, even when
+# positive, cannot silently inhabit nat. Compare normalization against
+# Python's exact arithmetic and check the same equality as an LF index.
+for a, b in [(3, 8), (8, 8), (2**260 + 3, 2**65 + 1)]:
+    term = f"mul (sub {a} {b}) (add 1 -3)"
+    value = (a - b) * -2
+    assert run(f"at : int -> type. p : at ({term}). %check p : at {value}. "
+               f"%norm {term} : int.")[-1] == f"ok %norm = {value}"
+run("shift : nat -o int -o int = n i => add n i. %check decide : lt (shift 3 -4) 0.")
+run("twice : nat -o int = n => add n (sub n 1).", "unavailable")
+run("%check decide : lt -2 -3.", "wrong polarity")
+run("%check sub 4 2 : nat.", "expected nat, inferred int")
+run("%check -1 : nat.", "expected nat, inferred int")
+# A generalized function learns its result type from its use. Enabling
+# mixed arithmetic elsewhere cannot remove that expected type.
+for prefix in ("", "unused : int. "):
+    run(prefix + "flat : nat -> type. general : pi (0 a : nat). flat (add (F a) 5). "
+        "%check general {(x => x)} 3 : flat 8.")
+    run(prefix + "id : A -o A = x => x. general : pi (0 a : nat). not (ne (F a) (id (F a))). "
+        "%check general {(x => x)} 3 : not (ne 3 3).")
+run("general : pi (0 a : nat). lt (F a) (mul -2 (F a)). "
+    "%check general {(x => sub 0 x)} 3 : lt -3 6.")
 run("family : nat -> type. x : family 41. %check x : family (add 40 2).", "type mismatch")
 wide = 2**256 - 1
 run(f"family : nat -> type. x : family {wide*wide}. %check x : family (mul {wide} {wide}).")
@@ -387,7 +409,7 @@ certify(producer.replace("emit F (add_op K) Tail", "emit F K Tail"), "type misma
 certify(producer.replace("evalNum N", "evalNum 0"), "type mismatch")
 certify(producer.replace("%query compile", "%query all compile"), "single answer")
 certify(producer + "%query compile (agrees (num 5) _ 6) _.", "no ground")
-certify("%rule invalid : test nat (-1). %query test _ _.","negative LF")
+certify("%rule invalid : test nat (-1). %query test _ _.","expected nat, inferred int")
 certify("%rule invalid : test nat [1]. %query test _ _.","ground LF")
 run(producer,"budget", flags=(*cert_flags, "--steps", "1"))
 assert certify("%rule neg : test (not (lt 3 1)) decide. %query test _ _.") == [
