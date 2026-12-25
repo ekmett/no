@@ -2766,6 +2766,19 @@ product and issues the complete selected assignment, including hidden
 inputs. Orienting each digit by its first public occurrence already
 accounts for reflected roots. A repeated occurrence adds no digit.
 
+[AffineInspection.lean](AffineInspection.lean) starts with a parsed
+application and a fixed visit model. It recovers the full reference
+row at rank zero and finds each class in the compiled list of public
+pivots and runs. Composing the inverse pivot view with the view of each
+occurrence produces the one-dimensional probes in source coordinates.
+
+`inspect` reports the maximizing rank and charge after every local
+trial passes. The combined charge can still exhaust the supplied
+allowance. `inspected` proves the rank issues a legal row at that
+charge. For any new allowance, `text_threshold` proves that reading
+all generated certificates succeeds exactly when the allowance
+strictly exceeds the reported charge.
+
 #### Ordering and displaying checked answers
 
 [SwapRemove.lean](SwapRemove.lean) compares the [ordinary census
@@ -3441,6 +3454,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ReplayBudget.additive, reference and maximum](ReplayBudget.lean) | One-class trials against a shared reference determine the exact charge of the assembled source witness. | [Independent replay costs](#combining-independent-replay-costs) |
 | [No.ReplayBudget.from_roots, joint and admitted](ReplayProbes.lean) | Legal-rank probes produce an attaining witness and decide strict budget admission for the fixed reader. | [Original positions](SourceComponents.lean) |
 | [No.AffinePivots.sum_rank and No.ComputedPivots.peak_rank](AffineOffsets.lean) | One-root offsets from rank zero add up to the rank of the assembled maximum-cost witness. | [Independent replay costs](#combining-independent-replay-costs) |
+| [No.ComputedPivots.inspected and text_threshold](AffineInspection.lean) | A successful inspection computes a legal maximum-cost witness and the exact strict budget boundary for generated decide text under the supplied visit model. | [Independent replay costs](#combining-independent-replay-costs) |
 | [No.SwapRemove.rank_step, census and sorted_table](SwapRemove.lean) | Dense removal and sparse replacement give the same selected rank and remaining slot order. | [Census traversal](../src/decoder/answers.rs) |
 | [No.LimbOrder.fixed and canonical](LimbOrder.lean) and [No.AnswerKey.injective, numeric and sorted_table](AnswerKey.lean) | Packed keys retain the sorts and values of every argument. At fixed sorts the table has the numeric tuple order. | [Key comparison](../src/decoder/answers.rs) |
 | [No.AnswerKey.division, decimal_eq and write_eq](AnswerDecimal.lean) | Decimal division preserves each limb and remainder bound. Rendering uses the recovered values and original implicit positions. | [Answer rendering](../src/decoder/answers.rs) |

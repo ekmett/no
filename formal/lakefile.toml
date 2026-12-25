@@ -386,6 +386,7 @@ roots = [
   "ReplayBudget",
   "ReplayProbes",
   "AffineOffsets",
+  "AffineInspection",
   "SwapRemove",
   "BitTape",
   "SlotBits",

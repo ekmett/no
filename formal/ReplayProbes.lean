@@ -181,7 +181,7 @@ private theorem stays {q : Query} {f : Forest}
     simp [bound,yes]
   · rfl
 
-private theorem accepted {vs : Array Int} {s limit}
+theorem accepted {vs : Array Int} {s limit}
     (size : d.args.size = vs.size)
     (ok : (ComputedReplay.replay d s limit vs).result.isSome = true) : d.Realizes vs := by
   have width : d.args.size-d.arity = (d.hidden vs).size := by
