@@ -61,6 +61,7 @@ pub struct Plan<'g, 'a> {
     graph: &'g Graph<'a>,
     bits: usize,
     join: Option<Join<'g, 'a>>,
+    empty: bool,
 }
 
 // One entry per shared wire, even for a guard with no consumer.
@@ -189,6 +190,7 @@ impl<'a> Graph<'a> {
             pool,
             bits,
             join,
+            empty: false,
         })
     }
 
@@ -248,8 +250,10 @@ impl<'a> Graph<'a> {
         let mark = pool.mark();
         let choice = cuts::reuse_cut(self, pool, &pinned, cases.len().max(1), budget);
         pool.rewind(mark);
-        let join = match choice? {
-            Some(cuts::Candidate { wire, parts, aim }) => {
+        let choice = choice?;
+        let empty = matches!(choice, cuts::Plan::Empty);
+        let join = match choice {
+            cuts::Plan::Cut(cuts::Candidate { wire, parts, aim }) => {
                 let mut required = Shared::new();
                 if matches!(aim, cuts::Aim::Conditioned) {
                     for (i, n) in pinned.into_iter().enumerate() {
@@ -271,13 +275,14 @@ impl<'a> Graph<'a> {
                     Some(join)
                 }
             }
-            None => None,
+            cuts::Plan::Direct | cuts::Plan::Empty => None,
         };
         Ok(Plan {
             graph: self,
             pool,
             bits,
             join,
+            empty,
         })
     }
 
@@ -361,6 +366,9 @@ impl Plan<'_, '_> {
             if pins[v].replace(value).is_some() {
                 return Err("duplicate or aliased case argument".into());
             }
+        }
+        if self.empty {
+            return Ok(Stats::default());
         }
         // A missing binding disables the split, even if this plan is
         // called later with a case outside its original batch.
@@ -1351,6 +1359,7 @@ mod tests {
                 pool: c,
                 bits: 16,
                 join: None,
+                empty: false,
             };
             // Interrupt the first solve. The next pin can have the same
             // observed value, but a partial table proves no exclusion.

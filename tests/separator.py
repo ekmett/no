@@ -808,6 +808,42 @@ with tempfile.TemporaryDirectory() as tmp:
     separate(1, bits=272, reject=True)
     assert len(separate("auto", bits=272)[0]) == 1
 
+    # The first row implies X+Y <= 12. The second sees X+Y+3 through
+    # two chains of signed links. Its lower bound is 13 or exactly 12.
+    layered = """
+        %rule r : between 0 12 X -> between 0 12 Y ->
+          between 1 12 A -> between 1 12 B -> between 0 12 U -> between 0 12 V ->
+          12-Y<=X -> X<=13-Y -> I=1+X -> J=12-Y -> K=I+1 -> L=13-J ->
+          X+A+B=14-Y -> K+U+V=40-L -> rows X Y A B U V I J K L.
+        %query rows _ _ _ _ _ _ _ _ _ _.
+    """
+    source.write_text(layered)
+    assert not separate("auto", options=("--steps", "12000"))[0]
+    batch("1=0\n2=1 2=0\n", cut="auto", reject=True)
+    source.write_text(layered.replace("40-L", "39-L"))
+    live, _ = separate("auto")
+    def inputs(records, n):
+        return sorted(tuple(map(int, line.split()[1:n+1])) for line in records)
+
+    assert inputs(live, 10) == [
+        (x, 12-x, 1, 1, 12, 12, x+1, x, x+2, 13-x) for x in range(13)
+    ]
+    auto_batch("1=0\n2=1\n3=2\n1=0\n", {1, 2, 3}, [1, 1, 0, 1])
+
+    # The shared X+Y is even in the first row and odd in the second.
+    parity = """
+        %rule r : between 0 12 X -> between 0 12 Y ->
+          between 0 12 A -> between 0 12 U -> I=1+X -> J=12-Y ->
+          X+2*A=8-Y -> I+2*U=J-2 -> r X Y A U I J.
+        %query r _ _ _ _ _ _.
+    """
+    source.write_text(parity)
+    assert not separate("auto", options=("--steps", "1000"))[0]
+    source.write_text(parity.replace("J-2", "J-3"))
+    assert inputs(separate("auto")[0], 6) == sorted(
+        (x, 8-2*a-x, a, a, x+1, 4+2*a+x) for a in range(5) for x in range(9-2*a)
+    )
+
     # The immutable intersection is [6,8]. Closing the first case with
     # H=0 cannot make that rejection valid under different pins.
     source.write_text("""

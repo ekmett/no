@@ -613,6 +613,37 @@ to 0, 1, 0, 1, 2 and 0 in a batch took 50,260 steps, down from 75,022.
 The fifth case is empty. Small products and already contradictory
 inputs can still cost more to plan than to search directly.
 
+When the cut search finds no candidate, two equalities can still
+contradict each other. For example, suppose `X+A+B=14-Y` with
+`A,B ≥ 1`. This gives `X+Y ≤ 12`. Now let `K=X+2`, `L=Y+1` and
+`K+U+V=40-L` with `U,V ≤ 12`. The same sum must be at least 13.
+Changing 40 to 39 permits equality. The [test](tests/separator.py)
+checks the surviving original coordinates and changes case pins.
+
+The existing connectivity walk records the first and last equalities
+between distinct computed wires in each component. At most one pair
+is tried per batch, from the qualifying component with the earliest
+such equality. A [signed link walk](src/scalar/quotient.rs) uses only
+original equations and bounds independent of case pins. It follows
+translations and reflections on demand. The [row check](src/scalar/forms.rs)
+expands definitions newest first and leaves nonlinear products as
+individual wires. Proportional columns give a shared integral form
+`T`. Each equation `k*T+R=0` bounds `T` by inward rounding and
+requires the fixed part of `R` to be divisible by the gcd of `k`
+and its variable coefficients. Eliminating `T` gives one more
+divisibility test. Only a contradiction can skip direct search.
+All pins are still validated.
+
+The ordinary planning charge covers the connectivity scan. Within
+that pass's linear work allowance the optional test spends at most
+16 units per wire or factor vertex in the selected component, subject
+to an absolute implementation limit. Expansion starts with 64 units
+and gains 48 per activated producer. Comparison gets up to 16 per
+surviving column plus 32. Signed links draw on the component allowance
+directly. Scans, vector growth and Euclidean steps draw on the same
+overall limit. An unpaid operation, missing bound or overflow of
+checked signed 128-bit arithmetic leaves direct search unchanged.
+
 The original [comparison](src/scalar/planning.rs) used 28 development
 graphs and 38 held-out graphs, varying tile geometry, arithmetic, sharing, hidden
 coordinates and unsplittable shapes. Every schedule

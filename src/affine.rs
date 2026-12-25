@@ -84,6 +84,10 @@ impl View {
         }
     }
 
+    pub(crate) fn offset(self) -> Word {
+        self.offset
+    }
+
     pub fn eval(self, p: &mut Pool, x: Word) -> Word {
         let mut n = self.offset;
         if self.reflected {

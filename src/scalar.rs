@@ -2,7 +2,9 @@
 //! representatives and the order in which a witness becomes known are
 //! deliberately absent. Each call instantiates its own binding environment.
 mod cuts;
+mod forms;
 mod projection;
+mod quotient;
 pub(crate) use projection::RankedRuns;
 mod separator;
 

@@ -24,11 +24,17 @@ impl Split {
 // i→j with low[j] ≥ entry[i] isolates the nonliteral wires below j on
 // deleting i. Everything else in this connected component stays together.
 // Singleton guards have no wire mass, even when several read one port.
+#[cfg(test)]
 pub(super) fn cuts(graph: &Graph<'_>, fixed: impl Fn(Id) -> bool) -> Vec<Split> {
-    low_links(graph, fixed, false)
+    low_links(graph, fixed, false, None)
 }
 
-fn low_links(graph: &Graph<'_>, fixed: impl Fn(Id) -> bool, remove: bool) -> Vec<Split> {
+fn low_links(
+    graph: &Graph<'_>,
+    fixed: impl Fn(Id) -> bool,
+    remove: bool,
+    mut observed: Option<&mut quotient::Observations>,
+) -> Vec<Split> {
     let n = graph.wires.len();
     let m = n + graph.factors.len();
     let local =
@@ -57,6 +63,8 @@ fn low_links(graph: &Graph<'_>, fixed: impl Fn(Id) -> bool, remove: bool) -> Vec
             return vec![];
         }
         let mut stack = vec![(root, 0)];
+        let start = clock;
+        let mut local_pair = quotient::Component::default();
         let mut group = Vec::new();
         while let Some(&(i, next)) = stack.last() {
             if next == 0 {
@@ -69,11 +77,17 @@ fn low_links(graph: &Graph<'_>, fixed: impl Fn(Id) -> bool, remove: bool) -> Vec
                     // Keep its place in the original factor graph.
                     equations[i] = usize::from(fixed(i));
                     group.push(i);
-                } else if matches!(
-                    graph.factors[i - n].relation,
-                    Relation::Equal(_) | Relation::Define(_)
-                ) {
-                    equations[i] = 1;
+                } else {
+                    match graph.factors[i - n].relation {
+                        Relation::Equal([x, y]) => {
+                            equations[i] = 1;
+                            if observed.is_some() {
+                                local_pair.note(graph, i - n, x, y);
+                            }
+                        }
+                        Relation::Define(_) => equations[i] = 1,
+                        _ => (),
+                    }
                 }
             }
             if let Some(j) = edge(i, next) {
@@ -103,6 +117,9 @@ fn low_links(graph: &Graph<'_>, fixed: impl Fn(Id) -> bool, remove: bool) -> Vec
                 }
             }
         }
+        if let Some(found) = observed.as_deref_mut() {
+            found.consider(local_pair, clock - start);
+        }
         for i in group {
             let mut c = splits[i];
             c.total = count[root];
@@ -112,6 +129,9 @@ fn low_links(graph: &Graph<'_>, fixed: impl Fn(Id) -> bool, remove: bool) -> Vec
                 answer.push(c)
             }
         }
+    }
+    if let Some(found) = observed {
+        found.keep_index(entry);
     }
     answer
 }
@@ -291,6 +311,12 @@ pub(super) enum Aim {
     Probe(usize),
 }
 
+pub(super) enum Plan {
+    Direct,
+    Empty,
+    Cut(Candidate),
+}
+
 pub(super) struct Candidate {
     pub wire: Id,
     pub parts: separator::Parts,
@@ -305,7 +331,7 @@ pub(super) fn reuse_cut(
     pins: &[usize],
     cases: usize,
     budget: &mut usize,
-) -> Result<Option<Candidate>, String> {
+) -> Result<Plan, String> {
     let constant = |i: Id| match graph.wires[i].source {
         Source::Constant(n) => Some(n),
         _ => None,
@@ -358,13 +384,14 @@ pub(super) fn reuse_cut(
         spans.push((v, n, sample));
     }
     if choices < 2 {
-        return Ok(None);
+        return Ok(Plan::Direct);
     }
     let supplied = |v: Id| pins[v] == cases;
-    let mut candidates = cuts(graph, supplied);
+    let mut observed = quotient::Observations::default();
+    let mut candidates = low_links(graph, supplied, false, Some(&mut observed));
     let has_pins = pins.contains(&cases);
     if candidates.is_empty() && !has_pins {
-        return Ok(None);
+        return Ok(observed.finish(graph, p, &bounds));
     }
     let mut points = vec![None; graph.wires.len()];
     for &(v, n, sample) in &spans {
@@ -381,7 +408,7 @@ pub(super) fn reuse_cut(
                 break;
             }
             spend(budget, graph.wires.len() + graph.factors.len())?;
-            candidates = low_links(graph, supplied, true);
+            candidates = low_links(graph, supplied, true, None);
         }
         let mut choice = candidates
             .iter()
@@ -416,7 +443,7 @@ pub(super) fn reuse_cut(
                 if conditioned {
                     if n == 0 {
                         spend(budget, graph.wires.len() + graph.factors.len())?;
-                        return Ok(Some(Candidate {
+                        return Ok(Plan::Cut(Candidate {
                             wire,
                             parts: graph.partition_under(wire, supplied)?,
                             aim: Aim::Conditioned,
@@ -460,13 +487,13 @@ pub(super) fn reuse_cut(
                 continue;
             }
         }
-        return Ok(Some(Candidate {
+        return Ok(Plan::Cut(Candidate {
             wire: cut,
             parts,
             aim,
         }));
     }
-    Ok(None)
+    Ok(observed.finish(graph, p, &bounds))
 }
 
 #[cfg(test)]
