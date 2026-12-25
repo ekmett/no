@@ -299,17 +299,17 @@ def cuts : Slots → Slots → List Nat → List Nat
   | _ :: tx, _ :: ad, _ :: xs => cuts tx ad xs
   | _, _, _ => []
 
-private def load : Slots → Slots → List Nat → List Nat → Option (List Nat)
+def loadInputs : Slots → Slots → List Nat → List Nat → Option (List Nat)
   | [], [], [], [] => some []
-  | none :: tx, a :: ad, v :: vs, ys => (load tx ad vs ys).map (a.getD v :: ·)
-  | some _ :: tx, none :: ad, vs, y :: ys => (load tx ad vs ys).map (y :: ·)
-  | some _ :: tx, some k :: ad, vs, ys => (load tx ad vs ys).map (k :: ·)
+  | none :: tx, a :: ad, v :: vs, ys => (loadInputs tx ad vs ys).map (a.getD v :: ·)
+  | some _ :: tx, none :: ad, vs, y :: ys => (loadInputs tx ad vs ys).map (y :: ·)
+  | some _ :: tx, some k :: ad, vs, ys => (loadInputs tx ad vs ys).map (k :: ·)
   | _, _, _, _ => none
 
 private theorem load_collect {tx ad : Slots} {xs : List Nat}
     (x : xs.length = tx.length) (y : xs.length = ad.length) :
     (collect tx xs).length = tx.count none ∧
-    load tx ad (collect tx xs) (cuts tx ad xs) = fill ad (collect ad xs) := by
+    loadInputs tx ad (collect tx xs) (cuts tx ad xs) = fill ad (collect ad xs) := by
   induction tx generalizing ad xs with
   | nil =>
     simp at x
@@ -325,7 +325,7 @@ private theorem load_collect {tx ad : Slots} {xs : List Nat}
       | nil => simp at y
       | cons b ad =>
         obtain ⟨count,eq⟩ := ih (xs := xs) (ad := ad) (by simpa using x) (by simpa using y)
-        cases a <;> cases b <;> simp [collect,cuts,load,fill,count,eq]
+        cases a <;> cases b <;> simp [collect,cuts,loadInputs,fill,count,eq]
 
 theorem pack_length {p : Plan} {xs : List Nat} (size : xs.length = p.slots.length) :
     (pack p xs).length = (mask p.slots (definitions .opening p)).count none :=
@@ -339,7 +339,7 @@ def tapeSeed (p : Plan) (buffer : List Nat) :=
   let tx := mask p.slots (definitions .opening p)
   let ad := mask p.slots (definitions .affine p)
   let n := tx.count none
-  load tx ad (buffer.take n) (buffer.drop n)
+  loadInputs tx ad (buffer.take n) (buffer.drop n)
 
 theorem tape_fill {p : Plan} {xs} (size : List.length xs = p.slots.length) :
     tapeSeed p (tapeInputs p (pack p xs) xs) =

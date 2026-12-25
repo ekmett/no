@@ -1483,16 +1483,25 @@ compares this memory with the natural-valued scratch of
 [ExactSweep.lean](ExactSweep.lean) after every event. Reusing an address
 cannot pick up high digits from its previous owner.
 
+[RecordInputs.lean](RecordInputs.lean) assigns permanent addresses from
+the original declarations and the two sets of generated destinations.
+Literal words occupy a separate array, with one address per declaration
+even when values repeat. The private array starts with the transmitted
+words. The affine pass appends the reconstructed nonlinear results in
+declaration order. The opening pass obtains these results from scratch.
+For either pass, `Inputs.from_full` proves that each retained read gives
+the digits at its original position in the full record. The bound on
+each slice follows from its exact length and the packed array size.
+
 [RecordBytes.lean](RecordBytes.lean) starts with a decoded plan, checked
 scratch and the tokens of a single `$boundary` line. For at most 160
 ASCII digits, multiplying each cell by ten and adding the incoming carry
 computes the decimal value or rejects overflow. The compact format also
 checks canonical spelling. `payload_iff` composes this parser with all
 six gate checks and little-endian byte emission. Success yields exactly
-the bytes of an accepted full assignment, in declaration order. The
-model builds a logical table of permanent inputs. Rust token splitting,
-the layout of that table, allocation and compilation remain outside the
-proof.
+the bytes of an accepted full assignment, in declaration order. Rust
+token splitting, the free-list allocator and compilation remain outside
+the proof.
 
 [ExactPeak.lean](ExactPeak.lean) uses the same overlap check for integer
 scratch. Only a definition starts a lifetime. Exact comparisons and
@@ -1723,8 +1732,9 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Streaming.reverse_lagrange and streamed_opening](Streaming.lean) | For distinct roots of unity and an outside point, prefix and suffix products supply the Lagrange weights in reverse order. Zero padding enters the suffix while the tape consumes only active rows. | [Weight generation](../proof/src/field/deep.rs) |
 | [No.FusedSweep.value and total_eq](FusedSweep.lean) | Changed products use an affine correction at the old and new endpoints. A single reverse pass gives the weighted current column in either layout. Unchanged outputs stay at the boundary, and aliased operands accumulate both contributions. | [Sparse product updates](../PROOFS.md#producing-a-proof-from-two-checked-records) |
 | [No.DeltaSweep.transport and streamed_opening](DeltaSweep.lean) | For two checked records, the previous opening plus the live change gives the current residual interpolant in every column. Both use the same field, roots and outside point. | [Two-endpoint proof producer](../PROOFS.md#producing-a-proof-from-two-checked-records) |
-| [No.RecordLimbs.exact, order_eq, gate_eq and replay_iff](RecordLimbs.lean) | Delayed carry in 64-bit cells and high-digit-first comparisons implement all six exact gates for every decoded width and checked scratch schedule. | [Integer reconstruction](../proof/src/tape/slot_tests.rs) |
-| [No.RecordLimbs.Scratch.capacity, read_copy and No.RecordLimbs.replay_eq](RecordLimbs.lean) | Every checked scratch slice fits the allocated buffer. A copy changes just one word. Flat replay returns exactly the digits of the reference outputs. | [Decoded dimensions](PlanText.lean) and [Rust scratch](../proof/src/tape/boundary.rs) |
+| [No.RecordLimbs.exact, order_eq and gate_eq](RecordLimbs.lean) | Delayed carry in 64-bit cells and high-digit-first comparisons implement all six exact gates for every decoded width and checked scratch schedule. | [Integer reconstruction](../proof/src/tape/slot_tests.rs) |
+| [No.RecordLimbs.Scratch.capacity, read_copy and run_eq](RecordLimbs.lean) | Every checked scratch slice fits the allocated buffer. A copy changes just one word. Flat replay returns exactly the digits of the reference outputs. | [Decoded dimensions](PlanText.lean) and [Rust scratch](../proof/src/tape/boundary.rs) |
+| [No.RecordLimbs.Inputs.ordered, bounds, from_full and No.RecordLimbs.replay_iff](RecordInputs.lean) | Literal, supplied and cut offsets form distinct consecutive ranges within their buffers. Both packed layouts recover the full record on every retained wire. | [Rust input addresses](../proof/src/tape.rs) and [offset comparison](SlotCases.lean) |
 | [No.RecordLimbs.parse_eq, emit_eq and payload_iff](RecordBytes.lean) | Bounded decimal input, compact reconstruction and little-endian emission agree with the full record and its bytes. | [Rust byte stream](../proof/src/tape/slot_tests.rs) and [Lean comparison](SlotCases.lean) |
 | [No.ExactSweep.gate_order and monitor_eq](ExactSweep.lean) | Observing each checked gate and each declaration in one pass agrees with separate folds over the fully checked assignment, including rejection. | [Checked rows](../proof/src/tape/boundary.rs) |
 | [No.WireOpening.bytes_dot, replies and disclosed](WireOpening.lean) | Three linear forms on the exact preimage bytes plus public offsets and selectors give the five ordered residual openings. A disclosed compact replay agrees. | [Byte requests](../BACKEND.md#three-requests-on-the-integer-opening) |

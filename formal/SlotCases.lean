@@ -58,6 +58,27 @@ private def forward (p : Record.Plan) (scratch : Colors) (data xs : List Nat)
       if direct != answer j then return false
   return true
 
+-- Compare word starts in units of 16-bit limbs, even when equal
+-- values would hide a swapped address or an erroneous alias.
+private def offset (n : Nat) : RecordLimbs.Inputs.Address → String
+  | .literal j => s!"k{j*n}"
+  | .supplied j => s!"v{j*n}"
+  | .cut j => s!"c{j*n}"
+  | .computed => "-"
+
+private def checkInputs (p : Record.Plan) (mode : Boundary.Purpose) (xs data : List Nat)
+    (offsets : String) : Bool := Id.run do
+  let n := p.width/16
+  let some table := RecordLimbs.Inputs.build mode n p data | return false
+  if offsets != String.intercalate " " ("offsets" :: table.address.toList.map (offset n)) then return false
+  let slots := Boundary.mask p.slots (Boundary.definitions mode p)
+  let some seed := Record.fill slots (Boundary.inputs mode p xs) | return false
+  if RecordLimbs.Inputs.seed mode p data != some seed then return false
+  let values := Record.values seed
+  for i in [:seed.length] do
+    if RecordLimbs.digits n (values i) != some (table.read i) then return false
+  return true
+
 private def exactCase (mode : String) (p : Record.Plan) (c : Colors)
     (input words : String) (claim scratch : Option SlotPeak.Witness) : Bool := Id.run do
   if !ExactSweep.validate p c then return mode == "reuse"
@@ -88,14 +109,12 @@ private def exactCase (mode : String) (p : Record.Plan) (c : Colors)
     return mode == "invalid" && provisional.isNone
   for n in [0,1,xs.length / 2,xs.length,xs.length + 1] do
     if ExactSweep.visit p c data n != some (xs.take n) then return false
-  let [emitted, tape, projections, raw] := words.splitOn "|" | return false
+  let [emitted, tape, projections, raw, offsets] := words.splitOn "|" | return false
   let some payload := bytes | return false
   if raw != String.intercalate " " ("bytes" :: payload.map (toString ·.toNat)) then return false
   let some buffer := TextRecord.decodeValues tape | return false
   if buffer != Boundary.tapeInputs p data xs then return false
-  let some seed := Boundary.tapeSeed p buffer | return false
-  let slots := Boundary.mask p.slots (Boundary.definitions .affine p)
-  if Record.fill slots (Boundary.inputs .affine p xs) != some seed then return false
+  if !checkInputs p .opening xs data offsets || !checkInputs p .affine xs buffer offsets then return false
   return mode != "invalid" && TextRecord.decodeValues emitted == some xs &&
     forward p c data xs projections claim
 

@@ -209,13 +209,33 @@ fn exact_controls(
         for word in inputs.chunks_exact(limbs) {
             write!(words, " {}", decimal(word)).unwrap();
         }
-        assert_eq!(tape.compact(observed).unwrap(), inputs);
         let [expanded, residual] = counts.unwrap();
         write!(words, "|{expanded} {residual} {}", tape.live_slots()).unwrap();
         for wire in &tape.wires {
             write!(words, " {}", wire.slot).unwrap();
         }
         words.push_str(&bytes);
+        words.push_str("|offsets");
+        let supplied = &inputs[..tape.supplied() * limbs];
+        for (i, word) in observed.iter().enumerate() {
+            if tape.wires[i].input == super::NONE {
+                words.push_str(" -");
+                continue;
+            }
+            let kind = if plan.wires[i].is_some() {
+                'k'
+            } else if tape.generated(i) {
+                'c'
+            } else {
+                'v'
+            };
+            write!(words, " {kind}{}", tape.limbs(i).start).unwrap();
+            assert_eq!(tape.input(i, &inputs), word);
+            if kind != 'c' {
+                assert_eq!(tape.input(i, supplied), word);
+            }
+        }
+        assert_eq!(tape.compact(observed).unwrap(), inputs);
     }
     let mut emit = |kind: &str, bound: usize, slots: &[u16], witness: &str| {
         write!(out, "{kind} {bound}").unwrap();
@@ -277,6 +297,13 @@ fn exact_cases(out: &mut String) {
         exact_case(out, &source, "$boundary 65536 65536", equal, &[]);
         exact_case(out, &source, "$boundary 65536 65535", greater, &[]);
     }
+
+    // The cuts are declared in reverse gate order, one before either
+    // input. One cut and one supplied word are zero. The literals agree.
+    let mixed = "NO-NAT-1 48\nv\nk 7\nv\nv\nv\nv\nk 7\n\
+        mul 2 2 3\nmul 3 5 0\nadd 3 5 4\neq 6 1\n";
+    exact_case(out, mixed, "$boundary 3 0", true, &[]);
+    exact_case(out, mixed, "$boundary 3 0 0 9", false, &[]);
 
     // Carries in an odd number of limbs. The second add is a check of
     // the recovered result, so both arithmetic paths see the same words.

@@ -1245,6 +1245,14 @@ slot. Its neighbor is still live, so a conflicting slot assignment fails
 validation. A separate record fails at the last comparison after every
 word has been emitted.
 
+The test sends the buffer and starting limb of each retained wire to
+[RecordInputs.lean](formal/RecordInputs.lean). A square and a product
+with zero exercise a difference between gate order and declaration
+order. The opening supplies `[3, 0]`. The affine tape holds
+`[3, 0, 0, 9]` because the product is declared before the square.
+Two declarations of the same literal also need distinct offsets in
+their separate buffer.
+
 For two compact records it also sends the current operands and result in read order,
 the gate, slot and value of each previous affine write and the index,
 slopes and offset of each retained product. Lean compares these sequences

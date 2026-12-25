@@ -521,81 +521,24 @@ private theorem initial (n peak : Nat) :
     Nat.min_eq_left (window n inside), Nat.add_sub_cancel_left,
     Array.getElem?_replicate,if_pos inside,Option.getD_some,digits_zero]
 
-private theorem map_seed {n seed words} (h : List.mapM (digits n) seed = some words)
-    (i : Nat) : digits n (values seed i) = some (words[i]?.getD (List.replicate n 0)) := by
-  induction seed generalizing words i with
-  | nil =>
-    simp at h
-    subst words
-    simp [values,digits_zero]
-  | cons x xs ih =>
-    simp only [List.mapM_cons,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,Option.some.injEq] at h
-    obtain ⟨a,ra,as,ras,rfl⟩ := h
-    cases i
-    · simpa [values] using ra
-    · rename_i k
-      simpa [values] using ih ras k
+def run (p : Plan) (c : Colors) (n : Nat) (inputs : Nat → Words) :=
+  walk n c inputs (ExactSweep.events p) (Array.replicate (c.peak*n) 0)
 
-private theorem encode {n xs} (small : ∀ x ∈ xs, x < 2^(16*n)) :
-    ∃ words, List.mapM (digits n) xs = some words := by
-  induction xs with
-  | nil => exact ⟨[],rfl⟩
-  | cons x xs ih =>
-    obtain ⟨h,t⟩ := List.forall_mem_cons.mp small
-    rw [Nat.pow_mul] at h
-    obtain ⟨a,ra⟩ := Option.isSome_iff_exists.mp (digits_some.mpr (show x < base^n from h))
-    obtain ⟨as,ras⟩ := ih t
-    exact ⟨a::as,by simp [List.mapM_cons,ra,ras]⟩
+theorem run_eq {p : Plan} {n} (size : p.width = 16*n) (range : n ≤ 32)
+    {c} (valid : ExactSweep.validate p c = true) {data seed inputs}
+    (filled : fill (mask p.slots (definitions .opening p)) data = some seed)
+    (durable : ∀ i, digits n (values seed i) = some (inputs i)) :
+    run p c n inputs = (ExactSweep.replayExact p c data).bind (List.mapM (digits n)) := by
+  have address (i : Nat) : c.slot i ≤ c.peak := by
+    have := ExactSweep.address valid i
+    split at this <;> omega
+  have writes : ∀ d ∈ (ExactSweep.events p).filterMap ExactSweep.Event.definition,
+      c.slot d.z < c.peak := by
+    rw [(ExactSweep.traversal p).1]
+    exact fun _ hd => ExactSweep.hidden_slot valid (List.mem_map_of_mem hd)
+  simp only [ExactSweep.replayExact,filled,size,Option.bind_eq_bind,Option.bind_some]
+  exact walk_eq range durable address writes (initial n _)
 end Scratch
-
--- Expand the permanent inputs once. Only generated words use scratch.
--- Every subsequent arithmetic operation, copy and observation uses limbs.
-def replay (p : Plan) (c : SlotSweep.Colors) (data : List Nat) : Option (List Words) := do
-  let n := p.width/16
-  let seed ← fill (mask p.slots (definitions .opening p)) data
-  let words ← seed.mapM (digits n)
-  let inputs := words.toArray
-  Scratch.walk n c (fun i => inputs[i]?.getD (List.replicate n 0))
-    (ExactSweep.events p) (Array.replicate (c.peak*n) 0)
-
-theorem replay_eq {p : Plan} {n} (size : p.width = 16*n) (range : n ≤ 32)
-    {c} (valid : ExactSweep.validate p c = true) (data) :
-    replay p c data = (ExactSweep.replayExact p c data).bind (List.mapM (digits n)) := by
-  have width : p.width/16 = n := by omega
-  rw [replay,width]
-  cases h : fill (mask p.slots (definitions .opening p)) data with
-  | none => simp [ExactSweep.replayExact,h]
-  | some seed =>
-    cases s : seed.mapM (digits n) with
-    | none =>
-      cases report : ExactSweep.replayExact p c data with
-      | none => simp [s]
-      | some xs =>
-        have ok := ExactSweep.seed_bound valid h report
-        rw [size] at ok
-        obtain ⟨words,good⟩ := Scratch.encode ok
-        rw [s] at good
-        contradiction
-    | some words =>
-      have address (i : Nat) : c.slot i ≤ c.peak := by
-        have := ExactSweep.address valid i
-        split at this <;> omega
-      have writes : ∀ d ∈ (ExactSweep.events p).filterMap ExactSweep.Event.definition,
-          c.slot d.z < c.peak := by
-        rw [(ExactSweep.traversal p).1]
-        exact fun _ hd => ExactSweep.hidden_slot valid (List.mem_map_of_mem hd)
-      simp only [ExactSweep.replayExact,h,size,Option.bind_eq_bind,Option.bind_some,s,List.getElem?_toArray]
-      exact Scratch.walk_eq range (Scratch.map_seed s) address writes (Scratch.initial n _)
-
-theorem replay_iff {source p} (parsed : TextRecord.decodePlan source = some p)
-    {c data words} (valid : ExactSweep.validate p c = true) :
-    replay p c data = some words ↔ ∃ full xs, reconstruct p data = some full ∧
-        prepare p full = some xs ∧ check p full = true ∧
-        xs.mapM (digits (p.width/16)) = some words := by
-  obtain ⟨n,size,_,range,_⟩ := TextRecord.decoded_layout parsed
-  rw [replay_eq size range valid, Option.bind_eq_some_iff,show p.width/16 = n by omega]
-  simp only [ExactSweep.replay_iff valid]
-  grind
 
 #print axioms digits_iff
 #print axioms exact
@@ -605,7 +548,6 @@ theorem replay_iff {source p} (parsed : TextRecord.decodePlan source = some p)
 #print axioms gate_eq
 #print axioms Scratch.capacity
 #print axioms Scratch.read_copy
-#print axioms replay_eq
-#print axioms replay_iff
+#print axioms Scratch.run_eq
 
 end No.RecordLimbs

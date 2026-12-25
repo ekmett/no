@@ -1,4 +1,4 @@
-import RecordLimbs
+import RecordInputs
 import Encoding
 
 /- Decimal input and little-endian emission for the 16-bit wire cells
