@@ -982,31 +982,71 @@ unfinished filter discards the table.
 On a later lookup, the [ordinary solver](src/solver.rs) follows the
 current pins up to its first choice with several candidates. Each
 candidate owns a contiguous block in a depth-first traversal. If that
-wire is a stored column, the solver can recover each row's rank in
-the actual candidate list. **Distinct ranks leave at most one row in
-each block.** Sorting the complete tuples by those ranks therefore
-recovers the fresh order, even when a different wire wins the split.
-Repeated ranks or a missing column leave the same search running from
-that choice. No second traversal or guessed branching policy is needed.
+wire is a stored column, the solver recovers each row's rank in the
+actual candidate list. Sorting the row indices by rank puts every
+singleton in its final position. **Only ties need a further decision.**
+The ordinary DFS stack resumes each such child at its actual candidate.
+It sorts just that block using the next choice made under those pins.
+If a choice requires a missing computed column, ordinary search fills
+that block from the same split. A miss at the root discards the whole
+old table. In either case, the solver pays for every probe it made.
 
-[`Exact.firstSplit`](formal/ComponentRows.lean) proves this order law.
-[`traversal_reuse`](formal/ComponentTraversal.lean) specializes it to
-the finite traversal, including deterministic steps before the split.
-The correspondence to Rust's selection heuristic remains open.
-`order_hits` counts the subset of `hits` certified at a fresh split.
-`searches` counts fresh component enumerations. The case budget pays
-for filtering, the ordinary solver prefix, rank lookup, sorting and
-moving changed rows. Before allocating the temporary array it reserves
-one rank lookup per row and one unit per row per sorting level
-(`ceil(log₂ n)` levels for `n` surviving rows). The permutation moves
-whole tuples in place. A failed check drops the old table before the
-first fresh assignment is stored.
+For example, at `S=X+Y*Z=168` with `X` in 0 through 1 and both factors
+at least 11, both witnesses have `X=0`. While tightening two upper bounds
+the next split can change from Z to Y. The [two-pin control](tests/separator.py)
+then reverses the factors from `(14,12), (12,14)` to `(12,14), (14,12)`
+even when neither factor is visible to the caller.
+
+[`Exact.firstSplit`](formal/ComponentRows.lean) covers distinct ranks.
+[`ReplayOrder.same` and `Exact.filtered_replay`](formal/ComponentTraversal.lean)
+prove that refining tied blocks or searching them afresh gives exactly
+the completed Lean interval traversal in order. The correspondence to
+Rust's selection heuristic remains open.
+
+`order_hits` counts tables fully ordered by these probes. Searching
+even one tied child counts as a `searches` entry for that component.
+Before sorting a block with `n` rows the solver reserves one rank lookup
+per row and one unit per row per sorting level (`ceil(log₂ n)` levels).
+It also charges each scheduled tie. The final permutation moves whole
+tuples in place once all children have finished.
 
 `table_peak` estimates peak cache and order-check storage during a case.
 It includes tables awaiting validation and the temporary rank and row
-indices, even on a failed certificate. Like `retained`, it excludes
+indices, plus the candidate values and row ranges of pending ties.
+It includes this space even on a failed check. Like `retained`, it excludes
 ordinary solver and join workspace, hash table slack and allocator
 overhead. Only the rows and their last-use status remain cached.
+
+#### Refining tied blocks
+
+These pairs compare `fe2cf3c` with child refinement on Linux i9-12900K
+CPU 8. Each CPU time is the median of 13 rotating Rust 1.91.0 release
+runs, including startup and output. Steps are the minimum passing
+budgets. Every batch matched `--cold` byte for byte. Retained bytes
+were unchanged. The peaks include transient table work.
+
+| Batch | Steps | CPU ms | Peak bytes |
+|---|---:|---:|---:|
+| Tied factors | 88,294 / 26,128 | 9.85 / 2.21 | 480 / 528 |
+| Three summands | 24,297 / 19,257 | 2.84 / 2.06 | 688 / 736 |
+| Four placements before a missing column | 70,484 / 44,924 | 8.35 / 4.39 | 1,792 / 1,936 |
+| Every child needs a missing column | 57,712 / 60,112 | 5.66 / 5.69 | 1,792 / 2,128 |
+
+Run `--separator 16 1 --cases CASES`, with one `2=H` per line.
+The factor model uses each H from 110 down to 20.
+
+```
+%rule p : between 0 1 X -> between 11 200 Y -> Y<H -> between 11 120 Z ->
+          S=X+Y*Z -> between 168 168 K -> S=K -> pair S H X Y Z K.
+%query pair _ _ _ _ _ _.
+```
+
+The remaining models use the [small and partial controls](tests/separator.py).
+Repeat 18, 16, 15 twenty times for `small`. For `partial`, repeat 78, 72,
+50, 20, 10 six times. For the last row, remove the three binary variables
+from `partial`, set `S=X+Y+Z`, fix K to 3 and repeat that sequence ten
+times. All of its ties reach a computed `Y+Z` split, so the probes cost
+extra work without skipping any fresh child search.
 
 #### Cost of checking the first split
 
@@ -1020,7 +1060,7 @@ each case line.
 %query pair _ _ _ _ _.
 ```
 
-The table compares `974853b` with first-split checks. Steps are minimum
+The historical table compares `974853b` with first-split checks alone. Steps are minimum
 passing budgets for the batch. CPU milliseconds include process startup,
 solving and output, using nine rotating Rust 1.87.0 release runs on Linux
 i9-12900K CPU 8. Peak retained storage was unchanged. The last column
@@ -1036,8 +1076,8 @@ byte for byte.
 
 In the last batch the first split changes from Y to X, reversing the
 factor pairs. On the [three-summand control](tests/separator.py) with
-`S=1`, repeating 18, 16, 15 twenty times gives forty failed checks.
-Their ranks collide. The batch cost rose from 23,937 to 24,297 steps
+`S=1`, repeating 18, 16, 15 twenty times gave forty failed first-split
+checks due to ties. The batch cost rose from 23,937 to 24,297 steps
 and from 2.94 to 2.95 ms. The cache held 640 bytes and peaked at 688.
 Changing the first product guard to `X!=H` invalidated the table on
 each change. That batch took 79,483 steps in both versions and

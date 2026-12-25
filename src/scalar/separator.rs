@@ -741,64 +741,55 @@ impl Piece {
         Some(())
     }
 
-    // A distinct candidate rank per row leaves at most one witness
-    // in each child. Sorting the whole tuples by these ranks recovers
-    // the order even if a different coordinate wins the new split.
+    // Sort the current block by the actual candidate order. Empty
+    // branches contribute nothing and a single row is already ordered.
     fn certify(
         &self,
         p: &mut Pool,
-        split: solver::Split<'_>,
-        rows: &mut Rows,
+        split: &mut solver::Split<'_>,
+        rows: &Rows,
         left: &mut usize,
-        check: &mut OrderCheck,
-    ) -> Result<bool, String> {
-        if rows.count > split.width() {
-            return Ok(false);
-        }
+        order: &mut Order,
+    ) -> Result<Block, String> {
         spend(left, self.width)?;
         let Some(col) = self.choices[..self.width]
             .iter()
             .position(|&(_, id, _)| id == split.wire)
         else {
-            return Ok(false);
+            return Ok(Block::Search);
         };
-        // Reserve one rank lookup per row and one unit for each row
-        // per sorting level before allocating the rank array.
-        let levels = usize::BITS - (rows.count - 1).leading_zeros();
-        let charge = rows
-            .count
-            .checked_mul(1 + levels as usize)
-            .ok_or("separator budget exhausted")?;
-        spend(left, charge)?;
-        let mut slots = Vec::with_capacity(rows.count);
-        check.scratch = slots.capacity() * size_of::<(usize, usize)>();
-        for (i, row) in rows.values.chunks_exact(self.width).enumerate() {
-            let Some(rank) = split.rank(p, row[col]) else {
-                return Ok(false);
+        let range = split.rows.clone().unwrap_or(0..rows.count);
+        let n = range.len();
+        let levels = usize::BITS - (n - 1).leading_zeros();
+        spend(
+            left,
+            n.checked_mul(1 + levels as usize)
+                .ok_or("separator budget exhausted")?,
+        )?;
+        if order.slots.is_empty() {
+            order.slots = (0..n).map(|i| (0, i)).collect();
+        }
+        for (rank, i) in &mut order.slots[range.clone()] {
+            let Some(k) = split.rank(p, rows.values[*i * self.width + col]) else {
+                return Ok(Block::Search);
             };
-            slots.push((rank, i));
+            *rank = k;
         }
-        slots.sort_unstable();
-        if slots.windows(2).any(|w| w[0].0 == w[1].0) {
-            return Ok(false);
-        }
-        // Each destination names its old row. Chase the permutation
-        // cycles in place, marking completed destinations as fixed.
-        for start in 0..rows.count {
-            let mut at = start;
-            loop {
-                let from = std::mem::replace(&mut slots[at].1, at);
-                if from == start {
-                    break;
-                }
-                spend(left, 2 * self.width)?;
-                for j in 0..self.width {
-                    rows.values.swap(at * self.width + j, from * self.width + j);
-                }
-                at = from;
+        order.slots[range.clone()].sort_unstable();
+        let mut start = range.start;
+        let mut outcome = Block::Done;
+        for block in order.slots[range].chunk_by(|a, b| a.0 == b.0) {
+            let end = start + block.len();
+            if block.len() == 1 {
+                order.done += 1;
+            } else {
+                spend(left, 1)?;
+                split.follow(p, block[0].0, start..end);
+                outcome = Block::Follow;
             }
+            start = end;
         }
-        Ok(true)
+        Ok(outcome)
     }
 
     fn solve(
@@ -814,43 +805,110 @@ impl Piece {
             self.query.nodes[i] = Term::Num(s);
         }
         let mut rows = Rows::default();
+        let mut order = Order::default();
         let mut check = OrderCheck::default();
         let mut pending = prior;
         solver::inspect_assignments(&self.query, p, budget, |pool, event, left| {
             match event {
-                solver::Assignment::Split(split) => {
-                    if let Some(mut old) = pending.take() {
-                        if self.certify(pool, split, &mut old, left, &mut check)? {
-                            rows = old;
+                solver::Assignment::Split(mut split) => {
+                    if let Some(old) = pending.as_ref() {
+                        if !order.refill.is_empty() {
+                            return Err("incomplete component block".into());
+                        }
+                        let block = self.certify(pool, &mut split, old, left, &mut order)?;
+                        let slots = order.slots.capacity() * size_of::<(usize, usize)>();
+                        check.scratch = check.scratch.max(slots + split.scratch());
+                        if split.rows.is_none() {
                             check.accepted = true;
-                            return Ok(ControlFlow::Break(()));
+                        }
+                        match block {
+                            Block::Done => return Ok(ControlFlow::Break(())),
+                            Block::Follow => {}
+                            Block::Search => {
+                                // Continue from this exact split, filling only
+                                // the affected child in fresh traversal order.
+                                check.accepted = false;
+                                if let Some(group) = split.rows {
+                                    order.refill = group;
+                                } else {
+                                    pending = None;
+                                    order.slots = Vec::new();
+                                }
+                            }
                         }
                     }
                 }
                 solver::Assignment::Row(values) => {
-                    // No usable split. Drop the old table before storing
-                    // any result from the fresh traversal.
-                    pending = None;
+                    if order.slots.is_empty() {
+                        pending = None;
+                    }
                     if values
                         .iter()
                         .all(|&(_, v)| !pool.negative(v) && pool.fits_bits(v, bits))
                     {
-                        if rows.count == 0 {
-                            rows.values.reserve_exact(self.width);
+                        let row = self.choices[..self.width]
+                            .iter()
+                            .map(|&(i, _, _)| values[i].1);
+                        if let Some(old) = pending.as_mut() {
+                            let at = order.refill.next().ok_or("excess component row")?;
+                            let start = order.slots[at].1 * self.width;
+                            for (dest, x) in
+                                old.values[start..start + self.width].iter_mut().zip(row)
+                            {
+                                *dest = x;
+                            }
+                            order.done += 1;
+                        } else {
+                            if rows.count == 0 {
+                                rows.values.reserve_exact(self.width);
+                            }
+                            rows.count += 1;
+                            rows.values.extend(row);
                         }
-                        rows.count += 1;
-                        rows.values.extend(
-                            self.choices[..self.width]
-                                .iter()
-                                .map(|&(i, _, _)| values[i].1),
-                        );
                     }
                 }
             }
             Ok(ControlFlow::Continue(()))
         })?;
+        if let Some(mut old) = pending {
+            if old.count != order.done {
+                return Err("incomplete component order".into());
+            }
+            // Every destination names its old row. Apply the final
+            // permutation after all child blocks are resolved.
+            for start in 0..old.count {
+                let mut at = start;
+                loop {
+                    let from = std::mem::replace(&mut order.slots[at].1, at);
+                    if from == start {
+                        break;
+                    }
+                    spend(budget, 2 * self.width)?;
+                    for j in 0..self.width {
+                        old.values.swap(at * self.width + j, from * self.width + j);
+                    }
+                    at = from;
+                }
+            }
+            rows = old;
+        }
         Ok((rows, check))
     }
+}
+
+enum Block {
+    Done,
+    Follow,
+    Search,
+}
+
+#[derive(Default)]
+struct Order {
+    // Positions in the final stream point into the old table. Never
+    // move a tuple until every disjoint block has been resolved.
+    slots: Vec<(usize, usize)>,
+    refill: std::ops::Range<usize>,
+    done: usize,
 }
 
 #[derive(Default)]
@@ -1034,26 +1092,80 @@ mod tests {
             .find(|p| p.width == 2)
             .unwrap();
         let mut p = k.pool().clone();
-        let (mut rows, _) = piece
+        let (rows, _) = piece
             .solve(&mut p, Word::small(288), 16, &mut 100_000, None)
             .unwrap();
         assert_eq!(rows.count, 4);
         let mut checked = false;
         solver::inspect_assignments(&piece.query, &mut p, &mut 100_000, |p, event, _| {
-            let solver::Assignment::Split(split) = event else {
+            let solver::Assignment::Split(mut split) = event else {
                 panic!("expected a split")
             };
-            let mut check = OrderCheck::default();
+            let mut order = Order::default();
             let mut short = piece.width + rows.count;
             assert!(piece
-                .certify(p, split, &mut rows, &mut short, &mut check)
+                .certify(p, &mut split, &rows, &mut short, &mut order)
                 .is_err());
-            assert_eq!(check.scratch, 0);
+            assert_eq!(order.slots.capacity(), 0);
             checked = true;
             Ok(ControlFlow::Break(()))
         })
         .unwrap();
         assert!(checked);
+    }
+
+    #[test]
+    fn a_missing_child_column_resumes_only_that_block() {
+        use super::*;
+
+        // Six rows, one for each possible location of the unit. Y+Z
+        // is computed, so its tied block must be searched. Reverse the
+        // previous rows to make a stale or misdirected write visible.
+        let text = "%rule p : between 0 1 A -> between 0 1 B -> between 0 1 C ->
+                    between 0 2 X -> between 0 120 Y -> between 0 80 Z ->
+                    between 0 5 (Y+Z) -> S=A+B+C+X+Y+Z ->
+                    between 1 1 K -> K=S -> cell S. %query cell _.";
+        let mut k = Kernel::new(100_000);
+        let mut parser = discovery::parser(text).unwrap();
+        parser.run(&mut k, false).unwrap();
+        let g = Graph::lower(&parser.program, &parser.program.queries[0], 1000).unwrap();
+        let cut = g.boundary[0];
+        let mut piece = g
+            .partition(cut)
+            .unwrap()
+            .iter()
+            .map(|part| Piece::new(&g, part, cut))
+            .find(|p| p.width == 6)
+            .unwrap();
+        let mut p = k.pool().clone();
+        let mut cold = 100_000;
+        let (rows, _) = piece
+            .solve(&mut p, Word::small(1), 16, &mut cold, None)
+            .unwrap();
+        assert_eq!(rows.count, 6);
+        let mut run = |left: &mut usize| {
+            let old = Rows {
+                count: rows.count,
+                values: rows
+                    .values
+                    .chunks_exact(piece.width)
+                    .rev()
+                    .flatten()
+                    .copied()
+                    .collect(),
+            };
+            piece.solve(&mut p, Word::small(1), 16, left, Some(old))
+        };
+        let mut remaining = 100_000;
+        let (actual, check) = run(&mut remaining).unwrap();
+        assert!(rows.values == actual.values);
+        assert!(!check.accepted && check.scratch > 0);
+        assert!(
+            remaining > cold,
+            "a full restart would cost at least the cold traversal"
+        );
+        let mut short = 100_000 - remaining - 1;
+        assert!(matches!(run(&mut short), Err(e) if e.contains("budget")));
     }
 
     #[test]

@@ -398,6 +398,70 @@ private theorem get_injective {xs : List α} (nd : xs.Nodup) : Function.Injectiv
   · exact eq
   · exact (ne _ _ k.isLt i.isLt gt h.symm).elim
 
+-- Keep every witness at the rank given by the actual candidate schedule.
+-- Distinct ranks need no child order. A tie names a smaller subproblem,
+-- even when the corresponding values are reversed or have gaps.
+def atRank (rank : α → Nat) (k : Nat) (xs : List α) :=
+  xs.filter fun x => rank x == k
+
+private theorem group_cons {rank : α → Nat} {x : α} {xs : List α} {keys : List Nat}
+    (sorted : keys.Pairwise (· < ·)) (hit : rank x ∈ keys)
+    (first : ∀ y ∈ xs, rank x ≤ rank y) :
+    keys.flatMap (fun k => atRank rank k (x::xs)) =
+      x :: keys.flatMap (fun k => atRank rank k xs) := by
+  induction keys with
+  | nil => contradiction
+  | cons k ks ih =>
+    obtain ⟨smaller,rest⟩ := List.pairwise_cons.mp sorted
+    rw [List.flatMap_cons,List.flatMap_cons]
+    rcases List.mem_cons.mp hit with rfl|later
+    · have same : ks.flatMap (fun k => atRank rank k (x::xs)) =
+          ks.flatMap (fun k => atRank rank k xs) := by
+        rw [List.flatMap_def,List.flatMap_def]
+        apply congrArg List.flatten
+        apply List.map_inj_left.mpr
+        intro i hi
+        simp [atRank,Nat.ne_of_lt (smaller i hi)]
+      rw [same]
+      simp [atRank]
+    · have lt := smaller _ later
+      have none : atRank rank k xs = [] := List.filter_eq_nil_iff.mpr
+        fun y hy h => Nat.ne_of_gt (Nat.lt_of_lt_of_le lt (first y hy)) (beq_iff_eq.mp h)
+      have skip : atRank rank k (x::xs) = [] := by
+        simp [atRank,Nat.ne_of_gt lt] at none ⊢
+        exact none
+      rw [skip,none,List.nil_append,List.nil_append]
+      exact ih rest later
+
+theorem group_ranks {rank : α → Nat} {xs : List α} {keys : List Nat}
+    (sorted : keys.Pairwise (· < ·))
+    (cover : ∀ x ∈ xs, rank x ∈ keys)
+    (ordered : xs.Pairwise (fun x y => rank x ≤ rank y)) :
+    keys.flatMap (fun k => atRank rank k xs) = xs := by
+  induction xs with
+  | nil => simp [atRank]
+  | cons x xs ih =>
+    obtain ⟨first,rest⟩ := List.pairwise_cons.mp ordered
+    obtain ⟨hit,later⟩ := List.forall_mem_cons.mp cover
+    rw [group_cons sorted hit first,ih later rest]
+
+theorem Exact.group {xs : List α} {P : α → Prop} (t : Exact P xs.get)
+    (rank : α → Nat) (k : Nat) :
+    Exact (fun x => P x ∧ rank x = k) (atRank rank k xs).get := by
+  have mem (x : α) : x ∈ xs ↔ P x := by
+    rw [List.mem_iff_get]
+    exact ⟨by rintro ⟨i,rfl⟩; exact t.sound i,t.complete x⟩
+  have hits (x : α) : x ∈ atRank rank k xs ↔ P x ∧ rank x = k := by
+    simp [atRank,mem]
+  refine ⟨fun i => (hits _).mp (List.get_mem ..),
+    fun v ok => List.mem_iff_get.mp ((hits _).mpr ok),get_injective ?_⟩
+  apply List.nodup_iff_pairwise_ne.mpr
+  apply List.Pairwise.filter
+  apply List.pairwise_iff_getElem.mpr
+  intro i j hi hj lt same
+  have eq : (⟨i,hi⟩ : Fin xs.length) = ⟨j,hj⟩ := t.unique same
+  exact Nat.ne_of_lt lt (congrArg Fin.val eq)
+
 variable {d j} {order ps fuel rows}
 
 open scoped Classical in
@@ -641,6 +705,63 @@ private theorem first {order ps fuel rows i depth}
 
 end Local
 
+-- A replay need not commit to reuse everywhere. A tied block may be
+-- searched afresh if the next decision reads a missing computed field.
+-- A deterministic step carries all witnesses to its only live child.
+def nextWire (d : Cut p n) (j : Fin n) (order : List Nat) (ps : Pins) :=
+  if Local.ready d j ps then none else (Local.pick d j ps order).map Prod.fst
+
+inductive ReplayOrder (d : Cut p n) (j : Fin n) (order : List Nat) :
+    Pins → List Values → Prop
+  | small {ps xs} : xs.length ≤ 1 → ReplayOrder d j order ps xs
+  | search {ps xs fuel} : traversePart d j order ps fuel = some xs →
+      ReplayOrder d j order ps xs
+  | split {ps xs i} : nextWire d j order ps = some i →
+      xs.Pairwise (fun x y => x i ≤ y i) →
+      (∀ k, 1 < (atRank (· i) k xs).length →
+        ReplayOrder d j order ((i,k)::ps) (atRank (· i) k xs)) →
+      ReplayOrder d j order ps xs
+
+private theorem exact_small {P : α → Prop} {xs ys : List α}
+    (t : Exact P xs.get) (u : Exact P ys.get) (small : xs.length ≤ 1) : xs = ys := by
+  have eq (zs : List α) : List.ofFn zs.get = zs := by
+    apply List.ext_getElem <;> simp
+  simpa only [eq] using t.order (fun i j => Fin.ext (by omega)) t u
+
+theorem ReplayOrder.same {xs}
+    (proof : ReplayOrder d j order ps xs) (table : Exact (Row d j ps) xs.get)
+    (done : traversePart d j order ps fuel = some rows) : xs = rows := by
+  induction proof generalizing rows fuel with
+  | small short => exact exact_small table (traversePart_exact done) short
+  | @search _ _ steps fresh =>
+    exact Option.some.inj ((traversal_more fresh (Nat.le_max_left steps fuel)).symm.trans
+      (traversal_more done (Nat.le_max_right steps fuel)))
+  | @split pins xs i next ordered _ ih =>
+    unfold nextWire at next
+    split at next <;> try contradiction
+    rename_i missing
+    obtain ⟨⟨i,w⟩,hit,rfl⟩ := Option.map_eq_some_iff.mp next
+    obtain ⟨parts,keys,seq,children⟩ := Local.partition d j done missing hit
+    have sorted : (parts.map Prod.fst).Pairwise (· < ·) := keys.symm ▸ w.sorted
+    have cover (v) (hv : v ∈ xs) : v i ∈ parts.map Prod.fst := by
+      obtain ⟨c,rfl⟩ := List.mem_iff_get.mp hv
+      rw [keys,Local.Window.keys_mem,(Local.picked d j hit).2.2.2]
+      exact Local.bounded d j (table.sound c) i
+    refine (group_ranks sorted cover ordered).symm.trans (Eq.trans ?_ seq)
+    rw [List.flatMap_map,List.flatMap_def,List.flatMap_def]
+    apply congrArg List.flatten
+    apply List.map_inj_left.mpr
+    intro b hb
+    have sub : Exact (Row d j ((i,b.1)::pins)) (atRank (· i) b.1 xs).get := by
+      rw [Local.pin]
+      exact table.group (· i) b.1
+    by_cases tie : 1 < (atRank (· i) b.1 xs).length
+    · exact ih b.1 tie sub (children b hb)
+    · exact exact_small sub (traversePart_exact (children b hb)) (Nat.le_of_not_gt tie)
+
+#print axioms group_ranks
+#print axioms ReplayOrder.same
+
 -- One successful choice pins a previously unassigned wire, so the
 -- order length bounds how many singleton choices can precede a split.
 def firstWire (d : Cut p n) (j : Fin n) (order : List Nat) (pins : Pins) : Option Nat :=
@@ -849,6 +970,33 @@ theorem Exact.filtered_order {ι : Type} {row : ι → Values}
   exact ⟨limit,fun _ more => traversal_more done more⟩
 
 #print axioms Exact.filtered_order
+
+-- Choose a permutation of the filtered cursors. Coordinates are the
+-- original witness coordinates, including any private choices. A local
+-- fresh search may replace a whole block provided it enumerates those
+-- same witnesses. Only the final order needs a replay certificate.
+theorem Exact.filtered_replay {ι : Type} {row : ι → Values}
+    {before after : Pins} {now : Values} {xs : List Values}
+    (old : Exact (Row d j before) row) (edit : Narrower d j before after)
+    (same : after.map Prod.fst ⊆ before.map Prod.fst) (fixed : Pinned after now)
+    (owned : ∀ k ∈ after.map Prod.fst,
+      (d.owner k = j ∨ k = d.wire) ∧ p.slots[k]? = some none ∧ now k < 2^p.width)
+    (cursor : Fin xs.length → {id // passes (d.part j) after now (row id)})
+    (unique : Function.Injective cursor) (all : ∀ c, ∃ i, cursor i = c)
+    (fields : ∀ i, xs.get i = revise after now (row (cursor i).val))
+    (replay : ReplayOrder d j order after xs)
+    (done : traversePart d j order after fuel = some rows) : xs = rows := by
+  have table := old.filter edit same fixed owned
+  apply replay.same _ done
+  refine ⟨fun i => by rw [fields]; exact table.sound (cursor i),?_,?_⟩
+  · intro v valid
+    obtain ⟨c,hit⟩ := table.complete v valid
+    obtain ⟨i,rfl⟩ := all c
+    exact ⟨i,(fields i).trans hit⟩
+  · intro i k eq
+    exact unique (table.unique ((fields i).symm.trans (eq.trans (fields k))))
+
+#print axioms Exact.filtered_replay
 
 -- With the separator fixed, a component needs only its own unpinned
 -- variables, including the hidden and computed ones in the local query.

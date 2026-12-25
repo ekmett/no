@@ -123,12 +123,20 @@ fn displayed(
     }
 }
 
+// A component can discharge every child except a few tied witness
+// blocks. Only those children need to be scheduled on the DFS stack.
+struct Tied {
+    value: Word,
+    rows: std::ops::Range<usize>,
+}
+
 // Both the DFS stack and the decoder select by the same ordered index.
 // Don't intern a large integer for every offset when only one is visited.
 enum Candidates {
     Offsets(Word, Vec<usize>),
     Roots(Vec<Word>),
     Runs(RankedRuns),
+    Tied(Vec<Tied>),
 }
 impl Candidates {
     fn len(&self) -> usize {
@@ -136,6 +144,7 @@ impl Candidates {
             Self::Offsets(_, xs) => xs.len(),
             Self::Roots(xs) => xs.len(),
             Self::Runs(runs) => runs.len(),
+            Self::Tied(groups) => groups.len(),
         }
     }
     fn value(&self, i: usize, p: &mut Pool) -> Word {
@@ -147,6 +156,7 @@ impl Candidates {
             }
             Self::Roots(xs) => xs[i],
             Self::Runs(runs) => runs.select(p, i),
+            Self::Tied(groups) => groups[i].value,
         }
     }
     fn cost(&self) -> usize {
@@ -155,6 +165,7 @@ impl Candidates {
             Self::Offsets(_, xs) => words + xs.len(),
             Self::Roots(xs) => words * xs.len(),
             Self::Runs(runs) => runs.cost(),
+            Self::Tied(groups) => groups.len() * size_of::<Tied>() / size_of::<usize>(),
         }
     }
 }
@@ -1727,16 +1738,29 @@ impl State {
     }
 }
 
-// The first branching assignment in the ordinary traversal. Each
+// A branching assignment in the ordinary traversal. Each
 // candidate owns one contiguous block of the resulting stream.
 pub(crate) struct Split<'a> {
     pub wire: Id,
     candidates: &'a Candidates,
+    pub rows: Option<std::ops::Range<usize>>,
+    suspended: usize,
+    tied: &'a mut Vec<Tied>,
 }
 
 impl Split<'_> {
-    pub(crate) fn width(&self) -> usize {
-        self.candidates.len()
+    pub(crate) fn follow(&mut self, p: &mut Pool, rank: usize, rows: std::ops::Range<usize>) {
+        let value = self.candidates.value(rank, p);
+        // A common case is a single unresolved child. Avoid reserving
+        // space for a batch of large pooled words for that one step.
+        if self.tied.is_empty() {
+            self.tied.reserve_exact(1);
+        }
+        self.tied.push(Tied { value, rows });
+    }
+
+    pub(crate) fn scratch(&self) -> usize {
+        self.suspended + self.tied.capacity() * size_of::<Tied>()
     }
 
     // Offset windows and ranked runs are ascending. Roots keep their
@@ -1749,6 +1773,7 @@ impl Split<'_> {
             }
             Candidates::Runs(runs) => runs.rank(p, v),
             Candidates::Roots(xs) => xs.iter().position(|&n| n == v),
+            Candidates::Tied(groups) => groups.iter().position(|g| g.value == v),
         }
     }
 }
@@ -1776,8 +1801,11 @@ fn split_rank_matches_enumeration() {
             let split = Split {
                 wire: 0,
                 candidates: &candidates,
+                rows: None,
+                suspended: 0,
+                tied: &mut vec![],
             };
-            let values: Vec<_> = (0..split.width())
+            let values: Vec<_> = (0..candidates.len())
                 .map(|i| candidates.value(i, &mut p))
                 .collect();
             for (i, &v) in values.iter().enumerate() {
@@ -1816,9 +1844,9 @@ pub fn assignments(
     })
 }
 
-// Inspect the first branching assignment before visiting its children.
-// An already complete table can stop here if these ranks prove its
-// order. Continuing resumes this same traversal.
+// A split probe can discharge this subtree or follow only the
+// children whose complete witness rows still need ordering. With no
+// such request, continuing resumes this same unmodified traversal.
 pub(crate) fn inspect_assignments(
     query: &Query,
     p: &mut Pool,
@@ -1885,7 +1913,10 @@ fn drive(
     budget: &mut usize,
 ) -> Result<String, String> {
     let certify = matches!(output, Output::Certify | Output::Proof);
-    let mut first = matches!(output, Output::Assignment(_));
+    // Offer only the first split of the root or of a requested block.
+    let mut probe = matches!(output, Output::Assignment(_));
+    let mut rows = None;
+    let mut retained = 0;
     let reconstruct = matches!(
         output,
         Output::Checked(_) | Output::Proof | Output::Census(_)
@@ -1949,6 +1980,13 @@ fn drive(
                 let saved = next.as_ref().map_or(0, |x| x.heap.len());
                 suspended += saved;
                 snapshots::observe(saved, i != 0, suspended);
+            }
+            if let Candidates::Tied(groups) = &values {
+                probe = true;
+                rows = Some(groups[i].rows.clone());
+                if next.is_none() {
+                    retained -= groups.capacity() * size_of::<Tied>();
+                }
             }
             s.assign_choice(id, values.value(i, p), lookup.as_ref());
             if let Some(next) = next {
@@ -2084,23 +2122,31 @@ fn drive(
                         break;
                     }
                 }
-                Step::Enumerate(id, values, lookup) => {
+                Step::Enumerate(id, mut values, lookup) => {
                     #[cfg(all(test, feature = "bench"))]
                     affine::note_choice(p, id, &values, &lookup);
                     if values.len() == 0 {
                         break;
                     }
-                    if first && values.len() > 1 {
-                        first = false;
+                    if probe && values.len() > 1 {
+                        probe = false;
                         if let Output::Assignment(accept) = &mut output {
-                            let split = Split {
-                                wire: id,
-                                candidates: &values,
-                            };
-                            if lookup.is_none()
-                                && accept(p, Assignment::Split(split), budget)?.is_break()
-                            {
-                                return Ok(String::new());
+                            if lookup.is_none() {
+                                let mut tied = Vec::new();
+                                let split = Split {
+                                    wire: id,
+                                    candidates: &values,
+                                    rows: rows.take(),
+                                    suspended: retained,
+                                    tied: &mut tied,
+                                };
+                                if accept(p, Assignment::Split(split), budget)?.is_break() {
+                                    break;
+                                }
+                                if !tied.is_empty() {
+                                    retained += tied.capacity() * size_of::<Tied>();
+                                    values = Candidates::Tied(tied);
+                                }
                             }
                         }
                     }
@@ -2126,7 +2172,7 @@ fn drive(
                     break;
                 }
                 Step::Fork(mut branches) => {
-                    first = false;
+                    probe = false;
                     while let Some(child) = branches.pop() {
                         stack.push((child, None));
                     }

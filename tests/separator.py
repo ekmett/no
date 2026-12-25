@@ -279,15 +279,50 @@ with tempfile.TemporaryDirectory() as tmp:
         warm, _, _ = replay(f"2={h}\n2=2\n2={h}\n", 1)
         assert [s["witnesses"] for s in warm] == [n*(y+1) for n in (h, 2, h)]
 
-    # The candidates here outnumber the three rows, but two rows land
-    # in the same child. Include the failed rank check in peak storage.
+    # One singleton and two rows in the same child. Charge the temporary
+    # order and continuation storage, then discard both after this edit.
     source.write_text("""
         %rule small : between 0 20 X -> X<H -> between 0 8 Y -> between 0 20 Z ->
                       S=X+Y+Z -> between 1 1 K -> K=S -> cell S H X Y Z K.
         %query cell _ _ _ _ _ _.
     """)
     warm, _, _ = replay("2=18\n2=16\n2=15\n", 1)
-    assert all(s["witnesses"] == 3 and not s["order_hits"] for s in warm)
+    assert all(s["witnesses"] == 3 for s in warm)
+    assert all(s["order_hits"] and not s["searches"] for s in warm[1:])
+    assert warm[1]["table_peak"] > warm[1]["retained"]
+
+    # Both factors survive the first two edits, tied on X=0. Narrowing
+    # Y and Z changes which one is enumerated first under that child.
+    # Repeat with every factor private, then drop and restore a witness.
+    for fields in ("S H F X Y Z K", "S H F"):
+        holes = " ".join("_" for _ in fields.split())
+        source.write_text(f"""
+            %rule factors : between 0 1 X -> between 11 100 Y -> Y<H ->
+                    between 11 40 Z -> Z<F -> S=X+Y*Z ->
+                    between 168 168 K -> K=S -> cell {fields}.
+            %query cell {holes}.
+        """)
+        warm, _, rows = replay("2=60 3=39\n2=32 3=37\n2=15 3=13\n2=13 3=15\n2=60 3=39\n", 1)
+        assert [s["witnesses"] for s in warm] == [2, 2, 1, 1, 2]
+        assert warm[1]["order_hits"] and not warm[1]["searches"]
+        if fields.endswith("K"):
+            factors = [row.split()[5:7] for row in rows]
+            assert factors[:2] == factors[2:4][::-1]
+            assert sorted(factors[:2]) == [["12", "14"], ["14", "12"]]
+
+    # Four singleton placements precede a tied block with no stored
+    # (Y+Z) column. Replay that child from its own split. The fallback
+    # is a search, and cannot certify the entire table as an order hit.
+    source.write_text("""
+        %rule partial : between 0 1 A -> between 0 1 B -> between 0 1 C ->
+                  between 0 2 X -> between 0 120 Y -> Y<H -> between 0 80 Z ->
+                  between 0 5 (Y+Z) -> S=A+B+C+X+Y+Z ->
+                  between 1 1 K -> K=S -> cell S H X Y Z K.
+        %query cell _ _ _ _ _ _.
+    """)
+    warm, _, _ = replay("2=78\n2=72\n2=50\n", 1)
+    assert all(s["witnesses"] == 6 for s in warm)
+    assert all(s["searches"] and not s["order_hits"] for s in warm[1:])
     assert warm[1]["table_peak"] > warm[1]["retained"]
 
     # K skips the key just when H makes X a cheaper choice than Y.
