@@ -127,8 +127,9 @@ impl Extent {
     fn transfer(all: &mut [Self], e: Equation) {
         let [x, y, z] = e.ports;
         if e.op == Op::Mul {
-            // A bounded product controls either factor if the other
-            // cannot vanish. A square also bounds its zero root.
+            // A square is nonnegative and bounds both roots, including
+            // zero. Other products require a nonvanishing sibling.
+            all[z].low |= x == y;
             if all[x].bounded() && all[y].bounded() {
                 all[z].close();
             }
@@ -156,22 +157,13 @@ impl Extent {
     // through a shared input. Each endpoint becomes known at most once,
     // so the worklist visits only linearly many incident equations.
     fn propagate(all: &mut [Self], equations: &[Equation]) {
-        let mut reads = vec![Vec::new(); all.len()];
-        for (i, e) in equations.iter().enumerate() {
-            for id in e.ports {
-                if !all[id].bounded() {
-                    reads[id].push(i);
-                }
-            }
-        }
-        let mut todo: Vec<_> = (0..equations.len()).collect();
-        while let Some(i) = todo.pop() {
-            let e = equations[i];
+        let mut queue = Incidence::new(equations.iter(), |id| id);
+        while let Some(&e) = queue.todo.pop() {
             let previous = e.ports.map(|id| all[id]);
             Self::transfer(all, e);
             for (id, old) in e.ports.into_iter().zip(previous) {
                 if all[id] != old {
-                    todo.extend_from_slice(&reads[id]);
+                    queue.wake(id);
                 }
             }
         }

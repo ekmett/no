@@ -1,7 +1,10 @@
 //! Closed integer intervals with holes. Intersect constraints at the
 //! representative, regardless of whether a value fits in a machine word.
 //! Only the width of a finite search window needs to fit in an index.
-use super::{affine::View, one, zero, Pool, Word};
+use super::{
+    affine::{negate, View},
+    one, zero, Pool, Word,
+};
 
 /// A free untyped input defaults to a nonnegative enumeration. A computed
 /// value can be negative. Neither convention is evidence about a variable.
@@ -28,6 +31,14 @@ pub(crate) struct Window {
 }
 
 impl Domain {
+    pub(super) fn point(x: Word) -> Self {
+        Self {
+            low: Some(x),
+            high: Some(x),
+            ..Self::default()
+        }
+    }
+
     // Intersect explicit bounds with a congruence class. Err proves
     // emptiness. None leaves the choice open.
     pub(super) fn unique_residue(
@@ -84,6 +95,110 @@ impl Domain {
             p.add(&mut at, period);
         }
         found.map(Some).ok_or(())
+    }
+
+    // Retain every tightening, but wake other equations only when
+    // evidence of an endpoint, a sign or a nonzero value first appears.
+    pub(super) fn progress(&self, p: &Pool) -> [bool; 5] {
+        [
+            self.bounded_below(),
+            self.bounded_above(),
+            self.low.is_some_and(|x| !p.negative(x)),
+            self.high.is_some_and(|x| !p.less(zero(), x)),
+            !self.allows(p, zero()),
+        ]
+    }
+
+    // AffineView.View.square_iff bounds |2*x-u| by the integer square
+    // root of the largest discriminant. Reflection swaps endpoint roles.
+    pub(super) fn quadratic(&mut self, p: &mut Pool, out: &Domain, other: View) -> Result<(), ()> {
+        let high = if other.reflected { out.low } else { out.high };
+        let Some(h) = high else {
+            return Ok(());
+        };
+        let (u, d) = other.discriminant(p, h);
+        let cap = p.floor_square_root(d).ok_or(())?;
+        let two = Word::small(2);
+        let mut hi = u;
+        p.add(&mut hi, cap);
+        let upper = p.divide(hi, two).unwrap().0;
+        self.upper(p, upper);
+        let mut lo = cap;
+        p.sub(&mut lo, u);
+        let lower = p.divide(lo, two).unwrap().0;
+        let lower = negate(p, lower);
+        self.lower(p, lower);
+        Ok(())
+    }
+
+    // Restrict x given z=x*y. These cases follow ScalarBounds.inverse_ok.
+    // The original equation checks divisibility and every remaining hole.
+    pub(super) fn factor(&mut self, p: &mut Pool, out: &Domain, other: &Domain) -> Result<(), ()> {
+        if out.allows(p, zero()) && other.allows(p, zero()) {
+            return Ok(());
+        }
+        // From here y cannot be zero. With either sign possible,
+        // |x| ≤ |z|. With a fixed sign use the appropriate quotient.
+        let positive = other.low.is_some_and(|x| !p.negative(x));
+        let negative = other.high.is_some_and(|x| !p.less(zero(), x));
+        match (positive, negative) {
+            (true, true) => return Err(()),
+            (false, false) => {
+                if let Some((lo, hi)) = out.endpoints() {
+                    let l = negate(p, lo);
+                    self.symmetric(p, if p.less(l, hi) { hi } else { l });
+                }
+            }
+            (true, false) => self.quotient(p, out, other),
+            (false, true) => {
+                // Replace y,z by -y,-z. The quotient x stays unchanged.
+                let out = out.negated_bounds(p);
+                let other = other.negated_bounds(p);
+                self.quotient(p, &out, &other);
+            }
+        }
+        Ok(())
+    }
+
+    fn symmetric(&mut self, p: &mut Pool, cap: Word) {
+        let low = negate(p, cap);
+        self.lower(p, low);
+        self.upper(p, cap);
+    }
+
+    fn negated_bounds(&self, p: &mut Pool) -> Self {
+        Self {
+            low: self.high.map(|x| negate(p, x)),
+            high: self.low.map(|x| negate(p, x)),
+            ..Self::default()
+        }
+    }
+
+    // Given x*y ≤ h with y > 0, the largest x uses the least divisor
+    // if h ≥ 0 and the greatest divisor otherwise. With no upper bound
+    // on y a negative quotient is still at most -1.
+    fn quotient(&mut self, p: &mut Pool, out: &Domain, other: &Domain) {
+        let upper = |p: &mut Pool, h| {
+            let divisor = if p.negative(h) {
+                let Some(y) = other.high else {
+                    return negate(p, one());
+                };
+                y
+            } else {
+                other.low.filter(|&y| p.less(zero(), y)).unwrap_or_else(one)
+            };
+            p.divide(h, divisor).unwrap().0
+        };
+        if let Some(hi) = out.high {
+            let x = upper(p, hi);
+            self.upper(p, x);
+        }
+        if let Some(lo) = out.low {
+            let h = negate(p, lo);
+            let x = upper(p, h);
+            let low = negate(p, x);
+            self.lower(p, low);
+        }
     }
 
     pub fn defaults_to_zero(&self) -> bool {
@@ -231,6 +346,45 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Each satisfying assignment survives inversion, including when a
+    // bound is absent, crosses zero or excludes zero in its interior.
+    #[test]
+    fn inverse_product_preserves_every_witness() {
+        let p = &mut Pool::new();
+        let mut endpoints = vec![None];
+        endpoints.extend((-2..=2).map(|x| Some(p.integer(&x.to_string()))));
+        let mut domains = Vec::new();
+        for &low in &endpoints {
+            for &high in &endpoints {
+                let mut d = Domain {
+                    low,
+                    high,
+                    ..Domain::default()
+                };
+                if !d.empty(p) {
+                    domains.push(d.clone());
+                    d.exclude(&[zero()]);
+                    domains.push(d);
+                }
+            }
+        }
+        let witnesses: Vec<_> = (-4..=4)
+            .flat_map(|x| (-4..=4).map(move |y| [x, y, x * y]))
+            .map(|row| row.map(|v| p.integer(&v.to_string())))
+            .collect();
+        for out in &domains {
+            for sibling in &domains {
+                let mut d = Domain::default();
+                let ok = d.factor(p, out, sibling).is_ok();
+                for &[x, y, z] in &witnesses {
+                    if sibling.allows(p, y) && out.allows(p, z) {
+                        assert!(ok && d.allows(p, x));
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn progression_preserves_all_overlaps_and_holes() {

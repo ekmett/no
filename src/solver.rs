@@ -1264,6 +1264,33 @@ struct Permutation {
     size: usize,
 }
 
+// Preserve original equation ports even when several readers listen
+// on the same affine root. Callers wake a slot only on one-way progress.
+struct Incidence<'a> {
+    todo: Vec<&'a Equation>,
+    readers: std::collections::HashMap<Id, Vec<&'a Equation>>,
+}
+
+impl<'a> Incidence<'a> {
+    fn new(equations: impl Iterator<Item = &'a Equation>, mut slot: impl FnMut(Id) -> Id) -> Self {
+        let mut queue = Self {
+            todo: vec![],
+            readers: Default::default(),
+        };
+        for e in equations {
+            for id in e.ports {
+                queue.readers.entry(slot(id)).or_default().push(e);
+            }
+            queue.todo.push(e);
+        }
+        queue
+    }
+
+    fn wake(&mut self, id: Id) {
+        self.todo.extend_from_slice(&self.readers[&id]);
+    }
+}
+
 #[derive(Default)]
 struct Constraints {
     bounds: Domains,
@@ -1562,7 +1589,7 @@ impl State {
         // Keep every existing decoder edge, even a dead one. When there is
         // no individual finite choice, a whole component may still be finite.
         if !c.equations.is_empty() && (!decoded || best.is_none()) {
-            let Ok(joined) = projection else {
+            let Ok(joined) = &projection else {
                 return Step::Fail;
             };
             if !decoded {
@@ -1586,7 +1613,15 @@ impl State {
             self.delayed.clear();
             Step::Done
         } else {
-            Step::Wait
+            // Keep every prior decoder choice, extending only paths
+            // that used to suspend for lack of a finite window.
+            match projection
+                .and_then(|joined| joined.product_choice(self, p, c.bounds, &c.equations))
+            {
+                Ok(Some((id, values))) => Step::Enumerate(id, values, None),
+                Ok(None) => Step::Wait,
+                Err(()) => Step::Fail,
+            }
         }
     }
 }

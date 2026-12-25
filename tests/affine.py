@@ -170,6 +170,59 @@ with tempfile.TemporaryDirectory() as tmp:
                 src = "%rule r : "+" -> ".join(guards)+" -> hit X Y. %query all hit _ _."
                 check(src, answers("hit", pairs))
 
+    # Unless a factor can absorb zero, a finite product constrains
+    # its inputs. Inverting a negative scale reverses the endpoints.
+    for product_value in (-6, 6):
+        src = f"""p : int -> int -> type = x y =>
+                  not (ne (int_mul x y) {number(product_value)}). %query all p _ _."""
+        expected = answers("p", ((x, product_value//x) for x in range(-6, 7)
+                                 if x and product_value%x == 0))
+        check(src, expected)
+        check(src, expected, "--draw-answers")
+    # With both factors on one affine root, their two zeros can be
+    # arbitrarily far apart. A repeated root contributes one branch.
+    for k, target, roots in ((2**270+1, 0, (0, 2**270+1)), (7, 12, (3, 4)),
+                             (6, 9, (3,)), (1, 1, ())):
+        for reflected in (False, True):
+            factor = f"(sub {k} x)" if reflected else f"(sub x {k})"
+            value = target if reflected else -target
+            src = f"""p : int -> type = x =>
+                      not (ne (int_mul x {factor}) {number(value)}). %query all p _."""
+            expected = answers("p", ((x,) for x in roots))
+            check(src, expected)
+            check(src, expected, "--draw-answers")
+    # The same reduction bounds an inequality on translated factors.
+    for op, guard in (("int_add x 1", "lt (int_mul x y) 9"),
+                      ("sub (-1) x", "lt (-9) (int_mul x y)")):
+        src = f"""p : int -> int -> type = x y =>
+                  not (ne y ({op})) & {guard}. %query all p _ _."""
+        sign = 1 if op.startswith("int_add") else -1
+        check(src, answers("p", ((x, sign*(x+1)) for x in range(-3, 3))))
+    # When the product shares the first factor's coordinate,
+    # x*y = t*x + b becomes x*(y-t) = b.
+    for relation in ("", "not (ne x y) & "):
+        src = f"""p : int -> int -> type = x y =>
+                  {relation}not (ne (int_mul x y) (sub 2 x)). %query all p _ _."""
+        check(src, answers("p", ((x, y) for x in range(-2, 3) for y in range(-3, 2)
+                                 if x*y == 2-x and (not relation or x == y))))
+    # The large intermediate product exceeds a search window. Its
+    # endpoints still constrain the preceding scale.
+    k = 2**270+3
+    src = f"""p : int -> type. c : p {6*k}.
+              %query all p (int_mul (int_mul X {k}) Y)."""
+    check(src, [f"p {6*k}"]*8)
+    check(src, [f"p {6*k}"], "--draw-answers")
+    for scale in (2**270+3, -(2**270+3)):
+        low, high = sorted((-3*scale, 2*scale))
+        src = f"""p : int -> type = z => lt {low} z & lt z {high}.
+                  %query all p (int_mul X {number(scale)})."""
+        expected = answers("p", ((x*scale,) for x in range(-2, 2)))
+        check(src, expected)
+        check(src, expected, "--draw-answers")
+    check("p : int -> type = x => lt (int_mul x x) 0. %query all p _.", ["no_answer"])
+    check("p : int -> int -> type = x y => not (ne (int_mul x y) 0). %query all p _ _.",
+          ["unresolved"])
+
     # Decoding retains all six prior choices of Y. DFS can infer the
     # unique product from its affine image and the known scale.
     pin = """

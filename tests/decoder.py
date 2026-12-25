@@ -337,6 +337,31 @@ with tempfile.TemporaryDirectory() as directory:
         return f"({x})" if x<0 else str(x)
     expected=Counter(f"p {arg(x+1)} {arg(x*y)}"
                      for x in (-2,-1,1,2) for y in range(-3,4) if abs(x*y)<4)
+    # A fixed nonzero product bounds both hidden factors. Replaying
+    # each address must recover the original input before translation.
+    origin = 2**270 + 3
+    product = (f"shift : int = int_add {origin-3} 3. p : int -> type. neg : p -6. pos : p 4. "
+               "%query all p (int_mul (sub X shift) Y).")
+    weights = ("--weight", "neg=3")
+    options = ("--seed", "13", *weights)
+    paths = run(product, "--draw", *options)
+    assert paths == run(product, "--draw", "--cold", *options)
+    single = product.replace("query all", "query")
+    recovered, mass = Counter(), Counter()
+    certificate = Path(directory) / "factor.proof"
+    for bits, left, right, key in map(bounded, paths):
+        claim, inputs = run(single, "--range", "--bits", bits, "--proof", *weights)
+        certificate.write_text(f"{claim}\n{inputs}\n")
+        run(single, "--verify-proof", certificate)
+        x, y = map(int, inputs.removeprefix("%inputs ").removesuffix(".").split())
+        recovered[key, x-origin, y] += 1
+        mass[key] += right-left
+    assert recovered == Counter((f"p {arg(x*y)}", x, y)
+                                for x in range(-6, 7) for y in range(-6, 7) if x*y in (-6, 4))
+    _, groups, _ = classes(product, *options)
+    counts = Counter(key for key, _, _ in recovered.elements())
+    assert groups == {key: (count, mass[key]) for key, count in counts.items()}
+    assert "unresolved" in run(product.replace("pos : p 4", "pos : p 0"), "--draw-answers", error=True)
     # Rewind wide named values even when the same constructor has
     # multiple private witnesses for each result.
     alias=(f"one : int = int_add -1 {2**270+1}. p : int -> type. "

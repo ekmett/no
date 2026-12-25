@@ -108,6 +108,13 @@ with tempfile.TemporaryDirectory() as tmp:
         record(bits, (4, 0, -2), reject=bits == 8)
     record(16, (4, 0), reject=True)
 
+    # A square only needs an upper endpoint. A nonzero product
+    # bounds both private factors even with no visible input.
+    src.write_text("p : int -> type = z => lt z 10. %query p (int_mul X X).")
+    compare(src, {f"p {x*x}": [(x,), (-x,)] if x else [(0,)] for x in range(4)})
+    src.write_text("p : int -> type = z => not (ne z 6). %query p (int_mul X Y).")
+    compare(src, {"p 6": [(x, 6//x) for x in range(-6, 7) if x and 6%x == 0]})
+
     # An excluded interior zero bounds the other factor even when the
     # interval crosses zero. With zero allowed, p 0 0 has infinitely many witnesses.
     factors = ("p : int -> int -> type = a z => lt -4 a & lt a 4 & ne a 0 & "

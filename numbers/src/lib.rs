@@ -48,6 +48,28 @@ fn magnitude_never_exposes_a_pool_index() {
 }
 
 #[test]
+fn roots_at_square_boundaries() {
+    let p = &mut Pool::new();
+    for digits in ["1", "7", &"9".repeat(90)] {
+        let x = p.integer(digits);
+        let mut square = x;
+        p.mul(&mut square, x);
+        let mut before = square;
+        p.sub(&mut before, one());
+        let mut after = square;
+        p.add(&mut after, one());
+        let mut lower = x;
+        p.sub(&mut lower, one());
+        assert!(p.floor_square_root(before) == Some(lower));
+        assert!(p.square_root(square) == Some(x));
+        assert!(p.floor_square_root(after) == Some(x));
+        assert!(p.square_root(after).is_none());
+    }
+    let negative = p.integer("-1");
+    assert!(p.floor_square_root(negative).is_none());
+}
+
+#[test]
 fn prefix_keeps_the_original_words_and_bucket_heads() {
     let mut p = Pool::new();
     let digits = "7".repeat(120);
@@ -442,10 +464,24 @@ impl Pool {
     }
 }
 
-// Exact nonnegative root for repeated operands such as x*x = 144.
-// The descending trial bits work at any limb width, with no float conversion.
 impl Pool {
+    /// Greatest integer r ≥ 0 with r*r ≤ n.
+    pub fn floor_square_root(&mut self, n: Word) -> Option<Word> {
+        let (root, _) = self.root(n)?;
+        Some(self.signed(&root, false))
+    }
+
+    /// Exact nonnegative root for repeated operands such as x*x = 144.
     pub fn square_root(&mut self, n: Word) -> Option<Word> {
+        let (root, value) = self.root(n)?;
+        root.mul(&root)
+            .same(&value)
+            .then(|| self.signed(&root, false))
+    }
+
+    // Descending trial bits keep the largest feasible prefix at any
+    // limb width. Return the original magnitude for the exactness test.
+    fn root(&self, n: Word) -> Option<(Nat, Nat)> {
         if self.negative(n) {
             return None;
         }
@@ -461,10 +497,6 @@ impl Pool {
                 root = candidate;
             }
         }
-        if root.mul(&root).same(&value) {
-            Some(self.signed(&root, false))
-        } else {
-            None
-        }
+        Some((root, value))
     }
 }

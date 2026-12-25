@@ -986,6 +986,42 @@ Ordinary DFS, depth-first answer collection and bounded assignment
 search use this inference after the residue checks below. Range decoding
 skips it to preserve addresses.
 
+### Recovering suspended products
+
+```
+p : int -> type = z => not (ne z 6).
+%query all p (int_mul X Y).
+```
+
+Neither input has a declared interval. Because the product is nonzero,
+both factors have absolute value at most 6. Search recovers eight ordered
+pairs and `--draw-answers` gives one key. Changing 6 to 0 leaves infinitely
+many pairs. Search reports an unresolved branch.
+
+When ordinary choices and affine refinement leave no finite window,
+the [solver](src/affine.rs) tries inverse bounds on the pending products.
+For a positive divisor, the upper quotient uses its smallest possible
+value when the numerator is nonnegative and its largest otherwise.
+Negating the numerator gives the lower bound. A negative divisor reverses
+the endpoint roles. The [integer laws](formal/ScalarBounds.lean) justify
+these bounds without a width assumption. A wide intermediate can pass
+bounds to a narrower input. The solver wakes incident products when
+an endpoint, sign or zero exclusion first becomes known. This ensures
+termination of propagation even on a cycle.
+
+When the factors share a representative, write `y = ±(x-u)`. Then
+`x*y = z` holds exactly when `(2*x-u)² = u² ± 4*z`. A fixed product
+leaves at most two integral roots, even at zero. An upper bound on the
+square gives a finite interval using the integer square root. If the
+output itself is `t*x+b` for `t = ±1`, shift the other factor first
+using `x*(y-t) = b`. The [affine laws](formal/AffineView.lean) prove
+the shift, the root characterization and the interval enclosure.
+
+All choices use original coordinates. Existing decoder choices retain
+their order, and the original equations and guards still check each
+assignment. A missing or excessively wide window can still leave a
+branch unresolved.
+
 ### Rejecting impossible arithmetic branches
 
 Before splitting a finite domain, plain depth-first search can

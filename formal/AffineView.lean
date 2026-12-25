@@ -227,6 +227,62 @@ theorem reconstruct (steps : List (Equation × Bool)) (d : Nat → Domain)
     exact ⟨⟨r,h,rfl⟩,fun i => (Domain.transport ..).mp (allowed i),ok⟩
 
 
+-- When the output is a signed view of a factor, shift the other
+-- factor to make the output constant.
+theorem View.shift_product (f : View) (x y : Int) :
+    x*y = f.eval x ↔ x * (y + (if f.reflected then 1 else -1)) = f.offset := by
+  cases h : f.reflected <;> simp [eval,h] <;> grind
+
+#print axioms View.shift_product
+
+-- Two factors with one affine root. In the first factor's
+-- coordinates, the second is ±(x-u), where u is its unique zero.
+def View.discriminant (f : View) (z : Int) :=
+  let u := f.inverse.eval 0
+  u*u + (if f.reflected then -4*z else 4*z)
+
+theorem View.square_iff (f : View) (x z : Int) :
+    x * f.eval x = z ↔
+      (2*x - f.inverse.eval 0)*(2*x - f.inverse.eval 0) = f.discriminant z := by
+  cases h : f.reflected <;> simp [discriminant,eval,inverse,h] <;> grind
+
+theorem View.roots_iff (f : View) (x z d : Int) (hd : f.discriminant z = d*d) :
+    x * f.eval x = z ↔
+      2*x = f.inverse.eval 0 - d ∨ 2*x = f.inverse.eval 0 + d := by
+  rw [f.square_iff, hd]
+  let a := 2*x - f.inverse.eval 0
+  change a*a = d*d ↔ _
+  constructor
+  · intro h
+    have : (a-d)*(a+d) = 0 := by grind
+    rw [Int.mul_eq_zero] at this
+    omega
+  · rintro (h | h) <;> grind
+
+-- For an inequality, d is the floor of the square root of the
+-- largest discriminant. The endpoints use Euclidean division.
+theorem View.window (f : View) (x h d : Int)
+    (bound : if f.reflected then h ≤ x * f.eval x else x * f.eval x ≤ h)
+    (cap : 0 ≤ d) (high : f.discriminant h < (d+1)*(d+1)) :
+    -((d - f.inverse.eval 0) / 2) ≤ x ∧ x ≤ (f.inverse.eval 0 + d) / 2 := by
+  let a := 2*x - f.inverse.eval 0
+  have val : a*a = f.discriminant (x * f.eval x) := (f.square_iff ..).mp rfl
+  have le : f.discriminant (x * f.eval x) ≤ f.discriminant h := by
+    cases hf : f.reflected <;> simp [discriminant,hf] at bound ⊢ <;> omega
+  have small {b : Int} (hb : b*b = a*a) : b ≤ d := by
+    by_cases done : b ≤ d
+    · exact done
+    have e : d+1 ≤ b := by omega
+    have := Int.mul_le_mul e e (by omega) (by omega)
+    omega
+  have l := small (b := -a) (Int.neg_mul_neg ..)
+  have r := small (b := a) rfl
+  omega
+
+#print axioms View.window
+#print axioms View.square_iff
+#print axioms View.roots_iff
+
 -- A product constraint z=k*x on the original wire z=f(r) becomes
 -- one congruence on r, even when f reflects or k is negative.
 theorem View.product_iff (f : View) (k r : Int) :
