@@ -371,33 +371,35 @@ theorem component_source {source all d a} (read : Application.parse source all =
 -- intermediate before passing it to a parent or the next definition.
 -- This check is restricted to reconstruction, and propagates failure
 -- to the whole census. Statement evaluation remains exact.
-private def checkedValue (z : Int) : Option Int :=
+def checkedValue (z : Int) : Option Int :=
   if z.natAbs < 10^(2 * integerDigits) then some z else none
 
-private theorem checkedValue_eq {x y} (ok : checkedValue x = some y) : x = y := by
+theorem checkedValue_eq {x y} (ok : checkedValue x = some y) : x = y := by
   unfold checkedValue at ok
   split at ok <;> simp_all
 
-private def checkedOperand (a : Array Int) : Operand → Option Int
-  | .arg i _ => checkedValue (a[i]?.getD 0)
-  | .lit z _ => checkedValue z
-  | .widen x => checkedOperand a x
-  | .bin op _ x y => do checkedValue (op.eval (← checkedOperand a x) (← checkedOperand a y))
+-- Definition replay and signed inversion share this arithmetic check.
+def checkedExpr (read : Nat → Int) : Expr → Option Int
+  | .arg i => checkedValue (read i)
+  | .lit z => checkedValue z
+  | .bin op x y => do checkedValue (op.eval (← checkedExpr read x) (← checkedExpr read y))
 
-private theorem checkedOperand_eq {a e x} (hit : checkedOperand a e = some x) : e.run a = x := by
+theorem checkedExpr_eq {a : Array Int} {read e x} (hit : checkedExpr read e = some x)
+    (seen : ∀ i ∈ Components.reads e, read i = a[i]?.getD 0) : e.eval a = x := by
   induction e generalizing x with
-  | arg | lit => exact checkedValue_eq hit
-  | widen _ ih => exact ih hit
-  | bin op n l r left right =>
-    rw [checkedOperand] at hit
+  | arg i => rw [Expr.eval,←seen i (by simp [Components.reads])]; exact checkedValue_eq hit
+  | lit => exact checkedValue_eq hit
+  | bin op l r left right =>
+    rw [checkedExpr] at hit
     obtain ⟨_,hl,rest⟩ := Option.bind_eq_some_iff.mp hit
     obtain ⟨_,hr,ok⟩ := Option.bind_eq_some_iff.mp rest
-    rw [Operand.run,left hl,right hr]
+    rw [Expr.eval,left hl (fun i h => seen i (List.mem_append_left _ h)),
+      right hr (fun i h => seen i (List.mem_append_right _ h))]
     exact checkedValue_eq ok
 
 private def checkedStep (ops : Fields) (a : Array Int) (i : Nat) : Option (Array Int) := do
   let some e := ops[i]?.join | return a
-  return a.setIfInBounds i (← checkedOperand a e)
+  return a.setIfInBounds i (← checkedExpr (fun j => a[j]?.getD 0) e.erase)
 
 private theorem checkedStep_eq {ops a i b} (ok : checkedStep ops a i = some b) :
     step ops a i = b := by
@@ -405,7 +407,7 @@ private theorem checkedStep_eq {ops a i b} (ok : checkedStep ops a i = some b) :
   cases h : ops[i]?.join <;> simp [h,Option.bind_eq_some_iff] at ok ⊢
   · exact ok
   · obtain ⟨v,h,rfl⟩ := ok
-    rw [checkedOperand_eq h]
+    rw [Operand.run_eq,checkedExpr_eq (a:=a) h (fun _ _ => rfl)]
 
 private def checkedRow (ops : Fields) (seed : Row) : Option Row := do
   let a ← (List.range seed.length).foldlM (checkedStep ops) seed.toArray
@@ -543,19 +545,31 @@ theorem index_order (d : Application) (rows : List Row) (allow) :
 private theorem index_witness (d : Application) (rows : List Row) (allow) (key) :
     (index d rows allow).witness key = (preimages d rows key).find? (allow ∘ List.toArray) := rfl
 
-private theorem index_ok {d rows} (ok : computed d = some rows) (allow : Array Int → Bool) :
+theorem index_exact {d : Application} {rows : List Row}
+    (exact : ∀ row, row ∈ rows ↔ Statement d.query row.toArray) (allow : Array Int → Bool) :
     Valid d.query (display d) allow (index d rows allow) := by
   refine ⟨(index_order ..).1,?_,?_⟩
   · intro key
     rw [List.mem_filter,Projection.accepts,index_witness,preimages,grouped,Grouped.lookup,List.find?_isSome]
     simp only [index,Projection.keys_index,List.mem_mergeSort,grouped,Grouped.mem,
-      List.mem_filter,beq_iff_eq,Function.comp_apply,(computed_exact ok).2.2]
+      List.mem_filter,beq_iff_eq,Function.comp_apply,exact]
     grind
   · intro key row hit
     rw [index_witness,preimages,grouped,Grouped.lookup] at hit
     obtain ⟨mem,eq⟩ := List.mem_filter.mp (List.mem_of_find?_eq_some hit)
-    exact ⟨((computed_exact ok).2.2 _).mp mem,
+    exact ⟨(exact _).mp mem,
       by simpa only [Function.comp_apply] using List.find?_some hit,beq_iff_eq.mp eq⟩
+
+theorem index_bound (d : Application) (rows : List Row) (allow) :
+    (index d rows allow).size ≤ rows.length := by
+  have length : (index d rows allow).size = (grouped d rows).size := by
+    simp [index,Projection.index,Std.HashMap.length_keys]
+  rw [length]
+  exact Grouped.size (select (display d)) rows
+
+private theorem index_ok {d rows} (ok : computed d = some rows) (allow : Array Int → Bool) :
+    Valid d.query (display d) allow (index d rows allow) :=
+  index_exact (computed_exact ok).2.2 allow
 
 def support (d : Application) (allow : Array Int → Bool := fun _ => true) : Option Projection :=
   let direct := if d.equations.isEmpty then visible d.query (display d) allow else none
@@ -614,10 +628,7 @@ theorem support_bound {d p allow} (ok : support d allow = some p) :
   split at ok
   · exact rank_bound ok
   · obtain ⟨rows,done,rfl⟩ := Option.map_eq_some_iff.mp ok
-    have length : (index d rows allow).size = (grouped d rows).size := by
-      simp [index,Projection.index,Std.HashMap.length_keys]
-    rw [length]
-    exact Nat.le_trans (Nat.mul_le_mul_left _ (Grouped.size (select (display d)) rows)) (computed_exact done).2.1
+    exact Nat.le_trans (Nat.mul_le_mul_left _ (index_bound ..)) (computed_exact done).2.1
 
 theorem support_relax {d p r f g} (small : support d f = some p)
     (large : support d g = some r) (includeRows : ∀ a, Statement d.query a → f a = true → g a = true) :

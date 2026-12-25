@@ -472,6 +472,7 @@ roots = [
   "ReplayAdmission",
   "QuadraticProduct",
   "QuadraticOrder",
+  "LateRows",
   "AnswerOutput",
   "QuadraticAdmission",
   "SwapRemove",

@@ -1,4 +1,5 @@
 import QuadraticOrder
+import LateRows
 
 /- Scalar answer publication. The existing finite enumerators take
    precedence. A product of independent polynomial axes can settle a
@@ -22,21 +23,29 @@ private def product (d : Application) : Option Projection := do
     guard (n * p.size ≤ cellLimit)
     return p
 
-def resolve (d : Application) := support d <|> product d
+private def established (d : Application) := support d <|> product d
 
-theorem retained {d p} (ok : support d = some p) : resolve d = some p := by
+-- Defining equations can supply the fields outside the finite axes.
+-- Group full, rechecked rows by the same public key as ordinary census.
+def resolve (d : Application) :=
+  established d <|> (LateChoice.rows d.query).map fun rows => index d rows (fun _ => true)
+
+private theorem established_first {d p} (ok : established d = some p) : resolve d = some p := by
   simp [resolve,ok]
 
-theorem resolve_ok {source all d p} (read : Application.parse source all = some d)
-    (hit : resolve d = some p) :
+theorem retained {d p} (ok : support d = some p) : resolve d = some p := by
+  exact established_first (by simp [established,ok])
+
+private theorem established_ok {source all d p} (read : Application.parse source all = some d)
+    (hit : established d = some p) :
     Valid d.query (display d) (fun _ => true) p ∧ d.args.size * p.size ≤ cellLimit := by
   cases prior : support d with
   | some old =>
-    rw [retained prior] at hit
+    simp [established,prior] at hit
     cases hit
     exact ⟨support_ok prior,support_bound prior⟩
   | none =>
-    simp [resolve,prior,product,guard,Option.bind_eq_some_iff] at hit
+    simp [established,prior,product,guard,Option.bind_eq_some_iff] at hit
     obtain ⟨_,_,plan,found,result⟩ := hit
     cases plan with
     | empty =>
@@ -54,6 +63,20 @@ theorem resolve_ok {source all d p} (read : Application.parse source all = some 
       obtain ⟨bound,rfl⟩ := result
       have ok := QuadraticProduct.generate_iff.mpr found
       exact ⟨QuadraticProduct.full read (QuadraticProduct.generated read ok),bound⟩
+
+theorem resolve_ok {source all d p} (read : Application.parse source all = some d)
+    (hit : resolve d = some p) :
+    Valid d.query (display d) (fun _ => true) p ∧ d.args.size * p.size ≤ cellLimit := by
+  cases prior : established d with
+  | some old =>
+    rw [established_first prior] at hit
+    cases hit
+    exact established_ok read prior
+  | none =>
+    simp [resolve,prior] at hit
+    obtain ⟨rows,found,rfl⟩ := hit
+    obtain ⟨size,exact⟩ := LateChoice.rows_ok (Application.wellScoped (Application.legal read).2) found
+    exact ⟨index_exact exact _,Nat.le_trans (Nat.mul_le_mul_left _ (index_bound ..)) size⟩
 
 def lines (source : String) : Option (List String) := do
   let d ← Application.parse source (allowAll := true)

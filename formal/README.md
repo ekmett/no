@@ -2839,6 +2839,23 @@ the heap address mapping and execution of Rust wakeups open. In
 particular Rust may choose a temporary like `x*y` in `2*(x*y) = z+2`
 while a source projection on `z` also includes odd values.
 
+[LateRows.lean](LateRows.lean) supplies an executable fallback for
+`--answer-support` when the existing projections decline. It tries
+each original input against the factors mentioning only that input
+and pins. The available finite runs seed a schedule of defining
+equalities in either direction. For example, `2x(x+2) < 30` supplies
+seven candidate values. Under `2x = 3y` only `(−3,−2)` and `(0,0)`
+have integral quotients. A nonintegral quotient rules out one candidate.
+A missing source field or failed arithmetic bound declines the census.
+
+`completeRows_ok` accepts any covering axes and proves that the resulting
+full rows give exactly the source witnesses. Every recovered tuple
+passes the original statement before grouping by its public key.
+Each discovery pass over the source and each candidate include hidden
+fields. The discovery estimate (one setup per argument) and the
+full-width candidate box must each fit 65,536 cells. An empty certified
+axis needs no enumeration.
+
 ### Filtering a uniform permutation
 
 Take a list of `n` distinct candidate keys. A fixed predicate accepts

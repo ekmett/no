@@ -78,6 +78,35 @@ with tempfile.TemporaryDirectory() as tmp:
     record(8, (-4, -36, 5, -39))
     record(8, (-4, -36, 5, -38), reject=True)
 
+    # Only exact quotients survive. The product is requested before
+    # its inputs are available, and private inputs occur in Y,X order.
+    ratio = "not (ne (int_mul 2 x) (int_mul 3 y))"
+    integral = [(x, 2*x//3) for x in roots if 2*x % 3 == 0]
+    src.write_text(f"p : int -> int -> type = x y => {scaled} & {ratio}. %query p _ _.")
+    assert compare(src) == [f"p {argument(x)} {argument(y)}" for x, y in integral]
+    src.write_text(f"p : int -> int -> int -> type = z y x => not (ne z (int_mul x y)) & "
+                   f"{scaled} & {ratio}. %query p _ (int_add Y 2) (sub 1 X).")
+    chained = {f"p {x*y} {argument(y)} {argument(x)}": [(y-2, 1-x)]
+               for x, y in sorted(integral, key=lambda pair: pair[0]*pair[1])}
+    assert compare(src, chained) == list(chained)
+    src.write_text(f"p : int -> int -> type = x y => {scaled} & "
+                   "not (ne (int_mul 2 x) (int_add (int_mul 2 y) 1)). %query p _ _.")
+    assert compare(src) == ["no_answer"]
+    src.write_text(f"p : int -> int -> type = x y => {scaled} & "
+                   "not (ne (int_mul 2 x) (int_mul 0 y)). %query p _ _.")
+    run(lean, "--answer-support", src, reject=True)
+
+    # The inversion leaves one answer. Charge the full box before
+    # discounting the fractional candidates.
+    for k in (16384, 16385):
+        src.write_text("p : int -> int -> type = x y => "
+                       f"lt (int_mul (int_add x x) (int_add x 1)) {2*k*(k+1)} & "
+                       "not (ne (int_mul 2 x) (int_mul 1000000007 y)). %query p _ _.")
+        if k == 16384:
+            assert run(lean, "--answer-support", src) == ["p 0 0"]
+        else:
+            run(lean, "--answer-support", src, reject=True)
+
     # The literal k is shared, while x and y come from independent
     # reflected and translated inputs. Preserve the private order X Y.
     independent = ("lt (int_mul (int_add x x) (int_add x k)) 30 & "
