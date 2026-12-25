@@ -288,6 +288,7 @@ roots = [
   "StoredColumns",
   "FactorLabels",
   "Incidence",
+  "ComponentReplay",
   "IncidentWake",
   "Stack",
   "Selector",

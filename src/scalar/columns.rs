@@ -375,3 +375,7 @@ fn original_notifications() {
         .unwrap()
         .is_empty());
 }
+
+#[cfg(feature = "bench")]
+#[path = "../../tests/bench/components.rs"]
+mod components;

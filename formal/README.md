@@ -2086,6 +2086,36 @@ the proposition for the returned natural vector. This protects against
 a valid record for the wrong plan. Parsing, input position assignment
 and serialization are still outside the theorem.
 
+### Replaying a public component assignment
+
+[ComponentReplay.lean](ComponentReplay.lean) checks one split against
+the natural query and the unchanged numeric plan. It compares the
+ordered source occurrences, including query definitions, paired
+inclusive bounds and zero-gate domain checks, before compiling a
+reusable table of component owners, local columns and gates.
+`schedule_eq` proves that the table agrees with individual
+[incidence lookups](Incidence.lean).
+
+A row supplies the full public assignment, its separator key, and one
+piece per component including the guards. Each piece lists the source
+occurrences and the local wire IDs and values. Piece order can vary.
+`verified` recovers the original record check and source proposition,
+and `no_splice` rules out replacing a child at a fixed row. The
+[differential](../tests/bench/components.rs) uses the solver's actual
+split on [overlap](../examples/overlap.no) and both cuts of the
+[computed pair](../PROOFS.md#two-witnesses-for-one-displayed-answer).
+Run it after building the Lean library.
+
+```sh
+cargo test --locked --features bench --bin no -- scalar::separator::columns::components::public_children --exact --ignored --nocapture
+```
+
+The theorem starts at the decoded natural family, original plan and
+supplied assignment. Agreement of Rust lowering and Lean's source
+reader remains a differential check. This experiment discloses the
+whole row and checks its decomposition. It does not combine sampled
+proofs or establish exhaustive search.
+
 ### Linking a particular arithmetic derivation
 
 `no-lean --link-relation GRAPH SOURCE PLAN RECORD` checks one proposed
@@ -5595,6 +5625,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Separator.Exact.fixed_columns](ComponentRows.lean) and [Exact.replay](ComponentTraversal.lean) | The compact layout preserves all unpinned choices. A certified permutation of the surviving cursors then reproduces a completed fresh traversal in order. | [Component reuse](../RELATIONS.md#filtering-completed-tables) |
 | [No.Separator.Producer.layout, Live.poll and replay_ok](ProducerQueue.lean) | A successful producer schedule checks the defining gates and derives the storage layout. An incident scan preserves the pending wake invariant. Every successful full assignment can be reconstructed in any valid dependency order. | [Scalar reconstruction](../src/scalar.rs) |
 | [No.Separator.Stored.Represents.restore, filter and traversal_records](StoredColumns.lean) | Restoring a guard pin retains the original stored columns. Tightening preserves the surviving private tuples. Completed component traversals give exactly one cursor per checked full record in physical slot order. | [Original wire oracle](../src/scalar/columns.rs) |
+| [No.Separator.ComponentReplay.schedule_eq, replay_iff and verified](ComponentReplay.lean) | A compiled partition checks the original public record and keeps every source occurrence and local value. | [Live component rows](../tests/bench/components.rs) |
 | [No.Separator.Incidence.owner_iff, permits_iff and records](Incidence.lean) | The checked natural factor graph determines the connected components, literal and separator guards, producer directions and stored choice IDs. Completed searches reconstruct each checked record once. | [Partition and guard tests](../src/scalar/columns.rs) |
 | [No.Separator.Wake.run_iff, all_reads and records](IncidentWake.lean) | The incident scans produce a schedule exactly when one exists. Every original factor receives a notification with all ports ready. Replaying the resulting order keeps the same checked records. | [Out-of-order notifications](../src/scalar/columns.rs) |
 | [No.DynamicReplay.Tally.probe_eq](DynamicReplay.lean) | The two bit masks give the same read prefix and action as counting supported values, for every word width that covers the group. | [Hidden singles](../src/db.rs) |

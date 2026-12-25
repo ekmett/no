@@ -148,7 +148,7 @@ private def output (p : Record.Plan) (mul : Bool) (a b : Nat) : Option Nat :=
     | .mul x y z => if mul && x=a && y=b then some z else none
     | _ => none
 
-private def annotate (p : Record.Plan) : Ix → Option Expr
+def annotate (p : Record.Plan) : Ix → Option Expr
   | .var i => some (.arg i)
   | .lit k => do
     let i := p.slots.idxOf (some k)

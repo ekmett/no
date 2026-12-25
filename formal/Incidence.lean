@@ -92,7 +92,7 @@ private theorem inside (live : Local p w i) : i < p.slots.length :=
 -- instantiating the shared original-factor path relation.
 abbrev Path (p : Plan) (w : Nat) (fs : Graph) := Reach (Local p w) (active p w) fs
 
-private abbrev labels (p : Plan) (w : Nat) := classes p.slots.length (active p w)
+abbrev labels (p : Plan) (w : Nat) := classes p.slots.length (active p w)
 
 def label (p : Plan) (w : Nat) (fs : Graph) := lookup (labels p w fs)
 
@@ -122,13 +122,14 @@ private theorem position {xs : List Nat} (nd : xs.Nodup) (k : Fin xs.length) :
       rw [beq_eq_false_iff_ne.mpr ne,ih nd m]
       rfl
 
-def groups (p : Plan) (w : Nat) (fs : Graph) :=
-  let names := labels p w fs
+def groupIds (p : Plan) (w : Nat) (names : Array Nat) :=
   distinct (((List.range p.slots.length).filter fun x => decide (Local p w x)).map (lookup names))
+
+def groups (p : Plan) (w : Nat) (fs : Graph) := groupIds p w (labels p w fs)
 
 private theorem used {k : Nat} :
     k ∈ groups p w fs ↔ ∃ x, Local p w x ∧ label p w fs x = k := by
-  simp only [groups,mem_distinct,List.mem_map,List.mem_filter,List.mem_range,decide_eq_true_eq]
+  simp only [groups,groupIds,mem_distinct,List.mem_map,List.mem_filter,List.mem_range,decide_eq_true_eq]
   exact ⟨fun ⟨x,h,e⟩ => ⟨x,h.2,e⟩,fun ⟨x,h,e⟩ => ⟨x,⟨inside h,h⟩,e⟩⟩
 
 abbrev Block (p : Plan) (w : Nat) (fs : Graph) := Fin ((groups p w fs).length+1)
@@ -200,10 +201,10 @@ theorem guard_factor (hit : f ∈ fs) : tag p w fs f = guardId p w fs ↔ active
 def bucket (p : Plan) (w : Nat) (fs : Graph) (b : Block p w fs) :=
   fs.filter fun g => tag p w fs g == b
 
-private theorem in_range {n : Nat} (k : Fin n) : k ∈ List.finRange n :=
+theorem in_range {n : Nat} (k : Fin n) : k ∈ List.finRange n :=
   List.mem_iff_getElem.mpr ⟨k.val,by simp,by simp⟩
 
-private theorem once (n : Nat) : (List.finRange n).Nodup := by
+theorem once (n : Nat) : (List.finRange n).Nodup := by
   apply List.pairwise_iff_getElem.mpr
   intro i j hi hj lt eq
   apply Nat.ne_of_lt lt
@@ -237,26 +238,30 @@ theorem near : i ∈ neighbors p w fs ↔
 
 -- Private components may exist far from the separator. At least two
 -- distinct components must actually touch it.
-def separates (p : Plan) (w : Nat) (fs : Graph) : Bool :=
-  let names := labels p w fs
+def separatesWith (p : Plan) (w : Nat) (fs : Graph) (names : Array Nat) : Bool :=
   let near := neighbors p w fs
   near.any fun x => near.any fun y => lookup names x != lookup names y
 
+def separates (p : Plan) (w : Nat) (fs : Graph) :=
+  separatesWith p w fs (labels p w fs)
+
 theorem separates_iff : separates p w fs = true ↔
     ∃ a ∈ neighbors p w fs, ∃ b ∈ neighbors p w fs, ¬Path p w fs a b := by
-  simp only [separates,List.any_eq_true,bne_iff_ne]
+  simp only [separates,separatesWith,List.any_eq_true,bne_iff_ne]
   exact ⟨fun ⟨a,h,b,k,u⟩ => ⟨a,h,b,k,fun link => u link.agree⟩,
     fun ⟨a,h,b,k,u⟩ => ⟨a,h,b,k,fun e => u ((label_iff (near.mp h).1 (near.mp k).1).mp e)⟩⟩
 
 abbrev Links := List (List Nat)
 
-def valid (p : Plan) (w : Nat) (fs : Graph) (back : Links) :=
+def validGraph (p : Plan) (w : Nat) (fs : Graph) (back : Links) :=
   decide (p.slots[w]? = some none ∧ (fs.flatMap Factor.emit).Perm p.gates ∧
     back.length = p.slots.length) &&
   fs.all (fun g => g.ports.all fun x => x < p.slots.length) &&
   (List.range p.slots.length).all (fun x =>
-    decide ((back[x]?.getD []).Perm (incident fs x) ∧ (Local p w x → incident fs x ≠ []))) &&
-  separates p w fs
+    decide ((back[x]?.getD []).Perm (incident fs x) ∧ (Local p w x → incident fs x ≠ [])))
+
+def valid (p : Plan) (w : Nat) (fs : Graph) (back : Links) :=
+  validGraph p w fs back && separates p w fs
 
 variable {back : Links}
 
@@ -266,7 +271,7 @@ theorem valid_iff : valid p w fs back = true ↔
     (∀ i < p.slots.length, (back[i]?.getD []).Perm (incident fs i) ∧
       (Local p w i → incident fs i ≠ [])) ∧
     ∃ a ∈ neighbors p w fs, ∃ b ∈ neighbors p w fs, ¬Path p w fs a b := by
-  simp only [valid,Bool.and_eq_true,decide_eq_true_eq,List.all_eq_true,List.mem_range,
+  simp only [valid,validGraph,Bool.and_eq_true,decide_eq_true_eq,List.all_eq_true,List.mem_range,
     separates_iff,and_assoc]
 
 theorem reverse_links (checked : valid p w fs back = true) (id : i < p.slots.length) :
