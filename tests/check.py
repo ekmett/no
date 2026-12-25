@@ -597,6 +597,24 @@ pick : inDomain 0 3 [A,B,C,D,E,F,G,H] -o inDomain 0 4 [X,Y] -o
 %query venue _.
 """
 assert run(venue, "--steps", "2048") == ["no_answer"]
+# Two pins fill day 0 and A uses both slots on day 1. T has no
+# deadline. Giving X and Y different days requires at least day 3.
+late = """%use constraints.
+play : list nat -> type.
+book : inDomain 0 1 [A] -o inDomain 0 2 [X,Y] -o
+  atMost 2 [A,T,0,A,X,Y,0,T] -o allDifferent [X,Y] -o play [A,X,Y,T].
+%query play _.
+"""
+assert run(late) == ["no_answer"]
+room = late.replace("0 2 [X,Y]", "0 3 [X,Y]")
+for upper in (None, 8191):
+    program = room if upper is None else room.replace(
+        "book :", f"book : inDomain 0 {upper} [T] -o")
+    plan, = run(program)
+    if upper is None and plan == "unresolved":
+        continue
+    a, x, y, t = ast.literal_eval(plan.removeprefix("play "))
+    assert a == 1 and {x, y} == {2, 3} and t >= 4 and (upper is None or t <= upper)
 # Moving a ninth game inside gives a shortage even without the team.
 shortage = venue.replace("allDifferent [X,Y] -o", "").replace(
     "0 4 [X,Y]", "0 3 [X] -o inDomain 0 5 [Y]")
@@ -670,8 +688,12 @@ roster : allDifferent [11,A,B,C,D,E,F,G,H,X,Z] -o
 # or translated together beyond machine-sized endpoints.
 extended = slots.replace("10 20 [X,Z]", "10 20 [X] -o inDomain 10 74 [Z]" +
                          "".join(f" -o ne Z {day}" for day in range(21, 75)))
+# Z can have no deadline or a separate calendar. The eight workers
+# still occupy every date on which X could meet the deadline.
+open_test = slots.replace("10 20 [X,Z]", "10 20 [X]")
+apart = open_test.replace("lt X Y", "inDomain 100 163 [Z] -o lt X Y")
 for group in ("allDifferent", "atMost 1"):
-    for schedule in (slots, extended, shift_dates(slots)):
+    for schedule in (slots, extended, shift_dates(slots), open_test, apart):
         assert run(schedule.replace("allDifferent", group), "--steps", "2048") == ["no_answer"]
 for lo in (0, 1000, 1 << 100):
     # Two wires share two nonconsecutive values. The third is forced

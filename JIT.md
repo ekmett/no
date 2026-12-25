@@ -99,16 +99,23 @@ column, even where intervals overlap. Repeated positions retain
 separate rows. A fixed value consumes capacity exactly where it
 occurs in the free domains.
 
-This second pass requires both bounds on every free position and
-at most 64 recorded exclusions per free position on average. An
-interval with more than 64 values even after deducting every recorded
-exclusion stops the pass early. The solver then removes duplicate
-and exterior exclusions before counting actual choices. It visits
-at most 64 choices per position, skipping gaps between intervals,
-and stops if their union exceeds 64. A missing bound or an overrun
-leaves the domains unchanged. The solver checks shortages on these
-columns and translates any deletions back to the original values
-and wires. Decoder walks retain their existing choices.
+Any solution for the full list also works on a sublist. The solver
+can therefore check a shortage or a tight set among bounded positions
+even when another position has no upper bound. Each included position
+keeps its whole domain. Positions with a missing bound or more than
+64 choices are left out of this check and keep all their original
+constraints. For instance, three bookings restricted to Monday
+and Tuesday cannot fit in one room with one slot per day, even
+when a fourth booking has no deadline. Conversely, finding room
+for three bookings still leaves the fourth to be scheduled.
+
+The pass scans at most 64 recorded exclusions per free position on
+average. It counts choices after removing duplicate and exterior
+exclusions. Disjoint ranges use independent tables, skipping the
+gaps between them. Each position contributes at most 64 choices.
+A table whose union exceeds 64 values is discarded in full.
+Validated deletions apply only to the included wires at their
+original values. Decoder walks retain their existing choices.
 
 For `allDifferent` and `atMost 1`, ordinary search can also find tight
 sets that span several different domains. It tries this when another
