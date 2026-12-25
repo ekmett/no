@@ -591,6 +591,37 @@ connections for real hash inputs, prior fixation and shared XOF
 prefixes remains separate. The result concerns the Lean verifier.
 Equivalence with Rust and security of the concrete hashes remain open.
 
+### Recovering the integer record before candidate sampling
+
+[No.NativePrior.sound](formal/NativePrior.lean) removes the assumption
+that candidate replies were recorded against the integer record later
+disclosed by a file. For each pin, take the history **before its first
+candidate request at any counter**. The plan and this prefix determine
+a bounded opening if one can be recovered. The earlier message also
+determines its plan digest. An unresolved pin still consumes a candidate
+address. Outside the [fixation exception](#prior-fixation-for-a-disclosed-opening)
+it cannot acquire a matching opening later.
+
+`Candidates` ties each raw SHAKE reply to the typed entry at the
+[serialized address](formal/NativeAddress.lean) for its pin and counter.
+The choice of integer inputs and words uses only the prefix. For a
+disclosed opening on a fixed history, `scan` proves that the recovered
+record is the one checked by the verifier. The two 16-byte little-endian
+halves give the masked key and candidate witness. Their tests agree with
+the scan through its first success, including earlier rejected counters.
+
+Add `(I·C + I·(I−1)/2) / 2^256` to the retry and Merkle terms above,
+where I and C bound distinct digest and candidate inputs in the integer
+history. The result covers either layout and both opening formats.
+An accepted compact opening reconstructs an exactly accepted integer
+record, so compact inputs contribute no further false-acceptance event.
+
+This bound requires all three histories on the same tapes and hash
+suites. It assumes complete logging of the relevant integer reads,
+the prefix-based candidate mapping, Merkle calls and later typed
+challenges, with the stated conditional sampling laws. Proving these
+premises for a concrete adaptive hash transcript remains open.
+
 ### Consequences for arithmetic evidence
 
 [No.ResidualRun.compiled](formal/ResidualRun.lean) covers a decoded,

@@ -66,12 +66,9 @@ private theorem fits (bs : Bytes) : decode bs < 256^bs.length := by
 def pair (bs : Bytes) : FreshDraw.Word × FreshDraw.Word :=
   (Fin.ofNat _ (decode (bs.take 16)),Fin.ofNat _ (decode (bs.drop 16)))
 
-theorem first_pair {root : PriorFixation.Pin} (h : First hash root.val s) :
-    let bs := hash.shake (PriorFixation.projection root h.counter) 32
-    Retry.decode (pair bs) = (s.k,s.a) := by
-  intro bs
-  obtain ⟨len,k,a⟩ := h.request
-  change bs.length = 32 at len
+theorem pair_eq {bs : Bytes} (len : bs.length = 32) :
+    Retry.decode (pair bs) =
+      (CandidateMask.key (decode (bs.take 16)),decode (bs.drop 16)) := by
   have lo : decode (bs.take 16) < 2^128 := by
     have l := fits (bs.take 16)
     rw [List.length_take,len] at l
@@ -80,8 +77,15 @@ theorem first_pair {root : PriorFixation.Pin} (h : First hash root.val s) :
     have l := fits (bs.drop 16)
     rw [List.length_drop,len] at l
     exact l
-  simp only [Retry.decode,pair,Fin.val_ofNat,Nat.mod_eq_of_lt lo,Nat.mod_eq_of_lt hi,k,a]
-  rfl
+  simp only [Retry.decode,pair,Fin.val_ofNat,Nat.mod_eq_of_lt lo,Nat.mod_eq_of_lt hi]
+
+theorem first_pair {root : PriorFixation.Pin} (h : First hash root.val s) :
+    let bs := hash.shake (PriorFixation.projection root h.counter) 32
+    Retry.decode (pair bs) = (s.k,s.a) := by
+  intro bs
+  obtain ⟨len,k,a⟩ := h.request
+  change bs.length = 32 at len
+  rw [pair_eq len,k,a]
 
 private theorem many_length {A : Type} {read : BatchBytes.Reader A} {k b ys tail}
     (ok : BatchBytes.many read k b = some (ys,tail)) : ys.length = k := by
@@ -451,6 +455,7 @@ theorem sound {D R : Nat} (room : 0 < Retry.points (rows m p))
     exact Nat.mul_le_mul_left _ unsafeLog
 
 #print axioms eligible
+#print axioms pair_eq
 #print axioms first_pair
 #print axioms claims
 #print axioms from_observation
