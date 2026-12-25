@@ -462,6 +462,53 @@ with tempfile.TemporaryDirectory() as tmp:
     src.write_text(split.replace("lt d 2", "lt d 5000"))
     run(lean, "--answer-support", src, reject=True)
 
+    # Two products connected by x < u each need a scale choice.
+    # Exchange the slots to change which scale is considered first.
+    tandem = ("lt 1 y & lt y 5 & not (ne (int_mul x y) t) & "
+              "not (ne (int_mul 5 x) (int_add t 6000030)) & "
+              "lt 1 v & lt v 5 & not (ne (int_mul u v) r) & "
+              "not (ne (int_mul 5 u) (int_add r 6000030))")
+    for slots in ("txyruv", "txvruy"):
+        src.write_text("p : " + "int -> "*6 + f"type = {' '.join(slots)} => "
+                       + tandem + " & lt x u. %query p _ _ _ _ _ _.")
+        expected = []
+        for y, v in ((2, 3), (2, 4), (3, 4)):
+            x, u = 6000030//(5-y), 6000030//(5-v)
+            row = dict(t=x*y, x=x, y=y, r=u*v, u=u, v=v)
+            expected.append("p " + " ".join(str(row[j]) for j in slots))
+        assert compare(src) == expected
+
+    # A square leaves the interval [1,2], then the gap removes 1.
+    # Use that last value to ground xy before visiting a separate axis.
+    src.write_text("p : int -> int -> int -> int -> type = t x y w => "
+                   "lt 0 y & not (ne (int_mul y y) 4) & "
+                   "not (ne (int_mul x y) t) & not (ne (int_mul 5 x) (int_add t 6000000)) & "
+                   "lt (-1) w & lt w 700. %query all p _ _ _ _.")
+    fixed = [f"p 4000000 2000000 2 {w}" for w in range(700)]
+    assert run(lean, "--answer-support", src) == fixed
+    assert sorted(run(no, "--draw-answers", src)) == sorted(fixed)
+
+    # One unfinished descendant invalidates all siblings. Completed
+    # subtrees may also exceed the shared cell limit in aggregate.
+    src.write_text("p : " + "int -> "*6 + "type = t x y r u v => " +
+                   tandem.replace("lt v 5", "lt v 6").replace("int_add r 6000030", "int_add r 0")
+                   + " & ne x u. %query p _ _ _ _ _ _.")
+    run(lean, "--answer-support", src, reject=True)
+    src.write_text("p : " + "int -> "*7 + "type = t x y r u v w => " + tandem +
+                   " & not (lt u x) & lt (-1) w & lt w 2000. %query p _ _ _ _ _ _ _.")
+    run(lean, "--answer-support", src, reject=True)
+
+    # Three private completions survive two connected square choices.
+    # Two agree on the public key, while X-U distinguishes the third.
+    src.write_text("p : " + "int -> "*7 + "type = a b c d e f g => "
+                   "not (ne a 0) & not (ne b 96) & not (ne c 9) & "
+                   "not (ne d 0) & not (ne e 96) & not (ne f 9) & ne g 36. "
+                   "%query p (sub (int_mul X Y) T) (sub (int_mul 5 X) T) (int_mul Y Y) "
+                   "(sub (int_mul U V) R) (sub (int_mul 5 U) R) (int_mul V V) (sub X U).")
+    low, high = (12, -3, -36), (48, 3, 144)
+    compare(src, {"p 0 96 9 0 96 9 0": [low + low, high + high],
+                  "p 0 96 9 0 96 9 (-36)": [low + high]})
+
     # When y = 5 the two products have the same coefficients. A
     # nonzero difference contradicts their intervals. With equal
     # intervals the explicit exclusion still rules out that branch.

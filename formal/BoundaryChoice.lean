@@ -82,13 +82,18 @@ private structure Priority where
   cost : Nat
   slot : Nat
 
--- First consider cuts grounding a mixed product. Their charge bounds
--- one branch visit and all remaining mixed product sites per candidate.
--- Otherwise prefer a coordinate shared by several non-unary factors.
+def sourceIndex (q : Query) (i : Nat) := (q.args[i]?.map Arg.origin).getD i
+
+def Boundary.productive (q : Query) (b : Boundary) :=
+  decide (0 < (q.atoms.foldl (factor q) {}).grounded.getD (sourceIndex q b.slot) 0)
+
+-- Prefer a split grounding a mixed product, then a specialization
+-- that grounds one. Otherwise prefer an input shared by several factors.
 private def priority (q : Query) (s : Stats) (b : Boundary) : Priority :=
-  let i := (q.args[b.slot]?.map Arg.origin).getD b.slot
+  let i := sourceIndex q b.slot
   let removed := s.grounded.getD i 0
-  let tier := if removed > 0 then 0 else if s.incident.getD i 0 > 1 then 1 else 2
+  let tier := if removed > 0 then (if 2 ≤ b.width then 0 else 1)
+    else if s.incident.getD i 0 > 1 then 2 else 3
   ⟨tier, b.width * (1 + (s.products - removed)), b.slot⟩
 
 private def earlier (a b : Priority) := decide
@@ -100,12 +105,11 @@ private def best (key : Boundary → Priority) (b : Boundary) : List Boundary �
   | c :: cs => best key (if earlier (key b) (key c) then b else c) cs
 
 def choose (q : Query) (bs : List Boundary) : Option Boundary :=
-  match bs.filter (fun b => 2 ≤ b.width) with
+  match bs.filter (fun b => 1 ≤ b.width) with
   | [] => none
   | b :: rest =>
     let stats := q.atoms.foldl (factor q) {}
     some (best (priority q stats) b rest)
-
 
 private theorem binding {q a} {i : Nat} {arg : Arg} (ok : Statement q a) (hit : q.args[i]? = some arg) :
     a[arg.origin]? = a[i]? ∧ (arg.value = none ∨ arg.value = a[i]?) := by
@@ -172,7 +176,6 @@ theorem Boundary.grounded {z : Boundary} {q e a b} (credit : z.grounds q e)
   rw [side]
   exact (binding l hit).1.trans (same.trans (binding r hit).1.symm)
 
-
 def Boundary.precedes (q : Query) (b c : Boundary) : Bool :=
   let key := priority q (q.atoms.foldl (factor q) {})
   earlier (key b) (key c)
@@ -205,7 +208,7 @@ private theorem best_spec (key b bs) :
         ⟨earlier_trans (min c List.mem_cons_self) reversed,min⟩⟩
 
 theorem choose_spec {q bs b} (hit : choose q bs = some b) :
-    b ∈ bs ∧ 2 ≤ b.width ∧ ∀ c ∈ bs, 2 ≤ c.width → b.precedes q c = true := by
+    b ∈ bs ∧ 1 ≤ b.width ∧ ∀ c ∈ bs, 1 ≤ c.width → b.precedes q c = true := by
   unfold choose at hit
   split at hit <;> try contradiction
   rename_i first rest eq
@@ -218,7 +221,7 @@ theorem choose_spec {q bs b} (hit : choose q bs = some b) :
 
 theorem choose_mem {q bs b} (hit : choose q bs = some b) : b ∈ bs := (choose_spec hit).1
 
-theorem choose_none {q bs} : choose q bs = none ↔ ∀ b ∈ bs, b.width < 2 := by
+theorem choose_none {q bs} : choose q bs = none ↔ ∀ b ∈ bs, b.width < 1 := by
   simp [choose]
   split
   · rename_i h
@@ -227,7 +230,30 @@ theorem choose_none {q bs} : choose q bs = none ↔ ∀ b ∈ bs, b.width < 2 :=
     have hit := List.mem_cons_self (a:=x) (l:=l)
     rw [← h] at hit
     obtain ⟨mem,wide⟩ := List.mem_filter.mp hit
-    exact ⟨by simp,fun empty => absurd (empty x mem) (Nat.not_lt_of_ge (of_decide_eq_true wide))⟩
+    have w := of_decide_eq_true wide
+    exact ⟨by simp,fun empty => by have := empty x mem; omega⟩
+
+-- Specialization can ground a product before inspecting an unrelated
+-- axis. It never displaces an available multi-value product cut.
+theorem choose_productive {q bs b c} (hit : choose q bs = some b)
+    (mem : c ∈ bs) (wide : 2 ≤ c.width) (active : c.productive q = true) :
+    2 ≤ b.width ∧ b.productive q = true := by
+  have preferred := (choose_spec hit).2.2 c mem (by omega)
+  simp only [Boundary.precedes,earlier,decide_eq_true_eq] at preferred
+  let stats := q.atoms.foldl (factor q) {}
+  have first : (priority q stats c).tier = 0 := by
+    have h := of_decide_eq_true active
+    simp only [priority,stats,gt_iff_lt,h,wide,if_true]
+  have second : (priority q stats b).tier = 0 := by
+    unfold stats at *
+    omega
+  simp only [priority,stats] at second
+  split at second
+  · rename_i positive
+    split at second
+    · exact ⟨by assumption,decide_eq_true positive⟩
+    · contradiction
+  · split at second <;> contradiction
 
 -- Different traversals of the same domains select the same physical
 -- coordinate. A tie cannot make it depend on candidate enumeration order.
@@ -246,5 +272,6 @@ theorem choose_slot {q} {bs cs : List Boundary} {b c} (perm : bs.Perm cs)
 #print axioms setup_pos
 #print axioms choose_slot
 #print axioms choose_spec
+#print axioms choose_productive
 #print axioms choose_none
 end No.AnswerSupport

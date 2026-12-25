@@ -658,23 +658,24 @@ private def dependent (q : Query) (f : Forest)
 
 -- Keep the public rank order of every existing finite box. When the
 -- box is incomplete or excessive, use the affine product restrictions.
-private def analyze (q : Query) : List Column × List QuadraticBounds.Observation :=
+private def analyze (q : Query) :
+    List Column × List QuadraticBounds.Observation × ScalarBounds.Table :=
   let es := facts q
   let s := ScalarBounds.infer (.free q) (domain es)
   let f := es.foldl (join q.args.size) start
   let plain := arrange q s f ∅
-  if ((roots plain).mapM (box plain)).any (fits q) then (plain,[])
+  if ((roots plain).mapM (box plain)).any (fits q) then (plain,[],s)
   else
     let axes := dependent q f represents
     let rows := QuadraticBounds.rows axes (ScalarBounds.atSlot s)
     let cuts := restrictions q f rows s
     let stronger := ScalarBounds.infer axes (refineDomain s f cuts) ScalarBounds.settled
-    (arrange q stronger f cuts,rows)
+    (arrange q stronger f cuts,rows,s)
 
 private def layout (q : Query) := (analyze q).1
 
 private theorem compatible {q a} (ok : Statement q a) :
-    QuadraticBounds.RowConflict.conflict (analyze q).2 = false := by
+    QuadraticBounds.RowConflict.conflict (analyze q).2.1 = false := by
   apply QuadraticBounds.RowConflict.conflict_ok (w:=read a)
   simp only [analyze]
   split
@@ -1261,12 +1262,16 @@ inductive Grid where
   | ready (cost : Nat) (seeds : List (List Int))
   | wide (options : List Boundary)
 
-private def boundary (cs : List Column) (mask : List Bool) (entry : Column × Nat) :
+-- A singleton that appeared after the coefficient pass can ground a
+-- new product. A value already fixed in that pass needs no repetition.
+private def boundary (cs : List Column) (mask : List Bool)
+    (initial : ScalarBounds.Table) (entry : Column × Nat) :
     Option Boundary := do
   let (c,i) := entry
   guard (mask[i]? = some true)
   let (_,low,high) ← box cs c.root
-  guard (low < high)
+  guard (low < high ∨
+    low = high ∧ (ScalarBounds.singleton (ScalarBounds.atSlot initial c.root)).isNone)
   return ⟨i,(high+1-low).toNat,fun j => c.value (low+j)⟩
 
 private def rectangle (cs : List Column) (mask : List Bool) (width budget : Nat) :
@@ -1277,13 +1282,13 @@ private def rectangle (cs : List Column) (mask : List Bool) (width budget : Nat)
   return (cost,(product boxes).map (restore cs ∘ values))
 
 def grid (q : Query) (mask : List Bool) (budget : Nat) : Grid :=
-  let (cs,rows) := analyze q
+  let (cs,rows,initial) := analyze q
   -- A proof of contradiction needs no candidate cells. The split
   -- caller has already paid for analyzing this branch.
   if QuadraticBounds.RowConflict.conflict rows then .ready 0 []
   else match rectangle cs mask q.args.size budget with
     | some (cost,seeds) => .ready cost seeds
-    | none => .wide (cs.zipIdx.filterMap (boundary cs mask))
+    | none => .wide (cs.zipIdx.filterMap (boundary cs mask initial))
 
 def Boundary.choices (b : Boundary) := (List.range b.width).map b.value
 

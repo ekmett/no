@@ -1867,8 +1867,8 @@ through repeated squaring even for a single row. No value is rounded
 or clipped in the original statement check.
 
 If the independent box still fails, the checker can
-[split one original input](SplitSupport.lean) and retry the interval
-analysis separately at each of its values. For example, with
+[split an original input](SplitSupport.lean) and repeat the analysis
+inside each branch. For example, with
 `1 < y < 5`, `xy = t` and `5x = t + 6000030`, the scale of the first
 product has three possibilities. Pinning each value makes the difference
 `(5−y)x = 6000030` available in that branch.
@@ -1881,6 +1881,20 @@ priority. `choose_slot` proves that permuting the candidate list leaves
 the selected argument position unchanged. Each branch constrains that
 same position in the full source row. Different values cannot duplicate
 a private row, though their visible keys can coincide.
+
+Another scale can still be unknown in a branch. For example, add
+`1 < v < 5`, `uv = r` and `5u = r + 6000030`, then require `x < u`.
+Splitting `y` and `v` in either order recovers the same three rows.
+The split uses original input slots throughout, so a private completion
+retains the argument order needed for the certificate.
+
+The last value of a coordinate can emerge after the coefficient pass.
+For example, `y > 0` and `y² = 4` leave the interval `[1,2]` before
+the gap removes 1. The checker can specialize the original slot to 2
+and rerun the same analysis. `choose_productive` preserves priority for
+a multi-value input that grounds a product. A newly fixed product
+operand comes before an unrelated axis. `choose_fresh` excludes an
+already used source origin, including its other named occurrences.
 
 During fallback the checker can [prove a branch empty](RowConflict.lean)
 before constructing its grid. It groups observations with the same
@@ -1917,12 +1931,16 @@ length times the product of independent class widths. Each width counts
 at least one so that an empty class cannot mask an excessive independent
 class.
 
-A split shares that single budget. Setup charges the argument cells,
+Nested splits share that single budget. A child pays setup before
+planning and passes only its unused allowance to its next sibling.
+The strict decrease proves termination without a separate depth limit.
+Setup charges the argument cells,
 one per comparison, each operand node and one extra visit per argument
 reference. It also charges one cell per query. Each branch adds its
 pin during setup. Proving a contradiction pays for that setup alone.
 Every enumerated box pays for all candidate cells before filtering.
-`split_ok` bounds setup and the retained input rows together.
+The `solve_cost` and `split_ok` bounds include setup and the
+retained input rows.
 An unresolved branch or an excessive combined charge causes the
 checker to decline the entire census. Successful unsplit boxes keep
 their original ranks and charges.
