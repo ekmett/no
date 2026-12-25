@@ -1466,6 +1466,25 @@ record and checks its signed tuple against the original source. It
 also tests that the existing linker rejects a changed plan as a
 substitute for that source's plan.
 
+[SignedOpening.lean](formal/SignedOpening.lean) derives the candidate
+from the signed source and width. A candidate that does not decode to
+that exact plan fails the link, including a different legal permutation.
+The ordinary `--link-signed` command still requires the source plan.
+The [test driver](tests/signed_opening.py) checks a computed square
+whose hidden input is either `2` or `−2`, and a sum with the two inputs
+reversed. All four witnesses display `4`. The driver verifies each plan
+under its own commitment with full and compact openings, then rejects
+crossed graphs, openings and proofs. The Lean link proves agreement of
+the decoded opening and source graph. Verifying the proof against the
+actual statement file is a separate step.
+
+```sh
+cargo build --release --locked --bin no-check
+cargo build --release --locked --manifest-path proof/Cargo.toml --bin no-replay
+(cd formal && lake build SignedOpening no-lean)
+NO_JOBS=1 python3 tests/signed_opening.py
+```
+
 The [field allocator](formal/FieldAllocation.lean) preserves each
 corresponding wire's first arithmetic read and physical slot.
 [SweepRelabel.lean](formal/SweepRelabel.lean) proves that the ordered

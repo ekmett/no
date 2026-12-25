@@ -1389,6 +1389,17 @@ produce those results. This checks agreement for one
 [elaborated graph](../tests/signed.py). Proving that Rust always
 elaborates the same declaration and query remains open.
 
+[SignedOpening.lean](SignedOpening.lean) gives the [destination-order
+experiment](../PROOFS.md#ordering-destinations-by-definition) a separate
+source link. It derives the wire permutation from the source, checks
+the supplied plan against that result and replays its compact bytes.
+Inverse readback recovers the original signed assignment. The graph
+checker still uses the original source plan and the same compact
+numbers. `coordinates` proves that the compact fields coincide exactly
+when both the displayed and hidden coordinates coincide. This result
+associates an opening with a graph. Rust separately checks the proof
+under the actual statement and its own commitment.
+
 ### Enumerating bounded scalar answers
 
 `no-lean --answer-support SOURCE` reads one `%query` or `%query all`,
@@ -2126,6 +2137,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Projection.residual_bound](Projection.lean) | Bounded unsigned wires give signed equality, sum and product residuals of the stated sizes. | [Projection bounds](../SOUNDNESS.md) |
 | [No.SignedPlan.compile_iff, ring_iff and accepted](SignedPlan.lean) | The widened record enforces the original signed ranges, equations and unique auxiliary values. | [Signed lowering](SignedText.lean) |
 | [No.SignedText.succeeds, roundtrip, compact_iff and unique](SignedText.lean) | A tuple has a record exactly when it satisfies the statement and all intermediate bounds. Its full and compact records are unique. | [Signed examples](../tests/signed.py) |
+| [No.SignedOpening.associated, linked and coordinates](SignedOpening.lean) | The derived destination order preserves the source witness. Two graphs with different hidden inputs cannot match the same compact file. | [Computed-query checks](../tests/signed_opening.py) |
 | [No.SignedGraph.linked](SignedGraph.lean) | The LF graph uses the recovered tuple and its definition agrees pointwise with the decoded formula. | [Signed declaration graphs](#checking-the-elaborated-signed-definition) |
 | [No.AnswerSupport.computed_exact, preimages_exact and index_order](ComputedSupport.lean) | Independent representatives recover all complete witnesses once, with one lexicographic rank per displayed key. | [Computed argument enumeration](#enumerating-bounded-scalar-answers) |
 | [No.AffineCover.Plan.rank_iff](AffineCover.lean) and [No.AffineCover.Sampler.projected](AffineSampler.lean) | Merging affine alternatives gives one rank per original candidate. Exact private probes recover supported keys with the same conditional count law. | [Correlated coordinates](#ranking-one-correlated-group) |

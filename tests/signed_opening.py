@@ -1,0 +1,142 @@
+"""Exercise signed source links across a checked change of destination order."""
+from pathlib import Path
+import subprocess
+import tempfile
+
+if not __debug__:
+    raise SystemExit("Assertions are required")
+
+root = Path(__file__).resolve().parents[1]
+lean = root / "formal/.lake/build/bin/no-lean"
+proof = root / "proof/target/release/no-replay"
+check = root / "target/release/no-check"
+cases = {
+    "square": ("int_mul X X", [(2,), (-2,)]),
+    "sum": ("int_add X Y", [(1, 3), (3, 1)]),
+}
+width = "8"
+
+
+def run(*args, reject=False, cwd=root):
+    result = subprocess.run(args, cwd=cwd, text=True, capture_output=True, timeout=60)
+    if reject:
+        assert result.returncode == 1 and not result.stdout, result
+    else:
+        assert result.returncode == 0, result
+    return result.stdout
+
+
+def driver(mode, directory):
+    run("lake", "env", "lean", "-DwarningAsError=true", "--run", "SignedOpeningCases.lean",
+        mode, directory, cwd=root / "formal")
+
+
+def body(plan, full):
+    """Compute payload bytes independently from declarations and a full vector."""
+    header, *decls = plan.read_text().splitlines()
+    size = int(header.split()[1]) // 8
+    tag, *words = full.read_text().split()
+    assert tag == "$values"
+    values = iter(map(int, words))
+    expanded = bytearray()
+    for line in decls:
+        if line == "v":
+            value = next(values)
+        elif line.startswith("k "):
+            value = int(line.split()[1])
+        else:
+            continue
+        expanded.extend(value.to_bytes(size, "little"))
+    assert next(values, None) is None
+    return expanded
+
+
+def prepare(folder, name, expression, answers):
+    folder.mkdir()
+    (folder / "width").write_text(width)
+    source = folder / "source.no"
+    source.write_text(f"{name} : int -> type = z => ne z 3 & lt z 10.\n"
+                      f"%query {name} ({expression}).\n")
+    plan = folder / "original.air"
+    plan.write_text(run(lean, "--signed-plan", width, source))
+    for label, hidden in zip(["left", "right"], answers, strict=True):
+        answer = folder / f"{label}.answer"
+        full = folder / f"{label}.original"
+        claim = folder / f"{label}.claim"
+        graph = folder / f"{label}.graph"
+        inputs = " ".join(map(str, hidden))
+        answer.write_text(f"$values 4 {inputs}\n")
+        full.write_text(run(lean, "--signed-values", width, source, answer))
+        claim.write_text(run(lean, "--link-signed", width, source, plan, full))
+        assert claim.read_text().splitlines() == [
+            f"%check decide : ({name} 4).", f"%inputs {inputs}."
+        ]
+        run(check, "--verify-proof", claim, source)
+        graph.write_text(run(check, "--compile-proof", claim, source))
+        run(check, "--verify-proof", graph, source)
+
+
+def prove(folder, label, kind, boundary):
+    plan = folder / f"{kind}.air"
+    full = folder / f"{label}.{kind}"
+    nonce = folder / f"{label}.{kind}.nonce"
+    short = run(proof, "--boundary", plan, full)
+    if kind == "original":
+        boundary.write_text(short)
+    else:
+        assert boundary.read_text() == short
+    pin = run(proof, "--commit", plan, boundary, nonce).strip()
+    results = []
+    for encoding, record in [("full", full), ("compact", boundary)]:
+        file = folder / f"{label}.{kind}.{encoding}.fri"
+        statement = run(proof, "--prove-fri", pin, plan, record, nonce, file).strip()
+        for opening in full, boundary:
+            run(proof, "--verify-projection", pin, plan, opening, nonce, statement, file)
+        results.append((pin, nonce, statement, file))
+        linked = run(lean, "--link-signed", width, folder / "source.no", plan, record,
+                     folder / f"{label}.graph", reject=(kind == "ordered"))
+        if kind == "original":
+            assert linked == (folder / f"{label}.claim").read_text()
+    return results[-1]
+
+
+def verify(folder):
+    opened = {}
+    for label in "left", "right":
+        boundary = folder / f"{label}.compact"
+        for kind in "original", "ordered":
+            opened[label, kind] = prove(folder, label, kind, boundary)
+    assert (folder / "left.compact").read_bytes() != (folder / "right.compact").read_bytes()
+    for (label, kind), (pin, nonce, claim, file) in opened.items():
+        plan = folder / f"{kind}.air"
+        other = "left" if label == "right" else "right"
+        alternate = "original" if kind == "ordered" else "ordered"
+        boundary = folder / f"{label}.compact"
+        # Exchange only the hidden completion, or only the plan while
+        # keeping the compact opening, nonce and expected pin fixed.
+        run(proof, "--verify-projection", pin, plan, folder / f"{other}.compact",
+            nonce, claim, file, reject=True)
+        candidate = folder / f"{alternate}.air"
+        run(proof, "--verify-projection", pin, candidate, boundary,
+            nonce, claim, file, reject=True)
+        # The other plan also has a valid opening under its own pin.
+        other_pin, salt, _, _ = opened[label, alternate]
+        run(proof, "--verify-projection", other_pin, candidate, boundary,
+            salt, claim, file, reject=True)
+
+
+with tempfile.TemporaryDirectory() as work:
+    directory = Path(work)
+    (directory / "cases").write_text("\n".join(cases) + "\n")
+    for name, (expr, answers) in cases.items():
+        prepare(directory / name, name, expr, answers)
+    driver("prepare", directory)
+    for name in cases:
+        verify(directory / name)
+    driver("check", directory)
+    for name in cases:
+        folder = directory / name
+        for label in "left", "right":
+            expected = body(folder / "ordered.air", folder / f"{label}.ordered")
+            assert (folder / f"{label}.body").read_bytes() == expected
+    print("Checked signed computed queries, hidden completions and separately pinned statements")
