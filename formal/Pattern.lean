@@ -1,4 +1,4 @@
-import PlanSupport
+import PlanLinear
 import PlanTelescope
 import Relative
 import PlanScope
@@ -442,25 +442,45 @@ private def restrict (tables : Tables) (known : Rigid.Known) (i : Nat) :
   for t in constraints do spend (Rigid.work t)
   return Rigid.domain known i constraints
 
--- Fixing one literal can leave just one unknown in another equation.
--- Propagate only entailed values before choosing among live variables.
--- Every successful pass removes a slot from the next pass.
-private def propagate (tables : Tables) (s : Answers) : Work Answers := do
+-- Every coupled factor appears in each incident slot. Visit it once
+-- for elimination and retain the per-slot domains for other choices.
+private def coupled (f : Factor) :=
+  f.slots.length > 1 && f.rows.any fun r =>
+    r.any fun | .equation _ => true | _ => false
+
+private def joint (known : Rigid.Known) (tables : List Rigid.Table) :
+    Work (Option Rigid.Known) := do
+  spend (Rigid.Linear.work tables)
+  let some (out,left) := Rigid.Linear.infer known tables (← get) | failure
+  set left
+  return out
+
+-- A joint consequence can make a nonlinear equation unary. A unary
+-- observation can turn a product into an affine form. Repeat only when
+-- at least one more slot has been determined. A contradiction removes
+-- this specialization, while an underdetermined slot stays available.
+private def propagate (tables : Tables) (s : Answers) : Work (Option Answers) := do
   let mut pending := []
+  let mut systems := []
   for fs in tables, i in [:tables.size] do
-    if fs.any (fun f => f.slots.length > 1 && f.rows.any fun r =>
-        r.any fun | .equation _ => true | _ => false) then
-      pending := i :: pending
+    let incident := fs.filter coupled
+    if !incident.isEmpty then pending := i :: pending
+    for f in incident do
+      if f.slots.head? == some i then systems := f.rows :: systems
   let mut known := s.indices
   for _ in pending do
+    if pending.length > 1 then
+      let some updated ← joint known systems | return none
+      known := updated
     let mut next := []
     for i in pending do
+      if known[i]?.join.isSome then continue
       match Rigid.forced (← restrict tables known i) with
       | some x => known := known.setIfInBounds i (some x)
       | none => next := i::next
     if next.length = pending.length || next.isEmpty then break
     pending := next.reverse
-  return {s with indices := known}
+  return some {s with indices := known}
 
 private def candidates (depth : Nat) (levels : List Nat) (known : Rigid.Known)
     (tables : Tables) (slot : Nat) : Work (List (Ix × Option Nat)) := do
@@ -586,7 +606,7 @@ def select (src : Sources) (globals : List (Ty × Nat)) (goal : Ty) (depth : Nat
       if leaves then continue
       failure
     let tables ← compileTables src schema args
-    let args ← propagate tables args
+    let some args ← propagate tables args | continue
     let order ← schedule tables args schema.sites
     found ← search a goal i depth schema.sites tables order args levels found
   return found

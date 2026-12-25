@@ -85,44 +85,6 @@ private theorem mul_lit {a b : Ix} {n} (h : (Ix.mul a b).normal = .lit n) :
     exact ⟨i,j,ha,hb,rfl⟩
   · contradiction
 
--- In particular, an open operand of a zero product does not turn
--- into a closed zero. A literal normal form requires both operands.
-private theorem unary_eval {σ : Nat → Ix} {known : Known} {slot off x e n v}
-    (ext : Extends σ known) (read : unary known slot off x = some e)
-    (eq : (replace (fun j => σ (off+j)) x).normal = .lit n)
-    (value : ∀ u, (σ slot).normal = .lit u → u = v) :
-    eval (fun _ => v) e = n := by
-  induction x generalizing e n with
-  | lit i =>
-    cases read
-    cases eq
-    rfl
-  | var j =>
-    change (σ (off+j)).normal = .lit n at eq
-    by_cases hit : off+j = slot
-    · simp [unary,hit] at read
-      subst e
-      exact (value _ (by rwa [← hit])).symm
-    · simp only [unary,hit,if_false] at read
-      split at read
-      next u found =>
-        have exact := ext _ _ found
-        cases read
-        rw [exact] at eq
-        cases eq
-        rfl
-      · contradiction
-  | add l r hl hr =>
-    simp [unary,Option.bind_eq_some_iff] at read
-    obtain ⟨a,ra,b,rb,rfl⟩ := read
-    obtain ⟨i,j,x,y,rfl⟩ := add_lit eq
-    rw [eval,hl ra x,hr rb y]
-  | mul l r hl hr =>
-    simp [unary,Option.bind_eq_some_iff] at read
-    obtain ⟨a,ra,b,rb,rfl⟩ := read
-    obtain ⟨i,j,x,y,rfl⟩ := mul_lit eq
-    rw [eval,hl ra x,hr rb y]
-
 -- Charge two growth probes, at most log2(target)+1 bisections, an
 -- image check, and the compatibility test on an inverse miss.
 def work (e : Equation) := (e.target.log2 + 5) * e.term.dimensions.1
@@ -142,35 +104,48 @@ private def probe (x : Ix) (other : Nat) : Nat :=
   | .lit n => n
   | _ => other
 
-theorem keeps {q : Equation} {σ : Nat → Ix} {known : Known}
-    (ext : Extends σ known) (hit : Holds σ q) (slot : Nat) :
-    Limit.Allows (σ slot).normal (solve known slot q) := by
-  unfold solve
-  split
-  · trivial
-  next p read =>
-    have trial (other : Nat) : p.diag (probe (σ slot) other) = q.target := by
-      apply unary_eval ext read hit
-      intro u h
-      simp [probe,h]
-    split
-    next n inv =>
-      have unique := (Ix.inverse_iff.mp inv).2 _ (trial (n+1))
-      change (σ slot).normal = .lit n
-      unfold probe at unique
-      split at unique
-      next h => rw [h,unique]
-      all_goals omega
-    next miss =>
-      have ok := (Ix.compatible_iff miss).mpr ⟨_,trial 0⟩
-      rw [if_pos ok]
-      trivial
+-- In a literal normal form, every referenced index has a literal
+-- normal form too. A fallback for other slots is therefore arbitrary.
+def values (σ : Nat → Ix) (other i : Nat) := probe (σ i) other
+
+private theorem evaluated {σ : Nat → Ix} {x : Ix} {n : Nat}
+    (eq : (replace σ x).normal = .lit n) (other : Nat) :
+    eval (values σ other) x = n := by
+  induction x generalizing n with
+  | lit => cases eq; rfl
+  | var i =>
+    change (σ i).normal = .lit n at eq
+    simp [eval,values,probe,eq]
+  | add x y l r =>
+    obtain ⟨i,j,left,right,rfl⟩ := add_lit eq
+    rw [eval,l left,r right]
+  | mul x y l r =>
+    obtain ⟨i,j,left,right,rfl⟩ := mul_lit eq
+    rw [eval,l left,r right]
+
+theorem evaluation {σ : Nat → Ix} {q : Equation} (hit : q.Holds σ) (other : Nat) :
+    eval (fun i => values σ other (q.offset+i)) q.term = q.target :=
+  evaluated (σ:=fun i => σ (q.offset+i)) hit other
+
+theorem value_lit {σ : Nat → Ix} {n i}
+    (eq : (σ i).normal = .lit n) (other : Nat) :
+    values σ other i = n := by
+  simp [values,probe,eq]
+
+theorem forced_literal {σ : Nat → Ix} {i n} (fixed : ∀ other, values σ other i = n) :
+    (σ i).normal = .lit n := by
+  have h := fixed (n+1)
+  unfold values probe at h
+  split at h
+  next hit => rw [hit,h]
+  all_goals omega
 
 -- Conversely, filling the inferred slot and normalizing the original
 -- expression realizes the calculated target. No open expression has
 -- been simplified by a numerical identity.
 private theorem normalized {σ : Nat → Ix} {known : Known} {slot off x p n}
-    (ext : Extends σ known) (read : unary known slot off x = some p)
+    (ext : ∀ i m, known[i]?.join = some (.lit m) → (σ i).normal = .lit m)
+    (read : unary known slot off x = some p)
     (selected : (σ slot).normal = .lit n) :
     (replace (fun j => σ (off+j)) x).normal = .lit (p.diag n) := by
   induction x generalizing p with
@@ -194,6 +169,29 @@ private theorem normalized {σ : Nat → Ix} {known : Known} {slot off x p n}
     simp only [replace,Ix.normal,hl ra,hr rb]
     rfl
 
+-- Both scalar and joint inference use the same interpretation of
+-- arbitrary unmentioned indices. A forced coordinate must be a literal.
+theorem keeps {q : Equation} {σ : Nat → Ix} {known : Known}
+    (ext : Extends σ known) (hit : Holds σ q) (slot : Nat) :
+    Limit.Allows (σ slot).normal (solve known slot q) := by
+  unfold solve
+  split
+  · trivial
+  next p read =>
+    have trial (other : Nat) : p.diag (values σ other slot) = q.target := by
+      have eq := normalized (σ:=fun j => .lit (values σ other j)) (n:=values σ other slot)
+        (fun i m h => congrArg Ix.lit (value_lit (n:=m) (ext _ _ h) other)) read rfl
+      have both := congrArg (eval id) eq
+      rw [Ix.eval_normal,eval_replace] at both
+      exact both.symm.trans (evaluation hit other)
+    split
+    next n inv =>
+      exact forced_literal fun other => (Ix.inverse_iff.mp inv).2 _ (trial other)
+    next miss =>
+      have ok := (Ix.compatible_iff miss).mpr ⟨_,trial 0⟩
+      rw [if_pos ok]
+      trivial
+
 theorem replay {q : Equation} {σ : Nat → Ix} {known : Known} {slot n}
     (ext : Extends σ known) (selected : (σ slot).normal = .lit n)
     (forced : solve known slot q = .exactly (.lit n)) : Holds σ q := by
@@ -205,7 +203,7 @@ theorem replay {q : Equation} {σ : Nat → Ix} {known : Known} {slot n}
     next inv =>
       cases forced
       unfold Holds
-      rw [normalized ext read selected,(Ix.inverse_iff.mp inv).1]
+      rw [normalized (fun i m h => ext i (.lit m) h) read selected,(Ix.inverse_iff.mp inv).1]
     · split at forced <;> contradiction
 
 #print axioms replay

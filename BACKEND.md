@@ -816,6 +816,38 @@ Open index expressions still compare structurally. The checked
 application replays the original operations, including the 256-bit
 limit on each closed intermediate.
 
+#### Combining arithmetic constraints
+
+A required input and the result can determine two live indices
+together.
+
+```no
+p : nat -> type.
+q : nat -> type.
+g : pi (1 i j : nat). p (add i j) -o q (add i (mul 2 j)).
+%synth use : p 7 -o q 10.
+```
+
+The only available proof of `p (add i j)` has type `p 7`. The result
+requires `i + 2*j = 10`. Subtracting `i+j = 7` gives `j = 3`, so
+the opening reconstructs `x => g 4 3 x`. The two indices take no
+additional private words.
+
+The [planner](formal/PlanLinear.lean) combines equations common to all
+alternatives of each required input. A different observation on each
+of two local labels cannot justify applying both equations to the same
+slot. [Integer elimination](formal/IntegerRows.lean) can isolate a slot
+while leaving others free. For example, `i+j+k = 10` and `j+k = 6`
+fix `i = 4`. With that value, `i*j = 12` is a unary equation.
+
+The planner records only forced natural values. Repeating the
+equation `i+j = 7` gives no reason to choose one pair. A contradiction
+can exclude one head while another still supplies a proof.
+Elimination spends from the existing work budget, including the
+cost of larger intermediate coefficients. Exhaustion leaves the
+question open. Every selected application still replays the original
+expressions and checks the 256-bit bounds on closed subterms.
+
 #### Sharing captures in an additive premise
 
 An indexed argument can also be an additive pair. The two arms must

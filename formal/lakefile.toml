@@ -129,6 +129,8 @@ roots = [
   "IndexInverse",
   "PlanEquation",
   "PlanSupport",
+  "IntegerRows",
+  "PlanLinear",
   "PlanTelescope",
   "Pattern",
   "PlanScope",

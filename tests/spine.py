@@ -699,6 +699,75 @@ with tempfile.TemporaryDirectory() as tmp:
     compile_term("x y => g 4 3 y x")
     run(lean, "--spine-plan", source, reject=True)
 
+    # Neither the rigid premise nor the result fixes a literal alone.
+    # Together they force i=4 and j=3, in the original binder order.
+    joint = (families + "g : pi (1 i j : nat). p (add i j) -o q (add i (mul 2 j)). "
+             "%synth use : p 7 -o q 10.")
+    plan_for(joint)
+    graph, _, _ = prove("joint", "x => g 4 3 x")
+    reject_graph(swap_arguments(graph, 0, 1))
+
+    # Open expressions still compare in the original operand order.
+    open_joint = (families + "g : pi (1 i j : nat). p (add i j) -o q (add i (mul 2 j)). "
+                  "%synth use : pi (1 n m : nat) (1 x : p (add n m)). q (add n (mul 2 m)).")
+    plan_for(open_joint)
+    encode("n m x => g n m x")
+    source.write_text(open_joint.replace("p (add n m)", "p (add m n)"))
+    run(lean, "--spine-plan", source, reject=True)
+
+    # A rank-deficient pair of linear equations isolates i. That
+    # makes the last product unary and determines the remaining slots.
+    triple = ("a : type. r : nat -> nat -> nat -> type. "
+              "f : pi (1 i j k : nat). a -o r (add (add i j) k) (add j k) (mul i j). ")
+    plan_for(triple + "%synth use : a -o r 10 6 12.")
+    encode("x => f 4 3 3 x")
+    plan_for("a : type. r : nat -> nat -> type. "
+             "f : pi (1 i j k : nat). a -o r (add i j) (add i k). "
+             "%synth use : a -o r 0 7.")
+    encode("x => f 0 0 7 x")
+
+    # The first observation is shared by two labels, but their
+    # respective live variables must remain distinct alternatives.
+    parallel = ("p : nat -> nat -> type. q : nat -> type. r : nat -> type. "
+                "g : pi (1 i j k : nat). p (add i j) k -o q (add i (mul 2 j)). "
+                "h : q 10 -o q 10 -o r 0. "
+                "%synth use : pi (1 u v : nat) (1 x : p 7 u) (1 y : p 7 v). r 0.")
+    plan_for(parallel)
+    assert boundary("u v x y => h (g 4 3 u x) (g 4 3 v y)") != boundary(
+        "u v x y => h (g 4 3 v y) (g 4 3 u x)")
+    # With distinct first observations neither one is mandatory.
+    source.write_text(parallel.replace("p 7 v", "p 8 v"))
+    compile_term("u v x y => h (g 4 3 u x) (g 6 2 v y)")
+    run(lean, "--spine-plan", source, reject=True)
+
+    prefix = "a : type. r : nat -> nat -> type. "
+    def system(second, x, y):
+        return (prefix + f"f : pi (1 i j : nat). a -o r (add i j) ({second}). "
+                f"%synth use : a -o r {x} {y}.")
+    # Dependent observations leave both choices valid. Duplicating
+    # an equation cannot supply a missing pivot.
+    source.write_text(system("mul 2 (add i j)", 7, 14))
+    compile_term("x => f 3 4 x")
+    compile_term("x => f 4 3 x")
+    run(lean, "--spine-plan", source, reject=True)
+
+    # Nonintegral, contradictory, negative, and hidden overflow cases.
+    maximum = (1 << 256) - 1
+    for sig in [system("add i (mul 3 j)", 7, 10), system("mul 2 (add i j)", 7, 16),
+                system("add i (mul 2 j)", 10, 7),
+                system(f"add (add i (mul 2 j)) (mul (mul i {maximum}) 0)", 7, 10)]:
+        source.write_text(sig)
+        run(lean, "--spine-plan", source, reject=True)
+
+    # Ruling out one declaration still leaves an independent choice.
+    valid = system("add i (mul 2 j)", 7, 10)
+    impossible = "bad : pi (1 i j : nat). a -o r (add i j) (add i (mul 3 j)). "
+    plan_for(valid.replace("f : pi", impossible + "f : pi"))
+    encode("x => f 4 3 x")
+    # A huge coefficient can still multiply a genuine zero.
+    plan_for(system(f"add (mul (mul i {maximum}) {maximum}) j", 5, 5))
+    encode("x => f 0 5 x")
+
     # A producer for p can supply a different label. Restricting
     # both positions to the one local label would lose both proofs.
     plan_for(families + "c : {0 n : nat} -> p n. "

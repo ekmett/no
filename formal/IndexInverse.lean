@@ -67,7 +67,7 @@ def capped (cap x : Nat) : Ix → Nat
   | .add a b => min cap (capped cap x a + capped cap x b)
   | .mul a b => min cap (capped cap x a * capped cap x b)
 
-private theorem cap_mul (k a b : Nat) : min k (min k a * b) = min k (a*b) := by
+theorem cap_mul (k a b : Nat) : min k (min k a * b) = min k (a*b) := by
   rcases Nat.le_total a k with small | large
   · rw [Nat.min_eq_right small]
   rw [Nat.min_eq_left large]
