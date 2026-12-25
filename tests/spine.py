@@ -1,5 +1,6 @@
 """The source fixes a typing problem. Each opening chooses a quantitative derivation."""
 from itertools import accumulate, permutations, product
+from math import comb
 from pathlib import Path
 import subprocess
 import sys
@@ -514,10 +515,11 @@ with tempfile.TemporaryDirectory() as tmp:
     refute(f"$values 0 {len(ways)-1} " + " ".join(record("ab", (1, 2)).split()[1:])
            + "\n", ["eq", "eq"])
 
-    # Equal sizes alone cannot discharge a changed leaf type. A
-    # recursive or unresolved arm cannot be ignored during planning.
-    for bad in (alternatives.replace("p 2 -o p 1 -o d", "p 1 -o p 1 -o d"),
-                alternatives.replace("make :", "loop : q 3 -o d 3. make :"),
+    # An impossible multiplicity removes only the affected shape.
+    # Recursion and unresolved erased arguments still prevent a plan.
+    plan_for(alternatives.replace("p 2 -o p 1 -o d", "p 1 -o p 1 -o d"))
+    assert sum(map(int, boundary("x y => g 3 (join x y)")[1:3])) == 3
+    for bad in (alternatives.replace("make :", "loop : q 3 -o d 3. make :"),
                 alternatives.replace("seal :", "extra : pi (0 n : nat). d 3 -o q 3. seal :")):
         source.write_text(bad)
         run(lean, "--spine-plan", source, reject=True)
@@ -633,17 +635,105 @@ with tempfile.TemporaryDirectory() as tmp:
     compile_term("i => f i")
     run(lean, "--spine-plan", source, reject=True)
 
-    # Prefer a matching linear input to a global declaration. The
-    # policy can miss a legal term that needs the global at one site.
+    # A closed constant does not discharge the linear input.
     identity = families + "f : p 3. %synth use : pi (1 x : p 3). p 3."
     source.write_text(identity.replace("1 x", "w x"))
     unused = compile_term("x => f")
     plan_for(identity)
     encode("x => x")
     reject_graph(unused.replace("pi w ", "pi 1 "))
-    source.write_text(families + "f : p 3. k : p 3 -o p 3 -o q 3. %synth use : p 3 -o q 3.")
-    compile_term("x => k x f")
+    # Either slot may use a constant. Only the original address is
+    # permuted, even when a declaration can instantiate at that type.
+    plan_for(families + "f : p 3. g : {0 n : nat} -> p n. "
+             "k : p 3 -o p 3 -o q 3. %synth use : p 3 -o q 3.")
+    ports = record("a", (1,), compact=True).split()[1:]
+    seen = set()
+    for c in ("f", "g"):
+        for first, last in permutations((c, "x")):
+            _, j, slack, *reads = boundary(f"x => k {first} {last}")
+            assert reads == ports and int(j) + int(slack) == 3
+            seen.add(j)
+    assert len(seen) == 4
+    refute("$values 4 0 " + " ".join(ports) + "\n", ["add"])
+
+    # The same natural slot can take a direct variable or a global
+    # value. They have distinct application forms in the event graph.
+    plan_for(families + "zero : nat. f : nat -o nat -o p 0. %synth use : nat -o p 0.")
+    assert boundary("i => f i zero") != boundary("i => f zero i")
+
+    # Count vectors distinguish two one-input arguments of different
+    # types. All four partitions recover the original lexical inputs.
+    plan_for(families + "a : p 1. b : p 2. f : p 1 -o p 2 -o q 1. "
+             "k : q 1 -o q 1 -o q 2. %synth use : p 1 -o p 2 -o q 2.")
+    seen = {tuple(boundary(f"x y => k (f {i} {j}) (f {u} {v})"))
+            for i, u in permutations("ax") for j, v in permutations("by")}
+    assert len(seen) == 4
+
+    # The additive premise can share one capture or both, despite
+    # having different numbers of slots in each arm. Another input
+    # of exactly the same type cannot stand in for a shared capture.
+    partial = (families + "c : p 3. f : p 3 -o p 3 -o q 1. "
+               "g : p 3 -o p 3 -o p 3 -o q 2. k : (q 1 & q 2) -o p 3 -o q 3. "
+               "%synth use : pi (1 x y : p 3). q 3.")
+    one = "x y => k <f c x, g x c c> y"
+    source.write_text(partial.replace("1 x y", "w x y"))
+    good = compile_term(one)
+    cross = compile_term("x y => k <f c x, g y c c> y")
+    plan_for(partial)
+    assert good.replace("pi w ", "pi 1 ") == compile_term(one)
+    reject_graph(cross.replace("pi w ", "pi 1 "))
+    prove("competition", one)
+    assert sum(map(int, boundary("x y => k <f x y, g c y x> c")[1:3])) == 11
+
+    # Interleaved classes have independent choices. Each appears
+    # twice, so a flat table of possible suffix profiles is huge.
+    n = 32
+    labels = [f"p {i}" for i in range(n)]
+    constants = [f"c{i}" for i in range(n)]
+    locals_ = [f"x{i}" for i in range(n)]
+    declarations = "".join(f"{c} : {a}. " for c, a in zip(constants, labels))
+
+    def interleaved(domains):
+        supply = " -o ".join([*labels, "q 0"])
+        forward = " -o ".join([*domains, *domains, "q 0"])
+        reverse = " -o ".join([*reversed(domains), *domains, "q 0"])
+        return (families + declarations + f"k : {forward}. j : {reverse}. "
+                f"%synth use : {supply}.")
+
+    plan_for(interleaved(labels))
+    names = " ".join(locals_)
+    first = boundary(f"{names} => k {' '.join(constants)} {names}")
+    other = boundary(f"{names} => j {' '.join(reversed(constants))} {names}")
+    assert first[:3] != other[:3] and first[3:] == other[3:]
+    source.write_text(interleaved(labels[:-1] + labels[:1]))
     run(lean, "--spine-plan", source, reject=True)
+
+    # A repeated type has one choice of positions plus a real
+    # address permutation. Duplicate constants have no linear ranks.
+    head = "k : " + "p 0 -o " * 64 + "q 0. "
+    plan_for(families + "a : p 0. b : p 0. " + head + "%synth use : "
+             + "p 0 -o " * n + "q 0.")
+    vals = boundary(f"{' '.join(locals_)} => k " + "b " * n + " ".join(locals_))
+    assert sum(map(int, vals[1:3])) + 1 == comb(64, n) * 2**n
+    assert len(vals) == 3 + 2*n
+
+    # 128 choices of local position and 4^127 choices of reusable
+    # heads would overflow a single conditional ordinal.
+    source.write_text(families + four.replace("use : q 1", "use : p 1 -o q 1"))
+    run(lean, "--spine-plan", source, reject=True)
+
+    # Other declarations cannot force an impossible grade or count
+    # on the valid choice. Each bad declaration also fails on its own.
+    for clause, arg in [
+        ("f : p 3 -o p 4 -o q 3. g : p 4 -o p 4 -o q 3. "
+         "%synth use : p 3 -o p 4 -o q 3.", "x y => f x y"),
+        ("f : (p 3 -o p 4) -o q 3. g : (p 3 -> p 4) -o q 3. "
+         "%synth use : (p 3 -o p 4) -o q 3.", "x => f x"),
+    ]:
+        plan_for(families + clause)
+        encode(arg)
+        source.write_text(families + clause.split(". ", 1)[1])
+        run(lean, "--spine-plan", source, reject=True)
 
     # Matching result types are insufficient. Multiplicities and
     # grades inside the premises also matter.
@@ -652,8 +742,6 @@ with tempfile.TemporaryDirectory() as tmp:
     for clause in [
         "k : pi (0 n : nat). p n -o q n. %synth use : p 4 -o q 3.",
         "k : pi (0 n : nat). p n -> q n. %synth use : p 3 -o q 3.",
-        "f : p 3 -o p 4 -o q 3. g : p 4 -o p 4 -o q 3. %synth use : p 3 -o p 4 -o q 3.",
-        "f : (p 3 -o p 4) -o q 3. g : (p 3 -> p 4) -o q 3. %synth use : (p 3 -o p 4) -o q 3.",
         "k : pi (0 n : nat). q (add n 1) -o q n. %synth use : q 0.",
         "k : pi (0 n : nat). p n -o p n -o p n -o p n -o q n. "
         "%synth use : p 3 -o p 3 -o p 3 -o q 3.",

@@ -156,14 +156,6 @@ def owner : Proof → Nat
   | .atTy _ _ f | .atNat _ _ f _ | .atMotive _ _ f | .app _ _ f _ => owner f
   | _ => 0
 
--- A branch is recognized by the declaration at the root of the
--- supplied application. Its linear inputs occupy the left tree's order.
-structure Branch where
-  first : Std.HashSet Nat
-  order : List Nat
-  left : Nat
-  right : Nat
-
 -- In the body, group the leaves at the binder's type first. One of
 -- these becomes local address zero. The other leaves refer to captures.
 structure Binding where
@@ -183,32 +175,6 @@ def Binding.leave (c : Binding) (xs : List Nat) : Option (List Nat × Nat) := do
   let j ← ys.idxOf? 0
   guard (j ≤ c.extra)
   return ((ys.eraseIdx j).map Nat.pred,j)
-
-inductive Tree where
-  | port (a : Ty)
-  | heads (result : Ty) (es : List Proof) (orders : Orders)
-  | app (domain : Ty) (fn arg : Tree)
-  | lam (binding : Binding) (body : Tree)
-  | intro (binding : Binding) (body : Tree)
-  | pair (order sizes : List Nat) (left right : Tree)
-  | choice (branch : Branch) (left right : Tree)
-
-def demand : Tree → List Ty
-  | .port a => [a]
-  | .heads .. => []
-  | .app _ f x => demand f ++ demand x
-  | .lam c _ | .intro c _ => c.captures
-  | .pair _ _ l _ | .choice _ l _ => demand l
-
--- Each entry is the radix of one ordinal. Independent subtrees do
--- not require materializing the Cartesian product of their choices.
-def bases : Tree → List Nat
-  | .port _ => []
-  | .heads _ es _ => [es.length]
-  | .app _ f x => bases f ++ bases x
-  | .lam c t | .intro c t => (c.extra+1)::bases t
-  | .pair _ sizes l r => sizes ++ (bases l ++ bases r)
-  | .choice b _ _ => [b.left + b.right]
 
 -- Erased parameters are initially unknown. A position in the result
 -- determines a value. Every repeated occurrence must agree with it.
@@ -340,16 +306,16 @@ private def spine : Ty → Option (List Ty × Ty)
   | a@(.base _) | a@(.family ..) => some ([],a)
   | _ => none
 
-private def parameters : Ty → Nat → Nat → Option (Ty × Answers)
+private def parameters : Ty → Nat → Nat → Option (List Ty × Ty × Answers)
   | .allTy b,n,t => parameters b n (t+1)
   | .pi .zero b,n,t => parameters b (n+1) t
   | a,n,t => do
-    let (_,pat) ← spine a
-    return (pat,⟨Array.replicate n none,Array.replicate t none⟩)
+    let (ds,pat) ← spine a
+    return (ds,pat,⟨Array.replicate n none,Array.replicate t none⟩)
 
-private abbrev Work := StateT Nat Option
+abbrev Work := StateT Nat Option
 
-private def spend (cost := 1) : Work Unit := do
+def spend (cost := 1) : Work Unit := do
   let n ← get
   guard (cost ≤ n)
   set (n-cost)
@@ -388,7 +354,7 @@ private def specialize (head : Ty) (id : Nat) (s : Answers) : Work (Ty × Proof)
 -- Group only after replaying all erased arguments. Source order fixes
 -- the head ordinals. A declaration has a single lexical address and
 -- the matcher provides at most one specialization for that address.
-private structure Heads where
+structure Heads where
   inputs : List Ty
   terms : List Proof
   orders : Orders
@@ -408,16 +374,20 @@ private def group (ds : List Ty) (e : Proof) (height : Nat) : List Heads → Wor
       spend
       return h :: (← group ds e height hs)
 
-private def select (objects : Nat) (globals : List Ty) (goal : Ty) : Work (List Heads) := do
+def select (globals : List (Ty × Nat)) (goal : Ty) (closed := false) : Work (List Heads) := do
   let mut found := []
-  for a in globals, i in [:globals.length] do
+  for (a,i) in globals do
     spend
-    let some (pat,s) := parameters a 0 0 | continue
+    let some (ds,pat,s) := parameters a 0 0 | continue
+    if closed && !ds.isEmpty then continue
     let some args := matchTy {} pat goal s | continue
-    let (t,e) ← specialize a (objects+i) args
+    -- A direct port is already a complete possibility. Its competitors
+    -- must be closed leaves, with every erased argument determined.
+    if closed && !(args.indices.all Option.isSome && args.types.all Option.isSome) then continue
+    let (t,e) ← specialize a i args
     let some (ds,_) := spine t | failure
     -- Deferred arithmetic equalities must agree after specializing.
-    -- PlanTree.valid checks the assembled terms against the full scope.
+    -- PlanTree.accepted checks the assembled terms against the full scope.
     if t = ds.foldr (arrow .one) goal then
       found ← group ds e (1+args.indices.size+args.types.size) found
   return found
@@ -430,13 +400,6 @@ def boundedProduct : List Nat → Nat → Option Nat
   | n::ns, m => do
     guard (0 < n ∧ n ≤ 2^256 ∧ m*n ≤ 2^256)
     boundedProduct ns (m*n)
-
-private def choice (head : Heads) (l r : Tree) : Option Tree := do
-  let some order := Exchange.align (demand l) (demand r) | failure
-  let n ← boundedProduct (bases l) 1
-  let m ← boundedProduct (bases r) 1
-  guard (n+m ≤ 2^256)
-  return .choice ⟨Std.HashSet.ofList (head.terms.map owner),order,n,m⟩ l r
 
 def abstractInput (a : Ty) (xs : List Ty) : Option Binding := do
   let k+1 := xs.count a | failure
@@ -464,76 +427,6 @@ theorem abstract_iff (a : Ty) (xs : List Ty) :
     rw [c] at ok
     obtain ⟨order,found⟩ := Option.isSome_iff_exists.mp ok
     simp [abstractInput,c,found]
-
-private def build (objects : Nat) (locals globals : List Ty) (path : List Ty) (goal : Ty) :
-    Nat → Work (Tree × Nat)
-  | 0 => failure
-  | depth+1 => do
-    spend (dimensions goal).1
-    -- A matching linear input is the public plan's first choice.
-    -- PermutationTape checks whether all such demands fit together.
-    if locals.contains goal then return (.port goal,1)
-    guard (!path.contains goal)
-    if let .arr .one a b := goal then
-      guard (locals.length < 256)
-      let (body,h) ← build (objects+1) (a::locals) globals (goal::path) b depth
-      let leaves := demand body
-      guard (leaves.length ≤ locals.length+1 ∧ h < 256)
-      let some c := abstractInput a leaves | failure
-      return (.lam c body,h+1)
-    if let .pi .one b := goal then
-      guard (locals.length < 256)
-      let (body,h) ← build objects (.base .nat :: locals.map weaken) (globals.map weaken)
-        ((goal::path).map weaken) b depth
-      let leaves := demand body
-      guard (leaves.length ≤ locals.length+1 ∧ h < 256)
-      -- The local is a natural. All captured types must come from
-      -- the outer scope, even if the body depends on the new index.
-      let some prior := leaves.mapM IndexEvents.strengthen? | failure
-      let some c := abstractInput (.base .nat) prior | failure
-      return (.intro c body,h+1)
-    if let .both a b := goal then
-      let (l,hl) ← build objects locals globals (goal::path) a depth
-      let (r,hr) ← build objects locals globals (goal::path) b depth
-      let h := max hl hr
-      let xs := demand l
-      let ys := demand r
-      guard (h < 256 ∧ xs.length ≤ locals.length ∧ ys.length = xs.length)
-      let some order := Exchange.align xs ys | failure
-      -- Keep one address vector. Each additional arm can only
-      -- permute the very same captures at matching types.
-      return (.pair order (Relative.bases ys) l r,h+1)
-    let found ← select objects globals goal
-    let mut result := none
-    for head in found.reverse do
-      let mut tree := Tree.heads goal head.terms.reverse head.orders
-      let mut heights := []
-      for a in head.inputs do
-        let (arg,h) ← build objects locals globals (goal::path) a depth
-        heights := h :: heights
-        tree := .app a tree arg
-      -- Moving a deep child to an earlier argument increases its height
-      -- in a left-associated application. Charge the worst legal order.
-      let hs := heights.reverse
-      let extent := fun xs : List Nat => xs.foldl (fun h x => max h x + 1) head.height
-      let mut height := extent hs
-      for (_,order) in head.orders do
-        height := max height (extent (Exchange.move order hs))
-      guard (height ≤ 256)
-      if let some (r,h) := result then
-        let some joined := choice head tree r | failure
-        tree := joined
-        height := max height h
-      result := some (tree,height)
-    let some out := result | failure
-    return out
-
--- The caller shares this budget across the entire public statement.
-def derive (objects : Nat) (locals globals : List Ty) (goal : Ty) : StateT Nat Option Tree := do
-  guard (locals.length ≤ 256)
-  guard (inBounds goal && locals.all inBounds && globals.all inBounds)
-  let (tree,_) ← build objects locals globals [] goal 256
-  return tree
 
 #print axioms abstract_iff
 #print axioms lowerIndex_iff

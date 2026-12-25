@@ -456,23 +456,61 @@ limit of 256 admits up to 127 under the leading lambdas.
 
 The [indexed planner](formal/PlanTree.lean) follows leading binders
 and additive pairs. Erased binders affect lexical scope and leave
-the linear ranks unchanged. If a linear input matches the demand,
-the planner uses a local read. Otherwise it can introduce a binder,
-form a pair or try the global declarations. It determines a declaration's
-erased arguments by [matching its result](formal/Pattern.lean).
-Declarations with the same multiset of linear premises share one
-argument tree in the first matching declaration's order. Distinct
-trees can share the same linear inputs after their intermediate
-premises are solved. The leaf types must agree with multiplicity,
-including grades within those types. Unequal leaf demands, unresolved
-parameters and cycles can prevent a plan. So can the local preference.
-With one input `x : a`, a constant `c : a` and `k : a -o a -o b`,
-the planner requests two local reads even though `k x c` is valid.
+the linear ranks unchanged. A linear input at an atomic type can compete with
+reusable constants at that type. For other demands the planner can introduce
+a binder, form a pair or try the global declarations. It determines a
+declaration's erased arguments by [matching its result](formal/Pattern.lean).
+Declarations with the same multiset of linear premises share their
+argument plans. Different trees can share the same linear inputs after
+their intermediate premises are solved. The leaf types must agree with
+multiplicity, including grades within those types. A declaration that
+needs an unavailable input cannot contribute a filling. Cycles and
+unresolved parameters can prevent a plan.
+
 For a global head's linear `nat` premise, dropping its index binder
 and weakening back must recover every later premise and the result.
 The whole mixed plan shares a work budget of 16,384. If matching
 fixes a parameter at `3`, a graph supplying `add 1 2` can pass LF
 conversion but falls outside this plan.
+
+#### Sharing sites between locals and constants
+
+```no
+p : nat -> type.
+q : nat -> type.
+c : p 3.
+k : p 3 -o p 3 -o q 3.
+%synth use : p 3 -o q 3.
+```
+
+Both `x => k x c` and `x => k c x` spend `x` once. The opening selects
+which site gets the local. Only `x` has an address in the permutation.
+A constant can fill any number of sites, and its erased arguments
+must be determined by its result. A global that needs another live
+argument cannot compete directly with a matching local.
+
+For each subtree the planner groups fillings by the number of captures
+of each type. Applications add the counts of their operands. A nested
+pair requires the same counts in both arms and a [permutation of the
+same addresses](#sharing-captures-in-an-additive-premise). A lambda
+discharges one occurrence of its domain. At the root the required
+counts are exactly those supplied by the linear binders.
+
+When multiple splits yield the same total, an ordinal selects a split
+and its internal choices. [Reading back](formal/PlanCounts.lean) the
+first operand's live addresses recovers its counts. Subtraction then
+gives the counts of the remaining arguments. For example, filling 64
+sites from 32 locals of one type and two constants gives
+`choose(64,32) × 2^32` choices of positions and constants, followed by
+one permutation of the 32 original addresses.
+
+Known totals also let the planner separate groups of arguments that
+vary on disjoint types. It reserves the minimum required by every
+argument and solves each group with its share of the remainder.
+Independent groups keep separate ordinals even if the declarations
+interleave their arguments. The planner restores declaration order
+before applying the head. Coupled groups or unknown intermediate
+counts can still exhaust the work budget.
 
 #### Choosing a declaration
 
@@ -493,7 +531,7 @@ in different orders. With six ways to order the inputs, the two arms give
 route = n a x y z => <seal a n z (collect x y), finish (glue n a z y) x>.
 ```
 
-The shared input order follows `finish`, with the chunk before the
+Here the shared input order follows `finish`, with the chunk before the
 vector. Choosing `seal` moves the entire chunk derivation to its second
 argument. Repeated types match by occurrence, so the two inputs to
 `collect` keep their relative order. The producer undoes the exchange
