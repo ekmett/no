@@ -74,6 +74,7 @@ roots = [
   "Index",
   "Indexed",
   "IndexedUsage",
+  "IndexScope",
   "Find",
   "Counterexample",
   "FindText",

@@ -30,6 +30,9 @@ inductive Proof where
   | cut (a : Ty) (x n : Proof)
   | double (x : Proof)
   | cancel (x : Proof)
+  -- The source annotation is checked independently of the expected
+  -- target. Both must have exactly the same indexed normal form.
+  | convert (source : Ty) (x : Proof)
 
 -- None is a stuck or nonarithmetic judgment. It cannot justify either
 -- polarity. Both conjuncts must reduce before deciding their conjunction.
@@ -123,6 +126,20 @@ def check (Γ : List Ty) (goal : Ty) : Proof → Bool
     | .neg (.neg a) => check Γ a x
     | _ => false
   | .cancel x => check Γ (.neg (.neg goal)) x
+  | .convert source x => decide (normal source = normal goal) && check Γ source x
+
+-- Unlike the proposition denoted by a product, its normal form retains
+-- the binder quantity, even when a natural arrow becomes a product.
+theorem convert_product {Γ p q a b n} :
+    check Γ (.neg (.pi q b)) (.convert (.neg (.pi p a)) n) = true ↔
+      p = q ∧ normal a = normal b ∧ check Γ (.neg (.pi p a)) n = true := by
+  simp only [check,normal,Bool.and_eq_true,decide_eq_true_eq,Ty.neg.injEq,
+    Ty.pi.injEq,and_assoc]
+
+theorem arrow_product {p q a b c} :
+    normal (.arr p a b) = normal (.pi q c) ↔
+      normal a = .base .nat ∧ p = q ∧ weaken (normal b) = normal c := by
+  by_cases nat : normal a = .base .nat <;> simp [normal,arrow,nat]
 
 def Valid (v R ρ) (Γ : List Ty) (δ : Props := v) (μ : Motives := noMotives) :=
   ∀ a ∈ Γ, holds v R ρ a δ μ
@@ -263,6 +280,9 @@ theorem soundIn {Γ goal e} (ok : check Γ goal e = true)
     · exact fun h => h (x ok ρ δ μ env)
     · contradiction
   | cancel _ x => exact Classical.byContradiction (x ok ρ δ μ env)
+  | convert source _ ih =>
+    obtain ⟨same,typed⟩ := Bool.and_eq_true_iff.mp ok
+    exact (conversion (of_decide_eq_true same) v R ρ δ μ).mp (ih typed ρ δ μ env)
 
 theorem soundAt {Γ goal e} (ok : check Γ goal e = true)
     (v R ρ δ) (env : Valid v R ρ Γ δ) : holds v R ρ goal δ :=
@@ -279,6 +299,8 @@ theorem rejects_void (e : Proof) : check [] (.base .void) e = false := by
       (by simp [Valid]) False)
 
 #print axioms arithmetic_ok
+#print axioms convert_product
+#print axioms arrow_product
 #print axioms soundIn
 #print axioms soundAt
 #print axioms sound

@@ -75,6 +75,37 @@ with tempfile.TemporaryDirectory() as tmp:
         verify(source, graph, reject=True)
     verify(source, transport(1, "(add i i)"), reject=True)
 
+    # Both additive branches spend the same two variables. The raw
+    # negative evidence checks after the product is specialized at 21.
+    converted = """
+        %use foundation.
+        at : nat -> type.
+        table : type = pi (1 i : nat). at i.
+        repack : not table -o not table = p => unpack p (x n => counter x n).
+        %synth folded : table -o not (at (add 20 1)) -o void & void.
+        %synth same : pi (0 t : table) (0 n : not (at (add 20 1))).
+          eq void (cut t (repack (counter (add 20 1) n))) (cut (t 21) n).
+        %synth openCut : table -o pi (1 i : nat). not (at (add i 1)) -o void.
+        %synth preserve : not table -o not (pi (1 i : nat). at i).
+    """
+    source.write_text(converted)
+    term = """
+        folded = t n => <cut t (counter (add 20 1) n), cut (t 21) n>.
+        same = t n => refl void (cut (t 21) n).
+        openCut = t i n => cut (t (add i 1)) n.
+        preserve = p => p.
+    """
+    graph = compile_proof(source, term)
+    verify(source, replace(term, "(t 21)", "(t 22)"), reject=True)
+    verify(source, replace(term, "add i 1", "add 1 i"), reject=True)
+    source.write_text(replace(converted, "not (pi (1 i", "not (pi (0 i"))
+    for evidence in (term, graph):
+        verify(source, evidence, reject=True)
+    # Repacking reduces on a constructor. An arbitrary neutral challenge
+    # still needs its own view.
+    source.write_text(converted + "%synth eta : pi (0 p : not table). eq (not table) (repack p) p.")
+    verify(source, term + "eta = p => refl (not table) p.", reject=True)
+
     # A decoded choice may supply a different proof of the observations.
     # Check that the selected handlers themselves run on the source digits.
     fold = (examples / "fold-algebra.no").read_text()

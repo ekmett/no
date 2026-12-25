@@ -1,5 +1,5 @@
 import Chu
-import IndexedUsage
+import IndexScope
 import Levels
 
 /- Reindex checked negative products. A natural expression may use its
@@ -299,10 +299,52 @@ theorem cut_iff (valid : f.admissible q = true)
     cases eq
     rfl
 
--- The concrete observer asks for the proof syntax after specializing
--- the positive product and pushing cut into the selected negative fiber.
+-- The direct cut checks the raw instance. At elimination the selected
+-- type is normalized. Record the original negative type explicitly so
+-- the checker can compare the two and check the same evidence there.
+def direct (q : Grade) (b : Ty) (t : Proof) (x : Ix) (n : Proof) :=
+  Proof.cut (.pi q b) t (.counter q x n)
+
 def atFiber (q : Grade) (b : Ty) (t : Proof) (x : Ix) (n : Proof) :=
-  Proof.cut (normal (inst b x)) (.atNat q b t x) n
+  Proof.cut (normal (inst b x)) (.atNat q b t x) (.convert (.neg (inst b x)) n)
+
+section
+variable {Γ : List Ty} {a : Ty} {t n : Proof} {x y : Ix}
+
+theorem convert_fiber (body : normal a = normal b) (arg : x.normal = y.normal) :
+    check Γ (.neg (normal (inst b y))) (.convert (.neg (inst a x)) n) =
+      check Γ (.neg (inst a x)) n := by
+  simp [check,normal,normal_idem,inst_congr body arg]
+
+theorem atFiber_check :
+    check Γ (.base .void) (atFiber q b t x n) = check Γ (.base .void) (direct q b t x n) := by
+  unfold atFiber direct
+  rw [check,convert_fiber (a := b) (x := x) rfl rfl]
+  simp [check]
+
+theorem atFiber_scope {m u d} :
+    (atFiber q b t x n).fitsIn m u d = true ↔ (direct q b t x n).fitsIn m u d = true := by
+  simp only [atFiber,direct,Proof.fitsIn,Ty.fitsIn,Bool.and_eq_true]
+  constructor
+  · rintro ⟨⟨_,⟨⟨body,term⟩,arg⟩⟩,_,negative⟩
+    exact ⟨⟨body,term⟩,arg,negative⟩
+  · rintro ⟨⟨body,term⟩,arg,negative⟩
+    have raw := Scope.inst_fits body arg
+    exact ⟨⟨Scope.normal_fits raw,⟨body,term⟩,arg⟩,raw,negative⟩
+
+theorem atFiber_run (gs : Grades) (before : Usage.Env) :
+    Usage.run ((atFiber q b t x n).flow gs) before =
+      Usage.run ((direct q b t x n).flow gs) before := by
+  simp [direct,atFiber,Proof.flow,Usage.run,Option.bind_assoc]
+
+-- This equality includes rejecting terms, scoping the new annotation
+-- and discharging all linear slots in the original evidence.
+theorem atFiber_verify :
+    verify Γ (.base .void) (atFiber q b t x n) = verify Γ (.base .void) (direct q b t x n) := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [verify,Proof.fits,Proof.fitsAt,Bool.and_eq_true,atFiber_scope,atFiber_check,
+    atFiber_run]
+end
 
 theorem checked_cut (valid : f.admissible q = true)
     (source : (table (fiber s q (b.pull f) Proof)).Neg)
@@ -310,20 +352,16 @@ theorem checked_cut (valid : f.admissible q = true)
     (spent : Usage.run (t.flow s.grades) initial = some s.before) :
     let x := f.apply source.1
     let n := source.2.val
-    let direct := Proof.cut (.pi q b) t (.counter q x n)
     let cut := (table (fiber s q (b.pull f) Proof)).cut
       ((along s b valid).pos (atFiber q b t)) source
-    check s.ctx (.base .void) direct = true ∧
-    check s.ctx (.base .void) cut = check s.ctx (.neg (normal (inst b x))) n ∧
-    Usage.run (direct.flow s.grades) initial = some s.after ∧
+    check s.ctx (.base .void) (direct q b t x n) = true ∧
+    check s.ctx (.base .void) cut = true ∧
+    Usage.run ((direct q b t x n).flow s.grades) initial = some s.after ∧
     Usage.run (cut.flow s.grades) initial = some s.after := by
   obtain ⟨x,⟨n,accepted⟩⟩ := source
   obtain ⟨_,well,budget⟩ := counter_transport valid accepted
-  change check s.ctx (.base .void) (.cut (.pi q b) t (.counter q (f.apply x) n)) = true ∧
-    check s.ctx (.base .void) (atFiber q b t (f.apply x) n) = _ ∧
-    Usage.run ((Proof.cut (.pi q b) t (.counter q (f.apply x) n)).flow s.grades) initial = _ ∧
-    Usage.run ((atFiber q b t (f.apply x) n).flow s.grades) initial = _
-  simp only [check,typed,atFiber,Proof.flow,Usage.run,spent,Option.bind_some] at well budget ⊢
+  simp only [table,fiber,along,reindex,id_eq,atFiber_check,atFiber_run]
+  simp only [direct,check,typed,Proof.flow,Usage.run,spent,Option.bind_some] at well budget ⊢
   simp_all
 
 -- The witness reads two linear naturals and its refutation reads a third
@@ -355,10 +393,15 @@ private def sum := step.apply (.lit 20)
 private def assumptions : List Ty := [.neg (inst family sum),.pi .one family]
 example :
     verify assumptions (.base .void)
-      (.cut (.pi .one family) (.localVar 1) (.counter .one sum (.localVar 0))) = true ∧
-    verify assumptions (.base .void) (atFiber .one family (.localVar 1) sum (.localVar 0)) = false :=
+      (.cut (normal (inst family sum)) (.atNat .one family (.localVar 1) sum) (.localVar 0)) = false ∧
+    verify assumptions (.base .void) (atFiber .one family (.localVar 1) sum (.localVar 0)) = true :=
   ⟨rfl,rfl⟩
 
+#print axioms convert_fiber
+#print axioms atFiber_check
+#print axioms atFiber_scope
+#print axioms atFiber_run
+#print axioms atFiber_verify
 #print axioms cut_iff
 #print axioms checked_cut
 end Counter

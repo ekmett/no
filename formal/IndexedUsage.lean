@@ -45,7 +45,7 @@ def Proof.fitsIn (m u n : Nat) : Proof → Bool
   | .atNat _ b f x => b.fitsIn m u (n+1) && f.fitsIn m u n && x.fits n
   | .atTy b a f => b.fitsIn m (u+1) n && a.fitsIn m u n && f.fitsIn m u n
   | .pair x y => x.fitsIn m u n && y.fitsIn m u n
-  | .fst a t | .snd a t => a.fitsIn m u n && t.fitsIn m u n
+  | .fst a t | .snd a t | .convert a t => a.fitsIn m u n && t.fitsIn m u n
   | .cases a b s l r =>
     a.fitsIn m u n && b.fitsIn m u n && s.fitsIn m u n && l.fitsIn m u n && r.fitsIn m u n
   | .counter _ x e => x.fits n && e.fitsIn m u n
@@ -91,7 +91,7 @@ def Proof.flow (gs : Grades) : Proof → Flow
   | .app q _ f x => .seq (f.flow gs) (Quantitative.arg q (x.flow gs))
   | .atNat q _ f x => .seq (f.flow gs) (Quantitative.arg q (x.flow gs))
   | .pair a b => .alt (a.flow gs) (b.flow gs)
-  | .fst _ t | .snd _ t | .double t | .cancel t | .inl t | .inr t => t.flow gs
+  | .fst _ t | .snd _ t | .convert _ t | .double t | .cancel t | .inl t | .inr t => t.flow gs
   | .cases _ _ s l r => .seq (s.flow gs) (.alt (l.flow gs) (r.flow gs))
   | .counter q x e => .seq (Quantitative.arg q (x.flow gs)) (e.flow gs)
   | .unpack _ _ p k | .cut _ p k => .seq (p.flow gs) (k.flow gs)
@@ -103,6 +103,22 @@ def signature (Γ : List Ty) : Grades := Γ.map (fun _ => (.proof,.many))
 def verify (Γ : List Ty) (goal : Ty) (e : Proof) : Bool :=
   Γ.all (Ty.fits 0) && goal.fits 0 && e.fits 0 && check Γ goal e &&
     decide (Usage.run (e.flow (signature Γ)) [] = some [])
+
+theorem verify_convert {Γ a b t} :
+    verify Γ b (.convert a t) = true ↔
+      verify Γ a t = true ∧ b.fits 0 = true ∧ normal a = normal b := by
+  simp only [verify,Proof.fits,Proof.fitsAt,Proof.fitsIn,Proof.flow,check,Ty.fits,Ty.fitsAt,
+    Bool.and_eq_true,decide_eq_true_eq]
+  simp only [and_assoc,and_comm,and_left_comm]
+
+-- A natural-domain arrow can change representation while retaining
+-- its grade. The checker also requires evidence at the stated source.
+private def sourceArrow := Ty.arr .one (.base .nat) (.base .nat)
+example :
+    verify [sourceArrow] (.pi .one (.base .nat)) (.convert sourceArrow (.localVar 0)) = true ∧
+    verify [sourceArrow] (.pi .many (.base .nat)) (.convert sourceArrow (.localVar 0)) = false ∧
+    verify [.base .nat] (.pi .one (.base .nat)) (.convert sourceArrow (.localVar 0)) = false :=
+  ⟨rfl,rfl,rfl⟩
 
 theorem verifiedIn {Γ goal e} (ok : verify Γ goal e = true) :
     (∀ v R ρ δ μ, Valid v R ρ Γ δ μ → holds v R ρ goal δ μ) ∧
@@ -229,6 +245,7 @@ example : verify [] (.pi .one (.base .nat))
     (erasedMotive (.pred 0 (.var 2)) (.var 0)) = false := by decide
 
 #print axioms verifiedIn
+#print axioms verify_convert
 #print axioms verified
 #print axioms once
 #print axioms refutes_fiber

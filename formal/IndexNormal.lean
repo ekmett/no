@@ -214,6 +214,11 @@ theorem normal_inst_arg (b : Ty) (x : Ix) :
   | zero => exact Ix.normal_idem x
   | succ => rfl
 
+theorem inst_congr {b c : Ty} {x y : Ix}
+    (family : normal b = normal c) (index : x.normal = y.normal) :
+    normal (inst b x) = normal (inst c y) := by
+  rw [← normal_inst_arg b x,index,← normal_inst b, family,normal_inst,normal_inst_arg]
+
 mutual
   theorem normal_motives (π : Nat → Ty) (a : Ty) :
       normal (motives π (normal a)) = normal (motives π a) := by
@@ -255,6 +260,7 @@ theorem normal_instMotive (b p) :
   normal_motives (Core.cons p (fun i => .motive i (.var 0))) b
 
 #print axioms normal_inst
+#print axioms inst_congr
 #print axioms normal_instTy
 #print axioms normal_instMotive
 

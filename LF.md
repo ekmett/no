@@ -1014,10 +1014,14 @@ built from natural literals, the input, addition and multiplication.
 It checks the actual counter evidence and preserves the remaining
 linear slots even if evaluating the witness uses several slots.
 Every observation of the transported challenge sees the new index
-and the original refutation. In the syntax-directed indexed checker,
-specializing a product normalizes the resulting fiber. The original
-evidence must also check at that normalized type. A variable declared
-at the raw index `20 + 1` illustrates why this extra check matters.
+and the original refutation. Specializing a product normalizes the
+resulting fiber. For example, a refutation declared at `not (at (add 20 1))`
+may now be needed at `not (at 21)`. The [indexed checker](formal/Indexed.lean)
+checks the evidence at its original type and compares both normal
+forms. This conversion preserves the grade and consumes no additional
+resources. It cannot exchange `add i 1` with `add 1 i` at a neutral
+`i`. The direct cut and the cut after specialization now give identical
+verification results.
 
 ## Refutation and the four units
 

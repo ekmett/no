@@ -296,10 +296,19 @@ must spend their formal slot exactly once. Erased arguments contribute
 no reads and reusable arguments must run with an empty budget.
 `Index.verified_transport` checks the reindexed counter when the target
 family is in scope. `Index.refutes_transport` recovers the refutation
-at the evaluated index. For the client that specializes a positive
-product and forms a cut, `Counter.checked_cut` proves identical residuals
-and states the exact remaining check on the normalized negative fiber.
-The semantic model uses indexed evidence. Rust separately checks the
+at the evaluated index. `Counter.checked_cut` specializes the positive
+product and converts the refutation from the original instance to the
+normalized fiber. `Counter.atFiber_verify` proves the verification result
+is identical in both directions. `Counter.atFiber_run` gives the same
+residual or failure for every starting budget.
+
+The [explicit indexed conversion rule](Indexed.lean) checks the source
+annotation and uses the existing equality of normal forms. It preserves
+product grades even when normalization changes a natural arrow into a
+product. [Scope preservation](IndexScope.lean) and
+[specialization congruence](IndexNormal.lean) justify the inserted
+annotation under binders. This evidence is internal to the indexed
+checker. The event format is unchanged. Rust separately checks the
 generic LF equalities in [tensor.no](../examples/tensor.no).
 
 The same model defines `tensor A B` with positive pairs and negative

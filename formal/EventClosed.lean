@@ -1,11 +1,11 @@
 import IndexEvents
-import IndexNormal
+import IndexScope
 
 /- Resolve declarations in an empty mixed telescope. A successful lookup
    always refers to a preceding binder of the right sort. Consequently
    changing the outer variables preserves every source declaration. -/
 namespace No.IndexEvents
-open Index EventText
+open Index EventText Index.Scope
 
 private def Fixes (ks : Roles) (k : Kind) (σ : Nat → Nat) : Prop :=
   ∀ i, ks[i]? = some k → σ ((ks.take i).count k) = (ks.take i).count k
@@ -131,43 +131,6 @@ theorem globals_fixed {h dag s} (ok : statement h dag = some s) (ν τ κ : Nat 
   have eq := congrArg (List.map normal) (raw_fixed ok ν τ κ)
   simpa only [Statement.globals,List.map_map,Function.comp_def,normal_renAll] using eq
 
--- Lift successor under the binders of each kind. This renaming moves
--- exactly the free slots. Testing whether it fixes a type characterizes
--- scope and lets the substitution laws handle all three specializations.
-private def raise : Nat → Nat → Nat
-  | 0 => Nat.succ
-  | n+1 => Core.liftIndex (raise n)
-
-private theorem raise_eq (n i : Nat) : raise n i = i ↔ i < n := by
-  induction n generalizing i with
-  | zero => simp [raise]
-  | succ n ih => cases i <;> simp [raise,Core.liftIndex,ih]
-
-private theorem ix_scope (n : Nat) (x : Ix) :
-    x.fits n = true ↔ replace (Ix.var ∘ raise n) x = x := by
-  induction x <;> simp_all [Ix.fits,replace,raise_eq]
-
-mutual
-  private theorem ty_scope (m u n : Nat) (a : Ty) :
-      a.fitsIn m u n = true ↔ renAll (raise n) (raise u) (raise m) a = a := by
-    cases a with
-    | family k xs => simp only [Ty.fitsIn,renAll,args_scope m u n xs,Ty.family.injEq,true_and]
-    | pi q b => simp only [Ty.fitsIn,renAll,ty_scope m u (n+1) b,raise,Ty.pi.injEq,true_and]
-    | allTy b => simp only [Ty.fitsIn,renAll,ty_scope m (u+1) n b,raise,Ty.allTy.injEq]
-    | allMotive b => simp only [Ty.fitsIn,renAll,ty_scope (m+1) u n b,raise,Ty.allMotive.injEq]
-    | arr q a b | both a b => simp [Ty.fitsIn,renAll,ty_scope m u n a,ty_scope m u n b]
-    | neg a => simp only [Ty.fitsIn,renAll,ty_scope m u n a,Ty.neg.injEq]
-    | _ => simp [Ty.fitsIn,renAll,raise_eq,ix_scope]
-  termination_by structural a
-  private theorem args_scope (m u n : Nat) (xs : Args) :
-      xs.fitsIn m u n = true ↔ xs.renAll (raise n) (raise u) (raise m) = xs := by
-    cases xs with
-    | nil => simp [Args.fitsIn,Args.renAll]
-    | nat x xs => simp [Args.fitsIn,Args.renAll,ix_scope,args_scope m u n xs]
-    | ty a xs => simp [Args.fitsIn,Args.renAll,ty_scope m u n a,args_scope m u n xs]
-  termination_by structural xs
-end
-
 -- A binary type operation commuting with renaming introduces no free variables.
 theorem transform_fits {a b : Ty} {m u n} (ok : a.fitsIn m u n) (arg : b.fitsIn m u n)
     (f : Ty → Ty → Ty) (comm : ∀ ν τ κ,
@@ -196,10 +159,6 @@ private theorem arg_scoped {g ks k x} (ok : argument g ks k = some x) : x.fits (
   simp [argument,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨_,_,h,_⟩ := ok
   exact (ix_scope ..).mpr (ix_fixed h (fixes_raise _ _))
-
-private theorem normal_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (normal a).fitsIn m u n := by
-  apply (ty_scope ..).mpr
-  rw [← normal_renAll,(ty_scope ..).mp h]
 
 theorem weaken_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (weaken a).fitsIn m u (n+1) := by
   apply (ty_scope ..).mpr
@@ -256,10 +215,7 @@ private theorem natFits {b t : Ty} {x m u n} (ok : specializeNat b x = some t)
     (body : b.fitsIn m u (n+1)) (arg : x.fits n) : t.fitsIn m u n := by
   simp [specializeNat,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨_,_,rfl⟩ := ok
-  have closed := (ty_scope ..).mp body
-  rw [raise] at closed
-  apply (ty_scope ..).mpr
-  rw [← inst_rename,closed,(ix_scope ..).mp arg]
+  exact inst_fits body arg
 
 private theorem typeFits {b t : Ty} {a m u n} (ok : specializeTy b a = some t)
     (body : b.fitsIn m (u+1) n) (arg : a.fitsIn m u n) : t.fitsIn m u n := by
