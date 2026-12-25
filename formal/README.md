@@ -2141,14 +2141,20 @@ every occurrence of the current one. [ProofHead.lean](ProofHead.lean)
 interleaves these visits with the head descents that expose the
 closed family body.
 
-[ProofVisit.lean](ProofVisit.lean) checks the `decide` phase of a
-realized scalar application. It reads the displayed literals from
-the live pool and forces each normalized comparison. A conjunction
-exposes both child heads before either child decision. A negation
-reads its comparison again. `trace_ok` derives the ordered visits
-from this execution, and `paid` identifies the exact prefix reached
-at any whole-trial allowance. This covers the supported scalar
-syntax and the current cost model.
+[ProofVisit.lean](ProofVisit.lean) reads the displayed literals from
+the live pool and forces each comparison in the instantiated family.
+A conjunction exposes both child heads before either child decision.
+A negation reads its comparison again. `check_typed` derives the
+ordered visits from the declaration and typed visible fields.
+`pooled` proves agreement with the live integer evaluator whether
+the family is true or false.
+
+At the proof check, `rejected_iff` characterizes wrong polarity by a
+false comparison and enough remaining fuel to report the decision.
+If the allowance ends on or before the last proof tick, exhaustion
+takes precedence. The exact charged prefix is still determined.
+A checked proof must leave fuel for any subsequent key read.
+`paid` locates this prefix in the whole-trial cost model.
 
 [PooledClaim.lean](PooledClaim.lean) loads displayed literals and
 hidden inputs in one pool, checks these bindings, runs the shared

@@ -26,13 +26,15 @@ def atSlot (pool : Pool) (d : Application) (ws : Array Word) (i : Nat) :
 variable {h : Hash} {s : Store} {d : Application} {source : String} {all : Bool}
   {vs : Array Int} {ws : Array Word} {a : Arena} {ofNat family : Nat}
 
-theorem field_ok (parsed : Application.parse source all = some d)
-    (valid : d.Realizes vs) (live : History h s) (row : Row s ws (d.shown vs))
+-- The displayed words and declared domains already determine
+-- the literal heads. The claim need not satisfy the family body.
+theorem typed_field (domains : FamilyDecision.Domains d.family.sorts (d.shown vs))
+    (live : History h s) (row : Row s ws (d.shown vs))
     {i} (inside : i < d.arity) :
     ∃ x y, atSlot s.values d ws i = some x ∧ LiteralSpine.read s.values x = some y ∧
-      y.Valid ∧ y.isInt = !(natural d i) ∧ y.value = readScalar d vs i ∧
+      y.Valid ∧ y.isInt = !(natural d i) ∧ y.value = (d.shown vs)[i]?.getD 0 ∧
       ticks x = reductions d .key i vs := by
-  have size := valid.2.2.1.1
+  have size : d.arity = (d.shown vs).size := domains.size
   have bound : i < ws.size := by rw [row.size,← size];exact inside
   have atI := Array.getElem?_eq_getElem bound
   obtain ⟨x,seen,shown⟩ := row.atWord atI
@@ -41,9 +43,7 @@ theorem field_ok (parsed : Application.parse source all = some d)
     split at shown
     · simpa using shown
     · contradiction
-  have value := Option.some.inj (stored.symm.trans (scalar_value parsed valid inside))
-  have domains := PooledClaim.domains (hidden:=d.hidden vs) parsed size.symm
-    (by rw [Application.rejoin];exact valid.2.1)
+  have value : x.value = (d.shown vs)[i]?.getD 0 := by simp [shown]
   have lawful : natural d i = true → 0 ≤ x.value := by
     intro isNat
     have n : d.family.sorts[i]? = some true := by
@@ -76,6 +76,21 @@ theorem field_ok (parsed : Application.parse source all = some d)
       cases n : natural d i <;> simp [ClaimBindings.head,Arithmetic.negative,neg,ticks,strict]
     · have nonneg : ¬x.value < 0 := by simp [AnswerKey.Cell.value,neg]
       cases n : natural d i <;> simp [ClaimBindings.head,Arithmetic.negative,neg,ticks,nonneg]
+
+theorem field_ok (parsed : Application.parse source all = some d)
+    (valid : d.Realizes vs) (live : History h s) (row : Row s ws (d.shown vs))
+    {i} (inside : i < d.arity) :
+    ∃ x y, atSlot s.values d ws i = some x ∧ LiteralSpine.read s.values x = some y ∧
+      y.Valid ∧ y.isInt = !(natural d i) ∧ y.value = readScalar d vs i ∧
+      ticks x = reductions d .key i vs := by
+  have domains := PooledClaim.domains (hidden:=d.hidden vs) parsed valid.2.2.1.1.symm
+    (by rw [Application.rejoin];exact valid.2.1)
+  obtain ⟨x,y,found,term,ok,tag,number,cost⟩ := typed_field domains live row inside
+  refine ⟨x,y,found,term,ok,tag,?_,cost⟩
+  have lt : i < (d.shown vs).size := valid.2.2.1.1 ▸ inside
+  rw [number,Application.shown,Array.getElem?_extract,if_pos
+    (by simp [Application.shown] at lt;omega),Nat.zero_add,scalar_value parsed valid inside]
+  rfl
 
 private theorem gathered (parsed : Application.parse source all = some d)
     (valid : d.Realizes vs) (live : History h s) (row : Row s ws (d.shown vs))
@@ -245,6 +260,7 @@ theorem published {text shown hidden labels shape p}
     · have short : ¬total < limit := by unfold inputFuel at paid;omega
       exact ⟨none,by simp [paid,rewind],by rw [ReplayTrace.meter,if_neg short];rfl⟩
 
+#print axioms typed_field
 #print axioms collect_ok
 #print axioms published
 end No.ClaimKey

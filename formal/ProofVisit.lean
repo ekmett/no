@@ -252,33 +252,28 @@ private theorem quoted (x : ClaimBindings.Head) (z : Int) :
     force (quoteWord x z).val = some (z,(LiteralSpine.payload x).natural,LiteralSpine.ticks x) := by
   cases x <;> rfl
 
-private theorem argument_ok (parsed : Application.parse source all = some d)
-    (ready : d.Realizes vs) (live : History h s) (row : Row s ws (d.shown vs))
+private theorem argument_ok (domains : FamilyDecision.Domains d.family.sorts (d.shown vs))
+    (live : History h s) (row : Row s ws (d.shown vs))
     {i : Nat} {n} (bound : d.family.sorts[i]? = some n) :
     force (arguments d s.values ws i).val =
       some ((d.shown vs)[i]?.getD 0,n,cost d vs (.argument i)) := by
   have inside : i < d.arity := (Array.getElem?_eq_some_iff.mp bound).choose
-  obtain ⟨x,y,atI,value,_,tag,eq,ticks⟩ := ClaimKey.field_ok parsed ready live row inside
+  obtain ⟨x,y,atI,value,_,tag,eq,ticks⟩ := ClaimKey.typed_field domains live row inside
   have kind := ClaimVisit.typed value tag
   simp only [ClaimKey.natural,bound,Option.getD_some] at kind
-  have present : (d.shown vs)[i]? = some y.value := by
-    have lt : i < (d.shown vs).size := ready.2.2.1.1 ▸ inside
-    have limit : i < vs.size := by simp [Application.shown] at lt; omega
-    rw [Application.shown,Array.getElem?_extract,if_pos (by omega),Nat.zero_add,eq,
-      scalar_value parsed ready inside]
   have charge : LiteralSpine.ticks x = cost d vs (.argument i) := by
     simpa [cost,reductions,literalSort] using ticks
-  simp [arguments,atI,value,present,quoted,kind,charge]
+  simp [arguments,atI,value,eq,quoted,kind,charge]
 
-theorem operand_ok (parsed : Application.parse source all = some d)
-    (ready : d.Realizes vs) (live : History h s) (row : Row s ws (d.shown vs))
+theorem operand_typed (domains : FamilyDecision.Domains d.family.sorts (d.shown vs))
+    (live : History h s) (row : Row s ws (d.shown vs))
     {x : Operand} (typed : x.Typed d.family.sorts) :
     force (FamilyRewrite.operand (fun i => (arguments d s.values ws i).val) x) =
       some (x.run (d.shown vs),x.natural,charge d vs (operand x)) := by
   induction x with
   | arg i n =>
     simpa [FamilyRewrite.operand,Operand.run,Operand.natural,operand,charge] using
-      argument_ok parsed ready live row (i:=i) typed
+      argument_ok domains live row (i:=i) typed
   | lit z n => rfl
   | widen x ih =>
     rw [FamilyRewrite.operand,force,ih typed.1,typed.2]
@@ -311,14 +306,14 @@ private theorem pair {x y p q a b} (left : reduced x = some (p,a))
     decideTree,head,seen,next,done]
   omega
 
-private theorem atom_ok (parsed : Application.parse source all = some d)
-    (ready : d.Realizes vs) (live : History h s) (row : Row s ws (d.shown vs))
+private theorem atom_ok (domains : FamilyDecision.Domains d.family.sorts (d.shown vs))
+    (live : History h s) (row : Row s ws (d.shown vs))
     {a : Atom} (typed : a.Typed d.family.sorts) :
     reduced (FamilyRewrite.atom (fun i => (arguments d s.values ws i).val) a) =
       some (decide (a.holds (d.shown vs)),ProofHead.atomic a + charge d vs (test a)) := by
   obtain ⟨l,r,left,right⟩ := typed
-  have ls := operand_ok parsed ready live row l
-  have rs := operand_ok parsed ready live row r
+  have ls := operand_typed domains live row l
+  have rs := operand_typed domains live row r
   have code : decide (a.holds (d.shown vs)) =
       (decide (if a.less then a.lhs.run (d.shown vs) < a.rhs.run (d.shown vs)
                 else a.lhs.run (d.shown vs) ≠ a.rhs.run (d.shown vs)) != a.negated) := by
@@ -350,8 +345,8 @@ private theorem total_add (d vs) {ts : List Atom} (more : ts ≠ []) (t : Atom) 
 
 -- Fold the source atoms by the same nesting order as the checked
 -- family body. The structural induction covers truth and refutation.
-private theorem conjunction (parsed : Application.parse source all = some d)
-    (ready : d.Realizes vs) (live : History h s) (row : Row s ws (d.shown vs))
+private theorem conjunction (domains : FamilyDecision.Domains d.family.sorts (d.shown vs))
+    (live : History h s) (row : Row s ws (d.shown vs))
     {t ts} (typed : ∀ a ∈ t::ts, Atom.Typed d.family.sorts a) :
     let env := fun i => (arguments d s.values ws i).val
     reduced (ts.foldl (FamilyRewrite.conjoin env) (FamilyRewrite.atom env t)) =
@@ -360,33 +355,31 @@ private theorem conjunction (parsed : Application.parse source all = some d)
   generalize ts.reverse = ys at typed ⊢
   induction ys with
   | nil =>
-    have first := atom_ok parsed ready live row (typed _ List.mem_cons_self)
+    have first := atom_ok domains live row (typed _ List.mem_cons_self)
     simpa [total,root,children] using first
   | cons a ts ih =>
     rw [List.reverse_cons,← List.cons_append,List.forall_mem_append] at typed
-    have last := atom_ok parsed ready live row (typed.2 a List.mem_cons_self)
+    have last := atom_ok domains live row (typed.2 a List.mem_cons_self)
     dsimp only
     rw [List.reverse_cons,← List.cons_append,List.all_append,total_add d vs (by simp),List.foldl_append]
     simpa [FamilyRewrite.conjoin] using pair (ih typed.1) last
 
-theorem tree_ok (parsed : Application.parse source all = some d)
-    (ready : d.Realizes vs) (live : History h s) (row : Row s ws (d.shown vs))
+theorem tree_typed (actual : declaration source all = some d.family)
+    (domains : FamilyDecision.Domains d.family.sorts (d.shown vs))
+    (live : History h s) (row : Row s ws (d.shown vs))
     {t} (built : FamilyRewrite.body d.family (fun i => (arguments d s.values ws i).val) = some t) :
-    decideTree t = some (true,charge d vs (body d)) := by
-  have actual := (Application.legal parsed).1
+    decideTree t = some (PooledClaim.specification d (d.shown vs),charge d vs (body d)) := by
   have typed := (declaration_typed actual).2
   have lawful : ∀ a ∈ d.family.atoms.toList, a.Typed d.family.sorts :=
     fun a h => typed _ (Array.mem_toList_iff.mp h)
-  have holds : d.family.atoms.toList.all (fun a => decide (a.holds (d.shown vs))) = true := by
-    simp only [List.all_eq_true,decide_eq_true_eq,Array.mem_toList_iff]
-    exact ready.2.2.1.2
+  rw [PooledClaim.specification,← Array.all_toList]
   rw [FamilyRewrite.body] at built
   cases shape : d.family.atoms.toList with
   | nil => rw [shape] at built; contradiction
   | cons a as =>
-    rw [shape] at built lawful holds
+    rw [shape] at built lawful
     cases built
-    have complete := conjunction parsed ready live row lawful
+    have complete := conjunction domains live row lawful
     have head :
         let env := fun i => (arguments d s.values ws i).val
         ProofHead.descend (as.foldl (FamilyRewrite.conjoin env) (FamilyRewrite.atom env a)) =
@@ -403,9 +396,36 @@ theorem tree_ok (parsed : Application.parse source all = some d)
         rw [head]
         exact ProofHead.joined _ _ _ _
     dsimp only at complete head
-    rw [reduced,head,holds] at complete
-    simp [Option.bind_eq_some_iff,total,Nat.add_assoc] at complete
-    simpa [body,shape,charge,cost,Nat.add_assoc] using complete
+    rw [reduced,head] at complete
+    simp only [Option.bind_eq_bind,Option.bind_some] at complete
+    obtain ⟨⟨z,k⟩,checked,ok⟩ := Option.bind_eq_some_iff.mp complete
+    rw [checked]
+    have pair := Prod.mk.inj (Option.some.inj ok)
+    simpa [body,shape,charge,cost,total,Nat.add_assoc] using pair
+
+private theorem realized_domains (parsed : Application.parse source all = some d)
+    (ready : d.Realizes vs) : FamilyDecision.Domains d.family.sorts (d.shown vs) :=
+  PooledClaim.domains (hidden:=d.hidden vs) parsed ready.2.2.1.1.symm
+    (by rw [Application.rejoin];exact ready.2.1)
+
+private theorem realized_truth (ready : d.Realizes vs) :
+    PooledClaim.specification d (d.shown vs) = true := by
+  simp only [PooledClaim.specification,Array.all_eq_true_iff_forall_mem,decide_eq_true_eq]
+  exact ready.2.2.1.2
+
+theorem operand_ok (parsed : Application.parse source all = some d)
+    (ready : d.Realizes vs) (live : History h s) (row : Row s ws (d.shown vs))
+    {x : Operand} (typed : x.Typed d.family.sorts) :
+    force (FamilyRewrite.operand (fun i => (arguments d s.values ws i).val) x) =
+      some (x.run (d.shown vs),x.natural,charge d vs (operand x)) := by
+  exact operand_typed (realized_domains parsed ready) live row typed
+
+theorem tree_ok (parsed : Application.parse source all = some d)
+    (ready : d.Realizes vs) (live : History h s) (row : Row s ws (d.shown vs))
+    {t} (built : FamilyRewrite.body d.family (fun i => (arguments d s.values ws i).val) = some t) :
+    decideTree t = some (true,charge d vs (body d)) := by
+  have tested := tree_typed (Application.legal parsed).1 (realized_domains parsed ready) live row built
+  rwa [realized_truth ready] at tested
 
 -- No external reduction count is an argument. The target is
 -- instantiated with the displayed literal heads from the live pool.
@@ -414,17 +434,90 @@ def run (d : Application) (pool : Pool) (ws : Array Word) (m : Labels) := do
   let (answer,spent) ← decideTree t
   return (answer,m.check :: entered ++ List.replicate spent m.reduce)
 
+-- The proof check can be reached by a well-typed but false claim.
+-- Only the declaration and the displayed row are needed here. The
+-- result is independent of the query equations and private inputs.
+theorem check_typed (declared : declaration source all = some d.family)
+    (domains : FamilyDecision.Domains d.family.sorts (d.shown vs))
+    (live : History h s) (row : Row s ws (d.shown vs)) (m : Labels) :
+    run d s.values ws m = some (PooledClaim.specification d (d.shown vs),word d vs m) := by
+  obtain ⟨t,built,_,entered⟩ := ProofHead.entered declared
+    (arguments d s.values ws) m.reduce m.rewrite
+  simp [run,entered,tree_typed declared domains live row built,word]
+
 theorem trace_ok (parsed : Application.parse source all = some d)
     (ready : d.Realizes vs) (live : History h s) (row : Row s ws (d.shown vs))
     (m : Labels) (base : Shape) :
     run d s.values ws m = some (true,word d vs m) ∧
     (shape d m base).proofCheck.mapM (resolve (scope d) .proofCheck) = some (code d) ∧
     trace (sites (shape d m base)) (code d) vs = (word d vs m).map (.proofCheck,·) := by
-  obtain ⟨t,built,_,entered⟩ := ProofHead.entered (Application.legal parsed).1
-    (arguments d s.values ws) m.reduce m.rewrite
-  exact ⟨by simp [run,entered,tree_ok parsed ready live row built,word],
-    prepared parsed m base,charged_word ..⟩
+  have tested := check_typed (Application.legal parsed).1 (realized_domains parsed ready) live row m
+  rw [realized_truth ready] at tested
+  exact ⟨tested,prepared parsed m base,charged_word ..⟩
 
+-- The pooled evaluator and the closed term visitor agree on the
+-- decision for every well-typed row, including a false comparison.
+theorem pooled (declared : declaration source all = some d.family)
+    (domains : FamilyDecision.Domains d.family.sorts (d.shown vs))
+    (live : History h s) (row : Row s ws (d.shown vs)) (m : Labels)
+    (room : s.values.size + FamilyDecision.capacity d.family.atoms.toList ≤ radix) :
+    ∃ answer t, FamilyDecision.all h ws s d.family.atoms.toList = some (answer,t) ∧
+      SharedCalc.Pooled.Growth h s t (FamilyDecision.capacity d.family.atoms.toList) ∧
+      run d s.values ws m = some (answer,word d vs m) := by
+  have typed := (declaration_typed declared).2
+  obtain ⟨t,done,growth⟩ := FamilyDecision.all_ok live row domains
+    (fun a h => typed a (Array.mem_toList_iff.mp h)) room
+  refine ⟨_,t,done,growth,?_⟩
+  simpa [PooledClaim.specification] using check_typed declared domains live row m
+
+inductive Outcome where
+  | checked
+  | wrongPolarity
+  | exhausted
+  deriving DecidableEq, Repr
+
+-- Model the isolated reader on entry to the proof check. The last
+-- tick can complete a decision, but leaving no fuel masks its result.
+-- A checked proof still needs a separate key read.
+def observe (d : Application) (pool : Pool) (ws : Array Word) (m : Labels) (fuel : Nat) := do
+  let (answer,steps) ← run d pool ws m
+  let result := if fuel ≤ steps.length then Outcome.exhausted
+    else if answer then .checked else .wrongPolarity
+  return (result,steps.take fuel,fuel-steps.length)
+
+theorem exhausted_iff (declared : declaration source all = some d.family)
+    (domains : FamilyDecision.Domains d.family.sorts (d.shown vs))
+    (live : History h s) (row : Row s ws (d.shown vs)) (m fuel) :
+    let steps := word d vs m
+    observe d s.values ws m fuel = some (.exhausted,steps.take fuel,0) ↔
+      fuel ≤ steps.length := by
+  rw [observe,check_typed declared domains live row m]
+  by_cases short : fuel ≤ (word d vs m).length
+  · simp [short,Nat.sub_eq_zero_of_le short]
+  · simp [short];split <;> simp
+
+theorem rejected_iff (declared : declaration source all = some d.family)
+    (domains : FamilyDecision.Domains d.family.sorts (d.shown vs))
+    (live : History h s) (row : Row s ws (d.shown vs)) (m fuel) :
+    let steps := word d vs m
+    observe d s.values ws m fuel = some (.wrongPolarity,steps,fuel-steps.length) ↔
+      steps.length < fuel ∧ ∃ a ∈ d.family.atoms, ¬ a.holds (d.shown vs) := by
+  rw [observe,check_typed declared domains live row m]
+  by_cases short : fuel ≤ (word d vs m).length
+  · simp [short,Nat.not_lt_of_ge short]
+  · have full := Nat.lt_of_not_ge short
+    simp [short,full,List.take_of_length_le (Nat.le_of_lt full),
+      PooledClaim.specification,Array.mem_iff_getElem]
+    constructor
+    · rintro ⟨i,h,failed⟩
+      exact ⟨_,⟨i,h,rfl⟩,failed⟩
+    · rintro ⟨_,⟨i,h,rfl⟩,failed⟩
+      exact ⟨i,h,failed⟩
+
+#print axioms pooled
+#print axioms exhausted_iff
+#print axioms rejected_iff
+#print axioms check_typed
 #print axioms prepared
 #print axioms charged_word
 #print axioms operand_ok
