@@ -3,6 +3,7 @@
 //! dependency closure from there. Thus compile(replay(g)) = g is also the
 //! check on all declaration annotations and graph sharing.
 use super::{core_text, Binder, Id, Kernel, Node::*, Qty, TYPE};
+use crate::lf_parse::{graph_visible, Scope};
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -25,7 +26,7 @@ pub(crate) struct Graph {
     // a typing derivation: each occurrence consumes its own resources.
     visited: HashMap<Id, Ref>,
     shared: HashMap<String, usize>,
-    scope: HashMap<String, String>,
+    scope: Scope,
 }
 
 impl Graph {
@@ -33,7 +34,7 @@ impl Graph {
         self.visited.get(&id).map(|r| r.index)
     }
 
-    pub fn new(scope: &HashMap<String, String>) -> Self {
+    pub fn new(scope: &Scope) -> Self {
         Self {
             text: HEADER.into(),
             visited: HashMap::new(),
@@ -147,7 +148,7 @@ impl Graph {
                 // Referencing a public declaration does not give its caller
                 // direct access to names imported privately by its module.
                 let name = k.spelling(t).unwrap();
-                hidden = !crate::lf_parse::visible(&self.scope, name);
+                hidden = !graph_visible(&self.scope, name)?;
                 depth = 1;
                 if let Some(info) = k.constructors.get(&t) {
                     write!(line, " constructor {} {}", info.position, info.count).unwrap();
@@ -193,6 +194,7 @@ impl Graph {
 }
 
 pub(crate) struct Reader<'a> {
+    scope: Scope,
     lines: std::str::Lines<'a>,
     nodes: Vec<(Id, usize)>,
 }
@@ -202,8 +204,9 @@ fn index(s: &str) -> Result<usize, String> {
 }
 
 impl<'a> Reader<'a> {
-    pub fn new(body: &'a str) -> Self {
+    pub fn new(body: &'a str, scope: &Scope) -> Self {
         Self {
+            scope: scope.clone(),
             lines: body.lines(),
             nodes: Vec::new(),
         }
@@ -267,6 +270,9 @@ impl<'a> Reader<'a> {
                     continue;
                 }
                 ["const" | "def", name, ..] => {
+                    // The canonical graph checks where a private node
+                    // occurs. Reject alias spellings before kernel lookup.
+                    graph_visible(&self.scope, name)?;
                     self.nodes.push((k.lookup(name)?, 1));
                     continue;
                 }

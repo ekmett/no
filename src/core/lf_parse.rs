@@ -183,8 +183,25 @@ enum Search {
 // names through the same snapshot, including only direct imports.
 pub type Scope = Arc<HashMap<String, String>>;
 
-pub(crate) fn visible(scope: &HashMap<String, String>, name: &str) -> bool {
-    !name.contains("::") || scope.contains_key(name)
+fn resolve<'a>(scope: &'a Scope, name: &'a str) -> Option<&'a str> {
+    match scope.get(name) {
+        Some(full) => Some(full),
+        None if name.contains("::") => None,
+        None => Some(name),
+    }
+}
+
+pub(crate) fn visible(scope: &Scope, name: &str) -> bool {
+    resolve(scope, name) == Some(name)
+}
+
+// Graph constants are declaration identities. A private dependency can
+// occur under a public declaration, but a short alias is never an identity.
+pub(crate) fn graph_visible(scope: &Scope, name: &str) -> Result<bool, String> {
+    match resolve(scope, name) {
+        Some(full) if full != name => Err(format!("expected qualified LF graph name {full}")),
+        resolved => Ok(resolved.is_some()),
+    }
 }
 
 pub struct Parser {
@@ -409,13 +426,11 @@ impl Parser {
     /// Resolve an LF name in this source's scope before kernel lookup.
     /// The kernel can also contain declarations from private dependencies.
     pub fn resolved(&self, name: String) -> Result<String, String> {
-        if let Some(full) = self.scope.get(&name) {
-            return Ok(full.clone());
+        match resolve(&self.scope, &name) {
+            Some(full) if full != name => Ok(full.to_owned()),
+            Some(_) => Ok(name),
+            None => Err(format!("unknown LF name {}", name)),
         }
-        if !visible(&self.scope, &name) {
-            return Err(format!("unknown LF name {}", name));
-        }
-        Ok(name)
     }
     fn reference(&mut self) -> Result<String, String> {
         if self.peek().contains("::") {
@@ -1038,6 +1053,15 @@ impl Parser {
         self
     }
 
+    // A %use file declares names in the entry scope. Give its ordinary
+    // declaration checks the same opened names and reserved rule labels.
+    pub(crate) fn library(&self, text: &str) -> Result<Self, String> {
+        let mut p = Self::new(text)?;
+        p.scope = self.scope.clone();
+        p.rules = self.rules.clone();
+        Ok(p)
+    }
+
     pub fn prelude(text: &str, k: &mut Kernel) -> Result<Program, String> {
         let mut p = Self::new(text)?;
         p.prelude = true;
@@ -1296,12 +1320,12 @@ impl Parser {
         if self.eat("%use") {
             if self.eat("lists") {
                 self.expect(".")?;
-                k.lists()?;
+                k.lists(self)?;
                 return Ok("%use lists".to_string());
             }
             self.expect("foundation")?;
             self.expect(".")?;
-            k.foundation()?;
+            k.foundation(self)?;
             return Ok("%use foundation".to_string());
         }
         if self.eat("%apply") {
@@ -1797,7 +1821,7 @@ fn check_certificate(
     let body = certificate.strip_prefix(evidence::HEADER);
     let mut proof = Certificate {
         input: if let Some(body) = body {
-            Input::Explicit(evidence::Reader::new(body))
+            Input::Explicit(evidence::Reader::new(body, &input.scope))
         } else {
             let mut p = Parser::new(certificate)?;
             p.scope = input.scope.clone();

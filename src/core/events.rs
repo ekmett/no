@@ -471,7 +471,7 @@ pub fn run(
     let body = dag
         .strip_prefix(evidence::HEADER)
         .ok_or("expected LF evidence graph")?;
-    let (_, term) = evidence::Reader::new(body).judgment(&mut k)?;
+    let (_, term) = evidence::Reader::new(body, &parser.scope).judgment(&mut k)?;
     let mut graph = evidence::Graph::new(&parser.scope);
     let t = graph.root(&mut k, goal)?;
     let e = graph.root(&mut k, term)?;

@@ -307,6 +307,31 @@ with tempfile.TemporaryDirectory() as tmp:
         verify(source, forget)
         verify(source, indexed, reject=True)
 
+    # Opening a new definition must not change the meaning of a bare
+    # graph name while leaving the graph acceptable. Qualified imports
+    # and private dependencies with that spelling are harmless.
+    base.write_text("refl : nat. nil : nat. list_ind : nat.")
+    public = "%import Base. result : nat = Base::refl."
+    lib.write_text(public)
+    header = "%import Lib. %open Lib. %use lists. %use foundation. "
+    claim = "p : nat -> type. a : eq nat 0 0 -> p Lib::result. %query p Lib::result."
+    term = "%check (a (refl nat 0)) : p Lib::result."
+    source.write_text(header + claim)
+    graph = compile_proof(source, term)
+    assert "Base::refl" in graph
+    verify(source, replace(graph, "def Lib::result ", "def result "), reject=True)
+    for name in ("refl", "nil", "list_ind"):
+        lib.write_text(public + f" {name} : nat.")
+        run(no, source, reject=True)
+        verify(source, term, reject=True)
+        verify(source, graph, reject=True)
+        source.write_text(header.replace("%open Lib. ", "") + claim)
+        verify(source, term)
+        verify(source, graph)
+        source.write_text(header + claim)
+    lib.write_text(public)
+    verify(source, graph)
+
     # A constructor's place in the eliminator matters even when its
     # name and type are unchanged. An opaque assumption cannot replace it.
     source.write_text("%data bit : type where off : bit. on : bit. %end. %synth y : bit.")

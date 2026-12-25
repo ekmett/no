@@ -417,9 +417,9 @@ impl Kernel {
         m.fuel = self.fuel;
         self.rewind(m);
     }
-    pub(crate) fn lists(&mut self) -> Result<(), String> {
+    pub(crate) fn lists(&mut self, caller: &Parser) -> Result<(), String> {
         if self.list_ops.is_none() {
-            let mut p = Parser::new(include_str!("lists.no"))?;
+            let mut p = caller.library(include_str!("lists.no"))?;
             p.run(self, false)?;
             self.list_ops = Some((self.lookup("nil")?, self.lookup("cons")?));
         }
@@ -428,11 +428,11 @@ impl Kernel {
     pub fn list_ops(&self) -> Option<(Id, Id)> {
         self.list_ops
     }
-    pub(crate) fn foundation(&mut self) -> Result<(), String> {
+    pub(crate) fn foundation(&mut self, caller: &Parser) -> Result<(), String> {
         if self.quotient.is_some() {
             return Ok(());
         }
-        let mut p = Parser::new(include_str!("foundation.no"))?;
+        let mut p = caller.library(include_str!("foundation.no"))?;
         p.run(self, false)?;
         self.quotient = Some((self.lookup("lift")?, self.lookup("classOf")?));
         Ok(())

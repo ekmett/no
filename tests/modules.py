@@ -49,6 +49,19 @@ with tempfile.TemporaryDirectory() as path:
     put("Base","alpha : type. x : alpha.")
     assert "Base::alpha" in run(goal,"--term-air")
     assert "push 1" in run(goal,"--term-witness",cert)
+    # %use installs normal declarations, including generated eliminators.
+    # A local declaration or rule label can clash in either order.
+    for kit, names in (("foundation", ("eq", "refl", "lift")),
+                       ("lists", ("list", "nil", "cons", "list_case", "list_caseDep", "list_ind"))):
+        use = f"%use {kit}. "
+        run(use + use)
+        for name in names:
+            put("Kit", f"{name} : nat.")
+            run("%import Kit. " + use + f"%check Kit::{name} : nat.")
+            run("%import Kit. %open Kit. " + use, reject="duplicate LF name")
+            for decl in (f"{name} : nat. ", f"%rule {name} : r. "):
+                run(decl + use, reject="duplicate LF name")
+                run(use + decl, reject="duplicate LF name")
     put("Facts","p : nat -> type. fact : p 10.")
     run("%import Facts. %rule bad : Facts::p 11.",reject="cannot conclude LF name Facts::p")
     run("%import Facts. %open Facts. %rule bad : p 11.",reject="cannot conclude LF name Facts::p")
