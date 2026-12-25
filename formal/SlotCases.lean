@@ -1,4 +1,5 @@
 import ForwardSweep
+import SparseSweep
 import PlanText
 
 /- Cross-check the field allocator's actual first reads and colors. The
@@ -86,6 +87,29 @@ private def exactCase (mode : String) (p : Record.Plan) (c : Colors)
   return mode == "exact" && TextRecord.decodeValues emitted == some xs &&
     forward p c data xs projections
 
+-- Compare every write and retained correction in order, in the field
+-- selected by the Rust run. Read each prior/current boundary independently.
+private def compact (p : Record.Plan) (input : String) : Option (List Nat) := do
+  let "$boundary" :: tokens := input.splitOn " " | failure
+  let data ← tokens.mapM String.toNat?
+  let full ← Boundary.reconstruct p data
+  guard (Record.check p full)
+  return Boundary.tapeInputs p data (← Record.prepare p full)
+
+private def sparseCase (p : Record.Plan) (c : Colors) (old new writes notes : String) : Bool :=
+  Id.run do
+    if !SlotSweep.check p c then return false
+    let some prev := compact p old | return false
+    let some now := compact p new | return false
+    let some (q :: scratch) := (writes.splitOn " ").mapM String.toNat? | return false
+    let .succ pred := q | return false
+    let "notes" :: words := notes.splitOn " " | return false
+    let some stored := words.mapM String.toNat? | return false
+    let some t := SparseSweep.replay p c (Fin.ofNat (pred+1)) prev now .x | return false
+    let log := t.writes.flatMap fun (i,k,z) => [i,k,z.val]
+    let lines := t.notes.flatMap fun (i,m) => [i,m.x.val,m.y.val,m.bias.val]
+    return scratch == log && stored == lines
+
 def main : IO Unit := do
   let cases := (← (← IO.getStdin).readToEnd).trim.splitOn "\n\n"
   for (item,n) in cases.zipIdx do
@@ -95,7 +119,7 @@ def main : IO Unit := do
     let some peak := bound.toNat? | throw (IO.userError "bad peak")
     let c := Colors.mk peak slots.toArray
     let field := verdict == "accept" || verdict == "reject"
-    let body := if field then rest else rest.drop 1
+    let body := if field then rest else rest.drop (if verdict == "sparse" then 3 else 1)
     let some p := TextRecord.decodePlan (String.intercalate "\n" body) |
       throw (IO.userError s!"bad plan in case {n}")
     if field then
@@ -105,6 +129,10 @@ def main : IO Unit := do
         throw (IO.userError s!"unexpected schedule verdict in case {n}")
       if ok && !exercise p c first.toArray then
         throw (IO.userError s!"physical sweep mismatch in case {n}")
+    else if verdict == "sparse" then
+      let now :: writes :: notes :: _ := rest | throw (IO.userError "missing change log")
+      unless sparseCase p c inputs now writes notes do
+        throw (IO.userError s!"sparse replay mismatch in case {n}")
     else
       let words :: _ := rest | throw (IO.userError "missing output words")
       unless exactCase verdict p c inputs words do

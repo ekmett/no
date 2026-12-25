@@ -124,6 +124,18 @@ theorem forward {c : Colors} {x before after} (ok : reserve c x after = some bef
         exact here (h ▸ hj)
       rw [miss _ _ apart,owner]
 
+theorem owner_size {c accesses o}
+    (safe : validate c accesses = some o) : o.size = c.peak := by
+  induction accesses generalizing o with
+  | nil =>
+    simp [validate] at safe
+    subst o
+    simp
+  | cons x xs ih =>
+    rw [validate,List.foldrM_cons] at safe
+    obtain ⟨_,tail,act⟩ := Option.bind_eq_some_iff.mp safe
+    exact (SlotSweep.forward act).1.trans (ih tail)
+
 structure State (F : Type) where
   bias : F
   data : Array F
@@ -227,7 +239,7 @@ private theorem Agree.product {xs} {a b : Form F} (h : Agree xs a b)
   intro i hi
   cases op : d.op <;> simp [DeltaTape.back,op,bump,h.read i hi,h.read d.z hz]
 
-private theorem operands {d : Def} {g : Gate} (h : d.gate = g) :
+theorem operands {d : Def} {g : Gate} (h : d.gate = g) :
     d.x ∈ g.reads ∧ d.y ∈ g.reads ∧ d.z ∈ g.reads := by
   rw [← h]
   cases op : d.op <;> simp [Def.gate,op,Gate.reads]
@@ -405,7 +417,7 @@ private theorem localEvents (p : Pass F) (width : Nat) {slots gs j seen live}
       obtain ⟨⟨t,k⟩,tail,rfl,rfl,link⟩ := List.map_eq_cons_iff.mp order
       exact List.forall_mem_cons.mpr ⟨localEvent h p width k,ih link⟩
 
-private theorem uniform (slots gs seen live j) :
+theorem uniform (slots gs seen live j) :
     (timeline slots j gs seen live).map access = (timeline slots .x gs seen live).map access := by
   induction gs generalizing seen live with
   | nil => rfl

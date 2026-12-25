@@ -506,9 +506,18 @@ returns the direct weighted current column in either layout. The same
 timeline consumes weights at every ring row in expanded mode and only
 at retained rows in residual mode. [SlotSweep.lean](formal/SlotSweep.lean)
 proves the result for checked physical slot assignments and connects the
-residual result to the two-pass theorem above. The model uses the two
-projected values at each wire. The Rust scratch buffer for old affine
-values and the packing of sparse product records remain outside the proof.
+residual result to the two-pass theorem above.
+
+[ChangeCount.lean](formal/ChangeCount.lean) proves that the compact
+suffix in declaration order counts exactly the integer changes seen in
+gate order. [SparseSweep.checked](formal/SparseSweep.lean) starts from
+two accepted compact replays. It derives every old scratch write, the
+earliest stopping point and the ordered list of product corrections.
+One log suffices for all five columns in both layouts. The reverse
+cursor exhausts that log, returns every slot to zero and gives the direct
+weighted column. The proof models the current values by affine replay
+and assumes the field encoding. Rust's current-value cache, limb
+representation and allocation policy remain outside this theorem.
 
 ```sh
 cargo test --release --locked --manifest-path proof/Cargo.toml --test nonlinear
@@ -1151,10 +1160,14 @@ It also tries corrupt schedules, including an overlap between wires
 that never share a row. The theorem certifies each checked assignment.
 The same test checks [integer scratch](#preparing-a-verifier-for-repeated-checks)
 independently. It compares the words observed during validation with the
-later declaration-order traversal and with Lean replay.
+later declaration-order traversal and with Lean replay. For two compact
+records it also sends the gate, slot and value of each old affine write
+and the index, slopes and offset of each retained product. Lean compares
+both sequences in the selected modulus, including a case where different
+integer squares project to the same value.
 
 ```sh
-(cd formal && lake build ForwardSweep)
+(cd formal && lake build ForwardSweep SparseSweep)
 cargo test --locked --release --manifest-path proof/Cargo.toml --lib \
   tape::slot_tests::check_physical_sweeps -- --exact --ignored --nocapture
 ```

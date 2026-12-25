@@ -5,7 +5,7 @@ import DeltaSweep
    correction. The row, selectors and the order of weights never change. -/
 namespace No.FusedSweep
 open AffineTape Wiring ResidualSweep Record
-variable {F : Type} [Lean.Grind.Field F]
+variable {F : Type}
 
 structure Line (F : Type) where
   x : F
@@ -14,10 +14,16 @@ structure Line (F : Type) where
 
 -- The old endpoint fixes the intercept. A zero difference allows its
 -- own slope to be omitted, even when it is a shared computed operand.
-def line [DecidableEq F] (x₀ y₀ z₀ x₁ y₁ : F) : Line F :=
+def line [Mul F] [Sub F] [OfNat F 0] [DecidableEq F] (x₀ y₀ z₀ x₁ y₁ : F) : Line F :=
   let kx := if x₀ = x₁ then 0 else y₀
   let ky := if y₀ = y₁ then 0 else x₁
   ⟨kx,ky,z₀ - kx*x₀ - ky*y₀⟩
+
+def record [Mul F] [Sub F] [OfNat F 0] [DecidableEq F] (u v : Nat → F) (d : Def) : Option (Line F) :=
+  if d.op = .add ∨ u d.z = v d.z then none
+  else some (line (u d.x) (u d.y) (u d.z) (v d.x) (v d.y))
+
+variable [Lean.Grind.Field F]
 
 theorem product [DecidableEq F] {x₀ y₀ z₀ x₁ y₁ z₁ : F}
     (old : z₀ = x₀*y₀) (current : z₁ = x₁*y₁) :
@@ -26,10 +32,6 @@ theorem product [DecidableEq F] {x₀ y₀ z₀ x₁ y₁ z₁ : F}
   have diff := DeltaTape.product x₀ x₁ y₀ y₁
   simp only [line]
   split <;> split <;> grind
-
-def record [DecidableEq F] (u v : Nat → F) (d : Def) : Option (Line F) :=
-  if d.op = .add ∨ u d.z = v d.z then none
-  else some (line (u d.x) (u d.y) (u d.z) (v d.x) (v d.y))
 
 -- Read the weight after seeding the row. Both operand contributions
 -- accumulate on top of every existing user, including a square x = y.

@@ -1,6 +1,6 @@
 //! Test-only bridge to the independent physical storage model. No schedule
 //! is added to the proof format. Lean recomputes when a slot can be freed.
-use super::{Gate, Layout, Plan, Tape};
+use super::{Changes, Field, Gate, Layout, Plan, Tape, ZERO};
 use std::{
     fmt::Write as _,
     io::Write as _,
@@ -181,8 +181,97 @@ fn exact_cases(out: &mut String) {
     exact_case(out, &max, "$boundary 7", false, &[]);
 }
 
+// Check the scratch writes and product notes of the real forward pass.
+// Both layouts must report the same sequence at original gate addresses.
+fn sparse_case(
+    out: &mut String,
+    src: &str,
+    current: &str,
+    previous: impl FnOnce(&Field) -> String,
+) {
+    let p = Plan::parse(src).unwrap();
+    let f = Field::select(&p.record(current).unwrap().root(&[73; 32])).unwrap();
+    let previous = previous(&f);
+    let checked = |s: &str| {
+        Tape::compile(&p)
+            .unwrap()
+            .decode_boundary(s)
+            .unwrap()
+            .into_tape(None)
+    };
+    let (tape, new) = checked(current);
+    let (_, old) = checked(&previous);
+    let observe = |layout| {
+        let mut c = Changes::new(old.clone());
+        c.writes = Some(Vec::new());
+        assert!(c
+            .rows(&tape, layout, &f, &new)
+            .unwrap()
+            .eq(tape.rows(layout, &f, &new).unwrap()));
+        c
+    };
+    let a = observe(Layout::Residual);
+    let b = observe(Layout::Expanded);
+    assert_eq!(a.writes, b.writes);
+    assert_eq!(a.notes(), b.notes());
+    write!(out, "sparse {}", tape.live_slots()).unwrap();
+    for w in &tape.wires {
+        write!(out, " {}", w.slot).unwrap();
+    }
+    write!(out, "\n{previous}\n{current}\n{}", f.decimal_modulus()).unwrap();
+    for &(gate, slot, value) in a.writes.as_ref().unwrap() {
+        write!(out, " {gate} {slot} {}", f.decimal(value)).unwrap();
+    }
+    out.push_str("\nnotes");
+    for product in a.notes() {
+        let [x, y] = product.scales;
+        write!(
+            out,
+            " {} {} {} {}",
+            product.index,
+            f.decimal(x),
+            f.decimal(y),
+            f.decimal(product.offset)
+        )
+        .unwrap();
+    }
+    writeln!(out, "\n{src}").unwrap();
+}
+
+fn sparse_cases(out: &mut String) {
+    // Products are evaluated at destinations 7, 3, 0, opposite compact
+    // storage order. The leading comparison has no trace row. With
+    // x=6 and y=17 the last product (3x+y)x stays at 210 despite a
+    // changed square, so scratch writes should end at that square.
+    let reversed = "NO-NAT-1 32\nv\nv\nv\nv\nv\nv\nv\nv\nv\nk 2\n\
+        le 6 5\nadd 6 5 8\nmul 8 5 7\nmul 7 7 3\nmul 9 6 2\nadd 2 8 4\n\
+        mul 4 6 0\nadd 0 3 1\neq 1 1\nmul 4 6 0\n";
+    for old in ["9 7", "3 2", "8 8", "12 0", "17 6"] {
+        sparse_case(out, reversed, "$boundary 9 7", |_| {
+            format!("$boundary {old}")
+        });
+    }
+
+    // (q-1)^2 and 1 differ exactly but agree in the field. The second
+    // product tests the slope of an unchanged computed operand.
+    let square = "NO-NAT-1 512\nv\nv\nv\nv\nv\nk 2\n\
+        mul 1 1 4\nmul 4 5 3\nmul 3 2 0\n";
+    for y in [2, 3] {
+        sparse_case(out, square, "$boundary 1 3", |f| {
+            let x = f.decimal(f.sub(ZERO, f.project(&[1])));
+            format!("$boundary {x} {y}")
+        });
+    }
+
+    // The third affine output reuses the first one's slot. The
+    // final square must read the newer value twice.
+    let reuse = "NO-NAT-1 16\nk 1\nv\nv\nv\nv\nv\n\
+        add 1 0 2\nadd 2 0 3\nadd 3 0 4\nmul 4 4 5\n";
+    sparse_case(out, reuse, "$boundary 7", |_| "$boundary 3".into());
+}
+
 #[test]
-#[ignore = "requires lake build ForwardSweep in formal"]
+#[ignore = "requires lake build ForwardSweep SparseSweep in formal"]
 fn check_physical_sweeps() {
     let mut input = String::new();
     // The comparison alone occupies no field slot. In the next graph,
@@ -225,6 +314,7 @@ fn check_physical_sweeps() {
     }
 
     exact_cases(&mut input);
+    sparse_cases(&mut input);
     let mut checker = Command::new("lake")
         .current_dir("../formal")
         .args([

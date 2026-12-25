@@ -1064,6 +1064,17 @@ proves that a checked integer replay and this buffer suffice to open each
 column of the original residual trace under a checked field coloring.
 The product rows keep their original order and multiplicity.
 
+In a two-record opening the prover stops reconstructing previous
+affine values after the last product with a changed integer result.
+[ChangeCount.lean](ChangeCount.lean) relates that count to the compact
+suffix under the permutation from declaration to gate order.
+[SparseSweep.lean](SparseSweep.lean) checks the stopping point and
+scratch writes using the same slot certificate as the reverse sweep.
+A changed integer consumes the counter even when its field projection
+agrees. Only a changed projection emits a note. The reverse cursor
+matches notes by original gate index, including gaps left by comparisons.
+The current values come from ordinary affine replay.
+
 For a single compact verification, [ExactSweep.monitor_eq](ExactSweep.lean)
 allows a gate observer to read operands and the newly written result
 before scratch reuse. The gate fold agrees with reading the entire final
@@ -1255,6 +1266,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ExactSweep.visit_prefix and visit_all](ExactSweep.lean) | After successful replay, skipping checks preserves slot ownership and returns the same words through any requested declaration. | [Checked boundary visits](../proof/src/tape/boundary.rs) |
 | [No.ExactSweep.replay_iff, position and prepared](ExactSweep.lean) | Checked scratch reuse preserves exact integer acceptance and declaration order. Filtering the emitted vector and reserving zero and one gives the same ordered field rows. | [Compact integer replay](../proof/src/tape/boundary.rs) and [prepared projection](../proof/src/opening/prepared.rs) |
 | [No.SlotSweep.refinement, fused_value and fused_eq](SlotSweep.lean) | A checked coloring yields cleared physical adjoints and the correct weighted column. The fused pass covers both layouts and agrees with the two-pass residual opening. | [Allocator comparison](../proof/src/tape/slot_tests.rs) and [Lean driver](SlotCases.lean) |
+| [No.Boundary.product_permutation and changed_count](ChangeCount.lean) | Compact product outputs and fresh product events agree up to permutation and count the same integer changes. | [Product suffix](../proof/src/tape/changes.rs) |
+| [No.SparseSweep.prefix_replay, cursor and checked](SparseSweep.lean) | Checked compact inputs yield the exact old affine prefix and a single log whose reverse consumption clears all adjoints and gives the weighted current column in either layout. | [Scratch and product comparison](../proof/src/tape/slot_tests.rs) |
 | [No.ResidualSweep.streamed_opening](ResidualSweep.lean) | The reverse sweep propagates through omitted definitions without consuming row weights and evaluates the residual column interpolant. | [Live weights](../proof/src/tape.rs) |
 | [No.AffineView.Domain.transport, observe and reconstruct](AffineView.lean) | Signed translations and reflections preserve the original assignments under domain transport and reconstruction. Relocated observations use the inverse view. | [Affine search](../src/affine.rs) |
 | [No.Opening.agreement, opening and bad_points](Opening.lean) | Barycentric evaluation agrees with the degree-bounded interpolant. An exact divided-difference test fixes its claimed value. A wrong fixed column passes at fewer than n distinct outside points. | [Full-record opening](../proof/src/field/deep.rs) |

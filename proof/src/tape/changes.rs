@@ -2,6 +2,7 @@
 //! changed product. All values are projected in the current field.
 use super::{Element, Field, Gate, Layout, Tape, NONE, ZERO};
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) struct Product {
     pub index: usize,
     pub scales: [Element; 2],
@@ -12,6 +13,8 @@ pub(crate) struct Changes {
     previous: Vec<u64>,
     products: Vec<Product>,
     forward: usize,
+    #[cfg(test)]
+    pub(super) writes: Option<Vec<(usize, usize, Element)>>,
 }
 
 impl Changes {
@@ -20,6 +23,8 @@ impl Changes {
             previous,
             products: Vec::new(),
             forward: 0,
+            #[cfg(test)]
+            writes: None,
         }
     }
 
@@ -81,6 +86,10 @@ impl Changes {
                     self.forward = live.capacity();
                 }
                 live[slot(z)] = value;
+                #[cfg(test)]
+                if let Some(writes) = &mut self.writes {
+                    writes.push((step.index, slot(z), live[slot(z)]));
+                }
             } else if tape.input(z, &previous) != tape.input(z, current) {
                 remaining -= 1;
                 let before = f.project(tape.input(z, &previous));
@@ -99,6 +108,11 @@ impl Changes {
                 }
             }
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn notes(&self) -> &[Product] {
+        &self.products
     }
 
     pub fn count(&self) -> usize {

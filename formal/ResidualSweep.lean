@@ -193,6 +193,23 @@ private theorem ready {slots width ds gs seen live prior} (j : Extraction.Slot)
         · intro i hi
           exact (List.mem_append.mp hi).elim (use i) (fun h => .inl (priorOk i h))
 
+-- The forward slot proof needs that an omitted destination can never
+-- retire as a compact input, including when earlier rows only compare it.
+theorem valid_action {p : Record.Plan} {j t}
+    (scope : ∀ g ∈ p.gates, ∀ i ∈ g.reads, i < p.slots.length)
+    (mem : t ∈ timeline p.slots.toArray j p.gates ∅ []) :
+    t.action.Valid (definitions .affine p) := by
+  have valid {prior es} (ready : Ready p.slots.length (definitions .affine p) prior es)
+      (h : t ∈ es) : t.action.Valid (definitions .affine p) := by
+    induction ready with
+    | nil => contradiction
+    | cons ok _ _ _ _ ih =>
+      rcases List.mem_cons.mp h with rfl|later
+      · exact ok
+      · exact ih later
+  exact valid (ready (prior := fun _ => False) j scope (fun _ h => h)
+    (fun _ h => .inr h) (by simp)) mem
+
 -- This list is a specification of the paired reverse iterators. It
 -- explicitly fails if either stream has unconsumed weights or rows.
 def attach : List Event → List F → Option (List (Event × F))

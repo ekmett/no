@@ -158,18 +158,6 @@ private theorem Valid.transport {c w p q} {a : Cache F} (valid : Valid c w p a)
     (inc : ∀ i ∈ a.misses, q i → p i) : Valid c w q a :=
   ⟨valid.size,valid.distinct,valid.issued,fun i hi h => valid.live i hi (inc i hi h)⟩
 
-private theorem owner_size {c accesses o}
-    (safe : validate c accesses = some o) : o.size = c.peak := by
-  induction accesses generalizing o with
-  | nil =>
-    simp [validate] at safe
-    subst o
-    simp
-  | cons x xs ih =>
-    rw [validate,List.foldrM_cons] at safe
-    obtain ⟨_,tail,act⟩ := Option.bind_eq_some_iff.mp safe
-    exact (SlotSweep.forward act).1.trans (ih tail)
-
 private def Past (a : Cache F) (live : List Nat) (seen : Std.HashSet Nat) :=
   ∀ i ∈ a.misses, i ∈ live ∧ i ∈ seen
 

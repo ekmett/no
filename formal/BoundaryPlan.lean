@@ -124,9 +124,16 @@ theorem selected_literal {slots g seen d} (pick : select .affine slots seen g = 
   have h := (shape pick.1).2 rfl mul
   simpa [fixed, Option.isSome_iff_exists, Option.join_eq_some_iff] using h
 
+theorem product_op {slots seen g d} (cut : select .opening slots seen g = some d)
+    (kept : select .affine slots seen g = none) : d.op = .mul := by
+  cases g <;> simp [select,candidate,guard,Option.bind_eq_some_iff] at cut
+  · simp [select,candidate,guard] at kept
+    grind
+  · exact congrArg Def.op cut.2.symm
+
 -- A multiplication with a literal on the left is oriented differently
 -- in the affine sweep. Its original gate and output address still agree.
-private theorem also_defined {slots seen g d} (pick : select .affine slots seen g = some d) :
+theorem also_defined {slots seen g d} (pick : select .affine slots seen g = some d) :
     ∃ e, select .opening slots seen g = some e ∧ e.gate = d.gate := by
   obtain ⟨rfl,_⟩ := selected pick
   simp [select,guard,Option.bind_eq_some_iff] at pick
@@ -287,7 +294,7 @@ abbrev pack := inputs .opening
 -- The affine tape indexes supplied words first, followed by newly
 -- reconstructed cuts in declaration order. Each cut is hidden by the
 -- integer mask but still an input according to the affine mask.
-private def cuts : Slots → Slots → List Nat → List Nat
+def cuts : Slots → Slots → List Nat → List Nat
   | some _ :: tx, none :: ad, v :: xs => v :: cuts tx ad xs
   | _ :: tx, _ :: ad, _ :: xs => cuts tx ad xs
   | _, _, _ => []
@@ -319,6 +326,11 @@ private theorem load_collect {tx ad : Slots} {xs : List Nat}
       | cons b ad =>
         obtain ⟨count,eq⟩ := ih (xs := xs) (ad := ad) (by simpa using x) (by simpa using y)
         cases a <;> cases b <;> simp [collect,cuts,load,fill,count,eq]
+
+theorem pack_length {p : Plan} {xs : List Nat} (size : xs.length = p.slots.length) :
+    (pack p xs).length = (mask p.slots (definitions .opening p)).count none :=
+  (load_collect (tx := mask p.slots (definitions .opening p))
+    (ad := p.slots) (xs := xs) (by simp [mask,size]) size).1
 
 def tapeInputs (p : Plan) (data xs : List Nat) :=
   data ++ cuts (mask p.slots (definitions .opening p)) (mask p.slots (definitions .affine p)) xs

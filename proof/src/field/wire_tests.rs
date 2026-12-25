@@ -17,6 +17,16 @@ fn decimal(words: [u64; 4]) -> String {
     )
 }
 
+impl Field {
+    pub(crate) fn decimal_modulus(&self) -> String {
+        decimal(self.q)
+    }
+
+    pub(crate) fn decimal(&self, x: Element) -> String {
+        decimal(self.canonical(x))
+    }
+}
+
 // Evaluate on zero and on each basis vector of the private tape inputs.
 // This uses only the public plan, field, domain and challenge.
 fn requests(
@@ -118,8 +128,8 @@ fn case(output: &mut String, source: &str, full: &str, nonce: [u8; 32]) -> Resul
     if active > 0 {
         assert!(reply.iter().all(|&v| v != ZERO));
     }
-    let scalar = |x| decimal(f.canonical(x));
-    write!(output, "{} {n} {}", decimal(f.q), scalar(u)).unwrap();
+    let scalar = |x| f.decimal(x);
+    write!(output, "{} {n} {}", f.decimal_modulus(), scalar(u)).unwrap();
     for x in f.points(n, f.one) {
         write!(output, " {}", scalar(x)).unwrap();
     }
