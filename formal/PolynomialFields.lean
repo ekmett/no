@@ -272,11 +272,17 @@ private def close (q : Query) (start : Table) :=
   let ports := q.atoms.toList.map (waiting q start)
   propagate q (register ports) q.atoms.size start (initial ports)
 
+private def seed (i : Nat) : Table := (∅ : Table).insert i ⟨1,0,0⟩
+
+-- Lower just one expression against its original pivot and pinned
+-- parameters. Other free origins still have no value.
+def lowerAt (q : Query) (i : Nat) (e : Expr) : Option Poly :=
+  lowerWith (lookup q (seed i)) e
+
 -- A stalled producer cycle may be opened at any original
 -- origin. Its remaining incoming equations are still obligations.
 def buildAt (q : Query) (i : Nat) : Option Row := do
-  let start : Table := (∅ : Table).insert i ⟨1,0,0⟩
-  let fields ← q.args.toList.mapM (field (close q start))
+  let fields ← q.args.toList.mapM (field (close q (seed i)))
   return fields.toArray
 
 def build (q : Query) : Option Row := do
@@ -288,28 +294,47 @@ variable {q : Query} {vs : Array Int} {x : Int} {h : Table}
 private def Valid (vs : Array Int) (x : Int) (h : Table) :=
   ∀ (i : Nat) p, h[i]? = some p → eval p x = vs[i]?.getD 0
 
-private theorem binding (stmt : Statement q vs) {i : Nat} {a : Arg}
+private theorem seed_ok (vs : Array Int) (i : Nat) : Valid vs (vs[i]?.getD 0) (seed i) := by
+  intro j p found
+  simp [seed,Std.HashMap.getElem?_insert] at found
+  obtain ⟨rfl,rfl⟩ := found
+  simp [eval,QuadraticBounds.term]
+
+private theorem binding (size : q.args.size = vs.size) (args : Bindings q.args vs) {i : Nat} {a : Arg}
     (read : q.args[i]? = some a) :
     vs[a.origin]?.getD 0 = vs[i]?.getD 0 ∧
       ∀ z, a.value = some z → z = vs[i]?.getD 0 := by
   obtain ⟨bound,rfl⟩ := Array.getElem?_eq_some_iff.mp read
-  have ok : i < vs.size := stmt.1 ▸ bound
+  have ok : i < vs.size := size ▸ bound
   have member : (q.args[i],vs[i]) ∈ q.args.zip vs :=
     Array.mem_of_getElem (i:=i) (h:=by simp;omega) Array.getElem_zip
-  obtain ⟨_,origin,pin⟩ := stmt.2.1 _ member
+  obtain ⟨_,origin,pin⟩ := args _ member
   dsimp only at origin pin
   rw [origin,Array.getElem?_eq_getElem ok]
   exact ⟨rfl,fun _ fixed => Option.some.inj (fixed.symm.trans
     (pin.resolve_left (by rw [fixed]; simp)))⟩
 
-private theorem read_ok (stmt : Statement q vs) (known : Valid vs x h)
+private theorem read_bound (size : q.args.size = vs.size) (args : Bindings q.args vs)
+    (known : Valid vs x h)
     (i p) (hit : lookup q h i = some p) : eval p x = vs[i]?.getD 0 := by
   obtain ⟨a,mem,found⟩ := Option.bind_eq_some_iff.mp hit
-  obtain ⟨same,pin⟩ := binding stmt mem
+  obtain ⟨same,pin⟩ := binding size args mem
   rw [field] at found
   split at found
   · next z value => cases found; exact (eval_constant ..).trans (pin z value)
   · exact (known _ _ found).trans same
+
+private theorem read_ok (stmt : Statement q vs) (known : Valid vs x h)
+    (i p) (hit : lookup q h i = some p) : eval p x = vs[i]?.getD 0 :=
+  read_bound stmt.1 stmt.2.1 known _ _ hit
+
+theorem lowerAt_bound {i e p} (size : q.args.size = vs.size) (args : Bindings q.args vs)
+    (hit : lowerAt q i e = some p) : eval p (vs[i]?.getD 0) = e.eval vs :=
+  lowerWith_ok (read_bound size args (seed_ok vs i)) hit
+
+theorem lowerAt_ok {i e p} (stmt : Statement q vs) (hit : lowerAt q i e = some p) :
+    eval p (vs[i]?.getD 0) = e.eval vs :=
+  lowerAt_bound stmt.1 stmt.2.1 hit
 
 private theorem solve_ok (stmt : Statement q vs) (known : Valid vs x h) {e t i p}
     (target : eval t x = Expr.eval vs e)
@@ -319,7 +344,7 @@ private theorem solve_ok (stmt : Statement q vs) (known : Valid vs x h) {e t i p
   | arg j =>
     simp [solve,Option.bind_eq_some_iff] at hit
     obtain ⟨a,mem,_,rfl,rfl⟩ := hit
-    exact target.trans (binding stmt mem).1.symm
+    exact target.trans (binding stmt.1 stmt.2.1 mem).1.symm
   | bin op a b left right =>
     rw [Expr.eval] at target
     cases op with
@@ -391,14 +416,7 @@ theorem coversAt {i r} (built : buildAt q i = some r) (stmt : Statement q vs) :
     values r (vs[i]?.getD 0) = vs := by
   simp only [buildAt,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,Option.some.injEq] at built
   obtain ⟨fs,complete,rfl⟩ := built
-  let t := vs[i]?.getD 0
-  have base : Valid vs t ((∅ : Table).insert i ⟨1,0,0⟩) := by
-    intro i p found
-    simp [Std.HashMap.getElem?_insert] at found
-    obtain ⟨rfl,rfl⟩ := found
-    simp [eval,QuadraticBounds.term,t]
-  let start := (∅ : Table).insert i ⟨1,0,0⟩
-  have done : Valid vs t (close q start) := preserved stmt _ _ _ base
+  have done : Valid vs (vs[i]?.getD 0) (close q (seed i)) := preserved stmt _ _ _ (seed_ok vs i)
   have reads := read_ok stmt done
   obtain ⟨len,hit⟩ := mapped complete
   apply Array.ext (by simp [values,len,stmt.1])
@@ -413,6 +431,7 @@ theorem covers {r} (built : build q = some r) (stmt : Statement q vs) :
   obtain ⟨_,_,hit⟩ := Option.bind_eq_some_iff.mp built
   exact ⟨_,coversAt hit stmt⟩
 
+#print axioms lowerAt_ok
 #print axioms coversAt
 #print axioms subscriber_count
 #print axioms wake_count

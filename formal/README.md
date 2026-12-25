@@ -2784,9 +2784,14 @@ comparisons between owners.
 
 [LateSupply.lean](LateSupply.lean) checks a proposed set of pivots
 and a directed list of original equalities. All independent axes must
-have finite runs within the supplied limit. A remaining field such
-as `z = x*y` must be determined by available inputs when its step
-runs. After recheck the complete vector of digits determines the full
+have finite runs within the supplied limit. Each remaining field must
+be determined by available inputs at its step. For example, `5−z = x*y`
+supplies `z = 5−x*y`. The destination can be a signed unit view of one
+original coordinate. `lowerAt_bound` handles pins and repeated aliases
+before any source equality is assumed. `destination_iff` proves exact
+inversion in both orientations.
+
+After recheck the complete vector of digits determines the full
 witness. The narrowest axis wins, with the supplied address breaking
 ties. These laws check proposals. They leave discovery of the proposal,
 the heap address mapping and execution of Rust wakeups open.

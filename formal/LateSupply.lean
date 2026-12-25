@@ -14,18 +14,44 @@ structure Step where
 private def sides (t : Atom) (rev : Bool) :=
   if rev then (t.right,t.left) else (t.left,t.right)
 
+-- Normalize only the destination of the supplied equality. Pins are
+-- constants and repeated aliases read their original coordinate.
+def destination (q : Query) (x : Expr) : Option (Nat × AffineView.View) := do
+  let i ← (reads x).findSome? (origin q)
+  let p ← PolynomialFields.lowerAt q i x
+  guard (PolynomialFields.within p ∧ p.y = 0 ∧ (p.x = 1 ∨ p.x = -1))
+  return (i,⟨p.x == -1,p.bias⟩)
+
+theorem destination_iff {q : Query} {v : Array Int} {i f x}
+    (size : q.args.size = v.size) (args : Bindings q.args v)
+    (hit : destination q x = some (i,f)) (y : Int) :
+    x.eval v = y ↔ v[i]?.getD 0 = f.inverse.eval y := by
+  obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp hit
+  obtain ⟨p,built,checked⟩ := Option.bind_eq_some_iff.mp rest
+  obtain ⟨_,ok,done⟩ := Option.bind_eq_some_iff.mp checked
+  have flags : p.y = 0 ∧ (p.x = 1 ∨ p.x = -1) := by
+    simp [guard] at ok
+    omega
+  cases done
+  obtain ⟨square,sign⟩ := flags
+  rw [eq_comm (a:=v[i]?.getD 0),AffineView.View.inv_eq,eq_comm (a:=y),
+    ← PolynomialFields.lowerAt_bound size args built]
+  rcases sign with h|h <;>
+    simp [SpanCheck.eval,QuadraticBounds.term,AffineView.View.eval,square,h] <;> omega
+
 -- The supplied position must be an equality with a real destination.
-private def equation (q : Query) (e : Step) : Option (Nat × Expr) := do
+private def equation (q : Query) (e : Step) : Option (Nat × AffineView.View × Expr) := do
   let t ← q.atoms[e.position]?
   guard (!t.less && t.negated)
-  let (.arg i,rhs) := sides t e.reverse | none
-  return (i,rhs)
+  let (lhs,rhs) := sides t e.reverse
+  let (i,f) ← destination q lhs
+  return (i,f,rhs)
 
 variable {q g : Query} {v w : Array Int} {i : Nat} {axis : Axis}
 
-private theorem equation_ok {e rhs} (scope : q.Scoped) (stmt : Statement q v)
-    (read : equation q e = some (i,rhs)) :
-    rhs.Scoped q.args.size ∧ v[i]?.getD 0 = rhs.eval v := by
+private theorem equation_ok {e f rhs} (scope : q.Scoped) (stmt : Statement q v)
+    (read : equation q e = some (i,f,rhs)) :
+    rhs.Scoped q.args.size ∧ v[i]?.getD 0 = f.inverse.eval (rhs.eval v) := by
   unfold equation at read
   obtain ⟨t,pos,rest⟩ := Option.bind_eq_some_iff.mp read
   obtain ⟨_,h,done⟩ := Option.bind_eq_some_iff.mp rest
@@ -40,11 +66,9 @@ private theorem equation_ok {e rhs} (scope : q.Scoped) (stmt : Statement q v)
     split
     · exact ⟨l,eq.symm⟩
     · exact ⟨r,eq⟩
-  split at done <;> try contradiction
-  next j x chosen =>
-    cases done
-    rw [chosen] at ordered
-    exact ordered
+  obtain ⟨⟨_,_⟩,target,eq⟩ := Option.bind_eq_some_iff.mp done
+  cases eq
+  exact ⟨ordered.1,(destination_iff stmt.1 stmt.2.1 target _).mp ordered.2⟩
 
 private def available (q : Query) (p : Partition) (axes : List Axis) (written : List Nat) (i : Nat) :=
   match origin q i with
@@ -55,8 +79,7 @@ private def available (q : Query) (p : Partition) (axes : List Axis) (written : 
 private def supply (q : Query) (p : Partition) (axes : List Axis) : List Nat → List Step → Option (List Nat)
   | known,[] => some known
   | known,e::rest => do
-    let (i,x) ← equation q e
-    let j ← origin q i
+    let (j,_,x) ← equation q e
     guard ((reads x).all (available q p axes known))
     supply q p axes (j::known) rest
 
@@ -111,18 +134,19 @@ private theorem supplied {plan} (scope : q.Scoped) (left : Statement q v) (right
     exact marked
   | cons e rest ih =>
     simp [supply,guard,Option.bind_eq_some_iff] at hit
-    obtain ⟨i,x,eq,j,live,ready,tail⟩ := hit
+    obtain ⟨i,f,x,eq,ready,tail⟩ := hit
     obtain ⟨scopedX,l⟩ := equation_ok scope left eq
     have r := (equation_ok scope right eq).2
     have shared := eval_reads (a:=v) (b:=w) scopedX
       (fun k present inside => accessible left right complete agree marked inside (ready _ present))
-    obtain ⟨_,lhs,src⟩ := read_original live left
-    obtain ⟨_,rhs,dst⟩ := read_original live right
-    have same := l.trans (shared.trans r.symm)
-    simp only [lhs,rhs,Option.getD_some] at same
-    exact ih (List.forall_mem_cons.mpr
-      ⟨src.trans (by rw [same]; exact dst.symm),marked⟩) tail
-
+    have same := l.trans ((congrArg f.inverse.eval shared).trans r.symm)
+    apply ih _ tail
+    refine List.forall_mem_cons.mpr ⟨?_,marked⟩
+    by_cases live : i < q.args.size
+    · have lv : i < v.size := left.1 ▸ live
+      have lw : i < w.size := right.1 ▸ live
+      simpa [lv,lw] using same
+    · simp [←left.1,←right.1,live]
 
 -- Each independent seed needs finite runs before any branch begins.
 -- The cap applies to each candidate digit, never to a Cartesian box.
@@ -286,6 +310,20 @@ theorem discovered {src all d address} (parsed : Application.parse src all = som
   return (tryPlan []).isNone && (tryPlan [⟨2,false⟩]).isNone &&
     decide (Statement first #[-4,-3,12]) && !(decide (Statement first #[-4,-3,13]))
 
+-- A pinned reflection supplies a repeated destination. Its other
+-- occurrence feeds a translated product at the next step.
+#guard Id.run do
+  let some q := parse ("p : int -> int -> int -> int -> int -> int -> type = x y z alt w c => " ++
+      "lt (mul (add x x) (add x 2)) 30 & lt (mul (add y y) (add y 2)) 30 & " ++
+      "not (ne (mul x y) (sub c alt)) & not (ne (add w 1) (mul z x)). " ++
+      "%query p _ _ Z Z _ 5.") | return false
+  let plan := fun steps => discover q (fun i => decide (i < 2)) [0,1] steps 7
+  let some a := plan [⟨2,true⟩,⟨3,false⟩] | return false
+  let some first := branch q a 0 | return false
+  return (plan [⟨3,false⟩,⟨2,true⟩]).isNone &&
+    decide (Statement first #[-4,-3,-7,-7,27,5]) &&
+    !(decide (Statement first #[-4,-3,-7,-7,28,5]))
+
 -- An impossible linear backedge refutes the branch. A higher-degree
 -- residual can instead leave the query open, even with a real witness.
 #guard Id.run do
@@ -297,6 +335,7 @@ theorem discovered {src all d address} (parsed : Application.parse src all = som
   return RankedRuns.size a.runs == 0 &&
     (discover hard (fun _ => true) [0] [] 10).isNone && decide (Statement hard #[1,1])
 
+#print axioms destination_iff
 #print axioms admitted
 #print axioms selected
 #print axioms discovered
