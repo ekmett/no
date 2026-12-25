@@ -33,39 +33,44 @@ structure Checked where
 
 variable {d : Checked}
 
-inductive Derivation (d : Checked) (argument : P → Term → Prop) : String → Row → P → Term → Prop where
+-- Parameter evidence may use the declared type at the clause level.
+-- The shared argument spine keeps the same witness in either fragment.
+abbrev Parameter := OrderedPlan → Clause → Sub → Nat → Term → Prop
+
+inductive Derivation (g : Group) (argument : Parameter) : String → Row → P → Term → Prop where
   | apply {q : OrderedPlan} {r : Clause} {s : Sub} {a : Spine} :
-      q ∈ d.group.members → r ∈ q.clauses → a.length = r.slots.length →
+      q ∈ g.members → r ∈ q.clauses → a.length = r.slots.length →
       (∀ i h, r.slots[i]? = some (.param h) →
-        ∃ t, argument (s i) t ∧ a[i]? = some (h,t)) →
+        ∃ t, argument q r s i t ∧ a[i]? = some (h,t)) →
       (∀ c ∈ r.calls, ∃ t, a[c.position]? = some (false,t)) →
       (∀ c ∈ r.calls, ∀ t, a[c.position]? = some (false,t) →
-        Derivation d argument c.family (request s c.inputs) (act s c.result) t) →
-      Derivation d argument q.family (request s r.inputs) (act s r.result) (.app r.name a)
+        Derivation g argument c.family (request s c.inputs) (act s c.result) t) →
+      Derivation g argument q.family (request s r.inputs) (act s r.result) (.app r.name a)
 
-abbrev Trace (d : Checked) := Derivation d (fun v t => emit d.names v = some t)
+abbrev Trace (d : Checked) :=
+  Derivation d.group (fun _ _ s i t => emit d.names (s i) = some t)
 
 def quoteTree (d : Checked) (x : Tree d.sig) := Ground.quoteTerm d.names (encode x)
 
-def Checked.parameter (d : Checked) (v : P) (t : Term) :=
-  ∃ x : Tree d.sig, v = quoteTree d x ∧ t = encode x
+def Checked.parameter (d : Checked) : Parameter := fun _ _ s i t =>
+  ∃ x : Tree d.sig, s i = quoteTree d x ∧ t = encode x
 
-abbrev Grounded (d : Checked) := Derivation d d.parameter
+abbrev Grounded (d : Checked) := Derivation d.group d.parameter
 
-def Placed (d : Checked) (argument : P → Term → Prop) (s : Sub) (i : Nat) :
+def Placed (g : Group) (argument : Parameter) (q : OrderedPlan) (r : Clause) (s : Sub) (i : Nat) :
     Slot → Bool × Term → Prop
-  | .param h,(b,t) => b = h ∧ argument (s i) t
-  | .premise f xs y,(b,t) => b = false ∧ Derivation d argument f (request s xs) (act s y) t
+  | .param h,(b,t) => b = h ∧ argument q r s i t
+  | .premise f xs y,(b,t) => b = false ∧ Derivation g argument f (request s xs) (act s y) t
 
-theorem Derivation.fromSlots {argument} {q : OrderedPlan} {r : Clause} {s : Sub} {a : Spine}
-    (member : q ∈ d.group.members) (owner : r ∈ q.clauses)
+theorem Derivation.fromSlots {g : Group} {argument} {q : OrderedPlan} {r : Clause} {s : Sub} {a : Spine}
+    (member : q ∈ g.members) (owner : r ∈ q.clauses)
     (len : a.length = r.slots.length)
     (fill : ∀ i b, r.slots[i]? = some b →
-      ∃ arg, a[i]? = some arg ∧ Placed d argument s i b arg) :
-    Derivation d argument q.family (request s r.inputs) (act s r.result) (.app r.name a) := by
+      ∃ arg, a[i]? = some arg ∧ Placed g argument q r s i b arg) :
+    Derivation g argument q.family (request s r.inputs) (act s r.result) (.app r.name a) := by
   have step (c : Call) (hc : c ∈ r.calls) :
       ∃ t, a[c.position]? = some (false,t) ∧
-        Derivation d argument c.family (request s c.inputs) (act s c.result) t := by
+        Derivation g argument c.family (request s c.inputs) (act s c.result) t := by
     obtain ⟨⟨b,i⟩,mem,hit⟩ := List.mem_filterMap.mp hc
     cases b <;> cases hit
     obtain ⟨⟨_,t⟩,atIx,rfl,proof⟩ := fill i _ (List.mk_mem_zipIdx_iff_getElem?.mp mem)
@@ -178,12 +183,12 @@ theorem object {v : P} (ok : Value d v) :
 
 -- Accumulate the types of earlier answers in the same order as the
 -- checked call list. The next input can use any number of these values.
-private theorem walk {dispatch : Callees} {r : Clause} {needed test ks cs}
-    {V : P → Prop} {Q : Call → Prop} {s : Sub}
+theorem walk {dispatch : Callees} {r : Clause} {needed test ks cs}
+    {K : Nat → Prop} {Q : Call → Prop}
     (valid : checkSpineBy dispatch r needed test ks cs = true)
-    (known : Known V s ks)
-    (step : ∀ c ∈ cs, Known V s (learn c.inputs) → Known V s (vars c.result) ∧ Q c) :
-    Known V s needed ∧ ∀ c ∈ cs, Q c := by
+    (known : ∀ i ∈ ks, K i)
+    (step : ∀ c ∈ cs, (∀ i ∈ learn c.inputs, K i) → (∀ i ∈ vars c.result, K i) ∧ Q c) :
+    (∀ i ∈ needed, K i) ∧ ∀ c ∈ cs, Q c := by
   induction cs generalizing ks with
   | nil =>
     rw [checkSpineBy,List.all_eq_true] at valid
@@ -211,7 +216,7 @@ private theorem infer {q : OrderedPlan} {r : Clause} {s : Sub} {Q : Call → Pro
   have exit := form_act row.1.2 s
   rw [grammar] at enter exit
   have known : Known (Value d) s (learn r.inputs) := enter.mp input
-  obtain ⟨done,proofs⟩ := walk (Q:=Q) (coversBy.calls coverage.pass clause) known (by
+  obtain ⟨done,proofs⟩ := walk (K:=fun i => Value d (s i)) (Q:=Q) (coversBy.calls coverage.pass clause) known (by
     intro c hc facts
     have args := rowForm_iff (row.2 c hc).1 s
     have out := form_act (row.2 c hc).2 s
@@ -221,7 +226,7 @@ private theorem infer {q : OrderedPlan} {r : Clause} {s : Sub} {Q : Call → Pro
   obtain ⟨params,ready⟩ := List.forall_mem_append.mp done
   exact ⟨params,exit.mpr ready,proofs⟩
 
-private theorem parameter {r : Clause} {h i}
+theorem parameter {r : Clause} {h i}
     (hit : r.slots[i]? = some (.param h)) : i ∈ r.params :=
   List.mem_filterMap.mpr ⟨_,List.mk_mem_zipIdx_iff_getElem?.mpr hit,rfl⟩
 
@@ -265,7 +270,7 @@ private theorem ground {f xs y} (proof : Group.Derives d.group f xs y) (input : 
     obtain ⟨known,value,proofs⟩ := infer (Q:=fun c =>
       ∃ t, Grounded d c.family (request s c.inputs) (act s c.result) t) member owner input ih
     have each (i b) (hit : r.slots[i]? = some b) :
-        ∃ arg, Placed d d.parameter s i b arg := by
+        ∃ arg, Placed d.group d.parameter q r s i b arg := by
       cases b with
       | param h =>
         obtain ⟨x,eq,_⟩ := object (known i (parameter hit))

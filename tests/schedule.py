@@ -478,6 +478,68 @@ def source_binding():
     run(checker, "--verify-schedule", "Folds::fold", plan, source, reject=True)
 
 
+def dependent_replay(paired, left, right):
+    # A printed certificate answers one query. Use the exact ground goal
+    # and compare the resulting LF graph to independent source search.
+    base = paired.read_text().split("%query")[0]
+    length = "(more (more zero))"
+    path = "(step {(more zero)} (step {zero} stop))"
+    pause = "(tick (pause idle))"
+    inputs = (length, path, pause)
+    for family, text, args, answer in [
+        ("left", left, inputs, "bob"),
+        ("right", right, (length, "(tick idle)", path), "alice"),
+    ]:
+        source.write_text(base + f"%query {family} {' '.join(args)} {answer}.")
+        proof = replay(text, source, *args)
+        # Change the index of the recursive child but keep the parent
+        # length, all constructor labels and the returned side.
+        proof.write_text(replace(proof.read_text(), "{(more zero)}", "{zero}"))
+        run(checker, "--verify-proof", proof, source, reject=True)
+
+    plan.write_text(left)
+    for bad in [
+        (path, pause), ("{"+length+"}", path, pause),
+        (length, pause, path), ("(more zero)", path, pause),
+        (length, "(step (more zero) (step {zero} stop))", pause),
+        (length, "(step {zero} (step {zero} stop))", pause),
+        (length, path, "alice"), (*inputs, "idle"),
+    ]:
+        run(lean, "--schedule", plan, "--recursive", *bad, reject=True)
+
+    names = left.splitlines()[1].split()[1:]
+    key = lambda name: "c" + str(names.index(name))
+    step = next(line for line in left.splitlines() if line.startswith(f"constructor {key('step')} "))
+    hidden = f"bind 0 0 implicit {key('length')}"
+    child = f"bind 1 many visible @ {key('path')} v0"
+    # These edits leave the coverage matrix and descent intact. Ground
+    # replay needs an ordered telescope even for a skipped rule.
+    for old, new in [
+        (f"{step}\n{hidden}", f"{step}\n{hidden.replace('implicit', 'visible')}"),
+        (child, replace(child, "v0", "v1")),
+        (child, replace(child, "many", "1")),
+        (f"rule rightIdle\n{hidden}", f"rule rightIdle\nbind 0 0 implicit {key('clock')}"),
+        (f"constructor {key('pause')} {key('clock')}\nbind 0 many visible {key('clock')}\n", ""),
+    ]:
+        altered = replace(left, old, new)
+        validate(altered, mode="--termination")
+        validate(altered, mode="--recursive")
+        run(lean, "--schedule", plan, "--recursive", *inputs, reject=True)
+        run(checker, "--verify-schedule", "left", plan, paired, reject=True)
+
+    # Dropping the freeze on a sort reached only through a hidden field
+    # still permits ordinary coverage. The old signature cannot be reused.
+    source.write_text(replace(base, "%freeze length ", "%freeze "))
+    plan.write_text(left)
+    run(checker, "--verify-schedule", "left", plan, source, reject=True)
+    partial = run(no, "--schedule", "left", source)
+    assert "\nsignature\n" not in partial
+    validate(partial, mode="--termination")
+    validate(partial, mode="--recursive")
+    run(lean, "--schedule", plan, "--recursive", *inputs, reject=True)
+    run(checker, "--verify-schedule", "left", plan, source)
+
+
 def group_schedules():
     def group(path, family, recursive=True):
         text = run(no, "--schedule", family, path)
@@ -630,6 +692,7 @@ def group_schedules():
     source.write_text(tagged + "%query p (s (s z)) _.")
     text = group(source, "p")
     group(source, "q")
+    replay(text, source, "(s (s z))")
     evidence.write_text(run(no, "--proof", source))
     source.write_text(tagged + "%query p (s (s z)) (tag {(s (s z))} (flip yes)).")
     run(checker, "--verify-proof", evidence, source)
@@ -657,11 +720,7 @@ def group_schedules():
     # sort and depth would be invalid at its parent's length.
     paired = examples / "paired-parity.no"
     routed = group(paired, "left")
-    group(paired, "right")
-    # The schedule retains the path length but omits the visibility
-    # of its constructor index. Do not invent a constructor argument.
-    plan.write_text(routed)
-    run(lean, "--schedule", plan, "--recursive", "(more zero)", "(step stop)", "idle", reject=True)
+    dependent_replay(paired, routed, group(paired, "right"))
     evidence.write_text(run(no, "--proof", paired))
     expected = replace(paired.read_text(), "(tick (tick idle)) _.", "(tick (tick idle)) alice.")
     source.write_text(replace(expected, "(tick (pause idle)) _.", "(tick (pause idle)) bob."))

@@ -176,6 +176,13 @@ private theorem localOk (valid : ∀ p ∈ g.members, g.covered p = true) (membe
   have inBounds := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp checks).1).1
   simpa [List.all_eq_true] using inBounds
 
+theorem recursive_coverage (ok : g.recursive = true) (member : p ∈ g.members) :
+    CoverageAt g.dispatch p.toPlan := by
+  unfold recursive at ok
+  split at ok
+  · exact localOk (List.all_eq_true.mp ok) member
+  · exact localOk (implied (List.all_eq_true.mp ok)) member
+
 theorem folds_ok (ok : g.folds = true) :
     g.recursive = true ∧ ∀ p ∈ g.members, constructorClosed p.toPlan = true ∧
       CoverageAt g.dispatch p.toPlan := by

@@ -102,7 +102,7 @@ theorem instantiate (u : Sub) (ids : List Nat) (t : P) :
     rw [ih]
     rfl
 
-private theorem allocate {ids : List Nat} (fresh : ids.Nodup) (len : xs.length = ids.length) :
+theorem allocate {ids : List Nat} (fresh : ids.Nodup) (len : xs.length = ids.length) :
     ∃ u : Sub, ids.map u = xs := by
   induction ids generalizing xs with
   | nil => exact ⟨P.var,by simp_all⟩

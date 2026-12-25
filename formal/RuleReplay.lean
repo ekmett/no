@@ -175,21 +175,29 @@ decreasing_by
   simp at smaller ⊢
   omega
 
--- Recover the unique prefix tree by declared arities. Exact reprinting in
--- certificate checks grouping and rejects extra syntax and noncanonical names.
-def inputTree (s : Signature) (text : String) : Option (Tree s) := do
+-- Reconstruct a prefix tree using declared arities. Both callers check
+-- grouping and visibility by printing the result back exactly.
+def parseTree {α : Type} (text : String)
+    (lookup : String → Option (Nat × (List α → Option α))) : Option α := do
   guard (text.utf8ByteSize ≤ 65536)
-  let words := (((text.replace "(" " ").replace ")" " ").splitOn " ").filter (!·.isEmpty)
+  let flat := text.map fun c => if c == '(' || c == ')' || c == '{' || c == '}' then ' ' else c
+  let words := (flat.splitOn " ").filter (!·.isEmpty)
   guard (words.length ≤ 128)
-  let mut stack : List (Tree s) := []
+  let mut stack : List α := []
   for name in words.reverse do
-    let some (_,arity) := s.find? (·.1 == name) | failure
+    let (arity,build) ← lookup name
     let args := stack.take arity
-    if h : (name,args.length) ∈ s then
-      stack := .node ⟨(name,args.length),h⟩ args.get :: stack.drop arity
-    else failure
+    guard (args.length = arity)
+    stack := (← build args) :: stack.drop arity
   let [t] := stack | failure
   return t
+
+def inputTree (s : Signature) (text : String) : Option (Tree s) :=
+  parseTree text fun name => do
+    let (_,arity) ← s.find? (·.1 == name)
+    return (arity, fun args =>
+      if h : (name,args.length) ∈ s then some (.node ⟨(name,args.length),h⟩ args.get)
+      else none)
 
 def statement (p : Plan) (t : Tree p.inputs) (u : Tree p.outputs) (d : Term) : String :=
   let goal := Term.app p.family [(false,encode t),(false,encode u)]

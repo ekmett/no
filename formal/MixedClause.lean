@@ -1,0 +1,102 @@
+import MixedInput
+import FoldGround
+
+/- Check a clause at its own family telescope and each premise at the
+   callee's telescope. Slot types use clause levels, while family domains
+   and results use positions in the corresponding input row. -/
+namespace No.Coverage.Schedule.Data
+
+def Known (sig : Signature) (env : Env) (s : Sub) (ks : List Nat) :=
+  ∀ i ∈ ks, ∃ a, env i = some a ∧ Typed sig (s i) (act s a)
+
+private def application (sig : Signature) (env : Env) (t : Telescope) (xs : Row) (y : P) :=
+  t.params.zipIdx.all (fun (p,i) => inScope i p.domain) &&
+    inScope t.params.length t.result &&
+    argumentsAt sig env t.params xs &&
+    has sig env y (act (assignment xs) t.result)
+
+def clauses (sig : Signature) (family : String → Telescope) (bindings : Clause → Env)
+    (g : Group) :=
+  g.members.all fun q => q.clauses.all fun r =>
+    let check := application sig (bindings r)
+    check (family q.family) r.inputs r.result &&
+      r.calls.all fun c => check (family c.family) c.inputs c.result
+
+-- A parameter may depend on preceding inputs. Reading the whole row
+-- at once is sound because its domain was checked at the prefix length.
+private theorem domain_scope {t : Telescope} {xs : Row}
+    (scope : t.params.zipIdx.all fun (p,i) => inScope i p.domain)
+    (len : xs.length = t.params.length) {i : Nat} {p : Parameter}
+    (slot : t.params[i]? = some p) : inScope xs.length p.domain := by
+  have prior := List.all_eq_true.mp scope (p,i) (List.mem_zipIdx_iff_getElem?.mpr slot)
+  have lt : i < xs.length := len.symm ▸ (List.getElem?_eq_some_iff.mp slot).choose
+  exact List.all_eq_true.mpr fun j mem =>
+    decide_eq_true (Nat.lt_trans (of_decide_eq_true (List.all_eq_true.mp prior j mem)) lt)
+
+-- Inverting the actual values recovers all levels of the input row.
+-- Conversely the recovered levels suffice to type the next call,
+-- including a result whose sort depends on those very inputs.
+private theorem application_act {sig env t xs y} (ok : application sig env t xs y) (s : Sub) :
+    (arguments sig t.params (request s xs) ↔ Known sig env s (learn xs)) ∧
+    (Typed sig (act s y) (act (assignment (request s xs)) t.result) ↔
+      Known sig env s (vars y)) := by
+  simp only [application,Bool.and_eq_true] at ok
+  obtain ⟨⟨⟨scope,result⟩,inputs⟩,out⟩ := ok
+  obtain ⟨len,args⟩ := argumentsAt_iff.mp inputs
+  have each {i : Nat} {p : Parameter} (slot : t.params[i]? = some p) :
+      ∃ x, xs[i]? = some x ∧ (request s xs)[i]? = some (act s x) ∧
+        (Typed sig (act s x) (act (assignment (request s xs)) p.domain) ↔
+          Known sig env s (vars x)) := by
+    obtain ⟨x,hit,checked⟩ := args i p slot
+    refine ⟨x,hit,by simp [request,hit],?_⟩
+    rw [← assignment_act (domain_scope scope len slot) s]
+    exact has_act checked s
+  constructor
+  · rw [arguments_iff]
+    constructor
+    · intro supplied j mem
+      obtain ⟨x,row,here⟩ := List.mem_flatMap.mp mem
+      obtain ⟨i,hit⟩ := List.mem_iff_getElem?.mp row
+      have lt : i < t.params.length := len ▸ (List.getElem?_eq_some_iff.mp hit).choose
+      have atIx := List.getElem?_eq_getElem lt
+      obtain ⟨_,seen,sub,law⟩ := each atIx
+      cases Option.some.inj (hit.symm.trans seen)
+      obtain ⟨_,found,typed⟩ := supplied.2 i _ atIx
+      cases Option.some.inj (found.symm.trans sub)
+      exact law.mp typed j here
+    · intro known
+      refine ⟨by simp [request,len],?_⟩
+      intro i p slot
+      obtain ⟨x,hit,sub,law⟩ := each slot
+      exact ⟨_,sub,law.mpr fun j mem =>
+        known j (List.mem_flatMap.mpr ⟨x,List.mem_of_getElem? hit,mem⟩)⟩
+  · rw [← assignment_act (xs:=xs) (dom:=t.result) (by rwa [len]) s]
+    exact has_act out s
+
+-- Follow the schedule in call order. A premise adds bindings only
+-- after its own input row checks and its answer has been inverted.
+theorem inferClause {sig family bindings g} {q : OrderedPlan} {r : Clause} {s : Sub}
+    {Q : Call → Prop} (ok : clauses sig family bindings g)
+    (cov : CoverageAt g.dispatch q.toPlan) (member : q ∈ g.members) (clause : r ∈ q.clauses)
+    (input : arguments sig (family q.family).params (request s r.inputs))
+    (step : ∀ c ∈ r.calls,
+      arguments sig (family c.family).params (request s c.inputs) →
+      Typed sig (act s c.result) (act (assignment (request s c.inputs)) (family c.family).result) ∧ Q c) :
+    Known sig (bindings r) s r.params ∧
+    Typed sig (act s r.result) (act (assignment (request s r.inputs)) (family q.family).result) ∧
+    ∀ c ∈ r.calls, Q c := by
+  simp only [clauses,List.all_eq_true,Bool.and_eq_true] at ok
+  obtain ⟨head,calls⟩ := ok q member r clause
+  obtain ⟨enter,exit⟩ := application_act head s
+  obtain ⟨known,proofs⟩ := Fold.walk
+      (K:=fun i => ∃ a, bindings r i = some a ∧ Typed sig (s i) (act s a))
+      (Q:=Q) (coversBy.calls cov.pass clause) (enter.mp input) (by
+    intro c hc facts
+    obtain ⟨args,out⟩ := application_act (calls c hc) s
+    obtain ⟨answer,proof⟩ := step c hc (args.mpr facts)
+    exact ⟨out.mp answer,proof⟩)
+  obtain ⟨params,ready⟩ := List.forall_mem_append.mp known
+  exact ⟨params,exit.mpr ready,proofs⟩
+
+#print axioms inferClause
+end No.Coverage.Schedule.Data

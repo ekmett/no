@@ -5,7 +5,7 @@ import Schedule
    Constructor fields are local to each result choice. -/
 namespace No.Coverage.Schedule
 
-private def number (w : String) : Option Nat := do
+def number (w : String) : Option Nat := do
   guard (w.length ≤ 4)
   let n ← w.toNat?
   guard (n < 4096 ∧ toString n = w)
@@ -44,7 +44,7 @@ private def readClause (caller : Option String) (lines : List String) : Option C
   guard pending.isNone
   return ⟨id,slots.toList,← readTerms inputs,y⟩
 
-private def grade : String → Option Kernel.Grade
+def grade : String → Option Kernel.Grade
   | "0" => some .zero
   | "1" => some .one
   | "many" => some .many
@@ -185,11 +185,23 @@ private def readBody (grouped : Bool) (names : List String) (family pos : String
     ordered.positions.all fun i => (plan.axes.map Axis.input).contains (.var i))
   return ordered
 
+-- Ground replay also reads the type declarations. Descent and coverage
+-- use just the framed schedule and retain their original obligations.
+def splitSignature : List String → Option (List String × List String)
+  | "signature" :: lines => do
+    let (decls,rest) := lines.span (· != "end-signature")
+    let "end-signature" :: body := rest | failure
+    guard (!decls.isEmpty && decls.length ≤ 4096 && decls.all fun line =>
+      ["sort ","constructor ","relation ","rule ","bind "].any line.startsWith)
+    return (decls,body)
+  | lines => some ([],lines)
+
 def parseOrdered (text : String) : Option OrderedPlan := do
   guard (text.utf8ByteSize ≤ 1048576)
   let hdr :: symbols :: rows := text.trim.splitOn "\n" | failure
   let "NO-SCHEDULE-2" :: family :: pos :: rest := hdr.splitOn " " | failure
   let "symbols" :: names := symbols.splitOn " " | failure
+  let (_,rows) ← splitSignature rows
   readBody false names family pos rest rows
 
 -- Member clauses use their own lexical levels. All members share one
@@ -205,6 +217,7 @@ def parseGroup (text : String) : Option Group := do
   let hdr :: symbols :: rows := text.trim.splitOn "\n" | failure
   let ["NO-SCHEDULE-GROUP-1",root] := hdr.splitOn " " | failure
   let "symbols" :: names := symbols.splitOn " " | failure
+  let (_,rows) ← splitSignature rows
   let sections := rows.splitBy (fun _ l => !l.startsWith "member ")
   guard (sections.length ≥ 2 ∧ names.length + sections.length ≤ 4096)
   let members ← sections.mapM fun part => do

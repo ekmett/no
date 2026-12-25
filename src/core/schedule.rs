@@ -5,6 +5,9 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+#[path = "schedule_types.rs"]
+mod types;
+
 fn levels(inst: &Instance) -> HashMap<Id, usize> {
     inst.slots
         .iter()
@@ -176,6 +179,14 @@ fn member(
     Ok(())
 }
 
+fn symbols(k: &Kernel, ids: HashMap<Id, usize>) -> Result<String, String> {
+    let mut labels = vec![""; ids.len()];
+    for (t, i) in ids {
+        labels[i] = k.spelling(t).ok_or("unnamed coverage constant")?;
+    }
+    Ok(labels.join(" "))
+}
+
 // A single global symbol table identifies shared constructors. Member
 // bodies keep disjoint lexical levels, including their output schemas.
 pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
@@ -209,8 +220,21 @@ pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
             result,
         });
     }
-    let declarations = e.k.frozen_members(&families)?;
-    let mut heads: HashMap<_, Vec<_>> = families.into_iter().map(|f| (f, Vec::new())).collect();
+    // Mixed and indexed objects also need the declarations of erased
+    // and nonrecursive fields. If those sorts are open the ordinary
+    // coverage projection is still meaningful on its own.
+    let mixed = members.iter().any(|m| {
+        m.selection.inputs.len() != m.selection.split.len()
+            || m.selection.axes.iter().any(|&a| a != m.result)
+    });
+    let schemas = if mixed && outputs.keys().all(|&f| e.k.empty_world(f)) {
+        e.k.frozen_closure(&families)
+    } else {
+        None
+    };
+    let selected = schemas.as_ref().unwrap_or(&families);
+    let declarations = e.k.frozen_members(selected)?;
+    let mut heads: HashMap<_, Vec<_>> = selected.iter().map(|&f| (f, Vec::new())).collect();
     for (id, owner) in declarations {
         heads.get_mut(&owner).unwrap().push(id);
     }
@@ -245,9 +269,18 @@ pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
     let Names::Indexed(ids) = names else {
         unreachable!()
     };
-    let mut symbols = vec![""; ids.len()];
-    for (t, i) in ids {
-        symbols[i] = k.spelling(t).ok_or("unnamed coverage constant")?;
+    if let Some(all) = schemas {
+        let mut names = Names::Indexed(ids.clone());
+        let mut schema = String::new();
+        if types::write(&mut e, &all, &heads, &outputs, &mut names, &mut schema)? {
+            let Names::Indexed(complete) = names else {
+                unreachable!()
+            };
+            let prefix = format!("{header}\nsymbols {}\n", symbols(k, complete)?);
+            if prefix.len() + schema.len() + text.len() <= types::PLAN_BYTES {
+                return Ok(prefix + &schema + &text);
+            }
+        }
     }
-    Ok(format!("{header}\nsymbols {}\n{text}", symbols.join(" ")))
+    Ok(format!("{header}\nsymbols {}\n{text}", symbols(k, ids)?))
 }

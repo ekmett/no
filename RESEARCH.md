@@ -243,10 +243,10 @@ evaluation results. It still requires a generic block for a fresh
 lambda binder. [Typed rule trees](formal/Totality.lean) have a totality
 theorem and an executable STLC instance. [Ground replay](TWELF.md#ground-replay-with-several-inputs)
 handles several inputs of a common free sort, including lexicographic
-calls that consume earlier answers. [Indexed schedules](TWELF.md#inherited-recursive-inputs)
-also admit permutations between distinct sorts. Extend ground replay to
-these families by retaining the visibility and domains of constructor
-indices alongside recursive fields. To justify totality directly from a
+calls that consume earlier answers. [Dependent ground replay](TWELF.md#ground-replay-with-dependent-inputs)
+also follows permutations between distinct first-order sorts. It checks
+each child at its own indices and retains erased constructor arguments
+in the printed proof. To justify totality directly from a
 signature, tie each matrix to its clause and derive every output usage
 obligation, including for implicit parameters.
 

@@ -724,20 +724,60 @@ from those trees and the earlier answers. `Fold.certified` in
 for the exact proof and answer printed by a successful run. The Rust
 checker binds the plan and proof to the source and its query.
 
-All members must share one unindexed constructor sort with visible,
-unrestricted fields. Each member has an empty world. A schedule records
-a hidden recursive field with a trailing `implicit` on its `field` line.
-Even a field of grade `many` can require braces. Without operands,
-`--recursive` still checks the wider class of indexed schedules.
-For example, [paired parity](examples/paired-parity.no) retains the path
-length in its schedule, but the projection leaves out the visibility
-of the erased argument of `step`. Ground replay declines that signature.
+This free-sort replay uses one unindexed constructor sort with visible,
+unrestricted fields. A schedule marks a hidden recursive field with
+`implicit` on its `field` line. Even a field of grade `many` can require
+braces. Both this replay and the indexed replay below use empty worlds.
 
 The command accepts up to 16 inputs with the same canonical spelling
 and per-tree limits as [rule-tree replay](#replaying-a-computed-fold).
 Pending calls have depth at most 256 and at most 2,048 telescope slots
 along one path. A shared budget of 262,144 units charges for expanded
 requests, answers and proof arguments. Exhaustion gives no certificate.
+
+### Ground replay with dependent inputs
+
+In [paired parity](examples/paired-parity.no), the first path step
+and clock tick switch from `left` to `right`. The pause then returns
+`bob`. Pass the hidden length as a separate input in declaration order.
+Within each constructor application, put braces around its hidden
+fields. The source has two queries, so isolate the intended one before
+checking the certificate.
+
+```sh
+d=$(mktemp -d)
+p=examples/paired-parity.no
+sed '/^%query/,$d' "$p" > "$d/one.no"
+echo '%query left (more (more zero)) (step (step stop)) (tick (pause idle)) bob.' >> "$d/one.no"
+target/release/no --schedule left "$d/one.no" > "$d/plan"
+formal/.lake/build/bin/no-lean --schedule "$d/plan" --recursive \
+  '(more (more zero))' '(step {(more zero)} (step {zero} stop))' \
+  '(tick (pause idle))' > "$d/proof"
+target/release/no-check --compile-proof "$d/proof" "$d/one.no" > "$d/graph"
+target/release/no-check --verify-schedule left "$d/plan" --evidence "$d/graph" "$d/one.no"
+```
+
+The optional `signature` section after `symbols` records sorts,
+constructors, relations and rules. Each `bind` line gives the level,
+grade, visibility and domain of a parameter. Levels count premise slots
+too. A binder's domain can refer to earlier levels, and a result can
+refer to all its parameters. Rust follows the frozen declarations
+through the entire first-order signature, including sorts used only
+for erased indices. Leaving `length` open prevents ground replay of
+this example. The ordinary coverage and termination checks remain
+available without the table.
+
+[DependentPattern.lean](formal/DependentPattern.lean) proves that
+substitution in a checked pattern succeeds exactly when each occurring
+variable has its instantiated type. The checker recovers the child
+of `step` at the shorter length and checks the next call at that
+length, even when the callee takes the clock first.
+[MixedGround.lean](formal/MixedGround.lean) proves existence of typed
+ground evidence for every legal input row of each checked member.
+[MixedReplay.lean](formal/MixedReplay.lean) ties the printed inputs,
+answer and proof to the scheduled derivation. The theorem concerns
+the checked projection. Rust independently binds it to the source
+and checks the LF proof, including resource use.
 
 ### Re-entering the schedule after substitution
 

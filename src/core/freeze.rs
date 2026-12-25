@@ -104,6 +104,25 @@ impl Kernel {
 }
 
 impl Kernel {
+    // Freezing a result preserves its dependency set, but does not freeze
+    // the constructors of those dependencies. Ground replay needs both.
+    pub(crate) fn frozen_closure(&self, roots: &BTreeSet<Id>) -> Option<BTreeSet<Id>> {
+        let frozen: HashSet<Id> = self.frozen.iter().map(|(f, _)| *f).collect();
+        let mut all = roots.clone();
+        for (owner, deps) in &self.frozen {
+            if roots.contains(owner) {
+                if !deps.is_subset(&frozen) {
+                    return None;
+                }
+                all.extend(deps.iter().copied());
+                if all.len() > 4096 {
+                    return None;
+                }
+            }
+        }
+        Some(all)
+    }
+
     fn require_frozen(&self, family: Id) -> Result<(), String> {
         if family == self.lt || family == self.ne {
             return Err("coverage cannot enumerate built-in arithmetic evidence".into());
