@@ -2380,6 +2380,52 @@ reader remains a differential check. This experiment discloses the
 whole row and checks its decomposition. It does not combine sampled
 proofs or establish exhaustive search.
 
+### Normalizing two boundary wires
+
+[PairCompile.lean](PairCompile.lean) takes the original natural
+[occurrences](Incidence.lean), a physical plan, two nominated wire IDs
+and private pins keyed by original ID. It derives every span from literal
+`between` factors. It orients each comparison relative to its boundary
+and combines repeated tests by conjunction. For example, `S ≤ A` and
+`A ≠ S` give the strict lower bound `S < A`. Reflexive equality and
+reflexive inclusive order add no restriction. Every private wire must
+have a supported comparison with each boundary.
+
+For a successful compilation, `layout` recovers exactly the remaining
+variable slots in order, once each. `factors_iff` proves equivalence to
+all original occurrences and pins for a width-correct assignment with
+the plan's literals. `record_iff` applies this to the same physical record
+in both directions. It requires successful `Record.prepare` and agreement
+of the emitted gates with the plan up to permutation. `represented_iff`
+connects the result to the [boundary ranks and product cursor](ComponentRows.lean).
+`estimates` bounds each private count at a legal assignment.
+
+These laws start at a lowered natural graph. Choosing a candidate, deciding
+whether it saves work, translating source arguments to wire IDs and the
+correspondence with the [Rust implementation](../src/scalar/pair.rs)
+remain separate obligations. A declined normalization gives no evidence
+of an empty relation.
+
+The [full CI comparison](../tests/pair_compile.py) runs the live solver
+and [derives the occurrences](PairCompileCases.lean) from the typed
+source and its emitted AIR using `ComponentReplay.declarations`. It compares
+complete record multisets, resolves aliases and accepts either boundary
+order. With `A ≠ S` retained, the original and reversed orders have
+disjoint answers whose union is exactly the result of dropping the order.
+
+To run it separately, use Python 3 with assertions enabled, Cargo and
+Lean 4.24.0 with Lake. From the repository root run
+
+```sh
+cargo build --locked --release --bin no
+(cd formal && lake --wfail build PairCompile ComponentReplay)
+python3 tests/pair_compile.py target/release/no
+```
+
+An optional second argument selects a Lean executable directly. In that
+case set `LEAN_PATH` to include the compiled modules and their dependencies,
+with the matching `ComponentRows` before any older copy.
+
 ### Linking a particular arithmetic derivation
 
 `no-lean --link-relation GRAPH SOURCE PLAN RECORD` checks one proposed

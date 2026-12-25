@@ -306,6 +306,7 @@ roots = [
   "StoredColumns",
   "FactorLabels",
   "Incidence",
+  "PairCompile",
   "FixedPorts",
   "ScopedProjection",
   "ComponentReplay",

@@ -103,6 +103,7 @@ jobs:
           python3 tests/core.py target/release/no formal/.lake/build/bin/no-lean
           python3 tests/indexed.py target/release/no formal/.lake/build/bin/no-lean
           python3 tests/separator.py target/release/no formal/.lake/build/bin/no-lean
+          python3 tests/pair_compile.py target/release/no
           python3 tests/signed_opening.py
           for suite in record ring late; do
             python3 "tests/$suite.py" target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-lean
