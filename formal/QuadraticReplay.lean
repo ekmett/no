@@ -60,6 +60,35 @@ theorem replay_iff {src all d p s b} (parsed : Application.parse src all = some 
       simp [a,b,ComputedReplay.paid,ReplayTrace.Report.result] at ok eq ⊢
   · exact fun accepted x hit => accepted x (legal hit)
 
+-- The certificate can be checked one span at a time. This gives
+-- source validity on the supplied runs without enumerating them.
+def validates (d : Application) (p : Line) :=
+  p.runs.all fun span => SpanRows.validates span d.query p.fields
+
+theorem certified {src all d p} (parsed : Application.parse src all = some d)
+    (checks : validates d p = true) {x} (legal : x ∈ RankedRuns.values p.runs) :
+    d.Realizes (values p.fields x) := by
+  obtain ⟨s,member,live⟩ := (RankedRuns.mem_values ..).mp legal
+  exact (Application.realizes_iff parsed).mp
+    (validates_ok (List.all_eq_true.mp checks s member) live)
+
+theorem text_iff {width source problem p s b}
+    (src : SignedText.problem width source = some problem)
+    (built : AnswerPhases.compile problem.call s = some b)
+    (normal : RankedRuns.Normal p.runs)
+    (checks : validates problem.call p = true) (limit) :
+    (probes p.runs (cells problem.call p #[])).all (fun x =>
+      (ComputedReplay.replay problem.call s limit (values p.fields x)).result.isSome) = true ↔
+      ∀ x ∈ RankedRuns.values p.runs, (ComputedReplay.read problem.call s limit
+        (certificate problem (values p.fields x))).result.isSome = true := by
+  have parsed := (problem_ok src).1
+  rw [replay_iff parsed built normal (fun _ h => certified parsed checks h)]
+  apply forall_congr'
+  intro x
+  apply forall_congr'
+  intro mem
+  rw [ComputedReplay.serialized src (certified parsed checks mem)]
+
 -- The visible signs and both endpoint widths agree. Only the
 -- interior maximum gives the second input a third digit.
 #guard Id.run do
@@ -67,6 +96,8 @@ theorem replay_iff {src all d p s b} (parsed : Application.parse src all = some 
     "not (ne y (int_mul x (sub 42 x))). %query p (int_add X 1) (int_add Y 341).")
     | return false
   let p : Line := ⟨[⟨12,30⟩],#[⟨1,0,0⟩,⟨42,-1,0⟩,⟨1,0,-1⟩,⟨42,-1,-341⟩],false⟩
+  unless validates d p do return false
+  if validates d {p with fields := p.fields.set! 3 ⟨42,-1,-340⟩} then return false
   let tests := probes p.runs (cells d p #[])
   let s : AnswerPhases.Shape := ⟨[],[],[],[],fun _ _ _ => []⟩
   let read := fun x => (ComputedReplay.replay d s 100 (values p.fields x)).result
@@ -79,4 +110,6 @@ theorem replay_iff {src all d p s b} (parsed : Application.parse src all = some 
 #print axioms preserves
 #print axioms coverage
 #print axioms replay_iff
+#print axioms certified
+#print axioms text_iff
 end No.QuadraticProfiles
