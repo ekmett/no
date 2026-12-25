@@ -34,7 +34,17 @@ For a closed spine `Xs`, `permutation N Xs` requires `N = length Xs`,
 every element in `1..N` and pairwise distinct entries. `allDifferent Xs`
 requires distinct natural numbers and gives no upper bound. Both tests
 reject aliases of the same free cell and exclude occupied values from
-the other cells. Open lists still use the generating LF clauses. When
+the other cells.
+
+If the remaining domains of an `allDifferent` goal lie in an interval
+of at most 64 consecutive machine naturals, the solver can count the
+union exactly after removing holes. Fewer values than cells rule out a
+solution. Equal counts require each available value to occur, so a
+unique possible location forces that cell. This works with separate
+`inDomain` guards, shifted intervals and nonconsecutive values. Larger
+spans retain the ordinary exclusions.
+
+Open lists still use the generating LF clauses. When
 propagation stalls without a finite choice, unfolding exposes scalar
 guards again.
 

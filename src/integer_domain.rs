@@ -481,13 +481,25 @@ impl Domain {
         };
         let lo = self.low.map_or(1, index).max(1);
         let hi = self.high.map_or(size, index).min(size);
+        self.interval_mask(1, lo, hi)
+    }
+
+    // Offset zero denotes base, which need not be 1. Require actual
+    // finite endpoints here: clipping a wider domain could lose answers.
+    pub(super) fn exact_mask(&self, base: usize) -> Option<u64> {
+        let (lo, hi) = self.endpoints()?;
+        let (lo, hi) = (lo.index_value()?, hi.index_value()?);
+        (lo >= base && hi <= base.saturating_add(63)).then(|| self.interval_mask(base, lo, hi))
+    }
+
+    fn interval_mask(&self, base: usize, lo: usize, hi: usize) -> u64 {
         if lo > hi {
             return 0;
         }
-        let mut mask = (u64::MAX << (lo - 1)) & (u64::MAX >> (64 - hi));
+        let mut mask = (u64::MAX << (lo - base)) & (u64::MAX >> (63 - (hi - base)));
         for &x in &self.excluded {
             if let Some(v) = x.index_value().filter(|v| (lo..=hi).contains(v)) {
-                mask &= !(1u64 << (v - 1));
+                mask &= !(1u64 << (v - base));
             }
         }
         mask
@@ -649,6 +661,16 @@ mod tests {
                             }
                         }
                         assert_eq!(d.support_mask(&p, size), expected);
+                    }
+                    for base in [0, 1, 2, usize::MAX - 63] {
+                        if let Some(mask) = d.exact_mask(base) {
+                            for i in 0..64 {
+                                assert_eq!(
+                                    mask & (1u64 << i) != 0,
+                                    d.allows(&p, Word::small(base + i))
+                                );
+                            }
+                        }
                     }
                 }
             }

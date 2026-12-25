@@ -472,6 +472,34 @@ assert run(extension) == run(extension, "--no-jit") == ["permutation 2 [1, 1]"]
 shadow = "%use lists. permutation : nat -> list nat -> type. custom : permutation 2 [7,7]."
 assert run(shadow + "%query permutation 2 [7,7].", "--proof") == [
     "%check custom : (permutation 2 [7, 7])."]
+# An injective assignment requires at least as many available values as
+# free cells. Occupied values outside the interval cost no slots.
+holes = """%use constraints.
+seat : list nat -> type.
+allocate : allDifferent [100, A,B,C,D,E,F] -o inDomain 0 6 [A,B,C,D,E,F] -o
+  seat [A,B,C,D,E,F].
+%query seat _.
+"""
+answer, = run(holes)
+seats = ast.literal_eval(answer.removeprefix("seat "))
+assert len(seats) == len(set(seats)) == 6 and set(seats) <= set(range(7))
+# Five values for six wires. Allow ample room for domain propagation
+# while excluding a traversal of all partial injections.
+blocked = holes.replace("100,", "100,2,4,")
+assert run(blocked, "--steps", "1024") == ["no_answer"]
+for lo in (0, 1000, 1 << 100):
+    # Two wires share two nonconsecutive values. The third is forced
+    # only when the union has exactly three members.
+    for hi in (lo+3, lo+4):
+        calls = f"""%use constraints.
+tri : nat -> nat -> nat -> type.
+seat : allDifferent [{lo+1},A,B,C] -o inDomain {lo} {hi} [A,B,C] -o
+  ne A {lo+3} -o ne B {lo+3} -o tri A B C.
+%query all tri _ _ _.
+"""
+        rows = sorted(f"tri {a} {b} {c}" for a,b,c in itertools.permutations(range(lo,hi+1),3)
+                      if lo+1 not in (a,b,c) and lo+3 not in (a,b))
+        assert sorted(run(calls)) == sorted(run(calls, "--no-jit")) == rows
 ls = source("list-sudoku")
 solved, = run(ls)
 assert solved.startswith("sudoku ")
