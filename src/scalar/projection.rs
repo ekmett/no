@@ -465,6 +465,36 @@ impl RankedRuns {
         }
     }
 
+    // Delete sorted original ordinals in one pass. Each cut emits
+    // at most one additional span, regardless of the width of a gap.
+    pub(crate) fn omit(&self, p: &mut Pool, cuts: &[usize], left: &mut usize) -> Option<Self> {
+        let work = self.0.len().checked_add(cuts.len())?;
+        *left = left.saturating_sub(work);
+        if *left == 0 {
+            return None;
+        }
+        let mut spans = Vec::with_capacity(work);
+        let (mut cursor, mut removed) = (0, 0);
+        for &(mut first, end) in &self.0 {
+            while let Some(&cut) = cuts.get(removed).filter(|&&i| i < end) {
+                let prefix = cut.checked_sub(cursor)?;
+                if prefix != 0 {
+                    spans.push((first, cut - removed));
+                }
+                removed += 1;
+                cursor = cut + 1;
+                if cursor < end {
+                    p.add(&mut first, Word::small(prefix + 1));
+                }
+            }
+            if cursor < end {
+                spans.push((first, end - removed));
+            }
+            cursor = end;
+        }
+        (removed == cuts.len()).then(|| Self(spans.into_boxed_slice()))
+    }
+
     pub(crate) fn rank(&self, p: &mut Pool, mut n: Word) -> Option<usize> {
         let j = self
             .0
@@ -1861,6 +1891,28 @@ mod tests {
                 .len(),
             0
         );
+    }
+
+    #[test]
+    fn omit_original_ranks() {
+        let p = &mut Pool::new();
+        let lo = p.integer(&format!("1{}", "0".repeat(100)));
+        let mut hi = lo;
+        p.add(&mut hi, Word::small(usize::MAX - 1));
+        let raw = RankedRuns::excluding(p, (lo, hi), std::iter::empty()).unwrap();
+        let cuts = [0, 1, usize::MAX - 2];
+        let mut short = raw.0.len() + cuts.len();
+        assert!(raw.omit(p, &cuts, &mut short).is_none());
+        let kept = raw.omit(p, &cuts, &mut 100).unwrap();
+        assert_eq!(kept.len(), usize::MAX - 3);
+        for (original, rank) in [(2, 0), (usize::MAX - 1, usize::MAX - 4)] {
+            let value = raw.select(p, original);
+            assert_eq!(kept.rank(p, value), Some(rank));
+            assert!(kept.select(p, rank) == value);
+        }
+        for invalid in [[1, 1], [2, 1], [3, usize::MAX]] {
+            assert!(raw.omit(p, &invalid, &mut 100).is_none());
+        }
     }
 
     #[test]

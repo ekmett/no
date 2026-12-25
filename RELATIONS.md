@@ -2142,6 +2142,45 @@ The hypothesis only justifies an inverse on successful rows.
 Search replays the actual zero choice and retains its failed
 interval. No probe removes ranks or publishes an answer.
 
+#### Refuting a zero at an original rank
+
+When a computed divisor vanishes, the product may still rule out
+that input. Take `−4 ≤ x ≤ 2`, `y = x²`, `d = y−1`, and
+`z*d = y*d+3`. At `x = −1` and `x = 1` the equation requires
+`0 = 3`. With `y*d` alone on the right, either zero leaves
+`z` arbitrary.
+
+Only after existing choices decline can the solver try this
+refutation. It records zero ranks while checking the divisors.
+A product may still be waiting for its result from a blocked
+inverse. The solver inspects the known multiplier of each such
+product once per physical slot. For example, with
+`(x+1)z = (x+1)x²+3` and `(x−1)w = z`, both possible zeros
+can be tested before either inverse runs.
+
+Each distinct rank supplies only the corresponding original
+input to the [zero probe](src/solver/zero.rs). The full equations
+and guards stay in force. A proved conflict removes that rank.
+A live zero or an inconclusive probe cannot justify a removal.
+If one input loses all its ranks the clause fails immediately.
+Otherwise the solver tries the bounded assignment check again
+on the surviving runs. This work includes the axis index, the
+additional multiplier profiles, each selected rank and the probe
+visits. Updating an axis costs one visit per original run and per
+removed position.
+
+An earlier decoder choice keeps its address and weight. Its
+failure can consume the remaining interval without any new
+bits. When no address has yet been allocated to `x`, the first
+example starts with five candidate ranks. Two then fail exact
+division at `x = −4` and `x = −3`. If direct bounds have
+already exposed all seven values of `x`, the two zeros also
+remain ordinary failed paths.
+
+[ConflictRanks.lean](formal/ConflictRanks.lean) checks the
+refutations, and [RunOmission.lean](formal/RunOmission.lean)
+preserves the order and original values of every surviving rank.
+
 ### Comparing repeated reads of one missing input
 
 In `x*y = 2*y + z`, both sides may still need `y` after `x` and

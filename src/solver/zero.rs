@@ -3,6 +3,92 @@
 use super::*;
 use std::collections::HashMap;
 
+// Each request retains original ordinals through arena rollback.
+#[derive(Default)]
+pub(super) struct Requests {
+    pub interior: bool,
+    pub dormant: BTreeSet<Id>,
+    zeros: BTreeMap<Id, BTreeSet<usize>>,
+}
+
+impl Requests {
+    pub(super) fn zero(&mut self, root: Id, rank: usize) {
+        self.zeros.entry(root).or_default().insert(rank);
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        !self.zeros.is_empty()
+    }
+
+    // Only a conflict on the original conjunction permits removing a
+    // value. A missing inference or an unpaid probe preserves the slot.
+    pub(super) fn screen(
+        mut self,
+        input: Original<'_>,
+        p: &mut Pool,
+        axes: &mut [Axis],
+        src: &Sources,
+        left: &mut usize,
+    ) -> Option<Support<()>> {
+        *left = left.saturating_sub(axes.len());
+        if *left == 0 {
+            return None;
+        }
+        let mut lookup = axes
+            .iter_mut()
+            .map(|a| (a.root, a))
+            .collect::<BTreeMap<_, _>>();
+        // Probe each distinct waiting multiplier at most once. A
+        // second pole may have been hidden behind the first one.
+        for id in std::mem::take(&mut self.dormant) {
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                return None;
+            }
+            let Some((Owner::Axis(k), form)) = src.cells[id].and_then(|b| b.local()) else {
+                continue;
+            };
+            let Some(axis) = lookup.get(&src.pivots[k]) else {
+                continue;
+            };
+            let mark = p.mark();
+            let bound = form.magnitude(p, axis, &mut self, left);
+            p.rewind(mark);
+            bound?;
+        }
+        let mut probes = Probes::new(input.s, input.equations, input.limit, src, left)?;
+        let mut changed = false;
+        for (root, ranks) in self.zeros {
+            let axis = lookup.get_mut(&root)?;
+            let mut cuts = Vec::new();
+            for rank in ranks {
+                *left = left.saturating_sub(1);
+                if *left == 0 || rank >= axis.runs.len() {
+                    return None;
+                }
+                let mark = p.mark();
+                let value = axis.runs.select(p, rank);
+                let rejected = probes.refutes(input.s, p, root, value, left);
+                p.rewind(mark);
+                if *left == 0 {
+                    return None;
+                }
+                if rejected {
+                    cuts.push(rank);
+                }
+            }
+            if !cuts.is_empty() {
+                axis.runs = axis.runs.omit(p, &cuts, left)?;
+                if axis.runs.len() == 0 {
+                    return Some(Support::Empty);
+                }
+                changed = true;
+            }
+        }
+        changed.then_some(Support::Finite(()))
+    }
+}
+
 pub(super) struct Probes<'a> {
     pub(super) limit: usize,
     pub(super) sources: &'a Sources,
@@ -136,10 +222,14 @@ impl<'a> Probes<'a> {
         if let Some(&answer) = self.checked.get(&id) {
             return answer;
         }
-        self.push(id, Plane::constant(zero()));
-        let answer = self.ask(s, p, left);
+        let answer = self.refutes(s, p, id, zero(), left);
         self.checked.insert(id, answer);
         answer
+    }
+
+    fn refutes(&mut self, s: &State, p: &mut Pool, id: Id, value: Word, left: &mut usize) -> bool {
+        self.push(id, Plane::constant(value));
+        self.ask(s, p, left)
     }
 
     // The one remaining input stays indeterminate. A probe can only

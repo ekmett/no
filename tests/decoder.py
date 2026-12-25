@@ -717,6 +717,27 @@ later : pi (0 x y : int).
     assert classes(invert,"--weight",f"{-h-4}=4")[1:]==(wanted,(0,0))
     for cut in ("ne x (-1) & ","ne x 1 & "):
         assert "unresolved" in run(invert.replace(cut,""),*draw,error=True)
+    # Before any address is allocated to x, y=1 forces 0=3.
+    # With an existing seven-way split those two addresses remain.
+    constraint="not (ne (int_mul z (sub y 1)) (int_add (int_mul y (sub y 1)) 3))"
+    poles=f"p : int -> int -> int -> type = x y z => {band} & {square} & {constraint}. %query all p _ _ _."
+    for example,weight,dead in [(poles,4,2),(poles.replace("=>","=> lt -5 x & lt x 3 &"),2,4)]:
+        assert classes(example,"--weight",f"0={weight}")[1:]==({
+            "p (-2) 4 5":(1,Fraction(1,8)), "p 0 0 (-3)":(1,Fraction(weight,8)),
+            "p 2 4 5":(1,Fraction(1,8))},(dead,Fraction(dead,8)))
+    assert "unresolved" in run(poles.replace(" 3))"," (int_add x 1)))"),*draw,error=True)
+    # The second product is waiting on z. Each conflict follows by
+    # temporarily supplying just the corresponding original x.
+    chain=(f"p : int -> int -> int -> int -> type = x y z w => {band} & {square} & "
+           "not (ne (int_mul z (int_add x 1)) (int_add (int_mul y (int_add x 1)) 3)) & "
+           "not (ne (int_mul w (sub x 1)) z). %query all p _ _ _ _.")
+    assert sorted(run(chain))==["p (-4) 16 15 (-3)","p 0 0 3 (-3)","p 2 4 5 5"]
+    # A whole refutation after a priced constructor and its two hidden
+    # signed roots fails both existing paths without another split.
+    bad=constraint.replace("(sub y 1)","(int_mul x (sub x 2))")
+    paid=("p : int -> type. ok : p 9. via : pi (0 x y z : int). "
+          f"{band} -> {square} -> {bad} -> {rival} -> p 4. %query all p (int_mul X X).")
+    assert classes(paid,"--weight","via=3")==(["p 9"],{"p 9":(2,Fraction(1,4))},(2,Fraction(3,4)))
     # The earlier output z depends on a cycle. Substitution leaves
     # y²+y=2. The weight belongs to y, even when y+8 has a lower
     # address than the free cell to which matching has linked y.
