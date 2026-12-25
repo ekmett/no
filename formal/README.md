@@ -3193,6 +3193,17 @@ that skipping obsolete entries preserves the choice. `execute`
 connects a saved proposal to its original equation after intervening
 writes, provided earlier inputs remain intact and its output is free.
 
+[QuadraticMinimum.lean](QuadraticMinimum.lean) finds the least absolute
+value of a multiplier on the surviving integer runs. It splits the
+legal ranks at the [quadratic turn and sign changes](QuadraticProfiles.lean).
+Between cuts the magnitude is monotone. Test each start, its predecessor
+when present, and the last rank. For `x² − 8` on `−10 ≤ x ≤ −1`,
+the sign changes at `−2`. Its predecessor `−3` gives the minimum
+magnitude of 1. A gap can move that predecessor to a different run.
+`minimum_eq` proves agreement with exhaustive evaluation. An empty
+support gives no minimum. A minimum of zero means a legal rank
+makes the multiplier vanish.
+
 #### Checking signed arithmetic through a producer schedule
 
 An arithmetic definition can outgrow a quadratic projection while

@@ -491,6 +491,7 @@ roots = [
   "PointReplay",
   "ExteriorWrites",
   "TrialLedger",
+  "QuadraticMinimum",
   "ProducerSections",
   "ReaderIndex",
   "ProbePlane",
