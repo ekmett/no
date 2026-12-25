@@ -323,6 +323,30 @@ opaque = """q : type. unknown : nat. p : nat -> type. ok : p 1.
 missing : not q -> p 2. mixed : (lt 1 2 & q) -> p 3.
 stuck : not (ne unknown unknown) -> p 4. %query all p _."""
 assert run(opaque) == ["p 1","unresolved"]
+pred="small : nat -> type = x => lt x 2. another : small 0. yes : type = lt 0 1. "
+for declaration in [
+    "p : nat -> type. use : pi (0 x : nat). (small x & yes) -> p x.",
+    "p : nat -> type = x => small x & yes.",
+    "p : nat -> type = x => small x.",
+    "p : nat -> type = small.",
+]:
+    assert run(pred+declaration+" %query all p _.")==["p 0","p 1"]
+# A direct call admits both the checked comparison and the named proof.
+assert run(pred+"p : type. a : small 0 -> p. %query all p.")==["p","p"]
+short="window : nat -> nat -> type = n x => lt n x & lt x 4. p : nat -> type = window 1."
+assert run(short+" %query all p _.")==["p 2","p 3"]
+partial="window : nat -> nat -> type = n x => lt n x & lt x 4. p : nat -> nat -> type = n => window n."
+assert run(partial+" %query all p 1 _.")==["p 1 2","p 1 3"]
+perm_alias=("bound : nat -> type = x => lt 0 x & lt x 3. "
+            "arrange : nat -> nat -> type = x y => bound x & bound y & ne x y.")
+assert run(perm_alias,flags=("--jit-proof",))
+query=perm_alias+" %query all arrange _ _."
+assert run(query)==run(query,flags=("--no-jit",))==["arrange 1 2","arrange 2 1"]
+guarded="p : nat -> type. use : (q (x => x) & lt 0 1) -> p 1. %query all p _."
+assert run("q : (nat -o nat) -> type = f => lt (f 1) 2. "+guarded)==["unresolved"]
+alias="above : pi (0 n : nat). type = lt 1. p : nat -> type. "
+assert run(alias+"a : pi (0 lt : nat). (above lt & ne lt 3) -> p lt. %query p 2.")==["p 2"]
+assert run(alias+"a : pi (0 lt : nat -> type). (lt 2 & above 2) -> p 1. %query all p _.")==["unresolved"]
 
 # Grade zero suspends usage obligations throughout the argument, including
 # newly bound variables. No occurrence there consumes a live resource.

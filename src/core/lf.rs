@@ -599,6 +599,12 @@ impl Kernel {
     pub fn constant_type(&self, id: Id) -> Id {
         self.decls[&id].0
     }
+    pub(crate) fn definition(&self, id: Id) -> Option<Id> {
+        self.decls.get(&id)?.1
+    }
+    pub(crate) fn comparison_head(&self, id: Id) -> bool {
+        id == self.lt || id == self.ne || id == self.int_lt || id == self.int_ne
+    }
     pub fn declared(&self, name: &str) -> bool {
         self.globals.contains_key(name) || self.blocks.iter().any(|b| b.name == name)
     }
@@ -1104,7 +1110,7 @@ impl Kernel {
         if let App(f, y) = self.nodes[t] {
             if let App(op, x) = self.nodes[f] {
                 let signed = op == self.int_lt || op == self.int_ne;
-                if signed || op == self.lt || op == self.ne {
+                if self.comparison_head(op) {
                     let a = self.whnf(x)?;
                     let b = self.whnf(y)?;
                     let values = match (self.node(a), self.node(b)) {

@@ -149,6 +149,24 @@ with tempfile.TemporaryDirectory() as directory:
     assert sorted(selected)==["p 1","p 2"]
     assert counts=={"p 1":(1,Fraction(1,4)),"p 2":(2,Fraction(1,2))}
     assert rejected==(1,Fraction(1,4))
+    # A decision sees the arithmetic body once. A direct premise keeps
+    # every available proof, including an additional named constructor.
+    aliases=("small : nat -> type = x => lt x 2. extra : small 0. yes : type = lt 0 1. "
+             "p : nat -> type. via : (small 0 & yes) -> p 0. direct : small 0 -> p 1. "
+             "%query all p _.")
+    _,counts,failed=classes(aliases)
+    assert counts=={"p 0":(1,Fraction(1,2)),"p 1":(2,Fraction(1,2))} and failed==(0,0)
+    family=("small : nat -> type = x => lt x 2. p : nat -> type = small. "
+            "extra : p 1. %query all p _.")
+    assert Counter(run(family))==Counter({"p 0":1,"p 1":2})
+    assert classes(family)[1]=={"p 0":(1,Fraction(1,4)),"p 1":(2,Fraction(3,4))}
+    # A failed left conjunct cannot discharge a negation with an opaque
+    # right child. This is also true under an alias of a nullary predicate.
+    for atom in ("hidden : type.", "n : nat. hidden : type = ne n 0."):
+        blocked=atom+" p : nat -> type. ok : p 0. via : not (lt 1 0 & hidden) -> p 1."
+        assert run(blocked+" %query all p _.")==["p 0","unresolved"]
+        assert "unresolved" in run(blocked+" %query p _.","--draw-answers",error=True)
+        assert run(blocked+" %query all p 0.","--draw-answers")==["p 0"]
     # The same finite relation is presented by a family and by a
     # constructor with a computed head. Pinning the result selects x=-1.
     defs = "lo : int = sub 1 4. hi : nat = add 1 1. delta : int = int_add 0 1. "

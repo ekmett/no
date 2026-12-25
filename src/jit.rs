@@ -154,9 +154,11 @@ pub fn lower(
     let mut sorts = Vec::new();
     let mut aliases = None;
     while let Node::Pi(_, a, b, _) = k.node(kind) {
-        let Node::Lam(_, rhs) = k.node(body) else {
+        if let Node::Lam(_, rhs) = k.node(body) {
+            body = rhs;
+        } else if !Arithmetic::alias(k, body) {
             return;
-        };
+        }
         // Discovery has an immutable view of the checked signature. Only
         // potentially reducible domains need an arena for normalization.
         let sort = if matches!(k.node(a), Node::Const | Node::App(..)) && k.rigid_head(a).is_none()
@@ -173,10 +175,10 @@ pub fn lower(
         }
         sorts.push(sort);
         kind = b;
-        body = rhs;
     }
     let arity = sorts.len();
-    if kind != TYPE || arity == 0 || !Arithmetic::decision(k, body) {
+    if kind != TYPE || arity == 0 || !(Arithmetic::decision(k, body) || Arithmetic::alias(k, body))
+    {
         return;
     }
     let mut clause = Clause {

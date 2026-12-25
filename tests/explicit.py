@@ -447,6 +447,25 @@ with tempfile.TemporaryDirectory() as tmp:
     verify(index_source, graph, reject=True)
     assert run(no, index_source).strip() == "no_answer"
 
+    # Follow the declaration's own predicate references. The user cannot
+    # name the private predicate even though the graph binds its definition.
+    n = 2**290
+    private = (f"lo : int = sub 0 (add {n} 2). above : int -> type = x => lt lo x. "
+               f"band : int -> type = x => above x & lt x (-{n}).")
+    base.write_text(private)
+    lib.write_text("%import Base. p : int -> type. step : pi (0 x : int). "
+                   "(Base::band x & not (ne x x)) -> p x.")
+    index_source.write_text("%import Lib. %open Lib. %query p _.")
+    assert run(no,index_source).strip()==f"Lib::p (-{n+1})"
+    answer=run(no,"--draw-answers","--proof",index_source)
+    assert "Base::" not in answer
+    graph=compile_proof(index_source,answer)
+    assert "Base::above" in graph and "Base::band" in graph
+    verify(index_source,replace(answer,"Lib::p","Base::band"),reject=True)
+    base.write_text(private.replace("above x &","lt lo x &"))
+    verify(index_source,answer)
+    verify(index_source,graph,reject=True)
+
     # A visible object's type can determine a private erased argument.
     # This never makes the private type or its inhabitants available by name.
     base.write_text("secret : type. value : secret. other : secret.")

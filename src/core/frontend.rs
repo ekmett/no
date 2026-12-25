@@ -4,6 +4,7 @@ use crate::lf::{Binder, Kernel, Node};
 use crate::lf_parse::Scope;
 use crate::number::Word;
 use std::collections::{HashMap, HashSet};
+mod aliases;
 mod applications;
 pub mod builtin;
 mod computed;
@@ -184,6 +185,9 @@ impl<'a> Arithmetic<'a> {
         };
         // Complement only a known primitive. A failed search cannot
         // establish a negation, even when the positive goal is closed.
+        if !k.comparison_head(op) {
+            return None;
+        }
         match (negative, k.spelling(op)?) {
             (false, name @ ("lt" | "ne" | "int_lt" | "int_ne")) => Some(Self::Compare(name, x, y)),
             (true, "lt" | "int_lt") => Some(Self::Compare("<=", y, x)),
@@ -390,30 +394,10 @@ impl Frame<'_> {
     // Only a direct, saturated scalar family admits this fallback.
     // Its checked telescope determines the coordinates that can still
     // exclude a clause when another argument or premise cannot run.
-    fn scalar_head(&mut self, k: &mut Kernel, mut t: Id) -> Result<Option<Id>, String> {
-        let mut args = Vec::new();
-        while let Node::App(f, x) = k.node(t) {
-            args.push(x);
-            t = f;
-        }
-        if !matches!(k.node(t), Node::Const) {
+    fn scalar_head(&mut self, k: &mut Kernel, t: Id) -> Result<Option<Id>, String> {
+        let Some((t, mut args)) = aliases::scalar_spine(k, t)? else {
             return Ok(None);
-        }
-        let mut ty = k.constant_type(t);
-        for _ in &args {
-            let head = k.whnf(ty)?;
-            let Node::Pi(_, domain, body, _) = k.node(head) else {
-                return Ok(None);
-            };
-            if !matches!(k.whnf(domain)?, crate::lf::NAT | crate::lf::INT) {
-                return Ok(None);
-            }
-            ty = body;
-        }
-        if k.whnf(ty)? != crate::lf::TYPE {
-            return Ok(None);
-        }
-        args.reverse();
+        };
         for arg in &mut args {
             *arg = self
                 .operand(k, *arg)

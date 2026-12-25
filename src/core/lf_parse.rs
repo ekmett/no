@@ -1633,8 +1633,9 @@ impl Parser {
             }
         }
         self.lower_search(k)?;
-        if self.discovery.is_some() {
+        if let Some(discovery) = self.discovery {
             self.program.scope = self.scope.clone();
+            self.program.resolve_aliases(k, discovery)?;
             if !self.program.queries.is_empty() {
                 for query in &mut self.program.queries {
                     query.scope = self.scope.clone();

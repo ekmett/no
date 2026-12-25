@@ -261,6 +261,15 @@ be decidable. An opaque operand can leave a branch unresolved even
 when the other comparison is false. Failure to derive an arbitrary
 proposition supplies no evidence for its negation.
 
+Inside a decision, search can unfold a transparent predicate applied
+to its scalar arguments, including a predicate with no arguments.
+For `small : nat -> type = x => lt x 2.`, the guard `small x & lt 0 1`
+uses the bound on `x` and takes a single `decide` proof. A direct premise
+`small x -> p x` still calls `small` and can also use named proofs.
+Aliases such as `p : nat -> type = small.` use the same decision when
+fully applied. Opaque predicates and unsupported higher-order arguments
+can leave a guard unresolved.
+
 ### Signed search
 
 An [`int` parameter](LF.md#experimental-signed-integers) can range
