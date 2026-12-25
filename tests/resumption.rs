@@ -8,7 +8,7 @@ use no_core::{
 };
 use std::fmt::Write;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Op {
     Push(Word),
     Load(Word),
@@ -44,7 +44,7 @@ struct Limits {
 
 struct Machine<'a, C: Client> {
     pool: &'a mut Pool,
-    client: &'a C,
+    client: callbacks::Tracked<'a, C>,
     phase: Phase<'a>,
     cursor: usize,
     left: usize,
@@ -52,7 +52,6 @@ struct Machine<'a, C: Client> {
     scanned: usize,
     limits: Limits,
     stack: Vec<Word>,
-    history: Vec<Word>,
 }
 
 impl<'a, C: Client> Machine<'a, C> {
@@ -66,14 +65,13 @@ impl<'a, C: Client> Machine<'a, C> {
     ) -> Self {
         Self {
             pool,
-            client,
+            client: callbacks::Tracked::new(client, history),
             phase: Phase::Live(program),
             cursor,
             left: 0,
             scanned: 0,
             limits: Limits::default(),
             stack,
-            history,
         }
     }
 
@@ -108,12 +106,11 @@ impl<'a, C: Client> Machine<'a, C> {
                 Push(x) => self.stack.push(x),
                 Load(i) => {
                     let mut unseen = std::mem::take(&mut self.scanned)..to.reads;
-                    if !unseen.any(|t| self.client.supplied(t, &self.history, i)) {
+                    if !unseen.any(|t| self.client.supplied(t, i)) {
                         self.scanned = to.reads;
                         return;
                     }
                     self.stack.push(self.client.read(self.pool, i));
-                    self.history.push(i);
                 }
                 Add => {
                     let Some(y) = self.stack.pop() else {
@@ -237,7 +234,7 @@ impl<C: Client> Machine<'_, C> {
     }
 
     fn history_term(&self) -> String {
-        history(self.pool, &self.history)
+        history(self.pool, self.client.history())
     }
 
     fn checkpoint(&self) -> String {
@@ -260,17 +257,25 @@ impl<C: Client> Machine<'_, C> {
 // Observe at the provider boundary. A repeated read of one address can
 // consult a different history. Preserve the actual reply, including a
 // segment's instructions and successor, until the pool is available.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 enum Answer {
     Await,
     Stop,
     Segment(Vec<Op>, usize),
 }
 
-#[derive(Clone)]
+// The independent reference observer stores literal slices. The
+// tracked adapter needs only a length into its own append-only tape.
+#[derive(Clone, PartialEq, Eq)]
+enum ObservedHistory {
+    Prefix(usize),
+    Literal(Box<[Word]>),
+}
+
+#[derive(Clone, PartialEq, Eq)]
 enum Probe {
     Call(usize, usize, Answer),
-    Read(usize, Vec<Word>, Word, bool),
+    Read(usize, ObservedHistory, Word, bool),
     Fetch(Word, Word),
 }
 
@@ -283,86 +288,66 @@ struct Window {
     point: String,
 }
 
-struct Monitor<C> {
-    client: C,
-    probes: std::cell::RefCell<Vec<Probe>>,
+struct Recording {
+    addresses: Vec<Word>,
+    windows: Vec<Window>,
 }
 
-impl<C: Client> Monitor<C> {
-    fn new(client: C) -> Self {
-        Self {
-            client,
-            probes: Default::default(),
-        }
-    }
-}
+#[path = "resumption/callbacks.rs"]
+mod callbacks;
 
-impl<C: Client> Machine<'_, Monitor<C>> {
-    fn capture(&mut self, end: Limits) -> Window {
+impl<C: Client> Machine<'_, C> {
+    fn capture(&mut self, end: Limits) {
         let old = self.limits;
         self.advance(end);
-        Window {
-            old,
-            end,
-            probes: self.client.probes.take(),
-            scanned: self.scanned,
-            point: self.checkpoint(),
+        self.client.pause(old, end, self.scanned, self.checkpoint());
+    }
+
+    fn windows(mut self, clocks: &[(usize, usize, usize)]) -> Recording {
+        for &(replies, reads, commands) in clocks {
+            self.capture(Limits {
+                replies,
+                reads,
+                commands,
+            });
         }
-    }
-
-    fn windows(&mut self, clocks: &[(usize, usize, usize)]) -> Vec<Window> {
-        clocks
-            .iter()
-            .map(|&(replies, reads, commands)| {
-                self.capture(Limits {
-                    replies,
-                    reads,
-                    commands,
-                })
-            })
-            .collect()
-    }
-}
-
-impl<C: Client> Client for Monitor<C> {
-    fn reply(&self, pulse: usize, cursor: usize) -> Option<Reply<'_>> {
-        let reply = self.client.reply(pulse, cursor);
-        let answer = match &reply {
-            None => Answer::Await,
-            Some(Reply::Stop) => Answer::Stop,
-            Some(Reply::Segment(body, next)) => Answer::Segment(body.to_vec(), *next),
-        };
-        self.probes
-            .borrow_mut()
-            .push(Probe::Call(pulse, cursor, answer));
-        reply
-    }
-
-    fn supplied(&self, pulse: usize, history: &[Word], address: Word) -> bool {
-        let supplied = self.client.supplied(pulse, history, address);
-        self.probes
-            .borrow_mut()
-            .push(Probe::Read(pulse, history.to_vec(), address, supplied));
-        supplied
-    }
-
-    fn read(&self, pool: &mut Pool, address: Word) -> Word {
-        let value = self.client.read(pool, address);
-        self.probes.borrow_mut().push(Probe::Fetch(address, value));
-        value
+        self.client.finish()
     }
 }
 
 fn history(pool: &Pool, entries: &[Word]) -> String {
-    entries.iter().fold("start".into(), |h, &i| {
-        format!("(snoc {h} {})", pool.show(i))
-    })
+    let mut h = "(snoc ".repeat(entries.len());
+    h.push_str("start");
+    for &i in entries {
+        write!(h, " {})", pool.show(i)).unwrap();
+    }
+    h
+}
+
+impl Recording {
+    // Give each history a shared name in the No source too. Pulse keys
+    // and returned values are retained even when a caller repeats.
+    fn histories(&self, pool: &Pool) -> String {
+        let mut text = String::from("history0 = start.\n");
+        for (n, &i) in self.addresses.iter().enumerate() {
+            writeln!(text, "history{} = snoc history{n} {}.", n + 1, pool.show(i)).unwrap();
+        }
+        text
+    }
 }
 
 fn visits(pool: &Pool, probes: &[Probe]) -> String {
-    probes
-        .iter()
-        .fold("noVisits".into(), |xs, probe| match probe {
+    let mut text = String::new();
+    for event in probes.iter().rev() {
+        text.push_str(match event {
+            Probe::Call(..) => "(asked ",
+            Probe::Read(..) => "(tested ",
+            Probe::Fetch(..) => "(fetched ",
+        });
+    }
+    text.push_str("noVisits");
+    for probe in probes {
+        match probe {
             Probe::Call(t, p, reply) => {
                 let cmd = match reply {
                     Answer::Await => "await".into(),
@@ -371,19 +356,26 @@ fn visits(pool: &Pool, probes: &[Probe]) -> String {
                         format!("(segment {} {})", code(pool, body), depth(*next))
                     }
                 };
-                format!("(asked {xs} {} {} {cmd})", depth(*t), depth(*p))
+                write!(text, " {} {} {cmd})", depth(*t), depth(*p))
             }
-            Probe::Read(t, h, i, yes) => format!(
-                "(tested {xs} {} {} {} {})",
-                depth(*t),
-                history(pool, h),
-                pool.show(*i),
-                if *yes { "supplied" } else { "waiting" }
-            ),
-            Probe::Fetch(i, value) => {
-                format!("(fetched {xs} {} {})", pool.show(*i), pool.show(*value))
+            Probe::Read(t, h, i, yes) => {
+                let prior = match h {
+                    ObservedHistory::Prefix(n) => format!("history{n}"),
+                    ObservedHistory::Literal(entries) => history(pool, entries),
+                };
+                write!(
+                    text,
+                    " {} {prior} {} {})",
+                    depth(*t),
+                    pool.show(*i),
+                    if *yes { "supplied" } else { "waiting" }
+                )
             }
-        })
+            Probe::Fetch(i, value) => write!(text, " {} {})", pool.show(*i), pool.show(*value)),
+        }
+        .unwrap();
+    }
+    text
 }
 
 fn budget(from: usize, to: usize) -> String {
@@ -395,13 +387,15 @@ fn budget(from: usize, to: usize) -> String {
 
 // At zero horizons the uninstrumented machine reaches the first request.
 // Check the observed pulses and the fresh execution independently.
-fn replay(pool: &Pool, cursor: usize, windows: &[Window], source_view: bool) -> String {
+fn replay(pool: &Pool, cursor: usize, recording: &Recording, source_view: bool) -> String {
     let cursor = depth(cursor);
-    let mut text = format!(
-        "
-      saved0 = beginAt depth wire send rho zero zero zero {cursor} tape initial."
-    );
-    for (prev, w) in windows.iter().enumerate() {
+    let mut text = recording.histories(pool);
+    writeln!(
+        text,
+        "saved0 = beginAt depth wire send rho zero zero zero {cursor} tape initial."
+    )
+    .unwrap();
+    for (prev, w) in recording.windows.iter().enumerate() {
         let j = prev + 1;
         let (r, s) = (depth(w.old.replies), depth(w.end.replies));
         let (t, v) = (depth(w.old.reads), depth(w.end.reads));
@@ -452,7 +446,7 @@ fn run(
     clocks: &[(usize, usize, usize)],
 ) {
     let mut pool = Pool::new();
-    let client = Monitor::new(Example::new(pool.integer(offset)));
+    let client = Example::new(pool.integer(offset));
     let program = [prefix, suffix].concat();
     let mut source = format!(
         "%import ProbeTrace. %open ProbeTrace.
@@ -465,7 +459,7 @@ fn run(
         code(&pool, suffix),
         code(&pool, &program)
     );
-    let mut machine = Machine::new(&mut pool, &client, &program, 2, stack, history);
+    let machine = Machine::new(&mut pool, &client, &program, 2, stack, history);
     writeln!(
         source,
         "initial = ready {} {}.",
@@ -473,8 +467,8 @@ fn run(
         machine.history_term()
     )
     .unwrap();
-    let windows = machine.windows(clocks);
-    source.push_str(&replay(machine.pool, 2, &windows, true));
+    let recording = machine.windows(clocks);
+    source.push_str(&replay(&pool, 2, &recording, true));
     check(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
 }
 
@@ -549,9 +543,9 @@ fn program_counter_inside_a_larger_store() {
     ];
     let end = base.len() - 1;
     let mut pool = Pool::new();
-    let client = Monitor::new(Example::new(w(20)));
+    let client = Example::new(w(20));
     let mut machine = Machine::new(&mut pool, &client, &base[2..end], 2, vec![w(99)], vec![]);
-    let loading = machine.capture(Limits {
+    machine.capture(Limits {
         replies: 1,
         reads: 1,
         commands: 0,
@@ -574,7 +568,7 @@ fn program_counter_inside_a_larger_store() {
     let stale = stopped(2);
     let saved = machine.checkpoint();
 
-    let complete = machine.capture(Limits {
+    machine.capture(Limits {
         replies: 2,
         reads: 2,
         commands: 0,
@@ -585,7 +579,7 @@ fn program_counter_inside_a_larger_store() {
         machine.stack_term(),
         machine.history_term()
     );
-    let issued = machine.capture(Limits {
+    machine.capture(Limits {
         replies: 2,
         reads: 2,
         commands: 1,
@@ -637,7 +631,8 @@ fn program_counter_inside_a_larger_store() {
     assert!(check(&source(&stale))
         .unwrap_err()
         .contains("type mismatch"));
-    let transcript = replay(machine.pool, 2, &[loading, complete, issued], false);
+    let recording = machine.client.finish();
+    let transcript = replay(&pool, 2, &recording, false);
     let resume = format!(
         "%import PulseResume. %open PulseResume.
       %import ProbeTrace. %open ProbeTrace.
@@ -701,18 +696,17 @@ impl Client for Repeat {
     }
 }
 
-fn laps(pool: &mut Pool, clocks: &[(usize, usize, usize)]) -> Vec<Window> {
-    let client = Monitor::new(Repeat {
+fn laps(pool: &mut Pool, clocks: &[(usize, usize, usize)]) -> Recording {
+    let client = Repeat {
         body: [Load(Word::small(3))],
-    });
-    let mut m = Machine::new(pool, &client, &[], 3, vec![], vec![]);
-    m.windows(clocks)
+    };
+    Machine::new(pool, &client, &[], 3, vec![], vec![]).windows(clocks)
 }
 
 #[test]
 fn unread_pulses_are_local_to_one_request() {
     let mut pool = Pool::new();
-    let windows = laps(
+    let recording = laps(
         &mut pool,
         &[
             (1, 1, 2),
@@ -738,7 +732,7 @@ fn unread_pulses_are_local_to_one_request() {
       %check scanPC rom feed rho one two (nextBudget one) one zero initial :
         eq pause (retryPC rom feed rho one two (nextBudget one) (pausedAt zero zero empty start))
           (reached (ready (push 3 empty) (snoc start 3))).",
-        replay(&pool, 3, &windows, false)
+        replay(&pool, 3, &recording, false)
     );
     check(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
 }
@@ -749,8 +743,8 @@ fn unread_pulses_are_local_to_one_request() {
 #[test]
 fn totality_reconstructs_the_native_log_and_bounds_its_length() {
     let mut pool = Pool::new();
-    let windows = laps(&mut pool, &[(1, 1, 2), (3, 1, 2), (3, 2, 2)]);
-    let calls = &windows[2].probes;
+    let recording = laps(&mut pool, &[(1, 1, 2), (3, 1, 2), (3, 2, 2)]);
+    let calls = &recording.windows[2].probes;
     let entries = depth(calls.len());
     let pulses = depth(
         calls
@@ -796,7 +790,7 @@ fn totality_reconstructs_the_native_log_and_bounds_its_length() {
         agrees : eq (sample depth) lateLog expected = refl (sample depth) expected.
         cap = {cap}.
         %query budget (visitCount depth log1) cap.",
-            replay(&pool, 3, &windows, false)
+            replay(&pool, 3, &recording, false)
         )
     };
     // The first window contains exactly one unanswered caller pulse.
@@ -819,17 +813,94 @@ fn totality_reconstructs_the_native_log_and_bounds_its_length() {
     }
 }
 
+// The direct run has its own events and terminal state. The split run
+// first blocks on a call, then on a load, then revisits the same cursor.
+// It also includes an unchanged window and a fresh command.
+#[test]
+fn splitting_the_scan_preserves_every_callback_and_history() {
+    let mut pool = Pool::new();
+    let split = laps(
+        &mut pool,
+        &[(1, 1, 2), (3, 1, 2), (3, 2, 2), (3, 2, 2), (3, 2, 3)],
+    );
+    let direct = laps(&mut pool, &[(3, 2, 2)]);
+    assert!(split.addresses.starts_with(&direct.addresses));
+    let whole = &direct.windows[0];
+    let source = |seed: &str| {
+        format!(
+            "%import ProbeHistory. %open ProbeHistory.
+         %import ProbeGrow. %open ProbeGrow.
+         %import ProbePartition. %open ProbePartition.
+         {REVISIT}
+         wire = again.
+         send = feed.
+         initial = ready empty start.
+         tape = halt.
+         {}
+         wholePoint : checkpoint depth = {}.
+         wholeLog : visits depth = {}.
+         wholeIndex = {}.
+         wholeSample : sample depth = recorded wholeIndex wholePoint wholeLog.
+         direct : traceAt depth wire send rho zero three zero two (fromZero three)
+           (fromZero two) two saved0 wholeLog wholeIndex wholePoint =
+           <refl (sample depth) wholeSample,
+            <refl (sample depth) wholeSample,
+             refl (sample depth) (recorded wholeIndex wholePoint noVisits)>>.
+         growth = more zero two (fromZero two).
+         firstTwo = appendVisits depth log1 log2.
+         part = partition depth wire send rho zero one three zero one one
+           (fromZero one) growth (fromZero one) (sameBudget one) two zero
+           saved0 saved1 saved2 log1 log2 index1 index2 trace1 trace2.
+         together : eq (sample depth)
+           (recorded index3 saved3 (appendVisits depth firstTwo log3)) wholeSample =
+           partitionUnique depth wire send rho zero three three zero one two
+             (fromZero three) (sameBudget three) (fromZero one) (nextBudget one) two zero
+             saved0 saved2 saved3 firstTwo log3 index2 index3 part trace3
+             wholeLog wholeIndex wholePoint direct.
+         idle : eq (visits depth) (appendVisits depth log4 log5) log5 =
+           partitionVisits depth wire send rho three three three two two two
+             (sameBudget three) (sameBudget three) (sameBudget two) (sameBudget two) zero one
+             saved3 saved4 saved5 log4 log5 index4 index5 trace4 trace5 log5 index5 saved5 trace5.
+         incoming = {seed}.
+         restores : history -> type = h => eq (visits depth) (decoded depth h log5) log5.
+         %query restores incoming.",
+            replay(&pool, 3, &split, false),
+            whole.point,
+            visits(&pool, &whole.probes),
+            depth(whole.scanned)
+        )
+    };
+    let good = source("historyAt depth saved4");
+    let altered = source("snoc (snoc start 3) 4");
+    let claim = "%check traceHistory depth wire send rho three three two two
+        (sameBudget three) (sameBudget two) one saved4 log5 index5 saved5 trace5 :
+        restores incoming.";
+    let imports = modules(&good).unwrap();
+    let checked = imports.checked(3_900_000).unwrap();
+    let graph = checked.clone().compile_proof(&good, claim).unwrap();
+    for proof in [claim, graph.as_str()] {
+        assert_eq!(checked.clone().replay(&good, proof).unwrap(), 1);
+        assert!(checked
+            .clone()
+            .replay(&altered, proof)
+            .unwrap_err()
+            .contains("type mismatch"));
+    }
+}
+
 // Keep the same uninstrumented checkpoint for every mutation. A silent
 // pulse is particularly easy to skip without changing that checkpoint.
 #[test]
 fn replay_binds_the_entire_provider_interaction() {
     let mut pool = Pool::new();
-    let windows = laps(&mut pool, &[(1, 1, 2), (3, 1, 2), (3, 2, 2)]);
+    let recording = laps(&mut pool, &[(1, 1, 2), (3, 1, 2), (3, 2, 2)]);
+    let windows = &recording.windows;
     let source = |prior: &str, w: &Window| {
         let old = w.old;
         let end = w.end;
         format!(
             "{REVISIT}
+          {}
           prior : checkpoint depth = {prior}.
           actual : checkpoint depth = {}.
           offset = {}.
@@ -839,6 +910,7 @@ fn replay_binds_the_entire_provider_interaction() {
             traceAt depth again feed rho {} {} {} {}
               {} {} {} prior log j actual.
           %query accepts observed offset.",
+            recording.histories(&pool),
             w.point,
             depth(w.scanned),
             visits(&pool, &w.probes),
@@ -902,11 +974,11 @@ fn replay_binds_the_entire_provider_interaction() {
         .probes
         .iter_mut()
         .find_map(|p| match p {
-            Probe::Read(_, h, _, _) if !h.is_empty() => Some(h),
+            Probe::Read(_, h @ ObservedHistory::Prefix(1), _, _) => Some(h),
             _ => None,
         })
         .expect("same cursor should receive a new read history");
-    prior[0] = Word::small(4);
+    *prior = ObservedHistory::Literal(vec![Word::small(4)].into_boxed_slice());
     let mut fetched = again.clone();
     let Some(Probe::Fetch(_, value)) = fetched.probes.last_mut() else {
         panic!("expected a successful fetch")

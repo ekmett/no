@@ -562,8 +562,12 @@ preserves the result of finishing the remaining scan. This connects
 any accepted log to the uninstrumented window transition, and a chain
 of advances to fresh execution. The [totality proof](LF.md#bounding-the-number-of-provider-calls)
 constructs a finite accepted log for any checkpoint and bounds the
-pulse and callback counts of all accepted logs. Next prove that the
-Rust iterator and mutable state produce such a log on every advance.
+pulse and callback counts of all accepted logs. The [history and
+partition laws](LF.md#sharing-read-histories-across-advances) recover
+the exact logical callbacks from shared prefixes and show that splitting
+a run preserves their order. Next relate the Rust iterator and mutable
+state to those laws for arbitrary clients satisfying the fixed-provider
+contract.
 
 ## Reproduction
 

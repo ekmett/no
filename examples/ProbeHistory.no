@@ -1,0 +1,326 @@
+# Check this proof and its imports with no --steps 1600000 examples/ProbeHistory.no.
+%import Caller.
+%import resumption.
+%import ProbeTrace.
+%import ProbeCost.
+%open Caller.
+%open resumption.
+%open ProbeTrace.
+%open ProbeCost.
+%use foundation.
+
+# Invariants observe the chronological log, the current successful-read
+# history, and the next read pulse at that history. A caller can run
+# only between reads. Only a successful fetch extends the history.
+rules : pi (0 a : type). generator a -> pulses -> env -> pi (0 p : visits a -> history -> depth -> type). type =
+  a gen send rho p =>
+    (pi (w xs : visits a) (w h : history) (w j : depth) (w q : a).
+      p xs h zero -> p (asked xs j q (gen j q)) h zero) &
+    ((pi (w xs : visits a) (w h : history) (w j : depth) (w i : nat).
+      p xs h j -> eq gate (send j h i) waiting ->
+      p (tested xs j h i waiting) h (tick j)) &
+     (pi (w xs : visits a) (w h : history) (w j : depth) (w i : nat).
+      p xs h j -> eq gate (send j h i) supplied ->
+      p (fetched (tested xs j h i supplied) i (rho i)) (snoc h i) zero)).
+
+# Keep the cursor for a blocked command separate from the read pulse.
+located : pi (0 a : type) (0 p : visits a -> history -> depth -> type). sample a -> type =
+  a p x => pi (0 test : sample a -> type).
+    (pi (w j : depth) (w s : stack) (w h : history) (w xs : visits a).
+      p xs h zero -> test (recorded j (finished (ready s h)) xs)) ->
+    (pi (w j : depth) (w h : history) (w xs : visits a).
+      p xs h zero -> test (recorded j (finished (underflow h)) xs)) ->
+    (pi (w j d : depth) (w q : a) (w s : stack) (w h : history) (w xs : visits a).
+      p xs h zero -> test (recorded j (atCaller d q s h) xs)) ->
+    (pi (w j d : depth) (w q : a) (w i : nat) (w k : code) (w s : stack) (w h : history)
+        (w xs : visits a).
+      p xs h j -> test (recorded j (atLoad d q i k s h) xs)) ->
+    test x.
+
+# Local instructions cannot initiate a second provider call. The first
+# load parks its continuation and the same successful-read history.
+localState : pi (0 a : type) (0 p : visits a -> history -> depth -> type).
+    worker a -> history -> visits a -> type =
+  a p run h xs =>
+    (pi (w s : stack). located a p (recorded zero (run (ready s h)) xs)) &
+    located a p (recorded zero (run (underflow h)) xs).
+
+keepAdd : pi (0 a : type) (0 p : visits a -> history -> depth -> type)
+    (w run : worker a) (w h : history) (w xs : visits a).
+    localState a p run h xs -> pi (1 s : stack).
+    located a p (recorded zero (run (addStep (ready s h))) xs) =
+  a p run h xs next s =>
+    case s return (z => located a p (recorded zero (run (addStep (ready z h))) xs)) of
+      | empty => snd next
+      | push x tail => case tail return (z =>
+          located a p (recorded zero (run (addStep (ready (push x z) h))) xs)) of
+        | empty => snd next
+        | push y rest => reuseStack rest (z =>
+            located a p (recorded zero (run (ready (push (add y x) z) h)) xs))
+            (z => fst next (push (add y x) z))
+      end
+    end.
+
+silentHistory : pi (0 a : type) (0 p : visits a -> history -> depth -> type)
+    (w rho : env) (w d : depth) (w q : a) (w h : history) (w xs : visits a).
+    p xs h zero -> pi (1 c : code).
+    localState a p (launch a (u => await) unavailable rho d q c) h xs =
+  a p rho d q h xs ok =>
+    byCode (c => localState a p (launch a (u => await) unavailable rho d q c) h xs)
+      ((case d return (n =>
+          localState a p (runCaller a (u => await) unavailable rho n q) h xs) of
+         | zero => <s test done fault ask load => ask zero zero q s h xs ok,
+                    test done fault ask load => fault zero h xs ok>
+         | tick n => <s test done fault ask load =>
+                    ask zero (tick (fst (planCaller a (u => await) unavailable rho n))) q s h xs ok,
+                    test done fault ask load => fault zero h xs ok>
+       end))
+      (n k ih => <s => fst ih (push n s),snd ih>)
+      (i k ih => <s => sym (checkpoint a)
+         (launch a (u => await) unavailable rho d q (load_op i k) (ready s h))
+         (atGate a (u => await) unavailable rho d q k i s h waiting)
+         (loadAt a d q unavailable rho i
+           (planSuffix a d q unavailable rho (runCaller a (u => await) unavailable rho d q) k) s h)
+         (z => located a p (recorded zero z xs))
+         (test done fault ask load => load zero d q i
+           (fst (planSuffix a d q unavailable rho (runCaller a (u => await) unavailable rho d q) k))
+           s h xs ok),
+         snd ih>)
+      (k ih => <s => keepAdd a p (launch a (u => await) unavailable rho d q k) h xs ih s,
+                  snd ih>).
+
+callerHistory : pi (0 a : type) (0 p : visits a -> history -> depth -> type)
+    (w rho : env) (w j d : depth) (w q : a) (w s : stack) (w h : history)
+    (w xs : visits a) (1 cmd : command a).
+    p (asked xs j q cmd) h zero ->
+    located a p (probeCaller a j cmd rho d q s h xs) =
+  a p rho j d q s h xs cmd =>
+    byCommand a cmd (c => p (asked xs j q c) h zero ->
+      located a p (probeCaller a j c rho d q s h xs))
+      (ok test done fault ask load =>
+        ask (tick j) (tick (fst (planCaller a (u => await) unavailable rho d))) q s h
+          (asked xs j q await) ok)
+      (ok test done fault ask load => done zero s h (asked xs j q stop) ok)
+      (c next ok => sym (checkpoint a)
+        (issuedAt a (u => await) unavailable rho d q (segment c next) (ready s h))
+        (launch a (u => await) unavailable rho d next c (ready s h))
+        (issueSegment a (u => await) unavailable rho d q next c s h)
+        (z => located a p (recorded zero z (asked xs j q (segment c next))))
+        (fst (silentHistory a p rho d next h (asked xs j q (segment c next)) ok c) s)).
+
+loadHistory : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (0 p : visits a -> history -> depth -> type). rules a gen send rho p ->
+    pi (w j d : depth) (w q : a) (w i : nat) (w k : code)
+       (w s : stack) (w h : history) (w xs : visits a).
+    p xs h j -> located a p (probeLoad a j (send j h i) rho d q i k s h xs) =
+  a gen send rho p valid j d q i k s h xs ok =>
+    (case (send j h i) return (g => eq gate (send j h i) g ->
+      located a p (probeLoad a j g rho d q i k s h xs)) of
+      | waiting => same test done fault ask load => load (tick j) d q i
+          (fst (planSuffix a d q unavailable rho (runCaller a (u => await) unavailable rho d q) k))
+          s h (tested xs j h i waiting) (fst (snd valid) xs h j i ok same)
+      | supplied => same => fst (silentHistory a p rho d q (snoc h i)
+          (fetched (tested xs j h i supplied) i (rho i))
+          (snd (snd valid) xs h j i ok same) k) (push (rho i) s)
+    end) (refl gate (send j h i)).
+
+keepWhen : pi (0 a : type) (0 p : visits a -> history -> depth -> type)
+    (1 n : depth) (w x y : sample a).
+    located a p x -> located a p y -> located a p (whenOpen (sample a) n <x,y>) =
+  a p n x y quiet next => case n return (i =>
+      located a p (whenOpen (sample a) i <x,y>)) of
+    | zero => quiet
+    | tick m => next
+  end.
+
+historyStep : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t : depth) (0 p : visits a -> history -> depth -> type).
+    rules a gen send rho p -> pi (w x : sample a).
+    located a p x -o located a p (probe a x gen send rho r t) =
+  a gen send rho r t p valid x before =>
+    before (y => located a p (probe a y gen send rho r t))
+      (j s h xs ok test done fault ask load => done j s h xs ok)
+      (j h xs ok test done fault ask load => fault j h xs ok)
+      (j d q s h xs ok => case d return (n =>
+          located a p (pollOne a (atCaller n q s h) gen send rho r t j xs)) of
+        | zero => test done fault ask load => ask j zero q s h xs ok
+        | tick n => keepWhen a p (distance j r)
+            (recorded j (atCaller (tick n) q s h) xs)
+            (probeCaller a j (gen j q) rho n q s h xs)
+            (test done fault ask load => ask j (tick n) q s h xs ok)
+            (callerHistory a p rho j n q s h xs (gen j q) (fst valid xs h j q ok))
+      end)
+      (j d q i k s h xs ok => keepWhen a p (distance j t)
+         (recorded j (atLoad d q i k s h) xs)
+         (withHistory (sample a) h (u => probeLoad a j (send j u i) rho d q i k s u xs))
+         (test done fault ask load => load j d q i k s h xs ok)
+         (sym (sample a)
+           (withHistory (sample a) h (u => probeLoad a j (send j u i) rho d q i k s u xs))
+           (probeLoad a j (send j h i) rho d q i k s h xs)
+           (historyOK (sample a) h (u => probeLoad a j (send j u i) rho d q i k s u xs))
+           (located a p)
+           (loadHistory a gen send rho p valid j d q i k s h xs ok))).
+
+historyRun : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t : depth) (0 p : visits a -> history -> depth -> type).
+    rules a gen send rho p -> pi (w x : sample a). located a p x ->
+    pi (1 n : depth). located a p (iterate (sample a) (u => probe a u gen send rho r t) n x) =
+  a gen send rho r t p valid x start =>
+    byDepth (n => located a p (iterate (sample a) (u => probe a u gen send rho r t) n x))
+      start
+      (n ih => historyStep a gen send rho r t p valid
+        (iterate (sample a) (u => probe a u gen send rho r t) n x) ih).
+
+# Erase the repeated histories while retaining every command,
+# availability test and fetched value in the same order.
+strip : pi (0 a : type). visits a -o visits a =
+  a xs => visits_ind (b ys => visits b) xs
+    <b => noVisits,
+    <b ys j q cmd ih => asked ih j q cmd,
+    <b ys j h i g ih => tested ih j start i g,
+     b ys i x ih => fetched ih i x>>>.
+
+# Regenerate a history from the initial tape and preceding fetches.
+# A test is never allowed to extend the tape by itself.
+%data restored : type -> type where
+  built : history -> visits A -o restored A.
+%end.
+keepCall : pi (0 a : type). restored a -o depth -> a -> command a -> restored a =
+  a acc => case acc return (b t => depth -> b -> command b -> restored b) of
+    | built h xs => j q cmd => built h (asked xs j q cmd)
+  end.
+keepRead : pi (0 a : type). restored a -o depth -> nat -> gate -> restored a =
+  a acc => case acc return (b t => depth -> nat -> gate -> restored b) of
+    | built h xs => j i g => built h (tested xs j h i g)
+  end.
+keepFetch : pi (0 a : type). restored a -o nat -> nat -> restored a =
+  a acc => case acc return (b t => nat -> nat -> restored b) of
+    | built h xs => i x => built (snoc h i) (fetched xs i x)
+  end.
+restore : pi (0 a : type). history -> visits a -o restored a =
+  a origin log => visits_ind (b xs => restored b) log
+    <b => built origin noVisits,
+    <b xs j p cmd ih => keepCall b ih j p cmd,
+    <b xs j h i g ih => keepRead b ih j i g,
+     b xs i x ih => keepFetch b ih i x>>>.
+entries : pi (0 a : type). restored a -o visits a =
+  a acc => case acc return (b t => visits b) of
+    | built h xs => xs
+  end.
+recovers : pi (0 a : type). history -> visits a -> history -> depth -> type =
+  a origin log h n => eq (restored a) (restore a origin (strip a log)) (built h log).
+
+recordRules : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w origin : history). rules a gen send rho (recovers a origin) =
+  a gen send rho origin =>
+    <xs h j q ih => cong (restored a) (restored a) (v => keepCall a v j q (gen j q))
+       (restore a origin (strip a xs)) (built h xs) ih,
+    <xs h j i ih waitingAt => cong (restored a) (restored a)
+       (v => keepRead a v j i waiting) (restore a origin (strip a xs)) (built h xs) ih,
+     xs h j i ih suppliedAt => cong (restored a) (restored a)
+       (v => keepFetch a (keepRead a v j i supplied) i (rho i))
+       (restore a origin (strip a xs)) (built h xs) ih>>.
+
+# The previous point fixes both the starting history and the offset
+# for its outstanding load. Command polls never advance that offset.
+stateHistory : state -o history = u => case u of
+  | ready s h => discardStack s history h
+  | underflow h => h
+end.
+historyAt : pi (0 a : type). checkpoint a -o history =
+  a point => case point of
+    | finished u => stateHistory u
+    | atCaller d q s h => discardStack s history h
+    | atLoad d q i k s h => discardCode k history (discardStack s history h)
+  end.
+readAt : pi (0 a : type). checkpoint a -o depth -> depth =
+  a point => case point return (b t => depth -> depth) of
+    | finished u => j => discardState u depth zero
+    | atCaller d q s h => j => discardReady s h depth zero
+    | atLoad d q i k s h => j => discardCode k depth (discardReady s h depth j)
+  end.
+
+startReady : pi (0 a : type) (0 p : visits a -> history -> depth -> type)
+    (w s : stack) (w h : history) (w j : depth).
+    p noVisits (discardStack s history h) (discardReady s h depth j) -o p noVisits h j =
+  a p s h j origin => ignoreReady depth s h j (p noVisits h)
+    (ignoreStack history s h (v => p noVisits v (discardReady s h depth j)) origin).
+
+historyOpen : pi (0 a : type) (0 p : visits a -> history -> depth -> type)
+    (w r t extra : depth) (1 prior : checkpoint a).
+    p noVisits (historyAt a prior) (readAt a prior t) ->
+    located a p (openWindow a prior r t extra) =
+  a p r t extra prior =>
+    byPoint a prior (point => p noVisits (historyAt a point) (readAt a point t) ->
+        located a p (openWindow a point r t extra))
+      (u => onState (v => p noVisits (stateHistory v) (discardState v depth zero) ->
+          located a p (recorded zero (finished v) noVisits)) u
+        <s h entry test done fault ask load =>
+           done zero s h noVisits (startReady a p s h zero entry),
+         h entry test done fault ask load =>
+           fault zero h noVisits (ignoreHistory depth h zero (p noVisits h) entry)>)
+      (q s h entry test done fault ask load =>
+        ask zero extra q s h noVisits (startReady a p s h zero entry))
+      (d q s h entry test done fault ask load =>
+        ask r (tick (plusDepth d extra)) q s h noVisits (startReady a p s h zero entry))
+      (d q i k s h entry test done fault ask load =>
+        load t (plusDepth d extra) q i k s h noVisits
+          (startReady a p s h t
+            (ignoreCode depth k (discardReady s h depth t) (p noVisits (discardStack s history h))
+              (ignoreCode history k (discardStack s history h)
+                (u => p noVisits u (discardCode k depth (discardReady s h depth t))) entry)))).
+
+# This is chronological induction over an arbitrary accepted log.
+# A failed read advances the exact pulse at unchanged history. A
+# successful read appends one address and resets the pulse to zero.
+traceOrder : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r s t v : depth) (w replies : budget r s) (w loads : budget t v)
+    (w extra : depth) (w prior : checkpoint a)
+    (w log : visits a) (w j : depth) (w point : checkpoint a).
+    traceAt a gen send rho r s t v replies loads extra prior log j point ->
+    pi (0 p : visits a -> history -> depth -> type).
+    p noVisits (historyAt a prior) (readAt a prior t) -> rules a gen send rho p ->
+    located a p (recorded j point log) =
+  a gen send rho r s t v replies loads extra prior log j point trace p start valid =>
+    fst trace (located a p)
+      (historyRun a gen send rho s v p valid (openWindow a prior r t extra)
+        (historyOpen a p r t extra prior start) (visitCount a log)).
+
+decoded : pi (0 a : type). history -> visits a -o visits a =
+  a origin log => entries a (restore a origin (strip a log)).
+recovered : pi (0 a : type). history -> sample a -o sample a =
+  a origin x => case x return (b y => sample b) of
+    | recorded {b} j point xs => recorded j point (decoded b origin xs)
+  end.
+recoverAt : pi (0 a : type) (0 origin : history)
+    (0 j : depth) (0 point : checkpoint a) (0 xs : visits a) (0 h : history) (0 n : depth).
+    recovers a origin xs h n -o eq (sample a)
+      (recorded j point (decoded a origin xs)) (recorded j point xs) =
+  a origin j point xs h n ok =>
+    sym (restored a) (restore a origin (strip a xs)) (built h xs) ok
+      (v => eq (sample a) (recorded j point (entries a v)) (recorded j point xs))
+      (refl (sample a) (recorded j point xs)).
+recoversFrame : pi (0 a : type) (w origin : history) (w x : sample a).
+    located a (recovers a origin) x -o eq (sample a) (recovered a origin x) x =
+  a origin x valid => valid (z => eq (sample a) (recovered a origin z) z)
+    (j s h xs ok => recoverAt a origin j (finished (ready s h)) xs h zero ok)
+    (j h xs ok => recoverAt a origin j (finished (underflow h)) xs h zero ok)
+    (j d q s h xs ok => recoverAt a origin j (atCaller d q s h) xs h zero ok)
+    (j d q i k s h xs ok => recoverAt a origin j (atLoad d q i k s h) xs h j ok).
+
+# Replacing every embedded read history with an empty placeholder
+# loses nothing on a checked trace. Rebuild from just the initial
+# history and the stream of fetch addresses, preserving every event.
+traceHistory : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r s t v : depth) (w replies : budget r s) (w loads : budget t v)
+    (w extra : depth) (w prior : checkpoint a)
+    (w log : visits a) (w j : depth) (w point : checkpoint a).
+    traceAt a gen send rho r s t v replies loads extra prior log j point ->
+    eq (visits a) (decoded a (historyAt a prior) log) log =
+  a gen send rho r s t v replies loads extra prior log j point trace =>
+    sameVisits a j j point point (decoded a (historyAt a prior) log) log
+      (recoversFrame a (historyAt a prior) (recorded j point log)
+        (traceOrder a gen send rho r s t v replies loads extra prior log j point trace
+          (recovers a (historyAt a prior))
+          (refl (restored a) (built (historyAt a prior) noVisits))
+          (recordRules a gen send rho (historyAt a prior)))).

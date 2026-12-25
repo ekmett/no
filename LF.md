@@ -2020,7 +2020,7 @@ read pulse zero.
 
 ### Checking native probe logs
 
-The [monitor](tests/resumption.rs) wraps the Rust pulse provider. Each
+The [monitor](tests/resumption/callbacks.rs) wraps the Rust pulse provider. Each
 advance records the pulse and cursor for every command request, including
 the actual reply. A read test records the pulse, successful history,
 address and availability. A successful test also records the value fetch.
@@ -2059,6 +2059,39 @@ gives `traceWindow` for any previous checkpoint. Given its `beginAt`
 equality, `traceBounds` uses `scanBounds` to recover that equality at
 the new bounds.
 
+### Sharing read histories across advances
+
+The monitor owns one address vector. Every availability test receives
+the whole current slice and records its length. The only change to the
+vector is appending the address after a value fetch. Each old slice is
+therefore a prefix of the final vector, even if the vector was reallocated.
+The No input gives each prefix a shared name. Recording a test takes
+constant space for the history reference and requires no prefix scan.
+
+[ProbeHistory](examples/ProbeHistory.no) proves a corresponding law for
+accepted logs. The `traceOrder` induction rule tracks the current history
+and the next read pulse. A failed test advances the pulse by one at the
+same history. A successful test records the corresponding fetch, appends
+its address and resets the read pulse to zero. Thus the pairs of history
+length and pulse number increase strictly across read tests. The
+`traceHistory` theorem erases every embedded history and recovers the
+exact log from the initial history and the preceding fetches.
+
+The generator, availability function and value environment must stay
+fixed. A Rust client can use interior mutability to give a different
+response on the next visit to the same key. The monitor retains those
+calls too. The [differential tests](tests/resumption/callbacks.rs) compare
+them with independently copied slices. Replay against the original
+provider rejects a changed command or a changed value.
+
+[ProbeGrow](examples/ProbeGrow.no) lifts a pulse to a larger window.
+[ProbePartition](examples/ProbePartition.no) proves that concatenating
+two accepted logs yields the same ordered callbacks, checkpoint and
+unread offset as one direct advance. Reply and read horizons can increase
+independently and the extra command allowances add. The Rust test
+compares a direct run to a split run interrupted at both a caller and a
+load. It also inserts an unchanged window before a fresh command.
+
 ### Bounding the number of provider calls
 
 [ProbeTotal](examples/ProbeTotal.no) constructs a finite accepted log
@@ -2088,11 +2121,16 @@ replay reject altered histories, replies, offsets, probe order and
 fetch values with the final checkpoint held fixed. They also reject a
 zero allowance for a real one-pulse log with every entry unchanged.
 
-The log and cost calculations check at the default budget. Check the
-two general proofs independently with
-`no --steps 1600000 examples/ProbeWindow.no` and
-`no --steps 2400000 examples/ProbeTotal.no`. Including imports, they
-used about 1.38 and 2.07 million steps respectively.
+The log and cost calculations check at the default budget. The larger
+proof checks include their imports.
+
+```
+no --steps 1600000 examples/ProbeWindow.no
+no --steps 1600000 examples/ProbeHistory.no
+no --steps 2400000 examples/ProbeTotal.no
+no --steps 2800000 examples/ProbeGrow.no
+no --steps 3200000 examples/ProbePartition.no
+```
 
 ### Quotients for interrupted execution
 
