@@ -25,6 +25,10 @@ pub enum Direction {
 
 use Direction::*;
 
+#[cfg(all(test, feature = "bench"))]
+#[path = "../../tests/bench/descent.rs"]
+pub(crate) mod descent;
+
 #[derive(Clone)]
 pub(super) struct Mode {
     family: Id,
@@ -165,15 +169,26 @@ impl Kernel {
                         self.render(p, 3)
                     )
                 })?;
+                #[cfg(all(test, feature = "bench"))]
+                descent::start(name, family, p, i, d, depth);
                 // Only the first unequal coordinate can justify descent.
                 // All later coordinates may change independently.
                 let smaller = parent
                     .iter()
                     .zip(child)
-                    .map(|(&x, &y)| (head[x], args[y]))
+                    .map(|(&x, &y)| {
+                        #[cfg(all(test, feature = "bench"))]
+                        descent::column(x, y);
+                        (head[x], args[y])
+                    })
                     .find(|&(x, y)| !self.same_measure(x, y, depth - d))
                     .is_some_and(|(x, y)| match self.node(y) {
-                        Var(j) => self.beneath(x, depth, d - 1 - j),
+                        Var(j) => {
+                            let level = d - 1 - j;
+                            #[cfg(all(test, feature = "bench"))]
+                            descent::target(level);
+                            self.beneath(x, depth, level)
+                        }
                         _ => false,
                     });
                 if !smaller {
@@ -313,11 +328,23 @@ impl Kernel {
 
     fn beneath(&self, t: Id, depth: usize, level: usize) -> bool {
         let (head, args) = self.mode_spine(t);
+        #[cfg(all(test, feature = "bench"))]
+        let mut remaining = args.len();
         self.rigid_head(head).is_some()
-            && args.into_iter().any(|x| match self.node(x) {
-                Var(i) => depth - 1 - i == level,
-                App(..) => self.beneath(x, depth, level),
-                _ => false,
+            && args.into_iter().any(|x| {
+                let hit = match self.node(x) {
+                    Var(i) => depth - 1 - i == level,
+                    App(..) => self.beneath(x, depth, level),
+                    _ => false,
+                };
+                #[cfg(all(test, feature = "bench"))]
+                {
+                    remaining -= 1;
+                    if hit {
+                        descent::edge(remaining);
+                    }
+                }
+                hit
             })
     }
 

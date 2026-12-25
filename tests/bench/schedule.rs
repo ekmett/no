@@ -14,9 +14,12 @@ struct Snapshot {
 }
 
 fn observed(source: &str, entry: &str) -> Result<Snapshot, String> {
-    let (parser, mut k) = Modules::default()
-        .checked(1_000_000)?
-        .projection(source, None)?;
+    let (checked, calls) = crate::lf::modes::descent::capture(|| {
+        Modules::default()
+            .checked(1_000_000)?
+            .projection(source, None)
+    });
+    let (parser, mut k) = checked?;
     let name = parser.resolved(entry.to_owned())?;
     let family = k.lookup(&name)?;
     let group = k.descent_group(family).ok_or("missing descent group")?;
@@ -37,6 +40,9 @@ fn observed(source: &str, entry: &str) -> Result<Snapshot, String> {
             roots.insert(k.rigid_head(domain).ok_or("nonrigid family")?);
             ty = body;
         }
+    }
+    for call in calls {
+        call.write(&k, group, &mut header);
     }
     let mut all = k.frozen_closure(&roots).ok_or("unfrozen dependency")?;
     let decls = k.frozen_members(&all)?;
@@ -172,24 +178,85 @@ fn checked_schedules() -> Result<(), String> {
     // This source permits the same concrete result via a wildcard.
     // Its compiled graph differs only in the original query annotation.
     let loose = source.replace("(cover (cover green))", "(cover (cover _))");
-    let sources = [source, &swapped, &gap, &named, &same, &loose];
+    // The first call preserves a constructed prefix across switched
+    // family columns. The second decreases earlier and grows its suffix.
+    // The last clause is checked after the order is installed.
+    let mutual = "
+        n : type.
+        z : n.
+        s : n -> n.
+        bit : type.
+        yes : bit.
+        no : bit.
+        rel : n -> n -> bit -> type.
+        turn : n -> n -> bit -> type.
+        %mode rel +X +Y -B.
+        %mode turn +Y +X -B.
+        zero : {0 x : n} -> rel z x yes.
+        outer : {0 i : n} -> {0 b : bit} -> turn (s z) i b -> rel (s i) z b.
+        inner : {0 i j : n} -> {0 b : bit} -> turn j (s i) b -> rel (s i) (s j) b.
+        reset : {0 x : n} -> turn x z yes.
+        next : {0 i : n} -> {0 b : bit} -> rel i (s z) b -> turn z (s i) b.
+        %terminates {X Y} (rel X Y _) (turn Y X _).
+        later : {0 i j : n} -> {0 b : bit} -> rel (s i) j b -> turn (s j) (s i) b.
+        %worlds () (rel _ _ _) (turn _ _ _).
+        %freeze n bit rel turn.
+        %query rel (s z) (s z) yes.";
+    // Removing a base case leaves all comparisons intact but breaks coverage.
+    let missing = observed(
+        &mutual.replace("zero : {0 x : n} -> rel z x yes.", ""),
+        "rel",
+    )?;
+    write!(input, "partial\n{}\n{}\n", missing.frozen, missing.plan).unwrap();
+
+    // Two different application paths reach the very same parameter.
+    let repeated = "
+        tree : type. tip : tree. node : tree -> tree -> tree.
+        bit : type. yes : bit. no : bit.
+        probe : tree -> bit -> type.
+        %mode probe +X -B.
+        base : probe tip yes.
+        twice : {0 x : tree} -> {0 b : bit} -> probe x b -> probe (node x x) b.
+        other : {0 x y : tree} -> probe (node x y) no.
+        %terminates X (probe X _).
+        %worlds () (probe _ _).
+        %freeze tree bit probe.
+        %query probe (node tip tip) yes.";
+    let sources = [
+        (source, "echo"),
+        (&swapped, "echo"),
+        (&gap, "echo"),
+        (&named, "echo"),
+        (&same, "echo"),
+        (&loose, "echo"),
+        (repeated, "probe"),
+        (mutual, "rel"),
+    ];
     let mut cases = Vec::new();
-    for src in sources {
-        let case = observed(src, "echo")?;
+    for (src, entry) in sources {
+        let case = observed(src, entry)?;
         write!(input, "issue\n{}\n{}\n", case.frozen, case.plan).unwrap();
         cases.push(case);
     }
+    // The checked order and every visited descent column are unchanged
+    // in the partial program, although the declaration graph is smaller.
+    fn annotations(case: &Snapshot) -> Vec<&str> {
+        let mut rows: Vec<_> = case.frozen.split_once("\n\n").unwrap().0.lines().collect();
+        rows.sort_unstable();
+        rows
+    }
+    assert_eq!(annotations(cases.last().unwrap()), annotations(&missing));
     let text = lean(&input, false);
     let proofs: Vec<_> = text.lines().collect();
     assert_eq!(proofs.len(), sources.len());
     let mut graphs = Vec::new();
-    for (src, proof) in sources.into_iter().zip(&proofs) {
+    for ((src, _), proof) in sources.into_iter().zip(&proofs) {
         graphs.push(compile(src, proof)?);
     }
-    let [base, reordered, shifted, visible, duplicate, wildcard] = cases.as_slice() else {
+    let [base, reordered, shifted, visible, duplicate, wildcard, ..] = cases.as_slice() else {
         unreachable!()
     };
-    let [dag, swapped_dag, shifted_dag, visible_dag, duplicate_dag, wildcard_dag] =
+    let [dag, swapped_dag, shifted_dag, visible_dag, duplicate_dag, wildcard_dag, ..] =
         graphs.as_slice()
     else {
         unreachable!()

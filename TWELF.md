@@ -870,6 +870,21 @@ It checks the complete telescope at both addresses. `linked` connects
 the resulting execution to the printed certificate and the original
 query annotation supplied by the Rust checker.
 
+[ScheduleDescent.lean](formal/ScheduleDescent.lean) checks the columns
+that the [termination checker](src/core/modes.rs) actually compares.
+The full test observes each premise's ordinal, position in the telescope,
+and path to the smaller argument. Only the equal prefix and first strict
+coordinate are visited. A callee can put those arguments in different
+positions. `Compared.instantiated` proves that the earlier arguments stay
+equal and the same path reaches a proper child after substitution.
+`linked` carries these comparisons through the ordered execution and
+identifies the lexical level in both declaration graphs. Any valid path
+to that level suffices.
+
+Removing a base clause can leave every comparison unchanged and destroy
+coverage. When rules overlap, strict descent by itself says nothing about
+which matching rule the interpreter uses.
+
 Swapping `pulseRed` and `pulseGreen` leaves the example's proof graph
 byte-for-byte unchanged because it uses neither rule. The full declaration
 prefix still detects a stale schedule. Conversely, two eligible rules may
