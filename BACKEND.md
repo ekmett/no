@@ -575,9 +575,41 @@ captured address increases by one and the local gets address zero.
 Thus a captured weight and count `(w,n)` become `(2w+1,n+1)`.
 
 Sibling lambdas discharge their own local independently, even if the
-types coincide. Leading additive arms can capture the same outer input.
-This rule introduces only linear object binders. Additive introductions
-and new natural binders inside a function premise remain outside it.
+types coincide. The rule introduces only linear object binders.
+A function premise requiring a fresh natural binder still lies
+outside the indexed planner.
+
+#### Sharing captures in an additive premise
+
+An indexed argument can also be an additive pair. The two arms must
+capture exactly the same addresses, even when part of the ambient
+context belongs to a sibling.
+
+```no
+a : type.
+b : type.
+c : type.
+p : nat -> type.
+f : a -o a -o b.
+g : a -o a -o c.
+k : {0 n : nat} -> (a -o (b & c)) -o a -o p n.
+%synth use : a -o a -o p 3.
+```
+
+In `x y => k (u => <f u x, g x u>) y`, both arms use the fresh `u`
+and the captured `x`. The outer permutation reserves `y` for the
+other argument. Replacing `g x u` by `g y u` fails even though the
+number and types of the reads still agree.
+
+The left arm supplies the capture list. The right arm starts with
+the [same addresses](formal/Relative.lean) aligned by type. At each
+position, choose among the remaining addresses of that type, move the
+old first address into the chosen position and consume the selected
+one. Each nontrivial selection uses the bounded ordinal equation.
+With `m` identical types there are `m!` orders and `m-1` equations.
+Each digit has at most 256 choices. The planner never builds a table
+of orders. The example above gives eight proofs under one plan,
+with two choices of capture and two orders in each arm.
 
 #### Choosing among alternatives
 

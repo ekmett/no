@@ -430,6 +430,53 @@ with tempfile.TemporaryDirectory() as tmp:
         "x y => k (u => pair u x) (v => pair y v)")
     reject_graph(wrong.replace("pi w ", "pi 1 "))
 
+    # The arms share a captured variable and a fresh local. Their
+    # orders vary independently. A sibling uses the other outer input.
+    shared = ("a : type. b : type. c : type. p : nat -> type. "
+              "f : a -o a -o b. g : a -o a -o c. "
+              "k : {0 n : nat} -> (a -o (b & c)) -o a -o p n. "
+              "%synth use : pi (1 x y : a). p 3.")
+    plan_for(shared)
+    seen = set()
+    for x, y in permutations("xy"):
+        for left, right in product(permutations("u" + x), repeat=2):
+            body = f"x y => k (u => <f {' '.join(left)}, g {' '.join(right)}>) {y}"
+            seen.add(tuple(boundary(body)))
+    assert len(seen) == 8
+    right_first = "x y => k (u => <f u x, g x u>) y"
+    prove("shared", right_first)
+    # The right-hand permutation has just two choices.
+    damaged = full.read_text().split()
+    damaged[3:5] = ["2", "0"]
+    refute(" ".join(damaged) + "\n", ["add"])
+
+    # Keeping the same counts and types cannot authorize the right
+    # arm to spend the sibling's input instead of the chosen capture.
+    source.write_text(shared.replace("1 x y", "w x y"))
+    good = compile_term(right_first)
+    cross = compile_term("x y => k (u => <f u x, g y u>) y")
+    plan_for(shared)
+    assert good.replace("pi w ", "pi 1 ") == compile_term(right_first)
+    reject_graph(cross.replace("pi w ", "pi 1 "))
+
+    # Match different argument orders before selecting from repeated
+    # types. A different multiset of leaves cannot share that selection.
+    aligned = (families + "f : p 1 -o p 2 -o p 1 -o q 3. "
+               "g : p 2 -o p 1 -o p 1 -o q 4. k : (q 3 & q 4) -o q 0. "
+               "%synth use : p 1 -o p 2 -o p 1 -o q 0.")
+    plan_for(aligned)
+    encode("x y z => k <f x y z, g y z x>")
+    source.write_text(aligned.replace("g : p 2 -o p 1", "g : p 2 -o p 2"))
+    run(lean, "--spine-plan", source, reject=True)
+
+    # An arm with 64! orders still has at most 64 choices per digit.
+    args = "a -o " * 64
+    plan_for(f"a : type. b : type. c : type. p : nat -> type. f : {args}b. "
+             f"g : {args}c. k : (b & c) -o p 0. %synth use : {args}p 0.")
+    names = [f"x{i}" for i in range(64)]
+    forward, backward = " ".join(names), " ".join(reversed(names))
+    encode(f"{forward} => k <f {forward}, g {backward}>")
+
     # Nested introductions can also lie under a whole-tree choice.
     # Their two ordinals and the direct head pack together in one word.
     plan_for("a : type. b : type. p : nat -> type. triple : a -o a -o a -o b. "

@@ -114,9 +114,9 @@ private theorem closeIndex {s : Scope} {b e q} (ok : q ≠ .one)
     | one => contradiction
     | zero | many => simpa [Proof.flow,Quantitative.scope,Scope.underIndex] using body.2.2
 
-private theorem closePair {s : Scope} {a b x y}
-    (l : Complete s a x) (r : Complete s b y) :
-    Complete s (.both a b) (.pair x y) :=
+private theorem closePair {s : Scope} {a b x y used}
+    (l : Result s a x used) (r : Result s b y used) :
+    Result s (.both a b) (.pair x y) used :=
   ⟨Bool.and_eq_true_iff.mpr ⟨l.1,r.1⟩,
     Bool.and_eq_true_iff.mpr ⟨l.2.1,r.2.1⟩,.alt l.2.2 r.2.2⟩
 
@@ -153,7 +153,7 @@ deriving instance DecidableEq for Index.Proof
 -- Every possible root declaration of this tree must pass the test.
 -- Under an application only the function can supply the root.
 private def roots (p : Nat → Bool) : Tree → Bool
-  | .port _ | .lam .. => false
+  | .port _ | .lam .. | .pair .. => false
   | .heads es _ => es.all fun e => p (owner e)
   | .app _ f _ => roots p f
   | .choice _ l r => roots p l && roots p r
@@ -199,20 +199,25 @@ theorem entered {supply : List Ty} {c : Binding} {js j}
       (Exchange.move c.order (c.domain::c.captures)) (c.enter j js) ∧
     c.leave (c.enter j js) = some (js,j) ∧
     Permutation.powerSum (c.enter j js) = 2 * Permutation.powerSum js + 1 ∧
-    (c.enter j js).length = js.length+1 := by
+    (c.enter j js).length = js.length+1 ∧ (js.Nodup → (c.enter j js).Nodup) := by
   have inside : j ≤ js.length := by
     rw [reads.length_eq]
     simp only [Binding.captures,List.length_append,List.length_replicate]
     omega
   have moved := Exchange.perm c.order ((js.map Nat.succ).insertIdx j 0)
   have order := moved.symm.trans (List.perm_insertIdx 0 _ (by simpa using inside))
-  refine ⟨PlanTree.moved c.order (reads.bind slot),?_,?_,?_⟩
+  refine ⟨PlanTree.moved c.order (reads.bind slot),?_,?_,?_,?_⟩
   · simp [Binding.enter,Binding.leave,inserted inside,guard,slot,List.eraseIdx_insertIdx_self,
       Function.comp_def]
   · rw [Binding.enter,Permutation.sum_perm order]
     change 2^0 + Permutation.powerSum (js.map Nat.succ) = _
     rw [Permutation.powerSum_succ,Nat.pow_zero,Nat.add_comm]
   · simpa using order.length_eq
+  · intro nd
+    apply order.symm.nodup
+    refine List.nodup_cons.mpr ⟨by simp,?_⟩
+    rw [List.Nodup,List.pairwise_map]
+    exact nd.imp (fun ne eq => ne (Nat.succ.inj eq))
 
 -- Application nodes visit the shared arguments in the first head's order.
 -- At the head, move whole subderivations into declaration order. The
@@ -255,6 +260,11 @@ private def fillWith : Tree → List Nat → List Nat → List Arg → Proof
   | .app a f x,js,es,args =>
     let y := fillWith x (js.drop (demand f).length) (es.drop (bases f).length) []
     fillWith f (js.take (demand f).length) (es.take (bases f).length) ((a,y)::args)
+  | .pair order sizes l r,js,es,_ =>
+    let ys := Relative.select (demand r) (Exchange.move order js) (es.take sizes.length)
+    let choices := es.drop sizes.length
+    .pair (fillWith l js (choices.take (bases l).length) [])
+      (fillWith r ys (choices.drop (bases l).length) [])
   | .choice b l r,js,es,_ =>
     let k := es.headD 0
     if k < b.left then fillWith l js (ChoiceTape.unpack (bases l) k) []
@@ -279,6 +289,11 @@ private def positionsWith : Tree → Proof → Nat → Option (List Arg × List 
     let ((_,y)::args,js,es) ← positionsWith f e (n+1) | failure
     let (_,ks,fs) ← positionsWith x y 0
     return (args,js++ks,es++fs)
+  | .pair order _ l r,.pair x y,0 => do
+    let (_,js,ls) ← positionsWith l x 0
+    let (_,ys,rs) ← positionsWith r y 0
+    let digits ← Relative.rank (demand r) (Exchange.move order js) ys
+    return ([],js,digits ++ (ls ++ rs))
   | .choice b l r,e,0 => do
     if b.first.contains (owner e) then
       let (_,js,es) ← positionsWith l e 0
@@ -308,6 +323,13 @@ private def validAt (s : Scope) (goal : Ty) : Tree → List Ty → Bool
     decide (Usage.run (e.flow s.grades) [] = some [])
   | .app a f x, args => a.fitsIn s.motives s.types s.indices &&
     validAt s goal f (a::args) && validAt s a x []
+  | .pair order sizes l r,args =>
+    match goal with
+    | .both a b => decide (
+      args = [] ∧ sizes = Relative.bases (demand r) ∧
+      Exchange.move order (demand l) = demand r ∧
+      validAt s a l [] = true ∧ validAt s b r [] = true)
+    | _ => false
   | .choice b l r, args => decide (
     args = [] ∧ validAt s goal l [] = true ∧ validAt s goal r [] = true ∧
     roots b.first.contains l = true ∧ roots (fun j => !b.first.contains j) r = true ∧
@@ -348,7 +370,7 @@ private theorem sum_eq {a b : List Nat} (p : a.Perm b) : a.sum = b.sum := by
 private theorem filledWith {s goal t js es} (args : List (Operand s))
     (ok : validAt s goal t (args.map Operand.ty))
     (reads : Permutation.Matches s.locals (demand t) js)
-    (picks : ChoiceTape.Within (bases t) es) :
+    (distinct : js.Nodup) (picks : ChoiceTape.Within (bases t) es) :
     let e := fillWith t js es (args.map Operand.arg)
     Result s goal e
       ⟨Permutation.powerSum js + (args.map Operand.weight).sum,
@@ -375,9 +397,9 @@ private theorem filledWith {s goal t js es} (args : List (Operand s))
     subst args
     cases picks with
     | cons pos more =>
-      obtain ⟨hit,undo,weight,len⟩ := entered (c:=c) reads (Nat.le_of_lt_succ pos)
+      obtain ⟨hit,undo,weight,len,fresh⟩ := entered (c:=c) reads (Nat.le_of_lt_succ pos)
       rw [order] at hit
-      obtain ⟨body,origin,_⟩ := ih (s:=s.obj c.domain) (goal:=b) [] valid hit more
+      obtain ⟨body,origin,_⟩ := ih (s:=s.obj c.domain) (goal:=b) [] valid hit (fresh distinct) more
       simp only [List.map_nil,List.length_nil,List.sum_nil,Nat.add_zero,weight,len] at body origin
       refine ⟨?_,?_,by simp [roots]⟩
       · simpa [fillWith] using closeAt body
@@ -420,10 +442,12 @@ private theorem filledWith {s goal t js es} (args : List (Operand s))
     rw [bases,ChoiceTape.Within.append_iff] at picks
     obtain ⟨left,right,rfl,l,r⟩ := reads
     obtain ⟨lf,rt,rfl,fst,snd⟩ := picks
-    obtain ⟨arg,rightOrigin,_⟩ := hx (goal:=d) [] ok.2 r snd
+    obtain ⟨arg,rightOrigin,_⟩ := hx (goal:=d) [] ok.2 r
+      (distinct.sublist (List.sublist_append_right _ _)) snd
     let next : Operand s :=
       ⟨(d,fillWith x right rt []),Permutation.powerSum right,right.length,ok.1.1,arg⟩
-    obtain ⟨fn,leftOrigin,source⟩ := hf (next::args) ok.1.2 l fst
+    obtain ⟨fn,leftOrigin,source⟩ := hf (next::args) ok.1.2 l
+      (distinct.sublist (List.sublist_append_left _ _)) fst
     dsimp only [fillWith]
     rw [← l.length_eq,List.take_left,List.drop_left,List.length_append,
         ← fst.length_eq,List.take_left,List.drop_left]
@@ -433,6 +457,28 @@ private theorem filledWith {s goal t js es} (args : List (Operand s))
       simp [next] at leftOrigin
       simp at rightOrigin
       simp [positionsWith,leftOrigin,rightOrigin]
+  | pair order sizes l r hl hr =>
+    cases goal <;> try contradiction
+    rename_i a b
+    simp only [validAt,decide_eq_true_eq,List.map_eq_nil_iff] at ok
+    obtain ⟨rfl,rfl,reorder,validL,validR⟩ := ok
+    rw [bases,ChoiceTape.Within.append_iff] at picks
+    obtain ⟨digits,both,rfl,selected,branches⟩ := picks
+    obtain ⟨ls,rs,rfl,lp,rp⟩ := ChoiceTape.Within.append_iff.mp branches
+    have start : Permutation.Matches s.locals (demand r) (Exchange.move order js) :=
+      reorder ▸ moved order reads
+    have ex := Exchange.perm order js
+    obtain ⟨mt,step,back⟩ := Relative.run start (ex.nodup distinct) selected
+    have same := ex.trans step
+    obtain ⟨left,origL,_⟩ := hl [] validL reads distinct lp
+    obtain ⟨right,origR,_⟩ := hr [] validR mt (same.nodup distinct) rp
+    simp only [List.map_nil,List.length_nil,List.sum_nil,Nat.add_zero] at left right origL origR
+    simp only [fillWith,List.map_nil,List.length_nil,List.sum_nil,Nat.add_zero,
+      ← selected.length_eq,List.take_left,List.drop_left,← lp.length_eq]
+    rw [← Permutation.sum_perm same,← same.length_eq] at right
+    refine ⟨closePair left right,?_,by simp [roots]⟩
+    simp [positionsWith,origL,origR,back]
+
   | choice b l r hl hr =>
     rw [validAt,decide_eq_true_eq] at ok
     obtain ⟨empty,validL,validR,ownerL,ownerR,order,sizesL,sizesR⟩ := ok
@@ -448,7 +494,7 @@ private theorem filledWith {s goal t js es} (args : List (Operand s))
       split
       next left =>
         obtain ⟨range,back⟩ := ChoiceTape.pack_unpack (show j < ChoiceTape.count (bases l) by omega)
-        obtain ⟨result,origin,source⟩ := hl [] validL reads range
+        obtain ⟨result,origin,source⟩ := hl [] validL reads distinct range
         have tag := source _ ownerL
         simp only [List.map_nil,List.length_nil] at origin tag source result
         refine ⟨result,?_,fun p h => source p (Bool.and_eq_true_iff.mp h).1⟩
@@ -459,7 +505,8 @@ private theorem filledWith {s goal t js es} (args : List (Operand s))
         obtain ⟨range,back⟩ := ChoiceTape.pack_unpack lt
         have mt : Permutation.Matches s.locals (demand r) (Exchange.move b.order js) :=
           order ▸ moved b.order reads
-        obtain ⟨result,origin,source⟩ := hr [] validR mt range
+        obtain ⟨result,origin,source⟩ := hr [] validR mt
+          ((Exchange.perm b.order js).nodup distinct) range
         have tag := source _ ownerR
         simp only [List.map_nil,List.length_nil,Bool.not_eq_true'] at origin tag source result
         refine ⟨?_,?_,fun p h => source p (Bool.and_eq_true_iff.mp h).2⟩
@@ -473,10 +520,10 @@ private theorem filledWith {s goal t js es} (args : List (Operand s))
 -- cannot yield the same proof at this tree.
 theorem filled {s goal t js es}
     (ok : valid s goal t) (reads : Permutation.Matches s.locals (demand t) js)
-    (picks : ChoiceTape.Within (bases t) es) :
+    (distinct : js.Nodup) (picks : ChoiceTape.Within (bases t) es) :
     Result s goal (fill t js es) ⟨Permutation.powerSum js,js.length⟩ ∧
     positions t (fill t js es) = some (js,es) := by
-  obtain ⟨term,hit,_⟩ := filledWith (s:=s) (t:=t) (goal:=goal) [] ok reads picks
+  obtain ⟨term,hit,_⟩ := filledWith (s:=s) (t:=t) (goal:=goal) [] ok reads distinct picks
   simp at hit
   exact ⟨by simpa [fill] using term, by simp [positions,fill,hit]⟩
 
@@ -521,6 +568,41 @@ theorem binding_iff {s c t b e} (ok : valid s (.arr .one c.domain b) (.lam c t))
     obtain ⟨j,js,slot,outer,inv⟩ := (Permutation.bind_iff other).mp mapped
     refine ⟨js,j::es,outer,.cons (Nat.lt_succ_of_le slot) picks,?_⟩
     simp [fill,fillWith,Binding.enter,← inv]
+
+-- The list records only the resources captured by this subtree. Its
+-- siblings and enclosing lambdas may account for other ambient slots.
+def Captures (s : Scope) (t : Tree) (e : Proof) (js : List Nat) :=
+  Permutation.Matches s.locals (demand t) js ∧ js.Nodup ∧
+    ∃ es, ChoiceTape.Within (bases t) es ∧ e = fill t js es
+
+-- The right arm may rearrange the same addresses in every type-correct
+-- order. Even a sibling with the same types cannot supply a fresh address.
+theorem pair_iff {s a b order sizes l r x y js}
+    (ok : valid s (.both a b) (.pair order sizes l r)) :
+    Captures s (.pair order sizes l r) (.pair x y) js ↔
+      Captures s l x js ∧ ∃ ys, js.Perm ys ∧ Captures s r y ys := by
+  simp only [valid,validAt,decide_eq_true_eq] at ok
+  obtain ⟨_,rfl,reorder,_,_⟩ := ok
+  have ex := Exchange.perm order js
+  have start (h : Permutation.Matches s.locals (demand l) js) :
+      Permutation.Matches s.locals (demand r) (Exchange.move order js) :=
+    reorder ▸ moved order h
+  constructor
+  · rintro ⟨reads,nd,es,picks,eq⟩
+    rw [bases,ChoiceTape.Within.append_iff] at picks
+    obtain ⟨digits,both,rfl,selected,branches⟩ := picks
+    obtain ⟨ls,rs,rfl,lp,rp⟩ := ChoiceTape.Within.append_iff.mp branches
+    obtain ⟨mt,step,_⟩ := Relative.run (start reads) (ex.nodup nd) selected
+    have same := ex.trans step
+    simp only [fill,fillWith,← selected.length_eq,List.take_left,List.drop_left,
+      ← lp.length_eq,Proof.pair.injEq] at eq
+    exact ⟨⟨reads,nd,ls,lp,eq.1⟩,_,same,mt,same.nodup nd,rs,rp,eq.2⟩
+  · rintro ⟨⟨reads,nd,ls,lp,rfl⟩,ys,same,mt,_,rs,rp,rfl⟩
+    obtain ⟨digits,selected,hit⟩ :=
+      Relative.complete (start reads) mt (ex.nodup nd) (ex.symm.trans same)
+    refine ⟨reads,nd,digits++(ls++rs),selected.append (lp.append rp),?_⟩
+    simp only [fill,fillWith,← selected.length_eq,List.take_left,List.drop_left,
+      ← lp.length_eq,hit]
 
 theorem choice_iff {s goal b l r e} (ok : valid s goal (.choice b l r)) :
     Represents s (.choice b l r) e ↔ Represents s l e ∨ Represents s r e := by
@@ -569,7 +651,8 @@ def assemble {s : Scope} {goal i t} {h : ChoiceTape.Block} {b}
       obtain ⟨left,right⟩ := (independent v).mp pass
       have picks := ChoiceTape.sound heads ls left
       have assigned := PermutationTape.sound ports rs right
-      obtain ⟨use,origin⟩ := filled ok assigned.1 picks
+      obtain ⟨use,origin⟩ := filled ok assigned.1
+        (assigned.2.symm.nodup List.nodup_range) picks
       unfold Permutation.powerSum at use
       rw [Permutation.weight assigned, assigned.2.length_eq,List.length_range] at use
       refine ⟨use,?_⟩
@@ -592,7 +675,7 @@ theorem complete {s : Scope} {goal i t js es} {h : ChoiceTape.Block} {b}
   obtain ⟨lp,xp,ep,bp,rp,pp⟩ := PermutationTape.complete ports reads
   refine ⟨lh ++ lp,xh ++ xp,?_,PermutationTape.bind_append bh bp,
     List.forall_mem_append.mpr ⟨rh,rp⟩,?_⟩
-  · simp [assemble,(filled ok reads.1 picks).2,eh,ep]
+  · simp [assemble,(filled ok reads.1 (reads.2.symm.nodup List.nodup_range) picks).2,eh,ep]
   · intro v store
     obtain ⟨first,second⟩ := (Compare.stores_append ..).mp store
     rw [bh.width] at second
@@ -736,6 +819,7 @@ theorem unique {source left right xs ys} (p : Program h)
 #print axioms filled
 #print axioms entered
 #print axioms binding_iff
+#print axioms pair_iff
 #print axioms choice_iff
 #print axioms complete
 #print axioms replay

@@ -1,4 +1,5 @@
 import IndexEvents
+import Relative
 
 /- Build a family of applications from a source telescope alone.
    Heads sharing a multiset of premises use one argument tree. Different
@@ -188,6 +189,7 @@ inductive Tree where
   | heads (es : List Proof) (orders : Orders)
   | app (domain : Ty) (fn arg : Tree)
   | lam (binding : Binding) (body : Tree)
+  | pair (order sizes : List Nat) (left right : Tree)
   | choice (branch : Branch) (left right : Tree)
 
 def demand : Tree → List Ty
@@ -195,7 +197,7 @@ def demand : Tree → List Ty
   | .heads _ _ => []
   | .app _ f x => demand f ++ demand x
   | .lam c _ => c.captures
-  | .choice _ l _ => demand l
+  | .pair _ _ l _ | .choice _ l _ => demand l
 
 -- Each entry is the radix of one ordinal. Independent subtrees do
 -- not require materializing the Cartesian product of their choices.
@@ -204,6 +206,7 @@ def bases : Tree → List Nat
   | .heads es _ => [es.length]
   | .app _ f x => bases f ++ bases x
   | .lam c t => (c.extra+1)::bases t
+  | .pair _ sizes l r => sizes ++ (bases l ++ bases r)
   | .choice b _ _ => [b.left + b.right]
 
 -- Erased parameters are initially unknown. A position in the result
@@ -478,6 +481,17 @@ private def build (locals globals : List Ty) (path : List Ty) (goal : Ty) :
       guard (leaves.length ≤ locals.length+1 ∧ h < 256)
       let some c := abstractInput a leaves | failure
       return (.lam c body,h+1)
+    if let .both a b := goal then
+      let (l,hl) ← build locals globals (goal::path) a depth
+      let (r,hr) ← build locals globals (goal::path) b depth
+      let h := max hl hr
+      let xs := demand l
+      let ys := demand r
+      guard (h < 256 ∧ xs.length ≤ locals.length ∧ ys.length = xs.length)
+      let some order := Exchange.align xs ys | failure
+      -- Keep one address vector. Each additional arm can only
+      -- permute the very same captures at matching types.
+      return (.pair order (Relative.bases ys) l r,h+1)
     let mut result := none
     for head in found.reverse do
       let mut tree := Tree.heads head.terms.reverse head.orders
@@ -504,6 +518,7 @@ private def build (locals globals : List Ty) (path : List Ty) (goal : Ty) :
 
 -- The caller shares this budget across the entire public statement.
 def derive (locals globals : List Ty) (goal : Ty) : StateT Nat Option Tree := do
+  guard (locals.length ≤ 256)
   guard (inBounds goal && locals.all inBounds && globals.all inBounds)
   let (tree,_) ← build locals globals [] goal 256
   return tree
