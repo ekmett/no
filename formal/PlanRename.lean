@@ -15,7 +15,7 @@ private def choose (direct : Bool) (profile : Nat → List Nat) (names : List Na
     Option Placement :=
   if direct then Observed.search src needs p q rows else
     match Forced.extendWith src needs rows with
-    | none => some (.pinned [[]])
+    | none => some (.pinned (.fixed [[]]))
     | some required =>
       if required.length < src.length then Observed.search src needs p q rows
       else Paths.search profile names src required p q

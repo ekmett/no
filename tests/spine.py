@@ -1215,10 +1215,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check_joint_placements(4, [([0, 1, 2, 3, 4, 5, 6, 7], False),
                                ([0, 1, 4, 5, 2, 3, 6, 7], False)])
 
-    def check_pinned_cycle():
-        # Red fixes n0 at slot 0 and blue fixes n3 at slot 3.
-        # Forward, 0→1 and 2→3 both rule out 1→2. Reverse, the
-        # forced edges leave only one place for the last pair.
+    def check_seven_cycle(pinned):
         slots = range(7)
 
         def names(prefix, order):
@@ -1226,7 +1223,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
         def markers(prefix):
             tags = "".join(f"tag {prefix}{i} -o " for i in slots)
-            return tags + f"red {prefix}0 -o blue {prefix}3 -o "
+            return tags + (f"red {prefix}0 -o blue {prefix}3 -o " if pinned else "")
 
         plan_for("tag : nat -> type. red : nat -> type. blue : nat -> type. "
                  "p : nat -> nat -> nat -> type. o : type. "
@@ -1234,23 +1231,30 @@ with tempfile.TemporaryDirectory() as tmp:
                  f"{markers('i')}f {names('i', slots)} -o f {names('i', [*slots[1:], 0])} -o o. "
                  f"%synth use : pi (0 {names('n', slots)} : nat). "
                  f"{markers('n')}p n0 n2 n4 -o p n1 n3 n5 -o o.")
-        start = f"{names('n', slots)} {names('x', slots)} r b h q => k "
+        pins = "r b " if pinned else ""
+        start = f"{names('n', slots)} {names('x', slots)} {pins}h q => k "
         terms = []
         for step, tail in [(1, "h q"), (-1, "q h")]:
-            for i in slots:
+            # Red fixes n0 at 0 and blue fixes n3 at 3. Without
+            # either pin, sample two distances from the first edge.
+            # Distance two leaves two choices for the third edge,
+            # distance three leaves just one, in either orientation.
+            seconds = [3 - step] if pinned else [2 * step, 3 * step]
+            for j, i in product(seconds, slots):
                 # Positions of n0 through n5, then the sole unused slot.
-                at = [0, step % 7, 3 - step, 3, i, (i + step) % 7]
+                at = [0, step % 7, j % 7, (j + step) % 7, i, (i + step) % 7]
                 if len(set(at)) != len(at):
                     continue
                 at.extend(set(slots) - set(at))
                 order = [at.index(j) for j in slots]
                 args = at[:6:2] if step == 1 else at[1:6:2]
                 body = f"({names('s', slots)} => p {names('s', args)})"
-                terms.append(start + f"{body} {names('n', order)} {names('x', order)} r b {tail}")
-        assert len(terms) == 3
+                terms.append(start + f"{body} {names('n', order)} {names('x', order)} {pins}{tail}")
+        assert len(terms) == (3 if pinned else 6)
         check_placement_terms(terms)
 
-    check_pinned_cycle()
+    check_seven_cycle(pinned=True)
+    check_seven_cycle(pinned=False)
 
     # The last occurrence of c can coincide with either argument
     # position. The general matcher retains both canonical readings.

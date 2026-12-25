@@ -880,10 +880,27 @@ one or two starts. A fixed radix still cannot describe that row.
 
 Each pair of starts from different rows costs at most two slot
 comparisons during the pass. The planner pays for the pass before
-running it. Only changed, nonempty rows warrant a second check.
+running it. Only changed, nonempty rows warrant another fixed-radix
+check.
+
+When the number of continuations varies, one ordinal can cover the
+compatible placements together. In the unmarked seven-cycle, fix the
+first edge at `0 → 1`. The second can start at 2, 3, 4 or 5. These
+choices leave 2, 1, 1 and 2 starts respectively for the last edge.
+There are seven rotations and two input orders, giving 84 proofs.
+The planner counts completions under each prefix in source order.
+Selection skips whole subtrees by their counts. Readback adds the
+same counts for skipped siblings. The last row needs only a count
+and its compatibility test. Free names keep their own order digits.
+
+The planner reserves the full cost before building the tree. At
+each depth, the product of the row lengths so far bounds the number
+of candidates visited. Each candidate can require one slot-mask test
+per earlier row. The bound can grow exponentially, even when few
+placements survive. If the reservation fails, the tree is never built.
 If any viable input order fails, the general matcher gets the original
-types and the remaining budget. A failed attempt can leave too little
-work for a general match that previously fit.
+types and the remaining budget. Work already done on either order
+can leave too little for a general match that previously fit.
 
 Every index must occur in the markers. A rigid family needs one
 available occurrence per reference after reserving the markers

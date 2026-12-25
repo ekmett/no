@@ -185,7 +185,7 @@ abbrev Permitted (o : Orbit) (xs : List Nat) :=
 
 theorem unpinned {o : Orbit} {xs} (free : o.change = none) :
     Permitted o xs ↔ Admissible o xs := by
-  simp [Permitted,Placement.Allowed,Admissible,Orbit.placement,free]
+  simp [Permitted,Placement.Allowed,Layouts.Schedule.source,Admissible,Orbit.placement,free]
 
 -- The chosen body fits the declared family scope and reproduces
 -- every operand type. Its first sample recovers the original branch

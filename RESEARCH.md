@@ -564,8 +564,10 @@ Two obligations govern the next implementation steps.
   observed type. Several partial paths can jointly determine
   the payload. Removing starts that lack a partner in another row
   can expose fixed, disjoint losses even when two pins block the
-  same start. Overlap among supported starts and variable numbers
-  of survivors remain open.
+  same start. For uneven numbers of survivors, bounded prefix counts
+  rank the compatible placements. Sharing equivalent suffixes could
+  cover larger instances where the product of row sizes overstates
+  the work.
   Conversion and inference without an independent index observation
   remain open.
 - **Projection.** The [reverse pass](formal/WireOpening.lean) reduces

@@ -769,7 +769,7 @@ abbrev Orbit.Stable (o : Orbit) :=
   ∀ sel ∈ Tower.samples o.premises, Tower.Stable o.indices o.profile o.selection o.payload sel
 
 def Orbit.placement (o : Orbit) : Placement :=
-  o.change.elim (.pinned []) (·.placement)
+  o.change.elim (.pinned (.fixed [])) (·.placement)
 
 def Orbit.Ranked (o : Orbit) : Prop := Placement.Valid o.profile o.indices o.placement
 
@@ -1102,7 +1102,7 @@ private def paired (src : Sources) (o : Orbit) (others : List Ty) : Work (Option
       spend probes
     let some chosen := Rename.planned o.profile o.indices a b needs p q tree groups | return none
     if chosen.empty then return some []
-    if let .pinned rows := chosen then
+    if let .pinned (.fixed rows) := chosen then
       let work := matchingWork o.indices.length rows
       if (← get).remaining < work then return none
       spend work
@@ -1176,34 +1176,87 @@ private def nameWork (slots : Nat) (rows : PinRows.Rows) : Nat := Id.run do
     names := names + n
   return work + names * names
 
+-- At depth d each Cartesian prefix visits at most the next row.
+-- Reserve visits, storage and up to d slot-mask tests per candidate.
+-- Also allow for comparing entries within each row and pinning each
+-- trial. Named supplies the common pin count. Refuse before building
+-- any subtree, keeping even the intermediate products within credit.
+private def fanoutWork (slots refs limit : Nat) (rows : PinRows.Rows) : Option Nat := do
+  let words := (slots + 255) / 256
+  let mut left := min limit (2^256)
+  let mut prefixes := 1
+  let mut depth := 0
+  for row in rows do
+    let n := row.length
+    guard (0 < n && n ≤ left / prefixes)
+    prefixes := prefixes * n
+    let m := (row.headD (PinRows.entry [])).pins.length
+    let tests := n * (n-1) / 2 * (1+m) + n * m * (slots + refs)
+    let work := prefixes * (3 + depth * words) + tests
+    guard (work ≤ left)
+    left := left - work
+    depth := depth + 1
+  return min limit (2^256) - left
+
+private def prepareFanout (slots refs : Nat) (rows : PinRows.Rows) :
+    Work (Option (Fanout.Table PinRows.separate rows)) := do
+  let some bill := fanoutWork slots refs (← get).remaining rows | return none
+  spend bill
+  return some (Fanout.prepare PinRows.separate rows)
+
+-- A short reservation cannot start a partial table. Even finding no
+-- complete choice costs the full reservation once preparation starts.
+#guard Id.run do
+  let rows := (List.range 3).map fun i => [PinRows.entry [(0,i)],PinRows.entry [(1,i)]]
+  let some bill := fanoutWork 3 3 16384 rows | return false
+  let attempt := fun fuel => run (prepareFanout 3 3 rows) ⟨fuel,fun _ => false,false⟩
+  let (miss,short) := attempt (bill-1)
+  let (hit,paid) := attempt bill
+  return miss.isSome && miss.join.isNone && short.remaining == bill-1 &&
+    (hit.join.map (·.count)) == some 0 && paid.remaining == 0 &&
+    (fanoutWork 3 3 16384 (List.replicate 100 rows.flatten)).isNone
+
 -- Leave every previously ranked schedule alone, including rows with
--- unreachable starts. Only a failed check can trigger a support pass.
+-- unreachable starts. A fixed radix on the supported rows still wins
+-- before we consider storing any prefix counts.
 private def rankedOrbit (o : Orbit) : Work (Option Orbit) := do
   if o.Ranked then return some o
   let some c := o.change | return none
   match h : c.placement with
-  | .paths .. => return none
-  | .pinned rows =>
-    -- A deletion from singleton rows can only empty a row.
+  | .paths .. | .pinned (.counted ..) => return none
+  | .pinned (.fixed rows) =>
     if rows.length < 2 || rows.all (·.length ≤ 1) then return none
-    let work := supportWork o.indices.length rows
+    let slots := o.indices.length
+    let work := supportWork slots rows
     if (← get).remaining < work then return none
     spend work
     let kept := Uniform.supported PinRows.separate rows
-    if kept.map List.length == rows.map List.length || kept.any List.isEmpty then return none
-    let check := nameWork o.indices.length rows + matchingWork o.indices.length kept
+    if kept.any List.isEmpty then return none
+    let changed := kept.map List.length != rows.map List.length
+    let check := nameWork slots rows + if changed then matchingWork slots kept else 0
     if (← get).remaining < check then return none
     spend check
     if names : PinRows.Named rows then
-      if valid : PinRows.Valid o.profile o.indices kept then
+      let useSchedule := fun (s : Layouts.Schedule) (eq : s.source = kept)
+          (valid : Layouts.Valid o.profile o.indices s) =>
         let reduced : Rename.Change := {c with
-          placement := .pinned kept
+          placement := .pinned s
           same := by
             intro profile xs ys
             apply Iff.trans _ (c.same profile xs ys)
+            have yes : PinRows.Ready o.profile o.indices kept s.Ranked := eq ▸ valid
             rw [h]
-            simp only [Placement.Allowed,kept,PinRows.supported_iff names valid] }
-        return some {o with change := some reduced}
+            simp only [Placement.Allowed]
+            rw [eq,PinRows.supported_iff names yes]
+            rfl }
+        some {o with change := some reduced}
+      if changed then
+        if valid : PinRows.Valid o.profile o.indices kept then
+          return useSchedule (.fixed kept) rfl valid
+      let some table ← prepareFanout slots o.refs.length kept | return none
+      let schedule := Layouts.Schedule.counted kept table
+      if valid : Layouts.Valid o.profile o.indices schedule then
+        return useSchedule schedule rfl valid
     return none
 
 -- Check and charge one representative for each candidate payload.

@@ -1882,6 +1882,15 @@ for selection and inverse ranking. [`Rename.Change`](PlanRename.lean)
 retains the original search result for verification. A supported
 start need not belong to any complete choice.
 
+For uneven widths, [`Fanout.run`, `complete` and `rankable`](PlanFanout.lean)
+prove that the intervals of successive siblings encode exactly the
+compatible continuations. A dead prefix has width zero. The last row
+counts survivors during preparation and filters them on the selected
+path. [`Layouts.Schedule`](PlanLayouts.lean) inserts either one ordinal
+or the fixed digits at the first reference slot. Both schedules reuse
+the same free-name exchange and inverse. [`Pattern.fanoutWork`](Pattern.lean)
+bounds preparation from the row lengths before allocating a tree.
+
 Each trial stores only the distinct lexical names whose
 images it certifies. Repeated occurrences reuse those facts. The
 work estimate also allows for substitution depth at each payload

@@ -7,7 +7,7 @@ import PlanLayouts
 namespace No.Pattern
 
 inductive Placement where
-  | pinned (rows : PinRows.Rows)
+  | pinned (s : Layouts.Schedule)
   | paths (slots names : Blocks.Paths)
   deriving DecidableEq
 
@@ -15,7 +15,7 @@ namespace Placement
 open ChoiceTape (Within)
 
 def empty : Placement → Bool
-  | .pinned rows => rows.any List.isEmpty
+  | .pinned s => s.source.any List.isEmpty
   | .paths .. => false
 
 def Valid (profile : Nat → List Nat) (xs : List Nat) : Placement → Prop
@@ -28,7 +28,7 @@ instance (profile xs p) : Decidable (Valid profile xs p) := by
 abbrev Allowed (profile : Nat → List Nat) (xs : List Nat) (p : Placement) (ys : List Nat) :=
   xs.Perm ys ∧ xs.map profile = ys.map profile ∧
     match p with
-    | .pinned rows => ∀ r ∈ rows, ∃ p ∈ r, OrderCode.Placed p.pins ys
+    | .pinned s => ∀ r ∈ s.source, ∃ p ∈ r, OrderCode.Placed p.pins ys
     | .paths ss ls => ∃ us, ls.Perm us ∧ Blocks.Turns profile us (Blocks.lift ss ys)
 
 def seed (profile : Nat → List Nat) (xs : List Nat) : Placement → List Nat

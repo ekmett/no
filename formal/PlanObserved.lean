@@ -234,18 +234,18 @@ def search (src needs : Edges) (p q : Ty) (rows : List (List (Trial profile name
     Option Placement :=
   let seen := names.filter (Occurrence.names p ++ Occurrence.names q).contains
   match rows.find? fun rs => rs.all fun t => safe profile names src seen t.pins with
-  | some row => some (.pinned [layouts src p q row])
+  | some row => some (.pinned (.fixed [layouts src p q row]))
   | none =>
     if explains src needs p q rows || explains (src.map Prod.swap) (needs.map Prod.swap) q p rows
-      then some (.pinned (matrix rows)) else none
+      then some (.pinned (.fixed (matrix rows))) else none
 
 variable {rows : List (List (Trial profile names))} {result : Placement} {needs : Edges}
 
 private theorem picked (hit : search src needs p q rows = some result) :
     (∃ row ∈ rows, (∀ t ∈ row, Stable profile names src
         (Occurrence.names p ++ Occurrence.names q) t.pins) ∧
-      result = .pinned [layouts src p q row]) ∨
-    (Joint src needs p q rows ∧ result = .pinned (matrix rows)) := by
+      result = .pinned (.fixed [layouts src p q row])) ∨
+    (Joint src needs p q rows ∧ result = .pinned (.fixed (matrix rows))) := by
   dsimp only [search] at hit
   split at hit
   · next row found =>
@@ -286,7 +286,7 @@ private theorem explained (proof : Explains (edges a b) needs p q rows)
   exact (related rule List.mem_cons_self (List.mem_cons_of_mem _ List.mem_cons_self)).mp typed
 
 theorem count {ts} {rs : PinRows.Rows}
-    (ok : search src needs p q (Forced.samples profile names src needs ts) = some (.pinned rs))
+    (ok : search src needs p q (Forced.samples profile names src needs ts) = some (.pinned (.fixed rs)))
     {r} (inside : r ∈ rs) : r.length ≤ (Connection.vertices src).length := by
   rcases picked ok with ⟨row,mem,_,eq⟩|⟨_,eq⟩
   · cases eq

@@ -260,6 +260,7 @@ roots = [
   "PlanStability",
   "PlanOrder",
   "PlanUniform",
+  "PlanFanout",
   "PlanOccurrence",
   "PlanAction",
   "PlanEvidence",

@@ -27,9 +27,12 @@ private abbrev Checked (profile : Nat → List Nat) (xs : List Nat) (rows : Rows
   ∀ r ∈ rows, ∀ p ∈ r, (Bijective p.pins ∧ (pin profile xs p.pins).isSome) ∧
     p.pins.map Prod.snd = marks r
 
-abbrev Valid (profile : Nat → List Nat) (xs : List Nat) (rows : Rows) :=
-  xs.Nodup ∧ Uniform.Valid separate rows ∧ (rows.flatMap marks).Nodup ∧
+abbrev Ready (profile : Nat → List Nat) (xs : List Nat) (rows : Rows) (ranked : Prop) :=
+  xs.Nodup ∧ ranked ∧ (rows.flatMap marks).Nodup ∧
     Checked profile xs rows
+
+abbrev Valid (profile : Nat → List Nat) (xs : List Nat) (rows : Rows) :=
+  Ready profile xs rows (Uniform.Valid separate rows)
 
 private def positions (names ys : List Nat) : Option Pins :=
   names.mapM fun x => do return (← ys.idxOf? x,x)
@@ -37,7 +40,7 @@ private def positions (names ys : List Nat) : Option Pins :=
 def locate (rows : Rows) (ys : List Nat) : Option (List Entry) :=
   rows.mapM fun r => do return entry (← positions (marks r) ys)
 
-variable {profile : Nat → List Nat} {xs ys : List Nat} {rows : Rows} {ps : List Entry}
+variable {ranked : Prop} {profile : Nat → List Nat} {xs ys : List Nat} {rows : Rows} {ps : List Entry}
 
 private theorem separate_iff (p q : Entry) :
     separate p q = true ↔ ∀ i ∈ p.pins.map Prod.fst, ∀ j ∈ q.pins.map Prod.fst, i ≠ j := by
@@ -85,7 +88,7 @@ private theorem chosen {P : Entry → Prop}
       rw [joined,List.flatMap_cons,List.map_append,same,List.flatMap_cons,← eq]
       rfl
 
-theorem joined_ok (ok : Valid profile xs rows) (choice : Uniform.Allowed separate rows ps) :
+theorem joined_ok (ok : Ready profile xs rows ranked) (choice : Uniform.Allowed separate rows ps) :
     Bijective (joined ps) ∧ (pin profile xs (joined ps)).isSome ∧
       (joined ps).map Prod.snd = rows.flatMap marks := by
   obtain ⟨each,same⟩ := chosen ok.2.2.2 ⟨choice.1,choice.2.1⟩
@@ -126,13 +129,13 @@ private theorem named_iff (ok : Named rows) :
   · rintro ⟨ps,choice,all⟩
     exact ⟨ps,⟨choice.1,choice.2.1⟩,all⟩
 
-theorem placed_iff (ok : Valid profile xs rows) :
+theorem placed_iff (ok : Ready profile xs rows ranked) :
     (∀ r ∈ rows, ∃ p ∈ r, Placed p.pins ys) ↔
       ∃ ps, Uniform.Allowed separate rows ps ∧ Placed (joined ps) ys :=
   named_iff ⟨ok.2.2.1,fun r h p hp => (ok.2.2.2 r h p hp).2⟩
 
 theorem supported_iff (names : Named rows)
-    (valid : Valid profile xs (Uniform.supported separate rows)) :
+    (valid : Ready profile xs (Uniform.supported separate rows) ranked) :
     (∀ r ∈ Uniform.supported separate rows, ∃ p ∈ r, Placed p.pins ys) ↔
       ∀ r ∈ rows, ∃ p ∈ r, Placed p.pins ys := by
   simp only [placed_iff valid,named_iff names,Uniform.supported_iff]
@@ -147,7 +150,7 @@ private theorem positions_of_placed {pins : Pins} (nd : ys.Nodup) (hit : Placed 
     rw [List.map_cons,List.mapM_cons,ChoiceTape.rank nd first,ih later]
     rfl
 
-theorem restored (ok : Valid profile xs rows) (choice : Uniform.Allowed separate rows ps)
+theorem restored (ok : Ready profile xs rows ranked) (choice : Uniform.Allowed separate rows ps)
     (nd : ys.Nodup) (placed : Placed (joined ps) ys) : locate rows ys = some ps := by
   have good := ok.2.2.2
   clear ok
