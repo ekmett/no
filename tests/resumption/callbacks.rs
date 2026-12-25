@@ -179,6 +179,13 @@ fn decreasing_any_horizon_is_atomic() {
     };
     assert!(blocked(paused.reason));
     let calls = client.events.borrow().len();
+    let retained = |session: &Session<'_, Reference<Example>>| {
+        assert_eq!(session.limits(), previous);
+        let unchanged = session.paused().unwrap();
+        assert!(blocked(unchanged.reason));
+        assert!(unchanged.stack == [w(99)] && unchanged.history == [w(13)]);
+        assert_eq!(client.events.borrow().len(), calls);
+    };
     for requested in [
         Limits {
             replies: 1,
@@ -201,17 +208,14 @@ fn decreasing_any_horizon_is_atomic() {
             requested,
         };
         assert_eq!(session.advance_to(requested).err(), Some(failure));
+        retained(&session);
         assert_eq!(
             session
                 .advance_observed(requested, |_| panic!("observed invalid advance"))
                 .err(),
             Some(failure)
         );
-        assert_eq!(session.limits(), previous);
-        let unchanged = session.advance_to(previous).unwrap();
-        assert!(blocked(unchanged.reason));
-        assert!(unchanged.stack == [w(99)] && unchanged.history == [w(13)]);
-        assert_eq!(client.events.borrow().len(), calls);
+        retained(&session);
     }
     let resumed = session
         .advance_to(Limits {

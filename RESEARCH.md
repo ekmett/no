@@ -597,8 +597,9 @@ handles arbitrary requests to a fixed provider, including unchanged
 windows and atomic rejection of a decrease. [Fresh source evaluation](tests/resumption/fresh.rs)
 checks the Rust session on generated schedules. A general Rust
 refinement still needs to relate each iterator step and mutation of the
-stack, command budget, saved path and scan offset to the checked
-transition, preserving exactly the calls observed by the client.
+stack, command budget and saved boundary to the checked transition,
+including the first unread pulse derived from that boundary and the
+exact calls observed by the client.
 
 ## Reproduction
 

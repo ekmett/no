@@ -5,6 +5,13 @@
 //! session must belong to the same pool and stay valid until the session
 //! and any observations referring to them are no longer used.
 //!
+//! No's Caller language uses natural numbers. Agreement requires
+//! nonnegative stack entries, addresses in the initial history,
+//! literals, load addresses and fetched values. [`Expr::compile_into`]
+//! checks the expression. [`Expr::prepare`] also checks its suffix.
+//! Sessions accept the initial stack and history, raw instructions
+//! passed to [`Session::new`] and [`Client`] responses without sign checks.
+//!
 //! Run `cargo run --release --locked -p no_runtime --example resume`
 //! to compare the same interruption on a prepared expression and a
 //! materialized instruction tape.
@@ -30,6 +37,8 @@ pub enum Reply<'a> {
 
 /// A pulse provider. For agreement with No, responses must be stable
 /// functions of the stated keys, including across repeated visits.
+/// Segment operands and read results must be natural numbers for that
+/// comparison, with all words valid in the session's pool.
 pub trait Client {
     /// Silence is `None`. The first non-silent pulse wins.
     fn reply(&self, pulse: usize, cursor: usize) -> Option<Reply<'_>>;
@@ -133,11 +142,13 @@ impl Pause<'_> {
     }
 }
 
-enum Phase {
-    Live,
-    Blocked(Word),
+#[derive(Clone, Copy)]
+enum Boundary {
+    Budget,
+    Caller,
+    Load(Word),
     Stopped,
-    Fault,
+    Underflow,
 }
 
 /// A live program and its caller. Keep the session to resume after a
@@ -145,11 +156,10 @@ enum Phase {
 pub struct Session<'a, C: Client + ?Sized> {
     pool: &'a mut Pool,
     client: &'a C,
-    phase: Phase,
+    boundary: Option<Boundary>,
     code: Instructions<'a>,
     cursor: usize,
     left: usize,
-    scanned: usize,
     limits: Limits,
     stack: Vec<Word>,
     history: Vec<Word>,
@@ -199,11 +209,10 @@ impl<'a, C: Client + ?Sized> Session<'a, C> {
         Self {
             pool,
             client,
-            phase: Phase::Live,
+            boundary: None,
             code,
             cursor,
             left: 0,
-            scanned: 0,
             limits: Limits::default(),
             stack,
             history,
@@ -212,6 +221,41 @@ impl<'a, C: Client + ?Sized> Session<'a, C> {
 
     pub fn limits(&self) -> Limits {
         self.limits
+    }
+
+    /// Inspect the most recent pause without running any instructions or
+    /// calling the provider. Before the first advance there is no pause.
+    /// A rejected advance preserves this view.
+    pub fn paused(&self) -> Option<Pause<'_>> {
+        self.boundary.map(|b| self.view(b))
+    }
+
+    fn view(&self, boundary: Boundary) -> Pause<'_> {
+        let reason = match boundary {
+            Boundary::Stopped => Reason::Stopped,
+            Boundary::Underflow => Reason::Underflow,
+            Boundary::Budget => Reason::Budget {
+                cursor: self.cursor,
+            },
+            Boundary::Caller => Reason::Caller {
+                cursor: self.cursor,
+                remaining: self.left,
+                next_pulse: self.limits.replies,
+            },
+            Boundary::Load(address) => Reason::Load {
+                cursor: self.cursor,
+                remaining: self.left,
+                next_pulse: self.limits.reads,
+                address,
+                suffix: &self.code,
+            },
+        };
+        Pause {
+            reason,
+            stack: &self.stack,
+            history: &self.history,
+            pool: self.pool,
+        }
     }
 
     /// End the session and recover the stack and address tape without copying.
@@ -229,7 +273,7 @@ impl<'a, C: Client + ?Sized> Session<'a, C> {
     pub fn advance_observed(
         &mut self,
         to: Limits,
-        mut observe: impl FnMut(Event<'_>),
+        observe: impl FnMut(Event<'_>),
     ) -> Result<Pause<'_>, LimitDecrease> {
         let old = self.limits;
         if old.replies > to.replies || old.reads > to.reads || old.commands > to.commands {
@@ -241,52 +285,47 @@ impl<'a, C: Client + ?Sized> Session<'a, C> {
         // Unspent commands never exceed the previous command horizon.
         self.left += to.commands - old.commands;
         self.limits = to;
-        let reason = loop {
-            let next = match self.phase {
-                Phase::Live => self.code.next(),
-                Phase::Blocked(address) => Some(Op::Load(address)),
-                Phase::Stopped => break Reason::Stopped,
-                Phase::Fault => break Reason::Underflow,
-            };
-            let Some(op) = next else {
-                if self.left == 0 {
-                    break Reason::Budget {
-                        cursor: self.cursor,
-                    };
-                }
-                let mut unseen = std::mem::take(&mut self.scanned)..to.replies;
-                let cursor = self.cursor;
-                match unseen.find_map(|pulse| {
-                    let reply = self.client.reply(pulse, cursor);
-                    observe(Event::Call {
-                        pulse,
-                        cursor,
-                        reply,
-                    });
-                    reply
-                }) {
-                    None => {
-                        self.scanned = to.replies;
-                        break Reason::Caller {
+        let boundary = self.drive(old, observe);
+        self.boundary = Some(boundary);
+        Ok(self.view(boundary))
+    }
+
+    fn drive(&mut self, old: Limits, mut observe: impl FnMut(Event<'_>)) -> Boundary {
+        // A waiting request exhausted precisely its old horizon. A caller
+        // paused for lack of command budget has never been polled.
+        let (mut next, mut first) = match self.boundary {
+            None => (self.code.next(), 0),
+            Some(Boundary::Budget) => (None, 0),
+            Some(Boundary::Caller) => (None, old.replies),
+            Some(Boundary::Load(i)) => (Some(Op::Load(i)), old.reads),
+            Some(terminal) => return terminal,
+        };
+        loop {
+            match next {
+                None if self.left == 0 => return Boundary::Budget,
+                None => {
+                    let cursor = self.cursor;
+                    match (first..self.limits.replies).find_map(|pulse| {
+                        let reply = self.client.reply(pulse, cursor);
+                        observe(Event::Call {
+                            pulse,
                             cursor,
-                            remaining: self.left,
-                            next_pulse: self.scanned,
-                        };
-                    }
-                    Some(Reply::Stop) => self.phase = Phase::Stopped,
-                    Some(Reply::Segment(body, next)) => {
-                        self.left -= 1;
-                        self.cursor = next;
-                        self.code = Instructions::slice(body);
+                            reply,
+                        });
+                        reply
+                    }) {
+                        None => return Boundary::Caller,
+                        Some(Reply::Stop) => return Boundary::Stopped,
+                        Some(Reply::Segment(body, successor)) => {
+                            self.left -= 1;
+                            self.cursor = successor;
+                            self.code = Instructions::slice(body);
+                        }
                     }
                 }
-                continue;
-            };
-            match op {
-                Op::Push(x) => self.stack.push(x),
-                Op::Load(address) => {
-                    let mut unseen = std::mem::take(&mut self.scanned)..to.reads;
-                    if !unseen.any(|pulse| {
+                Some(Op::Push(x)) => self.stack.push(x),
+                Some(Op::Load(address)) => {
+                    if !(first..self.limits.reads).any(|pulse| {
                         let supplied = self.client.supplied(pulse, &self.history, address);
                         observe(Event::Test {
                             pulse,
@@ -296,41 +335,27 @@ impl<'a, C: Client + ?Sized> Session<'a, C> {
                         });
                         supplied
                     }) {
-                        self.scanned = to.reads;
-                        self.phase = Phase::Blocked(address);
-                        break Reason::Load {
-                            cursor: self.cursor,
-                            remaining: self.left,
-                            next_pulse: self.scanned,
-                            address,
-                            suffix: &self.code,
-                        };
+                        return Boundary::Load(address);
                     }
                     let value = self.client.read(self.pool, address);
                     observe(Event::Fetch { address, value });
                     self.stack.push(value);
                     self.history.push(address);
                 }
-                Op::Add => {
+                Some(Op::Add) => {
                     let Some(y) = self.stack.pop() else {
-                        self.phase = Phase::Fault;
-                        continue;
+                        return Boundary::Underflow;
                     };
                     let Some(x) = self.stack.last_mut() else {
-                        self.phase = Phase::Fault;
-                        continue;
+                        return Boundary::Underflow;
                     };
                     self.pool.add(x, y);
                 }
             }
-            self.phase = Phase::Live;
-        };
-        Ok(Pause {
-            reason,
-            stack: &self.stack,
-            history: &self.history,
-            pool: self.pool,
-        })
+            // Every subsequent request is fresh, even at the same address.
+            first = 0;
+            next = self.code.next();
+        }
     }
 }
 

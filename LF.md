@@ -2084,14 +2084,34 @@ A `Session` borrows a slice of instructions, a pulse provider implementing
 `Client`, and the number pool. It owns the stack and the chronological
 history of successful reads. Keep all words valid in that same pool.
 
+Rust words can represent signed integers. The checked `Caller` laws
+apply to natural numbers. For agreement, use nonnegative values in the
+initial stack, history, literals, load addresses and read results.
+`compile_into` checks the expression and `prepare` checks the expression
+and initial suffix. The session trusts the supplied stack and history,
+raw code passed to `Session::new`, segments issued later by the client
+and the values returned by `Client::read`.
+
 Pass absolute reply, read and command limits to `advance_to`. Lowering
 any one of them returns `LimitDecrease` without changing the session or
 calling the provider. On success the returned `Pause` borrows the stack,
 history and pool. Its `Reason` distinguishes a fresh caller out of budget,
 an unanswered caller, a blocked load, a stop and an underflow. A blocked
 load exposes its address and a borrowed `Instructions` cursor over the
-work after the load. Use the same session to resume. `into_parts` returns the stack and
-history when execution is over.
+work after the load. Use the same session to resume. `into_parts`
+returns the stack and history when execution is over.
+
+`Session::paused()` borrows the current pause without executing code or
+calling the provider. It returns `None` before the first advance. Even
+an advance at all-zero limits executes silent instructions up to the
+first request or terminal boundary. After a rejected update the previous
+pause is immediately available.
+
+The reason for pausing determines where to resume. A blocked load has
+exhausted the previous read horizon and an unanswered caller has
+exhausted the previous reply horizon. A caller waiting for command
+budget has yet to poll. It starts at pulse zero, as does each new
+request reached during the same advance.
 
 The [compiler tests](tests/resumption/compiler.rs) quote the expression
 tree independently, then compare the Rust instructions and ordered loads

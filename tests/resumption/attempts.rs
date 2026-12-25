@@ -1,6 +1,6 @@
 //! Drive the checked absolute-limit transition with the observed session.
-//! A rejected call is followed by an unchanged advance to inspect the
-//! actual retained cursor, stack and unread offset.
+//! A rejected call exposes the unchanged cursor, stack and unread offset
+//! before any further attempt to execute the program.
 use super::{
     budget, callbacks::Reference, code, coherence::staged, compiler::quote, depth, modules, visits,
     Example, Limits, Pool, Probe, Session, Word, SESSION,
@@ -143,22 +143,16 @@ fn rejected_updates_leave_the_next_window_intact() {
             commands,
         };
         let mut calls = Vec::new();
-        let (accepted, held) = match session
-            .advance_observed(requested, |e| calls.push(Probe::literal(e)))
-        {
-            Ok(p) => (true, p),
-            Err(error) => {
-                assert_eq!((error.previous, error.requested), (old, requested));
-                assert!(calls.is_empty() && client.take().is_empty());
-                assert_eq!(session.limits(), old);
-                (
-                    false,
-                    session
-                        .advance_observed(old, |_| panic!("callback while inspecting rejection"))
-                        .unwrap(),
-                )
-            }
-        };
+        let (accepted, held) =
+            match session.advance_observed(requested, |e| calls.push(Probe::literal(e))) {
+                Ok(p) => (true, p),
+                Err(error) => {
+                    assert_eq!((error.previous, error.requested), (old, requested));
+                    assert!(calls.is_empty() && client.take().is_empty());
+                    assert_eq!(session.limits(), old);
+                    (false, session.paused().unwrap())
+                }
+            };
         assert!(calls == client.take());
         let point = staged(&held, |e| quote(held.pool, e));
         let offset = held.next_pulse();

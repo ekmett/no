@@ -42,10 +42,13 @@ fn observing_preserves_the_typed_session() {
     };
     let mut pool = Pool::new();
     let mut other = Pool::new();
-    let mut bare = Session::new(&mut pool, &client, &[], 1, vec![], vec![w(9)]);
-    let mut watched = Session::new(&mut other, &client, &[], 1, vec![], vec![w(9)]);
+    let code = [Op::Push(w(6))];
+    let mut bare = Session::new(&mut pool, &client, &code, 1, vec![], vec![w(9)]);
+    let mut watched = Session::new(&mut other, &client, &code, 1, vec![], vec![w(9)]);
+    assert!(bare.paused().is_none());
     let mut events = 0;
     for (horizon, count) in [
+        (Limits::default(), 0),
         (limits(1, 1, 0), 0),
         (limits(1, 1, 2), 1),
         (limits(1, 1, 2), 1),
@@ -76,9 +79,13 @@ fn observing_preserves_the_typed_session() {
             .unwrap();
         assert_eq!(events, count);
         assert!(a.reason == b.reason && a.stack == b.stack && a.history == b.history);
+        let a = bare.paused().unwrap();
+        assert!(a.reason == b.reason && a.stack == b.stack && a.history == b.history);
         match a.reason {
             Reason::Budget { cursor } => {
                 assert_eq!(horizon.commands, 0);
+                assert_eq!(a.next_pulse(), 0);
+                assert!(a.stack == [w(6)]);
                 assert_eq!(cursor, 1);
             }
             Reason::Caller {
@@ -102,10 +109,10 @@ fn observing_preserves_the_typed_session() {
                 assert_eq!(next_pulse, 1);
                 assert!(address == w(7));
                 assert!(same_slice(suffix.as_slice().unwrap(), &client.body[2..]));
-                assert!(a.stack == [w(5)]);
+                assert!(a.stack == [w(6), w(5)]);
             }
             Reason::Stopped => {
-                assert!(a.stack == [w(12)]);
+                assert!(a.stack == [w(6), w(12)]);
                 assert!(a.history == [w(9), w(7)]);
             }
             Reason::Underflow => panic!("complete addition faulted"),

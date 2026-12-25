@@ -221,9 +221,8 @@ fn compare<C: Client>(
     let mut prefix = Vec::new();
     for &next in requests {
         let mut events = Vec::new();
-        // After a rejected update, immediately observe the old limits
-        // again to expose any mutation of the stack, path or scan offsets.
-        if next.replies < limits.replies
+        // Inspect a rejected update before another call can change state.
+        let held = if next.replies < limits.replies
             || next.reads < limits.reads
             || next.commands < limits.commands
         {
@@ -237,13 +236,13 @@ fn compare<C: Client>(
                 })
             );
             assert_eq!(session.limits(), limits);
-            assert!(client.take().is_empty());
+            session.paused().unwrap()
         } else {
             limits = next;
-        }
-        let held = session
-            .advance_observed(limits, |e| events.push(Probe::literal(e)))
-            .unwrap();
+            session
+                .advance_observed(limits, |e| events.push(Probe::literal(e)))
+                .unwrap()
+        };
         assert!(
             events == client.take(),
             "observer diverged from provider at {limits:?}"
