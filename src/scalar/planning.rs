@@ -32,24 +32,11 @@ fn close(
     budget: &mut usize,
     work: &mut Work,
 ) -> Result<Vec<Cover>, String> {
-    let mut max = one();
-    for _ in 0..bits {
-        let x = max;
-        p.add(&mut max, x)
-    }
-    p.sub(&mut max, one());
+    let initial = Cover::full(p, bits);
     let mut checked = graph
         .wires
         .iter()
-        .map(|w| {
-            Cover::interval(
-                p,
-                match w.source {
-                    Source::Constant(k) => Span(k, k),
-                    _ => Span(zero(), max),
-                },
-            )
-        })
+        .map(|w| initial.wire(p, w.source))
         .collect::<Vec<_>>();
     let mut derivation = Derivation {
         state: checked.clone(),

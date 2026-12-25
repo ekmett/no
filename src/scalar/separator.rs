@@ -156,7 +156,7 @@ impl<'a> Graph<'a> {
             .iter()
             .map(|part| Piece::new(self, part, cut))
             .collect::<Vec<_>>();
-        let cache = projection::Cache::new(self, bits, cut, parts);
+        let cache = projection::Cache::new(self, pool, bits, cut, parts);
         let answers = Answers::new(&pieces);
         Ok(Plan {
             pool,

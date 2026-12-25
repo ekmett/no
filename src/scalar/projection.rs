@@ -152,6 +152,21 @@ struct Cover {
     runs: Vec<Span>,
 }
 impl Cover {
+    fn full(p: &mut Pool, bits: usize) -> Self {
+        let mut max = one();
+        for _ in 0..bits {
+            let b = max;
+            p.add(&mut max, b);
+        }
+        p.sub(&mut max, one());
+        Self::interval(p, Span(zero(), max))
+    }
+    fn wire(&self, p: &mut Pool, source: Source) -> Self {
+        match source {
+            Source::Constant(n) => Self::interval(p, Span(n, n)),
+            _ => self.clone(),
+        }
+    }
     fn interval(p: &mut Pool, hull: Span) -> Self {
         Self {
             hull,
@@ -301,23 +316,25 @@ impl std::fmt::Display for Work {
     }
 }
 
-// Only one plan can own a cache. A reason asserts that every solution
-// satisfying its pin assumptions has its cut value in the conclusion.
-// Its derivation uses original wire identities throughout, including
-// reversed subtraction and translation. A planner representative would
-// need the inverse view before it could be used here.
-struct Reason {
+// Discovery returns a witness in original wire and factor IDs. Replay
+// must justify a conclusion before it can be reused under these pins.
+struct Witness {
     factors: Vec<usize>,
     requires: Vec<(Id, Word)>,
     cycle: Option<difference::Cycle>,
+}
+struct Reason {
+    proof: Witness,
     // The wire and branch count reconstruct the balanced partition
     // from the checked bounds. No branch assumption survives.
     split: Option<(Id, usize)>,
     conclusion: Cover,
 }
-impl Reason {
+impl Witness {
     fn applies(&self, pins: &[Option<Word>]) -> bool {
-        self.requires.iter().all(|&(id, n)| pins[id] == Some(n))
+        self.requires
+            .iter()
+            .all(|&(id, n)| pins.get(id) == Some(&Some(n)))
     }
 }
 
@@ -403,11 +420,11 @@ fn slice(
     graph: &Graph<'_>,
     p: &Pool,
     cut: Id,
-    trace: &Trace,
+    trace: Trace,
     state: &[Cover],
     needed: &mut [bool],
     pins: &[Option<Word>],
-) -> (Vec<usize>, Vec<(Id, Word)>) {
+) -> Witness {
     let mut factors = Vec::new();
     let mut requires = Vec::new();
     let mark = |v: Id, needed: &mut [bool], requires: &mut Vec<_>| {
@@ -437,39 +454,11 @@ fn slice(
         }
     }
     factors.reverse();
-    (factors, requires)
-}
-
-// Replay all deductions from the original relations. Only the checker
-// contributes restrictions to the separator, never the planner's state.
-fn replay(
-    graph: &Graph<'_>,
-    p: &mut Pool,
-    proof: &[usize],
-    cut: Id,
-    state: &mut [Cover],
-    fuel: &mut usize,
-) -> Result<(Cover, usize), String> {
-    let mut impossible_mask = false;
-    let mut impossible_runs = false;
-    for (j, &i) in proof.iter().enumerate() {
-        for id in step(graph.factors[i].relation, p, state, fuel)? {
-            let d = &state[id];
-            if d.hull.empty(p) {
-                return Ok((d.clone(), j + 1));
-            }
-            impossible_mask |= d.mask == 0;
-            impossible_runs |= d.runs.is_empty();
-        }
+    Witness {
+        factors,
+        requires,
+        cycle: trace.cycle,
     }
-    let mut out = state[cut].clone();
-    if impossible_mask {
-        out.mask = 0;
-    }
-    if impossible_runs {
-        out.runs.clear();
-    }
-    Ok((out, proof.len()))
 }
 
 struct Component {
@@ -477,6 +466,116 @@ struct Component {
     ports: Vec<Id>,
     cyclic: bool,
     reason: Option<Reason>,
+}
+
+// The workspace may contain arbitrary values from another component or
+// an abandoned branch. Always rebuild this component's complete input
+// domain, including the cut even when the component is disconnected.
+impl Component {
+    fn seed(
+        &self,
+        cache: &Cache,
+        p: &mut Pool,
+        state: &mut [Cover],
+        fixed: impl Iterator<Item = (Id, Word)>,
+    ) {
+        state[cache.cut] = cache.initial.clone();
+        for &v in &self.ports {
+            if v != cache.cut {
+                state[v] = cache.initial.wire(p, cache.graph.wires[v].source);
+            }
+        }
+        for (v, n) in fixed {
+            state[v] = Cover::interval(p, Span(n, n));
+        }
+    }
+}
+
+// A replay has a checked scope, but no access to the planner's bounds.
+// The same witness is reused when checking each cell of a private split.
+struct Replay<'a> {
+    cache: &'a Cache<'a, 'a>,
+    part: &'a Component,
+    proof: &'a Witness,
+}
+
+impl Replay<'_> {
+    fn run(
+        &self,
+        p: &mut Pool,
+        state: &mut [Cover],
+        region: Option<(Id, Span)>,
+        fuel: &mut usize,
+    ) -> Result<(Cover, usize), String> {
+        let (graph, _, cut) = self.cache.scope();
+        self.part
+            .seed(self.cache, p, state, self.proof.requires.iter().copied());
+        if let Some((wire, span)) = region {
+            let range = Cover::interval(p, span);
+            state[wire].meet(p, &range);
+        }
+        let mut impossible_mask = false;
+        let mut impossible_runs = false;
+        let mut deductions = 0;
+        let conclusion = 'proof: {
+            for &i in &self.proof.factors {
+                deductions += 1;
+                for id in step(graph.factors[i].relation, p, state, fuel)? {
+                    let d = &state[id];
+                    if d.hull.empty(p) {
+                        break 'proof d.clone();
+                    }
+                    impossible_mask |= d.mask == 0;
+                    impossible_runs |= d.runs.is_empty();
+                }
+            }
+            let mut out = state[cut].clone();
+            if impossible_mask {
+                out.mask = 0;
+            }
+            if impossible_runs {
+                out.runs.clear();
+            }
+            out
+        };
+        if let Some(cycle) = &self.proof.cycle {
+            if !cycle.check(graph, &self.part.factors, p, state, fuel)? {
+                return Err("invalid difference cycle".into());
+            }
+            return Ok((Cover::interval(p, Span(one(), zero())), deductions));
+        }
+        Ok((conclusion, deductions))
+    }
+
+    fn check_split(
+        &self,
+        p: &mut Pool,
+        split: &Split,
+        state: &mut [Cover],
+        fuel: &mut usize,
+    ) -> Result<Option<(Vec<Span>, usize)>, String> {
+        if split.wire == self.cache.cut || self.part.ports.binary_search(&split.wire).is_err() {
+            return Ok(None);
+        }
+        let replay = |p: &mut Pool, state: &mut [Cover], region, fuel: &mut usize| {
+            spend(fuel, self.part.ports.len() + self.proof.requires.len())?;
+            self.run(p, state, region, fuel)
+        };
+        let (_, mut deductions) = replay(p, state, None, fuel)?;
+        spend(fuel, split.parts.len())?;
+        if !split.covers(p, state[split.wire].hull) {
+            return Ok(None);
+        }
+        let mut images = Vec::new();
+        for &piece in &split.parts {
+            let (branch, steps) = replay(p, state, Some((split.wire, piece)), fuel)?;
+            deductions += steps;
+            if !branch.hull.empty(p) && branch.mask != 0 && !branch.runs.is_empty() {
+                images.push(branch.hull);
+            }
+        }
+        Ok(Some((ordered_union(p, images, fuel)?, deductions)))
+    }
 }
 
 // The checker reconstructs the original bounds and validates ordered,
@@ -554,18 +653,25 @@ impl Split {
     }
 }
 
-// Keep at most the last checked projection per component. A cache belongs
-// to this graph, bit width and separator for its entire lifetime.
+// The plan owns the graph, separator and pool borrow for the cache's
+// lifetime. Its initial range and every checked reason use that same pool.
 pub(super) struct Cache<'g, 'a> {
     graph: &'g Graph<'a>,
     bits: usize,
     cut: Id,
+    initial: Cover,
     groups: Vec<Component>,
     previous: Vec<Option<Word>>,
 }
 
 impl<'g, 'a> Cache<'g, 'a> {
-    pub(super) fn new(graph: &'g Graph<'a>, bits: usize, cut: Id, parts: Vec<Vec<usize>>) -> Self {
+    pub(super) fn new(
+        graph: &'g Graph<'a>,
+        p: &mut Pool,
+        bits: usize,
+        cut: Id,
+        parts: Vec<Vec<usize>>,
+    ) -> Self {
         let mut seen = vec![None; graph.wires.len()];
         let groups = parts
             .into_iter()
@@ -575,7 +681,7 @@ impl<'g, 'a> Cache<'g, 'a> {
                 // at least as many incidences as wire and factor vertices.
                 // Count repeated operands but omit shared literals.
                 let mut repeated = 0;
-                let ports = factors
+                let mut ports: Vec<_> = factors
                     .iter()
                     .flat_map(|&f| graph.factors[f].relation.ports().iter().copied())
                     .filter(|&v| {
@@ -586,6 +692,7 @@ impl<'g, 'a> Cache<'g, 'a> {
                         fresh
                     })
                     .collect();
+                ports.sort_unstable();
                 Component {
                     cyclic: repeated >= factors.len(),
                     factors,
@@ -598,6 +705,7 @@ impl<'g, 'a> Cache<'g, 'a> {
             graph,
             bits,
             cut,
+            initial: Cover::full(p, bits),
             groups,
             previous: Vec::new(),
         }
@@ -617,55 +725,34 @@ impl<'g, 'a> Cache<'g, 'a> {
         }
     }
 
-    fn check_split(
-        &self,
-        p: &mut Pool,
+    fn replay<'s>(
+        &'s self,
         group: usize,
-        split: &Split,
-        initial: &Cover,
-        state: &mut [Cover],
-        fuel: &mut usize,
-    ) -> Result<Option<(Vec<Span>, usize)>, String> {
-        let part = &self.groups[group];
-        let reason = part.reason.as_ref().unwrap();
-        if split.wire == self.cut || !part.ports.contains(&split.wire) {
-            return Ok(None);
+        proof: &'s Witness,
+        pins: &[Option<Word>],
+    ) -> Result<Replay<'s>, String> {
+        let part = self
+            .groups
+            .get(group)
+            .ok_or("unknown projection component")?;
+        if !proof.applies(pins)
+            || proof.requires.iter().any(|&(v, _)| {
+                v == self.cut
+                    || part.ports.binary_search(&v).is_err()
+                    || !matches!(self.graph.wires[v].source, Source::Choice)
+            })
+            || proof
+                .factors
+                .iter()
+                .any(|i| part.factors.binary_search(i).is_err())
+        {
+            return Err("projection witness outside component scope".into());
         }
-        // Recompute the split domain from the original factors and just
-        // the recorded pins. No state from discovery or a sibling branch
-        // is an assumption of the next replay.
-        let reset = |p: &mut Pool, state: &mut [Cover], fuel: &mut usize| -> Result<(), String> {
-            spend(fuel, part.ports.len() + reason.requires.len())?;
-            state[self.cut] = initial.clone();
-            for &v in &part.ports {
-                state[v] = match self.graph.wires[v].source {
-                    Source::Constant(n) => Cover::interval(p, Span(n, n)),
-                    _ => initial.clone(),
-                };
-            }
-            for &(v, n) in &reason.requires {
-                state[v] = Cover::interval(p, Span(n, n));
-            }
-            Ok(())
-        };
-        reset(p, state, fuel)?;
-        let (_, mut deductions) = replay(self.graph, p, &reason.factors, self.cut, state, fuel)?;
-        spend(fuel, split.parts.len())?;
-        if !split.covers(p, state[split.wire].hull) {
-            return Ok(None);
-        }
-        let mut images = Vec::new();
-        for &piece in &split.parts {
-            reset(p, state, fuel)?;
-            let region = Cover::interval(p, piece);
-            state[split.wire].meet(p, &region);
-            let (branch, steps) = replay(self.graph, p, &reason.factors, self.cut, state, fuel)?;
-            deductions += steps;
-            if !branch.hull.empty(p) && branch.mask != 0 && !branch.runs.is_empty() {
-                images.push(branch.hull);
-            }
-        }
-        Ok(Some((ordered_union(p, images, fuel)?, deductions)))
+        Ok(Replay {
+            cache: self,
+            part,
+            proof,
+        })
     }
 
     pub(super) fn project(
@@ -674,7 +761,7 @@ impl<'g, 'a> Cache<'g, 'a> {
         pins: &[Option<Word>],
         fuel: &mut usize,
     ) -> Result<Projection, String> {
-        let (graph, bits, cut) = self.scope();
+        let (graph, _, cut) = self.scope();
         let mut work = Work {
             irrelevant: pins.iter().flatten().count(),
             changed: self
@@ -685,108 +772,84 @@ impl<'g, 'a> Cache<'g, 'a> {
                 .count(),
             ..Work::default()
         };
-        let mut max = one();
-        for _ in 0..bits {
-            let b = max;
-            p.add(&mut max, b);
-        }
-        p.sub(&mut max, one());
-        let initial = Cover::interval(p, Span(zero(), max));
+        let initial = &self.initial;
         let mut summary = initial.clone();
-        let mut needed = vec![false; graph.wires.len()];
-        let blank = Cover {
-            hull: initial.hull,
-            mask: initial.mask,
-            runs: Vec::new(),
-        };
-        let state = vec![blank; graph.wires.len()];
-        let mut checked = state.clone();
+        let mut needed = Vec::new();
         let mut discovery = Derivation {
-            state,
-            pending: vec![false; graph.factors.len()],
+            state: Vec::new(),
+            pending: Vec::new(),
             work: &mut work,
         };
         let mut proposal = None;
-        for (group, component) in self.groups.iter_mut().enumerate() {
-            let Component {
-                factors: part,
-                ports,
-                reason: cache,
-                cyclic,
-            } = component;
-            if part.is_empty() {
+        for group in 0..self.groups.len() {
+            let part = &self.groups[group];
+            if part.factors.is_empty() {
                 continue;
             }
             // Added bindings may make a weak projection more precise.
             // Changed or removed bindings matter only if the proof reads them.
-            let reuse = cache
+            let reuse = part
+                .reason
                 .as_ref()
-                .is_some_and(|r| r.conclusion != initial && r.applies(pins))
-                && !ports
+                .is_some_and(|r| r.conclusion != *initial && r.proof.applies(pins))
+                && !part
+                    .ports
                     .iter()
                     .any(|&id| pins[id].is_some() && self.previous[id].is_none());
             if reuse {
                 discovery.work.reuses += 1;
             } else {
-                // Shared literals and the cut may have acquired contradictory
-                // bounds in another group. Reset every input of this proof,
-                // including the cut when this group is disconnected.
-                checked[cut] = initial.clone();
-                discovery.state[cut] = initial.clone();
-                for &v in ports.iter() {
+                // All-hit revisions allocate no graph-sized scratch arrays.
+                needed.resize(graph.wires.len(), false);
+                discovery.pending.resize(graph.factors.len(), false);
+                discovery.state.resize_with(graph.wires.len(), || Cover {
+                    hull: initial.hull,
+                    mask: initial.mask,
+                    runs: Vec::new(),
+                });
+                for &v in &part.ports {
                     needed[v] = false;
-                    checked[v] = match graph.wires[v].source {
-                        Source::Constant(n) => Cover::interval(p, Span(n, n)),
-                        _ => initial.clone(),
-                    };
-                    discovery.state[v] = match pins[v] {
-                        Some(n) => Cover::interval(p, Span(n, n)),
-                        None => checked[v].clone(),
-                    };
                 }
-                let trace = discovery.derive(graph, p, Some(cut), part, *cyclic, fuel)?;
+                let fixed = part.ports.iter().filter_map(|&v| pins[v].map(|n| (v, n)));
+                part.seed(self, p, &mut discovery.state, fixed);
+                let trace =
+                    discovery.derive(graph, p, Some(cut), &part.factors, part.cyclic, fuel)?;
                 spend(fuel, trace.steps.len())?;
-                let (factors, requires) =
-                    slice(graph, p, cut, &trace, &discovery.state, &mut needed, pins);
-                for &(v, n) in &requires {
-                    checked[v] = Cover::interval(p, Span(n, n));
-                }
+                let proof = slice(graph, p, cut, trace, &discovery.state, &mut needed, pins);
                 let start = *fuel;
-                let (mut conclusion, steps) = replay(graph, p, &factors, cut, &mut checked, fuel)?;
+                let (conclusion, steps) =
+                    self.replay(group, &proof, pins)?
+                        .run(p, &mut discovery.state, None, fuel)?;
                 discovery.work.deductions += steps;
-                if let Some(cycle) = &trace.cycle {
-                    if !cycle.check(graph, part, p, &checked, fuel)? {
-                        return Err("invalid difference cycle".into());
-                    }
+                if proof.cycle.is_some() {
                     discovery.work.cycle_steps += start - *fuel;
-                    conclusion = Cover::interval(p, Span(one(), zero()));
                 }
                 if !conclusion.hull.empty(p) && proposal.is_none() {
-                    spend(fuel, factors.len())?;
-                    discovery.work.split_steps += factors.len();
-                    if let Some((width, wire)) = Split::input(graph, p, cut, &factors, &checked) {
-                        let cost = start - *fuel + ports.len() + requires.len();
-                        proposal = Some((group, wire, checked[wire].hull.0, width, cost));
+                    spend(fuel, proof.factors.len())?;
+                    discovery.work.split_steps += proof.factors.len();
+                    if let Some((width, wire)) =
+                        Split::input(graph, p, cut, &proof.factors, &discovery.state)
+                    {
+                        let cost = start - *fuel + part.ports.len() + proof.requires.len();
+                        proposal = Some((group, wire, discovery.state[wire].hull.0, width, cost));
                     }
                 }
-                *cache = Some(Reason {
-                    factors,
-                    requires,
-                    cycle: trace.cycle,
+                self.groups[group].reason = Some(Reason {
+                    proof,
                     split: None,
                     conclusion,
                 });
             }
-            let reason = cache.as_ref().unwrap();
+            let reason = self.groups[group].reason.as_ref().unwrap();
             // A pinned private wire belongs to exactly one group.
-            discovery.work.irrelevant -= reason.requires.len();
+            discovery.work.irrelevant -= reason.proof.requires.len();
             discovery.work.split_reuses += usize::from(reason.split.is_some());
-            discovery.work.cycles += usize::from(reason.cycle.is_some());
-            let result = &reason.conclusion;
-            spend(fuel, summary.runs.len() + result.runs.len())?;
-            summary.meet(p, result);
+            discovery.work.cycles += usize::from(reason.proof.cycle.is_some());
+            spend(fuel, summary.runs.len() + reason.conclusion.runs.len())?;
+            summary.meet(p, &reason.conclusion);
         }
-        self.previous = pins.to_vec();
+        let mut checked = discovery.state;
+        pins.clone_into(&mut self.previous);
         let interval = if summary.hull.empty(p) {
             0
         } else {
@@ -835,8 +898,9 @@ impl<'g, 'a> Cache<'g, 'a> {
             if branches >= 2 {
                 spend(fuel, branches)?;
                 let split = Split::balanced(p, wire, lo, width, branches);
+                let replay = self.replay(group, &part.reason.as_ref().unwrap().proof, pins)?;
                 if let Some((images, deductions)) =
-                    self.check_split(p, group, &split, &initial, &mut checked, fuel)?
+                    replay.check_split(p, &split, &mut checked, fuel)?
                 {
                     let reason = self.groups[group].reason.as_mut().unwrap();
                     work.deductions += deductions;
@@ -891,58 +955,71 @@ mod tests {
         // These five viable inputs cross a residue wrap. Only K appears
         // in the explanation, although H is in the same component.
         let text =
-            "%rule r : between 61 65 X -> X < H -> S=X*X+K -> tile S X K H. %query tile _ _ _ _.";
+            "%rule r : between 61 65 X -> X < H -> S=X*X+K -> between 0 1 Y -> tile S X K H Y. %query tile _ _ _ _ _.";
         let mut kernel = Kernel::new(100_000);
         let mut parser = discovery::parser(text).unwrap();
         parser.run(&mut kernel, false).unwrap();
         let graph = Graph::lower(&parser.program, &parser.program.queries[0], 1000).unwrap();
-        let [s, x, k, h] = graph.boundary[..] else {
+        let [s, x, k, h, y] = graph.boundary[..] else {
             panic!()
         };
-        let mut cache = Cache::new(&graph, 16, s, vec![(0..graph.factors.len()).collect()]);
+        let foreign = graph.wires[y].incident[0];
+        let local = (0..graph.factors.len()).filter(|&i| i != foreign).collect();
         let p = &mut kernel.pool().clone();
+        let mut cache = Cache::new(&graph, p, 16, s, vec![local, vec![foreign]]);
         let mut pins = vec![None; graph.wires.len()];
         pins[k] = Some(Word::small(2));
         pins[h] = Some(Word::small(99));
+        pins[y] = Some(one());
         let projection = cache.project(p, &pins, &mut 100_000).unwrap();
         let expected = (61..=65)
             .map(|v| Word::small(v * v + 2))
             .collect::<Vec<_>>();
         assert!(projection.candidates == expected);
-        assert!(cache.groups[0].reason.as_ref().unwrap().requires == [(k, Word::small(2))]);
-        let initial = Cover::interval(p, Span(zero(), Word::small(65535)));
-        let check = |cache: &Cache, p: &mut Pool, split: &Split, fuel: &mut usize| {
-            let mut state = vec![initial.clone(); graph.wires.len()];
-            cache.check_split(p, 0, split, &initial, &mut state, fuel)
+        let reason = cache.groups[0].reason.take().unwrap();
+        let mut proof = reason.proof;
+        assert!(proof.requires == [(k, Word::small(2))]);
+        let check = |proof: &Witness, p: &mut Pool, split: &Split, fuel: &mut usize| {
+            let mut state = vec![Cover::interval(p, Span(one(), zero())); graph.wires.len()];
+            cache
+                .replay(0, proof, &pins)?
+                .check_split(p, split, &mut state, fuel)
         };
-        let (wire, count) = cache.groups[0].reason.as_ref().unwrap().split.unwrap();
+        let (wire, count) = reason.split.unwrap();
         assert_eq!(wire, x);
         let all = Split::balanced(p, wire, Word::small(61), expected.len(), count);
         let mut left = 100_000;
-        assert!(check(&cache, p, &all, &mut left).unwrap().is_some());
+        assert!(check(&proof, p, &all, &mut left).unwrap().is_some());
         let mut short = 100_000 - left - 1;
-        assert!(check(&cache, p, &all, &mut short).is_err());
+        assert!(check(&proof, p, &all, &mut short).is_err());
         for i in 0..expected.len() {
             let mut missing = Split {
                 wire: x,
                 parts: all.parts.clone(),
             };
             missing.parts.remove(i);
-            assert!(check(&cache, p, &missing, &mut 100_000).unwrap().is_none());
+            assert!(check(&proof, p, &missing, &mut 100_000).unwrap().is_none());
         }
         let mut overlap = Split::balanced(p, x, Word::small(61), 5, 2);
-        assert!(check(&cache, p, &overlap, &mut 100_000).unwrap().is_some());
+        assert!(check(&proof, p, &overlap, &mut 100_000).unwrap().is_some());
         overlap.parts[1].0 = overlap.parts[0].1;
-        assert!(check(&cache, p, &overlap, &mut 100_000).unwrap().is_none());
-        // A complete-looking partition is still invalid without its
-        // justification from the original graph.
-        cache.groups[0]
-            .reason
-            .as_mut()
-            .unwrap()
+        assert!(check(&proof, p, &overlap, &mut 100_000).unwrap().is_none());
+        // A real factor in the wrong component and a real pin with a
+        // different value cannot contribute evidence for this split.
+        proof.factors.push(foreign);
+        assert!(check(&proof, p, &all, &mut 100_000).is_err());
+        proof.factors.pop();
+        proof.requires.push((y, one()));
+        assert!(check(&proof, p, &all, &mut 100_000).is_err());
+        proof.requires.pop();
+        proof.requires[0].1 = Word::small(3);
+        assert!(check(&proof, p, &all, &mut 100_000).is_err());
+        proof.requires[0].1 = Word::small(2);
+        // Missing an original bound invalidates an otherwise exact partition.
+        proof
             .factors
             .retain(|&i| !matches!(graph.factors[i].relation, Relation::Between(_)));
-        assert!(check(&cache, p, &all, &mut 100_000).unwrap().is_none());
+        assert!(check(&proof, p, &all, &mut 100_000).unwrap().is_none());
     }
 
     #[test]
@@ -956,7 +1033,13 @@ mod tests {
         let [cut, k, h] = graph.boundary[..] else {
             panic!()
         };
-        let mut cache = Cache::new(&graph, 16, cut, vec![(0..graph.factors.len()).collect()]);
+        let mut cache = Cache::new(
+            &graph,
+            &mut p,
+            16,
+            cut,
+            vec![(0..graph.factors.len()).collect()],
+        );
         let mut pins = vec![None; graph.wires.len()];
         pins[k] = Some(Word::small(5));
         pins[h] = Some(Word::small(20));
@@ -966,33 +1049,18 @@ mod tests {
             .candidates;
         assert!(values == [5, 11, 14].map(Word::small));
         let reason = cache.groups[0].reason.as_ref().unwrap();
-        assert!(reason.requires == [(k, Word::small(5))]);
+        assert!(reason.proof.requires == [(k, Word::small(5))]);
         pins[h] = None;
-        assert!(reason.applies(&pins));
-        let mut state = graph
-            .wires
-            .iter()
-            .enumerate()
-            .map(|(v, w)| {
-                let domain = match w.source {
-                    Source::Constant(n) => Span(n, n),
-                    _ => pins[v].map_or(Span(zero(), Word::small(65535)), |n| Span(n, n)),
-                };
-                Cover::interval(&mut p, domain)
-            })
-            .collect::<Vec<_>>();
-        let (checked, _) = replay(
-            &graph,
-            &mut p,
-            &reason.factors,
-            cut,
-            &mut state,
-            &mut 100_000,
-        )
-        .unwrap();
+        assert!(reason.proof.applies(&pins));
+        let mut state = vec![Cover::interval(&mut p, Span(one(), zero())); graph.wires.len()];
+        let (checked, _) = cache
+            .replay(0, &reason.proof, &pins)
+            .unwrap()
+            .run(&mut p, &mut state, None, &mut 100_000)
+            .unwrap();
         assert!(checked == reason.conclusion);
         pins[k] = Some(Word::small(9));
-        assert!(!reason.applies(&pins));
+        assert!(!reason.proof.applies(&pins));
         let values = cache
             .project(&mut p, &pins, &mut 100_000)
             .unwrap()
@@ -1010,12 +1078,9 @@ mod tests {
                 parser.run(&mut k, false).unwrap();
                 let g = Graph::lower(&parser.program, &parser.program.queries[0], 1000).unwrap();
                 let parts = vec![(0..g.factors.len()).collect()];
-                let projected = Cache::new(&g, 16, g.boundary[0], parts)
-                    .project(
-                        &mut k.pool().clone(),
-                        &vec![None; g.wires.len()],
-                        &mut 100_000,
-                    )
+                let mut p = k.pool().clone();
+                let projected = Cache::new(&g, &mut p, 16, g.boundary[0], parts)
+                    .project(&mut p, &vec![None; g.wires.len()], &mut 100_000)
                     .unwrap();
                 let mut expected = Vec::new();
                 for i in [0, 2, 3] {
