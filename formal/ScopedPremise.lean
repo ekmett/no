@@ -169,10 +169,9 @@ theorem enters (localOk : Coverage.Schedule.accepts p = true) (mem : r ∈ p.cla
   let table := atomsEval (.app e₁ e₂ e₃) ++ atomsOf (.app d₁ d₂) ++ premiseAtoms db dv
   obtain ⟨s,parent,fn,arg⟩ := simultaneous ready table e₁ e₂ e₃ d₁ d₂
   have site := EvalScope.located hit
-  have rules := List.all_eq_true.mp (Bool.and_eq_true_iff.mp localOk).2 _ mem
+  have length := Coverage.Schedule.clause_arity localOk mem
   simp only [binds,Bool.and_eq_true,List.all_eq_true,List.contains_iff,beq_iff_eq] at ready
   obtain ⟨⟨⟨⟨arity,_⟩,_⟩,early⟩,_⟩ := ready
-  simp only [Coverage.Schedule.valid,Bool.and_eq_true,beq_iff_eq] at rules
   obtain ⟨tree,trace,_,_⟩ := Coverage.Schedule.selected (t:=s) localOk mem (by
     rw [parent]
     exact closed _ _ _ _)
@@ -193,7 +192,7 @@ theorem enters (localOk : Coverage.Schedule.accepts p = true) (mem : r ∈ p.cla
   obtain ⟨grammar,_,argIndex,domain,_⟩ := valid
   rw [cols.2.2] at argIndex
   rw [cols.1,cols.2.1] at domain
-  exact input grammar shape axes (rules.1.1.1.symm.trans arity) ⟨argIndex,domain⟩
+  exact input grammar shape axes (length.symm.trans arity) ⟨argIndex,domain⟩
     e₃ db dv dst cod evidence normal
 
 

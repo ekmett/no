@@ -453,6 +453,20 @@ def run():
     assert replace(3,pair+order+cross)==[]
     assert replace(4,pair+group)==[]
     close(4)
+    # A measure label binds its own references, separate from the
+    # predicate. Swapping just the labels must invalidate the clause.
+    lex="tm : type. s : tm -> tm. rel : tm -> tm -> tm -> type.\n%mode rel +A +B -C.\n"
+    measure="%terminates {X Y} (rel X Y _).\n"
+    step="step : rel X (s Y) Z -> rel (s X) Y Z."
+    assert open_doc(lex+measure+step)==[]
+    key=measure.index("Y")
+    assert doc("definition",position=pos(2,measure.rindex("Y")))[0]["range"]==span(2,key,key+1)
+    at_rel=lex.index("rel")
+    assert doc("definition",position=pos(2,measure.index("rel")))[0]["range"]==span(0,at_rel,at_rel+3)
+    changed=measure.replace("{X Y}","{Y X}")
+    assert "does not decrease" in replace(2,lex+changed+step)[0]["message"]
+    assert replace(3,lex+measure+step)==[]
+    close(3)
     blocks="a : type. p : type.\n%block local : block {1 u : a}.\n%worlds (local) (p).\n"
     use="under : (a -o p) -> p."
     assert open_doc(blocks+use)==[]

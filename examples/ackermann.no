@@ -1,0 +1,17 @@
+# The first premise of asS decreases N. The second decreases M and
+# supplies the earlier answer K in place of N, with no size restriction.
+unary : type.
+z : unary.
+s : unary -> unary.
+
+ack : unary -> unary -> unary -> type.
+%mode ack +M +N -R.
+az : {0 n : unary} -> ack z n (s n).
+asZ : {0 m : unary} -> {0 r : unary} -> ack m (s z) r -> ack (s m) z r.
+asS : {0 m : unary} -> {0 n : unary} -> {0 k : unary} -> {0 r : unary} ->
+  ack (s m) n k -> ack m k r -> ack (s m) (s n) r.
+
+%worlds () (ack _ _ _).
+%terminates {M N} (ack M N _).
+%freeze unary ack.
+%query ack (s (s z)) (s z) _.

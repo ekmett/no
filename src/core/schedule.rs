@@ -63,8 +63,12 @@ pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
     let (inputs, split) = k.coverage_inputs(relation, None)?;
     let m = constructor_axes(k, relation, inputs, split)?;
     let order = k
-        .descent_input(m.family)
-        .ok_or("schedule needs a structural descent order")?;
+        .descent_inputs(m.family)
+        .ok_or("schedule needs a structural descent order")?
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(" ");
     let last = k.final_output(m.family)?;
     let mut names = Names::Indexed(HashMap::new());
     let written = HashSet::new();

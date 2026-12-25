@@ -609,7 +609,7 @@ impl Document {
                 "%freeze" => "Close LF families to new constructors and incoming dependencies",
                 "%worlds" => "Check which blocks can extend each judgment's context",
                 "%block" => "Declare a dependent block of local hypotheses",
-                "%terminates" => "Check strict descent on one input derivation",
+                "%terminates" => "Check structural descent on one input or a lexicographic tuple",
                 "%mode" => "Check inputs (+), outputs (-) and unrestricted (*) arguments",
                 _ => return None,
             }

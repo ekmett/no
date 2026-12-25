@@ -71,7 +71,7 @@ fn signature(k: &Kernel, relation: Id) -> Result<(Id, Id), String> {
     if kind != TYPE
         || k.final_output(relation)? != 1
         || !k.empty_world(relation)
-        || k.descent_input(relation) != Some(0)
+        || !matches!(k.descent_inputs(relation), Some([0]))
     {
         return Err("rule tree needs an empty world and descent on its explicit input".into());
     }

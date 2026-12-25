@@ -58,6 +58,16 @@ fn at(line: usize, e: String) -> String {
 }
 
 impl Parser {
+    fn check_certificate(
+        &mut self,
+        k: &mut Kernel,
+        text: &str,
+        compile: bool,
+    ) -> Result<CertificateResult, String> {
+        let mut proof = Certificate::new(text, &self.scope, compile)?;
+        proof.entry(k, self)?;
+        proof.finish(text)
+    }
     fn next_binding(&mut self, k: &mut Kernel) -> Result<Option<Binding>, String> {
         while !self.peek().is_empty() {
             let line = self.tokens[self.at].line;
@@ -164,6 +174,25 @@ impl CheckedImports<'_> {
         })
     }
 
+    // A schedule depends on declarations. Queries need no answers unless
+    // evidence is supplied, in which case replay checks the entire entry.
+    pub(crate) fn projection(
+        self,
+        source: &str,
+        evidence: Option<&str>,
+    ) -> Result<(Parser, Kernel), String> {
+        let (mut input, mut k) = self.enter(source)?;
+        if let Some(text) = evidence {
+            input.check_certificate(&mut k, text, false)?;
+        } else if let Some(b) = input.next_binding(&mut k)? {
+            return Err(at(
+                b.line,
+                format!("{} requires --evidence CERTIFICATE", b.name),
+            ));
+        }
+        Ok((input, k))
+    }
+
     // The one-shot path consumes its cursor in place, including for
     // multiple dependent bindings. No snapshots or arena copies are needed.
     fn check(
@@ -173,9 +202,7 @@ impl CheckedImports<'_> {
         compile: bool,
     ) -> Result<CertificateResult, String> {
         let (mut input, mut k) = self.enter(source)?;
-        let mut proof = Certificate::new(certificate, &input.scope, compile)?;
-        proof.entry(&mut k, &mut input)?;
-        proof.finish(certificate)
+        input.check_certificate(&mut k, certificate, compile)
     }
     pub fn replay(self, source: &str, certificate: &str) -> Result<usize, String> {
         Ok(self.check(source, certificate, false)?.total)

@@ -180,13 +180,14 @@ def size : P → Nat
 
 def rank (p : Plan) (xs : Row) := size (xs[p.order]?.getD (.var 0))
 
-def decreases (p : Plan) (r : Clause) (c : Call) : Bool :=
-  match r.inputs[p.order]?, c.inputs[p.order]? with
+def decreases (i : Nat) (r : Clause) (c : Call) : Bool :=
+  match r.inputs[i]?, c.inputs[i]? with
   | some (.app f x),some (.var i) => (vars f ++ vars x).contains i
   | _,_ => false
 
-private theorem strict (smaller : decreases p r c = true) (s) :
-    rank p (request s c.inputs) < rank p (request s r.inputs) := by
+theorem strict {j : Nat} (smaller : decreases j r c = true) (s) :
+    size ((request s c.inputs)[j]?.getD (.var 0)) <
+      size ((request s r.inputs)[j]?.getD (.var 0)) := by
   have le {i} {x : P} (hit : i ∈ vars x) : size (s i) ≤ size (act s x) := by
     induction x with
     | symbol => contradiction
@@ -199,7 +200,7 @@ private theorem strict (smaller : decreases p r c = true) (s) :
   unfold decreases at smaller
   split at smaller
   · rename_i f x i lhs rhs
-    simp only [rank,request,List.getElem?_map,lhs,rhs,Option.map_some,Option.getD_some,act,size]
+    simp only [request,List.getElem?_map,lhs,rhs,Option.map_some,Option.getD_some,act,size]
     rcases List.mem_append.mp (List.contains_iff.mp smaller) with l | r
     · have := le l; omega
     · have := le r; omega
@@ -229,21 +230,30 @@ private theorem produces_ok (ok : produces p r = true) (s : Sub)
     obtain ⟨q,hq,rfl⟩ := List.mem_map.mp mem
     exact ⟨q,hq,u,by simpa [fitting] using eq⟩
 
-def checkCalls (p : Plan) (r : Clause) : List Nat → List Call → Bool
-  | ks,[] => (r.params ++ vars r.result).all ks.contains
+-- Mode and scope are shared by both the termination and coverage checks.
+-- Only a preceding answer may contribute new variables to an input.
+def checkSpine (p : Plan) (r : Clause) (needed : List Nat)
+    (check : List Nat → Call → Bool) : List Nat → List Call → Bool
+  | ks,[] => needed.all ks.contains
   | ks,c::cs =>
     c.inputs.length == p.inputs.length &&
     ks.all (· < r.slots.length) &&
     (learn c.inputs).all (fun i => ks.contains i && i < c.position) &&
     (vars (target p c.inputs)).all ks.contains &&
     (vars c.result).all (fun i => r.params.contains i && i < c.position) &&
-    decreases p r c &&
-    validate (inversion p r.slots.length ks c) &&
-    checkCalls p r (observed ks c.result) cs
+    check ks c &&
+    checkSpine p r needed check (observed ks c.result) cs
+
+def checkCalls (p : Plan) (r : Clause) :=
+  checkSpine p r (r.params ++ vars r.result) fun ks c =>
+    decreases p.order r c && validate (inversion p r.slots.length ks c)
+
+def headFits (p : Plan) (r : Clause) : Bool :=
+  r.inputs.length == p.inputs.length &&
+  (learn r.inputs ++ vars r.result).all r.params.contains
 
 def valid (p : Plan) (r : Clause) : Bool :=
-  r.inputs.length == p.inputs.length &&
-  (learn r.inputs ++ vars r.result).all r.params.contains &&
+  headFits p r &&
   checkCalls p r (learn r.inputs) r.calls && produces p r
 
 def inputCases (p : Plan) : Matrix :=
@@ -252,6 +262,12 @@ def inputCases (p : Plan) : Matrix :=
 def accepts (p : Plan) : Bool :=
   p.order < p.inputs.length && (vars p.output).all (· < p.inputs.length) &&
   validate (inputCases p) && p.clauses.all (valid p)
+
+theorem clause_arity (ok : accepts p = true) (mem : r ∈ p.clauses) :
+    r.inputs.length = p.inputs.length := by
+  have rule := List.all_eq_true.mp (Bool.and_eq_true_iff.mp ok).2 _ mem
+  simp only [valid,headFits,Bool.and_eq_true,beq_iff_eq] at rule
+  exact rule.1.1.1
 
 -- All lexical parameters must have values. Every recursive premise must
 -- have a derivation at its input and output under the same substitution.
@@ -339,16 +355,16 @@ private theorem ready {ks cs s root}
     ∃ b, Follows p r root ks cs s b ∧ Ready (rank p) b := by
   induction cs generalizing ks s with
   | nil =>
-    simp only [checkCalls,List.all_eq_true,List.contains_iff] at ok
+    simp only [checkCalls,checkSpine,List.all_eq_true,List.contains_iff] at ok
     have full : Filled s r.params := fun i hi => given i (ok i (List.mem_append_left _ hi))
     have closedResult : Closed (act s r.result) :=
       closed.mpr (fun i hi => given i (ok i (List.mem_append_right _ hi)))
     let y : Result p root := ⟨_,closedResult,emit s (fun _ _ => rfl) (by simp)⟩
     exact ⟨.done y,.done full rfl,.done⟩
   | cons c cs ih =>
-    simp only [checkCalls,Bool.and_eq_true,beq_iff_eq,List.all_eq_true,List.contains_iff,
+    simp only [checkCalls,checkSpine,Bool.and_eq_true,beq_iff_eq,List.all_eq_true,List.contains_iff,
       decide_eq_true_eq] at ok
-    obtain ⟨⟨⟨⟨⟨⟨⟨len,bound⟩,scope⟩,ty⟩,_⟩,smaller⟩,cover⟩,rest⟩ := ok
+    obtain ⟨⟨⟨⟨⟨⟨len,bound⟩,scope⟩,ty⟩,_⟩,smaller,cover⟩,rest⟩ := ok
     have localSchema : ∀ i ∈ vars p.output, i < c.inputs.length := by rw [len]; exact schema
     have step (y : Result p (request s c.inputs)) :
         ∃ t b, Agree s t ks ∧ act t c.result = y.val ∧
@@ -402,7 +418,7 @@ theorem selected {t} (ok : accepts p = true) (hr : r ∈ p.clauses)
   simp only [accepts,Bool.and_eq_true,List.all_eq_true,decide_eq_true_eq] at ok
   obtain ⟨⟨⟨_,schema⟩,_⟩,validRules⟩ := ok
   have rules := validRules r hr
-  simp only [valid,Bool.and_eq_true,beq_iff_eq] at rules
+  simp only [valid,headFits,Bool.and_eq_true,beq_iff_eq] at rules
   obtain ⟨⟨⟨len,_⟩,calls⟩,output⟩ := rules
   have bound : ∀ i ∈ vars p.output, i < r.inputs.length := by rw [len]; exact schema
   obtain ⟨b,trace,safe⟩ := ready calls schema (filled given) (fun _ hit => request_eq hit)

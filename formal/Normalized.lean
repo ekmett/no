@@ -358,10 +358,9 @@ private theorem member (model : Model p ty roles q) (table : List Raw)
     Coverage.Schedule.InputAt p (Fact p roles gs Γ table targets) (row roles table e d) := by
   obtain ⟨ev,axes,input,domain,i,j,k,grammar⟩ := model.evaluation
   obtain ⟨r,mem,first,second,third,_,_,_,_,_,shape⟩ := model.app
-  have valid := List.all_eq_true.mp (Bool.and_eq_true_iff.mp model.valid).2 _ mem
+  have length := Coverage.Schedule.clause_arity model.valid mem
   simp only [fits,Bool.and_eq_true,decide_eq_true_eq] at shape
-  simp only [Coverage.Schedule.valid,Bool.and_eq_true,beq_iff_eq] at valid
-  refine ⟨shape.1.1.symm.trans valid.1.1.1,ScopedPremise.closed _ _ _ _,?_⟩
+  refine ⟨shape.1.1.symm.trans length,ScopedPremise.closed _ _ _ _,?_⟩
   rw [axes]
   intro axis h
   simp only [List.mem_cons,List.not_mem_nil,or_false] at h

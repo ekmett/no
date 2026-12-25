@@ -7,7 +7,7 @@ use crate::scope::resolve;
 pub(crate) use crate::scope::visible;
 pub use crate::scope::Scope;
 use crate::usage::Qty;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::sync::Arc;
 #[path = "events.rs"]
@@ -1507,6 +1507,63 @@ impl Parser {
         }
         Ok(format!("%block {}", full))
     }
+    fn termination(&mut self, k: &mut Kernel) -> Result<String, String> {
+        use crate::lf::modes::OrderPattern;
+        // Each name selects one coordinate in every family. Record the
+        // declaration site as well so editor references follow the tuple.
+        let tuple = self.eat("{");
+        let mut keys = HashMap::new();
+        while !tuple || !self.eat("}") {
+            let site = self.at;
+            let key = self.name()?;
+            if key == "_" {
+                return Err("expected a named termination argument".into());
+            }
+            if keys.insert(key, (keys.len(), site)).is_some() {
+                return Err("termination arguments must be distinct".into());
+            }
+            self.tokens[site].local = Some(site);
+            if !tuple {
+                break;
+            }
+        }
+        if tuple && keys.len() < 2 {
+            return Err("a lexicographic order needs at least two arguments".into());
+        }
+        let mut patterns = Vec::new();
+        while self.eat("(") {
+            let input = self.reference()?;
+            let name = self.resolved(input)?;
+            let mut positions = vec![None; keys.len()];
+            let mut arity = 0;
+            while !self.eat(")") {
+                let site = self.at;
+                let arg = self.name()?;
+                if arg != "_" {
+                    let &(index, key) = keys.get(&arg).ok_or("unknown termination argument")?;
+                    if positions[index].replace(arity).is_some() {
+                        return Err("expected one termination argument per coordinate".into());
+                    }
+                    self.tokens[site].local = Some(key);
+                }
+                arity += 1;
+            }
+            let positions = positions
+                .into_iter()
+                .collect::<Option<_>>()
+                .ok_or("missing termination argument")?;
+            patterns.push(OrderPattern {
+                name,
+                arity,
+                positions,
+            });
+        }
+        self.expect(".")?;
+        k.order(&patterns)?;
+        let names = patterns.into_iter().map(|p| p.name).collect::<Vec<_>>();
+        Ok(format!("%terminates {}", names.join(" ")))
+    }
+
     fn declaration_body(&mut self, k: &mut Kernel) -> Result<String, String> {
         let line = self.tokens[self.at].line;
         if self.eat("%data") {
@@ -1583,34 +1640,7 @@ impl Parser {
             return Ok("%worlds".into());
         }
         if self.eat("%terminates") {
-            let key = self.name()?;
-            if key == "_" {
-                return Err("expected a named termination argument".into());
-            }
-            let mut patterns = Vec::new();
-            while self.eat("(") {
-                let input = self.reference()?;
-                let name = self.resolved(input)?;
-                let mut pos = None;
-                let mut arity = 0;
-                while !self.eat(")") {
-                    let arg = self.name()?;
-                    if arg == key && pos.is_none() {
-                        pos = Some(arity);
-                    } else if arg != "_" {
-                        return Err("expected one termination argument and underscores".into());
-                    }
-                    arity += 1;
-                }
-                patterns.push((name, arity, pos.ok_or("missing termination argument")?));
-            }
-            self.expect(".")?;
-            k.order(&patterns)?;
-            let names = patterns
-                .into_iter()
-                .map(|(name, _, _)| name)
-                .collect::<Vec<_>>();
-            return Ok(format!("%terminates {}", names.join(" ")));
+            return self.termination(k);
         }
         let coverage = self.eat("%covers");
         if coverage || self.eat("%mode") {

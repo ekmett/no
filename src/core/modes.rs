@@ -4,9 +4,17 @@
 use super::{Binder, Id, Kernel, Node::*, TYPE};
 use std::collections::{BTreeMap, HashSet};
 
-// Each directive installs one closed group. Declaration identities give
-// a stable order and each member selects its own full argument position.
-pub(crate) type Order = BTreeMap<Id, usize>;
+// Coordinates are in measure order, independent of the order of the
+// arguments in each family. The parser names only explicit arguments.
+pub(crate) struct OrderPattern {
+    pub name: String,
+    pub arity: usize,
+    pub positions: Vec<usize>,
+}
+
+// One complete directive is installed or rolled back at a time. The
+// positions stored here refer to the full, elaborated telescopes.
+pub(crate) type Order = BTreeMap<Id, Vec<usize>>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -149,21 +157,25 @@ impl Kernel {
                 return Err(format!("mode arity mismatch in {}", name));
             }
             if let Some(group) = order {
-                let parent = group[&family];
-                let child = *group.get(&p).ok_or_else(|| {
+                let parent = &group[&family];
+                let child = group.get(&p).ok_or_else(|| {
                     format!(
                         "termination in {name}: premise {} calls {} outside the declared group",
                         i + 1,
                         self.render(p, 3)
                     )
                 })?;
-                // The two spines live at different binder depths. Compare
-                // levels. Only a variable reached strictly beneath a free
-                // constructor is accepted as the decreasing argument.
-                let smaller = match self.node(args[child]) {
-                    Var(j) => self.beneath(head[parent], depth, d - 1 - j),
-                    _ => false,
-                };
+                // Only the first unequal coordinate can justify descent.
+                // All later coordinates may change independently.
+                let smaller = parent
+                    .iter()
+                    .zip(child)
+                    .map(|(&x, &y)| (head[x], args[y]))
+                    .find(|&(x, y)| !self.same_measure(x, y, depth - d))
+                    .is_some_and(|(x, y)| match self.node(y) {
+                        Var(j) => self.beneath(x, depth, d - 1 - j),
+                        _ => false,
+                    });
                 if !smaller {
                     return Err(format!(
                         "termination error in {}: premise {} does not decrease",
@@ -276,6 +288,29 @@ impl Kernel {
 }
 
 impl Kernel {
+    // A premise is checked before its own binder and possibly several
+    // later ones. Shift the premise index to compare binder levels.
+    // Flexible applications and computations are opaque to this order.
+    fn same_measure(&self, parent: Id, child: Id, shift: usize) -> bool {
+        match (self.node(parent), self.node(child)) {
+            (Var(i), Var(j)) => i == j + shift,
+            (Num(x), Num(y)) | (Integer(x), Integer(y)) => x.same(y),
+            (Const, Const) => parent == child && self.rigid_head(parent).is_some(),
+            (App(..), App(..)) => {
+                let (f, xs) = self.mode_spine(parent);
+                let (g, ys) = self.mode_spine(child);
+                f == g
+                    && self.rigid_head(f).is_some()
+                    && xs.len() == ys.len()
+                    && xs
+                        .into_iter()
+                        .zip(ys)
+                        .all(|(x, y)| self.same_measure(x, y, shift))
+            }
+            _ => false,
+        }
+    }
+
     fn beneath(&self, t: Id, depth: usize, level: usize) -> bool {
         let (head, args) = self.mode_spine(t);
         self.rigid_head(head).is_some()
@@ -286,12 +321,19 @@ impl Kernel {
             })
     }
 
-    pub(crate) fn order(&mut self, patterns: &[(String, usize, usize)]) -> Result<(), String> {
-        if patterns.is_empty() {
-            return Err("expected a termination pattern".into());
-        }
+    pub(crate) fn order(&mut self, patterns: &[OrderPattern]) -> Result<(), String> {
+        let width = patterns
+            .first()
+            .ok_or("expected a termination pattern")?
+            .positions
+            .len();
         let mut group = Order::new();
-        for (name, arity, position) in patterns {
+        for OrderPattern {
+            name,
+            arity,
+            positions,
+        } in patterns
+        {
             let family = self.lookup(name)?;
             let mode = self
                 .modes
@@ -301,14 +343,21 @@ impl Kernel {
             if self.descent_group(family).is_some() || group.contains_key(&family) {
                 return Err(format!("duplicate termination order for {name}"));
             }
-            if mode.explicit.len() != *arity || *position >= *arity {
+            if mode.explicit.len() != *arity || width == 0 || positions.len() != width {
                 return Err("wrong termination pattern arity".into());
             }
-            let pos = mode.explicit[*position];
-            if mode.args[pos] != Input {
-                return Err("termination argument must be an input".into());
+            let mut selected = Vec::with_capacity(width);
+            for &i in positions {
+                let &pos = mode
+                    .explicit
+                    .get(i)
+                    .ok_or("wrong termination pattern arity")?;
+                if mode.args[pos] != Input {
+                    return Err("termination argument must be an input".into());
+                }
+                selected.push(pos);
             }
-            group.insert(family, pos);
+            group.insert(family, selected);
         }
         // Validate the entire group before committing anything. The
         // signature's existing mark/rewind boundary is per directive.
@@ -329,8 +378,8 @@ impl Kernel {
         self.orders.iter().find(|g| g.contains_key(&family))
     }
 
-    pub(crate) fn descent_input(&self, family: Id) -> Option<usize> {
-        self.descent_group(family)?.get(&family).copied()
+    pub(crate) fn descent_inputs(&self, family: Id) -> Option<&[usize]> {
+        Some(self.descent_group(family)?.get(&family)?)
     }
 
     // Return all known positions, plus the explicit inputs to split.

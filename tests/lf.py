@@ -1626,6 +1626,34 @@ run(mutual+group.replace("u _ X _","u _ _ _"),"missing termination argument")
 run(mutual+group.replace("u _ X _","u _ _ X"),"must be an input")
 run(mutual+group.replace("u _ X _","r X _"),"duplicate termination order")
 run(mutual+group+"%terminates X (u _ X _).","duplicate termination order")
+# The first unequal coordinate decides. A mutual call may put the
+# coordinates in different slots, and later arguments may grow freely.
+lex=tree+"pair : tm -> tm -> tm. u : tm -> tm -> tm -> type. v : tm -> tm -> tm -> type. "+\
+    "%mode u +X +Y -Z. %mode v +Y +X -Z. "
+measure="%terminates {M N} (u M N _) (v N M _). "
+calls="go : v Y (s X) Z -> u (s X) (s Y) Z. back : u X (s Y) Z -> v Y (s X) Z. "
+run(lex+measure+calls)
+run(lex+calls+measure)
+run(lex+measure.replace("{M N}","{N M}")+calls,"does not decrease")
+run(lex+measure+"grow : u (s X) Y Z -> u X (s Y) Z.","does not decrease")
+run(lex+measure+"same : u X Y Z -> u X Y Z.","does not decrease")
+# a in the call and b in its head share a raw index across the premise
+# binder. A level comparison still distinguishes them.
+indexed="slot : {0 a b y z : tm} -> u a y z -> u b (pair a y) z."
+run(lex+indexed+measure,"does not decrease")
+run(lex+indexed.replace("u b (pair a","u a (pair b")+measure)
+for before,after,error in [
+    ("{M N}","{}","at least two"),("{M N}","{M}","at least two"),
+    ("{M N}","{M M}","must be distinct"),("{M N}","{_ N}","named termination"),
+    ("v N M _","v N N _","one termination"),("v N M _","v N _ _","missing termination"),
+    ("v N M _","v N I _","unknown termination"),("v N M _","v N _ M","must be an input")]:
+    run(lex+measure.replace(before,after),error)
+# Hidden indices count in the wire coordinates, but only the explicit
+# arguments can be named by the termination pattern.
+implicit_order="""u : type. z : u. s : u -> u. tag : u -> type. here : tag z.
+q : {0 t : u} -> tag t -> u -> u -> type. %mode q +A +B -C.
+%terminates {M N} (q N M _). %worlds () (q _ _ _). %freeze u tag q."""
+assert run(implicit_order,flags=("--schedule","q"))[0]=="NO-SCHEDULE-2 q 2 1"
 run(tree+directive+order+"alias : tm -> tm = x => x. bad : r X Y -> r (alias X) Y.",
     "input pattern")
 run(source.replace("%terminates E (pres E _ _).","%terminates E (eval E _)."),

@@ -4,9 +4,10 @@ import subprocess
 import sys
 import tempfile
 
-if not __debug__ or len(sys.argv) != 3:
-    raise SystemExit("Usage: python3 tests/schedule.py NO NO_LEAN")
-no, lean = (Path(arg).resolve() for arg in sys.argv[1:])
+if not __debug__ or len(sys.argv) not in (3, 4):
+    raise SystemExit("Usage: python3 tests/schedule.py NO NO_LEAN [NO_CHECK]")
+no, lean = (Path(arg).resolve() for arg in sys.argv[1:3])
+checker = Path(sys.argv[3]).resolve() if len(sys.argv) == 4 else no
 examples = Path(__file__).resolve().parents[1] / "examples"
 
 
@@ -390,9 +391,122 @@ def local_result(original, demand):
     run(no, source, reject=True)
 
 
+def source_binding():
+    # A source projection commits to the caller's family and lexical roles.
+    ack = examples / "ackermann.no"
+    projection = run(no, "--schedule", "ack", ack)
+    plan.write_text(projection)
+    args = ("--verify-schedule", "ack", plan)
+    for tool in {no, checker}:
+        run(tool, ack, *args)
+        run(tool, "--steps", "0", *args, ack, reject=True)
+        run(tool, *args, "--rule-tree", "ack", ack, reject=True)
+    source.write_text(ack.read_text() + "\nbad : void = 0.")
+    run(checker, *args, source, reject=True)
+    plan.write_text(projection + "\n")
+    run(checker, *args, ack, reject=True)
+
+    # Both orders are valid for zip. They measure different arguments.
+    zipped = (examples / "tree-zip.no").read_text().split("%synth")[0]
+    source.write_text(zipped)
+    plan.write_text(run(no, "--schedule", "zip", source))
+    new = replace(zipped, "%terminates X (zip X _ _)", "%terminates Y (zip _ Y _)")
+    source.write_text(new)
+    assert plan.read_text() != run(no, "--schedule", "zip", source)
+    run(checker, "--verify-schedule", "zip", plan, source, reject=True)
+
+    # Replay every supplied obligation, including the final query, before
+    # accepting a plan whose declaration prefix is unchanged.
+    stlc = examples / "stlc.no"
+    plan.write_text(run(no, "--schedule", "pres", stlc))
+    proof, dag = root / "evidence", root / "evidence.dag"
+    proof.write_text(run(no, "--proof", stlc))
+    dag.write_text(run(checker, "--compile-proof", proof, stlc))
+    args = ("--verify-schedule", "pres", plan)
+    run(checker, *args, stlc, reject=True)
+    source.write_text(replace(stlc.read_text(), "%query pres input (lit 42) base result typed _.",
+                              "%query pres (lit 42) (lit 42) base evLit ofLit _."))
+    assert plan.read_text() == run(no, "--schedule", "pres", source)
+    for cert in (proof, dag):
+        run(checker, *args, "--evidence", cert, stlc)
+        run(checker, "--evidence", cert, *args, source, reject=True)
+    run(checker, *args, "--evidence", proof, "--evidence", dag, stlc, reject=True)
+    run(checker, "--verify-proof", proof, "--evidence", dag, stlc, reject=True)
+
+    # The closure and grades are part of the projected statement.
+    raw = stlc.read_text().split("%synth")[0]
+    source.write_text(raw.replace("%worlds () (eval", "%worlds (bind) (eval")
+                      .replace("%covers pres +E +D -Result.", ""))
+    assert run(no, "--schedule", "pres", source) != plan.read_text()
+    run(checker, *args, source, reject=True)
+
+    # Same constructors, same arities and same input/output sorts. The
+    # two relations differ only in their declaration identities.
+    tree = (examples / "tree-fold.no").read_text().split("%query")[0]
+    alias = tree[tree.index("fold : tree"):].replace("fold", "copy")
+    for label in ("atRed", "atBlue", "atFork", "atWrap"):
+        alias = alias.replace(label, "copy" + label)
+    alias = alias.replace("%freeze tree shape copy.", "%freeze copy.")
+    library = root / "Folds.no"
+    library.write_text(tree + alias)
+    source.write_text("%import Folds. %open Folds.")
+    plan.write_text(run(no, "--schedule", "fold", source))
+    run(checker, "--verify-schedule", "Folds::fold", plan, source)
+    run(no, "--schedule", "copy", source)
+    run(checker, "--verify-schedule", "copy", plan, source, reject=True)
+    library.write_text(replace(tree + alias, "pair r l", "pair l r"))
+    run(checker, "--verify-schedule", "fold", plan, source, reject=True)
+    library.write_text(tree + alias)
+    (root / "Hidden.no").write_text("%import Folds.")
+    source.write_text("%import Hidden.")
+    run(checker, "--verify-schedule", "Folds::fold", plan, source, reject=True)
+
+
+def check_termination():
+    example = examples / "ackermann.no"
+    original = example.read_text()
+    proof = root / "ack.proof"
+    proof.write_text(run(no, "--proof", example))
+    # Replay the computed answer against the ground specification.
+    source.write_text(replace(original, "(s z) _.", "(s z) (s (s (s (s (s z)))))."))
+    run(no, "--verify-proof", proof, source)
+    text = run(no, "--schedule", "ack", example)
+    validate(text, mode="--termination")
+    for mode in (None, "--recursive", "--normalized"):
+        validate(text, mode=mode, reject=True)
+    run(no, "--rule-tree", "ack", example, reject=True)
+
+    # Both coordinates are essential, and their order matters. Growing
+    # the first cannot be excused by the strict decrease in the second.
+    for order in ["0", "1", "1 0", "0 0", "0 2"]:
+        validate(replace(text, "ack 0 1", f"ack {order}"), mode="--termination", reject=True)
+    _, first, second = [line for line in text.splitlines() if line.startswith("call ")]
+    _, _, app, succ, m, n = first.split()
+    up = f"{app} {succ}"
+    for changed in [replace(first, m, f"{up} {m}"), replace(first, n, f"{up} {n}")]:
+        validate(replace(text, first, changed), mode="--termination", reject=True)
+
+    # The second premise may use the first answer but not its own.
+    _, _, _, k = second.split()
+    _, result = text.split(second + "\n")[1].splitlines()[0].split()
+    wrong = replace(text, second, replace(second, k, result))
+    validate(wrong, mode="--termination", reject=True)
+
+    # Removing a case keeps the call graph well-founded. Only a separate
+    # input coverage check can detect this missing constructor.
+    source.write_text("\n".join(line for line in original.splitlines()
+                                if not line.startswith(("az :", "%query"))))
+    validate(run(no, "--schedule", "ack", source), mode="--termination")
+    for path in (example, source):
+        plan.write_text(run(no, "--coverage", "ack", path))
+        run(lean, "--coverage", plan, reject=path == source)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, plan = root / "case.no", root / "schedule"
+    check_termination()
+    source_binding()
     for name in ("stlc", "linear-stlc"):
         example = examples / (name + ".no")
         original = example.read_text()
@@ -503,6 +617,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # outer families coincide. A wrong sibling passes local coverage.
     zip_source = examples / "tree-zip.no"
     zipped = project(zip_source, family="zip")
+    validate(zipped, mode="--termination")
     assert "accept recursive schedule zip" in validate(zipped, mode="--recursive")
     validate(zipped, mode="--normalized", reject=True)
     witness = root / "proof"

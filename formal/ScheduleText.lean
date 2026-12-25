@@ -130,7 +130,6 @@ private def wellFormed (p : Plan) : Bool :=
     (p.world.all fun b => b.indices.all (term count true) &&
       b.telescope.all fun arg => term count true arg.domain) &&
     decide (p.inputs = (List.range p.inputs.length).map P.var) &&
-    (p.axes.map Axis.input).contains (.var p.order) &&
     decide (p.axes.map Axis.input).Nodup &&
     decide ((List.range p.inputs.length ++ fields).Nodup) &&
     (p.axes.all fun a => (vars a.domain).all (· < p.inputs.length) &&
@@ -142,14 +141,22 @@ private def wellFormed (p : Plan) : Bool :=
       r.calls.all fun c => c.inputs.all (term count false) && term count true c.result &&
         term count true (target p c.inputs)
 
-def parse (text : String) : Option Plan := do
+-- The natural-number rank used by the coverage and transport proofs
+-- applies to a single position. Preserve the complete order on input.
+structure OrderedPlan extends Plan where
+  secondary : List Nat
+
+def OrderedPlan.positions (p : OrderedPlan) := p.order :: p.secondary
+
+def parseOrdered (text : String) : Option OrderedPlan := do
   guard (text.utf8ByteSize ≤ 1048576)
   let hdr :: symbols :: rows := text.trim.splitOn "\n" | failure
-  let ["NO-SCHEDULE-2",family,pos] := hdr.splitOn " " | failure
+  let "NO-SCHEDULE-2" :: family :: pos :: rest := hdr.splitOn " " | failure
   let "symbols" :: names := symbols.splitOn " " | failure
   let (axes,tail) := rows.span (fun l => !l.startsWith "output ")
   let input ← decode (String.intercalate "\n" axes)
-  guard input.rules.isEmpty
+  guard (input.rules.isEmpty && rest.length < input.axes.length)
+  let secondary ← rest.mapM number
   let out :: tail := tail | failure
   let "output" :: schema := out.splitOn " " | failure
   let [y] ← readTerms schema | failure
@@ -169,8 +176,14 @@ def parse (text : String) : Option Plan := do
   let plan := Plan.mk family names (← number pos) input.inputs input.axes y
     options.reverse (← blocks.mapM readClause) (← fields.mapM readField) (← schemas.mapM readSchema)
     (if names.contains family then some (2 * names.idxOf family) else none)
-  guard (wellFormed plan)
-  return plan
+  let ordered := OrderedPlan.mk plan secondary
+  guard (wellFormed plan && decide ordered.positions.Nodup &&
+    ordered.positions.all fun i => (plan.axes.map Axis.input).contains (.var i))
+  return ordered
+
+def parse (text : String) : Option Plan := do
+  let ⟨p,[]⟩ ← parseOrdered text | failure
+  return p
 
 def checkText (text : String) : Option Plan := do
   let p ← parse text

@@ -4,16 +4,17 @@ use crate::{elab, lf, lf_parse};
 
 const RULE_TREE: &str = "--rule-tree";
 const VERIFY_RULE_TREE: &str = "--verify-rule-tree";
+const VERIFY_SCHEDULE: &str = "--verify-schedule";
 const VERIFY: &str = "--verify-proof";
 const COMPILE: &str = "--compile-proof";
 const EVENTS: &str = "--events";
 const VERIFY_EVENTS: &str = "--verify-events";
-pub const USAGE: &str = "((--verify-proof | --compile-proof | --events | --verify-events ROWS) CERTIFICATE | --rule-tree FAMILY | --verify-rule-tree FAMILY PLAN) [--steps N] FILE";
+pub const USAGE: &str = "((--verify-proof | --compile-proof | --events | --verify-events ROWS) CERTIFICATE | --rule-tree FAMILY | --verify-rule-tree FAMILY PLAN | --verify-schedule FAMILY PLAN [--evidence CERTIFICATE]) [--steps N] FILE";
 
 pub fn selects(arg: &str) -> bool {
     matches!(
         arg,
-        RULE_TREE | VERIFY_RULE_TREE | VERIFY | COMPILE | EVENTS | VERIFY_EVENTS
+        RULE_TREE | VERIFY_RULE_TREE | VERIFY_SCHEDULE | VERIFY | COMPILE | EVENTS | VERIFY_EVENTS
     )
 }
 
@@ -24,16 +25,29 @@ enum Action<'a> {
         rows: Option<&'a str>,
         proof: &'a str,
     },
+    Schedule {
+        family: &'a str,
+        plan: &'a str,
+    },
     RuleTree {
         family: &'a str,
         plan: Option<&'a str>,
     },
 }
 
+fn verify_projection(path: &str, expected: &str, kind: &str) -> Result<(), String> {
+    let supplied = std::fs::read_to_string(path).map_err(|_| format!("cannot read {kind}"))?;
+    if expected != supplied {
+        return Err(format!("{kind} differs from checked declarations"));
+    }
+    Ok(())
+}
+
 pub fn run(args: Vec<String>) -> Result<(), String> {
     let mut source = None;
     let mut action = None;
     let mut budget = None;
+    let mut evidence = None;
     let mut args = args.iter().map(String::as_str);
     while let Some(arg) = args.next() {
         let mut next = || args.next().filter(|s| !s.starts_with('-')).ok_or(USAGE);
@@ -46,6 +60,10 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
                         rows: (flag == VERIFY_EVENTS).then(&mut next).transpose()?,
                         proof: next()?,
                     },
+                    VERIFY_SCHEDULE => Action::Schedule {
+                        family: next()?,
+                        plan: next()?,
+                    },
                     RULE_TREE | VERIFY_RULE_TREE => Action::RuleTree {
                         family: next()?,
                         plan: (flag == VERIFY_RULE_TREE).then(next).transpose()?,
@@ -53,6 +71,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
                     _ => return Err(USAGE.into()),
                 });
             }
+            "--evidence" if evidence.is_none() => evidence = Some(next()?),
             "--steps" if budget.is_none() => {
                 budget = Some(next()?.parse().map_err(|_| USAGE)?);
             }
@@ -63,6 +82,9 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let (Some(path), Some(action)) = (source, action) else {
         return Err(USAGE.into());
     };
+    if evidence.is_some() && !matches!(action, Action::Schedule { .. }) {
+        return Err(USAGE.into());
+    }
     let raw = std::fs::read_to_string(path).map_err(|_| format!("cannot read {}", path))?;
     let modules = lf_parse::Modules::load(path, &raw)?;
     let proof_text = |path: &str| std::fs::read_to_string(path).map_err(|_| "cannot read proof");
@@ -92,6 +114,14 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
                 budget,
             )?
         }
+        Action::Schedule { family, plan } => {
+            let text = evidence.map(proof_text).transpose()?;
+            let (input, mut k) = modules.checked(budget)?.projection(&raw, text.as_deref())?;
+            let relation = input.resolved(family.to_owned())?;
+            let schedule = elab::coverage::schedule(&mut k, &relation)?;
+            verify_projection(plan, &schedule, "schedule")?;
+            "verified schedule projection\n".into()
+        }
         Action::RuleTree { family, plan } => {
             let mut k = lf::Kernel::new(budget);
             let mut input = lf_parse::Parser::new(&raw)?;
@@ -100,11 +130,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             let relation = input.resolved(family.to_string())?;
             let tree = elab::coverage::export_rule_tree(&mut k, &relation)?;
             if let Some(path) = plan {
-                let supplied =
-                    std::fs::read_to_string(path).map_err(|_| "cannot read rule tree")?;
-                if tree != supplied {
-                    return Err("rule tree differs from checked declarations".into());
-                }
+                verify_projection(path, &tree, "rule tree")?;
                 "verified rule-tree projection\n".into()
             } else {
                 tree

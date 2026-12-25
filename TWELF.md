@@ -318,8 +318,8 @@ Each relation selects a position in its own explicit arguments.
 No checks the caller's selected input against the callee's selected
 input, including when those positions differ. Every call must stay
 inside the group and decrease strictly. No installs the whole order
-only after checking every member. Lexicographic measures and calls
-that rely on a decrease only around an entire cycle remain open.
+only after checking every member. A decrease only around an entire
+cycle remains outside this check.
 
 In `presApp`, the measures are `e1`, `e2` and `e3`, each a subtree
 of `evApp e1 e2 e3`. Choosing the second input instead fails on the
@@ -332,6 +332,53 @@ relation well-founded for the abstract pattern grammar and handles the
 three evaluation subtrees directly. It assumes free constructors.
 It does not establish termination of elaboration, implementation
 correspondence or exhaustiveness of the proof search strategy.
+
+### Lexicographic descent
+
+In [Ackermann's function](examples/ackermann.no) each individual
+coordinate fails as a structural measure. The first premise of
+`asS` leaves `s m` unchanged. The premise of `asZ` increases the
+second input from `z` to `s z`. The pair works in this order.
+
+```no
+%terminates {M N} (ack M N _).
+```
+
+Every named coordinate selects a distinct explicit input in each
+member of the group. Compare the coordinates in brace order, even
+when a callee takes them in another order. An equal prefix must have
+the same rigid constructor structure, literals and parameter levels.
+At the first difference the recursive argument must be a parameter
+strictly below a rigid constructor of the corresponding head input.
+All later arguments may change, subject to the usual mode and type
+checks. In `asS`, from head inputs `(s m, s n)`, the first call
+`(s m, n)` decreases the second coordinate. Its answer `k` supplies
+the second input of `(m, k)`, where the first coordinate decreases.
+No bound on `k` is necessary.
+
+For a direct recursive relation with the [schedule](#indexed-clause-schedules)
+projection, check the order independently of coverage.
+
+```sh
+d=$(mktemp -d)
+p=examples/ackermann.no
+target/release/no --schedule ack "$p" > "$d/plan"
+target/release/no-check --verify-schedule ack "$d/plan" "$p"
+formal/.lake/build/bin/no-lean --schedule "$d/plan" --termination
+```
+
+The schedule header lists the measured positions in the full telescope,
+including any offsets for implicit parameters. The [Lean check](formal/ScheduleOrder.lean)
+verifies their membership in the explicit input axes, the scope and
+order of available answers, and strict descent of every projected call.
+It proves the resulting relation well-founded under arbitrary clause
+substitutions. Each edge may use a different substitution.
+
+Removing the base clause leaves a terminating relation with a missing
+case. Check input and output coverage separately. The other schedule
+modes and the rule-tree interpreter require a single measure.
+Cross-family calls can use a lexicographic order in the source checker.
+The indexed schedule projection still expects direct recursion.
 
 ## Stable families
 
@@ -463,7 +510,10 @@ Regenerate the schedule from the intended source and its imports.
 ```sh
 d=$(mktemp -d)
 for name in stlc linear-stlc; do
-  target/release/no --schedule pres "examples/$name.no" > "$d/plan"
+  p="examples/$name.no"
+  target/release/no --schedule pres "$p" > "$d/plan"
+  target/release/no --proof "$p" > "$d/proof"
+  target/release/no-check --verify-schedule pres "$d/plan" --evidence "$d/proof" "$p"
   formal/.lake/build/bin/no-lean --schedule "$d/plan"
 done
 ```
@@ -493,8 +543,12 @@ call must extend the current substitution without changing any earlier
 bindings. At a leaf, one substitution fills all parameter slots and
 instantiates the conclusion and each premise.
 
-The Rust projection supplies the statement. A saved plan alone cannot
-identify the intended source. The default command reports **local**
+The Rust projection supplies the statement. `--verify-schedule` checks
+that the supplied bytes agree with the projection regenerated from
+the named family, its source and the current imports. When declarations
+use synthesis, supply `--evidence` to replay all required bindings
+and query answers without discovery. A query alone creates no binding
+needed by the projection. The default Lean command reports **local**
 acceptance. It also shows which recursive inputs need a separate proof.
 
 ## Inherited recursive inputs
