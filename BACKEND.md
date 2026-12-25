@@ -618,6 +618,40 @@ only after some of the original resources have been spent. Fresh
 binders can still support an immediate application of available
 values.
 
+#### Inferring a family argument from a premise
+
+An ordinary input can fix the indices of a family argument further
+along the telescope.
+
+```no
+o : type.
+tag : nat -> type.
+sink : pi (0 i : nat) (1 e : tag i) (0 f : nat -> type) (0 t : type).
+       f i -o t -o o.
+%synth use : pi (0 n : nat) (0 p q : nat -> type).
+             tag n -o p n -o q n -o o.
+```
+
+The input `e : tag n` determines `i`. Two choices remain for the
+family application `f i`. Each choice fixes the remaining type `t`
+and the order of the fields.
+
+```no
+use = n p q e x y => sink n e (j => p j) (q n) x y.
+use = n p q e x y => sink n e (j => q j) (p n) y x.
+```
+
+The opening records which specialization was used. Readback
+restores the family argument between `e` and `t`. A lambda such as
+`j => p n` has the same instance at `n` but fails this exact readback.
+
+This rule handles one erased family binder in a telescope of
+ordinary inputs and erased parameters. A whole premise or the result
+must apply the family to distinct lexical naturals fixed independently
+by the exposed inputs or the surrounding scope. If the only occurrence
+of an unknown index is in that family application, the planner leaves
+it unresolved.
+
 #### Inferring a dependent case motive
 
 ```no

@@ -507,6 +507,62 @@ with tempfile.TemporaryDirectory() as tmp:
     _, left, _ = prove("method", start + "sink (p i) t u v)")
     assert left.read_text().split() != boundary(start + "sink t (p i) v u)")
 
+    # cell i t fixes both arguments independently of the hidden
+    # family. Its actual application exposes p i. Capturing i instead
+    # of abstracting it gives the same instance but different evidence.
+    sink = "o : type. sink : pi (0 t : type) (0 p : nat -> type) (0 i : nat). "
+    tagged = packet.replace("p i -o", "cell i t -o p i -o")
+    plan_for("cell : nat -> type -> type. " + sink + "cell i t -o p i -o t -o o. " +
+             tagged + query + "o.")
+    call = start.replace("p u v", "p e u v") + "sink t (j => p j) i e u v)"
+    prove("anchored", call)
+    compile_term(call.replace("j => p j", "j => p i"))
+    run(lean, "--spine-values", dag, source, reject=True)
+
+    # With no independent occurrence of i, the planner cannot tell
+    # which lexical natural to abstract.
+    source.write_text(sink + "p i -o t -o o. " + packet + query + "o.")
+    compile_term(start + "sink t (j => p j) i u v)")
+    run(lean, "--spine-plan", source, reject=True)
+
+    # Each side of the family binder can contain both erased and
+    # ordinary operands. Both exposed instances remain distinguishable.
+    plan_for("o : type. tag : nat -> type. "
+             "sink : pi (0 i : nat) (1 e : tag i) (0 f : nat -> type) (0 t : type). f i -o t -o o. "
+             "%synth use : pi (0 n : nat) (0 p q : nat -> type). tag n -o p n -o q n -o o.")
+    left = boundary("n p q e x y => sink n e (j => p j) (q n) x y")
+    right = boundary("n p q e x y => sink n e (j => q j) (p n) y x")
+    assert left != right
+
+    # Reordering the two lexical inputs changes both the motive and
+    # the addresses that witness it. Swapping only the indices fails.
+    plan_for("cell : nat -> type -> type. o : type. "
+             "sink : pi (0 t : type) (0 p : nat -> nat -> type) (0 i j : nat). "
+             "cell i t -o cell j t -o p j i -o t -o o. "
+             "%synth use : pi (0 n m : nat) (0 b : type) (0 q : nat -> nat -> type). "
+             "cell n b -o cell m b -o q n m -o b -o o.")
+    invoke = "n m b q x y z r => sink b "
+    graph, first = encode(invoke + "(i j => q j i) n m x y z r")
+    assert first != encode(invoke + "(i j => q i j) m n y x z r")[1]
+    reject_graph(swap_arguments(graph, 2, 3))
+
+    # The only c is already required by g. A method needing that
+    # same c cannot prevent the local p 3 from determining i.
+    plan_for("c : nat -> type. p : nat -> type. q : nat -> type. "
+             "identity : pi (0 t : type). t -o t. "
+             "f : pi (0 m : nat -> type) (0 j : nat). c j -o m j -o p 0. "
+             "g : pi (0 j : nat) (1 i : nat). p i -o c j -o q j. "
+             "%synth use : pi (0 n : nat). p 3 -o c n -o q n.")
+    encode("n x y => g n 3 x y")
+
+    # With a spare c, both choices of its original address work.
+    plan_for("c : nat -> type. p : nat -> type. q : nat -> type. d : nat -> type. "
+             "f : pi (0 m : nat -> type) (0 j : nat). c j -o m j -o p j. "
+             "g : pi (1 i : nat). p i -o c i -o q 0. "
+             "%synth use : pi (1 n : nat). c n -o c n -o d n -o q 0.")
+    assert len({tuple(boundary(f"n x y z => g n (f (k => d k) n {a} z) {b}"))
+                for a, b in permutations("xy")}) == 2
+
     # The method and the subject can use distinct copies of one label.
     # The same search must still reject a repeated address.
     sink = "o : type. sink : pi (0 a b c : type). a -o b -o c -o o. "

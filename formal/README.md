@@ -1210,6 +1210,16 @@ and its checked type. `Program.model` identifies the same extended
 signature in a decoded graph using a projection. The producer reads
 the graph's actual signature even when the plan includes unused choices.
 
+The [family argument rule](../BACKEND.md#inferring-a-family-argument-from-a-premise)
+uses the same final slot numbering on both sides of an erased family
+binder. A premise independent of the family can fix its ordered
+indices. [`anchored_iff`](Pattern.lean) characterizes the body recovered
+at those positions, including captures of other names. The planner
+then applies the original telescope in order and checks every premise
+and the result. If mandatory siblings use every local copy of a family,
+[`exhausted`](Pattern.lean) excludes any disjoint use of another copy.
+A producer requiring such a copy cannot remove a rigid constraint.
+
 [PlanAbstract.lean](PlanAbstract.lean) abstracts the ordered index
 variables of an exposed subject simultaneously. For distinct variables,
 `abstractMotive_eq_iff` characterizes the unique body which specializes
@@ -3262,6 +3272,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.PlanTree.Capacity.decreases](PlanCapacity.lean) | Intersecting available labels with earlier ones shortens the list exactly when some multiplicity has decreased. | [Shared and competing inputs](../tests/spine.py) |
 | [No.PlanTree.Program.case_slot](PlanTree.lean) | An ordinary case operator has the generated type at its source-registered slot. | [Ordinary cases](../BACKEND.md#planning-an-ordinary-generated-case) |
 | [No.PlanTree.Program.projection_slot and model](PlanTree.lean) | Every extra slot comes from a generated projection. A graph using a projected head has the same signature. | [Dependent cases](../BACKEND.md#inferring-a-dependent-case-motive) |
+| [No.Pattern.anchored_iff and exhausted](Pattern.lean) | A whole premise or result determines a canonical body at independently fixed indices. Saturated local families cannot supply disjoint siblings. | [Interleaved method arguments](../BACKEND.md#inferring-a-family-argument-from-a-premise) |
 | [No.Pattern.abstractMotive_eq_iff](PlanAbstract.lean) | Simultaneous abstraction is inverse to instantiation on canonical bodies at distinct variables. | [Reversed indices](../tests/spine.py) |
 | [No.PlanTree.projected_head](PlanApplication.lean) | A checked projected head first instantiates its motive at the declared arity. | [Bare-product rejection](../tests/spine.py) |
 | [No.PlanTree.reusable_iff](PlanApplication.lean) | For a captured term, the reusable argument check succeeds exactly at empty demand. | [Induction methods](../BACKEND.md#reusable-operands-and-induction) |

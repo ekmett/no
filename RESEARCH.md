@@ -444,8 +444,9 @@ Two obligations govern the next implementation steps.
   can share a permutation when their linear leaves agree with multiplicity.
   For an [ordinary generated case](BACKEND.md#planning-an-ordinary-generated-case),
   the goal can determine the result type and an exposed subject can
-  determine the erased family parameters. The planner uses the
-  registered case declaration and requires exposed handler inputs.
+  determine the erased family parameters. The planner can [open a
+  polymorphic method](BACKEND.md#opening-a-polymorphic-method) while
+  preserving every address needed by its siblings.
   For [dependent cases](BACKEND.md#inferring-a-dependent-case-motive),
   distinct natural variables in the subject let the planner abstract
   the goal and check the handler fibers. Each projected slot comes
@@ -453,9 +454,10 @@ Two obligations govern the next implementation steps.
   motive. [Induction handlers](BACKEND.md#reusable-operands-and-induction)
   can use fresh linear hypotheses while their shared bundle consumes
   no ambient linear inputs. Both linkers check every integer equation.
-  This gives exact source reconstruction. Conversion, general motive
-  inference at nonvariable indices and polymorphic methods with
-  interleaved motive arguments remain open.
+  This gives exact source reconstruction. A [family argument](BACKEND.md#inferring-a-family-argument-from-a-premise)
+  can occur between other operands when independent inputs fix its
+  formal indices. Conversion, inference at nonvariable indices and
+  several interacting family arguments remain open.
 - **Projection.** The [reverse pass](formal/WireOpening.lean) reduces
   residual column openings to
   [three linear requests](BACKEND.md#three-requests-on-the-integer-opening)
