@@ -3,9 +3,11 @@
 //! Certificates supply terms only, never paths, dependencies or imports.
 use super::{ident, Id, Kernel, Parser, Scope, Token};
 use crate::frontend::Program;
+use crate::lf::{Interrupt, Mark};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, Eq, PartialEq)]
 struct Header {
     imports: Vec<String>,
     opens: Vec<String>,
@@ -39,7 +41,46 @@ fn header(p: &mut Parser) -> Result<Header, String> {
 #[derive(Clone, Default)]
 pub struct Modules {
     entry: Header,
-    files: Vec<(String, String)>,
+    files: Vec<Arc<File>>,
+}
+
+#[derive(Eq, PartialEq)]
+struct File {
+    name: String,
+    text: String,
+    header: Header,
+    start: usize,
+}
+
+// Visibility is direct, but arena addresses, modes and termination
+// orders depend on the whole checked prefix, including private imports.
+struct Interface {
+    file: Arc<File>,
+    names: Vec<String>,
+    objects: Vec<Id>,
+    after: Mark,
+}
+
+#[derive(Default, Clone)]
+pub(super) struct History(Vec<Arc<Interface>>);
+
+impl History {
+    fn reuse(
+        &self,
+        next: &Modules,
+        kernel: &Kernel,
+        stop: Option<&Interrupt>,
+    ) -> Option<(Kernel, Self)> {
+        let n = self
+            .0
+            .iter()
+            .zip(&next.files)
+            .take_while(|(old, new)| old.file.as_ref() == new.as_ref())
+            .count();
+        let common = &self.0[..n];
+        let mark = common.last()?.after;
+        Some((kernel.fork_at(mark, stop), Self(common.to_vec())))
+    }
 }
 
 /// A revision belongs to one resolved source graph and this checker. Forks
@@ -50,9 +91,20 @@ pub struct CheckedImports<'a> {
     source: &'a Modules,
     kernel: Kernel,
     scope: Scope,
+    history: History,
+    budget: usize,
 }
 
 impl CheckedImports<'_> {
+    /// Check a new import revision under the same step limit. The old
+    /// revision remains available even when the new declarations fail.
+    pub fn recheck<'next>(&self, next: &'next Modules) -> Result<CheckedImports<'next>, String> {
+        let Some((kernel, history)) = self.history.reuse(next, &self.kernel, None) else {
+            return next.checked(self.budget);
+        };
+        next.verify(kernel, history, self.budget)
+    }
+
     pub(super) fn enter(self, source: &str) -> Result<(Parser, Kernel), String> {
         let mut input = Parser::new(source)?;
         self.source.check_header(&mut input)?;
@@ -62,9 +114,15 @@ impl CheckedImports<'_> {
 }
 
 struct Exports {
-    names: Vec<String>,
-    objects: Vec<Id>,
+    interface: Arc<Interface>,
+    // Transient: never part of the reusable checked interface.
     program: Program,
+}
+
+struct Loaded {
+    by_name: HashMap<String, Exports>,
+    history: History,
+    projection: usize,
 }
 impl Modules {
     pub fn load(path: &str, text: &str) -> Result<Self, String> {
@@ -82,25 +140,43 @@ impl Modules {
     pub fn resolve(
         root: &str,
         text: &str,
+        read: impl FnMut(&str) -> Result<String, String>,
+    ) -> Result<Self, String> {
+        Self::default().revision(root, text, read)
+    }
+
+    /// Resolve every dependency again. An unchanged file can reuse its
+    /// parsed header even when an import of its own needs rechecking.
+    pub fn revision(
+        &self,
+        root: &str,
+        text: &str,
         mut read: impl FnMut(&str) -> Result<String, String>,
     ) -> Result<Self, String> {
-        let mut graph = Self::default();
         if !text.contains("%import") && !text.contains("%open") {
-            return Ok(graph);
+            return Ok(Self::default());
         }
-        let mut visiting = vec![root.to_string()];
-        let mut done = HashSet::new();
-        graph.entry = graph.visit(text, &mut visiting, &mut done, &mut read)?;
+        let entry = header(&mut Parser::new(text)?)?;
+        let previous: HashMap<_, _> = self.files.iter().map(|f| (f.name.as_str(), f)).collect();
+        let mut graph = Self::default();
+        graph.visit(
+            &entry,
+            &previous,
+            &mut vec![root.to_owned()],
+            &mut HashSet::new(),
+            &mut read,
+        )?;
+        graph.entry = entry;
         Ok(graph)
     }
     fn visit(
         &mut self,
-        text: &str,
+        h: &Header,
+        previous: &HashMap<&str, &Arc<File>>,
         visiting: &mut Vec<String>,
         done: &mut HashSet<String>,
         read: &mut impl FnMut(&str) -> Result<String, String>,
-    ) -> Result<Header, String> {
-        let h = header(&mut Parser::new(text)?)?;
+    ) -> Result<(), String> {
         for name in &h.imports {
             if done.contains(name) {
                 continue;
@@ -110,14 +186,28 @@ impl Modules {
                 return Err(format!("import cycle {}", visiting.join(" -> ")));
             }
             let body = read(name)?;
+            let context = |e: String| format!("{}: {}", name, e);
+            let file = match previous.get(name.as_str()) {
+                Some(old) if old.text == body => Arc::clone(old),
+                _ => {
+                    let mut parser = Parser::new(&body).map_err(context)?;
+                    let h = header(&mut parser).map_err(context)?;
+                    Arc::new(File {
+                        name: name.clone(),
+                        text: body,
+                        header: h,
+                        start: parser.at,
+                    })
+                }
+            };
             visiting.push(name.clone());
-            self.visit(&body, visiting, done, read)
-                .map_err(|e| format!("{}: {}", name, e))?;
+            self.visit(&file.header, previous, visiting, done, read)
+                .map_err(context)?;
             visiting.pop();
             done.insert(name.clone());
-            self.files.push((name.clone(), body));
+            self.files.push(file);
         }
-        Ok(h)
+        Ok(())
     }
 
     fn check_header(&self, p: &mut Parser) -> Result<(), String> {
@@ -127,19 +217,33 @@ impl Modules {
         Ok(())
     }
 
+    // Imported search projections are transient. Record an editor mark
+    // with their costs, or a standalone verifier mark without those costs.
     fn check(
         &self,
         k: &mut Kernel,
         discovery: Option<super::Discovery>,
-    ) -> Result<(HashMap<String, Exports>, usize), String> {
+        mut history: History,
+        checkpoint: fn(&Kernel, usize) -> Mark,
+    ) -> Result<Loaded, String> {
         let mut checked = HashMap::new();
+        for prior in &history.0 {
+            checked.insert(
+                prior.file.name.clone(),
+                Exports {
+                    interface: prior.clone(),
+                    program: Program::default(),
+                },
+            );
+        }
         let mut projection = 0;
-        for (name, text) in &self.files {
-            let mut unit = Parser::new(text)?;
+        for file in &self.files[history.0.len()..] {
+            let name = &file.name;
+            let mut unit = Parser::new(&file.text)?;
             unit.discovery = discovery;
             unit.prefix = format!("{}::", name);
-            let h = header(&mut unit)?;
-            unit.scope = bind(&h, &checked, k)?;
+            unit.at = file.start;
+            unit.scope = bind(&file.header, &checked, k)?;
             let mut names = Vec::new();
             while !unit.peek().is_empty() {
                 let line = unit.tokens[unit.at].line;
@@ -172,27 +276,75 @@ impl Modules {
                 }
             }
             names.sort();
+            let interface = Arc::new(Interface {
+                file: file.clone(),
+                names,
+                objects: unit.objects,
+                after: checkpoint(k, projection),
+            });
+            history.0.push(interface.clone());
             checked.insert(
                 name.clone(),
                 Exports {
-                    names,
-                    objects: unit.objects,
+                    interface,
                     program: unit.program,
                 },
             );
         }
-        Ok((checked, projection))
+        Ok(Loaded {
+            by_name: checked,
+            history,
+            projection,
+        })
     }
 
     pub fn checked(&self, budget: usize) -> Result<CheckedImports<'_>, String> {
-        let mut kernel = Kernel::new(budget);
-        let (checked, _) = self.check(&mut kernel, None)?;
-        let scope = bind(&self.entry, &checked, &mut kernel)?;
+        self.verify(Kernel::new(budget), History::default(), budget)
+    }
+
+    fn verify(
+        &self,
+        mut kernel: Kernel,
+        history: History,
+        budget: usize,
+    ) -> Result<CheckedImports<'_>, String> {
+        let checked = self.check(&mut kernel, None, history, Kernel::replay_mark)?;
+        let scope = bind(&self.entry, &checked.by_name, &mut kernel)?;
         Ok(CheckedImports {
             source: self,
             kernel,
             scope,
+            history: checked.history,
+            budget,
         })
+    }
+
+    // Editor checkpoints include discovery costs. They can seed only
+    // another editor check and never a CheckedImports value.
+    pub(super) fn editor(
+        &self,
+        p: &mut Parser,
+        stop: &Interrupt,
+        previous: Option<&super::Prefix>,
+    ) -> Result<(Kernel, History), String> {
+        if stop.cancelled() {
+            return Err("LF check cancelled".into());
+        }
+        let (mut kernel, history) = previous
+            .filter(|old| old.discovery == p.discovery.is_some())
+            .and_then(|old| old.history.reuse(self, &old.kernel, Some(stop)))
+            .unwrap_or_else(|| {
+                let mut k = Kernel::new(1_000_000);
+                k.set_interrupt(stop);
+                (k, History::default())
+            });
+        let checked = self.check(&mut kernel, p.discovery, history, |k, _| k.mark())?;
+        self.check_header(p)?;
+        p.scope = bind(&self.entry, &checked.by_name, &mut kernel)?;
+        for name in &self.entry.opens {
+            p.objects.extend(&checked.by_name[name].interface.objects);
+        }
+        Ok((kernel, checked.history))
     }
 
     // Start only from a fresh kernel. Never capture a caller-supplied
@@ -203,11 +355,13 @@ impl Modules {
         budget: usize,
     ) -> Result<(Kernel, CheckedImports<'_>), String> {
         let mut k = Kernel::new(budget);
-        let projection = self.install(p, &mut k)?;
+        let loaded = self.install(p, &mut k)?;
         let checked = CheckedImports {
             source: self,
-            kernel: k.replay_fork(projection),
+            kernel: k.replay_fork(loaded.projection),
             scope: p.scope.clone(),
+            history: loaded.history,
+            budget,
         };
         Ok((k, checked))
     }
@@ -216,13 +370,13 @@ impl Modules {
         self.install(p, k).map(drop)
     }
 
-    fn install(&self, p: &mut Parser, k: &mut Kernel) -> Result<usize, String> {
-        let (mut checked, projection) = self.check(k, p.discovery)?;
+    fn install(&self, p: &mut Parser, k: &mut Kernel) -> Result<Loaded, String> {
+        let mut loaded = self.check(k, p.discovery, History::default(), Kernel::replay_mark)?;
         self.check_header(p)?;
-        p.scope = bind(&self.entry, &checked, k)?;
+        p.scope = bind(&self.entry, &loaded.by_name, k)?;
         for name in &self.entry.opens {
-            let unit = checked.remove(name).unwrap();
-            p.objects.extend(unit.objects);
+            let unit = loaded.by_name.remove(name).unwrap();
+            p.objects.extend(&unit.interface.objects);
             let offset = p.program.clauses.len();
             p.program.clauses.extend(unit.program.clauses);
             for mut candidate in unit.program.candidates {
@@ -230,7 +384,7 @@ impl Modules {
                 p.program.candidates.push(candidate);
             }
         }
-        Ok(projection)
+        Ok(loaded)
     }
 }
 
@@ -240,13 +394,13 @@ fn bind(h: &Header, checked: &HashMap<String, Exports>, k: &mut Kernel) -> Resul
         let unit = checked
             .get(name)
             .ok_or_else(|| format!("unresolved import {}", name))?;
-        for short in &unit.names {
+        for short in &unit.interface.names {
             let full = format!("{}::{}", name, short);
             scope.insert(full.clone(), full);
         }
     }
     for name in &h.opens {
-        for short in &checked[name].names {
+        for short in &checked[name].interface.names {
             let full = format!("{}::{}", name, short);
             if k.lookup(short).is_ok() || scope.contains_key(short) {
                 return Err(format!("ambiguous open name {} from {}", short, name));
@@ -324,6 +478,156 @@ mod tests {
         assert_eq!(revised.clone().replay(source, proof), Ok(1));
         assert!(revised.replay(source, &graph).is_err());
         assert_eq!(imports.replay(source, &graph), Ok(1));
+    }
+
+    #[test]
+    fn replay_rechecks_the_transitive_revision_and_current_visibility() {
+        let source = "%import Left. %import Right. %open Right. %synth use : nat.";
+        let revision = |old: &Modules, src: &str, hidden: &str| {
+            old.revision("Main", src, |file| match file {
+                "Shared" => Ok("z = 1.".into()),
+                "Left" => Ok("%import Shared. v = Shared::z.".into()),
+                "Hidden" => Ok(hidden.into()),
+                "Right" => {
+                    Ok("%import Shared. %import Hidden. v = add Shared::z Hidden::x.".into())
+                }
+                _ => unreachable!(),
+            })
+            .unwrap()
+        };
+        let base = revision(&Modules::default(), source, "x = 7.");
+        let original = base.checked(50_000).unwrap();
+        let text = "use = v.";
+        let right = original.clone().compile_proof(source, text).unwrap();
+        let left = original
+            .clone()
+            .compile_proof(source, "use = Left::v.")
+            .unwrap();
+        assert_ne!(left, right);
+
+        // An unchanged importer still sees the new private definition.
+        // The other branch of the diamond remains a valid proof.
+        let changed = revision(&base, source, "x = add 3 4.");
+        let mut current = original
+            .recheck(&changed)
+            .unwrap()
+            .statement(source)
+            .unwrap();
+        assert!(current.replay(&right).is_err());
+        assert_eq!(current.replay(&left), Ok(1));
+        assert_eq!(
+            current.compile_proof(text),
+            changed.checked(50_000).unwrap().compile_proof(source, text)
+        );
+        assert!(current.replay("use = Hidden::x.").is_err());
+
+        // The verifier selects the open set and entry independently.
+        let opened = source.replace("%open Right", "%open Left");
+        let other = revision(&base, &opened, "x = 7.");
+        let edited = original.recheck(&other).unwrap();
+        assert_eq!(edited.clone().compile_proof(&opened, text).unwrap(), left);
+        assert!(edited.replay(source, &right).is_err());
+        let reordered = "%import Right. %import Left. %open Right. %synth use : nat.";
+        let reverse = revision(&base, reordered, "x = 7.");
+        assert_eq!(
+            original
+                .recheck(&reverse)
+                .unwrap()
+                .compile_proof(reordered, text)
+                .unwrap(),
+            right
+        );
+        let conflict = source.replace("%open Right.", "%open Right. %open Left.");
+        let ambiguous = revision(&base, &conflict, "x = 7.");
+        assert!(original
+            .recheck(&ambiguous)
+            .err()
+            .unwrap()
+            .contains("ambiguous"));
+        let invalid = revision(&base, source, "x = 7. impossible : void = 0.");
+        assert!(original.recheck(&invalid).is_err());
+        assert_eq!(original.replay(source, &right), Ok(1));
+    }
+
+    #[test]
+    fn a_retained_order_checks_new_clauses_and_a_new_order_checks_retained_source() {
+        let entry = "%import Rules. %open Rules. %synth use : nat.";
+        let syntax = "tm : type. s : tm -> tm. r : tm -> tm -> type. u : tm -> tm -> tm -> type. \
+                    %mode r +X -Y. %mode u +K +X -Y.";
+        let group = "%import Syntax. %open Syntax. %terminates X (r X _) (u _ X _).";
+        let clauses = "%import Syntax. %import Group. %open Syntax. \
+                     rs : u (s X) X Y -> r (s X) Y. us : r X Y -> u K (s X) Y. answer = 7.";
+        let revision = |old: &Modules, order: &str, rules: &str| {
+            old.revision("Main", entry, |file| {
+                Ok(match file {
+                    "Syntax" => syntax,
+                    "Group" => order,
+                    "Rules" => rules,
+                    _ => unreachable!(),
+                }
+                .into())
+            })
+            .unwrap()
+        };
+        let base = revision(&Modules::default(), group, clauses);
+        let prior = base.checked(50_000).unwrap();
+        let proof = "use = answer.";
+        let graph = prior.clone().compile_proof(entry, proof).unwrap();
+        // The imported order precedes a changed member clause. Then
+        // move one member's decreasing input and leave both clauses alone.
+        for invalid in [
+            revision(&base, group, &clauses.replace("u (s X) X", "u X (s X)")),
+            revision(&base, &group.replace("u _ X _", "u X _ _"), clauses),
+        ] {
+            let cold = invalid.checked(50_000).err().unwrap();
+            assert!(cold.contains("does not decrease"), "{cold}");
+            assert_eq!(prior.recheck(&invalid).err().unwrap(), cold);
+        }
+        let edited = revision(
+            &base,
+            group,
+            &clauses.replace("u K (s X) Y", "u K (s (s X)) Y"),
+        );
+        let current = prior.recheck(&edited).unwrap();
+        assert_eq!(current.clone().replay(entry, &graph), Ok(1));
+        assert!(current.replay(entry, "use = Syntax::s.").is_err());
+        assert_eq!(prior.replay(entry, &graph), Ok(1));
+    }
+
+    #[test]
+    fn a_reused_discovery_prefix_charges_exactly_the_cold_verification_budget() {
+        let source = "%import Left. %import Right. %synth use : nat.";
+        let graph = |rhs: &str| {
+            Modules::resolve("Main", source, |file| match file {
+                "Types" => Ok("alias : type = nat. p : nat -> type.".into()),
+                "Left" => Ok("%import Types. rule : pi (w n : Types::alias). Types::p n.".into()),
+                "Right" => Ok(format!("answer = {rhs}.")),
+                _ => unreachable!(),
+            })
+            .unwrap()
+        };
+        let before = graph("7");
+        let after = graph("add 3 4");
+        let proof = "use = add Right::answer 0.";
+        let verify = |checked: CheckedImports| checked.replay(source, proof);
+        let mut enough = 100_000;
+        let mut small = 0;
+        while enough - small > 1 {
+            let budget = (small + enough) / 2;
+            let cold = after.checked(budget).and_then(verify);
+            if let Ok(previous) = before.checked(budget) {
+                assert_eq!(previous.recheck(&after).and_then(verify), cold);
+            }
+            if let Ok((_, previous)) = before.for_proof(&mut discovery(source), budget) {
+                assert_eq!(previous.recheck(&after).and_then(verify), cold);
+            }
+            if cold.is_ok() {
+                enough = budget;
+            } else {
+                small = budget;
+            }
+        }
+        assert!(enough < 100_000 && small > 0);
     }
 
     #[test]

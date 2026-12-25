@@ -163,7 +163,7 @@ impl Document {
     }
 
     fn analyze(&self, text: String, stop: &Interrupt) -> Self {
-        Analysis::new(text, self.version).check(|_, _| Ok(self.modules.clone()), stop)
+        Analysis::new(text, self.version).check(|_, _| Ok(self.modules.clone()), stop, Some(self))
     }
 
     pub fn invalidated(&self, changes: &HashMap<&str, Change>) -> bool {
@@ -236,9 +236,6 @@ impl Analysis {
         if prev.invalidated(changes) {
             return;
         }
-        let Some(prefix) = prev.prefix.take() else {
-            return;
-        };
         let shared = parser
             .tokens
             .iter()
@@ -249,6 +246,9 @@ impl Analysis {
         if shared < prev.body_start || parser.tokens[prev.body_start].is_module_directive() {
             return;
         }
+        let Some(prefix) = prev.prefix.take() else {
+            return;
+        };
         parser.at = prev.body_start;
         parser.scope.clone_from(&prev.imports);
         self.doc.modules = prev.modules.clone();
@@ -260,6 +260,7 @@ impl Analysis {
         self,
         load: impl FnOnce(&str, &mut Vec<String>) -> Result<Rc<Modules>, String>,
         stop: &Interrupt,
+        previous: Option<&Document>,
     ) -> Document {
         let Self { mut doc, parser } = self;
         let mut parser = match parser {
@@ -279,12 +280,17 @@ impl Analysis {
         };
         let prepared = match doc.prefix.take() {
             Some(mut prefix) => {
-                prefix.kernel.set_interrupt(stop);
+                prefix.set_interrupt(stop);
                 Ok(prefix)
             }
             None => load(&doc.text, &mut doc.dependencies).and_then(|graph| {
                 doc.modules = graph;
-                Prefix::prepare(&mut parser, &doc.modules, stop)
+                Prefix::prepare_after(
+                    &mut parser,
+                    &doc.modules,
+                    stop,
+                    previous.and_then(|d| d.prefix.as_ref()),
+                )
             }),
         };
         let mut checked = match prepared {
@@ -309,7 +315,7 @@ impl Analysis {
         while parser.at + 1 < parser.tokens.len() && !stop.cancelled() {
             let first = parser.at;
             let result = checked.check(&mut parser);
-            let k = &mut checked.kernel;
+            let k = checked.kernel();
             let next = parser.at;
             let tag = parser.tokens[first].text.clone();
             let named = !matches!(

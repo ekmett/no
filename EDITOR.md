@@ -140,6 +140,13 @@ checking even when its exported names and types stay the same. Moving a
 definition updates navigation through the owning buffer. If an import
 failed, moving its declarations also refreshes diagnostic line numbers.
 
+When an import changes, the editor resolves the current buffers again
+and discards local declarations. It can still reuse the [unchanged
+module prefix](LF.md#revising-imports) in dependency order. It restores
+the current opened objects and remaining checking budget, and attaches
+the new request's cancellation token. A cancelled check cannot replace
+the published revision. Only the editor uses its speculative snapshots.
+
 The same boundaries serve a range of [checked edits](#checked-edits).
 A request gets a private copy of the signature through the last boundary
 it needs. It visits candidates in reverse order, rewinding to the start of

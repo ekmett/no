@@ -419,6 +419,13 @@ impl Kernel {
         replay
     }
 
+    pub(crate) fn replay_mark(&self, projection: usize) -> Mark {
+        Mark {
+            fuel: self.fuel + projection,
+            ..self.mark()
+        }
+    }
+
     pub(crate) fn mark(&self) -> Mark {
         Mark {
             declarations: self.decls.len(),
@@ -440,7 +447,7 @@ impl Kernel {
     }
     // Equivalent to cloning and rewinding at a checked declaration
     // boundary. Copy only the prefix that this request may consult.
-    pub(crate) fn fork_at(&self, m: Mark, stop: &Interrupt) -> Self {
+    pub(crate) fn fork_at(&self, m: Mark, stop: Option<&Interrupt>) -> Self {
         let decls = self.decls[..m.declarations].to_vec();
         let mut globals = HashMap::with_capacity(decls.len());
         let mut constructors = HashMap::new();
@@ -481,7 +488,7 @@ impl Kernel {
             context: Vec::new(),
             pool: self.pool.prefix(m.values),
             fuel: m.fuel,
-            interrupt: Some(stop.clone()),
+            interrupt: stop.cloned(),
             add: self.add,
             mul: self.mul,
             lt: self.lt,

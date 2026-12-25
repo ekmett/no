@@ -14,11 +14,14 @@ fn sibling(uri: &str, module: &str) -> String {
 fn resolve(
     uri: &str,
     text: &str,
+    previous: Option<&Document>,
     stop: &Interrupt,
     mut read: impl FnMut(&str) -> Option<String>,
 ) -> Result<Modules, String> {
     let base = uri.rsplit('/').next().unwrap_or(uri);
-    Modules::resolve(base.trim_end_matches(".no"), text, |name| {
+    let empty = Modules::default();
+    let prior = previous.map_or(&empty, |d| d.modules.as_ref());
+    prior.revision(base.trim_end_matches(".no"), text, |name| {
         if stop.cancelled() {
             return Err("LF check cancelled".into());
         }
@@ -33,10 +36,11 @@ impl Analysis {
         uri: &str,
         mut read: impl FnMut(&str) -> Option<String>,
         stop: &Interrupt,
+        previous: Option<&Document>,
     ) -> Document {
         self.check(
             |text, dependencies| {
-                resolve(uri, text, stop, |file| {
+                resolve(uri, text, previous, stop, |file| {
                     // Record even a failed lookup. Opening a missing sibling
                     // can expose further imports on the next check.
                     dependencies.push(file.to_owned());
@@ -45,6 +49,7 @@ impl Analysis {
                 .map(Rc::new)
             },
             stop,
+            previous,
         )
     }
 }
@@ -204,14 +209,17 @@ impl Document {
                 return Err("Resolve diagnostics in affected modules before renaming".to_string());
             }
             let text = changes.get(file).unwrap_or(&d.text);
-            let graph = resolve(file, text, stop, |name| {
+            let graph = resolve(file, text, Some(d), stop, |name| {
                 changes
                     .get(name)
                     .cloned()
                     .or_else(|| docs.get(name).map(|other| other.text.clone()))
             })?;
-            let check =
-                Analysis::new(text.clone(), d.version).check(|_, _| Ok(Rc::new(graph)), stop);
+            let check = Analysis::new(text.clone(), d.version).check(
+                |_, _| Ok(Rc::new(graph)),
+                stop,
+                Some(d),
+            );
             if check.diagnostics != "[]" || check.tokens.len() != d.tokens.len() {
                 return Err("Rename would invalidate an affected module".to_string());
             }

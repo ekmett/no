@@ -109,6 +109,46 @@ The [one-shot commands](#replaying-compiled-lf-evidence) still check
 the source directly. [Replay costs](PERFORMANCE.md#repeated-lf-replay)
 separate this work from repeated certificate checking.
 
+### Revising imports
+
+The verifier owns each [checked import revision](src/core/modules.rs).
+For example, a client with an in-memory source resolver can check a new
+revision while keeping the previous one available.
+
+```rust
+let before = files.checked(budget)?;
+let next = files.revision("Main", edited_source, read_module)?;
+let after = before.recheck(&next)?;
+let mut current = after.statement(edited_source)?;
+let accepted = current.replay(candidate)?;
+```
+
+Resolution reads every reachable file once. Identical module names and
+source bytes permit reuse of a parsed header. Even then, resolution
+follows every import again. Checking uses the longest unchanged prefix
+in dependency order. At the first changed or reordered file the checker
+forks the preceding signature and checks the entire remaining suffix.
+Addresses, modes, mutual termination groups and remaining fuel all belong
+to that boundary. The entry binds its current imports and opens afresh.
+
+Rechecking and starting from scratch have the same result at the same
+budget. A failed edit leaves the old revision intact. A change to a
+private definition can invalidate a graph even when the public type and
+the importer's source stay the same. An unrelated edit can leave the
+graph valid. Each candidate still has to pass [canonical replay](#replaying-compiled-lf-evidence).
+
+The [revision benchmark](tests/bench/bench_statement.rs) resolves a
+diamond with 1,000 definitions in one branch and checks a graph against
+the resulting entry. On an i9-12900K with Rust 1.91.0, changing a later
+sibling took 1.81 ms from scratch and 0.20 ms by rechecking. Changing
+their shared private dependency took 1.77 ms and 1.50 ms. These are
+medians across nine alternating batches including in-memory source
+reads. The latter change invalidates all checked modules.
+
+```sh
+cargo test --release --locked -p no --lib --features bench revision_cost -- --ignored --nocapture
+```
+
 ## Terms, types and quantities
 
 Write `x y => body` for `x => (y => body)`. At the start of an expression,

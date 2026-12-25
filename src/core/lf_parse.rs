@@ -75,7 +75,9 @@ struct Checked {
     inferred: Vec<(usize, Id)>,
 }
 pub struct Prefix {
-    pub kernel: Kernel,
+    kernel: Kernel,
+    history: modules::History,
+    discovery: bool,
     header: (crate::lf::Mark, usize),
     start: usize,
     scope: Scope,
@@ -85,15 +87,34 @@ pub struct Prefix {
     valid: bool,
 }
 impl Prefix {
+    // Callers may inspect the checked declarations, but cannot replace
+    // the kernel while the module and declaration marks still refer to it.
+    pub fn kernel(&self) -> &Kernel {
+        &self.kernel
+    }
+
+    pub fn set_interrupt(&mut self, stop: &crate::lf::Interrupt) {
+        self.kernel.set_interrupt(stop);
+    }
+
     pub fn prepare(
         parser: &mut Parser,
         modules: &Modules,
         stop: &crate::lf::Interrupt,
     ) -> Result<Self, String> {
-        let mut kernel = Kernel::new(1_000_000);
-        kernel.set_interrupt(stop);
-        modules.prepare(parser, &mut kernel)?;
+        Self::prepare_after(parser, modules, stop, None)
+    }
+
+    pub fn prepare_after(
+        parser: &mut Parser,
+        modules: &Modules,
+        stop: &crate::lf::Interrupt,
+        previous: Option<&Self>,
+    ) -> Result<Self, String> {
+        let (kernel, history) = modules.editor(parser, stop, previous)?;
         Ok(Self {
+            history,
+            discovery: parser.discovery.is_some(),
             header: (kernel.mark(), parser.objects.len()),
             start: parser.at,
             scope: parser.scope.clone(),
@@ -228,7 +249,7 @@ impl Previews<'_> {
         }
         let (mark, limit) = saved.last().map_or(p.header, |d| (d.kernel, d.objects));
         if self.kernel.is_none() {
-            self.kernel = Some(p.kernel.fork_at(mark, self.stop));
+            self.kernel = Some(p.kernel.fork_at(mark, Some(self.stop)));
             self.objects.extend_from_slice(&p.objects[..limit]);
             self.rules = saved
                 .iter()

@@ -355,7 +355,7 @@ impl Server {
             if let Some(old) = self.docs.get_mut(&uri).filter(|_| changed) {
                 input.resume(old, &changes);
             }
-            let doc = input.resolve(&uri, |file| read(self, file), stop);
+            let doc = input.resolve(&uri, |file| read(self, file), stop, self.docs.get(&uri));
             if changed || self.docs[&uri].diagnostics != doc.diagnostics {
                 notices.push(diagnostics(&uri, v, &doc.diagnostics));
             }
@@ -607,6 +607,90 @@ mod tests {
             assert_eq!(actual == "[]", error.is_empty(), "{text}: {actual}");
             assert!(actual.contains(error), "{text}: {actual}");
         }
+    }
+
+    #[test]
+    fn later_import_edits_recheck_unchanged_dependents() {
+        let mut s = Server::default();
+        let initial = Interrupt::default();
+        for (file, body) in [
+            ("Before.no", "n = 4."),
+            ("Private.no", "n = 5."),
+            ("Last.no", "%import Private. n = Private::n."),
+            (
+                "Main.no",
+                "%import Before. %import Last. %open Last. %check decide : lt Before::n n.",
+            ),
+        ] {
+            s.update(file.into(), 1, Some(body.into()), &initial);
+        }
+        assert_eq!(s.docs["Main.no"].diagnostics, "[]");
+        initial.cancel();
+        let stop = Interrupt::default();
+        s.update("Private.no".into(), 2, Some("n = 3.".into()), &stop);
+        assert!(s.docs["Main.no"].diagnostics.contains("wrong polarity"));
+        assert_cold(&s);
+        s.update(
+            "Main.no".into(),
+            2,
+            Some(
+                "%import Before. %import Last. %open Before. %check decide : lt Last::n n.".into(),
+            ),
+            &stop,
+        );
+        assert_eq!(s.docs["Main.no"].diagnostics, "[]");
+        assert_cold(&s);
+        s.update(
+            "Private.no".into(),
+            3,
+            Some("%import Last. n = 1.".into()),
+            &stop,
+        );
+        assert!(s.docs["Main.no"].diagnostics.contains("cycle"));
+        assert_cold(&s);
+    }
+
+    #[test]
+    fn an_imported_mutual_order_survives_forks_and_failed_edits() {
+        let mut s = Server::default();
+        let stop = Interrupt::default();
+        let signature = "tm : type. s : tm -> tm. r : tm -> type. u : tm -> type. \
+                       %mode r +X. %mode u +X.";
+        let order = "%import Types. %open Types. %terminates X (r X) (u X).";
+        let rules = "%import Types. %import Order. %open Types. a : r X -> u (s X).";
+        let goal = "%import Types. %import Order. %import Rules. %open Types. b : u X -> r (s X).";
+        for (file, text) in [
+            ("Types.no", signature),
+            ("Order.no", order),
+            ("Rules.no", rules),
+            ("Entry.no", goal),
+        ] {
+            s.update(file.into(), 1, Some(text.into()), &stop);
+        }
+        assert_eq!(s.docs["Entry.no"].diagnostics, "[]");
+        for (version, replacement, issue) in [
+            (2, rules.replace("u (s X)", "u X"), "does not decrease"),
+            (3, rules.replace("u (s X)", "u (s (s X))"), ""),
+        ] {
+            s.update("Rules.no".into(), version, Some(replacement), &stop);
+            let result = &s.docs["Entry.no"].diagnostics;
+            if issue.is_empty() {
+                assert_eq!(result, "[]");
+            } else {
+                assert!(result.contains(issue), "{result}");
+            }
+            assert_cold(&s);
+        }
+        s.update(
+            "Order.no".into(),
+            2,
+            Some(order.replace(" (u X)", "")),
+            &stop,
+        );
+        assert!(s.docs["Entry.no"]
+            .diagnostics
+            .contains("outside the declared group"));
+        assert_cold(&s);
     }
 
     #[test]
