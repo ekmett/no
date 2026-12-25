@@ -511,7 +511,7 @@ pub(crate) fn prove_tape<'a>(
         field.trace_table(tape.rows(layout, &field, &compact)?, 0)?
     };
     let extra = changes.as_ref().map(|c| (c.count(), c.bytes()));
-    let forward = tape.live_slots() * if extra.is_some() { 2 } else { 1 };
+    let forward = tape.live_slots() + changes.as_ref().map_or(0, Changes::forward_elements);
     let n = table[0].len();
     let width = graph.wires.len();
     let flat_full_bytes = width * (graph.bits / 16) * size_of::<u64>();
@@ -522,9 +522,8 @@ pub(crate) fn prove_tape<'a>(
     let mut adjoints = 0;
     let open = |point| {
         let (values, cells) = if let Some(change) = changes {
-            change.open(recipe.borrow(), layout, &field, &compact, || {
-                field.reverse_lagrange(n, used, point)
-            })?
+            let seeds = field.reverse_lagrange(n, used, point);
+            change.open(recipe.borrow(), layout, &field, &compact, seeds)?
         } else {
             tape_opening(&field, layout, recipe, compact, used, n, point)?
         };

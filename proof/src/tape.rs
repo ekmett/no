@@ -405,6 +405,16 @@ impl<'a> Tape<'a> {
         f: &'b Field,
         compact: &'b [u64],
     ) -> Result<impl Iterator<Item = [Element; 5]> + 'b, String> {
+        self.forward(layout, f, compact, |_, _| {})
+    }
+
+    fn forward<'b>(
+        &'b self,
+        layout: Layout,
+        f: &'b Field,
+        compact: &'b [u64],
+        mut observe: impl FnMut(&Step<'_>, &[Element]) + 'b,
+    ) -> Result<impl Iterator<Item = [Element; 5]> + 'b, String> {
         if compact.len() != self.slots * (self.graph.bits / 16) {
             return Err("wrong tape input count".into());
         }
@@ -430,6 +440,7 @@ impl<'a> Tape<'a> {
                     }
                 };
             }
+            observe(&step, &live);
             Some(f.gather(step.row?, |id| live[slot(id)]))
         }))
     }
@@ -445,22 +456,27 @@ impl<'a> Tape<'a> {
         compact: &[u64],
         weights: impl Iterator<Item = Element>,
     ) -> Result<([Element; 5], usize), String> {
-        if compact.len() != self.slots * (self.graph.bits / 16) {
-            return Err("wrong tape input count".into());
-        }
-        self.reverse(layout, f, weights, &[], |id| {
-            f.project(self.input(id, compact))
-        })
+        self.reverse(layout, f, compact, weights, &[])
     }
 
     fn reverse(
         &self,
         layout: Layout,
         f: &Field,
+        compact: &[u64],
         mut weights: impl Iterator<Item = Element>,
         mut products: &[changes::Product],
-        input: impl Fn(usize) -> Element,
     ) -> Result<([Element; 5], usize), String> {
+        if compact.len() != self.slots * (self.graph.bits / 16) {
+            return Err("wrong tape input count".into());
+        }
+        let accumulate = |target: &mut [Element], seed: [Element; 3], scale| {
+            if scale != ZERO {
+                for (a, w) in target.iter_mut().zip(seed) {
+                    *a = f.add(*a, f.mul(w, scale));
+                }
+            }
+        };
         let mut adj = vec![[ZERO; 3]; self.peak];
         let slot = |id: usize| usize::from(self.wires[id].slot);
         let mut out = [ZERO; 5];
@@ -487,9 +503,7 @@ impl<'a> Tape<'a> {
                         (y, x)
                     };
                     let scale = f.project(&self.literals[self.limbs(k)]);
-                    for (a, w) in adj[slot(x)].iter_mut().zip(seed) {
-                        *a = f.add(*a, f.mul(w, scale));
-                    }
+                    accumulate(&mut adj[slot(x)], seed, scale);
                 } else {
                     for id in [x, y] {
                         for (a, w) in adj[slot(id)].iter_mut().zip(seed) {
@@ -505,22 +519,18 @@ impl<'a> Tape<'a> {
                     return Err("wrong product schedule".into());
                 };
                 let seed = std::mem::replace(&mut adj[slot(z)], [ZERO; 3]);
-                let updates = f.product_pullback(seed, p.old_y, p.new_x);
-                for (id, update) in [x, y].into_iter().zip(updates) {
-                    for (a, w) in adj[slot(id)].iter_mut().zip(update) {
-                        *a = f.add(*a, w);
-                    }
+                accumulate(&mut out[..3], seed, p.offset);
+                for (id, scale) in [x, y].into_iter().zip(p.scales) {
+                    accumulate(&mut adj[slot(id)], seed, scale);
                 }
             }
             for &id in e.reads() {
                 if usize::from(self.wires[id].first) != step.index || adj[slot(id)] == [ZERO; 3] {
                     continue;
                 }
-                let x = input(id);
+                let x = f.project(self.input(id, compact));
                 let seed = std::mem::replace(&mut adj[slot(id)], [ZERO; 3]);
-                for (v, a) in out.iter_mut().zip(seed) {
-                    *v = f.add(*v, f.mul(a, x));
-                }
+                accumulate(&mut out[..3], seed, x);
             }
         }
         if weights.next().is_some() {
@@ -539,6 +549,10 @@ impl<'a> Tape<'a> {
             .map(|b| b.materialize())
     }
 }
+
+#[cfg(all(test, feature = "bench"))]
+#[path = "../bench/transport.rs"]
+mod transport;
 
 #[cfg(test)]
 mod slot_tests;

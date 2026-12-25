@@ -10,7 +10,12 @@ fn transport_across_shared_products() -> Result<(), String> {
          mul 3 3 4\nadd 4 3 5\nmul 2 1 3\nle 0 1\n",
     )?;
     let left = "$values 2 3 5 15 225 240";
-    let right = "$values 5 7 12 84 7056 7140";
+    let right = "$values 7 9 16 144 20736 20880";
+    // Both inputs change. The first edit preserves the shared sum and
+    // changes its product. The second preserves the product and square
+    // but changes their operand columns.
+    let same_sum = "$values 8 8 16 128 16384 16512";
+    let same_product = "$values 0 12 12 144 20736 20880";
     let nonce = [71; 32];
     let pin = plan.record(right)?.root(&nonce);
     let old = plan.boundary(left)?;
@@ -19,13 +24,34 @@ fn transport_across_shared_products() -> Result<(), String> {
         let reference =
             plan.record(right)?
                 .prove_with_layout(pin, &nonce, layout, Producer::Horner)?;
-        for (base, current) in [(left, right), (&old, &new), (right, &new)] {
+        let direct = plan.record(&new)?.prove_with_layout(
+            pin,
+            &nonce,
+            layout,
+            Producer::Tape { stats: false },
+        )?;
+        assert_eq!(reference.statement, direct.statement);
+        assert_eq!(reference.proof, direct.proof);
+        for (base, current, changed) in [
+            (left, right, 2),
+            (&old, &new, 2),
+            (right, &new, 0),
+            (same_sum, right, 2),
+            (same_product, right, 0),
+        ] {
             let proof =
                 plan.record(current)?
                     .prove_from(pin, &nonce, layout, plan.record(base)?)?;
             assert_eq!(proof.statement, reference.statement);
             assert_eq!(proof.proof, reference.proof);
-            assert!(proof.stats.as_ref().unwrap().contains("delta_products=2 "));
+            assert!(
+                proof
+                    .stats
+                    .as_ref()
+                    .unwrap()
+                    .contains(&format!("delta_products={changed} ")),
+                "{base}"
+            );
             verify_fri(
                 pin,
                 &proof.statement,

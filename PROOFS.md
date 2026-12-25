@@ -464,43 +464,83 @@ lose that contribution.
 ### Producing a proof from two checked records
 
 The library operation `current.prove_from(pin, nonce, layout, previous)`
-uses the [two-endpoint sweep](proof/src/tape/changes.rs) for the actual
-column openings. Both assignments must pass exact checking under the same
-plan. The current assignment and nonce determine the integer commitment,
-and the prover builds the usual trace for that assignment. Each fresh
-witness product remains a committed row. While evaluating both tapes in
-the current field, the prover saves `y₀` and `x₁` at each such product.
+uses the [two-endpoint sweep](proof/src/tape/changes.rs) for the column
+openings. Both assignments undergo exact checking under the same plan.
+Only the current assignment and nonce determine the integer commitment.
+The prover builds the current trace, keeping every fresh witness product
+in its original row. The verifier needs only the current opening.
 
-Once the current table fixes the outside point, the prover evaluates the
-previous columns at that point and pulls the changes back with the same
-interpolation weights. It adds the changes to the three data openings.
-The two public selectors stay fixed. The verifier needs only the current
-opening. For a fixed claim and layout, changing the previous assignment
-must leave the statement and proof bytes unchanged.
+For a product `z = x y`, the change is `y₀ Δx + x₁ Δy`. Use this identity
+to open the current product in one reverse sweep. Let `a = y₀` and
+`b = x₁`, setting either coefficient to zero if its corresponding input
+did not change. In the current field,
 
-[DeltaSweep.lean](formal/DeltaSweep.lean) proves equality of the five
-openings for the residual layout. It follows the reverse pass at logical
-wire addresses, including retirement at the first forward use. Omitted
-affine definitions propagate weights without consuming a row. A fresh
-nonlinear product receives its row weight before propagating the total
-to its operands. The proof assumes two accepted assignments, the current
+```
+c  = z₀ − a x₀ − b y₀
+z₁ = c  + a x₁ + b y₁
+```
+
+After accumulating a row's own weight and contributions from later uses,
+transfer the total product weight `w` to `x` and `y` with scales `a` and `b`.
+Add `w c` to the opening. When both operands refer to the same wire, both
+transfers reach that wire. An unchanged product stays an ordinary tape
+input. Its operands can still change and have their own column weights.
+The two public selectors receive their usual weights once.
+
+The forward pass scans the old and new compact product slots. Until
+the last different integer product it reconstructs old affine values in
+the current tape's live slots using a separate scratch buffer. A shared
+sum that agrees again can zero a slope. Only products whose field values
+differ need coefficients. For example, the squares of `1` and `q−1`
+are different integers with equal projections. That equality applies
+only to this opening in this field. The prover releases the previous
+integer buffer before extending the trace.
+
+[DeltaSweep.lean](formal/DeltaSweep.lean) proves that opening the previous
+columns and adding the weighted changes gives all five current residual
+openings. The theorem assumes two accepted assignments, the current
 field encoding and a common root domain and outside point.
-[SlotSweep.lean](formal/SlotSweep.lean) carries this result over to
-physical arrays under a checked slot assignment. Transcript generation
-and proof serialization remain separate.
 
 ```sh
 cargo test --release --locked --manifest-path proof/Cargo.toml --test nonlinear
 cargo test --release --locked --manifest-path proof/Cargo.toml --lib transport_opens
+cargo test --release --locked --manifest-path proof/Cargo.toml --lib --features bench transport_cost -- --ignored --nocapture
 ```
 
-The [first check](proof/tests/nonlinear.rs) compares against direct Horner
-evaluation and exercises both record encodings. The second opens the
-four-root product above. The method adds a second forward evaluation and
-a second reverse sweep. Its statistics include the number of saved pairs
-in `delta_products` and the combined heap capacity of the previous compact
-inputs and product records in `delta_bytes`. The sweeps run sequentially,
-so only one set of adjoints and prefixes is live at a time.
+The [integration test](proof/tests/nonlinear.rs) checks proof bytes against
+ordinary replay and Horner evaluation under both layouts. The second
+test opens the four-root product above. In `prove_from` statistics,
+`delta_products` counts products with changed projections and
+`delta_bytes` measures the heap capacity retained for their coefficients
+after the forward pass. It excludes the transient previous inputs and
+scratch. `forward_elements` includes the second buffer if used.
+
+The [benchmark](proof/bench/transport.rs) uses 512 groups, each with
+a shared sum `s = x + y`, a product `p = s y`, its square, an addition
+and a repeated product check. The current pair is always `(7,9)`. The
+table reports milliseconds for building the current trace and opening
+it at 3 from checked compact inputs. Each entry is the median of three
+runs of 15 samples in rotating order on Linux CPU 18, i9-12900K,
+Rust 1.91.0, release. The baseline at `c820290` uses two reverse sweeps.
+
+| Previous pair | Two sweeps, residual | Fused, residual | Fused, expanded | Stored products |
+| --- | ---: | ---: | ---: | ---: |
+| Same throughout | 2.059 | 0.891 | 1.394 | 0 |
+| First pair `(2,3)` | 2.060 | 0.896 | 1.439 | 2 |
+| Last pair `(2,3)` | 2.065 | 0.936 | 1.479 | 2 |
+| All `(8,8)`, same sum | 2.098 | 1.304 | 1.830 | 1,024 |
+| All `(0,12)`, same product | 2.078 | 0.954 | 1.361 | 0 |
+| All `(2,3)` | 2.099 | 1.416 | 1.927 | 1,024 |
+
+Ordinary tape replay took 0.989 ms residual and 1.428 ms expanded.
+With one edited pair the extra storage retained until opening fell
+from 335,872 to 416 bytes. Changing every product retained 106,496 bytes.
+During the forward pass these coefficients coexist with 262,144 bytes
+of prior inputs, so dense changes can increase peak storage. The full
+proof comparison on 16 groups still includes checking and proving.
+For one first-pair edit, residual proof time was 5.677 ms with two
+sweeps and 5.663 ms fused, close to ordinary replay at 5.641 ms.
+Changing the previous assignment left all proof bytes unchanged.
 
 ### Commit, project and verify one revision
 

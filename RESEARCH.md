@@ -102,14 +102,14 @@ provides a separate fixed-field comparison on the same plan using public
 boundary values.
 
 For two checked assignments under one plan, the
-[prover](PROOFS.md#producing-a-proof-from-two-checked-records) can open
-the current columns by evaluating the previous columns and pulling
-changes back through the tape. Both use the new field and outside point.
-The identity `Δ(xy) = y₀ Δx + x₁ Δy` keeps the cross term even when
-both operands change. [DeltaSweep.lean](formal/DeltaSweep.lean) proves
-equality of all five residual openings at logical wire addresses.
-Nonlinear rows stay committed. Can sparse changes save enough work to
-cover the extra sweep and storage of product operands?
+[prover](PROOFS.md#producing-a-proof-from-two-checked-records) uses
+`Δ(xy) = y₀ Δx + x₁ Δy` to pull weights across changed products.
+Folding the old operands into a constant term leaves one reverse sweep
+in the current field. [DeltaSweep.lean](formal/DeltaSweep.lean) gives
+the two-endpoint identity for the five residual openings. Nonlinear
+rows stay committed. Sparse changes reduce the stored coefficients,
+but both assignments still undergo exact checking. Can a sequence of
+verified edits reduce the work of preparing those endpoints?
 
 ## Decisions that need evidence
 

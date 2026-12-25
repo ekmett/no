@@ -209,10 +209,11 @@ mod tests {
         let layout = Layout::Residual;
         let rows: Vec<_> = changes.rows(&tape, layout, &f, &compact).unwrap().collect();
         assert_eq!(rows.len(), 4);
-        assert_eq!(changes.count(), 4);
+        // The square is 1 at both 1 and -1, even though the integer at -1 changed.
+        assert_eq!(changes.count(), 2);
         let z = f.encode(3);
         let (actual, _) = changes
-            .open(&tape, layout, &f, &compact, || f.reverse_lagrange(4, 4, z))
+            .open(&tape, layout, &f, &compact, f.reverse_lagrange(4, 4, z))
             .unwrap();
         let x = f.pow(z, 3);
         assert_eq!(actual, [x, x, f.mul(z, z), ZERO, one]);
