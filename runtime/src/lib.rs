@@ -5,38 +5,11 @@
 //! session must belong to the same pool and stay valid until the session
 //! and any observations referring to them are no longer used.
 //!
-//! A load can wait and later resume in the same program.
-//!
-//! ```
-//! use no_runtime::{Client, Expr, Limits, Pool, Reason, Reply, Session, Word};
-//!
-//! struct Memory;
-//! impl Client for Memory {
-//!     fn reply(&self, _: usize, _: usize) -> Option<Reply<'_>> {
-//!         Some(Reply::Stop)
-//!     }
-//!     fn supplied(&self, pulse: usize, _: &[Word], _: Word) -> bool {
-//!         pulse == 1
-//!     }
-//!     fn read(&self, _: &mut Pool, address: Word) -> Word {
-//!         address
-//!     }
-//! }
-//!
-//! let mut pool = Pool::new();
-//! let mut code = Vec::new();
-//! let x = Expr::Num(Word::small(5));
-//! let y = Expr::Var(Word::small(7));
-//! let tree = Expr::Bin(&x, &y);
-//! let program = tree.compile_into(&pool, &mut code).unwrap();
-//! let mut run = Session::new(&mut pool, &Memory, &code[program], 0, vec![], vec![]);
-//! let limits = Limits { replies: 1, reads: 1, commands: 1 };
-//! let waiting = run.advance_to(limits).unwrap();
-//! assert!(matches!(waiting.reason, Reason::Load { next_pulse: 1, .. }));
-//! let done = run.advance_to(Limits { reads: 2, ..limits }).unwrap();
-//! assert!(matches!(done.reason, Reason::Stopped));
-//! assert_eq!(done.pool.show(done.stack[0]), "12");
-//! ```
+//! Run `cargo run --release --locked -p no_runtime --example resume`
+//! to compare the same interruption on a prepared expression and a
+//! materialized instruction tape.
+#![cfg_attr(doc, doc = concat!("```rust\n", include_str!("../examples/resume.rs"), "\n```"))]
+
 mod expr;
 pub use expr::{Block, CompileError, Expr, Instructions, Prepared};
 pub use no_numbers::{Pool, Word};

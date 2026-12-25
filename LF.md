@@ -2057,6 +2057,19 @@ read pulse zero.
 
 ### Running a native session
 
+The [runnable example](runtime/examples/resume.rs) uses a shared
+operand `x + 2` twice and appends a caller instruction pair to add 3.
+
+```sh
+cargo run --release --locked -p no_runtime --example resume
+```
+
+The first read of `x` returns 7. The second waits with 9 on the stack
+and five instructions still to execute after the load. Raising the
+read limit from one to two makes the next pulse available. The same
+session resumes to 21. Both the prepared expression and the materialized
+program use the same provider and check the same observations.
+
 The [`no_runtime` library](runtime/src/lib.rs) compiles and executes
 the expressions of [Caller](examples/Caller.no). Its borrowed
 [`Expr` tree](runtime/src/expr.rs) has literals, variables and binary

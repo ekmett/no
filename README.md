@@ -136,6 +136,14 @@ The last command checks the [stack compiler](LF.md#compiler-experiment)
 on two closed trees and one tree with variable reads. It prints replayable
 LF claims about the emitted code, the result and the order of those reads.
 
+Run the [Rust session example](runtime/examples/resume.rs) to see the
+same shared expression pause on its second read and resume to 21 with
+both the lazy compiler and a materialized program.
+
+```sh
+cargo run --release --locked -p no_runtime --example resume
+```
+
 - [Three Sudoku derivations](RELATIONS.md#sudoku-three-ways) use lists, scalars and length-indexed vectors.
 - [Relational programs](RELATIONS.md) covers executable signatures, queries, arithmetic and sharing.
 - [Runtime specialization](JIT.md) explains how the Sudoku example gets permutation propagation.
