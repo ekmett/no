@@ -1,7 +1,7 @@
 import CoreSelection
 import GradedPreservation
 
-/- Object beta after case dispatch. Raw variables count every lexical
+/- Method beta after case dispatch. Raw variables count every lexical
    binder. Term variables count objects only. Keep the graph expansion,
    including all erased arguments, on the raw side of this square. -/
 namespace No.EventText.CoreReduct
@@ -48,7 +48,7 @@ private theorem all_slots (cs : Explicit.Ctx) :
   | nil => rfl
   | cons a cs ih => cases a <;> simp [ih]
 
-private theorem slots_under (cs : Explicit.Ctx) :
+theorem slots_under (cs : Explicit.Ctx) :
     (Explicit.under cs).map Option.isSome = false :: cs.map Option.isSome := by
   simp [Explicit.under,Function.comp_def]
 
@@ -200,11 +200,54 @@ private theorem Replace.type {x ks ms d σ} (h : Replace x ks ms d σ) :
     | type found => rw [next_inst]; exact (h.entry found).weakenTy
   · simpa using h.outer
 
-theorem Erasure.subst {ks x u b t} (body : Erasure (true::ks) b t) (arg : Erasure ks x u) :
-    Erasure ks (instantiate [x] 0 b) (Core.subst u t) := by
+-- Keep the binder prefix exposed until all fields have been consumed.
+-- The role list and argument list follow application order.
+inductive Formal : List Bool → List Bool → Raw → Term → Prop where
+  | stop : Erasure ks b u → Formal ks [] b u
+  | term : Formal (true::ks) rs b u → Formal ks (true::rs) (.lam b) (.lam u)
+  | type : Formal (false::ks) rs b u → Formal ks (false::rs) (.lam b) u
+
+inductive Actual (ks : List Bool) : List Raw → List (Option Term) → Prop where
+  | nil : Actual ks [] []
+  | term : Erasure ks x t → Actual ks xs ys → Actual ks (x::xs) (some t::ys)
+  | type : Actual ks xs ys → Actual ks (x::xs) (none::ys)
+
+def applyArgs (u : Term) : List (Option Term) → Term
+  | [] => u
+  | some t::ys => applyArgs (.app u t) ys
+  | none::ys => applyArgs u ys
+
+def betaRaw (f : Raw) : List Raw → Option Raw
+  | [] => some f
+  | x :: xs =>
+    match f with
+    | .lam b => betaRaw (instantiate [x] 0 b) xs
+    | _ => none
+
+def betaTerm (u : Term) : List (Option Term) → Option Term
+  | [] => some u
+  | none :: xs => betaTerm u xs
+  | some x :: xs =>
+    match u with
+    | .lam b => betaTerm (Core.subst x b) xs
+    | _ => none
+
+-- Work under the remaining mixed binders without dropping their roles.
+-- Once the prefix ends, the ordinary erasure traversal handles the body.
+private theorem Formal.replace {ks rs b t x ms d σ} (head : Formal ks rs b t)
+    (act : Replace x ks ms d σ) :
+    Formal ms rs (instantiate [x] d b) (walk (fun σ i => σ i) liftTerm σ t) := by
+  induction head generalizing ms d σ with
+  | stop body =>
+    exact .stop (Erasure.map (α:=Nat → Term) (some x) (fun σ i => σ i) liftTerm (Replace x)
+      (fun h => h.entry) (fun h => h.outer) Replace.term Replace.type body act)
+  | term _ ih => exact .term (ih act.term)
+  | type _ ih => exact .type (ih act.type)
+
+theorem Formal.subst {ks rs x u b t} (body : Formal (true::ks) rs b t) (arg : Erasure ks x u) :
+    Formal ks rs (instantiate [x] 0 b) (Core.subst u t) := by
   unfold Core.subst
-  refine Erasure.map (some x) (fun σ i => σ i) liftTerm (Replace x)
-    (fun h => h.entry) (fun h => h.outer) Replace.term Replace.type body (ms:=ks) (d:=0) ?_
+  refine body.replace ?_
   constructor
   · rintro i j hit
     cases hit with
@@ -215,93 +258,61 @@ theorem Erasure.subst {ks x u b t} (body : Erasure (true::ks) b t) (arg : Erasur
 
 -- Instantiating an erased binder changes the raw argument spine.
 -- The corresponding substitution on term variables is the identity.
-theorem Erasure.substTy {ks b t} (body : Erasure (false::ks) b t) (x : Raw) :
-    Erasure ks (instantiate [x] 0 b) t := by
+theorem Formal.substTy {ks rs b t} (body : Formal (false::ks) rs b t) (x : Raw) :
+    Formal ks rs (instantiate [x] 0 b) t := by
   have idSub (a : Term) : walk (fun σ i => σ i) liftTerm Term.var a = a := by
     have eq : liftTerm Term.var = Term.var := by funext i; cases i <;> rfl
     induction a <;> simp_all [walk]
   rw [← idSub t]
-  refine Erasure.map (some x) (fun σ i => σ i) liftTerm (Replace x)
-    (fun h => h.entry) (fun h => h.outer) Replace.term Replace.type body (ms:=ks) (d:=0) ?_
+  refine body.replace ?_
   constructor
   · rintro i j hit
     cases hit with
     | type hit => simpa [instantiate,Eliminators.read] using Erasure.var hit
   · simp
 
--- Type beta is a real contraction in LF, and a reflexive step after
--- Core erasure. The checked function type decides which case applies.
-theorem At.contract {cs n b x e Γ r}
-    (src : At s g cs (closeLams n (.app (.lam b) x)) e)
-    (ok : check Γ r e = true) :
-    ∃ u, Erasure (cs.map Option.isSome) (closeLams n (instantiate [x] 0 b)) u ∧
-      Reduce (erase e) u := by
-  induction n generalizing cs e Γ r with
-  | zero =>
-    cases src.application with
-    | term fn arg =>
-      rcases fn.binder with ⟨_,_,body,rfl⟩ | ⟨_,_,rfl⟩
-      · exact ⟨_,Erasure.subst body.erasure arg.erasure,.beta⟩
-      · simp [check] at ok
-    | inst fn _ _ =>
-      rcases fn.binder with ⟨_,_,_,rfl⟩ | ⟨_,body,rfl⟩
-      · simp [check] at ok
-      · have repr := body.erasure
-        rw [slots_under] at repr
-        exact ⟨_,repr.substTy x,.same⟩
-  | succ n ih =>
-    rcases src.binder with ⟨_,_,body,rfl⟩ | ⟨_,body,rfl⟩
-    · cases r <;> simp [check] at ok
-      obtain ⟨_,repr,step⟩ := ih body ok
-      exact ⟨_,.lam repr,.lam step⟩
-    · cases r <;> simp [check] at ok
-      obtain ⟨_,repr,step⟩ := ih body ok
-      rw [slots_under] at repr
-      exact ⟨_,.intro repr,step⟩
+theorem Erasure.subst {ks x u b t} (body : Erasure (true::ks) b t) (arg : Erasure ks x u) :
+    Erasure ks (instantiate [x] 0 b) (Core.subst u t) := by
+  cases (Formal.stop body).subst arg
+  assumption
 
--- One reduct certificate works for every budget. The raw syntax of
--- the reduct is fixed by capture-avoiding substitution, not inferred
--- by running the graph's bidirectional checker a second time.
-theorem At.beta_under {cs n b x e Γ gs r i o}
-    (src : At s g cs (closeLams n (.app (.lam b) x)) e)
-    (ok : Quantitative.verify Γ gs r e i = some o) :
-    ∃ u, Erasure (cs.map Option.isSome) (closeLams n (instantiate [x] 0 b)) (erase u) ∧
-      Reduce (erase e) (erase u) ∧ check Γ r u = true ∧
-      Quantitative.verify Γ gs r u = Quantitative.verify Γ gs r e := by
-  unfold Quantitative.verify at ok
-  split at ok
-  · rename_i checked
-    obtain ⟨_,repr,step⟩ := src.contract checked.2.2
-    obtain ⟨_,used,_⟩ := Footprint.extract ok
-    obtain ⟨u,rfl,good,same⟩ :=
-      Quantitative.same_verifier checked.2.2 used (.more step .refl)
-    exact ⟨u,repr,step,good,same⟩
-  · contradiction
+theorem Erasure.substTy {ks b t} (body : Erasure (false::ks) b t) (x : Raw) :
+    Erasure ks (instantiate [x] 0 b) t := by
+  cases (Formal.stop body).substTy x
+  assumption
 
-theorem At.beta {cs b x q a e t Γ gs r i o}
-    (src : At s g cs (.app (.lam b) x) (.app q a (.lam e) t))
-    (ok : Quantitative.verify Γ gs r (.app q a (.lam e) t) i = some o) :
-    ∃ u, Erasure (cs.map Option.isSome) (instantiate [x] 0 b) (erase u) ∧
-      erase u = Core.subst (erase t) (erase e) ∧ check Γ r u = true ∧
-      Quantitative.verify Γ gs r u = Quantitative.verify Γ gs r (.app q a (.lam e) t) := by
-  cases src.application
-  rename_i fn arg
-  obtain ⟨_,_,body,eq⟩ := fn.binder.resolve_right (by simp)
-  cases eq
-  have repr := Erasure.subst body.erasure arg.erasure
-  unfold Quantitative.verify at ok
-  split at ok
-  · rename_i checked
-    obtain ⟨_,used,_⟩ := Footprint.extract ok
-    obtain ⟨u,eq,good,same⟩ :=
-      Quantitative.same_verifier checked.2.2 used (.more .beta .refl)
-    exact ⟨u,eq.symm ▸ repr,eq,good,same⟩
-  · contradiction
+private theorem through {a b} (step : Reduce a b) (ys : List (Option Term)) :
+    Reduce (applyArgs a ys) (applyArgs b ys) := by
+  induction ys generalizing a b with
+  | nil => exact step
+  | cons field ys ih =>
+    cases field with
+    | none => exact ih step
+    | some => exact ih (.app step .same)
 
+-- Each object argument contributes exactly one step under the later
+-- applications. Type arguments consume raw binders and no object step.
+theorem Formal.apply {ks ys f e xs}
+    (head : Formal ks (ys.map Option.isSome) f e) (args : Actual ks xs ys) :
+    ∃ x u, betaRaw f xs = some x ∧ betaTerm e ys = some u ∧
+      Erasure ks x u ∧ Core.Steps (applyArgs e ys) u := by
+  induction args generalizing f e with
+  | nil =>
+    cases head with
+    | stop body => exact ⟨_,_,rfl,rfl,body,.refl⟩
+  | @term x t xs ys field _ ih =>
+    cases head with
+    | term body =>
+      obtain ⟨_,_,raw,term,erased,steps⟩ := ih (body.subst field)
+      exact ⟨_,_,raw,term,erased,.more (through .beta ys) steps⟩
+  | @type xs ys x _ ih =>
+    cases head with
+    | type body =>
+      obtain ⟨_,_,raw,term,erased,steps⟩ := ih (body.substTy x)
+      exact ⟨_,_,raw,term,erased,steps⟩
+
+#print axioms Formal.apply
 #print axioms At.erasure
 #print axioms Erasure.subst
 #print axioms Erasure.substTy
-#print axioms At.contract
-#print axioms At.beta
-#print axioms At.beta_under
 end No.EventText.CoreReduct

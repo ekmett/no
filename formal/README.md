@@ -864,14 +864,29 @@ its enclosing applications may have been generated during dispatch.
 `ErasedOperand` excludes projections from type, motive and index
 operands, including cells with multiple graph views.
 
-When the selected Core term is a lambda applied to one argument
-beneath the outer binders, [MethodBeta.lean](MethodBeta.lean) relates
-its capture-avoiding LF substitution to Core reduction. An object
-argument gives an actual Core beta step. An erased type application
-leaves the erased term unchanged. The resulting evidence checks at
-the same goal with the same residual. `BetaReduct` relates its erasure
-to the exact LF result without requiring graph addresses for newly
-substituted subterms.
+A selected Core handler may consume several fields. For example,
+`(u v w => combine u v w) x y z` with two constructor fields has the
+observed result `(w => combine x y w) z`. The caller supplied `z`, so
+its application stays pending. A surrounding case can also be waiting
+for the method as its subject.
+
+[HandlerFields.lean](HandlerFields.lean) recovers the fields and their
+grades from application evidence. Every field must have a corresponding
+lambda already visible in the selected arm. In particular, substituting
+a function for the variable in `(f => f) g x` cannot supply the missing
+second binder. [MethodBeta.lean](MethodBeta.lean) follows both lexical
+orders. Term fields contribute a Core beta step. Type fields consume a
+binder only in the raw LF term. `beta_parallel` equates the sequence of
+LF steps to one simultaneous substitution. The observer computes the
+instance's exact dimensions first and requires at most 32,768 nodes
+and depth 256 before copying the fields.
+
+`Sync.unique` proves that the chosen evidence and the position of the
+method determine the erased result. `Sync.effect` connects this result
+to both Core reduction and the exact raw substitution. `At.recheck`
+produces one certificate for every admissible budget, preserving the
+original goal and residual. Newly substituted subterms need no graph
+addresses.
 
 Indexed beta, reaching constructors through beta or unfolding, and
 refinement of the full Rust evaluators remain open.
@@ -2755,7 +2770,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.Graph.demandStep_iff](Scrutinee.lean) | A checked traversal agrees in both directions with registered contractions under lambdas, nested subjects and selected operator or constructor prefixes. | [Demand routes](DemandSpec.lean) |
 | [No.EventText.linked_under](CaseOpen.lean) and [witnessed_under](CaseReduct.lean) | The input check derives typing and equal resource runs through the enclosing eliminations and lambda prefix. | [Actual Rust method selection](../tests/bench/method.rs) |
 | [No.EventText.linked_demand, observed_demand and Demanded.composed](ProjectedOpen.lean) | The input types both the call reached through subject projections and its immediate method. Both preserve the resource run. Each recursive call gets the same algebra at its own child indices. | [Case and induction comparisons](../tests/bench/method.rs) |
-| [No.EventText.observed_selection and observed_beta](MethodSelection.lean) | The original link checks the selected handler with unchanged operands and resource run. A unary Core application also has checked evidence for the erasure of its first LF beta result. | [Handler traces](../tests/bench/method.rs) |
+| [No.EventText.observed_selection and observed_beta](MethodSelection.lean) | The original link checks the selected handler with unchanged operands and resource run. A visible Core lambda for each field gives checked evidence for the erased substitution under the caller’s remaining frames. | [Handler traces](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |

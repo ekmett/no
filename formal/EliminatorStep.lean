@@ -86,6 +86,31 @@ private theorem insert (env : List Raw) (x t : Raw) (d : Nat) :
         show ¬j+d < d by omega,show j+1-(env.length+1) = j-env.length by omega]
   | _ => simp_all [instantiate]
 
+-- Beta removes the oldest argument before the younger binders open.
+-- Its replacement must survive their later simultaneous substitution.
+theorem instantiate_last (env : List Raw) (x t : Raw) (d : Nat) :
+    instantiate env d (instantiate [x] (d+env.length) t) =
+      instantiate (env ++ [x]) d t := by
+  induction t generalizing d with
+  | var i =>
+    by_cases low : i < d
+    · simp [instantiate,low,show i < d+env.length by omega]
+    by_cases present : i < d+env.length
+    · have hit : i-d < env.length := by omega
+      simp [instantiate,low,present,read,List.getElem?_append_left hit,hit]
+    by_cases last : i = d+env.length
+    · subst i
+      simp [instantiate,read,low]
+      have skip := cancel_lift env [] d (lift d 0 x)
+      rw [show lift env.length d (lift d 0 x) = lift (d+env.length) 0 x by
+        simpa using lift_comp x env.length d 0 d (by omega)] at skip
+      simpa only [List.append_nil,empty] using skip
+    · obtain ⟨j,rfl⟩ : ∃ j, i = d+env.length+j+1 := ⟨i-(d+env.length)-1,by omega⟩
+      simp [instantiate,read,lift,low,present,show d+env.length+j+1-(d+env.length)=j+1 by omega,
+        show d+env.length+j+1-d=env.length+j+1 by omega,show ¬j+(d+env.length) < d by omega,
+        show j+(d+env.length)-d=j+env.length by omega]
+  | _ => simp_all [instantiate,show ∀ j, j+env.length+1 = j+1+env.length by omega]
+
 def serial : List Raw → Raw → Raw
   | [], t => t
   | x::xs,t => serial xs (instantiate [lift xs.length 0 x] 0 t)

@@ -28,9 +28,9 @@ theorem ErasedOperand.free (shape : ErasedOperand t) (k d : Nat) :
   | app _ _ fn arg => exact fun hit => (List.mem_append.mp hit).elim (fn d) (arg d)
   | lam _ ih => exact ih (d+1)
 
-theorem ErasedOperand.core_at {s : Signature} {cs a}
+theorem core_argument {s : Signature} {cs a}
     (read : (g.statement s).argument cs i = some a) (exp : g.expand n i = some t) :
-    ErasedOperand t := by
+    (∃ x, t = indexRaw x) ∨ ∃ f : Form, t = f.dataRaw := by
   cases n with
   | zero => contradiction
   | succ n =>
@@ -40,18 +40,25 @@ theorem ErasedOperand.core_at {s : Signature} {cs a}
       cases node <;> simp [CheckEvents.Statement.argument,Graph.statement,src] at read
       rw [src] at exp
       cases exp
-      exact .var
+      exact .inl ⟨.var _,rfl⟩
     | none =>
       rw [src] at exp
       cases ix : g.index i with
       | some x =>
         rw [ix] at exp
         cases exp
-        exact .index
+        exact .inl ⟨_,rfl⟩
       | none =>
         rw [ix] at exp
         obtain ⟨f,_,rfl⟩ := Option.map_eq_some_iff.mp exp
-        exact .form
+        exact .inr ⟨_,rfl⟩
+
+theorem ErasedOperand.core_at {s : Signature} {cs a}
+    (read : (g.statement s).argument cs i = some a) (exp : g.expand n i = some t) :
+    ErasedOperand t := by
+  rcases core_argument read exp with ⟨_,rfl⟩|⟨_,rfl⟩
+  · exact .index
+  · exact .form
 
 theorem ErasedOperand.index_at {x} (graph : readGraph h dag = some g)
     (ix : g.index i = some x) (exp : g.expand n i = some t) : ErasedOperand t := by

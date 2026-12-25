@@ -17,34 +17,42 @@ inductive MethodStep : Raw → Raw → Prop where
 namespace MethodStep
 variable {x y : Raw}
 
--- Check only positions into which a projection could be lifted.
-def projectionFree : Raw → Prop
-  | .app f x => projectionFree f ∧ projectionFree x
-  | .lam t => projectionFree t
-  | .cases t _ _ => projectionFree t
+-- Motives may begin with lambdas. A Core type operand has
+-- neither binders nor reducible projections in demand positions.
+def inert (binders : Bool) : Raw → Prop
+  | .app f x => inert binders f ∧ inert binders x
+  | .lam t => binders ∧ inert binders t
+  | .cases t _ _ => inert binders t
   | .proj .. => False
   | _ => True
 
-theorem active (step : MethodStep x y) : ¬ projectionFree x := by
+theorem active (step : MethodStep x y) : ¬ inert true x := by
   induction step with
   | left | right => exact id
-  | frame f => cases f <;> simp_all [Demand.fill,projectionFree]
-  | lam _ ih => exact ih
+  | frame f => cases f <;> simp_all [Demand.fill,inert]
+  | lam _ ih => exact fun h => ih h.2
 
-private theorem ix (v : Index.Ix) : projectionFree (indexRaw v) := by
-  induction v <;> simp_all [indexRaw,projectionFree]
+private theorem ix {binders} (v : Index.Ix) : inert binders (indexRaw v) := by
+  induction v <;> simp_all [indexRaw,inert]
 
-private theorem args (xs : List Index.Ix) (ok : projectionFree x) :
-    projectionFree (apps x (xs.map indexRaw)) := by
+private theorem args {binders} (xs : List Index.Ix) (ok : inert binders x) :
+    inert binders (apps x (xs.map indexRaw)) := by
   induction xs generalizing x with
   | nil => exact ok
   | cons v vs ih => exact ih (x:=.app x (indexRaw v)) ⟨ok,ix v⟩
 
-private theorem form (f : Form) : projectionFree f.dataRaw := by
+private theorem form {binders} (f : Form) : inert binders f.dataRaw := by
   induction f with
   | atom j => cases j <;> exact True.intro
-  | motive i xs => exact args xs (x:=.var i) True.intro
-  | _ => simp_all [Form.dataRaw,projectionFree,ix]
+  | motive i xs => exact args (binders:=binders) xs (x:=.var i) True.intro
+  | _ => simp_all [Form.dataRaw,inert,ix]
+
+theorem core_inert {s : Signature} {g : Graph} {cs i a n}
+    (read : (g.statement s).argument cs i = some a) (exp : g.expand n i = some x) :
+    inert false x := by
+  rcases core_argument read exp with ⟨_,rfl⟩|⟨_,rfl⟩
+  · exact ix _
+  · exact form _
 
 theorem excludes (step : MethodStep x y) (shape : ErasedOperand x) : False := by
   apply step.active
@@ -54,7 +62,7 @@ theorem excludes (step : MethodStep x y) (shape : ErasedOperand x) : False := by
   | index => exact ix _
   | form => exact form _
   | app _ _ l r => exact ⟨l,r⟩
-  | lam _ ih => exact ih
+  | lam _ ih => exact ⟨rfl,ih⟩
 
 end MethodStep
 

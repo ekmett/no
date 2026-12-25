@@ -6,6 +6,27 @@ import MethodSelection
    rows checks the result independently when it can be annotated. -/
 open No
 
+-- Both the argument order and intervening binders affect how much
+-- syntax the substitution creates. Test the exact reader thresholds.
+section
+open No.Explicit (Raw)
+open No.EventText.CoreReduct (fitsFields)
+
+private def double : Nat → Raw → Raw
+  | 0,x => x
+  | n+1,x => let t := double n x; .pair t t
+
+private def body : Raw := .proj true (double 7 (.var 1))
+private def fields : List Raw := [double 7 (.var 2),.nat]
+#guard fitsFields body fields
+#guard !fitsFields (.neg body) fields
+#guard fitsFields (.neg body) fields.reverse
+#guard fitsFields (.pi .zero .universe (.var 1)) [EventText.closeLams 254 (.var 0)]
+#guard !fitsFields (.pi .zero .universe (.var 1)) [EventText.closeLams 255 (.var 0)]
+#guard fitsFields (.pi .zero .universe (.var 0)) [EventText.closeLams 255 (.var 0)]
+
+end
+
 private def checkRows (source dag rows : String) : Option Unit := do
   let plan ← EventProof.planText dag source
   let record ← EventProof.valuesText rows dag source
@@ -87,7 +108,7 @@ private def blocked (src dag rows : String) : Option Unit := do
   let g ← EventText.readGraph h dag
   guard (g.demandStep h).isNone
 
--- Keep the projected method, the selected arm and its first beta
+-- Keep the projected method, the selected arm and its field substitutions
 -- separate. Every alternative must expand as a graph in the same header.
 private def compareArm (src dag rows actual other arm wrong : String) : Option Unit := do
   compareDemand src dag rows dag actual other
@@ -101,18 +122,25 @@ private def compareBeta (src dag rows actual other arm wrong result alternate : 
   let _ ← (← EventText.header src).expandGraph alternate
   guard (EventText.observesBeta src dag arm result)
   guard (!EventText.observesBeta src dag arm alternate)
+  guard (!EventText.observesBeta src dag wrong result)
 
 example {src dag rows actual other arm wrong result alternate}
     (ok : compareBeta src dag rows actual other arm wrong result alternate = some ()) :
-    ∃ h g j x y, EventText.header src = some h ∧ EventText.readGraph h dag = some g ∧
+    ∃ h g j op mid method x y, EventText.header src = some h ∧ EventText.readGraph h dag = some g ∧
       EventProof.interpret h dag = some j ∧ j.valid ∧ h.expandGraph arm = some x ∧
-      h.expandGraph result = some y ∧ EventText.TypedReduct g j x ∧ EventText.BetaReduct g j x y := by
+      h.expandGraph result = some y ∧ EventText.TypedReduct g j x ∧ EventText.BetaReduct h g j op mid method x y := by
   simp [compareBeta,compareArm,compareDemand,compareMethod,checkRows,guard,
     Option.bind_eq_some_iff] at ok
   obtain ⟨⟨⟨⟨_,_,_,_,link⟩,_⟩,_,_,_,selected,_⟩,_,_,_,beta,_⟩ := ok
-  obtain ⟨h,g,j,_,_,_,x,y,src,graph,built,valid,_,read,done,_,_,_,_,_,typed,reduced⟩ :=
+  obtain ⟨h,g,j,op,mid,method,x,y,src,graph,built,valid,_,read,done,_,_,_,_,_,typed,reduced⟩ :=
     EventText.observed_beta link selected beta
-  exact ⟨h,g,j,x,y,src,graph,built,valid,read,done,typed,reduced⟩
+  exact ⟨h,g,j,op,mid,method,x,y,src,graph,built,valid,read,done,typed,reduced⟩
+
+private def partialArm (src dag rows actual other arm wrong : String) : Option Unit := do
+  compareArm src dag rows actual other arm wrong
+  let h ← EventText.header src
+  let g ← EventText.readGraph h dag
+  guard (g.demandStep h EventText.selectMethod = g.demandStep h EventText.applyFields)
 
 private def neutral (src dag rows actual other : String) : Option Unit := do
   compareDemand src dag rows dag actual other
@@ -135,6 +163,11 @@ private def compare : List String → Nat → Nat → IO Unit
     if (compareArm src (dag ++ "\n") (rows ++ "\n") (actual ++ "\n") (other ++ "\n")
         (arm ++ "\n") (wrong ++ "\n")).isNone then
       throw (IO.userError s!"handler selection disagreed in batch {i}")
+    compare tail (i+1) n
+  | src :: dag :: rows :: actual :: other :: "partial" :: arm :: wrong :: tail,i,n => do
+    if (partialArm src (dag ++ "\n") (rows ++ "\n") (actual ++ "\n") (other ++ "\n")
+        (arm ++ "\n") (wrong ++ "\n")).isNone then
+      throw (IO.userError s!"partial handler disagreed in batch {i}")
     compare tail (i+1) n
   | src :: dag :: rows :: actual :: other :: "beta" :: arm :: wrong :: result :: alt :: tail,i,n => do
     if (compareBeta src (dag ++ "\n") (rows ++ "\n") (actual ++ "\n") (other ++ "\n")

@@ -12,7 +12,7 @@ open Quantitative (flow)
 variable {s : Signature} {g : Graph} {cs : Explicit.Ctx} {e : Evidence}
   {x y f l r : Raw}
 
-private theorem At.projection {side} (rep : At s g cs (.proj side x) e) :
+theorem At.projection {side} (rep : At s g cs (.proj side x) e) :
     ∃ b p, At s g cs x p ∧ e = (if side then .fst b p else .snd b p) := by
   cases rep with
   | fst src | snd src => exact ⟨_,_,src,rfl⟩
@@ -63,7 +63,7 @@ theorem At.binder (rep : At s g cs (.lam x) e) :
       case lam src eq => subst_vars; exact .inl ⟨_,_,.source body src,rfl⟩
       case intro src eq => subst_vars; exact .inr ⟨_,.source body src,rfl⟩
 
-private theorem At.branches (rep : At s g cs (.cases x l r) e) :
+theorem At.branches (rep : At s g cs (.cases x l r) e) :
     ∃ a b p u v, At s g cs x p ∧ At s g cs l u ∧ At s g cs r v ∧ e = .cases a b p u v := by
   cases rep with
   | cases sp sl sr => exact ⟨_,_,_,_,_,sp,sl,sr,rfl⟩

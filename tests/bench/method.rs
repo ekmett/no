@@ -13,6 +13,8 @@ enum Stage {
     Neutral,
     Selected,
     Beta,
+    Pending,
+    Partial,
 }
 
 enum Alternative<'a> {
@@ -137,11 +139,25 @@ fn follow(k: &mut Kernel, result: Id, stage: Stage) -> Result<Vec<Id>, String> {
     assert!(matches!(k.node(arm), Lam(..)));
     let chosen = apply(k, arm, &args);
     let mut stages = vec![chosen];
-    if stage == Stage::Beta {
-        // These unary methods return a neutral term or a lambda.
-        // Confirm the exact one-step result against a checked witness.
-        assert_eq!(args.len(), 1);
-        stages.push(k.whnf(chosen)?);
+    if stage != Stage::Selected {
+        // Count only the lambdas exposed in the selected arm. For a
+        // shorter prefix, evaluation can reveal another lambda supplied
+        // by a field, but this is not part of the dispatch contract.
+        let mut body = arm;
+        let complete = args.iter().all(|_| {
+            if let Lam(_, next) = k.node(body) {
+                body = next;
+                true
+            } else {
+                false
+            }
+        });
+        assert_eq!(complete, stage != Stage::Partial);
+        if complete {
+            // These arms stop at a neutral term or a residual lambda.
+            // Do not reattach the caller's frames until this returns.
+            stages.push(k.whnf(chosen)?);
+        }
     }
     assert!(k.observed_case.is_none());
     Ok(stages)
@@ -183,6 +199,9 @@ fn trace_step(k: &mut Kernel, t: Id, stage: Option<Stage>) -> Result<Step, Strin
         Some(stage) => follow(k, result, stage)?,
         None => Vec::new(),
     };
+    if stage == Some(Stage::Pending) {
+        assert!(frames.iter().any(|f| matches!(f, Frame::Apply(_))));
+    }
     let mut plug = |t| frames.iter().fold(t, |x, frame| frame.plug(k, x));
     Ok(Step {
         reached: plug(call),
@@ -281,7 +300,8 @@ fn probe(
         match stage {
             Stage::Neutral => "neutral\n",
             Stage::Selected => "selected\n",
-            Stage::Beta => "beta\n",
+            Stage::Beta | Stage::Pending => "beta\n",
+            Stage::Partial => "partial\n",
         }
         .to_owned()
     } else if inline {
@@ -323,13 +343,18 @@ fn probe(
     let normal = k.normal(original, ty, true)?.term;
     assert!(k.equal(original, answer)? && k.syntax_equal(raw, answer)?);
     assert!(k.syntax_equal(normal, answer)?);
-    if stage == Some(Stage::Beta) {
+    if matches!(stage, Some(Stage::Beta | Stage::Pending)) {
         let [_, beta] = step.stages.as_slice() else {
             return Err("missing beta step".into());
         };
         let emitted = graph(&mut k, ty, *beta)?;
-        assert_eq!(emitted, graph(&mut k, ty, answer)?);
-        assert_eq!(claim.replay(&emitted)?, 1);
+        if stage == Some(Stage::Pending) {
+            assert_ne!(emitted, graph(&mut k, ty, answer)?);
+            assert!(k.equal(*beta, answer)?);
+        } else {
+            assert_eq!(emitted, graph(&mut k, ty, answer)?);
+            assert_eq!(claim.replay(&emitted)?, 1);
+        }
     }
     for alternative in alternatives {
         let mut wrong_stages = Vec::new();
@@ -357,6 +382,15 @@ fn probe(
                 let wrong = trace_step(&mut k, alt, Some(*stage))?;
                 assert_eq!(other, graph(&mut k, alt_ty, wrong.reached)?);
                 wrong_stages = wrong.stages;
+                if *stage == Stage::Beta {
+                    // The alternative beta is also well typed at this goal.
+                    let changed = graph(&mut k, alt_ty, wrong_stages[1])?;
+                    assert_eq!(claim.replay(&changed)?, 1);
+                } else if *stage == Stage::Pending {
+                    // The caller's extra beta is convertible but too early.
+                    assert_eq!(claim.replay(&graph(&mut k, ty, normal)?)?, 1);
+                    wrong_stages[1] = normal;
+                }
                 graph(&mut k, alt_ty, wrong.immediate)?
             }
             Alternative::EagerChild(which) => {
@@ -738,6 +772,84 @@ fn handlers(input: &mut String) -> Result<(), String> {
         &erased("left"),
         "t => l t",
         &[Handler(Beta, &erased("right"))],
+    )?;
+
+    // Two erased type fields alternate with two linear terms. Giving
+    // either pair in the opposite order still produces checked evidence.
+    let bundle = "a : type.
+        pack : pi (0 t : type) (1 x : a) (0 u : type). a -o a.
+        %data bundle : type where
+           send : pi (0 t : type) (1 x : a) (0 u : type). a -o bundle.
+           stop : bundle. %end.
+        empty : a.";
+    let send = |args: &str| {
+        format!("t x u y => bundle_case {{a}} (send {args}) <i p j q => pack i p j q, empty>")
+    };
+    probe(
+        input,
+        bundle,
+        "pi (0 t : type) (1 x : a) (0 u : type). a -o a",
+        &send("t x u y"),
+        "t x u y => pack t x u y",
+        &[
+            Handler(Beta, &send("u x t y")),
+            Handler(Beta, &send("t y u x")),
+        ],
+    )?;
+
+    // The last application belongs to the caller. Returning its final
+    // answer would conceal an extra beta beyond the two method fields.
+    let packet = "a : type.
+        %data packet : type where
+          front : a -o a -o packet. back : a -o a -o packet.
+        %end.";
+    let pending = |ctor: &str| {
+        format!(
+            "x y w => packet_case {{a -o a}} ({ctor} x y)
+            <u v z => join u v z, u v z => join v u z> w"
+        )
+    };
+    probe(
+        input,
+        &format!("{packet} join : a -o a -o a -o a."),
+        "a -o a -o a -o a",
+        &pending("front"),
+        "x y w => join x y w",
+        &[Handler(Stage::Pending, &pending("back"))],
+    )?;
+
+    // A neutral result blocks the enclosing case. Even though no
+    // constructor is exposed, its subject retains the contracted method.
+    let nested = |ctor: &str| {
+        format!(
+            "x y => token_case {{a}}
+            (packet_case {{token}} ({ctor} x y) <u v => wrap u v, u v => wrap v u>) h"
+        )
+    };
+    probe(
+        input,
+        &format!(
+            "{packet} %data token : type where here : token. there : token. %end.
+            wrap : a -o a -o token. h : a & a."
+        ),
+        "a -o a -o a",
+        &nested("front"),
+        "x y => token_case {a} (wrap x y) h",
+        &[Handler(Beta, &nested("back"))],
+    )?;
+
+    // The identity arm consumes just one field. A second lambda
+    // appears only after substituting the function argument.
+    let partial =
+        |op: &str| format!("x => call_case {{a}} (invoke (u => {op} u) x) <f => f, stop>");
+    probe(
+        input,
+        "a : type. l : a -o a. r : a -o a. stop : a.
+         %data call : type where invoke : (a -o a) -o a -o call. empty : call. %end.",
+        "a -o a",
+        &partial("l"),
+        "x => l x",
+        &[Handler(Stage::Partial, &partial("r"))],
     )?;
 
     // Selecting the middle branch needs both projections. Keep all
