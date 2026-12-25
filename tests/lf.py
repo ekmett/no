@@ -481,6 +481,59 @@ run(law + observers + "%check refl view (live (tick two)) : "
 run(law.replace("next p (run rho c s h)", "next p (run rho c s (snoc h 0))"), "type mismatch")
 run(law.replace("| zero => stop", "| zero => segment (load_op i halt) zero"), "type mismatch")
 run(law.replace("=> segment (load_op i halt) i.", "=> stop."), "type mismatch")
+# A stalled and a delayed load agree at the first horizon. The two
+# disjoint pulses must accumulate before the addition and suffix can run.
+loading = """
+inputs : env = i => add 20 i.
+one = tick zero.
+two = tick one.
+tree = twoReads 1 3.
+suffix = load_op 5 halt.
+program = compile tree suffix.
+initial = ready (push 99 empty) start.
+onlyFirst : pulses = d h i => case h of
+  | start => supplied
+  | snoc t j => discardHistory t gate waiting
+end.
+laterLoads : signal = h i => case h of
+  | start => waiting
+  | snoc past j => discardHistory past gate supplied
+end.
+both : pulses = d => case d of
+  | zero => onlyFirst zero
+  | tick t => case t of
+    | zero => laterLoads
+    | tick u => unavailable
+  end
+end.
+%check waitSecond onlyFirst inputs 1 3 suffix (push 99 empty)
+  (d => refl gate supplied) (d => refl gate waiting) :
+  stalls onlyFirst inputs program initial.
+%check fst (internalOK tree suffix onlyFirst inputs initial)
+  (waitSecond onlyFirst inputs 1 3 suffix (push 99 empty)
+    (d => refl gate supplied) (d => refl gate waiting)) :
+  beforeReturn onlyFirst inputs tree suffix initial.
+prefix = pending (push 21 (push 99 empty)) (snoc start 1).
+%check compilerAt tree (seen onlyFirst two) inputs suffix (settled initial) :
+  eq view (survey onlyFirst inputs two program initial) prefix.
+%check refl view prefix : eq view (survey both inputs one program initial) prefix.
+finalState = ready (push 25 (push 44 (push 99 empty))) (snoc (snoc (snoc start 1) 3) 5).
+%check settledCompiler tree suffix (seen both two) inputs (push 99 empty) start finalState
+  (refl view (settled finalState)) :
+  eq state (run inputs suffix (push 44 (push 99 empty)) (snoc (snoc start 1) 3)) finalState.
+%check surveyStable both inputs two program initial finalState (refl view (settled finalState)) :
+  eq view (survey both inputs (tick two) program initial) (settled finalState).
+%check inspectFault program unavailable inputs (snoc start 7) :
+  eq view (survey onlyFirst inputs zero (add_op program) (ready empty (snoc start 7)))
+    (settled (underflow (snoc start 7))).
+"""
+run(law + loading)
+run(law + loading + """
+%check refl view prefix : eq view (survey onlyFirst inputs two program initial)
+    (pending (push 21 (push 99 empty)) (snoc start 3)).
+""", "type mismatch")
+run(law + loading + "%check refl view prefix : eq view (survey both inputs two program initial) prefix.",
+    "type mismatch")
 assert run(law + """
 inputs : env = i => add 20 i.
 tree = bin (var 1) (var 3).

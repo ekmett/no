@@ -40,10 +40,14 @@ addStep : state -o state = u => case u of
   end
   | underflow h => underflow h
 end.
-machine : env -> code -o state -o state = rho c =>
-  code_ind (t => state -o state) c
-    <u => u, <n k next u => next (pushStep n u),
-      <i k next u => next (loadStep rho i u), k next u => next (addStep u)>>>.
+# Total and suspended execution share this traversal and instruction order.
+interpret : pi (0 a : type). (nat -> a -o a) -> (nat -> a -o a) ->
+    (a -o a) -> code -o a -o a =
+  a put get combine c => code_ind (t => a -o a) c
+    <u => u, <n k next u => next (put n u),
+      <i k next u => next (get i u), k next u => next (combine u)>>>.
+machine : env -> code -o state -o state =
+  rho => interpret state pushStep (loadStep rho) addStep.
 run : env -> code -o stack -o history -o state = rho c s h => machine rho c (ready s h).
 stuck : pi (1 c : code) (0 rho : env) (0 h : history).
     eq state (machine rho c (underflow h)) (underflow h) =
@@ -424,3 +428,279 @@ separate : pi (w d : depth) (0 rho : env) (0 i : nat) (0 s : stack) (0 h : histo
          (snapshot (loaded d rho i s h)) (fst (readForOK d rho i s h) extra)),
      eqv => contradict ((snd (readForOK d rho i s h)) inProgress
        (eqv inProgress (repeatDiverges rho i s h (tick d)))) decide>.
+
+# An address need not answer immediately. Availability can depend on the
+# successful reads so far. The value, once supplied, is still rho i.
+%data gate : type where
+  waiting : gate.
+  supplied : gate.
+%end.
+signal : type = history -> nat -> gate.
+unavailable : signal = h i => waiting.
+available : signal = h i => supplied.
+
+# Induction can rebuild a reusable history and stack from their unrestricted
+# entries, including when the result type depends on the original input.
+reuseHistory : pi (1 h : history) (0 p : history -> type).
+    (pi (w t : history). p t) -o p h =
+  h => history_ind (u => pi (0 p : history -> type). (pi (w t : history). p t) -o p u) h
+    <p k => k start, u i ih p k => ih (t => p (snoc t i)) (t => k (snoc t i))>.
+reuseStack : pi (1 s : stack) (0 p : stack -> type).
+    (pi (w t : stack). p t) -o p s =
+  s => stack_ind (u => pi (0 p : stack -> type). (pi (w t : stack). p t) -o p u) s
+    <p k => k empty, n u ih p k => ih (t => p (push n t)) (t => k (push n t))>.
+onState : pi (0 p : state -> type) (1 u : state).
+    ((pi (w s : stack) (w h : history). p (ready s h)) &
+     (pi (w h : history). p (underflow h))) -o p u =
+  p u k => case u return (v => p v) of
+    | ready s h => reuseStack s (t => p (ready t h)) (t =>
+        reuseHistory h (a => p (ready t a)) (fst k t))
+    | underflow h => reuseHistory h (a => p (underflow a)) (snd k)
+  end.
+
+# Consult the history without consuming the machine's copy.
+withHistory : pi (0 a : type). history -o (history -> a) -o a =
+  a h => reuseHistory h (t => a).
+historyOK : pi (0 a : type) (1 h : history) (0 k : history -> a).
+    eq a (withHistory a h k) (k h) =
+  a h => history_ind (t => pi (0 k : history -> a). eq a (withHistory a t k) (k t)) h
+    <k => refl a (k start), t i ih k => ih (u => k (snoc u i))>.
+
+# Inside a segment only settled states can take the next instruction.
+# A blocked load reports the exact operand stack and the old history.
+advance : (state -o state) -> view -o view = f v => case v of
+  | pending s h => pending s h
+  | settled u => settled (f u)
+end.
+reply : gate -> env -> nat -> stack -o history -o view = g rho i s h => case g of
+  | waiting => pending s h
+  | supplied => settled (loadStep rho i (ready s h))
+end.
+request : signal -> env -> nat -> view -o view = m rho i v => case v of
+  | pending s h => pending s h
+  | settled u => case u of
+    | underflow h => settled (underflow h)
+    | ready s h => withHistory view h (t => reply (m t i) rho i s t)
+  end
+end.
+inspect : signal -> env -> code -o view -o view =
+  m rho => interpret view (n => advance (pushStep n)) (request m rho) (advance addStep).
+
+# A pending read freezes every suffix. A fault settles immediately.
+blocked : pi (1 c : code) (0 m : signal) (0 rho : env) (0 s : stack) (0 h : history).
+    eq view (inspect m rho c (pending s h)) (pending s h) =
+  c m rho s h => code_ind (t => eq view (inspect m rho t (pending s h)) (pending s h)) c
+    <refl view (pending s h), <n k ih => ih, <i k ih => ih, k ih => ih>>>.
+inspectFault : pi (1 c : code) (0 m : signal) (0 rho : env) (0 h : history).
+    eq view (inspect m rho c (settled (underflow h))) (settled (underflow h)) =
+  c m rho h => code_ind (t => eq view (inspect m rho t (settled (underflow h))) (settled (underflow h))) c
+    <refl view (settled (underflow h)), <n k ih => ih, <i k ih => ih, k ih => ih>>>.
+
+# First evaluate the left operand. Its pushed value stays visible if
+# the right operand waits. The consumer of the result can be any code.
+evaluateAt : signal -> env -> expr -o view -o view =
+  m rho e => expr_ind (t => view -o view) e
+    <n => advance (pushStep n), <request m rho, x y l r v => advance addStep (r (l v))>>.
+acceptsAt : signal -> env -> expr -> type = m rho e =>
+  pi (0 k : code) (0 v : view).
+    eq view (inspect m rho (compile e k) v) (inspect m rho k (evaluateAt m rho e v)).
+compilerAt : pi (1 e : expr) (0 m : signal) (0 rho : env). acceptsAt m rho e =
+  e m rho => expr_ind (t => acceptsAt m rho t) e
+    <n k v => refl view (inspect m rho k (advance (pushStep n) v)),
+    <i k v => refl view (inspect m rho k (request m rho i v)),
+     x y l r k v => trans view (inspect m rho (compile (bin x y) k) v)
+       (inspect m rho (compile y (add_op k)) (evaluateAt m rho x v))
+       (inspect m rho k (evaluateAt m rho (bin x y) v))
+       (l (compile y (add_op k)) v) (r (add_op k) (evaluateAt m rho x v))>>.
+
+# Increasing information can resolve a pending observation but cannot
+# change an answer that was already supplied.
+%data follows : gate -> gate -> type where
+  followsWaiting : pi (w g : gate). follows waiting g.
+  followsSupplied : follows supplied supplied.
+%end.
+increases : signal -> signal -> type = m n =>
+  pi (w h : history) (w i : nat). follows (m h i) (n h i).
+%data progress : view -> view -> type where
+  openRead : pi (w s : stack) (w h : history) (w v : view). progress (pending s h) v.
+  unchanged : pi (w u : state). progress (settled u) (settled u).
+%end.
+permanent : pi (0 x y : view). progress x y -o stable x y =
+  x y h => case h return (v w p => stable v w) of
+    | openRead s t v => r q => contradict (q inProgress decide) decide
+    | unchanged u => r q => q
+  end.
+advanceOK : pi (w f : state -o state) (0 x y : view).
+    progress x y -o progress (advance f x) (advance f y) =
+  f x y h => case h return (v w p => progress (advance f v) (advance f w)) of
+    | openRead s t v => openRead s t (advance f v)
+    | unchanged u => unchanged (f u)
+  end.
+replyOK : pi (w rho : env) (w i : nat) (w s : stack) (w h : history) (0 g j : gate).
+    follows g j -o progress (reply g rho i s h) (reply j rho i s h) =
+  rho i s h g j p => case p return (a b q => progress (reply a rho i s h) (reply b rho i s h)) of
+    | followsWaiting t => openRead s h (reply t rho i s h)
+    | followsSupplied => unchanged (loadStep rho i (ready s h))
+  end.
+respond : pi (0 m : signal) (0 rho : env) (0 i : nat) (0 s : stack) (1 h : history).
+    eq view (request m rho i (settled (ready s h))) (reply (m h i) rho i s h) =
+  m rho i s h => historyOK view h (t => reply (m t i) rho i s t).
+requestOK : pi (w m n : signal) (w rho : env) (w i : nat).
+    increases m n -> pi (0 x y : view). progress x y -o
+    progress (request m rho i x) (request n rho i y) =
+  m n rho i more x y p => case p return (v w q =>
+      progress (request m rho i v) (request n rho i w)) of
+    | openRead s h v => openRead s h (request n rho i v)
+    | unchanged u => onState (v =>
+        progress (request m rho i (settled v)) (request n rho i (settled v))) u
+      <s h =>
+          sym view (request m rho i (settled (ready s h))) (reply (m h i) rho i s h)
+              (respond m rho i s h) (v => progress v (request n rho i (settled (ready s h))))
+            (sym view (request n rho i (settled (ready s h))) (reply (n h i) rho i s h)
+               (respond n rho i s h) (progress (reply (m h i) rho i s h))
+               (replyOK rho i s h (m h i) (n h i) (more h i))),
+       h => unchanged (underflow h)>
+  end.
+respects : signal -> signal -> env -> code -> type = m n rho c =>
+   pi (0 x y : view). progress x y -o progress (inspect m rho c x) (inspect n rho c y).
+inspectOK : pi (1 c : code) (w m n : signal) (w rho : env).
+    increases m n -> respects m n rho c =
+  c m n rho more => code_ind (k => respects m n rho k) c
+    <x y q => q, <a k ih x y q =>
+      ih (advance (pushStep a) x) (advance (pushStep a) y) (advanceOK (pushStep a) x y q),
+    <i k ih x y q => ih (request m rho i x) (request n rho i y) (requestOK m n rho i more x y q),
+     k ih x y q => ih (advance addStep x) (advance addStep y) (advanceOK addStep x y q)>>>.
+
+# Returning every read gives the original execution, including underflow.
+allLoads : pi (0 rho : env) (0 i : nat) (1 u : state).
+    eq view (request available rho i (settled u)) (settled (loadStep rho i u)) =
+  rho i u => onState (v =>
+    eq view (request available rho i (settled v)) (settled (loadStep rho i v))) u
+    <s h => respond available rho i s h, h => refl view (settled (underflow h))>.
+completeRun : pi (1 c : code) (w rho : env) (w u : state).
+    eq view (inspect available rho c (settled u)) (settled (machine rho c u)) =
+  c rho => code_ind (k => pi (w u : state).
+      eq view (inspect available rho k (settled u)) (settled (machine rho k u))) c
+    <u => refl view (settled u), <n k ih u => ih (pushStep n u),
+      <i k ih u => trans view (inspect available rho (load_op i k) (settled u))
+          (inspect available rho k (settled (loadStep rho i u)))
+          (settled (machine rho k (loadStep rho i u)))
+          (cong view view (inspect available rho k)
+            (request available rho i (settled u)) (settled (loadStep rho i u)) (allLoads rho i u))
+          (ih (loadStep rho i u)),
+       k ih u => ih (addStep u)>>>.
+allAvailable : pi (w m : signal). increases m available =
+  m h i => case (m h i) return (g => follows g supplied) of
+    | waiting => followsWaiting supplied
+    | supplied => followsSupplied
+  end.
+settles : pi (w c : code) (w m : signal) (w rho : env) (w u : state) (0 r : state).
+    eq view (inspect m rho c (settled u)) (settled r) -o eq state (machine rho c u) r =
+  c m rho u r obs => cong view state forget (settled (machine rho c u)) (settled r)
+    (trans view (settled (machine rho c u)) (inspect available rho c (settled u)) (settled r)
+      (sym view (inspect available rho c (settled u)) (settled (machine rho c u))
+        (completeRun c rho u))
+      (permanent (inspect m rho c (settled u)) (inspect available rho c (settled u))
+        (inspectOK c m available rho (allAvailable m) (settled u) (settled u) (unchanged u)) r obs)).
+settledCompiler : pi (w e : expr) (w k : code) (w m : signal) (w rho : env)
+    (w s : stack) (w h : history) (0 r : state).
+    eq view (inspect m rho (compile e k) (settled (ready s h))) (settled r) -o
+    eq state (run rho k (push (denote e rho) s) (reads e h)) r =
+  e k m rho s h r obs =>
+    trans state (run rho k (push (denote e rho) s) (reads e h)) (run rho (compile e k) s h) r
+      (sym state (run rho (compile e k) s h) (run rho k (push (denote e rho) s) (reads e h))
+        (compilerOK e rho k s h))
+      (settles (compile e k) m rho (ready s h) r obs).
+
+# A tick adds a pulse of availability. Silence never retracts an answer.
+merge : gate -> gate -o gate = previous pulse => case pulse of
+  | waiting => previous
+  | supplied => supplied
+end.
+newer : pi (w old : gate) (1 pulse : gate). follows old (merge old pulse) =
+  old pulse => case pulse return (g => follows old (merge old g)) of
+    | waiting => case old return (g => follows g g) of
+      | waiting => followsWaiting waiting
+      | supplied => followsSupplied
+    end
+    | supplied => case old return (g => follows g supplied) of
+      | waiting => followsWaiting supplied
+      | supplied => followsSupplied
+    end
+  end.
+pulses : type = depth -> signal.
+clock : pulses -> depth -o (depth & signal) = send d =>
+  depth_ind (t => depth & signal) d
+    <<zero, unavailable>, t prev =>
+      <tick (fst prev), h i => merge (snd prev h i) (send (fst prev) h i)>>.
+seen : pulses -> depth -o signal = send d => snd (clock send d).
+survey : pulses -> env -> depth -> code -o state -o view =
+  send rho d c u => inspect (seen send d) rho c (settled u).
+surveyStable : pi (w send : pulses) (w rho : env) (w d : depth) (1 c : code) (w u : state).
+    stable (survey send rho d c u) (survey send rho (tick d) c u) =
+  send rho d c u => permanent (survey send rho d c u) (survey send rho (tick d) c u)
+    (inspectOK c (seen send d) (seen send (tick d)) rho
+       (h i => newer (seen send d h i) (send (fst (clock send d)) h i))
+       (settled u) (settled u) (unchanged u)).
+
+silent : pulses -> history -> nat -> type = send h i =>
+  pi (0 d : depth). eq gate (send d h i) waiting.
+silence : pi (w send : pulses) (0 h : history) (0 i : nat). silent send h i ->
+    pi (1 d : depth). eq gate (seen send d h i) waiting =
+  send h i none d => depth_ind (t => eq gate (seen send t h i) waiting) d
+    <refl gate waiting, t ih =>
+      sym gate (send (fst (clock send t)) h i) waiting (none (fst (clock send t)))
+        (g => eq gate (merge (seen send t h i) g) waiting) ih>.
+
+# A missing response inside the code freezes the suffix. No later read
+# or arithmetic instruction can run while that load is still pending.
+suspended : pi (w k : code) (0 m : signal) (0 rho : env) (0 i : nat)
+    (0 s : stack) (1 h : history). eq gate (m h i) waiting -o
+    eq view (inspect m rho (load_op i k) (settled (ready s h))) (pending s h) =
+  k m rho i s h no =>
+    trans view (inspect m rho (load_op i k) (settled (ready s h)))
+      (inspect m rho k (pending s h)) (pending s h)
+      (cong view view (inspect m rho k) (request m rho i (settled (ready s h))) (pending s h)
+        (trans view (request m rho i (settled (ready s h))) (reply (m h i) rho i s h) (pending s h)
+          (respond m rho i s h)
+          (no (g => eq view (reply (m h i) rho i s h) (reply g rho i s h))
+            (refl view (reply (m h i) rho i s h)))))
+      (blocked k m rho s h).
+stalls : pulses -> env -> code -> state -> type = send rho c u =>
+  pi (1 d : depth). inProgress (survey send rho d c u).
+missing : pi (w send : pulses) (0 rho : env) (0 i : nat)
+    (w k : code) (0 s : stack) (w h : history). silent send h i ->
+    stalls send rho (load_op i k) (ready s h) =
+  send rho i k s h none d =>
+    sym view (survey send rho d (load_op i k) (ready s h)) (pending s h)
+      (suspended k (seen send d) rho i s h (silence send h i none d)) inProgress decide.
+
+# A divergent computation inside an expression has the same pending
+# observations for compiled and direct execution.
+beforeReturn : pulses -> env -> expr -> code -> state -> type = send rho e k u =>
+  pi (1 d : depth). inProgress (inspect (seen send d) rho k
+    (evaluateAt (seen send d) rho e (settled u))).
+internalOK : pi (w e : expr) (0 k : code) (0 send : pulses) (0 rho : env) (0 u : state).
+  (stalls send rho (compile e k) u -o beforeReturn send rho e k u) &
+  (beforeReturn send rho e k u -o stalls send rho (compile e k) u) =
+  e k send rho u =>
+    <p d => compilerAt e (seen send d) rho k (settled u) inProgress (p d),
+     p d => sym view (survey send rho d (compile e k) u)
+       (inspect (seen send d) rho k (evaluateAt (seen send d) rho e (settled u)))
+       (compilerAt e (seen send d) rho k (settled u)) inProgress (p d)>.
+
+# The first load can complete even though this expression never returns.
+# Neither the addition nor a caller's suffix can skip its second load.
+waitSecond : pi (w send : pulses) (0 rho : env) (w i j : nat) (w k : code) (0 s : stack).
+    (pi (0 d : depth). eq gate (send d start i) supplied) ->
+    silent send (snoc start i) j ->
+    stalls send rho (compile (twoReads i j) k) (ready s start) =
+  send rho i j k s first none d => case d return (t =>
+      inProgress (survey send rho t (compile (twoReads i j) k) (ready s start))) of
+    | zero => missing (t => unavailable) rho i (load_op j (add_op k)) s start
+        (t => refl gate waiting) zero
+    | tick t => sym gate (send (fst (clock send t)) start i) supplied (first (fst (clock send t)))
+        (g => inProgress (inspect (seen send (tick t)) rho (load_op j (add_op k))
+          (reply (merge (seen send t start i) g) rho i s start)))
+        (missing send rho j (add_op k) (push (rho i) s) (snoc start i) none (tick t))
+  end.

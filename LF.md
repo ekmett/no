@@ -1514,12 +1514,51 @@ For any finite number of reads, `separate` proves agreement through that
 many requests and refutes agreement at the next one. Exhausting the
 checker's step budget supplies no observation.
 
+### Waiting inside a compiled expression
+
+A finite segment can also wait forever at a load. In
+[the same machine](examples/compiler.no), each tick of `survey` reveals
+another set of available requests. A request consists of the successful read
+history and the next address. `seen` accumulates these sets, so a response
+stays available even if later ticks are silent. The environment fixes the
+returned value. A waiting load leaves its address out of the history and
+freezes the current operand stack. A fault settles immediately, even if
+the next instruction would wait.
+
+For example, compile `var 1 + var 3` above a caller's 99 and follow it with
+a load of 5. Let address `i` contain `20 + i`. The [test](tests/lf.py)
+starts by answering requests with empty histories. One provider keeps
+that policy. The other answers requests with nonempty histories on the
+second tick and stays silent thereafter. Stacks are shown top first.
+
+| Ticks | First read only | Delayed response |
+| --- | --- | --- |
+| 0 | pending `[99]`, reads `[]` | pending `[99]`, reads `[]` |
+| 1 | pending `[21, 99]`, reads `[1]` | pending `[21, 99]`, reads `[1]` |
+| 2 | pending `[21, 99]`, reads `[1]` | settled `[25, 44, 99]`, reads `[1, 3, 5]` |
+
+`compilerAt` equates direct expression evaluation followed by any suffix
+with running the compiled code at the same availability. `internalOK`
+transports a proof of waiting at every finite depth in both directions.
+`waitSecond` proves this for the first provider and any suffix.
+[Text and graph replay](tests/explicit.py) reject its proof when the second
+request can eventually succeed.
+
+`inspectOK` preserves settled results under any increase in availability.
+This gives `surveyStable` for consecutive ticks. Supplying every request
+recovers the original machine by `completeRun`. Hence `settledCompiler`
+recovers the original calling convention as soon as any observation settles.
+The partial observations can expose intermediate stack values. These
+theorems concern the actual expression and its emitted code. The earlier
+quotient compares final states.
+
 ## Remaining work
 
 - Relate LF tensor and par offers to coherent Chu maps beyond the
   constructor laws, including dependent and graded packages.
-- Model divergence inside an expression or a segment. The current
-  semantics requires total environments and productive generators.
+- Combine internal waits with the stream of caller requests. Each
+  generator step still has to return a command. Relate the stronger
+  observations of intermediate stacks to a suitable quotient.
 - Relate a native backend to the checked stack evaluator. There is no
   native JIT yet.
 - Arithmetize certificate checking for a general STARK backend. The current

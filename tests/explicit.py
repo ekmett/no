@@ -312,6 +312,28 @@ with tempfile.TemporaryDirectory() as tmp:
     verify(source, infinite, reject=True)
     verify(source, graph, reject=True)
 
+    # The second read in one expression is never supplied. The altered
+    # provider agrees initially, then responds at the next tick.
+    load = compiler.read_text() + """
+        inputs : env = i => add 20 i.
+        first : pulses = d h i => case h of
+          | start => supplied
+          | snoc t j => discardHistory t gate waiting
+        end.
+        program = compile (twoReads 1 3) (load_op 5 halt).
+        initial = ready empty start.
+        %query stalls first inputs program initial.
+    """
+    source.write_text(load)
+    claim = """%check waitSecond first inputs 1 3 (load_op 5 halt) empty
+        (d => refl gate supplied) (d => refl gate waiting) :
+        stalls first inputs program initial."""
+    graph = compile_proof(source, claim)
+    source.write_text(replace(load, "discardHistory t gate waiting",
+        "discardHistory t gate (case d of | zero => waiting | tick n => supplied end)"))
+    verify(source, claim, reject=True)
+    verify(source, graph, reject=True)
+
     # Binder names and unrelated declarations have no semantic identity.
     identity = "%synth use : pi (1 x : nat). nat."
     source.write_text(identity)
