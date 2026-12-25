@@ -14,6 +14,7 @@ pub(super) struct Caps<'a> {
     values: BTreeMap<Id, Domain>,
     trial: Option<Vec<(Equation, Id)>>,
     certified: Option<&'a Sources>,
+    needs_interior: bool,
 }
 
 impl<'a> Caps<'a> {
@@ -30,6 +31,7 @@ impl<'a> Caps<'a> {
             values: BTreeMap::new(),
             trial: None,
             certified: None,
+            needs_interior: false,
         };
         caps.store(p, axis.root, seed)?;
         Some(caps)
@@ -66,7 +68,14 @@ impl<'a> Caps<'a> {
         Some(image(p, eq.op, &a, &b))
     }
 
-    fn assign(&mut self, s: &State, p: &mut Pool, eq: &Equation, target: Id) -> Option<()> {
+    fn assign(
+        &mut self,
+        s: &State,
+        p: &mut Pool,
+        eq: &Equation,
+        target: Id,
+        lower: Option<Word>,
+    ) -> Option<()> {
         let [x, y, z] = eq.ports;
         let d = if target == z {
             self.forward(s, p, eq)?
@@ -83,6 +92,15 @@ impl<'a> Caps<'a> {
                 peer.exclude(&[zero()]);
                 let mut input = Domain::default();
                 input.factor(p, &result, &peer).ok()?;
+                if let Some(d) = lower {
+                    self.needs_interior = true;
+                    let (lo, hi) = result.endpoints()?;
+                    let a = negate(p, lo);
+                    let (radius, _) = p.divide(if p.less(hi, a) { a } else { hi }, d)?;
+                    let low = negate(p, radius);
+                    input.lower(p, low);
+                    input.upper(p, radius);
+                }
                 // Rounding inward at a nonintegral quotient can cross
                 // the endpoints. Only a magnitude bound is needed here.
                 // Exact inversion in search still rejects that address.
@@ -192,7 +210,7 @@ impl<'a> Caps<'a> {
         // The same argument applies outside an already checked
         // polynomial component. If every exterior equation owns an
         // exterior destination, none can write into that component.
-        if active == self.values.len() - 1
+        if !self.needs_interior && active == self.values.len() - 1
             || self.certified.is_some()
                 && !outside(self.seed)
                 && exterior == self.values.keys().filter(|&&id| outside(id)).count()
@@ -258,6 +276,24 @@ impl<'a> Schedule<'a> {
         Some(Self::Separate { owner, parts })
     }
 
+    pub(super) fn divisor(&self, id: Id) -> Option<(usize, Form)> {
+        let (i, part) = match self {
+            Self::One(caps) => (0, caps),
+            Self::Separate { owner, parts } => {
+                let i = owner[id]?;
+                (i, &parts[i])
+            }
+        };
+        if id == part.seed {
+            return None;
+        }
+        let src = part.certified?;
+        let (Owner::Axis(k), form) = src.cells[id]?.local()? else {
+            return None;
+        };
+        (src.pivots[k] == part.seed).then_some((i, form))
+    }
+
     pub(super) fn local(&self) -> bool {
         matches!(self, Self::One(caps) if caps.required.is_some())
     }
@@ -268,6 +304,7 @@ impl<'a> Schedule<'a> {
         p: &mut Pool,
         e: &Equation,
         target: Id,
+        lower: Option<Word>,
     ) -> Option<()> {
         let part = match self {
             Self::One(caps) => caps,
@@ -279,7 +316,7 @@ impl<'a> Schedule<'a> {
                 &mut parts[i]
             }
         };
-        part.assign(s, p, e, target)
+        part.assign(s, p, e, target, lower)
     }
 
     pub(super) fn complete(

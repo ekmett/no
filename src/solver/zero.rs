@@ -3,9 +3,9 @@
 use super::*;
 use std::collections::HashMap;
 
-pub(super) struct Probes {
+pub(super) struct Probes<'a> {
     pub(super) limit: usize,
-    pub(super) sources: Sources,
+    pub(super) sources: &'a Sources,
     checked: BTreeMap<Id, bool>,
     pub(super) rules: Vec<Relation>,
     pub(super) readers: HashMap<Id, Vec<usize>>,
@@ -76,12 +76,12 @@ impl Plane {
     }
 }
 
-impl Probes {
+impl<'a> Probes<'a> {
     pub(super) fn new(
         s: &State,
         equations: &[Equation],
         limit: usize,
-        sources: Sources,
+        sources: &'a Sources,
         left: &mut usize,
     ) -> Option<Self> {
         *left = left.saturating_sub(s.heap.len() + s.delayed.len());

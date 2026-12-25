@@ -703,6 +703,20 @@ later : pi (0 x y : int).
     open_join=("p : "+"int -> "*8+f"type = x a y b z c k w => {body} & "
                "not (ne b (int_mul y w)). %query all p (sub 1 X) (sub 1 A) _ _ _ _ 2 _.")
     assert "unresolved" in run(open_join,*draw,error=True)
+    # The divisor changes sign across the holes. Its nearest magnitude
+    # is h² at x=0, and the transformed input X still carries the weight.
+    h=2**270+3
+    scaled=f"(int_mul {h} x)"
+    divisor=f"(sub (int_mul {scaled} {scaled}) (int_mul {h} {h}))"
+    invert=(f"p : int -> int -> int -> type = z y x => {band} & {square} & "
+            f"ne x (-1) & ne x 1 & not (ne (int_mul z {divisor}) (int_mul {divisor} y)). "
+            f"%query all p _ _ (int_add X {h}).")
+    wanted={f"p {x*x} {x*x} {arg(x)}":(1,Fraction(4 if x==-4 else 1,8))
+            for x in (-4,-3,-2,0,2)}
+    assert sorted(run(invert))==sorted(wanted)
+    assert classes(invert,"--weight",f"{-h-4}=4")[1:]==(wanted,(0,0))
+    for cut in ("ne x (-1) & ","ne x 1 & "):
+        assert "unresolved" in run(invert.replace(cut,""),*draw,error=True)
     # The earlier output z depends on a cycle. Substitution leaves
     # y²+y=2. The weight belongs to y, even when y+8 has a lower
     # address than the free cell to which matching has linked y.

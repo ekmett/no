@@ -158,6 +158,30 @@ impl Form {
         y
     }
 
+    // On each sign-stable monotone piece, one endpoint is nearest
+    // zero. Work on the original legal ranks so holes and reflection
+    // affect divisor bounds exactly as they affect answer profiles.
+    fn magnitude(self, p: &mut Pool, runs: &RankedRuns, left: &mut usize) -> Option<Word> {
+        let mut ranks = BTreeSet::new();
+        line::profile_probes(runs, Mapping::Polynomial(self), false, p, &mut ranks, left)?;
+        let ends: Vec<_> = ranks.iter().filter_map(|r| r.checked_sub(1)).collect();
+        ranks.extend(ends);
+        ranks.insert(runs.len().checked_sub(1)?);
+        let mut nearest = None;
+        for i in ranks {
+            *left = left.checked_sub(1)?;
+            let root = runs.select(p, i);
+            let mut n = self.eval(p, root);
+            if p.negative(n) {
+                n = negate(p, n);
+            }
+            if nearest.is_none_or(|v| p.less(n, v)) {
+                nearest = Some(n);
+            }
+        }
+        nearest
+    }
+
     // Split at the first legal rank at or past the vertex. The sign
     // of 2*a*r+b is exact even when two integer values tie or the
     // vertex lies strictly between consecutive surviving runs.
@@ -320,6 +344,7 @@ enum Restricted {
         sources: Sources,
         axes: Vec<Axis>,
         coupled: bool,
+        certified: bool,
     },
     Residual {
         axes: Vec<Axis>,
@@ -414,7 +439,7 @@ fn restrict(
             return Some(Restricted::Residual {
                 axes,
                 coupled: components.mixed,
-                certified: (!components.mixed && !skipped).then_some(sources),
+                certified: (!skipped).then_some(sources),
             });
         }
         if !assigns && !skipped && matches!(order, Order::Crossings(..)) {
@@ -441,6 +466,7 @@ fn restrict(
             axes,
             coupled,
             sources,
+            certified: !assigns && !skipped,
         });
     }
     Some(Restricted::Complete { sources, axes })
@@ -460,7 +486,7 @@ type Seeds<'a> = BTreeMap<Id, (affine::View, &'a Axis)>;
 enum Check<'a> {
     Agreement,
     Bounded(magnitude::Schedule<'a>),
-    Singular(usize, Sources),
+    Singular(usize, &'a Sources),
 }
 
 // Certify that two solutions agreeing on these seeds agree at every
@@ -501,6 +527,9 @@ fn determined(
     // the pivot's original coordinates before checking the runs.
     let mut pending = Incidence::new(equations, |e| e.ports, |id| id);
     let mut retry = probes.is_some();
+    let mut blocked: Vec<(&Equation, Id)> = Vec::new();
+    let mut late = false;
+    let mut checked = BTreeMap::new();
     loop {
         let bounded = caps.is_some();
         let mut nonzero = |p: &mut Pool, id, left: &mut usize| {
@@ -522,24 +551,65 @@ fn determined(
                 .as_mut()
                 .is_some_and(|test| test.excludes(s, p, id, left))
         };
-        while let Some(e) = pending.pop() {
+        while let Some(e) = pending.pop().or_else(|| {
+            // Ordinary wakes retain priority. A later direct write can
+            // retire an inverse without any polynomial test.
+            while let Some((e, target)) = blocked.pop() {
+                if !known[target] {
+                    late = true;
+                    return Some(e);
+                }
+            }
+            None
+        }) {
             *left = left.saturating_sub(1);
             if *left == 0 {
                 return false;
             }
             let [x, y, z] = e.ports;
+            let mut lower = None;
             let target = match e
                 .ports
                 .map(|id| known[id] || matches!(s.heap[id], Term::Num(_)))
             {
                 [true, true, false] => z,
-                [true, false, true] if e.op != Op::Mul || nonzero(p, x, left) => y,
-                [false, true, true] if e.op != Op::Mul || nonzero(p, y, left) => x,
+                [true, false, true] | [false, true, true] => {
+                    let (factor, target) = if known[x] || matches!(s.heap[x], Term::Num(_)) {
+                        (x, y)
+                    } else {
+                        (y, x)
+                    };
+                    if e.op == Op::Mul && !nonzero(p, factor, left) {
+                        let Some((axis, form)) =
+                            caps.as_ref().and_then(|limits| limits.divisor(factor))
+                        else {
+                            continue;
+                        };
+                        if !late {
+                            blocked.push((e, target));
+                            continue;
+                        }
+                        let d = if let Some(&v) = checked.get(&factor) {
+                            v
+                        } else {
+                            let Some(v) = form.magnitude(p, &axes[axis].runs, left) else {
+                                return false;
+                            };
+                            checked.insert(factor, v);
+                            v
+                        };
+                        if d == zero() {
+                            continue;
+                        }
+                        lower = Some(d);
+                    }
+                    target
+                }
                 [false, false, true] if x == y && e.op == Op::Add => x,
                 _ => continue,
             };
             if let Some(limits) = &mut caps {
-                if limits.assign(s, p, e, target).is_none() {
+                if limits.assign(s, p, e, target, lower).is_none() {
                     return false;
                 }
             }
@@ -645,107 +715,124 @@ pub(in crate::solver) fn suspended(
         }
         _ => p.rewind(mark),
     }
-    let mut retained = None;
-    let (axes, focus, coupled, check, observed) = match partial {
+    let (axes, sources, coupled, residual, certified) = match partial {
         Some(Restricted::Partial {
             axes,
-            coupled,
             sources,
-        }) => (
-            axes,
-            None,
             coupled,
-            Check::Agreement,
-            (!coupled).then_some(sources),
-        ),
+            certified,
+        }) => (axes, Some(sources), coupled, false, certified),
         Some(Restricted::Residual {
             axes,
             coupled,
             certified,
         }) => {
-            let Some((i, axis)) = axes
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, a)| (a.runs.len(), a.root))
-            else {
-                return Step::Wait;
-            };
-            let Some(mut caps) = magnitude::Caps::new(p, axis, limit) else {
-                p.rewind(mark);
-                return Step::Wait;
-            };
-            if !coupled {
-                retained = certified;
-                caps.record(axis, retained.as_ref());
-            }
-            (
-                axes,
-                Some(i),
-                coupled,
-                Check::Bounded(magnitude::Schedule::One(caps)),
-                None,
-            )
+            let local = certified.is_some();
+            (axes, certified, coupled, true, local)
         }
         _ => return Step::Wait,
     };
-    // Keep the existing one-seed attempt first. It can sometimes
-    // determine even the other projected axes by exact inversion.
-    let initial = focus.map_or(&axes[..], |i| &axes[i..=i]);
-    let ready = determined(s, p, projection, equations, initial, check, left);
-    p.rewind(mark);
+    let Some(axis) = axes.iter().min_by_key(|a| (a.runs.len(), a.root)) else {
+        return Step::Wait;
+    };
+    let run = |p: &mut Pool, seeds: &[Axis], check: Check<'_>, left: &mut usize| {
+        let ready = determined(s, p, projection, equations, seeds, check, left);
+        p.rewind(mark);
+        ready
+    };
+    let single = |p: &mut Pool, audit: bool, left: &mut usize| {
+        let Some(mut cap) = magnitude::Caps::new(p, axis, limit) else {
+            p.rewind(mark);
+            return false;
+        };
+        if audit {
+            cap.record(axis, sources.as_ref());
+        }
+        run(
+            p,
+            std::slice::from_ref(axis),
+            Check::Bounded(magnitude::Schedule::One(cap)),
+            left,
+        )
+    };
+
+    // Preserve existing choices, including the interleaved order of
+    // the original physical pivots. A single seed can sometimes
+    // determine even the other axes by exact inversion.
+    let ready = if residual {
+        single(p, !coupled, left)
+    } else {
+        run(p, &axes, Check::Agreement, left)
+    };
     if *left == 0 {
         return Step::Exhausted;
     }
     if ready {
         return select(axes);
     }
-    if !coupled && initial.len() < axes.len() {
+    if coupled {
+        let prior = crossings(s, program, p, projection, equations, limit, left);
+        if !matches!(prior, Step::Wait) {
+            return prior;
+        }
+        p.rewind(mark);
+    } else if !residual {
+        let Some(src) = sources.as_ref() else {
+            return Step::Wait;
+        };
+        if run(p, &axes, Check::Singular(limit, src), left) {
+            return select(axes);
+        }
+        if *left == 0 {
+            return Step::Exhausted;
+        }
+    }
+
+    // The same output may have a mixed writer and a higher-degree
+    // writer. After earlier alternatives decline, both orientations
+    // use the original certified inputs and the same interval checks.
+    if !residual || coupled {
+        if !certified {
+            return Step::Wait;
+        }
         *left = left.saturating_sub(s.heap.len());
         if *left == 0 {
             return Step::Exhausted;
         }
-        let ready = magnitude::Schedule::grouped(s, p, &axes, limit, retained.as_ref())
-            .is_some_and(|caps| {
-                determined(
-                    s,
-                    p,
-                    projection,
-                    equations,
-                    &axes,
-                    Check::Bounded(caps),
-                    left,
-                )
-            });
-        p.rewind(mark);
-        return if *left == 0 {
-            Step::Exhausted
-        } else if ready {
-            select(axes)
-        } else {
-            Step::Wait
-        };
-    }
-    if !coupled {
-        let Some(sources) = observed else {
-            return Step::Wait;
-        };
-        if determined(
-            s,
-            p,
-            projection,
-            equations,
-            &axes,
-            Check::Singular(limit, sources),
-            left,
-        ) {
+        if single(p, true, left) {
             return select(axes);
         }
-        return if *left == 0 {
-            Step::Exhausted
-        } else {
-            Step::Wait
-        };
+        if *left == 0 {
+            return Step::Exhausted;
+        }
     }
+    if axes.len() == 1 {
+        return Step::Wait;
+    }
+    *left = left.saturating_sub(s.heap.len());
+    if *left == 0 {
+        return Step::Exhausted;
+    }
+    let ready = magnitude::Schedule::grouped(s, p, &axes, limit, sources.as_ref())
+        .is_some_and(|caps| run(p, &axes, Check::Bounded(caps), left));
+    if *left == 0 {
+        Step::Exhausted
+    } else if ready {
+        select(axes)
+    } else {
+        Step::Wait
+    }
+}
+
+fn crossings(
+    s: &State,
+    program: &Program,
+    p: &mut Pool,
+    projection: &affine::Projection,
+    equations: &[Equation],
+    limit: usize,
+    left: &mut usize,
+) -> Step {
     // A product such as x*y = z+2 may have masked a finite
     // restriction on z. Give those outputs their own coordinates
     // together, then demand the very same agreement proof.
@@ -815,7 +902,7 @@ pub(in crate::solver) fn suspended(
         projection,
         equations,
         &axes,
-        Check::Singular(limit, sources),
+        Check::Singular(limit, &sources),
         left,
     );
     if *left == 0 {

@@ -167,7 +167,7 @@ struct Pair<'a> {
 impl Pair<'_> {
     fn screen(
         self,
-        probes: &mut singular::Probes,
+        probes: &mut singular::Probes<'_>,
         s: &State,
         p: &mut Pool,
         cache: &mut Identifications,
@@ -260,7 +260,7 @@ impl Inputs<'_> {
     }
 }
 
-impl singular::Probes {
+impl singular::Probes<'_> {
     pub(super) fn shared(
         &mut self,
         p: &mut Pool,
@@ -322,7 +322,7 @@ impl singular::Probes {
                     }
                     supplied.insert(id, k);
                 } else if let Some(k) =
-                    Delta::producer(p, projection, seeds, &self.sources, id, self.limit)
+                    Delta::producer(p, projection, seeds, self.sources, id, self.limit)
                 {
                     derived.insert(id, k);
                 }

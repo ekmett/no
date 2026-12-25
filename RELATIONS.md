@@ -1954,8 +1954,8 @@ or a later cancellation cannot excuse a large intermediate.
 Each supplying equation leaves all its ports known, so it can
 supply at most one fresh slot. Requiring exactly as many equations
 touching unassigned slots as there are slots to fill excludes
-competing writes, including on branches that fail. A product can
-be inverted here only with a nonzero literal or a nonzero seed.
+competing writes, including on branches that fail. The first pass
+can invert a product using a nonzero literal or a nonzero seed.
 The check pays one final visit per equation in addition to the
 queue work. A failed size check leaves the branch unresolved.
 Success authorizes one ordinary choice and retains every guard
@@ -2014,7 +2014,7 @@ their cost and the safety of competing prefixes.
 Suppose two copies of the quartic example use independent inputs
 `x` and `a`, with outputs `z` and `c`. A comparison such as `c < z`
 can reject an assignment after both outputs are known. It never
-assigns either one. In contrast, an equation such as `c = x*z`
+assigns either one. An equation such as `c = x*z`
 can transmit a value between the two computations.
 
 If the narrowest finite input cannot determine all the slots,
@@ -2037,6 +2037,39 @@ refer to the original slots, and every comparison stays live.
 the assignment order and guards onto the physical owners.
 [TrialLedger.lean](formal/TrialLedger.lean) accounts for the
 shared replay limit and step budget.
+
+#### Inverting a computed divisor
+
+Let `x` range from −4 through 2, excluding −1 and 1. Consider
+`y = x²`, `d = H²(y−1)` for a positive integer `H`, and
+`d*z = d*y`. The interval enclosing `d` includes zero. On the
+legal ranks the smallest `|d|` is `H²`, attained at `x = 0`.
+Hence `z = y` at all five inputs. Restore either excluded rank
+and `d = 0` there, so the equation leaves `z` unconstrained.
+
+Ordinary writes run first. A product still waiting for one input
+can use a computed divisor from the same checked component. The
+solver splits the divisor's polynomial at its turn and at sign
+changes, using the [answer profile scan](src/solver/line.rs).
+On each resulting monotone piece the nearest value to zero
+occurs at an endpoint. The solver tests each start, its predecessor
+when present, and the last rank. It charges one visit per distinct
+endpoint in addition to the profile scan, then caches the minimum
+for that physical slot.
+
+Only a positive minimum `m` permits inversion. If the product lies
+in `[l,h]`, the missing input has magnitude at most
+`floor(max(|l|,|h|)/m)`. This sharper bound can keep the final
+forward multiplication within the limb limit for a large `H`.
+The assignment must also pass the exterior count or a complete
+point replay. This protects the divisor even when a competing
+writer runs first on a branch that later fails. Ground search
+still checks every equation and exact remainder.
+
+[QuadraticMinimum.lean](formal/QuadraticMinimum.lean) checks
+the endpoint minimum. [InteriorDivisor.lean](formal/InteriorDivisor.lean)
+and [ExteriorWrites.lean](formal/ExteriorWrites.lean) check the
+multiplier bound along competing assignment prefixes.
 
 ### Checking a possibly zero multiplier
 
