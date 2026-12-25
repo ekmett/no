@@ -2,8 +2,11 @@
 //! Split only explicit inputs. Their result types constrain the hidden
 //! indices jointly. An inconsistent branch needs a rigid clash; a timeout,
 //! failed refinement or stuck computation cannot discharge an obligation.
+#[path = "rule_tree.rs"]
+mod rule_tree;
 use super::*;
 use crate::lf::modes::Direction;
+pub use rule_tree::export as export_rule_tree;
 
 // Constructor arguments are represented by distinct first-order symbols.
 // Their types can be higher-order, but the indices compared here must be

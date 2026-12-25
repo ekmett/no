@@ -1,0 +1,24 @@
+# Erase wrappers and exchange the children of each fork.
+tree : type.
+red : tree.
+blue : tree.
+wrap : tree -> tree.
+fork : tree -> tree -> tree.
+
+shape : type.
+left : shape.
+right : shape.
+pair : shape -> shape -> shape.
+
+fold : tree -> shape -> type.
+%mode fold +X -Y.
+atRed : fold red left.
+atBlue : fold blue right.
+atWrap : pi (0 x : tree) (0 y : shape). fold x y -> fold (wrap x) y.
+atFork : {0 x y : tree} -> {0 l r : shape} ->
+  fold x l -> fold y r -> fold (fork x y) (pair r l).
+
+%worlds () (fold _ _).
+%terminates X (fold X _).
+%freeze tree shape fold.
+%query fold (fork red (wrap blue)) _.

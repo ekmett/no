@@ -371,11 +371,51 @@ derivation given the two input derivations. Consequently `Schedule.agrees`
 identifies the interpreter's output with the direct function at every
 sufficient depth, including in open contexts.
 
-The tree and its obligations are currently written in Lean. To justify
-a general `%total` command, elaborate a checked signature to such a tree
-and show that its inferred modes, splits, output inversions and recursive
-arguments correspond to the tree's actual clauses. Individually verified
-matrices do not by themselves establish that correspondence.
+## Rule trees from frozen signatures
+
+For structural recursion on a free constructor family, No can extract
+an entire rule tree from LF declarations. The [example](examples/tree-fold.no)
+maps colors to leaves, drops unary wrappers and swaps the children of
+every fork. Run both checks on the same file.
+
+```sh
+d=$(mktemp -d)
+target/release/no --rule-tree fold examples/tree-fold.no > "$d/fold"
+target/release/no-check --verify-rule-tree fold "$d/fold" examples/tree-fold.no
+formal/.lake/build/bin/no-lean --rule-tree "$d/fold"
+```
+
+The [Rust projection](src/core/rule_tree.rs) requires an empty world,
+`%mode R +X -Y.`, descent on `X` and frozen families `R : I -> O -> type`,
+`I : type` and `O : type`. The two sorts may coincide. Each constructor
+takes zero or more unrestricted arguments of its own sort. The plan
+records the complete constructor lists, clause names and telescope levels,
+including the visibility of erased parameters and the position of every
+unrestricted recursive call. In `atFork`, calls at levels 4 and 5 return
+values at levels 2 and 3. The result uses them in order 3, 2.
+
+`no-check` checks the source and its imports and compares the regenerated
+plan byte for byte. It can confirm a faithful projection even when a
+clause is missing. The [Lean checker](formal/RuleTree.lean) reads
+`NO-RULE-TREE-1` and derives both obligations from the same declarations.
+Every input constructor must have a clause with distinct parameters
+for all its fields. Each recursive call takes a direct child and binds
+a fresh result. This makes output matching exhaustive for every typed
+return value. The clause returns a call result or a constructor applied
+to call results.
+
+`No.RuleTree.checked` proves that for **every finite input tree** of
+the decoded signature, the interpreter succeeds at depth one greater
+than its node count and produces an output with a derivation from the
+projected clauses. Overlapping clauses are allowed. The interpreter
+chooses the first matching clause and makes no uniqueness claim.
+[Tests](tests/rule_tree.py) distinguish a valid plan for a different
+source from a faithful plan with uncovered cases or aliased outputs.
+
+This theorem relies on the Rust translation for the link to LF. It
+covers canonical trees of the free signatures. Proving LF adequacy,
+inverting indexed outputs such as `ofLam` in the extracted tree, and
+transporting open contexts remain necessary for a general `%total`.
 
 ## What a totality checker must verify
 

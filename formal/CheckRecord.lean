@@ -1,8 +1,9 @@
-import EventText
+import EventProof
 import LinkedText
 import ArithmeticText
 import BoardText
 import CoverageText
+import RuleTree
 import CoreText
 import CompareText
 import SignedText
@@ -25,6 +26,26 @@ private def run : List String → IO UInt32
   | _ => return 2
 
 def main (args : List String) : IO UInt32 := do
+  if let ["--event-plan", dag, source] := args then
+    if let some text := No.EventProof.planText (← IO.FS.readFile dag) (← IO.FS.readFile source) then
+      IO.print text
+      return 0
+    IO.eprintln "invalid LF graph, source or event plan"
+    return 1
+  if let ["--event-values", rows, dag, source] := args then
+    if let some text := No.EventProof.valuesText (← IO.FS.readFile rows)
+        (← IO.FS.readFile dag) (← IO.FS.readFile source) then
+      IO.print text
+      return 0
+    IO.eprintln "rejected LF event assignment"
+    return 1
+  if let ["--link-events", dag, source, tape, record] := args then
+    if No.EventProof.linkText (← IO.FS.readFile dag) (← IO.FS.readFile source)
+        (← IO.FS.readFile tape) (← IO.FS.readFile record) then
+      IO.println "accept event link"
+      return 0
+    IO.eprintln "rejected LF event link"
+    return 1
   if let ["--verify-events", rows, dag, source] := args then
     if No.EventText.validate (← IO.FS.readFile rows) (← IO.FS.readFile dag)
         (← IO.FS.readFile source) then
@@ -98,6 +119,12 @@ def main (args : List String) : IO UInt32 := do
       return 0
     IO.eprintln "rejected explicit core"
     return 1
+  if let ["--rule-tree", file] := args then
+    if No.RuleTree.accept (← IO.FS.readFile file) then
+      IO.println "accept rule tree"
+      return 0
+    IO.eprintln "rejected rule tree"
+    return 1
   if let ["--output-coverage", file] := args then
     if let some ms := No.Coverage.decodeOutputs (← IO.FS.readFile file) then
       if ms.all No.Coverage.validate then
@@ -138,7 +165,8 @@ def main (args : List String) : IO UInt32 := do
     | none => IO.eprintln "rejected relation"; return 1
     | some text => IO.println text; return 0
   if args.isEmpty || args.length % 2 != 0 then
+    IO.eprintln "events: no-lean --event-plan DAG SOURCE | no-lean --event-values ROWS DAG SOURCE | no-lean --link-events DAG SOURCE PLAN RECORD"
     IO.eprintln "signed: no-lean --signed-plan BITS SOURCE | no-lean --signed-values BITS SOURCE ANSWER | no-lean --link-signed BITS SOURCE RING RECORD"
-    IO.eprintln "usage: no-lean --verify-events ROWS DAG SOURCE | no-lean PLAN RECORD [PLAN RECORD ...] | no-lean --candidates DIGESTS | no-lean --ring-plan PLAN | no-lean --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD | no-lean --ring-values PLAN RECORD | no-lean --core GRAPH | no-lean --link-term GRAPH PLAN CODE | no-lean --link-relation GRAPH SOURCE PLAN RECORD | no-lean --relation SOURCE PLAN RECORD | no-lean --relation-values SOURCE PLAN ANSWER | no-lean (--sudoku|--board) CLUES GRID | no-lean (--coverage|--output-coverage) MATRIX"
+    IO.eprintln "usage: no-lean --verify-events ROWS DAG SOURCE | no-lean PLAN RECORD [PLAN RECORD ...] | no-lean --candidates DIGESTS | no-lean --ring-plan PLAN | no-lean --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD | no-lean --ring-values PLAN RECORD | no-lean --core GRAPH | no-lean --link-term GRAPH PLAN CODE | no-lean --link-relation GRAPH SOURCE PLAN RECORD | no-lean --relation SOURCE PLAN RECORD | no-lean --relation-values SOURCE PLAN ANSWER | no-lean (--sudoku|--board) CLUES GRID | no-lean (--coverage|--output-coverage) MATRIX | no-lean --rule-tree PLAN"
     return 2
   run args

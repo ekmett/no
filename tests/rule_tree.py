@@ -1,0 +1,177 @@
+"""Regenerate a rule-tree claim in Rust and validate its structure in Lean."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+if not __debug__ or len(sys.argv) not in (3, 4):
+    raise SystemExit("Usage: python3 tests/rule_tree.py NO NO_CHECK [NO_LEAN]")
+no, checker = (Path(arg).resolve() for arg in sys.argv[1:3])
+tools = (no, checker)
+lean = Path(sys.argv[3]).resolve() if len(sys.argv) == 4 else None
+example = Path(__file__).resolve().parents[1] / "examples/tree-fold.no"
+
+
+def run(tool, *args, reject=False):
+    p = subprocess.run([tool, *args], cwd=root, timeout=10, capture_output=True,
+                       env={"PATH": "/nonexistent", "HOME": str(root)}, text=True)
+    expected = (1 if tool == lean else 2) if reject else 0
+    assert p.returncode == expected, (args, p.returncode, p.stdout[:200], p.stderr)
+    if reject:
+        assert not p.stdout and p.stderr, args
+    return p.stdout
+
+
+def export(path, family="fold"):
+    data = run(no, "--rule-tree", family, path)
+    assert run(checker, "--rule-tree", family, path) == data
+    return data
+
+
+def verify(path, data, family="fold", reject=False):
+    plan.write_text(data)
+    for tool in tools:
+        response = run(tool, "--verify-rule-tree", family, plan, path, reject=reject)
+        if not reject:
+            assert response.strip() == "verified rule-tree projection"
+
+
+def accept(path, family="fold"):
+    data = export(path, family)
+    verify(path, data, family)
+    if lean:
+        assert run(lean, "--rule-tree", plan).strip() == "accept rule tree"
+    return data
+
+
+def change(text, before, after):
+    assert before in text, before
+    return text.replace(before, after, 1)
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    source, plan = root / "case.no", root / "rules"
+    base = example.read_text()
+    assert run(no, example).strip() == "fold (fork red (wrap blue)) (pair right left)"
+    witness = root / "witness"
+    witness.write_text(run(no, "--proof", example))
+    run(checker, "--verify-proof", witness, example)
+    claim = accept(example)
+    for tool in tools:
+        args = ("--verify-rule-tree", "fold", plan, example)
+        assert run(tool, "--steps", "1000000", "--rule-tree", "fold", example) == claim
+        run(tool, "--steps", "0", "--rule-tree", "fold", example, reject=True)
+        run(tool, "--steps", "0", *args, reject=True)
+        run(tool, "--help", *args, reject=True)
+        run(tool, *args, "--verify-proof", plan, reject=True)
+        run(tool, "--rule-tree", "fold", "--help", reject=True)
+
+    # A plan identifies free constructors and clause arguments, independent
+    # of the arena and the spelling of bound variables.
+    source.write_text("unused : type. noise : unused.\n" + base.replace(
+        "{0 l r : shape}", "{0 a b : shape}").replace(
+        "fold x l -> fold y r", "fold x a -> fold y b").replace("pair r l", "pair b a"))
+    assert accept(source) == claim
+
+    # A valid plan for another declaration is not evidence for this one.
+    for before, after in [
+        ("pair r l", "pair l r"),
+        ("fold x l -> fold y r", "fold y r -> fold x l"),
+        ("pi (0 x : tree) (0 y : shape).", "{0 x : tree} -> {0 y : shape} ->"),
+        ("atBlue :", "blueCase :"),
+        ("fold x l -> fold y r", "fold x l -> fold x r"),
+    ]:
+        source.write_text(change(base, before, after))
+        other = accept(source)
+        verify(source, claim, reject=True)
+        verify(example, other, reject=True)
+
+    # Coverage does not imply uniqueness. Both successful rules count.
+    overlapping = change(base, "%worlds", "alsoRed : fold red right.\n%worlds")
+    source.write_text(overlapping.split("%query")[0] + "%query all fold red _.")
+    assert sorted(run(no, source).splitlines()) == ["fold red left", "fold red right"]
+    accept(source)
+    verify(source, claim, reject=True)
+
+    # The same family may supply both arguments. Swapping the family name
+    # must still change the claim.
+    source.write_text("""bit : type. off : bit. on : bit.
+        flip : bit -> bit -> type. %mode flip +X -Y.
+        turnOff : flip on off. turnOn : flip off on.
+        %worlds () (flip _ _). %terminates X (flip X _).
+        copy : bit -> bit -> type. %mode copy +X -Y.
+        copyOn : copy on on. copyOff : copy off off.
+        %worlds () (copy _ _). %terminates X (copy X _).
+        %freeze bit flip copy.""")
+    flip = accept(source, "flip")
+    copy = accept(source, "copy")
+    verify(source, flip, "copy", reject=True)
+    verify(source, copy, "flip", reject=True)
+
+    # A dependency edit invalidates the old export of the same family.
+    library = root / "Tree.no"
+    source.write_text("%import Tree.")
+    library.write_text(base.split("%query")[0])
+    imported = accept(source, "Tree::fold")
+    library.write_text(change(library.read_text(), "fold blue right", "fold blue left"))
+    verify(source, imported, "Tree::fold", reject=True)
+    assert accept(source, "Tree::fold") != imported
+
+    # The frontend is responsible for the declaration and descent checks.
+    for before, after in [
+        ("%mode fold +X -Y.", ""),
+        ("%worlds () (fold _ _).", ""),
+        ("%terminates X (fold X _).", ""),
+        ("%freeze tree shape fold.", "%freeze tree fold."),
+        ("wrap : tree -> tree.", "wrap : tree -o tree."),
+        ("(0 y : shape)", "(w y : shape)"),
+        ("fold x y ->", "fold x y -o"),
+        ("fold x y ->", "fold (wrap x) y ->"),
+        ("pi (0 x : tree) (0 y : shape). fold x y -> fold (wrap x) y.",
+         "pi (0 x : tree). fold x left -> fold (wrap x) left."),
+    ]:
+        source.write_text(change(base, before, after))
+        for tool in tools:
+            run(tool, "--rule-tree", "fold", source, reject=True)
+
+    # A faithful projection alone does not prove coverage or fresh outputs.
+    for text in [
+        change(base, "atBlue : fold blue right.", ""),
+        change(base, "tree : type.", "tree : type. extra : tree."),
+        change(base, "{0 l r : shape}", "{0 l : shape}").replace(
+            "fold y r -> fold (fork x y) (pair r l)", "fold y l -> fold (fork x y) (pair l l)"),
+    ]:
+        source.write_text(text)
+        verify(source, claim, reject=True)
+        verify(source, export(source))
+        if lean:
+            run(lean, "--rule-tree", plan, reject=True)
+
+    # The independent checker sees the full projected signature. Force
+    # errors in coverage, freshness, telescope references and result arity
+    # without relying on malformed LF or parser failures.
+    for before, after in [
+        ("input red 0", "input red 1"),
+        ("input blue 0", "input red 0"),
+        ("output pair 2", "output pair 1"),
+        ("clause atFork", "clause atRed"),
+        ("head fold blue", "head fold red"),
+        ("head fold fork 0 1", "head fold fork 0 0"),
+        ("implicit 0 0 tree", "implicit 0 1 tree"),
+        ("named 1 0 shape", "named 1 0 tree"),
+        ("call 4 w fold 0 2", "call 4 w fold 0 5"),
+        ("call 4 w fold 0 2", "call 4 1 fold 0 2"),
+        ("call 5 w fold 1 3", "call 4 w fold 1 3"),
+        ("call 5 w fold 1 3", "call 5 w fold 1 2"),
+        ("call 5 w fold 1 3", "call 5 w other 1 3"),
+        ("return pair 3 2", "return pair 3 0"),
+        ("alias 1", "alias 2"),
+        ("end\n", ""),
+    ]:
+        bad = change(claim, before, after)
+        verify(example, bad, reject=True)
+        if lean:
+            run(lean, "--rule-tree", plan, reject=True)
+
+print("Rule trees: source identity, closed signatures, structural descent and returned variables")

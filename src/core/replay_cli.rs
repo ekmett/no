@@ -1,65 +1,114 @@
-//! One invocation, one source and one certificate. Both binaries consume
-//! the whole command before reading a file or reporting a result.
-use crate::lf_parse;
+//! Both binaries consume one complete request before reading a file or
+//! reporting a result. None of these operations may invoke discovery.
+use crate::{elab, lf, lf_parse};
 
+const RULE_TREE: &str = "--rule-tree";
+const VERIFY_RULE_TREE: &str = "--verify-rule-tree";
 const VERIFY: &str = "--verify-proof";
 const COMPILE: &str = "--compile-proof";
 const EVENTS: &str = "--events";
 const VERIFY_EVENTS: &str = "--verify-events";
-pub const USAGE: &str = "(--verify-proof | --compile-proof | --events | --verify-events ROWS) CERTIFICATE [--steps N] FILE";
+pub const USAGE: &str = "((--verify-proof | --compile-proof | --events | --verify-events ROWS) CERTIFICATE | --rule-tree FAMILY | --verify-rule-tree FAMILY PLAN) [--steps N] FILE";
 
 pub fn selects(arg: &str) -> bool {
-    matches!(arg, VERIFY | COMPILE | EVENTS | VERIFY_EVENTS)
+    matches!(
+        arg,
+        RULE_TREE | VERIFY_RULE_TREE | VERIFY | COMPILE | EVENTS | VERIFY_EVENTS
+    )
+}
+
+enum Action<'a> {
+    Verify(&'a str),
+    Compile(&'a str),
+    Events {
+        rows: Option<&'a str>,
+        proof: &'a str,
+    },
+    RuleTree {
+        family: &'a str,
+        plan: Option<&'a str>,
+    },
 }
 
 pub fn run(args: Vec<String>) -> Result<(), String> {
     let mut source = None;
-    let mut proof = None;
-    let mut action = String::new();
-    let mut rows = None;
+    let mut action = None;
     let mut budget = None;
-    let mut args = args.into_iter();
+    let mut args = args.iter().map(String::as_str);
     while let Some(arg) = args.next() {
-        match arg.as_str() {
-            flag if selects(flag) && proof.is_none() => {
-                action = arg;
-                if action == VERIFY_EVENTS {
-                    rows = Some(args.next().filter(|s| !s.starts_with('-')).ok_or(USAGE)?);
-                }
-                proof = Some(args.next().filter(|s| !s.starts_with('-')).ok_or(USAGE)?);
+        let mut next = || args.next().filter(|s| !s.starts_with('-')).ok_or(USAGE);
+        match arg {
+            flag if selects(flag) && action.is_none() => {
+                action = Some(match flag {
+                    VERIFY => Action::Verify(next()?),
+                    COMPILE => Action::Compile(next()?),
+                    EVENTS | VERIFY_EVENTS => Action::Events {
+                        rows: (flag == VERIFY_EVENTS).then(&mut next).transpose()?,
+                        proof: next()?,
+                    },
+                    RULE_TREE | VERIFY_RULE_TREE => Action::RuleTree {
+                        family: next()?,
+                        plan: (flag == VERIFY_RULE_TREE).then(next).transpose()?,
+                    },
+                    _ => return Err(USAGE.into()),
+                });
             }
             "--steps" if budget.is_none() => {
-                budget = Some(args.next().ok_or(USAGE)?.parse().map_err(|_| USAGE)?);
+                budget = Some(next()?.parse().map_err(|_| USAGE)?);
             }
             _ if source.is_none() && !arg.starts_with('-') => source = Some(arg),
             _ => return Err(USAGE.into()),
         }
     }
-    let (Some(path), Some(proof)) = (source, proof) else {
+    let (Some(path), Some(action)) = (source, action) else {
         return Err(USAGE.into());
     };
-    let raw = std::fs::read_to_string(&path).map_err(|_| format!("cannot read {}", path))?;
-    let modules = lf_parse::Modules::load(&path, &raw)?;
-    let contents = std::fs::read_to_string(proof).map_err(|_| "cannot read proof".to_string())?;
+    let raw = std::fs::read_to_string(path).map_err(|_| format!("cannot read {}", path))?;
+    let modules = lf_parse::Modules::load(path, &raw)?;
+    let proof_text = |path: &str| std::fs::read_to_string(path).map_err(|_| "cannot read proof");
     let budget = budget.unwrap_or(1_000_000);
-    let result = match action.as_str() {
-        VERIFY => {
-            let n = lf_parse::replay(&modules, &raw, &contents, budget)?;
+    let result = match action {
+        Action::Verify(proof) => {
+            let n = lf_parse::replay(&modules, &raw, &proof_text(proof)?, budget)?;
             format!(
                 "verified {} LF obligation{}\n",
                 n,
                 if n == 1 { "" } else { "s" }
             )
         }
-        COMPILE => lf_parse::compile_proof(&modules, &raw, &contents, budget)?,
-        EVENTS | VERIFY_EVENTS => {
+        Action::Compile(proof) => {
+            lf_parse::compile_proof(&modules, &raw, &proof_text(proof)?, budget)?
+        }
+        Action::Events { proof, rows } => {
             let events = rows
                 .map(std::fs::read_to_string)
                 .transpose()
                 .map_err(|_| "cannot read events")?;
-            lf_parse::events::run(&modules, &raw, &contents, events.as_deref(), budget)?
+            lf_parse::events::run(
+                &modules,
+                &raw,
+                &proof_text(proof)?,
+                events.as_deref(),
+                budget,
+            )?
         }
-        _ => return Err(USAGE.into()),
+        Action::RuleTree { family, plan } => {
+            let mut k = lf::Kernel::new(budget);
+            let mut input = lf_parse::Parser::new(&raw)?;
+            modules.prepare(&mut input, &mut k)?;
+            input.run(&mut k, false)?;
+            let tree = elab::coverage::export_rule_tree(&mut k, family)?;
+            if let Some(path) = plan {
+                let supplied =
+                    std::fs::read_to_string(path).map_err(|_| "cannot read rule tree")?;
+                if tree != supplied {
+                    return Err("rule tree differs from checked declarations".into());
+                }
+                "verified rule-tree projection\n".into()
+            } else {
+                tree
+            }
+        }
     };
     print!("{result}");
     Ok(())

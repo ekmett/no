@@ -309,6 +309,12 @@ impl Kernel {
 }
 
 impl Kernel {
+    pub(crate) fn descent_input(&self, family: Id) -> Option<usize> {
+        self.orders
+            .iter()
+            .find_map(|&(id, position)| (id == family).then_some(position))
+    }
+
     // Return all known positions, plus the explicit inputs to split.
     // Hidden indices are recovered from the latter, not split afresh.
     pub fn coverage_inputs(

@@ -1,0 +1,312 @@
+import CompareText
+import EventText
+import Scalar
+import UseCount
+
+/- Public LF code determines a typed term and its resource obligations.
+   Only the producer consumes a table of events. The verifier derives its
+   own equations and checks the supplied record over the naturals. -/
+namespace No.EventProof
+open Core Usage CheckEvents Record
+
+private structure Fragment (s : Statement) (depth id : Nat) where
+  ty : Ty
+  term : Evidence
+  source : CheckEvents.Reads s depth id (erase term)
+
+-- An expected type supplies annotations for introductions. Application
+-- heads and projection subjects must synthesize their own type.
+private def annotate (s : Statement) : Nat → (ctx : Ctx) → (id : Nat) → Option Ty →
+    Option (Fragment s ctx.length id)
+  | 0, _, _, _ => none
+  | fuel+1, ctx, id, expected => do
+    match h : s.code id with
+    | none => failure
+    | some (.var i) =>
+      if hi : i < ctx.length then
+        return ⟨ctx[i], .var i, .var h hi⟩
+      else failure
+    | some (.global i) =>
+      return ⟨← s.globals[i]?, .var (ctx.length+i), .global h⟩
+    | some (.lam i) =>
+      let some (.arr a b q) := expected | failure
+      let t ← annotate s fuel (a::ctx) i (some b)
+      return ⟨.arr a b q, .lam t.term, .lam h t.source⟩
+    | some (.app i j) =>
+      let f ← annotate s fuel ctx i none
+      let .arr a b q := f.ty | failure
+      let x ← annotate s fuel ctx j (some a)
+      return ⟨b, .app q a f.term x.term, .app h f.source x.source⟩
+    | some (.pair i j) =>
+      let (l,r) := match expected with
+        | some (.both a b) => (some a,some b)
+        | _ => (none,none)
+      let x ← annotate s fuel ctx i l
+      let y ← annotate s fuel ctx j r
+      return ⟨.both x.ty y.ty, .pair x.term y.term, .pair h x.source y.source⟩
+    | some (.proj first i) =>
+      let p ← annotate s fuel ctx i none
+      let .both a b := p.ty | failure
+      match first with
+      | true => return ⟨a, .fst b p.term, .proj h p.source⟩
+      | false => return ⟨b, .snd a p.term, .proj h p.source⟩
+
+structure Program (s : Statement) where
+  term : Evidence
+  source : CheckEvents.Reads s 0 s.root (erase term)
+  typed : Core.check s.globals s.goal term = true
+
+def program (s : Statement) : Option (Program s) := do
+  let t ← annotate s 256 [] s.root (some s.goal)
+  if ok : Core.check s.globals s.goal t.term then
+    return ⟨t.term, t.source, ok⟩
+  else failure
+
+def Program.flow {s} (p : Program s) :=
+  Quantitative.flow (List.replicate s.globals.length .many) s.goal p.term
+
+-- Two slots per result, plus one temporary for the double in a bind.
+-- Children are stored in reverse event order. Many checks can share the
+-- child's result as both must have empty footprint.
+def cells : Flow → Nat
+  | .seq l r | .alt l r => 2 + cells r + cells l
+  | .bind b => 3 + cells b
+  | .many b => cells b
+  | _ => 2
+
+def powers : Flow → Nat
+  | .seq l r | .alt l r => max (powers l) (powers r)
+  | .bind b | .many b => powers b
+  | .read i => i+1
+  | _ => 0
+
+private def emptyGates (i : Nat) : List Gate := [.eq i 0,.eq (i+1) 0]
+
+def gates : Flow → Nat → List Gate
+  | .skip, i => emptyGates i
+  | .read j, i => [.eq i (j+1),.eq (i+1) 1]
+  | .many b, i => emptyGates i ++ gates b i
+  | .seq l r, i =>
+    let y := i+2
+    let x := y+cells r
+    [.add x y i,.add (x+1) (y+1) (i+1)] ++ gates l x ++ gates r y
+  | .alt l r, i =>
+    let y := i+2
+    let x := y+cells r
+    [.eq x i,.eq (x+1) (i+1),.eq y i,.eq (y+1) (i+1)] ++ gates l x ++ gates r y
+  | .bind b, i =>
+    [.add i i (i+2),.add (i+2) 1 (i+3),.add (i+1) 1 (i+4)] ++ gates b (i+3)
+  | .blocked, _ | .erased _, _ => [.eq 0 1]
+
+theorem compiled {v : Values} {f i} (zero : v 0 = 0) (one : v 1 = 1)
+    (pow : ∀ j < powers f, v (j+1) = 2^j) (ok : Accept (gates f i) v) :
+    UseCount.Cert f ⟨v i,v (i+1)⟩ := by
+  induction f generalizing i with
+  | skip =>
+    simp [gates,emptyGates,Accept,Gate.holds,zero] at ok
+    rw [ok.1,ok.2]
+    exact .skip
+  | read j =>
+    simp [gates,Accept,Gate.holds,one] at ok
+    rw [ok.1,ok.2,pow j (by simp [powers])]
+    exact .read j
+  | seq l r hl hr | alt l r hl hr =>
+    simp only [gates,independent] at ok
+    obtain ⟨⟨eq,left⟩,right⟩ := ok
+    simp only [powers] at pow
+    have x := hl (fun j h => pow j (by omega)) left
+    have y := hr (fun j h => pow j (by omega)) right
+    simp [Accept,Gate.holds] at eq
+    first
+    | rw [← eq.1, ← eq.2]
+      exact .seq x y
+    | rw [eq.1,eq.2.1] at x
+      rw [eq.2.2.1,eq.2.2.2] at y
+      exact .alt x y
+  | many b ih =>
+    simp only [gates,independent] at ok
+    obtain ⟨eq,body⟩ := ok
+    have child := ih pow body
+    simp [Accept,Gate.holds,emptyGates,zero] at eq
+    rw [eq.1,eq.2] at child ⊢
+    exact .many child
+  | bind b ih =>
+    simp only [gates,independent] at ok
+    obtain ⟨eq,body⟩ := ok
+    have child := ih pow body
+    simp [Accept,Gate.holds,one] at eq
+    apply UseCount.Cert.bind
+    dsimp only
+    rw [eq.1,eq.2.1,eq.2.2]
+    exact child
+  | blocked | erased => simp [gates,Accept,Gate.holds,zero,one] at ok
+
+-- Keep the exact LF graph public even when distinct terms induce the same
+-- flow. A leading 1 preserves the size and any zero bytes of each chunk.
+private def graphWords (dag : String) : Slots := Id.run do
+  let mut words := #[]
+  let mut word := 1
+  let mut n := 0
+  for byte in dag.toUTF8 do
+    word := 256*word + byte.toNat
+    n := n+1
+    if n == 31 then
+      words := words.push (some word)
+      n := 0
+      word := 1
+  if n != 0 then words := words.push (some word)
+  return words.toList
+
+def plan (dag : String) (f : Flow) : Plan :=
+  let n := max 1 (powers f)
+  let ks := (List.range n).map fun j => some (2^j)
+  let i := n+1
+  ⟨256, some 0 :: (ks ++ List.replicate (cells f) none ++ graphWords dag),
+    emptyGates i ++ gates f i⟩
+
+theorem transfer {dag f inputs} (ok : Record.check (plan dag f) inputs = true) :
+    Footprint.Uses f Footprint.zero := by
+  obtain ⟨xs,bind,_,pass⟩ := check_iff.mp ok
+  have zero := Scalar.constant (i := 0) (n := 0) bind rfl
+  have pow (j : Nat) (h : j < max 1 (powers f)) : values xs (j+1) = 2^j := by
+    apply Scalar.constant bind
+    simp only [plan, List.getElem?_cons_succ, List.append_assoc]
+    rw [List.getElem?_append_left (by simpa using h)]
+    simp [h]
+  have one : values xs 1 = 1 := by simpa using pow 0 (by omega)
+  simp only [plan,independent] at pass
+  obtain ⟨eq,valid⟩ := pass
+  have cert := compiled zero one (fun j h => pow j (by omega)) valid
+  simp [emptyGates,Accept,Gate.holds,zero] at eq
+  rw [eq.1,eq.2] at cert
+  exact UseCount.sound cert
+
+theorem verified {s dag inputs} (p : Program s)
+    (ok : Record.check (plan dag p.flow) inputs = true) :
+    Quantitative.verify s.globals (List.replicate s.globals.length .many) s.goal p.term [] =
+      some [] := by
+  obtain ⟨rest,pass,len⟩ := Footprint.runs (transfer ok) (r := []) (fun _ => Nat.zero_le _)
+  have eq : rest = [] := List.length_eq_zero_iff.mp len
+  rw [eq] at pass
+  simp [Quantitative.verify, List.countP_replicate, Quantitative.linear, p.typed]
+  exact pass
+
+private theorem gate_bound (f : Flow) (i : Nat) :
+    ∀ g ∈ gates f i, Bridge.exponent 256 g ≤ 257 := by
+  induction f generalizing i <;>
+    simp_all [gates,emptyGates,Bridge.exponent] <;> grind only
+
+-- For one prepared integer opening of an invalid quantitative judgment,
+-- at most one of these characteristics can admit a full linked trace.
+theorem invalid_count {s dag inputs xs qs} (p : Program s)
+    (wrong : Quantitative.verify s.globals (List.replicate s.globals.length .many) s.goal p.term [] ≠
+      some [])
+    (ready : prepare (plan dag p.flow) inputs = some xs)
+    (sep : List.Pairwise Nat.Coprime qs) (large : ∀ q ∈ qs, 2^253 ≤ q)
+    (passes : ∀ q ∈ qs, ∃ (K : Type) (field : Lean.Grind.Field K),
+        @Air.Realized K field (plan dag p.flow).gates (values xs) q) :
+    qs.length ≤ 1 := by
+  have fail : Record.check (plan dag p.flow) inputs = false :=
+    Bool.eq_false_iff.mpr fun h => wrong (verified p h)
+  have bound := rejected_count ready fail sep large passes
+  have bits : Bridge.bits (plan dag p.flow).width (plan dag p.flow).gates ≤ 257 := by
+    apply Bridge.bits_least.mpr
+    simp [plan,emptyGates,Bridge.exponent]
+    exact gate_bound _ _
+  omega
+
+def obligation (dag source : String) : Option (Statement × Plan) := do
+  let s ← EventText.signature source
+  let g ← EventText.graph s dag
+  let p ← program (g.statement s)
+  let f := p.flow
+  guard (cells f ≤ 4096)
+  return (g.statement s,plan dag f)
+
+def planText (dag source : String) : Option String := do
+  let (_,p) ← obligation dag source
+  let text := Compare.render p
+  guard (TextRecord.decodePlan text = some p)
+  return text
+
+theorem emitted {dag source tape} (ok : planText dag source = some tape) :
+    ∃ s g, ∃ p : Program (EventText.Graph.statement g s),
+      EventText.signature source = some s ∧ EventText.graph s dag = some g ∧
+      program (g.statement s) = some p ∧ tape = Compare.render (plan dag p.flow) ∧
+      TextRecord.decodePlan tape = some (plan dag p.flow) := by
+  simp [planText,obligation,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨_,_,⟨s,hs,g,hg,p,hp,_,rfl,rfl⟩,decode,rfl⟩ := ok
+  exact ⟨s,g,p,hs,hg,hp,rfl,decode⟩
+
+-- Recover the footprint actually claimed at each term event. In particular,
+-- a variable uses a binding address, while the arithmetic record addresses
+-- only the active linear slots, ordered from the nearest binder outwards.
+private def collect (cs : Scope) (uses : UsesList) (double : Bool) (tail : List Nat) :=
+  let slots := keys cs
+  let w := uses.foldl (fun n id => n + 2 ^ slots.idxOf id) 0
+  w :: uses.length :: (if double then (w+w) :: tail else tail)
+
+private def witness (s : Statement) (rs : List Row) : Option (List Nat) := do
+  let mut db : Table s := #[]
+  let mut inputs := []
+  for r in rs do
+    let e ← step s db r
+    if let .term cs out := e then
+      match r.rule, out.ty with
+      | .lam, .arr _ _ .one => inputs := collect cs out.uses true inputs
+      | .lam, _ | .proj _, _ => pure ()
+      | _, _ => inputs := collect cs out.uses false inputs
+    db := db.push e
+  let root ← termAt db [] db.size
+  guard (root.code = s.root ∧ root.ty = s.goal ∧ root.uses = [])
+  return inputs
+
+def valuesText (rows dag source : String) : Option String := do
+  let (s,p) ← obligation dag source
+  guard (TextRecord.decodePlan (Compare.render p) = some p)
+  let rs ← EventText.events rows
+  let inputs ← witness s rs
+  guard (Record.check p inputs)
+  let record := Compare.words inputs ++ "\n"
+  guard (Boundary.record p record = some inputs)
+  return record
+
+def linkText (dag source tape record : String) : Bool :=
+  let result : Option Bool := do
+    let (_,p) ← obligation dag source
+    guard (tape = Compare.render p)
+    guard (TextRecord.decodePlan tape = some p)
+    let inputs ← Boundary.record p record
+    return Record.check p inputs
+  result == some true
+
+theorem produced {rows dag source record} (ok : valuesText rows dag source = some record) :
+    ∃ tape, planText dag source = some tape ∧ linkText dag source tape record = true := by
+  simp [valuesText,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨s,p,ho,decode,rs,_,inputs,_,valid,read,rfl⟩ := ok
+  exact ⟨Compare.render p,by simp [planText,ho,decode,guard],
+    by simp [linkText,ho,decode,read,valid,guard]⟩
+
+theorem text_evidence {dag source tape record} (ok : linkText dag source tape record = true) :
+    ∃ s g, ∃ p : Program (EventText.Graph.statement g s), ∃ inputs,
+      EventText.signature source = some s ∧ EventText.graph s dag = some g ∧
+      TextRecord.decodePlan tape = some (plan dag p.flow) ∧
+      Boundary.record (plan dag p.flow) record = some inputs ∧
+      Record.check (plan dag p.flow) inputs = true ∧
+      CheckEvents.Reads (g.statement s) 0 g.root (erase p.term) ∧
+      Quantitative.verify s.globals (List.replicate s.globals.length .many) s.target.ty p.term [] =
+        some [] ∧ Has s.globals (erase p.term) s.target.ty := by
+  simp [linkText, guard, Option.bind_eq_some_iff] at ok
+  obtain ⟨_,_,build,_,read,inputs,data,valid⟩ := ok
+  simp [obligation,guard,Option.bind_eq_some_iff] at build
+  obtain ⟨s,hs,g,hg,p,_,_,_,rfl⟩ := build
+  exact ⟨s,g,p,inputs,hs,hg,read,data,valid,p.source,verified p valid,Core.sound p.typed⟩
+
+#print axioms compiled
+#print axioms transfer
+#print axioms verified
+#print axioms invalid_count
+#print axioms emitted
+#print axioms produced
+#print axioms text_evidence
+end No.EventProof

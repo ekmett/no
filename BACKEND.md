@@ -91,6 +91,54 @@ assumptions. `No.CheckEvents.closed` specializes to an empty signature.
 The source reader, row encoding, interning and concrete traversal still
 need a refinement proof.
 
+### Proving linear usage
+
+Continue with the graph, source and events above. The prover reads the
+events. The verifier supplies the public graph and source and pins the
+commitment root before checking the opening.
+
+```sh
+(cd formal && lake build no-lean)
+cargo build --release --locked --manifest-path proof/Cargo.toml --bin no-replay
+lean=formal/.lake/build/bin/no-lean
+replay=proof/target/release/no-replay
+"$lean" --event-plan "$d/graph" "$p" > "$d/plan"
+"$lean" --event-values "$d/rows" "$d/graph" "$p" > "$d/values"
+"$replay" --boundary "$d/plan" "$d/values" > "$d/open"
+root=$("$replay" --commit "$d/plan" "$d/open" "$d/nonce")
+claim=$("$replay" --prove-fri "$root" "$d/plan" "$d/open" "$d/nonce" "$d/proof")
+"$replay" --verify-projection "$root" "$d/plan" "$d/open" "$d/nonce" "$claim" "$d/proof"
+"$lean" --link-events "$d/graph" "$p" "$d/plan" "$d/open"
+```
+
+[EventProof.lean](formal/EventProof.lean) checks ordinary typing against
+the [decoded signature](formal/EventText.lean) and derives resource
+equations from the same typed term. The plan includes the graph bytes
+as public constants. Even an application consuming the same linear input
+in both operands can produce a plan. Its equations have no solution.
+
+Each footprint carries a weight and a count. The nearest linear binder
+weighs 1, the next 2, and so on. Application adds both numbers. Additive
+arms require equal pairs, and unrestricted arguments and the root require
+two zeros. A linear lambda with result `(w,n)` requires a body with
+`(2w+1,n+1)`. Three uses of the nearest binder have the same weight as
+one use each of the nearest two. Their counts differ.
+[UseCount.lean](formal/UseCount.lean) proves that any carry causes a
+deficit in the bit count that cannot disappear at the root.
+
+`--link-events` regenerates the plan and checks every integer equation
+on the full or reconstructed record. `No.EventProof.text_evidence`
+recovers the quantitative judgment for the public code relative to
+the decoded declarations. The claim concerns the term's usage, leaving
+the exact event serialization to `--verify-events`. The plan uses 256-bit
+words and the ordinary 4,096-slot limit. For one fixed bounded opening
+of an invalid term, `invalid_count` allows a full linked trace for at
+most one of any set of pairwise coprime characteristics of at least
+\(2^{253}\). This experiment reveals the assignment and requires full
+replay. The sampled proof has separate
+[projection assumptions](SOUNDNESS.md). The Lean theorem covers the
+integer link and assumes no correctness of the Rust proof generator.
+
 ### From events to algebraic constraints
 
 The [term AIR](proof/src/comparison/search/term.rs) has a column per atom and arrow,
