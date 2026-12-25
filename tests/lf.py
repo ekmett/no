@@ -384,29 +384,63 @@ print("Refutation: independent terms, checked search, scope, witness quantity an
 
 law = (examples / "compiler.no").read_text()
 assert run(law + """
+inputs : env = i => add 20 i.
+tree = bin (var 1) (var 3).
+prior = snoc start 9.
+events = snoc (snoc prior 1) 3.
+later = load_op 5 halt.
+%check executeOK tree inputs later empty prior :
+  eq state (observe inputs later empty prior (jit (seal tree)))
+    (ready (push 25 (push 44 empty)) (snoc events 5)).
+%check faultAfter tree later inputs prior :
+  eq state (run inputs (compile tree (add_op later)) empty prior) (underflow events).
+twice = bin (var 1) (bin (num 7) (var 1)).
+%check executeOK twice inputs halt (push 99 empty) prior :
+  eq state (observe inputs halt (push 99 empty) prior (jit (seal twice)))
+    (ready (push 49 (push 99 empty)) (snoc (snoc prior 1) 1)).
+%norm observe inputs (add_op later) empty prior (jit (seal tree)) : state.
+""")[-1] == "ok %norm = (underflow ((snoc ((snoc ((snoc start) 9)) 1)) 3))"
+# Swapping reads can keep the numeric answer while changing the history.
+reads = """
+alias : env = i => 21.
+forward = bin (var 1) (var 3).
+reverse = bin (var 3) (var 1).
+%check refl nat 42 : eq nat (denote forward alias) (denote reverse alias).
+%check (q => contradict (snd (swapReads 1 3) q (n => lt n 2) decide) decide) :
+  equivalent (compile forward) (compile reverse) -o void.
+%check executeOK forward alias halt empty start :
+  eq state (observe alias halt empty start (jit (seal forward)))
+    (ready (push 42 empty) (snoc (snoc start 1) 3)).
+"""
+run(law + reads)
+run(law + reads.replace("(snoc start 1) 3", "(snoc start 3) 1"), "type mismatch")
+assert run(law + """
 tree = bin (bin (num 1) (num 2)) (num 3).
 caller = push 99 empty.
 suffix = push_op 4 (add_op halt).
-%check executeOK tree suffix caller :
-  eq state (observe suffix caller (jit (seal tree))) (ready (push 10 caller)).
-%check executeOK tree (add_op halt) caller :
-  eq state (observe (add_op halt) caller (jit (seal tree))) (ready (push 105 empty)).
-%check executeOK tree (add_op suffix) empty :
-  eq state (observe (add_op suffix) empty (jit (seal tree))) underflow.
-%check refl state underflow : eq state (run (add_op suffix) empty) underflow.
+inputs : env = i => i.
+%check executeOK tree inputs suffix caller start :
+  eq state (observe inputs suffix caller start (jit (seal tree))) (ready (push 10 caller) start).
+%check executeOK tree inputs (add_op halt) caller start :
+  eq state (observe inputs (add_op halt) caller start (jit (seal tree)))
+    (ready (push 105 empty) start).
+%check refl state (underflow start) :
+  eq state (run inputs (add_op suffix) empty start) (underflow start).
 %check reflects tree (num 6) (compilerOK tree) : same tree (num 6).
-%check preserves (bin (num 20) (num 22)) (bin (num 22) (num 20)) (refl nat 42) :
+%check preserves (bin (num 20) (num 22)) (bin (num 22) (num 20)) (identical (constant 42) quiet) :
   equivalent (plus (lit 20) (lit 22)) (plus (lit 22) (lit 20)).
-%norm observe suffix caller (jit (seal tree)) : state.
-%norm observe (add_op suffix) empty (jit (seal tree)) : state.
-""")[-2:] == ["ok %norm = (ready ((push 10) ((push 99) empty)))", "ok %norm = underflow"]
+%norm observe inputs suffix caller start (jit (seal tree)) : state.
+""")[-1] == "ok %norm = ((ready ((push 10) ((push 99) empty))) start)"
 run(law.replace("=> x (y (add_op k))", "=> y (x (add_op k))"), "type mismatch")
-run(law.replace("(hy (add_op k) (push m s))", "(hx (add_op k) (push m s))"), "unavailable")
+run(law.replace("(hy rho (add_op k)", "(hx rho (add_op k)"), "unavailable")
 run(law.replace("x (y (add_op k))", "x (y k)"), "type mismatch")
 run(law.replace("push (add m n) rest", "push (mul m n) rest"), "type mismatch")
-run(law.replace("=> underflow", "=> ready empty", 1), "type mismatch")
-run(law + "bad : correct 43 (lit 42) = literal 42.", "type mismatch")
-run(law + "leak = lift block equivalent code (c => c halt) (x y h => h halt empty).",
+run(law.replace("push (rho i) s", "push (rho 0) s"), "type mismatch")
+run(law.replace("ready (push (rho i) s) (snoc h i)", "ready (push (rho i) s) h"), "type mismatch")
+run(law.replace("=> y (x h)", "=> x (y h)"), "type mismatch")
+run(law.replace("| underflow h => underflow h", "| underflow h => ready empty h", 1), "type mismatch")
+run(law + "bad : correct (constant 43) quiet (lit 42) = literal 42.", "type mismatch")
+run(law + "leak = lift block equivalent code (c => c halt) (x y h => h (i => i) halt empty start).",
     "type mismatch")
 source = (examples / "machine.no").read_text()
 assert run(source)[-1].endswith("[10, 99]")
@@ -457,14 +491,16 @@ def certify(text, reject=None):
 
 
 checks = certify(producer)
-assert len(checks) == 2
+assert len(checks) == 3
 assert checks[0].endswith(": (compiled (bin (num 20) (num 22)) (push_op 20 (push_op 22 (add_op halt))) 42).")
-assert run(law + "\n".join(checks))[-2:] == ["ok %check", "ok %check"]
+assert run(law + "\n".join(checks))[-3:] == ["ok %check"] * 3
 run(law + checks[0].replace(": (compiled (bin (num 20)", ": (compiled (bin (num 21)"), "type mismatch")
 run(law + checks[0].replace(" 42).", " 52)."), "type mismatch")
 certify(producer.replace("emit F (add_op K) Tail", "emit F K Tail"), "type mismatch")
-certify(producer.replace("emit F (add_op K) Tail N -> emit E",
-                         "emit E (add_op K) Tail N -> emit F"), "type mismatch")
+certify(producer.replace("emit F (add_op K) Tail Y U -> emit E",
+                         "emit E (add_op K) Tail Y U -> emit F"), "type mismatch")
+certify(producer.replace("(sequence T U)", "(sequence U T)"), "type mismatch")
+certify(producer.replace("(fetch I)", "(fetch 0)"), "type mismatch")
 certify(producer.replace("R = M + N", "R = M * N"), "type mismatch")
 certify(producer.replace("%query compile", "%query all compile"), "single answer")
 certify(producer + "%query compile (compiled (num 5) _ 6) _.", "no ground")
@@ -477,7 +513,8 @@ assert certify("%rule neg : test (not (lt 3 1)) decide. %query test _ _.") == [
 # An offer for the weaker claim can use the very same reversed pushes.
 swapped, = certify("""
 %rule swap : test (agrees (bin (num 20) (num 22)) (push_op 22 (push_op 20 (add_op halt))) 42)
-                  (offer (refl nat 42) (finish 42 (lit 42) (literal 42))).
+                  (offer (identical (constant 42) quiet)
+                         (finish (constant 42) quiet (lit 42) (literal 42))).
 %query test _ _.
 """)
 assert run(law + swapped)[-1] == "ok %check"
@@ -503,7 +540,7 @@ for args in ("X nat 1", "[1 | X] nat 1", "0 X 1", "0 nat X"):
     query = "%query propose _ _ _."
     certify(incomplete + query, "no ground certificate")
     assert certify(incomplete + "%rule done : propose 0 nat 2. " + query) == ["%check 2 : nat."]
-print(f"Compiler: {len(trees)} emitted blocks, caller stacks, underflow and quotient observations checked")
+print(f"Compiler: {len(trees)} emitted blocks, caller stacks, ordered reads and underflow checked")
 print("Relational proof terms: checked on emission, replayed and mutation-tested")
 assert run("answer = add 40 2. %check answer : nat.") == ["ok answer", "ok %check"]
 assert run("alpha = nat. id : alpha -o alpha = x => x. %check id 1 : alpha.")[-1] == "ok %check"

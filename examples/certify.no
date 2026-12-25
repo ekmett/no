@@ -1,9 +1,17 @@
-# Produce code and a result. Only the input goes into the proof term.
-%rule emitNum : natural N -> emit (num N) K (push_op N K) N.
+# The producer emits code and a symbolic value and history transformation.
+# Only the input goes into the proof term.
+%rule emitNum : natural N -> emit (num N) K (push_op N K) (constant N) quiet.
+%rule emitVar : natural I -> emit (var I) K (load_op I K) (fetch I) (record I).
 %rule emitBin :
-  emit F (add_op K) Tail N -> emit E Tail Code M -> R = M + N ->
-  emit (bin E F) K Code R.
-%rule claim : emit E halt C N -> compile (compiled E C N) (certificate E).
+  emit F (add_op K) Tail Y U -> emit E Tail Code X T ->
+  emit (bin E F) K Code (total X Y) (sequence T U).
+%rule openClaim : emit E halt C X T -> compile (certified E C X T) (certificate E).
+
+# For a closed tree the producer can also supply a single number.
+%rule valueNum : natural N -> closed (constant N) N.
+%rule valueBin : closed X M -> closed Y N -> R = M + N -> closed (total X Y) R.
+%rule claim : emit E halt C X T -> closed X N -> compile (compiled E C N) (certificate E).
 
 %query compile (compiled (bin (num 20) (num 22)) _ _) _.
 %query compile (compiled (bin (bin (num 1) (num 2)) (num 3)) _ _) _.
+%query compile (certified (bin (var 1) (var 3)) _ _ _) _.

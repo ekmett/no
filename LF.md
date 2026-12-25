@@ -1146,6 +1146,7 @@ no --certify examples/compiler.no examples/certify.no > "$d/claims.no"
 cat examples/compiler.no - > "$d/expected.no" <<'EOF'
 %query compiled (bin (num 20) (num 22)) C N.
 %query compiled (bin (bin (num 1) (num 2)) (num 3)) C N.
+%query certified (bin (var 1) (var 3)) C F H.
 EOF
 no-check --verify-proof "$d/claims.no" "$d/expected.no"
 ```
@@ -1153,8 +1154,8 @@ no-check --verify-proof "$d/claims.no" "$d/expected.no"
 The checker validates the supplied signature and checks every generated
 claim before printing any. This mode requests one ground answer per query.
 A rejected term ends the run with exit status 2. Use the same trusted
-signature when replaying the printed claims. The verifier supplies both
-source trees independently and leaves the code and result open.
+signature when replaying the printed claims. The verifier supplies the
+source trees independently and leaves the code and observations open.
 
 The solver checks that the whole search call is ground, including any
 arguments before the goal and evidence. Only the last two arguments are
@@ -1174,11 +1175,18 @@ assumptions. The first claim is
 ```
 
 `certificate` instantiates a [compiler theorem](#compiler-experiment)
-at the input alone. Conversion compares the emitted code to `compile e halt`
-and the claimed number to `denote e`. The `compiled` claim pairs exact
-instruction equality with `agrees`, which states that the source evaluates
-to that number and the code pushes it on **every** starting stack.
-Swapping the pushes still satisfies `agrees` but fails `compiled`.
+at the input alone. The open claim `certified e c f t` pairs exact equality
+of `c` with `compile e halt` and the behavioral claim `agreesWith e c f t`.
+The latter checks the source value function `f` and history transformation
+`t` and states that the machine pushes the value and applies the same
+transformation on every starting stack. The third query gives
+`total (fetch 1) (fetch 3)` and `sequence (record 1) (record 3)`.
+The source syntax is ground even though the values at addresses 1 and 3
+are supplied at execution.
+
+`compiled e c n` specializes the open claim to the constant value `n` and
+an unchanged history. Swapping the pushes in the first claim satisfies
+the corresponding behavioral property `agrees` but fails `compiled`.
 
 ## Refinement and behavioral quotients
 
@@ -1253,45 +1261,60 @@ or a metatheorem for the extended kernel.
 
 ## Compiler experiment
 
-[The stack compiler](examples/compiler.no) has two folds over expression
-trees. `denote` evaluates the tree. `compile` emits a block that prepends
-instructions to a caller's code. A separate fold over that code runs
-`push_op`, `add_op` and `halt`. The result is either `ready` with the entire
-stack or `underflow` if an addition lacks two operands. By induction on
-code, `stuck` proves that no later instruction can clear a fault.
+[The stack compiler](examples/compiler.no) accepts literals, variables
+and binary addition. The environment `rho : nat -> nat` gives a value at
+every address. Two folds define the observations. `denote e rho` computes
+the value and `reads e h` appends the addresses read, left to right, to an
+incoming history `h`. A repeated read contributes another event.
+
+`compile` emits a block that prepends instructions to a caller's code.
+The machine folds over that code. A successful `load_op i` pushes
+`rho i` and appends `i` to the history. Literal pushes and additions
+leave the history alone. Execution ends in `ready` with the whole stack
+and history, or in `underflow` with the history at the fault.
 
 The calling convention returns one natural on the caller's stack.
 `compilerOK` proves the following equality for every expression `e`,
-continuation `k` and initial stack `s`.
+environment `rho`, continuation `k`, initial stack `s` and history `h`.
 
 ```
-run (compile e k) s  =  run k (push (denote e) s)
+run rho (compile e k) s h  =  run rho k (push (denote e rho) s) (reads e h)
 ```
 
 The induction step runs the left subtree with the right subtree and
 `add_op k` as its continuation. The right subtree starts with the left
-result on the stack. Each hypothesis is used once. The evaluator reduces
-the final addition by conversion. Setting `k` to `halt` gives `finish`.
-For a successful result `r`, `simulation` transports evidence between
-`exec k (push n s) r` and `exec (c k) s r` in either direction given
-`correct n c`. The equality also covers continuations that underflow.
+result on the stack and the updated history. Each hypothesis is used
+once. The evaluator reduces the final addition by conversion. Setting
+`k` to `halt` gives `finish`. For a successful result, `simulation`
+transports evidence between the two executions in either direction.
 
 For example, evaluating `(1 + 2) + 3` above the caller's 99 leaves 6 on
 top. A continuation that pushes 4 and adds returns the stack `[10, 99]`.
 A continuation that immediately adds returns `[105]`. The same immediate
 addition underflows if the caller started with an empty stack.
+`stuck` proves by induction that no later instruction can clear the fault
+or change its history. Thus `faultAfter` shows that running any expression
+on an empty stack followed by an addition and arbitrary code returns
+`underflow (reads e h)`.
 
 Two blocks are `equivalent` when all callers observe equal resulting
-states. `preserves` proves this for any two trees with equal denotations.
-Conversely, `reflects` needs only the observation at `halt` and `empty`.
-Each compiled block then returns a singleton, so reading the top recovers
-the source value. `preserves` justifies lifting compilation through both
-quotients. The resulting `executeOK` proves the same calling convention
-for `observe k s (jit (seal e))`. Instruction traces and costs are outside
-this observation relation.
+states. `preserves` proves this for trees with equal values and histories
+at every environment and prior history. Conversely, `reflects` uses
+`halt` and `empty` to recover both observations from the returned singleton
+stack and history. These proofs use pointwise equality. `preserves`
+justifies lifting compilation through both quotients. The resulting
+`executeOK` proves the same calling convention for
+`observe rho k s h (jit (seal e))`.
+
+`swapReads` proves that exchanging the two reads in `var i + var j`
+preserves all caller observations exactly when `i` and `j` coincide.
+Even if both addresses contain 21, reading 1 then 3 returns 42 with
+history `[1, 3]`, while reading 3 then 1 returns 42 with history `[3, 1]`.
+The observer sees addresses, including their order and multiplicity.
+Other instruction traces and costs are outside the observation relation.
 
 [The tests](tests/lf.py) compare the [relational compiler](examples/machine.no)
-with the [proof producer](examples/certify.no) on concrete trees.
+with the [proof producer](examples/certify.no) on closed trees.
 [Standalone replay](tests/explicit.py) checks both text and compiled
 proof graphs. The universal theorem covers the No definitions. Each
 relational output requires its own certificate.
@@ -1303,8 +1326,8 @@ For compilation through behavioral quotients see
 ## Remaining work
 
 - Complete the proof and refutation interpretation of the multiplicative connectives.
-- Extend the reflection example to open code, effects and divergence.
-  Specify the observations preserved by each target.
+- Extend reflection beyond total environments and read histories.
+  Model divergence and specify what callers can observe before it.
 - Relate a native backend to the checked stack evaluator. There is no
   native JIT yet.
 - Arithmetize certificate checking for a general STARK backend. The current

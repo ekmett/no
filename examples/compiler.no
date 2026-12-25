@@ -1,7 +1,12 @@
 %use foundation.
 
-# A program runs from left to right. Its result is the whole stack or
-# underflow. Numbers are unrestricted so a fault can discard an operand.
+# Each variable names a readable address. Only successful loads append
+# an address to the caller's history. A fault preserves that history.
+env : type = nat -> nat.
+%data history : type where
+  start : history.
+  snoc : history -o nat -> history.
+%end.
 %data stack : type where
   empty : stack.
   push : nat -> stack -o stack.
@@ -9,129 +14,208 @@
 %data code : type where
   halt : code.
   push_op : nat -> code -o code.
+  load_op : nat -> code -o code.
   add_op : code -o code.
 %end.
 %data state : type where
-  ready : stack -o state.
-  underflow : state.
+  ready : stack -o history -o state.
+  underflow : history -o state.
 %end.
 
 pushStep : nat -> state -o state = n u => case u of
-  | ready s => ready (push n s)
-  | underflow => underflow
+  | ready s h => ready (push n s) h
+  | underflow h => underflow h
+end.
+loadStep : env -> nat -> state -o state = rho i u => case u of
+  | ready s h => ready (push (rho i) s) (snoc h i)
+  | underflow h => underflow h
 end.
 addStep : state -o state = u => case u of
-  | ready s => case s of
-    | empty => underflow
+  | ready s h => case s of
+    | empty => underflow h
     | push n t => case t of
-      | empty => underflow
-      | push m rest => ready (push (add m n) rest)
+      | empty => underflow h
+      | push m rest => ready (push (add m n) rest) h
     end
   end
-  | underflow => underflow
+  | underflow h => underflow h
 end.
-machine : code -o state -o state = c =>
+machine : env -> code -o state -o state = rho c =>
   code_ind (t => state -o state) c
-    <u => u, <n k next u => next (pushStep n u), k next u => next (addStep u)>>.
-run : code -o stack -o state = c s => machine c (ready s).
-stuck : pi (1 c : code). eq state (machine c underflow) underflow =
-  c => code_ind (t => eq state (machine t underflow) underflow) c
-    <refl state underflow, <n k ih => ih, k ih => ih>>.
+    <u => u, <n k next u => next (pushStep n u),
+      <i k next u => next (loadStep rho i u), k next u => next (addStep u)>>>.
+run : env -> code -o stack -o history -o state = rho c s h => machine rho c (ready s h).
+stuck : pi (1 c : code) (0 rho : env) (0 h : history).
+    eq state (machine rho c (underflow h)) (underflow h) =
+  c rho h => code_ind (t => eq state (machine rho t (underflow h)) (underflow h)) c
+    <refl state (underflow h), <n k ih => ih, <i k ih => ih, k ih => ih>>>.
+
+# An expression computes a value and extends an incoming history.
+%data expr : type where
+  num : nat -> expr.
+  var : nat -> expr.
+  bin : expr -o expr -o expr.
+%end.
+reading : type = env -> nat.
+effect : type = history -o history.
+constant : nat -> reading = n rho => n.
+fetch : nat -> reading = i rho => rho i.
+total : reading -o reading -o reading = x y rho => add (x rho) (y rho).
+quiet : effect = h => h.
+record : nat -> effect = i h => snoc h i.
+sequence : effect -o effect -o effect = x y h => y (x h).
+denote : expr -o reading = e =>
+  expr_ind (t => reading) e <constant, <fetch, x y => total>>.
+reads : expr -o effect = e =>
+  expr_ind (t => effect) e <n => quiet, <record, x y => sequence>>.
 
 # A block prepends instructions to a caller's continuation.
 block : type = code -o code.
 lit : nat -> block = n k => push_op n k.
+load : nat -> block = i k => load_op i k.
 plus : block -o block -o block = x y k => x (y (add_op k)).
-
-# Returning n means pushing it on any caller stack, then resuming k.
-correct : nat -> block -> type = n c =>
-  pi (0 k : code) (0 s : stack).
-    eq state (run (c k) s) (run k (push n s)).
-
-literal : pi (0 n : nat). correct n (lit n) =
-  n k s => refl state (run k (push n s)).
-
-sum : pi (0 m n : nat) (0 x y : block).
-  correct m x -o correct n y -o correct (add m n) (plus x y) =
-  m n x y hx hy k s =>
-    trans state (run (plus x y k) s)
-      (run (y (add_op k)) (push m s)) (run k (push (add m n) s))
-      (hx (y (add_op k)) s) (hy (add_op k) (push m s)).
-
-%data expr : type where
-  num : nat -> expr.
-  bin : expr -o expr -o expr.
-%end.
-denote : expr -o nat = e =>
-  expr_ind (t => nat) e <n => n, x y => add>.
 compile : expr -o block = e =>
-  expr_ind (t => block) e <lit, x y => plus>.
-compilerOK : pi (1 e : expr). correct (denote e) (compile e) =
-  e => expr_ind (t => correct (denote t) (compile t)) e
-    <n => literal n, x y => sum (denote x) (denote y) (compile x) (compile y)>.
+  expr_ind (t => block) e <lit, <load, x y => plus>>.
+
+# Push the value, extend the history, and resume k.
+correct : reading -> effect -> block -> type = f t c =>
+  pi (0 rho : env) (0 k : code) (0 s : stack) (0 h : history).
+    eq state (run rho (c k) s h) (run rho k (push (f rho) s) (t h)).
+
+literal : pi (0 n : nat). correct (constant n) quiet (lit n) =
+  n rho k s h => refl state (run rho k (push n s) h).
+variable : pi (0 i : nat). correct (fetch i) (record i) (load i) =
+  i rho k s h => refl state (run rho k (push (rho i) s) (snoc h i)).
+
+sum : pi (0 f g : reading) (0 t u : effect) (0 x y : block).
+  correct f t x -o correct g u y -o correct (total f g) (sequence t u) (plus x y) =
+  f g t u x y hx hy rho k s h =>
+    trans state (run rho (plus x y k) s h)
+      (run rho (y (add_op k)) (push (f rho) s) (t h))
+      (run rho k (push (total f g rho) s) (u (t h)))
+      (hx rho (y (add_op k)) s h) (hy rho (add_op k) (push (f rho) s) (t h)).
+
+compilerOK : pi (1 e : expr). correct (denote e) (reads e) (compile e) =
+  e => expr_ind (z => correct (denote z) (reads z) (compile z)) e
+    <n => literal n, <i => variable i,
+     x y => sum (denote x) (denote y) (reads x) (reads y) (compile x) (compile y)>>.
+
+# An immediate addition after a singleton result faults. Later loads
+# cannot change the history accumulated by the expression.
+faultAfter : pi (1 e : expr) (1 k : code) (0 rho : env) (0 h : history).
+    eq state (run rho (compile e (add_op k)) empty h) (underflow (reads e h)) =
+  e k rho h => trans state (run rho (compile e (add_op k)) empty h)
+    (machine rho k (underflow (reads e h))) (underflow (reads e h))
+    (compilerOK e rho (add_op k) empty h) (stuck k rho (reads e h)).
 
 # Transport a successful execution in either direction.
-exec : code -> stack -> stack -> type =
-  c s r => eq state (run c s) (ready r).
-simulation : pi (0 n : nat) (0 c : block). correct n c -o
-  pi (0 k : code) (0 s r : stack).
-    (exec k (push n s) r -o exec (c k) s r) &
-    (exec (c k) s r -o exec k (push n s) r) =
-  n c h k s r =>
-    <trans state (run (c k) s) (run k (push n s)) (ready r) (h k s),
-     trans state (run k (push n s)) (run (c k) s) (ready r)
-       (sym state (run (c k) s) (run k (push n s)) (h k s))>.
+exec : env -> code -> stack -> history -> stack -> history -> type =
+  rho c s h r a => eq state (run rho c s h) (ready r a).
+simulation : pi (0 f : reading) (0 t : effect) (0 c : block). correct f t c -o
+  pi (0 rho : env) (0 k : code) (0 s : stack) (0 h : history) (0 r : stack) (0 a : history).
+    (exec rho k (push (f rho) s) (t h) r a -o exec rho (c k) s h r a) &
+    (exec rho (c k) s h r a -o exec rho k (push (f rho) s) (t h) r a) =
+  f t c proof rho k s h r a =>
+    <trans state (run rho (c k) s h) (run rho k (push (f rho) s) (t h)) (ready r a)
+       (proof rho k s h),
+     trans state (run rho k (push (f rho) s) (t h)) (run rho (c k) s h) (ready r a)
+       (sym state (run rho (c k) s h) (run rho k (push (f rho) s) (t h)) (proof rho k s h))>.
 
-finish : pi (0 n : nat) (0 c : block). correct n c -o
-    pi (0 s : stack). exec (c halt) s (push n s) =
-  n c h => h halt.
+finish : pi (0 f : reading) (0 t : effect) (0 c : block). correct f t c -o
+    pi (0 rho : env) (0 s : stack) (0 h : history). exec rho (c halt) s h (push (f rho) s) (t h) =
+  f t c proof rho => proof rho halt.
 
-# A producer instantiates this theorem at a closed input. Conversion
-# compares its claimed code and number with the two independent folds.
-agrees : expr -> code -> nat -> type =
-  e c n => eq nat (denote e) n & (pi (0 s : stack). exec c s (push n s)).
-compiled : expr -> code -> nat -> type =
-  e c n => eq code (compile e halt) c & agrees e c n.
-certificate : pi (w e : expr). compiled e (compile e halt) (denote e) =
+# A source observation pairs a value and a history. Equality is pointwise.
+%data result : type where
+  returned : nat -> history -o result.
+%end.
+outcome : reading -> effect -o env -> history -o result =
+  f t rho h => returned (f rho) (t h).
+matches : reading -> effect -> reading -> effect -> type = f t g u =>
+  pi (0 rho : env) (0 h : history). eq result (outcome f t rho h) (outcome g u rho h).
+identical : pi (0 f : reading) (0 t : effect). matches f t f t =
+  f t rho h => refl result (outcome f t rho h).
+same : expr -> expr -> type = x y => matches (denote x) (reads x) (denote y) (reads y).
+
+# A producer claims a semantic summary and the exact emitted instructions.
+agreesWith : expr -> code -> reading -> effect -> type =
+  e c f t => matches (denote e) (reads e) f t &
+    (pi (0 rho : env) (0 s : stack) (0 h : history). exec rho c s h (push (f rho) s) (t h)).
+certified : expr -> code -> reading -> effect -> type =
+  e c f t => eq code (compile e halt) c & agreesWith e c f t.
+certificate : pi (w e : expr). certified e (compile e halt) (denote e) (reads e) =
   e => <refl code (compile e halt),
-        <refl nat (denote e), finish (denote e) (compile e) (compilerOK e)>>.
+        <identical (denote e) (reads e),
+         finish (denote e) (reads e) (compile e) (compilerOK e)>>.
 
-# Callers observe the whole resulting state at any continuation and stack.
+# A closed result is constant in the environment and performs no reads.
+agrees : expr -> code -> nat -> type = e c n => agreesWith e c (constant n) quiet.
+compiled : expr -> code -> nat -> type = e c n => certified e c (constant n) quiet.
+
+# All callers observe both stack and history, including on underflow.
 equivalent : block -> block -> type = x y =>
-  pi (0 k : code) (0 s : stack).
-    eq state (run (x k) s) (run (y k) s).
+  pi (0 rho : env) (0 k : code) (0 s : stack) (0 h : history).
+    eq state (run rho (x k) s h) (run rho (y k) s h).
 
-# Any two implementations of this convention can replace one another.
-interchange : pi (0 n : nat) (0 x y : block).
-    correct n x -o correct n y -o equivalent x y =
-  n x y hx hy k s =>
-    trans state (run (x k) s) (run k (push n s)) (run (y k) s) (hx k s)
-      (sym state (run (y k) s) (run k (push n s)) (hy k s)).
-
-same : expr -> expr -> type = x y => eq nat (denote x) (denote y).
-preserves : pi (1 x y : expr). same x y -o equivalent (compile x) (compile y) =
-  x y h => interchange (denote y) (compile x) (compile y)
-    (h (n => correct n (compile x)) (compilerOK x)) (compilerOK y).
-
-# Halt on the empty stack distinguishes different source results. The
-# fallback is irrelevant on a compiled block, which returns a singleton.
-drain : stack -o () = s => stack_ind (t => ()) s <unit, n t ih => ih>.
-readTop : nat -> state -o nat = d u => case u of
-  | ready s => case s of
-    | empty => d
-    | push n rest => drain rest nat n
-  end
-  | underflow => d
+resume : env -> code -o stack -o result -o state = rho k s r => case r of
+  | returned n h => run rho k (push n s) h
 end.
-distinguishes : pi (1 x y : expr).
-    eq state (run (compile x halt) empty) (run (compile y halt) empty) -o same x y =
-  x y h => cong state nat (readTop 0)
-    (ready (push (denote x) empty)) (ready (push (denote y) empty))
-    (snd (simulation (denote x) (compile x) (compilerOK x) halt empty (push (denote y) empty))
-      (trans state (run (compile x halt) empty) (run (compile y halt) empty)
-        (ready (push (denote y) empty)) h (compilerOK y halt empty))).
+interchange : pi (0 f g : reading) (0 t u : effect) (0 x y : block).
+    matches f t g u -o correct f t x -o correct g u y -o equivalent x y =
+  f g t u x y eqv hx hy rho k s h =>
+    trans state (run rho (x k) s h) (run rho k (push (g rho) s) (u h)) (run rho (y k) s h)
+      (trans state (run rho (x k) s h) (run rho k (push (f rho) s) (t h))
+        (run rho k (push (g rho) s) (u h)) (hx rho k s h)
+        (cong result state (resume rho k s) (outcome f t rho h) (outcome g u rho h) (eqv rho h)))
+      (sym state (run rho (y k) s h) (run rho k (push (g rho) s) (u h)) (hy rho k s h)).
+
+preserves : pi (1 x y : expr). same x y -o equivalent (compile x) (compile y) =
+  x y h => interchange (denote x) (denote y) (reads x) (reads y) (compile x) (compile y)
+    h (compilerOK x) (compilerOK y).
+
+# Halt on the empty stack distinguishes source observations. The fallback
+# is irrelevant on a compiled block, which returns a singleton.
+drain : stack -o () = s => stack_ind (t => ()) s <unit, n t ih => ih>.
+readTop : nat -> state -o result = d u => case u of
+  | ready s h => case s of
+    | empty => returned d h
+    | push n rest => drain rest result (returned n h)
+  end
+  | underflow h => returned d h
+end.
+distinguishes : pi (1 x y : expr) (0 rho : env) (0 h : history).
+    eq state (run rho (compile x halt) empty h) (run rho (compile y halt) empty h) -o
+    eq result (outcome (denote x) (reads x) rho h) (outcome (denote y) (reads y) rho h) =
+  x y rho h proof => cong state result (readTop 0)
+    (ready (push (denote x rho) empty) (reads x h))
+    (ready (push (denote y rho) empty) (reads y h))
+    (snd (simulation (denote x) (reads x) (compile x) (compilerOK x)
+       rho halt empty h (push (denote y rho) empty) (reads y h))
+      (trans state (run rho (compile x halt) empty h) (run rho (compile y halt) empty h)
+        (ready (push (denote y rho) empty) (reads y h)) proof (compilerOK y rho halt empty h))).
 reflects : pi (1 x y : expr). equivalent (compile x) (compile y) -o same x y =
-  x y h => distinguishes x y (h halt empty).
+  x y proof rho h => distinguishes x y rho h (proof rho halt empty h).
+
+# Swapping two reads preserves every observation exactly when the
+# addresses coincide. Even an environment of all zeros distinguishes
+# different orders through the final address in the history.
+discardHistory : history -o () = h => history_ind (t => ()) h <unit, t i ih => ih>.
+lastRead : nat -> result -o nat = d r => case r of
+  | returned n h => case h of
+    | start => d
+    | snoc earlier i => discardHistory earlier nat i
+  end
+end.
+twoReads : nat -> nat -> expr = i j => bin (var i) (var j).
+swapReads : pi (w i j : nat).
+  (eq nat i j -o equivalent (compile (twoReads i j)) (compile (twoReads j i))) &
+  (equivalent (compile (twoReads i j)) (compile (twoReads j i)) -o eq nat i j) =
+  i j =>
+    <eqv => eqv (a => equivalent (compile (twoReads i a)) (compile (twoReads a i)))
+       (rho k s h => refl state (run rho (compile (twoReads i i) k) s h)),
+     eqv => sym nat j i (cong result nat (lastRead 0)
+       (returned 0 (snoc (snoc start i) j)) (returned 0 (snoc (snoc start j) i))
+       (reflects (twoReads i j) (twoReads j i) eqv (a => 0) start))>.
 
 source = quot expr same.
 target = quot block equivalent.
@@ -139,8 +223,8 @@ seal : expr -o source = classOf expr same.
 jit : source -o target =
   lift expr same target (e => classOf block equivalent (compile e))
     (x y h => sound block equivalent (compile x) (compile y) (preserves x y h)).
-observe : code -o stack -o target -o state =
-  k s => lift block equivalent state (c => run (c k) s) (x y h => h k s).
-executeOK : pi (1 e : expr) (0 k : code) (0 s : stack).
-  eq state (observe k s (jit (seal e))) (run k (push (denote e) s)) =
+observe : env -> code -o stack -o history -o target -o state =
+  rho k s h => lift block equivalent state (c => run rho (c k) s h) (x y proof => proof rho k s h).
+executeOK : pi (1 e : expr) (0 rho : env) (0 k : code) (0 s : stack) (0 h : history).
+  eq state (observe rho k s h (jit (seal e))) (run rho k (push (denote e rho) s) (reads e h)) =
   e => compilerOK e.

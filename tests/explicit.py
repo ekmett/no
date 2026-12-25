@@ -52,16 +52,20 @@ with tempfile.TemporaryDirectory() as tmp:
         path = examples / (name + ".no")
         compile_proof(path, run(no, "--proof", path))
 
-    # Pin both inputs independently of the relational proof producer.
+    # Pin the inputs independently of the relational proof producer.
     # Swapping the pushes leaves 42 on the stack but changes the emitted code.
     compiler = examples / "compiler.no"
     source.write_text(compiler.read_text() + """
         %query compiled (bin (num 20) (num 22)) C N.
         %query compiled (bin (bin (num 1) (num 2)) (num 3)) C N.
+        %query certified (bin (var 1) (var 3)) C F H.
     """)
     claims = run(no, "--certify", compiler, examples / "certify.no")
     compile_proof(source, claims)
     verify(source, claims.replace("push_op 20 (push_op 22", "push_op 22 (push_op 20"), reject=True)
+    verify(source, claims.replace("load_op 1", "load_op 3"), reject=True)
+    verify(source, claims.replace("fetch 1", "fetch 3"), reject=True)
+    verify(source, claims.replace("(record 1) (record 3)", "(record 3) (record 1)"), reject=True)
 
     # Binder names and unrelated declarations have no semantic identity.
     identity = "%synth use : pi (1 x : nat). nat."

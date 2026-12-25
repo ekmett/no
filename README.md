@@ -117,9 +117,9 @@ check=bazel-bin/no_check
 "$no" --certify examples/compiler.no examples/certify.no
 ```
 
-The last command compiles two expression trees and checks that the source
-and stack machine produce the same natural number. It prints the checked
-LF terms for replay.
+The last command checks the [stack compiler](LF.md#compiler-experiment)
+on two closed trees and one tree with variable reads. It prints replayable
+LF claims about the emitted code, the result and the order of those reads.
 
 - [Three Sudoku derivations](RELATIONS.md#sudoku-three-ways) use lists, scalars and length-indexed vectors.
 - [Relational programs](RELATIONS.md) covers executable signatures, queries, arithmetic and sharing.
