@@ -39,29 +39,51 @@ def initial (c : Deck) (k : Nat) := (RankedRuns.select (c k).2 0).getD 0
 
 def seed (d : Application) (c : Deck) := row d c (initial c)
 
--- Compile each one-dimensional trial in the same surrounding row.
--- Literals retain their exact value. Only the chosen owner can vary.
-def slice (d : Application) (c : Deck) (k : Nat) : AffineLine.Line :=
-  let columns := d.args.map fun a =>
-    match a.value with
-    | some z => SpanRows.constant z
-    | none =>
-      if (owners d).owner a.origin = k then field d c a.origin
-      else SpanRows.constant (heap d c (initial c) a.origin)
-  ⟨(c k).2,columns,false⟩
+-- Resolve pins and aliases once per coordinate. For an unpinned field
+-- a reader can retain either its trial value or its digit position.
+inductive Column (α : Type) where
+  | pin (z : Int)
+  | field (poly : Poly) (info : α)
+
+def column (owner : Nat → Nat) (c : Deck) (prepare : Nat → Poly → α) (a : Arg) : Column α :=
+  match a.value with
+  | some z => .pin z
+  | none =>
+    let k := owner a.origin
+    let f := fieldAt c k a.origin
+    .field f (prepare k f)
+
+-- Only the chosen owner varies. Each other slot keeps its value
+-- in the same rank-zero row across all the checks.
+private abbrev Trial := Column (Nat × Poly)
+
+private def columns (owner : Nat → Nat) (c : Deck) (args : Array Arg) : Array Trial :=
+  args.map (column owner c (fun k f => (k,SpanRows.constant (eval f (initial c k)))))
+
+private def trial (c : Deck) (fs : Array Trial) (k : Nat) : AffineLine.Line :=
+  let fields := fs.map fun
+    | .pin z => SpanRows.constant z
+    | .field f (i,base) => if i = k then f else base
+  ⟨(c k).2,fields,false⟩
+
+def slice (d : Application) (c : Deck) (k : Nat) :=
+  trial c (columns (owners d).owner c d.args) k
 
 private def identity (f : Poly) := f.x == 1 && f.y == 0 && f.bias == 0
 
-private def valid (d : Application) (c : Deck) (k : Nat) :=
-  let l := slice d c k
+private def valid (d : Application) (c : Deck) (fs : Array Trial) (k : Nat) :=
+  let l := trial c fs k
   (c k).1.size == d.args.size && (RankedRuns.select l.runs 0).isSome &&
     (QuadraticRanks.certify d l.runs l.fields).any fun t => !t.reverse
 
 def check (d : Application) (c : Deck) :=
-  let ks := active d
-  let ps := order d
-  !ks.isEmpty && ps.all ks.contains && (pivots d).all (identity ∘ field d c) &&
-    ks.all fun k => ps.contains k && valid d c k
+  let p := owners d
+  let ks := AnswerSupport.Components.keys d.query p
+  let heads := Rectangle.pivots p.owner [] (spine d)
+  let ps := heads.map p.owner
+  let fs := columns p.owner c d.args
+  !ks.isEmpty && ps.all ks.contains && heads.all (fun i => identity (fieldAt c (p.owner i) i)) &&
+    ks.all fun k => ps.contains k && valid d c fs k
 
 structure Checked (d : Application) (c : Deck) : Prop where
   live : active d ≠ []
@@ -75,12 +97,12 @@ variable {d : Application} {c : Deck} {src : String} {all : Bool}
 
 theorem checked (hit : check d c) : Checked d c := by
   simp only [check,valid,Bool.and_eq_true,Bool.not_eq_true',List.isEmpty_eq_false_iff,
-    List.all_eq_true,List.contains_iff_mem,Function.comp_apply,beq_iff_eq,
+    List.all_eq_true,List.contains_iff_mem,beq_iff_eq,
     Option.isSome_iff_exists,Option.any_eq_true] at hit
   obtain ⟨⟨⟨live,seen⟩,lead⟩,pass⟩ := hit
   refine ⟨live,fun k => ⟨seen k,fun h => (pass k h).1⟩,?_,fun k h => (pass k h).2.1.1,?_,?_⟩
   · intro i mem x
-    have eq := lead i mem
+    have eq : identity (field d c i) = true := lead i mem
     simp [identity] at eq
     simp [eval,QuadraticBounds.term,eq.1.1,eq.1.2,eq.2]
   · intro k mem
@@ -92,8 +114,8 @@ theorem checked (hit : check d c) : Checked d c := by
     obtain ⟨runs,fields,ok⟩ := QuadraticRanks.certified built
     have same : p = slice d c k := by
       cases p
-      simp [slice] at runs fields forward
-      simp [slice,runs,fields,forward]
+      simp [trial] at runs fields forward
+      simp [slice,trial,runs,fields,forward]
     rwa [← same]
 
 def Legal (d : Application) (c : Deck) (r : Assignment) :=
@@ -109,16 +131,16 @@ theorem local_row (d c k x) :
     SpanRows.values (slice d c k).fields x =
       row d c (AffinePivots.replace (initial c) (fun _ => x) k) := by
   apply Array.toList_inj.mp
-  simp only [slice,row,ComputedPivots.row,Rectangle.display,SpanRows.values,
-    List.toList_toArray,Array.toList_map,List.map_map]
+  simp only [slice,trial,columns,Array.map_map,row,ComputedPivots.row,Rectangle.display,SpanRows.values,
+    List.toList_toArray,Array.toList_map]
   apply List.map_congr_left
   intro a _
-  simp only [Function.comp_apply]
+  simp only [Function.comp_apply,column]
   cases pin : a.value with
   | some z => exact SpanRows.eval_constant z x
   | none =>
     by_cases here : (owners d).owner a.origin = k <;>
-      simp [here,heap,AffinePivots.replace,SpanRows.eval_constant]
+      simp [here,heap,field,AffinePivots.replace,SpanRows.eval_constant]
 
 theorem row_at {i : Nat} {a} (slot : d.args[i]? = some a) (c r) :
     (row d c r)[i]? = some (a.value.getD (heap d c r a.origin)) :=

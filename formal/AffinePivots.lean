@@ -162,11 +162,44 @@ theorem lex (f : Forest) (args : List Arg) (r s : Assignment) :
 
 -- Read only the public pivots from a proposed key. The complete display
 -- is checked again below, including literals and every other occurrence.
-def digits (axis : Nat → Nat) (seen : List Nat) : List Arg → Key → Key
+def digits (axis : Nat → Nat) (seen : List Nat) : List Arg → List α → List α
   | a::as, x::xs =>
     if a.value.isSome || axis a.origin ∈ seen then digits axis seen as xs
     else x :: digits axis (axis a.origin::seen) as xs
   | _, _ => []
+
+-- Use the same pivot selection on positions once, then gather proposed
+-- values directly. A short key can omit only a suffix of its digits.
+def gather (positions : List Nat) (xs : List α) :=
+  let values := xs.toArray
+  positions.filterMap fun i => values[i]?
+
+private theorem digits_map (axis : Nat → Nat) (seen : List Nat) (args : List Arg)
+    (f : α → β) (xs : List α) :
+    digits axis seen args (xs.map f) = (digits axis seen args xs).map f := by
+  induction args generalizing seen xs with
+  | nil => cases xs <;> rfl
+  | cons a args ih =>
+    cases xs with
+    | nil => rfl
+    | cons x xs =>
+      rw [List.map_cons,digits,digits]
+      split <;> simp [ih]
+
+theorem gather_eq (axis : Nat → Nat) (seen : List Nat) (args : List Arg) :
+    gather (α:=α) (digits axis seen args (List.range args.length)) =
+      digits axis seen args := by
+  funext xs
+  unfold gather
+  induction args generalizing seen xs with
+  | nil => cases xs <;> rfl
+  | cons a args ih =>
+    cases xs with
+    | nil => simp [digits]
+    | cons x xs =>
+      rw [List.length_cons,List.range_succ_eq_map,digits,digits]
+      split <;> simp [digits_map,List.filterMap_map,Function.comp_def] at ih ⊢ <;>
+        simp [ih]
 
 theorem digits_display (axis : Nat → Nat) (seen : List Nat) (args : List Arg)
     (w : Assignment) : digits axis seen args (display args w) =
@@ -368,6 +401,7 @@ end
       if (rank s.forest args box k).isSome then return false
   return true
 
+#print axioms gather_eq
 #print axioms orientation
 #print axioms membership
 #print axioms lex

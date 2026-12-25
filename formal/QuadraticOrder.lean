@@ -69,14 +69,14 @@ def keys (d : Application) (c : Deck) :=
 
 -- Rebuild the complete display after reading the pivot digits. A
 -- changed later field, literal or repeated occurrence must fail.
-private def locate (owner : Nat → Nat) (fields : List Arg) (runs : Box)
+private def locate (decode : Key → Key) (runs : Box)
     (emit : Key → Key) (proposal : Key) : Option Nat := do
-  let digits := AffinePivots.digits owner [] fields proposal
+  let digits := decode proposal
   guard (emit digits = proposal)
   Rectangle.rank runs digits
 
 def rank (d : Application) (c : Deck) (proposal : Key) : Option Nat :=
-  locate (owners d).owner (spine d) (axes d c) (key d c ∘ assignment d) proposal
+  locate (AffinePivots.digits (owners d).owner [] (spine d)) (axes d c) (key d c ∘ assignment d) proposal
 
 def recover (d : Application) (c : Deck) (proposal : Key) :=
   (rank d c proposal).bind (issue d c)
@@ -175,25 +175,58 @@ theorem canonical (parsed : Application.parse src all = some d) (ok : Exact d c)
   rw [eq]
   exact ⟨by simp [keys,Rectangle.length],select_eq ok.toChecked⟩
 
--- Share the dependency partition and axis order across all keys. No
--- per-key table is needed, including on the witness recovery path.
+-- Resolve each coordinate once, before decoding any rows. Missing
+-- owners and truncated digit lists have the original zero default.
+theorem digit (labels : List Nat) (ds : Key) (k : Nat) :
+    ((labels.idxOf? k).bind fun i => ds[i]?).getD 0 = Rectangle.fill labels ds k := by
+  induction labels generalizing ds with
+  | nil => cases ds <;> rfl
+  | cons i labels ih =>
+    rw [List.idxOf?_cons]
+    cases ds with
+    | nil => cases labels.idxOf? k <;> simp [Rectangle.fill]
+    | cons x xs =>
+      by_cases same : i = k
+      · simp [Rectangle.fill,same]
+      · simp only [beq_iff_eq,Rectangle.fill,if_neg same,← ih]
+        cases labels.idxOf? k <;> simp
+
+private def read (columns : List (Column (Option Nat))) (ds : Key) : Key :=
+  let xs := ds.toArray
+  columns.map fun
+    | .pin x => x
+    | .field f pos => SpanCheck.eval f ((pos.bind fun i => xs[i]?).getD 0)
+
+private theorem read_eq (d : Application) (c : Deck) (fields : List Arg) :
+    read (fields.map (column (owners d).owner c (fun k _ => (order d).idxOf? k))) =
+      fun ds => Rectangle.display fields (heap d c (assignment d ds)) := by
+  funext ds
+  simp only [read,List.map_map,Rectangle.display]
+  apply List.map_congr_left
+  intro a _
+  cases fixed : a.value <;> simp [column,fixed,digit,heap,field,assignment]
+
+-- The public prefix and complete witness share one layout. Recovering
+-- a key still validates all repeated, pinned and nonlinear positions.
 def projection (d : Application) (c : Deck) : AnswerSupport.Projection :=
   let owner := (owners d).owner
   let labels := order d
-  let runs := axes d c
+  let runs := labels.map fun k => (c k).2
+  let columns := d.args.toList.map (column owner c (fun k _ => labels.idxOf? k))
+  let emit := read (columns.take d.arity)
+  let issueAt := fun i => (Rectangle.select runs i).map fun ds => (read columns ds).toArray
   let fields := spine d
-  let read := fun ds i =>
-    let k := owner i
-    SpanCheck.eval (fieldAt c k i) (Rectangle.fill labels ds k)
-  let emit := fun ds => Rectangle.display fields (read ds)
-  let issueAt := fun i => (Rectangle.select runs i).map fun ds => ComputedPivots.row d (read ds)
-  let rankAt := locate owner fields runs emit
+  let positions := AffinePivots.digits owner [] fields (List.range fields.length)
+  let rankAt := locate (AffinePivots.gather positions) runs emit
   ⟨Rectangle.width runs,fun i => ((Rectangle.select runs i).map emit).getD [],
    fun k => ((rankAt k).bind issueAt).map Array.toList⟩
 
 theorem projection_eq (d : Application) (c : Deck) : projection d c =
     ⟨Rectangle.width (axes d c),fun i => (select d c i).getD [],
-     fun k => (recover d c k).map Array.toList⟩ := rfl
+     fun k => (recover d c k).map Array.toList⟩ := by
+  dsimp only [projection]
+  rw [← List.map_take,read_eq,read_eq,AffinePivots.gather_eq]
+  rfl
 
 theorem projection_keys (ok : Checked d c) : (projection d c).keys = keys d c := by
   apply List.ext_getElem?
@@ -236,6 +269,7 @@ theorem valid (parsed : Application.parse src all = some d) (ok : Checked d c)
   simp only [← found,AnswerSupport.Projection.accepts,Option.isSome_iff_exists,
     List.mem_filter,projection_keys ok,membership ok]
   exact and_iff_right_of_imp fun ⟨row,hit⟩ => by
+    rw [projection_eq] at hit
     obtain ⟨vs,record,_⟩ := Option.map_eq_some_iff.mp hit
     exact ⟨vs,(recover_iff scope ok _ _).mp record⟩
 
@@ -252,6 +286,7 @@ theorem full (parsed : Application.parse src all = some d) (ok : Exact d c) :
   intro vs
   simp [exact_iff parsed ok]
 
+#print axioms projection_eq
 #print axioms ordered
 #print axioms rank_iff
 #print axioms recover_iff

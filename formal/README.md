@@ -2930,6 +2930,13 @@ spans by [polynomial compilation](PolynomialSupport.lean) on each
 part, proving coverage in addition to validity. A leading square with
 an undetermined private sign cannot pass this procedure.
 
+Each field keeps its original pin or the polynomial at its owner.
+The checks share these fields and their values at rank zero across
+all axes. For output the same layout stores the digit position of
+each owner. `gather_eq` proves that reading preselected pivot positions
+gives the original digits even for short or long proposals.
+`projection_eq` recovers the original selection and inverse functions.
+
 [QuadraticOrder.lean](QuadraticOrder.lean) uses the pivots in display
 order. For example, with fields `x, 100 − x², y, 100 − y²`, the second
 field need not distinguish `x` from `−x`. Equal first fields already

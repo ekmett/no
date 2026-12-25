@@ -169,6 +169,13 @@ theorem text_iff {width problem s b} (input : SignedText.problem width src = som
   let some i := peakRank d c s b | return false
   let some vs := issue d c i | return false
   let high := charge d c s b
+  let p := projection d c
+  let key := (d.shown vs).toList
+  unless p.key? i == some key && p.witness key == some vs.toList do return false
+  -- The same pivot digits cannot authorize a malformed suffix or
+  -- override the shared literal or a non-pivot field.
+  for bad in [key.dropLast,key ++ [0],key.set 4 101,key.set 1 99] do
+    if p.accepts bad then return false
   for extra in [" & lt (int_add u v) 201", " & ne z 100"] do
     let some guarded := Application.parse (text extra) | return false
     if (generate guarded).isSome then return false
