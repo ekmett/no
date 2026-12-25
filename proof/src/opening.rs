@@ -110,10 +110,16 @@ impl<'a> Record<'a> {
         }
     }
 
-    fn into_tape(self) -> Result<(Tape<'a>, Vec<u64>), String> {
+    fn into_tape(self, hash: Option<&mut blake3::Hasher>) -> Result<(Tape<'a>, Vec<u64>), String> {
         match self.payload {
-            Payload::Compact(b) => Ok(b.into_tape()),
+            Payload::Compact(b) => Ok(match hash {
+                Some(h) => b.into_tape(Some(&mut |_, word| self.graph.absorb_word(h, word))),
+                None => b.into_tape(None),
+            }),
             Payload::Full(words) => {
+                if let Some(h) = hash {
+                    self.graph.absorb(h, &words);
+                }
                 let tape = Tape::compile(self.graph)?;
                 let compact = tape.compact(words)?;
                 Ok((tape, compact))
@@ -402,7 +408,7 @@ impl Record<'_> {
         if previous.graph.digest() != self.graph.digest() {
             return Err("previous record uses a different plan".into());
         }
-        let (_, old) = previous.into_tape()?;
+        let (_, old) = previous.into_tape(None)?;
         self.produce(
             pin,
             nonce,
@@ -435,17 +441,21 @@ impl Record<'_> {
     ) -> Result<Proof, String> {
         let r = self;
         let graph = r.graph;
-        let root = r.root(nonce);
-        if pin != root {
-            return Err("integer commitment mismatch".into());
-        }
         if let Producer::Tape { stats } = producer {
             let storage = stats.then(|| match &r.payload {
                 Payload::Full(words) => (word_bytes(words), 0, 0),
                 Payload::Compact(b) => (0, b.peak_words(), b.index_bytes()),
             });
-            let (tape, compact) = r.into_tape()?;
-            return prove_tape(tape, compact, root, layout, storage, changes, extend);
+            let mut hash = integer_hasher(graph, nonce);
+            let (tape, compact) = r.into_tape(Some(&mut hash))?;
+            if *hash.finalize().as_bytes() != pin {
+                return Err("integer commitment mismatch".into());
+            }
+            return prove_tape(tape, compact, pin, layout, storage, changes, extend);
+        }
+        let root = r.root(nonce);
+        if pin != root {
+            return Err("integer commitment mismatch".into());
         }
         ring_rows(graph)?;
         let field = Field::select(&root)?;
@@ -454,7 +464,7 @@ impl Record<'_> {
             Payload::Full(words) => (Tape::compile(graph)?, words),
             Payload::Compact(b) => {
                 let words = b.materialize();
-                (b.into_tape().0, words)
+                (b.into_recipe(), words)
             }
         };
         let values: Vec<_> = words.iter().map(|w| field.project(w)).collect();
@@ -504,6 +514,7 @@ pub(crate) fn prove_tape<'a>(
     let width = graph.wires.len();
     let flat_full_bytes = width * (graph.bits / 16) * size_of::<u64>();
     let slots = tape.slots();
+    let supplied = tape.supplied();
     let compact_bytes = compact.capacity() * size_of::<u64>();
     let tape_bytes = tape.bytes();
     let mut adjoints = 0;
@@ -531,7 +542,7 @@ pub(crate) fn prove_tape<'a>(
     if let Some((full_bytes, exact_words, exact_index_bytes)) = storage {
         let omitted = expanded - used;
         let mut stats = format!(
-            "witness_slots={} tape_slots={slots} events={} tape_events={residuals} \
+            "witness_slots={} tape_slots={slots} supplied_slots={supplied} events={} tape_events={residuals} \
              expanded_rows={expanded} omitted_rows={omitted} ring_rows={used} domain={n} forward_elements={forward} coefficient_copies=0 \
              horner_elements={} lagrange_elements={} stream_elements={used} \
              tape_elements={} adjoint_elements={adjoints} full_bytes={full_bytes} \

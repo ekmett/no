@@ -42,8 +42,9 @@ both uses add at the same wire.
 
 The [running experiment](PROOFS.md#affine-tape-experiment) uses the same
 public rule twice. A [compact integer opening](PROOFS.md#compact-integer-openings)
-omits the outputs of replayable definitions. A residual trace omits
-their defining rows. Rust and Lean reconstruct the integers independently.
+omits the outputs of fresh sums and products. A residual trace omits
+only the affine defining rows. Rust and Lean reconstruct the integers
+independently.
 The linked verifier checks the omitted equations exactly. Their operations
 still carry weights backward from later rows, without spending a row weight
 of their own.
@@ -79,7 +80,8 @@ Compare four costs separately.
 
 The [two decompositions of 25²](examples/pythagoras.no) exercise the
 nonlinear boundary. A product of two witness values delimits the
-affine pass. Retain the product and check the multiplication gate.
+affine pass. Reconstruct a fresh product over the integers, retain it
+for the field sweeps and check its multiplication row.
 Both `7² + 24²` and `15² + 20²` produce 625. The two squares change. Their
 sum does not. The final equality can reuse its previous exact result. A
 field challenge tied to the whole assignment can still change. This small

@@ -244,8 +244,9 @@ local variables, as in
 
 `Spine.cost` counts `8n + 1` gates and `11n + 4` slots plus one public
 slot per 31 bytes of UTF-8 source, rounding up. Even whitespace binds
-the plan. Compact replay reconstructs four additions per argument,
-leaving `6n` private values and `4n + 1` residual equations. The
+the plan. Compact replay reconstructs four additions and one product
+per argument. The opening sends `5n` private values. The field tape
+retains `6n` and commits `4n + 1` residual equations. The
 256-bit plan has the usual 4,096-slot limit. The address calculation
 allows up to 255 arguments. The signature depth limit of 256 permits
 at most 254 with atomic types. The graph reader also limits depth to

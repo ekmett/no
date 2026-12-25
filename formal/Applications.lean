@@ -333,7 +333,7 @@ theorem frequent_link {source tape record p inputs xs qs}
     (decoded : TextRecord.decodePlan tape = some p)
     (opening : Boundary.record p record = some inputs)
     (ready : prepare p inputs = some xs)
-    (exactDefs : Accept ((Boundary.definitions p).map AffineTape.Def.gate) (values xs))
+    (exactDefs : Accept ((Boundary.definitions .affine p).map AffineTape.Def.gate) (values xs))
     (unique : List.Nodup qs) (cert : ∀ q ∈ qs, Candidates.Certified q)
     (passes : ∀ q ∈ qs, SampledTrace.FrequentAt (Boundary.residuals p) (values xs) q)
     (many : 2 < qs.length) :

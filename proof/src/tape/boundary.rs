@@ -18,7 +18,7 @@ impl<'a> Boundary<'a> {
         compact: Vec<u64>,
         observer: Option<Observer<'_>>,
     ) -> Result<Self, String> {
-        if compact.len() != tape.slots * (tape.graph.bits / 16)
+        if compact.len() != tape.supplied * (tape.graph.bits / 16)
             || compact.iter().any(|&v| v >= RADIX)
         {
             return Err("invalid compact values".into());
@@ -34,8 +34,32 @@ impl<'a> Boundary<'a> {
         Ok(boundary)
     }
 
-    pub fn into_tape(self) -> (Tape<'a>, Vec<u64>) {
-        (self.tape, self.compact)
+    /// The prover collects the nonlinear cuts during its commitment walk.
+    /// A verifier can keep just the transmitted words and replay scratch.
+    pub fn into_tape(self, mut emit: Option<Observer<'_>>) -> (Tape<'a>, Vec<u64>) {
+        if self.tape.supplied == self.tape.slots {
+            if let Some(emit) = emit {
+                self.walk::<false>(Some(emit))
+                    .expect("validated definitions");
+            }
+            return (self.tape, self.compact);
+        }
+        let mut inputs = Vec::with_capacity(self.tape.slots * (self.tape.graph.bits / 16));
+        inputs.extend_from_slice(&self.compact);
+        self.walk::<false>(Some(|id, word: &[u64]| {
+            if let Some(emit) = &mut emit {
+                emit(id, word);
+            }
+            if self.tape.generated(id) && self.tape.retained(id) {
+                inputs.extend_from_slice(word);
+            }
+        }))
+        .expect("validated definitions");
+        (self.tape, inputs)
+    }
+
+    pub fn into_recipe(self) -> Tape<'a> {
+        self.tape
     }
 
     pub fn tape(&self) -> &Tape<'a> {
@@ -70,7 +94,7 @@ impl<'a> Boundary<'a> {
             // advances the cursor through its defining gate, if needed.
             let mut end = self.tape.graph.gates.len().min(1);
             for (id, wire) in self.tape.wires.iter().enumerate() {
-                if wire.input == NONE {
+                if self.slots[id] != NONE {
                     end = usize::from(wire.first) + 1;
                 }
                 while pending < end {
@@ -113,7 +137,7 @@ impl<'a> Boundary<'a> {
     ) -> impl Iterator<Item = [Element; 5]> + 'b {
         let mut replay = self.replay();
         self.tape.steps(layout).filter_map(move |step| {
-            if step.definition {
+            if self.tape.definition(step.index) {
                 replay.step(step.index).expect("validated definition");
             }
             Some(f.gather(step.row?, |id| f.project(replay.word(id))))
@@ -153,7 +177,7 @@ impl Tape<'_> {
             // Advance through all declarations now available, retiring
             // those whose only remaining observer was the hash.
             while let Some(wire) = self.wires.get(next) {
-                if wire.input == NONE {
+                if self.generated(next) {
                     if usize::from(wire.first) > i {
                         break;
                     }

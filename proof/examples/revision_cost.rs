@@ -114,11 +114,7 @@ fn measure(n: usize, nonlinear: bool) -> Result<(), String> {
                     _ => 2 * n + 1,
                 }
             );
-            let supplied = if nonlinear || encoding == "full" {
-                2
-            } else {
-                1
-            };
+            let supplied = if encoding == "full" { 2 } else { 1 };
             assert_eq!(
                 parsed,
                 match prior {

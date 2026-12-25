@@ -1,4 +1,4 @@
-import AffineTape
+import BoundaryPlan
 import Link
 import Scalar
 
@@ -8,65 +8,10 @@ import Scalar
 namespace No.DeltaTape
 open AffineTape Record Wiring
 
--- Def.scaleRight keeps the multiplication operands in their written order.
--- Here neither operand has to be a public constant.
-def select (slots : Array (Option Nat)) (seen : Std.HashSet Nat)
-    (g : Gate) : Option Def := do
-  let d ← match g with
-    | .add x y z => some (Def.mk .add x y z)
-    | .mul x y z => some (Def.mk .scaleRight x y z)
-    | _ => none
-  guard (slots[d.z]? = some none ∧ d.z ∉ seen ∧ d.x ≠ d.z ∧ d.y ≠ d.z)
-  return d
-
-private def scan (slots : Array (Option Nat)) : List Gate → Std.HashSet Nat → List Def
-  | [], _ => []
-  | g :: gs, seen =>
-    let rest := scan slots gs (seen.insertMany g.reads)
-    match select slots seen g with
-    | none => rest
-    | some d => d :: rest
-
-def definitions (p : Plan) := scan p.slots.toArray p.gates ∅
-
 -- Include aliases and shared products. A preceding comparison makes an
 -- address ineligible even if it has not yet appeared in a ring equation.
-#guard (definitions ⟨16, [none, none, none, none],
+#guard (Boundary.definitions .opening ⟨16, [none, none, none, none],
   [.lt 0 1, .mul 0 0 2, .add 2 2 3, .mul 2 3 1]⟩).map Def.z == [2,3]
-
-theorem selected {slots g seen d} (h : select slots seen g = some d) :
-    d.gate = g ∧ d.z ∉ seen ∧ d.x ≠ d.z ∧ d.y ≠ d.z := by
-  cases g <;> simp [select,guard,Option.bind_eq_some_iff] at h
-  all_goals obtain ⟨⟨_,fresh,hx,hy⟩,rfl⟩ := h
-  all_goals exact ⟨rfl,fresh,hx,hy⟩
-
-private theorem schedule (slots gs seen) :
-    Ordered (scan slots gs seen) ∧
-    ∀ d ∈ scan slots gs seen, d.gate ∈ gs ∧ d.z ∉ seen := by
-  induction gs generalizing seen with
-  | nil => simp [scan,Ordered]
-  | cons g gs ih =>
-    obtain ⟨ord,tail⟩ := ih (seen.insertMany g.reads)
-    have later (a) (ha : a ∈ scan slots gs (seen.insertMany g.reads)) :
-        a.gate ∈ g :: gs ∧ a.z ∉ seen :=
-      ⟨List.mem_cons_of_mem _ (tail a ha).1,
-       fun h => (tail a ha).2 (Std.HashSet.mem_insertMany_of_mem h)⟩
-    rw [scan]
-    cases h : select slots seen g with
-    | none => exact ⟨ord, later⟩
-    | some d =>
-      obtain ⟨rfl,fresh,hx,hy⟩ := selected h
-      have absent (i) (hi : i ∈ d.gate.reads) :
-          i ∉ (scan slots gs (seen.insertMany d.gate.reads)).map Def.z := by
-        intro mem
-        obtain ⟨a,ha,rfl⟩ := List.mem_map.mp mem
-        exact (tail a ha).2 (by simp [hi])
-      have reads : d.x ∈ d.gate.reads ∧ d.y ∈ d.gate.reads ∧ d.z ∈ d.gate.reads := by
-        cases op : d.op <;> simp [Def.gate, op, Gate.reads]
-      constructor
-      · exact ⟨absent _ reads.2.2, by simpa [hx] using absent _ reads.1,
-          by simpa [hy] using absent _ reads.2.1, ord⟩
-      · exact List.forall_mem_cons.mpr ⟨⟨by simp,fresh⟩,later⟩
 
 variable {F : Type} [Lean.Grind.Field F]
 
@@ -130,10 +75,10 @@ private theorem reverse_delta {q width} (e : Air.Encoding F q) {l r : Values}
 -- Only changes at retained private addresses contribute. All definitions
 -- are removed, even if a destination is also read by several later gates.
 def inputs (p : Plan) (u v : Nat → F) (i : Nat) : F :=
-  if p.slots[i]? = some none ∧ i ∉ (definitions p).map Def.z then change u v i else 0
+  if p.slots[i]? = some none ∧ i ∉ (Boundary.definitions .opening p).map Def.z then change u v i else 0
 
 def audit (p : Plan) (u v a : Nat → F) : F :=
-  dot (inputs p u v) (reversePass u v (definitions p) a) p.slots.length
+  dot (inputs p u v) (reversePass u v (Boundary.definitions .opening p) a) p.slots.length
 
 theorem dot_sub (u v a : Nat → F) (n) :
     dot (change u v) a n = dot v a n - dot u a n := by
@@ -152,14 +97,14 @@ theorem transport {q p left right xs ys} (e : Air.Encoding F q)
   obtain ⟨_,k,_,hy⟩ := check_iff.mp ok₁
   rw [← bx.unique h] at hx
   rw [← by'.unique k] at hy
-  have facts : Ordered (definitions p) ∧
-      ∀ d ∈ definitions p, d.gate ∈ p.gates ∧ d.z ∉ (∅ : Std.HashSet Nat) :=
-    schedule ..
-  have scope : ∀ d ∈ definitions p, ∀ i ∈ d.gate.reads, i < p.slots.length := by
+  have ordered := Boundary.ordered .opening p
+  have origin (d) (h : d ∈ Boundary.definitions .opening p) : d.gate ∈ p.gates :=
+    Boundary.included .opening p _ (List.mem_map_of_mem h)
+  have scope : ∀ d ∈ Boundary.definitions .opening p, ∀ i ∈ d.gate.reads, i < p.slots.length := by
     rw [← bx.width]
-    exact fun d hd => rx.2 _ (facts.2 d hd).1
-  have both : ∀ d ∈ definitions p, d.gate.holds (values xs) ∧ d.gate.holds (values ys) :=
-    fun d hd => ⟨hx _ (facts.2 d hd).1, hy _ (facts.2 d hd).1⟩
+    exact fun d hd => rx.2 _ (origin d hd)
+  have both : ∀ d ∈ Boundary.definitions .opening p, d.gate.holds (values xs) ∧ d.gate.holds (values ys) :=
+    fun d hd => ⟨hx _ (origin d hd), hy _ (origin d hd)⟩
   rw [← dot_sub, ← reverse_delta e _ _ scope both]
   unfold audit
   generalize ne : p.slots.length = n
@@ -169,8 +114,8 @@ theorem transport {q p left right xs ys} (e : Air.Encoding F q)
   | zero => rfl
   | succ n ih =>
     rw [dot, dot, ih (by omega)]
-    by_cases hidden : n ∈ (definitions p).map Def.z
-    · rw [removed facts.1 _ _ _ hidden]; grind
+    by_cases hidden : n ∈ (Boundary.definitions .opening p).map Def.z
+    · rw [removed ordered _ _ _ hidden]; grind
     have bound : n < p.slots.length := by omega
     rw [inputs]
     cases hslot : p.slots[n] with

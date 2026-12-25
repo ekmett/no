@@ -50,30 +50,30 @@ theorem active_order {gs ds rs} (split : Split gs ds rs) :
 
 -- The full vector is prepared with the original width and addresses.
 -- Even a wire which disappears entirely from the reduced trace is bounded.
-theorem check_iff {p : Plan} {inputs xs} (ready : prepare p inputs = some xs) :
+theorem check_iff (mode : Purpose) {p : Plan} {inputs xs} (ready : prepare p inputs = some xs) :
     check p inputs = true ↔
-      Accept ((definitions p).map Def.gate) (values xs) ∧
-      Accept (residuals p) (values xs) := by
-  have eq := record_iff ready (ordered p) (covers (partition p))
+      Accept ((definitions mode p).map Def.gate) (values xs) ∧
+      Accept (remaining mode p) (values xs) := by
+  have eq := record_iff ready (ordered mode p) (covers (partition mode p))
     (b := values xs) (fun _ _ => rfl)
-  have fixed : values xs = replay (definitions p) (values xs) ↔
-      Accept ((definitions p).map Def.gate) (values xs) := by
-    rw [← replay_iff (ordered p)]
+  have fixed : values xs = replay (definitions mode p) (values xs) ↔
+      Accept ((definitions mode p).map Def.gate) (values xs) := by
+    rw [← replay_iff (ordered mode p)]
     exact and_iff_right (fun _ _ => rfl)
   rw [eq]
   exact ⟨fun ⟨same,ok⟩ => ⟨fixed.mp same, same.symm ▸ ok⟩,
     fun ⟨defs,ok⟩ => ⟨fixed.mpr defs, (fixed.mpr defs) ▸ ok⟩⟩
 
--- For compact input, deterministic decoding supplies the exact equations.
--- The bounds still come from prepare, independently of how the input arrived.
-theorem compact_iff {p : Plan} {data inputs xs}
+-- The compact payload deterministically reconstructs a superset of
+-- the equations omitted from the trace. Both ways of partitioning the
+-- remaining obligations recover the original integer judgment.
+theorem compact_iff (mode : Purpose) {p : Plan} {data inputs xs}
     (decoded : reconstruct p data = some inputs)
     (ready : prepare p inputs = some xs) :
-    check p inputs = true ↔ Accept (residuals p) (values xs) := by
-  obtain ⟨seed,ys,_,bound,ran⟩ := reconstructed decoded
-  rw [bound.unique (prepare_iff.mp ready).1] at ran
-  rw [check_iff ready]
-  exact and_iff_right (((replay_iff (ordered p) _ _).mpr ran).2)
+    check p inputs = true ↔ Accept (remaining mode p) (values xs) := by
+  obtain ⟨_,_,ran⟩ := restored mode decoded ready
+  rw [check_iff mode ready]
+  exact and_iff_right (((replay_iff (ordered mode p) _ _).mpr ran).2)
 
 open Bridge
 
@@ -83,14 +83,14 @@ theorem bits_le (p : Plan) :
     bits p.width (residuals p) ≤ bits p.width p.gates := by
   apply bits_least.mpr
   intro g hg
-  exact bits_least.mp (Nat.le_refl _) g ((covers (partition p) g).mpr (.inr hg))
+  exact bits_least.mp (Nat.le_refl _) g ((covers (partition .affine p) g).mpr (.inr hg))
 
 theorem pass_iff {p : Plan} {v f q}
-    (exactDefs : Accept ((definitions p).map Def.gate) v)
+    (exactDefs : Accept ((definitions .affine p).map Def.gate) v)
     (link : Linked p.gates v f q) :
     Pass p.gates v f q ↔ Pass (residuals p) v f q := by
-  have cover := covers (partition p)
-  have omitted := complete (q := q) (f := f) exactDefs (fun g h => link g (included p g h))
+  have cover := covers (partition .affine p)
+  have omitted := complete (q := q) (f := f) exactDefs (fun g h => link g (included .affine p g h))
   have sub : ∀ g ∈ residuals p, g ∈ p.gates := fun g h => (cover g).mpr (.inr h)
   exact ⟨fun h => ⟨fun g hg => link g (sub g hg),fun g hg => h.2 g (sub g hg)⟩,
     fun h => ⟨link, fun g hg => ((cover g).mp hg).elim (omitted.2 g) (h.2 g)⟩⟩
@@ -112,12 +112,12 @@ theorem table_size {p : Plan} {n : Nat} (fits : (active (residuals p)).length �
   simp [table, Nat.add_sub_of_le fits]
 
 theorem table_iff {p : Plan} {v f q} (e : Air.Encoding F q)
-    (exactDefs : Accept ((definitions p).map Def.gate) v)
+    (exactDefs : Accept ((definitions .affine p).map Def.gate) v)
     (link : Linked p.gates v f q) (n : Nat) :
     Pass p.gates v f q ↔ (∀ g ∈ p.gates, Air.side v g) ∧
       Air.Valid (table p (e.cast ∘ f) n) := by
   have side : (∀ g ∈ p.gates, Air.side v g) ↔ ∀ g ∈ residuals p, Air.side v g := by
-    have h := covers (partition p)
+    have h := covers (partition .affine p)
     constructor
     · exact fun ok g hg => ok g ((h g).mpr (.inr hg))
     · intro ok g hg
@@ -127,7 +127,7 @@ theorem table_iff {p : Plan} {v f q} (e : Air.Encoding F q)
       · exact ok g mem
   rw [pass_iff exactDefs link, side]
   simp only [table, active, Wiring.layout_agrees]
-  apply Air.trace_iff e (fun g hg => link g ((covers (partition p) g).mpr (.inr hg)))
+  apply Air.trace_iff e (fun g hg => link g ((covers (partition .affine p) g).mpr (.inr hg)))
   intro r hr
   obtain ⟨_,rfl⟩ := List.mem_replicate.mp hr
   exact ⟨rfl,rfl⟩
@@ -135,12 +135,12 @@ theorem table_iff {p : Plan} {v f q} (e : Air.Encoding F q)
 -- The actual projection uses canonical reductions, so all the original
 -- reads are linked. The producer may replay directly in the field.
 theorem projected_iff {p : Plan} {q} (e : Air.Encoding F q) (b : Values) (n : Nat) :
-    let w := replay (definitions p) b
+    let w := replay (definitions .affine p) b
     Pass p.gates w (fun i => w i % q) q ↔
       (∀ g ∈ p.gates, Air.side w g) ∧
-      Air.Valid (table p (replay (definitions p) (e.cast ∘ b)) n) := by
-  let w := replay (definitions p) b
-  have defs := ((replay_iff (ordered p) b w).mpr rfl).2
+      Air.Valid (table p (replay (definitions .affine p) (e.cast ∘ b)) n) := by
+  let w := replay (definitions .affine p) b
+  have defs := ((replay_iff (ordered .affine p) b w).mpr rfl).2
   have eq : e.cast ∘ (fun i => w i % q) = e.cast ∘ w := by
     funext i
     exact (e.eq _ _).mpr (Nat.mod_mod _ _)
@@ -152,15 +152,15 @@ theorem projected_iff {p : Plan} {q} (e : Air.Encoding F q) (b : Values) (n : Na
 -- expanded table is substituted into the new domain.
 theorem frequent {p : Plan} {inputs xs qs}
     (ready : prepare p inputs = some xs)
-    (exactDefs : Accept ((definitions p).map Def.gate) (values xs))
+    (exactDefs : Accept ((definitions .affine p).map Def.gate) (values xs))
     (sep : List.Pairwise Nat.Coprime qs) (large : ∀ q ∈ qs, 2^253 ≤ q)
     (passes : ∀ q ∈ qs, SampledTrace.FrequentAt (residuals p) (values xs) q)
     (many : (bits p.width (residuals p) - 1) / 253 < qs.length) :
     check p inputs = true := by
-  apply (check_iff ready).mpr
+  apply (check_iff .affine ready).mpr
   refine ⟨exactDefs, enough ?_ sep large ?_ many⟩
   · intro g hg
-    exact range_ok (prepare_iff.mp ready).2 g ((covers (partition p) g).mpr (.inr hg))
+    exact range_ok (prepare_iff.mp ready).2 g ((covers (partition .affine p) g).mpr (.inr hg))
   · intro q hq
     obtain ⟨K,field,h⟩ := passes q hq
     exact @SampledTrace.frequent_pass K field _ _ _ h
@@ -169,7 +169,7 @@ theorem frequent_evidence {p inputs xs scratch ys qs query formula}
     (source : Source.certified query p formula = true)
     (ready : prepare p inputs = some xs) (positive : 0 < p.width)
     (compiled : prepare (Compare.compile p) (inputs ++ scratch) = some ys)
-    (exactDefs : Accept ((definitions (Compare.compile p)).map Def.gate) (values ys))
+    (exactDefs : Accept ((definitions .affine (Compare.compile p)).map Def.gate) (values ys))
     (sep : List.Pairwise Nat.Coprime qs) (large : ∀ q ∈ qs, 2^253 ≤ q)
     (passes : ∀ q ∈ qs, SampledTrace.FrequentAt (residuals (Compare.compile p)) (values ys) q)
     (many : (bits p.width (residuals (Compare.compile p)) - 1) / 253 < qs.length) :

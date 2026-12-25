@@ -546,7 +546,7 @@ interpreting this projection-only term.
 
 ### Compact integer openings
 
-An opening can transmit just the inputs needed to replay the tape.
+An opening can transmit just the inputs needed to reconstruct the integers.
 Continue the preceding example to verify the same column against the
 same pinned root using a shorter list of integers.
 
@@ -559,15 +559,25 @@ wc -c "$d/record" "$d/boundary"
 `--boundary PLAN RECORD` takes one full `$values` line and checks every
 gate and word bound. The public plan determines which values to send.
 Scan the gates in order, counting comparisons as uses. Omit a variable
-only if its first occurrence is the destination of an addition or
-multiplication by a plan constant, distinct from both operands. Send
-every other variable, including unused slots, in declaration order.
-Constants come from the plan. For instance, if `x` and `y` first occur
-in `x + x = y`, the full assignment `$values 7 14` becomes `$boundary 7`.
+exactly when its first occurrence is the destination of an addition or
+multiplication and it is distinct from both operands. Send every other
+variable, including unused slots, in declaration order. Constants come
+from the plan.
+
+For example, if `x` and `y` first occur in `x * x = y`, the assignment
+`$values 7 49` becomes `$boundary 7`. The decoder recomputes 49 and
+rejects overflow. The square still gets a committed multiplication row.
+If a comparison reads `y` before the multiplication, both values must
+be sent and the multiplication checks the claimed result.
+
+**Compatibility.** Earlier compact files supplied fresh products of two
+witness values. For those plans the old line now has extra fields and
+is rejected. Regenerate it with `--boundary` from the original full record.
+The full format, commitment, statement and proof bytes are unchanged.
 
 The line begins with `$boundary` followed by one ASCII space and one
-unsigned decimal numeral per retained variable. Zero is `0`. Other
-numerals have no leading zeroes. With no retained variables the line
+unsigned decimal numeral per supplied variable. Zero is `0`. Other
+numerals have no leading zeroes. With no supplied variables the line
 is just `$boundary`. A single final newline is optional.
 
 `--commit`, `--trace`, `--verify-link`, `--prove-fri`,
@@ -588,9 +598,12 @@ still processes the full plan and discloses the whole assignment.
 The [compact reader](proof/src/tape/boundary.rs) keeps a reconstructed
 word until both its last read and its turn in the commitment's declaration
 order. It can then recycle the slot. The same boundary supports fresh
-nonces by replaying the definitions for each digest. The default prover
-constructs its field rows from the boundary, and the compact verifier
-replays exact operands again in gate order. Explicit wire-column
+nonces by replaying the definitions for each digest. During that walk the
+default prover appends the reconstructed nonlinear products to the supplied
+words, each group in declaration order. [BoundaryPlan.lean](formal/BoundaryPlan.lean)
+proves that this buffer provides the original affine inputs and keeps every
+nonlinear equation in order. The compact verifier replays exact operands
+again in gate order. Explicit wire-column
 commands and the Horner control still materialize the full assignment.
 
 ### Comparing narrow STARKs
@@ -678,8 +691,9 @@ public=$("$replay" --prove-fri "$root" "$d/plan" "$d/record" "$d/nonce" "$d/quot
 ```
 
 Pin the integer root and the complete public statement independently.
-The default **residual layout** skips the same first-use affine definitions
-that [compact integer replay](#compact-integer-openings) reconstructs.
+The default **residual layout** skips just the affine subset of the
+definitions that [compact integer replay](#compact-integer-openings)
+reconstructs. These are fresh sums and products with a public literal.
 For instance, in `x + x = y` followed by `y = 6`, a fresh `y` can be
 replayed. The equality to 6 remains a row. An earlier read of `y`, even
 in a comparison, prevents its omission. Repeated equations keep their
@@ -695,7 +709,7 @@ Use `--expanded` on either prover for a control with every ring equation.
 
 Here `active` counts committed ring rows before padding.
 Set `n = nextPowerOfTwo(max(2, active))` and `size = 4n`. A plan must
-have at least one ring gate. If all are replayable, the residual layout
+have at least one ring gate. If all are fresh affine definitions, the residual layout
 has zero active rows and two zero rows. The integer checks then carry
 the entire arithmetic claim.
 
@@ -1051,6 +1065,10 @@ A fully determined sum went from two rows to one, but still required
 two padded rows and 1,888 bytes for either proof.
 [The demo](demo.sh) uses the triangle **before** comparison lowering.
 It checks order on the host and leaves three ring rows out of five.
+For `7² + 24² = 25²`, the six private words in
+`$values 7 24 625 49 576 625` become `$boundary 7 24`.
+The prover still retains four private tape inputs and commits both
+witness squares and the equality.
 
 The [public API test](proof/tests/roundtrip.rs) checks that replacing a
 full record with its boundary preserves the root, statement and proof
@@ -1081,8 +1099,10 @@ Count these separately. Each field element occupies 32 bytes.
 | Direct stream | `stream_elements` | Prefixes only |
 | Live tape | `tape_elements` | Prefixes and three weights per live slot |
 
-These statistics concern memory during the opening. For transmitted
-bytes use `wc -c` on the actual record files. The direct stream retains
+These statistics concern memory during the opening. `supplied_slots`
+counts private words in the canonical compact file. `tape_slots` also
+includes the reconstructed nonlinear cuts. `compact_bytes` measures the
+latter buffer. For transmitted bytes use `wc -c` on the actual files. The direct stream retains
 the full record in a single buffer
 (`flat_full_bytes`). On full input the original nested vectors cost `full_bytes`.
 The scaling test runs the stream directly, while the CLI models its
@@ -1099,7 +1119,9 @@ Measure exact integer scratch separately. On a compact input,
 `full_bytes=0` means there is no dense assignment buffer. During replay
 the omitted words need `exact_words × 8 × (plan width / 16)` bytes at
 peak, plus `exact_index_bytes` for the slot map. This is in addition to
-the retained inputs and tape. The slot allocator also uses a temporary
+the supplied words and tape. When there are nonlinear cuts, the prover
+also allocates the larger tape input buffer during the commitment walk.
+The slot allocator also uses a temporary
 last-read array and free list. A chain can use two live exact words in
 dependency order, yet retain every derived word if the first declaration
 is the last value computed. Compare the two schedules with

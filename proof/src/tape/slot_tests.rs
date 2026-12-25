@@ -1,15 +1,44 @@
 //! Test-only bridge to the independent physical storage model. No schedule
 //! is added to the proof format. Lean recomputes when a slot can be freed.
-use super::{Plan, Tape};
+use super::{Gate, Layout, Plan, Tape};
 use std::{
     fmt::Write as _,
     io::Write as _,
     process::{Command, Stdio},
 };
 
+// Each product of private operands remains a committed observation,
+// in its original position among other nonlinear products, even if the
+// corresponding result is absent from the transmitted opening.
+fn products(tape: &Tape<'_>) {
+    let p = tape.graph;
+    let private = |x: usize, y: usize| p.wires[x].is_none() && p.wires[y].is_none();
+    let expected: Vec<_> = p
+        .gates
+        .iter()
+        .filter_map(|gate| match *gate {
+            Gate::Mul([x, y, z]) if private(x, y) => Some([x, y, z]),
+            _ => None,
+        })
+        .collect();
+    for layout in [Layout::Expanded, Layout::Residual] {
+        let observed: Vec<_> = tape
+            .committed(layout)
+            .filter_map(|row| match row.data {
+                [Some(x), Some(y), Some(z)] if row.selector == 1 && private(x, y) => {
+                    Some([x, y, z])
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(observed, expected);
+    }
+}
+
 fn cases(out: &mut String, src: &str, conflicts: &[(usize, usize)]) {
     let plan = Plan::parse(src).unwrap();
     let tape = Tape::compile(&plan).unwrap();
+    products(&tape);
     let mut colors: Vec<_> = tape.wires.iter().map(|w| w.slot).collect();
     let mut emit = |verdict: &str, slots: &[u16]| {
         write!(out, "{verdict} {}", tape.live_slots()).unwrap();
@@ -40,6 +69,7 @@ fn cases(out: &mut String, src: &str, conflicts: &[(usize, usize)]) {
 fn exact_case(out: &mut String, src: &str, data: &str, valid: bool, conflicts: &[(usize, usize)]) {
     let plan = Plan::parse(src).unwrap();
     let tape = Tape::compile(&plan).unwrap();
+    products(&tape);
     let (mut slots, peak) = tape.exact_slots();
     for id in &mut slots {
         if *id == super::NONE {
@@ -57,11 +87,20 @@ fn exact_case(out: &mut String, src: &str, data: &str, valid: bool, conflicts: &
         let boundary = Tape::compile(&plan).unwrap().decode_boundary(data).unwrap();
         assert_eq!(observed, boundary.materialize());
         assert_eq!(observed.len(), slots.len());
+        let (tape, inputs) = boundary.into_tape(None);
+        let limbs = plan.bits / 16;
+        assert!(limbs <= 4);
+        assert_eq!(data.split_whitespace().count(), tape.supplied() + 1);
+        assert_eq!(inputs.len(), tape.slots() * limbs);
+        let decimal = |word: &[u64]| word.iter().rev().fold(0u64, |x, limb| (x << 16) + limb);
         for word in &observed {
-            assert!(word.len() <= 4);
-            let x = word.iter().rev().fold(0u64, |x, limb| (x << 16) + limb);
-            write!(words, " {x}").unwrap();
+            write!(words, " {}", decimal(word)).unwrap();
         }
+        words.push_str("|$values");
+        for word in inputs.chunks_exact(limbs) {
+            write!(words, " {}", decimal(word)).unwrap();
+        }
+        assert_eq!(tape.compact(observed).unwrap(), inputs);
     }
     let mut emit = |kind: &str, slots: &[u16]| {
         write!(out, "{kind} {peak}").unwrap();
@@ -80,6 +119,19 @@ fn exact_case(out: &mut String, src: &str, data: &str, valid: bool, conflicts: &
 }
 
 fn exact_cases(out: &mut String) {
+    // Reconstruct a square, keep both occurrences, and reject overflow
+    // and the old redundant spelling of the first destination.
+    let square = "NO-NAT-1 16\nv\nv\nv\nmul 1 1 0\nmul 1 1 0\nadd 0 1 2\nlt 1 2\n";
+    exact_case(out, square, "$boundary 255", true, &[(0, 2)]);
+    exact_case(out, square, "$boundary 256", false, &[]);
+    exact_case(out, square, "$boundary 65025 255", false, &[]);
+    let prior = "NO-NAT-1 16\nv\nv\nlt 0 1\nmul 0 0 1\n";
+    exact_case(out, prior, "$boundary 2 4", true, &[]);
+    exact_case(out, prior, "$boundary 2", false, &[]);
+    let self_read = "NO-NAT-1 16\nv\nmul 0 0 0\n";
+    exact_case(out, self_read, "$boundary 1", true, &[]);
+    exact_case(out, self_read, "$boundary", false, &[]);
+
     // 1 and 2 are never read by a later gate. Both wait for declaration 0.
     let blocked = "NO-NAT-1 16\nv\nv\nv\nv\nk 5\nk 2\nadd 3 4 1\nmul 5 3 2\nadd 3 5 0\n";
     exact_case(out, blocked, "$boundary 7", true, &[(1, 2), (1, 0), (0, 3)]);
@@ -141,6 +193,7 @@ fn check_physical_sweeps() {
         writeln!(chain, "v\nadd {0} {0} {i}", i - 1).unwrap();
     }
     cases(&mut input, &chain, &[(31, 32)]);
+    exact_case(&mut input, &chain, "$boundary 0", true, &[(31, 32)]);
     for stride in [1, 3, 5, 7] {
         for offset in 0..8 {
             let [x, k, s, p, t, m, u, z] = std::array::from_fn(|i| (stride * i + offset) % 8);
@@ -153,14 +206,14 @@ fn check_physical_sweeps() {
             );
             cases(&mut input, &graph, &[(x, t), (s, m), (u, z)]);
             let mut values = [0; 8];
-            for (i, n) in [(x, 1), (t, 10), (m, 100), (z, 10200)] {
+            for (i, n) in [(x, 1), (z, 10200)] {
                 values[i] = n;
             }
             let mut data = String::from("$boundary");
             for v in values.into_iter().filter(|v| *v != 0) {
                 write!(data, " {v}").unwrap();
             }
-            exact_case(&mut input, &graph, &data, true, &[]);
+            exact_case(&mut input, &graph, &data, true, &[(t, m)]);
         }
     }
 

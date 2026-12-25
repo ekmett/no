@@ -46,7 +46,10 @@ recovered wires in their original order. The compact line contains no
 prover-selected addresses. [AffineTape.lean](formal/AffineTape.lean)
 establishes uniqueness of replay for an ordered region, and
 [BoundaryPlan.lean](formal/BoundaryPlan.lean) proves the order for the
-public selection algorithm. [`No.Boundary.roundtrip`](formal/BoundaryText.lean)
+public selection algorithm. The opening reconstructs fresh products
+of two witness values as well as affine definitions. `No.Boundary.products`
+proves that every such multiplication stays in the residual trace.
+[`No.Boundary.roundtrip`](formal/BoundaryText.lean)
 shows that packing and reconstructing an accepted assignment recovers
 its original inputs. The verifier still processes every wire. A succinct
 argument connecting two committed oracles is open.

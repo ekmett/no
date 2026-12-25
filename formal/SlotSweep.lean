@@ -202,15 +202,15 @@ private theorem localStep {g : Gate} {j row slots seen live fresh}
     (extra : ∀ d : Def, fresh = some d → d.gate = g)
     (s : Source) (input : ∀ i, s = .wire i → i ∈ g.reads)
     (width : Nat) (w u v : Nat → F) (k : F) :
-    let e := event j g row (Boundary.select slots seen g) fresh live
+    let e := event j g row (Boundary.select .affine slots seen g) fresh live
     Local (access e) (fun a =>
       specialize width e.action.retire w (DeltaSweep.cross u v e (step a s k))) := by
-  let e := event j g row (Boundary.select slots seen g) fresh live
+  let e := event j g row (Boundary.select .affine slots seen g) fresh live
   constructor
   · intro a b h
     have seeded := h.seed s k
     apply Agree.retire _ _ (by simp [event,access]; grind)
-    cases defn : Boundary.select slots seen g with
+    cases defn : Boundary.select .affine slots seen g with
     | some d => exact seeded.shift u d (operands (Boundary.selected defn).1).2.2
     | none =>
       cases product : fresh with
@@ -223,7 +223,7 @@ private theorem localStep {g : Gate} {j row slots seen live fresh}
       cases s <;> simp [step,bump] at * <;> grind
     simp only [specialize]
     rw [if_neg (by simp [event,absent])]
-    cases defn : Boundary.select slots seen g with
+    cases defn : Boundary.select .affine slots seen g with
     | some d =>
       obtain ⟨x,y,z⟩ := operands (Boundary.selected defn).1
       exact (AffineTape.unchanged u _ d i (by grind) (by grind) (by grind)).trans unchanged
@@ -244,7 +244,7 @@ private theorem localStep {g : Gate} {j row slots seen live fresh}
     · rename_i notRetired
       simp only [access,Bool.or_eq_true,beq_iff_eq] at close
       have dest := close.resolve_left notRetired
-      cases h : Boundary.select slots seen g <;> simp [event,h] at dest
+      cases h : Boundary.select .affine slots seen g <;> simp [event,h] at dest
       rename_i d
       subst i
       have ne : d.x ≠ d.z ∧ d.y ≠ d.z := by
@@ -266,20 +266,20 @@ def Pass.apply (p : Pass F) (width : Nat) (t : Event × F) (a : Form F) : Form F
 
 private theorem localEvent {g : Gate} {j row slots seen live} (h : layout g = some row)
     (p : Pass F) (width : Nat) (k : F) :
-    let t := event j g row (Boundary.select slots seen g) (DeltaTape.select slots seen g) live
+    let t := event j g row (Boundary.select .affine slots seen g) (Boundary.select .opening slots seen g) live
     Local (access t) (p.apply width (t,k)) := by
-  let t := event j g row (Boundary.select slots seen g) (DeltaTape.select slots seen g) live
+  let t := event j g row (Boundary.select .affine slots seen g) (Boundary.select .opening slots seen g) live
   have wire (i : Nat) (hit : source (t,k) = .wire i) : i ∈ g.reads := by
-    cases hd : Boundary.select slots seen g <;> simp [source,t,event,hd] at hit
+    cases hd : Boundary.select .affine slots seen g <;> simp [source,t,event,hd] at hit
     exact operand j h hit
   cases p with
   | ordinary u =>
     have ok := localStep (j := j) (row := row) (slots := slots) (seen := seen) (live := live)
       (fresh := none) (by simp) _ wire width u u u k
-    cases hd : Boundary.select slots seen g <;>
+    cases hd : Boundary.select .affine slots seen g <;>
       simpa [Pass.apply,LiveTape.Action.apply,action,source,t,event,hd,access,DeltaSweep.cross] using ok
   | delta u v =>
-    apply localStep (fun _ hd => (DeltaTape.selected hd).1) _ _ width (DeltaTape.change u v) u v k
+    apply localStep (fun _ hd => (Boundary.selected hd).1) _ _ width (DeltaTape.change u v) u v k
     intro i hit
     apply wire
     change DeltaSweep.varying (source (t,k)) = .wire i at hit

@@ -48,10 +48,10 @@ private theorem cross_eval {q width} (e : Air.Encoding F q) {l r : Values}
     (hl : g.holds l) (hr : g.holds r) :
     let u := e.cast ∘ l
     let v := e.cast ∘ r
-    let t := event j g row (Boundary.select slots seen g) (DeltaTape.select slots seen g) live
+    let t := event j g row (Boundary.select .affine slots seen g) (Boundary.select .opening slots seen g) live
     eval width (change u v) (cross u v t a) = eval width (change u v) a := by
   dsimp only
-  cases h : Boundary.select slots seen g with
+  cases h : Boundary.select .affine slots seen g with
   | some d =>
     have same := (Boundary.selected h).1
     rw [← same] at lim hl hr
@@ -60,10 +60,10 @@ private theorem cross_eval {q width} (e : Air.Encoding F q) {l r : Values}
     obtain ⟨c,hc⟩ := Boundary.selected_literal h mul
     exact fixed _ c hc
   | none =>
-    cases h : DeltaTape.select slots seen g with
+    cases h : Boundary.select .opening slots seen g with
     | none => rfl
     | some d =>
-      have same := (DeltaTape.selected h).1
+      have same := (Boundary.selected h).1
       rw [← same] at lim hl hr
       exact congrArg (a.bias + ·) (DeltaTape.step_delta e a.coeff d lim hl hr)
 
@@ -71,11 +71,11 @@ private theorem single_eval {q width} (e : Air.Encoding F q) {l : Values}
     {slots g seen row live j fresh} (a : Form F) (lim : ∀ i ∈ g.reads, i < width)
     (hl : g.holds l) :
     let u := e.cast ∘ l
-    let t := event j g row (Boundary.select slots seen g) fresh live
+    let t := event j g row (Boundary.select .affine slots seen g) fresh live
     eval width u (t.action.apply width u a) = eval width u a := by
   dsimp only [LiveTape.Action.apply]
   rw [specialize_eval _ _ _ _ (e.cast ∘ l) _ (fun _ _ => rfl) (fun _ _ => rfl)]
-  cases h : Boundary.select slots seen g with
+  cases h : Boundary.select .affine slots seen g with
   | none => rfl
   | some d =>
     have same := (Boundary.selected h).1
@@ -93,13 +93,13 @@ private theorem released {g : Gate} {slots seen j row live i fresh}
     (extra : ∀ d : Def, fresh = some d → d.gate = g)
     (w u v : Nat → F) (width : Nat) (a : Form F) (early : i ∉ live)
     (miss : i ∉ g.reads → a.coeff i = 0) :
-    let t := event j g row (Boundary.select slots seen g) fresh live
+    let t := event j g row (Boundary.select .affine slots seen g) fresh live
     (specialize width t.action.retire w (cross u v t a)).coeff i = 0 := by
   dsimp only [specialize]
   split
   · rfl
   · rename_i notRetired
-    cases h : Boundary.select slots seen g with
+    cases h : Boundary.select .affine slots seen g with
     | some d =>
       have ne : d.x ≠ d.z ∧ d.y ≠ d.z := by
         simp [Boundary.select,guard,Option.bind_eq_some_iff] at h
@@ -123,11 +123,11 @@ private theorem released {g : Gate} {slots seen j row live i fresh}
 private theorem base_released {g : Gate} {slots seen j row live i fresh}
     (u : Nat → F) (width : Nat) (a : Form F) (early : i ∉ live)
     (miss : i ∉ g.reads → a.coeff i = 0) :
-    let t := event j g row (Boundary.select slots seen g) fresh live
+    let t := event j g row (Boundary.select .affine slots seen g) fresh live
     (t.action.apply width u a).coeff i = 0 := by
   have h := released (slots := slots) (seen := seen) (j := j) (row := row)
     (fresh := none) (by simp) u u u width a early miss
-  cases e : Boundary.select slots seen g <;>
+  cases e : Boundary.select .affine slots seen g <;>
     simpa [e,LiveTape.Action.apply,event,cross] using h
 
 def base (width : Nat) (u : Nat → F) (ts : List (Event × F)) :=
@@ -155,14 +155,14 @@ private theorem advance {q width} (e : Air.Encoding F q) {l r : Values} {slots g
     (hl : g.holds l) (hr : g.holds r) (layoutEq : layout g = some row)
     {ts : List (Event × F)}
     (tail : Balance width (e.cast ∘ l) (e.cast ∘ r) j (g.reads ++ live) ts) (k : F) :
-    let t := event j g row (Boundary.select slots seen g) (DeltaTape.select slots seen g) live
+    let t := event j g row (Boundary.select .affine slots seen g) (Boundary.select .opening slots seen g) live
     Balance width (e.cast ∘ l) (e.cast ∘ r) j live ((t,k)::ts) := by
-  let t := event j g row (Boundary.select slots seen g) (DeltaTape.select slots seen g) live
+  let t := event j g row (Boundary.select .affine slots seen g) (Boundary.select .opening slots seen g) live
   let s := source (t,k)
   let u := e.cast ∘ l
   let v := e.cast ∘ r
   have wire (i) (hi : s = .wire i) : i ∈ g.reads := by
-    cases pick : Boundary.select slots seen g <;> simp [s,source,t,event,pick] at hi
+    cases pick : Boundary.select .affine slots seen g <;> simp [s,source,t,event,pick] at hi
     exact operand j layoutEq hi
   have scope : inScope width s := by
     cases h : s with
@@ -176,7 +176,7 @@ private theorem advance {q width} (e : Air.Encoding F q) {l r : Values} {slots g
         eval width (e.cast ∘ w) (base width (e.cast ∘ w) ts) + k * Wiring.read (e.cast ∘ w) s := by
     let a := base width (e.cast ∘ w) ts
     exact (single_eval (j := j) (row := row) (live := live) (seen := seen) (slots := slots)
-      (fresh := DeltaTape.select slots seen g) e (step a s k) lim ok).trans
+      (fresh := Boundary.select .opening slots seen g) e (step a s k) lim ok).trans
         (eval_step _ _ _ scope)
   have deltaStep : eval width (change u v) (sweep width u v ((t,k)::ts)) =
       eval width (change u v) (sweep width u v ts) + k * (Wiring.read v s - Wiring.read u s) := by
@@ -195,7 +195,7 @@ private theorem advance {q width} (e : Air.Encoding F q) {l r : Values} {slots g
     grind
   · intro sel
     have unchanged : Wiring.read v s = Wiring.read u s := by
-      cases pick : Boundary.select slots seen g <;> cases g <;> cases j <;>
+      cases pick : Boundary.select .affine slots seen g <;> cases g <;> cases j <;>
         simp [selector,layout] at sel layoutEq <;> subst row <;>
         simp [s,source,t,event,pick,column,Extraction.column,Wiring.read]
     rw [deltaStep,unchanged,tail.fixed sel]
@@ -206,11 +206,11 @@ private theorem advance {q width} (e : Air.Encoding F q) {l r : Values} {slots g
     have left (w : Nat → F) (h : i ∉ g.reads → (base width w ts).coeff i = 0) :
         (base width w ((t,k)::ts)).coeff i = 0 :=
       base_released (j := j) (row := row) (seen := seen) (slots := slots)
-        (fresh := DeltaTape.select slots seen g)
+        (fresh := Boundary.select .opening slots seen g)
         w width (step (base width w ts) s k) early (fun hi => seed_zero (off hi) (h hi) k)
     refine ⟨left u (fun hi => (rest hi).1),left v (fun hi => (rest hi).2.1),?_⟩
     apply released (j := j) (row := row) (seen := seen) (slots := slots)
-      (fresh := DeltaTape.select slots seen g) (fun _ h => (DeltaTape.selected h).1)
+      (fresh := Boundary.select .opening slots seen g) (fun _ h => (Boundary.selected h).1)
       (change u v) u v width (step (sweep width u v ts) (varying s) k) early
     intro hi
     have miss := off hi
@@ -341,8 +341,8 @@ theorem streamed_opening {q plan left right xs ys n} (e : Air.Encoding F q)
   have bounds : ∀ g ∈ plan.gates, ∀ i ∈ g.reads, i < plan.slots.length := by
     rw [← b.width]
     exact range.2
-  have fixed := (replay_iff (Boundary.ordered plan) (values ys) (values ys)).mp
-    ⟨fun _ _ => rfl,((Residual.check_iff new).mp ok₁).1⟩
+  have fixed := (replay_iff (Boundary.ordered .affine plan) (values ys) (values ys)).mp
+    ⟨fun _ _ => rfl,((Residual.check_iff .affine new).mp ok₁).1⟩
   rw [same e old new ok₀ ok₁, Extraction.expected, Opening.eval _ _ roots.roots away]
   apply ResidualSweep.streamed_opening e plan (values ys) j bounds count positive
     roots.invertible roots.distinct roots.length roots.roots away (Opening.degree ..)

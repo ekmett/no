@@ -131,12 +131,12 @@ impl RevisionProver<'_> {
         }
 
         let mut hash = integer_hasher(graph, nonce);
-        let mut compact = Vec::with_capacity(self.tape.slots() * limbs);
+        let mut compact = vec![0; self.tape.slots() * limbs];
         for id in 0..graph.wires.len() {
             let word = self.word(&edits, id);
             graph.absorb_word(&mut hash, word);
             if self.tape.retained(id) {
-                compact.extend_from_slice(word);
+                compact[self.tape.limbs(id)].copy_from_slice(word);
             }
         }
         if *hash.finalize().as_bytes() != pin {

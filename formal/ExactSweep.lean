@@ -26,7 +26,7 @@ def Event.output : Event → Option Nat
   | _ => none
 
 private abbrev Blocked := Std.HashSet Nat
-private def blocked (p : Plan) := Std.HashSet.ofList ((definitions p).map Def.z)
+private def blocked (p : Plan) := Std.HashSet.ofList ((definitions .opening p).map Def.z)
 
 -- The first unavailable definition blocks all later outputs. A gate
 -- can release several previously completed words at once.
@@ -45,7 +45,7 @@ private def schedule : List (Gate × Option Def) → Blocked → List Nat → Ar
     schedule rest ready (pending.dropWhile free) (acc.push act ++ out.toArray)
 
 def events (p : Plan) : List Event :=
-  let rows := collectGates p.slots.toArray (fun g d => some (g,d)) p.gates ∅
+  let rows := collectGates .opening p.slots.toArray (fun g d => some (g,d)) p.gates ∅
   schedule rows (blocked p) (List.range p.slots.length) #[]
 
 private theorem project (rows waiting pending acc) :
@@ -71,12 +71,12 @@ private theorem project (rows waiting pending acc) :
       <;> simp [Event.definition,Event.residual,Event.output]
 
 theorem traversal (p : Plan) :
-    (events p).filterMap Event.definition = definitions p ∧
-    (events p).filterMap Event.residual = residuals p ∧
+    (events p).filterMap Event.definition = definitions .opening p ∧
+    (events p).filterMap Event.residual = remaining .opening p ∧
     (events p).filterMap Event.output = List.range p.slots.length := by
   unfold events
   dsimp only
-  have h := project (collectGates p.slots.toArray (fun g d => some (g,d)) p.gates ∅)
+  have h := project (collectGates .opening p.slots.toArray (fun g d => some (g,d)) p.gates ∅)
     (blocked p) (List.range p.slots.length) #[]
   simp only [List.filterMap_nil,List.nil_append] at h
   rw [project_collect, project_collect] at h
@@ -213,12 +213,12 @@ private theorem bind_exists {slots : Slots} {xs : List Nat}
         subst x
         exact ⟨full,.constant bind⟩
 
-private theorem index {p : Plan} {i} (hidden : i ∈ (definitions p).map Def.z) :
-    i < p.slots.length := (List.getElem?_eq_some_iff.mp (private_slot p i hidden)).choose
+private theorem index {p : Plan} {i} (hidden : i ∈ (definitions .opening p).map Def.z) :
+    i < p.slots.length := (List.getElem?_eq_some_iff.mp (private_slot .opening p i hidden)).choose
 
 private theorem readback {p : Plan} {payload seed w}
-    (init : Binds (mask p.slots (definitions p)) payload seed)
-    (agree : AffineTape.Boundary (definitions p) (values seed) w) :
+    (init : Binds (mask p.slots (definitions .opening p)) payload seed)
+    (agree : AffineTape.Boundary (definitions .opening p) (values seed) w) :
     let xs := (List.range p.slots.length).map w
     values xs = w ∧ (∃ full, Binds p.slots full xs) ∧ payload = pack p xs := by
   let xs := (List.range p.slots.length).map w
@@ -227,28 +227,28 @@ private theorem readback {p : Plan} {payload seed w}
     funext i
     by_cases hi : i < p.slots.length
     · simp [values,xs,List.getElem?_range hi]
-    · have miss : i ∉ (definitions p).map Def.z := fun h => hi (index h)
+    · have miss : i ∉ (definitions .opening p).map Def.z := fun h => hi (index h)
       have hs : seed.length ≤ i := by omega
       have hx : xs.length ≤ i := by simp [xs]; omega
       simp [values,agree _ miss,List.getElem?_eq_none hx,List.getElem?_eq_none hs]
   obtain ⟨full,bind⟩ := bind_exists (slots := p.slots) (xs := xs) (by simp [xs]) (by
     intro i x literal
     have hi := (List.getElem?_eq_some_iff.mp literal).choose
-    have miss : i ∉ (definitions p).map Def.z := by
+    have miss : i ∉ (definitions .opening p).map Def.z := by
       intro h
-      rw [private_slot p i h] at literal
+      rw [private_slot .opening p i h] at literal
       simp at literal
-    have fixed : (mask p.slots (definitions p))[i]? = some (some x) := by
+    have fixed : (mask p.slots (definitions .opening p))[i]? = some (some x) := by
       simp [mask,literal]
       exact fun d hd e => (miss (List.mem_map.mpr ⟨d,hd,e⟩)).elim
     simp [xs,List.getElem?_range hi,agree _ miss,Scalar.constant init fixed])
   refine ⟨vals,⟨full,bind⟩,?_⟩
-  obtain ⟨prior,b,kept⟩ := seed_exists bind
+  obtain ⟨prior,b,kept⟩ := seed_exists .opening bind
   apply inputs_eq init b
   intro i hi
-  have miss : i ∉ (definitions p).map Def.z := by
+  have miss : i ∉ (definitions .opening p).map Def.z := by
     intro h
-    simp [mask,private_slot p i h] at hi
+    simp [mask,private_slot .opening p i h] at hi
     obtain ⟨d,hd,rfl⟩ := List.mem_map.mp h
     exact hi d hd rfl
   rw [← kept i miss,vals,agree i miss]
@@ -256,15 +256,15 @@ private theorem readback {p : Plan} {payload seed w}
 -- The boundary vector fills only permanent input positions. The zero
 -- placeholders in the seed are inaccessible to physical reads.
 def replayExact (p : Plan) (c : Colors) (data : List Nat) : Option (List Nat) := do
-  let seed ← fill (mask p.slots (definitions p)) data
+  let seed ← fill (mask p.slots (definitions .opening p)) data
   run c (values seed) (2^p.width) (events p) (Array.replicate c.peak 0)
 
 private theorem observed {p : Plan} {c data xs}
     (safe : validate p c = true) :
     replayExact p c data = some xs ↔
-      ∃ seed, Binds (mask p.slots (definitions p)) data seed ∧
-        let w := replay (definitions p) (values seed)
-        Accept (residuals p) w ∧ (∀ i < p.slots.length, w i < 2^p.width) ∧
+      ∃ seed, Binds (mask p.slots (definitions .opening p)) data seed ∧
+        let w := replay (definitions .opening p) (values seed)
+        Accept (remaining .opening p) w ∧ (∀ i < p.slots.length, w i < 2^p.width) ∧
           xs = (List.range p.slots.length).map w := by
   obtain ⟨final,scheduleOk⟩ := Option.isSome_iff_exists.mp (Bool.and_eq_true_iff.mp safe).2
   simp [replayExact,Option.bind_eq_some_iff,fill_iff]
@@ -272,8 +272,8 @@ private theorem observed {p : Plan} {c data xs}
   intro seed
   apply and_congr_right
   intro init
-  let w := replay (definitions p) (values seed)
-  obtain ⟨same,defs⟩ := (replay_iff (ordered p) (values seed) w).mpr rfl
+  let w := replay (definitions .opening p) (values seed)
+  obtain ⟨same,defs⟩ := (replay_iff (ordered .opening p) (values seed) w).mpr rfl
   obtain ⟨decl,checks,outputs⟩ := traversal p
   have current : Represents c (Array.replicate c.peak none)
       (Array.replicate c.peak 0) (values seed) w := by
@@ -281,7 +281,7 @@ private theorem observed {p : Plan} {c data xs}
     intro i present
     have base : c.slot i = c.peak := by
       simpa [ready,Array.getElem?_replicate] using present
-    have kept : i ∉ (definitions p).map Def.z := by
+    have kept : i ∉ (definitions .opening p).map Def.z := by
       intro h
       have shape := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp
         (Bool.and_eq_true_iff.mp safe).1).1).2
@@ -305,9 +305,9 @@ theorem replay_iff {p : Plan} {c data xs} (safe : validate p c = true) :
   rw [observed safe]
   constructor
   · rintro ⟨seed,init,rest,fit,rfl⟩
-    let w := replay (definitions p) (values seed)
+    let w := replay (definitions .opening p) (values seed)
     let out := (List.range p.slots.length).map w
-    obtain ⟨agree,valid⟩ := (AffineTape.replay_iff (ordered p) (values seed) w).mpr rfl
+    obtain ⟨agree,valid⟩ := (AffineTape.replay_iff (ordered .opening p) (values seed) w).mpr rfl
     obtain ⟨vals,⟨full,bind⟩,eq⟩ := readback init agree
     have rangeOK : InRange p out := by
       constructor
@@ -319,7 +319,7 @@ theorem replay_iff {p : Plan} {c data xs} (safe : validate p c = true) :
         simpa [List.all_eq_true] using bound
     have prepared := prepare_iff.mpr ⟨bind,rangeOK⟩
     have checked : check p full = true := by
-      apply (Residual.check_iff prepared).mpr
+      apply (Residual.check_iff .opening prepared).mpr
       rw [vals]
       exact ⟨valid,rest⟩
     exact ⟨full,(unique_payload prepared checked data).mpr eq,prepared,checked⟩
@@ -329,13 +329,40 @@ theorem replay_iff {p : Plan} {c data xs} (safe : validate p c = true) :
     rw [b.unique bind] at ran
     refine ⟨seed,init,?_⟩
     rw [← ran,← bind.width]
-    refine ⟨(Residual.compact_iff decoded prepared).mp checked,?_,?_⟩
+    refine ⟨(Residual.compact_iff .opening decoded prepared).mp checked,?_,?_⟩
     · intro i hi
       simpa [values,hi] using range.1 _ (List.getElem_mem hi)
     · apply List.ext_getElem
       · simp
       · intro i hi _
         simp [values,hi]
+
+-- The smaller exact payload suffices for the original affine reverse
+-- sweep with its own, independently checked field slot assignment.
+theorem affine_opening {q n p data xs exactSlots fieldSlots} {F : Type} [Lean.Grind.Field F]
+    (e : Air.Encoding F q) (j : Extraction.Slot)
+    (safe : validate p exactSlots = true) (field : SlotSweep.check p fieldSlots = true)
+    (ok : replayExact p exactSlots data = some xs)
+    {active pad : List F} {z : F} {f : F → F}
+    (count : active.length = (Residual.active (residuals p)).length)
+    (positive : 0 < n) (roots : Extraction.Roots n (active ++ pad)) (away : z^n ≠ 1)
+    (small : Polynomial.Degree (n-1) f)
+    (rows : (active ++ pad).map f = (Residual.table p (e.cast ∘ values xs) n).map
+      (fun r => Extraction.column (fun _ => r) j 0)) :
+    ∃ seed, tapeSeed p (tapeInputs p data xs) = some seed ∧
+      SlotSweep.stream fieldSlots p (e.cast ∘ values seed) j n z active pad = some (f z) := by
+  obtain ⟨_,decoded,ready,checked⟩ := (replay_iff safe).mp ok
+  obtain ⟨seed,filled,same⟩ := restored .affine decoded ready
+  obtain ⟨bind,ranges⟩ := prepare_iff.mp ready
+  have scope : ∀ g ∈ p.gates, ∀ i ∈ g.reads, i < p.slots.length := by
+    rw [← bind.width]
+    exact ranges.2
+  refine ⟨seed,?_,?_⟩
+  · rwa [(unique_payload ready checked data).mp decoded,tape_fill bind.width]
+  rw [SlotSweep.residual field]
+  apply ResidualSweep.streamed_opening e p (values seed) j scope count positive
+    roots.invertible roots.distinct roots.length roots.roots away small
+  rwa [← same]
 
 -- Visit the first n declarations of a checked record. Skip residual
 -- tests and stop immediately after the last requested emission. The
@@ -386,7 +413,7 @@ private theorem through_run {c base limit es m xs} (ok : run c base limit es m =
         simp [through,run,fit,ih more n]
 
 def visit (p : Plan) (c : Colors) (data : List Nat) (n : Nat) : Option (List Nat) := do
-  let seed ← fill (mask p.slots (definitions p)) data
+  let seed ← fill (mask p.slots (definitions .opening p)) data
   run c (values seed) (2^p.width) (through (events p) n) (Array.replicate c.peak 0)
 
 theorem visit_prefix {p c data xs} (safe : validate p c = true)
@@ -451,6 +478,7 @@ theorem prepared {p : Plan} {c data xs} (safe : validate p c = true)
 
 #print axioms traversal
 #print axioms replay_iff
+#print axioms affine_opening
 #print axioms visit_prefix
 #print axioms visit_all
 #print axioms position

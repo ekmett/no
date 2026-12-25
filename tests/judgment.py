@@ -45,11 +45,25 @@ def compare_proofs(folder, link, full, previous=None):
     # A commitment made from the boundary must also open as the full record.
     root = run(replay, "--commit", ring, boundary, nonce).strip()
     original = (root, ring, full, nonce)
-    # Each omitted integer has exactly one defining row. The remaining
-    # rows determine the public extension domain, even if there are none.
-    omitted = len(full.read_text().split()) - len(boundary.read_text().split())
-    rows = sum(line.startswith(("add ", "mul ", "eq ")) for line in ring.read_text().splitlines())
-    active = rows - omitted
+    # A deterministic witness product needs no token but still has a row.
+    constants, seen = [], set()
+    rows = omitted = cuts = 0
+    for line in ring.read_text().splitlines()[1:]:
+        op, *args = line.split()
+        if op in ("v", "k"):
+            constants.append(op == "k")
+            continue
+        ids = list(map(int, args))
+        rows += op in ("add", "mul", "eq")
+        if op in ("add", "mul"):
+            x, y, z = ids
+            if not constants[z] and z not in seen and z not in (x, y):
+                omitted += 1
+                cuts += op == "mul" and not constants[x] and not constants[y]
+        seen.update(ids)
+    sent = len(boundary.read_text().split()) - 1
+    assert len(full.read_text().split()) - 1 == sent + omitted
+    active = rows - omitted + cuts
 
     def padded(n):
         return 1 << (max(2, n) - 1).bit_length()
@@ -61,7 +75,7 @@ def compare_proofs(folder, link, full, previous=None):
         measured = folder / f"{name}.tape"
         statement = run(replay, "--prove-fri-reference", *flags, *original, reference)
         stats = dict(ring_rows=count, domain=padded(count), expanded_rows=rows,
-                     omitted_rows=rows - count)
+                     supplied_slots=sent, tape_slots=sent + cuts, omitted_rows=rows - count)
         assert run(replay, "--prove-fri", "--stats", *flags, *original, measured,
                    expect_stats=stats) == statement
         assert measured.read_bytes() == reference.read_bytes()

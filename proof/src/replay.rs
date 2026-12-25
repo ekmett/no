@@ -17,6 +17,7 @@ no-replay --prove-fri-reference [--expanded] ROOT PLAN RECORD NONCE NEW_PROOF
 no-replay --verify-fri ROOT STATEMENT PROOF
 no-replay --verify-projection ROOT PLAN RECORD NONCE STATEMENT PROOF
 --boundary checks one $values record and emits its $boundary.
+Fresh products are reconstructed. Products of two witnesses keep their rows.
 Commit, trace, proof and verification commands accept either opening.
 The default layout commits residual rows. --expanded commits all ring gates.
 FRI checks sampled arithmetic rows and folds. Both forms reveal the whole record. NO_JOBS sets the replay worker cap.";

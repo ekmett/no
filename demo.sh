@@ -54,6 +54,8 @@ printf '%s\n' "$root" > "$out/root"
 "$NO_REPLAY" --verify-link "$root" "$out/triangle.air" "$out/first.values" "$out/nonce" "$out/column" > "$out/opening.log"
 cut -d' ' -f1-5 "$out/opening.log"
 "$NO_REPLAY" --boundary "$out/triangle.air" "$out/first.values" > "$out/triangle.boundary"
+echo "The compact opening sends the two legs. Both witness squares still have proof rows."
+cat "$out/first.values" "$out/triangle.boundary"
 
 prove_layout() {
   local name=$1 root=$2 plan=$3 record=$4 nonce=$5

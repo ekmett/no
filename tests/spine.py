@@ -111,7 +111,7 @@ def prove(name, body, weights=None):
     nonce, proof, short = (root / (name + ext) for ext in (".nonce", ".proof", ".open"))
     short.write_text(run(replay, "--boundary", plan, full))
     if weights:
-        assert len(short.read_text().split()) - 1 <= 6 * len(weights)
+        assert len(short.read_text().split()) - 1 == 5 * len(weights)
     pin = run(replay, "--commit", plan, short, nonce).strip()
     claim = run(replay, "--prove-fri", pin, plan, full, nonce, proof).strip()
     for opening in (full, short):

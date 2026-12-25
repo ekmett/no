@@ -44,18 +44,18 @@ def timeline (slots : Array (Option Nat)) (j : Extraction.Slot) :
     let next := seen.insertMany g.reads
     match layout g with
     | none => timeline slots j gs next live
-    | some r => event j g r (select slots seen g) (DeltaTape.select slots seen g) live ::
+    | some r => event j g r (select .affine slots seen g) (select .opening slots seen g) live ::
         timeline slots j gs next (g.reads ++ live)
 
 theorem seeds (slots j gs seen live) :
     (timeline slots j gs seen live).filterMap Event.seed =
-      ((keep slots gs seen).filterMap layout).map (column j) := by
+      ((keep .affine slots gs seen).filterMap layout).map (column j) := by
   induction gs generalizing seen live with
   | nil => rfl
   | cons g gs ih =>
     rw [timeline, keep, collectGates]
     unfold keep at ih
-    cases layoutEq : layout g <;> cases selectEq : select slots seen g <;>
+    cases layoutEq : layout g <;> cases selectEq : select .affine slots seen g <;>
       simp [event, ih, layoutEq]
 
 private inductive Ready (width : Nat) (ds : List Def) : (Nat → Prop) → List Event → Prop where
@@ -69,23 +69,23 @@ private inductive Ready (width : Nat) (ds : List Def) : (Nat → Prop) → List 
 
 private theorem ready {slots width ds gs seen live prior} (j : Extraction.Slot)
     (scope : ∀ g ∈ gs, ∀ i ∈ g.reads, i < width)
-    (includes : ∀ d ∈ scan slots gs seen, d ∈ ds)
-    (later : ∀ d ∈ ds, d.z ∈ live ∨ d ∈ scan slots gs seen)
+    (includes : ∀ d ∈ scan .affine slots gs seen, d ∈ ds)
+    (later : ∀ d ∈ ds, d.z ∈ live ∨ d ∈ scan .affine slots gs seen)
     (priorOk : ∀ i ∈ live, prior i) :
     Ready width ds prior (timeline slots j gs seen live) := by
   induction gs generalizing seen live prior with
   | nil => exact .nil
   | cons g gs ih =>
-    have inc : ∀ d ∈ scan slots gs (seen.insertMany g.reads), d ∈ ds := by
+    have inc : ∀ d ∈ scan .affine slots gs (seen.insertMany g.reads), d ∈ ds := by
       intro d hd
       apply includes
       rw [scan, collectGates]
-      cases select slots seen g <;> simp [scan] at hd ⊢ <;> simp [hd]
+      cases select .affine slots seen g <;> simp [scan] at hd ⊢ <;> simp [hd]
     have old (d : Def) (mem : d ∈ ds) :
-        d.z ∈ live ∨ select slots seen g = some d ∨ d ∈ scan slots gs (seen.insertMany g.reads) := by
+        d.z ∈ live ∨ select .affine slots seen g = some d ∨ d ∈ scan .affine slots gs (seen.insertMany g.reads) := by
       specialize later d mem
       rw [scan, collectGates] at later
-      cases sel : select slots seen g <;> simp [sel, scan] at later ⊢ <;> grind
+      cases sel : select .affine slots seen g <;> simp [sel, scan] at later ⊢ <;> grind
     have sub := (List.forall_mem_cons.mp scope)
     rw [timeline]
     cases row : layout g with
@@ -98,27 +98,27 @@ private theorem ready {slots width ds gs seen live prior} (j : Extraction.Slot)
         cases op : d.op <;> simp [Def.gate, op, layout] at row
       · exact .inr late
     | some r =>
-      let ev := event j g r (select slots seen g) (DeltaTape.select slots seen g) live
-      have here (d : Def) (pick : select slots seen g = some d) :
+      let ev := event j g r (select .affine slots seen g) (select .opening slots seen g) live
+      have here (d : Def) (pick : select .affine slots seen g = some d) :
           d.x ∈ g.reads ∧ d.y ∈ g.reads ∧ d.z ∈ g.reads := by
         rw [← (selected pick).1]
         cases op : d.op <;> simp [Def.gate, op, Gate.reads]
       have use (i : Nat) (hit : i ∈ g.reads) : ev.action.before prior i := by
         by_cases early : i ∈ live
         · exact .inl (priorOk i early)
-        cases pick : select slots seen g with
+        cases pick : select .affine slots seen g with
         | none => exact .inr (.inl (by simp [ev, event, hit, early, pick]))
         | some d =>
           by_cases same : d.z = i
           · exact .inr (.inr ⟨d,pick,same⟩)
           · exact .inr (.inl (by simp [ev, event, hit, early, pick, same]))
       have source (i : Nat) (hit : ev.seed.getD .zero = .wire i) : i ∈ g.reads := by
-        cases pick : select slots seen g <;> simp [ev,event,pick] at hit
+        cases pick : select .affine slots seen g <;> simp [ev,event,pick] at hit
         exact operand j row hit
       apply Ready.cons (e := ev)
       · constructor
         · intro d pick
-          change select slots seen g = some d at pick
+          change select .affine slots seen g = some d at pick
           apply includes
           rw [scan, collectGates, pick]
           exact List.mem_cons_self
@@ -136,7 +136,7 @@ private theorem ready {slots width ds gs seen live prior} (j : Extraction.Slot)
       · intro d pick
         obtain ⟨x,y,_⟩ := here d pick
         have ne : d.x ≠ d.z ∧ d.y ≠ d.z := by
-          change select slots seen g = some d at pick
+          change select .affine slots seen g = some d at pick
           simp [select, guard, Option.bind_eq_some_iff] at pick
           exact pick.2.2.2
         exact ⟨ne.1, ne.2, use _ x, use _ y⟩
@@ -244,10 +244,10 @@ theorem streamed_opening {q n : Nat} (e : Air.Encoding F q)
     (roots : ∀ x ∈ active ++ pad, x^n = 1) (away : z^n ≠ 1)
     (small : Polynomial.Degree (n-1) p)
     (rows : (active ++ pad).map p =
-      (Residual.table plan (e.cast ∘ replay (definitions plan) b) n).map
+      (Residual.table plan (e.cast ∘ replay (definitions .affine plan) b) n).map
         (fun r => Extraction.column (fun _ => r) j 0)) :
     stream plan (e.cast ∘ b) j n z active pad = some (p z) := by
-  let w := e.cast ∘ replay (definitions plan) b
+  let w := e.cast ∘ replay (definitions .affine plan) b
   have padding : n - (Residual.active (residuals plan)).length = pad.length := by
     rw [List.length_append] at length
     omega
@@ -255,13 +255,13 @@ theorem streamed_opening {q n : Nat} (e : Air.Encoding F q)
     cases j <;> rfl
   rw [List.map_append, Residual.table, List.map_append, List.map_replicate, off, List.length_map, padding] at rows
   obtain ⟨values,zeros⟩ := List.append_inj rows (by simp [count])
-  have valid : Ready plan.slots.length (definitions plan) (fun _ => False)
+  have valid : Ready plan.slots.length (definitions .affine plan) (fun _ => False)
       (timeline plan.slots.toArray j plan.gates ∅ []) :=
     ready j scope (fun _ h => h) (fun _ h => .inr h) (by simp)
   have agree : active.map p =
       ((timeline plan.slots.toArray j plan.gates ∅ []).filterMap Event.seed).map (Wiring.read w) := by
     rw [values, seeds]
-    simp only [List.map_map, Function.comp_def, supplied, residuals, Residual.active, w]
+    simp only [List.map_map, Function.comp_def, supplied, residuals, remaining, Residual.active, w]
   obtain ⟨ts,attached,ok,acts,done,pull_eq⟩ := attach_ok valid w n z p active agree
   rw [stream, weighted, Streaming.reverse_lagrange _ _ positive sep length roots away]
   rw [show active.foldr (fun x tail => weight n z x :: tail) [] = active.map (weight n z)

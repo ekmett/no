@@ -160,7 +160,11 @@ fn measure(shape: Shape, n: usize, bits: usize, reps: usize) -> Result<(), Strin
             let retained = shape == Shape::Products || layout == Layout::Expanded;
             assert_eq!(used, usize::from(retained) * n + equality);
             assert_eq!(domain, used.next_power_of_two().max(2));
-            let replayed = get("witness_slots")? - get("tape_slots")?;
+            let supplied = get("supplied_slots")?;
+            let cuts = get("tape_slots")? - supplied;
+            assert_eq!(cuts, if shape == Shape::Products { n } else { 0 });
+            assert_eq!(compact.split_whitespace().count() - 1, supplied);
+            let replayed = get("witness_slots")? - supplied;
             // Logical counts for this verifier, excluding the common hash
             // pass over every wire. The compact path replays the derived
             // words at validation, at hashing, and at interpolation.
@@ -192,7 +196,10 @@ fn measure(shape: Shape, n: usize, bits: usize, reps: usize) -> Result<(), Strin
                 times.sort_unstable_by_key(|sample| sample[k]);
                 print!(",{}", times[reps / 2][k]);
             }
-            println!(",{prepared_exact},{distinct},{}", verifier.retained_bytes());
+            println!(
+                ",{prepared_exact},{distinct},{},{supplied},{cuts}",
+                verifier.retained_bytes()
+            );
         }
     }
     Ok(())
@@ -223,7 +230,7 @@ fn main() -> Result<(), String> {
         "shape,n,bits,layout,encoding,prime_attempts,wires,plan_bytes,opening_bytes,\
               statement_bytes,proof_bytes,active,padded,extended_elements,exact_gate_ops,\
               word_projections,{},bind_ns,prove_ns,verify_ns,sampled_ns,prepare_ns,\
-              cold_ns,warm_ns,prepared_exact_gate_ops,projected_words,retained_bytes",
+              cold_ns,warm_ns,prepared_exact_gate_ops,projected_words,retained_bytes,supplied_slots,product_cuts",
         STORAGE.join(",")
     );
     for n in sizes {

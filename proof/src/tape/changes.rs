@@ -33,24 +33,19 @@ impl Changes {
         let prior = tape.rows(Layout::Expanded, f, &self.previous)?;
         let now = tape.rows(Layout::Expanded, f, current)?;
         let products = &mut self.products;
-        let ring = tape
-            .graph
-            .instructions()
-            .enumerate()
-            .filter(|(_, (g, _))| g.row().is_some());
-        Ok(ring
+        Ok(tape
+            .steps(layout)
             .zip(prior.zip(now))
-            .filter_map(move |((i, (_, definition)), (old, new))| {
-                // Fresh sums and public products already belong to the affine
-                // tape. An earlier comparison also counts as a use.
-                if definition.is_some() && !tape.definition(i) {
+            .filter_map(move |(step, (old, new))| {
+                let i = step.index;
+                if tape.definition(i) && !step.affine {
                     products.push(Product {
                         index: i,
                         old_y: old[1],
                         new_x: new[0],
                     });
                 }
-                tape.step(layout, i).row.map(|_| new)
+                step.row.map(|_| new)
             }))
     }
 

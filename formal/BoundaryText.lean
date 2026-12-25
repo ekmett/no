@@ -73,19 +73,36 @@ private theorem binds_variables {ws full xs} (h : Binds ws full xs) :
 -- The caller checks all original gates and ranges on the reconstructed
 -- vector through exactly the same path as a supplied full assignment.
 def reconstruct (p : Plan) (payload : List Nat) : Option (List Nat) := do
-  let ds := definitions p
+  let ds := definitions .opening p
   let seed ← fill (mask p.slots ds) payload
   let cells ← run (2^p.width) ds seed.toArray
   variables p.slots cells.toList
 
 theorem reconstructed {p payload full}
     (h : reconstruct p payload = some full) :
-    ∃ seed xs, Binds (mask p.slots (definitions p)) payload seed ∧
-      Binds p.slots full xs ∧ values xs = replay (definitions p) (values seed) := by
+    ∃ seed xs, Binds (mask p.slots (definitions .opening p)) payload seed ∧
+      Binds p.slots full xs ∧ values xs = replay (definitions .opening p) (values seed) := by
   simp [reconstruct, Option.bind_eq_some_iff] at h
   obtain ⟨seed,init,cells,ran,vars⟩ := h
   refine ⟨seed,cells.toList,fill_iff.mp init,variables_binds vars,?_⟩
   simpa only [read, values, Array.toArray_toList] using run_replay ran
+
+-- Rebuild the input vector for either pass from the declaration-order
+-- emission. In particular, the public opening need not supply any of
+-- the nonlinear cuts that the affine reverse pass must still observe.
+theorem restored (mode : Purpose) {p data full xs}
+    (decoded : reconstruct p data = some full) (ready : prepare p full = some xs) :
+    ∃ seed, fill (mask p.slots (definitions mode p)) (inputs mode p xs) = some seed ∧
+      values xs = replay (definitions mode p) (values seed) := by
+  obtain ⟨_,ys,_,bound,ran⟩ := reconstructed decoded
+  have bind := (prepare_iff.mp ready).1
+  rw [bound.unique bind] at ran
+  obtain ⟨seed,init,kept⟩ := seed_exists mode bind
+  refine ⟨seed,fill_iff.mpr init,(replay_iff (ordered mode p) _ _).mp ⟨kept,?_⟩⟩
+  have accepted := ((replay_iff (ordered .opening p) _ _).mpr ran).2
+  cases mode with
+  | opening => exact accepted
+  | affine => exact fun g hg => accepted g ((affine_sublist p).subset hg)
 
 -- Ordered destinations cannot be overwritten. If each final value fits,
 -- all the corresponding intermediate width checks must also pass.
@@ -114,22 +131,22 @@ theorem roundtrip {p : Plan} {full xs} (prepared : prepare p full = some xs)
     (valid : check p full = true) :
     reconstruct p (pack p xs) = some full := by
   obtain ⟨bind,ranges⟩ := prepare_iff.mp prepared
-  obtain ⟨seed,init,agree⟩ := seed_exists bind
-  have replayed := (record_iff prepared (ordered p)
-    (show Covers (definitions p) p.gates p.gates from
-      fun g => ⟨Or.inr, fun h => h.elim (included p g) id⟩) agree).mp valid |>.1
+  obtain ⟨seed,init,agree⟩ := seed_exists .opening bind
+  have replayed := (record_iff prepared (ordered .opening p)
+    (show Covers (definitions .opening p) p.gates p.gates from
+      fun g => ⟨Or.inr, fun h => h.elim (included .opening p g) id⟩) agree).mp valid |>.1
   have len : seed.length = xs.length := by simpa [mask,bind.width] using init.width
-  have safe : ∀ d ∈ definitions p, d.z < seed.toArray.size ∧
-      replay (definitions p) (read seed.toArray) d.z < 2^p.width := by
+  have safe : ∀ d ∈ definitions .opening p, d.z < seed.toArray.size ∧
+      replay (definitions .opening p) (read seed.toArray) d.z < 2^p.width := by
     intro d hd
-    have inBounds := private_slot p d.z (List.mem_map_of_mem hd)
+    have inBounds := private_slot .opening p d.z (List.mem_map_of_mem hd)
     have inside : d.z < xs.length := by
       rw [bind.width]; exact List.getElem?_eq_some_iff.mp inBounds |>.choose
     refine ⟨by simpa [len] using inside, ?_⟩
-    change replay (definitions p) (values seed) d.z < _
+    change replay (definitions .opening p) (values seed) d.z < _
     rw [← replayed]
     simpa [values,inside] using ranges.1 _ (List.getElem_mem inside)
-  obtain ⟨out,ran,same⟩ := run_complete (ordered p) safe
+  obtain ⟨out,ran,same⟩ := run_complete (ordered .opening p) safe
   have eq : out.toList = xs := by
     apply List.ext_getElem
     · simp [same,len]
@@ -167,14 +184,14 @@ theorem unique_payload {p full xs} (prepared : prepare p full = some xs)
   intro ok
   obtain ⟨seed,ys,init,other,ran⟩ := reconstructed ok
   have bound := (prepare_iff.mp prepared).1
-  obtain ⟨first,start,agree⟩ := seed_exists bound
+  obtain ⟨first,start,agree⟩ := seed_exists .opening bound
   rw [other.unique bound] at ran
-  have kept := ((replay_iff (ordered p) _ _).mpr ran).1
+  have kept := ((replay_iff (ordered .opening p) _ _).mpr ran).1
   apply inputs_eq init start
   intro i hi
-  have input : i ∉ (definitions p).map Def.z := by
+  have input : i ∉ (definitions .opening p).map Def.z := by
     intro h
-    simp [mask,private_slot p i h] at hi
+    simp [mask,private_slot .opening p i h] at hi
     obtain ⟨d,hd,rfl⟩ := List.mem_map.mp h
     exact hi d hd rfl
   exact (kept i input).symm.trans (agree i input)
@@ -191,6 +208,7 @@ def record (p : Plan) (text : String) : Option (List Nat) := do
   | _ => decodeValues line
 
 #print axioms reconstructed
+#print axioms restored
 #print axioms roundtrip
 #print axioms unique_payload
 end No.Boundary

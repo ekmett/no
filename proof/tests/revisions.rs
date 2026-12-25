@@ -73,18 +73,12 @@ fn failure_does_not_publish_a_revision() -> Result<(), String> {
         let new_pin = p.record(wrong)?.root(&nonce);
         assert!(session.prove(new_pin, &nonce, layout, wrong).is_err());
     }
-    let bad_product = p.record("$values 2 3 5 26 0")?.root(&nonce);
-    let reason = session
-        .prove(bad_product, &nonce, layout, "$boundary 2 3 26 0")
-        .err()
-        .unwrap();
-    assert!(reason.contains("incorrect mul"));
     for wrong in [
-        "$values 2 3 5 25 1",        // unused, still changes the root
-        "$boundary 2 4 36 0",        // valid different opening
-        "$boundary 65534 65535 1 0", // reconstruction overflow
-        "$boundary 02 3 25 0",
-        "$boundary 2 3 25 0 0",
+        "$values 2 3 5 25 1",      // unused, still changes the root
+        "$boundary 2 4 0",         // valid different opening
+        "$boundary 65534 65535 0", // reconstruction overflow
+        "$boundary 02 3 0",
+        "$boundary 2 3 25 0",
         "$values 2 3 5 25 65536",
         "$values 2 3 5 25",
     ] {

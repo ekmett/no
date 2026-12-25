@@ -11,7 +11,7 @@ fn preparation_preserves_linked_acceptance() -> Result<(), String> {
     let plan = Plan::parse(source)?;
     let full = "$values 20 1 4 16 99";
     let compact = plan.boundary(full)?;
-    assert_eq!(compact, "$boundary 1 16 99");
+    assert_eq!(compact, "$boundary 1 99");
     for nonce in [[7; 32], [21; 32]] {
         let root = plan.record(full)?.root(&nonce);
         for layout in [Layout::Residual, Layout::Expanded] {
@@ -71,13 +71,13 @@ fn preparation_preserves_linked_acceptance() -> Result<(), String> {
                     .is_err());
             }
             assert!(plan
-                .prepare_projection(root, &nonce, layout, "$boundary 1 16 98")
+                .prepare_projection(root, &nonce, layout, "$boundary 1 98")
                 .is_err());
             let bad_product = plan
-                .prepare_projection(root, &nonce, layout, "$boundary 1 15 99")
+                .prepare_projection(root, &nonce, layout, "$boundary 1 16 99")
                 .err()
                 .unwrap();
-            assert!(bad_product.contains("incorrect mul"));
+            assert!(bad_product.contains("extra boundary"));
         }
     }
     Ok(())

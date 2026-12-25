@@ -1,17 +1,18 @@
 import Record
 import Wiring
 
-/- A region of a natural-number plan between retained wires. The producer
-   selects definitions. Their order, public multipliers and coverage of the
-   original gates are hypotheses here. No row is removed from the opening
-   domain. We move a linear form on those rows back through the definitions. -/
+/- Ordered definitions reconstruct natural-number plans, including
+   products of two private inputs. Moving a linear form back through
+   the definitions additionally requires an affine region with public
+   multipliers. -/
 namespace No.AffineTape
 
 inductive Op where
-  | add | scaleLeft | scaleRight
+  | add | scaleLeft | mul
   deriving DecidableEq
 
--- y is the public operand of either scale. Address x may equal y.
+-- A product keeps its written order, except when the affine sweep
+-- moves a public left factor to y. Address x may equal y.
 structure Def where
   op : Op
   x : Nat
@@ -22,7 +23,7 @@ def Def.gate (d : Def) : Gate :=
   match d.op with
   | .add => .add d.x d.y d.z
   | .scaleLeft => .mul d.y d.x d.z
-  | .scaleRight => .mul d.x d.y d.z
+  | .mul => .mul d.x d.y d.z
 
 def Def.result {R : Type} [Add R] [Mul R] (d : Def) (w : Nat → R) : R :=
   match d.op with

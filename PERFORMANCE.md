@@ -55,13 +55,15 @@ The size columns distinguish plan, integer opening, statement and proof.
 `exact_gate_ops` and `word_projections` model verifier work from the observed
 schedule. The full path checks omitted gates and projects each wire once.
 Compact decoding checks all gates. Commitment and row traversal each
-recompute the omitted definitions. Projection then reads two words per
+recompute all fresh definitions, including products of two witness values.
+`supplied_slots` counts the compact tokens after the header and `product_cuts`
+counts the private products restored before the field sweeps. Projection then reads two words per
 equality and three per arithmetic row, counting repeated operands. Both
 paths hash every original wire. These counts omit field operations inside
 interpolation, commitments and FRI.
 
 The remaining storage columns come from the [tape statistics](PROOFS.md#affine-tape-experiment).
-A compact verifier keeps the retained limbs, tape and exact index plus
+A compact verifier keeps the supplied limbs, tape and exact index plus
 `exact_words × 8 × (bits / 16)` bytes of live integer scratch.
 `forward_elements` and `adjoint_elements` describe different prover passes.
 These capacities exclude the plan, transient compiler data and other proof
@@ -76,17 +78,42 @@ release, the observed medians include decoding the ASCII opening.
 | Chain | 16 | Residual | 1 / 2 | 1,888 | 2 | 0.60 | 0.60 |
 | Chain | 512 | Residual | 1 / 2 | 1,888 | 2 | 2.94 | 1.15 |
 | Reverse | 512 | Residual | 1 / 2 | 1,888 | 1,024 | 3.30 | 1.51 |
-| Products | 512 | Residual | 1,025 / 2,048 | 528,416 | 0 | 9.08 | 9.49 |
+| Products | 512 | Residual | 1,025 / 2,048 | 528,416 | 1 | 9.10 | 8.63 |
 
 The wide chain's opening fell from 155,726 to 160 bytes. The verifier still
 hashed all 1,026 wires. Reversing declarations forced it to retain every
-derived value until the first could be hashed. With two witness operands,
-there were no affine products to skip and the compact opening cost two
-extra bytes for its header.
+derived value until the first could be hashed.
+
+### Reconstructing products
+
+Compare `Products` with the previous affine-only compact format at
+`0f3f0ca`. Both runs used `trace_cost 3 512 1024` on CPU 2. The public
+plan, pinned root, 1,025 active rows and 528,416-byte residual proof
+stay fixed. Times are independent medians in milliseconds.
+
+| Compact opening | Private words sent | Opening bytes | Bind | Prove | Verify | First prepared check | Repeated prepared check |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Affine only | 2,049 | 159,744 | 2.41 | 41.73 | 9.73 | 9.65 | 6.98 |
+| All fresh results | 1,025 | 4,176 | 1.04 | 40.53 | 8.63 | 7.81 | 6.93 |
+
+Why does halving the word count save 97% of the bytes? The shared
+input is 10¹⁴⁸ and each removed product has 149–152 decimal digits.
+The remaining multipliers are just 2 through 1,025. The commitment
+still hashes all 2,050 declarations, including the public limit.
+Both formats disclose the entire assignment by reconstruction.
+
+The ordinary compact verifier performs 4,097 exact gate operations,
+up from 2,049, and still makes 3,074 field projections. The new
+product results need one live scratch word here. Together with the
+supplied words that is 1,026 words instead of 2,049. A late declaration
+can require more scratch. Each word occupies 256 bytes in the unpacked
+512-bit representation. The prover also allocates the 2,049-word tape
+input buffer while collecting the cuts. Preparation checks 2,049 gates
+once and projects the same 2,050 distinct wires in either format.
 
 ## Repeated projection checks
 
-The last six CSV columns measure the [prepared verifier](PROOFS.md#preparing-a-verifier-for-repeated-checks).
+The CSV also measures the [prepared verifier](PROOFS.md#preparing-a-verifier-for-repeated-checks).
 `prepare_ns` times setup through field selection and projection.
 `cold_ns` includes this setup and the first linked verification.
 `warm_ns` times another check of the same statement and proof on an
@@ -115,7 +142,7 @@ taskset -c 4 proof/target/release/examples/trace_cost 7 512 1024
 
 One run on an i9-12900K, rustc 1.91.0 portable release. Times are
 independent medians in milliseconds for 1,024 steps at 512 bits.
-Compare methods within each row. The machine was shared, and changing
+The Products row uses the three-run measurement above. Compare methods within each row. The machine was shared, and changing
 the plan can change the number of prime candidates tested.
 
 | Family | Layout | Input | K | Retained bytes | Direct | Setup | Cold | Warm |
@@ -124,7 +151,7 @@ the plan can change the number of prime candidates tested.
 | Chain | Residual | Compact | 2 | 346 | 1.76 | 1.34 | 1.56 | 0.20 |
 | Reverse | Residual | Compact | 2 | 346 | 2.19 | 1.24 | 1.42 | 0.16 |
 | NoRows | Residual | Compact | 0 | 272 | 0.69 | 0.36 | 0.54 | 0.14 |
-| Products | Residual | Compact | 2,050 | 76,122 | 24.83 | 5.92 | 20.44 | 17.26 |
+| Products | Residual | Compact | 2,050 | 76,122 | 8.63 | 0.88 | 7.81 | 6.93 |
 | Chain | Expanded | Compact | 1,026 | 43,354 | 11.55 | 1.49 | 11.09 | 9.49 |
 | Fanout | Expanded | Compact | 2,050 | 76,122 | 36.12 | 10.18 | 28.27 | 19.06 |
 | Fresh | Expanded | Compact | 3,073 | 108,858 | 21.18 | 6.65 | 21.67 | 13.06 |
@@ -146,7 +173,7 @@ the trace. Making the scale a witness retains all the products.
 
 ```sh
 cargo build --release --locked --manifest-path proof/Cargo.toml --example revision_cost
-taskset -c 4 proof/target/release/examples/revision_cost
+taskset -c 2 proof/target/release/examples/revision_cost
 ```
 
 Each time includes reading the target opening, checking the supplied
@@ -160,10 +187,10 @@ in milliseconds on one i9-12900K thread, portable release, rustc 1.91.0.
 
 | Products | Scale | Opening | Direct | Cold | Same | Sparse | Dense | Unused | Retained bytes |
 | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1,024 | Public | Full | 9.39 | 9.49 | 5.49 | 5.49 | 9.32 | 5.47 | 897,713 |
-| 1,024 | Public | Compact | 8.20 | 7.57 | 5.39 | 5.52 | 7.59 | 5.38 | 750,443 |
-| 128 | Witness | Full | 8.61 | 8.65 | 8.13 | 8.13 | 8.57 | 8.18 | 113,229 |
-| 128 | Witness | Compact | 8.57 | 8.57 | 8.08 | 8.10 | 8.62 | 8.12 | 113,229 |
+| 1,024 | Public | Full | 9.34 | 9.43 | 5.40 | 5.38 | 9.21 | 5.43 | 897,721 |
+| 1,024 | Public | Compact | 7.76 | 7.43 | 5.24 | 5.25 | 7.41 | 5.25 | 750,451 |
+| 128 | Witness | Full | 8.52 | 8.52 | 8.04 | 8.03 | 8.53 | 8.03 | 113,237 |
+| 128 | Witness | Compact | 8.18 | 8.31 | 8.01 | 7.89 | 8.17 | 7.86 | 94,952 |
 
 The public-scale sparse update reused 2,046 of 2,049 exact checks and
 parsed three full or two compact tokens afresh. Changing only the unused
@@ -292,6 +319,8 @@ with a parsed plan, proving includes compact decoding, commitment checks,
 the whole extension and the prover's self-check. The two external verifier
 timings are separate. Runs alternate after one warmup per path.
 
+These measurements predate [reconstruction of fresh witness products](#reconstructing-products).
+The current driver keeps the same proof rows and sends fewer input words.
 Median milliseconds for five proofs on one pinned i9-12900K thread,
 rustc 1.91.0, CUDA 12.8 and an RTX 4090. Native uses `-Ctarget-cpu=native`.
 

@@ -422,7 +422,7 @@ def ring (p : Plan) := Compare.compile (compile p)
 theorem frequent {p : Plan} {full ys qs}
     (wf : p.WellFormed)
     (ready : prepare (ring p) full = some ys)
-    (exactDefs : Accept ((Boundary.definitions (ring p)).map AffineTape.Def.gate) (values ys))
+    (exactDefs : Accept ((Boundary.definitions .affine (ring p)).map AffineTape.Def.gate) (values ys))
     (unique : List.Nodup qs) (cert : ∀ q ∈ qs, Candidates.Certified q)
     (passes : ∀ q ∈ qs, SampledTrace.FrequentAt (Boundary.residuals (ring p)) (values ys) q)
     (many : (Bridge.bits (ring p).width (Boundary.residuals (ring p)) - 1) / 253 < qs.length) :

@@ -535,10 +535,11 @@ comparison requirements of the compiled gates.
 
 `no-lean --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD` accepts
 one full `$values` line or a [compact `$boundary` line](../PROOFS.md#compact-integer-openings)
-for the expanded plan. [BoundaryPlan.lean](BoundaryPlan.lean) derives the
-affine definitions from that plan, counting every use including comparisons.
-[BoundaryText.lean](BoundaryText.lean) fills the retained slots and replays
-the definitions with the original width bound. Both paths reach
+for the expanded plan. [BoundaryPlan.lean](BoundaryPlan.lean) identifies
+fresh sum and product destinations, counting every use including comparisons.
+[BoundaryText.lean](BoundaryText.lean) reconstructs them with the original
+width bound. A product of two private inputs can be absent from the compact
+line while its equation remains in the trace. Both paths reach
 [CompareText.lean](CompareText.lean), which checks the ring plan against
 the independently compiled one, checks every original gate and bound,
 and links the full assignment to the original scalar LF evidence.
@@ -779,6 +780,14 @@ and side checks to the full gate list. The reduced domain has its own
 interpolation and degree hypotheses. An omitted definition still
 propagates weights from later uses in the [reverse sweep](ResidualSweep.lean).
 
+The integer and field passes use different input vectors. Compact replay
+reconstructs every fresh destination, including a product of private
+wires. The affine tape takes the supplied words followed by those
+reconstructed products in declaration order. [ExactSweep.affine_opening](ExactSweep.lean)
+proves that a checked integer replay and this buffer suffice to open each
+column of the original residual trace under a checked field coloring.
+The product rows keep their original order and multiplicity.
+
 The verifier and prover must instantiate these premises. Remaining work
 includes the concrete hash and Fiat–Shamir model, authentication of
 parsed bytes, implementation refinement, and a succinct replacement
@@ -908,7 +917,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Composition.honest_mix, extract and trace_degree](Composition.lean) | Degree below n implies both terms fit below 2n. Two successful weights isolate their varying summand. Fitting both the plain and shifted column on enough nonzero points implies degree below n. | [Row composition](../proof/src/field/composition.rs) |
 | [No.Wiring.layout_agrees, transpose and pull_opening](Wiring.lean) | Scattering the Lagrange weights to shared wires and evaluating the resulting linear form gives the same opening as gathering the column and interpolating. | [Verifier wiring](../proof/src/field/deep.rs) |
 | [No.AffineTape.reconstruction, forward_trace and tape_opening](AffineTape.lean) | Ordered affine definitions uniquely reconstruct omitted wires under the original bounds and residual checks. Forward replay in the field gives the original rows. Pulling the opening back to retained wires preserves its value. | [Prover tape](../proof/src/tape.rs) |
-| [No.Boundary.partition, ordered and region](BoundaryPlan.lean) | The plan splits gate occurrences into ordered affine definitions and residuals. In-scope addresses give a valid affine region. | [Tape selection](../proof/src/tape.rs) |
+| [No.Boundary.partition, affine_sublist and products](BoundaryPlan.lean) | Affine definitions form an ordered sublist of integer definitions by gate. Every private product remains in the residual trace, including repeated occurrences. | [Tape selection](../proof/src/tape.rs) |
+| [No.Boundary.tape_fill](BoundaryPlan.lean) and [No.ExactSweep.affine_opening](ExactSweep.lean) | Appending the recovered products to the supplied words gives the original affine inputs and preserves the residual column opening. | [Tape inputs](../proof/src/tape/boundary.rs) |
 | [No.Residual.active_order, check_iff and table_iff](Residual.lean) | After exact replay of the omitted equations, validity of the residual table and exact side checks characterize the full modular check on linked wires. | [Trace selection](../proof/src/tape.rs) |
 | [No.Residual.frequent_evidence](Residual.lean) | The sampled-trace hypotheses on the reduced domain and exact omitted equations give the original LF link for a certified, prepared comparison plan. | [Opening verifier](../proof/src/opening.rs) |
 | [No.Boundary.reconstructed, roundtrip and unique_payload](BoundaryText.lean) | Packing and replaying the boundary of a checked record recovers its full assignment. Only one retained vector reconstructs that assignment. | [Boundary replay](../proof/src/tape.rs) |
