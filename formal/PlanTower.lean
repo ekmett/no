@@ -12,12 +12,51 @@ def close : Nat → Ty → Ty
   | 0, b => b
   | k+1, b => .pi .zero (close k b)
 
-def spine (refs : List (Nat × Nat)) (xs : List Ix) (tail : Ty) :=
-  (Markers.project refs xs).foldr (fun r b => Ty.arr .one (Ty.pred r.1 r.2) b) tail
+-- The declaration determines every ordinary premise. All observations
+-- of this family use the same tuple, but each is a separate operand.
+inductive Field where
+  | marker (key slot : Nat)
+  | sample
 
-def body (refs : List (Nat × Nat)) (k : Nat) (goal : Ty) :=
-  close k (spine refs (boundIndices k)
-    (.arr .one (.motive 0 (boundIndices k)) (ren (· + k) id (weakenMotive goal))))
+def Field.reference : Field → Option (Nat × Nat)
+  | .marker key j => some (key,j)
+  | .sample => none
+
+def refs (ds : List Field) := ds.filterMap Field.reference
+
+def domains (ds : List Field) (xs : List Ix) (p : Ty) : List Ty :=
+  ds.filterMap fun
+    | .marker key j => xs[j]?.map (Ty.pred key)
+    | .sample => some p
+
+def chain (link : Ty → Ty → Ty) (ds : List Field) (xs : List Ix) (p t : Ty) :=
+  (domains ds xs p).foldr link t
+
+def body (ds : List Field) (k : Nat) (goal : Ty) :=
+  let xs := boundIndices k
+  close k (chain (.arr .one) ds xs (.motive 0 xs) (ren (· + k) id (weakenMotive goal)))
+
+-- Only marker positions participate in the lexical permutation.
+-- Every sample, including a repeated one, remains a full operand.
+theorem arranged (ds : List Field) (xs : List Nat) (p : Ty) :
+    (domains ds (xs.map Ix.var) p).Perm
+      (List.replicate (ds.countP (fun f => f.reference.isNone)) p ++
+        (Markers.project (refs ds) xs).map Markers.render) := by
+  induction ds with
+  | nil => exact .refl _
+  | cons d ds ih =>
+    cases d with
+    | sample =>
+      simp only [domains,List.filterMap_cons,refs,Field.reference,List.countP_cons,
+        Option.isNone_none,ite_true,List.replicate_succ,List.cons_append]
+      exact ih.cons _
+    | marker key j =>
+      simp only [domains,List.filterMap_cons,refs,Field.reference,List.countP_cons,
+        Option.isNone_some,Bool.false_eq_true,ite_false,Nat.add_zero,Markers.project]
+      rw [List.getElem?_map]
+      cases h : xs[j]? with
+      | none => exact ih
+      | some i => exact (ih.cons (Ty.pred key (.var i))).trans List.perm_middle.symm
 
 def apply : List Ix → Ty → Option Ty
   | [], t => some t
@@ -55,57 +94,64 @@ theorem apply_close (xs : List Ix) (p b : Ty) :
   unfold instMotive instMany
   rw [← eq,consume]
 
-private theorem map_spine (σ : Nat → Ix) (refs xs t) :
-    Index.map σ (spine refs xs t) =
-      spine refs (xs.map (replace σ)) (Index.map σ t) := by
-  unfold spine
-  rw [Markers.project_map]
-  induction Markers.project refs xs with
+-- Transport the telescope in declaration order. Specializing a sample
+-- to nat turns its arrow into a binder over the entire remaining chain.
+private theorem through (f : Ty → Ty) (g : Ix → Ix) (link : Ty → Ty → Ty)
+    (arr : ∀ a b, f (.arr .one a b) = link (f a) (f b))
+    (pred : ∀ k i, f (Ty.pred k i) = Ty.pred k (g i)) (ds xs p t) :
+    f (chain (.arr .one) ds xs p t) = chain link ds (xs.map g) (f p) (f t) := by
+  induction ds with
   | nil => rfl
-  | cons r _ ih =>
-    exact congrArg (Ty.arr .one (Ty.pred r.1 (replace σ r.2))) ih
+  | cons d ds ih =>
+    cases d with
+    | sample => exact (arr p _).trans (congrArg (link (f p)) ih)
+    | marker key j =>
+      unfold chain domains at *
+      simp only [List.filterMap_cons]
+      rw [List.getElem?_map]
+      cases hit : xs[j]? with
+      | none => exact ih
+      | some i =>
+        simp only [Option.map_some,List.foldr_cons]
+        rw [arr,pred,ih]
 
-private theorem normal_spine (π : MotiveSub) (refs xs t) :
-    normal (motives π (spine refs xs t)) =
-      spine refs (xs.map Ix.normal) (normal (motives π t)) := by
-  unfold spine
-  rw [Markers.project_map]
-  induction Markers.project refs xs with
-  | nil => rfl
-  | cons r _ ih => exact congrArg (Ty.arr .one (Ty.pred r.1 r.2.normal)) ih
-
-theorem specialized (refs) (xs : List Nat) {p goal : Ty}
+theorem specialized (ds) (xs : List Nat) {p goal : Ty}
     (hp : normal p = p) (hg : normal goal = goal) :
-    apply (xs.map Ix.var) (normal (instMotive (body refs xs.length goal) (abstractMotive xs p))) =
-      some (spine refs (xs.map Ix.var) (arrow .one p goal)) := by
+    let ys := xs.map Ix.var
+    apply ys (normal (instMotive (body ds xs.length goal) (abstractMotive xs p))) =
+      some (chain (arrow .one) ds ys p goal) := by
   let ys := xs.map Ix.var
+  let slots := boundIndices ys.length
   have atSlots :
-      instMany (spine refs (boundIndices ys.length) (.arr .one
-        (.motive 0 (boundIndices ys.length)) (ren (· + ys.length) id (weakenMotive goal)))) ys =
-        spine refs ys (.arr .one (.motive 0 ys) (weakenMotive goal)) := by
-    rw [instMany,map_spine,boundIndices_replace]
-    change spine refs ys (.arr .one (.motive 0
-      ((boundIndices ys.length).map (replace (extend ys Ix.var))))
-      (instMany (ren (· + ys.length) id (weakenMotive goal)) ys)) = _
+      instMany (chain (.arr .one) ds slots (.motive 0 slots)
+        (ren (· + ys.length) id (weakenMotive goal))) ys =
+        chain (.arr .one) ds ys (.motive 0 ys) (weakenMotive goal) := by
+    rw [instMany,through (Index.map (extend ys Ix.var)) (replace (extend ys Ix.var)) (.arr .one)
+      (fun _ _ => rfl) (fun _ _ => rfl)]
+    change chain (.arr .one) ds (slots.map (replace (extend ys Ix.var)))
+      (.motive 0 (slots.map (replace (extend ys Ix.var))))
+      (instMany (ren (· + ys.length) id (weakenMotive goal)) ys) = _
+    unfold slots
     rw [boundIndices_replace,instMany_weaken]
-  have finish : instMotive (.arr .one (.motive 0 ys) (weakenMotive goal)) (abstractMotive xs p) =
-      .arr .one p goal := by
-    change Ty.arr .one (instMany (abstractMotive xs p) (xs.map Ix.var))
-      (instMotive (weakenMotive goal) (abstractMotive xs p)) = _
-    rw [inst_abstractMotive,instMotive_weakenMotive]
-  rw [body,← show ys.length = xs.length from List.length_map _,apply_close,atSlots]
-  unfold instMotive at finish ⊢
-  rw [normal_spine,finish,normal,hp,hg]
+  dsimp only [body]
+  rw [← show ys.length = xs.length from List.length_map _,apply_close,atSlots]
+  refine congrArg some ((through (fun t => normal (instMotive t (abstractMotive xs p)))
+    Ix.normal (arrow .one) (fun _ _ => rfl) (fun _ _ => rfl) ds ys (.motive 0 ys)
+    (weakenMotive goal)).trans ?_)
+  change chain (arrow .one) ds _ (normal (instMany (abstractMotive xs p) (xs.map Ix.var)))
+    (normal (instMotive (weakenMotive goal) (abstractMotive xs p))) = _
+  rw [inst_abstractMotive,instMotive_weakenMotive,hp,hg]
   simp [ys,List.map_map,Function.comp_def,Ix.normal]
 
--- The second slot is used twice, on either side of another family.
--- The ambient motive survives the final natural-domain specialization.
+-- The first marker crosses one new index binder, the second marker
+-- and the ambient motive cross two.
 example :
-    let t := body [(7,1),(4,0),(7,1)] 2 (.motive 0 [.var 1])
+    let t := body [.sample,.marker 4 0,.sample,.marker 7 1] 2 (.motive 0 [.var 1])
     apply [.var 2,.var 0] (normal (instMotive t (.base .nat))) =
-      some (.arr .one (Ty.pred 7 (.var 0)) (.arr .one (Ty.pred 4 (.var 2))
-        (.arr .one (Ty.pred 7 (.var 0)) (.pi .one (.motive 0 [.var 2]))))) := rfl
+      some (.pi .one (.arr .one (Ty.pred 4 (.var 3)) (.pi .one
+        (.arr .one (Ty.pred 7 (.var 2)) (.motive 0 [.var 3]))))) := rfl
 
+#print axioms arranged
 #print axioms apply_close
 #print axioms specialized
 

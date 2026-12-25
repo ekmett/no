@@ -590,6 +590,55 @@ with tempfile.TemporaryDirectory() as tmp:
     run(lean, "--spine-values", dag, source, reject=True)
     encode(symmetric(32, tuple(range(31, -1, -1))))
 
+    def check_payload_position():
+        # Specializing f to nat inserts a genuine natural binder. All
+        # later markers must retain their original lexical positions.
+        for slot in range(6):
+            fields = [f"tag {i}" for i in "ijklm"]
+            fields.insert(slot, "f i j k l m")
+            plan_for("tag : nat -> type. o : type. "
+                     "sink : pi (0 f : nat -> nat -> nat -> nat -> nat -> type) (0 i j k l m : nat). "
+                     + " -o ".join(fields) + " -o o. "
+                     "%synth use : pi (0 a b c d e : nat). "
+                     "tag a -o tag b -o tag c -o tag d -o tag e -o nat -o o.")
+            args = list("vwzyx")
+            args.insert(slot, "n")
+            body = "a b c d e x y z w v n => sink (i j k l m => nat) e d c b a " + " ".join(args)
+            graph, _ = encode(body)
+            opening = run(replay, "--boundary", plan, full).split()
+            weights = [2, 4, 8, 16, 32]
+            weights.insert(slot, 1)
+            assert opening[-12:] == record(range(6), weights, compact=True).split()[1:]
+            if slot == 2:
+                reject_graph(swap_arguments(graph, 6 + slot, 7 + slot))
+
+        # A second occurrence inserts a second binder. The marker
+        # after both still reads c. Exchanging the two naturals leaves
+        # all five marker arguments in their declared positions.
+        plan_for("tag : nat -> type. o : type. "
+                 "sink : pi (0 f : nat -> nat -> nat -> nat -> nat -> type) (0 i j k l m : nat). "
+                 "f i j k l m -o tag i -o tag j -o f i j k l m -o tag k -o tag l -o tag m -o o. "
+                 "%synth use : pi (0 a b c d e : nat). "
+                 "tag a -o tag b -o tag c -o tag d -o tag e -o nat -o nat -o o.")
+        start = "a b c d e x y z w v u t => sink (i j k l m => nat) e d c b a "
+        for left, right in permutations("ut"):
+            first, second = (2, 1) if left == "u" else (1, 2)
+            weights = (first, 4, 8, second, 16, 32, 64)
+            opening = boundary(start + f"{left} v w {right} z y x")
+            assert opening[-14:] == record("nABnCDE", weights, compact=True).split()[1:]
+
+        # Different tuples are genuinely different observations. The
+        # general matcher preserves both possible family bodies here.
+        plan_for("tag : nat -> type. o : type. k : pi (0 f : nat -> nat -> type) (0 i j : nat). "
+                 "f i j -o tag i -o f j i -o tag j -o o. "
+                 "%synth use : pi (0 n m : nat) (0 p : nat -> nat -> type). "
+                 "tag n -o tag m -o p n m -o p m n -o o.")
+        start = "n m p x y a b => k "
+        assert boundary(start + "(i j => p i j) n m a x b y") != \
+            boundary(start + "(i j => p j i) n m b x a y")
+
+    check_payload_position()
+
     # The last three indices carry both tag and flag. Neither tag
     # alone nor a count of attached keys describes the legal orders.
     # Interleave the markers and leave a gap between lexical indices.

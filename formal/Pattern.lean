@@ -874,15 +874,17 @@ def Head.height (h : Head) (heights : List Nat) : Nat := Id.run do
 -- physical addresses of repeated inputs as separate coordinates.
 structure Orbit where
   id : Nat
-  refs : List (Nat × Nat)
+  premises : List Tower.Field
   indices : List Nat
   payload : Ty
 
+def Orbit.refs (o : Orbit) := Tower.refs o.premises
+
 def Orbit.ports (o : Orbit) (xs : List Nat) :=
-  (Markers.project o.refs xs).map (fun r => Port.linear (Markers.render r)) ++ [.linear o.payload]
+  (Tower.domains o.premises (xs.map Ix.var) o.payload).map Port.linear
 
 def Orbit.signature (o : Orbit) (goal : Ty) :=
-  Ty.allMotive o.indices.length (Tower.body o.refs o.indices.length goal)
+  Ty.allMotive o.indices.length (Tower.body o.premises o.indices.length goal)
 
 def Orbit.profile (o : Orbit) :=
   Markers.profile (Markers.project o.refs o.indices)
@@ -1088,18 +1090,17 @@ private def assignFamilies (globals : List Declaration) (t : Template) (goal : T
       out ← assignFamilies globals t goal d exposed s todo left (bodies.setIfInBounds i (some p)) out
     return out
 
--- Read the ordered marker prefix as family and source-order binder
--- position. The final signature comparison checks the rest of the head.
-private def markers (k : Nat) : Ty → Option (List (Nat × Nat))
-  | .arr .one (.family key (.nat (.var i) .nil)) b => do
-    guard (i < k)
-    return (key,k-1-i) :: (← markers k b)
-  | .arr .one (.motive 0 _) _ => some []
-  | _ => none
+-- Preserve every premise in declaration order. Comparing against the
+-- reconstructed telescope checks all occurrences at the declared tuple.
+private def fields (k : Nat) : Ty → List Tower.Field
+  | .arr .one (.family key (.nat (.var i) .nil)) b =>
+    if i < k then .marker key (k-1-i) :: fields k b else []
+  | .arr .one (.motive 0 _) b => .sample :: fields k b
+  | _ => []
 
-private def prefixMarkers (k : Nat) : Nat → Ty → Option (List (Nat × Nat))
-  | 0, b => markers k b
-  | n+1,.pi .zero b => prefixMarkers k n b
+private def premises (k : Nat) : Nat → Ty → Option (List Tower.Field)
+  | 0,t => some (fields k t)
+  | n+1,.pi .zero b => premises k n b
   | _,_ => none
 
 -- Choose a representative in first-observation order. Candidate indices
@@ -1133,8 +1134,10 @@ private def recognize (src : Sources) (goal : Ty) (d : Declaration) : Option (Li
   guard d.ordinary
   let .allMotive k b := d.type | failure
   guard (1 < k)
-  let refs ← prefixMarkers k k b
-  guard (b = Tower.body refs k goal)
+  let fields ← premises k k b
+  guard (fields.any fun f => f.reference.isNone)
+  guard (b = Tower.body fields k goal)
+  let refs := Tower.refs fields
   let keys := (refs.map Prod.fst).eraseDups
   let rigid := rigidFamily src
   let view := Markers.observations rigid refs
@@ -1143,7 +1146,7 @@ private def recognize (src : Sources) (goal : Ty) (d : Declaration) : Option (Li
   let offered := PlanTree.Capacity.slots (Markers.charge rigid) stock labels
   let xs ← seed k refs view offered
   let (_,others) := Markers.split (keys.filter rigid) src.supply
-  return others.eraseDups.map fun p => ⟨d.id,refs,xs,p⟩
+  return others.eraseDups.map fun p => ⟨d.id,fields,xs,p⟩
 
 -- Check and charge one representative for each candidate payload.
 -- The other orders permute the same marker domains and rename the
@@ -1154,7 +1157,7 @@ private def symbolic (src : Sources) (goal : Ty) (d : Declaration) (t : Template
   let mut out := []
   for o in os do
     let k := o.indices.length
-    unless t.rigid.motives == 1 && t.rigid.indices == k && t.rigid.sites.length == k+o.refs.length+2 do
+    unless t.rigid.motives == 1 && t.rigid.indices == k && t.rigid.sites.length == k+o.premises.length+1 do
       return none
     let ds := o.ports o.indices
     unless exposed [] (Port.demand ds) do return none

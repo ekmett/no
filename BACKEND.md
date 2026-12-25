@@ -722,13 +722,19 @@ nontrivial digits. Two occurrences of `tag i` count twice. The
 choice of which occurrence reads which physical input remains
 independent of the index order.
 
-This rule recognizes a leading family binder, erased indices, an
-ordered list of markers and a family applied to the indices before
-a fixed result. Every index must occur in the unary markers. A
-rigid family needs one available occurrence per reference after
-reserving the markers required by direct siblings. Each distinct
-remaining input type offers one payload. The planner checks a
-representative for each.
+After a leading family binder and erased indices, the premises can
+interleave unary markers and applications of the family to the same
+ordered tuple. For example, `f i j -o tag i -o f i j -o tag j -o o`
+uses the same family body twice. Both occurrences need an operand.
+If the family specializes to `nat`, the first marker crosses one new
+binder and the second marker crosses two. They still refer to the
+original `i` and `j`. An occurrence at a different tuple, such as
+`f j i`, retains the general matching rules.
+
+Every index must occur in the markers. A rigid family needs one
+available occurrence per reference after reserving the markers
+required by direct siblings. The planner checks one representative
+for each distinct remaining payload type.
 
 For example, a sibling requiring `tag n` reserves one occurrence
 when every way to fill it reads that type. If there are two copies,

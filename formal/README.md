@@ -1397,9 +1397,11 @@ representatives of the remaining counts for candidate order. The
 permutation still has access to every original address.
 [`OrderCode.rank_iff`](PlanOrder.lean) recovers the independent
 digits even at sparse lexical positions.
-[`Tower.specialized`](PlanTower.lean) specializes the actual motive
-and erased naturals to the selected marker sequence and the original
-payload. [`Symbolic.accepted_order` and `captures_iff`](PlanOrbit.lean)
+[`Tower.arranged` and `Tower.specialized`](PlanTower.lean) preserve
+every occurrence of the family at its declared position. The fold over
+premises uses the same normalized arrow rule for each one. Repeated
+natural operands shift the indices of later markers once per binder.
+[`Symbolic.accepted_order` and `captures_iff`](PlanOrbit.lean)
 establish the checked head and both directions of the capture law.
 Planning charges one representative per distinct residual type.
 [`Symbolic.payload_key`](PlanOrbit.lean) recovers that type by

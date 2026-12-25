@@ -17,7 +17,7 @@ private def erased : List Nat → Ty → List Step
 
 private def steps (o : Orbit) (goal : Ty) (xs : List Nat) : List Step :=
   let k := xs.length
-  let b := Tower.body o.refs k goal
+  let b := Tower.body o.premises k goal
   let p := abstractMotive xs o.payload
   .motiveArg k b p :: (erased xs (normal (instMotive b p)) ++ (o.ports xs).map Step.input)
 
@@ -48,26 +48,33 @@ private theorem prepend_erased {s : Scope} {xs : List Nat} {goal t : Ty} {ts : L
       | _ => contradiction
     | _ => contradiction
 
+private theorem input_chain {s : Scope} {goal : Ty} (ready : Ready s goal)
+    (ds : List Ty) (valid : ∀ a ∈ ds, Ready s a) :
+    let ts := (ds.map Port.linear).map Step.input
+    required goal ts = ds.foldr (arrow .one) goal ∧ coherent s goal ts ∧
+      positions ts = [] ∧ levels ts = [] ∧ inputs ts = ds.map Port.linear := by
+  induction ds with
+  | nil => exact ⟨rfl,decide_eq_true ready,rfl,rfl,rfl⟩
+  | cons a ds ih =>
+    obtain ⟨head,tail⟩ := List.forall_mem_cons.mp valid
+    obtain ⟨req,ok,order,hs,es⟩ := ih tail
+    simp [-List.map_map,required,coherent,positions,levels,inputs,Port.ty,Port.grade,
+      head,req,ok,order,hs,es]
+
 private theorem ports {s : Scope} {o : Orbit} {goal : Ty} {xs : List Nat}
     (bound : ∀ i ∈ xs, i < s.indices) (ready : Ready s goal) (value : Ready s o.payload) :
     let ts := (o.ports xs).map Step.input
-    required goal ts = Tower.spine o.refs (xs.map Ix.var) (arrow .one o.payload goal) ∧
+    required goal ts = Tower.chain (arrow .one) o.premises (xs.map Ix.var) o.payload goal ∧
       coherent s goal ts ∧ positions ts = [] ∧ levels ts = [] ∧ inputs ts = o.ports xs := by
-  have valid : ∀ r ∈ Markers.project o.refs xs, r.2 < s.indices :=
-    fun r mem => bound _ (Markers.projected mem).2
-  unfold Tower.spine Orbit.ports
-  rw [Markers.project_map]
-  revert valid
-  induction Markers.project o.refs xs with
-  | nil => simp [required,Port.ty,Port.grade,coherent,ready,value,positions,levels,inputs]
-  | cons r rs ih =>
-    intro valid
-    obtain ⟨head,rest⟩ := List.forall_mem_cons.mp valid
-    have first : Ready s (Markers.render r) := by
-      simp [Ready,Markers.render,Ty.pred,Ty.fitsIn,Args.fitsIn,Ix.fits,head,normal,Args.normal,Ix.normal]
-    obtain ⟨eq,tail,order,pins,ds⟩ := ih rest
-    simp [-List.map_append,-List.map_map,required,coherent,Port.ty,Port.grade,first,tail,eq,positions,levels,inputs,order,pins,ds]
-    rfl
+  apply input_chain ready
+  intro a mem
+  have types := Tower.arranged o.premises xs o.payload
+  rcases List.mem_append.mp (types.mem_iff.mp mem) with sample | marker
+  · obtain ⟨_,rfl⟩ := List.mem_replicate.mp sample
+    exact value
+  · obtain ⟨r,h,rfl⟩ := List.mem_map.mp marker
+    have inside := bound _ (Markers.projected h).2
+    simp [Ready,Markers.render,Ty.pred,Ty.fitsIn,Args.fitsIn,Ix.fits,inside,normal,Args.normal,Ix.normal]
 
 -- All and only the orders preserving the complete multiset of marker
 -- occurrences are possible. Each covered slot must name one of the
@@ -91,7 +98,7 @@ abbrev Legal (s : Scope) (goal : Ty) (o : Orbit) (ds : List Port) :=
   (∀ j ∈ List.range o.indices.length, j ∈ o.refs.map Prod.snd) ∧
   (∀ r ∈ o.refs, r.2 < o.indices.length) ∧
   Ready s goal ∧ Ready s o.payload ∧ Ready s (o.signature goal) ∧
-  (Tower.body o.refs o.indices.length goal).arityOk 0 o.indices.length ∧
+  (Tower.body o.premises o.indices.length goal).arityOk 0 o.indices.length ∧
   o.id < s.objects.length+s.ordinary ∧
   Index.check s.context (o.signature goal) (.localVar o.id) ∧
   Usage.run ((Proof.localVar o.id).flow s.grades) [] = some [] ∧
@@ -153,18 +160,21 @@ theorem accepted_order {s : Scope} {goal o ds xs} (legal : Legal s goal o ds)
   have bound : ∀ i ∈ xs, i < s.indices := fun i hit => bounds i (order.mem_iff.mpr hit)
   unfold Orbit.signature at head decl
   rw [order.length_eq] at head arity decl
-  let b := Tower.body o.refs xs.length goal
+  let b := Tower.body o.premises xs.length goal
   let p := abstractMotive xs o.payload
   have fit := abstractMotive_fits xs value.1 bound
   have start : Ready s (normal (instMotive b p)) :=
     ⟨Index.Scope.normal_fits (Index.Scope.instMotive_fits arity head.1 fit),normal_idem _⟩
-  have specialized := Tower.specialized o.refs xs value.2 ready.2
+  have specialized := Tower.specialized o.premises xs value.2 ready.2
   obtain ⟨eq,tail,empty,pins,dsEq⟩ := ports (o:=o) bound ready value
+  dsimp only at specialized
   rw [← eq] at specialized
   obtain ⟨next,coh,path,l,portsEq⟩ := prepend_erased bound start specialized tail
-  have ar : (o.ports o.indices).Perm (o.ports xs) :=
-    (((admissible_iff (o:=o) nd covered order.length_eq).mp valid).map
-      (fun r => Port.linear (Markers.render r))).append_right _
+  have exchange := ((admissible_iff (o:=o) nd covered order.length_eq).mp valid).map Markers.render
+  have ar : (o.ports o.indices).Perm (o.ports xs) := by
+    have left := Tower.arranged o.premises o.indices o.payload
+    have right := Tower.arranged o.premises xs o.payload
+    exact (left.trans ((exchange.append_left _).trans right.symm)).map Port.linear
   obtain ⟨ns,nsEq⟩ := Option.isSome_iff_exists.mp
     (Exchange.align_iff.mpr ((Exchange.align_iff.mp reorder).trans ar))
   have check : coherent s goal (steps o goal xs) := by

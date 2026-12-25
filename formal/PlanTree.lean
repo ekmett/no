@@ -548,12 +548,13 @@ private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List
         modify fun st => {st with observed := true}
       for term in h.terms do
         let hs := Exchange.move (h.orders.getD term.id []) group.heights
-        -- Any marker can move to the earliest argument position.
+        -- Markers can exchange across every fixed family occurrence.
         let hs := match head.symbolic with
           | none => hs
           | some o =>
-            let k := o.refs.length
-            List.replicate k ((hs.take k).foldl max 1) ++ hs.drop k
+            let fields := o.premises.zip hs
+            let peak := fields.foldl (fun n (f,h) => if f.reference.isSome then max n h else n) 1
+            fields.map fun (f,h) => if f.reference.isSome then peak else h
         height := max height (term.height hs)
       guard (height ≤ 256)
       for (profile,r) in group.rows.toList do
