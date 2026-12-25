@@ -576,6 +576,28 @@ forms to the pre-challenge integers, with public constants and address
 multiplicities preserved. The weights depend on both q and u, so a cache
 of them needs both challenges in its key.
 
+### Three requests on the integer opening
+
+[WireOpening.lean](formal/WireOpening.lean) constructs one linear
+request per data column for the residual layout. It scatters the
+weights in gate order, runs the affine reverse pass and moves literal
+contributions into a public offset. A word coefficient `c` becomes
+`c, 256c, 256²c, …` in the chosen field, in the same little-endian order
+as [the commitment input](formal/Encoding.lean). Header bytes and
+eliminated destinations get zero weight. The two selector evaluations
+come entirely from the plan and interpolation weights.
+
+For example, let `a = 3x`, `b = a + a`, `c = b + 3`. Keep the rows
+`c * x = w` and `w = c`. At the point 3 with roots 1 and −1, the row
+weights are 2 and −1. The first column opens to `2c − w = 12x − w + 6`.
+The verifier can add 6 itself. Only `12x − w` needs a reply. Both uses
+of `a` contribute to the coefficient of `x`. The nonlinear cut `w`
+remains in the request even when compact transmission omits it.
+
+The reference evaluator reads the whole message. Authenticating these
+three answers and the integer obligations without that scan is still
+[open](SOUNDNESS.md#linear-answers-on-the-fixed-bytes).
+
 ## Two forward passes
 
 1. Evaluate over exact No naturals. Freeze the selected control path,

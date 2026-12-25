@@ -372,6 +372,34 @@ inference from one observed proof to a characteristic being frequent.
 implication through the executable quantitative checker for the scalar
 fragment.
 
+### Linear answers on the fixed bytes
+
+[WireOpening.lean](formal/WireOpening.lean) specifies what a future
+opening mechanism must establish for the residual layout. Fix one
+canonical message for the verifier's plan before sampling. The
+`Fixed` premises require all slot bounds, public constants and valid
+addresses, exact omitted definitions and every order or disequality
+check. These premises cover unused wires as well as wires in the
+trace. No active multiplication is assumed to hold.
+
+After choosing the field and outside point, `Answers` relates three
+replies to public linear forms on that same message. The forms depend
+on the characteristic, ordered domain and outside point. The verifier
+adds the public offsets and computes the two selector sums. The theorem
+`linked` constructs the canonical reductions, padded table and ordering
+needed by `SampledTrace.FrequentAt` from those replies and the existing
+nested sampling hypotheses. For a lowered signed plan, `signed` also
+recovers the original signed bounds and equations. The integer encoding
+bias applies only to the original signed codes.
+
+A matching digest after disclosure and prior fixation are different
+premises. The theorem `disclosed` gives agreement with the compact reader
+for a supplied pin check. Its conclusion describes one matching message
+after replay. It gives no way to fix that message before the first query
+or to authenticate the three linear answers without reading it. The
+sampling assumptions, implementation obligations and error accounting
+below still apply.
+
 ## Remaining error terms
 
 For distinct fixed columns of length `n` with the same zero extension to
