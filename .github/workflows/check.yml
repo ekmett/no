@@ -95,6 +95,8 @@ jobs:
           python3 tests/usage.py target/release/no
           python3 tests/conversion.py target/release/no
           python3 tests/eliminators.py target/release/no target/release/no-check
+          cargo test --locked --release -p no --lib --features bench \
+            lf::data::method::case_steps -- --exact --ignored --nocapture
           python3 tests/vector_law.py target/release/no target/release/no-check
           python3 tests/multiplicity.py target/release/no
           python3 tests/stlc.py target/release/no

@@ -254,6 +254,9 @@ theorem DataBlock.checkedCase (d : DataBlock) :
     exact ⟨key,disjoint separate _ _ _,valid',exactTy,
       exactTy.symm ▸ generated_closed closed valid' .simple⟩
 
+theorem DataBlock.indexCount (d : DataBlock) : d.family.indices.length = d.params.length := by
+  simp [DataBlock.family,dataFamily,Family.indices,params_kind]
+
 theorem DataBlock.kind (d : DataBlock) :
     clean d.family.id 0 d.family.kind = true ∧ (telescope d.family.kind).2 = .universe := by
   simp [clean,DataBlock.family,dataFamily,params_closed,params_kind]
@@ -308,10 +311,8 @@ theorem DataBlock.constructorAt (d : DataBlock) {i name ty}
     apply List.getElem?_eq_some_iff.mpr
     refine ⟨by simpa [DataBlock.family,dataFamily],?_⟩
     simp [DataBlock.family,dataFamily,hit]
-  have arity : d.family.indices.length = d.params.length := by
-    simp [DataBlock.family,dataFamily,Family.indices,params_kind]
   refine ⟨same,?_⟩
-  rw [← arity]
+  rw [← d.indexCount]
   exact d.checkedCase.2.2.1 _ (List.mem_of_getElem? same)
 
 -- The external interface has an erased result, erased indices, a
@@ -319,9 +320,7 @@ theorem DataBlock.constructorAt (d : DataBlock) {i name ty}
 theorem DataBlock.caseProducts (d : DataBlock) :
     telescope d.caseType.dataRaw = ([(.zero,.universe)] ++ d.family.erased ++
       [(.one,d.family.subject),(.one,handlers d.family .simple)],.var (d.params.length+2)) := by
-  have arity : d.family.indices.length = d.params.length := by
-    simp [DataBlock.family,dataFamily,Family.indices,params_kind]
-  rw [d.exactCase,← arity]
+  rw [d.exactCase,← d.indexCount]
   have prods (bs : Telescope) (i : Nat) : telescope (products bs (.var i)) = (bs,.var i) := by
     induction bs with
     | nil => rfl
@@ -360,6 +359,7 @@ private def field := Form.arr false .one (wide 13) (.atom 2)
 #print axioms DataBlock.valid_products
 #print axioms Form.not_object
 #print axioms DataBlock.caseProducts
+#print axioms DataBlock.indexCount
 #print axioms DataBlock.constructorAt
 #print axioms DataBlock.checkedCase
 #print axioms DataBlock.exactCase

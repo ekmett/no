@@ -437,20 +437,11 @@ impl<'a> Eval<'a> {
         let Atom(c) = self.vals[subject] else {
             return Ok(None);
         };
-        let Some(info) = self.k.constructors.get(&c) else {
+        let Some(method) = self.k.case_method(head, c, fields.len()) else {
             return Ok(None);
         };
-        if !info.cases.contains(&head) || info.implicit.len() != fields.len() {
-            return Ok(None);
-        }
-        let (pos, count) = (info.position, info.count);
-        let recursive = (head == info.cases[2]).then(|| info.recursive.clone());
         let handlers = h;
-        for step in 0..=pos {
-            if step == count - 1 {
-                break;
-            }
-            let left = step == pos;
+        for left in method.route() {
             h = match self.force(h)? {
                 Pair(a, b) => {
                     if left {
@@ -467,7 +458,7 @@ impl<'a> Eval<'a> {
             let next = self.apply(h, x)?;
             h = self.alloc(next);
         }
-        if let Some(children) = recursive {
+        if let Some(children) = method.recursive {
             let mut env = 0;
             let mut bound = 0;
             for (i, indices) in children {

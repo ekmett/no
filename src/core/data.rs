@@ -13,6 +13,23 @@ pub struct Constructor {
     pub implicit: Vec<bool>,
 }
 
+// Both evaluators select the same method. Only induction needs a copy
+// of the child indices while the evaluator mutates its arena.
+pub(super) struct Method {
+    position: usize,
+    count: usize,
+    pub(super) recursive: Option<Vec<(usize, Vec<Id>)>>,
+}
+
+impl Method {
+    // The final arm is the tail itself. Every other arm takes the left
+    // projection after skipping one right projection per older sibling.
+    pub(super) fn route(&self) -> impl Iterator<Item = bool> {
+        std::iter::repeat_n(false, self.position)
+            .chain((self.position + 1 < self.count).then_some(true))
+    }
+}
+
 fn telescope(k: &Kernel, mut t: Id) -> (Vec<(Qty, Id, Binder)>, Id) {
     let mut args = Vec::new();
     while let Pi(q, a, b, vis) = k.node(t) {
@@ -204,6 +221,18 @@ impl Kernel {
         Ok(())
     }
 
+    pub(super) fn case_method(&self, head: Id, ctor: Id, arity: usize) -> Option<Method> {
+        let info = self.constructors.get(&ctor)?;
+        if !info.cases.contains(&head) || arity != info.implicit.len() {
+            return None;
+        }
+        Some(Method {
+            position: info.position,
+            count: info.count,
+            recursive: (head == info.cases[2]).then(|| info.recursive.clone()),
+        })
+    }
+
     pub(super) fn data_step(&mut self, g: Id, handlers: Id) -> Result<Option<Id>, String> {
         if self.eliminators.is_empty() {
             return Ok(None);
@@ -217,25 +246,17 @@ impl Kernel {
         }
         let value = self.whnf(s)?;
         let (c, args) = spine(self, value);
-        let Some(info) = self.constructors.get(&c) else {
+        let Some(method) = self.case_method(head, c, args.len()) else {
             return Ok(None);
         };
-        if !info.cases.contains(&head) || args.len() != info.implicit.len() {
-            return Ok(None);
-        }
-        let (position, count) = (info.position, info.count);
-        let recursive = (head == info.cases[2]).then(|| info.recursive.clone());
         let mut h = handlers;
-        for _ in 0..position {
-            h = self.push(Proj(false, h));
-        }
-        if position + 1 < count {
-            h = self.push(Proj(true, h));
+        for left in method.route() {
+            h = self.push(Proj(left, h));
         }
         for &x in &args {
             h = self.push(App(h, x));
         }
-        if let Some(fields) = recursive {
+        if let Some(fields) = method.recursive {
             for (i, indices) in fields {
                 let mut recur = self.push(App(head, params[0]));
                 for mut ty in indices {
@@ -252,4 +273,39 @@ impl Kernel {
         }
         Ok(Some(h))
     }
+}
+
+#[cfg(all(test, feature = "bench"))]
+#[path = "../../tests/bench/method.rs"]
+mod method;
+
+#[test]
+fn only_saturated_registered_cases_select_methods() -> Result<(), String> {
+    use crate::lf_parse::Parser;
+    let mut k = Kernel::new(100_000);
+    let signature = "%data token : type where put : nat -o token. empty : token. %end.
+        %data other : type where unrelated : nat -o other. %end.
+        box : nat -o token = put. wrap : nat -o token = box.
+        opaque : nat -o token. h : (nat -o nat) & nat.
+        target : type = nat -o nat.";
+    let mut parser = Parser::new(signature)?;
+    parser.run(&mut k, false)?;
+    let case = k.lookup("token_case")?;
+    let ctor = k.lookup("put")?;
+    // Same position in a different family, and the right constructor at
+    // the wrong arity, must both be ineligible.
+    assert!(k.case_method(case, k.lookup("unrelated")?, 1).is_none());
+    assert!(k.case_method(case, ctor, 0).is_none());
+    assert!(k.case_method(case, ctor, 2).is_none());
+    let ty = k.lookup("target")?;
+    let direct = parser.witness(&mut k, "use", ty, "use = x => fst h x.")?;
+    for (name, same) in [("put", true), ("wrap", true), ("opaque", false)] {
+        let text = format!("use = x => token_case {{nat}} ({name} x) h.");
+        let source = parser.witness(&mut k, "use", ty, &text)?;
+        assert_eq!(k.syntax_equal(source, direct)?, same);
+        assert_eq!(k.equal(source, direct)?, same);
+        let normal = k.normal(source, ty, true)?.term;
+        assert_eq!(k.equal(normal, direct)?, same);
+    }
+    Ok(())
 }

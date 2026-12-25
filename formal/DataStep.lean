@@ -170,9 +170,11 @@ theorem join_args {xs ys : List Raw} (same : xs.map indexKey = ys.map indexKey)
   rw [same]
   exact forward_args .refl ys
 
-def Graph.caseStep (g : Graph) (d : DataBlock) : Option Raw := do
-  let lhs ← g.expand 256 g.root
+def DataBlock.fire (d : DataBlock) (lhs : Raw) :=
   stepBy (List.map indexKey) d.family .simple (objectKey d.caseSlot) lhs
+
+def Graph.caseStep (g : Graph) (d : DataBlock) :=
+  (g.expand 256 g.root).bind d.fire
 
 -- Recognition asks for the source constructor, field arity and matching
 -- index keys. It does not assume that the branch projection succeeds.
@@ -203,7 +205,7 @@ theorem CaseRoot.progress {g : Graph} {d : DataBlock} (ready : CaseRoot g d) :
   have hit : (d.family.ctors.map branch)[i]? = some (branch c) := by
     rw [List.getElem?_map,slot]; rfl
   obtain ⟨method,projected⟩ := projected hit h
-  simp [Graph.caseStep,root,stepBy,spine_apps,spine,guard]
+  simp [Graph.caseStep,DataBlock.fire,root,stepBy,spine_apps,spine,guard]
   rw [position,slot,projected]
   simp [c,arity,same]
 

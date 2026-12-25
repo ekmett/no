@@ -449,6 +449,43 @@ private theorem root {proof} (graph : readGraph h dag = some g)
       exact ⟨⟨_,.core head read checked.2.2⟩,verified⟩
     · contradiction
 
+-- Both Rust evaluators skip one tuple component per older constructor.
+-- The last constructor receives the remaining tail without projecting.
+def route (position count : Nat) :=
+  List.replicate position false ++ (if position + 1 < count then [true] else [])
+
+def choose (h : Raw) (position count : Nat) :=
+  (route position count).foldl (fun t left => Raw.proj left t) h
+
+theorem projection {h i arms method ty}
+    (picked : Eliminators.project h i arms = some (method,ty)) :
+    method = choose h i arms.length := by
+  induction i generalizing h arms with
+  | zero =>
+    cases arms with
+    | nil => contradiction
+    | cons a rest =>
+      cases rest <;> simp [Eliminators.project] at picked <;>
+        simp [choose,route,← picked.1]
+  | succ i ih =>
+    cases arms with
+    | nil => contradiction
+    | cons a rest =>
+      rw [ih (h:=.proj false h) (arms:=rest) picked]
+      simp [choose,route,List.replicate_succ]
+
+-- The case operator and constructor are header slots. The prefix
+-- contains the erased result type and all family indices. Dispatch
+-- itself never evaluates the indices or inspects the fields' values.
+def dispatch (d : DataBlock) (op arity ctor : Nat) (handlers : Raw)
+    (fields : List Raw) : Option Raw := do
+  guard (op = d.caseSlot ∧ arity = d.params.length + 1)
+  let i := ctor - d.first
+  guard (ctor = d.first + i)
+  let (_,ty) ← d.ctors[i]?
+  guard (fields.length = (telescope ty.dataRaw).1.length)
+  return apps (choose handlers i d.ctors.length) fields
+
 -- Retain both the syntactic method selection and the flows just
 -- recovered from its operands. The run equation is for arbitrary
 -- input budgets. At the root the opening supplies the empty run.
@@ -466,6 +503,7 @@ def Reduces (s : Header) (g : Graph) (d : DataBlock) (input : Flow) (rhs : Raw) 
     Eliminators.project h i (d.family.ctors.map (arm .simple d.family.id d.family.indices.length))
       = some (method,arm .simple d.family.id d.family.indices.length c) ∧
     rhs = apps method xs ∧
+    dispatch d d.caseSlot ([p] ++ is).length (d.first+i) h xs = some rhs ∧
     (∃ n j qs, g.expand n j = some h ∧ Reading s g j qs algebra) ∧
     is.map indexKey = (indicesAt c xs).map indexKey ∧
     ps.map Field.raw = [p] ++ is ∧ (∀ x ∈ ps, x.grade = .zero) ∧
@@ -495,12 +533,18 @@ theorem reduces {d rhs} (graph : readGraph h dag = some g)
     funext r
     simp [run,trace_run,silent,chain,arg,handlerGrade]
   rw [same] at used
-  exact ⟨i,name,ty,p,handler,method,is,fs,ps,a,slot,gradesOK,root,projected,eq,actual,
+  refine ⟨i,name,ty,p,handler,method,is,fs,ps,a,slot,gradesOK,root,projected,eq,?_,actual,
     aligned,params,
     erased,by rw [combined,unfolded],same,used,
     ((Footprint.exhausts 0 _).mp used).run_eq
       ((Footprint.exhausts 0 _).mp (preserve _ _ _ _ used))⟩
 
+  have routeOK : method = choose handler i d.ctors.length := by
+    simpa [DataBlock.family,dataFamily] using projection projected
+  rw [eq,routeOK,arity]
+  simp [dispatch,guard,slot,len,d.indexCount,Nat.add_comm 1 d.params.length]
+
+#print axioms projection
 #print axioms saturated_flow
 #print axioms reduces
 end No.EventText.CaseFlow
@@ -545,6 +589,37 @@ theorem witnessed_case_flow {s dag stmt rows inputs}
   have step := Graph.case_at mem found
   exact ⟨rhs,found,step,CaseFlow.reduces graph mem (.mixed model read typed) used step⟩
 
+-- Compare a separate graph of the evaluator's *immediate* output under
+-- the original header, with no normalization or second set of names.
+def observes (source dag after : String) : Bool :=
+  (do
+    let s ← header source
+    let g ← readGraph s dag
+    let r ← readGraph s after
+    let t ← r.expand 256 r.root
+    let call ← g.expand 256 g.root
+    let op := (Eliminators.spine call).1
+    let d ← s.data.find? fun d => decide (op = .atom (objectKey d.caseSlot))
+    return decide (d.fire call = some t)) == some true
+
+theorem observed_case {source dag after tape record}
+    (link : EventProof.linkText dag source tape record = true)
+    (seen : observes source dag after = true) :
+    ∃ s g j d r rhs, header source = some s ∧ readGraph s dag = some g ∧
+      EventProof.interpret s dag = some j ∧ j.valid ∧ d ∈ s.data ∧
+      readGraph s after = some r ∧ r.expand 256 r.root = some rhs ∧
+      CaseAt s g d rhs ∧ CaseFlow.Reduces s g d j.flow rhs := by
+  obtain ⟨s,g,j,src,graph,built,_,_,valid,_⟩ := linked_step link
+  simp [observes,src,graph,Option.bind_eq_some_iff] at seen
+  obtain ⟨r,afterOK,rhs,actual,_,expanded,d,hit,reduced⟩ := seen
+  have mem := List.mem_of_find?_eq_some hit
+  have found : g.caseStep d = some rhs := by simp [Graph.caseStep,expanded,reduced]
+  obtain ⟨⟨_,read⟩,used⟩ := CaseFlow.root graph built valid
+  have step := Graph.case_at mem found
+  exact ⟨s,g,j,d,r,rhs,src,graph,built,valid,mem,afterOK,actual,step,
+    CaseFlow.reduces graph mem read used step⟩
+
+#print axioms observed_case
 #print axioms witnessed_case_flow
 #print axioms linked_case_flow
 end No.EventText
