@@ -54,6 +54,28 @@ private def labeling (q : Query) (table : Array Nat) (fallback : Nat) : Partitio
 
 def partition (q : Query) := labeling q (arrayClasses q.args.size (ports q) q.atoms) (first q)
 
+-- Only the free coordinates and the ordered port lists affect the
+-- partition. In particular, two different literal values may reuse it.
+theorem partition_congr {q r : Query} (size : q.args.size = r.args.size)
+    (same : ∀ i, origin q i = origin r i)
+    (edges : q.atoms.map (ports q) = r.atoms.map (ports r)) : partition q = partition r := by
+  have projected : q.args.map free = r.args.map free := by
+    apply Array.ext (by simp [size])
+    intro i h k
+    have hi : i < q.args.size := by simpa using h
+    have hk : i < r.args.size := by simpa using k
+    simpa [origin,hi,hk] using same i
+  have head : first q = first r := by
+    have h := congrArg (fun xs => (Array.findSome? id xs).getD 0) projected
+    simpa [first,Array.findSome?_map,Function.comp_def] using h
+  have table (s : Query) : arrayClasses s.args.size (ports s) s.atoms =
+      arrayClasses s.args.size id (s.atoms.map (ports s)) := by
+    rw [arrayClasses_eq,arrayClasses_eq,classes,classes,Array.toList_map,List.foldr_map]
+    rfl
+  have terms : ports q = ports r := by funext t; simp only [ports_eq,funext same]
+  simp only [partition,labeling,table q,table r]
+  rw [edges,size,head,funext same,terms]
+
 -- Only allocate the component keys when the owners actually differ.
 def disconnected (q : Query) : Option Partition :=
   let table := arrayClasses q.args.size (ports q) q.atoms
@@ -147,6 +169,7 @@ theorem disconnected_eq (q : Query) :
   simp only [same]
   split <;> split <;> first | rfl | omega
 
+#print axioms partition_congr
 #print axioms disconnected_eq
 
 theorem fixed_owner (h : origin q i = none) :

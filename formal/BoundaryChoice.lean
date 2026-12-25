@@ -6,10 +6,17 @@ import ScalarPropagation
 namespace No.AnswerSupport
 open SignedText
 
+-- Rows and branches in the bounded support search draw from one
+-- allowance, measured in original argument cells.
+abbrev cellLimit : Nat := 65536
+
 structure Boundary where
   slot : Nat
   width : Nat
   value : Nat → Int
+  -- A value already visible to coefficient analysis cannot unlock
+  -- another ordinary pin. It can still separate original factors.
+  settled : Bool
 
 -- One visit per operand node. An argument also pays for its origin
 -- in the factor's incidence list, which visits each origin at most once.

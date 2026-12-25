@@ -713,6 +713,83 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run(lean, "--answer-support", src) == [
         f"p {x} {y}" for x, y in product(values, repeat=2)]
 
+    # Fixing one source separates two wide cubic tests. The same
+    # cut is available when the value came from an earlier equation.
+    joint = ("p : nat -> nat -> nat -> type = s x y => lt s 2 & lt x 200 & lt y 200 & "
+             "lt (mul x (mul x x)) (add 1000 s) & lt (mul y (mul y y)) (add 1000 s). "
+             "%query all p _ _ _.")
+    keys = [f"p {s} {x} {y}" for s in (0, 1) for x, y in product(range(10+s), repeat=2)]
+    src.write_text(joint)
+    assert run(lean, "--answer-support", src) == keys
+    assert sorted(run(no, "--draw-answers", src)) == sorted(keys)
+    src.write_text(joint.replace("lt s 2", "not (ne s 1)"))
+    assert run(lean, "--answer-support", src) == [k for k in keys if k.startswith("p 1 ")]
+    src.write_text(joint.replace("lt s 2", "lt s 2 & ne (mul s s) 1"))
+    assert run(lean, "--answer-support", src) == [k for k in keys if k.startswith("p 0 ")]
+    src.write_text(joint.replace("1000", "8000001"))
+    run(lean, "--answer-support", src, reject=True)
+
+    # x is unbounded, but y(y-1)(y-2)(y-3) for y ≥ 0 gives zero
+    # or at least 24. Requiring a value of 2 or 3 closes
+    # both slices. Permitting zero makes the x branch unresolved.
+    consecutive = "(int_mul (int_mul (int_mul y (sub y 1)) (sub y 2)) (sub y 3))"
+    open_x = ("p : int -> int -> int -> type = s x y => lt (-1) s & lt s 2 & "
+              "lt s x & lt (-1) y & lt y 200 & ")
+    for k in [2, 0]:
+        src.write_text(open_x + f"lt (int_add s {argument(k-1)}) {consecutive} & "
+                       f"lt {consecutive} (int_add s {k+1}). %query p _ _ _.")
+        if k:
+            assert run(lean, "--answer-support", src) == ["no_answer"]
+        else:
+            run(lean, "--answer-support", src, reject=True)
+            proof.write_text("%check decide : (p 0 1 0).")
+            run(check, "--verify-proof", proof, src)
+
+    # The two mixed products read the same signed origin through
+    # different argument positions. The excluded zero stays excluded.
+    def band(scale, x):
+        term = f"(mul {x} (mul {x} {x}))"
+        center = f"(mul {scale} {x})"
+        return (f"lt (-120) {x} & lt {x} 120 & lt (sub {center} 27) {term} & "
+                f"lt {term} (add {center} 27)")
+
+    src.write_text("p : int -> int -> int -> int -> type = s x r y => "
+                   "lt (-2) s & lt s 2 & ne s 0 & "
+                   f"{band('s', 'x')} & {band('r', 'y')}. %query p K X K Y.")
+    expected = []
+    for k in [-1, 1]:
+        axis = [x for x in range(-119,120) if abs(x**3-k*x) < 27]
+        expected.extend(f"p {argument(k)} {argument(x)} {argument(k)} {argument(y)}"
+                        for x, y in product(axis, repeat=2))
+    assert compare(src) == expected
+
+    # Each nonzero square hides both signs. Three of four witnesses
+    # for (9,9) fail at 16 bits, though the key has a valid completion.
+    def shifted_square(x):
+        term = f"(int_add {x} 32766)"
+        return f"(int_mul {term} {term})"
+
+    src.write_text("p : int -> int -> int -> type = s x y => lt (-1) s & lt s 2 & "
+                   "lt (-1) x & lt x 2000 & lt (int_mul x (int_mul x x)) (int_add 1000 s) & "
+                   "lt (-1) y & lt y 2000 & lt (int_mul y (int_mul y y)) (int_add 1000 s). "
+                   f"%query p S {shifted_square('X')} {shifted_square('Y')}.")
+    classes = {}
+    for s, x, y in product(range(2), range(-3,4), range(-3,4)):
+        classes.setdefault(f"p {s} {x*x} {y*y}", []).append((x-32766, y-32766))
+    assert compare(src, classes) == sorted(classes)
+    for x,y in classes['p 0 9 9']:
+        record(16, (0,9,9,x,y), reject=min(x,y) < -32768)
+        record(32, (0,9,9,x,y))
+
+    # The scale already fixes x and t. Closing its small direct box
+    # leaves room for w, while copying w through a join would not.
+    src.write_text("p : int -> int -> int -> int -> type = y t x w => "
+                   "lt 1 y & lt y 5 & not (ne (int_mul x y) t) & "
+                   "not (ne (int_mul 5 x) (int_add t 6000030)) & lt (-1) w & "
+                   "lt w 3000 & lt w (int_add y 3000). %query all p _ _ _ _.")
+    assert run(lean, "--answer-support", src) == [
+        f"p {y} {x*y} {x} {w}" for y in (2,3,4) for x in [6000030//(5-y)] for w in range(3000)]
+
     # A single large component can consume most of the allowance. In
     # either coordinate order the three small parts have one row each.
     for names in ["d t x y z w", "t x y d z w"]:

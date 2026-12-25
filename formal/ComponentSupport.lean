@@ -1,6 +1,6 @@
 import SplitSupport
 import ComponentProduct
-import SourceComponents
+import BoundarySlice
 
 /- Run each disconnected source component once. The one remaining
    allowance pays for local analyses and rows, then for the cells
@@ -147,27 +147,28 @@ private theorem gathered (q d m ks fuel) : Good q d m ks fuel (gather q d m ks f
 -- Only an unresolved or excessive product needs this pass. Check
 -- directly observable predicates before trying to join the reduced
 -- tables. Every tested candidate pays, including each rejected one.
-private def narrow (q : Query) (d : Partition) (m : List Bool) :
+private def narrow (limit volume : Option Nat) (q : Query) (d : Partition) (m : List Bool) :
     List Piece → Nat → List Piece × Nat
   | [],cap => ([],cap)
   | p::ps,cap =>
     let sub := part q d p.key
     let cost := (setup sub - q.args.size) * p.rows.length
-    if cost ≤ cap then
+    if cost ≤ cap ∧ limit.all (cost ≤ ·) ∧ volume.all (cost ≤ ·) then
       let keep := p.rows.filter (accept sub (columns d.owner [p.key] m))
       let head := {p with rows := keep}
       if keep.isEmpty then (head::ps,cap-cost)
       else
-        let (tail,left) := narrow q d m ps (cap-cost)
+        let smaller := volume.map fun n => n / p.rows.length * keep.length
+        let (tail,left) := narrow limit smaller q d m ps (cap-cost)
         (head::tail,left)
     else
-      let (tail,left) := narrow q d m ps cap
+      let (tail,left) := narrow limit volume q d m ps cap
       (p::tail,left)
 
-private theorem narrowed {ps : List Piece} (ts : Tables q d m ps) (cap : Nat) :
-    let rs := narrow q d m ps cap
+private theorem narrowed (limit volume : Option Nat) {ps : List Piece} (ts : Tables q d m ps) (cap : Nat) :
+    let rs := narrow limit volume q d m ps cap
     rs.2 ≤ cap ∧ Tables q d m rs.1 ∧ rs.1.map Piece.key = ps.map Piece.key := by
-  induction ps generalizing cap with
+  induction ps generalizing cap volume with
   | nil => simp [narrow,Tables]
   | cons p ps ih =>
     obtain ⟨first,rest⟩ := List.forall_mem_cons.mp ts
@@ -188,25 +189,32 @@ private theorem narrowed {ps : List Piece} (ts : Tables q d m ps) (cap : Nat) :
           exact ⟨s,List.mem_filter.mpr ⟨h,keeps (restrict stmt) len eq⟩,eq⟩
       split
       · exact ⟨Nat.sub_le _ _,List.forall_mem_cons.mpr ⟨tab,rest⟩,rfl⟩
-      · obtain ⟨size,valid,same⟩ := ih rest (cap - (setup (part q d p.key) - q.args.size) * p.rows.length)
+      · obtain ⟨size,valid,same⟩ := ih _ rest (cap - (setup (part q d p.key) - q.args.size) * p.rows.length)
         exact ⟨Nat.le_trans size (Nat.sub_le _ _),List.forall_mem_cons.mpr ⟨tab,valid⟩,congrArg (p.key :: ·) same⟩
-    · obtain ⟨size,valid,same⟩ := ih rest cap
+    · obtain ⟨size,valid,same⟩ := ih volume rest cap
       exact ⟨size,List.forall_mem_cons.mpr ⟨first,valid⟩,congrArg (p.key :: ·) same⟩
 
 -- Rebuilding the component predicates for a narrowing pass repeats
 -- one source scan per stored table. A rejected plan never forces any
 -- of its delayed products.
-private def reduce (q : Query) (d : Partition) (m : List Bool) (a : Bank) : Option Bank := do
+private def reduce (limit : Option Nat) (q : Query) (d : Partition) (m : List Bool) (a : Bank) : Option Bank := do
   let scan := a.parts.length * setup q
   guard (scan ≤ a.remaining)
-  let (ps,left) := narrow q d m a.parts (a.remaining - scan)
+  -- An unresolved component can only benefit from a proof of
+  -- emptiness. Otherwise compare a screen with the product that
+  -- remains, updating its size after each successful contraction.
+  let share := if a.pending then none else limit
+  let volume := share.map fun _ => a.parts.foldl (fun n p => n*p.rows.length) q.args.size
+  let (ps,left) := narrow share volume q d m a.parts (a.remaining - scan)
   return ⟨left,a.pending,ps⟩
 
-private theorem Good.reduce {a' : Bank} (ok : Good q d m ks fuel a)
-    (hit : reduce q d m a = some a') : Good q d m ks fuel a' := by
+private theorem Good.reduce {limit} {a' : Bank} (ok : Good q d m ks fuel a)
+    (hit : reduce limit q d m a = some a') : Good q d m ks fuel a' := by
   simp [Components.reduce,guard,Option.bind_eq_some_iff] at hit
   obtain ⟨_,rfl⟩ := hit
-  obtain ⟨bound,valid,same⟩ := narrowed ok.tables (a.remaining - a.parts.length * setup q)
+  let share := if a.pending then none else limit
+  let volume := share.map fun _ => a.parts.foldl (fun n p => n*p.rows.length) q.args.size
+  obtain ⟨bound,valid,same⟩ := narrowed share volume ok.tables (a.remaining - a.parts.length * setup q)
   have size := Nat.le_trans bound (Nat.sub_le a.remaining _)
   refine ⟨Nat.le_trans size ok.bounded,valid,?_⟩
   intro all
@@ -265,18 +273,19 @@ private theorem staged {ps : List Piece} {out : Product}
         dsimp
         omega
 
-private def release (q : Query) (d : Partition) (a : Bank) : Option Batch :=
+private def release (limit : Option Nat) (q : Query) (d : Partition) (a : Bank) : Option Batch :=
   if a.parts.any (fun p => p.rows.isEmpty) then some ⟨a.remaining,[]⟩
   else if a.pending then none
   else do
     let out ← stage q d (arrange a.parts) a.remaining
+    guard (limit.all (q.args.size * out.count ≤ ·))
     return ⟨out.remaining,out.rows.get⟩
 
 def completedSetup (q : Query) (d : Partition) (ks : List Nat) (rows : List Seed) :=
   if rows.isEmpty then 0 else charges q d ks
 
 private theorem released (ok : Good q d m ks fuel a) (nd : ks.Nodup) (many : 2 ≤ ks.length)
-    (done : release q d a = some b) :
+    {limit : Option Nat} (done : release limit q d a = some b) :
     Table q (columns d.owner ks m) b.rows ∧
     b.remaining + q.args.size * b.rows.length + completedSetup q d ks b.rows ≤ fuel := by
   unfold release at done
@@ -293,7 +302,8 @@ private theorem released (ok : Good q d m ks fuel a) (nd : ks.Nodup) (many : 2 �
   have perm := order a.parts
   have prior := perm.map Piece.key
   rw [all] at prior
-  obtain ⟨out,found,eq⟩ := Option.bind_eq_some_iff.mp done
+  obtain ⟨out,found,step⟩ := Option.bind_eq_some_iff.mp done
+  obtain ⟨_,_,eq⟩ := Option.bind_eq_some_iff.mp step
   cases eq
   obtain ⟨rows,len,_,cost⟩ := staged (m:=m)
     (fun p hp => ok.tables p (perm.mem_iff.mp hp)) (prior.nodup_iff.mpr nd) found
@@ -309,17 +319,22 @@ private theorem released (ok : Good q d m ks fuel a) (nd : ks.Nodup) (many : 2 �
   simp only [len,completedSetup]
   split <;> omega
 
-def collect (q : Query) (d : Partition) (m : List Bool) (ks : List Nat) (cap : Nat) : Option Batch :=
+-- Delay a large join when the other slices still need room. This
+-- threshold only triggers screening. The reduced tables may use all
+-- the remaining allowance, and every predicate check is charged.
+private def collectBelow (limit : Option Nat) (q : Query) (d : Partition)
+    (m : List Bool) (ks : List Nat) (cap : Nat) : Option Batch :=
   let a := gather q d m ks cap
-  release q d a <|> (reduce q d m a).bind (release q d)
+  release limit q d a <|> (reduce limit q d m a).bind (release none q d)
 
-theorem collected (nd : ks.Nodup) (many : 2 ≤ ks.length) (ok : collect q d m ks fuel = some b) :
+private theorem below_ok {limit} (nd : ks.Nodup) (many : 2 ≤ ks.length)
+    (ok : collectBelow limit q d m ks fuel = some b) :
     Table q (columns d.owner ks m) b.rows ∧
     b.remaining + q.args.size * b.rows.length + completedSetup q d ks b.rows ≤ fuel := by
   let a := gather q d m ks fuel
   have good := gathered q d m ks fuel
-  change (release q d a <|> (reduce q d m a).bind (release q d)) = some b at ok
-  cases first : release q d a with
+  change (release limit q d a <|> (reduce limit q d m a).bind (release none q d)) = some b at ok
+  cases first : release limit q d a with
   | some r =>
     rw [first] at ok
     cases ok
@@ -328,6 +343,14 @@ theorem collected (nd : ks.Nodup) (many : 2 ≤ ks.length) (ok : collect q d m k
     rw [first] at ok
     obtain ⟨smaller,hit,done⟩ := Option.bind_eq_some_iff.mp ok
     exact released (good.reduce hit) nd many done
+
+def collect (q : Query) (d : Partition) (m : List Bool) (ks : List Nat) (cap : Nat) :=
+  collectBelow none q d m ks cap
+
+theorem collected (nd : ks.Nodup) (many : 2 ≤ ks.length) (ok : collect q d m ks fuel = some b) :
+    Table q (columns d.owner ks m) b.rows ∧
+    b.remaining + q.args.size * b.rows.length + completedSetup q d ks b.rows ≤ fuel :=
+  below_ok nd many ok
 
 private theorem all_columns (d : Partition) (len : m.length = q.args.size) :
     columns d.owner (keys q d) m = m := by
@@ -347,36 +370,148 @@ private theorem all_columns (d : Partition) (len : m.length = q.args.size) :
 def separated (q : Query) (d : Partition) (m : List Bool) : Option Batch := do
   let blocks := keys q d
   let cost := scanCost q + (blocks.length+1) * setup q
-  guard (2 ≤ blocks.length ∧ cost ≤ 65536)
-  collect q d m blocks (65536-cost)
+  guard (2 ≤ blocks.length ∧ cost ≤ cellLimit)
+  collect q d m blocks (cellLimit-cost)
 
 theorem separated_ok (width : m.length = q.args.size) (ok : separated q d m = some b) :
     Table q m b.rows ∧ scanCost q + ((keys q d).length+1) * setup q +
       b.remaining + q.args.size * b.rows.length +
-      completedSetup q d (keys q d) b.rows ≤ 65536 := by
+      completedSetup q d (keys q d) b.rows ≤ cellLimit := by
   simp [separated,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨table,bound⟩ := collected (keys_nodup q d) ok.1.1 ok.2
   rw [all_columns d width] at table
   exact ⟨table,by omega⟩
 
+-- Specialization keeps the original row width. The selected origin
+-- is a literal in every local predicate, including its aliases. Only
+-- the first table owns its restored position.
+private def slice (q : Query) (d : Partition) (m : List Bool) (i limit : Nat)
+    (blocks : List Nat) (cost : Nat) (z : Int) (cap : Nat) : Option Batch := do
+  guard (2 ≤ blocks.length ∧ cost ≤ cap)
+  collectBelow (some limit) (specialize q i z) d m blocks (cap-cost)
+
+private theorem slice_ok {i limit cost z cap} (width : m.length = q.args.size)
+    (ok : slice q d m i limit (keys q d) cost z cap = some b) :
+    ValidBatch (pin q i z) m cap b := by
+  simp [slice,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨table,bound⟩ := below_ok (keys_nodup q d) ok.1.1 ok.2
+  rw [all_columns d width] at table
+  rw [specialize_size] at bound
+  refine ⟨table.distinct,?_,?_⟩
+  · change b.remaining + q.args.size * b.rows.length ≤ cap
+    omega
+  · intro row valid
+    obtain ⟨stmt,known⟩ := pin_at valid
+    obtain ⟨seed,mem,same⟩ := table.cover row (specialize_ok stmt known)
+    exact ⟨seed,mem,by simpa [stmt.1] using table.width _ mem,same⟩
+
+-- The first branch is the last value in rank order. If it already
+-- closes within a proportional share, keep that grid and the ordinary
+-- search for its siblings. Its cells and setup are charged exactly once.
+private def reuse (q : Query) (m : List Bool) (i : Nat) (tested : Int)
+    (spent : Nat) (rows : List Seed) (z : Int) (cap : Nat) : Option Batch :=
+  if z = tested then
+    if spent ≤ cap then some ⟨cap-spent,rows⟩ else none
+  else pinned q m i z cap
+
+private theorem reused {i tested limit spent rows z cap}
+    (first : grid (pin q i tested) m limit = .ready spent rows)
+    (ok : reuse q m i tested spent rows z cap = some b) :
+    ValidBatch (pin q i z) m cap b := by
+  unfold reuse at ok
+  split at ok
+  · subst z
+    split at ok <;> try contradiction
+    cases ok
+    obtain ⟨nd,_,cost,cover⟩ := grid_ready first
+    exact ⟨nd,by dsimp; omega,cover⟩
+  · exact pinned_ok ok
+
+-- Reuse the first affordable closure in rank order. An empty
+-- contradiction alone cannot price the other slices. Otherwise
+-- label the residual graph once for all values of this boundary.
+private def route (q : Query) (m : List Bool) (b : Boundary) (fuel : Nat) :
+    Nat × (Int → Nat → Option Batch) :=
+  let setupPin := setup q + 4
+  let scan := setupPin + 2 * setup q + scanCost q
+  let direct := pinned q m b.slot
+  if q.args.size < 3 ∨ fuel < scan + (setupPin + q.args.size) * b.width then
+    (0,direct)
+  else
+    let inspect := fun _ : Unit =>
+      match disconnected (specialize q b.slot 0) with
+      | none => (scan,direct)
+      | some d =>
+        let ks := keys q d
+        (scan,slice q d m b.slot ((fuel-scan) / b.width) ks (ks.length * setup q))
+    let z := b.value (b.width-1)
+    match grid (pin q b.slot z) m (fuel / b.width - setupPin) with
+    | .ready spent rows =>
+      if spent = 0 ∧ b.width > 1 then inspect () else (0,reuse q m b.slot z spent rows)
+    | .wide _ => inspect ()
+
+private theorem route_ok {choice fuel z n} (width : m.length = q.args.size)
+    (hit : (route q m choice fuel).2 z n = some b) :
+    ValidBatch (pin q choice.slot z) m n b := by
+  unfold route at hit
+  dsimp only at hit
+  split at hit
+  · exact pinned_ok hit
+  split at hit
+  · rename_i first
+    split at hit
+    · split at hit
+      · exact pinned_ok hit
+      · exact slice_ok width hit
+    · exact reused first hit
+  split at hit
+  · exact pinned_ok hit
+  · exact slice_ok width hit
+
+def connectedPlan (q : Query) (m : List Bool) (options : List Boundary)
+    (cap : Nat) : Option Batch := do
+  let base := setup q
+  guard (base ≤ cap)
+  let fuel := cap - base
+  let b ← choose q (eligibleBoundaries q [] fuel options true)
+  let picked := route q m b fuel
+  guard (picked.1 ≤ fuel)
+  solveAt q b (fuel-picked.1) picked.2
+
+-- The failed closure probe, specialization, labeling and key scan
+-- are charged once when used. Every child also pays setup, even a
+-- certified empty one. Its tables and tests draw from the same balance.
+theorem connected_ok {options cap} (width : m.length = q.args.size)
+    (pending : grid q m cellLimit = .wide options)
+    (ok : connectedPlan q m options cap = some b) :
+    ValidBatch q m cap b ∧ ∃ c ∈ options, 1 ≤ c.width ∧
+      setup q + (route q m c (cap - setup q)).1 + (setup q + 4) * c.width +
+        b.remaining + q.args.size * b.rows.length ≤ cap := by
+  simp [connectedPlan,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨enough,choice,picked,paid,done⟩ := ok
+  obtain ⟨member,positive,_⟩ := choose_fresh picked
+  obtain ⟨⟨nd,cost,cover⟩,bound⟩ :=
+    solveAt_ok pending member (fun _ _ _ => route_ok width) done
+  exact ⟨⟨nd,by omega,cover⟩,choice,member,positive,by omega⟩
+
 private def plan (q : Query) (m : List Bool) (options : List Boundary) : Option Batch :=
-  if m.length = q.args.size ∧ 2 ≤ q.args.size ∧ scanCost q + setup q ≤ 65536 then
+  if m.length = q.args.size ∧ 2 ≤ q.args.size ∧ scanCost q + setup q ≤ cellLimit then
     if let some d := disconnected q then separated q d m
-    else wideWithin q m options (65536 - scanCost q)
-  else wideWithin q m options 65536
+    else connectedPlan q m options (cellLimit - scanCost q)
+  else wideWithin q m options cellLimit
 
 -- A direct box keeps its existing rank order and charge. On a wide
 -- query, inspect the incidence graph before making any split choices.
 def candidates (q : Query) (m : List Bool) : Option (List Seed) :=
-  match grid q m 65536 with
+  match grid q m cellLimit with
   | .ready _ rows => some rows
   | .wide options => (plan q m options).map Batch.rows
 
 theorem candidates_ok {rows} (ok : candidates q m = some rows) :
-    (rows.map (select m)).Nodup ∧ q.args.size * rows.length ≤ 65536 ∧
+    (rows.map (select m)).Nodup ∧ q.args.size * rows.length ≤ cellLimit ∧
     ∀ row : Seed, Statement q row.toArray →
       ∃ seed ∈ rows, seed.length = row.length ∧ select m seed = select m row := by
-  cases outer : grid q m 65536 with
+  cases outer : grid q m cellLimit with
   | ready cost seeds =>
     simp only [candidates,outer,Option.some.injEq] at ok
     obtain ⟨nd,bound,size,cover⟩ := grid_ready outer
@@ -385,8 +520,8 @@ theorem candidates_ok {rows} (ok : candidates q m = some rows) :
   | wide bs =>
     simp only [candidates,outer] at ok
     obtain ⟨result,done,rfl⟩ := Option.map_eq_some_iff.mp ok
-    have connected {cap} (fits : cap ≤ 65536) (hit : wideWithin q m bs cap = some result) :
-        (result.rows.map (select m)).Nodup ∧ q.args.size * result.rows.length ≤ 65536 ∧
+    have connected {cap} (fits : cap ≤ cellLimit) (hit : wideWithin q m bs cap = some result) :
+        (result.rows.map (select m)).Nodup ∧ q.args.size * result.rows.length ≤ cellLimit ∧
         ∀ row : Seed, Statement q row.toArray →
           ∃ seed ∈ result.rows, seed.length = row.length ∧ select m seed = select m row := by
       obtain ⟨nd,bound,cover⟩ := wideWithin_ok outer hit
@@ -400,10 +535,12 @@ theorem candidates_ok {rows} (ok : candidates q m = some rows) :
         intro row valid
         obtain ⟨seed,mem,same⟩ := table.cover row valid
         exact ⟨seed,mem,(table.width _ mem).trans (by simpa using valid.1),same⟩
-      · exact connected (Nat.sub_le _ _) done
+      · obtain ⟨distinct,bound,cover⟩ := (connected_ok small.1 outer done).1
+        exact ⟨distinct,by omega,cover⟩
     · exact connected (Nat.le_refl _) done
 
 #print axioms collected
 #print axioms separated_ok
+#print axioms connected_ok
 #print axioms candidates_ok
 end No.AnswerSupport.Components

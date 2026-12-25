@@ -824,10 +824,10 @@ private theorem complete {cs : List Column} {is : List Nat} {bs} {r : Assignment
 -- Budget the complete original tuples. Even an empty interval costs a
 -- unit so that a contradiction cannot mask an excessive suffix.
 private def charge (n : Nat) (b : Nat × Int × Int) :=
-  min (65536 + 1) (n * max 1 (b.2.2+1-b.2.1).toNat)
+  min (cellLimit + 1) (n * max 1 (b.2.2+1-b.2.1).toNat)
 
 private def fits (q : Query) (boxes : List (Nat × Int × Int)) : Bool :=
-  decide (boxes.foldl charge q.args.size ≤ 65536)
+  decide (boxes.foldl charge q.args.size ≤ cellLimit)
 
 private def dependent (q : Query) (f : Forest)
     (correct : ∀ {a}, Statement q a → f.lift (read a) = read a) : ScalarBounds.Axes q :=
@@ -1123,7 +1123,7 @@ private def count : List (Nat × Int × Int) → Nat
   | (_,l,h) :: bs => (h+1-l).toNat * count bs
 
 -- A zero-width axis cannot hide an oversized remaining product.
-private theorem prefix_bound (shown rest : List (Nat × Int × Int)) (n : Nat) {cap : Nat} (limit : cap ≤ 65536)
+private theorem prefix_bound (shown rest : List (Nat × Int × Int)) (n : Nat) {cap : Nat} (limit : cap ≤ cellLimit)
     (ok : (shown ++ rest).foldl charge n ≤ cap) : n * count shown ≤ cap := by
   have before (bs : List (Nat × Int × Int)) (m : Nat) (pass : bs.foldl charge m ≤ cap) :
       m ≤ cap := by
@@ -1383,7 +1383,7 @@ theorem relax {q mask f g p r} (small : visible q mask f = some p)
 #print axioms relax
 
 theorem rank_bound {q mask allow p} (ok : visible q mask allow = some p) :
-    q.args.size * p.size ≤ 65536 := by
+    q.args.size * p.size ≤ cellLimit := by
   simp [visible,Option.bind_eq_some_iff,guard] at ok
   obtain ⟨_,shown,_,rest,_,bound,rfl⟩ := ok
   exact prefix_bound shown rest _ (Nat.le_refl _) (of_decide_eq_true bound)
@@ -1439,23 +1439,24 @@ inductive Grid where
   | ready (cost : Nat) (seeds : List (List Int))
   | wide (options : List Boundary)
 
--- A singleton that appeared after the coefficient pass can ground a
--- new product. A value already fixed in that pass needs no repetition.
+-- Distinguish singletons that appeared after the coefficient pass
+-- from slots that were already fixed when it began.
 private def boundary (cs : List Column) (mask : List Bool)
     (initial : ScalarBounds.Table) (entry : Column × Nat) :
     Option Boundary := do
   let (c,i) := entry
-  guard (mask[i]? = some true)
   let (_,low,high) ← box cs c.root
-  guard (low < high ∨
-    low = high ∧ (ScalarBounds.singleton (ScalarBounds.atSlot initial c.root)).isNone)
-  return ⟨i,(high+1-low).toNat,fun j => c.value (low+j)⟩
+  guard (low ≤ high)
+  guard (mask[i]? = some true ∨ low = high)
+  let known := mask[i]? != some true ||
+    low == high && (ScalarBounds.singleton (ScalarBounds.atSlot initial c.root)).isSome
+  return ⟨i,(high+1-low).toNat,(fun j => c.value (low+j)),known⟩
 
 private def rectangle (cs : List Column) (mask : List Bool) (width budget : Nat) :
     Option (Nat × List (List Int)) := do
   let boxes ← (roots (select mask cs)).mapM (box cs)
   let cost := boxes.foldl charge width
-  guard (cost ≤ budget ∧ cost ≤ 65536)
+  guard (cost ≤ budget ∧ cost ≤ cellLimit)
   return (cost,(product boxes).map (restore cs ∘ values))
 
 def grid (q : Query) (mask : List Bool) (budget : Nat) : Grid :=
@@ -1470,7 +1471,7 @@ def grid (q : Query) (mask : List Bool) (budget : Nat) : Grid :=
 def Boundary.choices (b : Boundary) := (List.range b.width).map b.value
 
 theorem grid_wide {q mask budget bs b} (hit : grid q mask budget = .wide bs) (mem : b ∈ bs) :
-    mask[b.slot]? = some true ∧ b.choices.Nodup ∧
+    (mask[b.slot]? = some true ∨ b.width = 1 ∧ b.settled = true) ∧ b.choices.Nodup ∧
     ∀ a, Statement q a → a[b.slot]?.getD 0 ∈ b.choices := by
   simp only [grid] at hit
   split at hit <;> try contradiction
@@ -1479,8 +1480,13 @@ theorem grid_wide {q mask budget bs b} (hit : grid q mask budget = .wide bs) (me
   obtain ⟨⟨c,i⟩,pinned,got⟩ := List.mem_filterMap.mp mem
   have pos : (layout q)[i]? = some c := List.mem_zipIdx_iff_getElem?.mp pinned
   simp [boundary,guard,Option.bind_eq_some_iff] at got
-  obtain ⟨keep,_,l,h,found,_,rfl⟩ := got
-  refine ⟨keep,?_,?_⟩
+  obtain ⟨_,l,h,found,_,keep,rfl⟩ := got
+  refine ⟨?_,?_,?_⟩
+  · dsimp only
+    by_cases visible : mask[i]? = some true
+    · exact .inl visible
+    have eq := keep visible
+    exact .inr ⟨by omega, by simp [visible]⟩
   · simp only [Boundary.choices,List.Nodup,List.pairwise_map]
     apply List.nodup_range.imp
     intro j k different same

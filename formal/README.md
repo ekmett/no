@@ -2560,6 +2560,48 @@ with weighted [answer draws](../RELATIONS.md#drawing-distinct-scalar-answers).
 In one example 42 completions give 14 keys. The proof concerns the
 decoded statement. Completeness of Rust search remains open.
 
+#### Splitting a connected source before a large join
+
+```
+p : nat -> nat -> nat -> type = s x y =>
+  lt s 2 & lt x 200 & lt y 200 &
+  lt (mul x (mul x x)) (add 1000 s) &
+  lt (mul y (mul y y)) (add 1000 s).
+%query all p _ _ _.
+```
+
+Pinning `s` leaves 200 × 200 possible pairs by interval bounds.
+Fixing its *occurrences* separates the two tests. At zero each
+axis keeps ten values, and at one each keeps eleven. The two
+products therefore contain 100 and 121 answers.
+
+[BoundarySlice.lean](BoundarySlice.lean) proves that replacing every
+free alias by the selected value preserves exactly the corresponding
+slice of the original statement. `specialize_ports` removes only that
+origin from the ordered factor incidences. The remaining component
+labels are independent of the chosen integer. Even a value already
+known by affine analysis can separate two components. When a field
+will be reconstructed later, only a proved singleton can use it as
+a boundary without spending a separate input digit.
+
+The [planner](ComponentSupport.lean) first tries the ordinary box at
+the rank it will visit first. If that box fits a proportional share
+of the allowance, it reuses the result and keeps ordinary search for
+the other values. A contradiction that costs no candidate cells gives
+no estimate for the remaining values. On an expensive probe, the
+planner can pay once to label the specialized graph. It reuses these
+labels and the same original column order in every slice.
+
+A join larger than its projected share can trigger local screening
+before the product is built. The checker compares the cost of each
+screen with the remaining product size, accounting for contractions
+already found. Even a rejected row pays for its test. The share guides
+the decision, while each finished slice can use the entire remaining
+allowance. `connected_ok` and [`solveAt_ok`](SplitSupport.lean)
+account for setup, the optional probe and graph scan, each branch
+and the retained rows. An unresolved slice declines this enumeration.
+No choice of separator guarantees that every finite set will fit.
+
 ### Filtering a uniform permutation
 
 Take a list of `n` distinct candidate keys. A fixed predicate accepts
@@ -4025,6 +4067,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.QuadraticBounds.project_ok](QuadraticRegion.lean), [hints_ok and work](QuadraticSweep.lean) | Signed coefficient aggregation preserves every satisfying root. Reverse emission is bounded by the original observation and producer entries. | [Quadratic bounds](#enumerating-bounded-scalar-answers) |
 | [No.AnswerSupport.component_source](ComputedSupport.lean) and [Components.assembly_iff](SourceComponents.lean) | Independent component assignments assemble to exactly the witnesses of the original query, preserving alias and literal bindings. | [Source labels](FactorLabels.lean) and [disconnected controls](../tests/answer_support.py) |
 | [No.AnswerSupport.Components.Table.join](ComponentProduct.lean) and [candidates_ok](ComponentSupport.lean) | Disjoint selections join without duplicate input rows, under one bound on local solves and product cells. | [Support verification](#enumerating-bounded-scalar-answers) |
+| [No.AnswerSupport.Components.specialize_iff and specialize_partition](BoundarySlice.lean) and [connected_ok](ComponentSupport.lean) | A fixed source origin gives exact slices with reusable component labels. Successful joins cover all original input rows without repetitions. | [Conditional components](#splitting-a-connected-source-before-a-large-join) |
 | [No.AnswerSupport.computed_exact, preimages_exact and index_order](ComputedSupport.lean) | Independent representatives recover all complete witnesses once, with one lexicographic rank per displayed key. | [Computed argument enumeration](#enumerating-bounded-scalar-answers) |
 | [No.PolynomialFields.covers](PolynomialFields.lean), [PolynomialRuns.collect_ok](PolynomialRuns.lean) and [PolynomialSupport.rows_ok](PolynomialSupport.lean) | Intersecting all one-parameter polynomial restrictions gives each original source row exactly once, including computed inputs. | [Scaled products and reflected inputs](../tests/answer_support.py) |
 | [No.PolynomialFields.subscriber_count, wake_count and ready_origin](PolynomialFields.lean) | Filling a source slot releases every occurrence, including aliases. A successful inverse identifies exactly one unresolved operand. | [Competing polynomial definitions](../tests/answer_support.py) |

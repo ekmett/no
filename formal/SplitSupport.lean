@@ -67,7 +67,7 @@ structure Batch where
   remaining : Nat
   rows : List (List Int)
 
-private def ValidBatch (q : Query) (mask : List Bool) (cap : Nat) (b : Batch) : Prop :=
+def ValidBatch (q : Query) (mask : List Bool) (cap : Nat) (b : Batch) : Prop :=
   (b.rows.map (select mask)).Nodup ∧
   b.remaining + q.args.size * b.rows.length ≤ cap ∧
   ∀ row : List Int, Statement q row.toArray →
@@ -107,14 +107,16 @@ private def branch {cap} (next : Next cap) (q : Query) (i : Nat) (z : Int) (tail
     return ⟨child.remaining, under i z child.rows ++ tail.rows⟩
   else .error tail.remaining
 
-def eligibleBoundaries (q : Query) (seen : List Nat) (fuel : Nat) (bs : List Boundary) :=
+def eligibleBoundaries (q : Query) (seen : List Nat) (fuel : Nat) (bs : List Boundary)
+    (separate : Bool := false) :=
   let perChoice := fee q + q.args.size
-  bs.filter (fun b => decide (sourceIndex q b.slot ∉ seen ∧ b.width * perChoice ≤ fuel))
+  bs.filter fun b => decide (sourceIndex q b.slot ∉ seen ∧ b.width * perChoice ≤ fuel ∧
+    (b.settled = false ∨ separate = true ∧ q.args[b.slot]?.any (fun a => a.value.isNone) = true))
 
 -- Pinning changes only the comparisons, so each original coordinate
 -- permanently leaves the eligible set after its first specialization.
-theorem choose_fresh {q seen fuel bs b}
-    (ok : choose q (eligibleBoundaries q seen fuel bs) = some b) :
+theorem choose_fresh {q seen fuel bs b separate}
+    (ok : choose q (eligibleBoundaries q seen fuel bs separate) = some b) :
     b ∈ bs ∧ 1 ≤ b.width ∧ sourceIndex q b.slot ∉ seen := by
   obtain ⟨hit,width,_⟩ := choose_spec ok
   obtain ⟨mem,valid⟩ := List.mem_filter.mp hit
@@ -140,10 +142,11 @@ termination_by cap
 private def Sound {cap} (next : Next cap) (mask : List Bool) :=
   ∀ i q n h b, next i q n h = .ok b → ValidBatch q mask n b
 
-private theorem sweep {q mask i zs fuel batch cap} {next : Next cap}
-    (children : Sound next mask) (keep : mask[i]? = some true)
+private theorem sweep {q mask i zs fuel batch cap} {next : Int → Next cap}
+    (children : ∀ z n h child, next z (sourceIndex q i) (pin q i z) n h = .ok child →
+      ValidBatch (pin q i z) mask n child) (keep : mask[i]? = some true)
     (unique : List.Nodup zs)
-    (hit : zs.foldrM (branch next q i) (Batch.mk fuel []) = .ok batch) :
+    (hit : zs.foldrM (fun z => branch (next z) q i z) (Batch.mk fuel []) = .ok batch) :
     (batch.rows.map (select mask)).Nodup ∧
     batch.remaining + fee q * zs.length + q.args.size * batch.rows.length ≤ fuel ∧
     (∀ row ∈ batch.rows, atSlot i row ∈ zs) ∧
@@ -163,7 +166,7 @@ private theorem sweep {q mask i zs fuel batch cap} {next : Next cap}
     next paid =>
       obtain ⟨child,solved,joined⟩ := bound_ok step
       cases joined
-      obtain ⟨inside,cost,all⟩ := children _ _ _ _ child solved
+      obtain ⟨inside,cost,all⟩ := children z _ _ child solved
       refine ⟨?_,?_,?_,?_⟩
       · rw [List.map_append,List.nodup_append]
         refine ⟨?_,distinct,?_⟩
@@ -206,8 +209,11 @@ private theorem split_valid {q mask cap base bs result observed seen} {next : Ne
   rename_i b pick
   have done := ok
   obtain ⟨mem,width,_⟩ := choose_fresh pick
-  obtain ⟨keep,unique,seen⟩ := grid_wide pending mem
-  obtain ⟨distinct,bound,_,cover⟩ := sweep children keep unique done
+  obtain ⟨sel,unique,seen⟩ := grid_wide pending mem
+  have usable := (of_decide_eq_true (List.mem_filter.mp (choose_mem pick)).2).2.2
+  have keep := sel.resolve_right (by simp at usable; simp [usable])
+  obtain ⟨distinct,bound,_,cover⟩ :=
+    sweep (next := fun _ => next) (fun _ _ _ _ => children _ _ _ _ _) keep unique done
   refine ⟨⟨distinct,by omega,?_⟩,b,mem,width,?_⟩
   · intro row stmt
     exact cover row stmt (by simpa [atSlot] using seen _ stmt)
@@ -273,15 +279,15 @@ private theorem search_left (q m cap seen) : left (search q m cap seen) ≤ cap 
       · exact Nat.le_refl _
 
 def trySolve (q : Query) (mask : List Bool) (cap : Nat) : Attempt :=
-  let limit := min cap 65536
+  let limit := min cap cellLimit
   if setup q ≤ limit then search q mask (limit-setup q) [] else .error limit
 
 theorem refused {q mask cap rest} (hit : trySolve q mask cap = .error rest) :
-    rest ≤ cap ∧ (setup q ≤ min cap 65536 → setup q + rest ≤ min cap 65536) := by
+    rest ≤ cap ∧ (setup q ≤ min cap cellLimit → setup q + rest ≤ min cap cellLimit) := by
   unfold trySolve at hit
   dsimp only at hit
   split at hit
-  · have h := search_left q mask (min cap 65536 - setup q) []
+  · have h := search_left q mask (min cap cellLimit - setup q) []
     rw [hit,left] at h
     omega
   · cases hit
@@ -292,7 +298,7 @@ def solve (q : Query) (mask : List Bool) (cap : Nat) : Option Batch :=
   (trySolve q mask cap).toOption
 
 private theorem done {q mask cap result} (ok : solve q mask cap = some result) :
-    setup q ≤ min cap 65536 ∧ search q mask (min cap 65536 - setup q) [] = .ok result := by
+    setup q ≤ min cap cellLimit ∧ search q mask (min cap cellLimit - setup q) [] = .ok result := by
   have h := yielded ok
   unfold trySolve at h
   dsimp only at h
@@ -300,7 +306,7 @@ private theorem done {q mask cap result} (ok : solve q mask cap = some result) :
   exact ⟨by assumption,h⟩
 
 theorem solve_cost {q mask cap result} (ok : solve q mask cap = some result) :
-    setup q + result.remaining + q.args.size * result.rows.length ≤ min cap 65536 := by
+    setup q + result.remaining + q.args.size * result.rows.length ≤ min cap cellLimit := by
   have ok := done ok
   have bound := (search_ok ok.2).2.1
   omega
@@ -313,11 +319,79 @@ theorem solve_ok {q mask cap result} (ok : solve q mask cap = some result) :
   obtain ⟨distinct,bound,cover⟩ := search_ok ok.2
   exact ⟨distinct,by omega,cover⟩
 
+private def fromOption : Option Batch → Attempt
+  | none => .error 0
+  | some b => .ok b
+
+-- A different planner may supply the children of a single cut.
+-- The original boundary iterator and its accounting remain unchanged.
+def solveAt (q : Query) (b : Boundary) (cap : Nat)
+    (child : Int → Nat → Option Batch) : Option Batch := do
+  guard (fee q * b.width ≤ cap)
+  -- A forced output need not occur in the input mask. There is
+  -- only one branch, so it needs no private digit to separate it.
+  if b.width = 1 then child (b.value 0) (cap - fee q)
+  else
+    let next := fun z => (fun _ _ n _ => fromOption (child z n) : Next cap)
+    (b.choices.foldrM (fun z => branch (next z) q b.slot z) (Batch.mk cap [])).toOption
+
+theorem solveAt_ok {q m limit bs b cap child result}
+    (pending : grid q m limit = .wide bs) (mem : b ∈ bs)
+    (children : ∀ z n batch, child z n = some batch → ValidBatch (pin q b.slot z) m n batch)
+    (ok : solveAt q b cap child = some result) :
+    ValidBatch q m cap result ∧
+    result.remaining + (setup q + 4) * b.width + q.args.size * result.rows.length ≤ cap := by
+  have ⟨keep,unique,cover⟩ := grid_wide pending mem
+  let next := fun z => (fun _ _ n _ => fromOption (child z n) : Next cap)
+  have handles : ∀ z n h batch,
+      next z (sourceIndex q b.slot) (pin q b.slot z) n h = .ok batch →
+        ValidBatch (pin q b.slot z) m n batch := by
+    intro z n _ batch hit
+    apply children
+    change fromOption (child z n) = .ok batch at hit
+    cases done : child z n <;> rw [done] at hit <;> cases hit
+    rfl
+  unfold solveAt at ok
+  simp only [guard,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
+  obtain ⟨_,feeFits,done⟩ := ok
+  split at done
+  · rename_i one
+    obtain ⟨distinct,cost,all⟩ := children _ _ _ done
+    change result.remaining + q.args.size * result.rows.length ≤ cap - fee q at cost
+    have paid : fee q ≤ cap := by simpa [one] using (show fee q * b.width ≤ cap by
+      split at feeFits <;> first | assumption | contradiction)
+    simp only [one,Nat.mul_one,fee] at cost paid ⊢
+    refine ⟨⟨distinct,by omega,?_⟩,by omega⟩
+    intro row stmt
+    apply all row
+    apply (pin_iff ..).mpr
+    have value := cover _ stmt
+    simp [Boundary.choices,one,List.range_succ] at value
+    exact ⟨stmt, value⟩
+  rename_i many
+  have kept := keep.resolve_right (fun h => many h.1)
+  obtain ⟨distinct,paid,_,all⟩ := sweep (next := next) handles kept unique (yielded done)
+  simp only [Boundary.choices,List.length_map,List.length_range,fee] at paid
+  refine ⟨⟨distinct,by omega,?_⟩,paid⟩
+  intro row stmt
+  exact all row stmt (by simpa [atSlot] using cover _ stmt)
+
+theorem pin_at {q i z row} (stmt : Statement (pin q i z) row) :
+    Statement q row ∧ row[i]?.getD 0 = z := by
+  simpa [atSlot] using (pin_iff q i z row.toList).mp (by simpa using stmt)
+
+def pinned (q : Query) (mask : List Bool) (i : Nat) (z : Int) (cap : Nat) :=
+  (search (pin q i z) mask cap [sourceIndex q i]).toOption
+
+theorem pinned_ok {q m i z n b} (ok : pinned q m i z n = some b) :
+    ValidBatch (pin q i z) m n b :=
+  search_ok (yielded ok)
+
 -- Reuse a wide grid after an outer caller has debited its own scan.
 def wideWithin (q : Query) (mask : List Bool) (bs : List Boundary) (cap : Nat) : Option Batch :=
-  (splitRows (cap:=min cap 65536) (fun i c n _ => search c mask n [i]) q [] (setup q) bs).toOption
+  (splitRows (cap:=min cap cellLimit) (fun i c n _ => search c mask n [i]) q [] (setup q) bs).toOption
 
-theorem wideWithin_ok {q mask bs cap result} (pending : grid q mask 65536 = .wide bs)
+theorem wideWithin_ok {q mask bs cap result} (pending : grid q mask cellLimit = .wide bs)
     (ok : wideWithin q mask bs cap = some result) :
     (result.rows.map (select mask)).Nodup ∧ result.remaining + q.args.size * result.rows.length ≤ cap ∧
     ∀ row : List Int, Statement q row.toArray →
@@ -327,22 +401,22 @@ theorem wideWithin_ok {q mask bs cap result} (pending : grid q mask 65536 = .wid
   exact ⟨distinct,Nat.le_trans bound (Nat.min_le_left _ _),cover⟩
 
 def wide (q : Query) (mask : List Bool) (bs : List Boundary) : Option (List (List Int)) :=
-  (wideWithin q mask bs 65536).map Batch.rows
+  (wideWithin q mask bs cellLimit).map Batch.rows
 
 -- No factor scan or setup charge is needed on direct success.
 def independent (q : Query) (mask : List Bool) : Option (List Seed) :=
-  match grid q mask 65536 with
+  match grid q mask cellLimit with
   | .ready _ rows => some rows
   | .wide bs => wide q mask bs
 
-theorem independent_wide {q mask bs} (pending : grid q mask 65536 = .wide bs) :
+theorem independent_wide {q mask bs} (pending : grid q mask cellLimit = .wide bs) :
     independent q mask = wide q mask bs := by rw [independent,pending]
 
-theorem split_ok {q mask bs rows} (pending : grid q mask 65536 = .wide bs)
+theorem split_ok {q mask bs rows} (pending : grid q mask cellLimit = .wide bs)
     (ok : independent q mask = some rows) :
     (rows.map (select mask)).Nodup ∧
     (∃ b ∈ bs, 1 ≤ b.width ∧
-      ∀ z, setup q + setup (pin q b.slot z) * b.width + q.args.size * rows.length ≤ 65536) ∧
+      ∀ z, setup q + setup (pin q b.slot z) * b.width + q.args.size * rows.length ≤ cellLimit) ∧
     ∀ row : List Int, Statement q row.toArray →
       ∃ seed ∈ rows, seed.length = row.length ∧ select mask seed = select mask row := by
   rw [independent_wide pending] at ok
@@ -351,10 +425,10 @@ theorem split_ok {q mask bs rows} (pending : grid q mask 65536 = .wide bs)
   exact ⟨valid.1,paid,valid.2.2⟩
 
 theorem independent_ok {q mask rows} (ok : independent q mask = some rows) :
-    (rows.map (select mask)).Nodup ∧ q.args.size * rows.length ≤ 65536 ∧
+    (rows.map (select mask)).Nodup ∧ q.args.size * rows.length ≤ cellLimit ∧
     ∀ row : List Int, Statement q row.toArray →
       ∃ seed ∈ rows, seed.length = row.length ∧ select mask seed = select mask row := by
-  cases current : grid q mask 65536 with
+  cases current : grid q mask cellLimit with
   | ready cost seeds =>
     simp only [independent,current,Option.some.injEq] at ok
     subst seeds
@@ -365,14 +439,15 @@ theorem independent_ok {q mask rows} (ok : independent q mask = some rows) :
     have := charge 0
     exact ⟨distinct,by omega,cover⟩
 
-theorem wide_ok {q mask bs rows} (pending : grid q mask 65536 = .wide bs)
+theorem wide_ok {q mask bs rows} (pending : grid q mask cellLimit = .wide bs)
     (ok : wide q mask bs = some rows) :
-    (rows.map (select mask)).Nodup ∧ q.args.size * rows.length ≤ 65536 ∧
+    (rows.map (select mask)).Nodup ∧ q.args.size * rows.length ≤ cellLimit ∧
     ∀ row : List Int, Statement q row.toArray →
       ∃ seed ∈ rows, seed.length = row.length ∧ select mask seed = select mask row :=
   independent_ok ((independent_wide pending).trans ok)
 
 #print axioms choose_fresh
+#print axioms solveAt_ok
 #print axioms wideWithin_ok
 #print axioms wide_ok
 #print axioms refused
