@@ -1267,6 +1267,27 @@ different keys and took 347.15 and 58.18 ms. As a control, the
 ranked query `p : int -> type = x => lt -1 x & lt x 2047. %query all p _.`
 already bypassed this scan and took 5.86 and 5.84 ms.
 
+Local restarts can use [two ordered neighbors](formal/LivePrefix.lean)
+to find the deepest live prefix without scanning the frontier. When
+the witness could round to zero, [the implementation](src/frontier.rs)
+checks which depth contributions survive rounding in the original
+order. Adaptive draws and diagnostics still use the full scores.
+
+Using the same timing protocol with `--luby 1` on the integer query
+above, varying its upper bound, the neighbor lookup has the following
+additional effect after removing unused profile calls.
+
+| Paths | Full locality profile, ms | Neighbor lookup, ms |
+| ---: | ---: | ---: |
+| 255 | 9.27 | 7.71 |
+| 1,023 | 45.58 | 25.00 |
+| 2,047 | 126.88 | 48.13 |
+| 4,095 | 382.75 | 94.08 |
+
+At 255 paths, `--luby 1 --trace-draws` took 19.63 and 19.57 ms with
+identical logs. At 1,023 paths, `--luby 4 --mutate` took 33.79 and
+23.03 ms and replayed the same draws.
+
 ### Collecting checked support
 
 For [bounded scalar decisions](RELATIONS.md#drawing-distinct-scalar-answers),

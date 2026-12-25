@@ -477,7 +477,10 @@ pub fn explore(
                 let mut left = fuel;
                 let answer = checked(&mut d, p, &mut left)?;
                 budget -= (fuel - left).max(1);
-                let bits = &d.bits[..d.used];
+                // Use the consumed address as the ordered lookup key.
+                // Unused randomness lives on the separate draw tape.
+                d.bits.truncate(d.used);
+                let bits = &d.bits;
                 if d.pending != 0 {
                     let (lo, hi) = frontier::cylinder(bits);
                     active.remove(&lo, hi.as_deref());
@@ -515,7 +518,7 @@ pub fn explore(
                 // Account for the current tape first: a zero-flip draw
                 // leaves the restart allowance intact.
                 let longer = keep.len() > bits.len();
-                let path = if longer { keep.as_slice() } else { bits };
+                let path = if longer { &keep } else { bits };
                 let retain = !done && remaining != 0 && path.len() > 1;
                 let old = if mode.log
                     || (retain && mode.adaptive && active.survives(&lo, hi.as_deref()))
@@ -527,7 +530,7 @@ pub fn explore(
                 active.remove(&lo, hi.as_deref());
                 frontier.remove(&lo, hi.as_deref());
                 let retain = retain && !active.empty();
-                let new = if mode.log || retain {
+                let new = if mode.log || (retain && mode.adaptive) {
                     active.profile(path)
                 } else {
                     Vec::new()
@@ -550,7 +553,9 @@ pub fn explore(
                 }
                 let mut retained = 0;
                 keep_probability = 1.0;
-                if retain {
+                if retain && !mode.log && !mode.adaptive {
+                    retained = active.local_prefix(path);
+                } else if retain {
                     for i in (1..path.len()).rev() {
                         if new[i] <= 0.0 {
                             continue;

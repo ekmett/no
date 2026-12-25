@@ -152,6 +152,66 @@ impl Frontier {
         }
     }
 
+    // Each prefix occupies a contiguous interval of the ordered
+    // live cylinders. A neighbour on either side of the path witnesses
+    // the longest prefix that intersects the live set.
+    pub fn local_prefix(&self, path: &Vec<u8>) -> usize {
+        use std::ops::Bound::{Excluded, Included, Unbounded};
+        let last = path.len().saturating_sub(1);
+        if last == 0 {
+            return 0;
+        }
+        let left = self
+            .live
+            .range::<Vec<u8>, _>((Unbounded, Included(path)))
+            .next_back();
+        let right = self
+            .live
+            .range::<Vec<u8>, _>((Excluded(path), Unbounded))
+            .next();
+        let mut deepest = 0;
+        let mut positive = 0;
+        for (leaf, _) in left.into_iter().chain(right) {
+            let i = shared(leaf, path);
+            if i == leaf.len() {
+                return last;
+            }
+            let k = i.min(last);
+            deepest = deepest.max(k);
+            // 2^-(depth-k) is a normal f64. Even a leaf below
+            // the whole path has at most one halving to reach k.
+            if leaf.len() - k <= (1 - f64::MIN_EXP) as usize {
+                positive = positive.max(k);
+            }
+        }
+        if deepest == positive {
+            return deepest;
+        }
+
+        // The nearest witness may round to zero. Preserve the exact
+        // profile decision in this case. The deepest positive bucket
+        // wins, except that the full-path bucket must first be halved
+        // into the last proper prefix, after summing in key order.
+        let mut children = 0.0;
+        for leaf in self.live.keys() {
+            let i = shared(leaf, path);
+            if i == leaf.len() {
+                return last;
+            }
+            let mass = weight(leaf.len() - i);
+            if i == path.len() {
+                children += mass;
+            } else if mass > 0.0 {
+                positive = positive.max(i);
+            }
+        }
+        if children * 0.5 > 0.0 {
+            last
+        } else {
+            positive
+        }
+    }
+
     // Live fractions under each ancestor of the observed bit path.
     // These scores guide locality only. Sampling and exclusion above
     // never depend on a rounded floating point mass.
@@ -159,12 +219,12 @@ impl Frontier {
         let mut mass = vec![0.0; path.len() + 1];
         let mut whole = path.len() + 1;
         for leaf in self.live.keys() {
-            let i = leaf.iter().zip(path).take_while(|(x, y)| x == y).count();
+            let i = shared(leaf, path);
             if i == leaf.len() {
                 whole = i;
                 mass[i..].fill(1.0);
             } else {
-                mass[i] += 2.0f64.powi(-((leaf.len() - i).min(1075) as i32));
+                mass[i] += weight(leaf.len() - i);
             }
         }
         for i in (0..whole.min(path.len())).rev() {
@@ -172,6 +232,14 @@ impl Frontier {
         }
         mass
     }
+}
+
+fn shared(a: &[u8], b: &[u8]) -> usize {
+    a.iter().zip(b).take_while(|(x, y)| x == y).count()
+}
+
+fn weight(depth: usize) -> f64 {
+    2.0f64.powi(-(depth.min(1075) as i32))
 }
 
 // Endpoints of a dyadic cylinder, in the same representation as the
@@ -233,6 +301,50 @@ mod tests {
                     rest.remove(&lo, hi.as_deref());
                     assert_eq!(live.survives(&lo, hi.as_deref()), !rest.empty());
                 }
+            }
+        }
+    }
+
+    fn check_local(tree: &Frontier, path: &[u8]) {
+        let scores = tree.profile(path);
+        let n = (1..path.len())
+            .rev()
+            .find(|&i| scores[i] > 0.0)
+            .unwrap_or(0);
+        assert_eq!(tree.local_prefix(&path.to_vec()), n);
+    }
+
+    #[test]
+    fn local_prefix_matches_profile() {
+        for mask in 0..256 {
+            let mut t = Frontier::new();
+            for i in 0..8 {
+                if mask & (1 << i) != 0 {
+                    let (lo, hi) = cylinder(format!("{i:03b}").as_bytes());
+                    t.remove(&lo, hi.as_deref());
+                }
+            }
+            for code in 1..64 {
+                check_local(&t, &format!("{code:b}").as_bytes()[1..]);
+            }
+        }
+    }
+
+    #[test]
+    fn tiny_neighbour_can_hide_a_larger_live_cylinder() {
+        for n in [1020, 1021, 1022, 1023, 1024, 1073, 1074, 1075, 4096] {
+            for start in ["0100", "0101"] {
+                let mut t = Frontier::new();
+                t.remove(&[], None);
+                t.add(b"00".to_vec());
+                t.add(format!("{start}0{}", "1".repeat(n)).into_bytes());
+                check_local(&t, b"0101");
+                if n == 4096 {
+                    assert_eq!(t.local_prefix(&b"0101".to_vec()), 1);
+                }
+                t.add(format!("{start}1").into_bytes());
+                check_local(&t, b"0101");
+                assert_eq!(t.local_prefix(&b"0101".to_vec()), 3);
             }
         }
     }

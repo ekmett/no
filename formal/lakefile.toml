@@ -408,6 +408,7 @@ roots = [
   "ReplayAdmission",
   "SwapRemove",
   "BitTape",
+  "LivePrefix",
   "SlotBits",
   "AnswerKey",
   "AnswerDecimal",

@@ -3051,6 +3051,26 @@ independent fair bits. The [Rust comparison](TapeCases.lean) replays
 the actual words and checks each slot, bit count and remaining word
 state. Generator quality lies outside this result.
 
+[LivePrefix.lean](LivePrefix.lean) models a different decision on
+the search frontier. After a draw, which proper prefixes of its address
+still intersect some live cylinder? For a prefix-free set of byte strings,
+`choose_iff` gives the greatest such length from the two ordered
+neighbors alone, with zero always available as a restart. It assumes
+the map returns the last key at or before the path and the first key
+after it.
+
+[The decoder](../src/frontier.rs) uses this shortcut for local draws
+without adaptive scores or diagnostics. `positive_decision` relates
+the geometric maximum to a score test when a positive score implies
+live support and the deepest candidate still has positive score.
+A very small dyadic contribution can round to zero. In that case
+`fallback_iff` justifies taking the deepest positive contribution
+directly, provided each such contribution makes its score positive
+and any other positive score comes from the next deeper level. The
+last proper level includes the halved sum of the full-path contributions.
+These results leave the floating-point operations and map implementation
+as assumptions.
+
 [AffineEndpoints.lean](AffineEndpoints.lean) checks a row whose argument
 formulas and guard differences are affine. On any normalized collection
 of legal runs, checking the first and last surviving assignments and
@@ -3639,6 +3659,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WordPool.History.chain_exact, same, imported and copy_eq](PoolChains.lean) | Hash collisions preserve value equality inside a live pool. Prefix copy and rewind agree on every retained chain and address. | [Pool lifetime](../numbers/src/lib.rs) |
 | [No.WordPool.Arithmetic.add_eq and sub_eq](IntegerPool.lean) | Signed add and subtract give exactly the word and store of the mathematical result. | [Inline and pooled arithmetic](../numbers/src/lib.rs) |
 | [No.BitTape.below_iff](BitTape.lean) and [draw_iff, unique and publication_count](SlotBits.lean) | Rejection sampling preserves the exact suffix and gives each checked order the same bit-prefix count at fixed retries. | [Word replay](TapeCases.lean) |
+| [No.LivePrefix.choose_iff, positive_decision and fallback_iff](LivePrefix.lean) | Ordered neighbors suffice for exact live-prefix coverage. Positive score tests retain the same choice under the stated rounding conditions. | [Local draws](../src/frontier.rs) |
 | [No.AffineEndpoints.check_iff and reduced_eq](AffineEndpoints.lean) | Affine bounds and equalities need only the two extrema. Disequalities additionally require their forbidden roots to be absent. | [Single affine class](../RELATIONS.md#a-single-affine-class) |
 | [No.Rectangle.compile_ok, source_witness and census_rank](Rectangle.lean) | Each independent public tuple has its numerical census rank and a private completion whenever every private field is inhabited. | [Independent fields](#ranking-independent-scalar-fields) |
 | [No.AnswerOrder.prefix_count, source and visible_next](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |
