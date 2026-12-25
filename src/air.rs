@@ -11,7 +11,7 @@ pub enum Mode {
     Witness,
     Separator {
         arg: Option<usize>,
-        cases: Option<String>,
+        case_file: Option<String>,
         cold: bool,
     },
 }
@@ -144,7 +144,16 @@ pub fn compile(
                 Ok(result)
             }
         }
-        Mode::Separator { arg, cases, cold } => {
+        Mode::Separator {
+            arg,
+            case_file,
+            cold,
+        } => {
+            let cases = case_file
+                .map(|path| {
+                    std::fs::read_to_string(&path).map_err(|_| format!("cannot read {path}"))
+                })
+                .transpose()?;
             // Publish the census atomically. Incomplete enumeration is an error.
             let mut result = String::new();
             let mut report = String::new();
