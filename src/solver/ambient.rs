@@ -596,7 +596,7 @@ fn census(program: &Program, k: &mut Kernel, seed: u64) -> Vec<String> {
         log: false,
     };
     let mut p = k.pool().clone();
-    decoder::walk(
+    let Some(output) = decoder::walk(
         &mode,
         program,
         &program.queries[0],
@@ -605,11 +605,10 @@ fn census(program: &Program, k: &mut Kernel, seed: u64) -> Vec<String> {
         false,
         Some(k),
     )
-    .unwrap()
-    .lines()
-    .filter(|s| *s != "no_answer")
-    .map(str::to_owned)
-    .collect()
+    .unwrap() else {
+        return Vec::new();
+    };
+    output.lines().map(str::to_owned).collect()
 }
 
 fn run(
@@ -633,6 +632,21 @@ fn run(
                 }
             }
         }
+    }
+}
+
+#[test]
+fn empty_support_is_distinct_from_a_nullary_answer() {
+    for (body, expected) in [
+        ("a : no_answer. b : no_answer.", vec!["no_answer"]),
+        ("a : lt 1 0 -> no_answer.", vec![]),
+    ] {
+        let (mut k, program) = parse(&format!("no_answer : type. {body} %query all no_answer."));
+        assert_eq!(census(&program, &mut k, 0), expected);
+        assert_eq!(
+            run(&program, &mut k, decoder::indices(0), 1, Cover::Affine).0,
+            expected
+        );
     }
 }
 

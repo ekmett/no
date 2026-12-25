@@ -278,6 +278,8 @@ impl Luby {
     }
 }
 
+/// Only a completed answer census with zero keys yields None. Other
+/// modes produce transcripts, including failures at individual paths.
 pub fn walk(
     mode: &Walk,
     program: &Program,
@@ -286,7 +288,7 @@ pub fn walk(
     budget: usize,
     proof: bool,
     mut check: Option<&mut crate::lf::Kernel>,
-) -> Result<String, String> {
+) -> Result<Option<String>, String> {
     if proof && q.all {
         return Err("bit proof expects a single-answer query".to_string());
     }
@@ -340,7 +342,7 @@ pub fn walk(
         }
         table.draw(mode.seed, q, program)
     } else {
-        answer
+        answer.map(Some)
     }
 }
 

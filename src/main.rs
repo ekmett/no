@@ -234,7 +234,8 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
             budget,
             proof,
             typed.then_some(&mut kernel),
-        )?;
+        )?
+        .unwrap_or_else(|| "no_answer\n".into());
         if let Some(imports) = replay {
             if !result.starts_with("%check ") {
                 return Err(result.trim().to_string());

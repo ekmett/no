@@ -190,7 +190,12 @@ impl Table {
         self.covered.add(mass)
     }
 
-    pub(super) fn draw(self, seed: u64, q: &Query, program: &Program) -> Result<String, String> {
+    pub(super) fn draw(
+        self,
+        seed: u64,
+        q: &Query,
+        program: &Program,
+    ) -> Result<Option<String>, String> {
         if !self.covered.is_one() {
             return Err("incomplete path coverage".into());
         }
@@ -216,7 +221,7 @@ impl Table {
             }
         }
         if n == 0 {
-            return Ok("no_answer\n".into());
+            return Ok(None);
         }
         let mut out = String::new();
         let mut emit = |n: usize, key: &[Part]| {
@@ -238,14 +243,14 @@ impl Table {
                 emit(n, &key);
             }
             if let Some(mut evidence) = self.evidence {
-                return Ok(evidence.swap_remove(index));
+                return Ok(Some(evidence.swap_remove(index)));
             }
         } else {
             for (left, key) in permutation(self.classes.into_keys().collect(), tape, rng) {
                 emit(left, &key);
             }
         }
-        Ok(out)
+        Ok(Some(out))
     }
 }
 
