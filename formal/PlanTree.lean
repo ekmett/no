@@ -109,6 +109,7 @@ private structure Inventory where
   levels : List Nat
   reserved : List Nat
   types : List Ty
+  sources : Sources
   zero : List Nat
   limit : List Nat
   globals : List (Ty × Nat)
@@ -147,7 +148,8 @@ private def inventory (s : Scope) (reserved : List Nat := []) : Inventory := Id.
       if Pattern.leaf a then generic := (a,i)::generic
     | _ => continue
   let inv : Inventory :=
-    ⟨labels,levels,[],types,counts labels [],counts labels s.supply,globals,fixed,generic⟩
+    ⟨labels,levels,[],types,sources types s.globals,counts labels [],counts labels s.supply,
+      globals,fixed,generic⟩
   return inv.reserve reserved
 
 private def within (xs ys : List Nat) :=
@@ -305,7 +307,7 @@ private def solve : Nat → (s : Scope) → Inventory → List Ty → Bool →
       if !full then
         let exact := inv.fixed[j]?.getD []
         let candidates := exact.merge inv.generic (fun x y => x.2 ≤ y.2)
-        let found ← select candidates goal s.indices inv.levels true
+        let found ← select inv.sources candidates goal s.indices inv.levels true
         let (alternatives,h) ← applications inv goal found child false
         table := alternatives
         height := h
@@ -362,7 +364,7 @@ private def solve : Nat → (s : Scope) → Inventory → List Ty → Bool →
           table := table.insert profile (share x y order (Exchange.aligned eq))
       return (table,h+1)
     | target =>
-      let found ← select inv.globals target s.indices inv.levels
+      let found ← select inv.sources inv.globals target s.indices inv.levels
       applications inv target found child full
 
 private def planBody (s : Scope) (goal : Ty) (i : Nat) : Work (Block s goal i) := do

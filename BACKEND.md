@@ -661,9 +661,10 @@ f : pi (1 n : nat). p n -o nat -o q 3.
 %synth use : pi (1 i : nat) (0 j : nat) (1 x : p i) (1 k : nat). q 3.
 ```
 
-Here the result leaves `n` open. The planner tries the available
-linear indices `i` and `k`. Only `i` admits a proof of `p n`, giving
-`i j x k => f i x k`. Swapping the two natural inputs keeps their
+Here the result leaves `n` open. No declaration produces `p`, so the
+only possible argument of type `p n` is the local `x : p i`. The planner
+fixes `n` at `i` before specializing the head, giving `i j x k => f i x k`.
+Swapping the two natural inputs keeps their
 total usage but breaks the dependency. A separate label for the
 selected binder prevents this swap. Other natural inputs can still
 share a permutation.
@@ -688,11 +689,28 @@ operands `u` and `x` change places in the shared list. The live input
 An earlier ordinary argument can still use a computation that produces
 a natural from other inputs.
 
-A literal fixed by the result takes no linear address. An
-undetermined index ranges over linear variables in scope. The planner does not guess literals
-from later premises or invert arithmetic. Both specialization and any
-retry to distinguish newly requested indices spend the same planning
-budget. A failed plan leaves the question of inhabitation open.
+#### Resolving live indices from local premises
+
+An input family with no global producer must draw its proof from the
+available local labels. [PlanSupport](formal/PlanSupport.lean) matches
+exposed natural variables and literal positions in those labels. If
+a declaration could produce the family, the planner leaves the slot
+open to avoid losing a global alternative.
+
+For example, a sequence of premises `arc i j`, `arc j k` and
+`arc k m` shares adjacent indices. Once the planner knows `j`, it
+can narrow both `i` and `k`. It follows linked slots even if the
+declaration lists them in a different order. A directed path can fix
+all its vertices. Closing the path into a cycle admits every rotation
+under a separate ordinal in the same plan.
+
+A literal forced by the result or by every surviving local match
+takes no linear address. Otherwise the planner considers available
+linear index variables. It never searches among competing numerals
+or inverts arithmetic. The full telescope still checks all specialized
+types, and the permutation still checks the original resource ranks.
+Searching, specializing and retrying with newly distinguished indices
+share the work budget. A failed plan leaves inhabitation open.
 
 #### Sharing captures in an additive premise
 

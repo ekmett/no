@@ -594,11 +594,76 @@ with tempfile.TemporaryDirectory() as tmp:
     moved = boundary("x y => g y (c x)")
     assert first != moved and first[3:] == moved[3:]
 
-    # No live index is available. Inferring an arbitrary numeral
-    # from a later premise alone lies outside the planner.
-    source.write_text(families + "g : pi (1 n : nat). p n -o q 0. "
-                      "%synth use : p 3 -o q 0.")
+    # A direct family premise with no other producer can force its
+    # index, including a literal. Do not invert arithmetic, and do
+    # not choose between several compatible constants.
+    plan_for(families + "g : pi (1 n : nat). p n -o q 0. %synth use : p 3 -o q 0.")
+    assert encode("x => g 3 x")[1] == record("x", (1,))
+    source.write_text(families + "g : pi (1 n : nat). p (add n 1) -o q 0. "
+                      "%synth use : p 4 -o q 0.")
     compile_term("x => g 3 x")
+    run(lean, "--spine-plan", source, reject=True)
+    source.write_text(families + "g : pi (1 n m : nat). p n -o p m -o q 0. "
+                      "%synth use : p 3 -o p 4 -o q 0.")
+    compile_term("x y => g 3 4 x y")
+    compile_term("x y => g 4 3 y x")
+    run(lean, "--spine-plan", source, reject=True)
+
+    # A producer for p can supply a different label. Restricting
+    # both positions to the one local label would lose both proofs.
+    plan_for(families + "c : {0 n : nat} -> p n. "
+             "g : pi (1 n m : nat). p n -o p m -o q 0. "
+             "%synth use : pi (1 i j : nat) (1 x : p i). q 0.")
+    assert boundary("i j x => g i j x c") != boundary("i j x => g j i c x")
+
+    # A path determines all live arguments, even with the odd and
+    # even slots far apart and a different local declaration order.
+    # Closing it into a directed cycle preserves every rotation.
+    def links(n, cycle, component=None):
+        width = component or n
+        count = n if cycle else n - 1
+        names = [f"i{i}" for i in range(n)]
+        order = [*range(0, n, 2), *range(1, n, 2)]
+        walk = names[::2][::-1] + names[1::2]
+        variables = " ".join(f"v{i}" for i in order)
+        edges = [f"e{i}" for i in range(count)]
+        args = "".join(f"arc v{i} v{(i+1)%n} -o " for i in range(count))
+        # Two later index binders shift the slots of every premise.
+        succ = [i - width + 1 if (i+1) % width == 0 else i+1 for i in range(count)]
+        supply = " ".join(f"(1 {e} : arc {walk[i]} {walk[succ[i]]})"
+                          for i, e in enumerate(edges))
+        sig = ("arc : nat -> nat -> type. q : nat -> type. "
+               f"g : pi (1 {variables} : nat). {args}(pi (0 z : nat). nat -o q z). "
+               f"%synth use : pi (1 {' '.join(names)} : nat) (0 t : type) "
+               f"(0 z : nat) (1 k : nat) {supply}. q 3.")
+
+        def body(start):
+            operands = [walk[(i+start)%n] for i in order] + edges[start:] + edges[:start]
+            binders = [*names, "t", "z", "k", *edges]
+            return " ".join(binders) + " => g " + " ".join([*operands, "3", "k"])
+        return sig, body
+
+    path, walk = links(10, False)
+    plan_for(path)
+    graph, _ = encode(walk(0))
+    reject_graph(swap_arguments(graph, 0, 1))
+    ring, rotate = links(5, True)
+    plan_for(ring)
+    choices = set()
+    for i in range(5):
+        _, j, slack, *_ = boundary(rotate(i))
+        assert int(j) + int(slack) == 4
+        choices.add(j)
+    assert len(choices) == 5
+    graph, _, (pin, nonce, claim, proof) = prove("ring", rotate(0))
+    reject_graph(swap_arguments(graph, 0, 1))
+    encode(rotate(1))
+    run(replay, "--verify-projection", pin, plan, full, nonce, claim, proof, reject=True)
+
+    # Two disjoint triangles have the same local degree counts as
+    # a single six-cycle, but no assignment can traverse both.
+    disconnected, _ = links(6, True, component=3)
+    source.write_text(disconnected)
     run(lean, "--spine-plan", source, reject=True)
 
     # Linear ranks count both object and natural binders. In the

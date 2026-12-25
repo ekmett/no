@@ -1,3 +1,4 @@
+import PlanSupport
 import PlanTelescope
 import Relative
 import PlanScope
@@ -303,11 +304,15 @@ private structure Scheme where
   sites : List Site := []
   indices : Nat := 0
   types : Nat := 0
+  premises : List Rigid.Premise := []
 
 private def parameters : Ty → Option Scheme
-  | .arr .one _ b => do
+  | .arr .one a b => do
     let t ← parameters b
-    return { t with sites := .input :: t.sites }
+    let premises := match a with
+      | .family key args => ⟨key,t.indices,args⟩ :: t.premises
+      | _ => t.premises
+    return { t with sites := .input :: t.sites, premises }
   | .pi .one b => do
     let t ← parameters b
     let site := if (IndexEvents.strengthen? b).isSome then .input else .live t.indices
@@ -349,17 +354,85 @@ def spend (cost := 1) : Work Unit := do
   guard (cost ≤ n)
   set (n-cost)
 
--- A known result can force a literal or name a variable. An open
--- slot ranges over the live binders alone. Never invent numerals or
--- try to invert arithmetic by searching for a value.
-private def candidates (depth : Nat) (levels : List Nat) :
-    Option Ix → List (Ix × Option Nat)
-  | some (.lit n) => [(.lit n,none)]
+-- A direct family input can constrain a slot only if no declaration
+-- can produce that family. Otherwise even an absent local label is
+-- inconclusive. Build this index once per scope, preserving local types.
+private def resultFamily : Ty → Option Nat
+  | .family p _ => some p
+  | .arr _ _ b | .pi _ b | .allTy b | .allMotive b => resultFamily b
+  | _ => none
+
+structure Sources where
+  localTypes : List Ty
+  producers : Std.HashSet Nat
+
+def sources (localTypes globals : List Ty) : Sources :=
+  ⟨localTypes,Std.HashSet.ofList (globals.filterMap resultFamily)⟩
+
+private structure Factor where
+  slots : List Nat
+  rows : Rigid.Table
+
+private abbrev Tables := Array (List Factor)
+
+-- Share a factor among the slots it mentions. A candidate only looks
+-- at factors for its own slot. Earlier assignments filter their rows.
+-- Repeated labels and exact resource ownership are checked later.
+private def compileTables (src : Sources) (sc : Scheme) (s : Answers) : Work Tables := do
+  unless sc.sites.any (fun | .live i => s.indices[i]?.join.isNone | _ => false) do
+    return #[]
+  let mut out := Array.replicate sc.indices []
+  for p in sc.premises do
+    if src.producers.contains p.key then continue
+    let slots := p.slots.filter fun i => s.indices[i]?.join.isNone
+    if slots.isEmpty then continue
+    spend src.localTypes.length
+    let factor : Factor := ⟨slots,p.table src.localTypes⟩
+    for i in slots do
+      out := out.modify i (factor :: ·)
+  return out
+
+-- The search order need not be the declaration order. Start with
+-- narrow factors and follow edges into nearby unknowns before making
+-- an independent choice. The final telescope still uses source order.
+private def schedule (tables : Tables) (s : Answers) (sites : List Site) : Work (List Nat) := do
+  let slots := sites.filterMap fun | .live i => some i | _ => none
+  if tables.all List.isEmpty then return slots
+  let mut todo := slots
+  let mut linked : Std.HashSet Nat := {}
+  let mut order := []
+  for _ in slots do
+    spend todo.length
+    let score (i : Nat) : Nat × Nat :=
+      if s.indices[i]?.join.isSome then (0,0)
+      else match tables[i]?.getD [] with
+        | [] => (3,0)
+        | f::fs =>
+          let size := fs.foldl (fun n t => min n t.rows.length) f.rows.length
+          (if linked.contains i then 1 else 2,size)
+    let i::is := todo | failure
+    let best := is.foldl (fun j k =>
+      let a := score k
+      let b := score j
+      if a.1 < b.1 ∨ a.1 = b.1 ∧ a.2 < b.2 then k else j) i
+    for f in tables[best]?.getD [] do
+      for j in f.slots do linked := linked.insert j
+    todo := todo.erase best
+    order := best :: order
+  return order.reverse
+
+private def candidates (depth : Nat) (levels : List Nat) (known : Rigid.Known)
+    (tables : Tables) (slot : Nat) : Work (List (Ix × Option Nat)) := do
+  match known[slot]?.join with
+  | some (.lit n) => return [(.lit n,none)]
   | some (.var i) =>
     let level := depth-i-1
-    if i < depth && levels.contains level then [(.var i,some level)] else []
-  | some _ => []
-  | none => levels.map fun l => (.var (depth-l-1),some l)
+    return if i < depth && levels.contains level then [(.var i,some level)] else []
+  | some _ => return []
+  | none =>
+    let constraints := (tables[slot]?.getD []).map Factor.rows
+    for t in constraints do spend t.length
+    return Rigid.choices depth levels (Rigid.domain known slot constraints)
 
 structure Head where
   id : Nat
@@ -388,8 +461,10 @@ structure Heads where
 private def group (levels : List Nat) (ds : List Ty) (e : Head) : List Heads → Work (List Heads)
   | [] => pure [⟨levels,ds,[e],{}⟩]
   | h::hs => do
-    let order := if levels != h.levels then none else
-        if ds = h.inputs then some [] else Exchange.align h.inputs ds
+    -- One group uses the declaration address as its inverse key.
+    -- Keep further specializations of that declaration in other groups.
+    let order := if levels != h.levels || h.terms.head?.any (·.id ≥ e.id) then none
+      else if ds = h.inputs then some [] else Exchange.align h.inputs ds
     match order with
     | some ns =>
       let orders := if ns.isEmpty then h.orders else h.orders.insert e.id ns
@@ -398,41 +473,69 @@ private def group (levels : List Nat) (ds : List Ty) (e : Head) : List Heads →
       spend
       return h :: (← group levels ds e hs)
 
--- The source site still says 'input' when an earlier type parameter
--- specializes to nat. In that case drop the new independent index
--- without changing any of the matcher's original slot numbers.
-private def advance (depth : Nat) (levels : List Nat) (s : Answers)
-    (site : Site) (a : Ty) (rev : List Step) (next : Array (Ty × List Step)) :
-    Work (Array (Ty × List Step)) := do
-  match site,a with
-  | .input,.arr .one t b => return next.push (b,.input t :: rev)
-  | .input,.pi .one b =>
-    let some rest := IndexEvents.strengthen? b | failure
-    return next.push (rest,.input (.base .nat) :: rev)
-  | .live i,.pi .one b =>
-    let mut next := next
-    for (x,level) in candidates depth levels s.indices[i]?.join do
-      spend
-      if level.any (Telescope.levels rev).contains then continue
-      let some t := IndexEvents.specializeNat b x | failure
-      spend (dimensions t).1
-      next := next.push (normal t,.live b x level :: rev)
-    return next
-  | .erased i,.pi .zero b =>
-    let some x := s.indices[i]?.join | failure
-    spend x.dimensions.1
-    let some t := IndexEvents.specializeNat b x | failure
-    spend (dimensions t).1
-    return next.push (normal t,.erased b x :: rev)
-  | .typeArg i,.allTy b =>
-    let some x := s.types[i]?.join | failure
-    spend (dimensions x).1
-    let some t := IndexEvents.specializeTy b x | failure
-    spend (dimensions t).1
-    return next.push (normal t,.typeArg b x :: rev)
-  | _,_ => failure
+-- Walk the original telescope once for each surviving substitution.
+-- An ordinary domain may itself become nat during specialization.
+private def replay (a : Ty) (sites : List Site) (s : Answers) (depth : Nat) :
+    Work (Ty × List Step) := do
+  spend (dimensions a).1
+  let mut t := a
+  let mut steps := []
+  for site in sites do
+    match site,t with
+    | .input,.arr .one u b =>
+      steps := .input u :: steps
+      t := b
+    | .input,.pi .one b =>
+      let some rest := IndexEvents.strengthen? b | failure
+      steps := .input (.base .nat) :: steps
+      t := rest
+    | .live i,.pi .one b =>
+      let some x := s.indices[i]?.join | failure
+      let level := match x with
+        | .var j => some (depth-j-1)
+        | _ => none
+      let some next := IndexEvents.specializeNat b x | failure
+      spend (dimensions next).1
+      steps := .live b x level :: steps
+      t := normal next
+    | .erased i,.pi .zero b =>
+      let some x := s.indices[i]?.join | failure
+      spend x.dimensions.1
+      let some next := IndexEvents.specializeNat b x | failure
+      spend (dimensions next).1
+      steps := .erased b x :: steps
+      t := normal next
+    | .typeArg i,.allTy b =>
+      let some x := s.types[i]?.join | failure
+      spend (dimensions x).1
+      let some next := IndexEvents.specializeTy b x | failure
+      spend (dimensions next).1
+      steps := .typeArg b x :: steps
+      t := normal next
+    | _,_ => failure
+  return (t,steps.reverse)
 
-def select (globals : List (Ty × Nat)) (goal : Ty) (depth : Nat) (levels : List Nat)
+-- Depth-first search keeps one partial assignment per depth. Selecting
+-- a variable removes its original level from every remaining domain.
+private def search (a goal : Ty) (id depth : Nat) (sites : List Site) (tables : Tables) :
+    List Nat → Answers → List Nat → List Heads → Work (List Heads)
+  | [],s,_,found => do
+    let (t,steps) ← replay a sites s depth
+    -- Deferred arithmetic equalities must agree after specialization.
+    if t != goal then return found
+    group (Telescope.levels steps) (Telescope.inputs steps) ⟨id,steps⟩ found
+  | slot::rest,s,levels,found => do
+    let mut found := found
+    for (x,level) in ← candidates depth levels s.indices tables slot do
+      spend
+      let next := {s with indices := s.indices.setIfInBounds slot (some x)}
+      let remaining := match level with
+        | none => levels
+        | some l => levels.erase l
+      found ← search a goal id depth sites tables rest next remaining found
+    return found
+
+def select (src : Sources) (globals : List (Ty × Nat)) (goal : Ty) (depth : Nat) (levels : List Nat)
     (leaves := false) : Work (List Heads) := do
   let mut found := []
   for (a,i) in globals do
@@ -444,18 +547,9 @@ def select (globals : List (Ty × Nat)) (goal : Ty) (depth : Nat) (levels : List
     if !schema.resolved args then
       if leaves then continue
       failure
-    spend (dimensions a).1
-    let mut current : Array (Ty × List Step) := #[(a,[])]
-    for site in schema.sites do
-      let mut next := #[]
-      for (t,rev) in current do
-        next ← advance depth levels args site t rev next
-      current := next
-    for (t,rev) in current do
-      -- Deferred arithmetic equalities must agree after specialization.
-      if t = goal then
-        let steps := rev.reverse
-        found ← group (Telescope.levels steps) (Telescope.inputs steps) ⟨i,steps⟩ found
+    let tables ← compileTables src schema args
+    let order ← schedule tables args schema.sites
+    found ← search a goal i depth schema.sites tables order args levels found
   return found
 
 -- A shape-changing choice has one bounded ordinal. Never multiply
