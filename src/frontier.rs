@@ -66,6 +66,20 @@ impl Frontier {
         }
         self.add(prefix);
     }
+    // Whether any live cylinder extends outside this cut. Endpoints
+    // have no trailing zeroes. The last leaf extends past a finite hi
+    // if it starts there or later, or contains hi in its interior.
+    pub fn survives(&self, lo: &[u8], hi: Option<&[u8]>) -> bool {
+        self.live
+            .first_key_value()
+            .is_some_and(|(k, _)| k.as_slice() < lo)
+            || hi.is_some_and(|end| {
+                self.live
+                    .last_key_value()
+                    .is_some_and(|(k, _)| k.as_slice() >= end || end.starts_with(k))
+            })
+    }
+
     pub fn remove(&mut self, lo: &[u8], hi: Option<&[u8]>) {
         self.cut(lo);
         if let Some(h) = hi {
@@ -198,6 +212,29 @@ mod tests {
             }
         }
         assert!(t.empty());
+    }
+
+    #[test]
+    fn survival_matches_partial_and_complete_cuts() {
+        // Every subset of quarters, cut at all eighth boundaries.
+        for mask in 0..16 {
+            let mut live = Frontier::new();
+            for i in 0..4 {
+                if mask & (1 << i) != 0 {
+                    let (lo, hi) = cylinder(format!("{i:02b}").as_bytes());
+                    live.remove(&lo, hi.as_deref());
+                }
+            }
+            for left in 0..8 {
+                for right in left..8 {
+                    let lo = cylinder(format!("{left:03b}").as_bytes()).0;
+                    let hi = cylinder(format!("{right:03b}").as_bytes()).1;
+                    let mut rest = live.clone();
+                    rest.remove(&lo, hi.as_deref());
+                    assert_eq!(live.survives(&lo, hi.as_deref()), !rest.empty());
+                }
+            }
+        }
     }
 
     #[test]

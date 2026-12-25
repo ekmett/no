@@ -503,27 +503,35 @@ pub fn explore(
                 }
                 shot += 1;
 
-                let path = if keep.len() > bits.len() {
-                    keep.clone()
-                } else {
-                    bits.to_vec()
-                };
-                let old = if mode.log || mode.adaptive {
-                    active.profile(&path)
+                trace = d.random.take().unwrap().0;
+                if trace.used != 0 {
+                    remaining -= 1;
+                }
+                let proved = certificate.is_some_and(|h| answer.starts_with(h));
+                let report = !census && answer != "no_answer\n";
+                let done = proved || (report && !all && answer != "unresolved\n");
+
+                // A locality decision uses proper, nonempty prefixes.
+                // Account for the current tape first: a zero-flip draw
+                // leaves the restart allowance intact.
+                let longer = keep.len() > bits.len();
+                let path = if longer { keep.as_slice() } else { bits };
+                let retain = !done && remaining != 0 && path.len() > 1;
+                let old = if mode.log
+                    || (retain && mode.adaptive && active.survives(&lo, hi.as_deref()))
+                {
+                    active.profile(path)
                 } else {
                     Vec::new()
                 };
                 active.remove(&lo, hi.as_deref());
                 frontier.remove(&lo, hi.as_deref());
-                let new = if mode.log || mode.adaptive || remaining != 0 {
-                    active.profile(&path)
+                let retain = retain && !active.empty();
+                let new = if mode.log || retain {
+                    active.profile(path)
                 } else {
                     Vec::new()
                 };
-                trace = d.random.take().unwrap().0;
-                if trace.used != 0 {
-                    remaining -= 1;
-                }
                 if mode.log {
                     let at = keep.len();
                     let lost = (old[at] - new[at]).max(0.0);
@@ -531,18 +539,18 @@ pub fn explore(
                     eprintln!("draw={} keep={} p_keep={} removed={} share={} live={} blocks={} flips={} mutate={:?} {}",
                         shot,at,keep_probability,old[0]-new[0],conditional,new[0],frontier.len(),trace.used,changed,d.report(p,&answer).trim());
                 }
-                if certificate.is_some_and(|h| answer.starts_with(h)) {
+                if proved {
                     return Ok(answer);
                 }
-                if !census && answer != "no_answer\n" {
+                if report {
                     out.push_str(&d.report(p, &answer));
-                    if !all && answer != "unresolved\n" {
+                    if done {
                         return Ok(out);
                     }
                 }
-                keep.clear();
+                let mut retained = 0;
                 keep_probability = 1.0;
-                if remaining != 0 && !active.empty() {
+                if retain {
                     for i in (1..path.len()).rev() {
                         if new[i] <= 0.0 {
                             continue;
@@ -553,12 +561,18 @@ pub fn explore(
                             1.0
                         };
                         if stay == 1.0 || seeds.fraction() < stay {
-                            keep.extend_from_slice(&path[..i]);
+                            retained = i;
                             keep_probability *= stay;
                             break;
                         }
                         keep_probability *= 1.0 - stay;
                     }
+                }
+                if longer {
+                    keep.truncate(retained);
+                } else {
+                    keep.clear();
+                    keep.extend_from_slice(&bits[..retained]);
                 }
             }
         }

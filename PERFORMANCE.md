@@ -1197,6 +1197,47 @@ after parsing on the same 4,096-key example. Startup can obscure
 smaller differences. The one-class first draw took 1.25 and 1.34 ms
 in fresh processes even though the walk itself became faster.
 
+### Computing live mass on demand
+
+The [interval decoder](src/decoder.rs) samples a live prefix using
+counts at each depth. An ancestor mass profile requires a separate
+scan of every live block. A fresh root draw has no use for this
+profile once it consumes the current restart allowance. Keeping a
+prefix after a zero-bit draw still follows the previous schedule.
+
+For example, this query has 4,095 paths and one visible key.
+
+```
+tag : type. t : tag.
+p : nat -> type.
+c : pi (0 h : nat). lt h 4095 -> tag -> p 0.
+%query all p _.
+```
+
+With 1,023 in place of 4,095, the old `--draw-answers` walk made 1,023
+unused profile calls visiting 3,941,815 live blocks. The new walk
+made none. Adding `--trace-draws` still requested both profiles on
+every path, making 2,046 calls and visiting 7,883,631 blocks in each
+version. These counts come from a separate instrumented run.
+
+Median milliseconds on Linux i9-12900K CPU 6, Rust 1.84.0-nightly
+(`854980293`) release, including startup and output. Run
+`no --draw-answers --steps 5000000 --seed N FILE` with the indicated
+bound. After one warmup, alternate binary order for seeds 0 through
+6 and compare stdout and stderr byte for byte.
+
+| Hidden witnesses | Before | On demand |
+| ---: | ---: | ---: |
+| 255 | 17.29 | 10.96 |
+| 1,023 | 125.62 | 37.78 |
+| 2,047 | 423.19 | 77.98 |
+| 4,095 | 1,052.33 | 103.40 |
+
+Changing the conclusion to `p h` at 2,047 witnesses gave 2,047
+different keys and took 347.15 and 58.18 ms. As a control, the
+ranked query `p : int -> type = x => lt -1 x & lt x 2047. %query all p _.`
+already bypassed this scan and took 5.86 and 5.84 ms.
+
 ### Collecting checked support
 
 For [bounded scalar decisions](RELATIONS.md#drawing-distinct-scalar-answers),
