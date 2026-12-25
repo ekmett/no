@@ -514,23 +514,42 @@ determine the plan. Later choices use only data and completed work.
 At each charge a larger budget therefore takes the same step with the
 same extra fuel left. This applies across a batch, including cache reuse.
 
-The [planner](src/scalar/cuts.rs) compares directly bounded spans. It
-also reads literal equalities and singleton intervals when estimating
-adjacent guards. A fixed separator can still expose a Cartesian product.
-With fewer than two remaining choices the planner uses direct search.
-Among the narrowest candidates it looks for an articulation point in
-the original wire and factor graph. Fixing it should leave independent
-choices in at least two groups, so the join can reuse each group's work
-across the other group's answers. For example, fixing `S` in `S = X+Y`
-and `S = U+V` leaves one choice per pair. The planner estimates this by
-counting variables in excess of equations. Redundant constraints and
-sparse products can mislead the estimate. All original obligations still
-apply. Without a suitable finite cut it uses direct search. With
-`--cases`, the solver chooses once and excludes every coordinate pinned
-anywhere in the batch.
+The [planner](src/scalar/cuts.rs) looks for a narrow span on a wire
+whose removal disconnects the original factor graph. It starts with
+direct bounds, literal equalities and singleton intervals. A signed
+unit link preserves span width, so a bound on `C` can also suggest
+cutting `S` when `S+C=17`. The [same equations](src/affine.rs)
+supply these links in ordinary search. The planner keeps both wires
+and every factor when checking connectivity.
 
-The [comparison](src/scalar/planning.rs) used 28 development graphs and
-38 held-out graphs, varying tile geometry, arithmetic, sharing, hidden
+A split can save work if at least two groups retain a private choice.
+For example, `X+Y=S` and `U+V=S` leave two independent choices at a
+fixed `S`. The first estimate counts wires in excess of equations in
+each group. Redundant writers like `Y+X=S` can hide that freedom.
+When the count is inconclusive, the planner tries a signed displacement
+of one private choice at a sample of the proposed boundary. Increasing
+`X` and decreasing `Y` preserves both sums. A conflicting slope or
+offset blocks that direction. These are scheduling estimates only.
+The projection and local searches still check the original obligations.
+
+With `--cases`, planning runs once. A wire supplied through any alias
+in any case cannot be the cut. Only a wire supplied throughout the batch
+counts as fixed when estimating the remaining choices. Such a pin
+supplies a singleton span in each case, even without a declared bound.
+Only the actual value can justify a projection. Without a suitable cut
+the solver uses direct search.
+
+Consider `S+C=17` with `C` in `[0,1]`, both sums above, each also
+written in reverse, and all four summands in `[0,32]`. The 613 records
+come from the two independent choices at each sum, giving
+`17² + 18²`. With `--separator 16 auto` the minimum passing step
+budget fell from 29,650 to 19,938. Pinning the second argument `C`
+to 0, 1, 0, 1, 2 and 0 in a batch took 50,260 steps, down from 75,022.
+The fifth case is empty. Small products and already contradictory
+inputs can still cost more to plan than to search directly.
+
+The original [comparison](src/scalar/planning.rs) used 28 development
+graphs and 38 held-out graphs, varying tile geometry, arithmetic, sharing, hidden
 coordinates and unsplittable shapes. Every schedule
 gave the same 2,859 held-out records. The first two columns below measure
 case times. The next two use each case's ratio to direct search.
@@ -544,7 +563,8 @@ case times. The next two use each case's ratio to direct search.
 | Projected support times within-group wire pairs | 228 | 1,112 | 1.10 | 5.19 | 12.87 |
 | Auto | 153 | 980 | 0.98 | 1.11 | 10.21 |
 
-Auto split 10 graphs. Larger products account for most of the savings.
+The original auto policy split 10 graphs. Larger products account for
+most of the savings.
 The median case changed little and some small controls ran slower. Auto
 copied 58,710 heap slots for suspended choices and resumed 2,239 siblings,
 compared with 110,656 slots and 3,593 resumes for direct search. Peak

@@ -165,12 +165,7 @@ pub fn compile(
             };
             let mut plan = match arg {
                 Some(index) => graph.separator(pool, bits, index, &mut budget)?,
-                None => graph.automatic(
-                    pool,
-                    bits,
-                    batch.iter().flatten().map(|&(i, _)| i),
-                    &mut budget,
-                )?,
+                None => graph.automatic(pool, bits, &batch, &mut budget)?,
             };
             let method = if arg.is_none() {
                 plan.description()

@@ -24,7 +24,7 @@ impl Split {
 // i→j with low[j] ≥ entry[i] isolates the nonliteral wires below j on
 // deleting i. Everything else in this connected component stays together.
 // Singleton guards have no wire mass, even when several read one port.
-pub(super) fn cuts(graph: &Graph<'_>) -> Vec<Split> {
+pub(super) fn cuts(graph: &Graph<'_>, fixed: impl Fn(Id) -> bool) -> Vec<Split> {
     let n = graph.wires.len();
     let m = n + graph.factors.len();
     let local = |v: usize| !matches!(graph.wires[v].source, Source::Constant(_));
@@ -60,6 +60,9 @@ pub(super) fn cuts(graph: &Graph<'_>) -> Vec<Split> {
                 low[i] = clock;
                 if i < n {
                     count[i] = 1;
+                    // A wire bound in every case contributes one equation.
+                    // Keep its place in the original factor graph.
+                    equations[i] = usize::from(fixed(i));
                     group.push(i);
                 } else if matches!(
                     graph.factors[i - n].relation,
@@ -166,13 +169,126 @@ pub(super) fn constrain(
     }
 }
 
-// Prefer a narrow first choice that can avoid repeated Cartesian work.
-// Count variables in excess of defining equations as a proxy for private
-// choices. Aliased and nonlinear equations may confound this estimate.
-pub(super) fn reuse_cut(graph: &Graph<'_>, p: &mut Pool, pinned: &[bool]) -> Option<Id> {
-    // A literal may guard another wire through a directly bound argument.
-    // Count free choices after these guards. Even a fixed separator can
-    // factor a Cartesian product if both sides still have choices.
+// Transport a sample at the lower end of a narrow span. No inferred
+// value is ever installed in the graph or a component's search heap.
+fn linked(
+    p: &mut Pool,
+    r: Relation,
+    fixed: &[Option<Word>],
+    id: Id,
+    value: Word,
+) -> Option<(Id, Word, bool)> {
+    match r {
+        Relation::Equal([x, y]) => Some((if id == x { y } else { x }, value, false)),
+        Relation::Define(eq) => {
+            let inputs = eq.ports.map(|i| if i == id { None } else { fixed[i] });
+            eq.image(p, inputs, id, value)
+        }
+        _ => None,
+    }
+}
+
+fn spread(graph: &Graph<'_>, p: &mut Pool, literal: &[Option<Word>], points: &mut [Option<Word>]) {
+    let mut stack: Vec<_> = points
+        .iter()
+        .enumerate()
+        .filter_map(|(i, w)| w.is_some().then_some(i))
+        .collect();
+    while let Some(id) = stack.pop() {
+        if matches!(graph.wires[id].source, Source::Constant(_)) {
+            continue;
+        }
+        let value = points[id].unwrap();
+        for &i in &graph.wires[id].incident {
+            if let Some((peer, v, _)) = linked(p, graph.factors[i].relation, literal, id, value) {
+                if points[peer].is_none() {
+                    points[peer] = Some(v);
+                    stack.push(peer);
+                }
+            }
+        }
+    }
+}
+
+// More equations than wires can still leave a free coordinate. Look
+// for a direction x = ±t + b preserving every touched equation. A
+// conflicting slope or offset blocks the direction, as does an
+// unsupported effect. Inequalities still need the real component solve.
+fn independent(
+    graph: &Graph<'_>,
+    p: &mut Pool,
+    cut: Id,
+    groups: &[Vec<usize>],
+    literal: &[Option<Word>],
+    fixed: &[Option<Word>],
+) -> bool {
+    let mut labels = vec![None; graph.wires.len()];
+    let mut stack = Vec::new();
+    let mut free = false;
+    for part in groups {
+        let ports = || part.iter().flat_map(|&i| graph.factors[i].relation.ports());
+        if !ports().any(|&i| i == cut) {
+            continue;
+        }
+        for &source in ports() {
+            if fixed[source].is_some()
+                || labels[source].is_some()
+                || !matches!(graph.wires[source].source, Source::Choice)
+            {
+                continue;
+            }
+            labels[source] = Some((zero(), false));
+            stack.push(source);
+            let mut moves = true;
+            while let Some(id) = stack.pop() {
+                let (offset, flip) = labels[id].unwrap();
+                for &i in &graph.wires[id].incident {
+                    let r = graph.factors[i].relation;
+                    // A trial value of a variable scale cannot make it
+                    // a unit. Only a permanent multiplier establishes that.
+                    let known = match r {
+                        Relation::Define(Equation { op: Op::Mul, .. }) => literal,
+                        Relation::Define(_) | Relation::Equal(_) => fixed,
+                        _ => continue,
+                    };
+                    let Some((peer, b, neg)) = linked(p, r, known, id, offset) else {
+                        moves = false;
+                        continue;
+                    };
+                    if fixed[peer].is_some() {
+                        moves = false;
+                        continue;
+                    }
+                    let next = (b, flip != neg);
+                    if let Some(old) = labels[peer] {
+                        moves &= next == old;
+                    } else {
+                        labels[peer] = Some(next);
+                        stack.push(peer);
+                    }
+                }
+            }
+            if moves {
+                if free {
+                    return true;
+                }
+                free = true;
+                break;
+            }
+        }
+    }
+    false
+}
+
+// Use original factor incidence for connectivity. Unit links can
+// put a narrow span on another wire, including a hidden articulation.
+pub(super) fn reuse_cut(
+    graph: &Graph<'_>,
+    p: &mut Pool,
+    pins: &[usize],
+    cases: usize,
+    budget: &mut usize,
+) -> Result<Option<(Id, separator::Parts)>, String> {
     let constant = |i: Id| match graph.wires[i].source {
         Source::Constant(n) => Some(n),
         _ => None,
@@ -195,44 +311,75 @@ pub(super) fn reuse_cut(graph: &Graph<'_>, p: &mut Pool, pinned: &[bool]) -> Opt
         .collect();
     let mut choices = 0;
     let mut least = usize::MAX;
-    let mut options = Vec::new();
+    let mut spans = Vec::new();
     for (v, w) in graph.wires.iter().enumerate() {
-        if matches!(w.source, Source::Constant(_)) || pinned[v] {
+        if matches!(w.source, Source::Constant(_)) {
             continue;
         }
-        let width = domain(graph, p, v, |i| literal[i])
-            .window(p)
-            .map(|w| w.len());
-        if matches!(w.source, Source::Choice) && width != Some(1) {
+        if pins[v] == cases {
+            // A singleton per case, even without a static upper bound.
+            // Zero is a trial origin, never a binding for the search.
+            spans.push((v, 1, literal[v].unwrap_or_else(zero)));
+            continue;
+        }
+        let d = domain(graph, p, v, |i| literal[i]);
+        let width = d.window(p).map(|w| w.len());
+        if width != Some(1) && matches!(w.source, Source::Choice) {
             choices += 1;
         }
-        let Some(n) = width else { continue };
-        // A literal bound and two separate groups each need a factor.
-        // A forced leaf cannot be the first branching choice.
-        let candidate = w.incident.len() >= 3;
-        if n == 1 && !candidate {
+        let (Some(n), Some((sample, _))) = (width, d.endpoints()) else {
             continue;
+        };
+        // Pinned and singleton spans can reach a distant separator.
+        // Neither should hide a choice in an unrelated component.
+        if n > 1 {
+            least = least.min(n);
         }
-        if n < least {
-            options.clear();
-            least = n;
-        }
-        if candidate && n == least {
-            options.push(v);
+        spans.push((v, n, sample));
+    }
+    if choices < 2 || spans.is_empty() {
+        return Ok(None);
+    }
+    let candidates = cuts(graph, |v| pins[v] == cases);
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    let mut points = vec![None; graph.wires.len()];
+    for &(v, n, sample) in &spans {
+        if n <= least {
+            points[v] = Some(sample);
         }
     }
-    if options.is_empty() || choices < 2 {
-        return None;
-    }
-    let mut eligible = vec![false; graph.wires.len()];
-    for v in options {
-        eligible[v] = true;
-    }
-    cuts(graph)
-        .into_iter()
-        .filter(|c| eligible[c.wire] && c.free_groups >= 2)
+    spread(graph, p, &literal, &mut points);
+    let Some(best) = candidates
+        .iter()
+        .filter(|c| pins[c.wire] == 0 && points[c.wire].is_some())
         .min_by_key(|c| (c.largest, c.pairs, c.wire))
-        .map(|c| c.wire)
+    else {
+        return Ok(None);
+    };
+    let cut = best.wire;
+    spend(budget, graph.wires.len() + graph.factors.len())?;
+    let parts = graph.partition(cut)?;
+    // A surplus of variables over equalities detects many useful
+    // products in the first traversal. If redundant writers could
+    // hide a free choice, examine this candidate's signed directions.
+    if best.free_groups < 2 {
+        spend(budget, graph.wires.len() + graph.factors.len())?;
+        let sample = points[cut];
+        points.clone_from_slice(&literal);
+        for (v, n, sample) in spans {
+            if n == 1 {
+                points[v] = Some(sample);
+            }
+        }
+        points[cut] = sample;
+        spread(graph, p, &literal, &mut points);
+        if !independent(graph, p, cut, &parts[..parts.len() - 1], &literal, &points) {
+            return Ok(None);
+        }
+    }
+    Ok(Some((cut, parts)))
 }
 
 #[cfg(test)]
@@ -260,7 +407,7 @@ mod tests {
                 parser.run(&mut k, false).unwrap();
                 let graph =
                     Graph::lower(&parser.program, &parser.program.queries[0], 100_000).unwrap();
-                let candidates = cuts(&graph);
+                let candidates = cuts(&graph, |_| false);
                 for v in 0..graph.wires.len() {
                     let useful = graph
                         .separator_at(&mut k.pool().clone(), 16, v, &mut 100_000)

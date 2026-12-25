@@ -327,6 +327,31 @@ impl Forest {
 }
 
 impl Equation {
+    fn view_from(self, p: &mut Pool, fixed: [Option<Word>; 3], id: Id) -> Option<(Id, View)> {
+        let terms = fixed.map(|n| n.map_or(Term::Free, Term::Num));
+        let (x, h, y) = Forest::edge_terms(p, self, terms.each_ref())?;
+        if id == x {
+            return Some((y, h.inverse(p)));
+        }
+        if id == y {
+            return Some((x, h));
+        }
+        None
+    }
+
+    // A unit link keeps the width. It also determines the offset and
+    // direction of a possible motion in an original private coordinate.
+    pub(crate) fn image(
+        self,
+        p: &mut Pool,
+        fixed: [Option<Word>; 3],
+        id: Id,
+        value: Word,
+    ) -> Option<(Id, Word, bool)> {
+        let (peer, view) = self.view_from(p, fixed, id)?;
+        Some((peer, view.eval(p, value), view.reflected))
+    }
+
     // Transport an interval between the two free ports of the same
     // signed link used by the solver. Keep the original wire labels.
     pub(crate) fn transport(
@@ -336,15 +361,8 @@ impl Equation {
         id: Id,
         span: (Word, Word),
     ) -> Option<(Id, (Word, Word))> {
-        let terms = fixed.map(|n| n.map_or(Term::Free, Term::Num));
-        let (x, h, y) = Forest::edge_terms(p, self, terms.each_ref())?;
-        if id == x {
-            return Some((y, h.inverse(p).interval(p, span)));
-        }
-        if id == y {
-            return Some((x, h.interval(p, span)));
-        }
-        None
+        let (peer, view) = self.view_from(p, fixed, id)?;
+        Some((peer, view.interval(p, span)))
     }
 }
 

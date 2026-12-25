@@ -131,7 +131,7 @@ fn run(
     let mut nominees = Vec::new();
     if matches!(policy, Policy::Balance | Policy::Width | Policy::Pairs) {
         spend(&mut budget, graph.wires.len() + graph.factors.len())?;
-        nominees = cuts(graph);
+        nominees = cuts(graph, |_| false);
         report.fallback = nominees.is_empty();
     }
     if matches!(policy, Policy::Closure)
@@ -189,7 +189,7 @@ fn run(
         let mut plan = if let Some(i) = report.selected {
             graph.separator_at(p, bits, i, &mut budget)?
         } else {
-            graph.automatic(p, bits, std::iter::empty(), &mut budget)?
+            graph.automatic(p, bits, &[], &mut budget)?
         };
         report.selected = plan.wire();
         report.plan_ns = start.elapsed().as_nanos();
@@ -395,7 +395,7 @@ fn check(held: bool, timing: bool) {
         let mut parser = discovery::parser(&text).unwrap();
         parser.run(&mut k, false).unwrap();
         let graph = Graph::lower(&parser.program, &parser.program.queries[0], 1_000_000).unwrap();
-        let candidates = cuts(&graph);
+        let candidates = cuts(&graph, |_| false);
         let mut policies = vec![
             Policy::Direct,
             Policy::Closure,

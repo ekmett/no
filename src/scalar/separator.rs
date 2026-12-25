@@ -69,11 +69,13 @@ struct Join<'g, 'a> {
     answers: Answers,
 }
 
+pub(super) type Parts = Vec<Vec<usize>>;
+
 impl<'a> Graph<'a> {
     // Traverse the bipartite graph without the literal and separator
     // vertices. A factor with no remaining ports is a guard on the
     // separator and constants alone. Preserve each occurrence exactly once.
-    fn partition(&self, cut: Id) -> Result<Vec<Vec<usize>>, String> {
+    pub(super) fn partition(&self, cut: Id) -> Result<Parts, String> {
         let local = |id: Id| id != cut && !matches!(self.wires[id].source, Source::Constant(_));
         let mut seen = vec![false; self.wires.len()];
         let mut owner = vec![None; self.factors.len()];
@@ -159,6 +161,16 @@ impl<'a> Graph<'a> {
         }
         spend(budget, self.wires.len() + self.factors.len())?;
         let parts = self.partition(cut)?;
+        Ok(self.partitioned(pool, bits, cut, parts))
+    }
+
+    fn partitioned<'g>(
+        &'g self,
+        pool: &'g mut Pool,
+        bits: usize,
+        cut: Id,
+        parts: Parts,
+    ) -> Plan<'g, 'a> {
         let (_, factors) = parts.split_last().unwrap();
         let pieces = factors
             .iter()
@@ -166,7 +178,7 @@ impl<'a> Graph<'a> {
             .collect::<Vec<_>>();
         let cache = projection::Cache::new(self, pool, bits, cut, parts);
         let answers = Answers::new(&pieces);
-        Ok(Plan {
+        Plan {
             pool,
             graph: self,
             bits,
@@ -175,7 +187,7 @@ impl<'a> Graph<'a> {
                 cache,
                 answers,
             }),
-        })
+        }
     }
 
     // Choose once across the batch. A coordinate supplied through any
@@ -184,17 +196,25 @@ impl<'a> Graph<'a> {
         &'g self,
         pool: &'g mut Pool,
         bits: usize,
-        arguments: impl Iterator<Item = usize>,
+        cases: &[Vec<(usize, &str)>],
         budget: &mut usize,
     ) -> Result<Plan<'g, 'a>, String> {
         spend(budget, self.wires.len() + self.factors.len())?;
-        let mut pinned = vec![false; self.wires.len()];
-        for arg in arguments {
+        // Count original wire IDs, including repeated argument names.
+        // A wire pinned anywhere cannot be the cut. Only a wire pinned
+        // everywhere is unavailable as a private choice in every case.
+        // Duplicate bindings within one case are rejected by enumerate.
+        let mut pinned = vec![0; self.wires.len()];
+        for &(arg, _) in cases.iter().flatten() {
             let &id = self.boundary.get(arg).ok_or("case argument out of range")?;
-            pinned[id] = true;
+            spend(budget, 1)?;
+            pinned[id] += 1;
         }
-        match cuts::reuse_cut(self, pool, &pinned) {
-            Some(cut) => self.separator_at(pool, bits, cut, budget),
+        let mark = pool.mark();
+        let choice = cuts::reuse_cut(self, pool, &pinned, cases.len().max(1), budget);
+        pool.rewind(mark);
+        match choice? {
+            Some((cut, parts)) => Ok(self.partitioned(pool, bits, cut, parts)),
             None => Ok(Plan {
                 graph: self,
                 pool,
@@ -1373,7 +1393,7 @@ mod tests {
                 let p = &mut k.pool().clone();
                 let mut left = cap;
                 let mut plan = if auto {
-                    graph.automatic(p, 16, std::iter::empty(), &mut left)?
+                    graph.automatic(p, 16, &[], &mut left)?
                 } else {
                     graph.separator(p, 16, 0, &mut left)?
                 };

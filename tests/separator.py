@@ -108,13 +108,21 @@ def batch(text, *, cut=2, cold=False, reject=False, bits=16):
                "--cases", cases, source, reject=reject)
 
 
+def auto_batch(text, forbidden, expected):
+    reports, _, rows = replay(text, "auto")
+    assert [s["witnesses"] for s in reports] == expected
+    plans = {(s.get("argument"), s.get("wire")) for s in reports}
+    assert len(plans) == 1 and all(arg not in forbidden for arg, _ in plans)
+    return rows
+
+
 def replay(text, cut):
     warm, cold = batch(text, cut=cut), batch(text, cut=cut, cold=True)
     assert warm.stdout == cold.stdout, (warm, cold)
     cached, fresh = ([stats(line) for line in p.stderr.splitlines()] for p in (warm, cold))
     assert len(cached) == len(fresh) == len(text.splitlines())
     assert all(x["witnesses"] == y["witnesses"] for x, y in zip(cached, fresh))
-    assert all(s["reuses"] == s["hits"] == 0 for s in fresh)
+    assert all(s["reuses"] == s["hits"] == 0 for s in fresh if "components" in s)
     return cached, fresh, warm.stdout.splitlines()
 
 
@@ -674,11 +682,40 @@ with tempfile.TemporaryDirectory() as tmp:
     assert sorted(rows) == sorted(separate(1)[0])
     # Planning happens once over the batch. A later pin on S precludes
     # cutting at S even in the first and last cases.
-    auto = batch("2=1\n1=3\n2=1\n", cut="auto")
-    assert all(line.startswith("direct ") for line in auto.stderr.splitlines())
-    assert [stats(line)["witnesses"] for line in auto.stderr.splitlines()] == [9,16,9]
-    assert auto.stdout.splitlines()[:9] == auto.stdout.splitlines()[-9:]
+    mixed = auto_batch("2=1\n1=3\n2=1\n", {1, 2}, [9, 16, 9])
+    assert mixed[:9] == mixed[-9:]
     batch("1=3\n1=1 1=2\n", cut="auto", reject=True)
+
+    # Reflect the width of C onto S. Writing the sums again in reverse
+    # must leave both private coordinates free. A contradictory writer
+    # or a fixed private coordinate still needs exact checking.
+    for extra, count in [("", 25), ("Y+X+1=S ->", 0), ("X-Y=S ->", 7)]:
+        source.write_text(f"""
+            %rule sums : between 0 1 C -> S+C=3 ->
+                         between 0 4 X -> between 0 4 Y -> X+Y=S -> Y+X=S ->
+                         between 0 4 U -> between 0 4 V -> U+V=S -> V+U=S ->
+                         {extra} sums S C S.
+            %query sums T _ T.
+        """)
+        rows, report = separate("auto")
+        assert len(rows) == count and sorted(rows) == sorted(separate(1)[0])
+        if not extra:
+            assert report["argument"] in (1, 3)
+            # Pin S via the second occurrence. The first one cannot
+            # be selected as a separator in any case of the batch.
+            auto_batch("2=0\n3=2\n2=0\n", {1, 2, 3}, [16, 9, 16])
+            batch("2=0\n1=2 3=2\n", cut="auto", reject=True)
+
+    # C has no declared bound. A pin in every case gives S width
+    # one, with no witness when its computed value needs a 17th bit.
+    source.write_text("""
+        %rule sums : C+1=S -> X<=S -> Y<=S -> sums S C X Y.
+        %query sums _ _ _ _.
+    """)
+    auto_batch("2=0\n2=1\n2=65535\n", {2}, [4, 9, 0])
+    # A missing or invalid later pin cannot publish the earlier prefix.
+    for later in ("3=0", "2=65536"):
+        batch(f"2=0\n{later}\n", cut="auto", reject=True)
 
     # A hidden separator never changes the original record coordinates.
     source.write_text("""
