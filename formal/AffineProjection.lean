@@ -168,7 +168,7 @@ theorem collect_iff (dense f d ids r) :
 -- after all the links. An inconsistent cycle rejects the whole scan.
 abbrev Pins := Option (List (Nat × Int))
 
-private def remember (pins : Pins) (i : Nat) (v : View) : Pins :=
+def remember (pins : Pins) (i : Nat) (v : View) : Pins :=
   if v.reflected then
     if v.offset % 2 = 0 then pins.map ((i,v.offset / 2) :: ·) else none
   else if v.offset = 0 then pins else none

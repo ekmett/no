@@ -3981,8 +3981,32 @@ For a fixed product of two views of one representative,
 domains in order. The resulting roots are exactly the permitted values
 in the first position for that local equation. A full solution must
 still satisfy every independent constraint on the same original
-assignment. The correspondence assumes live results of forest lookup
-and covers the projection and product operations on those results.
+assignment.
+
+[WordFind.lean](WordFind.lean) follows parent pointers, accumulating
+each live signed edge on the right. At a root the stored size equals
+the [number of original positions](ComponentSizes.lean) in its
+component. Attaching the smaller root increases every affected path
+length by one and at least doubles the size above those paths.
+A walk of length `n` therefore ends in a component of size at least
+`2^n`. The sum of the merged sizes fits whenever the number of
+distinct original positions fits.
+
+[WordRelate.lean](WordRelate.lean) follows both lookups and
+`f⁻¹ ∘ h ∘ g` through the live pool. It keeps the actual tie direction,
+inverts the edge when the left side is larger and returns the child
+that acquired a parent. A closing translation must be the identity.
+A closing reflection either rejects an odd offset or records its
+signed half at the current root.
+
+[WordForest.lean](WordForest.lean) folds those steps over supplied
+signed links. All and only the original positions appear as keys.
+Rejection implies that the original equations have no solution.
+An accepted forest supplies the live coordinates and saved pins for
+`root_domains`. The snapshot proof budgets a complete lookup pass.
+Selective reads may allocate words in a different order. These laws
+start with the chosen signed links and retain the separate factor
+constraints on the original observation ports.
 
 [IntegerInput.lean](IntegerInput.lean) follows the
 [language integer reader](../numbers/src/nat.rs). It updates
@@ -4776,6 +4800,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WordPool.Residue.bounded and forced_product](WordResidue.lean) | A signed product with explicit bounds visits at most two more representatives than there are distinct holes. | [Forced products](../src/affine.rs) |
 | [No.WordPool.Views.image_ok and pull_ok](WordViews.lean) | The live image and inverse image intersect explicit bounds and exclusions exactly. | [Domain intersections](../src/integer_domain.rs) |
 | [No.WordPool.Project.root_domains, candidates_ok and original](WordProjection.lean) | Fixed points reach the final representative. Product choices retain the original positions and all remaining obligations. | [Affine choice](../src/affine/products.rs) |
+| [No.WordPool.Links.Tracks.read and sum_bound](WordFind.lean) | A live walk takes at most the floor of the base-two logarithm of the component size. | [Parent traversal](../src/affine.rs) |
+| [No.WordPool.Links.relate_ok](WordRelate.lean) and [execute, rejected and projected](WordForest.lean) | Ordered signed links preserve original IDs through joins and fixed cycles. Accepted forests supply the live projection. | [Affine forest](../src/affine.rs) |
 | [No.BitTape.below_iff](BitTape.lean) and [draw_iff, unique and publication_count](SlotBits.lean) | Rejection sampling preserves the exact suffix and gives each checked order the same bit-prefix count at fixed retries. | [Word replay](TapeCases.lean) |
 | [No.LivePrefix.choose_iff, positive_decision and fallback_iff](LivePrefix.lean) | Ordered neighbors suffice for exact live-prefix coverage. Positive score tests retain the same choice under the stated rounding conditions. | [Local draws](../src/frontier.rs) |
 | [No.AffineEndpoints.check_iff and reduced_eq](AffineEndpoints.lean) | Affine bounds and equalities need only the two extrema. Disequalities additionally require their forbidden roots to be absent. | [Single affine class](../RELATIONS.md#a-single-affine-class) |

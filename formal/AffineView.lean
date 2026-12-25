@@ -22,6 +22,23 @@ def View.comp (f g : View) : View :=
     (f.comp g).eval r = f.eval (g.eval r) := by
   cases hf : f.reflected <;> cases hg : g.reflected <;> simp [comp,eval,hf,hg] <;> omega
 
+theorem View.comp_assoc (a b c : View) : (a.comp b).comp c = a.comp (b.comp c) := by
+  have eq : ((a.comp b).comp c).reflected = (a.comp (b.comp c)).reflected := by
+    cases ha : a.reflected <;> cases hb : b.reflected <;> cases hc : c.reflected <;>
+      simp [View.comp,ha,hb,hc]
+  have law := congr (congrArg View.mk eq) (View.comp_eval a b c.offset)
+  exact law
+
+def View.identity : View := ⟨false,0⟩
+
+theorem View.comp_left (v : View) : View.identity.comp v = v := by
+  cases v with
+  | mk b n => cases b <;> simp [View.identity,View.comp,View.eval]
+
+theorem View.comp_right (v : View) : v.comp View.identity = v := by
+  cases v with
+  | mk b n => cases b <;> simp [View.identity,View.comp,View.eval]
+
 @[simp] theorem View.cancel (f : View) (r : Int) : f.inverse.eval (f.eval r) = r := by
   cases h : f.reflected <;> simp [inverse,eval,h] <;> omega
 

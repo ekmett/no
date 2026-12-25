@@ -5,23 +5,6 @@ import AffineProjection
    compose this edge on the right of the tag for a whole queue. -/
 namespace No.AffineView
 
-private theorem comp_assoc (a b c : View) : (a.comp b).comp c = a.comp (b.comp c) := by
-  have eq : ((a.comp b).comp c).reflected = (a.comp (b.comp c)).reflected := by
-    cases ha : a.reflected <;> cases hb : b.reflected <;> cases hc : c.reflected <;>
-      simp [View.comp,ha,hb,hc]
-  have law := congr (congrArg View.mk eq) (View.comp_eval a b c.offset)
-  exact law
-
-private def identity : View := ⟨false,0⟩
-
-private theorem comp_left (v : View) : identity.comp v = v := by
-  cases v with
-  | mk b n => cases b <;> simp [identity,View.comp,View.eval]
-
-private theorem comp_right (v : View) : v.comp identity = v := by
-  cases v with
-  | mk b n => cases b <;> simp [identity,View.comp,View.eval]
-
 namespace Projection
 
 structure Watch where
@@ -48,7 +31,7 @@ def register (f : Forest) (w : Watch) : Queue :=
   ⟨f.root w.wire,.leaf w.slot,w.read.comp (f.view w.wire)⟩
 
 def append (old fresh : Queue) : Queue :=
-  ⟨old.root,.pair old.tree old.tag fresh.tree fresh.tag,identity⟩
+  ⟨old.root,.pair old.tree old.tag fresh.tree fresh.tag,View.identity⟩
 
 def Queue.link (q : Queue) (e : Equation) : Queue :=
   if e.x = e.y then q
@@ -77,7 +60,7 @@ theorem Installed.append {r more} (old : Installed f q ws) (fresh : Installed f 
     · exact (fresh.shared w h).trans same
     · exact old.shared w h
   · intro extra
-    simp only [Projection.append,comp_left,Readers.visit,fresh.tags,old.tags,List.map_append]
+    simp only [Projection.append,View.comp_left,Readers.visit,fresh.tags,old.tags,List.map_append]
 
 theorem Installed.link (ok : Installed f q ws) (e : Equation) :
     Installed (f.join e) (q.link e) ws := by
@@ -94,9 +77,9 @@ theorem Installed.link (ok : Installed f q ws) (e : Equation) :
   · intro extra
     split
     next moved =>
-      rw [comp_assoc,ok.tags]
+      rw [View.comp_assoc,ok.tags]
       exact List.map_congr_left fun w hit => by
-        simp [Forest.attach,ok.shared w hit,moved,comp_assoc]
+        simp [Forest.attach,ok.shared w hit,moved,View.comp_assoc]
     next stayed =>
       rw [ok.tags]
       exact List.map_congr_left fun w hit => by simp [Forest.attach,ok.shared w hit,stayed]
@@ -117,8 +100,8 @@ def eager (f : Forest) (ws : List Watch) (d : Nat → Domain) (t : Table) :=
 
 theorem Installed.force (ok : Installed f q ws) (d t) :
     q.force d t = eager f ws d t := by
-  have reads := ok.tags identity
-  simp only [comp_right] at reads
+  have reads := ok.tags View.identity
+  simp only [View.comp_right] at reads
   rw [Queue.force,reads,List.map_map,eager]
   exact List.map_congr_left fun w hit => by simp [ok.shared w hit]
 
@@ -142,16 +125,16 @@ theorem correspondence {before after ids d} (cover : Covers ids (before ++ after
 private def checkListeners (largerLeft reflected : Bool) : Bool := Id.run do
   let ids := [0,1,2,3,4]
   let first : List Step := [(⟨0,2,⟨false,2⟩⟩,false), (⟨3,1,⟨true,5⟩⟩,false),
-    (⟨4,if largerLeft then 2 else 1,identity⟩,false)]
+    (⟨4,if largerLeft then 2 else 1,View.identity⟩,false)]
   let last : List Step := [(⟨0,1,⟨reflected,3⟩⟩,largerLeft)]
   let f := (build first).forest
   let s := build (first ++ last)
   let early := fun slot wire h => (register start ⟨slot,wire,h⟩).follow start first
-  let left := (append (early 2 2 ⟨true,2⟩) (early 0 0 identity)).follow f last
-  let right := (append (append (early 1 1 ⟨false,4⟩) (early 4 1 identity))
-    (early 3 3 identity)).follow f last
+  let left := (append (early 2 2 ⟨true,2⟩) (early 0 0 View.identity)).follow f last
+  let right := (append (append (early 1 1 ⟨false,4⟩) (early 4 1 View.identity))
+    (early 3 3 View.identity)).follow f last
   let joined := if largerLeft then append left right else append right left
-  let q := append joined (register s.forest ⟨5,1,identity⟩)
+  let q := append joined (register s.forest ⟨5,1,View.identity⟩)
   let sign : Int := if reflected then -1 else 1
   let observe := fun (x : Int) =>
     let y := sign * (x-3)
@@ -180,7 +163,7 @@ private def checkListeners (largerLeft reflected : Bool) : Bool := Id.run do
 -- No source bounds. A fixed point is saved on wire 0 before wire 0
 -- is reparented. An odd reflection already fails at link time.
 private def cycle (offset : Int) : Option Domain := do
-  let steps : List Step := [(⟨0,0,⟨true,offset⟩⟩,false), (⟨2,1,identity⟩,false),
+  let steps : List Step := [(⟨0,0,⟨true,offset⟩⟩,false), (⟨2,1,View.identity⟩,false),
     (⟨0,1,⟨false,7⟩⟩,false)]
   let t ← project false (build steps) [0,1,2] fun _ => .unrestricted
   t 1
