@@ -456,9 +456,12 @@ unused inputs. After that commitment matches, both AD tape sweeps
 [read the checked words](formal/RevisionTape.lean) directly. The prover
 selects the field, builds the rows and derives fresh weights and
 openings for this proof. Only a successful proof publishes replacement
-limbs and takes ownership of changed token spellings. A failed proposal
-leaves the entire predecessor available for retry. Changing layout or
-nonce is permitted. Changing the plan requires a new session.
+limbs and takes ownership of changed token spellings. A new spelling
+of the same byte length reuses the retained slice, preserving the exact
+input bytes. A [length change](formal/RevisionPressure.lean) replaces
+the slice. A failed proposal leaves the entire predecessor available
+for retry. Changing layout or nonce is permitted. Changing the plan
+requires a new session.
 
 The [arena comparison](proof/src/tape/revision_tests.rs) alternates
 16-bit and 512-bit plans with different initial slot orders. It checks

@@ -5663,6 +5663,17 @@ capacity. It accounts separately for old entries and owned token text.
 The bound excludes spare capacity, the retained session, proof tables,
 stack storage and allocator overhead.
 
+Publication accounts for the owned spelling bytes separately. A
+replacement of equal byte length overwrites its retained slice. A
+length change acquires the new spelling and releases the old one.
+This includes transitions to and from the empty marker on a generated
+word. A rejected proposal does neither. `changes_payload` divides the
+incoming bytes at valid updates into newly acquired and reused storage.
+`stream_balance` equates the initial spelling bytes plus all acquisitions
+with the final spelling bytes plus all releases. The arena comparison
+checks these totals against consecutive retained banks, including the
+addresses of equal-length nonempty spellings.
+
 ```sh
 (cd formal && lake --wfail build RevisionPressure)
 cargo test --locked --release --manifest-path proof/Cargo.toml --features bench --lib \
@@ -6134,6 +6145,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.TapeRevision.Index.read_build](RevisionIndex.lean), [Valid.overlay](RevisionWords.lean) and [warm](RevisionWarm.lean) | Distinct in-range edits on fewer than 65,535 wires give valid sparse addresses. Spelling-only edits preserve the limb reader. Successful warm publication preserves the prior slot order, even when replacements arrive in another order. | [Revision arena](../proof/src/tape/revisions.rs) |
 | [No.TapeRevision.prefix_reads, recheck_iff, body_iff and commit_eq](RevisionExact.lean) | Later compact definitions leave earlier gate reads unchanged. For complete bounded words and an accepted prior, reuse gives the fresh acceptance decision. The byte stream includes unused wires. Rejection preserves the prior assignment. | [Mixed edit histories](../proof/tests/revisions.rs) |
 | [No.TapeRevision.borrowed](RevisionTape.lean) | The borrowed declaration reader and the packed tape inputs agree on all retained addresses. They give identical forward columns, physical reverse results and weight-length failures in both layouts. | [Successive assignments](../PROOFS.md#proving-successive-assignments) |
+| [No.TapeRevision.Pressure.changes_payload and stream_balance](RevisionPressure.lean) | Spelling bytes acquired, released and reused at publication account for the change in owned text over an entire revision stream. | [Mixed edit histories](RevisionArenaCases.lean) |
 | [No.TapeRevision.Prepared.atomic and bridge](RevisionArena.lean) | Original reads agree with both sweeps and declaration bytes. Warm slots survive publication, and rejection preserves slots, words and spellings. | [Mixed edit histories](RevisionArenaCases.lean) |
 | [No.independent](Replay.lean) | For one immutable assignment, checking two gate lists separately is equivalent to checking their concatenation. | [Parallel scheduler](../proof/src/record.rs) |
 | [No.glue](Replay.lean) | A cover by valid tiles yields a global assignment if all observations of each wire agree with its owner. | [Public boundaries](../proof/src/comparison/natural/tiles.rs) |

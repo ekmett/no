@@ -110,7 +110,9 @@ private def observe (w : Pressure.Widths) (p : Plan) (h : Snapshot) (m : Memory)
   let seen := (Pressure.samples fieldSlots rows stop).map (Pressure.live w m final)
   guard (seen.foldl max 0 == Pressure.live w m final (Pressure.peak fieldSlots rows stop))
   guard (Pressure.proposal w final ≤ Pressure.limit w p)
-  let payload := [Pressure.prior w m, Pressure.proposal w final] ++ seen ++ [Pressure.prior w post]
+  let cost := Pressure.publication p m result.output verify
+  let payload := [Pressure.prior w m, Pressure.proposal w final] ++ seen ++
+    [Pressure.prior w post, cost.acquired, cost.released, cost.reused]
   return (next,post,String.intercalate "|"
     [status,locations,declarations,String.intercalate " " slots,String.intercalate " " spelling,
       String.intercalate " " events,String.intercalate " " moved,

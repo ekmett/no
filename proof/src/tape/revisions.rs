@@ -32,6 +32,21 @@ impl<T> Words<T> {
     }
 }
 
+impl Words<Box<[u8]>> {
+    // Both changed values and spelling-only edits arrive here after
+    // proof success. Keep the exact spelling, including leading zeros
+    // or the empty marker for a generated value.
+    fn spell(&mut self, slot: usize, text: &str) {
+        let owned = &mut self.tokens[slot];
+        let bytes = text.as_bytes();
+        if owned.len() == bytes.len() {
+            owned.copy_from_slice(bytes);
+        } else {
+            *owned = bytes.into();
+        }
+    }
+}
+
 impl<'a> Words<&'a str> {
     // Tape::compile bounds the number of wires below NONE. A complete
     // input supplies each wire once. Compact definitions write only
@@ -56,11 +71,15 @@ impl<'a> Words<&'a str> {
         index
     }
 
-    fn publish(self, prior: &mut Words<Box<str>>, width: usize, observe: &mut impl FnMut(Event)) {
+    fn publish(self, prior: &mut Words<Box<[u8]>>, width: usize, observe: &mut impl FnMut(Event)) {
         if prior.slots.is_empty() {
             prior.slots = self.slots;
             prior.digits = self.digits;
-            prior.tokens = self.tokens.into_iter().map(Box::from).collect();
+            prior.tokens = self
+                .tokens
+                .into_iter()
+                .map(|s| s.as_bytes().into())
+                .collect();
             observe(Event::Adopt);
             return;
         }
@@ -68,7 +87,7 @@ impl<'a> Words<&'a str> {
             if slot != NONE {
                 let old = prior.slot(id).expect("published private wire");
                 let new = usize::from(slot);
-                prior.tokens[old] = self.tokens[new].into();
+                prior.spell(old, self.tokens[new]);
                 let src = new * width..(new + 1) * width;
                 let dst = old * width..(old + 1) * width;
                 prior.digits[dst.clone()].copy_from_slice(&self.digits[src.clone()]);
@@ -96,7 +115,7 @@ impl Checked<'_> {
 /// assignment with a successful proof can become the next reference.
 pub struct RevisionProver<'a> {
     tape: Tape<'a>,
-    previous: Words<Box<str>>,
+    previous: Words<Box<[u8]>>,
     reused: usize,
     parsed: usize,
 }
@@ -167,7 +186,7 @@ impl RevisionProver<'_> {
         size_of::<Self>()
             + self.tape.bytes()
             + self.previous.slots.capacity() * size_of::<u16>()
-            + self.previous.tokens.capacity() * size_of::<Box<str>>()
+            + self.previous.tokens.capacity() * size_of::<Box<[u8]>>()
             + self.previous.digits.capacity() * size_of::<u64>()
             + self.previous.tokens.iter().map(|w| w.len()).sum::<usize>()
     }
@@ -230,7 +249,9 @@ impl RevisionProver<'_> {
                 return Ok(());
             }
             let old = self.previous.slot(id);
-            if old.is_some_and(|i| !token.is_empty() && token == self.previous.tokens[i].as_ref()) {
+            if old.is_some_and(|i| {
+                !token.is_empty() && token.as_bytes() == self.previous.tokens[i].as_ref()
+            }) {
                 return Ok(());
             }
             let word = &mut digits[..limbs];
@@ -326,7 +347,7 @@ impl RevisionProver<'_> {
         )?;
         edits.publish(&mut self.previous, limbs, &mut observe);
         for (i, token) in spellings {
-            self.previous.tokens[i] = token.into();
+            self.previous.spell(i, token);
             observe(Event::Spelling(i));
         }
         self.reused = reused;

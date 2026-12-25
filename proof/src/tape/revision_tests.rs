@@ -167,6 +167,7 @@ fn attempt(
         )
     };
     let before = snapshot(session);
+    let owners: Vec<_> = session.previous.tokens.iter().map(|s| s.as_ptr()).collect();
     let mut trace = None;
     let mut decoded = Vec::new();
     let mut visits = Vec::new();
@@ -286,6 +287,27 @@ fn attempt(
             }
         }
     };
+    // Count payload changes from the two retained banks, independently
+    // of the update events. Unchanged spellings keep their owner too.
+    let (mut acquired, mut released, mut reused) = (0, 0, 0);
+    for (i, current) in session.previous.tokens.iter().enumerate() {
+        let Some(old) = before.2.get(i) else {
+            acquired += current.len();
+            continue;
+        };
+        if old.len() == current.len() {
+            if !current.is_empty() {
+                assert_eq!(current.as_ptr(), owners[i], "retained spelling {i}");
+            }
+            if old != current {
+                reused += current.len();
+            }
+        } else {
+            acquired += current.len();
+            released += old.len();
+        }
+    }
+    payload.extend([acquired, released, reused]);
     assert_eq!(trace.is_none(), outcome == Reject);
     if outcome == Reject {
         assert!(
@@ -316,7 +338,7 @@ fn attempt(
     for id in 0..plan.wires.len() {
         if let Some(s) = session.previous.slot(id) {
             slots.push(s.to_string());
-            let token = session.previous.tokens[s].as_ref();
+            let token = std::str::from_utf8(&session.previous.tokens[s]).unwrap();
             tokens.push(if token.is_empty() { "-" } else { token });
             values.push(decimal(session.previous.word(id, plan.bits / 16).unwrap()));
         } else {
@@ -521,7 +543,7 @@ fn compare_arenas() -> Result<(), String> {
     writeln!(
         stdin,
         "{} {} {} {}",
-        size_of::<Box<str>>(),
+        size_of::<Box<[u8]>>(),
         size_of::<&str>(),
         size_of::<(usize, &str)>(),
         size_of::<Element>()

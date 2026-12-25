@@ -133,8 +133,10 @@ structure Widths where
 def arrays (token : Nat) (m : Memory) :=
   2 * m.1.size + token * m.2.tokens.size + 8 * m.2.limbs.size
 
+def spellings (s : Storage) := (s.tokens.toList.map String.utf8ByteSize).sum
+
 def prior (w : Widths) (m : Memory) :=
-  arrays w.owned m + (m.2.tokens.toList.map String.utf8ByteSize).sum
+  arrays w.owned m + spellings m.2
 
 def proposal (w : Widths) (s : Overlay) :=
   arrays w.borrowed (image s.index) + w.delayed * s.deferred.length
@@ -218,6 +220,129 @@ theorem maximum (saved : Retained p h m) (plan : TextRecord.decodePlan source = 
   · have safe : BoundedPrefix p m last := (saved.chronology plan text).1
     exact Nat.add_le_add_left (Nat.add_le_add_right (bounded safe w) _) _
 
+-- Publication only. Count spelling payload bytes, independently of
+-- the host's slice representation and the allocator's overhead.
+structure Ownership where
+  acquired : Nat := 0
+  released : Nat := 0
+  reused : Nat := 0
+
+def Ownership.add (left right : Ownership) : Ownership :=
+  ⟨left.acquired + right.acquired, left.released + right.released, left.reused + right.reused⟩
+
+-- An equal byte length allows a whole-slice overwrite, including
+-- the empty marker on an omitted destination.
+def overwrite (old new : String) : Ownership :=
+  if old.utf8ByteSize = new.utf8ByteSize then { reused := new.utf8ByteSize }
+  else { acquired := new.utf8ByteSize, released := old.utf8ByteSize }
+
+private def edit (s : Storage) (e : Update) : Ownership :=
+  match s.tokens[e.slot]? with
+  | some old => overwrite old e.token
+  | none => {}
+
+private theorem edit_balance (s : Storage) (e : Update) (n : Nat) :
+    spellings s + (edit s e).acquired =
+      spellings (install n s e) + (edit s e).released := by
+  simp only [spellings,install,edit,Array.toList_setIfInBounds,← Array.getElem?_toList]
+  generalize s.tokens.toList = tokens
+  generalize e.slot = i
+  induction tokens generalizing i with
+  | nil => simp
+  | cons t ts ih =>
+    cases i with
+    | zero =>
+      simp only [List.getElem?_cons_zero,List.set_cons_zero,List.map_cons,List.sum_cons]
+      unfold overwrite
+      split <;> dsimp only <;> omega
+    | succ i =>
+      simp only [List.getElem?_cons_succ,List.set_cons_succ,List.map_cons,List.sum_cons]
+      have := ih i
+      omega
+
+-- Numeric replacements and deferred spellings visit the same slots
+-- in the same order as scatter. Neither takes ownership before success.
+def changesCost (n : Nat) : Storage → List Update → Ownership
+  | _,[] => {}
+  | s,e::es => (edit s e).add (changesCost n (install n s e) es)
+
+theorem changes_balance (n : Nat) (s : Storage) (es : List Update) :
+    spellings s + (changesCost n s es).acquired =
+      spellings (scatter n s es) + (changesCost n s es).released := by
+  induction es generalizing s with
+  | nil => rfl
+  | cons e es ih =>
+    have := ih (install n s e)
+    have := edit_balance s e n
+    rw [changesCost]
+    change _ = spellings (scatter n (install n s e) es) + _
+    simp only [Ownership.add]
+    omega
+
+-- Against always replacing the spelling at each valid update, the
+-- exact reduction in new payload is the volume overwritten in place.
+theorem changes_payload (n : Nat) (s : Storage) (es : List Update)
+    (valid : ∀ e ∈ es, e.slot < s.tokens.size) :
+    (changesCost n s es).acquired + (changesCost n s es).reused =
+      (es.map fun e => e.token.utf8ByteSize).sum := by
+  induction es generalizing s with
+  | nil => rfl
+  | cons e es ih =>
+    obtain ⟨here,tail⟩ := List.forall_mem_cons.mp valid
+    have rest := ih (install n s e) (by simpa [install] using tail)
+    simp only [changesCost,Ownership.add,edit,Array.getElem?_eq_getElem here,
+      List.map_cons,List.sum_cons]
+    unfold overwrite
+    split <;> dsimp only <;> omega
+
+def publication (p : Plan) (m : Memory) (output : Option Overlay) (verify : Verify) : Ownership :=
+  match output with
+  | none => {}
+  | some s =>
+    let n := p.width/16
+    let data := m.staged (image s.index) n
+    if verify (body p n data) (view p n data) then
+      if m.1.isEmpty then
+        { acquired := spellings (image s.index).2, released := spellings m.2 }
+      else changesCost n m.2 (updates p n m s)
+    else {}
+
+theorem publication_balance (p : Plan) (m : Memory) (output : Option Overlay) (verify : Verify) :
+    let cost := publication p m output verify
+    spellings m.2 + cost.acquired = spellings (finishStorage p m output verify).2 + cost.released := by
+  cases output with
+  | none => rfl
+  | some s =>
+    simp only [publication,finishStorage,installOverlay]
+    split
+    · split
+      · exact Nat.add_comm ..
+      · exact changes_balance ..
+    · rfl
+
+def streamCost (p : Plan) : Memory → List (String × Verify) → Ownership
+  | _,[] => {}
+  | m,(text,v)::ts =>
+    let output := (m.attempt p text).output
+    (publication p m output v).add (streamCost p (finishStorage p m output v) ts)
+
+theorem stream_balance (p : Plan) (m : Memory) (ts : List (String × Verify)) :
+    spellings m.2 + (streamCost p m ts).acquired =
+      spellings (revisions p m ts).2 + (streamCost p m ts).released := by
+  induction ts generalizing m with
+  | nil => rfl
+  | cons t ts ih =>
+    obtain ⟨text,v⟩ := t
+    have := ih (finishStorage p m (m.attempt p text).output v)
+    have := publication_balance p m (m.attempt p text).output v
+    rw [streamCost]
+    change _ = spellings (revisions p (finishStorage p m (m.attempt p text).output v) ts).2 + _
+    dsimp only [Ownership.add] at *
+    omega
+
+#print axioms changes_payload
+#print axioms publication_balance
+#print axioms stream_balance
 #print axioms sweeps
 #print axioms temporary
 #print axioms maximum
