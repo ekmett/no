@@ -647,8 +647,10 @@ pub(crate) fn census_plan(
             reconstruct: true,
             ..State::default()
         };
-        if matches!(root.call(query.root, program, p, false, None), Step::Done)
-            && root.calls.as_slice() == [(c.line, query.root)]
+        if matches!(
+            root.call(Goal::Run(query.root), program, p, false, None),
+            Step::Done
+        ) && root.calls.as_slice() == [(c.line, query.root)]
             && matches!(root.proofs.as_slice(),[x] if x.goal==query.root && Some(&x.name)==c.constructor.as_ref())
         {
             s = root;

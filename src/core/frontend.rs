@@ -343,6 +343,7 @@ pub struct Program {
     predicates: HashMap<String, views::Predicate>,
     blocked: HashSet<String>,
     decisions: HashMap<String, views::decision::Decision>,
+    positive: HashSet<(usize, Id)>,
 }
 
 // The common arithmetic fragment of family bodies and constructor
@@ -842,10 +843,16 @@ impl Program {
                     _ => (),
                 }
             } else if typed && Arithmetic::decision(k, dom) {
+                // Only a direct positive comparison can select a named
+                // proof. Its slot survives ANF until the scope is closed.
+                let start = body.len();
                 if f.decision(k, dom, &mut body).is_none() {
                     body.push(f.put(Term::Pending));
                 }
-                spine.push(Argument::Decide);
+                spine.push(match (&body[start..], k.node(dom)) {
+                    ([slot], Node::App(..)) => Argument::Premise(*slot),
+                    _ => Argument::Decide,
+                });
                 f.binders.push(None);
             } else {
                 let mark = f.nodes.len();

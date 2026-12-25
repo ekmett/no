@@ -233,6 +233,38 @@ with tempfile.TemporaryDirectory() as tmp:
     assert sorted(run(no, source).splitlines()) == sorted(expected)
     assert sorted(run(no, "--draw-answers", source).splitlines()) == sorted(set(expected))
 
+    # Raw comparisons have one decide arm and one arm for each active
+    # constructor. A later import can supply an earlier premise.
+    (root / "Facts.no").write_text("bad : lt 2 1.")
+    (root / "Calls.no").write_text("%import Facts. p : nat -> type. extra : lt 2 1 -> p 9.")
+    header = "%import Calls. %import Facts. %open Calls. "
+    source.write_text(header + "%query p _.")
+    assert run(no, source).strip() == "no_answer"
+    source.write_text(header + "%open Facts. %query p _.")
+    claim = "%check (Calls::extra Facts::bad) : (Calls::p 9)."
+    graph = compile_proof(source, claim)
+    for flags in ((), ("--no-jit",), ("--bits", "1")):
+        assert run(no, *flags, "--proof", source).strip() == claim
+        assert run(no, *flags, "--proof-graph", source) == graph
+    verify(source, claim.replace("Facts::bad", "decide"), reject=True)
+    # A partial callback is resolved only after entering the outer rule.
+    callback = ("p : pi (0 f : pi (0 x : nat). type). type. "
+                "t : pi (0 f : pi (0 x : nat). type). f 1 -> p f. ")
+    source.write_text(callback + "bad : lt 2 1. %query p (lt 2).")
+    verify(source, run(no, "--bits", "1", "--proof-graph", source))
+    # An unrelated extension leaves a callback's arithmetic bound live.
+    source.write_text(callback + "bad : ne 1 1. %query all p (lt _).")
+    assert run(no, source).splitlines() == ["p (lt 0)"]
+    # The standard predicate's comparison premise is open to extensions.
+    source.write_text("%use constraints. dup : ne 1 1. %query permutation 2 [1,1].")
+    verify(source, run(no, "--proof-graph", source))
+    assert run(no, source) == run(no, "--no-jit", source)
+    # Arithmetic exports cannot include extra proof arms.
+    source.write_text("bad : lt 2 1. %query lt _ 1.")
+    run(no, "--air", "16", source, reject=True)
+    source.write_text("bad : lt 2 1. low : nat -> type = x => lt x 1. %query low _.")
+    run(no, "--air", "16", source, reject=True)
+
     # Imported facts enter the shared decision only when opened. The
     # caller stays visible in both certificates, even for a paid branch.
     (root / "Limits.no").write_text("low : nat -> type = x => lt x 2. high : low 5.")

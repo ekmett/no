@@ -1,7 +1,7 @@
 //! A direct call keeps its own arithmetic decision. A named proof
 //! matches by conversion of its conclusion, not by predicate spelling.
 use super::{arithmetic, visible, HashMap, Id, Kernel, Node, Program, Term, INT, NAT};
-use crate::frontend::Clause;
+use crate::frontend::{Argument, Clause, Query};
 use crate::lf::TYPE;
 use crate::number::Word;
 use std::sync::Arc;
@@ -71,6 +71,7 @@ fn owner(c: &Clause) -> &str {
 
 pub struct Decision {
     group: Id,
+    primitive: bool,
     decide: Option<usize>,
     named: Arc<[usize]>,
     template: arithmetic::Template,
@@ -131,6 +132,7 @@ impl Decision {
             key,
             Self {
                 group: head,
+                primitive: k.comparison_head(head),
                 decide: None,
                 named: Arc::default(),
                 template,
@@ -208,7 +210,13 @@ impl Program {
             .len()
             .saturating_mul(1 + d.fields.len())
             .saturating_add(arity);
-        let i = d.named.partition_point(|&r| r < decide);
+        // A primitive exists before any user declarations. Its synthetic
+        // frame is appended so the original clause indices stay stable.
+        let i = if d.primitive {
+            0
+        } else {
+            d.named.partition_point(|&r| r < decide)
+        };
         let (before, after) = d.named.split_at(i);
         Some((
             cost,
@@ -224,7 +232,51 @@ impl Program {
         self.decisions.get(name).is_some_and(|d| d.decide.is_some())
     }
 
+    pub fn primitive_proofs(&self, q: &Query) -> Option<&[usize]> {
+        let Term::Call(name, _) = &q.nodes[q.root] else {
+            return None;
+        };
+        let plan = self.decisions.get(name)?;
+        (q.checked_head && plan.primitive).then_some(&plan.named)
+    }
+
+    pub fn positive_premise(&self, rule: usize, slot: Id) -> bool {
+        self.positive.contains(&(rule, slot))
+    }
+
     pub fn resolve_decisions(&mut self, k: &mut Kernel) -> Result<(), String> {
+        self.share_decisions(k)?;
+        let active = self.decisions.values().any(|d| d.primitive);
+        // Use the proof spine, never a scan for comparison spellings.
+        // Generated arithmetic has no such slot. Untyped rules have no
+        // checked constructor, even if the rule uses the same spelling.
+        for (rule, c) in self.clauses.iter_mut().enumerate() {
+            if c.constructor.is_none() {
+                continue;
+            }
+            for a in &mut c.spine {
+                let Argument::Premise(slot) = *a else {
+                    continue;
+                };
+                match &c.nodes[slot] {
+                    Term::Call(name, _) if k.lookup(name).is_ok_and(|id| k.comparison_head(id)) => {
+                        if self.decisions.contains_key(name) {
+                            self.positive.insert((rule, slot));
+                        } else {
+                            *a = Argument::Decide;
+                        }
+                    }
+                    Term::Apply(..) if active => {
+                        self.positive.insert((rule, slot));
+                    }
+                    _ => (),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn share_decisions(&mut self, k: &mut Kernel) -> Result<(), String> {
         // No constructor can be gained if all calls are decision-only.
         let eligible = |k: &Kernel, c: &Clause| {
             let id = k.lookup(owner(c)).ok()?;
@@ -233,11 +285,7 @@ impl Program {
         if !self
             .clauses
             .iter()
-            .any(|c| c.constructor.as_deref() == Some("decide"))
-            || !self
-                .clauses
-                .iter()
-                .any(|c| named(c) && eligible(k, c).is_some())
+            .any(|c| named(c) && eligible(k, c).is_some())
         {
             return Ok(());
         }
@@ -289,6 +337,37 @@ impl Program {
                 .entry(plan.group)
                 .or_default()
                 .observe(plan.fields.iter().map(|&i| plan.literal(i, |j| fixed.0[j])));
+        }
+        // A named proof can project to the primitive even when every
+        // declaration used a transparent alias. Supply one decide arm
+        // per checked primitive, with a guard that cannot recurse.
+        let mut primitives = Vec::new();
+        for (shape, group) in groups {
+            if let [Part::Compare(op)] = shape.as_slice() {
+                if named_rules.contains_key(&group) {
+                    primitives.push((*op, group));
+                }
+            }
+        }
+        primitives.sort_unstable();
+        for (op, group) in primitives {
+            let name = k.spelling(op).ok_or("missing primitive")?.to_string();
+            let (_, mut plan) =
+                Decision::project(k, op, 2, false)?.ok_or("invalid primitive telescope")?;
+            plan.group = group;
+            plan.decide = Some(self.clauses.len());
+            self.decisions.insert(name.clone(), plan);
+            self.clauses.push(Clause {
+                label: name.clone(),
+                name: name.clone(),
+                line: 0,
+                constructor: Some("decide".into()),
+                head: vec![0, 1],
+                nodes: vec![Term::Free, Term::Free, Term::Call(name, vec![0, 1])],
+                indices: Vec::new(),
+                body: vec![2],
+                spine: Vec::new(),
+            });
         }
         let lists: HashMap<_, Arc<[usize]>> = named_rules
             .into_iter()

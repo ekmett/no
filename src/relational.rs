@@ -57,6 +57,7 @@ impl Telescope {
 enum Role {
     Direct,
     Higher,
+    Reduced,
     Unknown,
 }
 fn role(k: &mut Kernel, object: Id, family: Id) -> Result<Role, String> {
@@ -72,7 +73,8 @@ fn role(k: &mut Kernel, object: Id, family: Id) -> Result<Role, String> {
         }
     }
     Ok(match k.rigid_head(ty.ty) {
-        Some(key) if (found || ty.reduced) && key == family => Role::Higher,
+        Some(key) if found && key == family => Role::Higher,
+        Some(key) if ty.reduced && key == family => Role::Reduced,
         None if !k.fixed_under(ty.ty, 0) => Role::Unknown,
         _ => Role::Direct,
     })
@@ -516,7 +518,7 @@ pub fn closed(k: &mut Kernel, objects: &[Id], goal: Id) -> Result<Option<Suggest
         return Ok(None);
     };
     for &id in objects {
-        if matches!(role(k, id, family)?, Role::Higher) {
+        if matches!(role(k, id, family)?, Role::Higher | Role::Reduced) {
             return matching(k, |m| {
                 solve_family(m, objects, goal, &mut false, |_, _, proof| Ok(Some(proof)))
             });
@@ -669,11 +671,26 @@ fn route(
             .iter()
             .filter(|c| program.admits(name, args.len(), c))
             .peekable();
+        // Reducing a conclusion alias can also expose a first-order
+        // primitive. The checked operand plan already owns these rules.
+        let mut projected = HashSet::new();
+        if let Some(proofs) = program.primitive_proofs(q) {
+            for &rule in proofs {
+                k.tick()?;
+                let c = &program.clauses[rule];
+                if program.operands(name, args.len(), c).is_some() {
+                    projected.insert(c.label.as_str());
+                }
+            }
+        }
         let mut pending = None;
         'families: for key in [Some(family), None] {
             for &id in program.resolution.get(&key).into_iter().flatten() {
                 match role(k, id, family)? {
-                    Role::Higher => route.active = true,
+                    Role::Reduced if k.spelling(id).is_some_and(|s| projected.contains(s)) => {
+                        continue
+                    }
+                    Role::Higher | Role::Reduced => route.active = true,
                     Role::Direct => continue,
                     Role::Unknown => {
                         route.partial = true;

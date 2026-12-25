@@ -669,7 +669,6 @@ The answers are `b 1`, `b 0`, `b 1` and `b 5` in declaration order.
 The first and last use the named proofs. The two middle answers use
 the single decision of `b`, whose weight label remains `b`. This also
 applies when both definitions directly spell the same decision.
-Compound guards and primitive comparisons still check arithmetic.
 
 Search indexes named proofs by the comparison operators and the
 ordered structure of their conjunctions and negations. It compares
@@ -685,9 +684,16 @@ second : b 3.
 
 The last two answers are both `a 5`. They use `first` and `second`
 respectively. Both conclusions reduce to `lt 5 3`, even though
-`decide` cannot prove that comparison. The explicit assumptions apply
-to positive calls of the named family. An arithmetic guard still checks
-the comparison itself.
+`decide` cannot prove that comparison. A direct query for `lt 5 3`
+can use the same two proofs. So can a premise such as `lt 5 3 -> p 9`.
+The primitive's decision comes first with weight label `lt`, followed
+by the matching named constructors in source order. This applies to
+`ne`, `int_lt` and `int_ne` as well.
+
+Comparisons within a conjunction or negation, generated bounds and
+untyped rule guards still check arithmetic. For example, the assumption
+`first` cannot discharge `lt 5 3 & ne 5 3`. A bounded arithmetic export
+declines a predicate when extra proof choices can change its answers.
 
 The original argument slots stay available to all other constraints.
 A bound can enumerate inputs erased by multiplication by zero.

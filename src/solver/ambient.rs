@@ -346,7 +346,7 @@ impl<'a> Plan<'a> {
         let Term::Call(name, args) = &heap[query.root] else {
             return Err("expected predicate".into());
         };
-        if !query.typed(k) || !setup.is_empty() {
+        if !query.typed(k) || !setup.is_empty() || program.shared_decision(name) {
             return Err("expected direct scalar query".into());
         }
         // Across multiple clauses, preserve the original query slots
@@ -366,12 +366,8 @@ impl<'a> Plan<'a> {
             .filter(|c| c.name == *name && c.head.len() == args.len())
         {
             found = true;
-            let scalar_premises = c.spine.iter().all(|a| match a {
-                Argument::Premise(i) => matches!(&c.nodes[*i], Term::Call(f, _)
-                    if matches!(f.as_str(), "lt" | "ne" | "int_lt" | "int_ne")),
-                _ => true,
-            });
-            if c.constructor.is_none() || !scalar_premises {
+            if c.constructor.is_none() || c.spine.iter().any(|a| matches!(a, Argument::Premise(_)))
+            {
                 return Err("unsupported clause".into());
             }
             let mut s = State {
@@ -515,7 +511,7 @@ impl<'a> Plan<'a> {
             let Goal::Run(id) = g else {
                 return Err("unexpected residual equation".into());
             };
-            match s.call(id, self.program, p, false, None) {
+            match s.call(Goal::Run(id), self.program, p, false, None) {
                 Step::Done => (),
                 Step::Fail => return Ok(None),
                 _ => return Err("incomplete ground membership".into()),

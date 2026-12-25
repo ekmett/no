@@ -170,14 +170,13 @@ impl Graph<'_, '_> {
         if depth > 128 {
             return None;
         }
-        if let Term::Call(name, args) = &self.state.heap[id] {
-            if self.prog.fused(name, args.len())
-                || matches!(name.as_str(), "lt" | "ne" | "int_lt" | "int_ne")
-            {
-                return self.parts.push(Part::Decide);
-            }
-        }
-        let instance = self.index.get(id)?;
+        let Some(instance) = self.index.get(id) else {
+            return if self.state.implicit_decision(id, self.prog) {
+                self.parts.push(Part::Decide)
+            } else {
+                None
+            };
+        };
         let mut f = self.constant(&instance.name)?;
         for (i, &arg) in instance.args.iter().enumerate() {
             let x = match arg {

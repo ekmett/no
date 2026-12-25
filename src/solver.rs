@@ -75,6 +75,7 @@ enum Goal {
     CompareConclusion([Id; 3]),
     Number(Id, Id),
     Run(Id),
+    Prove(Id),
     Equal(Id, Id),
     Field(FieldConstraint),
 }
@@ -1023,12 +1024,15 @@ impl State {
     }
     fn call(
         &mut self,
-        id: Id,
+        goal: Goal,
         program: &Program,
         p: &mut Pool,
         decoded: bool,
         mut payment: Option<(&mut usize, bool)>,
     ) -> Step {
+        let (Goal::Run(id) | Goal::Prove(id)) = goal else {
+            unreachable!()
+        };
         let conversion = payment
             .as_mut()
             .filter(|(_, convert)| *convert)
@@ -1132,8 +1136,10 @@ impl State {
                 return step;
             }
         }
-        if let Some(out) = self.primitive(id, &name, &args, p, conversion) {
-            return out;
+        if !matches!(goal, Goal::Prove(_)) || !program.shared_decision(&name) {
+            if let Some(out) = self.primitive(id, &name, &args, p, conversion) {
+                return out;
+            }
         }
         if args.len() == 2 {
             if let Some(index) = self.index(args[0], p) {
@@ -1384,7 +1390,12 @@ impl State {
         self.indices
             .extend(c.indices.iter().map(|&(i, n)| (off + i, n)));
         for &g in c.body.iter().rev() {
-            self.goals.push(Goal::Run(g + off));
+            self.goals
+                .push(if rule.is_some_and(|(p, r)| p.positive_premise(r, g)) {
+                    Goal::Prove(g + off)
+                } else {
+                    Goal::Run(g + off)
+                });
         }
         if let Some((prog, rule)) = rule {
             if let Term::Call(name, actual) = &self.heap[self.get(id)] {
@@ -1580,6 +1591,13 @@ impl State {
         ProofIndex::Many(index)
     }
 
+    // Fused predicates and primitive comparisons with no named
+    // alternatives can succeed without entering a proof frame.
+    fn implicit_decision(&self, id: Id, prog: &Program) -> bool {
+        matches!(&self.heap[id], Term::Call(name,args) if prog.fused(name,args.len())
+            || matches!(name.as_str(),"lt"|"ne"|"int_lt"|"int_ne"))
+    }
+
     fn evidence(
         &self,
         index: &ProofIndex<'_>,
@@ -1591,16 +1609,14 @@ impl State {
         if depth > 128 {
             return Err(ReadbackError::TooDeep("derivation too deep"));
         }
-        if let Term::Call(name, args) = &self.heap[id] {
-            if prog.fused(name, args.len())
-                || matches!(name.as_str(), "lt" | "ne" | "int_lt" | "int_ne")
-            {
-                return Ok("decide".to_string());
-            }
-        }
-        let instance = index.get(id).ok_or(ReadbackError::Invalid(
-            "proof requires a typed LF constructor for every premise",
-        ))?;
+        let Some(instance) = index.get(id) else {
+            return self
+                .implicit_decision(id, prog)
+                .then(|| "decide".to_owned())
+                .ok_or(ReadbackError::Invalid(
+                    "proof requires a typed LF constructor for every premise",
+                ));
+        };
         if instance.args.is_empty() {
             return Ok(instance.name.clone());
         }
@@ -2797,12 +2813,17 @@ fn drive(
         None
     };
     let mut initial = resume.unwrap_or_else(|| {
+        let root = if prog.primitive_proofs(query).is_some() {
+            Goal::Prove(query.root)
+        } else {
+            Goal::Run(query.root)
+        };
         if let Some(plans) = query.plans() {
             return State {
                 plans: Some(plans),
                 heap: query.instantiate().0,
                 indices: query.application_indices().to_vec(),
-                goals: vec![Goal::Run(query.root)],
+                goals: vec![root],
                 reconstruct,
                 ..State::default()
             };
@@ -2817,7 +2838,7 @@ fn drive(
             .copied()
             .map(Goal::Field)
             .collect();
-        goals.push(Goal::Run(query.root));
+        goals.push(root);
         goals.extend(setup.into_iter().rev().map(Goal::Run));
         State {
             heap,
@@ -2930,11 +2951,11 @@ fn drive(
                         }
                     }
                 }
-                Some(Goal::Run(id)) => {
+                Some(call @ (Goal::Run(id) | Goal::Prove(id))) => {
                     // A callback only acquires its family when call resolves
                     // the prefix. The static premise graph cannot see it.
                     let step = s.call(
-                        id,
+                        call,
                         prog,
                         p,
                         decoder.is_some(),
@@ -3124,7 +3145,16 @@ fn drive(
                 Step::Error(msg) => return Err(msg),
                 Step::Wait => {
                     if let Some(g) = job {
-                        s.delayed.push(g);
+                        // Once a callback selects a family without extra
+                        // proofs it suspends as an ordinary guard. Bounds
+                        // and global propagation inspect those jobs.
+                        s.delayed.push(match g {
+                            Goal::Prove(i) => match &s.heap[i] {
+                                Term::Call(f, _) if !prog.shared_decision(f) => Goal::Run(i),
+                                _ => g,
+                            },
+                            _ => g,
+                        });
                     } else {
                         unresolved = true;
                         break None;
@@ -3392,7 +3422,13 @@ fn predicate_forwarding_charges_fields_before_allocation() -> Result<(), String>
         let mut left = 3; // Two wires, one fixed field and its new slot need four.
         let mark = s.heap.len();
         for _ in 0..2 {
-            let step = s.call(q.root, program, &mut pool, false, Some((&mut left, true)));
+            let step = s.call(
+                Goal::Run(q.root),
+                program,
+                &mut pool,
+                false,
+                Some((&mut left, true)),
+            );
             assert!(matches!(
                 (index, step),
                 (0, Step::Wait) | (1, Step::Exhausted)
@@ -3454,7 +3490,13 @@ fn source_typing_selects_conversion_even_without_reconstruction() -> Result<(), 
     ] {
         let id = s.push(node);
         assert!(matches!(
-            s.call(id, prog, &mut pool, false, Some((&mut fuel, true))),
+            s.call(
+                Goal::Run(id),
+                prog,
+                &mut pool,
+                false,
+                Some((&mut fuel, true))
+            ),
             Step::Done
         ));
         while let Some(Goal::Equal(x, y)) = s.goals.pop() {

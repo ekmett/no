@@ -146,7 +146,7 @@ impl Snapshot {
 
 #[test]
 fn shifted_templates_and_rewritten_slots_round_trip() {
-    use super::super::{zero, Clause, HeadIndex, Pool, Step};
+    use super::super::{zero, Clause, Goal, HeadIndex, Pool, Step};
     let mut prog = Program::default();
     prog.clauses.push(Clause {
         label: "r".into(),
@@ -181,7 +181,7 @@ fn shifted_templates_and_rewritten_slots_round_trip() {
         // Expand each through an indirect link, then at the original slot.
         for i in [6, 7, 4, 5] {
             assert!(matches!(
-                s.call(base + i, &prog, &mut p, true, None),
+                s.call(Goal::Run(base + i), &prog, &mut p, true, None),
                 Step::Done
             ));
         }

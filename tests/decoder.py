@@ -420,6 +420,21 @@ gate : color -> type.
         assert counts == {"b 0": (1, Fraction(1,4)), "b 1": (2, Fraction(1,2)),
                           "b 5": (1, Fraction(1,4))}
         assert rejected == (0, 0)
+    # A positive primitive premise keeps its proof argument. A later
+    # assumption can supply the field even if decide rejects that path.
+    trust = ("p : nat -> type. extra : lt 2 1 -> p 9. good : p 8. "
+             "bad : lt 2 1. %query all p _.")
+    assert run(trust) == ["p 9", "p 8"]
+    _, counts, rejected = classes(trust, "--weight", "bad=3")
+    assert counts == {"p 9": (1, Fraction(3,8)), "p 8": (1, Fraction(1,2))}
+    assert rejected == (1, Fraction(1,8))
+    # A query can also meet a constructor written through a transparent
+    # family, retaining its proof even when decide has the same result.
+    direct = "a : nat -> type = x => lt x 3. hit : a 1. %query all lt 1 3."
+    assert classes(direct)[1] == {"lt 1 3": (2, 1)}
+    for guard in ("(lt 2 1 & lt 1 2)", "not (not (lt 2 1))"):
+        assert run(trust.replace("lt 2 1 ->", guard + " ->")) == ["p 8"]
+    assert run("bad : lt 2 1. %rule t : lt 2 1 -> p 1. %query p 1.") == ["no_answer"]
     # A one-clause census would omit the only named answer.
     sig = "a : nat -> type = x => lt x 2. b : nat -> type = a. two : b 5. "
     assert sorted(run(sig + "%query all a _.", "--draw-answers")) == ["a 0","a 1","a 5"]
