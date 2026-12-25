@@ -647,16 +647,24 @@ for zero rows and an empty result for zero width.
 
 `No.VectorLaw.checked` requires an accepted LF event trace and a projection
 of the same graph. The projection identifies each operation by its complete
-indexed type at the vector family in the goal. Ambiguous roles fail. It
-erases type, motive and zero-grade arguments, then checks for the composition
-`fold x (replicate m nil) (zipWith cons)`. This sufficient condition leaves
-other well-typed implementations outside the proof, even one that first
-applies an identity fold. The operation laws are separate assumptions.
+indexed type at the vector family in the goal. Ambiguous roles fail. The
+list model forgets lengths but retains the nesting of vector types in
+each type argument and fold motive. For example, the step that builds a
+column prepends one cell. A step that copies a matrix prepends a whole row.
+The operation laws must hold at each of these types.
+
+In this model, `fold ys nil cons = ys` at every vector nesting depth.
+Lean proves by induction that removing these folds anywhere in the
+application tree preserves evaluation. It checks whether the simplified
+tree is `fold x (replicate m nil) (zipWith cons)`. The coordinate equation
+then holds for the **original** projected program. This is a sufficient
+test for transpose. Other ways to compute it can remain unrecognized.
 
 [The cross-check](tests/vector_law.py) generates the graph from synthesis
 and repeats the check after renaming and reordering declarations and with
-a linear width. [The surface test](tests/lf.py) separately interprets the
-printed suggestion on 64 shapes.
+a linear width. It also checks supplied programs that rebuild the input,
+the result or the empty columns. [The surface test](tests/lf.py) separately
+interprets the printed suggestion on 64 shapes.
 
 ### Shared unknowns in higher-order judgments
 

@@ -13,6 +13,6 @@ def main : List String → IO Unit
     else
       match VectorLaw.read dag source with
       | none => IO.println "outside"
-      | some e => IO.println (if e = VectorLaw.columns then "accept" else "other")
+      | some e => IO.println (if VectorLaw.normalize e = VectorLaw.columns then "accept" else "other")
     main rest
   | _ => throw (IO.userError "Expected triples of event, graph and source paths")

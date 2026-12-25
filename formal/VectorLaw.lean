@@ -32,28 +32,62 @@ private def classify (v : Nat) (t : Ty) : Option Role :=
       (.arr .one (P (.lit 0)) (.arr .many step (P n)))))) then some .fold
   else none
 
+-- Lengths disappear in the list model, but the element types of nil and
+-- cons differ between a fold over rows and a fold over individual cells.
+inductive Layer where
+  | cell
+  | vec (a : Layer)
+  deriving DecidableEq
+
+private def layer (v : Nat) : Ty → Option Layer
+  | .tvar 0 => some .cell
+  | .family w (.nat _ (.ty a .nil)) => do
+    guard (w = v)
+    return .vec (← layer v a)
+  | _ => none
+
+inductive Op where
+  | nil (a : Layer)
+  | cons (a : Layer)
+  | replicate (a : Layer)
+  | zipWith (a b c : Layer)
+  | fold (a acc : Layer)
+  deriving DecidableEq
+
+private def specialize : Role → List Layer → Option Op
+  | .nil,[a] => some (.nil a)
+  | .cons,[a] => some (.cons a)
+  | .replicate,[a] => some (.replicate a)
+  | .zipWith,[a,b,c] => some (.zipWith a b c)
+  | .fold,[a,b] => some (.fold a b)
+  | _,_ => none
+
 inductive Expr where
   | width
   | matrix
-  | prim (op : Role)
+  | prim (op : Op)
   | app (f x : Expr)
   deriving DecidableEq
 
--- The width is the only live natural. Under an erased natural lambda
--- its index increases. An object variable uses a separate stack.
-private def erase (objs : List (Option Expr)) (width : Nat) : Proof → Option Expr
-  | .localVar i => objs[i]?.join
-  | .natural (.var i) => if i = width then some .width else none
-  | .intro .zero b => erase objs (width+1) b
-  | .introTy b | .introMotive b | .atTy _ _ b | .atMotive _ _ b | .atNat .zero _ b _ =>
-    erase objs width b
-  | .atNat _ _ f (.var i) => do
+-- Each type argument specializes the head of its application spine.
+-- In particular the fold's motive follows the live argument. Collect its
+-- result layer along the function edge, never along the argument edge.
+private def erase (v : Nat) (roles : List (Option Role)) (width : Nat) :
+    Proof → List Layer → Option Expr
+  | .localVar 0,[] => some .matrix
+  | .localVar (i+1),args => do return .prim (← specialize (← roles[i]?.join) args)
+  | .natural (.var i),[] => if i = width then some .width else none
+  | .intro .zero b,args => erase v roles (width+1) b args
+  | .atTy _ a f,args | .atMotive _ a f,args => do
+    erase v roles width f ((← layer v a)::args)
+  | .atNat .zero _ f _,args => erase v roles width f args
+  | .atNat _ _ f (.var i),args => do
     guard (i = width)
-    return .app (← erase objs width f) .width
-  | .app q _ f x => do
+    return .app (← erase v roles width f args) .width
+  | .app q _ f x,args => do
     guard (q ≠ .zero)
-    return .app (← erase objs width f) (← erase objs width x)
-  | _ => none
+    return .app (← erase v roles width f args) (← erase v roles width x [])
+  | _,_ => none
 
 def project (s : Statement) (term : Proof) : Option Expr := do
   let .pi .zero (.pi q (.allTy (.arr .one (.family v _) _))) := s.goal | failure
@@ -63,93 +97,215 @@ def project (s : Statement) (term : Proof) : Option Expr := do
   guard (q = r)
   let roles := s.globals.map (classify v)
   guard (roles.filterMap id).Nodup
-  erase (some .matrix :: roles.map (Option.map Expr.prim)) 0 b
+  erase v roles 0 b []
 
 def read (dag source : String) : Option Expr := do
   let s ← statement (← EventText.header source) dag
   project s (← program s).term
 
--- The live expression of interest, independent of all names and numbering.
-def columns : Expr :=
-  .app (.app (.app (.prim .fold) .matrix) (.app (.app (.prim .replicate) .width) (.prim .nil)))
-    (.app (.prim .zipWith) (.prim .cons))
+abbrev row := Layer.vec .cell
 
--- Only the instances of the five operations used here need an interpretation.
--- Width and matrix are supplied separately even when no rows are present.
+def columnsOf (xs : Expr) : Expr :=
+  .app (.app (.app (.prim (.fold row (.vec row))) xs)
+    (.app (.app (.prim (.replicate row)) .width) (.prim (.nil .cell))))
+    (.app (.prim (.zipWith .cell row row)) (.prim (.cons .cell)))
+
+def columns := columnsOf .matrix
+
 universe u
 abbrev Matrix (α : Type u) := List (List α)
-abbrev Prepend (α : Type u) := α → List α → List α
-abbrev Step (α : Type u) := List α → Matrix α → Matrix α
+
+def Layer.denote (α : Type u) : Layer → Type u
+  | .cell => α
+  | .vec a => List (a.denote α)
 
 structure Library (α : Type u) where
-  nil : List α
-  cons : Prepend α
-  replicate : Nat → List α → Matrix α
-  zipWith : Prepend α → Step α
-  fold : Matrix α → Matrix α → Step α → Matrix α
+  nil : (a : Layer) → List (a.denote α)
+  cons : (a : Layer) → a.denote α → List (a.denote α) → List (a.denote α)
+  replicate : (a : Layer) → Nat → a.denote α → List (a.denote α)
+  zipWith : (a b c : Layer) → (a.denote α → b.denote α → c.denote α) →
+    List (a.denote α) → List (b.denote α) → List (c.denote α)
+  fold : (a b : Layer) → List (a.denote α) → b.denote α →
+    (a.denote α → b.denote α → b.denote α) → b.denote α
 
 structure Laws {α : Type u} (ops : Library α) : Prop where
-  nil : ops.nil = []
-  cons : ∀ a xs, ops.cons a xs = a :: xs
-  replicate : ∀ m x, ops.replicate m x = List.replicate m x
-  zipWith : ∀ f xs ys, xs.length = ys.length → ops.zipWith f xs ys = List.zipWith f xs ys
-  base : ∀ z step, ops.fold [] z step = z
-  step : ∀ x xs z f, ops.fold (x :: xs) z f = f x (ops.fold xs z f)
+  nil : ∀ a, ops.nil a = []
+  cons : ∀ a x xs, ops.cons a x xs = x :: xs
+  replicate : ∀ a m x, ops.replicate a m x = List.replicate m x
+  zipWith : ∀ a b c f xs ys, xs.length = ys.length →
+    ops.zipWith a b c f xs ys = List.zipWith f xs ys
+  base : ∀ a b z step, ops.fold a b [] z step = z
+  step : ∀ a b x xs z f, ops.fold a b (x :: xs) z f = f x (ops.fold a b xs z f)
 
 def lists (α : Type u) : Library α :=
-  ⟨[],List.cons,List.replicate,List.zipWith,fun xs z f => xs.foldr f z⟩
+  ⟨fun _ => [],fun _ => List.cons,fun _ => List.replicate,
+    fun _ _ _ => List.zipWith,fun _ _ xs z f => xs.foldr f z⟩
 
-theorem lists_lawful (α : Type u) : Laws (lists α) :=
-  ⟨rfl,fun _ _ => rfl,fun _ _ => rfl,fun _ _ _ _ => rfl,fun _ _ => rfl,fun _ _ _ _ => rfl⟩
+theorem lists_lawful (α : Type u) : Laws (lists α) := by
+  constructor <;> intros <;> rfl
 
--- Interpret applications compositionally. These runtime sorts are separate
--- from LF typing. They keep the domains of partial applications explicit.
-private inductive SortTag where
-  | width | cell | row | matrix
-  | fn (a b : SortTag)
+variable {α : Type u} {ops : Library α}
+
+theorem rebuild (law : Laws ops) (a : Layer) (xs : List (a.denote α)) :
+    ops.fold a (.vec a) xs (ops.nil a) (ops.cons a) = xs := by
+  induction xs with
+  | nil => rw [law.base,law.nil]
+  | cons x xs ih => rw [law.step,ih,law.cons]
+
+-- These sorts describe the list interpretation, including partial applications.
+-- LF typing and linear usage are checked separately on the original term.
+private inductive Tag where
+  | width
+  | data (a : Layer)
+  | fn (a b : Tag)
   deriving DecidableEq
 
-private def SortTag.denote (α : Type u) : SortTag → Type u
+private def Tag.denote (α : Type u) : Tag → Type u
   | .width => ULift Nat
-  | .cell => α
-  | .row => List α
-  | .matrix => Matrix α
+  | .data a => a.denote α
   | .fn a b => a.denote α → b.denote α
 
-private abbrev Value (α : Type u) := (k : SortTag) × k.denote α
-variable {α : Type u}
+private def Op.tag : Op → Tag
+  | .nil a => .data (.vec a)
+  | .cons a => .fn (.data a) (.fn (.data (.vec a)) (.data (.vec a)))
+  | .replicate a => .fn .width (.fn (.data a) (.data (.vec a)))
+  | .zipWith a b c =>
+    .fn (.fn (.data a) (.fn (.data b) (.data c)))
+      (.fn (.data (.vec a)) (.fn (.data (.vec b)) (.data (.vec c))))
+  | .fold a b =>
+    .fn (.data (.vec a)) (.fn (.data b) (.fn (.fn (.data a) (.fn (.data b) (.data b))) (.data b)))
+
+private def Op.value (ops : Library α) : (op : Op) → op.tag.denote α
+  | .nil a => ops.nil a
+  | .cons a => ops.cons a
+  | .replicate a => fun n => ops.replicate a n.down
+  | .zipWith a b c => ops.zipWith a b c
+  | .fold a b => ops.fold a b
+
+private abbrev Value (α : Type u) := (k : Tag) × k.denote α
+
+private def applyValue (f x : Option (Value α)) : Option (Value α) := do
+  let ⟨.fn a b,g⟩ ← f | failure
+  let ⟨c,y⟩ ← x
+  if h : c = a then return ⟨b,g (h ▸ y)⟩ else failure
 
 private def eval (ops : Library α) (m : Nat) (xs : Matrix α) : Expr → Option (Value α)
   | .width => some ⟨.width,⟨m⟩⟩
-  | .matrix => some ⟨.matrix,xs⟩
-  | .prim .nil => some ⟨.row,ops.nil⟩
-  | .prim .cons => some ⟨.fn .cell (.fn .row .row),ops.cons⟩
-  | .prim .replicate => some ⟨.fn .width (.fn .row .matrix),fun n => ops.replicate n.down⟩
-  | .prim .zipWith => some ⟨.fn (.fn .cell (.fn .row .row)) (.fn .row (.fn .matrix .matrix)),
-      ops.zipWith⟩
-  | .prim .fold => some ⟨.fn .matrix (.fn .matrix (.fn (.fn .row (.fn .matrix .matrix)) .matrix)),
-      ops.fold⟩
-  | .app f x => do
-    let ⟨.fn a b,g⟩ ← eval ops m xs f | failure
-    let ⟨c,y⟩ ← eval ops m xs x
-    if h : c = a then return ⟨b,g (h ▸ y)⟩ else failure
+  | .matrix => some ⟨.data (.vec row),xs⟩
+  | .prim op => some ⟨op.tag,op.value ops⟩
+  | .app f x => applyValue (eval ops m xs f) (eval ops m xs x)
 
 def run (ops : Library α) (m : Nat) (xs : Matrix α) (e : Expr) : Option (Matrix α) := do
-  let ⟨.matrix,ys⟩ ← eval ops m xs e | failure
+  let ⟨.data (.vec (.vec .cell)),ys⟩ ← eval ops m xs e | failure
   return ys
 
-theorem computation (ops : Library α) (m : Nat) (xs : Matrix α) :
-    run ops m xs columns =
-      some (ops.fold xs (ops.replicate m ops.nil) (ops.zipWith ops.cons)) := by rfl
+-- Only follow the function spine to learn the result sort of a successful evaluation.
+private def result : Expr → Option Tag
+  | .width => some .width
+  | .matrix => some (.data (.vec row))
+  | .prim op => some op.tag
+  | .app f _ => do
+    let .fn _ b ← result f | failure
+    return b
 
--- Replacing prepend by append respects the length and reverses this column.
-#guard run { lists Nat with cons := fun a xs => xs ++ [a] } 1 [[0],[1]] columns == some [[1,0]]
+private theorem result_of_eval {e m xs value} (ok : eval ops m xs e = some value) :
+    result e = some value.1 := by
+  induction e generalizing value with
+  | width | matrix | prim => simp only [eval] at ok; cases ok; rfl
+  | app f x ih _ =>
+    cases hf : eval ops m xs f with
+    | none => simp [eval,hf,applyValue] at ok
+    | some fn =>
+      obtain ⟨t,g⟩ := fn
+      simp only [result,ih hf]
+      cases hx : eval ops m xs x with
+      | none => cases t <;> simp [eval,hf,hx,applyValue] at ok
+      | some arg =>
+        obtain ⟨c,y⟩ := arg
+        cases t <;> simp [eval,hf,hx,applyValue] at ok
+        split at ok
+        · cases ok; rfl
+        · contradiction
+
+-- Rebuild only a vector of the declared layer. On an ill-sorted subject
+-- the application can fail, so dropping it unconditionally is unsound.
+private def contract (f x : Expr) : Expr :=
+  match f,x with
+  | .app (.app (.prim (.fold a b)) ys) (.prim (.nil c)), .prim (.cons d) =>
+    if b = .vec a ∧ c = a ∧ d = a ∧ result ys = some (.data (.vec a)) then ys else .app f x
+  | _,_ => .app f x
+
+def normalize : Expr → Expr
+  | .app f x => contract (normalize f) (normalize x)
+  | e => e
+
+-- The parser bounds the expanded input graph. A successful contraction
+-- simply returns a subexpression, without substituting or copying it.
+theorem normalize_size (e : Expr) : sizeOf (normalize e) ≤ sizeOf e := by
+  have bound (f x : Expr) : sizeOf (contract f x) ≤ sizeOf (Expr.app f x) := by
+    unfold contract
+    split
+    · split <;> simp <;> omega
+    · exact Nat.le_refl _
+  induction e with
+  | app f x ihf ihx =>
+    rw [normalize]
+    apply Nat.le_trans (bound _ _)
+    simp
+    omega
+  | _ => exact Nat.le_refl _
+
+private theorem contract_sound (law : Laws ops) (m : Nat) (xs : Matrix α) (f x : Expr) :
+    eval ops m xs (contract f x) = eval ops m xs (.app f x) := by
+  unfold contract
+  split
+  · rename_i a b ys c d
+    split
+    · rename_i matchTypes
+      obtain ⟨rfl,rfl,rfl,ty⟩ := matchTypes
+      cases h : eval ops m xs ys with
+      | none => simp [eval,h,applyValue,Op.tag]
+      | some v =>
+        obtain ⟨k,z⟩ := v
+        have key : k = .data (.vec d) := Option.some.inj ((result_of_eval h).symm.trans ty)
+        subst k
+        simp [eval,h,applyValue,Op.tag,Op.value,rebuild law]
+    · rfl
+  · rfl
+
+private theorem eval_normalize (law : Laws ops) (m : Nat) (xs : Matrix α) (e : Expr) :
+    eval ops m xs (normalize e) = eval ops m xs e := by
+  induction e with
+  | app f x ihf ihx =>
+    rw [normalize,contract_sound law,eval,eval,ihf,ihx]
+  | _ => rfl
+
+theorem run_normalize (law : Laws ops) (m : Nat) (xs : Matrix α) (e : Expr) :
+    run ops m xs (normalize e) = run ops m xs e := by
+  simp only [run,eval_normalize law]
+
+theorem computation (ops : Library α) (m : Nat) (xs : Matrix α) :
+    run ops m xs columns = some (ops.fold row (.vec row) xs
+      (ops.replicate row m (ops.nil .cell)) (ops.zipWith .cell row row (ops.cons .cell))) := by rfl
+
+-- An implementation can prepend cells and still append whole rows.
+-- The second program needs the law at both types, even on a 2 by 1 input.
+private def appendAt (bad : Layer) : Library Nat :=
+  { lists Nat with cons := fun a x xs => if a = bad then xs ++ [x] else x :: xs }
+
+private def copyRows : Expr :=
+  .app (.app (.app (.prim (.fold row (.vec row))) .matrix) (.prim (.nil row))) (.prim (.cons row))
+
+#guard run (appendAt .cell) 1 [[0],[1]] columns == some [[1,0]]
+#guard run (appendAt row) 1 [[0],[1]] columns == some [[0,1]]
+#guard run (appendAt row) 1 [[0],[1]] (columnsOf copyRows) == some [[1,0]]
 
 variable {n m : Nat}
+
 def rows (x : Fin n → Fin m → α) : Matrix α :=
   List.ofFn fun i => List.ofFn (x i)
 
-theorem elements {ops : Library α} (law : Laws ops) (x : Fin n → Fin m → α) :
+theorem elements (law : Laws ops) (x : Fin n → Fin m → α) :
     run ops m (rows x) columns = some (rows fun j i => x i j) := by
   rw [computation]
   congr 1
@@ -159,11 +315,13 @@ theorem elements {ops : Library α} (law : Laws ops) (x : Fin n → Fin m → α
     apply List.ext_getElem <;> simp
   | succ n ih =>
     rw [show rows x = List.ofFn (x 0) :: rows (fun i => x i.succ) from List.ofFn_succ]
-    rw [law.step,ih,law.zipWith _ _ _ (by simp [rows])]
+    rw [law.step,ih,law.zipWith _ _ _ _ _ _ (by simp [rows])]
     apply List.ext_getElem <;> simp [rows,law.cons]
 
+-- Recognize the normalized tree, then transport the result back to the
+-- projection of the actual checked program.
 theorem checked {trace dag source} (ok : validate trace dag source = true)
-    (live : read dag source = some columns) :
+    (live : (read dag source).map normalize = some columns) :
     ∃ h s p, EventText.header source = some h ∧ statement h dag = some s ∧
       program s = some p ∧ (witness s trace).isSome ∧
       IndexEvents.Reads s.graph [] s.graph.root p.term ∧
@@ -174,10 +332,14 @@ theorem checked {trace dag source} (ok : validate trace dag source = true)
   refine ⟨h,s,p,src,stmt,built,record,seen,valid,?_⟩
   intro α ops law n m x
   simp [read,src,stmt,built] at live
-  rw [live,Option.bind_some]
+  obtain ⟨e,proj,norm⟩ := live
+  rw [proj,Option.bind_some,← run_normalize law, norm]
   exact elements law x
 
 #print axioms lists_lawful
+#print axioms rebuild
+#print axioms normalize_size
+#print axioms run_normalize
 #print axioms elements
 #print axioms checked
 end No.VectorLaw

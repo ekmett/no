@@ -53,21 +53,34 @@ with tempfile.TemporaryDirectory() as tmp:
         renamed = renamed.replace(head, name)
     check(renamed)
 
-    # Each control still checks as LF. A reversal before the fold adds a sixth
-    # operation. A second declaration at the type of cons makes its role ambiguous.
+    def columns(xs, empty="nil", cons="cons"):
+        return f"(fold {xs} (i => vec m (vec i a)) (replicate m {empty}) (k => zipWith {cons}))"
+
+    def rebuild(xs, elem):
+        return f"(fold {xs} (i => vec i {elem}) nil (k => cons))"
+
+    def term(body):
+        return f"transpose = n m a x => {body}."
+
+    # Rebuild the input or the output, then nest several folds. Rebuilding
+    # the base specializes nil and cons at cells as well as whole rows.
+    inner = rebuild("x", "(vec m a)")
+    check(stock, proof=term(columns(inner)))
+    check(stock, proof=term(rebuild(columns("x"), "(vec n a)")))
+    nested = rebuild(inner, "(vec m a)")
+    empty = "(fold {0} {a} nil (i => vec i a) nil (k => cons))"
+    check(stock, proof=term(columns(nested, empty)))
+
+    # LF accepts all of these. Rebuilding cannot erase an unknown operation,
+    # and a second operation at the type of cons makes its role ambiguous.
     rev = "rev : {0 n : nat} -> {0 a : type} -> vec n a -o vec n a.\n"
-    check(original.replace("%synth", rev + "%synth"), "outside",
-          answer.replace("fold x", "fold (rev x)"))
+    for xs in ["(rev x)", rebuild("(rev x)", "(vec m a)")]:
+        check(original.replace("%synth", rev + "%synth"), "outside", term(columns(xs)))
     snoc = "snoc : {0 n : nat} -> {0 a : type} -> a -o vec n a -o vec (add n 1) a.\n"
-    check(original.replace("%synth", snoc + "%synth"), "outside",
-          answer.replace("zipWith cons", "zipWith snoc"))
+    check(original.replace("%synth", snoc + "%synth"), "outside", term(columns("x", cons="snoc")))
     # Even when the live syntax is unchanged, check the primitive's full type.
     check(original.replace("b -o c) ->", "b -o c) -o"), "outside", answer)
     check(original.replace("vec m (vec n a).", "vec n (vec m a)."), "outside")
-
-    # All roles match but the inserted identity fold changes the composition.
-    identity = "(fold x (i => vec i (vec m a)) nil (k => cons))"
-    check(stock, "other", answer.replace("fold x", f"fold {identity}"))
 
     # The same live tree with the other width grade needs its own LF trace.
     _, _, graph, source = cases[0]
@@ -79,5 +92,6 @@ with tempfile.TemporaryDirectory() as tmp:
         ["lake", "env", "lean", "-DwarningAsError=true", "--run", "VectorCases.lean", *paths],
         cwd=formal, text=True).splitlines()
     assert results == [case[0] for case in cases], results
-    print(f"Vector elements: {results.count('accept')} synthesized graphs, "
-          f"{results.count('outside') + results.count('other')} typed controls and {results.count('invalid')} invalid trace")
+    controls = results.count("outside") + results.count("other")
+    print(f"Vector elements: {results.count('accept')} recognized graphs, "
+          f"{controls} typed controls and {results.count('invalid')} invalid trace")
