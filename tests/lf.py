@@ -2090,10 +2090,20 @@ run(colors+"id : pi (0 a : type). a. coversAll : p X. "+close,"coverage requires
 shape="pair : color -> color -> color. r : p red. b : p blue. "
 run(colors+shape+"diag : p (pair X X). "+close,"uncovered input of p: pair")
 run(colors+shape+"both : p (pair X Y). "+close)
-run("p : lt 0 1 -> type. %mode p +E. %worlds () (p _). %freeze lt p. %covers p +E.",
-    "cannot enumerate built-in arithmetic evidence")
-run("p : nat -> type. %mode p +N. %worlds () (p _). %freeze p. %covers p +N.",
-    "cannot split the unbounded nat family")
+# Freezing a comparison does not list the independent decide proofs.
+# A single declared witness cannot cover every true pair of indices.
+for sort in ("nat", "int"):
+    for op in ("lt", "ne"):
+        cmp = "int_" + op if sort == "int" else op
+        signature = f"""lo : {sort}. hi : {sort}. oneWitness : {cmp} lo hi.
+            p : {{0 a : {sort}}} -> {{0 b : {sort}}} -> {cmp} a b -> type.
+            %mode p +E. rule : p oneWitness. %worlds () (p _).
+            %freeze {cmp} p. %check decide : {cmp} 0 1."""
+        error = "cannot enumerate built-in arithmetic evidence"
+        run(signature+" %covers p +E.", error)
+        run(signature, error, flags=("--coverage", "p"))
+    run(f"p : {sort} -> type. %mode p +N. %worlds () (p _). %freeze p. %covers p +N.",
+        f"cannot split the unbounded {sort} family")
 linear=(examples/"linear-stlc.no").read_text()
 run(linear.replace("ofApp hf hx","ofApp hf hy",1),"binder hx requires 1, inferred 0")
 run(linear.replace("of y base -o","of y base ->").replace("ofApp hf hx","ofApp hf hy"),

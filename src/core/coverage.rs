@@ -163,6 +163,16 @@ struct Selection {
     axes: Vec<Id>,
 }
 
+fn check_axis(k: &Kernel, family: Id) -> Result<(), String> {
+    if matches!(family, NAT | INT) {
+        return Err(format!(
+            "cannot split the unbounded {} family",
+            k.render(family, 1)
+        ));
+    }
+    Ok(())
+}
+
 impl Selection {
     fn new(k: &Kernel, family: Id, dirs: Option<&[Direction]>) -> Result<Self, String> {
         let (inputs, split) = k.coverage_inputs(family, dirs)?;
@@ -174,9 +184,7 @@ impl Selection {
                 let input = k
                     .rigid_head(domain)
                     .ok_or("coverage needs a direct input family")?;
-                if input == NAT {
-                    return Err("cannot split the unbounded nat family".into());
-                }
+                check_axis(k, input)?;
                 axes.push(input);
             }
             j += 1;
@@ -505,9 +513,7 @@ pub fn outputs(k: &mut Kernel, name: &str) -> Result<String, String> {
             let target =
                 e.k.rigid_head(domain)
                     .ok_or("expected a constructor family for the output")?;
-            if target == NAT {
-                return Err("cannot split the unbounded nat family".into());
-            }
+            check_axis(e.k, target)?;
             pattern(e.k, domain)?;
             let mut required = HashSet::new();
             collect(e.k, domain, &mut required);

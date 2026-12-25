@@ -127,7 +127,8 @@ impl Kernel {
     }
 
     fn require_frozen(&self, family: Id) -> Result<(), String> {
-        if family == self.lt || family == self.ne {
+        // A frozen list of declarations omits the primitive decide rule.
+        if self.comparison_head(family) {
             return Err("coverage cannot enumerate built-in arithmetic evidence".into());
         }
         if !self.frozen.iter().any(|(id, _)| *id == family) {
