@@ -1108,9 +1108,12 @@ run without requiring annotations for the result.
 
 This check covers one final definition in an indexed signature. Its
 body can have one leading lambda group and an explicit application
-spine with parenthesized subapplications. The reached graph uses the
-ordinary opaque reader. Multiple definitions and longer intervening
-computations remain open.
+spine with parenthesized subapplications. If an untouched handler
+still calls `make`, [`Window.preserved`](DefinitionCase.lean) requires
+the reached graph to retain the same definition and earlier body, even
+when their graph addresses change. Replacing it with an opaque constant
+or changing only its body fails even if the expanded result term stays
+the same. Multiple definitions and longer computations remain open.
 
 `NO-EVENTS-2` records the public type in a single `goal` row. The
 [event checker](IndexEvents.lean) resolves each variable against its

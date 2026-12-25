@@ -250,7 +250,7 @@ private def reject (h : EventText.Header) (observe : String → Bool) : Reader S
 -- Each changed definition also has a real Rust observation, a linked
 -- body and the same caller. Crossing the two distinguishes equality
 -- of the declaration from merely having the right type.
-private def checkDefinition (h : EventText.Header) (src dag rows : String) : Reader Unit := do
+private def checkDefinition (retained : Bool) (h : EventText.Header) (src dag rows : String) : Reader Unit := do
   liftM (checkRows src dag rows)
   let bodySource ← takeBlock
   let checkedBody : Reader String := do
@@ -278,6 +278,23 @@ private def checkDefinition (h : EventText.Header) (src dag rows : String) : Rea
   let circular ← checkedBody
   guard (!observe real raw circular reached)
   let _ ← reject h (observe real raw body)
+  if retained then
+    -- Both forgeries expand to the exact reached term. Alter only
+    -- the graph declaration, once by changing it and once by making
+    -- the remaining occurrence opaque.
+    let d ← liftM (EventText.Delta.declaration real raw src dag bodySource body)
+    let read := EventText.readDefinition h d.name d.slot
+    let (g,k) ← liftM (read reached)
+    let term ← liftM (g.expand 256 g.root)
+    let forged ← graph
+    let (other,j) ← liftM (read forged)
+    guard (g.expand 256 k = some d.callee.term)
+    guard (other.expand 256 other.root = some term)
+    let changed ← liftM (other.expand 256 j)
+    guard (changed ≠ d.callee.term)
+    guard (!observe real raw body forged)
+    let dropped ← reject h (observe real raw body)
+    guard (h.expandGraph dropped = some term)
   return ()
 
 private def comparison : Reader Nat := do
@@ -297,9 +314,10 @@ private def comparison : Reader Nat := do
       let changed ← reject h observe
       more changed
   match kind with
-  | "delta" =>
-    guard (n = 2)
-    checkDefinition h src dag rows
+  | "delta" | "retained" =>
+    let retained := kind == "retained"
+    guard (n = if retained then 4 else 2)
+    checkDefinition retained h src dag rows
   | "root" | "under" =>
     let observe := if kind == "root" then EventText.observes else EventText.observesUnder
     liftM (compareMethod observe src dag rows (← graph))

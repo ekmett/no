@@ -857,35 +857,83 @@ private theorem location_iff {cells : Array Cell} {slot i t indexed} :
   intro c hit _
   exact (Array.getElem?_eq_some_iff.mp hit).choose
 
--- Exactly one cell must name this global. Both references are accounted
--- for by postorder. The returned body is a prior, one-based term address.
-def readDefinition (s : Header) (name : String) (slot : Nat) (text : String) :
-    Option (Graph × Nat) := do
+private def residualNode (cells : Array Cell) (slot : Nat) : Option (Option Nat) := do
+  match locations cells slot with
+  | [] => return none
+  | [i] =>
+    let [_,body] := (← cells[i]?).refs | failure
+    guard (0 < body ∧ body ≤ i)
+    return some body
+  | _ => failure
+
+-- A preserved occurrence requires the definition and both its prior
+-- references. A graph after reduction may omit the declaration exactly
+-- when no occurrence remains. Addresses are local to this graph.
+def readResidual (s : Header) (name : String) (slot : Nat) (text : String) :
+    Option (Graph × Option Nat) := do
   let (declared,_) ← s.objects[slot]?
   guard (declared = name ∧ (s.objects.map Prod.fst).count name = 1)
   let (cells,t,indexed) ← readCells s text (definitionCell name slot)
-  let [i] := locations cells slot | failure
-  let [_,body] := (← cells[i]?).refs | failure
-  guard (0 < body ∧ body ≤ i)
-  return (project cells t indexed,body)
+  return (project cells t indexed,← residualNode cells slot)
+
+private theorem residual_parsed {s name slot dag g node}
+    (ok : readResidual s name slot dag = some (g,node)) :
+    (∃ ty, s.objects[slot]? = some (name,ty)) ∧ ∃ cells t indexed,
+      readCells s dag (definitionCell name slot) = some (cells,t,indexed) ∧
+      g = project cells t indexed ∧ residualNode cells slot = some node := by
+  simp only [readResidual,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
+  obtain ⟨⟨who,ty⟩,atSlot,_,same,⟨cells,t,indexed⟩,ready,_,hit,eq⟩ := ok
+  have nameEq : who = name := by simp [guard] at same; exact same.1
+  obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj eq)
+  subst who
+  exact ⟨⟨ty,atSlot⟩,cells,t,indexed,ready,rfl,hit⟩
+
+def readDefinition (s : Header) (name : String) (slot : Nat) (text : String) :
+    Option (Graph × Nat) := do
+  let (g,some k) ← readResidual s name slot text | failure
+  return (g,k)
+
+theorem readDefinition_iff {s name slot dag g body} :
+    readDefinition s name slot dag = some (g,body) ↔
+      readResidual s name slot dag = some (g,some body) := by
+  unfold readDefinition
+  cases readResidual s name slot dag with
+  | none => simp
+  | some x =>
+    obtain ⟨g',_|k⟩ := x <;> simp
+
+theorem readResidual_absent {s name slot dag g}
+    (ok : readResidual s name slot dag = some (g,none)) :
+    ∀ j, g.code j ≠ some (.global slot) := by
+  obtain ⟨_,cells,t,indexed,_,rfl,rest⟩ := residual_parsed ok
+  unfold residualNode at rest
+  split at rest <;> try contradiction
+  · rename_i empty
+    rintro (_|i) hit
+    · contradiction
+    · have mem := location_iff.mpr hit
+      simp [empty] at mem
+  · obtain ⟨_,_,eq⟩ := Option.bind_eq_some_iff.mp rest
+    split at eq <;> try contradiction
+    obtain ⟨_,_,eq⟩ := Option.bind_eq_some_iff.mp eq
+    simp at eq
 
 theorem readDefinition_unique {s name slot dag g body}
     (ok : readDefinition s name slot dag = some (g,body)) :
     (∃ ty, s.objects[slot]? = some (name,ty)) ∧
     ∃ i, g.code i = some (.global slot) ∧ 0 < body ∧ body < i ∧
       ∀ j, g.code j = some (.global slot) → j = i := by
-  simp only [readDefinition,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
-  obtain ⟨⟨who,ty⟩,atSlot,_,same,⟨cells,t,indexed⟩,_,rest⟩ := ok
-  have eq : who = name := by simp [guard] at same; exact same.1
-  subst who
-  refine ⟨⟨ty,atSlot⟩,?_⟩
+  obtain ⟨declared,cells,t,indexed,_,rfl,rest⟩ := residual_parsed (readDefinition_iff.mp ok)
+  refine ⟨declared,?_⟩
+  unfold residualNode at rest
   split at rest <;> try contradiction
+  next => simp at rest
   next i one =>
     obtain ⟨c,_,rest⟩ := Option.bind_eq_some_iff.mp rest
     split at rest <;> try contradiction
     next a b refs =>
       obtain ⟨_,prior,done⟩ := Option.bind_eq_some_iff.mp rest
-      obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj done)
+      obtain rfl := Option.some.inj (Option.some.inj done)
       have bounds : 0 < b ∧ b ≤ i := by simpa [guard] using prior
       refine ⟨i+1,location_iff.mp (by simp [one]),bounds.1,Nat.lt_succ_of_le bounds.2,?_⟩
       intro j hit
@@ -1163,8 +1211,28 @@ private theorem loop_invariant {α β : Type} {P : β → Prop}
       exact ok ▸ next
     | yield y => exact ih ok next
 
-private theorem cells_ranked {h dag cells t flag}
-    (ok : readCells h dag = some (cells,t,flag)) :
+private theorem definition_descends {s m cells line c name slot}
+    (ok : definitionCell name slot s m cells line = some c) :
+    Descends cells c ∧ ValidFor s c := by
+  dsimp only [definitionCell] at ok
+  split at ok
+  · split at ok <;> try contradiction
+    obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨_,saved,ok⟩ := Option.bind_eq_some_iff.mp ok
+    split at ok <;> try contradiction
+    simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
+    obtain ⟨_,_,_,_,_,_,_,_,ok⟩ := ok
+    obtain rfl := Option.some.inj ok
+    -- The graph edge to the body is not a term child of the global.
+    have prior := cell_descends saved
+    exact prior
+  · obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+    exact cell_descends ok
+  · exact cell_descends ok
+
+private theorem cells_ranked_by {h dag cells t flag} {decode : CellReader}
+    (ok : readCells h dag decode = some (cells,t,flag))
+    (valid : ∀ {m a l c}, decode h m a l = some c → Descends a c ∧ ValidFor h c) :
     Ranked h cells ∧ ∀ c ∈ cells, ∀ p, c.decl = .projected p → flag = true := by
   unfold readCells at ok
   obtain ⟨lines,_,ok⟩ := Option.bind_eq_some_iff.mp ok
@@ -1192,7 +1260,7 @@ private theorem cells_ranked {h dag cells t flag}
   have bound : c.depth ≤ 256 := by
     simp [guard] at size
     exact size.1
-  have next := Ranked.push prior.1 (cell_descends hit) bound
+  have next := Ranked.push prior.1 (valid hit) bound
   dsimp only at step
   split at step <;> try split at step
   all_goals
@@ -1202,6 +1270,11 @@ private theorem cells_ranked {h dag cells t flag}
     rcases Array.mem_push.mp mem with old | fresh
     · first | rfl | exact prior.2 a old p marker
     · first | rfl | grind
+
+private theorem cells_ranked {h dag cells t flag}
+    (ok : readCells h dag = some (cells,t,flag)) :
+    Ranked h cells ∧ ∀ c ∈ cells, ∀ p, c.decl = .projected p → flag = true :=
+  cells_ranked_by ok cell_descends
 
 theorem graph_depth {h dag g} (ok : readGraph h dag = some g) :
     ∃ d : Nat → Nat, (∀ i, 0 < d i ∧ d i ≤ 256) ∧
@@ -1247,18 +1320,38 @@ theorem read_global {h dag g id k} (ok : readGraph h dag = some g)
     (hit : g.code id = some (.global k)) : k ∈ g.objects :=
   (read_global_iff ok).mpr ⟨id,hit⟩
 
-private theorem read_registered {s g text i p} (ok : readGraph s text = some g)
-    (hit : g.projection i = some p) :
-    g.code i = some (.global p.slot) ∧ Registered s p := by
-  obtain ⟨⟨cells,t,flag⟩,parsed,rfl⟩ := Option.map_eq_some_iff.mp ok
+private theorem project_registered {s cells t flag i p} (ready : Ranked s cells)
+    (hit : (project cells t flag).projection i = some p) :
+    (project cells t flag).code i = some (.global p.slot) ∧ Registered s p := by
   obtain ⟨c,whereAt,more⟩ := Option.bind_eq_some_iff.mp hit
   split at more <;> try contradiction
   rename_i d eq
   obtain rfl := Option.some.inj more
   obtain ⟨_,_,cell⟩ := Option.bind_eq_some_iff.mp whereAt
-  refine ⟨?_,((cells_ranked parsed).1 c (Array.mem_of_getElem? cell)).2.2.1 d eq⟩
+  refine ⟨?_,(ready c (Array.mem_of_getElem? cell)).2.2.1 d eq⟩
   change (atCell cells i).bind Cell.code = _
   rw [whereAt,Option.bind_some,Cell.code,eq]
+
+private theorem read_registered {s g text i p} (ok : readGraph s text = some g)
+    (hit : g.projection i = some p) :
+    g.code i = some (.global p.slot) ∧ Registered s p := by
+  obtain ⟨⟨cells,t,flag⟩,parsed,rfl⟩ := Option.map_eq_some_iff.mp ok
+  exact project_registered (cells_ranked parsed).1 hit
+
+theorem residual_projection {s name slot dag g node i p}
+    (ok : readResidual s name slot dag = some (g,node))
+    (hit : g.projection i = some p) :
+    s.objects.length ≤ p.slot ∧
+      (s.objects ++ s.projections)[p.slot]? = some (p.owner.operatorName p.mode,p.form) := by
+  obtain ⟨_,cells,t,indexed,checked,rfl,_⟩ := residual_parsed ok
+  have valid := (cells_ranked_by checked definition_descends).1
+  obtain ⟨_,_,j,index,saved⟩ := project_registered valid hit
+  refine ⟨by omega,?_⟩
+  rw [List.getElem?_append_right (by omega),index]
+  simpa using saved
+
+#print axioms readResidual_absent
+#print axioms residual_projection
 
 -- A projected operator references the exact generated declaration of
 -- a source block. Its slot follows the original source globals and

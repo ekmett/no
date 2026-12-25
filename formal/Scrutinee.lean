@@ -493,14 +493,17 @@ private theorem Graph.enter_complete {s g dag n x c fuel k}
       obtain ⟨i,code,inner⟩ := Graph.expand_lam exp
       simp [closeLams,enter,code,ih inner]
 
+theorem Graph.focus_some {s g n c} (hit : Graph.focus g s = some (n,c)) :
+    ∃ t, g.expand 256 g.root = some (closeLams n t) ∧ Demand.Focus.At s g t c := by
+  obtain ⟨_,input,entered⟩ := Option.bind_eq_some_iff.mp hit
+  obtain ⟨_,rfl,step⟩ := Graph.enter_some entered
+  exact ⟨_,input,step⟩
+
 theorem Graph.focus_iff {s g dag n c} (graph : readGraph s dag = some g) :
     g.focus s = some (n,c) ↔
       ∃ t, g.expand 256 g.root = some (closeLams n t) ∧ Demand.Focus.At s g t c := by
   constructor
-  · intro hit
-    obtain ⟨_,input,entered⟩ := Option.bind_eq_some_iff.mp hit
-    obtain ⟨_,rfl,step⟩ := Graph.enter_some entered
-    exact ⟨_,input,step⟩
+  · exact Graph.focus_some
   · rintro ⟨t,input,step⟩
     exact Option.bind_eq_some_iff.mpr ⟨_,input,Graph.enter_complete graph step input⟩
 

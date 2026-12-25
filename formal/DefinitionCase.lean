@@ -152,7 +152,9 @@ structure Window (d : Declaration real raw source dag bodySource bodyDag) (after
   front : List Raw
   rest : List Raw
   body : Raw
-  parsed : readGraph d.caller.header after = some graph
+  node : Option Nat
+  parsed : readResidual d.caller.header d.name d.slot after = some (graph,node)
+  matchesBody : node.all (fun i => graph.expand 256 i == some d.callee.term)
   tracked : graph.focus d.caller.header = some (n,site)
   reached : graph.expand 256 graph.root = some (closeLams n (Demand.plug site.frames site.reached))
   layoutAt : bodyLayout n (layout d.caller.state.globals) d.caller.state.goal = some env
@@ -164,7 +166,7 @@ structure Window (d : Declaration real raw source dag bodySource bodyDag) (after
 
 def window (d : Declaration real raw source dag bodySource bodyDag) (after : String) :
     Option (Window d after) := do
-  let ⟨graph,parsed⟩ ← (readGraph d.caller.header after).attach
+  let ⟨(graph,node),parsed⟩ ← (readResidual d.caller.header d.name d.slot after).attach
   let ⟨(n,site),tracked⟩ ← (graph.focus d.caller.header).attach
   let .app (.app fn _) handlers := site.reached | failure
   let ⟨env,inside⟩ ← (bodyLayout n (layout d.caller.state.globals) d.caller.state.goal).attach
@@ -174,12 +176,14 @@ def window (d : Declaration real raw source dag bodySource bodyDag) (after : Str
   let fields := visiblePrefix env (outerDepth d.callee.term) args
   let ⟨body,head⟩ ← (strip fields.1.length d.callee.term).attach
   guard (CoreReduct.fitsFields body fields.1 fields.2)
-  if ok : graph.expand 256 graph.root = some (closeLams n (Demand.plug site.frames site.reached)) ∧
+  if ok : node.all (fun i => graph.expand 256 i == some d.callee.term) ∧
+      graph.expand 256 graph.root = some (closeLams n (Demand.plug site.frames site.reached)) ∧
       d.caller.term = closeLams n (Demand.plug ctx (apps (.atom (objectKey d.slot)) args)) ∧
       site.reached = .app (.app fn (apps (instantiate fields.1.reverse 0 body) fields.2)) handlers then
-    let ⟨reached,before,result⟩ := ok
+    let ⟨matched,reached,before,result⟩ := ok
     have valid := visiblePrefix_ok env (outerDepth d.callee.term) args
-    return ⟨graph,n,site,fn,handlers,env,fields.1,fields.2,body,parsed,tracked,reached,inside,
+    return ⟨graph,n,site,fn,handlers,env,fields.1,fields.2,body,node,parsed,matched,
+      tracked,reached,inside,
       by rw [← show args = fields.1 ++ fields.2 from valid.1]; exact before,
       strip_exact head,valid.2,result⟩
   else failure
@@ -237,11 +241,41 @@ theorem Window.forward (w : Window d after) (op : Operator) :
   rw [w.defn]
   simpa [apps,List.foldl_append] using next
 
+-- The declaration may move to a different address. Any remaining
+-- occurrence must resolve to the original registered source and body.
+def Preserved (d : Declaration real raw source dag bodySource bodyDag) (w : Window d after) : Prop :=
+  match w.node with
+  | none => ∀ j, w.graph.code j ≠ some (.global d.slot)
+  | some k =>
+    readDefinition d.caller.header d.name d.slot after = some (w.graph,k) ∧
+    w.graph.expand 256 k = some d.callee.term ∧
+    ∃ i, w.graph.code i = some (.global d.slot) ∧ 0 < k ∧ k < i ∧
+      ∀ j, w.graph.code j = some (.global d.slot) → j = i
+
+theorem Window.preserved (w : Window d after) : Preserved d w := by
+  have found := w.parsed
+  have same := w.matchesBody
+  unfold Preserved
+  cases node : w.node <;> rw [node] at found same
+  · exact readResidual_absent found
+  · have reg := readDefinition_iff.mpr found
+    exact ⟨reg,by simpa using same,(readDefinition_unique reg).2⟩
+
+private theorem Window.installed (w : Window d after) {op : Operator}
+    (reg : op.Registered d.caller.header w.graph) :
+    (op.registry d.caller.header).elim (objectKey op.slot) = some (op.owner.family,op.mode) := by
+  cases op with
+  | simple _ _ => exact case_present d.caller.header.history.order reg.2
+  | projected _ _ =>
+    obtain ⟨bound,entry⟩ := residual_projection w.parsed reg.2.1
+    exact (projected_registration_at bound entry).2
+
 -- The registry, the exact lexical occurrence, the typed closed body
 -- and its charge in the caller come from the same two openings.
 def Verified (d : Declaration real raw source dag bodySource bodyDag) (w : Window d after) : Prop :=
   (∃ i, d.actual.code i = some (.global d.slot) ∧ 0 < d.node ∧ d.node < i ∧
     ∀ j, d.actual.code j = some (.global d.slot) → j = i) ∧
+  Preserved d w ∧
   MixedReduct.Definition d.caller.state.globals d.slot d.callee.term d.callee.proof.term ∧
   (∃ op : Operator, op.Registered d.caller.header w.graph ∧
     (d.install op).elim (objectKey op.slot) = some (op.owner.family,op.mode) ∧
@@ -261,10 +295,9 @@ theorem Window.checked (w : Window d after)
   have verified := caller
   simp only [Index.verify,Bool.and_eq_true] at verified
   have valid := d.checked verified.1.1.1.1 body
-  obtain ⟨_,_,op,_,reg,path,_,fired⟩ := (Graph.focus_iff w.parsed).mp w.tracked
-  have installed := (Operator.registration w.parsed reg).2
-  refine ⟨(readDefinition_unique d.registered).2,valid,
-    ⟨op,reg,installed,d.ordered op,path,fired.principal,w.forward op⟩,?_⟩
+  obtain ⟨_,_,op,_,reg,path,_,fired⟩ := Graph.focus_some w.tracked
+  refine ⟨(readDefinition_unique d.registered).2,w.preserved,valid,
+    ⟨op,reg,w.installed reg,d.ordered op,path,fired.principal,w.forward op⟩,?_⟩
   obtain ⟨vs,read,_⟩ := w.operands
   have src : Represents d.caller.state.graph d.caller.term d.caller.proof.term :=
     .source d.caller.expanded d.caller.proof.source
@@ -291,6 +324,7 @@ theorem observed_definition {real raw source dag bodySource bodyDag after tape r
 #print axioms Delta.Declaration.closed
 #print axioms Delta.Declaration.ordered
 #print axioms Delta.Declaration.checked
+#print axioms Delta.Window.preserved
 #print axioms Delta.Window.forward
 #print axioms observed_definition
 end No.EventText

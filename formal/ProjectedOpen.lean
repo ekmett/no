@@ -36,14 +36,11 @@ theorem projected_prior {s : Header} {op rule} (p : Projection)
     (projectedPrefix s p).elim op = some rule := by
   simp [projectedPrefix,old]
 
-theorem projected_registration {s dag g j p} (graph : readGraph s dag = some g)
-    (hit : g.projection j = some p) :
+theorem projected_registration_at {s : Header} {p : Projection}
+    (bound : s.objects.length ≤ p.slot)
+    (entry : (s.objects ++ s.projections)[p.slot]? = some (p.owner.operatorName p.mode,p.form)) :
     (installed s.data).elim (objectKey p.slot) = none ∧
     (projectedPrefix s p).elim (objectKey p.slot) = some (p.owner.family,p.mode) := by
-  obtain ⟨code,_,bound,entry⟩ := read_projection graph hit
-  have active : s.extra g = s.projections :=
-    if_pos (List.any_eq_true.mpr ⟨_,read_global graph code,decide_eq_true bound⟩)
-  rw [active] at entry
   have fresh : (installed s.data).elim (objectKey p.slot) = none := by
     cases before : (installed s.data).elim (objectKey p.slot) with
     | none => rfl
@@ -55,6 +52,16 @@ theorem projected_registration {s dag g j p} (graph : readGraph s dag = some g)
       unfold objectKey at same
       omega
   exact ⟨fresh,by simp [projectedPrefix,fresh,bound,entry]⟩
+
+theorem projected_registration {s dag g j p} (graph : readGraph s dag = some g)
+    (hit : g.projection j = some p) :
+    (installed s.data).elim (objectKey p.slot) = none ∧
+    (projectedPrefix s p).elim (objectKey p.slot) = some (p.owner.family,p.mode) := by
+  obtain ⟨code,_,bound,entry⟩ := read_projection graph hit
+  have active : s.extra g = s.projections :=
+    if_pos (List.any_eq_true.mpr ⟨_,read_global graph code,decide_eq_true bound⟩)
+  rw [active] at entry
+  exact projected_registration_at bound entry
 
 namespace Operator
 

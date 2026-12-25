@@ -1393,9 +1393,7 @@ fn definition_cases(input: &mut Batch) -> Result<(), String> {
         l : pi (0 i : nat). a -o a -o a.
         r : pi (0 i : nat). a -o a -o a.";
     let ty = "pi (0 i : nat). a -o a -o packet i";
-    let goal = "%synth use : pi (0 i : nat). a -o a -o a.";
     let opaque = format!("{prefix} make : {ty}.");
-    let caller = format!("{opaque} {goal}");
     let closed = format!("{opaque} %synth certify : {ty}.");
     let mut certificate = modules.statement(&closed, BUDGET)?;
     let mut checked_body = |value: &str| -> Result<_, String> {
@@ -1406,8 +1404,10 @@ fn definition_cases(input: &mut Batch) -> Result<(), String> {
     };
     // This proof checks against the opaque declaration but uses it.
     let (circular, circular_rows) = checked_body("make")?;
-    for (operator, handlers, value, expected, changed, swapped, wrong_handlers) in [
+    for (retained, answer, operator, handlers, value, expected, changed, swapped, wrong_handlers) in [
         (
+            false,
+            "a",
             "packet_case {a}",
             "<l,r>",
             "i x y => send i y x",
@@ -1419,6 +1419,8 @@ fn definition_cases(input: &mut Batch) -> Result<(), String> {
         // An alias takes no beta step. Its caller still selects the
         // projected motive, and the sibling projection remains suspended.
         (
+            false,
+            "a",
             "packet_caseDep (j b => a)",
             "(fst <<l,r>,<r,l>>)",
             "send",
@@ -1427,7 +1429,22 @@ fn definition_cases(input: &mut Batch) -> Result<(), String> {
             "save i x y",
             "<l,r>",
         ),
+        // One occurrence is demanded. The unselected handler must
+        // retain the same definition, even if its row moves.
+        (
+            true,
+            "packet i",
+            "packet_case {packet i}",
+            "<j p q => send i p q,j p q => make i p q>",
+            "i x y => send i y x",
+            "send i y x",
+            "i x y => send i x y",
+            "send i x y",
+            "<j p q => send i p q,j p q => send i q p>",
+        ),
     ] {
+        let goal = format!("%synth use : pi (0 i : nat). a -o a -o {answer}.");
+        let caller = format!("{opaque} {goal}");
         let call = |subject: &str, arms: &str| {
             format!("use = i x y => {operator} {{i}} ({subject}) {arms}.")
         };
@@ -1472,7 +1489,12 @@ fn definition_cases(input: &mut Batch) -> Result<(), String> {
         assert_eq!(claim.replay(&sibling)?, 1);
         assert_ne!(real.reached, other.reached);
         assert_ne!(real.reached, sibling);
-        input.push("delta", 2, &caller, &dag, &rows);
+        let (tag, n) = if retained {
+            ("retained", 4)
+        } else {
+            ("delta", 2)
+        };
+        input.push(tag, n, &caller, &dag, &rows);
         write!(
             input.data,
             "{closed}\n\n{}\n{}\n{}\n\n{}\n{}\n",
@@ -1485,6 +1507,18 @@ fn definition_cases(input: &mut Batch) -> Result<(), String> {
             other.source, other.dag, other.body, other.rows, other.reached
         )
         .unwrap();
+        if retained {
+            // Preserve the result syntax while changing only the binding.
+            let after = call(expected, handlers);
+            let dropped = shadow.compile_proof(&after)?;
+            let mut alternate = modules.statement(&other.source, BUDGET)?;
+            let changed_decl = alternate.compile_proof(&after)?;
+            assert_eq!(alternate.replay(&changed_decl)?, 1);
+            assert_eq!(shadow.replay(&dropped)?, 1);
+            assert!(claim.replay(&changed_decl).is_err());
+            assert!(claim.replay(&dropped).is_err());
+            write!(input.data, "{changed_decl}\n{dropped}\n").unwrap();
+        }
     }
     Ok(())
 }
