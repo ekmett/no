@@ -2887,6 +2887,23 @@ each supplied run. Under the fixed visit model, replay of the probes
 then agrees with reading every generated certificate on those runs.
 Completeness of the supplied runs is a separate obligation.
 
+[QuadraticOrigin.lean](QuadraticOrigin.lean) checks whether one
+integer origin `t` works for every supplied producer. In the coordinate
+`u = x − t`, the coefficients of `Q` are `Q(t)`, `Q′(t)` and the original
+quadratic coefficient. An affine class can store the constant relative
+to a member’s zero. When the distance between the extreme zeros fits
+the coefficient cap, their two acceptance intervals overlap. A trial
+origin must fit all producers. Otherwise the exact integer windows
+and a sorted scan of their open gaps give the least feasible origin,
+or establish that none fits.
+
+The origin need not satisfy the query. Guard preimages translate back
+to the public coordinate, preserving excluded integers. The complete
+ranked projection, including private witnesses, is invariant under a
+translation or reflection of the supplied line. These laws take the
+producer forms and class views as inputs. They do not verify the Rust
+dependency queue or derive its limb cap.
+
 [QuadraticRanks.lean](QuadraticRanks.lean) accepts a constant
 visible prefix followed by an affine field with nonzero slope.
 That field fixes the order and recovers the root. Every later field

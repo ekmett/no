@@ -403,6 +403,7 @@ roots = [
   "QuadraticProfiles",
   "QuadraticReplay",
   "QuadraticRanks",
+  "QuadraticOrigin",
   "AffineEndpoints",
   "AffineLine",
   "AffineInverse",
