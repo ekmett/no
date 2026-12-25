@@ -147,6 +147,129 @@ fn cases(out: &mut String, src: &str, conflicts: &[(usize, usize)], invalid: &[&
     }
 }
 
+// Record the checked gate clock separately from the compressed field
+// domain. A cache hit still consumes a column, even for x*x or x=x.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Access {
+    Gate(usize),
+    Read(usize),
+    Write(usize),
+    Emit(usize, usize),
+    Row(usize),
+    Field { id: usize, slot: usize, miss: bool },
+}
+
+fn cursors(
+    plan: &Plan,
+    data: &str,
+    full: &[Vec<u64>],
+    compact: &[u64],
+    slots: &[u16],
+    peak: usize,
+) -> ([usize; 2], String) {
+    let field = Field::select(&[17; 32]).unwrap();
+    let trace = std::cell::RefCell::new(super::Reads::default());
+    let mut pending = Tape::compile(plan).unwrap().pending(data).unwrap();
+    pending.observe(&trace);
+    assert_eq!(trace.borrow().peak, peak);
+    assert!(slots
+        .iter()
+        .map(|&s| usize::from(s))
+        .eq(trace.borrow().slots.iter().copied()));
+
+    let start = || trace.borrow_mut().cursor = Some(Vec::new());
+    let finish = || trace.borrow_mut().cursor.take().unwrap();
+    let run = |layout| {
+        start();
+        let mut next = 0;
+        let mut prover = pending.tape().rows(layout, &field, compact).unwrap();
+        let mut direct = pending
+            .tape()
+            .committed(layout)
+            .map(|row| field.gather(row, |id| field.project(&full[id])));
+        let count = pending
+            .checked_rows(
+                &field,
+                layout,
+                |id, word| {
+                    assert_eq!(id, next);
+                    assert_eq!(word, full[id]);
+                    next += 1;
+                },
+                &mut |row| {
+                    assert_eq!(Some(row), prover.next());
+                    assert_eq!(Some(row), direct.next());
+                },
+            )
+            .unwrap();
+        assert_eq!(next, full.len());
+        assert_eq!(prover.next(), None);
+        assert_eq!(direct.next(), None);
+
+        // Consume the gate before publication or another exact step can
+        // reuse its slots. Only misses may project a fresh integer.
+        let mut active = None;
+        let mut fields = String::new();
+        let mut exact = Vec::new();
+        let mut projected = std::mem::take(&mut trace.borrow_mut().projections).into_iter();
+        assert_eq!(projected.len(), count);
+        for event in finish() {
+            match event {
+                Access::Field { id, slot, miss } => {
+                    if miss {
+                        assert_eq!(projected.next(), Some(id));
+                    }
+                    write!(fields, " {}{id}@{slot}", if miss { 'm' } else { 'f' }).unwrap();
+                }
+                Access::Row(i) => {
+                    assert_eq!(active.take(), Some(i));
+                    write!(fields, " g{i}").unwrap();
+                }
+                _ => {
+                    match event {
+                        Access::Gate(i) => active = Some(i),
+                        Access::Emit(..) => active = None,
+                        _ => assert!(active.is_some()),
+                    }
+                    exact.push(event);
+                }
+            }
+        }
+        assert_eq!(projected.next(), None);
+        (count, exact, fields)
+    };
+    let (a, checked, expanded) = run(Layout::Expanded);
+    let (b, other, residual) = run(Layout::Residual);
+    assert_eq!(checked, other);
+    // A discarded output stream still checks every gate. Only a
+    // subsequent visit of a validated boundary may omit tests.
+    start();
+    let boundary = pending.validate(None).unwrap();
+    assert!(checked
+        .iter()
+        .filter(|e| !matches!(e, Access::Emit(..)))
+        .copied()
+        .eq(finish()));
+    start();
+    assert_eq!(boundary.materialize(), full);
+    let mut logs = String::new();
+    for (name, events) in [("checked", checked), ("lazy", finish())] {
+        write!(logs, "|{name}").unwrap();
+        for event in events {
+            match event {
+                Access::Gate(i) => write!(logs, " g{i}"),
+                Access::Read(id) => write!(logs, " r{id}"),
+                Access::Write(id) => write!(logs, " w{id}"),
+                Access::Emit(id, pending) => write!(logs, " e{id}@{pending}"),
+                _ => panic!("unexpected field access"),
+            }
+            .unwrap();
+        }
+    }
+    write!(logs, "|expanded{expanded}|residual{residual}").unwrap();
+    ([a, b], logs)
+}
+
 // Test-only normalization of the durable sentinel to the first address
 // outside the scratch array. Compare eager and lazy declaration walks.
 fn exact_case(out: &mut String, src: &str, data: &str, valid: bool, conflicts: &[(usize, usize)]) {
@@ -162,12 +285,25 @@ fn exact_controls(
     invalid: &[&str],
 ) {
     let plan = Plan::parse(src).unwrap();
-    let tape = Tape::compile(&plan).unwrap();
+    let mut retired = String::from("|retired");
+    let tape = Tape::compile_with(&plan, |id, i| write!(retired, " q{id}@{i}").unwrap()).unwrap();
     products(&tape);
     let claim = field_witness(&tape);
-    let counts = tape.projected_counts(data);
-    assert_eq!(counts.is_ok(), valid);
-    let (mut slots, peak) = tape.exact_slots();
+    // A malformed token fails before either cursor starts. For a later
+    // failure, try both layouts independently, even when one has no rows.
+    if !valid {
+        if let Ok(pending) = Tape::compile(&plan).unwrap().pending(data) {
+            let field = Field::select(&[17; 32]).unwrap();
+            for layout in [Layout::Expanded, Layout::Residual] {
+                assert!(pending
+                    .checked_rows(&field, layout, |_, _| {}, &mut |_| {})
+                    .is_err());
+            }
+            assert!(pending.validate(None).is_err());
+        }
+    }
+    let mut released = String::from("|released");
+    let (mut slots, peak) = tape.exact_slots_with(|id, i| write!(released, " q{id}@{i}").unwrap());
     let exact = integer_witness(&plan, peak);
     for id in &mut slots {
         if *id == super::NONE {
@@ -209,7 +345,7 @@ fn exact_controls(
         for word in inputs.chunks_exact(limbs) {
             write!(words, " {}", decimal(word)).unwrap();
         }
-        let [expanded, residual] = counts.unwrap();
+        let ([expanded, residual], logs) = cursors(&plan, data, &observed, &inputs, &slots, peak);
         write!(words, "|{expanded} {residual} {}", tape.live_slots()).unwrap();
         for wire in &tape.wires {
             write!(words, " {}", wire.slot).unwrap();
@@ -247,6 +383,9 @@ fn exact_controls(
                 assert_eq!(tape.input(i, supplied), word);
             }
         }
+        words.push_str(&logs);
+        words.push_str(&released);
+        words.push_str(&retired);
         assert_eq!(tape.compact(observed).unwrap(), inputs);
     }
     let mut emit = |kind: &str, bound: usize, slots: &[u16], witness: &str| {
@@ -542,7 +681,7 @@ fn sparse_cases(out: &mut String) {
 }
 
 #[test]
-#[ignore = "requires lake build ForwardSweep CorrectionRepair FieldAllocation RecordBytes in formal"]
+#[ignore = "requires lake build ForwardSweep CorrectionRepair ExactCursor RecordBytes in formal"]
 fn check_physical_sweeps() {
     let mut input = String::new();
     // The comparison alone occupies no field slot. In the next graph,

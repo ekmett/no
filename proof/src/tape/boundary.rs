@@ -1,6 +1,8 @@
 //! Exact integer replay. In gate order, each reconstructed value stays
 //! available until both its last read and its turn in declaration order.
 //! Retained variables and constants already have durable storage.
+#[cfg(test)]
+use super::slot_tests::Access;
 use super::{Element, Field, Layout, Tape, NONE, RADIX, ZERO};
 
 type Observer<'a> = &'a mut dyn FnMut(usize, &[u64]);
@@ -100,9 +102,15 @@ impl<'a> Pending<'a> {
         let mut count = 0;
         self.0.walk_rows::<true>(Some(&mut emit), |i, replay| {
             if let Some(row) = tape.step(layout, i).row {
+                #[cfg(test)]
+                self.0.trace(Access::Row(i));
                 push(f.gather(row, |id| {
-                    let (owner, value) = &mut live[usize::from(tape.wires[id].slot)];
-                    if usize::from(*owner) != id {
+                    let slot = usize::from(tape.wires[id].slot);
+                    let (owner, value) = &mut live[slot];
+                    let miss = usize::from(*owner) != id;
+                    #[cfg(test)]
+                    self.0.trace(Access::Field { id, slot, miss });
+                    if miss {
                         *owner = id as u16;
                         *value = f.project(replay.word(id));
                         count += 1;
@@ -163,6 +171,15 @@ impl<'a> Boundary<'a> {
         self.slots.capacity() * size_of::<u16>()
     }
 
+    #[cfg(test)]
+    fn trace(&self, access: Access) {
+        if let Some(log) = self.reads {
+            if let Some(trace) = &mut log.borrow_mut().cursor {
+                trace.push(access);
+            }
+        }
+    }
+
     fn replay(&self) -> Replay<'_> {
         Replay {
             boundary: self,
@@ -203,6 +220,8 @@ impl<'a> Boundary<'a> {
                     }
                     pending += 1;
                 }
+                #[cfg(test)]
+                self.trace(Access::Emit(id, pending));
                 emit(id, replay.word(id));
             }
         }
@@ -259,6 +278,13 @@ impl Tape<'_> {
     /// prover's field coloring does not account for such reads, or for a
     /// blocked hash prefix. Compute the integer coloring independently.
     pub(super) fn exact_slots(&self) -> (Vec<u16>, usize) {
+        self.exact_slots_with(|_, _| {})
+    }
+
+    pub(super) fn exact_slots_with(
+        &self,
+        mut retire: impl FnMut(usize, usize),
+    ) -> (Vec<u16>, usize) {
         let mut last = vec![NONE; self.wires.len()];
         for (i, g) in self.graph.gates.iter().enumerate() {
             for &id in g.reads() {
@@ -280,6 +306,7 @@ impl Tape<'_> {
             for &id in gate.reads() {
                 if id < next && slots[id] != NONE && usize::from(last[id]) == i {
                     free.push(slots[id]);
+                    retire(id, i);
                     last[id] = NONE;
                 }
             }
@@ -292,6 +319,7 @@ impl Tape<'_> {
                     }
                     if usize::from(last[next]) <= i {
                         free.push(slots[next]);
+                        retire(next, i);
                     }
                 }
                 next += 1;
@@ -320,16 +348,22 @@ impl Replay<'_> {
     }
     fn step(&mut self, index: usize) -> Result<(), String> {
         let tape = &self.boundary.tape;
+        #[cfg(test)]
+        self.boundary.trace(Access::Gate(index));
         if let Some((id, out)) = tape.compact_step(index, |id| {
             #[cfg(test)]
             if let Some(log) = self.boundary.reads {
                 log.borrow_mut().loads.push(id);
             }
+            #[cfg(test)]
+            self.boundary.trace(Access::Read(id));
             self.word(id)
         })? {
             let start = self.start(id);
             let n = tape.graph.bits / 16;
             self.values[start..start + n].copy_from_slice(&out[..n]);
+            #[cfg(test)]
+            self.boundary.trace(Access::Write(id));
         }
         Ok(())
     }

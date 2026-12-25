@@ -1,7 +1,6 @@
 import ForwardSweep
 import CorrectionRepair
-import ExactAllocation
-import FieldAllocation
+import ExactCursor
 import RecordBytes
 import PlanText
 
@@ -17,11 +16,11 @@ private def sameSlots (p : Record.Plan) (rust : Colors) :=
   c.peak == rust.peak &&
     c.slots.map (fun k => if k == c.peak then 65535 else k) == rust.slots
 
-private def sameFirst (p : Record.Plan) (first : Array Nat) : Bool := Id.run do
+private def firstReads (p : Record.Plan) : Array Nat := Id.run do
   let mut expected := Array.replicate p.slots.length 65535
   for (row,k) in (FieldAllocation.rows p).zipIdx do
     for i in row.births do expected := expected.setIfInBounds i k
-  return expected == first
+  return expected
 
 private def exercise (p : Record.Plan) (c : Colors) (first : Array Nat) : Bool := Id.run do
   let gates := p.gates.zipIdx.filter (fun (g,_) => (Wiring.layout g).isSome)
@@ -45,17 +44,76 @@ private def exercise (p : Record.Plan) (c : Colors) (first : Array Nat) : Bool :
         if actual.data != Array.replicate c.peak 0 then return false
   return true
 
+-- Both integer walks share the full gate clock. Visiting a previously
+-- checked boundary skips test gates, including any comparisons after
+-- the final publication. Every actual operand read retains its position.
+private def integerTrace (p : Record.Plan) (c : Colors)
+    (checked lazyWalk released : String) : Bool := Id.run do
+  let mut full := "checked"
+  let mut visit := "lazy"
+  let mut freed := "released"
+  let mut pending := 0
+  let mut cursor := 0
+  let first := firstReads p
+  for (e,ids) in (FreeList.tag ExactSweep.Event.reads (ExactSweep.events p)).2 do
+    match e with
+    | .emit i =>
+      cursor := ExactCursor.advance p.gates.length c (fun j => first[j]?.getD 65535) cursor i
+      if cursor != pending then return false
+      let token := s!" e{i}@{pending}"
+      full := full ++ token
+      visit := visit ++ token
+    | _ =>
+      let mut step := s!" g{pending}"
+      for i in e.inputs do step := step ++ s!" r{i}"
+      if let some d := e.definition then
+        step := step ++ s!" w{d.z}"
+        visit := visit ++ step
+      full := full ++ step
+      pending := pending + 1
+    for i in ids do
+      if c.slot i < c.peak then freed := freed ++ s!" q{i}@{pending-1}"
+  return checked == full && lazyWalk == visit && released == freed
+
+private def fieldReleases (p : Record.Plan) : String := Id.run do
+  let mut freed := "retired"
+  for ((_,ids),k) in (FreeList.tag FieldAllocation.Row.operands (FieldAllocation.rows p)).2.zipIdx do
+    for i in ids do freed := freed ++ s!" q{i}@{k}"
+  return freed
+
+-- First observations depend on the retained rows of this layout,
+-- while addresses always come from the common closed intervals.
+private def fieldTrace (p : Record.Plan) (c : Colors) (mode : Mode)
+    (trace : String) (misses : List Nat) : Bool := Id.run do
+  let mut seen : Std.HashSet Nat := ∅
+  let mut loaded : Std.HashSet Nat := ∅
+  let mut log := if mode == .expanded then "expanded" else "residual"
+  let mut fresh := []
+  let slots := p.slots.toArray
+  for (g,k) in p.gates.zipIdx do
+    if ForwardSweep.selected mode slots seen g then
+      log := log ++ s!" g{k}"
+      for i in g.reads do
+        let first := !loaded.contains i
+        if first then
+          fresh := i::fresh
+          loaded := loaded.insert i
+        let tag := if first then "m" else "f"
+        log := log ++ s!" {tag}{i}@{c.slot i}"
+    seen := seen.insertMany g.reads
+  return log == trace && misses == fresh
+
 -- Compare fresh projections against the number observed inside Rust,
 -- and the ordered five-column sums against an uncached rational gather.
 -- The test pin is the declaration-order word vector itself.
 private def forward (p : Record.Plan) (scratch : Colors) (data xs : List Nat)
-    (params : String) (claim : Option SlotPeak.Witness) : Bool := Id.run do
+    (params expanded residual : String) (claim : Option SlotPeak.Witness) : Bool := Id.run do
   let some (a :: b :: peak :: slots) := (params.splitOn " ").mapM String.toNat? | return false
   let field := Colors.mk peak slots.toArray
   if !sameSlots p field || !SlotPeak.optimal p field claim then return false
   let cast := fun i : Nat => (i : Rat)
   let digest : ForwardSweep.Digest (List Nat) := ⟨[],fun h i => i::h,fun h => h == xs.reverse⟩
-  for (mode,count) in [(Mode.expanded,a),(.residual,b)] do
+  for (mode,count,trace) in [(Mode.expanded,a,expanded),(.residual,b,residual)] do
     let gs := ForwardSweep.chosen mode p
     let rows := gs.filterMap (Air.lower (cast ∘ Record.values xs))
     let points := (List.range rows.length).map fun i : Nat => (i+1 : Rat)
@@ -63,6 +121,7 @@ private def forward (p : Record.Plan) (scratch : Colors) (data xs : List Nat)
     let z : Rat := -2
     let sample := fun d => ForwardSweep.openings mode p scratch field data cast d n z points
     let some (misses,answer) := sample digest | return false
+    if !fieldTrace p field mode trace misses then return false
     if (sample {digest with matchesPin := fun _ => false}).isSome then return false
     let reads := (List.range xs.length).filter (ExactSweep.used gs)
     if misses.length != count || misses.mergeSort != reads then return false
@@ -135,14 +194,16 @@ private def exactCase (mode source : String) (p : Record.Plan) (c : Colors)
     return mode == "invalid" && provisional.isNone
   for n in [0,1,xs.length / 2,xs.length,xs.length + 1] do
     if ExactSweep.visit p c data n != some (xs.take n) then return false
-  let [emitted, tape, projections, raw, offsets] := words.splitOn "|" | return false
+  let [emitted, tape, projections, raw, offsets, checked, lazyWalk, expanded, residual,
+       released, retired] := words.splitOn "|" | return false
+  if !integerTrace p c checked lazyWalk released || fieldReleases p != retired then return false
   let some payload := bytes | return false
   if raw != String.intercalate " " ("bytes" :: payload.map (toString ·.toNat)) then return false
   let some buffer := TextRecord.decodeValues tape | return false
   if buffer != Boundary.tapeInputs p data xs then return false
   if !checkInputs p .opening xs data offsets || !checkInputs p .affine xs buffer offsets then return false
   return mode != "invalid" && TextRecord.decodeValues emitted == some xs &&
-    forward p c data xs projections claim
+    forward p c data xs projections expanded residual claim
 
 -- Compare every write and retained correction in order, in the field
 -- selected by the Rust run. Read each prior/current boundary independently.
@@ -224,7 +285,7 @@ def main : IO Unit := do
       let ok := SlotSweep.check p c
       let accepted := SlotPeak.optimal p c claim
       let correct := match verdict,claim with
-        | "accept",_ => accepted && sameSlots p c && sameFirst p first.toArray
+        | "accept",_ => accepted && sameSlots p c && firstReads p == first.toArray
         | "renamed",_ => accepted
         | "reject",_ => !ok
         | "suboptimal",some w => ok && !accepted && SlotPeak.witness p w && w.wires.length < c.peak

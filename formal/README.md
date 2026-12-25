@@ -2449,10 +2449,15 @@ still occupies its slot until publication, and a later comparison
 can extend its lifetime beyond publication.
 
 The same free-list proof gives exact scratch its minimum size, with
-zero slots exactly when the plan has no generated destinations. The proof relates retirement
-at the final observation to Rust's last gate and publication cursor.
-The Rust test also compares every resulting slot, including the order
-of reuse after several operands retire together.
+zero slots exactly when the plan has no generated destinations.
+[ExactCursor.publication](ExactCursor.lean) equates the number of gates
+preceding each emission with the visitor's cursor. The cursor crosses
+the first gate if one exists and advances through every definition
+needed by the declaration prefix. With zero scratch slots it never
+needs a second gate to publish a word. Validation still checks every
+remaining gate. [SlotCases.lean](SlotCases.lean) compares both walks
+with Rust and checks the order and gate of each retirement, including
+releases after the last allocation.
 
 [ExactPeak.lean](ExactPeak.lean) uses the same overlap check for integer
 scratch. Only a definition starts a lifetime. Exact comparisons and
@@ -2500,7 +2505,9 @@ assignment. A second fold consumes the words in declaration order.
 the pinned field and updates five sums over the selected rows. Its proof
 uses the same slot certificate as the reverse sweep. Each distinct wire
 in an active row needs one projection, even if a square reads it twice.
-The miss list in the model measures this work. Rust keeps a count.
+The production verifier counts those projections. The test harness
+also compares their order, every cache hit and the physical slot
+accessed by each operand in both layouts.
 
 With the prescribed number of weights, `opens_iff` releases an opening
 exactly when the compact replay and the supplied pin comparison both
@@ -2777,6 +2784,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.RecordLimbs.Inputs.ordered, bounds, from_full and No.RecordLimbs.replay_iff](RecordInputs.lean) | Literal, supplied and cut offsets form distinct consecutive ranges within their buffers. Both packed layouts recover the full record on every retained wire. | [Rust input addresses](../proof/src/tape.rs) and [offset comparison](SlotCases.lean) |
 | [No.RecordLimbs.Inputs.valid_iff, flat_unique and pending_iff](RecordInputs.lean) | At every positive stride, a checked raw buffer determines exactly one vector of supplied words and the same table as packing those words. | [Pending boundary](../proof/src/tape/boundary.rs) |
 | [No.ExactSweep.scheduled_inputs](PlanSchedule.lean) and [No.ExactAllocation.checked, peak and minimum](ExactAllocation.lean) | The allocator generates safe minimum-size scratch for every decoded plan at the fixed gate and publication orders. | [Rust allocation](../proof/src/tape/boundary.rs) and [slot comparison](SlotCases.lean) |
+| [No.ExactCursor.publication, cursor_le and zero_slots](ExactCursor.lean) | Gate order and declaration order give the same cursor at every publication, including the initial durable prefix. | [Rust visitor](../proof/src/tape/boundary.rs) and [cursor comparison](SlotCases.lean) |
 | [No.RecordLimbs.compactBytes_iff, framed_payload_iff and framed_spelling](RecordBytes.lean) | Compact files require canonical decimal words and exact separators. Replaying them gives the full record's little-endian bytes. | [Rust byte stream](../proof/src/tape/slot_tests.rs) and [Lean comparison](SlotCases.lean) |
 | [No.Boundary.emitted](BoundaryWriter.lean) and [No.Ascii.roundtrip](Ascii.lean) | Printing any checked assignment produces a compact UTF-8 file whose exact replay recovers every declaration. | [Rust emission](../proof/src/tape.rs) and [opening comparison](SignedOpeningCases.lean) |
 | [No.ExactSweep.gate_order and monitor_eq](ExactSweep.lean) | Observing each checked gate and each declaration in one pass agrees with separate folds over the fully checked assignment, including rejection. | [Checked rows](../proof/src/tape/boundary.rs) |
@@ -2786,7 +2794,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WireReads.partition, byte_count and block_bytes](WireReads.lean) | A single duplicate-free list of byte ranges covers used supplied inputs and all reconstructed nonlinear cuts. Each block is the original little-endian word. | [Read counts](../BACKEND.md#what-the-compact-verifier-reads) |
 | [No.WireReads.disclosed](WireReads.lean) | After exact replay and a matching pin, agreement on the requested blocks gives the same five values as the pinned forward traversal. The full declaration hash and the field projection log remain separate obligations. | [Compact verifier](../proof/src/opening/fresh.rs) and [disclosed comparison](WireCases.lean) |
 | [No.WireOpening.linked, accepted and signed](WireOpening.lean) | For one prior bounded record, correct byte answers and the nested sampling premises imply the existing linked-trace hypothesis and, at sufficiently many certified primes, integer acceptance. | [Open authentication obligations](../SOUNDNESS.md#linear-answers-on-the-fixed-bytes) |
-| [No.ForwardSweep.projected, opens_iff and streamed_opening](ForwardSweep.lean) | A checked field coloring permits one projection per distinct active wire. A successful compact replay and matching pin yield the five interpolated openings. | [Streaming verifier](../proof/src/opening/fresh.rs) and [projection counts](../proof/src/tape/slot_tests.rs) |
+| [No.ForwardSweep.projected, opens_iff and streamed_opening](ForwardSweep.lean) | A checked field coloring permits one projection per distinct active wire. A successful compact replay and matching pin yield the five interpolated openings. | [Streaming verifier](../proof/src/opening/fresh.rs) and [projection traces](../proof/src/tape/slot_tests.rs) |
 | [No.PreparedProjection.address, bytes_fold, openings and residual](PreparedProjection.lean) | Resident row indices select the original byte blocks. Every later outside point gives all five interpolated columns. | [Prepared verifier](../proof/src/opening/prepared.rs) and [plan changes](../proof/tests/prepared.rs) |
 | [No.ExactSweep.visit_prefix and visit_all](ExactSweep.lean) | After successful replay, skipping checks preserves slot ownership and returns the same words through any requested declaration. | [Checked boundary visits](../proof/src/tape/boundary.rs) |
 | [No.Relabel.equivalent and transport](Relabel.lean) | A checked permutation of omitted destinations transports compact replay and preserves both row layouts at a common field projection. | [Renaming benchmark](../proof/bench/destinations.rs) |

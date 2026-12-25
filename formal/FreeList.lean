@@ -32,7 +32,7 @@ private def enter (s : Pool) (wires : List Nat) := wires.foldl occupy s
 private def retire (s : Pool) (ids : List Nat) :=
   {s with free := (ids.filterMap s.get).reverse ++ s.free}
 
-private def tag (uses : E → List Nat) (es : List E) :=
+def tag (uses : E → List Nat) (es : List E) :=
   es.foldr (fun e (later,rows) =>
     let last := (uses e).eraseDups.filter (fun i => !later.contains i)
     (later.insertMany (uses e),(e,last) :: rows))

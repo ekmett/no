@@ -59,6 +59,7 @@ pub(crate) struct Reads {
     pub hash_bytes: u64,
     pub loads: Vec<usize>,
     pub projections: Vec<usize>,
+    cursor: Option<Vec<slot_tests::Access>>,
 }
 
 mod boundary;
@@ -109,6 +110,10 @@ impl Plan {
 
 impl<'a> Tape<'a> {
     pub fn compile(graph: &'a Plan) -> Result<Self, String> {
+        Self::compile_with(graph, |_, _| {})
+    }
+
+    fn compile_with(graph: &'a Plan, mut retire: impl FnMut(usize, usize)) -> Result<Self, String> {
         // CUT is temporary until we assign indices to private inputs.
         const CUT: u16 = NONE - 1;
         if graph.wires.len() > usize::from(CUT) || graph.gates.len() > usize::from(NONE) {
@@ -176,6 +181,7 @@ impl<'a> Tape<'a> {
             for &id in e.reads() {
                 if usize::from(last[id]) == i {
                     free.push(wires[id].slot);
+                    retire(id, i);
                     last[id] = NONE;
                 }
             }

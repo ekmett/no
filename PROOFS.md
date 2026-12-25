@@ -1068,8 +1068,16 @@ and cannot contribute to this lower bound. A matching scratch assignment
 has minimum size and gives the same replay result as every other checked
 assignment, including rejection.
 
-The first check and subsequent visits share one gate cursor. Validation
-runs through all remaining gates even after emitting the final word.
+[ExactCursor.lean](formal/ExactCursor.lean) relates the two ways of
+scheduling publication. The allocator advances one gate and releases
+all declarations now available. The visitor works through declarations
+in order and advances just far enough to supply the next word. Both
+cross the first gate before publishing a leading durable word. Each
+generated word waits for its own definition and every earlier
+declaration. With no scratch slots, the visitor can publish all words
+after the first gate.
+
+Validation runs through all remaining gates even after emitting the final word.
 A visit to an immutable checked boundary skips residual tests and stops
 at that word. For any requested output prefix, `visit_prefix` proves that
 skipping those tests preserves scratch ownership and returns the same
@@ -1294,8 +1302,9 @@ layouts.
 uses the fewest possible field slots for this row order. A witness names
 one ring gate and distinct wires whose lifetimes include that gate, from
 first read through last read. These lifetimes can overlap even when the
-wires never occur together in a row. Comparisons contribute no field
-reads. The listed wires must fit simultaneously under any valid coloring.
+wires never occur together in a row. Equality reads both operands in the
+field. The other comparisons contribute no field reads. The listed wires
+must fit simultaneously under any valid coloring.
 If their count matches the allocated peak, the witness proves minimality.
 An empty field schedule uses zero slots. This bound allows renaming
 colors and changing the free list. It assumes fixed wire lifetimes and
@@ -1320,8 +1329,13 @@ Its peak equals the largest overlap of generated words, including
 gate endpoints and delayed publication. The test compares Rust's slot
 vector with the generated one. A square exercises repeated reads,
 and two operands retired at the same gate exercise the order of reuse.
-The test compares words observed during validation with those from the
-later declaration-order traversal and from Lean replay.
+The test compares the ordered reads, writes and gate position of every
+publication during validation and a later visit. Dropping the output
+callback must leave the full sequence of integer checks intact. For both
+expanded and residual rows Lean checks the original gate positions,
+physical field slots and cache hits and misses in column order. Both
+allocators also report each release, even if the slot is never reused.
+These observations belong only to the test harness.
 [RecordLimbs.lean](formal/RecordLimbs.lean) runs the same schedule with
 16-bit digits in 64-bit cells for both reconstructed and checked sums
 and products. The comparison gates use inputs whose low and high digits
@@ -1354,7 +1368,7 @@ in the selected modulus. Cases include slot reuse, repeated operands,
 omitted rows and distinct integer squares with equal projections.
 
 ```sh
-(cd formal && lake build ForwardSweep CorrectionRepair FieldAllocation RecordBytes)
+(cd formal && lake build ForwardSweep CorrectionRepair ExactCursor RecordBytes)
 cargo test --locked --release --manifest-path proof/Cargo.toml --lib \
   tape::slot_tests::check_physical_sweeps -- --exact --ignored --nocapture
 ```
