@@ -467,6 +467,7 @@ roots = [
   "CausalFri",
   "ResidualRun",
   "Retry",
+  "NativeRetry",
   "Signed",
   "SignedPlan",
   "SignedTerms",

@@ -557,6 +557,40 @@ including data referenced through other digests. It must also justify
 the sampling and authentication hypotheses under the complete adaptive
 history. The cache theorem does not supply that hash reduction.
 
+### False acceptance by the native Lean verifier
+
+[No.NativeRetry.sound](formal/NativeRetry.lean) counts a concrete
+event. Fix the plan text and either the expanded or residual layout.
+On each tape consider the entire list of attempted files, allowing
+the files to vary with the replies. A failure occurs if at least one
+attempt returns `true` from [NativeProjection.verify](formal/NativeProjection.lean)
+on a full opening whose inputs return `false` from `Record.check`.
+The count includes attempts abandoned after a successful check.
+
+For equally likely tapes, add the five retry terms above to
+`(D·R + 3·D·(D−1)/2) / 2^256`, where D counts fresh digest inputs and
+R counts root declarations. Both histories must concern the same tapes
+and hash suites. The proof uses a union bound. The verifier's layout
+check ensures a positive outside denominator on any accepting file.
+
+On a safe Merkle history the reader supplies authenticated rows from
+the earlier root declarations. The proof recovers the first successful
+candidate from the SHAKE bytes, checks the outside point against the
+coset, and identifies the five claims with the linked integer rows.
+It derives the fifteen weighted columns and all fold checks through
+the constant. Masking the actual 512 words gives an ordered sequence
+whose paths pass, including both signs at each initial pair. These
+facts yield a complete accepting chain in the retry cache.
+
+The theorem assumes a 32-byte digest interface, the conditional laws
+of both histories, and `Recorded` on safe Merkle histories. This last
+premise connects the reader's hash calls and derived replies to the
+logged commitments, integer assignment and typed requests, including
+all candidate counters through the selected one. Justifying those
+connections for real hash inputs, prior fixation and shared XOF
+prefixes remains separate. The result concerns the Lean verifier.
+Equivalence with Rust and security of the concrete hashes remain open.
+
 ### Consequences for arithmetic evidence
 
 [No.ResidualRun.compiled](formal/ResidualRun.lean) covers a decoded,

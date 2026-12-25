@@ -6699,6 +6699,12 @@ alone cannot exclude earlier requests from another party. `bound` still
 assumes the ideal one-run experiment on that same record. These results
 do not establish that actual hash outputs obey its sampling assumptions.
 
+[NativeRetry.lean](NativeRetry.lean) bounds false acceptance by
+`NativeProjection.verify` for full records in either layout. It
+derives `Retry.Accepted` from the parsed files and the Merkle and
+challenge logs. No ideal `SingleRun.Run` is required. The files may be
+selected after retries. See the [logging assumptions and bound](../SOUNDNESS.md#false-acceptance-by-the-native-lean-verifier).
+
 `compact_fold` identifies the ordered input to any subsequent fold
 with the fresh compact sweep. `bytes_fold` starts from the compact file,
 uses both computed allocations and checks the pin against the header
@@ -7227,6 +7233,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.CausalFri.prepare, replay and complete](CausalFri.lean) | One honest strategy commits each layer before drawing its challenge. Successful native sampling yields accepted proof bytes. | [Transcript order](../proof/src/field/fri.rs) |
 | [No.ResidualRun.fixed, prepared, table, compiled and triangle](ResidualRun.lean) | One-run bound on the public residual gate list, including comparison compilation and the triangle judgment. | [Residual verifier](../SOUNDNESS.md#one-residual-layout-oracle-interaction) |
 | [No.Retry.coverage, counts, sound and residual](Retry.lean) | Adaptive search can reuse the same typed answers and choose a complete transcript after all replies. Each fresh address consumes its own stage budget. | [Retry assumptions](../SOUNDNESS.md#adaptive-retries-across-commitments) |
+| [No.NativeRetry.extracted and sound](NativeRetry.lean) | Bound the probability that any attempted file passes the linked Lean verifier for a rejected full record, in either layout. | [Executable acceptance event](../SOUNDNESS.md#false-acceptance-by-the-native-lean-verifier) |
 | [No.Coset.distinct, extension and clean](Coset.lean) | A certified half-power and noncolliding shift provide distinct extension points and the required opposite-pair order at every fold. The nonexceptional challenges remain a premise. | [Domain construction](../proof/src/field/deep.rs) |
 | [No.Coset.indexed_iff](Coset.lean) | Reducing the original query index modulo each current half length implements the repeated-squaring path, including changes of sign. | [Physical pair indices](../proof/src/field/fri.rs) |
 | [No.Montgomery.four_limbs, multiply and block_step](Montgomery.lean) | Low-limb cancellation, canonical reduction, encoded products and raw-block projection, including unreduced blocks below 2²⁵⁶. | [Field operations](../proof/src/field.rs) |
