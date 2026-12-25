@@ -107,6 +107,15 @@ the typing of `absurd` and `contradict`, and the impossibility of closed
 impredicative product. `Core.Conv.neg_iff` proves injectivity of refutation
 for conversion, independently of the interpretation into propositions.
 
+[Signed.lean](Signed.lean) proves that biasing a signed word preserves
+order, that the two directed gaps are unique and exchange under swapping
+or reflection, and that all six comparisons can be read from the gaps.
+For a comparison-only plan at a common width, `compiled` relates signed
+truth to the original compiled record checker and its unique scratch
+values. `frequent` transfers the conditional sampled-trace result for
+certified characteristics. The arithmetic identities have no signed
+source compiler attached to them yet.
+
 [Chu.lean](Chu.lean) proves that the four pointwise inverse laws in
 [isomorphism.no](../examples/isomorphism.no) characterize inverse maps in a
 model with two carriers and a pairing. Separation makes the positive laws

@@ -81,6 +81,25 @@ with tempfile.TemporaryDirectory() as tmp:
                 full.write_text(values(*corrupted))
                 run(lean,expanded,full,bad=True)
                 run(replay,expanded,full,bad=True)
+    # Biased comparison on signed inputs. Only the two source words
+    # receive the offset. Check the exact scratch layout in both orders.
+    for width in (16, 256, 512):
+        bias = 1 << (width - 1)
+        compile_plan(f"NO-NAT-1 {width}\nv\nv\nne 0 1\n")
+        for x,y in [(-3,5), (5,-3), (-5,-3), (-bias,bias-1), (0,-1)]:
+            u,v = x+bias,y+bias
+            d = abs(y-x)
+            expanded_values = lift(values(u,v))
+            assert expanded_values == values(u,v,max(y-x,0),max(x-y,0),max(u,v),d,d-1)
+            if x == -3 and width == 16:
+                proof(expanded_values)
+        lift(values(bias,bias),bad=True)
+        compile_plan(f"NO-NAT-1 {width}\nv\nv\nlt 0 1\n")
+        for x,y in [(-3,5), (-bias,bias-1), (-1,0)]:
+            u,v = x+bias,y+bias
+            assert lift(values(u,v)) == values(u,v,y-x,y-x-1)
+            lift(values(v,u),bad=True)
+        lift(values(bias,bias),bad=True)
     # Without the zero product, equal inputs with both slacks nonzero
     # can pass all additions. The canonical expansion rejects that row.
     diseq = compile_plan("NO-NAT-1 16\nv\nv\nne 0 1\n")

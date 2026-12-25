@@ -627,6 +627,16 @@ forces the common endpoint `h` to be the maximum, and the final
 successor forces a positive difference. Even when one operand is zero
 and the other is the largest word, no auxiliary needs another bit.
 
+The same plan compares signed inputs of a common width. For example,
+in 16 bits store `−3` as 32765 and `5` as 32773. Strict comparison
+uses 8 and 7 as the two unsigned auxiliary values. Disequality uses
+0 and 8 in opposite orders depending on the order of the inputs. Their
+sum is the absolute distance. [Signed.lean](formal/Signed.lean) proves
+this interpretation of an existing comparison plan. The application
+must specify the signed interpretation of the inputs. The plan format
+does not distinguish it from an unsigned claim, and the ordinary
+addition and multiplication gates still operate on natural numbers.
+
 ```sh
 (cd formal && lake build no-check)
 cargo build --locked --release
