@@ -84,7 +84,7 @@ theorem prepared (d : Application) :
   rw [instructions,List.mapM_cons,fields _ (by simp)]
   rfl
 
-private theorem typed {pool : Pool} {x : Head} {y : AnswerKey.Cell}
+theorem typed {pool : Pool} {x : Head} {y : AnswerKey.Cell}
     (seen : LiteralSpine.read pool x = some y) {n : Bool} (tag : y.isInt = !n) :
     (payload x).natural = n := by
   unfold LiteralSpine.read WordPool.read at seen

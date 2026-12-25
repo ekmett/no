@@ -2099,6 +2099,23 @@ evaluates the closed family using those comparisons and the live
 integer updates. Both sides of every conjunction must be decidable,
 including a comparison following a false result.
 
+[FamilyRewrite.lean](FamilyRewrite.lean) follows substitution through
+the remaining lambda telescope. A closed subtree or one that omits
+the current argument requires no rewrite visits. The traversal
+preserves the de Bruijn index of every later argument and visits
+every occurrence of the current one. [ProofHead.lean](ProofHead.lean)
+interleaves these visits with the head descents that expose the
+closed family body.
+
+[ProofVisit.lean](ProofVisit.lean) checks the `decide` phase of a
+realized scalar application. It reads the displayed literals from
+the live pool and forces each normalized comparison. A conjunction
+exposes both child heads before either child decision. A negation
+reads its comparison again. `trace_ok` derives the ordered visits
+from this execution, and `paid` identifies the exact prefix reached
+at any whole-trial allowance. This covers the supported scalar
+syntax and the current cost model.
+
 [PooledClaim.lean](PooledClaim.lean) loads displayed literals and
 hidden inputs in one pool, checks these bindings, runs the shared
 arithmetic, evaluates the family and restores the original pool.
@@ -4140,6 +4157,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SharedCalc.PooledSource.trial_ok and certificate](PooledSource.lean) | The ordered input handles feed the original variable IDs and preserve arithmetic status on rewind. | [Computed argument checks](../src/core/frontend/computed.rs) |
 | [No.ClaimBindings.check_iff](ClaimBindings.lean) and [No.PooledClaim.trial_eq and read_eq](PooledClaim.lean) | Live-word checks preserve pins, aliases and the computed answer decision under the stated LF obligations. | [Claim matching](../src/core/frontend.rs) |
 | [No.WordPool.Arithmetic.comparison_eq](IntegerCompare.lean) and [No.FamilyDecision.all_ok](FamilyDecision.lean) | The full conjunction agrees with the family predicates on the displayed tuple under checked operand sorts. | [Closed decision](../src/core/lf.rs) |
+| [No.FamilyRewrite.traversal](FamilyRewrite.lean), [ProofHead.entered](ProofHead.lean) and [ProofVisit.trace_ok and paid](ProofVisit.lean) | Instantiation and the closed decision determine proof checking visits at every fuel cut. | [Family reduction](../src/core/lf.rs) and [phase checks](../tests/bench/answer_trace.rs) |
 | [No.LiteralSpine.visited](LiteralSpine.lean) and [No.ClaimKey.published](ClaimKey.lean) | Right-to-left weak-head visits preserve the typed public key and withhold it on exhaustion. | [Key extraction](../src/decoder/answers.rs) and [partial visits](../tests/bench/answer_trace.rs) |
 | [No.ClaimVisit.traced and paid](ClaimVisit.lean) | A checked family application gives the same ordered visits as its scoped claim program at every fuel cut. | [Measured claim checks](../tests/bench/answer_trace.rs) |
 | [No.ClaimElab.issued](ClaimElab.lean) | The opened claim and its family domains determine the checked application and its charge through the input boundary. | [Elaboration](../src/core/elab.rs) and [phase costs](../tests/bench/answer_trace.rs) |

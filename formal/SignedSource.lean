@@ -413,8 +413,8 @@ theorem forIn_ok {α β : Type} {xs : List α} {init out : β}
       exact finish ▸ next
     | yield b => exact ih finish next
 
-theorem declaration_typed {source allowAll d} (ok : declaration source allowAll = some d) :
-    constantName d.name = true ∧ ∀ t ∈ d.atoms, t.Typed d.sorts := by
+private theorem declaration_body {source allowAll d} (ok : declaration source allowAll = some d) :
+    (constantName d.name = true ∧ ∀ t ∈ d.atoms, t.Typed d.sorts) ∧ d.atoms.toList ≠ [] := by
   have initial := unsigned source
   unfold declaration at ok
   obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
@@ -439,22 +439,24 @@ theorem declaration_typed {source allowAll d} (ok : declaration source allowAll 
   split at ok <;> try contradiction
   rename_i marker
   obtain ⟨⟨atoms,rest⟩,run,ok⟩ := Option.bind_eq_some_iff.mp ok
-  have typed : ∀ t ∈ atoms, t.Typed nat := by
+  have typed : (∀ t ∈ atoms, t.Typed nat) ∧ atoms.toList ≠ [] := by
     rw [Std.Range.forIn_eq_forIn_range'] at run
-    suffices full : (∀ t ∈ atoms, t.Typed nat) ∧ Unsigned rest from full.1
-    apply forIn_ok run (fun _ state => (∀ t ∈ state.fst, t.Typed nat) ∧ Unsigned state.snd)
-    · refine ⟨by simp,?_⟩
+    suffices full : (∀ t ∈ atoms, t.Typed nat) ∧ Unsigned rest ∧
+        (0 < (0 : Nat) ∨ atoms.toList ≠ []) from ⟨full.1,full.2.2.resolve_left (by decide)⟩
+    apply forIn_ok run (fun left state => (∀ t ∈ state.fst, t.Typed nat) ∧ Unsigned state.snd ∧
+      (0 < left ∨ state.fst.toList ≠ []))
+    · refine ⟨by simp,?_,.inl (by simp [Std.Range.size])⟩
       have dropped := clean.next.next.drop nat.size
       rw [marker] at dropped
       exact dropped.next
-    rintro _ ⟨seen,words⟩ _ out ⟨valid,more⟩ step
+    rintro _ ⟨seen,words⟩ _ out ⟨valid,more,_⟩ step
     obtain ⟨⟨t,tail⟩,hit,h⟩ := Option.bind_eq_some_iff.mp step
     obtain ⟨terms,rest⟩ := atom_typed more hit
     dsimp only at h
     split at h <;> simp at h <;> subst out
     all_goals
       exact ⟨fun u mem => (Array.mem_push.mp mem).elim (valid u) (fun eq => eq.symm ▸ terms),
-        by first | exact rest.next | exact rest⟩
+        by first | exact rest.next | exact rest, .inr (by simp)⟩
 
   dsimp only at ok
   split at ok <;> try contradiction
@@ -462,8 +464,13 @@ theorem declaration_typed {source allowAll d} (ok : declaration source allowAll 
   obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain rfl := Option.some.inj ok
   dsimp only
-  refine ⟨by simpa [guard] using name,?_⟩
-  exact typed
+  exact ⟨⟨by simpa [guard] using name,typed.1⟩,typed.2⟩
+
+theorem declaration_nonempty {source allowAll d} (ok : declaration source allowAll = some d) :
+    d.atoms.toList ≠ [] := (declaration_body ok).2
+
+theorem declaration_typed {source allowAll d} (ok : declaration source allowAll = some d) :
+    constantName d.name = true ∧ ∀ t ∈ d.atoms, t.Typed d.sorts := (declaration_body ok).1
 
 theorem declaration_info {source allowAll d} (ok : declaration source allowAll = some d) :
     constantName d.name = true ∧ ∀ t ∈ d.atoms, t.left.Scoped d.sorts.size ∧ t.right.Scoped d.sorts.size := by
@@ -475,6 +482,7 @@ theorem declaration_scoped {source allowAll d} (ok : declaration source allowAll
   (declaration_info ok).2
 
 #print axioms declaration_typed
+#print axioms declaration_nonempty
 #print axioms declaration_info
 #print axioms Operand.run_eq
 #print axioms declaration_scoped
