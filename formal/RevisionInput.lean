@@ -27,18 +27,18 @@ def beginBatch (p : Plan) (n : Nat) (ds : List Def) (fields : List String) :=
 def cachedToken (before : Bank) (e : Nat × String) : Option Word :=
   (before e.1).filter fun w => e.2 != "" && e.2 == w.token
 
-private def reuse (before : Bank) (n : Nat) (e : Nat × String) :=
+def decodeToken (before : Bank) (n : Nat) (e : Nat × String) :=
   match cachedToken before e with
   | none => token n e
   | some w => some (e.1,w)
 
 def cachedBatch (p : Plan) (n : Nat) (before : Bank) (ds : List Def) (fields : List String) :=
-  collectWords p ds fields (reuse before n)
+  collectWords p ds fields (decodeToken before n)
 
 private theorem Session.decode_eq {p n h} (prior : Session p n h) :
-    reuse (packed p h).read n = token n := by
+    decodeToken (packed p h).read n = token n := by
   funext e
-  unfold reuse
+  unfold decodeToken
   split
   · rfl
   · next w hit =>
@@ -107,12 +107,18 @@ private theorem parsed {entries : List (Nat × String)}
     exact ⟨by rw [List.map_cons,keys]; rfl,List.forall_mem_cons.mpr
       ⟨⟨⟨fit,fun _ => got⟩,sent⟩,checked⟩⟩
 
+theorem Session.decoded_labels {h : Snapshot} {entries : List (Nat × String)}
+    (prior : Session p n h) (read : entries.mapM (decodeToken (packed p h).read n) = some xs) :
+    xs.map origin = entries := by
+  rw [prior.decode_eq] at read
+  exact (parsed read).1
+
 -- The streaming reader can have supplied a proper prefix when a
 -- later token is malformed or absent. Clip at the end of either list.
 def suppliedPrefix (p : Plan) (n : Nat) (before : Bank) (ds : List Def)
     (fields : List String) (k : Nat) := do
   let ids := supplied (Boundary.mask p.slots ds)
-  return (← ((ids.zip fields).take k).mapM (reuse before n)).reverse
+  return (← ((ids.zip fields).take k).mapM (decodeToken before n)).reverse
 
 theorem supplied_complete (p n before ds fields xs)
     (read : cachedBatch p n before ds fields = some xs) :

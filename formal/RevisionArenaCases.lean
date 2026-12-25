@@ -1,4 +1,4 @@
-import RevisionHistory
+import RevisionIntake
 
 /- Read a plan and a sequence of actual full or compact word records.
    Reconstruct omitted outputs from the plan in gate order. -/
@@ -39,7 +39,8 @@ private def observe (p : Plan) (h : Snapshot) (m : Memory) (line : String) :
   let n := p.width/16
   let before := m.read n
   let ids := List.range p.slots.length
-  let result := m.attempt p text
+  let input := m.intake p text
+  let result := input.traverse m p text
   let proposalOk := result.output.isSome
   guard (proposalOk = (status != "reject"))
   let verify : Verify := fun _ _ => status == "accept"
@@ -54,9 +55,10 @@ private def observe (p : Plan) (h : Snapshot) (m : Memory) (line : String) :
   let bank := packed p next
   guard (post.1 == bank.slots && post.2.tokens == (store bank).tokens &&
     post.2.limbs == (store bank).limbs)
-  -- Entering a gate means all the tokens were consumed. A rejected
-  -- input can stop during decoding and leave this prefix unspecified.
-  let parsed ← if result.events.isEmpty then some [] else parses p before text
+  let parsed := input.parsed before
+  let attempts := match input.reason with
+    | .invalid i => parsed.map toString ++ [s!"!{i}"]
+    | _ => parsed.map toString
   let mut moved := []
   if status == "accept" then
     let changed := fun i => (before i).map Word.token != (post.read n i).map Word.token
@@ -82,7 +84,7 @@ private def observe (p : Plan) (h : Snapshot) (m : Memory) (line : String) :
   return (next,post,String.intercalate "|"
     [status,locations,declarations,String.intercalate " " slots,String.intercalate " " spelling,
       String.intercalate " " events,String.intercalate " " moved,
-      String.intercalate " " (parsed.map toString),emitted])
+      String.intercalate " " attempts,emitted])
 
 def main : IO Unit := do
   let spaces::rest := (← (← IO.getStdin).readToEnd).trim.splitOn "\n"

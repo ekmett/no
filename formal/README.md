@@ -4468,8 +4468,8 @@ of fresh decimal parses after a success. Keep only supplied IDs whose
 spelling differs from the prior. A cold input decodes every supplied
 token. An omitted compact destination can change digits without
 consuming a token. The comparison records the IDs during Rust parsing,
-checks the order when the token loop completes and checks the public
-counter after publication. A failed trial leaves the last count intact.
+checks the order even on failed trials and checks the public counter
+after publication. A failed trial leaves the last count intact.
 
 [RevisionHistory.lean](RevisionHistory.lean) carries the retained slot
 map, spellings and flat limb array across arbitrary trials. The next
@@ -4491,6 +4491,15 @@ The proof uses the complete omission mask even for a stopped walk.
 It bounds the slot map, sparse proposal and pending spellings before
 the first failing gate, separately from the retained words.
 
+[RevisionIntake.lean](RevisionIntake.lean) follows the supplied fields
+in declaration order. A missing, extra or malformed field can follow
+earlier successful reads. A compact field with a leading zero stops
+before the token cache is consulted, even if a full record cached that
+exact spelling. The comparison preserves the IDs decoded so far and
+identifies a failed decimal conversion separately. `Retained.intake`
+locates the first unconsumed input and recovers the bounded proposal
+just before it. Only a complete record can enter the gate walk.
+
 For `c ≤ 4096` declared wires and `n ≤ 32` limbs per word, one arena
 holds at most `c*n` limbs. Its initialized storage uses eight bytes
 per limb. The wire encoding emits two bytes per limb. An empty
@@ -4505,7 +4514,7 @@ for any cast and weights. The comparison uses the same word emitter
 as Rust's declaration stream and checks every byte before publication.
 
 ```sh
-(cd formal && lake --wfail build RevisionPrefix)
+(cd formal && lake --wfail build RevisionIntake)
 cargo test --locked --release --manifest-path proof/Cargo.toml --features bench --lib \
   tape::revisions::tests::compare_arenas -- --exact --ignored --nocapture
 ```

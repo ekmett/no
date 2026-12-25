@@ -150,6 +150,11 @@ fn attempt(
             assert!(plan.wires[id].is_none());
             decoded.push(id.to_string());
         }
+        Event::Invalid(id) => {
+            assert!(visits.is_empty() && writes.is_empty());
+            assert!(plan.wires[id].is_none());
+            decoded.push(format!("!{id}"));
+        }
         Event::Gate(i, result) => {
             assert!(writes.is_empty());
             assert_eq!(visits.len(), i);
@@ -237,11 +242,6 @@ fn attempt(
             format!("{kind}{i}")
         })
         .collect();
-    // Entering the first gate certifies that the token loop finished.
-    // Earlier failures may have decoded only a prefix.
-    if visits.is_empty() {
-        decoded.clear();
-    }
     let (sources, words, emitted) = trace.unwrap_or_default();
     let mut slots = Vec::new();
     let mut tokens = Vec::new();
@@ -290,9 +290,21 @@ fn histories() -> Result<(String, String), String> {
             (Accept, "$boundary 5 2 90"),
             (Accept, "$values 7 5 50 49 2 90"),
         ],
+        // Observe the full prefix before an arity or spelling error.
+        [(Reject, "$values ? 5 50 49 2 90"); 2],
+        [(Reject, "$boundary ? 2 90"); 2],
+        [(Reject, "$boundary 6 3 ?"); 2],
+        [(Reject, "$boundary 6 3"); 2],
+        [(Reject, "$boundary 6 3 91 0"); 2],
+        [(Reject, "$values 007 6 82 81"); 2],
+        [(Reject, "$values 9 6 82 81 3 91 0"); 2],
+        [(Reject, "$values 9 6 82 81 3 ?"); 2],
         [(Fail, "$values 007 05 0050 49 02 91"); 2],
         [(Reject, "$boundary 05 2 90"); 2],
         [(Accept, "$values 007 05 0050 49 02 90"); 2],
+        // Wire 1 was decoded. The cached spelling at 4 must still
+        // pass the compact leading-zero test before a possible hit.
+        [(Reject, "$boundary 6 02 90"); 2],
         // The sum stays 7. Its previous valid spelling must stay live.
         [(Accept, "$boundary 4 3 91"); 2],
         [(Fail, "$boundary 5 3 91"); 2],

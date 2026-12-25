@@ -111,6 +111,7 @@ impl Plan {
 #[derive(PartialEq)]
 enum Event {
     Parsed(usize),
+    Invalid(usize),
     Gate(usize, Visit),
     Adopt,
     Copy {
@@ -220,7 +221,7 @@ impl RevisionProver<'_> {
                 return Ok(());
             }
             let word = &mut digits[..limbs];
-            record::parse_digits(token, word)?;
+            record::parse_digits(token, word).inspect_err(|_| observe(Event::Invalid(id)))?;
             parsed += 1;
             observe(Event::Parsed(id));
             if let Some(i) = old {

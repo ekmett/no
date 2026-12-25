@@ -431,6 +431,9 @@ below the block base `B` and a 16-bit limb give an accumulator at most
 rejects the word. For a successful revision, [the fresh parse
 count](formal/RevisionParsed.lean) is the number of supplied declarations
 whose spellings changed. Omitted compact destinations consume no tokens.
+[Ordered intake](formal/RevisionIntake.lean) records earlier decimal
+reads even when a later field is missing, extra or malformed. These
+reads leave the last successful parse count and assignment intact.
 
 Every gate observes all its operands, including a supplied destination.
 Only a compact opening can omit a fresh definition. If an operand
