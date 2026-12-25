@@ -34,8 +34,13 @@ def scope (d : Application) : Query :=
 
 private def addr (i : Nat) : Ref := ⟨i+1,0⟩
 
+-- Pattern matching has already peeled a requested of_nat. Other
+-- phases, including key extraction, see the declared family sort.
+def literalSort (d : Application) (p : Phase) (i : Nat) :=
+  if p = .matching ∧ d.casts[i]? = some true then true else d.family.sorts[i]?.getD false
+
 def scalar (d : Application) (p : Phase) (i : Nat) : Step :=
-  ⟨p,1,[(addr i,d.family.sorts[i]?.getD false)]⟩
+  ⟨p,1,[(addr i,literalSort d p i)]⟩
 
 -- Compare pins and aliases in public order. Re-reading a direct
 -- operand at an input position uses its first visible occurrence.
@@ -44,8 +49,8 @@ private def matchFields (d : Application) : List Step :=
     if i < d.arity then
       if a.value.isSome then some (scalar d .matching i)
       else if a.origin < i then
-        some ⟨.matching,i+2,[(addr a.origin,d.family.sorts[a.origin]?.getD false),
-          (addr i,d.family.sorts[i]?.getD false)]⟩
+        some ⟨.matching,i+2,[(addr a.origin,literalSort d .matching a.origin),
+          (addr i,literalSort d .matching i)]⟩
       else none
     else if a.origin < d.arity then some (scalar d .matching a.origin) else none
 
@@ -53,7 +58,7 @@ private def matchFields (d : Application) : List Step :=
 -- occurrence of its result in the claimed tuple.
 def definition (d : Application) (fields : List QueryRows.Ref) (b : QueryRows.Binding) :=
   (⟨.matching,0,[]⟩ : Step) :: fields.zipIdx.filterMap fun (r,i) =>
-    if r.index = b.out then some (scalar d .matching i) else none
+    if r.input = b.out then some (scalar d .matching i) else none
 
 def setup (d : Application) : Option (List Step) := do
   let (xs,count) ← Calc.fields d.family
@@ -67,9 +72,6 @@ structure Program where
   after : List Step
 
 def compile (d : Application) (s : Shape) : Option Program := do
-  -- An outer cast has a separate slot in the query graph. Its
-  -- matching read would need the wrapped term's address.
-  guard (d.casts.all (!·))
   let q := scope d
   let claimElab ← s.claimElab.mapM (resolve q .claimElab)
   let claimCheck ← s.claimCheck.mapM (resolve q .claimCheck)
@@ -102,21 +104,49 @@ theorem shared {source all d steps} (parsed : Application.parse source all = som
   rcases out with ⟨fields,bindings,n⟩
   simp [List.filter_flatMap,List.length_flatMap,one_definition,List.map_const',List.sum_replicate_nat]
 
-def reductions (d : Application) (i : Nat) (vs : Array Int) :=
-  if d.family.sorts[i]?.getD false then 1 else if vs[i]?.getD 0 < 0 then 1 else 3
+def reductions (d : Application) (p : Phase) (i : Nat) (vs : Array Int) :=
+  if literalSort d p i then 1 else if vs[i]?.getD 0 < 0 then 1 else 3
 
 theorem scalar_trace (s : Shape) (d : Application) (p : Phase)
     (reading : p = .matching ∨ p = .key) (i : Nat) (vs : Array Int) :
-    trace (sites s) [scalar d p i] vs = List.replicate (reductions d i vs) (p,1) := by
+    trace (sites s) [scalar d p i] vs = List.replicate (reductions d p i vs) (p,1) := by
   rw [scalar,trace_field]
   rcases reading with rfl | rfl <;>
     simp [sites,addr,Ref.slot,elaborate,reductions] <;>
     split <;> first | rfl | split <;> rfl
 
+theorem wrapped_match {source all d count} {prior : List Calc} {op force l r later steps}
+    (parsed : Application.parse source all = some d)
+    (read : Calc.fields d.family = some
+      ((prior ++ Calc.widen (.bin op force l r) :: later).toArray,count))
+    (run : setup d = some steps) (s : Shape) (vs : Array Int) :
+    scalar d .matching prior.length ∈ steps ∧
+      trace (sites s) [scalar d .matching prior.length] vs = [(.matching,1)] ∧
+      literalSort d .key prior.length = (d.family.sorts[prior.length]?).getD false := by
+  let xs := (prior ++ Calc.widen (.bin op force l r) :: later).toArray
+  obtain ⟨w,found,b,defined,owner⟩ := QueryRows.wrapped_binding count prior op force l r later
+  have cast : d.casts[prior.length]? = some true := by
+    obtain ⟨_,_,fs,n,shape,_,eq⟩ := Application.parsed parsed
+    rw [read] at shape
+    cases shape
+    have atI := congrArg (fun ls => ls[prior.length]?) (QueryRows.layout_casts count xs)
+    change (QueryRows.layout count xs).1[prior.length]? = some w at found
+    simp only [List.getElem?_map,found,Option.map_some,owner] at atI
+    rw [eq,← Array.getElem?_toList,Array.toList_map,List.getElem?_map]
+    exact atI.symm
+  constructor
+  · simp only [setup,read,Option.bind_eq_bind,Option.bind_some,Option.pure_def,Option.some.injEq] at run
+    rw [← run]
+    refine List.mem_flatMap.mpr ⟨b,defined,List.mem_cons_of_mem _ (List.mem_filterMap.mpr
+      ⟨(w,prior.length),List.mem_zipIdx_iff_getElem?.mpr found,?_⟩)⟩
+    simp [QueryRows.Ref.input,owner]
+  · rw [scalar_trace s d _ (.inl rfl)]
+    simp [reductions,literalSort,cast]
+
 theorem key_trace (s : Shape) (d : Application) (vs : Array Int) :
     trace (sites s) (keyCode d) vs =
       (List.range d.arity).reverse.flatMap fun i =>
-        List.replicate (reductions d i vs) (.key,1) := by
+        List.replicate (reductions d .key i vs) (.key,1) := by
   unfold keyCode
   induction (List.range d.arity).reverse with
   | nil => rfl
@@ -170,6 +200,7 @@ theorem key_value {source all d vs} (parsed : Application.parse source all = som
       simp [← valid.2.2.1.1]; omega)]
 
 #print axioms key_value
+#print axioms wrapped_match
 #print axioms scalar_trace
 #print axioms key_trace
 #print axioms shared

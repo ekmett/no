@@ -10,8 +10,12 @@ namespace QueryRows
 structure Ref where
   index : Nat
   text : String
+  -- A source of_nat has its own node. Matching consumes its operand.
+  wrapped : Option Nat
 
-def ref (i : Nat) : Ref := ⟨i,s!"%{i}"⟩
+def Ref.input (r : Ref) := r.wrapped.getD r.index
+
+def ref (i : Nat) : Ref := ⟨i,s!"%{i}",none⟩
 
 structure Binding where
   out : Nat
@@ -46,12 +50,12 @@ private def lower : Calc → Builder → Ref × Builder
   | .lit z n, s =>
     let text := if z == 0 && !n then "-0" else toString z
     match s.literals[(z,n)]? with
-    | some i => (⟨i,text⟩,s)
-    | none => (⟨s.next,text⟩,
+    | some i => (⟨i,text,none⟩,s)
+    | none => (⟨s.next,text,none⟩,
       { s with next := s.next+1, literals := s.literals.insert (z,n) s.next })
   | .widen x, s =>
     let (u,b) := lower x s
-    (⟨b.next,s!"(of_nat {u.text})"⟩,{ b with next := b.next+1 })
+    (⟨b.next,s!"(of_nat {u.text})",some u.index⟩,{ b with next := b.next+1 })
   | .bin op force l r, s =>
     let (x,b) := lower l s
     let (y,c) := lower r b
@@ -72,6 +76,133 @@ private def field (a : List Ref × Builder) (x : Calc) :=
 def layout (count : Nat) (args : Array Calc) : List Ref × List Binding × Nat :=
   let (fields,b) := args.toList.foldl field ([],{next := count})
   (fields.reverse,b.bindings.reverse,b.next)
+
+private theorem wrapped_at (x : Calc) (s : Builder) :
+    (lower x s).1.wrapped.isSome = x.cast := by
+  cases x with
+  | var => rfl
+  | widen => rfl
+  | lit => rw [lower]; split <;> rfl
+  | bin => rw [lower]; dsimp only; split <;> rfl
+
+private theorem emitted (xs : List Calc) (a : List Ref × Builder) :
+    let fields := (xs.foldl field a).1.reverse
+    a.1.reverse <+: fields ∧ fields.map (·.wrapped.isSome) =
+      a.1.reverse.map (·.wrapped.isSome) ++ xs.map Calc.cast := by
+  induction xs generalizing a with
+  | nil => simp
+  | cons x xs ih =>
+    obtain ⟨keep,casts⟩ := ih (field a x)
+    rw [List.foldl_cons]
+    refine ⟨List.IsPrefix.trans ?_ keep,?_⟩
+    · simp [field]
+    · rw [casts]
+      simp [field,wrapped_at]
+
+theorem layout_casts (count) (args : Array Calc) :
+    (layout count args).1.map (·.wrapped.isSome) = args.toList.map Calc.cast := by
+  simpa [layout] using (emitted args.toList ([],{next := count})).2
+
+private theorem issued (count) (prior : List Calc) (x : Calc) (later : List Calc) :
+    let a := prior.foldl field ([],{next := count})
+    (layout count (prior ++ x :: later).toArray).1[prior.length]? = some (lower x a.2).1 := by
+  let a := prior.foldl field ([],{next := count})
+  have len : a.1.length = prior.length := by
+    have h := congrArg List.length (emitted prior ([],{next := count})).2
+    simpa [a] using h
+  obtain ⟨tail,eq⟩ := (emitted later (field a x)).1
+  simp only [layout,List.foldl_append,List.foldl_cons]
+  change ((later.foldl field (field a x)).1.reverse)[prior.length]? = some (lower x a.2).1
+  rw [← eq]
+  simp [field,List.append_assoc,len]
+
+-- Read the address allocated for the inner expression in the same
+-- prefix. A shared result may be arbitrarily far behind the cast.
+theorem wrapped_source (count) (prior : List Calc) (x : Calc) (later : List Calc) :
+    let inner := layout count (prior ++ [x]).toArray
+    let out := layout count (prior ++ .widen x :: later).toArray
+    ∃ r w, inner.1[prior.length]? = some r ∧ out.1[prior.length]? = some w ∧
+      w.wrapped = some r.index ∧ w.input = r.index ∧ w.index = inner.2.2 := by
+  refine ⟨_,_,issued count prior x [],issued count prior (.widen x) later,rfl,rfl,?_⟩
+  simp [layout,List.foldl_append,field,lower]
+
+-- A hit in the table of common subexpressions must identify an
+-- emitted definition. Later allocation never retracts a definition.
+private def Defined (s : Builder) (i : Nat) := ∃ b ∈ s.bindings, b.out = i
+
+private def Saved (s : Builder) :=
+  ∀ (k : String × Nat × Nat) i, s.terms[k]? = some i → Defined s i
+
+private theorem lower_saved {s} (saved : Saved s) (x : Calc) :
+    let r := (lower x s).1
+    let b := (lower x s).2
+    Saved b ∧ s.bindings ⊆ b.bindings ∧
+      match x with
+      | .bin .. => Defined b r.index
+      | _ => True := by
+  induction x generalizing s with
+  | var => exact ⟨saved,List.Subset.refl _,trivial⟩
+  | lit =>
+    rw [lower]
+    split <;> exact ⟨saved,List.Subset.refl _,trivial⟩
+  | widen x ih =>
+    have ok := ih saved
+    rw [lower]
+    cases u : lower x s with
+    | mk y b =>
+      rw [u] at ok
+      exact ⟨ok.1,ok.2.1,trivial⟩
+  | bin op force l r hl hr =>
+    have left := hl saved
+    rw [lower]
+    cases u : lower l s with
+    | mk y b =>
+      rw [u] at left
+      have right := hr left.1
+      dsimp only
+      cases v : lower r b with
+      | mk z c =>
+        rw [v] at right
+        have previous := List.Subset.trans left.2.1 right.2.1
+        dsimp only
+        split
+        · next i hit => exact ⟨right.1,previous,right.1 _ _ hit⟩
+        · refine ⟨?_,fun _ old => List.mem_cons_of_mem _ (previous old),_,List.mem_cons_self,rfl⟩
+          intro k i got
+          simp only [Std.HashMap.getElem?_insert] at got
+          split at got
+          · cases got
+            exact ⟨_,List.mem_cons_self,rfl⟩
+          · obtain ⟨d,mem,eq⟩ := right.1 _ _ got
+            exact ⟨_,List.mem_cons_of_mem _ mem,eq⟩
+
+private theorem keep {a : List Ref × Builder} (saved : Saved a.2) (xs : List Calc) :
+    Saved (xs.foldl field a).2 ∧ a.2.bindings ⊆ (xs.foldl field a).2.bindings := by
+  induction xs generalizing a with
+  | nil => exact ⟨saved,List.Subset.refl _⟩
+  | cons x xs ih =>
+    have valid := lower_saved saved x
+    have later := ih (a:=field a x) valid.1
+    exact ⟨later.1,List.Subset.trans valid.2.1 later.2⟩
+
+theorem wrapped_binding (count) (prior : List Calc) (op force l r) (later : List Calc) :
+    let x := Calc.bin op force l r
+    let out := layout count (prior ++ .widen x :: later).toArray
+    ∃ w, out.1[prior.length]? = some w ∧
+      ∃ b ∈ out.2.1, w.wrapped = some b.out := by
+  let x := Calc.bin op force l r
+  let a := prior.foldl field ([],{next := count})
+  have initial : Saved a.2 := (keep (a:=([],{next := count})) (by simp [Saved]) prior).1
+  obtain ⟨b,owned,id⟩ := (lower_saved initial x).2.2
+  refine ⟨_,issued count prior (.widen x) later,b,?_,congrArg some id.symm⟩
+  have all := keep (a:=field a (.widen x)) (lower_saved initial (.widen x)).1 later
+  simp only [layout,List.foldl_append,List.foldl_cons,List.mem_reverse]
+  exact all.2 owned
+
+#print axioms wrapped_binding
+
+#print axioms layout_casts
+#print axioms wrapped_source
 
 end QueryRows
 open QueryRows

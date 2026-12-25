@@ -2611,11 +2611,18 @@ the same hidden preimage as the checked inverse. For this interpreter,
 `correspondence` derives the reader premise above. Matching profiles
 give identical ordered ticks, including the prefix spent at exhaustion.
 
-The model takes the displayed tuple as given at the end of the claim.
-Claim and proof elaboration, checking and repeated-variable conversion
-use supplied visits. Proving their agreement with Rust remains open.
-The fixed shape excludes outer `of_nat` query wrappers, whose operands
-have separate addresses, and does not cover arbitrary proof terms.
+When a query wraps a computed field in `of_nat`, [QueryRows.lean](QueryRows.lean)
+keeps the original operand address alongside the fresh cast address.
+`wrapped_binding` proves that the operand names a real arithmetic
+definition, including when an earlier field introduced it.
+`wrapped_match` reads the natural operand during matching. Key extraction
+still visits the integer application required by the declared family.
+
+`serialized` tokenizes the entire generated certificate and locates
+the input directive. The model takes the displayed tuple from the claim
+elaborator. Claim and proof elaboration, checking and repeated-variable
+conversion use supplied visits. Proving their agreement with Rust and
+extending the fixed shape to arbitrary proof terms remain open.
 
 [SwapRemove.lean](SwapRemove.lean) compares the [ordinary census
 iterator](../src/decoder/answers.rs) with the sparse rank deck.

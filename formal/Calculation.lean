@@ -14,6 +14,15 @@ inductive Calc where
 
 namespace Calc
 
+-- An explicit cast can surround a direct variable, literal or calculation.
+def inner : Calc → Calc
+  | .widen t => t
+  | x => x
+
+def cast : Calc → Bool
+  | .widen _ => true
+  | _ => false
+
 -- Keep the explicit operator choice. In particular, infix subtraction
 -- can have a natural sort even when its mathematical result is negative.
 def operand : Calc → (Nat → Bool) → Operand

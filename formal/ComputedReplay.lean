@@ -98,23 +98,19 @@ def replay (d : Application) (s : Shape) (limit : Nat) (vs : Array Int) :=
   trial d s limit (d.shown vs)
     (InputCharge.scan (d.args.size-d.arity) (LFSyntax.tokens (InputCharge.suffix d vs)))
 
--- Start the input reader immediately after the generated claim.
-theorem serialized (p : Problem) (s : Shape) (limit : Nat) (vs : Array Int) :
-    let tail := String.mk ((certificate p vs).data.drop (InputCharge.claim p vs).length)
-    trial p.call s limit (p.call.shown vs)
-        (InputCharge.scan (p.call.args.size-p.call.arity) (LFSyntax.tokens tail)) =
+-- Find the input boundary in the entire generated certificate.
+-- The claim tuple is supplied separately by the LF elaborator.
+theorem serialized {width source p vs} (src : problem width source = some p)
+    (ok : p.call.Realizes vs) (s : Shape) (limit : Nat) :
+    trial p.call s limit (p.call.shown vs) (InputCharge.capture p.call (certificate p vs)) =
       replay p.call s limit vs := by
-  simp [replay,InputCharge.suffix_eq]
-  rw [show (InputCharge.claim p vs).length = (InputCharge.claim p vs).data.length from rfl,
-    List.drop_left]
+  rw [replay,InputCharge.checked src ok,InputCharge.declared ok]
 
 theorem scheduled {source all d s b vs} (parsed : Application.parse source all = some d)
     (built : AnswerPhases.compile d s = some b) (ok : d.Realizes vs) (limit) :
     replay d s limit vs =
       meter limit (d.shown vs).toList (ticks s b vs (InputCharge.visits d vs)) := by
-  have width : d.args.size-d.arity = (d.hidden vs).size := by
-    simp [Application.hidden,ok.1]
-  rw [replay,width,InputCharge.scan_eq]
+  rw [replay,InputCharge.declared ok]
   simp [trial,built,d.rejoin,(accepts_iff d vs).mpr ok,ok.2.2.1.1.symm,key_value parsed ok]
 
 def checker (d : Application) (s : Shape) (limit : Nat) : SignEnvelope.Checker :=
@@ -185,6 +181,21 @@ theorem first_rank {source all d p s b limit}
     replay d s t.length row == .exhausted t &&
     replay d s (t.length+1) row == .accepted key t &&
     replay d s (t.length+1) #[100,100,99,98] == .invalid
+
+-- The earlier temporary, separated from its use by an unrelated
+-- definition, occurs both bare and under a source widening. Only the
+-- latter match omits the two widening visits. The key still sees both.
+#guard Id.run do
+  let text := "p : int -> int -> int -> nat -> type = a b c d => " ++
+    "lt a 12 & lt b 13 & lt c 12 & lt d 12. %query p (add X 1) (add X 2) "
+  let some plain := Application.parse (text ++ "(add X 1) X.") | return false
+  let some cast := Application.parse (text ++ "(of_nat (add X 1)) X.") | return false
+  let s : Shape := ⟨[],[],[],[],fun _ _ _ => []⟩
+  let row := #[1,2,1,0,0]
+  let .accepted a t := replay plain s 100 row | return false
+  let .accepted b u := replay cast s 100 row | return false
+  let keep := fun v : Tick => v.1 != .matching
+  return a == b && t.filter keep == u.filter keep && t.length == u.length + 2
 
 #print axioms recovered
 #print axioms serialized

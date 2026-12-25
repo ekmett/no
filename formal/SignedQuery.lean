@@ -93,15 +93,6 @@ def variables : Calc → List Nat
   | .widen t => t.variables
   | .bin _ _ x y => x.variables ++ y.variables
 
--- An explicit cast can surround a direct variable, literal or calculation.
-def inner : Calc → Calc
-  | .widen t => t
-  | x => x
-
-def cast : Calc → Bool
-  | .widen _ => true
-  | _ => false
-
 def remap (slots : Array Nat) : Calc → Option Calc
   | .var i => return .var (← slots[i]?)
   | .lit z n => some (.lit z n)
