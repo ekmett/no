@@ -8,7 +8,11 @@ namespace No.Quantitative
 open No.Core No.Usage No.Footprint
 open No.Kernel (Grade)
 
-private structure Action where
+-- Both the explicit core and indexed evidence act on the same packed
+-- tape. Only their interpretation of lexical variables is different.
+namespace Substitution
+
+structure Action where
   map : Counts → Counts
   empty : map zero = zero
   add : ∀ x y, map (merge x y) = merge (map x) (map y)
@@ -27,32 +31,32 @@ private def Action.lift (m : Action) : Action where
     | zero => rfl
     | succ i => exact congrFun (m.add (lower x) (lower y)) i
 
-private def Action.under (m : Action) : Grade → Action
+def Action.under (m : Action) : Grade → Action
   | .one => m.lift
   | _ => m
 
-private def extend : Grade → Action
+def extend : Grade → Action
   | .one => ⟨cons 0, by funext i; cases i <;> rfl,
       by intro x y; funext i; cases i <;> rfl⟩
   | _ => .id
 
-private def replace (z : Counts) : Grade → Action
+def replace (z : Counts) : Grade → Action
   | .one => ⟨fun x i => x (i+1) + x 0 * z i, by funext i; simp [Footprint.zero],
       by intro x y; funext i; simp [merge,Nat.add_mul]; omega⟩
   | _ => .id
 
 private def Bounded (x : Counts) := ∀ i, x i ≤ 1
 
-private def Moves (m : Action) (f g : Flow) :=
-  ∀ {x}, Uses f x → Bounded (m.map x) → Uses g (m.map x)
+def Moves (m : Action) (f g : Flow) :=
+  ∀ ⦃x⦄, Uses f x → Bounded (m.map x) → Uses g (m.map x)
 
-private theorem Moves.skip (m : Action) : Moves m .skip .skip := by
+theorem Moves.skip (m : Action) : Moves m .skip .skip := by
   intro x u _
   cases u
   rw [m.empty]
   exact .skip
 
-private theorem Moves.seq {m f g f' g'} (left : Moves m f f') (right : Moves m g g') :
+theorem Moves.seq {m f g f' g'} (left : Moves m f f') (right : Moves m g g') :
     Moves m (.seq f g) (.seq f' g') := by
   intro x u ok
   cases u with
@@ -62,13 +66,13 @@ private theorem Moves.seq {m f g f' g'} (left : Moves m f f') (right : Moves m g
     exact .seq (left a (fun i => by have := ok i; omega))
       (right b (fun i => by have := ok i; omega)) (fun i => by have := ok i; omega)
 
-private theorem Moves.alt {m f g f' g'} (left : Moves m f f') (right : Moves m g g') :
+theorem Moves.alt {m f g f' g'} (left : Moves m f f') (right : Moves m g g') :
     Moves m (.alt f g) (.alt f' g') := by
   intro x u ok
   cases u with
   | alt a b => exact .alt (left a ok) (right b ok)
 
-private theorem Moves.arg {m f g} (h : Moves m f g) (q : Grade) :
+theorem Moves.arg {m f g} (h : Moves m f g) (q : Grade) :
     Moves m (arg q f) (arg q g) := by
   cases q with
   | one => exact h
@@ -85,7 +89,7 @@ private theorem Moves.arg {m f g} (h : Moves m f g) (q : Grade) :
       rw [m.empty] at body ⊢
       exact .many body
 
-private theorem Moves.scope {m f g q} (h : Moves (m.under q) f g) :
+theorem Moves.scope {m f g q} (h : Moves (m.under q) f g) :
     Moves m (scope q f) (scope q g) := by
   cases q with
   | many | zero => exact h
@@ -100,7 +104,7 @@ private theorem Moves.scope {m f g q} (h : Moves (m.under q) f g) :
       | succ i => exact ok i
 
 -- Reading the binder itself is fixed by an action lifted under it.
-private theorem head {q gs ds} (m : Action) :
+theorem head {q gs ds} (m : Action) :
     Moves (m.under q) (lookup (q::gs) 0) (lookup (q::ds) 0) := by
   cases q with
   | zero => intro x u; cases u
@@ -137,7 +141,7 @@ private theorem shift_single (i : Nat) :
   funext j
   cases j <;> simp [extend,cons,Footprint.singleton]
 
-private theorem shift_lookup (gs : List Grade) (q : Grade) (i : Nat) :
+theorem shift_lookup (gs : List Grade) (q : Grade) (i : Nat) :
     Moves (extend q) (lookup gs i) (lookup (q::gs) (i+1)) := by
   intro x u _
   cases q with
@@ -172,7 +176,7 @@ private theorem unshift_lookup {gs i x q} (u : Uses (lookup (q::gs) (i+1)) x) :
       · exact ⟨_,.read,(shift_single _).symm⟩
       · exact ⟨_,.skip,(extend .one).empty.symm⟩
 
-private theorem Moves.tail {gs i m f g} (h : Moves m (lookup gs i) f) {q}
+theorem Moves.tail {gs i m f g} (h : Moves m (lookup gs i) f) {q}
     (wk : Moves (extend q) f g) :
     Moves (m.under q) (lookup (q::gs) (i+1)) g := by
   intro x u ok
@@ -184,6 +188,59 @@ private theorem Moves.tail {gs i m f g} (h : Moves m (lookup gs i) f) {q}
     cases q with
     | zero | many => exact ok
     | one => exact fun i => ok (i+1))) ok
+
+theorem replace_head {gs q g z} (used : Uses (arg q g) z) :
+    Moves (replace z q) (lookup (q::gs) 0) g := by
+  intro y u _
+  cases q with
+  | zero => cases u
+  | many =>
+    cases u
+    cases used with
+    | many h => exact h
+  | one =>
+    cases u
+    have eq : (replace z .one).map (Footprint.singleton 0) = z := by
+      funext i; simp [replace,Footprint.singleton]
+    change Uses g ((replace z .one).map (Footprint.singleton 0))
+    rw [eq]
+    exact used
+
+theorem replace_tail (gs q i z) :
+    Moves (replace z q) (lookup (q::gs) (i+1)) (lookup gs i) := by
+  intro y u _
+  obtain ⟨v,hv,rfl⟩ := unshift_lookup u
+  have eq : (replace z q).map ((extend q).map v) = v := by
+    cases q with
+    | zero | many => rfl
+    | one => funext j; simp [replace,extend,cons]
+  rw [eq]
+  exact hv
+
+-- The checked redex supplies a footprint for the argument. Any body
+-- transformed by the corresponding action spends the original total.
+theorem redex {q f g v} (ok : Uses (.seq (scope q f) (arg q g)) v) :
+    ∃ z, Uses (arg q g) z ∧ ∀ {k}, Moves (replace z q) f k → Uses k v := by
+  have bound := ok.bit
+  cases ok with
+  | @seq _ y _ z h u _ =>
+    refine ⟨z,u,?_⟩
+    intro k m
+    have pull : ∃ w, Uses f w ∧ (replace z q).map w = merge y z := by
+      cases q with
+      | zero | many =>
+        cases u
+        exact ⟨_,h,by funext i; simp [merge,Footprint.zero,replace,Action.id]⟩
+      | one =>
+        cases h with
+        | bind body head =>
+          exact ⟨_,body,by funext i; simp [merge,replace,lower,head]⟩
+    obtain ⟨w,hw,e⟩ := pull
+    rw [← e] at bound ⊢
+    exact m hw bound
+
+end Substitution
+open Substitution
 
 -- The core traversal is shared by weakening and simultaneous substitution.
 -- A local map only has to explain what it does to variables and binders.
@@ -274,31 +331,8 @@ private theorem substitute {Γ gs t a b f x q g z}
     | zero =>
       simp at hit
       subst c
-      refine ⟨_,value,?_⟩
-      intro y u _
-      cases q with
-      | zero => cases u
-      | many =>
-        cases u
-        cases used with
-        | many h => exact h
-      | one =>
-        cases u
-        have eq : (replace z .one).map (Footprint.singleton 0) = z := by
-          funext i; simp [replace,Footprint.singleton]
-        change Uses g ((replace z .one).map (Footprint.singleton 0))
-        rw [eq]
-        exact used
-    | succ i =>
-      refine ⟨_,.var hit,?_⟩
-      intro y u _
-      obtain ⟨v,hv,rfl⟩ := unshift_lookup u
-      have eq : (replace z q).map ((extend q).map v) = v := by
-        cases q with
-        | zero | many => rfl
-        | one => funext j; simp [replace,extend,cons]
-      rw [eq]
-      exact hv
+      exact ⟨_,value,replace_head used⟩
+    | succ i => exact ⟨_,.var hit,replace_tail gs q i z⟩
 
 /-- Substitute an open argument at any grade. Linear consumption is
     transferred to the argument. Unrestricted uses can be repeated only
@@ -307,23 +341,9 @@ theorem Tracked.subst {Γ gs t a b f x q g v}
     (body : Tracked (a::Γ) (q::gs) t b f) (value : Tracked Γ gs x a g)
     (ok : Uses (.seq (scope q f) (arg q g)) v) :
     ∃ k, Tracked Γ gs (Core.subst x t) b k ∧ Uses k v := by
-  have bound := ok.bit
-  cases ok with
-  | @seq _ y _ z h u _ =>
-    obtain ⟨k,d,m⟩ := substitute body value u
-    refine ⟨k,d,?_⟩
-    have pull : ∃ w, Uses f w ∧ (replace z q).map w = merge y z := by
-      cases q with
-      | zero | many =>
-        cases u
-        exact ⟨_,h,by funext i; simp [merge,Footprint.zero,replace,Action.id]⟩
-      | one =>
-        cases h with
-        | bind body head =>
-          exact ⟨_,body,by funext i; simp [merge,replace,lower,head]⟩
-    obtain ⟨w,hw,e⟩ := pull
-    rw [← e] at bound ⊢
-    exact m hw bound
+  obtain ⟨_,u,pay⟩ := redex ok
+  obtain ⟨k,d,m⟩ := substitute body value u
+  exact ⟨k,d,pay m⟩
 
 /-- Weaken under a fresh linear binder, retaining an unused head slot. -/
 theorem Tracked.weaken_linear {Γ gs t a f x} (h : Tracked Γ gs t a f) (u : Uses f x)

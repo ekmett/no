@@ -9,17 +9,17 @@ open Eliminators IndexEvents
 -- An erased operand can share a graph cell with executable syntax.
 -- Keep the shape evidence, so either object references or reductions
 -- confined to term positions can be excluded by the same inversion.
-inductive ErasedOperand : Explicit.Raw → Prop where
-  | var : ErasedOperand (.var i)
-  | index : ErasedOperand (indexRaw x)
-  | form {a : Form} : ErasedOperand a.dataRaw
-  | app : ErasedOperand f → ErasedOperand x → ErasedOperand (.app f x)
-  | lam : ErasedOperand t → ErasedOperand (.lam t)
+inductive ErasedOperand : Explicit.Raw → (allowBinder : Bool := true) → Prop where
+  | var : ErasedOperand (.var i) allow
+  | index : ErasedOperand (indexRaw x) allow
+  | form {a : Form} : ErasedOperand a.dataRaw allow
+  | app : ErasedOperand f false → ErasedOperand x false → ErasedOperand (.app f x) allow
+  | lam : ErasedOperand t true → ErasedOperand (.lam t) true
 
 variable {h : Header} {dag : String} {g : Graph} {i k n : Nat}
   {t : Explicit.Raw} {f : Form}
 
-theorem ErasedOperand.free (shape : ErasedOperand t) (k d : Nat) :
+theorem ErasedOperand.free {allow} (shape : ErasedOperand t allow) (k d : Nat) :
     Ref.global (objectKey k) ∉ refs d t := by
   induction shape generalizing d with
   | var => simp [refs]
@@ -60,8 +60,58 @@ theorem ErasedOperand.core_at {s : Signature} {cs a}
   · exact .index
   · exact .form
 
+-- An arithmetic primitive has no code view as a partial function.
+-- Both operands must belong to one natural syntax tree.
+theorem Graph.no_partial (exp : g.expand n i = some t)
+    (head : (spine t).1 = .add ∨ (spine t).1 = .mul) :
+    2 ≤ (spine t).2.length := by
+  induction n generalizing i t with
+  | zero => contradiction
+  | succ n ih =>
+    rw [Graph.expand] at exp
+    cases code : g.code i with
+    | none =>
+      rw [code] at exp
+      cases ix : g.index i with
+      | some x =>
+        rw [ix] at exp
+        cases exp
+        cases x <;> simp [indexRaw,spine] at head ⊢
+      | none =>
+        rw [ix] at exp
+        obtain ⟨f,_,rfl⟩ := Option.map_eq_some_iff.mp exp
+        exact (head.elim (type_head f).1 (type_head f).2).elim
+    | some node =>
+      cases node <;> simp [code,Option.bind_eq_some_iff] at exp
+      all_goals try obtain rfl := exp; contradiction
+      all_goals first | obtain ⟨_,_,_,_,_,_,rfl⟩ := exp | obtain ⟨_,_,_,_,rfl⟩ := exp | obtain ⟨_,_,rfl⟩ := exp
+      all_goals simp [spine] at head
+      rename_i fn _ _
+      simp [spine]
+      have := ih fn head
+      omega
+
+theorem Graph.index_node {x op} (exp : g.expand n i = some (indexRaw x)) (code : g.code i = some op) :
+    ∃ j, x = .var j ∧ op = .var j := by
+  cases n with
+  | zero => contradiction
+  | succ n =>
+    rw [Graph.expand,code] at exp
+    cases x with
+    | var =>
+      cases op <;> simp [indexRaw,Option.bind_eq_some_iff] at exp
+      exact ⟨_,rfl,congrArg _ exp⟩
+    | lit => cases op <;> simp [indexRaw,Option.bind_eq_some_iff] at exp
+    | add | mul =>
+      cases op <;> simp [indexRaw,Option.bind_eq_some_iff] at exp
+      all_goals
+        obtain ⟨fn,_⟩ := exp
+        first
+        | exact (Nat.not_succ_le_self _ (Graph.no_partial fn (.inl rfl))).elim
+        | exact (Nat.not_succ_le_self _ (Graph.no_partial fn (.inr rfl))).elim
+
 theorem ErasedOperand.index_at {x} (graph : readGraph h dag = some g)
-    (ix : g.index i = some x) (exp : g.expand n i = some t) : ErasedOperand t := by
+    (ix : g.index i = some x) (exp : g.expand n i = some t) (allow : Bool := true) : ErasedOperand t allow := by
   cases n with
   | zero => contradiction
   | succ n =>
@@ -83,8 +133,8 @@ theorem expanded_index {x} (graph : readGraph h dag = some g)
   (ErasedOperand.index_at graph ix exp).free k 0
 
 theorem ErasedOperand.type_at (graph : readGraph h dag = some g)
-    (ty : g.typeForm i = some f) (exp : g.expand n i = some t) : ErasedOperand t := by
-  induction n generalizing i f t with
+    (ty : g.typeForm i = some f) (exp : g.expand n i = some t) (allow : Bool := true) : ErasedOperand t allow := by
+  induction n generalizing i f t allow with
   | zero => contradiction
   | succ n ih =>
     rw [Graph.expand] at exp
@@ -107,7 +157,7 @@ theorem ErasedOperand.type_at (graph : readGraph h dag = some g)
         exact .var
       · simp [code,Option.bind_eq_some_iff] at exp
         obtain ⟨_,fn,_,arg,rfl⟩ := exp
-        exact .app (ih left fn) (ErasedOperand.index_at graph right arg)
+        exact .app (ih left fn false) (ErasedOperand.index_at graph right arg false)
 
 theorem expanded_type (graph : readGraph h dag = some g)
     (ty : g.typeForm i = some f) (exp : g.expand n i = some t) :

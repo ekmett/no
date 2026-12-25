@@ -12,6 +12,7 @@ const BUDGET: usize = 100_000;
 enum Stage {
     Neutral,
     Selected,
+    Opaque,
     Beta,
     Pending,
     Partial,
@@ -139,7 +140,7 @@ fn follow(k: &mut Kernel, result: Id, stage: Stage) -> Result<Vec<Id>, String> {
     assert!(matches!(k.node(arm), Lam(..)));
     let chosen = apply(k, arm, &args);
     let mut stages = vec![chosen];
-    if stage != Stage::Selected {
+    if !matches!(stage, Stage::Selected | Stage::Opaque) {
         // Count only the lambdas exposed in the selected arm. For a
         // shorter prefix, evaluation can reveal another lambda supplied
         // by a field, but this is not part of the dispatch contract.
@@ -300,6 +301,7 @@ fn probe(
         match stage {
             Stage::Neutral => "neutral\n",
             Stage::Selected => "selected\n",
+            Stage::Opaque => "opaque\n",
             Stage::Beta | Stage::Pending => "beta\n",
             Stage::Partial => "partial\n",
         }
@@ -725,6 +727,120 @@ fn projection_paths(input: &mut String, token: &str, open: &str) -> Result<(), S
             wrong_call: &format!("n x y => {op} (save n x y) h"),
             wrong_result: "n x y => snd h n x y",
         }],
+    )?;
+    Ok(())
+}
+
+// A natural field can be erased or linear. The written index has an
+// extra arithmetic redex, while the field itself remains a variable.
+// Changing the field also exchanges the captured operand, so each
+// alternative is still well typed even at the linear grade.
+fn natural_handlers(input: &mut String) -> Result<(), String> {
+    use Alternative::Handler;
+    use Stage::Beta;
+    for q in [0, 1] {
+        let signature = format!(
+            "a : type. l : pi ({q} i j : nat). a -o a. r : pi ({q} i j : nat). a -o a.
+             %data box : nat -> type where
+               left : pi ({q} i : nat). box (add i 2).
+               right : pi ({q} i : nat). box (add i 2).
+             %end."
+        );
+        let call = |ctor: &str, field: &str, captured: &str| {
+            format!(
+                "n m x => box_case {{a}} {{add {field} (add 1 1)}} ({ctor} {field})
+                  <i => l i {captured} x, i => r i {captured} x>"
+            )
+        };
+        probe(
+            input,
+            &signature,
+            &format!("pi ({q} n m : nat). a -o a"),
+            &call("left", "n", "m"),
+            "n m x => l n m x",
+            &[
+                Handler(Beta, &call("right", "n", "m")),
+                Handler(Beta, &call("left", "m", "n")),
+            ],
+        )?;
+        if q == 1 {
+            // The method owns the natural argument. Applying the
+            // caller's final field would be a further, premature beta.
+            let waiting = |ctor: &str| {
+                format!(
+                    "n m x => box_case {{a -o a}} {{add n (add 1 1)}} ({ctor} n)
+                      <i y => l i m y, i y => r i m y> x"
+                )
+            };
+            probe(
+                input,
+                &signature,
+                "pi (1 n m : nat). a -o a",
+                &waiting("left"),
+                "n m x => l n m x",
+                &[Handler(Stage::Pending, &waiting("right"))],
+            )?;
+        }
+    }
+    // The field is itself an erased computation. Its use in the
+    // motive closes a subterm after substitution, even under another
+    // binder. The first alternative computes too soon, the second
+    // changes only the grade in an erased type argument.
+    for nested in [false, true] {
+        let family = |i: &str| {
+            if nested {
+                format!("pi (0 t : nat). p (add {i} t)")
+            } else {
+                format!("p {i}")
+            }
+        };
+        let result = family("(add i 2)");
+        let signature = format!(
+            "a : type. p : nat -> type.
+             l : pi (0 s : type) (0 i : nat). a -o {result}.
+             r : pi (0 s : type) (0 i : nat). a -o {result}.
+             %data box : nat -> type where
+               left : pi (0 i : nat). box (add i 2).
+               right : pi (0 i : nat). box (add i 2).
+             %end."
+        );
+        let call = |field: &str, arrow: &str| {
+            format!(
+                "x => box_caseDep (j b => {}) {{4}} (left {field})
+                  <i => l ({arrow}) i x, i => r (a -o a) i x>",
+                family("j")
+            )
+        };
+        let other = if nested {
+            call("(add 1 1)", "a -> a")
+        } else {
+            call("2", "a -o a")
+        };
+        probe(
+            input,
+            &signature,
+            &format!("a -o {}", family("4")),
+            &call("(add 1 1)", "a -o a"),
+            "x => l (a -o a) (add 1 1) x",
+            &[Handler(Beta, &other)],
+        )?;
+    }
+    // An opaque natural-valued field can be passed to a constant
+    // codomain. It is an ordinary application, with no index readback.
+    let opaque = |ctor: &str| {
+        format!("n x => box_case {{a}} {{0}} ({ctor} (op n)) <i => l i x, i => r i x>")
+    };
+    probe(
+        input,
+        "a : type. op : nat -o nat.
+         l : pi (1 i : nat). a -o a. r : pi (1 i : nat). a -o a.
+         %data box : nat -> type where
+           left : pi (1 i : nat). box 0. right : pi (1 i : nat). box 0.
+         %end.",
+        "nat -o a -o a",
+        &opaque("left"),
+        "n x => l (op n) x",
+        &[Handler(Stage::Opaque, &opaque("right"))],
     )?;
     Ok(())
 }
@@ -1310,6 +1426,7 @@ fn case_steps() -> Result<(), String> {
     projection_paths(&mut input, token, open)?;
     constructor_paths(&mut input)?;
     handlers(&mut input)?;
+    natural_handlers(&mut input)?;
     let mut child = Command::new("lake")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/formal"))
         .args([

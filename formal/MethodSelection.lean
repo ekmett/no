@@ -1,6 +1,7 @@
 import ProjectedOpen
 import MixedSelection
 import HandlerFields
+import NaturalMethod
 
 /- Selecting an inline handler acts at the method computed by the
    original dispatch. The input gives the type and residual even when
@@ -158,22 +159,88 @@ def applyFields (method : Raw) : Raw :=
   | none => selectMethod method
   | some b => instantiate (spine method).2.reverse 0 b
 
+-- A mixed method can specialize an arithmetic field only if its
+-- syntax reads as an index in the caller's actual binder telescope.
+-- A term of natural type may instead be an opaque function call.
+private def outerDepth : Raw → Nat
+  | .lam body => outerDepth body + 1
+  | _ => 0
+
+private theorem outerDepth_close {t} (stop : ∀ a, t ≠ Raw.lam a) (n) :
+    outerDepth (closeLams n t) = n := by
+  induction n with
+  | zero => rw [closeLams,outerDepth.eq_2 _ stop]
+  | succ n ih => rw [closeLams,outerDepth,ih]
+
+def fieldRoles (h : Header) (g : Graph) : Option (Option IndexEvents.Roles) := do
+  if g.indexed then
+    let s ← IndexEvents.model h g
+    let before ← g.expand 256 g.root
+    return some (← MixedReduct.bodyRoles (outerDepth before) [] s.goal)
+  else return none
+
+private def RolesAt (n : Nat) (scope : Option IndexEvents.Roles) : EventProof.Judgment → Prop
+  | .core .. => scope = none
+  | .indexed (s:=s) _ _ =>
+      ∃ ks, scope = some ks ∧ MixedReduct.bodyRoles n [] s.goal = some ks
+
+private theorem roles_at {scope n raw} (graph : readGraph h dag = some g)
+    (built : EventProof.interpret h dag = some j) (roles : fieldRoles h g = some scope)
+    (expanded : g.expand 256 g.root = some (closeLams n raw))
+    (stop : ∀ a, raw ≠ Raw.lam a) : RolesAt n scope j := by
+  simp [EventProof.interpret,graph,Option.bind_eq_some_iff] at built
+  obtain ⟨_,_,built⟩ := built
+  cases branch : g.indexed with
+  | false =>
+    simp [branch,Option.bind_eq_some_iff] at built
+    obtain ⟨_,_,_,_,rfl⟩ := built
+    simpa [RolesAt,fieldRoles,branch] using roles.symm
+  | true =>
+    simp [branch,Option.bind_eq_some_iff] at built
+    obtain ⟨s,model,_,_,rfl⟩ := built
+    simp [fieldRoles,branch,model,expanded,outerDepth_close stop,Option.bind_eq_some_iff] at roles
+    obtain ⟨ks,matched,rfl⟩ := roles
+    exact ⟨ks,rfl,matched⟩
+
+def permitsFields : Option IndexEvents.Roles → List Raw → Bool
+  | none,_ => true
+  | some ks,[x] => ((parseIndex x).bind (IndexEvents.readIx ks)).isSome
+  | _,_ => false
+
+private theorem permitted_index {ks xs} (ok : permitsFields (some ks) xs) :
+    ∃ x v, xs = [indexRaw x] ∧ IndexEvents.readIx ks x = some v := by
+  match xs with
+  | [arg] =>
+    obtain ⟨v,hit⟩ := Option.isSome_iff_exists.mp ok
+    obtain ⟨x,raw,read⟩ := Option.bind_eq_some_iff.mp hit
+    exact ⟨x,v,congrArg (fun a => [a]) (parseIndex_iff.mp raw),read⟩
+  | [] | _::_::_ => contradiction
+
+def replayFields (scope : Option IndexEvents.Roles) (method : Raw) : Raw :=
+  if permitsFields scope (spine method).2 then applyFields method else selectMethod method
+
 def BetaReduct (h : Header) (g : Graph) (j : EventProof.Judgment) (op : Operator)
     (middle immediate chosen result : Raw) : Prop :=
-  match j with
-  | .indexed .. => False
-  | .core s _ p _ =>
-    let grades := List.replicate s.globals.length Kernel.Grade.many
-    ∃ n fs method b e u,
-      let xs := (spine method).2
-      xs ≠ [] ∧ SelectionSite h g op middle immediate chosen n fs method (closeLams xs.length b) ∧
-      result = closeLams n (Demand.plug fs (instantiate xs.reverse 0 b)) ∧
-      CoreReduct.Represents s g chosen e ∧
-      Quantitative.verify s.globals grades s.target.ty e [] = some [] ∧
-      CoreReduct.Sync s g b xs [] n fs e (Core.erase u) ∧
-      CoreReduct.Erasure [] result (Core.erase u) ∧ Core.Steps (Core.erase e) (Core.erase u) ∧
-      Quantitative.verify s.globals grades s.target.ty u [] = some [] ∧
-      run (Quantitative.flow grades s.target.ty u) = run p.flow
+  ∃ n fs method b,
+    let xs := (spine method).2
+    xs ≠ [] ∧ SelectionSite h g op middle immediate chosen n fs method (closeLams xs.length b) ∧
+    result = closeLams n (Demand.plug fs (instantiate xs.reverse 0 b)) ∧
+    match j with
+    | .core s _ p _ =>
+      let grades := List.replicate s.globals.length Kernel.Grade.many
+      ∃ e u, CoreReduct.Represents s g chosen e ∧
+        Quantitative.verify s.globals grades s.target.ty e [] = some [] ∧
+        CoreReduct.Sync s g b xs [] n fs e (Core.erase u) ∧
+        CoreReduct.Erasure [] result (Core.erase u) ∧ Core.Steps (Core.erase e) (Core.erase u) ∧
+        Quantitative.verify s.globals grades s.target.ty u [] = some [] ∧
+        run (Quantitative.flow grades s.target.ty u) = run p.flow
+    | .indexed (s:=s) p _ =>
+      ∃ ks x v e u, MixedReduct.bodyRoles n [] s.goal = some ks ∧
+        xs = [indexRaw x] ∧ IndexEvents.readIx ks x = some v ∧
+        MixedReduct.Represents g chosen e ∧ Index.verify s.globals s.goal e ∧
+        MixedReduct.applyIn (MixedReduct.applyIndex v) n fs e = some u ∧
+        MixedReduct.View [] result u ∧ Index.verify s.globals s.goal u ∧
+        run (Index.Proof.flow (Index.signature s.globals) u) = run p.flow
 
 def observesBeta (source dag chosen result : String) : Bool :=
   (do
@@ -181,48 +248,66 @@ def observesBeta (source dag chosen result : String) : Bool :=
     let g ← readGraph h dag
     let arm ← h.expandGraph chosen
     let after ← h.expandGraph result
-    let (middle,rhs) ← g.demandStep h applyFields
-    return decide (g.indexed = false ∧ g.demandStep h selectMethod = some (middle,arm) ∧
+    let scope ← fieldRoles h g
+    let (middle,rhs) ← g.demandStep h (replayFields scope)
+    return decide (g.demandStep h selectMethod = some (middle,arm) ∧
       arm ≠ after ∧ rhs = after)) == some true
 
-private theorem contract {reached middle immediate chosen result op}
+private theorem contract {scope reached middle immediate chosen result op}
     (graph : readGraph h dag = some g) (demand : Demanded h g op middle immediate)
     (selected : SelectedAt h g op middle immediate chosen)
-    (observed : g.demandStep h applyFields = some (reached,result)) (diff : chosen ≠ result)
-    (typed : TypedReduct g j chosen) (core : ∃ s g p bytes, j = .core s g p bytes) :
+    (built : EventProof.interpret h dag = some j) (roles : fieldRoles h g = some scope)
+    (observed : g.demandStep h (replayFields scope) = some (reached,result))
+    (diff : chosen ≠ result) (typed : TypedReduct g j chosen) :
     Forward (op.registry h) chosen result ∧ BetaReduct h g j op middle immediate chosen result := by
   obtain ⟨n,fs,method,arm,site⟩ := selected
   obtain ⟨raw,t,call,route,origin,exp,visit,rfl,rfl,rfl,pick,final⟩ := site
-  have actual := (Graph.demandStep_iff graph applyFields).mpr
+  have actual := (Graph.demandStep_iff graph (replayFields scope)).mpr
     ⟨n,raw,_,_,exp,rfl,rfl,op,fs,t,call,method,demand.1,route,origin,rfl,rfl,visit⟩
   obtain rfl := (Prod.mk.inj (Option.some.inj (observed.symm.trans actual))).2
+  have atSite : Demand.FiredAt h g raw (Demand.plug fs call) (Demand.plug fs method) :=
+    ⟨op,fs,t,call,method,demand.1,route,origin,rfl,rfl,visit⟩
+  have kinds := roles_at graph built roles exp atSite.not_lam
+  have selected : selectMethod method = apps arm (spine method).2 := by
+    simp only [selectMethod,pick.complete final]
+  rw [replayFields] at diff ⊢
+  split at diff
+  case isFalse => exact (diff (by rw [selected])).elim
+  rename_i permit
+  rw [if_pos permit]
   obtain ⟨b,seen⟩ : ∃ b, fieldsBody method = some b := by
     cases hit : fieldsBody method with
     | some => exact ⟨_,rfl⟩
-    | none =>
-      have selected : selectMethod method = apps arm (spine method).2 := by
-        simp only [selectMethod,pick.complete final]
-      exact (diff (by rw [applyFields,hit,selected])).elim
+    | none => exact (diff (by rw [applyFields,hit,selected])).elim
   have hit := seen
   simp [fieldsBody,guard,Option.bind_eq_some_iff,pick.complete final] at hit
   obtain ⟨nonempty,binder,_⟩ := hit
   obtain rfl := strip_exact binder
   rw [applyFields,seen]
   refine ⟨close_forward (Demand.map_forward ((CoreReduct.beta_parallel _ _).2 _) _) n,?_⟩
-  obtain ⟨s,g',p,bytes,rfl⟩ := core
-  obtain ⟨e,rep,ok,runs⟩ := typed
-  have checked := ok
-  unfold Quantitative.verify at checked
-  split at checked <;> try contradiction
-  rename_i good
-  obtain ⟨u,sync,valid,same⟩ := rep.recheck nonempty ok
-  obtain ⟨repr,steps⟩ := sync.effect
-  have accepted := (congrFun same []).trans ok
-  refine ⟨n,fs,method,b,e,u,nonempty,⟨raw,t,call,route,origin,exp,visit,rfl,rfl,rfl,pick,final⟩,
-    rfl,rep,ok,sync,repr,steps,accepted,?_⟩
-  unfold Quantitative.verify at accepted
-  rw [if_pos ⟨good.1,good.2.1,valid⟩] at accepted
-  exact (reusable accepted).trans ((reusable checked).symm.trans runs)
+  refine ⟨n,fs,method,b,nonempty,⟨raw,t,call,route,origin,exp,visit,rfl,rfl,rfl,pick,final⟩,rfl,?_⟩
+  cases j with
+  | core =>
+    obtain ⟨e,rep,ok,runs⟩ := typed
+    have checked := ok
+    unfold Quantitative.verify at checked
+    split at checked <;> try contradiction
+    rename_i good
+    obtain ⟨u,sync,valid,same⟩ := rep.recheck nonempty ok
+    obtain ⟨repr,steps⟩ := sync.effect
+    have accepted := (congrFun same []).trans ok
+    refine ⟨e,u,rep,ok,sync,repr,steps,accepted,?_⟩
+    unfold Quantitative.verify at accepted
+    rw [if_pos ⟨good.1,good.2.1,valid⟩] at accepted
+    exact (reusable accepted).trans ((reusable checked).symm.trans runs)
+  | indexed =>
+    obtain ⟨ks,rfl,inside⟩ := kinds
+    obtain ⟨e,rep,ok,runs⟩ := typed
+    obtain ⟨x,v,arg,read⟩ := permitted_index permit
+    rw [arg] at rep ⊢
+    obtain ⟨u,whereAt,view,verified,same⟩ := MixedReduct.verified_index graph inside read
+      (body:=b) (fs:=fs) rep ok
+    exact ⟨ks,x,v,e,u,inside,rfl,read,rep,ok,whereAt,view,verified,same.trans runs⟩
 
 theorem observed_beta {source dag immediate chosen result tape record}
     (link : EventProof.linkText dag source tape record = true)
@@ -237,12 +322,8 @@ theorem observed_beta {source dag immediate chosen result tape record}
   obtain ⟨s,g,j,op,mid,method,arm,src,graph,built,valid,read,sel,demand,selected,
     start,_,typed,checked⟩ := observed_selection link selection
   simp [observesBeta,src,graph,sel,Option.bind_eq_some_iff] at step
-  obtain ⟨out,done,_,_,after,core,_,diff,rfl⟩ := step
-  have plain : ∃ s g p bytes, j = .core s g p bytes := by
-    simp [EventProof.interpret,graph,core,Option.bind_eq_some_iff] at built
-    obtain ⟨_,_,_,_,_,_,rfl⟩ := built
-    exact ⟨_,_,_,_,rfl⟩
-  obtain ⟨forward,result⟩ := contract graph demand selected after diff checked plain
+  obtain ⟨out,done,scope,roles,_,_,after,_,diff,rfl⟩ := step
+  obtain ⟨forward,result⟩ := contract graph demand selected built roles after diff checked
   exact ⟨_,_,_,_,_,_,_,_,src,graph,built,valid,read,sel,done,demand,selected,
     start,forward,typed,checked,result⟩
 

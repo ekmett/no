@@ -1,4 +1,5 @@
 import InductionArm
+import IndexTransit
 
 /- Parallel telescopes agree on each field and its grade. At the
    constructor result the method computes a type from the same indices.
@@ -115,41 +116,11 @@ theorem Track.closed {k t xs} (hit : IndexPositive.At k t (natArgs xs)) (j : Nat
     simpa only [List.length_map,normal_instMany_args,at_xs,normal] using
       (Track.family (p:=motiveId j) (i:=k) (xs.map Ix.normal))
 
-mutual
-  private theorem arity_map (σ : Nat → Ix) (a : Ty) (i k : Nat) :
-      (Index.map σ a).arityOk i k = a.arityOk i k := by
-    cases a with
-    | motive => simp only [Index.map,mixed,Ty.arityOk,List.length_map]
-    | family _ xs => exact args_arity_map σ xs i k
-    | pi _ b => exact arity_map (lift σ) b i k
-    | allTy b =>
-      have same : Core.cons (.tvar 0) (weakenTy ∘ Ty.tvar) = Ty.tvar := by
-        funext j; cases j <;> rfl
-      rw [Index.map,mixed,same]
-      exact arity_map σ b i k
-    | allMotive _ b => exact arity_map σ b (i+1) k
-    | arr _ a b | both a b =>
-      have eq := congr (congrArg and (arity_map σ a i k)) (arity_map σ b i k)
-      exact eq
-    | neg b => exact arity_map σ b i k
-    | _ => rfl
-  termination_by structural a
-  private theorem args_arity_map (σ : Nat → Ix) (xs : Args) (i k : Nat) :
-      (xs.mixed σ Ty.tvar).arityOk i k = xs.arityOk i k := by
-    cases xs with
-    | nil => rfl
-    | nat _ xs => exact args_arity_map σ xs i k
-    | ty a xs =>
-      have eq := congr (congrArg and (arity_map σ a i k)) (args_arity_map σ xs i k)
-      exact eq
-  termination_by structural xs
-end
-
 theorem Track.arity {p : MotiveBody} {n a b i k} (h : Track p n a b)
     (body : a.arityOk i k) (out : ∀ j, (p j).arityOk i k) : b.arityOk i k := by
   induction h generalizing i with
   | atom => rw [arity_normal]; exact out 0
-  | family xs => rw [arity_normal,instMany,arity_map]; exact out xs.length
+  | family xs => rw [arity_normal,instMany,map_arity]; exact out xs.length
   | ix _ ih =>
     exact ih body fun j => arity_rename (κ:=id) (out j) (fun _ e => e) (liftMany j Nat.succ) id
   | ty _ ih =>

@@ -218,7 +218,7 @@ theorem liftSub_lt {n i : Nat} (σ : Nat → Ix) (h : i < n) :
       rw [liftSub,lift,ih (Nat.lt_of_succ_lt_succ h)]
       rfl
 
-private theorem map_formals (σ : Nat → Ix) (k i : Nat) :
+theorem map_formals (σ : Nat → Ix) (k i : Nat) :
     map (liftSub k σ) (motiveId i k) = motiveId i k := by
   simp only [map,motiveId,mixed,boundIndices,List.map_map]
   apply congrArg (Ty.motive i)
@@ -227,7 +227,7 @@ private theorem map_formals (σ : Nat → Ix) (k i : Nat) :
   rw [List.mem_reverse,List.mem_range] at hj
   exact liftSub_lt σ hj
 
-private theorem type_identity :
+theorem type_identity :
     Core.cons (.tvar 0) (weakenTy ∘ Ty.tvar) = Ty.tvar := by
   funext i
   cases i <;> rfl
@@ -235,7 +235,7 @@ private theorem type_identity :
 -- Motive lookup substitutes at the occurrence's own arity. Transport
 -- the ambient index map beneath exactly that many local parameters.
 mutual
-  private theorem motives_map {σ : Nat → Ix} {π π' : MotiveSub}
+  theorem motives_map {σ : Nat → Ix} {π π' : MotiveSub}
       (ok : ∀ i k, map (liftSub k σ) (π' i k) = π i k) (b : Ty) :
       motives π (map σ b) = map σ (motives π' b) := by
     cases b with

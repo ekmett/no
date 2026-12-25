@@ -218,8 +218,10 @@ and residual of the application while leaving recursive calls intact.
 When the Core handler exposes a lambda for each field, [field
 replay](formal/HandlerFields.lean) synchronizes raw substitution with
 checked reduction after erasure, preserving any remaining caller
-frames. Extend the substitution proof to indexed methods, follow
-intervening beta steps and unfolding, support subject-dependent
+frames. [Indexed substitution](formal/NaturalMethod.lean) handles
+one arithmetic field at its declared grade, including erased and live
+naturals. Extend it to several fields and to arbitrary object terms.
+Follow intervening beta steps and unfolding, support subject-dependent
 motives and mixed type and natural telescopes, and prove evaluator
 refinement.
 

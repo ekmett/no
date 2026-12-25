@@ -20,31 +20,31 @@ variable {x y : Raw}
 -- Motives may begin with lambdas. A Core type operand has
 -- neither binders nor reducible projections in demand positions.
 def inert (binders : Bool) : Raw → Prop
-  | .app f x => inert binders f ∧ inert binders x
+  | .app f x => inert false f ∧ inert false x
   | .lam t => binders ∧ inert binders t
   | .cases t _ _ => inert binders t
   | .proj .. => False
   | _ => True
 
-theorem active (step : MethodStep x y) : ¬ inert true x := by
-  induction step with
+theorem active (step : MethodStep x y) (binders : Bool := true) : ¬ inert binders x := by
+  induction step generalizing binders with
   | left | right => exact id
-  | frame f => cases f <;> simp_all [Demand.fill,inert]
-  | lam _ ih => exact fun h => ih h.2
+  | frame f => cases f <;> cases binders <;> simp_all [Demand.fill,inert]
+  | lam _ ih => exact fun h => ih _ h.2
 
 private theorem ix {binders} (v : Index.Ix) : inert binders (indexRaw v) := by
-  induction v <;> simp_all [indexRaw,inert]
+  induction v generalizing binders <;> simp_all [indexRaw,inert]
 
-private theorem args {binders} (xs : List Index.Ix) (ok : inert binders x) :
-    inert binders (apps x (xs.map indexRaw)) := by
+private theorem args (xs : List Index.Ix) (ok : ∀ b, inert b x) :
+    ∀ b, inert b (apps x (xs.map indexRaw)) := by
   induction xs generalizing x with
   | nil => exact ok
-  | cons v vs ih => exact ih (x:=.app x (indexRaw v)) ⟨ok,ix v⟩
+  | cons v vs ih => exact ih (x:=.app x (indexRaw v)) (fun _ => ⟨ok _,ix v⟩)
 
 private theorem form {binders} (f : Form) : inert binders f.dataRaw := by
-  induction f with
+  induction f generalizing binders with
   | atom j => cases j <;> exact True.intro
-  | motive i xs => exact args (binders:=binders) xs (x:=.var i) True.intro
+  | motive i xs => exact args xs (x:=.var i) (fun _ => True.intro) _
   | _ => simp_all [Form.dataRaw,inert,ix]
 
 theorem core_inert {s : Signature} {g : Graph} {cs i a n}
@@ -54,15 +54,16 @@ theorem core_inert {s : Signature} {g : Graph} {cs i a n}
   · exact ix _
   · exact form _
 
-theorem excludes (step : MethodStep x y) (shape : ErasedOperand x) : False := by
-  apply step.active
-  clear step
+theorem erased_inert {allow} (shape : ErasedOperand x allow) : inert allow x := by
   induction shape with
   | var => exact True.intro
   | index => exact ix _
   | form => exact form _
   | app _ _ l r => exact ⟨l,r⟩
   | lam _ ih => exact ⟨rfl,ih⟩
+
+theorem excludes (step : MethodStep x y) (shape : ErasedOperand x) : False :=
+  step.active true (erased_inert shape)
 
 end MethodStep
 

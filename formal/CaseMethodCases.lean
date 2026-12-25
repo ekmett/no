@@ -27,6 +27,27 @@ private def fields : List Raw := [double 7 (.var 2),.nat]
 
 end
 
+-- Substituting 2 for i makes p (i+2) closed. The arithmetic operand
+-- keeps its exact new syntax even though its result index normalizes.
+section
+open No.Index
+
+private def fiber := Ty.pred 7 (.add (.var 0) (.lit 2))
+private def usesIndex := Proof.atNat .one fiber (.localVar 0) (.var 0)
+private def closedIndex := usesIndex.reindex (Core.cons (.lit 2) Ix.var)
+#guard check [.pi .one fiber] fiber usesIndex
+#guard check [.pi .one fiber] (Ty.pred 7 (.add (.lit 2) (.lit 2))) closedIndex
+#guard !check [.pi .one fiber] (Ty.pred 7 (.lit 3)) closedIndex
+#guard !check [.pi .many fiber] (Ty.pred 7 (.lit 4)) closedIndex
+#guard match closedIndex with
+  | .convert a (.atNat .one _ _ (.lit 2)) => decide (a = Ty.pred 7 (.lit 4))
+  | _ => false
+#guard match usesIndex.reindex (Ix.var ∘ Nat.succ) with
+  | .atNat .one _ _ (.var 1) => true
+  | _ => false
+
+end
+
 private def checkRows (source dag rows : String) : Option Unit := do
   let plan ← EventProof.planText dag source
   let record ← EventProof.valuesText rows dag source
@@ -136,11 +157,14 @@ example {src dag rows actual other arm wrong result alternate}
     EventText.observed_beta link selected beta
   exact ⟨h,g,j,op,mid,method,x,y,src,graph,built,valid,read,done,typed,reduced⟩
 
-private def partialArm (src dag rows actual other arm wrong : String) : Option Unit := do
+private def blockedArm (opaqueArg : Bool) (src dag rows actual other arm wrong : String) : Option Unit := do
   compareArm src dag rows actual other arm wrong
   let h ← EventText.header src
   let g ← EventText.readGraph h dag
-  guard (g.demandStep h EventText.selectMethod = g.demandStep h EventText.applyFields)
+  let scope ← EventText.fieldRoles h g
+  let selected := g.demandStep h EventText.selectMethod
+  guard (selected = g.demandStep h (EventText.replayFields scope))
+  guard (opaqueArg = decide (selected ≠ g.demandStep h EventText.applyFields))
 
 private def neutral (src dag rows actual other : String) : Option Unit := do
   compareDemand src dag rows dag actual other
@@ -164,10 +188,11 @@ private def compare : List String → Nat → Nat → IO Unit
         (arm ++ "\n") (wrong ++ "\n")).isNone then
       throw (IO.userError s!"handler selection disagreed in batch {i}")
     compare tail (i+1) n
-  | src :: dag :: rows :: actual :: other :: "partial" :: arm :: wrong :: tail,i,n => do
-    if (partialArm src (dag ++ "\n") (rows ++ "\n") (actual ++ "\n") (other ++ "\n")
+  | src :: dag :: rows :: actual :: other :: kind@"partial" :: arm :: wrong :: tail,i,n
+  | src :: dag :: rows :: actual :: other :: kind@"opaque" :: arm :: wrong :: tail,i,n => do
+    if (blockedArm (kind == "opaque") src (dag ++ "\n") (rows ++ "\n") (actual ++ "\n") (other ++ "\n")
         (arm ++ "\n") (wrong ++ "\n")).isNone then
-      throw (IO.userError s!"partial handler disagreed in batch {i}")
+      throw (IO.userError s!"blocked handler disagreed in batch {i}")
     compare tail (i+1) n
   | src :: dag :: rows :: actual :: other :: "beta" :: arm :: wrong :: result :: alt :: tail,i,n => do
     if (compareBeta src (dag ++ "\n") (rows ++ "\n") (actual ++ "\n") (other ++ "\n")

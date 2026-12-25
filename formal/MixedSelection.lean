@@ -15,7 +15,7 @@ variable {h : Header} {dag : String} {g : Graph} {ks : Roles} {e : Proof} {x y :
 -- Expose the checked frame whether it was constructed during dispatch
 -- or read from an actual node of the original graph.
 theorem Evidence.expose (graph : readGraph h dag = some g)
-    (rep : Evidence g ks x e) (step : MethodStep x y) : Evidence g ks x e false := by
+    (rep : Evidence g ks x e) (step : ¬ MethodStep.inert false x) : Evidence g ks x e false := by
   cases rep
   case source n k exp read =>
     cases n with
@@ -24,11 +24,11 @@ theorem Evidence.expose (graph : readGraph h dag = some g)
       cases read
       case natural arg =>
         obtain ⟨_,ix,_⟩ := Option.bind_eq_some_iff.mp arg
-        exact (step.excludes (ErasedOperand.index_at graph ix exp)).elim
+        exact (step (MethodStep.erased_inert (ErasedOperand.index_at graph ix exp false))).elim
       all_goals simp [Graph.expand, *, Option.bind_eq_some_iff] at exp
       case var | global | pair | inl | inr =>
         first | obtain rfl := exp | obtain ⟨_,_,_,_,rfl⟩ := exp | obtain ⟨_,_,rfl⟩ := exp
-        exact (step.active trivial).elim
+        exact (step trivial).elim
       case lam src _ =>
         obtain ⟨_,body,rfl⟩ := exp
         exact .lam (.source body src)
@@ -84,7 +84,7 @@ theorem Typed.select {Γ : Context} {a u} (graph : readGraph h dag = some g)
   induction step generalizing Γ a u with
   | left =>
     obtain ⟨_,rep,ok,fit,rfl⟩ := typed
-    cases rep.expose graph .left with
+    cases rep.expose graph id with
     | fst src =>
       rename_i b
       obtain ⟨_,_,left,_,same⟩ := pair (Γ:=Γ) (a:=a) (b:=b) graph src ok (Bool.and_eq_true_iff.mp fit).2
@@ -92,7 +92,7 @@ theorem Typed.select {Γ : Context} {a u} (graph : readGraph h dag = some g)
       exact ⟨_,left,Simulates.left _ _⟩
   | right =>
     obtain ⟨_,rep,ok,fit,rfl⟩ := typed
-    cases rep.expose graph .right with
+    cases rep.expose graph id with
     | snd src =>
       rename_i b
       obtain ⟨_,_,_,right,same⟩ := pair (Γ:=Γ) (a:=b) (b:=a) graph src ok (Bool.and_eq_true_iff.mp fit).2
@@ -100,7 +100,7 @@ theorem Typed.select {Γ : Context} {a u} (graph : readGraph h dag = some g)
       exact ⟨_,right,Simulates.right _ _⟩
   | frame f step ih =>
     obtain ⟨_,rep,ok,fit,rfl⟩ := typed
-    have view := rep.expose graph (.frame f step)
+    have view := rep.expose graph ((step.frame f).active false)
     clear rep
     cases f with
     | arg x =>
@@ -169,7 +169,7 @@ theorem Typed.select {Γ : Context} {a u} (graph : readGraph h dag = some g)
           exact ⟨⟨⟨fit.1.1.1,scope⟩,fit.1.2⟩,fit.2⟩
   | lam step ih =>
     obtain ⟨_,rep,ok,fit,rfl⟩ := typed
-    cases rep.expose graph (.lam step)
+    cases rep.expose graph ((step.lam).active false)
     all_goals cases a <;> simp [Index.check] at ok
     all_goals simp only [Context.fitsTerm,Proof.fitsIn] at fit
     case lam.arr src q a b =>

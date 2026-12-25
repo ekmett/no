@@ -145,7 +145,7 @@ theorem motive_head {op}
       have global : Evidence g Γ.roles (.atom (objectKey slot))
           (.localVar (Γ.roles.count .proof+slot)) :=
         .source (n:=1) (i:=op) (by simp [Graph.expand,code]) (.global code)
-      exact ⟨_,rfl,rfl,Index.Scope.normal_fits (instMotive_fits arity body scope),
+      exact ⟨_,rfl,rfl,Index.Scope.normal_fits (Index.Scope.instMotive_fits arity body scope),
         _,.atMotive global link exp motive,
         Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨decide_eq_true rfl,arity⟩,
           by simpa [Index.check,Context.lookup] using init⟩,

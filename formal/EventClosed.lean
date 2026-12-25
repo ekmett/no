@@ -239,82 +239,11 @@ private theorem natFits {b t : Ty} {x m u n} (ok : specializeNat b x = some t)
   obtain ⟨_,_,rfl⟩ := ok
   exact inst_fits body arg
 
-theorem instTy_fits {b a : Ty} {m u n}
-    (body : b.fitsIn m (u+1) n) (arg : a.fitsIn m u n) : (instTy b a).fitsIn m u n := by
-  have eq := mixed_square (σ:=Ix.var) (σ':=Ix.var) (ν:=raise n) (ν':=raise n)
-    (μ:=raise (u+1)) (μ':=raise u) (κ:=raise m)
-    (τ:=Core.cons a Ty.tvar) (τ':=Core.cons a Ty.tvar) (fun _ => rfl)
-    (by intro i; cases i with
-        | zero => exact ((ty_scope ..).mp arg).symm
-        | succ i => rfl) b
-  rw [(ty_scope ..).mp body] at eq
-  exact (ty_scope ..).mpr eq.symm
-
 private theorem typeFits {b t : Ty} {a m u n} (ok : specializeTy b a = some t)
     (body : b.fitsIn m (u+1) n) (arg : a.fitsIn m u n) : t.fitsIn m u n := by
   simp [specializeTy,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨_,_,rfl⟩ := ok
   exact rebind_fits (instTy_fits body arg)
-
--- A checked binder only observes its replacement at the declared arity.
--- The other slots are unconstrained and must therefore agree everywhere.
-private def Agree (π π' : MotiveSub) (i k : Nat) :=
-  ∀ j l, (j = i → l = k) → π j l = π' j l
-
-mutual
-  private theorem motives_congr_at {a : Ty} {π π' i k}
-      (ok : a.arityOk i k) (same : Agree π π' i k) : motives π a = motives π' a := by
-    cases a with
-    | motive j xs =>
-      exact congrArg (fun t => instMany t xs) (same j _ (of_decide_eq_true ok))
-    | family p xs => exact congrArg (Ty.family p) (args_congr_at ok same)
-    | pi q b =>
-      apply congrArg (Ty.pi q)
-      exact motives_congr_at (a:=b) ok (fun j l hit => congrArg (liftFree l) (same j l hit))
-    | allTy b =>
-      apply congrArg Ty.allTy
-      exact motives_congr_at (a:=b) ok (fun j l hit => congrArg weakenTy (same j l hit))
-    | allMotive arity b =>
-      apply congrArg (Ty.allMotive arity)
-      apply motives_congr_at (a:=b) (i:=i+1) (k:=k) ok
-      rintro (_|j) l hit
-      · rfl
-      · exact congrArg weakenMotive (same j l fun e => hit (congrArg Nat.succ e))
-    | arr _ a b | both a b =>
-      obtain ⟨left,right⟩ := Bool.and_eq_true_iff.mp ok
-      simp only [motives,motives_congr_at (a:=a) left same,motives_congr_at (a:=b) right same]
-    | neg a => exact congrArg Ty.neg (motives_congr_at (a:=a) ok same)
-    | _ => rfl
-  termination_by structural a
-  private theorem args_congr_at {xs : Args} {π π' i k}
-      (ok : xs.arityOk i k) (same : Agree π π' i k) : xs.motives π = xs.motives π' := by
-    cases xs with
-    | nil => rfl
-    | nat _ xs => exact congrArg (Args.nat _) (args_congr_at (xs:=xs) ok same)
-    | ty a xs =>
-      obtain ⟨left,right⟩ := Bool.and_eq_true_iff.mp ok
-      simp only [Args.motives,motives_congr_at (a:=a) left same,args_congr_at (xs:=xs) right same]
-  termination_by structural xs
-end
-
-theorem instMotive_fits {b p : Ty} {m u n k} (ok : b.arityOk 0 k)
-    (body : b.fitsIn (m+1) u n) (arg : p.fitsIn m u (n+k)) :
-    (instMotive b p).fitsIn m u n := by
-  let π := Core.cons (fun _ : Nat => p) motiveId
-  let π' := Core.cons (fun l => renAll (liftMany l (raise n)) (raise u) (raise m) p) motiveId
-  have eq := motives_square (π:=π) (π':=π') (ν:=raise n) (μ:=raise u)
-    (κ:=raise (m+1)) (κ':=raise m) (by
-      intro i l
-      cases i with
-      | zero => rfl
-      | succ i => simp only [raise,Core.liftIndex,Core.cons,motiveId,renAll,boundIndices_rename,π,π']) b
-  rw [(ty_scope ..).mp body] at eq
-  apply (ty_scope ..).mpr
-  exact eq.symm.trans (motives_congr_at ok (by
-    rintro (_|j) l hit
-    · rw [hit rfl]
-      simpa only [raise_add] using (ty_scope ..).mp arg
-    · rfl))
 
 private theorem motiveFits {b t : Ty} {p m u n k} (ok : specializeMotive k b p = some t)
     (body : b.fitsIn (m+1) u n) (arg : p.fitsIn m u (n+k)) : t.fitsIn m u n := by
@@ -531,8 +460,6 @@ theorem annotation_iff {h dag s} (hs : statement h dag = some s) :
 #print axioms read_fixed
 #print axioms raw_fixed
 #print axioms globals_fixed
-#print axioms instTy_fits
-#print axioms instMotive_fits
 #print axioms program_of_annotation
 #print axioms annotation_iff
 end No.IndexEvents

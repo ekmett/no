@@ -113,12 +113,15 @@ theorem indexKey_instantiate {x y} (same : indexKey x = indexKey y) (env : List 
     have stable := Ix.replace_normal (σ:=substIx env d) (σ':=substIx env d) (fun _ => rfl)
     rw [← stable a,eq,stable b]
 
+theorem type_head (t : Form) :
+    (spine t.dataRaw).1 ≠ .add ∧ (spine t.dataRaw).1 ≠ .mul := by
+  induction t with
+  | atom i => cases i <;> simp [Form.dataRaw,spine]
+  | natArg _ _ ih | tyArg _ _ ih _ => exact ih
+  | _ => simp [Form.dataRaw,spine_apps,spine]
+
 theorem indexKey_type (t : Form) : indexKey t.dataRaw = t.dataRaw := by
-  have safe : (spine t.dataRaw).1 ≠ .add ∧ (spine t.dataRaw).1 ≠ .mul := by
-    induction t with
-    | atom i => cases i <;> simp [Form.dataRaw,spine]
-    | natArg _ _ ih | tyArg _ _ ih _ => exact ih
-    | _ => simp [Form.dataRaw,spine_apps,spine]
+  have safe := type_head t
   cases h : parseIndex t.dataRaw with
   | none => simp [indexKey,h]
   | some x =>

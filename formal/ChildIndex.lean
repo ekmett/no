@@ -29,12 +29,12 @@ theorem Quoted.fits {ks x u} (ok : Quoted ks x u) : u.fits (ks.count .index) := 
   obtain ⟨a,b,_,read,rfl⟩ := ok
   rw [Scope.ix_scope,← Ix.normal_ren,(Scope.ix_scope ..).mp (readIx_fits read)]
 
-private theorem argument_quoted {h dag g n i x ks u} (graph : readGraph h dag = some g)
+theorem argument_read {h dag g n i x ks u} (graph : readGraph h dag = some g)
     (exp : g.expand n i = some x) (arg : argument g ks i = some u) :
-    Quoted ks x u.normal := by
+    ∃ a, x = indexRaw a ∧ readIx ks a = some u := by
   simp [argument,guard,Option.bind_eq_some_iff] at arg
   obtain ⟨a,idx,read,_⟩ := arg
-  refine ⟨a,u,?_,read,rfl⟩
+  refine ⟨a,?_,read⟩
   cases n with
   | zero => contradiction
   | succ n =>
@@ -47,6 +47,12 @@ private theorem argument_quoted {h dag g n i x ks u} (graph : readGraph h dag = 
       subst a
       simp [code] at exp
       exact exp.symm
+
+private theorem argument_quoted {h dag g n i x ks u} (graph : readGraph h dag = some g)
+    (exp : g.expand n i = some x) (arg : argument g ks i = some u) :
+    Quoted ks x u.normal := by
+  obtain ⟨a,eq,read⟩ := argument_read graph exp arg
+  exact ⟨a,u,eq,read,rfl⟩
 
 -- The prefix already consumed is a raw environment, newest field first.
 -- A still pending variable is addressed in the mixed telescope but its

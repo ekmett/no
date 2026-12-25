@@ -1264,6 +1264,22 @@ theorem index_code {h dag g k x n} (ok : readGraph h dag = some g)
     cases t <;> try contradiction
     exact ⟨_,(Option.some.inj code).symm⟩
 
+-- Sharing between natural and type arguments occurs only at variables.
+-- Their enclosing binders still decide which interpretation is legal.
+theorem index_type {h dag g k x f} (ok : readGraph h dag = some g)
+    (ix : g.index k = some x) (ty : g.typeForm k = some f) :
+    ∃ i, x = .var i ∧ f = .bound i := by
+  obtain ⟨⟨cells,t,indexed⟩,_,rfl⟩ := Option.map_eq_some_iff.mp ok
+  obtain ⟨⟨decl,refs,size,depth⟩,found,index⟩ := Option.bind_eq_some_iff.mp ix
+  simp only [project,found] at ty
+  cases decl <;> simp [Cell.index] at index
+  case natural => contradiction
+  case code node =>
+    cases node <;> try contradiction
+    cases index
+    cases ty
+    exact ⟨_,rfl,rfl⟩
+
 -- An application shared between type and code remains a type prefix
 -- on the left, with a natural index on the right.
 theorem type_code {h dag g k f n} (ok : readGraph h dag = some g)
