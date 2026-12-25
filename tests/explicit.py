@@ -1020,6 +1020,16 @@ with tempfile.TemporaryDirectory() as tmp:
     verify(source, "use = n => add n n.", reject=True)
     verify(source, replace(twice, "\npi w ", "\npi 1 "), reject=True)
 
+    # One closed callback at the same indexed type, first erased and
+    # then live. Dropping its argument passes only the erased check.
+    source.write_text("""ix : nat -> type. consume : (nat -o nat) -> ix 0.
+        p : type. go : pi (0 n : nat) (0 a : ix n). ix n -o p.
+        %query p.""")
+    graph = compile_proof(source, "%check go 0 (consume (x => x)) (consume (x => x)) : p.")
+    nodes = graph.splitlines()[1:]
+    callback = next(line for line in nodes if line.startswith("lam "))
+    verify(source, replace(graph, callback, f"lam {nodes.index('num 0')}"), reject=True)
+
     # A shared de Bruijn node must be checked at each occurrence. Both
     # alternatives may consume the same input, unlike the add above.
     source.write_text("%synth both : nat -o nat & nat.")

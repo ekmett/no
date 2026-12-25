@@ -157,13 +157,43 @@ pub struct Readback {
     ascriptions: HashMap<Id, Id>,
 }
 
-// Scope successful subjudgments to one closed proof in the current
-// signature. Both roots must predate the judgment. Kernel::push only
-// references earlier nodes, so this also fixes every transitive child.
-// No entry survives a scope change, arena rewind or source revision.
+// Each key records the term, its exact expected type and the live phase.
+// Instantiating a codomain can rebuild an application such as list nat.
+// Keep its two children, never the temporary address of that application.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum CheckedArgument {
+    Constant(Id, Id, bool),
+    Applied(Id, Id, Id, bool),
+}
+
 struct CheckedArguments {
     end: Id,
-    verified: HashSet<(Id, Id, bool)>,
+    verified: HashSet<CheckedArgument>,
+}
+
+impl CheckedArguments {
+    fn key(&self, k: &Kernel, t: Id, ty: Id, q: Qty, env: &Residual) -> Option<CheckedArgument> {
+        // All stored addresses and their transitive children predate this
+        // judgment. A linear argument may inherit resources, so require
+        // the same empty input as a fresh check in this phase.
+        if !k.context.is_empty()
+            || !env.empty()
+            || t >= self.end
+            || !matches!(k.node(t), App(..))
+            || !k.fixed_under(t, 0)
+            || !k.fixed_under(ty, 0)
+        {
+            return None;
+        }
+        let live = env.live && q != Qty::Zero;
+        match k.node(ty) {
+            Const if q != Qty::One && ty < self.end => Some(CheckedArgument::Constant(t, ty, live)),
+            App(f, x) if f < self.end && x < self.end => {
+                Some(CheckedArgument::Applied(t, f, x, live))
+            }
+            _ => None,
+        }
+    }
 }
 
 enum Annotations<'a> {
@@ -1679,23 +1709,8 @@ impl Kernel {
         env: Residual,
         ann: &mut Annotations,
     ) -> Result<Residual, String> {
-        if q == Qty::One {
-            return self.check(t, ty, env, ann);
-        }
-        let live = env.live && q == Qty::Many;
-        // The closed type and the term belong to this exact
-        // signature. No binder can change their meaning or their usage.
         if let Annotations::Shared(cache) = ann {
-            if self.context.is_empty()
-                && env.empty()
-                && t < cache.end
-                && ty < cache.end
-                && self.fixed_under(t, 0)
-                && matches!(self.node(t), App(..))
-                && self.fixed_under(ty, 0)
-                && matches!(self.node(ty), Const | App(..))
-            {
-                let key = (t, ty, live);
+            if let Some(key) = cache.key(self, t, ty, q, &env) {
                 if cache.verified.contains(&key) {
                     // Every incoming edge is charged, including a reuse.
                     // Reading the graph already checked its longest path.
@@ -1703,17 +1718,20 @@ impl Kernel {
                     return Ok(env);
                 }
                 let pool = self.pool.mark();
-                let rest = self.check(t, ty, Residual::new(live), ann)?;
-                // The judgment returns only the residual. Scratch terms
-                // from substitution and conversion cannot escape into keys.
-                if rest.empty() && pool == self.pool.mark() {
+                let live = env.live && q != Qty::Zero;
+                let checked = self.check(t, ty, Residual::new(live), ann)?;
+                if checked.empty() && pool == self.pool.mark() {
                     if let Annotations::Shared(cache) = ann {
                         cache.verified.insert(key);
                     }
                 }
-                return Ok(env);
+                return Ok(if q == Qty::One { checked } else { env });
             }
         }
+        if q == Qty::One {
+            return self.check(t, ty, env, ann);
+        }
+        let live = env.live && q == Qty::Many;
         self.check(t, ty, Residual::new(live), ann)?;
         Ok(env)
     }
@@ -2205,7 +2223,9 @@ fn rigid_application_comparison_preserves_scopes_and_reduction() -> Result<(), S
 #[test]
 fn closed_dependent_arguments_do_not_retain_scratch_ids() -> Result<(), String> {
     let mut k = Kernel::new(100_000);
-    let mut input = crate::lf_parse::Parser::new("ix : nat -> type. mk : pi (0 n : nat). ix n.")?;
+    let mut input = crate::lf_parse::Parser::new(
+        "ix : nat -> type. mk : pi (0 n : nat). ix n. other : nat -> type. at : nat -> nat -> type.",
+    )?;
     input.run(&mut k, false)?;
     let ix = k.lookup("ix")?;
     let mk = k.lookup("mk")?;
@@ -2214,6 +2234,9 @@ fn closed_dependent_arguments_do_not_retain_scratch_ids() -> Result<(), String> 
     let term = k.push(App(mk, zero));
     let goal = k.push(App(ix, zero));
     let wrong = k.push(App(ix, one));
+    let other = k.lookup("other")?;
+    let wrong_family = k.push(App(other, zero));
+    let at = k.lookup("at")?;
     let mut reference = k.clone();
     k.isolated(&mut 10_000, |k| {
         let end = k.nodes.len();
@@ -2230,12 +2253,79 @@ fn closed_dependent_arguments_do_not_retain_scratch_ids() -> Result<(), String> 
         check(k, goal)?;
         assert_eq!(k.nodes.len(), first);
         assert!(check(k, wrong).is_err());
+
+        // A fresh application with the same two children is the same
+        // domain. The first live check must still pay for the proof.
+        let rebuilt = k.push(App(ix, zero));
+        let mut linear =
+            |k: &mut Kernel, ty| k.argument(term, ty, Qty::One, Residual::new(true), &mut ann);
+        let before = k.fuel;
+        linear(k, rebuilt)?;
+        let cold = before - k.fuel;
+        let before = k.fuel;
+        linear(k, goal)?;
+        let warm = before - k.fuel;
+        assert!(0 < warm && warm < cold);
+        assert!(linear(k, wrong).is_err());
+        assert!(linear(k, wrong_family).is_err());
+
+        // A transient term or either transient child of an expected
+        // application cannot contribute an address, even at the boundary.
+        let eligible = |k: &Kernel, end, t, ty| {
+            CheckedArguments {
+                end,
+                verified: HashSet::new(),
+            }
+            .key(k, t, ty, Qty::One, &Residual::new(true))
+            .is_some()
+        };
+        let copy = k.push(App(mk, zero));
+        let fresh = k.push(Num(Word::small(0)));
+        let index = k.push(App(ix, fresh));
+        let prefix = k.push(App(at, zero));
+        let family = k.push(App(prefix, zero));
+        assert!(eligible(k, end, term, rebuilt));
+        assert!(!eligible(k, copy, copy, goal));
+        assert!(!eligible(k, fresh, term, index));
+        assert!(!eligible(k, prefix, term, family));
         Ok::<_, String>(())
     })?;
     assert_eq!(
         k.declare("later", NAT, None)?,
         reference.declare("later", NAT, None)?
     );
+    Ok(())
+}
+
+#[test]
+fn shared_linear_arguments_follow_their_binders() -> Result<(), String> {
+    let mut k = Kernel::new(100_000);
+    let mut input = crate::lf_parse::Parser::new(
+        "ix : nat -> type. wrap : nat -o ix 0. combine : ix 0 -o ix 0 -o nat.",
+    )?;
+    input.run(&mut k, false)?;
+    let ix = k.lookup("ix")?;
+    let wrap = k.lookup("wrap")?;
+    let combine = k.lookup("combine")?;
+    let zero = k.push(Num(Word::small(0)));
+    let goal = k.push(App(ix, zero));
+    let x = k.push(Var(0));
+    let shared = k.push(App(wrap, x));
+    let once = k.lambda("x".into(), shared);
+    let pair = k.push(Pair(once, once));
+    let accepts = k.arrow(NAT, goal)?;
+    let rejects = k.arrow(INT, goal)?;
+    let both = k.push(With(accepts, accepts));
+    let mixed = k.push(With(accepts, rejects));
+    k.check_graph_proof(pair, both)?;
+    assert!(k.check_graph_proof(pair, mixed).is_err());
+
+    // The same open argument consumes the only linear input twice.
+    let first = k.push(App(combine, shared));
+    let again = k.push(App(first, shared));
+    let twice = k.lambda("x".into(), again);
+    let ty = k.arrow(NAT, NAT)?;
+    assert!(k.check_graph_proof(twice, ty).is_err());
     Ok(())
 }
 

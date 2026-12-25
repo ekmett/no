@@ -1663,15 +1663,19 @@ by exact value and whether an explicit widening to `int` is required.
 All of this sharing is local to the current proposal.
 
 Within one query proof, the kernel can reuse a successful check of a
-closed application against the same closed type constant or application
-in the same live or erased phase. Both node IDs must precede the judgment.
-Every reference points backward, so all their dependencies also belong
-to that fixed prefix. The check requires an empty context, no linear
-resources and an unchanged number pool. Substitution can allocate
-temporary terms. None of those terms can become a key. Linear arguments
-always go through the ordinary checker. The first check pays its full
-cost and every subsequent use still consumes a step and checks for
-cancellation. The kernel discards these results after each judgment.
+closed application in the same live or erased phase. For a constant
+domain it records the exact constant and only shares erased or
+unrestricted arguments. For a domain application such as `list nat`,
+it records the exact function and argument. Substitution can rebuild
+that application without changing either child. All recorded addresses,
+including the term, must predate the judgment.
+
+This also permits reuse of a linear argument at an applied type. Both
+checks must start with an empty context and no available linear inputs.
+The first must leave no residual resources and keep the number pool
+unchanged. A callback checked in an erased position still needs a live
+check when used computationally. Each hit consumes a step and checks
+for cancellation. The kernel drops the table after each judgment.
 This rule applies to explicit evidence graphs and in-memory graph
 proposals. Textual proof checking retains its original accounting.
 
