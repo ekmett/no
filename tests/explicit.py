@@ -330,6 +330,56 @@ with tempfile.TemporaryDirectory() as tmp:
                       "both : pkg. " + small + "%query p 3.")
     assert run(no, "--proof-graph", source) == compile_proof(source, "%check (both tick) : p 3.")
     run(no, "--air", "16", source, reject=True)
+    # Reduced whole conclusions have a single path even when an
+    # argument arrives after the declaration and is selected by a pin.
+    rigid = "p : nat -> type. ok : p 0. gate : type. key : gate. "
+    for decl, proof in [
+        ("hit : not (not (p 3)).", "hit"),
+        ("t : nat -> type = n => p n. hit : not (not (t 3)).", "hit"),
+        ("t : nat -> type = n => not (not (p n)). hit : t 3.", "hit"),
+        ("t : type = not (p 3). hit : not t.", "hit"),
+        ("t : type = gate -o not (not (p 3)). hit : t.", "(hit key)"),
+        ("hit : not (not (gate -o p 3)).", "(hit key)"),
+        ("t : type = (gate -o not (not (p 3))) & lt 0 1. %apply t = fst. hit : t.",
+         "(hit key)"),
+        ("pin : nat -> type. three : pin 3. "
+         "hit : pi (0 n : nat). pin n -o not (not (p n)).", "(hit 3 three)"),
+    ]:
+        source.write_text(rigid + decl + " %query p _.")
+        graph = compile_proof(source, f"%check {proof} : p 3.")
+        assert run(no, "--bits", "1", "--proof-graph", source) == graph
+        source.write_text(rigid + decl + " %query all p _.")
+        for flags in ((), ("--no-jit",), ("--draw-answers", "--weight", "hit=3")):
+            assert sorted(run(no, *flags, source).splitlines()) == ["p 0", "p 3"]
+    source.write_text(rigid + "hit : not (p 3). %query all p _.")
+    assert run(no, source).splitlines() == ["p 0"]
+
+    # A higher-order alias can reveal its family only when applied.
+    target = "target : type -> type = x => x. "
+    source.write_text(target + "allow : target (lt 3 2). " + small + "%query p _.")
+    verify(source, run(no, "--bits", "0", "--proof-graph", source))
+    run(no, "--air", "16", source, reject=True)
+    run(no, "--separator", "16", "auto", source, reject=True)
+    for decl in ("allow : target (apart 1 [1]).", "allow : not (not (apart 1 [1]))."):
+        source.write_text("%use constraints. " + target + decl + " goal : nat -> type. "
+                          "accept : allDifferent [1,1] -o goal 0. %query goal 0.")
+        verify(source, run(no, "--proof-graph", source))
+        assert run(no, source) == run(no, "--no-jit", source) == "goal 0\n"
+
+    # A neutral function does not determine the matching tuple, but
+    # its concrete application can expose a first-order result.
+    for field in ("apart (f 1) [1]", "apart 1 [f 1]"):
+        source.write_text("%use constraints. "
+                          f"special : (nat -o nat) -> type = f => {field}. "
+                          "allow : special (x => x). goal : nat -> type. "
+                          "accept : allDifferent [1,1] -o goal 0. %query goal 0.")
+        assert run(no, source) == run(no, "--no-jit", source) == "goal 0\n"
+        verify(source, run(no, "--proof-graph", source))
+    for result in ("p 3", "p (add x 1)"):
+        source.write_text(rigid + f"view : nat -> type = x => {result}. hit : view 2. %query all p _.")
+        assert run(no, source).splitlines() == ["p 0", "p 3"]
+        assert sorted(run(no, "--draw-answers", source).splitlines()) == ["p 0", "p 3"]
+
     # A projected closed higher-order field can reduce to a scalar.
     source.write_text(small + "f : (nat -o nat) -> type = g => lt (g 3) 2. "
                       "both : f (x => x) & ne 0 1. %query p 3.")

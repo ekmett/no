@@ -829,6 +829,12 @@ Search only projects named declarations. A pair assembled during search
 never generates another projection. An opaque operand in a newly
 available branch can still leave an arithmetic decision unresolved.
 
+A named proof can expose a whole result by reduction. For example,
+`allow : not (not (p 3)).` proves `p 3`. A type alias can hide earlier
+arguments of the proof or take the target family as a parameter.
+Selection keeps the original name and weight. Two ways of exposing
+the same application or projection still give one choice.
+
 A type parameter can stand for an entire result. For example,
 `any : pi (0 a : type). a.` can prove `p 3` by `any (p 3)`.
 Such a result can also occur in a projected component. Search can

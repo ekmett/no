@@ -79,6 +79,17 @@ impl Predicate {
     // Saturate with distinct neutral inputs. Type checking has already
     // validated the domains. Exclude dependent or functional fields and
     // any expression that needs inversion to recover a caller's input.
+    pub(in crate::frontend) fn forwards(
+        k: &mut Kernel,
+        scope: &Scope,
+        head: Id,
+    ) -> Result<bool, String> {
+        Ok(matches!(
+            Self::project(k, scope, head)?,
+            Dispatch::Forward(_)
+        ))
+    }
+
     fn project(k: &mut Kernel, scope: &Scope, head: Id) -> Result<Dispatch, String> {
         let mut ty = k.constant_type(head);
         let mut domains = Vec::new();
@@ -205,13 +216,27 @@ impl Program {
                 }
             }
         }
-        if self.predicates.is_empty() && unsupported.is_empty() && self.blocked.is_empty() {
+        if self.predicates.is_empty()
+            && unsupported.is_empty()
+            && self.blocked.is_empty()
+            && self.projections.values().all(|p| !p.steps.is_empty())
+        {
             return Ok(());
         }
         // Replace the matching tuple in place. Declaration order, proof
         // arguments, source line and the decoder's weight label stay intact.
         let mut covered = HashSet::new();
-        for c in &mut self.clauses {
+        let realized: HashSet<_> = self
+            .projections
+            .values()
+            .filter_map(|p| p.original)
+            .collect();
+        for (index, c) in self.clauses.iter_mut().enumerate() {
+            // An individually projected result already supplies the
+            // target. The written clause stays available by its own name.
+            if realized.contains(&index) {
+                continue;
+            }
             let Some(label) = c.constructor.as_deref() else {
                 continue;
             };
@@ -221,17 +246,18 @@ impl Program {
             if let Some(name) = unsupported.get(&c.name) {
                 self.blocked.insert(name.clone());
             }
-            let Some(view) = self.predicates.get(&c.name) else {
-                continue;
-            };
-            if c.head.len() != view.arity {
+            let selection = self.projections.get(c.identity());
+            let view = self
+                .predicates
+                .get(&c.name)
+                .filter(|v| c.head.len() == v.arity);
+            // An expanded whole application can already have its final
+            // family. Proper projections never cover their parent.
+            if view.is_none() && !selection.is_some_and(|p| p.steps.is_empty()) {
                 continue;
             }
             let id = k.lookup(&c.label)?;
-            let mut ty = self
-                .projections
-                .get(c.identity())
-                .map_or_else(|| k.constant_type(id), |p| p.ty);
+            let mut ty = selection.map_or_else(|| k.constant_type(id), |p| p.ty);
             let mut first_order = true;
             while let Node::Pi(_, dom, body, _) = k.node(ty) {
                 let domain = k.whnf(dom)?;
@@ -246,12 +272,14 @@ impl Program {
                 // Retain the original owner and its higher-order coverage obligation.
                 continue;
             }
-            for _ in 0..view.cost {
-                k.tick()?;
+            if let Some(view) = view {
+                for _ in 0..view.cost {
+                    k.tick()?;
+                }
+                c.head = view.apply(&c.head, &mut c.nodes);
+                c.name = view.family.clone();
             }
-            c.head = view.apply(&c.head, &mut c.nodes);
-            c.name = view.family.clone();
-            if !self.projections.contains_key(c.identity()) {
+            if selection.is_none_or(|p| p.steps.is_empty()) {
                 covered.insert(id);
             }
         }

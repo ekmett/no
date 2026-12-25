@@ -75,7 +75,9 @@ fn role(k: &mut Kernel, object: Id, family: Id) -> Result<Role, String> {
     Ok(match k.rigid_head(ty.ty) {
         Some(key) if found && key == family => Role::Higher,
         Some(key) if ty.reduced && key == family => Role::Reduced,
-        None if !k.fixed_under(ty.ty, 0) => Role::Unknown,
+        // A conjunction retains its connective regardless of its
+        // inputs. Its component heads have their own coverage checks.
+        None if !matches!(k.node(ty.ty), With(..)) && !k.fixed_under(ty.ty, 0) => Role::Unknown,
         _ => Role::Direct,
     })
 }
@@ -723,7 +725,7 @@ fn route(
         return Ok(route);
     };
     route.partial = program.incomplete_family(name);
-    if program.blocked(name) {
+    if coverage && program.blocked(name) {
         return Ok(route);
     }
     let (canonical, arity) = program.canonical(name, args.len());
