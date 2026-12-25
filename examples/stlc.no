@@ -45,6 +45,7 @@ presApp : {0 m n v w : tm} -> {0 f : tm -> tm} -> {0 a b : tp} ->
 
 %worlds () (eval _ _) (pres _ _ _).
 %terminates E (pres E _ _).
+%freeze tp tm of eval pres.
 
 # Synthesize both input derivations, then ask for the result typing.
 %synth typed : of input base.

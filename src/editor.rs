@@ -233,7 +233,14 @@ impl Document {
             let tag = parser.tokens[first].text.clone();
             let named = !matches!(
                 tag.as_str(),
-                "%worlds" | "%terminates" | "%mode" | "%query" | "%check" | "%norm" | "%use"
+                "%freeze"
+                    | "%worlds"
+                    | "%terminates"
+                    | "%mode"
+                    | "%query"
+                    | "%check"
+                    | "%norm"
+                    | "%use"
             );
             let name = if tag.starts_with('%') {
                 first + 1
@@ -497,6 +504,7 @@ impl Document {
                 "%synth" => "Search for a term and check it at the given type",
                 "%query" => "Find a ground answer",
                 "%rule" => "Introduce a search clause",
+                "%freeze" => "Close LF families to new constructors and incoming dependencies",
                 "%worlds" => "Check which blocks can extend each judgment's context",
                 "%block" => "Declare a dependent block of local hypotheses",
                 "%terminates" => "Check strict descent on one input derivation",
@@ -572,6 +580,7 @@ impl Document {
             "%terminates",
             "%block",
             "%worlds",
+            "%freeze",
             "%query",
             "%data",
             "%end",

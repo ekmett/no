@@ -203,10 +203,32 @@ three evaluation subtrees directly. It assumes free constructors.
 It does not establish termination of elaboration, implementation
 correspondence or exhaustiveness of the proof search strategy.
 
+## Stable families
+
+The examples use `%freeze tp tm of eval pres.` after the rules. Like
+[Twelf's freeze directive](https://twelf.org/wiki/percent-freeze/),
+the [checker](src/freeze.rs) prevents a subsequent signature from adding
+a constructor to a frozen family. A checked definition can still name
+an existing derivation. The check unfolds transparent aliases to find
+the result head.
+
+For ordinary products the dependency graph has an edge from the result
+family to each argument family. Domains that are themselves products
+contribute edges too. Once `p` is frozen, a new family may depend on
+`p`, but `p` cannot acquire a new dependency, even through another family.
+[The Lean graph theorem](formal/Freeze.lean) proves this property for
+the computed transitive closure. It assumes the extracted graph.
+
+Freezing fixes direct constructor heads and these product dependencies.
+It does not rule out arbitrary postulates, impredicative elimination,
+or indirect evidence obtained from other connectives. A coverage theorem
+must separately justify that its canonical cases are exhaustive for
+the permitted fragment.
+
 ## What a totality checker must verify
 
 The table links to Twelf's reference for each obligation. No currently
-checks the mode, regular block and simple descent fragments above.
+checks the mode, regular block, simple descent and freezing fragments above.
 
 | Obligation | No requirement | Regression to reject |
 | --- | --- | --- |

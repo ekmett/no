@@ -106,7 +106,13 @@ impl Modules {
                 if !ident(unit.peek())
                     && !matches!(
                         unit.peek(),
-                        "%check" | "%data" | "%mode" | "%terminates" | "%block" | "%worlds"
+                        "%check"
+                            | "%data"
+                            | "%mode"
+                            | "%terminates"
+                            | "%block"
+                            | "%worlds"
+                            | "%freeze"
                     )
                 {
                     return Err(format!(

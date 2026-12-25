@@ -63,6 +63,7 @@ with tempfile.TemporaryDirectory() as d:
                 out, reject=True)
             assert "world error in ofLam" in verify(
                 src.replace("%worlds (bind)", "%worlds ()"), out, reject=True)
+            assert "extends frozen family tm" in verify(src+"fresh : tm.",out,reject=True)
             # Solve the two original queries without any supplied proof.
             isolated=src.split("# Synthesize")[0]+"%query eval input _. %query of input _."
             answer=run(isolated,"--proof")

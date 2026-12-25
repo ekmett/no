@@ -3,6 +3,8 @@
 //! terms before reduction so typing and resource checking see the original uses.
 #[path = "data.rs"]
 mod data;
+#[path = "freeze.rs"]
+mod freeze;
 #[path = "modes.rs"]
 pub mod modes;
 #[path = "nbe.rs"]
@@ -94,6 +96,7 @@ struct Local {
 // to immutable prefixes of the arenas and do not clone the signature.
 #[derive(Clone, Copy)]
 pub struct Mark {
+    frozen: usize,
     worlds: usize,
     blocks: usize,
     modes: usize,
@@ -107,6 +110,7 @@ pub struct Mark {
     list_ops: Option<(Id, Id)>,
 }
 pub struct Kernel {
+    frozen: Vec<(Id, HashSet<Id>)>,
     worlds: Vec<worlds::World>,
     blocks: Vec<worlds::Block>,
     modes: Vec<modes::Mode>,
@@ -134,6 +138,7 @@ pub struct Kernel {
 impl Kernel {
     pub fn new(fuel: usize) -> Self {
         let mut k = Self {
+            frozen: Vec::new(),
             worlds: Vec::new(),
             blocks: Vec::new(),
             modes: Vec::new(),
@@ -190,6 +195,7 @@ impl Kernel {
     }
     pub fn mark(&self) -> Mark {
         Mark {
+            frozen: self.frozen.len(),
             worlds: self.worlds.len(),
             blocks: self.blocks.len(),
             modes: self.modes.len(),
@@ -205,6 +211,7 @@ impl Kernel {
     }
     pub fn rewind(&mut self, m: Mark) {
         self.context.clear();
+        self.frozen.truncate(m.frozen);
         self.worlds.truncate(m.worlds);
         self.blocks.truncate(m.blocks);
         self.modes.truncate(m.modes);
@@ -385,6 +392,9 @@ impl Kernel {
     pub fn declare(&mut self, name: &str, ty: Id, value: Option<Id>) -> Result<Id, String> {
         if self.declared(name) {
             return Err(format!("duplicate LF name {}", name));
+        }
+        if value.is_none() {
+            self.check_frozen(name, ty)?;
         }
         self.check_modes(name, ty)?;
         self.check_worlds(name, ty)?;

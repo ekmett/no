@@ -1147,6 +1147,15 @@ impl Parser {
             k.foundation()?;
             return Ok("%use foundation".to_string());
         }
+        if self.eat("%freeze") {
+            let mut families = Vec::new();
+            while !self.eat(".") {
+                let input = self.reference()?;
+                families.push(self.resolved(input)?);
+            }
+            k.freeze(&families)?;
+            return Ok("%freeze".into());
+        }
         if self.eat("%block") {
             return self.context_block(k);
         }
