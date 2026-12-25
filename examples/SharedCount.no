@@ -1,0 +1,66 @@
+# Check this proof and its imports with no --steps 1300000 examples/SharedCount.no.
+%import Caller.
+%import ProgramCounter.
+%import Pulse.
+%import ExpressionCost.
+%import CompileSize.
+%import CountBits.
+%open Caller.
+%open ProgramCounter.
+%open Pulse.
+%open ExpressionCost.
+%open CompileSize.
+%open CountBits.
+%use foundation.
+
+# Keep the tree and its binary label as the indices. A reference to a
+# previously checked declaration can use the label without unfolding
+# the unary counter at every occurrence of that subtree.
+%data labeled : expr -> bits -> type where
+  label : pi (0 e : expr) (0 b : bits).
+    eq depth (occurrences e) (valueOf b) -o labeled e b.
+%end.
+readLabel : pi (0 e : expr) (0 b : bits).
+    labeled e b -o eq depth (occurrences e) (valueOf b) =
+  e b proof => case proof return (t n p => eq depth (occurrences t) (valueOf n)) of
+    | label t n h => h
+  end.
+labelNum : pi (0 n : nat). labeled (num n) oneBit =
+  n => label (num n) oneBit (refl depth (tick zero)).
+labelVar : pi (0 i : nat). labeled (var i) oneBit =
+  i => label (var i) oneBit (refl depth (tick zero)).
+labelBin : pi (w x y : expr) (w a b : bits).
+    labeled x a -o labeled y b -o labeled (bin x y) (plusBits a on b) =
+  x y a b l r => label (bin x y) (plusBits a on b)
+    (sym depth (valueOf (plusBits a on b)) (tick (plusDepth (valueOf a) (valueOf b)))
+      (plusBitsOK a on b)
+      (v => eq depth (occurrences (bin x y)) v)
+      (tickPlus (valueOf a) (valueOf b)
+        (v => eq depth (occurrences (bin x y)) v)
+        (readLabel x a l
+          (v => eq depth (occurrences (bin x y)) (plusDepth v (tick (valueOf b))))
+          (readLabel y b r
+            (v => eq depth (occurrences (bin x y)) (plusDepth (occurrences x) (tick v)))
+            (countSum (occurrences x) (occurrences y)))))).
+
+# Keep the expression and caller tail separate until the extent is
+# requested. Reducing compile on a shared tree can be exponentially large.
+sized : code -> bits -> type = k b => eq depth (extent k) (valueOf b).
+%data counted : expr -> code -> bits -> type where
+  count : pi (0 e : expr) (0 k : code) (0 b : bits).
+    sized (compile e k) b -o counted e k b.
+%end.
+programSize : pi (0 e : expr) (0 k : code) (0 b : bits).
+    counted e k b -o sized (compile e k) b =
+  e k b proof => case proof return (x c n p => sized (compile x c) n) of
+    | count x c n h => h
+  end.
+sizeCompiled : pi (w e : expr) (w k : code) (w a b : bits).
+    labeled e a -o sized k b -o counted e k (plusBits a off b) =
+  e k a b l r => count e k (plusBits a off b)
+    (sym depth (valueOf (plusBits a off b)) (plusDepth (valueOf a) (valueOf b))
+      (plusBitsOK a off b)
+      (v => eq depth (extent (compile e k)) v)
+      (readLabel e a l (v => eq depth (extent (compile e k)) (plusDepth v (valueOf b)))
+        (r (v => eq depth (extent (compile e k)) (plusDepth (occurrences e) v))
+          (compileCount e k)))).

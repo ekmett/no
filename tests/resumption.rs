@@ -272,16 +272,14 @@ fn extend_history(pool: &Pool, start: &str, entries: &[Word]) -> String {
     h
 }
 
-impl Recording {
-    // Give each history a shared name in the No source too. Pulse keys
-    // and returned values are retained even when a caller repeats.
-    fn histories(&self, pool: &Pool) -> String {
-        let mut text = String::from("history0 = start.\n");
-        for (n, &i) in self.addresses.iter().enumerate() {
-            writeln!(text, "history{} = snoc history{n} {}.", n + 1, pool.show(i)).unwrap();
-        }
-        text
+// Give each history a shared name in the No source too. Pulse keys
+// and returned values are retained even when a caller repeats.
+fn histories(pool: &Pool, addresses: &[Word]) -> String {
+    let mut text = String::from("history0 = start.\n");
+    for (n, &i) in addresses.iter().enumerate() {
+        writeln!(text, "history{} = snoc history{n} {}.", n + 1, pool.show(i)).unwrap();
     }
+    text
 }
 
 fn visits(pool: &Pool, probes: &[Probe]) -> String {
@@ -337,7 +335,7 @@ fn budget(from: usize, to: usize) -> String {
 // Check the observed pulses and the fresh execution independently.
 fn replay(pool: &Pool, cursor: usize, recording: &Recording, source_view: bool) -> String {
     let cursor = depth(cursor);
-    let mut text = recording.histories(pool);
+    let mut text = histories(pool, &recording.addresses);
     writeln!(
         text,
         "saved0 = beginAt depth wire send rho zero zero zero {cursor} tape initial."
@@ -389,6 +387,9 @@ mod coherence;
 
 #[path = "resumption/compiler.rs"]
 mod compiler;
+
+#[path = "resumption/shared.rs"]
+mod shared;
 
 // Pulse one commits a self-loop. Pulse two's stop must never replace it.
 // The very same instruction and address are visited on the second lap,
@@ -655,7 +656,7 @@ fn replay_binds_the_entire_provider_interaction() {
             traceAt depth again feed rho {} {} {} {}
               {} {} {} prior log j actual.
           %query accepts observed offset.",
-            recording.histories(&pool),
+            histories(&pool, &recording.addresses),
             w.point,
             depth(w.scanned),
             visits(&pool, &w.probes),

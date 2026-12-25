@@ -1,0 +1,161 @@
+%import Caller.
+%import resumption.
+%import Pulse.
+%open Caller.
+%open resumption.
+%open Pulse.
+%use foundation.
+
+# Low bits first. The arithmetic laws hold even with redundant high zeros.
+%data digit : type where
+  off : digit.
+  on : digit.
+%end.
+%data bits : type where
+  nilBits : bits.
+  bit : digit -> bits -> bits.
+%end.
+
+byDigit : pi (1 x : digit) (0 p : digit -> type). p off -> p on -> p x =
+  x p a b => case x return (v => p v) of
+    | off => a
+    | on => b
+  end.
+byBits : pi (0 p : bits -> type). p nilBits ->
+    (pi (w d : digit) (w x : bits). p x -> p (bit d x)) ->
+    pi (1 x : bits). p x =
+  p base step x => bits_ind (inductionAt bits p) x
+    <q k => k nilBits base,
+     d xs ih q k => ih (v => q (bit d v)) (v h => k (bit d v) (step d v h))>
+    p (v h => h).
+
+widen : digit -o depth -> depth = d n => byDigit d (v => depth) n (tick n).
+doubleDepth : depth -> depth = n => plusDepth n n.
+digitValue : digit -> depth -> depth = d n => widen d (doubleDepth n).
+valueOf : bits -o depth = x => bits_ind (v => depth) x
+  <zero, d xs v => digitValue d v>.
+oneBit : bits = bit on nilBits.
+
+low : bits -o digit = x => case x of
+  | nilBits => off
+  | bit d xs => d
+end.
+high : bits -o bits = x => case x of
+  | nilBits => nilBits
+  | bit d xs => xs
+end.
+viewValue : pi (1 x : bits).
+    eq depth (digitValue (low x) (valueOf (high x))) (valueOf x) =
+  x => case x return (v => eq depth
+      (digitValue (low v) (valueOf (high v))) (valueOf v)) of
+    | nilBits => refl depth zero
+    | bit d xs => refl depth (digitValue d (valueOf xs))
+  end.
+
+# The low digit either absorbs a carry or propagates it.
+bump : bits -o (bits & bits) = x => bits_ind (v => bits & bits) x
+  <<nilBits, oneBit>, d xs ih =>
+    <bit d (fst ih), byDigit d (v => bits) (bit on (fst ih)) (bit off (snd ih))>>.
+withCarry : digit -o bits -> bits = d x =>
+  byDigit d (v => bits) x (snd (bump x)).
+
+doubleNext : pi (w n : depth).
+    eq depth (doubleDepth (tick n)) (tick (tick (doubleDepth n))) =
+  n => cong depth depth (x => tick x)
+    (plusDepth n (tick n)) (tick (doubleDepth n)) (tickPlus n n).
+
+bumped : bits -> type = x =>
+  eq bits (fst (bump x)) x & eq depth (valueOf (snd (bump x))) (tick (valueOf x)).
+bumpOK : pi (1 x : bits). bumped x = byBits bumped
+  <refl bits nilBits, refl depth (tick zero)>
+  (d x ih =>
+    <fst ih (v => eq bits (bit d (fst (bump x))) (bit d v))
+       (refl bits (bit d (fst (bump x)))),
+     byDigit d (v => eq depth (valueOf (snd (bump (bit v x)))) (tick (valueOf (bit v x))))
+       (fst ih (v => eq depth (valueOf (bit on (fst (bump x)))) (valueOf (bit on v)))
+         (refl depth (valueOf (bit on (fst (bump x))))))
+       (sym depth (valueOf (snd (bump x))) (tick (valueOf x)) (snd ih)
+         (v => eq depth (doubleDepth v) (tick (tick (doubleDepth (valueOf x)))))
+         (doubleNext (valueOf x)))>).
+withCarryOK : pi (1 d : digit) (w x : bits).
+    eq depth (valueOf (withCarry d x)) (widen d (valueOf x)) =
+  d x => byDigit d (v => eq depth (valueOf (withCarry v x)) (widen v (valueOf x)))
+    (refl depth (valueOf x)) (snd (bumpOK x)).
+
+# One full adder cell returns the result digit and the outgoing carry.
+cell : digit -> digit -> digit -> (digit & digit) = c a b =>
+  byDigit a (v => digit & digit)
+    (byDigit b (v => digit & digit) <c, off> (byDigit c (v => digit & digit) <on, off> <off, on>))
+    (byDigit b (v => digit & digit) (byDigit c (v => digit & digit) <on, off> <off, on>) <c, on>).
+
+plusBits : bits -o digit -> bits -> bits = x =>
+  bits_ind (v => digit -> bits -> bits) x
+    <c y => withCarry c y, a xs next c y =>
+      bit (fst (cell c a (low y))) (next (snd (cell c a (low y))) (high y))>.
+
+cellAt : digit -> digit -> digit -> depth -> type =
+  c a b n => eq depth (digitValue (fst (cell c a b)) (widen (snd (cell c a b)) n))
+    (widen c (widen a (widen b (doubleDepth n)))).
+cellOK : pi (1 c : digit) (w a b : digit) (w n : depth). cellAt c a b n =
+  c a b n => byDigit c (v => cellAt v a b n)
+    (byDigit a (v => cellAt off v b n)
+      (byDigit b (v => cellAt off off v n)
+        (refl depth (doubleDepth n)) (refl depth (tick (doubleDepth n))))
+      (byDigit b (v => cellAt off on v n)
+        (refl depth (tick (doubleDepth n))) (doubleNext n)))
+    (byDigit a (v => cellAt on v b n)
+      (byDigit b (v => cellAt on off v n)
+        (refl depth (tick (doubleDepth n))) (doubleNext n))
+      (byDigit b (v => cellAt on on v n)
+        (doubleNext n)
+        (cong depth depth (x => tick x)
+          (doubleDepth (tick n)) (tick (tick (doubleDepth n))) (doubleNext n)))).
+
+doubleAdd : pi (1 n : depth) (w m : depth).
+    eq depth (doubleDepth (plusDepth n m)) (plusDepth (doubleDepth n) (doubleDepth m)) =
+  byDepth (x => pi (w m : depth).
+      eq depth (doubleDepth (plusDepth x m)) (plusDepth (doubleDepth x) (doubleDepth m)))
+    (m => refl depth (doubleDepth m))
+    (x ih m => sym depth (doubleDepth (tick x)) (tick (tick (doubleDepth x))) (doubleNext x)
+      (v => eq depth (doubleDepth (plusDepth (tick x) m)) (plusDepth v (doubleDepth m)))
+      (ih m (v => eq depth (doubleDepth (tick (plusDepth x m))) (tick (tick v)))
+        (doubleNext (plusDepth x m)))).
+
+widenOK : pi (1 a : digit) (w b : digit) (w n m : depth).
+    eq depth (widen a (widen b (plusDepth n m))) (plusDepth (widen a n) (widen b m)) =
+  a b n m => byDigit a (v => eq depth (widen v (widen b (plusDepth n m)))
+      (plusDepth (widen v n) (widen b m)))
+    (byDigit b (v => eq depth (widen v (plusDepth n m)) (plusDepth n (widen v m)))
+      (refl depth (plusDepth n m))
+      (sym depth (plusDepth n (tick m)) (tick (plusDepth n m)) (tickPlus n m)))
+    (byDigit b (v => eq depth (tick (widen v (plusDepth n m))) (tick (plusDepth n (widen v m))))
+      (refl depth (tick (plusDepth n m)))
+      (sym depth (plusDepth n (tick m)) (tick (plusDepth n m)) (tickPlus n m)
+        (v => eq depth (tick (tick (plusDepth n m))) (tick v))
+        (refl depth (tick (tick (plusDepth n m)))))).
+
+digitStep : pi (w c a b : digit) (w n m : depth).
+    eq depth (digitValue (fst (cell c a b)) (widen (snd (cell c a b)) (plusDepth n m)))
+      (widen c (plusDepth (digitValue a n) (digitValue b m))) =
+  c a b n m => widenOK a b (doubleDepth n) (doubleDepth m)
+    (v => eq depth (digitValue (fst (cell c a b)) (widen (snd (cell c a b)) (plusDepth n m)))
+      (widen c v))
+    (doubleAdd n m
+      (v => eq depth (digitValue (fst (cell c a b)) (widen (snd (cell c a b)) (plusDepth n m)))
+        (widen c (widen a (widen b v))))
+      (cellOK c a b (plusDepth n m))).
+
+plusBitsOK : pi (1 x : bits) (w c : digit) (w y : bits).
+    eq depth (valueOf (plusBits x c y)) (widen c (plusDepth (valueOf x) (valueOf y))) =
+  byBits (u => pi (w c : digit) (w y : bits).
+      eq depth (valueOf (plusBits u c y)) (widen c (plusDepth (valueOf u) (valueOf y))))
+    (c y => withCarryOK c y)
+    (a x ih c y => viewValue y
+      (v => eq depth (valueOf (plusBits (bit a x) c y))
+        (widen c (plusDepth (valueOf (bit a x)) v)))
+      (sym depth (valueOf (plusBits x (snd (cell c a (low y))) (high y)))
+         (widen (snd (cell c a (low y))) (plusDepth (valueOf x) (valueOf (high y))))
+         (ih (snd (cell c a (low y))) (high y))
+         (v => eq depth (digitValue (fst (cell c a (low y))) v)
+           (widen c (plusDepth (valueOf (bit a x)) (digitValue (low y) (valueOf (high y))))))
+         (digitStep c a (low y) (valueOf x) (valueOf (high y))))).

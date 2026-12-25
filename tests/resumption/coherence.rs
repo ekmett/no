@@ -1,22 +1,22 @@
 //! Compare complete reports from independent cursor and slice runs.
 //! The cursor witness comes from the retained syntax at each load.
 use super::{
-    budget, capture, code, compiler::quote, depth, history_term, modules, replay, stack_term,
-    visits, Probe, Recording, Window,
+    budget, capture, code, compiler::quote, depth, histories, history_term, modules, replay,
+    stack_term, visits, Probe, Recording, Window,
 };
 use no_runtime::Expr::{Bin, Var};
 use no_runtime::Op::{Add, Load, Push};
 use no_runtime::{
-    Block, Client, Instructions, Limits, Op, Pause, Pool, Reason, Reply, Session, Word,
+    Block, Client, Expr, Instructions, Limits, Op, Pause, Pool, Reason, Reply, Session, Word,
 };
 use std::fmt::Write;
 
-fn path(pool: &Pool, suffix: &Instructions<'_>) -> String {
+fn path(pool: &Pool, suffix: &Instructions<'_>, label: impl Fn(&Expr<'_>) -> String) -> String {
     let mut text = String::new();
     let mut open = 0;
     suffix.visit_blocks(|block| match block {
         Block::Expression(e) => {
-            write!(text, "(pendingExpr {} ", quote(pool, e)).unwrap();
+            write!(text, "(pendingExpr {} ", label(e)).unwrap();
             open += 1;
         }
         Block::Add => {
@@ -29,7 +29,7 @@ fn path(pool: &Pool, suffix: &Instructions<'_>) -> String {
     text
 }
 
-fn staged(p: &Pause<'_>) -> String {
+pub(super) fn staged(p: &Pause<'_>, label: impl Fn(&Expr<'_>) -> String) -> String {
     let s = stack_term(p.pool, p.stack);
     let h = history_term(p.pool, p.history);
     match p.reason {
@@ -50,7 +50,7 @@ fn staged(p: &Pause<'_>) -> String {
             depth(remaining),
             depth(cursor),
             p.pool.show(address),
-            path(p.pool, suffix)
+            path(p.pool, suffix, label)
         ),
     }
 }
@@ -184,7 +184,7 @@ fn blocked_cursor_keeps_both_borrowed_tails() {
         };
         let a = capture(&mut eager, horizon, &mut original);
         let b = capture(&mut lazy, horizon, &mut emitted);
-        paths.push(staged(&b));
+        paths.push(staged(&b, |e| quote(b.pool, e)));
         assert!(a.reason == b.reason && a.history == b.history && a.stack == b.stack);
         assert!(original.last() == emitted.last());
         match b.reason {
@@ -429,7 +429,7 @@ fn construct_reports_from_expression_provider_and_schedule() {
             quote(&pool,&tree),
             code(&pool,&tail),
             itinerary(&clocks),
-            native.histories(&pool),
+            histories(&pool, &native.addresses),
             candidate(&pool,outputs),
             visits(&pool,events),
             whole.point,
