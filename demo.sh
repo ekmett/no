@@ -68,6 +68,10 @@ prove_layout() {
   public=$(cat "$statement")
   "$NO_REPLAY" --verify-fri "$root" "$public" "$proof"
   "$NO_REPLAY" --verify-projection "${opening[@]}" "$public" "$proof"
+  if [[ -n ${NO_LEAN_PROJECTION:-} ]]; then
+    echo "Checking $name proof bytes in Lean"
+    "$NO_LEAN_PROJECTION" --verify-projection "${opening[@]}" "$public" "$proof"
+  fi
 }
 
 echo "4. Check each FRI transcript alone, then link it to the same integer opening"

@@ -166,12 +166,14 @@ and prints the directory of saved artifacts. The linked verifier still
 processes every integer for a fresh opening. **Use public data.** The
 experimental proofs reveal witness information.
 
-With Lean 4.24.0 installed, add independent checks of the statements.
+With Lean 4.24.0 installed, use `no-lean` to check the source statements.
 
 ```sh
 (cd formal && lake build no-lean)
 NO_LEAN=formal/.lake/build/bin/no-lean ./demo.sh
 ```
+
+You can also [check the STARK proof bytes in Lean](#independent-verification).
 
 What determines the [statement being proved](PROOFS.md)? For
 [exchange](examples/exchange.no), the source alone determines a plan
@@ -211,6 +213,15 @@ result is an LF certificate that `no-check` can replay.
 
 ```no
 %check decide : (triple 15 20 25).
+```
+
+The optional [Lean projection verifier](proof/lean/README.md) checks the
+demo's STARK proof bytes against the public triangle plan and compact
+opening for both layouts. See its [scope and assumptions](SOUNDNESS.md#false-acceptance-by-the-native-lean-verifier).
+
+```sh
+proof/lean/build.sh
+NO_LEAN_PROJECTION=proof/lean/.lake/build/bin/no-lean-projection ./demo.sh
 ```
 
 ## Build with Rattle
