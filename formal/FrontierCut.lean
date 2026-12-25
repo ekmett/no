@@ -28,13 +28,13 @@ private def branch (k : Key) : Key → Leaves
   | [] => [k]
   | b::bs => (k ++ [!b]) :: branch (k ++ [b]) bs
 
-private def refine (p k : Key) : Leaves :=
+def splitLeaf (p k : Key) : Leaves :=
   if k <+: p then branch k (p.drop k.length) else [k]
 
 def cut (e : Endpoint) (ks : Leaves) : Leaves :=
   match e with
   | none => ks
-  | some p => ks.flatMap (refine p)
+  | some p => ks.flatMap (splitLeaf p)
 
 private def before (e : Endpoint) (k : Key) := e.all (fun p => decide (k < p))
 
@@ -75,8 +75,8 @@ private theorem branch_visits (x k bs) :
     · simp [root,below root]
 
 private theorem refined (x p k) :
-    visits x (refine p k) = if Strict x p then 0 else if k <+: x then 1 else 0 := by
-  rw [refine]
+    visits x (splitLeaf p k) = if Strict x p then 0 else if k <+: x then 1 else 0 := by
+  rw [splitLeaf]
   split
   next hit =>
     rw [branch_visits]
@@ -165,7 +165,7 @@ theorem bytes_prefix (k p) : bytes k <+: bytes p ↔ k <+: p := by
       rw [cons_prefix_cons,cons_prefix_cons,eq,ih]
 
 def cutAt (p : Key) (last : Option Key) (ks : Leaves) :=
-  ks.flatMap fun k => if last = some k then refine p k else [k]
+  ks.flatMap fun k => if last = some k then splitLeaf p k else [k]
 
 theorem cutAt_eq (free : Free ks) {last : Option Key}
     (found : ∀ k, last = some k → k ∈ ks ∧ bytes k ≤ bytes p)
@@ -181,11 +181,35 @@ theorem cutAt_eq (free : Free ks) {last : Option Key}
       (predecessor free mem owner _ here ((bytes_le ..).mp ge))
     subst l
     simp [hit]
-  · simp [refine,owner]
+  · simp [splitLeaf,owner]
 
 private theorem cut_le (x e ks) : visits x (cut e ks) ≤ visits x ks := by
   rw [cut_visits]
   split <;> omega
+
+theorem Free.nodup (free : Free ks) : ks.Nodup := by
+  induction ks with
+  | nil => simp
+  | cons k ks ih =>
+    have head : visits k ks = 0 := by
+      simpa [visits] using free k
+    have tail : Free ks := by
+      intro x
+      have bound := free x
+      rw [visits,List.countP_cons] at bound
+      rw [visits]
+      omega
+    exact List.nodup_cons.mpr
+      ⟨fun h => List.countP_eq_zero.mp head k h (List.isPrefixOf_iff_prefix.mpr List.prefix_rfl),
+        ih tail⟩
+
+theorem Free.cut (free : Free ks) (e) : Free (cut e ks) :=
+  fun x => Nat.le_trans (cut_le ..) (free x)
+
+theorem split_same (miss : ¬ k <+: p ∨ k = p) : splitLeaf p k = [k] := by
+  rcases miss with h | rfl
+  · simp [splitLeaf,h]
+  · simp [splitLeaf,branch]
 
 private theorem unchanged {e} (deep : places e ≤ x.length) (ks) :
     visits x (cut e ks) = visits x ks := by
@@ -291,6 +315,9 @@ theorem owned {α} {e : Observation α} (size : digits e ≤ x.length) :
 #print axioms bytes_prefix
 #print axioms cutAt_eq
 #print axioms owner_unique
+#print axioms Free.nodup
+#print axioms Free.cut
+#print axioms split_same
 #print axioms predecessor
 #print axioms removed_le
 #print axioms monotone

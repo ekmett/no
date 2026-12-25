@@ -3744,8 +3744,8 @@ terminal callbacks remove persistent keys and add mass.
 are equivalent to exact coverage. Exhaustion checks the union, and
 the sum counts every occurrence, so the combined result needs no
 disjointness premise. `table_iff` retains the independent check of
-original rows. The model assumes the ordered map returns the specified
-predecessor and models key membership independently of storage slots.
+original rows. This law treats keys up to permutation. The storage
+proof below tracks each specific slot.
 
 [PickRoute.lean](PickRoute.lean) inverts [`Frontier::pick`](../src/frontier.rs)
 from a physical level and slot. The first occupied level has one seat
@@ -3770,6 +3770,24 @@ live cells after a watchdog restart. The resulting root draw weights
 leaves by live interval width. The later public draw assigns one slot
 per distinct answer. The counting argument makes no freshness claim
 for a random generator, retained prefix or mutated tape.
+
+[FrontierSlots.lean](FrontierSlots.lean) proves the inverse between
+each map entry and its position in an array of level rows. Insertion
+grows the array through any missing depths. Deletion uses the same
+[`SwapRemove.remove`](SwapRemove.lean) as the answer table, repairs
+the displaced key’s slot and trims trailing empty rows.
+
+[FrontierEdits.lean](FrontierEdits.lean) carries that inverse through a
+complete range removal. It reads the predecessor from the ordered
+keys, appends split siblings in descent order, then removes the
+selected keys in the snapshot’s order.
+
+[StoredWatch.lean](StoredWatch.lean) derives the picker’s level layout
+directly from those arrays. Terminal updates, parking and retry use
+the same stores as the coverage test. A parked interval can split
+an active key without splitting its persistent ancestor. `chosen`
+tracks that ancestor and the actual active slot. The results assume
+representable sizes and sufficient storage for live keys and swaps.
 
 Under a uniform choice among live cells, `live_mass` counts the tickets
 for any selected outcome. Removing one terminal interval consumes its

@@ -60,22 +60,6 @@ theorem Layout.Valid.length (ok : l.Valid ks) (atSlot : l.key? d i = some k) :
   obtain ⟨row,h,idx⟩ := Option.bind_eq_some_iff.mp atSlot
   exact ok.depth d row h k (List.mem_iff_getElem?.mpr ⟨_,idx⟩)
 
-private theorem nodup (free : Free ks) : ks.Nodup := by
-  induction ks with
-  | nil => simp
-  | cons k ks ih =>
-    have head : visits k ks = 0 := by
-      simpa [visits] using free k
-    have tail : Free ks := by
-      intro x
-      have bound := free x
-      rw [visits,List.countP_cons] at bound
-      rw [visits]
-      omega
-    exact List.nodup_cons.mpr
-      ⟨fun h => List.countP_eq_zero.mp head k h (List.isPrefixOf_iff_prefix.mpr List.prefix_rfl),
-        ih tail⟩
-
 theorem Layout.Valid.unique {e j} (ok : l.Valid ks) (free : Free ks)
     (left : l.key? d i = some k) (right : l.key? e j = some k) :
     d = e ∧ i = j := by
@@ -83,7 +67,7 @@ theorem Layout.Valid.unique {e j} (ok : l.Valid ks) (free : Free ks)
   subst e
   obtain ⟨row,h,li⟩ := Option.bind_eq_some_iff.mp left
   rw [Layout.key?,h,Option.bind_some] at right
-  have rows := ok.same.symm.nodup (nodup free)
+  have rows := ok.same.symm.nodup free.nodup
   rw [List.Nodup,List.pairwise_flatten] at rows
   have distinct := rows.1 row (List.mem_iff_getElem?.mpr ⟨_,h⟩)
   exact ⟨rfl,List.getElem?_inj (List.getElem?_eq_some_iff.mp li).choose
@@ -96,7 +80,7 @@ theorem unique_addresses (free : Free ks) (D : Nat) :
     (addresses ks D).Nodup := by
   rw [addresses,List.Nodup,List.pairwise_flatMap]
   refine ⟨fun _ _ => (completion_count ..).1,?_⟩
-  apply (nodup free).imp_of_mem
+  apply free.nodup.imp_of_mem
   intro a b ha hb ne u hu v hv same
   obtain ⟨left,_,rfl⟩ := completes.mp hu
   obtain ⟨right,_,rfl⟩ := completes.mp hv
@@ -117,7 +101,7 @@ private theorem members (size : x.length = D) :
     rw [List.length_append] at size
     exact ⟨k,mem,completes.mpr ⟨bits,by omega,rfl⟩⟩
 
-variable {α : Type} {xs : List (Observation α)} {s : Watch}
+variable {α : Type} {xs : List (Observation α)} {s : Watch Leaves}
 
 theorem resumed (watch : s.Valid xs) (ready : precision xs ≤ D)
     (size : x.length = D) :
@@ -125,7 +109,8 @@ theorem resumed (watch : s.Valid xs) (ready : precision xs ≤ D)
       ((xs.map (aligned D)).any (Exposure.owns (number x))) = false := by
   rw [members size]
   change 0 < visits x s.persistent ↔ _
-  rw [watch.1,live_at (by omega)]
+  have same : visits x s.persistent = visits x (residual xs) := watch.1.countP_eq _
+  rw [same,live_at (by omega)]
   rw [size]
   split <;> simp_all
 
@@ -198,7 +183,7 @@ theorem total (ok : l.Valid ks) (free : Free ks) (deep : ∀ k ∈ ks, k.length 
   refine ⟨?_,?_⟩
   · rw [List.Nodup,List.pairwise_flatMap]
     refine ⟨fun a h => (weight a h).1,?_⟩
-    apply (nodup free).imp_of_mem
+    apply free.nodup.imp_of_mem
     intro a b ha hb ne u left v right same
     subst v
     have atA := ok.index ha

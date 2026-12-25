@@ -70,22 +70,22 @@ theorem spent (done : closed (precision xs) (normalize xs)) : residual xs = [] :
     countP_pos_iff.mpr ⟨leaf,mem,isPrefixOf_iff_prefix.mpr (prefix_append ..)⟩
   omega
 
-structure Watch where
-  persistent : Leaves
-  active : Leaves
+structure Watch (β : Type) where
+  persistent : β
+  active : β
 
-def Watch.initial : Watch := ⟨[[]],[[]]⟩
-def Watch.park (s : Watch) (lo hi : Endpoint) := {s with active := remove lo hi s.active}
-def Watch.retry (s : Watch) := {s with active := s.persistent}
-def Watch.finish (s : Watch) (e : Observation α) : Watch :=
+def Watch.initial : Watch Leaves := ⟨[[]],[[]]⟩
+def Watch.park (s : Watch Leaves) (lo hi : Endpoint) := {s with active := remove lo hi s.active}
+def Watch.retry {β} (s : Watch β) := {s with active := s.persistent}
+def Watch.finish (s : Watch Leaves) (e : Observation α) : Watch Leaves :=
   ⟨debit s.persistent e,debit s.active e⟩
 
-def Watch.Valid (s : Watch) (xs : List (Observation α)) :=
-  s.persistent = residual xs ∧ ∀ x, visits x s.active ≤ visits x s.persistent
+def Watch.Valid (s : Watch Leaves) (xs : List (Observation α)) :=
+  s.persistent.Perm (residual xs) ∧ ∀ x, visits x s.active ≤ visits x s.persistent
 
-variable {s : Watch}
+variable {s : Watch Leaves}
 
-theorem Watch.start : Watch.initial.Valid ([] : List (Observation α)) := ⟨rfl,fun _ => Nat.le_refl _⟩
+theorem Watch.start : Watch.initial.Valid ([] : List (Observation α)) := ⟨.refl _,fun _ => Nat.le_refl _⟩
 
 theorem Watch.Valid.park (h : s.Valid xs) (l r) : (s.park l r).Valid xs :=
   ⟨h.1,fun x => Nat.le_trans (removed_le ..) (h.2 x)⟩
@@ -93,17 +93,30 @@ theorem Watch.Valid.park (h : s.Valid xs) (l r) : (s.park l r).Valid xs :=
 theorem Watch.Valid.retry (h : s.Valid xs) : s.retry.Valid xs :=
   ⟨h.1,fun _ => Nat.le_refl _⟩
 
+theorem perm_remove {ks ls : Leaves} (same : ks.Perm ls) (lo hi : Endpoint) :
+    (remove lo hi ks).Perm (remove lo hi ls) := by
+  have split {as bs : Leaves} (h : as.Perm bs) (p) : (cut p as).Perm (cut p bs) := by
+    cases p
+    · exact h
+    · exact h.flatMap_right _
+  exact (split (split same lo) hi).filter _
+
+theorem Watch.Valid.reorder {t : Watch Leaves} (h : s.Valid xs)
+    (p : t.persistent.Perm s.persistent) (a : t.active.Perm s.active) : t.Valid xs :=
+  ⟨p.trans h.1,fun x => by rw [visits,a.countP_eq,visits,p.countP_eq]; exact h.2 x⟩
+
 theorem Watch.Valid.finish (h : s.Valid xs) (e) : (s.finish e).Valid (xs ++ [e]) := by
   refine ⟨?_,fun x => monotone _ _ _ (h.2 x)⟩
-  simp [Watch.finish,h.1,residual]
+  simpa [Watch.finish,residual,debit] using perm_remove h.1 e.low e.high
 
 theorem Watch.Valid.free (h : s.Valid xs) : Free s.persistent ∧ Free s.active := by
-  have ext : Free s.persistent := h.1.symm ▸ residual_free xs
+  have ext : Free s.persistent := fun x => by
+    rw [visits,h.1.countP_eq];exact residual_free xs x
   exact ⟨ext,fun x => Nat.le_trans (h.2 x) (ext x)⟩
 
 open PathMass
 
-def Watch.ready (s : Watch) (mass : Option Bits) :=
+def Watch.ready (s : Watch Leaves) (mass : Option Bits) :=
   s.persistent.isEmpty && mass.any isOne
 
 -- The original range callbacks need not be assumed disjoint, complete
@@ -112,7 +125,13 @@ theorem release_iff {cs : List (Callback α)} (valid : s.Valid (frames cs))
     (live : ∀ c ∈ cs, c.ok) :
     s.ready (collect (fun _ => true) cs) = true ↔
       closed (precision (frames cs)) (normalize (frames cs)) = true := by
-  rw [Watch.ready,valid.1,Bool.and_eq_true,isEmpty_iff,Option.any_eq_true]
+  have gone : s.persistent = [] ↔ residual (frames cs) = [] :=
+    by
+      have result := valid.1
+      constructor <;> intro empty <;> rw [empty] at result
+      · exact result.symm.eq_nil
+      · exact result.eq_nil
+  rw [Watch.ready,Bool.and_eq_true,isEmpty_iff,gone,Option.any_eq_true]
   constructor
   · rintro ⟨empty,ds,ok,one⟩
     exact (covered_iff (endpoints live)).mpr ⟨exhausted empty,paid live ok one⟩
@@ -152,6 +171,8 @@ theorem table_iff {cs : List (Callback α)} (valid : s.Valid (frames cs))
 #print axioms live_at
 #print axioms exhausted
 #print axioms spent
+#print axioms perm_remove
+#print axioms Watch.Valid.reorder
 #print axioms Watch.start
 #print axioms Watch.Valid.park
 #print axioms Watch.Valid.retry
