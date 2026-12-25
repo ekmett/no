@@ -6,7 +6,7 @@ import SignedSource
    instead use the same original coordinate in every occurrence. -/
 namespace No.AnswerSupport.Components
 open SignedText
-open Separator.Incidence (classes lookup distinct)
+open Separator.Incidence (classes arrayClasses arrayClasses_eq lookup distinct)
 
 structure Partition where
   owner : Nat → Nat
@@ -21,18 +21,46 @@ private def free (a : Arg) := if a.value.isSome then none else some a.origin
 
 private def origin (q : Query) (i : Nat) := q.args[i]?.bind free
 
-def ports (q : Query) (t : Atom) :=
-  (reads t.left ++ reads t.right).filterMap (origin q)
+-- Collect free positions directly from the typed operands, in the
+-- original order. A widening does not introduce a position of its own.
+private def inputs (q : Query) : Operand → List Nat → List Nat
+  | .arg i _, tail => match origin q i with
+    | none => tail
+    | some j => j::tail
+  | .lit .., tail => tail
+  | .widen x, tail => inputs q x tail
+  | .bin _ _ x y, tail => inputs q x (inputs q y tail)
+
+def ports (q : Query) (t : Atom) := inputs q t.lhs (inputs q t.rhs [])
+
+private theorem ports_eq (q : Query) (t : Atom) :
+    ports q t = (reads t.left ++ reads t.right).filterMap (origin q) := by
+  have gather (x : Operand) (tail) :
+      inputs q x tail = (reads x.erase).filterMap (origin q) ++ tail := by
+    induction x generalizing tail with
+    | arg i _ => cases h : origin q i <;> simp [inputs,h,Operand.erase,reads]
+    | lit => rfl
+    | widen _ ih => exact ih _
+    | bin _ _ _ _ hl hr => simp [inputs,hl,hr,Operand.erase,reads]
+  simp [ports,Atom.left,Atom.right,gather]
 
 -- The first free argument owns constant-only tests and fixed columns.
 -- With no free arguments, all positions belong to a single component.
-private def first (q : Query) := (q.args.toList.filterMap free).headD 0
+private def first (q : Query) := (q.args.findSome? free).getD 0
 
-def partition (q : Query) : Partition :=
-  let table := classes q.args.size (ports q) q.atoms.toList
-  let fallback := first q
+private def labeling (q : Query) (table : Array Nat) (fallback : Nat) : Partition :=
   ⟨fun i => lookup table ((origin q i).getD fallback),
    fun t => lookup table ((ports q t).headD fallback)⟩
+
+def partition (q : Query) := labeling q (arrayClasses q.args.size (ports q) q.atoms) (first q)
+
+-- Only allocate the component keys when the owners actually differ.
+def disconnected (q : Query) : Option Partition :=
+  let table := arrayClasses q.args.size (ports q) q.atoms
+  let fallback := first q
+  let label := lookup table fallback
+  if q.args.all (fun a => lookup table ((free a).getD fallback) == label) then none
+  else some (labeling q table fallback)
 
 -- The natural separator's distinct keeps final occurrences. Reverse
 -- twice to enumerate components by their first original coordinate.
@@ -65,11 +93,61 @@ theorem mem_keys {d : Partition} {k : Nat} :
 -- position has the same owner as the first free coordinate.
 private theorem zero_owner (q : Query) :
     (partition q).owner 0 = lookup (classes q.args.size (ports q) q.atoms.toList) (first q) := by
-  simp only [partition,first,origin,←Array.getElem?_toList]
+  simp only [partition,labeling,arrayClasses_eq,first,origin,←Array.getElem?_toList,
+    ←Array.findSome?_toList]
   cases q.args.toList with
   | nil => rfl
   | cons a xs =>
     cases h : free a <;> simp [h]
+
+private theorem single_owner (q : Query) (d : Partition) :
+    (keys q d).length < 2 ↔ ∀ i < q.args.size, d.owner i = d.owner 0 := by
+  constructor
+  · intro few i bound
+    have x := key_mem (d:=d) bound
+    have y := key_mem (q:=q) (d:=d) (i:=0) (by omega)
+    cases h : keys q d with
+    | nil => simp [h] at x
+    | cons head rest =>
+      have empty : rest = [] := by simp [h] at few; exact List.length_eq_zero_iff.mp (by omega)
+      simp [h,empty] at x y
+      exact x.trans y.symm
+  · intro same
+    have eq (k) (mem : k ∈ keys q d) : k = d.owner 0 := by
+      obtain ⟨i,hit,rfl⟩ := mem_keys.mp mem
+      exact same _ hit
+    have nodup := keys_nodup q d
+    cases h : keys q d with
+    | nil => decide
+    | cons x xs =>
+      cases xs with
+      | nil => simp
+      | cons y ys =>
+        have xy := (eq x (by simp [h])).trans (eq y (by simp [h])).symm
+        simp [h,xy] at nodup
+
+theorem disconnected_eq (q : Query) :
+    disconnected q = if 2 ≤ (keys q (partition q)).length then some (partition q) else none := by
+  let table := arrayClasses q.args.size (ports q) q.atoms
+  let uniform := q.args.all (fun a => lookup table ((free a).getD (first q)) == lookup table (first q))
+  have same : uniform = true ↔ (keys q (partition q)).length < 2 := by
+    rw [single_owner]
+    simp only [uniform,Array.all_eq_true_iff_forall_mem,beq_iff_eq]
+    constructor
+    · intro all i hi
+      rw [zero_owner]
+      simpa only [partition,labeling,origin,Array.getElem?_eq_getElem hi,Option.bind_some,table,
+        arrayClasses_eq] using all _ (Array.mem_iff_getElem?.mpr ⟨i,Array.getElem?_eq_getElem hi⟩)
+    · intro all a mem
+      obtain ⟨i,h⟩ := Array.mem_iff_getElem?.mp mem
+      have eq := all i (Array.getElem?_eq_some_iff.mp h).choose
+      rw [zero_owner] at eq
+      simpa only [partition,labeling,origin,h,Option.bind_some,table,arrayClasses_eq] using eq
+  change (if uniform then none else some (partition q)) = _
+  simp only [same]
+  split <;> split <;> first | rfl | omega
+
+#print axioms disconnected_eq
 
 theorem tag_mem (nonempty : keys q (partition q) ≠ []) (t : Atom) :
     (partition q).tag t ∈ keys q (partition q) := by
@@ -79,20 +157,22 @@ theorem tag_mem (nonempty : keys q (partition q) ≠ []) (t : Atom) :
     obtain ⟨j,bound,_⟩ := mem_keys.mp mem
     have eq : (partition q).tag t = (partition q).owner 0 := by
       rw [zero_owner]
-      simp [partition,hit]
+      simp [partition,labeling,arrayClasses_eq,hit]
     rw [eq]
     exact key_mem (by omega)
   | cons k ks =>
     have port : k ∈ ports q t := by simp [hit]
+    rw [ports_eq] at port
     obtain ⟨j,_,got⟩ := List.mem_filterMap.mp port
     obtain ⟨_,seen,_⟩ := Option.bind_eq_some_iff.mp got
     have eq : (partition q).tag t = (partition q).owner j := by
-      simp [partition,hit,got]
+      simp [partition,labeling,arrayClasses_eq,hit,got]
     rw [eq]
     exact key_mem (Array.getElem?_eq_some_iff.mp seen).choose
 
 private theorem port_origin (scope : q.Scoped) (live : i ∈ ports q t) :
     i < q.args.size ∧ origin q i = some i := by
+  rw [ports_eq] at live
   obtain ⟨j,_,got⟩ := List.mem_filterMap.mp live
   obtain ⟨a,seen,eq⟩ := Option.bind_eq_some_iff.mp got
   obtain ⟨b,slot,id,same⟩ := scope.origin a (Array.mem_of_getElem? seen)
@@ -110,14 +190,14 @@ theorem port_owner (scope : q.Scoped) (hit : t ∈ q.atoms) (live : i ∈ ports 
     cases h : ports q t with
     | nil => simp [h] at live
     | cons => simp
-  simp only [partition,orig,Option.getD_some]
+  simp only [partition,labeling,arrayClasses_eq,orig,Option.getD_some]
   exact Separator.Incidence.together (Array.mem_toList_iff.mpr hit) live firstPort bound
     (port_origin scope firstPort).1
 
 theorem owner_origin {arg : Arg} (scope : q.Scoped) (hit : q.args[i]? = some arg) :
     (partition q).owner i = (partition q).owner arg.origin := by
   obtain ⟨_,found,id,val⟩ := scope.origin arg (Array.mem_of_getElem? hit)
-  simp [partition,origin,hit,found,free,id,val]
+  simp [partition,labeling,origin,hit,found,free,id,val]
 
 theorem statement_iff (nonempty : keys q (partition q) ≠ []) :
     Statement q a ↔ ∀ k ∈ keys q (partition q), Statement (part q (partition q) k) a := by
@@ -188,8 +268,9 @@ theorem assemble_statement (scope : q.Scoped) (nonempty : keys q (partition q) �
     have slot := Array.getElem?_eq_getElem bound
     cases pin : q.args[i].value with
     | none =>
-      have live : q.args[i].origin ∈ ports q t :=
-        List.mem_filterMap.mpr ⟨i,read,by simp [origin,slot,free,pin]⟩
+      have live : q.args[i].origin ∈ ports q t := by
+        rw [ports_eq]
+        exact List.mem_filterMap.mpr ⟨i,read,by simp [origin,slot,free,pin]⟩
       rw [assemble_read valid bound,owner_origin scope slot,port_owner scope hit live]
     | some z =>
       rw [assemble_read valid bound,fixed_read (valid _ (key_mem bound)) slot pin,

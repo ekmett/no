@@ -325,7 +325,7 @@ private theorem all_columns (d : Partition) (len : m.length = q.args.size) :
 -- The incidence scan may relabel every position once per source
 -- occurrence. Selecting the atoms of a part makes one additional
 -- source traversal. Neither estimate depends on a Cartesian width.
-def scanCost (q : Query) := q.args.size * setup q
+@[inline] def scanCost (q : Query) := q.args.size * setup q
 
 def separated (q : Query) (d : Partition) (m : List Bool) : Option Batch := do
   let blocks := keys q d
@@ -344,8 +344,7 @@ theorem separated_ok (width : m.length = q.args.size) (ok : separated q d m = so
 
 private def plan (q : Query) (m : List Bool) (options : List Boundary) : Option Batch :=
   if m.length = q.args.size ∧ 2 ≤ q.args.size ∧ scanCost q + setup q ≤ 65536 then
-    let d := partition q
-    if 2 ≤ (keys q d).length then separated q d m
+    if let some d := disconnected q then separated q d m
     else wideWithin q m options (65536 - scanCost q)
   else wideWithin q m options 65536
 
@@ -378,7 +377,6 @@ theorem candidates_ok {rows} (ok : candidates q m = some rows) :
     unfold plan at done
     split at done
     · rename_i small
-      dsimp only at done
       split at done
       · obtain ⟨table,bound⟩ := separated_ok small.1 done
         refine ⟨table.distinct,by omega,?_⟩
