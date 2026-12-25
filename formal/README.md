@@ -1087,6 +1087,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Board.check_board_iff, checkMatrix_iff and derive](Board.lean) | Checking the grid is equivalent to the five board premises and the clues. The arbitrary list version also enforces shape and positive digits. | [List Sudoku](../examples/list-sudoku.no) |
 | [No.Board.group_certificates](Perm9.lean) | Each of the 27 groups has length nine and its 54 arithmetic comparisons admit a checked `decide` certificate. | [Source comparison](Perm9Source.lean) |
 | [No.Board.emit_iff and certificate_rows](BoardText.lean) | The decoded grid determines a compact `board` certificate exactly when its premises and clues hold. Textual replay is tested separately. | [Grid replay](../tests/record.py) |
+| [No.Merkle.Batch.packet, serialized and recover_prefix](MerkleBatch.lean) | Keeping a suffix of the digest levels preserves roots and ordered opening bytes under shared encoders. Recovery consumes exactly the emitted sibling digests. | [Ordered batch paths](../proof/src/field/merkle.rs) |
+| [No.Merkle.Batch.cached_count, rebuild_bound and rounds_eq](MerkleBatch.lean) | The clipped cache has the stated digest count. With two rebuilt levels, at most three leaves and one parent are needed per distinct request. Opposite-pair batches agree at every committed fold. | [Layer order](../proof/src/field/fri.rs) |
 | [No.Merkle.honest, requested and binding](Merkle.lean) | Pruning unopened subtrees preserves the root and exactly the requested rows. Local binding on compared hashes suffices for agreement at each disclosed path. | [Batch openings](../proof/src/field/merkle.rs) |
 | [No.fold_pair](Mask.lean) | The even/odd fold at a nonzero point agrees with the two-point formula in odd characteristic. | [Full fold audit](../proof/src/field/fold.rs) |
 
@@ -1107,9 +1109,17 @@ primality. The test moduli are chosen for arithmetic coverage only.
 The FRI distance counts opposite pairs. The many-round estimate
 requires a far initial word and authenticated layers. Connecting every
 false statement to this estimate and accounting for Fiat–Shamir
-remain open. The Merkle model
-treats row addresses as part of the leaf payload. Relating the sparse
-tree to the sorted batch proof bytes is a separate obligation.
+remain open.
+
+[MerkleBatch.lean](MerkleBatch.lean) uses the same tree and root
+definitions as [Merkle.lean](Merkle.lean). The absolute row index is
+part of each leaf payload. The batch includes rows in ascending index
+order, then absent siblings from the lowest level upwards. Requests
+are deduplicated again after each division by two. For a nonempty
+in-range batch, the receiver recovers the root and leaves any trailing
+digests intact. The proof assumes the same ordered evaluations at each
+layer and common row and digest encoders. Neither byte parsing nor
+generation of the queries is part of this equivalence.
 
 The masking lemma assumes surjectivity. It does not establish that assumption
 for the actual set of STARK queries, prove adaptive transcript hiding or

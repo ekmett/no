@@ -1,0 +1,531 @@
+import Merkle
+
+/- The field tree keeps complete upper levels. A missing sibling below
+   that cut is recomputed from the committed rows. The leaf payload
+   includes its absolute index. The digest functions may depend on the
+   fixed domain, row width and field, and need no injectivity assumption. -/
+namespace No.Merkle.Batch
+
+variable {A H : Type}
+
+abbrev Digests (A H : Type) := Hash (Nat × A) H
+
+def segment (row : Nat → A) (start : Nat) : Nat → Tree (Nat × A)
+  | 0 => .leaf (start,row start)
+  | level+1 => .branch (segment row start level) (segment row (start+2^level) level)
+
+def atNode (h : Digests A H) (row : Nat → A) (level i : Nat) :=
+  root h (segment row (i <<< level) level)
+
+theorem children (h : Digests A H) (row : Nat → A) (level i : Nat) :
+    atNode h row (level+1) i =
+      h.node (atNode h row level (2*i)) (atNode h row level (2*i+1)) := by
+  simp only [atNode,Nat.shiftLeft_eq,segment,root,Nat.pow_succ]
+  rw [show i * (2^level*2) = 2*i*2^level by grind, Nat.add_mul, Nat.one_mul]
+
+-- Pair adjacent entries, in order, as in chunks_exact(2).
+def parents (combine : H → H → H) : List H → List H
+  | x :: y :: rest => combine x y :: parents combine rest
+  | _ => []
+
+def levels (combine : H → H → H) : Nat → List H → List (List H)
+  | 0, hashes => [hashes]
+  | n+1, hashes => hashes :: levels combine n (parents combine hashes)
+
+private theorem pairs (combine : H → H → H) (f : Nat → H) (start len : Nat) :
+    parents combine ((List.range' (2*start) (2*len)).map f) =
+      (List.range' start len).map fun i => combine (f (2*i)) (f (2*i+1)) := by
+  induction len generalizing start with
+  | zero => simp [parents]
+  | succ n ih =>
+    rw [show 2*(n+1) = 2*n+1+1 by omega,List.range'_succ,List.range'_succ,List.range'_succ,
+      List.map_cons,List.map_cons,parents,List.map_cons,
+      show 2*start+1+1 = 2*(start+1) by omega,ih]
+
+def layer (h : Digests A H) (row : Nat → A) (level remaining : Nat) :=
+  (List.range (2^remaining)).map (atNode h row level)
+
+theorem parent_layer (h : Digests A H) (row : Nat → A) (level remaining : Nat) :
+    parents h.node (layer h row level (remaining+1)) = layer h row (level+1) remaining := by
+  simp only [layer,Nat.pow_succ',List.range_eq_range']
+  rw [pairs h.node _ 0]
+  exact List.map_congr_left fun i _ => (children h row level i).symm
+
+def full (h : Digests A H) (row : Nat → A) (height : Nat) :=
+  levels h.node height (layer h row 0 height)
+
+def retained (h : Digests A H) (row : Nat → A) (height skip : Nat) :=
+  let cut := min skip height
+  levels h.node (height-cut) (layer h row cut (height-cut))
+
+private theorem suffix (h : Digests A H) (row : Nat → A) {n skip : Nat} (fits : skip ≤ n)
+    (level : Nat) :
+    (levels h.node n (layer h row level n)).drop skip =
+      levels h.node (n-skip) (layer h row (level+skip) (n-skip)) := by
+  induction skip generalizing n level with
+  | zero => rfl
+  | succ skip ih =>
+    cases n with
+    | zero => omega
+    | succ n =>
+      rw [levels, List.drop_succ_cons, parent_layer, ih (by omega)]
+      rw [show level+1+skip = level+(skip+1) by omega,Nat.succ_sub_succ_eq_sub]
+
+theorem retained_eq (h : Digests A H) (row : Nat → A) (height skip : Nat) :
+    retained h row height skip = (full h row height).drop (min skip height) := by
+  simp [retained,full,suffix h row (Nat.min_le_right skip height) 0]
+
+def storedRoot (layers : List (List H)) := layers.getLast?.bind List.head?
+
+private theorem last (h : Digests A H) (row : Nat → A) (level n : Nat) :
+    storedRoot (levels h.node n (layer h row level n)) = some (atNode h row (level+n) 0) := by
+  induction n generalizing level with
+  | zero => simp [storedRoot,levels,layer]
+  | succ n ih =>
+    rw [levels,parent_layer]
+    have next := ih (level+1)
+    rw [show level+1+n = level+(n+1) by omega] at next
+    cases n <;> simpa only [storedRoot,levels,List.getLast?_cons_cons] using next
+
+theorem root_eq (h : Digests A H) (row : Nat → A) (height skip : Nat) :
+    storedRoot (retained h row height skip) = some (root h (segment row 0 height)) := by
+  simp only [retained,last,Nat.add_sub_of_le (Nat.min_le_right skip height),atNode,Nat.shiftLeft_eq,
+    Nat.zero_mul]
+
+private theorem full_get (h : Digests A H) (row : Nat → A) {height level i : Nat}
+    (depth : level ≤ height) (inside : i < 2^(height-level)) :
+    ((full h row height)[level]?).bind (fun xs => xs[i]?) = some (atNode h row level i) := by
+  have drop := List.getElem?_drop (i := level) (j := 0) (xs := full h row height)
+  simp only [Nat.add_zero] at drop
+  rw [← drop]
+  unfold full
+  rw [suffix h row depth, Nat.zero_add]
+  have head (k : Nat) (hs : List H) : (levels h.node k hs)[0]? = some hs := by cases k <;> rfl
+  rw [head]
+  simp [layer,List.getElem?_range inside]
+
+-- Use the unclipped cutoff for the path lookup. When it exceeds the
+-- tree's height, every sibling needed along the path is recomputed.
+def readNode (h : Digests A H) (row : Nat → A) (skip : Nat)
+    (saved : List (List H)) (level i : Nat) : Option H :=
+  if level < skip then some (atNode h row level i)
+  else saved[level-skip]?.bind fun xs => xs[i]?
+
+theorem read_eq (h : Digests A H) (row : Nat → A) (skip : Nat) {height level i : Nat}
+    (depth : level ≤ height) (inside : i < 2^(height-level)) :
+    readNode h row skip (retained h row height skip) level i = some (atNode h row level i) := by
+  unfold readNode
+  split
+  · rfl
+  rw [retained_eq,List.getElem?_drop,show min skip height + (level-skip) = level by omega]
+  exact full_get h row depth inside
+
+-- Sets are ordered by row index. Different addresses can hold equal rows.
+def ordered (ids : List Nat) := (Std.TreeSet.ofList ids).toList
+
+@[simp] theorem mem_ordered {i ids} : i ∈ ordered ids ↔ i ∈ ids := by simp [ordered]
+
+theorem increasing (ids : List Nat) : (ordered ids).Pairwise (· < ·) := by
+  exact (Std.TreeSet.ordered_toList (t := Std.TreeSet.ofList ids)).imp
+    (fun lt => Nat.compare_eq_lt.mp lt)
+
+theorem aliases {xs ys} (same : ∀ i : Nat, i ∈ xs ↔ i ∈ ys) : ordered xs = ordered ys := by
+  apply Std.TreeSet.Equiv.toList_eq
+  apply Std.TreeSet.Equiv.of_forall_mem_iff
+  simpa using same
+
+def up (ids : List Nat) := ordered (ids.map (· / 2))
+
+-- Visit the requests in index order, appending only absent siblings.
+-- Adjacent queries share their parent in the following level.
+def missing (known ids : List Nat) :=
+  ids.filterMap fun i => if (i ^^^ 1) ∈ known then none else some (i ^^^ 1)
+
+def route : Nat → Nat → List Nat → List (Nat × Nat)
+  | _, 0, _ => []
+  | level, n+1, ids =>
+    ((missing ids ids).map fun i => (level,i)) ++ route (level+1) n (up ids)
+
+def InRange (n : Nat) (ids : List Nat) := ∀ i ∈ ids, i < 2^n
+
+private theorem up_range {n ids} (bounded : InRange (n+1) ids) : InRange n (up ids) := by
+  intro i hi
+  obtain ⟨x,hx,rfl⟩ := List.mem_map.mp (mem_ordered.mp hi)
+  exact (Nat.div_lt_iff_lt_mul (by decide)).mpr (by simpa [Nat.pow_succ] using bounded x hx)
+
+theorem route_range {n ids} (bounded : InRange n ids) (level : Nat) :
+    ∀ p ∈ route level n ids, p.1 < level+n ∧ p.2 < 2^(level+n-p.1) := by
+  induction n generalizing ids level with
+  | zero => simp [route]
+  | succ n ih =>
+    rw [route,List.forall_mem_append]
+    constructor
+    · intro p hp
+      obtain ⟨i,hi,rfl⟩ := List.mem_map.mp hp
+      obtain ⟨k,hk,eq⟩ := List.mem_filterMap.mp hi
+      split at eq
+      · contradiction
+      obtain rfl := Option.some.inj eq
+      simp only [Nat.add_sub_cancel_left]
+      have one : 1 < 2^(n+1) := Nat.one_lt_two_pow (by omega)
+      exact ⟨by omega,Nat.xor_lt_two_pow (bounded k hk) one⟩
+    · rw [show level+(n+1) = level+1+n by omega]
+      exact ih (up_range bounded) _
+
+private theorem collect_eq {α β : Type} {xs : List α} {read : α → Option β} {f : α → β}
+    (ok : ∀ x ∈ xs, read x = some (f x)) : xs.mapM read = some (xs.map f) := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    obtain ⟨head,tail⟩ := List.forall_mem_cons.mp ok
+    simp [List.mapM_cons,head,ih tail]
+
+structure Packet (A H : Type) where
+  commitment : H
+  rows : List A
+  path : List H
+  deriving DecidableEq
+
+def produce (h : Digests A H) (row : Nat → A) (height skip : Nat) (ids : List Nat) :
+    Option (Packet A H) := do
+  let saved := retained h row height skip
+  let requests := ordered ids
+  let digest ← storedRoot saved
+  let path ← (route 0 height requests).mapM fun p => readNode h row skip saved p.1 p.2
+  return ⟨digest,requests.map row,path⟩
+
+theorem packet (h : Digests A H) (row : Nat → A) (height skip : Nat)
+    {ids} (bounded : InRange height ids) :
+    produce h row height skip ids = some ⟨root h (segment row 0 height), (ordered ids).map row,
+      (route 0 height (ordered ids)).map fun p => atNode h row p.1 p.2⟩ := by
+  have valid : InRange height (ordered ids) := fun i hi => bounded i (mem_ordered.mp hi)
+  have path (p) (hp : p ∈ route 0 height (ordered ids)) :
+      readNode h row skip (retained h row height skip) p.1 p.2 =
+        some (atNode h row p.1 p.2) := by
+    obtain ⟨d,b⟩ := route_range valid 0 p hp
+    rw [Nat.zero_add] at d b
+    exact read_eq h row skip (Nat.le_of_lt d) b
+  have eq := collect_eq (α := Nat × Nat) (read := fun p => readNode h row skip
+    (retained h row height skip) p.1 p.2) (f := fun p => atNode h row p.1 p.2) path
+  simp [produce,root_eq,eq]
+
+theorem same (h : Digests A H) (row : Nat → A) (height skip : Nat)
+    {ids} (bounded : InRange height ids) :
+    produce h row height skip ids = produce h row height 0 ids := by
+  rw [packet h row _ _ bounded, packet h row _ _ bounded]
+
+-- The on-wire batch consists of row encodings followed by path digests.
+-- Row encodings may have any fixed column width. The initial root is
+-- already public. Only later nonterminal roots are sent separately.
+def encode (cells : A → List UInt8) (hash : H → List UInt8) (p : Packet A H) :=
+  p.rows.flatMap cells ++ p.path.flatMap hash
+
+theorem serialized (h : Digests A H) (row : Nat → A) (height skip : Nat)
+    (cells : A → List UInt8) (hash : H → List UInt8) {ids} (bounded : InRange height ids) :
+    (produce h row height skip ids).map (encode cells hash) =
+      (produce h row height 0 ids).map (encode cells hash) :=
+  congrArg (Option.map (encode cells hash)) (same h row height skip bounded)
+
+-- A sorted batch may contain both siblings. The odd one then contributes
+-- neither an input digest nor a second parent write.
+private def issued (known : List Nat) (i : Nat) : Bool :=
+  !(i % 2 == 1 && known.contains (i ^^^ 1))
+
+private def frontier (ks : List Nat) (f : Nat → H) (i : Nat) :=
+  if i ∈ ks then some (f i) else none
+
+private theorem sibling (i : Nat) :
+    (i ^^^ 1) / 2 = i/2 ∧ ((i ^^^ 1) % 2 = 1 ↔ i % 2 ≠ 1) := by
+  simp [Nat.xor_div_two]
+
+private theorem issued_keys (ids : List Nat) (k : Nat) :
+    k ∈ (ids.filter (issued ids)).map (· / 2) ↔ k ∈ up ids := by
+  simp only [up,mem_ordered,List.mem_map,List.mem_filter]
+  constructor
+  · rintro ⟨i,⟨h,_⟩,rfl⟩
+    exact ⟨i,h,rfl⟩
+  · rintro ⟨i,h,rfl⟩
+    by_cases ok : issued ids i
+    · exact ⟨i,⟨h,ok⟩,rfl⟩
+    simp [issued] at ok
+    exact ⟨i ^^^ 1,⟨ok.2,by simp [issued,ok.1]⟩,(sibling i).1⟩
+
+private def combine (h : Digests A H) (i : Nat) (x y : H) :=
+  if i % 2 = 0 then h.node x y else h.node y x
+
+private theorem combine_eq (h : Digests A H) (row : Nat → A) (level i : Nat) :
+    combine h i (atNode h row level i) (atNode h row level (i ^^^ 1)) =
+      atNode h row (level+1) (i/2) := by
+  rw [children,combine]
+  obtain ⟨parent,parity⟩ := sibling i
+  split <;> congr 2 <;> omega
+
+private def other (s : Option H) (bytes : List H) : Option (H × List H) :=
+  match s, bytes with
+  | some x, _ => some (x,bytes)
+  | none, y::ys => some (y,ys)
+  | none, [] => none
+
+-- Reproduce recover_root on one level with an immutable map of nodes.
+private def recoverLevel (h : Digests A H) (current : Nat → Option H) :
+    List Nat → List H → Option ((Nat → Option H) × List H)
+  | [], bytes => some (fun _ => none,bytes)
+  | i::is, bytes => do
+    let x ← current i
+    let s := current (i ^^^ 1)
+    if i % 2 = 1 ∧ s.isSome then recoverLevel h current is bytes
+    else
+      let (y,rest) ← other s bytes
+      let (upper,tail) ← recoverLevel h current is rest
+      return (fun k => if k = i/2 then some (combine h i x y) else upper k,tail)
+
+private theorem recover_subset (h : Digests A H) (row : Nat → A) (level : Nat)
+    (known ids : List Nat) (suffixBytes : List H) (present : ∀ i ∈ ids, i ∈ known) :
+    let f := atNode h row level
+    recoverLevel h (frontier known f) ids ((missing known ids).map f ++ suffixBytes) =
+      some (frontier ((ids.filter (issued known)).map (· / 2)) (atNode h row (level+1)),suffixBytes) := by
+  induction ids with
+  | nil => simp [recoverLevel,missing]; funext; simp [frontier]
+  | cons i is ih =>
+    obtain ⟨here,rest⟩ := List.forall_mem_cons.mp present
+    dsimp only at ih ⊢
+    rw [recoverLevel]
+    by_cases sib : i ^^^ 1 ∈ known
+    · by_cases odd : i % 2 = 1
+      · simp [frontier,here,missing,sib,odd,issued] at ih ⊢
+        exact ih rest
+      · simp [frontier,here,missing,sib,odd,issued,other,combine_eq] at ih ⊢
+        rw [ih rest]
+        simp
+        funext k
+        simp only [frontier]
+        grind only [List.mem_cons]
+    · simp [frontier,here,missing,sib,issued,other] at ih ⊢
+      rw [ih rest]
+      simp [combine_eq]
+      funext k
+      simp only [frontier]
+      grind only [List.mem_cons]
+
+private theorem recover_step (h : Digests A H) (row : Nat → A) (level : Nat)
+    (ids : List Nat) (tail : List H) :
+    recoverLevel h (frontier ids (atNode h row level)) ids
+        ((missing ids ids).map (atNode h row level) ++ tail) =
+      some (frontier (up ids) (atNode h row (level+1)),tail) := by
+  have keys (f : Nat → H) :
+      frontier ((ids.filter (issued ids)).map (· / 2)) f = frontier (up ids) f := by
+    funext k
+    simp only [frontier,issued_keys]
+  exact (recover_subset h row level ids ids tail (fun _ h => h)).trans (by rw [keys])
+
+private def recoverPath (h : Digests A H) :
+    Nat → List Nat → (Nat → Option H) → List H → Option (H × List H)
+  | 0, _, values, bytes => (values 0).map fun digest => (digest,bytes)
+  | n+1, ids, values, bytes => do
+    let (next,tail) ← recoverLevel h values ids bytes
+    recoverPath h n (up ids) next tail
+
+private theorem recover_path (h : Digests A H) (row : Nat → A)
+    {n ids} (bounded : InRange n ids) (nonempty : ∃ i, i ∈ ids) (level : Nat) (tail : List H) :
+    recoverPath h n ids (frontier ids (atNode h row level))
+      ((route level n ids).map (fun p => atNode h row p.1 p.2) ++ tail) =
+        some (atNode h row (level+n) 0,tail) := by
+  induction n generalizing level ids with
+  | zero =>
+    obtain ⟨i,hit⟩ := nonempty
+    have eq : i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ (bounded i hit))
+    subst i
+    simp [recoverPath,frontier,hit,route]
+  | succ n ih =>
+    obtain ⟨i,hit⟩ := nonempty
+    have upHit : i / 2 ∈ up ids := mem_ordered.mpr (List.mem_map.mpr ⟨i,hit,rfl⟩)
+    rw [recoverPath,route,List.map_append,List.append_assoc,List.map_map]
+    simp only [Function.comp_def]
+    rw [recover_step]
+    simpa [show level+1+n = level+(n+1) by omega] using
+      ih (up_range bounded) ⟨i/2,upHit⟩ (level+1)
+
+-- The receiver pairs the supplied cells with the sorted addresses it
+-- derived independently, and consumes exactly this batch's path prefix.
+def recover (h : Digests A H) (height : Nat) (ids : List Nat)
+    (rows : List A) (path : List H) : Option (H × List H) := do
+  let ks := ordered ids
+  guard (ks.length = rows.length)
+  guard (ks.all fun i => decide (i < 2^height))
+  let values := fun i => ((ks.zip rows).lookup i).map fun x => h.leaf (i,x)
+  recoverPath h height ks values path
+
+private theorem lookup (h : Digests A H) (row : Nat → A) (ids : List Nat) :
+    (fun i => ((ids.zip (ids.map row)).lookup i).map fun x => h.leaf (i,x)) =
+      frontier ids (atNode h row 0) := by
+  funext i
+  induction ids with
+  | nil => simp [frontier]
+  | cons k ks ih =>
+    by_cases eq : k = i
+    · subst k
+      simp [frontier,atNode,segment,root]
+    · have ne : (i == k) = false := by simp [Ne.symm eq]
+      simpa [List.lookup,frontier,ne,Ne.symm eq] using ih
+
+theorem recover_prefix (h : Digests A H) (row : Nat → A)
+    {height skip ids p} (bounded : InRange height ids) (nonempty : ∃ i, i ∈ ids)
+    (sent : produce h row height skip ids = some p) (tail : List H) :
+    recover h height ids p.rows (p.path ++ tail) = some (p.commitment,tail) := by
+  obtain rfl := Option.some.inj ((packet h row _ _ bounded).symm.trans sent)
+  obtain ⟨i,hit⟩ := nonempty
+  have valid : InRange height (ordered ids) := fun _ m => bounded _ (mem_ordered.mp m)
+  have limits : (ordered ids).all (fun j => decide (j < 2^height)) = true := by
+    exact List.all_eq_true.mpr fun j hj => decide_eq_true (valid j hj)
+  simpa only [recover,lookup,List.length_map,limits,guard,if_true,decide_true,Option.bind_eq_bind,
+      Option.bind_some,Nat.zero_add,atNode,Nat.shiftLeft_eq,Nat.zero_mul] using
+    recover_path h row valid ⟨i,mem_ordered.mpr hit⟩ 0 tail
+
+-- Digest storage excludes the original evaluation columns. The cached
+-- layers include the final singleton even for a tree below the cutoff.
+private theorem size_levels (h : Digests A H) (row : Nat → A) (level n : Nat) :
+    ((levels h.node n (layer h row level n)).map List.length).sum + 1 = 2^(n+1) := by
+  induction n generalizing level with
+  | zero => simp [levels,layer]
+  | succ n ih =>
+    rw [levels,parent_layer,List.map_cons,List.sum_cons]
+    have bound := ih (level+1)
+    have width : (layer h row level (n+1)).length = 2^(n+1) := by simp [layer]
+    rw [width,Nat.pow_succ 2 (n+1)]
+    omega
+
+theorem cached_count (h : Digests A H) (row : Nat → A) (height skip : Nat) :
+    ((retained h row height skip).map List.length).sum + 1 =
+      2^(height - min skip height + 1) :=
+  size_levels ..
+
+private theorem no_growth (ids : List Nat) : (up ids).length ≤ ids.length := by
+  rw [up,ordered,Std.TreeSet.length_toList]
+  exact Nat.le_trans Std.TreeSet.size_ofList_le (by simp)
+
+def countAt (k : Nat) (path : List (Nat × Nat)) := path.countP fun p => p.1 == k
+
+private theorem count_bound (k level n : Nat) (ids : List Nat) :
+    countAt k (route level n ids) ≤ if k < level then 0 else ids.length := by
+  induction n generalizing level ids with
+  | zero => simp [countAt,route]
+  | succ n ih =>
+    have less : (missing ids ids).length ≤ ids.length := List.length_filterMap_le ..
+    have growth := no_growth ids
+    have rest := ih (level+1) (up ids)
+    unfold countAt at *
+    rw [route,List.countP_append,List.countP_map]
+    by_cases hit : level = k
+    · subst level
+      rw [if_pos (by omega)] at rest
+      simp [Function.comp_def]
+      omega
+    · have ne : (level == k) = false := by simp [hit]
+      simp [Function.comp_def,ne]
+      split <;> split at rest <;> omega
+
+-- With the two-level cutoff, level zero costs one leaf and level one
+-- costs two leaves and one parent per missing sibling. Higher levels
+-- use the cache. Count distinct requests, even for repeated draws.
+theorem rebuild_bound (height : Nat) (ids : List Nat) :
+    let keys := ordered ids
+    let path := route 0 height keys
+    countAt 0 path + 2*countAt 1 path ≤ 3*keys.length ∧ countAt 1 path ≤ keys.length := by
+  have top := count_bound 0 0 height (ordered ids)
+  have next := count_bound 1 0 height (ordered ids)
+  simp only [Nat.not_lt_zero,if_false] at top next
+  dsimp only
+  omega
+
+-- At each committed fold, project the original draws to opposite
+-- pairs in that domain. Different draws may hit the same pair.
+def paired (halfLog : Nat) (draws : List Nat) : List Nat :=
+  draws.flatMap fun i =>
+    let j := i % (2^halfLog)
+    [j,j+2^halfLog]
+
+theorem paired_range (halfLog : Nat) (draws : List Nat) :
+    InRange (halfLog+1) (paired halfLog draws) := by
+  intro i hi
+  obtain ⟨j,_,hit⟩ := List.mem_flatMap.mp hi
+  simp at hit
+  have lt := Nat.mod_lt j (by exact Nat.pow_pos (a:=2) (n:=halfLog) (by decide))
+  rw [Nat.pow_succ]
+  omega
+
+-- The padded trace has at least two rows. Four evaluations per row
+-- give height log2(n)+2. The last committed layer has four values.
+-- The terminal scalar is separate and gets no Merkle opening.
+def padded (used reserved : Nat) := max 2 (used+reserved).nextPowerOfTwo
+
+theorem rate_four (used reserved : Nat) :
+    2^((padded used reserved).log2 + 2) = padded used reserved * 4 := by
+  have power : (padded used reserved).isPowerOfTwo := by
+    unfold padded
+    rcases Nat.le_total 2 (used+reserved).nextPowerOfTwo with h|h
+    · rw [Nat.max_eq_right h]; exact Nat.isPowerOfTwo_nextPowerOfTwo _
+    · rw [Nat.max_eq_left h]; exact ⟨1,rfl⟩
+  obtain ⟨k,eq⟩ := power
+  rw [eq,Nat.log2_two_pow,Nat.pow_add]
+
+def halfLogs (used reserved : Nat) :=
+  (List.range' 1 ((padded used reserved).log2+1)).reverse
+
+def rounds (h : Nat → Digests A H) (row : Nat → Nat → A)
+    (used reserved skip : Nat) (draws : List Nat) :=
+  (halfLogs used reserved).mapM fun k =>
+    produce (h (k+1)) (row (k+1)) (k+1) skip (paired k draws)
+
+theorem rounds_eq (h : Nat → Digests A H) (row : Nat → Nat → A)
+    (used reserved skip : Nat) (draws : List Nat) :
+    rounds h row used reserved skip draws = rounds h row used reserved 0 draws := by
+  unfold rounds
+  congr 1
+  funext k
+  exact same _ _ _ _ (paired_range k draws)
+
+#guard (halfLogs 0 0).map (fun k => 2^(k+1)) == [8,4]
+#guard (halfLogs 3 2).map (fun k => 2^(k+1)) == [32,16,8,4]
+
+theorem endpoints (used reserved : Nat) :
+    let sizes := (halfLogs used reserved).map fun k => 2^(k+1)
+    sizes.head? = some (padded used reserved * 4) ∧ sizes.getLast? = some 4 := by
+  constructor
+  · rw [halfLogs,List.range'_1_concat,List.reverse_append,← rate_four]
+    simp [Nat.add_comm 1]
+  · rw [halfLogs,List.range'_succ,List.reverse_cons]
+    simp
+
+-- A transparent test algebra records absolute leaf positions. Repeated
+-- rows, overlapping branches and unsorted requests are all permitted.
+private def positions : Digests Nat (List Nat) := ⟨fun p => [p.1],(· ++ ·)⟩
+private def exampleRow (i : Nat) := i % 2
+
+#guard (produce positions exampleRow 3 2 [1,3,1,2]).map Packet.path == some [[0],[4,5,6,7]]
+#guard (produce positions exampleRow 3 2 [1,3,1,2]).map Packet.rows == some [1,0,1]
+#guard (produce positions exampleRow 2 2 [2,0]).map Packet.path == some [[1],[3]]
+#guard (produce positions exampleRow 1 2 [0]).map Packet.path == some [[1]]
+#guard (produce positions exampleRow 0 2 [0]).map Packet.path == some []
+#guard (List.range' 1 255).all fun mask =>
+  let ids := (List.range 8).filter fun i => mask.testBit i
+  match produce positions exampleRow 3 2 ids with
+  | none => false
+  | some p =>
+    let rest := [[100,99],[101]]
+    recover positions 3 ids p.rows (p.path ++ rest) == some (p.commitment,rest)
+
+#print axioms retained_eq
+#print axioms root_eq
+#print axioms read_eq
+#print axioms increasing
+#print axioms aliases
+#print axioms route_range
+#print axioms packet
+#print axioms serialized
+#print axioms recover_prefix
+#print axioms cached_count
+#print axioms rebuild_bound
+#print axioms rate_four
+#print axioms endpoints
+#print axioms rounds_eq
+end No.Merkle.Batch

@@ -175,7 +175,7 @@ impl Field {
             }
             Some(coeff)
         };
-        let tree = self.tree(&table);
+        let tree = self.tree(table);
         let table_root = trace.commitment(integer_root, tree.root());
         let point = self.outside_point(integer_root, table_root, size, shift)?;
         let openings = match open {
@@ -195,7 +195,7 @@ impl Field {
         let mut blended = Vec::with_capacity(size);
         let mut quotient = Vec::new();
         for (i, inv) in inverses.into_iter().enumerate() {
-            let row = std::array::from_fn(|j| table[j][i]);
+            let row = tree.row(i);
             let (q, value) = self.compose_row(&mix, i, row, inv);
             blended.push(value);
             if audit {
@@ -221,7 +221,7 @@ impl Field {
         } else {
             String::new()
         };
-        let initial = self.commit_layer(blended);
+        let initial = self.tree([blended]);
         let statement = super::fri::Statement {
             integer: integer_root,
             openings,
@@ -234,11 +234,6 @@ impl Field {
             shift,
         };
         let (mut proof, indices) = self.prove_fri(statement, initial)?;
-        for &i in &indices {
-            for col in &table {
-                proof.extend(self.bytes(col[i]));
-            }
-        }
         tree.open(indices, &mut proof);
         let certificate = Certificate {
             report: format!("{report} fri_bytes={}", proof.len()),

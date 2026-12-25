@@ -768,8 +768,17 @@ a one-round bound on close folds, counting disagreement on opposite
 pairs. [The many-round argument](SOUNDNESS.md#many-round-bound-for-inputs-far-from-the-code)
 bounds acceptance for initial words that are far in this metric.
 [The Merkle model](formal/Merkle.lean) verifies pruning and
-disclosed-row agreement under local binding. Neither result verifies
-the Rust byte parser.
+disclosed-row agreement under local binding.
+
+The prover keeps the original evaluation rows and caches digests starting
+at groups of four rows. A missing sibling below the cut is rebuilt using
+the original row indices. The final four-value FRI layer keeps just the
+root. The two-value terminal contributes its constant separately.
+The [batch model](formal/MerkleBatch.lean) proves the same
+root and ordered opening bytes as retaining every level, given the same
+rows, requests and encoders. The model consumes the sibling digests
+exactly and leaves the following batch untouched. It treats the digest
+functions abstractly and leaves Rust byte parsing separate.
 
 [Composition.lean](formal/Composition.lean) proves exact degree properties
 of the batching step. In particular, if both a column and its shift by

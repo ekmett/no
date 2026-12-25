@@ -136,7 +136,7 @@ fn authentic_but_unrelated_column() {
         vec![f.one; size],
         vec![ZERO; size],
     ];
-    let tree = f.tree(&table);
+    let tree = f.tree(table);
     let evals = vec![ZERO; size];
     let statement = Statement {
         integer,
@@ -151,12 +151,7 @@ fn authentic_but_unrelated_column() {
     };
     // All arithmetic rows satisfy 1+1=2. Zero is also a low-degree
     // polynomial, but it is not the committed table's mixed column.
-    let (mut proof, indices) = f.prove_fri(statement, f.commit_layer(evals)).unwrap();
-    for &i in &indices {
-        for col in &table {
-            proof.extend(f.bytes(col[i]));
-        }
-    }
+    let (mut proof, indices) = f.prove_fri(statement, f.tree([evals])).unwrap();
     tree.open(indices, &mut proof);
     assert_eq!(
         f.verify_quotient_fri(integer, statement.public, &proof, None)

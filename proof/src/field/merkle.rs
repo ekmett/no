@@ -18,23 +18,58 @@ fn parent(left: Hash, right: Hash) -> Hash {
     h.finalize()
 }
 
-pub(super) struct Tree {
+// Cache subtrees of four rows and larger. Per queried row this bounds
+// reconstruction by three leaf hashes and one parent, at any tree size.
+// All columns and all FRI layers use the same rule.
+const REBUILD_LEVELS: u32 = 2;
+
+pub(super) struct Tree<'a, const W: usize> {
+    field: &'a Field,
+    columns: [Vec<Element>; W],
     layers: Vec<Vec<Hash>>,
 }
-impl Tree {
+
+impl<const W: usize> Tree<'_, W> {
     pub(super) fn root(&self) -> Hash {
         self.layers.last().unwrap()[0]
     }
-    // Only siblings outside the requested subtree travel on the wire.
-    pub(super) fn open(&self, mut indices: BTreeSet<usize>, out: &mut Vec<u8>) {
-        for layer in &self.layers[..self.layers.len() - 1] {
+    pub(super) fn row(&self, i: usize) -> [Element; W] {
+        std::array::from_fn(|j| self.columns[j][i])
+    }
+
+    // Cells come first, then missing siblings in level and row order.
+    // Consuming the tree releases its rows before the verifier self-check.
+    pub(super) fn open(self, indices: BTreeSet<usize>, out: &mut Vec<u8>) {
+        for &i in &indices {
+            for col in &self.columns {
+                out.extend(self.field.bytes(col[i]));
+            }
+        }
+        self.open_path(indices, out);
+    }
+
+    fn open_path(&self, mut indices: BTreeSet<usize>, out: &mut Vec<u8>) {
+        let height = self.columns[0].len().ilog2();
+        for level in 0..height {
             for &i in &indices {
-                if !indices.contains(&(i ^ 1)) {
-                    out.extend(layer[i ^ 1].as_bytes());
+                let j = i ^ 1;
+                if !indices.contains(&j) {
+                    let sibling = if level < REBUILD_LEVELS {
+                        self.field.subtree(&self.columns, j << level, level)
+                    } else {
+                        self.layers[(level - REBUILD_LEVELS) as usize][j]
+                    };
+                    out.extend(sibling.as_bytes());
                 }
             }
             indices = indices.iter().map(|i| i / 2).collect();
         }
+    }
+}
+
+impl Tree<'_, 1> {
+    pub(super) fn evals(&self) -> &[Element] {
+        &self.columns[0]
     }
 }
 
@@ -70,13 +105,26 @@ impl Field {
         }
         h.finalize()
     }
-    pub(super) fn tree(&self, cols: &[Vec<Element>]) -> Tree {
+    // Node j at height h covers exactly the 2^h rows starting at j << h.
+    // The leaf domain and position are those of the original full column.
+    fn subtree(&self, cols: &[Vec<Element>], start: usize, height: u32) -> Hash {
+        if height == 0 {
+            self.leaf(cols[0].len(), start, cols.iter().map(|c| c[start]))
+        } else {
+            parent(
+                self.subtree(cols, start, height - 1),
+                self.subtree(cols, start + (1 << (height - 1)), height - 1),
+            )
+        }
+    }
+    fn levels(&self, cols: &[Vec<Element>]) -> Vec<Vec<Hash>> {
         let n = cols[0].len();
         assert!(n.is_power_of_two() && cols.iter().all(|c| c.len() == n));
-        let leaves: Vec<_> = (0..n)
-            .map(|i| self.leaf(n, i, cols.iter().map(|c| c[i])))
+        let skip = n.ilog2().min(REBUILD_LEVELS);
+        let lowest: Vec<_> = (0..(n >> skip))
+            .map(|i| self.subtree(cols, i << skip, skip))
             .collect();
-        let mut layers = vec![leaves];
+        let mut layers = vec![lowest];
         while layers.last().unwrap().len() > 1 {
             let upper = layers
                 .last()
@@ -86,10 +134,18 @@ impl Field {
                 .collect();
             layers.push(upper);
         }
-        Tree { layers }
+        layers
+    }
+    pub(super) fn tree<const W: usize>(&self, columns: [Vec<Element>; W]) -> Tree<'_, W> {
+        let layers = self.levels(&columns);
+        Tree {
+            field: self,
+            columns,
+            layers,
+        }
     }
     pub(super) fn row_root(&self, cols: &[Vec<Element>]) -> Hash {
-        self.tree(cols).root()
+        self.levels(cols).last().unwrap()[0]
     }
     pub(super) fn authenticate<const W: usize>(
         &self,
@@ -140,35 +196,86 @@ impl Field {
     }
 }
 
-#[test]
-fn every_nonempty_batch_at_depth_three() {
-    let field = Field::select(&[14; 32]).unwrap();
-    let cols: [Vec<_>; 2] =
-        std::array::from_fn(|j| (0..8).map(|i| field.encode(10 * j as u128 + i)).collect());
-    let tree = field.tree(&cols);
-    for mask in 1..256 {
-        let indices: BTreeSet<_> = (0..8).filter(|i| mask & (1 << i) != 0).collect();
-        let mut rows: BTreeMap<_, _> = indices
-            .iter()
-            .map(|&i| (i, [cols[0][i], cols[1][i]]))
+// Reference path scans every pair left to right, including unrequested
+// subtrees. It has no retention cut and no sparse index projection.
+#[cfg(test)]
+fn materialized(
+    field: &Field,
+    cols: &[Vec<Element>],
+    indices: &BTreeSet<usize>,
+) -> (Hash, Vec<u8>) {
+    let n = cols[0].len();
+    let mut layer: Vec<_> = (0..n)
+        .map(|i| {
+            (
+                field.leaf(n, i, cols.iter().map(|col| col[i])),
+                indices.contains(&i),
+            )
+        })
+        .collect();
+    let mut path = Vec::new();
+    while layer.len() > 1 {
+        layer = layer
+            .chunks_exact(2)
+            .map(|pair| {
+                let (a, left) = pair[0];
+                let (b, right) = pair[1];
+                if left != right {
+                    let sibling = if left { b } else { a };
+                    path.extend(sibling.as_bytes());
+                }
+                (parent(a, b), left || right)
+            })
             .collect();
-        let mut proof = Vec::new();
-        tree.open(indices, &mut proof);
-        let mut input = proof.as_slice();
-        field
-            .authenticate(8, tree.root(), &rows, &mut input)
-            .unwrap();
-        assert!(input.is_empty());
-        if !proof.is_empty() {
-            proof[0] ^= 1;
+    }
+    (layer[0].0, path)
+}
+
+#[test]
+fn canonical_paths_for_complete_and_sparse_batches() {
+    let field = Field::select(&[14; 32]).unwrap();
+    for n in [1, 2, 4, 8, 1024] {
+        let cols: [Vec<_>; 2] = std::array::from_fn(|j| {
+            (0..n)
+                .map(|i| field.encode(10 * j as u128 + i as u128))
+                .collect()
+        });
+        let tree = field.tree(cols.clone());
+        let check = |indices: BTreeSet<usize>| {
+            let (root, expected) = materialized(&field, &cols, &indices);
+            let mut rows: BTreeMap<_, _> = indices
+                .iter()
+                .map(|&i| (i, [cols[0][i], cols[1][i]]))
+                .collect();
+            let mut proof = Vec::new();
+            tree.open_path(indices, &mut proof);
+            assert_eq!(tree.root(), root);
+            assert_eq!(proof, expected);
+            proof.push(42);
+            let mut input = proof.as_slice();
+            field.authenticate(n, root, &rows, &mut input).unwrap();
+            assert_eq!(input, &[42]);
+            proof.pop();
+            if !proof.is_empty() {
+                proof[0] ^= 1;
+                assert!(field
+                    .authenticate(n, root, &rows, &mut proof.as_slice())
+                    .is_err());
+                proof[0] ^= 1;
+            }
+            rows.first_entry().unwrap().get_mut().swap(0, 1);
             assert!(field
-                .authenticate(8, tree.root(), &rows, &mut proof.as_slice())
+                .authenticate(n, root, &rows, &mut proof.as_slice())
                 .is_err());
-            proof[0] ^= 1;
+        };
+        if n <= 8 {
+            for mask in 1..1 << n {
+                check((0..n).filter(|i| mask & (1 << i) != 0).collect());
+            }
+        } else {
+            check([0, 1, 4, 6, n / 2, n - 1].into_iter().collect());
+            check((0..n).step_by(4).collect());
+            check((0..n).collect());
         }
-        rows.first_entry().unwrap().get_mut().swap(0, 1);
-        assert!(field
-            .authenticate(8, tree.root(), &rows, &mut proof.as_slice())
-            .is_err());
     }
 }

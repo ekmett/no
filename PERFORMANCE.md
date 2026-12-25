@@ -345,6 +345,51 @@ per run. They exclude input generation, pool destruction, search, reverse
 accumulation, integer proof constraints and proof generation. A different
 mix of input columns, gates, integer sizes and sharing can move the crossover.
 
+## Retaining rows for batch openings
+
+The [prover](proof/src/field/merkle.rs) keeps the exact ordered rows and
+caches subtree roots starting at groups of four. At length N ≥ 4 this
+retains N/2−1 hashes of the original 2N−1. For each requested row,
+reconstructing missing siblings costs at most three leaf hashes and one
+parent. A fully queried group needs no reconstruction. The same rule
+applies to the five-column table and every one-column FRI layer. Opening
+consumes each tree and releases the table before the prover's self-check.
+
+The [CPU example](proof/examples/query_cost.rs) checks both layouts against
+the full-record Horner proof and the linked CPU verifier. It times fresh
+compact proving from a parsed plan, including the self-check. Run on demand.
+
+```sh
+cargo build --locked --release --manifest-path proof/Cargo.toml --example query_cost
+taskset -c 2 proof/target/release/examples/query_cost 5
+```
+
+Residual proof medians in milliseconds after one warmup on an i9-12900K,
+portable rustc 1.91.0 release. Compare within a row because each plan
+selects its own prime. The baseline is `415c7d0`.
+
+| Active / extended | Baseline ms | Four-row ms | Baseline peak bytes | Four-row peak bytes |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 / 8 | 7.12 | 6.99 | 7,448 | 5,592 |
+| 1 / 8 | 0.68 | 0.66 | 7,448 | 5,592 |
+| 25 / 128 | 1.17 | 1.15 | 122,030 | 93,198 |
+| 1,024 / 4,096 | 18.52 | 19.25 | 1,909,412 | 1,277,176 |
+| 4,096 / 16,384 | 66.81 | 68.65 | 7,107,648 | 4,748,024 |
+| 9,216 / 65,536 | 268.58 | 269.95 | 27,565,872 | 18,127,592 |
+
+Peak bytes came from a separate instrumented build counting live Rust
+allocation sizes above the starting heap, from fresh compact parsing
+through return of the proof. This includes Vec capacity and excludes
+allocator overhead, stack and RSS. At 65,536 extended rows the live
+increment at query selection fell from 27,269,440 to 17,831,160 bytes.
+Peak occurred during the first opening. At 128 rows it occurred during
+self-verification. Reusing two wires in 4,096 squarings gave a similar
+drop from 7,106,352 to 4,746,728 peak bytes.
+
+The largest case rebuilt 2,980 leaves and 992 parents for 1,012 queried
+table rows. Another 7,300 FRI reads rebuilt 14,072 leaves and 4,400
+parents. Keeping the field values avoids a new interpolation pass.
+
 ## Residual proofs on CPU and GPU
 
 The [standalone driver](proof/bench/residual.rs) runs the CLI's fresh
@@ -381,6 +426,7 @@ rows. Each fold allocates its half-length output directly. At N = 65,536
 the live nonterminal layers hold 2N−4 field elements, saving nearly 2 MiB
 over cloning the preceding layer and truncating it.
 
+These GPU measurements predate [four-row retention](#retaining-rows-for-batch-openings).
 Median milliseconds for five proofs on one pinned i9-12900K thread,
 rustc 1.91.0, CUDA 12.8 and an RTX 4090. Native uses `-Ctarget-cpu=native`.
 The last column times CPU verification of the native hybrid proof.
