@@ -6319,6 +6319,13 @@ and earlier Merkle declarations. `later` recovers all four field stages
 from logged fold and terminal requests and their prerequisites. See
 the [order and coverage assumptions](../SOUNDNESS.md#deriving-cache-entries-from-grouped-requests).
 
+[NativeSearch.lean](NativeSearch.lean) applies the raw byte and word
+laws at each adaptive exposure. The five prior budgets count every
+first request, even when sampling fails. `witness` connects a false
+file to an exceptional issued reply on safe commitment histories.
+`sound` combines these counts with both fixation terms for the
+[executable verifier](../SOUNDNESS.md#adaptive-search-with-raw-replies-and-refusals).
+
 The integer and field passes use different input vectors. Compact replay
 reconstructs every fresh destination, including a product of private
 wires. The affine tape takes the supplied words followed by those
@@ -7324,6 +7331,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.NativePrior.scan, recorded and sound](NativePrior.lean) | Derive the candidate record from the earlier digest history and bound false acceptance of either opening format. | [Shared histories](../SOUNDNESS.md#recovering-the-integer-record-before-candidate-sampling) |
 | [No.NativeDraw.prior_law, native_law and path_charge](NativeDraw.lean) | Raw XOF response laws imply the candidate and path laws for the retry cache. | [Native addresses](NativeAddress.lean) |
 | [No.NativeExposure.stable, later and sound](NativeExposure.lean) | Recover the linked verifier’s typed answers from the history at first exposure of each grouped address. | [Cache construction](../SOUNDNESS.md#deriving-cache-entries-from-grouped-requests) |
+| [No.NativeSearch.charge, counts, witness and sound](NativeSearch.lean) | Bound false acceptance across attempts from raw conditional laws. Refusals consume a fresh address and repeats use the existing reply. | [Grouped search](../SOUNDNESS.md#adaptive-search-with-raw-replies-and-refusals) |
 | [No.Coset.distinct, extension and clean](Coset.lean) | A certified half-power and noncolliding shift provide distinct extension points and the required opposite-pair order at every fold. The nonexceptional challenges remain a premise. | [Domain construction](../proof/src/field/deep.rs) |
 | [No.Coset.indexed_iff](Coset.lean) | Reducing the original query index modulo each current half length implements the repeated-squaring path, including changes of sign. | [Physical pair indices](../proof/src/field/fri.rs) |
 | [No.Montgomery.four_limbs, multiply and block_step](Montgomery.lean) | Low-limb cancellation, canonical reduction, encoded products and raw-block projection, including unreduced blocks below 2²⁵⁶. | [Field operations](../proof/src/field.rs) |

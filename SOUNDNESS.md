@@ -648,6 +648,49 @@ schedule. It still requires `Retry.Search` on the resulting cache.
 The interpreter omits exhausted samplers, so this theorem alone does
 not justify a conditional law after observing which requests completed.
 
+### Adaptive search with raw replies and refusals
+
+[No.NativeSearch.sound](formal/NativeSearch.lean) proves the bound for
+the executable Lean verifier directly on the grouped exposure history.
+Fix the decoded plan, layout, field-sampler fuel and budgets before the
+search. Count any false file accepted across all attempts, in either
+opening format. Write `L = 2^253`, `d = L−1−5n > 0` and
+`r = floor(2n/6)`. The [five group limits](#adaptive-retries-across-commitments)
+are C, O, W, F and P. With I integer digest inputs, C candidate
+addresses, D Merkle digest inputs and R root declarations, the bound is
+
+```
+Pr[any false file accepted] ≤
+    C D(B)/2^124 + O (n−1)/d + W 15(2r+1)/L + F (r+1)/L + P/2^134
+  + (D·R + 3·D·(D−1)/2 + I·C + I·(I−1)/2) / 2^256.
+```
+
+Here C can be any common upper bound for the candidate limits of
+the integer and grouped histories. The Lean statement permits separate
+limits. D counts Merkle inputs and D(B) counts possible divisors.
+All terms use the original tape count as denominator.
+
+Each first group exposure spends one unit of its own budget before any
+reply. `counts` proves the five limits on each tape. A repeat returns
+the same bytes for the same group key. The search may branch, stop
+or abandon a failed attempt. Exhausting a sampler yields no usable
+entry but still spends the unit. On safe commitment histories,
+`witness` derives an exceptional issued reply from any false acceptance.
+
+At each fresh group the assumptions concern raw SHAKE256 answers,
+reached 256-bit BLAKE3 blocks and the 2,048 bytes of the terminal
+query. They apply before observing whether sampling succeeds.
+Earlier selection, outside and mixing results must be fixed where
+used, including possible refusals. The proof derives the local
+exceptional rates and composes them without a `Retry.Search` premise.
+
+The integer and Merkle histories must use the same tapes and hash
+interfaces as the search. The grouped schedule must agree with the
+earlier prefixes and root declarations, include prerequisite groups,
+and cover the verifier's relevant byte requests. This leaves the
+concrete hash laws, completeness and synchronization of those logs,
+and Rust correspondence to justify separately.
+
 ### Consequences for arithmetic evidence
 
 [No.ResidualRun.compiled](formal/ResidualRun.lean) covers a decoded,

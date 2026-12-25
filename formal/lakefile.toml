@@ -653,6 +653,8 @@ roots = [
   "NativeRefusal",
   "NativeCharge",
   "NativeEntryCharge",
+  "NativeSearch",
+  "NativeSearch",
   "Limbs",
   "LimbOrder",
   "Borrow",
