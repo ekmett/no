@@ -45,12 +45,18 @@ theorem Input.model (i : Input source dag) :
   rw [same]
   exact ⟨graph,model⟩
 
+theorem Input.interpreted (i : Input source dag) {j}
+    (built : EventProof.interpret i.header dag = some j) :
+    ∃ payload, j = .indexed i.proof payload := by
+  simp [EventProof.interpret,i.model.1,Option.bind_eq_some_iff,i.indexed,i.model.2,i.annotated] at built
+  obtain ⟨_,_,rfl⟩ := built
+  exact ⟨_,rfl⟩
+
 theorem Input.checked (i : Input source dag) (link : EventProof.linkText dag source tape record = true) :
     Index.verify i.state.globals i.state.goal i.proof.term := by
   obtain ⟨_,j,_,src,built,_,_,_,valid⟩ := EventProof.text_evidence link
   obtain rfl := Option.some.inj (src.symm.trans i.parsed)
-  simp [EventProof.interpret,i.model.1,Option.bind_eq_some_iff,i.indexed,i.model.2,i.annotated] at built
-  obtain ⟨_,_,rfl⟩ := built
+  obtain ⟨_,rfl⟩ := i.interpreted built
   exact valid.2.1
 
 def earlier (slot : Nat) (body : Raw) : Bool :=
@@ -142,7 +148,7 @@ private def follow : List Demand → Raw → Option Raw
 def frames (site : Demand.Focus) (fn h : Raw) :=
   site.frames ++ [.arg h,.subject fn]
 
-structure Window (d : Declaration real raw source dag bodySource bodyDag) (after : String) where
+structure Window (d : Declaration real raw source dag bodySource bodyDag) (after : String) (input : Raw := d.caller.term) where
   graph : Graph
   n : Nat
   site : Demand.Focus
@@ -158,27 +164,27 @@ structure Window (d : Declaration real raw source dag bodySource bodyDag) (after
   tracked : graph.focus d.caller.header = some (n,site)
   reached : graph.expand 256 graph.root = some (closeLams n (Demand.plug site.frames site.reached))
   layoutAt : bodyLayout n (layout d.caller.state.globals) d.caller.state.goal = some env
-  before : d.caller.term = closeLams n (Demand.plug (frames site fn handlers)
+  before : input = closeLams n (Demand.plug (frames site fn handlers)
       (apps (.atom (objectKey d.slot)) (front ++ rest)))
   defn : d.callee.term = closeLams front.length body
   operands : ∃ vs, Inputs env front vs ∧ Stopped env (outerDepth d.callee.term) front rest
   instanceOf : site.reached = .app (.app fn (apps (instantiate front.reverse 0 body) rest)) handlers
 
-def window (d : Declaration real raw source dag bodySource bodyDag) (after : String) :
-    Option (Window d after) := do
+def window (d : Declaration real raw source dag bodySource bodyDag) (after : String)
+    (input : Raw := d.caller.term) : Option (Window d after input) := do
   let ⟨(graph,node),parsed⟩ ← (readResidual d.caller.header d.name d.slot after).attach
   let ⟨(n,site),tracked⟩ ← (graph.focus d.caller.header).attach
   let .app (.app fn _) handlers := site.reached | failure
   let ⟨env,inside⟩ ← (bodyLayout n (layout d.caller.state.globals) d.caller.state.goal).attach
   let ctx := frames site fn handlers
-  let call ← follow ctx (← strip n d.caller.term)
+  let call ← follow ctx (← strip n input)
   let args := (Eliminators.spine call).2
   let fields := visiblePrefix env (outerDepth d.callee.term) args
   let ⟨body,head⟩ ← (strip fields.1.length d.callee.term).attach
   guard (CoreReduct.fitsFields body fields.1 fields.2)
   if ok : node.all (fun i => graph.expand 256 i == some d.callee.term) ∧
       graph.expand 256 graph.root = some (closeLams n (Demand.plug site.frames site.reached)) ∧
-      d.caller.term = closeLams n (Demand.plug ctx (apps (.atom (objectKey d.slot)) args)) ∧
+      input = closeLams n (Demand.plug ctx (apps (.atom (objectKey d.slot)) args)) ∧
       site.reached = .app (.app fn (apps (instantiate fields.1.reverse 0 body) fields.2)) handlers then
     let ⟨matched,reached,before,result⟩ := ok
     have valid := visiblePrefix_ok env (outerDepth d.callee.term) args
@@ -214,10 +220,12 @@ theorem Declaration.ordered (d : Declaration real raw source dag bodySource body
   simp [installed,objectKey] at bound ⊢
   split <;> omega
 
-def Window.result (w : Window d after) :=
+variable {input : Raw}
+
+def Window.result (w : Window d after input) :=
   closeLams w.n (Demand.plug w.site.frames w.site.reached)
 
-theorem Window.rebuild (w : Window d after) :
+theorem Window.rebuild (w : Window d after input) :
     w.result = closeLams w.n (Demand.plug (frames w.site w.fn w.handlers)
       (apps (instantiate w.front.reverse 0 w.body) w.rest)) := by
   rw [Window.result,w.instanceOf]
@@ -228,22 +236,27 @@ private theorem through {s a b} (h : Forward s a b) (xs) :
   have step := Demand.map_forward h (xs.map Demand.arg).reverse
   rwa [Demand.plug_args,Demand.plug_args] at step
 
-theorem Window.forward (w : Window d after) (op : Operator) :
-    Forward (d.install op) d.caller.term w.result := by
-  have openHead : Forward (d.install op) (.atom (objectKey d.slot)) d.callee.term :=
-    .delta (by simp [Declaration.install])
+theorem Window.forward_at (w : Window d after input) {env : Prefix}
+    (body : env.body (objectKey d.slot) = some d.callee.term) :
+    Forward env input w.result := by
+  have openHead : Forward env (.atom (objectKey d.slot)) d.callee.term := .delta body
   have first := through openHead (w.front ++ w.rest)
-  have next := through ((CoreReduct.beta_parallel w.front w.body).2 (d.install op)) w.rest
-  rw [w.before,w.rebuild]
+  have next := through ((CoreReduct.beta_parallel w.front w.body).2 env) w.rest
+  conv => lhs; rw [w.before]
+  rw [w.rebuild]
   apply close_forward
   apply Demand.map_forward
   apply Forward.trans first
   rw [w.defn]
   simpa [apps,List.foldl_append] using next
 
+theorem Window.forward (w : Window d after input) (op : Operator) :
+    Forward (d.install op) input w.result :=
+  w.forward_at (by simp [Declaration.install])
+
 -- The declaration may move to a different address. Any remaining
 -- occurrence must resolve to the original registered source and body.
-def Preserved (d : Declaration real raw source dag bodySource bodyDag) (w : Window d after) : Prop :=
+def Preserved (d : Declaration real raw source dag bodySource bodyDag) (w : Window d after input) : Prop :=
   match w.node with
   | none => ∀ j, w.graph.code j ≠ some (.global d.slot)
   | some k =>
@@ -252,7 +265,7 @@ def Preserved (d : Declaration real raw source dag bodySource bodyDag) (w : Wind
     ∃ i, w.graph.code i = some (.global d.slot) ∧ 0 < k ∧ k < i ∧
       ∀ j, w.graph.code j = some (.global d.slot) → j = i
 
-theorem Window.preserved (w : Window d after) : Preserved d w := by
+theorem Window.preserved (w : Window d after input) : Preserved d w := by
   have found := w.parsed
   have same := w.matchesBody
   unfold Preserved
@@ -261,7 +274,7 @@ theorem Window.preserved (w : Window d after) : Preserved d w := by
   · have reg := readDefinition_iff.mpr found
     exact ⟨reg,by simpa using same,(readDefinition_unique reg).2⟩
 
-private theorem Window.installed (w : Window d after) {op : Operator}
+theorem Window.installed (w : Window d after input) {op : Operator}
     (reg : op.Registered d.caller.header w.graph) :
     (op.registry d.caller.header).elim (objectKey op.slot) = some (op.owner.family,op.mode) := by
   cases op with
@@ -272,7 +285,8 @@ private theorem Window.installed (w : Window d after) {op : Operator}
 
 -- The registry, the exact lexical occurrence, the typed closed body
 -- and its charge in the caller come from the same two openings.
-def Verified (d : Declaration real raw source dag bodySource bodyDag) (w : Window d after) : Prop :=
+def VerifiedAt (d : Declaration real raw source dag bodySource bodyDag) (w : Window d after input)
+    (term : Proof) : Prop :=
   (∃ i, d.actual.code i = some (.global d.slot) ∧ 0 < d.node ∧ d.node < i ∧
     ∀ j, d.actual.code j = some (.global d.slot) → j = i) ∧
   Preserved d w ∧
@@ -281,17 +295,19 @@ def Verified (d : Declaration real raw source dag bodySource bodyDag) (w : Windo
     (d.install op).elim (objectKey op.slot) = some (op.owner.family,op.mode) ∧
     Eliminators.Earlier (d.install op) (objectKey d.slot) d.callee.term ∧
     Demand.Route d.caller.header w.graph w.site.frames ∧ op.Principal w.site.reached w.site.method ∧
-    Forward (d.install op) d.caller.term w.result) ∧
+    Forward (d.install op) input w.result) ∧
   ∃ vs out, Inputs w.env w.front vs ∧
     applyIn (specializeDefinition w.env.roles d.callee.proof.term vs w.rest) w.n
-      (frames w.site w.fn w.handlers) d.caller.proof.term = some out ∧
+      (frames w.site w.fn w.handlers) term = some out ∧
     View [] w.result out ∧ Index.verify d.caller.state.globals d.caller.state.goal out ∧
     run (out.flow (Index.signature d.caller.state.globals)) = run d.caller.proof.flow
 
-theorem Window.checked (w : Window d after)
-    (caller : Index.verify d.caller.state.globals d.caller.state.goal d.caller.proof.term)
+theorem Window.checkedAt (w : Window d after input) {p : Proof}
+    (src : Represents d.caller.state.graph input p)
+    (caller : Index.verify d.caller.state.globals d.caller.state.goal p)
+    (paid : run (p.flow (Index.signature d.caller.state.globals)) = run d.caller.proof.flow)
     (body : Index.verify d.callee.state.globals d.callee.state.goal d.callee.proof.term) :
-    Verified d w := by
+    VerifiedAt d w p := by
   have verified := caller
   simp only [Index.verify,Bool.and_eq_true] at verified
   have valid := d.checked verified.1.1.1.1 body
@@ -299,13 +315,20 @@ theorem Window.checked (w : Window d after)
   refine ⟨(readDefinition_unique d.registered).2,w.preserved,valid,
     ⟨op,reg,w.installed reg,d.ordered op,path,fired.principal,w.forward op⟩,?_⟩
   obtain ⟨vs,read,_⟩ := w.operands
-  have src : Represents d.caller.state.graph d.caller.term d.caller.proof.term :=
-    .source d.caller.expanded d.caller.proof.source
   rw [w.before] at src
   rw [w.defn] at valid
   obtain ⟨out,found,repr,ok,same⟩ :=
     verified_definition d.caller.model.1 valid w.layoutAt read src caller
-  exact ⟨vs,out,read,found,by rwa [w.rebuild],ok,same⟩
+  exact ⟨vs,out,read,found,by rwa [w.rebuild],ok,same.trans paid⟩
+
+abbrev Verified (d : Declaration real raw source dag bodySource bodyDag) (w : Window d after) :=
+  VerifiedAt d w d.caller.proof.term
+
+theorem Window.checked (w : Window d after)
+    (caller : Index.verify d.caller.state.globals d.caller.state.goal d.caller.proof.term)
+    (body : Index.verify d.callee.state.globals d.callee.state.goal d.callee.proof.term) :
+    Verified d w := by
+  exact w.checkedAt (.source d.caller.expanded d.caller.proof.source) caller rfl body
 
 end Delta
 

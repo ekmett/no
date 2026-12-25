@@ -213,6 +213,13 @@ impl Observation {
         self.frames.iter().fold(t, |x, frame| frame.plug(k, x))
     }
 
+    fn waiting(&self) -> Option<(Id, Id)> {
+        self.frames.iter().find_map(|frame| match *frame {
+            Frame::Subject(f, h) => Some((f, h)),
+            _ => None,
+        })
+    }
+
     fn candidate(&self, k: &mut Kernel, stage: Stage) -> Result<Candidate, String> {
         Ok(Candidate {
             method: self.plug(k, self.result),
@@ -301,11 +308,7 @@ impl Observation {
             assert!(k.observed_case.is_none());
             let result = self.plug(k, body);
             let next = trace_step(k, result, Stage::Demand)?;
-            let waiting = self.frames.iter().find_map(|frame| match *frame {
-                Frame::Subject(f, h) => Some((f, h)),
-                _ => None,
-            });
-            assert_eq!(waiting, Some((next.site.prefix, next.site.handlers)));
+            assert_eq!(self.waiting(), Some((next.site.prefix, next.site.handlers)));
             return Ok(Progress::Substituted {
                 arm: chosen,
                 result,
@@ -1376,15 +1379,6 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
 // A transparent declaration is real LF input. Check that graph in
 // Rust, and separately link the opaque caller and its closed definition.
 fn definition_cases(input: &mut Batch) -> Result<(), String> {
-    struct Checked {
-        source: String,
-        dag: String,
-        body: String,
-        rows: String,
-        reached: String,
-    }
-
-    let modules = Modules::default();
     let prefix = "a : type.
         %data packet : nat -> type where
           send : pi (0 i : nat). a -o a -o packet i.
@@ -1392,6 +1386,28 @@ fn definition_cases(input: &mut Batch) -> Result<(), String> {
         %end.
         l : pi (0 i : nat). a -o a -o a.
         r : pi (0 i : nat). a -o a -o a.";
+    definition_calls(input, prefix, false)?;
+    let nested = format!(
+        "{prefix}
+        %data pick : nat -> type where
+          begin : pi (0 i : nat). a -o a -o pick i.
+          second : pi (0 i : nat). a -o a -o pick i.
+        %end."
+    );
+    definition_calls(input, &nested, true)
+}
+
+fn definition_calls(input: &mut Batch, prefix: &str, selected: bool) -> Result<(), String> {
+    struct Checked {
+        source: String,
+        dag: String,
+        body: String,
+        rows: String,
+        projected: Option<(String, String)>,
+        reached: String,
+    }
+
+    let modules = Modules::default();
     let ty = "pi (0 i : nat). a -o a -o packet i";
     let opaque = format!("{prefix} make : {ty}.");
     let closed = format!("{opaque} %synth certify : {ty}.");
@@ -1404,51 +1420,67 @@ fn definition_cases(input: &mut Batch) -> Result<(), String> {
     };
     // This proof checks against the opaque declaration but uses it.
     let (circular, circular_rows) = checked_body("make")?;
-    for (retained, answer, operator, handlers, value, expected, changed, swapped, wrong_handlers) in [
+    let pick = "pick_caseDep (j b => packet j) {i} (begin i x y) <make,save>";
+    let repeat = "packet_caseDep (j b => packet j) {i} (save i x y) <make,make>";
+    for (
+        retained,
+        (binders, answer),
+        direct,
+        nested,
+        handlers,
+        (value, expected),
+        (changed, swapped),
+        wrong_handlers,
+    ) in [
         (
             false,
-            "a",
+            ("i x y", "a"),
             "packet_case {a}",
+            ("packet_case {a}", pick),
             "<l,r>",
-            "i x y => send i y x",
-            "send i y x",
-            "i x y => send i x y",
-            "send i x y",
+            ("i x y => send i y x", "send i y x"),
+            ("i x y => send i x y", "send i x y"),
             "<r,l>",
         ),
         // An alias takes no beta step. Its caller still selects the
         // projected motive, and the sibling projection remains suspended.
         (
             false,
-            "a",
+            ("i x y", "a"),
             "packet_caseDep (j b => a)",
+            ("packet_caseDep (j b => a)", pick),
             "(fst <<l,r>,<r,l>>)",
-            "send",
-            "send i x y",
-            "save",
-            "save i x y",
+            ("send", "send i x y"),
+            ("save", "save i x y"),
             "<l,r>",
         ),
         // One occurrence is demanded. The unselected handler must
         // retain the same definition, even if its row moves.
         (
             true,
-            "packet i",
+            ("i x y w", "a -o packet i"),
             "packet_case {packet i}",
-            "<j p q => send i p q,j p q => make i p q>",
-            "i x y => send i y x",
-            "send i y x",
-            "i x y => send i x y",
-            "send i x y",
-            "<j p q => send i p q,j p q => send i q p>",
+            // Both operators share one projection. Even identical
+            // arms must leave the observed choice of side intact.
+            ("packet_caseDep (j b => packet i)", repeat),
+            // The extra linear w is captured only by the waiting handlers.
+            "<j p q => send i (l j w p) q,j p q => make i (l j w p) q>",
+            ("i x y => send i y x", "send i y x"),
+            ("i x y => send i x y", "send i x y"),
+            "<j p q => send i (l j w p) q,j p q => send i q (l j w p)>",
         ),
     ] {
         let goal = format!("%synth use : pi (0 i : nat). a -o a -o {answer}.");
         let caller = format!("{opaque} {goal}");
-        let call = |subject: &str, arms: &str| {
-            format!("use = i x y => {operator} {{i}} ({subject}) {arms}.")
+        let (operator, subject) = if selected {
+            nested
+        } else {
+            (direct, "make i x y")
         };
-        let expression = call("make i x y", handlers);
+        let call = |subject: &str, arms: &str| {
+            format!("use = {binders} => {operator} {{i}} ({subject}) {arms}.")
+        };
+        let expression = call(subject, handlers);
         let mut shadow = modules.statement(&caller, BUDGET)?;
         let dag = shadow.compile_proof(&expression)?;
         assert_eq!(shadow.replay(&dag)?, 1);
@@ -1467,7 +1499,30 @@ fn definition_cases(input: &mut Batch) -> Result<(), String> {
             Parser::new(&signature)?.run(&mut k, false)?;
             let (goal, term) = judgment(&mut k, &original)?;
             k.check_closed(term, goal, true)?;
-            let live = trace_step(&mut k, term, Stage::Demand)?;
+            let first = trace_step(&mut k, term, Stage::Demand)?;
+            let (projected, live) = if selected {
+                // Only the inner case has fired. Its projection still
+                // carries both handlers and the exact caller frames.
+                assert_eq!(original, graph(&mut k, goal, first.reached)?);
+                let method = graph(&mut k, goal, first.step.method)?;
+                let (head, args) = spine(&k, first.site.result);
+                let Proj(side, pair) = k.node(head) else {
+                    return Err("expected a projected handler".into());
+                };
+                let other = k.push(Proj(!side, pair));
+                let sibling = apply(&mut k, other, &args);
+                let wrong = first.site.plug(&mut k, sibling);
+                let alternate = graph(&mut k, goal, wrong)?;
+                assert_ne!(method, alternate);
+                let next = trace_step(&mut k, first.step.method, Stage::Demand)?;
+                assert_eq!(
+                    first.site.waiting(),
+                    Some((next.site.prefix, next.site.handlers))
+                );
+                (Some((method, alternate)), next)
+            } else {
+                (None, first)
+            };
             let reached = graph(&mut k, goal, live.reached)?;
             assert_eq!(reached, claim.compile_proof(&call(target, handlers))?);
             assert_eq!(claim.replay(&reached)?, 1);
@@ -1476,6 +1531,7 @@ fn definition_cases(input: &mut Batch) -> Result<(), String> {
             Ok(Checked {
                 source,
                 dag: original,
+                projected,
                 body,
                 rows,
                 reached,
@@ -1489,24 +1545,30 @@ fn definition_cases(input: &mut Batch) -> Result<(), String> {
         assert_eq!(claim.replay(&sibling)?, 1);
         assert_ne!(real.reached, other.reached);
         assert_ne!(real.reached, sibling);
-        let (tag, n) = if retained {
-            ("retained", 4)
-        } else {
-            ("delta", 2)
+        let (tag, n) = match (selected, retained) {
+            (false, false) => ("delta", 2),
+            (false, true) => ("retained", 4),
+            (true, false) => ("handler", 3),
+            (true, true) => ("handler-retained", 5),
         };
         input.push(tag, n, &caller, &dag, &rows);
-        write!(
-            input.data,
-            "{closed}\n\n{}\n{}\n{}\n\n{}\n{}\n",
-            real.body, real.rows, real.source, real.dag, real.reached
-        )
-        .unwrap();
-        write!(
-            input.data,
-            "{}\n\n{}\n{}\n{}\n{}\n{circular}\n{circular_rows}\n{sibling}\n",
-            other.source, other.dag, other.body, other.rows, other.reached
-        )
-        .unwrap();
+        writeln!(input.data, "{closed}\n").unwrap();
+        for observation in [&real, &other] {
+            write!(
+                input.data,
+                "{}\n{}\n{}\n\n{}\n",
+                observation.body, observation.rows, observation.source, observation.dag
+            )
+            .unwrap();
+            if let Some((method, _)) = &observation.projected {
+                writeln!(input.data, "{method}").unwrap();
+            }
+            writeln!(input.data, "{}", observation.reached).unwrap();
+        }
+        write!(input.data, "{circular}\n{circular_rows}\n{sibling}\n").unwrap();
+        if let Some((_, wrong)) = &real.projected {
+            writeln!(input.data, "{wrong}").unwrap();
+        }
         if retained {
             // Preserve the result syntax while changing only the binding.
             let after = call(expected, handlers);

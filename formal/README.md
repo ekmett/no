@@ -869,7 +869,7 @@ linear footprint, so source and result agree on every budget.
 From the repository root, run the comparison with
 
 ```sh
-(cd formal && lake --wfail build DefinitionCase)
+(cd formal && lake --wfail build DefinitionHandler)
 cargo test --locked --release -p no --lib --features bench \
   lf::data::method::case_steps -- --exact --ignored --nocapture
 ```
@@ -1113,7 +1113,28 @@ still calls `make`, [`Window.preserved`](DefinitionCase.lean) requires
 the reached graph to retain the same definition and earlier body, even
 when their graph addresses change. Replacing it with an opaque constant
 or changing only its body fails even if the expanded result term stays
-the same. Multiple definitions and longer computations remain open.
+the same.
+
+### Selecting a defined handler
+
+An inner case can select `make` itself as the method. For a first
+constructor carrying `i x y` and the pair `<make,save>`, dispatch
+produces `(fst <make,save>) i x y`. Selection gives `make i x y`.
+Opening its definition reaches `send i y x` while the outer case
+still waits for the subject.
+
+[DefinitionHandler.lean](DefinitionHandler.lean) requires the same
+demanded occurrence in the real and opaque caller graphs. It checks
+the method graph against the original declaration even if the body
+moves to a new address. The proof carries the selected term's evidence
+into the existing definition check. The inner operator, outer operator and
+definition share one registry. Equal projected slots must name the
+same family and mode. The reached graph keeps the outer handlers and
+all ambient binders. In one test the two arms share the same
+`make` node. Reversing just the projection still fails, even though
+the selected function would have been the same. Only the original
+caller and the closed definition require event openings. Multiple definitions and longer computations
+remain open.
 
 `NO-EVENTS-2` records the public type in a single `goal` row. The
 [event checker](IndexEvents.lean) resolves each variable against its
@@ -3851,6 +3872,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.observed_selection and observed_beta](MethodSelection.lean) | The original link checks the selected handler with unchanged operands and resource run. Core handles a visible lambda for each field. Indexed beta consumes recognized natural, object and [erased type and motive fields](ParameterMethod.lean) and retains later arguments and caller frames. | [Handler traces](../tests/bench/method.rs) |
 | [No.EventText.observed_resume](CaseResume.lean) | One application exposed by an indexed handler reaches the waiting constructor under the same caller frames, goal and resource run. | [Nested cases](../tests/bench/method.rs) |
 | [No.EventText.observed_definition](DefinitionCase.lean) | Two linked openings agree with the actual declaration and caller graph. Unfolding and applying the checked body reaches a registered constructor with unchanged resource use. | [Definition and alias comparisons](../tests/bench/method.rs) |
+| [No.EventText.observed_handler](DefinitionHandler.lean) | Dispatch, projection and unfolding in one registry take the original caller to the waiting constructor, preserving goal, usage and the definition at every retained occurrence. | [Defined handler comparisons](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |

@@ -1,4 +1,4 @@
-import DefinitionCase
+import DefinitionHandler
 
 /- Each observation shares one source, input graph, event table and
    immediate result across its nonempty list of negative candidates.
@@ -250,50 +250,62 @@ private def reject (h : EventText.Header) (observe : String → Bool) : Reader S
 -- Each changed definition also has a real Rust observation, a linked
 -- body and the same caller. Crossing the two distinguishes equality
 -- of the declaration from merely having the right type.
-private def checkDefinition (retained : Bool) (h : EventText.Header) (src dag rows : String) : Reader Unit := do
+private def checkDefinition (selected retained : Bool)
+    (h : EventText.Header) (src dag rows : String) : Reader Unit := do
   liftM (checkRows src dag rows)
   let bodySource ← takeBlock
   let checkedBody : Reader String := do
     let body ← graph
     liftM (checkRows bodySource body (← graph))
     return body
-  let observe := fun real raw body reached =>
-    EventText.observesDefinition real raw src dag bodySource body reached
-  let body ← checkedBody
-  let real ← takeBlock
-  let raw ← graph
-  let reached ← graph
-  guard (observe real raw body reached)
-  let changed ← takeBlock
-  let alternate ← graph
-  let other ← checkedBody
-  let next ← graph
-  guard (observe changed alternate other next)
-  guard (!observe changed raw body reached)
-  guard (!observe real alternate body reached)
-  guard (!observe real raw other reached)
-  guard (!observe real raw body next)
-  guard (!EventText.observesDefinition real raw src reached bodySource body reached)
+  let trace : Reader (String × String × String × Option String × String) := do
+    let body ← checkedBody
+    let real ← takeBlock
+    let raw ← graph
+    let method ← if selected then some <$> graph else pure none
+    let reached ← graph
+    return (real,raw,body,method,reached)
+  let observe (input real raw body : String) (method : Option String) (after : String) : Bool :=
+    match method with
+    | none => EventText.observesDefinition real raw src input bodySource body after
+    | some step => EventText.observesHandler real raw src input bodySource body step after
+  let (real,raw,body,method,reached) ← trace
+  let (changed,alternate,other,otherMethod,next) ← trace
+  let seen (r g b : String) : String → Bool := observe dag r g b method
+  guard (seen real raw body reached)
+  guard (observe dag changed alternate other otherMethod next)
+  guard (!seen changed raw body reached)
+  guard (!seen real alternate body reached)
+  guard (!seen real raw other reached)
+  guard (!seen real raw body next)
+  guard (!observe reached real raw body method reached)
   -- The opaque source alone permits a circular reference.
   let circular ← checkedBody
-  guard (!observe real raw circular reached)
-  let _ ← reject h (observe real raw body)
+  guard (!seen real raw circular reached)
+  let _ ← reject h (seen real raw body)
+  let d ← liftM (EventText.Delta.declaration real raw src dag bodySource body)
+  let read (text : String) : Reader (No.Explicit.Raw × No.Explicit.Raw) := do
+    let (g,k) ← liftM (EventText.readDefinition h d.name d.slot text)
+    return (← liftM (g.expand 256 g.root),← liftM (g.expand 256 k))
+  -- The same expanded result can hide two different definitions.
+  let cross (original changed : String) : Reader No.Explicit.Raw := do
+    let (term,payload) ← read original
+    let (same,otherBody) ← read changed
+    guard (term = same ∧ payload = d.callee.term ∧ payload ≠ otherBody)
+    return term
+  if let some step := method then
+    let some different := otherMethod | failure
+    let term ← cross step different
+    guard (!observe dag real raw body otherMethod reached)
+    let wrong ← graph
+    let (opposite,payload) ← read wrong
+    guard (term ≠ opposite ∧ payload = d.callee.term)
+    guard (!observe dag real raw body (some wrong) reached)
   if retained then
-    -- Both forgeries expand to the exact reached term. Alter only
-    -- the graph declaration, once by changing it and once by making
-    -- the remaining occurrence opaque.
-    let d ← liftM (EventText.Delta.declaration real raw src dag bodySource body)
-    let read := EventText.readDefinition h d.name d.slot
-    let (g,k) ← liftM (read reached)
-    let term ← liftM (g.expand 256 g.root)
     let forged ← graph
-    let (other,j) ← liftM (read forged)
-    guard (g.expand 256 k = some d.callee.term)
-    guard (other.expand 256 other.root = some term)
-    let changed ← liftM (other.expand 256 j)
-    guard (changed ≠ d.callee.term)
-    guard (!observe real raw body forged)
-    let dropped ← reject h (observe real raw body)
+    let term ← cross reached forged
+    guard (!seen real raw body forged)
+    let dropped ← reject h (seen real raw body)
     guard (h.expandGraph dropped = some term)
   return ()
 
@@ -314,10 +326,11 @@ private def comparison : Reader Nat := do
       let changed ← reject h observe
       more changed
   match kind with
-  | "delta" | "retained" =>
-    let retained := kind == "retained"
-    guard (n = if retained then 4 else 2)
-    checkDefinition retained h src dag rows
+  | "delta" | "retained" | "handler" | "handler-retained" =>
+    let selected := kind == "handler" || kind == "handler-retained"
+    let retained := kind == "retained" || kind == "handler-retained"
+    guard (n = (if retained then 4 else 2) + selected.toNat)
+    checkDefinition selected retained h src dag rows
   | "root" | "under" =>
     let observe := if kind == "root" then EventText.observes else EventText.observesUnder
     liftM (compareMethod observe src dag rows (← graph))

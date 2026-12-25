@@ -1338,6 +1338,18 @@ private theorem read_registered {s g text i p} (ok : readGraph s text = some g)
   obtain ⟨⟨cells,t,flag⟩,parsed,rfl⟩ := Option.map_eq_some_iff.mp ok
   exact project_registered (cells_ranked parsed).1 hit
 
+-- Separate readings of one signature cannot disagree at the same
+-- projected slot, even if the graph addresses differ.
+theorem same_residual_projection {s text g i p name slot dag out node j q}
+    (input : readGraph s text = some g) (lhs : g.projection i = some p)
+    (output : readResidual s name slot dag = some (out,node))
+    (rhs : out.projection j = some q) (same : p.slot = q.slot) : p = q := by
+  obtain ⟨_,cells,t,indexed,checked,rfl,_⟩ := residual_parsed output
+  exact Registered.unique (read_registered input lhs).2
+    (project_registered (cells_ranked_by checked definition_descends).1 rhs).2 same
+
+#print axioms same_residual_projection
+
 theorem residual_projection {s name slot dag g node i p}
     (ok : readResidual s name slot dag = some (g,node))
     (hit : g.projection i = some p) :

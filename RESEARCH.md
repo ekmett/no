@@ -235,9 +235,12 @@ application exposed by field substitution in an indexed handler.
 The original link checks the constructor reached by the outer
 case. [Opening a definition](formal/DefinitionCase.lean) also
 reaches a constructor by substituting the caller's fields into a
-separately checked body. Extend this to chains of definitions and
-intervening reductions, support subject-dependent motives and mixed
-type and natural telescopes, and prove evaluator refinement.
+separately checked body. When an inner case selects that definition
+as its handler, [the composed step](formal/DefinitionHandler.lean)
+uses one registry for both cases and the same definition after graph
+addresses change. Extend this to longer chains, support subject-dependent
+motives and mixed type and natural telescopes, and prove evaluator
+refinement.
 
 The [direct occurrence check](formal/IndexPositive.lean)
 implies monotonicity in the [proposition-valued model](formal/FamilyModel.lean).

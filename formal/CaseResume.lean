@@ -221,7 +221,7 @@ private theorem boundary_ok {env c d} (accepted : boundary env c d) :
 
 -- Compare the complete sequence against one focused occurrence.
 -- Replaying the input traversal separately at each stage is unnecessary.
-private def atSite (n : Nat) (c : Demand.Focus) (f : Raw → Raw) :=
+def atSite (n : Nat) (c : Demand.Focus) (f : Raw → Raw := id) :=
   closeLams n (Demand.plug c.frames (f c.method))
 
 def observesResume (source dag immediate chosen beta after : String) : Bool :=

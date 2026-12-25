@@ -177,6 +177,7 @@ roots = [
   "DefinitionSource",
   "DefinitionAction",
   "DefinitionCase",
+  "DefinitionHandler",
   "UseCount",
   "EventTyping",
   "IndexTyping",
