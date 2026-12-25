@@ -161,6 +161,65 @@ impl Reply {
     }
 }
 
+// Observe the actual resident arrays. Match each address in a gathered
+// row with its source wire to recover each retained word's displacement.
+fn prepared(
+    out: &mut String,
+    tape: &Tape<'_>,
+    root: [u8; 32],
+    nonce: &[u8; 32],
+    full: &str,
+    compact: &str,
+    f: &Field,
+) -> Result<(), String> {
+    let plan = tape.graph;
+    let header = crate::opening::integer_hasher(plan, nonce).count() as usize;
+    for layout in [Layout::Expanded, Layout::Residual] {
+        let stored = plan.prepare_projection(root, nonce, layout, compact)?;
+        let other = plan.prepare_projection(root, nonce, layout, full)?;
+        let (rows, values, _) = stored.inspect();
+        let (full_rows, full_values, _) = other.inspect();
+        assert_eq!((rows, values), (full_rows, full_values));
+        assert_eq!(rows.len(), tape.committed(layout).count());
+        let mut offsets = vec![None; stored.projected_words()];
+        for (row, slots) in tape.committed(layout).zip(rows) {
+            for (id, slot) in row.data.into_iter().zip(slots) {
+                if let Some(i) = id {
+                    let start = header + i * (plan.bits / 8);
+                    assert_eq!(*offsets[usize::from(*slot) - 2].get_or_insert(start), start);
+                }
+            }
+        }
+        let n = rows.len().next_power_of_two().max(2);
+        write!(out, "{n}").unwrap();
+        for x in f.points(n, f.one) {
+            write!(out, " {}", f.decimal(x)).unwrap();
+        }
+        write!(out, "|{}", rows.len()).unwrap();
+        for slot in rows.iter().flatten() {
+            write!(out, " {slot}").unwrap();
+        }
+        write!(out, "|{}", offsets.len()).unwrap();
+        for start in offsets {
+            write!(out, " {}", start.unwrap()).unwrap();
+        }
+        write!(out, "|{}", values.len()).unwrap();
+        for &value in values {
+            write!(out, " {}", f.decimal(value)).unwrap();
+        }
+        // Each query gets a fresh visitor over the same immutable arrays.
+        for z in [2, 3] {
+            write!(out, "|{z}").unwrap();
+            let query = stored.inspect().2;
+            for value in query.evaluate(f, n, f.encode(z))? {
+                write!(out, " {}", f.decimal(value)).unwrap();
+            }
+        }
+        out.push('\n');
+    }
+    Ok(())
+}
+
 fn case(output: &mut String, source: &str, full: &str, nonce: [u8; 32]) -> Result<(), String> {
     let plan = Plan::parse(source)?;
     let compact = plan.boundary(full)?;
@@ -292,7 +351,9 @@ fn case(output: &mut String, source: &str, full: &str, nonce: [u8; 32]) -> Resul
     for slot in reads.slots {
         write!(output, " {slot}").unwrap();
     }
-    writeln!(output, "\n{source}").unwrap();
+    output.push('\n');
+    prepared(output, &tape, root, &nonce, full, &compact, &f)?;
+    writeln!(output, "{source}").unwrap();
     Ok(())
 }
 
@@ -430,7 +491,7 @@ fn linear_bytes_match_horner_openings() -> Result<(), String> {
 }
 
 #[test]
-#[ignore = "requires lake build WireReads in formal"]
+#[ignore = "requires lake build WireReads PreparedProjection in formal"]
 fn compare_byte_requests() {
     let data = cases().unwrap();
     let mut child = Command::new("lake")

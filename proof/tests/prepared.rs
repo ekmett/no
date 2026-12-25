@@ -119,3 +119,54 @@ fn even_an_empty_projection_checks_the_entire_record() -> Result<(), String> {
     plan.prepare_projection(pin, &nonce, Layout::Expanded, bad)?;
     Ok(())
 }
+
+#[test]
+fn same_shape_does_not_authorize_other_addresses() -> Result<(), String> {
+    // A zero factor keeps every recorded integer unchanged when the other
+    // operand moves. The active support and the first column still change.
+    let source = "NO-NAT-1 16\nv\nv\nv\nv\nv\nmul 0 1 3\nadd 3 1 4\neq 3 3\nlt 0 2\n";
+    let a = Plan::parse(source)?;
+    let b = Plan::parse(&source.replace("mul 0", "mul 2"))?;
+    let nonce = [41; 32];
+    let full = "$values 5 0 11 0 0";
+    let compact = a.boundary(full)?;
+    assert_eq!(compact, b.boundary(full)?);
+    let left = a.record(full)?.root(&nonce);
+    let right = b.record(full)?.root(&nonce);
+    assert_ne!(left, right);
+    for layout in [Layout::Expanded, Layout::Residual] {
+        let first = a
+            .record(full)?
+            .prove_with_layout(left, &nonce, layout, Producer::Horner)?;
+        let second = b
+            .record(full)?
+            .prove_with_layout(right, &nonce, layout, Producer::Horner)?;
+        for input in [full, &compact] {
+            let old = a.prepare_projection(left, &nonce, layout, input)?;
+            let new = b.prepare_projection(right, &nonce, layout, input)?;
+            assert_eq!(old.projected_words(), new.projected_words());
+            assert!(b.prepare_projection(left, &nonce, layout, input).is_err());
+            old.verify(&first.statement, &first.proof)?;
+            new.verify(&second.statement, &second.proof)?;
+            assert!(old.verify(&second.statement, &second.proof).is_err());
+            assert!(new.verify(&first.statement, &first.proof).is_err());
+
+            // Wire 2 in a reaches only the last comparison. Pin the actual
+            // bad words so neither the digest nor a changed row can reject.
+            let bad = "$values 5 0 5 0 0";
+            let bad_pin = a.record(bad)?.root(&nonce);
+            let changed = if input == full {
+                bad
+            } else {
+                "$boundary 5 0 5"
+            };
+            let error = a
+                .prepare_projection(bad_pin, &nonce, layout, changed)
+                .err()
+                .unwrap();
+            assert!(error.contains("incorrect lt"), "{error}");
+            old.verify(&first.statement, &first.proof)?;
+        }
+    }
+    Ok(())
+}

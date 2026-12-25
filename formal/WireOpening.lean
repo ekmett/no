@@ -9,10 +9,8 @@ import SignedPlan
 namespace No.WireOpening
 open Encoding Record Wiring AffineTape
 
--- These are exactly the pre-field obligations for a residual layout.
--- Preparation covers constants, original widths and every read address.
--- In particular no check of an active multiplication is assumed.
-structure Fixed (p : Plan) where
+-- Both layouts require constants, original widths and every read address.
+structure Bounded (p : Plan) where
   inputs : List Nat
   words : List Nat
   limbs : Nat
@@ -22,21 +20,25 @@ structure Fixed (p : Plan) where
   nonceSize : nonce.length = 32
   width : p.width = 16*limbs
   ready : prepare p inputs = some words
+
+-- The residual layout additionally checks the omitted definitions
+-- and all comparisons. Active multiplications need not hold yet.
+structure Fixed (p : Plan) extends Bounded p where
   omitted : Accept ((Boundary.definitions .affine p).map Def.gate) (values words)
   comparisons : ∀ g ∈ p.gates, Air.side (values words) g
 
 variable {p : Plan}
 
-def Fixed.bytes (r : Fixed p) := message r.limbs r.planHash r.nonce r.words
+def Bounded.bytes (r : Bounded p) := message r.limbs r.planHash r.nonce r.words
 
 -- Byte equality is stronger than digest equality. A digest alone
 -- supplies neither this premise nor a prior choice of witness.
-theorem Fixed.unique {a b : Fixed p} (samePlan : a.planHash = b.planHash)
+theorem Bounded.unique {a b : Bounded p} (samePlan : a.planHash = b.planHash)
     (same : a.bytes = b.bytes) :
     a.nonce = b.nonce ∧ a.words = b.words ∧ a.inputs = b.inputs := by
   have width : a.limbs = b.limbs := by have := a.width; have := b.width; omega
   apply unique_opening a.width a.ready b.ready a.nonceSize b.nonceSize
-  simpa only [Fixed.bytes,← width,← samePlan] using same
+  simpa only [Bounded.bytes,← width,← samePlan] using same
 
 variable {F : Type} [Lean.Grind.Field F]
 
@@ -106,10 +108,10 @@ private theorem header_zero (cast : Nat → F) (bs tail : Bytes) (later : List F
     rw [List.length_cons,List.replicate_succ,List.cons_append,List.cons_append,linear,ih]
     grind
 
-theorem framed (r : Fixed p) :
+theorem framed (r : Bounded p) :
     let head := message r.limbs r.planHash r.nonce []
     head.length = headerSize ∧ r.bytes = head ++ cells r.limbs r.words := by
-  simp [headerSize,Fixed.bytes,message,cells,r.hashSize,r.nonceSize,Nat.add_assoc]
+  simp [headerSize,Bounded.bytes,message,cells,r.hashSize,r.nonceSize,Nat.add_assoc]
 
 private theorem constant_sum (xs : List Nat) (k : Nat) :
     (xs.map fun _ => k).sum = xs.length*k := by
@@ -121,18 +123,18 @@ private theorem length_weights (cast : Nat → F) (bytes n : Nat) (c : Nat → F
     induction k generalizing a <;> simp_all [block]
   simp [weights,List.length_flatMap,size,constant_sum]
 
-theorem message_size (r : Fixed p) :
+theorem message_size (r : Bounded p) :
     r.bytes.length = headerSize + p.slots.length * (p.width / 8) := by
   obtain ⟨len,frame⟩ := framed r
   have width : p.width/8 = 2*r.limbs := by have h := r.width; omega
   rw [frame,List.length_append,len,width]
   simp [cells,List.length_flatMap,two_bytes,little_length,constant_sum,(prepare_iff.mp r.ready).1.width]
 
-theorem size (r : Fixed p) (cast : Nat → F) (a : Form F) :
+theorem size (r : Bounded p) (cast : Nat → F) (a : Form F) :
     (coefficients cast p a).length = r.bytes.length := by
   rw [coefficients,List.length_append,List.length_replicate,length_weights,message_size]
 
-theorem bytes_dot {q} (r : Fixed p) (e : Air.Encoding F q) (a : Form F) :
+theorem bytes_dot {q} (r : Bounded p) (e : Air.Encoding F q) (a : Form F) :
     linear e.cast (coefficients e.cast p a) r.bytes =
       dot (e.cast ∘ values r.words) a.coeff p.slots.length := by
   obtain ⟨len,frame⟩ := framed r
@@ -408,7 +410,7 @@ def collect (k : Nat) (digest nonce : Bytes) (matchesPin : Bytes → Bool) :
     ForwardSweep.Digest Bytes :=
   ⟨message k digest nonce [],fun acc x => acc ++ limbBytes k x,matchesPin⟩
 
-private theorem collected (k : Nat) (digest nonce : Bytes) (pin : Bytes → Bool)
+theorem collected (k : Nat) (digest nonce : Bytes) (pin : Bytes → Bool)
     (xs : List Nat) :
     xs.foldl (collect k digest nonce pin).absorb (collect k digest nonce pin).initial =
       message k digest nonce xs := by
@@ -418,6 +420,14 @@ private theorem collected (k : Nat) (digest nonce : Bytes) (pin : Bytes → Bool
     | nil => simp [cells]
     | cons y ys ih => rw [List.foldl_cons,ih]; simp [cells]
   simp [collect,go,message,cells]
+
+def Bounded.fixed (r : Bounded p) (valid : check p r.inputs = true) : Fixed p :=
+  ⟨r,((Residual.check_iff .affine r.ready).mp valid).1,by
+    obtain ⟨_,b,_,all⟩ := check_iff.mp valid
+    rw [b.unique (prepare_iff.mp r.ready).1] at all
+    intro g hg
+    have it := all g hg
+    cases g <;> first | trivial | exact it⟩
 
 -- A successful pin comparison on a disclosed compact record identifies
 -- one matching preimage after replay. It does not supply a prior record
@@ -437,14 +447,8 @@ theorem disclosed {q k n} (e : Air.Encoding F q) {digest nonce : Bytes} (pin : B
       claims e.cast p n rs u (direct e.cast p n rs u r.bytes) = result := by
   obtain ⟨inputs,xs,decoded,ready,valid,pinned,unique,used,opening⟩ :=
     ForwardSweep.streamed_opening e _ exactOk fieldOk count roots away ok
-  have defs := ((Residual.check_iff .affine ready).mp valid).1
-  have side : ∀ g ∈ p.gates, Air.side (values xs) g := by
-    obtain ⟨_,b,_,all⟩ := check_iff.mp valid
-    rw [b.unique (prepare_iff.mp ready).1] at all
-    intro g hg
-    have it := all g hg
-    cases g <;> first | trivial | exact it
-  let r : Fixed p := ⟨inputs,xs,k,digest,nonce,hashSize,nonceSize,width,ready,defs,side⟩
+  let record : Bounded p := ⟨inputs,xs,k,digest,nonce,hashSize,nonceSize,width,ready⟩
+  let r := record.fixed valid
   rw [collected] at pinned
   refine ⟨r,rfl,rfl,pinned,decoded,valid,unique,used,?_⟩
   let rows := Residual.table p (e.cast ∘ values xs) n
@@ -508,7 +512,7 @@ private def sample (xs : List Nat) (u : Rat) :=
     if sum != claims cast p n rs z reply j then return false
   return true
 
-#print axioms Fixed.unique
+#print axioms Bounded.unique
 #print axioms size
 #print axioms bytes_dot
 #print axioms support

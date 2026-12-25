@@ -97,21 +97,29 @@ impl PreparedProjection {
         size_of::<Self>() + size_of_val(&*self.rows) + size_of_val(&*self.values)
     }
 
-    /// Recompute all challenge-dependent work against this opening.
-    pub fn verify(&self, public: &str, bytes: &[u8]) -> Result<(), String> {
-        let claim = parse_claim(public, bytes)?;
-        let used = self.rows.len();
-        validate_trace(self.layout, used, claim)?;
-        let query = Projection::Stream {
+    fn projection(&self) -> Projection<'_> {
+        Projection::Stream {
             visit: Box::new(|push| {
                 for row in &self.rows {
                     push(row.map(|i| self.values[usize::from(i)]));
                 }
                 Ok(())
             }),
-            used,
-        };
+            used: self.rows.len(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inspect(&self) -> (&[[u16; 5]], &[Element], Projection<'_>) {
+        (&self.rows, &self.values, self.projection())
+    }
+
+    /// Recompute all challenge-dependent work against this opening.
+    pub fn verify(&self, public: &str, bytes: &[u8]) -> Result<(), String> {
+        let claim = parse_claim(public, bytes)?;
+        let used = self.rows.len();
+        validate_trace(self.layout, used, claim)?;
         self.field
-            .verify_quotient_fri(self.root, claim, bytes, Some(query))
+            .verify_quotient_fri(self.root, claim, bytes, Some(self.projection()))
     }
 }

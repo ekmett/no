@@ -452,6 +452,34 @@ theorem prescribe {rs : List F} {rows : List (Air.Row F)}
       rw [List.map_cons,agree,eq]
       simp [extend]
 
+-- The query-dependent fold is shared by streamed and resident rows.
+def evaluate (rows : List (Air.Row F)) (n : Nat) (z : F) (xs : List F) :
+    Option (Extraction.Slot → F) := do
+  let ⟨[],values⟩ ← rows.foldl (push n z) (some ⟨xs,Air.idle 0 0 0⟩) | failure
+  return atSlot values
+
+theorem evaluate_eq {rows : List (Air.Row F)} {n z} {xs pad : List F}
+    (count : xs.length = rows.length)
+    (roots : Extraction.Roots n (xs ++ pad)) (away : z^n ≠ 1)
+    (table : F → Air.Row F)
+    (order : (xs ++ pad).map table = rows ++ List.replicate pad.length (Air.idle 0 0 0)) :
+    evaluate rows n z xs = some (Extraction.expected n (xs ++ pad) table z) ∧
+    ∀ j, Extraction.expected n (xs ++ pad) table z j =
+      Opening.interpolate n (Extraction.column table j) (xs ++ pad) z := by
+  rw [List.map_append] at order
+  obtain ⟨body,zeros⟩ := List.append_inj order (by simp [count])
+  obtain ⟨output,folded,sums⟩ := accumulate n z table xs (Air.idle 0 0 0)
+  have same : atSlot output = Extraction.expected n (xs ++ pad) table z := by
+    funext j
+    have padding : pad.map (Extraction.column table j) = List.replicate pad.length 0 := by
+      have aux := congrArg (List.map fun r => Extraction.column (fun _ => r) j 0) zeros
+      cases j <;> simpa [Extraction.column,List.map_map] using aux
+    have blank : atSlot (Air.idle (0 : F) 0 0) j = 0 := by cases j <;> rfl
+    rw [sums,blank,Extraction.expected,ResidualSweep.pad_zero _ _ _ _ _ padding]
+    grind
+  refine ⟨?_,fun j => Opening.eval _ _ roots.roots away⟩
+  simp [evaluate,← body,folded,same]
+
 -- The pin, field and evaluation point are external parameters. The
 -- table is identified only on its prescribed root domain, with zero
 -- padding after the active prefix. No assumption about an independently
@@ -486,28 +514,15 @@ theorem streamed_opening {m p exactSlots field data q n z xs pad}
         release exactOk fieldOk checked
       refine ⟨full,words,reconstructed,prepared,pass,pin,unique,used,?_⟩
       intro table rows
-      rw [List.map_append] at rows
-      obtain ⟨body,zeros⟩ := List.append_inj rows (by simp [count])
-      rw [← body] at total
-      obtain ⟨result,folded,sums⟩ := accumulate n z table xs (Air.idle 0 0 0)
-      rw [folded] at total
-      have equal := congrArg Sums.sums (Option.some.inj total)
-      dsimp only at equal
-      subst result
-      have same : atSlot output = Extraction.expected n (xs ++ pad) table z := by
-        funext j
-        have padding : pad.map (Extraction.column table j) = List.replicate pad.length 0 := by
-          have aux := congrArg (List.map fun r => Extraction.column (fun _ => r) j 0) zeros
-          cases j <;> simpa [Extraction.column,List.map_map] using aux
-        have blank : atSlot (Air.idle (0 : F) 0 0) j = 0 := by cases j <;> rfl
-        rw [sums,blank,Extraction.expected,ResidualSweep.pad_zero _ _ _ _ _ padding]
-        grind
-      exact ⟨same,fun j => by rw [same]; exact Opening.eval _ _ roots.roots away⟩
+      obtain ⟨hit,interp⟩ := evaluate_eq (by simp [count]) roots away table rows
+      simp [evaluate,← total] at hit
+      exact ⟨hit,fun j => by rw [hit]; exact interp j⟩
 
 #print axioms projected
 #print axioms release
 #print axioms barrier
 #print axioms opens_iff
 #print axioms prescribe
+#print axioms evaluate_eq
 #print axioms streamed_opening
 end No.ForwardSweep

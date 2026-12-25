@@ -1018,15 +1018,32 @@ For each retained wire, `position` gives its slot as two plus the number
 of retained predecessors. This supplies the address and literal
 hypotheses of [Wiring.prepared](formal/Wiring.lean). `ExactSweep.prepared`
 recovers the ordered rows, including repeated uses and both selectors.
-The proof starts at decoded integers and a supplied projection function.
-The Rust allocator and the hash implementation remain separate.
+[PreparedProjection.lean](formal/PreparedProjection.lean) recovers each
+retained word from its original byte offset in the pinned message.
+Distinct wires have distinct addresses even when their projections
+agree. `bytes_fold` starts at the compact file and computes both slot
+allocations. For any row consumer chosen after preparation, the
+retained rows give the same result as a fresh checked sweep. In either layout,
+`openings` identifies all five column values for every later outside
+point. In residual mode they also agree with the [three replies](BACKEND.md#three-requests-on-the-integer-opening)
+when those replies are correct for this message.
+
+For full records the verifier checks comparisons and any omitted affine
+definitions exactly. Active equations still need verification. For
+compact records the last integer gate must pass even if it follows
+every active row. The model takes the plan digest, pin test and field
+operations as parameters. It does not prove
+the hash, transcript or Rust implementation correct.
 
 Changing the plan bytes, opening, nonce, root or layout requires fresh
 preparation. Every call to `verify` checks the statement, recomputes
 interpolation at its own outside point and checks composition, paths and
 proof length again. [Differential tests](proof/tests/prepared.rs) change
 the table commitment between calls and check rejection before the path
-checks. Preparation reads the entire public opening. [Reusing its
+checks. They also rewire a multiplication by zero. The integer words,
+layout and row counts stay fixed while the retained addresses change.
+The original prepared object still accepts its own proof and rejects
+the new one. Preparation reads the entire public opening. [Reusing its
 result](PERFORMANCE.md#repeated-projection-checks) still costs linear work
 in the active rows and gives neither a succinct opening nor privacy.
 

@@ -762,30 +762,46 @@ variable {F : Type} [Lean.Grind.Field F]
 def cells (gs : List Gate) (cast : Nat → F) (xs : List Nat) : List F :=
   0 :: 1 :: ((List.range xs.length).filter (used gs)).map (cast ∘ values xs)
 
-theorem position (cast : Nat → F) {gs xs i} (inside : i < List.length xs) (yes : used gs i) :
-    (cells gs cast xs)[slot gs i]? = some (cast (values xs i)) := by
-  have split : List.range xs.length =
-      List.range (i+1) ++ (List.range (xs.length-(i+1))).map (i+1 + ·) := by
+-- The slot's nonliteral index selects the original wire, even if
+-- several distinct wires contain the same integer or field value.
+theorem rank {gs n i} (inside : i < n) (yes : used gs i) :
+    ((List.range n).filter (used gs))[slot gs i - 2]? = some i := by
+  have split : List.range n =
+      List.range (i+1) ++ (List.range (n-(i+1))).map (i+1 + ·) := by
     rw [← List.range_add, Nat.add_sub_of_le inside]
-  rw [cells,slot,split,List.range_succ]
+  rw [slot,split,List.range_succ]
   simp [List.filter_append,yes]
 
-theorem prepared {p : Plan} {c data xs} (safe : validate p c = true)
-    (ok : replayExact p c data = some xs)
-    (gs : List Gate) (subset : ∀ g ∈ gs, g ∈ p.gates) (cast : Nat → F) :
-    let stored := fun (i : Nat) => (cells gs cast xs)[i]?.getD 0
-    ((gs.filterMap Wiring.layout).map (Wiring.mapCells (Wiring.address (slot gs)))).map
-      (Wiring.mapCells stored) = gs.filterMap (Air.lower (cast ∘ values xs)) := by
-  obtain ⟨_,_,init,_⟩ := (replay_iff safe).mp ok
-  have scope := (prepare_iff.mp init).2.2
-  refine Wiring.prepared _ _ _ _ rfl rfl ?_
-  intro r hr i hit
+theorem position (cast : Nat → F) {gs xs i} (inside : i < List.length xs) (yes : used gs i) :
+    (cells gs cast xs)[slot gs i]? = some (cast (values xs i)) := by
+  have atRank := rank inside yes
+  simp only [slot,Nat.add_sub_cancel] at atRank
+  simp [cells,slot,atRank]
+
+theorem supported {p : Plan} {inputs xs r i} {gs : List Gate} (init : prepare p inputs = some xs)
+    (subset : ∀ g ∈ gs, g ∈ p.gates)
+    (hr : r ∈ gs.filterMap Wiring.layout)
+    (hit : Wiring.Source.wire i ∈ [r.x,r.y,r.z,r.add,r.mul]) :
+    i < p.slots.length ∧ used gs i := by
   obtain ⟨g,hg,layout⟩ := List.mem_filterMap.mp hr
   have read : i ∈ g.reads := by
     cases g <;> simp [Wiring.layout] at layout
     all_goals subst r; simp [Gate.reads] at hit ⊢ <;> grind
   have yes : used gs i := List.any_eq_true.mpr ⟨g,hg,by simp [layout,read]⟩
-  exact congrArg (fun o => o.getD 0) (position cast (scope _ (subset g hg) i read) yes)
+  obtain ⟨bind,fit⟩ := prepare_iff.mp init
+  rw [← bind.width]
+  exact ⟨fit.2 _ (subset g hg) i read,yes⟩
+
+theorem prepared {p : Plan} {inputs xs} (init : prepare p inputs = some xs)
+    (gs : List Gate) (subset : ∀ g ∈ gs, g ∈ p.gates) (cast : Nat → F) :
+    let stored := fun (i : Nat) => (cells gs cast xs)[i]?.getD 0
+    ((gs.filterMap Wiring.layout).map (Wiring.mapCells (Wiring.address (slot gs)))).map
+      (Wiring.mapCells stored) = gs.filterMap (Air.lower (cast ∘ values xs)) := by
+  refine Wiring.prepared _ _ _ _ rfl rfl ?_
+  intro r hr i hit
+  obtain ⟨scope,yes⟩ := supported init subset hr hit
+  rw [← (prepare_iff.mp init).1.width] at scope
+  exact congrArg (fun o => o.getD 0) (position cast scope yes)
 
 #print axioms gate_order
 #print axioms resident
@@ -795,6 +811,7 @@ theorem prepared {p : Plan} {c data xs} (safe : validate p c = true)
 #print axioms affine_opening
 #print axioms visit_prefix
 #print axioms visit_all
+#print axioms rank
 #print axioms position
 #print axioms prepared
 end No.ExactSweep

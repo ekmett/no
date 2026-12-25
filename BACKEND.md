@@ -992,12 +992,14 @@ still runs the tape on zero and on every private basis input, including
 nonlinear cuts. It compares every byte coefficient, then checks all
 five values against Horner openings. [Lean](formal/WireCases.lean)
 checks Rust's physical colors, ordered word triples, byte displacements,
-projection log and replies on rational lifts of the roots and outside point. The test
-compares modulo the selected prime by cross-multiplication with
-nonzero denominators.
+projection log and replies on rational lifts of the roots and outside
+point. It also checks both [prepared layouts](PROOFS.md#preparing-a-verifier-for-repeated-checks)
+against Rust's retained slots, offsets and field values, then evaluates
+each layout twice at different points. The test compares modulo the
+selected prime by cross-multiplication with nonzero denominators.
 
 ```sh
-(cd formal && lake build WireReads)
+(cd formal && lake build WireReads PreparedProjection)
 cargo test --locked --release --manifest-path proof/Cargo.toml --lib \
   field::wire_tests::compare_byte_requests -- --exact --ignored --nocapture
 cargo test --locked --release --manifest-path proof/Cargo.toml --features bench --lib \

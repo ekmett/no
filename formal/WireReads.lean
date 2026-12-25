@@ -201,7 +201,7 @@ theorem block_bytes {p} {r : Fixed p} {get} (agree : Matches r get)
   simp [ExactSweep.used,List.any_eq_true] at active
   obtain ⟨g,h,_,read⟩ := active
   obtain ⟨bind,scope⟩ := prepare_iff.mp r.ready
-  rw [← displacement r (show i < p.slots.length by rw [← bind.width]; exact scope.2 g h i read)]
+  rw [← displacement r.toBounded (show i < p.slots.length by rw [← bind.width]; exact scope.2 g h i read)]
   exact List.map_eq_map_iff.mp (sampled agree) i touched
 
 def component (p : Plan) (cast : Nat → F) (blocks : List Bytes) (out : Output F) :=
@@ -305,7 +305,7 @@ theorem disclosed {p : Plan} {q k n} (e : Air.Encoding F q) (large : 1 < q)
     WireOpening.disclosed e pin hashSize nonceSize width exactOk fieldOk count roots away ok
   obtain ⟨accesses,out,traces,answers⟩ := evaluated (u:=u) (n:=n) r e large fieldOk count
   have length := (prepare_iff.mp r.ready).1.width
-  refine ⟨accesses,?_,nd,used,r,out,hash,salt,pinned,decoded,valid,?_,length,message_size r,
+  refine ⟨accesses,?_,nd,used,r,out,hash,salt,pinned,decoded,valid,?_,length,message_size r.toBounded,
     traces,fun get agree => (answers get agree).trans sums⟩
   · rw [(Boundary.unique_payload r.ready valid data).mp decoded,Boundary.pack_length length]
   · exact (ExactSweep.replay_iff exactOk).mpr ⟨r.inputs,decoded,r.ready,valid⟩

@@ -171,6 +171,7 @@ roots = [
   "WireOpening",
   "WireStream",
   "WireReads",
+  "PreparedProjection",
   "LiveTape",
   "Streaming",
   "Air",

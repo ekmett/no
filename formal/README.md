@@ -1682,6 +1682,25 @@ succeed. This includes all comparisons after the final active row.
 `streamed_opening` identifies the five sums with the padded column
 interpolants under the stated domain and field assumptions.
 
+[PreparedProjection.lean](PreparedProjection.lean) retains field
+values in declaration order for subsequent queries. An active wire
+gets one address even if many rows reference it. Zero and one have
+reserved slots. The model reads each retained word at its original
+offset in the same integer message used for the pin comparison.
+`prepare_iff` distinguishes the exact checks on a compact input from
+those on a full assignment in each layout. `in_bounds` covers all five
+addresses in every selected row.
+
+`compact_fold` identifies the ordered input to any subsequent fold
+with the fresh compact sweep. `bytes_fold` starts from the compact file,
+uses both computed allocations and checks the pin against the header
+and the emitted body. For either input form, `openings` fixes one
+padded table for all outside points on a given domain. The
+[comparison](WireCases.lean) uses Rust's resident arrays and the row
+visitor used by verification. The theorems assume a pin test on the
+given plan digest, nonce and bounded words. A different plan needs its
+own preparation.
+
 [ProductCut.streamed](ProductCut.lean) constructs those interpolants
 from a successful compact opening in either layout, including a trace
 of all idle rows. The theorem uses distinct trace roots, a disjoint
@@ -1900,6 +1919,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WireReads.disclosed](WireReads.lean) | After exact replay and a matching pin, agreement on the requested blocks gives the same five values as the pinned forward traversal. The full declaration hash and the field projection log remain separate obligations. | [Compact verifier](../proof/src/opening/fresh.rs) and [disclosed comparison](WireCases.lean) |
 | [No.WireOpening.linked, accepted and signed](WireOpening.lean) | For one prior bounded record, correct byte answers and the nested sampling premises imply the existing linked-trace hypothesis and, at sufficiently many certified primes, integer acceptance. | [Open authentication obligations](../SOUNDNESS.md#linear-answers-on-the-fixed-bytes) |
 | [No.ForwardSweep.projected, opens_iff and streamed_opening](ForwardSweep.lean) | A checked field coloring permits one projection per distinct active wire. A successful compact replay and matching pin yield the five interpolated openings. | [Streaming verifier](../proof/src/opening/fresh.rs) and [projection counts](../proof/src/tape/slot_tests.rs) |
+| [No.PreparedProjection.address, bytes_fold, openings and residual](PreparedProjection.lean) | Resident row indices select the original byte blocks. Every later outside point gives all five interpolated columns. | [Prepared verifier](../proof/src/opening/prepared.rs) and [plan changes](../proof/tests/prepared.rs) |
 | [No.ExactSweep.visit_prefix and visit_all](ExactSweep.lean) | After successful replay, skipping checks preserves slot ownership and returns the same words through any requested declaration. | [Checked boundary visits](../proof/src/tape/boundary.rs) |
 | [No.Relabel.equivalent and transport](Relabel.lean) | A checked permutation of omitted destinations transports compact replay and preserves both row layouts at a common field projection. | [Renaming benchmark](../proof/bench/destinations.rs) |
 | [No.DestinationOrder.correct and source](DestinationOrder.lean) | Assigning fresh addresses in production order produces a checked permutation and inverse. Restoring the signed record recovers its original source answer. | [Signed reconstruction](RelabelCases.lean) |

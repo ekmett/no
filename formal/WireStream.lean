@@ -426,7 +426,7 @@ private theorem chunk (n : Nat) (xs : List Nat) {i} (valid : i < xs.length) :
       rw [tail]
       simpa [values] using ih (i:=i) (by simpa using valid)
 
-theorem displacement {p} (r : WireOpening.Fixed p) {i}
+theorem displacement {p} (r : WireOpening.Bounded p) {i}
     (bound : i < p.slots.length) :
     (r.bytes.drop (offset p i)).take (p.width / 8) =
       little (2*r.limbs) (values r.words i) := by
@@ -436,17 +436,20 @@ theorem displacement {p} (r : WireOpening.Fixed p) {i}
   apply chunk
   rwa [(prepare_iff.mp r.ready).1.width]
 
+theorem byte_bound {p} (r : WireOpening.Bounded p) {i} (bound : i < p.slots.length) :
+    values r.words i < 256^(2*r.limbs) := by
+  obtain ⟨bind,fit⟩ := prepare_iff.mp r.ready
+  have inside : i < r.words.length := by rwa [bind.width]
+  rw [Nat.pow_mul,show (256:Nat)^2 = 2^16 from rfl,← Nat.pow_mul,← r.width]
+  simpa [values,inside] using fit.1 _ (List.getElem_mem inside)
+
 private theorem term {p q} (r : WireOpening.Fixed p) (e : Air.Encoding F q)
     {i} (bound : i < p.slots.length) (k : F) :
     charge e.cast p r.bytes i k = k * e.cast (values r.words i) := by
-  obtain ⟨bind,fit⟩ := prepare_iff.mp r.ready
-  have inside : i < r.words.length := by rwa [bind.width]
-  have cap : values r.words i < 256^(2*r.limbs) := by
-    rw [Nat.pow_mul,show (256:Nat)^2 = 2^16 from rfl,← Nat.pow_mul,← r.width]
-    simpa [values,inside] using fit.1 _ (List.getElem_mem inside)
+  have cap := byte_bound r.toBounded bound
   have width : p.width / 8 = 2*r.limbs := by have h := r.width; omega
   have h := WireOpening.block_eval e k (little (2*r.limbs) (values r.words i)) [] []
-  rw [charge,displacement r bound,width]
+  rw [charge,displacement r.toBounded bound,width]
   simp only [List.append_nil,little_length,roundtrip cap,WireOpening.linear] at h
   grind
 

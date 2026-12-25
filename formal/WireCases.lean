@@ -1,4 +1,5 @@
 import WireReads
+import PreparedProjection
 
 /- The Rust test supplies the actual field, ordered roots, outside point,
    emitted message and observations. Evaluate the public requests on their
@@ -27,9 +28,44 @@ private def triples : List Nat → Option (List (Nat × Nat × Nat × Nat))
   | i::x::y::z::xs => ((i,x,y,z)::·) <$> triples xs
   | _ => none
 
+private def domain (q n used : Nat) (roots : List Nat) : Option Unit := do
+  guard (n = max 2 used.nextPowerOfTwo ∧ roots.length = n ∧ roots.Nodup ∧ n < q)
+  guard (roots.all fun r => r < q && r^n % q == 1)
+
+private def resident (m : ResidualSweep.Mode) (p : Record.Plan) (header bytes : Encoding.Bytes)
+    (full compact : List Nat) (q : Nat) (observed : String) : Option Unit := do
+  let grid :: rows :: offsets :: cells :: queries := observed.splitOn "|" | failure
+  let n :: roots ← numbers grid | failure
+  let cast := fun x : Nat => (x : Rat)
+  let prepare := PreparedProjection.prepare m p (header.take 32) (header.drop 32) (· == bytes) cast
+  let fromFull ← prepare (.full full)
+  let stored ← prepare (.compact compact)
+  let fields := fun (r : Air.Row Nat) => [r.x,r.y,r.z,r.add,r.mul]
+  guard (fromFull.rows.flatMap fields = stored.rows.flatMap fields ∧
+    fromFull.projected = stored.projected)
+  guard ((← numbers rows) = stored.rows.length :: stored.rows.flatMap fields)
+  let ids := PreparedProjection.ids m p
+  let pin := collect (p.width / 16) (header.take 32) (header.drop 32) (· == bytes)
+  let observe := fun (log : List (List Rat)) (r : Air.Row Rat) => [r.x,r.y,r.z,r.add,r.mul]::log
+  let (visits,seen) ← ForwardSweep.checkedFold m p (ExactAllocation.allocate p)
+    (FieldAllocation.allocate p) compact cast observe [] pin
+  guard (visits.mergeSort = ids ∧ seen = stored.read.foldl observe [])
+  guard ((← numbers offsets) = ids.length :: ids.map (WireStream.offset p))
+  let count :: observedValues ← numbers cells | failure
+  guard (count = ids.length + 2)
+  compareValues q stored.projected observedValues
+  domain q n stored.rows.length roots
+  let active := (roots.take stored.rows.length).map cast
+  guard (queries.length ≥ 2)
+  for query in queries do
+    let z :: values ← numbers query | failure
+    guard (z < q ∧ z^n % q ≠ 1)
+    let result ← ForwardSweep.evaluate stored.read n (cast z) active
+    compareValues q (Extraction.slots.map result) values
+
 private def checkCase (lines : List String) : Option Unit := do
   let field :: input :: metadata :: message :: bias :: reply :: claimsLine ::
-      x :: y :: z :: colors :: wordsLine :: report :: scratch :: src := lines | failure
+      x :: y :: z :: colors :: wordsLine :: report :: scratch :: expanded :: residual :: src := lines | failure
   let "observed" :: counts := report.splitOn " " | failure
   let sent :: hashed :: total :: exactLoads :: touched :: misses ← counts.mapM String.toNat? | failure
   let "exact" :: locations := scratch.splitOn " " | failure
@@ -40,7 +76,8 @@ private def checkCase (lines : List String) : Option Unit := do
   let c := SlotSweep.Colors.mk peak slots.toArray
   let "words"::tokens := wordsLine.splitOn " " | failure
   let visits ← triples (← tokens.mapM String.toNat?)
-  let p ← TextRecord.decodePlan (String.intercalate "\n" src)
+  let source := String.intercalate "\n" src
+  let p ← TextRecord.decodePlan source
   guard (SlotSweep.check p c && ExactSweep.validate p exactSlots)
   let "$boundary" :: wordsIn := input.splitOn " " | failure
   let compact ← wordsIn.mapM String.toNat?
@@ -52,6 +89,8 @@ private def checkCase (lines : List String) : Option Unit := do
   let header ← octets metadata
   let bytes ← octets message
   guard (header.length = 64)
+  let emitted ← RecordLimbs.compactBytes source input.toUTF8
+  guard (bytes = Encoding.message (p.width / 16) (header.take 32) (header.drop 32) [] ++ emitted)
   guard (bytes = Encoding.message (p.width / 16) (header.take 32) (header.drop 32) words)
 
   guard (words.length = hashed ∧ bytes.length = total)
@@ -63,9 +102,10 @@ private def checkCase (lines : List String) : Option Unit := do
 
   let q :: n :: point :: roots ← numbers field | failure
   let used := (Residual.active (Boundary.residuals p)).length
-  guard (n = max 2 used.nextPowerOfTwo ∧ roots.length = n ∧ roots.Nodup)
-  guard (n < q ∧ point < q ∧ point^n % q ≠ 1)
-  guard (roots.all fun r => r < q && r^n % q == 1)
+  domain q n used roots
+  guard (point < q ∧ point^n % q ≠ 1)
+  resident .expanded p header bytes full compact q expanded
+  resident .residual p header bytes full compact q residual
 
   let cast := fun x : Nat => (x : Rat)
   let rs := (roots.take used).map cast
@@ -103,4 +143,4 @@ def main : IO Unit := do
   for (item,i) in cases.zipIdx do
     unless (checkCase (item.splitOn "\n")).isSome do
       throw (IO.userError s!"wire opening mismatch in case {i}")
-  IO.println s!"Checked {3 * cases.length} byte requests and replies for {cases.length} residual proofs"
+  IO.println s!"Checked {3 * cases.length} byte replies and both prepared layouts for {cases.length} records"
