@@ -52,10 +52,28 @@ impl Graph<'_, '_> {
         self.parts.push(Part::Constant(name))
     }
 
-    fn field(&mut self, name: &str, i: usize, x: Id, depth: usize) -> Option<Id> {
-        // Only fixed scalar domains and their list layers determine all
-        // widening sites here. Leave dependent sorts to LF elaboration.
-        let (layers, signed) = match self.prog.domain(name, i) {
+    fn field(
+        &mut self,
+        name: &str,
+        i: usize,
+        x: Id,
+        depth: usize,
+        argument: impl FnOnce(usize) -> Option<Id>,
+    ) -> Option<Id> {
+        // A polymorphic list may gain further layers from its type
+        // argument. Resolve that argument at this application, never
+        // from the numeric contents of a possibly shared list.
+        let mut domain = self.prog.domain(name, i);
+        if let Element::Parameter(n, j) = domain {
+            if let Some((layers, leaf)) =
+                argument(j).and_then(|a| self.state.list_type(a, self.prog))
+            {
+                if n + layers > 0 {
+                    domain = Element::Atom(n + layers, leaf);
+                }
+            }
+        }
+        let (layers, signed) = match domain {
             Element::Atom(n, NAT) => (n, false),
             Element::Atom(n, INT) => (n, true),
             _ if self.parts.signed() => return None,
@@ -97,7 +115,7 @@ impl Graph<'_, '_> {
                 }
                 let mut f = self.constant(name)?;
                 for (i, &arg) in args.iter().enumerate() {
-                    let x = self.field(name, i, arg, depth + 1)?;
+                    let x = self.field(name, i, arg, depth + 1, |j| args.get(j).copied())?;
                     f = self.app(f, x)?;
                 }
                 f
@@ -142,7 +160,12 @@ impl Graph<'_, '_> {
         for (i, &arg) in instance.args.iter().enumerate() {
             let x = match arg {
                 Argument::Explicit(x) | Argument::Implicit(x) => {
-                    self.field(&instance.name, i, x, depth + 1)?
+                    self.field(&instance.name, i, x, depth + 1, |j| {
+                        match *instance.args.get(j)? {
+                            Argument::Explicit(v) | Argument::Implicit(v) => Some(v),
+                            _ => None,
+                        }
+                    })?
                 }
                 Argument::Premise(x) => self.proof(x, depth + 1)?,
                 Argument::Decide => self.parts.push(Part::Decide)?,

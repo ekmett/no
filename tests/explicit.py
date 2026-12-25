@@ -319,6 +319,36 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(header + "%use lists. map : type. local : map. %query map.")
     assert run(no, "--proof", source).strip() == "%check local : map."
 
+    # A rotating roster. The callback fixes the parameter of each
+    # to a list type. Reconstruct its nested lists directly within
+    # the LF budget, and verify independently against the public pins.
+    shifts = list(range(1, 13))
+    rota = [shifts[i:] + shifts[:i] for i in range(len(shifts))]
+    pins = [row[:-1] + [None] for row in rota]
+    task = """%use relations. %use constraints.
+        row = list nat.
+        roster : list row -> type.
+        schedule : each Rows (permutation 12) -o roster Rows.
+        %query roster """ + str(pins).replace("None", "_") + "."
+    source.write_text(task)
+    assert run(no, source).strip() == f"roster {rota}"
+    graph = run(no, "--proof-graph", source)
+    verify(source, graph)
+    source.write_text(task.replace("[1, 2,", "[2, 2,", 1))
+    verify(source, graph, reject=True)
+
+    # A shared numeric slot is widened only at its integer use.
+    source.write_text("""%use relations.
+        twice : list nat -> list int -> type.
+        pair : pi (0 x : nat).
+          append {nat} [] [x] [x] -o append {int} [] [of_nat x] [of_nat x] -o
+          twice [x] [of_nat x].
+        %query twice [7] [7].""")
+    verify(source, run(no, "--proof-graph", source))
+    source.write_text("%use relations. colour : type. red : colour. "
+                      "%query append {nat} [] [red] _.")
+    run(no, "--proof-graph", source, reject=True)
+
     # Checked global constraints replay as ordinary constructor proofs.
     # The same evidence works with the declarations written out directly.
     assignment = (examples / "assignment.no").read_text()
