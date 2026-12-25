@@ -4050,6 +4050,20 @@ the supplied schedule, multiplicities or failures describe a particular
 solver run. A timeout cannot count as terminal failure. The generic
 payload theorems still take a caller-supplied row function.
 
+[DrawOpening.lean](DrawOpening.lean) connects that saved graph to the
+signed arithmetic opening. `graph_values` uses the exact displayed and
+private coordinates from the selected text. `opening_iff` checks the
+ordered plan and compact bytes against the source record for this
+tuple. `opened` locates each private input in both the graph and the
+source. Given a legal ordered statement, `issue_iff` requires the tuple
+and intermediate computations to fit the chosen width.
+
+A different complete partition can change the first proof while keeping
+the public key and unused tape. The same bytes open either proof exactly
+when their ordered private inputs agree. Width-filtered sampling is a
+separate choice. If the selected proof does not fit but the key survives
+filtering, `alternative_iff` requires a different private completion.
+
 The [signed opening suite](../tests/signed_opening.py) runs the
 [graph test](EvidenceDrawCases.lean). To run it alone after building the
 modules and checker, use
@@ -4059,6 +4073,11 @@ graphs. The test supplies a legal partition in both arrival orders.
 Inputs `-1` and `1` both give key `-1` for `X² - 2`. Substituting one
 legal proof for the other can lose private support while preserving
 both public keys.
+
+The shifted square `(X−126)²` gives key 4 at both 124 and 128. At 16
+bits each graph opens its own bytes. At 8 bits only 124 fits. When
+128 arrives first, the draw retains its graph and the opening fails,
+even though the filtered deck can supply 124 for the same key.
 
 #### Ranking independent scalar fields
 
@@ -6001,6 +6020,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SignedText.succeeds, roundtrip, compact_iff and unique](SignedText.lean) | A tuple has a record exactly when it satisfies the statement and all intermediate bounds. Its full and compact records are unique. | [Signed examples](../tests/signed.py) |
 | [No.SignedOpening.associated, linked and coordinates](SignedOpening.lean) | The derived destination order preserves the source witness. Two graphs with different hidden inputs cannot match the same compact file. | [Computed-query checks](../tests/signed_opening.py) |
 | [No.OpeningRanks.ranks, matched and numeric](OpeningRanks.lean) | A checked opening selects one eligible preimage at its visible rank. Sorting a complete draw recovers numeric order for computed queries. | [Width comparisons](../tests/signed_opening.py) |
+| [No.WeightedTable.GraphEvidence.opened, issue_iff and reuse_iff](DrawOpening.lean) | The selected graph fixes the complete signed tuple. Reordering can preserve the key and unused tape while changing the required compact opening. | [Shifted square](EvidenceDrawCases.lean) |
 | [No.SignedCertificate.opened, ranked and linked](SignedCertificate.lean) | At one source, displayed answers can have multiple completions. The complete certificate determines the checked tuple including its hidden input values. | [Checked links](../tests/signed.py) |
 | [No.SignedText.QueryRows.resolve_eq](QueryRows.lean) and [Application.input_order](SignedQuery.lean) | Reverse traversal of shared arithmetic resolves the same ordered source inputs as the query layout. | [Operand resolution](../src/core/frontend/computed.rs) |
 | [No.InputCharge.whole, complete, budget and shortfall](InputCharge.lean) | The generated input suffix decodes to the hidden tuple. A digit budget fixes the paid prefix and the exact first unpaid position. | [Input and key traces](../tests/bench/answer_trace.rs) |

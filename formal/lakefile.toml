@@ -596,6 +596,7 @@ roots = [
   "SlotBits",
   "AnswerKey",
   "EvidenceDraw",
+  "DrawOpening",
   "AnswerDecimal",
   "AnswerDisplay",
   "WordPool",
