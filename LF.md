@@ -809,6 +809,15 @@ The current translation is structural. It accepts ordinary nondependent
 linear arrows and closed branch handlers. Opaque maps, dependent
 contraposition and general commuting conversions remain open.
 
+## Checking an explicit declaration in Lean
+
+`no --core NAME FILE` exports the graph of the chosen closed definition
+and its type, retaining the original resource uses. The independent
+command `no-check --core GRAPH` reconstructs and checks evidence for
+the [supported core fragment](formal/README.md#explicit-lf-graphs).
+The scope includes the linear units and excludes arbitrary indexed
+families and opaque object assumptions.
+
 ## Producing certificates
 
 Use the relational solver to produce an LF term and its expected type.

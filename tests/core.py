@@ -1,0 +1,83 @@
+"""The Lean checker gets only the exported syntax, never an LF verdict."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+no, lean = (Path(arg).resolve() for arg in sys.argv[1:])
+examples = Path(__file__).resolve().parents[1]/"examples"
+accepted = rejected = 0
+
+
+def core(text, good):
+    global accepted, rejected
+    graph.write_text(text)
+    p = subprocess.run([lean,"--core",graph],capture_output=True,text=True,timeout=10)
+    assert p.returncode == (0 if good else 1), (text,p)
+    if good:
+        assert p.stdout == "accept core\n"
+        accepted += 1
+    else:
+        assert not p.stdout
+        rejected += 1
+
+
+def export(name, path, supported=True):
+    text = subprocess.check_output([no,"--core",name,path],text=True,timeout=10)
+    assert text.startswith("NO-CORE-1\n") and text.endswith("\n")
+    core(text,supported)
+    return text
+
+
+def mutate(text, original, change):
+    assert original in text
+    core(text.replace(original,change,1),False)
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    graph = Path(tmp)/"claim.core"
+    source = Path(tmp)/"term.no"
+    stock = {}
+    for example,names in [
+        ("units",["unit","absurd","contradict","toTop","runBot","pass","keep","through"]),
+        ("apply",["apply"]),("exchange",["exchange"]),("swap",["swap"]),
+        ("evidence",["merge","reject","apart","exclude"]),("tensor",["exchange"])]:
+        for name in names:
+            stock[name] = export(name,examples/(example+".no"))
+    mutate(stock["unit"],"pi 1 ","pi 0 ")
+    mutate(stock["unit"],"lam 5","lam 99")
+    mutate(stock["unit"],"lam 5","lam 6")
+    mutate(stock["unit"],"pi 0 ","pi 1 ")
+    mutate(stock["absurd"],"app 6 7","app 6 0")  # type : type
+    mutate(stock["absurd"],"var 1\napp","var 0\napp")
+    mutate(stock["contradict"],"cut 21 22","cut 21 21")
+    mutate(stock["apply"],"atom B","atom A")
+    mutate(stock["apply"],"app 5 6","app 6 5")
+    mutate(stock["apart"],"counter 7 8","counter 8 7")
+    mutate(stock["merge"],"cases 6 8 10","cases 6 8 9")
+    core(stock["apply"]+stock["apply"],False)
+    # Use a shared raw node beneath two scopes. The live reads are
+    # independent even when both point at the same syntax node.
+    source.write_text("both : nat -o nat & nat = fn x => <x,x>.")
+    export("both",source)
+    core("NO-CORE-1\nnat\nwith 0 0\npi 1 0 1\nvar 0\npair 3 3\nlam 4\ncheck 2 5\n",True)
+    core("NO-CORE-1\nnat\nwith 0 0\npi 1 0 1\nvar 0\nnum 1\npair 3 4\nlam 5\ncheck 2 6\n",False)
+    source.write_text("drop : nat -> nat = fn x => 0. once : nat -> nat = fn x => x.")
+    mutate(export("drop",source),"pi w ","pi 1 ")
+    mutate(export("once",source),"pi w ","pi 0 ")
+    source.write_text("hidden : not (pi (0 a : type). not nat) = counter nat 7. "
+                      "get : nat = unpack hidden (fn a n => n).")
+    export("hidden",source)
+    export("get",source)
+    source.write_text("fine : LT 1 2 & NE 3 4 = decide.")
+    mutate(export("fine",source),"num 2","num 1")
+    source.write_text("id : pi (0 a : type). a -o a = fn a x => x. "
+                      "under : pi (1 x : nat) (0 a : type). nat = fn x a => id nat x.")
+    export("under",source)
+    # Natural-dependent predicates do not belong to this unindexed reader.
+    export("large",examples/"evidence.no",False)
+    source.write_text("assumed : void. bad : void = assumed.")
+    p = subprocess.run([no,"--core","bad",source],capture_output=True,text=True,timeout=10)
+    assert p.returncode == 2 and "unsupported core constant" in p.stderr and not p.stdout,p
+
+print(f"Explicit core: {accepted} graph checks, {rejected} rejections and opaque assumption rejected")

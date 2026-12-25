@@ -1,6 +1,8 @@
 //! Explicit LF checking. The private KIND classifier cannot occur in source.
 //! Conversion unfolds only checked, nonrecursive definitions. The arena stores
 //! terms before reduction so typing and resource checking see the original uses.
+#[path = "core_text.rs"]
+mod core_text;
 #[path = "data.rs"]
 mod data;
 #[path = "freeze.rs"]

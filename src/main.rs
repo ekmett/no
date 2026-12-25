@@ -34,7 +34,7 @@ fn run() -> Result<(), String> {
     let mut signature = None;
     let mut arithmetic = None;
     let mut search_air = None;
-    let mut coverage = None;
+    let mut checked_export = None;
     let mut reconstruct = false;
     let mut replay = None;
     let mut witness = false;
@@ -143,6 +143,7 @@ fn run() -> Result<(), String> {
                 println!("no --air BITS FILE | no --air-witness BITS FILE");
                 println!("no --bits PREFIX FILE | no --draw FILE | no --bit-depth N FILE");
                 println!("no (--coverage|--output-coverage) FAMILY FILE    Export coverage matrices for Lean");
+                println!("no --core NAME FILE    Export an explicit LF definition for Lean");
                 println!("no --lsp   Run the language server over stdio");
                 println!("no [--anf | --proof | --certify SIG.no] [--witness] [--steps N] FILE");
                 println!("--no-jit keeps scalar constraints. --jit-proof prints the checked specialization law.");
@@ -175,14 +176,11 @@ fn run() -> Result<(), String> {
                         .ok_or("expected a certificate file".to_string())?,
                 )
             }
-            "--coverage" | "--output-coverage" => {
-                if coverage.is_some() {
-                    return Err("select one coverage export".into());
+            "--core" | "--coverage" | "--output-coverage" => {
+                if checked_export.is_some() {
+                    return Err("select one LF export".into());
                 }
-                coverage = Some((
-                    args.next().ok_or("expected a coverage family")?,
-                    s == "--output-coverage",
-                ))
+                checked_export = Some((args.next().ok_or("expected an LF declaration name")?, s));
             }
             "--anf" => show_anf = true,
             "--witness" => witness = true,
@@ -227,7 +225,7 @@ fn run() -> Result<(), String> {
         );
     }
     let raw = std::fs::read_to_string(&path).map_err(|_| format!("cannot read {}", path))?;
-    if let Some((name, outputs)) = coverage {
+    if let Some((name, format)) = checked_export {
         if walk.is_some()
             || unique_proof.is_some()
             || search_air.is_some()
@@ -239,14 +237,16 @@ fn run() -> Result<(), String> {
             || jit_proof
             || reconstruct
         {
-            return Err("coverage export requires a standalone run".to_string());
+            return Err("LF export requires a standalone run".to_string());
         }
         let graph = lf_parse::Modules::load(&path, &raw)?;
         let mut parser = lf_parse::Parser::new(&raw)?;
         let mut k = lf::Kernel::new(budget);
         graph.prepare(&mut parser, &mut k)?;
         parser.run(&mut k, false)?;
-        let result = if outputs {
+        let result = if format == "--core" {
+            k.core_text(&name)?
+        } else if format == "--output-coverage" {
             elab::coverage::outputs(&mut k, &name)?
         } else {
             elab::coverage::export(&mut k, &name)?

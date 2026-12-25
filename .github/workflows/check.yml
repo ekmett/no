@@ -40,6 +40,7 @@ jobs:
       - name: Compare the compiled Lean record checker with replay
         run: |
           (cd formal && lake build no-check)
+          python3 tests/core.py target/release/no formal/.lake/build/bin/no-check
           python3 tests/indexed.py target/release/no formal/.lake/build/bin/no-check
           cargo build --locked --release --manifest-path proof/Cargo.toml
           python3 tests/record.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-check

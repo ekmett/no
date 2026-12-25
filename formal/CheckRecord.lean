@@ -2,6 +2,7 @@ import TermText
 import SourceText
 import BoardText
 import CoverageText
+import CoreText
 
 private def run : List String → IO UInt32
   | [] => return 0
@@ -20,6 +21,12 @@ private def run : List String → IO UInt32
   | _ => return 2
 
 def main (args : List String) : IO UInt32 := do
+  if let ["--core", file] := args then
+    if No.Explicit.acceptText (← IO.FS.readFile file) then
+      IO.println "accept core"
+      return 0
+    IO.eprintln "rejected explicit core"
+    return 1
   if let ["--output-coverage", file] := args then
     if let some ms := No.Coverage.decodeOutputs (← IO.FS.readFile file) then
       if ms.all No.Coverage.validate then
@@ -53,6 +60,6 @@ def main (args : List String) : IO UInt32 := do
     | none => IO.eprintln "rejected relation"; return 1
     | some text => IO.println text; return 0
   if args.isEmpty || args.length % 2 != 0 then
-    IO.eprintln "usage: no-check PLAN RECORD [PLAN RECORD ...] | no-check --relation SOURCE PLAN RECORD | no-check (--sudoku|--board) CLUES GRID | no-check (--coverage|--output-coverage) MATRIX"
+    IO.eprintln "usage: no-check PLAN RECORD [PLAN RECORD ...] | no-check --core GRAPH | no-check --relation SOURCE PLAN RECORD | no-check (--sudoku|--board) CLUES GRID | no-check (--coverage|--output-coverage) MATRIX"
     return 2
   run args

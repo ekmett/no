@@ -160,6 +160,49 @@ evaluation and preservation clause trees, replays each certificate and
 checks the result derivation independently as live evidence. Run
 `python3 tests/stlc.py target/release/no`.
 
+### Explicit LF graphs
+
+The [exporter](../src/core_text.rs) traverses the checked type and
+definition in postorder. It retains the de Bruijn indices, inserted
+arguments and binder grades. The verifier reconstructs a certificate
+directly from this graph. It never reads a claimed acceptance bit.
+Run the following from the repository root.
+
+```sh
+(cd formal && lake build no-check)
+d=$(mktemp -d)
+target/release/no --core contradict examples/units.no > "$d/term.core"
+formal/.lake/build/bin/no-check --core "$d/term.core"
+python3 tests/core.py target/release/no formal/.lake/build/bin/no-check
+```
+
+The `NO-CORE-1` graph uses zero-based references to earlier nodes.
+The last line selects a type and a term. Each occurrence interprets
+a shared subgraph in its lexical environment. References to closed
+definitions carry their type ascriptions. Opaque object assumptions
+are excluded. Declared atomic sorts receive distinct indices in
+first-occurrence order. The exporter leaves lambda bodies unreduced.
+
+[Explicit.lean](Explicit.lean) separates object and type indices
+and reconstructs evidence for functions, type quantification, additive
+pairs and sums, refutation, counterexamples, opening packages, cuts
+and ground comparisons between literals. Its independent readback
+checks every term constructor against the explicit graph, accounting
+for mixed binder positions, type arguments and conversions. The
+lexical checker then validates the certificate and usage.
+
+[CoreText.lean](CoreText.lean) bounds the input to 256 KiB, 16,384
+nodes, expanded size 32,768 per node and depth 256. `text_sound`
+connects textual acceptance to the decoded goal, readback, object
+typing and exact closed residual. `reject_void` rules out acceptance
+at the decoded empty type. The graph contains its own claim. Regenerate
+it from the intended source before relying on the result. This is an
+independent check of the projection. Extraction from LF source, arbitrary
+dependent families, inductive types, quotient reduction and the full
+production conversion algorithm remain outside the theorem. A valid
+No file can be outside the supported fragment. Use the separate
+indexed checker for bounded natural refutations.
+
 ### Natural quantification
 
 [Index.lean](Index.lean) gives natural expressions their own de Bruijn
@@ -381,6 +424,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Skew.lookup_iff and capture](Skew.lean) | Skew-tree lookup agrees with a flat environment and quotation increases the index by the number of intervening binders. The model abstracts arena allocation and uses mathematical sizes. | [NbE environments](../src/nbe.rs) |
 | [No.Core.preserve and recheck](Preservation.lean) | An ungraded certificate retains its type through finite sequences of principal reductions under all term constructors. | [Object checker](Checker.lean) |
 | [No.Multiplicity.specializes and compose_iff](Multiplicity.lean) | Successful universal checks specialize at every assignment. Composition scales its input grade by the two argument grades. | [Concrete instances](../tests/multiplicity.py) |
+| [No.Explicit.text_sound and reject_void](CoreText.lean) | Every accepted text has checked evidence of its decoded goal and a closed residual. No such text can have decoded goal `void`. | [Graph tests](../tests/core.py) |
 | [No.Levels.same and address](Levels.lean) | Clearing a linear slot and removing its lexical level leave corresponding residuals. | [LF residual](../src/lf.rs) |
 | [No.Levels.accepts_eq and rejects_void](Lexical.lean) | Reinserting erased type binders gives an equivalent checker for the core fragment. | [Generated comparisons](UsageCases.lean) |
 | [No.Quantitative.sound and linear_once](Quantitative.lean) | Accepted evidence has the goal type and balances the computed flow on each path. | [Generated comparisons](UsageCases.lean) |

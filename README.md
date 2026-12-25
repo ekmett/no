@@ -133,6 +133,14 @@ The [source reader](formal/README.md#checking-a-source-relation) accepts
 one scalar definition and query. For a plan supplied independently,
 `no-check PLAN RECORD` checks the decoded constraints alone.
 
+For a direct [core check](formal/README.md#explicit-lf-graphs) of a
+closed LF declaration, run
+
+```sh
+"$no" --core contradict examples/units.no > "$d/contradict.core"
+formal/.lake/build/bin/no-check --core "$d/contradict.core"
+```
+
 The same executable also checks [postfix proof bodies](formal/README.md#executable-term-checker)
 exported from the simple linear and additive fragment, and [bounded
 counterexamples](formal/README.md#natural-quantification) directly from a
