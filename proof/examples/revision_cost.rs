@@ -165,8 +165,7 @@ fn replay(plan: &Path, records: &[PathBuf]) -> Result<(), String> {
     let mut session = plan.prover()?;
     for (i, path) in records.iter().enumerate() {
         let input = read(path)?;
-        let record = plan.record(&input)?;
-        let root = record.root(&NONCE);
+        let (record, root) = plan.opening(&input)?.record_and_commitment(&NONCE)?;
         let tape = session.prove(root, &NONCE, Layout::Residual, &input)?;
         let reference = record.prove(root, &NONCE, Producer::Horner)?;
         if tape.statement != reference.statement || tape.proof != reference.proof {

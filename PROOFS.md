@@ -1042,10 +1042,18 @@ claimed security level or privacy guarantee.
 
 `plan.opening(input)?` parses all supplied words and checks their widths.
 It returns an [unvalidated opening](proof/src/opening/fresh.rs). Consume
-it with `commitment`, `prove` or `verify_projection`. For compact input,
-commitment and tape proving check each gate and hash the declaration
-sequence in one walk. The prover checks the root before choosing the
-field. The full and Horner paths keep their existing checks.
+it with `commitment`, `record_and_commitment`, `prove` or
+`verify_projection`. For compact input, commitment and tape proving
+check each gate and hash the declaration sequence in one walk. The
+prover checks the root before choosing the field. The full and Horner
+paths keep their existing checks.
+
+Use `opening.record_and_commitment(&nonce)?` when the caller also needs
+the decoded record, as in the [revision example](proof/examples/revision_cost.rs).
+The returned pair contains the record and its root. The compact path
+checks all omitted words and gates while hashing. A full record has only
+passed the spelling and width checks at this point. Proving or verifying
+still checks its gates.
 
 For verification the caller must independently pin the integer root and
 public statement. Both orders accept the same inputs as the existing

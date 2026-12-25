@@ -75,9 +75,17 @@ impl<'a> Opening<'a> {
     /// Commit one opening, checking and hashing a compact record in the
     /// same walk. Full inputs retain their ordinary range-only semantics.
     pub fn commitment(self, nonce: &[u8; 32]) -> Result<[u8; 32], String> {
+        self.record_and_commitment(nonce).map(|(_, root)| root)
+    }
+
+    /// Keep the decoded record as well as its commitment. A compact
+    /// opening checks every gate as it streams the reconstructed words.
+    /// A full opening checks spelling and width only. Its gates still
+    /// require validation when proving or verifying.
+    pub fn record_and_commitment(self, nonce: &[u8; 32]) -> Result<(Record<'a>, [u8; 32]), String> {
         let mut hash = integer_hasher(self.graph, nonce);
-        self.decode(Some(&mut hash))?;
-        Ok(*hash.finalize().as_bytes())
+        let record = self.decode(Some(&mut hash))?;
+        Ok((record, *hash.finalize().as_bytes()))
     }
 
     /// Collect nonlinear cuts as checked words enter the hash.

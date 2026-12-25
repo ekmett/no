@@ -34,7 +34,9 @@ fn fresh_openings_agree_across_schedules() -> Result<(), String> {
                         assert_eq!(&tape.statement, public);
                         assert_eq!(&tape.proof, proof);
                     }
-                    let cold = verify_fri(pin, public, proof, Some((plan.record(input)?, &nonce)))?;
+                    let (record, root) = plan.opening(input)?.record_and_commitment(&nonce)?;
+                    assert_eq!(root, pin);
+                    let cold = verify_fri(pin, public, proof, Some((record, &nonce)))?;
                     plan.prepare_projection(pin, &nonce, layout, input)?
                         .verify(public, proof)?;
                     for order in [DigestFirst, PinnedStream] {
@@ -116,8 +118,14 @@ fn proposed_values_still_require_validation() -> Result<(), String> {
         assert!(plan.opening(malformed).is_err());
     }
     // Range-only full commitments remain available for diagnostics.
-    let invalid_pin = plan.opening("$values 2 3 7")?.commitment(&nonce)?;
-    assert!(plan.opening(bad)?.commitment(&nonce).is_err());
+    let (invalid, invalid_pin) = plan
+        .opening("$values 2 3 7")?
+        .record_and_commitment(&nonce)?;
+    assert_eq!(invalid_pin, invalid.root(&nonce));
+    assert!(invalid
+        .prove(invalid_pin, &nonce, Producer::Horner)
+        .is_err());
+    assert!(plan.opening(bad)?.record_and_commitment(&nonce).is_err());
     for text in [bad, "$values 2 3 7"] {
         for producer in [Producer::Tape { stats: false }, Producer::Horner] {
             assert!(plan
