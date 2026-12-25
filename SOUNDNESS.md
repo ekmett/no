@@ -82,6 +82,48 @@ Applying this to Rust still requires justifying the concrete hashes,
 plan identity and coverage of every relevant read. The other stages
 retain their own sampling assumptions.
 
+### Field tables fixed by earlier Merkle queries
+
+[No.MerklePrefix.bound](formal/MerklePrefix.lean) considers a classical
+log of whole hash inputs, 32-byte answers and root declarations. Count
+every distinct input, including arbitrary bytes, discarded work and
+verifier calls. Replays copy the same answer. With at most `D` fresh
+inputs and `R` declarations on any path, assume each answer has mass
+at most `2^-256` conditional on the history at a fresh input. The
+probability of an unsafe log is at most
+
+```
+(D*R + 3*D*(D−1)/2) / 2^256.
+```
+
+Charge each fresh answer for hitting a declared root, an earlier output
+or either of the last two 32-byte blocks of an earlier input. Those
+blocks cover the ordered children of a Merkle node and the raw root in
+a residual trace commitment. Outside this event a digest required at
+a declaration or by an earlier parent can only open to a message
+already queried by then.
+
+Fix the field, domain, layout and width. At the first declaration of
+each root, follow logged parent inputs down to indexed leaves. Complete
+unknown rows with zeros. This defines one table even if its completed
+tree would hash differently. [NativeMerkle.observed](formal/NativeMerkle.lean)
+proves that a successful [native Lean check](formal/NativeFri.lean)
+gives the path observations on those tables. It uses the decoded claims,
+fold roots, challenges and terminal scalar. The log must contain the
+actual indexed leaf calls, ordered parent calls and any residual wrapper
+call, with the verifier's 32-byte hash replies. `stable` shows later
+log entries cannot change the tables.
+
+The application must record the trace root before the first relevant
+outside query and each scalar root before its fold query, including
+earlier queries outside the verifier. The log theorem does not infer
+this timing from proof order. [Integer fixation](#prior-fixation-for-a-disclosed-opening)
+separately concerns the prepared assignment before prime sampling.
+A joint application needs consistent histories and conditional laws
+for both bounds, including shared hash reads and XOF prefixes. Once
+both apply to the same experiment their error terms add by a union
+bound. Concrete hash security and Rust correspondence remain external.
+
 ## Public bound for one assignment
 
 Let `R_i` be signed integer residuals. Compute `B` from the statement

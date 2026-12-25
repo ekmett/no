@@ -231,7 +231,7 @@ theorem Run.disclosed (game : Run oracle log s [] d c) {ω} (mem : ω ∈ s)
 
 private abbrev Paid (fail : Ω → Prop) := Account fail (Charge (2^256))
 
-private theorem partition {s : List Ω} {fail : Ω → Prop} {k : Nat} (read : Ω → Pin)
+theorem partitionAnswers {s : List Ω} {fail : Ω → Prop} {k : Nat} (read : Ω → Pin)
     (each : ∀ a, Paid fail (s.filter fun ω => decide (read ω = a)) k) :
     Paid fail s k := by
   by_cases empty : s = []
@@ -242,7 +242,7 @@ private theorem partition {s : List Ω} {fail : Ω → Prop} {k : Nat} (read : �
   have smaller : (s.filter fun v => !p v).length < s.length :=
     List.length_filter_lt_length_iff_exists.mpr ⟨ω,hm,by simp [p,a]⟩
   apply Account.split (List.filter_append_perm p s).symm (each a)
-  apply partition read
+  apply partitionAnswers read
   intro b
   by_cases eq : b = a
   · subst b
@@ -261,7 +261,7 @@ decreasing_by exact smaller
 
 -- The event paid for at a new digest is membership in the list of
 -- prior new digest answers and prior candidate pins, with multiplicity.
-private theorem cost {read : Ω → Pin} (law : Fresh s read (2^256)) (targets : List Pin) :
+theorem targetsCost {read : Ω → Pin} (law : Fresh s read (2^256)) (targets : List Pin) :
     2^256 * Distance.count s (fun ω => read ω ∈ targets) ≤ targets.length * s.length := by
   induction targets with
   | nil => rw [Distance.count_zero (by simp),Nat.mul_zero]; exact Nat.zero_le _
@@ -308,7 +308,7 @@ private theorem Run.account (game : Run oracle log s h d c)
     have same : budget targets.length d (c+1) = budget (pin::targets).length d c := by
       simp [budget,Nat.add_assoc,Nat.add_comm]
     rw [same]
-    apply partition (oracle (.candidate pin i))
+    apply partitionAnswers (oracle (.candidate pin i))
     intro a
     apply ih a _ (safe.push fun _ _ eq => by cases eq)
     intro e he
@@ -320,10 +320,11 @@ private theorem Run.account (game : Run oracle log s h d c)
     generalize hit_def : (fun ω => read ω ∈ targets) = hit
     rw [pay]
     apply Account.fresh (event:=hit)
-    · refine ⟨targets.length,2^256,Nat.two_pow_pos _,?_,by rw [← hit_def]; exact cost law targets⟩
+    · refine ⟨targets.length,2^256,Nat.two_pow_pos _,?_,
+        by rw [← hit_def]; exact targetsCost law targets⟩
       rw [Nat.mul_comm]
       exact Nat.mul_le_mul_right _ (Nat.le_add_right _ _)
-    apply partition read
+    apply partitionAnswers read
     intro a
     by_cases bad : a ∈ targets
     · apply Account.stop

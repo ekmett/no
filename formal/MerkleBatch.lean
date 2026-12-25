@@ -734,4 +734,162 @@ private def exampleRow (i : Nat) := i % 2
 #print axioms rate_four
 #print axioms endpoints
 #print axioms rounds_eq
+
+-- Account for the actual hash calls even when there is no full tree
+-- behind a root. The predicates describe the log of the execution.
+-- Only the bytes consumed by an issued parent can contribute a sibling.
+private def loggedLevel (node : H → H → Prop) (values : Nat → Option H) :
+    List Nat → List H → Prop
+  | [], _ => True
+  | i::is, bytes =>
+    let s := values (i ^^^ 1)
+    if i % 2 = 1 ∧ s.isSome then loggedLevel node values is bytes
+    else ∀ x, values i = some x → ∀ y rest, other s bytes = some (y,rest) →
+      (if i % 2 = 0 then node x y else node y x) ∧ loggedLevel node values is rest
+
+private def loggedPath (h : Digests A H) (node : H → H → Prop) :
+    Nat → List Nat → (Nat → Option H) → List H → Prop
+  | 0, _, _, _ => True
+  | n+1, ids, values, bytes =>
+    loggedLevel node values ids bytes ∧
+    ∀ next rest, recoverLevel h values ids bytes = some (next,rest) →
+      loggedPath h node n (up ids) next rest
+
+def Logged (h : Digests A H) (leaf : Nat → A → Prop) (node : H → H → Prop)
+    (height : Nat) (ids : List Nat) (rows : List A) (path : List H) :=
+  let ks := ordered ids
+  let read := fun i => (ks.zip rows).lookup i
+  (∀ i ∈ ks, ∀ x, read i = some x → leaf i x) ∧
+    loggedPath h node height ks (fun i => (read i).map fun x => h.leaf (i,x)) path
+
+private def Holds (P : Nat → H → Prop) (values : Nat → Option H) (i : Nat) :=
+  ∃ x, values i = some x ∧ P i x
+
+private theorem pull_level {h : Digests A H} {node : H → H → Prop}
+    {P Q : Nat → H → Prop}
+    (pull : ∀ i x y, node x y → Q i (h.node x y) → P (2*i) x ∧ P (2*i+1) y)
+    {known ids : List Nat} {values upper : Nat → Option H} {bytes tail : List H}
+    (dom : Domain known values) (present : ∀ i ∈ ids, i ∈ known)
+    (sorted : ids.Pairwise (· < ·)) (logged : loggedLevel node values ids bytes)
+    (read : recoverLevel h values ids bytes = some (upper,tail)) :
+    Domain ((ids.filter (issued known)).map (· / 2)) upper ∧
+    ((∀ i ∈ ids, issued known i → Holds Q upper (i/2)) →
+      ∀ i ∈ ids, issued known i → Holds P values i ∧
+        (i ^^^ 1 ∈ known → Holds P values (i ^^^ 1))) := by
+  induction ids generalizing upper bytes with
+  | nil =>
+    simp [recoverLevel] at read
+    obtain ⟨rfl,rfl⟩ := read
+    simp [Domain]
+  | cons i is ih =>
+    obtain ⟨here,rest⟩ := List.forall_mem_cons.mp present
+    obtain ⟨lt,sorted⟩ := List.pairwise_cons.mp sorted
+    obtain ⟨x,hx⟩ := Option.isSome_iff_exists.mp ((dom i).mpr here)
+    simp only [recoverLevel,hx,Option.bind_eq_bind,Option.bind_some,loggedLevel,dom _] at read logged
+    by_cases skip : i % 2 = 1 ∧ i ^^^ 1 ∈ known
+    · rw [if_pos skip] at read logged
+      have no : issued known i = false := by simp [issued,skip]
+      simpa [no] using ih rest sorted logged read
+    rw [if_neg skip] at read logged
+    have yes : issued known i = true := by simp [issued]; grind
+    obtain ⟨⟨y,bs⟩,otherRead,more⟩ := Option.bind_eq_some_iff.mp read
+    obtain ⟨⟨next,t⟩,nextRead,done⟩ := Option.bind_eq_some_iff.mp more
+    obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj done)
+    obtain ⟨pair,bd⟩ := logged x rfl y bs otherRead
+    obtain ⟨keys,auth⟩ := ih rest sorted bd nextRead
+    constructor
+    · intro k
+      by_cases eq : k = i/2
+      · simp [eq,yes]
+      · simpa [eq,yes] using keys k
+    intro agree
+    have eq := agree i (by simp) yes
+    simp only [Holds,if_true,Option.some.injEq] at eq
+    obtain ⟨_,rfl,eq⟩ := eq
+    have both : P i x ∧ P (i ^^^ 1) y := by
+      have parity := sibling i
+      unfold combine at eq
+      split at eq <;> rename_i par
+      · rw [if_pos par] at pair
+        simpa only [show 2*(i/2) = i by omega,show i+1 = i ^^^ 1 by omega]
+          using pull (i/2) x y pair eq
+      · rw [if_neg par] at pair
+        simpa only [show 2*(i/2) = i ^^^ 1 by omega,show (i ^^^ 1)+1 = i by omega]
+          using (pull (i/2) y x pair eq).symm
+    rw [List.forall_mem_cons]
+    constructor
+    · refine fun _ => ⟨⟨x,hx,both.1⟩,fun mem => ?_⟩
+      obtain ⟨z,hz⟩ := Option.isSome_iff_exists.mp ((dom _).mpr mem)
+      simp [hz,other] at otherRead
+      exact ⟨y,otherRead.1 ▸ hz,both.2⟩
+    · apply auth
+      intro j hj writes
+      have below : j/2 ≠ i/2 := by
+        intro same
+        have l := lt j hj
+        have sib := sibling j
+        have a : j % 2 = 1 := by omega
+        have b : j ^^^ 1 = i := by omega
+        simp [issued,a,b,here] at writes
+      simpa [Holds,below] using agree j (by simp [hj]) writes
+
+private theorem pull_path {h : Digests A H} {node : H → H → Prop}
+    (P : Nat → Nat → H → Prop)
+    (pull : ∀ n i x y, node x y → P n i (h.node x y) →
+      P (n+1) (2*i) x ∧ P (n+1) (2*i+1) y)
+    {n ids values bytes r tail}
+    (dom : Domain ids values) (sorted : ids.Pairwise (· < ·)) (range : InRange n ids)
+    (logged : loggedPath h node n ids values bytes)
+    (read : recoverPath h n ids values bytes = some (r,tail)) (top : P 0 0 r) :
+    ∀ i ∈ ids, Holds (P n) values i := by
+  induction n generalizing ids values bytes with
+  | zero =>
+    rw [recoverPath] at read
+    obtain ⟨_,hit,eq⟩ := Option.map_eq_some_iff.mp read
+    obtain ⟨rfl,rfl⟩ := Prod.mk.inj eq
+    intro i hi
+    have zero : i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ (range i hi))
+    subst i
+    exact ⟨_,hit,top⟩
+  | succ n ih =>
+    rw [recoverPath] at read
+    obtain ⟨⟨next,rest⟩,step,more⟩ := Option.bind_eq_some_iff.mp read
+    rw [loggedPath] at logged
+    obtain ⟨keys,auth⟩ := pull_level (pull n) dom (fun _ m => m) sorted logged.1 step
+    have valid : Domain (up ids) next := fun k => (keys k).trans (issued_keys ids k)
+    have ok := ih valid (increasing _) (up_range range) (logged.2 _ _ step) more
+    have cells := auth fun i hi _ =>
+      ok (i/2) (mem_ordered.mpr (List.mem_map.mpr ⟨i,hi,rfl⟩))
+    intro i hi
+    by_cases emit : issued ids i
+    · exact (cells i hi emit).1
+    simp [issued] at emit
+    have even := (cells (i ^^^ 1) emit.2 (by simp [issued,emit.1])).2
+    rw [Nat.xor_assoc,Nat.xor_self,Nat.xor_zero] at even
+    exact even hi
+
+-- Propagate an invariant indexed by depth from the recovered root to
+-- every requested row, using only the parent pairs actually hashed.
+theorem recover_logged {h : Digests A H} {node : H → H → Prop} {leaf : Nat → A → Prop}
+    {height ids rows path r tail} (logged : Logged h leaf node height ids rows path)
+    (accepted : recover h height ids rows path = some (r,tail))
+    (P : Nat → Nat → H → Prop) (top : P 0 0 r)
+    (pull : ∀ n i x y, node x y → P n i (h.node x y) →
+      P (n+1) (2*i) x ∧ P (n+1) (2*i+1) y)
+    {i} (hit : i ∈ ids) :
+    ∃ x, ((ordered ids).zip rows).lookup i = some x ∧ leaf i x ∧ P height i (h.leaf (i,x)) := by
+  by_cases len : (ordered ids).length = rows.length
+  · by_cases valid : (ordered ids).all (fun i => decide (i < 2^height)) = true
+    · have range : InRange height (ordered ids) :=
+        fun i hi => of_decide_eq_true (List.all_eq_true.mp valid i hi)
+      simp only [recover,len,valid,guard,if_true,Option.bind_eq_bind] at accepted
+      have mem := mem_ordered.mpr hit
+      obtain ⟨_,read,ok⟩ := pull_path P pull (lookup_domain h len) (increasing ids)
+        range logged.2 accepted top i mem
+      obtain ⟨x,hx,rfl⟩ := Option.map_eq_some_iff.mp read
+      exact ⟨x,hx,logged.1 i mem x hx,ok⟩
+    · simp [recover,len,valid,guard] at accepted; contradiction
+  · simp [recover,len,guard] at accepted; contradiction
+
+#print axioms recover_logged
 end No.Merkle.Batch
