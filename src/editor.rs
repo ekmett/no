@@ -1,6 +1,7 @@
 //! One immutable editor snapshot. Byte offsets stay internal to the lexer.
 //! LSP uses zero-based UTF-16 positions, even for non-BMP text in strings.
 use crate::json::{quote, Json};
+use crate::lf::Interrupt;
 #[path = "workspace.rs"]
 pub mod workspace;
 use crate::lf_parse::{ident, variable, Parser, Token};
@@ -137,8 +138,7 @@ impl Document {
         self.tokens[self.at(msg, params)?].local
     }
 
-    pub fn apply(&self, msg: &Json, changes: usize) -> Option<String> {
-        let mut text = self.text.clone();
+    pub fn apply(mut text: String, msg: &Json, changes: usize) -> Option<String> {
         for &edit in msg.list(changes)? {
             let new = msg.field(edit, "text")?;
             let range = msg.key(edit, "range");
@@ -152,14 +152,15 @@ impl Document {
         Some(text)
     }
 
-    fn analyze(&self, text: String, version: i32) -> Self {
-        Self::update(text, version, None, Ok(self.modules.clone()))
+    fn analyze(&self, text: String, stop: &Interrupt) -> Self {
+        Self::update(text, self.version, None, Ok(self.modules.clone()), stop)
     }
     pub fn update(
         text: String,
         version: i32,
-        old: Option<Self>,
+        old: Option<&mut Self>,
         sources: Result<Modules, String>,
+        stop: &Interrupt,
     ) -> Self {
         let mut doc = Self {
             prefix: None,
@@ -202,10 +203,11 @@ impl Document {
                     .zip(&prev.tokens)
                     .take_while(|(a, b)| a.text == b.text)
                     .count();
-                prev.prefix.unwrap().resume(&mut parser, shared)
+                prev.prefix.take().unwrap().resume(&mut parser, shared)
             }
             _ => Prefix::empty(),
         };
+        checked.kernel.set_interrupt(stop);
         if let Err(e) = sources.and_then(|graph| {
             doc.modules = graph;
             doc.modules.prepare(&mut parser, &mut checked.kernel)
@@ -225,7 +227,7 @@ impl Document {
         let mut predicates = HashMap::<String, usize>::new();
         // Declaration checking includes %synth and %find. Relational queries
         // are parsed, but never run while the user is typing.
-        while parser.at + 1 < parser.tokens.len() {
+        while parser.at + 1 < parser.tokens.len() && !stop.cancelled() {
             let first = parser.at;
             let result = checked.check(&mut parser);
             let k = &mut checked.kernel;
@@ -614,7 +616,14 @@ impl Document {
         }
         format!("[{}]", items.join(","))
     }
-    pub fn actions(&self, uri: &str, msg: &Json, p: usize, versioned: bool) -> String {
+    pub fn actions(
+        &self,
+        uri: &str,
+        msg: &Json,
+        p: usize,
+        versioned: bool,
+        stop: &Interrupt,
+    ) -> String {
         let Some((a, b)) = span(&self.text, &self.starts, msg, msg.key(p, "range")) else {
             return "[]".to_string();
         };
@@ -632,7 +641,7 @@ impl Document {
             if let Some((first, hole)) = self.hole {
                 let t = &self.tokens[hole];
                 if t.start <= b && self.end(hole) >= a {
-                    if let Some(fix) = self.fill(uri, first, hole, versioned) {
+                    if let Some(fix) = self.fill(uri, first, hole, versioned, stop) {
                         items.push(fix);
                     }
                 }
@@ -642,6 +651,9 @@ impl Document {
             return format!("[{}]", items.join(","));
         }
         for d in &self.decls {
+            if stop.cancelled() {
+                break;
+            }
             let i = self.tokens[d.first].start;
             let j = self.end(d.last);
             if i > b || j < a {
@@ -654,17 +666,17 @@ impl Document {
             let body = signature_body(&self.tokens, colon + 1, d.last);
             if !d.prefix.is_empty() {
                 let begin = self.tokens[colon + 1].start;
-                let stop = if body > colon + 1 {
+                let end_of_prefix = if body > colon + 1 {
                     self.end(body - 1)
                 } else {
                     begin
                 };
-                let prefix = if stop == begin {
+                let prefix = if end_of_prefix == begin {
                     d.prefix.clone()
                 } else {
                     d.prefix.trim_end().to_string()
                 };
-                let mut insertions = vec![(begin, stop, prefix)];
+                let mut insertions = vec![(begin, end_of_prefix, prefix)];
                 if let Some(eq) = (colon + 1..d.last).find(|&t| self.tokens[t].text == "=") {
                     let vars: Vec<_> = d
                         .parameters
@@ -692,7 +704,7 @@ impl Document {
                         quote(value)
                     ));
                 }
-                if self.analyze(preview, self.version).diagnostics == "[]" {
+                if self.analyze(preview, stop).diagnostics == "[]" {
                     let change = self.workspace_edit(uri, &edits.join(","), versioned);
                     items.push(format!(
                         r#"{{"title":{},"kind":"refactor.rewrite","edit":{}}}"#,
@@ -706,7 +718,7 @@ impl Document {
             let replacement = format!("{} : {}{} = {}.", name, d.prefix, ty, term);
             // Reject pretty-printing or capture mistakes before offering an edit.
             let candidate = format!("{}{}", &self.text[..i], replacement);
-            if self.analyze(candidate, self.version).diagnostics != "[]" {
+            if self.analyze(candidate, stop).diagnostics != "[]" {
                 continue;
             }
             let edit = format!(
@@ -748,7 +760,14 @@ impl Document {
         }
         "null".to_string()
     }
-    pub fn rename(&self, uri: &str, j: &Json, p: usize, versioned: bool) -> Result<String, String> {
+    pub fn rename(
+        &self,
+        uri: &str,
+        j: &Json,
+        p: usize,
+        versioned: bool,
+        stop: &Interrupt,
+    ) -> Result<String, String> {
         if self.diagnostics != "[]" {
             return Err("Resolve diagnostics before renaming".to_string());
         }
@@ -781,7 +800,7 @@ impl Document {
             ));
         }
         candidate.push_str(&self.text[last..]);
-        let changed = self.analyze(candidate, self.version);
+        let changed = self.analyze(candidate, stop);
         // Rechecking alone misses successful typechecks after accidental
         // variable capture. Every reference must resolve to the same token.
         if changed.diagnostics != "[]"
@@ -931,9 +950,16 @@ impl Document {
 impl Document {
     // Keep '_' illegal in the trusted kernel. Try a separate synthesis
     // document and replay the resulting surface term at the original site.
-    fn fill(&self, uri: &str, first: usize, hole: usize, versioned: bool) -> Option<String> {
+    fn fill(
+        &self,
+        uri: &str,
+        first: usize,
+        hole: usize,
+        versioned: bool,
+        stop: &Interrupt,
+    ) -> Option<String> {
         let result =
-            crate::discovery::suggestions(&self.text, first, hole, &self.modules).ok()??;
+            crate::discovery::suggestions(&self.text, first, hole, &self.modules, stop).ok()??;
         let mut edits = Vec::new();
         let mut edited = String::new();
         let mut start = 0;
@@ -953,7 +979,7 @@ impl Document {
             ));
         }
         edited.push_str(&self.text[start..result.end]);
-        if self.analyze(edited, self.version).diagnostics != "[]" {
+        if self.analyze(edited, stop).diagnostics != "[]" {
             return None;
         }
         let edit = edits.join(",");

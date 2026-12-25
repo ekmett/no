@@ -8,6 +8,8 @@ mod bench_nbe;
 mod core_text;
 #[path = "data.rs"]
 mod data;
+#[path = "evidence.rs"]
+pub(crate) mod evidence;
 #[path = "freeze.rs"]
 mod freeze;
 #[path = "modes.rs"]
@@ -20,6 +22,28 @@ use crate::lf_parse::Parser;
 use crate::number::{Pool, Word};
 use crate::usage::Qty;
 use std::collections::{HashMap, HashSet};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+
+/// One-way cancellation shared by a check and any isolated proposals it starts.
+#[derive(Clone)]
+pub struct Interrupt(Arc<AtomicBool>);
+
+impl Default for Interrupt {
+    fn default() -> Self {
+        Self(Arc::new(AtomicBool::new(false)))
+    }
+}
+impl Interrupt {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+    pub fn cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
 
 pub type Id = usize;
 pub const KIND: Id = 0;
@@ -150,6 +174,7 @@ pub struct Kernel {
     context: Vec<Local>,
     pub(crate) pool: Pool,
     fuel: usize,
+    interrupt: Option<Interrupt>,
     add: Id,
     mul: Id,
     lt: Id,
@@ -186,6 +211,7 @@ impl Kernel {
             context: Vec::new(),
             pool: Pool::new(),
             fuel,
+            interrupt: None,
             add: 0,
             mul: 0,
             lt: 0,
@@ -409,7 +435,14 @@ impl Kernel {
         self.names.truncate(names);
         result
     }
+    // This belongs to the operation, not a declaration's rollback mark.
+    pub fn set_interrupt(&mut self, interrupt: &Interrupt) {
+        self.interrupt = Some(interrupt.clone());
+    }
     pub fn tick(&mut self) -> Result<(), String> {
+        if self.interrupt.as_ref().is_some_and(Interrupt::cancelled) {
+            return Err("LF check cancelled".to_string());
+        }
         if self.fuel == 0 {
             return Err("LF step budget exhausted".to_string());
         }

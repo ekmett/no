@@ -92,7 +92,7 @@ pub fn normalize(nodes: &mut Vec<Term>, head: &mut [Id], goals: &mut Vec<Id>) ->
 
 // Print the compiled template, never a runtime heap or a witness. IDs are
 // local and the same spelling can have different IDs in two clauses.
-fn term(nodes: &[Term], id: Id, pool: &Pool) -> String {
+pub(crate) fn term(nodes: &[Term], id: Id, pool: &Pool) -> String {
     let call = |name: &str, args: &[Id]| {
         let mut s = format!("({}", name);
         for &a in args {

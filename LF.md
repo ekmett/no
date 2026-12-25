@@ -61,7 +61,9 @@ file. Libraries currently consist of LF declarations, definitions, data blocks a
 Replay reads the dependency graph from the original source and checks
 it in a fresh kernel. The certificate supplies terms. The checked files,
 including all imported assumptions, are the statement. Store the exact
-sources alongside any certificate intended for later replay.
+sources alongside any certificate intended for later replay. A
+[compiled certificate](#replaying-compiled-lf-evidence) also records
+which declarations the evidence depends on.
 
 ## Terms, types and quantities
 
@@ -944,6 +946,55 @@ The current translation is structural. It accepts ordinary nondependent
 linear arrows and closed branch handlers. Opaque maps, dependent
 contraposition and general commuting conversions remain open.
 
+## Replaying compiled LF evidence
+
+The [application example](examples/apply.no) asks for a term that uses
+both a function and its argument exactly once. The candidate can come
+from [`no --proof`](PROOFS.md#replaying-a-synthesis-result) or from a
+person. Try a handwritten proof with the standalone Rust checker.
+
+```sh
+cargo build --release --locked --bin no-check
+d=$(mktemp -d)
+src=examples/apply.no
+printf '%s\n' 'apply = f x => f x.' > "$d/apply.proof"
+target/release/no-check --compile-proof "$d/apply.proof" "$src" > "$d/apply.dag"
+target/release/no-check --verify-proof "$d/apply.dag" "$src"
+```
+
+The last command prints `verified 1 LF obligation`. Compilation elaborates
+and checks the supplied proof, then writes a `NO-LF-1` graph with explicit
+arguments. Replay checks the source and its [imports](#modules) afresh.
+It checks the decoded terms directly in the kernel, without searching or
+elaborating the proof again. Both `no` and `no-check` accept these commands.
+`--verify-proof` also accepts the original text.
+
+Binder names disappear into de Bruijn indices. Renaming `f` and `x` in
+the assignment leaves the graph unchanged. Changing the grade of `x`
+from `1` to `w` in the source invalidates the old graph, even though the
+same text still checks. The graph records the goal, the term and their
+transitive dependencies, including qualified names, types of assumptions
+and bodies of definitions. Changing a used definition can invalidate the
+certificate even when its type stays the same. Recording a dependency
+does not make a private import visible to the proof.
+
+Identical syntax shares a node. The kernel checks each occurrence in
+context. In `x => <x,x>` the two alternatives start with the same linear
+input. In `x => add x x` the first argument consumes it, so the second
+use fails even if both arguments refer to the same node.
+
+The [reader](src/core/evidence.rs) requires references to earlier nodes.
+Each syntax tree has a depth limit of 256, counting global references
+as leaves. Chains of declarations can be longer. The `--steps` budget
+applies separately. Replay regenerates the graph from the checked terms
+and requires a [byte-for-byte match](tests/explicit.py), including
+binder forms (arrow, named or implicit), grades and the final newline.
+
+The graph also records the bound for `%find`, the forward map for
+`%contra` and the pattern and ground answer for each `%query`. A single
+answer cannot establish `%query all`. As with text replay, queries with
+computed arguments that require auxiliary equations are unsupported.
+
 ## Checking an explicit declaration in Lean
 
 `no --core NAME FILE` exports the graph of the chosen closed definition
@@ -1091,7 +1142,6 @@ on code quotiented by observable evaluation, as in [Elkins's talk](https://www.y
 
 - Extend higher-order pattern inference with dependency pruning.
   Extend dependent witness search beyond local and declared atoms.
-- Extend the [language server](EDITOR.md) with cancellation and progress reporting.
 - Extend structural contraposition to dependent binders and complete the
   proof and refutation interpretation of the multiplicative connectives.
 - Extend the reflection example to open code, effects and divergence.

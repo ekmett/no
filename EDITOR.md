@@ -104,6 +104,25 @@ hole needs a checkable position. Missing suggestions are inconclusive.
 - Code actions for contextual holes, `%synth` and `%find`. Versioned edits
   are used when the client advertises `documentChanges`.
 
+### Progress and cancellation
+
+For code actions, rename and workspace symbol search, supply a string or
+integer `workDoneToken` in the request parameters. The server sends
+`$/progress` with that token, first `begin` and then `end`, before the
+request's single final response. Cancel with `$/cancelRequest` and the
+**request ID** in `params.id`. A cancellation received before completion
+yields `RequestCancelled` (`-32800`). Cancellation after completion is ignored.
+
+The input reader can accept edits during a check. An accepted edit invalidates
+outstanding workspace-dependent requests, which return `ContentModified`
+(`-32801`). Retry against the new workspace. A stale version or invalid edit
+leaves in-flight work unchanged. Checking stops cooperatively at declaration
+or kernel step boundaries. Superseded analyses publish no results. Every
+accepted edit still contributes to subsequent UTF-16 positions, including
+when several changes arrive before the first check completes.
+
+### Incremental checking
+
 The server lexes the buffer and reuses the longest unchanged prefix of
 complete, checked declarations. Each boundary records the LF arena,
 available synthesis constants, number pool and remaining step budget.

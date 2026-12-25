@@ -57,8 +57,10 @@ pub fn suggestions(
     first: usize,
     hole: usize,
     modules: &Modules,
+    stop: &crate::lf::Interrupt,
 ) -> Result<Option<HoleEdits>, String> {
     let mut k = Kernel::new(1_000_000);
+    k.set_interrupt(stop);
     let mut parser = parser(src)?;
     modules.prepare(&mut parser, &mut k)?;
     let Some(Incomplete {

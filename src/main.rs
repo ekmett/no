@@ -21,7 +21,7 @@ fn run() -> Result<(), String> {
     // A replay request must never dispatch an unrelated command first,
     // even an early exit such as --help or --lsp.
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args.iter().any(|arg| arg == replay_cli::FLAG) {
+    if args.iter().any(|arg| replay_cli::selects(arg)) {
         return replay_cli::run(args);
     }
     let mut mode = None;
@@ -159,7 +159,7 @@ fn run() -> Result<(), String> {
                 println!("--cold disables relational choice checkpoints.");
                 println!("--proof exports checked synthesis, refutation and query evidence.");
                 println!(
-                    "no {}    Check terms against the original goals.",
+                    "no {}    Check supplied evidence or export its explicit LF graph.",
                     replay_cli::USAGE
                 );
                 println!("square : nat -> nat -> type. sq : pi (0 x : nat). square x (mul x x). %query square _ 144.");

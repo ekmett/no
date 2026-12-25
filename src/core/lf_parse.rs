@@ -1,9 +1,10 @@
 //! Surface LF. Resolve binders to de Bruijn indices during parsing.
 use crate::frontend::Program;
-use crate::lf::{Binder, Id, Kernel, Node, KIND, TYPE};
+use crate::lf::{evidence, Binder, Id, Kernel, Node, KIND, TYPE};
 use crate::number::{zero, Word};
 use crate::usage::Qty;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
 #[path = "modules.rs"]
 mod modules;
 pub use modules::Modules;
@@ -1108,13 +1109,13 @@ impl Parser {
     fn evidence(
         &mut self,
         k: &mut Kernel,
-        proof: Option<&mut Parser>,
+        proof: Option<&mut Certificate>,
         name: &str,
         ty: Id,
         request: Request,
     ) -> Result<(Id, String), String> {
         if let Some(proof) = proof {
-            return Ok((proof.assignment(k, name, ty)?, "replayed".into()));
+            return Ok((proof.assignment(k, name, ty, request)?, "replayed".into()));
         }
         let driver = self.discovery.ok_or("expected supplied LF evidence")?;
         let text = k.propose(|worker| (driver.produce)(worker, &self.objects, request))?;
@@ -1143,7 +1144,7 @@ impl Parser {
     fn declaration(
         &mut self,
         k: &mut Kernel,
-        replay: Option<&mut Parser>,
+        replay: Option<&mut Certificate>,
     ) -> Result<String, String> {
         let solver_form = matches!(self.peek(), "%rule" | "%query");
         let report = self.declaration_body(k, replay)?;
@@ -1219,7 +1220,7 @@ impl Parser {
     fn declaration_body(
         &mut self,
         k: &mut Kernel,
-        replay: Option<&mut Parser>,
+        replay: Option<&mut Certificate>,
     ) -> Result<String, String> {
         self.inferred.clear();
         let line = self.tokens[self.at].line;
@@ -1557,7 +1558,7 @@ fn query_evidence(
     proof: &mut Parser,
     k: &mut Kernel,
     q: &crate::frontend::Query,
-) -> Result<(), String> {
+) -> Result<(Id, Id), String> {
     proof.expect("%check")?;
     let v = proof.expr(k)?;
     proof.expect(":")?;
@@ -1568,7 +1569,7 @@ fn query_evidence(
     q.matches_claim(k, goal)?;
     let term = proof.elaborate(k, v, Some(goal))?;
     k.check_closed(term, goal, true)?;
-    Ok(())
+    Ok((goal, term))
 }
 
 // Normal typed answers are evidence too, including each enumerated
@@ -1591,29 +1592,99 @@ pub fn check_answer(k: &mut Kernel, q: &crate::frontend::Query, text: &str) -> R
     Ok(())
 }
 
-// Replay in a fresh arena. There is no solver, specialization or synthesis
-// on this path. All assignments must precede the ground query proofs.
-pub fn replay(
+enum Input<'a> {
+    Text(Box<Parser>),
+    Explicit(evidence::Reader<'a>),
+}
+
+// All formats obey the same source-driven order of declarations and queries.
+// A graph supplies syntax where the text reader would have elaborated a term.
+struct Certificate<'a> {
+    input: Input<'a>,
+    graph: Option<evidence::Graph>,
+    total: usize,
+}
+
+impl Certificate<'_> {
+    fn assignment(
+        &mut self,
+        k: &mut Kernel,
+        name: &str,
+        ty: Id,
+        request: Request,
+    ) -> Result<Id, String> {
+        let term = match &mut self.input {
+            Input::Text(proof) => proof.assignment(k, name, ty)?,
+            Input::Explicit(reader) => {
+                let (_, term) = reader.judgment(k)?;
+                // Only the verifier's expected type may direct this check.
+                k.check_closed(term, ty, true)?;
+                term
+            }
+        };
+        if let Some(g) = &mut self.graph {
+            let kind = match request {
+                Request::Synthesize(_) => format!("bind {name}"),
+                Request::Find { bound, .. } => format!("find {name} {bound}"),
+                Request::Contrapose(f) => format!("contra {name} {}", g.root(k, f)?),
+            };
+            let goal = g.root(k, ty)?;
+            let evidence = g.root(k, term)?;
+            writeln!(g.text, "{kind} {goal} {evidence}").unwrap();
+        }
+        self.total += 1;
+        Ok(term)
+    }
+
+    fn query(&mut self, k: &mut Kernel, q: &crate::frontend::Query) -> Result<(), String> {
+        let (goal, term) = match &mut self.input {
+            Input::Text(proof) => query_evidence(proof, k, q)?,
+            Input::Explicit(reader) => {
+                let (goal, term) = reader.judgment(k)?;
+                k.check_closed(goal, TYPE, false)?;
+                q.matches_claim(k, goal)?;
+                k.check_closed(term, goal, true)?;
+                (goal, term)
+            }
+        };
+        if let Some(g) = &mut self.graph {
+            let goal = g.root(k, goal)?;
+            let evidence = g.root(k, term)?;
+            let pattern = crate::anf::term(&q.nodes, q.root, k.pool());
+            writeln!(g.text, "query {pattern}\ncheck {goal} {evidence}").unwrap();
+        }
+        self.total += 1;
+        Ok(())
+    }
+}
+
+fn check_certificate(
     modules: &Modules,
     source: &str,
     certificate: &str,
     budget: usize,
-) -> Result<usize, String> {
+    compile: bool,
+) -> Result<CertificateResult, String> {
     let mut input = Parser::new(source)?;
-    let mut proof = Parser::new(certificate)?;
     let mut k = Kernel::new(budget);
     modules.prepare(&mut input, &mut k)?;
-    proof.scope = input.scope.clone();
-    let mut total = 0;
+    let body = certificate.strip_prefix(evidence::HEADER);
+    let mut proof = Certificate {
+        input: if let Some(body) = body {
+            Input::Explicit(evidence::Reader::new(body))
+        } else {
+            let mut p = Parser::new(certificate)?;
+            p.scope = input.scope.clone();
+            Input::Text(Box::new(p))
+        },
+        graph: (compile || body.is_some()).then(|| evidence::Graph::new(&input.scope)),
+        total: 0,
+    };
     while !input.peek().is_empty() {
-        let before = proof.at;
         let line = input.tokens[input.at].line;
         input
             .declaration(&mut k, Some(&mut proof))
             .map_err(|e| format!("replay at line {}: {}", line, e))?;
-        if before != proof.at {
-            total += 1;
-        }
     }
     for q in &input.program.queries {
         if q.all {
@@ -1622,16 +1693,53 @@ pub fn replay(
         if !q.setup.is_empty() {
             return Err("LF replay requires a query without computed arguments".to_string());
         }
-        query_evidence(&mut proof, &mut k, q)?;
-        total += 1;
+        proof.query(&mut k, q)?;
     }
-    if !proof.peek().is_empty() {
-        return Err("extra certificate material".to_string());
+    if let Input::Text(p) = &proof.input {
+        if !p.peek().is_empty() {
+            return Err("extra certificate material".into());
+        }
     }
-    if total == 0 {
-        return Err("no proof obligations".to_string());
+    if proof.total == 0 {
+        return Err("no proof obligations".into());
     }
-    Ok(total)
+    let graph = proof.graph.map(|g| g.text);
+    if body.is_some() && graph.as_deref() != Some(certificate) {
+        return Err("noncanonical or mismatched LF evidence graph".into());
+    }
+    Ok(CertificateResult {
+        total: proof.total,
+        graph,
+    })
+}
+
+struct CertificateResult {
+    total: usize,
+    graph: Option<String>,
+}
+
+// Replay in a fresh arena. There is no solver, specialization or synthesis
+// on this path. All assignments must precede the ground query proofs.
+pub fn replay(
+    modules: &Modules,
+    source: &str,
+    certificate: &str,
+    budget: usize,
+) -> Result<usize, String> {
+    Ok(check_certificate(modules, source, certificate, budget, false)?.total)
+}
+
+pub fn compile_proof(
+    modules: &Modules,
+    source: &str,
+    certificate: &str,
+    budget: usize,
+) -> Result<String, String> {
+    Ok(
+        check_certificate(modules, source, certificate, budget, true)?
+            .graph
+            .unwrap(),
+    )
 }
 
 #[cfg(test)]

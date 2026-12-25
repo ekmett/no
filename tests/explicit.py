@@ -1,0 +1,184 @@
+"""Compiled LF evidence must check against the independently supplied source."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+if not __debug__ or len(sys.argv) != 3:
+    raise SystemExit("Usage: python3 tests/explicit.py NO NO_CHECK (without -O)")
+no, checker = (Path(arg).resolve() for arg in sys.argv[1:])
+examples = Path(__file__).resolve().parents[1] / "examples"
+
+
+def run(tool, *args, reject=False):
+    p = subprocess.run([tool, *args], cwd=root, text=True, capture_output=True,
+                       timeout=15, env={"HOME": str(root), "PATH": "/nonexistent"})
+    assert p.returncode == (2 if reject else 0), (tool, args, p.stdout[:120], p.stderr[:300])
+    if reject:
+        assert not p.stdout and p.stderr, (tool, args, p.stdout)
+    return p.stdout
+
+
+def verify(source, data, *, reject=False):
+    cert.write_text(data)
+    args = ("--verify-proof", cert, source)
+    answer = run(checker, *args, reject=reject)
+    assert run(no, *args, reject=reject) == answer
+    if not reject:
+        assert answer.startswith("verified "), answer
+    return answer
+
+
+def compile_proof(source, text):
+    expected = verify(source, text)
+    graph = run(checker, "--compile-proof", cert, source)
+    assert graph.startswith("NO-LF-1\n")
+    assert run(no, "--compile-proof", cert, source) == graph
+    assert verify(source, graph) == expected
+    assert run(checker, "--compile-proof", cert, source) == graph
+    return graph
+
+
+def replace(graph, before, after):
+    assert before in graph, (before, graph[:200])
+    return graph.replace(before, after, 1)
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    source, cert = root / "problem.no", root / "evidence"
+    for name in ("apply", "swap", "tensor", "transpose", "pythagoras", "imports", "contra", "integers",
+                 "vector-sudoku"):
+        path = examples / (name + ".no")
+        compile_proof(path, run(no, "--proof", path))
+
+    # Binder names and unrelated declarations have no semantic identity.
+    identity = "%synth use : pi (1 x : nat). nat."
+    source.write_text(identity)
+    once = compile_proof(source, "use = x => x.")
+    source.write_text("unused : type. %synth use : pi (1 v : nat). nat.")
+    assert once == compile_proof(source, "use = a => a.")
+    source.write_text("%synth use : nat -o nat.")
+    verify(source, once, reject=True)
+
+    # The same term is well typed at both grades. A graph committed to the
+    # linear type must not change the source goal to that type.
+    source.write_text(identity.replace("(1 x", "(w x"))
+    verify(source, "use = x => x.")
+    verify(source, once, reject=True)
+    twice = compile_proof(source, "use = n => add n n.")
+    source.write_text(identity)
+    verify(source, "use = n => add n n.", reject=True)
+    verify(source, replace(twice, "\npi w ", "\npi 1 "), reject=True)
+
+    # A shared de Bruijn node must be checked at each occurrence. Both
+    # alternatives may consume the same input, unlike the add above.
+    source.write_text("%synth both : nat -o nat & nat.")
+    pair = compile_proof(source, "both = x => <x,x>.")
+    operands = next(line.split()[1:] for line in pair.splitlines() if line.startswith("pair "))
+    assert len(operands) == 2 and operands[0] == operands[1], pair
+    source.write_text("alpha : type. beta : type. "
+                      "%synth ids : (alpha -o alpha) & (beta -o beta).")
+    compile_proof(source, "ids = <x => x, y => y>.")
+
+    # Imported signatures and bodies come from the verifier. Bind the
+    # reachable transitive dependency, even if its type stays the same.
+    base, lib = root / "Base.no", root / "Lib.no"
+    base.write_text("arg : nat = 7.")
+    lib.write_text("%import Base. result : nat = Base::arg.")
+    source.write_text("%import Lib. %synth goal : nat.")
+    use = "goal = Lib::result."
+    linked = compile_proof(source, use)
+    # Base::arg is reachable inside Lib::result but cannot be named by
+    # the root proof unless the root module imports Base itself.
+    original = source.read_text()
+    source.write_text("%import Base. " + original)
+    direct = compile_proof(source, "goal = Base::arg.")
+    source.write_text(original)
+    verify(source, "goal = Base::arg.", reject=True)
+    verify(source, direct, reject=True)
+    base.write_text("other : nat = 8. arg : nat = 7.")
+    assert compile_proof(source, use) == linked
+    base.write_text("arg : nat = 8.")
+    verify(source, use)
+    verify(source, linked, reject=True)
+    base.write_text("arg : nat = 7. bad : void = 0.")
+    verify(source, linked, reject=True)
+
+    # Temporary limit: implicit insertion may put a hidden type directly
+    # in the elaborated term. Compilation fails closed in this case.
+    base.write_text("secret : type. value : secret.")
+    lib.write_text("%import Base. accept : {0 a : type} -> a -o nat. "
+                   "foo : Base::secret = Base::value.")
+    verify(source, "goal = Lib::accept {Base::secret} Lib::foo.", reject=True)
+    verify(source, "goal = Lib::accept Lib::foo.")
+    for tool in (checker, no):
+        run(tool, "--compile-proof", cert, source, reject=True)
+
+    # A constructor's place in the eliminator matters even when its
+    # name and type are unchanged. An opaque assumption cannot replace it.
+    source.write_text("%data bit : type where off : bit. on : bit. %end. %synth y : bit.")
+    selected = compile_proof(source, "y = on.")
+    for decl in ("%data bit : type where on : bit. off : bit. %end.", "bit : type. on : bit."):
+        source.write_text(decl + " %synth y : bit.")
+        verify(source, "y = on.")
+        verify(source, selected, reject=True)
+
+    # Target constraints external to the term still apply.
+    find = "%find bad through 15 : not (pi (w n : nat). lt n 10)."
+    source.write_text(find)
+    counter = compile_proof(source, "bad = counter 15 decide.")
+    source.write_text(find.replace("through 15", "through 14"))
+    verify(source, counter, reject=True)
+    verify(source, replace(counter, "find bad 15 ", "find bad 14 "), reject=True)
+    pair_query = "pair : nat -> nat -> type. c : pair 3 4. %query pair "
+    source.write_text(pair_query + "_ _.")
+    concrete = compile_proof(source, "%check c : pair 3 4.")
+    source.write_text(pair_query + "X X.")
+    verify(source, concrete, reject=True)
+    source.write_text(pair_query.replace("3 4", "3 3") + "X X.")
+    diagonal = compile_proof(source, "%check c : pair 3 3.")
+    source.write_text(source.read_text().replace("X X", "Y Y"))
+    verify(source, diagonal)
+    source.write_text(source.read_text().replace("Y Y", "_ _"))
+    verify(source, "%check c : pair 3 3.")
+    verify(source, diagonal, reject=True)
+
+    # Both injections inhabit the dual type. Only the left injection
+    # commutes with the cut against this particular forward map.
+    source.write_text("alpha : type. f : alpha & alpha -o alpha = x => fst x. %contra dual = f.")
+    dual = compile_proof(source, "dual = n => inl n.")
+    verify(source, replace(dual, "\ninl ", "\ninr "), reject=True)
+
+    source.write_text("%synth id : pi (0 a : type). a -o a. %synth next : nat.")
+    chain = compile_proof(source, "id = a x => x. next = id nat 3.")
+    verify(source, chain[:chain.rindex("\nbind ") + 1], reject=True)
+
+    source.write_text(identity)
+    for bad in (once + once, once + "num 0\n", replace(once, "NO-LF-1", "NO-LF-2"),
+                replace(once, "var 0", "var 1"), replace(once, "var 0", "var " + "9"*80),
+                replace(once, "lam ", "lam 900000"), replace(once, "bind use ", "bind fake ")):
+        verify(source, bad, reject=True)
+    cert.write_text(once)
+    for tool in (checker, no):
+        run(tool, "--verify-proof", cert, "--steps", "0", source, reject=True)
+        run(tool, "--verify-proof", cert, "--compile-proof", cert, source, reject=True)
+        run(tool, "--compile-proof", cert, "--help", source, reject=True)
+    cert.write_text("use = x => 0.")
+    for tool in (checker, no):
+        run(tool, "--compile-proof", cert, source, reject=True)
+
+    # Build a long path directly in the wire format. No parser recursion
+    # is needed to create this input, so its depth is the reader's concern.
+    source.write_text("%synth goal : nat.")
+    lines = compile_proof(source, "goal = add 0 0.").splitlines()
+    tag, name, ty, value = lines.pop().split()
+    app, add_zero, _ = lines[-1].split()
+    for n in range(1, 4097):
+        lines.append(f"{app} {add_zero} {value}")
+        value = len(lines) - 2  # Header, then zero-based nodes.
+        if n in (128, 4096):
+            dag = "\n".join([*lines, f"{tag} {name} {ty} {value}", ""])
+            verify(source, dag, reject=n == 4096)
+
+print("Explicit LF: canonical evidence, linear use, imports, bounds and changed goals passed")

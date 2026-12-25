@@ -110,12 +110,23 @@ def run():
     assert receive()["error"]["code"]==-32700
     init=request("initialize",{"capabilities":{"workspace":{"workspaceEdit":{"documentChanges":True}}},"trace":"off","processId":None})
     assert init["capabilities"]["textDocumentSync"]["change"]==2
+    assert init["capabilities"]["codeActionProvider"]["workDoneProgress"]
     send("initialized",{})
     request("initialize",{},-32600)
     request("future/newMethod",{},-32601)
     assert open_doc("")==[]
     source="u : type.\r\nid : u -o u = x => x.\r\n%check id : u -o u.\r\n"
     assert replace(2,source)==[]
+    for token in [0,'work"λ']:
+        params={"textDocument":td,"range":span(0,0,1),"context":{"diagnostics":[]},"workDoneToken":token}
+        send("textDocument/codeAction",params,"work")
+        for kind in ("begin","end"):
+            status=receive()
+            assert status["method"]=="$/progress" and status["params"]["token"]==token,status
+            assert status["params"]["value"]["kind"]==kind,status
+        assert receive()=={"jsonrpc":"2.0","id":"work","result":[]}
+        # A cancellation after retirement cannot affect the next use of an id.
+        send("$/cancelRequest",{"id":"work"})
     syms=doc("documentSymbol")
     assert [x["name"] for x in syms]==["u","id"]
     assert syms[1]["selectionRange"]==span(1,0,2)

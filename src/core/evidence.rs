@@ -1,0 +1,236 @@
+//! Canonical evidence for a checked LF signature. Graphs never declare names:
+//! replay resolves a constant in the current signature and regenerates its
+//! dependency closure from there. Thus compile(replay(g)) = g is also the
+//! check on all declaration annotations and graph sharing.
+use super::{core_text, Binder, Id, Kernel, Node::*, Qty, TYPE};
+use std::collections::HashMap;
+use std::fmt::Write;
+
+pub(crate) const HEADER: &str = "NO-LF-1\n";
+// Bound the longest path before handing any decoded syntax to recursive
+// kernel operations, independently of the total budget for visits.
+const MAX_DEPTH: usize = 256;
+
+#[derive(Clone, Copy)]
+struct Ref {
+    index: usize,
+    depth: usize,
+    hidden: bool,
+}
+
+pub(crate) struct Graph {
+    pub text: String,
+    // Arena identity avoids revisiting shared syntax. Structural identity
+    // also merges identical subterms allocated separately. Neither caches
+    // a typing derivation: each occurrence consumes its own resources.
+    visited: HashMap<Id, Ref>,
+    shared: HashMap<String, usize>,
+    scope: HashMap<String, String>,
+}
+
+impl Graph {
+    pub fn new(scope: &HashMap<String, String>) -> Self {
+        Self {
+            text: HEADER.into(),
+            visited: HashMap::new(),
+            shared: HashMap::new(),
+            scope: scope.clone(),
+        }
+    }
+
+    // Iterative postorder lets a chain of independently checked globals
+    // extend beyond the depth limit on a single piece of LF syntax.
+    pub fn root(&mut self, k: &mut Kernel, root: Id) -> Result<usize, String> {
+        let mut work = vec![(root, None)];
+        while let Some((t, pending)) = work.pop() {
+            k.tick()?;
+            if self.visited.contains_key(&t) {
+                continue;
+            }
+            let Some((mut line, children)) = pending else {
+                let (line, children) = match k.node(t) {
+                    Type => ("type".into(), vec![]),
+                    Num(n) => (format!("num {}", k.pool.show(n)), vec![]),
+                    Integer(n) => (format!("int {}", k.pool.show(n)), vec![]),
+                    Const => {
+                        let name = k.spelling(t).ok_or("unnamed LF constant")?;
+                        let (ty, body) = k.decls[&t];
+                        match body {
+                            Some(v) => (format!("def {name}"), vec![ty, v]),
+                            None => (format!("const {name}"), vec![ty]),
+                        }
+                    }
+                    node => core_text::syntax(node, true)?,
+                };
+                let finish = work.len();
+                work.push((t, None));
+                work.extend(children.iter().rev().map(|&x| (x, None)));
+                work[finish].1 = Some((line, children));
+                continue;
+            };
+            let mut depth = 1;
+            let mut hidden = false;
+            for id in children {
+                let r = self.visited[&id];
+                depth = depth.max(r.depth + 1);
+                hidden |= r.hidden;
+                write!(line, " {}", r.index).unwrap();
+            }
+            if matches!(k.node(t), Const) {
+                // Referencing a public declaration does not give its caller
+                // direct access to names imported privately by its module.
+                let name = k.spelling(t).unwrap();
+                hidden = name.contains("::") && !self.scope.contains_key(name);
+                depth = 1;
+                if let Some(info) = k.constructors.get(&t) {
+                    write!(line, " constructor {} {}", info.position, info.count).unwrap();
+                } else if let Some(arity) = k.eliminators.get(&t) {
+                    write!(line, " eliminator {arity}").unwrap();
+                } else if let Some((lift, class)) = k.quotient {
+                    if t == lift {
+                        line.push_str(" lift");
+                    } else if t == class {
+                        line.push_str(" class");
+                    }
+                }
+            }
+            if depth > MAX_DEPTH {
+                return Err("LF graph too deep".into());
+            }
+            let index = if let Some(&i) = self.shared.get(&line) {
+                i
+            } else {
+                let i = self.shared.len();
+                writeln!(self.text, "{line}").unwrap();
+                self.shared.insert(line, i);
+                i
+            };
+            self.visited.insert(
+                t,
+                Ref {
+                    index,
+                    depth,
+                    hidden,
+                },
+            );
+        }
+        let r = self.visited[&root];
+        if r.hidden {
+            return Err("explicit term names a private import".into());
+        }
+        Ok(r.index)
+    }
+}
+
+pub(crate) struct Reader<'a> {
+    lines: std::str::Lines<'a>,
+    nodes: Vec<(Id, usize)>,
+}
+
+fn index(s: &str) -> Result<usize, String> {
+    s.parse().map_err(|_| "invalid LF graph index".into())
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(body: &'a str) -> Self {
+        Self {
+            lines: body.lines(),
+            nodes: Vec::new(),
+        }
+    }
+
+    // Read one judgment under the signature checked up to this point.
+    // Names, metadata, grades and references must all round-trip exactly.
+    pub fn judgment(&mut self, k: &mut Kernel) -> Result<(Id, Id), String> {
+        let hint = k.remember_name("_".into());
+        for line in self.lines.by_ref() {
+            k.tick()?;
+            let mut depth = 1;
+            let mut child = |s: &str| -> Result<Id, String> {
+                let &(id, d) = self
+                    .nodes
+                    .get(index(s)?)
+                    .ok_or("forward LF graph reference")?;
+                depth = depth.max(d + 1);
+                Ok(id)
+            };
+            // Longest instruction: a constructor declaration with position
+            // and count. Query patterns and annotations are compared in full
+            // through canonical replay, never interpreted as source.
+            let fields: Vec<_> = line.splitn(6, ' ').collect();
+            let node = match fields.as_slice() {
+                ["query", ..] => continue,
+                ["check", goal, term]
+                | ["bind", _, goal, term]
+                | ["find" | "contra", _, _, goal, term] => {
+                    let roots = (child(goal)?, child(term)?);
+                    if !k.fixed_under(roots.0, 0) || !k.fixed_under(roots.1, 0) {
+                        return Err("out-of-scope LF graph variable".into());
+                    }
+                    return Ok(roots);
+                }
+                ["type"] => {
+                    self.nodes.push((TYPE, 1));
+                    continue;
+                }
+                ["const" | "def", name, ..] => {
+                    self.nodes.push((k.lookup(name)?, 1));
+                    continue;
+                }
+                ["num" | "int", n] => {
+                    let signed = fields[0] == "int";
+                    let digits = if signed {
+                        n.strip_prefix('-').unwrap_or(n)
+                    } else {
+                        n
+                    };
+                    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err("invalid LF graph literal".into());
+                    }
+                    for _ in digits.bytes() {
+                        k.tick()?;
+                    }
+                    let w = k.pool.integer(n);
+                    if signed {
+                        Integer(w)
+                    } else {
+                        Num(w)
+                    }
+                }
+                ["var", i] => Var(index(i)?),
+                ["decide"] => Decide,
+                [tag @ ("pi" | "implicit" | "arrow"), q, a, b] => {
+                    let grade = match *q {
+                        "0" => Qty::Zero,
+                        "1" => Qty::One,
+                        "w" => Qty::Many,
+                        _ => return Err("invalid LF graph grade".into()),
+                    };
+                    let binder = match *tag {
+                        "pi" => Binder::Named(hint),
+                        "implicit" => Binder::Implicit,
+                        _ => Binder::Arrow,
+                    };
+                    Pi(grade, child(a)?, child(b)?, binder)
+                }
+                ["lam", b] => Lam(hint, child(b)?),
+                ["app", f, x] => App(child(f)?, child(x)?),
+                ["with", a, b] => With(child(a)?, child(b)?),
+                ["pair", a, b] => Pair(child(a)?, child(b)?),
+                ["fst" | "snd", x] => Proj(fields[0] == "fst", child(x)?),
+                ["inl" | "inr", x] => Inj(fields[0] == "inl", child(x)?),
+                ["cases", x, l, r] => Cases(child(x)?, child(l)?, child(r)?),
+                ["not", x] => Not(child(x)?),
+                ["cut", x, n] => Cut(child(x)?, child(n)?),
+                ["counter", x, n] => Counter(child(x)?, child(n)?),
+                ["unpack", x, h] => Unpack(child(x)?, child(h)?),
+                _ => return Err("unknown LF graph node".into()),
+            };
+            if depth > MAX_DEPTH {
+                return Err("LF graph too deep".into());
+            }
+            self.nodes.push((k.push(node), depth));
+        }
+        Err("missing LF graph judgment".into())
+    }
+}

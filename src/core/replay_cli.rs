@@ -2,17 +2,24 @@
 //! the whole command before reading a file or reporting a result.
 use crate::lf_parse;
 
-pub const FLAG: &str = "--verify-proof";
-pub const USAGE: &str = "--verify-proof CERTIFICATE [--steps N] FILE";
+const VERIFY: &str = "--verify-proof";
+const COMPILE: &str = "--compile-proof";
+pub const USAGE: &str = "(--verify-proof | --compile-proof) CERTIFICATE [--steps N] FILE";
+
+pub fn selects(arg: &str) -> bool {
+    matches!(arg, VERIFY | COMPILE)
+}
 
 pub fn run(args: Vec<String>) -> Result<(), String> {
     let mut source = None;
     let mut proof = None;
+    let mut compile = false;
     let mut budget = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            FLAG if proof.is_none() => {
+            VERIFY | COMPILE if proof.is_none() => {
+                compile = arg == COMPILE;
                 proof = Some(args.next().filter(|s| !s.starts_with('-')).ok_or(USAGE)?);
             }
             "--steps" if budget.is_none() => {
@@ -28,6 +35,13 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let raw = std::fs::read_to_string(&path).map_err(|_| format!("cannot read {}", path))?;
     let modules = lf_parse::Modules::load(&path, &raw)?;
     let contents = std::fs::read_to_string(proof).map_err(|_| "cannot read proof".to_string())?;
+    if compile {
+        print!(
+            "{}",
+            lf_parse::compile_proof(&modules, &raw, &contents, budget.unwrap_or(1_000_000))?
+        );
+        return Ok(());
+    }
     let n = lf_parse::replay(&modules, &raw, &contents, budget.unwrap_or(1_000_000))?;
     println!(
         "verified {} LF obligation{}",

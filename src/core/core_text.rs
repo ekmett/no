@@ -1,7 +1,38 @@
 //! Export a reachable, explicit LF term graph. Keep binders and usages
 //! as checked, including implicit applications. Do not quote normal forms.
-use super::{Id, Kernel, Node::*, Qty, NAT, TYPE};
+use super::{Binder, Id, Kernel, Node, Node::*, Qty, NAT, TYPE};
 use std::collections::HashMap;
+
+// Both graph readers use the same locally nameless syntax. The Lean
+// fragment omits product visibility. Source-bound replay preserves it.
+pub(super) fn syntax(node: Node, visibility: bool) -> Result<(String, Vec<Id>), String> {
+    let (tag, children) = match node {
+        Var(i) => return Ok((format!("var {i}"), Vec::new())),
+        Decide => ("decide", vec![]),
+        Pi(q, a, b, binder) => {
+            let product = match binder {
+                Binder::Implicit if visibility => "implicit",
+                Binder::Arrow if visibility => "arrow",
+                _ => "pi",
+            };
+            let grade = if q == Qty::Many { "w" } else { q.name() };
+            return Ok((format!("{product} {grade}"), vec![a, b]));
+        }
+        Lam(_, b) => ("lam", vec![b]),
+        App(f, x) => ("app", vec![f, x]),
+        With(a, b) => ("with", vec![a, b]),
+        Pair(x, y) => ("pair", vec![x, y]),
+        Proj(l, x) => (if l { "fst" } else { "snd" }, vec![x]),
+        Inj(l, x) => (if l { "inl" } else { "inr" }, vec![x]),
+        Cases(x, l, r) => ("cases", vec![x, l, r]),
+        Not(a) => ("not", vec![a]),
+        Cut(x, n) => ("cut", vec![x, n]),
+        Counter(x, n) => ("counter", vec![x, n]),
+        Unpack(p, h) => ("unpack", vec![p, h]),
+        _ => return Err("unclassified core node".into()),
+    };
+    Ok((tag.into(), children))
+}
 
 struct Graph {
     nodes: HashMap<Id, usize>,
@@ -67,32 +98,15 @@ impl Graph {
                     None => return Err(format!("unsupported core constant {}", k.render(t, 1))),
                 }
             }
-            Var(i) => format!("var {}", i),
             Num(n) => format!("num {}", k.pool.show(n)),
-            Decide => "decide".into(),
-            Pi(q, a, b, _) => format!(
-                "pi {} {} {}",
-                if q == Qty::Many { "w" } else { q.name() },
-                self.visit(k, a)?,
-                self.visit(k, b)?
-            ),
-            Lam(_, b) => format!("lam {}", self.visit(k, b)?),
-            App(f, x) => format!("app {} {}", self.visit(k, f)?, self.visit(k, x)?),
-            With(a, b) => format!("with {} {}", self.visit(k, a)?, self.visit(k, b)?),
-            Pair(x, y) => format!("pair {} {}", self.visit(k, x)?, self.visit(k, y)?),
-            Proj(l, x) => format!("{} {}", if l { "fst" } else { "snd" }, self.visit(k, x)?),
-            Inj(l, x) => format!("{} {}", if l { "inl" } else { "inr" }, self.visit(k, x)?),
-            Cases(x, l, r) => format!(
-                "cases {} {} {}",
-                self.visit(k, x)?,
-                self.visit(k, l)?,
-                self.visit(k, r)?
-            ),
-            Not(a) => format!("not {}", self.visit(k, a)?),
-            Cut(x, n) => format!("cut {} {}", self.visit(k, x)?, self.visit(k, n)?),
-            Counter(x, n) => format!("counter {} {}", self.visit(k, x)?, self.visit(k, n)?),
-            Unpack(p, h) => format!("unpack {} {}", self.visit(k, p)?, self.visit(k, h)?),
-            Kind | Symbol(_) => return Err("unclassified core node".into()),
+            node => {
+                let (mut text, children) = syntax(node, false)?;
+                for child in children {
+                    text.push(' ');
+                    text.push_str(&self.visit(k, child)?.to_string());
+                }
+                text
+            }
         };
         let id = self.next;
         self.next += 1;

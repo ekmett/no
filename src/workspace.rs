@@ -14,17 +14,12 @@ fn sibling(uri: &str, module: &str) -> String {
 pub fn resolve(
     uri: &str,
     text: &str,
-    docs: &Docs,
-    changes: &HashMap<String, String>,
+    mut read: impl FnMut(&str) -> Option<String>,
 ) -> Result<Modules, String> {
     let base = uri.rsplit('/').next().unwrap_or(uri);
     Modules::resolve(base.trim_end_matches(".no"), text, |name| {
         let file = sibling(uri, name);
-        changes
-            .get(&file)
-            .cloned()
-            .or_else(|| docs.get(&file).map(|d| d.text.clone()))
-            .ok_or_else(|| format!("Open {}.no to resolve this import", name))
+        read(&file).ok_or_else(|| format!("Open {}.no to resolve this import", name))
     })
 }
 
@@ -103,6 +98,7 @@ impl Document {
         j: &Json,
         p: usize,
         versioned: bool,
+        stop: &Interrupt,
     ) -> Result<String, String> {
         let binding = self
             .at(j, p)
@@ -110,7 +106,7 @@ impl Document {
             .ok_or("No binder here".to_string())?;
         let owner = &docs[&binding.0];
         if !owner.globals.contains(&binding.1) || docs.len() == 1 {
-            return self.rename(uri, j, p, versioned);
+            return self.rename(uri, j, p, versioned, stop);
         }
         let new = j
             .field(p, "newName")
@@ -126,6 +122,9 @@ impl Document {
         let mut changes = HashMap::new();
         let mut patches = Vec::new();
         for (file, d) in docs {
+            if stop.cancelled() {
+                return Err("Rename cancelled".into());
+            }
             let mut edited = String::new();
             let mut edits = Vec::new();
             let mut cursor = 0;
@@ -179,8 +178,13 @@ impl Document {
                 return Err("Resolve diagnostics in affected modules before renaming".to_string());
             }
             let text = changes.get(file).unwrap_or(&d.text);
-            let graph = resolve(file, text, docs, &changes)?;
-            let check = Self::update(text.clone(), d.version, None, Ok(graph));
+            let graph = resolve(file, text, |name| {
+                changes
+                    .get(name)
+                    .cloned()
+                    .or_else(|| docs.get(name).map(|other| other.text.clone()))
+            })?;
+            let check = Self::update(text.clone(), d.version, None, Ok(graph), stop);
             if check.diagnostics != "[]" || check.tokens.len() != d.tokens.len() {
                 return Err("Rename would invalidate an affected module".to_string());
             }
