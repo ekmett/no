@@ -618,11 +618,13 @@ are equal. The goal can have many such proofs.
 When a monomorphic goal allows different application trees,
 [Routing.lean](Routing.lean) tracks both weight and count across
 alternatives. A selected branch supplies evidence and an inactive
-branch has zero footprint. [ReadMask.lean](ReadMask.lean) checks a
-single address within its grade. For a contiguous interval, `factors`
-characterizes the possible offsets and `activated` forces a unique
-inactive factor pair. Masks with gaps use the quotient and remainder
-test in `selection`. Case subjects headed by unrestricted
+branch has zero footprint. [ChoiceTape.lookup_exact](ChoiceTape.lean)
+recovers the selected unrestricted position and its exact private
+values. Inactive choices have a unique encoding. Only a linear read
+uses a 256-bit mask. For contiguous positions, [ReadMask.lean](ReadMask.lean)
+characterizes the possible offsets in `factors` and forces a unique
+inactive pair in `activated`. Masks with gaps use the quotient and
+remainder test in `selection`. Case subjects headed by unrestricted
 locals or globals require an explicit graph. The bounded planner
 can omit valid terms.
 

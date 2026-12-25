@@ -69,14 +69,15 @@ theorem weight (h : Assigned supply demand order) :
   (sum_perm h.2).trans (sum_range _)
 
 def positions [DecidableEq α] (xs : List α) (a : α) :=
-  (List.range xs.length).filter (fun j => decide (xs[j]? = some a))
+  let data := xs.toArray
+  (List.range xs.length).filter (fun j => decide (data[j]? = some a))
 
 theorem positions_nodup [DecidableEq α] (xs : List α) (a : α) :
     (positions xs a).Nodup := List.Pairwise.filter _ List.nodup_range
 
 theorem mem_positions [DecidableEq α] {j a} {xs : List α} :
     j ∈ positions xs a ↔ xs[j]? = some a := by
-  simp only [positions,List.mem_filter,List.mem_range,decide_eq_true_eq]
+  simp only [positions,List.mem_filter,List.mem_range,decide_eq_true_eq,List.getElem?_toArray]
   exact ⟨And.right,fun h => ⟨(List.getElem?_eq_some_iff.mp h).choose,h⟩⟩
 
 theorem positions_subset [DecidableEq α] {j a} {xs : List α} (hit : j ∈ positions xs a) :
@@ -305,11 +306,11 @@ theorem Assigned.class_perm [DecidableEq α] (h : Assigned supply demand order) 
     apply List.filter_congr
     intro i hi
     have atRank := List.getElem?_eq_getElem (List.mem_range.mp hi)
-    simp only [keep,read,Function.comp_apply,h.1.hit atRank,atRank]
+    simp only [keep,read,Function.comp_apply,h.1.hit atRank,List.getElem?_toArray,atRank]
   rw [filter,←List.filter_map]
   have same : (List.range demand.length).map read = order := restore h.1.length_eq
   rw [same]
-  exact h.2.filter keep
+  simpa only [positions,List.getElem?_toArray] using h.2.filter keep
 
 theorem assigned_iff [DecidableEq α] : Assigned supply demand order ↔
     order.length = demand.length ∧ ∀ a ∈ supply ++ demand,

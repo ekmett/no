@@ -158,27 +158,41 @@ with tempfile.TemporaryDirectory() as tmp:
     for weights in [(4, 2, 4), (1, 2, 1)]:
         refute(record("aba", weights), ["add"])
 
-    # Unrestricted reads still test one selected bit. With mask 5 and
-    # z = 2, using quotient 1 would require an out-of-range remainder 3.
+    # Reusable positions 0 and 2 are table entries 0 and 1. A bare
+    # de Bruijn index is not the ordinal of the second choice.
     plan_for("a : type. b : type. %synth use : a -> b -> a -> a.")
-    refute(f"$values 2 {1 << 254} 0 0 1 2 3 4 0\n", ["add"])
+    assert boundary("x y z => z") == ["$boundary", "0", "1"]
+    assert boundary("x y z => x") == ["$boundary", "1", "0"]
+    refute("$values 2 0 0\n", ["add"])
 
-    # The three addresses at ranks 1..3 share a cap of four.
-    # Wrong scaling can produce a power of two below this interval.
-    plan_for("a : type. b : type. %synth use : a -> a -> a -> b -> a.")
-    for v, r in zip("zyx", (1, 2, 4), strict=True):
-        assert boundary(f"x y z w => {v}") == ["$boundary", str(r), str(4 // r)]
-    refute("$values 1 4 1\n", ["mul"])
-    refute("$values 8 1 16\n", ["mul"])
-
-    # Only the active interval admits a choice of factors. Giving its
-    # unused sibling a second rank leaves the output weight at zero.
-    plan_for("a : type. b : type. %synth use : a -> a -> b -> a + a.")
+    # An inactive table admits only zero ordinal and zero slack. Give
+    # the unused arm a rank, then also change its public-bound product.
+    plan_for("a : type. b : type. %synth use : a -> b -> a -> a + a.")
     _, active = encode("x y z => inl x")
     disabled = active.split()
-    assert disabled[-4:-2] == ["1", "1"]
-    disabled[-4] = "2"
+    assert disabled[-4:-1] == ["0", "0", "0"]
+    disabled[-3] = "1"
+    refute(" ".join(disabled) + "\n", ["add"])
+    disabled[-4] = "1"
     refute(" ".join(disabled) + "\n", ["mul"])
+
+    # Linear choices still need weighted ranks. For the sparse mask
+    # 5, quotient 3 at weight 1 needs a forbidden remainder of 2.
+    plan_for("a : type. b : type. r : type. join : a -o a -o b -o r. "
+             "%synth use : a -o b -o a -o r.")
+    _, sparse = encode("x y z => join x z y")
+    fields = sparse.split()
+    offset = fields.index(str(1 << 255)) + 1
+    fields[offset:offset + 7] = "1 2 3 3 2 3 0".split()
+    refute(" ".join(fields) + "\n", ["add"])
+
+    # Offsets 0..2 in a linear interval at ranks 1..3 use factors
+    # of four. Change the factors while preserving the total weight.
+    plan_for("a : type. b : type. r : type. join : b -o a -o a -o a -o r. "
+             "%synth use : a -o a -o a -o b -o r.")
+    _, shifted = encode("x y z w => join w x y z")
+    assert shifted.count(" 4 1 8 ") == 1
+    refute(shifted.replace(" 4 1 8 ", " 1 4 8 "), ["mul"])
 
     # 5 + 1 + 1 = 7. Only divisibility excludes the non-power 5.
     plan_for("a : type. %synth use : (a -o a -o a -o a) -o a -o a -o a -o a.")
@@ -219,7 +233,8 @@ with tempfile.TemporaryDirectory() as tmp:
         left, right = [encode(f"x => {side} x")[1].split()[1:] for side in sides]
         for x, y in [(left, right), (right, left)]:
             assert x[0] == y[1] != x[1]
-            merged = [x[0], y[1], *splice_reads(x[2:], y[2:])]
+            assert x[2:] == y[2:]  # Both addresses are forced.
+            merged = [x[0], y[1], *x[2:]]
             refute("$values " + " ".join(merged) + "\n", ["add"])
 
     # Elimination needs both handlers. Both capture x in the valid term,
@@ -294,27 +309,26 @@ with tempfile.TemporaryDirectory() as tmp:
     compile_term("k (k (k (k (k c))))")
     run(lean, "--spine-values", dag, source, reject=True)
 
-    # The final global uses bit 255, even under another linear binder.
-    scope = ("a : type. b : type. " + "".join(f"c{i} : a. " for i in range(255))
-             + "f : a -o a -o b. %synth use : a -o b.")
-    plan_for(scope)
-    encode("x => f x c254")
-    source.write_text(scope.replace("f :", "c255 : a. f :"))
-    run(lean, "--spine-plan", source, reject=True)
+    # Both the chosen global and its unrestricted head can lie
+    # beyond rank 255, even beneath a separate linear binder.
+    declarations = "".join(f"c{i} : a. " for i in range(257))
+    plan_for(f"a : type. b : type. {declarations}f : a -o a -o b. %synth use : a -o b.")
+    assert boundary("x => f x c0") != boundary("x => f x c256")
 
-    # A single address needs no transmitted choice. Its weight is
-    # defined even in the absence of any other private cells.
+    # With a forced reusable read, even the root's resource total is
+    # computed by the plan. Nothing needs to be transmitted.
     plan_for("a : type. %synth use : a -> a.")
     _, empty, _ = prove("singleton", "x => x")
     assert empty.read_text().split() == ["$boundary"]
 
-    # A wide tree of forced reads now fits. Doubling its size and
-    # giving each read a choice can still exceed the slot budget.
+    # A wide tree of forced reads fits. With two matching binders,
+    # a tree of 2,048 reads needs 4,096 private words alone.
     tree = "a"
     for _ in range(9):
         tree = f"({tree} & {tree})"
     plan_for(f"a : type. %synth use : a -o {tree}.")
-    source.write_text(f"a : type. %synth use : a -> a -> ({tree} & {tree}).")
+    twice = f"({tree} & {tree})"
+    source.write_text(f"a : type. %synth use : a -> a -> ({twice} & {twice}).")
     run(lean, "--spine-plan", source, reject=True)
 
     # Later erased binders shift both indices in x's type. They do

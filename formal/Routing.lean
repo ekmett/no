@@ -1,4 +1,5 @@
-import Spine
+import CompareText
+import ChoiceTape
 
 /- A typed derivation with routed reads. Each branch has a natural
    activation bit. An active branch reconstructs quantitative evidence.
@@ -51,13 +52,13 @@ theorem restore_hit {Γ : Scope} {lin a j} (hit : (members lin Γ)[j]? = some a)
       exact ⟨h.1,h.2.1,fun yes => by rw [h.2.2 yes]; cases q <;> simp_all [grade,Quantitative.linear]⟩
 
 def available (Γ : Scope) (lin : Bool) (a : Ty) :=
-  Spine.mask (Spine.directory (members lin Γ).reverse) a
+  Permutation.positions (members lin Γ) a
 
-theorem read_hit {Γ a lin j} (bit : (available Γ lin a).testBit j = true) :
+theorem read_hit {Γ a lin j} (bit : j ∈ available Γ lin a) :
     Core.check (types Γ) a (.var (restore lin Γ j)) = true ∧
       UseCount.Cert (Quantitative.flow (grades Γ) a (.var (restore lin Γ j)))
         (if lin then ⟨2^j,1⟩ else ⟨0,0⟩) := by
-  rw [available,Spine.lookup,List.reverse_reverse] at bit
+  rw [available,Permutation.mem_positions] at bit
   obtain ⟨ty,q,slot⟩ := restore_hit bit
   refine ⟨decide_eq_true ty,?_⟩
   cases lin with
@@ -83,12 +84,25 @@ structure Block where
   c : Nat
   term : Values → Evidence
 
--- Reusable and linear reads share one checked selector. Restore the
--- lexical position before interpreting the resulting evidence.
-def read (Γ : Scope) (a : Ty) (lin : Bool) (on i : Nat) : Block :=
-  let q := ReadMask.lookup (available Γ lin a) on i
-  ⟨q.slots,q.rows,if lin then q.weight else 0,if lin then on else 0,
-    fun v => .var (restore lin Γ (v q.weight).log2)⟩
+-- Only linear reads need power-of-two weights. For an unrestricted
+-- read the dense ordinal ranges over the same eligible positions and
+-- the resource footprint is identically zero.
+structure Access where
+  block : Block
+  inputs : Option Nat → Option (List Nat)
+
+def selection (Γ : Scope) (a : Ty) (lin : Bool) (on i : Nat) : Access :=
+  let positions := available Γ lin a
+  if lin then
+    let q := ReadMask.lookup (Permutation.mask positions) on i
+    ⟨⟨q.slots,q.rows,q.weight,on,fun v => .var (restore true Γ (v q.weight).log2)⟩,
+      fun j => some (q.inputs j)⟩
+  else
+    let q := ChoiceTape.lookup positions on i
+    ⟨⟨q.slots,q.gates,0,0,fun v => .var (restore false Γ (q.pick v))⟩,q.inputs⟩
+
+def read (Γ : Scope) (a : Ty) (lin : Bool) (on i : Nat) :=
+  (selection Γ a lin on i).block
 
 -- Application sequences two computations. Pair introduction checks
 -- both arms against the same footprint. Case elimination uses both
@@ -172,18 +186,22 @@ theorem read_ok {Γ a lin on i} {v : Values} (zero : v 0 = 0) (unit : v 1 = 1)
     (pass : Accept (read Γ a lin on i).gates v) :
     Good Γ a ((read Γ a lin on i).term v) (v (read Γ a lin on i).w)
       (v (read Γ a lin on i).c) (v on) := by
-  let q := ReadMask.lookup (available Γ lin a) on i
-  obtain ⟨off,active⟩ := q.sound unit power fixed pass
-  constructor
-  · intro h
-    cases lin <;> simp only [read,if_true,Bool.false_eq_true,if_false]
-    · exact ⟨zero,zero⟩
-    · exact ⟨off h,h⟩
-  · intro h
-    obtain ⟨j,hz,hit⟩ := active h
-    have yes := read_hit hit
+  cases lin with
+  | false =>
+    let q := ChoiceTape.lookup (available Γ false a) on i
+    have exactRead := ChoiceTape.lookup_exact (row:=available Γ false a) (on:=on) (i:=i)
+      (Permutation.positions_nodup _ _) zero unit fixed pass
+    refine ⟨fun _ => ⟨zero,zero⟩,fun active => ?_⟩
+    have hit : q.pick v ∈ available Γ false a := (exactRead.2 active).1
+    simpa [read,selection,q,zero] using read_hit hit
+  | true =>
+    let q := ReadMask.lookup (Permutation.mask (available Γ true a)) on i
+    obtain ⟨off,active⟩ := q.sound unit power fixed pass
+    refine ⟨fun h => ⟨off h,h⟩,fun h => ?_⟩
+    obtain ⟨j,hz,bit⟩ := active h
+    have hit := (Permutation.lookup ..).mp bit
     unfold q at hz
-    cases lin <;> simpa [read,hz,Nat.log2_two_pow,zero,h] using yes
+    simpa [read,selection,hz,Nat.log2_two_pow,h] using read_hit hit
 
 theorem compiled {Γ a on i} (r : Rule Γ a) {v : Values}
     (zero : v 0 = 0) (unit : v 1 = 1) (power : v 2 = 2^255)
@@ -297,8 +315,11 @@ def outer (globals : Ctx) : Scope := globals.map (·,false)
 
 def plan (source : String) {Γ a} (r : Rule Γ a) : Plan :=
   let b := build r 1 3
-  ⟨256,some 0 :: some 1 :: some (2^255) :: (b.slots ++ Compare.publicWords source),
-    b.gates ++ [.eq b.w 0,.eq b.c 0]⟩
+  -- Over naturals, zero total is equivalent to both components being
+  -- zero. The sum is a defined output even on a wholly forced path.
+  let total := 3+b.slots.length
+  ⟨256,some 0 :: some 1 :: some (2^255) :: (b.slots ++ none :: Compare.publicWords source),
+    b.gates ++ [.add b.w b.c total,.eq total 0]⟩
 
 def term {Γ a} (r : Rule Γ a) (v : Values) := (build r 1 3).term v
 
@@ -313,7 +334,7 @@ theorem transfer {globals a source inputs xs} (r : Rule (outer globals) a)
   have zero : values ys 0 = 0 := Scalar.constant bind rfl
   have unit : values ys 1 = 1 := Scalar.constant bind rfl
   have power : values ys 2 = 2^255 := Scalar.constant bind rfl
-  have fixed : Fixed (values ys) 3 ((build r 1 3).slots ++ Compare.publicWords source) := by
+  have fixed : Fixed (values ys) 3 ((build r 1 3).slots ++ none :: Compare.publicWords source) := by
     intro j k h
     rw [Nat.add_comm]
     exact Scalar.constant bind h
@@ -321,7 +342,8 @@ theorem transfer {globals a source inputs xs} (r : Rule (outer globals) a)
   obtain ⟨checked,eqs⟩ := pass
   obtain ⟨typed,used⟩ := (compiled r zero unit power (split fixed).1 checked).2 unit
   simp [Accept,Gate.holds,zero] at eqs
-  rw [eqs.1,eqs.2] at used
+  have closed := Nat.add_eq_zero_iff.mp (eqs.1.trans eqs.2)
+  rw [closed.1,closed.2] at used
   have ctx : types (outer globals) = globals := by simp [types,outer,Function.comp_def]
   have qs : grades (outer globals) = List.replicate globals.length .many := by
     simp [grades,outer,Function.comp_def,grade]

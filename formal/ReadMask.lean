@@ -137,7 +137,7 @@ theorem activated {on : Nat} (bit : on = 0 ∨ on = 1) (d x y : Nat) :
 
 open Record
 
--- All dynamic routing uses this contract. Unit and cap occupy slots 1
+-- Linear reads use this contract. Unit and cap occupy slots 1
 -- and 2. The activation address is 1 for an unconditional read.
 structure Lookup (m on i : Nat) where
   slots : Slots
@@ -180,17 +180,21 @@ private def sparse (m on i : Nat) : Lookup m on i :=
           rw [show v (i+3) = m by omega] at hit
           exact ⟨j,weight.symm.trans hz,hit⟩⟩
 
--- A singleton needs no address choice. Emit its affine scaled weight
--- in both cases. Even the plan for a single reusable variable then
--- has a defined value, but its compact opening contains no words.
+-- A singleton has no rank choice. With a variable activation we
+-- scale just the known weight. An unconditional read uses it directly.
 private def singleton (lo on i : Nat) : Lookup (interval lo 0) on i :=
-  ⟨[some (2^lo),none],[.mul on i (i+1)],i+1,
-    fun rank => [if rank.isSome then 2^lo else 0],by
-      intro v _ _ fixed pass
-      have scale : v i = 2^lo := fixed 0 _ rfl
-      simp [Accept,Gate.holds,scale] at pass
-      exact ⟨fun off => by rw [← pass,off,Nat.zero_mul],fun active =>
-        ⟨lo,by rw [← pass,active,Nat.one_mul],(interval_iff ..).mpr (by omega)⟩⟩⟩
+  if h : on = 1 then
+    ⟨[some (2^lo)],[],i,fun _ => [],by
+      intro v unit _ fixed _
+      exact ⟨by simp [h,unit],fun _ => ⟨lo,fixed 0 _ rfl,(interval_iff ..).mpr (by omega)⟩⟩⟩
+  else
+    ⟨[some (2^lo),none],[.mul on i (i+1)],i+1,
+      fun rank => [if rank.isSome then 2^lo else 0],by
+        intro v _ _ fixed pass
+        have scale : v i = 2^lo := fixed 0 _ rfl
+        simp [Accept,Gate.holds,scale] at pass
+        exact ⟨fun off => by rw [← pass,off,Nat.zero_mul],fun active =>
+          ⟨lo,by rw [← pass,active,Nat.one_mul],(interval_iff ..).mpr (by omega)⟩⟩⟩
 
 private def run (lo d on i : Nat) : Lookup (interval lo d) on i :=
   if h : on = 1 then

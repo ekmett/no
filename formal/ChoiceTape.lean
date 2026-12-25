@@ -335,6 +335,86 @@ theorem local_addresses (emitted : build key tables i = some b) :
   obtain ⟨_,ok,rfl⟩ := built emitted
   exact (shape ok i).2.2.2
 
+-- A reusable read is a single choice with a possible activation.
+-- De Bruijn ranks need not be consecutive. Rank zero within the table
+-- refers to the nearest eligible binder, wherever that binder occurs.
+structure Lookup where
+  slots : Slots
+  gates : List Gate
+  pick : Values → Nat
+  inputs : Option Nat → Option (List Nat)
+
+def lookup (row : List Nat) (on i : Nat) : Lookup :=
+  match row with
+  | [] => ⟨[],[.eq on 0],fun _ => 0,fun rank => if rank.isSome then none else some []⟩
+  | [x] => ⟨[],[],fun _ => x,fun rank => if rank.getD x = x then some [] else none⟩
+  | x::y::xs =>
+    let row := x::y::xs
+    if on = 1 then
+      let b := emit [row] i
+      ⟨b.slots,b.gates,fun v => (b.choices v).headD x,fun rank => rank.bind fun j => b.inputs [j]⟩
+    else
+      let last := xs.length+1
+      ⟨[some last,none,none,none],[.mul on i (i+1),.add (i+2) (i+3) (i+1)],
+        fun v => row[v (i+2)]?.getD x, fun rank => match rank with
+        | none => some [0,0,0]
+        | some z => do
+          let j ← row.idxOf? z
+          return [last,j,last-j]⟩
+
+-- Inactivity has a single possible pair of values. Activation reduces
+-- to the same ordinal equation used for mixed declaration choices.
+theorem activated {n on j slack : Nat} (positive : 0 < n) (bit : on = 0 ∨ on = 1) :
+    j + slack = on * (n-1) ↔
+      (on = 0 ∧ j = 0 ∧ slack = 0) ∨
+      (on = 1 ∧ j < n ∧ slack = n-1-j) := by
+  rcases bit with rfl | rfl <;> simp [ordinal_iff positive]
+
+theorem lookup_exact {row on i} {v : Values} (nd : List.Nodup row)
+    (zero : v 0 = 0) (unit : v 1 = 1)
+    (fixed : ∀ j k, (lookup row on i).slots[j]? = some (some k) → v (i+j) = k)
+    (ok : Accept (lookup row on i).gates v) :
+    let q := lookup row on i
+    (v on = 0 → q.inputs none = some (payload v i q.slots)) ∧
+    (v on = 1 → q.pick v ∈ row ∧ q.inputs (some (q.pick v)) = some (payload v i q.slots)) := by
+  match row with
+  | [] =>
+    have off : v on = 0 := (show v on = v 0 from ok _ List.mem_cons_self).trans zero
+    simp [lookup,payload,off]
+  | [x] => simp [lookup,payload]
+  | x::y::xs =>
+    by_cases h : on = 1
+    · subst on
+      have pinned : v i = xs.length+1 := fixed 0 _ rfl
+      have eq : v (i+1) + v (i+2) = v i := ok _ List.mem_cons_self
+      obtain ⟨bound,slack⟩ := (ordinal_iff (n:=(x::y::xs).length) (by simp)).mp (eq.trans pinned)
+      change v (i+2) = xs.length+1-v (i+1) at slack
+      have hit := List.getElem?_eq_getElem bound
+      simp only [lookup,if_true,emit,hit,Option.getD_some,List.headD_cons]
+      simp [unit,rank nd hit,payload,slack,List.getElem_mem bound]
+    · simp only [lookup,if_neg h] at fixed ok ⊢
+      have pinned : v i = xs.length+1 := fixed 0 _ rfl
+      simp [Accept,Gate.holds,pinned] at ok
+      have eq : v (i+2) + v (i+3) = v on * ((x::y::xs).length - 1) := ok.2.trans ok.1.symm
+      constructor
+      · intro off
+        have z := ok.1
+        rw [off,Nat.zero_mul] at eq z
+        obtain ⟨a,b⟩ := Nat.add_eq_zero_iff.mp eq
+        simp [payload,a,b,← z]
+      · intro active
+        obtain ⟨bound,slack⟩ :=
+          (((activated (by simp) (Or.inr active)).mp eq).resolve_left (by simp [active])).2
+        change v (i+3) = xs.length+1-v (i+2) at slack
+        have hit := List.getElem?_eq_getElem bound
+        have cap := ok.1
+        rw [active,Nat.one_mul] at cap
+        simp only [hit,Option.getD_some]
+        simp [rank nd hit,payload,slack,← cap,List.getElem_mem bound]
+
+#print axioms activated
+#print axioms lookup_exact
+
 #guard (build id ([] : List (List Nat)) 4096).isSome
 #guard (build id [[1],[2]] 4096).isSome
 #guard (build id [[1],[]] 0).isNone

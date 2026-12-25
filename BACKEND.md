@@ -492,18 +492,30 @@ produce an integer equation.
 
 #### Choosing among alternatives
 
-Each general read selects a binder of the required type and grade.
-A public mask has one set bit per matching position within that grade,
-up to 256 positions. Unrestricted globals follow unrestricted locals.
-[Routing.restore_hit](formal/Routing.lean) recovers the position in the
-combined context. A linear read at position `j` contributes weight
-`2^j` and count 1. An unrestricted read contributes two zeros.
+Each read selects a binder of the required type and grade. Count
+unrestricted globals after unrestricted locals and number both grades
+from the nearest binder out. [Routing.restore_hit](formal/Routing.lean)
+recovers the position in the combined context.
 
-[ReadMask.lookup](formal/ReadMask.lean) chooses the equations from
-the public mask. A single matching position needs no choice. Its
-weight is the activation times the known power of two. The compact
-opening omits this affine output, so even a plan with no address
-choices, such as `a -> a`, can have an empty compact opening.
+An **unrestricted read** contributes zero weight and count. Select
+an ordinal in the [table](formal/ChoiceTape.lean) of matching positions.
+With `k > 1` entries, ordinal `j` and activation `s`, require
+
+```
+j + slack = s * (k − 1)
+```
+
+An active read uses the same ordinal equation as a declaration choice.
+An inactive read has just one encoding, with both values zero.
+A single matching binder needs no equation or opening. For example,
+in `a -> b -> a -> a` the two eligible positions are 0 and 2, reached
+by ordinals 0 and 1. Unrestricted positions can extend beyond 255.
+
+A **linear read** at rank `j` contributes weight `2^j` and count 1
+when active. The mask has a set bit at each matching rank, so it
+supports at most 256 linear positions. [ReadMask.lookup](formal/ReadMask.lean)
+chooses the equations from the mask. A single matching position has
+a known weight, scaled by activation for a conditional read.
 
 For consecutive matching positions `l` through `l+d`, factor a
 smaller power of two. An unconditional read uses
@@ -541,7 +553,7 @@ inside the application `f (fst p)`.
 A binary choice splits its activation into two natural numbers whose
 sum equals the parent's activation. The root starts at 1. Exactly one
 child of a selected choice is active. Both children of an inactive
-choice are inactive. A disabled sparse read uses the mask 1.
+choice are inactive. A disabled sparse linear read uses the mask 1.
 All disabled reads contribute zero weight and count. Thus `fst p`
 and `snd p` can have distinct openings even when `p` offers two
 identical types.
@@ -554,7 +566,7 @@ to a sum. For example, `cases (fst (k x)) f g` first consumes the
 linear head `k` and any resources used by `x`. Nested cases may select
 different binders of the same type. The planner counts each use of a
 linear head while descending into its arguments and handlers. The read
-masks retain every lexical address, and the equations check which
+tables retain every lexical address, and the equations check which
 binder each occurrence actually uses. When a pair offers two values
 of the same type, the plan chooses the projection before checking any
 further applications or handlers. Both projections remain available
@@ -567,8 +579,11 @@ in this situation.
 
 Linear application adds the two footprints. An unrestricted argument
 must use no linear resource. A linear lambda with activation `s` and
-output `(w,n)` requires body `(2w+s,n+s)`. Both root totals must be
-zero. [Routing.compiled](formal/Routing.lean) proves that an active
+output `(w,n)` requires body `(2w+s,n+s)`. The root computes
+`w+n` and checks it against zero. Over naturals this forces both
+components to vanish. The sum is an affine output, so a plan like
+`a -> a` with only forced reads has an empty compact opening.
+[Routing.compiled](formal/Routing.lean) proves that an active
 branch supplies typed evidence with its stated footprint and an
 inactive branch has zero footprint.
 
@@ -580,9 +595,11 @@ the opening disables it. Each read has the following cost.
 
 | Matching positions | Unconditional slots | Gates | Conditional slots | Gates |
 | --- | ---: | ---: | ---: | ---: |
-| One | 2 | 1 | 2 | 1 |
-| Two or more consecutive | 5 | 2 | 8 | 5 |
-| With gaps | 10 | 7 | 14 | 11 |
+| Unrestricted, one | 0 | 0 | 0 | 0 |
+| Unrestricted, several | 3 | 1 | 4 | 2 |
+| Linear, one | 1 | 0 | 2 | 1 |
+| Linear, several consecutive | 5 | 2 | 8 | 5 |
+| Linear, with gaps | 10 | 7 | 14 | 11 |
 
 A binary choice adds four slots and three gates. The 4,096-slot cap applies to the
 whole plan. Failure to produce a plan or encode a term says nothing

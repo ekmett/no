@@ -1,6 +1,5 @@
 import CompareText
 import EventText
-import ReadMask
 import PermutationTape
 import Scalar
 import TermLink
@@ -12,59 +11,6 @@ import UseCount
 namespace No.Spine
 open Core Record
 open Kernel (Grade)
-
-deriving instance Hashable for Grade, Ty
-
--- Read the telescope outside in. Entering the last binder first gives
--- de Bruijn slot zero. Different binders of one type share a bit mask.
-abbrev Directory := Std.HashMap Ty Nat
-
-def mask (table : Directory) (a : Ty) := table[a]?.getD 0
-
--- Carry the next weight through the fold, avoiding a length traversal
--- of every suffix of the public telescope.
-private def index : Ctx → Nat × Directory
-  | [] => (1, ∅)
-  | a::xs =>
-    let (w,t) := index xs
-    (w+w, t.insert a (mask t a ||| w))
-
-def directory (xs : Ctx) := (index xs).2
-
-private theorem weight (xs : Ctx) : (index xs).1 = 2^xs.length := by
-  induction xs <;> simp_all [index,Nat.pow_succ,Nat.mul_two]
-
-private theorem enter (a : Ty) (xs : Ctx) :
-    directory (a::xs) = (directory xs).insert a (mask (directory xs) a ||| 2^xs.length) := by
-  simp [directory,index,weight]
-
-theorem lookup (xs : Ctx) (a : Ty) (j : Nat) :
-    (mask (directory xs) a).testBit j = true ↔ xs.reverse[j]? = some a := by
-  induction xs with
-  | nil => simp [directory,index,mask]
-  | cons x xs ih =>
-    simp only [enter,mask,Std.HashMap.getElem?_insert,beq_iff_eq,
-      List.reverse_cons,List.getElem?_append,List.length_reverse]
-    unfold mask at ih
-    by_cases within : j < xs.length
-    · rw [if_pos within]
-      split
-      · rename_i eq
-        subst x
-        simp [Ne.symm (Nat.ne_of_lt within),ih]
-      · exact ih
-    · rw [if_neg within]
-      have absent : xs.reverse[j]? = none := List.getElem?_eq_none (by simpa using Nat.le_of_not_lt within)
-      rw [absent] at ih
-      by_cases last : j = xs.length
-      · subst j
-        split <;> simp_all
-      · rw [List.getElem?_eq_none (by simp; omega)]
-        split
-        · rename_i eq
-          subst x
-          simp [Ne.symm last,ih]
-        · exact ih
 
 def arrows : Ctx → Ty → Ty
   | [], r => r
@@ -256,7 +202,6 @@ theorem cost (emitted : compile p = some b) (source : String) :
   obtain ⟨slots,gates⟩ := PermutationTape.cost emitted
   exact ⟨by simpa [plan] using Nat.add_le_add_right slots (Compare.publicWords source).length,gates⟩
 
-#print axioms lookup
 #print axioms compiled
 #print axioms close
 #print axioms assigned

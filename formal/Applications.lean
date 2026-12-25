@@ -1,3 +1,4 @@
+import Spine
 import Candidates
 import Residual
 import Routing
@@ -8,6 +9,8 @@ import PlanTree
    Routing.transfer, independently of whether the policy found all terms. -/
 namespace No.Applications
 open Core Record Routing
+
+deriving instance Hashable for Kernel.Grade, Ty
 
 private abbrev Work := StateT Nat Option
 
@@ -93,10 +96,10 @@ private def search : Nat → Nat → List Ty → (Γ : Scope) → (goal : Ty) �
   | 0, _, _, _, _ => failure
   | depth+1, rounds, spent, Γ, goal => do
     spend
-    guard ((members true Γ).length ≤ 256 ∧ (members false Γ).length ≤ 256)
+    guard ((members true Γ).length ≤ 256)
     let mut ways ← introduce (Γ:=Γ) (search depth rounds spent) goal
     -- Count consumed linear heads by type during planning only. Keep
-    -- all positions in the actual scope and read masks. Equal-typed
+    -- all positions in the actual scope and read tables. Equal-typed
     -- binders remain distinct and the arithmetic checks their identities.
     let mut used := spent
     let mut seen : Std.HashSet (Ty × Bool) := ∅
@@ -121,14 +124,14 @@ private def search : Nat → Nat → List Ty → (Γ : Scope) → (goal : Ty) �
 -- Counting slots and projecting witness cells only need to know
 -- whether the activation address is the shared unit.
 private def layout (Γ : Scope) (a : Ty) (lin conditional : Bool) :=
-  ReadMask.lookup (available Γ lin a) (if conditional then 0 else 1) 0
+  selection Γ a lin (if conditional then 0 else 1) 0
 
 -- A projection may repeat a previously assembled prefix in both arms.
 -- Charge unfolded blocks before allocating any plan slots.
 private def measure {Γ a} (r : Rule Γ a) (conditional : Bool) (depth : Nat) : Work Unit := do
   guard (0 < depth)
   match r with
-  | .read lin => spend (layout Γ a lin conditional).slots.length
+  | .read lin => spend (layout Γ a lin conditional).block.slots.length
   | .lam q t =>
     if q then spend 3
     measure t conditional (depth-1)
@@ -152,7 +155,7 @@ private def measure {Γ a} (r : Rule Γ a) (conditional : Bool) (depth : Nat) : 
 
 def derive (s : EventText.Signature) : Option (Rule (outer s.globals) s.target.ty) := do
   let (some r,_) ← (search 256 4 [] (outer s.globals) s.target.ty).run 16384 | failure
-  let _ ← (measure r false 256).run 4093
+  let _ ← (measure r false 256).run 4092
   return r
 
 -- The producer alone sees the graph. Zero is the absent event used
@@ -182,9 +185,9 @@ private def access (g : EventText.Graph) (Γ : Scope) (a : Ty) (lin : Bool)
     | _ => none
   if i != 0 then guard (Γ[num]? = some (a,lin))
   let j := if i = 0 then 0 else ((Γ.take num).filter fun b => b.2 == lin).length
-  let z := if i = 0 then 0 else 2^j
-  let words := (layout Γ a lin conditional).inputs (if i = 0 then none else some j)
-  return ⟨words,if lin then z else 0,if lin && i != 0 then 1 else 0⟩
+  let words ← (layout Γ a lin conditional).inputs (if i = 0 then none else some j)
+  let used := lin && i != 0
+  return ⟨words,if used then 2^j else 0,if used then 1 else 0⟩
 
 private def produce (g : EventText.Graph) {Γ a} (r : Rule Γ a)
     (depth i : Nat) (conditional : Bool) : Option Output := do
@@ -269,7 +272,9 @@ private def compileCore (source : String) (s : EventText.Signature) : Option (Co
           rw [empty,h.goal]
           exact proof⟩
   let r ← derive s
-  return ⟨plan source r, fun g => (produce g r 0 g.root false).map Output.cells,
+  return ⟨plan source r, fun g => do
+      let result ← produce g r 0 g.root false
+      return result.cells ++ [result.w + result.c],
     term r, rfl, fun ready ok => transfer r ready ok⟩
 
 -- Both branches retain the source interpretation, including the
