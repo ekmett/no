@@ -1584,6 +1584,16 @@ context. In `x => <x,x>` the two alternatives start with the same linear
 input. In `x => add x x` the first argument consumes it, so the second
 use fails even if both arguments refer to the same node.
 
+Within one query proof, the kernel can reuse a successful check of a
+closed application against the same type constant in the same live or
+erased phase. This requires an empty context, no linear resources, and
+no growth of the term or number arena during that check. Linear arguments
+always go through the ordinary checker. The first check pays its full
+cost and every subsequent use still consumes a step and checks for
+cancellation. The kernel discards these results after each judgment.
+This rule applies to explicit evidence graphs and in-memory graph
+proposals. Textual proof checking retains its original accounting.
+
 The [reader](src/core/evidence.rs) requires references to earlier nodes.
 Each syntax tree has a depth limit of 256, counting global references
 as leaves. Chains of declarations can be longer. The `--steps` budget

@@ -40,9 +40,15 @@ class Latency(unittest.TestCase):
                 observe("import time; print('a', flush=True); time.sleep(60)", timeout=0.1)
 
     def test_reverse48(self):
+        self.check_reverse(48)
+
+    def test_reverse64(self):
+        self.check_reverse(64)
+
+    def check_reverse(self, length):
         # Long enough for shared tails in many different proof positions.
         # Require a full checked answer, independent of any time or step count.
-        xs = [0, 1, 2, 3] * 12
+        xs = [0, 1, 2, 3] * (length // 4)
         goal = f"rev {cases.sequence(xs)}"
         answer = f"{goal} {cases.sequence(xs[::-1])}"
         program = cases.corpus()["reverse"].program

@@ -1871,6 +1871,7 @@ fn query_evidence(
         k,
         q,
         goal,
+        false,
         proof,
         |proof, k| {
             let mut inputs = Vec::new();
@@ -1908,6 +1909,7 @@ fn verify_query<S>(
     k: &mut Kernel,
     q: &crate::frontend::Query,
     goal: Id,
+    shared: bool,
     source: &mut S,
     read_inputs: impl FnOnce(&mut S, &mut Kernel) -> Result<Vec<Word>, String>,
     read_term: impl FnOnce(&mut S, &mut Kernel) -> Result<Id, String>,
@@ -1926,7 +1928,11 @@ fn verify_query<S>(
     let term = read_term(source, k)?;
     #[cfg(all(test, feature = "bench"))]
     k.answer_phase(Phase::ProofCheck);
-    k.check_closed(term, goal, true)?;
+    if shared {
+        k.check_graph_proof(term, goal)?;
+    } else {
+        k.check_closed(term, goal, true)?;
+    }
     Ok((goal, term, inputs))
 }
 
@@ -2035,8 +2041,15 @@ fn try_proposal(
                 .ok_or("invalid proposal root")
         };
         let (goal, term) = (root(goal)?, root(term)?);
-        let (goal, term, inputs) =
-            verify_query(k, q, goal, &mut (), |_, _| Ok(Vec::new()), |_, _| Ok(term))?;
+        let (goal, term, inputs) = verify_query(
+            k,
+            q,
+            goal,
+            true,
+            &mut (),
+            |_, _| Ok(Vec::new()),
+            |_, _| Ok(term),
+        )?;
         if let Some(g) = graph {
             g.record(k, q, goal, term, inputs)?;
         }
@@ -2187,7 +2200,7 @@ impl Certificate<'_> {
                 k.check_closed(goal, TYPE, false)?;
                 let inputs = reader.inputs(k, q.inputs().len())?;
                 q.matches_claim(k, goal, &inputs)?;
-                k.check_closed(term, goal, true)?;
+                k.check_graph_proof(term, goal)?;
                 (goal, term, inputs)
             }
         };
@@ -2401,6 +2414,52 @@ mod tests {
             Parser::new("injected : void.")?.run(k, false)?;
             Ok("injected".into())
         });
+    }
+
+    #[test]
+    fn a_shared_child_still_counts_under_each_parent() -> Result<(), String> {
+        use crate::lf::{MAX_CHECK_DEPTH, NAT};
+        use Part::{App, Constant, Number};
+        let mut k = Kernel::new(100_000);
+        let mut parser = Parser::new("%query lt 0 1.")?;
+        parser.run(&mut k, false)?;
+        let q = &parser.program.queries[0];
+        let mut p = Proposal {
+            kernel: &mut k,
+            query: q,
+            nodes: vec![],
+        };
+        let add = p.push(Constant("add")).unwrap();
+        let zero = p.push(Number(0)).unwrap();
+        let step = p.push(App(add, zero)).unwrap();
+        let shared = p.push(App(step, zero)).unwrap();
+        let left = p.push(App(add, shared)).unwrap();
+        let mut right = shared;
+        for _ in 3..MAX_CHECK_DEPTH - 1 {
+            right = p.push(App(step, right)).unwrap();
+        }
+        let root = p.push(App(left, right)).unwrap();
+        assert!(p.push(App(left, root)).is_none());
+        let (left, root) = (p.nodes[left].0, p.nodes[root].0);
+
+        // Round-trip the depth boundary and feed the reader one more
+        // application of the same already seen prefix to the entire root.
+        let mut graph = evidence::Graph::new(&q.scope);
+        let ty = graph.root(&mut k, NAT)?;
+        let value = graph.root(&mut k, root)?;
+        let prefix = graph.index(left).unwrap();
+        let rows = graph.text.strip_prefix(evidence::HEADER).unwrap();
+        let read = |k: &mut Kernel, s: &str| evidence::Reader::new(s, &q.scope).judgment(k);
+        let good = format!("{rows}check {ty} {value}\n");
+        read(&mut k, &good)?;
+        let mut short = good.lines().count() - 1;
+        assert!(k
+            .isolated(&mut short, |k| read(k, &good))
+            .unwrap_err()
+            .contains("budget exhausted"));
+        let deep = format!("{rows}app {prefix} {value}\ncheck {ty} {}\n", value + 1);
+        assert!(read(&mut k, &deep).unwrap_err().contains("too deep"));
+        Ok(())
     }
 
     #[test]

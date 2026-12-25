@@ -157,8 +157,17 @@ pub struct Readback {
     ascriptions: HashMap<Id, Id>,
 }
 
+// Scope successful subjudgments to one closed proof in the current
+// signature. Keys must predate the check; neither the IDs nor the facts
+// can escape to another judgment, trial or source revision.
+struct CheckedArguments {
+    end: Id,
+    verified: HashSet<(Id, Id, bool)>,
+}
+
 enum Annotations<'a> {
     None,
+    Shared(&'a mut CheckedArguments),
     Record(&'a mut HashMap<Id, Option<Id>>),
     Recheck(&'a HashMap<Id, Id>),
 }
@@ -1629,9 +1638,55 @@ impl Kernel {
         if q == Qty::One {
             return self.check(t, ty, env, ann);
         }
-        self.check(t, ty, Residual::new(env.live && q == Qty::Many), ann)?;
+        let live = env.live && q == Qty::Many;
+        // The expected constant and the term belong to this exact
+        // signature. No binder can change their meaning or their usage.
+        if let Annotations::Shared(cache) = ann {
+            if self.context.is_empty()
+                && env.empty()
+                && t < cache.end
+                && ty < cache.end
+                && self.fixed_under(t, 0)
+                && matches!(self.node(t), App(..))
+                && matches!(self.node(ty), Const)
+            {
+                let key = (t, ty, live);
+                if cache.verified.contains(&key) {
+                    // Every incoming edge is charged, including a reuse.
+                    // Reading the graph already checked its longest path.
+                    self.tick()?;
+                    return Ok(env);
+                }
+                let arena = (self.nodes.len(), self.pool.mark());
+                let rest = self.check(t, ty, Residual::new(live), ann)?;
+                // Avoid caching a reduction that extends either arena.
+                if rest.empty() && arena == (self.nodes.len(), self.pool.mark()) {
+                    if let Annotations::Shared(cache) = ann {
+                        cache.verified.insert(key);
+                    }
+                }
+                return Ok(env);
+            }
+        }
+        self.check(t, ty, Residual::new(live), ann)?;
         Ok(env)
     }
+
+    pub(crate) fn check_graph_proof(&mut self, t: Id, goal: Id) -> Result<(), String> {
+        #[cfg(all(test, feature = "bench"))]
+        if self.answer_trace.is_some()
+            || self.observed_case.is_some()
+            || self.observed_motion.is_some()
+        {
+            return self.check_closed(t, goal, true);
+        }
+        let mut cache = CheckedArguments {
+            end: self.nodes.len(),
+            verified: HashSet::new(),
+        };
+        self.judgment(t, goal, true, &mut Annotations::Shared(&mut cache))
+    }
+
     pub fn check_closed(&mut self, t: Id, a: Id, live: bool) -> Result<(), String> {
         self.judgment(t, a, live, &mut Annotations::None)
     }
@@ -2054,6 +2109,69 @@ impl Kernel {
             None => text,
         }
     }
+}
+
+#[test]
+fn shared_arguments_remain_typed_and_charged() -> Result<(), String> {
+    let mut k = Kernel::new(100_000);
+    let zero = k.push(Num(Word::small(0)));
+    // Across judgments the same arena slots can refer to different syntax.
+    let ty = k.push(Pi(Qty::Many, NAT, NAT, Binder::Arrow));
+    let next = k.declare("next", ty, None)?;
+    let wrong = k.push(Integer(Word::small(0)));
+    for arg in [zero, wrong, zero] {
+        let result = k.isolated(&mut 1_000, |k| {
+            let inner = k.push(App(next, arg));
+            let outer = k.push(App(next, inner));
+            k.check_graph_proof(outer, NAT)
+        });
+        assert_eq!(result.is_ok(), arg == zero);
+    }
+
+    // One shared argument is valid erased but discards a linear binder
+    // in live code. Its earlier judgment cannot authorize that use.
+    let linear = k.arrow(NAT, NAT)?;
+    let consumer_ty = k.push(Pi(Qty::Many, linear, NAT, Binder::Arrow));
+    let consumer = k.declare("consume", consumer_ty, None)?;
+    let unused = k.lambda("x".into(), zero);
+    let hidden = k.push(App(consumer, unused));
+    let mut cache = CheckedArguments {
+        end: k.nodes.len(),
+        verified: HashSet::new(),
+    };
+    let mut test = |k: &mut Kernel, expected, grade| {
+        k.argument(
+            hidden,
+            expected,
+            grade,
+            Residual::new(true),
+            &mut Annotations::Shared(&mut cache),
+        )
+    };
+    let first = k.fuel;
+    test(&mut k, NAT, Qty::Zero)?;
+    // Each reuse consumes fuel. Exhaustion cannot convert a rejection
+    // into success or authorize an earlier proof in a different phase.
+    let before = k.fuel;
+    for _ in 0..8 {
+        test(&mut k, NAT, Qty::Zero)?;
+    }
+    let reused = before - k.fuel;
+    assert!(reused >= 8 && reused < 8 * (first - before));
+    k.fuel = 0;
+    assert!(test(&mut k, NAT, Qty::Zero).is_err());
+    k.fuel = before;
+    assert!(test(&mut k, INT, Qty::Zero).is_err());
+    assert!(test(&mut k, NAT, Qty::Many).is_err());
+    assert!(test(&mut k, NAT, Qty::One).is_err());
+    let stop = Interrupt::default();
+    k.set_interrupt(&stop);
+    stop.cancel();
+    assert!(test(&mut k, NAT, Qty::Zero)
+        .err()
+        .unwrap()
+        .contains("cancelled"));
+    Ok(())
 }
 
 #[cfg(test)]
