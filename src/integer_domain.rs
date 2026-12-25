@@ -582,7 +582,7 @@ impl Domain {
 }
 
 // Small inputs, including permutations, use machine subtraction directly.
-fn distance(p: &mut Pool, base: Word, mut end: Word) -> Option<usize> {
+pub(super) fn distance(p: &mut Pool, base: Word, mut end: Word) -> Option<usize> {
     if let (Some(l), Some(h)) = (base.index_value(), end.index_value()) {
         return h.checked_sub(l);
     }

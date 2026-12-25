@@ -10,6 +10,7 @@ mod census;
 mod checked;
 #[path = "checkpoint.rs"]
 mod checkpoint;
+mod coordinates;
 mod cover;
 #[path = "db.rs"]
 mod db;
@@ -1870,7 +1871,7 @@ impl State {
                 || !c.groups.is_empty()
                 || c.injections.len() + c.capacities.len() > 1);
         for group in &c.capacities {
-            if group.restrict(&mut c.bounds, filter).is_err() {
+            if group.restrict(p, &mut c.bounds, filter).is_err() {
                 return Step::Fail;
             }
         }
@@ -1904,7 +1905,9 @@ impl State {
         let mut support = c.support(p, db);
         if matches!(support, db::Support::Stable) {
             for free in &c.injections {
-                if let Some(result) = matching::injection(&mut c.bounds, free, filter) {
+                if let Some(result) =
+                    matching::injection(&mut c.bounds, free, (!decoded).then_some(&mut *p), filter)
+                {
                     support = result;
                     break;
                 }
@@ -1928,7 +1931,8 @@ impl State {
         // decoder edges or the support cache's dependency prefixes.
         if !decoded
             && c.groups.iter().any(|g| {
-                matching::injection(&mut c.bounds, &g.free, false) == Some(db::Support::Missing)
+                matching::injection(&mut c.bounds, &g.free, None, false)
+                    == Some(db::Support::Missing)
             })
         {
             return Step::Fail;

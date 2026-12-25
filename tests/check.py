@@ -3,6 +3,7 @@ import ast
 import itertools
 from pathlib import Path
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -644,7 +645,11 @@ allocate : allDifferent [A,B,C,D,E,F,G,H,I] -o
   seat [A,B,C,D,E,F,G,H,I].
 %query seat _.
 """
-assert run(crowded, "--steps", "1024") == ["no_answer"]
+def shift_dates(program):
+    return re.sub(r"\b[0-9]+\b", lambda m: str(2**300 + int(m[0])), program)
+
+for schedule in (crowded, shift_dates(crowded)):
+    assert run(schedule, "--steps", "1024") == ["no_answer"]
 # Exactly nine values and no forced placement. The same subset
 # remains impossible when the group requires a permutation.
 tight = crowded.replace("allDifferent", "permutation 9").replace("0 5", "1 6")
@@ -661,8 +666,13 @@ roster : allDifferent [11,A,B,C,D,E,F,G,H,X,Z] -o
   lt X Y -o shift [A,B,C,D,E,F,G,H,X,Z,Y].
 %query shift _.
 """
+# The same dates with a wider interval and explicit exclusions,
+# or translated together beyond machine-sized endpoints.
+extended = slots.replace("10 20 [X,Z]", "10 20 [X] -o inDomain 10 74 [Z]" +
+                         "".join(f" -o ne Z {day}" for day in range(21, 75)))
 for group in ("allDifferent", "atMost 1"):
-    assert run(slots.replace("allDifferent", group), "--steps", "2048") == ["no_answer"]
+    for schedule in (slots, extended, shift_dates(slots)):
+        assert run(schedule.replace("allDifferent", group), "--steps", "2048") == ["no_answer"]
 for lo in (0, 1000, 1 << 100):
     # Two wires share two nonconsecutive values. The third is forced
     # only when the union has exactly three members.

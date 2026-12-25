@@ -41,8 +41,10 @@ of at most 64 consecutive machine naturals, the solver can count the
 union exactly after removing holes. Fewer values than cells rule out a
 solution. Equal counts require each available value to occur, so a
 unique possible location forces that cell. This works with separate
-`inDomain` guards, shifted intervals and nonconsecutive values. Larger
-spans retain the ordinary exclusions.
+`inDomain` guards, shifted intervals and nonconsecutive values.
+Before scanning more than 64 exclusions per cell on average, the
+solver checks that the remaining endpoints fit. Successful indexed
+scans still account for every exclusion.
 
 A sufficient total count can still hide a shortage among a subset of
 cells. The solver looks for a matching from the remaining cells to
@@ -85,8 +87,28 @@ set of `d` values. More than `K*d` positions prove a shortage. Exactly
 the set. The resulting exclusions also reach other constraints on
 the same wires. This single pass can miss other tight sets. It scans
 at most 64 exclusions per free position on average and skips the
-mask test if the window or scan would be larger. Decoder walks use
-the original clauses throughout.
+indexed test if the window or scan would be larger. Decoder walks
+use the original clauses throughout.
+
+When the indexed window does not fit, ordinary search can still use
+the same checks for `allDifferent` and `atMost` on up to 64 positions.
+For example, a window from day 1 to day 65 with day 2 unavailable
+has only 64 possible dates. Translating every date by a large integer
+leaves these choices intact. Each distinct available value has one
+column, even where intervals overlap. Repeated positions retain
+separate rows. A fixed value consumes capacity exactly where it
+occurs in the free domains.
+
+This second pass requires both bounds on every free position and
+at most 64 recorded exclusions per free position on average. An
+interval with more than 64 values even after deducting every recorded
+exclusion stops the pass early. The solver then removes duplicate
+and exterior exclusions before counting actual choices. It visits
+at most 64 choices per position, skipping gaps between intervals,
+and stops if their union exceeds 64. A missing bound or an overrun
+leaves the domains unchanged. The solver checks shortages on these
+columns and translates any deletions back to the original values
+and wires. Decoder walks retain their existing choices.
 
 For `allDifferent` and `atMost 1`, ordinary search can also find tight
 sets that span several different domains. It tries this when another

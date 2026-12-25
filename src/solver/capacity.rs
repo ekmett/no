@@ -1,6 +1,6 @@
 //! Necessary conditions for the checked atMost relation. One position
 //! per occurrence, including repeated reads of the same wire.
-use super::{matching, zero, Constraints, Domains, Id, Pool, State, Step, Term, Word};
+use super::{coordinates, matching, zero, Constraints, Domains, Id, Pool, State, Step, Term, Word};
 
 pub(super) struct Group {
     limit: usize,
@@ -67,20 +67,27 @@ impl Group {
         Some((base, n, masks))
     }
 
-    pub(super) fn restrict(&self, bounds: &mut Domains, interact: bool) -> Result<(), ()> {
+    pub(super) fn restrict(
+        &self,
+        p: &mut Pool,
+        bounds: &mut Domains,
+        interact: bool,
+    ) -> Result<(), ()> {
         let Some((base, n, rows)) = self.masks(bounds) else {
-            return Ok(());
+            return coordinates::restrict(p, bounds, &self.free, &self.fixed, self.limit, interact);
         };
         let rows = &rows[..n];
         let allowed = if interact && self.limit == 1 {
-            let Some(allowed) = matching::unit(rows)? else {
+            let Some(allowed) = matching::unit(rows, true)? else {
                 return Ok(());
             };
             allowed
         } else {
             filter(self.limit, rows, rows)?
         };
-        publish(bounds, base, &self.free, rows, &allowed);
+        publish(bounds, &self.free, rows, &allowed, |i| {
+            Word::small(base + i)
+        });
         Ok(())
     }
 }
@@ -89,18 +96,17 @@ impl Group {
 // one wire have the same domain and receive the same restrictions.
 pub(super) fn publish(
     bounds: &mut Domains,
-    base: usize,
     free: &[Id],
     rows: &[u64],
     allowed: &[u64],
+    mut value: impl FnMut(usize) -> Word,
 ) {
     for (i, id) in free.iter().enumerate() {
         let mut removed = rows[i] & !allowed[i];
         if removed != 0 && !free[..i].contains(id) {
             let d = bounds.get_mut(id).unwrap();
             while removed != 0 {
-                let v = base + removed.trailing_zeros() as usize;
-                d.exclude(&[Word::small(v)]);
+                d.exclude(&[value(removed.trailing_zeros() as usize)]);
                 removed &= removed - 1;
             }
         }
@@ -203,5 +209,51 @@ mod tests {
         let kept = filter(2, &rows, &[5]).unwrap();
         assert_eq!(&kept[..5], &[5, 5, 1, 4, 10]);
         assert!(filter(1, &[u64::MAX; 64], &[]).is_ok());
+    }
+
+    #[test]
+    fn sparse_positions_keep_their_values_across_rewind() {
+        for base in ["10", "18446744073709551612", &"1".repeat(100)] {
+            let mut p = Pool::new();
+            let origin = p.integer(base);
+            let day = |p: &mut Pool, i| {
+                let mut x = origin;
+                p.add(&mut x, Word::small(i));
+                x
+            };
+            let mut bounds = Domains::default();
+            let high = day(&mut p, 65);
+            let outside = day(&mut p, 128);
+            // Two repeated wires fill the two available dates 0 and
+            // 64. An exterior exclusion shares the low bits of both.
+            for id in [7, 3] {
+                let d = bounds.entry(id).or_default();
+                d.lower(&p, origin);
+                d.upper(&p, high);
+                for i in 1..64 {
+                    d.exclude(&[day(&mut p, i)]);
+                }
+                d.exclude(&[high, high, outside]);
+            }
+            let lo = day(&mut p, 63);
+            let pin = day(&mut p, 66);
+            let d = bounds.entry(5).or_default();
+            d.lower(&p, lo);
+            d.upper(&p, pin);
+            d.exclude(&[lo]);
+            let group = Group {
+                limit: 2,
+                free: vec![5, 7, 3, 7, 3],
+                fixed: vec![pin, outside, pin],
+            };
+            group.restrict(&mut p, &mut bounds, true).unwrap();
+            // Exercise pool slot reuse before reading back the new
+            // exclusion at offset 64, which was never supplied as a literal.
+            let _ = day(&mut p, 200);
+            let x = day(&mut p, 64);
+            assert!(bounds[&3].allows(&p, x) && bounds[&7].allows(&p, origin));
+            assert!(!bounds[&5].allows(&p, x) && !bounds[&5].allows(&p, pin));
+            assert!(bounds[&5].allows(&p, high));
+        }
     }
 }

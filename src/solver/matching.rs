@@ -1,6 +1,6 @@
 //! Matching and support for finite natural domains of capacity one.
 //! A successful matching supplies no assignments or LF evidence.
-use super::{capacity, db::Support, Domains, Id};
+use super::{capacity, coordinates, db::Support, Domains, Id, Pool, Word};
 
 // Check the proposed Hall witness against the original domains. Count
 // every wire whose whole domain lies inside the cut, independent of
@@ -123,14 +123,41 @@ fn coverage(rows: &[u64]) -> (u64, u64) {
     (union, shared)
 }
 
-// atMost 1 admits only distinct wires and pins after suspension. Its
-// masks still contain a singleton row for each in-window pin.
-pub(super) fn unit(rows: &[u64]) -> Result<Option<[u64; 64]>, ()> {
-    let (_, shared) = coverage(rows);
+// Check feasibility even after the last interacting constraint has
+// discharged. Only another constraint needs the extra support pass.
+pub(super) fn unit(rows: &[u64], filter: bool) -> Result<Option<[u64; 64]>, ()> {
     match Matching::find(rows) {
-        Ok(m) => m.filter(rows, shared),
-        Err(cut) => capacity::filter(1, rows, &[cut]).map(Some),
+        Ok(m) if filter => m.filter(rows, coverage(rows).1),
+        Ok(_) => Ok(None),
+        Err(cut) if shortage(rows, cut).is_some() => Err(()),
+        Err(_) => Ok(None),
     }
+}
+
+fn indexed(bounds: &Domains, free: &[Id], rows: &mut [u64; 65]) -> Option<usize> {
+    let mut base = usize::MAX;
+    for id in free {
+        base = base.min(bounds[id].endpoints()?.0.index_value()?);
+    }
+    // Before an expensive scan, establish that no later high endpoint
+    // will invalidate it. Keep all successful indexed scans.
+    let head = &free[..free.len().min(rows.len())];
+    let mut left = 64 * head.len();
+    for (i, id) in head.iter().enumerate() {
+        let d = &bounds[id];
+        if let Some(rest) = left.checked_sub(d.extent().2) {
+            left = rest;
+        } else {
+            for id in &head[i..] {
+                if bounds[id].endpoints()?.1.index_value()? > base.saturating_add(63) {
+                    return None;
+                }
+            }
+            left = usize::MAX;
+        }
+        rows[i] = d.exact_mask(base)?;
+    }
+    Some(base)
 }
 
 // State::cells has rejected aliases and duplicate occupied values,
@@ -138,20 +165,21 @@ pub(super) fn unit(rows: &[u64]) -> Result<Option<[u64; 64]>, ()> {
 // assignment injects these wires into the union of their domains.
 // At equal cardinality each bit must be used. Only then is a sole
 // support forced. Offset zero may itself denote the value zero.
-pub(super) fn injection(bounds: &mut Domains, free: &[Id], filter: bool) -> Option<Support> {
-    let mut base = usize::MAX;
-    for id in free {
-        base = base.min(bounds[id].endpoints()?.0.index_value()?);
-    }
-    let mut rows = [0; 64];
-    for (i, id) in free.iter().enumerate() {
-        let bits = bounds[id].exact_mask(base)?;
-        // Only a 65th *exact* mask proves a shortage. An unbounded
-        // wire could use a value outside this interval.
-        let Some(row) = rows.get_mut(i) else {
-            return Some(Support::Missing);
-        };
-        *row = bits;
+pub(super) fn injection(
+    bounds: &mut Domains,
+    free: &[Id],
+    p: Option<&mut Pool>,
+    filter: bool,
+) -> Option<Support> {
+    let mut rows = [0; 65];
+    let Some(base) = indexed(bounds, free, &mut rows) else {
+        return coordinates::restrict(p?, bounds, free, &[], 1, filter)
+            .err()
+            .map(|()| Support::Missing);
+    };
+    // Only a 65th exact mask proves a shortage.
+    if free.len() > 64 {
+        return Some(Support::Missing);
     }
     let rows = &rows[..free.len()];
     let (union, shared) = coverage(rows);
@@ -171,7 +199,9 @@ pub(super) fn injection(bounds: &mut Domains, free: &[Id], filter: bool) -> Opti
     }
     if filter {
         match m.filter(rows, shared) {
-            Ok(Some(allowed)) => capacity::publish(bounds, base, free, rows, &allowed),
+            Ok(Some(allowed)) => {
+                capacity::publish(bounds, free, rows, &allowed, |i| Word::small(base + i))
+            }
             Ok(None) => (),
             Err(()) => return Some(Support::Missing),
         }
@@ -222,7 +252,8 @@ mod tests {
                 let rows = &rows[..n];
                 let mut expected = [0; 4];
                 let live = enumerate(rows, 0, &mut expected);
-                let result = unit(rows);
+                let result = unit(rows, true);
+                assert_eq!(unit(rows, false).is_ok(), live);
                 assert_eq!(result.is_ok(), live, "{rows:?}");
                 if let Ok(allowed) = result {
                     let kept = allowed.as_ref().map_or(rows, |a| &a[..n]);
@@ -245,16 +276,16 @@ mod tests {
     #[test]
     fn no_cuts_for_cycles_or_paths_to_vacancies() {
         let cycle = std::array::from_fn::<_, 64, _>(|i| 3u64.rotate_left(i as u32));
-        assert_eq!(unit(&cycle), Ok(None));
+        assert_eq!(unit(&cycle, true), Ok(None));
         // A chain ending in an unmatched value can shift along its
         // whole length. Keeping just the matched edges would be wrong.
-        assert_eq!(unit(&cycle[..63]), Ok(None));
+        assert_eq!(unit(&cycle[..63], true), Ok(None));
     }
 
     #[test]
     fn missing_endpoint_is_not_a_finite_domain() {
         let mut bounds = Domains::default();
-        let p = Pool::new();
+        let mut p = Pool::new();
         for id in 0..3 {
             let d = bounds.entry(id).or_default();
             d.upper(&p, Word::small(1));
@@ -263,21 +294,30 @@ mod tests {
             }
         }
         // A default zero origin would manufacture a three-for-two shortage.
-        assert_eq!(injection(&mut bounds, &[0, 1, 2], true), None);
+        assert_eq!(injection(&mut bounds, &[0, 1, 2], Some(&mut p), true), None);
     }
 
     #[test]
     fn requires_exact_domains_before_rejecting_overflow() {
         let mut bounds = Domains::default();
-        let p = Pool::new();
+        let mut p = Pool::new();
         let free: Vec<_> = (0..65).collect();
         for &id in &free {
             let d = bounds.entry(id).or_default();
             d.lower(&p, zero());
             d.upper(&p, Word::small(63));
         }
-        assert_eq!(injection(&mut bounds, &free, true), Some(Support::Missing));
+        // A long redundant prefix still permits a fully indexed
+        // shortage, but cannot hide an out-of-range final row.
+        bounds
+            .get_mut(&0)
+            .unwrap()
+            .exclude(&vec![Word::small(64); 65 * 64 + 1]);
+        assert_eq!(
+            injection(&mut bounds, &free, Some(&mut p), true),
+            Some(Support::Missing)
+        );
         bounds.insert(64, Domain::point(Word::small(64)));
-        assert_eq!(injection(&mut bounds, &free, true), None);
+        assert_eq!(injection(&mut bounds, &free, Some(&mut p), true), None);
     }
 }
