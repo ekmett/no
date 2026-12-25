@@ -150,10 +150,13 @@ tests. Try a quick fix on `identity : nat -o nat = _.` to synthesize a body.
 
 [CI](.github/workflows/check.yml) checks code changes on pushes and pull requests.
 These runs check every Lean specification with warnings fatal and compile the
-generated C for `no-lean` with `-O0` to save build time. Local, nightly and
-manual builds keep Lake's default optimization.
-Nightly and manual runs also audit the Lean axioms and exercise the
-comparison backend. The Rattle build and GPU benchmarks run separately.
+generated C for `no-lean` with `-O0` to save build time. Lake can reuse
+verified modules when their source, options and dependencies match.
+Nightly and manual runs rebuild from source, audit the Lean axioms and
+exercise the comparison backend. Only a successful full Lean job on `main`
+can publish a module snapshot for later pushes and pull requests.
+Local and full builds keep Lake's default optimization.
+The Rattle build and GPU benchmarks run separately.
 The [consistency suite](tests/consistency.py)
 includes the full Hurkens regression and bounded attempts to construct `void`.
 
