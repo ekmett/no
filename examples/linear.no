@@ -6,9 +6,9 @@ g : A -o B.
 
 both : A -o B & B = fn x => <f x, g x>.
 useLeft : A -o B = fn x => fst (both x).
-cancel : Not B -o B -o Void = fn n b => cut n b.
-involution : Not (Not A) -o A = fn x => x.
-against : (A -o B) -o Not B -o A -o Void =
+cancel : not B -o B -o void = fn n b => cut n b.
+involution : not (not A) -o A = fn x => x.
+against : (A -o B) -o not B -o A -o void =
   fn h nb a => cut nb (h a).
 
 # Higher-order abstract syntax with a linear local typing assumption.

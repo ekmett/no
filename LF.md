@@ -69,9 +69,9 @@ sources alongside any certificate intended for later replay.
   than arrows. Lambda terms check against expected products.
 - `nat` literals share the solver's growable representation. Fully applied
   `add` and `mul` compute on closed numerals during conversion.
-- `Not A` is a first-class type. `Not (Not A)` converts to `A`.
-  `cut p n` consumes complementary evidence and returns `Void`.
-  The prefix operations `Not`, `fst`, `snd` and the two operands of `cut`
+- `not A` is a first-class type. `not (not A)` converts to `A`.
+  `cut p n` consumes complementary evidence and returns `void`.
+  The prefix operations `not`, `fst`, `snd` and the two operands of `cut`
   take atoms. Parenthesize applications used in those positions.
 - `<x, y>` offers a choice. Only one projection may consume a linear pair.
   A linear resource used once in each branch has demand one. A resource
@@ -301,7 +301,8 @@ family kind. A family must be applied before it can be used as an object type.
 | Ordinary application `f x` | The instantiated codomain, possibly kinded | Check the function's product and the argument at its declared quantity. This is how a family computes a type. |
 | `fst`, `snd` | Selected object type | Both components of `&` must be object types, including when the checker infers a pair. |
 | `cases`, `unpack` | Expected `C : type` | Classify the expected type before checking handlers, even during erased checking. |
-| `cut` | `Void : type` | The positive operand must have an object type and the negative operand its refutation. There is no primitive eliminator for `Void`. |
+| `cut` | `void : type` | The positive operand must have an object type and the negative operand its refutation. The result can be instantiated at any object type. |
+| `absurd`, `contradict`, `runBot` | `R : type` | The inferred erased result argument instantiates the universal quantifier of `void`. |
 | `case`, `*_case` | `C : type` | The generated implicit result parameter has domain `type`. |
 | `case … return`, `*_caseDep`, `*_ind` | `P indices subject : type` | The generated motive returns an object type for each set of indices and scrutinee. |
 | `Refine` continuation and quotient `lift` | `b : type` | A checked erased parameter selects the result type. |
@@ -310,7 +311,7 @@ family kind. A family must be applied before it can be used as an object type.
 In particular, a motive `fn x => nat` can select the object type `nat`.
 The motive `fn x => type` fails because its body would require `type : type`.
 The same check prevents a handler from projecting the hidden type in
-`Not (pi (0 a : type). Not nat)`. The [Hurkens regression](tests/reject/hurkens.no)
+`not (pi (0 a : type). not nat)`. The [Hurkens regression](tests/reject/hurkens.no)
 shows what that projection would imply.
 
 Compare the [kernel](src/lf.rs), [generated products](src/data.rs) and
@@ -562,22 +563,22 @@ inhabitant of the resulting refutation type.
 ```
 five = 5.
 fifteen = 15.
-%synth large : Not (pi (w n : nat). LT n 10).
+%synth large : not (pi (w n : nat). LT n 10).
 ```
 
-Choosing `five` leaves the uninhabited arithmetic goal `Not (LT 5 10)`.
+Choosing `five` leaves the uninhabited arithmetic goal `not (LT 5 10)`.
 Choosing `fifteen` succeeds with `counter (fifteen) (decide)`. With
 `--weight fifteen=3 --bits 1 --proof` the decoder takes the latter branch.
 The LF verifier checks both the witness and its evidence. Use `%find` to
 enumerate naturals through a supplied bound. An unsuccessful search for
-an inhabitant of `A` never supplies a term of `Not A`.
+an inhabitant of `A` never supplies a term of `not A`.
 
 [An example](examples/refute.no) finds, checks and consumes a counterexample.
 
 ```
 Small : type = pi (w n : nat). LT n 10.
-%find bad through 20 : Not Small.
-exclude : Small -o Void = fn all => cut all bad.
+%find bad through 20 : not Small.
+exclude : Small -o void = fn all => cut all bad.
 ```
 
 For a single explicit product, the independent [Lean verifier](formal/README.md#natural-quantification)
@@ -585,7 +586,7 @@ can check the certificate against the original query. Try
 [the square-bound example](examples/counterexample.no).
 
 The returned term for `Small` is `counter 10 decide`. Replace the find command with
-`bad : Not Small = counter 10 decide.` to replay it without search.
+`bad : not Small = counter 10 decide.` to replay it without search.
 The checker instantiates the body at 10 and checks negative evidence for
 `LT 10 10`. The witness field inherits the product's quantity. `decide`
 checks closed `LT` and `NE` comparisons, their conjunctions and their refutations over exact naturals.
@@ -598,8 +599,8 @@ keeps type-level occurrences separate from live uses of a natural.
 
 ### Consuming a counterexample
 
-For `p : Not (pi (q x : A). B x)`, the expression `unpack p h` checks
-against `C` when `h` checks against `pi (q x : A). Not (B x) -o C`.
+For `p : not (pi (q x : A). B x)`, the expression `unpack p h` checks
+against `C` when `h` checks against `pi (q x : A). not (B x) -o C`.
 The result must be an object type, so `C : type`. The same restriction
 applies to `cases`. Returning `type` itself would allow a type to be
 projected from an impredicative existential. The verifier enforces this
@@ -614,7 +615,7 @@ synthesize its type, so a bare counterexample needs a typed binding.
 [Tensor](examples/tensor.no) defines the multiplicative pair in No.
 
 ```
-Tensor : type -> type -> type = fn a b => Not (a -o Not b).
+Tensor : type -> type -> type = fn a b => not (a -o not b).
 tensor : {0 a b : type} -> a -o b -o Tensor a b =
   fn a b x y => counter x y.
 fold : Tensor nat nat -o nat = fn p => unpack p add.
@@ -623,41 +624,76 @@ fold : Tensor nat nat -o nat = fn p => unpack p add.
 
 The result is 42. Both components are consumed once. For a dependent
 example, the same file uses `%find` to refute `Small` and passes both
-the discovered 10 and evidence of `Not (LT 10 10)` to an observer.
+the discovered 10 and evidence of `not (LT 10 10)` to an observer.
 The eliminator is a primitive rule of the LF kernel. The STARK term
 checker currently handles arrows and additive products.
 
-## Ur, WhyNot and par
+## Refutation and the four units
+
+The built-in family `not` is involutive. The older spellings `Not` and
+`Void` remain valid inputs. These [definitions](src/units.no) use the
+ordinary object rules.
+
+| Unit | Definition | Operation |
+| --- | --- | --- |
+| `void` | `pi (0 r : type). r` | `absurd : void -o R` |
+| `top` | `not void` | `toTop : A -o top` |
+| `()` | `pi (0 r : type). r -o r` | `unit : ()` |
+| `bot` | `not ()` | `runBot : bot -o top -o R` |
+
+`()` denotes the multiplicative unit type. Where an object value is
+expected, `()` also writes its inhabitant `unit`. A value of `top`
+can hold a linear input. For example, `fn x => <x, toTop x>`
+checks at `A -o A & top`. Both branches consume `x` exactly once.
+
+```
+absurd : void -o R = fn v => v R.
+contradict : A -o not A -o R = fn x n => absurd (cut x n).
+```
+
+These definitions take implicit erased type arguments. The second gives
+the result-polymorphic [exclusion operation](https://github.com/ekmett/linear-logic/blob/3894864db6695a996385d4fdbfe4dbd303f5ba3c/src/Linear/Logic/Prop.hs).
+The [examples](examples/units.no) check the dualities and both directions
+of `not A ~ not B` iff `A ~ B`. Applying `not` to both sides of the
+first equality gives the second by double negation.
+
+For an arbitrary family `f`, congruence goes from `A ~ B` to
+`f A ~ f B`. The converse fails for `ignore = fn a => nat`.
+The elaborator can cancel matching rigid constructors and `not`.
+It also solves `not ?A ~ T` by setting `?A` to `not T`.
+A family parameter supplies no such rule. Other constraints must fix
+the index or the caller must write it explicitly. Natural addition
+permits cancellation of a common summand.
+
+## Exponentials and par
 
 [Modal.no](examples/Modal.no) follows the representations in
 [linear-logic](https://github.com/ekmett/linear-logic/blob/3894864db6695a996385d4fdbfe4dbd303f5ba3c/src/Linear/Logic/Internal.hs#L376-L400).
 Run `no examples/modalities.no` to check the [examples](examples/modalities.no).
 
 ```
-%data Ur : type -> type where
-  ur : A -> Ur A.
+%data bang : type -> type where
+  ur : A -> bang A.
 %end.
-WhyNot : type -> type = fn a => pi (0 r : type). Not a -> r.
-Par : type -> type -> type = fn a b => (Not b -o a) & (Not a -o b).
+whyNot : type -> type = fn a => pi (0 r : type). not a -> r.
+par : type -> type -> type = fn a b => (not b -o a) & (not a -o b).
 ```
 
 `ur` requires a reusable input. Opening the box consumes it once and makes
 the payload available at quantity `w`. Conversely, `because a r q n`
-consumes `q : WhyNot a` once and can reuse the refutation `n : Not a`.
+consumes `q : whyNot a` once and can reuse the refutation `n : not a`.
 The result parameter ranges over object types. The two projections of
 [par](https://github.com/ekmett/linear-logic/blob/3894864db6695a996385d4fdbfe4dbd303f5ba3c/src/Linear/Logic/Internal.hs#L207-L270)
-share a linear budget. Choosing one consumes the offer. Thus `Par (Not a) b`
+share a linear budget. Choosing one consumes the offer. Thus `par (not a) b`
 offers the backward map and the forward map of a linear implication.
 
-The library makes the choice of dual explicit. `Prop a na` is an
-exclusion function `pi (0 r : type). a -o na -o r`, corresponding to
-[`(!=)`](https://github.com/ekmett/linear-logic/blob/3894864db6695a996385d4fdbfe4dbd303f5ba3c/src/Linear/Logic/Prop.hs).
-`WhyNotBy na` uses the given refutation type and `ParBy a na b nb`
-takes both pairs. For example, `whyNotProp (Not a)` pairs `WhyNot a`
-with `Ur (Not a)`. Joining a nested why-not uses `q r (ur n)`.
-These functions leave kernel conversion unchanged. Built-in `cut` returns
-`Void`, so `returnWhyNot` takes an explicit exclusion function.
-The built-in `Not` of a datatype does not consult this dictionary.
+The ordinary unit `returnWhyNot : A -o whyNot A` uses `contradict`.
+For a different choice of refutation type, `propBy a na` packages an
+exclusion function `pi (0 r : type). a -o na -o r`. The forms
+`whyNotBy na` and `parBy a na b nb` name these duals explicitly.
+For example, `whyNotProp (not a)` pairs `whyNot a` with `bang (not a)`.
+Joining a nested why-not uses `q r (ur n)`. These are library operations.
+The kernel does not reduce `not (bang a)` to `whyNot (not a)`.
 
 An additive pair alone carries no proof that the branches agree under
 cut. In `dualDup` the tensor exclusion uses the left projection while
@@ -666,7 +702,7 @@ for those cuts on the duplicated input.
 
 ## Structural contraposition
 
-In LF types, `A + B` abbreviates `Not (Not A & Not B)`. The injections
+In LF types, `A + B` abbreviates `not (not A & not B)`. The injections
 `inl` and `inr` choose a side. `cases s f g` consumes `s` once and checks
 each arm against the same outer linear budget. In search constraints,
 `+` retains its arithmetic meaning.
@@ -676,12 +712,12 @@ A : type.
 B : type.
 select : A & B -o A = fn x => fst x.
 %contra reject = select.
-%check reject : Not A -o Not A + Not B.
+%check reject : not A -o not A + not B.
 ```
 
 The result is `fn negative => inl negative`. Given a closed transparent
 `f : A -o B`, the [transformation](src/contra.rs) constructs a candidate
-`g : Not B -o Not A` and checks two things. The ordinary usage and type
+`g : not B -o not A` and checks two things. The ordinary usage and type
 checker validates the candidate. Conversion then compares
 `cut (f x) n` with `cut x (g n)` under fresh `x` and `n`. The two
 terms must agree using the implemented cut reductions. They include

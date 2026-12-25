@@ -30,6 +30,46 @@ def run(source, reject=None, *, flags=()):
         return result.stdout.splitlines()
 
 
+# Linear units, their duals and the small elimination boundary.
+units=(examples/"units.no").read_text()
+results=run(units)
+assert results.count("ok %norm = 42")==3 and "ok refuteCancellation" in results
+run("bad : void -o type = fn v => absurd v.", "expected type, inferred kind")
+run("bad : void -o type = fn v => absurd {type} v.", "expected type, inferred kind")
+run("bad : void -o type = fn v => v type.", "expected type, inferred kind")
+run("bad : not nat -o type = fn n => contradict 1 n.", "expected type, inferred kind")
+run("bad : () -o nat = fn u => 0.", "unused at scope exit")
+run("bad : nat -o top = fn x => toTop 0.", "unused at scope exit")
+run("bad : top -o nat = fn t => unpack t (fn a x => x).", "type mismatch")
+run("bad : nat -o nat -o nat = fn x y => contradict x y.", "type mismatch")
+run("%rule bad : void.", "cannot conclude LF name void")
+run("%check (fn n => n) : Not Void -o not void.")
+# Inverse inference through not and generative type constructors.
+cancel="""use : {0 a : type} -> not a -o nat.
+known : not nat -o nat = fn n => use n.
+known2 : nat -o nat = fn n => use n.
+tycon : type -> type.
+pick : {0 a : type} -> tycon a -o nat.
+known3 : tycon nat -o nat = fn n => pick n.
+any : pi (0 f : type -> type). {0 a : type} -> f a -o nat.
+explicit : pi (0 f : type -> type). f nat -o nat = fn f x => any f {nat} x.
+"""
+run(cancel)
+run(cancel+"ambiguous : pi (0 f : type -> type). f nat -o nat = fn f x => any f x.",
+    "cannot infer implicit")
+run(cancel+"bad : tycon void -o nat = fn x => pick {nat} x.", "type mismatch")
+run(cancel+"late : pi (0 f : type -> type). {0 a : type} -> f a -o tycon a -o nat. "
+    "ok : pi (0 f : type -> type). f nat -o tycon nat -o nat = fn f x y => late f x y.")
+run("foo : type -> type = fn a => nat. take : {0 a : type} -> foo a -o nat. bad = take 42.",
+    "cannot infer implicit")
+run("t : nat -> type. take : {0 n : nat} -> t (mul n 0) -o nat. "
+    "bad : pi (0 i : nat). t (mul i 0) -o nat = fn i x => take x.", "cannot infer implicit")
+run("t : nat -> type. take : {0 n m : nat} -> t (add n m) -o nat. "
+    "bad : pi (0 i j : nat). t (add i j) -o nat = fn i j x => take x.", "cannot infer implicit")
+run("t : nat -> type. take : {0 n : nat} -> t (add 1 n) -o nat. "
+    "ok : pi (0 i : nat). t (add 1 i) -o nat = fn i x => take x.")
+print("Units: duality, injectivity, abstract families and cancellation passed")
+
 # These positive examples mirror the impredicative rules in formal/Core.lean.
 core = """C : type = Not (pi (0 a : type). Not nat).
 seven : C = counter nat 7.

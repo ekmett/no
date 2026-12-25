@@ -84,7 +84,7 @@ impl Problem {
         }
         if !matches!(k.node(ty), Node::Const)
             || k.constant_type(ty) != TYPE
-            || matches!(k.spelling(ty), Some("nat" | "Void"))
+            || matches!(k.spelling(ty), Some("nat" | "void"))
         {
             return Err("expected a fresh atomic sort or simple linear arrow".to_string());
         }

@@ -383,7 +383,12 @@ impl Search<'_> {
         elim: bool,
         depth: usize,
     ) -> Result<Option<Id>, String> {
-        let goal = self.k.whnf(ty)?;
+        // Try the cut rule for void before introducing its erased parameter.
+        let goal = if ty == self.k.void {
+            ty
+        } else {
+            self.k.whnf(ty)?
+        };
         let mut atoms = Self::values(self.k, &self.grades, self.objects);
         if self.trace.is_none() && (!intro || !matches!(self.k.node(goal), Pi(..))) {
             self.projections(&mut atoms)?;
@@ -557,7 +562,7 @@ impl Search<'_> {
                 rules.push(Evidence::Ready("decide", t));
             }
         }
-        if goal == crate::lf::VOID {
+        if goal == self.k.void {
             for &x in atoms {
                 for &y in atoms {
                     let t = self.k.push(Cut(x, y));

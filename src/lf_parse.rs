@@ -167,6 +167,7 @@ pub fn ident(s: &str) -> bool {
             "type"
                 | "pi"
                 | "fn"
+                | "not"
                 | "Not"
                 | "inl"
                 | "inr"
@@ -377,6 +378,10 @@ impl Parser {
             return Ok(id);
         }
         if self.eat("(") {
+            if self.eat(")") {
+                k.has_implicits = true;
+                return Ok(k.one);
+            }
             let a = self.expr(k)?;
             self.expect(")")?;
             return Ok(a);
@@ -438,7 +443,16 @@ impl Parser {
                 || self.peek().contains("::")
                 || matches!(
                     self.peek(),
-                    "Not" | "decide" | "counter" | "inl" | "inr" | "cases" | "cut" | "fst" | "snd"
+                    "not"
+                        | "Not"
+                        | "decide"
+                        | "counter"
+                        | "inl"
+                        | "inr"
+                        | "cases"
+                        | "cut"
+                        | "fst"
+                        | "snd"
                 )
             {
                 let name = self.peek().to_string();
@@ -468,7 +482,7 @@ impl Parser {
         if self.eat("type") {
             return Ok(TYPE);
         }
-        if self.eat("Not") {
+        if self.eat("not") || self.eat("Not") {
             let a = self.atom(k)?;
             return Ok(k.push(Node::Not(a)));
         }
@@ -539,6 +553,11 @@ impl Parser {
         }
         let resolved = self.resolved(name)?;
         if let Ok(id) = k.lookup(&resolved) {
+            // Preserve the fast path for files with no omitted arguments.
+            k.has_implicits |= matches!(
+                k.node(k.constant_type(id)),
+                Node::Pi(_, _, _, Binder::Implicit)
+            );
             return Ok(id);
         }
         if (resolved.as_bytes()[0].is_ascii_uppercase() || resolved.starts_with('?'))

@@ -13,12 +13,14 @@ inductive Ty where
   | nat
   | lt (x y : Nat)
   | ne (x y : Nat)
-  | void
   | arr (a b : Ty) (q : Grade := .one)
   | both (a b : Ty)
   | neg (a : Ty)
 
 open Ty
+
+-- The empty type is the impredicative product over every object type.
+abbrev Ty.void : Ty := allTy (atom 0)
 
 def liftIndex (σ : Nat → Nat) : Nat → Nat
   | 0 => 0
@@ -138,6 +140,9 @@ inductive Conv : Ty → Ty → Prop where
   | bothCong : Conv a c → Conv b d → Conv (both a b) (both c d)
   | arrCong : Conv a c → Conv b d → Conv (arr a b q) (arr c d q)
 
+theorem Conv.neg_iff {a b} : Conv (neg a) (neg b) ↔ Conv a b :=
+  ⟨fun h => .trans (.sym .invol) (.trans (.negCong h) .invol), Conv.negCong⟩
+
 inductive Decides : Ty → Prop where
   | ltYes : x < y → Decides (lt x y)
   | ltNo : y ≤ x → Decides (neg (lt x y))
@@ -182,7 +187,6 @@ def holds (v : Nat → Prop) : Ty → Prop
   | nat => True
   | lt x y => x < y
   | ne x y => x ≠ y
-  | void => False
   | arr a b _ => holds v a → holds v b
   | both a b => holds v a ∧ holds v b
   | neg a => ¬ holds v a
@@ -333,11 +337,11 @@ theorem Has.sound {Γ t a} (h : Has Γ t a) (v) (env : Valid v Γ) : holds v a :
     apply Classical.byContradiction
     intro nc
     exact s v env (fun x => Classical.byContradiction fun n => nc (f v env x n))
-  | cut _ _ x n => exact n v env (x v env)
+  | cut _ _ x n => exact False.elim (n v env (x v env))
   | conv _ eq ih => exact (eq.sound v).mp (ih v env)
 
 theorem no_closed_void (t : Term) : ¬ Has [] t void :=
-  fun h => h.sound (fun _ => False) (by simp [Valid])
+  fun h => h.sound (fun _ => False) (by simp [Valid]) False
 
 theorem no_closed_false_lt (t : Term) : ¬ Has [] t (lt 1 0) := by
   intro h
@@ -474,6 +478,7 @@ example : Has [] (.lam (.var 0))
 #print axioms Has.subst
 #print axioms unpack_hide
 #print axioms Has.sound
+#print axioms Conv.neg_iff
 #print axioms no_closed_void
 #print axioms no_closed_false_lt
 end No.Core

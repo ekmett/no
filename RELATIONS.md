@@ -117,14 +117,14 @@ derivation with all 27 premises.
 ## Arithmetic judgments
 
 [The triangle](examples/pythagoras.no) is a transparent LF family.
-`Not (NE x y)` refutes disequality. `Not (LT y x)` expresses x ≤ y.
+`not (NE x y)` refutes disequality. `not (LT y x)` expresses x ≤ y.
 The ground decision procedure checks these claims against exact naturals.
 
 ```
 triple : nat -> nat -> nat -> type = fn a b c =>
-  Not (LT a 1) & Not (LT 24 a) &
-  Not (LT b 1) & Not (LT 24 b) &
-  LT a b & Not (NE (add (mul a a) (mul b b)) (mul c c)).
+  not (LT a 1) & not (LT 24 a) &
+  not (LT b 1) & not (LT 24 b) &
+  LT a b & not (NE (add (mul a a) (mul b b)) (mul c c)).
 
 %query triple _ _ 25.
 ```
@@ -163,7 +163,7 @@ program declares a term `small`. The second cannot supply a certificate
 for `pick 10`.
 
 Use one form per predicate. A search-only rule cannot conclude an LF
-name, including `Void`, an imported family or a declared `pick`.
+name, including `void`, an imported family or a declared `pick`.
 Declarations in the opposite order also conflict. A search-only
 predicate can call a typed relation as a premise.
 

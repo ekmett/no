@@ -82,11 +82,11 @@ with tempfile.TemporaryDirectory() as directory:
         check(f"%data D : type where roll : {field} -o D. %end.",
               errors=("recursive occurrence must be a direct constructor field",))
     check(closed + "%synth ok : LT 0 1.", "ok = snd copies.")
-    query = "%synth absurd : Void."
-    check("A : type. x : A. y : Not A. " + query, "absurd = cut x y.")
+    query = "%synth candidate : Void."
+    check("A : type. x : A. y : Not A. " + query, "candidate = cut x y.")
     terms = list(candidates())
     for t in terms:
-        check(closed + query, f"absurd = {t}.",
+        check(closed + query, f"candidate = {t}.",
               errors=("type mismatch", "wrong polarity", "decide requires a closed"))
     goals = list(false_goals())
     for goal in goals:

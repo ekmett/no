@@ -313,7 +313,7 @@ context among premises instead. A search budget error is inconclusive.
 ## Positive uniqueness and constructive rivals
 
 [The LF example](examples/unique.no) separates existence from
-`Only x`, which maps any valid `y` to `Not (Apart x y)`. A second
+`Only x`, which maps any valid `y` to `not (Apart x y)`. A second
 solution together with distinguishing evidence constructs a first-class
 refutation using two `counter` introductions. Interpreting agreement as
 equality requires that apartness be tight, or a separate conversion proof.

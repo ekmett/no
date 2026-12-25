@@ -1,0 +1,48 @@
+# The additive and multiplicative units.
+%check void : type.
+%check top : type.
+%check () : type.
+%check bot : type.
+%check () : ().
+%check (fn x => x) : not void -o top.
+%check (fn x => x) : not top -o void.
+%check (fn x => x) : not () -o bot.
+%check (fn x => x) : not bot -o ().
+
+pass : () -o A -o A = fn u x => u A x.
+%norm pass () 42 : nat.
+keep : A -o A & top = fn x => <x, toTop x>.
+%norm fst (keep 42) : nat.
+%check absurd : {0 r : type} -> void -o r.
+%check contradict : {0 a r : type} -> a -o not a -o r.
+%check runBot : {0 r : type} -> bot -o top -o r.
+%check (fn b => cut () b) : bot -o void.
+
+# Leibniz equality at object types. The predicate ranges over type families.
+same : type -> type -> type =
+  fn a b => pi (0 p : pi (0 t : type). type). p a -o p b.
+notInjective : same (not A) (not B) -o same A B =
+  fn eq p h => eq (fn t => p (not t)) h.
+notCongruent : same A B -o same (not A) (not B) =
+  fn eq p h => eq (fn t => p (not t)) h.
+
+# Recover the implicit A from the type of the argument alone.
+through : not A -o not A = fn n => n.
+%check (fn n => through n) : not nat -o not nat.
+%norm through 42 : nat.
+
+# Congruence holds for any family. A constant family witnesses why
+# the converse needs more information about the family.
+congruence : pi (0 f : type -> type) (0 a b : type). same a b -o same (f a) (f b) =
+  fn f a b eq p h => eq (fn t => p (f t)) h.
+ignore : type -> type = fn a => nat.
+imagesAgree : same (ignore nat) (ignore void) = fn p h => h.
+inputsDiffer : same nat void -o void = fn eq => eq (fn t => t) 0.
+noCancellation : (same (ignore nat) (ignore void) -o same nat void) -o void =
+  fn cancel => inputsDiffer (cancel imagesAgree).
+
+# First-class refutation with the same counterexample.
+apartInputs : not (same nat void) =
+  counter (fn t => t) (counter 0 (toTop unit)).
+refuteCancellation : not (same (ignore nat) (ignore void) -o same nat void) =
+  counter imagesAgree apartInputs.

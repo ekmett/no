@@ -14,7 +14,7 @@ private def render : Ty → String
   | .lt a b => s!"LT {emitIx a} {emitIx b}"
   | .ne a b => s!"NE {emitIx a} {emitIx b}"
   | .both p q => s!"({render p} & {render q})"
-  | .neg p => s!"Not ({render p})"
+  | .neg p => s!"not ({render p})"
   | _ => ""
 
 private def casesAt (j : Nat) : List Ty :=
@@ -40,4 +40,4 @@ def main : IO Unit := do
               unless verify [] (.neg (.pi q body)) (.counter q (.lit n) .decide) do
                 throw (IO.userError "unverified counterexample")
               pure (toString n)
-          IO.println s!"{answer}\t%find answer through {bound} : Not (pi ({grade} n : nat). {render body})."
+          IO.println s!"{answer}\t%find answer through {bound} : not (pi ({grade} n : nat). {render body})."

@@ -18,7 +18,7 @@ matrix = pair (two nat) (pair nat 1 2) (pair nat 3 4).
 Token : type.
 pack : Token -o Token -o two Token = pair Token.
 maps : two (Token -o Token) = pair (Token -o Token) (fn x => x) (fn y => y).
-refutations : Not Token -o vec 1 (Not Token) = singleton (Not Token).
+refutations : not Token -o vec 1 (not Token) = singleton (not Token).
 
 # Type arguments may themselves depend on an index.
 rows : pi (0 n : nat) (0 a : type). vec n a -o vec n a -o two (vec n a) =

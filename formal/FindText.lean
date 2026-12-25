@@ -10,13 +10,14 @@ def tokens (src : String) : List String := Id.run do
   let mut t := String.intercalate " " lines
   for punct in ["->","(",")",":",".","=","&"] do
     t := t.replace punct (" " ++ punct ++ " ")
-  return ((t.replace "\t" " " |>.replace "\r" " ").splitOn " ").filter (· != "")
+  let words := ((t.replace "\t" " " |>.replace "\r" " ").splitOn " ").filter (· != "")
+  return words.map fun w => if w == "Not" then "not" else w
 
 def identifier (s : String) : Bool :=
   !s.isEmpty && (s.front.isAlpha || s.front = '_') &&
     s.toList.all (fun c => c.isAlphanum || c = '_' || c = '\'') &&
-    !["type","pi","fn","Not","decide","counter","cut","case","end","of","return",
-      "inl","inr","cases","unpack","snd","fst","LT","NE","add","mul","Void","nat"].contains s
+    !["type","pi","fn","not","decide","counter","cut","case","end","of","return",
+      "inl","inr","cases","unpack","snd","fst","LT","NE","add","mul","void","Void","absurd","nat","unit","top","bot","contradict","runBot","toTop"].contains s
 
 private def ix (binders : List String) : Nat → List String → Option (Ix × List String)
   | 0, _ => none
@@ -36,7 +37,7 @@ private def atom (binders : List String) : Nat → List String → Option (Ty ×
   | fuel+1, "(" :: rest => do
     let (a, ")" :: more) ← formula binders fuel rest | failure
     return (a,more)
-  | fuel+1, "Not" :: "(" :: rest => do
+  | fuel+1, "not" :: "(" :: rest => do
     let (a, ")" :: tail) ← formula binders fuel rest | failure
     return (.neg a, tail)
   | fuel+1, op :: rest => do
@@ -60,7 +61,7 @@ private def more (binders : List String) : Nat → Ty → List String → Option
 end
 
 def query (src : String) : Option Query := do
-  let "%find" :: name :: "through" :: limit :: ":" :: "Not" :: "(" :: "pi" ::
+  let "%find" :: name :: "through" :: limit :: ":" :: "not" :: "(" :: "pi" ::
       "(" :: grade :: binder :: ":" :: "nat" :: ")" :: "." :: rest := tokens src | failure
   guard (identifier name && identifier binder)
   let bound ← limit.toNat?

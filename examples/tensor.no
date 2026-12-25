@@ -1,10 +1,10 @@
 # Synthesize the exchange map without using the polymorphic helper.
 A : type.
 B : type.
-%synth exchange : Not (A -o Not B) -o Not (B -o Not A).
+%synth exchange : not (A -o not B) -o not (B -o not A).
 
 # The negative of an arrow into a refutation contains both inputs.
-Tensor : type -> type -> type = fn a b => Not (a -o Not b).
+Tensor : type -> type -> type = fn a b => not (a -o not b).
 tensor : {0 a b : type} -> a -o b -o Tensor a b =
   fn a b x y => counter x y.
 
@@ -15,7 +15,7 @@ fold : Tensor nat nat -o nat = fn p => unpack p add.
 
 # The evidence passed to the handler refers to the actual witness.
 Small = pi (w n : nat). LT n 10.
-%find bad through 12 : Not Small.
-observe : pi (w n : nat). Not (LT n 10) -o nat.
-report : Not Small -o nat = fn proof => unpack proof observe.
+%find bad through 12 : not Small.
+observe : pi (w n : nat). not (LT n 10) -o nat.
+report : not Small -o nat = fn proof => unpack proof observe.
 %norm report bad : nat.

@@ -2,32 +2,38 @@
 %open Modal.
 %use foundation.
 
-twice : Ur nat -o nat = fn u => useUr nat nat u (fn x => add x x).
+twice : bang nat -o nat = fn u => useUr nat nat u (fn x => add x x).
 %norm twice (ur 21) : nat.
 %norm unpack (dupUr nat (ur 21)) (fn x y => add (extractUr nat x) (extractUr nat y)) : nat.
-%norm parR (Not nat) nat (compose nat nat nat (identity nat) (identity nat)) 42 : nat.
-%norm parL nat (Not nat) (swapPar (Not nat) nat nat (Not nat) (identity nat)) 42 : nat.
+%norm parR (not nat) nat (compose nat nat nat (identity nat) (identity nat)) 42 : nat.
+%norm parL nat (not nat) (swapPar (not nat) nat nat (not nat) (identity nat)) 42 : nat.
 
-# The two polarities of Ur and WhyNot.
-%check urProp nat : Prop (Ur nat) (WhyNot (Not nat)).
-%check whyNotProp (Not nat) : Prop (WhyNot nat) (Ur (Not nat)).
+%check contradict : {0 a r : type} -> a -o not a -o r.
+%check returnWhyNot : {0 a : type} -> a -o whyNot a.
+%check absurd : {0 r : type} -> void -o r.
+%check (fn x => absurd x) : void -> nat.
+%check (fn a r x n => contradict x n) : pi (0 a r : type). a -o not a -o r.
+
+# The two polarities of bang and whyNot.
+%check urProp nat : propBy (bang nat) (whyNot (not nat)).
+%check whyNotProp (not nat) : propBy (whyNot nat) (bang (not nat)).
 
 # Check the equations with neutral inputs, without postulating a contradiction.
-beta : pi (0 a r : type) (0 q : WhyNot a) (0 n : Not a).
-  Eq r (whyNotProp (Not a) r q (ur n)) (because a r q n) =
+beta : pi (0 a r : type) (0 q : whyNot a) (0 n : not a).
+  Eq r (whyNotProp (not a) r q (ur n)) (because a r q n) =
   fn a r q n => refl r (q r n).
-joined : pi (0 a r : type) (0 q : WhyNot a) (0 n : Not a).
-  Eq r (joinWhyNot (Not a)
-    (returnWhyNot (WhyNot a) (Ur (Not a)) (whyNotProp (Not a)) q) r n) (q r n) =
+joined : pi (0 a r : type) (0 q : whyNot a) (0 n : not a).
+  Eq r (joinWhyNot (not a)
+    (returnWhyNotBy (whyNot a) (bang (not a)) (whyNotProp (not a)) q) r n) (q r n) =
   fn a r q n => refl r (q r n).
-contracted : pi (0 a r : type) (0 p : ParBy (WhyNot a) (Ur (Not a)) (WhyNot a) (Ur (Not a)))
-  (0 n : Not a). Eq r (contractWhyNot (Not a) p r n) (snd p (ur n) r n) =
+contracted : pi (0 a r : type) (0 p : parBy (whyNot a) (bang (not a)) (whyNot a) (bang (not a)))
+  (0 n : not a). Eq r (contractWhyNot (not a) p r n) (snd p (ur n) r n) =
   fn a r p n => refl r (snd p (ur n) r n).
 
 # tensorProp chooses the left branch and contractWhyNot uses the right.
 # A proof that the two cuts agree on the diagonal suffices.
-dualDup : pi (0 a r : type) (0 p : ParBy (WhyNotBy a) (Ur a) (WhyNotBy a) (Ur a))
+dualDup : pi (0 a r : type) (0 p : parBy (whyNotBy a) (bang a) (whyNotBy a) (bang a))
   (0 x : a). Eq r (fst p (ur x) r x) (snd p (ur x) r x) -o
-  Eq r (tensorProp (Ur a) (WhyNotBy a) (Ur a) (WhyNotBy a) (urProp a)
+  Eq r (tensorProp (bang a) (whyNotBy a) (bang a) (whyNotBy a) (urProp a)
     r (dupUr a (ur x)) p) (urProp a r (ur x) (contractWhyNot a p)) =
   fn a r p x agree => agree.

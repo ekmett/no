@@ -14,7 +14,6 @@ pub type Id = usize;
 pub const KIND: Id = 0;
 pub const TYPE: Id = 1;
 pub const NAT: Id = 2;
-pub const VOID: Id = 3;
 
 // Visibility guides elaboration and proof printing. Conversion and
 // resource accounting concern only the underlying dependent product.
@@ -100,6 +99,8 @@ pub struct Mark {
     list_ops: Option<(Id, Id)>,
 }
 pub struct Kernel {
+    pub void: Id,
+    pub one: Id,
     constructors: HashMap<Id, data::Constructor>,
     eliminators: HashMap<Id, usize>,
     nodes: Vec<Node>,
@@ -121,6 +122,8 @@ pub struct Kernel {
 impl Kernel {
     pub fn new(fuel: usize) -> Self {
         let mut k = Self {
+            void: 0,
+            one: 0,
             constructors: HashMap::new(),
             eliminators: HashMap::new(),
             nodes: vec![Kind, Type],
@@ -140,7 +143,16 @@ impl Kernel {
             list_ops: None,
         };
         k.declare("nat", TYPE, None).unwrap();
-        k.declare("Void", TYPE, None).unwrap();
+        // Church encodings of the two positive units. In each body
+        // the erased result parameter is the outermost binder.
+        let r = k.remember_name("r".to_string());
+        let here = k.push(Var(0));
+        let outer = k.push(Var(1));
+        let empty = k.push(Pi(Qty::Zero, TYPE, here, Binder::Named(r)));
+        k.void = k.declare("void", TYPE, Some(empty)).unwrap();
+        let pass = k.push(Pi(Qty::One, here, outer, Binder::Arrow));
+        let one = k.push(Pi(Qty::Zero, TYPE, pass, Binder::Named(r)));
+        k.one = k.declare("()", TYPE, Some(one)).unwrap();
         let unary = k.push(Pi(Qty::One, NAT, NAT, Binder::Arrow));
         let binary = k.push(Pi(Qty::One, NAT, unary, Binder::Arrow));
         k.add = k.declare("add", binary, None).unwrap();
@@ -149,6 +161,15 @@ impl Kernel {
         let relation = k.push(Pi(Qty::Zero, NAT, pred, Binder::Arrow));
         k.ne = k.declare("NE", relation, None).unwrap();
         k.lt = k.declare("LT", relation, None).unwrap();
+        k.fuel = 100_000;
+        k.check_closed(empty, TYPE, false).unwrap();
+        k.check_closed(one, TYPE, false).unwrap();
+        Parser::new(include_str!("units.no"))
+            .unwrap()
+            .run(&mut k, false)
+            .unwrap();
+        k.fuel = fuel;
+        k.has_implicits = false;
         k
     }
     pub fn mark(&self) -> Mark {
@@ -325,16 +346,18 @@ impl Kernel {
         self.decls[&id].0
     }
     pub fn declared(&self, name: &str) -> bool {
-        self.globals.contains_key(name)
+        name == "Void" || self.globals.contains_key(name)
     }
     pub fn lookup(&mut self, name: &str) -> Result<Id, String> {
+        // Legacy spelling resolves to the same constant. Keep one
+        // canonical name for printing and reverse lookup.
         self.globals
-            .get(name)
+            .get(if name == "Void" { "void" } else { name })
             .copied()
             .ok_or_else(|| format!("unknown LF name {}", name))
     }
     pub fn declare(&mut self, name: &str, ty: Id, value: Option<Id>) -> Result<Id, String> {
-        if self.globals.contains_key(name) {
+        if self.declared(name) {
             return Err(format!("duplicate LF name {}", name));
         }
         let id = self.push(Const);
@@ -548,6 +571,16 @@ impl Kernel {
                 _ => return Ok(t),
             }
         }
+    }
+    pub fn addends(&self, t: Id) -> Option<(Id, Id)> {
+        if let App(f, y) = self.node(t) {
+            if let App(op, x) = self.node(f) {
+                if op == self.add {
+                    return Some((x, y));
+                }
+            }
+        }
+        None
     }
     pub fn rigid_head(&self, mut t: Id) -> Option<Id> {
         while let App(f, _) = self.node(t) {
@@ -1057,7 +1090,7 @@ impl Kernel {
                 let (ty, rest) = self.infer(a, env)?;
                 self.object_type(ty)?;
                 let dual = self.push(Not(ty));
-                Ok((VOID, self.check(b, dual, rest)?))
+                Ok((self.void, self.check(b, dual, rest)?))
             }
         }
     }
@@ -1097,7 +1130,7 @@ impl Kernel {
                 self.pretty(f, names, d - 1),
                 self.pretty(x, names, d - 1)
             ),
-            Not(x) => format!("Not ({})", self.pretty(x, names, d - 1)),
+            Not(x) => format!("not ({})", self.pretty(x, names, d - 1)),
             With(l, r) => format!(
                 "({} & {})",
                 self.pretty(l, names, d - 1),
@@ -1130,7 +1163,7 @@ impl Kernel {
             App(f, x) => format!("({} {})", sub(f), sub(x)),
             Pi(q, a, b, _) => format!("(pi ({} _ : {}). {})", q.name(), sub(a), sub(b)),
             Lam(_, b) => format!("(fn _ => {})", sub(b)),
-            Not(a) => format!("Not {}", sub(a)),
+            Not(a) => format!("not {}", sub(a)),
             Pair(x, y) => format!("<{}, {}>", sub(x), sub(y)),
             With(x, y) => format!("({} & {})", sub(x), sub(y)),
             Inj(l, a) => format!("{} {}", if l { "inl" } else { "inr" }, sub(a)),

@@ -33,6 +33,16 @@ with tempfile.TemporaryDirectory() as d:
     claim, proof = Path(d)/"original.no", Path(d)/"evidence.txt"
     assert "cannot conclude LF name Void" in verify(
         "%rule foo : Void. %query Void.", "%check foo : Void.", reject=True)
+    verify("%synth f : void -o nat.", "f = fn v => absurd v.")
+    verify("%synth f : not nat -o nat -o nat.", "f = fn n x => contradict x n.")
+    verify("%synth f : () -o nat.", "f = fn u => u nat 42.")
+    verify("%synth f : () -o nat.", "f = fn u => 42.",reject=True)
+    verify("%synth f : nat -o top.", "f = fn x => toTop x.")
+    verify("%synth f : void.", "f = absurd 0.",reject=True)
+    for body in ["absurd v","absurd {type} v","v type"]:
+        bad="use : pi (0 p : void -o type). nat. %synth goal : nat."
+        error=verify(bad,"goal = use (fn v => "+body+").",reject=True)
+        assert "expected type, inferred kind" in error,error
     for name in ["pythagoras", "list-sudoku", "transpose", "refute", "contra", "hypothetical", "sudoku", "vector-sudoku", "choose", "dependent", "evidence", "tensor"]:
         src = (examples/(name+".no")).read_text()
         out = run(src,"--proof")

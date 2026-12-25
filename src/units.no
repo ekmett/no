@@ -1,0 +1,9 @@
+# void = forall r. r and () = forall r. r -o r.
+# Each equation below checks as ordinary LF.
+top : type = not void.
+bot : type = not ().
+unit : () = fn r x => x.
+absurd : void -o R = fn v => v R.
+contradict : A -o not A -o R = fn x n => absurd (cut x n).
+toTop : A -o top = fn x => counter (not A) x.
+runBot : bot -o top -o R = fn b t => contradict (cut unit b) t.

@@ -77,14 +77,14 @@ with tempfile.TemporaryDirectory() as path:
     run(demo.replace("fn a r p x agree => agree.", "fn a r p x agree => refl r (snd p (ur x) r x)."),
         reject="type mismatch")
     modal="%import Modal. %open Modal. "
-    run(modal+"bad : nat -o Ur nat = fn x => ur x.",reject="unavailable")
-    run(modal+"bad : WhyNot nat -o Not nat -o nat = fn q n => q nat n.",reject="unavailable")
-    run(modal+"bad : WhyNot nat -o Not nat -> nat = fn q n => add (q nat n) (q nat n).",
+    run(modal+"bad : nat -o bang nat = fn x => ur x.",reject="unavailable")
+    run(modal+"bad : whyNot nat -o not nat -o nat = fn q n => q nat n.",reject="unavailable")
+    run(modal+"bad : whyNot nat -o not nat -> nat = fn q n => add (q nat n) (q nat n).",
         reject="unavailable")
-    run(modal+"bad : ParBy (WhyNotBy nat) (Ur nat) (WhyNotBy nat) (Ur nat) -o "
+    run(modal+"bad : parBy (whyNotBy nat) (bang nat) (whyNotBy nat) (bang nat) -o "
         "(pi (0 r : type). nat -o r) = fn p r n => snd p (ur n) r n.",reject="unavailable")
-    run(modal+"bad : WhyNot nat -o type = fn q => q type.",reject="expected type, inferred kind")
-    run(modal+"bad : nat -o Par (Not nat) nat = fn x => <fn n => n, fn y => add x y>.",
+    run(modal+"bad : whyNot nat -o type = fn q => q type.",reject="expected type, inferred kind")
+    run(modal+"bad : nat -o par (not nat) nat = fn x => <fn n => n, fn y => add x y>.",
         reject="additive branches leave different resources")
-    run(modal+"bad : WhyNot nat -o Not (Ur (Not nat)) = fn q => q.",reject="type mismatch")
+    run(modal+"bad : whyNot nat -o not (bang (not nat)) = fn q => q.",reject="type mismatch")
 print(f"Modules: {runs} runs, scopes, imports, visibility, cycles and replay passed")

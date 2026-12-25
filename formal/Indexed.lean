@@ -190,7 +190,7 @@ theorem rejects_void (e : Proof) : check [] (.base .void) e = false := by
   cases h : check [] (.base .void) e with
   | false => rfl
   | true => exact False.elim (sound h (fun _ => False) (fun _ _ => False) (fun _ => 0)
-      (by simp [Valid]))
+      (by simp [Valid]) False)
 
 #print axioms arithmetic_ok
 #print axioms sound

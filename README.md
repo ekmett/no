@@ -102,7 +102,7 @@ tests. Try a quick fix on `identity : nat -o nat = _.` to synthesize a body.
 comparison demo and Lean checks on Ubuntu. It also compares the Lean
 resource model with both LF checking and proof replay. The Rattle build and GPU
 benchmarks run separately. The [consistency suite](tests/consistency.py)
-includes the full Hurkens regression and bounded attempts to construct `Void`.
+includes the full Hurkens regression and bounded attempts to construct `void`.
 
 ```sh
 ./test.sh "$no"

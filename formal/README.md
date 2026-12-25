@@ -26,7 +26,7 @@ The model interprets types as propositions and refutation as classical
 negation. This interpretation forgets proof identity and permits arbitrary
 resource use. It suffices to rule out false judgments in this fragment,
 including judgments in erased positions. It gives no algorithm for
-turning a function to `Void` into first-class refutation evidence.
+turning a function to `void` into first-class refutation evidence.
 Dependent families, indexed data, quotients, normalization, resource
 accounting and the executable checker remain outside this theorem.
 
@@ -47,7 +47,7 @@ choice consume equal resources, and a live linear binder is used exactly
 once. The model ignores occurrences inside erased arguments and checks
 unrestricted arguments with an empty outer budget. [Quantitative.lean](Quantitative.lean) computes the
 flow from the checked certificate. It verifies residual balance and
-rules out every closed certificate for `Void`. This executable model
+rules out every closed certificate for `void`. This executable model
 works on Lean data.
 
 [Levels.lean](Levels.lean) relates the slot budget to the LF checker's
@@ -76,8 +76,14 @@ For a separate Rattle host, run `lake build Lexical` and
 `lake env lean --run UsageCases.lean` in this directory and supply the
 second command's output to `python3 tests/usage.py bazel-bin/no --stdin`.
 
+[Units.lean](Units.lean) checks the four [linear units](../examples/units.no),
+the typing of `absurd` and `contradict`, and the impossibility of closed
+`bot` evidence in the fragment. The empty type abbreviates an
+impredicative product. `Core.Conv.neg_iff` proves injectivity of refutation
+for conversion, independently of the interpretation into propositions.
+
 [Modal.lean](Modal.lean) checks explicit certificates for
-[WhyNot introduction, joining, contraction and par exchange](../examples/Modal.no).
+[whyNot introduction, joining, contraction and par exchange](../examples/Modal.no).
 The box type and its unrestricted constructor are parameters.
 Every usage path of the contraction body consumes the par offer once.
 Changing the refutation input to linear preserves ungraded typing and
@@ -296,7 +302,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Core.Has.weaken and Has.subst](Core.lean) | Term weakening and capture-avoiding substitution preserve typing. | [Kernel rewriting](../src/lf.rs) |
 | [No.Core.walk_fixed, closed_subst and closed_shift](Scope.lean) | A binder traversal protecting all loose variables is the identity. In particular substitution and shifting can reuse closed core terms. The Rust implementation additionally deals with unresolved symbols. | [Scope cache](../src/lf.rs) |
 | [No.Core.unpack_hide](Core.lean) | With the typing premises of a hidden package and handler, the unpack and its principal reduct have the same outer result type. | [Small projection](../tests/lf.py) |
-| [No.Core.Has.sound](Core.lean) | Every derivation in a valid context has a true interpretation. In particular there are no closed inhabitants of `Void` or `LT 1 0`. | [Negative tests](../tests/consistency.py) and [positive examples](../tests/lf.py) |
+| [No.Core.Has.sound](Core.lean) | Every derivation in a valid context has a true interpretation. In particular there are no closed inhabitants of `void` or `LT 1 0`. | [Negative tests](../tests/consistency.py) and [positive examples](../tests/lf.py) |
 | [No.Usage.balance, binder_once and agree](Usage.lean) | All paths of an accepted flow have the same counts, with one use per discharged linear binder. | [Residual checking](../src/lf.rs) |
 | [No.Projection.residual_bound](Projection.lean) | Bounded unsigned wires give signed equality, sum and product residuals of the stated sizes. | [Projection bounds](../SOUNDNESS.md) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/variable.rs) |

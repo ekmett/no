@@ -469,7 +469,13 @@ impl Document {
             match t.text.as_str() {
                 "nat" => "nat : type",
                 "type" => "Classifier of object types",
-                "Void" => "Void : type",
+                "void" | "Void" => "void : type",
+                "top" => "top : type = not void",
+                "bot" => "bot : type = not ()",
+                "unit" => "unit : ()",
+                "contradict" => "contradict : A -o not A -o R",
+                "toTop" => "toTop : A -o top",
+                "runBot" => "runBot : bot -o top -o R",
                 "add" | "mul" => {
                     return Some(format!(
                         r#"{{"contents":{}}}"#,
@@ -477,7 +483,8 @@ impl Document {
                     ))
                 }
                 "LT" | "NE" => "nat -> nat -> type",
-                "Not" => "Involutive refutation",
+                "not" | "Not" => "Involutive refutation",
+                "absurd" => "absurd : {0 r : type} -> void -o r",
                 "unpack" => "Use the witness and refutation of a negated product",
                 "%contra" => "Derive or check a linear refutation map",
                 "%norm" => "Check and normalize a term, displaying de Bruijn indices",
@@ -517,10 +524,50 @@ impl Document {
             ));
         }
         for name in [
-            "nat", "Void", "type", "pi", "fn", "Not", "decide", "cut", "counter", "unpack", "fst",
-            "snd", "inl", "inr", "cases", "add", "mul", "LT", "NE", "%use", "%contra", "%synth",
-            "%check", "%norm", "%find", "%rule", "%query", "%data", "%end", "case", "of", "return",
-            "end", "where", "%import", "%open",
+            "nat",
+            "void",
+            "top",
+            "bot",
+            "()",
+            "unit",
+            "toTop",
+            "runBot",
+            "contradict",
+            "type",
+            "pi",
+            "fn",
+            "not",
+            "absurd",
+            "decide",
+            "cut",
+            "counter",
+            "unpack",
+            "fst",
+            "snd",
+            "inl",
+            "inr",
+            "cases",
+            "add",
+            "mul",
+            "LT",
+            "NE",
+            "%use",
+            "%contra",
+            "%synth",
+            "%check",
+            "%norm",
+            "%find",
+            "%rule",
+            "%query",
+            "%data",
+            "%end",
+            "case",
+            "of",
+            "return",
+            "end",
+            "where",
+            "%import",
+            "%open",
         ] {
             items.push(format!(r#"{{"label":{},"kind":14}}"#, quote(name)));
         }
@@ -782,11 +829,15 @@ impl Document {
                 6
             } else if s.as_bytes()[0].is_ascii_digit() {
                 5
-            } else if matches!(s, "type" | "nat" | "Void" | "LT" | "NE") {
+            } else if matches!(
+                s,
+                "type" | "nat" | "void" | "Void" | "top" | "bot" | "LT" | "NE"
+            ) {
                 1
             } else if matches!(
                 s,
                 "pi" | "fn"
+                    | "not"
                     | "Not"
                     | "decide"
                     | "fst"

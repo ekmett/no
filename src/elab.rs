@@ -1,7 +1,7 @@
 //! Bidirectional elaboration for implicit LF arguments. Holes exist for one
 //! declaration only. Every result goes back through the explicit checker.
 //! A hole is an opaque symbol during conversion. The kernel rejects symbols.
-use crate::lf::{Binder, Id, Kernel, Node::*, KIND, NAT, TYPE, VOID};
+use crate::lf::{Binder, Id, Kernel, Node::*, KIND, NAT, TYPE};
 use crate::usage::{Qty, Tape, Use};
 use std::collections::{HashMap, HashSet};
 
@@ -436,6 +436,16 @@ impl Elab<'_> {
         }
         Ok(())
     }
+    fn same_summand(&mut self, x: Id, y: Id, d: usize) -> Result<bool, String> {
+        let a = self.normal(x, d)?;
+        let b = self.normal(y, d)?;
+        Ok(a == b
+            || match (self.k.node(a), self.k.node(b)) {
+                (Num(m), Num(n)) => m.same(n),
+                (Var(i), Var(j)) => i == j,
+                _ => false,
+            })
+    }
     fn unify(&mut self, l: Id, r: Id, d: usize) -> Result<(), String> {
         if l == r || self.holes.is_empty() {
             return Ok(());
@@ -458,6 +468,20 @@ impl Elab<'_> {
         if y.is_some() {
             return self.bind(b, a, d);
         }
+        // Refutation is involutive. Peel matching heads, or invert the
+        // known side when a double negative has already reduced there.
+        match (self.k.node(a), self.k.node(b)) {
+            (Not(x), Not(y)) => return self.unify(x, y, d),
+            (Not(x), _) if self.holes.contains_key(&x) => {
+                let dual = self.k.push(Not(b));
+                return self.unify(x, dual, d);
+            }
+            (_, Not(y)) if self.holes.contains_key(&y) => {
+                let dual = self.k.push(Not(a));
+                return self.unify(y, dual, d);
+            }
+            _ => (),
+        }
         match (self.flexible(a), self.flexible(b)) {
             (Some(_), Some(_)) => {
                 self.pending.push((a, b, d));
@@ -468,17 +492,38 @@ impl Elab<'_> {
             _ => (),
         }
         match (self.k.node(a), self.k.node(b)) {
-            (App(f, x), App(g, y)) | (With(f, x), With(g, y)) | (Pair(f, x), Pair(g, y)) => {
+            // Congruence is one-way for an arbitrary family. Decompose
+            // only a common free constructor, after unfolding definitions.
+            // An independent premise can still determine either index.
+            (App(f, x), App(g, y)) => {
+                // Addition is cancellative in either argument when
+                // the other one agrees. It is not jointly injective.
+                if let (Some((u, v)), Some((s, t))) = (self.k.addends(a), self.k.addends(b)) {
+                    if self.same_summand(v, t, d)? {
+                        return self.unify(u, s, d);
+                    }
+                    if self.same_summand(u, s, d)? {
+                        return self.unify(v, t, d);
+                    }
+                }
+                if let Some(head) = self.k.rigid_head(a) {
+                    if self.k.rigid_head(b) == Some(head) {
+                        self.unify(f, g, d)?;
+                        self.unify(x, y, d)?;
+                    }
+                }
+                Ok(())
+            }
+            (With(f, x), With(g, y)) | (Pair(f, x), Pair(g, y)) => {
                 self.unify(f, g, d)?;
                 self.unify(x, y, d)
             }
-            (Pi(_, s, x, _), Pi(_, t, y, _)) => {
+            (Pi(q, s, x, _), Pi(p, t, y, _)) if q == p => {
                 self.unify(s, t, d)?;
                 self.unify(x, y, d + 1)
             }
             (Lam(_, x), Lam(_, y)) => self.unify(x, y, d + 1),
-            (Not(x), Not(y)) => self.unify(x, y, d),
-            (Inj(i, x), Inj(j, y)) | (Proj(i, x), Proj(j, y)) if i == j => self.unify(x, y, d),
+            (Inj(i, x), Inj(j, y)) if i == j => self.unify(x, y, d),
             _ => Ok(()),
         }
     }
@@ -531,6 +576,10 @@ impl Elab<'_> {
                 }
                 (t, meta)
             }
+            Const if t == self.k.one && want.is_some_and(|a| a != TYPE && a != KIND) => {
+                let unit = self.k.lookup("unit")?;
+                (unit, self.k.one)
+            }
             App(_, _) | Var(_) | Const => self.spine(t, want)?,
             Lam(name, b) => {
                 let Some(Pi(q, a, c, _)) = want.map(|x| self.k.node(x)) else {
@@ -578,10 +627,11 @@ impl Elab<'_> {
                 (self.k.push(Not(x)), TYPE)
             }
             Cut(a, b) => {
-                let (x, s) = self.term(a, None)?;
+                let expected = (a == self.k.one).then_some(self.k.one);
+                let (x, s) = self.term(a, expected)?;
                 let neg = self.k.push(Not(s));
                 let (y, _) = self.term(b, Some(neg))?;
-                (self.k.push(Cut(x, y)), VOID)
+                (self.k.push(Cut(x, y)), self.k.void)
             }
             Unpack(s, h) => {
                 let result = want.ok_or("unpack requires an expected type".to_string())?;

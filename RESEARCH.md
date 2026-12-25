@@ -82,7 +82,7 @@ both direct checking and certificate replay.
 The [scoped object fragment](formal/Core.lean) admits weakening and
 substitution of terms and types. It includes impredicative quantification
 and small elimination of a hidden type. Its propositional interpretation
-rules out closed inhabitants of `Void` and `LT 1 0`. An [indexed
+rules out closed inhabitants of `void` and `LT 1 0`. An [indexed
 fragment](formal/README.md#natural-quantification) now covers natural
 products and bounded counterexamples. Next combine arbitrary type and
 term dependencies, account for conversion by normalization and prove
@@ -96,7 +96,7 @@ the trusted quotient equations before extending a consistency argument
 to those features. Relate each implementation rule to that judgment.
 
 **Exit test.** In a specified empty signature derive that closed inhabitants
-of `Void` are impossible and show that successful checking implies the
+of `void` are impossible and show that successful checking implies the
 declarative judgment. The [bounded generator](tests/consistency.py) searches
 for counterexamples while these proofs are open. Adding contradictory
 postulates changes the signature and makes the claim false.
@@ -107,8 +107,8 @@ The [LF kernel](src/lf.rs) checks explicit terms after elaboration.
 [Normalization by evaluation](src/nbe.rs) uses indices in syntax and
 levels for rigid values. [Data declarations](examples/data.no) generate
 one-layer handlers. [Tensor](examples/tensor.no) demonstrates a witness
-paired with linear refutation evidence. A term of `Not A` can participate
-in a cut. A function `A -> Void` alone does not supply that evidence.
+paired with linear refutation evidence. A term of `not A` can participate
+in a cut. A function `A -> void` alone does not supply that evidence.
 
 Next, define a canonical typed DAG and a versioned module interface.
 Record which assumptions each example actually uses. Make the direct
