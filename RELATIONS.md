@@ -878,8 +878,14 @@ fair-bit model. `%query all` prints the permutation and `%query` prints
 only the first value. For the latter, `--proof` exports one checked
 derivation of the selected value.
 
-This control stores the whole observed support. Its distribution claim
-covers that finite table. Exhausting a search strategy alone cannot show
+The table stores each distinct typed tuple once. It retains class counts
+and aggregate widths for `--trace-draws` and one proof per key for `--proof`.
+A single draw selects its rank directly and formats only that answer
+unless tracing. It still checks every path before returning, since a
+later unresolved branch can invalidate the draw.
+
+The distribution claim covers the finite observed support.
+Exhausting a search strategy alone cannot show
 that every LF inhabitant was reachable or certify uniqueness.
 For transparent scalar families with direct bounds, the
 [Lean oracle](formal/README.md#enumerating-bounded-scalar-answers)

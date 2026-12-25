@@ -16,6 +16,11 @@ pub enum Digits<'a> {
     Pooled(&'a [u32]),
 }
 
+/// Print a little-endian magnitude after its originating pool has gone away.
+pub fn decimal_limbs(digits: Vec<u32>) -> String {
+    Nat::from_digits(digits).decimal()
+}
+
 pub fn zero() -> Word {
     Word([0; 4])
 }

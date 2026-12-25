@@ -183,6 +183,24 @@ with tempfile.TemporaryDirectory() as directory:
         expected[v]=(n+1,m+r-l)
     assert set(expected)=={f"p ({v+1}) ({v})" for v in range(base-1,base+2)}
     assert classes(wide_pair)[1]==expected
+    # The seed permutes structural ranks. Compare mixed implicit and
+    # explicit coordinates to independently ranked little-endian tuples.
+    def digits(n):
+        return tuple(n>>i & 0xffffffff for i in range(0,n.bit_length(),32))
+    wide=[0,1,2**32,1+2**32,1+2**270,2**256-1,-1,-2**32,1-2**256]
+    mixed=[(n,abs(n),-n) for n in wide]+[(1,0,n) for n in wide]
+    ordered=sorted(mixed,key=lambda xs:tuple((x<0,digits(abs(x))) for x in xs))
+    def render(x,y,z):
+        return f"p {{{x}}} {y} "+(f"({z})" if z<0 else str(z))
+    typed="p : {0 n : int} -> nat -> int -> type. "
+    typed+=" ".join(f"c{i} : {render(*row)}." for i,row in enumerate(mixed))
+    typed+=" %query all p _ _."
+    ranks=f"r : nat -> type = n => lt n {len(mixed)}. %query all r _."
+    actual,counts,failed=classes(typed,"--seed","5")
+    reference=run(ranks,"--draw-answers","--seed","5")
+    assert actual==[render(*ordered[int(row.split()[1])]) for row in reference]
+    assert list(counts)==[render(*row) for row in ordered] and failed==(0,0)
+    assert run(typed.replace("query all","query"),"--draw-answers","--seed","5")==actual[:1]
     retry="p : nat -> type. slow : "+"lt 1 2 -> "*300+"p 1. fast : p 2. %query all p _."
     assert classes(retry,"--steps","1024")[1]=={"p 1":(1,Fraction(1,2)),"p 2":(1,Fraction(1,2))}
     assert classes(scalar(clauses[-1:]))==(["no_answer"],{},(1,1))

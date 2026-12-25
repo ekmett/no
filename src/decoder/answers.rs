@@ -1,63 +1,81 @@
 //! Finite control for comparing derivation mass with observed support.
 //! This table belongs to the whole walk, independent of checkpoint retention.
-use super::{Decoder, Draw, Tape, Walk};
-use crate::frontend::{Program, Query};
+use super::{Decoder, Draw, Tape};
+use crate::frontend::{Program, Query, Term};
 use crate::lf::{Id, Kernel, Node};
-use crate::number::Digits;
+use crate::number::{decimal_limbs, Digits};
 use std::collections::BTreeMap;
+use std::fmt::Write;
 
-// Structural order suffices for a reproducible rank. Copy actual magnitudes
-// before the LF trial rewinds its private integer pool.
+// Flatten the typed tuple into one allocation. Tags sort before every
+// limb, so a shorter magnitude still sorts first when one is a prefix
+// of the other. Within a scalar the order is lexicographic, low limb first.
 #[derive(Eq, PartialEq, Ord, PartialOrd)]
-enum Scalar {
-    Nat(Vec<u32>),
-    Int(bool, Vec<u32>),
+enum Part {
+    Nat,
+    Int(bool),
+    Limb(u32),
 }
+type Key = Box<[Part]>;
 
-fn read(k: &mut Kernel, mut goal: Id, program: &Program) -> Result<(Vec<Scalar>, String), String> {
-    let mut args = Vec::new();
+fn read(k: &mut Kernel, mut goal: Id) -> Result<Key, String> {
+    let mut key = Vec::new();
+    // The spine visits arguments from right to left. Reverse their limbs
+    // too, then restore source order before the LF trial rewinds its pool.
     while let Node::App(f, x) = k.node(goal) {
         let v = k.whnf(x)?;
-        args.push(match k.node(v) {
-            Node::Num(n) => (false, n),
-            Node::Integer(n) => (true, n),
+        let (tag, n) = match k.node(v) {
+            Node::Num(n) => (Part::Nat, n),
+            Node::Integer(n) => (Part::Int(k.pool().negative(n)), n),
             _ => return Err("--draw-answers requires nat or int arguments".into()),
-        });
+        };
+        match k.pool().digits(n) {
+            Digits::Pooled(xs) => key.extend(xs.iter().rev().copied().map(Part::Limb)),
+            Digits::Inline(xs) => key.extend(
+                xs.into_iter()
+                    .rev()
+                    .flat_map(|x| [(x >> 32) as u32, x as u32])
+                    .skip_while(|&x| x == 0)
+                    .map(Part::Limb),
+            ),
+        }
+        key.push(tag);
         goal = f;
     }
-    let head = k.spelling(goal).ok_or("expected a predicate")?;
+    key.reverse();
+    Ok(key.into_boxed_slice())
+}
+
+fn render(key: &[Part], head: &str, program: &Program) -> String {
     let mut name = head.to_owned();
-    let p = k.pool();
-    let mut key = Vec::with_capacity(args.len());
-    for (i, (signed, n)) in args.into_iter().rev().enumerate() {
-        let limbs = match p.digits(n) {
-            Digits::Pooled(xs) => xs.to_vec(),
-            Digits::Inline(xs) => {
-                let mut v: Vec<_> = xs
-                    .into_iter()
-                    .flat_map(|x| [x as u32, (x >> 32) as u32])
-                    .collect();
-                while v.last() == Some(&0) {
-                    v.pop();
-                }
-                v
-            }
+    for (i, arg) in key.chunk_by(|_, b| matches!(b, Part::Limb(_))).enumerate() {
+        let negative = matches!(arg[0], Part::Int(true));
+        let (open, close) = if program.implicit(head, i) {
+            (" {", "}")
+        } else if negative {
+            (" (", ")")
+        } else {
+            (" ", "")
         };
-        key.push(if signed {
-            Scalar::Int(p.negative(n), limbs)
-        } else {
-            Scalar::Nat(limbs)
-        });
-        name.push(' ');
-        if program.implicit(head, i) {
-            name.push_str(&format!("{{{}}}", p.show(n)));
-        } else if p.negative(n) {
-            name.push_str(&format!("({})", p.show(n)));
-        } else {
-            name.push_str(&p.show(n));
+        name.push_str(open);
+        if negative {
+            name.push('-');
         }
+        match &arg[1..] {
+            [] => name.push('0'),
+            [Part::Limb(x)] => write!(name, "{x}").unwrap(),
+            limbs => {
+                let mut digits = Vec::with_capacity(limbs.len());
+                for part in limbs {
+                    let Part::Limb(x) = part else { unreachable!() };
+                    digits.push(*x);
+                }
+                name.push_str(&decimal_limbs(digits));
+            }
+        }
+        name.push_str(close);
     }
-    Ok((key, name))
+    name
 }
 
 // Entry i has weight 2^-i. Paths may be much narrower than f64 or u64.
@@ -102,88 +120,129 @@ struct Count {
     mass: Mass,
 }
 
-struct Class {
-    count: Count,
-    answer: String,
-    evidence: Option<String>,
+impl Count {
+    fn add(&mut self, mass: (u64, usize)) -> Result<(), String> {
+        self.paths += 1;
+        self.mass.add(mass)
+    }
 }
 
 #[derive(Default)]
+struct Trace {
+    failed: Count,
+    counts: Vec<Count>,
+}
+
 pub(super) struct Table {
     covered: Mass,
-    failed: Count,
-    classes: BTreeMap<Vec<Scalar>, Class>,
+    // First occurrence numbers index optional diagnostics and proof text.
+    // Only the ordered keys determine answer ranks.
+    classes: BTreeMap<Key, usize>,
+    trace: Option<Trace>,
+    evidence: Option<Vec<String>>,
 }
 
 impl Table {
+    pub(super) fn new(proof: bool, log: bool) -> Self {
+        Self {
+            covered: Mass::default(),
+            classes: BTreeMap::new(),
+            trace: log.then(Trace::default),
+            evidence: proof.then(Vec::new),
+        }
+    }
+
     pub(super) fn observe(
         &mut self,
         d: &Decoder,
         k: &mut Kernel,
         q: &Query,
-        program: &Program,
         path: &str,
-        proof: bool,
     ) -> Result<(), String> {
         if d.pending != 0 || d.too_wide || path == "budget_exhausted\n" {
             return Ok(()); // The scheduler still owns this interval.
         }
-        let count = match path {
-            "unresolved\n" => return Err("unresolved branch in answer enumeration".into()),
-            "no_answer\n" => &mut self.failed,
-            _ => {
-                let (key, answer) =
-                    crate::lf_parse::read_answer(k, q, path, |k, goal| read(k, goal, program))?;
-                let class = self.classes.entry(key).or_insert_with(|| Class {
-                    count: Count::default(),
-                    answer,
-                    evidence: proof.then(|| path.to_owned()),
-                });
-                &mut class.count
-            }
-        };
         let mass = d.range.as_ref().unwrap().mass();
-        count.paths += 1;
-        count.mass.add(mass)?;
+        match path {
+            "unresolved\n" => return Err("unresolved branch in answer enumeration".into()),
+            "no_answer\n" => {
+                if let Some(trace) = &mut self.trace {
+                    trace.failed.add(mass)?;
+                }
+            }
+            _ => {
+                let key = crate::lf_parse::read_answer(k, q, path, read)?;
+                let next = self.classes.len();
+                let index = *self.classes.entry(key).or_insert_with(|| {
+                    if let Some(evidence) = &mut self.evidence {
+                        evidence.push(path.to_owned());
+                    }
+                    if let Some(trace) = &mut self.trace {
+                        trace.counts.push(Count::default());
+                    }
+                    next
+                });
+                if let Some(trace) = &mut self.trace {
+                    trace.counts[index].add(mass)?;
+                }
+            }
+        }
         self.covered.add(mass)
     }
 
-    pub(super) fn draw(self, mode: &Walk, all: bool) -> Result<String, String> {
+    pub(super) fn draw(self, seed: u64, q: &Query, program: &Program) -> Result<String, String> {
         if !self.covered.is_one() {
             return Err("incomplete path coverage".into());
         }
-        let live: Vec<_> = self.classes.into_values().collect();
-        if mode.log {
+        let Term::Call(head, _) = &q.nodes[q.root] else {
+            return Err("expected a predicate".into());
+        };
+        let n = self.classes.len();
+        let log = self.trace.is_some();
+        if let Some(trace) = self.trace {
             eprintln!(
-                "support={} failed={} failed_mass={}",
-                live.len(),
-                self.failed.paths,
-                self.failed.mass.binary()
+                "support={n} failed={} failed_mass={}",
+                trace.failed.paths,
+                trace.failed.mass.binary()
             );
-            for class in &live {
+            for (key, &index) in &self.classes {
+                let count = &trace.counts[index];
                 eprintln!(
                     "class paths={} mass={} {}",
-                    class.count.paths,
-                    class.count.mass.binary(),
-                    class.answer
+                    count.paths,
+                    count.mass.binary(),
+                    render(key, head, program)
                 );
             }
         }
-        if live.is_empty() {
+        if n == 0 {
             return Ok("no_answer\n".into());
         }
         let mut out = String::new();
-        for (n, class) in permutation(live, Tape::new(), Draw(mode.seed)) {
-            if mode.log {
-                eprintln!("probability=1/{n} {}", class.answer);
+        let mut emit = |n: usize, key: &[Part]| {
+            let name = render(key, head, program);
+            if log {
+                eprintln!("probability=1/{n} {name}");
             }
-            if let Some(proof) = class.evidence {
-                return Ok(proof);
-            }
-            out.push_str(&class.answer);
+            out.push_str(&name);
             out.push('\n');
-            if !all {
-                break;
+        };
+        let mut tape = Tape::new();
+        let mut rng = Draw(seed);
+        if !q.all {
+            // The same first rank as permutation(), without a second
+            // collection of all keys. Coverage is already complete.
+            let rank = tape.below(n, &mut rng);
+            let (key, index) = self.classes.into_iter().nth(rank).unwrap();
+            if log || self.evidence.is_none() {
+                emit(n, &key);
+            }
+            if let Some(mut evidence) = self.evidence {
+                return Ok(evidence.swap_remove(index));
+            }
+        } else {
+            for (left, key) in permutation(self.classes.into_keys().collect(), tape, rng) {
+                emit(left, &key);
             }
         }
         Ok(out)

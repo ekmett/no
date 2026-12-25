@@ -294,7 +294,7 @@ pub fn walk(
         let kernel = check
             .take()
             .ok_or("--draw-answers requires a typed scalar query")?;
-        Some((kernel, answers::Table::default()))
+        Some((kernel, answers::Table::new(proof, mode.log)))
     } else {
         None
     };
@@ -319,7 +319,7 @@ pub fn walk(
             steps += before - *left;
             let path = result?;
             if let Some((kernel, table)) = &mut census {
-                table.observe(d, kernel, q, program, &path, proof)?;
+                table.observe(d, kernel, q, &path)?;
             }
             Ok(path)
         },
@@ -338,7 +338,7 @@ pub fn walk(
         if !status.is_empty() {
             return Err(status.trim().into());
         }
-        table.draw(mode, q.all)
+        table.draw(mode.seed, q, program)
     } else {
         answer
     }
