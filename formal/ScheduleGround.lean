@@ -92,7 +92,7 @@ private def free (ns : List String) (p : RuleTree.Plan) (q : OrderedPlan) : Bool
       a.domain = symbol ns p.src ∧ q.output = symbol ns p.dst) &&
     choices ns p.src p.inputs a.choices && choices ns p.dst p.outputs q.choices &&
     decide ((q.fields.map Field.level).Perm (a.choices.flatMap fun b => vars b.1)) &&
-    q.fields.all fun f => f.args.isEmpty && decide (f.grade = .many ∧ f.domain = a.domain)
+    q.fields.all fun f => f.args.isEmpty && f.ordinary && decide (f.domain = a.domain)
   | _ => false
 
 private def declarations (ns : List String) (g : Group) (p : RuleTree.Plan) : Bool :=
@@ -186,7 +186,7 @@ theorem Linked.input {q : OrderedPlan} (ok : Linked ns g p) (member : q ∈ g.me
     have unique := (List.pairwise_flatMap.mp separate).1 c mem
     rw [RuleTree.encode,quoteTerm]
     refine canonical_node mem sort head unique (by simp [arity]) ?_ (fun _ => rfl) ?_
-    · exact fun f hf => (fields f hf).2.2.trans domain
+    · exact fun f hf => (fields f hf).2.trans domain
     · intro v hv
       obtain ⟨arg,ha,rfl⟩ := List.mem_map.mp hv
       obtain ⟨i,rfl⟩ := List.mem_ofFn.mp ha
@@ -220,7 +220,7 @@ theorem scheduled (ok : Linked ns g p) {f x y d} (ground : RuleTree.Ground p f x
       obtain ⟨k,hk,rfl⟩ := call_iff.mp hc
       exact ih _ _ (RuleTree.call_iff.mp hk) _ _ _ rfl
 
-private theorem address {x : String} (mem : x ∈ ns) : ns[ns.idxOf x]? = some x := by
+theorem address {x : String} (mem : x ∈ ns) : ns[ns.idxOf x]? = some x := by
   induction ns with
   | nil => contradiction
   | cons y ys ih =>

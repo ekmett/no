@@ -6,14 +6,14 @@ import ConstructorForm
    justify applying the same hypothesis again. -/
 namespace No.Coverage.Schedule
 
-private def rowForm (p : Plan) (xs : Row) :=
+def rowForm (p : Plan) (xs : Row) :=
   xs.all fun x => pattern (signature p) x 0
 
 def constructorClause (p : Plan) (r : Clause) :=
   rowForm p r.inputs && pattern (signature p) r.result 0 &&
   r.calls.all fun c => rowForm p c.inputs && pattern (signature p) c.result 0
 
-private theorem rowForm_iff {p xs} (ok : rowForm p xs = true) (s : Sub) :
+theorem rowForm_iff {p xs} (ok : rowForm p xs = true) (s : Sub) :
     (∀ x ∈ request s xs, Form (signature p) x 0) ↔
       Known (fun x => Form (signature p) x 0) s (learn xs) := by
   have all := List.all_eq_true.mp ok

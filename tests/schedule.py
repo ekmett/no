@@ -27,6 +27,22 @@ def validate(text, reject=False, mode=None):
     return run(lean, "--schedule", plan, *flags, reject=reject)
 
 
+def replay(text, path, *inputs):
+    # The projection and the query are checked against the same source.
+    # Compare the explicit graphs, independently of LF surface spelling.
+    plan.write_text(text)
+    family = text.splitlines()[0].split()[1]
+    proof, dag = root / "fold.proof", root / "fold.dag"
+    proof.write_text(run(lean, "--schedule", plan, "--recursive", *inputs))
+    run(checker, "--verify-schedule", family, plan, "--evidence", proof, path)
+    dag.write_text(run(checker, "--compile-proof", proof, path))
+    run(checker, "--verify-schedule", family, plan, "--evidence", dag, path)
+    reference = root / "expected.proof"
+    reference.write_text(run(no, "--proof", path))
+    assert dag.read_text() == run(checker, "--compile-proof", reference, path)
+    return proof
+
+
 def project(path, reject=False, family="pres"):
     text = run(no, "--schedule", family, path)
     validate(text, reject)
@@ -541,9 +557,8 @@ def group_schedules():
     """)
     text = group(source, "ack")
     group(source, "flip")
+    replay(text, source, "(s (s z))", "(s z)")
     evidence = root / "lex.proof"
-    evidence.write_text(run(no, "--proof", source))
-    run(checker, "--verify-proof", evidence, source)
     first = next(line for line in text.splitlines() if line.startswith("call "))
     for before, after in [
         ("member flip 1 0", "member flip 0 1"),
@@ -643,6 +658,10 @@ def group_schedules():
     paired = examples / "paired-parity.no"
     routed = group(paired, "left")
     group(paired, "right")
+    # The schedule retains the path length but omits the visibility
+    # of its constructor index. Do not invent a constructor argument.
+    plan.write_text(routed)
+    run(lean, "--schedule", plan, "--recursive", "(more zero)", "(step stop)", "idle", reject=True)
     evidence.write_text(run(no, "--proof", paired))
     expected = replace(paired.read_text(), "(tick (tick idle)) _.", "(tick (tick idle)) alice.")
     source.write_text(replace(expected, "(tick (pause idle)) _.", "(tick (pause idle)) bob."))
@@ -657,10 +676,12 @@ def group_schedules():
     left, right = routed.split("member right ")
     field = next(s for s in right.splitlines() if s.startswith(f"choice @ {pause} ")).split()[3]
     ungraded = replace(right, f"field {field[1:]} many", f"field {field[1:]} 1")
+    hidden = replace(right, f"field {field[1:]} many", f"field {field[1:]} many implicit")
     for bad in [
         replace(routed, call, f"call {slot} {family} @ {more} {length} {clock} {path}"),
         replace(routed, call, f"call {slot} {family} {length} {path} {path}"),
         left + "member right " + ungraded,
+        left + "member right " + hidden,
     ]:
         validate(bad, mode="--termination")
         validate(bad, mode="--recursive", reject=True)
@@ -678,6 +699,12 @@ def check_termination():
     text = run(no, "--schedule", "ack", example)
     validate(text, mode="--termination")
     validate(text, mode="--recursive")
+    replay(text, example, "(s (s z))", "(s z)")
+    for bad in [("z",), ("z", "z", "z"), ("s z", "z"), ("(s s)", "z")]:
+        run(lean, "--schedule", plan, "--recursive", *bad, reject=True)
+    # Evidence for another input cannot satisfy the original query.
+    proof.write_text(run(lean, "--schedule", plan, "--recursive", "z", "z"))
+    run(checker, "--verify-schedule", "ack", plan, "--evidence", proof, example, reject=True)
     for mode in (None, "--normalized"):
         validate(text, mode=mode, reject=True)
     run(no, "--rule-tree", "ack", example, reject=True)
@@ -736,9 +763,7 @@ def constructor_inputs():
     """)
     text = project(source, family="fold")
     validate(text, mode="--recursive")
-    proof = root / "fold.proof"
-    proof.write_text(run(no, "--proof", source))
-    run(checker, "--verify-proof", proof, source)
+    replay(text, source, "(fork leaf leaf)", "leaf")
     # Neither a partially applied constructor nor an omitted recursive
     # field preserves the invariant for the next request.
     call = [line for line in text.splitlines() if line.startswith("call ")][-1]
@@ -753,12 +778,79 @@ def constructor_inputs():
         validate(wrong, mode="--recursive", reject=True)
 
 
+def interleaved():
+    # The two proof slots have the same answer. The callee and the
+    # parameter visibility change across the intervening premise.
+    source.write_text("""
+        tree : type. z : tree. s : tree -> tree. fork : tree -> tree -> tree.
+        left : tree -> tree -> tree -> type. right : tree -> tree -> tree -> type.
+        %mode left +X +Y -R. %mode right +Y +X -R.
+        leftZ : pi (0 y : tree). left z y (s y).
+        leftF : {0 x y t : tree} -> left (fork x y) t (s t).
+        leftS : {0 x a : tree} -> right z x a ->
+          pi (0 y b : tree). left x z b -> left (s x) y (fork a b).
+        rightZ : {0 y : tree} -> right y z (s y).
+        rightF : {0 x y t : tree} -> right t (fork x y) (s t).
+        rightS : pi (0 x a : tree). left x z a ->
+          {0 y b : tree} -> right z x b -> right y (s x) (fork a b).
+        %worlds () (left _ _ _) (right _ _ _).
+        %terminates X (left X _ _) (right _ X _).
+        %freeze tree left right.
+        %query left (s z) (s (s z)) _.
+    """)
+    text = run(no, "--schedule", "left", source)
+    inputs = ("(s z)", "(s (s z))")
+    proof = replay(text, source, *inputs)
+    proof.write_text(replace(proof.read_text(), "(rightZ {z})", "(leftZ z)"))
+    run(checker, "--verify-schedule", "left", plan, "--evidence", proof, source, reject=True)
+    plan.write_text(replace(text, "clause leftS\nimplicit", "clause leftS\nnamed"))
+    proof.write_text(run(lean, "--schedule", plan, "--recursive", *inputs))
+    run(checker, "--verify-proof", proof, source, reject=True)
+    # Recursion still covers the changed field. Ground printing needs a
+    # shared grammar with unrestricted visible constructor arguments.
+    field = next(line for line in text.splitlines() if line.startswith("field "))
+    validate(replace(text, field, replace(field, "many", "1")), mode="--recursive")
+    run(lean, "--schedule", plan, "--recursive", *inputs, reject=True)
+
+
+def constructor_visibility():
+    # Both signatures have exactly the same grades and arities. Even an
+    # unrestricted field can require braces in the generated certificate.
+    visible = """
+        tree : type. z : tree. s : tree -> tree.
+        fold : tree -> tree -> type. %mode fold +X -Y.
+        fz : fold z z. fs : {0 n : tree} -> fold (s n) z.
+        %worlds () (fold _ _). %terminates X (fold X _). %freeze tree fold.
+        %query fold (s z) _.
+    """
+    source.write_text(visible)
+    normal = run(no, "--schedule", "fold", source)
+    proof = replay(normal, source, "(s z)")
+    hidden = replace(visible, "s : tree ->", "s : {w n : tree} ->")
+    source.write_text(hidden.replace("(s n)", "(s {n})").replace("(s z)", "(s {z})"))
+    run(checker, "--verify-schedule", "fold", plan, source, reject=True)
+    run(checker, "--verify-proof", proof, source, reject=True)
+    marked = run(no, "--schedule", "fold", source)
+    assert replace(marked, " many implicit\n", " many\n") == normal
+    validate(marked, mode="--recursive")
+    proof.write_text(run(no, "--proof", source))
+    run(checker, "--verify-schedule", "fold", plan, "--evidence", proof, source)
+    run(lean, "--schedule", plan, "--recursive", "(s z)", reject=True)
+    validate(replace(marked, " many implicit", " many implicit implicit"), mode="--recursive", reject=True)
+    source.write_text(visible)
+    plan.write_text(marked)
+    run(checker, "--verify-schedule", "fold", plan, source, reject=True)
+    run(checker, "--verify-proof", proof, source, reject=True)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, plan = root / "case.no", root / "schedule"
     group_schedules()
     check_termination()
     constructor_inputs()
+    interleaved()
+    constructor_visibility()
     source_binding()
     for name in ("stlc", "linear-stlc"):
         example = examples / (name + ".no")

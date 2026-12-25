@@ -75,12 +75,13 @@ private def readSchema : List String → Option Schema
 
 private def readField (lines : List String) : Option Field := do
   let first :: rest := lines | failure
-  let ["field",i,g] := first.splitOn " " | failure
+  let "field"::i::g::visibility := first.splitOn " " | failure
+  guard (visibility.isEmpty || visibility == ["implicit"])
   let last :: args := rest.reverse | failure
   let "domain" :: terms := last.splitOn " " | failure
   let [out] ← readTerms terms | failure
   let binders ← args.reverse.mapM (readArgument "arg")
-  return ⟨← number i,← grade g,binders,out⟩
+  return ⟨← number i,← grade g,binders,out,!visibility.isEmpty⟩
 
 -- Variable-headed applications can occur in a request such as db v dv.
 -- Only rigid applications may be decomposed to learn new parameters.

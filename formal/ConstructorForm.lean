@@ -117,7 +117,7 @@ private theorem allocate {ids : List Nat} (fresh : ids.Nodup) (len : xs.length =
       refine congrArg (List.cons x) (List.map_congr_left fun j hj => ?_)
       exact if_neg (fun (hit : j = i) => apart (hit ▸ hj))
 
-private theorem saturate {f : P} (fn : Form sig f xs.length)
+theorem saturate {f : P} (fn : Form sig f xs.length)
     (trees : ∀ x ∈ xs, Form sig x 0) : Form sig (xs.foldl P.app f) 0 := by
   induction xs generalizing f with
   | nil => exact fn

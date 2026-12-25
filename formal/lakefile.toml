@@ -28,6 +28,8 @@ roots = [
   "RuleGround",
   "RuleReplay",
   "ScheduleGround",
+  "FoldGround",
+  "FoldReplay",
   "HoasUsage",
   "HoasBudget",
   "Hoas",

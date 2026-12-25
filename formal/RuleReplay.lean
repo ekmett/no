@@ -177,7 +177,7 @@ decreasing_by
 
 -- Recover the unique prefix tree by declared arities. Exact reprinting in
 -- certificate checks grouping and rejects extra syntax and noncanonical names.
-private def inputTree (s : Signature) (text : String) : Option (Tree s) := do
+def inputTree (s : Signature) (text : String) : Option (Tree s) := do
   guard (text.utf8ByteSize ≤ 65536)
   let words := (((text.replace "(" " ").replace ")" " ").splitOn " ").filter (!·.isEmpty)
   guard (words.length ≤ 128)

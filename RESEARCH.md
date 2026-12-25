@@ -238,11 +238,14 @@ meet its own resource contract. The [preservation example](TWELF.md#preservation
 admits mixed linear and reusable typing hypotheses and licensed local
 evaluation results. It still requires a generic block for a fresh
 lambda binder. [Typed rule trees](formal/Totality.lean) have a totality
-theorem and an executable STLC instance. [Mutual folds](TWELF.md#mutually-recursive-rule-trees)
-check every member over shared free sorts, with strict descent on each edge.
-Extend this to indexed families and lexicographic measures. To justify
-totality directly from a signature, tie each matrix to its clause and
-derive every output usage obligation, including for implicit parameters.
+theorem and an executable STLC instance. [Ground replay](TWELF.md#ground-replay-with-several-inputs)
+handles several inputs of a common free sort, including lexicographic
+calls that consume earlier answers. [Indexed schedules](TWELF.md#inherited-recursive-inputs)
+also admit permutations between distinct sorts. Extend ground replay to
+these families by retaining the visibility and domains of constructor
+indices alongside recursive fields. To justify totality directly from a
+signature, tie each matrix to its clause and derive every output usage
+obligation, including for implicit parameters.
 
 ### 2. Stabilize explicit evidence
 

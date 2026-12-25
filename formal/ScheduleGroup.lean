@@ -106,10 +106,14 @@ private def inherited (g : Group) (p : OrderedPlan) :=
     coversBy g.dispatch p.toPlan (fun r c q => g.fits p r c q &&
       directRequest p.toPlan (OrderedPlan.toPlan q) r c)
 
+private def trees (g : Group) :=
+  g.sharedOutputs && g.members.all (fun p => constructorClosed p.toPlan)
+
+-- The replayable fragment uses the constructor-tree branch of recursive.
+def folds (g : Group) := g.trees && g.members.all g.covered
+
 def recursive (g : Group) :=
-  if g.sharedOutputs && g.members.all (fun p => constructorClosed p.toPlan)
-  then g.members.all g.covered
-  else g.members.all g.inherited
+  if g.trees then g.members.all g.covered else g.members.all g.inherited
 
 private theorem implied (ok : ∀ p ∈ g.members, g.inherited p = true) (m : OrderedPlan)
     (mem : m ∈ g.members) : g.covered m = true := by
@@ -171,6 +175,13 @@ private theorem localOk (valid : ∀ p ∈ g.members, g.covered p = true) (membe
   have checks := (Bool.and_eq_true_iff.mp (valid q hq)).2
   have inBounds := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp checks).1).1
   simpa [List.all_eq_true] using inBounds
+
+theorem folds_ok (ok : g.folds = true) :
+    g.recursive = true ∧ ∀ p ∈ g.members, constructorClosed p.toPlan = true ∧
+      CoverageAt g.dispatch p.toPlan := by
+  obtain ⟨mode,valid⟩ := Bool.and_eq_true_iff.mp ok
+  have all := List.all_eq_true.mp (Bool.and_eq_true_iff.mp mode).2
+  exact ⟨by simp [recursive,mode,valid],fun p h => ⟨all p h,localOk (List.all_eq_true.mp valid) h⟩⟩
 
 private theorem solve {good : P → Prop}
     (valid : ∀ p ∈ g.members, g.covered p = true)

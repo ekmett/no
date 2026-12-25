@@ -37,6 +37,10 @@ structure Field where
   grade : Kernel.Grade
   args : List Argument
   domain : P
+  hidden : Bool
+
+-- Free constructor tree arguments are printed as visible applications.
+def Field.ordinary (f : Field) := decide (f.grade = .many ∧ f.hidden = false)
 
 -- A declaration's implicit indices and the block telescope have
 -- distinct namespaces. The first parameters of the telescope are

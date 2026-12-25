@@ -691,6 +691,54 @@ Both routes through `--recursive` prove existence of a projected
 derivation for every canonical input. This says nothing about uniqueness
 or the time needed by a particular search strategy.
 
+### Ground replay with several inputs
+
+For a free constructor sort, append one canonical tree per input to
+`--recursive` to produce an LF certificate. Here the two arguments are
+2 and 1. The answer is 5.
+
+```sh
+d=$(mktemp -d)
+p=examples/ackermann.no
+target/release/no --schedule ack "$p" > "$d/plan"
+formal/.lake/build/bin/no-lean --schedule "$d/plan" --recursive \
+  '(s (s z))' '(s z)' > "$d/proof"
+target/release/no-check --compile-proof "$d/proof" "$p" > "$d/graph"
+target/release/no-check --verify-schedule ack "$d/plan" --evidence "$d/graph" "$p"
+```
+
+In `asS`, the first call returns `k`. The proof supplies this value twice,
+as a hidden argument of `asS` and as the second input of its next call.
+The [producer](formal/FoldReplay.lean) matches the returned tree before
+starting the next premise. The same substitution supplies the visible
+and hidden parameters when it fills the original clause telescope.
+Each proof occupies its own premise level, even when two calls have
+identical results. A mutual call may permute the measured coordinates
+or change the number of inputs.
+
+[FoldGround.lean](formal/FoldGround.lean) proves that a checked schedule
+in this fragment has a ground proof for every member and every correctly
+sized list of typed input trees. It obtains the types of all parameters
+from those trees and the earlier answers. `Fold.certified` in
+[FoldReplay.lean](formal/FoldReplay.lean) gives the scheduled derivation
+for the exact proof and answer printed by a successful run. The Rust
+checker binds the plan and proof to the source and its query.
+
+All members must share one unindexed constructor sort with visible,
+unrestricted fields. Each member has an empty world. A schedule records
+a hidden recursive field with a trailing `implicit` on its `field` line.
+Even a field of grade `many` can require braces. Without operands,
+`--recursive` still checks the wider class of indexed schedules.
+For example, [paired parity](examples/paired-parity.no) retains the path
+length in its schedule, but the projection leaves out the visibility
+of the erased argument of `step`. Ground replay declines that signature.
+
+The command accepts up to 16 inputs with the same canonical spelling
+and per-tree limits as [rule-tree replay](#replaying-a-computed-fold).
+Pending calls have depth at most 256 and at most 2,048 telescope slots
+along one path. A shared budget of 262,144 units charges for expanded
+requests, answers and proof arguments. Exhaustion gives no certificate.
+
 ### Re-entering the schedule after substitution
 
 The STLC examples inherit `e1`, `d1`, `e2` and `d2` directly.

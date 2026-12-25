@@ -113,7 +113,14 @@ fn member(
     // are fresh above the shared variables of all constructor axes.
     for field in axis.fields {
         let level = axis.levels[&field.variable];
-        writeln!(text, "field {level} {}", field.grade.name()).unwrap();
+        // Visibility is independent of quantity, even for a reusable
+        // constructor field. Ground replay needs the original braces.
+        let visibility = if field.binder == Binder::Implicit {
+            " implicit"
+        } else {
+            ""
+        };
+        writeln!(text, "field {level} {}{visibility}", field.grade.name()).unwrap();
         let mut ty = field.domain;
         while let Pi(q, dom, body, _) = e.k.node(ty) {
             let i = axis.levels.len();

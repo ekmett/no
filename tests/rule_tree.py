@@ -181,22 +181,25 @@ with tempfile.TemporaryDirectory() as tmp:
     if lean:
         help_text = run(lean, "--help")
         assert "--rule-tree PLAN [INPUT]" in help_text and "--rule-tree RULES [INPUT]" in help_text
+        assert "--recursive [INPUT ...]" in help_text
         # Compare independently generated terms after elaboration. Both
         # the text witness and its explicit graph must replay on the query.
         reference = run(checker, "--compile-proof", witness, example)
         proof = replay(example, tree)
         assert graph.read_text() == reference
         assert "fold" in run(lean, *joined)
-        for bad in (joined[:-1], (*joined, tree, tree), (*joined, "--help")):
+        for bad in (joined[:-1], (*joined, tree, tree), (*joined, "--help"),
+                    ("--schedule", "absent", "--recursive", "z", "--termination")):
             run(lean, *bad, usage=True)
         run(lean, *joined[:-1], root / "missing", reject=True)
         run(lean, *joined, "(fork red)", reject=True)
-        # A changed grade on a constructor field still describes a
-        # schedule. The tree signature requires unrestricted fields.
+        # Recursive coverage still accepts each changed field. The rule
+        # tree requires both an unrestricted grade and visible syntax.
         original = schedule.read_text()
-        schedule.write_text(change(original, " many\n", " 1\n"))
-        run(lean, "--schedule", schedule, "--recursive")
-        run(lean, *joined, tree, reject=True)
+        for field in (" 1\n", " many implicit\n"):
+            schedule.write_text(change(original, " many\n", field))
+            run(lean, "--schedule", schedule, "--recursive")
+            run(lean, *joined, tree, reject=True)
         # The fork binds distinct field levels in argument order. The
         # actual levels may be renamed independently of the clause spine.
         axis = original.split("\noutput ", 1)[0]

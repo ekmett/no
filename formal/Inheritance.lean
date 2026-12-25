@@ -180,7 +180,8 @@ private def domains (fs : List Field) : Row :=
 private def fitsChoice (p : Plan) (q : Choice) (dst : Plan) (other : Choice) :=
   let src := children p q
   let next := children dst other
-  decide (src.map Field.grade = next.map Field.grade) &&
+  let mode := fun f : Field => (f.grade,f.hidden)
+  decide (src.map mode = next.map mode) &&
     matchesRow (q.1 :: q.2 :: domains src) (other.1 :: other.2 :: domains next)
 
 def carries (p : Plan) (a : Axis) (dst : Plan) (b : Axis) :=

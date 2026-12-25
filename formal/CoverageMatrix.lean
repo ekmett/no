@@ -49,13 +49,19 @@ private def bindings : P → P → List (Nat × P)
 
 -- A repeated variable uses its first candidate. The final checker
 -- compares every occurrence, including those omitted by this heuristic.
-private def fit (input row : Row) : Option (List P) := do
+def fit (input row : Row) : Option (List P) := do
   let pairs := (row.zip input).flatMap fun (p,t) => bindings p t
   let size : Nat := pairs.foldl (fun n b => max n (b.1+1)) 0
   guard (size ≤ 4096)
   let args := (List.range size).map fun i => (pairs.lookup i).getD (.var i)
   guard (row.map (act (assignment args)) = input)
   return args
+
+theorem fit_ok {input row args} (ok : fit input row = some args) :
+    row.map (act (assignment args)) = input := by
+  simp [fit,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨_,eq,rfl⟩ := ok
+  exact eq
 
 private def choose (input : Row) (rules : List Row) : Option Certificate :=
   rules.zipIdx.findSome? fun (row,i) => (fit input row).map (.matchRow i)

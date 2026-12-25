@@ -316,7 +316,7 @@ def Fills (p : Plan) (r : Clause) (t : Tree p.inputs) (env : Env p.outputs)
     ∃ x y d, child r t u = some x ∧ env.lookup v = some y ∧
       Ground p f x y d ∧ arg = (false,d)
 
-private theorem tabulate {xs : List α} {P : Nat → α → β → Prop}
+theorem tabulate {xs : List α} {P : Nat → α → β → Prop}
     (each : ∀ i x, xs[i]? = some x → ∃ y, P i x y) :
     ∃ ys : List β, ys.length = xs.length ∧
       ∀ i x, xs[i]? = some x → ∃ y, ys[i]? = some y ∧ P i x y := by
