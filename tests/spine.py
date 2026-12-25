@@ -948,7 +948,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
         # One-way substitution collapses two names. Only the
         # uncollapsed observation determines the canonical body.
-        # Ordinary matching preserves both orientations.
+        # Either type order can use that observation.
         plan_for("tag : nat -> type. flag : nat -> type. o : type. p : nat -> nat -> type. "
                  "k : pi (0 f : nat -> nat -> type) (0 i j l : nat). "
                  "tag i -o tag j -o tag l -o f i j -o flag i -o f i l -o o. "
@@ -975,6 +975,23 @@ with tempfile.TemporaryDirectory() as tmp:
             records.add(tuple(boundary(start + f"(s t => p s t) a b c {tail} x y z {args} h q")))
             records.add(tuple(boundary(start + f"(s t => p t s) c b a {tail} z y x {args} q h")))
         assert len(records) == 4
+
+        # The final c in the first type is ambient, but in the second
+        # type it coincides with the second formal. Recover the same
+        # body whether the informative observation is first or last.
+        chain = base.replace("p : nat", "p : nat -> nat") + "f i j -o f j l -o o. "
+        plan_for(chain + goal + "p a b c -o p b c c -o o.")
+        records = set()
+        for tail, args in [("d e", "u v"), ("e d", "v u")]:
+            records.add(tuple(boundary(start + f"(s t => p s t c) a b c {tail} x y z {args} h q")))
+            records.add(tuple(boundary(start + f"(s t => p t s c) c b a {tail} z y x {args} q h")))
+        assert len(records) == 4
+
+        # Two distinct moving names cannot enter the very same
+        # position in an injective tuple. Check both type orders.
+        for left, right in permutations(["p a b c", "p c c c"]):
+            source.write_text(chain + goal + f"{left} -o {right} -o o.")
+            run(lean, "--spine-plan", source, reject=True)
 
         # Two observed coordinates suffice to place an entire cycle.
         # The first payload omits b, which is visible in the second.

@@ -18,7 +18,7 @@ private def erased : List Nat → Ty → List Step
 private def steps (o : Orbit) (goal : Ty) (xs : List Nat) : List Step :=
   let k := xs.length
   let b := Tower.body o.premises k goal
-  let p := abstractMotive (Tower.arguments o.selection xs) o.payload
+  let p := o.body xs
   .motiveArg o.selection.length b p :: (erased xs (normal (instMotive b p)) ++ (o.ports xs).map Step.input)
 
 -- Peel an arbitrary erased prefix. The simultaneous application
@@ -187,32 +187,54 @@ theorem unpinned {o : Orbit} {xs} (free : o.change = none) :
     Permitted o xs ↔ Admissible o xs := by
   simp [Permitted,Layouts.Allowed,Admissible,Orbit.layouts,free,OrderCode.Placed]
 
-private theorem agreement {o : Orbit} {xs} (nd : o.indices.Nodup)
-    (slots : ∀ j ∈ o.selection, j < o.indices.length) (checked : o.Verified)
+-- The chosen body fits the declared family scope and reproduces
+-- every operand type. Its first sample recovers the original branch
+-- key even when only the opposite direction determined the body.
+private theorem agreement {s : Scope} {goal o ds xs} (legal : Legal s goal o ds)
     (valid : Permitted o xs) :
     Admissible o xs ∧
-      ∀ sel ∈ Tower.samples o.premises, abstractMotive (Tower.arguments o.selection xs) o.payload =
-        abstractMotive (Tower.arguments sel xs) (o.target sel) := by
+      (o.body xs).fitsIn s.motives s.types (s.indices + o.selection.length) ∧
+      instMany (o.body xs) ((Tower.arguments o.selection xs).map Ix.var) = o.payload ∧
+      ∀ sel ∈ Tower.samples o.premises,
+        instMany (o.body xs) ((Tower.arguments sel xs).map Ix.var) = o.target sel := by
+  obtain ⟨nd,bounds,_,_,_,slots,_,checked,_,samples,_,value,_⟩ := legal
+  have inScope {sel : List Nat} {p : Ty} (len : sel.length = o.selection.length)
+      (inside : ∀ i ∈ sel, i < o.indices.length) (ready : Ready s p) :
+      (abstractMotive (Tower.arguments sel xs) p).fitsIn s.motives s.types
+        (s.indices + o.selection.length) := by
+    have fit := abstractMotive_fits (Tower.arguments sel xs) ready.1 fun i mem =>
+      bounds i (valid.1.mem_iff.mpr (Tower.arguments_subset sel xs mem))
+    rw [valid.1.length_eq] at inside
+    rw [Tower.arguments_length (xs:=xs) inside,len] at fit
+    exact fit
   refine ⟨⟨valid.1,valid.2.1⟩,?_⟩
-  intro sel hit
   cases rule : o.change with
   | none =>
     rw [Orbit.Verified,rule] at checked
-    rw [Orbit.target,rule]
-    exact Tower.Stable.agree slots (checked sel hit) nd valid.1 valid.2.1
+    simp only [Orbit.body,Orbit.target,rule]
+    refine ⟨inScope rfl slots value,inst_abstractMotive ..,?_⟩
+    intro sel hit
+    rw [Tower.Stable.agree slots (checked sel hit) nd valid.1 valid.2.1,
+      inst_abstractMotive]
   | some c =>
     rw [Orbit.Verified,rule] at checked
-    obtain ⟨pair,covered,_,built⟩ := checked
+    obtain ⟨pair,covered,ne,_,built⟩ := checked
     unfold Permitted Orbit.layouts at valid
     rw [rule] at valid
-    simp only [Orbit.target,rule]
-    split
-    next same =>
-      subst sel
-      exact Rename.agree built covered valid
-    next ne =>
-      have same : sel = o.selection := by simpa [pair,ne] using hit
-      rw [same]
+    obtain ⟨source,first,last⟩ := Rename.applied built covered valid
+    have target := samples c.other (by simp [pair])
+    simp only [Orbit.target,rule] at target
+    simp only [Orbit.body,rule]
+    refine ⟨?_,first,?_⟩
+    · rcases source with h | h
+      · rw [h]; exact inScope rfl slots value
+      · rw [h]; exact inScope covered.2.2.1.symm covered.2.2.2.2.1 target
+    · intro sel hit
+      rw [pair] at hit
+      simp only [List.mem_cons,List.not_mem_nil,or_false] at hit
+      rcases hit with rfl | rfl
+      · simpa only [Orbit.target,rule,if_neg ne] using first
+      · simpa only [Orbit.target,rule,if_pos rfl] using last
 
 -- Either typed observation may supply the canonical body. The
 -- pinned layouts and their free digits cover exactly these orders.
@@ -224,7 +246,7 @@ theorem paired_rank {s : Scope} {goal o ds xs} (legal : Legal s goal o ds)
         Rename.Matches c.other o.selection xs c.target o.payload) := by
   obtain ⟨_,_,_,_,_,_,_,checked,rank,samples,_,value,_⟩ := legal
   rw [Orbit.Verified,rule] at checked
-  obtain ⟨pair,valid,found,built⟩ := checked
+  obtain ⟨pair,valid,_,found,built⟩ := checked
   have target := samples c.other (by simp [pair])
   simp [Orbit.target,rule] at target
   rw [Layouts.rankable rank]
@@ -249,20 +271,17 @@ def active (goal : Ty) (o : Orbit) (ds : List Port) (xs : List Nat) : Heads :=
 theorem accepted_order {s : Scope} {goal o ds xs} (legal : Legal s goal o ds)
     (valid : Permitted o xs) :
     accepted s goal (active goal o ds xs) ∧ positions (steps o goal xs) = xs := by
-  obtain ⟨nd,bounds,covered,_,_,slots,_,verified,_,samples,ready,value,head,arity,ordinary,decl,run,reorder⟩ := legal
+  obtain ⟨base,fit,_,agree⟩ := agreement legal valid
+  obtain ⟨nd,bounds,covered,_,_,_,_,_,_,samples,ready,_,head,arity,ordinary,decl,run,reorder⟩ := legal
   have order := valid.1
   have bound : ∀ i ∈ xs, i < s.indices := fun i hit => bounds i (order.mem_iff.mpr hit)
-  obtain ⟨base,agree⟩ := agreement nd slots verified valid
   unfold Orbit.signature at head decl
-  rw [order.length_eq] at head arity decl slots
+  rw [order.length_eq] at head arity decl
   let b := Tower.body o.premises xs.length goal
-  let p := abstractMotive (Tower.arguments o.selection xs) o.payload
-  have fit := abstractMotive_fits (Tower.arguments o.selection xs) value.1
-    (fun j h => bound j (Tower.arguments_subset o.selection xs h))
-  rw [Tower.arguments_length (xs:=xs) slots] at fit
+  let p := o.body xs
   have start : Ready s (normal (instMotive b p)) :=
     ⟨Index.Scope.normal_fits (Index.Scope.instMotive_fits arity head.1 fit),normal_idem _⟩
-  have specialized := Tower.specialized o.premises o.selection xs o.target
+  have specialized := Tower.specialized o.premises xs p o.target
     (fun sel h => (samples sel h).2) ready.2 agree
   obtain ⟨eq,tail,empty,pins,dsEq⟩ := ports (o:=o) bound ready samples
   dsimp only at specialized
@@ -306,9 +325,10 @@ theorem payload_key {s : Scope} {goal ds xs} {o : Orbit} {selections : Selection
     (legal : Legal s goal o ds) (order : Permitted o xs) :
     project selections (tag o.id (steps o goal xs)) = .inr (o.id,o.payload) := by
   have first : (tag o.id (steps o goal xs)).2.getLast? =
-      some (.motiveArg o.selection.length (abstractMotive (Tower.arguments o.selection xs) o.payload)) :=
+      some (.motiveArg o.selection.length (o.body xs)) :=
     leading_motive _ _ _ _ _
-  simp [project,selectedSlots,first,indices_tag,(accepted_order legal order).2,inst_abstractMotive]
+  have recovery := (agreement legal order).2.2.1
+  simp [project,selectedSlots,first,indices_tag,(accepted_order legal order).2,recovery]
 
 def branch (selections : Selections) (e : Proof) := project selections (stamp e)
 

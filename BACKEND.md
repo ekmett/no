@@ -751,8 +751,8 @@ order or the other. Both observations give the body `(s t => p t z)`.
 
 A swap in the tuple itself gives another possibility. The two
 applications `f j m` and `f m j` can consume `p b e` and `p e b`.
-The planner compares where each free name occurs and checks the
-complete types under the renaming in both directions. When both
+The planner aligns free names in occurrence order and checks the
+complete types under the proposed renaming. When both
 slots move, it fixes their pair of names and keeps either placement
 permitted by the markers. The remaining names can still exchange.
 
@@ -770,11 +770,14 @@ positions in both directions. A digit selects the surviving placement
 and the other digits still permute the free names within their marker
 classes. All placements in a given type order share one operand plan.
 
-The two observations must be rigid, their tuples must be injective,
-and the complete renaming must check in both directions. Disconnected
-or partial evidence keeps the general search. So does a one-way
-change, such as replacing `b` by `e` in `p b e`. The reverse
-replacement in `p e e` would change both arguments.
+The two observations must be rigid and their tuples injective.
+A renaming need only work in the direction that determines the
+family body. For example, replacing `b` by `e` in `p b e` gives
+`p e e`. Reversing the replacement would change both arguments.
+The planner keeps the body from the uncollapsed observation,
+even when it appears second. If both directions work, they yield
+the same body. Disconnected or partial evidence retains the
+general search.
 
 Every index must occur in the markers. A rigid family needs one
 available occurrence per reference after reserving the markers

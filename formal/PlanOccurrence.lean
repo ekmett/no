@@ -1,110 +1,97 @@
 import Index
 
-/- Preserve every constructor and mark just one free natural. Moving
-   under an index binder fixes the new position and shifts the older
-   names. Type and motive binders keep their own lexical scopes. -/
+/- Visit free natural occurrences in order, preserving repeats.
+   Bound variables do not contribute positions. A type or motive
+   binder leaves the natural namespace unchanged. -/
 namespace No.Pattern.Occurrence
 open Index
 
-def mark (i n : Nat) := if i = n then 0 else 1
+private def name (k i : Nat) := if i < k then none else some (i-k)
 
-abbrev present (i : Nat) (p : Ty) :=
-  ren (mark i) id p ≠ ren (fun _ => 1) id p
-
-private abbrev Keeps (f g h k : Nat → Nat) := ∀ i, f i = g i → h i = k i
-
-variable {f g h k : Nat → Nat}
-
-private theorem lifted (keep : Keeps f g h k) :
-    Keeps (Core.liftIndex f) (Core.liftIndex g) (Core.liftIndex h) (Core.liftIndex k) := by
-  rintro (_|i) eq
-  · rfl
-  · exact congrArg Nat.succ (keep i (Nat.succ.inj eq))
-
-private theorem index (keep : Keeps f g h k) (a : Ix)
-    (eq : replace (Ix.var ∘ f) a = replace (Ix.var ∘ g) a) :
-    replace (Ix.var ∘ h) a = replace (Ix.var ∘ k) a := by
-  induction a with
-  | var i => exact congrArg Ix.var (keep i (Ix.var.inj eq))
-  | lit => rfl
-  | add _ _ l r | mul _ _ l r =>
-    simp [replace] at eq ⊢
-    exact ⟨l eq.1,r eq.2⟩
-
-private theorem indices (keep : Keeps f g h k) (xs : List Ix)
-    (eq : xs.map (replace (Ix.var ∘ f)) = xs.map (replace (Ix.var ∘ g))) :
-    xs.map (replace (Ix.var ∘ h)) = xs.map (replace (Ix.var ∘ k)) := by
-  induction xs with
-  | nil => rfl
-  | cons x xs ih =>
-    simp only [List.map_cons,List.cons.injEq] at eq ⊢
-    exact ⟨index keep x eq.1,ih eq.2⟩
+private def index (k : Nat) : Ix → List Nat → List Nat
+  | .var i, tail => match name k i with
+    | some n => n::tail
+    | none => tail
+  | .lit _, tail => tail
+  | .add x y, tail | .mul x y, tail => index k x (index k y tail)
 
 mutual
-  private theorem type_eq (p : Ty) {f g h k τ κ : Nat → Nat} (keep : Keeps f g h k)
-      (eq : renAll f τ κ p = renAll g τ κ p) : renAll h τ κ p = renAll k τ κ p := by
-    cases p with
-    | base | tvar => rfl
-    | motive i xs => exact congrArg (Ty.motive (κ i)) (indices keep xs (Ty.motive.inj eq).2)
-    | family i xs => exact congrArg (Ty.family i) (args_eq xs keep (Ty.family.inj eq).2)
-    | lt a b | ne a b =>
-      simp [renAll] at eq ⊢
-      exact ⟨index keep a eq.1,index keep b eq.2⟩
-    | pi q b => exact congrArg (Ty.pi q) (type_eq b (lifted keep) (Ty.pi.inj eq).2)
-    | allTy b => exact congrArg Ty.allTy (type_eq b keep (Ty.allTy.inj eq))
-    | allMotive n b => exact congrArg (Ty.allMotive n) (type_eq b keep (Ty.allMotive.inj eq).2)
-    | arr _ a b | both a b =>
-      simp [renAll] at eq ⊢
-      exact ⟨type_eq a keep eq.1,type_eq b keep eq.2⟩
-    | neg a => exact congrArg Ty.neg (type_eq a keep (Ty.neg.inj eq))
-  termination_by structural p
+  private def collect (k : Nat) : Ty → List Nat → List Nat
+    | .base _, tail | .tvar _, tail => tail
+    | .family _ xs, tail => args k xs tail
+    | .motive _ xs, tail => xs.foldr (index k) tail
+    | .lt x y, tail | .ne x y, tail => index k x (index k y tail)
+    | .pi _ b, tail => collect (k+1) b tail
+    | .allTy b, tail | .allMotive _ b, tail | .neg b, tail => collect k b tail
+    | .arr _ a b, tail | .both a b, tail => collect k a (collect k b tail)
+  termination_by structural t _ => t
 
-  private theorem args_eq (xs : Args) {f g h k τ κ : Nat → Nat} (keep : Keeps f g h k)
-      (eq : xs.renAll f τ κ = xs.renAll g τ κ) : xs.renAll h τ κ = xs.renAll k τ κ := by
+  private def args (k : Nat) : Args → List Nat → List Nat
+    | .nil, tail => tail
+    | .nat x xs, tail => index k x (args k xs tail)
+    | .ty t xs, tail => collect k t (args k xs tail)
+  termination_by structural xs _ => xs
+end
+
+def names (p : Ty) := collect 0 p []
+
+private abbrev Lifts (k : Nat) (ν f : Nat → Nat) :=
+  ∀ i, name k (ν i) = (name k i).map f
+
+variable {k : Nat} {ν f : Nat → Nat}
+
+private theorem under (h : Lifts k ν f) : Lifts (k+1) (Core.liftIndex ν) f := by
+  intro i
+  cases i with
+  | zero => simp [name,Core.liftIndex]
+  | succ i => simpa [name,Core.liftIndex] using h i
+
+private theorem index_ren (ok : Lifts k ν f) (x : Ix) (tail) :
+    index k (replace (Ix.var ∘ ν) x) (tail.map f) = (index k x tail).map f := by
+  induction x generalizing tail with
+  | var i =>
+    simp only [replace,Function.comp_apply,index,ok i]
+    cases name k i <;> rfl
+  | lit => rfl
+  | add _ _ ih jh | mul _ _ ih jh => simp [replace,index,jh,ih]
+
+private theorem tuple_ren (ok : Lifts k ν f) (xs : List Ix) (tail) :
+    (xs.map (replace (Ix.var ∘ ν))).foldr (index k) (tail.map f) =
+      (xs.foldr (index k) tail).map f := by
+  induction xs with
+  | nil => rfl
+  | cons _ _ ih => simp [ih,index_ren ok]
+
+mutual
+  private theorem collect_ren (a : Ty) {k ν f τ κ} (ok : Lifts k ν f) (tail : List Nat) :
+      collect k (renAll ν τ κ a) (tail.map f) = (collect k a tail).map f := by
+    cases a with
+    | base | tvar => rfl
+    | family _ xs => exact args_ren xs ok _
+    | motive => exact tuple_ren ok _ _
+    | lt | ne => simp [renAll,collect,index_ren ok]
+    | pi _ b => exact collect_ren b (under ok) _
+    | allTy b | allMotive _ b | neg b => exact collect_ren b ok _
+    | arr _ a b | both a b =>
+      simp only [renAll,collect]
+      rw [collect_ren b ok,collect_ren a ok]
+  termination_by structural a
+
+  private theorem args_ren (xs : Args) {k ν f τ κ} (ok : Lifts k ν f) (tail : List Nat) :
+      args k (xs.renAll ν τ κ) (tail.map f) = (args k xs tail).map f := by
     cases xs with
     | nil => rfl
-    | nat x xs =>
-      simp [Args.renAll] at eq ⊢
-      exact ⟨index keep x eq.1,args_eq xs keep eq.2⟩
+    | nat _ xs =>
+      simp only [Args.renAll,args]
+      rw [args_ren xs ok,index_ren ok]
     | ty a xs =>
-      simp [Args.renAll] at eq ⊢
-      exact ⟨type_eq a keep eq.1,args_eq xs keep eq.2⟩
+      simp only [Args.renAll,args]
+      rw [args_ren xs ok,collect_ren a ok]
   termination_by structural xs
 end
 
--- The equalities of names matter exactly where they occur.
-theorem coarser {p : Ty} (eq : ren f id p = ren g id p)
-    (keep : ∀ i, f i = g i → h i = k i) : ren h id p = ren k id p :=
-  type_eq p keep eq
+theorem names_ren (f : Nat → Nat) (p : Ty) : names (ren f id p) = (names p).map f :=
+  collect_ren p (k:=0) (ν:=f) (τ:=id) (κ:=id) (f:=f) (by intro i; simp [name]) []
 
-variable {p q : Ty} {x y : Nat}
-
-theorem present_transfer (active : present x p)
-    (matchAt : ren (mark x) id p = ren (mark y) id q) : present y q := by
-  have blank := congrArg (ren (fun _ => 1) id) matchAt
-  rw [ren_comp,ren_comp] at blank
-  exact fun absent => active (matchAt.trans (absent.trans blank.symm))
-
-theorem present_iff (matchAt : ren (mark x) id p = ren (mark y) id q) :
-    present x p ↔ present y q :=
-  ⟨fun active => present_transfer active matchAt, fun active => present_transfer active matchAt.symm⟩
-
-theorem forced (active : present x p)
-    (matchAt : ren (mark x) id p = ren (mark y) id q) (applied : ren f id p = q) :
-    f x = y := by
-  rw [← applied,ren_comp] at matchAt
-  apply Decidable.byContradiction
-  intro miss
-  apply active
-  apply coarser (g:=mark y ∘ f) matchAt
-  intro i agree
-  by_cases used : x = i
-  · subst i
-    simp [mark,Ne.symm miss] at agree
-  · exact if_neg used
-
-#print axioms coarser
-#print axioms present_transfer
-#print axioms present_iff
-#print axioms forced
+#print axioms names_ren
 end No.Pattern.Occurrence

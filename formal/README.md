@@ -1601,9 +1601,9 @@ test to every permitted lexical order. It compares the rightmost
 occurrence of each slot and includes the slot’s whole marker class
 when that position changes.
 
-For two changing observations, [`Occurrence.forced`](PlanOccurrence.lean)
-uses the positions of a free name in both types to recover a necessary
-edge of the renaming. [`Action.substituted`](PlanAction.lean) proves
+[`Occurrence.names_ren`](PlanOccurrence.lean) proves that a renaming
+maps the ordered list of free natural occurrences pointwise, including
+repeats under binders. [`Action.substituted`](PlanAction.lean) proves
 that evaluation at the second tuple applies the corresponding partial
 bijection. [`Action.demanded`](PlanEvidence.lean) derives the same
 obligations whichever observation supplied the abstraction.
@@ -1611,9 +1611,10 @@ obligations whichever observation supplied the abstraction.
 [`Connection.complete`](PlanConnection.lean) reconstructs every
 admissible placement from its actual root slot. `Connection.size`
 bounds the list by the number of moving positions. The search checks
-both complete types and retains the ordinary path for one-way matches.
-[`Rename.allowed_iff`](PlanRename.lean) relates the surviving layouts
-to the two normalized observation equations. [`OrderCode.pin_rankable`](PlanOrder.lean)
+both complete types. [`Rename.allowed_iff`](PlanRename.lean) admits a
+layout exactly when at least one observation determines the other.
+`Rename.body_iff` identifies the unique body that reproduces both
+types and is canonical at either observation. [`OrderCode.pin_rankable`](PlanOrder.lean)
 preserves the free marker positions. [`Layouts.rankable`](PlanLayouts.lean)
 and [`Symbolic.paired_rank`](PlanOrbit.lean) recover exactly the
 permitted rotation and remaining order.

@@ -888,6 +888,13 @@ def Orbit.target (o : Orbit) (sel : List Nat) : Ty :=
   | some c => if sel = c.other then c.target else o.payload
   | none => o.payload
 
+-- The branch key always uses the first observation. The body may
+-- need the second one to keep distinct names separate.
+def Orbit.body (o : Orbit) (xs : List Nat) :=
+  match o.change with
+  | some c => Rename.body o.selection c.other xs o.payload c.target
+  | none => abstractMotive (Tower.arguments o.selection xs) o.payload
+
 def Orbit.ports (o : Orbit) (xs : List Nat) :=
   (Tower.mapped o.premises (xs.map Ix.var) o.target).map Port.linear
 
@@ -1172,17 +1179,19 @@ private def paired (src : Sources) (o : Orbit) (others : List Ty) : Work (Option
   let .family second _ := q | return none
   unless rigidFamily src first && rigidFamily src second && p != q do return none
   let [a,b] := Tower.samples o.premises | return none
-  unless o.selection == a && decide (Action.Valid a b o.indices) do return none
+  unless o.selection == a && a != b && decide (Action.Valid a b o.indices) do return none
   let width := (Connection.vertices (Action.edges a b)).length
   let cost := (dimensions p).1 + (dimensions q).1
   spend (o.indices.length * cost)
-  unless (Action.changed o.indices p q).length == width do return none
+  let events := Action.observations p q
+  let active := Action.changed o.indices events
+  unless active.length == width do return none
   -- A connected schedule tries only its root positions. Charge
-  -- comparison of changed masks and the bounded walks up front.
+  -- the changed slots and bounded walks up front.
   spend (width * width * (cost + width))
   -- Reverse the very same evidence for the opposite type order. This
   -- retains each edge's priority, even when a cycle can start anywhere.
-  let facts := Action.demands o.indices p q
+  let facts := Action.demands events active
   let assign := fun (p q : Ty) (needs : Action.Edges) => do
     let layouts ← Rename.search o.profile o.indices a b needs p q
     if layouts.isEmpty then return []
@@ -1251,7 +1260,7 @@ private def symbolic (src : Sources) (goal : Ty) (d : Declaration) (t : Template
     unless exposed [] (Port.demand ds) do return none
     spend (src.supply.length + (dimensions o.payload).1)
     let s := {t.rigid.empty with indices := (first.reverse.map (fun i => some (Ix.var i))).toArray}
-    let body := abstractMotive (Tower.arguments o.selection first) o.payload
+    let body := o.body first
     let some (actual,steps) ← OptionT.lift
         (replay d.type t.rigid.sites s #[some body]).run | return none
     unless actual == goal && Telescope.inputs steps == ds && (Telescope.levels steps).isEmpty do

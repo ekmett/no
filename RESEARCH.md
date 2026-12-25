@@ -505,9 +505,10 @@ Two obligations govern the next implementation steps.
   covers whole classes of orders, including overlaps and repeated
   observations with an available producer. Different tuples can share
   a body when their changing marker classes leave the payload invariant.
-  Reversible renamings between two rigid observations can determine
-  a connected path or cycle. The planner preserves its legal rotations
-  and the independent exchanges of the remaining names.
+  A renaming between two rigid observations can determine a connected
+  path or cycle, even when one observation merges two names. The
+  planner preserves its legal rotations and the independent exchanges
+  of the remaining names.
   Conversion and inference without an independent index observation
   remain open.
 - **Projection.** The [reverse pass](formal/WireOpening.lean) reduces

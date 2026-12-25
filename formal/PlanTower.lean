@@ -194,12 +194,11 @@ private theorem chain_congr (link ds xs t) {p q : List Nat → Ty}
       | none => exact tail
       | some x => exact congrArg (link (Ty.pred key x)) tail
 
-theorem specialized (ds) (order xs : List Nat) {p goal : Ty}
+theorem specialized (ds) (xs : List Nat) (motive : Ty) {goal : Ty}
     (q : List Nat → Ty) (hp : ∀ sel ∈ samples ds, normal (q sel) = q sel) (hg : normal goal = goal)
-    (same : ∀ sel ∈ samples ds, abstractMotive (arguments order xs) p =
-      abstractMotive (arguments sel xs) (q sel)) :
+    (same : ∀ sel ∈ samples ds, instMany motive ((arguments sel xs).map Ix.var) = q sel) :
     let ys := xs.map Ix.var
-    apply ys (normal (instMotive (body ds xs.length goal) (abstractMotive (arguments order xs) p))) =
+    apply ys (normal (instMotive (body ds xs.length goal) motive)) =
       some (chain (arrow .one) ds ys q goal) := by
   let ys := xs.map Ix.var
   let slots := boundIndices ys.length
@@ -215,7 +214,6 @@ theorem specialized (ds) (order xs : List Nat) {p goal : Ty}
     simp only [← arguments_map,slots,boundIndices_replace,instMany_weaken]
   dsimp only [body]
   rw [← show ys.length = xs.length from List.length_map _,apply_close,atSlots]
-  let motive := abstractMotive (arguments order xs) p
   refine congrArg some ((through (fun t => normal (instMotive t motive))
     Ix.normal (arrow .one) (fun _ _ => rfl) (fun _ _ => rfl) ds ys
     (fun sel => .motive 0 (arguments sel ys)) (weakenMotive goal)).trans ?_)
@@ -226,8 +224,8 @@ theorem specialized (ds) (order xs : List Nat) {p goal : Ty}
   rw [instMotive_weakenMotive,hg,vars]
   apply chain_congr
   intro sel hit
-  unfold motive ys
-  rw [same sel hit,arguments_map,inst_abstractMotive,hp sel hit]
+  unfold ys
+  rw [arguments_map,same sel hit,hp sel hit]
 
 -- The first marker crosses one new index binder, the second marker
 -- and the ambient motive cross two.
