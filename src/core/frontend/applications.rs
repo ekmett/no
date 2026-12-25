@@ -43,23 +43,30 @@ struct Signature {
     domains: Vec<Element>,
     value: Element,
     natural: bool,
-    rigid: bool,
 }
 
 #[derive(Default)]
-pub(super) struct Signatures(HashMap<String, Signature>);
+pub(super) struct Signatures {
+    fields: HashMap<String, Signature>,
+    // Identifying constructors never requires normalizing their domains.
+    rigid: HashMap<String, Id>,
+}
 
 impl Signatures {
+    fn record_head(&mut self, k: &Kernel, name: &str, decl: Id) {
+        if let Some(id) = k.rigid_head(decl) {
+            self.rigid.insert(name.to_owned(), id);
+        }
+    }
+
     fn parameters(&mut self, k: &mut Kernel, name: &str) -> Result<&[bool], String> {
-        if !self.0.contains_key(name) {
+        if !self.fields.contains_key(name) {
             let Ok(head) = k.lookup(name) else {
                 return Ok(&[]);
             };
             let mut ty = k.constant_type(head);
-            let mut sig = Signature {
-                rigid: k.rigid_head(head).is_some(),
-                ..Signature::default()
-            };
+            self.record_head(k, name, head);
+            let mut sig = Signature::default();
             loop {
                 ty = k.whnf(ty)?;
                 let Node::Pi(_, domain, body, binder) = k.node(ty) else {
@@ -89,9 +96,9 @@ impl Signatures {
                     }
                 }
             }
-            self.0.insert(name.to_owned(), sig);
+            self.fields.insert(name.to_owned(), sig);
         }
-        Ok(&self.0[name].implicit)
+        Ok(&self.fields[name].implicit)
     }
 }
 
@@ -444,7 +451,7 @@ impl Projection<'_, '_> {
                 return Ok(None);
             };
             head = self.k.push(Node::App(head, value));
-            if self.signatures.0[name].implicit[i] {
+            if self.signatures.fields[name].implicit[i] {
                 written.insert(head);
             }
         }
@@ -724,7 +731,7 @@ impl Projection<'_, '_> {
                     }
                     if let Some(id) = head.filter(|_| {
                         slot != root && {
-                            let fields = &self.signatures.0[name].implicit;
+                            let fields = &self.signatures.fields[name].implicit;
                             fields.len() == count && fields.contains(&true)
                         }
                     }) {
@@ -741,7 +748,7 @@ impl Projection<'_, '_> {
                     let goal = if slot != root
                         && head.is_some()
                         && (!self.erased.is_empty()
-                            || self.signatures.0[name].implicit.contains(&true))
+                            || self.signatures.fields[name].implicit.contains(&true))
                     {
                         self.domain(expected, lists)?.filter(|&t| {
                             matches!(self.k.node(t), Node::App(..))
@@ -927,20 +934,20 @@ impl Query {
 }
 
 impl Program {
-    pub fn rigid(&self, name: &str) -> bool {
-        self.signatures.0.get(name).is_some_and(|sig| sig.rigid)
+    pub fn rigid_head(&self, name: &str) -> Option<Id> {
+        self.signatures.rigid.get(name).copied()
     }
 
     pub fn returns_nat(&self, name: &str, arity: usize) -> bool {
         self.signatures
-            .0
+            .fields
             .get(name)
             .is_some_and(|sig| sig.natural && sig.implicit.len() == arity)
     }
 
     pub fn domain(&self, name: &str, field: usize) -> Element {
         self.signatures
-            .0
+            .fields
             .get(name)
             .and_then(|sig| sig.domains.get(field))
             .copied()
@@ -949,7 +956,7 @@ impl Program {
 
     pub fn element(&self, name: &str, arity: usize) -> Element {
         self.signatures
-            .0
+            .fields
             .get(name)
             .filter(|sig| sig.implicit.len() == arity)
             .map(|sig| sig.value)
@@ -958,7 +965,7 @@ impl Program {
 
     pub fn implicit(&self, name: &str, i: usize) -> bool {
         self.signatures
-            .0
+            .fields
             .get(name)
             .and_then(|sig| sig.implicit.get(i))
             .copied()
@@ -992,6 +999,11 @@ impl Program {
                     }
                     if !args.is_empty() || k.list_ops().is_some() || fields {
                         self.signatures.parameters(k, name)?;
+                    } else if !self.signatures.rigid.contains_key(name) {
+                        // A bare constructor may occur only in a clause.
+                        if let Ok(decl) = k.lookup(name) {
+                            self.signatures.record_head(k, name, decl);
+                        }
                     }
                     if args.is_empty() && dependent && k.declared(name) {
                         // A type selected by a constructor can itself be

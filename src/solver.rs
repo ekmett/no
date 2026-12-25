@@ -409,8 +409,8 @@ impl State {
             return if x.same(*y) { Step::Done } else { Step::Fail };
         }
         if let (Term::Call(f, xs), Term::Call(g, ys)) = (&self.heap[a], &self.heap[b]) {
-            if prog.rigid(f) && prog.rigid(g) {
-                if f != g || xs.len() != ys.len() {
+            if let (Some(x), Some(y)) = (prog.rigid_head(f), prog.rigid_head(g)) {
+                if x != y || xs.len() != ys.len() {
                     return Step::Fail;
                 }
                 self.goals.extend(
@@ -876,8 +876,10 @@ impl State {
                         if !decoded
                             && self.plans.is_none()
                             && f != g
-                            && program.rigid(f)
-                            && program.rigid(g) =>
+                            && matches!(
+                                (program.rigid_head(f), program.rigid_head(g)),
+                                (Some(x), Some(y)) if x != y
+                            ) =>
                     {
                         fits = false
                     }

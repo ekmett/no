@@ -102,6 +102,11 @@ with tempfile.TemporaryDirectory() as directory:
     budget = next(str(n) for n in range(1, 100)
                   if run(colors + hit, "--steps", str(n)) == answer)
     assert run(colors + miss + hit, "--steps", budget) == answer
+    # This constructor occurs only in a clause. Adding an unrelated
+    # query must not teach search how to reject the same impossible head.
+    unseen = colors + "blue : color. bad : pick blue 0. " + hit
+    assert run(unseen, "--steps", budget) == answer
+    assert run(unseen + "%query pick blue _.", "--steps", budget) == answer + ["pick blue 0"]
     # A non-rigid head can reduce to the same value as a differently named one.
     aliases = ("a : nat = 3. b : nat = add 1 2. p : nat -> type. q : nat -> type. "
                "accept : p a. indirect : p b -> q 1. %query all q _.")
