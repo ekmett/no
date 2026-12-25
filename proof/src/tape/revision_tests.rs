@@ -559,6 +559,41 @@ fn alternating_revisions() -> Result<(), String> {
     Ok(())
 }
 
+// With ten private slots the second request on the later side
+// needs only one additional entry. Exercise both orders, including
+// a rejected prefix, failure before publication and a successful retry.
+#[test]
+fn disjoint_edits_on_retry() -> Result<(), String> {
+    let plan = Plan::parse(&format!("NO-NAT-1 16\n{}eq 0 0\n", "v\n".repeat(10)))?;
+    let old = "$values 1 1 1 1 1 1 1 1 1 1";
+    for changed in [
+        "$values 01 01 01 01 01 2 2 2 2 2",
+        "$values 2 2 2 2 2 01 01 01 01 01",
+    ] {
+        let mut session = plan.prover()?;
+        for (i, (action, text)) in [
+            (Accept, old),
+            (Reject, changed.rsplit_once(' ').unwrap().0),
+            (Fail, changed),
+            (Accept, old),
+            (Accept, changed),
+            (Accept, changed),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            attempt(&mut session, action, text, i, Layout::Residual)?;
+            if i == 3 || i == 5 {
+                // Retry the predecessor after both failures, then the
+                // published candidate. Neither must stage another edit.
+                assert_eq!(session.parsed_words(), 0);
+                assert_eq!(session.exact_reused(), 1);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "compare staged words, retained slots and published spellings with Lean"]
 fn compare_arenas() -> Result<(), String> {

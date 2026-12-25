@@ -330,11 +330,27 @@ proof succeeds.
 
 A cold proof can hand its contiguous limb vector to the session.
 Warm proposals only need whole-word reads. At the first growth whose
-target covers at least half the private words, the prover keeps the
-current limb allocation and appends into a second vector. Doubling
-then needs at most one further growth. Each request after the split
-omits the frozen prefix, while the logical capacities stay on the
-same schedule. Both allocations are local to one attempt.
+target covers at least half the words still eligible for numeric
+edits, the prover keeps the current limb allocation and appends into
+a second vector. Doubling then needs at most one further growth.
+Each request after the split omits the frozen prefix. Both allocations
+are local to one attempt.
+
+A numeric edit and a spelling-only edit cannot name the same wire.
+When either vector grows, the [request](formal/RevisionPressure.lean)
+subtracts the other vector’s current length from the private count
+before capping the growth. This can shorten only the final request on
+each side. With at most 4,096 private wires each side needs at most 11
+growth requests. The allocator can reserve additional capacity.
+
+For example, with 4,096 private 512-bit words, consider a full update
+with 2,047 spelling-only edits followed by 2,049 numeric edits. In a
+local 64-bit Linux release build, the proposal vectors held 614,648
+initialized bytes. The cap reduced their reserved capacity from
+1,171,456 to 614,672 bytes on both a failed attempt and its retry.
+Reversing the edit order can leave unused capacity in a vector that
+grew earlier. The cap never shrinks a live allocation. The retained
+assignment and its wire indices are unchanged on failure.
 
 On the same 1,024-product full fixture, a dense change stages 2,049
 of 2,050 private words. The last two targets are 2,048 and 2,050

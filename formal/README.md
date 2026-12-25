@@ -6213,8 +6213,13 @@ stack storage and allocator overhead.
 `staged_slot` checks warm proposals split at a whole-word boundary.
 The selected slice agrees with the same slot in the concatenation,
 and the two initialized byte counts add to the original count.
-`last_growth` shows that once a request covers half the private
-words, any later growth covers the rest. The [arena
+`shrinking_last_growth` shows that once a request covers half the
+eligible words, any later growth covers the rest. Each side can
+exclude the other’s completed edits. `capped_request` checks that the
+next slot still fits, `combined_requests` bounds the two targets
+together and `request_count` bounds the number of growth requests
+for either sequence by eleven. These bounds apply to requested
+slots, excluding any additional allocator capacity. The [arena
 test](../proof/src/tape/revision_tests.rs) propagates a changed
 compact input across the split, fails after the forward sweep,
 then checks the original assignment and retries the edit.

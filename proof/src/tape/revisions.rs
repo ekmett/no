@@ -49,7 +49,7 @@ impl Words<Box<[u8]>> {
 
 // Cold publication adopts one contiguous vector. A warm update only
 // reads whole words. Once the new capacity covers at least half of
-// all private words, the suffix will grow at most once more. Keep
+// the eligible words, the suffix will grow at most once more. Keep
 // the prefix in place for both requests. Both vectors are call-local.
 #[derive(Default)]
 struct Staged {
@@ -83,6 +83,13 @@ impl Staged {
 
 type Edits<'a> = Words<&'a str, Staged>;
 
+// Numeric edits and spelling changes name disjoint private wires.
+// A request that reaches the remaining limit is the last on this side.
+fn growth(used: usize, limit: usize) -> usize {
+    debug_assert!(used < limit);
+    used.max(4).min(limit - used)
+}
+
 impl<'a> Edits<'a> {
     // Tape::compile bounds the number of wires below NONE. A complete
     // input supplies each wire once. Compact definitions write only
@@ -93,6 +100,7 @@ impl<'a> Edits<'a> {
         id: usize,
         token: &'a str,
         value: &[u64],
+        deferred: usize,
     ) -> usize {
         let tape = &session.tape;
         if self.slots.is_empty() {
@@ -104,11 +112,12 @@ impl<'a> Edits<'a> {
             // Slots address all declarations. Only private words need
             // token and limb storage, including generated destinations.
             let private = tape.wires.len() - tape.literals.len() / value.len();
-            let more = index.max(4).min(private - index);
+            let limit = private - deferred;
+            let more = growth(index, limit);
             self.tokens.reserve_exact(more);
             let warm = !session.previous.slots.is_empty();
             self.digits
-                .reserve(more * value.len(), warm && 2 * (index + more) >= private);
+                .reserve(more * value.len(), warm && 2 * (index + more) >= limit);
         }
         self.slots[id] = index as u16;
         self.tokens.push(token);
@@ -314,6 +323,10 @@ impl RevisionProver<'_> {
                 if self.previous.at_slot(i, limbs) == word {
                     // The new spelling is valid but all numeric reads
                     // still agree. Defer ownership until publication.
+                    if spellings.len() == spellings.capacity() {
+                        let limit = self.previous.tokens.len() - edits.tokens.len();
+                        spellings.reserve_exact(growth(spellings.len(), limit));
+                    }
                     spellings.push((i, token));
                     #[cfg(test)]
                     tests::stage(&edits, &spellings);
@@ -321,7 +334,7 @@ impl RevisionProver<'_> {
                     return Ok(());
                 }
             }
-            let slot = edits.put(self, id, token, word);
+            let slot = edits.put(self, id, token, word, spellings.len());
             #[cfg(test)]
             tests::stage(&edits, &spellings);
             observe(Event::Stage(Stage::Supplied, id, slot));
@@ -356,7 +369,7 @@ impl RevisionProver<'_> {
                     if self.previous.word(id, limbs) == Some(&out[..limbs]) {
                         observe(Event::Gate(i, Visit::Same));
                     } else {
-                        let slot = edits.put(self, id, "", &out[..limbs]);
+                        let slot = edits.put(self, id, "", &out[..limbs], spellings.len());
                         #[cfg(test)]
                         tests::stage(&edits, &spellings);
                         observe(Event::Stage(Stage::Generated, id, slot));

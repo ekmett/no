@@ -169,6 +169,68 @@ theorem last_growth {limit used later : Nat}
   unfold requested at *
   omega
 
+-- Take either edit kind as the growing side. The other count can
+-- increase between requests, including on an abandoned proposal.
+theorem capped_request {limit used other final rest : Nat}
+    (append : used < final) (seen : other ≤ rest) (bounded : final + rest ≤ limit) :
+    let target := requested (limit-other) used
+    used < target ∧ target + other ≤ limit ∧ target ≤ requested limit used ∧
+    (target < final → target = used + max used 4) := by
+  unfold requested
+  omega
+
+-- Order the last two targets by time. The earlier target was
+-- requested at length i. Its side has n entries by the time the
+-- other vector grows at length j. This bounds both requests together,
+-- excluding any excess capacity chosen by the allocator.
+theorem combined_requests {limit earlier i n j : Nat} (fits : earlier ≤ limit)
+    (appended : i < n) (room : j + n < limit) :
+    requested earlier i + requested (limit - n) j ≤
+      limit + max 3 ((limit - 2) / 2) := by
+  unfold requested
+  omega
+
+-- Even if the other side takes more slots during the split, a
+-- subsequent request at the smaller limit fills the remaining room.
+theorem shrinking_last_growth {limit next used later : Nat}
+    (split : limit ≤ 2 * requested limit used)
+    (full : requested limit used ≤ later) (room : later < next)
+    (shrinks : next ≤ limit) : requested next later = next := by
+  unfold requested at *
+  omega
+
+-- The used vector length at each growth is at least the preceding
+-- request. With at most 4096 private wires, neither sequence needs
+-- more than eleven such requests, even with allocator overcapacity.
+theorem request_count {limit final count : Nat} (used other : Nat → Nat)
+    (small : limit ≤ 4096)
+    (room : ∀ i, i < count → used i < final ∧ final + other i ≤ limit)
+    (full : ∀ i, i+1 < count → requested (limit - other i) (used i) ≤ used (i+1)) :
+    count ≤ 11 := by
+  have grow (i : Nat) (more : i+1 < count) : used i + max (used i) 4 ≤ used (i+1) := by
+    have x := room i (by omega)
+    have y := room (i+1) more
+    have z := full i more
+    have h := capped_request x.1 (Nat.le_refl (other i)) x.2
+    rwa [h.2.2.2 (Nat.lt_of_le_of_lt z y.1)] at z
+  have lower (i : Nat) (more : i+1 < count) : 4 * 2^i ≤ used (i+1) := by
+    induction i with
+    | zero =>
+      have first := grow 0 more
+      rw [Nat.pow_zero, Nat.mul_one]
+      omega
+    | succ i ih =>
+      have prev := ih (by omega)
+      have next := grow (i+1) more
+      rw [Nat.pow_succ, ← Nat.mul_assoc]
+      omega
+  by_cases ok : count ≤ 11
+  · exact ok
+  have hi := room 11 (by omega)
+  have lo := lower 10 (by omega)
+  change 4096 ≤ used 11 at lo
+  omega
+
 -- Sizes of host records vary across targets. The old bank owns the
 -- token bytes. Both kinds of staged changes borrow the input text.
 structure Widths where
@@ -394,6 +456,10 @@ theorem stream_balance (p : Plan) (m : Memory) (ts : List (String × Verify)) :
 #print axioms temporary
 #print axioms staged_slot
 #print axioms last_growth
+#print axioms capped_request
+#print axioms combined_requests
+#print axioms shrinking_last_growth
+#print axioms request_count
 #print axioms maximum
 #print axioms weight_count
 #print axioms minimum
