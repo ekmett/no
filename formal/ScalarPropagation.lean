@@ -1,4 +1,4 @@
-import ScalarBounds
+import AffineProduct
 
 /- Bound discovery for the exact integer census. Each step preserves
    every satisfying assignment. Missing bounds remain a reason for the
@@ -77,35 +77,102 @@ private theorem limit_ok {d : Domain} {x : Int} (h : d.allows x) : (limit d).all
   · exact (Option.filter_eq_some_iff.mp h').1
   · exact (Option.filter_eq_some_iff.mp h').1
 
-private def range (q : Query) (s : Table) : Expr → Domain
+-- The same worklist can operate on free coordinates or on the views
+-- supplied by the affine forest. The interpretation must hold at
+-- every satisfying source assignment.
+structure Axes (q : Query) where
+  view : Expr → Option (Nat × View)
+  sound : ∀ {a e i v}, Statement q a → view e = some (i,v) → v.eval (a[i]?.getD 0) = e.eval a
+
+def Axes.free (q : Query) : Axes q := ⟨fun _ => none,by simp⟩
+
+private def shared {q} (axes : Axes q) (op : Op) (x y : Expr) : Option (View × View) := do
+  guard (op = .mul ∧ x ≠ y)
+  let (i,l) ← axes.view x
+  let (j,r) ← axes.view y
+  guard (i = j)
+  return (l,r)
+
+private theorem shared_ok {q a axes op x y l r}
+    (stmt : Statement q a) (hit : shared (q:=q) axes op x y = some (l,r)) :
+    op = .mul ∧ ∃ z, l.eval z = x.eval a ∧ r.eval z = y.eval a := by
+  simp [shared,Option.bind_eq_some_iff,guard] at hit
+  obtain ⟨⟨rfl,_⟩,_,_,h,_,_,k,rfl,rfl,rfl⟩ := hit
+  exact ⟨rfl,_,axes.sound stmt h,axes.sound stmt k⟩
+
+private def forward {q} (axes : Axes q) (op : Op) (x y : Expr) (l r : Domain) : Domain :=
+  let direct := image op (decide (x = y)) l r
+  match shared axes op x y with
+  | some (u,v) => meet direct (Window.extremum u v)
+  | none => direct
+
+private theorem forward_ok {q a axes op x y l r} (stmt : Statement q a)
+    (hx : Domain.allows l (Expr.eval a x)) (hy : Domain.allows r (Expr.eval a y)) :
+    (forward (q:=q) axes op x y l r).allows (op.eval (x.eval a) (y.eval a)) := by
+  have direct := image_ok op (decide (x = y)) hx hy
+    (fun h => congrArg (Expr.eval a) (of_decide_eq_true h))
+  unfold forward
+  split
+  · next u v hit =>
+    obtain ⟨rfl,z,left,right⟩ := shared_ok stmt hit
+    refine meet_ok direct ?_
+    rw [← left,← right]
+    exact Window.extremum_ok _ _ _
+  · exact direct
+
+private def backward {q} (axes : Axes q) (op : Op) (x y : Expr) (out l r : Domain) :=
+  let (a,b) := inverse op (decide (x = y)) out l r
+  match shared axes op x y with
+  | some (u,v) =>
+    let (c,d) := Window.factors u v out
+    (meet a c,meet b d)
+  | none => (a,b)
+
+private theorem backward_ok {q a axes op x y l r d} (stmt : Statement q a)
+    (hx : Domain.allows l (Expr.eval a x)) (hy : Domain.allows r (Expr.eval a y))
+    (valid : Domain.allows d (Op.eval op (x.eval a) (y.eval a))) :
+    (backward (q:=q) axes op x y d l r).1.allows (x.eval a) ∧
+      (backward (q:=q) axes op x y d l r).2.allows (y.eval a) := by
+  have direct := inverse_ok op (decide (x = y)) hx hy
+    (fun h => congrArg (Expr.eval a) (of_decide_eq_true h)) valid
+  simp only [backward]
+  split
+  · next u v hit =>
+    obtain ⟨rfl,z,left,right⟩ := shared_ok stmt hit
+    rw [← left,← right] at valid
+    have bounds := Window.factors_ok u v z valid
+    rw [left,right] at bounds
+    exact ⟨meet_ok direct.1 bounds.1,meet_ok direct.2 bounds.2⟩
+  · exact direct
+
+private def range {q} (axes : Axes q) (s : Table) : Expr → Domain
   | .arg i => atSlot s (slot q i)
   | .lit z => ⟨some z,some z,[]⟩
-  | .bin op x y => limit (image op (decide (x = y)) (range q s x) (range q s y))
+  | .bin op x y => limit (forward axes op x y (range axes s x) (range axes s y))
 
-private theorem range_ok {q a s} (stmt : Statement q a) (good : Good s a) (e : Expr) :
-    (range q s e).allows (e.eval a) := by
+private theorem range_ok {q a s} (axes : Axes q) (stmt : Statement q a) (good : Good s a) (e : Expr) :
+    (range axes s e).allows (e.eval a) := by
   induction e with
   | arg i => simpa only [slot_ok stmt] using good (slot q i)
   | lit z => simp [range,Expr.eval,Domain.allows]
-  | bin op x y hx hy =>
-    exact limit_ok (image_ok op _ hx hy (fun h => congrArg (Expr.eval a) (of_decide_eq_true h)))
+  | bin op x y hx hy => exact limit_ok (forward_ok stmt hx hy)
 
-private def constrain (q : Query) : Expr → Domain → Table → Table
+private def constrain {q} (axes : Axes q) : Expr → Domain → Table → Table
   | .arg i,d,s => narrow s (slot q i) d
   | .lit _,_,s => s
   | .bin op x y,d,s =>
-    let (l,r) := inverse op (decide (x = y)) d (range q s x) (range q s y)
-    constrain q y r (constrain q x l s)
+    let (l,r) := backward axes op x y d (range axes s x) (range axes s y)
+    constrain axes y r (constrain axes x l s)
 
-private theorem constrain_ok {q a s d} (stmt : Statement q a) (good : Good s a) {e : Expr}
-    (valid : Domain.allows d (e.eval a)) : Good (constrain q e d s) a := by
+private theorem constrain_ok {q a s d} (axes : Axes q) (stmt : Statement q a) (good : Good s a)
+    {e : Expr} (valid : Domain.allows d (e.eval a)) : Good (constrain axes e d s) a := by
   induction e generalizing s d with
   | arg i => exact narrow_ok good (by rw [slot_ok stmt]; exact valid)
   | lit z => exact good
   | bin op x y l r =>
-    obtain ⟨u,v⟩ := inverse_ok op (decide (x = y)) (range_ok stmt good x) (range_ok stmt good y)
-      (fun h => congrArg (Expr.eval a) (of_decide_eq_true h)) valid
-    exact r (l good u) v
+    have h := backward_ok (axes:=axes) (op:=op) stmt (range_ok axes stmt good x)
+      (range_ok axes stmt good y) valid
+    exact r (l good h.1) h.2
 
 -- Track a zero hole because an unknown integral factor is bounded
 -- by a bounded product precisely when its sibling cannot absorb it.
@@ -156,17 +223,17 @@ theorem leftBound_ok {less neg : Bool} {d : Domain} {x y : Int} (known : d.allow
     (leftBound less neg d).allows x :=
   (exchange_ok (l:=top) (by simp [top,Domain.allows]) known truth).1
 
-private def visit (q : Query) (s : Table) (t : Atom) :=
+private def visit {q} (axes : Axes q) (s : Table) (t : Atom) :=
   let x := t.left
   let y := t.right
-  let (l,r) := exchange t.less t.negated (range q s x) (range q s y)
-  constrain q y r (constrain q x l s)
+  let (l,r) := exchange t.less t.negated (range axes s x) (range axes s y)
+  constrain axes y r (constrain axes x l s)
 
-private theorem visit_ok {q a s t} (stmt : Statement q a) (good : Good s a)
-    (hit : t ∈ q.atoms) : Good (visit q s t) a := by
-  obtain ⟨x,y⟩ := exchange_ok (range_ok stmt good t.left) (range_ok stmt good t.right)
+private theorem visit_ok {q a s t} (axes : Axes q) (stmt : Statement q a) (good : Good s a)
+    (hit : t ∈ q.atoms) : Good (visit axes s t) a := by
+  obtain ⟨x,y⟩ := exchange_ok (range_ok axes stmt good t.left) (range_ok axes stmt good t.right)
     (stmt.2.2 t hit)
-  exact constrain_ok stmt (constrain_ok stmt good x) y
+  exact constrain_ok axes stmt (constrain_ok axes stmt good x) y
 
 private theorem sweep {α} {xs : List α} {a : Array Int} {f : Table → α → Table} {s : Table}
     (init : Good s a) (step : ∀ t ∈ xs, ∀ old, Good old a → Good (f old t) a) :
@@ -196,8 +263,8 @@ private theorem meet_gaps (l r : Domain) : gaps (meet l r) ≤ gaps l := by
 
 private def Refines (s t : Table) := ∀ i, gaps (atSlot t i) ≤ gaps (atSlot s i)
 
-private theorem constrain_refines (q : Query) (e : Expr) (d : Domain) (s : Table) :
-    Refines s (constrain q e d s) := by
+private theorem constrain_refines {q} (axes : Axes q) (e : Expr) (d : Domain) (s : Table) :
+    Refines s (constrain axes e d s) := by
   induction e generalizing s d with
   | lit => exact fun _ => Nat.le_refl _
   | arg i =>
@@ -213,7 +280,7 @@ private theorem constrain_refines (q : Query) (e : Expr) (d : Domain) (s : Table
     rw [constrain]
     exact Nat.le_trans (ik _ _ i) (ih _ _ i)
 
-private theorem visit_refines (q s t) : Refines s (visit q s t) := by
+private theorem visit_refines {q} (axes : Axes q) (s t) : Refines s (visit axes s t) := by
   intro i
   unfold visit
   exact Nat.le_trans (constrain_refines _ _ _ _ i) (constrain_refines _ _ _ _ i)
@@ -259,14 +326,14 @@ private def snapshot (q : Query) (e : Atom) (s : Table) :=
 private def changes (before : List (Nat × Nat)) (t : Table) :=
   before.filter fun p => decide (gaps (atSlot t p.1) < p.2)
 
-private def run (q : Query) (listeners : Listeners q) : List (Job q) → Table → Table
+private def run {q} (axes : Axes q) (listeners : Listeners q) : List (Job q) → Table → Table
   | [],s => s
   | job::todo,s =>
     let before := snapshot q job s
-    let t := visit q s job
+    let t := visit axes s job
     match _fired : changes before t with
-    | [] => run q listeners todo t
-    | i::is => run q listeners ((i::is).foldl (fun jobs i => listeners.getD i.1 [] ++ jobs) todo) t
+    | [] => run axes listeners todo t
+    | i::is => run axes listeners ((i::is).foldl (fun jobs i => listeners.getD i.1 [] ++ jobs) todo) t
 termination_by todo s => (potential s (q.atoms.toList.flatMap (ports q)),todo.length)
 decreasing_by
   · exact Prod.Lex.right' _ (progress (visit_refines _ _ _) _).1 (Nat.lt_succ_self _)
@@ -277,23 +344,23 @@ decreasing_by
     exact (progress (visit_refines _ _ _) _).2 j
       (List.mem_flatMap.mpr ⟨_,job.property,port⟩) (of_decide_eq_true first.2)
 
-private theorem run_ok {q a s} (stmt : Statement q a) (good : Good s a)
-    (listeners : Listeners q) (jobs) : Good (run q listeners jobs s) a := by
-  induction jobs,s using run.induct q listeners with
+private theorem run_ok {q a s} (axes : Axes q) (stmt : Statement q a) (good : Good s a)
+    (listeners : Listeners q) (jobs) : Good (run axes listeners jobs s) a := by
+  induction jobs,s using run.induct axes listeners with
   | case1 => rwa [run]
   | case2 job _ _ _ _ fired ih | case3 job _ _ _ _ _ _ fired ih =>
     rw [run]
     rw [fired]
-    exact ih (visit_ok stmt good (Array.mem_toList_iff.mp job.property))
+    exact ih (visit_ok axes stmt good (Array.mem_toList_iff.mp job.property))
 
-def infer (q : Query) (seed : Arg → Domain) : Table :=
+def infer {q} (axes : Axes q) (seed : Arg → Domain) : Table :=
   let s := q.args.toList.foldl (fun acc arg => narrow acc arg.origin (seed arg)) ∅
   if s.toList.all (fun (_,d) => d.low.isSome && d.high.isSome) then s
-  else run q (listen q) q.atoms.toList.attach s
+  else run axes (listen q) q.atoms.toList.attach s
 
-private theorem infer_good {q a seed} (stmt : Statement q a)
+private theorem infer_good {q a seed} (axes : Axes q) (stmt : Statement q a)
     (initial : ∀ {arg x}, (arg,x) ∈ q.args.zip a → Domain.allows (seed arg) x) :
-    Good (infer q seed) a := by
+    Good (infer axes seed) a := by
   have empty : Good ∅ a := by simp [Good,atSlot,top,Domain.allows]
   have seeded : Good (q.args.toList.foldl
       (fun acc arg => narrow acc arg.origin (seed arg)) (∅ : Table)) a := by
@@ -309,31 +376,31 @@ private theorem infer_good {q a seed} (stmt : Statement q a)
   simp only [infer]
   split
   · exact seeded
-  · exact run_ok stmt seeded _ _
+  · exact run_ok axes stmt seeded _ _
 
-theorem infer_slot {q a seed} (stmt : Statement q a)
+theorem infer_slot {q a seed} (axes : Axes q) (stmt : Statement q a)
     (initial : ∀ {arg x}, (arg,x) ∈ q.args.zip a → Domain.allows (seed arg) x) (i : Nat) :
-    (atSlot (infer q seed) i).allows (a[i]?.getD 0) :=
-  infer_good stmt initial i
+    (atSlot (infer axes seed) i).allows (a[i]?.getD 0) :=
+  infer_good axes stmt initial i
 
-theorem infer_ok {q a seed} (stmt : Statement q a)
+theorem infer_ok {q a seed} (axes : Axes q) (stmt : Statement q a)
     (initial : ∀ {arg x}, (arg,x) ∈ q.args.zip a → Domain.allows (seed arg) x)
-    {arg x} (mem : (arg,x) ∈ q.args.zip a) : (atSlot (infer q seed) arg.origin).allows x := by
+    {arg x} (mem : (arg,x) ∈ q.args.zip a) : (atSlot (infer axes seed) arg.origin).allows x := by
   have val : a[arg.origin]? = some x := (stmt.2.1 _ mem).2.1
-  simpa only [val,Option.getD_some] using infer_good stmt initial arg.origin
+  simpa only [val,Option.getD_some] using infer_good axes stmt initial arg.origin
 
 -- Read the consequences for either endpoint of a relation, including
 -- expressions whose value has no dedicated column in the census.
-def targets (q : Query) (s : Table) (t : Atom) :=
-  exchange t.less t.negated (range q s t.left) (range q s t.right)
+def targets {q} (axes : Axes q) (s : Table) (t : Atom) :=
+  exchange t.less t.negated (range axes s t.left) (range axes s t.right)
 
-theorem targets_ok {q a seed} (stmt : Statement q a)
+theorem targets_ok {q a seed} (axes : Axes q) (stmt : Statement q a)
     (initial : ∀ {arg x}, (arg,x) ∈ q.args.zip a → Domain.allows (seed arg) x)
     {t} (mem : t ∈ q.atoms) :
-    let ab := targets q (infer q seed) t
+    let ab := targets axes (infer axes seed) t
     ab.1.allows (t.left.eval a) ∧ ab.2.allows (t.right.eval a) := by
-  have good := infer_good stmt initial
-  exact exchange_ok (range_ok stmt good t.left) (range_ok stmt good t.right) (stmt.2.2 t mem)
+  have good := infer_good axes stmt initial
+  exact exchange_ok (range_ok axes stmt good t.left) (range_ok axes stmt good t.right) (stmt.2.2 t mem)
 
 #print axioms infer_slot
 #print axioms leftBound_ok

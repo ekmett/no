@@ -71,13 +71,13 @@ def Atom.holds (a : Array Int) (t : Atom) : Prop :=
 
 -- Membership may evaluate the same body for many candidate tuples.
 -- Evaluate directly so the erased tree is never rebuilt per candidate.
-private def Operand.run (a : Array Int) : Operand → Int
+def Operand.run (a : Array Int) : Operand → Int
   | .arg i _ => a[i]?.getD 0
   | .lit z _ => z
   | .widen x => x.run a
   | .bin op _ x y => op.eval (x.run a) (y.run a)
 
-private theorem Operand.run_eq (a : Array Int) (x : Operand) : x.run a = x.erase.eval a := by
+theorem Operand.run_eq (a : Array Int) (x : Operand) : x.run a = x.erase.eval a := by
   induction x <;> simp_all [run,erase,Expr.eval]
 
 instance (a : Array Int) (t : Atom) : Decidable (t.holds a) := by
@@ -325,6 +325,7 @@ theorem declaration_scoped {source allowAll d} (ok : declaration source allowAll
   split at h <;> simp at h <;> subst out <;>
     exact fun u mem => (Array.mem_push.mp mem).elim (valid u) (fun eq => eq.symm ▸ terms)
 
+#print axioms Operand.run_eq
 #print axioms declaration_scoped
 
 end No.SignedText

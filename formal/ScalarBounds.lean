@@ -9,27 +9,65 @@ open AffineView SignedText
 private def both (f : Int → Int → Int) (l r : Option Int) :=
   l.bind fun x => r.map (f x)
 
+-- A fixed summand transports exclusions in either direction. For
+-- example, if 0 - z cannot be zero then z cannot be zero either.
+private def singleton (d : Domain) : Option Int := do
+  let x ← d.low
+  guard (d.high = some x)
+  return x
+
+private theorem singleton_ok {d : Domain} {x y} (ok : d.allows x) (h : y ∈ (singleton d).toList) :
+    y = x := by
+  simp [singleton,guard,Option.bind_eq_some_iff] at h
+  have lo := ok.1 _ h.1
+  have hi := ok.2.1 _ h.2
+  omega
+
+private def transported (f : Int → Int → Int) (l r : Domain) :=
+  ((singleton l).toList.flatMap fun x => r.excluded.map (f x)) ++
+  ((singleton r).toList.flatMap fun y => l.excluded.map (fun x => f x y))
+
+private theorem transported_ok {f : Int → Int → Int} {l r : Domain} {x y}
+    (hx : l.allows x) (hy : r.allows y)
+    (left : ∀ x a b, f x a = f x b → a = b)
+    (right : ∀ y a b, f a y = f b y → a = b) :
+    f x y ∉ transported f l r := by
+  intro mem
+  rcases List.mem_append.mp mem with atLeft | atRight
+  · obtain ⟨u,h,hit⟩ := List.mem_flatMap.mp atLeft
+    obtain rfl := singleton_ok hx h
+    obtain ⟨v,hv,eq⟩ := List.mem_map.mp hit
+    exact hy.2.2 (left _ _ _ eq ▸ hv)
+  · obtain ⟨v,h,hit⟩ := List.mem_flatMap.mp atRight
+    obtain rfl := singleton_ok hy h
+    obtain ⟨u,hu,eq⟩ := List.mem_map.mp hit
+    exact hx.2.2 (right _ _ _ eq ▸ hu)
+
 private def add (l r : Domain) : Domain :=
-  ⟨both (· + ·) l.low r.low, both (· + ·) l.high r.high, []⟩
+  ⟨both (· + ·) l.low r.low, both (· + ·) l.high r.high, transported (· + ·) l r⟩
 
 private def sub (l r : Domain) : Domain :=
-  ⟨both (· - ·) l.low r.high, both (· - ·) l.high r.low, []⟩
+  ⟨both (· - ·) l.low r.high, both (· - ·) l.high r.low, transported (· - ·) l r⟩
 
 variable {l r : Domain} {x y : Int}
 
 private theorem add_ok (hx : l.allows x) (hy : r.allows y) :
     (add l r).allows (x + y) := by
+  have holes := transported_ok (f:=(· + ·)) hx hy
+    (fun _ _ _ h => by simpa using h) (fun _ _ _ h => by simpa using h)
   obtain ⟨a,b,_⟩ := hx
   obtain ⟨c,d,_⟩ := hy
-  refine ⟨?_,?_,by simp [add]⟩
+  refine ⟨?_,?_,holes⟩
   · cases hl : l.low <;> cases hr : r.low <;> simp [add,both,hl,hr] at * <;> omega
   · cases hl : l.high <;> cases hr : r.high <;> simp [add,both,hl,hr] at * <;> omega
 
 private theorem sub_ok (hx : l.allows x) (hy : r.allows y) :
     (sub l r).allows (x - y) := by
+  have holes := transported_ok (f:=(· - ·)) hx hy
+    (fun _ _ _ h => by simpa using h) (fun _ _ _ h => by simpa using h)
   obtain ⟨a,b,_⟩ := hx
   obtain ⟨c,d,_⟩ := hy
-  refine ⟨?_,?_,by simp [sub]⟩
+  refine ⟨?_,?_,holes⟩
   · cases hl : l.low <;> cases hr : r.high <;> simp [sub,both,hl,hr] at * <;> omega
   · cases hl : l.high <;> cases hr : r.low <;> simp [sub,both,hl,hr] at * <;> omega
 
@@ -117,13 +155,33 @@ private theorem upper_ok (hx : l.allows x) (hy : r.allows y) {z}
   · have := Int.mul_nonpos_of_nonpos_of_nonneg nx ny; omega
   · have := minus (by omega) (by omega); omega
 
+private def away (d : Domain) :=
+  decide (0 < d.low.getD 0 ∨ d.high.getD 0 < 0) || d.excluded.contains 0
+
+private theorem away_ok (hx : l.allows x) (h : away l = true) : x ≠ 0 := by
+  simp only [away,Bool.or_eq_true,List.contains_iff,decide_eq_true_eq] at h
+  rcases h with (a | b) | c
+  · have := hx.1
+    cases e : l.low <;> simp [e] at this a <;> omega
+  · have := hx.2.1
+    cases e : l.high <;> simp [e] at this b <;> omega
+  · exact fun e => hx.2.2 (e.symm ▸ c)
+
 private def product (same : Bool) (l r : Domain) : Domain :=
   let lo := (upper (neg l) r).map (-·)
-  ⟨if same then some (max 0 (lo.getD 0)) else lo,upper l r,[]⟩
+  ⟨if same then some (max 0 (lo.getD 0)) else lo,upper l r,
+   if away l && away r then [0] else []⟩
 
 private theorem product_ok (hx : l.allows x) (hy : r.allows y) {same : Bool}
     (eq : same = true → x = y) : (product same l r).allows (x*y) := by
-  refine ⟨?_,fun _ => upper_ok hx hy,by simp [product]⟩
+  have holes : x*y ∉ (product same l r).excluded := by
+    simp only [product]
+    split
+    · next h =>
+      obtain ⟨a,b⟩ := Bool.and_eq_true_iff.mp h
+      simp [Int.mul_eq_zero,away_ok hx a,away_ok hy b]
+    · simp
+  refine ⟨?_,fun _ => upper_ok hx hy,holes⟩
   have bound := @upper_ok _ _ _ _ (neg_ok hx) hy
   simp only [Int.neg_mul] at bound
   have sq (h : same = true) : 0 ≤ x*y := by
@@ -180,18 +238,6 @@ private theorem divide_ok (hy : r.allows y) (pos : 0 < y)
   · intro v hv
     obtain ⟨z,hz,rfl⟩ := Option.map_eq_some_iff.mp hv
     exact divideHigh_ok hy pos (ok.2.1 z hz)
-
-private def away (d : Domain) :=
-  decide (0 < d.low.getD 0 ∨ d.high.getD 0 < 0) || d.excluded.contains 0
-
-private theorem away_ok (hx : l.allows x) (h : away l = true) : x ≠ 0 := by
-  simp only [away,Bool.or_eq_true,List.contains_iff,decide_eq_true_eq] at h
-  rcases h with (a | b) | c
-  · have := hx.1
-    cases e : l.low <;> simp [e] at this a <;> omega
-  · have := hx.2.1
-    cases e : l.high <;> simp [e] at this b <;> omega
-  · exact fun e => hx.2.2 (e.symm ▸ c)
 
 private def empty : Domain := ⟨some 1,some 0,[]⟩
 
@@ -341,12 +387,30 @@ def image (op : Op) (same : Bool) (l r : Domain) : Domain :=
   | .sub => if same then ⟨some 0,some 0,[]⟩ else sub l r
   | .mul => product same l r
 
+-- A nonzero product rules out zero in both operands even when the
+-- sign of either factor is unknown. Another equation may depend on it.
+private def operand (out d : Domain) :=
+  if away out then {d with excluded := [0]} else d
+
+private theorem operand_ok {d : Domain} (bound : d.allows x) (ok : out.allows (x*y)) :
+    (operand out d).allows x := by
+  unfold operand
+  split
+  · next h =>
+    refine ⟨bound.1,bound.2.1,?_⟩
+    simp only [List.mem_singleton]
+    exact fun zero => away_ok ok h (by rw [zero,Int.zero_mul])
+  · exact bound
+
 def inverse (op : Op) (same : Bool) (out l r : Domain) : Domain × Domain :=
   match op with
   | .add => if same then (half out,half out) else (sub out r,sub out l)
   | .sub => (add out r,sub l out)
-  | .mul => if same then (squareInverse out,squareInverse out)
-            else (factor out r,factor out l)
+  | .mul =>
+    if same then
+      let d := operand out (squareInverse out)
+      (d,d)
+    else (operand out (factor out r),operand out (factor out l))
 
 theorem image_ok (op : Op) (same : Bool) (hx : l.allows x) (hy : r.allows y)
     (eq : same = true → x = y) : (image op same l r).allows (op.eval x y) := by
@@ -367,9 +431,11 @@ theorem inverse_ok (op : Op) (same : Bool) (hx : l.allows x) (hy : r.allows y)
     · rw [eq rfl] at ok ⊢
       exact ⟨half_ok ok,half_ok ok⟩
   · cases same
-    · exact ⟨factor_ok hy ok,factor_ok hx (by rw [Int.mul_comm]; exact ok)⟩
+    · have swapped : out.allows (y*x) := by rw [Int.mul_comm]; exact ok
+      exact ⟨operand_ok (factor_ok hy ok) ok,operand_ok (factor_ok hx swapped) swapped⟩
     · rw [eq rfl] at ok ⊢
-      exact ⟨squareInverse_ok ok,squareInverse_ok ok⟩
+      have valid := operand_ok (squareInverse_ok ok) ok
+      exact ⟨valid,valid⟩
   · exact ⟨by simpa using add_ok ok hy,by simpa [show x-(x-y)=y by omega] using sub_ok hx ok⟩
 
 #print axioms image_ok

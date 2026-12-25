@@ -112,6 +112,37 @@ theorem ranked_iff (l r : View) (out : Domain) (i : Int) :
       (∀ b ∈ out.high, l.eval x * r.eval x ≤ b) :=
   (rank _ i).trans (product_iff ..)
 
+-- A product of two translated or reflected views has one finite
+-- extremum even before either input has a finite endpoint.
+def extremum (l r : View) : Domain :=
+  let f := r.comp l.inverse
+  let u := f.inverse.eval 0
+  let cap := (u*u)/4
+  if f.reflected then ⟨none,some cap,[]⟩ else ⟨some (-cap),none,[]⟩
+
+theorem extremum_ok (l r : View) (x : Int) :
+    (extremum l r).allows (l.eval x * r.eval x) := by
+  have h := (r.comp l.inverse).product_bound (l.eval x)
+  rw [View.comp_eval,View.cancel] at h
+  cases f : (r.comp l.inverse).reflected <;>
+    simp [extremum,Domain.allows,f] at h ⊢ <;> exact h
+
+-- During propagation the interval hull suffices. The full gap remains
+-- available for computing exact ranks on the original representative.
+def factors (l r : View) (out : Domain) : Domain × Domain :=
+  let d := (product l r out).hull
+  (d.pull l.inverse,d.pull r.inverse)
+
+theorem factors_ok (l r : View) (x : Int) {out : Domain}
+    (ok : out.allows (l.eval x * r.eval x)) :
+    (factors l r out).1.allows (l.eval x) ∧ (factors l r out).2.allows (r.eval x) := by
+  have h := ((product_iff l r out x).mpr ⟨ok.1,ok.2.1⟩).1
+  simp only [factors,Domain.transport,View.cancel]
+  exact ⟨h,h⟩
+
+#print axioms extremum_ok
+#print axioms factors_ok
+
 -- If the product is compared with another view of the same root, absorb
 -- that view's slope into the second factor. The difference is preserved,
 -- so the same operation works for strict and non-strict comparisons.

@@ -1382,6 +1382,14 @@ inputs. Either inequality by itself leaves unbounded solutions. The same
 analysis accepts a shift of the whole product or a reflection of both
 sides. Every restored row still has to satisfy the original comparisons.
 
+The same views supply bounds inside larger expressions. For example,
+`Y(−Y) ≤ 0` holds even before either endpoint of `Y` is known. In
+`X² − Y(−Y) < 5` both squares must therefore be below five. The
+[shared-root bound](AffineProduct.lean) gives the finite extremum
+and projects the resulting interval back to the factors. A nonzero
+product excludes zero from each factor. A fixed summand transports
+the exclusion through addition and subtraction.
+
 Each independent class, including every hidden input, needs finite
 endpoints after transport. The analysis can still miss a bound.
 To limit growth under repeated squaring, the analysis forgets derived
@@ -1392,8 +1400,13 @@ The final statement check uses exact integers.
 [ComputedSupport.lean](ComputedSupport.lean) enumerates only the classes
 containing original input coordinates. It reads their bounds from all
 occurrences, including computed results that share an affine class.
-It evaluates each computed field from those inputs before checking the
-full statement. The budget is 65,536 cells counting the complete tuple
+For inference, it also substitutes the computed fields into the family
+comparisons. `analysis_iff` proves that adding these comparisons preserves
+the full statement at every tuple. For example, exposing the expressions
+behind two fields fixed at `XY = 0` and `X+Y = 3` gives the two input
+pairs `(0,3)` and `(3,0)`. Dropping the sum leaves infinitely many
+completions. The checker evaluates each computed field from the inputs
+before checking the original statement. The budget is 65,536 cells counting the complete tuple
 length times the product of independent class widths. Each width counts
 at least one so that an empty class cannot mask an excessive independent
 class. Missing input bounds and excess work cause the command to reject

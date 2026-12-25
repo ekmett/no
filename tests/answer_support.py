@@ -142,6 +142,40 @@ with tempfile.TemporaryDirectory() as tmp:
                    "%query p (int_add (int_mul X (int_add X 1)) 2).")
     compare(src, {f"p {x*(x+1)+2}": [(x,), (-1-x,)] for x in range(3)})
 
+    # The signs of both factors matter even when neither input has
+    # a finite endpoint. The reflected product contributes a square.
+    src.write_text("p : int -> type = z => lt z 5. "
+                   "%query p (sub (int_mul X X) (int_mul Y (sub 0 Y))).")
+    sums = {}
+    for x, y in product(range(-2, 3), repeat=2):
+        z = x*x + y*y
+        if z < 5:
+            sums.setdefault(f"p {z}", []).append((x, y))
+    compare(src, sums)
+
+    # A known nonzero square rules out the unbounded X=0 branch of
+    # X*Y=0. A fixed sum instead leaves two distinct completions.
+    guards = "p : int -> int -> type = z h => not (ne z 0) & "
+    fields = ". %query p (int_mul X Y) "
+    for sign, bound, square in [(1, "lt h 6", "(int_mul X X)"),
+                                (-1, "lt -6 h", "(sub 0 (int_mul X X))")]:
+        src.write_text(guards + bound + fields + square + ".")
+        run(lean, "--answer-support", src, reject=True)
+        src.write_text(guards + bound + " & ne h 0" + fields + square + ".")
+        compare(src, {f"p 0 {argument(sign*x*x)}": [(x, 0), (-x, 0)] for x in (1, 2)})
+    src.write_text(guards + "not (ne h 3)" + fields + "(X+Y).")
+    compare(src, {"p 0 3": [(3, 0), (0, 3)]})
+
+    # A reflected and permuted calculation transports both endpoints
+    # to the same product only when the two roots and both zeros match.
+    pair = ("p : int -> int -> type = a b => lt 0 a & lt b 4. "
+            "%query p (int_mul X (sub Y 3)) (int_mul (sub 3 Y) (sub 0 X)).")
+    src.write_text(pair)
+    compare(src, {f"p {z} {z}": [(x, 3+z//x) for x in range(-z, z+1) if x and z%x == 0]
+                  for z in range(1, 4)})
+    src.write_text(pair.replace("sub 3 Y", "sub 4 Y"))
+    run(lean, "--answer-support", src, reject=True)
+
     # Derive each result from the independent inputs. Both sums share Y.
     # Every increasing pair is attainable by choosing Y = 0.
     for case, expected in [

@@ -7,12 +7,12 @@ namespace No.AnswerSupport
 open SignedText
 
 private abbrev Row := List Int
-private abbrev Fields := Array (Option Expr)
+private abbrev Fields := Array (Option Operand)
 
 private def outputs (d : Application) : Fields :=
   Array.ofFn fun i : Fin d.args.size =>
     (d.equations.find? fun e => e.output == i.val).map fun e =>
-      (e.expr.operand (Application.base d.args)).erase
+      e.expr.operand (Application.base d.args)
 
 private def inputs (ops : Fields) := ops.map Option.isNone
 
@@ -21,12 +21,12 @@ private def reads (mask : Array Bool) : Expr → Bool
   | .lit _ => true
   | .bin _ l r => reads mask l && reads mask r
 
-private def safe (ops : Fields) := ops.all fun x => x.all (reads (inputs ops))
+private def safe (ops : Fields) := ops.all fun x => x.all (fun t => reads (inputs ops) t.erase)
 
 private def rebuild (ops : Fields) (seed : Row) : Row :=
   let a := seed.toArray
   seed.mapIdx fun i x => match ops[i]?.join with
-    | some e => e.eval a
+    | some e => e.run a
     | none => x
 
 private theorem selects {xs ys : Row} (len : xs.length = ys.length) (mask : List Bool) :
@@ -66,9 +66,9 @@ private theorem reads_eq {xs ys : Row} {mask : Array Bool} (e : Expr)
     obtain ⟨u,v⟩ := Bool.and_eq_true_iff.mp ok
     rw [Expr.eval,Expr.eval,l u,r v]
 
-private theorem output_at {d : Application} {a : Array Int} {i : Nat} {e : Expr}
+private theorem output_at {d : Application} {a : Array Int} {i : Nat} {e : Operand}
     (stmt : Statement d.query a) (hit : (outputs d)[i]? = some (some e)) :
-    a[i]?.getD 0 = e.eval a := by
+    a[i]?.getD 0 = e.erase.eval a := by
   simp [outputs,Array.getElem?_ofFn] at hit
   obtain ⟨_,eqn,found,rfl⟩ := hit
   have eq : eqn.output = i := by simpa only [beq_iff_eq] using List.find?_some found
@@ -103,17 +103,66 @@ private theorem rebuild_ok {d : Application} {seed row : Row}
     rw [foundEntry] at hit
     have inside := Array.mem_of_getElem? hit
     have scope := Array.all_eq_true_iff_forall_mem.mp ready _ inside
-    have found := reads_eq (mask:=inputs (outputs d)) expr
+    have found := reads_eq (mask:=inputs (outputs d)) expr.erase
       (fun j h => agree j (by simpa using h)) (by simpa using scope)
     have actual := output_at stmt hit
-    simpa [hit,found,hj] using actual.symm
+    simpa [hit,Operand.run_eq,found,hj] using actual.symm
+
+-- A family comparison can constrain a computed field even when it
+-- supplies no endpoint for the bare field. Substitute the expressions
+-- once, so the same bound analysis sees both sides in input coordinates.
+private def substitute (ops : Fields) : Operand → Operand
+  | .arg i n => ops[i]?.join.getD (.arg i n)
+  | .lit z n => .lit z n
+  | .widen x => .widen (substitute ops x)
+  | .bin op n x y => .bin op n (substitute ops x) (substitute ops y)
+
+private def instantiated (ops : Fields) (t : Atom) :=
+  {t with lhs := substitute ops t.lhs, rhs := substitute ops t.rhs}
+
+private theorem substitute_ok {d : Application} {a} (stmt : Statement d.query a) (e : Operand) :
+    (substitute (outputs d) e).erase.eval a = e.erase.eval a := by
+  induction e with
+  | arg i n =>
+    cases hit : (outputs d)[i]? with
+    | none => simp [substitute,hit]
+    | some slot =>
+      cases slot with
+      | none => simp [substitute,hit]
+      | some x =>
+        simp [substitute,hit]
+        exact (output_at stmt hit).symm
+  | lit => rfl
+  | widen _ ih => exact ih
+  | bin _ _ _ _ l r => simp [substitute,Operand.erase,Expr.eval,l,r]
+
+private def withFields (d : Application) (ops : Fields) : Query :=
+  {d.query with atoms := d.query.atoms ++ d.family.atoms.map (instantiated ops)}
+
+def analysis (d : Application) := withFields d (outputs d)
+
+theorem analysis_iff (d : Application) (a : Array Int) :
+    Statement (analysis d) a ↔ Statement d.query a := by
+  constructor
+  · intro h
+    exact ⟨h.1,h.2.1,fun t mem => h.2.2 t (Array.mem_append.mpr (.inl mem))⟩
+  intro stmt
+  refine ⟨stmt.1,stmt.2.1,?_⟩
+  intro t mem
+  rcases Array.mem_append.mp mem with old | added
+  · exact stmt.2.2 t old
+  obtain ⟨u,h,rfl⟩ := Array.mem_map.mp added
+  have valid := stmt.2.2 u (Array.mem_append.mpr (.inl h))
+  simpa [instantiated,Atom.holds,Atom.left,Atom.right,substitute_ok stmt] using valid
+
+#print axioms analysis_iff
 
 -- The budget counts every cell of every candidate row, even though
 -- the box has only one axis for each independent affine class.
 def computed (d : Application) : Option (List Row) := do
   let ops := outputs d
   guard (safe ops)
-  let seeds ← independent d.query (inputs ops).toList
+  let seeds ← independent (withFields d ops) (inputs ops).toList
   return (seeds.map (rebuild ops)).filter fun row => decide (Statement d.query row.toArray)
 
 theorem computed_exact {d rows} (ok : computed d = some rows) :
@@ -132,7 +181,7 @@ theorem computed_exact {d rows} (ok : computed d = some rows) :
     simpa using bound
   · simp only [List.mem_filter,decide_eq_true_eq]
     refine ⟨And.right,fun stmt => ⟨?_,stmt⟩⟩
-    obtain ⟨seed,mem,size,same⟩ := cover row stmt
+    obtain ⟨seed,mem,size,same⟩ := cover row ((analysis_iff ..).mpr stmt)
     exact List.mem_map.mpr ⟨seed,mem,rebuild_ok safe stmt size same⟩
 
 #print axioms computed_exact

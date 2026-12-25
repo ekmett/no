@@ -289,7 +289,7 @@ private def observation (q : Query) (f : Forest) (bound : ScalarBounds.Table)
 
 private theorem observation_ok {q a f t p} (stmt : Statement q a)
     (lift : Forest.lift f (read a) = read a) (truth : Atom.holds a t)
-    (ok : observation q f (ScalarBounds.infer q (domain (facts q))) t = some p) : ProductBounds.holds (read a) p := by
+    (ok : observation q f (ScalarBounds.infer (.free q) (domain (facts q))) t = some p) : ProductBounds.holds (read a) p := by
   simp only [observation,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
   obtain ⟨x,hx,y,hy,c,hit,⟨i,l⟩,hl,⟨j,r⟩,hr,done⟩ := ok
   have cmp : Window.relates t.less t.negated true (c.delta a) := by
@@ -326,7 +326,7 @@ private theorem observation_ok {q a f t p} (stmt : Statement q a)
         rw [ProductBounds.observe_iff,Domain.transport]
         apply ScalarBounds.leftBound_ok (y := (View.mk b 0).eval (read a k))
         · rw [Domain.transport,View.cancel]
-          exact ScalarBounds.infer_slot stmt (allows stmt) k
+          exact ScalarBounds.infer_slot (.free q) stmt (allows stmt) k
         · rw [ev] at cmp
           cases lt : t.less <;> cases neg : t.negated <;>
             simp [Window.relates,lt,neg] at cmp ⊢ <;> omega
@@ -388,7 +388,7 @@ private theorem insert_ok {a cuts i w} (old : Permits cuts a)
   · exact old j
 
 private def hints (q : Query) (f : Forest) (bound : ScalarBounds.Table) (t : Atom) :=
-  let (l,r) := ScalarBounds.targets q bound t
+  let (l,r) := ScalarBounds.targets (.free q) bound t
   [observation q f bound t,direct q f l t.left,direct q f r t.right].filterMap id
 
 private def restrictions (q : Query) (f : Forest) (bound : ScalarBounds.Table) :=
@@ -396,7 +396,7 @@ private def restrictions (q : Query) (f : Forest) (bound : ScalarBounds.Table) :
 
 private theorem restrictions_ok {q a f} (stmt : Statement q a)
     (lift : Forest.lift f (read a) = read a) :
-    Permits (restrictions q f (ScalarBounds.infer q (domain (facts q)))) a := by
+    Permits (restrictions q f (ScalarBounds.infer (.free q) (domain (facts q)))) a := by
   have run (xs : List (Nat × Window)) (cuts : Cuts) (init : Permits cuts a)
       (good : ∀ p ∈ xs, p.2.allows (read a p.1)) : Permits (xs.foldl insert cuts) a := by
     induction xs generalizing cuts with
@@ -410,7 +410,7 @@ private theorem restrictions_ok {q a f} (stmt : Statement q a)
   intro p h
   obtain ⟨t,ht,hit⟩ := List.mem_flatMap.mp h
   have member := Array.mem_toList_iff.mp ht
-  have valid := ScalarBounds.targets_ok stmt (allows stmt) member
+  have valid := ScalarBounds.targets_ok (.free q) stmt (allows stmt) member
   simp [hints] at hit
   rcases hit with yes | yes | yes
   · exact observation_ok stmt lift (stmt.2.2 _ member) yes.symm
@@ -587,17 +587,21 @@ private def charge (n : Nat) (b : Nat × Int × Int) :=
 private def fits (q : Query) (boxes : List (Nat × Int × Int)) : Bool :=
   decide (boxes.foldl charge q.args.size ≤ 65536)
 
+private def dependent (q : Query) (f : Forest)
+    (correct : ∀ {a}, Statement q a → f.lift (read a) = read a) : ScalarBounds.Axes q :=
+  ⟨factor q f,fun stmt => factor_ok stmt (correct stmt)⟩
+
 -- Keep the public rank order of every existing finite box. When the
 -- box is incomplete or excessive, use the affine product restrictions.
 private def layout (q : Query) :=
   let es := facts q
-  let s := ScalarBounds.infer q (domain es)
+  let s := ScalarBounds.infer (.free q) (domain es)
   let f := es.foldl (join q.args.size) start
   let plain := arrange q s f ∅
   if ((roots plain).mapM (box plain)).any (fits q) then plain
   else
     let cuts := restrictions q f s
-    let stronger := ScalarBounds.infer q (refineDomain s f cuts)
+    let stronger := ScalarBounds.infer (dependent q f represents) (refineDomain s f cuts)
     arrange q stronger f cuts
 
 private theorem layout_length (q : Query) : (layout q).length = q.args.size := by
@@ -606,12 +610,12 @@ private theorem layout_length (q : Query) : (layout q).length = q.args.size := b
 
 private theorem layout_ok {q a} (ok : Statement q a) : Complete (layout q) a := by
   have lift := represents ok
-  have inside := @ScalarBounds.infer_ok _ _ _ ok (allows ok)
+  have inside := @ScalarBounds.infer_ok _ _ _ (.free q) ok (allows ok)
   simp only [layout]
   split
   · exact arrange_ok ok lift (noCuts a) inside
   have permitted := restrictions_ok ok lift
-  refine arrange_ok ok lift permitted (ScalarBounds.infer_ok ok ?_)
+  refine arrange_ok ok lift permitted (ScalarBounds.infer_ok _ ok ?_)
   intro arg x mem
   apply bounds_ok
   rw [List.forall_mem_cons,List.forall_mem_cons]
