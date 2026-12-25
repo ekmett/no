@@ -4101,8 +4101,8 @@ Its final packed-length comparison handles a proper tuple prefix.
 Equal keys have exactly the same sorts and values. For a fixed
 signature, `numeric` and `aliases` recover lexicographic integer
 order and the number of occurrences of each tuple. Given a
-complete census of the declared sorts, `sorted_table` identifies
-the resulting deck with the affine source order. The
+complete census of the declared sorts, [`sorted_table`](AnswerDisplay.lean)
+identifies the resulting deck with the affine source order. The
 [decoder test](../tests/decoder.py) compares mixed signed, natural
 and implicit arguments with Python integer tuples.
 
@@ -4114,14 +4114,17 @@ is below the divisor, the intermediate fits in 64 bits and the
 quotient digit fits in the vacated 32-bit slot.
 The decimal printer uses the same operation with divisor ten.
 `decimal_eq` proves the exact spelling for any magnitude, including
-zero and high padding. `write_eq` restores every argument from the
-packed key. An implicit negative argument prints as `{-3}` and an
+zero and high padding.
+
+[AnswerDisplay.lean](AnswerDisplay.lean) connects these arithmetic
+results to the source and the sampler. `write_eq` restores every
+argument from the packed key. An implicit negative argument prints as `{-3}` and an
 explicit one as `(-3)`. For an explicit spine, `explicit` proves
 agreement with `AnswerSupport.render`. This output law imposes no
 record width or source token limit and does not imply LF acceptance.
 
-[AnswerDisplay.lean](AnswerDisplay.lean) uses the same
-[decimal spelling lemma](DecimalText.lean) as the record reader.
+The display proof uses the same [decimal spelling lemma](DecimalText.lean)
+as the record reader.
 With a fixed head, the line determines every argument value and
 each implicit position. The signature supplies the sorts, since
 natural zero and integer zero print alike. At a fixed signature
@@ -5244,9 +5247,9 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ComputedPivots.inspected and text_threshold](AffineInspection.lean) | A successful inspection computes a legal maximum-cost witness and the exact strict budget boundary for generated decide text under the supplied visit model. | [Independent replay costs](#combining-independent-replay-costs) |
 | [No.ComputedPivots.legal_value, complete and text_iff](ReplayAdmission.lean) | Every probe of a supported active product is a source witness. Admission agrees with exhaustive replay at every allowance. | [Independent replay costs](#combining-independent-replay-costs) |
 | [No.SwapRemove.rank_step, census and sorted_table](SwapRemove.lean) | Dense removal and sparse replacement give the same selected rank and remaining slot order. | [Census traversal](../src/decoder/answers.rs) |
-| [No.LimbOrder.fixed and canonical](LimbOrder.lean) and [No.AnswerKey.injective, numeric and sorted_table](AnswerKey.lean) | Packed keys retain the sorts and values of every argument. At fixed sorts the table has the numeric tuple order. | [Key comparison](../src/decoder/answers.rs) |
-| [No.AnswerKey.divideLimb_exact, decimal_eq and write_eq](AnswerDecimal.lean) | Division by one limb yields the exact quotient and remainder. Rendering uses the recovered values and original implicit positions. | [Division](../numbers/src/nat.rs) and [answer rendering](../src/decoder/answers.rs) |
-| [No.AnswerKey.displayed, display_injective and printed_count](AnswerDisplay.lean) | Display preserves key identity at fixed sorts and implicit positions. Prefix counts apply to the emitted lines. | [Natural spelling](DecimalText.lean) and [sampling](SlotBits.lean) |
+| [No.LimbOrder.fixed and canonical](LimbOrder.lean) and [No.AnswerKey.injective and numeric](AnswerKey.lean) | Packed keys retain the sorts and values of every argument. At fixed sorts the table has the numeric tuple order. | [Key comparison](../src/decoder/answers.rs) |
+| [No.AnswerKey.divideLimb_exact and decimal_eq](AnswerDecimal.lean), [write_eq](AnswerDisplay.lean) | Division by one limb yields the exact quotient and remainder. Rendering uses the recovered values and original implicit positions. | [Division](../numbers/src/nat.rs) and [answer rendering](../src/decoder/answers.rs) |
+| [No.AnswerKey.sorted_table, displayed, display_injective and printed_count](AnswerDisplay.lean) | Display preserves key identity at fixed sorts and implicit positions. Prefix counts apply to the emitted lines. | [Natural spelling](DecimalText.lean) and [sampling](SlotBits.lean) |
 | [No.WordPool.inline_some, signed_ok and import_ok](WordPool.lean) | Packing, index extraction and cross-pool import preserve the integer and its typed key under the live-pool contract. | [Number pool](../numbers/src/lib.rs) |
 | [No.WordPool.History.chain_exact, same, imported and copy_eq](PoolChains.lean) | Hash collisions preserve value equality inside a live pool. Prefix copy and rewind agree on every retained chain and address. | [Pool lifetime](../numbers/src/lib.rs) |
 | [No.WordPool.Arithmetic.combineWords_iff, combineWords_eq, add_eq and sub_eq](IntegerPool.lean) | Signed add and subtract give exactly the word and store of the mathematical result. | [Inline and pooled arithmetic](../numbers/src/lib.rs) |

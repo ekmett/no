@@ -1,5 +1,4 @@
 import LimbOrder
-import SwapRemove
 
 /- Numeric order of decoder/answers.rs keys. Input is the magnitude
    returned by its own number pool, never an escaped word address. -/
@@ -300,19 +299,6 @@ theorem ordered {sorts} {rows : List (List Cell)} (typed : ∀ y ∈ rows, Typed
   exact ⟨fun p => p.imp_of_mem (fun a b => (eq a b).mp),
     fun p => p.imp_of_mem (fun a b => (eq a b).mpr)⟩
 
--- The LF reader supplies the types and the census supplies coverage.
--- Binary-key order then fixes the same initial deck as numeric sorting.
-def signature (a : AffineCover.Dense.Alternative) :=
-  AnswerSupport.select a.mask (a.query.args.toList.map (fun x => !x.natural))
-
-theorem sorted_table {a p} (ok : AffineLine.compile a = some p) {rows : List (List Cell)}
-    (typed : ∀ y ∈ rows, Typed (signature a) y)
-    (sorted : (rows.map encode).Pairwise (fun x y => cmp x y = .lt))
-    (support : ∀ k, k ∈ rows.map (·.map Cell.value) ↔ ∃ vs, SignedText.Statement a.query vs ∧
-      AnswerSupport.select a.mask vs.toList = k) (ts) :
-    SwapRemove.draw (rows.map (·.map Cell.value)).toArray ts = AffineLine.order a p ts :=
-  SwapRemove.sorted_table ok ((ordered typed).mp sorted) support ts
-
 -- A high and low half, zero padding, and the same value in both
 -- storage forms. The last field is the first distinguishing field.
 #guard Id.run do
@@ -337,5 +323,4 @@ theorem sorted_table {a p} (ok : AffineLine.compile a = some p) {rows : List (Li
 #print axioms numeric
 #print axioms aliases
 #print axioms ordered
-#print axioms sorted_table
 end No.AnswerKey
