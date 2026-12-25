@@ -104,11 +104,6 @@ private theorem gather_congr {c} {w v : Nat → F} {ids : List Nat}
     rw [gatherWords,gatherWords,same]
     simp only [ih tail]
 
-inductive Mode where
-  | expanded
-  | residual
-  deriving DecidableEq
-
 def selected (mode : Mode) (slots : Array (Option Nat)) (seen : Std.HashSet Nat)
     (g : Gate) : Bool :=
   (layout g).isSome && (mode == .expanded || (Boundary.select .affine slots seen g).isNone)

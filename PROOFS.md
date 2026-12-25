@@ -501,6 +501,15 @@ columns and adding the weighted changes gives all five current residual
 openings. The theorem assumes two accepted assignments, the current
 field encoding and a common root domain and outside point.
 
+[FusedSweep.lean](formal/FusedSweep.lean) proves that one reverse pass
+returns the direct weighted current column in either layout. The same
+timeline consumes weights at every ring row in expanded mode and only
+at retained rows in residual mode. [SlotSweep.lean](formal/SlotSweep.lean)
+proves the result for checked physical slot assignments and connects the
+residual result to the two-pass theorem above. The model uses the two
+projected values at each wire. The Rust scratch buffer for old affine
+values and the packing of sparse product records remain outside the proof.
+
 ```sh
 cargo test --release --locked --manifest-path proof/Cargo.toml --test nonlinear
 cargo test --release --locked --manifest-path proof/Cargo.toml --lib transport_opens

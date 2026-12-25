@@ -67,7 +67,7 @@ private theorem cross_eval {q width} (e : Air.Encoding F q) {l r : Values}
       rw [← same] at lim hl hr
       exact congrArg (a.bias + ·) (DeltaTape.step_delta e a.coeff d lim hl hr)
 
-private theorem single_eval {q width} (e : Air.Encoding F q) {l : Values}
+theorem single_eval {q width} (e : Air.Encoding F q) {l : Values}
     {slots g seen row live j fresh} (a : Form F) (lim : ∀ i ∈ g.reads, i < width)
     (hl : g.holds l) :
     let u := e.cast ∘ l
@@ -120,7 +120,7 @@ private theorem released {g : Gate} {slots seen j row live i fresh}
         cases op : d.op <;>
           simp [DeltaTape.back,op,bump,Ne.symm hx,Ne.symm hy,Ne.symm hz,miss no]
 
-private theorem base_released {g : Gate} {slots seen j row live i fresh}
+theorem base_released {g : Gate} {slots seen j row live i fresh}
     (u : Nat → F) (width : Nat) (a : Form F) (early : i ∉ live)
     (miss : i ∉ g.reads → a.coeff i = 0) :
     let t := event j g row (Boundary.select .affine slots seen g) fresh live
@@ -145,7 +145,7 @@ private structure Balance (width : Nat) (u v : Nat → F) (j : Extraction.Slot)
   retired : ∀ i ∉ live, (base width u ts).coeff i = 0 ∧ (base width v ts).coeff i = 0 ∧
     (sweep width u v ts).coeff i = 0
 
-private theorem seed_zero {s : Source} {i} (miss : s ≠ .wire i)
+theorem seed_zero {s : Source} {i} (miss : s ≠ .wire i)
     {a : Form F} (h : a.coeff i = 0) (k : F) : (step a s k).coeff i = 0 := by
   cases s <;> simp [step,bump,h] at * <;> grind
 
@@ -260,7 +260,7 @@ private theorem balanced {q width} (e : Air.Encoding F q) {l r : Values}
       obtain ⟨⟨t,k⟩,tail,rfl,rfl,link⟩ := List.map_eq_cons_iff.mp order
       exact advance e scope fixed hl hr h (ih rest ls rs link) k
 
-private theorem bias {a : Form F} (u : Nat → F) (n)
+theorem bias {a : Form F} (u : Nat → F) (n)
     (gone : ∀ i, a.coeff i = 0) : eval n u a = a.bias := by
   have zero (m : Nat) : dot u a.coeff m = 0 := by
     induction m with

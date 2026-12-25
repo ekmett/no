@@ -16,12 +16,16 @@ private def exercise (p : Record.Plan) (c : Colors) (first : Array Nat) : Bool :
     for (e,(g,k)) in es.zip gates do
       for i in g.reads do
         if (access e).close i != (first[i]? == some k) then return false
-    let seeds := ((es.filterMap Event.seed).zipIdx.map fun (_,i) => (i % 7 : Nat) + 1)
-    let some ts := attach es (seeds.map fun i => (i : Rat)) | return false
-    for pass in [Pass.ordinary u, Pass.delta u v] do
-      let actual := physical c pass p.slots.length ts
-      if actual.bias != (logical pass p.slots.length ts).bias then return false
-      if actual.data != Array.replicate c.peak 0 then return false
+    for mode in [Mode.residual,Mode.expanded] do
+      let count := if mode == .expanded then es.length else (es.filterMap Event.seed).length
+      let seeds := (List.range count).map fun i => ((i%7+1 : Nat) : Rat)
+      let some ts := FusedSweep.pair mode es seeds | return false
+      let fused := Pass.fused mode v (FusedSweep.record u v)
+      let passes := if mode == .expanded then [fused] else [Pass.ordinary u, Pass.delta u v, fused]
+      for pass in passes do
+        let actual := physical c pass p.slots.length ts
+        if actual.bias != (logical pass p.slots.length ts).bias then return false
+        if actual.data != Array.replicate c.peak 0 then return false
   return true
 
 -- Compare fresh projections against the number observed inside Rust,
@@ -34,7 +38,7 @@ private def forward (p : Record.Plan) (scratch : Colors) (data xs : List Nat)
   if !SlotSweep.check p field then return false
   let cast := fun i : Nat => (i : Rat)
   let digest : ForwardSweep.Digest (List Nat) := ⟨[],fun h i => i::h,fun h => h == xs.reverse⟩
-  for (mode,count) in [(ForwardSweep.Mode.expanded,a),(.residual,b)] do
+  for (mode,count) in [(Mode.expanded,a),(.residual,b)] do
     let gs := ForwardSweep.chosen mode p
     let rows := gs.filterMap (Air.lower (cast ∘ Record.values xs))
     let points := (List.range rows.length).map fun i : Nat => (i+1 : Rat)

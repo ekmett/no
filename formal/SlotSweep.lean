@@ -1,4 +1,4 @@
-import DeltaSweep
+import FusedSweep
 
 /- A certificate gives the peak number of slots and each logical wire's
    physical address. Verify it independently of the free list policy.
@@ -232,6 +232,10 @@ private theorem operands {d : Def} {g : Gate} (h : d.gate = g) :
   rw [← h]
   cases op : d.op <;> simp [Def.gate,op,Gate.reads]
 
+private theorem remote {i : Nat} {s : Source} (off : s ≠ .wire i) (a : Form F) (k : F) :
+    (step a s k).coeff i = a.coeff i := by
+  cases s <;> simp [step,bump] at * <;> grind
+
 private theorem localStep {g : Gate} {j row slots seen live fresh}
     (extra : ∀ d : Def, fresh = some d → d.gate = g)
     (s : Source) (input : ∀ i, s = .wire i → i ∈ g.reads)
@@ -252,9 +256,7 @@ private theorem localStep {g : Gate} {j row slots seen live fresh}
       | some d => exact seeded.product u v d (operands (extra _ product)).2.2
   · intro a i absent
     change i ∉ g.reads at absent
-    have unchanged : (step a s k).coeff i = a.coeff i := by
-      have ne : s ≠ .wire i := fun h => absent (input i h)
-      cases s <;> simp [step,bump] at * <;> grind
+    have unchanged := remote (s:=s) (i:=i) (fun h => absent (input i h)) a k
     simp only [specialize]
     rw [if_neg (by simp [event,absent])]
     cases defn : Boundary.select .affine slots seen g with
@@ -286,14 +288,31 @@ private theorem localStep {g : Gate} {j row slots seen live fresh}
         exact h.2.2.2
       exact cleared u _ d ne.1 ne.2
 
--- The ordinary and two-endpoint passes use the same physical schedule.
+-- A correction uses the accumulated coefficient of z. It reads no
+-- other slot except to add to the existing operand contributions.
+private theorem Agree.insert {t : Event} {a b : Form F}
+    (known : Agree t.reads a b) (hit : ∀ d : Def, t.product = some d → d.z ∈ t.reads)
+    (notes : Def → Option (FusedSweep.Line F)) :
+    Agree t.reads (FusedSweep.insert notes t a) (FusedSweep.insert notes t b) := by
+  unfold FusedSweep.insert
+  split
+  · exact known
+  · rename_i d found
+    split
+    · exact known
+    · simp only [FusedSweep.move, known.read _ (hit d found)]
+      exact (((known.seed _ _).seed _ _).seed _ _).seed _ _
+
+-- Ordinary, two-pass and fused updates use the same physical schedule.
 inductive Pass (F : Type)
   | ordinary (u : Nat → F)
   | delta (u v : Nat → F)
+  | fused (mode : Mode) (v : Nat → F) (notes : Def → Option (FusedSweep.Line F))
 
 def Pass.apply (p : Pass F) (width : Nat) (t : Event × F) (a : Form F) : Form F :=
   match p with
   | .ordinary u => (action t).apply width u (step a (source t) t.2)
+  | .fused mode v notes => FusedSweep.apply mode width v notes t a
   | .delta u v =>
     let seed := step a (DeltaSweep.varying (source t)) t.2
     specialize width t.1.action.retire (DeltaTape.change u v) (DeltaSweep.cross u v t.1 seed)
@@ -306,12 +325,42 @@ private theorem localEvent {g : Gate} {j row slots seen live} (h : layout g = so
   have wire (i : Nat) (hit : source (t,k) = .wire i) : i ∈ g.reads := by
     cases hd : Boundary.select .affine slots seen g <;> simp [source,t,event,hd] at hit
     exact operand j h hit
-  cases p with
-  | ordinary u =>
+  have plain (v : Nat → F) (s : Source) (weight : F) (read : ∀ i, s = .wire i → i ∈ g.reads) :
+      Local (access t) (fun a => t.action.apply width v (step a s weight)) := by
     have ok := localStep (j := j) (row := row) (slots := slots) (seen := seen) (live := live)
-      (fresh := none) (by simp) _ wire width u u u k
+      (fresh := none) (by simp) s read width v v v weight
     cases hd : Boundary.select .affine slots seen g <;>
-      simpa [Pass.apply,LiveTape.Action.apply,action,source,t,event,hd,access,DeltaSweep.cross] using ok
+      simpa [LiveTape.Action.apply,t,event,hd,access,DeltaSweep.cross] using ok
+  cases p with
+  | ordinary u => exact plain u _ k wire
+  | fused mode v notes =>
+    have scope (i) (eq : FusedSweep.seed mode (t,k) = .wire i) : i ∈ g.reads := by
+      cases mode with
+      | residual => exact wire i eq
+      | expanded => exact operand j h eq
+    have retire : Local (access t) (t.action.apply width v) :=
+      plain v .zero 0 (by simp)
+    have fromRow : ∀ d, t.product = some d → d.gate = g := fun _ hit => FusedSweep.origin hit
+    constructor
+    · intro a b same
+      apply retire.depends
+      exact Agree.insert (t:=t) (same.seed (FusedSweep.seed mode (t,k)) k)
+        (fun d found => (operands (fromRow d found)).2.2) notes
+    · intro a i absent
+      let seed := step a (FusedSweep.seed mode (t,k)) k
+      change (t.action.apply width v (FusedSweep.insert notes t seed)).coeff i = a.coeff i
+      rw [retire.outside _ _ absent]
+      have quiet : seed.coeff i = a.coeff i :=
+        remote (fun eq => absent (scope i eq)) a k
+      unfold FusedSweep.insert
+      split
+      · exact quiet
+      · rename_i d hit
+        split
+        · exact quiet
+        · exact (FusedSweep.outside d _ seed (by rw [fromRow d hit]; exact absent)).trans quiet
+    · intro a i hi ended
+      exact retire.clears _ i hi ended
   | delta u v =>
     apply localStep (fun _ hd => (Boundary.selected hd).1) _ _ width (DeltaTape.change u v) u v k
     intro i hit
@@ -369,12 +418,11 @@ def check (plan : Record.Plan) (c : Colors) :=
     (validate c ((timeline plan.slots.toArray .x plan.gates ∅ []).map access)).any
       (fun o => o.all Option.isNone)
 
-theorem refinement {plan c j ws} {ts : List (Event × F)} (p : Pass F)
+private theorem refine_order {plan c j} {ts : List (Event × F)} (p : Pass F)
     (safe : check plan c = true)
-    (attached : attach (timeline plan.slots.toArray j plan.gates ∅ []) ws = some ts) :
+    (order : ts.map Prod.fst = timeline plan.slots.toArray j plan.gates ∅ []) :
     (physical c p plan.slots.length ts).data = Array.replicate c.peak 0 ∧
     (physical c p plan.slots.length ts).bias = (logical p plan.slots.length ts).bias := by
-  have order := DeltaSweep.attached_order attached
   obtain ⟨o,ok,empty⟩ := (Option.any_eq_true ..).mp (Bool.and_eq_true_iff.mp safe).2
   rw [← uniform _ _ _ _ j,← order,List.map_map] at ok
   have rep := simulate ok (localEvents p plan.slots.length order)
@@ -387,6 +435,13 @@ theorem refinement {plan c j ws} {ts : List (Event × F)} (p : Pass F)
     have none := Option.isNone_iff_eq_none.mp (Array.all_eq_true.mp empty i hi)
     exact rep.clean i (by rw [Array.getElem?_eq_getElem hi,none])
   · exact Array.getElem?_eq_none (by rw [rep.peak]; omega)
+
+theorem refinement {plan c j ws} {ts : List (Event × F)} (p : Pass F)
+    (safe : check plan c = true)
+    (attached : attach (timeline plan.slots.toArray j plan.gates ∅ []) ws = some ts) :
+    (physical c p plan.slots.length ts).data = Array.replicate c.peak 0 ∧
+    (physical c p plan.slots.length ts).bias = (logical p plan.slots.length ts).bias := by
+  exact refine_order p safe (DeltaSweep.attached_order attached)
 
 private theorem ordinary (w : Nat → F) (width ts) :
     logical (.ordinary w) width ts = DeltaSweep.base width w ts := by
@@ -449,6 +504,48 @@ theorem changes {p c} (safe : check p c = true) (u v : Nat → F)
     rw [delta] at b
     cases j <;> simp [update,DeltaSweep.update,a,b]
 
+-- With the same physical coloring, both layouts return their direct
+-- weighted column and leave every adjoint slot free.
+theorem fused_value [DecidableEq F] {q p c left right xs ys j ws ts}
+    (mode : Mode) (e : Air.Encoding F q) (safe : check p c = true)
+    (old : Record.prepare p left = some xs) (new : Record.prepare p right = some ys)
+    (ok₀ : Record.check p left = true) (ok₁ : Record.check p right = true)
+    (pairs : FusedSweep.pair mode (timeline p.slots.toArray j p.gates ∅ []) ws = some ts) :
+    let u := e.cast ∘ Record.values xs
+    let v := e.cast ∘ Record.values ys
+    let done := physical c (.fused mode v (FusedSweep.record u v)) p.slots.length ts
+    done.data = Array.replicate c.peak 0 ∧ done.bias = FusedSweep.direct mode p j v ws := by
+  obtain ⟨clear,result⟩ := refine_order
+    (.fused mode (e.cast ∘ Record.values ys)
+      (FusedSweep.record (e.cast ∘ Record.values xs) (e.cast ∘ Record.values ys)))
+    safe (FusedSweep.paired pairs)
+  exact ⟨clear,result.trans ((FusedSweep.value mode e old new ok₀ ok₁ pairs).2.trans
+    (FusedSweep.total_eq _ pairs))⟩
+
+-- A single adjoint array and bias per column suffice. The optimizer
+-- may drop any record whose field output is unchanged.
+def fusedStream [DecidableEq F] (c : Colors) (p : Record.Plan) (u v : Nat → F)
+    (j : Extraction.Slot) (n : Nat) (z : F) (active pad : List F) : Option F := do
+  let ts ← weighted p j n z active pad
+  return (physical c (.fused .residual v (FusedSweep.record u v)) p.slots.length ts).bias
+
+theorem fused_eq [DecidableEq F] {q p c left right xs ys} (e : Air.Encoding F q)
+    (safe : check p c = true)
+    (old : Record.prepare p left = some xs) (new : Record.prepare p right = some ys)
+    (ok₀ : Record.check p left = true) (ok₁ : Record.check p right = true)
+    (j : Extraction.Slot) (n) (z : F) (active pad : List F) :
+    let u := e.cast ∘ Record.values xs
+    let v := e.cast ∘ Record.values ys
+    fusedStream c p u v j n z active pad = streamFrom c p u v j n z active pad := by
+  dsimp only
+  rw [changes safe, ← FusedSweep.same e old new ok₀ ok₁]
+  unfold fusedStream FusedSweep.stream
+  cases hit : weighted p j n z active pad with
+  | none => rfl
+  | some ts =>
+    unfold weighted at hit
+    exact congrArg some (refinement (.fused .residual _ _) safe hit).2
+
 theorem streamed_opening {q plan left right xs ys n c} (e : Air.Encoding F q)
     (safe : check plan c = true)
     (old : Record.prepare plan left = some xs) (new : Record.prepare plan right = some ys)
@@ -467,5 +564,7 @@ theorem streamed_opening {q plan left right xs ys n c} (e : Air.Encoding F q)
 #print axioms refinement
 #print axioms residual
 #print axioms changes
+#print axioms fused_value
+#print axioms fused_eq
 #print axioms streamed_opening
 end No.SlotSweep

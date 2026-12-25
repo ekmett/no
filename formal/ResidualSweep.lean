@@ -11,6 +11,11 @@ namespace No.ResidualSweep
 open Wiring LiveTape AffineTape Boundary
 variable {F : Type} [Lean.Grind.Field F]
 
+inductive Mode where
+  | expanded
+  | residual
+  deriving DecidableEq
+
 def column (j : Extraction.Slot) (r : Air.Row Source) :=
   Extraction.column (fun _ => r) j .zero
 
@@ -23,6 +28,7 @@ theorem operand {g : Gate} {r i} (j : Extraction.Slot)
 -- operation has no source and consumes none.
 structure Event where
   reads : List Nat
+  full : Source
   seed : Option Source
   action : Action
   -- Fresh products remain committed. Two-endpoint replay may also
@@ -31,7 +37,7 @@ structure Event where
 
 def event (j : Extraction.Slot) (g : Gate) (r : Air.Row Source)
     (d fresh : Option Def) (live : List Nat) : Event :=
-  ⟨g.reads, if d.isSome then none else some (column j r),
+  ⟨g.reads, column j r, if d.isSome then none else some (column j r),
     ⟨d, fun i => decide (i ∈ g.reads ∧ i ∉ live ∧ d.map Def.z ≠ some i)⟩,
     if d.isSome then none else fresh⟩
 
@@ -84,6 +90,17 @@ theorem seeds (slots j gs seen live) :
     unfold keep at ih
     cases layoutEq : layout g <;> cases selectEq : select .affine slots seen g <;>
       simp [event, ih, layoutEq]
+
+-- Both layouts use this same chronology and slot assignment. An expanded
+-- table consumes a seed at every ring row, even at an affine definition.
+theorem full_columns (slots j gs seen live) :
+    (timeline slots j gs seen live).map Event.full =
+      (gs.filterMap layout).map (column j) := by
+  induction gs generalizing seen live with
+  | nil => rfl
+  | cons g gs ih =>
+    rw [timeline]
+    cases layoutEq : layout g <;> simp [event,ih,layoutEq]
 
 private inductive Ready (width : Nat) (ds : List Def) : (Nat → Prop) → List Event → Prop where
   | nil {prior} : Ready width ds prior []
@@ -306,5 +323,6 @@ theorem streamed_opening {q n : Nat} (e : Air.Encoding F q)
 
 #print axioms timeline_eq
 #print axioms seeds
+#print axioms full_columns
 #print axioms streamed_opening
 end No.ResidualSweep
