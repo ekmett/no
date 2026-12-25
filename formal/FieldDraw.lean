@@ -73,28 +73,31 @@ private theorem restrict {read : Ω → α} {d r : Nat} (pos : 0 < d)
   rw [Nat.mul_add] at split
   omega
 
+theorem noncanonical {w : Ω → Raw} (law : Fresh s w (2^256)) :
+    2^254 * count s (fun ω => ¬mask (w ω) < q) ≤ (2^254-q) * s.length := by
+  have bounded (x : Raw) : mask x < 2^254 := by
+    rw [mask,Nat.and_two_pow_sub_one_eq_mod]
+    exact Nat.mod_lt _ (Nat.two_pow_pos _)
+  have mass := rare (bad:=fun a => ¬a < q ∧ a < 2^254) (limit:=2^254-q) (masked law)
+  apply Nat.le_trans (Nat.mul_le_mul_left _ (mono (fun ω _ h => And.intro h (bounded (w ω)))))
+  apply mass
+  intro xs nd bad
+  apply fit nd (fun a => a - q)
+  · intro a ha
+    have := bad a ha
+    omega
+  intro a ha b hb eq
+  have := bad a ha
+  have := bad b hb
+  omega
+
 -- Encoding.eq makes the q integers 0,...,q-1 distinct in F, and every
 -- possible reply is represented by one of them. For a q-element field
 -- this exhausts F. The bound also holds in a larger ambient field.
 theorem challenge (e : Air.Encoding F q) (cap : q ≤ 2^254)
     {w : Ω → Raw} (law : Fresh s w (2^256)) :
     Fresh (keep s (fun ω => mask (w ω) < q)) (fun ω => e.cast (mask (w ω))) q := by
-  have bounded (x : Raw) : mask x < 2^254 := by
-    rw [mask,Nat.and_two_pow_sub_one_eq_mod]
-    exact Nat.mod_lt _ (Nat.two_pow_pos _)
-  have refuse : 2^254 * count s (fun ω => ¬mask (w ω) < q) ≤ (2^254-q) * s.length := by
-    have mass := rare (bad:=fun a => ¬a < q ∧ a < 2^254) (limit:=2^254-q) (masked law)
-    apply Nat.le_trans (Nat.mul_le_mul_left _ (mono (fun ω _ h => And.intro h (bounded (w ω)))))
-    apply mass
-    intro xs nd bad
-    apply fit nd (fun a => a - q)
-    · intro a ha
-      have := bad a ha
-      omega
-    intro a ha b hb eq
-    have := bad a ha
-    have := bad b hb
-    omega
+  have refuse := noncanonical (q:=q) law
   have h := restrict (Nat.two_pow_pos _) (masked law) _ refuse
   rw [Nat.sub_sub_self cap] at h
   have lt (ω) (mem : ω ∈ keep s (fun t => mask (w t) < q)) : mask (w ω) < q := by
@@ -135,11 +138,9 @@ private theorem powers {read : Ω → F} (law : Fresh s read q) (c : F) (pos : 0
   rw [Lean.Grind.Semiring.pow_succ] at a
   grind
 
-theorem point (shift : F) {read : Ω → F} (law : Fresh s read q)
-    (pos : 0 < n) (positive : 0 < q) :
-    Fresh (keep s (fun ω => eligible n shift (read ω))) read (q-1-5*n) := by
-  rw [Nat.sub_sub]
-  apply restrict positive law
+theorem excluded (shift : F) {read : Ω → F} (law : Fresh s read q)
+    (pos : 0 < n) :
+    q * count s (fun ω => ¬eligible n shift (read ω)) ≤ (1+5*n) * s.length := by
   have a := law 0
   have b := powers law 1 pos
   have c := powers (n:=4*n) law (shift^(4*n)) (by omega)
@@ -152,6 +153,13 @@ theorem point (shift : F) {read : Ω → F} (law : Fresh s read q)
   apply Nat.le_trans (Nat.mul_le_mul_left q (union s))
   rw [Nat.mul_add,show 5*n = n+4*n by omega,Nat.add_mul]
   exact Nat.add_le_add b c
+
+theorem point (shift : F) {read : Ω → F} (law : Fresh s read q)
+    (pos : 0 < n) (positive : 0 < q) :
+    Fresh (keep s (fun ω => eligible n shift (read ω))) read (q-1-5*n) := by
+  rw [Nat.sub_sub]
+  apply restrict positive law
+  exact excluded shift law pos
 
 omit [Lean.Grind.Field F] in
 private theorem join {l t : List Ω} {read : Ω → F} {d : Nat}

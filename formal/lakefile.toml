@@ -647,6 +647,7 @@ roots = [
   "PoolChains",
   "CandidateMask",
   "FieldDraw",
+  "NativeRefusal",
   "Limbs",
   "LimbOrder",
   "Borrow",

@@ -111,7 +111,7 @@ def cosetShift (p : Modulus) (size : Nat) : Option (Residue p) :=
 
 -- field/fold.rs advances the same BLAKE3 stream on rejection.
 -- Request successively longer prefixes to implement this cursor.
-private def draw (hash : Suite) (p : Modulus) (msg : Bytes) (offset : Nat) :
+def draw (hash : Suite) (p : Modulus) (msg : Bytes) (offset : Nat) :
     Nat → Except Error (Residue p)
   | 0 => .error .exhausted
   | fuel+1 => do
