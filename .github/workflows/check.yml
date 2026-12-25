@@ -38,12 +38,19 @@ jobs:
           lint: false
           use-github-cache: false
           use-mathlib-cache: false
-      - name: Compile Lean specifications and checker with warnings fatal
-        run: cd formal && lake --wfail build
+      - name: Build Rust tools and check Lean with warnings fatal
+        run: |
+          (
+            cargo build --release --locked &&
+            cargo build --release --locked --manifest-path proof/Cargo.toml --bin no-replay
+          ) &
+          rust=$!
+          status=0
+          (cd formal && lake --wfail build) || status=$?
+          wait "$rust" || status=$?
+          exit "$status"
       - name: Check supplied LF witnesses and compare full and compact openings
         run: |
-          cargo build --release --locked
-          cargo build --release --locked --manifest-path proof/Cargo.toml --bin no-replay
           python3 tests/judgment.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-lean target/release/no-check
           python3 tests/answer_support.py target/release/no target/release/no-check formal/.lake/build/bin/no-lean
           python3 tests/signed.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-lean target/release/no-check
