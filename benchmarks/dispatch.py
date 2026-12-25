@@ -1,6 +1,6 @@
 """One crew per job, with adjacent shifts sharing their handover job."""
 
-from itertools import permutations
+from itertools import permutations, product
 
 from cases import Case
 
@@ -20,6 +20,16 @@ def schedules(quotes):
     return [(list(row), sum(q[i - 1] for q, i in zip(quotes, row))) for row in rows]
 
 
+def bay_schedules(quotes):
+    # Four jobs fill both bays. Enumerate complete shifts independently
+    # of the LF guards, then glue them at their common handover.
+    shifts = [row for row in product((1, 2), repeat=4) if row.count(1) == 2]
+    rows = shifts
+    for _ in range(4, len(quotes), 3):
+        rows = [row + shift[1:] for row in rows for shift in shifts if row[-1] == shift[0]]
+    return [(list(row), sum(q[i - 1] for q, i in zip(quotes, row))) for row in rows]
+
+
 def requests():
     for n, early in ((9, False), (9, True), (15, False)):
         quotes = QUOTES[:n]
@@ -36,14 +46,16 @@ def total(xs):
     return f"(add {total(xs[:mid])} {total(xs[mid:])})"
 
 
-def program(quotes, early):
+def program(quotes, early, *, capacity=1):
+    stride = capacity * len(quotes[0]) - 1
+    guard = "allDifferent" if capacity == 1 else f"atMost {capacity}"
     crews = [f"W{i}" for i in range(len(quotes))]
     costs = [f"C{i}" for i in range(len(quotes))]
     checks, guards = [], []
     for i, row in enumerate(quotes):
         checks.append(f"element {{nat}} {crews[i]} {row} {costs[i]}")
-        if i >= 2 and i % 2 == 0:
-            group = "allDifferent [" + ",".join(crews[i - 2:i + 1]) + "]"
+        if i and i % stride == 0:
+            group = guard + " [" + ",".join(crews[i - stride:i + 1]) + "]"
             (guards if early else checks).append(group)
     body = " -o\n  ".join(guards + checks)
     price = total(costs)
@@ -65,4 +77,16 @@ def cases():
         control = None if answers else result[name.replace("overbid", "dispatch")]
         result[name] = Case(program(quotes, early), f"%query dispatch {cap} _ _.\n",
                             answers or ("no_answer",), control=control)
+
+    # Only the three-crew requests above have an equivalent zkFOL input.
+    quotes = [row[:2] for row in QUOTES[:15]] + [[5, 5]]
+    rows = bay_schedules(quotes)
+    best = min(cost for _, cost in rows)
+    answers = tuple(f"dispatch {best} {row} {cost}" for row, cost in rows if cost == best)
+    for early, suffix in ((False, ""), (True, "early")):
+        source = program(quotes, early, capacity=2)
+        control = Case(source, f"%query dispatch {best} _ _.\n", answers)
+        result["bays16" + suffix] = control
+        result["baysOver16" + suffix] = Case(
+            source, f"%query dispatch {best - 1} _ _.\n", ("no_answer",), control=control)
     return result

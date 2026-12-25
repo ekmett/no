@@ -31,14 +31,32 @@ class Dispatch(unittest.TestCase):
                 rows = subprocess.check_output([no, src], text=True, timeout=15)
                 self.assertCountEqual(rows.splitlines(), expected)
 
+    def test_two_bays(self):
+        # Both bays quote the same price on one job. Different
+        # assignments must survive even when their totals agree.
+        quotes = [row[:2] for row in dispatch.QUOTES[:6]] + [[5, 5]]
+        rows = [(list(ws), sum(q[i - 1] for q, i in zip(quotes, ws)))
+                for ws in product((1, 2), repeat=7)
+                if ws[:4].count(1) == ws[3:].count(1) == 2]
+        self.assertCountEqual(dispatch.bay_schedules(quotes), rows)
+        no = os.environ.get("NO", ROOT / "target/release/no")
+        expected = [f"dispatch 100 {ws} {price}" for ws, price in rows]
+        with TemporaryDirectory() as d:
+            src = Path(d) / "bays.no"
+            for early in (False, True):
+                src.write_text(dispatch.program(quotes, early, capacity=2) + "%query all dispatch 100 _ _.")
+                answers = subprocess.check_output([no, src], text=True, timeout=15)
+                self.assertCountEqual(answers.splitlines(), expected)
+
     def test_order(self):
         cases = dispatch.cases()
-        for prefix in ("dispatch9", "overbid9"):
+        for prefix in ("dispatch9", "overbid9", "bays16", "baysOver16"):
+            guard = "atMost" if prefix.startswith("bays") else "allDifferent"
             close, early = cases[prefix], cases[prefix + "early"]
             self.assertEqual((close.query, close.answers), (early.query, early.answers))
             self.assertCountEqual(close.program.splitlines(), early.program.splitlines())
-            self.assertLess(early.program.index("allDifferent"), early.program.index("element"))
-            self.assertGreater(close.program.index("allDifferent"), close.program.index("element"))
+            self.assertLess(early.program.index(guard), early.program.index("element"))
+            self.assertGreater(close.program.index(guard), close.program.index("element"))
 
     def test_outcomes(self):
         no = os.environ.get("NO", ROOT / "target/release/no")
@@ -51,12 +69,12 @@ class Dispatch(unittest.TestCase):
                 src.write_text(case.program + case.query)
                 row = subprocess.check_output([no, src], text=True, timeout=15)
                 self.assertIn(row.strip(), case.answers, name)
-                if case.control:
+                if not case.control:
                     continue
+                src.write_text(case.control.program + case.control.query)
                 proof.write_bytes(subprocess.check_output([no, "--proof-graph", src], timeout=15))
                 subprocess.check_output([check, "--verify-proof", proof, src], timeout=15)
-                miss = cases[name.replace("dispatch", "overbid")]
-                src.write_text(miss.program + miss.query)
+                src.write_text(case.program + case.query)
                 result = subprocess.run([check, "--verify-proof", proof, src],
                                         capture_output=True, timeout=15)
                 self.assertEqual(result.returncode, 2)

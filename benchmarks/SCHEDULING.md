@@ -116,3 +116,21 @@ measurement includes answer checking and output. zkFOL first spans
 `Query.open` and `Query.next` in an existing VM, and warm covers only
 `Query.next`. Both solvers must pass a positive control before a negative
 case is scored. Resource limits leave the measurement incomplete.
+
+### Two jobs per bay
+
+The No-only capacity cases assign sixteen jobs to two service bays.
+Each shift includes four jobs. The last job of one shift also occupies
+a slot in the next shift. Each bay can take at most two jobs per
+shift, so both must fill both slots. The oracle lists all six balanced
+shifts and joins them by the handover bay. Five shifts give 486
+schedules. The cheapest costs 72.
+
+```sh
+python3 benchmarks/solve.py --case bays16 --case baysOver16 \
+  --case bays16early --case baysOver16early --json bays.json
+```
+
+The two orders check `atMost 2` after selecting each shift or post
+every capacity before the first lookup. The overbid cases use 71 and
+require a successful control at 72.
