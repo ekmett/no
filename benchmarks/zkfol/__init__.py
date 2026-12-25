@@ -36,7 +36,15 @@ def _check(name, rows, samples, warmups, work):
 
     if len(rows) != samples + warmups:
         raise RuntimeError(f"missing zkFOL measurements for {name}")
+    limit = None
     for i, row in enumerate(rows):
+        # A limit in this series must not conceal a malformed neighboring reply.
+        if any(type(row.get(k)) is not int or row[k] <= 0
+               for k in ("first_ns", "setup_ns", "warm_ns")):
+            raise ValueError(f"invalid zkFOL timing for {name} at iteration {i + 1}")
+        if row.get("error") == "unresolved_within_budget" and "answer" not in row:
+            limit = limit or f"round {i+1}: AL reduction budget exhausted"
+            continue
         if "error" in row:
             raise RuntimeError(f"unresolved zkFOL query {name}: {row['error']}")
         answer = row["answer"]
@@ -49,6 +57,8 @@ def _check(name, rows, samples, warmups, work):
             correct = answer is None
         if not correct:
             raise ValueError(f"incorrect zkFOL answer for {name} at iteration {i + 1}")
+    if limit:
+        return {"limit": limit}
     return {
         f"{key}_ms": [row[f"{key}_ns"] / 1e6 for row in rows[warmups:]]
         for key in ("first", "warm", "setup")

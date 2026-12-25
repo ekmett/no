@@ -49,16 +49,38 @@ Startup can begin on the reader's CPU. On other systems omit `--cpu`.
   of observed answers. This includes rendering and pipe delivery.
   The cheap cases use blocks of multiple queries to reduce timing noise.
 
-Every output line, including warmups, must be a valid result. An extra or
-missing line, wrong answer, process error, exhausted budget or timeout
-fails the run. The default timeout is 30 seconds per No invocation. If the
-reader receives some measured lines with the last warmup, they still undergo
-validation but only later answers contribute to the interval. A fully
+The driver checks every answer, including warmups. Wrong answers, extra
+or truncated output, crashes and unknown errors stop the run. The default
+timeout is 30 seconds per No invocation. If the reader receives some
+measured lines with the last warmup, they still undergo validation but
+only later answers contribute to the interval. A fully
 coalesced block records `null` and suppresses the affected warm median and
 ratio. JSON records the method, version, input and binary hashes, block
 sizes, timed answer counts and individual times in milliseconds. The input
 hash covers the UTF-8 program and one query. Changing the batch size or
 solver leaves that hash unchanged.
+
+## Scaling across limits
+
+You can mix larger cases and controls in a single comparison.
+
+```sh
+python3 benchmarks/solve.py --baseline /path/to/earlier/no --samples 3 --warmups 1 \
+  --case complete16 --case reverse64 --case complete10 --case reverse \
+  --json scaling.json --markdown scaling.md
+```
+
+If No exhausts its search or LF budget or reaches the process timeout,
+the affected backend and case receive a `limit` entry in place of all
+samples. The driver continues with the other revisions, cases and selected
+references. A limit provides no evidence that the query has no answer.
+Ratios require completed measurements on both sides.
+
+A partial report has JSON status `limited`, a nonempty `error` and a
+nonzero exit code. Status `failed` means a hard error stopped the run.
+Only `complete` exits successfully. An explicit zkFOL reduction limit is
+reported per query. An external VM timeout or ambiguous heap error still
+stops the run.
 
 ## Search and checking
 
@@ -104,8 +126,7 @@ those workloads, use the driver and examples at that revision with
 
 Request `--case append32`, `--case reverse32`, `--case revfail32` or
 `--case reverse64` explicitly for larger lists. The failure control asks
-whether a non-palindrome reverses to itself. Run the largest case separately
-to expose resource limits. A failed check produces no successful timing.
+whether a non-palindrome reverses to itself.
 
 See [two-worker scheduling](SCHEDULING.md) for larger search cases with
 independent checks of the assignment and feasibility.

@@ -8,6 +8,7 @@ import unittest
 
 import cases
 import solve
+import zkfol
 
 
 class Latency(unittest.TestCase):
@@ -38,6 +39,57 @@ class Latency(unittest.TestCase):
             self.assertEqual(row["warm_answers"], 0)
             with self.assertRaises(TimeoutError):
                 observe("import time; print('a', flush=True); time.sleep(60)", timeout=0.1)
+            with self.assertRaises(solve.ResourceLimit):
+                observe("print('budget_exhausted')")
+            for bad in ("print('bad'); print('budget_exhausted')",
+                        "print('budget_exhausted'); print('bad')",
+                        "import sys; print('bad'); print('no: LF answer budget exhausted', "
+                        "file=sys.stderr); sys.exit(2)"):
+                with self.assertRaisesRegex(ValueError, "unexpected answer"):
+                    observe(bad, warmups=1)
+
+    def test_reference_limit(self):
+        timing = {"first_ns": 2, "setup_ns": 1, "warm_ns": 1}
+        cap = {**timing, "error": "unresolved_within_budget"}
+        wrong = {**timing, "answer": [12, 0]}
+        self.assertIn("limit", zkfol._check("fib12", [cap], 1, 0, None))
+        for rows in ([cap, wrong], [wrong, cap]):
+            with self.assertRaisesRegex(ValueError, "incorrect zkFOL answer"):
+                zkfol._check("fib12", rows, 1, 1, None)
+        with self.assertRaises(RuntimeError):
+            zkfol._check("fib12", [{**timing, "error": "heap_exhausted"}], 1, 0, None)
+
+    def test_limits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            binary = d / "old"
+            report = d / "report.json"
+            # Simulate a prior release running out of LF fuel on one case.
+            binary.write_text(f"""#!{sys.executable}
+import sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text()
+if '%query square _ 144.' in text:
+    print('no: LF answer budget exhausted', file=sys.stderr)
+    sys.exit(2)
+print('no_answer\\n' * text.count('%query'), end='')
+""")
+            binary.chmod(0o700)
+            no = os.environ.get("NO", cases.ROOT / "target/release/no")
+            cmd = [sys.executable, solve.__file__, "--no", no, "--baseline", binary,
+                   "--case", "square", "--case", "nonsquare", "--samples", "1",
+                   "--warmups", "1", "--json", report]
+            proc = subprocess.run(cmd, text=True, capture_output=True)
+            self.assertEqual(proc.returncode, 1)
+            data = json.loads(report.read_text())
+            self.assertEqual(data["status"], "limited")
+            self.assertTrue(data["error"])
+            prior = data["backends"]["baseline"]["cases"]
+            self.assertIn("LF answer budget exhausted", proc.stdout)
+            self.assertIn("limit", prior["square"])
+            self.assertNotIn("first_ms", prior["square"])
+            self.assertIn("first_ms", prior["nonsquare"])
+            self.assertIn("first_ms", data["backends"]["no"]["cases"]["square"])
 
     def test_reverse48(self):
         self.check_reverse(48)
