@@ -186,9 +186,9 @@ fn pattern_goal(
         // A repeated unknown denotes one term. Equal numbers, on the
         // other hand, can occur at different sorts in the same query.
         Term::Free => Ok(*seen.entry(i).or_insert_with(|| m.fresh(TYPE, i, 0))),
-        Term::Num(n) => {
+        Term::Num(n) | Term::Integer(n) => {
             let k = m.kernel();
-            let literal = if k.pool().negative(*n) {
+            let literal = if matches!(q.nodes[i], Term::Integer(_)) {
                 Integer(*n)
             } else {
                 Num(*n)

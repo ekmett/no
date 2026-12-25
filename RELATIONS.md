@@ -65,7 +65,8 @@ result with the checked LF claim. Here it checks both `2+1 = 3` and
 `2*2 = 4`. A visible constant may reduce to a scalar under the checked
 signature. An opaque constant cannot be assigned by the certificate.
 Explicit signed operations such as `sub` and `int_mul` require an integer
-result even at zero. A natural can be widened with `of_nat`.
+result even at zero. The literal `-0` also has type `int`. A bare `0` can
+be a natural or widen to an integer with `of_nat`.
 
 The checked signature resolves names before arithmetic lowering. For
 example, `reify (2=5)` computes 9 when `reify` is a search primitive.
@@ -476,6 +477,52 @@ after a change (`reads`), and nontrivial projections used again (`reuses`).
 `changed` counts pins added, altered or removed since the previous case.
 `irrelevant` counts current pins absent from all retained derivations.
 Those pins can still affect the answers.
+
+### Discharging a private choice
+
+Intervals and residues can lose the correlation between the two
+operands of a product. Consider this query with `H` pinned in each case.
+
+```
+%rule t : between 0 15 X -> X < H -> S=X*(X+1) ->
+          between 0 255 Y -> S=Y -> join S H X.
+%query join _ _ _.
+```
+
+At the first argument, rejecting one choice of `X` says little about
+`S`. To exclude a value, the [checker](src/scalar/projection.rs)
+reconstructs the private bounds from the original factors and recorded
+pins. It checks that the proposed intervals are nonempty, consecutive
+and cover both endpoints. It replays the factors separately in every
+interval. Only after all branch checks finish can it exclude values outside
+the union of their projected spans. This condition survives changes to
+`H` when the proof uses just the literal bound on `X`.
+[Lean](formal/Separator.lean) proves uniqueness of the private branch
+and elimination of that assumption. Its images can overlap at `S`, where
+the exact join still preserves all witnesses.
+
+The planner tries at most one product input per case. It compares
+measured replay work to the estimated cost of instantiating and visiting
+the remaining candidates. Balanced intervals can span several values.
+Their storage is bounded by the candidate array. `split_steps` reports
+work charged for planning, checking and applying a new split.
+`split_reuses` counts reused projections refined by a split.
+
+For `--separator 16 1` with `H` from 16 through 23, the original release
+build at `399f684` and the build with private splits emitted
+identical records. CPU times are medians of nine launches on one pinned
+i9-12900K thread, including the checks. The independent `Z` ranges
+from 0 through 15.
+
+| Expression for S | Surviving values before / after | Records | Split steps | CPU ms before / after |
+|---|---:|---:|---:|---:|
+| `X*(X+1)` | 1,928 / 128 | 128 | 835 | 20.58 / 2.21 |
+| `X*(15-X)` | 1,808 / 64 | 128 | 851 | 19.00 / 1.54 |
+| `X*Z` | 1,808 / 1,808 | 2,048 | 788 | 22.84 / 22.62 |
+
+The independent product paid for a split without excluding any more
+values. With `Y` restricted to 0 through 7, the original expression also
+kept all 64 candidates, taking 2.66 / 2.71 ms before and after.
 
 ### Reusing complete component answers
 

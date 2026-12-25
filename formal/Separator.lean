@@ -247,6 +247,64 @@ structure Interval where
 
 def Interval.has (a : Interval) (x : Nat) := a.lo ≤ x ∧ x ≤ a.hi
 
+-- Ordered nonempty intervals with consecutive endpoints. The final
+-- endpoint is the checked upper bound, including at a width boundary.
+def Partition : List Interval → Nat → Nat → Prop
+  | [], lo, hi => lo = hi + 1
+  | a :: tail, lo, hi => a.lo = lo ∧ a.lo ≤ a.hi ∧ Partition tail (a.hi + 1) hi
+
+private theorem Partition.lower {cells lo hi} (ok : Partition cells lo hi) :
+    ∀ c ∈ cells, lo ≤ c.lo := by
+  induction cells generalizing lo with
+  | nil => simp
+  | cons a tail ih =>
+    obtain ⟨first, valid, rest⟩ := ok
+    intro c hc
+    rcases List.mem_cons.mp hc with rfl | h
+    · omega
+    · have := ih rest c h
+      omega
+
+-- Exactly one branch covers a given private value. Images at another
+-- wire may overlap even when private choices are disjoint.
+theorem Partition.unique {cells lo hi x} (ok : Partition cells lo hi)
+    (hx : lo ≤ x ∧ x ≤ hi) :
+    ∃ a ∈ cells, a.has x ∧ ∀ b ∈ cells, b.has x → b = a := by
+  induction cells generalizing lo with
+  | nil => simp [Partition] at ok; omega
+  | cons a tail ih =>
+    obtain ⟨first, valid, rest⟩ := ok
+    by_cases left : x ≤ a.hi
+    · refine ⟨a, by simp, ⟨by omega, left⟩, ?_⟩
+      intro b hb inside
+      rcases List.mem_cons.mp hb with rfl | h
+      · rfl
+      · have := rest.lower b h
+        unfold Interval.has at inside
+        omega
+    · obtain ⟨b, member, inside, unique⟩ := ih rest (by omega)
+      refine ⟨b, by simp [member], inside, ?_⟩
+      intro c hc here
+      rcases List.mem_cons.mp hc with rfl | h
+      · exact (left here.2).elim
+      · exact unique c h here
+
+-- Every branch is checked under just the original pins and the private
+-- interval assumption. Removing that assumption requires the whole union.
+theorem Conditional.discharge {gs pins x y cells} {a : Interval} {image : Interval → Nat → Prop}
+    (bound : Conditional p gs pins x a.has)
+    (cover : Partition cells a.lo a.hi)
+    (branches : ∀ c ∈ cells, ∀ z, c.has z →
+      Conditional p gs ((x,z) :: pins) y (image c)) :
+    Conditional p gs pins y (fun t => ∃ c ∈ cells, image c t) := by
+  intro v fits ok fixed
+  obtain ⟨c, hc, inside, _⟩ := cover.unique (bound v fits ok fixed)
+  refine ⟨c, hc, branches c hc (v x) inside v fits ok ?_⟩
+  intro q hq
+  rcases List.mem_cons.mp hq with rfl | h
+  · rfl
+  · exact fixed q h
+
 def covered (xs : List Interval) (x : Nat) := ∃ a ∈ xs, a.has x
 
 structure Summary where
@@ -382,6 +440,8 @@ theorem skipped_tile {stride lane tile base hole : Nat}
 #print axioms Conditional.reuse
 #print axioms Conditional.meet
 #print axioms pinned_exclusion
+#print axioms Partition.unique
+#print axioms Conditional.discharge
 #print axioms image_sound
 #print axioms residue_sound
 #print axioms project_sound

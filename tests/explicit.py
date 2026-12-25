@@ -210,6 +210,32 @@ with tempfile.TemporaryDirectory() as tmp:
         assert run(no, source).strip() == answer
         compile_proof(source, run(no, "--proof", source))
 
+    # The value of -0 equals 0, but only the latter can be a natural.
+    # In particular ANF must not merge the two additions into one result.
+    for natural, signed in (("0", "(-0)"), ("(0+0)", "((-0)+0)"),
+                            ("(add 0 0)", "(add (-0) 0)")):
+        statement = "p : nat -> int -> type. a : p 0 0. %query p "
+        source.write_text(f"{statement}{natural} {signed}.")
+        assert run(no, source).strip() == "p 0 0"
+        valid = run(no, "--proof", source)
+        graph = compile_proof(source, valid)
+        verify(source, replace(graph, "-0", "0"), reject=True)
+        source.write_text(f"{statement}{signed} {natural}.")
+        run(no, source, reject=True)
+        run(no, "--proof", source, reject=True)
+        verify(source, valid, reject=True)
+        verify(source, graph, reject=True)
+    for expr in ("of_nat (-0)", "int_mul (of_nat (-0)) 0"):
+        source.write_text(f"p : int -> type. a : p 0. %query p ({expr}).")
+        verify(source, "%check a : p 0.", reject=True)
+    # The statement may widen a natural or prescribe a signed zero. The
+    # same LF evidence works for both, but their source graphs differ.
+    source.write_text("p : int -> type. a : p 0. %query p 0.")
+    widened = compile_proof(source, "%check a : p 0.")
+    source.write_text("p : int -> type. a : p 0. %query p (-0).")
+    verify(source, "%check a : p 0.")
+    verify(source, widened, reject=True)
+
     # Bind the actual source calculation and the arithmetic input reference.
     # Swapping addition operands preserves this value but changes the graph.
     computed=pair_query+"(X+1) (X*X)."

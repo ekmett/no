@@ -133,7 +133,11 @@ impl Query {
                 let mut v = match self.nodes[id] {
                     Term::Num(number) => Value {
                         number,
-                        signed: k.pool.negative(number),
+                        signed: false,
+                    },
+                    Term::Integer(number) => Value {
+                        number,
+                        signed: true,
                     },
                     _ => *values
                         .get(&id)

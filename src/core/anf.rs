@@ -2,7 +2,7 @@
 // This pass works on one clause or query at a time. An expression key uses
 // operand IDs, so two syntactically identical anonymous variables stay fresh.
 use crate::frontend::{builtin, Id, Term};
-use crate::number::{one, Pool, Word};
+use crate::number::{one, zero, Pool, Word};
 use std::collections::HashMap;
 
 // Keep the resolved LF operation in the graph (including its signed sort)
@@ -77,18 +77,19 @@ pub fn normalize(nodes: &mut Vec<Term>, head: &mut [Id], goals: &mut Vec<Id>) ->
             nodes.push(Term::Free);
         }
     }
-    let mut constants = HashMap::<Word, Id>::new();
+    let mut constants = HashMap::<(Word, bool), Id>::new();
     let mut values = HashMap::<(String, Vec<Id>), Id>::new();
     for (old, node) in source.into_iter().enumerate() {
         let value = match node {
             Term::Free => continue,
-            Term::Num(n) => {
-                if let Some(&i) = constants.get(&n) {
+            Term::Num(n) | Term::Integer(n) => {
+                let key = (n, matches!(node, Term::Integer(_)));
+                if let Some(&i) = constants.get(&key) {
                     ids[old] = i;
                     continue;
                 }
-                constants.insert(n, nodes.len());
-                Term::Num(n)
+                constants.insert(key, nodes.len());
+                node
             }
             Term::Nil => Term::Nil,
             Term::Cons(a, b) => Term::Cons(ids[a], ids[b]),
@@ -141,7 +142,8 @@ pub(crate) fn term(nodes: &[Term], id: Id, pool: &Pool) -> String {
     };
     match &nodes[id] {
         Term::Free => format!("%{}", id),
-        Term::Num(n) => pool.show(*n),
+        Term::Integer(n) if *n == zero() => "-0".to_owned(),
+        Term::Num(n) | Term::Integer(n) => pool.show(*n),
         Term::Nil => "[]".to_string(),
         Term::Cons(a, b) => format!("[{} | {}]", term(nodes, *a, pool), term(nodes, *b, pool)),
         Term::Define(x, rhs) => format!("%{} := {}", x, term(nodes, *rhs, pool)),

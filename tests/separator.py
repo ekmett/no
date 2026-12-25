@@ -231,6 +231,22 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [s["witnesses"] for s in cached] == [6, 6, 3, 3, 6, 6, 6]
     assert cached[1]["hits"] > 0
 
+    # Splitting X proves a union of boundary intervals, independent of H.
+    # Intervals for distinct X can overlap. Keep both completions there.
+    source.write_text("""
+        %rule arc : between 0 15 X -> X < H -> between 0 2 U ->
+                    S=X*(15-X)+U+K -> between 0 255 Y -> S=Y -> join S H K.
+        %query join _ _ _.
+    """)
+    params = [(16, 0), (23, 0), (3, 0), (1, 7), (17, 7), (17, 0)]
+    text = "".join(f"2={h} 3={k}\n" for h, k in params)
+    cached, _, _ = replay(text, 1)
+    for (h, k), stat in zip(params, cached):
+        assert stat["witnesses"] == min(h, 16) * 3
+    support = {x*(15-x)+u for x in range(16) for u in range(3)}
+    assert cached[0]["exclusions"] == cached[1]["exclusions"] == len(support)
+    assert cached[1]["split_reuses"] > 0
+
     # Contradicting a shared literal on the left must not poison the
     # cached explanation on the right when the pin subsequently changes.
     source.write_text("""

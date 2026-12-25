@@ -11,6 +11,8 @@ pub enum Term {
     Free,
     Link(Id),
     Num(Word),
+    // A source integer keeps its sort even when its magnitude is zero.
+    Integer(Word),
     Nil,
     Cons(Id, Id),
     Call(String, Vec<Id>),
@@ -18,11 +20,13 @@ pub enum Term {
     Define(Id, Id),
 }
 impl Term {
+    // The search heap only needs the value. Source replay checks the
+    // original sort and the original cast sites before accepting a result.
     pub fn shift(&self, off: usize) -> Term {
         match self {
             Self::Free => Self::Free,
             Self::Nil => Self::Nil,
-            Self::Num(v) => Self::Num(*v),
+            Self::Num(v) | Self::Integer(v) => Self::Num(*v),
             Self::Link(i) => Self::Link(i + off),
             Self::Define(x, e) => Self::Define(x + off, e + off),
             Self::Cons(h, t) => Self::Cons(h + off, t + off),
@@ -160,9 +164,9 @@ struct Frame {
     nodes: Vec<Term>,
 }
 impl Frame {
-    fn signed_operand(&self, k: &Kernel, id: Id) -> bool {
+    fn signed_operand(&self, id: Id) -> bool {
         match &self.nodes[id] {
-            Term::Num(n) => k.pool.negative(*n),
+            Term::Integer(_) => true,
             Term::Call(op, args) => {
                 (op == "of_nat" && args.len() == 1)
                     || crate::anf::signed_arithmetic(op, args.len()).is_some()
@@ -212,9 +216,8 @@ impl Frame {
             *x = self.lower(k, *x)?;
         }
         let variable = match k.node(t) {
-            Node::Num(n) | Node::Integer(n) if args.is_empty() => {
-                return Some(self.put(Term::Num(n)))
-            }
+            Node::Num(n) if args.is_empty() => return Some(self.put(Term::Num(n))),
+            Node::Integer(n) if args.is_empty() => return Some(self.put(Term::Integer(n))),
             Node::Var(i) => self.binders[self.binders.len() - 1 - i]?,
             _ => {
                 let s = k.spelling(t)?;
@@ -230,7 +233,7 @@ impl Frame {
                         }
                         "lt" | "ne" | "add" | "mul"
                             if args.len() == 2
-                                && args.iter().any(|&id| self.signed_operand(k, id)) =>
+                                && args.iter().any(|&id| self.signed_operand(id)) =>
                         {
                             match s {
                                 "lt" => "int_lt",
@@ -265,7 +268,8 @@ impl Frame {
     fn operand(&mut self, k: &Kernel, t: Id) -> Option<Id> {
         match Operand::read(k, t)? {
             Operand::Variable(i) => self.binders[self.binders.len().checked_sub(i + 1)?],
-            Operand::Literal(n, _) => Some(self.put(Term::Num(n))),
+            Operand::Literal(n, false) => Some(self.put(Term::Num(n))),
+            Operand::Literal(n, true) => Some(self.put(Term::Integer(n))),
             // The LF telescope already supplies the original domain guard.
             Operand::Widen(x) => self.operand(k, x),
             Operand::Binary(_, name, x, y) => {
@@ -429,7 +433,7 @@ impl Query {
     }
 
     pub fn instantiate(&self) -> (Vec<Term>, Vec<Id>) {
-        let mut heap = self.nodes.clone();
+        let mut heap: Vec<_> = self.nodes.iter().map(|t| t.shift(0)).collect();
         self.computed.instantiate(&mut heap);
         let mut setup = self.setup.clone();
         lower_casts(&mut heap, &mut setup);
@@ -452,9 +456,13 @@ impl Query {
                         true
                     }
                 }
-                Term::Num(n) => {
+                Term::Num(n) | Term::Integer(n) => {
                     let wh = k.whnf(value)?;
-                    matches!(k.node(wh),Node::Num(x) | Node::Integer(x) if x.same(*n))
+                    match k.node(wh) {
+                        Node::Integer(x) => x.same(*n),
+                        Node::Num(x) => matches!(self.nodes[pattern], Term::Num(_)) && x.same(*n),
+                        _ => false,
+                    }
                 }
                 Term::Nil => matches!((k.list_ops(),k.node(value)),
                     (Some((nil,_)),Node::App(head,_)) if head==nil),

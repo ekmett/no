@@ -5,7 +5,7 @@ use crate::frontend::{builtin, Clause, Id, Program, Term};
 use crate::number::{one, zero, Pool, Word};
 
 fn literal(c: &Clause, id: Id) -> Option<Word> {
-    if let Term::Num(v) = c.nodes[id] {
+    if let Term::Num(v) | Term::Integer(v) = c.nodes[id] {
         Some(v)
     } else {
         None

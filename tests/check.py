@@ -128,6 +128,9 @@ computed = "%rule go : r (sub 6 4). %query r _."
 assert run(computed) == ["r 2"]
 assert "unsupported AIR operator" in run(computed, "--air", "16", error=True)[0]
 
+for statement in ("%query lt (-0) _.", "%rule r : f (-0). %query f _."):
+    run(statement, "--air", "16", error=True)
+
 # Translate bounds and holes together. Both sorts enumerate the same
 # nonnegative windows, including the step across the machine-word boundary.
 for origin in (-2**300, -2, 0, 8, 2**64-2, 2**300):

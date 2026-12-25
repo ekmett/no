@@ -693,10 +693,10 @@ impl State {
             for (j, &h) in clause.head.iter().enumerate() {
                 let v = self.get(args[j]);
                 match (&clause.nodes[h], &self.heap[v]) {
-                    (Term::Num(x), Term::Num(y)) if !x.same(*y) => fits = false,
+                    (Term::Num(x) | Term::Integer(x), Term::Num(y)) if !x.same(*y) => fits = false,
                     (Term::Cons(_, _), Term::Nil)
                     | (Term::Nil, Term::Cons(_, _))
-                    | (Term::Num(_), Term::Nil | Term::Cons(_, _))
+                    | (Term::Num(_) | Term::Integer(_), Term::Nil | Term::Cons(_, _))
                     | (Term::Nil | Term::Cons(_, _), Term::Num(_)) => fits = false,
                     _ => (),
                 }
