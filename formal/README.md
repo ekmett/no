@@ -3548,10 +3548,13 @@ the resulting deck with the affine source order. The
 [decoder test](../tests/decoder.py) compares mixed signed, natural
 and implicit arguments with Python integer tuples.
 
-[AnswerDecimal.lean](AnswerDecimal.lean) follows the [decimal
-printer](../numbers/src/nat.rs) one high-to-low division by ten at
-a time. Each remainder fits below ten, the next intermediate fits
-in 64 bits and the quotient fits back in the same 32-bit limb.
+[AnswerDecimal.lean](AnswerDecimal.lean) follows the [shared
+division loop](../numbers/src/nat.rs) from high limbs to low.
+For any nonzero 32-bit divisor, `divideLimb_exact` recovers the
+normalized quotient and the exact remainder. Each incoming carry
+is below the divisor, the intermediate fits in 64 bits and the
+quotient digit fits in the vacated 32-bit slot.
+The decimal printer uses the same operation with divisor ten.
 `decimal_eq` proves the exact spelling for any magnitude, including
 zero and high padding. `write_eq` restores every argument from the
 packed key. An implicit negative argument prints as `{-3}` and an
@@ -4346,7 +4349,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ComputedPivots.legal_value, complete and text_iff](ReplayAdmission.lean) | Every probe of a supported active product is a source witness. Admission agrees with exhaustive replay at every allowance. | [Independent replay costs](#combining-independent-replay-costs) |
 | [No.SwapRemove.rank_step, census and sorted_table](SwapRemove.lean) | Dense removal and sparse replacement give the same selected rank and remaining slot order. | [Census traversal](../src/decoder/answers.rs) |
 | [No.LimbOrder.fixed and canonical](LimbOrder.lean) and [No.AnswerKey.injective, numeric and sorted_table](AnswerKey.lean) | Packed keys retain the sorts and values of every argument. At fixed sorts the table has the numeric tuple order. | [Key comparison](../src/decoder/answers.rs) |
-| [No.AnswerKey.division, decimal_eq and write_eq](AnswerDecimal.lean) | Decimal division preserves each limb and remainder bound. Rendering uses the recovered values and original implicit positions. | [Answer rendering](../src/decoder/answers.rs) |
+| [No.AnswerKey.divideLimb_exact, decimal_eq and write_eq](AnswerDecimal.lean) | Division by one limb yields the exact quotient and remainder. Rendering uses the recovered values and original implicit positions. | [Division](../numbers/src/nat.rs) and [answer rendering](../src/decoder/answers.rs) |
 | [No.AnswerKey.displayed, display_injective and printed_count](AnswerDisplay.lean) | Display preserves key identity at fixed sorts and implicit positions. Prefix counts apply to the emitted lines. | [Natural spelling](DecimalText.lean) and [sampling](SlotBits.lean) |
 | [No.WordPool.inline_some, signed_ok and import_ok](WordPool.lean) | Packing, index extraction and cross-pool import preserve the integer and its typed key under the live-pool contract. | [Number pool](../numbers/src/lib.rs) |
 | [No.WordPool.History.chain_exact, same, imported and copy_eq](PoolChains.lean) | Hash collisions preserve value equality inside a live pool. Prefix copy and rewind agree on every retained chain and address. | [Pool lifetime](../numbers/src/lib.rs) |

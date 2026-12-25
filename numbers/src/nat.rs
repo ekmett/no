@@ -129,25 +129,34 @@ impl Nat {
         Self::from_digits(d)
     }
 
+    // Replace the magnitude by its quotient. At each limb the incoming
+    // remainder is below d, so cur < d * 2^32 and the quotient fits in
+    // the just-read slot. The divisor is a nonzero magnitude limb.
+    fn divide_limb(&mut self, divisor: u32) -> u32 {
+        let d = u64::from(divisor);
+        let mut rem = 0u64;
+        let mut i = self.0.len();
+        while i > 0 {
+            i -= 1;
+            let cur = (rem << 32) + u64::from(self.0[i]);
+            self.0[i] = (cur / d) as u32;
+            rem = cur % d;
+        }
+        while self.0.last() == Some(&0) {
+            self.0.pop();
+        }
+        rem as u32
+    }
+
     pub fn decimal(&self) -> String {
         if self.0.is_empty() {
             return String::from("0");
         }
-        let mut d = self.0.clone();
+        let mut n = self.clone();
         let mut reversed = Vec::new();
-        while !d.is_empty() {
-            let mut rem: u64 = 0;
-            let mut i = d.len();
-            while i > 0 {
-                i -= 1;
-                let cur = (rem << 32) + d[i] as u64;
-                d[i] = (cur / 10) as u32;
-                rem = cur % 10;
-            }
+        while !n.0.is_empty() {
+            let rem = n.divide_limb(10);
             reversed.push((b'0' + rem as u8) as char);
-            while d.last() == Some(&0) {
-                d.pop();
-            }
         }
         let mut result = String::new();
         while let Some(c) = reversed.pop() {
@@ -158,10 +167,13 @@ impl Nat {
 }
 
 impl Nat {
-    // Binary long division. Exact inversion of multiplication and the
-    // Euclidean remainder relation use this for values wider than a word.
-    pub fn divide(&self, d: &Self) -> (Self, Self) {
+    pub fn divide(mut self, d: &Self) -> (Self, Self) {
         assert!(!d.0.is_empty());
+        if let [limb] = d.0[..] {
+            let rem = self.divide_limb(limb);
+            return (self, Self::word(rem));
+        }
+        // Binary long division for larger divisors.
         let mut q = vec![0u32; self.0.len()];
         let mut r = Self::zero();
         let mut i = self.0.len() * 32;

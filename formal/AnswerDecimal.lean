@@ -28,13 +28,16 @@ private theorem empty_iff {xs : Limbs32}
 
 private def combine (x : UInt32) (r : UInt64) := (r <<< 32) + x.toUInt64
 
--- A carry below ten and the next 32-bit limb fit in a 64-bit cell.
--- The quotient fits in the same 32-bit slot the input just vacated.
-theorem combine_ok (x : UInt32) {r : UInt64} (small : r.toNat < 10) :
+-- For a nonzero limb divisor, the incoming remainder and the next
+-- limb fit in a UInt64. The quotient fits in the vacated UInt32 slot.
+theorem combine_ok (d x : UInt32) {r : UInt64} (small : r.toNat < d.toNat) :
     let c := combine x r
     c.toNat = base*r.toNat + x.toNat ∧
-    (c/10).toUInt32.toNat = c.toNat/10 ∧ (c%10).toNat = c.toNat%10 := by
+    (c/d.toUInt64).toUInt32.toNat = c.toNat/d.toNat ∧
+    (c%d.toUInt64).toNat = c.toNat%d.toNat := by
   have lo := x.toNat_lt
+  have hi := d.toNat_lt
+  have pos : 0 < d.toNat := by omega
   have same : (combine x r).toNat = base*r.toNat + x.toNat := by
     rw [combine,UInt64.toNat_add,UInt64.toNat_shiftLeft,UInt32.toNat_toUInt64,Nat.shiftLeft_eq]
     change (r.toNat*base % 2^64 + x.toNat) % 2^64 = _
@@ -42,39 +45,71 @@ theorem combine_ok (x : UInt32) {r : UInt64} (small : r.toNat < 10) :
     rw [Nat.mod_eq_of_lt (by omega : r.toNat * 2^32 < 2^64),Nat.mod_eq_of_lt (by omega),
       Nat.mul_comm r.toNat]
   refine ⟨same,?_,?_⟩
-  · rw [UInt64.toNat_toUInt32,UInt64.toNat_div]
-    change (combine x r).toNat / 10 % base = _
-    rw [same]
-    exact Nat.mod_eq_of_lt (by unfold base; omega)
-  · rw [UInt64.toNat_mod]
-    rfl
+  · rw [UInt64.toNat_toUInt32,UInt64.toNat_div,UInt32.toNat_toUInt64]
+    exact Nat.mod_eq_of_lt ((Nat.div_lt_iff_lt_mul pos).2 (by rw [same]; unfold base; omega))
+  · rw [UInt64.toNat_mod,UInt32.toNat_toUInt64]
 
 -- The high suffix is processed first. Its remainder is the carry
 -- into the current limb, and all lower input limbs are untouched.
-def divide : Limbs32 → Limbs32 × UInt64
+def divideLimb (d : UInt32) : Limbs32 → Limbs32 × UInt64
   | [] => ([],0)
   | x::xs =>
-    let (qs,r) := divide xs
+    let (qs,r) := divideLimb d xs
     let c := combine x r
-    ((c/10).toUInt32::qs,c%10)
+    ((c/d.toUInt64).toUInt32::qs,c%d.toUInt64)
 
-theorem division (xs : Limbs32) :
-    let (qs,r) := divide xs
-    qs.length = xs.length ∧ r.toNat < 10 ∧ magnitude xs = 10*magnitude qs + r.toNat := by
+theorem division_limb (d : UInt32) (pos : 0 < d.toNat) (xs : Limbs32) :
+    let (qs,r) := divideLimb d xs
+    qs.length = xs.length ∧ r.toNat < d.toNat ∧
+    magnitude xs = d.toNat*magnitude qs + r.toNat := by
   induction xs with
-  | nil => exact ⟨rfl,by decide,rfl⟩
+  | nil => exact ⟨rfl,pos,by simp [magnitude, Limbs.value]⟩
   | cons x xs ih =>
-    rw [divide]
-    cases result : divide xs with
+    rw [divideLimb]
+    cases result : divideLimb d xs with
     | mk qs r =>
       rw [result] at ih
       obtain ⟨size,small,eq⟩ := ih
-      obtain ⟨same,q,rem⟩ := combine_ok x small
+      obtain ⟨same,q,rem⟩ := combine_ok d x small
       have value (x : UInt32) (xs) : magnitude (x::xs) = x.toNat + base*magnitude xs := rfl
       dsimp only
       rw [List.length_cons,List.length_cons,size,value,value,eq,q,rem,same]
-      unfold base
-      exact ⟨rfl,by omega,by omega⟩
+      refine ⟨rfl,Nat.mod_lt _ pos,?_⟩
+      rw [Nat.mul_add base, Nat.mul_add d.toNat, Nat.mul_left_comm base d.toNat]
+      have qr := Nat.div_add_mod (base*r.toNat + x.toNat) d.toNat
+      omega
+
+theorem divideLimb_exact (d : UInt32) (pos : 0 < d.toNat) (xs : Limbs32) :
+    let (qs,r) := divideLimb d xs
+    LimbOrder.Trimmed ((normalize qs).map UInt32.toNat) ∧
+    magnitude (normalize qs) = magnitude xs / d.toNat ∧
+    r.toNat = magnitude xs % d.toNat ∧ r.toUInt32.toNat = r.toNat := by
+  have facts := division_limb d pos xs
+  cases result : divideLimb d xs with
+  | mk qs r =>
+    rw [result] at facts
+    obtain ⟨_,small,eq⟩ := facts
+    obtain ⟨trim,same⟩ := normalized qs
+    dsimp only
+    rw [same,eq,Nat.add_comm (d.toNat * magnitude qs)]
+    refine ⟨trim,?_,?_,?_⟩
+    · rw [Nat.add_mul_div_left _ _ pos,Nat.div_eq_of_lt small, Nat.zero_add]
+    · rw [Nat.add_mul_mod_self_left,Nat.mod_eq_of_lt small]
+    · rw [UInt64.toNat_toUInt32]
+      exact Nat.mod_eq_of_lt (Nat.lt_trans small d.toNat_lt)
+
+-- Saturate the intermediate carry and the quotient limb at once.
+#guard Id.run do
+  let d : UInt32 := 0xffffffff
+  let (qs,r) := divideLimb d [d,d-1]
+  return normalize qs == [d] && r.toUInt32 == d-1
+
+def divide := divideLimb 10
+
+theorem division (xs : Limbs32) :
+    let (qs,r) := divide xs
+    qs.length = xs.length ∧ r.toNat < 10 ∧ magnitude xs = 10*magnitude qs + r.toNat :=
+  division_limb 10 (by decide) xs
 
 private def digit (r : UInt64) := Char.ofNat ((48 : UInt8) + r.toUInt8).toNat
 
@@ -206,6 +241,7 @@ theorem explicit {xs : List Cell} (valid : Valid xs) (q : SignedText.Query) :
 
 #print axioms normalized
 #print axioms combine_ok
+#print axioms divideLimb_exact
 #print axioms division
 #print axioms decimal_eq
 #print axioms spell_eq

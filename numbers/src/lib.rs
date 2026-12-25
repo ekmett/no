@@ -50,6 +50,40 @@ fn single_word_arithmetic_keeps_all_64_bits() {
 }
 
 #[test]
+fn signed_division_across_word_boundaries() {
+    let mut p = Pool::new();
+    let minus_one = p.integer("-1");
+    assert!(p.divide(minus_one, zero()).is_none());
+    // The first reserved inline pattern is 2^256 - 2^64. Straddle it
+    // in the quotient, including the adjustment of a negative dividend.
+    let low = p.limb_mask(2);
+    let mut reserved = p.limb_mask(8);
+    p.sub(&mut reserved, low);
+    for d in ["1", "2", "10", "4294967295", "4294967296"] {
+        let divisor = p.integer(d);
+        let negative = p.integer(&format!("-{d}"));
+        for mut multiple in [zero(), one(), low, reserved] {
+            p.mul(&mut multiple, divisor);
+            for offset in [minus_one, zero(), one()] {
+                let mut x = multiple;
+                p.add(&mut x, offset);
+                let mut opposite = zero();
+                p.sub(&mut opposite, x);
+                for a in [x, opposite] {
+                    for b in [divisor, negative] {
+                        let (mut q, r) = p.divide(a, b).unwrap();
+                        assert!(!p.negative(r) && p.less(r, divisor));
+                        p.mul(&mut q, b);
+                        p.add(&mut q, r);
+                        assert!(q.same(a));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn magnitude_never_exposes_a_pool_index() {
     let mut p = Pool::new();
     let limbs = [63, 0, 0, 1];
