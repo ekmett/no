@@ -118,11 +118,10 @@ impl Graph {
                     Num(n) => (format!("num {}", k.pool.show(n)), vec![]),
                     Integer(n) => (format!("int {}", k.pool.show(n)), vec![]),
                     Const => {
-                        let name = k.spelling(t).ok_or("unnamed LF constant")?;
-                        let (ty, body) = k.decls[&t];
-                        match body {
-                            Some(v) => (format!("def {name}"), vec![ty, v]),
-                            None => (format!("const {name}"), vec![ty]),
+                        let d = k.find_decl(t).ok_or("unnamed LF constant")?;
+                        match d.body {
+                            Some(v) => (format!("def {}", d.name), vec![d.ty, v]),
+                            None => (format!("const {}", d.name), vec![d.ty]),
                         }
                     }
                     node => core_text::syntax(node, true)?,

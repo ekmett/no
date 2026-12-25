@@ -56,7 +56,8 @@ impl Graph {
                 arity += 1;
                 head = f;
             }
-            if let Some(&(mut kind, Some(_))) = k.decls.get(&head) {
+            if let Some(d) = k.find_decl(head).filter(|d| d.body.is_some()) {
+                let mut kind = d.ty;
                 while arity > 0 {
                     let Pi(_, _, cod, _) = k.node(kind) else {
                         break;
@@ -86,15 +87,16 @@ impl Graph {
             Const if t == k.lt => "lt".into(),
             Const if t == k.ne => "ne".into(),
             Const => {
-                let (ty, value) = k.decls[&t];
-                match value {
+                let d = k.decl(t);
+                let ty = d.ty;
+                match d.body {
                     Some(v) if ty == TYPE => {
                         let i = self.visit(k, v)?;
                         self.nodes.insert(t, i);
                         return Ok(i);
                     }
                     Some(v) => format!("as {} {}", self.visit(k, ty)?, self.visit(k, v)?),
-                    None if ty == TYPE => format!("atom {}", k.spelling(t).unwrap()),
+                    None if ty == TYPE => format!("atom {}", d.name),
                     None => return Err(format!("unsupported core constant {}", k.render(t, 1))),
                 }
             }
@@ -120,8 +122,9 @@ impl Graph {
 impl Kernel {
     pub fn core_text(&mut self, name: &str) -> Result<String, String> {
         let id = self.lookup(name)?;
-        let (goal, body) = self.decls[&id];
-        let Some(term) = body else {
+        let d = self.decl(id);
+        let goal = d.ty;
+        let Some(term) = d.body else {
             return Err("core export requires a definition".into());
         };
         self.check_closed(goal, TYPE, false)?;

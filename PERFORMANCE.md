@@ -697,18 +697,32 @@ Each source has 500 unrelated entry definitions and 500 more in a
 private import. A public definition uses a numeral from that import.
 The binding case supplies it directly, the query checks one ground
 answer and the dependent case also checks a declaration and a query
-that depend on the supplied binding. Median microseconds per replay
-across nine batches, Linux CPU 7, i9-12900K, Rust 1.91.0.
+that depend on the supplied binding.
+
+The kernel keeps declarations in order of their syntax addresses. A
+binary search recovers the spelling of a constant. Rewinding to a
+statement removes only declarations appended since its mark, including
+constructor and eliminator metadata. Earlier global names stay indexed.
+
+Median microseconds per attempt on Linux CPU 15, i9-12900K, Rust 1.91.0.
+Each cell compares the kernel at `92ca81f` with the ordered table.
+Seven runs alternated the two builds, with nine batches per run.
 
 | Obligations | Fresh | Imports | Statement |
 | --- | ---: | ---: | ---: |
-| Binding | 941 | 333 | 7.3 |
-| Query | 959 | 351 | 10.4 |
-| Binding then dependent query | 971 | 352 | 16.1 |
+| Binding | 907 → 899 | 313 → 295 | 7.62 → 3.75 |
+| Query | 902 → 879 | 327 → 303 | 10.01 → 6.27 |
+| Binding then dependent query | 906 → 876 | 332 → 307 | 15.08 → 9.50 |
 
-In a separate allocation count on the same inputs, the binding case
-requested 1,947,990, 870,373 and 6,149 bytes per attempt respectively.
-The additional live heap at peak was 584,982, 534,912 and 2,946 bytes.
+A separate control with only eight unrelated definitions per file saw
+little change. With 2,000 per file, a failed dependent query dropped
+from 16.43 to 3.82 µs and the next valid text retry from 10.70 to 3.61 µs.
+The error and the next proof graph matched the original replay.
+
+In a separate allocation count on the 500-definition inputs, the
+binding case requested 1,895,854, 820,815 and 6,155 bytes per attempt
+respectively. Additional live heap at peak was 567,826, 492,036 and
+2,946 bytes.
 These counts cover requested allocation sizes during replay, excluding
 retained inputs, snapshots, allocator overhead and stack space. A new
 entry revision requires preparing its own statement.

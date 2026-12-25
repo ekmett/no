@@ -195,7 +195,7 @@ impl<'a> Eval<'a> {
                 let v = self.lookup(e, i)?;
                 self.force(v)?
             }
-            Node::Const => match self.k.decls[&t].1 {
+            Node::Const => match self.k.decl(t).body {
                 Some(body) => {
                     if let Some(r) = &mut self.reify {
                         if r.definitions.insert(t) {

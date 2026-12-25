@@ -216,6 +216,16 @@ pub(crate) struct Mark {
     quotient: Option<(Id, Id)>,
     list_ops: Option<(Id, Id)>,
 }
+// A global's syntax address is also its declaration order. Keep one
+// spelling shared between the two directions of name resolution.
+#[derive(Clone)]
+struct Declaration {
+    id: Id,
+    name: Arc<str>,
+    ty: Id,
+    body: Option<Id>,
+}
+
 #[derive(Clone)]
 pub struct Kernel {
     // Surface application notation, indexed by the declaring family.
@@ -241,8 +251,8 @@ pub struct Kernel {
     int_lt: Id,
     int_ne: Id,
     names: Vec<String>,
-    globals: HashMap<String, Id>,
-    decls: HashMap<Id, (Id, Option<Id>)>,
+    globals: HashMap<Arc<str>, Id>,
+    decls: Vec<Declaration>,
     context: Vec<Local>,
     pub(crate) pool: Pool,
     fuel: usize,
@@ -282,7 +292,7 @@ impl Kernel {
             int_ne: 0,
             names: Vec::new(),
             globals: HashMap::new(),
-            decls: HashMap::new(),
+            decls: Vec::new(),
             context: Vec::new(),
             pool: Pool::new(),
             fuel: 100_000,
@@ -438,11 +448,12 @@ impl Kernel {
         self.orders.truncate(m.orders);
         self.truncate(m.nodes);
         self.names.truncate(m.names);
-        if self.decls.len() != m.declarations {
-            self.globals.retain(|_, id| *id < m.nodes);
-            self.decls.retain(|id, _| *id < m.nodes);
-            self.eliminators.retain(|id, _| *id < m.nodes);
-            self.constructors.retain(|id, _| *id < m.nodes);
+        // A mark denotes a signature prefix. Remove only the declarations
+        // installed since that mark, including their operational metadata.
+        for decl in self.decls.drain(m.declarations..) {
+            self.globals.remove(&decl.name);
+            self.eliminators.remove(&decl.id);
+            self.constructors.remove(&decl.id);
         }
         self.pool.rewind(m.values);
         self.has_implicits = m.implicit;
@@ -578,14 +589,17 @@ impl Kernel {
     pub fn node(&self, id: Id) -> Node {
         self.nodes[id]
     }
+    fn find_decl(&self, id: Id) -> Option<&Declaration> {
+        let pos = self.decls.binary_search_by_key(&id, |d| d.id).ok()?;
+        Some(&self.decls[pos])
+    }
+    fn decl(&self, id: Id) -> &Declaration {
+        self.find_decl(id).expect("missing LF declaration")
+    }
     pub fn spelling(&self, id: Id) -> Option<&str> {
         match self.nodes[id] {
             Symbol(i) => Some(&self.names[i]),
-            Const => self
-                .globals
-                .iter()
-                .find(|(_, i)| **i == id)
-                .map(|(s, _)| s.as_str()),
+            Const => Some(&self.find_decl(id)?.name),
             _ => None,
         }
     }
@@ -603,10 +617,10 @@ impl Kernel {
         self.push(Lam(i, body))
     }
     pub fn constant_type(&self, id: Id) -> Id {
-        self.decls[&id].0
+        self.decl(id).ty
     }
     pub(crate) fn definition(&self, id: Id) -> Option<Id> {
-        self.decls.get(&id)?.1
+        self.find_decl(id)?.body
     }
     pub(crate) fn comparison_head(&self, id: Id) -> bool {
         id == self.lt || id == self.ne || id == self.int_lt || id == self.int_ne
@@ -630,8 +644,14 @@ impl Kernel {
         self.check_modes(name, ty)?;
         self.check_worlds(name, ty)?;
         let id = self.push(Const);
-        self.globals.insert(name.to_string(), id);
-        self.decls.insert(id, (ty, value));
+        let name: Arc<str> = Arc::from(name);
+        self.globals.insert(name.clone(), id);
+        self.decls.push(Declaration {
+            id,
+            name,
+            ty,
+            body: value,
+        });
         Ok(id)
     }
 
@@ -844,7 +864,7 @@ impl Kernel {
             self.tick()?;
             match self.nodes[t] {
                 Const if stop && self.projections.iter().any(|(id, _)| *id == t) => return Ok(t),
-                Const => match self.decls[&t].1 {
+                Const => match self.decl(t).body {
                     Some(v) => t = v,
                     None => return Ok(t),
                 },
@@ -1012,7 +1032,7 @@ impl Kernel {
             t = f;
         }
         if matches!(self.node(t), Const)
-            && self.decls[&t].1.is_none()
+            && self.decl(t).body.is_none()
             && self.quotient.is_none_or(|(lift, _)| lift != t)
             && !self.eliminators.contains_key(&t)
             && t != self.add
@@ -1033,7 +1053,7 @@ impl Kernel {
         match (self.node(a), self.node(b)) {
             (Var(i), Var(j)) => return Ok(i == j),
             (Num(i), Num(j)) | (Integer(i), Integer(j)) => return Ok(i.same(j)),
-            (Const, Const) if self.decls[&a].1.is_none() && self.decls[&b].1.is_none() => {
+            (Const, Const) if self.decl(a).body.is_none() && self.decl(b).body.is_none() => {
                 return Ok(false)
             }
             _ => (),
@@ -1480,7 +1500,7 @@ impl Kernel {
             Symbol(_) => Err("search term outside a rule or query".to_string()),
             Kind => Err("invalid kind".to_string()),
             Type => Ok((KIND, env)),
-            Const => Ok((self.decls[&t].0, env)),
+            Const => Ok((self.decl(t).ty, env)),
             Num(n) if self.pool.negative(n) => Err("negative natural literal".into()),
             Num(_) => Ok((NAT, env)),
             Integer(_) => Ok((INT, env)),
@@ -1588,7 +1608,7 @@ impl Kernel {
                     Binder::Named(n) => self.binder_name(n).to_string(),
                     _ => format!("x{}", names.len()),
                 };
-                while names.contains(&name) || self.globals.contains_key(&name) {
+                while names.contains(&name) || self.globals.contains_key(name.as_str()) {
                     name.push('\'');
                 }
                 names.push(name.clone());
@@ -1638,13 +1658,7 @@ impl Kernel {
             Type => "type".to_string(),
             Symbol(i) => self.names[i].clone(),
             Kind => "kind".to_string(),
-            Const => self
-                .globals
-                .iter()
-                .find(|(_, i)| **i == t)
-                .unwrap()
-                .0
-                .clone(),
+            Const => self.decl(t).name.to_string(),
             Num(n) | Integer(n) => self.pool.show(n),
             Var(i) => format!("#{}", i),
             App(f, x) => format!("({} {})", sub(f), sub(x)),
@@ -1688,4 +1702,27 @@ fn speculative_checks_preserve_phase_and_report_interrupts() {
     k.set_interrupt(&interrupt);
     interrupt.cancel();
     assert!(k.probe(drop, Some(ty), &[], &[]).is_err());
+}
+
+#[test]
+fn nested_signature_rollback() -> Result<(), String> {
+    let mut k = Kernel::new(100_000);
+    let root = k.mark();
+    for name in ["left", "right"] {
+        let source = format!("%data item : type where {name} : item. %end.");
+        crate::lf_parse::Parser::new(&source)?.run(&mut k, false)?;
+        let outer = k.mark();
+        let copy = format!("alias = {name}.");
+        crate::lf_parse::Parser::new(&copy)?.run(&mut k, false)?;
+        k.rewind(outer);
+        assert!(!k.declared("alias"));
+        let ctor = k.lookup(name)?;
+        assert_eq!(k.spelling(ctor), Some(name));
+        assert_eq!(k.constructor(ctor)?.cases[0], k.lookup("item_case")?);
+        k.rewind(root);
+        for old in ["item", name, "item_case", "item_caseDep", "item_ind"] {
+            assert!(!k.declared(old));
+        }
+    }
+    Ok(())
 }

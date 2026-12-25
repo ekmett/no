@@ -189,7 +189,7 @@ impl Kernel {
                 count += usize::from(vis != Binder::Implicit);
                 ty = b;
             }
-            if ty != TYPE || self.decls[&family].1.is_some() {
+            if ty != TYPE || self.decl(family).body.is_some() {
                 return Err("world requires a declared LF family".into());
             }
             if count != *arity {
@@ -202,14 +202,9 @@ impl Kernel {
         }
         let previous = self.worlds.len();
         self.worlds.extend(next);
-        let mut prior: Vec<_> = self
-            .globals
-            .iter()
-            .map(|(n, &id)| (id, n.clone()))
-            .collect();
-        prior.sort_by_key(|(id, _)| *id);
-        for (id, name) in prior {
-            if let Err(error) = self.check_worlds(&name, self.constant_type(id)) {
+        for i in 0..self.decls.len() {
+            let d = &self.decls[i];
+            if let Err(error) = self.check_worlds(&d.name.clone(), d.ty) {
                 self.worlds.truncate(previous);
                 return Err(error);
             }

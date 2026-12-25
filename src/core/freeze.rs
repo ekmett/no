@@ -35,7 +35,7 @@ impl Kernel {
             while let Pi(_, _, cod, _) = self.node(ty) {
                 ty = cod;
             }
-            if ty != TYPE || self.decls[&id].1.is_some() {
+            if ty != TYPE || self.decl(id).body.is_some() {
                 return Err(format!(
                     "cannot freeze {}: expected a declared LF family",
                     name
@@ -48,15 +48,12 @@ impl Kernel {
         }
 
         let mut graph: HashMap<Id, Vec<Id>> = HashMap::new();
-        let mut decls: Vec<_> = self
-            .decls
-            .iter()
-            .filter_map(|(&id, &(t, v))| v.is_none().then_some((id, t)))
-            .collect();
-        decls.sort_unstable();
         let mut edges = Vec::new();
-        for (_, ty) in decls {
-            self.dependencies(ty, &mut edges)?;
+        for i in 0..self.decls.len() {
+            let d = &self.decls[i];
+            if d.body.is_none() {
+                self.dependencies(d.ty, &mut edges)?;
+            }
         }
         for (a, b) in edges {
             graph.entry(a).or_default().push(b);
@@ -117,15 +114,14 @@ impl Kernel {
                 self.render(family, 2)
             ));
         }
-        let mut ids: Vec<_> = self
-            .decls
-            .iter()
-            .filter_map(|(&id, &(_, v))| v.is_none().then_some(id))
-            .collect();
-        ids.sort_unstable();
         let mut result = Vec::new();
-        for id in ids {
-            let mut t = self.constant_type(id);
+        for i in 0..self.decls.len() {
+            let d = &self.decls[i];
+            if d.body.is_some() {
+                continue;
+            }
+            let id = d.id;
+            let mut t = d.ty;
             loop {
                 t = self.whnf(t)?;
                 if let Pi(_, _, body, _) = self.node(t) {

@@ -203,7 +203,7 @@ impl Kernel {
         if self.modes.iter().any(|m| m.family == family) {
             return Err(format!("duplicate mode for {}", name));
         }
-        if self.decls[&family].1.is_some() {
+        if self.decl(family).body.is_some() {
             return Err("mode requires a declared LF family".into());
         }
         let mut ty = self.constant_type(family);
@@ -255,10 +255,8 @@ impl Kernel {
             args: directions,
             explicit: positions,
         };
-        let mut prior: Vec<_> = self.globals.iter().map(|(n, &id)| (id, n)).collect();
-        prior.sort_by_key(|(id, _)| *id);
-        for (id, n) in prior {
-            self.clause_mode(n, self.constant_type(id), &mode, None)?;
+        for decl in &self.decls {
+            self.clause_mode(&decl.name, decl.ty, &mode, None)?;
         }
         self.modes.push(mode);
         Ok(())
@@ -298,10 +296,8 @@ impl Kernel {
         if mode.args[pos] != Input {
             return Err("termination argument must be an input".into());
         }
-        let mut prior: Vec<_> = self.globals.iter().map(|(n, &id)| (id, n)).collect();
-        prior.sort_by_key(|(id, _)| *id);
-        for (id, n) in prior {
-            self.clause_mode(n, self.constant_type(id), mode, Some(pos))?;
+        for decl in &self.decls {
+            self.clause_mode(&decl.name, decl.ty, mode, Some(pos))?;
         }
         self.orders.push((family, pos));
         Ok(())
