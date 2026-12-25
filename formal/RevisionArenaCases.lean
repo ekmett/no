@@ -1,4 +1,4 @@
-import RevisionPrefix
+import RevisionChronology
 
 /- Read a plan and a sequence of actual full or compact word records.
    Reconstruct omitted outputs from the plan in gate order. -/
@@ -27,35 +27,9 @@ private def writes (p : Plan) (m : Memory) (s : Overlay) : List String :=
       if e.digits.isSome then s!"m{i}:{src}..{src+n}:{dst}..{dst+n}"
       else s!"s{e.slot}") (updates p n m s)
 
--- Record the actual slot immediately after each supplied write.
--- Each supplied ID occurs once, so an unchanged input has no new slot
--- and cannot head the spelling queue.
-private structure ProposalTrace where
-  proposal : Overlay
-  events : List String
-
-private def observeWord (m : Memory) (count : Nat) (e : Nat × Word)
-    (old : Option Word) (t : ProposalTrace) :=
-  let after := Overlay.offer count e old t.proposal
-  let i := e.1
-  let slot := after.index.slot i
-  let events :=
-    if slot != 65535 then s!"a{i}:{slot}" :: t.events
-    else if after.deferred.head?.map Prod.fst == some i then s!"d{i}:{m.slot i}" :: t.events
-    else t.events
-  ProposalTrace.mk after events
-
-private def observed (m : Memory) (p : Plan) (text : String) :=
-  m.scan p text (observeWord m p.slots.length) ⟨(m.base (p.width/16)).initial p [],[]⟩
-
-private theorem observed_eq (m p text) :
-    Memory.intake m p text = (observed m p text).map ProposalTrace.proposal := by
-  simp only [Memory.intake,observed,Memory.scan]
-  split
-  · rfl
-  · exact Intake.read_map (Overlay.offer p.slots.length) ProposalTrace.proposal
-      (observeWord m p.slots.length) (m.read (p.width/16)) (fun _ _ => rfl) _ _ _ _
-      ⟨(m.base (p.width/16)).initial p [],[]⟩
+private def stageLabel : Stage → String
+  | .append i k => s!"a{i}:{k}"
+  | .defer i k => s!"d{i}:{k}"
 
 private def observe (p : Plan) (h : Snapshot) (m : Memory) (line : String) :
     Option (Snapshot × Memory × String) := do
@@ -114,15 +88,23 @@ private def observe (p : Plan) (h : Snapshot) (m : Memory) (line : String) :
     let t := ((post.read n i).map Word.token).getD ""
     if t.isEmpty then "-" else t
   let events := result.events.toList.mapIdx fun i e => eventLabel e ++ toString i
-  let generated := result.events.toList.filterMap fun event =>
-    match event with
-    | .generated i slot => some s!"g{i}:{slot}"
-    | _ => none
+  -- Check the chronological prefix before comparing to Rust. A
+  -- failing gate has no output, but earlier slots are still observable.
+  let supplied := log.state.events.reverse
+  let generated := generatedSlots result.events
+  let final := lastProposal m p text input.state result
+  guard (supplied.map Stage.id == suppliedChanges before record.state)
+  let numeric := supplied.filterMap Stage.numeric ++ generated
+  let queue := supplied.filterMap Stage.delayed
+  guard (StageOrder.check m final numeric queue)
+  guard (numeric.map Prod.fst ++ queue.map Prod.fst).Nodup
+  guard (queue.map Prod.snd).Nodup
+  let stages := supplied.map stageLabel ++ generated.map fun (i,k) => s!"g{i}:{k}"
   return (next,post,String.intercalate "|"
     [status,locations,declarations,String.intercalate " " slots,String.intercalate " " spelling,
       String.intercalate " " events,String.intercalate " " moved,
       String.intercalate " " attempts,emitted,
-      String.intercalate " " (log.state.events.reverse ++ generated)])
+      String.intercalate " " stages])
 
 def main : IO Unit := do
   let spaces::rest := (← (← IO.getStdin).readToEnd).trim.splitOn "\n"

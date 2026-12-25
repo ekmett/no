@@ -231,22 +231,33 @@ private theorem Intake.accepted_map (r : Intake α) (f : α → β) :
   simp only [accepted,map]
   split <;> rfl
 
-theorem Memory.ordinary (m : Memory) (p : Plan) :
-    m.attempt p = (m.base (p.width/16)).attempt p := by
-  funext text
-  rw [attempt,intake_eq,Intake.traverse,Intake.accepted_map]
-  unfold Memory.recorded Memory.scan Reader.attempt fromLine
+-- Use the full input list to identify the initial sparse slots,
+-- independently of how many gates the traversal reaches.
+theorem Memory.from_gates (m : Memory) (p : Plan) (text : String) (gates : List Gate) :
+    let n := p.width/16
+    let base := m.base n
+    (fromLine (runGates p base gates) text).getD ⟨#[],none⟩ =
+      match (m.intake p text).accepted with
+      | none => Trace.mk #[] none
+      | some start => walk p n base p.slots.toArray (RecordText.compact text) gates ∅ start #[] := by
+  rw [intake_eq,Intake.accepted_map]
+  unfold Memory.recorded Memory.scan fromLine
   dsimp only
   cases fields : RecordText.tokens (RecordText.compact text) text with
   | none => rfl
   | some tokens =>
-    simp only [inputIds,Intake.accepted_tokens,runTokens,runGates,
+    simp only [inputIds,Intake.accepted_tokens,runGates,
       Option.bind_some,Option.bind_eq_bind,Memory.base,guard]
     cases (!RecordText.compact text || tokens.all shortest) with
     | false => rfl
     | true =>
       generalize ds : (if RecordText.compact text then Boundary.definitions .opening p else []) = defs
       cases cachedBatch p (p.width/16) (m.read (p.width/16)) defs tokens <;> rfl
+
+theorem Memory.ordinary (m : Memory) (p : Plan) :
+    m.attempt p = (m.base (p.width/16)).attempt p := by
+  funext text
+  exact (m.from_gates p text p.gates).symm
 
 theorem Memory.intake_rejected {m : Memory} {p : Plan} {text : String}
     (failed : (m.intake p text).reason ≠ .complete) (verify : Verify) :

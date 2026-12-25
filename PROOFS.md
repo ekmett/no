@@ -434,11 +434,11 @@ whose spellings changed. Omitted compact destinations consume no tokens.
 [Ordered intake](formal/RevisionIntake.lean) records earlier decimal
 reads even when a later field is missing, extra or malformed. These
 reads leave the last successful parse count and assignment intact.
-The sparse proposal appends changed
-numbers immediately and queues spelling-only edits in input order.
-The comparison tracks the destination of each change, even on a
-rejected attempt. The proof relates that single pass to a full list
-of supplied words.
+The sparse proposal appends changed numbers immediately and queues
+spelling-only edits in input order. The [staging law](formal/RevisionChronology.lean)
+recovers the consecutive numeric slots and the ordered retained
+destinations. Each original wire occurs at most once, even in the
+proposal preceding a rejection.
 
 Every gate observes all its operands, including a supplied destination.
 Only a compact opening can omit a fresh definition. If an operand

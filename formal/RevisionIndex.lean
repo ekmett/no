@@ -26,7 +26,7 @@ def build (width : Nat) : List (Nat × α) → Index α
   | [] => ⟨#[],#[]⟩
   | (i,x)::xs => (build width xs).put width i x
 
-private theorem set_slot {p : Index α} {width i} (x : α)
+theorem set_slot {p : Index α} {width i} (x : α)
     (shape : p.slots.isEmpty ∨ p.slots.size = width)
     (inside : i < width) (room : p.entries.size < 65535) :
     (p.put width i x).slots.size = width ∧

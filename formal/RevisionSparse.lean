@@ -16,7 +16,7 @@ structure Overlay where
 def overlay (p : Plan) (h : Snapshot) (xs : Edits) : Overlay :=
   ⟨(xs.filter (spelling (packed p h).read)).map origin,proposal p h xs⟩
 
-private def Overlay.add (s : Overlay) (width : Nat) (prior : Bank) (i : Nat) (ds : Words) :=
+def Overlay.add (s : Overlay) (width : Nat) (prior : Bank) (i : Nat) (ds : Words) :=
   let w : Word := ⟨"",ds⟩
   if changed prior (i,w) then
     Overlay.mk s.deferred (s.index.put width i w)
@@ -55,7 +55,7 @@ def Overlay.checkOne (p : Plan) (n : Nat) (h : Reader) (s : Overlay) (g : Gate) 
   s.untouched h g || s.exact p n h g
 
 -- Only a first-use definition can write to the sparse table.
-private def generate (p : Plan) (n : Nat) (h : Reader) (s : Overlay) (d : Def) : Option Overlay := do
+def generate (p : Plan) (n : Nat) (h : Reader) (s : Overlay) (d : Def) : Option Overlay := do
   let input := word p n (borrow h.read s.index)
   let out ← arithmetic (d.op != .add) (← input d.x) (← input d.y)
   return s.add p.slots.length h.read d.z out

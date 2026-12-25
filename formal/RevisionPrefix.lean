@@ -96,7 +96,7 @@ theorem tokens_at_start
     rw [all]
     exact started
 
-private def Represents (p : Plan) (h : Snapshot) (s : Overlay) :=
+def Represents (p : Plan) (h : Snapshot) (s : Overlay) :=
   ∃ xs, Valid p.slots.length xs ∧ Uniform (p.width/16) xs ∧ s = overlay p h xs
 
 private theorem input_shape (saved : Retained p h m) (bound : p.slots.length < 65535)
@@ -106,7 +106,7 @@ private theorem input_shape (saved : Retained p h m) (bound : p.slots.length < 6
   obtain ⟨valid,sized⟩ := saved.valid.supplied_prefix bound read
   exact ⟨batch,valid,sized,initial_eq ..⟩
 
-private theorem gate_shape (saved : Retained p h m)
+theorem gate_shape (saved : Retained p h m)
     (plan : TextRecord.decodePlan source = some p)
     (done : (m.gatePrefix p text k).output = some s) : Represents p h s := by
   rw [Memory.gatePrefix,saved.base_eq] at done
@@ -222,48 +222,39 @@ theorem Retained.token_failure (saved : Retained p h m)
       exact ⟨j,s,by omega,result⟩
     | some t => exact ⟨k,t,by omega,prev,saved.input_bounds count size prev,fail⟩
 
-private theorem started {base : Reader} (live : 0 < (base.attempt p text).events.size) :
-    ∃ start, ∀ gates, (fromLine (runGates p base gates) text).getD ⟨#[],none⟩ =
-      walk p (p.width/16) base p.slots.toArray (RecordText.compact text) gates ∅ start #[] := by
-  unfold Reader.attempt runTokens fromLine at live
-  cases tokens : RecordText.tokens (RecordText.compact text) text with
-  | none => simp [tokens] at live
-  | some fields =>
-    simp only [tokens,runGates,Option.bind_some,Option.bind_eq_bind,guard] at live
-    split at live
-    · next admitted =>
-      generalize ds : (if RecordText.compact text then Boundary.definitions .opening p else []) = defs at live
-      cases got : cachedBatch p (p.width/16) base.read defs fields with
-      | none => simp [got] at live
-      | some xs =>
-        refine ⟨base.initial p xs,fun gates => ?_⟩
-        simp [fromLine,tokens,runGates,guard,admitted,ds,got]
-    · exact False.elim ((Nat.lt_irrefl 0) live)
-
 -- If the chronological evaluator reached a gate before it failed,
 -- recover the exact, bounded proposal just before the first error.
 theorem Retained.gate_failure (saved : Retained p h m)
     (plan : TextRecord.decodePlan source = some p)
     (live : 0 < (m.attempt p text).events.size) (failed : (m.attempt p text).output = none) :
     ∃ j s e, j < p.gates.length ∧ (m.gatePrefix p text j).output = some s ∧
-      BoundedPrefix p m s ∧ (m.gatePrefix p text (j+1)) = m.attempt p text ∧
+      BoundedPrefix p m s ∧ (m.gatePrefix p text j).events.size = j ∧
+      (m.gatePrefix p text (j+1)) = m.attempt p text ∧
       (e = Event.failed ∨ e = Event.overflow) ∧
       (m.attempt p text).events = (m.gatePrefix p text j).events.push e := by
-  rw [Memory.ordinary] at live failed ⊢
-  let base := m.base (p.width/16)
-  obtain ⟨start,atGates⟩ := started (base:=base) (p:=p) (text:=text) live
+  obtain ⟨start,ready⟩ : ∃ start, (m.intake p text).accepted = some start := by
+    cases entered : (m.intake p text).accepted with
+    | none => simp [Memory.attempt,Intake.traverse,entered] at live
+    | some state => exact ⟨state,rfl⟩
   let run := fun gates =>
-    walk p (p.width/16) base p.slots.toArray (RecordText.compact text) gates ∅ start #[]
-  have atEnd : base.attempt p text = run p.gates := atGates p.gates
-  have each (i) : m.gatePrefix p text i = run (p.gates.take i) := atGates (p.gates.take i)
+    walk p (p.width/16) (m.base (p.width/16)) p.slots.toArray
+      (RecordText.compact text) gates ∅ start #[]
+  have each (i) : m.gatePrefix p text i = run (p.gates.take i) := by
+    rw [Memory.gatePrefix,m.from_gates]
+    simp only [ready]
+    rfl
+  have atEnd : m.attempt p text = run p.gates := by
+    rw [← gate_end,each,List.take_length]
   rw [atEnd] at failed
-  obtain ⟨before,g,after,e,order,error,ok,_,stop,observed⟩ := walk_failure failed
+  obtain ⟨before,g,after,e,order,error,ok,len,stop,observed⟩ := walk_failure failed
   obtain ⟨s,hit⟩ := Option.isSome_iff_exists.mp ok
   have successful : (m.gatePrefix p text before.length).output = some s := by
     rw [each,order,List.take_left]
     exact hit
   refine ⟨before.length,s,e,by simp [order],successful,saved.gate_bounds plan successful,
-    ?_,error,?_⟩
+    ?_,?_,error,?_⟩
+  · rw [each,order,List.take_left]
+    simpa only [Array.size_empty,Nat.zero_add] using len
   · have stopped : p.gates.take (before.length+1) = before ++ [g] := by
       rw [order,List.take_length_add_append]
       rfl

@@ -4783,6 +4783,21 @@ the bounded proposal just before it. Only a complete record can
 enter the gate walk. The comparison observes each numeric append and
 deferred spelling, including slots assigned at generated gates.
 
+[RevisionStaging.lean](RevisionStaging.lean) records supplied changes
+inside the same input fold. Each append carries its original wire and
+numeric slot. A spelling-only edit carries the retained slot instead.
+[RevisionGenerated.lean](RevisionGenerated.lean) proves that changed
+generated outputs extend the occupied slots in gate order. Reuse and
+equal recomputation leave the layout unchanged.
+
+[`Retained.chronology`](RevisionChronology.lean) joins these observations
+at the last available proposal. Numeric slots run consecutively from
+zero. Each emitted address still resolves from its original wire.
+The delayed edits have the supplied order and no wire occurs twice
+across the two sequences. On a gate failure the comparison recovers
+the proposal immediately before that gate. On a token failure it uses
+the partial intake. Publication is a separate operation.
+
 For `c ≤ 4096` declared wires and `n ≤ 32` limbs per word, one arena
 holds at most `c*n` limbs. Its initialized storage uses eight bytes
 per limb. The wire encoding emits two bytes per limb. An empty
@@ -4797,7 +4812,7 @@ for any cast and weights. The comparison uses the same word emitter
 as Rust's declaration stream and checks every byte before publication.
 
 ```sh
-(cd formal && lake --wfail build RevisionPrefix)
+(cd formal && lake --wfail build RevisionChronology)
 cargo test --locked --release --manifest-path proof/Cargo.toml --features bench --lib \
   tape::revisions::tests::compare_arenas -- --exact --ignored --nocapture
 ```
