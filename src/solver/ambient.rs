@@ -161,6 +161,7 @@ fn axis(p: &mut Pool, slot: Id, spans: Vec<(Word, Word)>, cover: Cover) -> Resul
 fn coordinates(
     p: &mut Pool,
     columns: BTreeMap<Id, Vec<Coordinate>>,
+    positions: &BTreeMap<Id, usize>,
     cover: Cover,
 ) -> Result<Product, String> {
     let mut groups = BTreeMap::new();
@@ -179,7 +180,8 @@ fn coordinates(
             .push((slot, sign));
     }
     let mut axes = Vec::new();
-    for group in groups.into_values() {
+    for mut group in groups.into_values() {
+        group.sort_unstable_by_key(|&(slot, _)| positions[&slot]);
         let (slot, sign) = group[0];
         let anchors = &columns[&slot];
         if group.len() == 1 {
@@ -248,7 +250,6 @@ fn coordinates(
         }
         axes.push(result);
     }
-    axes.sort_unstable_by_key(|a| a.slot);
     Product::new(axes)
 }
 
@@ -276,10 +277,10 @@ impl<'a> Plan<'a> {
         let [query] = program.queries.as_slice() else {
             return Err("expected one query".into());
         };
-        let Term::Call(name, args) = &query.nodes[query.root] else {
+        let (heap, setup) = query.instantiate();
+        let Term::Call(name, args) = &heap[query.root] else {
             return Err("expected predicate".into());
         };
-        let (heap, setup) = query.instantiate();
         if !query.typed(k)
             || !setup.is_empty()
             || args
@@ -288,14 +289,18 @@ impl<'a> Plan<'a> {
         {
             return Err("expected direct scalar query".into());
         }
-        let slots: BTreeSet<_> = args
-            .iter()
-            .copied()
-            .filter(|&x| matches!(query.nodes[x], Term::Free))
-            .collect();
+        // Inserted implicits have fresh heap addresses. Their positions in
+        // the expanded spine determine rank and anchor order, just as for
+        // explicitly supplied arguments. Repeated variables keep one axis.
+        let mut positions = BTreeMap::new();
+        for (i, &slot) in args.iter().enumerate() {
+            if matches!(heap[slot], Term::Free) {
+                positions.entry(slot).or_insert(i);
+            }
+        }
         let mut pool = k.pool().clone();
         let mut spans = BTreeMap::<Id, Vec<Coordinate>>::new();
-        let linked = cover == Cover::Affine && slots.len() > 1;
+        let linked = cover == Cover::Affine && positions.len() > 1;
         let mut branches = vec![];
         let mut found = false;
         'clause: for c in program
@@ -379,7 +384,7 @@ impl<'a> Plan<'a> {
                 };
                 let id = s.get(off + x);
                 if !s.free(id)
-                    || slots.iter().any(|&slot| s.get(slot) == id)
+                    || positions.keys().any(|&slot| s.get(slot) == id)
                     || hidden.iter().any(|a| a.slot == id)
                 {
                     continue;
@@ -390,7 +395,7 @@ impl<'a> Plan<'a> {
                 hidden.push(axis(&mut pool, id, vec![c.span], Cover::Union)?);
             }
             let mut region = vec![];
-            for &slot in &slots {
+            for &slot in positions.keys() {
                 let Some(span) = interval(&s, &mut pool, &bounds, &projection, slot)? else {
                     continue 'clause;
                 };
@@ -407,13 +412,13 @@ impl<'a> Plan<'a> {
         if !found {
             return Err("missing projected clauses".into());
         }
-        let public = if branches.is_empty() {
+        let mut public = if branches.is_empty() {
             Product {
                 axes: vec![],
                 size: 0,
             }
         } else if linked {
-            coordinates(&mut pool, spans, cover)?
+            coordinates(&mut pool, spans, &positions, cover)?
         } else {
             Product::new(
                 spans
@@ -429,6 +434,7 @@ impl<'a> Plan<'a> {
                     .collect::<Result<_, _>>()?,
             )?
         };
+        public.axes.sort_unstable_by_key(|a| positions[&a.slot]);
         Ok(Self {
             program,
             query,
@@ -702,6 +708,30 @@ const OVERLAP: &str = "p : nat -> nat -> type.
     b : pi (0 x : nat) (0 y : nat). lt x 24 -> lt y 25 -> not (ne x y) -> p x y.
     c : pi (0 x : nat) (0 y : nat). lt x 24 -> lt y 25 -> not (ne (add x 1) y) -> p x y.
     %query p _ _.";
+
+#[test]
+fn expanded_arguments_determine_the_ranks() {
+    // The implicit signed coordinate is observable even when omitted.
+    // Its heap slot can be fresh, but it remains the first coordinate.
+    let relation = "p : {0 x : int} -> nat -> type.
+        a : pi (0 x : int) (0 y : nat). lt -3 x -> lt x 1 -> lt y 3 ->
+          not (ne (int_add x (of_nat y)) 0) -> p {x} y.
+        b : p {0} 0.";
+    for cover in [Cover::Union, Cover::Affine] {
+        let sample = |query| {
+            let (mut k, prog) = parse(&format!("{relation} %query all p {query}."));
+            let (keys, stats) = run(&prog, &mut k, decoder::indices(8), 1, cover);
+            assert_eq!(stats.ranks, if cover == Cover::Affine { 3 } else { 9 });
+            assert_eq!(keys.len(), 3);
+            assert_eq!(
+                keys.iter().map(String::as_str).collect::<BTreeSet<_>>(),
+                BTreeSet::from(["p {-2} 2", "p {-1} 1", "p {0} 0"])
+            );
+            keys
+        };
+        assert_eq!(sample("_"), sample("{_} _"));
+    }
+}
 
 #[test]
 fn affine_support_uses_one_rank_per_original_pair() {
