@@ -70,7 +70,7 @@ prove_layout() {
   "$NO_REPLAY" --verify-projection "${opening[@]}" "$public" "$proof"
 }
 
-echo "4. Prove the same integer commitment with two trace layouts"
+echo "4. Check each FRI transcript alone, then link it to the same integer opening"
 triangle=("$root" "$out/triangle.air" "$out/triangle.boundary" "$out/nonce")
 prove_layout expanded "${triangle[@]}" --expanded
 prove_layout residual "${triangle[@]}"
@@ -79,7 +79,7 @@ prove_layout residual "${triangle[@]}"
 cat "$out/first.values" > "$out/revisions.values"
 printf '%s\n' '$values 15 20 625 225 400 625' '$values 15 20 625 225 400 625' >> "$out/revisions.values"
 "$NO_REPLAY" "$out/triangle.air" "$out/revisions.values" > "$out/replay.log"
-awk '{printf "%s %s %s %s", $1, $2, $3, $4; for (i=5;i<=NF;i++) if ($i ~ /^(gates|exact_reused|chunks)=/) printf " %s",$i; print ""}' "$out/replay.log"
+awk '{printf "%s %s %s %s", $1, $2, $3, $4; for (i=5;i<=NF;i++) if ($i ~ /^(q|gates|exact_reused|chunks)=/) printf " %s",$i; print ""}' "$out/replay.log"
 "$NO_REPLAY" --audit-padding 4 "$out/triangle.air" "$out/first.values" > "$out/padding.log"
 tail -1 "$out/padding.log"
 echo "Both layouts checked against the same compact opening. This is public replay."

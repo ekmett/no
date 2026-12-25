@@ -21,6 +21,7 @@ def run(path, records, jobs=1, bad=False):
         assert p.returncode == 1 and not p.stdout, (p.returncode,p.stdout,p.stderr)
     else:
         assert p.returncode == 0,p.stderr
+        assert p.stdout.startswith("exact replay")
     return [dict(x.split("=",1) for x in line.split() if "=" in x)
             for line in p.stdout.splitlines()]
 
@@ -153,8 +154,15 @@ with tempfile.TemporaryDirectory() as tmp:
         # The two witness squares and the final equality remain. The
         # constant square and sum can be replayed from their inputs.
         assert public.startswith("NO-FRI-5:3:16:512:"), public
-        verified=command("--verify-projection",root,plan,records,nonce,public,fri)
-        assert "with full integer opening" in verified
+        linked=command("--verify-projection",root,plan,records,nonce,public,fri)
+        assert "linked projection with full integer opening" in linked
+        # Both plans accept the same assignment and have identical ring rows.
+        # Only the linked check receives the plan whose bytes must match ROOT.
+        alternate=Path(tmp)/"alternate-plan"
+        alternate.write_text(plan.read_text().replace("lt 0 1","le 0 1"))
+        run(alternate,records)
+        command("--verify-projection",root,alternate,records,nonce,public,fri,
+                error="integer commitment mismatch")
         # Four live rows fit exactly the same padded domain as three.
         wrong_count=public.replace(":3:",":4:")
         command("--verify-projection",root,plan,records,nonce,wrong_count,fri,
@@ -180,15 +188,17 @@ with tempfile.TemporaryDirectory() as tmp:
         witness=[(f,f.read_bytes()) for f in [plan,records,nonce]]
         for f,_ in witness:
             f.unlink()
-        def sampled(statement,expected):
-            r=subprocess.run([replay,"--verify-fri",root,statement,fri],
+        def sampled(statement,expected,digest=root):
+            r=subprocess.run([replay,"--verify-fri",digest,statement,fri],
                              capture_output=True,cwd=empty,timeout=10)
             assert r.returncode==expected,(r.stdout,r.stderr)
             if expected==0:
-                assert b"sampled quotient and FRI openings" in r.stdout
+                assert b"FRI transcript only" in r.stdout
+                assert b"no plan or integer opening" in r.stdout
             else:
                 assert not r.stdout
         sampled(public,0)
+        sampled(public,1,pin)  # The supplied root still matters to the transcript.
         for changed in [wrong_count, public.replace(":3:",":03:"), public.replace("NO-FRI-5:3","NO-FRI-4"),
                         public.replace(":512:",":64:"),public.replace(":16:",":12:"),
                         public.replace(":16:",":016:"),public+"0",public[:-64]+"0"*64]:

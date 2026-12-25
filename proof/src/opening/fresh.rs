@@ -1,9 +1,9 @@
 //! Only a verifier with an independently pinned root can speculate.
 //! The prover validates the opening and root before selecting the field.
 use super::{
-    full_line, integer_hasher, parse_claim, projection_report, projection_rows, prove_tape,
-    ring_rows, verify_linked, Field, Layout, Payload, Plan, Producer, Projection, Proof, Record,
-    Tape,
+    full_line, integer_hasher, parse_claim, projection_rows, prove_tape, ring_rows,
+    verification_report, verify_linked, Field, Layout, Payload, Plan, Producer, Projection, Proof,
+    Record, Tape, COMPACT_PROJECTION,
 };
 use crate::{
     field::{Element, Table},
@@ -134,9 +134,10 @@ impl<'a> Opening<'a> {
         }
     }
 
-    /// Check a complete proof against an independently pinned root. In both
-    /// orders the digest and exact checks must succeed before any proposed
-    /// opening is compared or any sampled proof is accepted.
+    /// Check the linked projection against an independently pinned root and
+    /// statement. See [`crate::verify_fri`] for the exact checks on full and
+    /// compact openings. In both orders the digest and exact checks must
+    /// succeed before comparing openings or accepting a sampled proof.
     pub fn verify_projection(
         self,
         pin: [u8; 32],
@@ -193,6 +194,10 @@ impl<'a> Opening<'a> {
             }),
         };
         field.verify_quotient_fri(pin, claim, bytes, Some(query))?;
-        Ok(projection_report("reconstructed", claim.trace, bytes.len()))
+        Ok(verification_report(
+            COMPACT_PROJECTION,
+            claim.trace,
+            bytes.len(),
+        ))
     }
 }

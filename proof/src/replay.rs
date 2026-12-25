@@ -18,9 +18,18 @@ no-replay --verify-fri ROOT STATEMENT PROOF
 no-replay --verify-projection ROOT PLAN RECORD NONCE STATEMENT PROOF
 --boundary checks one $values record and emits its $boundary.
 Fresh products are reconstructed. Products of two witnesses keep their rows.
-Commit, trace, proof and verification commands accept either opening.
+Commit, trace, proof and linked verification accept full or compact openings.
+Both reveal the whole record.
 The default layout commits residual rows. --expanded commits all ring gates.
-FRI checks sampled arithmetic rows and folds. Both forms reveal the whole record. NO_JOBS sets the replay worker cap.";
+Pin ROOT and STATEMENT independently for both FRI checks.
+--verify-fri checks the FRI transcript only (sampled composition, folds and
+terminal value). It checks no plan or integer opening.
+--verify-projection also checks the opening against ROOT and the five
+outside evaluations against the plan's projected rows. For $values, it checks
+side comparisons and omitted definitions exactly and uses sampled FRI checks
+for retained ring gates. For $boundary, it checks every integer gate exactly.
+PLAN RECORD replays every integer gate exactly on full records without a proof.
+NO_JOBS sets the replay worker cap.";
 
 fn ioerr(e: io::Error) -> String {
     e.to_string()

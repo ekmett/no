@@ -391,7 +391,7 @@ impl Plan {
                 Ok(usize::from(hit))
             })?;
             let mut report = format!(
-            "checked revision {} q={} root={commitment} attempts={} coeff1={sample} {link} gates={} exact_reused={} chunks={}",
+            "exact replay revision {} q={} root={commitment} attempts={} coeff1={sample} {link} gates={} exact_reused={} chunks={}",
             i + 1,
             field.modulus(),field.attempts,
             self.gates.len(),

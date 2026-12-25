@@ -79,8 +79,10 @@ def compare_proofs(folder, link, full, previous=None, expected="accept ring link
         assert run(replay, "--prove-fri", "--stats", *flags, *original, measured,
                    expect_stats=stats) == statement
         assert measured.read_bytes() == reference.read_bytes()
-        assert "full integer opening" in run(
-            replay, "--verify-projection", *original, statement.strip(), measured)
+        status = run(replay, "--verify-projection", *original, statement.strip(), measured)
+        assert "full integer opening" in status
+        assert "exact side comparisons and omitted definitions" in status
+        assert "sampled FRI checks for retained ring gates" in status
         return statement.strip(), reference
 
     control, expanded = compare_layout("expanded", rows, "--expanded")
@@ -97,6 +99,7 @@ def compare_proofs(folder, link, full, previous=None, expected="accept ring link
     for public, proof in ((statement, tape), (control, expanded)):
         status = run(replay, "--verify-projection", *opening, public, proof)
         assert "reconstructed integer opening" in status
+        assert "all integer gates checked exactly" in status
     run(replay, "--verify-projection", *opening, control, tape, reject=True)
     run(replay, "--verify-projection", *opening, statement, expanded, reject=True)
     if previous is not None:

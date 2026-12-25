@@ -21,9 +21,9 @@
 | [`no-lean`](formal/README.md#executable-integer-checker) | Full integer record | Every decoded assignment respects the plan constants, width and all six arithmetic gate kinds. |
 | `no-replay` | Full integer record | All natural gates agree with the supplied assignment, and ring operations agree under a late test prime. |
 | [`no-replay --audit-delta`](#checking-changes-across-products) | Two or more full revisions | Pulling the change back through shared sums and products gives the same fingerprint difference as evaluating both assignments. |
-| `no-replay --verify-fri` | Sampled FRI openings | Authenticated table openings give the sampled quotient composition values and these pass the fold queries and terminal check. |
+| `no-replay --verify-fri` | Root, FRI statement and proof | Transcript only. Authenticated samples agree with the quotient composition, folds and terminal value. The plan and integer opening are unchecked. |
 | `no-replay --verify-link` | Full or compact opening and canonical wire column | The externally pinned root matches this plan, nonce and assignment. Every field cell is its prescribed reduction and all integer gates hold. |
-| `no-replay --verify-projection` | Full or compact integer opening and sampled proof | The five outside evaluations match the selected rows. Exact side comparisons, omitted definitions and sampled composition and fold checks pass. Compact decoding also checks every integer equation. |
+| `no-replay --verify-projection` | Plan, full or compact opening, nonce, root, FRI statement and proof | The opening matches the pinned root. The five outside evaluations match the projected rows and the sampled FRI checks pass. Side comparisons and omitted definitions are exact. Compact decoding checks every integer gate. |
 | `prove-tiles` | Bundle of Winterfell proofs | The arithmetic relation holds with one public integer per shared variable. |
 | Ordered synthesis | Winterfell proof | Every earlier short candidate fails and the indicated candidate succeeds. |
 | Sudoku uniqueness | Exact-cover tree | All completions agree, all are impossible, or two explicit grids differ. |
@@ -1040,11 +1040,27 @@ column fits below degree `n`.
 
 ### Checking the link to the plan
 
-`--verify-fri` alone checks sampled composition identities and folds.
-`--verify-projection` additionally verifies the integer opening against
-the pinned root. It derives the rows from the plan, checks every range,
-order and disequality, and checks all omitted definitions exactly. For a
-residual trace it also matches the active count.
+Choose the check according to the claim you need.
+
+- `--verify-fri` checks the **FRI transcript only**. The supplied root
+  selects the field and enters the transcript. The verifier authenticates
+  the sampled cells and checks composition identities, folds and the
+  terminal value. It has no plan or integer opening. Even the reported
+  residual row count comes from the public statement.
+- `--verify-projection` checks the **linked projection**. It also matches
+  the plan, nonce and expanded assignment to the pinned root, checks side
+  comparisons and omitted definitions exactly, and derives the projected
+  rows from the plan. It matches the residual count when present and
+  compares all five outside evaluations with those rows.
+- `no-replay PLAN RECORD` performs **exact replay** of one or more full
+  assignments. It checks the integer gates and their ring reductions
+  without a prior commitment, nonce or FRI proof.
+
+The library exposes the same choices through `verify_fri(..., None)`,
+`verify_fri(..., Some((record, nonce)))` and `plan.replay(records, None)`,
+respectively. A successful transcript check alone establishes no integer
+equation. For example, a residual statement with zero active rows leaves
+all the arithmetic to the integer checks.
 
 The verifier interpolates five columns without an FFT. Each active row
 contributes its Lagrange weight times its five entries. Padding contributes
@@ -1432,8 +1448,8 @@ cargo run --release --locked --manifest-path proof/Cargo.toml --example revision
 
 Each line reports the [session](proof/examples/revision_cost.rs) counters
 after its statement and proof bytes match fresh Horner evaluation and
-both sampled and linked verification succeed. The first call reuses no
-gates. On the repeat, `parsed_words` is zero and `exact_reused` counts
+both the transcript and linked projection checks succeed. The first call
+reuses no gates. On the repeat, `parsed_words` is zero and `exact_reused` counts
 every gate. The field sweeps run on every proof. The counters exclude
 the reference and verification work. This example uses a fixed nonce
 for local comparison and writes no proof files.

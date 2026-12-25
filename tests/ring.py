@@ -48,7 +48,7 @@ def proof(text):
     proof_file = root/f"proof{verified}"
     digest = run(replay,"--commit",expanded,full,nonce).strip()
     public = run(replay,"--prove-fri",digest,expanded,full,nonce,proof_file).strip()
-    assert "verified sampled projection" in run(
+    assert "linked projection with full integer opening" in run(
         replay,"--verify-projection",digest,expanded,full,nonce,public,proof_file)
     verified += 1
 

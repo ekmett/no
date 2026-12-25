@@ -593,8 +593,19 @@ fn parse_claim(public: &str, bytes: &[u8]) -> Result<Public, String> {
     Public::parse(public)
 }
 
-/// Verify the sampled quotient and FRI openings. To also check the
-/// projection, supply a record and the nonce that opens the pinned root.
+/// Check the FRI transcript against an independently pinned root and statement.
+///
+/// With `None`, success covers only the authenticated sampled composition,
+/// folds and terminal value. The root seeds the transcript. No plan or
+/// integer opening is checked, even when the statement names a row count.
+///
+/// With `Some((record, nonce))`, also match the plan and assignment to the
+/// root and compare all five outside evaluations with the plan's projected
+/// rows. Full openings check side comparisons and omitted definitions
+/// exactly and use sampled FRI checks for retained ring gates. Compact
+/// reconstruction checks every integer gate exactly.
+/// See [`Opening::verify_projection`] for a fresh opening and [`Plan::replay`]
+/// for exact replay without a proof.
 pub fn verify_fri(
     root: [u8; 32],
     public: &str,
@@ -608,7 +619,8 @@ pub fn verify_fri(
     }
     Field::select(&root)?.verify_quotient_fri(root, claim, bytes, None)?;
     Ok(verification_report(
-        "sampled quotient and FRI openings",
+        "FRI transcript only (sampled composition, folds and terminal value), \
+         no plan or integer opening checked",
         claim.trace,
         bytes.len(),
     ))
@@ -642,11 +654,10 @@ fn verify_linked(
     let graph = r.graph;
     ring_rows(graph)?;
     let layout = claim.trace.layout();
-    let kind = r.kind();
     // The prover cannot decide which equations go uncommitted. Derive the
     // same ordered schedule independently and require exact equality for
     // every omitted affine definition as well as every side condition.
-    match r.payload {
+    let scope = match r.payload {
         Payload::Compact(b) => {
             let used = projection_rows(b.tape(), claim)?;
             let field = Field::select(&root)?;
@@ -659,6 +670,7 @@ fn verify_linked(
                 used,
             };
             field.verify_quotient_fri(root, claim, bytes, Some(query))?;
+            COMPACT_PROJECTION
         }
         Payload::Full(ref words) => {
             let tape = Tape::compile(graph)?;
@@ -672,25 +684,24 @@ fn verify_linked(
                 rows: &mut tape.committed(layout),
             };
             field.verify_quotient_fri(root, claim, bytes, Some(query))?;
+            FULL_PROJECTION
         }
-    }
-    Ok(projection_report(kind, claim.trace, bytes.len()))
+    };
+    Ok(verification_report(scope, claim.trace, bytes.len()))
 }
 
-fn projection_report(kind: &str, trace: Trace, len: usize) -> String {
-    verification_report(
-        &format!("sampled projection with {kind} integer opening"),
-        trace,
-        len,
-    )
-}
+const FULL_PROJECTION: &str = "linked projection with full integer opening \
+    (commitment, five outside evaluations, exact side comparisons and omitted definitions, \
+    sampled FRI checks for retained ring gates)";
+const COMPACT_PROJECTION: &str = "linked projection with reconstructed integer opening \
+    (commitment, five outside evaluations, all integer gates checked exactly, sampled FRI checks)";
 
 fn verification_report(kind: &str, trace: Trace, len: usize) -> String {
     let layout = match trace {
         Trace::Expanded => "expanded".into(),
         Trace::Residual(active) => format!("residual rows={active}"),
     };
-    format!("verified {kind}, {len} bytes, layout={layout}")
+    format!("checked {kind}, {len} bytes, layout={layout}")
 }
 
 pub const MAX_PROOF_BYTES: usize = 2 << 20;
