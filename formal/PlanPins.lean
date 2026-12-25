@@ -24,7 +24,7 @@ def marks (row : List Entry) := (row.headD (entry [])).pins.map Prod.snd
 def joined (ps : List Entry) := ps.flatMap Entry.pins
 
 private abbrev Checked (profile : Nat → List Nat) (xs : List Nat) (rows : Rows) :=
-  ∀ r ∈ rows, ∀ p ∈ r, Bijective p.pins ∧ (pin profile xs p.pins).isSome ∧
+  ∀ r ∈ rows, ∀ p ∈ r, (Bijective p.pins ∧ (pin profile xs p.pins).isSome) ∧
     p.pins.map Prod.snd = marks r
 
 abbrev Valid (profile : Nat → List Nat) (xs : List Nat) (rows : Rows) :=
@@ -64,8 +64,10 @@ private theorem slots :
 private abbrev Members (rows : Rows) (ps : List Entry) :=
   rows.length = ps.length ∧ ∀ e ∈ rows.zip ps, e.2 ∈ e.1
 
-private theorem chosen (good : Checked profile xs rows) (choice : Members rows ps) :
-    (∀ p ∈ ps, Bijective p.pins ∧ (pin profile xs p.pins).isSome) ∧
+private theorem chosen {P : Entry → Prop}
+    (good : ∀ r ∈ rows, ∀ p ∈ r, P p ∧ p.pins.map Prod.snd = marks r)
+    (choice : Members rows ps) :
+    (∀ p ∈ ps, P p) ∧
     (joined ps).map Prod.snd = rows.flatMap marks := by
   induction rows generalizing ps with
   | nil =>
@@ -77,9 +79,9 @@ private theorem chosen (good : Checked profile xs rows) (choice : Members rows p
     | cons p ps =>
       obtain ⟨mem,later⟩ := List.forall_mem_cons.mp choice.2
       obtain ⟨first,rest⟩ := List.forall_mem_cons.mp good
-      obtain ⟨spec,found,same⟩ := first p mem
+      obtain ⟨spec,same⟩ := first p mem
       obtain ⟨each,eq⟩ := ih rest ⟨Nat.succ.inj choice.1,later⟩
-      refine ⟨List.forall_mem_cons.mpr ⟨⟨spec,found⟩,each⟩,?_⟩
+      refine ⟨List.forall_mem_cons.mpr ⟨spec,each⟩,?_⟩
       rw [joined,List.flatMap_cons,List.map_append,same,List.flatMap_cons,← eq]
       rfl
 
@@ -107,18 +109,33 @@ private theorem placed (rows : Rows) :
       obtain ⟨hit,rest⟩ := List.forall_mem_append.mp all
       exact ⟨⟨p,mem,hit⟩,ps,⟨Nat.succ.inj choice.1,later⟩,rest⟩
 
+abbrev Named (rows : Rows) :=
+  (rows.flatMap marks).Nodup ∧ ∀ r ∈ rows, ∀ p ∈ r, p.pins.map Prod.snd = marks r
+
 -- Distinct names already placed in one assignment cannot share a slot.
-theorem placed_iff (ok : Valid profile xs rows) :
+private theorem named_iff (ok : Named rows) :
     (∀ r ∈ rows, ∃ p ∈ r, Placed p.pins ys) ↔
       ∃ ps, Uniform.Allowed separate rows ps ∧ Placed (joined ps) ys := by
   rw [placed]
   constructor
   · rintro ⟨ps,choice,all⟩
-    have names := (chosen ok.2.2.2 choice).2
-    have nd := Connection.unique_slots (names.symm ▸ ok.2.2.1) all
+    have names := (chosen (P := fun _ => True)
+      (fun r h p hp => ⟨trivial,ok.2 r h p hp⟩) choice).2
+    have nd := Connection.unique_slots (names.symm ▸ ok.1) all
     exact ⟨ps,⟨choice.1,choice.2,(slots.mp nd).2⟩,all⟩
   · rintro ⟨ps,choice,all⟩
     exact ⟨ps,⟨choice.1,choice.2.1⟩,all⟩
+
+theorem placed_iff (ok : Valid profile xs rows) :
+    (∀ r ∈ rows, ∃ p ∈ r, Placed p.pins ys) ↔
+      ∃ ps, Uniform.Allowed separate rows ps ∧ Placed (joined ps) ys :=
+  named_iff ⟨ok.2.2.1,fun r h p hp => (ok.2.2.2 r h p hp).2⟩
+
+theorem supported_iff (names : Named rows)
+    (valid : Valid profile xs (Uniform.supported separate rows)) :
+    (∀ r ∈ Uniform.supported separate rows, ∃ p ∈ r, Placed p.pins ys) ↔
+      ∀ r ∈ rows, ∃ p ∈ r, Placed p.pins ys := by
+  simp only [placed_iff valid,named_iff names,Uniform.supported_iff]
 
 private theorem positions_of_placed {pins : Pins} (nd : ys.Nodup) (hit : Placed pins ys) :
     positions (pins.map Prod.snd) ys = some pins := by
@@ -146,7 +163,7 @@ theorem restored (ok : Valid profile xs rows) (choice : Uniform.Allowed separate
       obtain ⟨mem,later⟩ := List.forall_mem_cons.mp choice.2.1
       obtain ⟨hit,rest⟩ := List.forall_mem_append.mp placed
       obtain ⟨first,more⟩ := List.forall_mem_cons.mp good
-      have names := (first p mem).2.2
+      have names := (first p mem).2
       have tail := ih ⟨Nat.succ.inj choice.1,later,(List.pairwise_cons.mp choice.2.2).2⟩ rest more
       have back : entry p.pins = p := by
         obtain ⟨pins,mask,eq⟩ := p
@@ -158,6 +175,7 @@ theorem restored (ok : Valid profile xs rows) (choice : Uniform.Allowed separate
 
 #print axioms joined_ok
 #print axioms placed_iff
+#print axioms supported_iff
 #print axioms restored
 
 #guard Id.run do

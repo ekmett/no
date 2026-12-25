@@ -866,9 +866,24 @@ suffices when every earlier choice removes a fixed number of starts
 from that row, and two compatible earlier choices never remove the
 same start. The planner checks these conditions with exact slot
 masks and masks of blocked starts. It reserves work for constructing
-and comparing the masks before checking them. If the conditions
-fail, the general matcher still has the original types and its
-remaining work budget.
+and comparing the masks before checking them. A successful check
+keeps the original rows, digit order and budget.
+
+If the check fails, the planner can make one support pass. A start
+needs a compatible partner in each other row. The pass looks at the
+retained earlier starts and the original later starts. It keeps their
+relative order. For example, in a seven-cycle two markers can force
+the edges `0 → 1` and `2 → 3`. Both block `1 → 2`. Removing that
+start once leaves `4 → 5` and `5 → 6` for a third edge. Without the
+markers, every edge has partners, but the first two choices can leave
+one or two starts. A fixed radix still cannot describe that row.
+
+Each pair of starts from different rows costs at most two slot
+comparisons during the pass. The planner pays for the pass before
+running it. Only changed, nonempty rows warrant a second check.
+If any viable input order fails, the general matcher gets the original
+types and the remaining budget. A failed attempt can leave too little
+work for a general match that previously fit.
 
 Every index must occur in the markers. A rigid family needs one
 available occurrence per reference after reserving the markers

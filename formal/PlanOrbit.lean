@@ -221,7 +221,7 @@ private theorem agreement {s : Scope} {goal o ds xs} (legal : Legal s goal o ds)
     obtain ⟨pair,covered,ne,_,built⟩ := checked
     unfold Permitted Orbit.placement at valid
     rw [rule] at valid
-    obtain ⟨source,first,last⟩ := Rename.applied built covered valid
+    obtain ⟨source,first,last⟩ := Rename.applied built covered ((c.same _ _ _).mp valid)
     have target := samples c.other (by simp [pair])
     simp only [Orbit.target,rule] at target
     simp only [Orbit.body,rule]
@@ -252,7 +252,7 @@ theorem paired_rank {s : Scope} {goal o ds xs} (legal : Legal s goal o ds)
   rw [Placement.rankable rank]
   unfold Orbit.placement
   rw [rule]
-  exact (Rename.allowed_iff found built valid value.2 target.2).trans and_assoc.symm
+  exact (c.same _ _ _).trans ((Rename.allowed_iff found built valid value.2 target.2).trans and_assoc.symm)
 
 -- At a selected permutation the sample has exactly one canonical
 -- abstraction. Unselected names remain ambient references.

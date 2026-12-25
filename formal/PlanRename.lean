@@ -178,13 +178,18 @@ structure Change where
   other : List Nat
   target : Ty
   needs : Edges
+  -- Check the original search result. Ranking may use a smaller matrix
+  -- with exactly the same placements, prepared once during recognition.
+  source : Placement
   placement : Placement
+  same : ∀ profile xs ys, Placement.Allowed profile xs placement ys ↔
+    Placement.Allowed profile xs source ys
 
 abbrev Change.Valid (c : Change) (ds : List Tower.Field) (a names : List Nat)
     (profile : Nat → List Nat) (p : Ty) :=
   Tower.samples ds = [a,c.other] ∧ Action.Valid a c.other names ∧ a ≠ c.other ∧
   (∀ e ∈ c.needs, e ∈ observations p c.target) ∧
-  search profile names a c.other c.needs p c.target = some c.placement
+  search profile names a c.other c.needs p c.target = some c.source
 
 #print axioms allowed_iff
 #print axioms applied

@@ -558,9 +558,10 @@ Two obligations govern the next implementation steps.
   supply missing edges forced at every viable start. One partial
   placement suffices when the remaining slots cannot affect either
   observed type. Several partial paths can jointly determine
-  the payload when each earlier choice rules out a fixed,
-  disjoint share of each later row. Variable numbers of surviving
-  starts and overlapping exclusions remain open.
+  the payload. Removing starts that lack a partner in another row
+  can expose fixed, disjoint losses even when two pins block the
+  same start. Overlap among supported starts and variable numbers
+  of survivors remain open.
   Conversion and inference without an independent index observation
   remain open.
 - **Projection.** The [reverse pass](formal/WireOpening.lean) reduces

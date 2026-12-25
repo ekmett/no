@@ -1836,7 +1836,17 @@ occurrence has a witness row whose placements agree on its image.
 using fixed radices. Earlier rows must block a uniform number of
 starts. Blocked sets must be disjoint for compatible choices.
 The decision procedure builds each mask once per target row and
-candidate. Each trial stores only the distinct lexical names whose
+candidate. If this check fails, [`Uniform.supported_iff`](PlanUniform.lean)
+permits a single pass over the rows. Every complete choice witnesses
+support in each other row, with compatibility tested from earlier to
+later. [`PinRows.supported_iff`](PlanPins.lean) lifts this equivalence
+to the original lexical pins. [`Pattern.rankedOrbit`](Pattern.lean)
+pays for the pass and any recheck, then stores the successful rows
+for selection and inverse ranking. [`Rename.Change`](PlanRename.lean)
+retains the original search result for verification. A supported
+start need not belong to any complete choice.
+
+Each trial stores only the distinct lexical names whose
 images it certifies. Repeated occurrences reuse those facts. The
 work estimate also allows for substitution depth at each payload
 node. [`PinRows.placed_iff`](PlanPins.lean) equates simultaneous

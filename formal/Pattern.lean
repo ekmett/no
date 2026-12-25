@@ -1106,7 +1106,7 @@ private def paired (src : Sources) (o : Orbit) (others : List Ty) : Work (Option
       let work := matchingWork o.indices.length rows
       if (← get).remaining < work then return none
       spend work
-    return some [{o with payload := p,change := some ⟨b,q,needs,chosen⟩}]
+    return some [{o with payload := p,change := some ⟨b,q,needs,chosen,chosen,fun _ _ _ => Iff.rfl⟩}]
   let some left ← assign p q facts | return none
   let some right ← assign q p (facts.map Prod.swap) | return none
   return some (left ++ right)
@@ -1154,6 +1154,58 @@ private def recognize (src : Sources) (goal : Ty) (d : Declaration) (k : Nat) :
     out := ⟨d.id,fields,selection,xs,Markers.render p,none⟩ :: out
   return some out.reverse
 
+-- A support pass visits each start and tests each cross-row pair
+-- at most twice. The original rows are nonempty at this point.
+private def supportWork (slots : Nat) (rows : PinRows.Rows) : Nat := Id.run do
+  let mut choices := 0
+  let mut pairs := 0
+  for row in rows do
+    let n := row.length
+    pairs := pairs + choices * n
+    choices := choices + n
+  return choices + 2 * pairs * (1 + (slots + 255) / 256)
+
+-- Check the old lexical names only if something changed. Row heads
+-- supply the name lists, and every trial pins at most 'slots' names.
+private def nameWork (slots : Nat) (rows : PinRows.Rows) : Nat := Id.run do
+  let mut names := 0
+  let mut work := 0
+  for row in rows do
+    let n := (row.headD (PinRows.entry [])).pins.length
+    work := work + n + row.length * (n + slots)
+    names := names + n
+  return work + names * names
+
+-- Leave every previously ranked schedule alone, including rows with
+-- unreachable starts. Only a failed check can trigger a support pass.
+private def rankedOrbit (o : Orbit) : Work (Option Orbit) := do
+  if o.Ranked then return some o
+  let some c := o.change | return none
+  match h : c.placement with
+  | .paths .. => return none
+  | .pinned rows =>
+    -- A deletion from singleton rows can only empty a row.
+    if rows.length < 2 || rows.all (·.length ≤ 1) then return none
+    let work := supportWork o.indices.length rows
+    if (← get).remaining < work then return none
+    spend work
+    let kept := Uniform.supported PinRows.separate rows
+    if kept.map List.length == rows.map List.length || kept.any List.isEmpty then return none
+    let check := nameWork o.indices.length rows + matchingWork o.indices.length kept
+    if (← get).remaining < check then return none
+    spend check
+    if names : PinRows.Named rows then
+      if valid : PinRows.Valid o.profile o.indices kept then
+        let reduced : Rename.Change := {c with
+          placement := .pinned kept
+          same := by
+            intro profile xs ys
+            apply Iff.trans _ (c.same profile xs ys)
+            rw [h]
+            simp only [Placement.Allowed,kept,PinRows.supported_iff names valid] }
+        return some {o with change := some reduced}
+    return none
+
 -- Check and charge one representative for each candidate payload.
 -- The other orders permute the same marker domains and rename the
 -- same payload. Keep every distinct source specialization.
@@ -1165,7 +1217,7 @@ private def symbolic (src : Sources) (goal : Ty) (d : Declaration) (t : Template
     let k := o.indices.length
     unless t.rigid.motives == 1 && t.rigid.indices == k && t.rigid.sites.length == k+o.premises.length+1 do
       return none
-    unless o.Ranked do return none
+    let some o ← rankedOrbit o | return none
     let first := Placement.seed o.profile o.indices o.placement
     let ds := o.ports first
     unless exposed [] (Port.demand ds) do return none

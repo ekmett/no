@@ -1165,6 +1165,21 @@ with tempfile.TemporaryDirectory() as tmp:
 
     check_partial_layouts()
 
+    def check_placement_terms(terms):
+        first = None
+        records = set()
+        for term in terms:
+            graph, words = encode(term)
+            dag.write_text(graph)
+            run(lean, "--link-spine", source, plan, full, dag)
+            if first is None:
+                first = graph
+            else:
+                dag.write_text(first)
+                run(lean, "--link-spine", source, plan, full, dag, reject=True)
+            records.add(words)
+        assert len(records) == len(terms)
+
     def check_joint_placements(size, candidates):
         # Two observed edges can leave further edges in both cycles
         # undetermined. Recover each placement and every free name.
@@ -1185,21 +1200,12 @@ with tempfile.TemporaryDirectory() as tmp:
                  f"%synth use : pi (0 {names('n', slots)} : nat). "
                  f"{markers('n')}p n0 n{size} -o p n1 n{size+1} -o o.")
         start = f"{names('n', slots)} {names('x', slots)} h q => k "
-        first = None
-        records = set()
+        terms = []
         for order, reverse in candidates:
             a, b, tail = (1, size + 1, "q h") if reverse else (0, size, "h q")
             body = f"({names('s', slots)} => p s{order.index(a)} s{order.index(b)})"
-            graph, words = encode(start + f"{body} {names('n', order)} {names('x', order)} {tail}")
-            dag.write_text(graph)
-            run(lean, "--link-spine", source, plan, full, dag)
-            if first is None:
-                first = graph
-            else:
-                dag.write_text(first)
-                run(lean, "--link-spine", source, plan, full, dag, reject=True)
-            records.add(words)
-        assert len(records) == len(candidates)
+            terms.append(start + f"{body} {names('n', order)} {names('x', order)} {tail}")
+        check_placement_terms(terms)
 
     check_joint_placements(3, [([0, 1, 2, 3, 4, 5], False),
                                ([1, 2, 0, 5, 3, 4], False),
@@ -1208,6 +1214,43 @@ with tempfile.TemporaryDirectory() as tmp:
     # Both observed edges may fit in one square at opposite positions.
     check_joint_placements(4, [([0, 1, 2, 3, 4, 5, 6, 7], False),
                                ([0, 1, 4, 5, 2, 3, 6, 7], False)])
+
+    def check_pinned_cycle():
+        # Red fixes n0 at slot 0 and blue fixes n3 at slot 3.
+        # Forward, 0→1 and 2→3 both rule out 1→2. Reverse, the
+        # forced edges leave only one place for the last pair.
+        slots = range(7)
+
+        def names(prefix, order):
+            return " ".join(f"{prefix}{i}" for i in order)
+
+        def markers(prefix):
+            tags = "".join(f"tag {prefix}{i} -o " for i in slots)
+            return tags + f"red {prefix}0 -o blue {prefix}3 -o "
+
+        plan_for("tag : nat -> type. red : nat -> type. blue : nat -> type. "
+                 "p : nat -> nat -> nat -> type. o : type. "
+                 f"k : pi (0 f : {'nat -> ' * len(slots)}type) (0 {names('i', slots)} : nat). "
+                 f"{markers('i')}f {names('i', slots)} -o f {names('i', [*slots[1:], 0])} -o o. "
+                 f"%synth use : pi (0 {names('n', slots)} : nat). "
+                 f"{markers('n')}p n0 n2 n4 -o p n1 n3 n5 -o o.")
+        start = f"{names('n', slots)} {names('x', slots)} r b h q => k "
+        terms = []
+        for step, tail in [(1, "h q"), (-1, "q h")]:
+            for i in slots:
+                # Positions of n0 through n5, then the sole unused slot.
+                at = [0, step % 7, 3 - step, 3, i, (i + step) % 7]
+                if len(set(at)) != len(at):
+                    continue
+                at.extend(set(slots) - set(at))
+                order = [at.index(j) for j in slots]
+                args = at[:6:2] if step == 1 else at[1:6:2]
+                body = f"({names('s', slots)} => p {names('s', args)})"
+                terms.append(start + f"{body} {names('n', order)} {names('x', order)} r b {tail}")
+        assert len(terms) == 3
+        check_placement_terms(terms)
+
+    check_pinned_cycle()
 
     # The last occurrence of c can coincide with either argument
     # position. The general matcher retains both canonical readings.

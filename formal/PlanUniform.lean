@@ -13,6 +13,63 @@ abbrev Allowed (rows : List (List α)) (ys : List α) :=
   rows.length = ys.length ∧ (∀ e ∈ rows.zip ys, e.2 ∈ e.1) ∧
     ys.Pairwise (fun a b => ok a b = true)
 
+-- Visit each row once, using retained earlier starts and original later
+-- starts. Each other row must offer a witness in the correct direction.
+-- These witnesses need not work together. Fixed still checks the survivors.
+private def prune (ps : List (List α)) : List (List α) → List (List α)
+  | [] => []
+  | r::rs =>
+    let kept := r.filter fun x =>
+      (ps.all fun p => p.any (ok · x)) && (rs.all fun q => q.any (ok x))
+    kept :: prune (kept::ps) rs
+
+private theorem allowed_cons {x : α} {xs r : List α} {rs : List (List α)} :
+    Allowed ok (r::rs) (x::xs) ↔ x ∈ r ∧ Allowed ok rs xs ∧ ∀ y ∈ xs, ok x y = true := by
+  simp [Allowed,List.pairwise_cons,and_assoc,and_left_comm,and_comm]
+
+-- A full choice supplies every needed witness, including one per
+-- already processed row that works for the entire remaining suffix.
+private theorem prune_iff (ps rows : List (List α)) (ys : List α)
+    (prior : ∀ p ∈ ps, ∃ a ∈ p, ∀ b ∈ ys, ok a b = true) :
+    Allowed ok (prune ok ps rows) ys ↔ Allowed ok rows ys := by
+  induction rows generalizing ps ys with
+  | nil => simp [prune]
+  | cons r rs ih =>
+    cases ys with
+    | nil => simp [Allowed,prune]
+    | cons x xs =>
+      rw [prune,allowed_cons,allowed_cons]
+      have tail (p : List α) (mem : x ∈ p) (good : ∀ y ∈ xs, ok x y = true) :=
+        ih (p::ps) xs (List.forall_mem_cons.mpr ⟨⟨x,mem,good⟩,fun q h => by
+          obtain ⟨a,ha,fit⟩ := prior q h
+          exact ⟨a,ha,(List.forall_mem_cons.mp fit).2⟩⟩)
+      constructor
+      · rintro ⟨hit,rest,good⟩
+        exact ⟨(List.mem_filter.mp hit).1,(tail _ hit good).mp rest,good⟩
+      · rintro ⟨hit,rest,good⟩
+        suffices kept : x ∈ r.filter (fun z =>
+            (ps.all fun p => p.any (ok · z)) && (rs.all fun q => q.any (ok z))) from
+          ⟨kept,(tail _ kept good).mpr rest,good⟩
+        refine List.mem_filter.mpr ⟨hit,Bool.and_eq_true_iff.mpr
+          ⟨List.all_eq_true.mpr ?_,List.all_eq_true.mpr ?_⟩⟩
+        · intro p h
+          obtain ⟨a,ha,fit⟩ := prior p h
+          exact List.any_eq_true.mpr ⟨a,ha,fit _ List.mem_cons_self⟩
+        · intro q h
+          obtain ⟨i,read⟩ := List.mem_iff_getElem?.mp h
+          have bound : i < xs.length := rest.1 ▸ (List.getElem?_eq_some_iff.mp read).choose
+          have mem := rest.2.1 (q,xs[i]) (List.mem_iff_getElem?.mpr
+            ⟨i,List.getElem?_zip_eq_some.mpr ⟨read,List.getElem?_eq_getElem bound⟩⟩)
+          exact List.any_eq_true.mpr ⟨xs[i],mem,good _ (List.getElem_mem bound)⟩
+
+def supported (rows : List (List α)) := prune ok [] rows
+
+theorem supported_iff (rows : List (List α)) (ys : List α) :
+    Allowed ok (supported ok rows) ys ↔ Allowed ok rows ys :=
+  prune_iff ok [] rows ys (by simp)
+
+#print axioms supported_iff
+
 private def loss (r : List α) (x : α) := r.countP fun y => !ok x y
 
 private def charge (r : List α) (p : List α) :=
@@ -312,12 +369,41 @@ private def cycle (i n : Nat) := (List.range n).map fun x => (i+x,i+(x+1)%n)
 #guard let row := [(0,1),(1,2),(2,3),(4,5)]
        !decide (Valid disjoint [row,row])
 
--- Compatible singleton rows can share a blocked high bit even when
--- there is ample room left in the final row.
+-- A shared exclusion removes the high bit once. A start blocked by
+-- just one earlier row can also be dead in an already valid schedule.
 #guard Id.run do
   let rows := [[300],[301],List.range 257]
   let clear := fun a b : Nat => !(a ≥ 300 && b == a - 45)
   let overlap := fun a b : Nat => !(a ≥ 300 && b == 256)
-  return decide (Valid clear rows) && !decide (Valid overlap rows)
+  let live := supported overlap rows
+  return decide (Valid clear rows) && bases clear rows == [1,1,255] &&
+    select clear rows [0,0,254] == [300,301,254] &&
+    rank clear rows [300,301,254] == some [0,0,254] &&
+    rank clear rows [300,301,255] == none && !decide (Valid overlap rows) &&
+    decide (Valid overlap live) && bases overlap live == [1,1,256]
+
+-- Every edge has a partner in each other row. The third fanout
+-- nevertheless depends on how far apart the first two edges are.
+#guard Id.run do
+  let row := cycle 0 7
+  let rows := [row,row,row]
+  return supported disjoint rows == rows && !decide (Valid disjoint rows) &&
+    (available disjoint [(0,1),(2,3)] row).length == 2 &&
+    (available disjoint [(0,1),(3,4)] row).length == 1
+
+-- The middle edge has no partner, even if tried first.
+#guard Id.run do
+  let path := [(1,2),(0,1),(2,3)]
+  let rows := supported disjoint [path,path]
+  return !decide (Valid disjoint [path,path]) && decide (Valid disjoint rows) &&
+    bases disjoint rows == [2,1] && select disjoint rows [0,0] == [(0,1),(2,3)] &&
+    rank disjoint rows [(2,3),(0,1)] == some [1,0]
+
+-- Each support query must preserve the earlier-to-later direction.
+#guard Id.run do
+  let lt := fun x y : Nat => decide (x < y)
+  let rows := supported lt [[3,1],[2],[1,4,5]]
+  return decide (Valid lt rows) && bases lt rows == [1,1,2] &&
+    select lt rows [0,0,1] == [1,2,5] && rank lt rows [1,2,5] == some [0,0,1]
 
 end No.Pattern.Uniform
