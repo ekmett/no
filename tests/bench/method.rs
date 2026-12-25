@@ -2115,6 +2115,70 @@ fn named_definition(input: &mut Batch) -> Result<(), String> {
     Ok(())
 }
 
+// Two earlier transport declarations have the same type. Neither can
+// prove a right node without first supplying a proof for a left node.
+fn direct_definition(input: &mut Batch) -> Result<(), String> {
+    let modules = Modules::default();
+    let header = "%data tree : nat -> type where
+         leaf : tree 0.
+         left : pi (0 i : nat) (1 x y : tree i). tree (add i 1).
+         right : pi (0 i : nat) (1 x y : tree i). tree (add i 1).
+       %end.
+       p : pi (0 i : nat) (0 t : tree i). type.";
+    let change = "pi (0 i : nat) (0 x y : tree i).
+       p (add i 1) (left i y x) -o p (add i 1) (right i x y)";
+    let methods = "base : p 0 leaf.
+       first : pi (0 i : nat) (1 x y : tree i). p (add i 1) (left i x y).
+       second : pi (0 i : nat) (1 x y : tree i). p (add i 1) (right i x y)";
+    let goal = "%synth use : pi (0 i : nat) (1 x y : tree i). p (add i 1) (right i x y).";
+    let call = "use = i x y => tree_caseDep (j t => p j t)
+       {add i 1} (right i x y) <base,<first,second>>.";
+    let prefix = format!("{header} turn : {change}. other : {change}. {methods}");
+    let signature = format!("{prefix}.");
+    let source = format!("{signature} {goal}");
+    let mut shadow = modules.statement(&source, BUDGET)?;
+    let dag = shadow.compile_proof(call)?;
+    assert_eq!(shadow.replay(&dag)?, 1);
+    let mut k = Kernel::new(BUDGET);
+    Parser::new(&signature)?.run(&mut k, false)?;
+    let (ty, t) = judgment(&mut k, &dag)?;
+    let trace = trace_step(&mut k, t, Stage::Demand)?;
+    let method = graph(&mut k, ty, trace.step.method)?;
+    assert_eq!(shadow.replay(&method)?, 1);
+    input.push("direct-body", 4, &source, &dag, &method);
+    for helper in ["turn", "other"] {
+        let rhs = format!("i x y => {helper} i x y (first i y x)");
+        let full = format!("{prefix} = {rhs}.");
+        let real = format!("{full} {goal}");
+        let mut claim = modules.statement(&real, BUDGET)?;
+        let before = claim.compile_proof(call)?;
+        let expected = claim.compile_proof(&format!("use = {rhs}."))?;
+        assert_eq!(claim.replay(&before)?, 1);
+        assert_eq!(claim.replay(&expected)?, 1);
+        let mut actual = Kernel::new(BUDGET);
+        Parser::new(&full)?.run(&mut actual, false)?;
+        let (goal_ty, term) = judgment(&mut actual, &before)?;
+        let reached = trace_step(&mut actual, term, Stage::Demand)?;
+        assert_eq!(graph(&mut actual, goal_ty, reached.head)?, expected);
+        writeln!(input.data, "{real}\n\n{before}\n{expected}").unwrap();
+    }
+    // The same uses and domains, but the terminal subject is right i y x.
+    let wrong = format!("{prefix} = i x y => turn i y x (first i x y). {goal}");
+    assert!(modules.statement(&wrong, BUDGET).is_err());
+    let opposite = format!(
+        "{signature} %synth use : pi (0 i : nat) (1 x y : tree i).
+        p (add i 1) (right i y x)."
+    );
+    let mut changed = modules.statement(&opposite, BUDGET)?;
+    let swapped = changed.compile_proof("use = i x y => turn i y x (first i x y).")?;
+    assert_eq!(changed.replay(&swapped)?, 1);
+    assert!(shadow.replay(&swapped).is_err());
+    writeln!(input.data, "{swapped}").unwrap();
+    let reordered = format!("{header} other : {change}. turn : {change}. {methods}. {goal}");
+    writeln!(input.data, "{reordered}\n").unwrap();
+    Ok(())
+}
+
 fn named_step(
     input: &mut Batch,
     rule: &str,
@@ -2961,6 +3025,7 @@ fn case_steps() -> Result<(), String> {
     definition_cases(&mut input)?;
     named_cases(&mut input)?;
     named_definition(&mut input)?;
+    direct_definition(&mut input)?;
     natural_handlers(&mut input)?;
     prefix_handlers(&mut input)?;
     object_handlers(&mut input)?;

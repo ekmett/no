@@ -9,15 +9,21 @@ open Eliminators Replay Usage
 open Explicit (Raw)
 variable {σ : Eliminators.Signature}
 
-private theorem append_locals (σ : Eliminators.Signature) (tail : Telescope) (t : Raw) :
-    let more := {σ with locals := σ.locals ++ tail}
+-- A later graph can materialize an earlier declaration omitted by
+-- the caller. All existing lookups and lexical positions must agree.
+def Extends (old more : Nat → Option Raw) :=
+  ∀ {k a}, old k = some a → more k = some a
+
+private theorem weaken (σ : Eliminators.Signature) (tail : Telescope) (t : Raw)
+    {moreGlobals : Nat → Option Raw} (extendsAt : Extends σ.globals moreGlobals) :
+    let more := {σ with locals := σ.locals ++ tail, globals := moreGlobals}
     (∀ z, σ.infer t = some z → more.infer t = some z) ∧
     ∀ a u, σ.check a t = some u → more.check a t = some u := by
   have both (s : Eliminators.Signature) (x : Raw) (neutral : ∀ b, x ≠ .lam b)
       (kept : ∀ z, s.infer x = some z →
-        Signature.infer {s with locals := s.locals ++ tail} x = some z) :
+        Signature.infer {s with locals := s.locals ++ tail, globals := moreGlobals} x = some z) :
       ∀ a u, s.check a x = some u →
-        Signature.check {s with locals := s.locals ++ tail} a x = some u := by
+        Signature.check {s with locals := s.locals ++ tail, globals := moreGlobals} a x = some u := by
     intro a u hit
     rw [Signature.check.eq_2 _ _ _ neutral] at hit ⊢
     obtain ⟨z,found,ok⟩ := Option.bind_eq_some_iff.mp hit
@@ -31,10 +37,18 @@ private theorem append_locals (σ : Eliminators.Signature) (tail : Telescope) (t
     rw [Signature.check]
     dsimp only
     simp only [entry]
-    exact Option.bind_eq_some_iff.mpr ⟨v,(ih {σ with locals := (q,x)::σ.locals}).2 _ _ body,rfl⟩
+    exact Option.bind_eq_some_iff.mpr ⟨v,(ih {σ with locals := (q,x)::σ.locals} extendsAt).2 _ _ body,rfl⟩
+  | atom k =>
+    have kept (z) (hit : σ.infer (.atom k) = some z) :
+        Signature.infer {σ with locals := σ.locals ++ tail, globals := moreGlobals}
+          (.atom k) = some z := by
+      rw [Signature.infer] at hit ⊢
+      obtain ⟨ty,found,done⟩ := Option.bind_eq_some_iff.mp hit
+      exact Option.bind_eq_some_iff.mpr ⟨ty,extendsAt found,done⟩
+    exact ⟨kept,both _ _ (by simp) kept⟩
   | var i =>
     have kept (z) (hit : σ.infer (.var i) = some z) :
-        Signature.infer {σ with locals := σ.locals ++ tail} (.var i) = some z := by
+        Signature.infer {σ with locals := σ.locals ++ tail, globals := moreGlobals} (.var i) = some z := by
       rw [Signature.infer] at hit ⊢
       obtain ⟨⟨q,a⟩,found,done⟩ := Option.bind_eq_some_iff.mp hit
       cases done
@@ -45,22 +59,45 @@ private theorem append_locals (σ : Eliminators.Signature) (tail : Telescope) (t
     exact ⟨kept,both _ _ (by simp) kept⟩
   | app f x ih ik =>
     have kept (z) (hit : σ.infer (.app f x) = some z) :
-        Signature.infer {σ with locals := σ.locals ++ tail} (.app f x) = some z := by
+        Signature.infer {σ with locals := σ.locals ++ tail, globals := moreGlobals} (.app f x) = some z := by
       rw [Signature.infer] at hit ⊢
       obtain ⟨head,found,push⟩ := Option.bind_eq_some_iff.mp hit
-      rw [(ih σ).1 _ found]
+      rw [(ih σ extendsAt).1 _ found]
       simp only [Option.bind_eq_bind,Option.bind_some]
       unfold Signature.push at push ⊢
       split at push <;> try contradiction
       next q a b eq =>
         obtain ⟨v,read,done⟩ := Option.bind_eq_some_iff.mp push
-        exact Option.bind_eq_some_iff.mpr ⟨v,(ik σ).2 _ _ read,done⟩
+        exact Option.bind_eq_some_iff.mpr ⟨v,(ik σ extendsAt).2 _ _ read,done⟩
     exact ⟨kept,both _ _ (by simp) kept⟩
   | _ =>
     constructor
     · simp only [Signature.infer]; exact fun _ h => h
     · apply both _ _ (by simp)
       simp only [Signature.infer]; exact fun _ h => h
+
+theorem weaken_has {t a u} (ok : Has σ t a u) (tail : Telescope)
+    {more} (add : Extends σ.globals more) :
+    Has {σ with locals := σ.locals ++ tail, globals := more} t a u := by
+  induction ok with
+  | spine hit => exact .spine ((weaken _ tail _ add).2 _ _ hit)
+  | lam _ ih => exact .lam (ih add)
+  | project _ ih => exact .project (ih add)
+  | pair _ _ l r => exact .pair (l add) (r add)
+  | app _ _ l r => exact .app (l add) (r add)
+  | convert _ conv ih => exact .convert (ih add) conv
+
+theorem extend_operands {a xs t us} (args : Operands σ a xs t us)
+    {more} (add : Extends σ.globals more) :
+    Operands {σ with globals := more} a xs t us := by
+  induction args with
+  | done => exact .done
+  | arg arg _ ih =>
+    apply Operands.arg _ ih
+    simpa only [List.append_nil] using weaken_has arg [] add
+
+#print axioms weaken_has
+#print axioms extend_operands
 
 variable {s : Site} {g : Graph} {out : Raw} {src real raw after : String}
 
@@ -76,7 +113,7 @@ structure Text (s : Site) (j : Nat) (e : Global) (src real : String) where
   original : Tag.tokens real = prior ++ [e.name,":"] ++ ty ++ ["="] ++ rhs ++ ["."] ++ rest
 
 def Text.term {j e} (defn : Text s j e src real) :=
-  let names := s.h.objects.map Prod.fst ++ (s.extra.tail.take j).map Global.name
+  let names := s.h.objects.map Prod.fst ++ (s.ledger.tail.take j).map Global.name
   SourceOverlay.readBodyIn names defn.rhs
 
 def text (s : Site) (j : Nat) (e : Global) (src real : String) : Option (Text s j e src real) := do
@@ -108,68 +145,63 @@ def result (e : Global) (xs : List Raw) :=
 -- A definition is linked to the exact selected application. The
 -- reduced graph observes the computed substitution without supplying
 -- evidence for it.
-structure Link (s : Site) (g : Graph) (out : Raw) (src real raw after : String) where
+structure Attachment (s : Site) (g : Graph) (out : Raw) (src real raw after : String) where
   j : Nat
   method : Global
   fields : List Raw
   body : Raw
-  flow : Flow
   defn : Text s j method src real
   reduced : Graph
-  core : Application (context s g j) method.ty (result method fields) body fields
   selected : s.selection out =
     some (closeLams s.scope.length (apps (.atom method.key) fields))
-  entry : s.extra[j+1]? = some method
+  entry : s.ledger[j+1]? = some method
+  active : method ∈ s.extra
   key : method.key = methodKey s.h j
   target : g.goal = products s.scope (result method fields)
   written : text s j method src real = some defn
   parsed : defn.term = some (closeLams fields.length body)
-  declared : DefinitionAt s.h s.extra g method raw (closeLams fields.length body)
+  declared : DefinitionAt s.h s.ledger g method raw (closeLams fields.length body)
   prior : Delta.earlier (s.h.objects.length+j) (closeLams fields.length body)
-  typed : (s.signature g).check method.ty (closeLams fields.length body) = some flow
-  paid : run flow [] = some []
-  replay : application (context s g j) method.ty (result method fields) body fields = some core
-  observed : read s.h s.extra after = some reduced
+  observed : read s.h s.ledger after = some reduced
   goal : reduced.name = g.name ∧ reduced.goal = g.goal ∧ reduced.binders = g.binders
   answer : reduced.term = closeLams s.scope.length (instantiate fields.reverse 0 body)
 
-def link (s : Site) (g : Graph) (out : Raw) (src real raw after : String) :
-    Option (Link s g out src real raw after) := do
+def attach (s : Site) (g : Graph) (out : Raw) (src real raw after : String) :
+    Option (Attachment s g out src real raw after) := do
   let ⟨selected,picked⟩ ← (s.selection out).attach
   let t ← strip s.scope.length selected
   let (.atom k,xs) := spine t | failure
   let j := k/3 - s.h.objects.length
-  let ⟨e,entry⟩ ← s.extra[j+1]?.attach
+  let ⟨e,entry⟩ ← s.ledger[j+1]?.attach
   let ⟨defn,written⟩ ← (text s j e src real).attach
   let ⟨term,parsed⟩ ← defn.term.attach
   let ⟨body,peeled⟩ ← (strip xs.length term).attach
   guard (CoreReduct.fitsFields body xs && CoreReduct.fitsFields (apps term xs) [])
   have eq := strip_exact peeled
-  let ⟨value,site⟩ ← methodBody s.h s.extra g e raw
-  let ⟨core,replay⟩ ← (application (context s g j) e.ty (result e xs) body xs).attach
-  let ⟨u,typed⟩ ← ((s.signature g).check e.ty (closeLams xs.length body)).attach
-  let ⟨actual,readback⟩ ← (read s.h s.extra after).attach
+  let ⟨value,site⟩ ← methodBody s.h s.ledger g e raw
+  let ⟨actual,readback⟩ ← (read s.h s.ledger after).attach
   if ok : selected = closeLams s.scope.length (apps (.atom e.key) xs) ∧
-      e.key = methodKey s.h j ∧ g.goal = products s.scope (result e xs) ∧
+      e ∈ s.extra ∧ e.key = methodKey s.h j ∧ g.goal = products s.scope (result e xs) ∧
       value = closeLams xs.length body ∧
-      Delta.earlier (s.h.objects.length+j) (closeLams xs.length body) ∧ run u [] = some [] ∧
+      Delta.earlier (s.h.objects.length+j) (closeLams xs.length body) ∧
       (actual.name = g.name ∧ actual.goal = g.goal ∧ actual.binders = g.binders) ∧
       actual.term = closeLams s.scope.length (instantiate xs.reverse 0 body) then
-    let ⟨chosen,key,goal,installed,free,zero,header,answer⟩ := ok
-    return ⟨j,e,xs,body,u,defn,actual,core,picked.trans (congrArg some chosen),
-      entry,key,goal,written,parsed.trans (congrArg some eq),
-      installed ▸ site,free,typed,zero,replay,readback,header,answer⟩
+    let ⟨chosen,active,key,goal,installed,free,header,answer⟩ := ok
+    return ⟨j,e,xs,body,defn,actual,picked.trans (congrArg some chosen),
+      entry,active,key,goal,written,parsed.trans (congrArg some eq),
+      installed ▸ site,free,readback,header,answer⟩
   failure
 
+section
 variable {left : Flow} {subject : Raw} {method : Nat → Form → Declaration → Prop}
-  (d : Link s g out src real raw after)
+  (d : Attachment s g out src real raw after)
 
-def Link.definition := closeLams d.fields.length d.body
+def Attachment.definition := closeLams d.fields.length d.body
 
-def Link.registry : Prefix :=
+def Attachment.registry : Prefix :=
   { (installed s.h.data) with body := fun i => if i = d.method.key then some d.definition else none }
 
-theorem Link.closed : Scoped 0 d.definition ∧ Earlier d.registry d.method.key d.definition := by
+theorem Attachment.closed : Scoped 0 d.definition ∧ Earlier d.registry d.method.key d.definition := by
   constructor
   · intro i hit
     have := List.all_eq_true.mp d.prior (.bound i) hit
@@ -181,16 +213,16 @@ theorem Link.closed : Scoped 0 d.definition ∧ Earlier d.registry d.method.key 
     simp [installed,methodKey,objectKey] at bound ⊢
     split <;> omega
 
-theorem Link.forward :
+theorem Attachment.forward :
     ∃ selected, s.selection out = some selected ∧ Forward d.registry selected d.reduced.term := by
   refine ⟨_,d.selected,?_⟩
   rw [d.answer]
   apply close_forward
   have head : Forward d.registry (.atom d.method.key) d.definition :=
-    .delta (by simp [Link.registry])
+    .delta (by simp [Attachment.registry])
   exact .trans (applied head d.fields) ((CoreReduct.beta_parallel d.fields d.body).2 d.registry)
 
-private theorem Link.arguments (pass : s.Passed g left out subject method)
+theorem Attachment.arguments (pass : s.Passed g left out subject method)
     (decl : ∀ e ∈ s.extra, g.globals e.key = some e.ty) :
     let localSig := {s.signature g with locals := s.scope.reverse ++ (s.signature g).locals}
     ∃ caller uses, left = wrap s.scope caller ∧
@@ -206,11 +238,36 @@ private theorem Link.arguments (pass : s.Passed g left out subject method)
   have types : e.ty = d.method.ty := by
     have a := decl _ (List.mem_of_getElem? entry)
     rw [key] at a
-    exact Option.some.inj (a.symm.trans (decl _ (List.mem_of_getElem? d.entry)))
+    exact Option.some.inj (a.symm.trans (decl _ d.active))
   rw [sym,Global.symbol] at args
   dsimp only at args
   rw [fields,types] at args
   exact ⟨v,us,wrapped,args,same⟩
+
+
+end
+
+-- The fixed-tag bridge adds the checked Core application to the shared
+-- LF attachment. A dependent result uses a separate substitution law.
+structure Link (s : Site) (g : Graph) (out : Raw) (src real raw after : String)
+    extends Attachment s g out src real raw after where
+  flow : Flow
+  core : Application (context s g j) method.ty (result method fields) body fields
+  typed : (s.signature g).check method.ty (closeLams fields.length body) = some flow
+  paid : run flow [] = some []
+  replay : application (context s g j) method.ty (result method fields) body fields = some core
+
+def link (s : Site) (g : Graph) (out : Raw) (src real raw after : String) :
+    Option (Link s g out src real raw after) := do
+  let d ← attach s g out src real raw after
+  let ⟨core,replay⟩ ← (application (context s g d.j) d.method.ty
+    (result d.method d.fields) d.body d.fields).attach
+  let ⟨u,typed⟩ ← ((s.signature g).check d.method.ty d.definition).attach
+  if paid : run u [] = some [] then return ⟨d,u,core,typed,paid,replay⟩
+  failure
+
+variable {left : Flow} {subject : Raw} {method : Nat → Form → Declaration → Prop}
+  (d : Link s g out src real raw after)
 
 theorem Link.in_scope (pass : s.Passed g left out subject method)
     (decl : ∀ e ∈ s.extra, g.globals e.key = some e.ty)
@@ -220,7 +277,9 @@ theorem Link.in_scope (pass : s.Passed g left out subject method)
       run (Quantitative.flow (context s g d.j).grades d.core.target d.core.proof) = run u := by
   obtain ⟨caller,uses,eq,terms,same⟩ := d.arguments pass decl
   have lifted : Has {s.signature g with locals := s.scope.reverse ++ (s.signature g).locals} d.definition d.method.ty d.flow :=
-    .spine (by simpa [Site.signature] using (append_locals (s.signature g) s.scope.reverse _).2 _ _ d.typed)
+    by
+      simpa [Site.signature] using weaken_has (.spine d.typed) s.scope.reverse
+        (more:=(s.signature g).globals) (fun h => h)
   have agree := same.trans (charge_same (Usage.reusable d.paid) uses).symm
   rw [eq] at paid
   refine ⟨_,carry (x:=apps d.definition d.fields) (terms.apply lifted) paid agree,?_,?_⟩
@@ -243,7 +302,7 @@ theorem Link.in_scope (pass : s.Passed g left out subject method)
 -- The open Core application is checked independently. Its reduct
 -- needs neither a new annotation nor another successful verification.
 structure Verified (d : Link s g out src real raw after) (left : Flow) : Prop where
-  site : DefinitionAt s.h s.extra g d.method raw d.definition
+  site : DefinitionAt s.h s.ledger g d.method raw d.definition
   closed : Scoped 0 d.definition
   earlier : Earlier d.registry d.method.key d.definition
   declared : Has (s.signature g) d.definition d.method.ty d.flow

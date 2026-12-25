@@ -289,9 +289,13 @@ corresponding hypothesis.
 A [linked definition](formal/MethodBody.lean) can now supply a
 closed applicative body for a selected method at a fixed tag.
 The [Core replay](formal/MethodReplay.lean) checks the open application
-and transports its verification through beta. Extend this to subject
-and index dependencies in method types, recursive hypotheses, richer
-body syntax and further evaluation after substitution.
+and transports its verification through beta. For a
+[direct predicate at an open constructor](formal/DirectMethod.lean),
+LF now checks the linked method body and its substitution under
+the caller's own telescope. Earlier transport premises remain
+opaque assumptions. A direct Core result still needs term-dependent
+codomains and their substitution law. Extend body transport to closed
+arguments, recursive hypotheses and further evaluation.
 Other source declarations still need their own interpretation.
 
 The [quotient representative law](formal/Quotient.lean) now derives the

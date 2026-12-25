@@ -44,7 +44,7 @@ theorem Source.method_types (s : Source) :
     s.rows.map Global.ty = s.d.family.ctors.map (methodType s.h s.d s.mode) := by
   have listed := congrArg (List.map Prod.snd) s.methodsAt
   change _ = (s.d.family.ctors.zipIdx.map fun (c,i) =>
-    (methodKey s.h i,methodType s.h s.d s.mode c)).map Prod.snd at listed
+    (methodKey s.h (s.premises.length+i),methodType s.h s.d s.mode c)).map Prod.snd at listed
   simp only [List.map_map] at listed
   change _ = s.d.family.ctors.zipIdx.map (methodType s.h s.d s.mode ∘ Prod.fst) at listed
   conv at listed => rhs; rw [← List.map_map,List.zipIdx_map_fst]
@@ -94,7 +94,7 @@ theorem Source.result_at (s : Source) (env) :
 
 def MethodAt (s : Source) (g : Graph) (j : Nat) (f : Form) (row : Declaration) : Prop :=
   row ∈ g.declarations ∧ ∃ e, s.extra[j+1]? = some e ∧ row.name = e.name ∧
-    row.symbol = e.symbol ∧ e.key = methodKey s.h j ∧
+    row.symbol = e.symbol ∧ e.key = methodKey s.h (s.premises.length+j) ∧
     e.ty = methodType s.h s.d s.mode (objectKey (s.d.first+j),f.dataRaw)
 
 variable {s : Source} {g : Graph} {W : World} {P : IndexPositive.Subject.Fiber}
@@ -358,7 +358,7 @@ theorem Goal.meaning {d : DataBlock} {mode out scope indices subject}
 structure Certificate (s : Source) (g : Graph) : Prop where
   aligned : Aligned s g
   operator : ∃ row ∈ g.declarations, row.name = s.d.operatorName s.mode ∧
-    row.symbol.head = .atom (operatorKey s.h s.extra s.d s.mode) ∧
+    row.symbol.head = .atom (operatorKey s.h s.ledger s.d s.mode) ∧
     row.symbol.ty = generated s.d.family s.mode ∧
     ∃ n b, s.d.projected s.mode = some (.allMotive false n b) ∧
       row.symbol.binders = "pi" :: (List.replicate n "pi" ++ "arrow" :: visibility b)
@@ -374,13 +374,11 @@ structure Certificate (s : Source) (g : Graph) : Prop where
   erase : ∀ seed (R : IndexPositive.Fiber), let W := IndexPositive.model seed s.h.data
               Premises s g W (fun i _ => R i) ↔ IndexPositive.Sub (W s.d.family.id) R
 
-theorem certified {text dag mode} (ok : accept text dag mode) :
-    ∃ s g, source text mode = some s ∧ read s.h s.extra dag = some g ∧ s.mode = mode ∧
-      Checked s.h s.extra dag g ∧ Roots s.h s.extra dag g ∧ Certificate s g := by
-  obtain ⟨s,g,src,graph,eq,h⟩ := accepted ok
+theorem Aligned.certificate {dag} (h : Aligned s g)
+    (graph : read s.h s.ledger dag = some g) : Certificate s g := by
   obtain ⟨r,inGraph,name,symbol⟩ := h.operator graph
   obtain ⟨head,ty,n,b,projection,tags⟩ := generated_exact symbol
-  refine ⟨s,g,src,graph,eq,checked graph,read_roots graph,h,
+  refine ⟨h,
     ⟨r,inGraph,name,head,ty,n,b,projection,tags⟩,?_,(fun env => s.handlers_at env _ _ s.arity),
     s.result_at,?_,?_⟩
   · intro j c f slot
@@ -391,6 +389,12 @@ theorem certified {text dag mode} (ok : accept text dag mode) :
   · intro seed R
     exact h.methods.trans (IndexPositive.Subject.address_methods
       (IndexPositive.realizes s.h.history seed) s.declared)
+
+theorem certified {text dag mode} (ok : accept text dag mode) :
+    ∃ s g, source text mode = some s ∧ read s.h s.ledger dag = some g ∧ s.mode = mode ∧
+      Checked s.h s.ledger dag g ∧ Roots s.h s.ledger dag g ∧ Certificate s g := by
+  obtain ⟨s,g,src,graph,eq,h⟩ := accepted ok
+  exact ⟨s,g,src,graph,eq,checked graph,read_roots graph,h.certificate graph⟩
 
 #print axioms Source.handlers_at
 #print axioms MethodAt.specialize

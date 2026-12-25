@@ -1,5 +1,5 @@
 import CaseChain
-import MethodBody
+import DirectMethod
 
 /- Each observation shares one source, input graph, event table and
    immediate result across its nonempty list of negative candidates.
@@ -509,12 +509,7 @@ private def named (src dag rule kind : String) (n : Nat) : Reader Unit := do
 -- Two valid definitions have the same method type, lexical context and
 -- record. The real graph and the returned body must each agree with
 -- the supplied definition, including its permutation of open fields.
-private def bodies (src dag current : String) : Reader Unit := do
-  let some p := Tag.program src dag current .dependent | failure
-  let some words := witness p.step.flow | failure
-  let some full := Record.prepare p.step.plan words.words | failure
-  let tape := Compare.render p.step.plan
-  let accept := p.step.opensBody tape (Boundary.render (Boundary.pack p.step.plan full))
+private def bodyPair (accept full : String → String → String → Bool) : Reader Unit := do
   let first ← takeBlock
   let a ← graph
   let u ← graph
@@ -522,8 +517,38 @@ private def bodies (src dag current : String) : Reader Unit := do
   let b ← graph
   let v ← graph
   guard (accept first a u && accept second b v)
-  guard (p.step.opensBody tape (Compare.words words.words ++ "\n") first a u)
+  guard (full first a u)
   guard (!accept first b v && !accept first a v)
+
+private def bodies (src dag current : String) : Reader Unit := do
+  let some p := Tag.program src dag current .dependent | failure
+  let some words := witness p.step.flow | failure
+  let some full := Record.prepare p.step.plan words.words | failure
+  let accept := p.step.opensBody (Compare.render p.step.plan)
+  bodyPair (accept (Boundary.render (Boundary.pack p.step.plan full)))
+    (accept (Compare.words words.words ++ "\n"))
+
+private def directBodies (src dag current : String) : Reader Unit := do
+  guard (Replay.program src dag current .dependent).isNone
+  let some p := Replay.programWith 2 src dag current .dependent | failure
+  let some words := witness p.step.flow | failure
+  let some full := Record.prepare p.step.plan words.words | failure
+  let tape := Compare.render p.step.plan
+  let packed := Boundary.render (Boundary.pack p.step.plan full)
+  bodyPair (p.opensDirect tape packed) (p.opensDirect tape (Compare.words words.words ++ "\n"))
+  -- At the opposite subject the same term consumes the same slots,
+  -- but it fails the checked caller's actual goal.
+  let other ← graph
+  let some swapped := read p.s.h p.s.ledger other | failure
+  let localSig := Method.environment (Replay.site p.s) p.g
+  let some charge := Replay.under {} localSig swapped.goal swapped.term | failure
+  guard (Usage.run charge [] = some [])
+  guard (Replay.under {} localSig p.g.goal swapped.term).isNone
+  -- Unused declarations still determine the original header ordinals.
+  let fresh ← takeBlock
+  let some next := Replay.programWith 2 fresh dag current .dependent | failure
+  guard (next.step.opens (Compare.render next.step.plan) packed)
+  guard (!next.step.opens tape packed)
 
 end
 
@@ -532,6 +557,10 @@ private def comparison : Reader Nat := do
   let some n := count.toNat? | failure
   let src ← takeBlock
   let dag ← graph
+  if kind == "direct-body" then
+    guard (n = 4)
+    directBodies src dag (← graph)
+    return n
   if kind == "named-body" then
     guard (n = 2)
     bodies src dag (← graph)

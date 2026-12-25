@@ -401,6 +401,45 @@ Its two possible bodies permute a pair of linear fields. Both type-check
 and use the same record. Exchanging either the defining graph or the
 observed result between the two runs fails the link.
 
+#### Direct predicates at an open constructor
+
+[DirectMethod.lean](DirectMethod.lean) keeps the subject and all its
+indices in LF. `Replay.programWith n` admits `n` opaque premises after
+the predicate and before the constructor methods. They take their
+own declaration slots and stay outside the handler tuple. The usual
+`Replay.program` and source inspection use zero extra premises. Each
+premise domain and conclusion has to check at `type` in its lexical
+context, using the predicate and earlier objects visible in the
+original graph. Their logical validity remains an assumption.
+
+For instance, a premise can take erased `i`, `x` and `y` and a linear
+proof of `P (add i 1) (left i y x)`, and return a proof of
+`P (add i 1) (right i x y)`. The method for `right` supplies that
+proof by applying the earlier method for `left` to the reversed
+children. Reversing both argument lists changes the subject to
+`right i y x`. It still consumes exactly the same resources.
+The comparison checks that proof at its own goal and rejects it
+at the original goal. Two different transport premises of the same
+type cannot exchange their definition graphs. Changing their
+declaration order requires a new plan.
+
+`Replay.Program.direct_body` covers an open `_caseDep` at the
+constructor's own telescope. The checked goal determines the whole
+list of lexical variables. Specializing a closed body at those variables
+preserves its open derivation, including the positions of erased
+indices. The theorem derives the equality of the declared product
+and the caller's type, checks the linked application using the
+transferred operands, and gives the observed substitution the same
+LF judgment and linear run. The only body check is at its declaration.
+
+The [fixed-tag translation](MethodReplay.lean) cannot represent a
+constructor-headed predicate argument. With an ordinary monomorphic
+Core arrow, two applications of the same variable have one result
+type. A faithful extension needs a codomain whose subject changes
+under term substitution, together with a preservation law for that
+substitution. Closed constructor arguments and direct induction
+hypotheses also remain outside this open-body theorem.
+
 #### Inspecting the method obligations
 
 Run `no-lean --inspect-subject DAG SOURCE` on the same two files as
@@ -1172,7 +1211,7 @@ linear footprint, so source and result agree on every budget.
 From the repository root, run the comparison with
 
 ```sh
-(cd formal && lake --wfail build CaseChain MethodBody)
+(cd formal && lake --wfail build CaseChain DirectMethod)
 cargo test --locked --release -p no --lib --features bench \
   lf::data::method::case_steps -- --exact --ignored --nocapture
 ```
@@ -6030,6 +6069,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.Subject.Replay.opened](SubjectReplay.lean) | A direct subject-dependent step uses its registered methods and one shared linear context. | [Full and compact openings](CaseMethodCases.lean) |
 | [No.EventText.Subject.Tag.certified](SubjectTagProof.lean) | An ordinary case computes the predicate argument at the actual constructor. The generated product and live method agree after substitution. | [Computed subject tags](../tests/subjects.py) |
 | [No.EventText.Subject.Tag.opened](SelectorReplay.lean) | A computed result tag permits type conversion while the input still fixes the immediate method, fields and recursive calls. | [Equal and distinct tags](../tests/bench/method.rs) |
+| [No.EventText.Subject.Replay.Program.direct_body](DirectMethod.lean) | A direct open case preserves its entire subject, checked declaration slots and linear usage through unfolding and substitution. | [Direct predicates at an open constructor](#direct-predicates-at-an-open-constructor) |
 | [No.EventText.Subject.Tag.Program.body](MethodBody.lean) and [Method.Application.reduce](MethodReplay.lean) | A linked definition opens at the selected slot. The open LF and Core applications agree on linear use, and the exact substituted result has a Core certificate with the same verifier behavior. | [Checking a selected method body](#checking-a-selected-method-body) |
 | [No.EventText.Subject.Replay.Site.pass, Replay.Program.passed and Tag.Program.passed](DependentBranch.lean) | The incoming case or induction supplies ordered fields and any recursive hypotheses at their declared grades. The projected and selected applications preserve the open linear run. | [Observed choices](CaseMethodCases.lean) |
 | [No.EventText.Subject.Replay.Program.chosen and Tag.Program.chosen](SubjectChoice.lean) | The original opening gives the selected method its declared product, ordered arguments and caller budget. | [Observed choices](CaseMethodCases.lean) |

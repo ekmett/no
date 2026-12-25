@@ -42,12 +42,18 @@ structure Site where
   d : DataBlock
   mode : Rule
   extra : List Global
+  premises : List Global
   scope : Telescope
   goal : Raw
   call : Raw
   rules : Rules
 
-def Site.op (s : Site) := operatorKey s.h s.extra s.d s.mode
+def Site.ledger (s : Site) : List Global :=
+  match s.extra with
+  | family :: methods => family :: (s.premises ++ methods)
+  | [] => []
+
+def Site.op (s : Site) := operatorKey s.h s.ledger s.d s.mode
 def Site.signature (s : Site) (g : Graph) : Eliminators.Signature :=
   ⟨installed s.h.data,g.globals,[],0⟩
 
@@ -61,7 +67,7 @@ structure Receipt (src dag after : String) (s : Site) (g : Graph) where
   r : Graph
   left : Flow
   right : Flow
-  next : read s.h s.extra after = some r
+  next : read s.h s.ledger after = some r
   result : r.name = s.h.name ∧ r.goal = s.goal ∧
     r.binders = List.replicate s.scope.length "pi" ∧ r.termBinders = []
   active : s.dispatch = some r.term
@@ -72,7 +78,7 @@ structure Receipt (src dag after : String) (s : Site) (g : Graph) where
 
 def receipt (src dag after : String) (s : Site) (g : Graph) :
     Option (Receipt src dag after s g) := do
-  let ⟨r,next⟩ ← (read s.h s.extra after).attach
+  let ⟨r,next⟩ ← (read s.h s.ledger after).attach
   if ok : r.name = s.h.name ∧ r.goal = s.goal ∧
       r.binders = List.replicate s.scope.length "pi" ∧ r.termBinders = [] ∧
       s.dispatch = some r.term then
@@ -155,25 +161,28 @@ theorem shared {a x y} (i : InScope (s.signature g) s.scope a x p.left)
 end Receipt
 
 def site (s : Source) : Site :=
-  ⟨s.h,s.d,s.mode,s.extra,s.scope,s.goal,s.term,{}⟩
+  ⟨s.h,s.d,s.mode,s.extra,s.premises,s.scope,s.goal,s.term,{}⟩
 
-structure Program (src dag after : String) (mode : Rule) where
+structure Program (src dag after : String) (mode : Rule) (count : Nat := 0) where
   s : Source
   g : Graph
-  parsed : source src mode = some s
-  initial : read s.h s.extra dag = some g
+  parsed : sourceWith count src mode = some s
+  initial : read s.h s.ledger dag = some g
   aligned : aligns s g
   step : Receipt src dag after (site s) g
 
-def program (src dag after : String) (mode : Rule) : Option (Program src dag after mode) := do
-  let ⟨s,parsed⟩ ← (source src mode).attach
-  let ⟨g,initial⟩ ← (read s.h s.extra dag).attach
+def programWith (count : Nat) (src dag after : String) (mode : Rule) :
+    Option (Program src dag after mode count) := do
+  let ⟨s,parsed⟩ ← (sourceWith count src mode).attach
+  let ⟨g,initial⟩ ← (read s.h s.ledger dag).attach
   if aligned : aligns s g then
     return ⟨s,g,parsed,initial,aligned,← receipt src dag after (site s) g⟩
   failure
 
+def program := programWith 0
+
 namespace Program
-variable (p : Program src dag after mode)
+variable {count : Nat} (p : Program src dag after mode count)
 abbrev r := p.step.r
 abbrev left := p.step.left
 abbrev right := p.step.right
@@ -181,25 +190,22 @@ abbrev flow := p.step.flow
 abbrev plan := p.step.plan
 
 theorem method {j name f} (slot : p.s.d.ctors[j]? = some (name,f)) :
-    p.g.globals (methodKey p.s.h j) =
+    p.g.globals (methodKey p.s.h (p.s.premises.length+j)) =
       some (methodType p.s.h p.s.d p.s.mode (objectKey (p.s.d.first+j),f.dataRaw)) := by
   obtain ⟨e,found,key,ty⟩ := p.s.method_at slot
   rw [←key,←ty]
   exact p.step.actual e (List.mem_of_getElem? found)
 
 theorem origin : p.s.mode = mode ∧ Certificate p.s p.g ∧ Delivered p.s p.g p.r.term := by
-  have ok : accept src dag mode := by simp [accept,p.parsed,p.initial,p.aligned]
-  obtain ⟨s,g,same,graph,eq,_,_,cert⟩ := certified ok
-  obtain rfl := Option.some.inj (same.symm.trans p.parsed)
-  obtain rfl := Option.some.inj (graph.symm.trans p.initial)
-  refine ⟨eq,cert,?_⟩
+  have aligned : Aligned p.s p.g := (matchesOutput_iff ..).mp p.aligned
+  have cert := aligned.certificate p.initial
+  refine ⟨(source_prefix p.parsed).1,cert,?_⟩
   have active : p.s.dispatch = some p.r.term := p.step.active
   rcases cert.progress with ⟨_,stuck⟩ | ⟨rhs,step,d⟩
   · rw [active] at stuck; contradiction
   · exact (Option.some.inj (step.symm.trans active)) ▸ d
 
-include p in
-theorem observed : observe src dag mode (some after) := by
+theorem observed (p : Program src dag after mode) : observe src dag mode (some after) := by
   obtain ⟨eq,cert,d⟩ := p.origin
   exact observe_iff.mpr ⟨_,_,p.parsed,p.initial,eq,Subject.checked p.initial,read_roots p.initial,
     cert,_,p.step.next,Subject.checked p.step.next,read_roots p.step.next,p.step.result,d⟩

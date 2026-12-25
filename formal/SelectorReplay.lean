@@ -7,7 +7,7 @@ open Eliminators Usage Replay
 open Explicit (Raw)
 
 def site (s : Source) (g : Graph) : Site :=
-  ⟨s.h,s.d,s.mode,s.extra,s.scope,s.goal,g.term,rules s⟩
+  ⟨s.h,s.d,s.mode,s.extra,[],s.scope,s.goal,g.term,rules s⟩
 
 def Source.op (s : Source) := operatorKey s.h s.extra s.d s.mode
 def Source.algebra (s : Source) := bundle (s.rows.map fun g => Raw.atom g.key)

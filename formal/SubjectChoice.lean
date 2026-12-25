@@ -21,7 +21,7 @@ def observedHead (s : Site) (out : Graph) :=
   (strip s.scope.length out.term).map fun t => (spine t).1
 
 def Receipt.matchesSelection (text : String) : Bool :=
-  (read s.h s.extra text).any fun out =>
+  (read s.h s.ledger text).any fun out =>
     let head := observedHead s out
     decide (out.name = p.r.name ∧ out.goal = p.r.goal ∧ out.binders = p.r.binders ∧
       out.termBinders = [] ∧ p.selected = some out.term) &&
@@ -29,8 +29,8 @@ def Receipt.matchesSelection (text : String) : Bool :=
       out.declarations.any (fun row => row.name == e.name && row.symbol == e.symbol))
 
 private theorem Receipt.observation {text} (ok : p.matchesSelection text) :
-    ∃ out, read s.h s.extra text = some out ∧ Checked s.h s.extra text out ∧
-      Roots s.h s.extra text out ∧ out.name = s.h.name ∧ out.goal = s.goal ∧
+    ∃ out, read s.h s.ledger text = some out ∧ Checked s.h s.ledger text out ∧
+      Roots s.h s.ledger text out ∧ out.name = s.h.name ∧ out.goal = s.goal ∧
       out.binders = List.replicate s.scope.length "pi" ∧ out.termBinders = [] ∧
       p.selected = some out.term ∧ ∀ e ∈ s.extra, observedHead s out = some e.symbol.head →
         ∃ row ∈ out.declarations, row.name = e.name ∧ row.symbol = e.symbol := by
@@ -123,8 +123,8 @@ theorem Receipt.choose {tape record subject motive j name f xs row e fn a b}
 -- smaller result graph. No equality of node addresses is assumed.
 theorem Receipt.at_graph {subject motive method text}
     (typed : p.Chosen subject motive method) (seen : p.matchesSelection text) :
-    ∃ out, read s.h s.extra text = some out ∧ Checked s.h s.extra text out ∧
-      Roots s.h s.extra text out ∧ ∃ j f prior next v,
+    ∃ out, read s.h s.ledger text = some out ∧ Checked s.h s.ledger text out ∧
+      Roots s.h s.ledger text out ∧ ∃ j f prior next v,
         method j f prior ∧ prior ∈ g.declarations ∧ next ∈ out.declarations ∧
         next.name = prior.name ∧ next.symbol = prior.symbol ∧
         observedHead s out = some next.symbol.head ∧

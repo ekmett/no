@@ -335,7 +335,7 @@ theorem Site.pass {subject motive is j name f xs row e fn a b projection ty}
     (sound : s.rules.Sound (installed s.h.data)) (recover : s.rules.Recover)
     (declared : s.d ∈ s.h.data)
     (projectionOK : s.d.projected s.mode = some projection) (readable : IndexEvents.readTy [] f = some ty)
-    (graph : read s.h s.extra dag = some g)
+    (graph : read s.h s.ledger dag = some g)
     (target : g.goal = products s.scope (.app a b))
     (before : g.term = closeLams s.scope.length
       (apps (.atom s.op) ([motive] ++ is ++ [subject,s.algebra])))
@@ -425,7 +425,7 @@ end Replay
 
 variable {src dag after : String} {mode : Rule}
 
-theorem Replay.Program.passed (p : Replay.Program src dag after mode) {inputs}
+theorem Replay.Program.passed {count} (p : Replay.Program src dag after mode count) {inputs}
     (ok : Record.check p.plan inputs) :
     p.step.Passed p.s.subject (MethodAt p.s p.g) := by
   obtain ⟨_,cert,delivered⟩ := p.origin

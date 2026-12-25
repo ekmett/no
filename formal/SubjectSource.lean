@@ -17,8 +17,8 @@ def methodType (h : Header) (d : DataBlock) (m : Rule) (c : Nat × Raw) :=
   instantiate [.atom (predicateKey h)] (d.params.length+1)
     (arm m d.family.id d.params.length c)
 
-private def signatures (h : Header) (d : DataBlock) (m : Rule) :=
-  d.family.ctors.zipIdx.map fun (c,i) => (methodKey h i,methodType h d m c)
+private def signatures (h : Header) (d : DataBlock) (m : Rule) (offset : Nat) :=
+  d.family.ctors.zipIdx.map fun (c,i) => (methodKey h (offset+i),methodType h d m c)
 
 def Goal (d : DataBlock) (scope : Telescope) (indices : List Raw) (subject : Raw) : Prop :=
   (scope = d.family.erased ++ [(.one,d.family.subject)] ∧
@@ -47,6 +47,7 @@ structure Source where
   d : DataBlock
   mode : Rule
   family : Global
+  premises : List Global
   rows : List Global
   scope : Telescope
   indices : List Raw
@@ -56,7 +57,8 @@ structure Source where
   dependent : mode = .dependent ∨ mode = .induction
   predKey : family.key = predicateKey h
   predKind : ∃ q, family.ty = products (d.family.erased ++ [(q,d.family.subject)]) .universe
-  methodsAt : rows.map (fun g => (g.key,g.ty)) = signatures h d mode
+  premiseKey : ∀ {i : Nat} {e : Global}, premises[i]? = some e → e.key = methodKey h i
+  methodsAt : rows.map (fun g => (g.key,g.ty)) = signatures h d mode premises.length
   arity : indices.length = d.params.length
   goal_ok : Goal d scope indices subject
   readable : ∀ {j : Nat} {name : String} {f : Form}, d.ctors[j]? = some (name,f) →
@@ -66,7 +68,10 @@ theorem Source.declared (s : Source) : s.d ∈ s.h.data := by simp [s.only]
 
 def Source.predicate (s : Source) := s.family.name
 def Source.methods (s : Source) := s.rows.map Global.name
+-- The algebra contains exactly one method per constructor. Additional
+-- hypotheses, when requested, occupy real signature slots before it.
 def Source.extra (s : Source) := s.family::s.rows
+def Source.ledger (s : Source) := s.family::(s.premises ++ s.rows)
 
 def Source.goal (s : Source) :=
   products s.scope (.app (apps (.atom (predicateKey s.h)) s.indices) s.subject)
@@ -134,7 +139,7 @@ def Source.motive (s : Source) :=
   closeLams k (apps (.atom (predicateKey s.h)) (variables k 0))
 
 def Source.term (s : Source) :=
-  let head := Raw.atom (operatorKey s.h s.extra s.d s.mode)
+  let head := Raw.atom (operatorKey s.h s.ledger s.d s.mode)
   let methods := bundle (s.rows.map fun g => Raw.atom g.key)
   closeLams s.scope.length (apps head ([s.motive] ++ s.indices ++ [s.subject,methods]))
 
@@ -144,7 +149,7 @@ theorem Source.method_count (s : Source) : s.methods.length = s.d.ctors.length :
 
 theorem Source.method_at (s : Source) {i name ty}
     (hit : s.d.ctors[i]? = some (name,ty)) :
-    ∃ g, s.extra[i+1]? = some g ∧ g.key = methodKey s.h i ∧
+    ∃ g, s.extra[i+1]? = some g ∧ g.key = methodKey s.h (s.premises.length+i) ∧
       g.ty = methodType s.h s.d s.mode (objectKey (s.d.first+i),ty.dataRaw) := by
   have result := congrArg (fun xs => xs[i]?) s.methodsAt
   simp [signatures,List.getElem?_map,List.getElem?_zipIdx,(s.d.constructorAt hit).1] at result
@@ -290,7 +295,7 @@ def declaration (h : SubjectHeader) (syms : Symbols) (pred : List String)
   failure
 
 def methods (h : SubjectHeader) (d : DataBlock) (syms : Symbols) (pred : List String)
-    (tokens : List String) (operand : Operand := fun _ _ _ => none) :
+    (tokens : List String) (operand : Operand := fun _ _ _ => none) (offset : Nat := 0) :
     Option (List Global × Heading) := do
   let mut rows := #[]
   let mut rest := tokens
@@ -300,7 +305,7 @@ def methods (h : SubjectHeader) (d : DataBlock) (syms : Symbols) (pred : List St
     guard (!x.binders.contains "implicit")
     size := size + (CoreReduct.dimensions x.ty).1
     guard (size ≤ 32768)
-    rows := rows.push (x.atKey (methodKey h i))
+    rows := rows.push (x.atKey (methodKey h (offset+i)))
     rest := tail
   let "%synth" :: target := rest | failure
   let (goal,[]) ← declaration h syms pred target operand | failure
@@ -310,7 +315,7 @@ def methods (h : SubjectHeader) (d : DataBlock) (syms : Symbols) (pred : List St
 -- The parsed method signatures retain their original product tags.
 -- Their raw domains, grades, induction premises and conclusions must
 -- agree with the corresponding full generated arm.
-private def suffix (h : SubjectHeader) (m : Rule) (tokens : List String) :
+private def suffix (count : Nat) (h : SubjectHeader) (m : Rule) (tokens : List String) :
     Option {s : Source // s.h = h ∧ s.mode = m} := do
   match declared : h.data with
   | [d] =>
@@ -319,19 +324,34 @@ private def suffix (h : SubjectHeader) (m : Rule) (tokens : List String) :
       let (pred,tail) ← declaration h (← dictionary h []) [] tokens
       let family := pred.atKey (predicateKey h)
       let some (q,_) := (telescope pred.ty).1.getLast? | failure
-      let (rows,goal) ← methods h d (← dictionary h [family]) pred.binders tail
-      let table ← dictionary h (family::rows)
+      guard (count ≤ 4096)
+      let syms ← dictionary h [family]
+      let mut rest := tail
+      let mut prior := #[]
+      for _ in [:count] do
+        let (x,more) ← declaration h syms pred.binders rest
+        guard (!x.binders.contains "implicit")
+        prior := prior.push x
+        rest := more
+      let premises := prior.toList.zipIdx.map fun (x,i) => x.atKey (methodKey h i)
+      have registered : ∀ {i : Nat} {e : Global}, premises[i]? = some e → e.key = methodKey h i := by
+        intro i e hit
+        simp [premises,List.getElem?_zipIdx] at hit
+        obtain ⟨_,_,rfl⟩ := hit
+        rfl
+      let (rows,goal) ← methods h d syms pred.binders rest (offset:=premises.length)
+      let table ← dictionary h (family::(premises ++ rows))
       guard (table.size ≤ 4096 && !table.contains h.name)
       let (scope, .app fn subject) := telescope goal.ty | failure
       let (head,indices) := spine fn
       guard (head = .atom (predicateKey h) ∧ goal.binders = List.replicate scope.length "pi")
       if typed : pred.ty = products (d.family.erased ++ [(q,d.family.subject)]) .universe ∧
-          rows.map (fun g => (g.key,g.ty)) = signatures h d m ∧
+          rows.map (fun g => (g.key,g.ty)) = signatures h d m premises.length ∧
           indices.length = d.params.length ∧
           d.ctors.all (fun c => (IndexEvents.readTy [] c.2).isSome) then
         let ⟨shape⟩ ← goalProof d scope indices subject
-        let s : Source := ⟨h,d,m,family,rows,scope,indices,subject,declared,
-          data.2,data.1,rfl,⟨q,typed.1⟩,typed.2.1,typed.2.2.1,shape,
+        let s : Source := ⟨h,d,m,family,premises,rows,scope,indices,subject,declared,
+          data.2,data.1,rfl,⟨q,typed.1⟩,registered,typed.2.1,typed.2.2.1,shape,
           fun hit => Option.isSome_iff_exists.mp
             (List.all_eq_true.mp typed.2.2.2 _ (List.mem_of_getElem? hit))⟩
         guard (CoreReduct.fitsFields s.term [])
@@ -339,11 +359,15 @@ private def suffix (h : SubjectHeader) (m : Rule) (tokens : List String) :
     failure
   | _ => failure
 
-def source (text : String) (m : Rule) : Option Source := do
+-- Extra opaque assumptions are opt-in. The ordinary parser still
+-- expects the method sequence immediately after the predicate.
+def sourceWith (count : Nat) (text : String) (m : Rule) : Option Source := do
   let window ← context text
-  return (← suffix window.h m window.suffix).val
+  return (← suffix count window.h m window.suffix).val
 
-theorem source_prefix {text m s} (ok : source text m = some s) :
+def source := sourceWith 0
+
+theorem source_prefix {text m s count} (ok : sourceWith count text m = some s) :
     s.mode = m ∧ ∃ w : Window text, s.h = w.h ∧
       LFSyntax.tokens text = w.data ++ w.suffix ∧
       LFSyntax.tokens w.context = w.data ++ ["%synth",s.h.name,":","nat","."] ∧
@@ -378,18 +402,18 @@ abbrev Aligned (s : Source) := Matches s.h s.d s.mode s.extra s.goal s.binders s
 def aligns (s : Source) := matchesOutput s.h s.d s.mode s.extra s.goal s.binders s.term
 
 def accept (text dag : String) (m : Rule) : Bool :=
-  (source text m).any fun s => (read s.h s.extra dag).any (aligns s)
+  (source text m).any fun s => (read s.h s.ledger dag).any (aligns s)
 
 theorem accepted {text dag m} (ok : accept text dag m) :
-    ∃ s g, source text m = some s ∧ read s.h s.extra dag = some g ∧ s.mode = m ∧ Aligned s g := by
+    ∃ s g, source text m = some s ∧ read s.h s.ledger dag = some g ∧ s.mode = m ∧ Aligned s g := by
   simp only [accept,Option.any_eq_true] at ok
   obtain ⟨s,src,g,graph,same⟩ := ok
   refine ⟨s,g,src,graph,(source_prefix src).1,?_⟩
   exact (matchesOutput_iff ..).mp same
 
-theorem Aligned.operator {s g dag} (same : Aligned s g) (graph : read s.h s.extra dag = some g) :
+theorem Aligned.operator {s g dag} (same : Aligned s g) (graph : read s.h s.ledger dag = some g) :
     ∃ row ∈ g.declarations, row.name = s.d.operatorName s.mode ∧
-      generatedSymbol s.d s.mode (operatorKey s.h s.extra s.d s.mode) = some row.symbol := by
+      generatedSymbol s.d s.mode (operatorKey s.h s.ledger s.d s.mode) = some row.symbol := by
   obtain ⟨_,_,_,row,_,mem,name,facts⟩ := read_registered graph same.2.2.2.2.2.1
   obtain ⟨table,env,found⟩ := facts.registered
   rw [name] at found

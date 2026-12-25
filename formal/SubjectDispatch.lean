@@ -51,7 +51,7 @@ theorem Goal.ready {d : DataBlock} {scope indices t mode out}
 
 #print axioms Goal.ready
 
-def Source.op (s : Source) := operatorKey s.h s.extra s.d s.mode
+def Source.op (s : Source) := operatorKey s.h s.ledger s.d s.mode
 def Source.algebra (s : Source) := bundle (s.rows.map fun g => Raw.atom g.key)
 def Source.call (s : Source) :=
   apps (.atom s.op) ([s.motive] ++ s.indices ++ [s.subject,s.algebra])
@@ -66,13 +66,13 @@ def Output (s : Source) (g : Graph) : Prop :=
 
 private def observedResidual (s : Source) : Option String → Bool
   | none => s.dispatch.isNone
-  | some text => (read s.h s.extra text).any fun g => decide
+  | some text => (read s.h s.ledger text).any fun g => decide
       (g.name = s.h.name ∧ g.goal = s.goal ∧ g.binders = s.binders ∧
        g.termBinders = [] ∧ s.dispatch = some g.term)
 
 def observe (text dag : String) (mode : Rule) (after : Option String) : Bool :=
   (source text mode).any fun s =>
-    (read s.h s.extra dag).any fun g => aligns s g && observedResidual s after
+    (read s.h s.ledger dag).any fun g => aligns s g && observedResidual s after
 
 theorem under_call (fire : Raw → Option Raw) (n : Nat) (op : Nat)
     (motive : Raw) (indices : List Raw) (x h : Raw) :
@@ -305,8 +305,8 @@ theorem Certificate.progress (cert : Certificate s g) :
 
 def Outcome (s : Source) (g : Graph) : Option String → Prop
   | none => s.subject = .var 0
-  | some text => ∃ r, read s.h s.extra text = some r ∧ Checked s.h s.extra text r ∧
-      Roots s.h s.extra text r ∧ Output s r ∧ Delivered s g r.term
+  | some text => ∃ r, read s.h s.ledger text = some r ∧ Checked s.h s.ledger text r ∧
+      Roots s.h s.ledger text r ∧ Output s r ∧ Delivered s g r.term
 
 private theorem residual_iff (cert : Certificate s g) (after : Option String) :
     observedResidual s after ↔ Outcome s g after := by
@@ -329,8 +329,8 @@ private theorem residual_iff (cert : Certificate s g) (after : Option String) :
 
 theorem observe_iff {text dag mode after} :
     observe text dag mode after ↔
-      ∃ s g, source text mode = some s ∧ read s.h s.extra dag = some g ∧ s.mode = mode ∧
-        Checked s.h s.extra dag g ∧ Roots s.h s.extra dag g ∧ Certificate s g ∧ Outcome s g after := by
+      ∃ s g, source text mode = some s ∧ read s.h s.ledger dag = some g ∧ s.mode = mode ∧
+        Checked s.h s.ledger dag g ∧ Roots s.h s.ledger dag g ∧ Certificate s g ∧ Outcome s g after := by
   simp only [observe,Option.any_eq_true,Bool.and_eq_true]
   constructor
   · rintro ⟨s,src,g,graph,aligned,output⟩

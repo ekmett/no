@@ -245,7 +245,7 @@ def tagReport (s : Tag.Source) : Report :=
      requirements s.d s.rows s.labels⟩
 
 private def inspectMode (text dag : String) (mode : Rule) : Option Report :=
-    ((source text mode).filter fun s => (read s.h s.extra dag).any (aligns s)).map report <|>
+    ((source text mode).filter fun s => (read s.h s.ledger dag).any (aligns s)).map report <|>
     ((Tag.source text mode).filter fun s =>
       (read s.h s.extra dag).any fun g => (Tag.request s g).isSome).map tagReport
 
