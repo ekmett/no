@@ -140,27 +140,44 @@ let mut current = after.statement(edited_source)?;
 let accepted = current.replay(candidate)?;
 ```
 
-Resolution reads every reachable file once. Identical module names and
-source bytes permit reuse of a parsed header. Even then, resolution
-follows every import again. Checking uses the longest unchanged prefix
-in dependency order. At the first changed or reordered file the checker
-forks the preceding signature and checks the entire remaining suffix.
-Addresses, modes, mutual termination groups and remaining fuel all belong
-to that boundary. The entry binds its current imports and opens afresh.
+Resolution reads every reachable file once. Identical names and source
+bytes permit reuse of a parsed header. Checking starts from the longest
+unchanged prefix in dependency order, with its addresses, modes,
+termination orders and remaining fuel. The entry always binds its
+current imports and opens afresh.
 
-Rechecking and starting from scratch have the same result at the same
-budget. A failed edit leaves the old revision intact. A change to a
-private definition can invalidate a graph even when the public type and
-the importer's source stay the same. An unrelated edit can leave the
-graph valid. Each candidate still has to pass [canonical replay](#replaying-compiled-lf-evidence).
+An unchanged sibling after that prefix can also reuse its checked
+declarations. All its imports must be in the prefix. The sibling and
+every intervening file in both revisions must contain only ordinary
+declarations and `%check` after their headers. Even a file outside the
+sibling's direct imports can affect it through a directive like
+`%freeze`. Implicit and signed elaboration settings must agree on entry.
+
+The [kernel](src/core/relocate.rs) keeps references into the shared
+prefix, translates local syntax and binder addresses, and interns
+integers by value in the new pool. It charges the original checking
+cost. If any address falls outside those two regions, or the remaining
+allowance is at or below that cost, the checker takes the ordinary
+checking path. Editor revisions retain discovery costs. Standalone
+replay excludes temporary search projections.
+
+A failed edit leaves the old revision intact. A change to a private
+definition can invalidate a graph even when the public type and the
+importer's source stay the same. Each candidate still has to pass
+[canonical replay](#replaying-compiled-lf-evidence). The
+[relocation law](formal/ModuleRelocation.lean) models the address
+translation for a checker whose inputs are the matched source,
+dependencies and ambient state. The [differential test](tests/bench/revision.rs)
+compares concrete LF revisions of numeric modules with the Lean model.
 
 The [revision benchmark](tests/bench/bench_statement.rs) resolves a
-diamond with 1,000 definitions in one branch and checks a graph against
-the resulting entry. On an i9-12900K with Rust 1.91.0, changing a later
-sibling took 1.81 ms from scratch and 0.20 ms by rechecking. Changing
-their shared private dependency took 1.77 ms and 1.50 ms. These are
-medians across nine alternating batches including in-memory source
-reads. The latter change invalidates all checked modules.
+diamond with 1,000 definitions in one branch. In a separate run using
+`use = Big::answer.` as the proof, changing the small module before the
+large one took 1.33 ms with prefix reuse alone and 0.39 ms with sibling
+reuse. Reordering the imports took 1.29 ms and 0.26 ms. A change to
+the shared private dependency still rechecks both branches and took
+1.33 ms and 1.49 ms. These are medians of seven batches on CPU 8 of
+an i9-12900K using Rust 1.87.0, including in-memory reads and graph replay.
 
 ```sh
 cargo test --release --locked -p no --lib --features bench revision_cost -- --ignored --nocapture

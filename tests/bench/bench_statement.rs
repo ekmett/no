@@ -62,28 +62,40 @@ fn revision_cost() {
         .map(|i| format!("d{i} : nat = add 1 {i}. "))
         .collect();
     println!("edit,full_ns,revision_ns");
-    for (label, imports, base, small) in [
-        ("unchanged", "%import Big. %import Small.", 1, 1),
-        ("late", "%import Big. %import Small.", 1, 2),
-        ("early", "%import Small. %import Big.", 1, 2),
-        ("private", "%import Big. %import Small.", 2, 1),
+    let early = "%import Small. %import Big.";
+    let late = "%import Big. %import Small.";
+    let same = "result = add Base::n 1.";
+    let change = "result = add Base::n 2.";
+    let grow = "x = add Base::n 2. result = mul x 3.";
+    for (label, old, imports, base, small) in [
+        ("unchanged", late, late, 1, same),
+        ("late", late, late, 1, change),
+        ("early", early, early, 1, change),
+        ("insert", early, early, 1, grow),
+        ("reorder", late, early, 1, same),
+        ("private", late, late, 2, same),
     ] {
         let source = format!("{imports} %synth use : nat.");
-        let files = |prior: &Modules, n, m| {
+        let files = |prior: &Modules, entry: &str, n, body: &str| {
             prior
-                .revision("Main", &source, |name| {
+                .revision("Main", entry, |name| {
                     Ok(match name {
                         "Base" => format!("n = {n}."),
                         "Big" => format!("%import Base. {big} answer = Base::n."),
-                        "Small" => format!("%import Base. result = add Base::n {m}."),
+                        "Small" => format!("%import Base. {body}"),
                         _ => unreachable!(),
                     })
                 })
                 .unwrap()
         };
-        let prior = files(&Modules::default(), 1, 1);
+        let prior = files(
+            &Modules::default(),
+            &format!("{old} %synth use : nat."),
+            1,
+            same,
+        );
         let checked = prior.checked(1_000_000).unwrap();
-        let next = files(&prior, base, small);
+        let next = files(&prior, &source, base, small);
         let graph = next
             .checked(1_000_000)
             .unwrap()
@@ -95,10 +107,10 @@ fn revision_cost() {
                 let start = Instant::now();
                 for _ in 0..15 {
                     let result = if j == 0 {
-                        let cold = files(&Modules::default(), base, small);
+                        let cold = files(&Modules::default(), &source, base, small);
                         replay(&cold, &source, &graph, 1_000_000)
                     } else {
-                        let warm = files(&prior, base, small);
+                        let warm = files(&prior, &source, base, small);
                         checked.recheck(&warm).unwrap().replay(&source, &graph)
                     };
                     assert_eq!(result, Ok(1));

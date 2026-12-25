@@ -19,6 +19,8 @@ mod freeze;
 pub mod modes;
 #[path = "nbe.rs"]
 mod nbe;
+#[path = "relocate.rs"]
+mod relocate;
 #[path = "worlds.rs"]
 mod worlds;
 use crate::number::{Pool, Word};

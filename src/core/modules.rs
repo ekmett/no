@@ -56,21 +56,39 @@ struct File {
 // orders depend on the whole checked prefix, including private imports.
 struct Interface {
     file: Arc<File>,
-    names: Vec<String>,
+    names: Arc<Vec<String>>,
     objects: Vec<Id>,
+    plain: bool,
+    before: Mark,
     after: Mark,
 }
 
 #[derive(Default, Clone)]
 pub(super) struct History(Vec<Arc<Interface>>);
 
+// A changed or reordered sibling can move a module's own addresses.
+// Only the common checked prefix may provide external dependencies.
+// Stop at the first ambient command in either suffix, since it could
+// affect even a file which does not import the changed module.
+struct Siblings<'a> {
+    kernel: &'a Kernel,
+    shared: Mark,
+    files: HashMap<&'a str, &'a Interface>,
+}
+
+#[derive(Default)]
+struct Start<'a> {
+    history: History,
+    siblings: Option<Siblings<'a>>,
+}
+
 impl History {
-    fn reuse(
-        &self,
+    fn reuse<'a>(
+        &'a self,
         next: &Modules,
-        kernel: &Kernel,
+        kernel: &'a Kernel,
         stop: Option<&Interrupt>,
-    ) -> Option<(Kernel, Self)> {
+    ) -> Option<(Kernel, Start<'a>)> {
         let n = self
             .0
             .iter()
@@ -78,8 +96,32 @@ impl History {
             .take_while(|(old, new)| old.file.as_ref() == new.as_ref())
             .count();
         let common = &self.0[..n];
-        let mark = common.last()?.after;
-        Some((kernel.fork_at(mark, stop), Self(common.to_vec())))
+        let mark = common.last().map_or(self.0.first()?.before, |m| m.after);
+        let mut start = Start {
+            history: Self(common.to_vec()),
+            siblings: None,
+        };
+        if n < self.0.len() && n < next.files.len() {
+            let stable: HashSet<_> = common.iter().map(|m| m.file.name.as_str()).collect();
+            let files = self.0[n..]
+                .iter()
+                .take_while(|m| m.plain)
+                .filter(|m| {
+                    m.file
+                        .header
+                        .imports
+                        .iter()
+                        .all(|dep| stable.contains(dep.as_str()))
+                })
+                .map(|m| (m.file.name.as_str(), m.as_ref()))
+                .collect();
+            start.siblings = Some(Siblings {
+                kernel,
+                shared: mark,
+                files,
+            });
+        }
+        Some((kernel.fork_at(mark, stop), start))
     }
 }
 
@@ -223,9 +265,13 @@ impl Modules {
         &self,
         k: &mut Kernel,
         discovery: Option<super::Discovery>,
-        mut history: History,
+        start: Start<'_>,
         checkpoint: fn(&Kernel, usize) -> Mark,
     ) -> Result<Loaded, String> {
+        let Start {
+            mut history,
+            mut siblings,
+        } = start;
         let mut checked = HashMap::new();
         for prior in &history.0 {
             checked.insert(
@@ -239,61 +285,74 @@ impl Modules {
         let mut projection = 0;
         for file in &self.files[history.0.len()..] {
             let name = &file.name;
-            let mut unit = Parser::new(&file.text)?;
-            unit.discovery = discovery;
-            unit.prefix = format!("{}::", name);
-            unit.at = file.start;
-            unit.scope = bind(&file.header, &checked, k)?;
-            let mut names = Vec::new();
-            while !unit.peek().is_empty() {
-                let line = unit.tokens[unit.at].line;
-                if !ident(unit.peek())
-                    && !matches!(
-                        unit.peek(),
-                        "%check"
-                            | "%use"
-                            | "%data"
-                            | "%mode"
-                            | "%terminates"
-                            | "%block"
-                            | "%worlds"
-                            | "%apply"
-                            | "%freeze"
-                            | "%covers"
-                    )
-                {
-                    return Err(format!(
-                        "{} line {}: imported files accept LF declarations, %use, modes, orders, context schemas and %check",
-                        name, line
-                    ));
+            let before = checkpoint(k, projection);
+            // Rebind using the current header even when only the checked
+            // arena segment is needed. No discovery program is reusable.
+            let scope = bind(&file.header, &checked, k)?;
+            let relocated = siblings.as_ref().and_then(|old| {
+                let prior = old.files.get(name.as_str())?;
+                if prior.file != *file {
+                    return None;
                 }
-                unit.decl(k)
-                    .map_err(|e| format!("{} line {}: {}", name, line, e))?;
-            }
-            // Keep the checked constants and their reductions. The direct
-            // imports of the next file do not open this file's bundles.
-            k.close_libraries();
-            projection += unit.projection;
-            for (key, value) in unit.scope.iter() {
-                if !key.contains("::") && value.starts_with(&unit.prefix) {
-                    names.push(key.clone());
+                let objects = k.relocate(
+                    old.kernel,
+                    old.shared,
+                    prior.before,
+                    prior.after,
+                    &prior.objects,
+                )?;
+                Some((prior.names.clone(), objects))
+            });
+            let (names, objects, plain, program) = if let Some((names, objects)) = relocated {
+                (names, objects, true, Program::default())
+            } else {
+                let mut unit = Parser::new(&file.text)?;
+                unit.discovery = discovery;
+                unit.prefix = format!("{}::", name);
+                unit.at = file.start;
+                unit.scope = scope;
+                let mut names = Vec::new();
+                let mut plain = true;
+                while !unit.peek().is_empty() {
+                    let line = unit.tokens[unit.at].line;
+                    match unit.peek() {
+                        "%check" => (),
+                        "%use" | "%data" | "%mode" | "%terminates" | "%block" | "%worlds"
+                        | "%apply" | "%freeze" | "%covers" => plain = false,
+                        token if ident(token) => (),
+                        _ => return Err(format!(
+                            "{} line {}: imported files accept LF declarations, %use, modes, orders, context schemas and %check",
+                            name, line
+                        )),
+                    }
+                    unit.decl(k)
+                        .map_err(|e| format!("{} line {}: {}", name, line, e))?;
                 }
+                // Keep the checked constants and their reductions. The direct
+                // imports of the next file do not open this file's bundles.
+                k.close_libraries();
+                projection += unit.projection;
+                for (key, value) in unit.scope.iter() {
+                    if !key.contains("::") && value.starts_with(&unit.prefix) {
+                        names.push(key.clone());
+                    }
+                }
+                names.sort();
+                (Arc::new(names), unit.objects, plain, unit.program)
+            };
+            if !plain {
+                siblings = None;
             }
-            names.sort();
             let interface = Arc::new(Interface {
                 file: file.clone(),
                 names,
-                objects: unit.objects,
+                objects,
+                plain,
+                before,
                 after: checkpoint(k, projection),
             });
             history.0.push(interface.clone());
-            checked.insert(
-                name.clone(),
-                Exports {
-                    interface,
-                    program: unit.program,
-                },
-            );
+            checked.insert(name.clone(), Exports { interface, program });
         }
         Ok(Loaded {
             by_name: checked,
@@ -303,13 +362,13 @@ impl Modules {
     }
 
     pub fn checked(&self, budget: usize) -> Result<CheckedImports<'_>, String> {
-        self.verify(Kernel::new(budget), History::default(), budget)
+        self.verify(Kernel::new(budget), Start::default(), budget)
     }
 
     fn verify(
         &self,
         mut kernel: Kernel,
-        history: History,
+        history: Start<'_>,
         budget: usize,
     ) -> Result<CheckedImports<'_>, String> {
         let checked = self.check(&mut kernel, None, history, Kernel::replay_mark)?;
@@ -340,7 +399,7 @@ impl Modules {
             .unwrap_or_else(|| {
                 let mut k = Kernel::new(1_000_000);
                 k.set_interrupt(stop);
-                (k, History::default())
+                (k, Start::default())
             });
         let checked = self.check(&mut kernel, p.discovery, history, |k, _| k.mark())?;
         self.check_header(p)?;
@@ -382,7 +441,7 @@ impl Modules {
     }
 
     fn install(&self, p: &mut Parser, k: &mut Kernel) -> Result<Loaded, String> {
-        let mut loaded = self.check(k, p.discovery, History::default(), Kernel::replay_mark)?;
+        let mut loaded = self.check(k, p.discovery, Start::default(), Kernel::replay_mark)?;
         self.check_header(p)?;
         p.scope = bind(&self.entry, &loaded.by_name, k)?;
         for name in &self.entry.opens {
@@ -405,13 +464,13 @@ fn bind(h: &Header, checked: &HashMap<String, Exports>, k: &mut Kernel) -> Resul
         let unit = checked
             .get(name)
             .ok_or_else(|| format!("unresolved import {}", name))?;
-        for short in &unit.interface.names {
+        for short in unit.interface.names.iter() {
             let full = format!("{}::{}", name, short);
             scope.insert(full.clone(), full);
         }
     }
     for name in &h.opens {
-        for short in &checked[name].interface.names {
+        for short in checked[name].interface.names.iter() {
             let full = format!("{}::{}", name, short);
             if k.lookup(short).is_ok() || scope.contains_key(short) {
                 return Err(format!("ambiguous open name {} from {}", short, name));
@@ -422,10 +481,21 @@ fn bind(h: &Header, checked: &HashMap<String, Exports>, k: &mut Kernel) -> Resul
     Ok(Scope::new(scope))
 }
 
+#[cfg(all(test, feature = "bench"))]
+#[path = "../../tests/bench/revision.rs"]
+mod revision;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::lf_parse::Discovery;
+
+    #[cfg(feature = "bench")]
+    #[test]
+    #[ignore = "compare actual checked revisions and scopes with Lean"]
+    fn checked_revision_cases() {
+        super::revision::cases()
+    }
 
     fn discovery(src: &str) -> Parser {
         Parser::new(src).unwrap().with_discovery(Discovery {
@@ -452,6 +522,115 @@ mod tests {
             "goal = public."
         )
         .is_err());
+    }
+
+    #[test]
+    fn moved_sibling_rebases_closed_syntax_and_editor_objects() {
+        let source = "%import Small. %import Big. %open Big. %synth use : nat.";
+        let large = "9".repeat(90);
+        let big = format!(
+            "%import Base. %open Base.
+             id : {{0 a : type}} -> a -o a = a x => x.
+             keep : pi (0 a : type) (1 y : a). a = a y => y.
+             local = {large}. negative : int = -{large}.
+             result = add (keep nat (id local)) offset.
+             at : index result. %check at : index (add {large} offset)."
+        );
+        let files = |prior: &Modules, main: &str, small: &str| {
+            prior
+                .revision("Main", main, |name| {
+                    Ok(match name {
+                        "Base" => "offset = 3. index : nat -> type.".to_string(),
+                        "Small" => format!("%import Base. {small}"),
+                        "Big" => big.clone(),
+                        _ => unreachable!(),
+                    })
+                })
+                .unwrap()
+        };
+        // The old literal shares a pool address with the first file.
+        // The edited module assigns that address a different integer.
+        let before = files(&Modules::default(), source, &format!("x = {large}."));
+        let now = files(
+            &before,
+            source,
+            &format!(
+                "rename : nat -> nat = n => n. x = rename {}.",
+                "8".repeat(90)
+            ),
+        );
+        let prior = before.checked(100_000).unwrap();
+        let next = prior.recheck(&now).unwrap();
+        let fresh = now.checked(100_000).unwrap();
+        assert!(Arc::ptr_eq(
+            &prior.history.0[2].names,
+            &next.history.0[2].names
+        ));
+        assert_ne!(
+            prior.kernel.lookup("Big::id"),
+            next.kernel.lookup("Big::id")
+        );
+        for name in ["id", "keep", "local", "negative", "result", "at"] {
+            let make = |c: &CheckedImports<'_>| {
+                let id = c.kernel.lookup(&format!("Big::{name}")).unwrap();
+                (
+                    id,
+                    c.kernel.pretty(c.kernel.constant_type(id), &mut vec![], 12),
+                )
+            };
+            assert_eq!(make(&next), make(&fresh));
+        }
+        let text = "use = result.";
+        let negative = source.replace("use : nat", "use : int");
+        let signed = |c: &CheckedImports<'_>| {
+            c.clone()
+                .compile_proof(&negative, "use = negative.")
+                .unwrap()
+        };
+        assert_eq!(signed(&fresh), signed(&next));
+        let graph = fresh.clone().compile_proof(source, text).unwrap();
+        assert_eq!(next.clone().compile_proof(source, text).unwrap(), graph);
+        assert_eq!(next.clone().replay(source, &graph), Ok(1));
+        assert!(next.replay(source, "use = Base::offset.").is_err());
+        assert_eq!(prior.replay(source, &graph), Ok(1));
+
+        let edit = |m: &Modules, previous: Option<&super::super::Prefix>, stop: &Interrupt| {
+            let mut parser = discovery(source);
+            let p = super::super::Prefix::prepare_after(&mut parser, m, stop, previous)?;
+            Ok::<_, String>((parser.objects, p))
+        };
+        let old_stop = Interrupt::default();
+        let (old_objects, old) = edit(&before, None, &old_stop).unwrap();
+        old_stop.cancel();
+        assert!(edit(&now, Some(&old), &old_stop).is_err());
+        let (moved, p) = edit(&now, Some(&old), &Interrupt::default()).unwrap();
+        let (cold, _) = edit(&now, None, &Interrupt::default()).unwrap();
+        assert_ne!(moved, old_objects);
+        assert_eq!(moved, cold);
+        assert!(Arc::ptr_eq(&old.history.0[2].names, &p.history.0[2].names));
+    }
+
+    #[test]
+    fn sibling_changes_can_restrict_a_family_without_being_imported() {
+        let source = "%import Guard. %import More. %open More. %synth use : nat.";
+        let load = |guard: &str| {
+            Modules::resolve("Main", source, |m| {
+                Ok(match m {
+                    "Base" => "p : nat -> type.".into(),
+                    "Guard" => format!("%import Base. {guard}"),
+                    "More" => "%import Base. extra : Base::p 3. answer = 4.".into(),
+                    _ => unreachable!(),
+                })
+            })
+            .unwrap()
+        };
+        let plain = load("tag = 0.");
+        let initial = plain.checked(10_000).unwrap();
+        let frozen = load("%freeze Base::p.");
+        let failure = frozen.checked(10_000).err().unwrap();
+        assert!(failure.contains("frozen"));
+        assert_eq!(initial.recheck(&frozen).err().unwrap(), failure);
+        assert_eq!(initial.replay(source, "use = answer."), Ok(1));
     }
 
     #[test]
@@ -607,38 +786,45 @@ mod tests {
 
     #[test]
     fn a_reused_discovery_prefix_charges_exactly_the_cold_verification_budget() {
-        let source = "%import Left. %import Right. %synth use : nat.";
-        let graph = |rhs: &str| {
-            Modules::resolve("Main", source, |file| match file {
-                "Types" => Ok("alias : type = nat. p : nat -> type.".into()),
-                "Left" => Ok("%import Types. rule : pi (w n : Types::alias). Types::p n.".into()),
-                "Right" => Ok(format!("answer = {rhs}.")),
-                _ => unreachable!(),
-            })
-            .unwrap()
-        };
-        let before = graph("7");
-        let after = graph("add 3 4");
-        let proof = "use = add Right::answer 0.";
-        let verify = |checked: CheckedImports| checked.replay(source, proof);
-        let mut enough = 100_000;
-        let mut small = 0;
-        while enough - small > 1 {
-            let budget = (small + enough) / 2;
-            let cold = after.checked(budget).and_then(verify);
-            if let Ok(previous) = before.checked(budget) {
-                assert_eq!(previous.recheck(&after).and_then(verify), cold);
+        for source in [
+            "%import Left. %import Right. %synth use : nat.",
+            // Left depends only on the stable Types module and can move.
+            "%import Types. %import Right. %import Left. %synth use : nat.",
+        ] {
+            let graph = |rhs: &str| {
+                Modules::resolve("Main", source, |file| match file {
+                    "Types" => Ok("alias : type = nat. p : nat -> type.".into()),
+                    "Left" => {
+                        Ok("%import Types. rule : pi (w n : Types::alias). Types::p n.".into())
+                    }
+                    "Right" => Ok(format!("answer = {rhs}.")),
+                    _ => unreachable!(),
+                })
+                .unwrap()
+            };
+            let before = graph("7");
+            let after = graph("add 3 4");
+            let proof = "use = add Right::answer 0.";
+            let verify = |checked: CheckedImports| checked.replay(source, proof);
+            let mut enough = 100_000;
+            let mut small = 0;
+            while enough - small > 1 {
+                let budget = (small + enough) / 2;
+                let cold = after.checked(budget).and_then(verify);
+                if let Ok(previous) = before.checked(budget) {
+                    assert_eq!(previous.recheck(&after).and_then(verify), cold);
+                }
+                if let Ok((_, previous)) = before.for_proof(&mut discovery(source), budget) {
+                    assert_eq!(previous.recheck(&after).and_then(verify), cold);
+                }
+                if cold.is_ok() {
+                    enough = budget;
+                } else {
+                    small = budget;
+                }
             }
-            if let Ok((_, previous)) = before.for_proof(&mut discovery(source), budget) {
-                assert_eq!(previous.recheck(&after).and_then(verify), cold);
-            }
-            if cold.is_ok() {
-                enough = budget;
-            } else {
-                small = budget;
-            }
+            assert!(enough < 100_000 && small > 0);
         }
-        assert!(enough < 100_000 && small > 0);
     }
 
     #[test]

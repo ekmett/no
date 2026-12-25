@@ -302,6 +302,16 @@ impl Pool {
         self.buckets.insert(h, i);
         Word::index(i)
     }
+    /// Bring a checked integer into this pool. An escaped address belongs
+    /// only to its original pool, even when the two prefixes have equal size.
+    pub fn import(&mut self, from: &Self, w: Word) -> Word {
+        if !w.escaped() {
+            return w;
+        }
+        let value = &from.values[w.0[0] as usize];
+        self.signed(&value.value, value.negative)
+    }
+
     pub fn negative(&self, w: Word) -> bool {
         w.escaped() && self.values[w.0[0] as usize].negative
     }
