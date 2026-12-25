@@ -1,6 +1,5 @@
 import SignedQuery
-import ScalarPropagation
-import AffineProduct
+import ProductBounds
 
 /- Enumerate the decoded scalar statement directly, without consulting
    a search path, a proposed answer or an arithmetic plan. -/
@@ -9,20 +8,20 @@ open SignedText AffineView
 
 private def read (a : Array Int) : Assignment := fun i => a[i]?.getD 0
 
--- Flatten additions and subtractions to signed occurrences and a constant.
--- Query names use their original slot, even when the occurrence is later.
+-- Flatten both sides of a comparison into signed terms and a constant.
+-- Keep products intact. Every variable names its original coordinate.
 private structure Sum where
-  terms : List (Nat × Bool)
+  terms : List (Expr × Bool)
   offset : Int
 
 private def signed (negative : Bool) (n : Int) := if negative then -n else n
 
-private def Sum.eval (s : Sum) (w : Assignment) :=
-  (s.terms.map fun (i,b) => signed b (w i)).sum + s.offset
+private def Sum.eval (s : Sum) (a : Array Int) :=
+  (s.terms.map fun (e,b) => signed b (e.eval a)).sum + s.offset
 
 private def combine (l r : Sum) : Sum := ⟨l.terms ++ r.terms,l.offset + r.offset⟩
 
-private theorem eval_combine (l r : Sum) (w : Assignment) :
+private theorem eval_combine (l r : Sum) (w : Array Int) :
     (combine l r).eval w = l.eval w + r.eval w := by
   have append (x y : List Int) : (x ++ y).sum = x.sum + y.sum := by
     induction x <;> simp [*,Int.add_assoc]
@@ -33,14 +32,14 @@ private def expand (q : Query) : Expr → Bool → Option Sum
   | .arg i, b => do
     let a ← q.args[i]?
     if let some z := a.value then return ⟨[],signed b z⟩
-    return ⟨[(a.origin,b)],0⟩
+    return ⟨[(.arg a.origin,b)],0⟩
   | .lit n, b => some ⟨[],signed b n⟩
-  | .bin .mul _ _, _ => none
+  | .bin .mul x y, b => some ⟨[(.bin .mul x y,b)],0⟩
   | .bin op l r, b => do
     return combine (← expand q l b) (← expand q r (match op with | .sub => !b | _ => b))
 
 private theorem expand_ok {q a e b s} (ok : Statement q a)
-    (hit : expand q e b = some s) : s.eval (read a) = signed b (e.eval a) := by
+    (hit : expand q e b = some s) : s.eval a = signed b (e.eval a) := by
   induction e generalizing b s with
   | arg i =>
     obtain ⟨arg,h,rest⟩ := Option.bind_eq_some_iff.mp hit
@@ -53,7 +52,7 @@ private theorem expand_ok {q a e b s} (ok : Statement q a)
     rcases pin with free|fixed
     · simp [free] at rest
       subst s
-      simp [Sum.eval,read,origin,Expr.eval,hj]
+      simp [Sum.eval,origin,Expr.eval,hj]
     · simp [fixed] at rest
       subst s
       simp [Sum.eval,Expr.eval,hj]
@@ -63,6 +62,7 @@ private theorem expand_ok {q a e b s} (ok : Statement q a)
     simp [Sum.eval,Expr.eval]
   | bin op l r ih jh =>
     cases op <;> simp [expand,Option.bind_eq_some_iff] at hit
+    case mul => subst s; simp [Sum.eval]
     all_goals
       obtain ⟨x,h,y,k,rfl⟩ := hit
       rw [eval_combine,ih h,jh k]
@@ -81,14 +81,14 @@ private def Fact.holds (w : Assignment) : Fact → Prop
 private def fact (q : Query) (t : Atom) : Option Fact := do
   let s := combine (← expand q t.left false) (← expand q t.right true)
   match s.terms with
-  | [(i,b)] =>
+  | [(.arg i,b)] =>
     let d : Domain ← match t.less, t.negated with
       | true, false => some (⟨none,some (-1),[]⟩ : Domain)
       | true, true => some (⟨some 0,none,[]⟩ : Domain)
       | false, true => some (⟨some 0,some 0,[]⟩ : Domain)
       | _, _ => none
     return .limit i (d.pull ⟨b,s.offset⟩)
-  | [(x,b),(y,c)] =>
+  | [(.arg x,b),(.arg y,c)] =>
     guard (!t.less && t.negated)
     return .link ⟨x,y,⟨b == c,if b then s.offset else -s.offset⟩⟩
   | _ => none
@@ -102,21 +102,21 @@ private theorem facts_ok {q a} (ok : Statement q a) (e) (mem : e ∈ facts q) :
   dsimp [Atom.holds,Atom.left,Atom.right] at cmp
   simp [fact,Atom.left,Atom.right,Option.bind_eq_some_iff] at hit
   obtain ⟨l,h,r,g,rest⟩ := hit
-  have diff : (combine l r).eval (read a) = x.erase.eval a + -y.erase.eval a := by
+  have diff : (combine l r).eval a = x.erase.eval a + -y.erase.eval a := by
     rw [eval_combine,expand_ok ok h,expand_ok ok g]
     simp [signed]
   split at rest <;> try contradiction
   · rename_i i b terms
-    simp [Sum.eval,terms] at diff
+    simp [Sum.eval,terms,Expr.eval] at diff
     cases lt <;> cases neg <;> simp at rest cmp <;> subst e <;>
       rw [Fact.holds,Domain.transport] <;>
-      cases b <;> simp [Domain.allows,View.eval,signed] at diff ⊢ <;> omega
+      cases b <;> simp [Domain.allows,View.eval,signed,read] at diff ⊢ <;> omega
   · rename_i x b y c terms
     simp [guard,Option.bind_eq_some_iff] at rest
     obtain ⟨⟨rfl,rfl⟩,rfl⟩ := rest
     simp at cmp
     cases b <;> cases c <;>
-      simp [Fact.holds,Sum.eval,terms,signed,Equation.holds,View.eval] at diff ⊢ <;> omega
+      simp [Fact.holds,Sum.eval,terms,signed,Equation.holds,View.eval,Expr.eval,read] at diff ⊢ <;> omega
 
 -- Tabulate only the original coordinates. Without this step each view
 -- lookup revisits the root history of every preceding union.
@@ -222,7 +222,7 @@ private theorem allows {q a arg x} (ok : Statement q a)
 -- affine forest. Different syntax or variables can have the same root.
 private def factor (q : Query) (f : Forest) (e : Expr) : Option (Nat × View) := do
   let s ← expand q e false
-  let [(i,b)] := s.terms | failure
+  let [(.arg i,b)] := s.terms | failure
   return (f.root i,(View.mk b s.offset).comp (f.view i))
 
 private theorem factor_ok {q a f e i v} (stmt : Statement q a)
@@ -237,84 +237,118 @@ private theorem factor_ok {q a f e i v} (stmt : Statement q a)
   rw [View.comp_eval]
   change (f.view j).eval (read a (f.root j)) = _ at value
   rw [value]
-  cases b <;> simp [Sum.eval,signed,View.eval,terms] at eq ⊢ <;> omega
+  cases b <;> simp [Sum.eval,signed,View.eval,terms,read,Expr.eval] at eq ⊢ <;> omega
 
--- A product whose result shares one of its roots can be shifted to
--- compare with a constant, whether or not the other factor is shared.
-private def aligned (i j : Nat) (l r v : View) (t : Atom) (left : Bool) :=
-  if i = j then [(i,Window.linked l r v t.less t.negated left)]
-  else
-    let (a,b) := Window.apart l r v t.less t.negated left
-    [(i,a),(j,b)]
+-- There can be a product on either side, possibly shifted by a
+-- constant or a term from the same representative as one factor.
+private structure Comparison where
+  x : Expr
+  y : Expr
+  outer : View
+  other : Option (Nat × Bool)
 
-private theorem aligned_ok {a : Assignment} {i j l r v t left k w}
-    (relation : Window.relates (Atom.less t) t.negated left
-      (View.eval l (a i) * View.eval r (a j) - View.eval v (a i)))
-    (hit : (k,w) ∈ aligned i j l r v t left) : Window.allows w (a k) := by
-  unfold aligned at hit
-  split at hit
-  · next eq =>
-    subst j
-    simp at hit
-    obtain ⟨rfl,rfl⟩ := hit
-    exact Window.linked_ok _ _ _ _ _ _ _ relation
-  · have ok := Window.apart_ok l r v _ _ _ _ _ relation
-    simp at hit
-    rcases hit with ⟨rfl,rfl⟩ | ⟨rfl,rfl⟩
-    · exact ok.1
-    · exact ok.2
+private def comparison (s : Sum) : Option Comparison :=
+  match s.terms with
+  | [(.bin .mul x y,b)] => some ⟨x,y,⟨b,s.offset⟩,none⟩
+  | [(.bin .mul x y,b),(.arg k,c)]
+  | [(.arg k,c),(.bin .mul x y,b)] => some ⟨x,y,⟨b,s.offset⟩,some (k,!c)⟩
+  | _ => none
 
-private def productHints (q : Query) (f : Forest) (t : Atom) (left : Bool)
-    (out : Domain) (other : Expr) : Expr → List (Nat × Window)
-  | .bin .mul x y =>
-    match factor q f x with
-    | none => []
-    | some (i,l) =>
-      match factor q f y with
-      | none => []
-      | some (j,r) =>
-        let plain := if i = j then [(i,Window.product l r out)] else []
-        match factor q f other with
-        | some (k,v) =>
-          if k = i then aligned i j l r v t left
-          else if k = j then aligned j i r l v t left else plain
-        | none => plain
-  | _ => []
+private def Comparison.delta (p : Comparison) (a : Array Int) :=
+  let z := p.outer.eval (p.x.eval a * p.y.eval a)
+  match p.other with
+  | none => z
+  | some (i,b) => z - (View.mk b 0).eval (read a i)
 
-private theorem productHints_ok {q a f t left out other e k w} (stmt : Statement q a)
-    (lift : Forest.lift f (read a) = read a) (valid : Domain.allows out (Expr.eval a e))
-    (relation : Window.relates (Atom.less t) t.negated left (e.eval a - Expr.eval a other))
-    (ok : (k,w) ∈ productHints q f t left out other e) : w.allows (read a k) := by
-  unfold productHints at ok
+private theorem comparison_ok {s p} (hit : comparison s = some p) (a : Array Int) :
+    p.delta a = s.eval a := by
+  unfold comparison at hit
+  split at hit <;> try contradiction
+  all_goals
+    cases hit
+    simp [Comparison.delta,Sum.eval,View.eval,signed,Expr.eval,Op.eval,read, *]
+    grind
+
+private def observation (q : Query) (f : Forest) (bound : ScalarBounds.Table)
+    (t : Atom) : Option ProductBounds.Fact := do
+  let s := combine (← expand q t.left false) (← expand q t.right true)
+  let p ← comparison s
+  let (i,l) ← factor q f p.x
+  let (j,r) ← factor q f p.y
+  match p.other with
+  | none =>
+    let out := (Window.cutoff t.less t.negated true 0).pull p.outer
+    return ProductBounds.observe i j l r out
+  | some (k,b) =>
+    let v := (View.mk b 0).comp (f.view k)
+    if f.root k = i then return ProductBounds.aligned i j l r p.outer v t.less t.negated
+    if f.root k = j then return ProductBounds.aligned j i r l p.outer v t.less t.negated
+    let d := (ScalarBounds.atSlot bound k).pull (View.mk b 0).inverse
+    let out := (ScalarBounds.leftBound t.less t.negated d).pull p.outer
+    return ProductBounds.observe i j l r out
+
+private theorem observation_ok {q a f t p} (stmt : Statement q a)
+    (lift : Forest.lift f (read a) = read a) (truth : Atom.holds a t)
+    (ok : observation q f (ScalarBounds.infer q (domain (facts q))) t = some p) : ProductBounds.holds (read a) p := by
+  simp only [observation,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
+  obtain ⟨x,hx,y,hy,c,hit,⟨i,l⟩,hl,⟨j,r⟩,hr,done⟩ := ok
+  have cmp : Window.relates t.less t.negated true (c.delta a) := by
+    rw [comparison_ok hit,eval_combine,expand_ok stmt hx,expand_ok stmt hy]
+    cases lt : t.less <;> cases neg : t.negated <;>
+      simp [signed,Atom.holds,Window.relates,lt,neg] at truth ⊢ <;> omega
+  have xl := factor_ok stmt lift hl
+  have yr := factor_ok stmt lift hr
+  split at done
+  · next same =>
+    cases done
+    rw [ProductBounds.observe_iff,Domain.transport,xl,yr]
+    apply Window.cutoff_ok
+    simpa [Comparison.delta,same] using cmp
+  · next k b same =>
+    let v := (View.mk b 0).comp (f.view k)
+    have ev : v.eval (read a (f.root k)) = (View.mk b 0).eval (read a k) := by
+      have h := congrFun lift k
+      change (f.view k).eval (read a (f.root k)) = _ at h
+      simp only [v,View.comp_eval,h]
+    simp only [Comparison.delta,same,← xl,← yr,← ev] at cmp
+    simp at done
+    split at done
+    · next first =>
+      cases done
+      rw [first] at cmp
+      exact ProductBounds.aligned_ok cmp
+    · split at done
+      · next second =>
+        cases done
+        rw [second,Int.mul_comm] at cmp
+        exact ProductBounds.aligned_ok cmp
+      · cases done
+        rw [ProductBounds.observe_iff,Domain.transport]
+        apply ScalarBounds.leftBound_ok (y := (View.mk b 0).eval (read a k))
+        · rw [Domain.transport,View.cancel]
+          exact ScalarBounds.infer_slot stmt (allows stmt) k
+        · rw [ev] at cmp
+          cases lt : t.less <;> cases neg : t.negated <;>
+            simp [Window.relates,lt,neg] at cmp ⊢ <;> omega
+
+-- A separate comparison may bound the opposite expression without
+-- making it a view of a factor. Keep those interval observations too.
+private def direct (q : Query) (f : Forest) (d : Domain) : Expr → Option ProductBounds.Fact
+  | .bin .mul x y => do
+    let (i,l) ← factor q f x
+    let (j,r) ← factor q f y
+    return ProductBounds.observe i j l r d
+  | _ => none
+
+private theorem direct_ok {q a f d e p} (stmt : Statement q a)
+    (lift : Forest.lift f (read a) = read a) (valid : Domain.allows d (Expr.eval a e))
+    (ok : direct q f d e = some p) : ProductBounds.holds (read a) p := by
+  unfold direct at ok
   split at ok <;> try contradiction
-  split at ok <;> try contradiction
-  split at ok <;> try contradiction
-  rename_i _ i l hx _ j r hy
-  have p := factor_ok stmt lift hx
-  have q' := factor_ok stmt lift hy
-  have plain (hit : (k,w) ∈ if i = j then [(i,Window.product l r out)] else []) :
-      w.allows (read a k) := by
-    split at hit <;> try contradiction
-    next h =>
-      simp at hit
-      obtain ⟨rfl,rfl⟩ := hit
-      subst j
-      rw [Window.product_iff,p,q']
-      exact ⟨valid.1,valid.2.1⟩
-  dsimp only at ok
-  split at ok
-  · next m v hv =>
-    have z := factor_ok stmt lift hv
-    simp only [Expr.eval,Op.eval,← p,← q',← z] at relation
-    split at ok
-    · next eq => subst m; exact aligned_ok relation ok
-    split at ok
-    · next eq =>
-      subst m
-      rw [Int.mul_comm] at relation
-      exact aligned_ok relation ok
-    · exact plain ok
-  · exact plain ok
+  simp [Option.bind_eq_some_iff] at ok
+  obtain ⟨_,_,l,_,_,r,rfl⟩ := ok
+  rw [ProductBounds.observe_iff,factor_ok stmt lift l,factor_ok stmt lift r]
+  exact valid
 
 private structure Restrictions where
   hull : Domain := ⟨none,none,[]⟩
@@ -355,10 +389,10 @@ private theorem insert_ok {a cuts i w} (old : Permits cuts a)
 
 private def hints (q : Query) (f : Forest) (bound : ScalarBounds.Table) (t : Atom) :=
   let (l,r) := ScalarBounds.targets q bound t
-  productHints q f t true l t.right t.left ++ productHints q f t false r t.left t.right
+  [observation q f bound t,direct q f l t.left,direct q f r t.right].filterMap id
 
 private def restrictions (q : Query) (f : Forest) (bound : ScalarBounds.Table) :=
-  (q.atoms.toList.flatMap (hints q f bound)).foldl insert ∅
+  (ProductBounds.derive (q.atoms.toList.flatMap (hints q f bound))).foldl insert ∅
 
 private theorem restrictions_ok {q a f} (stmt : Statement q a)
     (lift : Forest.lift f (read a) = read a) :
@@ -372,17 +406,16 @@ private theorem restrictions_ok {q a f} (stmt : Statement q a)
       exact ih _ (insert_ok init h) more
   apply run _ _ (noCuts a)
   rintro ⟨i,w⟩ mem
-  obtain ⟨t,ht,hit⟩ := List.mem_flatMap.mp mem
-  have valid := ScalarBounds.targets_ok stmt (allows stmt) (Array.mem_toList_iff.mp ht)
-  have signs : Window.relates t.less t.negated true (t.left.eval a - t.right.eval a) ∧
-      Window.relates t.less t.negated false (t.right.eval a - t.left.eval a) := by
-    have truth := stmt.2.2 t (Array.mem_toList_iff.mp ht)
-    cases lt : t.less <;> cases neg : t.negated <;>
-      simp [Atom.holds,Window.relates,lt,neg] at truth ⊢ <;> omega
-  simp only [hints,List.mem_append] at hit
-  rcases hit with yes | yes
-  · exact productHints_ok stmt lift valid.1 signs.1 yes
-  · exact productHints_ok stmt lift valid.2 signs.2 yes
+  refine ProductBounds.derive_ok (a:=read a) ?_ mem
+  intro p h
+  obtain ⟨t,ht,hit⟩ := List.mem_flatMap.mp h
+  have member := Array.mem_toList_iff.mp ht
+  have valid := ScalarBounds.targets_ok stmt (allows stmt) member
+  simp [hints] at hit
+  rcases hit with yes | yes | yes
+  · exact observation_ok stmt lift (stmt.2.2 _ member) yes.symm
+  · exact direct_ok stmt lift valid.1 yes.symm
+  · exact direct_ok stmt lift valid.2 yes.symm
 
 -- Return the new root interval to the original coordinate before
 -- propagating to other fields in the relation.

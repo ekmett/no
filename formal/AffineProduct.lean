@@ -129,23 +129,23 @@ private theorem shift_delta (f : View) (x y : Int) :
 def relates (less neg left : Bool) (delta : Int) :=
   (if less then (if left then delta < 0 else 0 < delta) else delta ≠ 0) ↔ neg = false
 
-private def cutoff (less neg left : Bool) (c : Int) : Domain :=
+def cutoff (less neg left : Bool) (c : Int) : Domain :=
   if less then
     if left == neg then ⟨some (if neg then c else c+1),none,[]⟩
     else ⟨none,some (if neg then c else c-1),[]⟩
-  else if neg then ⟨some c,some c,[]⟩ else ⟨none,none,[]⟩
+  else if neg then ⟨some c,some c,[]⟩ else ⟨none,none,[c]⟩
 
-private theorem cutoff_ok {less neg left : Bool} {x c}
+theorem cutoff_ok {less neg left : Bool} {x c}
     (h : relates less neg left (x-c)) : (cutoff less neg left c).allows x := by
   cases less <;> cases neg <;> cases left <;>
     simp [cutoff,relates,Domain.allows] at * <;> omega
 
-private def shifted (l r out : View) (less neg left : Bool) :=
+def shifted (l r out : View) (less neg left : Bool) :=
   let f := out.comp l.inverse
   let shift : View := ⟨false,if f.reflected then 1 else -1⟩
   (shift.comp r,cutoff less neg left f.offset)
 
-private theorem shifted_ok (l r out : View) (less neg left : Bool) (x y : Int)
+theorem shifted_ok (l r out : View) (less neg left : Bool) (x y : Int)
     (ok : relates less neg left (l.eval x * r.eval y - out.eval x)) :
     let (s,d) := shifted l r out less neg left
     d.allows (l.eval x * s.eval y) := by
@@ -155,16 +155,14 @@ private theorem shifted_ok (l r out : View) (less neg left : Bool) (x y : Int)
   simp only [shifted,View.comp_eval]
   exact cutoff_ok ok
 
-def linked (l r out : View) (less neg left : Bool) :=
-  let (s,d) := shifted l r out less neg left
-  product l s d
-
-theorem linked_ok (l r out : View) (less neg left : Bool) (x : Int)
-    (ok : relates less neg left (l.eval x * r.eval x - out.eval x)) :
-    (linked l r out less neg left).allows x := by
-  have bound := shifted_ok l r out less neg left x x ok
-  simp only [linked,product_iff]
-  exact ⟨bound.1,bound.2.1⟩
+-- Undo the affine view around the entire product. A reflection
+-- changes the sign of the difference and reverses the comparison.
+theorem pull_comparison {f g : View} {less neg : Bool} {x z : Int}
+    (ok : relates less neg true (f.eval x - g.eval z)) :
+    relates less neg (!f.reflected) (x - (f.inverse.comp g).eval z) := by
+  rw [View.comparison_delta] at ok
+  cases left : f.reflected <;> cases right : (f.inverse.comp g).reflected <;>
+    cases less <;> cases neg <;> simp [relates,left,right,View.eval] at ok ⊢ <;> omega
 
 -- If the second factor is independent, the same reduction instead
 -- gives an ordinary inverse product. In particular x*y = ±x+b
@@ -179,22 +177,21 @@ private theorem span_ok {d : Domain} {f : View} {x} (ok : d.allows (f.eval x)) :
   have h := (Domain.transport d f x).mpr ok
   exact ⟨⟨h.1,h.2.1,by simp [hull]⟩,Gap.none_allows _⟩
 
-def apart (l r out : View) (less neg left : Bool) : Window × Window :=
-  let (s,d) := shifted l r out less neg left
-  let (a,b) := ScalarBounds.inverse .mul false d any any
-  (span a l,span b s)
+def apart (l r : View) (out : Domain) : Window × Window :=
+  let (a,b) := ScalarBounds.inverse .mul false out any any
+  (span a l,span b r)
 
-theorem apart_ok (l r out : View) (less neg left : Bool) (x y : Int)
-    (ok : relates less neg left (l.eval x * r.eval y - out.eval x)) :
-    let (a,b) := apart l r out less neg left
+theorem apart_ok (l r : View) (out : Domain) (x y : Int)
+    (ok : out.allows (l.eval x * r.eval y)) :
+    let (a,b) := apart l r out
     a.allows x ∧ b.allows y := by
-  have bound := shifted_ok l r out less neg left x y ok
   have free (v) : any.allows v := by simp [any,Domain.allows]
   obtain ⟨p,q⟩ := ScalarBounds.inverse_ok .mul false (free (l.eval x))
-    (free ((shifted l r out less neg left).1.eval y)) (by simp) bound
+    (free (r.eval y)) (by simp) ok
   exact ⟨span_ok p,span_ok q⟩
 
-#print axioms linked_ok
+#print axioms pull_comparison
+#print axioms shifted_ok
 #print axioms apart_ok
 #print axioms transport
 #print axioms inverse_iff

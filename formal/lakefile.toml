@@ -223,6 +223,7 @@ roots = [
   "ScalarBounds",
   "Gap",
   "AffineProduct",
+  "ProductBounds",
   "ScalarPropagation",
   "AnswerSupport",
   "ComputedSupport",

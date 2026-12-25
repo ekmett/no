@@ -1340,6 +1340,14 @@ through the inverse view for other comparisons to use. If the product
 is compared with a third view, the checker can also remove its slope.
 For example, `xy = x + 6` becomes `x(y−1) = 6`.
 
+[Product bounds](ProductBounds.lean) use both representatives and the
+zero of each factor. The checker moves the overall sign into the interval
+and orders the factors before combining observations. For example,
+`x + 1 < xy` and `yx < x + 5` give `1 < x(y−1) < 5`, bounding both
+inputs. Either inequality by itself leaves unbounded solutions. The same
+analysis accepts a shift of the whole product or a reflection of both
+sides. Every restored row still has to satisfy the original comparisons.
+
 Each independent class, including every hidden input, needs finite
 endpoints after transport. The analysis can still miss a bound.
 To limit growth under repeated squaring, the analysis forgets derived

@@ -113,6 +113,35 @@ with tempfile.TemporaryDirectory() as tmp:
     src.write_text("p : int -> type = z => lt -9 z. %query p (int_mul X (int_add X 1)).")
     run(lean, "--answer-support", src, reject=True)
 
+    # These two observations together give 1 < x*(y-1) < 5. Shifting
+    # the whole product, reflecting both sides or swapping the factors
+    # between observations must leave its support unchanged.
+    expected = [f"p {argument(x)} {argument(y)}" for x in range(-4, 5)
+                for y in range(-3, 6) if 1 < x*(y-1) < 5]
+    for guards in (
+        "lt (int_add x 1) (int_mul x y) & lt (int_mul y x) (int_add x 5)",
+        "lt (sub 6 (int_mul x y)) (sub 5 x) & lt (sub 1 x) (sub 6 (int_mul y x))",
+        "lt 8 (sub (int_add (int_mul x y) 7) x) & lt (sub (int_add (int_mul x y) 7) x) 12",
+    ):
+        src.write_text(f"p : int -> int -> type = x y => {guards}. %query p _ _.")
+        assert sorted(run(lean, "--answer-support", src)) == sorted(expected)
+        for key in expected:
+            proof.write_text(f"%check decide : ({key}).")
+            run(check, "--verify-proof", proof, src)
+
+    # A product band straddling zero has an unbounded branch unless
+    # zero is explicitly excluded in the same shifted coordinates.
+    band = "p : int -> int -> type = x y => lt (sub x 2) (int_mul x y) & lt (int_mul y x) (int_add x 2)"
+    src.write_text(band + ". %query p _ _.")
+    run(lean, "--answer-support", src, reject=True)
+    src.write_text(band + " & ne (int_mul x y) x. %query p _ _.")
+    assert sorted(run(lean, "--answer-support", src)) == ["p (-1) 0", "p (-1) 2", "p 1 0", "p 1 2"]
+
+    # A computed field supplies the interval for the transformed product.
+    src.write_text("p : int -> type = z => lt z 11. "
+                   "%query p (int_add (int_mul X (int_add X 1)) 2).")
+    compare(src, {f"p {x*(x+1)+2}": [(x,), (-1-x,)] for x in range(3)})
+
     # Derive each result from the independent inputs. Both sums share Y.
     # Every increasing pair is attainable by choosing Y = 0.
     for case, expected in [

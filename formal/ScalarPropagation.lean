@@ -12,11 +12,11 @@ private def combine (f : Int → Int → Int) : Option Int → Option Int → Op
   | some x, none => some x
   | none, y => y
 
-private def meet (l r : Domain) : Domain :=
+def meet (l r : Domain) : Domain :=
   ⟨combine max l.low r.low,combine min l.high r.high,
     if 0 ∈ l.excluded ∨ 0 ∈ r.excluded then [0] else []⟩
 
-private theorem meet_ok {l r : Domain} {x} (a : l.allows x) (b : r.allows x) :
+theorem meet_ok {l r : Domain} {x} (a : l.allows x) (b : r.allows x) :
     (meet l r).allows x := by
   obtain ⟨_,_,nl⟩ := a
   obtain ⟨_,_,nr⟩ := b
@@ -146,6 +146,15 @@ private theorem exchange_ok {x y : Int} {l r : Domain} {less neg : Bool}
     obtain ⟨lo,_,_⟩ := b
     cases hl : r.low <;> cases hr : l.high <;>
       simp [Domain.allows,hl,hr] at * <;> omega
+
+-- An affine projection of a single coordinate can also supply the
+-- opposite side of a normalized comparison.
+def leftBound (less neg : Bool) (rhs : Domain) := (exchange less neg top rhs).1
+
+theorem leftBound_ok {less neg : Bool} {d : Domain} {x y : Int} (known : d.allows y)
+    (truth : (if less then x < y else x ≠ y) ↔ neg = false) :
+    (leftBound less neg d).allows x :=
+  (exchange_ok (l:=top) (by simp [top,Domain.allows]) known truth).1
 
 private def visit (q : Query) (s : Table) (t : Atom) :=
   let x := t.left
@@ -302,6 +311,11 @@ private theorem infer_good {q a seed} (stmt : Statement q a)
   · exact seeded
   · exact run_ok stmt seeded _ _
 
+theorem infer_slot {q a seed} (stmt : Statement q a)
+    (initial : ∀ {arg x}, (arg,x) ∈ q.args.zip a → Domain.allows (seed arg) x) (i : Nat) :
+    (atSlot (infer q seed) i).allows (a[i]?.getD 0) :=
+  infer_good stmt initial i
+
 theorem infer_ok {q a seed} (stmt : Statement q a)
     (initial : ∀ {arg x}, (arg,x) ∈ q.args.zip a → Domain.allows (seed arg) x)
     {arg x} (mem : (arg,x) ∈ q.args.zip a) : (atSlot (infer q seed) arg.origin).allows x := by
@@ -321,6 +335,8 @@ theorem targets_ok {q a seed} (stmt : Statement q a)
   have good := infer_good stmt initial
   exact exchange_ok (range_ok stmt good t.left) (range_ok stmt good t.right) (stmt.2.2 t mem)
 
+#print axioms infer_slot
+#print axioms leftBound_ok
 #print axioms targets_ok
 #print axioms infer_ok
 end No.ScalarBounds
