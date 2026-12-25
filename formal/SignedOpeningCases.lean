@@ -109,6 +109,11 @@ private def grouped (dir : String) (d : SignedText.Problem) (rows : List (List I
     unless c == held && k == key && done.state.slots.isEmpty && expected.head? == some row do
       throw (IO.userError "wrong private retry")
     let (_,raw) ← requireSome "missing grouped opening" (ProbeOpening.write d row.toArray)
+    let text ← requireSome "invalid grouped record" (String.fromUTF8? raw)
+    let full ← requireSome "bad compact inputs" (Boundary.record d.ring text)
+    let actual ← requireSome "unreadable input coordinates" (SignedText.recover d full)
+    unless ProbeOpening.locate d.call t order actual == c do
+      throw (IO.userError "opening did not identify the original cursor")
     opened := raw :: opened
     if let some small := narrow then
       let p := make small false
@@ -117,7 +122,8 @@ private def grouped (dir : String) (d : SignedText.Problem) (rows : List (List I
       let .found atRow := (DrawCursor.resume p 1 first).status
         | throw (IO.userError "narrowed cursor lost the fitting row")
       let exact ← requireSome "missing narrowed witness" (DrawCursor.Grouped.recover t order atRow)
-      unless exact == (key,[4,124]) do throw (IO.userError "wrong width-limited witness")
+      unless exact == (key,[4,124]) && ProbeOpening.locate small.call t order exact.2.toArray == atRow do
+        throw (IO.userError "wrong width-limited position")
   let left ← IO.FS.readBinFile s!"{dir}/left.compact"
   let right ← IO.FS.readBinFile s!"{dir}/right.compact"
   unless left != right && opened.contains left && opened.contains right &&

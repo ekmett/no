@@ -142,6 +142,97 @@ theorem grouped_hit {width source d wire rows order fault state fuel c}
     (by simpa only [tabulate_group,List.getElem?_toArray] using cell),
     cell,join,issue src chosen made⟩
 
+
+-- A physical input row keeps its offset in the original unfiltered
+-- group. The order only changes when that offset is visited.
+private theorem reordered {xs : List Key} {x : Key} {f : Nat → Nat}
+    (nd : xs.Nodup) (mem : x ∈ xs)
+    (perm : ((List.range xs.length).map f).Perm (List.range xs.length)) (i) :
+    i < xs.length ∧ xs[f i]? = some x ↔
+      i = ((List.range xs.length).map f).idxOf (xs.idxOf x) := by
+  have atSlot := (OpeningRanks.index_iff nd mem (xs.idxOf x)).mpr rfl
+  have known : xs.idxOf x ∈ (List.range xs.length).map f :=
+    perm.mem_iff.mpr (List.mem_range.mpr (List.getElem?_eq_some_iff.mp atSlot).choose)
+  rw [← OpeningRanks.index_iff (perm.symm.nodup List.nodup_range) known,
+    OpeningRanks.index_iff nd mem,List.getElem?_map]
+  by_cases inside : i < xs.length <;> simp [inside]
+
+def locate (d : Application) (table : RowTable) (order : DrawCursor.Grouped.Order)
+    (a : Array Int) : DrawCursor.Cursor :=
+  let key := (d.shown a).toList
+  let group := (table.group key).toList
+  let visits := (List.range group.length).map (order key)
+  ⟨table.keys.toList.idxOf key,0,visits.idxOf (group.idxOf a.toList)⟩
+
+-- Compact fields identify a single cursor. Past-the-end offsets cannot
+-- wrap to a live position under reversal.
+theorem locate_iff {width source d text body a rows order}
+    (src : problem width source = some d)
+    (opened : Association d text body a)
+    (built : computed d.call = some rows ∨ LateChoice.rows d.call.query = some rows)
+    (perm : LocalOrder ((tabulate d.call rows).privateRows (within d)) order)
+    (c : DrawCursor.Cursor) :
+    (∃ key row, DrawCursor.Grouped.recover (tabulate d.call rows) order c = some (key,row) ∧
+      OpeningRanks.payload d row.toArray = OpeningRanks.read text) ↔
+      c = locate d.call (tabulate d.call rows) order a := by
+  let table := tabulate d.call rows
+  let key := (d.call.shown a).toList
+  let group := preimages d.call rows key
+  let visits := (List.range group.length).map (order key)
+  obtain ⟨nd,valid⟩ : rows.Nodup ∧ ∀ row, row ∈ rows ↔ Statement d.call.query row.toArray := by
+    rcases built with direct | late
+    · exact ⟨(computed_exact direct).1,(computed_exact direct).2.2⟩
+    · have scope := Application.wellScoped (Application.legal (problem_ok src).1).2
+      exact ⟨LateChoice.rows_distinct scope late,(LateChoice.rows_ok scope late).2⟩
+  have live : Statement d.call.query a := by
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,stmt,_⟩ := opened
+    rw [←d.source]
+    exact stmt
+  have matchKey : select (display d.call) a.toList = key := by simp [display_eq,key]
+  have keys : (index d.call rows (fun _ => true)).keys = table.keys.toList := by
+    simp [index,RowTable.project,Projection.keys_index,table]
+  have unique : table.keys.toList.Nodup := keys ▸ (index_order ..).1
+  have member : key ∈ table.keys.toList := by
+    rw [←keys]
+    have present := (index_exact valid (fun _ => true)).exact key
+    exact (List.mem_filter.mp (present.mpr ⟨a.toList,by simpa using live,rfl,matchKey⟩)).1
+  obtain ⟨once,grouped⟩ := preimages_rows nd valid key
+  have found : a.toList ∈ group := (grouped _).mpr (by simp [live,key])
+  have scheduled : visits.Perm (List.range group.length) := by
+    simpa only [visits,group,group_size] using perm key
+  have slot := reordered once found scheduled c.row
+  have rank := OpeningRanks.index_iff unique member c.rank
+  change (∃ k row, DrawCursor.Grouped.recover table order c = some (k,row) ∧ _) ↔ _
+  have slots : (table.group key).toList = group := by simp [table,tabulate_group,group]
+  simp only [locate,show tabulate d.call rows = table from rfl,
+    show (d.call.shown a).toList = key from rfl,slots]
+  constructor
+  · rintro ⟨k,row,hit,exact⟩
+    have eq := (OpeningRanks.identifies opened row.toArray).mp exact
+    obtain rfl : row = a.toList := by rw [←eq,List.toList_toArray]
+    simp [DrawCursor.Grouped.recover,guard,Option.bind_eq_some_iff] at hit
+    obtain ⟨branch,returned,atKey,inside,seen,ident⟩ := hit
+    subst returned
+    have printed := ((preimages_rows nd valid k).2 a.toList).mp (List.mem_of_getElem? (i:=order k c.row) (by
+      simpa [table,tabulate_group] using seen))
+    have same : k = key := by simpa [key] using printed.2.symm
+    subst k
+    have atIndex := rank.mp (by simpa using atKey)
+    have atOffset := slot.mp (by simpa [table,tabulate_group,group] using And.intro inside seen)
+    cases c
+    rw [DrawCursor.Cursor.mk.injEq]
+    exact ⟨atIndex,branch,atOffset⟩
+  · intro same
+    subst c
+    refine ⟨key,a.toList,?_,(OpeningRanks.identifies opened _).mpr (by simp)⟩
+    have address := (OpeningRanks.index_iff unique member (table.keys.toList.idxOf key)).mpr rfl
+    have digit := (reordered once found scheduled (visits.idxOf (group.idxOf a.toList))).mpr rfl
+    simp [DrawCursor.Grouped.recover,guard,Option.bind_eq_some_iff,←Array.getElem?_toList,
+      address,slots]
+    rw [show (table.group key).size = group.length by simp [←slots]]
+    exact digit
+
+#print axioms locate_iff
 #print axioms grouped_hit
 #print axioms cursor_hit
 #print axioms issue

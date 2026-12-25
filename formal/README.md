@@ -2454,6 +2454,12 @@ private row. In the shifted square example both 124 and 128 encode
 the visible 4 at 16 bits, while only 124 fits at 8 bits. The same
 test also opens a late key with two possible hidden inputs.
 
+Given a linked opening and a permutation of each group’s private
+positions, `locate_iff` identifies exactly one cursor from the compact
+fields. Its public rank comes from the displayed prefix. Its private
+offset is the position of the complete input row in the scheduled
+group, including earlier width rejections.
+
 ### Enumerating bounded scalar answers
 
 `no-lean --answer-support SOURCE` reads one `%query` or `%query all`,

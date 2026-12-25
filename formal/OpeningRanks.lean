@@ -79,8 +79,8 @@ theorem matched {d text body a rows} (opened : Association d text body a)
     rw [mem,Array.toArray_toList]
     exact ⟨⟨⟨_,built⟩,rfl⟩,rfl⟩
 
-private theorem index_iff {xs : List (List Int)} (nd : xs.Nodup)
-    {key : List Int} (mem : key ∈ xs) (i : Nat) : xs[i]? = some key ↔ i = xs.idxOf key := by
+theorem index_iff {α : Type} [BEq α] [LawfulBEq α] {xs : List α} (nd : xs.Nodup)
+    {key : α} (mem : key ∈ xs) (i : Nat) : xs[i]? = some key ↔ i = xs.idxOf key := by
   induction xs generalizing i with
   | nil => contradiction
   | cons x xs ih =>
