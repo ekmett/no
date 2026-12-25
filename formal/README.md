@@ -6079,7 +6079,13 @@ python3 tests/late.py target/release/no proof/target/release/no-replay formal/.l
 the naturals. [PrimeCheck.lean](PrimeCheck.lean) connects Montgomery
 powering, repeated squaring and the final addition to that criterion.
 It also derives the butterfly root condition for a field satisfying the
-given encoding laws. [Candidates.lean](Candidates.lean) proves that all
+given encoding laws. [PrimeField.lean](PrimeField.lean) constructs an
+executable residue field from any proof of primality. It uses Euclidean
+inversion and binary powering. A successful candidate test supplies the
+modulus, nonzero two, and root certificates for half-domain widths up
+to 2^127. Conversion to the four-limb Montgomery specification preserves
+addition and multiplication, and decoding returns the canonical residue.
+[Candidates.lean](Candidates.lean) proves that all
 earlier pairs failed and that distinct accepted moduli are large and
 pairwise coprime. `ring_evidence` then supplies these assumptions to the
 comparison-free arithmetic link. [CandidateMask.lean](CandidateMask.lean)
@@ -6956,6 +6962,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.StackSignals.evidence](StackSignals.lean) | The 12-slot transition equations, boundary conditions and public type assumptions imply an accepted postfix witness. | [Field transitions](../proof/src/comparison/search/term.rs) |
 | [No.Proth.prime and radix](Proth.lean) | The candidate criterion implies primality and the exact power-of-two root orders. | [Checking the field](PrimeCheck.lean) |
 | [No.PrimeCheck.accepted and fft_root](PrimeCheck.lean) | The executable candidate test supplies the modular and field root conditions. | [Runtime selection](../proof/src/field.rs) |
+| [No.PrimeField.field and checked_radix](PrimeField.lean) | A certified modulus supplies the field and residue encoding. The accepted root specializes to each supported width. | [Arithmetic specification](Montgomery.lean) |
 | [No.CandidateMask.pack_unpack, unpack_pack and same_iff](CandidateMask.lean) | The first 128-bit word splits into a 124-bit candidate index and four discarded bits, with equal indices precisely for equal candidate moduli. | [Transcript experiment](../tests/late.py) |
 | [No.Candidates.first and ring_evidence](Candidates.lean) | The chosen pair is the first success. Distinct accepted moduli supply the size and coprimality hypotheses of the projection bound. | [Differential test](../tests/late.py) |
 | [No.FieldDraw.Challenge.bound, Attempts.bound and outside](FieldDraw.lean) | With fresh ideal 256-bit words, the low 254 bits and rejection tests give the field and outside-point mass bounds. The denominator for heavy points includes tapes that exhaust 128 attempts or remain unfinished at a finite prefix of the inner loop. | [Field challenge](../proof/src/field/fold.rs) and [outside point](../proof/src/field/deep.rs) |
