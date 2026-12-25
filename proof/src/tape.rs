@@ -21,6 +21,13 @@ struct Wire {
     slot: u16,
 }
 
+impl Wire {
+    // A repeated operand in the same row opens just one live interval.
+    fn starts(&self, i: usize, ids: &[usize], pos: usize) -> bool {
+        usize::from(self.first) == i && !ids[..pos].contains(&ids[pos])
+    }
+}
+
 pub struct Tape<'a> {
     graph: &'a Graph,
     wires: Vec<Wire>,
@@ -92,7 +99,7 @@ impl<'a> Tape<'a> {
         let mut free = Vec::new();
         for (i, e) in graph.events.iter().enumerate() {
             for (j, &id) in e.ids.iter().enumerate() {
-                if usize::from(wires[id].first) == i && !e.ids[..j].contains(&id) {
+                if wires[id].starts(i, &e.ids, j) {
                     wires[id].slot = free.pop().unwrap_or_else(|| {
                         peak += 1;
                         peak - 1
@@ -122,6 +129,10 @@ impl<'a> Tape<'a> {
 
     pub fn slots(&self) -> usize {
         self.slots
+    }
+
+    pub fn live_slots(&self) -> usize {
+        self.peak
     }
 
     pub fn gates(&self) -> impl Iterator<Item = usize> + '_ {
@@ -179,6 +190,48 @@ impl<'a> Tape<'a> {
             compact
         };
         &values[self.limbs(id)]
+    }
+
+    /// Project each boundary word at its first ring use. At the start of
+    /// a replayed wire's interval it must be the destination, so both
+    /// operands are already live, including ones loaded in the same row.
+    /// This evaluates the checked computation only on the trace domain.
+    pub fn rows<'b>(
+        &'b self,
+        f: &'b Field,
+        compact: &'b [u64],
+    ) -> Result<impl Iterator<Item = [Element; 5]> + 'b, String> {
+        if compact.len() != self.slots * (self.graph.bits / 16) {
+            return Err("wrong tape input count".into());
+        }
+        let mut live = vec![ZERO; self.live_slots()];
+        let slot = |id: usize| usize::from(self.wires[id].slot);
+        Ok(self
+            .graph
+            .events
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, e)| {
+                for (j, &id) in e.ids.iter().enumerate() {
+                    let wire = self.wires[id];
+                    if !wire.starts(i, &e.ids, j) {
+                        continue;
+                    }
+                    live[slot(id)] = if wire.input != NONE {
+                        f.project(self.input(id, compact))
+                    } else {
+                        debug_assert!(self.definition(i));
+                        let x = live[slot(e.ids[0])];
+                        let y = live[slot(e.ids[1])];
+                        if e.op == "mul" {
+                            f.mul(x, y)
+                        } else {
+                            f.add(x, y)
+                        }
+                    };
+                }
+                f.trace_row(&e.op, &e.ids, |id| live[slot(id)])
+            }))
     }
 
     /// Reverse active rows with their corresponding weights. First seed
@@ -306,6 +359,10 @@ mod tests {
             .iter()
             .map(|e| (e.op.as_str(), e.ids.as_slice()));
         let (table, n) = f.trace_rows(events, |i| f.project(&words[i]), 0).unwrap();
+        // Gathering from the compact boundary agrees row for row with
+        // projecting the full record, even across cuts and skipped events.
+        let expected_rows = (0..n).map(|i| std::array::from_fn(|j| table[j][i]));
+        assert!(tape.rows(f, &compact).unwrap().eq(expected_rows));
         let weights = (0..n).map(|i| f.project(&[(i * i + 2) as u64]));
         let expected = table.map(|col| {
             col.into_iter()
@@ -313,6 +370,24 @@ mod tests {
                 .fold(ZERO, |sum, (v, w)| f.add(sum, f.mul(v, w)))
         });
         assert_eq!(tape.open(f, &compact, weights.rev()).unwrap().0, expected);
+    }
+
+    #[test]
+    fn forward_replay_preserves_first_use_across_comparisons() {
+        // No ring row reads wire 3. The earlier comparison on 4 makes
+        // its later addition a constraint rather than a definition.
+        let graph = Graph::parse(
+            "NO-NAT-1 16\nv\nk 4\nv\nv\nv\nv\nv\n\
+             lt 3 4\nadd 0 0 2\nmul 2 1 5\nle 2 5\nadd 5 1 4\nadd 4 4 6\neq 6 6\n"
+                .into(),
+        )
+        .unwrap();
+        let words = graph.words("$values 3 6 2 28 24 56").unwrap();
+        let f = Field::select(&[0x4c; 32]).unwrap();
+        let tape = Tape::compile(&graph).unwrap();
+        assert!(tape.live_slots() <= 3);
+        assert!(tape.rows(&f, &[]).is_err());
+        check_laws(&f, &graph, words);
     }
 
     #[test]

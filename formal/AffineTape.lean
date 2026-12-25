@@ -24,7 +24,7 @@ def Def.gate (d : Def) : Gate :=
   | .scaleLeft => .mul d.y d.x d.z
   | .scaleRight => .mul d.x d.y d.z
 
-def Def.result (d : Def) (w : Values) : Nat :=
+def Def.result {R : Type} [Add R] [Mul R] (d : Def) (w : Nat → R) : R :=
   match d.op with
   | .add => w d.x + w d.y
   | _ => w d.x * w d.y
@@ -62,10 +62,11 @@ theorem ordered_of_first_use {ds : List Def}
 
 def Boundary (ds : List Def) (b w : Values) := ∀ i, i ∉ ds.map Def.z → w i = b i
 
-def write (d : Def) (b : Values) : Values :=
+def write {R : Type} [Add R] [Mul R] (d : Def) (b : Nat → R) : Nat → R :=
   fun i => if i = d.z then d.result b else b i
 
-def replay (ds : List Def) (b : Values) : Values := ds.foldl (fun w d => write d w) b
+def replay {R : Type} [Add R] [Mul R] (ds : List Def) (b : Nat → R) : Nat → R :=
+  ds.foldl (fun w d => write d w) b
 
 private theorem advance {d : Def} {ds : List Def} (ord : Ordered (d :: ds)) (b w : Values) :
     Boundary (d :: ds) b w ∧ d.gate.holds w ↔ Boundary ds (write d b) w := by
@@ -148,6 +149,47 @@ theorem record_iff {p : Record.Plan} {inputs xs ds rest b}
 
 open Wiring
 variable {F : Type} [Lean.Grind.Field F]
+
+-- Encoding commutes with every forward step, regardless of schedule.
+-- Exact replay checks and the integer bounds still apply before projection.
+theorem cast_replay {q : Nat} (e : Air.Encoding F q) (ds : List Def) (b : Values) :
+    e.cast ∘ replay ds b = replay ds (e.cast ∘ b) := by
+  induction ds generalizing b with
+  | nil => rfl
+  | cons d ds ih =>
+    have step : e.cast ∘ write d b = write d (e.cast ∘ b) := by
+      funext i
+      by_cases h : i = d.z
+      · cases op : d.op <;> simp [write, h, Def.result, op, e.add, e.mul]
+      · simp [write, h]
+    change e.cast ∘ replay ds (write d b) = replay ds (write d (e.cast ∘ b))
+    rw [ih, step]
+
+theorem forward_trace {q : Nat} (e : Air.Encoding F q) {ds : List Def} (ord : Ordered ds)
+    {b w : Values} (agree : Boundary ds b w) (ok : Accept (ds.map Def.gate) w)
+    (gs : List Gate) :
+    (gs.filterMap layout).map (gather (replay ds (e.cast ∘ b))) =
+      gs.filterMap (Air.lower (e.cast ∘ w)) := by
+  rw [← cast_replay, layout_agrees, (replay_iff ord b w).mp ⟨agree, ok⟩]
+
+-- Emit a row immediately after the last definition it reads. The
+-- remaining instructions cannot affect that row, regardless of order.
+theorem early_row (g : Gate) (done later : List Def) (b : Nat → F)
+    (ready : ∀ i ∈ g.reads, i ∉ later.map Def.z) :
+    Air.lower (replay done b) g = Air.lower (replay (done ++ later) b) g := by
+  have same (i : Nat) (hi : i ∈ g.reads) :
+      replay (done ++ later) b i = replay done b i := by
+    have fresh := ready i hi
+    clear ready
+    rw [show replay (done ++ later) b = replay later (replay done b) by
+      simp [replay]]
+    generalize replay done b = w
+    induction later generalizing w with
+    | nil => rfl
+    | cons d ds ih =>
+      simp only [List.map_cons, List.mem_cons, not_or] at fresh
+      exact (ih fresh.2 (write d w)).trans (if_neg fresh.1)
+  cases g <;> simp [Gate.reads, Air.lower] at same ⊢ <;> grind
 
 -- The same accumulation works on residual weights or the wire weights of
 -- a gathered column. Clearing z means that its slot can be absent later.
@@ -291,6 +333,9 @@ theorem tape_opening {q width ds fixed n} (e : Air.Encoding F q)
 #print axioms reconstruction
 #print axioms eliminate
 #print axioms record_iff
+#print axioms cast_replay
+#print axioms forward_trace
+#print axioms early_row
 #print axioms removed
 #print axioms pullback_eval
 #print axioms tape_opening

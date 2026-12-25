@@ -7,6 +7,13 @@ searches for witnesses, including first-class refutations. Its quantitative
 logical framework (LF) checks proof terms and tracks how often each bound
 variable is used.
 
+The [research goal](RESEARCH.md) is to produce a STARK-style proof of
+the checked judgment from a shared automatic differentiation (AD) tape.
+How little of the computation must the prover turn into a table? The
+current arithmetic prover runs the tape forward to build trace rows and
+backward to open the columns. It still commits the expanded trace and
+reveals the full integer record.
+
 ```
 square : nat -> nat -> type.
 sq : pi (0 x : nat). square x (mul x x).
@@ -181,14 +188,15 @@ and the column-link identity. They use Lean 4.24.0 and its standard library.
 
 ## Proofs
 
-See [the general backend design](BACKEND.md), [late-prime soundness](SOUNDNESS.md)
-and [field replay and transform benchmarks](PERFORMANCE.md).
-
-See [what the verifier checks](PROOFS.md) for the supported LF certificates,
-bounded arithmetic, application-tree and short-search STARKs, and Sudoku uniqueness.
 The [affine tape experiment](PROOFS.md#affine-tape-experiment) follows
-witnesses from two arithmetic relations through LF replay, Lean checking
-and two ways of producing the same sampled proof.
+independently supplied and solver-generated answers through LF replay,
+Lean checking and the late-prime prover. It compares the default tape
+with a reference prover on the same statement and integer commitment.
+
+See [what the verifier checks](PROOFS.md) for LF certificates, bounded
+arithmetic, application-tree and short-search STARKs, and Sudoku uniqueness.
+The [backend design](BACKEND.md), [late-prime soundness](SOUNDNESS.md)
+and [benchmarks](PERFORMANCE.md) cover the remaining research questions.
 
 ## Optional fixed-field comparisons
 

@@ -212,14 +212,15 @@ fn compare_openings(shape: &str, graph: &Graph, words: Vec<Vec<u64>>) -> usize {
         }
         Ok(out)
     };
-    let direct = f
-        .quotient(table.clone(), root, false, Some(streamed))
-        .unwrap();
+    let direct = f.quotient(table, root, false, Some(streamed)).unwrap();
     assert_eq!(direct.statement, reference.statement);
     assert_eq!(direct.proof, reference.proof);
     drop(flat);
     let full_bytes = word_bytes(&words);
     let compact = tape.compact(words).unwrap();
+    let (table, replay_rows) = f.trace_table(tape.rows(&f, &compact).unwrap(), 0).unwrap();
+    assert_eq!(replay_rows, rows);
+    let forward = tape.live_slots();
     let compact_bytes = compact.capacity() * size_of::<u64>();
     let tape_bytes = tape.bytes();
     let mut adjoints = 0;
@@ -229,6 +230,7 @@ fn compare_openings(shape: &str, graph: &Graph, words: Vec<Vec<u64>>) -> usize {
         Ok(values)
     };
     let proof = f.quotient(table, root, false, Some(open)).unwrap();
+    assert_eq!(adjoints, 3 * forward);
     assert_eq!(proof.statement, reference.statement);
     assert_eq!(proof.proof, reference.proof);
     let projection = record::variable::Projection {
@@ -238,7 +240,8 @@ fn compare_openings(shape: &str, graph: &Graph, words: Vec<Vec<u64>>) -> usize {
     f.verify_quotient_fri(root, &reference.statement, &proof.proof, Some(projection))
         .unwrap();
     println!(
-        "{shape} rows={rows} stream_elements={rows} horner_elements={} lagrange_elements={} tape_elements={} \
+        "{shape} rows={rows} forward_elements={forward} stream_elements={rows} \
+         horner_elements={} lagrange_elements={} tape_elements={} \
          adjoint_elements={adjoints} full_bytes={full_bytes} flat_full_bytes={flat_full_bytes} \
          compact_bytes={compact_bytes} tape_bytes={tape_bytes}",
         5 * n,
@@ -304,13 +307,18 @@ fn narrow_tapes_open_like_horner_and_dense_projection() {
     }
 }
 
+pub enum Producer {
+    Tape { stats: bool },
+    Horner,
+}
+
 pub fn prove_fri(
     pin: &str,
     path: &str,
     record: &str,
     secret: &str,
     output: &str,
-    use_tape: bool,
+    producer: Producer,
 ) -> Result<String, String> {
     let r = Record::read(path, record)?;
     let root = r.open(secret)?;
@@ -318,12 +326,6 @@ pub fn prove_fri(
         return Err("integer commitment mismatch".into());
     }
     let field = Field::select(&root)?;
-    let gates = || {
-        r.graph
-            .events
-            .iter()
-            .map(|e| (e.op.as_str(), e.ids.as_slice()))
-    };
     let check = |e: &record::Event| {
         if record::exact(e, &r.words) {
             Ok(())
@@ -331,19 +333,21 @@ pub fn prove_fri(
             Err(format!("incorrect {} at {:?}", e.op, e.ids))
         }
     };
-    let cert = if use_tape {
+    let mut report = None;
+    let cert = if let Producer::Tape { stats } = producer {
         let tape = Tape::compile(&r.graph)?;
         let mut residuals = 0;
         for i in tape.gates() {
             check(&r.graph.events[i])?;
             residuals += 1;
         }
-        // Stream projections from the original opening. Before computing
-        // the table commitment, compact checks each omitted definition exactly
-        // and releases its word. The verifier still sees the full record.
-        let (table, used) = field.trace_rows(gates(), |i| field.project(&r.words[i]), 0)?;
-        let full_bytes = word_bytes(&r.words);
+        // Check every omitted definition exactly and release the full record
+        // before building any trace columns. The forward and reverse passes
+        // use the same wire lifetimes, once for values, then for weights.
+        let full_bytes = stats.then(|| word_bytes(&r.words));
         let compact = tape.compact(r.words)?;
+        let (table, used) = field.trace_table(tape.rows(&field, &compact)?, 0)?;
+        let forward = tape.live_slots();
         let n = table[0].len();
         let width = r.graph.wires.len();
         let flat_full_bytes = width * (r.graph.bits / 16) * size_of::<u64>();
@@ -359,27 +363,37 @@ pub fn prove_fri(
         let cert = field.quotient(table, root, false, Some(open))?;
         // Opening buffers only. Model a dense Lagrange transpose with the
         // same active prefix products as the live tape for a fair comparison.
-        eprintln!(
-            "witness_slots={} tape_slots={slots} events={} tape_events={residuals} ring_rows={used} \
-             domain={n} coefficient_copies=0 horner_elements={} lagrange_elements={} \
-             stream_elements={used} tape_elements={} adjoint_elements={adjoints} \
-             full_bytes={full_bytes} flat_full_bytes={flat_full_bytes} \
-             compact_bytes={compact_bytes} tape_bytes={tape_bytes}",
-            r.graph.wires.iter().filter(|k| k.is_none()).count(),
-            r.graph.events.len(),
-            5 * n,
-            used + 3 * width,
-            used + adjoints,
-        );
+        if let Some(full_bytes) = full_bytes {
+            report = Some(format!(
+                "witness_slots={} tape_slots={slots} events={} tape_events={residuals} \
+                 ring_rows={used} domain={n} forward_elements={forward} coefficient_copies=0 \
+                 horner_elements={} lagrange_elements={} stream_elements={used} \
+                 tape_elements={} adjoint_elements={adjoints} full_bytes={full_bytes} \
+                 flat_full_bytes={flat_full_bytes} compact_bytes={compact_bytes} tape_bytes={tape_bytes}",
+                r.graph.wires.iter().filter(|k| k.is_none()).count(),
+                r.graph.events.len(),
+                5 * n,
+                used + 3 * width,
+                used + adjoints,
+            ));
+        }
         cert
     } else {
         r.graph.events.iter().try_for_each(check)?;
         let values: Vec<_> = r.words.iter().map(|w| field.project(w)).collect();
-        field.audit(gates(), &values, None, root)?
+        let gates = r
+            .graph
+            .events
+            .iter()
+            .map(|e| (e.op.as_str(), e.ids.as_slice()));
+        field.audit(gates, &values, None, root)?
     };
     File::create_new(output)
         .and_then(|mut f| f.write_all(&cert.proof))
         .map_err(|e| e.to_string())?;
+    if let Some(report) = report {
+        eprintln!("{report}");
+    }
     Ok(cert.statement)
 }
 

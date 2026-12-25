@@ -17,8 +17,11 @@ def run(*args, reject=False):
         assert result.returncode == (2 if args[0] == lf else 1) and not result.stdout, result
     else:
         assert result.returncode == 0, result
-    if args[1] == "--prove-fri-tape" and not reject:
-        print(result.stderr.strip())
+        if args[1:3] == ("--prove-fri", "--stats"):
+            assert "tape_elements=" in result.stderr, result
+            print(result.stderr.strip())
+        elif args[1] in ("--prove-fri", "--prove-fri-reference"):
+            assert not result.stderr, result
     return result.stdout
 
 
@@ -32,16 +35,18 @@ def compare_proofs(folder, ring, full):
     nonce, reference, tape = (folder / name for name in ("nonce", "reference", "tape"))
     root = run(replay, "--commit", ring, full, nonce).strip()
     opening = (root, ring, full, nonce)
-    statement = run(replay, "--prove-fri", *opening, reference).strip()
-    assert run(replay, "--prove-fri-tape", *opening, tape).strip() == statement
-    assert reference.read_bytes() == tape.read_bytes()
+    statement = run(replay, "--prove-fri", *opening, tape)
+    assert run(replay, "--prove-fri-reference", *opening, reference) == statement
+    measured = folder / "measured"
+    assert run(replay, "--prove-fri", "--stats", *opening, measured) == statement
+    assert reference.read_bytes() == tape.read_bytes() == measured.read_bytes()
     for proof in (reference, tape):
-        status = run(replay, "--verify-projection", *opening, statement, proof)
+        status = run(replay, "--verify-projection", *opening, statement.strip(), proof)
         assert "verified sampled projection with full integer opening" in status
     changed = bytearray(tape.read_bytes())
     changed[len(changed) // 2] ^= 1
     tape.write_bytes(changed)
-    run(replay, "--verify-projection", *opening, statement, tape, reject=True)
+    run(replay, "--verify-projection", *opening, statement.strip(), tape, reject=True)
     return reference.stat().st_size
 
 
@@ -57,7 +62,7 @@ def reject_changes(folder, graph, source, plan, ring, full):
         run(lean, "--link-ring", graph, source, plan, ring, bad, reject=True)
         nonce = folder / f"nonce-{i}"
         root = run(replay, "--commit", ring, bad, nonce).strip()
-        for mode in ("--prove-fri", "--prove-fri-tape"):
+        for mode in ("--prove-fri", "--prove-fri-reference"):
             proof = folder / f"{mode}-{i}"
             run(replay, mode, root, ring, bad, nonce, proof, reject=True)
             assert not proof.exists()

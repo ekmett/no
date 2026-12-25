@@ -541,10 +541,12 @@ statement, integer root and proof. It reads no witness, plan or full
 evaluation table. [Regression tests](tests/late.py) remove the prover
 inputs before verification.
 
-There are `4n` points for `n` trace rows. Commit the five extended trace
-columns together. Draw an outside point `u` excluding zero, the trace
-roots and the extension coset. The reference prover evaluates each interpolated
-trace polynomial at `u` by Horner evaluation. Absorb those values
+There are `4n` points for `n` trace rows. By default `--prove-fri` runs
+the [shared AD tape](#affine-tape-experiment) forward to produce the rows.
+Commit the five extended trace columns together. Draw an outside point
+`u` excluding zero, the trace roots and the extension coset. Run the tape
+backward to evaluate each interpolated column at `u`. The reference prover
+uses Horner evaluation of the stored coefficients. Absorb the five values
 `v_j` before drawing fifteen mixing challenges and constructing one
 [composition column](proof/src/composition.rs).
 
@@ -661,7 +663,7 @@ echo 'result : triple 7 24 25 = decide.' >> "$d/answer.no"
 "$c" --core result "$d/answer.no" > "$d/answer.core"
 "$k" --link-ring "$d/answer.core" "$p" "$d/plan" "$d/ring" "$d/full"
 root=$("$r" --commit "$d/ring" "$d/full" "$d/nonce")
-public=$("$r" --prove-fri "$root" "$d/ring" "$d/full" "$d/nonce" "$d/proof")
+public=$("$r" --prove-fri --stats "$root" "$d/ring" "$d/full" "$d/nonce" "$d/proof")
 "$r" --verify-projection "$root" "$d/ring" "$d/full" "$d/nonce" "$public" "$d/proof"
 ```
 
@@ -691,26 +693,31 @@ in [overlap](examples/overlap.no) and the two triangles with hypotenuse
 25 in [Pythagoras](examples/pythagoras.no). Each relation has one 16-bit
 plan. For every answer, both Rust checkers replay the LF term and Lean
 links the ground judgment to the expanded ring assignment. From the same
-integer commitment, `--prove-fri` and `--prove-fri-tape` must produce
-identical statements and proof bytes. The test runs `--verify-projection`
-on each proof and checks rejection of mismatched judgments and altered data.
+integer commitment, the default `--prove-fri` and the Horner control
+`--prove-fri-reference` must produce identical statements and proof bytes.
+The test runs `--verify-projection` on both and checks rejection of
+mismatched judgments and altered data.
 
-To try the [tape prover](proof/src/tape.rs), replace `--prove-fri` in
-the preceding example with `--prove-fri-tape`. It can replay a wire from
-an addition or multiplication by a public constant when the destination
-is fresh and both inputs are available. Products of two witness values
-remain explicit gates. Let `b` contain the retained values and public
-constants of the original assignment `w`. The two laws are
+The [shared automatic differentiation tape](proof/src/tape.rs) records
+how to replay an addition or multiplication by a public constant when
+the destination is fresh. A product of two witness values delimits an
+affine region. Its result remains available and its equation must hold.
+Let `b` contain the retained values and public constants of the original
+assignment `w`. The forward and reverse passes obey two laws.
 
 ```
 valid(w) ⇔ w = replay(b) ∧ inBounds(w) ∧ residualGatesHold(w)
 eval(pullback(a), b) = eval(a, replay(b))
 ```
 
-The first law keeps the original bounds even on reconstructed values.
-The second evaluates any affine form `a` over the selected field.
-[AffineTape.lean](formal/AffineTape.lean) proves both laws for ordered
-definitions. For a column opening at `z` on the `n` roots of unity,
+The prover checks the full integer assignment, including bounds on
+reconstructed wires, before keeping only the tape and its inputs.
+The forward pass projects retained inputs into the selected field and
+recomputes the omitted values to emit the original trace rows.
+[AffineTape.lean](formal/AffineTape.lean) connects this replay to the
+integer checks and proves the second law for any affine form `a`.
+
+For a column opening at `z` on the `n` roots of unity,
 row `i` has weight `(ωᵢ/n) ∏_{j≠i}(z−ωⱼ)`. The [prover](proof/src/deep.rs)
 saves one prefix product per active row and folds the zero padding's
 factors into the initial suffix. As it walks backward, weights add at
@@ -736,8 +743,11 @@ also exercises scales wider than a field element.
 cargo test --release --locked --manifest-path proof/Cargo.toml --bin no-replay tapes_open -- --nocapture
 ```
 
-The test prints opening counts. The `--prove-fri-tape` command reports
-the same metrics on stderr. Each field element occupies 32 bytes.
+Run `--prove-fri --stats` as in the triangle example to print counts on
+stderr while keeping the public statement on stdout. The forward pass
+uses one field element per live slot (`forward_elements`). The reverse
+pass uses three weights per slot (`adjoint_elements`) at a later stage.
+Count these separately. Each field element occupies 32 bytes.
 
 | Method | Field elements | Opening buffers |
 | --- | --- | --- |

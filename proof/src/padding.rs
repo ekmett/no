@@ -67,8 +67,18 @@ impl Field {
         at: impl Fn(usize) -> Element,
         reserved: usize,
     ) -> Result<([Vec<Element>; 5], usize), String> {
+        self.trace_table(
+            events.filter_map(|(op, ids)| self.trace_row(op, ids, &at)),
+            reserved,
+        )
+    }
+    pub(crate) fn trace_table(
+        &self,
+        rows: impl Iterator<Item = [Element; 5]>,
+        reserved: usize,
+    ) -> Result<([Vec<Element>; 5], usize), String> {
         let mut table: [Vec<Element>; 5] = std::array::from_fn(|_| Vec::new());
-        for row in events.filter_map(|(op, ids)| self.trace_row(op, ids, &at)) {
+        for row in rows {
             for (col, value) in table.iter_mut().zip(row) {
                 col.push(value);
             }

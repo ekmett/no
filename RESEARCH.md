@@ -2,10 +2,14 @@
 
 *We must no. We will no.*
 
-**Can one checked description of a relation serve as a search program, a
-replayable certificate and the source of a succinct verifier?** No takes
-the certificate as the common interface. Search may be heuristic, parallel
-and speculative. Acceptance has to be independent of the search strategy.
+**How little tableau must we build to prove a checked judgment from a
+shared, delimited automatic differentiation (AD) tape?** The logical
+framework specifies the judgment. Search finds candidate evidence.
+The checker determines what must hold for that evidence, independently
+of its origin. The tape records shared computations and carries weights
+back through them once the proof challenges are known. The aim is a
+STARK-style proof that a small independent verifier can check without
+repeating search or reading the entire execution.
 
 Run [the demo](demo.sh) from a checkout with Rust, Cargo and Bash.
 
@@ -20,10 +24,28 @@ examples use public data. The code is experimental and has no security audit.
 
 ## The experiment that connects the project
 
-Take a program with an expensive witness search and a cheap deterministic
-checker. Run the search once. Keep enough intermediate results that a
-parent can start replay before its children finish. Check every dependency
-before accepting the root. Compare four costs separately.
+Start with [overlap](examples/overlap.no). Two tiled views share an address.
+Search can [reject impossible residues](src/residues.rs) before branching.
+An independent enumerator can supply the same address and coordinates.
+Both answers must pass the same LF judgment and bounded arithmetic checks.
+
+Commit to the exact integers before selecting the prime. The
+[shared tape](proof/src/tape.rs) retains the inputs needed to replay
+each affine region. Run it forward to build trace rows. After committing
+the columns and drawing the outside point, run the same tape backward
+to open them. The reverse pass carries interpolation weights through
+additions and public scalings. For example, the shared address `s`
+occurs in both `8i + u = s` and `8j + w + k = s`. The weights from
+both uses add at the same wire.
+
+The [running experiment](PROOFS.md#affine-tape-experiment) compares
+the resulting proof bytes with those of a reference prover and measures
+the storage trade-off against streaming the rows directly. Both provers
+still commit to five expanded columns and disclose the complete integer
+record. The next question is which columns or rows can be omitted while
+preserving the link to the original judgment.
+
+Compare four costs separately.
 
 1. **Discovery** counts search choices, forced work and rejected intervals.
 2. **Recording** counts exact operations, distinct DAG nodes, retained bytes
@@ -33,7 +55,9 @@ before accepting the root. Compare four costs separately.
 4. **Proof** counts committed columns, padded rows, opening bytes, host/device
    traffic, peak memory, prover time and verifier work.
 
-The first concrete case is [two decompositions of 25²](examples/pythagoras.no).
+The [two decompositions of 25²](examples/pythagoras.no) exercise the
+nonlinear boundary. A product of two witness values delimits the
+affine pass. Retain the product and check the multiplication gate.
 Both `7² + 24²` and `15² + 20²` produce 625. The two squares change. Their
 sum does not. The final equality can reuse its previous exact result. A
 field challenge tied to the whole assignment can still change. This small
@@ -49,9 +73,8 @@ The [integrated arithmetic runner](proof/src/record.rs) currently checks a
 bounded scalar plan. It compares each gate's complete read set, including
 the claimed output, with the last accepted revision. Workers can check
 producer and consumer gates concurrently. The optional [tiled prover](proof/src/tiles.rs)
-independently checks the same plan using public boundary values and
-fixed-field STARKs. They are two experiments on a common input. The STARK
-does not yet certify the transcript-selected-field execution.
+provides a separate fixed-field comparison on the same plan using public
+boundary values.
 
 ## Decisions that need evidence
 
@@ -121,7 +144,9 @@ one-layer handlers. [Tensor](examples/tensor.no) demonstrates a witness
 paired with linear refutation evidence. A term of `not A` can participate
 in a cut. A function `A -> void` alone does not supply that evidence.
 
-Next, define a canonical typed DAG and a versioned module interface.
+The [standalone LF checker](src/verify.rs) replays supplied evidence
+with the source parser, elaborator and kernel. It builds independently of
+the solver. Next, define a canonical typed DAG and a versioned module interface.
 Record which assumptions each example actually uses. Make the direct
 checker and the command-line replay path agree on well-scoped inputs
 and on rejected mutations. Keep inferred parameters, hole filling,
@@ -173,10 +198,11 @@ copied as well as elapsed time.
 Follow the [backend design](BACKEND.md). Freeze a bounded integer record
 before choosing the characteristic. The first pass also records exactly
 which comparison, address or constructor was selected. Translate true
-integer obligations to range and carry checks. Preserve sharing when
-building the second field pass. Use the delimited reverse tape where
-linear combinations of constraints can share a traversal. The language's
-contrapositive transformation has a separate cut law.
+integer obligations to range and carry checks. Extend the reverse sweep
+from openings to constraint evaluation. At each nonlinear boundary,
+account for the degree of the recomputed expression and any discrepancy
+away from the trace domain. The language's contrapositive transformation
+has a separate cut law.
 
 The [arithmetic proof chain](formal/README.md#from-scalar-clauses-to-arithmetic-gates)
 now covers resolved clauses through exact checking and the full-domain
@@ -268,5 +294,6 @@ counterexamples for these theorems. They do not constitute formal verification.
 | Did a search strategy change the accepted statement? | [Replay mutations](tests/replay.py) and [interval checks](tests/decoder.py) |
 | Can two valid pieces be joined incorrectly? | [Tile tests](tests/tiles.py) |
 | Does replay save work or time? | [Gate replay](proof/examples/replay.rs) and [worker scaling](proof/bench/tiles.py) |
+| When does a reverse sweep save space over streaming the rows? | [Shared tape and streaming comparison](PROOFS.md#affine-tape-experiment) |
 | Is the useful GPU quantity a matrix or a tape? | [Compressed GPU experiment](proof/bench/compressed.cu) |
 | What is proved today? | [Proof boundaries](PROOFS.md) |
