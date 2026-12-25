@@ -441,6 +441,21 @@ fn exact_cases(out: &mut String) {
         exact_case(out, self_read, &format!("$boundary {token}"), false, &[]);
     }
 
+    // Each final block length follows ten complete blocks. A tautology
+    // isolates parsing, and the byte stream includes every unused word.
+    let plan = format!("NO-NAT-1 512\n{}eq 0 0\n", "v\n".repeat(14));
+    let mut input = String::from("$boundary");
+    let prefix = "12345678901234".repeat(10);
+    for tail in 1..=14 {
+        write!(input, " {prefix}{}", &"98765432109876"[..tail]).unwrap();
+    }
+    exact_case(out, &plan, &input, true, &[]);
+    // Test overflow in the first block and after many successful blocks.
+    for (bits, token) in [(16, "9".repeat(15)), (512, "9".repeat(155))] {
+        let plan = format!("NO-NAT-1 {bits}\nv\neq 0 0\n");
+        exact_case(out, &plan, &format!("$boundary {token}"), false, &[]);
+    }
+
     // The high and low digits give opposite orders. Check strictness
     // on a tie without letting one gate mask a failure in another.
     for (op, [less, equal, greater]) in [

@@ -1,4 +1,5 @@
 import RecordInputs
+import DecimalBlocks
 import ExactAllocation
 import Encoding
 
@@ -40,48 +41,6 @@ theorem emit_roundtrip {xs n} (ok : Fits n xs) : decode (emit xs) = value xs := 
   rw [Nat.pow_mul]
   exact range
 
--- Multiply the current wire by ten and add a digit. The initial digit
--- and every later carry are less than ten.
-private def push : Words → UInt64 → Option Words
-  | [], c => if c == 0 then some [] else none
-  | x::xs, c =>
-    let y := x*10+c
-    (push xs (y/65536)).map ((y%65536) :: ·)
-
-private theorem push_eq {n xs} {c : UInt64} (hx : Fits n xs) (small : c.toNat < 10) :
-    push xs c = digits n (value xs * 10 + c.toNat) := by
-  induction xs generalizing n c with
-  | nil =>
-    rw [← hx.1]
-    change (if c == 0 then some [] else none) = digits 0 (0*10+c.toNat)
-    simp [digits, ← UInt64.toNat_inj (a:=c) (b:=0)]
-  | cons x xs ih =>
-    obtain ⟨head,tail⟩ := List.forall_mem_cons.mp hx.2
-    have y : (x*10+c).toNat = x.toNat * 10 + c.toNat := by
-      rw [UInt64.toNat_add,UInt64.toNat_mul]
-      change (x.toNat * 10 % 2^64 + c.toNat) % 2^64 = _
-      unfold base at head
-      omega
-    have q : ((x*10+c)/65536).toNat = (x.toNat*10+c.toNat)/base := by
-      rw [UInt64.toNat_div,y]
-      rfl
-    have qsmall : ((x*10+c)/65536).toNat < 10 := by
-      rw [q]
-      unfold base at *
-      omega
-    have low : (x*10+c)%65536 = ((value (x::xs)*10+c.toNat)%base).toUInt64 := by
-      apply UInt64.toNat_inj.mp
-      rw [UInt64.toNat_mod,y, Nat.toUInt64,UInt64.toNat_ofNat']
-      change (x.toNat*10+c.toNat)%base = ((x.toNat + base * value xs)*10+c.toNat)%base%2^64
-      unfold base
-      omega
-    have high : value xs * 10 + ((x*10+c)/65536).toNat = (value (x::xs)*10+c.toNat)/base := by
-      rw [q]
-      change _ = ((x.toNat + base * value xs)*10+c.toNat)/base
-      unfold base
-      omega
-    rw [← hx.1,List.length_cons,digits,push,ih ⟨rfl,tail⟩ qsmall,low,high]
-
 private def digitValue (c : Char) := c.toNat - '0'.toNat
 private def decimalValue (cs : List Char) := cs.foldl (fun x c => x*10+digitValue c) 0
 
@@ -109,37 +68,6 @@ private theorem digitChar {c : Char} (valid : c.isDigit = true) :
       change c.toNat - 48 = 0 at z
       omega
     · rintro rfl; rfl
-
-private def accumulate (acc : Option Words) (c : Char) :=
-  acc.bind fun xs => push xs (c.toNat - '0'.toNat).toUInt64
-
-private theorem step {c : Char} (valid : c.isDigit = true) (n v) :
-    accumulate (digits n v) c = digits n (v * 10 + (c.toNat - '0'.toNat)) := by
-  have small : c.toNat - '0'.toNat < 10 := (digitChar valid).1
-  cases h : digits n v with
-  | none =>
-    have no : ¬v < base^n := by rw [← digits_some,h]; simp
-    have bad : ¬ v*10+(c.toNat - '0'.toNat) < base^n := by omega
-    rw [← digits_some] at bad
-    cases how : digits n (v*10+(c.toNat - '0'.toNat)) with
-    | none => rfl
-    | some xs => exact (bad (by rw [how]; rfl)).elim
-  | some xs =>
-    obtain ⟨bound,rfl⟩ := digits_iff.mp h
-    have eq : (c.toNat - '0'.toNat).toUInt64.toNat = c.toNat - '0'.toNat := by
-      rw [Nat.toUInt64,UInt64.toNat_ofNat',Nat.mod_eq_of_lt (by omega)]
-    change push xs (c.toNat - '0'.toNat).toUInt64 = _
-    rw [push_eq bound (by rw [eq]; exact small),eq]
-
-private theorem fold_digits (n : Nat) (cs : List Char) (v : Nat)
-    (ok : ∀ c ∈ cs, c.isDigit = true) :
-    cs.foldl accumulate (digits n v) =
-      digits n (cs.foldl (fun x c => x*10 + (c.toNat - '0'.toNat)) v) := by
-  induction cs generalizing v with
-  | nil => rfl
-  | cons c cs ih =>
-    obtain ⟨digit,rest⟩ := List.forall_mem_cons.mp ok
-    rw [List.foldl_cons,List.foldl_cons,step digit,ih _ rest]
 
 -- The Rust header limits bytes, while TextRecord limits characters.
 -- Each accepted digit advances the UTF-8 cursor by exactly one byte.
@@ -204,22 +132,31 @@ private theorem ascii {s : String} (valid : s.isNat = true) :
   obtain ⟨len,fold⟩ := (cursor s).2 digits
   exact ⟨len,digits,fold⟩
 
--- Before the loop, reject the empty token, more than 160 ASCII digits
--- and all other characters, including a sign and surrounding whitespace.
-def parse (n : Nat) (s : String) : Option Words := do
-  guard (s.utf8ByteSize ≤ 160 ∧ s.isNat = true)
-  s.foldl accumulate (some (List.replicate n 0))
+-- Match str::is_empty and bytes().all(is_ascii_digit) independently
+-- of the conversion. Non-ASCII digits and signs fail the byte test.
+def numeral (s : String) := !s.isEmpty && s.toUTF8.data.toList.all Decimal.digit
 
+theorem numeral_eq (s : String) : numeral s = s.isNat := by
+  apply Bool.eq_iff_iff.mpr
+  rw [numeral,String.isNat,Bool.and_eq_true,Bool.and_eq_true,Decimal.alphabet]
+  simp [String.all,String.any,(cursor s).1]
+
+def parse (n : Nat) (s : String) : Option Words := do
+  guard (s.utf8ByteSize ≤ 160 ∧ numeral s = true)
+  Decimal.scan s.toUTF8.data.toList (some (List.replicate n 0))
+
+-- The grouped fixed-width computation agrees with reading the
+-- complete decimal integer one digit at a time, then checking width.
 theorem parse_eq (n : Nat) (s : String) :
     parse n s = (TextRecord.number s).bind (digits n) := by
   by_cases valid : s.isNat = true
   · obtain ⟨bytes,all,fold⟩ := ascii valid
     by_cases size : s.length ≤ 160
-    · simp [parse,TextRecord.number,guard,bytes,size,valid,String.toNat?,fold,← digits_zero,
-        fold_digits _ _ _ all]
-    · simp [parse,TextRecord.number,guard,bytes,size]
+    · simp [parse,numeral_eq,TextRecord.number,guard,bytes,size,valid,String.toNat?,fold,
+        Decimal.run s all]
+    · simp [parse,numeral_eq,TextRecord.number,guard,bytes,size]
       rfl
-  · simp [parse,TextRecord.number,guard,valid,String.toNat?]
+  · simp [parse,numeral_eq,TextRecord.number,guard,valid,String.toNat?]
 
 #guard parse 1 "0065535" == some [65535]
 #guard parse 1 "65536" == none
@@ -590,7 +527,7 @@ private theorem separates {n words} {tokens : List String}
     split at parsed <;> try contradiction
     unfold parse at parsed
     obtain ⟨_,ok,_⟩ := Option.bind_eq_some_iff.mp parsed
-    simp [guard] at ok
+    simp [guard,numeral_eq] at ok
     intro c h
     have digit := (ascii ok.2).2.1 c h
     constructor <;> rintro rfl <;> contradiction
@@ -664,6 +601,7 @@ theorem compactBytes_iff {source raw bytes} :
 
 #print axioms emit_eq
 #print axioms emit_roundtrip
+#print axioms numeral_eq
 #print axioms parse_eq
 #print axioms read_iff
 #print axioms emitAll_eq

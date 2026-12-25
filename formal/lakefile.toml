@@ -237,6 +237,7 @@ roots = [
   "ExactSweep",
   "PlanSchedule",
   "RecordLimbs",
+  "DecimalBlocks",
   "RecordInputs",
   "RecordBytes",
   "Ascii",
