@@ -241,6 +241,7 @@ fn checked_schedules() -> Result<(), String> {
         "pulse x p y ->\n  {0 t : lamp n} ->",
     );
     let mut input = String::new();
+    contexts(&mut input)?;
     resources(&mut input)?;
     variants(
         &mut input,
@@ -552,6 +553,117 @@ fn continuations(input: &mut String, open: &str, assignment: &str) -> Result<(),
         .replace("{base}", "{a}")
         .replace("arr base base", "arr a a");
     case("open", &prefix, "mirror", "swap", &shifted)?;
+    Ok(())
+}
+
+// A checked LF function need not bind its locals in complete world
+// blocks. Compile every control and compare against the very same plan.
+fn contexts(input: &mut String) -> Result<(), String> {
+    let (before, _) = include_str!("../../examples/linear-stlc.no")
+        .split_once("%synth typed")
+        .unwrap();
+    let before = before
+        .replace("%worlds (bind) (of _ _).", "")
+        .replace("%covers pres +E +D -Result.", "");
+    let prefix = |block: &str| {
+        before.replace(
+            "%worlds () (eval",
+            &format!("%block route : some {{A : tp}} block {block}.\n%worlds (bind | route) (of _ _) (eval"),
+        )
+    };
+    let mut case = |tag: &str, source: &str, proof: &str| -> Result<String, String> {
+        let graph = compile(source, proof)?;
+        let (_, mut k) = Modules::default()
+            .checked(1_000_000)?
+            .projection(source, Some(&graph))?;
+        let plan = coverage::schedule(&mut k, "pres")?;
+        write!(input, "context {tag}\n\n{graph}\n{plan}\n").unwrap();
+        Ok(plan)
+    };
+    let local = prefix("{0 x : tm} {1 d : of x A} {w e : eval x x} {w h : pres e d d}")
+        + "
+        proofId : of id (arr base base) = ofLam (x dx => dx).
+        %synth under : pi (0 x : tm) (1 d : of x base) (w e : eval x x) (w h : pres e d d)
+          (1 k : pres (evApp (evLam {(z => z)}) e e) (ofApp proofId d) d -> of x base -o of x base).
+          of x base.";
+    let proof = "under = x d e h k =>
+        k (presApp {id} {x} {x} {x} {(z => z)} {base} {base}
+            {evLam {(z => z)}} {e} {e} {proofId} {d} {(z dz => dz)} {d} {d}
+            (presLam {(z => z)} {base} {base} {(z dz => dz)}) h h) d.";
+    let expected = case("value", &local, proof)?;
+    for change in [
+        local.replace("(1 d : of x base)", "(w d : of x base)"),
+        local.replace("pi (0 x : tm) (1 d", "{0 x : tm} -> pi (1 d"),
+        local.replace(
+            "of x base -o of x base",
+            "pi (1 consume : of x base). of x base",
+        ),
+    ] {
+        assert_ne!(change, local);
+        assert_eq!(case("outside", &change, proof)?, expected);
+    }
+    let extra = local
+        .replace(
+            "(w h : pres e d d)",
+            "(w e2 : eval x x) (w h : pres e2 d d)",
+        )
+        .replace(" e e) (ofApp", " e2 e2) (ofApp");
+    let crossed = proof
+        .replace("e h k =>", "e e2 h k =>")
+        .replace("{e} {e}", "{e2} {e2}");
+    assert_eq!(case("outside", &extra, &crossed)?, expected);
+
+    // The second preservation field must refer to its own evaluation
+    // and typing. Both references to the outer block still type-check.
+    let sibling = local
+        .replace(
+            "%worlds (bind | route)",
+            "
+        %block sibling : some {T : tp} block {0 u : tm} {w v : of u T}
+          {w se : eval u u} {w sh : pres se v v}.
+        %worlds (bind | route | sibling)",
+        )
+        .replace(
+            "(w h : pres e d d)",
+            "(w h : pres e d d)
+          (0 y : tm) (w dy : of y base) (w ey : eval y y) (w hy : pres ey dy dy)",
+        );
+    let shared = proof.replace("x d e h k", "x d e h y dy ey hy k");
+    let stale = sibling.replace("(w hy : pres ey dy dy)", "(w hy : pres e d d)");
+    assert_eq!(
+        case("siblings", &sibling, &shared)?,
+        case("outside", &stale, &shared)?
+    );
+
+    // The step x -> y is inside a distinct binding for f. Its two
+    // reusable facts separate the physical and semantic addresses.
+    let directed = prefix(
+        "{0 x : tm} {w dx : of x A} {0 y : tm} {w dy : of y A}
+          {w e : eval x y} {w h : pres e dx dy}",
+    ) + "
+        %synth under : pi (0 f : tm) (1 df : of f (arr base base))
+          (0 x : tm) (w dx : of x (arr base base)) (0 y : tm) (w dy : of y (arr base base))
+          (w e : eval x y) (w h : pres e dx dy)
+          (1 k : pres (evApp (evLam {(z => lam (b => app f (app z b)))}) e
+                         (evLam {(b => app f (app y b))}))
+                      (ofApp (ofLam (z dz => ofLam (b db => ofApp df (ofApp dz db)))) dx)
+                      (ofLam (b db => ofApp df (ofApp dy db))) ->
+                    of (lam (b => app f (app y b))) (arr base base) -o
+                    of (lam (b => app f (app y b))) (arr base base)).
+          of (lam (b => app f (app y b))) (arr base base).";
+    let routed = "under = f df x dx y dy e h k =>
+        k (presApp {lam (z => lam (b => app f (app z b)))} {x} {y}
+             {lam (b => app f (app y b))} {(z => lam (b => app f (app z b)))}
+             {arr base base} {arr base base}
+             {evLam {(z => lam (b => app f (app z b)))}} {e} {evLam {(b => app f (app y b))}}
+             {ofLam (z dz => ofLam (b db => ofApp df (ofApp dz db)))} {dx}
+             {(z dz => ofLam (b db => ofApp df (ofApp dz db)))} {dy}
+             {ofLam (b db => ofApp df (ofApp dy db))}
+             (presLam {(z => lam (b => app f (app z b)))} {arr base base} {arr base base}
+               {(z dz => ofLam (b db => ofApp df (ofApp dz db)))}) h
+             (presLam {(b => app f (app y b))} {base} {base} {(b db => ofApp df (ofApp dy db))}))
+          (ofLam (b db => ofApp df (ofApp dy db))).";
+    case("step", &directed, routed)?;
     Ok(())
 }
 

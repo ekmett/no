@@ -408,7 +408,8 @@ theorem certified {text} {bits : Usage.Env} {rest : Levels.Levels} (ok : Coverag
         (initial gs bits) = some rest ∧
       (∀ i : Nat, gs[i]? = some .one →
         ((layout gs).length - 1 - 2*i ∈ rest ↔
-          bits[index gs i]? = some true ∧ uses m i = 0)) := by
+          bits[index gs i]? = some true ∧ uses m i = 0)) ∧
+      Supplied p roles gs Γ table targets := by
   simp [Coverage.Schedule.checkText,Option.bind_eq_some_iff,guard] at ok
   obtain ⟨ty,model⟩ := checked ok.2 recognized
   obtain ⟨out,ran,post⟩ := No.Stlc.Schedule.complete (No.Stlc.Schedule.goalAt e d (OpenBlocks.typed scope))
@@ -443,6 +444,8 @@ theorem certified {text} {bits : Usage.Env} {rest : Levels.Levels} (ok : Coverag
     ⟨closed_of _ _ _,answer⟩,interpret_of names _ (fun i hi => by simp [table,hi]),
     ih table (fun x hx => by simp [table,hx]) supply _ _ bound input,
     interpret_of names _ (fun i hi => by simp [table,hi]),?_⟩
+  rw [← and_assoc]
+  refine ⟨?_,supply⟩
   rcases LiveAt.ofEval (d:=d) e shape bound input with live | ⟨i,rfl,rfl⟩
   · exact ⟨LiveAt.exec allowed (live.preserveAt e out fixed),
       fun i inside => LiveAt.retained (i:=i) allowed live inside⟩

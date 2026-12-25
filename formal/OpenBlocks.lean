@@ -110,10 +110,10 @@ theorem generic_iff (t : P) (i : Nat) :
 -- A local judgment relates two typing facts with the same erased
 -- type. One object gives self evaluation. With two distinct objects
 -- both typing facts must be reusable, preserving every linear slot.
-private def typingFields (roles : List String) (q : Grade) (x ty : P) : List (Grade × P) :=
+def typingFields (roles : List String) (q : Grade) (x ty : P) : List (Grade × P) :=
   [(.zero,rigid roles "tm"),(q,ofType roles x ty)]
 
-private def judgments (roles : List String) (id : Nat) (x y ty d f e : P) : List (Grade × P) :=
+def judgments (roles : List String) (id : Nat) (x y ty d f e : P) : List (Grade × P) :=
   [(.many,.app (.app (rigid roles "eval") x) y),
    (.many,[x,y,ty,e,d,f].foldl P.app (.symbol id))]
 
@@ -411,8 +411,9 @@ def instantiate (b : Schema) (σ : Sub) :=
 -- Specialize the complete telescope, using the same type parameters
 -- in the typing and preservation fields. Local levels begin after all
 -- parameters. The reader's Schema.levels identifies their declarations.
-private theorem realized (ok : admits p roles kind q a = true) (args : Nat → P) :
-    ∃ (b : Schema) (σ : Sub), b ∈ p.world ∧ (∀ i, σ (b.parameters+i) = args i) ∧
+theorem realized (ok : admits p roles kind q a = true) (args : Nat → P) :
+    ∃ (b : Schema) (σ : Sub), b ∈ p.world ∧
+      (∀ i, i < b.parameters → ∃ a, σ i = quoteTp roles a) ∧ (∀ i, σ (b.parameters+i) = args i) ∧
       instantiate b σ = match kind with
         | .typing => typingFields roles q (args 0) (quoteTp roles a)
         | .self id => selfFields roles id q (args 0) (quoteTp roles a) (args 1) (args 2)
@@ -427,7 +428,7 @@ private theorem realized (ok : admits p roles kind q a = true) (args : Nat → P
     refine (agree (s := quoteTp roles ∘ types) ?_).trans hit
     intro i hi
     simp [σ,((classified decl).2.2.2 i).mp hi]
-  refine ⟨b,σ,mem,actual,?_⟩
+  refine ⟨b,σ,mem,fun i hi => ⟨types i,by simp [σ,hi]⟩,actual,?_⟩
   have drop : (domains b).drop b.parameters = fields roles b.parameters q t kind := by
     rw [(classified decl).2.2.1]; simp
   unfold domains at drop
@@ -445,7 +446,7 @@ theorem local_fields (ok : localAt p roles q a = true) (x d e : P) :
       instantiate b σ = selfFields roles id q x (quoteTp roles a) d e := by
   rw [localAt,Option.any_eq_true] at ok
   obtain ⟨id,r,hit⟩ := ok
-  obtain ⟨b,σ,m,atIx,equation⟩ := realized hit (fun | 0 => x | 1 => d | _ => e)
+  obtain ⟨b,σ,m,_,atIx,equation⟩ := realized hit (fun | 0 => x | 1 => d | _ => e)
   exact ⟨id,b,σ,r,m,atIx 0,atIx 1,atIx 2,equation⟩
 
 def locals (Γ : Context) : List Raw := (List.range (2 * Γ.length)).map Raw.var
@@ -539,7 +540,7 @@ theorem AdmittedAt.local_fields (world : AdmittedAt p roles gs table Γ targets)
   | edge _ yes =>
     rw [edgeAt,Option.any_eq_true] at yes
     obtain ⟨id,r,hit⟩ := yes
-    obtain ⟨b,σ,m,atIx,eq⟩ := realized hit (fun | 0 => x | 1 => d | 2 => y | 3 => f | _ => e)
+    obtain ⟨b,σ,m,_,atIx,eq⟩ := realized hit (fun | 0 => x | 1 => d | 2 => y | 3 => f | _ => e)
     exact ⟨id,b,σ,r,m,source,target,atIx 0,atIx 1,
       .inr ⟨rfl,rfl,atIx 2,atIx 3,atIx 4,eq⟩⟩
 

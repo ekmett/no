@@ -1,6 +1,7 @@
 import ScheduleDescent
 import OrderedContinuation
 import AmbientBudget
+import ContextGoal
 
 /- The differential checks run first against the whole frozen source.
    Rust compiles the requested certificates against the actual queries.
@@ -213,6 +214,21 @@ private def issueOpen (d : Data.Checked) (graph name index : String) : Option St
   return name ++ " = " ++ String.intercalate " " names ++ " => " ++
     No.RuleTree.Replay.render term ++ "."
 
+-- Control the actual slot projection as well as the yes/no result.
+private def contextCase (tag text graph : String) : Bool := Id.run do
+  let some p := checkText text | return false
+  unless (No.Stlc.Hoas.Normalized.recognize p).isSome do return false
+  let some x := No.Stlc.Hoas.Contextual.check text "under" graph | return tag == "outside"
+  let targets := No.Stlc.Hoas.Contextual.targets x.path
+  let address := No.Stlc.Hoas.Contextual.address x.path
+  match tag, x.path with
+  | "value", [.value .one .base] => return targets == [some 0] && [address 0,address 1] == [2,3]
+  | "siblings", [.value .many .base,.value .one .base] =>
+    return targets == [some 0,some 1] && (List.range 4).map address == [2,3,6,7]
+  | "step", [.step (.arr .base .base),.bind .one (.arr .base .base)] =>
+    return targets == [none,some 0,none] && (List.range 6).map address == [2,3,4,5,6,7]
+  | _,_ => return false
+
 def main (args : List String) : IO Unit := do
   let data ← (← IO.getStdin).readToEnd
   let entries := data.trim.splitOn "\n\n"
@@ -223,6 +239,10 @@ def main (args : List String) : IO Unit := do
     let expect :: header := entries[n*i]!.splitOn "\n" | throw (IO.userError "missing source")
     let graph := entries[n*i+1]! ++ "\n"
     let plan := entries[n*i+2]!
+    if let ["context",tag] := expect.splitOn " " then
+      unless contextCase tag plan graph do
+        throw (IO.userError s!"wrong contextual projection at {i} ({tag})")
+      continue
     if let ["choose",name,index] := expect.splitOn " " then
       let (metadata,tail) := header.span fun row => !row.startsWith "block "
       let (blocks,_) := tail.span (·.startsWith "block ")

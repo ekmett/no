@@ -1352,6 +1352,40 @@ input resource check. Determinism holds for a fixed destination map.
 Arbitrary result expressions, missing preservation fields and recursive
 local rules remain outside this interpretation.
 
+### Checking a concrete preservation context
+
+The normalized verdict concerns the plan. An LF function can still bind
+a reusable typing where the plan grants a linear one, or insert a second
+evaluation with the same type. Both changes can preserve ordinary LF
+typing. The [full comparison](tests/bench/schedule.rs) checks whether the
+function's own binding graph supplies the context assumed by preservation.
+
+For `app id x`, the named fields are `x, d, e, h` before the linear
+continuation. In the type of `h`, the source and target must both be
+`x`, the evaluation must be the immediately preceding `e`, and both
+typing references must be `d`. The [cursor](formal/ContextCursor.lean)
+checks the product and lambda at each position, including the binder
+grade and visibility. It follows the application of the continuation
+under those binders. With two such blocks, changing the second
+preservation field to refer back to the first evaluation and typing
+still checks in LF. The cursor rejects this change even though the
+binder count and every grade stay the same.
+[ContextGoal.lean](formal/ContextGoal.lean) checks
+every block against a single substitution of the erased parameters.
+
+The [projection](formal/ContextRows.lean) removes each reusable pair of
+local evaluation and preservation fields. The typing and its erased
+object stay together. Their lexical addresses can change, but a linear
+read keeps its position in the availability bits. The directed example
+above recovers `[none, some 0, none]` for `y, x, f` in that order.
+
+Theorem `Contextual.preserved` discharges the world premise of
+normalized preservation. It still takes canonical evaluation and
+typing evidence, permission at each evaluated local leaf and a successful
+resource check of the input. It does not reconstruct these judgments
+from arbitrary LF terms. The LF checker verifies the source, the full
+continuation type and its body independently.
+
 ## Totality of a typed rule tree
 
 [Totality.lean](formal/Totality.lean) separates a missing branch, a
