@@ -198,12 +198,47 @@ with tempfile.TemporaryDirectory() as tmp:
                            capture_output=True, timeout=10)
         links += 1
 
+    core_graph = root/"ground.core"
+    ground_source = root/"ground.no"
+    graph_links=0
+    def ground(text, answer):
+        ground_source.write_text(text.split("%query")[0]+f"\nsolved : {answer} = decide.\n")
+        graph=subprocess.check_output([no,"--core","solved",ground_source],text=True,timeout=10)
+        core_graph.write_text(graph)
+        subprocess.run([lean,"--core",core_graph],check=True,stdout=subprocess.DEVNULL,timeout=10)
+        return graph
+    def compare_graph(graph, text, plan, record, good):
+        global graph_links
+        core_graph.write_text(graph)
+        source_case.write_text(text)
+        plan_case.write_text(plan)
+        inputs_case.write_text(record)
+        got=subprocess.run([lean,"--link-relation",core_graph,source_case,plan_case,inputs_case],
+                           capture_output=True,text=True,timeout=10)
+        assert got.returncode==(0 if good else 1),(graph,text,plan,record,got)
+        assert got.stdout==("accept linked relation\n" if good else ""),got
+        graph_links+=1
+
     original = source.read_text()
+    first=ground(original,"triple 7 24 25")
+    second=ground(original,"triple 15 20 25")
+    assert "add\n" in first and "mul\n" in first
     for p in plans:
         plan = p.read_text()
         link(original,plan,"$values 7 24 625 49 576 625\n","%check decide : (triple 7 24 25).")
         link(original,plan,"$values 15 20 625 225 400 625\n","%check decide : (triple 15 20 25).")
+        compare_graph(first,original,plan,"$values 7 24 625 49 576 625\n",True)
+        compare_graph(second,original,plan,other,True)
     witness="$values 7 24 625 49 576 625\n"
+    compare_graph(first,original,plan,other,False)
+    compare_graph(second,original,plan,witness,False)
+    compare_graph(first,original,plan,witness.replace(" 576 "," 575 "),False)
+    compare_graph(first,original,plan,witness+other,False)
+    for variant in [original.replace("mul a a","add 48 1"),
+                    original.replace("add (mul a a) (mul b b)", "add (mul b b) (mul a a)")]:
+        # Same comparison after evaluation, different LF expression DAG.
+        altered=ground(variant,"triple 7 24 25")
+        compare_graph(altered,original,plan,witness,False)
     # All these mutated plans still admit this assignment when checked
     # in isolation. They do not prove the requested relation.
     for wrong in [plan.replace("lt 0 1", "le 0 1"),
@@ -213,6 +248,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert wrong != plan
         trial(wrong,witness,True,1024)
         link(original,wrong,witness,None)
+        compare_graph(first,original,wrong,witness,False)
     for wrong in [original.replace("LT a b", "LT b a"),
                   original.replace("_ _ 25", "_ _ 26"),
                   original.replace("mul b b", "mul a b"),
@@ -235,6 +271,8 @@ with tempfile.TemporaryDirectory() as tmp:
         ir=subprocess.check_output([no,"--air","512",source_case],text=True)
         witness=subprocess.check_output([no,"--air-witness","512",source_case],text=True)
         link(text,ir,witness,f"%check decide : ({answer}).")
+        compare_graph(ground(text,answer),text,ir,witness,True)
+    print(f"Arithmetic link: {graph_links} graph, query, allocation and record checks")
     print(f"Source: {links} LF, plan and record checks, accepted answers replayed")
 
     for bits in range(16, 513, 16):

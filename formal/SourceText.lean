@@ -81,13 +81,24 @@ def resolve (p : Record.Plan) : Index.Ty → Option Formula
   | .both a b => return .both (← resolve p a) (← resolve p b)
   | _ => none
 
-def validate (src planText record : String) : Option String := do
+structure Problem where
+  name : String
+  query : Source.Query
+  plan : Record.Plan
+  formula : Formula
+  inputs : List Nat
+
+def problem (src planText record : String) : Option Problem := do
   let (name,q,slots) ← parse src
   let plan ← TextRecord.decodePlan planText
   guard (plan.slots.take slots.length = slots)
   let p ← resolve plan (Source.target q)
   let [line] := TextRecord.lines record | failure
   let values ← TextRecord.decodeValues line
+  return ⟨name,q,plan,p,values⟩
+
+def validate (src planText record : String) : Option String := do
+  let ⟨name,q,plan,p,values⟩ ← problem src planText record
   let answer ← Source.certify q plan p values
   let args := answer.val.map toString
   return "%check decide : (" ++ String.intercalate " " (name::args) ++ ")."

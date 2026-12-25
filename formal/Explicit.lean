@@ -8,7 +8,7 @@ open No.Core
 open No.Kernel (Grade)
 
 inductive Raw where
-  | universe | nat | lt | ne | decide
+  | universe | nat | lt | ne | add | mul | decide
   | var (i : Nat)
   | atom (i : Nat)
   | num (n : Nat)
@@ -25,12 +25,21 @@ inductive Raw where
   | cut (x n : Raw)
   | counter (x n : Raw)
   | unpack (s h : Raw)
+  deriving DecidableEq
 
 -- none marks a type variable. Entering a type scope weakens the
 -- types of all outer objects, leaving their term indices unchanged.
 abbrev Ctx := List (Option Ty)
 def under (cs : Ctx) := none :: cs.map (Option.map raiseTy)
 def typeCount (cs : Ctx) := cs.countP Option.isNone
+
+-- Ground arithmetic is permitted in the erased indices of comparisons.
+-- No argument of a live application is reduced by this reader.
+def numeral : Raw → Option Nat
+  | .num n => some n
+  | .app (.app .add x) y => return (← numeral x) + (← numeral y)
+  | .app (.app .mul x) y => return (← numeral x) * (← numeral y)
+  | _ => failure
 
 def readTy (cs : Ctx) : Raw → Option Ty
   | .nat => some .nat
@@ -44,8 +53,8 @@ def readTy (cs : Ctx) : Raw → Option Ty
     return .arr dom (← readTy (some dom::cs) b) q
   | .neg a => return .neg (← readTy cs a)
   | .both a b => return .both (← readTy cs a) (← readTy cs b)
-  | .app (.app .lt (.num x)) (.num y) => some (.lt x y)
-  | .app (.app .ne (.num x)) (.num y) => some (.ne x y)
+  | .app (.app .lt x) y => return .lt (← numeral x) (← numeral y)
+  | .app (.app .ne x) y => return .ne (← numeral x) (← numeral y)
   | _ => none
 
 structure Checked where

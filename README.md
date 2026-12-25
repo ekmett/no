@@ -141,6 +141,16 @@ closed LF declaration, run
 formal/.lake/build/bin/no-check --core "$d/contradict.core"
 ```
 
+To [link a ground declaration](formal/README.md#linking-a-particular-arithmetic-derivation)
+to the Pythagorean example above, use the same plan and record.
+
+```sh
+sed '/^%query/,$d' examples/pythagoras.no > "$d/answer.no"
+echo 'result : triple 7 24 25 = decide.' >> "$d/answer.no"
+"$no" --core result "$d/answer.no" > "$d/answer.core"
+formal/.lake/build/bin/no-check --link-relation "$d/answer.core" examples/pythagoras.no "$d/plan" "$d/record"
+```
+
 The same executable also checks [postfix proof bodies](formal/README.md#executable-term-checker)
 exported from the simple linear and additive fragment, and [bounded
 counterexamples](formal/README.md#natural-quantification) directly from a

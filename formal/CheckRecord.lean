@@ -1,5 +1,5 @@
 import LinkedText
-import SourceText
+import ArithmeticText
 import BoardText
 import CoverageText
 import CoreText
@@ -21,6 +21,13 @@ private def run : List String → IO UInt32
   | _ => return 2
 
 def main (args : List String) : IO UInt32 := do
+  if let ["--link-relation", graph, source, plan, inputs] := args then
+    if No.ArithmeticLink.validateText (← IO.FS.readFile graph) (← IO.FS.readFile source)
+        (← IO.FS.readFile plan) (← IO.FS.readFile inputs) then
+      IO.println "accept linked relation"
+      return 0
+    IO.eprintln "rejected relation link"
+    return 1
   if let ["--link-term", graph, plan, witness] := args then
     if No.TermLink.validate (← IO.FS.readFile graph) (← IO.FS.readFile plan)
         (← IO.FS.readFile witness) then
@@ -67,6 +74,6 @@ def main (args : List String) : IO UInt32 := do
     | none => IO.eprintln "rejected relation"; return 1
     | some text => IO.println text; return 0
   if args.isEmpty || args.length % 2 != 0 then
-    IO.eprintln "usage: no-check PLAN RECORD [PLAN RECORD ...] | no-check --core GRAPH | no-check --link-term GRAPH PLAN CODE | no-check --relation SOURCE PLAN RECORD | no-check (--sudoku|--board) CLUES GRID | no-check (--coverage|--output-coverage) MATRIX"
+    IO.eprintln "usage: no-check PLAN RECORD [PLAN RECORD ...] | no-check --core GRAPH | no-check --link-term GRAPH PLAN CODE | no-check --link-relation GRAPH SOURCE PLAN RECORD | no-check --relation SOURCE PLAN RECORD | no-check (--sudoku|--board) CLUES GRID | no-check (--coverage|--output-coverage) MATRIX"
     return 2
   run args

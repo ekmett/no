@@ -186,7 +186,9 @@ first-occurrence order. The exporter leaves lambda bodies unreduced.
 [Explicit.lean](Explicit.lean) separates object and type indices
 and reconstructs evidence for functions, type quantification, additive
 pairs and sums, refutation, counterexamples, opening packages, cuts
-and ground comparisons between literals. Its independent readback
+and ground comparisons of natural literals, sums and products.
+The exporter exposes a transparent predicate at the root of the claim.
+Its independent readback
 checks every term constructor against the explicit graph, accounting
 for mixed binder positions, type arguments and conversions. The
 lexical checker then validates the certificate and usage.
@@ -289,6 +291,27 @@ wire bounds, gate set and exact record. The result carries a proof of
 the proposition for the returned natural vector. This protects against
 a valid record for the wrong plan. Parsing, input position assignment
 and serialization are still outside the theorem.
+
+### Linking a particular arithmetic derivation
+
+`no-check --link-relation GRAPH SOURCE PLAN RECORD` checks one proposed
+ground `decide` proof against the exact source relation and record.
+[ArithmeticLink.lean](ArithmeticLink.lean) reconstructs the instantiated
+syntax from the scalar formula and prepared values. It proves that the
+explicit core reader computes the same comparison indices. The link
+checks both the logical statement and the allocations of intermediate
+wires. It rejects an unrelated expression with the same numerical value.
+Equality here is equality of the decoded expression tree, independent
+of physical graph sharing.
+
+[ArithmeticText.lean](ArithmeticText.lean) connects acceptance of all
+four inputs to checked core evidence and the source proposition on
+the same prepared values. The readers, elaboration and extraction remain
+part of the trusted input boundary. `frequent_link` is conditional on
+the nested sampled-trace hypotheses, a single prepared record, pairwise
+coprime characteristics of the required size and sufficiently many of
+them relative to the public bound. It does not infer those hypotheses
+from one serialized proof.
 
 ### Executable term checker
 
@@ -470,6 +493,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Selector.one_hot](Selector.lean) | Boolean flags and the Boolean idle complement select at most one opcode when small counts embed injectively. | [Opcode flags](../proof/src/search/term.rs) |
 | [No.StackAir.accepted](StackAir.lean) | Selected per-slot field updates enforce stack operations and resource masks. | [Additive stack](Stack.lean) |
 | [No.StackSignals.evidence](StackSignals.lean) | The 12-slot transition equations, boundary conditions and public type assumptions imply an accepted postfix witness. | [Field transitions](../proof/src/search/term.rs) |
+| [No.ArithmeticLink.text_sound and frequent_link](ArithmeticLink.lean) | A successful four-way link supplies a checked ground judgment. The same link follows conditionally from the sampled-trace assumptions. | [Text reader](ArithmeticText.lean) |
 | [No.TermLink.physical_compact and physical_masks](TermLink.lean) | Both physical stack models imply closed LF evidence after restoring the public telescope. | [Link tests](../tests/core.py) |
 | [No.TermLink.sound](LinkedText.lean) | Linked acceptance ties the graph's decoded claim and syntax to the reconstructed instruction stream. | [Swap replay](../PROOFS.md) |
 | [No.Compact.recover and checked](Compact.lean) | Push counts recover disjoint resource sets and unrestricted application forbids argument captures. | [Arrow-only instructions](../proof/src/search/term.rs) |

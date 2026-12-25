@@ -349,3 +349,14 @@ small witness by enumeration. A fresh secret nonce can randomize the
 initial commitment, but opening the entire record discloses the witness.
 A private protocol also needs hiding openings, a masked trace and a
 simulation argument for the joint transcript.
+
+## From a linked formula to explicit evidence
+
+[`No.ArithmeticLink.frequent_link`](formal/ArithmeticLink.lean) instantiates
+the complete ground formula at the same prepared integer vector as the
+sampled-trace theorem. Under that theorem's hypotheses the source, plan,
+record and canonical decision graph satisfy the executable link check.
+The [textual check](formal/ArithmeticText.lean) can also be run directly
+on disclosed values. It checks that the syntax of the formula agrees
+before evaluating the ground arithmetic. It retains the full integer
+opening and supplies no hiding or extra estimate of sampling error.

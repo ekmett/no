@@ -18,6 +18,8 @@ impl Graph {
         let line = match k.node(t) {
             Type => "type".into(),
             Const if t == NAT => "nat".into(),
+            Const if t == k.add => "add".into(),
+            Const if t == k.mul => "mul".into(),
             Const if t == k.lt => "lt".into(),
             Const if t == k.ne => "ne".into(),
             Const => {
@@ -83,7 +85,15 @@ impl Kernel {
             nodes: HashMap::new(),
             text: "NO-CORE-1\n".into(),
         };
-        let a = graph.visit(self, goal)?;
+        // Instantiate a transparent predicate at its chosen arguments.
+        // Do not normalize the arithmetic syntax inside the formula or
+        // any part of the proposed proof.
+        let target = if matches!(self.node(goal), App(..)) {
+            self.whnf(goal)?
+        } else {
+            goal
+        };
+        let a = graph.visit(self, target)?;
         let t = graph.visit(self, term)?;
         graph.text.push_str(&format!("check {} {}\n", a, t));
         Ok(graph.text)

@@ -32,6 +32,8 @@ private def two (nodes : Array Entry) (x y : String) (f : Raw → Raw → Raw) :
 private def node (nodes : Array Entry) (atoms : List String) (resolve : String → Nat → Option Nat) : List String → Option Entry
   | ["type"] => some ⟨.universe,1,1⟩
   | ["nat"] => some ⟨.nat,1,1⟩
+  | ["add"] => some ⟨.add,1,1⟩
+  | ["mul"] => some ⟨.mul,1,1⟩
   | ["lt"] => some ⟨.lt,1,1⟩
   | ["ne"] => some ⟨.ne,1,1⟩
   | ["decide"] => some ⟨.decide,1,1⟩
