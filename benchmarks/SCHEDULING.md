@@ -78,3 +78,41 @@ Run the pair with a release build of No. The optional test also uses
 python3 benchmarks/solve.py --case regular12 --case overtime12
 python3 benchmarks/test_reviewer.py
 ```
+
+## Crew dispatch
+
+Three crews quote a price for each maintenance job. Jobs 1–3 share a
+shift, then jobs 3–5, then 5–7 and so on. The handover job keeps its crew
+in both shifts. Each shift needs three distinct crews. In the first row,
+crews 2 and 3 both quote 5 and remain distinct choices.
+
+The [generator](dispatch.py) scales the [five-job example](../examples/dispatch.no)
+to a single typed clause. Both solvers receive the same ordered rows and
+one budget. Neither receives a schedule. The answer includes the crew
+indices and total cost. The oracle tries the six permutations in the first
+shift and both orders for the other two crews at each handover. This gives
+48 legal schedules at nine jobs and 384 at fifteen. A positive request
+uses the cheapest price. A negative request subtracts one.
+
+| Jobs | Within budget | Over budget | Order |
+| --- | --- | --- | --- |
+| 9 | `dispatch9` at 42 | `overbid9` at 41 | Check each shift as soon as its last quote is selected |
+| 9 | `dispatch9early` at 42 | `overbid9early` at 41 | Post all shift constraints before selecting any quotes |
+| 15 | `dispatch15` at 67 | `overbid15` at 66 | Check each completed shift |
+
+Run both nine-job orders together. They have identical feasible sets and
+expose the cost of posting constraints on unassigned variables. Add
+`--compare zkfol` after configuring the [optional reference](zkfol/README.md).
+
+```sh
+python3 benchmarks/solve.py --case dispatch9 --case overbid9 \
+  --case dispatch9early --case overbid9early \
+  --case dispatch15 --case overbid15 --json dispatch.json
+python3 benchmarks/test_dispatch.py
+```
+
+The No first measurement includes process launch and parsing. Its warm
+measurement includes answer checking and output. zkFOL first spans
+`Query.open` and `Query.next` in an existing VM, and warm covers only
+`Query.next`. Both solvers must pass a positive control before a negative
+case is scored. Resource limits leave the measurement incomplete.

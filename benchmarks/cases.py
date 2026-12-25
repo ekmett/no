@@ -107,10 +107,12 @@ def corpus(extended=False):
                                       twelf=reference)
 
     if extended:
+        from dispatch import cases as dispatch_cases
         from reviewer import cases as reviewer_cases
         from round_robin import cases as round_robin_cases
         from scheduling import cases as schedule_cases
 
+        cases.update(dispatch_cases())
         cases.update(hoas_cases())
         cases.update(schedule_cases())
         cases.update(round_robin_cases())

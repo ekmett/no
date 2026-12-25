@@ -31,6 +31,15 @@ timeouts and wrong answers fail the comparison. Cases without a mapping are omit
 | `fib12`, `recursive12` | `EUser.fib()` with 12 and a free output. |
 | `total32` | `EUser.total()` with integers 1 through 32 and a free output. |
 
+The [crew dispatch](../SCHEDULING.md#crew-dispatch) cases also use this
+adapter. The Python driver sends the same quote table, budget and shift
+order used to generate the No query. The adapter builds one zkFOL relation
+with `nth`, `all_distinct`, a balanced sum and one budget comparison.
+Constructing the relation precedes `Query.open`. The first `Query.next`
+must yield an affordable schedule or exhaust the query as the independent
+enumeration predicts. Each negative case gets a fresh, untimed positive
+control before its warmups.
+
 The No encodings on each row share one reference sample series. Each sample uses
 a new AL installation and a query heap limit of 32 million words.
 

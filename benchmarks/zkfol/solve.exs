@@ -18,6 +18,43 @@ defmodule Workers do
   end
 end
 
+defmodule Dispatch do
+  alias Zkfol.{Lang.Rel, Prims}
+
+  defp cells(xs), do: List.foldr(xs, nil, &{:cons, &1, &2})
+  defp total([fee]), do: fee
+  defp total(fees) do
+    {l, r} = Enum.split(fees, div(length(fees), 2))
+    {:add, total(l), total(r)}
+  end
+
+  # Construct the same unrolled clause as No using zkFOL's relation data.
+  def input([quotes, budget, early]) when length(quotes) in [9, 15] do
+    ids = 0..(length(quotes)-1)
+    crew = for i <- ids, do: {:var, :"w#{i}"}
+    fees = for i <- ids, do: {:var, :"c#{i}"}
+    lookups = for {index, row, fee} <- Enum.zip([crew, quotes, fees]),
+      do: {:call, &Prims.nth/0, [index, cells(row), fee]}
+    groups = for group <- Enum.chunk_every(crew, 3, 2, :discard),
+      do: {:call, &Prims.all_distinct/0, [cells(group)]}
+
+    checks =
+      if early do
+        groups ++ lookups
+      else
+        [first | rest] = lookups
+        shifts = Enum.zip(Enum.chunk_every(rest, 2), groups)
+        [first | Enum.flat_map(shifts, fn {[a, b], group} -> [a, b, group] end)]
+      end
+
+    cap = {:var, :budget}
+    cost = {:var, :cost}
+    body = checks ++ [{:eq, cost, total(fees)}, {:call, &Prims.lte/0, [cost, cap]}]
+    rel = %Rel{name: :dispatch, arity: 3, clauses: [{[cap, cells(crew), cost], body}]}
+    {rel, [budget, :_, :_]}
+  end
+end
+
 defmodule FirstAnswer do
   def input("sudoku17"), do: {ESudoku.solved(), [:_]}
 
@@ -76,10 +113,18 @@ metadata = %{
   schedulers: System.schedulers_online()
 }
 
+bids = File.read!("bids.json") |> Jason.decode!()
 cases =
   Map.new(names, fn name ->
-    input = FirstAnswer.input(name)
-    {name, for(_ <- 1..String.to_integer(count), do: FirstAnswer.measure(input))}
+    input = if bids[name], do: Dispatch.input(bids[name]), else: FirstAnswer.input(name)
+    control =
+      if String.starts_with?(name, "overbid") do
+        {rel, [cap, :_, :_]} = input
+        [FirstAnswer.measure({rel, [cap + 1, :_, :_]})]
+      else
+        []
+      end
+    {name, control ++ for(_ <- 1..String.to_integer(count), do: FirstAnswer.measure(input))}
   end)
 
 File.write!("answers.json", Jason.encode!(%{metadata: metadata, cases: cases}))

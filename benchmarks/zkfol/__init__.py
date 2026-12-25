@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 
+import dispatch
 from cases import SOLUTION
 from scheduling import feasible, instances, valid
 
@@ -20,7 +21,7 @@ QUERIES = {
 QUERIES.update(fib12="fib12", recursive12="fib12", total32="total32")
 
 
-def _check(name, rows, samples, warmups, work):
+def _check(name, rows, samples, warmups, work, bids=None):
     if name.startswith("sudoku"):
         grid = [list(map(int, SOLUTION[i:i + 9])) for i in range(0, 81, 9)]
         expected = [grid]
@@ -29,6 +30,9 @@ def _check(name, rows, samples, warmups, work):
     elif name == "total32":
         inputs = list(range(1, 33))
         expected = [inputs, sum(inputs)]
+    elif bids is not None:
+        quotes, cap, _ = bids
+        allowed = [(crew, price) for crew, price in dispatch.schedules(quotes) if price <= cap]
     elif work is not None:
         possible = feasible(work)
     else:
@@ -48,7 +52,15 @@ def _check(name, rows, samples, warmups, work):
         if "error" in row:
             raise RuntimeError(f"unresolved zkFOL query {name}: {row['error']}")
         answer = row["answer"]
-        if work is None:
+        if bids is not None:
+            if allowed:
+                correct = (isinstance(answer, list) and len(answer) == 3
+                           and type(answer[0]) is int and answer[0] == cap
+                           and isinstance(answer[1], list) and all(type(c) is int for c in answer[1])
+                           and type(answer[2]) is int and (answer[1], answer[2]) in allowed)
+            else:
+                correct = answer is None
+        elif work is None:
             correct = answer == expected
         elif possible:
             correct = (isinstance(answer, list) and len(answer) == 4
@@ -69,7 +81,8 @@ def run(cases, *, samples, warmups, timeout):
     """Run fresh queries in one VM. CPU affinity is inherited from the driver."""
     selected = {case: QUERIES[case] for case in cases if case in QUERIES}
     jobs = {name: work for name, work in instances() if name in cases}
-    selected.update((name, name) for name in jobs)
+    bids = {name: request for name, request in dispatch.requests() if name in cases}
+    selected.update((name, name) for name in [*jobs, *bids])
     result = {"backend": "zkfol", "metadata": {}, "cases": {}}
     if not selected:
         return result
@@ -100,14 +113,22 @@ def run(cases, *, samples, warmups, timeout):
         env = dict(os.environ, ZKFOL_ROOT=str(root), MIX_ENV="test", TMPDIR=work,
                    ERL_FLAGS="+S 1:1 +SDcpu 1 +SDio 1", RAYON_NUM_THREADS="1")
         (Path(work) / "jobs.json").write_text(json.dumps(jobs))
+        (Path(work) / "bids.json").write_text(json.dumps(bids))
         subprocess.run(command, cwd=work, env=env, timeout=timeout, check=True,
                        stdout=subprocess.DEVNULL)
         data = json.loads((Path(work) / "answers.json").read_text())
 
-    measurements = {
-        name: _check(name, data["cases"][name], samples, warmups, jobs.get(name))
-        for name in names
-    }
+    measurements = {}
+    for name in names:
+        rows = data["cases"][name]
+        control = {}
+        if name in bids and name.startswith("overbid"):
+            quotes, cap, early = bids[name]
+            control = _check(name, rows[:1], 1, 0, None, (quotes, cap + 1, early))
+            rows = rows[1:]
+        measurement = _check(name, rows, samples, warmups, jobs.get(name), bids.get(name))
+        measurements[name] = ({"limit": "control " + control["limit"]}
+                              if "limit" in control else measurement)
     result["metadata"] = {
         **data["metadata"],
         "binary": Path(elixir).name,

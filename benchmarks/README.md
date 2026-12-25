@@ -134,8 +134,8 @@ Request `--case append32`, `--case reverse32`, `--case revfail32` or
 `--case reverse64` explicitly for larger lists. The failure control asks
 whether a non-palindrome reverses to itself.
 
-See [scheduling](SCHEDULING.md) for two-worker deadlines and a lab
-demonstration with a separate reviewer.
+See [scheduling](SCHEDULING.md) for two-worker deadlines, a lab
+demonstration with a separate reviewer and [crew dispatch](SCHEDULING.md#crew-dispatch).
 [Round-robin calendars](ROUND_ROBIN.md) use the checked permutation library
 to schedule a league with fixed games and test cross-division conflicts.
 
