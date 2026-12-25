@@ -523,6 +523,12 @@ impl<'a> Eval<'a> {
         }
     }
 
+    fn compare(&mut self, a: Id, b: Id) -> Step<bool> {
+        let l = self.delay(a, 0);
+        let r = self.delay(b, 0);
+        self.equal(l, r, self.base)
+    }
+
     // Compare heads before arguments. Each postponed comparison keeps
     // its own depth as the two sides can open binders along the way.
     fn equal(&mut self, a: V, b: V, d: usize) -> Step<bool> {
@@ -672,11 +678,39 @@ impl<'a> Eval<'a> {
     }
 }
 
+// A conversion begins with a fresh value stack and the empty
+// environment at index zero. Keep only that sentinel on return,
+// including when the caller runs out of fuel.
+#[derive(Default)]
+pub(super) struct Scratch {
+    trees: Vec<Tree>,
+    vals: Vec<Value>,
+}
+
+impl Scratch {
+    pub(super) fn convert(&mut self, k: &mut Kernel, a: Id, b: Id, depth: usize) -> Step<bool> {
+        let mut ev = if self.trees.is_empty() {
+            Eval::new(k, depth)
+        } else {
+            Eval {
+                k,
+                base: depth,
+                trees: std::mem::take(&mut self.trees),
+                vals: std::mem::take(&mut self.vals),
+                reify: None,
+            }
+        };
+        let result = ev.compare(a, b);
+        ev.trees.truncate(1);
+        ev.vals.clear();
+        self.trees = ev.trees;
+        self.vals = ev.vals;
+        result
+    }
+}
+
 pub(super) fn convert(k: &mut Kernel, a: Id, b: Id, depth: usize) -> Step<bool> {
-    let mut ev = Eval::new(k, depth);
-    let l = ev.delay(a, 0);
-    let r = ev.delay(b, 0);
-    ev.equal(l, r, depth)
+    Eval::new(k, depth).compare(a, b)
 }
 pub(super) fn normal(k: &mut Kernel, t: Id, depth: usize) -> Step<Id> {
     let mut ev = Eval::new(k, depth);

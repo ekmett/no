@@ -170,6 +170,10 @@ enum CheckedArgument {
 struct CheckedArguments {
     end: Id,
     tree_cost: bool,
+    // Reuse storage only within a proof. Neither substitution nor
+    // conversion carries any term or result into the next operation.
+    parents: Vec<(Node, usize, usize)>,
+    conversion: nbe::Scratch,
     // Unlike shared application edges, these always pay the full
     // logical cost of checking the argument in this judgment.
     lambdas: HashMap<(Id, Id, bool), usize>,
@@ -938,12 +942,17 @@ impl Kernel {
 
     // With a replacement, remove one binder and substitute at depth. With
     // none, weaken all free indices by 'by'. Closed constants stay shared.
-    fn rewrite(
+    fn rewrite(&mut self, t: Id, depth: usize, repl: Option<Id>, by: usize) -> Result<Id, String> {
+        self.rewrite_in(t, depth, repl, by, &mut Vec::new())
+    }
+
+    fn rewrite_in(
         &mut self,
         mut t: Id,
         mut depth: usize,
         repl: Option<Id>,
         by: usize,
+        parents: &mut Vec<(Node, usize, usize)>,
     ) -> Result<Id, String> {
         if repl.is_none() && by == 0 {
             return Ok(t);
@@ -951,7 +960,7 @@ impl Kernel {
         // Store partially rewritten parents on the heap. A substitution
         // may itself require weakening an operand, but that second walk
         // has no replacement and cannot trigger another substitution.
-        let mut parents = Vec::new();
+        parents.clear();
         'visit: loop {
             if !self.fixed_under(t, depth) {
                 self.tick()?;
@@ -1425,6 +1434,16 @@ impl Kernel {
         self.equal_at(a, b, self.context.len())
     }
     pub fn equal_at(&mut self, a: Id, b: Id, depth: usize) -> Result<bool, String> {
+        self.equal_using(a, b, depth, None)
+    }
+
+    fn equal_using(
+        &mut self,
+        a: Id,
+        b: Id,
+        depth: usize,
+        scratch: Option<&mut nbe::Scratch>,
+    ) -> Result<bool, String> {
         if a == b {
             return Ok(true);
         }
@@ -1451,7 +1470,10 @@ impl Kernel {
             }
             _ => (),
         }
-        nbe::convert(self, a, b, depth)
+        match scratch {
+            Some(space) => space.convert(self, a, b, depth),
+            None => nbe::convert(self, a, b, depth),
+        }
     }
     pub fn normal(&mut self, t: Id, ty: Id, live: bool) -> Result<Readback, String> {
         let mut types = HashMap::new();
@@ -2011,7 +2033,11 @@ impl Kernel {
                 // Checking an ascribed term may not use that same
                 // ascription as the reason it has the requested type.
                 let (actual, rest) = self.synthesize(t, env, ann)?;
-                if !self.equal(actual, expected)? {
+                let scratch = match ann {
+                    Annotations::Shared(c) if !c.tree_cost => Some(&mut c.conversion),
+                    _ => None,
+                };
+                if !self.equal_using(actual, expected, self.context.len(), scratch)? {
                     return Err(format!(
                         "type mismatch: expected {}, inferred {}",
                         self.render(expected, 10),
@@ -2070,7 +2096,12 @@ impl Kernel {
                 ));
             };
             rest = self.argument(x, dom, q, rest, ann)?;
-            ty = self.subst(cod, x)?;
+            ty = match ann {
+                Annotations::Shared(c) if !c.tree_cost => {
+                    self.rewrite_in(cod, 0, Some(x), 0, &mut c.parents)?
+                }
+                _ => self.subst(cod, x)?,
+            };
             let Some((prefix, next)) = later.pop() else {
                 return Ok((ty, rest));
             };
@@ -2307,6 +2338,49 @@ fn repeated_lambdas_preserve_usage_and_budget() -> Result<(), String> {
         .unwrap()
         .contains("cancelled"));
     assert!(cache.lambdas.contains_key(&(discard, linear, false)));
+    Ok(())
+}
+
+#[test]
+fn graph_scratch_preserves_errors_and_fuel() -> Result<(), String> {
+    let mut k = Kernel::new(10_000);
+    crate::lf_parse::Parser::new(
+        "ix : nat -> type. id : nat -o nat = x => x. mk : pi (0 n : nat). ix (id n).",
+    )?
+    .run(&mut k, false)?;
+    let mk = k.lookup("mk")?;
+    let ix = k.lookup("ix")?;
+    let zero = k.push(Num(Word::small(0)));
+    let one = k.push(Num(Word::small(1)));
+    let goal = k.push(App(ix, zero));
+    let mut work = CheckedArguments {
+        end: k.nodes.len(),
+        ..Default::default()
+    };
+    // Alternate a successful conversion and a mismatch at the same
+    // temporary addresses. Interrupt both substitution and conversion
+    // at every earlier point, then reuse their storage after the error.
+    for value in [zero, one, zero] {
+        let mut left = k.fuel;
+        let outcome = k.isolated(&mut left, |k| {
+            let term = k.push(App(mk, value));
+            k.check_closed(term, goal, true)
+        });
+        assert_eq!(outcome.is_ok(), value == zero);
+        for fuel in 0..=k.fuel - left + 1 {
+            let mut ordinary = fuel;
+            let expected = k.isolated(&mut ordinary, |k| {
+                let term = k.push(App(mk, value));
+                k.check_closed(term, goal, true)
+            });
+            let mut shared = fuel;
+            let result = k.isolated(&mut shared, |k| {
+                let term = k.push(App(mk, value));
+                k.judgment(term, goal, true, &mut Annotations::Shared(&mut work))
+            });
+            assert_eq!((result, shared), (expected, ordinary));
+        }
+    }
     Ok(())
 }
 
