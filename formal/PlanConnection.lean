@@ -68,22 +68,12 @@ private def run (source : Edges) : List Hop → Pins → Option Pins
     let j ← edges.lookup prev.1
     run source hs ((j,h.next)::pins)
 
-abbrev Covers (source : Edges) (pins : Pins) :=
-  Bijective pins ∧ ∀ i ∈ vertices source, i ∈ pins.map Prod.fst
-
 def probes (source : Edges) (tree : Tree) : List Pins :=
   (vertices source).filterMap fun i => run source tree.hops [(i,tree.root)]
-
-def candidates (source : Edges) (tree : Tree) : List Pins :=
-  (probes source tree).filter fun pins => decide (Covers source pins)
 
 theorem probes_size (source : Edges) (tree : Tree) :
     (probes source tree).length ≤ (vertices source).length :=
   List.length_filterMap_le ..
-
-theorem size (source : Edges) (tree : Tree) :
-    (candidates source tree).length ≤ (vertices source).length :=
-  Nat.le_trans (List.length_filter_le ..) (probes_size source tree)
 
 variable {src needs : Edges} {ys : List Nat} {i j x y : Nat}
 
@@ -102,7 +92,7 @@ private theorem lookup (nd : (src.map Prod.fst).Nodup) (hit : (i,j) ∈ src) :
 private theorem step (slots : Bijective src) (nd : ys.Nodup)
     {h : Hop} (found : h.edge ∈ Action.project src ys) (start : ys[i]? = some h.start) :
     let es := if h.back then src.map Prod.swap else src
-    ∃ j ∈ vertices src, es.lookup i = some j ∧ ys[j]? = some h.next := by
+    ∃ j, es.lookup i = some j ∧ ys[j]? = some h.next := by
   obtain ⟨⟨u,v⟩,edge,read⟩ := List.mem_filterMap.mp found
   obtain ⟨⟨x,y⟩,back⟩ := h
   simp [Option.bind_eq_some_iff] at read
@@ -111,28 +101,23 @@ private theorem step (slots : Bijective src) (nd : ys.Nodup)
   | false =>
     have same := List.getElem?_inj (List.getElem?_eq_some_iff.mp start).choose nd (start.trans left.symm)
     subst i
-    exact ⟨v,Permutation.mem_eraseDups.mpr (List.mem_flatMap.mpr ⟨_,edge,by simp⟩),
-      lookup slots.1 edge,right⟩
+    exact ⟨v,lookup slots.1 edge,right⟩
   | true =>
     have same := List.getElem?_inj (List.getElem?_eq_some_iff.mp start).choose nd (start.trans right.symm)
     subst i
     have reverse : ((src.map Prod.swap).map Prod.fst).Nodup := by
       simpa [Function.comp_def] using slots.2
     have hit : (v,u) ∈ src.map Prod.swap := List.mem_map.mpr ⟨_,edge,rfl⟩
-    exact ⟨u,Permutation.mem_eraseDups.mpr (List.mem_flatMap.mpr ⟨_,edge,by simp⟩),
-      lookup reverse hit,left⟩
+    exact ⟨u,lookup reverse hit,left⟩
 
 private theorem follows (slots : Bijective src) (nd : ys.Nodup) (facts : needs ⊆ Action.project src ys)
     {pins : Pins} {hops : List Hop}
     (prepared : ready needs (pins.map Prod.snd) hops)
     (seen : (pins.map Prod.snd).Nodup)
-    (inside : pins.map Prod.fst ⊆ vertices src)
     (placed : Placed pins ys) :
-    ∃ out, run src hops pins = some out ∧ Placed out ys ∧
-      (out.map Prod.snd).Nodup ∧ out.map Prod.fst ⊆ vertices src ∧
-      out.length = hops.length + pins.length := by
+    ∃ out, run src hops pins = some out ∧ Placed out ys ∧ (out.map Prod.snd).Nodup := by
   induction hops generalizing pins with
-  | nil => exact ⟨pins,rfl,placed,seen,inside,by simp⟩
+  | nil => exact ⟨pins,rfl,placed,seen⟩
   | cons h hs ih =>
     simp [ready] at prepared
     obtain ⟨⟨⟨known,prev⟩,fresh⟩,rest⟩ := prepared
@@ -145,11 +130,11 @@ private theorem follows (slots : Bijective src) (nd : ys.Nodup) (facts : needs �
     have matched := List.find?_some select
     change row.2 == h.start at matched
     rw [beq_iff_eq.mp matched] at slot
-    obtain ⟨j,valid,found,value⟩ := step slots nd (facts known) slot
-    obtain ⟨out,ok,reads,distinct,within,sz⟩ :=
+    obtain ⟨j,found,value⟩ := step slots nd (facts known) slot
+    obtain ⟨out,ok,reads,distinct⟩ :=
       ih (pins:=(j,h.next)::pins) rest (List.nodup_cons.mpr ⟨absent,seen⟩)
-        (List.cons_subset.mpr ⟨valid,inside⟩) (List.forall_mem_cons.mpr ⟨value,placed⟩)
-    refine ⟨out,?_,reads,distinct,within,by simpa [Nat.succ_add] using sz⟩
+        (List.forall_mem_cons.mpr ⟨value,placed⟩)
+    refine ⟨out,?_,reads,distinct⟩
     simp [run,select,found,ok]
 
 private theorem unique_slots {pins : Pins} (seen : (pins.map Prod.snd).Nodup)
@@ -169,8 +154,7 @@ private theorem unique_slots {pins : Pins} (seen : (pins.map Prod.snd).Nodup)
 -- reconstructs every visited name at its own lexical slot.
 theorem probe {tree : Tree} (ok : Prepared needs tree)
     (slots : Bijective src) (nd : ys.Nodup) (facts : needs ⊆ Action.project src ys) :
-    ∃ pins ∈ probes src tree, Placed pins ys ∧ Bijective pins ∧
-      pins.map Prod.fst ⊆ vertices src ∧ pins.length = tree.hops.length + 1 := by
+    ∃ pins ∈ probes src tree, Placed pins ys ∧ Bijective pins := by
   obtain ⟨root,prepared⟩ := ok
   obtain ⟨⟨x,y⟩,edge,eq⟩ := List.mem_map.mp root
   change x = tree.root at eq
@@ -179,59 +163,12 @@ theorem probe {tree : Tree} (ok : Prepared needs tree)
   simp [Option.bind_eq_some_iff] at read
   have inside : i ∈ vertices src :=
     Permutation.mem_eraseDups.mpr (List.mem_flatMap.mpr ⟨_,found,by simp⟩)
-  obtain ⟨out,step,placed,seen,sub,size⟩ :=
+  obtain ⟨out,step,placed,seen⟩ :=
     follows (pins:=[(i,tree.root)]) slots nd facts prepared (by simp)
-      (by simpa using inside) (by simp [Placed,read.1])
+      (by simp [Placed,read.1])
   have once := unique_slots seen placed
-  exact ⟨out,List.mem_filterMap.mpr ⟨i,inside,step⟩,placed,⟨once,seen⟩,sub,size⟩
-
-theorem complete {tree : Tree} (ok : schedule src needs = some tree)
-    (slots : Bijective src) (nd : ys.Nodup) (facts : needs ⊆ Action.project src ys) :
-    ∃ pins ∈ candidates src tree, Placed pins ys := by
-  unfold schedule at ok
-  split at ok <;> try contradiction
-  obtain ⟨_,_,final⟩ := Option.bind_eq_some_iff.mp ok
-  dsimp only at final
-  split at final <;> try contradiction
-  next valid =>
-    cases final
-    obtain ⟨prepared,len⟩ := valid
-    obtain ⟨out,hit,placed,spec,sub,size⟩ := probe prepared slots nd facts
-    have shape := Markers.exact_support spec.1 (by simpa [size] using len) sub
-    have covered : Covers src out := ⟨spec,shape.symm.subset⟩
-    exact ⟨out,List.mem_filter.mpr ⟨hit,decide_eq_true covered⟩,placed⟩
-
-theorem covered {tree : Tree} {pins : Pins} (mem : pins ∈ candidates src tree) :
-    Covers src pins := of_decide_eq_true (List.mem_filter.mp mem).2
-
--- Check any proposed order on the original typed evidence. Changing
--- names away from the pin domain leaves the induced renaming unchanged.
-def attached (src : Edges) (pins : Pins) : Edges :=
-  src.filterMap fun (i,j) => do return (← pins.lookup i,← pins.lookup j)
-
-theorem projected {pins : Pins} (cover : Covers src pins) (placed : Placed pins ys) :
-    Action.project src ys = attached src pins := by
-  have atSlot (i : Nat) (present : i ∈ vertices src) : ys[i]? = pins.lookup i := by
-    obtain ⟨⟨u,v⟩,mem,eq⟩ := List.mem_map.mp (cover.2 i present)
-    change u = i at eq
-    subst u
-    exact (placed _ mem).trans (lookup cover.1.1 mem).symm
-  unfold Action.project attached
-  have equal {f g : Nat × Nat → Option (Nat × Nat)} (same : ∀ p ∈ src, f p = g p) :
-      src.filterMap f = src.filterMap g := by
-    simpa [List.filterMap_map] using congrArg (List.filterMap id) (List.map_inj_left.mpr same)
-  apply equal
-  rintro ⟨i,j⟩ mem
-  have left : i ∈ vertices src :=
-    Permutation.mem_eraseDups.mpr (List.mem_flatMap.mpr ⟨_,mem,by simp⟩)
-  have right : j ∈ vertices src :=
-    Permutation.mem_eraseDups.mpr (List.mem_flatMap.mpr ⟨_,mem,by simp⟩)
-  dsimp only
-  rw [atSlot i left,atSlot j right]
+  exact ⟨out,List.mem_filterMap.mpr ⟨i,inside,step⟩,placed,⟨once,seen⟩⟩
 
 #print axioms probes_size
 #print axioms probe
-#print axioms size
-#print axioms complete
-#print axioms projected
 end No.Pattern.Connection

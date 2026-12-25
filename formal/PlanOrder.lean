@@ -146,11 +146,11 @@ abbrev Placed (pins : Pins) (xs : List Nat) :=
 abbrev Bijective (pins : Pins) :=
   (pins.map Prod.fst).Nodup ∧ (pins.map Prod.snd).Nodup
 
-private def tag (pins : Pins) (n : Nat) :=
-  (pins.find? (fun p => p.2 == n)).map Prod.fst
-
-def color (profile : Nat → List Nat) (pins : Pins) (n : Nat) :=
-  (profile n,tag pins n)
+-- The distinguished name keeps its own color even when it moves
+-- to a different slot. Every unpinned name keeps its class color.
+def color (profile : Nat → List Nat) (pins : Pins) :=
+  let marked := pins.map Prod.snd
+  fun n => (profile n,if n ∈ marked then some n else none)
 
 variable {profile : Nat → List Nat} {xs ys : List Nat} {i x : Nat} {pins : Pins}
 
@@ -163,43 +163,12 @@ theorem color_nil (profile : Nat → List Nat) (xs ys : List Nat) :
     rw [show color profile [] = (fun a => (a,(none : Option Nat))) ∘ profile from rfl,
       ← List.map_map,h,List.map_map]
 
--- Tag a forced name by its slot. A different valid layout can move
--- that name, but the same forced slot still has the same color.
-private theorem tagged (nd : xs.Nodup) (start : Placed pins xs) (slot : xs[i]? = some x) :
-    tag pins x = if i ∈ pins.map Prod.fst then some i else none := by
-  unfold tag
-  cases hit : pins.find? (fun p => p.2 == x) with
-  | none =>
-    have absent : i ∉ pins.map Prod.fst := by
-      intro mem
-      obtain ⟨p,h,rfl⟩ := List.mem_map.mp mem
-      have same := Option.some.inj ((start _ h).symm.trans slot)
-      exact List.find?_eq_none.mp hit p h (beq_iff_eq.mpr same)
-    simp [absent]
-  | some p =>
-    have mem := List.mem_of_find?_eq_some hit
-    have same := List.find?_some hit
-    rw [beq_iff_eq] at same
-    have index := List.getElem?_inj (List.getElem?_eq_some_iff.mp slot).choose nd
-      (slot.trans ((congrArg some same.symm).trans (start _ mem).symm))
-    rw [index,if_pos (List.mem_map_of_mem mem)]
-    rfl
-
-theorem color_congr {more : Pins} (nd : xs.Nodup) (perm : xs.Perm ys)
-    (start : Placed pins xs) (finish : Placed more ys)
-    (slots : (pins.map Prod.fst).Perm (more.map Prod.fst))
-    (labels : xs.map profile = ys.map profile) :
-    xs.map (color profile pins) = ys.map (color profile more) := by
-  apply List.ext_getElem (by simpa using perm.length_eq)
-  intro j lo hi
-  have left : j < xs.length := by simpa using lo
-  have right : j < ys.length := by simpa using hi
-  have eq := congrArg (fun zs => zs[j]?) labels
-  simp [left,right] at eq
-  rw [List.getElem_map,List.getElem_map,color,color,eq,
-    tagged nd start (List.getElem?_eq_getElem left),
-    tagged (perm.nodup nd) finish (List.getElem?_eq_getElem right)]
-  simp only [slots.mem_iff]
+theorem tracked (nd : xs.Nodup) (left : Placed pins xs) (right : Placed pins ys)
+    (marked : x ∈ pins.map Prod.snd) (slot : xs[i]? = some x) : ys[i]? = some x := by
+  obtain ⟨p,mem,rfl⟩ := List.mem_map.mp marked
+  have found := List.getElem?_inj (List.getElem?_eq_some_iff.mp slot).choose nd
+    (slot.trans (left _ mem).symm)
+  exact found.symm ▸ right _ mem
 
 theorem color_iff (nd : xs.Nodup) (perm : xs.Perm ys) (start : Placed pins xs) :
     xs.map (color profile pins) = ys.map (color profile pins) ↔
@@ -209,23 +178,30 @@ theorem color_iff (nd : xs.Nodup) (perm : xs.Perm ys) (start : Placed pins xs) :
     refine ⟨?_,?_⟩
     · simpa [Function.comp_def,color] using congrArg (List.map Prod.fst) eq
     intro p mem
-    have slot := start p mem
-    have mark := tagged nd start slot
-    rw [if_pos (List.mem_map_of_mem mem)] at mark
     have seen := congrArg (fun zs => zs[p.1]?) eq
-    cases last : ys[p.1]? with
-    | none => simp [slot,last] at seen
-    | some y =>
-      simp only [List.getElem?_map,slot,last,Option.map_some,Option.some.injEq,color,
-        Prod.mk.injEq,mark] at seen
-      obtain ⟨q,hit,same⟩ := Option.map_eq_some_iff.mp seen.2.symm
-      have name := List.find?_some hit
-      rw [beq_iff_eq] at name
-      have read := start q (List.mem_of_find?_eq_some hit)
-      rw [same,name] at read
-      exact read.symm.trans slot
+    simp only [List.getElem?_map,start _ mem,Option.map_some] at seen
+    obtain ⟨y,hit,same⟩ := Option.map_eq_some_iff.mp seen.symm
+    have marked : p.2 ∈ pins.map Prod.snd := List.mem_map_of_mem mem
+    by_cases other : y ∈ pins.map Prod.snd
+    · simp [color,marked,other] at same
+      exact hit.trans (congrArg some same.2)
+    · simp [color,marked,other] at same
   · rintro ⟨labels,finish⟩
-    exact color_congr nd perm start finish (.refl _) labels
+    apply List.ext_getElem (by simpa using perm.length_eq)
+    intro j lo hi
+    have l : j < xs.length := by simpa using lo
+    have r : j < ys.length := by simpa using hi
+    have eq := congrArg (fun zs => zs[j]?) labels
+    simp [l,r] at eq
+    rw [List.getElem_map,List.getElem_map]
+    by_cases yes : xs[j] ∈ pins.map Prod.snd
+    · have pos := tracked nd start finish yes (List.getElem?_eq_getElem l)
+      rw [Option.some.inj ((List.getElem?_eq_getElem r).symm.trans pos)]
+    have no : ys[j] ∉ pins.map Prod.snd := by
+      intro h
+      have pos := tracked (perm.nodup nd) finish start h (List.getElem?_eq_getElem r)
+      exact yes (Option.some.inj ((List.getElem?_eq_getElem l).symm.trans pos).symm ▸ h)
+    simp only [color,if_neg yes,if_neg no,eq]
 
 private def place (profile : Nat → List Nat) (xs : List Nat) (i x : Nat) : Option (List Nat) := do
   let old ← xs[i]?

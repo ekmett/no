@@ -1006,9 +1006,10 @@ theorem transfer {source inputs xs} (p : Program h)
     verify (p.declarations.map normal) (normal p.target) (p.evidence (values xs)) = true :=
   (replay p ready ok).1
 
--- Under one public plan, equality of the complete reconstructed
--- proofs is exactly equality of their private words. Boundary.unique_payload
--- also fixes the compact opening of each accepted full record.
+-- One compiled program fixes the decoder and branch table. Within
+-- that program, equality of reconstructed proofs is exactly equality
+-- of private words. Equal rendered tapes need not share a decoder.
+-- Boundary.unique_payload also fixes each accepted compact opening.
 theorem unique {source left right xs ys} (p : Program h)
     (first : prepare (p.plan source) left = some xs)
     (second : prepare (p.plan source) right = some ys)

@@ -1572,7 +1572,21 @@ opening reveals the binder order in each arm.
 It projects that evidence into the chosen plan and checks that the
 opening reconstructs the same evidence. The theorem gives the graph
 reading, the quantitative judgment and a successful source-only link.
-The link itself proves inhabitation under the source assumptions.
+The three-file link proves inhabitation under the source assumptions.
+With a fourth file, [`Applications.graph_record`](Applications.lean)
+accepts exactly the openings that recover the graph producer’s full
+input vector. [`graph_readback`](Applications.lean) proves the
+source-only link, quantitative validity, the occurrence reading and
+equality with the actual annotation. The graph is read after the
+plan has been selected.
+
+`CheckEvents.Reads` and `IndexEvents.Reads` follow graph occurrences
+in their binder contexts, including application order and the
+explicit arguments read in those contexts. They leave some annotations
+open, including an application’s inferred domain and grade.
+`Program.Annotated` fixes the output of the corresponding event
+annotator, using the graph’s own projection profile for mixed terms.
+It does not assert a unique DAG encoding.
 
 [Permutation.lean](Permutation.lean) characterizes the orders that
 use each input once at the required type. For a class of equal types,
@@ -1703,9 +1717,9 @@ that evaluation at the second tuple applies the corresponding partial
 bijection. [`Action.demanded`](PlanEvidence.lean) derives the same
 obligations whichever observation supplied the abstraction.
 
-[`Connection.complete`](PlanConnection.lean) reconstructs every
-admissible placement from its actual root slot. `Connection.size`
-bounds the list by the number of moving positions. The search checks
+[`Forced.sampled`](PlanForced.lean) reconstructs each observed walk
+from its actual starting slot. [`Observed.count`](PlanObserved.lean)
+bounds the choices by the number of moving positions. The search checks
 both complete types. [`Rename.allowed_iff`](PlanRename.lean) admits a
 layout exactly when at least one observation determines the other.
 `Rename.body_iff` identifies the unique body that reproduces both
@@ -1713,6 +1727,14 @@ types and is canonical at either observation. [`OrderCode.pin_rankable`](PlanOrd
 preserves the free marker positions. [`Layouts.rankable`](PlanLayouts.lean)
 and [`Symbolic.paired_rank`](PlanOrbit.lean) recover exactly the
 permitted rotation and remaining order.
+
+[`Occurrence.agree`](PlanOccurrence.lean) restricts equality of two
+renamings to the free names of the payload. [`Observed.transfer`](PlanObserved.lean)
+uses the fixed names and marker profiles to show that every completion
+of a partial placement gives the same typed match. Placements can
+occupy different slots. [`Layouts.run` and `complete`](PlanLayouts.lean)
+rank the free names in the first layout and transport them by a
+reversible slot exchange.
 
 [`Cover.unique`](PlanCover.lean) recovers the directed paths and cycles
 from their edges and full vertex inventory, including isolated names.
@@ -1880,9 +1902,10 @@ combination of heads and input permutation within a validated
 application tree. Storing those cells at the block's declared offset
 satisfies its gates and recovers the chosen term. Each leading additive
 arm must exhaust the whole linear context independently.
-`PlanTree.unique` concerns one fixed mixed plan. Two accepted full
-records reconstruct the same annotated proof exactly when the records
-are equal. The goal can have many such proofs.
+`PlanTree.unique` fixes one compiled mixed program, including its
+decoder and branch table. Two accepted full records reconstruct the
+same annotated proof exactly when the records are equal. Identical
+integer tapes from different compilers can have different decoders.
 
 For a [linear function premise](../BACKEND.md#supplying-a-linear-function),
 `Pattern.abstract_iff` identifies the admissible local occurrence types.

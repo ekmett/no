@@ -212,9 +212,15 @@ def Reads (g : EventText.Graph) (v : Values) : Program source h → Prop
   | .core s _ p => CheckEvents.Reads (g.statement s) [] g.root (p.evidence v)
   | .mixed p => IndexEvents.Reads g [] g.root (p.evidence v)
 
--- The graph is a producer input only. Use the same annotation as the
--- corresponding exact event checker, then check the reconstructed
--- proof against that annotation, including every elimination.
+-- Reads follows occurrences in their binder contexts. It does not
+-- determine every annotation, such as the domain in Reads.app.
+-- Pin the actual annotation chosen by the event checker as well.
+def Annotated (g : EventText.Graph) (v : Values) : Program source h → Prop
+  | .core s _ c => ∃ e, EventProof.program (g.statement s) = some e ∧ c.evidence v = e.term
+  | .mixed c => ∃ globals target, IndexEvents.profile h (h.extra g) = some (globals,target) ∧
+      ∃ e, IndexEvents.program ⟨g,globals,target⟩ = some e ∧ c.evidence v = e.term
+
+-- A producer or a verifier with a graph can use the same projection.
 structure Opening (tape : Plan) (reads : Values → Prop) where
   words : List Nat
   xs : List Nat
@@ -238,6 +244,19 @@ private def project {α : Type} [DecidableEq α] (p : Plan)
         exact origin⟩
     else failure
 
+private theorem exact_term {α : Type} [DecidableEq α] {p : Plan}
+    {encode : α → Option (List Nat)} {decode : Values → α} {reads : α → Prop}
+    {term : α} {origin : reads term} {o}
+    (hit : project p encode decode term origin = some o) :
+    decode (values o.xs) = term := by
+  unfold project at hit
+  obtain ⟨_,_,done⟩ := Option.bind_eq_some_iff.mp hit
+  split at done <;> try contradiction
+  split at done <;> try contradiction
+  next ok =>
+    cases done
+    exact of_decide_eq_true (Bool.and_eq_true_iff.mp ok).2
+
 def openGraph (p : Program source h) (g : EventText.Graph) :
     Option (Opening p.tape (fun v => p.Reads g v)) :=
   match p with
@@ -250,6 +269,17 @@ def openGraph (p : Program source h) (g : EventText.Graph) :
     let e ← IndexEvents.program ⟨g,globals,target⟩
     project (c.plan source) c.tree.inputs c.evidence (reads:=IndexEvents.Reads g [] g.root)
       e.term e.source
+
+theorem annotation (p : Program source h) {g o} (hit : p.openGraph g = some o) :
+    p.Annotated g (values o.xs) := by
+  cases p with
+  | core s _ c =>
+    obtain ⟨e,found,done⟩ := Option.bind_eq_some_iff.mp hit
+    exact ⟨e,found,exact_term done⟩
+  | mixed c =>
+    obtain ⟨⟨globals,target⟩,decl,rest⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨e,found,done⟩ := Option.bind_eq_some_iff.mp rest
+    exact ⟨globals,target,decl,e,found,exact_term done⟩
 
 theorem width (p : Program source h) : p.tape.width = 256 := by
   cases p with
@@ -334,13 +364,56 @@ def valuesText (dag source : String) : Option String := do
   guard (Boundary.record t.program.tape record = some result.words)
   return record
 
-def linkText (source tape record : String) : Bool :=
+def linkText (source tape record : String) (dag : Option String := none) : Bool :=
   let result : Option Bool := do
     let t ← target source
     guard (tape = t.text)
     let inputs ← Boundary.record t.program.tape record
-    return Record.check t.program.tape inputs
+    match dag with
+    | none => return Record.check t.program.tape inputs
+    | some text =>
+      let g ← EventText.readGraph t.header text
+      let projected ← t.program.openGraph g
+      return decide (inputs = projected.words)
   result == some true
+
+-- Full and compact texts agree precisely at the reconstructed input
+-- vector. The graph itself does not participate in selecting the plan.
+theorem graph_iff {source tape record dag} :
+    linkText source tape record (some dag) = true ↔
+    ∃ t : Target source, target source = some t ∧ tape = t.text ∧
+      ∃ g, EventText.readGraph t.header dag = some g ∧
+        ∃ o, t.program.openGraph g = some o ∧
+          Boundary.record t.program.tape record = some o.words := by
+  simp [linkText,guard,Option.bind_eq_some_iff]
+  constructor
+  · rintro ⟨t,built,eq,_,read,g,graph,o,projected,rfl⟩
+    exact ⟨t,built,eq,g,graph,o,projected,read⟩
+  · rintro ⟨t,built,eq,g,graph,o,projected,read⟩
+    exact ⟨t,built,eq,o.words,read,g,graph,o,projected,rfl⟩
+
+theorem graph_readback {source tape record dag}
+    (ok : linkText source tape record (some dag) = true) :
+    ∃ t : Target source, ∃ g words xs, target source = some t ∧ tape = t.text ∧
+      EventText.readGraph t.header dag = some g ∧
+      Boundary.record t.program.tape record = some words ∧
+      prepare t.program.tape words = some xs ∧
+      t.program.Annotated g (values xs) ∧ t.program.Reads g (values xs) ∧
+      t.program.Valid (values xs) ∧ linkText source tape record = true := by
+  obtain ⟨t,built,rfl,g,graph,o,projected,read⟩ := graph_iff.mp ok
+  exact ⟨t,g,o.words,o.xs,built,rfl,graph,read,o.ready,t.program.annotation projected,
+    o.origin,t.program.sound o.ready o.checked,by simp [linkText,built,guard,read,o.checked]⟩
+
+theorem graph_record {source dag full} (ok : valuesText dag source = some full) :
+    ∃ t : Target source, ∃ words, target source = some t ∧
+      Boundary.record t.program.tape full = some words ∧
+      ∀ record, linkText source t.text record (some dag) = true ↔
+        Boundary.record t.program.tape record = some words := by
+  simp [valuesText,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨t,built,g,graph,o,projected,read,rfl⟩ := ok
+  refine ⟨t,o.words,built,read,fun record => ?_⟩
+  rw [graph_iff]
+  simp [built,graph,projected]
 
 -- Projection recovers evidence for the supplied graph. Only the public
 -- source, rendered plan and opening are needed to verify inhabitation.
@@ -400,6 +473,10 @@ theorem frequent_link {source tape record p inputs xs qs}
   have checked := Residual.frequent ready exactDefs sep large passes (by omega)
   simp [linkText,ht,opening,checked,guard]
 
+#print axioms Program.annotation
+#print axioms graph_iff
+#print axioms graph_readback
+#print axioms graph_record
 #print axioms produced
 #print axioms readback
 #print axioms text_evidence

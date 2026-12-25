@@ -135,12 +135,21 @@ private def schedule (rest : List String) : IO UInt32 := do
   IO.eprintln "rejected indexed schedule"
   return 1
 
+private def optionalGraph : List String → Option (Option String)
+  | [] => some none
+  | [path] => some (some path)
+  | _ => none
+
+private def linkSpine (args : List String) : IO UInt32 := do
+  let source :: tape :: record :: rest := args | return 2
+  let some graph := optionalGraph rest | return 2
+  let ok := No.Applications.linkText (← read source) (← read tape) (← read record)
+    (← graph.mapM read)
+  verdict ok "accept spine link" "rejected linear application link"
+
 private def linkSigned (args : List String) : IO UInt32 := do
   let width :: source :: ring :: record :: rest := args | return 2
-  let graph ← match rest with
-    | [] => pure none
-    | [path] => pure (some path)
-    | _ => return 2
+  let some graph := optionalGraph rest | return 2
   let file ← read source
   let plan ← read ring
   let values ← read record
@@ -190,10 +199,7 @@ private def commands : List Command := [
     let [dag,source] := args | return 2
     output (No.Applications.valuesText (← read dag) (← read source))
       "rejected linear application assignment" IO.print,
-  positional "--link-spine" "SOURCE PLAN RECORD" fun args => do
-    let [source,tape,record] := args | return 2
-    verdict (No.Applications.linkText (← read source) (← read tape) (← read record))
-      "accept spine link" "rejected linear application link",
+  positional "--link-spine" "SOURCE PLAN RECORD [DAG]" linkSpine,
   positional "--inspect-subject" "DAG SOURCE" fun args => do
     let [dag,source] := args | return 2
     let result := No.EventText.Subject.inspect (← read source) (← read dag)

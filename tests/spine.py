@@ -131,8 +131,11 @@ def prove(name, body, query="use"):
     short.write_text(run(replay, "--boundary", plan, full))
     pin = run(replay, "--commit", plan, short, nonce).strip()
     claim = run(replay, "--prove-fri", pin, plan, full, nonce, proof).strip()
+    dag.write_text(graph)
     for opening in (full, short):
         run(replay, "--verify-projection", pin, plan, opening, nonce, claim, proof)
+        assert run(lean, "--link-spine", source, plan, opening, dag).strip() == "accept spine link"
+    dag.unlink()
     assert run(lean, "--link-spine", source, plan, short).strip() == "accept spine link"
     return graph, short, (pin, nonce, claim, proof)
 
@@ -146,7 +149,12 @@ with tempfile.TemporaryDirectory() as tmp:
     plan_for(goal)
     graph, first, (pin, nonce, claim, proof) = prove("first", "f x y z => f x y z")
     assert full.read_text() == record("aba", (4, 2, 1))
-    _, second, _ = prove("second", "f x y z => f z y x")
+    other, second, _ = prove("second", "f x y z => f z y x")
+    dag.write_text(graph)
+    run(lean, "--link-spine", source, plan, full, dag, reject=True)
+    dag.write_text(other)
+    run(lean, "--link-spine", source, plan, first, dag, reject=True)
+    dag.write_text(graph)
     assert full.read_text() == record("aba", (1, 2, 4))
     run(replay, "--verify-projection", pin, plan, second, nonce, claim, proof, reject=True)
     source.write_text(goal + "\n")
@@ -157,11 +165,13 @@ with tempfile.TemporaryDirectory() as tmp:
                 [fields[0], "0" + fields[1], *fields[2:]]]:
         full.write_text(" ".join(bad) + "\n")
         run(lean, "--link-spine", source, plan, full, reject=True)
+        run(lean, "--link-spine", source, plan, full, dag, reject=True)
         run(replay, "--verify-projection", pin, plan, full, nonce, claim, proof, reject=True)
 
     # A valid eta-short proof lies outside the chosen spine shape.
     compile_term("f => f")
     run(lean, "--spine-values", dag, source, reject=True)
+    run(lean, "--link-spine", source, plan, first, dag, reject=True)
     plan_for(goal.replace("(1 ", "(w "))
     repeated, _ = encode("f x y z => f x y x")
     run(lean, "--link-spine", source, plan, first, reject=True)
@@ -1120,6 +1130,67 @@ with tempfile.TemporaryDirectory() as tmp:
             start + "(s t => p t) c a b z x y h q")
 
     check_partial_edges()
+
+    def check_partial_layouts():
+        # The observation can occupy i → l or j → m. The other
+        # three names can exchange, including across the old slots.
+        base = ("tag : nat -> type. flag : nat -> type. o : type. "
+                "p : nat -> type. k : pi (0 f : nat -> nat -> type) (0 i j l m n : nat). "
+                "tag i -o tag j -o tag l -o tag m -o tag n -o ")
+        goal = ("%synth use : pi (0 a b c d e : nat). tag a -o tag b -o tag c -o "
+                "tag d -o tag e -o ")
+        plan_for(base + "f i j -o f l m -o o. " + goal + "p a -o p c -o o.")
+        start = "a b c d e x y z u v h q => k "
+        answers = set()
+        for position, order, tail in [("s", "abcde", "h q"), ("s", "ceabd", "q h"),
+                                      ("t", "badce", "h q"), ("t", "ecbad", "q h")]:
+            names = " ".join(order)
+            ports = " ".join("xyzuv"["abcde".index(n)] for n in order)
+            answers.add(tuple(boundary(start + f"(s t => p {position}) {names} {ports} {tail}")))
+        assert len(answers) == 4
+
+        # The unobserved slots could affect an ambient name. A
+        # distinct marker isolates e from both moving positions.
+        prefix = base.replace("p : nat", "p : nat -> nat")
+        plan_for(prefix + "flag n -o f i j -o f j l -o o. " + goal + "flag e -o p a e -o p b e -o o.")
+        start = "a b c d e x y z u v g h q => k "
+        assert boundary(start + "(s t => p s e) a b c d e x y z u v g h q") != boundary(
+            start + "(s t => p t e) c a b d e z x y u v g h q")
+
+        # Both possible starting slots are flagged. Neither
+        # observed endpoint can fit there.
+        source.write_text(base + "flag i -o flag j -o f i j -o f j l -o o. " + goal +
+                          "flag a -o flag b -o p c -o p e -o o.")
+        run(lean, "--spine-plan", source, reject=True)
+
+    check_partial_layouts()
+
+    def check_graph_attribution():
+        # Equal-typed arguments exchange under one plan. Both openings
+        # establish inhabitation. Only the matching DAG has the original
+        # annotated application and its corresponding input vector.
+        plan_for("tag : nat -> type. flag : nat -> type. p : nat -> type. o : type. "
+                 "k : pi (0 f : nat -> nat -> nat -> nat -> type) (0 i j l m : nat). "
+                 "tag i -o tag j -o tag l -o tag m -o flag i -o f i j l m -o f j l m i -o o. "
+                 "%synth use : pi (0 a b c d : nat). tag a -o tag b -o tag c -o tag d -o "
+                 "flag a -o p a -o p b -o o.")
+        start = "a b c d x y u v g h q => k (s t r w => p s) a b "
+        left = encode(start + "c d x y u v g h q")
+        right = encode(start + "d c x y v u g h q")
+        assert left[1] != right[1]
+        compact = root / "linked.open"
+        for (own, words), (other, _) in [(left, right), (right, left)]:
+            full.write_text(words)
+            compact.write_text(run(replay, "--boundary", plan, full))
+            for opening in [full, compact]:
+                dag.write_text(own)
+                run(lean, "--link-spine", source, plan, opening, dag)
+                dag.write_text(other)
+                run(lean, "--link-spine", source, plan, opening, dag, reject=True)
+        dag.write_text(right[0].replace("bind use", "bind other"))
+        run(lean, "--link-spine", source, plan, compact, dag, reject=True)
+
+    check_graph_attribution()
 
     # Two family arguments are separated by an erased index and a
     # linear input. The cell supplies i and t. One link supplies both

@@ -1,4 +1,5 @@
 import PlanOrder
+import PlanExchange
 
 /- One choice resolves the imposed positions. Every layout keeps the
    remaining names of each marker class available to the same tape. -/
@@ -9,21 +10,29 @@ open ChoiceTape (Within)
 abbrev Valid (profile : Nat → List Nat) (xs : List Nat) (ps : List Pins) :=
   xs.Nodup ∧ ps ≠ [] ∧ ps.Nodup ∧
     ∀ p ∈ ps, Bijective p ∧ (pin profile xs p).isSome ∧
-      p.map Prod.snd = (ps.headD []).map Prod.snd ∧
-      (p.map Prod.fst).Perm ((ps.headD []).map Prod.fst)
+      p.map Prod.snd = (ps.headD []).map Prod.snd
 
 abbrev Allowed (profile : Nat → List Nat) (xs : List Nat) (ps : List Pins) (ys : List Nat) :=
   xs.Perm ys ∧ xs.map profile = ys.map profile ∧ ∃ p ∈ ps, Placed p ys
 
--- Place the first layout once. Every later orientation moves only
--- these forced names, so its free slots start in the same order.
+-- Place every layout from a common assignment. A pinned name can
+-- move into an unrelated slot, displacing a free name.
 private def seed (profile : Nat → List Nat) (xs : List Nat) (ps : List Pins) (p : Pins) :=
   let first := ps.headD []
   let root := (pin profile xs first).getD xs
   if p = first then root else (pin profile root p).getD root
 
-private def radix (profile : Nat → List Nat) (xs : List Nat) (ps : List Pins) (p : Pins) :=
-  OrderCode.bases (color profile p) (seed profile xs ps p)
+private def root (profile : Nat → List Nat) (xs : List Nat) (ps : List Pins) :=
+  seed profile xs ps (ps.headD [])
+
+private def radix (profile : Nat → List Nat) (xs : List Nat) (ps : List Pins) :=
+  OrderCode.bases (color profile (ps.headD [])) (root profile xs ps)
+
+-- Exchange slots exactly as the reference assignment does. This moves
+-- all free digits together and never fixes a free name to its seed.
+private def route (profile : Nat → List Nat) (xs : List Nat) (ps : List Pins) (p : Pins) :=
+  if p = ps.headD [] then []
+  else (Exchange.align (root profile xs ps) (seed profile xs ps p)).getD []
 
 private def locate (names : List Nat) (ys : List Nat) : Option Pins :=
   names.mapM fun x => do return (← ys.idxOf? x,x)
@@ -34,18 +43,20 @@ private def slot (xs : List Nat) (ps : List Pins) :=
   min xs.length (((ps.headD []).map Prod.fst).min?.getD 0)
 
 def bases (profile : Nat → List Nat) (xs : List Nat) (ps : List Pins) :=
-  (radix profile xs ps (ps.headD [])).insertIdx (slot xs ps) ps.length
+  (radix profile xs ps).insertIdx (slot xs ps) ps.length
 
 def select (profile : Nat → List Nat) (xs : List Nat) (ps : List Pins) (cs : List Nat) :=
   let i := slot xs ps
   let p := ps[cs[i]?.getD 0]?.getD []
-  OrderCode.select (color profile p) (seed profile xs ps p) (cs.eraseIdx i)
+  let ys := OrderCode.select (color profile (ps.headD [])) (root profile xs ps) (cs.eraseIdx i)
+  Exchange.move (route profile xs ps p) ys
 
 def rank (profile : Nat → List Nat) (xs : List Nat) (ps : List Pins) (ys : List Nat) :
     Option (List Nat) := do
   let p ← locate ((ps.headD []).map Prod.snd) ys
   let j ← ps.findIdx? fun q => decide (q = p)
-  let rest ← OrderCode.rank (color profile p) (seed profile xs ps p) ys
+  let rest ← OrderCode.rank (color profile (ps.headD [])) (root profile xs ps)
+    (Exchange.undo (route profile xs ps p) ys)
   return rest.insertIdx (slot xs ps) j
 
 variable {profile : Nat → List Nat} {xs ys cs : List Nat} {ps : List Pins} {p : Pins}
@@ -85,32 +96,50 @@ private theorem installed (ok : Valid profile xs ps) (mem : p ∈ ps) :
   rw [found,Option.getD_some]
   exact ⟨perm.trans rest,same.trans after,placed⟩
 
--- The forced names can differ at each slot between layouts. Marking
--- those slots gives exactly the same remaining tape in every case.
-private theorem common (ok : Valid profile xs ps) (mem : p ∈ ps) :
-    radix profile xs ps p = radix profile xs ps (ps.headD []) := by
-  have hd := first ok
-  obtain ⟨move,labels,placed⟩ := installed ok mem
-  obtain ⟨base,same,start⟩ := installed ok hd
-  rw [radix,radix,OrderCode.bases,OrderCode.bases,
-    OrderCode.color_congr (move.nodup ok.1) (move.symm.trans base) placed start
-      (ok.2.2.2 p mem).2.2.2 (labels.symm.trans same)]
+private theorem carried (ok : Valid profile xs ps) (mem : p ∈ ps) :
+    Exchange.move (route profile xs ps p) (root profile xs ps) = seed profile xs ps p := by
+  unfold route
+  split
+  · next same => subst p; rfl
+  have order := (installed ok (first ok)).1.symm.trans (installed ok mem).1
+  obtain ⟨ns,hit⟩ := Option.isSome_iff_exists.mp (Exchange.align_iff.mpr order)
+  rw [root,hit,Option.getD_some]
+  exact Exchange.aligned hit
 
 private theorem piece (ok : Valid profile xs ps) (mem : p ∈ ps) :
-    (seed profile xs ps p).Nodup ∧
-      ((OrderCode.rank (color profile p) (seed profile xs ps p) ys).isSome ↔
+    (root profile xs ps).Nodup ∧
+      ((OrderCode.rank (color profile (ps.headD [])) (root profile xs ps)
+          (Exchange.undo (route profile xs ps p) ys)).isSome ↔
         xs.Perm ys ∧ xs.map profile = ys.map profile ∧ Placed p ys) := by
+  obtain ⟨base,_,_⟩ := installed ok (first ok)
   obtain ⟨perm,same,start⟩ := installed ok mem
-  have nd := perm.nodup ok.1
+  have nd : (root profile xs ps).Nodup := base.nodup ok.1
   refine ⟨nd,?_⟩
   rw [OrderCode.rankable nd]
+  let ns := route profile xs ps p
+  have undo := Exchange.perm ns (Exchange.undo ns ys)
+  rw [Exchange.move_undo] at undo
+  have mark : color profile p = color profile (ps.headD []) := by
+    simp only [color,(ok.2.2.2 p mem).2.2]
   constructor
   · rintro ⟨move,colors⟩
-    obtain ⟨labels,done⟩ := (OrderCode.color_iff nd move start).mp colors
-    exact ⟨perm.trans move,same.trans labels,done⟩
+    have shifted := congrArg (Exchange.move ns) colors
+    rw [Exchange.move_map,Exchange.move_map,Exchange.move_undo] at shifted
+    have eq : Exchange.move ns (root profile xs ps) = seed profile xs ps p := carried ok mem
+    rw [eq,← mark] at shifted
+    have after := base.trans (move.trans undo)
+    obtain ⟨labels,done⟩ := (OrderCode.color_iff (perm.nodup ok.1) (perm.symm.trans after) start).mp shifted
+    exact ⟨after,same.trans labels,done⟩
   · rintro ⟨move,labels,done⟩
-    have next := perm.symm.trans move
-    exact ⟨next,(OrderCode.color_iff nd next start).mpr ⟨same.symm.trans labels,done⟩⟩
+    refine ⟨base.symm.trans (move.trans undo.symm),?_⟩
+    have colors := (OrderCode.color_iff (perm.nodup ok.1) (perm.symm.trans move) start).mpr
+      ⟨same.symm.trans labels,done⟩
+    have forward : Exchange.move ns ((root profile xs ps).map (color profile (ps.headD []))) =
+        Exchange.move ns ((Exchange.undo ns ys).map (color profile (ps.headD []))) := by
+      rw [Exchange.move_map,Exchange.move_map,Exchange.move_undo]
+      rw [show Exchange.move ns (root profile xs ps) = _ from carried ok mem,← mark]
+      exact colors
+    simpa only [Exchange.undo_move] using congrArg (Exchange.undo ns) forward
 
 private theorem splice {i n : Nat} {bs : List Nat} (bound : i ≤ bs.length) :
     Within (bs.insertIdx i n) cs ↔
@@ -140,17 +169,18 @@ private theorem splice {i n : Nat} {bs : List Nat} (bound : i ≤ bs.length) :
         cases ok with
         | cons top more => exact .cons top ((ih fits).mpr ⟨j,_,inside,more,rfl⟩)
 
-private theorem room (ok : Valid profile xs ps) (mem : p ∈ ps) :
-    slot xs ps ≤ (radix profile xs ps p).length := by
-  have perm := (installed ok mem).1
-  rw [radix,OrderCode.length,← perm.length_eq]
+private theorem room (ok : Valid profile xs ps) :
+    slot xs ps ≤ (radix profile xs ps).length := by
+  have perm := (installed ok (first ok)).1
+  rw [radix,OrderCode.length,root,← perm.length_eq]
   exact Nat.min_le_left ..
 
 private theorem picks (ok : Valid profile xs ps) {j : Nat} (found : ps[j]? = some p)
-    (valid : Within (radix profile xs ps p) cs) :
+    (valid : Within (radix profile xs ps) cs) :
     select profile xs ps (cs.insertIdx (slot xs ps) j) =
-      OrderCode.select (color profile p) (seed profile xs ps p) cs := by
-  have bound := room ok (List.mem_of_getElem? found)
+      Exchange.move (route profile xs ps p)
+        (OrderCode.select (color profile (ps.headD [])) (root profile xs ps) cs) := by
+  have bound := room ok
   rw [← valid.length_eq] at bound
   simp [select,List.getElem?_insertIdx_self,bound,found,List.eraseIdx_insertIdx_self]
 
@@ -158,15 +188,18 @@ theorem run (ok : Valid profile xs ps) (valid : Within (bases profile xs ps) cs)
     Allowed profile xs ps (select profile xs ps cs) ∧
       rank profile xs ps (select profile xs ps cs) = some cs := by
   rw [bases] at valid
-  obtain ⟨j,cs,bound,more,rfl⟩ := (splice (room ok (first ok))).mp valid
+  obtain ⟨j,cs,bound,more,rfl⟩ := (splice (room ok)).mp valid
   have found := List.getElem?_eq_getElem bound
   have mem := List.mem_of_getElem? found
-  rw [← common ok mem] at more
-  let chosen := OrderCode.select (color profile ps[j]) (seed profile xs ps ps[j]) cs
+  let selected := OrderCode.select (color profile (ps.headD [])) (root profile xs ps) cs
+  let chosen := Exchange.move (route profile xs ps ps[j]) selected
   have part := piece (ys:=chosen) ok mem
   have back := (OrderCode.run part.1 more).2
-  obtain ⟨perm,same,done⟩ := part.2.mp (Option.isSome_iff_exists.mpr ⟨cs,back⟩)
-  have names := (ok.2.2.2 _ mem).2.2.1
+  have read := part.2
+  unfold chosen at read
+  rw [Exchange.undo_move] at read
+  obtain ⟨perm,same,done⟩ := read.mp (Option.isSome_iff_exists.mpr ⟨cs,back⟩)
+  have names := (ok.2.2.2 _ mem).2.2
   have pins := restored (perm.nodup ok.1) done
   rw [names] at pins
   rw [picks ok found more]
@@ -174,7 +207,7 @@ theorem run (ok : Valid profile xs ps) (valid : Within (bases profile xs ps) cs)
   have index : ps.findIdx? (fun q => decide (q = ps[j])) = some j :=
     ChoiceTape.rank ok.2.2.1 found
   rw [rank,pins]
-  simp [index,back]
+  simp only [bind, Option.bind_some,index,Exchange.undo_move,back]; rfl
 
 theorem complete (ok : Valid profile xs ps) (admitted : Allowed profile xs ps ys) :
     ∃ cs, Within (bases profile xs ps) cs ∧ select profile xs ps cs = ys := by
@@ -183,16 +216,16 @@ theorem complete (ok : Valid profile xs ps) (admitted : Allowed profile xs ps ys
   have part := piece (ys:=ys) ok mem
   obtain ⟨cs,hit⟩ := Option.isSome_iff_exists.mp (part.2.mpr ⟨perm,labels,done⟩)
   obtain ⟨paid,restore⟩ := (OrderCode.rank_iff part.1).mp hit
-  refine ⟨cs.insertIdx (slot xs ps) j,?_,(picks ok found paid).trans restore⟩
-  rw [bases,← common ok mem]
-  exact (splice (room ok mem)).mpr ⟨j,cs,(List.getElem?_eq_some_iff.mp found).choose,paid,rfl⟩
+  refine ⟨cs.insertIdx (slot xs ps) j,?_,?_⟩
+  · exact (splice (room ok)).mpr ⟨j,cs,(List.getElem?_eq_some_iff.mp found).choose,paid,rfl⟩
+  rw [picks ok found paid,restore,Exchange.move_undo]
 
 theorem rankable (ok : Valid profile xs ps) :
     (rank profile xs ps ys).isSome ↔ Allowed profile xs ps ys := by
   constructor
   · intro hit
     obtain ⟨cs,read⟩ := Option.isSome_iff_exists.mp hit
-    simp [rank,Option.bind_eq_some_iff] at read
+    simp only [rank,bind,Option.bind_eq_some_iff] at read
     obtain ⟨p,_,j,found,rest,back,_⟩ := read
     have mem : p ∈ ps := by
       simpa [List.findIdx?_isSome,List.any_eq_true] using Option.isSome_iff_exists.mpr ⟨j,found⟩
@@ -235,4 +268,14 @@ theorem rank_iff (ok : Valid profile xs ps) :
     (bases labels xs ps).filter (1 < ·) == [3,2,2] &&
     rank labels unplaced ps [10,7,6,8,9] == rank labels xs ps [10,7,6,8,9] &&
     read [6,8,9,7,10] && read [10,7,6,8,9] && !read [8,9,10,7,6]
+
+-- Move one observed name into the previous name's position and
+-- another into a formerly free position. All six free orders survive.
+#guard Id.run do
+  let labels := fun _ : Nat => ([] : List Nat)
+  let xs := [0,7,4,5,8]
+  let ps := [[(0,0),(2,4)],[(2,0),(3,4)]]
+  let read := fun ys => (rank labels xs ps ys).any fun cs => select labels xs ps cs == ys
+  return decide (Valid labels xs ps) && ChoiceTape.count (bases labels xs ps) == 12 &&
+    read [0,5,4,8,7] && read [7,8,0,4,5] && !read [0,4,7,5,8]
 end No.Pattern.Layouts

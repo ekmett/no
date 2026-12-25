@@ -20,6 +20,7 @@ def check_cli(root):
     for flag in ("-h", "--help"):
         help_text = call(flag)
         assert help_text.returncode == 0 and not help_text.stderr
+        assert "--link-spine SOURCE PLAN RECORD [DAG]" in help_text.stdout
         assert "--chu" in help_text.stdout and "--schedule" in help_text.stdout
 
     # Even a readable plan named like an option must not turn a malformed
@@ -34,6 +35,7 @@ def check_cli(root):
                  ("./--unknown", "values", "--core", "values"),
                  ("--schedule", "absent", "--bad"), ("--schedule", "--recursive"),
                  ("--rule-tree", "absent", "red", "extra"),
+                 ("--link-spine", "absent", "plan", "record", "dag", "extra"),
                  ("--link-signed", "8", "absent", "plan", "record", "graph", "extra")]:
         p = call(*args)
         assert p.returncode == 2 and not p.stdout and p.stderr, (args, p)

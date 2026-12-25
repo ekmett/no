@@ -513,8 +513,10 @@ Two obligations govern the next implementation steps.
   of the remaining names. Complete observations let the planner
   exchange disjoint components with matching ordered marker profiles
   and rotate each cycle independently. Each observed path can
-  supply missing edges forced at every viable start. Joint
-  constraints that require several paths to agree remain open.
+  supply missing edges forced at every viable start. One partial
+  placement suffices when the remaining slots cannot affect either
+  observed type. Joint constraints that require several partial
+  paths to agree remain open.
   Conversion and inference without an independent index observation
   remain open.
 - **Projection.** The [reverse pass](formal/WireOpening.lean) reduces

@@ -260,6 +260,7 @@ roots = [
   "PlanBlocks",
   "PlanPlacement",
   "PlanPaths",
+  "PlanObserved",
   "PlanRename",
   "PlanRelation",
   "Pattern",

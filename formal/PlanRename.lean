@@ -1,42 +1,35 @@
-import PlanForced
-import PlanEvidence
-import PlanPaths
+import PlanObserved
 
 /- A connected set of constraints can enumerate the possible root
    positions. A complete component cover needs only a permutation of rows.
    Both recover the same typed criterion and canonical body. -/
 namespace No.Pattern.Rename
 open Index
-open OrderCode (Pins Placed pin)
 open Action (Edges edges move observations)
-open Connection (schedule candidates attached)
 
-private def possible (profile : Nat → List Nat) (names a b : List Nat)
-    (t : Connection.Tree) :=
-  (candidates (edges a b) t).filter fun pins => (pin profile names pins).isSome
-
-private def layouts (profile : Nat → List Nat) (names a b : List Nat) (p q : Ty)
-    (t : Connection.Tree) :=
-  (possible profile names a b t).filter fun pins =>
-    decide (Paths.Fits (attached (edges a b) pins) p q)
-
-def planned (profile : Nat → List Nat) (names a b : List Nat) (needs : Edges) (p q : Ty) :
-    Option Connection.Tree → List Connection.Tree → Option Placement
-  | some tree, _ => some (.pinned (layouts profile names a b p q tree))
-  | none, trees =>
-    match Forced.extend profile names (edges a b) needs trees with
-    | some required => Paths.search profile names (edges a b) required p q
+-- A complete path cover can share a permutation of whole components.
+-- When the cover is incomplete, a single tree may already determine
+-- everything the two payloads can observe.
+private def choose (direct : Bool) (profile : Nat → List Nat) (names : List Nat)
+    (src needs : Edges) (p q : Ty) (rows : List (List (Forced.Trial profile names))) :
+    Option Placement :=
+  if direct then Observed.search src p q rows else
+    match Forced.extendWith src needs rows with
     | none => some (.pinned [])
+    | some required =>
+      if required.length < src.length then Observed.search src p q rows
+      else Paths.search profile names src required p q
 
--- A single root can determine a whole placement only if its slot
--- component reaches every moving vertex.
+def planned (profile : Nat → List Nat) (names a b : List Nat) (needs : Edges) (p q : Ty)
+    (tree : Option Connection.Tree) (trees : List Connection.Tree) :=
+  let src := edges a b
+  let checked := Forced.samples profile names src needs (tree.elim trees (· :: []))
+  choose tree.isSome profile names src needs p q checked
+
+-- Prefer the existing connected walk when a single root can reach
+-- every moving vertex.
 def walk (linked : Bool) (src needs : Edges) :=
-  if linked then schedule src needs else none
-
-private theorem walked {linked src needs t} (hit : walk linked src needs = some t) :
-    schedule src needs = some t := by
-  unfold walk at hit
-  split at hit <;> first | exact hit | contradiction
+  if linked then Connection.schedule src needs else none
 
 def search (profile : Nat → List Nat) (names a b : List Nat) (needs : Edges) (p q : Ty) :=
   let src := edges a b
@@ -47,40 +40,52 @@ def search (profile : Nat → List Nat) (names a b : List Nat) (needs : Edges) (
 variable {needs : Edges} {profile : Nat → List Nat} {names a b ys : List Nat} {p q : Ty}
   {ps : Placement}
 
-theorem count (profile names a b p q tree) :
-    (layouts profile names a b p q tree).length ≤ (Connection.vertices (edges a b)).length :=
-  Nat.le_trans (List.length_filter_le ..) (Nat.le_trans (List.length_filter_le ..)
-    (Connection.size _ tree))
-
 private theorem valid_at (valid : Action.Valid a b names) (perm : names.Perm ys) :
     Action.Valid a b ys := by
   obtain ⟨na,nb,len,l,r,nd⟩ := valid
   rw [perm.length_eq] at l r
   exact ⟨na,nb,len,l,r,perm.nodup nd⟩
 
+private theorem sound {direct} {rows : List (List (Forced.Trial profile names))}
+    (ok : choose direct profile names (edges a b) needs p q rows = some ps)
+    (valid : Action.Valid a b names) (order : Placement.Allowed profile names ps ys) :
+    Paths.Fits (Action.project (edges a b) ys) p q := by
+  unfold choose at ok
+  split at ok
+  · exact Observed.sound ok valid order
+  split at ok
+  · cases ok
+    obtain ⟨_,_,_,mem,_⟩ := order
+    contradiction
+  split at ok
+  · exact Observed.sound ok valid order
+  exact ((Paths.allowed_iff (valid_at valid order.1) ok order.1 order.2.1).mp order).2
+
 private theorem checked (ok : search profile names a b needs p q = some ps)
     (valid : Action.Valid a b names) (order : Placement.Allowed profile names ps ys) :
     ren (move (Action.project (edges a b) ys)) id p = q ∨
     ren (move (Action.project (edges b a) ys)) id q = p := by
   rw [Action.edges_reverse a b,Action.project_reverse]
-  dsimp only [search] at ok
-  cases hit : walk (Paths.connected (edges a b) (Connection.vertices (edges a b)).length) (edges a b) needs with
-  | none =>
-    rw [hit,planned] at ok
-    split at ok
-    · exact ((Paths.allowed_iff (valid_at valid order.1) ok order.1 order.2.1).mp order).2
-    · cases ok
-      obtain ⟨_,_,_,mem,_⟩ := order
-      contradiction
-  | some tree =>
-    rw [hit,planned,Option.some.injEq] at ok
-    subst ps
-    change Layouts.Allowed profile names (layouts profile names a b p q tree) ys at order
-    obtain ⟨_,_,pins,mem,placed⟩ := order
-    rw [layouts,List.mem_filter,decide_eq_true_eq] at mem
-    have cover := Connection.covered (List.mem_filter.mp mem.1).1
-    rw [Connection.projected cover placed]
-    exact mem.2
+  dsimp only [search,planned] at ok
+  exact sound ok valid order
+
+private theorem complete {direct ts}
+    (ok : choose direct profile names (edges a b) needs p q
+      (Forced.samples profile names (edges a b) needs ts) = some ps)
+    (valid : Action.Valid a b names) (perm : names.Perm ys)
+    (labels : names.map profile = ys.map profile) (sub : needs ⊆ Action.project (edges a b) ys)
+    (fit : Paths.Fits (Action.project (edges a b) ys) p q) :
+    Placement.Allowed profile names ps ys := by
+  have supported := Forced.sampled (Action.bijective valid) valid.2.2.2.2.2 perm labels sub ts
+  unfold choose at ok
+  split at ok
+  · exact Observed.complete ok valid perm labels supported fit
+  obtain ⟨required,done,keep⟩ := Forced.extended valid.2.2.2.2.2 perm labels sub supported
+  rw [done] at ok
+  dsimp only at ok
+  split at ok
+  · exact Observed.complete ok valid perm labels supported fit
+  exact (Paths.allowed_iff (valid_at valid perm) ok perm labels).mpr ⟨keep,fit⟩
 
 -- A collapse may be determined only by the second observation.
 -- When both directions succeed, Action.agree gives a single body.
@@ -165,27 +170,8 @@ theorem allowed_iff (found : ∀ e ∈ needs, e ∈ observations p q)
       · rw [Matches,Action.substituted shape.symm,normal_ren,hq,
           Action.edges_reverse,Action.project_reverse] at right
         exact .inr right
-    dsimp only [search] at ok
-    cases hit : walk (Paths.connected (edges a b) (Connection.vertices (edges a b)).length) (edges a b) needs with
-    | none =>
-      rw [hit,planned] at ok
-      have extend := Forced.extend_iff (needs:=needs) (Action.bijective valid)
-        valid.2.2.2.2.2 perm labels
-      obtain ⟨required,done,keep⟩ := extend.mpr sub
-      rw [done] at ok
-      exact (Paths.allowed_iff shape ok perm labels).mpr ⟨keep,fit⟩
-    | some tree =>
-      rw [hit,planned,Option.some.injEq] at ok
-      subst ps
-      obtain ⟨pins,mem,placed⟩ := Connection.complete (walked hit) (Action.bijective valid)
-        shape.2.2.2.2.2 sub
-      have coverage := Connection.covered mem
-      have can : pins ∈ possible profile names a b tree :=
-        List.mem_filter.mpr ⟨mem,(OrderCode.pin_iff valid.2.2.2.2.2 coverage.1).mpr
-          ⟨ys,perm,labels,placed⟩⟩
-      refine ⟨perm,labels,pins,?_,placed⟩
-      rw [layouts,List.mem_filter,decide_eq_true_eq]
-      exact ⟨can,Connection.projected coverage placed ▸ fit⟩
+    dsimp only [search,planned] at ok
+    exact complete ok valid perm labels sub fit
 
 structure Change where
   other : List Nat
@@ -199,7 +185,6 @@ abbrev Change.Valid (c : Change) (ds : List Tower.Field) (a names : List Nat)
   (∀ e ∈ c.needs, e ∈ observations p c.target) ∧
   search profile names a c.other c.needs p c.target = some c.placement
 
-#print axioms count
 #print axioms allowed_iff
 #print axioms applied
 #print axioms body_iff

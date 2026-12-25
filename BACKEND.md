@@ -473,15 +473,39 @@ claim=$("$replay" --prove-fri --stats "$root" "$d/plan" "$d/open" "$d/spine.nonc
 "$lean" --link-spine "$p" "$d/plan" "$d/open"
 ```
 
-Only `--spine-values` needs the proof graph. It uses the event checker's
-annotations and checks that the record reconstructs that very term,
-including its heads, binder positions and erased arguments.
-[`Applications.readback`](formal/Applications.lean) proves this for both
-Core and indexed terms. `--link-spine` rebuilds the plan from the
-source, checks every integer equation and establishes
-inhabitation under the declared assumptions. The [tests](tests/spine.py)
-exercise all 36 orders under one plan. A claim about one specific graph
-uses the [event commands](#proving-typing-and-linear-usage).
+Use `--spine-values` to check that the record reconstructs the
+annotated term read from the proof graph, including its heads,
+binder positions and erased arguments. With three files,
+`--link-spine` rebuilds the plan from the source and checks that
+the opening proves inhabitation under the declared assumptions.
+The [tests](tests/spine.py) exercise all 36 orders under one plan.
+
+Supply the proof graph as a fourth file to check which term the
+opening represents.
+
+```sh
+"$lean" --link-spine "$p" "$d/plan" "$d/open" "$d/graph"
+```
+
+This form accepts a full or compact opening. It reconstructs the
+integer inputs, projects the supplied graph through the same planner
+and compares all the inputs. Exchanging two equal-typed arguments
+can preserve the first check while failing this one.
+[`Applications.graph_readback`](formal/Applications.lean) identifies
+the checked annotation for Core and indexed terms. It makes no claim
+that the annotation uniquely determines the graph bytes or sharing.
+The [event commands](#proving-typing-and-linear-usage) check the
+separate event transcript.
+
+Keep the compiler revision with saved application records. Some small
+cases formerly expanded one assignment at a time now share a symbolic
+plan. For these cases, regenerate the plan and opening together from
+the original source and proof graph, then renew any commitment and
+sampled proof. A changed plan fails the text comparison. Even with
+identical plan text, saved full and compact openings can still link
+while selecting a different valid term. To attribute an opening to
+a particular proof graph, use the four-file link with the same
+planner and source.
 
 #### Permutations within a type
 
@@ -810,9 +834,22 @@ A placement must keep its names distinct and preserve their marker
 profiles. After setting those names aside, a unique remaining name
 of a given profile can also identify an endpoint. Each component
 contributes only edges shared by all its viable placements.
-An orientation with no viable start is impossible. If the evidence
-still leaves a moving edge unresolved, planning falls back to the
-general matcher within the same work budget.
+An orientation with no viable start is impossible.
+
+An unresolved position can be immaterial. For example, given
+`f i j` and `f l m`, the observations `p a` and `p c` can use either
+`i → l` or `j → m`. The other positions never occur in the family
+body. With five names, either order of the two inputs and either
+placement still allow all six orders of the remaining three names,
+giving 24 proofs. The planner ranks those free names once. Changing
+the observed placement carries the free names to their new slots
+by an invertible exchange.
+
+This rule checks every free name in the two observed types, including
+unchanged names. A name must have a known position or a marker profile
+that rules it out of every unassigned moving slot. When the remaining
+positions can affect either observation, the general matcher still
+has the original types and its remaining work budget.
 
 Every index must occur in the markers. A rigid family needs one
 available occurrence per reference after reserving the markers
