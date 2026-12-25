@@ -414,6 +414,7 @@ roots = [
   "WireStream",
   "WireReads",
   "PreparedProjection",
+  "NativeProjection",
   "WireBlocks",
   "LiveTape",
   "Streaming",

@@ -71,26 +71,31 @@ def pack (m : Mode) (p : Plan) (cast : Nat → F) (bytes : Bytes) : Stored F :=
 def Stored.read (s : Stored F) :=
   s.rows.map (Wiring.mapCells fun i => s.projected[i]?.getD 0)
 
-def prepare (m : Mode) (p : Plan) (digest nonce : Bytes) (pin : Bytes → Bool)
-    (cast : Nat → F) (input : Input) : Option (Stored F) :=
+-- Pin the complete expanded assignment before any field is selected.
+def preimage (m : Mode) (p : Plan) (digest nonce : Bytes) (pin : Bytes → Bool)
+    (input : Input) : Option Bytes :=
   if (active .expanded p).isEmpty then none else do
     let xs ← validate m p input
     let bytes := message (p.width / 16) digest nonce xs
     guard (pin bytes)
-    return pack m p cast bytes
+    return bytes
 
-theorem prepare_iff {source p m digest nonce pin cast input} {s : Stored F}
+def prepare (m : Mode) (p : Plan) (digest nonce : Bytes) (pin : Bytes → Bool)
+    (cast : Nat → F) (input : Input) : Option (Stored F) :=
+  (preimage m p digest nonce pin input).map (pack m p cast)
+
+theorem preimage_iff {source p m digest nonce pin input bytes}
     (parsed : TextRecord.decodePlan source = some p)
     (hashSize : List.length digest = 32) (nonceSize : List.length nonce = 32) :
-    prepare m p digest nonce pin cast input = some s ↔
+    preimage m p digest nonce pin input = some bytes ↔
       (active .expanded p).isEmpty = false ∧
       ∃ r : Bounded p, r.planHash = digest ∧ r.nonce = nonce ∧ input.Valid m r ∧
-        pin r.bytes = true ∧ s = pack m p cast r.bytes := by
+        pin r.bytes = true ∧ bytes = r.bytes := by
   obtain ⟨k,width,_⟩ := TextRecord.decoded_layout parsed
   have size : p.width / 16 = k := by omega
   cases present : (active .expanded p).isEmpty
-  case true => simp [prepare,present]
-  simp only [prepare,present,Bool.false_eq_true,if_false,Option.bind_eq_bind,Option.bind_eq_some_iff,
+  case true => simp [preimage,present]
+  simp only [preimage,present,Bool.false_eq_true,if_false,Option.bind_eq_bind,Option.bind_eq_some_iff,
     size,true_and]
   constructor
   · rintro ⟨words,valid,_,pinned,result⟩
@@ -120,6 +125,22 @@ theorem prepare_iff {source p m digest nonce pin cast input} {s : Stored F}
       simp [validate,r.ready,decoded,guard,ok,-List.all_eq_true]
 
 variable {p : Plan} {m : Mode}
+
+theorem prepare_iff {source p m digest nonce pin cast input} {s : Stored F}
+    (parsed : TextRecord.decodePlan source = some p)
+    (hashSize : List.length digest = 32) (nonceSize : List.length nonce = 32) :
+    prepare m p digest nonce pin cast input = some s ↔
+      (active .expanded p).isEmpty = false ∧
+      ∃ r : Bounded p, r.planHash = digest ∧ r.nonce = nonce ∧ input.Valid m r ∧
+        pin r.bytes = true ∧ s = pack m p cast r.bytes := by
+  rw [prepare, Option.map_eq_some_iff]
+  constructor
+  · rintro ⟨bytes,ok,rfl⟩
+    obtain ⟨rows,r,h,salt,valid,pinned,rfl⟩ := (preimage_iff parsed hashSize nonceSize).mp ok
+    exact ⟨rows,r,h,salt,valid,pinned,rfl⟩
+  · rintro ⟨rows,r,h,salt,valid,pinned,rfl⟩
+    exact ⟨r.bytes,(preimage_iff parsed hashSize nonceSize).mpr
+      ⟨rows,r,h,salt,valid,pinned,rfl⟩,rfl⟩
 
 theorem word_eq (r : Bounded p) {i} (bound : i < p.slots.length) :
     word p r.bytes i = values r.words i := by
@@ -424,6 +445,7 @@ theorem residual {source digest nonce pin q input} (e : Air.Encoding F q) {s : S
   rw [compute z away,replies r e count roots.length table rows answers]
   exact congrArg some (funext fun j => (Opening.eval _ _ roots.roots away).symm)
 
+#print axioms preimage_iff
 #print axioms prepare_iff
 #print axioms capacity
 #print axioms address

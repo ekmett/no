@@ -6660,6 +6660,23 @@ the fourfold payload ratio. It excludes allocator and replay costs.
 those on a full assignment in each layout. `in_bounds` covers all five
 addresses in every selected row.
 
+[NativeProjection.lean](NativeProjection.lean) checks a single full or
+compact opening against a public plan, layout, nonce and pinned root.
+It uses the existing Lean text readers and hashes the original plan
+bytes. The verifier compares the expanded message digest before asking
+for SHAKE256 candidates with little-endian counters 0 through 99,999.
+The first successful test supplies the field for [NativeFri](NativeFri.lean).
+The public layout determines the ordered rows and padding. All five proof
+claims must agree with the resident projection at the derived outside point.
+
+`accepted` recovers these checks and `table` constructs a `SingleRun.Table`
+for the selected field and transcript domain. The hash functions are
+parameters. `prior` requires a global history covering the relevant reads
+and satisfying [prior fixation](PriorFixation.lean). Local call order
+alone cannot exclude earlier requests from another party. `bound` still
+assumes the ideal one-run experiment on that same record. These results
+do not establish that actual hash outputs obey its sampling assumptions.
+
 `compact_fold` identifies the ordered input to any subsequent fold
 with the fresh compact sweep. `bytes_fold` starts from the compact file,
 uses both computed allocations and checks the pin against the header
