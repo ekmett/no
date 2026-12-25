@@ -162,14 +162,12 @@ fn decreasing_any_horizon_is_atomic() {
         commands: 2,
     };
     let paused = session.advance_to(previous).unwrap();
-    let blocked = Reason::Load {
-        cursor: 1,
-        remaining: 1,
-        next_pulse: 1,
-        address: w(1),
-        suffix: &[],
+    let blocked = |reason: Reason<'_>| {
+        matches!(reason,Reason::Load{
+      cursor:1,remaining:1,next_pulse:1,address,suffix
+    } if address == w(1) && suffix.as_slice().is_some_and(|s|s.is_empty()))
     };
-    assert!(paused.reason == blocked);
+    assert!(blocked(paused.reason));
     let calls = client.events.borrow().len();
     for requested in [
         Limits {
@@ -201,7 +199,7 @@ fn decreasing_any_horizon_is_atomic() {
         );
         assert_eq!(session.limits(), previous);
         let unchanged = session.advance_to(previous).unwrap();
-        assert!(unchanged.reason == blocked);
+        assert!(blocked(unchanged.reason));
         assert!(unchanged.stack == [w(99)] && unchanged.history == [w(13)]);
         assert_eq!(client.events.borrow().len(), calls);
     }

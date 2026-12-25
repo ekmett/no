@@ -38,7 +38,7 @@
 //! assert_eq!(done.pool.show(done.stack[0]), "12");
 //! ```
 mod expr;
-pub use expr::{CompileError, Expr};
+pub use expr::{CompileError, Expr, Instructions, Prepared};
 pub use no_numbers::{Pool, Word};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -118,7 +118,7 @@ pub enum Event<'a> {
 
 /// Why execution yielded. A fresh caller has yet to poll. A waiting
 /// caller keeps its request in the remaining budget. A blocked load
-/// saves the instructions after the load in the original segment.
+/// retains the unexecuted instructions after that load.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Reason<'a> {
     Budget {
@@ -134,7 +134,9 @@ pub enum Reason<'a> {
         remaining: usize,
         next_pulse: usize,
         address: Word,
-        suffix: &'a [Op],
+        /// Clone to iterate without advancing the session. Once contiguous,
+        /// [`Instructions::as_slice`] returns the original borrowed tail.
+        suffix: &'a Instructions<'a>,
     },
     Stopped,
     Underflow,
@@ -158,8 +160,9 @@ impl Pause<'_> {
     }
 }
 
-enum Phase<'a> {
-    Live(&'a [Op]),
+enum Phase {
+    Live,
+    Blocked(Word),
     Stopped,
     Fault,
 }
@@ -169,7 +172,8 @@ enum Phase<'a> {
 pub struct Session<'a, C: Client + ?Sized> {
     pool: &'a mut Pool,
     client: &'a C,
-    phase: Phase<'a>,
+    phase: Phase,
+    code: Instructions<'a>,
     cursor: usize,
     left: usize,
     scanned: usize,
@@ -188,10 +192,42 @@ impl<'a, C: Client + ?Sized> Session<'a, C> {
         stack: Vec<Word>,
         history: Vec<Word>,
     ) -> Self {
+        Self::start(
+            pool,
+            client,
+            Instructions::slice(program),
+            cursor,
+            stack,
+            history,
+        )
+    }
+
+    /// Run a bounded expression lazily, then continue with its borrowed
+    /// suffix. Use the same pool as in [`Expr::prepare`].
+    pub fn from_prepared(
+        pool: &'a mut Pool,
+        client: &'a C,
+        program: Prepared<'a>,
+        cursor: usize,
+        stack: Vec<Word>,
+        history: Vec<Word>,
+    ) -> Self {
+        Self::start(pool, client, program.instructions(), cursor, stack, history)
+    }
+
+    fn start(
+        pool: &'a mut Pool,
+        client: &'a C,
+        code: Instructions<'a>,
+        cursor: usize,
+        stack: Vec<Word>,
+        history: Vec<Word>,
+    ) -> Self {
         Self {
             pool,
             client,
-            phase: Phase::Live(program),
+            phase: Phase::Live,
+            code,
             cursor,
             left: 0,
             scanned: 0,
@@ -233,12 +269,13 @@ impl<'a, C: Client + ?Sized> Session<'a, C> {
         self.left += to.commands - old.commands;
         self.limits = to;
         let reason = loop {
-            let code = match self.phase {
-                Phase::Live(code) => code,
+            let next = match self.phase {
+                Phase::Live => self.code.next(),
+                Phase::Blocked(address) => Some(Op::Load(address)),
                 Phase::Stopped => break Reason::Stopped,
                 Phase::Fault => break Reason::Underflow,
             };
-            let Some((&op, rest)) = code.split_first() else {
+            let Some(op) = next else {
                 if self.left == 0 {
                     break Reason::Budget {
                         cursor: self.cursor,
@@ -267,7 +304,7 @@ impl<'a, C: Client + ?Sized> Session<'a, C> {
                     Some(Reply::Segment(body, next)) => {
                         self.left -= 1;
                         self.cursor = next;
-                        self.phase = Phase::Live(body);
+                        self.code = Instructions::slice(body);
                     }
                 }
                 continue;
@@ -287,12 +324,13 @@ impl<'a, C: Client + ?Sized> Session<'a, C> {
                         supplied
                     }) {
                         self.scanned = to.reads;
+                        self.phase = Phase::Blocked(address);
                         break Reason::Load {
                             cursor: self.cursor,
                             remaining: self.left,
                             next_pulse: self.scanned,
                             address,
-                            suffix: rest,
+                            suffix: &self.code,
                         };
                     }
                     let value = self.client.read(self.pool, address);
@@ -312,7 +350,7 @@ impl<'a, C: Client + ?Sized> Session<'a, C> {
                     self.pool.add(x, y);
                 }
             }
-            self.phase = Phase::Live(rest);
+            self.phase = Phase::Live;
         };
         Ok(Pause {
             reason,

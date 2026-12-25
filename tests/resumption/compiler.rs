@@ -2,11 +2,11 @@
 //! compiler checks the instructions issued to the production session.
 use super::{
     capture, check, checkpoint, code, depth, extend_history, history_term, modules, record, replay,
-    stack_term, Example, Recording, Window, SESSION,
+    stack_term, Example, Probe, Recording, Window, SESSION,
 };
 use no_runtime::Expr::{Bin, Num, Var};
 use no_runtime::Op::{Add, Load, Push};
-use no_runtime::{Expr, Limits, Op, Pool, Reason, Session, Word};
+use no_runtime::{Client, CompileError, Expr, Limits, Op, Pool, Reason, Reply, Session, Word};
 
 fn quote(pool: &Pool, e: &Expr<'_>) -> String {
     match e {
@@ -58,10 +58,22 @@ fn run(
         history_term(pool, &history),
         history_term(pool, &loads)
     );
-    let recording = record(
-        Session::new(pool, &client, &program, 2, stack, history),
+    let prepared = tree.prepare(pool, suffix, program.len()).unwrap();
+    assert!(matches!(
+        tree.prepare(pool, suffix, program.len() - 1),
+        Err(CompileError::InstructionLimit)
+    ));
+    assert_eq!(prepared.instruction_count(), program.len());
+    assert!(prepared.instructions().eq(program.iter().copied()));
+    let eager = record(
+        Session::new(pool, &client, &program, 2, stack.clone(), history.clone()),
         clocks,
     );
+    let recording = record(
+        Session::from_prepared(pool, &client, prepared, 2, stack, history),
+        clocks,
+    );
+    assert!(recording == eager);
     source.push_str(&replay(pool, 2, &recording, true));
     check(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
 }
@@ -164,6 +176,7 @@ fn program_counter_inside_a_larger_store() {
     else {
         panic!("expected a blocked load")
     };
+    let suffix = suffix.as_slice().expect("original program slice");
     let pc = end - suffix.len() - 1;
     assert!(address == w(1));
     assert!(std::ptr::eq(suffix, &base[pc + 1..end]));
@@ -399,4 +412,144 @@ fn interrupted_stack_distinguishes_equal_totals_and_reads() {
             &[source(other, held)],
         );
     }
+}
+
+// Every successful load advances the history. Its new length is the
+// first available pulse for the next load.
+struct Successive {
+    segment: [Op; 7],
+}
+
+impl Client for Successive {
+    fn reply(&self, _: usize, _: usize) -> Option<Reply<'_>> {
+        Some(Reply::Segment(&self.segment, 0))
+    }
+    fn supplied(&self, t: usize, h: &[Word], _: Word) -> bool {
+        t == h.len()
+    }
+    fn read(&self, _: &mut Pool, i: Word) -> Word {
+        i
+    }
+}
+
+#[test]
+fn blocked_cursor_keeps_both_borrowed_tails() {
+    let w = Word::small;
+    let left = Var(w(3));
+    let right = Var(w(1));
+    let source = Bin(&left, &right);
+    let tail = [Load(w(5)), Add];
+    let client = Successive {
+        segment: [
+            Load(w(9)),
+            Push(w(4)),
+            Add,
+            Push(w(2)),
+            Add,
+            Push(w(1)),
+            Add,
+        ],
+    };
+    let mut lhs = Pool::new();
+    let mut rhs = Pool::new();
+    let mut code = Vec::new();
+    source.compile_into(&lhs, &mut code).unwrap();
+    code.extend_from_slice(&tail);
+    let plan = source.prepare(&rhs, &tail, code.len()).unwrap();
+    // The initial limit is smaller than the segment the client will issue.
+    assert!(client.segment.len() > plan.instruction_count());
+    let mut eager = Session::new(&mut lhs, &client, &code, 1, vec![], vec![]);
+    let mut lazy = Session::from_prepared(&mut rhs, &client, plan, 1, vec![], vec![]);
+    let mut original = Vec::new();
+    let mut emitted = Vec::new();
+    for reads in [0, 0, 1, 1, 2, 2, 3, 3, 4] {
+        let horizon = Limits {
+            replies: 1,
+            reads,
+            commands: 1,
+        };
+        let a = eager
+            .advance_observed(horizon, |e| original.push(Probe::from(e)))
+            .unwrap();
+        let b = lazy
+            .advance_observed(horizon, |e| emitted.push(Probe::from(e)))
+            .unwrap();
+        assert!(a.reason == b.reason && a.history == b.history && a.stack == b.stack);
+        assert!(original == emitted);
+        match b.reason {
+            Reason::Load { suffix, .. } => match reads {
+                0 | 1 => {
+                    assert!(suffix.as_slice().is_none());
+                    assert_eq!(suffix.len(), 4 - reads);
+                    assert!(suffix.clone().eq(code[reads + 1..].iter().copied()));
+                }
+                2 => assert!(std::ptr::eq(suffix.as_slice().unwrap(), &tail[1..])),
+                3 => assert!(std::ptr::eq(
+                    suffix.as_slice().unwrap(),
+                    &client.segment[1..]
+                )),
+                _ => panic!("all four reads should be ready"),
+            },
+            Reason::Budget { cursor: 0 } => {
+                assert_eq!(reads, 4);
+                assert!(b.history == [w(3), w(1), w(5), w(9)]);
+                assert!(b.stack == [w(9), w(16)]);
+            }
+            _ => panic!("unexpected suspension"),
+        }
+    }
+}
+
+#[test]
+fn shared_trees_can_reach_the_machine_word_limit_before_one_fetch() {
+    let leaf = Var(Word::small(1));
+    let mut nodes = vec![leaf; usize::BITS as usize];
+    let mut root = &leaf;
+    let mut pool = Pool::new();
+    for (height, node) in nodes.iter_mut().enumerate() {
+        *node = Bin(root, root);
+        root = node;
+        if height + 2 == usize::BITS as usize {
+            let plan = root.prepare(&pool, &[], usize::MAX).unwrap();
+            assert_eq!(plan.instruction_count(), usize::MAX);
+            assert_eq!(plan.expression_peak(), usize::BITS as usize);
+            assert_eq!(
+                root.prepare(&pool, &[Add], usize::MAX).err(),
+                Some(CompileError::InstructionLimit)
+            );
+            let client = Example::new(Word::small(0));
+            let mut session = Session::from_prepared(&mut pool, &client, plan, 0, vec![], vec![]);
+            let waiting = session
+                .advance_observed(Limits::default(), |_| panic!("empty horizon"))
+                .unwrap();
+            let Reason::Load { suffix, .. } = waiting.reason else {
+                panic!("expected the first load")
+            };
+            assert_eq!(suffix.len(), usize::MAX - 1);
+            assert!(suffix.clone().next() == Some(Load(Word::small(1))));
+        }
+    }
+    assert_eq!(
+        root.prepare(&pool, &[], usize::MAX).err(),
+        Some(CompileError::InstructionLimit)
+    );
+}
+
+#[test]
+fn ancestor_cycles_fail_both_paths_without_partial_output() {
+    static A: Expr<'static> = Bin(&B, &B);
+    static B: Expr<'static> = Bin(&A, &A);
+    let pool = Pool::new();
+    let first = Var(Word::small(7));
+    let cycle = Bin(&first, &A);
+    let mut out = vec![Add];
+    assert_eq!(
+        cycle.compile_into(&pool, &mut out).err(),
+        Some(CompileError::CyclicExpression)
+    );
+    assert!(out == [Add]);
+    assert_eq!(
+        cycle.prepare(&pool, &[], usize::MAX).err(),
+        Some(CompileError::CyclicExpression)
+    );
 }

@@ -561,6 +561,9 @@ optional callback observation. The [compiler bridge](tests/resumption/compiler.r
 compares emitted instructions and ordered reads with the No definitions,
 then checks the resulting session against direct source evaluation on
 open expressions, faults and interruptions inside issued segments.
+[Bounded preparation](LF.md#bounding-a-shared-expression) counts every
+use of shared syntax while retaining just the current path for execution.
+The same replay checks cover materialized and incremental sessions.
 The [program counter law](LF.md#resuming-at-a-program-counter)
 connects aligned slices of immutable instruction storage to the checked
 caller and suffix semantics for arbitrary programs. The [pulse scan

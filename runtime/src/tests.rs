@@ -101,7 +101,7 @@ fn observing_preserves_the_typed_session() {
                 assert_eq!(remaining, horizon.commands - 1);
                 assert_eq!(next_pulse, 1);
                 assert!(address == w(7));
-                assert!(same_slice(suffix, &client.body[2..]));
+                assert!(same_slice(suffix.as_slice().unwrap(), &client.body[2..]));
                 assert!(a.stack == [w(5)]);
             }
             Reason::Stopped => {
@@ -150,4 +150,33 @@ fn compile_failure_preserves_the_previous_program() {
         assert!(code == [Op::Add]);
     }
     assert_eq!(valid.compile_into(&pool, &mut code).unwrap(), 1..2);
+}
+
+#[test]
+fn validation_counts_occurrences_and_rejects_unreachable_negatives() {
+    use super::{CompileError, Expr};
+    let mut pool = Pool::new();
+    let x = Expr::Var(Word::small(0));
+    let pair = Expr::Bin(&x, &x);
+    let left = Expr::Bin(&pair, &x);
+    let right = Expr::Bin(&x, &pair);
+    assert_eq!(left.prepare(&pool, &[], 5).unwrap().expression_peak(), 2);
+    assert_eq!(right.prepare(&pool, &[], 5).unwrap().expression_peak(), 3);
+    let both = Expr::Bin(&pair, &pair);
+    let tail = [Op::Add];
+    let plan = both.prepare(&pool, &tail, 8).unwrap();
+    assert_eq!(plan.instruction_count(), 8);
+    assert_eq!(
+        both.prepare(&pool, &tail, 7).err(),
+        Some(CompileError::InstructionLimit)
+    );
+    let neg = pool.integer("-1");
+    assert_eq!(
+        Expr::Bin(&x, &Expr::Var(neg)).prepare(&pool, &[], 3).err(),
+        Some(CompileError::NegativeAddress)
+    );
+    assert_eq!(
+        x.prepare(&pool, &[Op::Push(neg)], 2).err(),
+        Some(CompileError::NegativeLiteral)
+    );
 }

@@ -2068,8 +2068,8 @@ any one of them returns `LimitDecrease` without changing the session or
 calling the provider. On success the returned `Pause` borrows the stack,
 history and pool. Its `Reason` distinguishes a fresh caller out of budget,
 an unanswered caller, a blocked load, a stop and an underflow. A blocked
-load exposes the address and the original slice after the instruction.
-Use the same session to resume. `into_parts` returns the stack and
+load exposes its address and a borrowed `Instructions` cursor over the
+work after the load. Use the same session to resume. `into_parts` returns the stack and
 history when execution is over.
 
 The [compiler tests](tests/resumption/compiler.rs) quote the expression
@@ -2081,6 +2081,65 @@ total and read the same addresses. When the load for `z` waits, the
 first program has already added 7 to the value of `x`. The second has
 both operands still on its stack. Text and graph replay reject exchanging
 these suspended views.
+
+### Bounding a shared expression
+
+Use `Expr::prepare(&pool, tail, max_ops)` when the expanded program
+may be large. It checks every distinct node and the borrowed tail.
+Both compilation paths reject cycles and negative literals or addresses.
+Direct emission tracks active ancestors and rolls back the appended
+code on error. It requires enough space for the finite expanded program.
+
+Preparation computes exact instruction counts and peak stack use. Each
+leaf needs one instruction and one extra stack word. For a binary node
+the count is the sum of both counts plus one. The peak is
+`max(left_peak, 1 + right_peak)` because the left value stays on the
+stack during the right operand. Sharing saves validation work. Every
+occurrence still contributes to the count and evaluates independently.
+
+The limit includes the entire initial suffix. A count above the limit
+or outside `usize` fails before any provider call. The stack peak covers
+the expression alone. Later segments supplied by the caller still use
+the ordinary command budget.
+
+`Session::from_prepared` executes this program with the same loop as
+`Session::new`. Once validation finishes, the session retains a path
+through the tree instead of the full expanded code. A blocked load
+keeps its address separate, so retries do not advance the path twice.
+The remaining length is available in constant time. Clone the cursor
+to inspect its operations without consuming the session. Once the
+expression is exhausted, `as_slice()` returns the exact remaining slice
+of the original tail or the current caller segment.
+
+[Time to first load](runtime/tests/first_load.rs) measures compilation
+or preparation, session creation and execution through the first
+unanswered availability test. It excludes constructing the syntax,
+recording events and checking the proof. The modes alternate. Each run
+takes four warmups and reports the median of 23 trials.
+
+```sh
+cargo test --release --locked -p no_runtime --test first_load -- --ignored --nocapture
+```
+
+On x86-64 Linux with Rust 1.87, the median of three runs gave the
+following times in microseconds. The stack column is the expression's
+peak in words over a full evaluation. The code column measures the eager
+instruction vector's capacity. It excludes the input, validation tables
+and allocator overhead. The prepared session keeps no such vector.
+
+| Expression | Operations | Stack | Eager code | Eager µs | Prepared µs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Distinct nodes | 8,191 | 13 | 320 KiB | 86.9 | 384 |
+| Shared read at depth 18 | 524,287 | 19 | 20 MiB | 4,958 | 2.38 |
+| Shared arithmetic before a read | 262,145 | 18 | 20 MiB | 3,992 | 1,430 |
+
+The distinct tree pays for a temporary table with an entry per node.
+The shared read needs only 19 entries. The late load still has to wait
+for 262,143 arithmetic instructions. Both eager and prepared times
+include cycle detection. In a separate emission-only comparison on the
+distinct tree, tracking active ancestors raised the time from about
+30 to 84 microseconds. These measurements are observations on this
+host, with no timing thresholds in the tests.
 
 ### Checking native probe logs
 

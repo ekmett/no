@@ -97,11 +97,22 @@ fn depth(d: usize) -> String {
 }
 
 fn code(pool: &Pool, ops: &[Op]) -> String {
-    ops.iter().rev().fold("halt".into(), |k, op| match *op {
-        Push(n) => format!("(push_op {} {k})", pool.show(n)),
-        Load(i) => format!("(load_op {} {k})", pool.show(i)),
-        Add => format!("(add_op {k})"),
-    })
+    quoted_ops(pool, ops.iter().copied())
+}
+
+fn quoted_ops(pool: &Pool, ops: impl ExactSizeIterator<Item = Op>) -> String {
+    let n = ops.len();
+    let mut text = String::new();
+    for op in ops {
+        match op {
+            Push(x) => write!(text, "(push_op {} ", pool.show(x)).unwrap(),
+            Load(i) => write!(text, "(load_op {} ", pool.show(i)).unwrap(),
+            Add => text.push_str("(add_op "),
+        }
+    }
+    text.push_str("halt");
+    text.push_str(&")".repeat(n));
+    text
 }
 
 fn stack_term(pool: &Pool, words: &[Word]) -> String {
@@ -131,7 +142,7 @@ fn checkpoint(pause: &Pause<'_>) -> String {
             depth(remaining),
             depth(cursor),
             pause.pool.show(address),
-            code(pause.pool, suffix)
+            quoted_ops(pause.pool, suffix.clone())
         ),
     }
 }
@@ -161,7 +172,7 @@ enum Probe {
     Fetch(Word, Word),
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Window {
     old: Limits,
     end: Limits,
@@ -170,6 +181,7 @@ struct Window {
     point: String,
 }
 
+#[derive(PartialEq, Eq)]
 struct Recording {
     addresses: Vec<Word>,
     windows: Vec<Window>,
