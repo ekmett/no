@@ -257,6 +257,53 @@ small=run(rules+'%query all sudoku _ 2.')
 assert len(small)==len(set(small))==288
 for line in small: check_grid(ast.literal_eval(line[7:-2]),2,'')
 print("Sudoku: scalar LF proof, invalid rows, contradiction, 288 distinct 4x4 solutions: pass")
+
+# Every edge colour occurs exactly once at each endpoint. Check a first
+# answer against the complete finite relation, independent of branch order.
+def colouring(n):
+    edges = list(itertools.combinations(range(n), 2))
+    groups = [[k for k, edge in enumerate(edges) if v in edge] for v in range(n)]
+    def ports(indices):
+        return "[" + ",".join(f"E{i}" for i in indices) + "]"
+    goals = [f"permutation {n-1} " + ports(g) for g in groups]
+    rule = ("%use constraints. colours : list nat -> type. paint : "
+            + " -o ".join(goals) + " -o colours " + ports(range(len(edges))) + ".")
+    return rule, groups, len(edges)
+
+
+for n in (3, 4):
+    rule, groups, count = colouring(n)
+    expected = ["colours " + str(list(row))
+                for row in itertools.product(range(1, n), repeat=count)
+                if all(len({row[i] for i in g}) == n-1 for g in groups)]
+    assert sorted(run(rule + " %query all colours _.")) == sorted(expected or ["no_answer"])
+    first, = run(rule + " %query colours _.")
+    assert first in (expected or ["no_answer"])
+# A colour would have to pair all seven vertices. A small budget cannot
+# complete the search. Interruption must not be mistaken for a refutation.
+odd = colouring(7)[0] + " %query colours _."
+assert run(odd, "--steps", "1000") == ["budget_exhausted"]
+assert run(odd) == ["no_answer"]
+pair = ("%use constraints. chain : nat -> nat -> nat -> type. "
+        "both : permutation 3 [3,A,B] -o permutation 2 [B,C] -o ")
+assert run(pair + "chain A B C. %query chain X Y X.")[0] in ("chain 1 2 1", "chain 2 1 2")
+assert run(pair + "chain A B C. %query chain X Y Y.") == ["no_answer"]
+assert run(pair + "lt B A -o chain A B C. %query chain _ _ _.") == ["chain 2 1 2"]
+# A complete cover need not ground unrelated result fields. Retry
+# ordinary search and retain the enclosing alternatives and their evidence.
+pending = """%use constraints.
+tag : type. yes : tag.
+allocate : list nat -> tag -> type.
+open : pi (0 marker : tag). permutation 3 [A,B,C] -o
+  permutation 3 [B,C,D] -o allocate [A,B,C,D] marker.
+"""
+request = "%query allocate _ _."
+assert run(pending + request) == ["unresolved"]
+later = pending + "ground : allocate [0] yes. " + request
+assert run(later) == ["allocate [0] yes"]
+proof, = run(later, "--proof")
+assert proof.endswith(" : (allocate [0] yes).")
+print("Interacting permutations, repeated ports and extra guards passed")
 # Top-level equality returns the substitution. Only nested equality is a residual.
 assert run("%query Y = 0 - 1. %query 0 - 1 = Y.") == ["Y = -1","Y = -1"]
 assert run("%query [Y,X] = [3,4]. %query [X,X] = [4,5].") == ["Y = 3, X = 4","no_answer"]

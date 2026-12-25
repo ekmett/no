@@ -193,6 +193,43 @@ decisions. As with other LF relations, an additional declaration can
 supply new proofs, including proofs of a helper such as `apart`.
 Open the library explicitly in each file that needs its names.
 
+## Interacting permutations
+
+In the following edge colouring, each variable names an edge and each
+permutation lists the edges meeting at one vertex.
+
+```no
+%use constraints.
+colours : list nat -> type.
+paint : permutation 3 [A,B,C] -o permutation 3 [A,D,E] -o
+        permutation 3 [B,D,F] -o permutation 3 [C,E,F] -o
+        colours [A,B,C,D,E,F].
+%query colours _.
+```
+
+Ordinary first-answer search can try [exact cover](src/solver/cover.rs)
+once, when propagation first stalls. Every delayed goal must be a closed
+permutation of at most 64 cells or a natural-number guard on a participating
+variable. The solver tries the matrix only when nontrivial groups have more
+free occurrences than there are distinct free variables. Other constraints
+and open lists stay with ordinary search.
+
+A row assigns one value to a free variable. It covers that variable and
+the missing value in each group where it occurs. Covering each column once
+therefore satisfies all the groups, and any solution selects such a cover.
+Choosing the smallest column can change the first solution. The ordinary
+solver replays the proposed bindings and checks all remaining obligations,
+including the original LF constructors. A stalled or rejected proposal
+restores the previous branch. Enumeration, decoder paths and ordered
+assignment callbacks retain their original choices.
+
+The attempt can visit at most as many matrix entries as there are remaining
+search steps. Setup, column scans, row selection, removals and restorations
+consume that allowance. Each started batch the size of one scan of the
+delayed permutation cells and natural guards costs one search step, even
+if interrupted. Replay pays the usual goal costs. Only a completed search
+of the matrix can reject the branch for lack of a cover.
+
 ## Sudoku three ways
 
 Each example solves the same 17-clue puzzle.

@@ -9,6 +9,7 @@ mod census;
 mod checked;
 #[path = "checkpoint.rs"]
 mod checkpoint;
+mod cover;
 #[path = "db.rs"]
 mod db;
 #[path = "integer_domain.rs"]
@@ -107,6 +108,7 @@ enum Step {
     Wait,
     Exhausted,
     Fail,
+    Cover(Vec<(Id, usize)>),
     Enumerate(Id, Candidates, Option<(Id, Vec<Id>)>),
     Error(String),
 }
@@ -1518,6 +1520,7 @@ impl<'a, E> Incidence<'a, E> {
 struct Constraints {
     bounds: Domains,
     groups: Vec<Permutation>,
+    natural_guards: usize,
     injections: Vec<Vec<Id>>,
     square: Option<(Id, Word)>,
     equations: Vec<Equation>,
@@ -1651,11 +1654,14 @@ impl Constraints {
                 scalar_op(name)
             };
             match (op, &a[..]) {
-                (builtin::NATURAL, &[v]) if s.free(v) => constraints
-                    .bounds
-                    .entry(s.get(v))
-                    .or_default()
-                    .lower(p, zero()),
+                (builtin::NATURAL, &[v]) if s.free(v) => {
+                    constraints.natural_guards += 1;
+                    constraints
+                        .bounds
+                        .entry(s.get(v))
+                        .or_default()
+                        .lower(p, zero());
+                }
                 (builtin::BETWEEN, &[l, h, v]) if s.free(v) => {
                     let domain = constraints.bounds.entry(s.get(v)).or_default();
                     if let Some(n) = s.num(l, p) {
@@ -1793,6 +1799,7 @@ impl State {
         p: &mut Pool,
         prog: &Program,
         decoded: bool,
+        try_cover: bool,
         db: Option<&mut db::Db>,
         left: &mut usize,
     ) -> Step {
@@ -1834,13 +1841,18 @@ impl State {
                 return Step::Enumerate(id, Candidates::Roots(roots), None);
             }
         }
-        match c.support(p, db) {
-            db::Support::Stable => (),
-            db::Support::Missing => return Step::Fail,
-            db::Support::Forced(id, v) => {
-                self.assign(id, Word::small(v));
-                return Step::Done;
+        let support = c.support(p, db);
+        if matches!(support, db::Support::Missing) {
+            return Step::Fail;
+        }
+        if try_cover {
+            if let Some(step) = cover::first(self, &c, left) {
+                return step;
             }
+        }
+        if let db::Support::Forced(id, v) = support {
+            self.assign(id, Word::small(v));
+            return Step::Done;
         }
 
         let mut best: Option<(Id, Window)> = None;
@@ -2211,7 +2223,16 @@ fn drive(
     let mut suspended = 0usize;
     let mut out = String::new();
     let mut unresolved = false;
+    // Offer one complete assignment at the first fixed point. Keep every
+    // original choice in paid walks, enumerations and ordered callbacks.
+    let mut try_cover = !query.all
+        && decoder.is_none()
+        && !matches!(
+            output,
+            Output::Census(_) | Output::Assignment(_) | Output::Certify
+        );
     loop {
+        let mut trial = None;
         let choice = loop {
             if *budget == 0 || !within_limits(s.heap.len(), suspended) {
                 if matches!(output, Output::Census(_)) {
@@ -2252,10 +2273,14 @@ fn drive(
                         }
                         continue;
                     }
+                    if trial.is_some() {
+                        break None;
+                    }
                     s.choose(
                         p,
                         prog,
                         decoder.is_some(),
+                        std::mem::take(&mut try_cover),
                         decoder.as_mut().and_then(|(_, cache)| cache.db.as_mut()),
                         budget,
                     )
@@ -2347,6 +2372,12 @@ fn drive(
                         break None;
                     }
                 }
+                Step::Cover(row) => {
+                    trial = Some((Branch::save(&mut s), unresolved));
+                    for (wire, value) in row {
+                        s.assign(wire, Word::small(value));
+                    }
+                }
                 Step::Enumerate(id, mut values, lookup) => {
                     #[cfg(all(test, feature = "bench"))]
                     affine::note_choice(p, id, &values, &lookup);
@@ -2401,6 +2432,14 @@ fn drive(
                 }
             }
         };
+        // A checked aggregate can unfold into more goals after binding.
+        // Return through the usual ground answer and LF checks above. If
+        // replay fails, stalls or needs another choice, retry ordinary DFS.
+        if let Some((saved, before)) = trial {
+            saved.restore(&mut s);
+            unresolved = before;
+            continue;
+        }
         let (choice, i) = if let Some(choice) = choice {
             (choice, 0)
         } else if let Some((saved, choice, next)) = stack.pop() {

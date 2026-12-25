@@ -243,6 +243,20 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(assignment.replace("%use constraints.", library))
     verify(source, graph)
 
+    # Three overlapping triples have more than one valid assignment.
+    # Single-answer search and both evidence views must agree, even
+    # though replay unfolds every premise of the checked permutation.
+    source.write_text("""%use constraints.
+        roster : list nat -> type.
+        seats : permutation 3 [A,B,C] -o permutation 3 [B,C,D] -o
+                permutation 3 [D,E,F] -o roster [A,B,C,D,E,F].
+        %query roster _.""")
+    board = run(no, source).strip()
+    assert run(no, "--witness", source).splitlines()[0] == board
+    proposed = run(no, "--proof", source)
+    assert proposed.rstrip().endswith(f" : ({board}).")
+    compile_proof(source, proposed)
+
     # Reopening the library must not duplicate its clauses. A known
     # cardinality can also construct the rest of a partial list.
     source.write_text("%use lists. %use constraints. %use constraints. "
