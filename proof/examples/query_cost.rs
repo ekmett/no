@@ -25,22 +25,27 @@ fn measure(case: &str, (source, full): (String, String), reps: usize) -> Result<
             let elapsed = start.elapsed().as_nanos();
             assert_eq!(proof.statement, control.statement);
             assert!(proof.proof == control.proof);
+            let start = Instant::now();
             verify_fri(
                 pin,
                 &proof.statement,
                 &proof.proof,
                 Some((plan.record(&full)?, &nonce)),
             )?;
+            let linked = start.elapsed().as_nanos();
+            let start = Instant::now();
+            verify_fri(pin, &proof.statement, &proof.proof, None)?;
+            let sampled = start.elapsed().as_nanos();
             if i > 0 {
-                samples.push(elapsed);
+                samples.push([elapsed, linked, sampled]);
             }
         }
-        samples.sort_unstable();
-        println!(
-            "{case},{layout:?},{},{}",
-            control.proof.len(),
-            samples[reps / 2]
-        );
+        print!("{case},{layout:?},{}", control.proof.len());
+        for column in 0..3 {
+            samples.sort_unstable_by_key(|row| row[column]);
+            print!(",{}", samples[reps / 2][column]);
+        }
+        println!();
     }
     Ok(())
 }
@@ -54,7 +59,7 @@ fn main() -> Result<(), String> {
     if reps.is_multiple_of(2) {
         return Err("expected an odd repeat count".into());
     }
-    println!("case,layout,proof_bytes,prove_ns");
+    println!("case,layout,proof_bytes,prove_ns,linked_ns,sampled_ns");
     measure(
         "affine",
         (

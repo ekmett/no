@@ -356,8 +356,9 @@ applies to the five-column table and every one-column FRI layer. Opening
 consumes each tree and releases the table before the prover's self-check.
 
 The [CPU example](proof/examples/query_cost.rs) checks both layouts against
-the full-record Horner proof and the linked CPU verifier. It times fresh
-compact proving from a parsed plan, including the self-check. Run on demand.
+the full-record Horner proof and runs both linked and sampled verification.
+It times fresh compact proving from a parsed plan, including the self-check,
+and reports the two external verification times separately. Run on demand.
 
 ```sh
 cargo build --locked --release --manifest-path proof/Cargo.toml --example query_cost
@@ -389,6 +390,32 @@ drop from 7,106,352 to 4,746,728 peak bytes.
 The largest case rebuilt 2,980 leaves and 992 parents for 1,012 queried
 table rows. Another 7,300 FRI reads rebuilt 14,072 leaves and 4,400
 parents. Keeping the field values avoids a new interpolation pass.
+
+### Packing rows and parents for BLAKE3
+
+The largest residual case commits 196,604 leaves before rebuilding any
+opening paths. Packing each tagged input into a single slice lets BLAKE3
+hash it in one call. A pass over a tree reuses one row buffer of
+`72 + 32 × width` bytes, 232 for the table and 104 for FRI. Parent
+inputs use 81 stack bytes. Allocation and prefix setup are included.
+
+The table gives median proof times in milliseconds. The same CPU example
+ran against `d36ef6c` and the packed library, alternating order over nine
+repetitions after warmup on a shared i9-12900K with portable rustc 1.91.0.
+To time either build use
+`NO_JOBS=1 taskset -c 10 proof/target/release/examples/query_cost 9`.
+
+| Product side | Residual baseline | Residual packed | Expanded baseline | Expanded packed |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.699 | 0.692 | 0.705 | 0.691 |
+| 5 | 1.197 | 1.139 | 1.208 | 1.169 |
+| 64 | 71.253 | 65.625 | 141.261 | 135.895 |
+| 96 | 273.012 | 257.506 | 278.047 | 270.432 |
+
+The smallest differences are within host noise. At side 96, linked
+verification of the residual proof fell from 14.903 to 13.964 ms and
+sampled verification from 10.716 to 9.866 ms. Both builds produced
+identical statement and proof bytes across all 18 cases in the example.
 
 ## Residual proofs on CPU and GPU
 

@@ -11,11 +11,57 @@ pub(super) fn take(input: &mut &[u8]) -> Result<[u8; 32], String> {
 }
 
 fn parent(left: Hash, right: Hash) -> Hash {
-    let mut h = blake3::Hasher::new();
-    h.update(b"No/merkle/node/v1");
-    h.update(left.as_bytes());
-    h.update(right.as_bytes());
-    h.finalize()
+    const TAG: &[u8] = b"No/merkle/node/v1";
+    let mut bytes = [0; TAG.len() + 64];
+    let (tag, children) = bytes.split_at_mut(TAG.len());
+    tag.copy_from_slice(TAG);
+    children[..32].copy_from_slice(left.as_bytes());
+    children[32..].copy_from_slice(right.as_bytes());
+    blake3::hash(&bytes)
+}
+
+// One row buffer per pass over a tree. Its prefix binds the original
+// field and domain even when rebuilding a sibling. The width hint
+// only reserves space. Each leaf commits to the actual row length.
+struct Leaves<'a> {
+    field: &'a Field,
+    bytes: Vec<u8>,
+}
+
+impl<'a> Leaves<'a> {
+    fn new(field: &'a Field, n: usize, width_hint: usize) -> Self {
+        const TAG: &[u8] = b"No/merkle/row/v1";
+        let mut bytes = Vec::with_capacity(TAG.len() + 32 + 24 + width_hint * 32);
+        bytes.extend_from_slice(TAG);
+        for limb in field.q {
+            bytes.extend(limb.to_le_bytes());
+        }
+        bytes.extend((n as u64).to_le_bytes());
+        Self { field, bytes }
+    }
+
+    fn leaf(&mut self, i: usize, row: impl ExactSizeIterator<Item = Element>) -> Hash {
+        let prefix = self.bytes.len();
+        self.bytes.extend((row.len() as u64).to_le_bytes());
+        self.bytes.extend((i as u64).to_le_bytes());
+        for x in row {
+            self.bytes.extend(self.field.bytes(x));
+        }
+        let hash = blake3::hash(&self.bytes);
+        self.bytes.truncate(prefix);
+        hash
+    }
+
+    fn subtree(&mut self, cols: &[Vec<Element>], start: usize, height: u32) -> Hash {
+        if height == 0 {
+            self.leaf(start, cols.iter().map(|c| c[start]))
+        } else {
+            parent(
+                self.subtree(cols, start, height - 1),
+                self.subtree(cols, start + (1 << (height - 1)), height - 1),
+            )
+        }
+    }
 }
 
 // Cache subtrees of four rows and larger. Per queried row this bounds
@@ -49,13 +95,15 @@ impl<const W: usize> Tree<'_, W> {
     }
 
     fn open_path(&self, mut indices: BTreeSet<usize>, out: &mut Vec<u8>) {
-        let height = self.columns[0].len().ilog2();
+        let n = self.columns[0].len();
+        let mut leaves = Leaves::new(self.field, n, W);
+        let height = n.ilog2();
         for level in 0..height {
             for &i in &indices {
                 let j = i ^ 1;
                 if !indices.contains(&j) {
                     let sibling = if level < REBUILD_LEVELS {
-                        self.field.subtree(&self.columns, j << level, level)
+                        leaves.subtree(&self.columns, j << level, level)
                     } else {
                         self.layers[(level - REBUILD_LEVELS) as usize][j]
                     };
@@ -91,38 +139,13 @@ impl Field {
         }
         Ok(Element(mont(limbs, self.r2, self.q)))
     }
-    fn leaf(&self, n: usize, i: usize, row: impl ExactSizeIterator<Item = Element>) -> Hash {
-        let mut h = blake3::Hasher::new();
-        h.update(b"No/merkle/row/v1");
-        for limb in self.q {
-            h.update(&limb.to_le_bytes());
-        }
-        for word in [n, row.len(), i] {
-            h.update(&(word as u64).to_le_bytes());
-        }
-        for x in row {
-            h.update(&self.bytes(x));
-        }
-        h.finalize()
-    }
-    // Node j at height h covers exactly the 2^h rows starting at j << h.
-    // The leaf domain and position are those of the original full column.
-    fn subtree(&self, cols: &[Vec<Element>], start: usize, height: u32) -> Hash {
-        if height == 0 {
-            self.leaf(cols[0].len(), start, cols.iter().map(|c| c[start]))
-        } else {
-            parent(
-                self.subtree(cols, start, height - 1),
-                self.subtree(cols, start + (1 << (height - 1)), height - 1),
-            )
-        }
-    }
     fn levels(&self, cols: &[Vec<Element>]) -> Vec<Vec<Hash>> {
         let n = cols[0].len();
         assert!(n.is_power_of_two() && cols.iter().all(|c| c.len() == n));
         let skip = n.ilog2().min(REBUILD_LEVELS);
+        let mut leaves = Leaves::new(self, n, cols.len());
         let lowest: Vec<_> = (0..(n >> skip))
-            .map(|i| self.subtree(cols, i << skip, skip))
+            .map(|i| leaves.subtree(cols, i << skip, skip))
             .collect();
         let mut layers = vec![lowest];
         while layers.last().unwrap().len() > 1 {
@@ -169,9 +192,10 @@ impl Field {
         if !n.is_power_of_two() || rows.is_empty() || rows.keys().any(|&i| i >= n) {
             return Err("invalid Merkle query set".into());
         }
+        let mut leaves = Leaves::new(self, n, W);
         let mut nodes: BTreeMap<_, _> = rows
             .iter()
-            .map(|(&i, row)| (i, self.leaf(n, i, row.iter().copied())))
+            .map(|(&i, row)| (i, leaves.leaf(i, row.iter().copied())))
             .collect();
         for _ in 0..n.ilog2() {
             let mut upper = BTreeMap::new();
@@ -205,10 +229,11 @@ fn materialized(
     indices: &BTreeSet<usize>,
 ) -> (Hash, Vec<u8>) {
     let n = cols[0].len();
+    let mut leaves = Leaves::new(field, n, cols.len());
     let mut layer: Vec<_> = (0..n)
         .map(|i| {
             (
-                field.leaf(n, i, cols.iter().map(|col| col[i])),
+                leaves.leaf(i, cols.iter().map(|col| col[i])),
                 indices.contains(&i),
             )
         })
@@ -229,6 +254,40 @@ fn materialized(
             .collect();
     }
     (layer[0].0, path)
+}
+
+// Independent, streaming definition of both tagged input sequences.
+#[test]
+fn packed_hashes_match_incremental_updates() {
+    let field = Field::select(&[23; 32]).unwrap();
+    let n = 1024;
+    let mut left = blake3::hash(b"left");
+    let mut leaves = Leaves::new(&field, n, 5);
+    for width in [1, 2, 5, 29, 30, 1] {
+        for i in [0, n - 1, 3, 0] {
+            let row = (0..width).map(|j| field.encode((i + j) as u128));
+            let mut h = blake3::Hasher::new();
+            h.update(b"No/merkle/row/v1");
+            for limb in field.q {
+                h.update(&limb.to_le_bytes());
+            }
+            for word in [n, row.len(), i] {
+                h.update(&(word as u64).to_le_bytes());
+            }
+            for x in row.clone() {
+                h.update(&field.bytes(x));
+            }
+            let right = leaves.leaf(i, row);
+            assert_eq!(right, h.finalize());
+
+            let mut h = blake3::Hasher::new();
+            h.update(b"No/merkle/node/v1");
+            h.update(left.as_bytes());
+            h.update(right.as_bytes());
+            assert_eq!(parent(left, right), h.finalize());
+            left = right;
+        }
+    }
 }
 
 #[test]
