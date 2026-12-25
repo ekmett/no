@@ -13,7 +13,9 @@ mod integer_domain;
 mod residues;
 use crate::anf::arithmetic;
 use crate::decoder::Decoder;
-use crate::frontend::{builtin, Argument, Clause, Element, HeadIndex, Id, Program, Query, Term};
+use crate::frontend::{
+    builtin, Argument, Clause, Element, HeadIndex, Id, ListIndex, Program, Query, Term,
+};
 use crate::lf::{Decision, Kernel};
 use crate::number::{one, zero, Pool, Word};
 use crate::scalar::{Equation, Op, Sort};
@@ -49,6 +51,7 @@ pub(crate) mod snapshots {
 enum Goal {
     Run(Id),
     Equal(Id, Id),
+    Element(Id, Id),
 }
 
 #[derive(Clone, Default)]
@@ -89,7 +92,7 @@ enum List {
 // One layer of a solved value, common to groundness and display.
 enum Value<'a> {
     Number(Word),
-    List(Vec<Id>),
+    List(Vec<Id>, Option<Id>),
     Call(&'a str, &'a [Id]),
 }
 
@@ -174,10 +177,12 @@ impl State {
                 return true;
             }
             match &self.heap[k] {
-                Term::Cons(h, t) => {
+                Term::Cons(index, h, t) => {
+                    stack.extend(index.slot());
                     stack.push(*h);
                     stack.push(*t);
                 }
+                Term::Nil(index) => stack.extend(index.slot()),
                 Term::Call(_, args) => stack.extend_from_slice(args),
                 Term::Apply(f, args) => {
                     stack.push(*f);
@@ -227,8 +232,8 @@ impl State {
         loop {
             match self.heap[self.get(j)] {
                 Term::Free => return List::Open,
-                Term::Nil => return List::Ready(v),
-                Term::Cons(h, t) => {
+                Term::Nil(_) => return List::Ready(v),
+                Term::Cons(_, h, t) => {
                     v.push(h);
                     j = t;
                 }
@@ -237,9 +242,9 @@ impl State {
         }
     }
     fn cons(&mut self, mut v: Vec<Id>) -> Id {
-        let mut t = self.push(Term::Nil);
+        let mut t = self.push(Term::Nil(ListIndex::Inferred));
         while let Some(h) = v.pop() {
-            t = self.push(Term::Cons(h, t));
+            t = self.push(Term::Cons(ListIndex::Inferred, h, t));
         }
         t
     }
@@ -316,11 +321,11 @@ impl State {
             return self.invert(a, n, p);
         }
         match (&self.heap[a], &self.heap[b]) {
-            (Term::Nil, Term::Nil) => Step::Done,
-            (Term::Cons(x, xs), Term::Cons(y, ys)) => {
+            (Term::Nil(l), Term::Nil(r)) => self.match_elements(*l, *r),
+            (Term::Cons(l, x, xs), Term::Cons(r, y, ys)) => {
                 self.goals.push(Goal::Equal(*xs, *ys));
                 self.goals.push(Goal::Equal(*x, *y));
-                Step::Done
+                self.match_elements(*l, *r)
             }
             (Term::Call(f, xs), Term::Call(g, ys)) => {
                 if arithmetic(f, xs.len()).is_some() || arithmetic(g, ys.len()).is_some() {
@@ -335,6 +340,33 @@ impl State {
                 Step::Done
             }
             _ => Step::Fail,
+        }
+    }
+    fn match_elements(&mut self, l: ListIndex, r: ListIndex) -> Step {
+        if matches!(l, ListIndex::Written { .. }) || matches!(r, ListIndex::Written { .. }) {
+            match (l.slot(), r.slot()) {
+                (Some(x), Some(y)) => self.goals.push(Goal::Element(x, y)),
+                _ => return Step::Wait,
+            }
+        }
+        Step::Done
+    }
+    // Compare a closed type name or a unary list alias by its LF
+    // declaration. Never discard caller arguments to decide equality.
+    fn list_type(&self, mut id: Id, prog: &Program) -> Option<(usize, Id)> {
+        let mut lists = 0;
+        loop {
+            let Term::Call(f, args) = &self.heap[self.get(id)] else {
+                return None;
+            };
+            match (prog.element(f, args.len()), &args[..]) {
+                (Element::Atom(n, leaf), []) => return Some((lists + n, leaf)),
+                (Element::Parameter(n, 0), [arg]) => {
+                    lists += n;
+                    id = *arg;
+                }
+                _ => return None,
+            }
         }
     }
     fn invert(&mut self, id: Id, target: Word, p: &mut Pool) -> Step {
@@ -510,7 +542,7 @@ impl State {
             ("=", 2) => Some(self.equal(a[0], a[1], p)),
             (builtin::NATURAL | "$integer", 1) => Some(match self.num(a[0], p) {
                 Some(x) => ok(f == "$integer" || !p.negative(x)),
-                None if matches!(self.heap[self.get(a[0])], Term::Nil | Term::Cons(_, _)) => {
+                None if matches!(self.heap[self.get(a[0])], Term::Nil(_) | Term::Cons(..)) => {
                     Step::Fail
                 }
                 None => Step::Wait,
@@ -707,7 +739,15 @@ impl State {
             // A constructor fixes the sort of this computed argument.
             // Turn the resulting guard into an ordinary natural bound,
             // so it participates in propagation as well as checking.
-            match self.head_index(self.get(args[0])) {
+            let domain = self.head_index(self.get(args[0])).or_else(|| {
+                // An inferred type may include several list layers.
+                match self.list_type(args[0], program)? {
+                    (_, crate::lf::INT) => Some(HeadIndex::IntType),
+                    (_, crate::lf::NAT) => Some(HeadIndex::NatType),
+                    _ => None,
+                }
+            });
+            match domain {
                 Some(HeadIndex::IntType) => return Step::Done,
                 Some(HeadIndex::NatType) if args.len() == 1 => return Step::Fail,
                 Some(HeadIndex::NatType) => {
@@ -757,10 +797,10 @@ impl State {
                 let v = self.get(args[j]);
                 match (&clause.nodes[h], &self.heap[v]) {
                     (Term::Num(x) | Term::Integer(x), Term::Num(y)) if !x.same(*y) => fits = false,
-                    (Term::Cons(_, _), Term::Nil)
-                    | (Term::Nil, Term::Cons(_, _))
-                    | (Term::Num(_) | Term::Integer(_), Term::Nil | Term::Cons(_, _))
-                    | (Term::Nil | Term::Cons(_, _), Term::Num(_)) => fits = false,
+                    (Term::Cons(..), Term::Nil(_))
+                    | (Term::Nil(_), Term::Cons(..))
+                    | (Term::Num(_) | Term::Integer(_), Term::Nil(_) | Term::Cons(..))
+                    | (Term::Nil(_) | Term::Cons(..), Term::Num(_)) => fits = false,
                     _ => (),
                 }
             }
@@ -842,24 +882,51 @@ impl State {
         if !self.reconstruct || !matches!(self.heap[self.get(id)], Term::Cons(..)) {
             return false;
         }
-        let mut next = match prog.element(name, Some(i)) {
+        let mut next = match prog.domain(name, i) {
             Element::Other => return false,
-            Element::Integer => return true,
-            Element::Parameter(j) => argument(j),
+            Element::Atom(_, a) => return a == crate::lf::INT,
+            Element::Parameter(_, j) => argument(j),
         };
         while let Some(id) = next {
             let Term::Call(name, args) = &self.heap[self.get(id)] else {
                 return false;
             };
-            next = match prog.element(name, None) {
+            next = match prog.element(name, args.len()) {
                 Element::Other => return false,
-                Element::Integer => return true,
-                Element::Parameter(j) => args.get(j).copied(),
+                Element::Atom(_, a) => return a == crate::lf::INT,
+                Element::Parameter(_, j) => args.get(j).copied(),
             };
         }
         false
     }
 
+    fn presentation(&self, id: Id) -> Id {
+        let id = self.get(id);
+        match self.heap[id] {
+            Term::Cons(ListIndex::Written { call, .. }, ..)
+            | Term::Nil(ListIndex::Written { call, .. }) => call,
+            _ => id,
+        }
+    }
+    // Flatten only the bracket prefix. An explicit tail has a caller
+    // type argument which ordinary bracket inference could change.
+    fn brackets(&self, mut id: Id) -> Option<(Vec<Id>, Option<Id>)> {
+        let mut items = Vec::new();
+        loop {
+            let cell = self.get(id);
+            if self.presentation(cell) != cell {
+                return Some((items, Some(cell)));
+            }
+            match self.heap[cell] {
+                Term::Nil(_) => return Some((items, None)),
+                Term::Cons(_, h, t) => {
+                    items.push(h);
+                    id = t;
+                }
+                _ => return None,
+            }
+        }
+    }
     fn numeral(p: &Pool, n: Word, integer: bool) -> String {
         let text = p.show(n);
         if integer && !p.negative(n) {
@@ -889,21 +956,27 @@ impl State {
         prog: &Program,
         integer: bool,
     ) -> Result<String, String> {
+        let id = self.presentation(id);
         if depth > 128 {
             return Err("certificate too deep".to_string());
         }
         if let Some(n) = self.num(id, p) {
             return Ok(Self::numeral(p, n, integer));
         }
-        if self.reconstruct && matches!(self.heap[self.get(id)], Term::Nil | Term::Cons(_, _)) {
-            let List::Ready(items) = self.list(id) else {
+        if self.reconstruct && matches!(self.heap[self.get(id)], Term::Nil(_) | Term::Cons(..)) {
+            let Some((items, tail)) = self.brackets(id) else {
                 return Err("certificate expects a closed list".to_string());
             };
             let mut parts = Vec::new();
             for item in items {
                 parts.push(self.lf_value(item, p, depth + 1, prog, integer)?);
             }
-            return Ok(format!("[{}]", parts.join(", ")));
+            let mut text = parts.join(", ");
+            if let Some(t) = tail {
+                text.push_str(" | ");
+                text.push_str(&self.lf_term(t, p, depth + 1, prog)?);
+            }
+            return Ok(format!("[{text}]"));
         }
         let Term::Call(f, args) = &self.heap[self.get(id)] else {
             return Err("certificate expects a ground LF application".to_string());
@@ -1012,11 +1085,12 @@ impl State {
         Ok(format!("%check {} : {}.\n", proof, goal))
     }
     fn value(&self, id: Id, p: &mut Pool) -> Option<Value<'_>> {
-        match &self.heap[self.get(id)] {
-            Term::Nil | Term::Cons(_, _) => match self.list(id) {
-                List::Ready(xs) => Some(Value::List(xs)),
-                _ => None,
-            },
+        let id = self.presentation(id);
+        match &self.heap[id] {
+            Term::Nil(_) | Term::Cons(..) => {
+                let (xs, t) = self.brackets(id)?;
+                Some(Value::List(xs, t))
+            }
             Term::Call(f, args) if arithmetic(f, args.len()).is_none() => {
                 if matches!(self.head_index(self.get(id)), Some(HeadIndex::Private)) {
                     None
@@ -1059,7 +1133,10 @@ impl State {
             match self.value(id, p) {
                 Some(Value::Number(_)) => (),
                 Some(Value::Call(_, args)) => work.extend(args),
-                Some(Value::List(xs)) => work.extend(xs),
+                Some(Value::List(xs, t)) => {
+                    work.extend(xs);
+                    work.extend(t);
+                }
                 None => return false,
             }
         }
@@ -1107,13 +1184,17 @@ impl State {
         }
         match self.value(id, p).ok_or(DisplayError::Open)? {
             Value::Number(w) => Ok(Self::numeral(p, w, integer)),
-            Value::List(xs) => {
+            Value::List(xs, tail) => {
                 let mut out = String::from("[");
                 for (i, v) in xs.into_iter().enumerate() {
                     if i != 0 {
                         out.push_str(", ");
                     }
                     out.push_str(&self.render_value(v, p, depth + 1, prog, integer)?);
+                }
+                if let Some(t) = tail {
+                    out.push_str(" | ");
+                    out.push_str(&self.render(t, p, depth + 1, prog)?);
                 }
                 out.push(']');
                 Ok(out)
@@ -1136,7 +1217,7 @@ impl State {
                         s.push('{');
                         s.push_str(&a);
                         s.push('}');
-                    } else if matches!(&self.heap[self.get(j)],Term::Call(_,xs) if !xs.is_empty())
+                    } else if matches!(&self.heap[self.presentation(j)],Term::Call(_,xs) if !xs.is_empty())
                         || a.starts_with('-')
                     {
                         s.push('(');
@@ -1774,6 +1855,10 @@ fn drive(
             let step = match job {
                 Some(Goal::Run(id)) => s.call(id, prog, p, decoder.is_some()),
                 Some(Goal::Equal(a, b)) => s.equal(a, b, p),
+                Some(Goal::Element(a, b)) => match (s.list_type(a, prog), s.list_type(b, prog)) {
+                    (Some(x), Some(y)) if x == y => Step::Done,
+                    _ => s.equal(a, b, p),
+                },
                 None if !s.delayed.is_empty() => {
                     if s.changed {
                         s.changed = false;

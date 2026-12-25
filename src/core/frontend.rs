@@ -10,6 +10,38 @@ pub use applications::Element;
 pub mod builtin;
 mod computed;
 pub type Id = usize;
+
+// Native list syntax leaves the element parameter to its context. A
+// checked list carries its actual element type. For constructor patterns
+// retain the complete caller application for readback as well.
+#[derive(Clone, Copy)]
+pub enum ListIndex {
+    Inferred,
+    Checked(Id),
+    Unsupported,
+    Written { ty: Id, call: Id },
+}
+
+impl ListIndex {
+    pub fn slot(self) -> Option<Id> {
+        match self {
+            Self::Checked(i) | Self::Written { ty: i, .. } => Some(i),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn map(self, f: impl Fn(Id) -> Id) -> Self {
+        match self {
+            Self::Checked(i) => Self::Checked(f(i)),
+            Self::Written { ty, call } => Self::Written {
+                ty: f(ty),
+                call: f(call),
+            },
+            other => other,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub enum Term {
     Free,
@@ -21,8 +53,8 @@ pub enum Term {
     // trial has ended. Pending obligations have no usable projection.
     Scalar(Id),
     Pending,
-    Nil,
-    Cons(Id, Id),
+    Nil(ListIndex),
+    Cons(ListIndex, Id, Id),
     Call(String, Vec<Id>),
     Apply(Id, Vec<Id>),
     Define(Id, Id),
@@ -33,13 +65,13 @@ impl Term {
     pub fn shift(&self, off: usize) -> Term {
         match self {
             Self::Free => Self::Free,
-            Self::Nil => Self::Nil,
+            Self::Nil(t) => Self::Nil(t.map(|i| i + off)),
             Self::Num(v) | Self::Integer(v) => Self::Num(*v),
             Self::Scalar(id) => Self::Scalar(*id),
             Self::Pending => Self::Pending,
             Self::Link(i) => Self::Link(i + off),
             Self::Define(x, e) => Self::Define(x + off, e + off),
-            Self::Cons(h, t) => Self::Cons(h + off, t + off),
+            Self::Cons(a, h, t) => Self::Cons(a.map(|i| i + off), h + off, t + off),
             Self::Call(name, args) => {
                 Self::Call(name.clone(), args.iter().map(|i| i + off).collect())
             }
@@ -107,6 +139,7 @@ pub struct Query {
     // The source graph keeps its original coordinates for replay. A
     // saturated LF pattern may additionally contain inferred indices.
     pattern: Option<Vec<Term>>,
+    lists: Vec<Id>,
     pub(crate) scope: Scope,
     computed: computed::Operands,
 }
@@ -311,6 +344,22 @@ impl Frame<'_> {
         }
         id
     }
+    fn list_index(&mut self, k: &Kernel, ty: Id) -> ListIndex {
+        // Erasure cannot create extra arithmetic constraints. A type
+        // beyond the structural fragment still permits bracket matching.
+        let mark = self.nodes.len();
+        if let Some(i) = self.lower(k, ty) {
+            if self.nodes[mark..].iter().all(|node| match node {
+                Term::Pending | Term::Apply(..) => false,
+                Term::Call(name, args) => crate::anf::arithmetic(name, args.len()).is_none(),
+                _ => true,
+            }) {
+                return ListIndex::Checked(i);
+            }
+        }
+        self.nodes.truncate(mark);
+        ListIndex::Unsupported
+    }
     fn lower(&mut self, k: &Kernel, mut t: Id) -> Option<Id> {
         // Only checked LF operations carry resolved constant IDs. Search
         // symbols retain their ordinary first-order interpretation.
@@ -334,15 +383,17 @@ impl Frame<'_> {
         if t == k.of_nat && args.len() == 1 {
             return self.lower(k, args[0]);
         }
-        // Erase only the element parameter of the checked list constructors.
+        // Check the actual list constructors, independent of spelling.
         if let Some((nil, cons)) = k.list_ops() {
             if t == nil && args.len() == 1 {
-                return Some(self.put(Term::Nil));
+                let ty = self.list_index(k, args[0]);
+                return Some(self.put(Term::Nil(ty)));
             }
             if t == cons && args.len() == 3 {
+                let ty = self.list_index(k, args[0]);
                 let h = self.lower(k, args[1])?;
                 let tail = self.lower(k, args[2])?;
-                return Some(self.put(Term::Cons(h, tail)));
+                return Some(self.put(Term::Cons(ty, h, tail)));
             }
         }
         for x in &mut args {
@@ -366,9 +417,15 @@ impl Frame<'_> {
                         self.braced.insert(self.nodes.len(), marked);
                     }
                     let name = match s {
-                        "[]" if args.is_empty() => return Some(self.put(Term::Nil)),
+                        "[]" if args.is_empty() => {
+                            return Some(self.put(Term::Nil(ListIndex::Inferred)))
+                        }
                         "::" if args.len() == 2 => {
-                            return Some(self.put(Term::Cons(args[0], args[1])))
+                            return Some(self.put(Term::Cons(
+                                ListIndex::Inferred,
+                                args[0],
+                                args[1],
+                            )))
                         }
                         _ => builtin::resolve(k, s),
                     };
@@ -616,6 +673,7 @@ impl Query {
         Self {
             nodes,
             pattern: None,
+            lists: Vec::new(),
             scope: Scope::default(),
             setup,
             root,
@@ -628,6 +686,24 @@ impl Query {
     pub fn instantiate(&self) -> (Vec<Term>, Vec<Id>) {
         let mut heap: Vec<_> = self.pattern().iter().map(|t| t.shift(0)).collect();
         let mut setup = self.setup.clone();
+        // Search and caller evidence share every argument slot. Keep
+        // the given LF spine intact for independent replay.
+        for &i in &self.lists {
+            let Term::Call(_, args) = &heap[i] else {
+                unreachable!()
+            };
+            let index = ListIndex::Written {
+                ty: args[0],
+                call: heap.len(),
+            };
+            let cell = match args[..] {
+                [_] => Term::Nil(index),
+                [_, x, xs] => Term::Cons(index, x, xs),
+                _ => unreachable!(),
+            };
+            let call = std::mem::replace(&mut heap[i], cell);
+            heap.push(call);
+        }
         self.computed.instantiate(&mut heap, &mut setup);
         lower_casts(&mut heap, &mut setup);
         (heap, setup)
@@ -662,9 +738,9 @@ impl Query {
                         true
                     }
                 }
-                Term::Nil => matches!((k.list_ops(),k.node(value)),
+                Term::Nil(_) => matches!((k.list_ops(),k.node(value)),
                     (Some((nil,_)),Node::App(head,_)) if head==nil),
-                Term::Cons(first, tail) => {
+                Term::Cons(_, first, tail) => {
                     if let (Some((_, cons)), Node::App(cell, rest)) = (k.list_ops(), k.node(value))
                     {
                         if let Node::App(at, head) = k.node(cell) {

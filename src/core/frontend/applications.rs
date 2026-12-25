@@ -6,25 +6,27 @@ use crate::lf::{MAX_CHECK_DEPTH, NAT, TYPE};
 use crate::usage::Qty;
 use std::collections::BTreeMap;
 
-// Brackets infer their element type from the items. An earlier
-// argument can determine that type only after search has run.
+// A list shape gives the number of list layers and their leaf.
+// An earlier argument may determine the leaf only after search.
 #[derive(Clone, Copy, Default)]
 pub enum Element {
     #[default]
     Other,
-    Integer,
-    Parameter(usize),
+    Atom(usize, Id),
+    Parameter(usize, usize),
 }
 
 fn element(k: &mut Kernel, mut ty: Id, depth: usize) -> Result<Element, String> {
+    let mut lists = 0;
     loop {
         ty = k.whnf(ty)?;
         if let Some(item) = k.list_element(ty) {
+            lists += 1;
             ty = item;
         } else {
             return Ok(match k.node(ty) {
-                _ if ty == crate::lf::INT => Element::Integer,
-                Node::Var(i) if i < depth => Element::Parameter(depth - 1 - i),
+                Node::Const => Element::Atom(lists, ty),
+                Node::Var(i) if i < depth => Element::Parameter(lists, depth - 1 - i),
                 _ => Element::Other,
             });
         }
@@ -73,7 +75,7 @@ impl Signatures {
                         t = k.whnf(body)?;
                     }
                     if Some(t) == k.list_family() {
-                        sig.value = Element::Parameter(n);
+                        sig.value = Element::Parameter(1, n);
                     } else if n == sig.implicit.len() {
                         sig.value = element(k, t, n)?;
                     }
@@ -97,6 +99,7 @@ struct Demand {
 pub(super) struct Expansions {
     fields: BTreeMap<Id, Vec<Option<Id>>>,
     demands: Vec<Demand>,
+    lists: Vec<Id>,
 }
 
 impl Frame<'_> {
@@ -148,6 +151,11 @@ impl Projection<'_, '_> {
     fn domain(&mut self, expected: Option<Id>, lists: usize) -> Result<Option<Id>, String> {
         let mut domain = expected.map(|ty| self.shape(ty)).transpose()?;
         for _ in 0..lists {
+            // A neutral parameter may name the entire remaining list
+            // type. Keep its selector until the constructor fixes it.
+            if domain.is_some_and(|ty| self.parameters.contains_key(&ty)) {
+                break;
+            }
             domain = domain
                 .and_then(|ty| self.k.list_element(ty))
                 .map(|ty| self.shape(ty))
@@ -233,8 +241,8 @@ impl Projection<'_, '_> {
         let (name, args) = match &self.frame.nodes[slot] {
             Term::Num(n) => return Ok(Some(self.k.push(Node::Num(*n)))),
             Term::Integer(n) => return Ok(Some(self.k.push(Node::Integer(*n)))),
-            Term::Nil => return Ok(self.k.list_ops().map(|(nil, _)| nil)),
-            Term::Cons(x, xs) => {
+            Term::Nil(_) => return Ok(self.k.list_ops().map(|(nil, _)| nil)),
+            Term::Cons(_, x, xs) => {
                 let Some((_, cons)) = self.k.list_ops() else {
                     return Ok(None);
                 };
@@ -374,12 +382,41 @@ impl Projection<'_, '_> {
         }
         use Work::*;
         let mut pending = vec![Enter(root, Some(TYPE), 0, root)];
+        let mut elements = HashMap::new();
         while let Some(task) = pending.pop() {
             let (slot, i, ty) = match task {
                 Enter(slot, expected, lists, parent) => {
-                    let (name, args) = match &self.frame.nodes[slot] {
+                    // Explicitly signed literals (including -0) and
+                    // computed values both restrict an inferred type.
+                    let node = &self.frame.nodes[slot];
+                    let scalar = match node {
+                        Term::Integer(_) => true,
+                        Term::Call(name, args) => {
+                            crate::anf::arithmetic(name, args.len()).is_some()
+                                || matches!(
+                                    (name.as_str(), args.len()),
+                                    ("add" | "mul", 2) | ("of_nat", 1)
+                                )
+                        }
+                        _ => false,
+                    };
+                    if scalar {
+                        if let Some(domain) = self.domain(expected, lists)? {
+                            let parameter = self.parameters.get(&domain).copied();
+                            if parameter.is_some()
+                                || domain == NAT && !matches!(node, Term::Integer(_))
+                            {
+                                self.result.demands.push(Demand {
+                                    parent,
+                                    expression: slot,
+                                    parameter,
+                                });
+                            }
+                        }
+                    }
+                    let (name, args) = match node {
                         Term::Call(name, args) => (name, args),
-                        Term::Cons(x, xs) => {
+                        Term::Cons(_, x, xs) => {
                             // A list's head receives its element domain.
                             // Its tail retains the whole list domain.
                             pending.push(Enter(*xs, expected, lists, parent));
@@ -392,30 +429,27 @@ impl Projection<'_, '_> {
                         }
                         _ => continue,
                     };
-                    // Only a computed argument can require a domain guard
-                    // on hidden inputs. Keep the consumer until overload
-                    // resolution distinguishes lt from int_lt and so on.
-                    if crate::anf::arithmetic(name, args.len()).is_some()
-                        || matches!(
-                            (name.as_str(), args.len()),
-                            ("add" | "mul", 2) | ("of_nat", 1)
-                        )
-                    {
-                        if let Some(domain) = self.domain(expected, lists)? {
-                            let parameter = self.parameters.get(&domain).copied();
-                            if domain == NAT || parameter.is_some() {
-                                self.result.demands.push(Demand {
-                                    parent,
-                                    expression: slot,
-                                    parameter,
-                                });
-                            }
-                        }
-                    }
                     if let Some(fields) = self.align(slot, name, args, expected, lists)? {
                         self.result.fields.insert(slot, fields);
                     }
-                    let ty = self.k.lookup(name).ok().map(|h| self.k.constant_type(h));
+                    let head = self.k.lookup(name).ok();
+                    if let (Some(id), Some((nil, cons))) = (head, self.k.list_ops()) {
+                        let count = self.result.fields.get(&slot).map_or(args.len(), Vec::len);
+                        if id == nil && count == 1 || id == cons && count == 3 {
+                            self.result.lists.push(slot);
+                            // An omitted element type on cons is determined
+                            // by the expected list. Its head can itself be
+                            // a short constructor application at that type.
+                            if id == cons && args.len() == 2 {
+                                if let Some(ty) = self.domain(expected, lists)? {
+                                    if let Some(item) = self.k.list_element(ty) {
+                                        elements.insert(slot, item);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let ty = head.map(|h| self.k.constant_type(h));
                     (slot, 0, ty)
                 }
                 Spine(slot, i, ty) => (slot, i, ty),
@@ -438,7 +472,9 @@ impl Projection<'_, '_> {
                 continue;
             };
             if i + 1 < count {
-                let rest = if self.k.fixed_under(body, 0) {
+                let rest = if let Some(item) = elements.remove(&slot) {
+                    self.k.subst(body, item)?
+                } else if self.k.fixed_under(body, 0) {
                     body
                 } else {
                     let marker = self.k.symbol("_".into());
@@ -475,6 +511,7 @@ impl Query {
         ids: &[Id],
         signed: &[bool],
     ) -> Result<(), String> {
+        self.lists = expansions.lists.into_iter().map(|i| ids[i]).collect();
         if !expansions.fields.is_empty() {
             let mut pattern = self.nodes.clone();
             // Source applications are numbered children first. Allocate
@@ -535,14 +572,22 @@ impl Program {
             .is_some_and(|sig| sig.natural && sig.implicit.len() == arity)
     }
 
-    pub fn element(&self, name: &str, field: Option<usize>) -> Element {
-        let Some(sig) = self.signatures.0.get(name) else {
-            return Element::Other;
-        };
-        match field {
-            None => sig.value,
-            Some(i) => sig.domains.get(i).copied().unwrap_or_default(),
-        }
+    pub fn domain(&self, name: &str, field: usize) -> Element {
+        self.signatures
+            .0
+            .get(name)
+            .and_then(|sig| sig.domains.get(field))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn element(&self, name: &str, arity: usize) -> Element {
+        self.signatures
+            .0
+            .get(name)
+            .filter(|sig| sig.implicit.len() == arity)
+            .map(|sig| sig.value)
+            .unwrap_or_default()
     }
 
     pub fn implicit(&self, name: &str, i: usize) -> bool {

@@ -172,6 +172,51 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "good" in computed
     compile_proof(source, computed)
     verify(source, replace(computed, "%inputs -1.", "%inputs 0."), reject=True)
+    # A written constructor selects its own element type even when the
+    # surrounding family leaves that type open. Brackets can infer either.
+    signatures = many + ("p : {0 a : type} -> many a -> type. "
+                         "signed : p {int} [-0]. natural : p {nat} [0]. "
+                         "other : {0 a : type} -> a -o list a -o list a. ")
+    direct = "%query p (cons {nat} 0 nil)."
+    source.write_text(signatures + direct)
+    chosen = run(no, "--proof", source)
+    compile_proof(source, chosen)
+    verify(source, "%check signed : p {int} [-0].", reject=True)
+    for invalid in ("cons {nat} 0 (nil {int})", "other {nat} 0 nil"):
+        source.write_text(signatures + f"%query p ({invalid}).")
+        assert run(no, source).strip() == "no_answer"
+    # Multi-query projection cannot change either result or count.
+    bracket = "%query all p [0]."
+    source.write_text(signatures + bracket)
+    both = run(no, source)
+    assert len(both.splitlines()) == 2
+    source.write_text(signatures + direct)
+    single = run(no, source)
+    for queries, expected in [(bracket + direct, both + single), (direct + bracket, single + both)]:
+        source.write_text(signatures + queries)
+        assert run(no, source) == expected
+    for ty in ("int", "nat"):
+        source.write_text(signatures + f"%query p {{{ty}}} [0].")
+        compile_proof(source, run(no, "--proof", source))
+    # An inferred parameter can stand for the whole list. The natural
+    # branch must not capture a signed zero or a negative hidden input.
+    whole = many + ("p : {0 a : type} -> a -> type. natural : p {many nat} [0]. "
+                    "signed : p {many int} [-0]. ")
+    for value in ("-0", "(X+1)"):
+        source.write_text(whole + f"%query p [{value}].")
+        compile_proof(source, run(no, "--proof", source))
+        verify(source, "%check natural : p {many nat} [0].", reject=True)
+    # The type aliases convert for matching. Flattening this tail would
+    # lose the explicit caller argument when the proof is read back.
+    source.write_text(many + "n : type = nat. p : many (many nat) -> type. z : p [[0], [1]]. "
+                      "%query p [[0] | cons {many n} [1] (nil {list nat})].")
+    compile_proof(source, run(no, "--proof", source))
+    verify(source, "%check z : p [[0], [1]].", reject=True)
+    source.write_text(many + "p : many (many int) -> type. z : p [[-0]]. "
+                      "%query p (cons (cons (X+1) nil) nil).")
+    computed = run(no, "--proof", source)
+    compile_proof(source, computed)
+    verify(source, replace(computed, "%inputs -1.", "%inputs 0."), reject=True)
     # The list occurs in the proof spine as well as in the result.
     source.write_text("%use lists. row : list int -> type. rows : list (list int) -> type. "
                       "lift : pi (0 xs : list int). row xs -> rows [xs]. "
