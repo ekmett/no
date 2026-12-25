@@ -487,6 +487,14 @@ def group_schedules():
     validate(alternate, mode="--recursive")
     run(checker, "--verify-schedule", "even", plan, parity, reject=True)
     validate(replace(even, "GROUP-1 even", "GROUP-1 absent"), mode="--termination", reject=True)
+    # Even forwards the whole answer of odd. Keeping the same output
+    # type but removing the possibility of 'no' from even is unsound.
+    negative = "c" + str(even.splitlines()[1].split()[1:].index("no"))
+    choice = next(s for s in even.splitlines() if s.startswith(f"choice {negative} "))
+    narrowed = replace(even, choice + "\n", "")
+    validate(narrowed, mode="--termination")
+    validate(narrowed, mode="--recursive", reject=True)
+    run(checker, "--verify-schedule", "even", plan, parity, reject=True)
 
     # An edit outside the requested member invalidates its projection.
     # Removing oddZ leaves descent intact, but odd z is now uncovered.
@@ -589,19 +597,44 @@ def group_schedules():
         validate(altered, mode="--termination")
         validate(altered, mode="--recursive", reject=True)
 
-    # Same arity and decreasing arguments, but incompatible answer sorts.
-    source.write_text("""
+    # The bit returned by q goes inside a tag indexed by the new size.
+    # The reverse call must invert that tag at the callee's smaller size.
+    tagged = """
         u : type. z : u. s : u -> u.
-        bit : type. yes : bit. off : bit.
-        p : u -> u -> type. q : u -> bit -> type.
+        bit : type. yes : bit. off : bit. flip : bit -> bit.
+        mark : u -> type. tag : {0 n : u} -> bit -> mark n.
+        p : pi (0 n : u). mark n -> type. q : u -> bit -> type.
         %mode p +N -M. %mode q +N -B.
-        pz : p z z. qz : q z yes.
-        ps : {0 n : u} -> {0 b : bit} -> q n b -> p (s n) (s z).
-        qs : {0 n m : u} -> p n m -> q (s n) off.
+        pz : p z (tag {z} yes). qz : q z yes. alternate : q z off.
+        ps : {0 n : u} -> {0 b : bit} -> q n b -> p (s n) (tag {(s n)} b).
+        qs : {0 n : u} -> {0 b : bit} -> p n (tag {n} b) -> q (s n) (flip b).
         %worlds () (p _ _) (q _ _).
         %terminates K (p K _) (q K _).
-        %freeze u bit p q.
-    """)
+        %freeze u bit mark p q.
+    """
+    source.write_text(tagged + "%query p (s (s z)) _.")
+    text = group(source, "p")
+    group(source, "q")
+    evidence.write_text(run(no, "--proof", source))
+    source.write_text(tagged + "%query p (s (s z)) (tag {(s (s z))} (flip yes)).")
+    run(checker, "--verify-proof", evidence, source)
+    # Neither forwarding a mark as a bit nor using a tag at the wrong
+    # index affects descent. Both must invalidate recursive coverage.
+    left = text.split("clause ps\n")[1]
+    right = text.split("clause qs\n")[1]
+    large = left.split("return ")[1].splitlines()[0]
+    small = right.split("match ")[1].splitlines()[0]
+    flipped = right.split("return ")[1].splitlines()[0]
+    for op, old, new in [("return", flipped, small), ("return", large, small),
+                         ("match", small, large)]:
+        altered = replace(text, f"{op} {old}", f"{op} {new}")
+        validate(altered, mode="--termination")
+        validate(altered, mode="--recursive", reject=True)
+        run(checker, "--verify-schedule", "p", plan, source, reject=True)
+    # Coverage permits both answers and must handle every possible mark.
+    source.write_text(tagged + "%query all q z _.")
+    assert set(run(no, source).splitlines()) == {"q z yes", "q z off"}
+    source.write_text(replace(tagged, "tag :", "other : {0 n : u} -> mark n. tag :"))
     group(source, "p", recursive=False)
 
     # The two input sorts exchange positions across every call. The

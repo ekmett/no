@@ -147,11 +147,10 @@ private theorem joint {axes : List Axis} {ks : List Nat}
       (agree fun i hi => prior i (retained i (facts.1 i (List.mem_append_left _ hi)))).trans
         (value.trans (agree args).symm),sat⟩
 
-theorem localFollows {d} (valid : CoverageAt d p) (ok : shapes p = true)
+theorem localResume {d} (valid : CoverageAt d p) (ok : shapes p = true)
     (given : Input p xs) :
-    ∃ r ∈ p.clauses, ∃ s b, request s r.inputs = xs ∧
-      Follows p r xs (learn r.inputs) r.calls s b ∧
-      Builds (O := Result p) (fun xs y => Derives p xs y.val) b := by
+    ∃ r ∈ p.clauses, ∃ s, request s r.inputs = xs ∧
+      Resumes d p r xs (learn r.inputs) r.calls s := by
   obtain ⟨len,closed,tree⟩ := given
   have dims := ok
   simp only [shapes,Bool.and_eq_true,decide_eq_true_eq] at dims
@@ -165,7 +164,7 @@ theorem localFollows {d} (valid : CoverageAt d p) (ok : shapes p = true)
     have hit : i ∈ List.range p.inputs.length := List.mem_range.mpr (len ▸ hi)
     simp [act,keeps _ hit,assignment,hi]
   rw [← exactInput] at closed ⊢
-  exact coveredFollows valid chosen sat closed
+  exact coveredResume valid chosen sat closed
 
 def part (xs : Row) (pattern : P) := act (assignment xs) pattern
 
@@ -338,46 +337,40 @@ abbrev Answer (p : Plan) (good : P → Prop) := AnswerFor p good (Derives p)
 
 -- Extending the substitution can affect the next request. Its original
 -- inputs must stay fixed, so every edge starts at exactly the same root.
-private theorem follow_total {d : Callees} {good ks cs b check prove}
-    (law : Reentry p good d) (coverage : CoverageAt d p) (member : r ∈ p.clauses)
+private theorem follow_total {d : Callees} {good ks cs prove}
+    (law : Reentry p good d) (member : r ∈ p.clauses)
     (given : Input p xs) (root : request s r.inputs = xs)
     (seen : ∀ i ∈ learn r.inputs, i ∈ ks)
     (known : Known good s ks)
     (tail : ∀ c ∈ cs, c ∈ r.calls)
-    (scope : checkSpineBy d r (r.params ++ vars r.result) check ks cs = true)
-    (trace : Follows p r xs ks cs s b)
+    (trace : Resumes d p r xs ks cs s)
     (finish : Finish r ks cs s prove (prove p.family xs))
     (smaller : ∀ c ∈ r.calls, ∀ t m, d.resolve c = some m →
       request t r.inputs = xs → Input (d.plan m) (request t c.inputs) →
       AnswerFor (d.plan m) good (prove c.family) (request t c.inputs)) :
     AnswerFor p good (prove p.family) xs := by
-  induction trace with
-  | @done _ s y full eq =>
+  induction cs generalizing ks s with
+  | nil =>
+    obtain ⟨full,result,y,eq⟩ := trace
     refine ⟨y,?_⟩
     rw [←eq]
-    exact ⟨finish _ (fun _ _ => rfl) full (by simp),law.emit member fun i hi =>
-      known i (List.contains_iff.mp (List.all_eq_true.mp scope i (List.mem_append_right _ hi)))⟩
-  | @call ks cs s c k visible closed next hit _ ih =>
+    exact ⟨finish _ (fun _ _ => rfl) full (by simp),
+      law.emit member fun i hi => known i (result i hi)⟩
+  | cons c cs ih =>
     have mem := tail c (by simp)
-    rw [checkSpineBy,Option.any_eq_true] at scope
-    obtain ⟨m,resolved,scope⟩ := scope
-    obtain ⟨here,rest⟩ := Bool.and_eq_true_iff.mp scope
-    have len : c.inputs.length = (d.plan m).inputs.length := by
-      simp only [Bool.and_eq_true,beq_iff_eq] at here
-      exact here.1.1.1.1.1
+    obtain ⟨m,resolved,len,visible,closed,resume⟩ := trace
     have child := law.call member mem (root.symm ▸ given) m resolved len closed
       (fun i hi => known i (visible i hi))
     obtain ⟨actual,proof,safe⟩ := smaller c mem s m resolved root child
-    let y := coverage.result resolved actual
-    obtain ⟨fixed,returned⟩ := hit y
-    have prior : Agree s (next y) (learn r.inputs) := fun i hi => fixed i (seen i hi)
-    have extended : Known good (next y) (observed ks c.result) := by
+    obtain ⟨t,fixed,returned,rest⟩ := resume actual
+    have prior : Agree s t (learn r.inputs) := fun i hi => fixed i (seen i hi)
+    have extended : Known good t (observed ks c.result) := by
       intro i hi
       rcases List.mem_append.mp hi with old | new
       · rw [fixed i old]
         exact known i old
       · exact law.observe member mem (returned.symm ▸ safe) i new
-    exact ih y ((request_eq prior).trans root)
+    exact ih ((request_eq prior).trans root)
       (fun i h => List.mem_append_left _ (seen i h)) extended
       (fun d hd => tail d (List.mem_cons_of_mem _ hd)) rest
       (finish.advance visible fixed returned proof)
@@ -394,9 +387,9 @@ theorem Reentry.step {d : Callees} {good} {prove : String → Row → P → Prop
       request t r.inputs = xs → Input (d.plan m) (request t c.inputs) →
       AnswerFor (d.plan m) good (prove c.family) (request t c.inputs)) :
     AnswerFor p good (prove p.family) xs := by
-  obtain ⟨r,mem,s,b,root,trace,_⟩ := localFollows valid shape given
-  refine follow_total law valid mem given root (fun _ h => h)
-    (law.enter mem (root.symm ▸ given)) (fun _ h => h) (coversBy.calls valid.pass mem)
+  obtain ⟨r,mem,s,root,trace⟩ := localResume valid shape given
+  refine follow_total law mem given root (fun _ h => h)
+    (law.enter mem (root.symm ▸ given)) (fun _ h => h)
     trace ?_ (smaller r mem)
   intro t eq full prior
   rw [←root,←request_eq eq]
@@ -442,7 +435,7 @@ theorem checked_recursive {text : String} (localOk : checkText text = some p)
   simp [checkText,Option.bind_eq_some_iff,guard] at localOk
   exact complete (Bool.and_eq_true_iff.mpr ⟨localOk.2,closed⟩) given
 
-#print axioms localFollows
+#print axioms localResume
 #print axioms carry
 #print axioms direct_input
 #print axioms inherited_input

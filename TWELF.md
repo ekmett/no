@@ -584,20 +584,30 @@ compares the caller's selected coordinates to the callee's in their
 respective orders. They must have equal measure widths, though their
 input arities and measured positions can differ.
 
-`--recursive` checks coverage for every member and requires a common
-output schema and constructor choices in the shared symbol table.
-There are two ways to establish that recursive requests are legal.
+`--recursive` checks coverage for every member. Each call must match
+every constructor its callee can return at the requested indices.
+The enclosing clause then builds an answer of its own result type.
+It may forward an answer directly when the return patterns, instantiated
+types and constructor choices agree. Two rules establish that recursive
+requests are legal.
 
 * [Inherited inputs](#inherited-recursive-inputs) take each callee
   argument from a direct field of a caller input. Argument positions
-  can differ between the two families.
+  and result types can differ between the two families.
 * [Constructor trees](#recursive-inputs-from-earlier-answers) allow
   different input arities. All members use the same free, unindexed
   sort for every argument and answer. The callee determines the number
   of arguments. Each one must be a complete tree after substitution.
 
-For example, the [schedule tests](tests/schedule.py) pass the answer
-`a` from `long (s n) n a` to the next premise `long (s a) n r`.
+The [schedule tests](tests/schedule.py) exercise both rules. In one
+group `q n` returns a bit `b` and `p (s n)` wraps it in `tag {(s n)} b`.
+In the reverse direction `q (s n)` matches `tag {n} b` from `p n` and
+returns `flip b`. Adding another constructor for `mark n` leaves descent
+intact but makes the match incomplete. The two different answers to
+`q z` are both allowed.
+
+In another group the answer `a` from `long (s n) n a` supplies an input
+to the next premise `long (s a) n r`.
 Both calls occur in a clause for `short (s n) r`. The two arguments of
 `long` are checked at its own input positions. The return match binds
 the same constructor tree that the callee produced, so applying `s` to

@@ -75,8 +75,8 @@ theorem checkedTermination {text} (ok : checkTermination text = some g) :
   simp [checkTermination,Option.bind_eq_some_iff,guard] at ok
   exact wellFounded (steps ok.2)
 
--- The caller must invert exactly the constructors its callee can
--- return. The input interface is checked separately at each request.
+-- Chaining answers into newly built arguments uses a common constructor
+-- grammar. Directly inherited requests need no common output schema.
 private def outputs (p : OrderedPlan) := (p.output,p.choices)
 
 private def sharedOutputs (g : Group) :=
@@ -107,10 +107,9 @@ private def inherited (g : Group) (p : OrderedPlan) :=
       directRequest p.toPlan (OrderedPlan.toPlan q) r c)
 
 def recursive (g : Group) :=
-  g.sharedOutputs &&
-    if g.members.all (fun p => constructorClosed p.toPlan)
-    then g.members.all g.covered
-    else g.members.all g.inherited
+  if g.sharedOutputs && g.members.all (fun p => constructorClosed p.toPlan)
+  then g.members.all g.covered
+  else g.members.all g.inherited
 
 private theorem implied (ok : ∀ p ∈ g.members, g.inherited p = true) (m : OrderedPlan)
     (mem : m ∈ g.members) : g.covered m = true := by
@@ -154,55 +153,44 @@ private theorem ordered_of (ok : ∀ p ∈ g.members, g.covered p = true) :
     (fun _ h => List.mem_append_right _ h)
     (fun _ _ _ _ _ check => (Bool.and_eq_true_iff.mp check).1)⟩
 
-private theorem localOk (shared : g.sharedOutputs = true)
-    (valid : ∀ p ∈ g.members, g.covered p = true) (member : p ∈ g.members) :
+private theorem localOk (valid : ∀ p ∈ g.members, g.covered p = true) (member : p ∈ g.members) :
     CoverageAt g.dispatch p.toPlan := by
   refine ⟨coversBy.weaken (Bool.and_eq_true_iff.mp (valid p member)).2
     (fun _ _ _ _ _ _ _ => rfl),?_⟩
   intro c q found
   have hq := List.mem_of_find?_eq_some found
-  have eq := same shared hq member
-  obtain ⟨out,choices⟩ := Prod.mk.inj eq
-  refine ⟨out,choices,?_⟩
   have checks := (Bool.and_eq_true_iff.mp (valid q hq)).2
   have inBounds := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp checks).1).1
-  rw [←out]
   simpa [List.all_eq_true] using inBounds
 
-private theorem solve {good : OrderedPlan → P → Prop}
-    (shared : g.sharedOutputs = true) (valid : ∀ p ∈ g.members, g.covered p = true)
-    (laws : ∀ p ∈ g.members, shapes p.toPlan = true ∧ Reentry p.toPlan (good p) g.dispatch)
-    (transport : ∀ p q, outputs p = outputs q → good p = good q) :
+private theorem solve {good : P → Prop}
+    (valid : ∀ p ∈ g.members, g.covered p = true)
+    (laws : ∀ p ∈ g.members, shapes p.toPlan = true ∧ Reentry p.toPlan good g.dispatch) :
     ∀ state : Goal, state.1 ∈ g.members → Input state.1.toPlan state.2 →
-      AnswerFor state.1.toPlan (good state.1) (Derives g state.1.family) state.2 := by
+      AnswerFor state.1.toPlan good (Derives g state.1.family) state.2 := by
   intro state
   induction state using (wellFounded (steps (ordered_of valid))).induction
   rename_i state ih
   obtain ⟨p,xs⟩ := state
   intro member given
   obtain ⟨shape,law⟩ := laws p member
-  apply law.step (prove:=Derives g) (localOk shared valid member) shape given
+  apply law.step (prove:=Derives g) (localOk valid member) shape given
   · exact fun _ hr _ full => .apply member hr full
   intro r hr c hc s q found root input
   have hq := List.mem_of_find?_eq_some found
   have family : (show OrderedPlan from q).family = c.family := by simpa using List.find?_some found
-  have eq := same shared member hq
-  obtain ⟨y,proof,safe⟩ := ih (q,request s c.inputs)
-    ⟨member,r,hr,c,hc,found,s,rfl,root.symm⟩ hq input
-  refine ⟨y,?_,?_⟩
-  · rw [←family]
-    exact proof
-  · rw [transport p q eq]
-    exact safe
+  rw [←family]
+  exact ih (q,request s c.inputs) ⟨member,r,hr,c,hc,found,s,rfl,root.symm⟩ hq input
 
 theorem complete (ok : g.recursive = true) (member : p ∈ g.members)
     {xs} (given : Input p.toPlan xs) :
     ∃ y : Result p.toPlan xs, Derives g p.family xs y.val := by
-  simp only [recursive,Bool.and_eq_true,List.all_eq_true] at ok
-  obtain ⟨shared,checks⟩ := ok
-  split at checks
-  · rename_i constructed
-    have valid := List.all_eq_true.mp checks
+  unfold recursive at ok
+  split at ok
+  · rename_i trees
+    obtain ⟨shared,closed⟩ := Bool.and_eq_true_iff.mp trees
+    have constructed := List.all_eq_true.mp closed
+    have valid := List.all_eq_true.mp ok
     have sig : ∀ p q, outputs p = outputs q → signature p.toPlan = signature q.toPlan := by
       intro p q eq
       unfold signature
@@ -212,12 +200,11 @@ theorem complete (ok : g.recursive = true) (member : p ∈ g.members)
       have hu := List.mem_of_find?_eq_some found
       have checks := (Bool.and_eq_true_iff.mp (constructed _ hu)).1
       exact ⟨(Bool.and_eq_true_iff.mp checks).1,sig _ _ (same shared hu hq)⟩)
-    obtain ⟨y,h,_⟩ := solve (good := fun p x => Form (signature p.toPlan) x 0) shared valid
-      laws (fun p q eq => by dsimp only; rw [sig p q eq]) (p,xs) member given
+    obtain ⟨y,h,_⟩ := solve (good := fun x => Form (signature p.toPlan) x 0) valid
+      (fun q hq => by rw [sig p q (same shared member hq)]; exact laws q hq) (p,xs) member given
     exact ⟨y,h⟩
-  · have inherited := List.all_eq_true.mp checks
-    obtain ⟨y,h,_⟩ := solve (good := fun _ _ => True) shared
-      (implied inherited) (inheritance inherited) (fun _ _ _ => rfl) (p,xs) member given
+  · have inherited := List.all_eq_true.mp ok
+    obtain ⟨y,h,_⟩ := solve (implied inherited) (inheritance inherited) (p,xs) member given
     exact ⟨y,h⟩
 
 def checkRecursive (text : String) : Option Group := do
@@ -228,9 +215,8 @@ def checkRecursive (text : String) : Option Group := do
 theorem termination_of_recursive {text} (ok : checkRecursive text = some g) :
     checkTermination text = some g := by
   simp [checkRecursive,Option.bind_eq_some_iff,guard] at ok
-  obtain ⟨parsed,valid⟩ := ok
-  simp only [recursive,Bool.and_eq_true,List.all_eq_true] at valid
-  obtain ⟨_,checks⟩ := valid
+  obtain ⟨parsed,checks⟩ := ok
+  unfold recursive at checks
   have covered : ∀ p ∈ g.members, g.covered p = true := by
     split at checks
     · exact List.all_eq_true.mp checks

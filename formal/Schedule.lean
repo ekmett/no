@@ -210,27 +210,6 @@ theorem strict {j : Nat} (smaller : decreases j r c = true) (s) :
 def fitting (p : Plan) (r : Clause) : Matrix :=
   ⟨[r.result,target p r.inputs],[],p.choices.map fun q => [q.1,q.2]⟩
 
--- A clause may return a constructor instance or forward a call's answer
--- at precisely the same indices.
-def produces (p : Plan) (r : Clause) : Bool :=
-  r.calls.any (fun c => decide (r.result = c.result ∧ target p r.inputs = target p c.inputs))
-  || validate (fitting p r)
-
-def Admits (p : Plan) (s : Sub) (c : Call) :=
-  Compatible p (act s (target p c.inputs)) (act s c.result)
-
-private theorem produces_ok (ok : produces p r = true) (s : Sub)
-    (premises : ∀ c ∈ r.calls, Admits p s c) :
-    Compatible p (act s (target p r.inputs)) (act s r.result) := by
-  rcases Bool.or_eq_true_iff.mp ok with forwarded | direct
-  · obtain ⟨c,mem,h⟩ := List.any_eq_true.mp forwarded
-    obtain ⟨input,ty⟩ := of_decide_eq_true h
-    rw [input,ty]
-    exact premises c mem
-  · obtain ⟨row,mem,u,eq⟩ := all_cases direct (s:=s) .nil (by simp [Satisfies])
-    obtain ⟨q,hq,rfl⟩ := List.mem_map.mp mem
-    exact ⟨q,hq,u,by simpa [fitting] using eq⟩
-
 -- Every call resolves to one member before checking the arity,
 -- result indices, order, and scope under its own telescope.
 structure Callees where
@@ -241,6 +220,36 @@ structure Callees where
 def Callees.single (p : Plan) : Callees := ⟨Unit,fun _ => some (),fun _ => p⟩
 
 variable {d : Callees}
+
+-- A direct constructor belongs to the caller. Forwarding a whole
+-- answer additionally requires the callee's declared constructors and
+-- the return type instantiated at this exact request.
+def forwards (d : Callees) (p : Plan) (r : Clause) (c : Call) : Bool :=
+  decide (r.result = c.result) && (d.resolve c).any fun m =>
+    let q := d.plan m
+    decide (target p r.inputs = target q c.inputs ∧ p.choices = q.choices)
+
+def produces (d : Callees) (p : Plan) (r : Clause) : Bool :=
+  r.calls.any (forwards d p r) || validate (fitting p r)
+
+def Admits (d : Callees) (s : Sub) (c : Call) :=
+  ∀ m, d.resolve c = some m →
+    Compatible (d.plan m) (act s (target (d.plan m) c.inputs)) (act s c.result)
+
+private theorem produces_ok (ok : produces d p r = true) (s : Sub)
+    (premises : ∀ c ∈ r.calls, Admits d s c) :
+    Compatible p (act s (target p r.inputs)) (act s r.result) := by
+  rcases Bool.or_eq_true_iff.mp ok with forwarded | direct
+  · obtain ⟨c,mem,h⟩ := List.any_eq_true.mp forwarded
+    simp only [forwards,Bool.and_eq_true,Option.any_eq_true,decide_eq_true_eq] at h
+    obtain ⟨answer,m,found,ty,choices⟩ := h
+    rw [answer,ty]
+    unfold Compatible
+    rw [choices]
+    exact premises c mem m found
+  · obtain ⟨row,mem,u,eq⟩ := all_cases direct (s:=s) .nil (by simp [Satisfies])
+    obtain ⟨q,hq,rfl⟩ := List.mem_map.mp mem
+    exact ⟨q,hq,u,by simpa [fitting] using eq⟩
 
 def checkSpineBy (d : Callees)
     (r : Clause) (needed : List Nat) (check : List Nat → Call → d.Member → Bool) :
@@ -298,7 +307,7 @@ def headFits (p : Plan) (r : Clause) : Bool :=
 
 def validBy (d : Callees) (p : Plan) (order : Clause → Call → d.Member → Bool)
     (r : Clause) : Bool :=
-  headFits p r && callsBy d order r (learn r.inputs) r.calls && produces p r
+  headFits p r && callsBy d order r (learn r.inputs) r.calls && produces d p r
 
 abbrev valid (p : Plan) := validBy (.single p) p (fun r c _ => decreases p.order r c)
 
@@ -450,12 +459,23 @@ private theorem builds {root ks cs s b} (trace : Follows p r root ks cs s b)
   | @call ks cs s c k scope _ next hit _ ih =>
     exact .call (fun y h => ih y (finish.advance scope (hit y).1 (hit y).2 h))
 
--- A continuation can consume answers from a differently shaped
--- telescope when the projected result schema and constructors agree.
+-- Each continuation must accept every answer at the resolved callee's
+-- own output indices, remembering the bindings recovered by the match.
+-- Only a completed clause supplies an answer for the original caller.
+def Resumes (d : Callees) (p : Plan) (r : Clause) (root : Row) :
+    List Nat → List Call → Sub → Prop
+  | ks,[],s => Filled s r.params ∧ (∀ i ∈ vars r.result, i ∈ ks) ∧
+      ∃ y : Result p root, act s r.result = y.val
+  | ks,c::cs,s =>
+      ∃ m, d.resolve c = some m ∧ c.inputs.length = (d.plan m).inputs.length ∧
+        (∀ i ∈ learn c.inputs, i ∈ ks) ∧ (∀ x ∈ request s c.inputs, Closed x) ∧
+        ∀ y : Result (d.plan m) (request s c.inputs), ∃ t,
+          Agree s t ks ∧ act t c.result = y.val ∧ Resumes d p r root (observed ks c.result) cs t
+
 structure CoverageAt (d : Callees) (p : Plan) : Prop where
   pass : coversBy d p (fun _ _ _ => true) = true
-  returns : ∀ c m, d.resolve c = some m → (d.plan m).output = p.output ∧
-    (d.plan m).choices = p.choices ∧ ∀ i ∈ vars p.output, i < (d.plan m).inputs.length
+  returns : ∀ c m, d.resolve c = some m →
+    ∀ i ∈ vars (d.plan m).output, i < (d.plan m).inputs.length
 
 theorem CoverageAt.single (ok : covers p = true) : CoverageAt (.single p) p := by
   refine ⟨ok,?_⟩
@@ -463,28 +483,15 @@ theorem CoverageAt.single (ok : covers p = true) : CoverageAt (.single p) p := b
   have scope := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).1).1
   simpa [Callees.single,List.all_eq_true] using scope
 
--- Return the callee's exact value to the caller. Only the proof of
--- compatibility changes, using the checked agreement of the two schemas.
-def CoverageAt.result {m xs} (ok : CoverageAt d p) (found : d.resolve c = some m)
-    (y : Result (d.plan m) xs) : Result p xs :=
-  ⟨y.val,y.property.1,by
-    obtain ⟨out,choices,_⟩ := ok.returns _ _ found
-    unfold Compatible target
-    rw [←out,←choices]
-    exact y.property.2⟩
-
-@[simp] theorem CoverageAt.result_val {m xs} (ok : CoverageAt d p) (found : d.resolve c = some m)
-    (y : Result (d.plan m) xs) : (ok.result found y).val = y.val := rfl
-
 -- Invert the actual answer of each recursive premise and extend the
 -- current substitution. No rank is needed to construct this local tree.
 private theorem assemble {ks cs s root}
     (checked : CoverageAt d p)
     (ok : callsBy d (fun _ _ _ => true) r ks cs = true)
     (given : Filled s ks)
-    (emit : ∀ t, Agree s t ks → (∀ c ∈ cs, Admits p t c) →
+    (emit : ∀ t, Agree s t ks → (∀ c ∈ cs, Admits d t c) →
       Compatible p (target p root) (act t r.result)) :
-    ∃ b, Follows p r root ks cs s b := by
+    Resumes d p r root ks cs s := by
   induction cs generalizing ks s with
   | nil =>
     simp only [callsBy,checkSpineBy,List.all_eq_true,List.contains_iff] at ok
@@ -492,19 +499,18 @@ private theorem assemble {ks cs s root}
     have closedResult : Closed (act s r.result) :=
       closed.mpr (fun i hi => given i (ok i (List.mem_append_right _ hi)))
     let y : Result p root := ⟨_,closedResult,emit s (fun _ _ => rfl) (by simp)⟩
-    exact ⟨.done y,.done full rfl⟩
+    exact ⟨full,fun i hi => ok i (List.mem_append_right _ hi),y,rfl⟩
   | cons c cs ih =>
     rw [callsBy,checkSpineBy,Option.any_eq_true] at ok
     obtain ⟨m,found,ok⟩ := ok
-    obtain ⟨out,choices,schema⟩ := checked.returns _ _ found
+    have schema := checked.returns _ _ found
     simp only [Bool.and_eq_true,beq_iff_eq,List.all_eq_true,List.contains_iff,
       decide_eq_true_eq] at ok
     obtain ⟨⟨⟨⟨⟨⟨len,bound⟩,scope⟩,ty⟩,_⟩,_,cover⟩,rest⟩ := ok
-    have localSchema : ∀ i ∈ vars p.output, i < c.inputs.length := by rw [len]; exact schema
-    simp only [inversion,target,out,choices] at cover ty
-    have step (y : Result p (request s c.inputs)) :
-        ∃ t b, Agree s t ks ∧ act t c.result = y.val ∧
-          Follows p r root (observed ks c.result) cs t b := by
+    have localSchema : ∀ i ∈ vars (d.plan m).output, i < c.inputs.length := by rw [len]; exact schema
+    have step (y : Result (d.plan m) (request s c.inputs)) :
+        ∃ t, Agree s t ks ∧ act t c.result = y.val ∧
+          Resumes d p r root (observed ks c.result) cs t := by
       obtain ⟨t,fix,out⟩ := invert cover bound ty localSchema y
       have extendsKnown : Filled t (observed ks c.result) := by
         intro i hi
@@ -513,7 +519,7 @@ private theorem assemble {ks cs s root}
         · exact closed.mp (out.symm ▸ y.property.1) i new
       have prior (u) (eq : Agree t u (observed ks c.result)) : Agree s u ks :=
         fun i hi => (eq i (List.mem_append_left _ hi)).trans (fix i hi)
-      obtain ⟨b,trace⟩ := ih rest extendsKnown (by
+      have trace := ih rest extendsKnown (by
         intro u eq assumptions
         apply emit u (prior u eq)
         intro k hk
@@ -521,20 +527,40 @@ private theorem assemble {ks cs s root}
         · subst k
           have args : Agree s u (learn c.inputs) :=
             fun i hi => prior u eq i (scope i hi).1
-          unfold Admits
+          intro owner chosen
+          obtain rfl := Option.some.inj (found.symm.trans chosen)
           rw [target_act u localSchema,request_eq args,
             agree (x:=c.result) (fun i hi => eq i (List.mem_append_right _ hi)),out]
           exact y.property.2
         · exact assumptions k more)
-      exact ⟨t,b,fix,out,trace⟩
-    let next y := (step y).choose
-    let k y := (step y).choose_spec.choose
-    have spec (y) := (step y).choose_spec.choose_spec
+      exact ⟨t,fix,out,trace⟩
     have ground (x) (mem : x ∈ request s c.inputs) : Closed x := by
       obtain ⟨arg,ha,rfl⟩ := List.mem_map.mp mem
       exact closed.mpr fun i hi => given i (scope i (List.mem_flatMap.mpr ⟨arg,ha,hi⟩)).1
+    exact ⟨m,found,len,fun i hi => (scope i hi).1,ground,step⟩
+
+-- In a single relation every call returns the same result family.
+-- Recover the original call tree from those continuations.
+private theorem Resumes.tree {root ks cs s}
+    (trace : Resumes (.single p) p r root ks cs s) :
+    ∃ b, Follows p r root ks cs s b := by
+  induction cs generalizing ks s with
+  | nil =>
+    obtain ⟨full,_,y,out⟩ := trace
+    exact ⟨.done y,.done full out⟩
+  | cons c cs ih =>
+    obtain ⟨_,_,_,scope,ground,resume⟩ := trace
+    have step (y : Result p (request s c.inputs)) :
+        ∃ t b, Agree s t ks ∧ act t c.result = y.val ∧
+          Follows p r root (observed ks c.result) cs t b := by
+      obtain ⟨t,fix,out,tail⟩ := resume y
+      obtain ⟨b,hb⟩ := ih tail
+      exact ⟨t,b,fix,out,hb⟩
+    let next y := (step y).choose
+    let k y := (step y).choose_spec.choose
+    have spec (y) := (step y).choose_spec.choose_spec
     exact ⟨.call _ k,
-      .call (fun i hi => (scope i hi).1) ground next (fun y => ⟨(spec y).1,(spec y).2.1⟩)
+      .call scope ground next (fun y => ⟨(spec y).1,(spec y).2.1⟩)
         (fun y => (spec y).2.2)⟩
 
 -- Recover the original fuel bound for a caller which checked descent
@@ -561,10 +587,9 @@ theorem Follows.ready {root s b} (trace : Follows p r root (learn r.inputs) r.ca
 
 -- A caller that already has a matching clause can keep its exact
 -- constructor substitution, including the identities of all children.
-private theorem selectedFollows {t} (ok : CoverageAt d p) (hr : r ∈ p.clauses)
+private theorem selectedResume {t} (ok : CoverageAt d p) (hr : r ∈ p.clauses)
     (given : ∀ x ∈ request t r.inputs, Closed x) :
-    ∃ b, Follows p r (request t r.inputs) (learn r.inputs) r.calls t b ∧
-      Builds (O := Result p) (fun xs y => Derives p xs y.val) b := by
+    Resumes d p r (request t r.inputs) (learn r.inputs) r.calls t := by
   have pass := ok.pass
   simp only [coversBy,inputReady,Bool.and_eq_true,List.all_eq_true,decide_eq_true_eq] at pass
   obtain ⟨⟨schema,_⟩,validRules⟩ := pass
@@ -572,28 +597,32 @@ private theorem selectedFollows {t} (ok : CoverageAt d p) (hr : r ∈ p.clauses)
   simp only [validBy,headFits,Bool.and_eq_true,beq_iff_eq] at rules
   obtain ⟨⟨⟨len,_⟩,calls⟩,output⟩ := rules
   have bound : ∀ i ∈ vars p.output, i < r.inputs.length := by rw [len]; exact schema
-  obtain ⟨b,trace⟩ := assemble ok calls (filled given)
+  exact assemble ok calls (filled given)
     (fun u same args => by
       have result := produces_ok output u args
       rw [target_act u bound,request_eq same] at result
       exact result)
-  refine ⟨b,trace,builds trace ?_⟩
-  intro u same full premises
-  rw [←request_eq same]
-  exact .apply hr full premises
 
-theorem coveredFollows {eqs s} (ok : CoverageAt d p) (chosen : Selection p.axes eqs)
+theorem coveredResume {eqs s} (ok : CoverageAt d p) (chosen : Selection p.axes eqs)
     (sat : Satisfies s eqs) (given : ∀ x ∈ request s p.inputs, Closed x) :
-    ∃ r ∈ p.clauses, ∃ t b, request t r.inputs = request s p.inputs ∧
-      Follows p r (request s p.inputs) (learn r.inputs) r.calls t b ∧
-      Builds (O := Result p) (fun xs y => Derives p xs y.val) b := by
+    ∃ r ∈ p.clauses, ∃ t, request t r.inputs = request s p.inputs ∧
+      Resumes d p r (request s p.inputs) (learn r.inputs) r.calls t := by
   have all := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok.pass).1).2
   obtain ⟨row,mem,t,eq⟩ := all_cases all chosen sat
   obtain ⟨r,hr,rfl⟩ := List.mem_map.mp mem
   change request t r.inputs = request s p.inputs at eq
   rw [← eq] at given ⊢
-  obtain ⟨b,trace,post⟩ := selectedFollows ok hr given
-  exact ⟨r,hr,t,b,rfl,trace,post⟩
+  exact ⟨r,hr,t,rfl,selectedResume ok hr given⟩
+
+private theorem completed {root s} (hr : r ∈ p.clauses) (head : request s r.inputs = root)
+    (trace : Resumes (.single p) p r root (learn r.inputs) r.calls s) :
+    ∃ b, Follows p r root (learn r.inputs) r.calls s b ∧
+      Builds (O := Result p) (fun xs y => Derives p xs y.val) b := by
+  obtain ⟨b,trace⟩ := trace.tree
+  refine ⟨b,trace,builds trace ?_⟩
+  intro u same full premises
+  rw [←head,←request_eq same]
+  exact .apply hr full premises
 
 def Covered (p : Plan) (root : Row) :=
   ∃ r ∈ p.clauses, ∃ s b, request s r.inputs = root ∧
@@ -604,7 +633,8 @@ theorem selected {t} (ok : accepts p = true) (hr : r ∈ p.clauses)
     (given : ∀ x ∈ request t r.inputs, Closed x) :
     ∃ b, Follows p r (request t r.inputs) (learn r.inputs) r.calls t b ∧
       Ready (rank p) b ∧ Builds (O := Result p) (fun xs y => Derives p xs y.val) b := by
-  obtain ⟨b,trace,post⟩ := selectedFollows (.single (coversWith_covers (accepts_coversWith ok))) hr given
+  obtain ⟨b,trace,post⟩ := completed hr rfl
+    (selectedResume (.single (coversWith_covers (accepts_coversWith ok))) hr given)
   exact ⟨b,trace,trace.ready ok hr rfl,post⟩
 
 -- This is a local theorem. Applying it recursively would also require
@@ -612,12 +642,12 @@ theorem selected {t} (ok : accepts p = true) (hr : r ∈ p.clauses)
 theorem covered {eqs s} (ok : accepts p = true) (chosen : Selection p.axes eqs)
     (sat : Satisfies s eqs) (given : ∀ x ∈ request s p.inputs, Closed x) :
     Covered p (request s p.inputs) := by
-  obtain ⟨r,hr,t,b,head,trace,post⟩ :=
-    coveredFollows (.single (coversWith_covers (accepts_coversWith ok))) chosen sat given
+  obtain ⟨r,hr,t,head,resume⟩ :=
+    coveredResume (.single (coversWith_covers (accepts_coversWith ok))) chosen sat given
+  obtain ⟨b,trace,post⟩ := completed hr head resume
   exact ⟨r,hr,t,b,head,trace,trace.ready ok hr head,post⟩
 
-#print axioms CoverageAt.result_val
-#print axioms coveredFollows
+#print axioms coveredResume
 #print axioms Follows.ready
 #print axioms selected
 #print axioms invert
