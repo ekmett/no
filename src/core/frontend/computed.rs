@@ -513,7 +513,7 @@ impl Query {
     pub(super) fn check_calculations(
         &self,
         k: &mut Kernel,
-        bound: &HashMap<Id, Id>,
+        bound: &HashMap<Id, super::Binding>,
         results: &HashMap<Id, Vec<Id>>,
         inputs: &[Word],
     ) -> Result<(), String> {
@@ -529,8 +529,8 @@ impl Query {
                 number,
                 signed: k.pool.negative(number),
             };
-            if let Some(&term) = bound.get(&id) {
-                v = scalar(k, term)?.ok_or("expected a scalar computed input")?;
+            if let Some(binding) = bound.get(&id) {
+                v = scalar(k, binding.value)?.ok_or("expected a scalar computed input")?;
                 if v.number != number {
                     return Err("computed input disagrees with the source query".into());
                 }

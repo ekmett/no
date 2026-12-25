@@ -997,6 +997,13 @@ fn lower_casts(nodes: &mut Vec<Term>, goals: &mut Vec<Id>) {
     }
 }
 
+// A check-only value, such as decide or a lambda, can inhabit several
+// different types. A source variable must have a single LF type.
+struct Binding {
+    value: Id,
+    domain: Id,
+}
+
 // Check that the certificate instantiates the original query. Ground
 // arguments, constructor names, and repeated variables are all significant.
 impl Query {
@@ -1073,10 +1080,10 @@ impl Query {
             let checked = delayed.checked(k, self, goal)?;
             return checked.matches_claim(k, goal, inputs);
         }
-        let mut bound = HashMap::new();
+        let mut bound = HashMap::<Id, Binding>::new();
         let mut results: HashMap<_, _> = self.result_slots().map(|i| (i, Vec::new())).collect();
-        let mut stack = vec![(self.root, goal)];
-        while let Some((pattern, value)) = stack.pop() {
+        let mut stack = vec![(self.root, goal, crate::lf::TYPE)];
+        while let Some((pattern, value, domain)) = stack.pop() {
             if let Some(expected) = self.scalar_operand(pattern) {
                 // A presented application still has to match the original
                 // spine. A numeric answer uses the checked scalar result.
@@ -1098,10 +1105,10 @@ impl Query {
                     if let Some(uses) = results.get_mut(&pattern) {
                         uses.push(value);
                         true
-                    } else if let Some(&prev) = bound.get(&pattern) {
-                        k.equal(prev, value)?
+                    } else if let Some(prev) = bound.get(&pattern) {
+                        k.equal(prev.domain, domain)? && k.equal(prev.value, value)?
                     } else {
-                        bound.insert(pattern, value);
+                        bound.insert(pattern, Binding { value, domain });
                         true
                     }
                 }
@@ -1111,9 +1118,13 @@ impl Query {
                     if let (Some((_, cons)), Node::App(cell, rest)) = (k.list_ops(), k.node(value))
                     {
                         if let Node::App(at, head) = k.node(cell) {
-                            stack.push((*first, head));
-                            stack.push((*tail, rest));
-                            matches!(k.node(at),Node::App(id,_) if id==cons)
+                            if let Node::App(id, element) = k.node(at) {
+                                stack.push((*first, head, element));
+                                stack.push((*tail, rest, domain));
+                                id == cons
+                            } else {
+                                false
+                            }
                         } else {
                             false
                         }
@@ -1134,14 +1145,37 @@ impl Query {
                         }
                         _ => value,
                     };
+                    let start = stack.len();
                     for &arg in args.iter().rev() {
                         let Node::App(f, x) = k.node(h) else {
                             return Err("wrong query arity".to_string());
                         };
-                        stack.push((arg, x));
+                        stack.push((arg, x, crate::lf::TYPE));
                         h = f;
                     }
-                    k.spelling(h) == Some(name.as_str())
+                    if !matches!(k.node(h), Node::Const) || k.spelling(h) != Some(name.as_str()) {
+                        return Err("certificate does not match the source query".into());
+                    }
+                    // Recover each argument's expected type from the checked
+                    // application, including actual implicit indices.
+                    let mut ty = k.constant_type(h);
+                    for (_, x, expected) in stack[start..].iter_mut().rev() {
+                        // An exposed product already gives the domain. Only a
+                        // hidden telescope requires a conversion step.
+                        if !matches!(k.node(ty), Node::Pi(..)) {
+                            ty = k.whnf(ty)?;
+                        }
+                        let Node::Pi(_, dom, body, _) = k.node(ty) else {
+                            return Err("wrong query arity".into());
+                        };
+                        *expected = dom;
+                        ty = if k.fixed_under(body, 0) {
+                            body
+                        } else {
+                            k.subst(body, *x)?
+                        };
+                    }
+                    true
                 }
                 _ => false,
             };

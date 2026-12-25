@@ -840,6 +840,40 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text("pair : nat -> int -> type. yes : pair 1 1. %query pair X X.")
     verify(source, "%check yes : pair 1 (of_nat 1).", reject=True)
 
+    # The term alone need not determine the type of an LF variable.
+    # Start with two independent arguments, then change only the query
+    # in each graph to demand the same binding at both occurrences.
+    for signature, fields, pattern in [
+        ("p : (lt 0 1) -> (ne 0 1) -> type.", "decide decide", "X X"),
+        ("p : (lt 0 1) -> (ne 0 1) -> type. a : lt 0 1 = decide. b : ne 0 1 = decide.",
+         "a b", "X X"),
+        ("p : (nat -> nat) -> (nat -o nat) -> type.", "(x => x) (x => x)", "X X"),
+        ("p : {0 t : type} -> t -> (ne 0 1) -> type.", "{lt 0 1} decide decide", "X X"),
+        ("p : nat -> nat -> type. f : (lt 0 1) -> nat. g : (ne 0 1) -> nat.",
+         "(f decide) (g decide)", "(f X) (g X)"),
+        ("%use lists. p : list (lt 0 1) -> list (ne 0 1) -> type.",
+         "[decide] [decide]", "[X] [X]"),
+    ]:
+        statement = f"{signature} fact : p {fields}. %query p {pattern}."
+        claim = f"%check fact : p {fields}."
+        source.write_text(statement.replace("X", "_"))
+        graph = compile_proof(source, claim)
+        source.write_text(statement)
+        verify(source, claim, reject=True)
+        verify(source, replace(graph, "%1", "%0"), reject=True)
+
+    # Compare domains after substituting the earlier arguments. Both the
+    # transparent type alias and the arithmetic index use LF conversion.
+    indexed = ("below : nat -> type = x => lt x 3. "
+               "p : pi (0 x : nat) (0 y : nat). below x -> lt y 3 -> type. ")
+    for second in ("1", "2"):
+        goal = f"p (add 0 1) {second} decide decide"
+        source.write_text(indexed + f"fact : {goal}. %query p _ _ X X.")
+        if second == "1":
+            compile_proof(source, f"%check fact : {goal}.")
+        else:
+            verify(source, f"%check fact : {goal}.", reject=True)
+
     # A cast of an opaque natural must retain the selected atom.
     source.write_text("%use lists. n : nat. m : nat. p : list int -> type. "
                       "item : p [(of_nat n)]. %query p _.")

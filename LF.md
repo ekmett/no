@@ -622,8 +622,11 @@ uses nested lists, with `board` taking five derivations.
 
 Use lowercase names for constants. An uppercase initial introduces an
 inferred parameter in a signature and a logic variable in a search goal.
-In `%query pair X X.` both arguments must agree. In `%query pair _ _.`
-they can differ. A qualified name such as `Arithmetic::square` names a
+In `%query pair X X.` both arguments must agree in type and value
+up to LF conversion. Earlier arguments can determine the type of a later
+field. For example, `decide` can prove both `lt 0 1` and `ne 0 1`, but
+a single `X` cannot stand for proofs at those two different types.
+In `%query pair _ _.` the two arguments are independent. A qualified name such as `Arithmetic::square` names a
 module member. Ordinary LF relations
 called `column`, `boxes` or `permutation` select their own constructors
 before native solver operations of the same name.
