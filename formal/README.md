@@ -1384,10 +1384,19 @@ propagating carries. At most 32 products of 16-bit digits and one carry
 of at most `32 × 65535` fit each cell without wrapping. After the low
 digits have been normalized, any nonzero cell in the remaining suffix
 means overflow, including an unpropagated high product. The proof covers
-both writing new destinations and checking existing ones. Scratch holds
-decoded naturals between operations. Comparisons still use their natural
-semantics. Parsing Rust inputs and indexing the physical Rust arrays
-remain separate obligations.
+both writing new destinations and checking existing ones. Equal-width
+digit vectors agree exactly when their values do. Comparing from the
+highest digit first gives the natural order.
+
+[RecordBytes.lean](RecordBytes.lean) starts with a decoded plan, checked
+scratch and the tokens of a single `$boundary` line. For at most 160
+ASCII digits, multiplying each cell by ten and adding the incoming carry
+computes the decimal value or rejects overflow. The compact format also
+checks canonical spelling. `payload_iff` composes this parser with all
+six gate checks and little-endian byte emission. Success yields exactly
+the bytes of an accepted full assignment, in declaration order. The
+model keeps decoded naturals between callbacks. Rust token splitting,
+array indexing and compilation remain outside the proof.
 
 [ExactPeak.lean](ExactPeak.lean) uses the same overlap check for integer
 scratch. Only a definition starts a lifetime. Exact comparisons and
@@ -1613,7 +1622,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Streaming.reverse_lagrange and streamed_opening](Streaming.lean) | For distinct roots of unity and an outside point, prefix and suffix products supply the Lagrange weights in reverse order. Zero padding enters the suffix while the tape consumes only active rows. | [Weight generation](../proof/src/field/deep.rs) |
 | [No.FusedSweep.value and total_eq](FusedSweep.lean) | Changed products use an affine correction at the old and new endpoints. A single reverse pass gives the weighted current column in either layout. Unchanged outputs stay at the boundary, and aliased operands accumulate both contributions. | [Sparse product updates](../PROOFS.md#producing-a-proof-from-two-checked-records) |
 | [No.DeltaSweep.transport and streamed_opening](DeltaSweep.lean) | For two checked records, the previous opening plus the live change gives the current residual interpolant in every column. Both use the same field, roots and outside point. | [Two-endpoint proof producer](../PROOFS.md#producing-a-proof-from-two-checked-records) |
-| [No.RecordLimbs.exact, accepted and replay_iff](RecordLimbs.lean) | Delayed carry in 64-bit accumulators preserves exact add and multiply with overflow rejection for every decoded width and checked scratch schedule. | [Integer reconstruction](../proof/src/tape/slot_tests.rs) |
+| [No.RecordLimbs.exact, order_eq, gate_eq and replay_iff](RecordLimbs.lean) | Delayed carry in 64-bit cells and high-digit-first comparisons implement all six exact gates for every decoded width and checked scratch schedule. | [Integer reconstruction](../proof/src/tape/slot_tests.rs) |
+| [No.RecordLimbs.parse_eq, emit_eq and payload_iff](RecordBytes.lean) | Bounded decimal input, compact reconstruction and little-endian emission agree with the full record and its bytes. | [Rust byte stream](../proof/src/tape/slot_tests.rs) and [Lean comparison](SlotCases.lean) |
 | [No.ExactSweep.gate_order and monitor_eq](ExactSweep.lean) | Observing each checked gate and each declaration in one pass agrees with separate folds over the fully checked assignment, including rejection. | [Checked rows](../proof/src/tape/boundary.rs) |
 | [No.WireOpening.bytes_dot, replies and disclosed](WireOpening.lean) | Three linear forms on the exact preimage bytes plus public offsets and selectors give the five ordered residual openings. A disclosed compact replay agrees. | [Byte requests](../BACKEND.md#three-requests-on-the-integer-opening) |
 | [No.WireStream.basis, coefficients and provenance](WireStream.lean) | A checked physical reverse pass emits the exact affine offsets and private coefficients. Every active private input retires once by logical address, including aliased inputs and product cuts. | [Word coefficient comparison](../proof/src/field/wire_tests.rs) |

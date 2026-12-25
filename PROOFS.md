@@ -1233,7 +1233,11 @@ independently. It compares the words observed during validation with the
 later declaration-order traversal and with Lean replay.
 [RecordLimbs.lean](formal/RecordLimbs.lean) runs the same schedule with
 16-bit digits in 64-bit cells for both reconstructed and checked sums
-and products. At width 512 the bridge accepts
+and products. The comparison gates use inputs whose low and high digits
+give opposite orders, plus ties. [RecordBytes.lean](formal/RecordBytes.lean)
+parses the bounded decimal tokens and emits little-endian bytes after
+replay. The test compares those bytes directly with `Plan::emit_word`
+during Rust decoding. At width 512 the bridge accepts
 `(2^256−1)(2^256+1) = 2^512−1`. It rejects adding one to that maximum,
 and rejects `2^256 × 2^256` even though every retained digit is zero.
 
@@ -1244,7 +1248,7 @@ in the selected modulus. Cases include slot reuse, repeated operands,
 omitted rows and distinct integer squares with equal projections.
 
 ```sh
-(cd formal && lake build ForwardSweep SparseSweep SlotPeak ExactPeak RecordLimbs)
+(cd formal && lake build ForwardSweep SparseSweep SlotPeak ExactPeak RecordBytes)
 cargo test --locked --release --manifest-path proof/Cargo.toml --lib \
   tape::slot_tests::check_physical_sweeps -- --exact --ignored --nocapture
 ```

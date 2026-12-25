@@ -175,9 +175,15 @@ fn exact_controls(
         }
     }
     let mut observed = Vec::new();
+    let mut bytes = String::from("|bytes");
     let checked = tape.decode_and_visit(data, |i, word| {
         assert_eq!(i, observed.len());
         observed.push(word.to_vec());
+        plan.emit_word(word, |block| {
+            for b in block {
+                write!(bytes, " {b}").unwrap();
+            }
+        });
     });
     assert_eq!(checked.is_ok(), valid);
     let mut words = String::from("$values");
@@ -209,6 +215,7 @@ fn exact_controls(
         for wire in &tape.wires {
             write!(words, " {}", wire.slot).unwrap();
         }
+        words.push_str(&bytes);
     }
     let mut emit = |kind: &str, bound: usize, slots: &[u16], witness: &str| {
         write!(out, "{kind} {bound}").unwrap();
@@ -256,6 +263,20 @@ fn exact_cases(out: &mut String) {
     let self_read = "NO-NAT-1 16\nv\nmul 0 0 0\n";
     exact_case(out, self_read, "$boundary 1", true, &[]);
     exact_case(out, self_read, "$boundary", false, &[]);
+
+    // The high and low digits give opposite orders. Check strictness
+    // on a tie without letting one gate mask a failure in another.
+    for (op, [less, equal, greater]) in [
+        ("lt", [true, false, false]),
+        ("le", [true, true, false]),
+        ("eq", [false, true, false]),
+        ("ne", [true, false, true]),
+    ] {
+        let source = format!("NO-NAT-1 32\nv\nv\n{op} 0 1\n");
+        exact_case(out, &source, "$boundary 65535 65536", less, &[]);
+        exact_case(out, &source, "$boundary 65536 65536", equal, &[]);
+        exact_case(out, &source, "$boundary 65536 65535", greater, &[]);
+    }
 
     // Carries in an odd number of limbs. The second add is a check of
     // the recovered result, so both arithmetic paths see the same words.
@@ -461,7 +482,7 @@ fn sparse_cases(out: &mut String) {
 }
 
 #[test]
-#[ignore = "requires lake build ForwardSweep SparseSweep SlotPeak ExactPeak RecordLimbs in formal"]
+#[ignore = "requires lake build ForwardSweep SparseSweep SlotPeak ExactPeak RecordBytes in formal"]
 fn check_physical_sweeps() {
     let mut input = String::new();
     // The comparison alone occupies no field slot. In the next graph,

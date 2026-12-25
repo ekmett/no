@@ -1,7 +1,7 @@
 import ForwardSweep
 import SparseSweep
 import ExactPeak
-import RecordLimbs
+import RecordBytes
 import PlanText
 
 /- Cross-check the field allocator's actual first reads and colors. The
@@ -75,7 +75,8 @@ private def exactCase (mode : String) (p : Record.Plan) (c : Colors)
     guard (Record.check p full)
     Record.prepare p full
   let live := ExactSweep.replayExact p c data
-  if live != reference || RecordLimbs.replay p c data != live then return false
+  let bytes := RecordLimbs.payload p c tokens
+  if live != reference || bytes != live.map (Encoding.cells (p.width/16)) then return false
   let some xs := live | do
     -- Even a permissive pin cannot release provisional results after
     -- a late exact failure. This includes the maximum-size negative.
@@ -87,7 +88,9 @@ private def exactCase (mode : String) (p : Record.Plan) (c : Colors)
     return mode == "invalid" && provisional.isNone
   for n in [0,1,xs.length / 2,xs.length,xs.length + 1] do
     if ExactSweep.visit p c data n != some (xs.take n) then return false
-  let [emitted, tape, projections] := words.splitOn "|" | return false
+  let [emitted, tape, projections, raw] := words.splitOn "|" | return false
+  let some payload := bytes | return false
+  if raw != String.intercalate " " ("bytes" :: payload.map (toString ·.toNat)) then return false
   let some buffer := TextRecord.decodeValues tape | return false
   if buffer != Boundary.tapeInputs p data xs then return false
   let some seed := Boundary.tapeSeed p buffer | return false

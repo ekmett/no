@@ -296,26 +296,95 @@ open AffineTape Record Boundary
 def compute (n : Nat) (d : Def) (w : Values) :=
   calculate n (d.op != .add) (w d.x) (w d.y)
 
-def test (n : Nat) (w : Values) : Gate → Bool
-  | .add x y z => calculate n false (w x) (w y) == some (w z)
-  | .mul x y z => calculate n true (w x) (w y) == some (w z)
-  | g => Record.test w g
-
 theorem compute_eq {n} (range : n ≤ 32) (d : Def) (w : Values)
     (bound : ∀ i, w i < 2^(16*n)) :
     compute n d w = if d.result w < 2^(16*n) then some (d.result w) else none := by
   rw [compute,calculate_eq _ range (bound _) (bound _)]
   cases h : d.op <;> simp [h,Def.result,result]
 
-theorem test_eq {n} (range : n ≤ 32) (w : Values) (g : Gate)
-    (bound : ∀ i, w i < 2^(16*n)) : test n w g = Record.test w g := by
+-- Like the reversed iterators in record::check_gate, start at the high
+-- end and consult a lower digit only if the higher prefixes agree.
+private def digitOrder (a b : UInt64) := compare a.toNat b.toNat
+
+private theorem tie {xs ys : Words} (x y : UInt64) (size : xs.length = ys.length) :
+    List.compareLex digitOrder (xs ++ [x]) (ys ++ [y]) =
+      (List.compareLex digitOrder xs ys).then (digitOrder x y) := by
+  induction xs generalizing ys with
+  | nil =>
+    cases ys <;> simp [List.compareLex,Ordering.then] at *
+    cases digitOrder x y <;> rfl
+  | cons a xs ih =>
+    cases ys with
+    | nil => simp at size
+    | cons b ys =>
+      simp only [List.cons_append,List.compareLex_cons_cons,Ordering.then_assoc]
+      rw [ih (by simpa using size)]
+
+def order (xs ys : Words) := List.compareLex digitOrder xs.reverse ys.reverse
+
+theorem order_eq {n xs ys} (hx : Fits n xs) (hy : Fits n ys) :
+    order xs ys = compare (value xs) (value ys) := by
+  induction xs generalizing n ys with
+  | nil =>
+    have := hy.1.trans hx.1.symm
+    cases ys with
+    | nil => rfl
+    | cons => simp at this
+  | cons x xs ih =>
+    have := hy.1.trans hx.1.symm
+    cases ys with
+    | nil => simp at this
+    | cons y ys =>
+      have lengths : xs.length = ys.length := (Nat.succ.inj this).symm
+      obtain ⟨lx,tx⟩ := List.forall_mem_cons.mp hx.2
+      obtain ⟨ly,ty⟩ := List.forall_mem_cons.mp hy.2
+      rw [order,List.reverse_cons,List.reverse_cons,tie _ _ (by simpa using lengths),
+        ← order,ih ⟨rfl,tx⟩ ⟨lengths.symm,ty⟩,val_cons,val_cons]
+      simp only [digitOrder,Nat.compare_eq_ite_lt]
+      unfold base at *
+      repeat' split
+      all_goals first | rfl | omega
+
+def checkGate (w : Nat → Words) : Gate → Bool
+  | .add x y z => arithmetic false (w x) (w y) == some (w z)
+  | .mul x y z => arithmetic true (w x) (w y) == some (w z)
+  | .eq x y => w x == w y
+  | .ne x y => w x != w y
+  | .lt x y => order (w x) (w y) == .lt
+  | .le x y => order (w x) (w y) != .gt
+
+private theorem injective {n xs ys} (hx : Fits n xs) (hy : Fits n ys) :
+    xs = ys ↔ value xs = value ys := by
+  refine ⟨fun h => congrArg _ h, fun h => ?_⟩
+  exact Option.some.inj ((digits_iff.mpr ⟨hx,h⟩).symm.trans (digits_iff.mpr ⟨hy,rfl⟩))
+
+theorem gate_eq {n w} (range : n ≤ 32) (ok : ∀ i, Fits n (w i)) (g) :
+    checkGate w g = Record.test (value ∘ w) g := by
+  apply Bool.eq_iff_iff.mpr
   cases g with
   | add x y z | mul x y z =>
-    rw [test,calculate_eq _ range (bound _) (bound _)]
-    have := bound z
-    simp [Record.test,result]
-    split <;> grind
-  | _ => rfl
+    simp [checkGate,Record.test,matches_iff _ range (ok x) (ok y) (ok z),result]
+  | eq x y | ne x y =>
+    simp [checkGate,Record.test,injective (ok x) (ok y)]
+  | lt x y | le x y =>
+    simp [checkGate,Record.test,order_eq (ok x) (ok y),Nat.compare_eq_ite_lt]
+    grind
+
+-- A seed or scratch operand has already passed the width check.
+-- test_eq proves all reads succeed inside this boundary.
+def test (n : Nat) (w : Values) :=
+  checkGate (fun i => (digits n (w i)).getD [])
+
+theorem test_eq {n} (range : n ≤ 32) (w : Values) (g : Gate)
+    (bound : ∀ i, w i < 2^(16*n)) : test n w g = Record.test w g := by
+  let words := fun i => (digits n (w i)).getD []
+  have fit (i) : Fits n (words i) ∧ value (words i) = w i := by
+    have good := bound i
+    rw [Nat.pow_mul] at good
+    obtain ⟨xs,h⟩ := Option.isSome_iff_exists.mp (digits_some.mpr (show w i < base^n from good))
+    simpa only [words,h,Option.getD_some] using digits_iff.mp h
+  have all : value ∘ words = w := funext fun i => (fit i).2
+  exact (gate_eq range (fun i => (fit i).1) g).trans (congrArg (fun v => Record.test v g) all)
 
 def replay (p : Plan) (c : SlotSweep.Colors) (data : List Nat) :=
   let n := p.width / 16
@@ -358,6 +427,8 @@ theorem replay_iff {source p} (parsed : TextRecord.decodePlan source = some p)
 #print axioms calculate_eq
 #print axioms matches_iff
 #print axioms compute_eq
+#print axioms order_eq
+#print axioms gate_eq
 #print axioms test_eq
 #print axioms replay_eq
 #print axioms decoded_width
