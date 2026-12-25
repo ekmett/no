@@ -7,7 +7,7 @@ use crate::{
     },
     plan::{Gate, Layout, Plan},
     record,
-    tape::{Boundary, Tape},
+    tape::{Boundary, Changes, Tape},
 };
 use std::fmt::Write as _;
 
@@ -385,12 +385,48 @@ impl Record<'_> {
         self.prove_using(pin, nonce, layout, producer, Field::extend)
     }
 
+    /// Prove this record using a checked second endpoint for the column
+    /// openings. Both records must use the same plan. All projections and
+    /// weights are recomputed in this record's field and transcript.
+    pub fn prove_from(
+        self,
+        pin: [u8; 32],
+        nonce: &[u8; 32],
+        layout: Layout,
+        previous: Record<'_>,
+    ) -> Result<Proof, String> {
+        if previous.graph.digest() != self.graph.digest() {
+            return Err("previous record uses a different plan".into());
+        }
+        let (_, old) = previous.into_tape()?;
+        self.produce(
+            pin,
+            nonce,
+            layout,
+            Producer::Tape { stats: true },
+            Some(Changes::new(old)),
+            Field::extend,
+        )
+    }
+
     pub(crate) fn prove_using(
         self,
         pin: [u8; 32],
         nonce: &[u8; 32],
         layout: Layout,
         producer: Producer,
+        extend: impl FnOnce(&Field, &mut Table, Element) -> Result<(), String>,
+    ) -> Result<Proof, String> {
+        self.produce(pin, nonce, layout, producer, None, extend)
+    }
+
+    fn produce(
+        self,
+        pin: [u8; 32],
+        nonce: &[u8; 32],
+        layout: Layout,
+        producer: Producer,
+        mut changes: Option<Changes>,
         extend: impl FnOnce(&Field, &mut Table, Element) -> Result<(), String>,
     ) -> Result<Proof, String> {
         let r = self;
@@ -409,8 +445,13 @@ impl Record<'_> {
             });
             let (tape, compact) = r.into_tape()?;
             let residuals = if stats { tape.gates().count() } else { 0 };
-            let (table, used) = field.trace_table(tape.rows(layout, &field, &compact)?, 0)?;
-            let forward = tape.live_slots();
+            let (table, used) = if let Some(change) = &mut changes {
+                field.trace_table(change.rows(&tape, layout, &field, &compact)?, 0)?
+            } else {
+                field.trace_table(tape.rows(layout, &field, &compact)?, 0)?
+            };
+            let extra = changes.as_ref().map(|c| (c.count(), c.bytes()));
+            let forward = tape.live_slots() * if extra.is_some() { 2 } else { 1 };
             let n = table[0].len();
             let width = graph.wires.len();
             let flat_full_bytes = width * (graph.bits / 16) * size_of::<u64>();
@@ -419,7 +460,13 @@ impl Record<'_> {
             let tape_bytes = tape.bytes();
             let mut adjoints = 0;
             let open = |point| {
-                let (values, cells) = tape_opening(&field, layout, tape, compact, used, n, point)?;
+                let (values, cells) = if let Some(change) = changes {
+                    change.open(&tape, layout, &field, &compact, || {
+                        field.reverse_lagrange(n, used, point)
+                    })?
+                } else {
+                    tape_opening(&field, layout, tape, compact, used, n, point)?
+                };
                 adjoints = cells;
                 Ok(values)
             };
@@ -435,7 +482,7 @@ impl Record<'_> {
             // same active prefix products as the live tape for a fair comparison.
             if let Some((full_bytes, exact_words, exact_index_bytes)) = storage {
                 let omitted = expanded - used;
-                report = Some(format!(
+                let mut stats = format!(
                 "witness_slots={} tape_slots={slots} events={} tape_events={residuals} \
                  expanded_rows={expanded} omitted_rows={omitted} ring_rows={used} domain={n} forward_elements={forward} coefficient_copies=0 \
                  horner_elements={} lagrange_elements={} stream_elements={used} \
@@ -446,7 +493,11 @@ impl Record<'_> {
                 5 * n,
                 used + 3 * width,
                 used + adjoints,
-            ));
+            );
+                if let Some((count, bytes)) = extra {
+                    write!(stats, " delta_products={count} delta_bytes={bytes}").unwrap();
+                }
+                report = Some(stats);
             }
             cert
         } else {

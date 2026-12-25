@@ -430,6 +430,36 @@ roots of unity, `X³ · X³` agrees with `X²`, but away from those roots the
 quotient `(X⁶ − X²)/(X⁴ − 1)` is `X²`. Agreement at rows alone would
 lose that contribution.
 
+### Producing a proof from two checked records
+
+The library operation `current.prove_from(pin, nonce, layout, previous)`
+uses the [two-endpoint sweep](proof/src/tape/changes.rs) for the actual
+column openings. Both assignments must pass exact checking under the same
+plan. The current assignment and nonce determine the integer commitment,
+and the prover builds the usual trace for that assignment. Each fresh
+witness product remains a committed row. While evaluating both tapes in
+the current field, the prover saves `y₀` and `x₁` at each such product.
+
+Once the current table fixes the outside point, the prover evaluates the
+previous columns at that point and pulls the changes back with the same
+interpolation weights. It adds the changes to the three data openings.
+The two public selectors stay fixed. The verifier needs only the current
+opening. For a fixed claim and layout, changing the previous assignment
+must leave the statement and proof bytes unchanged.
+
+```sh
+cargo test --release --locked --manifest-path proof/Cargo.toml --test nonlinear
+cargo test --release --locked --manifest-path proof/Cargo.toml --lib transport_opens
+```
+
+The [first check](proof/tests/nonlinear.rs) compares against direct Horner
+evaluation and exercises both record encodings. The second opens the
+four-root product above. The method adds a second forward evaluation and
+a second reverse sweep. Its statistics include the number of saved pairs
+in `delta_products` and the combined heap capacity of the previous compact
+inputs and product records in `delta_bytes`. The sweeps run sequentially,
+so only one set of adjoints and prefixes is live at a time.
+
 ### Commit, project and verify one revision
 
 After building `no` and the default proof crate, use a new directory for

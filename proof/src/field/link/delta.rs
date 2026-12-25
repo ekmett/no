@@ -3,6 +3,19 @@
 use super::{hex, Element, Field, Link, ZERO};
 use crate::tape::Definition;
 
+impl Field {
+    /// Pull a product seed through two checked endpoints. The orientation
+    /// matches No.DeltaTape.product, even for two reads of the same wire.
+    pub(crate) fn product_pullback<const N: usize>(
+        &self,
+        seed: [Element; N],
+        old_y: Element,
+        new_x: Element,
+    ) -> [[Element; N]; 2] {
+        [old_y, new_x].map(|k| seed.map(|w| self.mul(k, w)))
+    }
+}
+
 // For any seeds a, <a, new - old> is invariant under this substitution.
 // In particular, d(x*y) = old[y]*dx + new[x]*dy includes the cross term.
 // Process both reads even if x == y. At each destination its weight already
@@ -17,10 +30,10 @@ fn pullback(
     for d in definitions.iter().rev() {
         let w = std::mem::replace(&mut weights[d.output], ZERO);
         let [x, y] = d.inputs;
-        let [a, b] = if d.product {
-            [f.mul(w, old(y)), f.mul(w, new[x])]
+        let [[a], [b]] = if d.product {
+            f.product_pullback([w], old(y), new[x])
         } else {
-            [w, w]
+            [[w], [w]]
         };
         weights[x] = f.add(weights[x], a);
         weights[y] = f.add(weights[y], b);
@@ -157,5 +170,52 @@ mod tests {
             assert_ne!(c, f.mul(a, a));
             assert_eq!(quotient, f.mul(t, t));
         }
+    }
+
+    #[test]
+    fn transport_opens_the_product_column_at_the_outside_point() {
+        use crate::{
+            record::arithmetic,
+            tape::{Changes, Tape},
+            Layout,
+        };
+
+        // On four roots of unity the interpolation of X³ * X³ is X².
+        // Use 512-bit naturals to fit the full product of two field representatives.
+        let f = Field::select(&[0x7c; 32]).unwrap();
+        let limbs = |x| {
+            let mut word = vec![0; 32];
+            let repr = f.canonical(x);
+            for (i, digit) in word[..16].iter_mut().enumerate() {
+                *digit = (repr[i / 4] >> (16 * (i % 4))) & 0xffff;
+            }
+            word
+        };
+        let one = f.one;
+        let mut plan = "NO-NAT-1 512\n".to_owned();
+        let mut now = Vec::new();
+        for omega in f.points(4, one) {
+            let a = limbs(f.pow(omega, 3));
+            let product = arithmetic(true, &a, &a).unwrap().to_vec();
+            let i = now.len();
+            plan.push_str(&format!("v\nv\nmul {i} {i} {}\n", i + 1));
+            now.extend([a, product]);
+        }
+        let plan = Plan::parse(&plan).unwrap();
+        let tape = Tape::compile(&plan).unwrap();
+        let compact = tape.compact(now).unwrap();
+        let old = tape.compact(vec![limbs(one); 8]).unwrap();
+        let mut changes = Changes::new(old);
+        let layout = Layout::Residual;
+        let rows: Vec<_> = changes.rows(&tape, layout, &f, &compact).unwrap().collect();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(changes.count(), 4);
+        let z = f.encode(3);
+        let (actual, _) = changes
+            .open(&tape, layout, &f, &compact, || f.reverse_lagrange(4, 4, z))
+            .unwrap();
+        let x = f.pow(z, 3);
+        assert_eq!(actual, [x, x, f.mul(z, z), ZERO, one]);
+        assert_ne!(actual[2], f.mul(actual[0], actual[1]));
     }
 }

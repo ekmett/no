@@ -47,6 +47,8 @@ struct Step<'a> {
 
 mod boundary;
 pub(crate) use boundary::Boundary;
+mod changes;
+pub(crate) use changes::Changes;
 
 /// A first-use definition can be followed backwards on two checked
 /// assignments even when a witness product must stay in the proof.
@@ -355,11 +357,24 @@ impl<'a> Tape<'a> {
         layout: Layout,
         f: &Field,
         compact: &[u64],
-        mut weights: impl Iterator<Item = Element>,
+        weights: impl Iterator<Item = Element>,
     ) -> Result<([Element; 5], usize), String> {
         if compact.len() != self.slots * (self.graph.bits / 16) {
             return Err("wrong tape input count".into());
         }
+        self.reverse(layout, f, weights, &[], |id| {
+            f.project(self.input(id, compact))
+        })
+    }
+
+    fn reverse(
+        &self,
+        layout: Layout,
+        f: &Field,
+        mut weights: impl Iterator<Item = Element>,
+        mut products: &[changes::Product],
+        input: impl Fn(usize) -> Element,
+    ) -> Result<([Element; 5], usize), String> {
         let mut adj = vec![[ZERO; 3]; self.peak];
         let slot = |id: usize| usize::from(self.wires[id].slot);
         let mut out = [ZERO; 5];
@@ -396,12 +411,26 @@ impl<'a> Tape<'a> {
                         }
                     }
                 }
+            } else if let Some((p, rest)) =
+                products.split_last().filter(|(p, _)| p.index == step.index)
+            {
+                products = rest;
+                let Gate::Mul([x, y, z]) = *e else {
+                    return Err("wrong product schedule".into());
+                };
+                let seed = std::mem::replace(&mut adj[slot(z)], [ZERO; 3]);
+                let updates = f.product_pullback(seed, p.old_y, p.new_x);
+                for (id, update) in [x, y].into_iter().zip(updates) {
+                    for (a, w) in adj[slot(id)].iter_mut().zip(update) {
+                        *a = f.add(*a, w);
+                    }
+                }
             }
             for &id in e.reads() {
                 if usize::from(self.wires[id].first) != step.index || adj[slot(id)] == [ZERO; 3] {
                     continue;
                 }
-                let x = f.project(self.input(id, compact));
+                let x = input(id);
                 let seed = std::mem::replace(&mut adj[slot(id)], [ZERO; 3]);
                 for (v, a) in out.iter_mut().zip(seed) {
                     *v = f.add(*v, f.mul(a, x));
@@ -410,6 +439,9 @@ impl<'a> Tape<'a> {
         }
         if weights.next().is_some() {
             return Err("unexpected extra tape row weight".into());
+        }
+        if !products.is_empty() {
+            return Err("unused product endpoints".into());
         }
         Ok((out, adj.capacity() * 3))
     }

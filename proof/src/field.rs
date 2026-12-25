@@ -186,7 +186,7 @@ impl Field {
     pub fn add(&self, a: Element, b: Element) -> Element {
         Element(canonical(plus(a.0, b.0), self.q))
     }
-    fn sub(&self, a: Element, b: Element) -> Element {
+    pub(crate) fn sub(&self, a: Element, b: Element) -> Element {
         let (r, borrow) = sub(a.0, b.0);
         Element(if borrow { plus(r, self.q) } else { r })
     }
