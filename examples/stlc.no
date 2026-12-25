@@ -9,6 +9,8 @@ lam : (tm -> tm) -> tm.
 app : tm -> tm -> tm.
 
 of : tm -> tp -> type.
+%block bind : some {A : tp} block {0 x : tm} {w h : of x A}.
+%worlds (bind) (of _ _).
 ofLit : of (lit N) base.
 ofLam : (pi (0 x : tm). of x A -> of (F x) B) -> of (lam F) (arr A B).
 ofApp : of M (arr A B) -> of N A -> of (app M N) B.
@@ -41,6 +43,7 @@ presApp : {0 m n v w : tm} -> {0 f : tm -> tm} -> {0 a b : tp} ->
   pres e3 (db v dv) dw ->
   pres (evApp e1 e2 e3) (ofApp d1 d2) dw.
 
+%worlds () (eval _ _) (pres _ _ _).
 %terminates E (pres E _ _).
 
 # Synthesize both input derivations, then ask for the result typing.

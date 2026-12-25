@@ -892,4 +892,28 @@ run(source.replace("%terminates E (pres E _ _).","%terminates E (eval E _)."),
     "termination error in evApp: premise 3 does not decrease")
 run(source.replace("%terminates E (pres E _ _).","%terminates D (pres _ D _)."),
     "termination error in presApp: premise 3 does not decrease")
+# Regular worlds distinguish whole dependent blocks, including grades.
+ctx="tm : type. mark : tm -> type. j : type. "
+block="%block local : block {0 x : tm} {1 h : mark x}. "
+world="%worlds (local) (j). "
+rule="under : (pi (0 x : tm). mark x -o j) -> j. "
+run(ctx+block+world+rule)
+run(ctx+block+rule+world)
+run(ctx+block+world+rule.replace("mark x -o","mark x ->"),"inadmissible context")
+run(ctx+block+rule.replace("mark x -o","mark x ->")+world,"inadmissible context")
+run(ctx+block+world+rule.replace("mark x -o ",""),"inadmissible context")
+run(ctx+block+world+"two : (pi (0 x : tm) (1 hx : mark x) (0 y : tm) (1 hy : mark y). j) -> j.")
+run(ctx+block+world+"cross : (pi (0 x : tm) (1 hx : mark x) (0 y : tm) (1 hy : mark x). j) -> j.",
+    "inadmissible context")
+run(ctx+"%block earlier : some {z : tm} block {0 x : tm} {1 h : mark z}. "+
+    "%worlds (earlier) (j). "+rule,"inadmissible context")
+run(ctx+block+"%block solitary : block {0 x : tm}. %worlds (solitary | local) (j). "+rule)
+run(ctx+block+"%worlds () (j). "+rule,"inadmissible context")
+run(ctx+block+"other : type. %worlds () (other). "+world+"bad : other -> j.","excludes a caller block")
+run(ctx+block+"other : type. %worlds (local) (j) (other). ok : other -> j.")
+run(ctx+"%worlds (unknown) (j).","unknown context block")
+run(ctx+block+world+world,"duplicate world")
+run(ctx+block+"%worlds (local) (j _).","wrong world pattern arity")
+run(ctx+"%block bad : block {1 x : type}.","quantity")
+run(ctx+"%block bad : block {1 h : mark ghost}.","unknown LF name")
 print(f"PASS: {runs} isolated runs")

@@ -61,6 +61,8 @@ with tempfile.TemporaryDirectory() as d:
             assert "termination error in evApp" in verify(
                 src.replace("%terminates E (pres E _ _).", "%terminates E (eval E _)."),
                 out, reject=True)
+            assert "world error in ofLam" in verify(
+                src.replace("%worlds (bind)", "%worlds ()"), out, reject=True)
             # Solve the two original queries without any supplied proof.
             isolated=src.split("# Synthesize")[0]+"%query eval input _. %query of input _."
             answer=run(isolated,"--proof")

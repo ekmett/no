@@ -1066,6 +1066,65 @@ impl Parser {
         p.run(k, false)?;
         Ok(p.program)
     }
+    fn context_block(&mut self, k: &mut Kernel) -> Result<String, String> {
+        let name = self.name()?;
+        if self.scope.contains_key(&name) {
+            return Err(format!("duplicate LF name {}", name));
+        }
+        let full = format!("{}{}", self.prefix, name);
+        self.expect(":")?;
+        let has_params = self.eat("some");
+        let mut fields = Vec::new();
+        let mut parameters = 0;
+        for params in [true, false] {
+            if params && !has_params {
+                continue;
+            }
+            if !params {
+                self.expect("block")?;
+            }
+            let start = fields.len();
+            while self.eat("{") {
+                let q = if params || self.eat("0") {
+                    Qty::Zero
+                } else if self.eat("1") {
+                    Qty::One
+                } else {
+                    if self.peek() == "w" && self.tokens[self.at + 1].text != ":" {
+                        self.at += 1;
+                    }
+                    Qty::Many
+                };
+                let at = self.at;
+                let label = self.binder()?;
+                self.expect(":")?;
+                let domain = self.expr(k)?;
+                self.expect("}")?;
+                self.tokens[at].local = Some(at);
+                self.locals.push((label.clone(), Some(at)));
+                fields.push((q, domain, k.remember_name(label)));
+            }
+            if start == fields.len() {
+                return Err("expected a nonempty context telescope".into());
+            }
+            if params {
+                parameters = fields.len();
+            }
+        }
+        self.expect(".")?;
+        let length = fields.len() - parameters;
+        let mut ty = crate::lf::NAT;
+        while let Some((q, a, label)) = fields.pop() {
+            self.locals.pop();
+            ty = k.push(Node::Pi(q, a, ty, Binder::Named(label)));
+        }
+        let ty = self.elaborate(k, ty, None)?;
+        k.block(full.clone(), ty, parameters, length)?;
+        if !self.prefix.is_empty() {
+            self.scope.insert(name, full.clone());
+        }
+        Ok(format!("%block {}", full))
+    }
     fn declaration_body(
         &mut self,
         k: &mut Kernel,
@@ -1087,6 +1146,37 @@ impl Parser {
             self.expect(".")?;
             k.foundation()?;
             return Ok("%use foundation".to_string());
+        }
+        if self.eat("%block") {
+            return self.context_block(k);
+        }
+        if self.eat("%worlds") {
+            self.expect("(")?;
+            let mut blocks = Vec::new();
+            if !self.eat(")") {
+                loop {
+                    let input = self.reference()?;
+                    blocks.push(self.resolved(input)?);
+                    if self.eat(")") {
+                        break;
+                    }
+                    self.expect("|")?;
+                }
+            }
+            let mut families = Vec::new();
+            while self.eat("(") {
+                let input = self.reference()?;
+                let name = self.resolved(input)?;
+                let mut arity = 0;
+                while self.eat("_") {
+                    arity += 1;
+                }
+                self.expect(")")?;
+                families.push((name, arity));
+            }
+            self.expect(".")?;
+            k.worlds(&blocks, &families)?;
+            return Ok("%worlds".into());
         }
         if self.eat("%terminates") {
             let key = self.name()?;

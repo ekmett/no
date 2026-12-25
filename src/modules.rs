@@ -104,10 +104,13 @@ impl Modules {
             while !unit.peek().is_empty() {
                 let line = unit.tokens[unit.at].line;
                 if !ident(unit.peek())
-                    && !matches!(unit.peek(), "%check" | "%data" | "%mode" | "%terminates")
+                    && !matches!(
+                        unit.peek(),
+                        "%check" | "%data" | "%mode" | "%terminates" | "%block" | "%worlds"
+                    )
                 {
                     return Err(format!(
-                        "{} line {}: imported files accept LF declarations, %mode, %terminates and %check",
+                        "{} line {}: imported files accept LF declarations, modes, orders, context schemas and %check",
                         name, line
                     ));
                 }

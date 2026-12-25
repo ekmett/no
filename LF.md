@@ -15,6 +15,8 @@ period. Use `#` for comments.
 | `%check t : A.` | Check an explicit term |
 | `%norm t : A.` | Check a term and read back its normal form |
 | `%find h through n : A.` | Search for and check a natural counterexample |
+| `%block b : block {1 h : a}.` | Declare a graded block of local hypotheses |
+| `%worlds (b) (p _ _).` | Check hypothetical extensions against a family’s context schema |
 | `%terminates X (p X _).` | Check direct recursive descent on a known input |
 | `%mode p +X -Y.` | Check input and output dependencies in direct LF clauses |
 | `%query goal.` | Search the executable fragment |
@@ -546,6 +548,12 @@ a known term `M` and a determined output value `V`. The argument names
 must be distinct. A star means the mode imposes no requirement on
 that argument. Modes and grades are separate. A successful check leaves
 coverage, context and termination obligations open.
+
+[Graded blocks](TWELF.md#graded-context-blocks) describe the local
+hypotheses that a premise may introduce. Write `%worlds () (p _).` for
+the empty world or `%worlds (a | b) (p _).` for repeated blocks chosen
+from `a` and `b`. Fields have quantity `w` by default. A `some`
+parameter belongs to the context preceding its block.
 
 [A termination order](TWELF.md#descent-on-derivations) selects one
 explicit input, as in `%terminates E (pres E _ _).`. In the supported

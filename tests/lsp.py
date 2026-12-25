@@ -400,6 +400,13 @@ def run():
     assert "does not decrease" in replace(2,relation+modes+order+"loop : rel X Y -> rel X Y.")[0]["message"]
     assert replace(3,relation+modes+"loop : rel X Y -> rel X Y.")==[]
     close(3)
+    blocks="a : type. p : type.\n%block local : block {1 u : a}.\n%worlds (local) (p).\n"
+    use="under : (a -o p) -> p."
+    assert open_doc(blocks+use)==[]
+    assert doc("definition",position=pos(2,10))[0]["range"]==span(1,7,12)
+    assert "inadmissible context" in replace(2,blocks.replace("1 u","w u")+use)[0]["message"]
+    assert replace(3,blocks+use)==[]
+    close(3)
     # All imported text comes from unsaved sibling buffers.
     lib="file:///private/project/Lib.no"
     client="file:///private/project/Main.no"

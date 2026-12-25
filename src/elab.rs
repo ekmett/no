@@ -1068,3 +1068,40 @@ pub fn generalize(
     e.k.has_implicits = true;
     Ok((body, params))
 }
+
+// Recover block parameters from the complete graded telescope. Matching
+// under binders reuses the elaborator's scope and occurs checks. Equality
+// and parameter typing are separate checks after all holes are filled.
+pub fn match_block(
+    k: &mut Kernel,
+    schema: Id,
+    count: usize,
+    expected: Id,
+    locals: &[Id],
+) -> Result<(), String> {
+    let written = HashSet::new();
+    let mut e = Elab::new(k, &written, locals, None);
+    let d = locals.len();
+    let mut pattern = schema;
+    let mut params = Vec::new();
+    for i in 0..count {
+        let Pi(_, dom, body, _) = e.k.node(pattern) else {
+            return Err("invalid block parameter".into());
+        };
+        let h = e.fresh(TYPE, i);
+        params.push((h, dom));
+        pattern = e.k.subst(body, h)?;
+    }
+    e.constrain(pattern, expected, d)?;
+    for (hole, dom) in params {
+        let t = e.copy(hole, d, d, None, true)?;
+        let a = e.copy(dom, d, d, None, true)?;
+        e.k.check_parameter(t, a, locals)?;
+    }
+    let filled = e.copy(pattern, d, d, None, true)?;
+    if e.k.equal_at(filled, expected, d)? {
+        Ok(())
+    } else {
+        Err("context mismatch".into())
+    }
+}

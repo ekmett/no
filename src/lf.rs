@@ -7,6 +7,8 @@ mod data;
 pub mod modes;
 #[path = "nbe.rs"]
 mod nbe;
+#[path = "worlds.rs"]
+mod worlds;
 use crate::lf_parse::Parser;
 use crate::number::{Pool, Word};
 use crate::usage::Qty;
@@ -92,6 +94,8 @@ struct Local {
 // to immutable prefixes of the arenas and do not clone the signature.
 #[derive(Clone, Copy)]
 pub struct Mark {
+    worlds: usize,
+    blocks: usize,
     modes: usize,
     orders: usize,
     nodes: usize,
@@ -103,6 +107,8 @@ pub struct Mark {
     list_ops: Option<(Id, Id)>,
 }
 pub struct Kernel {
+    worlds: Vec<worlds::World>,
+    blocks: Vec<worlds::Block>,
     modes: Vec<modes::Mode>,
     orders: Vec<(Id, usize)>,
     pub void: Id,
@@ -128,6 +134,8 @@ pub struct Kernel {
 impl Kernel {
     pub fn new(fuel: usize) -> Self {
         let mut k = Self {
+            worlds: Vec::new(),
+            blocks: Vec::new(),
             modes: Vec::new(),
             orders: Vec::new(),
             void: 0,
@@ -182,6 +190,8 @@ impl Kernel {
     }
     pub fn mark(&self) -> Mark {
         Mark {
+            worlds: self.worlds.len(),
+            blocks: self.blocks.len(),
             modes: self.modes.len(),
             orders: self.orders.len(),
             nodes: self.nodes.len(),
@@ -195,6 +205,8 @@ impl Kernel {
     }
     pub fn rewind(&mut self, m: Mark) {
         self.context.clear();
+        self.worlds.truncate(m.worlds);
+        self.blocks.truncate(m.blocks);
         self.modes.truncate(m.modes);
         self.orders.truncate(m.orders);
         self.truncate(m.nodes);
@@ -358,7 +370,9 @@ impl Kernel {
         self.decls[&id].0
     }
     pub fn declared(&self, name: &str) -> bool {
-        name == "Void" || self.globals.contains_key(name)
+        name == "Void"
+            || self.globals.contains_key(name)
+            || self.blocks.iter().any(|b| b.name == name)
     }
     pub fn lookup(&mut self, name: &str) -> Result<Id, String> {
         // Legacy spelling resolves to the same constant. Keep one
@@ -373,6 +387,7 @@ impl Kernel {
             return Err(format!("duplicate LF name {}", name));
         }
         self.check_modes(name, ty)?;
+        self.check_worlds(name, ty)?;
         let id = self.push(Const);
         self.globals.insert(name.to_string(), id);
         self.decls.insert(id, (ty, value));
