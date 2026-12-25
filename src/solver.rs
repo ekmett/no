@@ -1020,9 +1020,12 @@ impl State {
         program: &Program,
         p: &mut Pool,
         decoded: bool,
-        left: Option<&mut usize>,
+        mut payment: Option<(&mut usize, bool)>,
     ) -> Step {
-        let conversion = left.map(|left| (program, left));
+        let conversion = payment
+            .as_mut()
+            .filter(|(_, convert)| *convert)
+            .map(|(left, _)| (program, &mut **left));
         let (name, args) = match self.heap[self.get(id)].clone() {
             Term::Pending => return Step::Wait,
             Term::Define(v, expr) => return self.equal(v, expr, p, conversion),
@@ -1039,6 +1042,28 @@ impl State {
             },
             _ => return Step::Error("expected a relation or an equation".to_string()),
         };
+        if let Some(view) = program.predicate(&name, args.len()) {
+            let Some((left, _)) = payment else {
+                return Step::Wait;
+            };
+            let Some(rest) = left.checked_sub(view.cost) else {
+                *left = 0;
+                return Step::Exhausted;
+            };
+            *left = rest;
+            // Share the source wires and keep the original call for evidence.
+            let args = view.apply(&args, &mut self.heap);
+            // A transient tuple cannot suspend. Keep the sealed constraint's
+            // failures, and enter the clauses for all remaining evidence.
+            let op = program.aggregate(&view.family, args.len());
+            if self.plans.is_none()
+                && !(op == Some(Aggregate::Permutation) && self.free(args[0]))
+                && matches!(self.global(op, &args, p, decoded), Some(Step::Fail))
+            {
+                return Step::Fail;
+            }
+            return self.clauses(id, program, view.family.clone(), args, decoded);
+        }
         if name == builtin::NEGATE {
             return self.decision(id, p);
         }
@@ -1082,14 +1107,8 @@ impl State {
             return self.cells(&args, true, p);
         }
         if self.plans.is_none() {
-            let step = match program.aggregate(&name, args.len()) {
-                Some(Aggregate::AtMost) if !decoded => capacity::suspend(self, &args, p),
-                Some(Aggregate::Permutation | Aggregate::AllDifferent) => {
-                    self.aggregate(&args, true, p)
-                }
-                _ => None,
-            };
-            if let Some(step) = step {
+            if let Some(step) = self.global(program.aggregate(&name, args.len()), &args, p, decoded)
+            {
                 return step;
             }
         }
@@ -1106,6 +1125,19 @@ impl State {
             }
         }
         self.clauses(id, program, name, args, decoded)
+    }
+    fn global(
+        &mut self,
+        op: Option<Aggregate>,
+        args: &[Id],
+        p: &mut Pool,
+        decoded: bool,
+    ) -> Option<Step> {
+        match op? {
+            Aggregate::AtMost if !decoded => capacity::suspend(self, args, p),
+            Aggregate::Permutation | Aggregate::AllDifferent => self.aggregate(args, true, p),
+            _ => None,
+        }
     }
     fn clauses(
         &mut self,
@@ -1154,6 +1186,9 @@ impl State {
             }
         }
         if !found {
+            if program.blocked(&name) {
+                return Step::Wait;
+            }
             return Step::Error(format!(
                 "undefined relation {}/{}",
                 builtin::spelling(&name),
@@ -1174,12 +1209,12 @@ impl State {
         })
     }
     fn enter_rule(&mut self, program: &Program, rule: usize, args: &[Id], id: Id) {
-        self.enter_frame(&program.clauses[rule], args, id, Some(rule));
+        self.enter_frame(&program.clauses[rule], args, id, Some((program, rule)));
     }
     fn enter(&mut self, c: &Clause, args: &[Id], id: Id) {
         self.enter_frame(c, args, id, None);
     }
-    fn enter_frame(&mut self, c: &Clause, args: &[Id], id: Id, rule: Option<usize>) {
+    fn enter_frame(&mut self, c: &Clause, args: &[Id], id: Id, rule: Option<(&Program, usize)>) {
         if let Some(plans) = self.plans.take() {
             let Some(plan) = plans.select(&c.label) else {
                 self.goals.push(Goal::Conflict);
@@ -1188,10 +1223,17 @@ impl State {
             plan.apply(&mut self.heap);
             self.goals
                 .extend(plan.fields.iter().rev().copied().map(Goal::Field));
-            let Term::Call(_, args) = &self.heap[id] else {
+            // Applying a plan replaces the heap. Project the realigned
+            // source slots for this arm, never reuse pre-plan offsets.
+            let Term::Call(name, args) = &self.heap[id] else {
                 unreachable!()
             };
-            self.enter_frame(c, &args.clone(), id, rule);
+            let view = rule.and_then(|(p, _)| p.predicate(name, args.len()));
+            let mut args = args.clone();
+            if let Some(view) = view {
+                args = view.apply(&args, &mut self.heap);
+            }
+            self.enter_frame(c, &args, id, rule);
             self.goals
                 .extend(plan.setup.iter().copied().rev().map(Goal::Run));
             return;
@@ -1208,7 +1250,7 @@ impl State {
             }
         }
         for t in &c.nodes {
-            if let (History::Templates(templates), Some(rule)) = (&mut self.history, rule) {
+            if let (History::Templates(templates), Some((_, rule))) = (&mut self.history, rule) {
                 checkpoint::Template::record(templates, t, self.heap.len(), off, rule);
             }
             self.heap.push(t.shift(off));
@@ -2697,7 +2739,7 @@ fn drive(
                     prog,
                     p,
                     decoder.is_some(),
-                    convert.then_some(&mut *budget),
+                    Some((&mut *budget, convert)),
                 ),
                 Some(Goal::Equal(a, b)) => s.equal(a, b, p, conversion),
                 Some(Goal::Field(FieldConstraint::Index(a, b))) => {
@@ -3076,6 +3118,36 @@ fn pending_view_resumes_below_the_already_expanded_head() -> Result<(), String> 
 }
 
 #[test]
+fn predicate_forwarding_charges_fields_before_allocation() -> Result<(), String> {
+    let mut k = Kernel::new(100_000);
+    let mut parser = crate::discovery::parser(
+        "empty : nat -> nat -> type. blocked : nat -> type = empty 1.
+         p : nat -> nat -> nat -> type. dup : nat -> type = x => p x 1 x. ok : p 2 1 2.
+         %query blocked _. %query dup _.",
+    )?;
+    parser.run(&mut k, false)?;
+    let program = &parser.program;
+    let mut pool = k.pool().clone();
+    for (index, q) in program.queries.iter().enumerate() {
+        let mut s = State {
+            heap: q.instantiate().0,
+            ..State::default()
+        };
+        let mut left = 3; // Two wires, one fixed field and its new slot need four.
+        let mark = s.heap.len();
+        for _ in 0..2 {
+            let step = s.call(q.root, program, &mut pool, false, Some((&mut left, true)));
+            assert!(matches!(
+                (index, step),
+                (0, Step::Wait) | (1, Step::Exhausted)
+            ));
+            assert_eq!(s.heap.len(), mark);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn source_typing_selects_conversion_even_without_reconstruction() -> Result<(), String> {
     let mut k = Kernel::new(100_000);
     let mut parser = crate::discovery::parser(
@@ -3119,7 +3191,7 @@ fn source_typing_selects_conversion_even_without_reconstruction() -> Result<(), 
     ] {
         let id = s.push(node);
         assert!(matches!(
-            s.call(id, prog, &mut pool, false, Some(&mut fuel)),
+            s.call(id, prog, &mut pool, false, Some((&mut fuel, true))),
             Step::Done
         ));
         while let Some(Goal::Equal(x, y)) = s.goals.pop() {

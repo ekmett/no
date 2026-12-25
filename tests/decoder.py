@@ -197,9 +197,9 @@ go : allDifferent [A,B] -o wire A B -o flip C -o plan A B C.
     assert run(numeric, "--proof") == ["%check yes : (p (erase 1) 1)."]
     assert run("x : nat. y : nat = x. p : nat -> type. yes : p y. %query p x.") == ["p x"]
     # The same visible alias has two arities after delayed alignment.
-    short = ("box : type. pack : {0 i : nat} -> nat -> box. "
-             "alias : {0 i : nat} -> nat -> box = pack. maker : type = nat -> box. "
-             "p : {0 a : type} -> a -> nat -> type. "
+    packing = ("box : type. pack : {0 i : nat} -> nat -> box. "
+               "alias : {0 i : nat} -> nat -> box = pack. maker : type = nat -> box. ")
+    short = (packing + "p : {0 a : type} -> a -> nat -> type. "
              "left : p {maker} (pack {3}) 1. right : p {box} (pack {1} 3) 2. ")
     aligned = short + "%query all p (alias 3) _."
     assert run(aligned) == ["p {maker} (alias {3}) 1", "p {box} (alias {1} 3) 2"]
@@ -209,6 +209,19 @@ go : allDifferent [A,B] -o wire A B -o flip C -o plan A B C.
     checked = Path(directory) / "aligned.proof"
     checked.write_text("\n".join(graph) + "\n")
     run(single, "--verify-proof", checked)
+    # Alignment resizes the heap. Rebuild the fixed prefix using the
+    # slots selected for each branch.
+    nested = (packing + "holder : type. wrap : {0 a : type} -> a -> holder. "
+              "tag : nat -> holder -> nat -> type. view : holder -> nat -> type = tag 4. "
+              "left : view (wrap {maker} (pack {3})) 1. right : view (wrap {box} (pack {1} 3)) 2. ")
+    query = "%query all view (wrap (alias 3)) _."
+    known = ["view (wrap {maker} (alias {3})) 1", "view (wrap {box} (alias {1} 3)) 2"]
+    assert run(nested + query) == known
+    assert run(nested + query, "--draw") == run(nested + query, "--draw", "--cold")
+    # A clause under the other spelling has no precomputed alignment.
+    mixed = nested + "other : tag 4 (wrap {box} (pack {2} 3)) 3. " + query
+    assert run(mixed) == known + ["unresolved"]
+    run(mixed, "--bits", "-", error=True)
     # An apparent recursive binding can disappear under a definition.
     # Reverse both the encounter order and the direction of the equations.
     cycle = ("color : type. red : color. box : color -> color. "
@@ -296,6 +309,36 @@ go : allDifferent [A,B] -o wire A B -o flip C -o plan A B C.
     assert sorted(answers)==["p 1","p 2"]
     assert masses=={"p 1":(4,Fraction(3,4)),"p 2":(1,Fraction(1,8))}
     assert failed==(1,Fraction(1,8))
+    # A predicate alias changes the matching tuple, never the proof label.
+    # Both spellings see the same order, duplicate and failed address.
+    gated = ("color : type. red : color. blue : color. gate : color -> nat -> type. "
+             "take : nat -> type = n => gate red n. "
+             "direct : gate red 1. via : take 2. miss : gate blue 3. again : gate red 2. ")
+    called = gated + "%query all take _."
+    expanded = gated.replace("via : take", "via : gate red") + "%query all gate red _."
+    assert run(called) == ["take 1", "take 2", "take 2"]
+    for flags in [("--bits", "10"), ("--draw", "--weight", "via=5"), ("--draw", "--cold")]:
+        assert run(called, *flags) == [s.replace("gate red", "take") for s in run(expanded, *flags)]
+    answers, counts, rejected = classes(called, "--weight", "via=5")
+    assert sorted(answers) == ["take 1", "take 2"]
+    assert counts == {"take 1": (1, Fraction(1,8)), "take 2": (2, Fraction(3,4))}
+    assert rejected == (1, Fraction(1,8))
+    diag = ("edge : nat -> nat -> type. diag : nat -> type = n => edge n n. "
+            "loop : edge 1 1. absent : edge 1 2. here : diag 2. ")
+    assert run(diag + "%query all diag _.") == ["diag 1", "diag 2"]
+    assert run(diag + "%query all edge X X.") == ["edge 1 1", "edge 2 2"]
+    # Numeric views still act on the original argument slots.
+    arithmetic = ("double : nat -> nat = n => mul 2 n. pair : nat -> nat -> type. "
+                  "take : nat -> type = pair 3. hit : pair 3 (double 2). another : take 6. "
+                  "%query all take (double X).")
+    assert run(arithmetic) == ["take (double 2)", "take (double 3)"]
+    assert sorted(run(arithmetic, "--draw-answers")) == ["take 4", "take 6"]
+    assert run(arithmetic, "--draw") == run(arithmetic, "--draw", "--cold")
+    # Fully ignored inputs leave open preimages. An existing named fact
+    # does not close the rest of that family.
+    erased = called.replace("n => gate red n", "n => gate red 1")
+    assert "unresolved" in run(erased)
+    run(erased, "--bits", "-", error=True)
     # Closed aliases inside a list must agree with their values in either
     # a premise or a fact. Two matching facts give one key with two paths.
     for ty,x,y,lit,bad in (("nat","3","add 2 1","3","4"),

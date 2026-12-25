@@ -1,0 +1,255 @@
+//! Dispatch transparent predicates through one source-ordered family.
+use super::{
+    reducible, visible, BTreeSet, Builder, HashMap, HashSet, Id, Kernel, Node, Program, Scope,
+    Term, INT, NAT,
+};
+
+// An alias of a rigid family retains each input at least once. Links name
+// caller slots, never fresh variables. Fixed fields are closed atoms.
+pub struct Predicate {
+    pub family: String,
+    arity: usize,
+    fields: Vec<Term>,
+    pub cost: usize,
+}
+
+enum Dispatch {
+    Unchanged,
+    Incomplete(String),
+    Forward(Predicate),
+}
+
+impl Predicate {
+    pub fn apply(&self, args: &[Id], nodes: &mut Vec<Term>) -> Vec<Id> {
+        self.fields
+            .iter()
+            .map(|field| match field {
+                Term::Link(i) => args[*i],
+                _ => {
+                    nodes.push(field.clone());
+                    nodes.len() - 1
+                }
+            })
+            .collect()
+    }
+
+    pub fn width(&self) -> usize {
+        self.fields.len()
+    }
+
+    // Saturate with distinct neutral inputs. Type checking has already
+    // validated the domains. Exclude dependent or functional fields and
+    // any expression that needs inversion to recover a caller's input.
+    fn project(k: &mut Kernel, scope: &Scope, head: Id) -> Result<Dispatch, String> {
+        let mut ty = k.constant_type(head);
+        let mut domains = Vec::new();
+        while let Node::Pi(_, domain, body, _) = k.node(ty) {
+            k.tick()?;
+            domains.push(domain);
+            ty = body;
+        }
+        if ty != crate::lf::TYPE {
+            return Ok(Dispatch::Unchanged);
+        }
+        let arity = domains.len();
+        let mut t = head;
+        for i in 0..arity {
+            let x = k.push(Node::Var(i));
+            t = k.push(Node::App(t, x));
+        }
+        let normalized = k.whnf(t)?;
+        let Some(target) = k.rigid_head(normalized) else {
+            return Ok(Dispatch::Unchanged);
+        };
+        // A comparison and a transparent predicate can each already
+        // supply a decide branch. Neither is an ordinary rigid relation.
+        if matches!(target, NAT | INT) || k.comparison_head(target) {
+            return Ok(Dispatch::Unchanged);
+        }
+        let Some(family) = k.spelling(target).map(str::to_owned) else {
+            return Ok(Dispatch::Unchanged);
+        };
+        if !visible(scope, &family) || k.lookup(&family) != Ok(target) {
+            return Ok(Dispatch::Incomplete(family));
+        }
+        let mut b = Builder::default();
+        let root = b.lower(k, scope, normalized, 0)?;
+        let Term::Call(_, args) = &b.nodes[root] else {
+            return Ok(Dispatch::Incomplete(family));
+        };
+        let mut retained = vec![false; arity];
+        let mut simple = true;
+        let mut ty = k.constant_type(target);
+        for &slot in args {
+            let Node::Pi(_, domain, body, _) = k.node(ty) else {
+                simple = false;
+                break;
+            };
+            domains.push(domain);
+            ty = body;
+            match &b.nodes[slot] {
+                Term::Link(i) if *i < arity => retained[*i] = true,
+                Term::Num(_) => (),
+                Term::Call(f, xs) if xs.is_empty() && visible(scope, f) => (),
+                _ => simple = false,
+            }
+        }
+        for domain in domains {
+            let domain = k.whnf(domain)?;
+            simple &= k.fixed_under(domain, 0) && !matches!(k.node(domain), Node::Pi(..));
+        }
+        if !simple || ty != crate::lf::TYPE || !retained.iter().all(|x| *x) {
+            return Ok(Dispatch::Incomplete(family));
+        }
+        let fields: Vec<_> = args.iter().map(|&slot| b.nodes[slot].clone()).collect();
+        Ok(Dispatch::Forward(Self {
+            family,
+            arity,
+            cost: fields.len()
+                + fields
+                    .iter()
+                    .filter(|t| !matches!(t, Term::Link(_)))
+                    .count(),
+            fields,
+        }))
+    }
+}
+
+impl Program {
+    pub fn predicate(&self, name: &str, arity: usize) -> Option<&Predicate> {
+        self.predicates.get(name).filter(|view| view.arity == arity)
+    }
+
+    pub fn canonical<'a>(&'a self, name: &'a str, arity: usize) -> (&'a str, usize) {
+        self.predicate(name, arity)
+            .map_or((name, arity), |p| (p.family.as_str(), p.width()))
+    }
+
+    pub fn blocked(&self, name: &str) -> bool {
+        self.blocked.contains(name)
+    }
+
+    pub(super) fn resolve_predicates(
+        &mut self,
+        k: &mut Kernel,
+        names: BTreeSet<Id>,
+        used: &mut BTreeSet<(Id, usize)>,
+    ) -> Result<(), String> {
+        let mut unsupported = HashMap::new();
+        for id in names {
+            let Some(name) = k.spelling(id).map(str::to_owned) else {
+                continue;
+            };
+            if !visible(&self.scope, &name) || k.lookup(&name) != Ok(id) {
+                continue;
+            }
+            match Predicate::project(k, &self.scope, id)? {
+                Dispatch::Unchanged => (),
+                Dispatch::Forward(view) => {
+                    for field in &view.fields {
+                        if let Term::Call(f, _) = field {
+                            let decl = k.lookup(f)?;
+                            if reducible(k, decl) {
+                                used.insert((decl, 0));
+                            }
+                        }
+                    }
+                    self.predicates.insert(name, view);
+                }
+                Dispatch::Incomplete(target) => {
+                    self.blocked.insert(name.clone());
+                    unsupported.insert(name, target);
+                }
+            }
+        }
+        if self.predicates.is_empty() && unsupported.is_empty() {
+            return Ok(());
+        }
+        // Replace the matching tuple in place. Declaration order, proof
+        // arguments, source line and the decoder's weight label stay intact.
+        let mut covered = HashSet::new();
+        for c in &mut self.clauses {
+            let Some(label) = c.constructor.as_deref() else {
+                continue;
+            };
+            if label == "decide" {
+                continue;
+            }
+            if let Some(name) = unsupported.get(&c.name) {
+                self.blocked.insert(name.clone());
+            }
+            let Some(view) = self.predicates.get(&c.name) else {
+                continue;
+            };
+            if c.head.len() != view.arity {
+                continue;
+            }
+            let id = k.lookup(label)?;
+            let mut ty = k.constant_type(id);
+            let mut first_order = true;
+            while let Node::Pi(_, dom, body, _) = k.node(ty) {
+                let domain = k.whnf(dom)?;
+                first_order &= !matches!(k.node(domain), Node::Pi(..));
+                ty = body;
+            }
+            for t in &c.nodes {
+                k.tick()?;
+                first_order &= !matches!(t, Term::Pending | Term::Apply(..));
+            }
+            if !first_order {
+                // Retain the original owner and its higher-order coverage obligation.
+                continue;
+            }
+            for _ in 0..view.cost {
+                k.tick()?;
+            }
+            c.head = view.apply(&c.head, &mut c.nodes);
+            c.name = view.family.clone();
+            covered.insert(id);
+        }
+        // A visible name can refer to a module whose clauses are not
+        // open. Never allocate a tuple for a call that can only suspend.
+        let mut active = HashSet::new();
+        for c in &self.clauses {
+            k.tick()?;
+            active.insert((c.name.as_str(), c.head.len()));
+        }
+        self.predicates.retain(|name, view| {
+            let available = active.contains(&(view.family.as_str(), view.width()));
+            if !available {
+                self.blocked.insert(name.clone());
+            }
+            available
+        });
+        self.resolution.retain(|_, ids| {
+            ids.retain(|id| !covered.contains(id));
+            !ids.is_empty()
+        });
+        if !self.blocked.is_empty() {
+            // A caller cannot claim exhaustive coverage through a premise
+            // whose alias cannot be projected, even if a fact does match.
+            let mut users = HashMap::<&str, Vec<&str>>::new();
+            for (name, view) in &self.predicates {
+                users.entry(&view.family).or_default().push(name);
+            }
+            for c in &self.clauses {
+                for &g in &c.body {
+                    k.tick()?;
+                    if let Term::Call(name, _) = &c.nodes[g] {
+                        users.entry(name).or_default().push(&c.name);
+                    }
+                }
+            }
+            let mut todo: Vec<_> = self.blocked.iter().cloned().collect();
+            while let Some(name) = todo.pop() {
+                for &caller in users.get(name.as_str()).into_iter().flatten() {
+                    k.tick()?;
+                    if self.blocked.insert(caller.to_owned()) {
+                        todo.push(caller.to_owned());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}

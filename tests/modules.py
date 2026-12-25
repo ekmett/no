@@ -154,6 +154,22 @@ with tempfile.TemporaryDirectory() as path:
     assert run(surface + "%query p _.") == "unresolved\n"
     assert run(surface + "%query p a.") == "Surface::p Surface::a\n"
 
+    # Only opened declarations supply clauses. A public fixed field can
+    # still have a private definition, and a local spelling stays separate.
+    put("Palette", "color : type. ink : color.")
+    put("Rules", "%import Palette. hot : Palette::color = Palette::ink. "
+        "gate : Palette::color -> nat -> type. take : nat -> type = gate hot. "
+        "one : gate hot 1. two : take 2.")
+    assert run("%import Rules. %query Rules::take _.") == "unresolved\n"
+    own = "%import Rules. local : nat -> type = Rules::take. %query local _."
+    assert run(own) == "unresolved\n"
+    run(own, "--bits", "-", reject="higher-order")
+    opened = "%import Rules. %open Rules. "
+    assert run(opened + "%query all take _.") == "Rules::take 1\nRules::take 2\n"
+    run(opened + "%query gate Palette::ink _.", reject="unknown LF name")
+    assert run("%import Rules. take : nat -> type. local : take 9. "
+               "%query all take _.") == "take 9\n"
+
     # A public child can determine a variable while the underlying
     # constant stays private. A premise can compare it to another alias.
     put("Pigment", "color : type. red : color. blue : color.")

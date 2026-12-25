@@ -147,11 +147,12 @@ impl Program {
         q.checked_head && !self.views.is_empty()
     }
 
-    // Resolve only actual data occurrences in checked clauses and aligned
-    // queries. Predicate dispatch belongs to the source family, not its body.
+    // Collect actual checked definitions, including a predicate passed
+    // as a callback. Only checked fields participate in data conversion.
     pub(super) fn resolve_views(&mut self, k: &mut Kernel) -> Result<(), String> {
         let mut used = BTreeSet::new();
-        let mut collect = |nodes: &[Term], goals: &[Id], query: Option<&Query>| {
+        let mut predicates = BTreeSet::new();
+        let mut collect = |nodes: &[Term], goals: &[Id], query: Option<&Query>, data: bool| {
             let mut skip = None;
             let plans = query.and_then(Query::plans);
             let edits = plans.iter().flat_map(|p| p.edits()).map(|(i, t)| (*i, t));
@@ -161,14 +162,17 @@ impl Program {
                 let Term::Call(name, args) = node else {
                     continue;
                 };
-                if query.is_some_and(|q| q.root == slot) {
-                    continue;
-                }
                 if !k.declared(name) {
                     continue;
                 }
                 let Ok(head) = k.lookup(name) else { continue };
                 if !reducible(k, head) {
+                    continue;
+                }
+                if k.definition(head).is_some() {
+                    predicates.insert(head);
+                }
+                if !data || query.is_some_and(|q| q.root == slot) {
                     continue;
                 }
                 let goals =
@@ -178,12 +182,20 @@ impl Program {
                 }
             }
         };
-        for q in self.queries.iter().filter(|q| q.checked_head) {
-            collect(q.pattern(), &q.setup, Some(q));
+        for q in &self.queries {
+            collect(q.pattern(), &q.setup, Some(q), q.checked_head);
+        }
+        for c in &self.clauses {
+            collect(&c.nodes, &c.body, None, c.constructor.is_some());
         }
         for c in self.clauses.iter().filter(|c| c.constructor.is_some()) {
-            collect(&c.nodes, &c.body, None);
+            if let Ok(id) = k.lookup(&c.name) {
+                if k.definition(id).is_some() {
+                    predicates.insert(id);
+                }
+            }
         }
+        self.resolve_predicates(k, predicates, &mut used)?;
         // A definition can only introduce earlier declarations. Visit in
         // reverse order so each head and arity is compiled at most once.
         while let Some((head, arity)) = used.pop_last() {
@@ -256,3 +268,6 @@ impl Program {
         }))
     }
 }
+
+mod predicate;
+pub(super) use predicate::Predicate;

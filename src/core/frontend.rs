@@ -335,6 +335,8 @@ pub struct Program {
     pub resolution: HashMap<Option<Id>, Vec<Id>>,
     result_families: HashMap<Id, Id>,
     views: HashMap<String, HashMap<usize, View>>,
+    predicates: HashMap<String, views::Predicate>,
+    blocked: HashSet<String>,
 }
 
 // The common arithmetic fragment of family bodies and constructor

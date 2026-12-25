@@ -24,6 +24,10 @@ impl Plans {
             .flat_map(|a| &a.edits)
     }
 
+    pub fn prepared(&self, label: &str) -> bool {
+        self.choices.contains_key(label)
+    }
+
     pub fn select(&self, label: &str) -> Option<&Alignment> {
         match self.choices.get(label) {
             Some(choice) => choice.as_deref(),

@@ -112,6 +112,30 @@ with tempfile.TemporaryDirectory() as tmp:
             actual = run(no, *flags, source).splitlines()
             assert sorted(actual) == sorted(expected), (body, flags, expected, actual)
 
+    # Keep the exact caller and actual constructor through alias dispatch.
+    views = ("color : type. red : color. gate : color -> nat -> type. "
+             "take : nat -> type = gate red. one : gate red 1. two : take 2. ")
+    for query, branch, expected in (("take", "0", "one : (take 1)"),
+                                    ("gate red", "1", "two : (gate red 2)")):
+        source.write_text(views + f"%query {query} _.")
+        text = run(no, "--bits", branch, "--proof", source)
+        assert text.strip() == f"%check {expected}."
+        graph = compile_proof(source, text)
+        assert graph == run(no, "--bits", branch, "--proof-graph", source)
+        source.write_text(views + "%query " + ("gate red" if query == "take" else "take") + " _.")
+        verify(source, text, reject=True)
+        verify(source, graph, reject=True)
+    # Sealed constraints reject closed contradictions before spending bits.
+    source.write_text("%use constraints. clean : list nat -> type = allDifferent. "
+                      "%query clean [1,1].")
+    assert run(no, "--bits", "-", source).strip() == "- [0/1, 1/1) no_answer"
+    # Extending an auxiliary through a view disables the derived permutation fast path.
+    source.write_text("%use constraints. allow : list nat -> type = xs => allDifferent xs. "
+                      "extra : allow [1,1]. %query permutation 2 [1,1].")
+    for flags in [(), ("--no-jit",)]:
+        assert run(no, *flags, source).strip() == "permutation 2 [1, 1]"
+        compile_proof(source, run(no, *flags, "--proof", source))
+
     # Different roots reuse arena slots when each answer trial rewinds.
     # Structural sharing must be global to the file, never to an old slot.
     module = root / "Base.no"

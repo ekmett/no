@@ -637,7 +637,26 @@ fn route(
     let Term::Call(name, args) = &q.pattern()[q.root] else {
         return Ok(route);
     };
-    let family = k.lookup(name)?;
+    if program.blocked(name) {
+        route.partial = true;
+        return Ok(route);
+    }
+    let (canonical, arity) = program.canonical(name, args.len());
+    // A delayed query prepared before projection can lack an alignment
+    // for a clause under a different spelling. It remains a pending arm.
+    if let Some(plans) = q.plans() {
+        for c in &program.clauses {
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                return Ok(route);
+            }
+            if c.name == canonical && c.head.len() == arity && !plans.prepared(&c.label) {
+                route.partial = true;
+                break;
+            }
+        }
+    }
+    let family = k.lookup(canonical)?;
     if !program.resolution.contains_key(&Some(family)) && !program.resolution.contains_key(&None) {
         return Ok(route);
     }
@@ -667,7 +686,7 @@ fn route(
                     break 'families;
                 }
                 // Even excluded arms need a projected family to dispatch.
-                if pending.is_none() && clauses.peek().is_none() {
+                if canonical != name || (pending.is_none() && clauses.peek().is_none()) {
                     route.partial = true;
                     break;
                 }
@@ -796,11 +815,12 @@ pub fn answer(
             Ok(candidate.unwrap_or_default())
         })?
     };
+    let (name, arity) = program.canonical(name, args.len());
     if result.is_empty()
         && !program
             .clauses
             .iter()
-            .any(|c| c.name == *name && c.head.len() == args.len())
+            .any(|c| c.name == name && c.head.len() == arity)
     {
         return if proof {
             Err("no ground certificate found".into())

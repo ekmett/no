@@ -757,6 +757,14 @@ choose : permutation 4 [A,B,C,D] -o ne A 4 -o ne B 4 -o ne C 4 -o
 assert sorted(run(overlap)) == sorted(run(overlap, "--no-jit")) == sorted(
     f"pick {a} {b} {c} 4 {e}" for a,b,c in itertools.permutations((1,2,3))
     for e in (2,3) if b != e)
+# Checked predicate aliases also dispatch inside legacy rules. The legacy
+# data comparison still distinguishes red from its transparent spelling.
+bridge = ("color : type. red : color. alias : color = red. gate : color -> nat -> type. "
+          "take : nat -> type = n => gate red n. one : gate red 1. two : take 2. "
+          "%rule left : raw alias. %rule emit : take N -> out N. "
+          "%rule guard : take N -> raw red -> dropped N. ")
+assert run(bridge + "%query all out _. %query dropped _.") == ["out 1", "out 2", "no_answer"]
+
 # Extending a helper invalidates pruning in both transitive callers.
 extension = "%use constraints. extra : apart 1 [1]. %query permutation 2 [1,1]."
 assert run(extension) == run(extension, "--no-jit") == ["permutation 2 [1, 1]"]

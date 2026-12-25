@@ -130,6 +130,41 @@ inferred arguments expressible in the caller's scope. The LF checker
 still checks the complete application. Bare numerals alone do not fix
 an element type, so `append [1] [2] _` needs a type such as `{nat}`.
 
+### Predicate aliases
+
+A checked predicate can fix, reorder or repeat arguments of a rigid
+relation. For example, both queries below find `1` and `2` in that order.
+
+```
+color : type. red : color.
+gate : color -> nat -> type.
+take : nat -> type = n => gate red n.
+one : gate red 1.
+two : take 2.
+%query all take _.
+%query all gate red _.
+```
+
+Both spellings use one list of active constructors in source order.
+Each constructor keeps its label, weight and proof arguments. The alias
+itself adds no choice. A newly reachable constructor can change an old
+bit address, just as adding it directly to the underlying relation would.
+Evidence uses the original query and the actual constructor. A checked
+predicate called from a `%rule` uses the same list, while legacy data
+comparison stays structural. Search-only rules cannot define LF aliases.
+
+This works for first-order, nondependent parameters when each input
+survives as a whole field and additional fields are numerals or visible
+constants. A forwarded call pays for each field and each new constant
+slot. A closed call can use a sealed constraint to reject a contradiction.
+Success still needs the original clauses. Extending a helper through an
+alias disables any specialization that relies on its original rules.
+Arithmetic decisions keep their own `decide` branches.
+
+Importing a module alone does not open its clauses. An unavailable target,
+an erased input or a missing per-clause alignment can leave search
+`unresolved`. Decoding refuses incomplete coverage.
+
 ### Scalar arguments
 
 Direct scalar indices can be bare names. For `one = 1.` and

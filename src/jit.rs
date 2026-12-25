@@ -355,7 +355,14 @@ fn exclusive(program: &Program, k: &Kernel, op: Aggregate) -> bool {
         let Some(id) = k.constraint(name) else {
             return false;
         };
-        if k.lookup(name) != Ok(id) {
+        if k.lookup(name) != Ok(id)
+            || program.blocked(name)
+            || program.clauses.iter().any(|c| {
+                program
+                    .predicate(&c.name, c.head.len())
+                    .is_some_and(|view| view.family == name)
+            })
+        {
             return false;
         }
         let mut found = false;
