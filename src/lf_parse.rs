@@ -644,7 +644,12 @@ impl Parser {
                     Qty::Zero
                 } else if self.eat("1") {
                     Qty::One
-                } else if self.eat("w") {
+                } else if self.peek() == "w" && self.tokens[self.at + 1].text != ":" {
+                    self.at += 1;
+                    Qty::Many
+                } else if !implicit && (ident(self.peek()) || self.question_name()) {
+                    // A named object binder defaults to the grade of ->.
+                    // In (w : nat), w itself is the parameter name.
                     Qty::Many
                 } else {
                     return Err("expected quantity 0, 1 or w".to_string());

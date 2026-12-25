@@ -62,7 +62,11 @@ end
 
 def query (src : String) : Option Query := do
   let "%find" :: name :: "through" :: limit :: ":" :: "not" :: "(" :: "pi" ::
-      "(" :: grade :: binder :: ":" :: "nat" :: ")" :: "." :: rest := tokens src | failure
+      "(" :: fields := tokens src | failure
+  let (grade, binder, rest) ← match fields with
+    | x :: ":" :: "nat" :: ")" :: "." :: rest => some ("w",x,rest)
+    | q :: x :: ":" :: "nat" :: ")" :: "." :: rest => some (q,x,rest)
+    | _ => none
   guard (identifier name && identifier binder)
   let bound ← limit.toNat?
   guard (bound < 2^64)

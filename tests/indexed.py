@@ -46,6 +46,11 @@ with tempfile.TemporaryDirectory() as tmp:
                 result=subprocess.run(cmd,capture_output=True,timeout=5)
                 assert result.returncode == (0 if good else fail),(candidate,result)
         proof.write_text("bad = counter 10 decide.")
+        for binder in ["n", "w"]:
+            short = original.replace("w n :",binder+" :").replace("mul n n",f"mul {binder} {binder}")
+            source.write_text(short)
+            for cmd in [[lean,source,proof],[no,"--verify-proof",proof,source]]:
+                subprocess.run(cmd,check=True,capture_output=True,timeout=5)
         for edit in [original+" x : nat.", original.replace("bad","other"),
                      original.replace("100","101"), original.replace("mul n n","mul n t"),
                      original.replace("(mul n n)","mul n n"), original.replace("20","9")]:

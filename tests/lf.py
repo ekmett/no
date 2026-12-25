@@ -30,6 +30,17 @@ def run(source, reject=None, *, flags=()):
         return result.stdout.splitlines()
 
 
+# Omitting the grade in a named pi means unrestricted use.
+run("dup : pi (m : nat). nat = fn m => add m m. %check dup : nat -> nat.")
+run("drop : pi (m : nat). nat = fn m => 0. %check drop : pi (w x : nat). nat.")
+run("dup : pi (w : nat). nat = fn w => add w w.")
+run("p : nat -> type. use : pi (m n : nat) (1 x : p n). p n = fn m n x => x.")
+run("f : pi (m : nat). nat = fn x => x. %check f : nat -o nat.","type mismatch")
+run("bad : pi (2 n : nat). nat.","expected quantity")
+run("bad : pi (1 n : nat). nat = fn x => add x x.","unavailable")
+run("bad : pi (0 n : nat). nat = fn x => x.","erased variable")
+run("bad : {n : nat} -> nat.","expected quantity")
+
 # Linear units, their duals and the small elimination boundary.
 units=(examples/"units.no").read_text()
 results=run(units)

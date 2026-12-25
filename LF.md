@@ -64,7 +64,10 @@ sources alongside any certificate intended for later replay.
   The classifier of `type` is private. The checker rejects `type : type`.
 - `pi (0 n : nat) (1 x : vec n nat). vec n nat` quantifies first over an erased
   index, then a linear vector. Quantities are `0`, `1` and `w` (unrestricted).
-  `A -o B` and `A -> B` abbreviate linear and unrestricted products.
+  For object arguments `A -o B` and `A -> B` abbreviate linear and
+  unrestricted products. A named `pi (m : nat).` binder defaults to
+  `pi (w m : nat).`. The explicit grades `0` and `1` select erased
+  and linear use. Implicit brace binders retain their explicit grades.
   Application associates left, arrows associate right, and `&` binds tighter
   than arrows. Lambda terms check against expected products.
 - `nat` literals share the solver's growable representation. Fully applied
