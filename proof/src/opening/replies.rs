@@ -81,13 +81,31 @@ impl<'a> PreparedReplies<'a> {
     // columns, even at zero weight. Literal terms and both selectors
     // come entirely from the tape and freshly recomputed weights.
     pub fn reply(&self, n: usize, z: Element) -> Result<Batch, String> {
-        if self.used.next_power_of_two().max(2) != n {
+        self.reply_with_reserve(n, z, &[])
+    }
+
+    // Audit only. The reserved coordinates follow the active rows, so
+    // they enter the reverse traversal first. Only the sums leave here.
+    pub(crate) fn reply_with_reserve(
+        &self,
+        n: usize,
+        z: Element,
+        reserve: &[[Element; 3]],
+    ) -> Result<Batch, String> {
+        let live = self.used + reserve.len();
+        if live.next_power_of_two().max(2) != n {
             return Err("wrong reply domain".into());
         }
         let f = &self.field;
         let width = self.tape.graph.bits / 8;
-        let weights = f.reverse_lagrange(n, self.used, z);
+        let mut weights = f.reverse_lagrange(n, live, z);
         let mut values = [ZERO; 3];
+        for row in reserve.iter().rev() {
+            let w = weights.next().ok_or("missing reserve weight")?;
+            for (a, &cell) in values.iter_mut().zip(row) {
+                *a = f.add(*a, f.mul(w, cell));
+            }
+        }
         let mut bytes = 0;
         let mut missing = false;
         let (bias, _cells) = self
@@ -113,7 +131,7 @@ impl<'a> PreparedReplies<'a> {
             values,
             bytes,
             #[cfg(feature = "bench")]
-            scratch_bytes: (_cells + self.used) * size_of::<Element>(),
+            scratch_bytes: (_cells + live) * size_of::<Element>(),
         })
     }
 

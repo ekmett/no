@@ -4,6 +4,9 @@ use super::{canonical, mont, Element, Field, Public, Table, Trace, ZERO};
 use crate::plan::{Gate, Row};
 use std::io::Read;
 
+#[cfg(test)]
+mod masked;
+
 pub(super) const RATE: usize = 4;
 
 type Openings = Result<[Element; 5], String>;

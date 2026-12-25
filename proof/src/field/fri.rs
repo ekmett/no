@@ -259,7 +259,7 @@ impl Field {
     }
 
     // The only inputs are the public statement, the field and proof bytes.
-    fn verify_layers(
+    pub(super) fn verify_layers(
         &self,
         statement: Statement,
         domain: &super::deep::QueryDomain<'_>,

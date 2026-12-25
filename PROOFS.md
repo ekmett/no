@@ -958,6 +958,31 @@ integer record, digest, public cut values, commitments, authentication
 paths and further FRI layers. It proves no privacy property of the public
 proof. The diagnostic row count is a test input.
 
+The [internal residual audit](proof/src/field/padding/masked.rs) exercises
+[MaskedWire](formal/MaskedWire.lean) and [MaskedMix](formal/MaskedMix.lean)
+on disclosed records. Run it with
+
+```sh
+cargo test --release --locked --manifest-path proof/Cargo.toml --lib masked_tape_and_mixed_pairs
+```
+
+The reverse tape accumulates the reserved rows first. Its three sums
+plus the public biases and selectors must agree with independent Horner
+evaluation of the same padded trace. The audit binds the trace and a
+fresh degree-below-`2n` mask before drawing the outside point and the
+sixteen weights. It reweights the native quotient, runs the existing
+FRI layer prover and verifier, and authenticates separate trace and mask
+batches at the same sampled pairs. A direct evaluation checks each
+mixed value. The public proof format and verifier remain unchanged.
+
+An authenticated link would have to bind the integer record and reserve
+before the challenge and verify each **combined** reply against them.
+Releasing the private byte sum or its reserve correction separately
+undoes the masking. Opening both the mask and mixed value reveals their
+difference at every sampled point. A privacy argument must cover those
+points, all other openings and the joint transcript, including the
+integer commitment. The audit makes no hiding claim.
+
 ### Standalone FRI openings
 
 Continue from [the integer commitment example](#commit-project-and-verify-one-revision).
