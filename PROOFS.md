@@ -1470,18 +1470,24 @@ substitute for that source's plan.
 from the signed source and width. A candidate that does not decode to
 that exact plan fails the link, including a different legal permutation.
 The ordinary `--link-signed` command still requires the source plan.
-The [test driver](tests/signed_opening.py) checks a computed square
-whose hidden input is either `2` or `−2`, and a sum with the two inputs
-reversed. All four witnesses display `4`. The driver verifies each plan
+The [test driver](tests/signed_opening.py) checks `(X − 126)²` with
+hidden input `124` or `128`, and a sum with the two inputs reversed.
+All four witnesses display `4`. The driver verifies each plan
 under its own commitment with full and compact openings, then rejects
 crossed graphs, openings and proofs. The Lean link proves agreement of
 the decoded opening and source graph. Verifying the proof against the
 actual statement file is a separate step.
 
+[OpeningRanks.lean](formal/OpeningRanks.lean) connects this link to
+a successful bounded census. At 16 bits both square openings have
+the same visible rank. Matching each opening against the eligible rows
+selects exactly its own input. At 8 bits only `124` can supply the
+answer. An accepted opening alone requires no finite census.
+
 ```sh
 cargo build --release --locked --bin no-check
 cargo build --release --locked --manifest-path proof/Cargo.toml --bin no-replay
-(cd formal && lake build SignedOpening no-lean)
+(cd formal && lake build OpeningRanks no-lean)
 NO_JOBS=1 python3 tests/signed_opening.py
 ```
 

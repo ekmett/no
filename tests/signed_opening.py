@@ -11,10 +11,9 @@ lean = root / "formal/.lake/build/bin/no-lean"
 proof = root / "proof/target/release/no-replay"
 check = root / "target/release/no-check"
 cases = {
-    "square": ("int_mul X X", [(2,), (-2,)]),
-    "sum": ("int_add X Y", [(1, 3), (3, 1)]),
+    "square": ("16", "int_mul (sub X 126) (sub X 126)", [(124,), (128,)]),
+    "sum": ("8", "int_add X Y", [(1, 3), (3, 1)]),
 }
-width = "8"
 
 
 def run(*args, reject=False, cwd=root):
@@ -51,11 +50,11 @@ def body(plan, full):
     return expanded
 
 
-def prepare(folder, name, expression, answers):
+def prepare(folder, name, width, expression, answers):
     folder.mkdir()
     (folder / "width").write_text(width)
     source = folder / "source.no"
-    source.write_text(f"{name} : int -> type = z => ne z 3 & lt z 10.\n"
+    source.write_text(f"{name} : int -> type = z => not (lt z 0) & ne z 3 & lt z 10.\n"
                       f"%query {name} ({expression}).\n")
     plan = folder / "original.air"
     plan.write_text(run(lean, "--signed-plan", width, source))
@@ -77,6 +76,7 @@ def prepare(folder, name, expression, answers):
 
 
 def prove(folder, label, kind, boundary):
+    width = (folder / "width").read_text()
     plan = folder / f"{kind}.air"
     full = folder / f"{label}.{kind}"
     nonce = folder / f"{label}.{kind}.nonce"
@@ -128,8 +128,18 @@ def verify(folder):
 with tempfile.TemporaryDirectory() as work:
     directory = Path(work)
     (directory / "cases").write_text("\n".join(cases) + "\n")
-    for name, (expr, answers) in cases.items():
-        prepare(directory / name, name, expr, answers)
+    for name, inputs in cases.items():
+        prepare(directory / name, name, *inputs)
+    square = directory / "square"
+    run(lean, "--signed-values", "8", square / "source.no", square / "left.answer")
+    run(lean, "--signed-values", "8", square / "source.no", square / "right.answer", reject=True)
+    # Compare signed numeric order with the same projection at two widths.
+    shift = directory / "shift.no"
+    shift.write_text("shift : int -> type = z => not (lt z (-50)) & lt z 50.\n"
+                     "%query shift (sub 120 (int_mul X X)).\n")
+    assert run(lean, "--answer-support", shift).splitlines() == [
+        "shift (-49)", "shift (-24)", "shift (-1)", "shift 20", "shift 39"
+    ]
     driver("prepare", directory)
     for name in cases:
         verify(directory / name)
@@ -139,4 +149,4 @@ with tempfile.TemporaryDirectory() as work:
         for label in "left", "right":
             expected = body(folder / "ordered.air", folder / f"{label}.ordered")
             assert (folder / f"{label}.body").read_bytes() == expected
-    print("Checked signed computed queries, hidden completions and separately pinned statements")
+    print("Checked signed computed queries, width-sensitive ranks, hidden completions and separately pinned statements")

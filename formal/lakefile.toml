@@ -236,6 +236,7 @@ roots = [
   "SignedText",
   "SignedGraph",
   "SignedOpening",
+  "OpeningRanks",
   "SignedSupport",
   "ScalarBounds",
   "QuadraticBounds",

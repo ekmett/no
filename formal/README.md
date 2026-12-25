@@ -1400,6 +1400,19 @@ when both the displayed and hidden coordinates coincide. This result
 associates an opening with a graph. Rust separately checks the proof
 under the actual statement and its own commitment.
 
+[OpeningRanks.lean](OpeningRanks.lean) ties this opening to a unique
+candidate rank whenever width-filtered answer support succeeds. Several
+private inputs can share that rank. Given a successful computed census,
+`matched` proves that exactly one eligible row packs to this opening,
+even if the projection picked a different representative.
+
+For computed queries the accepted answers appear in numeric tuple order.
+A shuffled traversal can visit them in another order. The
+[width comparison](../tests/signed_opening.py) constrains `120 − X²` to
+`[−50, 50)`. The first three integer answers are `−49`, `−24` and `−1`.
+The first two require a square above 127. At 8 bits `−1` keeps candidate
+rank two and becomes the first displayed answer.
+
 ### Enumerating bounded scalar answers
 
 `no-lean --answer-support SOURCE` reads one `%query` or `%query all`,
@@ -2160,6 +2173,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SignedPlan.compile_iff, ring_iff and accepted](SignedPlan.lean) | The widened record enforces the original signed ranges, equations and unique auxiliary values. | [Signed lowering](SignedText.lean) |
 | [No.SignedText.succeeds, roundtrip, compact_iff and unique](SignedText.lean) | A tuple has a record exactly when it satisfies the statement and all intermediate bounds. Its full and compact records are unique. | [Signed examples](../tests/signed.py) |
 | [No.SignedOpening.associated, linked and coordinates](SignedOpening.lean) | The derived destination order preserves the source witness. Two graphs with different hidden inputs cannot match the same compact file. | [Computed-query checks](../tests/signed_opening.py) |
+| [No.OpeningRanks.ranks, matched and numeric](OpeningRanks.lean) | A checked opening selects one eligible preimage at its visible rank. Sorting a complete draw recovers numeric order for computed queries. | [Width comparisons](../tests/signed_opening.py) |
 | [No.SignedGraph.linked](SignedGraph.lean) | The LF graph uses the recovered tuple and its definition agrees pointwise with the decoded formula. | [Signed declaration graphs](#checking-the-elaborated-signed-definition) |
 | [No.AnswerSupport.computed_exact, preimages_exact and index_order](ComputedSupport.lean) | Independent representatives recover all complete witnesses once, with one lexicographic rank per displayed key. | [Computed argument enumeration](#enumerating-bounded-scalar-answers) |
 | [No.AffineCover.Plan.rank_iff](AffineCover.lean) and [No.AffineCover.Sampler.projected](AffineSampler.lean) | Merging affine alternatives gives one rank per original candidate. Exact private probes recover supported keys with the same conditional count law. | [Correlated coordinates](#ranking-one-correlated-group) |

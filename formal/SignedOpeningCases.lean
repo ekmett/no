@@ -1,4 +1,4 @@
-import SignedOpening
+import OpeningRanks
 
 /- Test-only producer and consumer for tests/signed_opening.py.
    The caller supplies source and witness files, never a wire map. -/
@@ -54,6 +54,43 @@ private def check (dir width source : String) (d : SignedText.Problem) : IO Unit
   unless d.call.shown a == d.call.shown b && d.call.hidden a != d.call.hidden b do
     throw (IO.userError "expected different completions of the same answer")
 
+-- The shifted square has two witnesses at 16 bits. At 8 bits the
+-- larger input no longer fits. The displayed answer keeps its rank.
+private def square (dir source : String) (wide : SignedText.Problem) : IO Unit := do
+  let narrow ← requireSome "bad narrow square" (SignedText.problem "8" source)
+  let rows ← requireSome "square census" (AnswerSupport.computed wide.call)
+  let p ← requireSome "wide square" (AnswerSupport.support wide.call (SignedText.within wide))
+  let q ← requireSome "narrow square" (AnswerSupport.support narrow.call (SignedText.within narrow))
+  let key := [4]
+  let rank := p.keys.idxOf key
+  let both := OpeningRanks.eligible wide rows key
+  let one := OpeningRanks.eligible narrow rows key
+  unless p.key? rank == some key && q.key? rank == some key && p.accepts key && q.accepts key &&
+      both.length == 2 && one == [[4,124]] do
+    throw (IO.userError "width changed the rank or admitted the wrong completions")
+  for (id,h) in [("left",124),("right",128)] do
+    let text ← IO.FS.readFile s!"{dir}/{id}.compact"
+    let data ← requireSome "bad compact fields" (OpeningRanks.read text)
+    unless both.filter (fun row => OpeningRanks.payload wide row.toArray == some data) == [[4,h]] do
+      throw (IO.userError "opening did not identify its unique preimage")
+
+-- All shown answers fit at 8 bits. Two of them require a square
+-- outside the signed range before subtraction. The raw rank of -1
+-- stays fixed, its position among surviving answers changes.
+private def shifted (source : String) : IO Unit := do
+  let project (width : String) := do
+    let d ← requireSome "bad shift source" (SignedText.problem width source)
+    requireSome "bad shift support" (AnswerSupport.support d.call (SignedText.within d))
+  let p ← project "8"
+  let q ← project "16"
+  let shown := OpeningRanks.answers p
+  let some draw := AnswerShuffle.sample p (List.range p.size).reverse
+    | throw (IO.userError "bad draw")
+  unless p.keys == q.keys && OpeningRanks.answers q == [[-49],[-24],[-1],[20],[39]] &&
+      shown == [[-1],[20],[39]] && draw != shown &&
+      draw.mergeSort (fun x y => decide (x ≤ y)) == shown do
+    throw (IO.userError "confused candidate, display or traversal order")
+
 def main (args : List String) : IO Unit := do
   let [mode,root] := args | throw (IO.userError "missing test directory")
   for name in (← IO.FS.readFile s!"{root}/cases").trim.splitOn "\n" do
@@ -63,5 +100,8 @@ def main (args : List String) : IO Unit := do
     let d ← requireSome "bad source" (SignedText.problem width source)
     match mode with
     | "prepare" => prepare dir d
-    | "check" => check dir width source d
+    | "check" =>
+      check dir width source d
+      if name == "square" then square dir source d
     | _ => throw (IO.userError "unknown test mode")
+  if mode == "check" then shifted (← IO.FS.readFile s!"{root}/shift.no")
