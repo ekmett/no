@@ -176,6 +176,36 @@ with tempfile.TemporaryDirectory() as tmp:
     src.write_text(pair.replace("sub 3 Y", "sub 4 Y"))
     run(lean, "--answer-support", src, reject=True)
 
+    # The two scales fix X and T even if the target comes first. The
+    # fixed factor has no witness slot. The first visible difference
+    # determines which real input appears first in the certificate.
+    for first, inputs in (("(sub (int_mul 3 X) T)", (1000005, 3000015)),
+                          ("(sub T (int_mul X 3))", (3000015, 1000005))):
+        src.write_text("p : int -> int -> type = a b => not (ne a 0) & not (ne b (-2000010)). "
+                       f"%query p {first} (int_add (int_mul X (-5)) T).")
+        compare(src, {"p 0 (-2000010)": [inputs]})
+        record(32, (0, -2000010, *inputs))
+        record(32, (0, -2000010, *inputs[::-1]), reject=True)
+
+    # Starting with a known factor or learning it from two comparisons
+    # gives the same original row, even when the target is listed first.
+    for scale, comparisons in (
+        ("3", "not (ne (int_mul x y) t) & not (ne (int_mul 5 x) (int_add t 2000010))"),
+        ("_", "not (ne (int_mul 5 x) (int_add t 2000010)) & not (ne (int_mul x y) t) "
+              "& lt 2 y & lt y 4"),
+    ):
+        src.write_text(f"p : int -> int -> int -> type = t x y => {comparisons}. %query p _ _ {scale}.")
+        assert compare(src) == ["p 3000015 1000005 3"]
+
+    # Equal scales after reflection and distinct target roots both
+    # leave X unbounded. Neither admits a new secant.
+    src.write_text("p : int -> int -> type = t x => not (ne (int_mul x 3) t) & "
+                   "not (ne (int_mul (-3) x) (sub 0 t)). %query p _ _.")
+    run(lean, "--answer-support", src, reject=True)
+    src.write_text("p : int -> int -> int -> type = t x u => not (ne (int_mul x 3) t) & "
+                   "not (ne (int_mul 5 x) u). %query p _ _ _.")
+    run(lean, "--answer-support", src, reject=True)
+
     # Each product alone permits millions of possibilities. A change
     # of offset fixes one factor and the original product fixes its peer.
     pair = ("p : int -> int -> type = x y => not (ne (int_mul x y) 3000003) & "

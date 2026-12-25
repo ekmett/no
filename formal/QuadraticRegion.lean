@@ -151,15 +151,16 @@ private theorem walk_ok {seed : Nat → Domain} {out : Domain} {w : Assignment}
     rw [split]
     exact sum_ok here after
 
+-- The caller coalesces representatives once, before sharing this
+-- list with the grounded secant sweep.
 def project (seed : Nat → Domain) (out : Domain) (s : Form) : List (Nat × Window) :=
-  (walk seed out (collect s.entries) (point s.bias)).2
+  (walk seed out s.entries (point s.bias)).2
 
 theorem project_ok {seed : Nat → Domain} {out : Domain} {w : Assignment} {s : Form}
     (known : ∀ i, (seed i).allows (w i)) (valid : out.allows (s.eval w))
     {hint} (hit : hint ∈ project seed out s) : hint.2.allows (w hint.1) := by
   have start : (point s.bias).allows s.bias := by simp [point,Domain.allows]
-  exact (walk_ok known (collect s.entries) start
-    (out:=out) (by rw [collect_ok]; exact valid)).2 _ hit
+  exact (walk_ok known s.entries start (out:=out) valid).2 _ hit
 
 #print axioms collect_ok
 #print axioms Form.eval_product
@@ -198,23 +199,27 @@ private theorem multiply_ok {q a axes x y l r s} (stmt : Statement q a)
   unfold assignment
   rw [axes.sound stmt left,axes.sound stmt right]
 
-def expression {q} (axes : ScalarBounds.Axes q) : Expr → Option Form
+-- An already determined root is a scale, including under translation
+-- or reflection. Neither its source slot nor its check is removed.
+def expression {q} (axes : ScalarBounds.Axes q) (fixed : Nat → Option Int) : Expr → Option Form
   | .arg i => do
     let arg ← q.args[i]?
     if let some z := arg.value then return .literal z
     let (j,v) ← axes.view (.arg i)
+    if let some z := fixed j then return .literal (v.eval z)
     return .line j v
   | .lit z => some (.literal z)
   | .bin op x y => do
-    let l ← expression axes x
-    let r ← expression axes y
+    let l ← expression axes fixed x
+    let r ← expression axes fixed y
     match op with
     | .add => return l.add r
     | .sub => return l.add (r.scale (-1))
     | .mul => multiply axes x y l r
 
-theorem expression_ok {q a axes e s} (stmt : Statement q a)
-    (hit : expression (q:=q) axes e = some s) : s.eval (assignment a) = e.eval a := by
+theorem expression_ok {q a axes e s fixed} (stmt : Statement q a)
+    (known : ∀ i z, fixed i = some z → z = assignment a i)
+    (hit : expression (q:=q) axes fixed e = some s) : s.eval (assignment a) = e.eval a := by
   induction e generalizing s with
   | arg i =>
     obtain ⟨arg,h,rest⟩ := Option.bind_eq_some_iff.mp hit
@@ -229,9 +234,18 @@ theorem expression_ok {q a axes e s} (stmt : Statement q a)
       simp [fixed] at pin
       simp [Form.eval,Form.literal,total,Expr.eval,hj,pin]
     · simp [Option.bind_eq_some_iff] at rest
-      obtain ⟨i,v,found,rfl⟩ := rest
-      rw [Form.eval_line]
-      exact axes.sound stmt found
+      obtain ⟨j,v,found,step⟩ := rest
+      have val : v.eval (assignment a j) = _ := axes.sound stmt found
+      rw [← val]
+      cases h : fixed j with
+      | none =>
+        simp [h] at step
+        subst s
+        exact Form.eval_line ..
+      | some z =>
+        simp [h] at step
+        subst s
+        simp [Form.eval,Form.literal,total,known _ _ h]
   | lit z =>
     cases hit
     simp [Form.literal,Form.eval,total,Expr.eval]
@@ -256,18 +270,19 @@ def Observation.valid (w : Assignment) (row : Observation) := row.out.allows (ro
 
 -- Keep original comparisons live. In particular, no inferred window
 -- replaces the final equality or range check.
-def observe {q} (axes : ScalarBounds.Axes q) (t : Atom) : Option Observation := do
+def observe {q} (axes : ScalarBounds.Axes q) (fixed : Nat → Option Int) (t : Atom) : Option Observation := do
   guard (t.less || t.negated)
-  let lhs ← expression axes t.left
-  let rhs ← expression axes t.right
+  let lhs ← expression axes fixed t.left
+  let rhs ← expression axes fixed t.right
   return ⟨Window.cutoff t.less t.negated true 0,lhs.add (rhs.scale (-1))⟩
 
-theorem observe_ok {q a axes t row} (stmt : Statement q a) (holds : Atom.holds a t)
-    (hit : observe (q:=q) axes t = some row) : row.valid (assignment a) := by
+theorem observe_ok {q a axes t row fixed} (stmt : Statement q a)
+    (known : ∀ i z, fixed i = some z → z = assignment a i) (holds : Atom.holds a t)
+    (hit : observe (q:=q) axes fixed t = some row) : row.valid (assignment a) := by
   simp [observe,Option.bind_eq_some_iff] at hit
   obtain ⟨_,_,left,_,right,rfl⟩ := hit
   simp only [Observation.valid,Form.eval_add,Form.eval_scale,
-    expression_ok stmt left,expression_ok stmt right]
+    expression_ok stmt known left,expression_ok stmt known right]
   apply Window.cutoff_ok
   cases lt : t.less <;> cases neg : t.negated <;>
     simp [Atom.holds,Window.relates,lt,neg] at holds ⊢ <;> omega

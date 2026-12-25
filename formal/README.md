@@ -1698,6 +1698,17 @@ A different origin or opposite sign requires its own group.
 The [whole-source checks](../tests/answer_support.py) exercise both
 distinctions even when all displayed fields have known values.
 
+A [fixed scale](GroundedSecants.lean) can be literal, pinned by the query,
+or determined by the initial intervals. For example, `2 < y < 4`, `xy = t`
+and `5x = t + 2000010` give `3x = t`, then `x = 1000005`.
+The collector reads each linear row in both directions when its target
+coefficient is a unit. For `kx − t`, the offset `−k` on a constant zero
+peer supplies the secant column. Negating the entire row reverses both
+interval endpoints and the offset. This step uses the fact that the
+peer is fixed at zero. A free peer still requires matching target signs.
+No extra slot enters the assignment, so reversing the first occurrence of
+two hidden inputs changes their certificate order just as before.
+
 The same views supply bounds inside larger expressions. For example,
 `Y(−Y) ≤ 0` holds even before either endpoint of `Y` is known. In
 `X² − Y(−Y) < 5` both squares must therefore be below five. The

@@ -1,4 +1,4 @@
-import QuadraticRegion
+import GroundedSecants
 import OrderedDefinitions
 import Grouped
 
@@ -17,7 +17,7 @@ structure Producer where
 -- Canonicalization can change the orientation of a slot. Only an
 -- original representative with earlier dependencies is a producer.
 private def producer {q} (axes : ScalarBounds.Axes q) (p : Nat × Operand) : Option Producer := do
-  let e ← expression axes p.2.erase
+  let e ← expression axes (fun _ => none) p.2.erase
   guard (e.entries.all fun t => decide (t.root < p.1))
   return ⟨p.1,e.add (Form.line p.1 ⟨true,0⟩)⟩
 
@@ -57,7 +57,7 @@ private theorem scheduled {q a axes p} (stmt : Statement q a)
     (Std.HashMap.mem_toList_iff_getElem?_eq_some.mp (List.mem_mergeSort.mp mem))
   simp [producer,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨_,rhs,_,rfl⟩ := ok
-  rw [Form.eval_add,Form.eval_line,expression_ok stmt rhs]
+  rw [Form.eval_add,Form.eval_line,expression_ok stmt (by simp) rhs]
   simp [View.eval,assignment,eq]; omega
 
 private inductive Demand where
@@ -176,7 +176,7 @@ private theorem aggregate_ok {rows w} (ok : ∀ p ∈ rows, Observation.valid w 
 
 private def regions {q} (axes : ScalarBounds.Axes q) :=
   let tests := q.atoms.toList.filter (fun t => (Definitions.target t).isNone)
-  let tape := emit (tests.filterMap (observe axes)) (schedule axes)
+  let tape := emit (tests.filterMap (observe axes (fun _ => none))) (schedule axes)
   let groups := tape.groupByKey Prod.fst
   groups.toList.map (fun p => aggregate p.2)
 
@@ -186,7 +186,7 @@ private theorem regions_ok {q a axes row} (stmt : Statement q a)
   apply aggregate_ok
   have found := Std.HashMap.mem_toList_iff_getElem?_eq_some.mp mem
   let tests := q.atoms.toList.filter (fun t => (Definitions.target t).isNone)
-  let tape := emit (tests.filterMap (observe axes)) (schedule axes)
+  let tape := emit (tests.filterMap (observe axes (fun _ => none))) (schedule axes)
   have same := Grouped.lookup Prod.fst tape i
   rw [found,Option.getD_some] at same
   dsimp only
@@ -195,27 +195,49 @@ private theorem regions_ok {q a axes row} (stmt : Statement q a)
   apply emit_ok _ (fun _ => scheduled stmt) p (List.mem_filter.mp hp).1
   intro t ht
   obtain ⟨u,mu,read⟩ := List.mem_filterMap.mp ht
-  exact observe_ok stmt (stmt.2.2 u (Array.mem_toList_iff.mp (List.mem_filter.mp mu).1)) read
+  exact observe_ok stmt (by simp) (stmt.2.2 u (Array.mem_toList_iff.mp (List.mem_filter.mp mu).1)) read
+
+-- A repeated coefficient is collected once. Read the same normalized
+-- rows independently and in groups with a common signed target.
+private def prepare (row : Observation) : Option Observation := do
+  guard (bounded row.body.bias &&
+    row.body.entries.all fun e => bounded e.square && bounded e.linear)
+  return ⟨row.out,⟨row.body.bias,collect row.body.entries⟩⟩
+
+private def rows {q} (axes : ScalarBounds.Axes q) (seed : Nat → Domain) :=
+  (q.atoms.toList.filterMap (observe axes (ScalarBounds.singleton ∘ seed)) ++
+    regions axes).filterMap prepare
+
+private theorem rows_ok {q a seed} (axes : ScalarBounds.Axes q) (stmt : Statement q a)
+    (known : ∀ i, Domain.allows (seed i) (a[i]?.getD 0)) :
+    ∀ row ∈ rows axes seed, row.valid (assignment a) := by
+  intro row hit
+  obtain ⟨src,found,built⟩ := List.mem_filterMap.mp hit
+  have valid : src.valid (assignment a) := by
+    rcases List.mem_append.mp found with localRow | region
+    · obtain ⟨t,mt,got⟩ := List.mem_filterMap.mp localRow
+      refine observe_ok stmt ?_ (stmt.2.2 _ (Array.mem_toList_iff.mp mt)) got
+      intro i z hit
+      exact ScalarBounds.singleton_ok (known i) (by simpa using hit)
+    · exact regions_ok stmt region
+  simp [prepare,guard,Option.bind_eq_some_iff] at built
+  obtain ⟨_,rfl⟩ := built
+  simpa only [Observation.valid,Form.eval,collect_ok] using valid
 
 def hints {q} (axes : ScalarBounds.Axes q) (seed : Nat → Domain) :=
-  let rows := q.atoms.toList.filterMap (observe axes) ++ regions axes
-  rows.flatMap fun row =>
-    if bounded row.body.bias &&
-        row.body.entries.all (fun e => bounded e.square && bounded e.linear) then
-      (project seed row.out row.body).filter fun hint =>
-        hint.2.low.all bounded && hint.2.high.all bounded
-    else []
+  let rs := rows axes seed
+  let single := rs.flatMap (fun row => project seed row.out row.body)
+  (single ++ Grounded.derive rs).filter fun hint =>
+    hint.2.low.all bounded && hint.2.high.all bounded
 
 theorem hints_ok {q a seed} (axes : ScalarBounds.Axes q) (stmt : Statement q a)
     (known : ∀ i, Domain.allows (seed i) (a[i]?.getD 0))
     {p} (hit : p ∈ hints axes seed) : p.2.allows (a[p.1]?.getD 0) := by
-  obtain ⟨row,mem,yes⟩ := List.mem_flatMap.mp hit
-  split at yes <;> try contradiction
-  refine project_ok (w:=assignment a) known ?_ (List.mem_filter.mp yes).1
-  rcases List.mem_append.mp mem with localRow | region
-  · obtain ⟨t,mt,got⟩ := List.mem_filterMap.mp localRow
-    exact observe_ok stmt (stmt.2.2 _ (Array.mem_toList_iff.mp mt)) got
-  · exact regions_ok stmt region
+  have valid := rows_ok axes stmt known
+  rcases List.mem_append.mp (List.mem_filter.mp hit).1 with single | grouped
+  · obtain ⟨row,mem,yes⟩ := List.mem_flatMap.mp single
+    exact project_ok (w:=assignment a) known (valid row mem) yes
+  · exact Grounded.derive_ok (w:=assignment a) valid grouped
 
 #print axioms fanout_ok
 #print axioms work
