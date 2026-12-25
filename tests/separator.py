@@ -686,6 +686,23 @@ with tempfile.TemporaryDirectory() as tmp:
     assert mixed[:9] == mixed[-9:]
     batch("1=3\n1=1 1=2\n", cut="auto", reject=True)
 
+    # H=0 refutes both arms. J is still irrelevant even when the two
+    # original wires have the very same value. Changing H must refresh
+    # both sides. At H=2 only the guard rejects the otherwise live cut.
+    source.write_text("""
+        %rule f : between 0 3 H -> between 0 3 J -> H != 2 ->
+                  between 0 3 A -> between 0 3 B -> A<H -> A+B=S ->
+                  between 0 3 U -> between 0 3 V -> U<H -> U+V=S ->
+                  between 2 2 S -> join S H H J.
+        %query join _ P P _.
+    """)
+    pins = "2=0 4=3\n3=0 4=3\n3=0 4=0\n2=3 4=0\n3=2 4=1\n2=0 4=2\n"
+    hot, cold, _ = replay(pins, "auto")
+    for series in (hot, cold):
+        assert [s["witnesses"] for s in series] == [0, 0, 0, 9, 0, 0]
+        assert all(s["irrelevant"] == 1 for s in series[:3])
+    assert hot[2]["reuses"] > 0
+
     # Reflect the width of C onto S. Writing the sums again in reverse
     # must leave both private coordinates free. A contradictory writer
     # or a fixed private coordinate still needs exact checking.

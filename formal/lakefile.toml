@@ -291,6 +291,7 @@ roots = [
   "FactorLabels",
   "Incidence",
   "FixedPorts",
+  "ScopedProjection",
   "ComponentReplay",
   "IncidentWake",
   "Stack",
