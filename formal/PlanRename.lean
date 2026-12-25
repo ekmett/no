@@ -13,11 +13,11 @@ open Action (Edges edges move observations)
 private def choose (direct : Bool) (profile : Nat → List Nat) (names : List Nat)
     (src needs : Edges) (p q : Ty) (rows : List (List (Forced.Trial profile names))) :
     Option Placement :=
-  if direct then Observed.search src p q rows else
+  if direct then Observed.search src needs p q rows else
     match Forced.extendWith src needs rows with
-    | none => some (.pinned [])
+    | none => some (.pinned [[]])
     | some required =>
-      if required.length < src.length then Observed.search src p q rows
+      if required.length < src.length then Observed.search src needs p q rows
       else Paths.search profile names src required p q
 
 def planned (profile : Nat → List Nat) (names a b : List Nat) (needs : Edges) (p q : Ty)
@@ -55,7 +55,8 @@ private theorem sound {direct} {rows : List (List (Forced.Trial profile names))}
   · exact Observed.sound ok valid order
   split at ok
   · cases ok
-    obtain ⟨_,_,_,mem,_⟩ := order
+    obtain ⟨_,_,all⟩ := order
+    obtain ⟨_,mem,_⟩ := all [] List.mem_cons_self
     contradiction
   split at ok
   · exact Observed.sound ok valid order

@@ -54,7 +54,7 @@ private def place (profile : Nat → List Nat) (xs : List Nat)
     (ss ls : Blocks.Paths) : Placement :=
   match Exchange.align (labels profile ls) (labels profile (lift ss xs)) with
   | some ord => .paths ss (Exchange.move ord ls)
-  | none => .pinned []
+  | none => .pinned [[]]
 
 def search (profile : Nat → List Nat) (xs : List Nat) (src needs : Edges) (p q : Ty) :
     Option Placement := do
@@ -65,7 +65,7 @@ def search (profile : Nat → List Nat) (xs : List Nat) (src needs : Edges) (p q
   guard (Covering slots src ss ∧ Covering xs needs ls)
   guard ((∀ l ∈ labels profile (lift ss xs), Span.Minimal l) ∧
     (∀ l ∈ labels profile ls, Span.Minimal l))
-  return if Fits needs p q then place profile xs ss ls else .pinned []
+  return if Fits needs p q then place profile xs ss ls else .pinned [[]]
 
 variable {src needs : Edges} {profile : Nat → List Nat} {xs a b ys : List Nat}
   {ss ls : Blocks.Paths} {p q : Ty} {result : Placement}
@@ -163,8 +163,9 @@ private theorem lift_iff (ok : Action.Valid a b ys) (perm : xs.Perm ys)
       (left _ (List.mem_map_of_mem hv))
 
 private theorem impossible (profile : Nat → List Nat) (xs ys : List Nat) :
-    ¬ Placement.Allowed profile xs (.pinned []) ys := by
-  rintro ⟨_,_,_,hit,_⟩
+    ¬ Placement.Allowed profile xs (.pinned [[]]) ys := by
+  rintro ⟨_,_,all⟩
+  obtain ⟨_,hit,_⟩ := all [] List.mem_cons_self
   contradiction
 
 private theorem place_iff (perm : xs.Perm ys) (same : xs.map profile = ys.map profile) :

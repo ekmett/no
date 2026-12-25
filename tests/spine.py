@@ -1165,6 +1165,60 @@ with tempfile.TemporaryDirectory() as tmp:
 
     check_partial_layouts()
 
+    def check_joint_placements(size, candidates):
+        # Two observed edges can leave further edges in both cycles
+        # undetermined. Recover each placement and every free name.
+        n = 2 * size
+        slots = list(range(n))
+
+        def names(prefix, order):
+            return " ".join(prefix + str(i) for i in order)
+
+        def markers(prefix):
+            return "".join(f"tag {prefix}{i} -o " for i in slots)
+
+        shifted = [(i // size) * size + (i + 1) % size for i in slots]
+        family = "nat -> " * n + "type"
+        plan_for("tag : nat -> type. p : nat -> nat -> type. o : type. "
+                 f"k : pi (0 f : {family}) (0 {names('i', slots)} : nat). "
+                 f"{markers('i')}f {names('i', slots)} -o f {names('i', shifted)} -o o. "
+                 f"%synth use : pi (0 {names('n', slots)} : nat). "
+                 f"{markers('n')}p n0 n{size} -o p n1 n{size+1} -o o.")
+        start = f"{names('n', slots)} {names('x', slots)} h q => k "
+        first = None
+        records = set()
+        for order, reverse in candidates:
+            a, b, tail = (1, size + 1, "q h") if reverse else (0, size, "h q")
+            body = f"({names('s', slots)} => p s{order.index(a)} s{order.index(b)})"
+            graph, words = encode(start + f"{body} {names('n', order)} {names('x', order)} {tail}")
+            dag.write_text(graph)
+            run(lean, "--link-spine", source, plan, full, dag)
+            if first is None:
+                first = graph
+            else:
+                dag.write_text(first)
+                run(lean, "--link-spine", source, plan, full, dag, reject=True)
+            records.add(words)
+        assert len(records) == len(candidates)
+
+    check_joint_placements(3, [([0, 1, 2, 3, 4, 5], False),
+                               ([1, 2, 0, 5, 3, 4], False),
+                               ([3, 4, 2, 0, 1, 5], False),
+                               ([1, 0, 2, 4, 3, 5], True)])
+    # Both observed edges may fit in one square at opposite positions.
+    check_joint_placements(4, [([0, 1, 2, 3, 4, 5, 6, 7], False),
+                               ([0, 1, 4, 5, 2, 3, 6, 7], False)])
+
+    # The last occurrence of c can coincide with either argument
+    # position. The general matcher retains both canonical readings.
+    plan_for("tag : nat -> type. p : nat -> nat -> type. o : type. "
+             "k : pi (0 f : nat -> nat -> type) (0 i j l : nat). "
+             "tag i -o tag j -o tag l -o f i j -o f j l -o o. "
+             "%synth use : pi (0 a b c : nat). tag a -o tag b -o tag c -o p a c -o p b c -o o.")
+    start = "a b c x y z h q => k "
+    assert boundary(start + "(s t => p s c) a b c x y z h q") != boundary(
+        start + "(s t => p t c) c a b z x y h q")
+
     def check_graph_attribution():
         # Equal-typed arguments exchange under one plan. Both openings
         # establish inhabitation. Only the matching DAG has the original

@@ -547,8 +547,10 @@ Two obligations govern the next implementation steps.
   and rotate each cycle independently. Each observed path can
   supply missing edges forced at every viable start. One partial
   placement suffices when the remaining slots cannot affect either
-  observed type. Joint constraints that require several partial
-  paths to agree remain open.
+  observed type. Several partial paths can jointly determine
+  the payload when each earlier choice rules out a fixed,
+  disjoint share of each later row. Variable numbers of surviving
+  starts and overlapping exclusions remain open.
   Conversion and inference without an independent index observation
   remain open.
 - **Projection.** The [reverse pass](formal/WireOpening.lean) reduces

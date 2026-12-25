@@ -847,9 +847,28 @@ by an invertible exchange.
 
 This rule checks every free name in the two observed types, including
 unchanged names. A name must have a known position or a marker profile
-that rules it out of every unassigned moving slot. When the remaining
-positions can affect either observation, the general matcher still
-has the original types and its remaining work budget.
+that rules it out of every unassigned moving slot. Several paths can also cooperate. For each
+free occurrence, one observed path must force its required image at
+every viable start. The planner then checks that the chosen starts
+occupy disjoint slots.
+
+Suppose there are two directed triangles and the observations are
+`p a d` and `p b e`. For one input order, the edge `a → b` has six
+starts. Every choice blocks the three starts in its triangle. That
+leaves three starts for `d → e`. The two remaining names can
+exchange, so both input orders together give `2 × 6 × 3 × 2 = 72`
+proofs. In two squares the first edge leaves five starts, including
+the opposite edge of its own square. Requiring separate components
+would lose those placements.
+
+Each row lists the viable starts for one path. One digit per row
+suffices when every earlier choice removes a fixed number of starts
+from that row, and two compatible earlier choices never remove the
+same start. The planner checks these conditions with exact slot
+masks and masks of blocked starts. It reserves work for constructing
+and comparing the masks before checking them. If the conditions
+fail, the general matcher still has the original types and its
+remaining work budget.
 
 Every index must occur in the markers. A rigid family needs one
 available occurrence per reference after reserving the markers

@@ -1760,7 +1760,7 @@ obligations whichever observation supplied the abstraction.
 
 [`Forced.sampled`](PlanForced.lean) reconstructs each observed walk
 from its actual starting slot. [`Observed.count`](PlanObserved.lean)
-bounds the choices by the number of moving positions. The search checks
+bounds each row by the number of moving positions. The search checks
 both complete types. [`Rename.allowed_iff`](PlanRename.lean) admits a
 layout exactly when at least one observation determines the other.
 `Rename.body_iff` identifies the unique body that reproduces both
@@ -1776,6 +1776,20 @@ of a partial placement gives the same typed match. Placements can
 occupy different slots. [`Layouts.run` and `complete`](PlanLayouts.lean)
 rank the free names in the first layout and transport them by a
 reversible slot exchange.
+
+Multiple partial walks can jointly determine the payload. Each
+occurrence has a witness row whose placements agree on its image.
+[`Uniform.rank_iff`](PlanUniform.lean) ranks one survivor per row
+using fixed radices. Earlier rows must block a uniform number of
+starts. Blocked sets must be disjoint for compatible choices.
+The decision procedure builds each mask once per target row and
+candidate. Each trial stores only the distinct lexical names whose
+images it certifies. Repeated occurrences reuse those facts. The
+work estimate also allows for substitution depth at each payload
+node. [`PinRows.placed_iff`](PlanPins.lean) equates simultaneous
+placement with compatible choices of disjoint slot masks, and
+`PinRows.restored` recovers every chosen placement in row order.
+The single-walk case uses the same code with one row.
 
 [`Cover.unique`](PlanCover.lean) recovers the directed paths and cycles
 from their edges and full vertex inventory, including isolated names.

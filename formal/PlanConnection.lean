@@ -137,7 +137,7 @@ private theorem follows (slots : Bijective src) (nd : ys.Nodup) (facts : needs �
     refine ⟨out,?_,reads,distinct⟩
     simp [run,select,found,ok]
 
-private theorem unique_slots {pins : Pins} (seen : (pins.map Prod.snd).Nodup)
+theorem unique_slots {pins : Pins} (seen : (pins.map Prod.snd).Nodup)
     (placed : Placed pins ys) : (pins.map Prod.fst).Nodup := by
   induction pins with
   | nil => exact .nil

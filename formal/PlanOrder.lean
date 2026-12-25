@@ -283,24 +283,43 @@ theorem pin_sound (nd : xs.Nodup) (spec : Bijective pins)
   obtain ⟨perm,labels,done,_⟩ := placements nd spec hit
   exact ⟨perm,labels,done⟩
 
+-- Distinct pins compose whenever each individual position and
+-- name can be matched. Earlier exchanges preserve all marker classes.
+private theorem independent (nd : xs.Nodup)
+    (ok : ∀ t ∈ pins, ∃ ys, xs.Perm ys ∧ xs.map profile = ys.map profile ∧ ys[t.1]? = some t.2) :
+    (pin profile xs pins).isSome := by
+  induction pins generalizing xs with
+  | nil => rfl
+  | cons t ps ih =>
+    obtain ⟨i,x⟩ := t
+    obtain ⟨⟨ys,perm,labels,slot⟩,tail⟩ := List.forall_mem_cons.mp ok
+    obtain ⟨zs,step⟩ := possible perm labels slot
+    obtain ⟨move,same,_⟩ := placed nd step
+    rw [pin,step,Option.bind_some]
+    apply ih (move.nodup nd)
+    intro t mem
+    obtain ⟨us,rest,valid,seen⟩ := tail t mem
+    exact ⟨us,move.symm.trans rest,same.symm.trans valid,seen⟩
+
 theorem pin_iff (nd : xs.Nodup) (spec : Bijective pins) :
     (pin profile xs pins).isSome ↔
       ∃ ys, xs.Perm ys ∧ xs.map profile = ys.map profile ∧ Placed pins ys := by
-  rw [Option.isSome_iff_exists]
   constructor
-  · rintro ⟨ys,hit⟩
+  · intro found
+    obtain ⟨ys,hit⟩ := Option.isSome_iff_exists.mp found
     exact ⟨ys,pin_sound nd spec hit⟩
   · rintro ⟨ys,perm,labels,goal⟩
-    clear spec
-    induction pins generalizing xs with
-    | nil => exact ⟨xs,rfl⟩
-    | cons p pins ih =>
-      obtain ⟨i,x⟩ := p
-      obtain ⟨first,rest⟩ := List.forall_mem_cons.mp goal
-      obtain ⟨zs,step⟩ := possible perm labels first
-      obtain ⟨move,same,_⟩ := placed nd step
-      obtain ⟨us,last⟩ := ih (move.nodup nd) (move.symm.trans perm) (same.symm.trans labels) rest
-      exact ⟨us,by rw [pin,step,Option.bind_some,last]⟩
+    exact independent nd (fun _ h => ⟨ys,perm,labels,goal _ h⟩)
+
+theorem pin_all {α : Type} (members : α → Pins) {ps : List α} (nd : xs.Nodup)
+    (each : ∀ p ∈ ps, Bijective (members p) ∧ (pin profile xs (members p)).isSome) :
+    (pin profile xs (ps.flatMap members)).isSome := by
+  apply independent nd
+  intro t mem
+  obtain ⟨p,h,inside⟩ := List.mem_flatMap.mp mem
+  obtain ⟨spec,hit⟩ := each p h
+  obtain ⟨ys,perm,labels,done⟩ := (pin_iff nd spec).mp hit
+  exact ⟨ys,perm,labels,done t inside⟩
 
 -- Choosing one seed never commits the other slots to that seed.
 theorem pin_rankable (nd : xs.Nodup) (spec : Bijective pins)
@@ -322,6 +341,7 @@ theorem pin_rankable (nd : xs.Nodup) (spec : Bijective pins)
 #print axioms pin_rankable
 #print axioms pin_sound
 #print axioms pin_iff
+#print axioms pin_all
 #print axioms color_nil
 
 private def signatures (i : Nat) := [i % 2]

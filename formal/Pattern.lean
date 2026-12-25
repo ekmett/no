@@ -769,7 +769,7 @@ abbrev Orbit.Stable (o : Orbit) :=
   ∀ sel ∈ Tower.samples o.premises, Tower.Stable o.indices o.profile o.selection o.payload sel
 
 def Orbit.placement (o : Orbit) : Placement :=
-  o.change.elim (.pinned [[]]) (·.placement)
+  o.change.elim (.pinned []) (·.placement)
 
 def Orbit.Ranked (o : Orbit) : Prop := Placement.Valid o.profile o.indices o.placement
 
@@ -1031,6 +1031,28 @@ private def seed (k : Nat) (refs view offered : List (Nat × Nat)) : Option (Lis
   let xs ← (List.range k).mapM fun j => assigned.lookup j
   guard (Exchange.align offered (Markers.project view xs)).isSome
   return xs
+
+-- The validity check builds one blocked-start mask per earlier
+-- candidate against each later row. Count the visits, shifts, low
+-- bits and storage. Every pair of earlier candidates then needs at
+-- most one slot test and one intersection of blocked-start masks.
+private def matchingWork (slots : Nat) (rows : PinRows.Rows) : Nat := Id.run do
+  let slotWords := (slots + 255) / 256
+  let mut prior := 0
+  let mut choices := 0
+  let mut pairs := 0
+  let mut work := 0
+  for row in rows do
+    let n := row.length
+    let words := (n + 255) / 256
+    let masks := choices * (n * (slotWords + 2 * words) + words + 1)
+    let widths := prior * (1 + n * slotWords)
+    work := work + masks + widths + pairs * (slotWords + words)
+    pairs := pairs + choices * n
+    choices := choices + n
+    prior := prior + 1
+  return work
+
 -- Two rigid samples must consume the two remaining observations.
 -- Keep both type orientations, rejecting an orientation only when
 -- its forced positions cannot be reached within the marker classes.
@@ -1043,7 +1065,9 @@ private def paired (src : Sources) (o : Orbit) (others : List Ty) : Work (Option
   unless o.selection == a && a != b && decide (Action.Valid a b o.indices) do return none
   let source := Action.edges a b
   let width := (Connection.vertices source).length
-  let cost := (dimensions p).1 + (dimensions q).1
+  let left := dimensions p
+  let right := dimensions q
+  let cost := left.1 + right.1
   spend (o.indices.length * cost)
   let events := Action.observations p q
   let active := Action.changed o.indices events
@@ -1060,20 +1084,28 @@ private def paired (src : Sources) (o : Orbit) (others : List Ty) : Work (Option
   let assign := fun (p q : Ty) (needs : Action.Edges) => do
     let tree := Rename.walk linked source needs
     if tree.isNone && needs.length < source.length then
-      let scan := needs.length ^ 3
+      -- A rename under nested binders can lift its substitution
+      -- once per enclosing binder at each leaf. Include both types.
+      let scan := needs.length ^ 3 + left.1 * left.2 + right.1 * right.2
       if (← get).remaining < scan then return none
       spend scan
     let groups := Forced.groups tree source needs
     if tree.isNone && needs.length ≤ source.length then
       let n := o.indices.length
       let roles := n * (n + o.refs.length)
-      -- Each component tries at most one placement per moving slot.
-      -- Charge its positional checks and residual marker classes.
-      let cost := roles + groups.length * width * (roles + width * width)
-      if (← get).remaining < cost then return none
-      spend cost
+      -- A start visits precisely the root and its recorded hops.
+      -- Charge each possible start for those positions, the residual
+      -- role classes and the two payloads.
+      let probes := groups.foldl (fun bill t =>
+        bill + width * (roles + width * (t.hops.length + 1) + cost)) roles
+      if (← get).remaining < probes then return none
+      spend probes
     let some chosen := Rename.planned o.profile o.indices a b needs p q tree groups | return none
     if chosen.empty then return some []
+    if let .pinned rows := chosen then
+      let work := matchingWork o.indices.length rows
+      if (← get).remaining < work then return none
+      spend work
     return some [{o with payload := p,change := some ⟨b,q,needs,chosen⟩}]
   let some left ← assign p q facts | return none
   let some right ← assign q p (facts.map Prod.swap) | return none
