@@ -573,6 +573,8 @@ roots = [
   "WordViews",
   "WordRows",
   "RowRetention",
+  "ProjectionSlice",
+  "ProjectionReuse",
   "WordWindow",
   "WordRoots",
   "WordResidue",

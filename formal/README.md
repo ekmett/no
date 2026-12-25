@@ -4562,6 +4562,34 @@ the caller aborts and clears the cache. The threshold for completing
 all checks is independent of hash iteration order. The balance at
 the first failed debit can depend on that order.
 
+[ProjectionSlice.lean](ProjectionSlice.lean) follows the
+[backward trace](../src/scalar/projection.rs) on original factor
+occurrences. The retained visits stay in chronological order, including
+repeated visits. Each required pin is recorded once, even when several
+ports read the same wire. The scan includes bound reads from signed
+difference cycles. Clearing just the current component's marks makes
+the result independent of stale marks elsewhere.
+
+[ProjectionReuse.lean](ProjectionReuse.lean) checks that these
+dependencies belong to the component that justified the projection.
+A conclusion is reusable when its required words still match in the
+same live pool. Adding a new local pin since the most recent case
+triggers recomputation even if the stored assumptions still match.
+The proof counts required wires across components without double
+counting. Two derivations with the same numerical conclusion can
+depend on different pins.
+
+The replay checker supplies the [conditional bound](Separator.lean)
+for those exact factors and pins. Given that evidence, `Checked.excluded`
+rules out the separator value in every checked record of the current
+case. A [reduced cover](ReducedCover.lean) promotes an empty residue
+mask or missing runs to a crossed hull. On the same reduced state
+and trace, `frontier` proves that testing just that hull keeps exactly
+the same visits and pins as testing all three channels. New transfers
+can change the trace itself. Each trace carries its own dependencies.
+The argument does not certify a proposed transfer, cycle weight or
+split by itself.
+
 [IntegerInput.lean](IntegerInput.lean) follows the
 [language integer reader](../numbers/src/nat.rs). It updates
 32-bit limbs in place in blocks of up to nine decimal digits.
@@ -5530,6 +5558,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Separator.FlatRows.fix_ok and complete_iff](FlatRows.lean) | Overlapping prefix copies and tail writes retain exactly the matching rows at the calculated setup cost. | [Pin compaction](../src/scalar/guard.rs) |
 | [No.WordPool.Rows.compact, columns and empty_columns](WordRows.lean) | Decoding retains each survivor at its original position in the filtered order, including zero-width records. | [Stored choices](../src/scalar/separator.rs) |
 | [No.WordPool.Retention.threshold, insufficient and missed](RowRetention.lean) | Pin additions preserve the exact local debit on failure. A discarded table cannot supply a partial result. | [Case budgets](../src/scalar/separator.rs) |
+| [No.Separator.Slice.backward, reset and admitted](ProjectionSlice.lean) | Slicing keeps original visits and records their private inputs exactly, including cycle reads. | [Projection reasons](../src/scalar/projection.rs) |
+| [No.Separator.Slice.pin_identity, Checked.excluded and accounted](ProjectionReuse.lean) | A checked reason excludes only under its own live assumptions. A local pin is counted at most once across components. | [Reusing projections](../RELATIONS.md#reusing-projections-across-cases) |
 | [No.Separator.Exact.fixed_columns](ComponentRows.lean) and [Exact.replay](ComponentTraversal.lean) | The compact layout preserves all unpinned choices. A certified permutation of the surviving cursors then reproduces a completed fresh traversal in order. | [Component reuse](../RELATIONS.md#filtering-completed-tables) |
 | [No.Separator.Producer.layout, Live.poll and replay_ok](ProducerQueue.lean) | A successful producer schedule checks the defining gates and derives the storage layout. An incident scan preserves the pending wake invariant. Every successful full assignment can be reconstructed in any valid dependency order. | [Scalar reconstruction](../src/scalar.rs) |
 | [No.Separator.Stored.Represents.restore, filter and traversal_records](StoredColumns.lean) | Restoring a guard pin retains the original stored columns. Tightening preserves the surviving private tuples. Completed component traversals give exactly one cursor per checked full record in physical slot order. | [Original wire oracle](../src/scalar/columns.rs) |
