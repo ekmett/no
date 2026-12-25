@@ -589,17 +589,31 @@ impl<'a> Eval<'a> {
     }
     // Reify at a synthesis boundary. Check-only values can emerge here
     // by unfolding a definition or instantiating a variable.
-    fn quote_infer(&mut self, v: V, d: usize) -> Step<Id> {
-        let t = self.quote(v, d)?;
-        let Some(r) = &mut self.reify else {
-            return Ok(t);
-        };
-        if let Some((ty, e)) = r.annotation(self.k, v)? {
-            let a = self.delay(ty, e);
-            let normal = self.quote(a, d)?;
-            self.reify.as_mut().unwrap().output.insert(t, normal);
+    fn quote_infer(&mut self, mut v: V, d: usize) -> Step<Id> {
+        // Application prefixes are already forced. Charge their quotes
+        // on descent, then reify the arguments in the original order.
+        let mut pending = Vec::new();
+        while let Value::App(f, x) = self.vals[v] {
+            self.k.tick()?;
+            pending.push((v, x));
+            v = f;
         }
-        Ok(t)
+        let mut t = self.quote(v, d)?;
+        loop {
+            if let Some(r) = &mut self.reify {
+                if let Some((ty, e)) = r.annotation(self.k, v)? {
+                    let a = self.delay(ty, e);
+                    let normal = self.quote(a, d)?;
+                    self.reify.as_mut().unwrap().output.insert(t, normal);
+                }
+            }
+            let Some((app, arg)) = pending.pop() else {
+                return Ok(t);
+            };
+            let x = self.quote(arg, d)?;
+            t = self.k.push(Node::App(t, x));
+            v = app;
+        }
     }
     // Cut-generated injections have no source occurrence to annotate.
     // If the payload has no cut step, quote projections on the right.
@@ -687,12 +701,14 @@ pub(super) fn readback(k: &mut Kernel, t: Id, input: HashMap<Id, Option<Id>>) ->
 #[test]
 fn conversion_checks_the_whole_spine() -> Step<()> {
     use crate::lf_parse::Parser;
-    let mut k = Kernel::new(100_000);
+    // The substitution check revisits every function prefix.
+    let mut k = Kernel::new(2_000_000);
     let domains = "int -> ".repeat(1024);
     let args = "0 ".repeat(1024);
     let src = format!(
         "f : int -> {domains}int -> int. p : int -> type.
-         v : p (f -1 {args}2). %check v : p (f -1 {args}(of_nat 2))."
+         v : p (f -1 {args}2). %check v : p (f -1 {args}(of_nat 2)).
+         %norm f -1 {args}2 : int."
     );
     Parser::new(&src)?.run(&mut k, false)?;
     for (first, last) in [("1", "2"), ("-1", "3")] {

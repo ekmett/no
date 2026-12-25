@@ -1316,15 +1316,35 @@ impl Kernel {
         Ok(out)
     }
     // Independent substitution baseline and cut commuting conversions.
-    fn syntax_equal(&mut self, a: Id, b: Id) -> Result<bool, String> {
-        if a == b {
-            return Ok(true);
+    fn syntax_equal(&mut self, mut a: Id, mut b: Id) -> Result<bool, String> {
+        // The independent check still reduces both prefixes at each
+        // depth. Compare their arguments only after their heads agree.
+        let mut args = Vec::new();
+        loop {
+            if a != b {
+                let l = self.whnf(a)?;
+                let r = self.whnf(b)?;
+                if l != r {
+                    if let (App(f, x), App(g, y)) = (self.node(l), self.node(r)) {
+                        args.push((x, y));
+                        a = f;
+                        b = g;
+                        continue;
+                    }
+                    if !self.syntax_heads(l, r)? {
+                        return Ok(false);
+                    }
+                }
+            }
+            let Some((x, y)) = args.pop() else {
+                return Ok(true);
+            };
+            a = x;
+            b = y;
         }
-        let l = self.whnf(a)?;
-        let r = self.whnf(b)?;
-        if l == r {
-            return Ok(true);
-        }
+    }
+
+    fn syntax_heads(&mut self, l: Id, r: Id) -> Result<bool, String> {
         Ok(match (self.nodes[l], self.nodes[r]) {
             (Decide, Decide) => true,
             (Num(x), Num(y)) | (Integer(x), Integer(y)) => x.same(y),
@@ -1344,8 +1364,7 @@ impl Kernel {
             (Pi(p, x, y, _), Pi(q, u, v, _)) => {
                 p == q && self.syntax_equal(x, u)? && self.syntax_equal(y, v)?
             }
-            (App(x, y), App(u, v))
-            | (With(x, y), With(u, v))
+            (With(x, y), With(u, v))
             | (Pair(x, y), Pair(u, v))
             | (Unpack(x, y), Unpack(u, v))
             | (Counter(x, y), Counter(u, v))
