@@ -1,0 +1,292 @@
+//! Observe the numeric overlay that supplies both sweeps. The slot
+//! indices below stay local to the Rust and Lean comparisons.
+use super::{Checked, Field, Layout, Plan, RevisionProver, Tape};
+use crate::{field::Element, Producer};
+use std::{
+    cell::RefCell,
+    fmt::Write as _,
+    io::Write as _,
+    process::{Command, Stdio},
+};
+
+#[derive(Debug, PartialEq)]
+struct Sweeps {
+    forward: Vec<usize>,
+    rows: Vec<[Element; 5]>,
+    slots: Vec<(usize, Vec<Element>)>,
+    reverse: Vec<usize>,
+    opening: ([Element; 5], usize),
+}
+
+fn sweeps<'a>(
+    tape: &Tape<'_>,
+    layout: Layout,
+    field: &Field,
+    load: impl Fn(usize) -> &'a [u64],
+) -> Result<Sweeps, String> {
+    let reads = RefCell::new(Vec::new());
+    let at = |id| {
+        reads.borrow_mut().push(id);
+        load(id)
+    };
+    let mut slots = Vec::new();
+    let rows: Vec<_> = tape
+        .sweep(layout, field, at, |step, live| {
+            slots.push((step.index, live.to_vec()))
+        })
+        .collect();
+    let forward = reads.take();
+    let weights = (1..=rows.len()).map(|i| field.project(&[i as u64]));
+    let opening = tape.reverse_with(layout, field, at, weights, &[])?;
+    Ok(Sweeps {
+        forward,
+        rows,
+        slots,
+        reverse: reads.into_inner(),
+        opening,
+    })
+}
+
+fn decimal(word: &[u64]) -> String {
+    no_numbers::decimal_limbs(
+        word.chunks(2)
+            .map(|p| p[0] as u32 | (p.get(1).copied().unwrap_or(0) as u32) << 16)
+            .collect(),
+    )
+}
+
+// Compare equal-valued wires by actual storage address as well as by
+// contents. A spelling change can reuse a word without staging a slot.
+fn observe(view: Checked<'_>, f: &Field, text: &str) -> Result<(String, String), String> {
+    let tape = &view.session.tape;
+    let plan = tape.graph;
+    let full = if text.starts_with("$boundary") {
+        Tape::compile(plan)?.decode_boundary(text)?.materialize()
+    } else {
+        plan.words(text)?
+    };
+    let width = plan.bits / 16;
+    let mut ids = Vec::new();
+    let mut values = Vec::new();
+    let mut literals = tape.literals.chunks_exact(width);
+    for (id, word) in full.iter().enumerate() {
+        let got = view.word(id);
+        assert_eq!(got, word);
+        let old = &view.session.previous;
+        let (label, source) = if plan.wires[id].is_some() {
+            ("l".to_owned(), literals.next().unwrap())
+        } else if let Some(slot) = view.edits.slot(id) {
+            assert_ne!(old.word(id, width), Some(got));
+            (
+                format!("s{slot}"),
+                &view.edits.digits[slot * width..(slot + 1) * width],
+            )
+        } else {
+            let slot = old.slot(id).unwrap();
+            (
+                format!("p{slot}"),
+                &old.digits[slot * width..(slot + 1) * width],
+            )
+        };
+        assert!(std::ptr::eq(got, source));
+        ids.push(label);
+        values.push(decimal(got));
+    }
+    assert_eq!(literals.len(), 0);
+    let packed = tape.compact(full)?;
+    for layout in [Layout::Expanded, Layout::Residual] {
+        let revised = sweeps(tape, layout, f, |id| view.word(id))?;
+        let fresh = sweeps(tape, layout, f, |id| tape.input(id, &packed))?;
+        assert_eq!(revised, fresh);
+    }
+    Ok((ids.join(" "), values.join(" ")))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Outcome {
+    Accept,
+    Fail,
+    Reject,
+}
+use Outcome::*;
+
+fn attempt(
+    session: &mut RevisionProver<'_>,
+    outcome: Outcome,
+    text: &str,
+    i: usize,
+) -> Result<String, String> {
+    let nonce = [i as u8; 32];
+    let layout = if i % 2 == 0 {
+        Layout::Expanded
+    } else {
+        Layout::Residual
+    };
+    let plan = session.tape.graph;
+    let record = plan.record(text);
+    let pin = record.as_ref().map_or([0; 32], |r| r.root(&nonce));
+    let snapshot = |s: &RevisionProver<'_>| {
+        (
+            s.previous.slots.clone(),
+            s.previous.digits.clone(),
+            s.previous.tokens.clone(),
+            s.retained_bytes(),
+            s.parsed_words(),
+            s.exact_reused(),
+        )
+    };
+    let before = snapshot(session);
+    let mut trace = None;
+    let result = session.prove_using(pin, &nonce, layout, text, |view, f, table, point| {
+        trace = Some(observe(view, f, text)?);
+        if outcome == Fail {
+            return Err("injected after forward sweep".into());
+        }
+        f.extend(table, point)
+    });
+    let status = match outcome {
+        Accept => {
+            let proof = result?;
+            let expected = record?.prove_with_layout(pin, &nonce, layout, Producer::Horner)?;
+            assert_eq!(proof.statement, expected.statement);
+            assert!(proof.proof == expected.proof);
+            if !before.0.is_empty() {
+                assert_eq!(session.previous.slots, before.0);
+            }
+            "accept"
+        }
+        Fail | Reject => {
+            assert_eq!(snapshot(session), before);
+            let msg = result.err().expect("unexpected success");
+            if outcome == Fail {
+                assert_eq!(msg, "injected after forward sweep");
+                "fail"
+            } else {
+                assert_ne!(msg, "integer commitment mismatch");
+                "reject"
+            }
+        }
+    };
+    assert_eq!(trace.is_none(), outcome == Reject);
+    let (sources, words) = trace.unwrap_or_default();
+    let mut slots = Vec::new();
+    let mut tokens = Vec::new();
+    let mut values = Vec::new();
+    for id in 0..plan.wires.len() {
+        if let Some(s) = session.previous.slot(id) {
+            slots.push(s.to_string());
+            let token = session.previous.tokens[s].as_ref();
+            tokens.push(if token.is_empty() { "-" } else { token });
+            values.push(decimal(session.previous.word(id, plan.bits / 16).unwrap()));
+        } else {
+            slots.push("-".to_owned());
+            tokens.push("-");
+            if let Some(k) = &plan.wires[id] {
+                values.push(k.clone());
+            }
+        }
+    }
+    if outcome == Accept {
+        assert_eq!(values.join(" "), words);
+    }
+    Ok(format!(
+        "{status}|{sources}|{words}|{}|{}",
+        slots.join(" "),
+        tokens.join(" ")
+    ))
+}
+
+// The same full and compact records run against alternating sessions.
+// Wire 5 is unused. The boundary supplies 1,4,5 before computing 0,3,2.
+fn histories() -> Result<(String, String), String> {
+    let program = |bits| {
+        format!("NO-NAT-1 {bits}\nv\nv\nv\nv\nv\nv\nk 1\nk 1\neq 6 7\nadd 4 1 0\nmul 0 0 3\nadd 3 6 2\nlt 3 2\nle 4 1\neq 0 0\n")
+    };
+    let sources = [program(16), program(512)];
+    let plans = [Plan::parse(&sources[0])?, Plan::parse(&sources[1])?];
+    let mut sessions = [plans[0].prover()?, plans[1].prover()?];
+    let huge = format!("$boundary 2{0} 1{0} 0", "0".repeat(70));
+    let steps = [
+        [(Fail, "$boundary 5 2 90"); 2],
+        // Establish the retained slots in different orders.
+        [
+            (Accept, "$boundary 5 2 90"),
+            (Accept, "$values 7 5 50 49 2 90"),
+        ],
+        [(Fail, "$values 007 05 0050 49 02 91"); 2],
+        [(Reject, "$boundary 05 2 90"); 2],
+        [(Accept, "$values 007 05 0050 49 02 90"); 2],
+        // The sum stays 7. Its previous valid spelling must stay live.
+        [(Accept, "$boundary 4 3 91"); 2],
+        [(Fail, "$boundary 5 3 91"); 2],
+        [(Reject, "$values 8 5 65 63 3 91"); 2],
+        [(Accept, "$values 007 4 0050 49 3 91"); 2],
+        [(Accept, "$boundary 5 3 91"); 2],
+        [(Reject, "$values 8 5 65 64 3"); 2],
+        [(Fail, "$values 8 5 65 64 3 92"); 2],
+        [(Accept, "$boundary 5 3 92"); 2],
+        // First overflow the square, then overflow its input at 16 bits.
+        [
+            (Reject, "$boundary 300 1 91"),
+            (Accept, "$boundary 300 1 91"),
+        ],
+        [(Reject, huge.as_str()), (Accept, huge.as_str())],
+        [(Fail, "$boundary 4 4 91"); 2],
+        [(Accept, "$boundary 4 4 91"); 2],
+    ];
+    let mut input = [String::new(), String::new()];
+    let mut expected = [String::new(), String::new()];
+    for header in &mut input {
+        writeln!(header, "{}", steps.len()).unwrap();
+    }
+    for (i, pair) in steps.into_iter().enumerate() {
+        for (j, (action, text)) in pair.into_iter().enumerate() {
+            let name = match action {
+                Accept => "accept",
+                Fail => "fail",
+                Reject => "reject",
+            };
+            writeln!(input[j], "{name}|{text}").unwrap();
+            let line = attempt(&mut sessions[j], action, text, i)?;
+            writeln!(expected[j], "{line}").unwrap();
+        }
+    }
+    for (buffer, source) in input.iter_mut().zip(&sources) {
+        buffer.push_str(source);
+    }
+    Ok((input.join("\n"), expected.concat()))
+}
+
+#[test]
+fn alternating_revisions() -> Result<(), String> {
+    histories()?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "compare staged words, retained slots and published spellings with Lean"]
+fn compare_arenas() -> Result<(), String> {
+    let (input, expected) = histories()?;
+    let mut lean = Command::new("lake")
+        .current_dir("../formal")
+        .args([
+            "env",
+            "lean",
+            "-DwarningAsError=true",
+            "--run",
+            "RevisionArenaCases.lean",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    lean.stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = lean.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);
+    Ok(())
+}

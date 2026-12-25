@@ -59,7 +59,7 @@ private theorem absent {xs : Edits} {i : Nat} (missing : i ∉ xs.map Prod.fst) 
     obtain ⟨l,r,eq,_⟩ := List.lookup_eq_some_iff.mp hit
     simp [eq] at missing
 
-private theorem filtered {xs : Edits} (fresh : (xs.map Prod.fst).Nodup)
+theorem filtered {xs : Edits} (fresh : (xs.map Prod.fst).Nodup)
     (keep : Nat × Word → Bool) (i : Nat) :
     (xs.filter keep).lookup i = (xs.lookup i).filter fun w => keep (i,w) := by
   induction xs with

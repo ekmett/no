@@ -146,6 +146,7 @@ jobs:
           run_laws no_cli solver::ambient::cursor_steps decoder::answers::bit_tape
           run_laws no_proof \
             tape::slot_tests::check_physical_sweeps \
+            tape::revisions::tests::compare_arenas \
             field::wire_tests::compare_byte_requests \
             tape::slot_tests::destinations::encoded_limit
       - name: Compare decimal parsing and commitment encoding with Lean

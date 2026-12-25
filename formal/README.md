@@ -3568,6 +3568,27 @@ remaining gate. [SlotCases.lean](SlotCases.lean) compares both walks
 with Rust and checks the order and gate of each retirement, including
 releases after the last allocation.
 
+[RevisionArena.lean](RevisionArena.lean) follows a staged edit by
+its original declaration. The reader takes a literal from the plan,
+a changed word from its proposal slot, and an unchanged word from its
+prior slot. A supplied spelling can change even when no limbs move.
+If recomputation produces unchanged digits, the previous spelling
+survives. The same reader supplies the declaration-order bytes and
+the forward and reverse sweeps in either layout.
+
+The law assumes in-range, distinct edits of a common width and a
+valid prior when one exists. A cold success adopts the staged slots.
+A warm success preserves the original addresses. Failed checking or
+a failed final verification retains the entire snapshot.
+[RevisionArenaCases.lean](RevisionArenaCases.lean) independently reads
+full and compact histories for the [Rust comparison](../proof/src/tape/revision_tests.rs).
+
+```sh
+(cd formal && lake --wfail build RevisionArena)
+cargo test --locked --release --manifest-path proof/Cargo.toml --features bench --lib \
+  tape::revisions::tests::compare_arenas -- --exact --ignored --nocapture
+```
+
 [ExactPeak.lean](ExactPeak.lean) uses the same overlap check for integer
 scratch. Only a definition starts a lifetime. Exact comparisons and
 declaration-order emissions count as uses. `ExactSweep.resident` recovers
@@ -3938,6 +3959,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.TapeRevision.Index.read_build](RevisionIndex.lean), [Valid.overlay](RevisionWords.lean) and [warm](RevisionWarm.lean) | Distinct in-range edits on fewer than 65,535 wires give valid sparse addresses. Spelling-only edits preserve the limb reader. Successful warm publication preserves the prior slot order, even when replacements arrive in another order. | [Revision arena](../proof/src/tape/revisions.rs) |
 | [No.TapeRevision.prefix_reads, recheck_iff, body_iff and commit_eq](RevisionExact.lean) | Later compact definitions leave earlier gate reads unchanged. For complete bounded words and an accepted prior, reuse gives the fresh acceptance decision. The byte stream includes unused wires. Rejection preserves the prior assignment. | [Mixed edit histories](../proof/tests/revisions.rs) |
 | [No.TapeRevision.borrowed](RevisionTape.lean) | The borrowed declaration reader and the packed tape inputs agree on all retained addresses. They give identical forward columns, physical reverse results and weight-length failures in both layouts. | [Successive assignments](../PROOFS.md#proving-successive-assignments) |
+| [No.TapeRevision.Prepared.atomic and bridge](RevisionArena.lean) | Original reads agree with both sweeps and declaration bytes. Warm slots survive publication, and rejection preserves slots, words and spellings. | [Mixed edit histories](RevisionArenaCases.lean) |
 | [No.independent](Replay.lean) | For one immutable assignment, checking two gate lists separately is equivalent to checking their concatenation. | [Parallel scheduler](../proof/src/record.rs) |
 | [No.glue](Replay.lean) | A cover by valid tiles yields a global assignment if all observations of each wire agree with its owner. | [Public boundaries](../proof/src/comparison/natural/tiles.rs) |
 | [No.project](Replay.lean) | Exact gate satisfaction implies projected satisfaction under operations preserving addition and multiplication. Order and disequality remain exact. | [Runtime field](../proof/src/field.rs) |

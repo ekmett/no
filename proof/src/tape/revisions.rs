@@ -69,6 +69,7 @@ impl<'a> Words<&'a str> {
 
 // Constructed after the exact checks. The same reader feeds all
 // integer bytes and both challenge-dependent field sweeps.
+#[derive(Clone, Copy)]
 pub(crate) struct Checked<'a> {
     session: &'a RevisionProver<'a>,
     edits: &'a Words<&'a str>,
@@ -144,7 +145,9 @@ impl RevisionProver<'_> {
         layout: Layout,
         input: &str,
     ) -> Result<Proof, String> {
-        self.prove_using(pin, nonce, layout, input, Field::extend)
+        self.prove_using(pin, nonce, layout, input, |_, f, table, point| {
+            f.extend(table, point)
+        })
     }
 
     fn prove_using(
@@ -154,6 +157,7 @@ impl RevisionProver<'_> {
         layout: Layout,
         input: &str,
         extend: impl FnOnce(
+            Checked<'_>,
             &Field,
             &mut crate::field::Table,
             crate::field::Element,
@@ -239,7 +243,7 @@ impl RevisionProver<'_> {
             pin,
             layout,
             None,
-            extend,
+            |f, table, point| extend(checked, f, table, point),
         )?;
         edits.publish(&mut self.previous, limbs);
         for (i, token) in spellings {
@@ -250,6 +254,10 @@ impl RevisionProver<'_> {
         Ok(proof)
     }
 }
+
+#[cfg(test)]
+#[path = "revision_tests.rs"]
+mod tests;
 
 #[test]
 fn unpublished_after_field_failure() -> Result<(), String> {
@@ -264,7 +272,7 @@ fn unpublished_after_field_failure() -> Result<(), String> {
     let retained = s.retained_bytes();
     // A valid integer commitment reaches the field stage. Even an
     // error here cannot replace any part of the checked predecessor.
-    let failed = s.prove_using(next, &nonce, Layout::Residual, candidate, |_, _, _| {
+    let failed = s.prove_using(next, &nonce, Layout::Residual, candidate, |_, _, _, _| {
         Err("extension stopped".into())
     });
     assert_eq!(failed.err().as_deref(), Some("extension stopped"));

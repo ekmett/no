@@ -445,6 +445,14 @@ limbs and takes ownership of changed token spellings. A failed proposal
 leaves the entire predecessor available for retry. Changing layout or
 nonce is permitted. Changing the plan requires a new session.
 
+The [arena comparison](proof/src/tape/revision_tests.rs) alternates
+16-bit and 512-bit plans with different initial slot orders. It checks
+the source of each declaration against [Lean reconstruction](formal/RevisionArenaCases.lean)
+and compares forward reads, slot values and reverse observations with
+a fresh packed input in both layouts. An equal recomputed word keeps its
+last supplied spelling. Failed proposals must preserve the original
+slots, limbs, spellings and counters, even after the forward sweep.
+
 The [tests](proof/tests/revisions.rs) compare statements and proofs
 against Horner and exercise rejected revisions. The [measurements](PERFORMANCE.md#successive-assignments)
 separate retained bytes, additional peak heap and complete proof time.
