@@ -51,6 +51,32 @@ pub const TYPE: Id = 1;
 pub const NAT: Id = 2;
 pub const INT: Id = 3;
 
+// A reader supplies the next connective or the value of a ground
+// comparison. Both children must be decidable, in either polarity.
+pub enum Decision {
+    Truth(bool),
+    Both(Id, Id),
+    Not(Id),
+}
+
+impl Decision {
+    pub fn compare(lt: bool, p: &Pool, x: Word, y: Word) -> Self {
+        Self::Truth(if lt { p.less(x, y) } else { !x.same(y) })
+    }
+
+    pub fn evaluate<E>(t: Id, read: &mut impl FnMut(Id) -> Result<Self, E>) -> Result<bool, E> {
+        match read(t)? {
+            Self::Truth(b) => Ok(b),
+            Self::Not(a) => Ok(!Self::evaluate(a, read)?),
+            Self::Both(a, b) => {
+                let x = Self::evaluate(a, read)?;
+                let y = Self::evaluate(b, read)?;
+                Ok(x && y)
+            }
+        }
+    }
+}
+
 // Limit the longest path in reconstructed syntax before passing it to
 // recursive LF operations. The total visit budget is independent.
 pub(crate) const MAX_CHECK_DEPTH: usize = 256;
@@ -1086,11 +1112,15 @@ impl Kernel {
     // Only closed numeric comparisons are decidable here. A stuck
     // computation, missing derivation or failed search proves neither side.
     pub fn decide(&mut self, ty: Id) -> Result<bool, String> {
-        let (head, negative) = match self.nodes[ty] {
-            Not(a) => (self.whnf(a)?, true),
-            _ => (ty, false),
-        };
-        if let App(f, y) = self.nodes[head] {
+        Decision::evaluate(ty, &mut |t| self.decision(t))
+    }
+    fn decision(&mut self, t: Id) -> Result<Decision, String> {
+        match self.nodes[t] {
+            Not(a) => return Ok(Decision::Not(self.whnf(a)?)),
+            With(a, b) => return Ok(Decision::Both(self.whnf(a)?, self.whnf(b)?)),
+            _ => (),
+        }
+        if let App(f, y) = self.nodes[t] {
             if let App(op, x) = self.nodes[f] {
                 let signed = op == self.int_lt || op == self.int_ne;
                 if signed || op == self.lt || op == self.ne {
@@ -1102,24 +1132,11 @@ impl Kernel {
                         _ => None,
                     };
                     if let Some((m, n)) = values {
-                        let truth = if op == self.lt || op == self.int_lt {
-                            self.pool.less(m, n)
-                        } else {
-                            !m.same(n)
-                        };
-                        return Ok(truth != negative);
+                        let lt = op == self.lt || op == self.int_lt;
+                        return Ok(Decision::compare(lt, &self.pool, m, n));
                     }
                 }
             }
-        }
-        // Closed arithmetic conjunctions are interpreted directly, even
-        // when the solver used a specialized plan to find the arguments.
-        if let With(a, b) = self.nodes[head] {
-            let l = self.whnf(a)?;
-            let r = self.whnf(b)?;
-            let x = self.decide(l)?;
-            let y = self.decide(r)?;
-            return Ok((x && y) != negative);
         }
         Err("decide requires a closed lt or ne comparison or a conjunction of them".to_string())
     }

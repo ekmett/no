@@ -162,11 +162,22 @@ with tempfile.TemporaryDirectory() as directory:
             assert run(defs + form + " %query all p _ 0.", *flags) == ["p (-1) 0"]
     # An opaque guard cannot disappear behind a successful constructor.
     # A query ruling out the blocked constructor still has a complete census.
-    for guard in ("not (ne hidden hidden)", "lt 0 1 & not (lt (add hidden 1) 3)"):
+    for guard in ("not (ne hidden hidden)", "lt 0 1 & not (lt (add hidden 1) 3)",
+                  "not (lt 1 0 & ne hidden 2)"):
         sig = f"hidden : nat. p : nat -> type. ok : p 1. blocked : ({guard}) -> p 2."
         assert run(sig + " %query all p _.") == ["p 1", "unresolved"]
         assert "unresolved" in run(sig + " %query p _.", "--draw-answers", error=True)
         assert run(sig + " %query all p 1.", "--draw-answers") == ["p 1"]
+    # Both conjuncts fail at 3, but the negation makes just one path.
+    # The last comparison supplies the finite domain after suspension.
+    guard = "not (lt (add x one) 4 & not (ne x 2)) & not (not (lt x 4))"
+    for form in [f"p : nat -> type = x => {guard}.",
+                 f"p : nat -> type. step : pi (0 x : nat). ({guard}) -> p x."]:
+        src = "one = 1. " + form + " %query all p _."
+        expected = ["p 0", "p 1", "p 3"]
+        assert sorted(run(src)) == expected
+        selected, counts, _ = classes(src)
+        assert sorted(selected) == expected and all(n == 1 for n, _ in counts.values())
     # The same seed permutes the same support, even when masses, path
     # discovery order and available checkpoints differ.
     single=source.replace("query all","query")

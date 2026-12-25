@@ -244,10 +244,14 @@ make : pi (0 x : nat) (0 y : nat).
 ```
 
 The answers are the squares of 0 through 3. Each proof supplies one
-`decide` for the entire conjunction. The checker evaluates both comparisons
-at the supplied arguments. Search can complement atomic `lt` and `ne`
-comparisons over numbers, parameters and arithmetic expressions. Failure
-to derive an arbitrary proposition supplies no evidence for its negation.
+`decide` for the entire conjunction. Search uses atomic `lt` and `ne`
+comparisons and their complements to propagate bounds. A negated
+conjunction stays one decision until its operands have numeric values.
+For example, `not (lt x 3 & ne x 4)` holds once at `x = 4`, even
+though both comparisons are false. The checker requires both sides to
+be decidable. An opaque operand can leave a branch unresolved even
+when the other comparison is false. Failure to derive an arbitrary
+proposition supplies no evidence for its negation.
 
 ### Signed search
 

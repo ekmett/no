@@ -154,6 +154,7 @@ impl<'a> Operand<'a> {
 pub enum Arithmetic<'a> {
     Both(Id, Id),
     Compare(&'a str, Id, Id),
+    Negated(Id),
 }
 impl<'a> Arithmetic<'a> {
     // Outside this fragment an ordinary named premise still calls its
@@ -162,12 +163,19 @@ impl<'a> Arithmetic<'a> {
         matches!(k.node(t), Node::Not(_)) || Self::read(k, t).is_some()
     }
 
-    pub fn read(k: &'a Kernel, t: Id) -> Option<Self> {
-        let (negative, atom) = match k.node(t) {
-            Node::With(a, b) => return Some(Self::Both(a, b)),
-            Node::Not(inner) => (true, inner),
-            _ => (false, t),
-        };
+    pub fn read(k: &'a Kernel, mut atom: Id) -> Option<Self> {
+        let mut negative = false;
+        while let Node::Not(inner) = k.node(atom) {
+            negative = !negative;
+            atom = inner;
+        }
+        if let Node::With(a, b) = k.node(atom) {
+            return Some(if negative {
+                Self::Negated(atom)
+            } else {
+                Self::Both(a, b)
+            });
+        }
         let Node::App(f, y) = k.node(atom) else {
             return None;
         };
@@ -183,6 +191,48 @@ impl<'a> Arithmetic<'a> {
             _ => None,
         }
     }
+}
+
+// Preserve both children of a negated conjunction as one decision
+// over the ordinary numeric slots. Splitting them into search goals
+// would change the formula and could count a single witness twice.
+pub enum DecisionPart {
+    Operand(Id),
+    Test(Term),
+}
+
+pub fn negated_conjunction(
+    k: &Kernel,
+    t: Id,
+    mut emit: impl FnMut(DecisionPart) -> Option<Id>,
+) -> Option<Id> {
+    fn visit(k: &Kernel, t: Id, emit: &mut impl FnMut(DecisionPart) -> Option<Id>) -> Option<Id> {
+        let node = match k.node(t) {
+            Node::With(x, y) => {
+                let l = visit(k, x, emit)?;
+                let r = visit(k, y, emit)?;
+                Term::Call(builtin::BOTH.into(), vec![l, r])
+            }
+            Node::Not(x) => {
+                let child = visit(k, x, emit)?;
+                Term::Call(builtin::NEGATE.into(), vec![child])
+            }
+            _ => match Arithmetic::read(k, t) {
+                Some(Arithmetic::Compare(op, x, y)) => {
+                    let l = emit(DecisionPart::Operand(x))?;
+                    let r = emit(DecisionPart::Operand(y))?;
+                    Term::Call(op.into(), vec![l, r])
+                }
+                _ => Term::Pending,
+            },
+        };
+        emit(DecisionPart::Test(node))
+    }
+    let child = visit(k, t, &mut emit)?;
+    emit(DecisionPart::Test(Term::Call(
+        builtin::NEGATE.into(),
+        vec![child],
+    )))
 }
 
 // Both ordinary LF signatures and constraint rules use this projection.
@@ -358,6 +408,13 @@ impl Frame<'_> {
 
     fn decision(&mut self, k: &Kernel, t: Id, goals: &mut Vec<Id>) -> Option<()> {
         match Arithmetic::read(k, t) {
+            Some(Arithmetic::Negated(inner)) => {
+                goals.push(negated_conjunction(k, inner, |part| match part {
+                    DecisionPart::Operand(id) => self.operand(k, id),
+                    DecisionPart::Test(node) => Some(self.put(node)),
+                })?);
+                Some(())
+            }
             Some(Arithmetic::Both(a, b)) => {
                 self.decision(k, a, goals)?;
                 self.decision(k, b, goals)

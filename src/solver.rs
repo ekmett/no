@@ -14,7 +14,7 @@ mod residues;
 use crate::anf::arithmetic;
 use crate::decoder::Decoder;
 use crate::frontend::{builtin, Argument, Clause, HeadIndex, Id, Program, Query, Term};
-use crate::lf::Kernel;
+use crate::lf::{Decision, Kernel};
 use crate::number::{one, zero, Pool, Word};
 use crate::scalar::{Equation, Op, Sort};
 pub use checkpoint::Cache;
@@ -659,6 +659,30 @@ impl State {
             _ => None,
         }
     }
+    // Re-read each arithmetic operand under the current substitution.
+    // A failed numeric read suspends the whole decision, even under not.
+    fn decision(&self, id: Id, p: &mut Pool) -> Step {
+        let result = Decision::evaluate(id, &mut |i| {
+            let Term::Call(name, args) = &self.heap[i] else {
+                return Err(());
+            };
+            match (name.as_str(), args.as_slice()) {
+                (builtin::NEGATE, [x]) => Ok(Decision::Not(*x)),
+                (builtin::BOTH, [x, y]) => Ok(Decision::Both(*x, *y)),
+                ("lt" | "ne" | "int_lt" | "int_ne", [x, y]) => {
+                    let a = self.num(*x, p).ok_or(())?;
+                    let b = self.num(*y, p).ok_or(())?;
+                    Ok(Decision::compare(scalar_op(name) == "<", p, a, b))
+                }
+                _ => Err(()),
+            }
+        });
+        match result {
+            Ok(true) => Step::Done,
+            Ok(false) => Step::Fail,
+            Err(()) => Step::Wait,
+        }
+    }
     fn call(&mut self, id: Id, program: &Program, p: &mut Pool, decoded: bool) -> Step {
         let (name, args) = match self.heap[self.get(id)].clone() {
             Term::Pending => return Step::Wait,
@@ -676,6 +700,9 @@ impl State {
             },
             _ => return Step::Error("expected a relation or an equation".to_string()),
         };
+        if name == builtin::NEGATE {
+            return self.decision(id, p);
+        }
         if name == "$values" {
             for &v in &args {
                 if let Some(n) = self.num(v, p) {

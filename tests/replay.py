@@ -88,6 +88,13 @@ with tempfile.TemporaryDirectory() as d:
     readings = "reading : int -> type. cold : reading -1. %query reading "
     verify(readings + "_.", "%check cold : reading -1.")
     verify(readings + "(of_nat X).", "%check cold : reading -1.", reject=True)
+    # The constructor needs a single decision for the whole formula.
+    # Changing a leaf reverses its polarity at the same signed input.
+    guard = ("p : int -> type. step : pi (0 i : int). "
+             "not (lt i 3 & not (ne (int_add i 1) 0)) -> p i. %query p 1.")
+    answer = run(guard, "--proof")
+    verify(guard, answer)
+    verify(guard.replace(") 0", ") 2"), answer, reject=True)
     both = "both : nat -> int -> type. same : both 1 1. other : both 1 2. "
     verify(both + "%query both X (of_nat X).", "%check same : both 1 1.")
     verify(both + "%query both X (of_nat X).", "%check other : both 1 2.", reject=True)

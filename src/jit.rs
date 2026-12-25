@@ -1,7 +1,10 @@
 //! Runtime specialization of transparent arithmetic families. The generic
 //! clause and the LF definition survive compilation. Only search dispatch
 //! changes. The kernel knows lt, ne and &, but no permutation primitive.
-use crate::frontend::{builtin, Arithmetic, Candidate, Clause, Id, Operand, Program, Term, Tree};
+use crate::frontend::{
+    builtin, negated_conjunction, Arithmetic, Candidate, Clause, DecisionPart, Id, Operand,
+    Program, Term, Tree,
+};
 use crate::lf::{Kernel, Node, INT, NAT, TYPE};
 use crate::number::Word;
 use std::collections::{BTreeSet, HashMap};
@@ -95,6 +98,17 @@ impl Scalars {
         shape: &mut Vec<Tree>,
     ) -> Option<usize> {
         let item = match Arithmetic::read(k, t) {
+            Some(Arithmetic::Negated(inner)) => {
+                let goal = negated_conjunction(k, inner, |part| match part {
+                    DecisionPart::Operand(id) => self.operand(k, c, id),
+                    DecisionPart::Test(node) => {
+                        c.nodes.push(node);
+                        Some(c.nodes.len() - 1)
+                    }
+                })?;
+                c.body.push(goal);
+                Tree::Leaf(c.body.len() - 1)
+            }
             Some(Arithmetic::Both(l, r)) => {
                 Tree::Both(self.flatten(k, c, l, shape)?, self.flatten(k, c, r, shape)?)
             }
