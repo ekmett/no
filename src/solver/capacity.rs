@@ -145,15 +145,35 @@ pub(super) fn filter(limit: usize, rows: &[u64], cuts: &[u64]) -> Result<[u64; 6
     Ok(allowed)
 }
 
-pub(super) fn suspend(s: &State, args: &[Id], p: &Pool) -> Option<Step> {
-    fn excess<T: Eq>(xs: &[T], k: usize) -> bool {
-        xs.iter()
-            .enumerate()
-            .skip(k)
-            .any(|(i, x)| xs[..i].iter().filter(|y| *y == x).count() >= k)
+// The last of k+1 equal positions has k earlier matches. A bounded
+// caller can decline a comparison without certifying a conflict.
+pub(super) fn excess<T>(
+    xs: &[T],
+    k: usize,
+    mut same: impl FnMut(&T, &T) -> Option<bool>,
+) -> Option<bool> {
+    if k == 0 {
+        return Some(!xs.is_empty());
     }
+    for (i, x) in xs.iter().enumerate().skip(k) {
+        let mut remaining = k;
+        for y in &xs[..i] {
+            if same(x, y)? {
+                remaining -= 1;
+                if remaining == 0 {
+                    return Some(true);
+                }
+            }
+        }
+    }
+    Some(false)
+}
+
+pub(super) fn suspend(s: &State, args: &[Id], p: &Pool) -> Option<Step> {
     let g = Group::read(s, args, p)?;
-    if excess(&g.free, g.limit) || excess(&g.fixed, g.limit) {
+    if excess(&g.free, g.limit, |x, y| Some(x == y))?
+        || excess(&g.fixed, g.limit, |x, y| Some(x == y))?
+    {
         return Some(Step::Fail);
     }
     // Even a trivially sufficient capacity needs the original LF proof.

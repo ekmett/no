@@ -251,13 +251,20 @@ Open the library explicitly in each file that needs its names.
 
 ### Checking delayed guards before another choice
 
-Ordinary depth-first search can revisit a delayed disequality or distinctness
-check just before branching over clauses or lookup positions. For example,
+Ordinary depth-first search can revisit a delayed disequality, distinctness
+or capacity check before branching over clauses or lookup positions. For example,
 two earlier lookups can assign the same crew to two jobs in one shift.
 The [guard check](src/solver/wake.rs) can reject that prefix before trying
 the bids for a later shift. It never binds a wire or discharges a premise.
 Decoder walks, ordered assignment callbacks and answer censuses keep their
 original choices.
+
+For `atMost K`, the check needs `K + 1` equal numbers or occurrences of
+the same free wire. Distinctness uses the same check with limit one.
+When a row has only free wires, assigning a number to one wire preserves
+its multiplicity. The next assignment can match that number. A link can
+also merge several occurrences, so it requires a fresh check. Each saved
+branch remembers which rows may already have a number.
 
 As with a ground contradiction, a rejected prefix can skip runtime errors
 in later alternatives. Reachable calls still report errors, and LF name

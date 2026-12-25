@@ -1,7 +1,7 @@
 //! Early contradictions at ordinary DFS splits. This index is advisory:
 //! each rejection re-reads the live delayed job and its current roots.
 //! No scheduled work, binding or proof obligation moves across a split.
-use super::{scalar_op, Aggregate, Goal, Id, Program, State, Term};
+use super::{capacity, scalar_op, Aggregate, Goal, Id, Program, State, Term};
 use std::rc::Rc;
 
 // One word of reader bits per bucket. Congruent slots can only cause
@@ -20,6 +20,7 @@ pub(super) struct Watch {
     readers: Option<Rc<Readers>>,
     edits: usize,
     jobs: u8,
+    pinned: u64,
     declined: bool,
 }
 
@@ -48,20 +49,37 @@ impl Probe<'_> {
         }
     }
 
-    fn duplicate(&mut self, prog: &Program, job: Goal, ports: &mut Vec<Id>) -> Result<bool, ()> {
+    fn over_capacity(
+        &mut self,
+        prog: &Program,
+        job: Goal,
+        ports: &mut Vec<Id>,
+    ) -> Result<bool, ()> {
         self.pay(1)?;
         ports.clear();
         let Goal::Run(i) = job else { return Ok(false) };
         let Term::Call(name, args) = &self.s.heap[i] else {
             return Ok(false);
         };
+        let limit;
         if args.len() == 2 && scalar_op(name) == "!=" || prog.fused(name, args.len()) {
+            limit = 1;
             self.pay(args.len())?;
             ports.extend_from_slice(args);
-        } else if matches!(
-            prog.aggregate(name, args.len()),
-            Some(Aggregate::AllDifferent | Aggregate::Permutation)
-        ) {
+        } else if let Some(op) = prog.aggregate(name, args.len()) {
+            limit = match op {
+                Aggregate::AllDifferent | Aggregate::Permutation => 1,
+                Aggregate::AtMost => {
+                    let root = self.root(args[0])?;
+                    let Term::Num(k) = self.s.heap[root] else {
+                        return Ok(false);
+                    };
+                    let Some(k) = k.index_value() else {
+                        return Ok(false);
+                    };
+                    k
+                }
+            };
             let mut xs = *args.last().unwrap();
             loop {
                 let id = self.root(xs)?;
@@ -77,6 +95,12 @@ impl Probe<'_> {
                     }
                 }
             }
+        } else {
+            return Ok(false);
+        }
+        if limit >= ports.len() {
+            ports.clear();
+            return Ok(false);
         }
         for id in ports.iter_mut() {
             *id = self.root(*id)?;
@@ -85,20 +109,16 @@ impl Probe<'_> {
                 return Ok(false);
             }
         }
-        for (i, &a) in ports.iter().enumerate() {
-            self.pay(i)?;
-            if ports[..i]
-                .iter()
-                .any(|&b| match (&self.s.heap[a], &self.s.heap[b]) {
-                    (Term::Num(x), Term::Num(y)) => x == y,
-                    (Term::Free, Term::Free) => a == b,
-                    _ => false,
-                })
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        let heap = &self.s.heap;
+        capacity::excess(ports, limit, |&a, &b| {
+            self.pay(1).ok()?;
+            Some(match (&heap[a], &heap[b]) {
+                (Term::Num(x), Term::Num(y)) => x == y,
+                (Term::Free, Term::Free) => a == b,
+                _ => false,
+            })
+        })
+        .ok_or(())
     }
 }
 
@@ -106,7 +126,8 @@ impl Watch {
     // Restoring the last sibling can lower the trail boundary. In that
     // case writes to younger cells no longer leave edits, so reconsider
     // every active reader. Otherwise visit just the new edit suffix.
-    fn dirty(&self, boundary: usize, edits: &[(Id, Term)], left: &mut usize) -> Result<u64, ()> {
+    fn dirty(&mut self, s: &State, left: &mut usize) -> Result<u64, ()> {
+        let (boundary, edits) = s.changes();
         let Some(index) = &self.readers else {
             return Ok(0);
         };
@@ -118,15 +139,28 @@ impl Watch {
             return Err(());
         }
         *left = left.checked_sub(changed.len()).ok_or(())?;
-        Ok(changed
-            .iter()
-            .filter(|(id, _)| *id <= index.largest)
-            .fold(0, |bits, (id, _)| bits | index.slots[id % WIDTH]))
+        // An unpinned row has already checked every free root's
+        // multiplicity. Binding one of them to a number cannot increase
+        // it. A link, two changes or an earlier pin can cause a clash.
+        let mut changed_rows = 0;
+        let mut inspect = self.pinned;
+        for &(id, _) in changed {
+            if id <= index.largest {
+                let rows = index.slots[id % WIDTH];
+                inspect |= if matches!(s.heap[id], Term::Num(_)) {
+                    changed_rows & rows
+                } else {
+                    rows
+                };
+                changed_rows |= rows;
+            }
+        }
+        self.pinned |= changed_rows;
+        Ok(changed_rows & inspect)
     }
 
     fn check(&mut self, s: &State, prog: &Program, left: &mut usize) -> Result<bool, ()> {
-        let (boundary, edits) = s.changes();
-        let mut dirty = self.dirty(boundary, edits, left)?;
+        let mut dirty = self.dirty(s, left)?;
         let count = s.delayed.len().min(WIDTH);
         for i in self.jobs as usize..count {
             dirty |= 1 << i;
@@ -141,19 +175,20 @@ impl Watch {
                 credit: WIDTH,
             };
             let job = *s.delayed.get(i).ok_or(())?;
-            if probe.duplicate(prog, job, &mut ports)? {
+            if probe.over_capacity(prog, job, &mut ports)? {
                 return Ok(true);
             }
             // Register the latest representative after a link. A stale
-            // subscription is harmless because duplicate checks afresh.
+            // subscription is harmless because the check reads fresh roots.
             for &id in &ports {
                 if !s.free(id) {
+                    self.pinned |= 1 << i;
                     continue;
                 }
                 self.register(id, i, left)?;
             }
         }
-        self.edits = edits.len();
+        self.edits = s.changes().1.len();
         self.jobs = count as u8;
         Ok(false)
     }
@@ -205,10 +240,11 @@ mod tests {
     use crate::solver::{one, zero, Branch, Pool, Step};
 
     #[test]
-    fn agrees_with_distinct_cells_on_simple_rows() {
+    fn agrees_with_distinct_cells_and_counts_on_simple_rows() {
         let mut p = Pool::new();
         let mut prog = Program::default();
-        prog.aggregates.push(Aggregate::AllDifferent);
+        prog.aggregates
+            .extend([Aggregate::AllDifferent, Aggregate::AtMost]);
         let mut s = State {
             heap: vec![
                 Term::Free,
@@ -223,12 +259,51 @@ mod tests {
             s.heap.truncate(5);
             let ports = vec![i % 5, i / 5 % 5, i / 25];
             let fails = matches!(s.cells(&ports, false, &mut p), Step::Fail);
+            // Keys 0 and 1 denote distinct free wires, keys 2 and 3
+            // denote the two numbers, with 1 stored twice.
+            let mut counts = [0; 4];
+            for &id in &ports {
+                counts[id.min(3)] += 1;
+            }
+            let largest = counts.into_iter().max().unwrap();
             let list = s.cons(ports);
             s.delayed = vec![Goal::Run(
                 s.push(Term::Call("allDifferent".into(), vec![list])),
             )];
             assert_eq!(Watch::default().conflict(&s, &prog, &mut 1000), fails);
+            for k in 0..=4 {
+                let bound = s.push(Term::Num(crate::number::Word::small(k)));
+                let goal = s.push(Term::Call("atMost".into(), vec![bound, list]));
+                s.delayed[0] = Goal::Run(goal);
+                assert_eq!(Watch::default().conflict(&s, &prog, &mut 1000), largest > k);
+            }
         }
+    }
+
+    #[test]
+    fn a_second_pin_or_a_link_can_overfill_a_row() {
+        let mut prog = Program::default();
+        prog.aggregates.push(Aggregate::AtMost);
+        let mut s = State::default();
+        let mut p = Pool::new();
+        let k = s.push(Term::Num(crate::number::Word::small(2)));
+        let x = s.push(Term::Free);
+        let y = s.push(Term::Free);
+        let list = s.cons(vec![x, x, y]);
+        let goal = s.push(Term::Call("atMost".into(), vec![k, list]));
+        s.delayed.push(Goal::Run(goal));
+        let mut parent = Watch::default();
+        assert!(!parent.conflict(&s, &prog, &mut 1000));
+        let saved = Branch::save(&mut s);
+        let mut child = parent.clone();
+        s.equal(x, k, &mut p);
+        assert!(!child.conflict(&s, &prog, &mut 1000));
+        s.equal(y, k, &mut p);
+        assert!(child.conflict(&s, &prog, &mut 1000));
+        saved.restore(&mut s);
+        let _sibling = Branch::save(&mut s);
+        s.equal(x, y, &mut p);
+        assert!(parent.conflict(&s, &prog, &mut 1000));
     }
 
     #[test]
