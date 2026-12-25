@@ -583,8 +583,8 @@ fn pooled_calculation() {
     }
 }
 
-// Lean supplies the actual certificates, observations and local rank
-// offsets. The proof phases are still measured only by Rust.
+// Measure the real reader on Lean's certificates. The independently
+// chosen maximum may use a different rank on a tie.
 #[test]
 #[ignore = "compare measured LF trials with the checked product schedule"]
 fn product_phases() -> std::io::Result<()> {
@@ -606,6 +606,10 @@ fn product_phases() -> std::io::Result<()> {
         // Matching the explicit cast on Y first removes that wrapper.
         "p : int -> int -> nat -> int -> type = x a y b =>
         lt -2 x & lt x 2 & lt y 3. %query p X X Y (of_nat Y).",
+        // A single comparison or its negation exposes the predicate
+        // head while checking decide, before evaluating the operands.
+        "p : int -> type = x => lt (int_mul x x) 3. %query p _.",
+        "p : int -> type = x => not (ne (int_mul x x) 1). %query p _.",
         // The same natural telescope with and without signed elaboration.
         "p : nat -> nat -> type = x y => lt x 2 & lt y 2. %query p _ _.",
         "p : nat -> nat -> type = x y => lt (of_nat x) 2 & lt y 2. %query p _ _.",
@@ -663,15 +667,17 @@ fn verify_product(mut state: (Kernel, Query), lines: &mut std::str::Lines<'_>) {
         single: Vec<usize>,
         claim: String,
     }
-    let [count, axes]: [usize; 2] = indices(lines).try_into().unwrap();
-    assert!(count > 0 && axes > 1);
+    let [count, axes, predicted_rank, predicted_cost]: [usize; 4] =
+        indices(lines).try_into().unwrap();
+    assert!(count > 0 && axes > 0 && predicted_rank < count);
     let mut rows: Vec<Row> = Vec::new();
     for i in 0..count {
         let [rank, previous, parse, key]: [usize; 4] = indices(lines).try_into().unwrap();
         assert_eq!(rank, i);
         let shown = lines.next().unwrap();
         let visits = indices(lines);
-        let phases = [ClaimElab, ClaimCheck, Match].map(|phase| (phase, indices(lines)));
+        let phases = [ClaimElab, ClaimCheck, Match, ProofElab, ProofCheck]
+            .map(|phase| (phase, indices(lines)));
         let single = indices(lines);
         assert_eq!(single.len(), axes);
         assert_eq!(single.iter().sum::<usize>(), rank);
@@ -745,6 +751,8 @@ fn verify_product(mut state: (Kernel, Query), lines: &mut std::str::Lines<'_>) {
     let winner = chosen.iter().sum::<usize>();
     assert_eq!(rows[winner].single, chosen);
     assert_eq!(cost(winner), peak);
+    assert_eq!(predicted_cost, peak);
+    assert_eq!(cost(predicted_rank), peak);
     assert_eq!((0..count).map(cost).max(), Some(peak));
     for (i, row) in rows.iter().enumerate() {
         let (exact, res) = trial(&mut state, &row.claim, Some(peak));

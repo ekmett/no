@@ -3295,8 +3295,15 @@ a nonnegative numeral. The raw input list accepts either spelling.
 `serialized` proves agreement with replay of the generated row.
 `readback` ties every accepted text to its exact affine preimage.
 
-Proof elaboration and proof checking still use supplied visits. Proving their agreement with Rust and extending the fixed
-shape to arbitrary proof terms remain open.
+[ScalarTrial.lean](ScalarTrial.lean) assembles every phase for this
+fixed `decide` form. Successful parsing supplies the argument scope and
+a nonempty family body. When elaboration is enabled, `decide` visits
+the same weak-head target as proof checking, with a separate entry
+charge. The natural-only bypass still performs the full check.
+`ready` constructs the program without a supplied visit list and
+`visits` gives its ordered trace. This fragment has no projection
+registrations or implicit holes. Larger LF programs still require
+their own correspondence with the reader.
 
 #### Combining independent replay costs
 
@@ -3361,13 +3368,21 @@ rank issues the complete row at the joint charge. `text_iff` relates
 the strict threshold to every generated certificate for the supplied
 reader visits.
 
+For a generated deck, `ScalarTrial.threshold` identifies one attaining
+rank and the exact cutoff for publication. With a larger allowance,
+every legal certificate produces the typed visible key and restores
+the original pool. At the cutoff or below, the attaining certificate
+restores the pool and withholds the key. This uses the stated live
+cache, capacity, registration and elaboration mode premises.
+
 The [phase comparison](ProductPhaseCases.lean) issues every
-certificate on several small interleaved products. Lean supplies the
+certificate on single axes and small interleaved products. Lean supplies the
 rank, public values, input visits, local offsets, and the sign and
 decimal profiles. The [Rust test](../tests/bench/answer_trace.rs)
 checks the actual isolated reader through key extraction. In addition
 to parser, input and key work, it compares the ordered visits of claim
-elaboration, claim checking and matching up to renaming the tick sites.
+elaboration, claim checking, matching, proof elaboration and proof
+checking up to renaming the tick sites.
 It exercises every prefix of those traces, including both elaboration
 modes for the same natural telescope and signed aliases alongside a
 repeated natural under an explicit cast. Equal profiles must give the same
@@ -3376,9 +3391,10 @@ ordered visits within each phase.
 For each joint row the test compares the multiplicity of every
 measured site with its multiplicity in the separate component trials,
 accounting for the shared baseline. It computes the peak from actual
-probe charges and checks every row at the peak allowance and one tick
-above it. This tests agreement on these sources. Elaboration and
-checking visits for arbitrary programs remain external to the proof.
+probe charges, checks the Lean prediction and tests every row at
+the peak allowance and one tick above it. Different attaining ranks
+may tie. Lean also exercises pooled publication at that boundary.
+These comparisons test the Rust correspondence on the chosen sources.
 
 #### Ordering and displaying checked answers
 
@@ -4161,6 +4177,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.LiteralSpine.visited](LiteralSpine.lean) and [No.ClaimKey.published](ClaimKey.lean) | Right-to-left weak-head visits preserve the typed public key and withhold it on exhaustion. | [Key extraction](../src/decoder/answers.rs) and [partial visits](../tests/bench/answer_trace.rs) |
 | [No.ClaimVisit.traced and paid](ClaimVisit.lean) | A checked family application gives the same ordered visits as its scoped claim program at every fuel cut. | [Measured claim checks](../tests/bench/answer_trace.rs) |
 | [No.ClaimElab.issued](ClaimElab.lean) | The opened claim and its family domains determine the checked application and its charge through the input boundary. | [Elaboration](../src/core/elab.rs) and [phase costs](../tests/bench/answer_trace.rs) |
+| [No.ScalarTrial.visits and threshold](ScalarTrial.lean) | The assembled reader derives all phase visits and a sharp cutoff for publishing typed keys with rollback. | [Product trials](ProductPhaseCases.lean) and [measured fuel](../tests/bench/answer_trace.rs) |
 | [No.DecimalText.read_signed, signed_iff and between](DecimalText.lean) and [No.SignedCertificate.readback](SignedCertificate.lean) | All numeric fields of a checked certificate round-trip. Equal endpoint signs and digit counts give the same profile throughout an integer interval. | [Signed words](SignedSource.lean) |
 | [No.ProbeOpening.opened, resumed and write_iff](ProbeOpening.lean) | A successful private probe yields a compact file for its exact witness when the ordered plan fits. Resumption preserves that witness. | [Private orders](../tests/signed_opening.py) |
 | [No.SignedGraph.linked](SignedGraph.lean) | The LF graph uses the recovered tuple and its definition agrees pointwise with the decoded formula. | [Signed declaration graphs](#checking-the-elaborated-signed-definition) |
