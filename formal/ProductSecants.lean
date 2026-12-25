@@ -34,17 +34,21 @@ theorem common (a : AffineView.Assignment) {x y z : Axis} {l h : Int}
 
 def above (v l w k t h : Int) := (k-l)*(t-v) ≤ (w-v)*(h-l)
 
--- A point below a segment adds no further restriction on the line.
-theorem redundant {r u s v l w k t m : Int} (vw : v < w) (wt : w < t)
+-- Every proposed integral slope gives a line through the upper
+-- observation, even when no assignment realizes the proposed slope.
+def line (s q h x : Int) := h - s*(q-x)
+
+-- A point below a segment adds no further restriction on any such line.
+theorem redundant {s q h v l w k t m : Int} (vw : v < w) (wt : w < t)
     (turn : above v l w k t m)
-    (left : l ≤ sample r u s v) (right : m ≤ sample r u s t) :
-    k ≤ sample r u s w := by
+    (left : l ≤ line s q h v) (right : m ≤ line s q h t) :
+    k ≤ line s q h w := by
   unfold above at turn
   have a := Int.mul_le_mul_of_nonneg_left left (by omega : 0 ≤ t-w)
   have b := Int.mul_le_mul_of_nonneg_left right (by omega : 0 ≤ w-v)
   have i : (t-v)*k = (t-w)*l+(w-v)*m + ((k-l)*(t-v) - (w-v)*(m-l)) := by grind
-  have e : (t-v)*sample r u s w =
-      (t-w)*sample r u s v + (w-v)*sample r u s t := by unfold sample; grind
+  have e : (t-v)*line s q h w =
+      (t-w)*line s q h v + (w-v)*line s q h t := by unfold line; grind
   exact Int.le_of_mul_le_mul_left (a := t-v) (by omega) (by omega)
 
 -- The oriented area test compares adjacent slopes without division.
