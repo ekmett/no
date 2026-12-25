@@ -1,6 +1,7 @@
 import PlanLinear
 import PlanTelescope
 import PlanAbstract
+import PlanRelation
 import Relative
 import PlanScope
 import PlanCapacity
@@ -320,7 +321,7 @@ private inductive Site where
   | input
   | atNat (grade : Kernel.Grade) (slot : Nat)
   | typeArg (slot : Nat)
-  | motiveArg (p : Ty)
+  | motiveArg (slot : Nat)
 
 private def Site.live : Site → Option (Nat × Kernel.Grade)
   | .atNat .zero _ => none
@@ -333,41 +334,48 @@ private structure Domain where
   raw : Ty
   indices : Nat
   types : Nat
+  motives : Nat
 
 private def Domain.pattern (d : Domain) :=
-  renAll (· + d.indices) (· + d.types) id d.raw
+  renAll (· + d.indices) (· + d.types) (· + d.motives) d.raw
 
 private structure Scheme where
   result : Ty
   sites : List Site := []
   indices : Nat := 0
   types : Nat := 0
+  motives : Nat := 0
   premises : List Rigid.Premise := []
   domains : List Domain := []
 
-private def parameters : Ty → Scheme
+private def parameters (families : Bool) : Ty → Scheme
   | .arr .one a b =>
-    let t := parameters b
+    let t := parameters families b
     let premises := match a with
       | .family key args => ⟨key,t.indices,args⟩ :: t.premises
       | _ => t.premises
     { t with
       sites := .input :: t.sites
       premises := premises
-      domains := ⟨a,t.indices,t.types⟩ :: t.domains }
+      domains := ⟨a,t.indices,t.types,t.motives⟩ :: t.domains }
   | .arr .many _ b =>
-    let t := parameters b
+    let t := parameters families b
     { t with sites := .input :: t.sites }
   | .pi q b =>
-    let t := parameters b
+    let t := parameters families b
     let (site,domains) := if q != .zero && (IndexEvents.strengthen? b).isSome then
-        let ds := if q = .one then ⟨.base .nat,t.indices,t.types⟩ :: t.domains else t.domains
+        let ds := if q = .one then ⟨.base .nat,t.indices,t.types,t.motives⟩ :: t.domains else t.domains
         (Site.input,ds)
       else (.atNat q t.indices,t.domains)
     { t with sites := site :: t.sites, indices := t.indices+1, domains }
   | .allTy b =>
-    let t := parameters b
+    let t := parameters families b
     { t with sites := .typeArg t.types :: t.sites, types := t.types+1 }
+  | result@(.allMotive _ b) =>
+    if families then
+      let t := parameters families b
+      { t with sites := .motiveArg t.motives :: t.sites, motives := t.motives+1 }
+    else { result }
   | result => { result }
 
 private def Scheme.leaf (t : Scheme) := t.sites.all fun | .input => false | _ => true
@@ -405,50 +413,94 @@ def spend (cost := 1) : Work Unit := do
   guard (cost ≤ st.remaining)
   set {st with remaining := st.remaining-cost}
 
--- One motive can occur after other operands. Its input positions
--- are in declaration order, its slot numbers in the final scope.
+-- The occurrence selects *lexical* variables, in argument order.
+-- Require a genuine pattern: repeated formals could otherwise give
+-- two canonical bodies the same instance.
+def formals (known : Rigid.Known) (args : List Nat) : Option (List Nat) := do
+  let slots ← args.mapM fun i => do
+    if known.size ≤ i then return i-known.size
+    let some (.var j) ← known[i]? | failure
+    return j
+  guard slots.Nodup
+  return slots
+
+def anchored (known : Rigid.Known) (args : List Nat) (target : Ty) :=
+  (formals known args).map fun slots => abstractMotive slots target
+
+theorem anchored_iff {known args target p} :
+    anchored known args target = some p ↔
+      ∃ slots, formals known args = some slots ∧ canonical slots p ∧
+        instMany p (slots.map Ix.var) = target := by
+  rw [anchored,Option.map_eq_some_iff]
+  have distinct {slots} (hit : formals known args = some slots) : slots.Nodup := by
+    simp [formals,guard,Option.bind_eq_some_iff] at hit
+    exact hit.2
+  exact exists_congr fun slots =>
+    and_congr_right fun hit => abstractMotive_eq_iff (distinct hit) target p
+
+-- Recover occurrences only at whole types and inside ordinary
+-- family arguments. Going through a binder would change the scope.
+-- A comparison can mention several unknowns or revisit a previous
+-- one. It has no authority to fix an unknown natural index.
+mutual
+  private def samples (n : Nat) (known : Rigid.Known)
+      (pat target : Ty) : Option (List Joint.Sample) := do
+    match pat,target with
+    | .motive i xs,_ =>
+      if n ≤ i then return []
+      let some args := xs.mapM (fun | .var j => some j | _ => none) | return []
+      let some js := formals known args | return []
+      return [⟨i,js,target⟩]
+    | .family k xs,.family l ys =>
+      guard (k = l)
+      argumentSamples n known xs ys
+    | .family ..,_ => failure
+    | _,_ => return []
+  termination_by structural pat
+
+  private def argumentSamples (n : Nat) (known : Rigid.Known)
+      (xs ys : Args) : Option (List Joint.Sample) := do
+    match xs,ys with
+    | .nil,.nil => return []
+    | .nat _ xs,.nat _ ys => argumentSamples n known xs ys
+    | .ty a xs,.ty b ys => return (← samples n known a b) ++ (← argumentSamples n known xs ys)
+    | _,_ => failure
+  termination_by structural xs
+end
+
+-- Inspect positions without inferring a body from the declaration
+-- itself. With no substitution the variables retain their distinct
+-- syntactic slots. This rejects unused binders before any local join.
+private def observable (n : Nat) (known : Rigid.Known) (patterns : List Ty) : Bool := Id.run do
+  let mut mask := 0
+  for pat in patterns do
+    for sample in (samples n known pat pat).getD [] do
+      mask := mask ||| (1 <<< sample.slot)
+  return mask == (1 <<< n)-1
+
+-- Follow the entire telescope using final de Bruijn slots of each
+-- kind. The ordinary premises independent of *all* unknown families
+-- provide the rigid inputs. Keep the remaining domains intact so that
+-- all observations made at one typed label will stay in one row.
 private structure Template where
-  before : List Site
-  after : List Site
   result : Option Ty
-  indices : List (List Nat)
+  patterns : List Ty
   rigid : Scheme
 
-private def occurrence (arity : Nat) : Ty → Option (List Nat)
-  | .motive 0 xs => do
-    guard (xs.length = arity)
-    xs.mapM fun | .var i => some i | _ => none
-  | _ => none
-
--- Prefix slots count the erased arguments still to be applied on
--- both sides of the motive. Lower only the motive in later domains.
-private def template (pre : Scheme) : Option Template := do
-  let .allMotive k body := pre.result | failure
-  let post := parameters body
-  let before := pre.sites.map fun
-    | .atNat q i => .atNat q (i+post.indices)
-    | .typeArg i => .typeArg (i+post.types)
-    | s => s
-  let sites := before ++ post.sites
-  guard (sites.all (·.live.isNone))
-  let result := lowerType 1 0 0 post.result
-  let indices ← match result with
-    | none => pure [← occurrence k post.result]
-    | some _ => do
-      let candidates := post.domains.filterMap fun d => occurrence k d.pattern
-      guard (!candidates.isEmpty)
-      pure candidates.eraseDups
-  let earlier := pre.domains.map fun d =>
-    {d with indices := d.indices+post.indices, types := d.types+post.types}
-  let later := post.domains.filterMap fun d => do
-    return {d with raw := ← lowerType 1 0 0 d.raw}
-  let rigid : Scheme := {
-    result := result.getD post.result
-    sites
-    indices := pre.indices+post.indices
-    types := pre.types+post.types
-    domains := earlier ++ later }
-  return ⟨before,post.sites,result,indices,rigid⟩
+private def template (a : Ty) (pre : Scheme) : Option Template := do
+  let .allMotive .. := pre.result | failure
+  let sc := parameters true a
+  guard (sc.sites.all (·.live.isNone))
+  let result := lowerType sc.motives 0 0 sc.result
+  let mut domains := []
+  let mut patterns := []
+  for d in sc.domains do
+    let pat := d.pattern
+    match lowerType sc.motives 0 0 pat with
+    | some core => domains := (⟨core,0,0,0⟩ : Domain)::domains
+    | none => patterns := pat::patterns
+  guard (observable sc.motives #[] (sc.result :: patterns))
+  return ⟨result,patterns.reverse,{sc with domains := domains.reverse}⟩
 
 -- Cache both views of the telescope once per lexical scope.
 structure Declaration where
@@ -460,14 +512,14 @@ structure Declaration where
 
 def declarations (globals : List Ty) (start ordinary : Nat) : List Declaration :=
   (globals.zipIdx start).map fun (a,i) =>
-    let sc := parameters a
-    ⟨i,a,decide (i < start + ordinary),sc,template sc⟩
+    let sc := parameters false a
+    ⟨i,a,decide (i < start + ordinary),sc,template a sc⟩
 
 def assumptions (objects : List Ty) (grades : List Kernel.Grade) : List Declaration :=
   (objects.zip grades).zipIdx.filterMap fun
     | ((a,.many),i) =>
-      let sc := parameters a
-      some ⟨i,a,true,sc,template sc⟩
+      let sc := parameters false a
+      some ⟨i,a,true,sc,template a sc⟩
     | _ => none
 
 def Declaration.leaf (d : Declaration) := d.scheme.leaf
@@ -475,12 +527,26 @@ def Declaration.leaf (d : Declaration) := d.scheme.leaf
 private def Scheme.empty (sc : Scheme) : Answers :=
   ⟨Array.replicate sc.indices none,Array.replicate sc.types none,[],Array.replicate sc.indices none⟩
 
+-- A rigid domain can require a local label only when no producer
+-- can supply its head. Cache the conservative set once per scope.
+private def heads (fixed : Std.HashSet Nat) (templates : List Template) :
+    Option (Std.HashSet Nat) := do
+  let mut keys := fixed
+  for t in templates do
+    match t.rigid.result with
+    | .motive i _ => guard (t.rigid.motives ≤ i)
+    | .family k _ => keys := keys.insert k
+    | .tvar i => guard (t.rigid.types ≤ i)
+    | _ => continue
+  return keys
+
 structure Sources where
   supply : List Ty
   localTypes : List Ty
   producers : Std.HashSet Nat
   private consumers : List (Nat × Scheme)
   private motives : List Template
+  private possible : Option (Std.HashSet Nat)
 
 def sources (supply : List Ty) (globals : List Declaration) : Sources := Id.run do
   let mut fixed := {}
@@ -494,7 +560,8 @@ def sources (supply : List Ty) (globals : List Declaration) : Sources := Id.run 
     | .tvar slot =>
       if slot < sc.types then consumers := (slot,sc)::consumers
     | _ => continue
-  return ⟨supply,supply.eraseDups,fixed,consumers,motives⟩
+  let possible := if consumers.isEmpty then heads fixed motives else none
+  return ⟨supply,supply.eraseDups,fixed,consumers,motives,possible⟩
 
 -- Learn only erased slots. Operational indices still pass through
 -- live-level selection and rigid-family support. In particular, a
@@ -551,12 +618,7 @@ def polymorphic : Ty → Bool
 -- A rigid local input consumes an occurrence. A possible producer
 -- keeps it available until the final assignment checks disjointness.
 private def rigidFamily (src : Sources) (p : Nat) :=
-  src.consumers.isEmpty && !src.producers.contains p && src.motives.all fun t =>
-    match t.result with
-    | none => false
-    | some (.family k _) => k != p
-    | some (.tvar i) => t.rigid.types ≤ i
-    | _ => true
+  src.possible.any fun keys => !keys.contains p
 
 -- Match the available ordinary domains. A deferred introduction can
 -- contribute a substitution only through a separate direct match.
@@ -587,30 +649,9 @@ private def completeErased (src : Sources) (sc : Scheme) (seed : Answers) :
   for c in choices do unique ← retain ⟨c.assignment,[]⟩ unique
   return unique.reverse.map Partial.assignment
 
--- The occurrence selects *lexical* variables, in argument order.
--- Require a genuine pattern: repeated formals could otherwise give
--- two canonical bodies the same instance.
-def formals (known : Rigid.Known) (args : List Nat) : Option (List Nat) := do
-  let slots ← args.mapM fun i => do
-    if known.size ≤ i then return i-known.size
-    let some (.var j) ← known[i]? | failure
-    return j
-  guard slots.Nodup
-  return slots
-
-def anchored (known : Rigid.Known) (args : List Nat) (target : Ty) :=
-  (formals known args).map fun slots => abstractMotive slots target
-
-theorem anchored_iff {known args target p} :
-    anchored known args target = some p ↔
-      ∃ slots, formals known args = some slots ∧ canonical slots p ∧
-        instMany p (slots.map Ix.var) = target := by
-  rw [anchored,Option.map_eq_some_iff]
-  have distinct {slots} (hit : formals known args = some slots) : slots.Nodup := by
-    simp [formals,guard,Option.bind_eq_some_iff] at hit
-    exact hit.2
-  exact exists_congr fun slots =>
-    and_congr_right fun hit => abstractMotive_eq_iff (distinct hit) target p
+private def Template.exposed (t : Template) (row : Partial) : Bool :=
+  let ds := if row.remaining.isEmpty then [] else t.patterns
+  observable t.rigid.motives row.assignment.indices (t.rigid.result :: ds)
 
 -- A producer can return a label already present in the local
 -- inventory. This keeps the label bound valid, but does not force
@@ -640,13 +681,12 @@ private def produced (src : Sources) : Work (Option Producers) := do
   for t in src.motives do
     spend
     for row in ← completeDomains src t.rigid t.rigid.empty do
-      if t.result.isSome && row.remaining.isEmpty then continue
+      unless t.exposed row do continue
       let v := row.assignment
-      unless t.indices.any (fun args => (formals v.indices args).isSome) do continue
-      match t.result with
-      | none => if t.rigid.resolved v then return none
-      | some (.family key _) => out := out.insert key
-      | some (.tvar i) =>
+      match t.rigid.result with
+      | .motive i _ => if i < t.rigid.motives && t.rigid.resolved v then return none
+      | .family key _ => out := out.insert key
+      | .tvar i =>
         let some next := out.result src t.rigid v i | return none
         out := next
       | _ => continue
@@ -847,8 +887,8 @@ private def group (levels : List Nat) (ds : List Port) (e : Head) : List Heads �
 
 -- Walk the original telescope once for each surviving substitution.
 -- An ordinary domain may itself become nat during specialization.
-private def replay (a : Ty) (sites : List Site) (s : Answers) :
-    Work (Ty × List Step) := do
+private def replay (a : Ty) (sites : List Site) (s : Answers)
+    (bodies : Array (Option Ty) := #[]) : Work (Ty × List Step) := do
   spend (dimensions a).1
   let mut t := a
   let mut steps := []
@@ -876,7 +916,8 @@ private def replay (a : Ty) (sites : List Site) (s : Answers) :
       spend (dimensions next).1
       steps := .atNat q b x (s.charged[i]?.join) :: steps
       t := normal next
-    | .motiveArg p,.allMotive k b =>
+    | .motiveArg i,.allMotive k b =>
+      let some p := bodies[i]?.join | failure
       let some next := IndexEvents.specializeMotive k b p | failure
       spend (dimensions next).1
       steps := .motiveArg k b p :: steps
@@ -934,38 +975,109 @@ private def available (globals : List Declaration)
   return false
 termination_by structural a
 
--- Ordinary inputs determine the ordered formal positions. A whole
--- motive occurrence can then be read from the goal or an exposed
--- label. A rigid result can constrain other arguments, but it cannot
--- provide a missing formal or a fresh lexical name.
+-- Rigid samples are alternatives *per label*. Crossing observations
+-- from two labels would lose the relation between their fields.
+private structure Observed where
+  domains : Array (List Ty)
+  constraints : Joint.Matrix := []
+
+private def observe (src : Sources) (t : Template) (row : Partial)
+    (goal : Ty) : Work (Option Observed) := do
+  let known := row.assignment.indices
+  let n := t.rigid.motives
+  let labels := row.remaining.eraseDups
+  let mut constraints := []
+  let mut optional := []
+  if t.result.isNone then
+    let some target := samples n known t.rigid.result goal | return none
+    unless target.isEmpty do constraints := [target] :: constraints
+  for pat in t.patterns do
+    if let .family key _ := pat then
+      if rigidFamily src key then
+        spend labels.length
+        let mut rows := []
+        for label in labels do
+          let some members := samples n known pat label | continue
+          spend members.length
+          rows := members :: rows
+        if rows.isEmpty then return none
+        -- An occurrence at a non-pattern index can be checked after
+        -- specialization but cannot independently identify a body.
+        unless rows.any List.isEmpty do constraints := rows.reverse :: constraints
+        continue
+    optional := pat :: optional
+  -- An observation already supplied by every row of a mandatory
+  -- table need not be rediscovered at the same positions elsewhere.
+  -- Joint.sameObservation proves that its target would coincide.
+  let mut pools := Array.replicate n []
+  let mut fixed := Array.replicate n ([] : List (List Nat))
+  for table in constraints.reverse do
+    for members in table do
+      for x in members do
+        spend (dimensions x.target).1
+        pools := pools.modify x.slot (abstractMotive x.indices x.target :: ·)
+    for x in table.headD [] do
+      if (fixed[x.slot]?.getD []).contains x.indices then continue
+      if table.tail.isEmpty || Joint.covers x table then
+        fixed := fixed.modify x.slot (x.indices :: ·)
+  let missing := fun x : Joint.Sample => !(fixed[x.slot]?.getD []).contains x.indices
+  for pat in optional.reverse do
+    unless ((samples n known pat pat).getD []).any missing do continue
+    for a in labels do
+      spend
+      let some members := samples n known pat a | continue
+      for x in members do
+        unless missing x do continue
+        spend (dimensions x.target).1
+        pools := pools.modify x.slot (abstractMotive x.indices x.target :: ·)
+  if pools.any List.isEmpty then return none
+  return some ⟨pools.map (fun ds => ds.reverse.eraseDups),constraints⟩
+
+private abbrev Key := Array (Option Ix) × Array (Option Ty) × Array (Option Ty)
+private abbrev Built := List Key × List Heads
+
+-- Retain only supported rows as slots are assigned. Every path
+-- ends by specializing the source declaration in its actual order,
+-- irrespective of the order in which the bodies were discovered.
+private def assignFamilies (globals : List Declaration) (t : Template) (goal : Ty) (d : Declaration)
+    (exposed : List Nat → List Ty → Bool) (s : Answers) :
+    List (List Ty × Nat) → Joint.Matrix → Array (Option Ty) → Built → Work Built
+  | [],constraints,bodies,state => do
+    guard constraints.isEmpty
+    let key := (s.indices,s.types,bodies)
+    spend state.1.length
+    if state.1.contains key then return state
+    let some (target,steps) ← OptionT.lift (replay d.type t.rigid.sites s bodies).run | return state
+    if target != goal then return state
+    let ds := Telescope.inputs steps
+    let linear := Port.demand ds
+    unless exposed [] linear do
+      unless ← linear.allM (available globals exposed) do return state
+    return (key::state.1,← group [] ds ⟨d.id,steps⟩ state.2)
+  | (choices,i)::todo,constraints,bodies,state => do
+    let mut out := state
+    for p in choices do
+      spend (1 + Joint.work i p constraints)
+      let some left := Joint.restrict i p constraints | continue
+      out ← assignFamilies globals t goal d exposed s todo left (bodies.setIfInBounds i (some p)) out
+    return out
+
 private def higher (src : Sources) (globals : List Declaration) (t : Template)
     (goal : Ty) (d : Declaration) (exposed : List Nat → List Ty → Bool)
     (found : List Heads) : Work (List Heads) := do
   if let some fixed := t.result then
     unless (matchTy {} fixed goal t.rigid.empty).isSome do return found
-  let mut out := found
-  let mut seen := []
+  let mut out := ([],found)
   for row in ← completeDomains src t.rigid t.rigid.empty do
     let prior := row.assignment
-    let labels := if t.result.isSome then row.remaining.eraseDups else [goal]
     let some s := t.result.elim (some prior) (fun a => matchTy {} a goal prior) | continue
     unless t.rigid.resolved s do continue
-    for args in t.indices do
-      for label in labels do
-        spend ((dimensions label).1 + seen.length)
-        let some p := anchored prior.indices args label | continue
-        let key := (s.indices,s.types,p)
-        if seen.contains key then continue
-        seen := key::seen
-        let sites := t.before ++ .motiveArg p :: t.after
-        let some (target,steps) ← OptionT.lift (replay d.type sites s).run | continue
-        if target != goal then continue
-        let ds := Telescope.inputs steps
-        let linear := Port.demand ds
-        unless exposed [] linear do
-          unless ← linear.allM (available globals exposed) do continue
-        out ← group [] ds ⟨d.id,steps⟩ out
-  return out
+    if t.result.isSome && row.remaining.isEmpty then continue
+    let some seen ← observe src t row goal | continue
+    let order := seen.domains.toList.zipIdx.mergeSort (fun a b => a.1.length ≤ b.1.length)
+    out ← assignFamilies globals t goal d exposed s order seen.constraints
+      (Array.replicate t.rigid.motives none) out
+  return out.2
 
 def select (src : Sources) (globals : List Declaration) (goal : Ty) (vars : Rigid.Variables)
     (exposed : List Nat → List Ty → Bool) (leaves := false) : Work (List Heads) := do

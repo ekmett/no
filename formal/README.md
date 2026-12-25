@@ -1250,6 +1250,16 @@ and the result. If mandatory siblings use every local copy of a family,
 [`exhausted`](Pattern.lean) excludes any disjoint use of another copy.
 A producer requiring such a copy cannot remove a rigid constraint.
 
+For [interacting families](../BACKEND.md#checking-interacting-family-arguments),
+one typed label can constrain multiple slots. A row in
+[PlanRelation.lean](PlanRelation.lean) groups all its observations.
+`Joint.restrict_iff` gives the exact solutions after assigning a
+body at one slot. `Joint.commute` permits either order on distinct
+slots while preserving even the order and multiplicity of residual rows.
+When every row supplies the same formal positions, `Joint.sameObservation`
+lets the planner skip rediscovering candidate bodies at those positions.
+Search follows surviving rows and restores declaration order for replay.
+
 [PlanAbstract.lean](PlanAbstract.lean) abstracts the ordered index
 variables of an exposed subject simultaneously. For distinct variables,
 `abstractMotive_eq_iff` characterizes the unique body which specializes
@@ -3402,6 +3412,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.PlanTree.Program.case_slot](PlanTree.lean) | An ordinary case operator has the generated type at its source-registered slot. | [Ordinary cases](../BACKEND.md#planning-an-ordinary-generated-case) |
 | [No.PlanTree.Program.projection_slot and model](PlanTree.lean) | Every extra slot comes from a generated projection. A graph using a projected head has the same signature. | [Dependent cases](../BACKEND.md#inferring-a-dependent-case-motive) |
 | [No.Pattern.anchored_iff and exhausted](Pattern.lean) | A whole premise or result determines a canonical body at independently fixed indices. Saturated local families cannot supply disjoint siblings. | [Interleaved method arguments](../BACKEND.md#inferring-a-family-argument-from-a-premise) |
+| [No.Pattern.Joint.restrict_iff, commute and sameObservation](PlanRelation.lean) | One label constrains all its occurrences together. Independent assignments commute and covered candidate sources are redundant. | [Interacting families](../BACKEND.md#checking-interacting-family-arguments) |
 | [No.Pattern.abstractMotive_eq_iff](PlanAbstract.lean) | Simultaneous abstraction is inverse to instantiation on canonical bodies at distinct variables. | [Reversed indices](../tests/spine.py) |
 | [No.PlanTree.projected_head](PlanApplication.lean) | A checked projected head first instantiates its motive at the declared arity. | [Bare-product rejection](../tests/spine.py) |
 | [No.PlanTree.reusable_iff](PlanApplication.lean) | For a captured term, the reusable argument check succeeds exactly at empty demand. | [Induction methods](../BACKEND.md#reusable-operands-and-induction) |

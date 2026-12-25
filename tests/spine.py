@@ -563,6 +563,75 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len({tuple(boundary(f"n x y z => g n (f (k => d k) n {a} z) {b}"))
                 for a, b in permutations("xy")}) == 2
 
+    # Two family arguments are separated by an erased index and a
+    # linear input. The cell supplies i and t. One link supplies both
+    # family observations in a single row inside the generated method.
+    plan_for("o : type. cell : nat -> type -> type. tie : type -> type -> type. "
+             "sink : pi (0 t : type) (0 f : nat -> type) (0 i : nat) (1 u : f i) "
+             "(0 g : nat -> type). cell i t -o g i -o tie (f i) (g i) -o o. "
+             "%data packet : nat -> type -> type where "
+             "pack : pi (0 t : type) (0 i : nat) (0 p q : nat -> type). "
+             "cell i t -o p i -o q i -o tie (p i) (q i) -o packet i t. %end. "
+             + query + "o.")
+    body = ("n b x => packet_case {o} {n} {b} x "
+            "(t i p q e u v z => sink t (j => p j) i u (j => q j) e v z)")
+    prove("joint-method", body)
+    compile_term(body.replace("j => q j", "j => q i"))
+    run(lean, "--spine-values", dag, source, reject=True)
+
+    # The same two labels support two orders. Taking a field from
+    # each label cannot supply tie (p n) (p n).
+    links = ("tag : nat -> type. o : type. tie : type -> type -> type. "
+             "k : pi (0 i : nat) (0 f g : nat -> type) (0 a : type). "
+             "tag i -o tie (f i) (g i) -o a -o f i -o g i -o o. "
+             "%synth use : pi (0 n : nat) (0 p q : nat -> type). "
+             "tag n -o tie (p n) (q n) -o tie (q n) (p n) -o p n -o q n -o o.")
+    plan_for(links)
+    start = "n p q e a b x y => k n "
+    assert boundary(start + "(i => p i) (j => q j) (tie (q n) (p n)) e a b x y") != \
+        boundary(start + "(i => q i) (j => p j) (tie (p n) (q n)) e b a y x")
+    source.write_text(links.replace("p n -o q n -o o.", "p n -o p n -o o."))
+    run(lean, "--spine-plan", source, reject=True)
+
+    # A whole result can fix one motive while a premise fixes another
+    # at a different arity. The latter reverses the two indices.
+    plan_for("pair : nat -> nat -> type. k : pi (0 f : nat -> type) (0 i : nat) "
+             "(0 g : nat -> nat -> type) (0 j : nat). pair i j -o f j -o g i j -o f i. "
+             "%synth use : pi (0 n m : nat) (0 p : nat -> type) (0 q : nat -> nat -> type). "
+             "pair n m -o p m -o q m n -o p n.")
+    encode("n m p q e u v => k (i => p i) n (i j => q j i) m e u v")
+
+    # A repeated formal cannot identify a body, but remains an
+    # obligation after another occurrence provides an inverse.
+    plan_for("pair : nat -> nat -> type. o : type. tie : type -> type. "
+             "k : pi (0 f : nat -> nat -> type) (0 i j : nat). pair i j -o f i j -o tie (f i i) -o o. "
+             "%synth use : pi (0 n m : nat) (0 p : nat -> nat -> type). "
+             "pair n m -o p n m -o tie (p n n) -o o.")
+    encode("n m p e x y => k (a b => p a b) n m e x y")
+
+    # Every field type is visible separately, but the single link
+    # fixes the whole tuple. Do not enumerate all field orders.
+    n = 16
+    formals = " ".join(f"f{i}" for i in range(n))
+    actuals = " ".join(f"p{i}" for i in range(n))
+    fields = " ".join(f"x{i}" for i in range(n))
+    premises = "".join(f"f{j} i -o " for j in range(n))
+    inputs = "".join(f"p{j} n -o " for j in range(n))
+    linked = " ".join(f"(f{j} i)" for j in range(n))
+    labels = " ".join(f"(p{j} n)" for j in range(n))
+    plan_for("tag : nat -> type. o : type. link : " + "type -> " * n + "type. "
+             f"k : pi (0 i : nat) (0 {formals} : nat -> type). tag i -o {premises}link {linked} -o o. "
+             f"%synth use : pi (0 n : nat) (0 {actuals} : nat -> type). tag n -o {inputs}link {labels} -o o.")
+    methods = " ".join(f"(j => p{i} j)" for i in range(n))
+    encode(f"n {actuals} e {fields} y => k n {methods} e {fields} y")
+
+    # No specialization is guessed for a family with no observation.
+    source.write_text("tag : nat -> type. o : type. k : pi (0 i : nat) "
+                      "(0 f g : nat -> type). tag i -o f i -o o. "
+                      "%synth use : pi (0 n : nat) (0 p q : nat -> type). tag n -o p n -o o.")
+    compile_term("n p q e x => k n (i => p i) (i => q i) e x")
+    run(lean, "--spine-plan", source, reject=True)
+
     # The method and the subject can use distinct copies of one label.
     # The same search must still reject a repeated address.
     sink = "o : type. sink : pi (0 a b c : type). a -o b -o c -o o. "

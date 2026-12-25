@@ -645,12 +645,38 @@ The opening records which specialization was used. Readback
 restores the family argument between `e` and `t`. A lambda such as
 `j => p n` has the same instance at `n` but fails this exact readback.
 
-This rule handles one erased family binder in a telescope of
-ordinary inputs and erased parameters. A whole premise or the result
-must apply the family to distinct lexical naturals fixed independently
-by the exposed inputs or the surrounding scope. If the only occurrence
-of an unknown index is in that family application, the planner leaves
-it unresolved.
+Several erased families can occur among ordinary inputs and erased
+parameters. Each needs an application at distinct lexical naturals
+fixed independently by the inputs or surrounding scope. The planner
+can read that application from a whole premise, the result or a
+type argument of a known family. If the only occurrence of an unknown
+index is inside the family application, the planner leaves it unresolved.
+
+#### Checking interacting family arguments
+
+```no
+pair : nat -> nat -> type.
+tie : type -> type -> type.
+o : type.
+k : pi (0 i j : nat) (0 f : nat -> type) (1 x : f i) (0 g : nat -> type).
+    pair i j -o g j -o tie (f j) (g i) -o o.
+%synth use : pi (0 n m : nat) (0 p q : nat -> type).
+             p n -o pair n m -o q m -o tie (p m) (q n) -o o.
+```
+
+The proof can pass both families in one application.
+
+```no
+use = n m p q u e v z => k n m (i => p i) u (j => q j) e v z.
+```
+
+The input `e` fixes the ordered indices. The type of `z` constrains
+both family arguments at once. If several `tie` inputs are available,
+each supplies one complete row. A choice of `f` rules out incompatible
+rows before the choice of `g`. Two rows cannot lend each other fields.
+The original telescope checks every occurrence, including applications
+at repeated indices or literals once another occurrence determines
+the family. An unused family has no such evidence.
 
 #### Inferring a dependent case motive
 

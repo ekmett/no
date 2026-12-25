@@ -460,8 +460,10 @@ Two obligations govern the next implementation steps.
   no ambient linear inputs. Both linkers check every integer equation.
   This gives exact source reconstruction. A [family argument](BACKEND.md#inferring-a-family-argument-from-a-premise)
   can occur between other operands when independent inputs fix its
-  formal indices. Conversion, inference at nonvariable indices and
-  several interacting family arguments remain open.
+  formal indices. [Several families](BACKEND.md#checking-interacting-family-arguments)
+  can share observations from one typed input. Conversion, inference
+  with no independent index observation and compact representation of
+  large symmetric specialization sets remain open.
 - **Projection.** The [reverse pass](formal/WireOpening.lean) reduces
   residual column openings to
   [three linear requests](BACKEND.md#three-requests-on-the-integer-opening)
