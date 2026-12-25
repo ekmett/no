@@ -166,8 +166,13 @@ enum CheckedArgument {
     Applied(Id, Id, Id, bool),
 }
 
+#[derive(Default)]
 struct CheckedArguments {
     end: Id,
+    tree_cost: bool,
+    // Unlike shared application edges, these always pay the full
+    // logical cost of checking the argument in this judgment.
+    lambdas: HashMap<(Id, Id, bool), usize>,
     verified: HashSet<CheckedArgument>,
 }
 
@@ -176,7 +181,8 @@ impl CheckedArguments {
         // All stored addresses and their transitive children predate this
         // judgment. A linear argument may inherit resources, so require
         // the same empty input as a fresh check in this phase.
-        if !k.context.is_empty()
+        if self.tree_cost
+            || !k.context.is_empty()
             || !env.empty()
             || t >= self.end
             || !matches!(k.node(t), App(..))
@@ -1729,6 +1735,39 @@ impl Kernel {
         ann: &mut Annotations,
     ) -> Result<Residual, String> {
         if let Annotations::Shared(cache) = ann {
+            // Under a lambda the context is nonempty, so this check
+            // never changes the set of shared application judgments.
+            if matches!(self.nodes[t], Lam(..))
+                && matches!(self.nodes[ty], Pi(..))
+                && self.context.is_empty()
+                && env.empty()
+                && q != Qty::One
+                && t < cache.end
+                && ty < cache.end
+                && self.fixed_under(t, 0)
+                && self.fixed_under(ty, 0)
+            {
+                let live = env.live && q == Qty::Many;
+                let key = (t, ty, live);
+                // With insufficient fuel, follow the original check all
+                // the way to its exact error and residual budget.
+                if let Some(&cost) = cache.lambdas.get(&key) {
+                    self.check_budget()?;
+                    if self.fuel >= cost {
+                        self.fuel -= cost;
+                        return Ok(env);
+                    }
+                }
+                let before = self.fuel;
+                let arena = (self.nodes.len(), self.pool.mark());
+                let rest = self.check(t, ty, Residual::new(live), ann)?;
+                if rest.empty() && arena == (self.nodes.len(), self.pool.mark()) {
+                    if let Annotations::Shared(cache) = ann {
+                        cache.lambdas.insert(key, before - self.fuel);
+                    }
+                }
+                return Ok(env);
+            }
             if let Some(key) = cache.key(self, t, ty, q, &env) {
                 if cache.verified.contains(&key) {
                     // Every incoming edge is charged, including a reuse.
@@ -1755,7 +1794,17 @@ impl Kernel {
         Ok(env)
     }
 
+    /// Check one elaborated derivation with ordinary tree accounting.
+    /// Reuse is local to this judgment and cannot introduce ascriptions.
+    pub fn check_derivation(&mut self, t: Id, goal: Id) -> Result<(), String> {
+        self.check_proof(t, goal, true)
+    }
+
     pub(crate) fn check_graph_proof(&mut self, t: Id, goal: Id) -> Result<(), String> {
+        self.check_proof(t, goal, false)
+    }
+
+    fn check_proof(&mut self, t: Id, goal: Id, tree_cost: bool) -> Result<(), String> {
         #[cfg(all(test, feature = "bench"))]
         if self.answer_trace.is_some()
             || self.observed_case.is_some()
@@ -1765,7 +1814,8 @@ impl Kernel {
         }
         let mut cache = CheckedArguments {
             end: self.nodes.len(),
-            verified: HashSet::new(),
+            tree_cost,
+            ..Default::default()
         };
         self.judgment(t, goal, true, &mut Annotations::Shared(&mut cache))
     }
@@ -2195,6 +2245,70 @@ impl Kernel {
 }
 
 #[test]
+fn repeated_lambdas_preserve_usage_and_budget() -> Result<(), String> {
+    let mut k = Kernel::new(100_000);
+    let linear = k.arrow(NAT, NAT)?;
+    let result = k.push(Pi(Qty::Many, linear, NAT, Binder::Arrow));
+    let ty = k.push(Pi(Qty::Many, linear, result, Binder::Arrow));
+    let use_both = k.declare("both", ty, None)?;
+    let var = k.push(Var(0));
+    let id = k.lambda("x".into(), var);
+    let one = k.push(App(use_both, id));
+    let both = k.push(App(one, id));
+
+    let mut spare = 1_000;
+    k.isolated(&mut spare, |k| k.check_closed(both, NAT, true))?;
+    for fuel in 0..=(1_000 - spare) + 1 {
+        let mut cold = fuel;
+        let mut warm = fuel;
+        let expected = k.isolated(&mut cold, |k| k.check_closed(both, NAT, true));
+        let actual = k.isolated(&mut warm, |k| k.check_derivation(both, NAT));
+        assert_eq!((actual, warm), (expected, cold));
+    }
+
+    // A reused code address cannot authorize a term in the next trial.
+    let zero = k.push(Num(crate::number::zero()));
+    for body in [var, zero, var] {
+        let valid = k.isolated(&mut 1_000, |k| {
+            let lambda = k.lambda("x".into(), body);
+            let term = k.push(App(one, lambda));
+            k.check_derivation(term, NAT)
+        });
+        assert_eq!(valid.is_ok(), body == var);
+    }
+
+    let discard = k.lambda("x".into(), zero);
+    let changed = k.arrow(INT, INT)?;
+    let mut cache = CheckedArguments {
+        end: k.nodes.len(),
+        tree_cost: true,
+        ..Default::default()
+    };
+    let mut check = |k: &mut Kernel, ty, q| {
+        k.argument(
+            discard,
+            ty,
+            q,
+            Residual::new(true),
+            &mut Annotations::Shared(&mut cache),
+        )
+    };
+    check(&mut k, linear, Qty::Zero)?;
+    assert!(check(&mut k, changed, Qty::Zero).is_err());
+    assert!(check(&mut k, linear, Qty::Many).is_err());
+    assert!(check(&mut k, linear, Qty::One).is_err());
+    let stop = Interrupt::default();
+    k.set_interrupt(&stop);
+    stop.cancel();
+    assert!(check(&mut k, linear, Qty::Zero)
+        .err()
+        .unwrap()
+        .contains("cancelled"));
+    assert!(cache.lambdas.contains_key(&(discard, linear, false)));
+    Ok(())
+}
+
+#[test]
 fn rigid_application_comparison_preserves_scopes_and_reduction() -> Result<(), String> {
     let mut k = Kernel::new(10_000);
     let ty = k.arrow(NAT, NAT)?;
@@ -2261,7 +2375,7 @@ fn closed_dependent_arguments_do_not_retain_scratch_ids() -> Result<(), String> 
         let end = k.nodes.len();
         let mut cache = CheckedArguments {
             end,
-            verified: HashSet::new(),
+            ..Default::default()
         };
         let mut ann = Annotations::Shared(&mut cache);
         let mut check =
@@ -2293,7 +2407,7 @@ fn closed_dependent_arguments_do_not_retain_scratch_ids() -> Result<(), String> 
         let eligible = |k: &Kernel, end, t, ty| {
             CheckedArguments {
                 end,
-                verified: HashSet::new(),
+                ..Default::default()
             }
             .key(k, t, ty, Qty::One, &Residual::new(true))
             .is_some()
@@ -2374,7 +2488,7 @@ fn shared_arguments_remain_typed_and_charged() -> Result<(), String> {
     let hidden = k.push(App(consumer, unused));
     let mut cache = CheckedArguments {
         end: k.nodes.len(),
-        verified: HashSet::new(),
+        ..Default::default()
     };
     let mut test = |k: &mut Kernel, expected, grade| {
         k.argument(

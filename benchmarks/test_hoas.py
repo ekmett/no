@@ -16,9 +16,9 @@ class Evaluation(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             source = Path(tmp) / "eval.no"
             proof = Path(tmp) / "eval.proof"
-            # Bound the proof smoke test independently of the optional scale sweep.
-            for key in ("hoas1", "hoas2", "hoas4", "hoas8", "hoas16", "hoasid8", "hoasid16"):
-                case = cases[key]
+            for key, case in cases.items():
+                if case.control is not None:
+                    continue
                 source.write_text(case.program + case.query)
                 output = subprocess.check_output([no, source], text=True, timeout=30)
                 self.assertEqual(output, case.answers[0] + "\n", key)

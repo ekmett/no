@@ -185,7 +185,7 @@ application, then evaluates the body.
 ```sh
 TWELF_SERVER=/path/to/twelf-server python3 benchmarks/solve.py \
   --compare twelf --case hoas1 --case hoas2 --case hoas4 --case hoasfail4 \
-  --case hoas8 --case hoasfail8 --case hoas16 --case hoasfail16 --case hoas32 \
+  --case hoas8 --case hoasfail8 --case hoas16 --case hoasfail16 --case hoas32 --case hoasfail32 \
   --case hoasid8 --case hoasid16 --case hoasid32 --json evaluation.json
 ```
 
@@ -203,9 +203,10 @@ miss, the driver checks the corresponding open query on that backend.
 A limit on this control leaves the miss unscored. An incorrect
 `no_answer` on the open query is a hard error. Only a successful control
 followed by a verified rejection of 0 counts as a timed miss. To replay the
-positive derivations through 16 applications independently and reject
+positive text derivations through 32 applications independently and reject
 them against the changed goals, build `no-check` and run
-`python3 benchmarks/test_hoas.py`.
+`python3 benchmarks/test_hoas.py`. The 32-rotation proof replays as text.
+Its explicit graph exceeds the [graph depth limit](../LF.md#replaying-compiled-lf-evidence).
 
 ## Optional references
 

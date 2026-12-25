@@ -429,7 +429,7 @@ fn complete(
     let claim = m.finish(original)?;
     m.kernel().check_closed(claim, TYPE, false)?;
     let term = elaborate(m.kernel(), &HashSet::new(), raw, Some(claim))?;
-    if m.kernel().check_closed(term, claim, true).is_err() {
+    if m.kernel().check_derivation(term, claim).is_err() {
         m.kernel().check_budget()?;
         return Ok(None);
     }

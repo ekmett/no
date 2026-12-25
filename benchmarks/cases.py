@@ -77,7 +77,7 @@ def hoas_cases():
             program, f"%query eval {term} _.\n", (f"eval {term} {literals[n % 3]}",),
             batch=4 if n <= 2 else 1, twelf=reference,
         )
-        if n in (4, 8, 16):
+        if n in (4, 8, 16, 32):
             cases[f"hoasfail{n}"] = Case(
                 program, f"%query eval {term} {literals[0]}.\n", ("no_answer",),
                 twelf=reference, control=cases[f"hoas{n}"],

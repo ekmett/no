@@ -1926,7 +1926,7 @@ fn verify_query<S>(
     if shared {
         k.check_graph_proof(term, goal)?;
     } else {
-        k.check_closed(term, goal, true)?;
+        k.check_derivation(term, goal)?;
     }
     Ok((goal, term, inputs))
 }
