@@ -345,6 +345,16 @@ from `tensor A B` to `C` and maps from `A` to `hom B C` preserves both
 actions. `curry_natural` proves that it commutes with maps in all three
 arguments.
 
+[ChuReader.lean](ChuReader.lean) checks [arithmetic reader offers](../LF.md#checking-arithmetic-reader-offers)
+from the exported LF graph. `read_iff` ties the unsimplified term and
+type to an indexed proof with both additive branches checked.
+`observations` gives directed reductions from both applied projections
+to the numbers used in the two cuts. The resource trace makes each
+expression affine in either argument separately. `four_corners` reduces
+the universal equation to four evaluations. `checked_iff` characterizes
+success by a unique tensor challenge realizing both actions, and
+`disagreement` rules out any such challenge at a reported mismatch.
+
 A `Package` adds a carrier with pairing and elimination subject only
 to the constructor rule. `Package.round` shows that opening a package
 before observing it is idempotent. `Package.view_iff` characterizes

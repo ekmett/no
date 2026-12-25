@@ -207,6 +207,11 @@ reader = nat -o nat.
 eval : nat -o reader -o nat = x k => k x.
 sum : parBy reader nat reader nat = <y x => add x y, x y => add x y>.
 fault : parBy reader nat reader nat = <y x => add x y, x y => mul x y>.
+# Commuting each operation changes the open syntax. Both evaluations
+# still agree for all naturals, with each argument spent once.
+mixed : parBy reader nat reader nat =
+  <y x => add (mul (add x 2) (add y 5)) 7,
+   x y => add 7 (mul (add 5 y) (add 2 x))>.
 plusOK : fieldsAgree nat reader nat reader nat eval eval sum =
   x y => refl nat (add x y).
 sumOK : pi (0 p : tensor nat nat). view nat (_ => nat) p -o

@@ -72,7 +72,7 @@ theorem path_exists (f : Flow) : ∃ counts, Path f counts := by
     obtain ⟨_, q⟩ := y
     exact ⟨_, .seq p q⟩
 
-private theorem open_binder {b r s} (h : run (.bind b) r = some s) :
+theorem open_binder {b r s} (h : run (.bind b) r = some s) :
     run b (true :: r) = some (false :: s) := by
   obtain ⟨t, hb, eq⟩ := Option.bind_eq_some_iff.mp h
   cases t with

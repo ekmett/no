@@ -1188,6 +1188,40 @@ point where even a coherent offer can distinguish opening first from
 direct application. This is a semantic counterexample under the
 constructor rule alone.
 
+### Checking arithmetic reader offers
+
+For a natural reader, cutting `x` against a challenge `k` computes
+`k x`. The two actions in [adjunction.no](examples/adjunction.no)
+therefore have to satisfy `fst p y x = snd p x y` at every pair of
+naturals. The [Lean checker](formal/ChuReader.lean) decides this for
+closed offers of two linear functions whose bodies use their two
+variables, natural literals, addition and multiplication.
+
+```sh
+d=$(mktemp -d)
+for offer in sum mixed fault; do
+  target/release/no --core "$offer" examples/adjunction.no > "$d/$offer"
+done
+formal/.lake/build/bin/no-lean --chu "$d/sum"
+formal/.lake/build/bin/no-lean --chu "$d/mixed"
+# Expected rejection with two different observations at one input pair.
+formal/.lake/build/bin/no-lean --chu "$d/fault"
+```
+
+Both actions of `mixed` compute `(x+2)(y+5)+7`. They commute operands
+in different orders, so reflexivity on the open LF terms fails.
+The type of `fault` still checks in LF, but its two cuts differ.
+
+The checker reads the original graph and verifies that each branch
+spends both arguments exactly once. Each variable can occur in only
+one factor of a product. Holding either input fixed makes the result
+affine in the other, so equality at zero and one in each coordinate
+decides equality everywhere. Without the usage check, `x*x*y` and
+`x*y` would pass all four tests. The [graph tests](tests/core.py)
+reject that forged linear example and independently compute the
+reported disagreements in No. The decision concerns the supplied
+graph. It does not construct an LF equality proof.
+
 ## Applying a linear implication or an isomorphism
 
 [Modal.no](examples/Modal.no) represents the two choices in
@@ -1458,6 +1492,8 @@ command `no-lean --core GRAPH` reconstructs and checks evidence for
 the [supported core fragment](formal/README.md#explicit-lf-graphs).
 The scope includes the linear units and excludes arbitrary indexed
 families and opaque object assumptions.
+For an exported pair of linear arithmetic readers, `no-lean --chu GRAPH`
+checks the [cut equation](#checking-arithmetic-reader-offers).
 
 ## Producing certificates
 

@@ -1,5 +1,6 @@
 """The Lean checker gets only the exported syntax, never an LF verdict."""
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -34,6 +35,17 @@ def mutate(text, original, change):
     core(text.replace(original,change,1),False)
 
 
+def chu(text, *, accept=False):
+    graph.write_text(text)
+    p = subprocess.run([lean, "--chu", graph], capture_output=True, text=True, timeout=10)
+    assert p.returncode == (0 if accept else 1), p
+    if accept:
+        assert p.stdout and not p.stderr
+    else:
+        assert p.stderr and not p.stdout
+    return p.stderr
+
+
 with tempfile.TemporaryDirectory() as tmp:
     graph = Path(tmp)/"claim.core"
     source = Path(tmp)/"term.no"
@@ -50,6 +62,50 @@ with tempfile.TemporaryDirectory() as tmp:
         ("evidence",["merge","reject","apart","exclude"]),("tensor",["exchange"])]:
         for name in names:
             stock[name] = export(name,examples/(example+".no"))
+    # A well-typed pair need not give the same cut in both directions.
+    # Evaluate each reported disagreement independently in the LF kernel.
+    (Path(tmp) / "Modal.no").write_text((examples / "Modal.no").read_text())
+    offers = (examples / "adjunction.no").read_text() + """
+        oneCorner : parBy reader nat reader nat =
+          <y x => mul 0 (mul x y), x y => mul x y>.
+        curved : (nat -> nat -> nat) & (nat -> nat -> nat) =
+          <y x => mul (mul x x) y, x y => mul x y>.
+    """
+    source.write_text(offers)
+
+    def offer(name):
+        return subprocess.check_output([no, "--core", name, source], text=True, timeout=10)
+
+    for name in ("sum", "mixed"):
+        chu(offer(name), accept=True)
+    for name in ("fault", "oneCorner"):
+        result = chu(offer(name))
+        witness = re.search(r"at \((\d+), (\d+)\), left (\d+), right (\d+)", result)
+        assert witness, result
+        x, y, left, right = witness.groups()
+        assert left != right
+        source.write_text(offers + f"""
+            %norm eval {x} (fst {name} {y}) : nat.
+            %norm eval {y} (snd {name} {x}) : nat.
+        """)
+        output = subprocess.check_output([no, source], text=True, timeout=10)
+        assert output.splitlines()[-2:] == [f"ok %norm = {left}", f"ok %norm = {right}"]
+    # x*x*y and x*y agree on all four corners. The unrestricted input
+    # type and the forged linear type must both fail before comparison.
+    curved = offer("curved")
+    assert "pi w " in curved
+    for invalid in [curved, curved.replace("pi w ", "pi 1 "), stock["tensorCuts"]]:
+        assert "unsupported" in chu(invalid)
+    # The open expressions of mixed agree pointwise, though LF conversion
+    # alone cannot commute operations at neutral inputs.
+    source.write_text(offers + """
+        byConversion : fieldsAgree nat reader nat reader nat eval eval mixed =
+          x y => refl nat (add (mul (add x 2) (add y 5)) 7).
+    """)
+    failed = subprocess.run([no, source], text=True, capture_output=True, timeout=10)
+    assert failed.returncode == 2 and "type mismatch" in failed.stderr
+    print("Chu reader offers: semantic agreement, evaluated counterexamples and grade checks")
+
     # The explicit checker sees the projection, not the %apply declaration.
     source.write_text("offer : type = nat & (nat -o nat). %apply offer = snd. "
                       "use : offer -o nat = i => i 7.")

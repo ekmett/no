@@ -7,6 +7,7 @@ import Normalized
 import ScheduleGroup
 import RuleReplay
 import CoreText
+import ChuReader
 import CompareText
 import ComputedSupport
 import SignedGraph
@@ -149,6 +150,14 @@ def main (args : List String) : IO UInt32 := do
       return 0
     IO.eprintln "rejected term link"
     return 1
+  if let ["--chu", file] := args then
+    let some o := No.Chu.Reader.read (← IO.FS.readFile file)
+      | IO.eprintln "unsupported or ill-typed linear arithmetic reader offer"; return 1
+    if let some (x,y) := o.difference then
+      IO.eprintln s!"incoherent tensor challenge at ({x}, {y}), left {o.first x y}, right {o.second x y}"
+      return 1
+    IO.println "accept coherent tensor challenge on all naturals"
+    return 0
   if let ["--core", file] := args then
     if No.Explicit.acceptText (← IO.FS.readFile file) then
       IO.println "accept core"
@@ -263,6 +272,6 @@ def main (args : List String) : IO UInt32 := do
     IO.eprintln "spine: no-lean --spine-plan SOURCE | no-lean --spine-values DAG SOURCE | no-lean --link-spine SOURCE PLAN RECORD"
     IO.eprintln "NO-EVENTS-2: no-lean --event-plan DAG SOURCE | no-lean --event-values ROWS DAG SOURCE | no-lean --link-events DAG SOURCE PLAN RECORD"
     IO.eprintln "signed: no-lean --answer-support SOURCE | no-lean --signed-plan BITS SOURCE | no-lean --signed-values BITS SOURCE ANSWER | no-lean --link-signed BITS SOURCE RING RECORD [GRAPH]"
-    IO.eprintln "usage: no-lean --verify-events ROWS DAG SOURCE | no-lean PLAN RECORD [PLAN RECORD ...] | no-lean --candidates DIGESTS | no-lean --ring-plan PLAN | no-lean --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD | no-lean --ring-values PLAN RECORD | no-lean --core GRAPH | no-lean --link-term GRAPH PLAN CODE | no-lean --link-relation GRAPH SOURCE PLAN RECORD | no-lean --relation SOURCE PLAN RECORD | no-lean --relation-values SOURCE PLAN ANSWER | no-lean (--sudoku|--board) CLUES GRID | no-lean (--coverage|--output-coverage) MATRIX | no-lean --rule-tree PLAN [INPUT] | no-lean --schedule PLAN [--termination|--recursive|--normalized]"
+    IO.eprintln "usage: no-lean --verify-events ROWS DAG SOURCE | no-lean PLAN RECORD [PLAN RECORD ...] | no-lean --candidates DIGESTS | no-lean --ring-plan PLAN | no-lean --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD | no-lean --ring-values PLAN RECORD | no-lean --core GRAPH | no-lean --chu GRAPH | no-lean --link-term GRAPH PLAN CODE | no-lean --link-relation GRAPH SOURCE PLAN RECORD | no-lean --relation SOURCE PLAN RECORD | no-lean --relation-values SOURCE PLAN ANSWER | no-lean (--sudoku|--board) CLUES GRID | no-lean (--coverage|--output-coverage) MATRIX | no-lean --rule-tree PLAN [INPUT] | no-lean --schedule PLAN [--termination|--recursive|--normalized]"
     return 2
   run args

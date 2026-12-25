@@ -11,7 +11,7 @@ open Eliminators
 open Explicit (Raw)
 open Index (Ix)
 
-private def parseIndex : Raw → Option Ix
+def parseIndex : Raw → Option Ix
   | .var i => some (.var i)
   | .num n => some (.lit n)
   | .app (.app .add x) y => return .add (← parseIndex x) (← parseIndex y)
@@ -30,6 +30,9 @@ private theorem parsed {t x} (hit : parseIndex t = some x) : t = indexRaw x := b
     rw [ih l,ik r]
     rfl
   | case5 t a b c d => rw [parseIndex.eq_5 t a b c d] at hit; contradiction
+
+theorem parseIndex_iff {t x} : parseIndex t = some x ↔ t = indexRaw x :=
+  ⟨parsed,fun eq => eq ▸ parse_raw x⟩
 
 def indexKey (x : Raw) :=
   ((parseIndex x).map (indexRaw ∘ Ix.normal)).getD x
@@ -274,6 +277,7 @@ theorem matchesCase_sound {s types m elim lhs rhs} (ok : matchesCase s types m e
   obtain ⟨_,proof⟩ := converted_forward installed done
   exact ⟨_,proof.close n⟩
 
+#print axioms parseIndex_iff
 #print axioms checked_conversion
 #print axioms matchesCase_sound
 #print axioms indexKey_iff
