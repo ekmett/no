@@ -304,26 +304,41 @@ theorem readback {width source d text body a} (src : problem width source = some
 -- input row and graph symbol. Distinct slots can refer to one symbol.
 theorem charged {width source wire raw graph body claim}
     (ok : SignedOpening.link width source wire raw graph = some (body,claim)) :
-    ∃ d text a g lines, problem width source = some d ∧
+    ∃ d text a g lines xs count, problem width source = some d ∧
       String.fromUTF8? raw = some text ∧ Association d text body a ∧
       SignedGraph.decode d.call graph = some g ∧
       EventText.tableBody "NO-LF-1" graph 262144 = some lines ∧
       InputCharge.capture d.call claim = some (g.inputs,InputCharge.visits d.call a) ∧
+      Calc.fields d.call.family = some (xs,count) ∧ d.call.InputOrder xs count ∧
+      let ids := Application.ordinals count xs
+      g.inputs.size = ids.length ∧ ids.Pairwise (· < ·) ∧
       ∀ fuel i, let t := InputCharge.charge (InputCharge.visits d.call a) fuel
         i ∈ t.paid ∨ t.unpaid = some i →
-        ∃ v, g.inputs[i]? = some v ∧ Origin d.call a i v ∧ InputRow d.call lines g i v ∧
+        ∃ id v, ids[i]? = some id ∧ g.inputs[i]? = some v ∧
+          Origin d.call a i v ∧ InputRow d.call lines g i v ∧
           (InputCharge.visits d.call a).count i = (toString v.natAbs).length ∧
           t.paid.count i ≤ (toString v.natAbs).length ∧
           (t.unpaid = some i → t.paid.count i < (toString v.natAbs).length) := by
-  obtain ⟨d,text,a,g,src,bytes,assoc,_,decoded,whereFrom,_,inputs,origins,rfl,_⟩ := linked ok
+  obtain ⟨d,text,a,g,src,bytes,assoc,lexical,decoded,whereFrom,_,inputs,origins,rfl,_⟩ := linked ok
   obtain ⟨lines,read,_,rows⟩ := whereFrom
-  refine ⟨d,text,a,g,lines,src,bytes,assoc,decoded,read,?_,?_⟩
-  · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,valid⟩ := assoc
-    rw [inputs,InputCharge.checked src valid]
+  obtain ⟨xs,count,parsed,_,_⟩ := lexical
+  have order := Application.input_order (problem_ok src).1 parsed
+  have valid : d.call.Realizes a := by
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,valid⟩ := assoc
+    exact valid
+  let ids := Application.ordinals count xs
+  have size : g.inputs.size = ids.length := by
+    have width : d.call.args.size = d.call.arity + ids.length := order.2.1
+    simp [inputs,Application.hidden,← valid.1,width]
+  refine ⟨d,text,a,g,lines,xs,count,src,bytes,assoc,decoded,read,?_,parsed,order,size,?_,?_⟩
+  · rw [inputs,InputCharge.checked src valid]
+  · rw [Application.ordinals,QueryRows.resolve_eq count xs order.1]
+    exact List.pairwise_lt_range.filter _
   · intro fuel i t reached
     obtain ⟨v,hit,counts⟩ := InputCharge.reached reached
     rw [← inputs] at hit
-    exact ⟨v,hit,origins i v hit,rows i v hit,counts⟩
+    have within : i < ids.length := size ▸ (Array.getElem?_eq_some_iff.mp hit).choose
+    exact ⟨_,v,List.getElem?_eq_getElem within,hit,origins i v hit,rows i v hit,counts⟩
 
 #print axioms charged
 #print axioms readback

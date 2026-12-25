@@ -45,6 +45,11 @@ private structure Builder where
   terms : Std.HashMap (String × Nat × Nat) Nat := {}
   bindings : List Binding := []
 
+private def emit (s : Builder) (name : String) (x y : Ref) : Builder :=
+  {s with next := s.next+3
+          terms := s.terms.insert (name,x.index,y.index) s.next
+          bindings := ⟨s.next,name,x,y⟩ :: s.bindings}
+
 private def lower : Calc → Builder → Ref × Builder
   | .var i, s => (ref i,s)
   | .lit z n, s =>
@@ -63,11 +68,7 @@ private def lower : Calc → Builder → Ref × Builder
     let key := (name,x.index,y.index)
     match c.terms[key]? with
     | some i => (ref i,c)
-    | none =>
-      (ref c.next,{ c with
-        next := c.next+3
-        terms := c.terms.insert key c.next
-        bindings := ⟨c.next,name,x,y⟩ :: c.bindings })
+    | none => (ref c.next,emit c name x y)
 
 private def field (a : List Ref × Builder) (x : Calc) :=
   let (r,b) := lower x a.2
@@ -169,7 +170,7 @@ private theorem lower_saved {s} (saved : Saved s) (x : Calc) :
         · next i hit => exact ⟨right.1,previous,right.1 _ _ hit⟩
         · refine ⟨?_,fun _ old => List.mem_cons_of_mem _ (previous old),_,List.mem_cons_self,rfl⟩
           intro k i got
-          simp only [Std.HashMap.getElem?_insert] at got
+          simp only [emit,Std.HashMap.getElem?_insert] at got
           split at got
           · cases got
             exact ⟨_,List.mem_cons_self,rfl⟩
@@ -278,16 +279,16 @@ private theorem lower_ok {s : Builder} (hs : Valid s) {n : Nat} (lo : n ≤ s.ne
           simpa [ref] using hc.term _ _ hit
         next =>
           have inc : c.next ≤ c.next+3 := by omega
-          refine ⟨Nat.le_trans went inc,⟨?_,?_,?_⟩,by simp [ref]⟩
+          refine ⟨Nat.le_trans went inc,⟨?_,?_,?_⟩,by simp [ref,emit]⟩
           · exact fun k i got => Nat.lt_of_lt_of_le (hc.lit _ _ got) inc
           · intro k i got
-            simp only [Std.HashMap.getElem?_insert] at got
+            simp only [emit,Std.HashMap.getElem?_insert] at got
             split at got
-            · cases got; simp
+            · cases got; simp [emit]
             · exact Nat.lt_of_lt_of_le (hc.term _ _ got) inc
           · intro d hd
             rcases List.mem_cons.mp hd with rfl | mem
-            · exact ⟨Nat.lt_of_lt_of_le hx le',hy,by simp⟩
+            · exact ⟨Nat.lt_of_lt_of_le hx le',hy,by simp [emit]⟩
             · exact Binding.mono (hc.order d mem) inc
 
 private theorem field_ok {s : Builder} {xs : List Calc} {n : Nat}
@@ -339,4 +340,287 @@ theorem queryRows_ordered {name : String} {count : Nat} {args : Array Calc}
     ["query %2 := (+ %0 1)", "query (p %2 %2)"] &&
   queryRows "p" 1 #[cast,cast] ==
     ["query %3 := (int_mul (of_nat %0) 1)", "query %7 := (int_mul (of_nat %0) 1)", "query (p %3 %7)"]
+namespace QueryRows
+
+private def Reads (s : Builder) (i : Nat) :=
+  ∃ b ∈ s.bindings, b.left.input = i ∨ b.right.input = i
+
+-- Keep the operand read by each allocated reference in the proof.
+-- An explicit of_nat allocates a fresh node carrying the underlying
+-- index. It cannot be confused with a memoized binary or literal.
+private structure Origins (n : Nat) (s : Builder) (u : Nat → Nat) : Prop where
+  size : n ≤ s.next
+  source : ∀ i < n, u i = i
+  unused : ∀ i, s.next ≤ i → u i = i
+  lit : ∀ (k : Int × Bool) (i : Nat), s.literals[k]? = some i → n ≤ i ∧ i < s.next ∧ u i = i
+  term : ∀ (k : String × Nat × Nat) (i : Nat), s.terms[k]? = some i →
+    n ≤ i ∧ i < s.next ∧ u i = i ∧ k.2.1 < i ∧ k.2.2 < i ∧
+      ∀ j < n, u k.2.1 = j ∨ u k.2.2 = j → Reads s j
+  outputs : ∀ b ∈ s.bindings, n ≤ b.out
+
+variable {n : Nat} {s : Builder} {u : Nat → Nat}
+
+private theorem Origins.literal (h : Origins n s u) (k) :
+    Origins n {s with next := s.next+1,literals := s.literals.insert k s.next} u := by
+  refine ⟨Nat.le_succ_of_le h.size,h.source,fun _ hi => h.unused _ (Nat.le_of_succ_le hi),
+    ?_,?_,h.outputs⟩
+  · intro key i hit
+    simp only [Std.HashMap.getElem?_insert] at hit
+    split at hit
+    · cases hit; exact ⟨h.size,Nat.lt_succ_self _,h.unused _ (Nat.le_refl _)⟩
+    · obtain ⟨lo,hi,own⟩ := h.lit _ _ hit
+      exact ⟨lo,Nat.lt_succ_of_lt hi,own⟩
+  · intro key i hit
+    obtain ⟨lo,hi,rest⟩ := h.term key i hit
+    exact ⟨lo,Nat.lt_succ_of_lt hi,rest⟩
+
+private def record (u : Nat → Nat) (k target i : Nat) := if i = k then target else u i
+
+private theorem Origins.cast (h : Origins n s u) (target : Nat) :
+    Origins n {s with next := s.next+1} (record u s.next target) := by
+  have same {j} (lt : j < s.next) : record u s.next target j = u j :=
+    if_neg (Nat.ne_of_lt lt)
+  refine ⟨Nat.le_succ_of_le h.size,?_,?_,?_,?_,h.outputs⟩
+  · intro i hi
+    exact (same (Nat.lt_of_lt_of_le hi h.size)).trans (h.source _ hi)
+  · intro i hi
+    change s.next + 1 ≤ i at hi
+    rw [record,if_neg (by omega),h.unused _ (by omega)]
+  · intro key i hit
+    obtain ⟨lo,hi,own⟩ := h.lit _ _ hit
+    exact ⟨lo,Nat.lt_succ_of_lt hi,(same hi).trans own⟩
+  · intro key i hit
+    obtain ⟨lo,hi,own,left,right,read⟩ := h.term _ _ hit
+    refine ⟨lo,Nat.lt_succ_of_lt hi,(same hi).trans own,left,right,?_⟩
+    rw [same (Nat.lt_trans left hi),same (Nat.lt_trans right hi)]
+    exact read
+
+private theorem read_emit (s name x y i) :
+    Reads (emit s name x y) i ↔ Reads s i ∨ x.input = i ∨ y.input = i := by
+  simp [Reads,emit]
+  grind
+
+private theorem Origins.binary (h : Origins n s u) {x y : Ref} (name)
+    (lx : x.index < s.next) (ly : y.index < s.next)
+    (ex : u x.index = x.input) (ey : u y.index = y.input) :
+    Origins n (emit s name x y) u := by
+  have size := h.size
+  have grow : s.next ≤ (emit s name x y).next := by simp [emit]
+  refine ⟨Nat.le_trans size grow,h.source,fun _ hi => h.unused _ (Nat.le_trans grow hi),?_,?_,?_⟩
+  · intro key i hit
+    obtain ⟨lo,hi,own⟩ := h.lit _ _ hit
+    exact ⟨lo,Nat.lt_of_lt_of_le hi grow,own⟩
+  · intro key i hit
+    simp only [emit,Std.HashMap.getElem?_insert] at hit
+    split at hit
+    · next same =>
+      obtain rfl := eq_of_beq same
+      cases hit
+      refine ⟨size,by simp [emit],h.unused _ (Nat.le_refl _),lx,ly,?_⟩
+      intro j _ member
+      exact (read_emit ..).mpr (.inr (by simpa only [ex,ey] using member))
+    · obtain ⟨lo,hi,own,left,right,read⟩ := h.term _ _ hit
+      refine ⟨lo,Nat.lt_of_lt_of_le hi grow,own,left,right,?_⟩
+      exact fun j bound member => (read_emit ..).mpr (.inl (read j bound member))
+  · intro b mem
+    rcases List.mem_cons.mp mem with rfl|old
+    · exact size
+    · exact h.outputs b old
+
+private structure Issued (n : Nat) (s : Builder) (u : Nat → Nat)
+    (x : Calc) (r : Ref) (t : Builder) (v : Nat → Nat) : Prop where
+  origins : Origins n t v
+  grows : s.next ≤ t.next
+  keeps : ∀ i < s.next, v i = u i
+  link : (∀ i ∈ x.variables, i < n) → r.index < t.next ∧ v r.index = r.input
+  uses : ∀ i < n, i ∈ x.variables ↔ i ∈ x.computedVars ∨ r.input = i
+  seen : ∀ i < n, Reads t i ↔ Reads s i ∨ i ∈ x.computedVars
+
+private theorem required {x : Calc} {n wanted ids} (ok : x.require wanted = some ids)
+    (scope : ∀ i ∈ x.variables, i < n) : x.supported n := by
+  refine ⟨⟨_,_,ok⟩,?_⟩
+  unfold Calc.computedVars
+  split <;> simp_all
+
+private theorem lowering {x : Calc} (ok : x.supported n) (good : Origins n s u) :
+    ∃ v, Issued n s u x (lower x s).1 (lower x s).2 v := by
+  induction x generalizing s u with
+  | var i =>
+    rw [lower]
+    refine ⟨u,good,Nat.le_refl _,fun _ _ => rfl,?_,?_,?_⟩
+    · intro scope
+      have h := scope i (List.mem_cons_self ..)
+      exact ⟨Nat.lt_of_lt_of_le h good.size,good.source i h⟩
+    · simp [Calc.variables,Calc.computedVars,Calc.inner,ref,Ref.input,eq_comm]
+    · simp [Calc.computedVars,Calc.inner]
+  | lit z kind =>
+    rw [lower]
+    split
+    · next i hit =>
+      obtain ⟨lo,hi,own⟩ := good.lit _ _ hit
+      refine ⟨u,good,Nat.le_refl _,fun _ _ => rfl,fun _ => ⟨hi,own⟩,?_,?_⟩
+      · intro j small
+        simp [Calc.variables,Calc.computedVars,Calc.inner,Ref.input,show i ≠ j by omega]
+      · simp [Calc.computedVars,Calc.inner]
+    · refine ⟨u,good.literal _,Nat.le_succ _,fun _ _ => rfl,
+        fun _ => ⟨Nat.lt_succ_self _,good.unused _ (Nat.le_refl _)⟩,?_,?_⟩
+      · intro j small
+        have := good.size
+        simp [Calc.variables,Calc.computedVars,Calc.inner,Ref.input,show s.next ≠ j by omega]
+      · intro j _
+        change Reads s j ↔ _
+        simp [Calc.computedVars,Calc.inner]
+  | widen x ih =>
+    obtain ⟨⟨wanted,ids,accept⟩,scope⟩ := ok
+    have allowed : x.require true = some ids := by
+      cases wanted <;> simp_all [Calc.require]
+    have inner : x.inner = x ∧ x.cast = false := by
+      cases x <;> simp_all [Calc.require,Calc.inner,Calc.cast]
+    have vars : (Calc.widen x).computedVars = x.computedVars := by
+      unfold Calc.computedVars
+      rw [inner.1]
+      rfl
+    rw [vars] at scope
+    have first := ih ⟨⟨_,_,allowed⟩,scope⟩ good
+    have wrapped := wrapped_at x s
+    rw [lower]
+    cases found : lower x s with
+    | mk r t =>
+      rw [found] at first wrapped
+      obtain ⟨v,proof⟩ := first
+      have direct : r.input = r.index := by
+        have empty : r.wrapped = none := by simpa [inner.2] using wrapped
+        simp [Ref.input,empty]
+      refine ⟨_,proof.origins.cast r.index,Nat.le_succ_of_le proof.grows,?_,?_,?_,?_⟩
+      · intro j small
+        have := proof.grows
+        rw [record,if_neg (by omega),proof.keeps _ small]
+      · intro _
+        exact ⟨Nat.lt_succ_self _,by simp [record,Ref.input]⟩
+      · intro j small
+        rw [vars,Calc.variables]
+        change _ ↔ _ ∨ r.index = j
+        rw [← direct]
+        exact proof.uses j small
+      · intro j small
+        rw [vars]
+        exact proof.seen j small
+  | bin op force x y left right =>
+    obtain ⟨⟨wanted,ids,accept⟩,scope⟩ := ok
+    change ∀ j ∈ x.variables ++ y.variables, j < n at scope
+    obtain ⟨xs,ys⟩ := List.forall_mem_append.mp scope
+    simp [Calc.require,guard,Option.bind_eq_some_iff] at accept
+    obtain ⟨_,_,lx,_,ry,_⟩ := accept
+    have first := left (required lx xs) good
+    rw [lower]
+    cases L : lower x s with
+    | mk a b =>
+      rw [L] at first
+      obtain ⟨v,l⟩ := first
+      have second := right (required ry ys) l.origins
+      dsimp only
+      cases R : lower y b with
+      | mk d c =>
+        rw [R] at second
+        obtain ⟨w,r⟩ := second
+        have step := Nat.le_trans l.grows r.grows
+        have kept (i) (less : i < s.next) : w i = u i :=
+          (r.keeps i (Nat.lt_of_lt_of_le less l.grows)).trans (l.keeps i less)
+        obtain ⟨lo,own⟩ := l.link xs
+        have bound := Nat.lt_of_lt_of_le lo r.grows
+        have aEq := (r.keeps _ lo).trans own
+        obtain ⟨hi,dEq⟩ := r.link ys
+        have combined (i) (small : i < n) :
+            Reads c i ∨ a.input = i ∨ d.input = i ↔
+              Reads s i ∨ i ∈ x.variables ++ y.variables := by
+          rw [r.seen i small,l.seen i small,List.mem_append,l.uses i small,r.uses i small]
+          grind
+        dsimp only
+        split
+        · next j hit =>
+          obtain ⟨start,endAt,back,_,_,found⟩ := r.origins.term _ _ hit
+          refine ⟨w,r.origins,step,kept,fun _ => ⟨endAt,back⟩,?_,?_⟩
+          · intro i small
+            simp [Calc.computedVars,Calc.inner,ref,Ref.input,show j ≠ i by omega]
+          · intro i small
+            change Reads c i ↔ Reads s i ∨ i ∈ x.variables ++ y.variables
+            rw [← combined i small]
+            exact ⟨Or.inl,fun hit => hit.elim id (fun h =>
+              found i small (by simpa only [aEq,dEq] using h))⟩
+        · have latest : n ≤ c.next := r.origins.size
+          refine ⟨w,r.origins.binary _ bound hi aEq dEq,
+            Nat.le_trans step (Nat.le_add_right _ _),kept,
+            fun _ => ⟨by simp [ref,emit],r.origins.unused _ (Nat.le_refl _)⟩,?_,?_⟩
+          · intro i small
+            simp [Calc.computedVars,Calc.inner,ref,Ref.input,show c.next ≠ i by omega]
+          · intro i small
+            exact (read_emit c (binary op force) a d i).trans (combined i small)
+
+private theorem support (xs : List Calc) (ok : ∀ x ∈ xs, x.supported n)
+    (good : Origins n s u) (prior : List Ref) :
+    let final := (xs.foldl field (prior,s)).2
+    (∀ b ∈ final.bindings, n ≤ b.out) ∧
+      ∀ i < n, Reads final i ↔ Reads s i ∨ i ∈ xs.flatMap Calc.computedVars := by
+  induction xs generalizing s u prior with
+  | nil => exact ⟨good.outputs,by simp⟩
+  | cons x xs ih =>
+    obtain ⟨accepted,more⟩ := List.forall_mem_cons.mp ok
+    obtain ⟨v,written⟩ := lowering accepted good
+    obtain ⟨bound,equal⟩ := ih more written.origins ((lower x s).1::prior)
+    rw [List.foldl_cons]
+    refine ⟨bound,fun i small => ?_⟩
+    rw [field,equal i small,written.seen i small,List.flatMap_cons,List.mem_append,or_assoc]
+
+-- The LF reader walks definitions backwards, deleting each temporary
+-- and adding its operands. Only nodes in the original variable prefix
+-- are free inputs in this scalar language. Iterate in sorted ID order.
+private def consume (used : Std.TreeSet Nat) (b : Binding) :=
+  ((used.erase b.out).insert b.left.input).insert b.right.input
+
+def resolve (count : Nat) (rows : List Binding) :=
+  (rows.reverse.foldl consume ∅).toList.filter (· < count)
+
+private theorem walk {i : Nat} (bs : List Binding)
+    (later : ∀ b ∈ bs, n ≤ b.out) (small : i < n) (used : Std.TreeSet Nat) :
+    i ∈ bs.foldl consume used ↔
+      i ∈ used ∨ ∃ b ∈ bs, b.left.input = i ∨ b.right.input = i := by
+  induction bs generalizing used with
+  | nil => simp
+  | cons b bs ih =>
+    obtain ⟨hi,bound⟩ := List.forall_mem_cons.mp later
+    rw [List.foldl_cons,ih bound]
+    simp [consume,Std.TreeSet.mem_erase,Std.TreeSet.mem_insert,show b.out ≠ i by omega]
+    grind
+
+theorem resolve_eq (count : Nat) (fields : Array Calc)
+    (ok : ∀ x ∈ fields, x.supported count) :
+    resolve count (layout count fields).2.1 =
+      (List.range count).filter (fields.toList.flatMap Calc.computedVars).contains := by
+  have start : Origins count {next:=count} id := by
+    constructor <;> simp
+  let last := (fields.toList.foldl field ([],{next:=count})).2
+  have all := support fields.toList (by simpa using ok) start []
+  let found := last.bindings.foldl consume ∅
+  have mem (i) (small : i < count) :
+      i ∈ found ↔ i ∈ fields.toList.flatMap Calc.computedVars := by
+    have seen : Reads last i ↔ i ∈ fields.toList.flatMap Calc.computedVars := by
+      simpa [Reads,last] using all.2 _ small
+    rw [← seen]
+    simpa [found,Reads] using walk last.bindings all.1 small ∅
+  simp only [resolve,layout,List.reverse_reverse]
+  have ordered : found.toList.Pairwise (· < ·) :=
+    Std.TreeSet.ordered_toList.imp fun lt => Nat.compare_eq_lt.mp lt
+  apply List.Perm.eq_of_sorted (fun _ _ _ _ a b => (Nat.lt_asymm a b).elim)
+    (ordered.filter _) (List.pairwise_lt_range.filter _)
+  apply List.perm_iff_count.mpr
+  intro i
+  have left := (ordered.filter (fun j => decide (j < count))).imp Nat.ne_of_lt
+  have right := (List.pairwise_lt_range (n:=count)).imp Nat.ne_of_lt
+  rw [List.Nodup.count left,List.Nodup.count (right.filter _)]
+  by_cases small : i < count
+  · simp [small,mem _ small]
+  · simp [small]
+
+#print axioms resolve_eq
+end QueryRows
 end No.SignedText

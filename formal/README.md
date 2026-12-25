@@ -1806,6 +1806,20 @@ Every `input` row must point to the corresponding recovered signed
 literal. An outer `of_nat` in the pattern requires the same cast in the
 application. The source still fixes the query, including pins and aliases.
 
+For parsed scalar expressions, [`QueryRows.resolve_eq`](QueryRows.lean)
+tracks the original operand of each cast, visits arithmetic definitions
+backwards and removes each temporary from the ordered set of inputs.
+The remaining free IDs are exactly the source variables used in
+arithmetic, in increasing ordinal order. [`Application.input_order`](SignedQuery.lean)
+places them in that same order after the visible tuple. The proof
+uses the slot mapping from the remapped equations.
+
+In the [Rust replay check](../tests/bench/answer_trace.rs), `X` and
+`U` appear directly before `Y + Z` and `X + Y`. The input order is
+`X, Y, Z`, since `U` has no arithmetic use. The test repeats `Y + Z`
+and widens `X` explicitly. Even when `Y` and `Z` have equal numeric
+values they occupy different input positions.
+
 `SignedGraph.linked` relates evaluation of the decoded de Bruijn body
 to the source comparisons at every tuple of the declared arity. It
 also proves that the graph applies the family to the displayed tuple,
@@ -1873,7 +1887,7 @@ private values in input order from the tokens after the claim.
 the source declaration, independently of the proposed values.
 For a [linked opening](SignedCertificate.lean), `charged` traces
 each paid or interrupted position back to its input row, graph
-symbol and source binding. Repeated values can share one graph
+symbol, original variable ordinal and source binding. Repeated values can share one graph
 symbol while still incurring separate charges. This lexical
 result assumes a checked claim and leaves elaboration separate.
 The suffix byte length includes the directive, spaces, minus signs and period.
@@ -3360,6 +3374,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SignedOpening.associated, linked and coordinates](SignedOpening.lean) | The derived destination order preserves the source witness. Two graphs with different hidden inputs cannot match the same compact file. | [Computed-query checks](../tests/signed_opening.py) |
 | [No.OpeningRanks.ranks, matched and numeric](OpeningRanks.lean) | A checked opening selects one eligible preimage at its visible rank. Sorting a complete draw recovers numeric order for computed queries. | [Width comparisons](../tests/signed_opening.py) |
 | [No.SignedCertificate.opened, ranked and linked](SignedCertificate.lean) | At one source, displayed answers can have multiple completions. The complete certificate determines the checked tuple including its hidden input values. | [Checked links](../tests/signed.py) |
+| [No.SignedText.QueryRows.resolve_eq](QueryRows.lean) and [Application.input_order](SignedQuery.lean) | Reverse traversal of shared arithmetic resolves the same ordered source inputs as the query layout. | [Operand resolution](../src/core/frontend/computed.rs) |
 | [No.InputCharge.whole, complete, budget and shortfall](InputCharge.lean) | The generated input suffix decodes to the hidden tuple. A digit budget fixes the paid prefix and the exact first unpaid position. | [Input and key traces](../tests/bench/answer_trace.rs) |
 | [No.DecimalText.read_signed, signed_iff and between](DecimalText.lean) and [No.SignedCertificate.readback](SignedCertificate.lean) | All numeric fields of a checked certificate round-trip. Equal endpoint signs and digit counts give the same profile throughout an integer interval. | [Signed words](SignedSource.lean) |
 | [No.ProbeOpening.opened, resumed and write_iff](ProbeOpening.lean) | A successful private probe yields a compact file for its exact witness when the ordered plan fits. Resumption preserves that witness. | [Private orders](../tests/signed_opening.py) |

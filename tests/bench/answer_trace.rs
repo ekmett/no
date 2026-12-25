@@ -405,3 +405,49 @@ fn input_digit_budget() {
         assert_eq!(spare.left(), 1);
     }
 }
+
+// The first computation consumes Y and Z. X still comes first in
+// the input row, while U has no arithmetic use and is never charged.
+#[test]
+fn original_operands() {
+    use crate::frontend::Term;
+
+    let mut state = query(
+        "p : nat -> nat -> int -> int -> int -> nat -> type =
+           a b c d e f => lt a 10 & lt b 20 & ne c 0.
+         %query p X U (int_add Y Z) (int_add (of_nat X) Y) (int_add Y Z) X.",
+    );
+    let q = &state.1;
+    let Term::Call(_, fields) = &q.nodes[q.root] else {
+        panic!("expected a scalar query");
+    };
+    let rhs = q
+        .setup
+        .iter()
+        .find_map(|&step| match q.nodes[step] {
+            Term::Define(out, rhs) if out == fields[2] => Some(rhs),
+            _ => None,
+        })
+        .expect("expected a computed field");
+    let Term::Call(_, args) = &q.nodes[rhs] else {
+        panic!("expected a binary expression");
+    };
+    assert_eq!(fields[0], fields[5]);
+    assert_eq!(fields[2], fields[4]);
+    assert_eq!(q.inputs(), &[fields[0], args[0], args[1]]);
+
+    let cert =
+        |a, last, words| format!("%check decide : (p 4 1 {a} 16 {a} {last}).\n%inputs {words}.");
+    accepted(&mut state, &cert(9, 4, "4 12 -3"));
+    // Y and Z now have the same value, but both input positions remain.
+    let same = accepted(&mut state, &cert(24, 4, "4 12 12"));
+    assert_eq!(same.visits, [0, 1, 1, 2, 2]);
+    for bad in [
+        cert(9, 4, "4 -3 12"),
+        cert(9, 4, "12 -3 4"),
+        cert(24, 4, "4 12"),
+        cert(24, 5, "4 12 12"),
+    ] {
+        assert!(replay(&mut state, &bad).1.is_err());
+    }
+}

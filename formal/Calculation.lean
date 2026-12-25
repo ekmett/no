@@ -60,6 +60,22 @@ def require : Calc → Bool → Option (List Nat)
     guard (¬ (want = true ∧ forceInt = true))
     return (← x.require want) ++ (← y.require want)
 
+def variables : Calc → List Nat
+  | .var i => [i]
+  | .lit .. => []
+  | .widen t => t.variables
+  | .bin _ _ x y => x.variables ++ y.variables
+
+-- Only variables used in arithmetic are supplied in the hidden row.
+-- A direct variable, with or without a cast, is already in the claim.
+def computedVars (x : Calc) : List Nat :=
+  match x.inner with
+  | .bin .. => x.variables
+  | _ => []
+
+def supported (count : Nat) (x : Calc) : Prop :=
+  (∃ n ids, x.require n = some ids) ∧ ∀ i ∈ x.computedVars, i < count
+
 -- Explicit of_nat additionally checks the value of its immediate
 -- operand, even if it occurs in a larger expression of signed sort.
 def casts : Calc → List Calc
