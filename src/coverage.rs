@@ -30,6 +30,7 @@ fn pattern(k: &mut Kernel, t: Id) -> Result<(), String> {
 // domains and the resulting constructor application.
 struct Instance {
     slots: Vec<(Id, Id)>,
+    premises: Vec<Id>,
     value: Id,
     result: Id,
 }
@@ -39,17 +40,22 @@ impl Elab<'_> {
         let mut result = self.k.constant_type(head);
         let mut value = head;
         let mut slots = Vec::new();
+        let mut premises = Vec::new();
         loop {
             result = self.k.whnf(result)?;
-            let Pi(_, dom, body, _) = self.k.node(result) else {
+            let Pi(_, dom, body, vis) = self.k.node(result) else {
                 break;
             };
             let hole = self.fresh(head, slots.len() + 1);
+            if vis == Binder::Arrow {
+                premises.push(dom)
+            }
             slots.push((dom, hole));
             value = self.k.push(App(value, hole));
             result = self.k.subst(body, hole)?;
         }
         Ok(Instance {
+            premises,
             slots,
             value,
             result,
@@ -322,4 +328,112 @@ pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
         line(e.k, "rule", &row, &mut HashMap::new(), &mut out)?;
     }
     Ok(out)
+}
+
+fn spine(k: &Kernel, mut t: Id) -> (Id, Vec<Id>) {
+    let mut args = Vec::new();
+    while let App(f, x) = k.node(t) {
+        args.push(x);
+        t = f
+    }
+    args.reverse();
+    (t, args)
+}
+
+fn collect(k: &Kernel, t: Id, known: &mut HashSet<Id>) {
+    match k.node(t) {
+        Symbol(_) => {
+            known.insert(t);
+        }
+        App(f, x) => {
+            collect(k, f, known);
+            collect(k, x, known)
+        }
+        Lam(_, b) => collect(k, b, known),
+        _ => (),
+    }
+}
+
+// Each output must cover every possible constructor returned at the
+// instantiated output type. Previously determined parameters are carried
+// as extra columns so they cannot be rebound by a result pattern.
+pub fn outputs(k: &mut Kernel, name: &str) -> Result<String, String> {
+    let Matrix {
+        family,
+        inputs,
+        rules,
+        ..
+    } = matrix(k, name, None)?;
+    let last = k.final_output(family)?;
+    let written = HashSet::new();
+    let mut matrices = Vec::new();
+    for rule in rules {
+        let mut e = Elab::new(k, &written, &[], None);
+        let instance = e.instance(rule)?;
+        let (_, head) = spine(e.k, instance.result);
+        let mut known = HashSet::new();
+        for &i in &inputs {
+            pattern(e.k, head[i])?;
+            collect(e.k, head[i], &mut known);
+        }
+        for call in instance.premises {
+            let (callee, args) = spine(e.k, call);
+            if callee != family || args.len() != last + 1 {
+                return Err("output coverage requires direct calls to the same family".into());
+            }
+            let mut ty = e.k.constant_type(callee);
+            for &x in &args[..last] {
+                let Pi(_, _, body, _) = e.k.node(ty) else {
+                    return Err("invalid call telescope".into());
+                };
+                ty = e.k.subst(body, x)?;
+            }
+            let Pi(_, domain, _, _) = e.k.node(ty) else {
+                return Err("missing output type".into());
+            };
+            let target =
+                e.k.rigid_head(domain)
+                    .ok_or("expected a constructor family for the output")?;
+            if target == NAT {
+                return Err("cannot split the unbounded nat family".into());
+            }
+            pattern(e.k, domain)?;
+            let mut required = HashSet::new();
+            collect(e.k, domain, &mut required);
+            if !required.is_subset(&known) {
+                return Err("output type depends on an unknown index".into());
+            }
+            let choices = e.k.frozen_heads(target)?;
+            if choices.is_empty() {
+                return Err("expected constructors for an output family".into());
+            }
+            let mut text = String::from("NO-COVER-1 1 1\n");
+            let answer = e.fresh(callee, last);
+            let mut cols: Vec<_> = known.iter().copied().collect();
+            cols.sort_unstable();
+            cols.push(answer);
+            let mut vars = HashMap::new();
+            line(e.k, "inputs", &cols, &mut vars, &mut text)?;
+            line(
+                e.k,
+                &format!("axis {}", choices.len()),
+                &[answer, domain],
+                &mut vars,
+                &mut text,
+            )?;
+            for choice in choices {
+                let c = e.instance(choice)?;
+                line(e.k, "choice", &[c.value, c.result], &mut vars, &mut text)?;
+            }
+            *cols.last_mut().unwrap() = args[last];
+            line(e.k, "rule", &cols, &mut HashMap::new(), &mut text)?;
+            collect(e.k, args[last], &mut known);
+            matrices.push(text);
+        }
+    }
+    Ok(format!(
+        "NO-OUTPUT-1 {}\n{}",
+        matrices.len(),
+        matrices.join("end\n")
+    ))
 }

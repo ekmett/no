@@ -564,7 +564,8 @@ that position. A terminating relation can still fail to produce an answer.
 
 No can export the unsplit [input coverage matrix](TWELF.md#input-coverage)
 with `no --coverage pres examples/stlc.no`. The Lean command
-`no-check --coverage MATRIX` verifies the resulting first-order problem.
+`no-check --coverage MATRIX` verifies the resulting first-order problem. Use `--output-coverage`
+on both commands to check [recursive results](TWELF.md#output-coverage).
 
 ### Dependent premises
 

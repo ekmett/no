@@ -59,4 +59,28 @@ def decode (s : String) : Option Matrix := do
     guard (row.length = inputs.length)
     rules := row :: rules
   return ⟨inputs,axes.reverse,rules.reverse⟩
+
+-- One matrix per recursive premise. Check that the known-parameter
+-- prefix has the syntactic shape required by output_coverage.
+def decodeOutputs (s : String) : Option (List Matrix) := do
+  guard (s.utf8ByteSize ≤ 1048576)
+  let header :: rest := s.trim.splitOn "\n" | failure
+  let ["NO-OUTPUT-1",amount] := header.splitOn " " | failure
+  let count ← amount.toNat?
+  if count = 0 then
+    guard rest.isEmpty
+    return []
+  let parts := (String.intercalate "\n" rest).splitOn "\nend\n"
+  guard (count ≤ 512 ∧ parts.length = count)
+  let mut matrices := []
+  for part in parts do
+    let m ← decode part
+    let [axis] := m.axes | failure
+    let [rule] := m.rules | failure
+    let some output := rule.getLast? | failure
+    let known := (List.range (m.inputs.length - 1)).map P.var
+    guard (m.inputs = known ++ [P.var known.length] ∧
+      axis.input = P.var known.length ∧ rule = known ++ [output])
+    matrices := m :: matrices
+  return matrices.reverse
 end No.Coverage

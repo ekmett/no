@@ -38,10 +38,20 @@ with tempfile.TemporaryDirectory() as tmp:
         got=subprocess.run([lean,"--coverage",matrix],text=True,capture_output=True,timeout=10)
         assert got.returncode==(0 if expected else 1),(text,got)
         assert got.stdout==(f"accept coverage {expected} cases\n" if expected else ""),got
+    def check_outputs(text, count):
+        matrix.write_text(text)
+        got=subprocess.run([lean,"--output-coverage",matrix],text=True,capture_output=True,timeout=10)
+        assert got.returncode==(1 if count is None else 0),(text,got)
+        assert got.stdout==("" if count is None else f"accept output coverage {count} calls\n"),got
     for name in ["stlc","linear-stlc"]:
         path=examples/(name+".no")
         text=subprocess.check_output([no,"--coverage","pres",path],text=True,timeout=10)
         covered(text,9)
+        outputs=subprocess.check_output([no,"--output-coverage","pres",path],text=True,timeout=10)
+        check_outputs(outputs,3)
+        check_outputs(outputs.replace("NO-OUTPUT-1 3","NO-OUTPUT-1 1"),None)
+        check_outputs(outputs.replace("rule v0 v1","rule v1 v1",1),None)
+        check_outputs(outputs.split("end\n")[0],None)
         header,inputs,*lines=text.splitlines()
         assert header=="NO-COVER-1 2 3" and inputs=="inputs v0 v1 v2 v3 v4"
         assert sum(line.startswith("choice ") for line in lines)==6
@@ -68,7 +78,16 @@ with tempfile.TemporaryDirectory() as tmp:
             "p : color -> type. %mode p +C. %worlds () (p _). red : p r. blue : p b. "
             f"step : p ({pattern}). %freeze color p.")
         covered(subprocess.check_output([no,"--coverage","p",colors],text=True),expected)
-    print("Coverage: two nine-case matrices, missing clauses, diagonal and framing controls")
+    # Same input matrix and descent order. A fixed constructor or
+    # a known parameter is too specific to receive an arbitrary result.
+    for out,ok in [("X",None),("red",None),("Y",1)]:
+        colors.write_text("color : type. red : color. blue : color. s : color -> color. "
+            "r : color -> color -> type. %mode r +M -V. a : r red red. b : r blue blue. "
+            f"step : r X {out} -> r (s X) {out}. %worlds () (r _ _). "
+            "%terminates M (r M _). %freeze r color. %covers r +M -V.")
+        covered(subprocess.check_output([no,"--coverage","r",colors],text=True),3)
+        check_outputs(subprocess.check_output([no,"--output-coverage","r",colors],text=True),ok)
+    print("Coverage: input matrices, output constraints, missing clauses and framing controls")
     grid_path = root/"grid"
     clue_path = root/"clues"
     actual_clues = (examples/"sudoku.clues").read_text()

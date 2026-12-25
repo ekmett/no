@@ -98,6 +98,29 @@ theorem all_cases {m : Matrix} (ok : validate m = true) {eqs s}
   · contradiction
   · exact sound proof sat
 
+-- The prefix of each output problem is a list of parameters already
+-- known by the caller. The pattern must accept the returned value
+-- without changing any of these parameters.
+theorem output_coverage {m : Matrix} (known : List Nat) (answer required : P)
+    (shape : m.inputs = known.map P.var ++ [answer])
+    (rule : m.rules = [known.map P.var ++ [required]])
+    (ok : validate m = true) {eqs s}
+    (chosen : Selection m.axes eqs) (sat : Satisfies s eqs) :
+    ∃ t, (∀ i ∈ known, t i = s i) ∧ act t required = act s answer := by
+  obtain ⟨row,inRules,t,eq⟩ := all_cases ok chosen sat
+  rw [rule,List.mem_singleton] at inRules
+  subst row
+  rw [shape,List.map_append,List.map_append,List.map_map,List.map_map] at eq
+  refine ⟨t,?_⟩
+  clear shape rule
+  induction known with
+  | nil => simpa using eq
+  | cons i is ih =>
+    simp only [List.map_cons,List.cons_append,List.cons.injEq,Function.comp_apply,act] at eq
+    obtain ⟨rest,last⟩ := ih (by simpa only [Function.comp_def,act] using eq.2)
+    exact ⟨List.forall_mem_cons.mpr ⟨eq.1,rest⟩,last⟩
+
+#print axioms output_coverage
 #print axioms branches_iff
 #print axioms all_cases
 end No.Coverage

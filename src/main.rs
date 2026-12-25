@@ -142,7 +142,7 @@ fn run() -> Result<(), String> {
                 println!("no --synth-air FILE | no --synth-trace FILE");
                 println!("no --air BITS FILE | no --air-witness BITS FILE");
                 println!("no --bits PREFIX FILE | no --draw FILE | no --bit-depth N FILE");
-                println!("no --coverage FAMILY FILE    Export the symbolic input matrix for Lean");
+                println!("no (--coverage|--output-coverage) FAMILY FILE    Export coverage matrices for Lean");
                 println!("no --lsp   Run the language server over stdio");
                 println!("no [--anf | --proof | --certify SIG.no] [--witness] [--steps N] FILE");
                 println!("--no-jit keeps scalar constraints. --jit-proof prints the checked specialization law.");
@@ -175,7 +175,15 @@ fn run() -> Result<(), String> {
                         .ok_or("expected a certificate file".to_string())?,
                 )
             }
-            "--coverage" => coverage = Some(args.next().ok_or("expected a coverage family")?),
+            "--coverage" | "--output-coverage" => {
+                if coverage.is_some() {
+                    return Err("select one coverage export".into());
+                }
+                coverage = Some((
+                    args.next().ok_or("expected a coverage family")?,
+                    s == "--output-coverage",
+                ))
+            }
             "--anf" => show_anf = true,
             "--witness" => witness = true,
             "--steps" => {
@@ -219,7 +227,7 @@ fn run() -> Result<(), String> {
         );
     }
     let raw = std::fs::read_to_string(&path).map_err(|_| format!("cannot read {}", path))?;
-    if let Some(name) = coverage {
+    if let Some((name, outputs)) = coverage {
         if walk.is_some()
             || unique_proof.is_some()
             || search_air.is_some()
@@ -238,7 +246,12 @@ fn run() -> Result<(), String> {
         let mut k = lf::Kernel::new(budget);
         graph.prepare(&mut parser, &mut k)?;
         parser.run(&mut k, false)?;
-        print!("{}", elab::coverage::export(&mut k, &name)?);
+        let result = if outputs {
+            elab::coverage::outputs(&mut k, &name)?
+        } else {
+            elab::coverage::export(&mut k, &name)?
+        };
+        print!("{}", result);
         return Ok(());
     }
     if walk.is_some()

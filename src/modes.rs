@@ -340,3 +340,20 @@ impl Kernel {
         Ok((inputs, split))
     }
 }
+
+impl Kernel {
+    pub fn final_output(&self, family: Id) -> Result<usize, String> {
+        let mode = self
+            .modes
+            .iter()
+            .find(|m| m.family == family)
+            .ok_or("missing mode")?;
+        let Some((Output, prefix)) = mode.args.split_last() else {
+            return Err("output coverage requires one final output".into());
+        };
+        if !prefix.iter().all(|q| *q == Input) || mode.explicit.last() != Some(&prefix.len()) {
+            return Err("output coverage requires inputs followed by one explicit output".into());
+        }
+        Ok(prefix.len())
+    }
+}

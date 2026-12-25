@@ -285,13 +285,45 @@ outside this theorem.
 A matching input head says nothing about the success of its premises.
 For instance, an intentionally looping rule may cover an input and
 fail the descent test. The lambda result of the first recursive call
-in `presApp` still requires an output inversion check.
+in `presApp` requires the additional output inversion check below.
+
+## Output coverage
+
+Check the recursive result patterns independently.
+
+```sh
+d=$(mktemp -d)
+target/release/no --output-coverage pres examples/stlc.no > "$d/output.cases"
+formal/.lake/build/bin/no-check --output-coverage "$d/output.cases"
+```
+
+The [output projection](src/coverage.rs) builds one matrix per call.
+The fragment requires direct self-calls, an empty declared world,
+frozen constructor families and one explicit final output. The case
+columns start with the variables already known at the call site.
+The rule must reproduce those columns before matching the returned value.
+In `presApp`, the first call's result has type
+`of (lam F) (arr A B)`. Its only compatible constructor is `ofLam`,
+which exposes the body derivation. The other two calls have fresh outputs.
+
+[The output theorem](formal/CoverageMatrix.lean) proves that each accepted
+matrix fits the returned constructor without changing any known parameter.
+[Two negative controls](tests/record.py) reject a call demanding a fixed
+color and one demanding an output equal to its input. Both relations
+pass input coverage and descent. This is the distinction addressed by
+[Twelf's output coverage check](https://twelf.org/wiki/coverage-checking/).
+
+The list of calls in `NO-OUTPUT-1` comes from the verifier's projection.
+The theorem does not prove that the projection found every call, or that
+the matched fields themselves have well-typed inhabitants. Passing these
+checks does not install an LF theorem.
 
 ## What a totality checker must verify
 
 The table links to Twelf's reference for each obligation. No currently
 checks the mode, regular block, simple descent, freezing and single-layer
-input coverage fragments above.
+input coverage fragments above. The independent checker also handles
+the output projection.
 
 | Obligation | No requirement | Regression to reject |
 | --- | --- | --- |
