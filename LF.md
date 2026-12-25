@@ -2206,6 +2206,35 @@ an unchanged window or dropping a remaining tail instruction, even
 with the final state held fixed. These general laws cover No's two
 drivers. Applying them to Rust requires checking the observed runs.
 
+### Constructing the common run
+
+[`compileSchedule`](examples/CursorSchedule.no) starts with one
+expression, its suffix, the initial state and caller, fixed providers,
+and a monotone schedule. A schedule specifies just the reply and read
+horizons and the additional command allowances. The construction
+returns both final checkpoints, the ordered reports for all advances,
+the concatenated log and its length bounds.
+
+At each advance, `traceTotal` constructs an ordinary trace.
+[`liftTrace`](examples/CursorLift.no) runs the deferred cursor for the
+resulting pulse count. It recovers the same events and offset and
+proves that the cursor itself is stable at that boundary. Distinct
+pending paths may expand to identical code. Running the cursor selects
+the actual path.
+
+`wholeTrace` merges all windows into one trace at the final horizons.
+`allCalls` bounds the total number of callbacks by twice the single
+[window allowance](#bounding-the-number-of-provider-calls). An empty
+schedule leaves the initial checkpoint intact, with no events or
+reports. An unchanged window still contributes one report.
+
+The [extraction test](tests/resumption/coherence.rs) compares the
+constructed reports with a prepared Rust run and the concatenated log
+with a one-shot run on emitted instructions. Text and graph replay
+reject a limit one below the observed callback count and removal of
+the unchanged window. Removing that window preserves both the complete
+event stream and the final state.
+
 ### Checking native probe logs
 
 `advance_observed` runs the same transition and reports each provider
@@ -2315,6 +2344,8 @@ proof checks include their imports.
 
 ```
 no --steps 1500000 examples/CursorWindow.no
+no --steps 1700000 examples/CursorLift.no
+no --steps 5000000 examples/CursorSchedule.no
 no --steps 1600000 examples/ProbeWindow.no
 no --steps 1600000 examples/ProbeHistory.no
 no --steps 2400000 examples/ProbeTotal.no

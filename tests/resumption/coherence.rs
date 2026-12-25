@@ -298,3 +298,165 @@ fn blocked_cursor_keeps_both_borrowed_tails() {
         }
     }
 }
+
+// This witness supplies only the requested limits. In particular it
+// has no field for a native event, checkpoint or deferred continuation.
+fn itinerary(clocks: &[Limits]) -> String {
+    let mut text = String::from(
+        "
+      plan0 = noWindows.
+      legal0 : monotone plan0 zero zero zero = test base step => base.",
+    );
+    let mut old = Limits::default();
+    for (k, end) in clocks.iter().enumerate() {
+        let j = k + 1;
+        let (r, s) = (depth(old.replies), depth(end.replies));
+        let (t, v) = (depth(old.reads), depth(end.reads));
+        let (d, e) = (depth(old.commands), depth(end.commands));
+        let extra = depth(end.commands - old.commands);
+        writeln!(
+            text,
+            "
+          plan{j} = advanceTo plan{k} {s} {v} {extra}.
+          legal{j} : monotone plan{j} {s} {v} {e} = test base step =>
+            step plan{k} {r} {s} {t} {v} {d} {extra} {} {} (legal{k} test base step).",
+            budget(old.replies, end.replies),
+            budget(old.reads, end.reads)
+        )
+        .unwrap();
+        old = *end;
+    }
+    let n = clocks.len();
+    let (r, t, d) = (depth(old.replies), depth(old.reads), depth(old.commands));
+    writeln!(
+        text,
+        "
+        completed = produce plan{n} {r} {t} {d} legal{n}.
+        allowanceAtEnd = allowance depth wire initialPoint {r} {t} {d}."
+    )
+    .unwrap();
+    text
+}
+
+#[test]
+fn construct_reports_from_expression_provider_and_schedule() {
+    let w = Word::small;
+    let x = Var(w(3));
+    let y = Var(w(1));
+    let tree = Bin(&x, &y);
+    let tail = [Load(w(5)), Add];
+    let client = super::Example::new(w(20));
+    let mut pool = Pool::new();
+    let plan = tree.prepare(&pool, &tail, 5).unwrap();
+    let mut emitted = Vec::new();
+    tree.compile_into(&pool, &mut emitted).unwrap();
+    emitted.extend_from_slice(&tail);
+    let blocked = Limits {
+        replies: 0,
+        reads: 1,
+        commands: 0,
+    };
+    let end = Limits {
+        replies: 1,
+        reads: 2,
+        commands: 2,
+    };
+    let clocks = [blocked, blocked, end];
+    let mut lazy = Session::from_prepared(&mut pool, &client, plan, 2, vec![], vec![]);
+    let mut windows = Vec::new();
+    for &end in &clocks {
+        capture(&mut lazy, end, &mut windows);
+    }
+    let (_, addresses) = lazy.into_parts();
+    let native = Recording { addresses, windows };
+    let mut eager = Session::new(&mut pool, &client, &emitted, 2, vec![], vec![]);
+    let mut direct = Vec::new();
+    capture(&mut eager, end, &mut direct);
+    let (_, tape) = eager.into_parts();
+    assert!(native.addresses == tape);
+    let whole = direct.pop().unwrap();
+    let events = &whole.probes;
+
+    // First construct the reports, endpoint and charged log in No.
+    // The Rust observations are introduced only after construction.
+    let event_count = depth(events.len());
+    let source = |claimed: &str, outputs: &[Window]| {
+        format!("
+      %import ProbeTrace. %open ProbeTrace.
+      %import ProbeCost. %open ProbeCost.
+      %import CursorCode. %open CursorCode.
+      %import CursorWindow. %open CursorWindow.
+      %import CursorSchedule. %open CursorSchedule.
+      {}
+      rho : env = i => add i 20.
+      tree = {}.
+      suffix = {}.
+      initial = ready empty start.
+      initialPoint = origin depth wire send rho two tree suffix initial.
+      produce = compileSchedule depth wire send rho two tree suffix initial.
+      {}
+      blank = produce plan0 zero zero zero legal0.
+      unpaid : boundedLog depth zero = blank (boundedLog depth zero)
+        (l e ps xs j run same base all pulses full => withBound depth zero xs full).
+      noReports = blank (reports depth) (l e ps xs j run same base all pulses full => ps).
+      unstarted = blank (sample depth)
+        (l e ps xs j run same base all pulses full => recorded j (materialize depth l) xs).
+      zeroLog : eq (visits depth) (transcript depth zero unpaid) noVisits =
+        refl (visits depth) noVisits.
+      zeroReports : eq (reports depth) noReports initially = refl (reports depth) initially.
+      noChange : eq (sample depth) unstarted (recorded zero initialPoint noVisits) =
+        refl (sample depth) (recorded zero initialPoint noVisits).
+
+      generated = completed (reports depth) (l e ps xs j run same base all pulses full => ps).
+      cap = plusDepth allowanceAtEnd allowanceAtEnd.
+      charged = completed (boundedLog depth cap)
+        (l e ps xs j run same base all pulses full => withBound depth cap xs full).
+      ordered = transcript depth cap charged.
+      endCursor = completed (cursor depth) (l e ps xs j run same base all pulses full => l).
+      {}
+      expected : reports depth = {}.
+      log : visits depth = {}.
+      terminalPoint : checkpoint depth = {}.
+      matchesLog : eq (visits depth) ordered log = refl (visits depth) log.
+      matchesEnd : eq (checkpoint depth) (materialize depth endCursor) terminalPoint =
+        refl (checkpoint depth) terminalPoint.
+      matchesCount : eq depth (callbackCount depth ordered) {event_count} = refl depth {event_count}.
+      claimed = {claimed}.
+      accepts : depth -> reports depth -> type = n records =>
+        budget (callbackCount depth ordered) n & eq (reports depth) generated records.
+      %query accepts claimed expected.",
+            super::SESSION,
+            quote(&pool,&tree),
+            code(&pool,&tail),
+            itinerary(&clocks),
+            native.histories(&pool),
+            candidate(&pool,outputs),
+            visits(&pool,events),
+            whole.point,
+        )
+    };
+    let good = source("cap", &native.windows);
+    let short = source(&depth(events.len() - 1), &native.windows);
+    // Removing a zero-growth observation changes neither the flattened
+    // event stream nor the endpoint. It changes the report sequence.
+    assert!(native.windows[1].probes.is_empty());
+    assert_eq!(native.windows[0].point, native.windows[1].point);
+    let mut omitted = native.windows.clone();
+    omitted.remove(1);
+    let skipped = source("cap", &omitted);
+    let claim = "%check <transcriptBound depth cap charged,refl (reports depth) generated> :
+        accepts claimed expected.";
+    let imports = modules(&good).unwrap();
+    let checked = imports.checked(6_000_000).unwrap();
+    let graph = checked.clone().compile_proof(&good, claim).unwrap();
+    for proof in [claim, graph.as_str()] {
+        assert_eq!(checked.clone().replay(&good, proof).unwrap(), 1);
+        for bad in [&short, &skipped] {
+            assert!(checked
+                .clone()
+                .replay(bad, proof)
+                .unwrap_err()
+                .contains("type mismatch"));
+        }
+    }
+}
