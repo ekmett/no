@@ -765,6 +765,11 @@ target/release/no-check --events "$d/dag" "$p" > "$d/rows"
 formal/.lake/build/bin/no-lean --verify-events "$d/rows" "$d/dag" "$p"
 ```
 
+[TextLines.lean](TextLines.lean) keeps blank rows and carriage returns
+when splitting on LF. A final LF closes the preceding row. Graphs and
+event traces require this terminator. [GraphRows.lean](GraphRows.lean)
+checks graph indices and postorder independently of declaration syntax.
+
 [EventText.lean](EventText.lean) reads opaque sorts, family and object
 declarations and self-contained `%data` blocks followed by one `%synth`
 goal. It supports arrows

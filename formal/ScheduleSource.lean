@@ -1,5 +1,5 @@
 import MixedReplay
-import EventText
+import GraphRows
 
 /- The input graph is the NO-LF-1 declaration prefix produced by visiting
    every opaque constant in the checked frozen group in declaration order.

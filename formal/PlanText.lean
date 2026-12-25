@@ -1,14 +1,11 @@
 import Record
+import TextLines
 
 /- Independent reader for the canonical ASCII files emitted by No.
    The theorems in Record.lean begin at the decoded plan and record. -/
 open No No.Record
 
 namespace No.TextRecord
-
-def lines (s : String) : List String :=
-  let raw := s.splitOn "\n"
-  if s.endsWith "\n" then raw.dropLast else raw
 
 def number (s : String) : Option Nat := do
   guard (s.length ≤ 160)

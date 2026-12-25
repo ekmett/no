@@ -1,6 +1,6 @@
 import SignedText
 import CoreText
-import EventText
+import GraphRows
 
 /- A signed proof can also carry the LF checker's explicit declaration,
    application and query. Read the same de Bruijn syntax as CoreText,
