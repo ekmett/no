@@ -141,15 +141,15 @@ private theorem release {u : Table} (test : attached src u b e = true) (legal : 
 
 -- A backward product assignment already checked its divisor. Thus
 -- even a zero shortcut in a different order cannot steal its slot.
-theorem orientation {j d} (ok : Issued eqs limit src.nonzero t (j,d))
-    (legal : src.Legal v) (read : eqs[j]? = some e)
+theorem orientation_seen {j d} {nz : Nat → Bool} {cut} (ok : Issued eqs limit nz t (j,d) cut)
+    (live : ∀ i, nz i = true → seen i → v i ≠ 0) (read : eqs[j]? = some e)
     (fire : Move v seen e k) (pending : ¬ seen d) : d = k := by
   obtain ⟨f,u,_,found,_,step,_⟩ := ok
   cases Option.some.inj (found.symm.trans read)
   have member := (ready step).1
   simp only [ports,List.mem_cons,List.not_mem_nil,or_false] at member
   have inverse : e.op = .mul →
-      d = e.z ∨ (d = e.x ∧ v e.y ≠ 0) ∨ (d = e.y ∧ v e.x ≠ 0) := by
+      d = e.z ∨ (d = e.x ∧ (seen e.y → v e.y ≠ 0)) ∨ (d = e.y ∧ (seen e.x → v e.x ≠ 0)) := by
     intro mul
     unfold infer at step
     split at step <;> try contradiction
@@ -157,13 +157,18 @@ theorem orientation {j d} (ok : Issued eqs limit src.nonzero t (j,d))
     · split at step <;> try contradiction
       next good =>
         cases step
-        exact .inr (.inr ⟨rfl,legal.awake _ (by simpa [mul] using good)⟩)
+        exact .inr (.inr ⟨rfl,live _ (by simpa [mul] using good)⟩)
     · split at step <;> try contradiction
       next good =>
         cases step
-        exact .inr (.inl ⟨rfl,legal.awake _ (by simpa [mul] using good)⟩)
+        exact .inr (.inl ⟨rfl,live _ (by simpa [mul] using good)⟩)
     · simp [mul] at step
   cases fire <;> grind
+
+theorem orientation {j d} (ok : Issued eqs limit src.nonzero t (j,d))
+    (legal : src.Legal v) (read : eqs[j]? = some e)
+    (fire : Move v seen e k) (pending : ¬ seen d) : d = k :=
+  orientation_seen ok (fun i h _ => legal.awake i h) read fire pending
 
 def jobs (eqs : Array Producer) (t u : Table) :=
   (live eqs (known t)).filter fun i => eqs[i]?.any (internal u)
@@ -174,7 +179,7 @@ private theorem keeps {u : Table} (extend : Extends t u) {j} (present : known t 
   split at present <;> try contradiction
   next here => simp [known,extend _ _ here]
 
-theorem inside {j d} (ok : Issued eqs limit src.nonzero t (j,d))
+theorem inside {j d} {nz cut} (ok : Issued eqs limit nz t (j,d) cut)
     (read : eqs[j]? = some e) : internal t e = true := by
   obtain ⟨f,u,_,found,extend,step,put,_⟩ := ok
   cases Option.some.inj (found.symm.trans read)

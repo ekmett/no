@@ -12,7 +12,7 @@ open Attachment (Prefix Move)
 abbrev Trace := List (Nat × Nat)
 
 variable {eqs : Array Producer} {core : Nat → Bool} {seen : Nat → Prop}
-  {trace : Trace} {i k j d limit : Nat} {src : Source} {t u : Table} {r : Result}
+  {trace : Trace} {i k j d limit : Nat} {src : Source} {nz : Nat → Bool} {cut : Nat → Nat} {t u : Table} {r : Result}
   {e : Producer} {v w : Assignment}
 
 def outside (core : Nat → Bool) (xs : Trace) := xs.filter fun p => !(core p.2)
@@ -100,46 +100,11 @@ theorem Partition.closed (part : Partition eqs core trace)
   cases destination steps mem other
   simp [localK] at external
 
--- The unassigned original destination stays unknown until that
--- very equation fires. Its reverse multiplier was already certified
--- nonzero by the signed directed pass.
-private theorem follows (done : Valid eqs limit src.nonzero t r)
-    (part : Partition eqs core r.writes) (legal : src.Legal v)
-    (steps : Prefix eqs v seen trace)
-    (waiting : ∀ j k, (j,k) ∈ r.writes → core k = false → j ∈ trace.map Prod.fst → ¬seen k) :
-    ∀ j k e, (j,k) ∈ trace → eqs[j]? = some e →
-      localTo core e ∨ (j,k) ∈ r.writes ∧ core k = false := by
-  induction steps with
-  | nil => simp
-  | @cons now i f d tail pos unbound move rest ih =>
-    have current : localTo core f ∨ (i,d) ∈ r.writes ∧ core d = false := by
-      by_cases localF : localTo core f
-      · exact .inl localF
-      obtain ⟨k,mem,outer⟩ := part.owner _ _ pos localF
-      have missing := waiting _ _ mem outer List.mem_cons_self
-      cases Attachment.orientation (done.issued _ mem) legal pos move missing
-      exact .inr ⟨mem,outer⟩
-    have pending : ∀ j k, (j,k) ∈ r.writes → core k = false →
-        j ∈ tail.map Prod.fst → ¬(k = d ∨ now k) := by
-      intro j k mem outer hit knownK
-      rcases knownK with rfl|old
-      · rcases current with localF|owner
-        · simp [localF _ move.port] at outer
-        · cases done.steps.owner mem owner.1
-          exact Prefix.retired pos move rest (fun _ h => Or.inr h) (Or.inl rfl) hit
-      · exact waiting _ _ mem outer (List.mem_cons_of_mem _ hit) old
-    intro j k e used edge
-    rcases List.mem_cons.mp used with eq|later
-    · cases eq
-      cases Option.some.inj (pos.symm.trans edge)
-      exact current
-    · exact ih pending _ _ _ later edge
-
 -- Domains issued by the signed pass are closed endpoint intervals.
 -- A zero shortcut may leave one input unknown. Choose an arbitrary
 -- member for that input solely when establishing the product bound.
 private theorem inhabit {b : Domain} {nz}
-    (fire : infer t nz e = some (i,b)) (fit : fits limit b = true) :
+    (fire : infer t nz e cut = some (i,b)) (fit : fits limit b = true) :
     ∃ x, b.allows x := by
   have clean : b.excluded = [] := by
     unfold infer at fire
@@ -150,7 +115,7 @@ private theorem inhabit {b : Domain} {nz}
   obtain ⟨l,low,h,high,order,_⟩ := fit
   exact ⟨l,by simp [Domain.allows,low,high,order,clean]⟩
 
-private theorem available (done : Valid eqs limit src.nonzero t r)
+private theorem available (done : Valid eqs limit nz t r cut)
     (start : src.start limit = some t) (legal : src.Legal v) :
     ∃ x, ∀ i, known r.bounds i = true → Bounded r.bounds x i := by
   have all (i : Nat) : ∃ n, known r.bounds i = true →
@@ -177,10 +142,11 @@ private theorem replace (fire : Move v seen e k) (h : holds v e)
   | zeroLeft mul a zero => rw [set,←h,same _ a]; simp [signed,mul,SignedText.Op.eval,zero]
   | zeroRight mul b zero => rw [set,←h,same _ b]; simp [signed,mul,SignedText.Op.eval,zero]
 
-private theorem safeWrite (issue : Issued eqs limit src.nonzero u (j,k))
+private theorem safeWrite (issue : Issued eqs limit nz u (j,k) cut)
     (pos : eqs[j]? = some e) (move : Move v seen e k)
-    (held : holds v e) (legal : src.Legal v)
-    (live : ∀ i, src.nonzero i = true → seen i)
+    (held : holds v e)
+    (live : ∀ i, nz i = true → (seen i → v i ≠ 0 ∧ cut i ≤ (v i).natAbs) ∧
+      i ≠ k ∧ w i ≠ 0 ∧ cut i ≤ (w i).natAbs)
     (filler : ∀ i, known u i = true → Bounded u w i)
     (prior : ∀ i, seen i → Bounded u v i) : Bounded u v k ∧ (v k).natAbs ≤ limit := by
   classical
@@ -188,12 +154,14 @@ private theorem safeWrite (issue : Issued eqs limit src.nonzero u (j,k))
   have same : ∀ i, seen i → val i = v i := fun i h => by simp [val,h]
   have put : val k = v k := by simp [val]
   have eq := replace move held same put
-  obtain ⟨f,read,ok⟩ := issue.safe
+  obtain ⟨f,read,ok⟩ := issue.bounded
   cases Option.some.inj (read.symm.trans pos)
-  have valid : ∀ i, src.nonzero i = true → val i ≠ 0 := by
+  have valid : ∀ i, nz i = true → val i ≠ 0 ∧ cut i ≤ (val i).natAbs := by
     intro i h
-    rw [same i (live i h)]
-    exact legal.awake i h
+    obtain ⟨priorNZ,ne,otherNZ⟩ := live i h
+    by_cases known : seen i
+    · rw [same i known]; exact priorNZ known
+    · simpa [val,known,ne] using otherNZ
   have ins := List.all_eq_true.mp (Attachment.inside issue pos)
   have inputs : ∀ a ∈ ports e, a ≠ k → val a = val a ∧ Bounded u val a := by
     intro a mem ne
@@ -206,9 +174,10 @@ private theorem safeWrite (issue : Issued eqs limit src.nonzero u (j,k))
 -- Any local assignment satisfying the interior equations is covered
 -- by the original directed hull on those coordinates alone.
 private theorem localBounds (steps : Writes eqs seen trace)
-    (issued : ∀ pair ∈ trace, Issued eqs limit src.nonzero u pair)
+    (issued : ∀ pair ∈ trace, Issued eqs limit nz u pair cut)
     (internal : ∀ j k e, (j,k) ∈ trace → eqs[j]? = some e → core k = true → localTo core e)
-    (legal : src.Legal w) (held : ∀ e ∈ eqs, localTo core e → holds w e)
+    (live : ∀ i, nz i = true → w i ≠ 0 ∧ cut i ≤ (w i).natAbs)
+    (held : ∀ e ∈ eqs, localTo core e → holds w e)
     (initial : ∀ i, seen i → core i = true → Bounded u w i) :
     ∀ i ∈ trace.map Prod.snd, core i = true → Bounded u w i ∧ (w i).natAbs ≤ limit := by
   induction steps with
@@ -218,9 +187,9 @@ private theorem localBounds (steps : Writes eqs seen trace)
       intro tagged
       have allLocal := internal _ _ _ List.mem_cons_self pos tagged
       have eq := held _ (Array.mem_of_getElem? pos) allLocal
-      obtain ⟨f,read,ok⟩ := (issued _ List.mem_cons_self).safe
+      obtain ⟨f,read,ok⟩ := (issued _ List.mem_cons_self).bounded
       cases Option.some.inj (read.symm.trans pos)
-      exact (ok w w eq eq legal.awake fun a h ne =>
+      exact (ok w w eq eq live fun a h ne =>
         ⟨rfl,initial _ ((ready _ h).resolve_left ne) (allLocal _ h)⟩).2
     refine List.forall_mem_cons.mpr ⟨head,
       ih (fun _ h => issued _ (List.mem_cons_of_mem _ h))
@@ -229,10 +198,10 @@ private theorem localBounds (steps : Writes eqs seen trace)
     · exact (head tag).1
     · exact initial _ old tag
 
-structure Certificate (eqs : Array Producer) (src : Source) (limit : Nat)
-    (core : Nat → Bool) (t : Table) (r : Result) : Prop where
+structure Approval (eqs : Array Producer) (src : Source) (limit : Nat)
+    (core nz : Nat → Bool) (t : Table) (r : Result) (cut : Nat → Nat := fun _ => 0) : Prop where
   start : src.start limit = some t
-  done : Valid eqs limit src.nonzero t r
+  done : Valid eqs limit nz t r cut
   part : Partition eqs core r.writes
   inputs : ∀ i, known t i = true → core i = true
   ready : ∀ e ∈ eqs, Attachment.internal r.bounds e = true
@@ -240,20 +209,20 @@ structure Certificate (eqs : Array Producer) (src : Source) (limit : Nat)
 
 -- Take the same pops and arithmetic checks as the directed pass.
 -- No pivot values or origin intervals are expanded by this test.
-def check (eqs : Array Producer) (src : Source) (limit : Nat) (core : Nat → Bool)
-    (positions : List Nat) (work : Nat) : Option (Table × Result) := do
+def checkWith (eqs : Array Producer) (src : Source) (limit : Nat) (core nz : Nat → Bool)
+    (positions : List Nat) (work : Nat) (cut : Nat → Nat := fun _ => 0) : Option (Table × Result) := do
   guard (charge eqs positions < work)
   let t ← src.start limit
   guard (t.keys.all core)
-  let r ← walk eqs limit src.nonzero t positions
+  let r ← walkWith cut eqs limit nz t positions
   guard (eqs.all fun e => Attachment.internal r.bounds e && rhs limit r.bounds e)
   guard ((live eqs core).length = (outside core r.writes).length)
   return (t,r)
 
-theorem checked {positions work}
-    (hit : check eqs src limit core positions work = some (t,r)) :
-    charge eqs positions < work ∧ Certificate eqs src limit core t r := by
-  simp [check,guard,Option.bind_eq_some_iff] at hit
+theorem checkedWith {positions work}
+    (hit : checkWith eqs src limit core nz positions work cut = some (t,r)) :
+    charge eqs positions < work ∧ Approval eqs src limit core nz t r cut := by
+  simp [checkWith,guard,Option.bind_eq_some_iff] at hit
   obtain ⟨paid,table,start,initial,_,result,all,count,rfl,rfl⟩ := hit
   have input : ∀ i, known table i = true → core i = true := by
     intro i h
@@ -261,7 +230,7 @@ theorem checked {positions work}
     unfold known at h
     split at h <;> try contradiction
     next read => simp only [← Std.HashMap.isSome_getElem?_iff_mem,read,Option.isSome_some]
-  have done := walk_ok result
+  have done := walkWith_ok result
   refine ⟨paid,start,done,partition done.steps input count,input,?_,?_⟩
   · intro e mem
     obtain ⟨i,lt,rfl⟩ := Array.mem_iff_getElem.mp mem
@@ -269,6 +238,19 @@ theorem checked {positions work}
   · intro e mem
     obtain ⟨i,lt,rfl⟩ := Array.mem_iff_getElem.mp mem
     exact (all i lt).2
+
+abbrev Certificate (eqs : Array Producer) (src : Source) (limit : Nat)
+    (core : Nat → Bool) (t : Table) (r : Result) :=
+  Approval eqs src limit core src.nonzero t r
+
+def check (eqs : Array Producer) (src : Source) (limit : Nat) (core : Nat → Bool)
+    (positions : List Nat) (work : Nat) :=
+  checkWith eqs src limit core src.nonzero positions work
+
+theorem checked {positions work}
+    (hit : check eqs src limit core positions work = some (t,r)) :
+    charge eqs positions < work ∧ Certificate eqs src limit core t r :=
+  checkedWith hit
 
 -- Only arithmetic inside the local component must have a complete
 -- assignment at this rank. An exterior division may be nonintegral.
@@ -278,7 +260,7 @@ structure Interior (eqs : Array Producer) (core : Nat → Bool) (s : Source)
   seed : v s.seed = w s.seed
   held : ∀ e ∈ eqs, localTo core e → holds w e
 
-private theorem known_nonzero (start : src.start limit = some t)
+theorem known_nonzero (start : src.start limit = some t)
     (i : Nat) (h : src.nonzero i = true) : known t i = true := by
   obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp start
   obtain ⟨_,_,done⟩ := Option.bind_eq_some_iff.mp rest
@@ -307,24 +289,38 @@ private theorem initial (start : src.start limit = some t) (legal : src.Legal v)
 private def Good (u : Table) (core : Nat → Bool) (v w : Assignment) (i : Nat) :=
   Bounded u v i ∧ (core i = true → v i = w i)
 
-private theorem bounded (cert : Certificate eqs src limit core t r)
-    (legal : src.Legal v) (nz : ∀ i, src.nonzero i = true → known t i = true)
+private theorem bounded (cert : Approval eqs src limit core nz t r cut)
+    (legal : src.Legal v) (live : ∀ i, nz i = true → core i = true ∧ w i ≠ 0 ∧ cut i ≤ (w i).natAbs)
     (localHolds : ∀ e ∈ eqs, localTo core e → ¬localTo (known t) e → holds w e)
     (steps : Prefix eqs v seen trace) (used : Executed eqs trace v)
     (keep : ∀ i, known t i = true → seen i)
     (prior : ∀ i, seen i → Good r.bounds core v w i)
-    (orders : ∀ j k e, (j,k) ∈ trace → eqs[j]? = some e →
-      localTo core e ∨ (j,k) ∈ r.writes ∧ core k = false)
+    (waiting : ∀ j k, (j,k) ∈ r.writes → core k = false → j ∈ trace.map Prod.fst → ¬seen k)
     (localFit : ∀ i ∈ r.writes.map Prod.snd,
       core i = true → Bounded r.bounds w i ∧ (w i).natAbs ≤ limit) :
-    ∀ i ∈ trace.map Prod.snd, Good r.bounds core v w i ∧ (v i).natAbs ≤ limit := by
+    (∀ i ∈ trace.map Prod.snd, Good r.bounds core v w i ∧ (v i).natAbs ≤ limit) ∧
+    (∀ j k e, (j,k) ∈ trace → eqs[j]? = some e → ¬localTo core e → (j,k) ∈ r.writes) := by
   induction steps with
   | nil => simp
   | @cons now j e k tail pos fresh move rest ih =>
     have held := used _ _ _ List.mem_cons_self pos
     have mem := Array.mem_of_getElem? pos
+    -- An earlier interior write must already agree with the checked
+    -- formula. This is the only evidence about a multiplier at a zero
+    -- shortcut. No unassigned actual wire is assumed nonzero.
+    have availableNZ : ∀ i, nz i = true → now i → v i ≠ 0 ∧ cut i ≤ (v i).natAbs := by
+      intro i eligible seen
+      rw [(prior i seen).2 (live i eligible).1]
+      exact (live i eligible).2
+    have current : localTo core e ∨ (j,k) ∈ r.writes ∧ core k = false := by
+      by_cases inner : localTo core e
+      · exact .inl inner
+      obtain ⟨d,hit,outer⟩ := cert.part.owner _ _ pos inner
+      have missing := waiting _ _ hit outer List.mem_cons_self
+      cases Attachment.orientation_seen (cert.done.issued _ hit) (fun i h now => (availableNZ i h now).1) pos move missing
+      exact .inr ⟨hit,outer⟩
     have head : Good r.bounds core v w k ∧ (v k).natAbs ≤ limit := by
-      rcases orders _ _ _ List.mem_cons_self pos with inner|⟨hit,external⟩
+      rcases current with inner|⟨hit,external⟩
       · let merged := fun i => if core i then w i else v i
         have knownEq : ∀ i, now i → v i = merged i := by
           intro i h
@@ -343,20 +339,75 @@ private theorem bounded (cert : Certificate eqs src limit core t r)
         obtain ⟨inside,small⟩ := localFit k written (inner k move.port)
         exact ⟨⟨by simpa [Bounded,matched] using inside,fun _ => matched⟩,by rwa [matched]⟩
       · obtain ⟨f,h⟩ := available cert.done cert.start legal
-        obtain ⟨inside,small⟩ := safeWrite (cert.done.issued _ hit) pos move held legal
-          (fun a yes => keep a (nz a yes)) h (fun a yes => (prior a yes).1)
+        let fill := fun i => if core i then w i else f i
+        have enough : ∀ i, known r.bounds i = true → Bounded r.bounds fill i := by
+          intro i has
+          by_cases inner : core i = true
+          · have tight : Bounded r.bounds w i := by
+              rcases cert.done.covered i has with old|written
+              · obtain ⟨slot,read,inside⟩ := (prior i (keep i old)).1
+                exact ⟨_,read,by rwa [←(prior i (keep i old)).2 inner]⟩
+              · exact (localFit i written inner).1
+            simpa [Bounded,fill,inner] using tight
+          · simpa [Bounded,fill,inner] using h i has
+        have mayUse : ∀ i, nz i = true → (now i → v i ≠ 0 ∧ cut i ≤ (v i).natAbs) ∧
+            i ≠ k ∧ fill i ≠ 0 ∧ cut i ≤ (fill i).natAbs := by
+          intro i yes
+          obtain ⟨inner,ne,lower⟩ := live i yes
+          exact ⟨availableNZ i yes,by rintro rfl; simp [inner] at external,by simp [fill,inner,ne,lower]⟩
+        obtain ⟨inside,small⟩ := safeWrite (cert.done.issued _ hit) pos move held
+          mayUse enough (fun a yes => (prior a yes).1)
         exact ⟨⟨inside,by simp [external]⟩,small⟩
-    refine List.forall_mem_cons.mpr ⟨head,
-      ih (fun _ _ _ h => used _ _ _ (List.mem_cons_of_mem _ h))
-        (fun i h => .inr (keep i h)) ?_
-        (fun _ _ _ h => orders _ _ _ (List.mem_cons_of_mem _ h))⟩
-    rintro i (rfl|old)
-    · exact head.1
-    · exact prior i old
+    have pending : ∀ p d, (p,d) ∈ r.writes → core d = false →
+        p ∈ tail.map Prod.fst → ¬(d = k ∨ now d) := by
+      intro p d hit ext later known
+      rcases known with rfl|old
+      · rcases current with inner|owner
+        · simp [inner _ move.port] at ext
+        · cases cert.done.steps.owner hit owner.1
+          exact Prefix.retired pos move rest (fun _ h => Or.inr h) (Or.inl rfl) later
+      · exact waiting _ _ hit ext (List.mem_cons_of_mem _ later) old
+    obtain ⟨safe,order⟩ := ih (fun _ _ _ h => used _ _ _ (List.mem_cons_of_mem _ h))
+      (fun i h => .inr (keep i h))
+      (by rintro i (rfl|old); exact head.1; exact prior i old) pending
+    refine ⟨List.forall_mem_cons.mpr ⟨head,safe⟩,?_⟩
+    intro p d f hit edge outside
+    rcases List.mem_cons.mp hit with eq|later
+    · cases eq
+      cases Option.some.inj (pos.symm.trans edge)
+      exact (current.resolve_left outside).1
+    · exact order _ _ _ later edge outside
 
 -- No exterior equation is assumed to hold in the local row w.
 -- Every speculative write nevertheless fits the original signed
 -- hull. Interior writes also agree with w in every such prefix.
+theorem safeWith (cert : Approval eqs src limit core nz t r cut)
+    (live : ∀ i, nz i = true → core i = true ∧ w i ≠ 0 ∧ cut i ≤ (w i).natAbs)
+    (legal : src.Legal v) (base : Interior eqs core src v w)
+    (steps : Prefix eqs v (fun i => known t i = true) trace) (used : Executed eqs trace v) :
+    (∀ i ∈ trace.map Prod.snd, Bounded r.bounds v i ∧
+      (core i = true → v i = w i) ∧ (v i).natAbs ≤ limit) ∧
+    (∀ j k e, (j,k) ∈ trace → eqs[j]? = some e → ¬localTo core e → (j,k) ∈ r.writes) ∧
+    (∀ e ∈ eqs, (known t e.x = true ∨ e.x ∈ trace.map Prod.snd) →
+      (known t e.y = true ∨ e.y ∈ trace.map Prod.snd) →
+      ((signed e.op).eval (v e.x) (v e.y)).natAbs ≤ limit) := by
+  have input {x : Assignment} (ok : src.Legal x) (i) (seen : known t i = true) :
+      Bounded r.bounds x i := by
+    obtain ⟨_,slot,yes⟩ := ok.bounds cert.start _ seen
+    exact ⟨_,cert.done.keeps _ _ slot,yes⟩
+  have localFit := localBounds cert.done.steps cert.done.issued
+    (fun _ _ _ => cert.part.closed cert.done.steps) (fun i h => (live i h).2) base.held
+    (fun i h _ => input base.legal i h)
+  obtain ⟨all,routed⟩ := bounded cert legal live
+    (fun e mem inner _ => base.held e mem inner) steps used (fun _ h => h)
+    (fun i h => ⟨input legal i h,fun _ => (initial cert.start legal base).1 _ h⟩)
+    (fun _ k _ exterior _ ready => by simp [cert.inputs k ready] at exterior) localFit
+  have valid (i) (seen : known t i = true ∨ i ∈ trace.map Prod.snd) : Bounded r.bounds v i :=
+    seen.elim (input legal _) fun hit => (all _ hit).1.1
+  exact ⟨fun i h => ⟨(all _ h).1.1,(all _ h).1.2,(all _ h).2⟩,
+    routed,
+    fun _ mem x y => rhs_ok (cert.bounded _ mem) (valid _ x) (valid _ y)⟩
+
 theorem safe (cert : Certificate eqs src limit core t r)
     (legal : src.Legal v) (base : Interior eqs core src v w)
     (steps : Prefix eqs v (fun i => known t i = true) trace) (used : Executed eqs trace v) :
@@ -366,25 +417,8 @@ theorem safe (cert : Certificate eqs src limit core t r)
     (∀ e ∈ eqs, (known t e.x = true ∨ e.x ∈ trace.map Prod.snd) →
       (known t e.y = true ∨ e.y ∈ trace.map Prod.snd) →
       ((signed e.op).eval (v e.x) (v e.y)).natAbs ≤ limit) := by
-  have routed := follows cert.done cert.part legal steps (by
-    intro _ k _ exterior _ ready
-    simp [cert.inputs k ready] at exterior)
-  have input {x : Assignment} (ok : src.Legal x) (i) (seen : known t i = true) :
-      Bounded r.bounds x i := by
-    obtain ⟨_,slot,yes⟩ := ok.bounds cert.start _ seen
-    exact ⟨_,cert.done.keeps _ _ slot,yes⟩
-  have localFit := localBounds cert.done.steps cert.done.issued
-    (fun _ _ _ => cert.part.closed cert.done.steps) base.legal base.held
-    (fun i h _ => input base.legal i h)
-  have all := bounded cert legal (initial cert.start legal base).2
-    (fun e mem inner _ => base.held e mem inner) steps used (fun _ h => h)
-    (fun i h => ⟨input legal i h,fun _ => (initial cert.start legal base).1 _ h⟩)
-    routed localFit
-  have valid (i) (seen : known t i = true ∨ i ∈ trace.map Prod.snd) : Bounded r.bounds v i :=
-    seen.elim (input legal _) fun hit => (all _ hit).1.1
-  exact ⟨fun i h => ⟨(all _ h).1.1,(all _ h).1.2,(all _ h).2⟩,
-    fun _ _ _ hit pos outer => ((routed _ _ _ hit pos).resolve_left outer).1,
-    fun _ mem x y => rhs_ok (cert.bounded _ mem) (valid _ x) (valid _ y)⟩
+  exact safeWith cert (fun i h =>
+    ⟨cert.inputs i (known_nonzero cert.start i h),base.legal.awake i h,Nat.zero_le _⟩) legal base steps used
 
 -- If the direct count succeeds, only the initially supplied ports
 -- need be marked local. A row confined to them can never fire, so
@@ -392,15 +426,13 @@ theorem safe (cert : Certificate eqs src limit core t r)
 theorem direct (cert : Certificate eqs src limit (known t) t r)
     (legal : src.Legal v) (steps : Prefix eqs v (fun i => known t i = true) trace)
     (used : Executed eqs trace v) : ∀ i ∈ trace.map Prod.snd, (v i).natAbs ≤ limit := by
-  have routed := follows cert.done cert.part legal steps (by
-    intro _ _ _ h _ seen
-    simp [seen] at h)
   have input (i) (seen : known t i = true) : Good r.bounds (known t) v v i := by
     obtain ⟨_,slot,yes⟩ := legal.bounds cert.start i seen
     exact ⟨⟨_,cert.done.keeps _ _ slot,yes⟩,fun _ => rfl⟩
-  have all := bounded cert legal (known_nonzero cert.start)
+  obtain ⟨all,_⟩ := bounded cert legal
+    (fun i h => ⟨known_nonzero cert.start i h,legal.awake i h,Nat.zero_le _⟩)
     (fun _ _ inside outside => (outside inside).elim)
-    steps used (fun _ h => h) input routed
+    steps used (fun _ h => h) input (fun _ _ _ h _ seen => by simp [seen] at h)
     (fun i mem old => (cert.done.steps.fresh i mem old).elim)
   exact fun i h => (all i h).2
 
@@ -482,5 +514,6 @@ theorem retained_ok {cells} (verified : retained src cells eqs = true) (legal : 
 #print axioms partition
 #print axioms checked
 #print axioms direct
+#print axioms safeWith
 #print axioms safe
 end No.DirectedBounds.Exterior

@@ -496,6 +496,7 @@ roots = [
   "TrialLedger",
   "QuadraticMinimum",
   "ProducerSections",
+  "InteriorDivisor",
   "ReaderIndex",
   "ProbePlane",
   "ProbeValues",

@@ -3291,6 +3291,25 @@ and early zero products. Logical guards can still reject a rank. An
 unpaid check, a nonintegral inverse or a single incompatible equation
 leaves this attempt inconclusive, even after earlier ranks succeeded.
 
+[InteriorDivisor.lean](InteriorDivisor.lean) checks a multiplier
+derived from the same physical pivot. If `x` ranges over −4 and 4,
+then `2x` has magnitude 8 at both ranks, although the interval between
+its endpoints contains zero. In `(2x)z=(x²)²`, this gives `|z| ≤ 32`.
+`Issued.bounded` intersects the ordinary inverse interval with the
+symmetric quotient bound before checking the original operation.
+
+`inspect_ok` accounts for each distinct endpoint after the profile
+cuts are available. A repeated request for the same physical slot can
+reuse a positive minimum or a witnessed zero. A different owner cannot
+reuse this result. When a derived divisor supplies an inverse, the
+ordinary count alone no longer suffices. The solver needs the local
+equations and exterior count, or complete point replay.
+
+`Exterior.safeWith` tracks prior writes and destinations still waiting.
+An early zero product can only read a multiplier that is already known.
+By then the actual wire agrees with its retained polynomial, so the
+certified lower bound applies.
+
 A retry can use several finite pivots when no single pivot supplies
 the component. Each mutable wire has one physical owner. A defining
 equation may share literals, but all its mutable ports must agree on
@@ -5694,6 +5713,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.PolynomialFields.covers](PolynomialFields.lean), [PolynomialRuns.collect_ok](PolynomialRuns.lean) and [PolynomialSupport.rows_ok](PolynomialSupport.lean) | Intersecting all one-parameter polynomial restrictions gives each original source row exactly once, including computed inputs. | [Scaled products and reflected inputs](../tests/answer_support.py) |
 | [No.PolynomialFields.subscriber_count, wake_count and ready_origin](PolynomialFields.lean) | Filling a source slot releases every occurrence, including aliases. A successful inverse identifies exactly one unresolved operand. | [Competing polynomial definitions](../tests/answer_support.py) |
 | [No.WriterPlan.alternate, rejected](WriterPlan.lean), [dispatch_order, ticket_bound and execute](WriterQueue.lean) | Choosing a lower-degree formula keeps all original obligations and preserves each accepted physical assignment. | [Competing definitions](#competing-definitions-at-one-original-coordinate) |
+| [No.DirectedBounds.Divisor.protectedWrites](InteriorDivisor.lean) and [Exterior.safeWith](ExteriorWrites.lean) | A same-owner divisor with no legal zero can supply an inverse once its earlier writes agree with the retained formula. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.DirectedBounds.Sections.safe, guards](ProducerSections.lean) and [accepted, refused](TrialLedger.lean) | Filtering by physical owner preserves every speculative prefix and leaves cross-owner comparisons in place. Deferred point costs add across sections. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.DirectedBounds.Exterior.retained_ok, partition and safe](ExteriorWrites.lean) | Multiple local writers can share a verified pivot while remaining equations own distinct destinations. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.DirectedBounds.PointReplay.checked, Checked.safe and debit](PointReplay.lean) | A checked arithmetic completion at each legal rank bounds all speculative writes in any order, including inverse steps. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
