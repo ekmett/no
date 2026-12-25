@@ -38,6 +38,24 @@ fn reorder(p: &Plan, original: &str) -> (String, Vec<usize>, Vec<usize>) {
     (text, forward, inverse)
 }
 
+// The decoded renaming is total. A popular one-digit ID may become a
+// four-digit ID, so file-level use still requires parsing the rewrite.
+#[test]
+#[ignore = "generated statement size boundary"]
+fn encoded_limit() {
+    let source = format!(
+        "NO-NAT-1 16\nv\n{}v\nadd 1 1 1000\nadd 1 1 0\n{}",
+        "k 0\n".repeat(999),
+        "add 0 0 0\n".repeat(14_000),
+    );
+    let plan = Plan::parse(&source).unwrap();
+    plan.record("$boundary").unwrap();
+    let (candidate, forward, _) = reorder(&plan, &source);
+    assert_eq!(forward[0], 1000);
+    assert!(candidate.len() > 256 * 1024);
+    assert!(Plan::parse(&candidate).is_err());
+}
+
 fn line(ids: &[usize]) -> String {
     ids.iter()
         .map(usize::to_string)

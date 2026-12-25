@@ -1,4 +1,5 @@
-import Relabel
+import DestinationPeak
+import RecordBytes
 import SignedText
 
 /- Permute the existing omitted destination IDs among themselves. Neither
@@ -209,11 +210,151 @@ theorem equivalent (p : Plan) (data : List Nat) :
     (∃ xs, accepted p data xs) ↔ ∃ ys, accepted (order p).plan data ys :=
   Relabel.equivalent (Bool.and_eq_true_iff.mpr (correct p).2) data
 
+-- Only generated destinations are permuted. Every original occurrence
+-- (including both operands of a square) uses the same address map.
+theorem increasing (p : Plan) : (hidden (order p).plan).Pairwise (· < ·) := by
+  have unique : (hidden (order p).plan).Nodup := (ordered .opening _).nodup
+  have weak : (hidden (order p).plan).Pairwise (· ≤ ·) := by
+    rw [(correct p).1]
+    simpa using List.sorted_mergeSort (le:=fun a b : Nat => decide (a ≤ b))
+      (by simp; omega) (by simp; omega) (hidden p)
+  exact (weak.and (List.nodup_iff_pairwise_ne.mp unique)).imp
+    (fun h => Nat.lt_of_le_of_ne h.1 h.2)
+
+private theorem renamed_scope {p q r s} (ok : valid p q r s = true)
+    (scope : ∀ g ∈ p.gates, ∀ i ∈ g.reads, i < p.slots.length) :
+    ∀ g ∈ q.gates, ∀ i ∈ g.reads, i < q.slots.length := by
+  obtain ⟨⟨_,slots,gates,_⟩,within⟩ := valid_iff.mp ok
+  rw [gates,← slots]
+  intro g hit i read
+  obtain ⟨g,mem,rfl⟩ := List.mem_map.mp hit
+  rw [Relabel.reads] at read
+  obtain ⟨j,hj,rfl⟩ := List.mem_map.mp read
+  exact (within _ (scope g mem j hj)).1
+
+theorem checked {source p} (parsed : TextRecord.decodePlan source = some p) :
+    ExactSweep.validate (order p).plan (ExactAllocation.allocate (order p).plan) = true :=
+  ExactAllocation.checked_scope (renamed_scope (correct p).2.1 (TextRecord.decoded_scope parsed))
+
+-- The competitor may choose both its naming and its coloring. Read its
+-- colors via ordered → original → competing addresses. The resulting
+-- placement covers every gate and emission in the ordered schedule.
+theorem covers {p q r s c} (rename : valid p q r s = true)
+    (safe : ExactSweep.validate q c = true) :
+    let t := order p
+    FreeList.Spans ExactSweep.Event.writes ExactSweep.Event.reads [] (ExactSweep.events t.plan)
+      (c.slot ∘ index r ∘ index t.inverse) c.peak :=
+  DestinationPeak.no_wait (increasing p) fun k =>
+    DestinationPeak.pull (correct p).2.2
+      (DestinationPeak.pull rename (DestinationPeak.fits safe k))
+
+theorem minimum {source p} (parsed : TextRecord.decodePlan source = some p) :
+    let t := order p
+    let best := ExactAllocation.allocate t.plan
+    ExactSweep.validate t.plan best = true ∧
+    best.peak ≤ (ExactAllocation.allocate p).peak ∧
+    ∀ q r s c, valid p q r s = true → ExactSweep.validate q c = true → best.peak ≤ c.peak := by
+  refine ⟨checked parsed,?_,?_⟩
+  · exact DestinationPeak.attained (increasing p) (fun k =>
+      DestinationPeak.pull (correct p).2.2 (DestinationPeak.fits (ExactAllocation.checked parsed) k))
+  · intro q r s c rename safe
+    rw [ExactAllocation.peak]
+    apply FreeList.lower (covers rename safe)
+    rw [List.nil_append,ExactSweep.writes_eq,(ExactSweep.traversal _).1]
+    exact (ordered .opening _).nodup
+
+-- Every permutation of the generated IDs is eligible, with all
+-- declaration bounds discharged by the original decoded plan.
+theorem least_permutation {source p} (parsed : TextRecord.decodePlan source = some p)
+    {ys : List Nat} (perm : ys.Perm (hidden p)) :
+    let q := (permute p ys).plan
+    ExactSweep.validate q (ExactAllocation.allocate q) = true ∧
+      (ExactAllocation.allocate (order p).plan).peak ≤ (ExactAllocation.allocate q).peak := by
+  have ok := (permuted perm).2.1
+  have safe := ExactAllocation.checked_scope (renamed_scope ok (TextRecord.decoded_scope parsed))
+  exact ⟨safe,(minimum parsed).2.2 _ _ _ _ ok safe⟩
+
+def restoreCells (p : Plan) (r : Array Nat) (ys : List Nat) :=
+  (List.range p.slots.length).map (fun i => values ys (index r i))
+
+private theorem old_addresses {p q r s data ys} (forward : valid p q r s)
+    (backward : valid q p s r) (yes : accepted q data ys) :
+    accepted p data (restoreCells p r ys) := by
+  obtain ⟨xs,ok,same,_⟩ := Relabel.transport backward yes
+  have spec := (valid_iff.mp forward).2
+  have bind := (prepare_iff.mp ok.choose_spec.2.1).1
+  have restored : restoreCells p r ys = xs := by
+    apply List.ext_getElem
+    · simp [restoreCells,bind.width]
+    intro i h hx
+    have hi : i < p.slots.length := by simpa [bind.width] using hx
+    have eq := same (index r i)
+    rw [(spec i hi).2.1] at eq
+    simpa [restoreCells,values,hx] using eq.symm
+  rwa [restored]
+
+-- The reordered execution consumes the same compact numbers. Read
+-- back the original full assignment, preserving rejection as well.
+theorem replay {source p} (parsed : TextRecord.decodePlan source = some p) (data) :
+    let t := order p
+    (ExactSweep.replayExact t.plan (ExactAllocation.allocate t.plan) data).map
+      (restoreCells p t.forward) =
+      ExactSweep.replayExact p (ExactAllocation.allocate p) data := by
+  let t := order p
+  have left (ys) : ExactSweep.replayExact t.plan (ExactAllocation.allocate t.plan) data = some ys ↔
+      accepted t.plan data ys := ExactSweep.replay_iff (checked parsed)
+  have right (xs) : ExactSweep.replayExact p (ExactAllocation.allocate p) data = some xs ↔
+      accepted p data xs := ExactSweep.replay_iff (ExactAllocation.checked parsed)
+  apply Option.ext
+  intro xs
+  rw [Option.map_eq_some_iff,right]
+  constructor
+  · rintro ⟨ys,got,rfl⟩
+    exact old_addresses (correct p).2.1 (correct p).2.2 ((left ys).mp got)
+  · intro accepted
+    obtain ⟨ys,ok,_⟩ := Relabel.transport (correct p).2.1 accepted
+    have restored := old_addresses (correct p).2.1 (correct p).2.2 ok
+    exact ⟨ys,(left ys).mpr ok,Option.some.inj (((right _).mpr restored).symm.trans
+      ((right xs).mpr accepted))⟩
+
+-- The wire format bounds bytes as well as gate counts. Renumbering
+-- changes the lengths of decimal IDs, so the new statement must pass
+-- its own decoder before relating compact files.
+private theorem compact_iff {source p} (parsed : TextRecord.decodePlan source = some p)
+    (raw : ByteArray) :
+    (RecordLimbs.compactBytes source raw).isSome = true ↔
+      ∃ text tokens data, String.fromUTF8? raw = some text ∧ compactFields text = some tokens ∧
+        tokens.mapM TextRecord.number = some data ∧ tokens = data.map toString ∧
+        ∃ xs, accepted p data xs := by
+  rw [Option.isSome_iff_exists]
+  constructor
+  · rintro ⟨bytes,got⟩
+    obtain ⟨q,text,full,xs,plan,read,tag,decoded,ready,ok,_⟩ :=
+      RecordLimbs.compactBytes_iff.mp got
+    obtain rfl := Option.some.inj (plan.symm.trans parsed)
+    obtain ⟨tokens,fields⟩ := Option.isSome_iff_exists.mp tag
+    simp [record,fields,guard,Option.bind_eq_some_iff] at decoded
+    obtain ⟨data,values,spell,recovered⟩ := decoded
+    exact ⟨text,tokens,data,read,fields,values,spell,xs,full,recovered,ready,ok⟩
+  · rintro ⟨text,tokens,data,read,fields,values,spell,xs,full,recovered,ready,ok⟩
+    refine ⟨_,RecordLimbs.compactBytes_iff.mpr
+      ⟨p,text,full,xs,parsed,read,Option.isSome_iff_exists.mpr ⟨_,fields⟩,?_,ready,ok,rfl⟩⟩
+    simp [record,fields,guard,Option.bind_eq_some_iff]
+    exact ⟨data,values,spell,recovered⟩
+
+theorem same_opening {source candidate p}
+    (parsed : TextRecord.decodePlan source = some p)
+    (eligible : TextRecord.decodePlan candidate = some (order p).plan) (raw : ByteArray) :
+    (RecordLimbs.compactBytes source raw).isSome =
+      (RecordLimbs.compactBytes candidate raw).isSome := by
+  apply Bool.eq_iff_iff.mpr
+  rw [compact_iff parsed,compact_iff eligible]
+  simp only [equivalent p]
+
 -- Read the candidate in original address order. Its full vector
 -- contains all slots, while the source record omits literal positions.
 def unorder (p : Plan) (r : Array Nat) (ys : List Nat) : List Nat :=
-  let read := values ys
-  collect p.slots ((List.range p.slots.length).map (fun i => read (index r i)))
+  collect p.slots (restoreCells p r ys)
 
 private theorem collected {ws payload xs} (h : Binds ws payload xs) :
     collect ws xs = payload := by induction h <;> simp_all [collect]
@@ -222,18 +363,9 @@ theorem restore {p q r s data ys} (forward : valid p q r s)
     (backward : valid q p s r) (yes : accepted q data ys) :
     let full := unorder p r ys
     reconstruct p data = some full ∧ check p full = true := by
-  obtain ⟨xs,⟨full,decoded,ready,valid⟩,same,_⟩ := Relabel.transport backward yes
-  have spec := (valid_iff.mp forward).2
-  have bind := (prepare_iff.mp ready).1
-  have restored : (List.range p.slots.length).map (fun i => values ys (index r i)) = xs := by
-    apply List.ext_getElem
-    · simp [bind.width]
-    intro i h hx
-    have hi : i < p.slots.length := by simpa [bind.width] using hx
-    have eq := same (index r i)
-    rw [(spec i hi).2.1] at eq
-    simpa [values,hx] using eq.symm
-  simp only [unorder,restored,collected bind,decoded,valid,true_and]
+  obtain ⟨full,decoded,ready,valid⟩ := old_addresses forward backward yes
+  rw [unorder,collected (prepare_iff.mp ready).1]
+  exact ⟨decoded,valid⟩
 
 theorem source {d : SignedText.Problem} {data ys}
     (yes : accepted (order d.ring).plan data ys) :
@@ -245,6 +377,13 @@ theorem source {d : SignedText.Problem} {data ys}
   obtain ⟨a,read,made⟩ := SignedText.roundtrip checked
   exact ⟨decoded,a,read,made,(SignedText.build_ok made).1⟩
 
+#print axioms increasing
+#print axioms checked
+#print axioms covers
+#print axioms minimum
+#print axioms least_permutation
+#print axioms replay
+#print axioms same_opening
 #print axioms source
 #print axioms restore
 #print axioms permuted

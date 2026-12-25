@@ -25,11 +25,18 @@ private def verify (d : SignedText.Problem) (plan rewritten maps payload : Strin
   guard (Relabel.valid p q t.forward t.inverse && Relabel.valid q p t.inverse t.forward)
   let (before,saved) ← allocation slots peak
   let (after,w) ← allocation next bound
+  let allocated (r : Plan) (c : SlotSweep.Colors) :=
+    let actual := ExactAllocation.allocate r
+    c.peak == actual.peak && c.slots == actual.slots
+  guard (allocated p before && allocated q after && after.peak ≤ before.peak)
   guard (ExactPeak.optimal p before saved && DestinationPeak.best q after w)
-  let "$boundary" :: tokens := payload.trim.splitOn " " | failure
-  let data ← tokens.mapM String.toNat?
+  let tokens ← Boundary.compactFields payload
+  let data ← tokens.mapM TextRecord.number
   let xs ← ExactSweep.replayExact p before data
   let ys ← ExactSweep.replayExact q after data
+  guard (DestinationOrder.restoreCells p t.forward ys = xs)
+  guard (RecordLimbs.compactBytes plan payload.toUTF8 = some (Encoding.cells (p.width/16) xs))
+  guard (RecordLimbs.compactBytes rewritten payload.toUTF8 = some (Encoding.cells (q.width/16) ys))
   let full := DestinationOrder.unorder p t.forward ys
   guard (prepare p full = some xs ∧ check p full)
   let answer ← SignedText.recover d full

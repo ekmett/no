@@ -184,7 +184,7 @@ theorem minimum {source p} (parsed : TextRecord.decodePlan source = some p) :
 
 abbrev lastRead := FreeList.lastRead Gate.reads
 
-private theorem remaining (es : List Event) (i) :
+theorem remaining (es : List Event) (i) :
     i ∈ es.flatMap Event.reads ↔
     i ∈ (es.filterMap Event.gate).flatMap Gate.reads ∨ i ∈ es.filterMap Event.output := by
   induction es with

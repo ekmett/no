@@ -1404,17 +1404,30 @@ record and checks its signed tuple against the original source. It
 also tests that the existing linker rejects a changed plan as a
 substitute for that source's plan.
 
-[DestinationPeak.lean](formal/DestinationPeak.lean) counts overlapping
-lifetimes using the actual gate reads, including comparisons, without
-counting waits for emission. That lower bound survives every checked
-destination permutation. Each reordered case below has a matching
-witness. This certifies optimality for those cases with gate order fixed.
+For **fixed gate order**, assigning increasing destination IDs in
+definition order minimizes peak integer scratch over all permutations of
+those IDs and all checked slot assignments.
+[DestinationPeak.lean](formal/DestinationPeak.lean) proves that each
+earlier result has been published before the next gate. The only
+remaining lifetimes are imposed by gate reads, including comparisons.
+At a new definition the operands and destination coexist, even on the
+operands' last use. Every competing numbering has to accommodate those
+same wires. The benchmark also checks an independent overlap witness.
+
+The minimum applies to the decoded plan. Reparse the rewritten statement
+before using it. Changing a frequent wire ID from `0` to `1000` can push
+the text above the 256 KiB limit. In that case keep the original plan.
+`DestinationOrder.same_opening` proves identical acceptance of compact
+input bytes when both statements decode to the intended plans. The
+expanded byte order and commitment can change.
 
 ```sh
 cargo build --release --locked --bin no-check
 cargo build --release --locked --manifest-path proof/Cargo.toml --bin no-replay
 (cd formal && lake build DestinationOrder DestinationPeak no-lean)
 NO_JOBS=1 python3 proof/bench/destinations.py
+cargo test --release --locked --manifest-path proof/Cargo.toml --features bench --lib \
+  tape::slot_tests::destinations::encoded_limit -- --exact --ignored
 ```
 
 The [Rust test](proof/bench/destinations.rs) alternates the two orders
