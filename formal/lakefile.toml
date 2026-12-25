@@ -99,6 +99,7 @@ roots = [
   "IndexScope",
   "IndexTransit",
   "IndexReindex",
+  "IndexSupply",
   "IndexReindexUsage",
   "Find",
   "Counterexample",

@@ -929,14 +929,17 @@ produces one certificate for every admissible budget, preserving the
 original goal and residual. Newly substituted subterms need no graph
 addresses.
 
-### Substitution of a natural field
+### Substitution of natural fields
 
-An indexed method can consume its first field when the argument
-reads as arithmetic in the enclosing lexical scope. For example,
+An indexed method consumes the longest sequence of leading fields
+that read as arithmetic in the caller's lexical scope and have
+corresponding lambdas visible in the selected arm. For example,
 substituting `add 1 1` for `i` in `p (add i 2)` gives a type convertible
 to `p 4`. The term retains the supplied `add 1 1`. A function call
 `op n` may have natural type and still have no arithmetic reading.
-The observer then stops at the selected arm.
+The observer then leaves that argument and all later fields pending.
+`MixedReduct.Stopped` identifies which condition prevents another
+substitution.
 
 [IndexReindex.lean](IndexReindex.lean) substitutes through every proof
 constructor. A new `convert` annotation is needed only when the old
@@ -946,11 +949,18 @@ type and motive applications, lifting the substitution under exactly
 the formal indices of the motive. The checker compares both normal
 forms and verifies scope.
 
-[IndexReindexUsage.lean](IndexReindexUsage.lean) uses the same
-substitution action on linear footprints as Core. The argument pays
-the original binder grade. [ReindexView.lean](ReindexView.lean)
-connects substitution on lexical addresses to substitution on
-natural ranks under intervening binders. Its readback keeps term and
+One substitution can expose an ordinary arrow whose natural domain
+normalizes to a product. Its original lambda still binds an object.
+[IndexSupply.lean](IndexSupply.lean) substitutes the natural argument
+at that object slot, closing the gap in the object ranks. An indexed
+binder instead changes natural ranks and may change type annotations.
+The checked introduction and conversion evidence distinguish the two.
+
+[IndexReindexUsage.lean](IndexReindexUsage.lean) treats both binder
+roles with the same substitution action on linear footprints as Core.
+Each argument pays its original binder grade. [ReindexView.lean](ReindexView.lean)
+connects substitution on lexical addresses to natural and object
+ranks under intervening binders. Its readback keeps term and
 natural operands and erases type and motive payloads. Their annotations
 still participate in checking.
 
@@ -968,9 +978,9 @@ the proof and exact LF result, including substitutions that create
 new arithmetic, without asserting that an independent event emitter
 can always annotate the resulting graph.
 
-Consuming successive indexed fields, reaching constructors through
-beta or unfolding, and refinement of the full Rust evaluators remain
-open.
+Consuming arbitrary objects and erased types in indexed methods,
+reaching constructors through beta or unfolding, and refinement of
+the full Rust evaluators remain open.
 
 `NO-EVENTS-2` records the public type in a single `goal` row. The
 [event checker](IndexEvents.lean) resolves each variable against its
@@ -3038,7 +3048,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.Graph.demandStep_iff](Scrutinee.lean) | A checked traversal agrees in both directions with registered contractions under lambdas, nested subjects and selected operator or constructor prefixes. | [Demand routes](DemandSpec.lean) |
 | [No.EventText.linked_under](CaseOpen.lean) and [witnessed_under](CaseReduct.lean) | The input check derives typing and equal resource runs through the enclosing eliminations and lambda prefix. | [Actual Rust method selection](../tests/bench/method.rs) |
 | [No.EventText.linked_demand, observed_demand and Demanded.composed](ProjectedOpen.lean) | The input types both the call reached through subject projections and its immediate method. Both preserve the resource run. Each recursive call gets the same algebra at its own child indices. | [Case and induction comparisons](../tests/bench/method.rs) |
-| [No.EventText.observed_selection and observed_beta](MethodSelection.lean) | The original link checks the selected handler with unchanged operands and resource run. Core handles a visible lambda for each field. Indexed beta handles a leading natural field and retains later arguments and caller frames. | [Handler traces](../tests/bench/method.rs) |
+| [No.EventText.observed_selection and observed_beta](MethodSelection.lean) | The original link checks the selected handler with unchanged operands and resource run. Core handles a visible lambda for each field. Indexed beta consumes the visible natural prefix and retains later arguments and caller frames. | [Handler traces](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |

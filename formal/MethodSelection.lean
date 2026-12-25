@@ -149,7 +149,7 @@ private theorem strip_exact {n t b} (ok : strip n t = some b) : t = closeLams n 
 -- A mixed method can specialize an arithmetic field only if its
 -- syntax reads as an index in the caller's actual binder telescope.
 -- A term of natural type may instead be an opaque function call.
-private def outerDepth : Raw → Nat
+def outerDepth : Raw → Nat
   | .lam body => outerDepth body + 1
   | _ => 0
 
@@ -189,40 +189,80 @@ private theorem roles_at {scope n raw} (graph : readGraph h dag = some g)
     obtain ⟨ks,matched,rfl⟩ := roles
     exact ⟨ks,rfl,matched⟩
 
--- Split only the arguments of the selected method. Core replay can
--- consume all fields. Mixed replay can open the first natural binder.
--- The remaining fields include any synthesized induction hypotheses.
-private def partition (scope : Option IndexEvents.Roles) :
-    List Raw → Option (List Raw × List Raw)
-  | [] => none
-  | x::xs => do
-    match scope with
-    | none => return (x::xs,[])
-    | some ks =>
-      let _ ← (parseIndex x).bind (IndexEvents.readIx ks)
-      return ([x],xs)
+-- Stop at the first non-index argument or missing binder. In
+-- particular, a lambda supplied by substitution cannot extend the
+-- part of the method recognized at the original site.
+private def indexPrefix (ks : IndexEvents.Roles) : Nat → List Raw → List Raw × List Raw
+  | n+1,x::xs =>
+    match (parseIndex x).bind (IndexEvents.readIx ks) with
+    | none => ([],x::xs)
+    | some _ =>
+      let (front,rest) := indexPrefix ks n xs
+      (x::front,rest)
+  | _,args => ([],args)
 
-private theorem partition_ok {scope args front rest}
-    (hit : partition scope args = some (front,rest)) :
+-- A later field would require both a remaining visible binder and
+-- an arithmetic operand at this exact position.
+def MixedReduct.Stopped (ks : IndexEvents.Roles) (n : Nat) (front rest : List Raw) : Prop :=
+  ∀ x xs, rest = x::xs → front.length = n ∨ (parseIndex x).bind (IndexEvents.readIx ks) = none
+
+private theorem indexPrefix_ok (ks n args) :
+    let z := indexPrefix ks n args
+    args = z.1 ++ z.2 ∧ ∃ vs, MixedReduct.Indices ks z.1 vs ∧ MixedReduct.Stopped ks n z.1 z.2 := by
+  induction args generalizing n with
+  | nil => cases n <;> exact ⟨rfl,_,.nil,by simp [MixedReduct.Stopped,indexPrefix]⟩
+  | cons x xs ih =>
+    cases n with
+    | zero => exact ⟨rfl,_,.nil,fun _ _ _ => .inl rfl⟩
+    | succ n =>
+      rw [indexPrefix]
+      cases hit : (parseIndex x).bind (IndexEvents.readIx ks)
+      · refine ⟨rfl,_,.nil,?_⟩
+        rintro y ys eq
+        obtain ⟨rfl,_⟩ := List.cons.inj eq
+        exact .inr hit
+      · obtain ⟨i,raw,read⟩ := Option.bind_eq_some_iff.mp hit
+        obtain rfl := parseIndex_iff.mp raw
+        specialize ih n
+        cases prefixAt : indexPrefix ks n xs with
+        | mk front rest =>
+          rw [prefixAt] at ih
+          obtain ⟨eq,vs,indices,stopped⟩ := ih
+          exact ⟨congrArg (List.cons _) eq,_,indices.prepend read,
+            fun y ys e => (stopped y ys e).imp_left (congrArg Nat.succ)⟩
+
+private def partition (scope : Option IndexEvents.Roles) (n : Nat) (args : List Raw) :
+    Option (List Raw × List Raw) := do
+  let parts := match scope with
+    | none => (args,[])
+    | some ks => indexPrefix ks n args
+  guard (!parts.1.isEmpty)
+  return parts
+
+private theorem partition_ok {scope n args front rest}
+    (hit : partition scope n args = some (front,rest)) :
     args = front ++ rest ∧ front ≠ [] ∧
       match scope with
       | none => rest = []
-      | some ks => ∃ x v, front = [indexRaw x] ∧ IndexEvents.readIx ks x = some v := by
-  cases args with
-  | nil => contradiction
-  | cons x xs =>
-    cases scope with
-    | none => cases hit; exact ⟨by simp,by simp,rfl⟩
-    | some ks =>
-      simp [partition,Option.bind_eq_some_iff] at hit
-      obtain ⟨⟨_,_,raw,read⟩,rfl,rfl⟩ := hit
-      exact ⟨rfl,by simp,_,_,congrArg (fun t => [t]) (parseIndex_iff.mp raw),read⟩
+      | some ks => ∃ vs, MixedReduct.Indices ks front vs ∧ MixedReduct.Stopped ks n front rest := by
+  cases scope with
+  | none =>
+    simp [partition,guard,Option.bind_eq_some_iff] at hit
+    obtain ⟨nonempty,rfl,rfl⟩ := hit
+    exact ⟨by simp,nonempty,rfl⟩
+  | some ks =>
+    simp [partition,guard,Option.bind_eq_some_iff] at hit
+    have result := indexPrefix_ok ks n args
+    rw [hit.2] at result
+    rw [hit.2] at hit
+    exact ⟨result.1,hit.1,result.2⟩
 
 private def fieldsBody (scope : Option IndexEvents.Roles) (method : Raw) :
     Option (List Raw × List Raw × Raw) := do
   let (head,args) := spine method
-  let (front,rest) ← partition scope args
-  let body ← strip front.length (exposePairs head)
+  let arm := exposePairs head
+  let (front,rest) ← partition scope (outerDepth arm) args
+  let body ← strip front.length arm
   guard (CoreReduct.fitsFields body front rest)
   return (front,rest,body)
 
@@ -252,10 +292,10 @@ def BetaReduct (h : Header) (g : Graph) (j : EventProof.Judgment) (op : Operator
         Quantitative.verify s.globals grades s.target.ty u [] = some [] ∧
         run (Quantitative.flow grades s.target.ty u) = run p.flow
     | .indexed (s:=s) p _ =>
-      ∃ ks x v e u, MixedReduct.bodyRoles n [] s.goal = some ks ∧
-        xs = [indexRaw x] ∧ IndexEvents.readIx ks x = some v ∧
+      ∃ ks vs e u, MixedReduct.bodyRoles n [] s.goal = some ks ∧
+        MixedReduct.Indices ks xs vs ∧ MixedReduct.Stopped ks (outerDepth (closeLams xs.length b)) xs rest ∧
         MixedReduct.Represents g chosen e ∧ Index.verify s.globals s.goal e ∧
-        MixedReduct.applyIn (MixedReduct.applyIndex v) n (fs ++ (rest.map Demand.arg).reverse) e = some u ∧
+        MixedReduct.applyIn (MixedReduct.applyIndices vs) n (fs ++ (rest.map Demand.arg).reverse) e = some u ∧
         MixedReduct.View [] result u ∧ Index.verify s.globals s.goal u ∧
         run (Index.Proof.flow (Index.signature s.globals) u) = run p.flow
 
@@ -326,11 +366,11 @@ private theorem contract {scope reached middle immediate chosen result op}
   | indexed =>
     obtain ⟨ks,rfl,inside⟩ := kinds
     obtain ⟨e,rep,ok,runs⟩ := typed
-    obtain ⟨x,v,rfl,read⟩ := permit
+    obtain ⟨vs,read,stoppedAfter⟩ := permit
     rw [← pending_context fs _ rest]
-    obtain ⟨u,whereAt,view,verified,same⟩ := MixedReduct.verified_index graph inside read
+    obtain ⟨u,whereAt,view,verified,same⟩ := MixedReduct.verified_indices graph inside read nonempty
       (body:=b) (fs:=fs ++ (rest.map Demand.arg).reverse) rep ok
-    exact ⟨ks,x,v,e,u,inside,rfl,read,rep,ok,whereAt,view,verified,same.trans runs⟩
+    exact ⟨ks,vs,e,u,inside,read,stoppedAfter,rep,ok,whereAt,view,verified,same.trans runs⟩
 
 theorem observed_beta {source dag immediate chosen result tape record}
     (link : EventProof.linkText dag source tape record = true)

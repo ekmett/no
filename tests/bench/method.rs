@@ -13,7 +13,7 @@ enum Stage {
     Neutral,
     Opaque,
     Beta,
-    Prefix,
+    Prefix(usize),
     Pending,
     Partial,
 }
@@ -21,6 +21,7 @@ enum Stage {
 enum Alternative<'a> {
     Handler(Stage, &'a str),
     Complete(&'a str),
+    StopEarly(usize, &'a str),
     EagerChild(usize),
     Witness(&'a str),
     ChildIndex(&'a str),
@@ -39,7 +40,8 @@ impl Alternative<'_> {
     fn stage(&self) -> Option<Stage> {
         match self {
             Self::Handler(stage, _) => Some(*stage),
-            Self::EagerChild(_) | Self::Complete(_) => Some(Stage::Prefix),
+            Self::EagerChild(_) | Self::Complete(_) => Some(Stage::Prefix(1)),
+            Self::StopEarly(n, _) => Some(Stage::Prefix(*n)),
             _ => None,
         }
     }
@@ -141,18 +143,26 @@ fn follow(k: &mut Kernel, result: Id, stage: Stage) -> Result<Vec<Id>, String> {
     assert!(matches!(k.node(arm), Lam(..)));
     let chosen = apply(k, arm, &args);
     let mut stages = vec![chosen];
-    if stage == Stage::Prefix {
-        // Supply only the natural argument to the evaluator. Another
-        // visible lambda keeps the residual body suspended. Restore
-        // constructor fields and generated hypotheses verbatim.
-        let Some((&first, rest)) = args.split_first() else {
-            return Err("expected a natural argument".into());
-        };
-        assert!(!rest.is_empty());
-        assert!(matches!(k.node(arm), Lam(_, b) if matches!(k.node(b), Lam(..))));
-        let call = k.push(App(arm, first));
+    if let Stage::Prefix(n) = stage {
+        // Only lambdas visible before substitution count. Supply the
+        // expected natural prefix and put back the entire untouched tail.
+        assert!(0 < n && n < args.len());
+        let (front, rest) = args.split_at(n);
+        let mut body = arm;
+        for _ in front {
+            let Lam(_, next) = k.node(body) else {
+                return Err("missing natural binder".into());
+            };
+            body = next;
+        }
+        let call = apply(k, arm, front);
         let beta = k.whnf(call)?;
-        assert!(matches!(k.node(beta), Lam(..)));
+        if matches!(k.node(body), Lam(..)) {
+            assert!(matches!(k.node(beta), Lam(..)));
+        } else {
+            // A short arm stops at the original neutral head.
+            assert_eq!(spine(k, body).0, spine(k, beta).0);
+        }
         stages.push(apply(k, beta, rest));
     } else if stage != Stage::Opaque {
         // Count only the lambdas exposed in the selected arm. For a
@@ -320,7 +330,7 @@ fn probe(
         match stage {
             Stage::Neutral => "neutral\n",
             Stage::Opaque => "opaque\n",
-            Stage::Beta | Stage::Prefix | Stage::Pending => "beta\n",
+            Stage::Beta | Stage::Prefix(_) | Stage::Pending => "beta\n",
             Stage::Partial => "partial\n",
         }
         .to_owned()
@@ -363,7 +373,7 @@ fn probe(
     let normal = k.normal(original, ty, true)?.term;
     assert!(k.equal(original, answer)? && k.syntax_equal(raw, answer)?);
     assert!(k.syntax_equal(normal, answer)?);
-    if matches!(stage, Some(Stage::Beta | Stage::Prefix | Stage::Pending)) {
+    if matches!(stage, Some(Stage::Beta | Stage::Prefix(_) | Stage::Pending)) {
         let [_, beta] = step.stages.as_slice() else {
             return Err("missing beta step".into());
         };
@@ -393,7 +403,9 @@ fn probe(
                 assert_eq!(claim.replay(&candidate)?, 1);
                 candidate
             }
-            Alternative::Handler(_, sibling) | Alternative::Complete(sibling) => {
+            Alternative::Handler(_, sibling)
+            | Alternative::Complete(sibling)
+            | Alternative::StopEarly(_, sibling) => {
                 // Change one choice or one pending operand in another
                 // checked call and follow the same evaluator path.
                 let other = claim.compile_proof(&format!("use = {sibling}."))?;
@@ -413,7 +425,14 @@ fn probe(
                     // would yield a convertible but premature result.
                     assert_eq!(claim.replay(&graph(&mut k, ty, normal)?)?, 1);
                     wrong_stages[1] = normal;
-                } else if stage == Some(Stage::Prefix) {
+                } else if let Alternative::StopEarly(n, _) = alternative {
+                    // A shorter contraction of the same call is still
+                    // convertible, but leaves the final index unapplied.
+                    assert!(*n > 1);
+                    let short = trace_step(&mut k, original, Some(Stage::Prefix(n - 1)))?;
+                    assert!(k.equal(short.stages[1], answer)?);
+                    wrong_stages[1] = short.stages[1];
+                } else if matches!(stage, Some(Stage::Prefix(_))) {
                     assert!(k.equal(wrong_stages[1], alt)?);
                 }
                 graph(&mut k, alt_ty, wrong.immediate)?
@@ -869,7 +888,7 @@ fn natural_handlers(input: &mut String) -> Result<(), String> {
 }
 
 fn prefix_handlers(input: &mut String) -> Result<(), String> {
-    use Alternative::{Complete, Handler};
+    use Alternative::{Complete, Handler, StopEarly};
     use Stage::Prefix;
 
     // A direct natural arrow supplies a live index even though the
@@ -889,8 +908,8 @@ fn prefix_handlers(input: &mut String) -> Result<(), String> {
         &[Complete(&simple("right"))],
     )?;
 
-    // Only i is consumed. The second natural, erased type, two linear
-    // fields and extra caller application have independent positions.
+    // Both natural fields specialize. The erased type, two linear
+    // fields and extra caller application keep their positions.
     let mixed = |fields: &str| {
         format!(
             "n m x y w => packet_case {{a -o a}} {{add n (add 1 1)}} {{m}}
@@ -909,7 +928,46 @@ fn prefix_handlers(input: &mut String) -> Result<(), String> {
         "pi (1 n : nat) (0 m : nat). a -o a -o a -o a",
         &mixed("x y"),
         "n m x y w => join n m (a -o a) x y w",
-        &[Handler(Prefix, &mixed("y x"))],
+        &[Handler(Prefix(2), &mixed("y x"))],
+    )?;
+
+    // An erased computation, a live index and a reusable index cross
+    // the remaining binders. The later literal follows an object field.
+    let triple = |fields: &str| {
+        format!(
+            "n m x w => pack_case {{a -o a}} {{add 2 n}}
+              (put (add 1 1) n m {fields})
+              <i j k y z t => join i j k y z t, blank> w"
+        )
+    };
+    probe(
+        input,
+        "a : type. blank : a -o a.
+         join : pi (0 i : nat) (1 j : nat) (w k : nat) (1 x : a) (0 l : nat). a -o a.
+         %data pack : nat -> type where
+           put : pi (0 i : nat) (1 j : nat) (w k : nat) (1 x : a) (0 l : nat). pack (add i j).
+           empty : pack 0.
+         %end.",
+        "pi (1 n : nat) (w m : nat). a -o a -o a",
+        &triple("x 9"),
+        "n m x w => join (add 1 1) n m x 9 w",
+        &[StopEarly(3, &triple("x 8"))],
+    )?;
+
+    // Both fields are arithmetic, but the selected arm exposes just
+    // one lambda. The untouched second argument still contains its sum.
+    let short =
+        |ctor: &str| format!("n => box_case {{a}} {{n}} ({ctor} n (add 1 1)) <i => l i, i => r i>");
+    probe(
+        input,
+        "a : type. l : pi (0 i j : nat). a. r : pi (0 i j : nat). a.
+         %data box : nat -> type where
+           left : pi (0 i j : nat). box i. right : pi (0 i j : nat). box i.
+         %end.",
+        "pi (0 n : nat). a",
+        &short("left"),
+        "n => l n 2",
+        &[Handler(Prefix(1), &short("right"))],
     )?;
 
     // A type argument specializing an arrow to nat comes first. The
@@ -1078,8 +1136,8 @@ fn handlers(input: &mut String) -> Result<(), String> {
         &mixed("two", "outer"),
         "n x y w => r y x (outer w)",
         &[
-            Handler(Prefix, &mixed("three", "outer")),
-            Handler(Prefix, &mixed("two", "other")),
+            Handler(Prefix(1), &mixed("three", "outer")),
+            Handler(Prefix(1), &mixed("two", "other")),
         ],
     )?;
 

@@ -34,6 +34,7 @@ private def armCall : Raw :=
   .app (.app (.proj true (.pair (.lam (.lam (.var 1))) .nat)) (.var 1)) (.var 0)
 #guard decide (EventText.replayFields (some [.proof,.index]) armCall =
   .app (.lam (.var 2)) (.var 0))
+#guard decide (EventText.replayFields (some [.index,.index]) armCall = .var 1)
 #guard decide (EventText.replayFields (some [.index,.proof]) armCall =
   EventText.selectMethod armCall)
 
@@ -57,6 +58,25 @@ private def closedIndex := usesIndex.reindex (Core.cons (.lit 2) Ix.var)
 #guard match usesIndex.reindex (Ix.var ∘ Nat.succ) with
   | .atNat .one _ _ (.var 1) => true
   | _ => false
+
+-- The first application normalizes an ordinary natural arrow to
+-- a natural product. The next input is still an object variable in
+-- the original body. Opening the wrong role would leave it unbound.
+private def nat := Ty.base .nat
+private def convertedCall (q : Kernel.Grade) : Proof :=
+  .atNat .one nat (.atNat .zero (.arr .one nat nat)
+    (.intro .zero (.lam q (.localVar 0))) (.lit 2)) (.lit 3)
+
+private def numeral : Proof → Option Ix
+  | .natural x => some x
+  | .convert _ p => numeral p
+  | _ => none
+
+#guard verify [] nat (convertedCall .one)
+#guard !verify [] nat (convertedCall .many)
+#guard match EventText.MixedReduct.applyIndices [.lit 2,.lit 3] (convertedCall .one) with
+  | some p => verify [] nat p && decide (numeral p = some (.lit 3))
+  | none => false
 
 end
 
