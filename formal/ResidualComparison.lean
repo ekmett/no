@@ -179,8 +179,8 @@ private theorem nonzeroRem_ok {d : Int} (hit : nonzeroRem x d = some true) : ¬ 
 #print axioms gcd_eq
 end No.Separator.Forms
 
-/- The comparison reads an optional interval per terminal. Only the
-   proportional part can be used without an interval. Shared terms are
+/- The comparison reads an optional interval per terminal. A missing
+   interval leaves the congruence test available. Shared terms are
    tracked by their integral sum and its common divisor. -/
 namespace No.Separator.Forms
 namespace Projection
@@ -204,35 +204,41 @@ private theorem multiple {d x : Int} (h : d ∣ x) (y : Int) : d ∣ x*y := by
   obtain ⟨z,rfl⟩ := h
   exact ⟨z*y,Int.mul_assoc ..⟩
 
+def fixed (bounds : Option Pair) := bounds.any (fun p => p.1 == p.2)
+
+def Within (bounds : Option Pair) (v : Int) :=
+  ∀ {lo hi}, bounds = some (lo,hi) → lo ≤ v ∧ v ≤ hi
+
+-- A missing span removes only the interval test. Every unfixed
+-- column still contributes its coefficient to the residue stride.
 structure Rest where
-  lo : Int
-  hi : Int
+  span : Option Pair
   offset : Int
   divisor : Int
 
-def Rest.fresh (x : Int) : Rest := ⟨x,x,x,0⟩
+def Rest.fresh (x : Int) : Rest := ⟨some (x,x),x,0⟩
 
 def Rest.contains (r : Rest) (z : Int) : Prop :=
-  r.lo ≤ z ∧ z ≤ r.hi ∧ r.divisor ∣ z - r.offset
+  Within r.span z ∧ r.divisor ∣ z - r.offset
 
 private theorem fresh_ok (x : Int) : (Rest.fresh x).contains x := by
-  simp [Rest.contains,Rest.fresh]
+  simp [Rest.contains,Rest.fresh,Within]
 
--- The zero coefficient is skipped by the caller in the Rust loop.
-private def extend (r : Rest) (k lo hi : Int) (n : Nat) : Attempt Rest :=
-  if k = 0 then .ok (r,n) else
-  debit n 4 fun left =>
+-- Outer none is arithmetic refusal. Inner none is a valid estimate
+-- without a finite span. Skip the second product in that case.
+private def shift (prior bounds : Option Pair) (k : Int) : Option (Option Pair) :=
+  match bounds with
+  | none => some none
+  | some (lo,hi) =>
     let a := k*lo
-    let b := k*hi
-    let lower := r.lo + min a b
-    let upper := r.hi + max a b
-    if fits a ∧ fits b ∧ fits lower ∧ fits upper then
-      if lo = hi then
-        if fits (r.offset+a) then .ok (⟨lower,upper,r.offset+a,r.divisor⟩,left)
-        else .error left
-      else chain (stride r.divisor k left) fun d rest =>
-        .ok (⟨lower,upper,r.offset,d⟩,rest)
-    else .error left
+    if fits a then
+      match prior with
+      | none => some none
+      | some (l,h) =>
+        let b := k*hi
+        let span := (l + min a b,h + max a b)
+        if fits b ∧ fitsPair span then some (some span) else none
+    else none
 
 private theorem interval {lo hi x : Int} (l : lo ≤ x) (h : x ≤ hi) (k : Int) :
     min (k*lo) (k*hi) ≤ k*x ∧ k*x ≤ max (k*lo) (k*hi) := by
@@ -244,42 +250,77 @@ private theorem interval {lo hi x : Int} (l : lo ≤ x) (h : x ≤ hi) (k : Int)
     have := Int.mul_le_mul_of_nonpos_left (a:=k) (by omega) h
     omega
 
-private theorem extend_ok (r : Rest) (k lo hi : Int) (n : Nat) :
-    Paid n (extend r k lo hi n)
-      (fun t => ∀ {z x}, r.contains z → lo ≤ x → x ≤ hi → t.contains (z+k*x)) := by
-  unfold extend
+private theorem shift_ok {prior bounds span : Option Pair} {k z x : Int}
+    (hit : shift prior bounds k = some span) (old : Within prior z)
+    (valid : Within bounds x) : Within span (z+k*x) := by
+  intro low high got
+  subst span
+  obtain _|⟨lo,hi⟩ := bounds
+  · simp [shift] at hit
+  obtain _|⟨l,h⟩ := prior
+  · simp [shift] at hit
+  have := old rfl
+  have := interval (valid rfl).1 (valid rfl).2 k
+  simp [shift] at hit
+  omega
+
+private def extend (r : Rest) (k : Int) (bounds : Option Pair) (n : Nat) : Attempt Rest :=
+  if k = 0 then .ok (r,n) else
+  debit n 4 fun left =>
+    match shift r.span bounds k with
+    | none => .error left
+    | some span =>
+      if let some (lo,_) := bounds.filter (fun p => p.1 == p.2) then
+        let off := r.offset + k*lo
+        if fits off then .ok (⟨span,off,r.divisor⟩,left) else .error left
+      else chain (stride r.divisor k left) fun d rest =>
+        .ok (⟨span,r.offset,d⟩,rest)
+
+private theorem extend_ok (r : Rest) (k : Int) (bounds : Option Pair) (n : Nat) :
+    Paid n (extend r k bounds n)
+      (fun t => ∀ {z x}, r.contains z → Within bounds x → t.contains (z+k*x) ∧
+        t.offset = r.offset + (if fixed bounds then k*x else 0)) := by
+  simp only [extend]
   split
-  · next zero => exact delivered _ (fun h _ _ => by simpa [zero] using h)
+  · next zero => exact delivered _ (fun h _ => by simp [zero,h])
   apply debit_ok
   intro left _
-  dsimp only
   split
-  · split
-    · split
+  · exact declined ..
+  next span shifted =>
+    split
+    · next lo hi singleton =>
+      split
       · apply delivered
-        intro z x old l h
-        have eq : x = lo := by omega
-        subst x
-        obtain ⟨low,high,residue⟩ := old
-        refine ⟨by dsimp;omega,by dsimp;omega,?_⟩
+        intro z x old valid
+        obtain ⟨given,same⟩ := Option.filter_eq_some_iff.mp singleton
+        have both := valid given
+        have eq : x = lo := by simp at same; omega
+        refine ⟨⟨shift_ok shifted old.1 valid,?_⟩,by simp [fixed,given,same,eq]⟩
         dsimp only
-        rwa [show z+k*lo-(r.offset+k*lo) = z-r.offset by omega]
+        rw [eq,show z+k*lo-(r.offset+k*lo) = z-r.offset by omega]
+        exact old.2
       · exact declined ..
-    · refine (stride_ok ..).thenDo ?_
+    · next missing =>
+      have variableBound : fixed bounds = false := by
+        cases bounds with
+        | none => rfl
+        | some p =>
+          cases eq : p.1 == p.2 with
+          | false => simpa only [fixed,Option.any] using eq
+          | true => exact (missing p.1 p.2 (by simp [Option.filter,eq])).elim
+      refine (stride_ok ..).thenDo ?_
       rintro d rfl rest _
       apply delivered
-      intro z x old l h
-      obtain ⟨low,high,residue⟩ := old
-      obtain ⟨il,ih⟩ := interval l h k
-      refine ⟨by dsimp;omega,by dsimp;omega,?_⟩
+      intro z x old valid
+      refine ⟨⟨shift_ok shifted old.1 valid,?_⟩,by simp [variableBound]⟩
       exact (show z+k*x-r.offset = z-r.offset+k*x by omega).symm ▸
-        Int.dvd_add (Int.dvd_trans (Int.gcd_dvd_left ..) residue)
+        Int.dvd_add (Int.dvd_trans (Int.gcd_dvd_left ..) old.2)
           (multiple (Int.gcd_dvd_right ..) x)
-  · exact declined ..
 
-def pull (r : Rest) (k : Int) : Option Pair :=
-  let lo := if k < 0 then r.lo else -r.hi
-  let hi := if k < 0 then r.hi else -r.lo
+def pull (r : Pair) (k : Int) : Option Pair :=
+  let lo := if k < 0 then r.1 else -r.2
+  let hi := if k < 0 then r.2 else -r.1
   let d : Int := k.natAbs
   if fits lo ∧ fits hi ∧ 0 < d ∧ fits d then
     some (lo/d + (if lo%d = 0 then 0 else 1),hi/d)
@@ -297,18 +338,18 @@ private theorem ceil_le {lo d t : Int} (pos : 0 < d) (bound : lo ≤ t*d) :
       contradiction
     have := Int.ediv_lt_of_lt_mul pos lt;omega
 
-theorem pull_ok {r : Rest} {k t z : Int} {i : Pair} (hit : pull r k = some i)
-    (inRest : r.contains z) (eq : k*t+z = 0) : i.1 ≤ t ∧ t ≤ i.2 := by
-  obtain ⟨lo,hi,_⟩ := inRest
-  have span : (if k < 0 then r.lo else -r.hi) ≤ t*(k.natAbs : Int) ∧
-      t*(k.natAbs : Int) ≤ (if k < 0 then r.hi else -r.lo) := by
+theorem pull_ok {r : Pair} {k t z : Int} {i : Pair} (hit : pull r k = some i)
+    (inRest : r.1 ≤ z ∧ z ≤ r.2) (eq : k*t+z = 0) : i.1 ≤ t ∧ t ≤ i.2 := by
+  obtain ⟨lo,hi⟩ := inRest
+  have span : (if k < 0 then r.1 else -r.2) ≤ t*(k.natAbs : Int) ∧
+      t*(k.natAbs : Int) ≤ (if k < 0 then r.2 else -r.1) := by
     split
     · rw [show (k.natAbs : Int) = -k by omega,Int.mul_neg,Int.mul_comm];omega
     · rw [show (k.natAbs : Int) = k by omega,Int.mul_comm];omega
   unfold pull at hit
   dsimp only at hit
-  generalize (if k < 0 then r.lo else -r.hi) = l at span hit
-  generalize (if k < 0 then r.hi else -r.lo) = u at span hit
+  generalize (if k < 0 then r.1 else -r.2) = l at span hit
+  generalize (if k < 0 then r.2 else -r.1) = u at span hit
   split at hit <;> try contradiction
   next ok =>
     cases hit
@@ -330,7 +371,7 @@ private theorem offset_ok (r : Rest) (k : Int) (n : Nat) :
   · exact declined ..
   · next b rem =>
     apply delivered
-    rintro t ⟨z,⟨_,_,res⟩,eq⟩ rfl
+    rintro t ⟨z,⟨_,res⟩,eq⟩ rfl
     apply nonzeroRem_ok rem
     have a := Int.dvd_trans (Int.gcd_dvd_left r.divisor k) res
     have b := multiple (Int.gcd_dvd_right r.divisor k) t
@@ -338,23 +379,28 @@ private theorem offset_ok (r : Rest) (k : Int) (n : Nat) :
       rw [show z = -(k*t) by omega,Int.dvd_neg];exact b
     simpa only [show z-(z-r.offset) = r.offset by omega] using Int.dvd_sub zdiv a
 
-private def cross (x y : Rest) (k l : Int) (n : Nat) : Attempt Bool :=
+-- The first congruence check ignores correlations between residuals.
+-- With no variable stride the constant equation is already decisive.
+private inductive Stage where
+  | reject
+  | stop
+  | refine
+
+private def cross (x y : Rest) (k l : Int) (n : Nat) : Attempt Stage :=
   let a := (l.natAbs : Int) * x.divisor
   let b := k * y.divisor
   if fits l.natAbs ∧ fits a ∧ fits b then
     chain (stride a b n) fun d left =>
-      if d ≤ 1 then .ok (false,left) else
       let u := l*x.offset
       let v := k*y.offset
       if fits u ∧ fits v ∧ fits (u-v) then
-        match nonzeroRem (u-v) d with
-        | none => .error left
-        | some bad => .ok (bad,left)
+        if d ∣ u-v then .ok ((if d = 0 then .stop else .refine),left)
+        else .ok (.reject,left)
       else .error left
   else .error n
 
-private def joint (x y : Rest) (k l : Int) (b : Bool) :=
-  ∀ {t}, solves x k t → solves y l t → b ≠ true
+private def joint (x y : Rest) (k l : Int) (b : Stage) :=
+  ∀ {t}, solves x k t → solves y l t → b ≠ .reject
 
 private theorem eliminate {x y : Rest} {k l d t : Int} (sx : solves x k t)
     (sy : solves y l t) (left : d ∣ (l.natAbs : Int)*x.divisor) (right : d ∣ k*y.divisor) :
@@ -363,8 +409,8 @@ private theorem eliminate {x y : Rest} {k l d t : Int} (sx : solves x k t)
     by_cases pos : 0 ≤ l
     · rwa [Int.natAbs_of_nonneg pos] at left
     · rwa [show (l.natAbs : Int) = -l by omega,Int.neg_mul,Int.dvd_neg] at left
-  obtain ⟨a,⟨_,_,⟨u,hu⟩⟩,ha⟩ := sx
-  obtain ⟨b,⟨_,_,⟨v,hv⟩⟩,hb⟩ := sy
+  obtain ⟨a,⟨_,⟨u,hu⟩⟩,ha⟩ := sx
+  obtain ⟨b,⟨_,⟨v,hv⟩⟩,hb⟩ := sy
   have eq : l*x.offset-k*y.offset = (k*y.divisor)*v-(l*x.divisor)*u := by
     have := congrArg (l * ·) hu
     have := congrArg (k * ·) hv
@@ -382,29 +428,46 @@ private theorem cross_ok (x y : Rest) (k l : Int) (n : Nat) :
   · refine (stride_ok ..).thenDo ?_
     rintro d rfl left _
     split
-    · exact delivered _ (fun _ _ => Bool.false_ne_true)
-    split
     · split
-      · exact declined ..
-      · next b rem =>
+      · split <;> exact delivered _ (fun _ _ h => nomatch h)
+      · next bad =>
         apply delivered
-        rintro t sx sy rfl
-        exact nonzeroRem_ok rem (eliminate sx sy (Int.gcd_dvd_left ..) (Int.gcd_dvd_right ..))
+        exact fun sx sy _ => bad (eliminate sx sy (Int.gcd_dvd_left ..) (Int.gcd_dvd_right ..))
     · exact declined ..
   · exact declined ..
 
-private def finish (x y : Rest) (k l : Int) (n : Nat) : Attempt Bool :=
-  debit n 14 fun left =>
+private def residues (x y : Rest) (k l : Int) (n : Nat) : Attempt Stage :=
+  debit n 8 fun rest =>
+    chain (offsetTest x k rest) fun first a =>
+      if first then .ok (.reject,a) else
+      chain (offsetTest y l a) fun second b =>
+        if second then .ok (.reject,b) else cross x y k l b
+
+private theorem residues_ok (x y : Rest) (k l : Int) (n : Nat) :
+    Paid n (residues x y k l n) (joint x y k l) := by
+  apply debit_ok
+  intro rest _
+  refine (offset_ok ..).thenDo ?_
+  intro one ok a _
+  split
+  · next bad => exact delivered _ (fun sx _ _ => ok sx bad)
+  refine (offset_ok ..).thenDo ?_
+  intro two good b _
+  split
+  · next bad => exact delivered _ (fun _ sy _ => good sy bad)
+  · exact cross_ok ..
+
+private def finish (x y : Rest) (k l : Int) (n : Nat) : Attempt Stage :=
+  debit n 2 fun left =>
     if fits k ∧ fits l then
-      match pull x k, pull y l with
-      | some (xl,xh),some (yl,yh) =>
-        if max xl yl > min xh yh then .ok (true,left) else
-        debit left 8 fun rest =>
-          chain (offsetTest x k rest) fun first a =>
-            if first then .ok (true,a) else
-            chain (offsetTest y l a) fun second b =>
-              if second then .ok (true,b) else cross x y k l b
-      | _,_ => .error left
+      match x.span,y.span with
+      | some xs,some ys =>
+        debit left 12 fun rest =>
+          match pull xs k, pull ys l with
+          | some (xl,xh),some (yl,yh) =>
+            if max xl yl > min xh yh then .ok (.reject,rest) else residues x y k l rest
+          | _,_ => .error rest
+      | _,_ => residues x y k l left
     else .error left
 
 private theorem finish_ok (x y : Rest) (k l : Int) (n : Nat) :
@@ -413,26 +476,21 @@ private theorem finish_ok (x y : Rest) (k l : Int) (n : Nat) :
   intro left _
   split
   · split
-    · next xl xh yl yh first second =>
-      split
-      · apply delivered
-        rintro t ⟨a,ha,ea⟩ ⟨b,hb,eb⟩ _
-        have sx := pull_ok first ha ea
-        have sy := pull_ok second hb eb
-        dsimp only at sx sy
-        omega
+    · next xs ys sx sy =>
       apply debit_ok
       intro rest _
-      refine (offset_ok ..).thenDo ?_
-      intro one ok a _
       split
-      · next bad => exact delivered _ (fun sx _ _ => ok sx bad)
-      refine (offset_ok ..).thenDo ?_
-      intro two good b _
-      split
-      · next bad => exact delivered _ (fun _ sy _ => good sy bad)
-      · exact cross_ok ..
-    · exact declined ..
+      · next xl xh yl yh first second =>
+        split
+        · apply delivered
+          rintro t ⟨a,ha,ea⟩ ⟨b,hb,eb⟩ _
+          have a1 := pull_ok first (ha.1 sx) ea
+          have b1 := pull_ok second (hb.1 sy) eb
+          dsimp only at a1 b1
+          omega
+        · exact residues_ok ..
+      · exact declined ..
+    · exact residues_ok ..
   · exact declined ..
 
 structure Acc where
@@ -440,18 +498,21 @@ structure Acc where
   scale : Int
   x : Rest
   y : Rest
+  kept : List (Nat × Pair) := []
+  correlated : Bool := false
 
-def Acc.initial (p : Pair) : Acc := ⟨none,0,.fresh p.1,.fresh p.2⟩
+def Acc.initial (p : Pair) : Acc := ⟨none,0,.fresh p.1,.fresh p.2,[],false⟩
 
 -- m is the common integer contribution before division by the gcd
 -- of all accepted ratios. The proof never allocates a vector of ratios.
-def Represents (s : Acc) (p : Pair) :=
+def Represents (s : Acc) (p : Pair) (v : Nat → Int) :=
   ∃ m z w : Int, s.scale ∣ m ∧ (s.pivot = none → m = 0) ∧
     s.x.contains z ∧ s.y.contains w ∧
-    p = plus (scaled (s.pivot.getD (0,0)) m) (z,w)
+    p = plus (scaled (s.pivot.getD (0,0)) m) (z,w) ∧
+    (z,w) = plus (s.x.offset,s.y.offset) (total s.kept v)
 
-private theorem initial_ok (p : Pair) : Represents (.initial p) p :=
-  ⟨0,p.1,p.2,⟨0,rfl⟩,fun _ => rfl,fresh_ok _,fresh_ok _,by simp [Acc.initial]⟩
+private theorem initial_ok (p : Pair) (v : Nat → Int) : Represents (.initial p) p v :=
+  ⟨0,p.1,p.2,⟨0,rfl⟩,fun _ => rfl,fresh_ok _,fresh_ok _,by simp [Acc.initial],by simp [Acc.initial,Rest.fresh,total]⟩
 
 private def normalize (s : Acc) (a b : Int) (n : Nat) : Attempt Acc :=
   match s.pivot with
@@ -475,7 +536,7 @@ theorem normalized {a b : Int} (nz : a ≠ 0) :
     (divide _ (Int.gcd_dvd_right ..))⟩
 
 private theorem normalize_ok (s : Acc) (a b : Int) (n : Nat) :
-    Paid n (normalize s a b n) (fun t => ∀ {p}, Represents s p → Represents t p) := by
+    Paid n (normalize s a b n) (fun t => ∀ {p v}, Represents s p v → Represents t p v) := by
   rw [normalize]
   split
   · exact delivered _ (fun h => h)
@@ -484,10 +545,10 @@ private theorem normalize_ok (s : Acc) (a b : Int) (n : Nat) :
     intro d _ left _
     split
     · apply delivered
-      rintro p ⟨m,z,w,h,free,lo,hi,eq⟩
+      rintro p v ⟨m,z,w,h,free,lo,hi,eq,compact⟩
       have := free empty
       subst m
-      exact ⟨0,z,w,h,fun _ => rfl,lo,hi,by simpa [scaled,plus] using eq⟩
+      exact ⟨0,z,w,h,fun _ => rfl,lo,hi,by simpa [scaled,plus] using eq,compact⟩
     · exact declined ..
 
 -- The right multiply is attempted only when the left product matched.
@@ -509,8 +570,8 @@ private def classify (s : Acc) (a b : Int) (n : Nat) : Attempt (Acc × Bool) :=
     else .error n
 
 private def Grouped (s : Acc) (a b : Int) (out : Acc × Bool) :=
-  ∀ {p}, Represents s p → ∀ v, Represents out.1
-    (if out.2 then plus p (scaled (a,b) v) else p)
+  ∀ {p f}, Represents s p f → ∀ v, Represents out.1
+    (if out.2 then plus p (scaled (a,b) v) else p) f
 
 private theorem classify_ok (s : Acc) (a b : Int) (n : Nat) :
     Paid n (classify s a b n) (Grouped s a b) := by
@@ -531,10 +592,10 @@ private theorem classify_ok (s : Acc) (a b : Int) (n : Nat) :
             refine (stride_ok ..).thenDo ?_
             rintro d rfl left _
             apply delivered
-            rintro p ⟨m,z,w,div,_,lo,hi,rfl⟩ v
+            rintro p f ⟨m,z,w,div,_,lo,hi,rfl,compact⟩ v
             have add := Int.dvd_add (Int.dvd_trans (Int.gcd_dvd_left s.scale (a.tdiv x)) div)
               (multiple (Int.gcd_dvd_right s.scale (a.tdiv x)) v)
-            refine ⟨m+(a.tdiv x)*v,z,w,add,by simp [pivot],lo,hi,?_⟩
+            refine ⟨m+(a.tdiv x)*v,z,w,add,by simp [pivot],lo,hi,?_,compact⟩
             simp only [pivot,Option.getD_some,plus,scaled,if_true,Prod.mk.injEq]
             rw [Int.mul_add,Int.mul_add,← Int.mul_assoc x (a.tdiv x),
               ← Int.mul_assoc y (a.tdiv x),hx,hy]
@@ -568,94 +629,325 @@ private theorem select_ok (s : Acc) (a b : Int) (bounds : Option Pair) (n : Nat)
   split
   · refine (normalize_ok ..).thenDo ?_
     intro t kept left _
-    exact (classify_ok ..).relax (Nat.le_refl _) (fun _ move {_} rep => move (kept rep))
+    exact (classify_ok ..).relax (Nat.le_refl _) (fun _ move {_ _} rep => move (kept rep))
   · exact delivered _ (fun rep _ => rep)
+
+-- Keep only unfixed columns outside the chosen direction. The
+-- list represents the written prefix of the original column buffer.
+private def record (s : Acc) (i : Nat) (a b : Int) (bounds : Option Pair) : Acc :=
+  if fixed bounds then s else
+    {s with kept := s.kept ++ [(i,(a,b))],
+            correlated := s.correlated || (a != 0 && b != 0)}
 
 -- The outer error is uncertainty. A successful none here denotes an
 -- already crossed interval, which is impossible for any valid witness.
-private def column (s : Acc) (a b : Int) (bounds : Option Pair) (n : Nat) : Attempt (Option Acc) :=
+private def column (s : Acc) (i : Nat) (a b : Int) (bounds : Option Pair) (n : Nat) : Attempt (Option Acc) :=
   chain (select s a b bounds n) fun (t,grouped) rest =>
     if grouped then .ok (some t,rest) else
-    match bounds with
-    | none => .error rest
-    | some (lo,hi) =>
-      if lo > hi then .ok (none,rest) else
-      chain (extend t.x a lo hi rest) fun x budget =>
-        chain (extend t.y b lo hi budget) fun y final =>
-          .ok (some {t with x,y},final)
+    if bounds.any (fun p => decide (p.1 > p.2)) then .ok (none,rest) else
+    chain (extend t.x a bounds rest) fun x budget =>
+      chain (extend t.y b bounds budget) fun y final =>
+        .ok (some (record {t with x,y} i a b bounds),final)
 
-def Within (bounds : Option Pair) (v : Int) :=
-  ∀ {lo hi}, bounds = some (lo,hi) → lo ≤ v ∧ v ≤ hi
-
-private theorem column_ok (s : Acc) (a b : Int) (bounds : Option Pair) (n : Nat) :
-    Paid n (column s a b bounds n) (fun out =>
-      ∀ {p v}, Represents s p → Within bounds v →
-        ∃ t, out = some t ∧ Represents t (plus p (scaled (a,b) v))) := by
+private theorem column_ok (s : Acc) (i : Nat) (a b : Int) (bounds : Option Pair) (n : Nat) :
+    Paid n (column s i a b bounds n) (fun out =>
+      ∀ {p f}, Represents s p f → Within bounds (f i) →
+        ∃ t, out = some t ∧ Represents t (plus p (scaled (a,b) (f i))) f) := by
   refine (select_ok ..).thenDo ?_
   rintro ⟨t,flag⟩ move rest _
   cases flag with
   | true => exact delivered _ (fun rep _ => ⟨t,rfl,move rep _⟩)
   | false =>
     simp only [Bool.false_eq_true,if_false]
-    cases bounds with
-    | none => exact declined ..
-    | some range =>
-      obtain ⟨lo,hi⟩ := range
-      dsimp only
-      split
-      · apply delivered
-        intro p v _ within
-        have := within rfl
+    split
+    · next crossed =>
+      apply delivered
+      intro p v _ within
+      cases bounds with
+      | none => contradiction
+      | some pair =>
+        have := within (lo:=pair.1) (hi:=pair.2) rfl
+        simp at crossed
         omega
-      · refine (extend_ok ..).thenDo ?_
-        intro x xok budget _
-        refine (extend_ok ..).thenDo ?_
-        intro y yok final _
-        apply delivered
-        intro p v rep within
-        have kept : Represents t p := move rep v
-        obtain ⟨m,z,w,div,free,l,h,rfl⟩ := kept
-        obtain ⟨lower,upper⟩ := within rfl
-        exact ⟨_,rfl,m,z+a*v,w+b*v,div,free,xok l lower upper,yok h lower upper,
-          by simp [plus,scaled,Int.add_assoc]⟩
+    · refine (extend_ok ..).thenDo ?_
+      intro x xok budget _
+      refine (extend_ok ..).thenDo ?_
+      intro y yok final _
+      apply delivered
+      intro p f rep within
+      have kept : Represents t p f := move rep (f i)
+      obtain ⟨m,z,w,div,free,l,h,rfl,compact⟩ := kept
+      obtain ⟨xl,xo⟩ := xok l within
+      obtain ⟨yl,yo⟩ := yok h within
+      refine ⟨_,rfl,m,z+a*f i,w+b*f i,?_,?_,?_,?_,?_,?_⟩
+      all_goals cases fix : fixed bounds <;>
+        simp [record,fix,xo,yo,total_snoc,plus,scaled,Prod.mk.injEq] at compact ⊢ <;>
+        first | assumption | omega
 
-private def conclude (s : Acc) (n : Nat) : Attempt Bool :=
+-- Supplied roots need only be nominated. The equation remains true
+-- for every original assignment regardless of the nomination policy.
+structure Policy where
+  cases : Nat
+  reserve : Nat → Bool
+  address : Nat → Nat
+  supplied : Nat → Nat → Attempt Bool
+
+def Policy.Paid (p : Policy) := ∀ i n, balance (p.supplied i n) ≤ n
+
+-- Only selected terms survive. Their dense slots must represent
+-- the original coordinates when read by a subsequent case.
+def Policy.Routes (p : Policy) (v w : Nat → Int) :=
+  ∀ i n left, p.supplied i n = .ok (true,left) → w (p.address i) = v i
+
+def static : Policy := ⟨0,fun _ => true,id,fun _ n => .ok (false,n)⟩
+
+structure Condition where
+  offset : Int
+  divisor : Int
+  terms : List (Nat × Int)
+
+def sumTerms (xs : List (Nat × Int)) (v : Nat → Int) :=
+  xs.foldr (fun (i,a) z => a*v i + z) 0
+
+theorem sumTerms_cons (i a xs v) :
+    sumTerms ((i,a)::xs) v = a*v i + sumTerms xs v := rfl
+
+theorem sumTerms_snoc (xs i a v) :
+    sumTerms (xs ++ [(i,a)]) v = sumTerms xs v + a*v i := by
+  induction xs with
+  | nil => simp [sumTerms]
+  | cons item xs ih =>
+    obtain ⟨j,b⟩ := item
+    rw [List.cons_append,sumTerms_cons,ih,sumTerms_cons,Int.add_assoc]
+
+def Condition.holds (c : Condition) (v : Nat → Int) :=
+  c.divisor ∣ c.offset + sumTerms c.terms v
+
+inductive Decision where
+  | empty
+  | direct
+  | cases (condition : Condition)
+
+def Acceptable (v : Nat → Int) : Decision → Prop
+  | .empty => False
+  | .direct => True
+  | .cases c => c.holds v
+
+def determinant (k l : Int) (p : Pair) : Int := l*p.1 - k*p.2
+
+private theorem det_plus (k l : Int) (x y : Pair) :
+    determinant k l (plus x y) = determinant k l x + determinant k l y := by
+  simp [determinant,plus,Int.mul_add]
+  omega
+
+private theorem det_scaled (k l : Int) (x : Pair) (n : Int) :
+    determinant k l (scaled x n) = determinant k l x * n := by
+  simp [determinant,scaled,Int.sub_mul,Int.mul_assoc]
+
+-- One multiply per side of the same column, then one subtraction.
+-- Adding the two independent row strides would lose their correlation.
+private def collect (p : Policy) (k l : Int) :
+    List (Nat × Pair) → Condition → Nat → Attempt Condition
+  | [],c,n => .ok (c,n)
+  | (i,x)::xs,c,n =>
+    let a := determinant k l x
+    if fits (l*x.1) ∧ fits (k*x.2) ∧ fits a then
+      chain (if p.cases = 0 then .ok (false,n) else p.supplied i n) fun keep left =>
+        if keep then collect p k l xs {c with terms := c.terms ++ [(p.address i,a)]} left
+        else chain (stride c.divisor a left) fun d rest =>
+          collect p k l xs {c with divisor := d} rest
+    else .error n
+
+private theorem collect_ok {p : Policy} (paid : p.Paid) (k l : Int)
+    (xs : List (Nat × Pair)) (c : Condition) (n : Nat) :
+    Paid n (collect p k l xs c n) (fun out => ∀ v w, p.Routes v w →
+      c.divisor ∣ c.offset + sumTerms c.terms w + determinant k l (total xs v) → out.holds w) := by
+  induction xs generalizing c n with
+  | nil =>
+    apply delivered
+    simp [Condition.holds,total,determinant]
+  | cons item xs ih =>
+    obtain ⟨i,x⟩ := item
+    rw [collect]
+    split
+    · have choice : Paid n (if p.cases = 0 then .ok (false,n) else p.supplied i n)
+          (fun flag => flag = true → ∃ rest, p.supplied i n = .ok (true,rest)) := by
+        split
+        · exact delivered _ (fun fail => nomatch fail)
+        · exact ⟨paid ..,fun hit eq => ⟨_,eq ▸ hit⟩⟩
+      refine choice.thenDo ?_
+      intro keep found left _
+      split
+      · next selected =>
+        obtain ⟨rest,kept⟩ := found selected
+        apply (ih _ _).relax (Nat.le_refl _)
+        intro out law v w route good
+        apply law v w route
+        dsimp only
+        rw [sumTerms_snoc,route i n rest kept]
+        rw [total_cons,det_plus,det_scaled] at good
+        simpa only [Int.add_assoc] using good
+      · refine (stride_ok ..).thenDo ?_
+        rintro d rfl rest _
+        apply (ih _ _).relax (Nat.le_refl _)
+        intro out law v w route good
+        apply law v w route
+        rw [total_cons,det_plus,det_scaled] at good
+        have a := Int.dvd_trans (Int.gcd_dvd_left c.divisor (determinant k l x)) good
+        have b := multiple (Int.gcd_dvd_right c.divisor (determinant k l x)) (v i)
+        have both := Int.dvd_sub a b
+        dsimp only
+        rwa [show ∀ a b c : Int, a+(b+c)-b = a+c from by intros; omega] at both
+    · exact declined ..
+
+private def allDivisor : List (Nat × Int) → Int → Nat → Attempt Int
+  | [],d,n => .ok (d,n)
+  | (_,a)::xs,d,n =>
+    chain (stride d a n) fun u rest => allDivisor xs u rest
+
+private theorem all_ok (xs : List (Nat × Int)) (d : Int) (n : Nat) :
+    Paid n (allDivisor xs d n) (fun u => ∀ v c, d ∣ c + sumTerms xs v → u ∣ c) := by
+  induction xs generalizing d n with
+  | nil =>
+    apply delivered
+    simp [sumTerms]
+  | cons item xs ih =>
+    obtain ⟨i,a⟩ := item
+    rw [allDivisor]
+    refine (stride_ok ..).thenDo ?_
+    rintro u rfl left _
+    apply (ih _ _).relax (Nat.le_refl _)
+    intro out law v c good
+    apply law v
+    rw [sumTerms_cons] at good
+    have both := Int.dvd_sub (Int.dvd_trans (Int.gcd_dvd_left d a) good)
+      (multiple (Int.gcd_dvd_right d a) (v i))
+    rwa [show ∀ a b c : Int, a+(b+c)-b = a+c from by intros; omega] at both
+
+private def keep (c : Condition) :=
+  if c.terms.isEmpty || c.divisor == 1 then Decision.direct else .cases c
+
+private def assess (c : Condition) (correlated : Bool) (n : Nat) : Attempt Decision :=
+  if correlated then
+    debit n (c.terms.length+1) fun left =>
+    chain (allDivisor c.terms c.divisor left) fun d rest =>
+      if d ∣ c.offset then .ok (keep c,rest) else .ok (.empty,rest)
+  else .ok (keep c,n)
+
+private theorem assess_ok (c : Condition) (correlated : Bool) (n : Nat) :
+    Paid n (assess c correlated n) (fun out => ∀ v, c.holds v → Acceptable v out) := by
+  have kept : ∀ v, c.holds v → Acceptable v (keep c) := by
+    unfold keep
+    split <;> intro _ h <;> first | exact h | exact True.intro
+  unfold assess
+  split
+  · apply debit_ok
+    intro left _
+    refine (all_ok ..).thenDo ?_
+    intro d law rest _
+    split
+    · exact delivered _ kept
+    · next fail =>
+      exact delivered _ (fun v good => fail (law v _ good))
+  · exact delivered _ kept
+
+private def prepare (p : Policy) (s : Acc) (k l : Int) (n : Nat) : Attempt Decision :=
+  if p.cases = 0 ∧ s.correlated = false then .ok (.direct,n) else
+  debit n (s.kept.length*4) fun left =>
+  debit left (if p.cases = 0 then 0 else s.kept.length) fun rest =>
+  if p.cases = 0 ∨ p.reserve s.kept.length then
+    let c := Condition.mk (determinant k l (s.x.offset,s.y.offset)) 0 []
+    chain (collect p k l s.kept c rest) fun out budget => assess out s.correlated budget
+  else .error rest
+
+private theorem prepare_ok {p : Policy} (paid : p.Paid) (s : Acc) (k l : Int) (n : Nat) :
+    Paid n (prepare p s k l n) (fun out => ∀ v w, p.Routes v w →
+      determinant k l (s.x.offset,s.y.offset) + determinant k l (total s.kept v) = 0 →
+        Acceptable w out) := by
+  unfold prepare
+  split
+  · exact delivered _ (fun _ _ _ _ => True.intro)
+  apply debit_ok
+  intro left _
+  apply debit_ok
+  intro rest _
+  split
+  · refine (collect_ok paid ..).thenDo ?_
+    intro c valid budget _
+    apply (assess_ok ..).relax (Nat.le_refl _)
+    intro out law v w route eq
+    exact law w (valid v w route (by simp [sumTerms,eq]))
+  · exact declined ..
+
+private theorem cancels {s : Acc} {v : Nat → Int} {a b : Int}
+    (pivot : s.pivot = some (a,b)) (rep : Represents s (0,0) v) :
+    let k := a*s.scale
+    let l := b*s.scale
+    determinant k l (s.x.offset,s.y.offset) + determinant k l (total s.kept v) = 0 := by
+  obtain ⟨m,z,w,⟨t,rfl⟩,_,_,_,zero,kept⟩ := rep
+  dsimp only
+  rw [← det_plus,← kept]
+  simp only [pivot,Option.getD_some,plus,scaled,Prod.mk.injEq] at zero
+  have left : z = -(a*s.scale*t) := by rw [Int.mul_assoc]; omega
+  have right : w = -(b*s.scale*t) := by rw [Int.mul_assoc]; omega
+  simp only [determinant,left,right,Int.mul_neg]
+  rw [Int.mul_left_comm (b*s.scale)]
+  omega
+
+private def conclude (p : Policy) (s : Acc) (n : Nat) : Attempt Decision :=
   match s.pivot with
-  | none => .ok (false,n)
-  | some (a,b) => finish s.x s.y (a*s.scale) (b*s.scale) n
+  | none => .ok (.direct,n)
+  | some (a,b) =>
+    let k := a*s.scale
+    let l := b*s.scale
+    chain (finish s.x s.y k l n) fun stage left =>
+      match stage with
+      | .reject => .ok (.empty,left)
+      | .stop => .ok (.direct,left)
+      | .refine => prepare p s k l left
 
-private theorem conclude_ok (s : Acc) (n : Nat) :
-    Paid n (conclude s n) (fun b => Represents s (0,0) → b ≠ true) := by
+private theorem conclude_ok {p : Policy} (paid : p.Paid) (s : Acc) (n : Nat) :
+    Paid n (conclude p s n) (fun d => ∀ v w, p.Routes v w → Represents s (0,0) v → Acceptable w d) := by
   rw [conclude]
   split
-  · exact delivered _ (fun _ => Bool.false_ne_true)
+  · exact delivered _ (fun _ _ _ _ => True.intro)
   · next a b pivot =>
-    apply (finish_ok ..).relax (Nat.le_refl _)
-    rintro answer law ⟨m,z,w,⟨t,rfl⟩,_,lo,hi,zero⟩
-    simp only [pivot,Option.getD_some,plus,scaled,Prod.mk.injEq] at zero
-    exact law (t:=t) ⟨z,lo,by rw [Int.mul_assoc];exact zero.1.symm⟩
-      ⟨w,hi,by rw [Int.mul_assoc];exact zero.2.symm⟩
+    refine (finish_ok ..).thenDo ?_
+    intro stage law left _
+    cases stage with
+    | reject =>
+      apply delivered
+      rintro v _ _ ⟨m,z,w,⟨t,rfl⟩,_,lo,hi,zero,_⟩
+      simp only [pivot,Option.getD_some,plus,scaled,Prod.mk.injEq] at zero
+      exact law (t:=t) ⟨z,lo,by rw [Int.mul_assoc];exact zero.1.symm⟩
+        ⟨w,hi,by rw [Int.mul_assoc];exact zero.2.symm⟩ rfl
+    | stop => exact delivered _ (fun _ _ _ _ => True.intro)
+    | refine =>
+      apply (prepare_ok paid ..).relax (Nat.le_refl _)
+      exact fun _ valid v w route r => valid v w route (cancels pivot r)
 
-def scan (bounds : Nat → Option Pair) : List (Nat × Pair) → Acc → Nat → Attempt Bool
-  | [],s,n => conclude s n
+def scan (p : Policy) (bounds : Nat → Option Pair) :
+    List (Nat × Pair) → Acc → Nat → Attempt Decision
+  | [],s,n => conclude p s n
   | (i,(a,b))::xs,s,n =>
     debit n 4 fun initial =>
-      chain (column s a b (bounds i) initial) fun result left =>
+      chain (column s i a b (bounds i) initial) fun result left =>
         match result with
-        | none => .ok (true,left)
-        | some t => scan bounds xs t left
+        | none => .ok (.empty,left)
+        | some t => scan p bounds xs t left
 
-theorem scan_ok (bounds : Nat → Option Pair) (xs : List (Nat × Pair)) (s : Acc) (n : Nat) :
-    Paid n (scan bounds xs s n)
-      (fun b => ∀ v, (∀ i, Within (bounds i) (v i)) →
-        ∀ p, Represents s p → plus p (total xs v) = (0,0) → b ≠ true) := by
+theorem scan_ok {p : Policy} (paid : p.Paid) (bounds : Nat → Option Pair)
+    (xs : List (Nat × Pair)) (s : Acc) (n : Nat) :
+    Paid n (scan p bounds xs s n)
+      (fun d => ∀ v w, p.Routes v w → (∀ i, Within (bounds i) (v i)) →
+        ∀ u, Represents s u v → plus u (total xs v) = (0,0) → Acceptable w d) := by
   induction xs generalizing s n with
   | nil =>
-    apply (conclude_ok ..).relax (Nat.le_refl _)
-    intro b ok v _ p rep zero
+    apply (conclude_ok paid ..).relax (Nat.le_refl _)
+    intro d ok v w route _ u rep zero
     simp [total] at zero
-    subst p
-    exact ok rep
+    subst u
+    exact ok v w route rep
   | cons pair xs ih =>
     obtain ⟨i,a,b⟩ := pair
     rw [scan]
@@ -666,17 +958,27 @@ theorem scan_ok (bounds : Nat → Option Pair) (xs : List (Nat × Pair)) (s : Ac
     cases out with
     | none =>
       apply delivered
-      intro v valid p rep
+      intro v _ _ valid u rep
       obtain ⟨_,eq,_⟩ := move rep (valid i)
       contradiction
     | some t =>
       apply (ih t left).relax (Nat.le_refl _)
-      intro b ok v valid p rep zero
+      intro d ok v w route valid u rep zero
       obtain ⟨_,eq,next⟩ := move rep (valid i)
       cases eq
-      apply ok v valid _ next
+      apply ok v w route valid _ next
       rw [total_cons] at zero
       simpa [plus,Int.add_assoc] using zero
+
+def check (p : Policy) (bounds : Nat → Option Pair) (rows : Rows) (n : Nat) :=
+  scan p bounds rows.columns (.initial rows.constant) n
+
+theorem check_ok {p : Policy} (paid : p.Paid) (bounds : Nat → Option Pair)
+    (rows : Rows) (n : Nat) :
+    Paid n (check p bounds rows n) (fun d => ∀ v w, p.Routes v w → (∀ i, Within (bounds i) (v i)) →
+      rows.Holds v → Acceptable w d) := by
+  apply (scan_ok paid ..).relax (Nat.le_refl _)
+  exact fun _ ok v w route good => ok v w route good _ (initial_ok _ _)
 
 variable {Q : Type} {g : Input} {q : Walk Q}
 def boundsLaw (g : Input) (q : Walk Q) (bounds : Q → Nat → Option Pair) :=
@@ -684,15 +986,19 @@ def boundsLaw (g : Input) (q : Walk Q) (bounds : Q → Nat → Option Pair) :=
     ∀ {i lo hi}, bounds cache i = some (lo,hi) → lo ≤ signed v i ∧ signed v i ≤ hi
 
 def disjoint (bounds : Q → Nat → Option Pair) : Compare Q :=
-  fun cache rows n => scan (bounds cache) rows.columns (.initial rows.constant) n
+  fun cache rows n => chain (check static (bounds cache) rows n) fun decision left =>
+    .ok (match decision with | .empty => true | _ => false,left)
 
 theorem disjoint_ok {bounds : Q → Nat → Option Pair} (good : boundsLaw g q bounds) :
     SoundComparison g q (disjoint bounds) := by
   intro cache ready rows _ n
-  apply (scan_ok ..).relax (Nat.le_refl _)
-  intro b ok yes h v valid holds
-  exact ok (signed v) (fun _ {_ _} hit => good cache ready valid hit) rows.constant
-    (initial_ok _) holds yes
+  have paid : static.Paid := fun _ _ => Nat.le_refl _
+  refine (check_ok paid ..).thenDo ?_
+  intro d ok left _
+  apply delivered
+  intro yes h v valid holds
+  have safe := ok (signed v) (signed v) (fun _ _ _ _ => rfl) (fun _ {_ _} hit => good cache ready valid hit) holds
+  cases d <;> contradiction
 
 theorem disjoint_preserves {bounds : Q → Nat → Option Pair} {initial : Q} {α : Type}
     (empty fallback : α) (ord : Ordered g) (walk : Reliable g q) (ready : q.ready initial)
@@ -701,14 +1007,26 @@ theorem disjoint_preserves {bounds : Q → Nat → Option Pair} {initial : Q} {�
   preserve empty fallback ord walk ready (disjoint_ok good) witness candidate
 
 -- Overlapping windows can still force opposite parity. The shared root
--- needs no bounds, but either residual does. A short budget declines.
+-- and residuals can be unbounded. A short budget declines.
 #guard Id.run do
   let bounds := fun (_ : Unit) (i : Nat) => if i = 0 then none else some (0,4)
   let rows := fun offset : Int => Rows.mk (0,offset) [(0,(1,1)),(1,(-2,0)),(2,(0,-2))]
   let .ok (true,0) := disjoint bounds () (rows 1) 49 | return false
   let .error 0 := disjoint bounds () (rows 1) 48 | return false
   let .ok (false,_) := disjoint bounds () (rows 2) 49 | return false
-  return (disjoint (fun _ _ => none) () (rows 1) 49).toOption.isNone
+  let .ok (true,_) := disjoint (fun _ _ => none) () (rows 1) 49 | return false
+  return true
+
+-- The independent strides are one. Combining equal occurrences of
+-- A in X+Y+A=8 and X+Y-A=8-k leaves 2A=k. The same elimination
+-- must work if A happens to select the shared direction first.
+#guard Id.run do
+  let run := disjoint (fun _ _ => some (0,8)) ()
+  let xs := [(0,(1,1)),(1,(1,1)),(2,(1,-1))]
+  for order in [xs,xs.reverse] do
+    let .ok (true,_) := run ⟨(-8,-7),order⟩ 80 | return false
+    let .ok (false,_) := run ⟨(-8,-6),order⟩ 80 | return false
+  return true
 
 -- Changing the ratio gcd opens the integer window. The second
 -- multiply-back in the last check overflows, so it cannot reject.
@@ -720,6 +1038,7 @@ theorem disjoint_preserves {bounds : Q → Nat → Option Pair} {initial : Q} {�
 
 end Projection
 
+#print axioms Projection.check_ok
 #print axioms Projection.primitive
 #print axioms Projection.pull_ok
 #print axioms Projection.disjoint_ok

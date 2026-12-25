@@ -5109,21 +5109,43 @@ law](ResidualCredit.lean) bounds expansion by 64 units plus 48 per
 distinct active writer. A coordinate walk draws on the remaining
 component allowance without replenishing expansion.
 
-[ResidualComparison.lean](ResidualComparison.lean) groups exact multiples
-of a primitive signed direction. Their ratio gcd yields one integer
-form. Both rows must admit that form in their inward-rounded windows.
-The residual offsets also obey two individual divisibility conditions
-and a third after eliminating the shared form. Comparison can spend at
-most 16 times the number of surviving columns plus 32, subject to the
-same component allowance. Missing required bounds, overflow and
-exhaustion leave the original search in place.
+[ResidualComparison.lean](ResidualComparison.lean) groups proportional
+columns into one integer form. Two finite residual spans give an
+inward-rounded interval test. With or without those spans, each row
+still gives a divisibility condition. If the shared multipliers are
+`k,l`, elimination gives a third condition. A root with coefficients
+`u,v` in the two residuals contributes `l*u-k*v` once. Taking the gcd of
+these combined coefficients can detect a contradiction even when the
+separate strides are both one. For example, `X+Y+A=8` and `X+Y-A=7`
+would give `2A=1`.
 
-[ResidualWalk.lean](ResidualWalk.lean) checks the dense entry against the
-original wire ID before using a cached label. Starting with immutable
-bounds that cover each original assignment, the walk transports signed
-links through singleton facts. An inconsistent cycle or a failed
-arithmetic or credit check declines the probe. The resulting rejection
-law concerns the modeled operations and debits.
+[ResidualWalk.lean](ResidualWalk.lean) checks a dense entry against the
+original wire ID before using a cached label. A successful visit appends
+nodes while preserving all earlier root addresses. The walk transports
+signed links through singleton facts. The input bounds must cover each
+original assignment. A failed arithmetic or credit check declines the
+probe.
+
+[ResidualCases.lean](ResidualCases.lean) keeps only a condition on the
+selected residual terms, their dense label table and the unused
+allowances. In `X+Y+6A=8` and `X+Y+6U+H=11`, the unbounded terms imply
+`H = 3` modulo six. A current pin `D=4` with `D=6-H` refutes this case.
+A later pin `H=3` passes this check. Planning sees supply counts. Each
+call reads only its own validated pins, including through reflected
+labels. Missing values, overflow or exhausted work leave the direct
+search available. With no remaining coefficient the fixed part must
+vanish exactly.
+
+`Cases.batch_ok` starts from successful expanded builder edits, covering
+bounds and a selected pair of original occurrences. It preserves every
+original witness matching the current pins. Comparison and conditional
+checks together spend at most 16 units per compacted column plus 32.
+Including expansion and signed reads, the total stays within the
+component allowance. An attempted conditional check consumes a call
+even on refusal. Further calls have no conditional credit after the
+declared count. These bounds concern modeled operations and debits.
+Candidate selection, pin parsing and compiled runtime costs remain
+outside this theorem.
 
 [UnitEdge.lean](UnitEdge.lean) handles equality, addition or subtraction
 with a known port, and multiplication by one. For `left = g(right)`,
@@ -6150,6 +6172,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Separator.Forms.Builder.first_use, posted_first and preserves](ResidualBuilder.lean) | Successful graph construction gives each result a distinct destination and its writer as the first incident factor. With covering bounds, the residual check keeps every original witness. | [Scoped calls and pre-bound destinations](../src/scalar.rs) |
 | [No.Separator.Forms.ordered_of_first_use and expand_ok](ResidualExpansion.lean) | Given fresh producers and exact signed labels, the two compacted rows hold for every original witness. Each active writer earns credit at most once. | [Row expansion](../src/scalar/forms.rs) |
 | [No.Separator.Forms.Projection.disjoint_ok and No.Separator.Forms.capped_work](ResidualComparison.lean) | An interval or divisibility contradiction excludes both equations holding together. Expansion, coordinate reads and comparison share a single component allowance. | [Shared affine forms](../src/scalar/forms.rs) |
+| [No.Separator.Forms.Cases.batch_ok, step_ok and replay_ok](ResidualCases.lean) | Combining coefficients preserves the original coordinates. Checking fresh pins shares the remaining comparison allowance across calls. | [Residual pin tests](../src/scalar/separator.rs) |
 | [No.Separator.Forms.Quotient.certified and preserves](ResidualWalk.lean) | With covering input bounds and ordered producers, the signed walk and row check preserve every original witness. | [Signed coordinates](../src/scalar/quotient.rs) |
 | [No.Separator.UnitEdge.link_iff, through_comp, pivot_iff and Conditional.link](UnitEdge.lean) | Unit edges transfer both covers exactly across the original ports. A shared port retains only supported fixed points. | [Projection steps](../src/scalar/projection.rs) |
 | [No.Separator.ProjectionMeet.intersect_iff and Summary.restrictRuns_iff](ProjectionMeet.lean) | The two-cursor meet and subsequent reduction preserve exactly the common values. | [Projection runs](../src/scalar/projection.rs) |

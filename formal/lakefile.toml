@@ -631,6 +631,7 @@ roots = [
   "UnitEdge",
   "ResidualWalk",
   "ResidualBuilder",
+  "ResidualCases",
   "VariableScale",
   "SparseSupport",
   "WordSplit",

@@ -172,8 +172,14 @@ def Encloses (g : Input) (i : Nat) (r : Option Pair) :=
 def Good (g : Input) (x : Node) :=
   Tracks g x.wire x.label.root x.label.view ∧ Encloses g x.wire x.range
 
+-- The semantic name of a column is its original root wire. Its
+-- stored address is the root's dense position, stable as visits append.
+def Resident (nodes : Array Node) (i : Nat) :=
+  ∃ j : Nat, ∃ x, nodes[j]? = some x ∧ x.wire = i
+
 def Ready (g : Input) (c : Cache) :=
-  ∀ {j : Nat} {x : Node}, c.nodes[j]? = some x → Good g x
+  ∀ {j : Nat} {x : Node}, c.nodes[j]? = some x →
+    Good g x ∧ c.index x.wire = j ∧ Resident c.nodes x.label.root
 
 variable {g : Input} {c : Cache} {x : Node} {i j n root start : Nat}
 
@@ -183,7 +189,7 @@ theorem initial_ready (g : Input) (dfs : Nat → Nat) : Ready g (initial dfs) :=
 
 theorem read_ok (good : Ready g c) (hit : c.get i = some x) : x.wire = i ∧ Good g x := by
   obtain ⟨slot,eq⟩ := Option.filter_eq_some_iff.mp hit
-  exact ⟨beq_iff_eq.mp eq,good slot⟩
+  exact ⟨beq_iff_eq.mp eq,(good slot).1⟩
 
 theorem bounds_ok (good : Ready g c) : Encloses g i (bounds c i) := by
   unfold bounds
@@ -193,28 +199,67 @@ theorem bounds_ok (good : Ready g c) : Encloses g i (bounds c i) := by
     obtain ⟨rfl,_,r⟩ := read_ok good hit
     exact r
 
+theorem address (good : Ready g c) (resident : Resident c.nodes i) :
+    ∃ x, c.get i = some x ∧ c.nodes[c.index i]? = some x ∧ x.wire = i := by
+  obtain ⟨j,x,hit,rfl⟩ := resident
+  have eq := (good hit).2.1
+  exact ⟨x,by simp [Cache.get,eq,hit],by rw [eq,hit],rfl⟩
+
+def Extends (old now : Array Node) :=
+  ∀ {j : Nat} {x}, old[j]? = some x → now[j]? = some x
+
+theorem stable {d : Cache} (before : Ready g c) (after : Ready g d)
+    (kept : Extends c.nodes d.nodes) (resident : Resident c.nodes i) :
+    d.index i = c.index i := by
+  obtain ⟨_,_,slot,rfl⟩ := resident
+  exact (after (kept slot)).2.1.trans (before slot).2.1.symm
+
 structure Scan where
   cache : Cache
   span : Option Pair
 
 -- Every newly appended node has the current root, even if the walk
 -- hits a wire already seen through a different sequence of links.
-structure Active (g : Input) (root start : Nat) (s : Scan) : Prop where
+structure Active (g : Input) (root start : Nat) (old : Array Node) (s : Scan) : Prop where
   ready : Ready g s.cache
   span : Encloses g root s.span
   first : ∃ x, s.cache.nodes[start]? = some x ∧ x.wire = root
   suffix : ∀ {j : Nat} {x : Node}, start ≤ j → s.cache.nodes[j]? = some x → x.label.root = root
 
+  prior : ∀ {j : Nat} {x}, old[j]? = some x → j < start ∧ s.cache.nodes[j]? = some x
+
+variable {old : Array Node}
+
 def append (c : Cache) (x : Node) (cap : Nat) : Cache :=
   ⟨fun i => if x.wire = i then c.nodes.size else c.index i,c.nodes.push x,cap⟩
 
-private theorem append_ok (good : Ready g c) (node : Good g x) (cap : Nat) :
+private theorem kept (c : Cache) (node : Node) (cap : Nat) :
+    Extends c.nodes (append c node cap).nodes := by
+  intro j x hit
+  have lt := (Array.getElem?_eq_some_iff.mp hit).choose
+  simp [append,Array.getElem?_push,Nat.ne_of_lt lt,hit]
+
+private theorem append_ok (good : Ready g c) (node : Good g x) (cap : Nat)
+    (miss : c.get x.wire = none)
+    (rooted : x.label.root = x.wire ∨ Resident c.nodes x.label.root) :
     Ready g (append c x cap) := by
+  have carry {i} (r : Resident c.nodes i) : Resident (append c x cap).nodes i := by
+    obtain ⟨k,y,slot,id⟩ := r
+    exact ⟨k,y,kept c x cap slot,id⟩
   intro j a hit
   simp only [append,Array.getElem?_push] at hit
   split at hit
-  · cases hit; exact node
-  · exact good hit
+  · next index =>
+    cases hit
+    refine ⟨node,by simp [append,index],?_⟩
+    rcases rooted with eq | earlier
+    · exact ⟨c.nodes.size,x,by simp [append],eq.symm⟩
+    · exact carry earlier
+  · obtain ⟨ok,eq,resident⟩ := good hit
+    have diff : x.wire ≠ a.wire := by
+      intro same
+      simp [Cache.get,same,eq,hit] at miss
+    exact ⟨ok,by simp [append,diff,eq],carry resident⟩
 
 def insert (reserve : Reserve) (c : Cache) (x : Node) (n : Nat) : Attempt Cache :=
   debit n 1 fun left =>
@@ -245,10 +290,10 @@ theorem identity (g : Input) (i : Nat) : Tracks g i i View.identity := by
   intro _ _ _
   simp [View.identity,View.eval]
 
-theorem started (ready : Ready g c) (root cap : Nat) :
-    Active g root c.nodes.size ⟨append c (seed root) cap,none⟩ := by
-  refine ⟨append_ok (x := seed root) ready ⟨identity g root,fun _ => unbounded _⟩ _,fun _ => unbounded _,
-    ⟨seed root,by simp [append],rfl⟩,?_⟩
+theorem started (ready : Ready g c) (root cap : Nat) (miss : c.get root = none) :
+    Active g root c.nodes.size c.nodes ⟨append c (seed root) cap,none⟩ := by
+  refine ⟨append_ok (x := seed root) ready ⟨identity g root,fun _ => unbounded _⟩ _ miss (.inl rfl),fun _ => unbounded _,
+    ⟨seed root,by simp [append],rfl⟩,?_,fun h => ⟨(Array.getElem?_eq_some_iff.mp h).choose,kept _ _ _ h⟩⟩
   intro j x hi hit
   simp only [append,Array.getElem?_push,Array.getElem?_eq_none hi] at hit
   split at hit
@@ -257,10 +302,14 @@ theorem started (ready : Ready g c) (root cap : Nat) :
 
 variable {s : Scan}
 
-theorem Active.add (a : Active g root start s) (node : Good g x)
-    (same : x.label.root = root) (cap : Nat) :
-    Active g root start ⟨append s.cache x cap,s.span⟩ := by
-  refine ⟨append_ok a.ready node _,a.span,?_,?_⟩
+theorem Active.add (a : Active g root start old s) (node : Good g x)
+    (same : x.label.root = root) (cap : Nat) (miss : s.cache.get x.wire = none) :
+    Active g root start old ⟨append s.cache x cap,s.span⟩ := by
+  have resident : Resident s.cache.nodes x.label.root := by
+    rw [same]
+    exact ⟨start,a.first⟩
+  refine ⟨append_ok a.ready node _ miss (.inr resident),a.span,?_,?_,
+    fun h => ⟨(a.prior h).1,kept _ _ _ (a.prior h).2⟩⟩
   · obtain ⟨first,slot,wire⟩ := a.first
     have lt := (Array.getElem?_eq_some_iff.mp slot).choose
     exact ⟨first,by simp [append,Array.getElem?_push,Nat.ne_of_lt lt,slot],wire⟩
@@ -270,24 +319,37 @@ theorem Active.add (a : Active g root start s) (node : Good g x)
     · cases hit; exact same
     · exact a.suffix hi hit
 
-theorem Active.tighten (a : Active g root start s) {span}
-    (bound : Encloses g root span) : Active g root start {s with span} :=
-  ⟨a.ready,bound,a.first,a.suffix⟩
+theorem Active.tighten (a : Active g root start old s) {span}
+    (bound : Encloses g root span) : Active g root start old {s with span} :=
+  ⟨a.ready,bound,a.first,a.suffix,a.prior⟩
 
 def publish (s : Scan) (start : Nat) : Cache :=
   {s.cache with nodes := s.cache.nodes.modify start (fun x => {x with range := s.span})}
 
-theorem Active.seal_ok (a : Active g root start s) : Ready g (publish s start) := by
-  intro j x hit
-  simp only [publish,Array.getElem?_modify] at hit
-  split at hit
-  · next eq =>
-    subst j
-    obtain ⟨first,slot,wire⟩ := a.first
-    rw [slot,Option.map_some] at hit
-    cases hit
-    exact ⟨(a.ready slot).1,wire.symm ▸ a.span⟩
-  · exact a.ready hit
+theorem Active.seal_ok (a : Active g root start old s) :
+    Ready g (publish s start) ∧ Extends old (publish s start).nodes ∧
+      Resident (publish s start).nodes root := by
+  have carry {i} (r : Resident s.cache.nodes i) : Resident (publish s start).nodes i := by
+    obtain ⟨j,y,slot,id⟩ := r
+    by_cases eq : start = j
+    · exact ⟨j,{y with range := s.span},by simp [publish,Array.getElem?_modify,eq,slot],id⟩
+    · exact ⟨j,y,by simp [publish,Array.getElem?_modify,eq,slot],id⟩
+  refine ⟨?_,?_,carry ⟨start,a.first⟩⟩
+  · intro j x hit
+    simp only [publish,Array.getElem?_modify] at hit
+    split at hit
+    · next eq =>
+      subst j
+      obtain ⟨first,slot,wire⟩ := a.first
+      rw [slot,Option.map_some] at hit
+      cases hit
+      obtain ⟨good,idx,r⟩ := a.ready slot
+      exact ⟨⟨good.1,wire.symm ▸ a.span⟩,idx,carry r⟩
+    · obtain ⟨good,idx,r⟩ := a.ready hit
+      exact ⟨good,idx,carry r⟩
+  · intro j x slot
+    have prior := a.prior slot
+    simp [publish,Array.getElem?_modify,Nat.ne_of_gt prior.1,prior.2]
 
 end No.Separator.Forms.Quotient
 
@@ -296,17 +358,17 @@ end No.Separator.Forms.Quotient
 namespace No.Separator.Forms.Quotient
 open WordPool Record AffineView Incidence
 
-variable {g : Input} {b : InputBounds} {root start i n : Nat} {f : View} {s : Scan}
+variable {old : Array Node} {g : Input} {b : InputBounds} {root start i n : Nat} {f : View} {s : Scan}
 
 def restrict (s : Scan) (f : View) (span : Pair) (n : Nat) : Attempt Scan :=
   match pull s.span f span with
   | some r => .ok ({s with span := some r},n)
   | none => .error n
 
-private theorem restrict_ok {p : Pair} (a : Active g root start s)
+private theorem restrict_ok {p : Pair} (a : Active g root start old s)
     (link : Tracks g i root f)
     (bound : ∀ {h v}, Valid h g v → p.1 ≤ signed v i ∧ signed v i ≤ p.2) :
-    Paid n (restrict s f p n) (Active g root start) := by
+    Paid n (restrict s f p n) (Active g root start old) := by
   unfold restrict
   split
   · next t hit =>
@@ -329,8 +391,8 @@ def direct (g : Input) (b : InputBounds) (s : Scan) (i : Nat) (f : View) (n : Na
     chain (integer g.pool hi rest) fun u last =>
     restrict s f (l,u) last
 
-theorem direct_ok (cov : Covers g b) (a : Active g root start s) (link : Tracks g i root f) :
-    Paid n (direct g b s i f n) (Active g root start) := by
+theorem direct_ok (cov : Covers g b) (a : Active g root start old s) (link : Tracks g i root f) :
+    Paid n (direct g b s i f n) (Active g root start old) := by
   unfold direct
   split
   · exact delivered _ a
@@ -364,8 +426,8 @@ def attach (g : Input) (s : Scan) (i root : Nat) (f : View) (n : Nat) : Attempt 
       chain (insert g.reserve s.cache ⟨i,⟨root,f⟩,none⟩ n) fun cache left =>
         .ok ({s with cache},left)
 
-private theorem attach_ok (a : Active g root start s) (link : Tracks g i root f) :
-    Paid n (attach g s i root f n) (Active g root start) := by
+private theorem attach_ok (a : Active g root start old s) (link : Tracks g i root f) :
+    Paid n (attach g s i root f n) (Active g root start old) := by
   unfold attach
   split
   · next w src =>
@@ -391,9 +453,10 @@ private theorem attach_ok (a : Active g root start s) (link : Tracks g i root f)
           exact agree_ok (a.span ok) (old.symm.trans (link ok)) equal
         · exact declined ..
       · exact declined ..
-    · refine (insert_ok g _ _ _).thenDo ?_
+    · next miss =>
+      refine (insert_ok g _ _ _).thenDo ?_
       rintro cache ⟨cap,rfl⟩ left _
-      exact delivered _ (a.add (x := ⟨i,⟨root,f⟩,none⟩) ⟨link,fun _ => unbounded _⟩ rfl cap)
+      exact delivered _ (a.add (x := ⟨i,⟨root,f⟩,none⟩) ⟨link,fun _ => unbounded _⟩ rfl cap miss)
 
 -- Read x = h(y) in either direction, including a self edge.
 def extend (g : Input) (s : Scan) (root : Nat) (f : View) (e : Equation)
@@ -405,9 +468,9 @@ def extend (g : Input) (s : Scan) (root : Nat) (f : View) (e : Equation)
     attach g s e.x root next rest
   else .error rest
 
-private theorem extend_ok {e : Equation} {cost : Nat} (a : Active g root start s)
+private theorem extend_ok {e : Equation} {cost : Nat} (a : Active g root start old s)
     (link : Tracks g e.y root f) (truth : ∀ {h v}, Valid h g v → e.holds (signed v)) :
-    Paid n (extend g s root f e cost n) (Active g root start) := by
+    Paid n (extend g s root f e cost n) (Active g root start old) := by
   apply debit_ok
   intro left _
   apply debit_ok
@@ -429,9 +492,9 @@ def inspect (g : Input) (b : InputBounds) (s : Scan) (root i : Nat) (f : View)
     else if i = l.eq.y then extend g s root f l.eq l.cost n
     else .ok (s,n)
 
-private theorem inspect_ok {k : Nat} (cov : Covers g b) (a : Active g root start s)
+private theorem inspect_ok {k : Nat} (cov : Covers g b) (a : Active g root start old s)
     (link : Tracks g i root f) :
-    Paid n (inspect g b s root i f k n) (Active g root start) := by
+    Paid n (inspect g b s root i f k n) (Active g root start old) := by
   unfold inspect
   split
   · exact delivered _ a
@@ -465,8 +528,8 @@ def scan (g : Input) (b : InputBounds) (root i : Nat) (f : View) :
   | [],s,n => .ok (s,n)
   | k::ks,s,n => chain (inspect g b s root i f k n) (scan g b root i f ks)
 
-private theorem scan_ok {ids : List Nat} (cov : Covers g b) (a : Active g root start s)
-    (link : Tracks g i root f) : Paid n (scan g b root i f ids s n) (Active g root start) := by
+private theorem scan_ok {ids : List Nat} (cov : Covers g b) (a : Active g root start old s)
+    (link : Tracks g i root f) : Paid n (scan g b root i f ids s n) (Active g root start old) := by
   induction ids generalizing s n with
   | nil => exact delivered _ a
   | cons k ks ih =>
@@ -478,9 +541,9 @@ def visit (g : Input) (b : InputBounds) (adj : Incident) (root : Nat) (x : Node)
   chain (direct g b s x.wire x.label.view n) fun t left =>
     debit left (adj x.wire).length (scan g b root x.wire x.label.view (adj x.wire) t)
 
-theorem visit_ok {x : Node} {adj : Incident} (cov : Covers g b) (a : Active g root start s)
+theorem visit_ok {x : Node} {adj : Incident} (cov : Covers g b) (a : Active g root start old s)
     (link : Tracks g x.wire root x.label.view) :
-    Paid n (visit g b adj root x s n) (Active g root start) := by
+    Paid n (visit g b adj root x s n) (Active g root start old) := by
   refine (direct_ok cov a link).thenDo ?_
   intro t active left _
   apply debit_ok
@@ -506,9 +569,10 @@ def drain (g : Input) (b : InputBounds) (adj : Incident) (root start : Nat) :
 
 variable {g : Input} {b : InputBounds} {adj : Incident} {root start n : Nat}
 
-private theorem drain_ok {s : Scan} {head fuel : Nat} (cov : Covers g b)
-    (a : Active g root start s) (fromStart : start ≤ head) (enough : n < fuel) :
-    Paid n (drain g b adj root start fuel s head n) (Ready g) := by
+private theorem drain_ok {old : Array Node} {s : Scan} {head fuel : Nat} (cov : Covers g b)
+    (a : Active g root start old s) (fromStart : start ≤ head) (enough : n < fuel) :
+    Paid n (drain g b adj root start fuel s head n) (fun out =>
+      Ready g out ∧ Extends old out.nodes ∧ Resident out.nodes root) := by
   induction fuel generalizing s head n with
   | zero => omega
   | succ fuel ih =>
@@ -516,7 +580,7 @@ private theorem drain_ok {s : Scan} {head fuel : Nat} (cov : Covers g b)
     split
     · exact delivered _ a.seal_ok
     · next x hit =>
-      have link : Tracks g x.wire x.label.root x.label.view := (a.ready hit).1
+      have link : Tracks g x.wire x.label.root x.label.view := (a.ready hit).1.1
       rw [a.suffix fromStart hit] at link
       apply debit_ok
       intro left paid
@@ -538,21 +602,28 @@ def coordinate (g : Input) (b : InputBounds) (adj : Incident) (c : Cache) (i n :
 def walk (g : Input) (b : InputBounds) (adj : Incident) : Walk Cache :=
   ⟨coordinate g b adj,Ready g⟩
 
-theorem reliable (cov : Covers g b) : Reliable g (walk g b adj) := by
-  intro c ready i n
-  change Ready g c at ready
-  simp only [walk,coordinate]
+theorem coordinate_ok {c : Cache} {i : Nat} (cov : Covers g b) (ready : Ready g c) :
+    Paid n (coordinate g b adj c i n) (fun out =>
+      Ready g out.2 ∧ Extends c.nodes out.2.nodes ∧ Resident out.2.nodes out.1.root ∧
+      Tracks g i out.1.root out.1.view) := by
   apply debit_ok
   intro left _
   split
   · next x hit =>
+    have slot := (Option.filter_eq_some_iff.mp hit).1
     obtain ⟨rfl,label,_⟩ := read_ok ready hit
-    exact delivered _ ⟨ready,label⟩
-  · refine (insert_ok g _ _ _).thenDo ?_
+    exact delivered _ ⟨ready,fun h => h,(ready slot).2.2,label⟩
+  · next miss =>
+    refine (insert_ok g _ _ _).thenDo ?_
     rintro fresh ⟨cap,rfl⟩ rest _
-    refine (drain_ok cov (started ready i cap) (Nat.le_refl _) (Nat.lt_succ_self rest)).thenDo ?_
-    intro out done last _
-    exact delivered _ ⟨done,identity g i⟩
+    refine (drain_ok cov (started ready i cap miss) (Nat.le_refl _) (Nat.lt_succ_self rest)).thenDo ?_
+    rintro out ⟨done,prior,res⟩ last _
+    exact delivered _ ⟨done,prior,res,identity g i⟩
+
+theorem reliable (cov : Covers g b) : Reliable g (walk g b adj) := by
+  intro c ready i n
+  apply (coordinate_ok cov (c:=c) ready).relax (Nat.le_refl _)
+  exact fun _ ok => ⟨ok.1,ok.2.2.2⟩
 
 theorem ranges (g : Input) (b : InputBounds) (adj : Incident) :
     Projection.boundsLaw g (walk g b adj) bounds := by
@@ -577,6 +648,8 @@ theorem preserves {α : Type} (empty fallback : α) (ord : Ordered g)
   Projection.disjoint_preserves empty fallback ord (reliable cov) (initial_ready g dfs)
     (ranges g b adj) ok trial
 
+#print axioms stable
+#print axioms coordinate_ok
 #print axioms reliable
 #print axioms certified
 #print axioms preserves
