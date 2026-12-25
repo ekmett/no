@@ -547,6 +547,27 @@ telescope for its body. Type comparison unfolds transparent aliases and
 contracts exposed beta redexes in one traversal. Every successful match
 has forward paths to a common type.
 
+[DataView.lean](DataView.lean) relates this same comparison to
+first-order data equations. The graph supplies declaration slots and a
+prefix ending before the chosen cutoff. A projected pattern has one
+neutral variable per original argument position. Distinct source names
+can reduce to the same constructor. `specialized` proves that projecting
+before substitution agrees with reducing the application on the actual
+arguments. `equation` gives both directions for the resulting
+[coverage equation](Coverage.lean). `arguments` identifies precisely
+the positions retained when a definition drops, duplicates or permutes
+its arguments.
+
+A proper occurrence in the projected tree forces strict growth.
+`cycle` therefore rules out `X = box X` for a rigid constructor.
+If `erase x` returns `red`, then `X = box (erase X)` instead permits
+`box red`. An unsupported child can leave projection unresolved.
+This result assumes an authenticated scoped graph, matching original
+slots and faithful extraction of ordinary data heads. It covers natural
+literals and applications reduced to first-order trees by the alias
+comparison. Richer kernel conversion, heap mutation, partial projections
+and replay of the original proof obligations remain separate.
+
 For this fragment, `Quotient.preserve` recovers all operand checks from
 the exposed redex, including agreement of the class parameters and the
 erased transport obligation. It uses the map's checked function type
@@ -6574,6 +6595,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Coverage.Schedule.Group.checkedRecursive](ScheduleGroup.lean), [Reentry.step](Inheritance.lean) and [coveredResume](Schedule.lean) | Each member has a derivation for every canonical input. The continuation matches the named callee's answer at its own indices. Inherited calls may cross result types. Chaining answers into new requests uses one constructor grammar across arities. | [Mutual coverage](../TWELF.md#mutually-recursive-schedules) |
 | [No.Coverage.output_coverage](CoverageMatrix.lean) | Given a returned constructor at the output type, a matching clause substitution agrees on the previously known columns. | [Projection and tests](../TWELF.md#output-coverage) |
 | [No.Coverage.branches_iff and all_cases](CoverageMatrix.lean) | The independent matrix checker covers every simultaneous constructor choice and every assignment satisfying its index constraints. | [Coverage projection](../TWELF.md#input-coverage) |
+| [No.Coverage.DataView.equation, arguments and cycle](DataView.lean) | Scoped alias comparison and the projected data equation agree after substitution. Only surviving slots constrain a match. | [LF application spines](RawSpine.lean) |
 | [No.Coverage.sound and head_coverage](Coverage.lean) | A checked index refinement covers all satisfying instances of that symbolic row. Matching STLC derivations have compatible outer heads. | [Direct input coverage](../src/core/coverage.rs) |
 | [No.Modes.valid_clause and schedule](Modes.lean) | Known inputs and previously observed outputs determine the next call's inputs up to conversion. The pattern model assumes the stated constructor cancellation laws. | [Mode checker](../src/core/modes.rs) |
 | [No.Stlc.Hoas.runTo_iff and beta_index](Hoas.lean) | Object evaluation agrees with the licensed LF rules and object substitution corresponds to LF beta reduction. | [Higher-order signature](../examples/stlc.no) |

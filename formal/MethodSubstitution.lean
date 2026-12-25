@@ -82,6 +82,10 @@ private theorem exposed_closed {p : Prefix} {n : Nat} (safe : AliasScope p n)
       · exact start
     · exact start
 
+theorem exposed_atom {p : Prefix} {stop : Nat} (ok : Ordered p stop) (fuel i : Nat) :
+    Scoped 0 (aliases p fuel (.atom i)) :=
+  exposed_closed (n:=fuel) (.inr fun _ _ body => (ok.definition body).2.2) (by simp)
+
 private theorem alias_inst {p : Prefix} {n : Nat} (safe : AliasScope p n)
     (env : List Raw) (d : Nat) (t : Raw) :
     Forward p (instantiate env d t) (instantiate env d (aliases p n t)) := by
