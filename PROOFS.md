@@ -913,8 +913,12 @@ public=$("$r" --prove-fri --stats "$root" "$d/ring" "$d/boundary" "$d/nonce" "$d
 "$r" --verify-projection "$root" "$d/ring" "$d/boundary" "$d/nonce" "$public" "$d/proof"
 ```
 
-The triangle has 11 ring gates after comparison lowering. Four equations
-can be replayed, leaving seven active rows in a domain of eight.
+After comparison lowering, the triangle has 12 private words and 11 ring
+gates. The compact opening supplies six words. Integer replay reconstructs
+the other six, including both witness squares. The field tape retains the
+six supplied words and the two squares. Omitting the four affine definitions
+leaves seven active rows in a domain of eight.
+
 Both verification commands use only the boundary as their record input. Use the same
 verifier-generated plan bytes for the commitment and verification.
 `--link-ring` independently reconstructs the ring assignment in Lean,

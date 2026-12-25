@@ -1,7 +1,9 @@
 //! Affine regions of a bounded record. First-use definitions commute
 //! with wire renaming. A full assignment is accepted iff it matches the
 //! replay of its boundary and satisfies the remaining constraints.
-//! Pulling row weights back to that boundary preserves all five openings.
+//! The affine tape takes the supplied words and any reconstructed products
+//! of two private operands as inputs. Pulling row weights back to these
+//! inputs and the public literals preserves all five openings.
 use crate::{
     field::{Element, Field, ZERO},
     plan::{Gate, Layout, Plan, Row},
