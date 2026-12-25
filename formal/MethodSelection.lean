@@ -158,56 +158,56 @@ private theorem outerDepth_close {t} (stop : ∀ a, t ≠ Raw.lam a) (n) :
   | zero => rw [closeLams,outerDepth.eq_2 _ stop]
   | succ n ih => rw [closeLams,outerDepth,ih]
 
-def fieldRoles (h : Header) (g : Graph) : Option (Option IndexEvents.Roles) := do
+def fieldLayout (h : Header) (g : Graph) : Option (Option MixedReduct.Layout) := do
   if g.indexed then
     let s ← IndexEvents.model h g
     let before ← g.expand 256 g.root
-    return some (← MixedReduct.bodyRoles (outerDepth before) [] s.goal)
+    return some (← MixedReduct.bodyLayout (outerDepth before) (MixedReduct.layout s.globals) s.goal)
   else return none
 
-private def RolesAt (n : Nat) (scope : Option IndexEvents.Roles) : EventProof.Judgment → Prop
+private def LayoutAt (n : Nat) (scope : Option MixedReduct.Layout) : EventProof.Judgment → Prop
   | .core .. => scope = none
   | .indexed (s:=s) _ _ =>
-      ∃ ks, scope = some ks ∧ MixedReduct.bodyRoles n [] s.goal = some ks
+      ∃ env, scope = some env ∧ MixedReduct.bodyLayout n (MixedReduct.layout s.globals) s.goal = some env
 
-private theorem roles_at {scope n raw} (graph : readGraph h dag = some g)
-    (built : EventProof.interpret h dag = some j) (roles : fieldRoles h g = some scope)
+private theorem layout_at {scope n raw} (graph : readGraph h dag = some g)
+    (built : EventProof.interpret h dag = some j) (roles : fieldLayout h g = some scope)
     (expanded : g.expand 256 g.root = some (closeLams n raw))
-    (stop : ∀ a, raw ≠ Raw.lam a) : RolesAt n scope j := by
+    (stop : ∀ a, raw ≠ Raw.lam a) : LayoutAt n scope j := by
   simp [EventProof.interpret,graph,Option.bind_eq_some_iff] at built
   obtain ⟨_,_,built⟩ := built
   cases branch : g.indexed with
   | false =>
     simp [branch,Option.bind_eq_some_iff] at built
     obtain ⟨_,_,_,_,rfl⟩ := built
-    simpa [RolesAt,fieldRoles,branch] using roles.symm
+    simpa [LayoutAt,fieldLayout,branch] using roles.symm
   | true =>
     simp [branch,Option.bind_eq_some_iff] at built
     obtain ⟨s,model,_,_,rfl⟩ := built
-    simp [fieldRoles,branch,model,expanded,outerDepth_close stop,Option.bind_eq_some_iff] at roles
-    obtain ⟨ks,matched,rfl⟩ := roles
-    exact ⟨ks,rfl,matched⟩
+    simp [fieldLayout,branch,model,expanded,outerDepth_close stop,Option.bind_eq_some_iff] at roles
+    obtain ⟨env,matched,rfl⟩ := roles
+    exact ⟨env,rfl,matched⟩
 
 -- Stop at the first unknown role or missing binder. In
 -- particular, a lambda supplied by substitution cannot extend the
 -- part of the method recognized at the original site.
-private def visiblePrefix (ks : IndexEvents.Roles) : Nat → List Raw → List Raw × List Raw
+private def visiblePrefix (env : MixedReduct.Layout) : Nat → List Raw → List Raw × List Raw
   | n+1,x::xs =>
-    match MixedReduct.classify ks x with
+    match MixedReduct.classify env x with
     | none => ([],x::xs)
     | some _ =>
-      let (front,rest) := visiblePrefix ks n xs
+      let (front,rest) := visiblePrefix env n xs
       (x::front,rest)
   | _,args => ([],args)
 
 -- A later field would require both a remaining visible binder and
 -- a checked role for the operand at this exact position.
-def MixedReduct.Stopped (ks : IndexEvents.Roles) (n : Nat) (front rest : List Raw) : Prop :=
-  ∀ x xs, rest = x::xs → front.length = n ∨ MixedReduct.classify ks x = none
+def MixedReduct.Stopped (env : MixedReduct.Layout) (n : Nat) (front rest : List Raw) : Prop :=
+  ∀ x xs, rest = x::xs → front.length = n ∨ MixedReduct.classify env x = none
 
-private theorem visiblePrefix_ok (ks n args) :
-    let z := visiblePrefix ks n args
-    args = z.1 ++ z.2 ∧ ∃ vs, MixedReduct.Inputs ks z.1 vs ∧ MixedReduct.Stopped ks n z.1 z.2 := by
+private theorem visiblePrefix_ok (env n args) :
+    let z := visiblePrefix env n args
+    args = z.1 ++ z.2 ∧ ∃ vs, MixedReduct.Inputs env z.1 vs ∧ MixedReduct.Stopped env n z.1 z.2 := by
   induction args generalizing n with
   | nil => cases n <;> exact ⟨rfl,_,.nil,by simp [MixedReduct.Stopped,visiblePrefix]⟩
   | cons x xs ih =>
@@ -215,25 +215,25 @@ private theorem visiblePrefix_ok (ks n args) :
     | zero => exact ⟨rfl,_,.nil,fun _ _ _ => .inl rfl⟩
     | succ n =>
       rw [visiblePrefix]
-      cases hit : MixedReduct.classify ks x
+      cases hit : MixedReduct.classify env x
       · refine ⟨rfl,_,.nil,?_⟩
         rintro y ys eq
         obtain ⟨rfl,_⟩ := List.cons.inj eq
         exact .inr hit
       · have read := MixedReduct.classified hit
         specialize ih n
-        cases prefixAt : visiblePrefix ks n xs with
+        cases prefixAt : visiblePrefix env n xs with
         | mk front rest =>
           rw [prefixAt] at ih
           obtain ⟨eq,vs,indices,stopped⟩ := ih
           exact ⟨congrArg (List.cons _) eq,_,indices.prepend read,
             fun y ys e => (stopped y ys e).imp_left (congrArg Nat.succ)⟩
 
-private def partition (scope : Option IndexEvents.Roles) (n : Nat) (args : List Raw) :
+private def partition (scope : Option MixedReduct.Layout) (n : Nat) (args : List Raw) :
     Option (List Raw × List Raw) := do
   let parts := match scope with
     | none => (args,[])
-    | some ks => visiblePrefix ks n args
+    | some env => visiblePrefix env n args
   guard (!parts.1.isEmpty)
   return parts
 
@@ -242,20 +242,20 @@ private theorem partition_ok {scope n args front rest}
     args = front ++ rest ∧ front ≠ [] ∧
       match scope with
       | none => rest = []
-      | some ks => ∃ vs, MixedReduct.Inputs ks front vs ∧ MixedReduct.Stopped ks n front rest := by
+      | some env => ∃ vs, MixedReduct.Inputs env front vs ∧ MixedReduct.Stopped env n front rest := by
   cases scope with
   | none =>
     simp [partition,guard,Option.bind_eq_some_iff] at hit
     obtain ⟨nonempty,rfl,rfl⟩ := hit
     exact ⟨by simp,nonempty,rfl⟩
-  | some ks =>
+  | some env =>
     simp [partition,guard,Option.bind_eq_some_iff] at hit
-    have result := visiblePrefix_ok ks n args
+    have result := visiblePrefix_ok env n args
     rw [hit.2] at result
     rw [hit.2] at hit
     exact ⟨result.1,hit.1,result.2⟩
 
-private def fieldsBody (scope : Option IndexEvents.Roles) (method : Raw) :
+private def fieldsBody (scope : Option MixedReduct.Layout) (method : Raw) :
     Option (List Raw × List Raw × Raw) := do
   let (head,args) := spine method
   let arm := exposePairs head
@@ -264,7 +264,7 @@ private def fieldsBody (scope : Option IndexEvents.Roles) (method : Raw) :
   guard (CoreReduct.fitsFields body front rest)
   return (front,rest,body)
 
-def replayFields (scope : Option IndexEvents.Roles) (method : Raw) : Raw :=
+def replayFields (scope : Option MixedReduct.Layout) (method : Raw) : Raw :=
   match fieldsBody scope method with
   | none => selectMethod method
   | some (front,rest,b) => apps (instantiate front.reverse 0 b) rest
@@ -290,8 +290,8 @@ def BetaReduct (h : Header) (g : Graph) (j : EventProof.Judgment) (op : Operator
         Quantitative.verify s.globals grades s.target.ty u [] = some [] ∧
         run (Quantitative.flow grades s.target.ty u) = run p.flow
     | .indexed (s:=s) p _ =>
-      ∃ ks vs e u, MixedReduct.bodyRoles n [] s.goal = some ks ∧
-        MixedReduct.Inputs ks xs vs ∧ MixedReduct.Stopped ks (outerDepth (closeLams xs.length b)) xs rest ∧
+      ∃ env vs e u, MixedReduct.bodyLayout n (MixedReduct.layout s.globals) s.goal = some env ∧
+        MixedReduct.Inputs env xs vs ∧ MixedReduct.Stopped env (outerDepth (closeLams xs.length b)) xs rest ∧
         MixedReduct.Represents g chosen e ∧ Index.verify s.globals s.goal e ∧
         MixedReduct.applyIn (MixedReduct.applyInputs vs) n (fs ++ (rest.map Demand.arg).reverse) e = some u ∧
         MixedReduct.View [] result u ∧ Index.verify s.globals s.goal u ∧
@@ -303,7 +303,7 @@ def observesBeta (source dag chosen result : String) : Bool :=
     let g ← readGraph h dag
     let arm ← h.expandGraph chosen
     let after ← h.expandGraph result
-    let scope ← fieldRoles h g
+    let scope ← fieldLayout h g
     let (middle,rhs) ← g.demandStep h (replayFields scope)
     return decide (g.demandStep h selectMethod = some (middle,arm) ∧
       arm ≠ after ∧ rhs = after)) == some true
@@ -311,7 +311,7 @@ def observesBeta (source dag chosen result : String) : Bool :=
 private theorem contract {scope reached middle immediate chosen result op}
     (graph : readGraph h dag = some g) (demand : Demanded h g op middle immediate)
     (selected : SelectedAt h g op middle immediate chosen)
-    (built : EventProof.interpret h dag = some j) (roles : fieldRoles h g = some scope)
+    (built : EventProof.interpret h dag = some j) (roles : fieldLayout h g = some scope)
     (observed : g.demandStep h (replayFields scope) = some (reached,result))
     (diff : chosen ≠ result) (typed : TypedReduct g j chosen) :
     Forward (op.registry h) chosen result ∧ BetaReduct h g j op middle immediate chosen result := by
@@ -322,7 +322,7 @@ private theorem contract {scope reached middle immediate chosen result op}
   obtain rfl := (Prod.mk.inj (Option.some.inj (observed.symm.trans actual))).2
   have atSite : Demand.FiredAt h g raw (Demand.plug fs call) (Demand.plug fs method) :=
     ⟨op,fs,t,call,method,demand.1,route,origin,rfl,rfl,visit⟩
-  have kinds := roles_at graph built roles exp atSite.not_lam
+  have kinds := layout_at graph built roles exp atSite.not_lam
   have selected : selectMethod method = apps arm (spine method).2 := by
     simp only [selectMethod,pick.complete final]
   obtain ⟨xs,rest,b,seen⟩ : ∃ xs rest b, fieldsBody scope method = some (xs,rest,b) := by
@@ -362,13 +362,13 @@ private theorem contract {scope reached middle immediate chosen result op}
     rw [if_pos ⟨good.1,good.2.1,valid⟩] at accepted
     exact (reusable accepted).trans ((reusable checked).symm.trans runs)
   | indexed =>
-    obtain ⟨ks,rfl,inside⟩ := kinds
+    obtain ⟨env,rfl,inside⟩ := kinds
     obtain ⟨e,rep,ok,runs⟩ := typed
     obtain ⟨vs,read,stoppedAfter⟩ := permit
     rw [← pending_context fs _ rest]
-    obtain ⟨u,whereAt,view,verified,same⟩ := MixedReduct.verified_inputs graph (Index.normal_idem _) inside read nonempty
+    obtain ⟨u,whereAt,view,verified,same⟩ := MixedReduct.verified_inputs graph inside read nonempty
       (body:=b) (fs:=fs ++ (rest.map Demand.arg).reverse) rep ok
-    exact ⟨ks,vs,e,u,inside,read,stoppedAfter,rep,ok,whereAt,view,verified,same.trans runs⟩
+    exact ⟨env,vs,e,u,inside,read,stoppedAfter,rep,ok,whereAt,view,verified,same.trans runs⟩
 
 theorem observed_beta {source dag immediate chosen result tape record}
     (link : EventProof.linkText dag source tape record = true)

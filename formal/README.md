@@ -965,13 +965,26 @@ ranks under intervening binders. Its readback keeps term and
 natural operands and erases type and motive payloads. Their annotations
 still participate in checking.
 
-[ObjectField.lean](ObjectField.lean) separates recognition from
-substitution. `ObjectRole` rules out a natural, type or motive
-interpretation of the operand. The proof recovers its checked domain,
-grade and evidence from the original application. The observer can
-establish this role for lexical proof variables, pairs, injections and
-lambdas containing an object global. A standalone global, a function
-call, or an erased type or motive stays pending.
+[MethodShape.lean](MethodShape.lean) projects the checked global
+and lexical types to their result shapes. It preserves natural types,
+function results and the two components of an additive product.
+Renaming, normalization and arithmetic substitution leave that
+information unchanged.
+
+[ObjectField.lean](ObjectField.lean) checks the operand's role.
+For `f : nat -> (nat & (a -o a))`, `(snd (f n)) x` has an object
+result when `a` is an opaque sort. The mirror projection `fst (f n)`
+has natural type but no arithmetic reading, so it stays pending.
+An erased type or motive application can change the result shape and
+currently leaves it unknown.
+
+The second check excludes type and motive interpretations.
+[GraphOperand.lean](GraphOperand.lean) recovers the exact raw type
+and index arguments from a shared graph cell, including all prefixes
+of a motive application. The type reader cannot accept an object or
+natural slot as the head of a type application. Together these checks
+supply `ObjectRole`. The proof still obtains the actual domain, grade
+and argument evidence from the checked application.
 
 [MixedMethod.lean](MixedMethod.lean) applies these rules in field
 order. For example, `(i x t => f i x t) n y a` with natural `n`, linear
@@ -987,9 +1000,9 @@ application. The result checks in the original indexed signature with
 the same resource run. This does not imply that the event emitter can
 infer the type of an isolated result after it has lost annotations.
 
-Recognizing further object arguments, consuming erased types and motives,
-reaching constructors through beta or unfolding, and refinement of the
-full Rust evaluators remain open.
+Tracking the effect of erased type and motive applications on result
+shapes, reaching constructors through beta or unfolding, and refinement
+of the full Rust evaluators remain open.
 
 `NO-EVENTS-2` records the public type in a single `goal` row. The
 [event checker](IndexEvents.lean) resolves each variable against its
@@ -3160,6 +3173,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.Graph.demandStep_iff](Scrutinee.lean) | A checked traversal agrees in both directions with registered contractions under lambdas, nested subjects and selected operator or constructor prefixes. | [Demand routes](DemandSpec.lean) |
 | [No.EventText.linked_under](CaseOpen.lean) and [witnessed_under](CaseReduct.lean) | The input check derives typing and equal resource runs through the enclosing eliminations and lambda prefix. | [Actual Rust method selection](../tests/bench/method.rs) |
 | [No.EventText.linked_demand, observed_demand and Demanded.composed](ProjectedOpen.lean) | The input types both the call reached through subject projections and its immediate method. Both preserve the resource run. Each recursive call gets the same algebra at its own child indices. | [Case and induction comparisons](../tests/bench/method.rs) |
+| [No.EventText.MixedReduct.View.shape_ok and object_role](ObjectField.lean) | The projected shape of a checked operand rules out a natural result. Exact raw expansion distinguishes terms from shared type and motive syntax. | [Field and projection probes](../tests/bench/method.rs) |
 | [No.EventText.observed_selection and observed_beta](MethodSelection.lean) | The original link checks the selected handler with unchanged operands and resource run. Core handles a visible lambda for each field. Indexed beta consumes the recognized natural and object fields and retains later arguments and caller frames. | [Handler traces](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |

@@ -10,10 +10,8 @@ open Eliminators IndexEvents
 -- Keep the shape evidence, so either object references or reductions
 -- confined to term positions can be excluded by the same inversion.
 inductive ErasedOperand : Explicit.Raw → (allowBinder : Bool := true) → Prop where
-  | var : ErasedOperand (.var i) allow
   | index : ErasedOperand (indexRaw x) allow
   | form {a : Form} : ErasedOperand a.dataRaw allow
-  | app : ErasedOperand f false → ErasedOperand x false → ErasedOperand (.app f x) allow
   | lam : ErasedOperand t true → ErasedOperand (.lam t) true
 
 variable {h : Header} {dag : String} {g : Graph} {i k n : Nat}
@@ -22,10 +20,8 @@ variable {h : Header} {dag : String} {g : Graph} {i k n : Nat}
 theorem ErasedOperand.free {allow} (shape : ErasedOperand t allow) (k d : Nat) :
     Ref.global (objectKey k) ∉ refs d t := by
   induction shape generalizing d with
-  | var => simp [refs]
   | index => exact ix_not_object _ k _
   | form => exact Form.not_object _ k _
-  | app _ _ fn arg => exact fun hit => (List.mem_append.mp hit).elim (fn d) (arg d)
   | lam _ ih => exact ih (d+1)
 
 theorem core_argument {s : Signature} {cs a}
@@ -110,8 +106,9 @@ theorem Graph.index_node {x op} (exp : g.expand n i = some (indexRaw x)) (code :
         | exact (Nat.not_succ_le_self _ (Graph.no_partial fn (.inl rfl))).elim
         | exact (Nat.not_succ_le_self _ (Graph.no_partial fn (.inr rfl))).elim
 
-theorem ErasedOperand.index_at {x} (graph : readGraph h dag = some g)
-    (ix : g.index i = some x) (exp : g.expand n i = some t) (allow : Bool := true) : ErasedOperand t allow := by
+-- The code and index views of a variable have the same lexical slot.
+theorem Graph.expand_index {x} (graph : readGraph h dag = some g)
+    (ix : g.index i = some x) (exp : g.expand n i = some t) : t = indexRaw x := by
   cases n with
   | zero => contradiction
   | succ n =>
@@ -120,21 +117,29 @@ theorem ErasedOperand.index_at {x} (graph : readGraph h dag = some g)
     | none =>
       rw [code,ix] at exp
       cases exp
-      exact .index
+      rfl
     | some node =>
       obtain ⟨j,rfl⟩ := index_code graph ix code
+      obtain rfl := Option.some.inj (ix.symm.trans (index_var graph code))
       rw [code] at exp
       cases exp
-      exact .var
+      rfl
+
+theorem ErasedOperand.index_at {x} (graph : readGraph h dag = some g)
+    (ix : g.index i = some x) (exp : g.expand n i = some t) (allow : Bool := true) : ErasedOperand t allow := by
+  rw [Graph.expand_index graph ix exp]
+  exact .index
 
 theorem expanded_index {x} (graph : readGraph h dag = some g)
     (ix : g.index i = some x) (exp : g.expand n i = some t) :
     Ref.global (objectKey k) ∉ refs 0 t :=
   (ErasedOperand.index_at graph ix exp).free k 0
 
-theorem ErasedOperand.type_at (graph : readGraph h dag = some g)
-    (ty : g.typeForm i = some f) (exp : g.expand n i = some t) (allow : Bool := true) : ErasedOperand t allow := by
-  induction n generalizing i f t allow with
+-- A shared application expands to the same motive prefix and actual
+-- index as its type form, including the unreduced index syntax.
+theorem Graph.expand_type (graph : readGraph h dag = some g)
+    (ty : g.typeForm i = some f) (exp : g.expand n i = some t) : t = f.dataRaw := by
+  induction n generalizing i f t with
   | zero => contradiction
   | succ n ih =>
     rw [Graph.expand] at exp
@@ -143,34 +148,38 @@ theorem ErasedOperand.type_at (graph : readGraph h dag = some g)
       rw [code] at exp
       cases ix : g.index i with
       | some x =>
+        obtain ⟨_,rfl,rfl⟩ := index_type graph ix ty
         rw [ix] at exp
         cases exp
-        exact .index
+        rfl
       | none =>
         rw [ix,ty] at exp
         cases exp
-        exact .form
+        rfl
     | some node =>
-      rcases type_code graph ty code with ⟨j,rfl⟩ | ⟨a,b,u,x,rfl,left,right⟩
+      rcases type_code graph ty code with ⟨_,rfl,rfl⟩ | ⟨_,_,_,_,rfl,left,right,raw⟩
       · rw [code] at exp
         cases exp
-        exact .var
+        rfl
       · simp [code,Option.bind_eq_some_iff] at exp
         obtain ⟨_,fn,_,arg,rfl⟩ := exp
-        exact .app (ih left fn false) (ErasedOperand.index_at graph right arg false)
+        rw [raw,ih left fn,Graph.expand_index graph right arg]
+
+theorem ErasedOperand.type_at (graph : readGraph h dag = some g)
+    (ty : g.typeForm i = some f) (exp : g.expand n i = some t) (allow : Bool := true) : ErasedOperand t allow := by
+  rw [Graph.expand_type graph ty exp]
+  exact .form
 
 theorem expanded_type (graph : readGraph h dag = some g)
     (ty : g.typeForm i = some f) (exp : g.expand n i = some t) :
     Ref.global (objectKey k) ∉ refs 0 t :=
   (ErasedOperand.type_at graph ty exp).free k 0
 
-private theorem ErasedOperand.under {width j} (graph : readGraph h dag = some g)
-    (lams : peelLams g width i = some j) (ty : g.typeForm j = some f)
-    (exp : g.expand n i = some t) : ErasedOperand t := by
+theorem Graph.expand_peel {width j} (lams : peelLams g width i = some j)
+    (exp : g.expand n i = some t) :
+    ∃ fuel b, g.expand fuel j = some b ∧ t = closeLams width b := by
   induction width generalizing i n t with
-  | zero =>
-    cases lams
-    exact ErasedOperand.type_at graph ty exp
+  | zero => cases lams; exact ⟨_,_,exp,rfl⟩
   | succ w ih =>
     rw [peelLams] at lams
     obtain ⟨node,code,lams⟩ := Option.bind_eq_some_iff.mp lams
@@ -180,20 +189,29 @@ private theorem ErasedOperand.under {width j} (graph : readGraph h dag = some g)
     | succ n =>
       simp [Graph.expand,code,Option.bind_eq_some_iff] at exp
       obtain ⟨_,body,rfl⟩ := exp
-      exact .lam (ih lams body)
+      obtain ⟨_,_,read,rfl⟩ := ih lams body
+      exact ⟨_,_,read,rfl⟩
 
 theorem ErasedOperand.motive_at {ks op width p} (graph : readGraph h dag = some g)
     (arg : motiveArg g ks op i width = some p) (exp : g.expand n i = some t) :
     ErasedOperand t := by
   obtain ⟨_,lams,body⟩ := motiveArg_iff.mp arg
+  obtain ⟨_,_,expr,rfl⟩ := Graph.expand_peel lams exp
   obtain ⟨_,read,_⟩ := Option.bind_eq_some_iff.mp body
-  exact ErasedOperand.under graph lams read exp
+  have chain (m : Nat) (x : Explicit.Raw) (rep : ErasedOperand x) :
+      ErasedOperand (closeLams m x) := by
+    induction m with
+    | zero => exact rep
+    | succ _ ih => exact .lam ih
+  exact chain _ _ (.type_at graph read expr)
 
 theorem expanded_motive {ks op width p} (graph : readGraph h dag = some g)
     (arg : motiveArg g ks op i width = some p) (exp : g.expand n i = some t) :
     Ref.global (objectKey k) ∉ refs 0 t :=
   (ErasedOperand.motive_at graph arg exp).free k 0
 
+#print axioms Graph.expand_index
+#print axioms Graph.expand_type
 #print axioms expanded_index
 #print axioms expanded_type
 #print axioms expanded_motive

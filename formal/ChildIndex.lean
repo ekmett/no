@@ -1,4 +1,5 @@
 import ChildProjection
+import GraphOperand
 
 /- Recursive calls consume the actual constructor fields. Keep the lexical
    positions in their source indices until all fields have been supplied.
@@ -34,19 +35,7 @@ theorem argument_read {h dag g n i x ks u} (graph : readGraph h dag = some g)
     ∃ a, x = indexRaw a ∧ readIx ks a = some u := by
   simp [argument,guard,Option.bind_eq_some_iff] at arg
   obtain ⟨a,idx,read,_⟩ := arg
-  refine ⟨a,?_,read⟩
-  cases n with
-  | zero => contradiction
-  | succ n =>
-    rw [Graph.expand] at exp
-    cases code : g.code i with
-    | none => simp [code,idx] at exp; exact exp.symm
-    | some node =>
-      obtain ⟨j,rfl⟩ := index_code graph idx code
-      have eq := Option.some.inj (idx.symm.trans (index_var graph code))
-      subst a
-      simp [code] at exp
-      exact exp.symm
+  exact ⟨a,Graph.expand_index graph idx exp,read⟩
 
 private theorem argument_quoted {h dag g n i x ks u} (graph : readGraph h dag = some g)
     (exp : g.expand n i = some x) (arg : argument g ks i = some u) :

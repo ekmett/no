@@ -828,11 +828,13 @@ def nodeChildren : Node → List Nat
   | .cases i j k => [i,j,k]
 
 -- A shared application is an actual motive prefix followed by an
--- index. Keep these views of its children when extending the DAG.
+-- index. Keep the exact raw application, since the same address can
+-- be read as code in another scope.
 @[simp] private def Shared (cells : Array Cell) : Decl → Prop
-  | .ambiguous (.app i j) _ _ =>
-    (∃ a f, atCell cells i = some a ∧ a.form = some f ∧ f.supported) ∧
-    (∃ b x, atCell cells j = some b ∧ b.index = some x)
+  | .ambiguous (.app i j) candidate _ =>
+    ∃ a f, atCell cells i = some a ∧ a.form = some f ∧ f.supported ∧
+      ∃ b x, atCell cells j = some b ∧ b.index = some x ∧
+        candidate.dataRaw = .app f.dataRaw (indexRaw x)
   | _ => True
 
 private def Descends (cells : Array Cell) (c : Cell) : Prop :=
@@ -856,11 +858,12 @@ private theorem shared_app {cells a b i j f}
   split at ok <;> try contradiction
   all_goals
     rename_i head arg
-    refine ⟨?_,⟨b,_,right,arg⟩⟩
+    obtain rfl := Option.some.inj ok
     cases a
     simp at head
     subst_vars
-    exact ⟨_,_,left,rfl,rfl⟩
+    refine ⟨_,_,left,rfl,rfl,b,_,right,arg,?_⟩
+    simp [Form.dataRaw,Eliminators.apps]
 
 private theorem apply_code {cells a b i j d}
     (left : atCell cells i = some a) (right : atCell cells j = some b)
@@ -1040,8 +1043,8 @@ private theorem Shared.push {cells decl} (ok : Shared cells decl) (c : Cell) :
     Shared (cells.push c) decl := by
   unfold Shared at ok ⊢
   split <;> try trivial
-  obtain ⟨⟨a,f,left,ty,sup⟩,b,x,right,ix⟩ := ok
-  exact ⟨⟨a,f,atCell_push left c,ty,sup⟩,b,x,atCell_push right c,ix⟩
+  obtain ⟨a,f,left,ty,sup,b,x,right,ix,raw⟩ := ok
+  exact ⟨a,f,atCell_push left c,ty,sup,b,x,atCell_push right c,ix,raw⟩
 
 private theorem Ranked.push {s : Header} {cells : Array Cell} (all : Ranked s cells) {c}
     (smaller : Descends cells c ∧ ValidFor s c) (bound : c.depth ≤ 256) : Ranked s (cells.push c) := by
@@ -1284,8 +1287,9 @@ theorem index_type {h dag g k x f} (ok : readGraph h dag = some g)
 -- on the left, with a natural index on the right.
 theorem type_code {h dag g k f n} (ok : readGraph h dag = some g)
     (ty : g.typeForm k = some f) (hit : g.code k = some n) :
-    (∃ j, n = .var j) ∨
-      ∃ i j t x, n = .app i j ∧ g.typeForm i = some t ∧ g.index j = some x := by
+    (∃ j, n = .var j ∧ f = .bound j) ∨
+      ∃ i j t x, n = .app i j ∧ g.typeForm i = some t ∧ g.index j = some x ∧
+        f.dataRaw = .app t.dataRaw (indexRaw x) := by
   obtain ⟨⟨cells,t,indexed⟩,parsed,rfl⟩ := Option.map_eq_some_iff.mp ok
   obtain ⟨c,found,code⟩ := Option.bind_eq_some_iff.mp hit
   obtain ⟨_,_,lookup⟩ := Option.bind_eq_some_iff.mp found
@@ -1295,12 +1299,15 @@ theorem type_code {h dag g k f n} (ok : readGraph h dag = some g)
   cases decl <;> try contradiction
   case code node =>
     cases node <;> try contradiction
-    exact Or.inl ⟨_,(Option.some.inj code).symm⟩
+    cases ty
+    exact Or.inl ⟨_,(Option.some.inj code).symm,rfl⟩
   case ambiguous node candidate app =>
     obtain ⟨i,j,rfl⟩ := app
-    obtain ⟨⟨a,f,left,form,supported⟩,b,x,right,ix⟩ := shared
-    exact Or.inr ⟨i,j,f,x,(Option.some.inj code).symm,
-      by simp [project,left,form,supported,guard],by simp [project,right,ix]⟩
+    obtain ⟨a,u,left,form,supported,b,x,right,ix,raw⟩ := shared
+    simp [Cell.form,guard,Option.bind_eq_some_iff] at ty
+    obtain ⟨_,rfl⟩ := ty
+    exact Or.inr ⟨i,j,u,x,(Option.some.inj code).symm,
+      by simp [project,left,form,supported,guard],by simp [project,right,ix],raw⟩
 
 theorem literal_code {h dag g k n} (ok : readGraph h dag = some g)
     (hit : g.index k = some (.lit n)) : g.code k = none := by

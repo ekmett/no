@@ -32,12 +32,21 @@ private def fields : List Raw := [double 7 (.var 2),.nat]
 -- remains pending, in its original lexical position.
 private def armCall : Raw :=
   .app (.app (.proj true (.pair (.lam (.lam (.var 1))) .nat)) (.var 1)) (.var 0)
-#guard decide (EventText.replayFields (some [.typeVar,.index]) armCall =
+#guard decide (EventText.replayFields (some ⟨[.typeVar,.index],[]⟩) armCall =
   .app (.lam (.var 2)) (.var 0))
-#guard decide (EventText.replayFields (some [.index,.index]) armCall = .var 1)
-#guard decide (EventText.replayFields (some [.index,.proof]) armCall = .var 1)
-#guard decide (EventText.replayFields (some [.index,.typeVar]) armCall =
+#guard decide (EventText.replayFields (some ⟨[.index,.index],[]⟩) armCall = .var 1)
+#guard decide (EventText.replayFields (some ⟨[.index,.proof],[.object]⟩) armCall = .var 1)
+#guard decide (EventText.replayFields (some ⟨[.index,.typeVar],[]⟩) armCall =
   EventText.selectMethod armCall)
+
+-- Under otherwise identical roles, a bound natural type cannot be
+-- treated as an object. An identity lambda is an object, while an
+-- erased motive can refer to a surrounding type variable.
+#guard decide (EventText.replayFields (some ⟨[.index,.proof],[.nat]⟩) armCall =
+  EventText.selectMethod armCall)
+#guard EventText.MixedReduct.eligible ⟨[],[]⟩ (.lam (.var 0))
+#guard !EventText.MixedReduct.eligible ⟨[.typeVar],[]⟩ (.lam (.var 1))
+#guard !EventText.MixedReduct.eligible ⟨[.motive],[]⟩ (.lam (.app (.var 1) (.var 0)))
 
 end
 
@@ -194,7 +203,7 @@ private def blockedArm (opaqueArg : Bool) (src dag rows actual other arm wrong :
   compareArm src dag rows actual other arm wrong
   let h ← EventText.header src
   let g ← EventText.readGraph h dag
-  let scope ← EventText.fieldRoles h g
+  let scope ← EventText.fieldLayout h g
   let selected := g.demandStep h EventText.selectMethod
   guard (selected = g.demandStep h (EventText.replayFields scope))
   guard (opaqueArg = decide (selected ≠ g.demandStep h (EventText.replayFields none)))

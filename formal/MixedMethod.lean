@@ -212,15 +212,17 @@ private theorem next_valid {objects grades} {goal tag}
         Bool.and_eq_true_iff.mpr ⟨Scope.inst_fits inScope (readIx_fits read),scope⟩,
         Proof.reindex_flow grades d p v⟩
 
-private theorem continueAt {objects grades w act f goal tag}
-    (read : readIx ks x = some v) (slots : ObjectSlots ks objects)
-    (advance : Action g ks f (.lam body) act) (fn : Evidence g ks f e)
+variable {env : Layout}
+
+private theorem continueAt {objects : List Ty} {grades w act f goal tag}
+    (read : readIx env.roles x = some v) (slots : objects.map shape = env.slots)
+    (advance : Action g env f (.lam body) act) (fn : Evidence g env.roles f e)
     (ok : Index.check objects (.pi q b) e)
-    (fit : e.fitsIn (ks.count .motive) (ks.count .typeVar) (ks.count .index))
-    (target : Target ks v b goal tag) (same : w = v ∨ q = .zero) :
-    ∃ z, (act e).bind (next v tag) = some z ∧ View ks (instantiate [indexRaw x] 0 body) z ∧
+    (fit : e.fitsIn (env.roles.count .motive) (env.roles.count .typeVar) (env.roles.count .index))
+    (target : Target env.roles v b goal tag) (same : w = v ∨ q = .zero) :
+    ∃ z, (act e).bind (next v tag) = some z ∧ View env.roles (instantiate [indexRaw x] 0 body) z ∧
       Index.check objects goal z ∧
-      z.fitsIn (ks.count .motive) (ks.count .typeVar) (ks.count .index) ∧
+      z.fitsIn (env.roles.count .motive) (env.roles.count .typeVar) (env.roles.count .index) ∧
       Simulates (.seq (e.flow grades) (Quantitative.arg q (Ix.flow grades w))) (z.flow grades) := by
   obtain ⟨p,hit,view,typed,fits,used⟩ := advance (grades:=grades) slots fn ok fit
   obtain ⟨z,done,out,valid,scope,step⟩ := next_valid (grades:=grades) read view typed fits target
@@ -241,10 +243,10 @@ private def appendIndex (act : Proof → Option Proof) (v : Ix) : Proof → Opti
   | _ => none
 
 private theorem append_index {act f}
-    (graph : readGraph h dag = some g) (read : readIx ks x = some v)
+    (graph : readGraph h dag = some g) (read : readIx env.roles x = some v)
     (hot : ¬ MethodStep.inert false f)
-    (advance : Action g ks f (.lam body) act) :
-    Action g ks (.app f (indexRaw x))
+    (advance : Action g env f (.lam body) act) :
+    Action g env (.app f (indexRaw x))
       (instantiate [indexRaw x] 0 body) (appendIndex act v) := by
   intro objects grades goal p slots rep ok fit
   generalize argEq : indexRaw x = z at rep
@@ -369,10 +371,10 @@ private def appendObject (act : Proof → Option Proof) : Proof → Option Proof
   | _ => none
 
 theorem append_object {f act}
-    (graph : readGraph h dag = some g) (role : ObjectRole ks t)
+    (graph : readGraph h dag = some g) (role : ObjectRole env t)
     (hot : ¬ MethodStep.inert false f)
-    (advance : Action g ks f (.lam body) act) :
-    Action g ks (.app f t) (instantiate [t] 0 body) (appendObject act) := by
+    (advance : Action g env f (.lam body) act) :
+    Action g env (.app f t) (instantiate [t] 0 body) (appendObject act) := by
   intro objects grades goal p slots rep ok fit
   obtain ⟨q,d,head,arg,rfl,proper,fn,operand⟩ := role.application graph slots hot rep ok
   simp only [Index.check,arrow,if_neg proper,Bool.and_eq_true] at ok
@@ -390,16 +392,16 @@ inductive Field where
   | index (i : Ix)
   | object
 
-def classify (ks : Roles) (x : Raw) : Option Field :=
-  match (parseIndex x).bind (readIx ks) with
+def classify (env : Layout) (x : Raw) : Option Field :=
+  match (parseIndex x).bind (readIx env.roles) with
   | some i => some (.index i)
-  | none => if eligible ks x then some .object else none
+  | none => if eligible env x then some .object else none
 
-inductive Field.At (ks : Roles) : Raw → Field → Prop where
-  | index : readIx ks termIx = some i → Field.At ks (indexRaw termIx) (.index i)
-  | object : ObjectRole ks operand → Field.At ks operand .object
+inductive Field.At (env : Layout) : Raw → Field → Prop where
+  | index : readIx env.roles termIx = some i → Field.At env (indexRaw termIx) (.index i)
+  | object : ObjectRole env operand → Field.At env operand .object
 
-theorem classified {arg field} (seen : classify ks arg = some field) : Field.At ks arg field := by
+theorem classified {arg field} (seen : classify env arg = some field) : Field.At env arg field := by
   unfold classify at seen
   split at seen
   · rename_i hit
@@ -416,9 +418,9 @@ private def appendField (act : Proof → Option Proof) : Field → Proof → Opt
   | .object => appendObject act
 
 private theorem append_field {x v act f} (graph : readGraph h dag = some g)
-    (hit : Field.At ks x v) (hot : ¬ MethodStep.inert false f)
-    (advance : Action g ks f (.lam body) act) :
-    Action g ks (.app f x) (instantiate [x] 0 body) (appendField act v) := by
+    (hit : Field.At env x v) (hot : ¬ MethodStep.inert false f)
+    (advance : Action g env f (.lam body) act) :
+    Action g env (.app f x) (instantiate [x] 0 body) (appendField act v) := by
   cases hit with
   | index read => exact append_index graph read hot advance
   | object proper => exact append_object graph proper hot advance
@@ -454,13 +456,13 @@ private theorem insert_newest (x t : Raw) (env : List Raw) (d : Nat) :
 
 -- Keep the order of the original mixed telescope, including erased
 -- fields. Each step consumes the immediately preceding result.
-inductive Inputs (ks : Roles) : List Raw → List Field → Prop where
-  | nil : Inputs ks [] []
-  | push : Inputs ks xs vs → Field.At ks arg field →
-      Inputs ks (xs ++ [arg]) (vs ++ [field])
+inductive Inputs (env : Layout) : List Raw → List Field → Prop where
+  | nil : Inputs env [] []
+  | push : Inputs env xs vs → Field.At env arg field →
+      Inputs env (xs ++ [arg]) (vs ++ [field])
 
-theorem Inputs.prepend {xs vs arg field} (prior : Inputs ks xs vs) (hit : Field.At ks arg field) :
-    Inputs ks (arg::xs) (field::vs) := by
+theorem Inputs.prepend {xs vs arg field} (prior : Inputs env xs vs) (hit : Field.At env arg field) :
+    Inputs env (arg::xs) (field::vs) := by
   induction prior with
   | nil => exact Inputs.push .nil hit
   | push _ arg ih => exact ih.push arg
@@ -480,8 +482,8 @@ private theorem one_more (n : Nat) (b : Raw) :
   | succ _ ih => exact congrArg Raw.lam ih
 
 theorem consume_inputs {xs vs}
-    (graph : readGraph h dag = some g) (read : Inputs ks xs vs) (body : Raw) :
-    Action g ks (Eliminators.apps (closeLams xs.length body) xs)
+    (graph : readGraph h dag = some g) (read : Inputs env xs vs) (body : Raw) :
+    Action g env (Eliminators.apps (closeLams xs.length body) xs)
       (instantiate xs.reverse 0 body) (applyInputs vs) := by
   induction read generalizing body with
   | nil =>
@@ -506,8 +508,9 @@ private theorem active {body arg : Raw} (xs : List Raw)
   | cons x _ ih => exact ih (body:=.app body arg) (arg:=x) (fun h => start h.1)
 
 theorem verified_inputs {n fs goal objects xs vs}
-    (graph : readGraph h dag = some g) (normalGoal : normal goal = goal) (roles : bodyRoles n [] goal = some ks)
-    (read : Inputs ks xs vs) (more : xs ≠ [])
+    (graph : readGraph h dag = some g)
+    (roles : bodyLayout n (layout objects) goal = some env)
+    (read : Inputs env xs vs) (more : xs ≠ [])
     (src : Represents g (closeLams n (Demand.plug fs
       (Eliminators.apps (closeLams xs.length body) xs))) e)
     (ok : Index.verify objects goal e) :
@@ -522,7 +525,7 @@ theorem verified_inputs {n fs goal objects xs vs}
     | nil => contradiction
     | cons x xs => exact active xs (by simp [closeLams,MethodStep.inert])
   obtain ⟨u,whereAt,view,valid,fit,sim⟩ :=
-    lift_action (gs:=Index.signature objects) graph normalGoal (by simp [ObjectSlots]) roles hot (consume_inputs graph read body)
+    lift_action (gs:=Index.signature objects) graph rfl roles hot (consume_inputs graph read body)
       src typed fits
   refine ⟨u,whereAt,view,?_,sim.run_eq used⟩
   simp only [Index.verify,Bool.and_eq_true,decide_eq_true_eq]

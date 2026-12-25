@@ -221,9 +221,11 @@ checked reduction after erasure, preserving any remaining caller
 frames. [Mixed methods](formal/MixedMethod.lean) consume successive
 arithmetic and object fields at their declared grades.
 [Object substitution](formal/IndexSupply.lean) lifts any checked
-argument through all four binder roles. Extend
-[field recognition](formal/ObjectField.lean) to more application
-forms and generalize substitution to erased types and motives.
+argument through all four binder roles.
+[Field recognition](formal/ObjectField.lean) follows ordinary
+applications, additive projections and sum cases using the checked
+result shapes of lexical and global slots. Extend shape inference and
+substitution to erased types and motives.
 Follow intervening beta steps and unfolding, support subject-dependent
 motives and mixed type and natural telescopes, and prove evaluator
 refinement.

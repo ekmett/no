@@ -21,7 +21,10 @@ enum Stage {
 enum Alternative<'a> {
     Handler(Stage, &'a str),
     StopEarly(usize, &'a str),
-    EagerChild(usize),
+    EagerChild {
+        fields: usize,
+        which: usize,
+    },
     Witness(&'a str),
     ChildIndex(&'a str),
     Sibling,
@@ -39,7 +42,7 @@ impl Alternative<'_> {
     fn stage(&self) -> Option<Stage> {
         match self {
             Self::Handler(stage, _) => Some(*stage),
-            Self::EagerChild(_) => Some(Stage::Prefix(1)),
+            Self::EagerChild { fields, .. } => Some(Stage::Prefix(*fields)),
             Self::StopEarly(n, _) => Some(Stage::Prefix(*n)),
             _ => None,
         }
@@ -267,18 +270,19 @@ fn early_child(
     k: &mut Kernel,
     original: Id,
     step: &Step,
+    fields: usize,
     which: usize,
 ) -> Result<(Id, Vec<Id>), String> {
     let [selected, beta] = step.stages.as_slice() else {
-        return Err("expected a selected method and its first beta".into());
+        return Err("expected a selected method and its field substitutions".into());
     };
     let (arm, mut args) = spine(k, *selected);
-    let (method, fields) = spine(k, step.immediate);
-    assert_eq!(fields, args);
+    let (method, original_args) = spine(k, step.immediate);
+    assert_eq!(original_args, args);
     let (residual, pending) = spine(k, *beta);
-    assert_eq!(pending, args[1..]);
+    assert_eq!(pending, args[fields..]);
     let fold = spine(k, original).0;
-    let child = args
+    let child = args[fields..]
         .iter_mut()
         .filter(|id| spine(k, **id).0 == fold)
         .nth(which)
@@ -289,7 +293,7 @@ fn early_child(
     *child = reduced;
     Ok((
         apply(k, method, &args),
-        vec![apply(k, arm, &args), apply(k, residual, &args[1..])],
+        vec![apply(k, arm, &args), apply(k, residual, &args[fields..])],
     ))
 }
 
@@ -432,8 +436,8 @@ fn probe(
                 }
                 graph(&mut k, alt_ty, wrong.immediate)?
             }
-            Alternative::EagerChild(which) => {
-                let (early, chosen) = early_child(&mut k, original, &step, *which)?;
+            Alternative::EagerChild { fields, which } => {
+                let (early, chosen) = early_child(&mut k, original, &step, *fields, *which)?;
                 wrong_stages = chosen;
                 graph(&mut k, ty, early)?
             }
@@ -1034,6 +1038,71 @@ fn object_handlers(input: &mut String) -> Result<(), String> {
         "x y => finish nat <x,x> (z => merge y z)",
         &[Handler(Stage::Prefix(2), &pack("z y"))],
     )?;
+
+    // The same application has two projections. Its object component
+    // can feed a further ordinary application. Its opaque
+    // natural component cannot stand for an arithmetic index.
+    for (ty, field, stage) in [
+        ("a", "(snd (f n)) base", Stage::Pending),
+        ("nat", "fst (f n)", Stage::Opaque),
+    ] {
+        let call = |ctor: &str| {
+            format!(
+                "f n x => box_case {{a -o a}} {{0}} ({ctor} ({field}))
+                   <v z => l v z, v z => r v z> x"
+            )
+        };
+        probe(
+            input,
+            &format!(
+                "a : type. base : a. l : {ty} -o a -o a. r : {ty} -o a -o a.
+                 %data box : nat -> type where
+                   left : {ty} -o box 0. right : {ty} -o box 0.
+                 %end."
+            ),
+            "(pi (1 i : nat). nat & (a -o a)) -o nat -o a -o a",
+            &call("left"),
+            &format!("f n x => l ({field}) x"),
+            &[Handler(stage, &call("right"))],
+        )?;
+    }
+
+    // Specialization at a type argument would require resolving t.
+    // Keep the application pending even when the actual t is a.
+    let polymorphic =
+        |ctor: &str| format!("x => box_case {{a}} {{0}} ({ctor} (id a x)) <u => l u, u => r u>");
+    probe(
+        input,
+        "a : type. id : pi (0 t : type). t -o t. l : a -o a. r : a -o a.
+         %data box : nat -> type where
+           left : a -o box 0. right : a -o box 0.
+         %end.",
+        "a -o a",
+        &polymorphic("left"),
+        "x => l (id a x)",
+        &[Handler(Stage::Opaque, &polymorphic("right"))],
+    )?;
+
+    // Only the right branch supplies a result shape for cases.
+    // The second field reuses the left identity lambda on its own.
+    let branch = |ctor: &str| {
+        format!(
+            "x => box_case {{a}} {{0}} ({ctor} (cases x (z => z) go) (z => z))
+                   <u f => l u f, v f => r v f>"
+        )
+    };
+    probe(
+        input,
+        "a : type. go : a -o a.
+         l : a -o (a -o a) -o a. r : a -o (a -o a) -o a.
+         %data box : nat -> type where
+           left : a -o (a -o a) -o box 0. right : a -o (a -o a) -o box 0.
+         %end.",
+        "(a + a) -o a",
+        &branch("left"),
+        "x => l (cases x (z => z) go) (z => z)",
+        &[Handler(Stage::Beta, &branch("right"))],
+    )?;
     Ok(())
 }
 
@@ -1188,8 +1257,8 @@ fn handlers(input: &mut String) -> Result<(), String> {
         ],
     )?;
 
-    // The two live hypotheses have different grades. Reducing either
-    // leaf would produce a convertible but later method application.
+    // The index and both constructors substitute. Their recursive
+    // calls stay pending, even when either can reduce to a leaf.
     probe(
         input,
         "%data tree : nat -> type where
@@ -1200,7 +1269,7 @@ fn handlers(input: &mut String) -> Result<(), String> {
         "tree_ind (i b => tree i) {add 0 1} (fork 0 leaf bud)
           <bud, <leaf, i l r u v => fork i u v>>",
         "fork 0 bud leaf",
-        &[Alternative::EagerChild(0), Alternative::EagerChild(1)],
+        &[0, 1].map(|which| Alternative::EagerChild { fields: 3, which }),
     )?;
 
     // An opaque handler is a valid dispatch without an inline selection.

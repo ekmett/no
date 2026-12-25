@@ -56,10 +56,8 @@ theorem core_inert {s : Signature} {g : Graph} {cs i a n}
 
 theorem erased_inert {allow} (shape : ErasedOperand x allow) : inert allow x := by
   induction shape with
-  | var => exact True.intro
   | index => exact ix _
   | form => exact form _
-  | app _ _ l r => exact ⟨l,r⟩
   | lam _ ih => exact ⟨rfl,ih⟩
 
 theorem excludes (step : MethodStep x y) (shape : ErasedOperand x) : False :=
