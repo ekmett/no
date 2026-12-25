@@ -718,7 +718,7 @@ constructors of a finite enumeration and check each resulting value.
 An opaque or unsupported computation can still leave a branch unresolved.
 
 Inside a decision, search can unfold a transparent predicate applied
-to its scalar arguments, including a predicate with no arguments.
+to its arguments, including a predicate with no arguments.
 For `small : nat -> type = x => lt x 2.`, the guard `small x & lt 0 1`
 uses the bound on `x` and takes a single `decide` proof. A direct premise
 `small x -> p x` still calls `small` and can also use named proofs.
@@ -726,7 +726,7 @@ Aliases such as `p : nat -> type = small.` use the same decision when
 fully applied. Opaque predicates and unsupported higher-order arguments
 can leave a guard unresolved.
 
-Two active scalar decisions can share named proofs. For example,
+Two active decisions can share named proofs. For example,
 
 ```
 a : nat -> type = x => lt x 2.
@@ -765,6 +765,25 @@ Comparisons within a conjunction or negation, generated bounds and
 untyped rule guards still check arithmetic. For example, the assumption
 `first` cannot discharge `lt 5 3 & ne 5 3`. A bounded arithmetic export
 declines a predicate when extra proof choices can change its answers.
+
+A definition such as `b : type = lt 0 1.` has one `decide` branch
+even though it has no parameters. Other decisions can take data as
+inputs. Suppose `cost red` computes to 2 and `p` is defined by
+`p : color -> type = x => lt (cost x) 1.` Then `hit : p red.`
+can supply a proof of `lt 2 1` or of `p blue` if `cost blue` also
+computes to 2. The input colors need not be equal. A later premise
+can supply the color needed for the computation.
+
+If `u : color.` is opaque, `cost u` can remain stuck. An assumption
+`h : p u.` still proves `lt (cost u) 1`, and a proof declared at that
+comparison also proves `p u`. Matching checks the types and compares the
+operands by conversion. The separate `decide` branch needs numerical
+evidence and can remain unresolved.
+
+For a free color, matching a numeral can try the registered constructors.
+Matching a stuck result must also account for opaque subjects and for
+methods returning that same result. Search can try a checked finite
+family of facts here. Without that coverage it can report `unresolved`.
 
 The original argument slots stay available to all other constraints.
 A bound can enumerate inputs erased by multiplication by zero.

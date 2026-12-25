@@ -1,12 +1,13 @@
 //! A checked definition applied to distinct neutral numbers can yield
 //! an arithmetic expression without revealing the original arguments.
 //! Compare results, never infer equality of inputs from equal results.
-use super::{HashMap, Id, Kernel, Program, Term, View, INT, MAX_CHECK_DEPTH, NAT};
-use crate::frontend::{builtin, Operand};
+use super::{HashMap, HashSet, Id, Kernel, Program, Term, View, INT, MAX_CHECK_DEPTH, NAT};
+use crate::frontend::{builtin, Clause, ListIndex, Operand};
 
 // Scalar equality, decisions and named conclusions use the same neutral
 // slots and first-use equations. A raw conclusion already has its own
-// binder guards. Every other caller supplies the independent input sorts.
+// binder guards. Other callers retain every field, with numeric guards
+// only on the scalar domains.
 pub(super) struct Template {
     pub(super) arity: usize,
     pub(super) nodes: Vec<Term>,
@@ -19,6 +20,7 @@ impl Template {
         arity: usize,
         domains: Vec<Id>,
         fields: &mut [Id],
+        calls: bool,
     ) -> Result<Self, String> {
         let mut nodes = vec![Term::Free; arity];
         let mut setup = Vec::new();
@@ -26,17 +28,18 @@ impl Template {
             let guard = match domain {
                 INT => "$integer",
                 NAT => builtin::NATURAL,
-                _ => unreachable!(),
+                _ => continue,
             };
             setup.push(nodes.len());
             nodes.push(Term::Call(guard.into(), vec![i]));
         }
         let mut memo = HashMap::new();
         for field in fields.iter_mut() {
-            *field = lower(k, *field, arity, 0, &mut nodes, &mut memo)?.unwrap_or_else(|| {
-                nodes.push(Term::Pending);
-                nodes.len() - 1
-            });
+            *field =
+                lower(k, *field, arity, 0, &mut nodes, &mut memo, calls)?.unwrap_or_else(|| {
+                    nodes.push(Term::Pending);
+                    nodes.len() - 1
+                });
         }
         crate::anf::normalize(&mut nodes, fields, &mut setup);
         Ok(Self {
@@ -83,15 +86,11 @@ pub struct Calculation {
 impl Calculation {
     pub(super) fn project(
         k: &mut Kernel,
-        head: Id,
         term: Id,
-        arity: usize,
+        domains: Vec<Id>,
     ) -> Result<Option<Self>, String> {
-        let Some((domains, _)) = crate::frontend::computed::signature(k, head, arity)? else {
-            return Ok(None);
-        };
         let mut fields = [term];
-        let template = Template::project(k, arity, domains, &mut fields)?;
+        let template = Template::project(k, domains.len(), domains, &mut fields, false)?;
         let [result] = fields;
         if matches!(template.nodes[result], Term::Pending) {
             return Ok(None);
@@ -115,6 +114,7 @@ fn lower(
     depth: usize,
     nodes: &mut Vec<Term>,
     memo: &mut HashMap<Id, Id>,
+    calls: bool,
 ) -> Result<Option<Id>, String> {
     k.tick()?;
     if let Some(&id) = memo.get(&t) {
@@ -127,16 +127,31 @@ fn lower(
     let term = match Operand::read(k, exposed) {
         Some(Operand::Variable(i)) if i < arity => return Ok(Some(i)),
         Some(Operand::Literal(w, _)) => Term::Num(w),
-        Some(Operand::Widen(x)) => return lower(k, x, arity, depth + 1, nodes, memo),
+        Some(Operand::Widen(x)) => return lower(k, x, arity, depth + 1, nodes, memo, calls),
         Some(Operand::Binary(op, name, x, y)) if k.polynomial_head(op) => {
             let name = name.to_owned();
-            let Some(a) = lower(k, x, arity, depth + 1, nodes, memo)? else {
+            let Some(a) = lower(k, x, arity, depth + 1, nodes, memo, calls)? else {
                 return Ok(None);
             };
-            let Some(b) = lower(k, y, arity, depth + 1, nodes, memo)? else {
+            let Some(b) = lower(k, y, arity, depth + 1, nodes, memo, calls)? else {
                 return Ok(None);
             };
             Term::Call(name, vec![a, b])
+        }
+        // Decision fields may consume a named calculation or a case
+        // after views are known. Calculations themselves must close
+        // over arithmetic, so never introduce recursive calls there.
+        _ if calls => {
+            let Some((head, mut args)) = Operand::open_application(k, t) else {
+                return Ok(None);
+            };
+            for arg in &mut args {
+                let Some(slot) = lower(k, *arg, arity, depth + 1, nodes, memo, calls)? else {
+                    return Ok(None);
+                };
+                *arg = slot;
+            }
+            Term::Scalar(head, args)
         }
         _ => return Ok(None),
     };
@@ -147,25 +162,43 @@ fn lower(
 }
 
 impl Program {
+    pub fn head_equation(&self, rule: usize, goal: Id) -> bool {
+        self.head_equations.contains(&(rule, goal))
+    }
     // ANF emits operands before users. Post one call per distinct
     // application just before its first use. The template itself is
     // shared across clauses and instantiated only on the chosen branch.
-    pub(in crate::frontend) fn resolve_operands(&mut self, k: &mut Kernel) -> Result<(), String> {
-        if self.views.is_empty() {
-            return Ok(());
-        }
-        for c in self.clauses.iter_mut().filter(|c| c.constructor.is_some()) {
+    pub(super) fn resolve_operands(
+        &mut self,
+        k: &mut Kernel,
+        data_results: &HashSet<(Id, usize)>,
+    ) -> Result<(), String> {
+        let clauses = self
+            .clauses
+            .iter_mut()
+            .filter(|c| c.constructor.is_some())
+            .map(|c| (&mut c.nodes, &mut c.body));
+        let templates = self
+            .decisions
+            .values_mut()
+            .map(|plan| (&mut plan.template.nodes, &mut plan.template.setup));
+        for (nodes, body) in clauses.chain(templates) {
             let mut shared = HashMap::new();
             let mut setup = Vec::new();
-            for i in 0..c.nodes.len() {
-                if !matches!(c.nodes[i], Term::Scalar(..)) {
+            for i in 0..nodes.len() {
+                if !matches!(nodes[i], Term::Scalar(..)) {
                     continue;
                 }
-                let Term::Scalar(id, args) = std::mem::replace(&mut c.nodes[i], Term::Pending)
-                else {
+                let Term::Scalar(id, args) = std::mem::replace(&mut nodes[i], Term::Pending) else {
                     unreachable!()
                 };
                 let name = k.spelling(id).ok_or("missing operand")?;
+                // A nested definition can return a constructor. Keep
+                // that call intact for its consumer's checked LF read.
+                if data_results.contains(&(id, args.len())) {
+                    nodes[i] = Term::Call(name.to_owned(), args);
+                    continue;
+                }
                 if !matches!(
                     self.views.get(name).and_then(|v| v.get(&args.len())),
                     Some(View::Arithmetic(_) | View::Subject { .. })
@@ -179,27 +212,99 @@ impl Program {
                 }
                 let key = (id, args);
                 if let Some(&out) = shared.get(&key) {
-                    c.nodes[i] = Term::Link(out);
+                    nodes[i] = Term::Link(out);
                     continue;
                 }
-                c.nodes[i] = Term::Free;
-                let expr = c.nodes.len();
-                c.nodes.push(Term::Call(name, key.1.clone()));
-                setup.push((i, c.nodes.len()));
-                c.nodes.push(Term::Calculate(i, expr));
+                nodes[i] = Term::Free;
+                let expr = nodes.len();
+                nodes.push(Term::Call(name, key.1.clone()));
+                setup.push((i, nodes.len()));
+                nodes.push(Term::Calculate(i, expr));
                 shared.insert(key, i);
             }
             if !setup.is_empty() {
                 let mut setup = setup.into_iter().peekable();
-                for g in std::mem::take(&mut c.body) {
+                for g in std::mem::take(body) {
                     while let Some((_, d)) = setup.next_if(|&(i, _)| i < g) {
-                        c.body.push(d);
+                        body.push(d);
                     }
-                    c.body.push(g);
+                    body.push(g);
                 }
-                c.body.extend(setup.map(|(_, d)| d));
+                body.extend(setup.map(|(_, d)| d));
             }
+        }
+        if !self.decisions.is_empty() {
+            for (rule, c) in self.clauses.iter().enumerate() {
+                if c.constructor.as_deref().is_some_and(|f| f != "decide")
+                    && self.decisions.contains_key(&c.name)
+                {
+                    head_equations(k, c, |g| {
+                        self.head_equations.insert((rule, g));
+                    })?;
+                }
+            }
+        }
+        for plan in self.decisions.values_mut() {
+            plan.cost = plan.template.cost() + plan.fields.len();
         }
         Ok(())
     }
+}
+
+// ANF and later calculation sharing can give the same writer to both
+// a premise and a head. Trace all ordinary consumers first. A second
+// walk from the head sees only its private equations, independently of
+// goal order. Each slot expands at most once across both walks.
+fn head_equations(k: &mut Kernel, c: &Clause, mut record: impl FnMut(Id)) -> Result<(), String> {
+    let mut writers = HashMap::new();
+    let mut todo = Vec::new();
+    for &g in &c.body {
+        k.tick()?;
+        match c.nodes[g] {
+            Term::Define(out, rhs) | Term::Calculate(out, rhs) => {
+                writers.insert(out, (g, rhs));
+            }
+            _ => todo.push(g),
+        }
+    }
+    if writers.is_empty() {
+        return Ok(());
+    }
+    let mut seen = HashSet::new();
+    for head in [false, true] {
+        if head {
+            todo.extend_from_slice(&c.head);
+        }
+        while let Some(i) = todo.pop() {
+            k.tick()?;
+            if !seen.insert(i) {
+                continue;
+            }
+            if let Some(&(g, rhs)) = writers.get(&i) {
+                if head {
+                    record(g);
+                }
+                todo.push(rhs);
+            }
+            match &c.nodes[i] {
+                Term::Link(x) | Term::Define(_, x) | Term::Calculate(_, x) => todo.push(*x),
+                Term::Call(_, xs) | Term::Scalar(_, xs) => todo.extend_from_slice(xs),
+                Term::Apply(f, xs) => {
+                    todo.push(*f);
+                    todo.extend_from_slice(xs);
+                }
+                Term::Nil(index) | Term::Cons(index, ..) => {
+                    todo.extend(index.slot());
+                    if let ListIndex::Written { call, .. } = index {
+                        todo.push(*call);
+                    }
+                    if let Term::Cons(_, x, xs) = c.nodes[i] {
+                        todo.extend([x, xs]);
+                    }
+                }
+                Term::Free | Term::Num(_) | Term::Integer(_) | Term::Atom(..) | Term::Pending => (),
+            }
+        }
+    }
+    Ok(())
 }

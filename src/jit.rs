@@ -5,7 +5,7 @@ use crate::frontend::{
     builtin, negated_conjunction, Aggregate, Argument, Arithmetic, Candidate, Clause, DecisionPart,
     Id, Operand, Program, Term, Tree,
 };
-use crate::lf::{Kernel, Node, INT, NAT, TYPE};
+use crate::lf::{Kernel, INT, NAT};
 use crate::number::Word;
 use std::collections::{BTreeSet, HashMap};
 
@@ -142,46 +142,17 @@ impl Scalars {
     }
 }
 
-// Only fully abstracted numeric families with a decision body qualify.
-// A partial projection retains its pending guards and cannot specialize.
+// Keep the original telescope, including data slots without a numeric
+// guard. Only a nonempty family of naturals can be a permutation.
 pub fn lower(
     program: &mut Program,
     k: &Kernel,
     name: &str,
-    mut kind: Id,
-    mut body: Id,
+    sorts: &[Option<Id>],
+    body: Id,
     line: usize,
 ) {
-    let mut sorts = Vec::new();
-    let mut aliases = None;
-    while let Node::Pi(_, a, b, _) = k.node(kind) {
-        if let Node::Lam(_, rhs) = k.node(body) {
-            body = rhs;
-        } else if !Arithmetic::alias(k, body) {
-            return;
-        }
-        // Discovery has an immutable view of the checked signature. Only
-        // potentially reducible domains need an arena for normalization.
-        let sort = if matches!(k.node(a), Node::Const | Node::App(..)) && k.rigid_head(a).is_none()
-        {
-            let Ok(sort) = aliases.get_or_insert_with(|| k.clone()).whnf(a) else {
-                return;
-            };
-            sort
-        } else {
-            a
-        };
-        if !matches!(sort, NAT | INT) {
-            return;
-        }
-        sorts.push(sort);
-        kind = b;
-    }
     let arity = sorts.len();
-    if kind != TYPE || arity == 0 || !(Arithmetic::decision(k, body) || Arithmetic::alias(k, body))
-    {
-        return;
-    }
     let mut clause = Clause {
         label: name.to_string(),
         name: name.to_string(),
@@ -198,17 +169,21 @@ pub fn lower(
     if scalars.flatten(k, &mut clause, body, &mut shape).is_none() {
         return;
     }
-    for (i, sort) in sorts.into_iter().enumerate() {
-        if sort == INT {
-            scalars.integers.insert(i);
-            continue;
+    for (i, sort) in sorts.iter().enumerate() {
+        match *sort {
+            Some(NAT) => {
+                clause.body.push(clause.nodes.len());
+                clause
+                    .nodes
+                    .push(Term::Call(builtin::NATURAL.to_string(), vec![i]));
+            }
+            Some(INT) => {
+                scalars.integers.insert(i);
+            }
+            _ => (),
         }
-        clause.body.push(clause.nodes.len());
-        clause
-            .nodes
-            .push(Term::Call(builtin::NATURAL.to_string(), vec![i]));
     }
-    let natural = scalars.integers.is_empty();
+    let natural = scalars.integers.is_empty() && arity != 0 && sorts.iter().all(Option::is_some);
     for i in scalars.integers {
         clause.body.push(clause.nodes.len());
         clause

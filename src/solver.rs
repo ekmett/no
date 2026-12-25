@@ -73,6 +73,8 @@ enum Goal {
     Conflict,
     Conclusion(Id, usize, usize),
     CompareConclusion([Id; 3]),
+    Operand(Id),
+    FieldValue(Id, Id),
     Number(Id, Id),
     Subject(Id, usize, bool),
     Run(Id),
@@ -312,6 +314,9 @@ impl State {
             },
             Term::Call(f, a) if f == builtin::REIFY && a.len() == 1 => self.num(a[0], p),
             Term::Call(f, a) if a.len() == 2 => {
+                if matches!(self.head_index(id), Some(HeadIndex::Neutral)) {
+                    return None;
+                }
                 let f = arithmetic(f, a.len())?;
                 let x = self.num(a[0], p);
                 let y = self.num(a[1], p);
@@ -379,9 +384,9 @@ impl State {
     // even when the call on the other side has the very same name.
     fn equal(&mut self, i: Id, j: Id, p: &mut Pool, conversion: Conversion<'_>) -> Step {
         use crate::frontend::View;
-        let Some((prog, left)) = conversion else {
+        if conversion.is_none() && self.indices.is_empty() {
             return self.structural_equal(i, j, p);
-        };
+        }
         let (a, b) = (self.get(i), self.get(j));
         if matches!(self.heap[a], Term::Pending) || matches!(self.heap[b], Term::Pending) {
             return Step::Wait;
@@ -390,6 +395,22 @@ impl State {
             return Step::Done;
         }
         let free = self.free(a) || self.free(b);
+        // A checked neutral is already closed. A free slot can keep its
+        // LF spine, and two supplied operands need conversion.
+        for (id, other) in [(a, b), (b, a)] {
+            if matches!(self.heap[id], Term::Call(..))
+                && matches!(self.head_index(id), Some(HeadIndex::Neutral))
+            {
+                return if self.free(other) {
+                    self.link(other, id)
+                } else {
+                    Step::Reduce(id, other)
+                };
+            }
+        }
+        let Some((prog, left)) = conversion else {
+            return self.structural_equal(a, b, p);
+        };
         if free {
             match self.binding(a, b, p, prog, left) {
                 // An apparent cycle can disappear under reduction.
@@ -1031,7 +1052,7 @@ impl State {
         decoded: bool,
         mut payment: Option<(&mut usize, bool)>,
     ) -> Step {
-        let (Goal::Run(id) | Goal::Prove(id)) = goal else {
+        let (Goal::Run(id) | Goal::Prove(id) | Goal::Operand(id)) = goal else {
             unreachable!()
         };
         let conversion = payment
@@ -1050,7 +1071,9 @@ impl State {
             }
             Term::Calculate(out, call) => {
                 return match conversion {
-                    Some((prog, left)) => self.calculate(out, call, prog, left),
+                    Some((prog, left)) => {
+                        self.calculate(out, call, prog, left, matches!(goal, Goal::Operand(_)))
+                    }
                     None => Step::Wait,
                 }
             }
@@ -1232,8 +1255,10 @@ impl State {
         if !self.resolve_operands(&mut input, left) || !self.resolve_operands(&mut head, left) {
             return Step::Exhausted;
         }
-        let l = a.instantiate(&input, &mut self.heap, |i| self.goals.push(Goal::Run(i)));
-        let r = b.instantiate(&head, &mut self.heap, |i| self.goals.push(Goal::Run(i)));
+        let l = a.instantiate(&input, &mut self.heap, |i| {
+            self.goals.push(Goal::Operand(i))
+        });
+        let r = b.instantiate(&head, &mut self.heap, |i| self.goals.push(Goal::Operand(i)));
         let mut pending = false;
         for (&x, &y) in a.fields.iter().zip(&b.fields).rev() {
             let (x, y) = (l + x, r + y);
@@ -1394,6 +1419,8 @@ impl State {
             self.goals
                 .push(if rule.is_some_and(|(p, r)| p.positive_premise(r, g)) {
                     Goal::Prove(g + off)
+                } else if rule.is_some_and(|(p, r)| p.head_equation(r, g)) {
+                    Goal::Operand(g + off)
                 } else {
                     Goal::Run(g + off)
                 });
@@ -1700,7 +1727,10 @@ impl State {
                 let (xs, t) = self.brackets(id)?;
                 Some(Value::List(xs, t))
             }
-            Term::Call(f, args) if arithmetic(f, args.len()).is_none() => {
+            Term::Call(f, args)
+                if arithmetic(f, args.len()).is_none()
+                    || matches!(self.head_index(id), Some(HeadIndex::Neutral)) =>
+            {
                 if matches!(self.head_index(self.get(id)), Some(HeadIndex::Private)) {
                     None
                 } else {
@@ -2083,7 +2113,9 @@ impl Constraints {
         };
         let mut distinct = Vec::new();
         for (at, &job) in s.delayed.iter().enumerate() {
-            let Goal::Run(i) = job else { continue };
+            let (Goal::Run(i) | Goal::Operand(i)) = job else {
+                continue;
+            };
             let (name, a) = match &s.heap[s.get(i)] {
                 Term::Define(v, rhs) => {
                     constraints.definition(s, p, *v, *rhs);
@@ -2954,11 +2986,11 @@ fn drive(
                         }
                     }
                 }
-                Some(Goal::Number(out, call)) => {
+                Some(Goal::Number(out, call) | Goal::FieldValue(out, call)) => {
                     if matches!(output, Output::Assignment(_)) {
                         Step::Wait
                     } else {
-                        match prog.read_number(
+                        match prog.read_scalar(
                             output.kernel(),
                             p,
                             &s.heap,
@@ -2966,8 +2998,11 @@ fn drive(
                             call,
                             budget,
                         ) {
-                            Ok(Some(n)) => {
-                                s.replace(out, Term::Num(n));
+                            Ok(Some(Term::Link(_))) if matches!(job, Some(Goal::Number(..))) => {
+                                Step::Wait
+                            }
+                            Ok(Some(value)) => {
+                                s.replace(out, value);
                                 s.changed = true;
                                 Step::Done
                             }
@@ -2997,7 +3032,20 @@ fn drive(
                         }
                     }
                 }
-                Some(call @ (Goal::Run(id) | Goal::Prove(id))) => {
+                Some(call @ (Goal::Run(id) | Goal::Prove(id) | Goal::Operand(id))) => {
+                    if matches!(call, Goal::Operand(_)) && !matches!(output, Output::Assignment(_))
+                    {
+                        match s.match_operand(id, prog, output.kernel(), p, budget) {
+                            Ok(Some(true)) => continue,
+                            Ok(Some(false)) => {
+                                s.delayed.push(call);
+                                continue;
+                            }
+                            Ok(None) => (),
+                            Err(_) if *budget == 0 => continue,
+                            Err(e) => return Err(e),
+                        }
+                    }
                     // A callback only acquires its family when call resolves
                     // the prefix. The static premise graph cannot see it.
                     let step = s.call(
@@ -3199,7 +3247,9 @@ fn drive(
                 Step::Error(msg) => return Err(msg),
                 Step::Wait => {
                     if let Some(g) = job {
-                        // Once a callback selects a family without extra
+                        // A named operand keeps its role on retry: a
+                        // later pin can expose a neutral scalar. Once a
+                        // callback selects a family without extra
                         // proofs it suspends as an ordinary guard. Bounds
                         // and global propagation inspect those jobs.
                         s.delayed.push(match g {

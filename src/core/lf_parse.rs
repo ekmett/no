@@ -34,11 +34,12 @@ pub enum Request {
 }
 
 type Producer = fn(&mut Kernel, &[Id], Request) -> Result<String, String>;
+type Lower = fn(&mut Program, &Kernel, &str, &[Option<Id>], Id, usize);
 
 #[derive(Clone, Copy)]
 pub struct Discovery {
     pub produce: Producer,
-    pub lower: fn(&mut Program, &Kernel, &str, Id, Id, usize),
+    pub lower: Lower,
 }
 
 /// The raw declaration is only a proposal. Each edit is elaborated and
@@ -1809,7 +1810,9 @@ impl Parser {
             self.register(k, &name, a, id, line)?;
         } else if let (Some(driver), Some(rhs)) = (self.discovery, value) {
             self.program.register_alias(k, id, rhs);
-            (driver.lower)(&mut self.program, k, &name, a, rhs, line);
+            k.project(&mut self.projection, |k| {
+                self.program.project_decision(k, id, rhs, line, driver)
+            })?;
         }
         Ok(name)
     }

@@ -1,16 +1,87 @@
 //! A caller can supply arithmetic through a parameter, a list cell or
 //! a later binding. Reissue only a blocked numeric test. Keep the original
 //! application for proof readback and the original slots for all choices.
-use super::{builtin, Conversion, Goal, HeadIndex, Id, Program, State, Step, Term};
+use super::{builtin, Conversion, Goal, HeadIndex, Id, Kernel, Pool, Program, State, Step, Term};
 use crate::frontend::View;
 
 impl State {
+    // The template for a named proof has both sort guards and ANF
+    // equations. Keep normal scalar inversion unless a supplied field
+    // can be a neutral LF application. Only a checked, closed read can
+    // produce such a value. Leave the original input slots untouched.
+    pub(super) fn match_operand(
+        &mut self,
+        id: Id,
+        prog: &Program,
+        k: &mut Kernel,
+        p: &mut Pool,
+        left: &mut usize,
+    ) -> Result<Option<bool>, String> {
+        let Term::Define(out, expr) = self.heap[id] else {
+            return prog.check_domain(k, p, &self.heap, &self.indices, id, left);
+        };
+        let Term::Call(f, args) = &self.heap[expr] else {
+            return Ok(None);
+        };
+        let &[x, y] = args.as_slice() else {
+            return Ok(None);
+        };
+        let mut slots = [x, y, out];
+        if !self.resolve_operands(&mut slots, left) {
+            return Err("budget exhausted".into());
+        }
+        let [x, y, target] = slots;
+        let mut symbolic = matches!(self.heap[target], Term::Call(..))
+            && matches!(self.head_index(target), Some(HeadIndex::Neutral));
+        let mut suspend = symbolic;
+        for i in [x, y] {
+            let Term::Call(name, args) = &self.heap[i] else {
+                continue;
+            };
+            if matches!(
+                self.head_index(i),
+                Some(HeadIndex::Applied(Some(_)) | HeadIndex::Named(_))
+            ) {
+                continue;
+            }
+            symbolic = true;
+            // An open arithmetic definition still has its ordinary
+            // inverse. A blocked case may instead need a later pin.
+            suspend |= !matches!(prog.view(name, args.len()), Some(View::Arithmetic(_)));
+        }
+        if !symbolic {
+            return Ok(None);
+        }
+        let op = match f.as_str() {
+            "+" => "add",
+            "*" => "mul",
+            "int_add" | "int_mul" | "sub" => f,
+            _ => return Ok(None),
+        };
+        let call = self.push(Term::Call(op.to_owned(), vec![x, y]));
+        match prog.read_scalar(k, p, &self.heap, &self.indices, call, left) {
+            Ok(Some(Term::Link(_))) => self.indices.push((call, HeadIndex::Neutral)),
+            Ok(Some(value)) => self.heap[call] = value,
+            Ok(None) => {
+                self.heap.pop();
+                return Ok(suspend.then_some(false));
+            }
+            Err(e) => {
+                self.heap.pop();
+                return Err(e);
+            }
+        }
+        self.goals.push(Goal::Equal(out, call));
+        Ok(Some(true))
+    }
+
     pub(super) fn calculate(
         &mut self,
         out: Id,
         call: Id,
         prog: &Program,
         left: &mut usize,
+        field: bool,
     ) -> Step {
         let Term::Call(f, args) = &self.heap[call] else {
             return Step::Wait;
@@ -29,7 +100,11 @@ impl State {
                     self.goals.push(Goal::Equal(out, result));
                     result
                 };
-                self.goals.push(Goal::Number(out, call));
+                self.goals.push(if field {
+                    Goal::FieldValue(out, call)
+                } else {
+                    Goal::Number(out, call)
+                });
                 Step::Done
             }
             _ => Step::Wait,

@@ -304,7 +304,6 @@ impl Program {
         }
         self.resolve_visibility(k, visible, dependent)?;
         self.resolve_views(k)?;
-        self.resolve_operands(k)?;
         for c in self.clauses.iter_mut().filter(|c| c.constructor.is_some()) {
             if c.nodes.iter().any(|n| matches!(n, Term::Pending)) {
                 // In particular, an opaque equality cannot become a call

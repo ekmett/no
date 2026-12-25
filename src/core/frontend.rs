@@ -126,6 +126,8 @@ impl Argument {
 pub enum HeadIndex {
     Named(Word),
     Applied(Option<Word>),
+    // A checked numeric application which remains stuck in LF.
+    Neutral,
     NatType,
     IntType,
     Private,
@@ -344,6 +346,7 @@ pub struct Program {
     blocked: HashSet<String>,
     decisions: HashMap<String, views::decision::Decision>,
     positive: HashSet<(usize, Id)>,
+    head_equations: HashSet<(usize, Id)>,
 }
 
 // The common arithmetic fragment of family bodies and constructor
@@ -497,6 +500,7 @@ pub fn negated_conjunction(
 #[derive(Default)]
 struct Frame<'a> {
     checked: bool,
+    named_field: bool,
     vars: HashMap<String, Id>,
     binders: Vec<Option<Id>>,
     nodes: Vec<Term>,
@@ -713,7 +717,17 @@ impl Frame<'_> {
     }
 
     fn operand(&mut self, k: &Kernel, t: Id) -> Option<Id> {
-        let Some(op) = Operand::read(k, t) else {
+        // Keep a closed or rigid LF application for the checked field
+        // read. A later premise can supply an argument of an opaque
+        // function. Open definitions still use their arithmetic views.
+        let op = Operand::read(k, t);
+        if self.named_field
+            && matches!(op, None | Some(Operand::Scalar(_)))
+            && (k.fixed_under(t, 0) || k.rigid_head(t).is_some())
+        {
+            return self.lower(k, t);
+        }
+        let Some(op) = op else {
             let value = Operand::application(k, t, |arg| self.operand(k, arg));
             return Some(self.put(value.unwrap_or(Term::Pending)));
         };
@@ -898,6 +912,14 @@ impl Program {
         } else if partial {
             None
         } else {
+            // Classify only the checked result. The premise projections
+            // above and the separate source query keep their own rules.
+            f.named_field = typed
+                && matches!(k.node(t), Node::App(..))
+                && match k.rigid_head(t) {
+                    Some(head) => k.comparison_head(head),
+                    None => views::decision::raw(k, t)?,
+                };
             f.goal(k, t)
         };
         let head_id = match head {

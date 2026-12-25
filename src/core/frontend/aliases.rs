@@ -5,8 +5,7 @@ use crate::lf::{INT, MAX_CHECK_DEPTH, NAT, TYPE};
 use crate::lf_parse::Discovery;
 use crate::scope::visible;
 
-// The same eligibility check protects incomplete constructor heads
-// and the predicate applications exposed by a transparent definition.
+// Only independent scalar slots can exclude a partially projected head.
 pub(super) fn scalar_spine(k: &mut Kernel, mut t: Id) -> Result<Option<(Id, Vec<Id>)>, String> {
     let mut args = Vec::new();
     while let Node::App(f, x) = k.node(t) {
@@ -102,10 +101,7 @@ fn guard(k: &mut Kernel, t: Id, depth: usize) -> Result<Id, String> {
         return Err("arithmetic decision too deep".into());
     }
     k.tick()?;
-    let t = if !Arithmetic::decision(k, t)
-        && Arithmetic::alias(k, t)
-        && scalar_spine(k, t)?.is_some()
-    {
+    let t = if !Arithmetic::decision(k, t) && Arithmetic::alias(k, t) {
         k.whnf(t)?
     } else {
         t
@@ -193,6 +189,51 @@ fn premises(k: &mut Kernel, ty: Id) -> Result<Id, String> {
 }
 
 impl Program {
+    // Project only the original syntax and stable numeric sort IDs.
+    // A transparent predicate can consume other inputs, including none.
+    pub(crate) fn project_decision(
+        &mut self,
+        k: &mut Kernel,
+        head: Id,
+        mut body: Id,
+        line: usize,
+        discovery: Discovery,
+    ) -> Result<(), String> {
+        let mut kind = k.constant_type(head);
+        let mut sorts = Vec::new();
+        while let Node::Pi(_, domain, rest, _) = k.node(kind) {
+            k.tick()?;
+            if let Node::Lam(_, rhs) = k.node(body) {
+                body = rhs;
+            } else if !Arithmetic::alias(k, body) {
+                return Ok(());
+            }
+            sorts.push(match k.whnf(domain)? {
+                sort @ (NAT | INT) => Some(sort),
+                _ => None,
+            });
+            kind = rest;
+        }
+        if kind != TYPE || !(Arithmetic::decision(k, body) || Arithmetic::alias(k, body)) {
+            return Ok(());
+        }
+        // A type alias alone need not have a decision. Only the shape
+        // of the fully applied checked family can establish this.
+        if !Arithmetic::decision(k, body) || !matches!(k.node(body), Node::App(..)) {
+            let mut term = head;
+            for index in 0..sorts.len() {
+                let arg = k.push(Node::Var(index));
+                term = k.push(Node::App(term, arg));
+            }
+            if !super::views::decision::raw(k, term)? {
+                return Ok(());
+            }
+        }
+        let name = k.spelling(head).ok_or("missing decision family")?;
+        (discovery.lower)(self, k, name, &sorts, body, line);
+        Ok(())
+    }
+
     // Re-project in the stable search arena. Only the original visible
     // declaration supplies the type or body. Replace a clause in place
     // to preserve alternative order and multiplicity.
@@ -221,7 +262,7 @@ impl Program {
                 if body == reduced {
                     continue;
                 }
-                (discovery.lower)(&mut projected, k, &c.label, ty, reduced, c.line);
+                projected.project_decision(k, decl, reduced, c.line, discovery)?;
             } else {
                 let reduced = premises(k, ty)?;
                 if ty == reduced {

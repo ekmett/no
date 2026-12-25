@@ -495,6 +495,24 @@ ask : nat -> type. valid : ask 7.
         assert counts == {"b 0": (1, Fraction(1,4)), "b 1": (2, Fraction(1,2)),
                           "b 5": (1, Fraction(1,4))}
         assert rejected == (0, 0)
+    # A data-indexed proof can contribute a scalar outside the bound.
+    priced = ("%data color : type where red : color. blue : color. %end. "
+              "cost : color -> nat = x => case x of red => 2 | blue => 3 end. "
+              "p : color -> type = x => lt (cost x) 1. hit : p red. "
+              "a : nat -> type = x => lt x 1. %query all a _.")
+    for opts in ((), ("--cold",)):
+        _, counts, rejected = classes(priced, "--weight", "hit=3", *opts)
+        assert counts == {"a 0": (1, Fraction(1,4)), "a 2": (1, Fraction(3,4))}
+        assert rejected == (0, 0)
+    # A calculation can ignore its data parameter. Both the decision
+    # and the named constructor prove the same pinned result.
+    fixed = ("color : type. red : color. blue : color. cost : color -> nat = x => 2. "
+             "p : color -> type = x => lt (cost x) 3. hit : p red. %query all p blue.")
+    assert run(fixed) == ["p blue", "p blue"]
+    # An erased data parameter is still open when nothing pins it.
+    unused = "%use lists. p : list nat -> type = xs => lt 2 1. hit : p [0]. "
+    assert run(unused + "%query all p [1].") == ["p [1]"]
+    assert run(unused + "%query all p _.") == ["unresolved"]
     # A positive primitive premise keeps its proof argument. A later
     # assumption can supply the field even if decide rejects that path.
     trust = ("p : nat -> type. extra : lt 2 1 -> p 9. good : p 8. "
@@ -510,6 +528,15 @@ ask : nat -> type. valid : ask 7.
     for guard in ("(lt 2 1 & lt 1 2)", "not (not (lt 2 1))"):
         assert run(trust.replace("lt 2 1 ->", guard + " ->")) == ["p 8"]
     assert run("bad : lt 2 1. %rule t : lt 2 1 -> p 1. %query p 1.") == ["no_answer"]
+    # An application nested in a raw comparison head leaves the
+    # original arithmetic choice and both successful intervals intact.
+    direct = "hit : lt (add 1 2) 4. other : lt 1 4. %query all lt 1 4."
+    computed = "f : nat -> nat = x => x. " + direct.replace("add 1", "add (f 1)")
+    for flags in [(), ("--weight", "hit=2"), ("--cold", "--weight", "other=3")]:
+        assert run(computed, "--bit-depth", "8", *flags) == run(direct, "--bit-depth", "8", *flags)
+    via = ("f : nat -> nat = x => x. p : nat -> type = n => lt n 4. "
+           "hit : p (add (f 2) 2). %query all lt _ 4.")
+    assert sorted(classes(via)[0]) == [f"lt {n} 4" for n in range(5)]
     # A one-clause census would omit the only named answer.
     sig = "a : nat -> type = x => lt x 2. b : nat -> type = a. two : b 5. "
     assert sorted(run(sig + "%query all a _.", "--draw-answers")) == ["a 0","a 1","a 5"]

@@ -409,8 +409,14 @@ perm_alias=("bound : nat -> type = x => lt 0 x & lt x 3. "
 assert run(perm_alias,flags=("--jit-proof",))
 query=perm_alias+" %query all arrange _ _."
 assert run(query)==run(query,flags=("--no-jit",))==["arrange 1 2","arrange 2 1"]
-guarded="p : nat -> type. use : (q (x => x) & lt 0 1) -> p 1. %query all p _."
-assert run("q : (nat -o nat) -> type = f => lt (f 1) 2. "+guarded)==["unresolved"]
+# Unfold a supplied function in a closed guard. An open function
+# variable still requires a witness before the comparison can reduce.
+function = "q : (nat -o nat) -> type = f => lt (f 1) 2. "
+guarded = "p : nat -> type. use : (q (x => x) & lt 0 1) -> p 1. %query all p _."
+assert run(function + guarded) == ["p 1"]
+assert run(function.replace("(f 1) 2", "(f 1) 1") + guarded) == ["no_answer"]
+unknown = "p : nat -> type. use : pi (0 f : nat -o nat). (q f & lt 0 1) -> p 1. %query all p _."
+assert run(function + unknown) == ["unresolved"]
 alias="above : pi (0 n : nat). type = lt 1. p : nat -> type. "
 assert run(alias+"a : pi (0 lt : nat). (above lt & ne lt 3) -> p lt. %query p 2.")==["p 2"]
 assert run(alias+"a : pi (0 lt : nat -> type). (lt 2 & above 2) -> p 1. %query all p _.")==["unresolved"]

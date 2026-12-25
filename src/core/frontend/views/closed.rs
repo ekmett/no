@@ -3,7 +3,7 @@
 //! assignment or an unchecked source suggestion.
 use super::{Builder, Reduction, Structure};
 mod indices;
-use crate::frontend::{HashMap, HeadIndex, Id, Kernel, Node, Program, Term};
+use crate::frontend::{builtin, HashMap, HeadIndex, Id, Kernel, Node, Program, Term};
 use crate::lf::{INT, MAX_CHECK_DEPTH, NAT, TYPE};
 use crate::number::{Digits, Pool};
 use crate::scope::{visible, Scope};
@@ -161,9 +161,55 @@ impl<'a> Reader<'a> {
 }
 
 impl Program {
-    // The same checked read as conversion, but the consumer needs an
-    // actual number. An open or opaque result cannot discharge a guard.
-    pub fn read_number(
+    // Named proof inputs need a checked sort, even when the operand
+    // is neutral. Some(false) suspends an open elimination. None leaves
+    // literals, variables and arithmetic with the ordinary guard.
+    pub fn check_domain(
+        &self,
+        k: &mut Kernel,
+        pool: &Pool,
+        heap: &[Term],
+        indices: &[(Id, HeadIndex)],
+        guard: Id,
+        left: &mut usize,
+    ) -> Result<Option<bool>, String> {
+        let Term::Call(name, args) = &heap[guard] else {
+            return Ok(None);
+        };
+        if !matches!(name.as_str(), builtin::NATURAL | "$integer") {
+            return Ok(None);
+        }
+        // A field equation may have added links to the original input.
+        let Term::Link(mut arg) = heap[args[0]] else {
+            return Ok(None);
+        };
+        if !matches!(heap[arg], Term::Call(..) | Term::Link(_)) {
+            return Ok(None);
+        }
+        k.isolated(left, |k| {
+            while let Term::Link(next) = heap[arg] {
+                k.tick()?;
+                arg = next;
+            }
+            let Term::Call(f, xs) = &heap[arg] else {
+                return Ok(None);
+            };
+            let mut reader = Reader::new(pool, heap, indices, &self.scope);
+            if let Some((_, _, kind)) = reader.checked(k, arg)? {
+                if kind == NAT || (kind == INT && name == "$integer") {
+                    return Ok(Some(true));
+                }
+            }
+            Ok(
+                matches!(self.view(f, xs.len()), Some(super::View::Subject { .. }))
+                    .then_some(false),
+            )
+        })
+    }
+
+    // A closed neutral scalar can inhabit a field of a named proof.
+    // Only a numeral can discharge an arithmetic demand.
+    pub fn read_scalar(
         &self,
         k: &mut Kernel,
         pool: &mut Pool,
@@ -171,7 +217,7 @@ impl Program {
         indices: &[(Id, HeadIndex)],
         id: Id,
         left: &mut usize,
-    ) -> Result<Option<crate::number::Word>, String> {
+    ) -> Result<Option<Term>, String> {
         k.isolated(left, |k| {
             let mut reader = Reader::new(pool, heap, indices, &self.scope);
             let Some((term, _, NAT | INT)) = reader.checked(k, id)? else {
@@ -179,9 +225,9 @@ impl Program {
             };
             let value = k.whnf(term)?;
             let (Node::Num(n) | Node::Integer(n)) = k.node(value) else {
-                return Ok(None);
+                return Ok(Some(Term::Link(id)));
             };
-            super::import_number(k, pool, n).map(Some)
+            super::import_number(k, pool, n).map(|n| Some(Term::Num(n)))
         })
     }
 

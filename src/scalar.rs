@@ -606,8 +606,23 @@ impl<'a> Builder<'a> {
                 self.factor(scope, Relation::Equal([v, bound]));
             }
         }
+        // A checked decision may ignore a data argument. Its free
+        // input is not a scalar wire, even if the body uses only numbers.
+        // Check the original slots before caller aliases can merge them.
+        let mut domains = clause
+            .constructor
+            .as_ref()
+            .map(|_| std::collections::HashSet::new());
         for &g in &clause.body {
             self.goal(scope, &clause.nodes, g)?;
+            if let (Some(seen), Term::Call(op, xs)) = (&mut domains, &clause.nodes[g]) {
+                if let Some(Relation::Domain(_, [slot])) = Relation::guard(op, xs) {
+                    seen.insert(slot);
+                }
+            }
+        }
+        if domains.is_some_and(|seen| clause.head.iter().any(|slot| !seen.contains(slot))) {
+            return Err(format!("AIR needs scalar arguments for {name}"));
         }
         Ok(())
     }

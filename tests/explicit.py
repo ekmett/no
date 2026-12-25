@@ -258,6 +258,106 @@ with tempfile.TemporaryDirectory() as tmp:
     assert sorted(run(no, source).splitlines()) == sorted(expected)
     assert sorted(run(no, "--draw-answers", source).splitlines()) == sorted(set(expected))
 
+    # A comparison can have an empty telescope or depend on data.
+    source.write_text("b : type = lt 0 1. dead : ne 0 0 -o b. %query b.")
+    assert run(no, "--bits", "0", "--proof-graph", source) == compile_proof(
+        source, "%check decide : b.")
+    source.write_text("b : type = lt 2 1. raw : lt 2 1. c : type = b. %query c.")
+    verify(source, run(no, "--proof-graph", source))
+    verify(source, "%check decide : c.", reject=True)
+    paint = ("%data color : type where red : color. blue : color. %end. "
+             "cost : color -> nat = x => case x of red => 2 | blue => 2 end. "
+             "p : color -> type = x => lt (cost x) 1. ")
+    colors = paint + "hit : p red. "
+    task = colors + "q : color -> type = p. %query q blue."
+    source.write_text(task)
+    graph = compile_proof(source, "%check hit : (q blue).")
+    assert run(no, "--no-jit", "--proof-graph", source) == graph
+    source.write_text(task.replace("blue => 2", "blue => 3"))
+    verify(source, graph, reject=True)
+    assert run(no, source).strip() == "no_answer"
+    for guards in ("p X -o pin X", "pin X -o p X"):
+        source.write_text(colors + "pin : color -> type. warm : pin red. cold : pin blue. "
+                          f"out : color -> type. r : {guards} -o out X. %query all out _.")
+        assert sorted(run(no, source).splitlines()) == ["out blue", "out red"]
+
+    # The inner function returns a color. Only the outer call needs
+    # to produce a number, even when both use case analysis.
+    nested = ("%data color : type where red : color. blue : color. %end. "
+              "flip : color -> color = x => case x of red => blue | blue => red end. "
+              "cost : color -> nat = x => case x of red => 2 | blue => 3 end. "
+              "p : color -> type = x => lt (cost (flip x)) 3. ")
+    source.write_text(nested + "%query all p _.")
+    assert run(no, source).splitlines() == ["p blue"]
+    source.write_text(nested + "%query p _.")
+    verify(source, run(no, "--bits", "1", "--proof-graph", source))
+
+    # A neutral elimination still has a type. The same three proofs
+    # match both spellings, even though arithmetic cannot decide either.
+    stuck = (paint + "u : color. q : color -> type = p. "
+             "direct : p u. raw : lt (cost u) 1. also : q u. ")
+    for goal in ("q u", "lt (cost u) 1"):
+        source.write_text(stuck + f"%query {goal}.")
+        verify(source, f"%check decide : ({goal}).", reject=True)
+        assert run(no, "--bits", "00", source).endswith(" unresolved\n")
+        for bits, proof in (("01", "direct"), ("10", "raw"), ("11", "also")):
+            graph = compile_proof(source, f"%check {proof} : ({goal}).")
+            assert run(no, "--bits", bits, "--proof-graph", source) == graph
+    source.write_text(stuck + "other : color -> nat = x => case x of "
+                      "red => 2 | blue => 3 end. %query lt (other u) 1.")
+    verify(source, "%check raw : (lt (other u) 1).", reject=True)
+    assert run(no, "--bits", "10", source).endswith(" no_answer\n")
+
+    # Inverting a named conclusion returns the numeral when available
+    # and the checked application when its subject is opaque.
+    invert = colors + "u : color. raw : lt (cost u) 1. a : nat -> type = n => lt n 1. "
+    source.write_text(invert + "%query all a _.")
+    assert sorted(run(no, source).splitlines()) == ["a (cost u)", "a 0", "a 2"]
+    source.write_text(paint + "hit : p X. %query all p _.")
+    assert sorted(run(no, source).splitlines()) == ["p blue", "p blue", "p red", "p red"]
+
+    # Opaque subjects and methods returning a neutral can both match.
+    # An open family prevents a coverage claim for the neutral target
+    # but does not obstruct inversion against a numeral.
+    family = paint + "u : color. "
+    for goal in ("p _", "lt (cost _) 1"):
+        source.write_text(family + f"hit : p u. %query {goal}.")
+        claim = f"%check hit : ({goal.replace('_', 'u')})."
+        assert run(no, "--proof-graph", source) == compile_proof(source, claim)
+    source.write_text(family + "f : color -> nat = x => case x of "
+                      "red => cost u | blue => 3 end. hit : p u. "
+                      "r : color -> type = x => lt (f x) 1. %query r _.")
+    assert run(no, "--proof-graph", source) == compile_proof(source, "%check hit : (r red).")
+    family += "opaque : color -> color. "
+    source.write_text(family + "hit : p u. %query all p _.")
+    assert run(no, source).strip() == "unresolved"
+    source.write_text(family + "hit : lt 2 1. %query all p _.")
+    assert sorted(run(no, source).splitlines()) == ["p blue", "p red"]
+
+    # A later pin can turn a compound field into a closed neutral.
+    # Distinct proofs at the same answer retain their paid intervals.
+    compound = ("%data color : type where red : color. blue : color. %end. "
+                "cost : color -> nat = x => case x of red => 2 | blue => 3 end. "
+                "u : color. p : color -> type = x => lt (add (cost x) 1) 4. hit : p u. ")
+    for premises, numerical, neutral in (("p X -> pin X", "decide warm", "hit other"),
+                                         ("pin X -> p X", "warm decide", "other hit")):
+        task = (compound + "pin : color -> type. warm : pin red. other : pin u. "
+                f"q : nat -> type. r : {premises} -> q 7. ")
+        source.write_text(task + "%query all q _.")
+        assert run(no, source).splitlines().count("q 7") == 2
+        source.write_text(task + "%query q _.")
+        for bits, x, args in (("00", "red", numerical), ("11", "u", neutral)):
+            graph = compile_proof(source, f"%check (r {{{x}}} {args}) : (q 7).")
+            assert run(no, "--bits", bits, "--proof-graph", source) == graph
+
+    source.write_text(compound + "a : nat -> type = z => lt z 4. %query a _.")
+    claim = "%check hit : (a (add (cost u) 1))."
+    assert run(no, "--bits", "0", "--proof-graph", source) == compile_proof(source, claim)
+    # An open arithmetic argument still admits ordinary inversion.
+    source.write_text("inc : nat -> nat = n => add n 1. p : nat -> type = x => lt (add x 1) 4. "
+                      "hit : p 2. %query all p (inc X).")
+    assert sorted(run(no, source).splitlines()) == ["p (inc 0)", "p (inc 1)", "p (inc 1)"]
+
     # Raw comparisons have one decide arm and one arm for each active
     # constructor. A later import can supply an earlier premise.
     (root / "Facts.no").write_text("bad : lt 2 1.")
@@ -272,6 +372,49 @@ with tempfile.TemporaryDirectory() as tmp:
         assert run(no, *flags, "--proof", source).strip() == claim
         assert run(no, *flags, "--proof-graph", source) == graph
     verify(source, claim.replace("Facts::bad", "decide"), reject=True)
+    # A closed child of an arithmetic result field can come from a
+    # private definition. Only the named proof becomes available.
+    (root / "Prices.no").write_text("double : nat -> nat = n => add n n.")
+    (root / "Bid.no").write_text("%import Prices. hit : lt (add (Prices::double 2) 1) 4.")
+    ask = "a : nat -> type = n => lt n 4. %query a 5."
+    source.write_text("%import Bid. " + ask)
+    assert run(no, source).strip() == "no_answer"
+    source.write_text("%import Bid. %open Bid. " + ask)
+    graph = compile_proof(source, "%check Bid::hit : (a 5).")
+    assert run(no, "--bits", "0", "--proof-graph", source) == graph
+    verify(source, "%check decide : (a 5).", reject=True)
+
+    # A raw comparison retains the unreduced term and the proof of
+    # each premise. Requiring the same term as a number still suspends.
+    neutral = ("%data color : type where red : color. blue : color. %end. "
+               "cost : color -> nat = x => case x of red => 2 | blue => 3 end. "
+               "u : color. pin : color -> type. chosen : pin u. ")
+    rule = "hit : pin X -> lt (add (cost X) 1) 4. "
+    goal = "p : color -> type = x => lt (add (cost x) 1) 4. %query p u."
+    source.write_text(neutral + rule + goal)
+    graph = compile_proof(source, "%check (hit {u} chosen) : (p u).")
+    assert run(no, "--no-jit", "--proof-graph", source) == graph
+    check = "not (ne (add (cost X) 1) (add (cost X) 1)) -> "
+    source.write_text(neutral + rule.replace("pin X -> ", "pin X -> " + check) + goal)
+    assert run(no, source).strip() == "unresolved"
+
+    # An opaque function still denotes a checked natural after a pin.
+    source.write_text("f : nat -> nat. pin : nat -> type. two : pin 2. "
+                      "hit : pin X -> lt (add (f X) 1) 4. "
+                      "a : nat -> type = x => lt x 4. %query a _.")
+    graph = compile_proof(source, "%check (hit {2} two) : (a (add (f 2) 1)).")
+    assert run(no, "--bits", "0", "--proof-graph", source) == graph
+
+    # ANF shares add X 1 between the premise and the conclusion.
+    # The original bound remains necessary when selecting this proof.
+    shared = ("pin : nat -> type. two : pin 2. "
+              "hit : pin X -> lt (add X 1) 5 -> lt (add X 1) 1. "
+              "a : nat -> type = x => lt x 1. %query a 3.")
+    source.write_text(shared)
+    verify(source, run(no, "--proof-graph", source))
+    source.write_text(shared.replace("1) 5", "1) 3"))
+    assert run(no, source).strip() == "no_answer"
+
     # A partial callback is resolved only after entering the outer rule.
     callback = ("p : pi (0 f : pi (0 x : nat). type). type. "
                 "t : pi (0 f : pi (0 x : nat). type). f 1 -> p f. ")
@@ -284,6 +427,10 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text("%use constraints. dup : ne 1 1. %query permutation 2 [1,1].")
     verify(source, run(no, "--proof-graph", source))
     assert run(no, source) == run(no, "--no-jit", source)
+    # An unused color still cannot be exported as a scalar wire.
+    source.write_text("color : type. p : color -> nat -> type = x n => lt n 3. %query p _ _.")
+    run(no, "--air", "16", source, reject=True)
+    run(no, "--separator", "16", "auto", source, reject=True)
     # Arithmetic exports cannot include extra proof arms.
     source.write_text("bad : lt 2 1. %query lt _ 1.")
     run(no, "--air", "16", source, reject=True)

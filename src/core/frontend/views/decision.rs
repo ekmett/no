@@ -1,6 +1,6 @@
 //! A direct call keeps its own arithmetic decision. A named proof
 //! matches by conversion of its conclusion, not by predicate spelling.
-use super::{arithmetic, visible, HashMap, Id, Kernel, Node, Program, Term, INT, NAT};
+use super::{arithmetic, visible, HashMap, Id, Kernel, Node, Program, Term};
 use crate::frontend::{Argument, Clause, Query};
 use crate::lf::TYPE;
 use crate::number::Word;
@@ -74,7 +74,7 @@ pub struct Decision {
     primitive: bool,
     decide: Option<usize>,
     named: Arc<[usize]>,
-    template: arithmetic::Template,
+    pub(super) template: arithmetic::Template,
     pub fields: Vec<Id>,
     pub cost: usize,
 }
@@ -103,14 +103,12 @@ impl Decision {
         } else {
             // Distinct neutral arguments preserve the mapping to the
             // caller's slots even if the body permutes or omits them.
+            // A nonscalar input can still determine a numeric operand.
             for i in 0..arity {
                 let Node::Pi(_, domain, body, _) = k.node(kind) else {
                     return Ok(None);
                 };
-                match k.whnf(domain)? {
-                    sort @ (NAT | INT) => domains.push(sort),
-                    _ => return Ok(None),
-                }
+                domains.push(k.whnf(domain)?);
                 let x = k.push(Node::Var(i));
                 t = k.push(Node::App(t, x));
                 kind = body;
@@ -126,7 +124,7 @@ impl Decision {
         else {
             return Ok(None);
         };
-        let template = arithmetic::Template::project(k, arity, domains, &mut fields)?;
+        let template = arithmetic::Template::project(k, arity, domains, &mut fields, true)?;
         let cost = template.cost() + fields.len();
         Ok(Some((
             key,

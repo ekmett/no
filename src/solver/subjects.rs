@@ -8,6 +8,27 @@ fn pay(left: &mut usize, n: usize) -> Option<()> {
     Some(())
 }
 
+fn split_facts(
+    k: &mut Kernel,
+    left: &mut usize,
+    select: impl FnOnce(&mut Kernel) -> Result<Option<Choice>, String>,
+) -> Option<Step> {
+    let mut step = Step::Wait;
+    let result = k.trial(left, |k| {
+        if let Some(choice) = select(k)? {
+            step = Step::Choose(choice);
+        }
+        Ok(String::new())
+    });
+    if *left == 0 {
+        return None;
+    }
+    Some(match result {
+        Ok(_) => step,
+        Err(e) => Step::Error(e),
+    })
+}
+
 impl State {
     pub(super) fn assign_constructor(&mut self, wire: Id, name: &str) {
         let value = self.push(Term::Call(name.into(), Vec::new()));
@@ -58,26 +79,32 @@ impl State {
                 };
                 let wire = self.root(slot, left)?;
                 if matches!(self.heap[wire], Term::Free) {
-                    let mut step = Step::Wait;
-                    let result = k.trial(left, |k| {
-                        if let Some(rules) =
+                    return split_facts(k, left, |k| {
+                        Ok(
                             crate::relational::erased_facts(k, prog, q, &instance.name, field)?
-                        {
-                            step = Step::Choose(Choice::Evidence { wire, rules });
-                        }
-                        Ok(String::new())
-                    });
-                    if *left == 0 {
-                        return None;
-                    }
-                    return Some(match result {
-                        Ok(_) => step,
-                        Err(e) => Step::Error(e),
+                                .map(|rules| Choice::Evidence { wire, rules }),
+                        )
                     });
                 }
             }
         }
         Some(Step::Wait)
+    }
+
+    // Only inspect the opposing fields once, at a prospective split.
+    // A pending result can have acquired a numeral through another premise.
+    fn needs_number(&self, out: Id, left: &mut usize) -> Option<bool> {
+        for &job in &self.delayed {
+            pay(left, 1)?;
+            let Goal::Equal(a, b) = job else { continue };
+            let (a, b) = (self.root(a, left)?, self.root(b, left)?);
+            if (a == out && matches!(self.heap[b], Term::Num(_) | Term::Integer(_)))
+                || (b == out && matches!(self.heap[a], Term::Num(_) | Term::Integer(_)))
+            {
+                return Some(true);
+            }
+        }
+        Some(false)
     }
 
     pub(super) fn split_subject(
@@ -92,8 +119,15 @@ impl State {
             pay(left, 1)?;
             let demands = match g {
                 Goal::Equal(a, b) => [Some((a, Some(b))), Some((b, Some(a)))],
-                // A scalar guard independently requires a numeral.
-                Goal::Number(_, call) => [Some((call, None)), None],
+                // A guard requires a numeral. A named field can also
+                // match an elimination stuck on an opaque inhabitant.
+                Goal::Number(_, call) | Goal::FieldValue(_, call) => [Some((call, None)), None],
+                Goal::Operand(i) => {
+                    let Term::Call(_, args) = &self.heap[i] else {
+                        continue;
+                    };
+                    [Some((args[0], None)), None]
+                }
                 _ => continue,
             };
             for (term, target) in demands.into_iter().flatten() {
@@ -144,12 +178,32 @@ impl State {
                     if rules[index] == usize::MAX {
                         rules[index] = i;
                         remaining -= 1;
-                        if remaining == 0 {
-                            return Some(Step::Choose(Choice::Constructor { wire, rules }));
-                        }
+                    }
+                    if remaining == 0 {
+                        break;
                     }
                 }
-                return Some(Step::Wait);
+                if rules.is_empty() || remaining != 0 {
+                    return Some(Step::Wait);
+                }
+                let field = match g {
+                    Goal::FieldValue(out, _) => Some(out),
+                    Goal::Operand(_) => Some(self.root(term, left)?),
+                    _ => None,
+                };
+                if let Some(out) = field {
+                    if !self.needs_number(out, left)? {
+                        // A neutral result can match another neutral or a
+                        // method body. Require the same coverage as for a
+                        // free proof argument, including opaque facts.
+                        return split_facts(k, left, |k| {
+                            let domain = k.lookup(&prog.clauses[rules[0]].name)?;
+                            Ok(crate::relational::nullary_facts(k, prog, q, domain)?
+                                .map(|rules| Choice::Constructor { wire, rules }))
+                        });
+                    }
+                }
+                return Some(Step::Choose(Choice::Constructor { wire, rules }));
             }
         }
         Some(Step::Wait)

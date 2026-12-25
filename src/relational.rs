@@ -105,6 +105,17 @@ pub(crate) fn erased_facts(
     else {
         return Ok(None);
     };
+    nullary_facts(k, program, q, domain)
+}
+
+// An unfixed proof field and a case subject facing a neutral target
+// both need the full active family, including opaque facts.
+pub(crate) fn nullary_facts(
+    k: &mut Kernel,
+    program: &Program,
+    q: &Query,
+    domain: Id,
+) -> Result<Option<Vec<usize>>, String> {
     let domain = k.whnf(domain)?;
     if matches!(domain, crate::lf::NAT | crate::lf::INT)
         || k.rigid_head(domain) != Some(domain)

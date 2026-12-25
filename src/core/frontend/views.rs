@@ -290,14 +290,15 @@ impl Program {
         }
         // A definition can only introduce earlier declarations. Visit in
         // reverse order so each head and arity is compiled at most once.
+        let mut data_results = HashSet::new();
         while let Some((head, arity)) = used.pop_last() {
-            if let Some(view) = self.project_view(k, head, arity, &mut used)? {
+            if let Some(view) = self.project_view(k, head, arity, &mut used, &mut data_results)? {
                 let name = k.spelling(head).unwrap().to_owned();
                 self.subjects |= matches!(view, View::Subject { .. });
                 self.views.entry(name).or_default().insert(arity, view);
             }
         }
-        Ok(())
+        self.resolve_operands(k, &data_results)
     }
 
     fn project_view(
@@ -306,26 +307,39 @@ impl Program {
         head: Id,
         arity: usize,
         used: &mut BTreeSet<(Id, usize)>,
+        data_results: &mut HashSet<(Id, usize)>,
     ) -> Result<Option<View>, String> {
         if k.partial_eliminator(head, arity) {
             return Ok(None);
         }
         let mut ty = k.constant_type(head);
+        let mut domains = Vec::new();
+        let mut independent = true;
         for _ in 0..arity {
+            k.tick()?;
             let kind = k.whnf(ty)?;
-            let Node::Pi(_, _, rest, _) = k.node(kind) else {
+            let Node::Pi(_, domain, rest, binder) = k.node(kind) else {
                 return Ok(Some(View::Pending));
             };
+            independent &= binder != super::Binder::Implicit && k.fixed_under(rest, 0);
+            domains.push(domain);
             ty = rest;
         }
-        let scalar = matches!(k.whnf(ty)?, NAT | INT);
+        let result = k.whnf(ty)?;
+        let scalar = matches!(result, NAT | INT);
+        if !scalar && k.rigid_head(result).is_some() {
+            data_results.insert((head, arity));
+        }
         let mut t = head;
         for i in 0..arity {
             let x = k.push(Node::Var(i));
             t = k.push(Node::App(t, x));
         }
-        if scalar && arity != 0 {
-            if let Some(calc) = Calculation::project(k, head, t, arity)? {
+        if scalar && arity != 0 && independent {
+            for domain in &mut domains {
+                *domain = k.whnf(*domain)?;
+            }
+            if let Some(calc) = Calculation::project(k, t, domains)? {
                 return Ok(Some(View::Arithmetic(calc)));
             }
         }
