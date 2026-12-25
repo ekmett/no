@@ -1570,6 +1570,16 @@ test to every permitted lexical order. It compares the rightmost
 occurrence of each slot and includes the slot’s whole marker class
 when that position changes.
 
+[`Rename.visible`](PlanRename.lean) identifies where the two free
+names differ, including transpositions that preserve the set of
+names. `Rename.forced_at` characterizes the permitted orientations
+from the normalized specialization. `Rename.agree` recovers the
+same canonical abstraction from either side.
+[`OrderCode.pin_rankable`](PlanOrder.lean) preserves every compatible
+order of the remaining positions. [`Symbolic.paired_rank`](PlanOrbit.lean)
+identifies success of the refined rank with the actual observation
+equation and the original marker classes.
+
 [`Capacity.supports_cons`](PlanCapacity.lean) distinguishes a rigid
 occurrence from an observation with a possible producer. At full
 capacity, `saturated` turns those requirements into a permutation.

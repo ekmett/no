@@ -1,6 +1,7 @@
 import PlanLinear
 import PlanTelescope
-import PlanStability
+import PlanRename
+import PlanOrder
 import PlanProfile
 import PlanRelation
 import Relative
@@ -878,11 +879,17 @@ structure Orbit where
   selection : List Nat
   indices : List Nat
   payload : Ty
+  change : Option Rename.Change
 
 def Orbit.refs (o : Orbit) := Tower.refs o.premises
 
+def Orbit.target (o : Orbit) (sel : List Nat) : Ty :=
+  match o.change with
+  | some c => if sel = c.other then c.target else o.payload
+  | none => o.payload
+
 def Orbit.ports (o : Orbit) (xs : List Nat) :=
-  (Tower.domains o.premises (xs.map Ix.var) o.payload).map Port.linear
+  (Tower.mapped o.premises (xs.map Ix.var) o.target).map Port.linear
 
 def Orbit.signature (o : Orbit) (goal : Ty) :=
   Ty.allMotive o.selection.length (Tower.body o.premises o.indices.length goal)
@@ -892,6 +899,17 @@ def Orbit.profile (o : Orbit) :=
 
 abbrev Orbit.Stable (o : Orbit) :=
   ∀ sel ∈ Tower.samples o.premises, Tower.Stable o.indices o.profile o.selection o.payload sel
+
+def Orbit.code (o : Orbit) := OrderCode.color o.profile (o.change.map fun c => (c.x,c.y,c.both))
+
+def Orbit.Verified (o : Orbit) : Prop :=
+  match o.change with
+  | none => o.Stable
+  | some c => c.Valid o.premises o.selection o.indices o.payload
+
+instance (o : Orbit) : Decidable o.Verified := by
+  unfold Orbit.Verified
+  cases o.change <;> infer_instance
 
 structure Heads where
   levels : List Nat
@@ -1140,6 +1158,28 @@ private def seed (k : Nat) (refs view offered : List (Nat × Nat)) : Option (Lis
   let xs ← (List.range k).mapM fun j => assigned.lookup j
   guard (Exchange.align offered (Markers.project view xs)).isSome
   return xs
+-- Two rigid samples must consume the two remaining observations.
+-- Keep both type orientations, rejecting an orientation only when
+-- its forced positions cannot be reached within the marker classes.
+private def paired (src : Sources) (o : Orbit) (others : List Ty) : Work (Option (List Orbit)) := do
+  let [p,q] := others | return none
+  let .family first _ := p | return none
+  let .family second _ := q | return none
+  unless rigidFamily src first && rigidFamily src second && p != q do return none
+  let [a,b] := Tower.samples o.premises | return none
+  unless o.selection == a do return none
+  let some (i,j,both) := Rename.positions a b | return none
+  spend ((o.indices.length+2) * ((dimensions p).1 + (dimensions q).1))
+  let some (x,y) := Rename.endpoints both o.indices p q | return none
+  let assign := fun (p q : Ty) (x y : Nat) => do
+    let place := fun i j => do
+      let indices ← OrderCode.pin o.profile o.indices i j x y
+      return {o with indices,payload := p,change := some ⟨b,q,i,j,x,y,both⟩}
+    if let some placed := place i j then return placed
+    -- A transposition needs just one representative for the set.
+    guard both
+    place j i
+  return some ((assign p q x y).toList ++ (assign q p y x).toList)
 
 -- Apply the same reservation rule as ordinary matching. An open
 -- producer means a label remains available as an observation, including
@@ -1160,7 +1200,11 @@ private def recognize (src : Sources) (goal : Ty) (d : Declaration) (k : Nat) :
   let offered := PlanTree.Capacity.slots (Markers.charge rigid) stock labels
   let (_,others) := Markers.split (keys.filter rigid) src.supply
   if let some xs := seed k refs view offered then
-    return some (others.eraseDups.map fun p => ⟨d.id,fields,selection,xs,p⟩)
+    let choices := others.eraseDups.map fun p => (⟨d.id,fields,selection,xs,p,none⟩ : Orbit)
+    if choices.all (fun o => decide o.Stable) then return some choices
+    let o::_ := choices | return none
+    unless keys.all rigid do return none
+    return ← paired src o others
   -- Debiting one rigid label for every occurrence would assume that
   -- the payloads agree before they have been observed. Different
   -- tuples can instead leave several distinct labels in the stock.
@@ -1177,7 +1221,7 @@ private def recognize (src : Sources) (goal : Ty) (d : Declaration) (k : Nat) :
     let remaining := PlanTree.Capacity.remainder stock (List.replicate copies p)
     unless (Exchange.align expected (Markers.classes remaining)).isSome do continue
     let some xs := seed k refs refs remaining | return none
-    out := ⟨d.id,fields,selection,xs,Markers.render p⟩ :: out
+    out := ⟨d.id,fields,selection,xs,Markers.render p,none⟩ :: out
   return some out.reverse
 
 -- Check and charge one representative for each candidate payload.
@@ -1186,9 +1230,6 @@ private def recognize (src : Sources) (goal : Ty) (d : Declaration) (k : Nat) :
 private def symbolic (src : Sources) (goal : Ty) (d : Declaration) (t : Template)
     (exposed : List Nat → List Ty → Bool) : Work (Option (List Heads)) := do
   let some os ← recognize src goal d t.rigid.indices | return none
-  -- A single varying alternative requires the general inference path
-  -- for this declaration, including all possible anchors.
-  unless os.all (fun o => decide o.Stable) do return none
   let mut out := []
   for o in os do
     let k := o.indices.length

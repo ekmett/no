@@ -91,25 +91,32 @@ def body (ds : List Field) (k : Nat) (goal : Ty) :=
 
 -- Only marker positions participate in the lexical permutation.
 -- Every sample, including a repeated one, remains a full operand.
-theorem arranged (ds : List Field) (xs : List Nat) (p : Ty) :
-    (domains ds (xs.map Ix.var) p).Perm
-      (List.replicate (ds.countP (fun f => f.reference.isNone)) p ++
-        (Markers.project (refs ds) xs).map Markers.render) := by
+theorem arranged (ds : List Field) (xs : List Nat) (p : List Nat → Ty) :
+    (mapped ds (xs.map Ix.var) p).Perm
+      ((samples ds).map p ++ (Markers.project (refs ds) xs).map Markers.render) := by
   induction ds with
   | nil => exact .refl _
   | cons d ds ih =>
     cases d with
-    | sample _ =>
-      simp only [domains,mapped,List.filterMap_cons,refs,Field.reference,List.countP_cons,
-        Option.isNone_none,ite_true,List.replicate_succ,List.cons_append]
-      exact ih.cons _
+    | sample sel =>
+      simp only [mapped,List.filterMap_cons,refs,Field.reference,samples,List.map_cons,List.cons_append]
+      exact ih.cons (p sel)
     | marker key j =>
-      simp only [domains,mapped,List.filterMap_cons,refs,Field.reference,List.countP_cons,
-        Option.isNone_some,Bool.false_eq_true,ite_false,Nat.add_zero,Markers.project]
+      simp only [mapped,List.filterMap_cons,refs,Field.reference,samples,Markers.project]
       rw [List.getElem?_map]
       cases h : xs[j]? with
       | none => exact ih
       | some i => exact (ih.cons (Ty.pred key (.var i))).trans List.perm_middle.symm
+
+theorem arranged_const (ds : List Field) (xs : List Nat) (p : Ty) :
+    (domains ds (xs.map Ix.var) p).Perm
+      (List.replicate (ds.countP (fun f => f.reference.isNone)) p ++
+        (Markers.project (refs ds) xs).map Markers.render) := by
+  have count : (samples ds).length = ds.countP (fun f => f.reference.isNone) := by
+    induction ds with
+    | nil => rfl
+    | cons d ds ih => cases d <;> simp [samples,Field.reference,ih]
+  simpa only [domains,List.map_const',count] using arranged ds xs (fun _ => p)
 
 def apply : List Ix → Ty → Option Ty
   | [], t => some t
@@ -188,12 +195,12 @@ private theorem chain_congr (link ds xs t) {p q : List Nat → Ty}
       | some x => exact congrArg (link (Ty.pred key x)) tail
 
 theorem specialized (ds) (order xs : List Nat) {p goal : Ty}
-    (hp : normal p = p) (hg : normal goal = goal)
+    (q : List Nat → Ty) (hp : ∀ sel ∈ samples ds, normal (q sel) = q sel) (hg : normal goal = goal)
     (same : ∀ sel ∈ samples ds, abstractMotive (arguments order xs) p =
-      abstractMotive (arguments sel xs) p) :
+      abstractMotive (arguments sel xs) (q sel)) :
     let ys := xs.map Ix.var
     apply ys (normal (instMotive (body ds xs.length goal) (abstractMotive (arguments order xs) p))) =
-      some (chain (arrow .one) ds ys (fun _ => p) goal) := by
+      some (chain (arrow .one) ds ys q goal) := by
   let ys := xs.map Ix.var
   let slots := boundIndices ys.length
   have atSlots :
@@ -208,19 +215,19 @@ theorem specialized (ds) (order xs : List Nat) {p goal : Ty}
     simp only [← arguments_map,slots,boundIndices_replace,instMany_weaken]
   dsimp only [body]
   rw [← show ys.length = xs.length from List.length_map _,apply_close,atSlots]
-  let q := abstractMotive (arguments order xs) p
-  refine congrArg some ((through (fun t => normal (instMotive t q))
+  let motive := abstractMotive (arguments order xs) p
+  refine congrArg some ((through (fun t => normal (instMotive t motive))
     Ix.normal (arrow .one) (fun _ _ => rfl) (fun _ _ => rfl) ds ys
     (fun sel => .motive 0 (arguments sel ys)) (weakenMotive goal)).trans ?_)
   change chain (arrow .one) ds (ys.map Ix.normal)
-    (fun sel => normal (instMany q (arguments sel ys)))
-    (normal (instMotive (weakenMotive goal) q)) = _
+    (fun sel => normal (instMany motive (arguments sel ys)))
+    (normal (instMotive (weakenMotive goal) motive)) = _
   have vars : ys.map Ix.normal = ys := by simp [ys,List.map_map,Function.comp_def,Ix.normal]
   rw [instMotive_weakenMotive,hg,vars]
   apply chain_congr
   intro sel hit
-  unfold q ys
-  rw [same sel hit,arguments_map,inst_abstractMotive,hp]
+  unfold motive ys
+  rw [same sel hit,arguments_map,inst_abstractMotive,hp sel hit]
 
 -- The first marker crosses one new index binder, the second marker
 -- and the ambient motive cross two.
@@ -240,6 +247,7 @@ example :
 #print axioms arguments_length
 #print axioms arguments_nodup
 #print axioms arranged
+#print axioms arranged_const
 #print axioms apply_close
 #print axioms specialized
 

@@ -742,10 +742,24 @@ Different tuples can still give the same abstraction. Suppose
 `flag i` fixes `i` while the other marked indices can exchange.
 Then `f i j` and `f i m` can share the body `(s t => p s z)` when
 `z` is ambient. The planner checks every name that could occupy
-either changing position. If a candidate payload depends on one
-of those names, the declaration keeps the general matching rules.
-These also apply when different tuples could leave different
-rigid labels for the family operands.
+either changing position.
+
+Two different payloads can instead fix the positions. Suppose the
+only remaining inputs are rigid `p b z` and `p e z`. The applications
+`f i j` and `f i m` must then use `b` and `e` at `j` and `m`, in one
+order or the other. Both observations give the body `(s t => p t z)`.
+
+A swap in the tuple itself gives another possibility. The two
+applications `f j m` and `f m j` can consume `p b e` and `p e b`.
+The planner compares where each free name occurs and checks the
+complete types under the renaming in both directions. When both
+slots move, it fixes their pair of names and keeps either placement
+permitted by the markers. The remaining names can still exchange.
+
+The rule requires two rigid observations and a reversible replacement
+or swap. For example, replacing `b` by `e` in `p b e` gives `p e e`,
+but replacing `e` by `b` there changes both arguments. Such one-way
+changes keep the general matching rules.
 
 Every index must occur in the markers. A rigid family needs one
 available occurrence per reference after reserving the markers

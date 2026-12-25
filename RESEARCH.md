@@ -503,6 +503,8 @@ Two obligations govern the next implementation steps.
   covers whole classes of orders, including overlaps and repeated
   observations with an available producer. Different tuples can share
   a body when their changing marker classes leave the payload invariant.
+  A reversible replacement or swap between two rigid observations
+  can fix a pair of positions while preserving the remaining orders.
   Conversion and inference without an independent index observation
   remain open.
 - **Projection.** The [reverse pass](formal/WireOpening.lean) reduces

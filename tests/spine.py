@@ -909,6 +909,56 @@ with tempfile.TemporaryDirectory() as tmp:
 
     check_observation_agreement()
 
+    def check_forced_positions():
+        # The second arguments at j and n must be b and e in one
+        # of the two orders. The other unflagged names can exchange.
+        sig = ("tag : nat -> type. flag : nat -> type. o : type. p : nat -> nat -> type. "
+               "k : pi (0 f : nat -> nat -> type) (0 i j l m n : nat). "
+               "tag i -o tag j -o tag l -o tag m -o tag n -o f i j -o flag i -o f i n -o o. ")
+        header = "%synth use : pi (0 a b c d e z : nat)"
+        goal = ("tag a -o tag b -o tag c -o tag d -o tag e -o "
+                "flag a -o p b z -o p e z -o o")
+        plan_for(sig + f"{header}. {goal}.")
+        start = "a b c d e z x y u v w g h q => k (s t => p t z) "
+        records = [tuple(boundary(start + args)) for args in
+                   ["a b c d e x y u v w h g q", "a b d c e x y v u w h g q",
+                    "a e c d b x w u v y q g h", "a e d c b x w v u y q g h"]]
+        assert len(set(records)) == 4
+        # The flag cannot occupy either forced position. Losing this
+        # declaration leaves any other applicable head available.
+        blocked = goal.replace("flag a", "flag b")
+        source.write_text(sig + f"{header}. {blocked}.")
+        run(lean, "--spine-plan", source, reject=True)
+        plan_for(sig + f"{header} (w direct : {blocked}). {blocked}.")
+        encode("a b c d e z direct x y u v w g h q => direct x y u v w g h q")
+
+        # Both input types contain b and e. Only the places where
+        # these names occur distinguish them. Either body can use
+        # either marker order when the source also swaps j and n.
+        swap = sig.replace("f i j", "f j n").replace("f i n", "f n j")
+        pair = goal.replace("p b z", "p b e").replace("p e z", "p e b")
+        plan_for(swap + f"{header}. {pair}.")
+        start = "a b c d e z x y u v w g h q => k "
+        records = set()
+        for order, left, right in [("a b c d e x y u v w", "h", "q"),
+                                   ("a e c d b x w u v y", "q", "h")]:
+            for body, l, r in [("p s t", left, right), ("p t s", right, left)]:
+                records.add(tuple(boundary(start + f"(s t => {body}) {order} {l} g {r}")))
+        assert len(records) == 4
+
+        # One-way substitution collapses two names. Only the
+        # uncollapsed observation determines the canonical body.
+        # Ordinary matching preserves both orientations.
+        plan_for("tag : nat -> type. flag : nat -> type. o : type. p : nat -> nat -> type. "
+                 "k : pi (0 f : nat -> nat -> type) (0 i j l : nat). "
+                 "tag i -o tag j -o tag l -o f i j -o flag i -o f i l -o o. "
+                 "%synth use : pi (0 a b c : nat). tag a -o tag b -o tag c -o "
+                 "flag a -o p b c -o p c c -o o.")
+        start = "a b c x y z g h q => k (s t => p t c) "
+        assert boundary(start + "a b c x y z h g q") != boundary(start + "a c b x z y q g h")
+
+    check_forced_positions()
+
     # Two family arguments are separated by an erased index and a
     # linear input. The cell supplies i and t. One link supplies both
     # family observations in a single row inside the generated method.

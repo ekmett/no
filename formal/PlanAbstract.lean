@@ -15,21 +15,41 @@ private def locate : List Nat → Nat → Nat
 def abstractMotive (slots : List Nat) (goal : Ty) : Ty :=
   ren (locate slots.reverse) id goal
 
-private theorem lookup (js : List Nat) (i : Nat) :
-    extend (js.reverse.map Ix.var) Ix.var (locate js i) = .var i := by
+-- Instantiating at a renamed tuple acts by that same renaming if
+-- unselected variables are fixed. The proof permits repeated slots.
+private theorem mapped_lookup (js : List Nat) (f : Nat → Nat) (i : Nat) :
+    extend (js.reverse.map (Ix.var ∘ f)) Ix.var (locate js i) =
+      .var (if i ∈ js then f i else i) := by
   induction js with
   | nil => rfl
   | cons j js ih =>
     rw [List.reverse_cons,List.map_append,List.map_singleton,extend_snoc,locate]
     split
-    · subst_vars; rfl
-    · exact ih
+    · subst_vars; simp [Core.cons]
+    · next neq => simpa [Core.cons,neq] using ih
+
+theorem inst_abstract_renamed (xs : List Nat) (p : Ty) {f : Nat → Nat}
+    (fixed : ∀ i, i ∉ xs → f i = i) :
+    instMany (abstractMotive xs p) ((xs.map f).map Ix.var) = ren f id p := by
+  have natural (i : Nat) :
+      extend ((xs.map f).map Ix.var) Ix.var (locate xs.reverse i) =
+        replace (Ix.var ∘ f) (.var i) := by
+    have eq := mapped_lookup xs.reverse f i
+    simp only [List.reverse_reverse,List.mem_reverse] at eq
+    rw [List.map_map,eq]
+    by_cases hit : i ∈ xs
+    · simp [hit,replace]
+    · simp [hit,replace,fixed i hit]
+  have square := mixed_square (σ:=Ix.var) (τ:=Ty.tvar) (τ':=Ty.tvar)
+    (μ:=id) (μ':=id) (κ:=id) natural (fun _ => rfl) p
+  rw [show mixed Ix.var Ty.tvar p = p from instMany_nil p] at square
+  exact square
 
 theorem inst_abstractMotive (slots : List Nat) (goal : Ty) :
     instMany (abstractMotive slots goal) (slots.map Ix.var) = goal := by
-  apply mixed_ren
-  · simpa only [List.reverse_reverse] using lookup slots.reverse
-  · intro i; rfl
+  simpa [ren,renAll_id] using inst_abstract_renamed slots goal (f:=id) (fun _ _ => rfl)
+
+#print axioms inst_abstract_renamed
 
 -- Raising an out-of-scope natural never makes it match a selected slot.
 -- An unselected name crosses every new binder in either order.
@@ -144,6 +164,51 @@ theorem independent_iff {names : List Nat} {fresh : Nat} (unused : fresh ∉ nam
       _ = p := fixed
   · intro all
     exact all _ fun i h => by simp [forget,h]
+
+private theorem locate_mapped (f : Nat → Nat) (js : List Nat) (i : Nat)
+    (same : ∀ j ∈ js, f i = f j ↔ i = j) (outside : i ∉ js → f i = i) :
+    locate (js.map f) (f i) = locate js i := by
+  induction js with
+  | nil => exact outside (by simp)
+  | cons j js ih =>
+    obtain ⟨head,tail⟩ := List.forall_mem_cons.mp same
+    simp only [List.map_cons,locate,head]
+    split
+    · rfl
+    · next ne => rw [ih tail (fun miss => outside (by simp [ne,miss]))]
+
+-- Renaming the arguments and the result together leaves the
+-- abstraction unchanged. The reverse need only recover this
+-- particular result and the positions selected by its tuple.
+theorem abstractMotive_reindex {xs : List Nat} {p : Ty} {f g : Nat → Nat}
+    (outside : ∀ i, i ∉ xs → f i = i)
+    (selected : ∀ j ∈ xs, g (f j) = j)
+    (recover : ∀ i, f (g (f i)) = f i)
+    (restore : ren g id (ren f id p) = p) :
+    abstractMotive (xs.map f) (ren f id p) = abstractMotive xs p := by
+  have eq : locate (xs.map f).reverse ∘ f = locate xs.reverse ∘ (g ∘ f) := by
+    rw [← List.map_reverse]
+    funext i
+    change locate _ (f i) = locate _ (g (f i))
+    refine (congrArg (locate (xs.reverse.map f)) (recover i).symm).trans ?_
+    apply locate_mapped
+    · intro j mem
+      rw [recover]
+      constructor
+      · exact fun hit => (congrArg g hit).trans (selected j (List.mem_reverse.mp mem))
+      · intro hit; rw [← recover i,hit]
+    · exact fun miss => outside _ (by simpa using miss)
+  calc
+    _ = ren (locate (xs.map f).reverse ∘ f) id p := by
+      unfold abstractMotive ren
+      rw [renAll_comp]; rfl
+    _ = ren (locate xs.reverse ∘ (g ∘ f)) id p := by rw [eq]
+    _ = abstractMotive xs (ren g id (ren f id p)) := by
+      unfold abstractMotive ren
+      rw [renAll_comp,renAll_comp]; rfl
+    _ = _ := by rw [restore]
+
+#print axioms abstractMotive_reindex
 
 private theorem locate_index (xs : List Nat) (i : Nat) :
     locate xs i = (xs.idxOf? i).getD (i + xs.length) := by
