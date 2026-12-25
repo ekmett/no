@@ -957,6 +957,15 @@ live replay returns precisely the vector obtained by full reconstruction
 and exact checking. An error after some words have been emitted invalidates
 the entire observation.
 
+[ExactPeak.lean](formal/ExactPeak.lean) certifies minimum scratch for the
+same gate and declaration order. A reconstructed word occupies a slot
+from its defining gate through both its last read and its emission into
+the commitment. The overlap witness names a gate and distinct words
+that must coexist there. Supplied words and literals have durable storage
+and cannot contribute to this lower bound. A matching scratch assignment
+has minimum size and gives the same replay result as every other checked
+assignment, including rejection.
+
 The first check and subsequent visits share one gate cursor. Validation
 runs through all remaining gates even after emitting the final word.
 A visit to an immutable checked boundary skips residual tests and stops
@@ -1193,7 +1202,7 @@ in the selected modulus. Cases include slot reuse, repeated operands,
 omitted rows and distinct integer squares with equal projections.
 
 ```sh
-(cd formal && lake build ForwardSweep SparseSweep SlotPeak)
+(cd formal && lake build ForwardSweep SparseSweep SlotPeak ExactPeak)
 cargo test --locked --release --manifest-path proof/Cargo.toml --lib \
   tape::slot_tests::check_physical_sweeps -- --exact --ignored --nocapture
 ```
@@ -1271,10 +1280,15 @@ the omitted words need `exact_words × 8 × (plan width / 16)` bytes at
 peak, plus `exact_index_bytes` for the slot map. This is in addition to
 the supplied words and tape. When there are nonlinear cuts, the prover
 also allocates the larger tape input buffer during the commitment walk.
-The slot allocator also uses a temporary
-last-read array and free list. A chain can use two live exact words in
-dependency order, yet retain every derived word if the first declaration
-is the last value computed. Compare the two schedules with
+The allocator also uses a temporary last-read array and free list.
+
+In the allocator test, Lean certifies two scratch words for 64 additions
+whose outputs are declared in dependency order. Reversing the declarations
+of those outputs blocks the first emission until the final addition.
+All 64 words must then coexist. Both plans need three field slots.
+Changing the free list cannot improve either bound. Reordering declarations
+changes the plan and commitment. Compare the same effect on a longer
+chain with
 
 ```sh
 cargo test --release --locked --manifest-path proof/Cargo.toml --lib exact_replay_frontier -- --nocapture

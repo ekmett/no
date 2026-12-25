@@ -35,16 +35,10 @@ fn products(tape: &Tape<'_>) {
     }
 }
 
-// Reconstruct closed intervals from the ring columns alone. An ID
-// contributes once even if it appears in several columns of a row.
-// The first event reaching the claimed peak witnesses a lower bound
-// for every coloring, independent of the allocator's choices.
-fn witness(tape: &Tape<'_>) -> String {
+// Derive the field intervals from ring rows, counting each wire once
+// even if it appears in multiple columns of a row.
+fn field_witness(tape: &Tape<'_>) -> String {
     let gates = &tape.graph.gates;
-    if tape.live_slots() == 0 {
-        assert!(gates.iter().all(|g| g.row().is_none()));
-        return "none".into();
-    }
     let mut spans = vec![None; tape.wires.len()];
     for (i, gate) in gates.iter().enumerate() {
         if let Some(row) = gate.row() {
@@ -53,7 +47,40 @@ fn witness(tape: &Tape<'_>) -> String {
             }
         }
     }
-    let mut delta = vec![0isize; gates.len() + 1];
+    witness(tape.live_slots(), gates.len(), spans)
+}
+
+// Only reconstructed integers occupy scratch. A value must survive
+// both its final use (including comparisons) and its publication. The
+// earliest publication gate is the prefix maximum of definition times.
+fn integer_witness(plan: &Plan, peak: usize) -> String {
+    let mut spans = vec![None; plan.wires.len()];
+    for (i, (gate, def)) in plan.instructions().enumerate() {
+        if let Some(d) = def {
+            spans[d.output] = Some((i, i));
+        }
+        for &id in gate.reads() {
+            if let Some((_, end)) = &mut spans[id] {
+                *end = i;
+            }
+        }
+    }
+    let mut published = 0;
+    for (start, end) in spans.iter_mut().flatten() {
+        published = published.max(*start);
+        *end = (*end).max(published);
+    }
+    witness(peak, plan.gates.len(), spans)
+}
+
+// At one gate, supply as many overlapping intervals as the actual
+// coloring needs. Neither certificate depends on a choice of free slot.
+fn witness(peak: usize, gates: usize, spans: Vec<Option<(usize, usize)>>) -> String {
+    if peak == 0 {
+        assert!(spans.iter().all(Option::is_none));
+        return "none".into();
+    }
+    let mut delta = vec![0isize; gates + 1];
     for &(first, last) in spans.iter().flatten() {
         delta[first] += 1;
         delta[last + 1] -= 1;
@@ -63,9 +90,9 @@ fn witness(tape: &Tape<'_>) -> String {
         .into_iter()
         .position(|d| {
             live += d;
-            live == tape.live_slots() as isize
+            live == peak as isize
         })
-        .expect("no ring event needs the allocated peak");
+        .expect("no event needs the allocated peak");
     let mut claim = gate.to_string();
     for (id, span) in spans.into_iter().enumerate() {
         if span.is_some_and(|(a, b)| a <= gate && gate <= b) {
@@ -80,7 +107,7 @@ fn cases(out: &mut String, src: &str, conflicts: &[(usize, usize)], invalid: &[&
     let tape = Tape::compile(&plan).unwrap();
     products(&tape);
     let peak = tape.live_slots();
-    let claim = witness(&tape);
+    let claim = field_witness(&tape);
     let mut colors: Vec<_> = tape.wires.iter().map(|w| w.slot).collect();
     let mut emit = |verdict: &str, bound: usize, slots: &[u16], witness: &str| {
         write!(out, "{verdict} {bound}").unwrap();
@@ -123,13 +150,25 @@ fn cases(out: &mut String, src: &str, conflicts: &[(usize, usize)], invalid: &[&
 // Test-only normalization of the durable sentinel to the first address
 // outside the scratch array. Compare eager and lazy declaration walks.
 fn exact_case(out: &mut String, src: &str, data: &str, valid: bool, conflicts: &[(usize, usize)]) {
+    exact_controls(out, src, data, valid, conflicts, &[]);
+}
+
+fn exact_controls(
+    out: &mut String,
+    src: &str,
+    data: &str,
+    valid: bool,
+    conflicts: &[(usize, usize)],
+    invalid: &[&str],
+) {
     let plan = Plan::parse(src).unwrap();
     let tape = Tape::compile(&plan).unwrap();
     products(&tape);
-    let claim = witness(&tape);
+    let claim = field_witness(&tape);
     let counts = tape.projected_counts(data);
     assert_eq!(counts.is_ok(), valid);
     let (mut slots, peak) = tape.exact_slots();
+    let exact = integer_witness(&plan, peak);
     for id in &mut slots {
         if *id == super::NONE {
             *id = peak as u16;
@@ -148,10 +187,15 @@ fn exact_case(out: &mut String, src: &str, data: &str, valid: bool, conflicts: &
         assert_eq!(observed.len(), slots.len());
         let (tape, inputs) = boundary.into_tape(None);
         let limbs = plan.bits / 16;
-        assert!(limbs <= 4);
         assert_eq!(data.split_whitespace().count(), tape.supplied() + 1);
         assert_eq!(inputs.len(), tape.slots() * limbs);
-        let decimal = |word: &[u64]| word.iter().rev().fold(0u64, |x, limb| (x << 16) + limb);
+        let decimal = |word: &[u64]| {
+            no_numbers::decimal_limbs(
+                word.chunks(2)
+                    .map(|pair| pair[0] as u32 | (pair.get(1).copied().unwrap_or(0) as u32) << 16)
+                    .collect(),
+            )
+        };
         for word in &observed {
             write!(words, " {}", decimal(word)).unwrap();
         }
@@ -166,19 +210,36 @@ fn exact_case(out: &mut String, src: &str, data: &str, valid: bool, conflicts: &
             write!(words, " {}", wire.slot).unwrap();
         }
     }
-    let mut emit = |kind: &str, slots: &[u16]| {
-        write!(out, "{kind} {peak}").unwrap();
+    let mut emit = |kind: &str, bound: usize, slots: &[u16], witness: &str| {
+        write!(out, "{kind} {bound}").unwrap();
         for id in slots {
             write!(out, " {id}").unwrap();
         }
-        writeln!(out, "|{claim}\n{data}\n{words}\n{src}").unwrap();
+        writeln!(out, "|{claim}|{witness}\n{data}\n{words}\n{src}").unwrap();
     };
-    emit(if valid { "exact" } else { "invalid" }, &slots);
+    emit(
+        if valid { "exact" } else { "invalid" },
+        peak,
+        &slots,
+        &exact,
+    );
+    if !invalid.is_empty() {
+        let mut larger = slots.clone();
+        for slot in &mut larger {
+            if *slot == peak as u16 {
+                *slot += 1;
+            }
+        }
+        emit("suboptimal_exact", peak + 1, &larger, &exact);
+        for bad in invalid {
+            emit("invalid_exact_witness", peak, &slots, bad);
+        }
+    }
     for &(a, b) in conflicts {
         assert_ne!(slots[a], slots[b]);
         let mut bad = slots.clone();
         bad[a] = slots[b];
-        emit("reuse", &bad);
+        emit("reuse", peak, &bad, &exact);
     }
 }
 
@@ -198,11 +259,25 @@ fn exact_cases(out: &mut String) {
 
     // 1 and 2 are never read by a later gate. Both wait for declaration 0.
     let blocked = "NO-NAT-1 16\nv\nv\nv\nv\nk 5\nk 2\nadd 3 4 1\nmul 5 3 2\nadd 3 5 0\n";
-    exact_case(out, blocked, "$boundary 7", true, &[(1, 2), (1, 0), (0, 3)]);
+    exact_controls(
+        out,
+        blocked,
+        "$boundary 7",
+        true,
+        &[(1, 2), (1, 0), (0, 3)],
+        &["1 0 1 2", "2 0 1 1", "2 0 1 3", "2 0 1 4"],
+    );
     // 1 was emitted and consumed by arithmetic, but the last comparison
     // still needs it. Reversing the comparison fails after every emission.
     let late = "NO-NAT-1 16\nv\nv\nv\nv\nadd 0 0 1\nadd 1 0 2\nadd 2 0 3\nlt 1 3\n";
-    exact_case(out, late, "$boundary 4", true, &[(1, 3), (1, 2)]);
+    exact_controls(
+        out,
+        late,
+        "$boundary 4",
+        true,
+        &[(1, 3), (1, 2)],
+        &["3 1 2 3"],
+    );
     exact_case(
         out,
         &late.replace("lt 1 3", "lt 3 1"),
@@ -221,15 +296,22 @@ fn exact_cases(out: &mut String) {
         &[],
     );
 
-    // Each adjacent pair of definitions overlaps but the chain can
-    // overwrite the same two slots repeatedly without losing any word.
-    let mut chain = String::from("NO-NAT-1 16\nv\nk 1\n");
-    let mut src = 0;
-    for i in 2..66 {
-        writeln!(chain, "v\nadd 1 {src} {i}").unwrap();
-        src = i;
+    // Same computation and input in both orders. In the reverse order
+    // every result waits behind the final definition for publication.
+    for reverse in [false, true] {
+        let mut chain = String::from("NO-NAT-1 16\nv\nk 1\n");
+        chain.push_str(&"v\n".repeat(64));
+        let mut order: Vec<_> = (2..66).collect();
+        if reverse {
+            order.reverse();
+        }
+        let mut src = 0;
+        for i in order {
+            writeln!(chain, "add 1 {src} {i}").unwrap();
+            src = i;
+        }
+        exact_case(out, &chain, "$boundary 3", true, &[(34, 35)]);
     }
-    exact_case(out, &chain, "$boundary 3", true, &[(34, 35)]);
 
     // A final failure at the plan limit must discard the emitted prefix.
     let mut max = String::from("NO-NAT-1 16\nv\n");
@@ -278,7 +360,7 @@ fn sparse_case(
     write!(
         out,
         "|{}\n{previous}\n{current}\n{}",
-        witness(&tape),
+        field_witness(&tape),
         f.decimal_modulus()
     )
     .unwrap();
@@ -340,6 +422,7 @@ fn sparse_cases(out: &mut String) {
     let reuse = "NO-NAT-1 512\nk 1\nv\nv\nv\nv\nv\n\
         add 1 0 2\nadd 2 0 3\nadd 3 0 4\nmul 4 4 5\n";
     let wide = format!("$boundary 1{}", "0".repeat(77));
+    exact_case(out, reuse, &wide, true, &[(2, 3), (4, 5)]);
     sparse_case(out, reuse, &wide, |_| "$boundary 3".into());
 
     // Equality first reads two distinct slots. There are no nonlinear
@@ -349,7 +432,7 @@ fn sparse_cases(out: &mut String) {
 }
 
 #[test]
-#[ignore = "requires lake build ForwardSweep SparseSweep SlotPeak in formal"]
+#[ignore = "requires lake build ForwardSweep SparseSweep SlotPeak ExactPeak in formal"]
 fn check_physical_sweeps() {
     let mut input = String::new();
     // The comparison alone occupies no field slot. In the next graph,

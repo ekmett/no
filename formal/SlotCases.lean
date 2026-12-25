@@ -1,6 +1,6 @@
 import ForwardSweep
 import SparseSweep
-import SlotPeak
+import ExactPeak
 import PlanText
 
 /- Cross-check the field allocator's actual first reads and colors. The
@@ -58,8 +58,15 @@ private def forward (p : Record.Plan) (scratch : Colors) (data xs : List Nat)
   return true
 
 private def exactCase (mode : String) (p : Record.Plan) (c : Colors)
-    (input words : String) (claim : Option SlotPeak.Witness) : Bool := Id.run do
+    (input words : String) (claim scratch : Option SlotPeak.Witness) : Bool := Id.run do
   if !ExactSweep.validate p c then return mode == "reuse"
+  let accepted := ExactPeak.optimal p c scratch
+  let expected := match mode,scratch with
+    | "suboptimal_exact",some w => !accepted && ExactPeak.witness p w && w.wires.length < c.peak
+    | "invalid_exact_witness",some w => !accepted && !ExactPeak.witness p w
+    | "exact",_ | "invalid",_ => accepted
+    | _,_ => false
+  if !expected then return false
   let "$boundary" :: tokens := input.splitOn " " | return false
   let some data := tokens.mapM String.toNat? | return false
   let reference := do
@@ -85,7 +92,7 @@ private def exactCase (mode : String) (p : Record.Plan) (c : Colors)
   let some seed := Boundary.tapeSeed p buffer | return false
   let slots := Boundary.mask p.slots (Boundary.definitions .affine p)
   if Record.fill slots (Boundary.inputs .affine p xs) != some seed then return false
-  return mode == "exact" && TextRecord.decodeValues emitted == some xs &&
+  return mode != "invalid" && TextRecord.decodeValues emitted == some xs &&
     forward p c data xs projections claim
 
 -- Compare every write and retained correction in order, in the field
@@ -116,20 +123,25 @@ private def sparseCase (p : Record.Plan) (c : Colors) (old new writes notes live
     let seen := rows.flatMap fun (i,vs) => i :: vs.map Fin.val
     return scratch == log && stored == lines && samples == seen
 
+private def parseWitness (proof : String) : IO (Option SlotPeak.Witness) := do
+  if proof == "none" then return none
+  let some (gate::ids) := (proof.splitOn " ").mapM String.toNat? |
+    throw (IO.userError "bad peak witness")
+  return some ⟨gate,ids⟩
+
 def main : IO Unit := do
   let cases := (← (← IO.getStdin).readToEnd).trim.splitOn "\n\n"
   for (item,n) in cases.zipIdx do
     let header :: inputs :: rest := item.splitOn "\n" | throw (IO.userError "missing schedule")
-    let [schedule,proof] := header.splitOn "|" | throw (IO.userError "missing peak witness")
-    let claim : Option SlotPeak.Witness ← if proof == "none" then pure none else do
-      let some (gate::ids) := (proof.splitOn " ").mapM String.toNat? |
-        throw (IO.userError "bad peak witness")
-      pure (some ⟨gate,ids⟩)
+    let schedule :: proof :: extra := header.splitOn "|" | throw (IO.userError "missing peak witness")
+    let claim ← parseWitness proof
     let verdict :: bound :: wires := schedule.splitOn " " | throw (IO.userError "missing peak")
     let some slots := wires.mapM String.toNat? | throw (IO.userError "bad slots")
     let some peak := bound.toNat? | throw (IO.userError "bad peak")
     let c := Colors.mk peak slots.toArray
     let field := ["accept","reject","suboptimal","invalid_witness"].contains verdict
+    if (field || verdict == "sparse") && !extra.isEmpty then
+      throw (IO.userError "unexpected integer witness")
     let body := if field then rest else rest.drop (if verdict == "sparse" then 4 else 1)
     let some p := TextRecord.decodePlan (String.intercalate "\n" body) |
       throw (IO.userError s!"bad plan in case {n}")
@@ -153,6 +165,8 @@ def main : IO Unit := do
         throw (IO.userError s!"sparse replay mismatch in case {n}")
     else
       let words :: _ := rest | throw (IO.userError "missing output words")
-      unless exactCase verdict p c inputs words claim do
+      let [bound] := extra | throw (IO.userError "missing integer witness")
+      let scratch ← parseWitness bound
+      unless exactCase verdict p c inputs words claim scratch do
         throw (IO.userError s!"integer replay mismatch in case {n}")
   IO.println s!"Checked {cases.length} field and integer schedules and mutations"

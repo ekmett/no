@@ -259,6 +259,14 @@ def replayExact (p : Plan) (c : Colors) (data : List Nat) : Option (List Nat) :=
   let seed ← fill (mask p.slots (definitions .opening p)) data
   run c (values seed) (2^p.width) (events p) (Array.replicate c.peak 0)
 
+private theorem hidden_slot {p c i} (safe : validate p c = true)
+    (hidden : i ∈ (definitions .opening p).map Def.z) : c.slot i < c.peak := by
+  have shape := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp
+    (Bool.and_eq_true_iff.mp safe).1).1).2
+  have bound := List.all_eq_true.mp shape i (List.mem_range.mpr (index hidden))
+  have here : (blocked p).contains i := by simpa [blocked] using hidden
+  simpa [here] using bound
+
 private theorem initial_state {p c} (safe : validate p c = true) (seed : List Nat) :
     let w := replay (definitions .opening p) (values seed)
     Represents c (Array.replicate c.peak none) (Array.replicate c.peak 0) (values seed) w ∧
@@ -274,12 +282,7 @@ private theorem initial_state {p c} (safe : validate p c = true) (seed : List Na
       simpa [ready,Array.getElem?_replicate] using present
     have kept : i ∉ (definitions .opening p).map Def.z := by
       intro h
-      have shape := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp
-        (Bool.and_eq_true_iff.mp safe).1).1).2
-      have bound := List.all_eq_true.mp shape i (List.mem_range.mpr (index h))
-      have here : (blocked p).contains i := by
-        simpa [blocked] using h
-      simp [here,base] at bound
+      exact Nat.ne_of_lt (hidden_slot safe h) base
     simp [word,base,same _ kept]
   have allDefs : ∀ d ∈ (events p).filterMap Event.definition, w d.z = d.result w := by
     rw [decl]
@@ -409,6 +412,107 @@ private theorem ready_after {s : Colors} {o d next} (yes : claim s o (.define d)
   have z : ready s (store s o d.z (some d.z)) d.z := by
     simp [ready,store,fit]
   cases op : d.op <;> simp [Def.gate,op,Gate.reads,keep d.x x ux,keep d.y y hy,z]
+
+-- A scratch lifetime starts at the defining event. Reads include
+-- comparisons and the (possibly much later) declaration-order visit.
+def Event.writes (e : Event) := (e.definition.map Def.z).toList
+
+def Event.reads : Event → List Nat
+  | .define d => d.gate.reads
+  | .test g => g.reads
+  | .emit i => [i]
+
+private theorem writes_eq (es : List Event) :
+    es.flatMap Event.writes = (es.filterMap Event.definition).map Def.z := by
+  induction es with
+  | nil => rfl
+  | cons e es ih =>
+    rw [List.flatMap_cons,ih,List.filterMap_cons]
+    unfold Event.writes
+    cases e.definition <;> rfl
+
+private theorem present {s : Colors} {o e next} (step : claim s o e = some next) :
+    ∀ i ∈ e.reads, ready s next i := by
+  cases e with
+  | define d => exact ready_after step
+  | test g =>
+    simp [claim,List.all_eq_true] at step
+    obtain ⟨inputs,rfl⟩ := step
+    exact inputs
+  | emit i =>
+    simp [claim] at step
+    obtain ⟨input,rfl⟩ := step
+    simpa [Event.reads] using input
+
+-- Trace an outstanding use back to its definition. A checked write
+-- to another wire cannot make i the owner of its address.
+private theorem pending {s : Colors} {es : List Event} {o final i}
+    (ok : es.foldlM (claim s) o = some final)
+    (notWritten : i ∉ es.flatMap Event.writes) (used : i ∈ es.flatMap Event.reads) :
+    ready s o i := by
+  induction es generalizing o with
+  | nil => contradiction
+  | cons e es ih =>
+    rw [List.foldlM_cons] at ok
+    obtain ⟨next,step,rest⟩ := Option.bind_eq_some_iff.mp ok
+    rw [List.flatMap_cons,List.mem_append,not_or] at notWritten
+    rw [List.flatMap_cons,List.mem_append] at used
+    have after : ready s next i :=
+      used.elim (present step i) (ih rest notWritten.2)
+    cases e with
+    | test g => simp [claim] at step; exact step.2.symm ▸ after
+    | emit j => simp [claim] at step; exact step.2.symm ▸ after
+    | define d =>
+      obtain ⟨fit,_,_,rfl⟩ := claim_define step
+      have different : i ≠ d.z := by simpa [Event.writes,Event.definition] using notWritten.1
+      simp [ready,store,Array.getElem?_setIfInBounds,fit] at after ⊢
+      split at after <;> grind
+
+private theorem across {s : Colors} {es : List Event} {o final} (prior : List Nat)
+    (ok : es.foldlM (claim s) o = some final)
+    (once : (prior ++ es.flatMap Event.writes).Nodup) (k : Nat) :
+    ∃ after : Owners, ∀ i ∈ prior ++ (es.take (k+1)).flatMap Event.writes,
+      i ∈ (es.drop k).flatMap Event.reads → ready s after i := by
+  induction es generalizing prior o k with
+  | nil => exact ⟨o,by simp⟩
+  | cons e es ih =>
+    rw [List.foldlM_cons] at ok
+    obtain ⟨next,step,rest⟩ := Option.bind_eq_some_iff.mp ok
+    rw [List.flatMap_cons,← List.append_assoc] at once
+    cases k with
+    | zero =>
+      simp only [List.take_succ_cons,List.take_zero,List.flatMap_cons,List.flatMap_nil,
+        List.append_nil,List.drop_zero]
+      refine ⟨next,?_⟩
+      intro i earlier later
+      rcases List.mem_append.mp later with here|future
+      · exact present step _ here
+      apply pending rest _ future
+      exact fun mem => (List.nodup_append.mp once).2.2 i earlier i mem rfl
+    | succ k =>
+      rw [List.take_succ_cons,List.flatMap_cons,← List.append_assoc,List.drop_succ_cons]
+      exact ih _ rest once k
+
+-- All generated words spanning this event occupy their own slots in
+-- one simultaneous, post-event ownership state. Durable words are absent.
+theorem resident {p c} (safe : validate p c = true) (k : Nat) :
+    ∃ o : Owners, ∀ i ∈ ((events p).take (k+1)).flatMap Event.writes,
+      i ∈ ((events p).drop k).flatMap Event.reads →
+        c.slot i < c.peak ∧ o[c.slot i]? = some (some i) := by
+  obtain ⟨_,ok⟩ := Option.isSome_iff_exists.mp (Bool.and_eq_true_iff.mp safe).2
+  have writes : (events p).flatMap Event.writes = (definitions .opening p).map Def.z := by
+    rw [writes_eq,(traversal p).1]
+  obtain ⟨o,live⟩ := across [] ok (by rw [List.nil_append,writes]; exact
+    (ordered .opening p).nodup) k
+  refine ⟨o,?_⟩
+  intro i earlier later
+  have assigned := live i earlier later
+  have fit : c.slot i < c.peak := by
+    apply hidden_slot safe
+    rw [← writes]
+    obtain ⟨e,use,atEvent⟩ := List.mem_flatMap.mp earlier
+    exact List.mem_flatMap.mpr ⟨e,(List.take_sublist _ _).subset use,atEvent⟩
+  exact ⟨fit,by simpa [ready,Nat.ne_of_lt fit] using assigned⟩
 
 private theorem walk_eq {limit c m o last es base w}
     (obs : Observer H S) (h : H) (a : S)
@@ -629,6 +733,7 @@ theorem prepared {p : Plan} {c data xs} (safe : validate p c = true)
   exact congrArg (fun o => o.getD 0) (position cast (scope _ (subset g hg) i read) yes)
 
 #print axioms gate_order
+#print axioms resident
 #print axioms monitor_eq
 #print axioms traversal
 #print axioms replay_iff

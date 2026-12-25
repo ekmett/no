@@ -1,8 +1,8 @@
 import SlotSweep
 
-/- A witness is a single ring row and a set of wires whose closed
-   lifetimes intersect there. The witness contains no colors and can
-   bound any allocation accepted for the same logical schedule. -/
+/- A witness names a gate and distinct wires whose closed lifetimes
+   intersect there. The lifetime endpoints depend on the interpreter.
+   The lower bound is independent of its choice of colors. -/
 namespace No.SlotPeak
 open Wiring ResidualSweep SlotSweep
 
@@ -12,21 +12,30 @@ structure Witness where
 
 def reads (g : Gate) := if (layout g).isSome then g.reads else []
 
--- Both halves include the selected row. A last read and a first read
--- on that row require simultaneous storage. Comparisons are skipped.
-def overlap (gs : List Gate) (k : Nat) (prior : List Nat) (i : Nat) :=
-  i ∈ (gs.take (k+1)).flatMap reads ++ prior ∧ i ∈ (gs.drop k).flatMap reads
+-- The first access may be a boundary load or a definition. Both
+-- halves include this event. A last read and a first write require
+-- simultaneous storage even when the first wire retires here.
+def liveAt (start use : α → List Nat) (es : List α) (k : Nat) (prior : List Nat) (i : Nat) :=
+  i ∈ (es.take (k+1)).flatMap start ++ prior ∧ i ∈ (es.drop k).flatMap use
+
+def cover (start use : α → List Nat) (es : List α) (k : Nat) (ids : List Nat) : Bool :=
+  let before := Std.HashSet.ofList ((es.take (k+1)).flatMap start)
+  let after := Std.HashSet.ofList ((es.drop k).flatMap use)
+  ids.Nodup && ids.all fun i => before.contains i && after.contains i
+
+def certify (safe : Colors → Bool) (test : Witness → Bool) (c : Colors) (w : Option Witness) :=
+  safe c && match w with
+    | none => c.peak == 0
+    | some w => w.wires.length == c.peak && test w
+
+-- Field slots start at the earliest ring access. Comparisons have
+-- no field reads and consume no slots.
+abbrev overlap := liveAt reads reads
 
 def witness (p : Record.Plan) (w : Witness) : Bool :=
-  let before := Std.HashSet.ofList ((p.gates.take (w.gate+1)).flatMap reads)
-  let after := Std.HashSet.ofList ((p.gates.drop w.gate).flatMap reads)
-  (p.gates[w.gate]?.bind layout).isSome && w.wires.Nodup &&
-    w.wires.all fun i => before.contains i && after.contains i
+  (p.gates[w.gate]?.bind layout).isSome && cover reads reads p.gates w.gate w.wires
 
-def optimal (p : Record.Plan) (c : Colors) (w : Option Witness) : Bool :=
-  SlotSweep.check p c && match w with
-    | none => c.peak == 0
-    | some w => w.wires.length == c.peak && witness p w
+def optimal (p : Record.Plan) := certify (SlotSweep.check p) (witness p)
 
 private theorem extend {live : List Nat} {seen : Std.HashSet Nat} (sub : ∀ i ∈ live, i ∈ seen)
     (xs : List Nat) : ∀ i ∈ xs ++ live, i ∈ seen.insertMany xs := by
@@ -104,7 +113,7 @@ private theorem bound {c o slots j gs seen live k}
       obtain ⟨after,rest,act⟩ := Option.bind_eq_some_iff.mp ok
       apply room act (owner_size rest)
       intro i uses
-      simp only [overlap,List.take_succ_cons,List.take_zero,List.flatMap_cons,List.flatMap_nil,
+      simp only [overlap,liveAt,List.take_succ_cons,List.take_zero,List.flatMap_cons,List.flatMap_nil,
         List.append_nil,List.drop_zero] at uses
       rw [show reads g = g.reads by simp [reads,h]] at uses
       rcases List.mem_append.mp uses.2 with here|later
@@ -116,7 +125,7 @@ private theorem bound {c o slots j gs seen live k}
       | none =>
         rw [h] at ok
         have next := ih ok (fun k hk => Std.HashSet.mem_insertMany_of_mem (sub k hk)) active
-        simpa [Fits,overlap,reads,h] using next
+        simpa [Fits,overlap,liveAt,reads,h] using next
       | some r =>
         rw [h] at ok
         simp only [List.map_cons,validate,List.foldrM_cons] at ok
@@ -124,7 +133,7 @@ private theorem bound {c o slots j gs seen live k}
         have next := ih rest (extend sub _) active
         have same : overlap (g :: gs) (k+1) live = overlap gs k (g.reads ++ live) := by
           funext i
-          simp [overlap,reads,h,or_left_comm]
+          simp [overlap,liveAt,reads,h,or_left_comm]
         rw [same]; exact next
 
 private theorem Fits.count {slot peak demand} {xs : List Nat} (fit : Fits slot peak demand)
@@ -155,13 +164,29 @@ private theorem Fits.count {slot peak demand} {xs : List Nat} (fit : Fits slot p
 
 -- Even a different storage policy must have room for this many
 -- values if it keeps all the overlapping lifetimes in distinct slots.
-theorem lower {p w slot peak} (active : witness p w = true)
-    (fit : Fits slot peak (overlap p.gates w.gate [])) : w.wires.length ≤ peak := by
-  simp only [witness,Bool.and_eq_true,decide_eq_true_eq,List.all_eq_true] at active
-  obtain ⟨⟨_,distinct⟩,live⟩ := active
-  apply fit.count distinct
+theorem lowerAt {start use : α → List Nat} {es k ids slot peak}
+    (active : cover start use es k ids = true)
+    (fit : Fits slot peak (liveAt start use es k [])) : ids.length ≤ peak := by
+  simp only [cover,Bool.and_eq_true,decide_eq_true_eq,List.all_eq_true] at active
+  apply fit.count active.1
   intro i hi
-  simpa [overlap] using live i hi
+  simpa [liveAt] using active.2 i hi
+
+theorem least {safe test c w} (claimed : certify safe test c w = true)
+    (bound : ∀ d, safe d = true → ∀ u, test u = true → u.wires.length ≤ d.peak) :
+    safe c = true ∧ ∀ d, safe d = true → c.peak ≤ d.peak := by
+  obtain ⟨ok,peak⟩ := Bool.and_eq_true_iff.mp claimed
+  refine ⟨ok,fun d hd => ?_⟩
+  cases w with
+  | none => simp at peak; simp [peak]
+  | some u =>
+    simp only [Bool.and_eq_true,beq_iff_eq] at peak
+    rw [← peak.1]
+    exact bound d hd u peak.2
+
+theorem lower {p w slot peak} (active : witness p w = true)
+    (fit : Fits slot peak (overlap p.gates w.gate [])) : w.wires.length ≤ peak :=
+  lowerAt (Bool.and_eq_true_iff.mp active).2 fit
 
 theorem fits {p c k} (safe : SlotSweep.check p c = true)
     (active : (p.gates[k]?.bind layout).isSome = true) :
@@ -171,15 +196,9 @@ theorem fits {p c k} (safe : SlotSweep.check p c = true)
 
 theorem minimum {p c w} (claimed : optimal p c w = true) :
     SlotSweep.check p c = true ∧ ∀ d, SlotSweep.check p d = true → c.peak ≤ d.peak := by
-  obtain ⟨safe,peak⟩ := Bool.and_eq_true_iff.mp claimed
-  refine ⟨safe,fun d ok => ?_⟩
-  cases w with
-  | none => simp at peak; simp [peak]
-  | some w =>
-    simp only [Bool.and_eq_true,beq_iff_eq] at peak
-    rw [← peak.1]
-    have row := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp peak.2).1).1
-    exact lower peak.2 (fits ok row)
+  apply least claimed
+  intro d ok u active
+  exact lower active (fits ok (Bool.and_eq_true_iff.mp active).1)
 
 -- This is minimum physical adjoint storage for the fixed timeline.
 -- It covers any pass, either row layout and any valid alternative.

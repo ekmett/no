@@ -44,15 +44,10 @@ private theorem split_outputs (slots j gs seen live) :
         simp only [List.map_cons,same_output eq]
         exact List.Perm.cons d.z ih
 
-private theorem distinct {ds} (h : Ordered ds) : (ds.map Def.z).Nodup := by
-  induction ds with
-  | nil => exact .nil
-  | cons _ _ ih => exact List.nodup_cons.mpr ⟨h.1,ih h.2.2.2⟩
-
 private theorem separate (p : Plan) (j : Extraction.Slot) :
     ((definitions .affine p).map Def.z ++
       ((timeline p.slots.toArray j p.gates ∅ []).filterMap Event.product).map Def.z).Nodup :=
-  (split_outputs ..).symm.nodup (distinct (ordered .opening p))
+  (split_outputs ..).symm.nodup (ordered .opening p).nodup
 
 theorem product_not_affine {p : Plan} {j : Extraction.Slot} {t : Event} {d : Def}
     (mem : t ∈ timeline p.slots.toArray j p.gates ∅ []) (hit : t.product = some d) :

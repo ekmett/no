@@ -41,6 +41,11 @@ def Ordered : List Def → Prop
   | d :: ds => d.z ∉ ds.map Def.z ∧ d.x ∉ (d :: ds).map Def.z ∧
       d.y ∉ (d :: ds).map Def.z ∧ Ordered ds
 
+theorem Ordered.nodup {ds} (h : Ordered ds) : (ds.map Def.z).Nodup := by
+  induction ds with
+  | nil => exact .nil
+  | cons _ _ ih => exact List.nodup_cons.mpr ⟨h.1,ih h.2.2.2⟩
+
 -- The producer tests that destinations are distinct from the inputs and
 -- unseen in any earlier event. Here only earlier definitions matter.
 theorem ordered_of_first_use {ds : List Def}
