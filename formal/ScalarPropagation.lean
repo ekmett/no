@@ -6,7 +6,7 @@ import AffineProduct
 namespace No.ScalarBounds
 open AffineView SignedText
 
-private def top : Domain := ⟨none,none,[]⟩
+def top : Domain := ⟨none,none,[]⟩
 
 def meet (l r : Domain) : Domain :=
   ⟨Option.merge max l.low r.low,Option.merge min l.high r.high,
@@ -65,10 +65,10 @@ private theorem slot_ok {q a} (stmt : Statement q a) (i : Nat) :
 -- the original affine endpoints remain exact at every magnitude.
 private def small (z : Int) := decide (z.natAbs < 10^(2 * integerDigits))
 
-private def limit (d : Domain) :=
+def limit (d : Domain) :=
   {d with low := d.low.filter small, high := d.high.filter small}
 
-private theorem limit_ok {d : Domain} {x : Int} (h : d.allows x) : (limit d).allows x := by
+theorem limit_ok {d : Domain} {x : Int} (h : d.allows x) : (limit d).allows x := by
   refine ⟨fun i h' => h.1 i ?_,fun i h' => h.2.1 i ?_,h.2.2⟩
   · exact (Option.filter_eq_some_iff.mp h').1
   · exact (Option.filter_eq_some_iff.mp h').1
@@ -141,12 +141,12 @@ private theorem backward_ok {q a axes op x y l r d} (stmt : Statement q a)
     exact ⟨meet_ok direct.1 bounds.1,meet_ok direct.2 bounds.2⟩
   · exact direct
 
-private def range {q} (axes : Axes q) (s : Table) : Expr → Domain
+def range {q} (axes : Axes q) (s : Table) : Expr → Domain
   | .arg i => atSlot s (slot q i)
   | .lit z => ⟨some z,some z,[]⟩
   | .bin op x y => limit (forward axes op x y (range axes s x) (range axes s y))
 
-private theorem range_ok {q a s} (axes : Axes q) (stmt : Statement q a) (good : Good s a) (e : Expr) :
+theorem range_ok {q a s} (axes : Axes q) (stmt : Statement q a) (good : Good s a) (e : Expr) :
     (range axes s e).allows (e.eval a) := by
   induction e with
   | arg i => simpa only [slot_ok stmt] using good (slot q i)
@@ -197,13 +197,13 @@ private theorem avoids_ok {d : Domain} {x y} (h : d.allows x) (ne : x ≠ y) :
   · simp [top,Domain.allows]
 
 -- Exchange only the endpoints justified by the comparison.
-private def exchange (less neg : Bool) (l r : Domain) : Domain × Domain :=
+def exchange (less neg : Bool) (l r : Domain) : Domain × Domain :=
   if less then
     if neg then (⟨r.low,none,[]⟩,⟨none,l.high,[]⟩)
     else (⟨none,r.high.map (· - 1),[]⟩,⟨l.low.map (· + 1),none,[]⟩)
   else if neg then (r,l) else (avoids r,avoids l)
 
-private theorem exchange_ok {x y : Int} {l r : Domain} {less neg : Bool}
+theorem exchange_ok {x y : Int} {l r : Domain} {less neg : Bool}
     (a : l.allows x) (b : r.allows y)
     (cmp : (if less then x < y else x ≠ y) ↔ neg = false) :
     (exchange less neg l r).1.allows x ∧ (exchange less neg l r).2.allows y := by

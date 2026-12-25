@@ -220,13 +220,13 @@ with tempfile.TemporaryDirectory() as tmp:
     dx = f"(int_mul x (int_add y {shift}))"
     dy = f"(int_mul (int_add x {shift}) y)"
 
-    def wrapped(product, middle, scale):
+    def wrapped(product, middle, scale, radius=100_000):
         if scale is None:
             term = f"(int_add {product} {product})"
             scale = 2
         else:
             term = f"(int_mul {product} {argument(scale)})"
-        radius = 100_000*abs(scale)
+        radius *= abs(scale)
         lo = argument(middle*scale - radius - 1)
         hi = argument(middle*scale + radius + 1)
         return f"lt {lo} {term} & lt {term} {hi}"
@@ -257,6 +257,51 @@ with tempfile.TemporaryDirectory() as tmp:
     assert compare(src) == ["no_answer"]
     src.write_text(f"p : int -> int -> type = x y => {wrapped(xy, 0, 2)} & {wrapped(dx, 0, 2)}. "
                    "%query p _ _.")
+    run(lean, "--answer-support", src, reject=True)
+
+    # The two outer products determine a broad interval for a. The
+    # small translation narrows c only enough to supply the final
+    # secant for u. Both a and c have too many candidates to enumerate.
+    u, v, h = 300_001, 1_000_003, 3_000_031
+    c, w = 7-u*v, -v
+    a = (c+2)*w
+    b = 3*a+13
+
+    def supplier(a, b, width):
+        low = wrapped("(int_mul a b)", a*b, -2, width)
+        high = wrapped(f"(int_mul a (int_add b {shift}))", a*(b+shift), None, width)
+        return f"{low} & {high}"
+
+    src.write_text("p : int -> int -> int -> int -> int -> int -> type = v c b w a u => "
+                   f"not (ne (int_mul u (int_add v {h})) {u*(v+h)}) & "
+                   "not (ne (sub 7 c) (int_mul u v)) & "
+                   f"not (ne (int_mul (int_add c 2) (int_add w 3)) {(c+2)*(w+3)}) & "
+                   "not (ne (int_mul (int_add c 2) w) a) & "
+                   + supplier(a, b, 3*100_001*shift) + ". %query p _ _ _ _ _ _.")
+    assert compare(src) == [f"p {v} {argument(c)} {b} {argument(w)} {a} {u}"]
+
+    # Move a bounded residual to the other side of the equality. A
+    # translation and reflection recover the original private inputs.
+    a = u*v
+    b = 3*a+13
+    delta = f"(sub (int_mul 2 u) {2*u})"
+    for relation in (f"not (ne (sub (int_mul u v) a) {delta})",
+                     f"not (ne (int_mul u v) (int_add a {delta}))"):
+        src.write_text("p : int -> int -> int -> int -> type = a b u v => "
+                       f"{supplier(a, b, 100_001*shift)} & {relation} & "
+                       f"lt (-800001) {delta} & lt {delta} 800001 & "
+                       f"not (ne (int_mul u (int_add v {h})) {u*(v+h)}). "
+                       "%query p (int_add A 9) _ _ (sub 0 V).")
+        compare(src, {f"p {a} {b} {u} {v}": [(a-9, -v)]})
+
+    # A cycle and the consumer waiting on it all see the same snapshot.
+    # The zero branch leaves y, v and w free.
+    src.write_text("p : int -> int -> int -> int -> int -> int -> type = x y u v z w => "
+                   "not (ne (int_mul x y) u) & not (ne (int_mul x (int_add y 3)) 0) & "
+                   "not (ne (int_mul u v) x) & not (ne (int_mul u (int_add v 3)) 0) & "
+                   "not (ne (int_mul z w) x) & not (ne (int_mul z (int_add w 3)) 0). "
+                   "%query all p _ _ _ _ _ _.")
+    assert run(no, src) == ["unresolved"]
     run(lean, "--answer-support", src, reject=True)
 
     # The new y bound must reach z and then w. Their initial ranges

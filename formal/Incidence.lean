@@ -1,3 +1,4 @@
+import Grouped
 import StoredColumns
 import FactorLabels
 
@@ -199,38 +200,6 @@ theorem guard_factor (hit : f ∈ fs) : tag p w fs f = guardId p w fs ↔ active
 def bucket (p : Plan) (w : Nat) (fs : Graph) (b : Block p w fs) :=
   fs.filter fun g => tag p w fs g == b
 
-private theorem gather {α β : Type} [DecidableEq α] (key : β → α) (ks : List α)
-    (unique : ks.Nodup) (items : List β) (cover : ∀ f ∈ items, key f ∈ ks) :
-    (ks.flatMap fun k => items.filter fun f => key f == k).Perm items := by
-  induction ks generalizing items with
-  | nil =>
-    have empty : items = [] := List.eq_nil_iff_forall_not_mem.mpr
-      (fun f h => List.not_mem_nil (cover f h))
-    simp [empty]
-  | cons k ks ih =>
-    obtain ⟨miss,nd⟩ := List.nodup_cons.mp unique
-    let rest := items.filter fun f => !(key f == k)
-    have right := ih nd rest (by
-      intro f h
-      simp [rest] at h
-      exact (List.mem_cons.mp (cover f h.1)).resolve_left h.2)
-    have eq : (ks.flatMap fun k => items.filter fun f => key f == k) =
-        (ks.flatMap fun k => rest.filter fun f => key f == k) := by
-      rw [List.flatMap_def,List.flatMap_def]
-      apply congrArg List.flatten
-      apply List.map_congr_left
-      intro s hs
-      unfold rest
-      rw [List.filter_filter]
-      apply List.filter_congr
-      intro f _
-      by_cases h : key f = k
-      · have ne : k ≠ s := fun same => miss (same ▸ hs)
-        simp [h,ne]
-      · simp [h]
-    rw [List.flatMap_cons,eq]
-    exact (right.append_left _).trans (List.filter_append_perm _ _)
-
 private theorem in_range {n : Nat} (k : Fin n) : k ∈ List.finRange n :=
   List.mem_iff_getElem.mpr ⟨k.val,by simp,by simp⟩
 
@@ -244,7 +213,7 @@ private theorem once (n : Nat) : (List.finRange n).Nodup := by
 -- domain checks which emit nothing and repeated identical guards.
 theorem occurrence_cover (p : Plan) (w : Nat) (fs : Graph) :
     ((List.finRange ((groups p w fs).length+1)).flatMap (bucket p w fs)).Perm fs :=
-  gather (tag p w fs) _ (once _) fs (fun _ _ => in_range _)
+  Grouped.gather (tag p w fs) _ (once _) fs (fun _ _ => in_range _)
 
 def incident (fs : Graph) (i : Nat) := subscribers Factor.ports fs i
 

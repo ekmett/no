@@ -2085,6 +2085,29 @@ A different origin or opposite sign requires its own group.
 The [whole-source checks](../tests/answer_support.py) exercise both
 distinctions even when all displayed fields have known values.
 
+One product can supply an endpoint to another. If `xy−t` lies in
+an interval and a group narrows `t`, the sum of those intervals bounds
+`xy`. With `xy+t` the target interval is reflected first. The
+[comparison reader](ComparisonSides.lean) also obtains this observation
+from `xy = t+z` when `z` has bounds. A [copy of a factor](FactorDifference.lean)
+can shift its peer, as in `xy−x = t`, leaving `t` available as the supplier.
+
+[OrderedSecants](OrderedSecants.lean) takes the relative bounds together
+and schedules the absolute bounds by representative. `Ordered.once`
+proves that the retained groups are visited exactly once.
+[DependencyOrder](DependencyOrder.lean) counts each distinct internal
+supplier once and ignores self-edges. `ready_before` orders every ready
+job after its suppliers. `blocked_iff` identifies the remaining cycles
+and the jobs waiting on them. Those jobs all read the same completed
+acyclic prefix. A job cannot use its own update to schedule itself again.
+
+The checker retains the original query and private input order. Only
+inferred endpoints are clipped. Recovered answers still have to satisfy
+all original operations, comparisons and exclusions. The Rust queue and
+the Lean source reader can find different bounds, particularly for large
+cycles. Either can decline an unresolved query even if a finite answer
+set exists. Such a refusal does not certify an empty set.
+
 A [fixed scale](GroundedSecants.lean) can be literal, pinned by the query,
 or determined by the initial intervals. For example, `2 < y < 4`, `xy = t`
 and `5x = t + 2000010` give `3x = t`, then `x = 1000005`.

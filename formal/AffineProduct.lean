@@ -146,7 +146,7 @@ theorem factors_ok (l r : View) (x : Int) {out : Domain}
 -- If the product is compared with another view of the same root, absorb
 -- that view's slope into the second factor. The difference is preserved,
 -- so the same operation works for strict and non-strict comparisons.
-private theorem shift_delta (f : View) (x y : Int) :
+theorem shift_delta (f : View) (x y : Int) :
     x * (y + (if f.reflected then 1 else -1)) - f.offset = x*y - f.eval x := by
   let d := x*y - f.eval x
   let g := { f with offset := f.offset + d }

@@ -1,5 +1,7 @@
 import SignedQuery
-import ShiftedSecants
+import OrderedSecants
+import FactorDifference
+import ComparisonSides
 import QuadraticSweep
 import RowConflict
 import BoundaryChoice
@@ -564,8 +566,11 @@ private theorem insert_ok {a cuts i w} (old : Permits cuts a)
 
 def readings (q : Query) (f : Forest) (s : ScalarBounds.Table) (t : Atom) :=
   let (l,r) := ScalarBounds.targets (.free q) s t
-  (observation q f s t.left t.right t.less t.negated).toList ++
-    intermediate q f s t.left l ++ intermediate q f s t.right r
+  let normalize := ProductBounds.FactorDifference.normalize (factor q f)
+  let outer := match observation q f s (normalize t.left) (normalize t.right) t.less t.negated with
+    | some p => [p]
+    | none => (ScalarBounds.sides (.free q) s t).flatMap fun (e,d) => translated q f s e d
+  outer ++ intermediate q f s t.left l ++ intermediate q f s t.right r
 
 theorem readings_ok {q a f s t} (stmt : Statement q a)
     (lift : Forest.lift f (QuadraticBounds.assignment a) = QuadraticBounds.assignment a)
@@ -573,9 +578,18 @@ theorem readings_ok {q a f s t} (stmt : Statement q a)
     ∀ p ∈ readings q f s t, ProductBounds.Reading.valid (QuadraticBounds.assignment a) p := by
   intro p hit
   have valid := ScalarBounds.targets_ok (.free q) stmt good member
-  simp only [readings,List.mem_append,Option.mem_toList] at hit
+  simp only [readings,List.mem_append] at hit
   rcases hit with (yes | yes) | yes
-  · exact observation_ok stmt good lift (stmt.2.2 _ member) yes
+  · split at yes
+    · next got =>
+      have same := ProductBounds.FactorDifference.eval (locate:=factor q f)
+        (w:=read a) (a:=a) (fun h => factor_ok stmt lift h)
+      obtain rfl := List.mem_singleton.mp yes
+      apply observation_ok stmt good lift _ got
+      rw [same,same]
+      exact stmt.2.2 _ member
+    · obtain ⟨⟨e,d⟩,bound,h⟩ := List.mem_flatMap.mp yes
+      exact translated_ok stmt lift good (ScalarBounds.sides_ok (.free q) stmt good member _ bound) h
   · exact intermediate_ok stmt lift good valid.1 yes
   · exact intermediate_ok stmt lift good valid.2 yes
 
@@ -602,9 +616,12 @@ private def prior (s : ScalarBounds.Table) (cuts : Cuts) (i : Nat) :=
 -- finite domains can be too wide before this inverse step.
 private def restrictions (q : Query) (f : Forest) (rows : List QuadraticBounds.Observation)
     (bound : ScalarBounds.Table) :=
-  let (ps,slopes) := ProductBounds.summarize (products q f bound)
+  let observed := products q f bound
+  let slopes := ProductBounds.relativeBounds observed
   let sums := QuadraticBounds.hints (ScalarBounds.atSlot bound) rows
-  let cuts := (slopes.map interval ++ sums).foldl insert ∅
+  let initial := (slopes.map interval ++ sums).foldl insert ∅
+  let (ps,late) := ProductBounds.Ordered.summarize (prior bound initial) observed
+  let cuts := (late.map interval).foldl insert initial
   (ProductBounds.derive (prior bound cuts) ps).foldl insert cuts
 
 private theorem restrictions_ok {q a f rows} (stmt : Statement q a)
@@ -619,22 +636,28 @@ private theorem restrictions_ok {q a f rows} (stmt : Statement q a)
       obtain ⟨h,more⟩ := List.forall_mem_cons.mp good
       exact ih _ (insert_ok init h) more
   have known := ScalarBounds.infer_slot (.free q) stmt (allows stmt)
-  obtain ⟨valid,slopes⟩ := ProductBounds.summarize_ok (products_ok stmt lift known)
+  have observed := products_ok stmt lift known
+  have slopes := ProductBounds.relativeBounds_ok observed
   let s := ScalarBounds.infer (.free q) (domain (facts q))
-  have extend (cuts : Cuts) (init : Permits cuts a) :
-      Permits ((ProductBounds.derive (prior s cuts)
-        (ProductBounds.summarize (products q f s)).1).foldl insert cuts) a := by
-    apply run _ _ init
-    rintro ⟨i,w⟩ mem
-    exact ProductBounds.derive_ok (fun j => ScalarBounds.meet_ok (known j) (init j).1) valid mem
-  apply extend
-  apply run _ _ (noCuts a)
-  intro hint mem
-  rcases List.mem_append.mp mem with slope | sum
-  · obtain ⟨⟨j,d⟩,hit,rfl⟩ := List.mem_map.mp slope
-    have h := slopes (j,d) hit
+  have mapped {ds : List (Nat × Domain)} (source : ∀ p ∈ ds, p.2.allows (read a p.1)) :
+      ∀ w ∈ ds.map interval, w.2.allows (read a w.1) := by
+    intro w mem
+    obtain ⟨⟨j,d⟩,hit,rfl⟩ := List.mem_map.mp mem
+    have h := source (j,d) hit
     exact ⟨⟨h.1,h.2.1,by simp [interval,Window.hull]⟩,Gap.none_allows _⟩
-  · exact QuadraticBounds.hints_ok (w:=read a) known live sum
+  have seed {cuts} (init : Permits cuts a) (j : Nat) : (prior s cuts j).allows (read a j) :=
+    ScalarBounds.meet_ok (known j) (init j).1
+  let initial := ((ProductBounds.relativeBounds (products q f s)).map interval ++
+    QuadraticBounds.hints (ScalarBounds.atSlot s) rows).foldl insert ∅
+  have early : Permits initial a := by
+    apply run _ _ (noCuts a)
+    rw [List.forall_mem_append]
+    exact ⟨mapped slopes,fun _ h => QuadraticBounds.hints_ok (w:=read a) known live h⟩
+  obtain ⟨valid,post⟩ := ProductBounds.Ordered.summarize_ok observed (seed early)
+  have late := run _ _ early (mapped post)
+  apply run _ _ late
+  rintro ⟨i,w⟩ mem
+  exact ProductBounds.derive_ok (seed late) valid mem
 
 -- Return the new root interval to the original coordinate before
 -- propagating to other fields in the relation.

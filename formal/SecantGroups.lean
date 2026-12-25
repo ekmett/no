@@ -183,6 +183,14 @@ theorem derive_ok {a : Assignment} (ok : ∀ p ∈ ps, holds a p)
   apply shifted_ok (t:=0) _ hit
   simpa [shifted,holds] using ok
 
+-- When one root is ready, consume its own columns without publishing
+-- the opposite slopes until their suppliers have also been processed.
+theorem columns_ok {a : Assignment} (ok : ∀ p ∈ ps, holds a p) (x : Axis) (j : Nat) :
+    (bounds x.zero (columns ps x j)).allows (a x.root) := by
+  apply (all_groups ps a).mp _ x j
+  rintro ⟨i,d⟩ hit
+  exact derive_ok ok hit
+
 -- A reflected upper observation becomes the strongest lower one.
 -- At its offset the other direction supplies the missing endpoint.
 #guard
@@ -211,6 +219,7 @@ theorem derive_ok {a : Assignment} (ok : ∀ p ∈ ps, holds a p)
   let d := bounds 0 [⟨0,some 8,some 8⟩,⟨3,some 1,some 1⟩]
   d.low == some 3 && d.high == some 2
 
+#print axioms columns_ok
 #print axioms columns_iff
 #print axioms derive_iff
 #print axioms shifted_ok

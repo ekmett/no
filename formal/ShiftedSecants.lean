@@ -56,28 +56,16 @@ theorem relative_ok {a : Assignment} {i j k l r p v less neg out}
   subst point
   exact Window.cutoff_ok truth
 
--- Keep unshifted facts for ordinary inversion, independently of the
--- groups whose identical, possibly unknown shifts can be eliminated.
-def summarize (rows : List Reading) : List Fact × List (Nat × Domain) :=
-  let facts := collect (rows.map Reading.product)
+-- Relative groups cancel a shared target on one immutable snapshot.
+-- The caller can then choose how to supply the absolute columns.
+def relativeBounds (rows : List Reading) :=
   let groups := (rows.filterMap Reading.adjusted).groupByKey Prod.fst
-  let extra := groups.toList.flatMap fun (_,xs) => Secants.derive (xs.map Prod.snd)
-  (facts, Secants.derive facts ++ extra)
+  groups.toList.flatMap fun (_,xs) => Secants.derive (xs.map Prod.snd)
 
-theorem summarize_ok {a : Assignment} {rows : List Reading}
+theorem relativeBounds_ok {a : Assignment} {rows : List Reading}
     (ok : ∀ r ∈ rows, Reading.valid a r) :
-    (∀ p ∈ (summarize rows).1, holds a p) ∧
-    ∀ h ∈ (summarize rows).2, h.2.allows (a h.1) := by
-  have facts : ∀ p ∈ collect (rows.map Reading.product), holds a p := by
-    intro p hit
-    refine collect_ok ?_ hit
-    intro f mem
-    obtain ⟨r,seen,rfl⟩ := List.mem_map.mp mem
-    exact (ok r seen).1
-  refine ⟨facts,?_⟩
-  rintro ⟨i,d⟩ hit
-  rcases List.mem_append.mp hit with ordinary | shifted
-  · exact Secants.derive_ok facts ordinary
+    ∀ h ∈ relativeBounds rows, h.2.allows (a h.1) := by
+  rintro ⟨i,d⟩ shifted
   obtain ⟨⟨key,xs⟩,found,part⟩ := List.mem_flatMap.mp shifted
   have table := Std.HashMap.mem_toList_iff_getElem?_eq_some.mp found
   have grouped := Grouped.lookup Prod.fst (rows.filterMap Reading.adjusted) key
@@ -91,6 +79,29 @@ theorem summarize_ok {a : Assignment} {rows : List Reading}
   obtain rfl : t = key := beq_iff_eq.mp eq
   exact (ok _ mem).2 _ rel
 
+theorem products_ok {a : Assignment} {rows : List Reading}
+    (ok : ∀ r ∈ rows, Reading.valid a r) :
+    ∀ p ∈ collect (rows.map Reading.product), holds a p := by
+  intro p hit
+  refine collect_ok ?_ hit
+  intro f mem
+  obtain ⟨r,seen,rfl⟩ := List.mem_map.mp mem
+  exact (ok r seen).1
+
+def summarize (rows : List Reading) : List Fact × List (Nat × Domain) :=
+  let facts := collect (rows.map Reading.product)
+  (facts, Secants.derive facts ++ relativeBounds rows)
+
+theorem summarize_ok {a : Assignment} {rows : List Reading}
+    (ok : ∀ r ∈ rows, Reading.valid a r) :
+    (∀ p ∈ (summarize rows).1, holds a p) ∧
+    ∀ h ∈ (summarize rows).2, h.2.allows (a h.1) := by
+  refine ⟨products_ok ok,List.forall_mem_append.mpr ⟨?_,relativeBounds_ok ok⟩⟩
+  rintro ⟨i,d⟩ mem
+  exact Secants.derive_ok (products_ok ok) mem
+
+#print axioms products_ok
+#print axioms relativeBounds_ok
 #print axioms relative_ok
 #print axioms summarize_ok
 end No.ProductBounds
