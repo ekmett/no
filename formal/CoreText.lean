@@ -29,7 +29,7 @@ private def two (nodes : Array Entry) (x y : String) (f : Raw → Raw → Raw) :
   let b ← index nodes y
   return ⟨f a.raw b.raw,1+a.size+b.size,1+max a.depth b.depth⟩
 
-private def node (nodes : Array Entry) (atoms : List String) : List String → Option Entry
+private def node (nodes : Array Entry) (atoms : List String) (resolve : String → Nat → Option Nat) : List String → Option Entry
   | ["type"] => some ⟨.universe,1,1⟩
   | ["nat"] => some ⟨.nat,1,1⟩
   | ["lt"] => some ⟨.lt,1,1⟩
@@ -37,7 +37,7 @@ private def node (nodes : Array Entry) (atoms : List String) : List String → O
   | ["decide"] => some ⟨.decide,1,1⟩
   | ["atom",name] => do
     guard (!name.isEmpty && !(atoms.contains name))
-    return ⟨.atom atoms.length,1,1⟩
+    return ⟨.atom (← resolve name atoms.length),1,1⟩
   | ["var",i] => do
     guard (i.length ≤ 5)
     return ⟨.var (← i.toNat?),1,1⟩
@@ -65,7 +65,7 @@ private def node (nodes : Array Entry) (atoms : List String) : List String → O
     return ⟨.cases a.raw b.raw c.raw,1+a.size+b.size+c.size,1+max a.depth (max b.depth c.depth)⟩
   | _ => failure
 
-def decode (s : String) : Option (Raw × Raw) := do
+def decodeWith (resolve : String → Nat → Option Nat) (s : String) : Option (Raw × Raw) := do
   guard (s.utf8ByteSize ≤ 262144)
   let "NO-CORE-1"::body := s.trim.splitOn "\n" | failure
   let footer::rest := body.reverse | failure
@@ -74,11 +74,13 @@ def decode (s : String) : Option (Raw × Raw) := do
   let mut atoms := []
   for line in rest.reverse do
     let fields := line.splitOn " "
-    let e ← node nodes atoms fields
+    let e ← node nodes atoms resolve fields
     guard (nodes.size < 16384 && e.size ≤ 32768 && e.depth ≤ 256)
     nodes := nodes.push e
     if let ["atom",name] := fields then atoms := name::atoms
   return ((← index nodes a).raw,(← index nodes t).raw)
+
+def decode := decodeWith (fun _ i => some i)
 
 def acceptText (s : String) :=
   (decode s).any (fun (a,t) => (verify a t).isSome)

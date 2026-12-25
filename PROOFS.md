@@ -188,7 +188,21 @@ d=$(mktemp -d)
 "$c" --proof examples/swap.no > "$d/swap.proof"
 "$c" --term-witness "$d/swap.proof" examples/swap.no > "$d/swap.ops"
 formal/.lake/build/bin/no-check "$d/swap.air" "$d/swap.ops"
+"$c" --core swap examples/swap.no > "$d/swap.core"
+formal/.lake/build/bin/no-check --link-term "$d/swap.core" "$d/swap.air" "$d/swap.ops"
 ```
+
+The last command [links the exact disclosed term](formal/TermLink.lean)
+to its postfix instructions. The checker restores the leading lambdas,
+aligns atomic sorts by name, and compares the term with the explicit
+graph. It requires a closed goal with no external object assumptions.
+The [test](tests/core.py) uses two legal inhabitants of the same exchange
+type. Both instruction streams check independently. Swapping their
+graphs fails the link.
+
+The STARK alone asserts the existence of an inhabitant. The graph
+comparison requires the instruction stream. It does not identify the
+term inside an independently supplied proof.
 
 [The stack checker](proof/src/search/term.rs) opens the outer binders and
 checks a postfix body with a fixed stack depth of 12. It tracks the type of

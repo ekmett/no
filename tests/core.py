@@ -74,6 +74,50 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text("id : pi (0 a : type). a -o a = fn a x => x. "
                       "under : pi (1 x : nat) (0 a : type). nat = fn x a => id nat x.")
     export("under",source)
+    # Connect the exact checked syntax to the postfix body. A second
+    # inhabitant of precisely the same type must not pass this link.
+    plan = Path(tmp)/"term.air"
+    code = Path(tmp)/"body"
+    assignment = Path(tmp)/"witness"
+    def link(text, ir, ins, good):
+        graph.write_text(text)
+        plan.write_text(ir)
+        code.write_text(ins)
+        proc = subprocess.run([lean,"--link-term",graph,plan,code],text=True,
+                              capture_output=True,timeout=10)
+        assert proc.returncode == (0 if good else 1),(proc,ir,ins)
+        assert proc.stdout == ("accept linked term\n" if good else ""),proc
+    for which in ["apply","swap","exchange","tuple"]:
+        if which == "tuple":
+            # Table positions include arrow nodes between sort declarations.
+            source.write_text("A : type. B : type. C : type. "
+                              "%synth tuple : (A -o B) -> A -> C -> B & C.")
+        else:
+            source.write_text((examples/(which+".no")).read_text())
+        original = export(which,source)
+        ir = subprocess.check_output([no,"--term-air",source],text=True)
+        text = subprocess.check_output([no,"--proof",source],text=True)
+        assignment.write_text(text)
+        body = subprocess.check_output([no,"--term-witness",assignment,source],text=True)
+        link(original,ir,body,True)
+        link(original,ir,body+"push 1\n",False)
+        link(original,ir.replace("sort A","sort Fresh"),body,False)
+        link(original.replace("atom A","atom Fresh"),ir,body,False)
+        if which=="exchange":
+            other = "exchange = fn f x y => f x y."
+            assignment.write_text(other)
+            alternative = subprocess.check_output([no,"--term-witness",assignment,source],text=True)
+            assert body!=alternative
+            code.write_text(alternative)
+            assert subprocess.check_output([lean,plan,code],text=True)=="accept term\n"
+            link(original,ir,alternative,False)
+            source.write_text(source.read_text().replace("%synth ","").replace(
+                ". B.\n",". B = fn f x y => f x y.\n"))
+            second = export(which,source)
+            link(second,ir,alternative,True)
+            link(second,ir,body,False)
+    print("Term link: both layouts, interleaved sort IDs and distinct inhabitants checked")
+
     # Natural-dependent predicates do not belong to this unindexed reader.
     export("large",examples/"evidence.no",False)
     source.write_text("assumed : void. bad : void = assumed.")

@@ -1,4 +1,4 @@
-import TermText
+import LinkedText
 import SourceText
 import BoardText
 import CoverageText
@@ -21,6 +21,13 @@ private def run : List String → IO UInt32
   | _ => return 2
 
 def main (args : List String) : IO UInt32 := do
+  if let ["--link-term", graph, plan, witness] := args then
+    if No.TermLink.validate (← IO.FS.readFile graph) (← IO.FS.readFile plan)
+        (← IO.FS.readFile witness) then
+      IO.println "accept linked term"
+      return 0
+    IO.eprintln "rejected term link"
+    return 1
   if let ["--core", file] := args then
     if No.Explicit.acceptText (← IO.FS.readFile file) then
       IO.println "accept core"
@@ -60,6 +67,6 @@ def main (args : List String) : IO UInt32 := do
     | none => IO.eprintln "rejected relation"; return 1
     | some text => IO.println text; return 0
   if args.isEmpty || args.length % 2 != 0 then
-    IO.eprintln "usage: no-check PLAN RECORD [PLAN RECORD ...] | no-check --core GRAPH | no-check --relation SOURCE PLAN RECORD | no-check (--sudoku|--board) CLUES GRID | no-check (--coverage|--output-coverage) MATRIX"
+    IO.eprintln "usage: no-check PLAN RECORD [PLAN RECORD ...] | no-check --core GRAPH | no-check --link-term GRAPH PLAN CODE | no-check --relation SOURCE PLAN RECORD | no-check (--sudoku|--board) CLUES GRID | no-check (--coverage|--output-coverage) MATRIX"
     return 2
   run args

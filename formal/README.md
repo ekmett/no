@@ -325,6 +325,23 @@ correspondence to the Rust frontend remains open.
 The theorem concerns decoded instructions and explicit signatures.
 The checker treats object declarations as assumptions.
 
+### Closing the executable term witness
+
+[TermLink.lean](TermLink.lean) restores each discharged binder with the
+declared grade. A linear binder removes a spent head slot. An erased or
+unrestricted binder leaves the residual width unchanged. Both physical
+trace models therefore give a closed derivation of the public implication
+under the same assumptions as their stack theorems. When the signature
+has external objects, that implication abstracts over the objects too.
+
+[LinkedText.lean](LinkedText.lean) checks `--link-term GRAPH PLAN CODE`.
+It requires the signature to contain only the explicit arguments, maps
+the graph's named sorts to their table positions in the plan, then checks
+the exact reconstructed syntax and type. See the [swap example](../PROOFS.md)
+and [negative tests](../tests/core.py). An opaque proof of existence
+does not disclose the instruction stream. These results do not connect
+serialized Winterfell proof verification to the modeled row equations.
+
 ### From scalar clauses to arithmetic gates
 
 [Lowering.lean](Lowering.lean) starts with a resolved clause, after
@@ -453,6 +470,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Selector.one_hot](Selector.lean) | Boolean flags and the Boolean idle complement select at most one opcode when small counts embed injectively. | [Opcode flags](../proof/src/search/term.rs) |
 | [No.StackAir.accepted](StackAir.lean) | Selected per-slot field updates enforce stack operations and resource masks. | [Additive stack](Stack.lean) |
 | [No.StackSignals.evidence](StackSignals.lean) | The 12-slot transition equations, boundary conditions and public type assumptions imply an accepted postfix witness. | [Field transitions](../proof/src/search/term.rs) |
+| [No.TermLink.physical_compact and physical_masks](TermLink.lean) | Both physical stack models imply closed LF evidence after restoring the public telescope. | [Link tests](../tests/core.py) |
+| [No.TermLink.sound](LinkedText.lean) | Linked acceptance ties the graph's decoded claim and syntax to the reconstructed instruction stream. | [Swap replay](../PROOFS.md) |
 | [No.Compact.recover and checked](Compact.lean) | Push counts recover disjoint resource sets and unrestricted application forbids argument captures. | [Arrow-only instructions](../proof/src/search/term.rs) |
 | [No.Counters.accepted](Counters.lean) | With injective counts through 65,535, a valid compact trace produces an accepted witness. | [Compact counter layout](../proof/src/search/term.rs) |
 | [No.Record.check_iff and rejected_count](Record.lean) | Exact checking is equivalent to the decoded relation. For a prepared record that fails, the full-domain trace theorem bounds accepting characteristics. | [Independent reader](CheckRecord.lean) and [runtime](../proof/src/record.rs) |
