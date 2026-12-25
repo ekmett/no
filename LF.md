@@ -1630,6 +1630,14 @@ context. In `x => <x,x>` the two alternatives start with the same linear
 input. In `x => add x x` the first argument consumes it, so the second
 use fails even if both arguments refer to the same node.
 
+When proposing a proof, the solver can reuse a previously built value
+at a deeper occurrence if the remaining traversal allowance covers its
+graph height in edges. This is a conservative bound because a single
+source field can require several applications. If the bound does not
+fit, the solver traverses the value again. Small integer literals share
+by exact value and whether an explicit widening to `int` is required.
+All of this sharing is local to the current proposal.
+
 Within one query proof, the kernel can reuse a successful check of a
 closed application against the same closed type constant or application
 in the same live or erased phase. Both node IDs must precede the judgment.

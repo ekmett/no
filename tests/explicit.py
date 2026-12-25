@@ -716,6 +716,15 @@ with tempfile.TemporaryDirectory() as tmp:
                       + f"%query total {list(range(1, 33))} _.")
     graph = compile_proof(source, run(no, "--proof", source))
     assert run(no, "--proof-graph", source) == graph
+    # Repeated literals can also come from different heap slots. Their
+    # natural and widened forms must remain distinct through graph replay.
+    source.write_text("""%use lists.
+        p : list nat -> list int -> list int -> type.
+        a : p [0,1,1] [-0,of_nat 1,of_nat 1] [-1,-1,-1].
+        %query p _ _ _. %query p [0,1,1] [-0,1,1] _.""")
+    graph = run(no, "--proof-graph", source)
+    assert graph == compile_proof(source, run(no, "--proof", source))
+    verify(source, replace(graph, "int -1\n", "int -2\n"), reject=True)
     # The same search variable needs different casts at its two occurrences.
     source.write_text("%use lists. p : list nat -> list int -> type. "
                       "a : pi (0 n : nat). p [n] [(of_nat n)]. %query p [2] _.")

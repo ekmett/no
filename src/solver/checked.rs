@@ -10,6 +10,7 @@ struct Graph<'a, 'b> {
     pool: &'a Pool,
     parts: &'a mut Proposal<'b>,
     values: HashMap<(Id, usize, bool), (Id, usize)>,
+    literals: HashMap<(i128, bool), Id>,
 }
 
 impl State {
@@ -38,6 +39,7 @@ impl State {
                     pool,
                     parts,
                     values: HashMap::new(),
+                    literals: HashMap::new(),
                 };
                 let goal = graph.value(q.root, 0, 0, false)?;
                 Some((goal, graph.proof(q.root, 0)?))
@@ -87,28 +89,37 @@ impl Graph<'_, '_> {
     }
 
     // A shared search slot can have different element types at different
-    // occurrences. Only reuse values already built at least this deep.
+    // occurrences. A deeper occurrence may share the earlier value when
+    // the complete subgraph fits in its remaining traversal allowance.
     fn value(&mut self, x: Id, depth: usize, layers: usize, signed: bool) -> Option<Id> {
         if depth > 128 {
             return None;
         }
         let id = self.state.presentation(x);
+        // Equal numbers can inhabit distinct search slots. Share their
+        // syntax by value, keeping explicit widening separate.
+        if let Term::Num(w) = self.state.heap[id] {
+            let value = self.pool.small_integer(w)?;
+            let widen = signed && value >= 0;
+            if let Some(&n) = self.literals.get(&(value, widen)) {
+                return Some(n);
+            }
+            let n = self.parts.push(Part::Number(value))?;
+            let term = if widen {
+                let cast = self.constant("of_nat")?;
+                self.app(cast, n)?
+            } else {
+                n
+            };
+            self.literals.insert((value, widen), term);
+            return Some(term);
+        }
         if let Some(&(v, at)) = self.values.get(&(id, layers, signed)) {
-            if at >= depth {
+            if at >= depth || self.parts.fits(v, 128 - depth) {
                 return Some(v);
             }
         }
         let result = match &self.state.heap[id] {
-            Term::Num(w) => {
-                let value = self.pool.small_integer(*w)?;
-                let n = self.parts.push(Part::Number(value))?;
-                if signed && value >= 0 {
-                    let cast = self.constant("of_nat")?;
-                    self.app(cast, n)?
-                } else {
-                    n
-                }
-            }
             Term::Call(name, args) if !signed => {
                 if arithmetic(name, args.len()).is_some() || self.state.head_index(id).is_some() {
                     return None;

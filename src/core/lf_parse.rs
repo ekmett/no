@@ -1944,6 +1944,14 @@ pub struct Proposal<'a> {
 }
 
 impl Proposal<'_> {
+    /// Every descent through a value crosses at least one application
+    /// edge. Use the stored height as a conservative bound on those steps.
+    pub fn fits(&self, value: usize, edges: usize) -> bool {
+        self.nodes
+            .get(value)
+            .is_some_and(|&(_, height)| height - 1 <= edges)
+    }
+
     pub fn signed(&self) -> bool {
         self.kernel.signed
     }
@@ -2431,6 +2439,10 @@ mod tests {
             right = p.push(App(step, right)).unwrap();
         }
         let root = p.push(App(left, right)).unwrap();
+        assert!(p.fits(shared, 2));
+        assert!(!p.fits(shared, 1));
+        assert!(p.fits(root, MAX_CHECK_DEPTH - 1));
+        assert!(!p.fits(root, MAX_CHECK_DEPTH - 2));
         assert!(p.push(App(left, root)).is_none());
         let (left, root) = (p.nodes[left].0, p.nodes[root].0);
 
