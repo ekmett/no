@@ -453,11 +453,12 @@ private theorem root {proof} (graph : readGraph h dag = some g)
 -- recovered from its operands. The run equation is for arbitrary
 -- input budgets. At the root the opening supplies the empty run.
 def Reduces (s : Header) (g : Graph) (d : DataBlock) (input : Flow) (rhs : Raw) : Prop :=
-  ∃ (i : Nat) (name : String) (ty : Form) (p h method : Raw) (fs ps : List (Field s g)) (algebra : Flow),
+  ∃ (i : Nat) (name : String) (ty : Form) (p h method : Raw) (is : List Raw)
+      (fs ps : List (Field s g)) (algebra : Flow),
     let c := (objectKey (d.first+i),ty.dataRaw)
     let xs := fs.map Field.raw
     let lhs := apps (.atom (objectKey d.caseSlot))
-      ([p] ++ indicesAt c xs ++ [apps (.atom c.1) xs,h])
+      ([p] ++ is ++ [apps (.atom c.1) xs,h])
     let before := redexFlow .simple c (fieldFlow fs) algebra
     let after := reductFlow .simple d.family.id c (fieldFlow fs) algebra
     d.ctors[i]? = some (name,ty) ∧ fs.map Field.grade = grades ty ∧
@@ -466,20 +467,24 @@ def Reduces (s : Header) (g : Graph) (d : DataBlock) (input : Flow) (rhs : Raw) 
       = some (method,arm .simple d.family.id d.family.indices.length c) ∧
     rhs = apps method xs ∧
     (∃ n j qs, g.expand n j = some h ∧ Reading s g j qs algebra) ∧
-    ps.map Field.raw = [p] ++ indicesAt c xs ∧ (∀ x ∈ ps, x.grade = .zero) ∧
+    is.map indexKey = (indicesAt c xs).map indexKey ∧
+    ps.map Field.raw = [p] ++ is ∧ (∀ x ∈ ps, x.grade = .zero) ∧
     input = .seq (.seq (trace ps) (trace fs)) algebra ∧
     run input = run before ∧ run before [] = some [] ∧ run before = run after
 
 theorem reduces {d rhs} (graph : readGraph h dag = some g)
     (mem : d ∈ h.data) (read : Reading h g g.root qs u) (used : run u [] = some [])
     (step : CaseAt h g d rhs) : Reduces h g d u rhs := by
-  obtain ⟨_,_,_,i,name,ty,p,handler,xs,method,root,_,_,_,slot,decl,len,rfl,projected,
-      eq,_,_,_,preserve⟩ := step
+  obtain ⟨_,_,i,name,ty,p,handler,xs,is,method,root,aligned,_,_,_,slot,decl,len,projected,
+      eq,_,_,_,_,preserve⟩ := step
   let c := (objectKey (d.first+i),ty.dataRaw)
   have ok := d.checkedCase.2.2.1 c (List.mem_of_getElem? (d.constructorAt slot).1)
   obtain ⟨_,formed,sz,_⟩ := (direct_only ok).1
-  have arity : ([p] ++ indicesAt c xs).length = 1 + d.family.indices.length := by
-    simp [indicesAt,formed,spine_apps,spine,sz,Nat.add_comm]
+  have arity : ([p] ++ is).length = 1 + d.family.indices.length := by
+    have lengths := congrArg List.length aligned
+    change (is.map indexKey).length = ((indicesAt c xs).map indexKey).length at lengths
+    simp [indicesAt,formed,spine_apps,spine,sz] at lengths
+    simp [lengths,Nat.add_comm]
   obtain ⟨n,j,pre,f,a,ps,subject,checked,actual,params,erased,combined⟩ :=
     split_case arity graph mem read root
   obtain ⟨fs,rfl,gradesOK,unfolded⟩ := saturated_flow graph decl checked subject len
@@ -490,7 +495,8 @@ theorem reduces {d rhs} (graph : readGraph h dag = some g)
     funext r
     simp [run,trace_run,silent,chain,arg,handlerGrade]
   rw [same] at used
-  exact ⟨i,name,ty,p,handler,method,fs,ps,a,slot,gradesOK,root,projected,eq,actual,params,
+  exact ⟨i,name,ty,p,handler,method,is,fs,ps,a,slot,gradesOK,root,projected,eq,actual,
+    aligned,params,
     erased,by rw [combined,unfolded],same,used,
     ((Footprint.exhausts 0 _).mp used).run_eq
       ((Footprint.exhausts 0 _).mp (preserve _ _ _ _ used))⟩

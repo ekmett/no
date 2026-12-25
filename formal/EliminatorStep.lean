@@ -406,6 +406,31 @@ theorem principal {s types c} (accepted : validate s types = true) (member : c �
           cancel_lift,only_prefix scope]
       rw [mapped]; rfl
 
+theorem simple_children (f c) : children .simple f c = [] := by
+  apply List.filterMap_eq_nil_iff.mpr
+  intro row mem
+  obtain ⟨_,_,rfl⟩ := List.mem_map.mp mem
+  rfl
+
+-- A simple case returns the supplied result type independently of
+-- its indices. Thus its method can be instantiated at the actual
+-- index spelling even when the constructor produced another one.
+theorem simple_result_at {s : Family} {ty p h subject} {c : Nat × Raw} {xs is : List Raw} (decl : ty = generated s .simple)
+    (ok : ctorOK s.id s.indices.length c.2 = true)
+    (arity : List.length xs = (telescope c.2).1.length)
+    (size : List.length is = s.indices.length) :
+    instantiate (xs.reverse ++ outer p is subject) 0
+        (telescope (arm .simple s.id s.indices.length c)).2 =
+      resultAt ty p is subject h := by
+  obtain ⟨_,_,_,_,target,_⟩ := branch_target ok .simple
+  have count := congrArg List.length (simple_children s.id c)
+  unfold children at count
+  rw [result_at decl _ _ _ _ size]
+  rw [← spine_eq (telescope (arm .simple s.id s.indices.length c)).2,target]
+  simp only [List.length_map,List.length_zipIdx,count,List.length_nil,Nat.add_zero,
+    if_true,apps,List.foldl_nil,conclusion]
+  simpa only [List.length_reverse,arity,size] using motive_at xs.reverse p is subject
+
 -- Project once through each skipped right branch of the additive
 -- tuple and take the left component unless on the final arm.
 def project (h : Raw) : Nat → List Raw → Option (Raw × Raw)
@@ -428,7 +453,10 @@ theorem projected {xs : List Raw} {i a} (hit : xs[i]? = some a) (h) :
     | nil => contradiction
     | cons x xs => exact ih hit (.proj false h)
 
-def step (s : Family) (m : Rule) (elim : Nat) (lhs : Raw) : Option Raw := do
+-- The directed step always uses exact indices. Readers that accept
+-- conversion may choose another key, then justify the change of indices
+-- separately before applying the same directed step.
+def stepBy (key : List Raw → List Raw) (s : Family) (m : Rule) (elim : Nat) (lhs : Raw) : Option Raw := do
   let (.atom op,args) := spine lhs | failure
   guard (op = elim)
   let h :: subject :: rest := args.reverse | failure
@@ -436,17 +464,22 @@ def step (s : Family) (m : Rule) (elim : Nat) (lhs : Raw) : Option Raw := do
   let (.atom name,xs) := spine subject | failure
   let i := s.ctors.findIdx (fun c => c.1 == name)
   let c ← s.ctors[i]?
-  guard (xs.length = (telescope c.2).1.length ∧ is = indicesAt c xs)
+  guard (xs.length = (telescope c.2).1.length ∧ key is = key (indicesAt c xs))
   let (method,_) ← project h i (s.ctors.map (arm m s.id s.indices.length))
   return apps method (arguments m s.id elim c p h xs)
 
-theorem step_shape {s m elim lhs rhs} (reduced : step s m elim lhs = some rhs) :
-    ∃ i c p h xs method, s.ctors[i]? = some c ∧ xs.length = (telescope c.2).1.length ∧
-      lhs = apps (.atom elim) ([p] ++ indicesAt c xs ++ [apps (.atom c.1) xs,h]) ∧
+def step := stepBy id
+
+theorem stepBy_shape {key s m elim lhs rhs} (reduced : stepBy key s m elim lhs = some rhs) :
+    ∃ i c p h xs method is, s.ctors[i]? = some c ∧ xs.length = (telescope c.2).1.length ∧
+      lhs = apps (.atom elim) ([p] ++ is ++ [apps (.atom c.1) xs,h]) ∧
+      key is = key (indicesAt c xs) ∧
+      step s m elim (apps (.atom elim) ([p] ++ indicesAt c xs ++ [apps (.atom c.1) xs,h])) =
+        some rhs ∧
       project h i (s.ctors.map (arm m s.id s.indices.length)) =
         some (method,arm m s.id s.indices.length c) ∧
       rhs = apps method (arguments m s.id elim c p h xs) := by
-  unfold step at reduced
+  unfold stepBy at reduced
   split at reduced <;> try contradiction
   rename_i op args left
   by_cases eq : op = elim
@@ -459,17 +492,20 @@ theorem step_shape {s m elim lhs rhs} (reduced : step s m elim lhs = some rhs) :
     split at reduced <;> try contradiction
     rename_i name xs scrut
     simp [Option.bind_eq_some_iff] at reduced
-    obtain ⟨a,b,hit,⟨bound,rfl⟩,method,⟨other,pr⟩,rfl⟩ := reduced
+    obtain ⟨a,b,hit,⟨bound,align⟩,method,⟨other,pr⟩,rfl⟩ := reduced
     obtain ⟨lt,found⟩ := List.getElem?_eq_some_iff.mp hit
     have tagged := List.findIdx_getElem (w:=lt)
     rw [found] at tagged
     have nm : a = name := beq_iff_eq.mp tagged
     subst name
-    refine ⟨_,_,p,h,xs,method,hit,bound,?_,?_,rfl⟩
+    refine ⟨_,_,p,h,xs,method,is,hit,bound,?_,align,?_,?_,rfl⟩
     · have value : subject = apps (.atom a) xs := by rw [← spine_eq subject,scrut]
       rw [← spine_eq lhs,left,← List.reverse_reverse args,rev,List.reverse_cons,
         List.reverse_cons,params,value]
       simp
+    · simp [step,stepBy,spine_apps,spine,guard]
+      rw [hit]
+      simp [bound,pr]
     · have slot := congrArg (Option.map (arm m s.id s.indices.length)) hit
       rw [← List.getElem?_map] at slot
       obtain ⟨_,chosen⟩ := projected slot h
@@ -479,6 +515,19 @@ theorem step_shape {s m elim lhs rhs} (reduced : step s m elim lhs = some rhs) :
   · simp [eq,guard] at reduced
     contradiction
 
+theorem step_shape {s m elim lhs rhs} (reduced : step s m elim lhs = some rhs) :
+    ∃ i c p h xs method, s.ctors[i]? = some c ∧ xs.length = (telescope c.2).1.length ∧
+      lhs = apps (.atom elim) ([p] ++ indicesAt c xs ++ [apps (.atom c.1) xs,h]) ∧
+      project h i (s.ctors.map (arm m s.id s.indices.length)) =
+        some (method,arm m s.id s.indices.length c) ∧
+      rhs = apps method (arguments m s.id elim c p h xs) := by
+  obtain ⟨i,c,p,h,xs,method,is,slot,arity,shape,same,_,pick,rfl⟩ := stepBy_shape reduced
+  change is = indicesAt c xs at same
+  exact ⟨i,c,p,h,xs,method,slot,arity,by rwa [same] at shape,pick,rfl⟩
+
+#print axioms simple_children
+#print axioms simple_result_at
+#print axioms stepBy_shape
 #print axioms cancel_lift
 #print axioms serial_parallel
 #print axioms subject_at

@@ -715,7 +715,7 @@ theorem canonical_reading {h dag s rows inputs}
     (stmt : statement h dag = some s) (accepted : witness s rows = some inputs) :
     ∃ p, program s = some p ∧ check s.globals s.goal p.term = true ∧
       Uses (p.term.flow (Index.signature s.globals)) Footprint.zero := by
-  simp [witness,guard,Option.bind_eq_some_iff] at accepted
+  simp [witness,consume,guard,Option.bind_eq_some_iff] at accepted
   obtain ⟨rs,framed,db,xs,done,o,hit,⟨root,demand,empty⟩,_⟩ := accepted
   obtain ⟨d,bounds,small⟩ := graph_depth (decoded stmt)
   obtain ⟨infer,flags⟩ := ready framed s
@@ -774,7 +774,7 @@ theorem sound {rows dag source} (ok : validate rows dag source = true) :
     ∃ h s p, header source = some h ∧ statement h dag = some s ∧
       program s = some p ∧ (witness s rows).isSome ∧
       Reads s.graph [] s.graph.root p.term ∧ verify s.globals s.goal p.term = true := by
-  unfold validate at ok
+  rw [validate_witness] at ok
   obtain ⟨inputs,ok⟩ := Option.isSome_iff_exists.mp ok
   simp [Option.bind_eq_some_iff] at ok
   obtain ⟨h,src,s,stmt,record⟩ := ok
@@ -799,7 +799,7 @@ theorem validate_eq (rows dag source : String) :
   · intro ok
     simp [Option.bind_eq_some_iff] at ok
     obtain ⟨h,src,s,stmt,p,built,⟨_,record⟩,_⟩ := ok
-    simp [validate,src,stmt,record]
+    simp [validate_witness,src,stmt,record]
 
 #print axioms sound
 #print axioms validate_eq

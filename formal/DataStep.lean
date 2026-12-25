@@ -3,7 +3,8 @@ import EliminatorUsage
 
 /- A principal simple case on the checked graph. Interpret each object
    constant by its slot in the same header that supplied its type.
-   Restrict this step to saturated, syntactically matching indices. -/
+   A saturated subject may compute the same closed natural indices
+   as the ones supplied at the call site. -/
 namespace No.EventText
 open Eliminators
 open Explicit (Raw)
@@ -99,29 +100,93 @@ private theorem actual_slot {d : DataBlock} {i c} (slot : d.family.ctors[i]? = s
     exact ⟨name,ty,rfl,by simpa [e,eq_comm] using slot⟩
 
 private theorem simple_args (id op c p h xs) : arguments .simple id op c p h xs = xs := by
-  have noCalls : children .simple id c = [] := by
-    apply List.filterMap_eq_nil_iff.mpr
-    intro row mem
-    obtain ⟨_,_,rfl⟩ := List.mem_map.mp mem
-    rfl
-  simp [arguments,noCalls]
+  simp [arguments,simple_children]
+
+-- Evaluate only closed natural expressions at entire index positions.
+-- An open term or type argument must agree syntactically.
+def indexKey (x : Raw) := ((Explicit.numeral x).map Raw.num).getD x
+
+theorem indexKey_iff (x y : Raw) :
+    indexKey x = indexKey y ↔ x = y ∨
+      ∃ n, Explicit.numeral x = some n ∧ Explicit.numeral y = some n := by
+  cases a : Explicit.numeral x <;> cases b : Explicit.numeral y <;>
+    simp [indexKey,a,b]
+  all_goals grind [Explicit.numeral]
+
+-- Neither family nor motive applications have arithmetic heads. An
+-- expression nested inside a type argument never changes its key.
+theorem indexKey_type (t : Form) : indexKey t.dataRaw = t.dataRaw := by
+  let safe (x : Raw) := (spine x).1 ≠ .add ∧ (spine x).1 ≠ .mul ∧
+    ∀ n, (spine x).1 ≠ .num n
+  have noOp : safe t.dataRaw := by
+    induction t with
+    | atom i => cases i <;> simp [safe,Form.dataRaw,spine]
+    | natArg _ _ ih | tyArg _ _ ih _ => exact ih
+    | _ => simp [safe,Form.dataRaw,spine]
+  suffices ∀ x, safe x → indexKey x = x from this _ noOp
+  intro x ok
+  unfold indexKey
+  induction x using Explicit.numeral.induct with
+  | case4 x a b c => rw [Explicit.numeral.eq_4 x a b c]; rfl
+  | _ => simp [safe,spine] at ok
+
+private theorem numeral_forward {p x n} (value : Explicit.numeral x = some n) :
+    Forward p x (.num n) := by
+  induction x using Explicit.numeral.induct generalizing n with
+  | case1 => cases value; exact .refl
+  | case2 x y hx hy =>
+    simp [Explicit.numeral,Option.bind_eq_some_iff] at value
+    obtain ⟨_,a,_,b,rfl⟩ := value
+    exact .trans (.app (.app .refl (hx a)) (hy b)) .add
+  | case3 x y hx hy =>
+    simp [Explicit.numeral,Option.bind_eq_some_iff] at value
+    obtain ⟨_,a,_,b,rfl⟩ := value
+    exact .trans (.app (.app .refl (hx a)) (hy b)) .mul
+  | case4 x a b c =>
+    rw [Explicit.numeral.eq_4 x a b c] at value
+    contradiction
+
+theorem indexKey_forward (p : Prefix) (x : Raw) : Forward p x (indexKey x) := by
+  unfold indexKey
+  cases eq : Explicit.numeral x with
+  | some n => exact numeral_forward eq
+  | none => exact .refl
+
+-- Computing *both* spines to the same intermediate term is legitimate
+-- conversion. Turning either equality backwards into a Forward step
+-- would invalidate the positivity invariant.
+def Join (p : Prefix) (a b : Raw) :=
+  ∃ common, Forward p a common ∧ Forward p b common
+
+private theorem forward_args {p a b} (fn : Forward p a b) (xs : List Raw) :
+    Forward p (apps a xs) (apps b (xs.map indexKey)) := by
+  induction xs generalizing a b with
+  | nil => exact fn
+  | cons x xs ih => exact ih (.app fn (indexKey_forward _ x))
+
+theorem join_args {xs ys : List Raw} (same : xs.map indexKey = ys.map indexKey)
+    (p : Prefix) (fn : Raw) : Join p (apps fn xs) (apps fn ys) := by
+  refine ⟨apps fn (xs.map indexKey), forward_args .refl xs,?_⟩
+  rw [same]
+  exact forward_args .refl ys
 
 def Graph.caseStep (g : Graph) (d : DataBlock) : Option Raw := do
   let lhs ← g.expand 256 g.root
-  step d.family .simple (objectKey d.caseSlot) lhs
+  stepBy (List.map indexKey) d.family .simple (objectKey d.caseSlot) lhs
 
--- Recognition asks only for the source constructor, exact index spine
--- and field arity. It does not assume the branch projection succeeds.
+-- Recognition asks for the source constructor, field arity and matching
+-- index keys. It does not assume that the branch projection succeeds.
 def CaseRoot (g : Graph) (d : DataBlock) : Prop :=
-  ∃ (i : Nat) (name : String) (ty : Form) (xs : List Raw) (p h : Raw),
+  ∃ (i : Nat) (name : String) (ty : Form) (xs is : List Raw) (p h : Raw),
     let c := (objectKey (d.first+i),ty.dataRaw)
     d.ctors[i]? = some (name,ty) ∧ xs.length = (telescope ty.dataRaw).1.length ∧
+    is.map indexKey = (indicesAt c xs).map indexKey ∧
     g.expand 256 g.root = some (apps (.atom (objectKey d.caseSlot))
-      ([p] ++ indicesAt c xs ++ [apps (.atom c.1) xs,h]))
+      ([p] ++ is ++ [apps (.atom c.1) xs,h]))
 
 theorem CaseRoot.progress {g : Graph} {d : DataBlock} (ready : CaseRoot g d) :
     ∃ rhs, g.caseStep d = some rhs := by
-  obtain ⟨i,name,ty,xs,p,h,row,arity,root⟩ := ready
+  obtain ⟨i,name,ty,xs,is,p,h,row,arity,same,root⟩ := ready
   let c := (objectKey (d.first+i),ty.dataRaw)
   have slot : d.family.ctors[i]? = some c := (d.constructorAt row).1
   have position : d.family.ctors.findIdx (fun a => a.1 == c.1) = i := by
@@ -138,33 +203,53 @@ theorem CaseRoot.progress {g : Graph} {d : DataBlock} (ready : CaseRoot g d) :
   have hit : (d.family.ctors.map branch)[i]? = some (branch c) := by
     rw [List.getElem?_map,slot]; rfl
   obtain ⟨method,projected⟩ := projected hit h
-  simp [Graph.caseStep,root,step,spine_apps,spine,guard]
+  simp [Graph.caseStep,root,stepBy,spine_apps,spine,guard]
   rw [position,slot,projected]
-  simp [c,arity]
+  simp [c,arity,same]
+
+-- The unchanged registered operator fires on exactly the constructor's
+-- spelling. The submitted redex and the exact one have a common reduct.
+-- If the indices are identical, the submitted redex itself takes the step.
+def CaseReduction (env : Prefix) (written exact rhs : Raw) : Prop :=
+  Join env written exact ∧ Forward env exact rhs
+
+private theorem reduction {env op p is js subject h rhs}
+    (same : List.map indexKey is = List.map indexKey js)
+    (step : Forward env (apps op ([p] ++ js ++ [subject,h])) rhs) :
+    CaseReduction env (apps op ([p] ++ is ++ [subject,h]))
+      (apps op ([p] ++ js ++ [subject,h])) rhs := by
+  refine ⟨?_,step⟩
+  obtain ⟨mid,l,r⟩ := join_args same env (.app op p)
+  simp only [apps,List.foldl_append,List.foldl_cons,List.foldl_nil] at l r ⊢
+  exact ⟨_, .app (.app l .refl) .refl, .app (.app r .refl) .refl⟩
 
 -- Keep the actual handler, constructor and projected method. The input
 -- budget and operand flows remain parameters, as in checked_step.
 def CaseAt (s : Header) (g : Graph) (d : DataBlock) (rhs : Raw) : Prop :=
   (∃ op, g.code op = some (.global d.caseSlot)) ∧
   s.objects[d.caseSlot]? = some (d.name ++ "_case",d.caseType) ∧
-  ∃ (lhs : Raw) (i : Nat) (name : String) (ty : Form) (p h : Raw) (xs : List Raw) (method : Raw),
+  ∃ (i : Nat) (name : String) (ty : Form) (p h : Raw) (xs is : List Raw) (method : Raw),
     let c := (objectKey (d.first+i),ty.dataRaw)
-    let is := indicesAt c xs
+    let js := indicesAt c xs
     let subject := apps (.atom c.1) xs
     let branch := arm .simple d.family.id d.family.indices.length c
-    g.expand 256 g.root = some lhs ∧
-    Forward (installed s.data) lhs rhs ∧
+    let redex := fun ks => apps (.atom (objectKey d.caseSlot)) ([p] ++ ks ++ [subject,h])
+    g.expand 256 g.root = some (redex is) ∧
+    is.map indexKey = js.map indexKey ∧
+    CaseReduction (installed s.data) (redex is) (redex js) rhs ∧
     (∀ earlier next later, s.data = earlier ++ next::later → d ∈ earlier →
-      Ordered (prior earlier next) next.family.id ∧ Forward (prior earlier next) lhs rhs) ∧
+      Ordered (prior earlier next) next.family.id ∧
+      CaseReduction (prior earlier next) (redex is) (redex js) rhs) ∧
     (∃ con, g.code con = some (.global (d.first+i))) ∧
     d.ctors[i]? = some (name,ty) ∧ s.objects[d.first+i]? = some (name,ty) ∧
     xs.length = (telescope ty.dataRaw).1.length ∧
-    lhs = apps (.atom (objectKey d.caseSlot)) ([p] ++ is ++ [subject,h]) ∧
     Eliminators.project h i (d.family.ctors.map (arm .simple d.family.id d.family.indices.length))
       = some (method,branch) ∧
     rhs = apps method xs ∧
     instantiate xs.reverse 0 (telescope ty.dataRaw).2 =
-      instantiate (is.reverse ++ [p]) 0 d.family.subject ∧
+      instantiate (js.reverse ++ [p]) 0 d.family.subject ∧
+    Join (installed s.data) (instantiate (is.reverse ++ [p]) 0 d.family.subject)
+      (instantiate xs.reverse 0 (telescope ty.dataRaw).2) ∧
     xs.length = (telescope branch).1.length ∧
     instantiate (xs.reverse ++ outer p is subject) 0 (telescope branch).2 =
       resultAt d.caseType.dataRaw p is subject h ∧
@@ -174,24 +259,36 @@ def CaseAt (s : Header) (g : Graph) (d : DataBlock) (rhs : Raw) : Prop :=
 theorem Graph.case_at {s : Header} {g : Graph} {d rhs} (mem : d ∈ s.data)
     (found : g.caseStep d = some rhs) : CaseAt s g d rhs := by
   obtain ⟨lhs,got,reduced⟩ := Option.bind_eq_some_iff.mp found
-  obtain ⟨i,c,p,h,xs,method,slot,arity,left,chosen,out,subject,len,result,usage⟩ :=
-    checked_step d.valid_products reduced
+  obtain ⟨i,c,p,h,xs,method,is,slot,arity,rfl,same,canonical,chosen,out⟩ :=
+    stepBy_shape reduced
+  obtain ⟨subject,len,_⟩ :=
+    principal d.valid_products (List.mem_of_getElem? slot) .simple (objectKey d.caseSlot) p h xs arity
   obtain ⟨name,ty,row,rfl⟩ := actual_slot slot
+  let c := (objectKey (d.first+i),ty.dataRaw)
+  have ok := d.checkedCase.2.2.1 c (List.mem_of_getElem? slot)
+  obtain ⟨_,formed,sz,_⟩ := (direct_only ok).1
+  have n : (indicesAt c xs).length = d.family.indices.length := by
+    simp [indicesAt,formed,spine_apps,spine,sz]
+  have m : is.length = d.family.indices.length := by
+    have := congrArg List.length same
+    simp only [List.length_map] at this
+    exact this.trans n
   have reg := s.history.slots d mem
-  simp only [simple_args,← d.exactCase] at out len result
-  refine ⟨?_,reg.caseAt,lhs,i,name,ty,p,h,xs,method,got,
-    .data (case_present s.history.order mem) reduced,?_,?_,row,reg.ctorAt row,arity,
-    left,chosen,out,subject,len,result,usage⟩
+  simp only [simple_args] at out len
+  refine ⟨?_,reg.caseAt,i,name,ty,p,h,xs,is,method,got,same,
+    reduction same (.data (case_present s.history.order mem) canonical),?_,?_,row,
+    reg.ctorAt row,arity,chosen,out,subject,?_,len,?_,fun _ _ _ _ => preserve_usage _⟩
   · apply Graph.origin (d:=0) got
-    rw [left,in_apps]
-    exact .inl (by simp [refs])
+    exact in_apps.mpr (.inl (by simp [refs]))
   · intro earlier next later split old
     have prefixOK : History s.objects (earlier ++ next::later) := split ▸ s.history
-    exact ⟨prefixOK.ordered,.data (prefixOK.prior_case old) reduced⟩
+    exact ⟨prefixOK.ordered,reduction same (.data (prefixOK.prior_case old) canonical)⟩
   · apply Graph.origin (d:=0) got
-    rw [left,in_apps]
-    refine .inr ⟨apps (.atom (objectKey (d.first+i))) xs,by simp,?_⟩
+    refine in_apps.mpr (.inr ⟨apps (.atom (objectKey (d.first+i))) xs,by simp,?_⟩)
     exact in_apps.mpr (.inl (by simp [refs]))
+  · rw [subject,subject_at _ _ m,subject_at _ _ n]
+    exact join_args same _ _
+  · exact simple_result_at d.exactCase ok arity m
 
 -- A successful proof link supplies the very header used by expansion
 -- and certifies that the selected block was included in its payload.
@@ -245,6 +342,24 @@ private def pickHandlers := Raw.pair (.atom (objectKey 1)) (.atom (objectKey 2))
 #guard pick "v 2 constructor 1 2" == some (none,some (.proj false pickHandlers))
 #guard pick "w 1 constructor 0 3" == some (none,none)
 
+-- The same registered constructor and handler with three spellings of
+-- the erased index. Only the graph reader uses the closed arithmetic key.
+private def indexCase (index : Raw) : Option (Option Raw × Option Raw) := do
+  let s ← header "%data count : nat -> type where z : count (add 1 1). %end. %synth read : nat."
+  let d ← s.data[0]?
+  let op := objectKey d.caseSlot
+  let lhs := apps (.atom op) [.nat,index,.atom (objectKey d.first),.num 7]
+  return (step d.family .simple op lhs,stepBy (List.map indexKey) d.family .simple op lhs)
+
+#guard indexCase (.app (.app .add (.num 1)) (.num 1)) == some (some (.num 7),some (.num 7))
+#guard indexCase (.num 2) == some (none,some (.num 7))
+#guard indexCase (.num 3) == some (none,none)
+#guard indexCase (.app (.app .add (.var 0)) (.num 1)) == some (none,none)
+
+#print axioms indexKey_iff
+#print axioms indexKey_type
+#print axioms indexKey_forward
+#print axioms join_args
 #print axioms Graph.origin
 #print axioms CaseRoot.progress
 #print axioms Graph.case_at

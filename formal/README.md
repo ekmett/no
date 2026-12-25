@@ -479,11 +479,19 @@ induction and evaluation of the generated constants remain outside it.
 
 [DataStep.lean](DataStep.lean) separately identifies an ordinary case
 at the root of a linked graph. `CaseRoot` requires a saturated constructor
-of the same family and syntactically equal indices. `linked_step` derives
-the selected manifest entry, the two global references, and one forward
-step to the projected method applied to the original fields. It proves
-the instantiated result equation and preserves the exact residual for
-supplied operand flows.
+of the same family. Each supplied index must equal its constructor
+index syntactically or both must compute to the same closed numeral
+using addition and multiplication. For example, `2` and `add 1 1` match.
+`indexKey_type` proves that the key preserves every type argument,
+including any arithmetic nested inside it. Thus `p 2` and `p (add 1 1)`
+can pass typing while remaining distinct for this step. The public
+graph and the arithmetic plan retain the supplied spelling.
+
+`linked_step` gives a common forward reduct for the two spellings of
+the call and for the two subject types. The directed case rule still
+requires the constructor's exact indices. It selects the registered
+method and applies it to the original fields. For a simple case the
+result type is independent of the spelling of the indices.
 
 [CaseFlow.lean](CaseFlow.lean) derives those flows from the checked
 operands. `linked_case_flow` starts with a successful full or compact
@@ -493,9 +501,9 @@ declaration order, the erased prefix and the actual handler. Specializing
 a type may expose more products, but the original grade prefix survives.
 The recovered applications reconstruct the input flow exactly. Its run
 agrees with the projected method's run on every budget, including the
-successful empty run at the root. This result excludes indices that
-agree only by conversion. Relating the method step to Rust evaluation
-and deriving a new typing derivation for the reduct remain open.
+successful empty run at the root. General conversion under open indices,
+Rust evaluator correspondence and a typing derivation for the reduct
+remain open.
 
 `NO-EVENTS-2` records the public type in a single `goal` row. The
 [event checker](IndexEvents.lean) resolves each variable against its
@@ -544,6 +552,12 @@ independent annotation and verification passes. `validate_eq` proves
 that restoring them gives the same answer for every input. The planner
 still needs graph annotation to construct the arithmetic statement
 before receiving any event rows.
+
+The two consumers of the rows share one fold. `--event-values` collects
+the weight and count words, while `--verify-events` keeps only the table.
+`IndexEvents.consume_map` proves that mapping the accumulator commutes
+with replay when it commutes with each write. Erasing the output this
+way preserves success and failure, including rejection at the last row.
 
 Two substitution laws connect the raw rows to the typed reading.
 [EventClosed.lean](EventClosed.lean) proves that extending a mixed
@@ -1284,10 +1298,17 @@ With the prescribed number of weights, `opens_iff` releases an opening
 exactly when the compact replay and the supplied pin comparison both
 succeed. This includes all comparisons after the final active row.
 `streamed_opening` identifies the five sums with the padded column
-interpolants under the stated domain and field assumptions. These
-theorems cover the compact calculation for either row layout. The
-digest function, field selection, generation of roots and batched
-inverses, and the subsequent proof checks remain separate.
+interpolants under the stated domain and field assumptions.
+
+[ProductCut.streamed](ProductCut.lean) constructs those interpolants
+from a successful compact opening in either layout, including a trace
+of all idle rows. The theorem uses distinct trace roots, a disjoint
+extension of size `4n` with `n ≥ 2`, and an opening point outside both.
+Integer replay implies that the chosen rows satisfy their constraints.
+The quotient fits degree `2n−3` and the column mixed with the released
+claims fits degree `2n−1` for any fifteen weights. The digest function,
+field selection, generation of roots and batched inverses, and the
+subsequent proof checks remain separate.
 
 The verifier and prover must instantiate these premises. Remaining work
 includes the concrete hash and Fiat–Shamir model, authentication of
@@ -1318,7 +1339,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Quotient.checked, principal and factors](Quotient.lean) | A lift on a represented class consumes the map and representative once. The respect obligation characterizes maps on classes. | [Quotient controls](../tests/eliminators.py) |
 | [No.Eliminators.Forward.declaration and common_roles](Positivity.lean) | Reducing an accepted declaration preserves the direct recursion check. Two accepted signatures reaching a common reduct agree on field grades and recursive positions. | [Data declarations](../LF.md#data-declarations-and-case-analysis) |
 | [No.EventText.History.ordered and forward](DataOrder.lean) | The registered prefix of any decoded data block satisfies declaration order and preserves constructor grades and recursive positions under forward reduction. | [Event headers](EventText.lean) |
-| [No.EventText.linked_step](DataStep.lean) | A saturated root at exact constructor indices takes the registered simple case step with the generated result equation and conditional resource preservation. | [Linked graph and manifest](EventProof.lean) |
+| [No.EventText.linked_step](DataStep.lean) | A saturated root with matching closed index values converts to an exact registered case and preserves its declared result. | [Linked graph and manifest](EventProof.lean) |
 | [No.EventText.linked_case_flow and witnessed_case_flow](CaseFlow.lean) | The checked graph or row stream supplies the graded field flows and handler for a saturated root case. The reduction preserves the resource run. | [Linked case operands](../tests/event_proofs.py) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |

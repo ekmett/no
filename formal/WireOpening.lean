@@ -329,31 +329,6 @@ theorem replies {q n} (r : Fixed p) (e : Air.Encoding F q)
     rw [claims,ok _ data,request,bytes_dot]
     rfl
 
--- A list of distinct domain points admits a function with the exact
--- ordered table as its values. Repeated wire references are permitted.
-private theorem prescribe {rs : List F} {rows : List (Air.Row F)}
-    (unique : rs.Nodup) (len : rs.length = rows.length) :
-    ∃ table : F → Air.Row F, rs.map table = rows := by
-  classical
-  induction rs generalizing rows with
-  | nil =>
-    have same : rows = [] := List.length_eq_zero_iff.mp len.symm
-    exact ⟨fun _ => Air.idle 0 0 0,by simp [same]⟩
-  | cons x rs ih =>
-    cases rows with
-    | nil => simp at len
-    | cons row rows =>
-      obtain ⟨fresh,sep⟩ := List.nodup_cons.mp unique
-      obtain ⟨table,eq⟩ := ih sep (by simpa using len)
-      let extend := fun y => if y = x then row else table y
-      have agree : rs.map extend = rs.map table := by
-        apply List.map_congr_left
-        intro y hy
-        exact if_neg (fun (he : y = x) => fresh (he ▸ hy))
-      refine ⟨extend,?_⟩
-      rw [List.map_cons,agree,eq]
-      simp [extend]
-
 -- One prior record fixes the inputs across all characteristics. The
 -- committed evaluation oracle t is fixed across all outside points.
 -- Replies depend on the field, layout, domain and challenge.
@@ -383,7 +358,7 @@ theorem linked {r : Fixed p} {q} (pass : FrequentAt r q) :
   have fits : (Residual.active (Boundary.residuals p)).length ≤ n := by
     rw [← count,← roots.length,List.length_append]
     omega
-  obtain ⟨table,order⟩ := prescribe (rows := rows) roots.distinct
+  obtain ⟨table,order⟩ := ForwardSweep.prescribe (rows := rows) roots.distinct
     (roots.length.trans (Residual.table_size fits (e.cast ∘ v)).symm)
   refine ⟨K,field,e,f,List.replicate (n-rs.length) (Air.idle 0 0 0),
     n,rs ++ pad,pairs,us,table,t,odd,fun _ _ _ _ => rfl,?_,?_,?_,
@@ -472,7 +447,7 @@ theorem disclosed {q k n} (e : Air.Encoding F q) {digest nonce : Bytes} (pin : B
   have space : (Residual.active (Boundary.residuals p)).length ≤ n := by
     rw [← count,← roots.length,List.length_append]
     omega
-  obtain ⟨table,order⟩ := prescribe (rows := rows) roots.distinct
+  obtain ⟨table,order⟩ := ForwardSweep.prescribe (rows := rows) roots.distinct
     (roots.length.trans (Residual.table_size space (e.cast ∘ values xs)).symm)
   rw [replies r e count roots.length table order (direct_answers r e.cast n rs u)]
   exact (opening table (by

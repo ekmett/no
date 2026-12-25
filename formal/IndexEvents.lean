@@ -632,16 +632,64 @@ private def emit (r : Row) (e : Entry) (inputs : List Nat) :=
     | _,_ => collect cs out.uses false inputs
   | _ => inputs
 
-def advance (s : Statement) (state : Table × List Nat) (r : Row) :
-    Option (Table × List Nat) := do
+-- Only the arithmetic producer needs the weights. Consumers see a
+-- completed row and entry but can never affect the checking transition.
+def foldRow (s : Statement) (write : Row → Entry → α → α) (state : Table × α) (r : Row) :
+    Option (Table × α) := do
   let e ← step s state.1 r
-  return (state.1.push e,emit r e state.2)
+  return (state.1.push e,write r e state.2)
 
-def witness (s : Statement) (rows : String) : Option (List Nat) := do
-  let (db,inputs) ← (← events rows).foldlM (advance s) (#[],[])
+def advance (s : Statement) := foldRow s emit
+
+def consume (s : Statement) (rows : String) (write : Row → Entry → α → α) (init : α) :
+    Option α := do
+  let (db,result) ← (← events rows).foldlM (foldRow s write) (#[],init)
   let last ← termAt db [] db.size
   guard (last.code = s.graph.root ∧ last.accepts s.target = true ∧ last.uses = [])
-  return inputs
+  return result
+
+def witness (s : Statement) (rows : String) := consume s rows emit []
+
+private theorem fold_map (s : Statement) {f : Row → Entry → α → α} {g : Row → Entry → β → β}
+    (h : α → β) (hom : ∀ r e a, h (f r e a) = g r e (h a))
+    (rs : List Row) (db : Table) (a : α) :
+    (rs.foldlM (foldRow s f) (db,a)).map (fun x => (x.1,h x.2)) =
+      rs.foldlM (foldRow s g) (db,h a) := by
+  induction rs generalizing db a with
+  | nil => rfl
+  | cons r rs ih =>
+    rw [List.foldlM_cons,List.foldlM_cons]
+    simp only [foldRow,Option.bind_eq_bind]
+    cases hit : step s db r with
+    | none => rfl
+    | some e =>
+      simp only [Option.bind_some]
+      simpa only [hom] using ih (db.push e) (f r e a)
+
+-- A homomorphism of accumulators commutes with every replay, including
+-- a rejected frame, an invalid transition and a mismatched final goal.
+theorem consume_map (s : Statement) (rows : String) {f : Row → Entry → α → α} {g : Row → Entry → β → β}
+    (h : α → β) (hom : ∀ r e a, h (f r e a) = g r e (h a)) (init : α) :
+    (consume s rows f init).map h = consume s rows g (h init) := by
+  unfold consume
+  cases parsed : events rows with
+  | none => rfl
+  | some rs =>
+    simp only [Option.bind_eq_bind,Option.bind_some,← fold_map s h hom]
+    cases rs.foldlM (foldRow s f) (#[],init) with
+    | none => rfl
+    | some pair =>
+      obtain ⟨db,a⟩ := pair
+      simp only [Option.map_some,Option.bind_some]
+      cases termAt db [] db.size with
+      | none => rfl
+      | some last =>
+        simp only [Option.bind_some,guard]
+        split <;> rfl
+
+theorem consume_erased (s : Statement) (rows : String) :
+    consume s rows (fun _ _ _ => ()) () = (witness s rows).map (fun _ => ()) :=
+  (consume_map s rows (fun _ => ()) (f:=emit) (g:=fun _ _ _ => ()) (fun _ _ _ => rfl) []).symm
 
 -- Framing checks the scope, sizes and inference order needed by
 -- annotation. EventUsage.canonical_reading derives the whole program
@@ -649,8 +697,18 @@ def witness (s : Statement) (rows : String) : Option (List Nat) := do
 def validate (rows dag source : String) : Bool :=
   (do
     let s ← statement (← header source) dag
-    witness s rows).isSome
+    consume s rows (fun _ _ _ => ()) ()).isSome
 
+theorem validate_witness (rows dag source : String) :
+    validate rows dag source =
+      (do let s ← statement (← header source) dag
+          witness s rows).isSome := by
+  cases h : header source with
+  | none => simp [validate,h]
+  | some h₁ => cases e : statement h₁ dag <;> simp [validate,h,e,consume_erased]
+
+#print axioms consume_map
+#print axioms validate_witness
 #print axioms motiveArg_iff
 #print axioms strengthen_iff
 #print axioms verified

@@ -427,6 +427,31 @@ theorem opens_iff {m p exactSlots field data n z xs} (cast : Nat → F) (d : Dig
     rw [eq,done]
     rfl
 
+-- A list of distinct domain points admits a function with the exact
+-- ordered table as its values. Repeated wire references are permitted.
+theorem prescribe {rs : List F} {rows : List (Air.Row F)}
+    (unique : rs.Nodup) (len : rs.length = rows.length) :
+    ∃ table : F → Air.Row F, rs.map table = rows := by
+  classical
+  induction rs generalizing rows with
+  | nil =>
+    have same : rows = [] := List.length_eq_zero_iff.mp len.symm
+    exact ⟨fun _ => Air.idle 0 0 0,by simp [same]⟩
+  | cons x rs ih =>
+    cases rows with
+    | nil => simp at len
+    | cons row rows =>
+      obtain ⟨fresh,sep⟩ := List.nodup_cons.mp unique
+      obtain ⟨table,eq⟩ := ih sep (by simpa using len)
+      let extend := fun y => if y = x then row else table y
+      have agree : rs.map extend = rs.map table := by
+        apply List.map_congr_left
+        intro y hy
+        exact if_neg (fun (he : y = x) => fresh (he ▸ hy))
+      refine ⟨extend,?_⟩
+      rw [List.map_cons,agree,eq]
+      simp [extend]
+
 -- The pin, field and evaluation point are external parameters. The
 -- table is identified only on its prescribed root domain, with zero
 -- padding after the active prefix. No assumption about an independently
@@ -483,5 +508,6 @@ theorem streamed_opening {m p exactSlots field data q n z xs pad}
 #print axioms release
 #print axioms barrier
 #print axioms opens_iff
+#print axioms prescribe
 #print axioms streamed_opening
 end No.ForwardSweep

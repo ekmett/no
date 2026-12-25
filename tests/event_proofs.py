@@ -221,8 +221,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Saturated cases expose the actual operands under both interpreters.
     # The indexed send carries an erased natural, a reusable function and
-    # a linear function. Changing just the index spelling keeps the type
-    # but only the original matches the constructor result syntactically.
+    # a linear function. Equivalent index expressions preserve the type.
+    # The public graph and plan still commit to the supplied spelling.
     source.write_text("a : type. x : a. %data parcel : type where "
                       "wrap : (a -o a) -o parcel. done : parcel. %end. %synth use : a.")
     prove(source, "use = parcel_case {a} (wrap (n => n)) <f => f x, x>.", "unbox")
@@ -231,7 +231,12 @@ with tempfile.TemporaryDirectory() as tmp:
                       "none : packet 0. %end. %synth use : nat.")
     packet = "use = packet_case {nat} {add 1 1} (send 1 (n => n) (m => m)) <i f g => f (g 4), 0>."
     prove(source, packet, "send")
+    original_plan = plan.read_text()
+    prove(source, packet.replace("add 1 1", "mul (add 1 1) 1"), "computed")
+    assert plan.read_text() != original_plan
     prove(source, packet.replace("add 1 1", "2"), "converted")
+    assert plan.read_text() != original_plan
+    refute(dag.read_text().replace("num 2\n", "num 3\n"), "unequal case index", typing=True)
 
     # In a family without indices, permuting equal-typed constructors
     # preserves every handler type but changes which branch fires.

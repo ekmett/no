@@ -1,4 +1,4 @@
-import DeltaTape
+import ForwardSweep
 import PaddingMask
 
 /- A product on the trace is represented by its interpolant. Multiplying
@@ -188,6 +188,82 @@ theorem padded [DecidableEq F] {s : PaddingMask.Schedule F} (ok : s.Valid)
   rw [← s.constraints ok data coins]
   exact full_iff domain ok.domain ⟨h .x,h .y,h .z,h .add,h .mul⟩
 
+open ForwardSweep
+
+-- Every selected row comes from a checked integer gate. In residual
+-- mode, compact replay discharges the affine definitions before this
+-- argument starts. The remaining comparison obligations stay exact.
+private theorem rows_valid {q p data full words} (e : Air.Encoding F q)
+    (built : Boundary.reconstruct p data = some full) (ready : Record.prepare p full = some words)
+    (ok : Record.check p full = true) (mode : ResidualSweep.Mode) (padding : Nat) :
+    Air.Valid ((active mode p).map (Wiring.gather (e.cast ∘ Record.values words)) ++
+      List.replicate padding (Air.idle 0 0 0)) := by
+  let v := Record.values words
+  let f := fun i => v i % q
+  have accept : Accept (chosen mode p) v := by
+    cases mode with
+    | residual => exact (Residual.compact_iff .affine built ready).mp ok
+    | expanded =>
+      obtain ⟨xs,bind,_,pass⟩ := Record.check_iff.mp ok
+      rw [bind.unique (Record.prepare_iff.mp ready).1] at pass
+      exact pass
+  have link : Bridge.Linked (chosen mode p) v f q := fun _ _ _ _ => rfl
+  have cast : e.cast ∘ f = e.cast ∘ v := funext fun i => (e.eq _ _).mpr (Nat.mod_mod (v i) q)
+  rw [active,Wiring.layout_agrees,← cast]
+  refine ((Air.trace_iff e link _ ?_).mp (Bridge.complete accept link)).2
+  intro row hr
+  obtain ⟨_,rfl⟩ := List.mem_replicate.mp hr
+  exact ⟨rfl,rfl⟩
+
+-- The claims released by compact replay are the evaluations of these
+-- very interpolants. Neither a valid trace nor a polynomial quotient is
+-- supplied. The root order, layout, field and outside point are fixed.
+theorem streamed {H : Type} {m p scratch slots data q z xs pad domain log claim}
+    (e : Air.Encoding F q) (d : Digest H)
+    (exactSlots : ExactSweep.validate p scratch = true)
+    (fieldSlots : SlotSweep.check p slots = true)
+    (count : xs.length = (active m p).length)
+    (roots : Roots n (xs ++ pad)) (extension : Domain n domain)
+    (outside : z^n ≠ 1) (apart : ∀ x ∈ domain, x ≠ z)
+    (ok : openings m p scratch slots data e.cast d n z xs = some (log,claim)) :
+    ∃ full words t, Boundary.reconstruct p data = some full ∧ Record.prepare p full = some words ∧
+      Record.check p full = true ∧ d.matchesPin (words.foldl d.absorb d.initial) ∧
+      (xs ++ pad).map t = (active m p).map (Wiring.gather (e.cast ∘ Record.values words)) ++
+        List.replicate pad.length (Air.idle 0 0 0) ∧
+      Air.TraceDegree t n ∧ Air.Valid ((xs ++ pad).map t) ∧
+      (∀ j, claim j = column t j z) ∧ Composition.Fits domain (2*n-3) (quotient n t) ∧
+      ∀ ws : List ((F → F) × F), ws.map Prod.fst = components n z t claim →
+        Composition.Fits domain (2*n-1) (Batch.sum (quotient n t) ws) := by
+  obtain ⟨full,words,built,ready,checked,pin,_,_,opened⟩ :=
+    streamed_opening e d exactSlots fieldSlots count roots outside ok
+  let rows := (active m p).map (Wiring.gather (e.cast ∘ Record.values words)) ++
+    List.replicate pad.length (Air.idle 0 0 0)
+  obtain ⟨v,order⟩ := prescribe (rows := rows) roots.distinct (by simp [rows,count])
+  let polys := fun j => Opening.interpolate n (column v j) (xs ++ pad)
+  let t := gather polys
+  have agree : (xs ++ pad).map t = rows := by
+    rw [← order]
+    apply List.map_congr_left
+    intro x hit
+    apply Extraction.ext
+    intro j
+    have same := (Opening.hits (column v j) roots.invertible roots.distinct
+      roots.roots x (roots.roots x hit)).1 hit
+    cases j <;> exact same
+  have valid : Air.Valid ((xs ++ pad).map t) := by
+    rw [agree]
+    exact rows_valid e built ready checked m pad.length
+  have degree (j) : Degree (n-1) (polys j) := Opening.degree _ _ _
+  have deg : Air.TraceDegree t n :=
+    ⟨degree .x,degree .y,degree .z,degree .add,degree .mul⟩
+  have same (j) : claim j = column t j z := by
+    have h := (opened v order).2 j
+    cases j <;> exact h
+  refine ⟨full,words,t,built,ready,checked,pin,agree,deg,valid,same,
+    (full_iff extension roots deg).mp valid,fun ws terms => ?_⟩
+  apply blended extension roots deg valid apart
+  exact terms.trans (congrArg (components n z t) (funext same))
+
 -- At n = 2, an additive row (3,-2,1) and a multiplicative row
 -- (1,-4,-4) have X=T+2 and Y=T−3. The cut product is −T−5.
 -- Its correction is 1, the reduced quotient is 3/2 and the whole
@@ -209,4 +285,5 @@ theorem padded [DecidableEq F] {s : PaddingMask.Schedule F} (ok : s.Valid)
 #print axioms full_iff
 #print axioms blended
 #print axioms padded
+#print axioms streamed
 end No.ProductCut
