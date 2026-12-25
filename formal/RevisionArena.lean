@@ -172,7 +172,7 @@ theorem Prepared.installed (ok : Prepared p n h xs) :
         simp [block,packed,Index.build,Index.slot]; rfl
       simp [physical,missing]
 
-private theorem Prepared.batch (ok : Prepared p n h xs) :
+theorem Prepared.batch (ok : Prepared p n h xs) :
     Valid p.slots.length (pending (packed p h).read xs) ∧
     Uniform n (pending (packed p h).read xs) := by
   obtain ⟨a,b,_⟩ := subset ok.valid ok.sized

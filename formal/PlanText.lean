@@ -64,7 +64,8 @@ private theorem loop_bound {xs : List α} {init out : β} {step : α → β → 
 
 private theorem decoded {source p} (parsed : decodePlan source = some p) :
     (∃ n : Nat, p.width = 16*n ∧ 1 ≤ n ∧ n ≤ 32) ∧ p.slots.length ≤ 4096 ∧
-    p.gates.length ≤ 16384 ∧ ∀ g ∈ p.gates, ∀ i ∈ g.reads, i < p.slots.length := by
+    p.gates.length ≤ 16384 ∧ (∀ g ∈ p.gates, ∀ i ∈ g.reads, i < p.slots.length) ∧
+    ∀ v, some v ∈ p.slots → v < 2^p.width := by
   unfold decodePlan at parsed
   obtain ⟨_,_,body⟩ := Option.bind_eq_some_iff.mp parsed
   split at body <;> try contradiction
@@ -78,21 +79,27 @@ private theorem decoded {source p} (parsed : decodePlan source = some p) :
   refine ⟨⟨w/16,by dsimp; omega,by omega,by omega⟩,?_⟩
   simp only [Array.length_toList,Array.mem_toList_iff]
   refine loop_bound (P:=fun t => t.2.size ≤ 4096 ∧ t.1.size ≤ 16384 ∧
-    ∀ g ∈ t.1, ∀ i ∈ g.reads, i < t.2.size) read (by simp) ?_
+    (∀ g ∈ t.1, ∀ i ∈ g.reads, i < t.2.size) ∧
+    ∀ v, some v ∈ t.2 → v < 2^w) read (by simp) ?_
   intro line b s prior ok
   dsimp at ok
   split at ok <;> simp [Option.bind_eq_some_iff,guard,List.all_eq_true] at ok
   · obtain ⟨good,rfl⟩ := ok
-    exact ⟨by simpa [ForInStep.value] using good.1,good.2,fun g mem i hit => by
-      simpa [ForInStep.value] using Nat.lt_succ_of_lt (prior.2.2 g mem i hit)⟩
-  · obtain ⟨_,_,_,good,rfl⟩ := ok
-    exact ⟨by simpa [ForInStep.value] using good.1,good.2,fun g mem i hit => by
-      simpa [ForInStep.value] using Nat.lt_succ_of_lt (prior.2.2 g mem i hit)⟩
+    refine ⟨by simpa [ForInStep.value] using good.1,good.2,fun g mem i hit => ?_,?_⟩
+    · simpa [ForInStep.value] using Nat.lt_succ_of_lt (prior.2.2.1 g mem i hit)
+    · exact fun v mem => prior.2.2.2 v ((Array.mem_push.mp mem).resolve_right (by simp))
+  · obtain ⟨k,_,bound,good,rfl⟩ := ok
+    refine ⟨by simpa [ForInStep.value] using good.1,good.2,fun g mem i hit => ?_,?_⟩
+    · simpa [ForInStep.value] using Nat.lt_succ_of_lt (prior.2.2.1 g mem i hit)
+    · intro value mem
+      rcases Array.mem_push.mp mem with old | eq
+      · exact prior.2.2.2 _ old
+      · cases eq; exact bound
   · obtain ⟨gate,_,valid,good,rfl⟩ := ok
-    refine ⟨good.1,by simpa [ForInStep.value] using good.2,?_⟩
+    refine ⟨good.1,by simpa [ForInStep.value] using good.2,?_,prior.2.2.2⟩
     intro g mem
     rcases Array.mem_push.mp mem with earlier | rfl
-    · exact prior.2.2 g earlier
+    · exact prior.2.2.1 g earlier
     · exact valid
 
 theorem decoded_layout {source p} (parsed : decodePlan source = some p) :
@@ -102,8 +109,13 @@ theorem decoded_layout {source p} (parsed : decodePlan source = some p) :
 
 theorem decoded_scope {source p} (parsed : decodePlan source = some p) :
     ∀ g ∈ p.gates, ∀ i ∈ g.reads, i < p.slots.length :=
-  (decoded parsed).2.2.2
+  (decoded parsed).2.2.2.1
 
+theorem decoded_literal {source p} (parsed : decodePlan source = some p) :
+    ∀ v, some v ∈ p.slots → v < 2^p.width :=
+  (decoded parsed).2.2.2.2
+
+#print axioms decoded_literal
 #print axioms decoded_scope
 #print axioms decoded_layout
 

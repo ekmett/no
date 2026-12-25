@@ -3718,15 +3718,33 @@ If recomputation produces unchanged digits, the previous spelling
 survives. The same reader supplies the declaration-order bytes and
 the forward and reverse sweeps in either layout.
 
-The law assumes in-range, distinct edits of a common width and a
-valid prior when one exists. A cold success adopts the staged slots.
-A warm success preserves the original addresses. Failed checking or
-a failed final verification retains the entire snapshot.
-[RevisionArenaCases.lean](RevisionArenaCases.lean) independently reads
-full and compact histories for the [Rust comparison](../proof/src/tape/revision_tests.rs).
+[RevisionInput.lean](RevisionInput.lean) constructs the word batch from a
+decoded plan and an ordered token list. A compact record supplies only
+the private IDs outside the omission mask. Each omitted destination
+enters its own slot in gate order, after both inputs are available.
+A repeated operand uses that same address twice. Arithmetic must fit
+the declared width. Later writes preserve every previous gate read
+and its reuse decision.
+
+[RevisionState.lean](RevisionState.lean) tracks checked words and a valid
+prior across successful and failed proposals. `Session.conditions`
+derives the `Prepared` and `Ready` hypotheses of the arena bridge.
+[RevisionSkip.lean](RevisionSkip.lean) accounts for the omitted
+calculation when both operands still agree with the prior.
+[RevisionSparse.lean](RevisionSparse.lean) performs those skips, reuses
+unchanged input spellings and stores only changed digits. Its updates,
+slots and publication agree with building every definition afresh.
+A cold success adopts the staged slots. A warm success preserves the
+original addresses. A failed read, check or final verification retains
+the entire snapshot.
+
+[RevisionArenaCases.lean](RevisionArenaCases.lean) runs the sparse
+construction for the [Rust comparison](../proof/src/tape/revision_tests.rs).
+The driver uses one space between fields. The token laws start after
+the caller has separated a record into fields.
 
 ```sh
-(cd formal && lake --wfail build RevisionArena)
+(cd formal && lake --wfail build RevisionSparse)
 cargo test --locked --release --manifest-path proof/Cargo.toml --features bench --lib \
   tape::revisions::tests::compare_arenas -- --exact --ignored --nocapture
 ```
