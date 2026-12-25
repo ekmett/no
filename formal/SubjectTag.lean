@@ -122,44 +122,6 @@ theorem paired {α β} {as : List α} {bs : List β} {j : Nat} {a b}
   | succ j ih =>
     cases as <;> cases bs <;> simp_all [List.zip_cons_cons]
 
-private theorem projection {env : Prefix} {i : Nat} {ts xs : List Raw} {h g a t}
-    (same : ts.length = xs.length)
-    (branch : Eliminators.project h i ts = some (g,a))
-    (slot : xs[i]? = some t) (start : Forward env h (bundle xs)) :
-    Forward env g t := by
-  induction i generalizing h ts xs with
-  | zero =>
-    cases ts with
-    | nil => contradiction
-    | cons y ts =>
-      cases xs with
-      | nil => contradiction
-      | cons x xs =>
-        cases slot
-        cases ts <;> cases xs <;> simp at same
-        · cases branch
-          exact start
-        · cases branch
-          exact .trans (.proj start) .left
-  | succ i ih =>
-    cases ts with
-    | nil => contradiction
-    | cons y ts =>
-      cases xs with
-      | nil => contradiction
-      | cons x xs =>
-        have next : Forward env (.proj false h) (bundle xs) := by
-          cases xs with
-          | nil => simp at slot
-          | cons => exact .trans (.proj start) .right
-        exact ih (Nat.succ.inj same) branch slot next
-
-private theorem applied {env : Prefix} {a b} (step : Forward env a b) (xs) :
-    Forward env (apps a xs) (apps b xs) := by
-  induction xs generalizing a b with
-  | nil => exact step
-  | cons y ys ih => exact ih (.app step .refl)
-
 theorem selected {h : Header} {c xs is}
     (declared : d ∈ h.data) (count : labels.length = d.ctors.length)
     (slot : d.family.ctors[j]? = some c) (label : labels[j]? = some k)
@@ -179,7 +141,7 @@ theorem selected {h : Header} {c xs is}
     rw [arity]
     simp only [arms,branches,List.getElem?_map,paired slot label]
     rfl
-  have method := projection size pick tag (Forward.refl (p:=installed h.data))
+  have method := bundle_projection size pick tag (Forward.refl (p:=installed h.data))
   refine ⟨exact,?_,.trans reduced ?_⟩
   · simpa only [select,apps,List.foldl_append,List.foldl_cons,List.foldl_nil] using join
   · rw [show arguments .simple d.family.id op c .nat (bundle arms) xs = xs by

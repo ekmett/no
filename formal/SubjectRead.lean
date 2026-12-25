@@ -57,11 +57,26 @@ def read (d : DataBlock) := readAt d 256
 variable {d : DataBlock} {k : Nat} {ρ : Env} {a : Ty} {ns : List Nat}
   {fs : Fields} {xs : List Raw} {t : Raw} {v : Subject}
 
-theorem natural_exact {x n} (hit : natural x = some n) :
-    ∃ e, x = indexRaw e ∧ ∀ ρ, eval ρ e = n := by
+private theorem ground_normal {x : Ix} {n : Nat} (hit : ground x = some n) :
+    x.normal = .lit n := by
+  induction x generalizing n with
+  | var => contradiction
+  | lit => cases hit; rfl
+  | add _ _ ih ik | mul _ _ ih ik =>
+    simp [ground,Option.bind_eq_some_iff] at hit
+    obtain ⟨_,l,_,r,rfl⟩ := hit
+    simp [Ix.normal,ih l,ik r]
+
+theorem natural_normal {x n} (hit : natural x = some n) :
+    ∃ e, x = indexRaw e ∧ e.normal = .lit n := by
   simp [natural,numeral,Option.bind_eq_some_iff] at hit
   obtain ⟨e,parsed,_,ok⟩ := hit
-  exact ⟨e,parseIndex_iff.mp parsed,ground_ok ok⟩
+  exact ⟨e,parseIndex_iff.mp parsed,ground_normal ok⟩
+
+theorem natural_exact {x n} (hit : natural x = some n) :
+    ∃ e, x = indexRaw e ∧ ∀ ρ, eval ρ e = n := by
+  obtain ⟨e,rfl,ok⟩ := natural_normal hit
+  exact ⟨e,rfl,fun ρ => by rw [← Ix.eval_normal,ok]; rfl⟩
 
 private theorem values_exact {as : Args} {ns : List Nat} (hit : values ρ as = some ns) (k : Nat) :
     FreeArgs k as ∧ ∀ W δ μ, arguments (atoms W) (families W) ρ δ μ as = address ns := by
@@ -210,6 +225,7 @@ theorem read_exact (ok : read d t = some (ns,v)) :
     rw [CaseFlow.grades,List.length_map,List.length_map] at size
     exact seen.length.trans size
 
+#print axioms natural_normal
 #print axioms natural_exact
 #print axioms read_concrete
 #print axioms read_member

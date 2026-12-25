@@ -67,7 +67,7 @@ struct Batch {
 
 impl Batch {
     fn push(&mut self, tag: &str, n: usize, source: &str, graph: &str, rows: &str) {
-        assert_eq!(tag == "blocked", n == 0);
+        assert_eq!(matches!(tag, "blocked" | "named-stuck"), n == 0);
         self.groups += 1;
         self.comparisons += n;
         self.blocked += usize::from(n == 0);
@@ -395,7 +395,7 @@ impl Trace {
 // Open the lexical prefix once, then let the evaluator choose the
 // first contraction. A neutral projection can discard its progress,
 // so retain the head result independently of the recorded frames.
-fn trace_step(k: &mut Kernel, mut t: Id, stage: Stage) -> Result<Trace, String> {
+fn trace_head(k: &mut Kernel, mut t: Id) -> Result<(Id, Option<Observation>), String> {
     let mut binders = Vec::new();
     while let Lam(name, body) = k.node(t) {
         binders.push(name);
@@ -403,11 +403,19 @@ fn trace_step(k: &mut Kernel, mut t: Id, stage: Stage) -> Result<Trace, String> 
     }
     k.observed_case = None;
     let mut head = k.whnf(t)?;
-    let mut site = k.observed_case.take().ok_or("no demanded case")?;
+    let mut site = k.observed_case.take();
     for name in binders.into_iter().rev() {
         head = k.push(Lam(name, head));
-        site.frames.push(Frame::Binder(name));
+        if let Some(step) = &mut site {
+            step.frames.push(Frame::Binder(name));
+        }
     }
+    Ok((head, site))
+}
+
+fn trace_step(k: &mut Kernel, t: Id, stage: Stage) -> Result<Trace, String> {
+    let (head, site) = trace_head(k, t)?;
+    let site = site.ok_or("no demanded case")?;
     let applied = k.push(App(site.prefix, site.value));
     let call = k.push(App(applied, site.handlers));
     let reached = site.plug(k, call);
@@ -1737,6 +1745,102 @@ fn weak_cases(input: &mut Batch, prefix: &str) -> Result<(), String> {
     Ok(())
 }
 
+// A true subject-dependent predicate cannot use the projected event
+// path. Read the actual dispatch before projecting the named handler.
+fn named_cases(input: &mut Batch) -> Result<(), String> {
+    let modules = Modules::default();
+    for rule in ["caseDep", "ind"] {
+        let fields = if rule == "ind" {
+            "(0 x y : tree i). q i x -o q i y ->"
+        } else {
+            "(1 x : tree i) (w y : tree i)."
+        };
+        let signature = format!(
+            "a : type. old : a.
+            %data tree : nat -> type where
+              yes : tree 0. no : tree 0.
+              fork : {{0 i : nat}} -> pi (1 x : tree i) (w y : tree i). tree (add i 1).
+            %end.
+            q : pi (0 i : nat) (0 x : tree i). type.
+            atYes : q 0 yes. atNo : q 0 no.
+            combine : pi (0 i : nat) {fields} q (add i 1) (fork {{i}} x y)."
+        );
+        let mode = format!("{rule}\n");
+        for (binders, scope, index, subject) in [
+            ("i x => ", "pi (0 i : nat) (1 x : tree i). ", "i", "x"),
+            ("", "", "0", "yes"),
+            ("", "", "1", "(fork {0} yes no)"),
+            (
+                "i x y => ",
+                "pi (0 i : nat) (1 x : tree i) (w y : tree i). ",
+                "add i 1",
+                "(fork {i} x y)",
+            ),
+        ] {
+            let slot = if index.contains(' ') {
+                format!("({index})")
+            } else {
+                index.to_string()
+            };
+            let source = format!("{signature} %synth use : {scope}q {slot} {subject}.");
+            let term = format!(
+                "use = {binders}tree_{rule} (j v => q j v) {{{index}}} {subject} <atYes,<atNo,combine>>."
+            );
+            let mut claim = modules.statement(&source, BUDGET)?;
+            let dag = claim.compile_proof(&term)?;
+            assert_eq!(claim.replay(&dag)?, 1);
+            let mut k = Kernel::new(BUDGET);
+            Parser::new(&signature)?.run(&mut k, false)?;
+            let (goal, original) = judgment(&mut k, &dag)?;
+            k.check_closed(original, goal, true)?;
+            if subject == "x" {
+                let (head, site) = trace_head(&mut k, original)?;
+                assert!(site.is_none());
+                assert_eq!(graph(&mut k, goal, head)?, dag);
+                input.push("named-stuck", 0, &source, &dag, &mode);
+                continue;
+            }
+            let live = trace_step(&mut k, original, Stage::Demand)?;
+            assert_eq!(graph(&mut k, goal, live.reached)?, dag);
+            let method = graph(&mut k, goal, live.step.method)?;
+            let selected = graph(&mut k, goal, live.head)?;
+            assert_eq!(claim.replay(&method)?, 1);
+            assert_eq!(claim.replay(&selected)?, 1);
+            assert_ne!(method, selected);
+            let mut wrong = vec![selected];
+            let (op, mut args) = spine(&k, live.site.result);
+            if args.is_empty() {
+                let right = k.push(Proj(false, live.site.handlers));
+                let second = k.push(Proj(true, right));
+                let swapped = live.site.plug(&mut k, second);
+                wrong.push(graph(&mut k, goal, swapped)?);
+            } else {
+                let mut change = |left, right| -> Result<String, String> {
+                    args.swap(left, right);
+                    let other = apply(&mut k, op, &args);
+                    args.swap(left, right);
+                    let changed = live.site.plug(&mut k, other);
+                    graph(&mut k, goal, changed)
+                };
+                wrong.push(change(1, 2)?);
+                if rule == "ind" {
+                    wrong.push(change(3, 4)?);
+                }
+            }
+            for altered in &wrong[1..] {
+                assert!(claim.replay(altered).is_err());
+            }
+            input.push("named", wrong.len(), &source, &dag, &mode);
+            writeln!(input.data, "{method}").unwrap();
+            for changed in wrong {
+                assert_ne!(changed, method);
+                writeln!(input.data, "{changed}").unwrap();
+            }
+        }
+    }
+    Ok(())
+}
+
 // The selected method substitutes a higher-order field. Only when the
 // enclosing case demands that function's result is a constructor visible.
 fn resume_cases(input: &mut Batch) -> Result<(), String> {
@@ -2476,6 +2580,7 @@ fn case_steps() -> Result<(), String> {
     handlers(&mut input)?;
     resume_cases(&mut input)?;
     definition_cases(&mut input)?;
+    named_cases(&mut input)?;
     natural_handlers(&mut input)?;
     prefix_handlers(&mut input)?;
     object_handlers(&mut input)?;

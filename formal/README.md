@@ -210,6 +210,17 @@ the named methods. It also recovers the address-only rule when the
 predicate ignores the tree. This check leaves the event format and
 public checker unchanged.
 
+[SubjectDispatch.lean](SubjectDispatch.lean) proves progress for
+these named methods. A variable subject blocks dispatch. For every
+other accepted goal, `observe_iff` checks the first method application
+under the original lambdas. It keeps every field and recursive call
+before projection of the method tuple. Closed subjects recover the
+evaluator's arithmetic keys from their actual fields. The selected
+declaration gives the result at that constructor, and each induction
+hypothesis is at its own child. The [Rust evaluator
+controls](../tests/bench/method.rs) distinguish this step from
+projection, swapped children and reordered hypotheses.
+
 [SubjectTag.lean](SubjectTag.lean) also handles a predicate computed
 by an ordinary case on the subject. For example,
 `p (hue_case {nat} x <43,<7,43>>)` gives the first and last constructors
@@ -4527,6 +4538,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.IndexPositive.monotone, prior_step and realizes](FamilyModel.lean) | The constructor operator is monotone at a fresh indexed family. Taking its least fixed point preserves the meaning of every earlier block. | [Direct occurrence check](IndexPositive.lean) |
 | [No.IndexPositive.linked, linked_projected, impossible and rejects_void](CaseModel.lean) | Constructors, ordinary cases and projections of dependent cases and induction over natural indices need no additional validity premise. Data-only indexed signatures exclude witnesses for unseeded fibers and the empty object. | [Event proof comparison](../tests/event_proofs.py) |
 | [No.EventText.Subject.certified](SubjectCertificate.lean) | A method at each constructor implies the actual predicate at the observed subject. | [LF subject controls](../tests/subjects.py) |
+| [No.EventText.Subject.observe_iff](SubjectDispatch.lean) | The immediate method application retains all operands and generated induction calls, or the subject is neutral. | [Method observations](../tests/bench/method.rs) |
 | [No.EventText.Subject.Tag.certified](SubjectTagProof.lean) | An ordinary case computes the predicate argument at the actual constructor. The generated product and live method agree after substitution. | [Computed subject tags](../tests/subjects.py) |
 | [No.EventText.checked_conversion and matchesCase_sound](CaseConversion.lean) | The caller's open indices and the constructor's indices yield convertible subject and result types in all three eliminators. | [Open reductions](../tests/eliminators.py) |
 | [No.IndexEvents.projected_row and linked_projection](CaseMotive.lean) | Both indexed operators use the source-generated motive product. Substituting another subject in the checked motive body leaves the type unchanged. | [Mixed rows](../tests/events.py) and [source binding](../tests/event_proofs.py) |

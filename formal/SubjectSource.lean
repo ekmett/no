@@ -78,6 +78,44 @@ def bundle : List Raw → Raw
   | [x] => x
   | x::y::xs => .pair x (bundle (y::xs))
 
+theorem bundle_projection {env : Prefix} {i : Nat} {ts xs : List Raw} {h g a t}
+    (same : ts.length = xs.length)
+    (branch : Eliminators.project h i ts = some (g,a))
+    (slot : xs[i]? = some t) (start : Forward env h (bundle xs)) :
+    Forward env g t := by
+  induction i generalizing h ts xs with
+  | zero =>
+    cases ts with
+    | nil => contradiction
+    | cons y ts =>
+      cases xs with
+      | nil => contradiction
+      | cons x xs =>
+        cases slot
+        cases ts <;> cases xs <;> simp at same
+        · cases branch
+          exact start
+        · cases branch
+          exact .trans (.proj start) .left
+  | succ i ih =>
+    cases ts with
+    | nil => contradiction
+    | cons y ts =>
+      cases xs with
+      | nil => contradiction
+      | cons x xs =>
+        have next : Forward env (.proj false h) (bundle xs) := by
+          cases xs with
+          | nil => simp at slot
+          | cons => exact .trans (.proj start) .right
+        exact ih (Nat.succ.inj same) branch slot next
+
+theorem applied {env : Prefix} {a b} (step : Forward env a b) (xs) :
+    Forward env (apps a xs) (apps b xs) := by
+  induction xs generalizing a b with
+  | nil => exact step
+  | cons y ys ih => exact ih (.app step .refl)
+
 def Source.motive (s : Source) :=
   let k := s.d.params.length+1
   closeLams k (apps (.atom (predicateKey s.h)) (variables k 0))
@@ -320,7 +358,7 @@ theorem matchesOutput_iff (h d m extra goal binders term g) :
 
 abbrev Aligned (s : Source) := Matches s.h s.d s.mode s.extra s.goal s.binders s.term
 
-private def aligns (s : Source) := matchesOutput s.h s.d s.mode s.extra s.goal s.binders s.term
+def aligns (s : Source) := matchesOutput s.h s.d s.mode s.extra s.goal s.binders s.term
 
 def accept (text dag : String) (m : Rule) : Bool :=
   (source text m).any fun s => (read s.h s.extra dag).any (aligns s)

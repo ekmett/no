@@ -136,7 +136,6 @@ private theorem produced (key : head.dataRaw = .atom k)
   | _ => contradiction
 
 
-
 theorem Build.open_address {d : DataBlock} {j : Nat} {name : String} {scope indices}
     (projected : d.projected m = some out)
     (slot : d.ctors[j]? = some (name,f)) (checked : readTy [] f = some a)
@@ -155,4 +154,120 @@ theorem Build.open_address {d : DataBlock} {j : Nat} {name : String} {scope indi
   simpa [Evaluates,result,Eliminators.spine_apps,spine] using right
 
 #print axioms Build.open_address
+end No.IndexPositive.Subject
+
+/- The occurrence in the goal and the constructor result can use
+   different arithmetic spelling. Reuse the evaluator's own index keys
+   after substituting the fields of the observed subject. -/
+namespace No.IndexPositive.Subject
+open EventText
+open Index (Ix)
+open Explicit (Raw)
+open Eliminators (instantiate)
+
+private def Key (x : Raw) (n : Nat) :=
+  ∃ v : Ix, x = indexRaw v ∧ v.normal = .lit n
+
+private theorem Key.natural {x n} (hit : Subject.natural x = some n) : Key x n :=
+  natural_normal hit
+
+private theorem Key.index {x n} (hit : Key x n) : indexKey x = .num n := by
+  obtain ⟨e,rfl,ok⟩ := hit
+  rw [indexKey_raw,ok]
+  rfl
+
+variable {d : DataBlock} {xs : List Raw} {fs : Fields}
+
+private theorem Matches.at_natural {i : Nat} {q n} (matchFields : Matches d xs fs)
+    (hit : fs[i]? = some (.natural q n)) :
+    ∃ x, xs[i]? = some x ∧ Key x n := by
+  induction xs generalizing i fs with
+  | nil => cases matchFields; simp at hit
+  | cons x xs ih =>
+    cases i with
+    | zero =>
+      cases matchFields with
+      | natural h _ => cases hit; exact ⟨x,rfl,.natural h⟩
+      | child => simp at hit
+    | succ i =>
+      cases matchFields with
+      | natural _ rest | child _ rest => exact ih rest hit
+
+private theorem Matches.substitute {x n} (matchFields : Matches d xs fs)
+    (atIndex : fieldValue fs.reverse x = some n) :
+    Key (instantiate xs.reverse 0 (indexRaw x)) n := by
+  induction x generalizing n with
+  | var i =>
+    cases h : fs.reverse[i]? with
+    | none => simp [fieldValue,h] at atIndex
+    | some f =>
+      cases f <;> simp [fieldValue,h] at atIndex
+      subst n
+      obtain ⟨lt,eq⟩ := List.getElem?_eq_some_iff.mp h
+      have bound : i < fs.length := by simpa using lt
+      rw [List.getElem_reverse] at eq
+      obtain ⟨arg,atArg,value⟩ := matchFields.at_natural
+        (List.getElem?_eq_some_iff.mpr ⟨_,eq⟩)
+      have found : xs.reverse[i]? = some arg := by
+        rw [List.getElem?_eq_getElem (by simpa [matchFields.length] using bound),List.getElem_reverse]
+        rw [List.getElem?_eq_getElem (by rw [matchFields.length]; omega)] at atArg
+        simpa [matchFields.length] using atArg
+      simpa [indexRaw,instantiate,Eliminators.read,found] using value
+  | lit n => cases atIndex; exact ⟨.lit n,rfl,rfl⟩
+  | add _ _ ih ik | mul _ _ ih ik =>
+    simp [fieldValue,Option.bind_eq_some_iff] at atIndex
+    obtain ⟨_,left,_,right,rfl⟩ := atIndex
+    obtain ⟨a,ha,ka⟩ := ih left
+    obtain ⟨b,hb,kb⟩ := ik right
+    simp only [indexRaw,instantiate,ha,hb]
+    first | exact ⟨.add a b,rfl,by simp [Ix.normal,ka,kb]⟩
+          | exact ⟨.mul a b,rfl,by simp [Ix.normal,ka,kb]⟩
+
+theorem Matches.indices {is ns} (matchFields : Matches d xs fs)
+    (keys : List.mapM (value fs.reverse) is = some ns) :
+    (is.map (instantiate xs.reverse 0)).map indexKey = ns.map Raw.num := by
+  induction is generalizing ns with
+  | nil => cases keys; rfl
+  | cons x is ih =>
+    simp [List.mapM_cons,value,Option.bind_eq_some_iff] at keys
+    obtain ⟨_,⟨e,parsed,val⟩,_,more,rfl⟩ := keys
+    rw [parseIndex_iff.mp parsed]
+    simp only [List.map_cons,(matchFields.substitute val).index,ih more]
+
+theorem natural_keys {is ns} (keys : List.mapM natural is = some ns) :
+    is.map indexKey = ns.map Raw.num := by
+  induction is generalizing ns with
+  | nil => cases keys; rfl
+  | cons x is ih =>
+    simp [List.mapM_cons,Option.bind_eq_some_iff] at keys
+    obtain ⟨_,one,_,rest,rfl⟩ := keys
+    simp only [List.map_cons,(Key.natural one).index,ih rest]
+
+-- For a closed subject, recover the constructor's original spelling
+-- of every index by using its checked telescope as well as its fields.
+theorem Concrete.keys {t ns v mode out}
+    (hit : Concrete d t ns v) (projection : d.projected mode = some out) :
+    ∃ j name f xs, d.ctors[j]? = some (name,f) ∧
+      t = Eliminators.apps (.atom (objectKey (d.first+j))) xs ∧
+      xs.length = (Eliminators.telescope f.dataRaw).1.length ∧
+      (Eliminators.indicesAt (objectKey (d.first+j),f.dataRaw) xs).map indexKey =
+        ns.map Raw.num := by
+  cases hit with
+  | @node j name f a args ns fs slot ty build matching =>
+    have valid := (d.constructorAt slot).2
+    obtain ⟨is,body,_⟩ := (Eliminators.direct_only valid).1
+    have shape : Eliminators.telescope f.dataRaw =
+        ((Eliminators.telescope f.dataRaw).1,Eliminators.apps (.atom d.family.id) is) :=
+      by rw [← body]
+    let empty : World := fun _ _ => False
+    have observation := build empty (fun _ => False) (fun _ _ => False)
+    obtain ⟨charges,values,eval,equation⟩ := observation.open_address projection slot ty shape
+    have actual : ns = values := (List.map_inj_right (f:=Sum.inl) (fun _ _ => Sum.inl.inj)).mp equation
+    refine ⟨j,name,f,args,slot,rfl,matching.length.trans ?_,?_⟩
+    · simpa using congrArg List.length charges
+    · simp only [Eliminators.indicesAt,body,Eliminators.spine_apps,Eliminators.spine,
+        List.nil_append,actual]
+      exact matching.indices eval
+
+#print axioms Concrete.keys
 end No.IndexPositive.Subject

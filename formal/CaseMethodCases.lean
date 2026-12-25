@@ -1,5 +1,6 @@
 import DefinitionHandler
 import WeakCase
+import SubjectDispatch
 
 /- Each observation shares one source, input graph, event table and
    immediate result across its nonempty list of negative candidates.
@@ -361,11 +362,35 @@ private def checkWeak (n : Nat) (h : EventText.Header) (src dag rows : String) :
   let _ ← reject h (observe steps)
   return ()
 
+-- A source-level predicate retains the subject. A legitimate
+-- neutral result still requires a checked input and a real open call.
+private def named (src dag kind : String) (n : Nat) : Reader Unit := do
+  let mode ← match kind with
+    | "caseDep" => pure Eliminators.Rule.dependent
+    | "ind" => pure Eliminators.Rule.induction
+    | _ => failure
+  let seen := EventText.Subject.observe src dag mode
+  if n == 0 then
+    guard (seen none && !seen (some dag))
+    return ()
+  let actual ← graph
+  guard (seen (some actual) && !seen none)
+  let s ← liftM (EventText.Subject.source src mode)
+  for _ in [:n] do
+    let changed ← graph
+    let g ← liftM (EventText.Subject.read s.h s.extra changed)
+    guard (g.name = s.h.name ∧ g.goal = s.goal ∧ g.binders = s.binders)
+    guard (!seen (some changed))
+
 private def comparison : Reader Nat := do
   let [kind,count] := (← takeBlock).splitOn " " | failure
   let some n := count.toNat? | failure
   let src ← takeBlock
   let dag ← graph
+  if kind == "named" || kind == "named-stuck" then
+    guard ((kind == "named-stuck") == (n == 0))
+    named src dag (← takeBlock) n
+    return n
   let rows ← graph
   if kind == "blocked" then
     guard (n = 0)
