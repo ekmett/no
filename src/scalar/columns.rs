@@ -167,7 +167,9 @@ fn original_columns() {
                     .collect();
                 let mut products = vec![live];
                 for (part, piece) in parts.iter().zip(&mut pieces) {
-                    let rows = piece.solve(&mut pool, value, BITS, &mut 100_000).unwrap();
+                    let (rows, _) = piece
+                        .solve(&mut pool, value, BITS, &mut 100_000, None)
+                        .unwrap();
                     table(&g, part, &fixed, piece, &rows);
                     empty |= piece.width == 0 && rows.count == 0;
                     unit |= piece.width == 0 && rows.count == 1;

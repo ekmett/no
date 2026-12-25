@@ -1700,9 +1700,75 @@ impl State {
     }
 }
 
-// The projection sees only the values chosen for the original free
-// variables. A rejected candidate leaves the rest of DFS available.
-type Assignment<'a> = dyn FnMut(&mut Pool, &[(Id, Word)], &mut usize) -> Result<std::ops::ControlFlow<()>, String>
+// The first branching assignment in the ordinary traversal. Each
+// candidate owns one contiguous block of the resulting stream.
+pub(crate) struct Split<'a> {
+    pub wire: Id,
+    candidates: &'a Candidates,
+}
+
+impl Split<'_> {
+    pub(crate) fn width(&self) -> usize {
+        self.candidates.len()
+    }
+
+    // Offset windows and ranked runs are ascending. Roots keep their
+    // explicit enumeration order. Words here all belong to p.
+    pub(crate) fn rank(&self, p: &mut Pool, mut v: Word) -> Option<usize> {
+        match self.candidates {
+            Candidates::Offsets(base, xs) => {
+                p.sub(&mut v, *base);
+                xs.binary_search(&v.index_value()?).ok()
+            }
+            Candidates::Runs(runs) => runs.rank(p, v),
+            Candidates::Roots(xs) => xs.iter().position(|&n| n == v),
+        }
+    }
+}
+
+#[test]
+fn split_rank_matches_enumeration() {
+    let mut p = Pool::new();
+    for base in ["-3".to_string(), "0".to_string(), "9".repeat(90)] {
+        let mut at = p.integer(&base);
+        let mut points = Vec::new();
+        for _ in 0..10 {
+            points.push(at);
+            p.add(&mut at, one());
+        }
+        let mut d = Domain::default();
+        d.lower(&p, points[1]);
+        d.upper(&p, points[8]);
+        d.exclude(&[points[2], points[4], points[5]]);
+        let w = d.window(&mut p).unwrap();
+        for candidates in [
+            Candidates::Offsets(w.base, w.offsets()),
+            Candidates::Runs(d.ranked_window(&mut p).unwrap()),
+            Candidates::Roots(vec![points[8], points[1]]),
+        ] {
+            let split = Split {
+                wire: 0,
+                candidates: &candidates,
+            };
+            let values: Vec<_> = (0..split.width())
+                .map(|i| candidates.value(i, &mut p))
+                .collect();
+            for (i, &v) in values.iter().enumerate() {
+                assert_eq!(split.rank(&mut p, v), Some(i));
+            }
+            for &v in &points {
+                assert_eq!(split.rank(&mut p, v), values.iter().position(|&x| x == v));
+            }
+        }
+    }
+}
+
+pub(crate) enum Assignment<'a> {
+    Split(Split<'a>),
+    Row(&'a [(Id, Word)]),
+}
+
+type Visit<'a> = dyn FnMut(&mut Pool, Assignment<'_>, &mut usize) -> Result<std::ops::ControlFlow<()>, String>
     + 'a;
 
 // Continuing to the end certifies traversal only when every branch is
@@ -1714,6 +1780,25 @@ pub fn assignments(
     mut visit: impl FnMut(
         &mut Pool,
         &[(Id, Word)],
+        &mut usize,
+    ) -> Result<std::ops::ControlFlow<()>, String>,
+) -> Result<(), String> {
+    inspect_assignments(query, p, budget, |p, event, left| match event {
+        Assignment::Row(values) => visit(p, values, left),
+        Assignment::Split(_) => Ok(std::ops::ControlFlow::Continue(())),
+    })
+}
+
+// Inspect the first branching assignment before visiting its children.
+// An already complete table can stop here if these ranks prove its
+// order. Continuing resumes this same traversal.
+pub(crate) fn inspect_assignments(
+    query: &Query,
+    p: &mut Pool,
+    budget: &mut usize,
+    mut visit: impl FnMut(
+        &mut Pool,
+        Assignment<'_>,
         &mut usize,
     ) -> Result<std::ops::ControlFlow<()>, String>,
 ) -> Result<(), String> {
@@ -1730,7 +1815,7 @@ pub fn assignments(
 
 pub enum Output<'a> {
     Census(&'a mut dyn FnMut(&str) -> Result<(), String>),
-    Assignment(&'a mut Assignment<'a>),
+    Assignment(&'a mut Visit<'a>),
     Search,
     Checked(&'a mut Kernel),
     Proof,
@@ -1773,6 +1858,7 @@ fn drive(
     budget: &mut usize,
 ) -> Result<String, String> {
     let certify = matches!(output, Output::Certify | Output::Proof);
+    let mut first = matches!(output, Output::Assignment(_));
     let reconstruct = matches!(
         output,
         Output::Checked(_) | Output::Proof | Output::Census(_)
@@ -1902,7 +1988,7 @@ fn drive(
                             let n = s.num(id, p).ok_or("unresolved scalar choice")?;
                             choices.push((id, n));
                         }
-                        if accept(p, &choices, budget)?.is_break() {
+                        if accept(p, Assignment::Row(&choices), budget)?.is_break() {
                             return Ok(String::new());
                         }
                         break;
@@ -1989,6 +2075,20 @@ fn drive(
                     if values.len() == 0 {
                         break;
                     }
+                    if first && values.len() > 1 {
+                        first = false;
+                        if let Output::Assignment(accept) = &mut output {
+                            let split = Split {
+                                wire: id,
+                                candidates: &values,
+                            };
+                            if lookup.is_none()
+                                && accept(p, Assignment::Split(split), budget)?.is_break()
+                            {
+                                return Ok(String::new());
+                            }
+                        }
+                    }
                     if let Some((d, cache)) = &mut decoder {
                         if values.len() == 1 {
                             s.assign_choice(id, values.value(0, p), lookup.as_ref());
@@ -2011,6 +2111,7 @@ fn drive(
                     break;
                 }
                 Step::Fork(mut branches) => {
+                    first = false;
                     while let Some(child) = branches.pop() {
                         stack.push((child, None));
                     }

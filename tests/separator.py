@@ -269,13 +269,49 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # A fresh traversal may change which coordinate it visits first.
     # Filtering the original rows in their old order would be wrong.
+    # Even the small table has more than one row per split value.
+    for y, h in [(2, 5), (1, 3)]:
+        source.write_text(f"""
+            %rule p : between 0 20 X -> X<H -> between 0 {y} Y -> between 0 20 Z ->
+                      S=X+Y+Z -> between 20 20 K -> K=S -> cell S H X Y Z K.
+            %query cell _ _ _ _ _ _.
+        """)
+        warm, _, _ = replay(f"2={h}\n2=2\n2={h}\n", 1)
+        assert [s["witnesses"] for s in warm] == [n*(y+1) for n in (h, 2, h)]
+
+    # The candidates here outnumber the three rows, but two rows land
+    # in the same child. Include the failed rank check in peak storage.
     source.write_text("""
-        %rule p : between 0 20 X -> X<H -> between 0 2 Y -> between 0 20 Z ->
-                  S=X+Y+Z -> between 20 20 K -> K=S -> cell S H X Y Z K.
+        %rule small : between 0 20 X -> X<H -> between 0 8 Y -> between 0 20 Z ->
+                      S=X+Y+Z -> between 1 1 K -> K=S -> cell S H X Y Z K.
         %query cell _ _ _ _ _ _.
     """)
-    warm, _, _ = replay("2=5\n2=2\n2=5\n", 1)
-    assert [s["witnesses"] for s in warm] == [15, 6, 15]
+    warm, _, _ = replay("2=18\n2=16\n2=15\n", 1)
+    assert all(s["witnesses"] == 3 and not s["order_hits"] for s in warm)
+    assert warm[1]["table_peak"] > warm[1]["retained"]
+
+    # K skips the key just when H makes X a cheaper choice than Y.
+    # All four ordered factor pairs survive. The next lookup must
+    # establish the new order before reusing any of these private rows.
+    source.write_text("""
+        %rule p : between 288 288 S -> between 11 200 X -> between 11 40 Y ->
+                  X<H -> S=X*Y -> between 280 292 K -> K=S -> pair S H K.
+        %query pair _ _ _.
+    """)
+    warm, _, _ = replay("2=75 3=288\n2=30 3=287\n2=30 3=288\n2=18 3=288\n2=75 3=288\n", 1)
+    assert [s["witnesses"] for s in warm] == [4, 0, 4, 2, 4]
+    assert warm[2]["order_hits"]
+
+    # The permutation need not be a reversal. A peak in Y puts X=3
+    # after X=4 when Y supplies the outer choice.
+    source.write_text("""
+        %rule curve : between 0 20 X -> X<H -> between 0 9 Y -> Y=X*(6-X) ->
+                      between 0 10 Z -> S=Y+Z -> between 9 9 K -> K=S -> pair S H X Y Z.
+        %query pair _ _ _ _ _.
+    """)
+    warm, _, _ = replay("2=20\n2=5\n2=20\n", 1)
+    assert [s["witnesses"] for s in warm] == [7, 5, 7]
+    assert warm[1]["order_hits"]
 
     # An unbound choice is an observation too. The left component sometimes
     # has two witnesses per address. H is independent of the address.

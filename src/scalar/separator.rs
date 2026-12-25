@@ -6,6 +6,7 @@ use super::*;
 use crate::solver;
 use std::fmt;
 use std::mem::size_of;
+use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
@@ -19,8 +20,10 @@ pub struct Stats {
     pub(super) searches: usize,
     hits: usize,
     empty_hits: usize,
+    order_hits: usize,
     evictions: usize,
     retained: usize,
+    table_peak: usize,
     witnesses: usize,
 }
 
@@ -31,7 +34,7 @@ impl fmt::Display for Stats {
         }
         write!(
             f,
-            "components={} interval={} residues={} exclusions={} searches={} hits={} empty_hits={} evictions={} retained={} witnesses={} {}",
+            "components={} interval={} residues={} exclusions={} searches={} hits={} empty_hits={} order_hits={} evictions={} retained={} table_peak={} witnesses={} {}",
             self.components,
             self.interval,
             self.residues,
@@ -39,8 +42,10 @@ impl fmt::Display for Stats {
             self.searches,
             self.hits,
             self.empty_hits,
+            self.order_hits,
             self.evictions,
             self.retained,
+            self.table_peak,
             self.witnesses,
             self.work
         )
@@ -314,6 +319,8 @@ impl Join<'_, '_> {
         let pieces = &mut self.pieces;
         spend(budget, self.answers.entries.len())?;
         let inputs = observe(graph, cut, p, pins, budget)?;
+        // Include entries about to be filtered or discarded.
+        let table_peak = self.answers.used;
         let evictions = self
             .answers
             .advance(pieces, &inputs, graph, cut, p, budget)?;
@@ -324,10 +331,12 @@ impl Join<'_, '_> {
             exclusions: projection.candidates.len(),
             work: projection.work,
             searches: 0,
+            order_hits: 0,
             hits: 0,
             empty_hits: 0,
             evictions,
             retained: 0,
+            table_peak,
             witnesses: 0,
         };
         let blank = Rc::new(Rows::default());
@@ -352,17 +361,32 @@ impl Join<'_, '_> {
                 }
                 let key = (id, piece.cut.map(|_| s));
                 spend(budget, 1)?;
-                let rows = if let Some(saved) = self.answers.get(key) {
-                    stats.hits += 1;
-                    stats.empty_hits += usize::from(saved.count == 0);
-                    saved
-                } else {
-                    let rows = Rc::new(piece.solve(p, s, bits, budget)?);
-                    stats.searches += 1;
-                    if !cold {
-                        self.answers.save(key, &rows);
+                let resident = self.answers.used;
+                let rows = match self.answers.get(key) {
+                    Lookup::Ordered(saved) => {
+                        stats.hits += 1;
+                        stats.empty_hits += usize::from(saved.count == 0);
+                        saved
                     }
-                    rows
+                    Lookup::Search(prior) => {
+                        let pending = prior.is_some();
+                        let (rows, check) = piece.solve(p, s, bits, budget, prior)?;
+                        // The candidate still occupies its original storage
+                        // during the order check, even if that check fails.
+                        stats.table_peak = stats.table_peak.max(resident + check.scratch);
+                        let rows = Rc::new(rows);
+                        if check.accepted {
+                            stats.order_hits += 1;
+                            stats.hits += 1;
+                        } else {
+                            stats.evictions += usize::from(pending);
+                            stats.searches += 1;
+                        }
+                        if !cold {
+                            self.answers.save(key, &rows);
+                        }
+                        rows
+                    }
                 };
                 if rows.count == 0 {
                     if piece.cut.is_none() {
@@ -417,6 +441,7 @@ impl Join<'_, '_> {
             }
         }
         stats.retained = self.answers.used;
+        stats.table_peak = stats.table_peak.max(stats.retained);
         Ok(stats)
     }
 }
@@ -641,9 +666,9 @@ impl Piece {
         }
     }
 
-    // Stable guard positions allow rechecking the complete table in
-    // its old layout. Unknown reads and a second survivor both require
-    // a new traversal. The order of two survivors can depend on the pin.
+    // A successful pass leaves the exact rows in their old column
+    // layout. If even one changed read is unavailable, discard the
+    // table, including any partially compacted prefix.
     fn filter(
         &self,
         pins: &[Option<Word>],
@@ -653,54 +678,127 @@ impl Piece {
         rows: &mut Rows,
         work: &mut usize,
     ) -> Option<()> {
-        let mut survivor = None;
+        // Resolve each changed guard once. Its operand slots refer
+        // to the current live pins, constants, cut or stored columns.
         let pinned = &self.choices[self.width..];
-        'row: for index in 0..rows.count {
-            let base = index * self.width;
-            *work = work.checked_sub(pinned.len())?;
-            for &(_, local, v) in pinned {
-                if matches!(self.query.nodes[local], Term::Num(old) if pins[v] == Some(old)) {
-                    continue;
-                }
-                for &i in &graph.wires[v].incident {
-                    let r = graph.factors[i].relation;
-                    let mut args = [zero(); 3];
-                    *work = work.checked_sub(r.ports().len())?;
-                    for (&id, x) in r.ports().iter().zip(&mut args) {
-                        *x = if id == boundary.0 {
-                            boundary.1?
-                        } else if let Some(n) = pins[id] {
-                            n
-                        } else if let Source::Constant(n) = graph.wires[id].source {
-                            n
-                        } else {
-                            *work = work.checked_sub(self.width)?;
-                            let column = self.choices[..self.width]
-                                .iter()
-                                .position(|&(_, _, w)| w == id)?;
-                            rows.values[base + column]
-                        };
-                    }
-                    if !r.holds(p, args) {
-                        continue 'row;
-                    }
-                }
+        *work = work.checked_sub(pinned.len())?;
+        for &(_, local, v) in pinned {
+            if matches!(self.query.nodes[local], Term::Num(old) if pins[v] == Some(old)) {
+                continue;
             }
-            if survivor.replace(base).is_some() {
-                return None;
+            for &i in &graph.wires[v].incident {
+                let r = graph.factors[i].relation;
+                let mut args = [zero(); 3];
+                let mut offsets = [None; 3];
+                *work = work.checked_sub(r.ports().len())?;
+                for (at, &id) in r.ports().iter().enumerate() {
+                    args[at] = if id == boundary.0 {
+                        boundary.1?
+                    } else if let Some(n) = pins[id] {
+                        n
+                    } else if let Source::Constant(n) = graph.wires[id].source {
+                        n
+                    } else {
+                        *work = work.checked_sub(self.width)?;
+                        offsets[at] = Some(
+                            self.choices[..self.width]
+                                .iter()
+                                .position(|&(_, _, w)| w == id)?,
+                        );
+                        zero()
+                    };
+                }
+                *work = work.checked_sub(rows.count)?;
+                let mut kept = 0;
+                for index in 0..rows.count {
+                    let base = index * self.width;
+                    for (&offset, x) in offsets.iter().zip(&mut args) {
+                        if let Some(j) = offset {
+                            *x = rows.values[base + j];
+                        }
+                    }
+                    if r.holds(p, args) {
+                        if index > kept {
+                            *work = work.checked_sub(self.width)?;
+                            rows.values
+                                .copy_within(base..base + self.width, kept * self.width);
+                        }
+                        kept += 1;
+                    }
+                }
+                rows.count = kept;
+                if kept == 0 {
+                    *rows = Rows::default();
+                    return Some(());
+                }
             }
         }
-        if let Some(base) = survivor {
-            if rows.count > 1 {
-                *work = work.checked_sub(self.width)?;
-                // Release the wider table before accounting for the survivor.
-                rows.values = rows.values[base..base + self.width].to_vec();
-                rows.count = 1;
-            }
-        } else {
-            *rows = Rows::default();
+        let size = rows.count * self.width;
+        if size < rows.values.len() {
+            rows.values.truncate(size);
+            rows.values.shrink_to_fit();
         }
         Some(())
+    }
+
+    // A distinct candidate rank per row leaves at most one witness
+    // in each child. Sorting the whole tuples by these ranks recovers
+    // the order even if a different coordinate wins the new split.
+    fn certify(
+        &self,
+        p: &mut Pool,
+        split: solver::Split<'_>,
+        rows: &mut Rows,
+        left: &mut usize,
+        check: &mut OrderCheck,
+    ) -> Result<bool, String> {
+        if rows.count > split.width() {
+            return Ok(false);
+        }
+        spend(left, self.width)?;
+        let Some(col) = self.choices[..self.width]
+            .iter()
+            .position(|&(_, id, _)| id == split.wire)
+        else {
+            return Ok(false);
+        };
+        // Reserve one rank lookup per row and one unit for each row
+        // per sorting level before allocating the rank array.
+        let levels = usize::BITS - (rows.count - 1).leading_zeros();
+        let charge = rows
+            .count
+            .checked_mul(1 + levels as usize)
+            .ok_or("separator budget exhausted")?;
+        spend(left, charge)?;
+        let mut slots = Vec::with_capacity(rows.count);
+        check.scratch = slots.capacity() * size_of::<(usize, usize)>();
+        for (i, row) in rows.values.chunks_exact(self.width).enumerate() {
+            let Some(rank) = split.rank(p, row[col]) else {
+                return Ok(false);
+            };
+            slots.push((rank, i));
+        }
+        slots.sort_unstable();
+        if slots.windows(2).any(|w| w[0].0 == w[1].0) {
+            return Ok(false);
+        }
+        // Each destination names its old row. Chase the permutation
+        // cycles in place, marking completed destinations as fixed.
+        for start in 0..rows.count {
+            let mut at = start;
+            loop {
+                let from = std::mem::replace(&mut slots[at].1, at);
+                if from == start {
+                    break;
+                }
+                spend(left, 2 * self.width)?;
+                for j in 0..self.width {
+                    rows.values.swap(at * self.width + j, from * self.width + j);
+                }
+                at = from;
+            }
+        }
+        Ok(true)
     }
 
     fn solve(
@@ -709,32 +807,56 @@ impl Piece {
         s: Word,
         bits: usize,
         budget: &mut usize,
-    ) -> Result<Rows, String> {
+        prior: Option<Rows>,
+    ) -> Result<(Rows, OrderCheck), String> {
         spend(budget, self.query.nodes.len())?;
         if let Some(i) = self.cut {
             self.query.nodes[i] = Term::Num(s);
         }
         let mut rows = Rows::default();
-        solver::assignments(&self.query, p, budget, |pool, values, _| {
-            if values
-                .iter()
-                .all(|&(_, v)| !pool.negative(v) && pool.fits_bits(v, bits))
-            {
-                if rows.count == 0 {
-                    rows.values.reserve_exact(self.width);
+        let mut check = OrderCheck::default();
+        let mut pending = prior;
+        solver::inspect_assignments(&self.query, p, budget, |pool, event, left| {
+            match event {
+                solver::Assignment::Split(split) => {
+                    if let Some(mut old) = pending.take() {
+                        if self.certify(pool, split, &mut old, left, &mut check)? {
+                            rows = old;
+                            check.accepted = true;
+                            return Ok(ControlFlow::Break(()));
+                        }
+                    }
                 }
-                rows.count += 1;
-                rows.values.extend(
-                    self.choices[..self.width]
+                solver::Assignment::Row(values) => {
+                    // No usable split. Drop the old table before storing
+                    // any result from the fresh traversal.
+                    pending = None;
+                    if values
                         .iter()
-                        .map(|&(i, _, _)| values[i].1),
-                );
+                        .all(|&(_, v)| !pool.negative(v) && pool.fits_bits(v, bits))
+                    {
+                        if rows.count == 0 {
+                            rows.values.reserve_exact(self.width);
+                        }
+                        rows.count += 1;
+                        rows.values.extend(
+                            self.choices[..self.width]
+                                .iter()
+                                .map(|&(i, _, _)| values[i].1),
+                        );
+                    }
+                }
             }
             Ok(ControlFlow::Continue(()))
         })?;
-        // Only exhaustion certifies even an empty result.
-        Ok(rows)
+        Ok((rows, check))
     }
+}
+
+#[derive(Default)]
+struct OrderCheck {
+    accepted: bool,
+    scratch: usize,
 }
 
 // The component owns the column order. A successful zero-column row
@@ -748,8 +870,15 @@ struct Rows {
 type Key = (usize, Option<Word>);
 
 struct Saved {
-    observed: usize,
+    // Ordered tables carry their last use. Filtering can preserve
+    // membership but invalidate order, even for a key skipped this case.
+    observed: Option<NonZeroUsize>,
     rows: Rc<Rows>,
+}
+
+enum Lookup {
+    Ordered(Rc<Rows>),
+    Search(Option<Rows>),
 }
 
 impl Saved {
@@ -819,7 +948,7 @@ impl Answers {
             let size = saved.bytes();
             let piece = &pieces[id];
             let keep = paid.is_ok()
-                && (!self.full || saved.observed == last)
+                && (!self.full || saved.observed == NonZeroUsize::new(last))
                 && match piece.change {
                     Change::Same => true,
                     Change::Narrower if saved.rows.count != 0 => {
@@ -831,6 +960,9 @@ impl Answers {
                             piece.filter(pins, graph, (cut, key), p, rows, &mut work)
                         });
                         paid = spend(budget, setup - work);
+                        if saved.rows.count > 1 {
+                            saved.observed = None;
+                        }
                         kept.is_some()
                     }
                     Change::MorePins | Change::Narrower => saved.rows.count == 0,
@@ -850,15 +982,24 @@ impl Answers {
         Ok(before - self.entries.len())
     }
 
-    fn get(&mut self, key: Key) -> Option<Rc<Rows>> {
-        let entry = self.entries.get_mut(&key)?;
-        entry.observed = self.revision;
-        Some(Rc::clone(&entry.rows))
+    fn get(&mut self, key: Key) -> Lookup {
+        use std::collections::hash_map::Entry;
+        let Entry::Occupied(mut item) = self.entries.entry(key) else {
+            return Lookup::Search(None);
+        };
+        let entry = item.get_mut();
+        if entry.observed.is_none() && entry.rows.count > 1 {
+            let saved = item.remove();
+            self.used -= saved.bytes();
+            return Lookup::Search(Rc::try_unwrap(saved.rows).ok());
+        }
+        entry.observed = NonZeroUsize::new(self.revision);
+        Lookup::Ordered(Rc::clone(&entry.rows))
     }
 
     fn save(&mut self, key: Key, rows: &Rc<Rows>) {
         let entry = Saved {
-            observed: self.revision,
+            observed: NonZeroUsize::new(self.revision),
             rows: Rc::clone(rows),
         };
         let cost = entry.bytes();
@@ -874,6 +1015,46 @@ impl Answers {
 #[cfg(test)]
 mod tests {
     use crate::{discovery, lf::Kernel, scalar::Graph};
+
+    #[test]
+    fn order_work_is_reserved_before_sorting() {
+        use super::*;
+        let text = "%rule p : between 11 200 X -> between 11 40 Y -> S=X*Y ->
+            between 288 288 K -> K=S -> pair S. %query pair _.";
+        let mut k = Kernel::new(100_000);
+        let mut parser = discovery::parser(text).unwrap();
+        parser.run(&mut k, false).unwrap();
+        let g = Graph::lower(&parser.program, &parser.program.queries[0], 1000).unwrap();
+        let cut = g.boundary[0];
+        let mut piece = g
+            .partition(cut)
+            .unwrap()
+            .iter()
+            .map(|part| Piece::new(&g, part, cut))
+            .find(|p| p.width == 2)
+            .unwrap();
+        let mut p = k.pool().clone();
+        let (mut rows, _) = piece
+            .solve(&mut p, Word::small(288), 16, &mut 100_000, None)
+            .unwrap();
+        assert_eq!(rows.count, 4);
+        let mut checked = false;
+        solver::inspect_assignments(&piece.query, &mut p, &mut 100_000, |p, event, _| {
+            let solver::Assignment::Split(split) = event else {
+                panic!("expected a split")
+            };
+            let mut check = OrderCheck::default();
+            let mut short = piece.width + rows.count;
+            assert!(piece
+                .certify(p, split, &mut rows, &mut short, &mut check)
+                .is_err());
+            assert_eq!(check.scratch, 0);
+            checked = true;
+            Ok(ControlFlow::Break(()))
+        })
+        .unwrap();
+        assert!(checked);
+    }
 
     #[test]
     fn guard_revisions_preserve_complete_records() {

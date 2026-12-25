@@ -432,6 +432,244 @@ theorem traversal_perm {order' fuel' rows'}
   classical
   exact List.perm_iff_count.mpr fun v => (traversal_count first v).trans (traversal_count second v).symm
 
+
+namespace Local
+variable (d j)
+
+-- A completed work stack prepends exactly its output to the reverse
+-- accumulator, independently of what was already collected.
+private theorem run_acc {order fuel ts acc rows}
+    (done : run d j order fuel ts acc = some rows) :
+    ∃ out, rows = acc.reverse ++ out ∧
+      ∀ prior, run d j order fuel ts prior = some (prior.reverse ++ out) := by
+  induction fuel generalizing ts acc with
+  | zero =>
+    cases ts with
+    | cons => contradiction
+    | nil => cases done; exact ⟨[],by simp,by simp [run]⟩
+  | succ fuel ih =>
+    cases ts with
+    | nil => cases done; exact ⟨[],by simp,by simp [run]⟩
+    | cons t ts =>
+      simp [run,Option.bind_eq_some_iff] at done
+      obtain ⟨out,next,first,more⟩ := done
+      obtain ⟨tail,eq,advance⟩ := ih more
+      refine ⟨out.reverse ++ tail,by simpa using eq,?_⟩
+      intro prior
+      rw [run,first]
+      simpa using advance (out ++ prior)
+
+-- Split a completed DFS at the end of a pending subtree. Each side
+-- completes on its own within the available budget. In particular no
+-- continuation output can precede a row from that subtree.
+private theorem run_append {order fuel pre post acc rows}
+    (done : run d j order fuel (pre ++ post) acc = some rows) :
+    ∃ left right, run d j order fuel pre [] = some left ∧
+      run d j order fuel post [] = some right ∧ rows = acc.reverse ++ left ++ right := by
+  induction fuel generalizing pre acc with
+  | zero =>
+    cases pre with
+    | cons => contradiction
+    | nil =>
+      obtain ⟨out,eq,same⟩ := run_acc d j done
+      exact ⟨[],out,rfl,same [],by simpa using eq⟩
+  | succ fuel ih =>
+    cases pre with
+    | nil =>
+      obtain ⟨out,eq,same⟩ := run_acc d j done
+      exact ⟨[],out,rfl,same [],by simpa using eq⟩
+    | cons t ts =>
+      simp [run,Option.bind_eq_some_iff] at done
+      obtain ⟨out,next,first,more⟩ := done
+      rw [← List.append_assoc] at more
+      obtain ⟨l,r,child,later,eq⟩ := ih more
+      obtain ⟨u,assign,prior⟩ := run_acc d j child
+      simp at assign
+      subst u
+      refine ⟨out.reverse ++ l,r,?_,run_more d j later 1,by simpa using eq⟩
+      rw [run,first]
+      simpa using prior out
+
+private def Window.keys (a : Window) :=
+  (List.range' a.lo (a.stop-a.lo)).filter fun i => i ∉ a.holes
+
+private theorem Window.keys_cons {a : Window} (hit : a.lo < a.stop) :
+    a.keys = (if a.lo ∈ a.holes then [] else [a.lo]) ++
+      (Window.mk (a.lo+1) a.stop a.holes).keys := by
+  unfold keys
+  rw [show a.stop-a.lo = a.stop-(a.lo+1)+1 by omega,List.range'_succ,List.filter_cons]
+  split <;> simp_all
+
+private theorem Window.keys_mem {a : Window} {i : Nat} : i ∈ a.keys ↔ a.has i := by
+  simp only [keys,has,List.mem_filter,List.mem_range'_1,decide_eq_true_eq]
+  by_cases gap : a.lo ≤ a.stop
+  · rw [Nat.add_sub_of_le gap,and_assoc]
+  · rw [Nat.sub_eq_zero_of_le (Nat.le_of_not_ge gap)]
+    omega
+
+private theorem Window.sorted (a : Window) : a.keys.Pairwise (· < ·) :=
+  List.Pairwise.filter _ (List.pairwise_lt_range' 1)
+
+-- Exhausting the offset continuation yields one subtree per eligible
+-- value. Empty subtrees remain in the decomposition, and holes have no
+-- subtree. The parent traversal itself never constructs this list.
+private theorem branches {order ps i a fuel rows}
+    (done : run d j order fuel [.more ps i a] [] = some rows) :
+    ∃ chunks : List (Nat × List Values),
+      chunks.map Prod.fst = a.keys ∧ chunks.flatMap Prod.snd = rows ∧
+      ∀ part ∈ chunks, traversePart d j order ((i,part.1)::ps) fuel = some part.2 := by
+  induction fuel generalizing a rows with
+  | zero => contradiction
+  | succ fuel ih =>
+    by_cases left : a.lo < a.stop
+    · let later : Window := {a with lo := a.lo+1}
+      rw [Window.keys_cons left]
+      by_cases skip : a.lo ∈ a.holes
+      · rw [if_pos skip,List.nil_append]
+        have step : run d j order fuel [.more ps i later] [] = some rows := by
+          simpa [run,Local.step,left,skip,later] using done
+        obtain ⟨parts,keys,seq,all⟩ := ih step
+        exact ⟨parts,keys,seq,fun b hb => traversal_more (all b hb) (Nat.le_succ _)⟩
+      · rw [if_neg skip]
+        have step : run d j order fuel
+            ([.visit ((i,a.lo)::ps)] ++ [.more ps i later]) [] = some rows := by
+          simpa [run,Local.step,left,skip,later] using done
+        obtain ⟨l,r,child,rest,rfl⟩ := run_append d j step
+        obtain ⟨parts,keys,seq,all⟩ := ih rest
+        refine ⟨(a.lo,l)::parts,by simp [keys,later],by simp [seq],?_⟩
+        exact List.forall_mem_cons.mpr ⟨run_more d j child 1,
+          fun b hb => traversal_more (all b hb) (Nat.le_succ _)⟩
+    · have none : rows = [] := by
+        cases fuel <;> simpa [run,step,left,eq_comm] using done
+      exact ⟨[],by simp [Window.keys,Nat.sub_eq_zero_of_le (Nat.le_of_not_gt left)],
+        none.symm,by simp⟩
+
+
+private theorem partition {order ps i a fuel rows}
+    (done : traversePart d j order ps fuel = some rows)
+    (missing : ¬ ready d j ps) (hit : pick d j ps order = some (i,a)) :
+    ∃ chunks : List (Nat × List Values),
+      chunks.map Prod.fst = a.keys ∧ chunks.flatMap Prod.snd = rows ∧
+      ∀ part ∈ chunks, traversePart d j order ((i,part.1)::ps) fuel = some part.2 := by
+  cases fuel with
+  | zero => contradiction
+  | succ fuel =>
+    have more : run d j order fuel [.more ps i a] [] = some rows := by
+      simpa [traversePart,run,step,missing,hit] using done
+    obtain ⟨parts,keys,seq,all⟩ := branches d j more
+    exact ⟨parts,keys,seq,fun b hb => traversal_more (all b hb) (Nat.le_succ _)⟩
+
+-- Detect a real split without materializing the entire interval.
+-- Skip holes and stop as soon as two candidates have been seen.
+private def peek (holes : List Nat) : Nat → Nat → Nat → List Nat
+  | 0,_,_ | _,0,_ => []
+  | width+1,n+1,x =>
+    if x ∈ holes then peek holes width (n+1) (x+1)
+    else x :: peek holes width n (x+1)
+
+private theorem peek_take (holes : List Nat) (width n x : Nat) :
+    peek holes width n x = ((List.range' x width).filter fun i => i ∉ holes).take n := by
+  induction width generalizing n x with
+  | zero => simp [peek]
+  | succ width ih =>
+    cases n with
+    | zero => simp [peek]
+    | succ n =>
+      by_cases skip : x ∈ holes <;> simp [peek,skip,List.range'_succ,ih]
+
+private def preview (order : List Nat) : Nat → Pins → Option Nat
+  | 0,_ => none
+  | depth+1,pins =>
+    if ready d j pins then none else do
+      let (i,a) ← pick d j pins order
+      match peek a.holes (a.stop-a.lo) 2 a.lo with
+      | [] => none
+      | [x] => preview order depth ((i,x)::pins)
+      | _::_::_ => some i
+
+private theorem pin {ps i x} :
+    Row d j ((i,x)::ps) = fun v => Row d j ps v ∧ v i = x := by
+  funext v
+  simp only [Row,Pinned.cons]
+  grind
+
+private theorem single_part {chunks : List (Nat × List Values)} {x}
+    (one : (chunks.map Prod.fst).take 2 = [x]) : ∃ vs, chunks = [(x,vs)] := by
+  cases chunks with
+  | nil => contradiction
+  | cons first rest =>
+    obtain ⟨a,b⟩ := first
+    cases rest <;> simp_all
+
+private theorem first {order ps fuel rows i depth}
+    (done : traversePart d j order ps fuel = some rows)
+    (split : preview d j order depth ps = some i) :
+    ∃ chunks : List (Nat × List Values),
+      chunks.flatMap Prod.snd = rows ∧ (chunks.map Prod.fst).Pairwise (· < ·) ∧
+      (∀ v, Row d j ps v → v i ∈ chunks.map Prod.fst) ∧
+      ∀ b ∈ chunks, Exact (fun v => Row d j ps v ∧ v i = b.1) b.2.get := by
+  induction depth generalizing ps with
+  | zero => contradiction
+  | succ depth ih =>
+    rw [preview] at split
+    split at split <;> try contradiction
+    rename_i missing
+    obtain ⟨⟨wire,a⟩,hit,branch⟩ := Option.bind_eq_some_iff.mp split
+    obtain ⟨chunks,keys,seq,children⟩ := partition d j done missing hit
+    have coverage (v) (valid : Row d j ps v) : v wire ∈ chunks.map Prod.fst := by
+      rw [keys,Window.keys_mem,(picked d j hit).2.2.2]
+      exact bounded d j valid wire
+    dsimp only at branch
+    rw [peek_take,← Window.keys,← keys] at branch
+    split at branch <;> try contradiction
+    · rename_i x one
+      obtain ⟨vs,rfl⟩ := single_part one
+      simp only [List.flatMap_singleton] at seq
+      have fixed : Row d j ((wire,x)::ps) = Row d j ps := by
+        rw [pin]
+        funext v
+        exact propext (and_iff_left_of_imp (fun h => by simpa using coverage v h))
+      have next : traversePart d j order ((wire,x)::ps) fuel = some rows :=
+        seq ▸ children _ List.mem_cons_self
+      have facts := ih next branch
+      rwa [fixed] at facts
+    · obtain rfl := Option.some.inj branch
+      refine ⟨chunks,seq,by rw [keys]; exact Window.sorted _,coverage,?_⟩
+      intro b hb
+      have typed := traversePart_exact (children b hb)
+      rwa [pin] at typed
+
+end Local
+
+-- One successful choice pins a previously unassigned wire, so the
+-- order length bounds how many singleton choices can precede a split.
+def firstWire (d : Cut p n) (j : Fin n) (order : List Nat) (pins : Pins) : Option Nat :=
+  Local.preview d j order order.length pins
+
+theorem traversal_first {i} (done : traversePart d j order ps fuel = some rows)
+    (split : firstWire d j order ps = some i) :
+    ∃ chunks : List (Nat × List Values),
+      chunks.flatMap Prod.snd = rows ∧ (chunks.map Prod.fst).Pairwise (· < ·) ∧
+      (∀ v, Row d j ps v → v i ∈ chunks.map Prod.fst) ∧
+      ∀ b ∈ chunks, Exact (fun v => Row d j ps v ∧ v i = b.1) b.2.get :=
+  Local.first d j done split
+
+-- Local intervals enumerate in ascending order, so a wire value itself
+-- is an order-preserving rank, even when holes leave gaps.
+theorem traversal_reuse {ι : Type} {row : ι → Values} {ids orderBy : List ι} {i}
+    (done : traversePart d j order ps fuel = some rows)
+    (split : firstWire d j order ps = some i)
+    (table : Exact (Row d j ps) row) (all : ∀ id, id ∈ ids)
+    (ok : certifyOrder (fun k => some (row k i)) ids = some orderBy) :
+    orderBy.map row = rows := by
+  obtain ⟨parts,seq,ordered,cover,children⟩ := traversal_first done split
+  rw [← seq]
+  exact table.firstSplit all ok (fun v => v i) (fun _ _ hit => Option.some.inj hit)
+    ordered cover children
+
+#print axioms traversal_first
+#print axioms traversal_reuse
+
 theorem traversal_empty (done : traversePart d j order ps fuel = some []) :
     ¬ ∃ v, Row d j ps v := by
   rintro ⟨v,h⟩
@@ -566,6 +804,52 @@ theorem traversal_finite (d : Cut p n) (j : Fin n) (pins : Pins) {order : List N
     ∃ fuel rows, traversePart d j order pins fuel = some rows :=
   Local.finish d j (.visit pins) covers [] (fun acc => ⟨0,acc.reverse,rfl⟩) []
 
+
+-- The first divergent observation names an unpinned original wire.
+-- An earlier singleton can only add a pin, never remove a live one.
+private theorem Local.preview_fresh {order ps depth i}
+    (hit : Local.preview d j order depth ps = some i) :
+    i ∈ order ∧ i ∉ ps.map Prod.fst := by
+  induction depth generalizing ps with
+  | zero => contradiction
+  | succ depth ih =>
+    rw [Local.preview] at hit
+    split at hit <;> try contradiction
+    obtain ⟨⟨wire,a⟩,chosen,branch⟩ := Option.bind_eq_some_iff.mp hit
+    dsimp only at branch
+    split at branch <;> try contradiction
+    · obtain ⟨listed,fresh⟩ := ih branch
+      exact ⟨listed,fun h => fresh (List.mem_cons_of_mem _ h)⟩
+    · obtain rfl := Option.some.inj branch
+      obtain ⟨listed,inside,missing,_⟩ := Local.picked d j chosen
+      exact ⟨listed,(Local.fresh d j inside missing).2.2⟩
+
+-- Read ranks from the old stored witnesses. The returned rows still
+-- carry the new pin values. This equality requires enough fuel for a
+-- fresh traversal and makes no claim about an interrupted search.
+theorem Exact.filtered_order {ι : Type} {row : ι → Values}
+    {before after : Pins} {now : Values} {i : Nat}
+    (old : Exact (Row d j before) row) (edit : Narrower d j before after)
+    (same : after.map Prod.fst ⊆ before.map Prod.fst) (fixed : Pinned after now)
+    (owned : ∀ k ∈ after.map Prod.fst,
+      (d.owner k = j ∨ k = d.wire) ∧ p.slots[k]? = some none ∧ now k < 2^p.width)
+    (covers : ∀ k, p.slots[k]? = some none → (d.owner k = j ∨ k = d.wire) →
+      k ∉ after.map Prod.fst → k ∈ order)
+    (split : firstWire d j order after = some i)
+    {ids sorted : List {id // passes (d.part j) after now (row id)}} (all : ∀ id, id ∈ ids)
+    (ok : certifyOrder (fun id => some (row id.val i)) ids = some sorted) :
+    ∃ limit, ∀ fuel ≥ limit, traversePart d j order after fuel =
+      some (sorted.map fun id => revise after now (row id.val)) := by
+  obtain ⟨limit,rows,done⟩ := traversal_finite d j after covers
+  have fresh := (Local.preview_fresh split).2
+  have table := old.filter edit same fixed owned
+  have picked := traversal_reuse (ids:=ids) (orderBy:=sorted) done split table all
+    (by simpa [revise,fresh] using ok)
+  rw [picked]
+  exact ⟨limit,fun _ more => traversal_more done more⟩
+
+#print axioms Exact.filtered_order
+
 -- With the separator fixed, a component needs only its own unpinned
 -- variables, including the hidden and computed ones in the local query.
 theorem piece_finite (d : Cut p n) (j : Fin n) (s : Nat) (pins : Pins) {order : List Nat}
@@ -682,5 +966,44 @@ theorem traversal_exact (scope : Scoped p) (scan : scanKeys d pins budget = some
     | some rows => decide (rows.Perm expected)) &&
   (collect [] [] 100 []).isNone && (collect [1] [] 4 []).isNone &&
   collect [] [(2,1)] 100 [] == some [[]] && collect [] [(2,4)] 100 [] == some []
+
+-- Wire 3 has a single legal value. After fixing it, the two schedules
+-- split opposite coordinates of x + y = 3. The first skips a hole
+-- at x = 2. Both visit larger candidates with empty fibers.
+#guard
+  let p : Plan := ⟨3,[none,none,none,none,some 2],[.add 1 2 0,.le 4 3,.le 3 4,.ne 1 4]⟩
+  let d : Cut p 1 := ⟨0,fun _ => 0,fun _ => p.gates,by simp [List.finRange],
+    by intro j _ _ _ _; exact .inl (Subsingleton.elim ..)⟩
+  let pins := [(0,3)]
+  let warm := traversePart d 0 [3,1,2] pins 100
+  let cold := traversePart d 0 [3,2,1] pins 100
+  let view := fun xs : List Values => xs.map fun v => [v 1,v 2,v 3]
+  match warm,cold,firstWire d 0 [3,2,1] pins with
+  | some a,some b,some i =>
+    i == 2 && view a == [[0,3,2],[1,2,2],[3,0,2]] && view b == (view a).reverse &&
+    (certifyOrder (fun v : Values => some (v i)) a).map view == some (view b)
+  | _,_,_ => false
+
+-- Hiding the second coordinate leaves two witnesses per visible value.
+-- Both survive in the table and the first split cannot settle their order.
+#guard
+  let p : Plan := ⟨1,[none,none,none],[]⟩
+  let d : Cut p 1 := ⟨0,fun _ => 0,fun _ => p.gates,by simp [List.finRange],
+    by intro j _ _ _ _; exact .inl (Subsingleton.elim ..)⟩
+  match traversePart d 0 [1,2] [(0,0)] 100,firstWire d 0 [1,2] [(0,0)] with
+  | some rows,some i =>
+    rows.map (· i) == [0,0,1,1] && (certifyOrder (fun v : Values => some (v i)) rows).isNone
+  | _,_ => false
+
+-- A missing candidate is different from a valid empty table.
+#guard (certifyOrder (fun i => if i = 1 then none else some i) [2,1,3]).isNone
+#guard certifyOrder (fun _ : Nat => none) [] == some []
+
+-- Discovering a split does not require expanding the whole domain.
+#guard
+  let p : Plan := ⟨256,[none,none],[]⟩
+  let d : Cut p 1 := ⟨0,fun _ => 0,fun _ => p.gates,by simp [List.finRange],
+    by intro j _ _ _ _; exact .inl (Subsingleton.elim ..)⟩
+  firstWire d 0 [1] [(0,0)] == some 1
 
 end No.Separator

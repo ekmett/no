@@ -540,6 +540,246 @@ theorem enumerate_exact (scope : Scoped p) {pins} {m : Nat}
   Exact.across (fun v => v d.wire) keys _ distinct cover
     (fun k => join_exact d scope (rows k) (tables k))
 
+
+-- The candidate rank is partial on stored columns. Keep the original
+-- cursor attached during sorting and decline a tie rather than inventing
+-- an order for two witnesses from the same child.
+private def increasing : List (Nat × ι) → Bool
+  | [] | [_] => true
+  | a::b::xs => decide (a.1 < b.1) && increasing (b::xs)
+
+private theorem strict {xs : List (Nat × ι)} (ok : increasing xs) :
+    xs.Pairwise (fun a b => a.1 < b.1) := by
+  induction xs with
+  | nil => exact .nil
+  | cons a xs ih =>
+    cases xs with
+    | nil => simp
+    | cons b xs =>
+      obtain ⟨head,tail⟩ := Bool.and_eq_true_iff.mp ok
+      have lt := of_decide_eq_true head
+      have later := ih tail
+      refine List.pairwise_cons.mpr ⟨?_,later⟩
+      intro c hit
+      rcases List.mem_cons.mp hit with rfl | rest
+      · exact lt
+      · exact Nat.lt_trans lt ((List.pairwise_cons.mp later).1 c rest)
+
+private def tag (observe : ι → Option Nat) (i : ι) := do return (← observe i,i)
+
+def certifyOrder (observe : ι → Option Nat) (ids : List ι) : Option (List ι) := do
+  let tags ← ids.mapM (tag observe)
+  let sorted := tags.mergeSort (fun a b => a.1 ≤ b.1)
+  guard (increasing sorted)
+  return sorted.map Prod.snd
+
+private theorem tagged {observe : ι → Option Nat} {ids tags}
+    (ok : List.mapM (tag observe) ids = some tags) :
+    tags.map Prod.snd = ids ∧ ∀ x ∈ tags, observe x.2 = some x.1 := by
+  induction ids generalizing tags with
+  | nil => cases ok; simp
+  | cons i ids ih =>
+    cases hit : observe i <;> simp [List.mapM_cons,tag,hit,Option.bind_eq_some_iff] at ok
+    obtain ⟨_,next,rfl⟩ := ok
+    obtain ⟨same,valid⟩ := ih next
+    exact ⟨by simp [same],List.forall_mem_cons.mpr ⟨hit,valid⟩⟩
+
+theorem certifyOrder_ok {observe : ι → Option Nat} {ids order}
+    (ok : certifyOrder observe ids = some order) :
+    order.Perm ids ∧ ∀ (rank : ι → Nat), (∀ i k, observe i = some k → rank i = k) →
+      order.Pairwise (fun i j => rank i < rank j) := by
+  unfold certifyOrder at ok
+  obtain ⟨tags,read,more⟩ := Option.bind_eq_some_iff.mp ok
+  let sorted := tags.mergeSort (fun a b => a.1 ≤ b.1)
+  have perm : sorted.Perm tags := List.mergeSort_perm ..
+  change (do guard (increasing sorted); pure (sorted.map Prod.snd)) = some order at more
+  simp [guard,Option.bind_eq_some_iff] at more
+  obtain ⟨checked,rfl⟩ := more
+  obtain ⟨eq,placed⟩ := tagged read
+  refine ⟨by rw [← eq]; exact perm.map _,?_⟩
+  intro rank known
+  apply List.pairwise_map.mpr
+  apply (strict checked).imp_of_mem
+  intro x y hx hy lt
+  rw [known _ _ (placed x (perm.mem_iff.mp hx)),known _ _ (placed y (perm.mem_iff.mp hy))]
+  exact lt
+
+private theorem all_ranked {observe : ι → Option Nat} {ids}
+    (all : ∀ i ∈ ids, (observe i).isSome) :
+    ∃ tags, List.mapM (tag observe) ids = some tags := by
+  induction ids with
+  | nil => exact ⟨[],rfl⟩
+  | cons i ids ih =>
+    obtain ⟨here,rest⟩ := List.forall_mem_cons.mp all
+    obtain ⟨k,hit⟩ := Option.isSome_iff_exists.mp here
+    obtain ⟨tags,known⟩ := ih rest
+    exact ⟨(k,i)::tags,by simp [tag,hit,known]⟩
+
+private theorem increasing_of {xs : List (Nat × ι)}
+    (sorted : xs.Pairwise (fun a b => a.1 < b.1)) : increasing xs := by
+  induction xs with
+  | nil => rfl
+  | cons a xs ih =>
+    obtain ⟨early,late⟩ := List.pairwise_cons.mp sorted
+    cases xs with
+    | nil => rfl
+    | cons b xs =>
+      exact Bool.and_eq_true_iff.mpr ⟨decide_eq_true (early _ List.mem_cons_self),ih late⟩
+
+-- Certifying the order succeeds precisely for a defined, one-to-one
+-- assignment of the surviving cursor occurrences to candidate ranks.
+theorem certifyOrder_iff {observe : ι → Option Nat} {ids : List ι} :
+    (certifyOrder observe ids).isSome ↔
+      (∀ i ∈ ids, (observe i).isSome) ∧ (ids.map observe).Nodup := by
+  unfold certifyOrder
+  cases choice : ids.mapM (tag observe) with
+  | none =>
+    have missing : ¬ ∀ i ∈ ids, (observe i).isSome := by
+      intro all
+      obtain ⟨_,h⟩ := all_ranked all
+      rw [choice] at h
+      contradiction
+    simp [missing]
+  | some tags =>
+    obtain ⟨eq,valid⟩ := tagged choice
+    let le := fun a b : Nat × ι => decide (a.1 ≤ b.1)
+    let sorted := tags.mergeSort le
+    have perm : sorted.Perm tags := List.mergeSort_perm ..
+    have ranks : (sorted.map (fun x => some x.1)).Perm (ids.map observe) := by
+      rw [← eq,List.map_map]
+      refine (perm.map (fun x => some x.1)).trans ?_
+      rw [show tags.map (fun x => some x.1) = tags.map (observe ∘ Prod.snd) from
+        List.map_congr_left fun x h => (valid x h).symm]
+    have every : ∀ i ∈ ids, (observe i).isSome := by
+      rw [← eq]
+      intro i hit
+      obtain ⟨x,mem,rfl⟩ := List.mem_map.mp hit
+      rw [valid x mem]; rfl
+    have distinct : (ids.map observe).Nodup ↔ sorted.Pairwise (fun a b => a.1 ≠ b.1) := by
+      rw [← ranks.nodup_iff,List.nodup_iff_pairwise_ne,List.pairwise_map]
+      simp only [ne_eq,Option.some.injEq]
+    change ((do guard (increasing sorted); pure (sorted.map Prod.snd)) :
+      Option (List ι)).isSome = true ↔ _
+    rw [and_iff_right every,distinct]
+    simp [Option.isSome_iff_exists,Option.bind_eq_some_iff,guard]
+    constructor
+    · intro yes
+      exact (strict yes).imp (fun h => Nat.ne_of_lt h)
+    · intro nd
+      have weak : sorted.Pairwise (fun a b => a.1 ≤ b.1) := by
+        have h := List.sorted_mergeSort (le:=le)
+          (fun a b c ab bc => decide_eq_true (Nat.le_trans (of_decide_eq_true ab) (of_decide_eq_true bc)))
+          (fun a b => by simp [le]; omega) tags
+        simpa only [le,decide_eq_true_eq] using h
+      exact increasing_of ((weak.and nd).imp fun h => Nat.lt_of_le_of_ne h.1 h.2)
+
+private theorem rank_unique {xs : List α} {rank : α → Nat}
+    (sorted : xs.Pairwise (fun x y => rank x < rank y))
+    {x y} (left : x ∈ xs) (right : y ∈ xs) (same : rank x = rank y) : x = y := by
+  induction xs with
+  | nil => contradiction
+  | cons a xs ih =>
+    obtain ⟨early,tail⟩ := List.pairwise_cons.mp sorted
+    rcases List.mem_cons.mp left with rfl | lx <;> rcases List.mem_cons.mp right with rfl | ly
+    · rfl
+    · exact (Nat.ne_of_lt (early _ ly) same).elim
+    · exact (Nat.ne_of_lt (early _ lx) same.symm).elim
+    · exact ih tail lx ly
+
+private theorem same_order {xs ys : List α} {rank : α → Nat}
+    (left : xs.Pairwise (fun x y => rank x < rank y))
+    (right : ys.Pairwise (fun x y => rank x < rank y))
+    (same : ∀ v, v ∈ xs ↔ v ∈ ys) : xs = ys := by
+  induction xs generalizing ys with
+  | nil => exact (List.eq_nil_iff_forall_not_mem.mpr fun v => by simp [← same]).symm
+  | cons x xs ih =>
+    have present := (same x).mp List.mem_cons_self
+    cases ys with
+    | nil => contradiction
+    | cons y ys =>
+      obtain ⟨head,tail⟩ := List.pairwise_cons.mp left
+      obtain ⟨first,rest⟩ := List.pairwise_cons.mp right
+      have eq : x = y := by
+        by_cases ok : x = y
+        · exact ok
+        have a := (List.mem_cons.mp present).resolve_left ok
+        have b := (List.mem_cons.mp ((same y).mpr List.mem_cons_self)).resolve_left (Ne.symm ok)
+        exact (Nat.lt_asymm (first _ a) (head _ b)).elim
+      subst y
+      refine congrArg (x :: ·) (ih tail rest ?_)
+      intro v
+      by_cases h : v = x
+      · subst v
+        exact iff_of_false (fun m => Nat.lt_irrefl _ (head _ m))
+          (fun m => Nat.lt_irrefl _ (first _ m))
+      · simpa [h] using same v
+
+-- A different sorting algorithm, including an unstable one, produces
+-- the same cursors if it returns a strictly ranked permutation.
+theorem certifyOrder_unique {observe : ι → Option Nat} {ids result other}
+    (ok : certifyOrder observe ids = some result) (perm : List.Perm other ids)
+    (rank : ι → Nat) (known : ∀ i k, observe i = some k → rank i = k)
+    (ordered : other.Pairwise (fun i j => rank i < rank j)) : result = other := by
+  obtain ⟨ours,strictly⟩ := certifyOrder_ok ok
+  exact same_order (strictly rank known) ordered (fun _ => (ours.trans perm.symm).mem_iff)
+
+-- Each branch is exact on its own fiber of the new split. Branches
+-- may be empty. The rank names a search position, so a later branch
+-- can have a numerically smaller displayed value.
+theorem Exact.firstSplit {P : α → Prop} {row : ι → α} (table : Exact P row)
+    {ids result : List ι} (all : ∀ i, i ∈ ids) {observe : ι → Option Nat}
+    (ok : certifyOrder observe ids = some result)
+    (rank : α → Nat) (inverse : ∀ i k, observe i = some k → rank (row i) = k)
+    {parts : List (Nat × List α)} (sorted : (parts.map Prod.fst).Pairwise (· < ·))
+    (cover : ∀ x, P x → rank x ∈ parts.map Prod.fst)
+    (fiber : ∀ b ∈ parts, Exact (fun x => P x ∧ rank x = b.1) b.2.get) :
+    result.map row = parts.flatMap Prod.snd := by
+  obtain ⟨perm,order⟩ := certifyOrder_ok ok
+  have left : (result.map row).Pairwise (fun a b => rank a < rank b) :=
+    List.pairwise_map.mpr (order (rank ∘ row) inverse)
+  have mem (x) : x ∈ result.map row ↔ P x := by
+    constructor
+    · intro hit
+      obtain ⟨i,_,rfl⟩ := List.mem_map.mp hit
+      exact table.sound i
+    · intro valid
+      obtain ⟨i,rfl⟩ := table.complete _ valid
+      exact List.mem_map.mpr ⟨i,perm.mem_iff.mpr (all i),rfl⟩
+  have sound {b} (hb : b ∈ parts) {x} (hit : x ∈ b.2) : P x ∧ rank x = b.1 := by
+    obtain ⟨i,rfl⟩ := List.mem_iff_get.mp hit
+    exact (fiber b hb).sound i
+  apply same_order left
+  · apply List.pairwise_flatMap.mpr
+    constructor
+    · intro b hb
+      apply List.pairwise_iff_getElem.mpr
+      intro i j hi hj lt
+      let u : Fin b.2.length := ⟨i,hi⟩
+      let v : Fin b.2.length := ⟨j,hj⟩
+      have a := (fiber b hb).sound u
+      have c := (fiber b hb).sound v
+      have eq := rank_unique left ((mem _).mpr a.1) ((mem _).mpr c.1) (a.2.trans c.2.symm)
+      exact (Nat.ne_of_lt lt (congrArg Fin.val ((fiber b hb).unique eq))).elim
+    · apply (List.pairwise_map.mp sorted).imp_of_mem
+      intro a b ha hb le x hx y hy
+      rw [(sound ha hx).2,(sound hb hy).2]
+      exact le
+  · intro v
+    rw [mem]
+    constructor
+    · intro valid
+      obtain ⟨b,hb,eq⟩ := List.mem_map.mp (cover v valid)
+      obtain ⟨i,rfl⟩ := (fiber b hb).complete v ⟨valid,eq.symm⟩
+      exact List.mem_flatMap.mpr ⟨b,hb,b.2.get_mem i⟩
+    · intro found
+      obtain ⟨b,hb,hit⟩ := List.mem_flatMap.mp found
+      exact (sound hb hit).1
+
+#print axioms certifyOrder_ok
+#print axioms certifyOrder_iff
+#print axioms certifyOrder_unique
+#print axioms Exact.firstSplit
+
 #print axioms Narrower.restore
 #print axioms Exact.narrow_empty
 #print axioms Narrower.fields

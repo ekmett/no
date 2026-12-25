@@ -971,14 +971,82 @@ to 2 leaves six rows. Filtering in place would start with `(X,Y)=(0,0)`
 then `(1,0)`. Fresh search starts with `(0,0)` then `(0,1)`.
 
 [`Exact.order`](formal/ComponentRows.lean) gives equality in order when
-at most one row survives. The solver stops filtering at the second
-survivor or an unavailable operand. Each table's probe can spend at
-most the cost of instantiating its local query. It charges those reads
-against the case budget and solves afresh if the probe cannot finish.
+at most one row survives. With several rows, the solver can keep the
+complete set while deferring the order check until the key is requested.
+This matters when another component excludes the key for several cases.
+The filter locates each changed guard's operands once, then tests and
+compacts its rows. As before, each table's filter can spend at most the
+cost of instantiating the local query. An unavailable operand or
+unfinished filter discards the table.
 
-Using the two-product control above, the following pairs compare
-`50f7704` with filtering. Each value is the median of nine rotating
-release runs on one i9-12900K CPU. Peak retained table storage
+On a later lookup, the [ordinary solver](src/solver.rs) follows the
+current pins up to its first choice with several candidates. Each
+candidate owns a contiguous block in a depth-first traversal. If that
+wire is a stored column, the solver can recover each row's rank in
+the actual candidate list. **Distinct ranks leave at most one row in
+each block.** Sorting the complete tuples by those ranks therefore
+recovers the fresh order, even when a different wire wins the split.
+Repeated ranks or a missing column leave the same search running from
+that choice. No second traversal or guessed branching policy is needed.
+
+[`Exact.firstSplit`](formal/ComponentRows.lean) proves this order law.
+[`traversal_reuse`](formal/ComponentTraversal.lean) specializes it to
+the finite traversal, including deterministic steps before the split.
+The correspondence to Rust's selection heuristic remains open.
+`order_hits` counts the subset of `hits` certified at a fresh split.
+`searches` counts fresh component enumerations. The case budget pays
+for filtering, the ordinary solver prefix, rank lookup, sorting and
+moving changed rows. Before allocating the temporary array it reserves
+one rank lookup per row and one unit per row per sorting level
+(`ceil(log₂ n)` levels for `n` surviving rows). The permutation moves
+whole tuples in place. A failed check drops the old table before the
+first fresh assignment is stored.
+
+`table_peak` estimates peak cache and order-check storage during a case.
+It includes tables awaiting validation and the temporary rank and row
+indices, even on a failed certificate. Like `retained`, it excludes
+ordinary solver and join workspace, hash table slack and allocator
+overhead. Only the rows and their last-use status remain cached.
+
+#### Cost of checking the first split
+
+Use `--separator 16 1 --cases CASES` with the following model, substituting
+decimal literals for the lower-case parameters and setting `2=H` on
+each case line.
+
+```
+%rule p : between s s S -> between l m X -> between l n Y ->
+          X<H -> S=X*Y -> between s s K -> S=K -> pair S H X Y K.
+%query pair _ _ _ _ _.
+```
+
+The table compares `974853b` with first-split checks. Steps are minimum
+passing budgets for the batch. CPU milliseconds include process startup,
+solving and output, using nine rotating Rust 1.87.0 release runs on Linux
+i9-12900K CPU 8. Peak retained storage was unchanged. The last column
+includes the new temporary array. All outputs matched fresh traversal
+byte for byte.
+
+| s | l, m, n | H | Steps | CPU ms | Retained / peak bytes |
+|---:|---|---|---:|---:|---:|
+| 168 | 11, 120, 120 | 110 down to 20 | 49,540 / 17,704 | 4.28 / 1.39 | 384 / 416 |
+| 196 | 6, 200, 120 | 120 down to 30 | 59,304 / 20,330 | 5.06 / 1.49 | 512 / 560 |
+| 288 | 11, 200, 200 | 120 down to 26 | 60,788 / 22,696 | 4.99 / 1.55 | 512 / 576 |
+| 168 | 11, 100, 40 | 60, 32, 28, 16 repeated 20 times | 25,785 / 19,405 | 2.18 / 1.63 | 384 / 416 |
+
+In the last batch the first split changes from Y to X, reversing the
+factor pairs. On the [three-summand control](tests/separator.py) with
+`S=1`, repeating 18, 16, 15 twenty times gives forty failed checks.
+Their ranks collide. The batch cost rose from 23,937 to 24,297 steps
+and from 2.94 to 2.95 ms. The cache held 640 bytes and peaked at 688.
+Changing the first product guard to `X!=H` invalidated the table on
+each change. That batch took 79,483 steps in both versions and
+6.85 / 7.23 ms.
+
+Using the two-product control above, the following historical pairs
+compare `50f7704` with filtering to at most one survivor. Each value
+is the median of nine rotating release runs on one i9-12900K CPU.
+Peak retained table storage
 was unchanged in each pair.
 
 | a,b | l,u | Guard | H | Searches | Evictions | CPU ms |
