@@ -283,6 +283,13 @@ def main (args : List String) : IO Unit := do
             throw (IO.userError "later witness changed the answer")
         unless (selected d a t).isSome == (expect == "open") do
           throw (IO.userError s!"wrong clause priority at {i} ({expect})")
+      -- Recheck from only the public plan and the supplied LF graph.
+      let agrees := match checkOrdered plan dag with
+        | .ok first => expect == (if first then "open" else "later")
+        | .error .invalid => expect == "crossed" || expect == "outside"
+        | .error (.exhausted _) => false
+      unless agrees do
+        throw (IO.userError s!"plan-relative open execution mismatch at {i} ({expect})")
       unless hit.isSome == (expect == "open" || expect == "later") do
         throw (IO.userError s!"open execution mismatch at {i} ({expect})")
       continue

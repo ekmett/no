@@ -1001,16 +1001,35 @@ On success, `chosen` reopens its exact rule tree. Every recursive call
 still uses the first matching clause. Any match for an earlier clause
 would close to a match for that same clause in the run.
 
-[OrderedContinuation.lean](formal/OrderedContinuation.lean) compares
-this selection against a supplied open execution. `reified` ties the
-selected proof and answer to the two argument positions of `k`.
-The full comparison projects the checked goal before a proof exists,
-then asks Rust to compile and replay the generated assignment. In
-[typed mirror](examples/typed-mirror.no) with two copies of the leaf
-rule, substituting the second rule under one child of `mirNode` leaves
-the answer unchanged. The ordinary open check succeeds. The ordered
-check requires the first rule at both children, even after swapping the
-declarations. This extra comparison is confined to the full law tests.
+To check both judgments, use the plan and graph from the
+[continuation example](#linking-a-supplied-open-execution) above.
+
+```sh
+target/release/no-check --verify-schedule tag "$d/plan" --evidence "$d/mark.dag" "$p"
+formal/.lake/build/bin/no-lean --schedule "$d/plan" --ordered "$d/mark.dag"
+```
+
+The first command verifies the LF binding and checks the plan against
+the source. The graph alone can omit unused rules. The second command
+checks ordered evidence **relative to the supplied plan**. It accepts
+a single explicit continuation binding of the form above, for a
+one-input schedule that passes the uniform open coverage check.
+
+[OrderedContinuation.lean](formal/OrderedContinuation.lean) recovers
+the input from the graph and runs the plan on that input. `ordered_ok`
+ties the comparison to both argument positions of `k`. The answer and
+the entire rule tree, including implicit arguments, must agree. The
+`other` graph fails the continuation link. Adding a second copy of
+`make` named `also` gives two valid linked proofs for `mark c`. Only
+the earlier rule passes the ordered check. Swapping their declarations
+swaps which proof passes, as exercised by the [CLI tests](tests/schedule.py).
+
+The [full comparison](tests/bench/schedule.rs) also projects the checked
+goal before a proof exists, then asks Rust to compile and replay the
+generated assignment. In [typed mirror](examples/typed-mirror.no) with
+two copies of the leaf rule, substituting the second rule under one child
+of `mirNode` leaves the answer unchanged. The ordered check requires
+the first rule at both children.
 
 [Ambient.outcome](formal/AmbientBudget.lean) distinguishes the
 two possible outcomes for the same checked inputs. Either the bounded
@@ -1019,7 +1038,9 @@ residuals, or it reports the resource, amount left and greater cost
 that blocked a step. [MixedRun.lean](formal/MixedRun.lean) proves this
 operational bound once for signatures that name and emit every typed
 object. The original closed program and the extension by local slots
-both meet that requirement.
+both meet that requirement. Once the plan and continuation are linked,
+`linked_outcome` shows that `--ordered` either completes the comparison
+or reports that shortfall. Exhaustion never licenses a later proof.
 
 For example, start with `leaf a` for a linear coin `a` and append
 `leaf bill` on the right with `node` eighty times. The bounded run

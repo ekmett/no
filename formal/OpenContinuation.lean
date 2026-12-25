@@ -63,7 +63,7 @@ def full (a : Frame) : Usage.Env :=
   List.replicate (Levels.keys (a.ctx.map Prod.fst)).length true
 
 -- A typed derivation and a live answer are necessary but the actual
--- continuation might still receive an unrelated value. Only checkOpen
+-- continuation might still receive an unrelated value. Only binding
 -- below checks the binding's type and implementation against one answer.
 def proposal (d : Checked) (g : Source.Rows) (footer : String) : Option (Frame × Term) := do
   let p ← d.group.members.find? (·.family == d.group.root)
@@ -76,14 +76,57 @@ def proposal (d : Checked) (g : Source.Rows) (footer : String) : Option (Frame �
   guard (execute d a.ctx (full a) a.answer = some [])
   return (a,t)
 
-def checkOpen (metadata headers : List String) (frozen plan name dag : String) :
-    Option (Frame × Term) := do
-  let d ← check metadata headers frozen plan
+-- The supplied schedule fixes the allowed declarations and binder
+-- shapes. A single bind footer supplies the name and both root IDs.
+def binding (d : Checked) (dag : String) : Option (String × Frame × Term) := do
   let footer :: rest := (← EventText.tableBody "NO-LF-1" dag 1048576).reverse | failure
   let g := rest.reverse
   let (a,t) ← proposal d g footer
   let (ty,term) ← roots d g a 0 a.ctx.reverse
-  guard (footer = s!"bind {name} {ty} {term}")
+  let name ← (footer.splitOn " ")[1]?
+  guard (!name.isEmpty ∧ footer = s!"bind {name} {ty} {term}")
+  return (name,a,t)
+
+def LinkedBinding (d : Checked) (dag name : String) (a : Frame) (t : Term) : Prop :=
+    ∃ p g, ∃ ty term : Nat,
+      p ∈ d.group.members ∧ p.family = d.group.root ∧
+      EventText.tableBody "NO-LF-1" dag 1048576 = some (g ++ [s!"bind {name} {ty} {term}"]) ∧
+      Source.Replay.declarations d g ∧ Cursor d g a 0 a.ctx.reverse ty term ∧
+      inScope a.ctx.length a.input ∧ inScope a.ctx.length a.answer ∧ inScope a.ctx.length a.proof ∧
+      admits d a.ctx p ∧
+      typed d a.ctx p.family a.input a.answer ∧
+      replay d a.ctx 256 p.family [a.input] a.answer a.proof = some t ∧
+      Presents d a.proof t ∧ Fold.Execution d.group (argument d a.ctx) Fold.anyClause p.family [a.input] a.answer t ∧
+      execute d a.ctx (full a) a.input = some [] ∧ execute d a.ctx (full a) a.answer = some [] ∧
+      ∀ bits : Usage.Env, bits.length ≤ (Levels.keys (a.ctx.map Prod.fst)).length →
+        execute d a.ctx bits a.input = execute d a.ctx bits a.answer
+
+theorem binding_ok {d dag name a t} (balance : balancedGroup d)
+    (ok : binding d dag = some (name,a,t)) : LinkedBinding d dag name a t := by
+  unfold binding at ok
+  obtain ⟨lines,body,ok⟩ := Option.bind_eq_some_iff.mp ok
+  split at ok
+  case h_2 => cases ok
+  next footer rest layout =>
+    simp [guard,Option.bind_eq_some_iff] at ok
+    obtain ⟨a,t,prepared,ty,term,read,_,_,⟨_,final⟩,rfl,rfl,rfl⟩ := ok
+    simp [proposal,guard,Option.bind_eq_some_iff] at prepared
+    obtain ⟨p,member,decls,a,_,⟨x,y,w⟩,⟨world,typed⟩,_,run,live,rfl,rfl⟩ := prepared
+    have contains := List.mem_of_find?_eq_some member
+    obtain ⟨tree,exec⟩ := replayed run
+    have uses : ∀ bits : Usage.Env, bits.length ≤ (Levels.keys (a.ctx.map Prod.fst)).length →
+        execute d a.ctx bits a.input = execute d a.ctx bits a.answer :=
+      transport balance exec _
+    refine ⟨p,rest.reverse,ty,term,contains,by simpa using List.find?_some member,
+      ?_,decls,cursor read,x,y,w,world,typed,run,tree,exec,?_,live,uses⟩
+    · rw [body,← List.reverse_reverse lines,layout,final]; simp
+    · exact (uses (full a) (by simp [full])).trans live
+
+def checkOpen (metadata headers : List String) (frozen plan name dag : String) :
+    Option (Frame × Term) := do
+  let d ← check metadata headers frozen plan
+  let (found,a,t) ← binding d dag
+  guard (found = name)
   return (a,t)
 
 theorem checked_open {metadata headers frozen plan name dag a t}
@@ -101,24 +144,15 @@ theorem checked_open {metadata headers frozen plan name dag a t}
       execute d a.ctx (full a) a.input = some [] ∧ execute d a.ctx (full a) a.answer = some [] ∧
       ∀ bits : Usage.Env, bits.length ≤ (Levels.keys (a.ctx.map Prod.fst)).length →
         execute d a.ctx bits a.input = execute d a.ctx bits a.answer := by
-  unfold checkOpen at ok
-  obtain ⟨d,built,ok⟩ := Option.bind_eq_some_iff.mp ok
-  obtain ⟨lines,body,ok⟩ := Option.bind_eq_some_iff.mp ok
-  split at ok
-  case h_2 => cases ok
-  next footer rest layout =>
-    simp [guard,Option.bind_eq_some_iff] at ok
-    obtain ⟨a,t,prepared,ty,term,read,final,rfl,rfl⟩ := ok
-    simp [proposal,guard,Option.bind_eq_some_iff] at prepared
-    obtain ⟨p,member,decls,a,_,⟨x,y,w⟩,⟨world,typed⟩,_,run,live,rfl,rfl⟩ := prepared
-    have contains := List.mem_of_find?_eq_some member
-    obtain ⟨tree,exec⟩ := replayed run
-    have fields := linked built contains world (bits:=full a) (by simp [full]) typed exec
-    refine ⟨d,p,rest.reverse,ty,term,built,contains,by simpa using List.find?_some member,
-      ?_,decls,cursor read,x,y,w,world,typed,run,tree,exec,fields.2.2.2.2.2.trans live,live,?_⟩
-    · rw [body,← List.reverse_reverse lines,layout,final]; simp
-    · intro bits fit
-      exact (linked built contains world fit typed exec).2.2.2.2.2
+  simp [checkOpen,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨d,built,_,_,_,found,rfl,rfl,rfl⟩ := ok
+  have balance : balancedGroup d := by
+    simp [check,guard,Option.bind_eq_some_iff] at built
+    obtain ⟨_,_,_,_,⟨_,_,_,balanced⟩,rfl⟩ := built
+    exact balanced
+  obtain ⟨p,g,ty,term,rest⟩ := binding_ok balance found
+  exact ⟨d,p,g,ty,term,built,rest⟩
 
+#print axioms binding_ok
 #print axioms checked_open
 end No.Coverage.Schedule.Data.Live

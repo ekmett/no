@@ -1066,6 +1066,58 @@ def live_blocks():
     run(checker, "--verify-schedule", "tag", plan, "--evidence", proof, tag)
 
 
+def ordered_open():
+    # Both constructors prove tag (wrap c) (mark c). The DAG contains
+    # only the one it uses, while the plan orders both alternatives.
+    text = (examples / "linked-continuation.no").read_text()
+    rule = "make : {0 t : token} -> tag (wrap t) (mark t)."
+    proof, dag = root / "open.proof", root / "open.dag"
+
+    def compile_binding(family, assignment):
+        proof.write_text(assignment)
+        dag.write_text(run(checker, "--compile-proof", proof, source))
+        run(checker, "--verify-schedule", family, plan, "--evidence", dag, source)
+
+    for first, second in [("make", "also"), ("also", "make")]:
+        rules = "\n".join(rule.replace("make", name) for name in (first, second))
+        source.write_text(replace(text, rule, rules))
+        plan.write_text(run(no, "--schedule", "tag", source))
+        for name in (first, second):
+            compile_binding("tag", f"take = c k => k ({name} {{c}}) (mark c).")
+            report = run(lean, "--schedule", plan, "--ordered", dag, reject=name != first)
+            if name == first:
+                assert "accept ordered evidence" in report and "source verification" in report
+            else:
+                assert "valid open execution" in report and "first ordered proof" in report
+        compile_binding("tag", f"take = c k => k ({first} {{c}}) (other c).")
+        assert "invalid continuation link" in run(
+            lean, "--schedule", plan, "--ordered", dag, reject=True)
+
+    # The later proof stays shallow, even when the first proof exceeds
+    # its expansion allowance. The checked source includes the binding.
+    declarations = """
+        coin : type. bill : coin.
+        tree : type. leaf : coin -o tree. step : tree -o tree.
+        copy : tree -> tree -> type. %mode copy +X -Y.
+        base : {0 c : coin} -> copy (leaf c) (leaf c).
+        recur : {0 x y : tree} -> copy x y -> copy (step x) (step y).
+        direct : {0 x : tree} -> copy (step x) (step x).
+        %block owns : block {1 c : coin}.
+        %worlds (owns) (coin) (tree) (copy _ _).
+        %terminates X (copy X _). %freeze coin tree copy.
+    """
+    source.write_text(declarations)
+    plan.write_text(run(no, "--schedule", "copy", source))
+    inner = "(step " * 125 + "(leaf c)" + ")" * 125
+    tree = f"(step {inner})"
+    source.write_text(declarations + f"""
+        %synth take : pi (1 c : coin) (1 k : copy {tree} {tree} -> tree -o tree). tree.
+    """)
+    compile_binding("copy", f"take = c k => k (direct {{{inner}}}) {tree}.")
+    reason = run(lean, "--schedule", plan, "--ordered", dag, reject=True)
+    assert "exhausted expansion budget" in reason, reason
+
+
 def typed_blocks():
     text = (examples / "typed-mirror.no").read_text()
     verify = ("--verify-schedule", "mirror", plan)
@@ -1160,6 +1212,7 @@ with tempfile.TemporaryDirectory() as tmp:
     interleaved()
     constructor_visibility()
     live_blocks()
+    ordered_open()
     typed_blocks()
     source_binding()
     for name in ("stlc", "linear-stlc"):

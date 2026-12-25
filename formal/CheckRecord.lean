@@ -6,7 +6,7 @@ import ArithmeticText
 import BoardText
 import Normalized
 import MixedReplay
-import AmbientWorld
+import OrderedContinuation
 import CoreText
 import ChuReader
 import CompareText
@@ -41,7 +41,24 @@ private def checkPair (src input : String) : Option String :=
   else if No.FindText.validate src input then some "accept counterexample"
   else none
 
+private def shortfall (mode : String) (e : No.Coverage.Schedule.Fold.Shortfall) : IO UInt32 := do
+  let resource := match e.resource with
+    | .calls => "call depth"
+    | .slots => "pending slots"
+    | .height => "term height"
+    | .expansion => "expansion budget"
+  reject s!"{mode} schedule exhausted {resource} (need {e.cost}, have {e.left})"
+
 private def schedule (rest : List String) : IO UInt32 := do
+  if let [file,"--ordered",dag] := rest then
+    if isFlag file || isFlag dag then return 2
+    match No.Coverage.Schedule.Data.Live.Ambient.checkOrdered (← read file) (← read dag) with
+    | .ok true =>
+      IO.println "accept ordered evidence relative to the supplied schedule (source verification is separate)"
+      return 0
+    | .ok false => return ← reject "valid open execution differs from the first ordered proof or answer"
+    | .error .invalid => return ← reject "unsupported open schedule or invalid continuation link"
+    | .error (.exhausted e) => return ← shortfall "ordered" e
   if let file :: "--recursive" :: input :: args := rest then
     if (file :: input :: args).any isFlag then return 2
     let text ← read file
@@ -51,13 +68,7 @@ private def schedule (rest : List String) : IO UInt32 := do
     match run text (input :: args) with
     | .ok proof => IO.println proof; return 0
     | .error .invalid => return ← reject "expected a recursive schedule and canonical constructor inputs"
-    | .error (.exhausted e) =>
-      let resource := match e.resource with
-        | .calls => "call depth"
-        | .slots => "pending slots"
-        | .height => "term height"
-        | .expansion => "expansion budget"
-      return ← reject s!"recursive schedule exhausted {resource} (need {e.cost}, have {e.left})"
+    | .error (.exhausted e) => return ← shortfall "recursive" e
   if let file :: "--rule-tree" :: tree :: args := rest then
     if args.length > 1 || (file :: tree :: args).any isFlag then return 2
     match No.Coverage.Schedule.Ground.check (← read file) (← read tree) with
@@ -298,7 +309,7 @@ private def commands : List Command := [
         return 0
     reject "rejected output coverage",
   positional "--rule-tree" "PLAN [INPUT]" ruleTree,
-  ⟨"--schedule", "PLAN [--termination|--recursive [INPUT ...]|--normalized|--rule-tree RULES [INPUT]]", schedule⟩
+  ⟨"--schedule", "PLAN [--termination|--recursive [INPUT ...]|--normalized|--ordered DAG|--rule-tree RULES [INPUT]]", schedule⟩
 ]
 
 private def batchUsage := "no-lean [--] PLAN RECORD [PLAN RECORD ...]"
