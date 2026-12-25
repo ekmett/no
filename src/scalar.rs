@@ -599,6 +599,36 @@ mod tests {
     }
 
     #[test]
+    fn separator_records_roundtrip_through_the_original_choices() {
+        // The cut may itself be a computed result. S-I is a reversed
+        // add gate in the natural record. Multiple hidden I share one S.
+        for (argument, count) in [("_", 10), ("(K*K)", 3)] {
+            let source = format!(
+                "%rule split : between 0 3 S -> between 0 3 I -> S-I<4 ->
+                 I+I<9 -> S*S<10 -> pair S. %query pair {argument}."
+            );
+            with_graph(&source, |g, p| {
+                let mut rows = Vec::new();
+                g.separator(p, 16, 0, &mut 100_000)
+                    .unwrap()
+                    .enumerate(&[], false, &mut 100_000, |_, row| rows.push(row.to_vec()))
+                    .unwrap();
+                assert_eq!(rows.len(), count);
+                let columns = g.choices();
+                let mut keys = std::collections::HashSet::new();
+                let mut stored = std::collections::HashSet::new();
+                for row in rows {
+                    keys.insert(row[g.boundary[0]]);
+                    let choices: Vec<_> = columns.iter().rev().map(|&id| (id, row[id])).collect();
+                    assert!(g.reconstruct(p, choices.iter().copied(), 16) == Some(row));
+                    assert!(stored.insert(choices));
+                }
+                assert!(keys.len() < stored.len());
+            });
+        }
+    }
+
+    #[test]
     fn a_shared_square_still_checks_its_destination_and_width() {
         with_graph(
             "%rule step : (X*X)+(X*X)=Y -> square X Y. %query square _ _.",

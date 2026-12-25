@@ -1,4 +1,5 @@
 import Separator
+import BoundaryText
 
 /- Full reconstructed rows of a separator component. A cursor selects
    one row per component. Search must supply exact local tables, including
@@ -8,7 +9,7 @@ open Record
 
 -- Separate the index from the assignment. An observable key may forget
 -- private coordinates and therefore have several different cursors.
-structure Exact (P : Values → Prop) (row : ι → Values) : Prop where
+structure Exact (P : α → Prop) (row : ι → α) : Prop where
   sound : ∀ i, P (row i)
   complete : ∀ v, P v → ∃ i, row i = v
   unique : Function.Injective row
@@ -154,6 +155,156 @@ theorem Cursor.ext {counts : Fin n → Nat} {c e : Cursor counts}
 def Checked (p : Plan) (pins : Pins) (v : Values) :=
   (∃ data xs, prepare p data = some xs ∧ check p data = true ∧ v = values xs) ∧ Pinned pins v
 
+-- Each row stores only its choice columns. For a valid storage layout,
+-- every omitted wire is fixed or can be read from the defining gates
+-- in dependency order. Physical wire order need not be this order.
+-- Natural subtraction x-y=z is emitted as the gate z+y=x.
+def Reconstructible (p : Plan) (ids : List Nat) :=
+  ∃ ds : List AffineTape.Def, AffineTape.Ordered ds ∧
+    (∀ d ∈ ds, d.gate ∈ p.gates ∨ d.op = .add ∧ Gate.add d.z d.y d.x ∈ p.gates) ∧
+    ∀ i, p.slots[i]? = some none → i ∉ ds.map AffineTape.Def.z → i ∈ ids
+
+-- For local rows, only gates reading a differing wire are needed. The
+-- common plan can therefore justify each piece without a second layout.
+private theorem determined {ds : List AffineTape.Def} {gs : List Gate} {v w : Values}
+    (order : AffineTape.Ordered ds)
+    (gates : ∀ d ∈ ds, d.gate ∈ gs ∨ d.op = .add ∧ Gate.add d.z d.y d.x ∈ gs)
+    (checked : ∀ g ∈ gs, ∀ i ∈ g.reads, v i ≠ w i → g.holds v ∧ g.holds w)
+    (same : AffineTape.Boundary ds w v) : v = w := by
+  induction ds with
+  | nil => exact funext fun i => same i (by simp)
+  | cons d ds ih =>
+    obtain ⟨_,x,y,tail⟩ := order
+    obtain ⟨first,rest⟩ := List.forall_mem_cons.mp gates
+    apply ih tail rest
+    intro i hi
+    by_cases eq : i = d.z
+    · subst i
+      by_cases ne : v d.z = w d.z
+      · exact ne
+      rcases first with forward | ⟨_,sub⟩
+      · have read : d.z ∈ d.gate.reads := by
+          cases h : d.op <;> simp [AffineTape.Def.gate,h,Gate.reads]
+        obtain ⟨l,r⟩ := checked _ forward _ read ne
+        rw [(d.holds v).mp l,(d.holds w).mp r]
+        simp [AffineTape.Def.result,same _ x,same _ y]
+      · obtain ⟨l,r⟩ := checked _ sub _ (by simp [Gate.reads]) ne
+        change v d.z + v d.y = v d.x at l
+        rw [same _ x,same _ y] at l
+        exact Nat.add_right_cancel (l.trans r.symm)
+    · exact same i (by simp [eq,hi])
+
+theorem Reconstructible.unique {ids v w} (layout : Reconstructible p ids)
+    (fv : Fits p v) (fw : Fits p w) (stored : ∀ i ∈ ids, v i = w i)
+    (checked : ∀ g ∈ p.gates, ∀ i ∈ g.reads, v i ≠ w i → g.holds v ∧ g.holds w) :
+    v = w := by
+  obtain ⟨_,order,gates,cover⟩ := layout
+  apply determined order gates checked
+  intro i hi
+  by_cases slot : p.slots[i]? = some none
+  · exact stored i (cover i slot hi)
+  · exact ((fv i).2 slot).trans ((fw i).2 slot).symm
+
+private theorem Exact.columns {P : Values → Prop} (table : Exact P row) (ids : List Nat)
+    (separate : ∀ v w, P v → P w → (∀ i ∈ ids, v i = w i) → v = w) :
+    Exact (fun data => ∃ v, P v ∧ ids.map v = data) (fun i => ids.map (row i)) := by
+  refine ⟨fun i => ⟨row i,table.sound i,rfl⟩,?_,?_⟩
+  · rintro _ ⟨v,valid,rfl⟩
+    obtain ⟨i,rfl⟩ := table.complete v valid
+    exact ⟨i,rfl⟩
+  · intro i k eq
+    exact table.unique (separate _ _ (table.sound i) (table.sound k) (List.map_inj_left.mp eq))
+
+-- The separator and the supplied pins are fixed at this table. Other
+-- components' private coordinates are canonically zero after restriction.
+theorem Exact.store_part {s pins allIds} (table : Exact (Row d j (inputs d j s pins)) row)
+    (layout : Reconstructible p allIds) (ids : List Nat)
+    (keep : ∀ i ∈ allIds, d.owner i = j → i ≠ d.wire → i ∉ pins.map Prod.fst → i ∈ ids) :
+    Exact (fun data => ∃ v, Row d j (inputs d j s pins) v ∧ ids.map v = data)
+      (fun i => ids.map (row i)) := by
+  apply table.columns
+  intro v w pv pw same
+  obtain ⟨⟨fv,sv,okv,rv⟩,fixedV⟩ := (row_iff d j s pins v).mp pv
+  obtain ⟨⟨fw,sw,okw,rw⟩,fixedW⟩ := (row_iff d j s pins w).mp pw
+  have localId (i : Nat) (ne : v i ≠ w i) :
+      d.owner i = j ∧ i ≠ d.wire ∧ p.slots[i]? = some none := by
+    have cut : i ≠ d.wire := by rintro rfl; exact ne (sv.trans sw.symm)
+    have slot : p.slots[i]? = some none := by
+      apply Classical.byContradiction
+      intro fixed
+      exact ne (((fv i).2 fixed).trans ((fw i).2 fixed).symm)
+    refine ⟨?_,cut,slot⟩
+    apply Classical.byContradiction
+    intro other
+    apply ne
+    rw [← congrFun rv i,← congrFun rw i]
+    simp [restrict,slot,cut,other]
+  apply layout.unique fv fw
+  · intro i stored
+    apply Classical.byContradiction
+    intro ne
+    obtain ⟨owner,cut,_⟩ := localId i ne
+    apply ne
+    apply same i (keep i stored owner cut ?_)
+    intro pinned
+    obtain ⟨q,hq,rfl⟩ := List.mem_map.mp pinned
+    have held : q ∈ pins.filter (fun q => d.owner q.1 == j) := by simp [hq,owner]
+    exact ne ((fixedV q held).trans (fixedW q held).symm)
+  · intro g hg i hi ne
+    obtain ⟨owner,cut,slot⟩ := localId i ne
+    obtain ⟨k,_,mem⟩ := List.mem_flatMap.mp (d.cover.mem_iff.mpr hg)
+    have here := d.ports k g mem i hi
+    have eq : k = j := by grind
+    subst k
+    exact ⟨okv g mem,okw g mem⟩
+
+-- Once the choices of all pieces are gathered, the separator is only
+-- supplied if it is itself a choice. A computed separator must also be
+-- derived. Every full variable record goes through the existing checker.
+def Reading (p : Plan) (pins : Pins) (ids data full : List Nat) :=
+  ∃ xs, prepare p full = some xs ∧ check p full = true ∧
+    Pinned pins (values xs) ∧ ids.map (values xs) = data
+
+private theorem same_record {pins v w} {ids : List Nat}
+    (layout : Reconstructible p ids)
+    (pv : Checked p pins v) (pw : Checked p pins w)
+    (agree : ∀ i ∈ ids, v i = w i) : v = w := by
+  have scope : Scoped p := by
+    obtain ⟨_,_,ready,_,_⟩ := pv.1
+    obtain ⟨bind,_,addresses⟩ := prepare_iff.mp ready
+    simpa [Scoped,bind.width] using addresses
+  obtain ⟨fv,okv⟩ := (checked_iff scope v).mp pv.1
+  obtain ⟨fw,okw⟩ := (checked_iff scope w).mp pw.1
+  exact layout.unique fv fw agree (fun g hg _ _ _ => ⟨okv g hg,okw g hg⟩)
+
+theorem Reading.unique {ids pins data full other}
+    (layout : Reconstructible p ids)
+    (a : Reading p pins ids data full) (b : Reading p pins ids data other) :
+    full = other := by
+  obtain ⟨xs,ready,ok,fixed,packed⟩ := a
+  obtain ⟨ys,ready',ok',fixed',packed'⟩ := b
+  have same := same_record layout
+    ⟨⟨_,_,ready,ok,rfl⟩,fixed⟩ ⟨⟨_,_,ready',ok',rfl⟩,fixed'⟩
+    (List.map_inj_left.mp (packed.trans packed'.symm))
+  exact Boundary.inputs_eq (prepare_iff.mp ready).1 (prepare_iff.mp ready').1
+    (fun i _ => congrFun same i)
+
+theorem Exact.store {pins} (table : Exact (Checked p pins) row)
+    (ids : List Nat) (layout : Reconstructible p ids) :
+    Exact (fun data => ∃ full, Reading p pins ids data full)
+      (fun i => ids.map (row i)) := by
+  have eq : (fun data => ∃ full, Reading p pins ids data full) =
+      (fun data => ∃ v, Checked p pins v ∧ ids.map v = data) := by
+    funext data
+    apply propext
+    constructor
+    · rintro ⟨full,xs,ready,ok,fixed,packed⟩
+      exact ⟨_,⟨⟨_,_,ready,ok,rfl⟩,fixed⟩,packed⟩
+    · rintro ⟨v,⟨⟨full,xs,ready,ok,rfl⟩,fixed⟩,packed⟩
+      exact ⟨full,xs,ready,ok,fixed,packed⟩
+  rw [eq]
+  exact table.columns ids (fun _ _ => same_record layout)
+
 variable (d)
 
 theorem join_exact (scope : Scoped p) {s pins} {counts : Fin n → Nat}
@@ -228,6 +379,10 @@ theorem enumerate_exact (scope : Scoped p) {pins} {m : Nat}
 #print axioms Exact.disconnected
 #print axioms Cursor.nonempty
 #print axioms Cursor.ext
+#print axioms Reconstructible.unique
+#print axioms Exact.store_part
+#print axioms Reading.unique
+#print axioms Exact.store
 #print axioms join_exact
 #print axioms Exact.across
 #print axioms enumerate_exact

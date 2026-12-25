@@ -662,8 +662,10 @@ result after clamping `H` to `[L−1,U+1]`. For example, with `0 ≤ X ≤ 15`,
 keeps the old change revision when all local inputs agree after this
 step. It uses the actual supplied value for arithmetic and equality,
 for comparisons with the separator or another pin, and whenever it lacks
-independent finite bounds. The join restores every live pin by original
-wire ID and checks the complete record.
+independent finite bounds. Each case supplies its live pins once, by
+original wire ID. A component stores only its remaining choices. Adding
+or dropping a pin invalidates the component's old tables before any new
+column layout can be used. The join checks the complete record.
 
 Only exhaustion supplies a complete local table, including an empty one.
 [Guarded updates](formal/Separator.lean) preserve completions and transfer
@@ -681,8 +683,21 @@ out that separator value. A successful test with no private choices
 contributes one empty row. Given distinct separator candidates covering
 the solutions, each checked assignment satisfying the pins has exactly
 one candidate and cursor. Several cursors can still give the same visible
-arguments. The theorem leaves Rust's traversal, local exhaustion and
-reconstruction from the stored choice columns to be verified.
+arguments.
+
+[Stored columns](formal/ComponentRows.lean) and supplied pins together
+retain the original choices, including hidden ones. Assume the remaining
+variable wires follow from those choices and constants by an acyclic
+list of definitions in the plan. A sum or product determines its output.
+For natural subtraction `x−y=z`, the emitted gate `z+y=x` determines
+`z`. The same dependency order suffices in every component because a
+gate reading a private wire belongs to that component. The live pins and
+choice columns together determine a unique checked [record](PROOFS.md).
+A computed separator is one of the derived values.
+
+The proof starts from a decoded plan and a choice of stored columns.
+It leaves Rust's traversal, local exhaustion, extraction of the defining
+gates and execution of the reconstruction queue to be verified.
 
 On the product examples above with `H` from 16 through 23, clamping
 reduced component searches from 179 to 95 for `X*(X+1)`, from 72 to 16
@@ -696,9 +711,9 @@ excluding hash table slack, allocator overhead and active search state.
 An answer too large to retain still participates in the current join.
 
 For shifts 0 through 31 in order on the complete layouts, the following
-measurements used a 64-bit release build. The solver budgets twice the
-size of the compiled component layouts. Smaller experimental allowances
-show the tradeoff.
+measurements used a 64-bit release build before omitting pin columns.
+The solver budgets twice the size of the compiled component layouts.
+Smaller experimental allowances show the tradeoff.
 
 | Allowance | Peak retained bytes | Searches at address `s` | Searches at lane `w` |
 |---|---:|---:|---:|
@@ -728,6 +743,30 @@ produced byte-identical records.
 With both indices changing, only three lookups hit. Checking revisions
 and storing answers still cost work. Median peak process memory on the
 complete layouts was 3,840 KiB in both builds.
+
+#### Omitting supplied columns
+
+For a direct comparison against `a023ffb`, cut at `S` in `X ≤ S = Y`
+with all three variables in `[0,m]`. Each additional guard `X < H` has
+its own pinned parameter. The 16-bit queries expose `S`, `X` and the
+parameters in that order. Repeated cases cycle the common pin value
+from `m+1` through `m+8`. The moving cases cycle from 1 through `m+1`.
+Times are median CPU milliseconds across 13 alternating 64-bit release
+runs on one core, including startup and output. All ordered records
+agreed with the earlier build. Every batch also matched cold replay.
+
+| Cases | Searches before / after | Peak retained bytes before / after | CPU ms before / after |
+|---|---:|---:|---:|
+| 128 repeated, 12 guards, m = 6 | 522 / 14 | 4,256 / 2,976 | 25.53 / 12.05 |
+| 48 repeated, 8 guards, m = 15 | 1,113 / 643 | 4,336 / 4,400 | 35.63 / 28.85 |
+| 64 moving, 6 guards, m = 10 | 720 / 715 | 3,872 / 3,920 | 15.11 / 14.87 |
+| One unpinned query, no guards, m = 100 | 202 / 202 | 0 / 0 | 9.22 / 8.98 |
+
+Shorter rows can let more tables fit. With moving guards, evictions
+increased from 216 to 558 and the change in runtime was small. The
+component now stores its row width, which increases the default allowance
+by 16 bytes per component on this build. Using the prior allowance gave
+the same search counts in the table.
 
 ### Sharing integer coordinates
 

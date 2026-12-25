@@ -330,6 +330,14 @@ impl Join<'_, '_> {
         };
         let blank = Rc::new(Rows::default());
         let mut active = vec![blank; pieces.len()];
+        // A case owns its live pins. No local row needs to store a copy
+        // or substitute a possibly clamped representative at the join.
+        let mut values: Vec<_> = pins
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| n.map(|v| (i, v)))
+            .collect();
+        let fixed = values.len();
         'next_value: for &s in &projection.candidates {
             spend(budget, guards.len())?;
             if !graph.permits(p, guards, s) {
@@ -363,19 +371,16 @@ impl Join<'_, '_> {
                 active[id] = rows;
             }
             let mut cursor = vec![0; pieces.len()];
-            let mut values = Vec::new();
             loop {
                 spend(budget, graph.wires.len() + graph.factors.len())?;
-                values.clear();
+                values.truncate(fixed);
                 if matches!(graph.wires[cut].source, Source::Choice) {
                     values.push((cut, s));
                 }
                 for ((part, rows), &row) in pieces.iter().zip(&active).zip(&cursor) {
-                    let start = row * part.choices.len();
-                    for (j, &(_, _, original)) in part.choices.iter().enumerate() {
-                        // A cached row may contain a comparison representative.
-                        let live = pins[original].unwrap_or(rows.values[start + j]);
-                        values.push((original, live));
+                    let start = row * part.width;
+                    for (j, &(_, _, original)) in part.choices[..part.width].iter().enumerate() {
+                        values.push((original, rows.values[start + j]));
                     }
                 }
                 let cells = graph
@@ -503,6 +508,7 @@ struct Piece {
     query: Query,
     cut: Option<Id>,
     choices: Vec<(usize, Id, Id)>,
+    width: usize,
     changed: usize,
 }
 
@@ -543,6 +549,7 @@ impl Piece {
         Self {
             query: Query::new(nodes, setup, root, true),
             cut: local.get(&cut).copied(),
+            width: original.len(),
             choices: original,
             changed: 0,
         }
@@ -559,6 +566,17 @@ impl Piece {
             if old != pins[v] {
                 self.changed = revision;
                 self.query.nodes[local] = pins[v].map_or(Term::Free, Term::Num);
+            }
+        }
+        // Never change column order while earlier rows can be reused.
+        // The suffix contains exactly the externally supplied choices.
+        if self.changed == revision {
+            self.width = self.choices.len();
+            for at in (0..self.choices.len()).rev() {
+                if pins[self.choices[at].2].is_some() {
+                    self.width -= 1;
+                    self.choices.swap(at, self.width);
+                }
             }
         }
     }
@@ -581,11 +599,14 @@ impl Piece {
                 .all(|&(_, v)| !pool.negative(v) && pool.fits_bits(v, bits))
             {
                 if rows.count == 0 {
-                    rows.values.reserve_exact(self.choices.len());
+                    rows.values.reserve_exact(self.width);
                 }
                 rows.count += 1;
-                rows.values
-                    .extend(self.choices.iter().map(|&(i, _, _)| values[i].1));
+                rows.values.extend(
+                    self.choices[..self.width]
+                        .iter()
+                        .map(|&(i, _, _)| values[i].1),
+                );
             }
             Ok(ControlFlow::Continue(()))
         })?;
@@ -770,6 +791,46 @@ mod tests {
                 assert_eq!(got, expected, "{body} {bindings:?}");
             }
         }
+    }
+
+    #[test]
+    fn stored_rows_skip_bound_choices_across_pin_layouts() {
+        // H and K each have one possible value. Pinning either one
+        // changes storage, even when the full records stay the same.
+        let text = "%rule part : between 0 3 S -> between 0 3 X -> X<=S ->
+                    between 4 4 H -> X<H -> between 5 5 K -> X<K ->
+                    between 0 3 Y -> S=Y -> join S X H K. %query join _ _ _ _.";
+        let mut kernel = Kernel::new(100_000);
+        let mut parser = discovery::parser(text).unwrap();
+        parser.run(&mut kernel, false).unwrap();
+        let graph = Graph::lower(&parser.program, &parser.program.queries[0], 1000).unwrap();
+        let mut pool = kernel.pool().clone();
+        let mut plan = graph.separator(&mut pool, 16, 0, &mut 100_000).unwrap();
+        // Compare the same complete set of keys without eviction.
+        plan.join.as_mut().unwrap().answers.limit = usize::MAX;
+        let mut run = |pins: &[(usize, &str)]| {
+            let mut records = Vec::new();
+            let stats = plan
+                .enumerate(pins, false, &mut 100_000, |_, row| {
+                    records.push(row.to_vec())
+                })
+                .unwrap();
+            (records, stats.retained)
+        };
+        let (rows, all) = run(&[]);
+        assert_eq!(rows.len(), 10);
+        for pin in [(2, "4"), (3, "5"), (2, "4")] {
+            let (restored, used) = run(&[pin]);
+            assert!(restored == rows);
+            assert!(used < all);
+        }
+        let (both, used) = run(&[(2, "4"), (3, "5")]);
+        assert!(both == rows);
+        assert!(used < all);
+        // The left table now has no unpinned choices.
+        let (fixed, _) = run(&[(1, "0"), (2, "4"), (3, "5")]);
+        assert_eq!(fixed.len(), 4);
+        assert!(run(&[]).0 == rows);
     }
 
     #[test]
