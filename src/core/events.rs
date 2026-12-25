@@ -11,7 +11,7 @@
 use super::{evidence, Binder, Id, Kernel, Modules, Node, Parser, Qty, Signature, TYPE};
 use crate::lf::NAT;
 use crate::number::Word;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write};
 
 const HEADER: &str = "NO-EVENTS-2\n";
@@ -83,6 +83,9 @@ enum Role {
     Type,
     Natural,
     Motive,
+    // Only the outer binder of a checked, generated case type. Its
+    // applications also carry the subject, erased by the supplied motive.
+    CaseMotive,
 }
 
 // A simultaneous map between two telescopes. Keep crosses a binder
@@ -101,6 +104,7 @@ type Changes = Vec<(Role, Change)>;
 // derivation tied to the canonical graph can emit or consume event rows.
 struct Trace<'a> {
     graph: &'a evidence::Graph,
+    index_cases: HashSet<Id>,
     stream: &'a mut dyn Write,
 }
 
@@ -329,11 +333,18 @@ impl<'a> Machine<'a> {
             id = f;
         }
         if let Node::Var(i) = self.k.node(id) {
-            let [arg] = args.as_slice() else {
-                return Err("expected a unary motive application".into());
+            let (role, inner) = lookup(scope, i)?;
+            // The spine was collected right to left. Only applications
+            // from the generated signature may drop the subject.
+            let arg = match (role, args.as_slice()) {
+                (Role::Motive, [arg]) | (Role::CaseMotive, [_, arg]) => *arg,
+                _ => return Err("expected a unary motive application".into()),
             };
-            let rank = Self::rank(scope, i, Role::Motive)?;
-            let index = self.natural(*arg, scope)?;
+            let rank = inner
+                .iter()
+                .filter(|r| matches!(r, Role::Motive | Role::CaseMotive))
+                .count();
+            let index = self.natural(arg, scope)?;
             return self.share(Row::type_node("mref", rank, index));
         }
         if self.k.rigid_head(id) != Some(id) {
@@ -420,7 +431,7 @@ impl<'a> Machine<'a> {
                 scope.pop();
                 match role {
                     Role::Type => Row::type_node("all", body, 0),
-                    Role::Motive => Row::type_node("mall", body, 0),
+                    Role::Motive | Role::CaseMotive => Row::type_node("mall", body, 0),
                     Role::Natural => Self::pi(grade(q), body),
                     Role::Object => Row {
                         ty: grade(q),
@@ -636,14 +647,48 @@ impl<'a> Machine<'a> {
         })
     }
 
-    fn motive(&mut self, id: Id) -> Result<usize, String> {
+    // close_data checked the complete eliminator and the canonical graph
+    // fixes its original type. Project just the motive, keeping every
+    // constructor field and the actual index at each method result.
+    fn index_case(&mut self, id: Id) -> Result<usize, String> {
+        let Node::Pi(Qty::Zero, motive, body, _) = self.k.node(self.k.constant_type(id)) else {
+            return Err("expected a generated case motive".into());
+        };
+        let Node::Pi(Qty::Zero, NAT, rest, _) = self.k.node(motive) else {
+            return Err("case motive requires a natural index".into());
+        };
+        if !matches!(self.k.node(rest), Node::Pi(Qty::Zero, _, TYPE, _)) {
+            return Err("case motive requires just one natural index".into());
+        }
+        let ty = self.read_type(body, &mut vec![Role::CaseMotive])?;
+        self.share(Row::type_node("mall", ty, 0))
+    }
+
+    fn is_index_case(&self, id: Id) -> bool {
+        self.trace
+            .as_ref()
+            .is_some_and(|t| t.index_cases.contains(&id))
+    }
+
+    fn motive(&mut self, id: Id, indexed_case: bool) -> Result<usize, String> {
         self.k.tick()?;
         let Node::Lam(_, body) = self.k.node(id) else {
             return Err("expected a natural-indexed type abstraction".into());
         };
         let mut scope = self.scope();
         scope.push(Role::Natural);
-        self.read_type(body, &mut scope)
+        if indexed_case {
+            self.k.tick()?;
+            let Node::Lam(_, result) = self.k.node(body) else {
+                return Err("case motive requires an index and a subject".into());
+            };
+            // Preserve the lexical position of the subject. No object
+            // can be read as a type, natural index or motive.
+            scope.push(Role::Object);
+            self.read_type(result, &mut scope)
+        } else {
+            self.read_type(body, &mut scope)
+        }
     }
 
     fn term(&mut self, id: Id, want: Option<usize>) -> Result<usize, String> {
@@ -653,6 +698,9 @@ impl<'a> Machine<'a> {
         let expected = self.rows[want.unwrap_or(0)];
         let (rule, ty, left, right, uses) = match self.k.node(id) {
             Node::Const => {
+                if self.is_index_case(id) {
+                    return Err("case operator requires a direct motive argument".into());
+                }
                 if id == self.add || id == self.mul {
                     return Err("arithmetic is supported only in index expressions".into());
                 }
@@ -717,13 +765,28 @@ impl<'a> Machine<'a> {
                 (intro, ty, binder, child, uses)
             }
             Node::App(f, x) => {
-                let left = self.term(f, None)?;
+                // The projected head is available only as the direct
+                // function of its motive application, never as a value.
+                let case = self.is_index_case(f);
+                let left = if case {
+                    self.k.tick()?;
+                    let ty = self.index_case(f)?;
+                    self.step(Row {
+                        rule: "const",
+                        code: self.code(f)?,
+                        env,
+                        ty,
+                        ..Row::default()
+                    })?
+                } else {
+                    self.term(f, None)?
+                };
                 let arrow = self.rows[self.rows[left].ty];
                 if matches!(arrow.rule, "all" | "mall") {
                     let (rule, role, right) = if arrow.rule == "all" {
                         ("inst", Role::Type, self.ty(x)?)
                     } else {
-                        ("minst", Role::Motive, self.motive(x)?)
+                        ("minst", Role::Motive, self.motive(x, case)?)
                     };
                     let result =
                         self.change(arrow.left, &mut vec![(role, Change::Remove(Some(right)))])?;
@@ -879,6 +942,7 @@ pub fn run(
     // A data block may introduce unused constructors. Check their whole
     // telescope and the generated ordinary case handler using the same
     // type rules as a reached declaration, without adding evidence roots.
+    let mut index_cases = HashSet::new();
     if data {
         let mut signature = Machine::new(&mut k, None)?;
         for id in declarations {
@@ -889,10 +953,16 @@ pub fn run(
             signature.ty(signature.k.constant_type(id))?;
             if info.position == 0 {
                 let [ordinary, dependent, induction] = info.cases;
-                if graph.index(dependent).is_some() || graph.index(induction).is_some() {
-                    return Err("dependent elimination outside LF event fragment".into());
+                if graph.index(induction).is_some() {
+                    return Err("induction outside LF event fragment".into());
                 }
                 signature.ty(signature.k.constant_type(ordinary))?;
+                if graph.index(dependent).is_some() {
+                    // Admission is by the generated declaration identity,
+                    // never by a name suffix or the shape of a user global.
+                    signature.index_case(dependent)?;
+                    index_cases.insert(dependent);
+                }
             }
         }
     }
@@ -900,6 +970,7 @@ pub fn run(
         &mut k,
         Some(Trace {
             graph: &graph,
+            index_cases,
             stream: &mut stream,
         }),
     )?;

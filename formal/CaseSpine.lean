@@ -39,7 +39,8 @@ inductive Evidence (g : Graph) : Roles → Raw → Proof → Prop
       Evidence g ks (.app f x) (.atNat q b e u)
   | atTy : Evidence g ks f e → g.expand n i = some x → typeArg g ks i = some a →
       Evidence g ks (.app f x) (.atTy b a e)
-  | atMotive : Evidence g ks f e → g.expand n i = some x → motiveArg g ks i = some p →
+  | atMotive : Evidence g ks f e → g.code k = some (.app j i) →
+      g.expand n i = some x → motiveArg g ks j i = some p →
       Evidence g ks (.app f x) (.atMotive b p e)
   | lam : Evidence g (.proof::ks) x e → Evidence g ks (.lam x) (.lam q e)
   | intro : Evidence g (.index::ks) x e → Evidence g ks (.lam x) (.intro q e)
@@ -63,7 +64,8 @@ inductive Edge (g : Graph) (Γ : Context) : Ty → Raw → Ty → (Flow → Flow
   | atTy : g.expand n i = some x → typeArg g Γ.roles i = some a →
       b.fitsIn Γ.motives (Γ.types+1) Γ.indices → Γ.fits a →
       Edge g Γ (.allTy b) x (normal (instTy b a)) id
-  | atMotive : g.expand n i = some x → motiveArg g Γ.roles i = some p →
+  | atMotive : g.code k = some (.app j i) → g.expand n i = some x →
+      motiveArg g Γ.roles j i = some p →
       b.fitsIn (Γ.motives+1) Γ.types Γ.indices → p.fitsIn Γ.motives Γ.types (Γ.indices+1) →
       Edge g Γ (.allMotive b) x (normal (instMotive b p)) id
 
@@ -112,6 +114,12 @@ private theorem expose (graph : readGraph h dag = some g) (free : Γ.free slot)
         obtain ⟨f,fn,x,operand,rfl⟩ := exp
         cases read
         case natural arg => exact (CaseFlow.no_ix graph src (by simp) arg).elim
+        case atMotive sf sx link =>
+          obtain ⟨rfl,rfl⟩ := CheckEvents.Node.app.inj (Option.some.inj (src.symm.trans link))
+          simp [Index.check] at checked
+          simp [Context.fitsTerm,Proof.fitsIn] at fits
+          obtain ⟨rfl,tf⟩ := checked
+          exact .push (charge:=id) (ih sf tf fits.2 fn hit) (.atMotive src operand sx fits.1.1 fits.1.2)
         all_goals simp only [src,Option.some.injEq,CheckEvents.Node.app.injEq,reduceCtorEq] at *
         all_goals simp [Index.check] at checked
         all_goals simp [Context.fitsTerm,Proof.fitsIn] at fits
@@ -128,10 +136,6 @@ private theorem expose (graph : readGraph h dag = some g) (free : Γ.free slot)
           obtain ⟨rfl,rfl⟩ := eq
           obtain ⟨rfl,tf⟩ := checked
           exact .push (charge:=id) (ih sf tf fits.2 fn hit) (.atTy operand sx fits.1.1 fits.1.2)
-        case atMotive sf sx eq =>
-          obtain ⟨rfl,rfl⟩ := eq
-          obtain ⟨rfl,tf⟩ := checked
-          exact .push (charge:=id) (ih sf tf fits.2 fn hit) (.atMotive operand sx fits.1.1 fits.1.2)
       | var | lam | pair | proj | inj | cases =>
         simp [src,Option.bind_eq_some_iff] at exp
         all_goals grind [spine]
@@ -262,11 +266,11 @@ private theorem Edge.replay (edge : Edge g Γ a x b charge)
     exact ⟨_,.atTy src exp ty,Bool.and_eq_true_iff.mpr ⟨decide_eq_true rfl,ok⟩,
       Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr
         ⟨ret_fit body (weakenTy_fits hr),scope⟩,fit⟩,rfl⟩
-  | atMotive exp motive body scope =>
+  | atMotive link exp motive body scope =>
     simp [mixedGrades] at le
     rw [ret] at ok
     rw [← ret_motive nf le]
-    exact ⟨_,.atMotive src exp motive,Bool.and_eq_true_iff.mpr ⟨decide_eq_true rfl,ok⟩,
+    exact ⟨_,.atMotive src link exp motive,Bool.and_eq_true_iff.mpr ⟨decide_eq_true rfl,ok⟩,
       Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr
         ⟨ret_fit body (weakenMotive_fits hr),scope⟩,fit⟩,rfl⟩
 

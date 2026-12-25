@@ -1,35 +1,50 @@
 import EventText
 
-/- A simple case product mentions the constructor fields but forgets
-   their result indices. Bind those declarations whenever the graph uses
-   that eliminator. A constructor by itself still has its ordinary DAG. -/
+/- Either case operator binds the source declaration of its family.
+   A constructor alone still has its ordinary DAG. -/
 namespace No.EventText
 
 private def used (h : Header) (g : Graph) :=
-  let entries := h.objects.toArray
+  let entries := (h.objects ++ h.extra g).toArray
   Std.HashSet.ofList (g.objects.filterMap fun i => entries[i]?.map Prod.fst)
 
 def selected (h : Header) (g : Graph) :=
   let refs := used h g
-  h.data.filter (fun d => refs.contains (d.name ++ "_case"))
+  h.data.filter fun d => refs.contains (d.name ++ "_case") || refs.contains (d.name ++ "_caseDep")
+
+def CaseName (d : DataBlock) (name : Option String) :=
+  name = some (d.name ++ "_case") ∨ name = some (d.name ++ "_caseDep")
 
 theorem selected_iff {h g d} :
     d ∈ selected h g ↔ d ∈ h.data ∧
-      ∃ i ∈ g.objects, (h.objects[i]?).map Prod.fst = some (d.name ++ "_case") := by
-  simp [selected,used]
+      ∃ i ∈ g.objects, CaseName d (((h.objects ++ h.extra g)[i]?).map Prod.fst) := by
+  simp [selected,used,CaseName,and_or_left,exists_or]
 
 -- Reachability is read from the actual DAG. Neither an unrelated
 -- declaration nor another constructor in the same family suffices.
 theorem case_used {h dag g d} (ok : readGraph h dag = some g) :
     d ∈ selected h g ↔ d ∈ h.data ∧
       ∃ i j, g.code j = some (.global i) ∧
-        (h.objects[i]?).map Prod.fst = some (d.name ++ "_case") := by
+        CaseName d (((h.objects ++ h.extra g)[i]?).map Prod.fst) := by
   simp only [selected_iff,read_global_iff ok]
   constructor
   · rintro ⟨mem,i,⟨j,hit⟩,name⟩
     exact ⟨mem,i,j,hit,name⟩
   · rintro ⟨mem,i,j,hit,name⟩
     exact ⟨mem,i,⟨j,hit⟩,name⟩
+
+theorem ordinary_used {h dag g d i j} (ok : readGraph h dag = some g) (mem : d ∈ h.data)
+    (hit : g.code j = some (.global i))
+    (name : (h.objects[i]?).map Prod.fst = some (d.name ++ "_case")) :
+    d ∈ selected h g := by
+  obtain ⟨_,slot,_⟩ := Option.map_eq_some_iff.mp name
+  refine (case_used ok).mpr ⟨mem,i,j,hit,.inl ?_⟩
+  rwa [List.getElem?_append_left (List.getElem?_eq_some_iff.mp slot).choose]
+
+theorem projected_used {h dag g i p} (ok : readGraph h dag = some g)
+    (hit : g.projection i = some p) : p.owner ∈ selected h g := by
+  obtain ⟨code,mem,_,entry⟩ := read_projection ok hit
+  exact (case_used ok).mpr ⟨mem,_,i,code,.inr (by rw [entry]; rfl)⟩
 
 -- Prefix syntax with fixed arities. Each token occupies one line.
 -- Source identifiers cannot contain whitespace. Only global names and
@@ -147,6 +162,7 @@ theorem declared_case {h g bytes d} {i : Nat} (ok : manifest h g = some bytes)
     exact congrArg some (Prod.ext rfl (same rfl))
 
 #print axioms declared_case
+#print axioms projected_used
 #print axioms case_used
 #print axioms manifest_empty
 #print axioms selected_iff

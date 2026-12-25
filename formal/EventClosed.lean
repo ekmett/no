@@ -122,7 +122,7 @@ private theorem declarations_fixed {objs : List (String × Form)} {ts}
 
 theorem raw_fixed {h dag s} (ok : statement h dag = some s) (ν τ κ : Nat → Nat) :
     s.declarations.map (renAll ν τ κ) = s.declarations := by
-  simp [statement,model,profile,Option.bind_eq_some_iff] at ok
+  simp [statement,model,profile,Option.bind_eq_some_iff,-List.mapM_append] at ok
   obtain ⟨_,_,_,_,⟨objects,_⟩,rfl⟩ := ok
   exact declarations_fixed objects ν τ κ
 
@@ -154,6 +154,18 @@ private theorem read_scoped {ks f a} (ok : readTy ks f = some a) : within ks a :
   simp [readTy,guard,Option.bind_eq_some_iff] at ok
   exact (ty_scope ..).mpr (resolve_fixed ok.2.1
     ⟨fixes_raise _ _,fixes_raise _ _,fixes_raise _ _⟩ rfl)
+
+-- The subject binder occupies a graph position but introduces no
+-- variable into any of the three namespaces of the motive body.
+private theorem motive_scoped {g ks i k p} (ok : motiveArg g ks i k = some p) :
+    within (.index :: ks) p := by
+  obtain ⟨_,_,body⟩ := motiveArg_iff.mp ok
+  split at body
+  · obtain ⟨_,_,ty⟩ := body
+    obtain ⟨_,_,read⟩ := Option.bind_eq_some_iff.mp ty
+    simpa [within,List.count_cons] using read_scoped read
+  · obtain ⟨_,_,read⟩ := Option.bind_eq_some_iff.mp body
+    exact read_scoped read
 
 private theorem arg_scoped {g ks k x} (ok : argument g ks k = some x) : x.fits (ks.count .index) := by
   simp [argument,guard,Option.bind_eq_some_iff] at ok
@@ -331,9 +343,7 @@ private theorem annotate_fits {g fuel ks Γ i want out} (ok : annotate g fuel ks
         rename_i p read
         obtain ⟨_,spec,ret⟩ := Option.bind_eq_some_iff.mp next
         cases ret
-        obtain ⟨_,_,ty⟩ := motiveArg_iff.mp read
-        obtain ⟨_,_,arg⟩ := Option.bind_eq_some_iff.mp ty
-        have fits := read_scoped arg
+        have fits := motive_scoped read
         simp only [within,List.count_cons] at fits
         simp [within,Ty.fitsIn] at body
         exact ⟨motiveFits spec body fits,Bool.and_eq_true_iff.mpr

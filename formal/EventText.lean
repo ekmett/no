@@ -2,6 +2,7 @@ import CheckEvents
 import FindText
 import PlanText
 import DataOrder
+import CaseProjection
 
 /- Decode public declarations and evidence before checking events. -/
 namespace No.EventText
@@ -304,8 +305,8 @@ def header (src : String) : Option Header := do
       else families := (name,params) :: families
       input := tail
       if block then
-        -- All three generated names are reserved, but only the ordinary
-        -- case product belongs to this event fragment.
+        -- Reserve all three names. The ordinary product is a source
+        -- object. Only a checked use can activate a projected case.
         for suffix in ["_case","_caseDep","_ind"] do
           let generated := name ++ suffix
           guard (names.size < 4096 ∧ generated ∉ names)
@@ -410,10 +411,40 @@ def tableBody (header text : String) (cap : Nat) : Option (List String) := do
   guard (h == header)
   return rest
 
+-- A graph supplies a full dependent product. The source must independently
+-- generate both that product and the event interpretation of its motive.
+structure Projection where
+  owner : DataBlock
+  slot : Nat
+  raw : Explicit.Raw
+  form : Form
+  exact : raw = Eliminators.generated owner.family .dependent
+  checked : owner.projected = some form
+
+def Header.projections (s : Header) : Objects :=
+  s.data.filterMap fun d => d.projected.map fun t => (d.name ++ "_caseDep",t)
+
+private def Header.certify (s : Header) (name : String) (raw : Explicit.Raw)
+    (form : Form) : Option Projection := do
+  let d ← s.data.find? fun d => d.name ++ "_caseDep" == name
+  if valid : raw = Eliminators.generated d.family .dependent ∧ d.projected = some form then
+    let i ← s.projections.idxOf? (name,form)
+    return ⟨d,s.objects.length+i,raw,form,valid.1,valid.2⟩
+  else failure
+
+-- These intermediate pieces can occur only inside the declaration
+-- compared above. They cannot be consumed as an object type or term.
+private inductive Piece where
+  | target (domain : Form)
+  | motive (domain : Form)
+  | product (raw : Explicit.Raw) (form : Form)
+
 -- Keep the two facts needed across views of a cell. The proof fields
 -- erase when compiled and impose no additional checks on input.
 private inductive Decl where
   | universe
+  | piece (part : Piece)
+  | projected (p : Projection)
   | kind (params : List Parameter)
   | pending (f : Form) (params : List Parameter)
   | operator (add : Bool)
@@ -443,6 +474,62 @@ private def Cell.term : Cell → Bool
   | ⟨.code _,_,_,_⟩ | ⟨.ambiguous ..,_,_,_⟩ | ⟨.natural (.lit _) _,_,_,_⟩ => true
   | _ => false
 
+private def child (cells : Array Cell) (i : Nat) := cells[i-1]?
+
+-- Generated branch conclusions mention their own fully applied
+-- constructor. Every field in that application is a bound variable.
+private def constructor (cells : Array Cell) : Nat → Nat → Option Explicit.Raw
+  | 0,_ => none
+  | n+1,i => do
+    match (← child cells i).decl with
+    | .code (.global j) => return .atom (objectKey j)
+    | .code (.var j) => return .var j
+    | .code (.app l r) =>
+      let .code (.var j) := (← child cells r).decl | failure
+      return .app (← constructor cells n l) (.var j)
+    | _ => failure
+
+-- In the projected type only the last, erased subject application
+-- disappears. Preserve its unprojected syntax until declaration check.
+private def part (cells : Array Cell) (c : Cell) : Option (Explicit.Raw × Form) := do
+  match c.decl with
+  | .piece (.product raw form) => return (raw,form)
+  | .code (.app i j) =>
+    let some (.motive k x) := (← child cells i).form | failure
+    let p := Form.motive k x
+    return (.app p.dataRaw (← constructor cells 256 j),p)
+  | _ => failure
+
+private def dependentBinder (cells : Array Cell) (kind q : String) (a b : Cell) :
+    Option Piece := do
+  match kind,q,a.decl,b.decl with
+  | "arrow","0",.ty t,.universe => return .target t
+  | "pi","0",.ty (.atom 0),.piece (.target t) => return .motive t
+  | _,_,_,_ =>
+    let (body,p) ← part cells b
+    let (grade,domain,form) ← match kind,q,a.decl with
+      | "pi","0",.piece (.motive t) => pure (Grade.zero,
+          Explicit.Raw.pi .zero .nat (.pi .zero t.dataRaw .universe),Form.allMotive false p)
+      | "pi","0",.kind [.nat] => pure (.zero,.pi .many .nat .universe,.allMotive false p)
+      | "pi","0",.universe => pure (.zero,.universe,.all false p)
+      | "implicit","0",.ty (.atom 0) => pure (.zero,.nat,.implicitNat p)
+      | "pi","0",.ty (.atom 0) => pure (.zero,.nat,.arr true .zero (.atom 0) p)
+      | "arrow","1",_ => do
+        -- A singleton nullary method is itself a motive application.
+        let (raw,t) ← part cells a
+        pure (.one,raw,.arr false .one t p)
+      | "pi",_,_ => do
+        let t ← a.form
+        let g ← quantity q
+        pure (g,t.dataRaw,.arr true g t p)
+      | _,_,_ => failure
+    return .product (.pi grade domain body) form
+
+private def dependentPair (cells : Array Cell) (a b : Cell) : Option Piece := do
+  let (l,x) ← part cells a
+  let (r,y) ← part cells b
+  return .product (.both l r) (.both x y)
+
 -- An application of a family is a type only after exhausting the
 -- declared telescope. No bare kind or unsaturated prefix is an object.
 private def apply (a b : Cell) (i j : Nat) : Option Decl := do
@@ -452,6 +539,9 @@ private def apply (a b : Cell) (i j : Nat) : Option Decl := do
       | .nat => do pure (Form.natArg f (← b.index))
       | .ty => do pure (Form.tyArg f (← b.form))
     return if rest.isEmpty then .ty t else .pending t rest
+  | .projected _ =>
+    let .code (.lam _) := b.decl | failure
+    return .code (.app i j)
   | .operator add => return .operand add (← b.index)
   | .operand add x =>
     let y ← b.index
@@ -473,6 +563,8 @@ private def Header.metadata (s : Header) : Std.HashMap String (List String) := I
     let count := toString b.ctors.length
     for (ctor,i) in b.ctors.zipIdx do
       entries := entries.insert ctor.1 ["constructor",toString i,count]
+    if b.params == [.nat] then
+      entries := entries.insert (b.name ++ "_caseDep") ["eliminator","2"]
     entries := entries.insert (b.name ++ "_case") ["eliminator",toString (b.params.length+1)]
   return entries
 
@@ -488,6 +580,8 @@ private def cell (s : Header) (metadata : Std.HashMap String (List String))
     guard (metadata.getD name [] = info)
     let (i,a) ← get x
     match a.decl with
+    | .piece (.product raw form) =>
+      return ⟨.projected (← s.certify name raw form),[i],1,1⟩
     | .universe =>
       guard (name ∈ s.atoms)
       return ⟨.ty (.atom (s.atoms.idxOf name)),[i],2,2⟩
@@ -513,6 +607,8 @@ private def cell (s : Header) (metadata : Std.HashMap String (List String))
   | [kind,q,x,y] =>
     let (i,a) ← get x
     let (j,b) ← get y
+    if let some t := dependentBinder cells kind q a b then
+      return ⟨.piece t,[i,j],a.size+b.size+1,max a.depth b.depth+1⟩
     let out ← match kind,q,a.decl,b.decl with
       | "arrow", "w", .ty (.atom 0), .universe => some (Decl.kind [.nat])
       | "arrow", "w", .ty (.atom 0), .kind ps => some (.kind (.nat::ps))
@@ -532,7 +628,10 @@ private def cell (s : Header) (metadata : Std.HashMap String (List String))
     let (i,a) ← get x
     let (j,b) ← get y
     let decl ← match kind with
-      | "with" => do pure (Decl.ty (.both (← a.form) (← b.form)))
+      | "with" =>
+        match dependentPair cells a b with
+        | some t => pure (Decl.piece t)
+        | none => do pure (Decl.ty (.both (← a.form) (← b.form)))
       | "app" => apply a b i j
       | "pair" => do
         guard (a.term && b.term)
@@ -572,6 +671,14 @@ structure Graph where
   root : Nat
   indexed : Bool
   objects : List Nat := []
+  projection : Nat → Option Projection := fun _ => none
+
+def Graph.dependent (g : Graph) (i : Nat) := (g.projection i).isSome
+
+-- Extra slots have no source syntax as ordinary constants. They are
+-- available only in the event interpretation of a dependent graph.
+def Header.extra (s : Header) (g : Graph) : Objects :=
+  if g.objects.any fun i => decide (s.objects.length ≤ i) then s.projections else []
 
 def Graph.statement (g : Graph) (s : Signature) : Statement :=
   ⟨s.globals,g.code,s.target.ty,g.root,fun i => (g.typeForm i).bind Form.raw⟩
@@ -590,7 +697,7 @@ private def readCells (s : Header) (text : String) : Option (Array Cell × Nat �
     let c ← cell s metadata cells line
     guard (c.depth ≤ 256 ∧ c.size ≤ 32768)
     match c.decl with
-    | .natural .. | .pending .. => indexed := true
+    | .natural .. | .pending .. | .projected .. => indexed := true
     | .ty f => if f.indexed then indexed := true
     | _ => pure ()
     cells := cells.push c
@@ -610,6 +717,7 @@ private def atCell (cells : Array Cell) (i : Nat) : Option Cell := do
 private def Cell.code (c : Cell) : Option Node :=
   match c.decl with
   | .code n | .ambiguous n .. => some n
+  | .projected p => some (.global p.slot)
   | _ => none
 
 private def Cell.object? (c : Cell) : Option Nat := do
@@ -629,7 +737,10 @@ private def project (cells : Array Cell) (t : Nat) (indexed : Bool) : Graph :=
     let .pending (.head p) ps := (← atCell cells i).decl | failure
     pure (p,ps)
   let index i := (atCell cells i).bind Cell.index
-  ⟨code,atom,typeForm,family,index,t+1,indexed,cells.toList.filterMap Cell.object?⟩
+  let projection := fun i => do
+    let .projected p := (← atCell cells i).decl | failure
+    return p
+  ⟨code,atom,typeForm,family,index,t+1,indexed,cells.toList.filterMap Cell.object?,projection⟩
 
 def readGraph (s : Header) (text : String) : Option Graph :=
   (readCells s text).map fun (cells,t,indexed) => project cells t indexed
@@ -662,6 +773,9 @@ private theorem apply_code {a b i j d refs size depth n}
   split at ok <;> try contradiction
   · split at ok <;> obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp ok <;>
       split at h <;> obtain rfl := Option.some.inj h <;> contradiction
+  · split at ok <;> try contradiction
+    obtain rfl := Option.some.inj ok
+    exact (Option.some.inj hit).symm
   · obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp ok
     obtain rfl := Option.some.inj h
     contradiction
@@ -672,79 +786,123 @@ private theorem apply_code {a b i j d refs size depth n}
     obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp ok
     split at h <;> obtain rfl := Option.some.inj h <;> exact (Option.some.inj hit).symm
 
+private def ValidFor (s : Header) (c : Cell) :=
+  ∀ p, c.decl = .projected p → p.owner ∈ s.data ∧
+    ∃ i, p.slot = s.objects.length+i ∧
+      s.projections[i]? = some (p.owner.name ++ "_caseDep",p.form)
+
+private theorem atIndex {xs : List α} [BEq α] [LawfulBEq α] {a i}
+    (hit : xs.idxOf? a = some i) : xs[i]? = some a := by
+  induction xs generalizing i with
+  | nil => contradiction
+  | cons b xs ih =>
+    rw [List.idxOf?_cons] at hit
+    split at hit
+    · rename_i same
+      cases hit
+      simp [beq_iff_eq.mp same]
+    · obtain ⟨j,found,rfl⟩ := Option.map_eq_some_iff.mp hit
+      exact ih found
+
+private theorem certified {s : Header} {name raw form p}
+    (ok : s.certify name raw form = some p) :
+    p.owner ∈ s.data ∧ ∃ i, p.slot = s.objects.length+i ∧
+      s.projections[i]? = some (p.owner.name ++ "_caseDep",p.form) := by
+  obtain ⟨d,hit,more⟩ := Option.bind_eq_some_iff.mp ok
+  have nameEq : d.name ++ "_caseDep" = name := by simpa using List.find?_some hit
+  split at more <;> try contradiction
+  obtain ⟨i,lookup,intro⟩ := Option.bind_eq_some_iff.mp more
+  obtain rfl := Option.some.inj intro
+  exact ⟨List.mem_of_find?_eq_some hit,i,rfl,by simpa [nameEq] using atIndex lookup⟩
+
 private theorem cell_descends {s m cells line c} (ok : cell s m cells line = some c) :
-    Descends cells c := by
+    Descends cells c ∧ ValidFor s c := by
   dsimp only [cell] at ok
   split at ok <;> try contradiction
   · obtain rfl := Option.some.inj ok
-    simp [Descends,Cell.code]
+    simp [Descends,ValidFor,Cell.code]
   · obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
     obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
     split at ok <;> try contradiction
     all_goals try split at ok
     all_goals
       simp [Option.bind_eq_some_iff] at ok
-      obtain ⟨_,_,rfl⟩ := ok
-      simp [Descends,Cell.code,nodeChildren]
+      obtain ⟨_,checked,rfl⟩ := ok
+      simp [Descends,ValidFor,Cell.code,nodeChildren]
+    exact certified checked
   · obtain ⟨a,ha,ok⟩ := Option.bind_eq_some_iff.mp ok
     obtain ⟨b,hb,ok⟩ := Option.bind_eq_some_iff.mp ok
     obtain ⟨c,hc,ok⟩ := Option.bind_eq_some_iff.mp ok
     obtain ⟨_,_,eq⟩ := Option.bind_eq_some_iff.mp ok
     obtain rfl := Option.some.inj eq
-    simp [Descends,Cell.code,nodeChildren,read_ref ha,read_ref hb,read_ref hc]
+    simp [Descends,ValidFor,Cell.code,nodeChildren,read_ref ha,read_ref hb,read_ref hc]
     omega
   · obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+    split at ok
+    · obtain rfl := Option.some.inj ok
+      simp [Descends,ValidFor,Cell.code]
     obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
     split at ok
     all_goals
       simp [Option.bind_eq_some_iff] at ok
       repeat rcases ok with ⟨_,_,ok⟩
-      simp [Descends,Cell.code]
+      simp [Descends,ValidFor,Cell.code]
   · obtain ⟨a,ha,ok⟩ := Option.bind_eq_some_iff.mp ok
     obtain ⟨b,hb,ok⟩ := Option.bind_eq_some_iff.mp ok
     split at ok <;> try contradiction
-    · obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
-      obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
-      obtain rfl := Option.some.inj ok
-      simp [Descends,Cell.code]
+    · split at ok
+      · obtain ⟨_,hit,eq⟩ := Option.bind_eq_some_iff.mp ok
+        cases hit
+        cases eq
+        simp [Descends,ValidFor,Cell.code]
+      · obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+        obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+        obtain rfl := Option.some.inj ok
+        simp [Descends,ValidFor,Cell.code]
     · obtain ⟨d,hd,eq⟩ := Option.bind_eq_some_iff.mp ok
       obtain rfl := Option.some.inj eq
-      refine ⟨Nat.zero_lt_succ _,?_⟩
-      intro n hit
-      obtain rfl := apply_code hd hit
-      simp [nodeChildren,read_ref ha,read_ref hb]
-      omega
+      refine ⟨⟨Nat.zero_lt_succ _,?_⟩,?_⟩
+      · intro n hit
+        obtain rfl := apply_code hd hit
+        simp [nodeChildren,read_ref ha,read_ref hb]
+        omega
+      · intro p bad
+        change d = .projected p at bad
+        subst d
+        have impossible := apply_code (refs:=[]) (size:=0) (depth:=0) (n:=.global p.slot) hd rfl
+        contradiction
     · obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
       obtain rfl := Option.some.inj ok
-      simp [Descends,Cell.code,nodeChildren,read_ref ha,read_ref hb]
+      simp [Descends,ValidFor,Cell.code,nodeChildren,read_ref ha,read_ref hb]
       omega
   · split at ok <;> try contradiction
     obtain rfl := Option.some.inj ok
-    simp [Descends,Cell.code]
+    simp [Descends,ValidFor,Cell.code]
   · obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
     obtain rfl := Option.some.inj ok
-    simp [Descends,Cell.code,nodeChildren]
+    simp [Descends,ValidFor,Cell.code,nodeChildren]
   · obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
     obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
     obtain rfl := Option.some.inj ok
-    simp [Descends,Cell.code]
+    simp [Descends,ValidFor,Cell.code]
   · obtain ⟨a,ha,ok⟩ := Option.bind_eq_some_iff.mp ok
     obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
     split at ok <;> try contradiction
     all_goals
       obtain rfl := Option.some.inj ok
-      simp [Descends,Cell.code,nodeChildren,read_ref ha]
+      simp [Descends,ValidFor,Cell.code,nodeChildren,read_ref ha]
 
-private def Ranked (cells : Array Cell) : Prop :=
-  ∀ c ∈ cells, Descends cells c ∧ c.depth ≤ 256
+private def Ranked (s : Header) (cells : Array Cell) : Prop :=
+  ∀ c ∈ cells, Descends cells c ∧ c.depth ≤ 256 ∧ ValidFor s c
 
-private theorem Ranked.push {cells : Array Cell} (all : Ranked cells) {c}
-    (smaller : Descends cells c) (bound : c.depth ≤ 256) : Ranked (cells.push c) := by
+private theorem Ranked.push {s : Header} {cells : Array Cell} (all : Ranked s cells) {c}
+    (smaller : Descends cells c ∧ ValidFor s c) (bound : c.depth ≤ 256) : Ranked s (cells.push c) := by
   intro a ha
-  have old : Descends cells a ∧ a.depth ≤ 256 := by
+  have old : Descends cells a ∧ a.depth ≤ 256 ∧ ValidFor s a := by
     rcases Array.mem_push.mp ha with prior | rfl
     · exact all a prior
-    · exact ⟨smaller,bound⟩
+    · exact ⟨smaller.1,bound,smaller.2⟩
   refine ⟨⟨old.1.1,?_⟩,old.2⟩
   intro n hit i child
   obtain ⟨b,found,lt⟩ := old.1.2 n hit i child
@@ -775,7 +933,7 @@ private theorem loop_invariant {α β : Type} {P : β → Prop}
     | yield y => exact ih ok next
 
 private theorem cells_ranked {h dag cells t flag}
-    (ok : readCells h dag = some (cells,t,flag)) : Ranked cells := by
+    (ok : readCells h dag = some (cells,t,flag)) : Ranked h cells := by
   unfold readCells at ok
   obtain ⟨lines,_,ok⟩ := Option.bind_eq_some_iff.mp ok
   split at ok <;> try contradiction
@@ -790,7 +948,7 @@ private theorem cells_ranked {h dag cells t flag}
   obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨rfl,_⟩ := Prod.mk.inj (Option.some.inj ok)
-  apply loop_invariant (P := fun r => Ranked r.fst) run
+  apply loop_invariant (P := fun r => Ranked h r.fst) run
   · simp [Ranked]
   intro line s out prior step
   obtain ⟨_,_,step⟩ := Option.bind_eq_some_iff.mp step
@@ -810,7 +968,8 @@ theorem graph_depth {h dag g} (ok : readGraph h dag = some g) :
   obtain ⟨⟨cells,t,flag⟩,parsed,rfl⟩ := Option.map_eq_some_iff.mp ok
   have ready {i c} (hit : atCell cells i = some c) : Descends cells c ∧ c.depth ≤ 256 := by
     obtain ⟨_,_,found⟩ := Option.bind_eq_some_iff.mp hit
-    exact cells_ranked parsed c (Array.mem_of_getElem? found)
+    have ready := cells_ranked parsed c (Array.mem_of_getElem? found)
+    exact ⟨ready.1,ready.2.1⟩
   let d (i : Nat) := ((atCell cells i).map Cell.depth).getD 1
   refine ⟨d,?_,?_⟩
   · intro i
@@ -850,6 +1009,36 @@ theorem read_global_iff {h dag g k} (ok : readGraph h dag = some g) :
 theorem read_global {h dag g id k} (ok : readGraph h dag = some g)
     (hit : g.code id = some (.global k)) : k ∈ g.objects :=
   (read_global_iff ok).mpr ⟨id,hit⟩
+
+-- A projected operator references the exact generated declaration of
+-- a source block. Its slot follows the original source globals and
+-- contains the corresponding unary-motive product.
+theorem read_projection {s g text i p} (ok : readGraph s text = some g)
+    (hit : g.projection i = some p) :
+    g.code i = some (.global p.slot) ∧ p.owner ∈ s.data ∧ s.objects.length ≤ p.slot ∧
+      (s.objects ++ s.extra g)[p.slot]? = some (p.owner.name ++ "_caseDep",p.form) := by
+  suffices valid : g.code i = some (.global p.slot) ∧ p.owner ∈ s.data ∧
+      ∃ j, p.slot = s.objects.length+j ∧
+        s.projections[j]? = some (p.owner.name ++ "_caseDep",p.form) by
+    obtain ⟨code,mem,j,index,saved⟩ := valid
+    have active : g.objects.any (fun k => decide (s.objects.length ≤ k)) = true :=
+      List.any_eq_true.mpr ⟨_,read_global ok code,by simp [index]⟩
+    exact ⟨code,mem,by omega,by
+      rw [Header.extra,if_pos active,List.getElem?_append_right (by omega),index]
+      simpa using saved⟩
+  obtain ⟨⟨cells,t,flag⟩,parsed,rfl⟩ := Option.map_eq_some_iff.mp ok
+  obtain ⟨c,whereAt,more⟩ := Option.bind_eq_some_iff.mp hit
+  split at more <;> try contradiction
+  rename_i d eq
+  obtain rfl := Option.some.inj more
+  have inside : c ∈ cells := by
+    obtain ⟨_,_,cell⟩ := Option.bind_eq_some_iff.mp whereAt
+    exact Array.mem_of_getElem? cell
+  refine ⟨?_,(cells_ranked parsed c inside).2.2 d eq⟩
+  change (atCell cells i).bind Cell.code = _
+  rw [whereAt,Option.bind_some,Cell.code,eq]
+
+#print axioms read_projection
 
 theorem index_var {h dag g k i} (ok : readGraph h dag = some g)
     (hit : g.code k = some (.var i)) : g.index k = some (.var i) := by

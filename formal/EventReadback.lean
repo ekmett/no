@@ -201,24 +201,24 @@ end
 
 -- The function type selects the application form. Recover the erased
 -- argument and its specialization before constructing the result.
-inductive Operand {g : Graph} (v : Schedule g) (ks : Roles) (Γ : List Ty) (j : Nat) (f : Proof) :
+inductive Operand {g : Graph} (v : Schedule g) (ks : Roles) (Γ : List Ty) (i j : Nat) (f : Proof) :
     Ty → Ty → Proof → Prop where
   | app : Checks v ks Γ j a x →
-      Operand v ks Γ j f (.arr q a b) b (.app q (normal a) f x)
+      Operand v ks Γ i j f (.arr q a b) b (.app q (normal a) f x)
   | valueApp : Checks v ks Γ j (.base .nat) x → q ≠ .zero → g.index j = none → strengthen? b = some c →
-      Operand v ks Γ j f (.pi q b) c (.app q (.base .nat) f x)
+      Operand v ks Γ i j f (.pi q b) c (.app q (.base .nat) f x)
   | atNat : argument g ks j = some n → Admissible q n → specializeNat b n = some c →
-      Operand v ks Γ j f (.pi q b) c (.atNat q (normal b) f n)
+      Operand v ks Γ i j f (.pi q b) c (.atNat q (normal b) f n)
   | atTy : typeArg g ks j = some a → specializeTy b a = some c →
-      Operand v ks Γ j f (.allTy b) c (.atTy (normal b) a f)
-  | atMotive : motiveArg g ks j = some a → specializeMotive b a = some c →
-      Operand v ks Γ j f (.allMotive b) c (.atMotive (normal b) a f)
+      Operand v ks Γ i j f (.allTy b) c (.atTy (normal b) a f)
+  | atMotive : motiveArg g ks i j = some a → specializeMotive b a = some c →
+      Operand v ks Γ i j f (.allMotive b) c (.atMotive (normal b) a f)
 
 variable {g : Graph} {v : Schedule g} {ks : Roles} {Γ : List Ty} {i j k : Nat}
   {p accept : Ty → Bool} {u l : Bool}
 
 theorem Agrees.application {t result : Ty} {f e : Proof} (src : g.code k = some (.app i j))
-    (fn : Agrees v u ks Γ i t f p) (step : Operand v ks Γ j f t result e)
+    (fn : Agrees v u ks Γ i t f p) (step : Operand v ks Γ i j f t result e)
     (flag : v.framed → u = true) : Agrees v l ks Γ k result e accept := by
   intro fuel want live enough _
   cases fuel with

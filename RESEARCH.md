@@ -196,9 +196,11 @@ typing and resource preservation for the immediate method application.
 The result can depend on the enclosing indices and motives.
 [Elimination contexts](formal/CaseDemand.lean) track applications,
 projections and sum scrutinees that demand the exposed case.
-Extend this to cases revealed by evaluation of the subject, support
-dependent cases and induction in the event reader, and prove evaluator
-refinement.
+The [event reader](formal/CaseMotive.lean) also checks dependent cases
+for a single natural index when the motive ignores the erased subject.
+Extend evaluation through cases revealed by the subject, support
+subject-dependent motives and induction in the reader, and prove
+evaluator refinement.
 
 For indexed blocks the [direct occurrence check](formal/IndexPositive.lean)
 implies monotonicity in the [proposition-valued model](formal/FamilyModel.lean).

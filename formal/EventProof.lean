@@ -453,7 +453,7 @@ theorem linked_manifest {dag source tape record} (ok : linkText dag source tape 
   obtain ⟨g,graph,bound⟩ := (interpreted built).2
   refine ⟨h,g,j,sourceOK,graph,built,bound,decoded,?_,valid⟩
   intro d mem i k code name
-  have hit := (EventText.case_used graph).mpr ⟨mem,k,i,code,name⟩
+  have hit := EventText.ordinary_used graph mem code name
   refine ⟨hit,EventText.declared_case bound hit name,d.exactCase,d.caseClosed,d.checkedCase.2.2.1,?_⟩
   cases e : j.payload.isEmpty with
   | false => rfl

@@ -229,6 +229,13 @@ private theorem through {d e fuel lhs rhs fs}
         obtain ⟨j,code,operand⟩ := src
         cases source
         case natural arg => exact (CaseFlow.no_ix graph code (by simp) arg).elim
+        case atMotive sf sx link =>
+          obtain ⟨rfl,rfl⟩ := CheckEvents.Node.app.inj (Option.some.inj (code.symm.trans link))
+          simp only [Context.fitsTerm,Proof.fitsIn,Bool.and_eq_true] at fit
+          simp only [Index.check,Bool.and_eq_true] at typed
+          obtain ⟨out,rep,ok,valid,same⟩ := ih sf typed.2 fit.2 fit.1.1 sub
+          exact ⟨_,.atMotive rep code operand sx,Bool.and_eq_true_iff.mpr ⟨typed.1,ok⟩,
+            Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr fit.1,valid⟩,same⟩
         all_goals simp [code] at *
         all_goals simp only [Context.fitsTerm,Proof.fitsIn,Bool.and_eq_true] at fit
         all_goals simp only [Index.check,Bool.and_eq_true] at typed
@@ -249,11 +256,6 @@ private theorem through {d e fuel lhs rhs fs}
           obtain ⟨rfl,rfl⟩ := eq
           obtain ⟨out,rep,ok,valid,same⟩ := ih sf typed.2 fit.2 fit.1.1 sub
           exact ⟨_,.atTy rep operand sx,Bool.and_eq_true_iff.mpr ⟨typed.1,ok⟩,
-            Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr fit.1,valid⟩,same⟩
-        case atMotive sf sx eq =>
-          obtain ⟨rfl,rfl⟩ := eq
-          obtain ⟨out,rep,ok,valid,same⟩ := ih sf typed.2 fit.2 fit.1.1 sub
-          exact ⟨_,.atMotive rep operand sx,Bool.and_eq_true_iff.mpr ⟨typed.1,ok⟩,
             Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr fit.1,valid⟩,same⟩
       | proj side =>
         simp only [Demand.Source] at src

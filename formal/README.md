@@ -580,9 +580,26 @@ the [eliminator specification](Eliminators.lean). `DataBlock.constructorAt`
 recovers the constructor at each ordinal and its direct recursion check.
 `DataBlock.exactCase` proves that the projected signature is the generated
 ordinary case type. `DataBlock.caseProducts` gives its erased result and
-indices, linear subject and linear tuple of handlers. The event judgment
-treats these declarations as global assumptions. Dependent elimination,
-induction and evaluation of the generated constants remain outside it.
+indices, linear subject and linear tuple of handlers.
+
+[CaseProjection.lean](CaseProjection.lean) handles an additional
+fragment of `_caseDep` for families indexed by one natural. The source
+generates the full dependent product and a unary motive product. The
+graph must match both, including constructor order, field grades,
+binder visibility and the subject applied at each result. Only the
+immediate function of a motive application can use that operator.
+The event model appends the generated projections after the original
+globals when the graph reaches one. Ordinary planning retains the
+original source signature.
+
+[CaseMotive.lean](CaseMotive.lean) proves that a checked `minst` row
+reads the two actual lambda nodes. The lexical subject position occurs
+in no free reference of the decoded type, so substituting any subject
+gives the same result. `linked_projection` recovers the source block,
+the exact generated declaration, the projected type in the interpreter
+and the nonempty manifest. The result is relative to global validity,
+including the projected slots. The proof leaves subject-dependent
+motives, induction and evaluator refinement open.
 
 [DataStep.lean](DataStep.lean) separately identifies an ordinary case
 at the root of a linked graph. `CaseRoot` requires a saturated constructor
@@ -1927,6 +1944,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.IndexPositive.monotone, prior_step and realizes](FamilyModel.lean) | The constructor operator is monotone at a fresh indexed family. Taking its least fixed point preserves the meaning of every earlier block. | [Direct occurrence check](IndexPositive.lean) |
 | [No.IndexPositive.linked, impossible and rejects_void](CaseModel.lean) | Constructor and ordinary case slots need no additional validity premise. Data-only indexed signatures exclude witnesses for unseeded fibers and the empty object. | [Event proof comparison](../tests/event_proofs.py) |
 | [No.EventText.checked_conversion and matchesCase_sound](CaseConversion.lean) | The caller's open indices and the constructor's indices yield convertible subject and result types in all three eliminators. | [Open reductions](../tests/eliminators.py) |
+| [No.IndexEvents.projected_row and linked_projection](CaseMotive.lean) | An indexed case uses the source-generated motive product. Substituting another subject in the checked motive body leaves the type unchanged. | [Mixed rows](../tests/events.py) and [source binding](../tests/event_proofs.py) |
 | [No.EventText.linked_step](DataStep.lean) | A saturated root with matching arithmetic index keys converts to an exact registered case and preserves its declared result. | [Linked graph and manifest](EventProof.lean) |
 | [No.EventText.linked_case_flow and witnessed_case_flow](CaseFlow.lean) | The checked graph or row stream supplies the graded field flows and handler for a saturated root case. The reduction preserves the resource run. | [Linked case operands](../tests/event_proofs.py) |
 | [No.EventText.linked_case_reduct and witnessed_case_reduct](CaseReduct.lean) | The immediate method application checks at the original goal with the same linear residual. | [Typed mixed arguments](CaseSpine.lean) |

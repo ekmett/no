@@ -232,10 +232,38 @@ of `cons`. Even when two parameters have the same domain and the generated
 case type stays unchanged, the plan binds their uses in constructor results.
 
 Constructor fields become explicit handler arguments in declaration
-order. Dependent cases (`_caseDep`) and induction (`_ind`) remain outside
-the event fragment. Event acceptance checks typing and resource use
-relative to the generated signatures. It gives no equation for the
-result of evaluating a case.
+order. For a family with one natural index, a dependent case may
+return a type that varies with the index. For example, use this source
+with the [event commands](#fixed-width-events).
+
+```no
+p : nat -> type.
+z : p 0.
+step : pi (0 k : nat). p k -o p (add k 1).
+%data box : nat -> type where
+  empty : box 0.
+  seal : pi (0 i : nat). p i -o box (add i 1).
+%end.
+%synth use : pi (0 n : nat). box n -o p n.
+```
+
+The proof can name the generated operator directly.
+
+```no
+use = n x => box_caseDep (i b => p i) {n} x <z,step>.
+```
+
+The body of the motive ignores the erased subject `b`. The two arms
+must return `p 0` and `p (add i 1)` at their respective constructors.
+The graph retains the full generated type and both lambda binders.
+The event checker projects the motive to a unary family only after
+checking the declaration. It reads the body with the subject slot
+still present, so that slot cannot be mistaken for a natural index.
+
+A bare dependent operator, a motive that uses the subject, dependent
+cases over other family telescopes and induction remain outside this
+fragment. Event acceptance checks typing and resource use relative to
+the generated signatures. It gives no equation for evaluating a case.
 
 ### Erased motives
 
@@ -261,8 +289,9 @@ the input `x` exactly once. The motive consumes nothing.
 | `mref` | Left counts intervening motive binders. Right points to the natural argument. |
 | `minst` | Left identifies the function. Right describes the lambda body under one extra natural binder. Check it against the graph and substitute it at every occurrence of the bound family. |
 
-The motive must be an explicit graph lambda over one natural, with a
-supported object type as its body. A bare family name, a family of
+An ordinary unary motive must be an explicit graph lambda over one
+natural, with a supported object type as its body. The generated
+dependent case above requires its extra subject binder in the graph. A bare family name, a family of
 another kind or general LF conversion remains outside this fragment.
 The proof establishes typing and linear usage relative to the opaque
 library declarations. Proving that every output cell equals the
@@ -300,8 +329,8 @@ as public constants. Each occurrence of a shared node has its own lexical
 context. Swapping two global handlers of the same type can leave numeric
 event addresses unchanged. The public graph still fixes their names.
 
-When the graph uses a generated `_case`, the planner packs the graph
-and a declaration manifest into public constants. The internal
+When the graph uses a generated `_case` or `_caseDep`, the planner packs
+the graph and a declaration manifest into public constants. The internal
 `NO-LF-CASE-1` frame gives each part's UTF-8 byte count before its
 contents. The manifest lists the selected families in source order,
 their parameter kinds and their constructors in declaration order.

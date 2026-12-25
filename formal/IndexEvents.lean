@@ -96,13 +96,13 @@ structure Statement where
 def Statement.globals (s : Statement) := s.declarations.map normal
 def Statement.goal (s : Statement) := normal s.target
 
-def profile (s : Header) : Option (List Ty × Ty) := do
-  let globals ← s.objects.mapM fun obj => readTy [] obj.2
+def profile (s : Header) (extra : Objects := []) : Option (List Ty × Ty) := do
+  let globals ← (s.objects ++ extra).mapM fun obj => readTy [] obj.2
   let goal ← readTy [] s.target
   return (globals,goal)
 
 def model (s : Header) (graph : Graph) : Option Statement := do
-  let (globals,goal) ← profile s
+  let (globals,goal) ← profile s (s.extra graph)
   return ⟨graph,globals,goal⟩
 
 def statement (s : Header) (dag : String) := (readGraph s dag).bind (model s)
@@ -114,17 +114,32 @@ def argument (g : Graph) (ks : Roles) (id : Nat) : Option Ix := do
 
 def typeArg (g : Graph) (ks : Roles) (id : Nat) := (g.typeForm id).bind (readTy ks)
 
--- The function's checked kind supplies the domain of this lambda.
--- Its body is an object type under a fresh natural, never a sort.
-def motiveArg (g : Graph) (ks : Roles) (k : Nat) : Option Ty := do
+-- The operator occurrence identifies the checked motive telescope.
+-- A dependent case also binds the erased subject. Keep that slot in
+-- the mixed context so no index, type or motive can resolve to it.
+def motiveArg (g : Graph) (ks : Roles) (i k : Nat) : Option Ty := do
   let .lam body ← g.code k | failure
-  typeArg g (.index::ks) body
+  if g.dependent i then
+    let .lam t ← g.code body | failure
+    typeArg g (.proof :: .index :: ks) t
+  else
+    typeArg g (.index :: ks) body
 
-theorem motiveArg_iff {g ks k p} : motiveArg g ks k = some p ↔
-    ∃ body, g.code k = some (.lam body) ∧ typeArg g (.index::ks) body = some p := by
+theorem motiveArg_iff {g ks i k p} : motiveArg g ks i k = some p ↔
+    ∃ body, g.code k = some (.lam body) ∧
+      if g.dependent i then
+        ∃ t, g.code body = some (.lam t) ∧ typeArg g (.proof :: .index :: ks) t = some p
+      else typeArg g (.index :: ks) body = some p := by
   cases h : g.code k with
   | none => simp [motiveArg,h]
-  | some t => cases t <;> simp [motiveArg,h]
+  | some t =>
+    cases t <;> simp [motiveArg,h]
+    rename_i body
+    split
+    · cases hb : g.code body with
+      | none => simp
+      | some node => cases node <;> simp
+    · rfl
 
 inductive Reads (g : Graph) : Roles → Nat → Proof → Prop where
   | var : g.code k = some (.var i) → d[i]? = some .proof →
@@ -142,7 +157,7 @@ inductive Reads (g : Graph) : Roles → Nat → Proof → Prop where
       Reads g d k (.atNat q b f x)
   | atTy : g.code k = some (.app i j) → Reads g d i f → typeArg g d j = some a →
       Reads g d k (.atTy b a f)
-  | atMotive : g.code k = some (.app i j) → Reads g d i f → motiveArg g d j = some p →
+  | atMotive : g.code k = some (.app i j) → Reads g d i f → motiveArg g d i j = some p →
       Reads g d k (.atMotive b p f)
   | pair : g.code k = some (.pair i j) → Reads g d i x → Reads g d j y →
       Reads g d k (.pair x y)
@@ -260,7 +275,7 @@ def annotate (g : Graph) : Nat → (ks : Roles) → List Ty → (id : Nat) → O
         let t ← annotate g fuel ks Γ j (some a)
         return ⟨b,.app q (normal a) f.term t.term,.app h f.source t.source⟩
       | .allMotive b =>
-        match hp : motiveArg g ks j with
+        match hp : motiveArg g ks i j with
         | some p => return ⟨← specializeMotive b p,.atMotive (normal b) p f.term,.atMotive h f.source hp⟩
         | none => failure
       | .allTy b =>
@@ -567,7 +582,7 @@ def step (s : Statement) (db : Table) (r : Row) : Option Entry := do
     let .allMotive b := f.ty | failure
     let .app i j ← g.code r.code | failure
     let p ← typeAt db r.right
-    guard (i = f.code ∧ motiveArg g (cs.map Binding.role) j = some p)
+    guard (i = f.code ∧ motiveArg g (cs.map Binding.role) i j = some p)
     save db r cs (← specializeMotive b p) f.uses
   | .inst =>
     let f ← termAt db cs r.left

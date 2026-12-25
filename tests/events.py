@@ -174,8 +174,62 @@ with tempfile.TemporaryDirectory() as tmp:
         source.write_text(tags + signature + vec + f" unused : {bad}. " + want)
         reject_judgment(rows)
 
-    # General induction and motives depending on the subject remain
-    # valid LF evidence outside the nondependent event fragment.
+    # The erased subject may be abstracted when the result still
+    # depends on the index. Both spellings keep the actual two lambdas.
+    unary = ("p : nat -> type. z : p 0. "
+             "step : pi (0 k : nat). p k -o p (add k 1). "
+             "%data box : nat -> type where empty : box 0. "
+             "seal : pi (0 i : nat). p i -o box (add i 1). %end. ")
+    source.write_text(unary + "%synth use : pi (0 n : nat). box n -o p n.")
+    trace(source, "use = n x => case x return (i b => p i) of "
+                  "| empty => z | seal k y => step k y end.")
+    rows = trace(source, "use = n x => box_caseDep (i b => p i) {n} x <z,step>.")
+    reject(change(rows, "minst", 5, lambda row: row[3]))
+    graph = dag.read_text()
+    reject_graph(rows, graph.replace("eliminator 2", "eliminator 1", 1))
+    # Alter only the erased subject at the conclusion of the generated
+    # type. Its projection is unchanged, so checking that alone is unsafe.
+    header, *nodes = graph.splitlines()
+    operator = next(row for row in nodes if row.startswith("const box_caseDep "))
+    result = int(operator.split()[2])
+    while nodes[result].split()[0] in ("pi", "implicit", "arrow"):
+        result = int(nodes[result].split()[3])
+    tag, fn, arg = nodes[result].split()
+    assert tag == "app" and nodes[int(arg)] == "var 1"
+    nodes[result] = f"app {fn} {nodes.index('var 0')}"
+    reject_graph(rows, "\n".join([header, *nodes]) + "\n")
+
+    # At the call site, swapping the natural and the erased subject
+    # changes only the body of the inner lambda. Both nodes already exist.
+    header, *nodes = graph.splitlines()
+    op = nodes.index(operator)
+    lam = next(int(row.split()[2]) for row in nodes if row.startswith(f"app {op} "))
+    inner = int(nodes[lam].split()[1])
+    body = int(nodes[inner].split()[1])
+    tag, family, arg = nodes[body].split()
+    assert tag == "app" and nodes[int(arg)] == "var 1"
+    wrong = nodes.index(f"app {family} {nodes.index('var 0')}")
+    nodes[inner] = f"lam {wrong}"
+    reject_graph(rows, "\n".join([header, *nodes]) + "\n")
+
+    # A captured motive and a constructor's own motive have independent
+    # ranks, even across type, natural and linear object arguments.
+    source.write_text("h : pi (0 r : nat -> type) (0 a : type) (0 q : nat -> type) "
+                      "(0 k : nat). a -o q k -o r k. "
+                      "%data box : nat -> type where "
+                      "seal : pi (0 a : type) (0 q : nat -> type) (0 k : nat). a -o q k -o box k. "
+                      "%end. %synth use : pi (0 r : nat -> type) (0 n : nat). box n -o r n.")
+    trace(source, "use = r n x => box_caseDep (i b => r i) {n} x (h (j => r j)).")
+
+    # A motive can compute on the erased subject in full LF. Dropping
+    # that argument would change this type. General induction and
+    # families with additional indices also lie outside this fragment.
+    source.write_text("p : nat -> type. z : p 0. %data box : nat -> type where "
+                      "empty : box 0. %end. %synth use : p 0.")
+    trace(source, "use = box_caseDep (i b => p i) {0} empty z.")
+    outside_fragment("use = box_caseDep (i b => p (box_case {nat} {i} b 0)) {0} empty z.")
+    outside_fragment("use = box_ind (i b => p i) {0} empty z.")
+
     for name, body in [
         ("fold", "vec_ind (k b y => vec k b) xs <b => nil, b k x tail ih => cons x ih>"),
         ("rebuild", "case xs return (k b y => vec k b) of | nil => nil | cons x rest => cons x rest end"),

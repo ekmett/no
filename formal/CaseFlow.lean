@@ -144,9 +144,11 @@ variable {h : Header} {g : Graph} {dag : String} {k i j slot : Nat} {qs : List G
 theorem mixed_read {s name form} (ok : IndexEvents.model h g = some s)
     (slotAt : h.objects[slot]? = some (name,form)) :
     ∃ b, IndexEvents.readTy [] form = some b ∧ s.globals[slot]? = some (Index.normal b) := by
-  simp [IndexEvents.model,IndexEvents.profile,Option.bind_eq_some_iff] at ok
+  simp [IndexEvents.model,IndexEvents.profile,Option.bind_eq_some_iff,-List.mapM_append] at ok
   obtain ⟨ts,_,⟨done,_⟩,rfl⟩ := ok
-  obtain ⟨_,read,hit⟩ := mapped_slot done slotAt
+  have slotHit : (h.objects ++ h.extra g)[slot]? = some (name,form) :=
+    (List.getElem?_append_left (List.getElem?_eq_some_iff.mp slotAt).choose).trans slotAt
+  obtain ⟨_,read,hit⟩ := mapped_slot done slotHit
   exact ⟨_,read,by simp [IndexEvents.Statement.globals,hit]⟩
 
 theorem mixed_slot {s name form t} (ok : IndexEvents.model h g = some s)
@@ -200,7 +202,8 @@ inductive Operand (h : Header) (g : Graph) (k : Nat) : Grade → Flow → Bool �
   | coreTy {s a} : core h = some s → (g.statement s).argument [] k = some a →
       Operand h g k .zero .skip false
   | ty {a} : IndexEvents.typeArg g [] k = some a → Operand h g k .zero .skip false
-  | motive {p} : IndexEvents.motiveArg g [] k = some p → Operand h g k .zero .skip false
+  | motive {j i p} : g.code j = some (.app i k) →
+      IndexEvents.motiveArg g [] i k = some p → Operand h g k .zero .skip false
 
 -- The last bit of Operand records whether this application inserts
 -- a sequence node. Only type and motive specializations omit it.
@@ -225,6 +228,13 @@ private theorem Reading.app (ok : Reading h g k qs u)
   | mixed head read typed =>
     cases read
     case natural arg => exact (no_ix graph src (by simp) arg).elim
+    case atMotive sf sp link =>
+      obtain ⟨rfl,rfl⟩ := CheckEvents.Node.app.inj (Option.some.inj (src.symm.trans link))
+      simp [Index.check] at typed
+      obtain ⟨rfl,tf⟩ := typed
+      refine ⟨.zero,_,_,_,false,.mixed head sf tf,?_,.motive src sp,rfl⟩
+      · simp only [mixedGrades,norm_grades,List.cons_prefix_cons,Index.instMotive]
+        exact ⟨trivial,motive_prefix ..⟩
     all_goals simp only [src,Option.some.injEq,CheckEvents.Node.app.injEq,reduceCtorEq] at *
     case app sf sx eq =>
       obtain ⟨rfl,rfl⟩ := eq
@@ -246,13 +256,6 @@ private theorem Reading.app (ok : Reading h g k qs u)
       refine ⟨.zero,_,_,_,false,.mixed head sf tf,?_,.ty sa,rfl⟩
       · simp only [mixedGrades,norm_grades,List.cons_prefix_cons,Index.instTy]
         exact ⟨trivial,mixed_prefix ..⟩
-    case atMotive sf sp eq =>
-      obtain ⟨rfl,rfl⟩ := eq
-      simp [Index.check] at typed
-      obtain ⟨rfl,tf⟩ := typed
-      refine ⟨.zero,_,_,_,false,.mixed head sf tf,?_,.motive sp,rfl⟩
-      · simp only [mixedGrades,norm_grades,List.cons_prefix_cons,Index.instMotive]
-        exact ⟨trivial,motive_prefix ..⟩
 
 -- Each field in declaration order refers back to the actual operand
 -- node. A classifying read supplies its type and unscaled resource flow.

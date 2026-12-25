@@ -258,6 +258,21 @@ with tempfile.TemporaryDirectory() as tmp:
     changed = signal.replace("low : signal. high", "high : signal. low")
     replay_declarations(changed + goal, original, same_plan=False)
 
+    # The installed dependent product retains each constructor's own
+    # result index. Changing it invalidates the graph before projection.
+    indexed = ("p : nat -> type. z : p 0. step : pi (0 i : nat). p i -o p (add i 1). "
+               "%data box : nat -> type where empty : box 0. "
+               "seal : pi (0 i : nat). p i -o box (add i 1). %end. ")
+    goal = "%synth use : pi (0 n : nat). box n -o p n."
+    source.write_text(indexed + goal)
+    original = prove(source, "use = n x => box_caseDep (i b => p i) {n} x <z,step>.", "case-index")
+    replay_declarations(indexed + spare + goal, original, same_plan=True)
+    source.write_text(indexed.replace("box (add i 1)", "box (add i 2)") + goal)
+    run(checker, "--events", dag, source, reject=True)
+    run(lean, "--verify-events", rows, dag, source, reject=True)
+    for record in (full, short):
+        run(lean, "--link-events", dag, source, plan, record, reject=True)
+
     # The motive captures f, x and m. Each must shift under the
     # remaining family, type and natural binders. Both uses of i become k.
     source.write_text("grid : type -> nat -> type. "
