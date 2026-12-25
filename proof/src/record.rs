@@ -77,8 +77,28 @@ pub(crate) fn parallel<T: Sync, U: Send>(
     })
 }
 
-pub(crate) fn value_fields(line: &str) -> Result<std::str::SplitWhitespace<'_>, String> {
-    let mut fields = line.split_whitespace();
+pub(crate) fn value_fields(mut line: &str) -> Result<impl Iterator<Item = &str>, String> {
+    let mut fields = std::iter::from_fn(move || {
+        if !line.as_bytes().first()?.is_ascii_graphic() {
+            line = line.trim_start();
+            if line.is_empty() {
+                return None;
+            }
+        }
+        // Only skip complete blocks of non-whitespace ASCII. End on a
+        // character boundary and use the Unicode predicate for the tail.
+        let mut tail = line;
+        while let Some(block) = tail.as_bytes().first_chunk::<16>() {
+            if !block.iter().fold(true, |all, c| all & c.is_ascii_graphic()) {
+                break;
+            }
+            tail = &tail[block.len()..];
+        }
+        let (last, rest) = tail.split_once(char::is_whitespace).unwrap_or((tail, ""));
+        let field = &line[..line.len() - tail.len() + last.len()];
+        line = rest;
+        Some(field)
+    });
     if fields.next() != Some("$values") {
         return Err("expected $values".into());
     }
@@ -448,6 +468,41 @@ fn product_offsets() {
                 b[j] = 0;
             }
             a[i] = 0;
+        }
+    }
+}
+
+#[test]
+fn full_fields_follow_unicode_whitespace() {
+    let compare = |line: &str| {
+        let mut expected = line.split_whitespace();
+        if expected.next() == Some("$values") {
+            assert!(value_fields(line).unwrap().eq(expected), "{line:?}");
+        } else {
+            assert_eq!(
+                value_fields(line).err().as_deref(),
+                Some("expected $values")
+            );
+        }
+    };
+    for text in [
+        "",
+        " ",
+        "\t$values",
+        "$values0",
+        "$values\u{b}1 ",
+        "$values 2",
+    ] {
+        compare(text);
+    }
+    // Move both separators and non-separators through the entire
+    // range of decimal lengths, including a final unterminated word.
+    for n in 0..=160 {
+        let run = "3".repeat(n);
+        for c in ('\0'..=' ').chain([
+            '\u{7f}', '\u{85}', '\u{a0}', '\u{2003}', '\u{200b}', '\u{3000}', 'λ', '𐀀',
+        ]) {
+            compare(&format!("\u{3000}$values  {run}{c}7\t\r{c}{run}"));
         }
     }
 }

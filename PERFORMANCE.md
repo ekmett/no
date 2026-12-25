@@ -484,6 +484,40 @@ with a 16 KiB buffer for large inputs. Doubling the 8 KiB budget
 saved another 0.020 ms in this comparison. The seven-wire control
 shows little benefit from batching.
 
+### Sparse edits and full records
+
+On the [revision benchmark](proof/examples/revision_cost.rs), changing
+one product and the complement reuses 2,046 of 2,049 exact checks.
+In a separately instrumented run of `d8b3626`, the entire integer
+gate walk, including the three required checks, took 2.3 µs for full
+input and 2.5 µs for compact input. Reading the full record took
+162 µs. A separate trial building a list of gate positions for each
+private wire needed 12,302 bytes of indices and 11 µs of setup on top
+of 16 µs for the tape. Even eliminating the whole walk would save
+less than 0.05% of a successful proof here. The session keeps the
+original walk.
+
+The [full reader](proof/src/record.rs) can advance across a block of
+graphic ASCII without a whitespace test on each Unicode scalar. Every
+skipped byte is a complete non-separator. The remaining suffix uses
+the ordinary Unicode whitespace predicate, including vertical tabs.
+An invalid field still stops reading before the next field is parsed.
+
+| Products | Opening | Prior | Proof ms before → after | Rejected pin µs before → after |
+| ---: | --- | --- | ---: | ---: |
+| 1,024 | Full | Same | 5.357 → 5.242 | 234.8 → 126.9 |
+| 1,024 | Full | Sparse | 5.358 → 5.246 | 234.1 → 125.3 |
+| 1,024 | Full | Dense | 6.017 → 5.891 | 877.8 → 752.2 |
+| 1,024 | Compact | Sparse | 5.204 → 5.210 | 84.9 → 84.3 |
+| 128 | Full | Sparse | 7.241 → 7.219 | 33.2 → 21.0 |
+
+These are medians of three alternating runs of `revision_cost` against
+`d8b3626` on Linux i9-12900K CPU 2, Rust 1.91.0 release optimization
+and `NO_JOBS=1`. Each run times seven calls after warmup. The long
+decimal tokens make scanning visible. The compact grammar has its own
+reader. Every successful retry matched the fresh Horner statement
+and proof bytes.
+
 ## Late 254-bit projection
 
 ```sh
