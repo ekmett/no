@@ -3869,6 +3869,16 @@ dispatch, LF elaboration and extraction of the source guards open.
 
 #### Ranking interleaved affine classes
 
+[RankTransport.lean](RankTransport.lean) separates the count from the
+order. An invertible change of labels on two duplicate-free finite
+supports preserves the count. The reference table `positions xs f ys`
+sends each original rank in `xs` to the position of its new label in
+`ys`. This is a permutation. `compose` follows the forward maps in
+order. `inverse` recovers the original rank using the inverse action,
+so undoing two changes visits the intermediate ranks in reverse order.
+Strictly increasing and decreasing maps need only the original rank
+or its reversal. The proof assumes no uniform spacing of values.
+
 [AffinePivots.lean](AffinePivots.lean) starts from affine equations,
 per-slot domains and a saturated public spine. Each class needs a public
 pivot and a bounded root window. The first unpinned slot of a class
@@ -5722,6 +5732,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ComputedReplay.recovered, correspondence and paid_eq](ComputedReplay.lean) | The interpreter checks every input against its source use and preserves the full paid prefix within each profile. | [Answer phases](../tests/bench/answer_trace.rs) |
 | [No.ReplayBudget.additive, reference and maximum](ReplayBudget.lean) | One-class trials against a shared reference determine the exact charge of the assembled source witness. | [Independent replay costs](#combining-independent-replay-costs) |
 | [No.ReplayBudget.from_roots, joint and admitted](ReplayProbes.lean) | Legal-rank probes produce an attaining witness and decide strict budget admission for the fixed reader. | [Original positions](SourceComponents.lean) |
+| [No.RankTransport.permutation, compose, inverse and No.AffineView.View.ranks](RankTransport.lean) | A support bijection reindexes ranks. Monotone and antitone maps simplify the permutation to the original or reversed order. | [Ranking interleaved affine classes](#ranking-interleaved-affine-classes) |
 | [No.AffinePivots.sum_rank and No.ComputedPivots.peak_rank](AffineOffsets.lean) | One-root offsets from rank zero add up to the rank of the assembled maximum-cost witness. | [Independent replay costs](#combining-independent-replay-costs) |
 | [No.ComputedPivots.inspected and text_threshold](AffineInspection.lean) | A successful inspection computes a legal maximum-cost witness and the exact strict budget boundary for generated decide text under the supplied visit model. | [Independent replay costs](#combining-independent-replay-costs) |
 | [No.ComputedPivots.legal_value, complete and text_iff](ReplayAdmission.lean) | Every probe of a supported active product is a source witness. Admission agrees with exhaustive replay at every allowance. | [Independent replay costs](#combining-independent-replay-costs) |

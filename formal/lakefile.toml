@@ -317,6 +317,7 @@ roots = [
   "ScaledObservation",
   "AffineProjection",
   "ComponentSizes",
+  "RankTransport",
   "AffinePivots",
   "ComputedPivots",
   "AffineListeners",

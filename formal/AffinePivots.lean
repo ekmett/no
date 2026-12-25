@@ -1,5 +1,6 @@
 import Rectangle
 import AffineProjection
+import RankTransport
 
 /- Rank by the first public slot of each affine class. A later slot can
    reverse the same root, even after a slot of a different class. Its
@@ -37,45 +38,10 @@ theorem orientation {f t i a roots}
             RankedRuns.size roots - 1 - j else j)).map (f.view i).eval := by
   obtain ⟨normal,hit⟩ := axis_ok built
   obtain ⟨base,root⟩ := Rectangle.collect_ok runs
-  let v := f.view i
-  let xs := RankedRuns.values roots
-  let ordered := if v.reflected then xs.reverse else xs
-  have increasing : (ordered.map v.eval).Pairwise (· < ·) := by
-    rw [List.pairwise_map]
-    unfold ordered
-    split
-    · next rev =>
-      rw [List.pairwise_reverse]
-      apply base.sorted.imp
-      intro x y lt
-      simp [View.eval,rev]; omega
-    · next asc =>
-      apply base.sorted.imp
-      intro x y lt
-      simp [View.eval,asc]; omega
-  have key (x : Int) : x ∈ RankedRuns.values a ↔ x ∈ ordered.map v.eval := by
-    rw [hit,List.mem_map]
-    have mem (y) : y ∈ ordered ↔ (Projection.read t (f.root i)).allows y := by
-      unfold ordered xs
-      split <;> simp [root y]
-    constructor
-    · exact fun ok => ⟨_,(mem _).mpr ok,v.undo x⟩
-    · rintro ⟨y,hy,rfl⟩
-      rw [View.cancel]; exact (mem y).mp hy
-  have eq : RankedRuns.values a = ordered.map v.eval := by
-    have nd {zs : List Int} (strict : zs.Pairwise (· < ·)) : zs.Nodup :=
-      strict.imp (fun lt => Int.ne_of_lt lt)
-    apply List.Perm.eq_of_sorted (fun _ _ _ _ h g => (Int.lt_asymm h g).elim)
-      normal.sorted increasing
-    apply List.perm_iff_count.mpr
-    intro x
-    rw [List.Nodup.count (nd normal.sorted),List.Nodup.count (nd increasing)]
-    split <;> split <;> grind
-  simp only [← RankedRuns.length,eq,List.length_map,RankedRuns.select_eq,List.getElem?_map]
-  unfold ordered v xs
-  split <;> simp
-  intro j bound
-  rw [List.getElem?_reverse bound]
+  simp only [← RankedRuns.length,RankedRuns.select_eq]
+  apply (f.view i).ranks base.sorted normal.sorted
+  intro x
+  simpa [root] using hit x
 
 def axes (f : Forest) (t : Table) (args : List Arg) :=
   (pivots f.root [] args).mapM (axis f t)
