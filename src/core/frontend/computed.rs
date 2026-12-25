@@ -72,6 +72,16 @@ impl Program {
     pub(crate) fn resolve_heads(&mut self, k: &mut Kernel) -> Result<(), String> {
         let scope = self.scope.clone();
         let visible = |name: &str| crate::lf_parse::visible(&scope, name);
+        if self
+            .queries
+            .iter()
+            .any(|q| q.computed.signed.contains(&None))
+        {
+            return Err("computed argument requires nat but its arithmetic is signed".into());
+        }
+        let dependent = self.queries.iter().any(|q| {
+            !q.computed.signed.is_empty() || q.computed.natural.iter().any(|(_, ty)| ty.is_some())
+        });
         let mut known = HashMap::new();
         for c in &mut self.clauses {
             let Some(label) = c.constructor.as_deref() else {
@@ -137,21 +147,36 @@ impl Program {
                 }
             }
         }
-        self.resolve_visibility(k, visible)
+        self.resolve_visibility(k, visible, dependent)
     }
 }
 
 #[derive(Default)]
 pub(super) struct Operands {
     inputs: Vec<Id>,
+    // A missing selector means the domain is statically natural.
+    natural: Vec<(Id, Option<Id>)>,
+    // An explicitly signed expression requires its selected domain to be int.
+    pub(super) signed: Vec<Option<Id>>,
     // Query coordinate, source declaration and exact LF value.
     constants: BTreeMap<Id, (Id, Value)>,
 }
 
 impl Operands {
-    pub(super) fn instantiate(&self, heap: &mut [Term]) {
+    pub(super) fn instantiate(&self, heap: &mut Vec<Term>, setup: &mut Vec<Id>) {
         for (&slot, &(_, v)) in &self.constants {
             heap[slot] = Term::Num(v.number);
+        }
+        for &(input, domain) in &self.natural {
+            setup.push(heap.len());
+            heap.push(match domain {
+                None => Term::Call(builtin::NATURAL.into(), vec![input]),
+                Some(ty) => Term::Call(builtin::INPUT_DOMAIN.into(), vec![ty, input]),
+            });
+        }
+        for &ty in self.signed.iter().flatten() {
+            setup.push(heap.len());
+            heap.push(Term::Call(builtin::INPUT_DOMAIN.into(), vec![ty]));
         }
     }
 }
@@ -169,6 +194,13 @@ impl Query {
 
     pub fn inputs(&self) -> &[Id] {
         &self.computed.inputs
+    }
+
+    pub fn natural_inputs(&self) -> impl Iterator<Item = Id> + '_ {
+        self.computed
+            .natural
+            .iter()
+            .filter_map(|&(id, ty)| ty.is_none().then_some(id))
     }
 
     pub(crate) fn constants(&self) -> impl Iterator<Item = Id> + '_ {
@@ -210,8 +242,16 @@ impl Query {
 
     // ANF numbers variables by first occurrence. Visiting uses before
     // definitions removes every temporary, even one shared by several uses.
-    pub(super) fn resolve_operands(&mut self, k: &mut Kernel) -> Result<(), String> {
+    pub(super) fn resolve_operands(
+        &mut self,
+        k: &mut Kernel,
+        roots: Vec<(Id, Option<Id>)>,
+    ) -> Result<(), String> {
         let mut slots = BTreeSet::new();
+        let mut natural = HashMap::<Id, BTreeSet<Option<Id>>>::new();
+        for (out, domain) in roots {
+            natural.entry(out).or_default().insert(domain);
+        }
         // Direct indices and arithmetic operands use the same scalar
         // interpretation. A bare query variable already appears in the goal.
         if let Term::Call(_, args) = &self.nodes[self.root] {
@@ -225,13 +265,37 @@ impl Query {
         for &g in self.setup.iter().rev() {
             let (out, _, args) = self.definition(g)?;
             slots.remove(&out);
+            // Replay propagates signed input sorts to their results.
+            // A single natural use therefore constrains all contributing
+            // source inputs, even for a shared intermediate.
+            let required = natural.remove(&out);
             for &arg in args {
-                slots.insert(self.operand(arg).0);
+                let (id, cast) = self.operand(arg);
+                slots.insert(id);
+                if cast {
+                    natural.entry(id).or_default().insert(None);
+                } else if let Some(domains) = &required {
+                    natural
+                        .entry(id)
+                        .or_default()
+                        .extend(domains.iter().copied());
+                }
             }
         }
         for id in slots {
             match &self.nodes[id] {
-                Term::Free => self.computed.inputs.push(id),
+                Term::Free => {
+                    self.computed.inputs.push(id);
+                    if let Some(domains) = natural.remove(&id) {
+                        if domains.contains(&None) {
+                            self.computed.natural.push((id, None));
+                        } else {
+                            self.computed
+                                .natural
+                                .extend(domains.into_iter().map(|ty| (id, ty)));
+                        }
+                    }
+                }
                 Term::Call(name, args) if args.is_empty() => {
                     // Names have passed source scope resolution. An opaque
                     // declaration cannot turn into a witness slot.

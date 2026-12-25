@@ -113,6 +113,39 @@ with tempfile.TemporaryDirectory() as d:
     verify(shared.replace("(X+1) (X*X)","X (X*X)"),example,reject=True)
     verify(shared.replace("(X+1) (X*X)","(_+1) (_+1)"),"%check a : p 3 4. %inputs 2 3.")
     verify(shared.replace("(X+1) (X*X)","(sub 5 2) 4"),"%check a : p 3 4.",reject=True)
+    natural = "p : nat -> type. a : p 0. %query p (X+1)."
+    signed = natural.replace("nat ->", "int ->")
+    assert run(natural).strip() == "no_answer"
+    negative = run(signed, "--proof")
+    assert "%inputs -1." in negative
+    verify(signed, negative)
+    verify(natural, negative, reject=True)
+    for expr in ("int_add X 1", "sub X 0", "int_mul X X", "X+(-0)", "of_nat (X+1)"):
+        assert "requires nat" in run(natural.replace("X+1", expr), reject=True)
+    for expr in ("of_nat (X+1)", "int_add (of_nat (X+1)) 0"):
+        widened = signed.replace("X+1", expr)
+        assert run(widened).strip() == "no_answer"
+        verify(widened, negative, reject=True)
+    # The same omitted type is a natural in one clause and an integer
+    # in another. A negative preimage is available only in the latter.
+    polymorphic = ("n : type = nat. p : {0 a : type} -> a -> type. "
+                   "bad : p {n} 0. good : p {int} 0. %query p (X+1).")
+    assert run(polymorphic).strip() == "p {int} 0"
+    verify(polymorphic, run(polymorphic, "--proof"))
+    nested = ("box : type. wrap : {0 a : type} -> a -> box. p : box -> type. "
+              "bad : p (wrap {nat} 0). good : p (wrap {int} 0). %query p (wrap (X+1)).")
+    assert run(nested).strip() == "p (wrap {int} 0)"
+    verify(nested, run(nested, "--proof"))
+    bounded = "p : nat -> type = n => lt n 4. %query p (X+1)."
+    verify(bounded, run(bounded, "--proof"))
+    verify(bounded, run(bounded, "--proof", "--draw-answers"))
+    # A shared input is constrained by every use, including through
+    # a transparent domain and a wide, named arithmetic operand.
+    big = 2**270
+    shared = (f"d : type = nat. w : nat = {big}. p : int -> d -> type. "
+              f"bad : p -{big} 0. good : p 0 {big}. %query p (int_add X 0) (add w X).")
+    assert run(shared).strip() == f"p 0 {big}"
+    verify(shared, run(shared, "--proof"))
     # The source supplies typed constants. A positive int stays signed,
     # including under a nested operation and at zero.
     named="z : int = 0. p : int -> type. a : p 3. %query p (z+3)."

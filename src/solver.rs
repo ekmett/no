@@ -703,6 +703,20 @@ impl State {
         if name == builtin::NEGATE {
             return self.decision(id, p);
         }
+        if name == builtin::INPUT_DOMAIN {
+            // A constructor fixes the sort of this computed argument.
+            // Turn the resulting guard into an ordinary natural bound,
+            // so it participates in propagation as well as checking.
+            match self.head_index(self.get(args[0])) {
+                Some(HeadIndex::IntType) => return Step::Done,
+                Some(HeadIndex::NatType) if args.len() == 1 => return Step::Fail,
+                Some(HeadIndex::NatType) => {
+                    self.heap[id] = Term::Call(builtin::NATURAL.into(), vec![args[1]]);
+                    return self.primitive(builtin::NATURAL, &args[1..], p).unwrap();
+                }
+                _ => return Step::Wait,
+            }
+        }
         if name == "$values" {
             for &v in &args {
                 if let Some(n) = self.num(v, p) {

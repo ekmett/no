@@ -6,6 +6,7 @@ use super::Kernel;
 // Internal connectives never participate in source name resolution.
 pub const NEGATE: &str = "$not";
 pub const BOTH: &str = "$both";
+pub const INPUT_DOMAIN: &str = "$input_domain";
 
 // '$' cannot occur in a source identifier. Keep the internal identity and
 // the original spelling for answers and evidence in the same table.

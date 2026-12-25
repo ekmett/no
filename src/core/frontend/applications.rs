@@ -2,7 +2,7 @@
 //! declaration determines both where search inserts a fresh index and
 //! where reconstruction must put braces around its value.
 use super::{Binder, Frame, HashMap, HashSet, HeadIndex, Id, Kernel, Node, Program, Query, Term};
-use crate::lf::{MAX_CHECK_DEPTH, TYPE};
+use crate::lf::{MAX_CHECK_DEPTH, NAT, TYPE};
 use crate::usage::Qty;
 use std::collections::BTreeMap;
 
@@ -33,7 +33,19 @@ impl Signatures {
     }
 }
 
-type Expansions = BTreeMap<Id, Vec<Option<Id>>>;
+// A computed argument can have a fixed natural domain or depend on
+// an earlier, possibly implicit, type argument of its application.
+struct Demand {
+    parent: Id,
+    expression: Id,
+    parameter: Option<(Id, usize)>,
+}
+
+#[derive(Default)]
+pub(super) struct Expansions {
+    fields: BTreeMap<Id, Vec<Option<Id>>>,
+    demands: Vec<Demand>,
+}
 
 impl Frame<'_> {
     pub(super) fn expansions(
@@ -46,7 +58,7 @@ impl Frame<'_> {
             if !self.braced.is_empty() {
                 return Err("braced arguments require a typed query".into());
             }
-            return Ok(Expansions::new());
+            return Ok(Expansions::default());
         }
         // Only the alignment of source slots escapes. Temporary LF terms
         // and neutral placeholders are discarded, including on failure.
@@ -56,7 +68,8 @@ impl Frame<'_> {
             frame: self,
             signatures,
             prefix: HashMap::new(),
-            result: Expansions::new(),
+            parameters: HashMap::new(),
+            result: Expansions::default(),
         };
         let result = projection.visit(root);
         projection.k.discard_failed(mark);
@@ -75,10 +88,22 @@ struct Projection<'a, 'b> {
     frame: &'a Frame<'b>,
     signatures: &'a mut Signatures,
     prefix: HashMap<Id, Prior>,
+    parameters: HashMap<Id, (Id, usize)>,
     result: Expansions,
 }
 
 impl Projection<'_, '_> {
+    fn domain(&mut self, expected: Option<Id>, lists: usize) -> Result<Option<Id>, String> {
+        let mut domain = expected.map(|ty| self.shape(ty)).transpose()?;
+        for _ in 0..lists {
+            domain = domain
+                .and_then(|ty| self.k.list_element(ty))
+                .map(|ty| self.shape(ty))
+                .transpose()?;
+        }
+        Ok(domain)
+    }
+
     // In a function-valued field a positional prefix may already be the
     // required partial application. Only a known value domain permits
     // interpreting an unmarked short spine as a saturated application.
@@ -107,13 +132,7 @@ impl Projection<'_, '_> {
             }
             return Ok(None);
         }
-        let mut domain = expected.map(|ty| self.shape(ty)).transpose()?;
-        for _ in 0..lists {
-            domain = domain
-                .and_then(|ty| self.k.list_element(ty))
-                .map(|ty| self.shape(ty))
-                .transpose()?;
-        }
+        let domain = self.domain(expected, lists)?;
         let saturated = domain.is_some_and(|ty| self.k.rigid_head(ty).is_some() || ty == TYPE);
         if marked.is_none() && !saturated {
             return Ok(None);
@@ -182,7 +201,7 @@ impl Projection<'_, '_> {
         let Ok(mut head) = self.k.lookup(name) else {
             return Ok(None);
         };
-        let count = self.result.get(&slot).map_or(args.len(), Vec::len);
+        let count = self.result.fields.get(&slot).map_or(args.len(), Vec::len);
         if count > self.signatures.parameters(self.k, name)?.len() {
             return Ok(None);
         }
@@ -192,6 +211,7 @@ impl Projection<'_, '_> {
         for i in 0..count {
             let Some(x) = self
                 .result
+                .fields
                 .get(&slot)
                 .map_or_else(|| Some(args[i]), |xs| xs[i])
             else {
@@ -297,31 +317,51 @@ impl Projection<'_, '_> {
 
     fn visit(&mut self, root: Id) -> Result<(), String> {
         enum Work {
-            Enter(Id, Option<Id>, usize),
+            Enter(Id, Option<Id>, usize, Id),
             Spine(Id, usize, Option<Id>),
         }
         use Work::*;
-        let mut pending = vec![Enter(root, Some(TYPE), 0)];
+        let mut pending = vec![Enter(root, Some(TYPE), 0, root)];
         while let Some(task) = pending.pop() {
             let (slot, i, ty) = match task {
-                Enter(slot, expected, lists) => {
+                Enter(slot, expected, lists, parent) => {
                     let (name, args) = match &self.frame.nodes[slot] {
                         Term::Call(name, args) => (name, args),
                         Term::Cons(x, xs) => {
                             // A list's head receives its element domain.
                             // Its tail retains the whole list domain.
-                            pending.push(Enter(*xs, expected, lists));
-                            pending.push(Enter(*x, expected, lists + 1));
+                            pending.push(Enter(*xs, expected, lists, parent));
+                            pending.push(Enter(*x, expected, lists + 1, parent));
                             continue;
                         }
                         Term::Apply(_, args) => {
-                            pending.extend(args.iter().rev().map(|&x| Enter(x, None, 0)));
+                            pending.extend(args.iter().rev().map(|&x| Enter(x, None, 0, slot)));
                             continue;
                         }
                         _ => continue,
                     };
+                    // Only a computed argument can require a domain guard
+                    // on hidden inputs. Keep the consumer until overload
+                    // resolution distinguishes lt from int_lt and so on.
+                    if crate::anf::arithmetic(name, args.len()).is_some()
+                        || matches!(
+                            (name.as_str(), args.len()),
+                            ("add" | "mul", 2) | ("of_nat", 1)
+                        )
+                    {
+                        if let Some(domain) = self.domain(expected, lists)? {
+                            let parameter = self.parameters.get(&domain).copied();
+                            if domain == NAT || parameter.is_some() {
+                                self.result.demands.push(Demand {
+                                    parent,
+                                    expression: slot,
+                                    parameter,
+                                });
+                            }
+                        }
+                    }
                     if let Some(fields) = self.align(slot, name, args, expected, lists)? {
-                        self.result.insert(slot, fields);
+                        self.result.fields.insert(slot, fields);
                     }
                     let ty = self.k.lookup(name).ok().map(|h| self.k.constant_type(h));
                     (slot, 0, ty)
@@ -331,7 +371,7 @@ impl Projection<'_, '_> {
             let Term::Call(_, args) = &self.frame.nodes[slot] else {
                 unreachable!()
             };
-            let fields = self.result.get(&slot);
+            let fields = self.result.fields.get(&slot);
             let count = fields.map_or(args.len(), Vec::len);
             if i == count {
                 continue;
@@ -341,7 +381,7 @@ impl Projection<'_, '_> {
             let Some(Node::Pi(grade, domain, body, _)) = shape.map(|t| self.k.node(t)) else {
                 pending.push(Spine(slot, i + 1, None));
                 if let Some(x) = supplied {
-                    pending.push(Enter(x, None, 0));
+                    pending.push(Enter(x, None, 0, slot));
                 }
                 continue;
             };
@@ -350,6 +390,7 @@ impl Projection<'_, '_> {
                     body
                 } else {
                     let marker = self.k.symbol("_".into());
+                    self.parameters.insert(marker, (slot, i));
                     if let Some(slot) = supplied {
                         self.prefix.insert(
                             marker,
@@ -365,7 +406,7 @@ impl Projection<'_, '_> {
                 pending.push(Spine(slot, i + 1, Some(rest)));
             }
             if let Some(x) = supplied {
-                pending.push(Enter(x, Some(domain), 0));
+                pending.push(Enter(x, Some(domain), 0, slot));
             }
         }
         Ok(())
@@ -375,12 +416,18 @@ impl Projection<'_, '_> {
 impl Query {
     // ANF has already numbered source variables and computations. Fresh
     // implicit fields occupy new slots, so sharing and input order survive.
-    pub(super) fn expand(&mut self, expansions: Expansions, ids: &[Id]) -> Result<(), String> {
-        if !expansions.is_empty() {
+    pub(super) fn expand(
+        &mut self,
+        k: &mut Kernel,
+        expansions: Expansions,
+        ids: &[Id],
+        signed: &[bool],
+    ) -> Result<(), String> {
+        if !expansions.fields.is_empty() {
             let mut pattern = self.nodes.clone();
             // Source applications are numbered children first. Allocate
             // holes in the original outer-to-inner search order.
-            for (slot, args) in expansions.into_iter().rev() {
+            for (slot, args) in expansions.fields.into_iter().rev() {
                 let mut expanded = Vec::new();
                 for arg in args {
                     expanded.push(match arg {
@@ -400,7 +447,31 @@ impl Query {
             self.pattern = Some(pattern);
         }
 
-        Ok(())
+        // An arithmetic parent became a temporary, so its own context
+        // determines the sort. Promoted comparisons now accept integers.
+        let mut roots = Vec::new();
+        for demand in expansions.demands {
+            let Term::Call(name, _) = &self.nodes[ids[demand.parent]] else {
+                continue;
+            };
+            if matches!(name.as_str(), "int_lt" | "int_ne") {
+                continue;
+            }
+            let domain = if let Some((head, pos)) = demand.parameter {
+                let Term::Call(_, args) = &self.pattern()[ids[head]] else {
+                    return Err("missing query type argument".into());
+                };
+                Some(args[pos])
+            } else {
+                None
+            };
+            if signed[demand.expression] {
+                self.computed.signed.push(domain);
+            } else {
+                roots.push((ids[demand.expression], domain));
+            }
+        }
+        self.resolve_operands(k, roots)
     }
 }
 
@@ -420,7 +491,9 @@ impl Program {
         &mut self,
         k: &mut Kernel,
         visible: impl Fn(&str) -> bool,
+        dependent: bool,
     ) -> Result<(), String> {
+        let mut sorts = HashMap::new();
         for c in self.clauses.iter_mut().filter(|c| c.constructor.is_some()) {
             for (i, node) in c.nodes.iter().enumerate() {
                 if let Term::Call(name, args) = node {
@@ -428,6 +501,23 @@ impl Program {
                         c.indices.push((i, HeadIndex::Private));
                     } else if !args.is_empty() {
                         self.signatures.parameters(k, name)?;
+                    } else if dependent && k.declared(name) {
+                        // A type selected by a constructor can itself be
+                        // nested. Only visible, checked sorts can resolve it.
+                        let decl = k.lookup(name)?;
+                        if k.constant_type(decl) == TYPE {
+                            let sort = match sorts.entry(decl) {
+                                std::collections::hash_map::Entry::Occupied(e) => *e.get(),
+                                std::collections::hash_map::Entry::Vacant(e) => {
+                                    *e.insert(k.whnf(decl)?)
+                                }
+                            };
+                            match sort {
+                                NAT => c.indices.push((i, HeadIndex::NatType)),
+                                crate::lf::INT => c.indices.push((i, HeadIndex::IntType)),
+                                _ => (),
+                            }
+                        }
                     }
                 }
             }

@@ -241,6 +241,12 @@ impl<'a> Graph<'a> {
         for &g in query.setup.iter().chain([&query.root]) {
             b.goal(top, &nodes, g)?;
         }
+        // Keep the same lower bounds when solving the projected equations.
+        // Natural wires already carry this condition in the emitted AIR.
+        for slot in query.natural_inputs() {
+            let id = b.scalar(top, &nodes, slot)?;
+            b.factor(top, Relation::Domain(Sort::Nat, [id]));
+        }
         let Term::Call(_, ports) = &nodes[query.root] else {
             return Err("expected scalar query".into());
         };

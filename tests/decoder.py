@@ -273,6 +273,20 @@ with tempfile.TemporaryDirectory() as directory:
         assert "--draw-answers" in run(invalid,"--draw-answers",error=True)
     computed="p : nat -> type. a : p 2. b : p 3. c : p 2. %query all p (X+1)."
     assert sorted(run(computed,"--draw-answers"))==["p 2","p 3"]
+    # A natural result cannot use X = -1 to reach zero. This must only
+    # eliminate that preimage, leaving every legal answer reachable.
+    for expr in ("X+1", "add 1 X", "(X+1)*2"):
+        goal = f"p : nat -> type = n => lt n 4. %query all p ({expr})."
+        expected = ["p 2"] if "*" in expr else ["p 1", "p 2", "p 3"]
+        assert sorted(run(goal)) == expected
+        assert sorted(run(goal, "--draw-answers")) == expected
+    # Both inputs range over naturals. All four preimages certify the
+    # same answer, including in the bounded arithmetic witness search.
+    sums = "p : nat -> type = n => not (ne n 3). %query all p (X+Y)."
+    assert classes(sums) == (["p 3"], {"p 3": (4, 1)}, (0, 0))
+    witness, = run(sums.replace("query all", "query"), "--air-witness", "32")
+    tag, *values = witness.split()
+    assert tag == "$values" and sorted(map(int, values)) in ([0, 3, 3], [1, 2, 3])
     # Opposite hidden inputs establish one observable square. The source
     # keeps both obligations while the draw samples the resulting answer.
     roots="p : int -> type. a : p 4. %query all p (int_mul X X)."

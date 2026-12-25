@@ -80,6 +80,8 @@ impl Argument {
 #[derive(Clone, Copy)]
 pub enum HeadIndex {
     Named(Word),
+    NatType,
+    IntType,
     Private,
 }
 
@@ -254,7 +256,7 @@ impl Frame<'_> {
     // Resolve overloaded LF heads while operands still precede their
     // users. ANF will replace every intermediate by an untyped temporary.
     // Only arithmetic carries a signed sort through to its parent.
-    fn resolve_arithmetic(&mut self, k: &mut Kernel) -> Result<(), String> {
+    fn resolve_arithmetic(&mut self, k: &mut Kernel) -> Result<Vec<bool>, String> {
         let mut signed = vec![false; self.nodes.len()];
         for i in 0..self.nodes.len() {
             let (prior, rest) = self.nodes.split_at_mut(i);
@@ -291,7 +293,7 @@ impl Frame<'_> {
             }
             signed[i] = crate::anf::signed_result(name, args.len(), integer);
         }
-        Ok(())
+        Ok(signed)
     }
     fn put(&mut self, term: Term) -> Id {
         let id = self.nodes.len();
@@ -569,7 +571,7 @@ impl Program {
         };
         let call = f.goal(k, t).ok_or("expected a query goal".to_string())?;
         let expansions = f.expansions(k, &mut self.signatures, call)?;
-        f.resolve_arithmetic(k)?;
+        let signed = f.resolve_arithmetic(k)?;
         let mut setup = vec![call];
         let ids = crate::anf::normalize(&mut f.nodes, &mut [], &mut setup);
         let root = setup.pop().ok_or("expected a query goal".to_string())?;
@@ -583,8 +585,7 @@ impl Program {
         let mut q = Query::new(f.nodes, setup, root, all);
         q.bindings = bindings;
         if q.typed(k) {
-            q.resolve_operands(k)?;
-            q.expand(expansions, &ids)?;
+            q.expand(k, expansions, &ids, &signed)?;
         }
         self.queries.push(q);
         Ok(())
@@ -625,8 +626,8 @@ impl Query {
 
     pub fn instantiate(&self) -> (Vec<Term>, Vec<Id>) {
         let mut heap: Vec<_> = self.pattern().iter().map(|t| t.shift(0)).collect();
-        self.computed.instantiate(&mut heap);
         let mut setup = self.setup.clone();
+        self.computed.instantiate(&mut heap, &mut setup);
         lower_casts(&mut heap, &mut setup);
         (heap, setup)
     }
