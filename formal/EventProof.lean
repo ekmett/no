@@ -1,5 +1,7 @@
+import Candidates
 import CompareText
 import EventText
+import Residual
 import Scalar
 import UseCount
 
@@ -196,6 +198,12 @@ private theorem gate_bound (f : Flow) (i : Nat) :
   induction f generalizing i <;>
     simp_all [gates,emptyGates,Bridge.exponent] <;> grind only
 
+private theorem plan_bound (dag : String) (f : Flow) :
+    Bridge.bits (plan dag f).width (plan dag f).gates ≤ 257 := by
+  apply Bridge.bits_least.mpr
+  simp [plan,emptyGates,Bridge.exponent]
+  exact gate_bound _ _
+
 -- For one prepared integer opening of an invalid quantitative judgment,
 -- at most one of these characteristics can admit a full linked trace.
 theorem invalid_count {s dag inputs xs qs} (p : Program s)
@@ -209,10 +217,7 @@ theorem invalid_count {s dag inputs xs qs} (p : Program s)
   have fail : Record.check (plan dag p.flow) inputs = false :=
     Bool.eq_false_iff.mpr fun h => wrong (verified p h)
   have bound := rejected_count ready fail sep large passes
-  have bits : Bridge.bits (plan dag p.flow).width (plan dag p.flow).gates ≤ 257 := by
-    apply Bridge.bits_least.mpr
-    simp [plan,emptyGates,Bridge.exponent]
-    exact gate_bound _ _
+  have n := plan_bound dag p.flow
   omega
 
 def obligation (dag source : String) : Option (Statement × Plan) := do
@@ -287,6 +292,31 @@ theorem produced {rows dag source record} (ok : valuesText rows dag source = som
   exact ⟨Compare.render p,by simp [planText,ho,decode,guard],
     by simp [linkText,ho,decode,read,valid,guard]⟩
 
+-- This is the reduced trace layout. FrequentAt quantifies over many
+-- successful outside challenges and fold paths for an authenticated
+-- oracle. A single sampled proof does not provide this hypothesis.
+theorem frequent_link {dag source tape record p inputs xs qs}
+    (built : planText dag source = some tape)
+    (decoded : TextRecord.decodePlan tape = some p)
+    (opening : Boundary.record p record = some inputs)
+    (ready : prepare p inputs = some xs)
+    (exactDefs : Accept ((Boundary.definitions p).map AffineTape.Def.gate) (values xs))
+    (unique : List.Nodup qs) (cert : ∀ q ∈ qs, Candidates.Certified q)
+    (passes : ∀ q ∈ qs, SampledTrace.FrequentAt (Boundary.residuals p) (values xs) q)
+    (many : 1 < qs.length) :
+    linkText dag source tape record = true := by
+  obtain ⟨sep,large⟩ := Candidates.bounds unique cert
+  have bound : Bridge.bits p.width p.gates ≤ 257 := by
+    obtain ⟨_,_,term,_,_,_,_,ht⟩ := emitted built
+    obtain rfl := Option.some.inj (ht.symm.trans decoded)
+    exact plan_bound dag term.flow
+  have lower := Residual.bits_le p
+  have checked := Residual.frequent ready exactDefs sep large passes (by omega)
+  simp [planText,guard,Option.bind_eq_some_iff] at built
+  obtain ⟨_,_,hp,read,rfl⟩ := built
+  obtain rfl := Option.some.inj (read.symm.trans decoded)
+  simp [linkText,hp,read,opening,checked,guard]
+
 theorem text_evidence {dag source tape record} (ok : linkText dag source tape record = true) :
     ∃ s g, ∃ p : Program (EventText.Graph.statement g s), ∃ inputs,
       EventText.signature source = some s ∧ EventText.graph s dag = some g ∧
@@ -307,6 +337,7 @@ theorem text_evidence {dag source tape record} (ok : linkText dag source tape re
 #print axioms verified
 #print axioms invalid_count
 #print axioms emitted
+#print axioms frequent_link
 #print axioms produced
 #print axioms text_evidence
 end No.EventProof

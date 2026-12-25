@@ -134,10 +134,16 @@ the exact event serialization to `--verify-events`. The plan uses 256-bit
 words and the ordinary 4,096-slot limit. For one fixed bounded opening
 of an invalid term, `invalid_count` allows a full linked trace for at
 most one of any set of pairwise coprime characteristics of at least
-\(2^{253}\). This experiment reveals the assignment and requires full
-replay. The sampled proof has separate
-[projection assumptions](SOUNDNESS.md). The Lean theorem covers the
-integer link and assumes no correctness of the Rust proof generator.
+\(2^{253}\).
+
+For the reduced trace, `frequent_link` derives acceptance by the same
+integer linker. It assumes a fixed prepared record, exact replay of
+omitted definitions and [frequent acceptance](formal/SampledTrace.lean)
+at two or more distinct certified primes. This last condition quantifies
+over many outside challenges and authenticated query paths. One successful
+`--verify-projection` run cannot establish it. The [projection model](SOUNDNESS.md)
+assumes the opening and transcript are correctly linked. This experiment
+reveals the assignment and the integer linker performs full replay.
 
 ### From events to algebraic constraints
 
