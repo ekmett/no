@@ -43,6 +43,60 @@ pub fn matching<T>(k: &mut Kernel, run: impl FnOnce(&mut Matcher<'_>) -> T) -> T
     run(&mut Matcher(Elab::new(k, &written, &[], None)))
 }
 
+// Find erased parameters determined by a saturated application's result
+// alone. Unknown source arguments are rigid markers, distinct from the
+// fresh holes for this application. No equation may survive the match.
+pub(crate) fn result_fields(
+    k: &mut Kernel,
+    names: &Scope,
+    head: Id,
+    arity: usize,
+    expected: Id,
+) -> Result<Vec<(usize, Id)>, String> {
+    let written = HashSet::new();
+    let mut e = Elab::new(k, &written, &[], None);
+    e.names = Some(names);
+    let mut ty = e.k.constant_type(head);
+    let mut holes = Vec::new();
+    for i in 0..arity {
+        ty = e.k.whnf(ty)?;
+        let Pi(q, dom, body, vis) = e.k.node(ty) else {
+            return Ok(Vec::new());
+        };
+        if e.k.fixed_under(body, 0) {
+            ty = body;
+            continue;
+        }
+        let hole = e.fresh(head, i + 1);
+        if q == Qty::Zero && vis == Binder::Implicit {
+            let domain = e.k.whnf(dom)?;
+            if matches!(domain, TYPE | NAT) {
+                holes.push((i, hole, domain));
+            }
+        }
+        ty = e.k.subst(body, hole)?;
+    }
+    if holes.is_empty() || !e.compatible(ty, expected, 0)? {
+        return Ok(Vec::new());
+    }
+    e.constrain(ty, expected, 0)?;
+    let result = e.copy(ty, 0, 0, None, false)?;
+    if !e.k.equal(result, expected)? {
+        return Ok(Vec::new());
+    }
+    let mut fields = Vec::new();
+    for (i, hole, domain) in holes {
+        if e.holes[&hole].solution.is_some() {
+            let value = e.copy(hole, 0, 0, None, true)?;
+            if e.k.fixed_under(value, 0) {
+                e.k.check_closed(value, domain, false)?;
+            }
+            fields.push((i, value));
+        }
+    }
+    Ok(fields)
+}
+
 pub struct Matcher<'a>(Elab<'a>);
 
 impl Matcher<'_> {

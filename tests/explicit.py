@@ -182,9 +182,38 @@ with tempfile.TemporaryDirectory() as tmp:
     chosen = run(no, "--proof", source)
     compile_proof(source, chosen)
     verify(source, "%check signed : p {int} [-0].", reject=True)
-    for invalid in ("cons {nat} 0 (nil {int})", "other {nat} 0 nil"):
-        source.write_text(signatures + f"%query p ({invalid}).")
-        assert run(no, source).strip() == "no_answer"
+    source.write_text(signatures + "%query p (cons {nat} 0 (nil {int})).")
+    run(no, source, reject=True)
+    source.write_text(signatures + "%query p (other {nat} 0 nil).")
+    assert run(no, source).strip() == "no_answer"
+    # No constructor in the clause head can fill either omitted type.
+    # The application's expected result determines both of them.
+    any_list = many + "p : many int -> type. accept : pi (0 xs : many int). p xs. "
+    source.write_text(any_list + "%query p (cons 0 nil).")
+    term = run(no, "--proof", source)
+    graph = compile_proof(source, term)
+    source.write_text(any_list + "%query p (cons {nat} 0 (nil {nat})).")
+    run(no, source, reject=True)
+    verify(source, term, reject=True)
+    verify(source, graph, reject=True)
+    # A prior parameter also fixes the domain of a nested application.
+    source.write_text("box : type -> type. pack : {0 t : type} -> t -> box t. "
+                      "p : pi (0 t : type). box t -> type. "
+                      "accept : pi (0 t : type) (0 x : box t). p t x. "
+                      "%query p (box int) (pack (pack 0)).")
+    compile_proof(source, run(no, "--proof", source))
+    # Either sort gives an independent LF proof. Do not guess a sort,
+    # including when another clause has a fully determined answer.
+    open_list = many + ("p : {0 t : type} -> many t -> type. "
+                        "accept : pi (0 t : type) (0 xs : many t). p {t} xs. ")
+    source.write_text(open_list + "%query p (cons 0 nil).")
+    assert run(no, source).strip() == "unresolved"
+    for ty in ("nat", "int"):
+        xs = f"(cons {{{ty}}} 0 (nil {{{ty}}}))"
+        compile_proof(source, f"%check (accept {ty} {xs}) : p {{{ty}}} {xs}.")
+    source.write_text(open_list + "known : p {int} [-0]. %query all p (cons 0 nil).")
+    answers = run(no, source).splitlines()
+    assert len(answers) == 2 and answers.count("unresolved") == 1
     # Multi-query projection cannot change either result or count.
     bracket = "%query all p [0]."
     source.write_text(signatures + bracket)

@@ -1288,7 +1288,7 @@ impl Parser {
             match form {
                 Search::Query { all } => self
                     .program
-                    .query(k, t, all, &self.written)
+                    .query(k, t, all, &self.written, &self.scope)
                     .map_err(|e| format!("query at line {line}: {e}"))?,
                 Search::Rule(name) => {
                     if !self.program.clause(k, t, line, &name, false)? {

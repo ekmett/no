@@ -144,6 +144,7 @@ pub struct Query {
     // saturated LF pattern may additionally contain inferred indices.
     pattern: Option<Vec<Term>>,
     lists: Vec<Id>,
+    fields: Vec<(Id, Id)>,
     pub(crate) scope: Scope,
     computed: computed::Operands,
 }
@@ -635,13 +636,14 @@ impl Program {
         t: Id,
         all: bool,
         written: &HashSet<Id>,
+        scope: &Scope,
     ) -> Result<(), String> {
         let mut f = Frame {
             written: Some(written),
             ..Frame::default()
         };
         let call = f.goal(k, t).ok_or("expected a query goal".to_string())?;
-        let expansions = f.expansions(k, &mut self.signatures, call)?;
+        let expansions = f.expansions(k, &mut self.signatures, call, scope)?;
         let signed = f.resolve_arithmetic(k)?;
         let mut setup = vec![call];
         let ids = crate::anf::normalize(&mut f.nodes, &mut [], &mut setup);
@@ -687,6 +689,7 @@ impl Query {
             nodes,
             pattern: None,
             lists: Vec::new(),
+            fields: Vec::new(),
             scope: Scope::default(),
             setup,
             root,
@@ -727,6 +730,10 @@ impl Query {
 
     pub fn pattern(&self) -> &[Term] {
         self.pattern.as_deref().unwrap_or(&self.nodes)
+    }
+
+    pub fn inferred_fields(&self) -> &[(Id, Id)] {
+        &self.fields
     }
 
     pub fn typed(&self, k: &Kernel) -> bool {

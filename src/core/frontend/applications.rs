@@ -3,6 +3,7 @@
 //! where reconstruction must put braces around its value.
 use super::{Binder, Frame, HashMap, HashSet, HeadIndex, Id, Kernel, Node, Program, Query, Term};
 use crate::lf::{MAX_CHECK_DEPTH, NAT, TYPE};
+use crate::scope::{visible, Scope};
 use crate::usage::Qty;
 use std::collections::BTreeMap;
 
@@ -63,7 +64,7 @@ impl Signatures {
                 sig.implicit.push(binder == Binder::Implicit);
                 ty = body;
             }
-            if k.list_ops().is_some() {
+            if k.list_ops().is_some() || sig.implicit.is_empty() && ty == TYPE {
                 sig.natural = ty == NAT;
                 // A type argument may itself be an alias for a list,
                 // including a parameterized alias such as a => list a.
@@ -95,11 +96,40 @@ struct Demand {
     parameter: Option<(Id, usize)>,
 }
 
+// Symbols and wide numerals in a match belong to the temporary LF
+// arena. Retain source coordinates and public data across the rewind.
+enum Field {
+    Prior(Id, usize),
+    Call(String, Vec<Field>),
+    Number(String),
+}
+
+impl Field {
+    fn lower(self, k: &mut Kernel, ids: &[Id], nodes: &mut Vec<Term>) -> Id {
+        let term = match self {
+            Self::Prior(slot, i) => {
+                let Term::Call(_, args) = &nodes[ids[slot]] else {
+                    unreachable!()
+                };
+                return args[i];
+            }
+            Self::Call(name, args) => Term::Call(
+                name,
+                args.into_iter().map(|x| x.lower(k, ids, nodes)).collect(),
+            ),
+            Self::Number(n) => Term::Num(k.pool.integer(&n)),
+        };
+        nodes.push(term);
+        nodes.len() - 1
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Expansions {
     fields: BTreeMap<Id, Vec<Option<Id>>>,
     demands: Vec<Demand>,
     lists: Vec<Id>,
+    inferred: Vec<(Id, usize, Field)>,
 }
 
 impl Frame<'_> {
@@ -108,6 +138,7 @@ impl Frame<'_> {
         k: &mut Kernel,
         signatures: &mut Signatures,
         root: Id,
+        scope: &Scope,
     ) -> Result<Expansions, String> {
         if !matches!(&self.nodes[root], Term::Call(name, _) if k.declared(name)) {
             if !self.braced.is_empty() {
@@ -115,13 +146,14 @@ impl Frame<'_> {
             }
             return Ok(Expansions::default());
         }
-        // Only the alignment of source slots escapes. Temporary LF terms
+        // Only source slots and owned field values escape. Temporary LF terms
         // and neutral placeholders are discarded, including on failure.
         let mark = k.mark();
         let mut projection = Projection {
             k,
             frame: self,
             signatures,
+            scope,
             prefix: HashMap::new(),
             parameters: HashMap::new(),
             result: Expansions::default(),
@@ -142,12 +174,84 @@ struct Projection<'a, 'b> {
     k: &'a mut Kernel,
     frame: &'a Frame<'b>,
     signatures: &'a mut Signatures,
+    scope: &'a Scope,
     prefix: HashMap<Id, Prior>,
     parameters: HashMap<Id, (Id, usize)>,
     result: Expansions,
 }
 
 impl Projection<'_, '_> {
+    fn result_fields(
+        &mut self,
+        head: Id,
+        count: usize,
+        expected: Option<Id>,
+        lists: usize,
+    ) -> Result<Vec<(usize, Id)>, String> {
+        let Some(goal) = self.domain(expected, lists)? else {
+            return Ok(Vec::new());
+        };
+        if self.k.rigid_head(goal).is_none() {
+            return Ok(Vec::new());
+        }
+        let mark = self.k.mark();
+        match crate::elab::result_fields(self.k, self.scope, head, count, goal) {
+            Ok(fields) => Ok(fields),
+            Err(_) => {
+                // A failed inference probe leaves the original search
+                // holes available. Budget exhaustion still propagates.
+                self.k.discard_failed(mark);
+                self.k.tick()?;
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    fn field(&mut self, mut value: Id, depth: usize) -> Result<Option<Field>, String> {
+        self.k.tick()?;
+        if depth > MAX_CHECK_DEPTH {
+            return Ok(None);
+        }
+        if let Some(&(slot, i)) = self.parameters.get(&value) {
+            return Ok(Some(Field::Prior(slot, i)));
+        }
+        if let Node::Num(n) = self.k.node(value) {
+            return Ok(Some(Field::Number(self.k.pool().show(n))));
+        }
+        let mut args = Vec::new();
+        while let Node::App(f, x) = self.k.node(value) {
+            let Some(arg) = self.field(x, depth + 1)? else {
+                return Ok(None);
+            };
+            args.push(arg);
+            value = f;
+        }
+        let Some(name) = self.k.spelling(value).filter(|s| visible(self.scope, s)) else {
+            return Ok(None);
+        };
+        if !matches!(self.k.node(value), Node::Const) {
+            return Ok(None);
+        }
+        let name = name.to_owned();
+        self.signatures.parameters(self.k, &name)?;
+        args.reverse();
+        Ok(Some(Field::Call(name, args)))
+    }
+
+    // A written, closed type can be compared before search. Keep the
+    // caller's own syntax when the two types agree by conversion.
+    fn check_type(&mut self, x: Id, expected: Id) -> Result<bool, String> {
+        let mut written = HashSet::new();
+        let Some(raw) = self.syntax(x, 1, &mut written)? else {
+            return Ok(false);
+        };
+        let actual = crate::elab::in_source(self.k, &written, raw, Some(TYPE), self.scope)?;
+        self.k.check_closed(actual, TYPE, false)?;
+        if !self.k.equal(actual, expected)? {
+            return Err("type mismatch in an erased query argument".into());
+        }
+        Ok(true)
+    }
     fn domain(&mut self, expected: Option<Id>, lists: usize) -> Result<Option<Id>, String> {
         let mut domain = expected.map(|ty| self.shape(ty)).transpose()?;
         for _ in 0..lists {
@@ -324,7 +428,9 @@ impl Projection<'_, '_> {
             let mark = self.k.mark();
             let mut written = HashSet::new();
             if let Some(raw) = self.syntax(slot, 1, &mut written)? {
-                if let Ok(value) = crate::elab::elaborate(self.k, &written, raw, Some(domain)) {
+                if let Ok(value) =
+                    crate::elab::in_source(self.k, &written, raw, Some(domain), self.scope)
+                {
                     if self
                         .k
                         .check_closed(value, domain, grade != Qty::Zero)
@@ -382,7 +488,7 @@ impl Projection<'_, '_> {
         }
         use Work::*;
         let mut pending = vec![Enter(root, Some(TYPE), 0, root)];
-        let mut elements = HashMap::new();
+        let mut determined = HashMap::new();
         while let Some(task) = pending.pop() {
             let (slot, i, ty) = match task {
                 Enter(slot, expected, lists, parent) => {
@@ -434,20 +540,20 @@ impl Projection<'_, '_> {
                         self.result.fields.insert(slot, fields);
                     }
                     let head = self.k.lookup(name).ok();
+                    let count = self.result.fields.get(&slot).map_or(args.len(), Vec::len);
+                    if let Some(id) = head.filter(|_| {
+                        slot != root && {
+                            let fields = &self.signatures.0[name].implicit;
+                            fields.len() == count && fields.contains(&true)
+                        }
+                    }) {
+                        for (i, value) in self.result_fields(id, count, expected, lists)? {
+                            determined.insert((slot, i), value);
+                        }
+                    }
                     if let (Some(id), Some((nil, cons))) = (head, self.k.list_ops()) {
-                        let count = self.result.fields.get(&slot).map_or(args.len(), Vec::len);
                         if id == nil && count == 1 || id == cons && count == 3 {
                             self.result.lists.push(slot);
-                            // An omitted element type on cons is determined
-                            // by the expected list. Its head can itself be
-                            // a short constructor application at that type.
-                            if id == cons && args.len() == 2 {
-                                if let Some(ty) = self.domain(expected, lists)? {
-                                    if let Some(item) = self.k.list_element(ty) {
-                                        elements.insert(slot, item);
-                                    }
-                                }
-                            }
                         }
                     }
                     let ty = head.map(|h| self.k.constant_type(h));
@@ -472,8 +578,27 @@ impl Projection<'_, '_> {
                 }
                 continue;
             };
+            let mut inferred = determined.remove(&(slot, i));
+            if let Some(marker) = inferred.filter(|id| self.parameters.contains_key(id)) {
+                if let Some(value) = self.force(marker)? {
+                    inferred = Some(value);
+                }
+            }
+            if let Some(value) = inferred {
+                if let Some(field) = self.field(value, 0)? {
+                    let checked = match supplied {
+                        Some(x) if domain == TYPE && self.k.fixed_under(value, 0) => {
+                            self.check_type(x, value)?
+                        }
+                        _ => false,
+                    };
+                    if !checked {
+                        self.result.inferred.push((slot, i, field));
+                    }
+                }
+            }
             if i + 1 < count {
-                let rest = if let Some(item) = elements.remove(&slot) {
+                let rest = if let Some(item) = inferred.filter(|_| supplied.is_none()) {
                     self.k.subst(body, item)?
                 } else if self.k.fixed_under(body, 0) {
                     body
@@ -535,6 +660,16 @@ impl Query {
                 *xs = expanded;
             }
             self.pattern = Some(pattern);
+        }
+        if !expansions.inferred.is_empty() {
+            let nodes = self.pattern.get_or_insert_with(|| self.nodes.clone());
+            for (slot, i, field) in expansions.inferred {
+                let value = field.lower(k, ids, nodes);
+                let Term::Call(_, args) = &nodes[ids[slot]] else {
+                    unreachable!()
+                };
+                self.fields.push((args[i], value));
+            }
         }
 
         // An arithmetic parent became a temporary, so its own context
@@ -609,6 +744,7 @@ impl Program {
         dependent: bool,
     ) -> Result<(), String> {
         let mut sorts = HashMap::new();
+        let fields = self.queries.iter().any(|q| !q.fields.is_empty());
         for c in self.clauses.iter_mut().filter(|c| c.constructor.is_some()) {
             if k.list_ops().is_some() && !c.spine.is_empty() {
                 if let Some(name) = c.constructor.as_deref().filter(|name| visible(name)) {
@@ -621,7 +757,7 @@ impl Program {
                         c.indices.push((i, HeadIndex::Private));
                         continue;
                     }
-                    if !args.is_empty() || k.list_ops().is_some() {
+                    if !args.is_empty() || k.list_ops().is_some() || fields {
                         self.signatures.parameters(k, name)?;
                     }
                     if args.is_empty() && dependent && k.declared(name) {

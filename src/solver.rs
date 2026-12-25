@@ -1795,7 +1795,15 @@ fn drive(
     };
     let initial = resume.unwrap_or_else(|| {
         let (heap, setup) = query.instantiate();
-        let mut goals = vec![Goal::Run(query.root)];
+        // Let the selected clause fix its own indices before comparing
+        // them by conversion with a caller's erased arguments.
+        let mut goals: Vec<_> = query
+            .inferred_fields()
+            .iter()
+            .rev()
+            .map(|&(slot, value)| Goal::Element(slot, value))
+            .collect();
+        goals.push(Goal::Run(query.root));
         goals.extend(setup.into_iter().rev().map(Goal::Run));
         State {
             heap,
