@@ -2,7 +2,7 @@
 //! sites in order without assigning a cost to any syntax constructor.
 use super::{Kernel, Node};
 use crate::frontend::Query;
-use crate::lf_parse::{read_answer, Parser};
+use crate::lf_parse::{read_answer, read_answer_with_budget, Parser};
 use std::panic::Location;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,16 +78,28 @@ fn prepare(text: &str) -> (Kernel, Query) {
     (k, q)
 }
 
-fn replay((k, q): &mut (Kernel, Query), cert: &str) -> (Trace, Result<(), String>) {
+fn replay(state: &mut (Kernel, Query), cert: &str) -> (Trace, Result<(), String>) {
+    trial(state, cert, None)
+}
+
+fn trial(
+    (k, q): &mut (Kernel, Query),
+    cert: &str,
+    limit: Option<usize>,
+) -> (Trace, Result<(), String>) {
     let start = k.fuel;
     k.answer_trace = Some(Box::default());
-    let result = read_answer(k, q, cert, |k, goal| {
+    let key = |k: &mut Kernel, goal| {
         k.visit_arguments(goal, |_, value| {
             assert!(matches!(value, Node::Num(_) | Node::Integer(_)));
             Ok(())
         })?;
         Ok(())
-    });
+    };
+    let result = match limit {
+        None => read_answer(k, q, cert, key),
+        Some(fuel) => read_answer_with_budget(k, q, cert, fuel, key),
+    };
     assert_eq!(k.fuel, start);
     let trace = *k.answer_trace.take().unwrap();
     for (phase, sites) in &trace.phases {
@@ -169,52 +181,31 @@ fn private_and_repeated() {
     assert_eq!(failed.phases.last().unwrap().0, Match);
 }
 
-// Exercise the real million-tick trial. Each natural field has one
-// possible value. Repeated guards bring an ordinary source close to
-// the limit without spending artificial ticks or changing the reader.
-// The counts calibrate only this boundary regression. Production checks
-// the actual maximum-cost witness and never relies on those counts.
+// Measure the actual cost of a complete replay, including the key.
+// Keep the statement fixed while varying only the trial allowance.
 #[test]
 fn key_read_boundary() {
-    // The last two use identical declarations. Requiring both claim
-    // positions to match X spends the last available fuel in the key.
-    for (extra, complements, query, exclude_two) in [
-        (46, 1, "X X", false),
-        (45, 3, "_ _", true),
-        (45, 3, "X X", true),
-    ] {
-        let n = 699;
-        let fields = (0..n).map(|i| format!("h{i} ")).collect::<String>();
-        let checks = (0..n).map(|i| format!("lt h{i} 1 -> ")).collect::<String>();
-        let mut state = prepare(&format!(
-            "p : int -> int -> type. c : pi (0 {fields}: nat) (0 y : int). {checks}
-             {}{}{}lt y 1 -> p y y. %query p {query}.",
-            "not (lt y -1) -> ".repeat(complements),
-            if exclude_two { "ne y 2 -> " } else { "" },
-            "lt -2 y -> ".repeat(extra + 1 - complements - usize::from(exclude_two)),
-        ));
-        let cert = |y| {
-            format!(
-                "%check (c {}{y} {}) : (p {y} {y}).",
-                "0 ".repeat(n),
-                "decide ".repeat(n + extra + 2)
-            )
-        };
-        let negative = accepted(&mut state, &cert(-1));
-        let (wide, result) = replay(&mut state, &cert(0));
-        negative.embeds(&wide);
-        assert_eq!(wide.phases.last().unwrap().0, Key);
-        match (query, exclude_two) {
-            ("_ _", _) => result.unwrap(),
-            (_, false) => {
-                result.unwrap();
-                assert_eq!(wide.left(), 1);
-            }
-            _ => {
-                assert_eq!(result.unwrap_err(), "LF answer budget exhausted");
-                assert_eq!(wide.left(), 0);
-            }
-        }
+    let declarations = "p : int -> int -> type. c : pi (0 y : int). lt -2 y -> lt y 1 -> p y y.";
+    let mut repeated = prepare(&format!("{declarations} %query p X X."));
+    let mut distinct = prepare(&format!("{declarations} %query p _ _."));
+    let zero = "%check (c 0 decide decide) : (p 0 0).";
+    let minus = "%check (c -1 decide decide) : (p -1 -1).";
+    let full = accepted(&mut repeated, zero);
+    let limit = full.allowance - full.left();
+    let (spare, result) = trial(&mut repeated, zero, Some(limit + 1));
+    result.unwrap();
+    assert_eq!(spare.left(), 1);
+    let (exact, result) = trial(&mut repeated, zero, Some(limit));
+    assert_eq!(result.unwrap_err(), "LF answer budget exhausted");
+    assert_eq!(exact.left(), 0);
+    assert_eq!(exact.phases.last().unwrap().0, Key);
+    assert!(!exact.phases.last().unwrap().1.is_empty());
+    assert!(exact.phases == full.phases);
+    // Negative literals and distinct names both avoid conversion work.
+    for (state, cert) in [(&mut repeated, minus), (&mut distinct, zero)] {
+        let (smaller, result) = trial(state, cert, Some(limit));
+        result.unwrap();
+        smaller.embeds(&full);
     }
 }
 
@@ -228,21 +219,19 @@ fn opposing_private_signs() {
          lt -2 x -> lt x 2 -> lt -2 y -> lt y 2 -> not (ne (int_add x y) 0) -> p x.
          %query p _.",
     );
-    let mut trial = |x: i32| {
-        accepted(
-            &mut state,
-            &format!(
-                "%check (c {x} {} decide decide decide decide decide) : (p {x}).",
-                -x
-            ),
+    let cert = |x: i32| {
+        format!(
+            "%check (c {x} {} decide decide decide decide decide) : (p {x}).",
+            -x
         )
     };
-    let center = trial(0);
-    // Use the measured interior cost as a strict trial limit. Both
-    // endpoints would pass that limit while the center would exhaust.
+    let center = accepted(&mut state, &cert(0));
     let limit = center.allowance - center.left();
-    for endpoint in [trial(-1), trial(1)] {
+    for x in [-1, 1] {
+        let (endpoint, result) = trial(&mut state, &cert(x), Some(limit));
+        result.unwrap();
         endpoint.embeds(&center);
-        assert!(endpoint.allowance - endpoint.left() < limit);
     }
+    let (_, result) = trial(&mut state, &cert(0), Some(limit));
+    assert_eq!(result.unwrap_err(), "LF answer budget exhausted");
 }

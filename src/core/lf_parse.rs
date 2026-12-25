@@ -1900,7 +1900,16 @@ pub fn read_answer<T>(
     text: &str,
     read: impl FnOnce(&mut Kernel, Id) -> Result<T, String>,
 ) -> Result<T, String> {
-    let mut left = 1_000_000;
+    read_answer_with_budget(k, q, text, 1_000_000, read)
+}
+
+pub(crate) fn read_answer_with_budget<T>(
+    k: &mut Kernel,
+    q: &crate::frontend::Query,
+    text: &str,
+    mut left: usize,
+    read: impl FnOnce(&mut Kernel, Id) -> Result<T, String>,
+) -> Result<T, String> {
     let result = k.isolated(&mut left, |k| {
         #[cfg(all(test, feature = "bench"))]
         k.answer_phase(Phase::Parse);
