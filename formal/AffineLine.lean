@@ -72,7 +72,27 @@ private theorem restored {args vs fs xs x} (ok : restore args vs = some fs)
 -- nonconstant visible one, regardless of its position in the heap.
 def direction : List Poly → Option Bool
   | [] => none
-  | p :: ps => if p.x = 0 then direction ps else some (decide (p.x < 0))
+  | p :: ps =>
+    if p.y ≠ 0 then none
+    else if p.x = 0 then direction ps else some (decide (p.x < 0))
+
+-- Only the constant prefix and the pivot are inspected. A quadratic
+-- slot cannot be skipped to obtain an order from a later affine field.
+theorem direction_cons {p ps rev} (ok : direction (p::ps) = some rev) :
+    p.y = 0 ∧ (if p.x = 0 then direction ps else some (decide (p.x < 0))) = some rev := by
+  rw [direction] at ok
+  split at ok
+  · contradiction
+  exact ⟨by omega,ok⟩
+
+-- For ordinary affine rows this is the original first-slope search.
+theorem direction_affine {ps : List Poly} (linear : ∀ p ∈ ps, p.y = 0) :
+    direction ps = (ps.find? (fun p => decide (p.x ≠ 0))).map (fun p => decide (p.x < 0)) := by
+  induction ps with
+  | nil => rfl
+  | cons p ps ih =>
+    obtain ⟨flat,rest⟩ := List.forall_mem_cons.mp linear
+    by_cases zero : p.x = 0 <;> simp [direction,List.find?,flat,zero,ih rest]
 
 structure Line where
   runs : List Span
@@ -106,12 +126,16 @@ def compile (a : Alternative) : Option Line := do
       (by simpa using affine h) (cleared g a.query fs.toArray))
     return ⟨runs,fs.toArray,rev⟩
 
-structure Exact (a : Alternative) (p : Line) : Prop where
+def Line.image (p : Line) (vs : Array Int) :=
+  ∃ x ∈ RankedRuns.values p.runs, SpanRows.values p.fields x = vs
+
+structure Ranked (a : Alternative) (p : Line) : Prop where
   normal : Normal p.runs
-  linear : ∀ f ∈ p.fields, f.y = 0
   oriented : direction (AnswerSupport.select a.mask p.fields.toList) = some p.reverse
-  rows : ∀ vs, Statement a.query vs ↔
-    ∃ x ∈ RankedRuns.values p.runs, SpanRows.values p.fields x = vs
+
+structure Exact (a : Alternative) (p : Line) : Prop extends Ranked a p where
+  linear : ∀ f ∈ p.fields, f.y = 0
+  rows : ∀ vs, Statement a.query vs ↔ p.image vs
 
 theorem compiled {a p} (ok : compile a = some p) : Exact a p := by
   simp only [compile,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def] at ok
@@ -124,7 +148,7 @@ theorem compiled {a p} (ok : compile a = some p) : Exact a p := by
   simp [guard] at pass
   have normalized : Normal (surviving g a.query fs.toArray) := exclude_normal ..
   rw [AffineEndpoints.reduced_eq normalized] at pass
-  refine ⟨normalized,by simpa using affine restoredFields,?_,?_⟩
+  refine ⟨⟨normalized,?_⟩,by simpa using affine restoredFields,?_⟩
   · simpa using way
   intro vs
   constructor
@@ -145,18 +169,17 @@ theorem compiled {a p} (ok : compile a = some p) : Exact a p := by
     exact AffineEndpoints.validate_ok normalized pass x known
 
 private theorem compare {ps : List Poly} {rev x y}
-    (linear : ∀ f ∈ ps, f.y = 0) (order : direction ps = some rev)
+    (order : direction ps = some rev)
     (lt : if rev then y < x else x < y) :
     ps.map (SpanCheck.eval · x) < ps.map (SpanCheck.eval · y) := by
   induction ps with
   | nil => contradiction
   | cons p ps ih =>
-    obtain ⟨flat,tail⟩ := List.forall_mem_cons.mp linear
+    obtain ⟨flat,order⟩ := direction_cons order
     rw [List.map_cons,List.map_cons,List.cons_lt_cons_iff]
-    rw [direction] at order
     split at order
     · next zero =>
-      exact .inr ⟨by simp [SpanCheck.eval,QuadraticBounds.term,zero,flat],ih tail order⟩
+      exact .inr ⟨by simp [SpanCheck.eval,QuadraticBounds.term,zero,flat],ih order⟩
     next nonzero =>
       cases order
       left
@@ -180,9 +203,9 @@ theorem length (a p) : (keys a p).length = size p.runs := by
   simp [keys,Line.roots]
   split <;> simp [RankedRuns.length]
 
-theorem ordered {a p} (ok : compile a = some p) :
+theorem Ranked.ordered {a p} (ok : Ranked a p) :
     (keys a p).Pairwise (· < ·) := by
-  obtain ⟨normal,linear,oriented,_⟩ := compiled ok
+  obtain ⟨normal,oriented⟩ := ok
   have monotone : p.roots.Pairwise (fun x y => if p.reverse then y < x else x < y) := by
     cases rev : p.reverse
     · simpa [Line.roots,rev] using normal.sorted
@@ -192,25 +215,27 @@ theorem ordered {a p} (ok : compile a = some p) :
   intro x y lt
   simp only [key,RunEnvelope.key,RunEnvelope.full,SpanRows.values,Array.toList_map,
     AffineCover.Dense.Alternative.source,SpanRows.project]
-  apply compare _ oriented lt
-  intro f mem
-  obtain ⟨⟨v,b⟩,pair,eq⟩ := List.mem_filterMap.mp mem
-  cases b <;> simp at eq
-  subst f
-  exact linear _ (Array.mem_toList_iff.mp (List.of_mem_zip pair).1)
+  exact compare oriented lt
 
-theorem support {a p} (ok : compile a = some p) (k) :
-    k ∈ keys a p ↔ ∃ vs, Statement a.query vs ∧ AnswerSupport.select a.mask vs.toList = k := by
+theorem ordered {a p} (ok : compile a = some p) :
+    (keys a p).Pairwise (· < ·) := (compiled ok).toRanked.ordered
+
+theorem images (a p k) :
+    k ∈ keys a p ↔ ∃ vs, p.image vs ∧ AnswerSupport.select a.mask vs.toList = k := by
   rw [keys,List.mem_map]
   have root (x) : x ∈ p.roots ↔ x ∈ RankedRuns.values p.runs := by
     unfold Line.roots
     split <;> simp
   constructor
   · rintro ⟨x,mem,rfl⟩
-    exact ⟨_,((compiled ok).rows _).mpr ⟨x,(root x).mp mem,rfl⟩,rfl⟩
+    exact ⟨_,⟨x,(root x).mp mem,rfl⟩,rfl⟩
   · rintro ⟨vs,stmt,rfl⟩
-    obtain ⟨x,mem,rfl⟩ := ((compiled ok).rows _).mp stmt
+    obtain ⟨x,mem,rfl⟩ := stmt
     exact ⟨_,(root x).mpr mem,rfl⟩
+
+theorem support {a p} (ok : compile a = some p) (k) :
+    k ∈ keys a p ↔ ∃ vs, Statement a.query vs ∧ AnswerSupport.select a.mask vs.toList = k := by
+  simp only [images,(compiled ok).rows]
 
 def root (p : Line) (i : Nat) :=
   let total := size p.runs
@@ -367,6 +392,9 @@ theorem reader_rank {r : ReplayTrace.Reader} {cap a p}
       unless first c 10 source p (fun _ => i) == sorted[i]? do return false
   return true
 
+#print axioms direction_affine
+#print axioms Ranked.ordered
+#print axioms images
 #print axioms compiled
 #print axioms ordered
 #print axioms support

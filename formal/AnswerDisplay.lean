@@ -110,7 +110,7 @@ theorem prefix_eq (q : SignedText.Query) (xs ys : List Key) :
 
 -- Compare prefixes as lists of complete lines. Each feasible output
 -- prefix has the same factor from the discarded bit chunks.
-theorem printed_count {a p} {seen rest : List Key} (ok : AffineLine.compile a = some p)
+theorem printed_count {a p} {seen rest : List Key} (ok : AffineLine.Ranked a p)
     (feasible : (seen ++ rest).Perm (AffineLine.keys a p)) (c limit) {ks : List Nat}
     (size : ks.length = RankedRuns.size p.runs) :
     (BitTape.selected ks fun ts => (AffineLine.publish c limit a p ts).any fun issued =>

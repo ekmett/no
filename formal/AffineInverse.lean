@@ -32,22 +32,21 @@ def recover (a : Alternative) (p : Line) (k : Key) : Option Key := do
 def projection (a : Alternative) (p : Line) : AnswerSupport.Projection :=
   ⟨RankedRuns.size p.runs,fun i => ((root p i).map (key a p)).getD [],recover a p⟩
 
-private theorem pivot_ok {fs rev} (linear : ∀ f ∈ fs, f.y = 0)
+private theorem pivot_ok {fs rev}
     (oriented : direction fs = some rev) (x : Int) :
     pivot fs (fs.map (SpanCheck.eval · x)) = some x := by
   induction fs with
   | nil => contradiction
   | cons f fs ih =>
-    obtain ⟨flat,rest⟩ := List.forall_mem_cons.mp linear
-    rw [direction] at oriented
+    obtain ⟨flat,oriented⟩ := direction_cons oriented
     rw [List.map_cons,pivot]
     split
-    · exact ih rest (by rwa [if_pos (by assumption)] at oriented)
+    · exact ih (by rwa [if_pos (by assumption)] at oriented)
     · next slope =>
       simp [SpanCheck.eval,QuadraticBounds.term,flat]
       rw [show f.bias + f.x*x - f.bias = f.x*x by omega,Int.mul_ediv_cancel_left _ slope]
 
-theorem coordinate_iff {a p k x} (ok : compile a = some p) :
+theorem coordinate_iff {a p k x} (ok : Ranked a p) :
     coordinate a p k = some x ↔ key a p x = k := by
   constructor
   · intro hit
@@ -56,14 +55,7 @@ theorem coordinate_iff {a p k x} (ok : compile a = some p) :
     cases last
     simpa [guard] using valid
   · rintro rfl
-    have exact := compiled ok
-    have linear : ∀ f ∈ AnswerSupport.select a.mask p.fields.toList, f.y = 0 := by
-      intro f mem
-      obtain ⟨⟨v,b⟩,pair,eq⟩ := List.mem_filterMap.mp mem
-      cases b <;> simp at eq
-      subst f
-      exact exact.linear _ (Array.mem_toList_iff.mp (List.of_mem_zip pair).1)
-    have hit := pivot_ok linear exact.oriented x
+    have hit := pivot_ok ok.oriented x
     have eq : key a p x = (AnswerSupport.select a.mask p.fields.toList).map
         (SpanCheck.eval · x) := by
       rw [key,RunEnvelope.key,RunEnvelope.full,values,Array.toList_map]
@@ -81,10 +73,10 @@ private theorem reflected {p : Line} {i} (inside : i < RankedRuns.size p.runs) :
     flip p i < RankedRuns.size p.runs ∧ flip p (flip p i) = i := by
   cases h : p.reverse <;> simp [flip,h] <;> omega
 
-theorem index_iff {a p} (ok : compile a = some p) (k i) :
+theorem index_iff {a p} (ok : Ranked a p) (k i) :
     index a p k = some i ↔ (root p i).map (key a p) = some k := by
   simp only [index,Option.bind_eq_bind,Option.bind_eq_some_iff,coordinate_iff ok,
-    Option.map_eq_some_iff,(compiled ok).normal.rank_iff]
+    Option.map_eq_some_iff,ok.normal.rank_iff]
   constructor
   · rintro ⟨x,same,j,found,rfl⟩
     obtain ⟨inside,back⟩ := reflected (p:=p) (select_lt found)
@@ -103,24 +95,28 @@ private theorem live {p : Line} (normal : RankedRuns.Normal p.runs) (x) :
   simp only [Option.isSome_iff_exists,normal.rank_iff,RankedRuns.select_eq,
     List.mem_iff_getElem?]
 
-theorem recover_iff {a p k row} (ok : compile a = some p) :
-    recover a p k = some row ↔
-      SignedText.Statement a.query row.toArray ∧ AnswerSupport.select a.mask row = k := by
+theorem Ranked.recover_iff {a p k row} (ok : Ranked a p) :
+    recover a p k = some row ↔ p.image row.toArray ∧ AnswerSupport.select a.mask row = k := by
   simp only [recover,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
-    Option.some.injEq,coordinate_iff ok,live (p:=p) (compiled ok).normal,guard]
+    Option.some.injEq,coordinate_iff ok,live (p:=p) ok.normal,guard]
   constructor
   · rintro ⟨x,same,_,passed,rfl⟩
     split at passed
     · next member =>
       refine ⟨?_,same⟩
       rw [RunEnvelope.full,Array.toArray_toList]
-      exact ((compiled ok).rows _).mpr ⟨_,member,rfl⟩
+      exact ⟨_,member,rfl⟩
     · contradiction
   · rintro ⟨stmt,rfl⟩
-    obtain ⟨x,mem,result⟩ := ((compiled ok).rows _).mp stmt
+    obtain ⟨x,mem,result⟩ := stmt
     refine ⟨x,?_,(),by rw [if_pos mem],?_⟩
     · simp [key,RunEnvelope.key,RunEnvelope.full,result,AffineCover.Dense.Alternative.source]
     · simp [RunEnvelope.full,result]
+
+theorem recover_iff {a p k row} (ok : compile a = some p) :
+    recover a p k = some row ↔
+      SignedText.Statement a.query row.toArray ∧ AnswerSupport.select a.mask row = k := by
+  rw [(compiled ok).toRanked.recover_iff,(compiled ok).rows]
 
 theorem projection_key (a p i) :
     (projection a p).key? i = (root p i).map (key a p) := by
@@ -135,49 +131,62 @@ theorem projection_keys (a p) : (projection a p).keys = keys a p := by
   intro i
   rw [← AnswerSupport.Projection.key_eq,projection_key,root_eq,keys,List.getElem?_map]
 
-theorem dense {a p} (ok : compile a = some p) :
+theorem dense {a p} (ok : Ranked a p) :
     (projection a p).keys.filter (projection a p).accepts = (projection a p).keys := by
   apply List.filter_eq_self.mpr
   intro k mem
   rw [projection_keys] at mem
-  obtain ⟨vs,stmt,read⟩ := (support ok k).mp mem
-  exact Option.isSome_iff_exists.mpr ⟨vs.toList,(recover_iff ok).mpr ⟨by simpa,read⟩⟩
+  obtain ⟨vs,held,read⟩ := (images a p k).mp mem
+  exact Option.isSome_iff_exists.mpr ⟨vs.toList,ok.recover_iff.mpr ⟨by simpa,read⟩⟩
+
+theorem Ranked.distinct {a p} (ok : Ranked a p) : (projection a p).keys.Nodup := by
+  rw [projection_keys]
+  apply ok.ordered.imp
+  rintro x _ lt rfl
+  exact List.lt_irrefl _ lt
+
+-- A ranked family can describe either the full source support or
+-- exactly the witnesses satisfying a separate admission predicate.
+theorem Ranked.valid {a p} (ok : Ranked a p) {q : SignedText.Query} {allow : Array Int → Bool}
+    (exactRows : ∀ vs, (SignedText.Statement q vs ∧ allow vs = true) ↔ p.image vs) :
+    AnswerSupport.Valid q a.mask allow (projection a p) := by
+  refine ⟨ok.distinct,?_,?_⟩
+  · intro k
+    rw [dense ok,projection_keys,images]
+    constructor
+    · rintro ⟨a,mem,key⟩
+      obtain ⟨yes,accepted⟩ := (exactRows a).mpr mem
+      exact ⟨a.toList,by simpa,by simpa,key⟩
+    · rintro ⟨xs,stmt,pass,key⟩
+      exact ⟨xs.toArray,(exactRows _).mp ⟨stmt,pass⟩,by simpa using key⟩
+  · intro k row selected
+    obtain ⟨mem,read⟩ := ok.recover_iff.mp selected
+    obtain ⟨yes,accepted⟩ := (exactRows _).mpr mem
+    exact ⟨yes,accepted,read⟩
 
 theorem valid {a p} (ok : compile a = some p) :
-    AnswerSupport.Valid a.query a.mask (fun _ => true) (projection a p) := by
-  constructor
-  · rw [projection_keys]
-    apply (ordered ok).imp
-    rintro x _ lt rfl
-    exact List.lt_irrefl _ lt
-  · intro k
-    rw [dense ok,projection_keys,support ok]
-    simp only [true_and]
-    exact ⟨fun ⟨vs,stmt,key⟩ => ⟨vs.toList,by simpa using stmt,key⟩,
-      fun ⟨xs,stmt,key⟩ => ⟨xs.toArray,stmt,by simpa using key⟩⟩
-  · intro k row selected
-    obtain ⟨stmt,read⟩ := (recover_iff ok).mp selected
-    exact ⟨stmt,rfl,read⟩
+    AnswerSupport.Valid a.query a.mask (fun _ => true) (projection a p) :=
+  (compiled ok).toRanked.valid (fun vs => by simp [(compiled ok).rows vs])
 
-theorem prefix_count {a p} {seen rest : List Key} (ok : compile a = some p)
+theorem prefix_count {a p} {seen rest : List Key} (ok : Ranked a p)
     (feasible : (seen ++ rest).Perm (keys a p)) :
     AnswerShuffle.ways (projection a p) seen = AnswerOrder.factorial rest.length := by
-  have nd := (valid ok).distinct
+  have nd := ok.distinct
   rw [AnswerShuffle.ways_eq nd]
   exact AnswerOrder.dense_count nd (dense ok) (by rwa [projection_keys])
 
-theorem next_count {a p k} {seen rest : List Key} (ok : compile a = some p)
+theorem next_count {a p k} {seen rest : List Key} (ok : Ranked a p)
     (feasible : (seen ++ rest).Perm (keys a p)) (remaining : k ∈ rest) :
     0 < AnswerShuffle.ways (projection a p) seen ∧
     AnswerShuffle.ways (projection a p) seen =
       rest.length * AnswerShuffle.ways (projection a p) (seen ++ [k]) :=
-  AnswerShuffle.next (valid ok).distinct (by rwa [dense ok,projection_keys]) remaining
+  AnswerShuffle.next ok.distinct (by rwa [dense ok,projection_keys]) remaining
 
-theorem permutation {a p ts} (ok : compile a = some p)
+theorem permutation {a p ts} (ok : Ranked a p)
     (choices : ts ∈ AnswerShuffle.transcripts (RankedRuns.size p.runs)) :
     ∃ order, AnswerShuffle.sample (projection a p) ts = some order ∧ order.Perm (keys a p) := by
   let q := projection a p
-  have nd := (valid ok).distinct
+  have nd := ok.distinct
   have mem := (AnswerShuffle.complete nd).mem_iff.mp
     (List.mem_map_of_mem (show ts ∈ AnswerShuffle.transcripts q.size from choices))
   obtain ⟨ks,order,eq⟩ := List.mem_map.mp mem
@@ -190,10 +199,10 @@ theorem permutation {a p ts} (ok : compile a = some p)
 def order (a : Alternative) (p : Line) (ts : List Nat) :=
   AnswerShuffle.visit (projection a p) (AnswerShuffle.start (RankedRuns.size p.runs)) ts
 
-theorem ordered_slots {a p ts} (ok : compile a = some p)
+theorem ordered_slots {a p ts} (ok : Ranked a p)
     (choices : ts ∈ AnswerShuffle.transcripts (RankedRuns.size p.runs)) :
     order a p ts = AnswerShuffle.sample (projection a p) ts := by
-  have nd := (valid ok).distinct
+  have nd := ok.distinct
   have mem := (AnswerShuffle.all_orders nd).mem_iff.mp
     (List.mem_map_of_mem (show ts ∈ AnswerShuffle.transcripts (projection a p).size from choices))
   obtain ⟨ks,inside,eq⟩ := List.mem_map.mp mem
@@ -237,7 +246,27 @@ private theorem checked_iff {c limit a p} (ks out : List Key) :
 def allPass (c : SignEnvelope.Checker) (limit : Nat) (a : Alternative) (p : Line) :=
   (keys a p).all (fun k => replayKey c limit a p k == some k)
 
-theorem published {a p ts} (ok : compile a = some p)
+theorem Ranked.allPass_iff {a p} (ok : Ranked a p) (c limit) :
+    allPass c limit a p = true ↔ ∀ x ∈ RankedRuns.values p.runs,
+      read c limit a p x = some (key a p x) := by
+  simp only [allPass,List.all_eq_true,beq_iff_eq,keys,List.forall_mem_map]
+  apply forall_congr'
+  intro x
+  have legal : x ∈ p.roots ↔ x ∈ RankedRuns.values p.runs := by
+    unfold Line.roots
+    split <;> simp
+  rw [legal]
+  apply forall_congr'
+  intro mem
+  have inverse : recover a p (key a p x) = some (RunEnvelope.full p.fields x) := by
+    apply ok.recover_iff.mpr
+    refine ⟨?_,rfl⟩
+    rw [RunEnvelope.full,Array.toArray_toList]
+    exact ⟨x,mem,rfl⟩
+  rw [replayKey,inverse,Option.bind_some]
+  rfl
+
+theorem published {a p ts} (ok : Ranked a p)
     (choices : ts ∈ AnswerShuffle.transcripts (RankedRuns.size p.runs)) (c limit) :
     publish c limit a p ts =
       if allPass c limit a p then AnswerShuffle.sample (projection a p) ts else none := by
@@ -258,7 +287,7 @@ def publishedWays (c : SignEnvelope.Checker) (limit : Nat) (a : Alternative)
   ((AnswerShuffle.transcripts (RankedRuns.size p.runs)).map (publish c limit a p)).countP
     fun order => order.any (seen.isPrefixOf ·)
 
-theorem publication_count {a p} {seen rest : List Key} (ok : compile a = some p)
+theorem publication_count {a p} {seen rest : List Key} (ok : Ranked a p)
     (feasible : (seen ++ rest).Perm (keys a p)) (c limit) :
     publishedWays c limit a p seen =
       if allPass c limit a p then AnswerOrder.factorial rest.length else 0 := by
@@ -298,9 +327,12 @@ theorem publication_count {a p} {seen rest : List Key} (ok : compile a = some p)
   return publish good 2 a p slots == some drawn && (publish bad 2 a p slots).isNone &&
     publishedWays good 2 a p seen == 2 && publishedWays bad 2 a p seen == 0
 
+#print axioms Ranked.recover_iff
+#print axioms Ranked.valid
 #print axioms coordinate_iff
 #print axioms index_iff
 #print axioms recover_iff
+#print axioms Ranked.allPass_iff
 #print axioms valid
 #print axioms dense
 #print axioms permutation

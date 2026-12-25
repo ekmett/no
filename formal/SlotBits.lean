@@ -235,7 +235,7 @@ theorem unique {ks js ts us a b x y}
 
 -- The same decoded choices can drive the materialized table or
 -- the sparse projection. Publishing still requires every replay.
-theorem affine {a p s ts t} (ok : AffineLine.compile a = some p) (valid : Tape.Valid s)
+theorem affine {a p s ts t} (ok : AffineLine.Ranked a p) (valid : Tape.Valid s)
     (result : draw (RankedRuns.size p.runs) s = some (ts,t)) (checker limit) :
     ∃ order, order.Perm (AffineLine.keys a p) ∧
       SwapRemove.draw (AffineLine.keys a p).toArray ts = some order ∧
@@ -285,7 +285,7 @@ theorem selected_count (ks accept) :
       exact fun _ h => (uniform (List.mem_filter.mp h).1).2.1
     rw [List.length_flatMap,fixed,List.map_const',List.sum_replicate_nat,List.countP_eq_length_filter]
 
-theorem publication_count {a p} {seen rest : List Key} (ok : AffineLine.compile a = some p)
+theorem publication_count {a p} {seen rest : List Key} (ok : AffineLine.Ranked a p)
     (feasible : (seen ++ rest).Perm (AffineLine.keys a p)) (c limit) {ks : List Nat}
     (size : ks.length = RankedRuns.size p.runs) :
     (selected ks fun ts => (AffineLine.publish c limit a p ts).any (seen.isPrefixOf ·)).length =

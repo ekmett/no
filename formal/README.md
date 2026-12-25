@@ -2854,6 +2854,20 @@ each supplied run. Under the fixed visit model, replay of the probes
 then agrees with reading every generated certificate on those runs.
 Completeness of the supplied runs is a separate obligation.
 
+[QuadraticRanks.lean](QuadraticRanks.lean) accepts a constant
+visible prefix followed by an affine field with nonzero slope.
+That field fixes the order and recovers the root. Every later field
+can be quadratic, including a hidden input. Inversion checks the
+entire displayed tuple against the recovered root and verifies that
+the root survives the supplied runs. A leading quadratic cannot
+be skipped in favor of a later affine field.
+
+`valid` identifies exactly the source assignments represented by
+the checked spans. The separate `full` theorem needs coverage of all
+source assignments. Both use the same rank and inverse machinery.
+`printed_count` combines the replay decision at the polynomial
+probes with the bit-prefix count for each feasible displayed order.
+
 [ComputedReplay.lean](ComputedReplay.lean) scans the generated
 `%inputs` suffix, checks pins, aliases and the typed source equations,
 and verifies the family predicate. Every accepted stream determines
@@ -3641,6 +3655,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.RunProfiles.transition and test_iff](RunProfiles.lean) | When each profile occupies a single interval, bisection finds every adjacent change across all legal runs. | [Computed input ticks](ComputedLine.lean) |
 | [No.RunProfiles.accounting](ProbeWork.lean) and [No.CellProfiles.work, axis and combined](CellProfiles.lean) | Cached bisection, decimal changes and shared LF trials have separate bounds over the legal ranks. | [Profile search](../src/solver/line.rs) |
 | [No.QuadraticProfiles.ranks_iff](QuadraticProfiles.lean) and [coverage, certified and text_iff](QuadraticReplay.lean) | Each quadratic uses its own turn. The shared probes preserve the joint observation on a single original assignment. | [Profile search](../src/solver/line.rs) |
+| [No.QuadraticRanks.valid, full and printed_count](QuadraticRanks.lean) | A leading affine pivot gives a checked inverse and exact publication counts on the certified image. Full support additionally requires coverage. | [Ranked witnesses](#one-affine-class-in-source-order) |
 | [No.ComputedLine.compact, first_rank and published](ComputedLine.lean) | A checked visible pivot fixes hidden inputs. Signed digit profiles suffice under the stated reader correspondence. | [Computed affine line](#one-affine-class-in-source-order) |
 | [No.AnswerPhases.shared, key_trace and key_value](AnswerPhases.lean) | Shared definitions and repeated result uses receive separate charges. Reverse key reads restore every declared argument. | [Source key visits](../src/core/lf.rs) |
 | [No.SharedCalc.walk_eq](SharedCalc.lean), [computations_iff](ApplicationCalc.lean) and [No.ComputedReplay.accepts_shared](ComputedReplay.lean) | Evaluating shared arithmetic bindings and checking every use gives the same result as checking the source equations. | [Computed queries](../src/core/frontend/computed.rs) |

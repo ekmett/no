@@ -200,24 +200,7 @@ theorem allPass {d p extra c limit r} (built : compile (plan d) = some p)
     (more : ∀ f ∈ extra, f.y = 0) (reader : Corresponds r c limit d p extra) :
     AffineLine.allPass c limit (plan d) p = checks c limit d p extra := by
   apply Bool.eq_iff_iff.mpr
-  rw [checks_iff built more reader]
-  simp only [AffineLine.allPass,List.all_eq_true,beq_iff_eq,AffineLine.keys,List.forall_mem_map]
-  apply forall_congr'
-  intro x
-  have legal : x ∈ p.roots ↔ x ∈ RankedRuns.values p.runs := by
-    unfold Line.roots
-    split <;> simp
-  rw [legal]
-  apply forall_congr'
-  intro mem
-  have inverse : AffineLine.recover (plan d) p (key (plan d) p x) =
-      some (RunEnvelope.full p.fields x) := by
-    apply (AffineLine.recover_iff built).mpr
-    refine ⟨?_,rfl⟩
-    rw [RunEnvelope.full,Array.toArray_toList]
-    exact ((AffineLine.compiled built).rows _).mpr ⟨x,mem,rfl⟩
-  rw [AffineLine.replayKey,inverse,Option.bind_some]
-  rfl
+  rw [checks_iff built more reader,(AffineLine.compiled built).toRanked.allPass_iff]
 
 theorem published {d p extra c limit r ts} (built : compile (plan d) = some p)
     (more : ∀ f ∈ extra, f.y = 0) (reader : Corresponds r c limit d p extra)
@@ -225,7 +208,7 @@ theorem published {d p extra c limit r ts} (built : compile (plan d) = some p)
     AffineLine.publish c limit (plan d) p ts =
       if checks c limit d p extra then AnswerShuffle.sample (AffineLine.projection (plan d) p) ts
       else none := by
-  rw [AffineLine.published built choice,allPass built more reader]
+  rw [AffineLine.published (AffineLine.compiled built).toRanked choice,allPass built more reader]
 
 -- The hidden sum X + Y = 201 crosses a six-digit region while both
 -- inputs stay positive. The earlier sign-only test misses exhaustion.

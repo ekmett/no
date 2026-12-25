@@ -396,6 +396,7 @@ roots = [
   "CellProfiles",
   "QuadraticProfiles",
   "QuadraticReplay",
+  "QuadraticRanks",
   "AffineEndpoints",
   "AffineLine",
   "AffineInverse",
