@@ -195,27 +195,11 @@ def render (q : Query) (xs : List Int) :=
 -- The family telescope is exactly the visible prefix. Project before
 -- drawing, since the private suffix may have many completions.
 def display (d : Application) :=
-  List.replicate d.arity true ++ List.replicate (d.args.size - d.arity) false
-
-private theorem prefix_only (n m : Nat) (xs : List Int) :
-    select (List.replicate n true ++ List.replicate m false) xs = xs.take n := by
-  induction n generalizing xs with
-  | zero =>
-    simp only [List.replicate_zero,List.nil_append,List.take_zero]
-    induction m generalizing xs with
-    | zero => simp [select]
-    | succ i ih =>
-      cases xs with
-      | nil => simp [select]
-      | cons x xs => simpa [select,List.replicate_succ] using ih xs
-  | succ i ih =>
-    cases xs with
-    | nil => simp [select]
-    | cons x xs => simpa [select,List.replicate_succ] using ih xs
+  prefixMask d.arity (d.args.size - d.arity)
 
 theorem display_eq (d : Application) (row : List Int) :
     select (display d) row = (d.shown row.toArray).toList := by
-  simp [display,prefix_only,Application.shown]
+  simp [display,select_prefix,Application.shown]
 
 -- Hashing groups the completions. Only the lexicographic order of the
 -- visible integer tuples determines their public ranks.

@@ -439,18 +439,6 @@ theorem source_witness {q pub hidden i}
 #print axioms source_rank
 #print axioms source_witness
 
-def prefixMask (n m : Nat) := List.replicate n true ++ List.replicate m false
-
-private theorem select_prefix (n m) (xs : Key) : AnswerSupport.select (prefixMask n m) xs = xs.take n := by
-  induction n generalizing xs with
-  | zero =>
-    induction m generalizing xs with
-    | zero => simp [AnswerSupport.select,prefixMask]
-    | succ m ih =>
-      cases xs <;> simp [AnswerSupport.select,prefixMask,List.replicate_succ] at * <;> simp_all
-  | succ n ih =>
-    cases xs <;> simp [AnswerSupport.select,prefixMask,List.replicate_succ] at * <;> simp_all
-
 def census (p : AnswerSupport.Projection) :=
   (p.keys.filter p.accepts).mergeSort (fun x y => decide (x ≤ y))
 
@@ -458,7 +446,7 @@ def census (p : AnswerSupport.Projection) :=
 -- fits. The selector itself needs no bound on the number of private rows.
 theorem census_rank {q pub hidden p}
     (built : compile q = some (pub ++ hidden)) (live : 0 < width hidden)
-    (checked : AnswerSupport.visible q (prefixMask pub.length hidden.length) = some p) :
+    (checked : AnswerSupport.visible q (AnswerSupport.prefixMask pub.length hidden.length) = some p) :
     (census p).length = width pub ∧ ∀ i, select pub i = (census p)[i]? := by
   obtain ⟨distinct,support⟩ := AnswerSupport.visible_exact checked
   apply source_rank built live
@@ -473,7 +461,7 @@ theorem census_rank {q pub hidden p}
         exact List.le_total
     exact (order.and nd).imp (fun h => Std.lt_of_le_of_ne h.1 h.2)
   · intro x
-    simp only [census,List.mem_mergeSort,support,select_prefix,true_and]
+    simp only [census,List.mem_mergeSort,support,AnswerSupport.select_prefix,true_and]
 
 #print axioms census_rank
 

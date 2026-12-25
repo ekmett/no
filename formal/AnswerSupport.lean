@@ -680,6 +680,26 @@ theorem projected {q keys} (ok : enumerate q = some keys) (observe : List Int �
 def select (mask : List Bool) (xs : List α) : List α :=
   (xs.zip mask).filterMap fun (x,b) => if b then some x else none
 
+-- Public fields can be followed by any number of private coordinates.
+def prefixMask (n m : Nat) := List.replicate n true ++ List.replicate m false
+
+theorem select_prefix (n m : Nat) (xs : List α) :
+    select (prefixMask n m) xs = xs.take n := by
+  unfold prefixMask
+  induction n generalizing xs with
+  | zero =>
+    simp only [List.replicate_zero,List.nil_append,List.take_zero]
+    induction m generalizing xs with
+    | zero => simp [select]
+    | succ i ih =>
+      cases xs with
+      | nil => simp [select]
+      | cons x xs => simpa [select,List.replicate_succ] using ih xs
+  | succ i ih =>
+    cases xs with
+    | nil => simp [select]
+    | cons x xs => simpa [select,List.replicate_succ] using ih xs
+
 private theorem selected (cs : List Column) (mask : List Bool) (r : Assignment) :
     restore (select mask cs) r = select mask (restore cs r) := by
   induction cs generalizing mask with
@@ -1210,6 +1230,7 @@ def Projection.index (ks : Array (List Int)) (witness : List Int → Option (Lis
 #print axioms witness_ok
 #print axioms visible_exact
 #print axioms visible_ok
+#print axioms select_prefix
 #print axioms coverage
 #print axioms exact
 #print axioms projected
