@@ -352,6 +352,25 @@ go : allDifferent [A,B] -o wire A B -o flip C -o plan A B C.
     assert sorted(answers)==["p 1","p 2"]
     assert masses=={"p 1":(4,Fraction(3,4)),"p 2":(1,Fraction(1,8))}
     assert failed==(1,Fraction(1,8))
+    # A direct call gets one local decision plus every active named
+    # proof, even outside the bound. Source order includes earlier facts.
+    for definition in ("a", "x => a x", "x => lt x 2"):
+        sig = ("a : nat -> type = x => lt x 2. one : a 1. "
+               f"b : nat -> type = {definition}. two : b 5. ")
+        query = sig + "%query all b _."
+        assert run(query) == ["b 1", "b 0", "b 1", "b 5"]
+        assert run(sig + "%query all a _.") == ["a 0", "a 1", "a 1", "a 5"]
+        _, counts, rejected = classes(query, "--weight", "b=2")
+        assert counts == {"b 0": (1, Fraction(1,4)), "b 1": (2, Fraction(1,2)),
+                          "b 5": (1, Fraction(1,4))}
+        assert rejected == (0, 0)
+    # A one-clause census would omit the only named answer.
+    sig = "a : nat -> type = x => lt x 2. b : nat -> type = a. two : b 5. "
+    assert sorted(run(sig + "%query all a _.", "--draw-answers")) == ["a 0","a 1","a 5"]
+    # A computed index can fail to determine the original input.
+    hidden = sig.replace("lt x 2", "lt (mul 0 x) 2") + "%query all a 6."
+    assert run(hidden)[-1] == "unresolved"
+    run(hidden, "--draw-answers", error=True)
     # A predicate alias changes the matching tuple, never the proof label.
     # Both spellings see the same order, duplicate and failed address.
     gated = ("color : type. red : color. blue : color. gate : color -> nat -> type. "

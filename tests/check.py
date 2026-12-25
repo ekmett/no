@@ -574,6 +574,18 @@ for weakened in [perm4.replace(" & ne c d",""),perm4.replace("ne c d","ne a b"),
 assert run(perm4.replace(" & ne c d","")+"%query perm4 1 2 3 3.")==["perm4 1 2 3 3"]
 assert run(sig+"%query perm9 1 2 3 4 5 6 7 8 _.", "--no-jit")==["perm9 1 2 3 4 5 6 7 8 9"]
 assert run(sig+"\n".join(run(s,"--jit-proof")))[-1]=="ok %check"
+# A shared explicit proof prevents the singleton optimization, with
+# or without a query. A compound decision keeps primitive semantics.
+alias = perm4 + "other : nat -> nat -> nat -> nat -> type = perm4. extra : other 1 1 1 1."
+assert run(alias, "--jit-proof") == []
+assert run(alias + "%query perm4 1 1 1 1.", "--proof") == ["%check extra : (perm4 1 1 1 1)."]
+decisions = """a : nat -> type = x => lt x 2. b : nat -> type = a. extra : a 5.
+call : nat -> type. use : b X -o call X.
+guard : nat -> type. guarded : (b X & lt 0 1) -o guard X.
+%query all call _. %query all guard _."""
+assert run(decisions) == ["call 0", "call 1", "call 5", "guard 0", "guard 1"]
+assert run(decisions.replace("type = a.", "type = x => lt x 3.")) == [
+    "call 0","call 1","call 2","guard 0","guard 1","guard 2"]
 print("Permutation plans: both directions, replay, fallback, all 24 solutions, guard mutations passed")
 # The LF law identifies satisfying tuples. Enumeration order is operational.
 choices = source("choices")

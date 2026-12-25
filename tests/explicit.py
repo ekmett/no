@@ -112,6 +112,41 @@ with tempfile.TemporaryDirectory() as tmp:
             actual = run(no, *flags, source).splitlines()
             assert sorted(actual) == sorted(expected), (body, flags, expected, actual)
 
+    # Direct aliases can use the named proof. A compound decision
+    # includes a second obligation and cannot use the proof alone.
+    small = "small : nat -> type = x => lt x 2. another : small 0. "
+    for body in ("small", "x => small x", "x => lt x 2"):
+        source.write_text(small + f"p : nat -> type = {body}. %query p _.")
+        claim = "%check another : (p 0)."
+        verify(source, claim)
+        assert run(no, "--bits", "0", "--proof", source).strip() == claim
+        source.write_text(small + "p : nat -> type = x => small x & lt 0 1. %query p _.")
+        verify(source, claim, reject=True)
+    # Multiplying by zero hides the input. A callback can acquire an
+    # incomplete decision family only when its premise runs.
+    hidden = ("%use relations. a : nat -> type = x => lt (mul 0 x) 0. "
+              "b : nat -> type = a. fact : a 5. ")
+    source.write_text(hidden + "%query each {nat} [6] b.")
+    verify(source, "%check (eachCons {nat} {b} {6} {[]} fact (eachNil {nat} {b})) "
+                   ": (each {nat} [6] b).")
+    assert run(no, source).strip() == "unresolved"
+    run(no, "--draw-answers", source, reject=True)
+    source.write_text(hidden + "%query each {nat} [] b.")
+    assert run(no, source).strip() == "each {nat} [] b"
+    # Imported facts enter the shared decision only when opened. The
+    # caller stays visible in both certificates, even for a paid branch.
+    (root / "Limits.no").write_text("low : nat -> type = x => lt x 2. high : low 5.")
+    use = "b : nat -> type = Limits::low. %query b _."
+    source.write_text("%import Limits. " + use.replace("%query", "%query all"))
+    assert run(no, source).splitlines() == ["b 0", "b 1"]
+    header = "%import Limits. %open Limits. "
+    source.write_text(header + use)
+    text = run(no, "--bits", "0", "--proof", source)
+    assert text.strip() == "%check Limits::high : (b 5)."
+    graph = compile_proof(source, text)
+    assert run(no, "--bits", "0", "--proof-graph", source) == graph
+    source.write_text(header + use.replace("query b", "query low"))
+    verify(source, graph, reject=True)
     # Keep the exact caller and actual constructor through alias dispatch.
     views = ("color : type. red : color. gate : color -> nat -> type. "
              "take : nat -> type = gate red. one : gate red 1. two : take 2. ")

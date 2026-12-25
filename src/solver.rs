@@ -1151,7 +1151,7 @@ impl State {
         let mut found = false;
         let mut alternatives = Vec::new();
         for (rule, clause) in program.clauses.iter().enumerate() {
-            if clause.name != name || args.len() != clause.head.len() {
+            if args.len() != clause.head.len() || !program.admits(&name, clause) {
                 continue;
             }
             found = true;
@@ -2711,6 +2711,7 @@ fn drive(
     let mut out = String::new();
     let convert = prog.has_views(query);
     let mut unresolved = run.incomplete;
+    let check_callbacks = prog.has_blocked_predicates();
     // Offer one complete assignment at the first fixed point. Keep every
     // original choice in paid walks, enumerations and ordered callbacks.
     let mut try_cover = !query.all
@@ -2752,13 +2753,27 @@ fn drive(
             let conversion = convert.then_some((prog, &mut *budget));
             let step = match job {
                 Some(Goal::Conflict) => Step::Fail,
-                Some(Goal::Run(id)) => s.call(
-                    id,
-                    prog,
-                    p,
-                    decoder.is_some(),
-                    Some((&mut *budget, convert)),
-                ),
+                Some(Goal::Run(id)) => {
+                    // A callback only acquires its family when call resolves
+                    // the prefix. The static premise graph cannot see it.
+                    let applied = check_callbacks && matches!(s.heap[s.get(id)], Term::Apply(..));
+                    let step = s.call(
+                        id,
+                        prog,
+                        p,
+                        decoder.is_some(),
+                        Some((&mut *budget, convert)),
+                    );
+                    if applied
+                        && matches!(s.heap.get(id), Some(Term::Call(name,_)) if prog.blocked(name))
+                    {
+                        if decoder.is_some() {
+                            return Err("unresolved callback in decoded search".into());
+                        }
+                        unresolved = true;
+                    }
+                    step
+                }
                 Some(Goal::Equal(a, b)) => s.equal(a, b, p, conversion),
                 Some(Goal::Field(FieldConstraint::Index(a, b))) => {
                     s.index_equation(a, b, prog, p, conversion)

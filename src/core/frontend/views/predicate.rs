@@ -164,6 +164,10 @@ impl Program {
             .map_or((name, arity), |p| (p.family.as_str(), p.width()))
     }
 
+    pub fn has_blocked_predicates(&self) -> bool {
+        !self.blocked.is_empty()
+    }
+
     pub fn blocked(&self, name: &str) -> bool {
         self.blocked.contains(name)
     }
@@ -201,7 +205,7 @@ impl Program {
                 }
             }
         }
-        if self.predicates.is_empty() && unsupported.is_empty() {
+        if self.predicates.is_empty() && unsupported.is_empty() && self.blocked.is_empty() {
             return Ok(());
         }
         // Replace the matching tuple in place. Declaration order, proof
@@ -270,6 +274,18 @@ impl Program {
             let mut users = HashMap::<&str, Vec<&str>>::new();
             for (name, view) in &self.predicates {
                 users.entry(&view.family).or_default().push(name);
+            }
+            // Use a star, not a clique, to propagate missing coverage
+            // between spellings sharing the same named proof clauses.
+            let mut first = HashMap::new();
+            for (name, id) in &self.decisions {
+                k.tick()?;
+                if let Some(&other) = first.get(id) {
+                    users.entry(name).or_default().push(other);
+                    users.entry(other).or_default().push(name);
+                } else {
+                    first.insert(id, name.as_str());
+                }
             }
             for c in &self.clauses {
                 for &g in &c.body {

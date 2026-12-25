@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 mod arithmetic;
 mod closed;
+mod decision;
 use arithmetic::Calculation;
 
 // Reducibility is a kernel property. A generated eliminator or
@@ -236,6 +237,7 @@ impl Program {
                 }
             }
         }
+        self.resolve_decisions(k)?;
         self.resolve_predicates(k, predicates, &mut used)?;
         // A neutral application can gain arguments only after its
         // constructor is known. Include each aligned arity in data lookup.

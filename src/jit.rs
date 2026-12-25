@@ -393,6 +393,11 @@ fn exclusive(program: &Program, k: &Kernel, op: Aggregate) -> bool {
 }
 
 pub fn specialize(program: &mut Program, k: &mut Kernel, show: bool) -> Result<(), String> {
+    // Diagnostic runs can request a plan for a signature with no
+    // queries, before resolve_views has had a reason to run.
+    if program.queries.is_empty() && !program.candidates.is_empty() {
+        program.resolve_decisions(k)?;
+    }
     program.aggregates = [
         Aggregate::AllDifferent,
         Aggregate::AtMost,
@@ -407,6 +412,7 @@ pub fn specialize(program: &mut Program, k: &mut Kernel, show: bool) -> Result<(
         // Keep expanded evaluation for overloads, extra rules or a large
         // equivalence term. Matching must be optional for program validity.
         if n > 16
+            || program.shared_decision(&c.name)
             || program
                 .clauses
                 .iter()

@@ -391,10 +391,13 @@ pred="small : nat -> type = x => lt x 2. another : small 0. yes : type = lt 0 1.
 for declaration in [
     "p : nat -> type. use : pi (0 x : nat). (small x & yes) -> p x.",
     "p : nat -> type = x => small x & yes.",
-    "p : nat -> type = x => small x.",
-    "p : nat -> type = small.",
 ]:
     assert run(pred+declaration+" %query all p _.")==["p 0","p 1"]
+# A predicate with the same checked decision admits the earlier named
+# proof as well as both decision answers. A compound guard above does not.
+for body in ("x => small x", "small", "x => lt x 2"):
+    declarations = pred + f"p : nat -> type = {body}. "
+    assert run(declarations + "%query all p _.") == ["p 0", "p 0", "p 1"]
 # A direct call admits both the checked comparison and the named proof.
 assert run(pred+"p : type. a : small 0 -> p. %query all p.")==["p","p"]
 short="window : nat -> nat -> type = n x => lt n x & lt x 4. p : nat -> type = window 1."

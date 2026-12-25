@@ -592,6 +592,7 @@ pub(crate) fn census_plan(
         return Census::Decoder;
     };
     if program.fused(name, args.len())
+        || program.shared_decision(name)
         || query.plans().is_some()
         || !query.inferred_fields().is_empty()
     {

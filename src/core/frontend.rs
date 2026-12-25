@@ -337,6 +337,7 @@ pub struct Program {
     views: HashMap<String, HashMap<usize, View>>,
     predicates: HashMap<String, views::Predicate>,
     blocked: HashSet<String>,
+    decisions: HashMap<String, Id>,
 }
 
 // The common arithmetic fragment of family bodies and constructor

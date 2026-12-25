@@ -650,7 +650,7 @@ fn route(
             if *left == 0 {
                 return Ok(route);
             }
-            if c.name == canonical && c.head.len() == arity && !plans.prepared(&c.label) {
+            if program.admits(canonical, c) && c.head.len() == arity && !plans.prepared(&c.label) {
                 route.partial = true;
                 break;
             }
@@ -667,7 +667,7 @@ fn route(
         let mut clauses = program
             .clauses
             .iter()
-            .filter(|c| c.name == *name && c.head.len() == args.len())
+            .filter(|c| program.admits(name, c) && c.head.len() == args.len())
             .peekable();
         let mut pending = None;
         'families: for key in [Some(family), None] {
@@ -820,7 +820,7 @@ pub fn answer(
         && !program
             .clauses
             .iter()
-            .any(|c| c.name == name && c.head.len() == arity)
+            .any(|c| program.admits(name, c) && c.head.len() == arity)
     {
         return if proof {
             Err("no ground certificate found".into())

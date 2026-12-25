@@ -606,6 +606,30 @@ Aliases such as `p : nat -> type = small.` use the same decision when
 fully applied. Opaque predicates and unsupported higher-order arguments
 can leave a guard unresolved.
 
+Two active scalar decisions can share named proofs. For example,
+
+```
+a : nat -> type = x => lt x 2.
+one : a 1.
+b : nat -> type = a.
+two : b 5.
+%query all b _.
+```
+
+The answers are `b 1`, `b 0`, `b 1` and `b 5` in declaration order.
+The first and last use the named proofs. The two middle answers use
+the single decision of `b`, whose weight label remains `b`. This also
+applies when both definitions directly spell the same decision.
+Compound guards and primitive comparisons still check arithmetic.
+
+The index uses the ordered input sorts and the reduced LF expression
+applied to distinct unknowns. LF conversion checks each candidate
+against one representative. This tests whole predicates at the same
+inputs. It does not search for coincidences at different inputs or
+through unrelated predicates. When some input of a shared decision
+is hidden inside a computation, positional matching can miss other
+proofs. Enumeration then reports `unresolved`.
+
 ### Fibonacci by doubling
 
 [The recurrence example](examples/recurrence.no) supplies a positive
