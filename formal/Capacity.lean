@@ -190,6 +190,42 @@ theorem projected {d : Nat → Domain} {limit : Nat}
   let some allowed := run [9,9,4] | return false
   return allowed 9 == 1 && allowed 4 == 4 && allowed 3 == rows 3 && (run [9,9,9,4]).isNone
 
+-- Dropping positions weakens every multiplicity constraint. Changing
+-- coordinates must not merge values, including any exterior pins.
+private theorem encode {xs : List Nat} (ok : AtMost k xs) (code : Nat → Nat)
+    (unique : ∀ x y, code x = code y → x = y) :
+    AtMost k (xs.map code) := by
+  intro z
+  by_cases present : z ∈ xs.map code
+  · obtain ⟨x,_,rfl⟩ := List.mem_map.mp present
+    apply Nat.le_trans _ (ok x)
+    rw [List.count_eq_countP,List.count_eq_countP,List.countP_map]
+    apply List.countP_mono_left
+    intro y _ eq
+    exact beq_iff_eq.mpr (unique y x (beq_iff_eq.mp eq))
+  · rw [List.count_eq_zero.mpr present]
+    exact Nat.zero_le _
+
+-- Sorting a sublist of occurrences may place repeated reads of an
+-- ID in a different order. The multiplicity of each value is bounded.
+theorem mapped {xs kept selected : List Nat} {rows : Nat → Bits}
+    (source : holds k xs) (group : xs.Perm (ids.map v ++ pins))
+    (part : kept.Sublist ids) (order : selected.Perm kept) (code : Nat → Nat)
+    (unique : ∀ x y, code x = code y → x = y)
+    (ready : Kept base selected (code ∘ v) rows) (cuts : List Bits) :
+    AtMost k ids ∧ AtMost k pins ∧
+    ∃ out, restrict k base selected (pins.map code) rows cuts rows = some out ∧
+      Kept base selected (code ∘ v) out := by
+  have all : AtMost k (ids.map v ++ pins) := fun x => by
+    rw [← List.perm_iff_count.mp group x]
+    exact (holds_iff ..).mp source x
+  have sub : AtMost k (selected.map v ++ pins) := fun x => by
+    rw [List.perm_iff_count.mp ((order.map v).append_right pins) x]
+    exact Nat.le_trans (((part.map v).append_right pins).count_le x) (all x)
+  have coded := encode sub code unique
+  rw [List.map_append,List.map_map] at coded
+  exact ⟨(multiplicities all).1,(multiplicities all).2,survives coded ready cuts⟩
+
 -- Splitting the LF list into free and fixed occurrences may reorder
 -- them. The assignment and every multiplicity remain the original ones.
 theorem preserve {d : Nat → Domain} {limit : Nat} {xs : List Nat}
@@ -199,11 +235,10 @@ theorem preserve {d : Nat → Domain} {limit : Nat} {xs : List Nat}
     AtMost k ids ∧ AtMost k pins ∧
     ∃ out, restrict k base ids pins (words base [] d) cuts (words base [] d) = some out ∧
       Kept base ids v out := by
-  have ok : AtMost k (ids.map v ++ pins) := fun x => by
-    rw [← List.perm_iff_count.mp group x]
-    exact (holds_iff ..).mp source x
-  exact ⟨(multiplicities ok).1,(multiplicities ok).2,survives ok (projected fit admitted) cuts⟩
+  simpa using mapped source group (List.Sublist.refl ids) (.refl _) id
+    (fun _ _ h => h) (projected fit admitted) cuts
 
+#print axioms mapped
 #print axioms holds_iff
 #print axioms one
 #print axioms multiplicities

@@ -5619,6 +5619,30 @@ valid domain bounds for the common window. It covers the value
 semantics and packed mask operations. The [Rust projection and
 updates](../src/solver/capacity.rs) remain implementation obligations.
 
+[CapacityTable.lean](CapacityTable.lean) handles a selected block of
+finite domains. The selected occurrences may be any permutation of
+a sublist of the original reads. Dropping one of two reads of a wire
+weakens its demand. Dropping both leaves its domain untouched.
+`Capacity.mapped` transports the same cut law through an injective
+value map. The original window theorem uses the identity map.
+
+`columns_iff` identifies the sorted union of the selected domains
+after all original exclusions. Overlapping windows share one column
+per value. A block supports at most 64 distinct values, regardless
+of their magnitude. Exterior values receive distinct codes above 63, so a
+pin contributes a singleton exactly in blocks containing it.
+`Table.published` gives the exact change to each original membership
+decision. `Table.preserve` carries an assignment through a whole block.
+`Table.invariant` allows reordering the selected occurrences and pins,
+and repeating or reordering the same set of cuts. Different cuts may
+give different pruning.
+
+The proof assumes that the [selected windows](../src/solver/coordinates.rs)
+supply complete finite domains for the included occurrences. All
+reads of a repeated ID share the same domain and value. Extracting
+the windows, managing pooled integers and checking workspace limits
+remain implementation obligations.
+
 [PermutationCover.lean](PermutationCover.lean) uses the original wire
 IDs and the missing values of each permutation group. `Ready` assumes
 that the extracted table lists exactly the participating wires once.
@@ -6802,6 +6826,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.DynamicReplay.Tally.probe_eq](DynamicReplay.lean) | The two bit masks give the same read prefix and action as counting supported values, for every word width that covers the group. | [Hidden singles](../src/db.rs) |
 | [No.DynamicReplay.Distinct.Complete.hall, Complete.no_shortage and injection_safe](DistinctSupport.lean) | A deficient subset precludes a complete assignment. The checked cut and saturated support preserve every legal wire value for any search proposal. | [Finite-domain matching](../src/solver/matching.rs) |
 | [No.DynamicReplay.Capacity.holds_iff, one and preserve](Capacity.lean) | Each occurrence consumes one place. Tight cuts preserve every legal assignment across repeated wires and pinned values. | [Per-value capacity](../src/solver/capacity.rs) |
+| [No.DynamicReplay.Capacity.Table.preserve, published and invariant](CapacityTable.lean) | Capacity cuts on a reordered subset retain legal assignments and publish only the corresponding original exclusions. | [Bounded occurrence blocks](../src/solver/coordinates.rs) |
 | [No.DynamicReplay.Cover.project_iff, replay_ok, reject and combine](PermutationCover.lean) | A solution projects to a cover of the numbered columns. A cover assigns the original wires and preserves independent residuals. | [Permutation incidence and search](../tests/bench/cover.rs) |
 | [No.DynamicReplay.Cover.Search.branch, unfinished and rejected](CoverTrace.lean) | Every completion retains a pending branch. A checked traversal that closes all siblings proves absence of a cover. | [Column, row and restoration events](../tests/bench/cover.rs) |
 | [No.DynamicReplay.Cache.step_ok and run_eq](DynamicReplay.lean) | With a shared cell bank, each ordered support query agrees with a cold scan across arbitrary edits. Equal results can retain their change revision with fresh dependencies. | [Permutation support](../RELATIONS.md#reusing-deterministic-work) |
