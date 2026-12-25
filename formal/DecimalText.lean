@@ -107,6 +107,168 @@ theorem spaced_unique {xs ys : List String}
       obtain rfl := String.ext word
       rw [ih tx ty (List.append_cancel_left raw)]
 
+theorem digitChar {c : Char} (valid : c.isDigit = true) :
+    digitValue c < 10 ∧ Nat.digitChar (digitValue c) = c ∧ (digitValue c = 0 ↔ c = '0') := by
+  have range : 48 ≤ c.toNat ∧ c.toNat ≤ 57 := by
+    simp only [Char.isDigit,Bool.and_eq_true,decide_eq_true_eq,UInt32.le_iff_toNat_le] at valid
+    exact valid
+  have h : ∀ x : Fin 10, (Nat.digitChar x).toNat = x+48 := by decide
+  have lt : digitValue c < 10 := by change c.toNat - 48 < 10; omega
+  refine ⟨lt,?_,?_⟩
+  · apply Char.ext
+    apply UInt32.toNat_inj.mp
+    have := h ⟨digitValue c,lt⟩
+    change (Nat.digitChar (digitValue c)).toNat = digitValue c + 48 at this
+    change (Nat.digitChar (digitValue c)).toNat = c.toNat
+    rw [this]
+    change c.toNat - 48 + 48 = c.toNat
+    omega
+  · constructor
+    · intro z
+      apply Char.ext
+      apply UInt32.toNat_inj.mp
+      change c.toNat = 48
+      change c.toNat - 48 = 0 at z
+      omega
+    · rintro rfl; rfl
+
+private theorem cursorAt (s : String) : ∀ (cs : List Char) (i : String.Pos),
+      (∀ j, i ≤ j → s.get j = String.utf8GetAux cs i j) →
+      i.byteIdx + String.utf8ByteSize.go cs = s.endPos.byteIdx →
+      (s.anyAux s.endPos (fun c => !c.isDigit) i = false ↔ ∀ c ∈ cs, c.isDigit = true) ∧
+      ((∀ c ∈ cs, c.isDigit = true) → String.utf8ByteSize.go cs = cs.length ∧
+        ∀ {α : Type} (f : α → Char → α) (v : α), String.foldlAux f s s.endPos i v = cs.foldl f v) := by
+  intro cs
+  induction cs with
+  | nil =>
+    intro i _ count
+    have stop : ¬i < s.endPos := by
+      rw [String.Pos.lt_iff]
+      simp [String.utf8ByteSize.go] at count
+      omega
+    rw [String.anyAux,dif_neg stop]
+    refine ⟨by simp,fun _ => ⟨rfl,?_⟩⟩
+    intro α f v
+    rw [String.foldlAux,dif_neg stop]
+    rfl
+  | cons c cs ih =>
+    intro i reads count
+    have get : s.get i = c := by rw [reads i (String.Pos.le_iff.mpr (Nat.le_refl _)),String.utf8GetAux]; simp
+    rw [String.utf8ByteSize.go] at count ⊢
+    have lt : i < s.endPos := by
+      have := c.utf8Size_pos
+      rw [String.Pos.lt_iff]
+      omega
+    rw [String.anyAux,dif_pos lt,get]
+    by_cases digit : c.isDigit = true
+    · have one : c.utf8Size = 1 := by
+        simp only [Char.isDigit,Bool.and_eq_true,decide_eq_true_eq] at digit
+        have upper : c.val ≤ 127 := UInt32.le_trans digit.2 (by decide)
+        exact if_pos upper
+      have pos : (i+c).byteIdx = i.byteIdx + 1 := by simp [String.Pos.addChar_eq,one]
+      have rest : ∀ j, i+c ≤ j → s.get j = String.utf8GetAux cs (i+c) j := by
+        intro j after
+        rw [String.Pos.le_iff,pos] at after
+        have diff : i ≠ j := by intro e; subst j; omega
+        rw [reads _ (by rw [String.Pos.le_iff]; omega),String.utf8GetAux,if_neg diff]
+      obtain ⟨valid,walk⟩ := ih (i+c) rest (by omega)
+      refine ⟨by simpa [digit,String.next,get] using valid,fun all => ?_⟩
+      obtain ⟨size,fold⟩ := walk (List.forall_mem_cons.mp all).2
+      refine ⟨by rw [size,one]; rfl,?_⟩
+      intro α f v
+      rw [String.foldlAux,dif_pos lt]
+      simp only [String.next,get,List.foldl_cons,fold]
+    · simp [digit]
+
+theorem cursor (s : String) :
+    (s.anyAux s.endPos (fun c => !c.isDigit) 0 = false ↔ ∀ c ∈ s.data, c.isDigit = true) ∧
+    ((∀ c ∈ s.data, c.isDigit = true) → s.utf8ByteSize = s.length ∧
+      ∀ {α : Type} (f : α → Char → α) (v : α), s.foldl f v = s.data.foldl f v) := by
+  exact cursorAt s s.data 0 (by cases s; intros; rfl) (by cases s; simp [String.endPos,String.utf8ByteSize])
+
+private theorem read_bound (cs : List Char) (good : ∀ c ∈ cs, c.isDigit = true)
+    {k v} (small : v < 10^k) :
+    cs.foldl (fun x c => x*10+digitValue c) v < 10^(k+cs.length) := by
+  induction cs generalizing k v with
+  | nil => exact small
+  | cons c cs ih =>
+    obtain ⟨ok,rest⟩ := List.forall_mem_cons.mp good
+    have bound := (digitChar ok).1
+    rw [List.foldl_cons,show k+(c::cs).length = k+1+cs.length by simp;omega]
+    apply ih rest
+    rw [Nat.pow_succ]
+    omega
+
+theorem length_iff (n k : Nat) : (toString n).length ≤ k ↔ 0 < k ∧ n < 10^k := by
+  constructor
+  · intro fit
+    have room : n < 10^(n+1) := Nat.lt_of_lt_of_le
+      (Nat.lt_trans (Nat.lt_succ_self n) Nat.lt_two_pow_self)
+      (Nat.pow_le_pow_left (by decide) (n+1))
+    obtain ⟨nonempty,_,digits,value⟩ := spelling (by omega) room
+    have size : (toString n).data.length ≤ k := fit
+    have upper : decimalValue (toString n).data < 10^(toString n).data.length := by
+      simpa [decimalValue] using read_bound _ digits (by decide : 0 < 10^0)
+    rw [value] at upper
+    exact ⟨Nat.lt_of_lt_of_le (List.length_pos_iff.mpr nonempty) size,
+      Nat.lt_of_lt_of_le upper (Nat.pow_le_pow_right (by decide) size)⟩
+  · rintro ⟨pos,bound⟩
+    exact (spelling pos bound).2.1
+
+theorem length_mono {m n : Nat} (le : m ≤ n) :
+    (toString m).length ≤ (toString n).length := by
+  obtain ⟨pos,bound⟩ := (length_iff n _).mp (Nat.le_refl _)
+  exact (length_iff ..).mpr ⟨pos,Nat.lt_of_le_of_lt le bound⟩
+
+theorem signed_length (z : Int) :
+    (signed z).length = (toString z.natAbs).length + (if z < 0 then 1 else 0) := by
+  unfold signed
+  split <;> simp [Nat.add_comm,show "-".length = 1 by rfl]
+
+theorem signed_bytes (z : Int) : (signed z).utf8ByteSize = (signed z).length := by
+  have same := ((cursor (toString z.natAbs)).2 (decimal z.natAbs).1).1
+  unfold signed
+  split
+  · rw [String.length_append,← same]
+    change String.utf8ByteSize.go ('-' :: (toString z.natAbs).data) =
+      1 + String.utf8ByteSize.go (toString z.natAbs).data
+    rw [String.utf8ByteSize.go,Nat.add_comm]
+    rfl
+  · exact same
+
+theorem signed_iff (z : Int) (k : Nat) :
+    (signed z).length ≤ k ↔
+    (if z < 0 then 1 else 0) < k ∧ z.natAbs < 10^(k - if z < 0 then 1 else 0) := by
+  have pos := ((length_iff z.natAbs _).mp (Nat.le_refl _)).1
+  rw [signed_length]
+  split <;> first | exact length_iff .. | skip
+  have bound := length_iff z.natAbs (k-1)
+  omega
+
+-- On either side of zero, a constant endpoint width covers the
+-- entire interval. The sign test is needed for reflected operands.
+theorem between {a x b : Int} (lo : a ≤ x) (hi : x ≤ b)
+    (sign : a < 0 ↔ b < 0)
+    (width : (toString a.natAbs).length = (toString b.natAbs).length) :
+    (a < 0 ↔ x < 0) ∧ (toString a.natAbs).length = (toString x.natAbs).length := by
+  refine ⟨by omega,?_⟩
+  by_cases neg : a < 0
+  · have := length_mono (by omega : b.natAbs ≤ x.natAbs)
+    have := length_mono (by omega : x.natAbs ≤ a.natAbs)
+    omega
+  · have := length_mono (by omega : a.natAbs ≤ x.natAbs)
+    have := length_mono (by omega : x.natAbs ≤ b.natAbs)
+    omega
+
+#print axioms length_iff
+#print axioms length_mono
+#print axioms signed_length
+#print axioms signed_bytes
+#print axioms signed_iff
+#print axioms between
+
+#print axioms digitChar
+#print axioms cursor
 #print axioms spelling
 #print axioms decimal
 #print axioms punctuation
