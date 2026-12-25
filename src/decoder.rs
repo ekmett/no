@@ -299,10 +299,20 @@ pub fn walk(
         let table = answers::Table::new(proof, mode.log);
         if !mode.log && !mode.adaptive && !mode.mutate && mode.weights.is_empty() {
             let mark = p.mark();
-            let bounded = solver::bounded_census(program, q, p, proof);
-            p.rewind(mark);
-            if bounded {
-                return table.exhaust(kernel, q, program, p, budget, mode.seed);
+            let direct = (!proof && !q.all).then_some((&*kernel, budget));
+            match solver::census_plan(program, q, p, proof, direct) {
+                solver::Census::Direct(r) => {
+                    let path = r.select(program, q, p, |n| {
+                        Tape::new().below(n, &mut Draw(mode.seed))
+                    });
+                    p.rewind(mark);
+                    return answers::selected(kernel, q, program, &path?).map(Some);
+                }
+                solver::Census::Exhaust => {
+                    p.rewind(mark);
+                    return table.exhaust(kernel, q, program, p, budget, mode.seed);
+                }
+                solver::Census::Decoder => p.rewind(mark),
             }
         }
         Some((kernel, table))

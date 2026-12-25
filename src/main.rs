@@ -43,7 +43,7 @@ fn help() {
     );
     println!("Read LF signatures, definitions, rules and queries.");
     println!("--draw samples paths without replacement. --bit-depth N bounds address length.");
-    println!("--draw-answers exhausts finite typed scalar search, then draws distinct answers.");
+    println!("--draw-answers samples distinct answers from checked finite typed scalar support.");
     println!("--range uses 32-bit intervals. --weight NAME=N sets a positive branch weight.");
     println!("--luby UNIT [--seed N] schedules local draws between root restarts.");
     println!(

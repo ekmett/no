@@ -332,9 +332,7 @@ impl Domain {
             && !self.excluded.contains(&x)
     }
 
-    // x is an allowed candidate iff x = base + i for an included offset i.
-    // A uniform translation thus preserves branch order and address shape.
-    pub fn window(&self, p: &mut Pool) -> Option<Window> {
+    fn window_span(&self, p: &mut Pool) -> Option<(Word, usize)> {
         let low = self
             .low
             .or_else(|| (self.origin == Origin::Input).then(zero))?;
@@ -343,6 +341,20 @@ impl Domain {
         if high > MAX_OFFSET {
             return None;
         }
+        Some((low, high))
+    }
+
+    // Share the ordinary window's admission bound. A sparse support
+    // alone cannot resolve an otherwise suspended enumeration.
+    pub(super) fn ranked_window(&self, p: &mut Pool) -> Option<RankedRuns> {
+        self.window_span(p)?;
+        self.ranked(p, vec![])
+    }
+
+    // x is an allowed candidate iff x = base + i for an included offset i.
+    // A uniform translation thus preserves branch order and address shape.
+    pub fn window(&self, p: &mut Pool) -> Option<Window> {
+        let (low, high) = self.window_span(p)?;
         let mut excluded: Vec<_> = self
             .excluded
             .iter()

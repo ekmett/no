@@ -136,6 +136,101 @@ pub struct Clause {
     pub nodes: Vec<Term>,
     pub line: usize,
 }
+impl Clause {
+    // True only for the original LF declarations whose residual checks
+    // are conjunctions of variable/literal comparisons. Do not follow
+    // aliases or accept an arbitrary predicate projected to a scalar head.
+    pub fn independent_scalars(&self, k: &Kernel) -> bool {
+        use crate::lf::{INT, NAT, TYPE};
+        fn input(k: &Kernel, t: Id) -> Option<bool> {
+            let t = match Operand::read(k, t)? {
+                Operand::Widen(x) => x,
+                _ => t,
+            };
+            match k.node(t) {
+                Node::Var(_) => Some(true),
+                Node::Num(_) | Node::Integer(_) => Some(false),
+                _ => None,
+            }
+        }
+        fn guards(k: &Kernel, t: Id) -> bool {
+            let mut todo = vec![t];
+            while let Some(u) = todo.pop() {
+                match Arithmetic::read(k, u) {
+                    Some(Arithmetic::Both(a, b)) => todo.extend([a, b]),
+                    Some(Arithmetic::Compare(op, x, y))
+                        if op != "="
+                            && matches!((input(k,x),input(k,y)),(Some(a),Some(b)) if a!=b) => {}
+                    _ => return false,
+                }
+            }
+            true
+        }
+        let Ok(head) = k.lookup(&self.name) else {
+            return false;
+        };
+        let mut kind = k.constant_type(head);
+        for _ in &self.head {
+            let Node::Pi(_, NAT | INT, rest, _) = k.node(kind) else {
+                return false;
+            };
+            kind = rest;
+        }
+        if kind != TYPE {
+            return false;
+        }
+        let Some(name) = self.constructor.as_deref() else {
+            return false;
+        };
+        if name == "decide" {
+            let Some(mut t) = k.definition(head) else {
+                return false;
+            };
+            for _ in &self.head {
+                let Node::Lam(_, rest) = k.node(t) else {
+                    return false;
+                };
+                t = rest;
+            }
+            return guards(k, t);
+        }
+        let Ok(constructor) = k.lookup(name) else {
+            return false;
+        };
+        if k.definition(head).is_some() {
+            return false;
+        }
+        let mut ty = k.constant_type(constructor);
+        for a in &self.spine {
+            let Node::Pi(_, domain, body, binder) = k.node(ty) else {
+                return false;
+            };
+            match (a, binder) {
+                (Argument::Explicit(_), Binder::Named(_))
+                | (Argument::Implicit(_), Binder::Implicit)
+                    if matches!(domain, NAT | INT) => {}
+                (Argument::Decide, Binder::Arrow) if guards(k, domain) => (),
+                _ => return false,
+            }
+            ty = body;
+        }
+        for &slot in self.head.iter().rev() {
+            let Node::App(f, x) = k.node(ty) else {
+                return false;
+            };
+            let Node::Var(i) = k.node(x) else {
+                return false;
+            };
+            if !matches!(self.spine.iter().rev().nth(i),Some(Argument::Explicit(v)|Argument::Implicit(v)) if *v==slot)
+            {
+                return false;
+            }
+            ty = f;
+        }
+        ty == head
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum FieldConstraint {
     // Element sorts use the list and scalar comparison path.

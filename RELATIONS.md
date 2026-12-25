@@ -1258,10 +1258,9 @@ differences and products. For example, bounding `X+1` and `X*Y` still
 leaves `Y` open at `X = 0`. Excluding 1 from `X+1` suffices to bound `Y`,
 because then `|Y| ≤ |X*Y|`.
 
-When the check succeeds, plain `--draw-answers` uses a depth-first walk.
-The bounds only select the traversal. Every successful derivation must
-pass LF replay, and the solver must exhaust the stack before the table
-can answer even a single draw.
+When the check succeeds, the usual plain `--draw-answers` path uses
+a depth-first walk. Every successful derivation must pass LF replay,
+and the solver must exhaust the stack before drawing from that table.
 
 With `--trace-draws`, weights, adaptive scheduling or mutation, the
 decoder exhausts its range intervals on a fixed exploration seed.
@@ -1296,8 +1295,53 @@ derivation of the selected value.
 The table stores each distinct typed tuple once. It retains class counts
 and aggregate widths for `--trace-draws` and one proof per key for `--proof`.
 A single draw selects its rank directly and formats only that answer
-unless tracing. It still checks every path before returning, since a
-later unresolved branch can invalidate the draw.
+unless tracing. An unresolved branch can invalidate a partial census.
+
+#### Independent scalar fields
+
+For a single plain draw, the solver can establish the complete support
+as a [Cartesian product](formal/README.md#ranking-independent-scalar-fields).
+For example,
+
+```
+p : nat -> type.
+c : pi (0 x h : nat). lt x 64 -> lt h 64 -> p x.
+%query p _.
+```
+
+Here the 64 visible keys each have 64 witnesses. The first private
+value works at every visible key. The usual random index therefore
+selects the same key as sorting and deduplicating 4,096 checked paths.
+For several visible fields the last field varies fastest. The solver
+uses [ranked integer runs](src/scalar/projection.rs) to skip excluded
+values within a field. Only the public cardinalities are multiplied.
+
+[Admission](src/solver/census.rs) requires that ordinary root dispatch
+actually enters the unique clause. The query slots must be distinct
+direct variables, including any implicit arguments. The checked
+[LF telescope](src/core/frontend.rs) must have scalar fields, with
+primitive comparisons between one field and a literal. Each original
+variable must have a nonempty, explicit finite window. The compiler
+can therefore account for every guard in the domain of one field.
+The optimization declines aliases in the guards, computed inputs,
+intervals crossing zero, oversized public products and unresolved
+domains. Proof output, tracing, weights, adaptive or mutated search
+and requests for all keys retain their usual traversal.
+
+Each integer window stays on one side of the sign boundary. Changing
+a numeral within a window preserves the parsed literal shape, the
+coercions required by its declared sort and the truth of every
+comparison. The same constructor application or decision checks at
+every assignment. The solver runs every original goal at the selected
+assignment and the LF checker validates its certificate before returning
+the key. This argument about the Rust implementation relies on the
+current scalar projection and LF checker. The Lean proof establishes
+the arithmetic coverage and rank laws for decoded statements.
+
+The step budget covers root dispatch, head matching, variable-domain
+restrictions, field bindings, remaining goals and the final answer.
+If the direct plan cannot fit, the ordinary walk still applies. A
+successful direct draw can use fewer steps than a full census.
 
 The distribution claim covers the finite observed support.
 Exhausting a search strategy alone cannot show

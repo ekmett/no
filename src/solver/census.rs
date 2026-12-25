@@ -1,6 +1,6 @@
-//! Is a plain depth-first census admissible? Work in a disposable
-//! projection. The actual search still has to find and check every
-//! witness, with its original coordinates and source obligations.
+//! Identify bounded scalar searches in a disposable projection. A
+//! rectangle additionally certifies every combination of its fields.
+//! The chosen proof goes through ordinary goal execution and LF replay.
 use super::*;
 
 impl State {
@@ -36,6 +36,18 @@ impl State {
     ) -> Result<Option<(Constraints, affine::Projection)>, &'static str> {
         let off = self.heap.len();
         self.enter(c, args, root);
+        self.project_entered(program, c, off, args, p, linked)
+    }
+
+    fn project_entered(
+        &mut self,
+        program: &Program,
+        c: &Clause,
+        off: usize,
+        args: &[Id],
+        p: &mut Pool,
+        linked: bool,
+    ) -> Result<Option<(Constraints, affine::Projection)>, &'static str> {
         for &(slot, index) in &self.indices {
             if let HeadIndex::Named(n) = index {
                 self.heap[slot] = Term::Num(n);
@@ -170,22 +182,171 @@ impl Extent {
     }
 }
 
+// A complete rectangular product has no rejected ranks. Each free
+// coordinate is a direct scalar binder. No arithmetic may compute a
+// premise argument or relate two distinct binders.
+pub(crate) struct Rectangle {
+    state: State,
+    axes: Vec<(Id, RankedRuns)>,
+    shown: usize,
+    size: usize,
+}
+
+pub(crate) enum Census {
+    Decoder,
+    Exhaust,
+    Direct(Box<Rectangle>),
+}
+
+impl Rectangle {
+    fn build(
+        s: State,
+        bounds: &Domains,
+        p: &mut Pool,
+        args: &[Id],
+        mut left: usize,
+    ) -> Option<Self> {
+        let mut ids = Vec::new();
+        let mut seen = HashSet::new();
+        for &arg in args {
+            left = left.checked_sub(1)?;
+            let id = s.get(arg);
+            if !s.free(id) || !seen.insert(id) {
+                return None;
+            }
+            ids.push(id);
+        }
+        let shown = ids.len();
+        let [instance] = s.proofs.as_slice() else {
+            return None;
+        };
+        for &arg in &instance.args {
+            if let Argument::Explicit(local) | Argument::Implicit(local) = arg {
+                let id = s.get(local);
+                if !s.free(id) {
+                    return None;
+                }
+                if seen.insert(id) {
+                    ids.push(id);
+                }
+            }
+        }
+        // Ordinary DFS appends at most one value and one suspension
+        // per field along a path. Retain its resource checks.
+        if !within_limits(s.heap.len().checked_add(ids.len())?, ids.len()) {
+            return None;
+        }
+        let input = |x| seen.contains(&s.get(x));
+        let literal = |x| matches!(s.heap[s.get(x)], Term::Num(_));
+        // Charge each restriction when confirming that the collected
+        // domain accounts for it. A ground sort guard needs only replay.
+        for &goal in &s.goals {
+            let Goal::Run(i) = goal else { return None };
+            let Term::Call(op, xs) = &s.heap[s.get(i)] else {
+                return None;
+            };
+            match (scalar_op(op), xs.as_slice()) {
+                ("$integer", [x]) if literal(*x) => continue,
+                (builtin::NATURAL | "$integer", [x]) if input(*x) => (),
+                ("<" | "<=" | "!=", [x, y])
+                    if input(*x) && literal(*y) || input(*y) && literal(*x) => {}
+                (builtin::BETWEEN, [lo, hi, x]) if literal(*lo) && literal(*hi) && input(*x) => (),
+                _ => return None,
+            }
+            left = left.checked_sub(1)?;
+        }
+        let mut axes = Vec::new();
+        let mut size = 1usize;
+        for id in ids {
+            left = left.checked_sub(1)?;
+            let domain = bounds.get(&id)?;
+            let (lo, hi) = domain.endpoints()?;
+            // A fixed sign makes the elaborated numeral shape independent
+            // of the choice. No query inputs or aliases are involved.
+            if p.negative(lo) != p.negative(hi) {
+                return None;
+            }
+            let window = domain.ranked_window(p)?;
+            if window.len() == 0 {
+                return None;
+            }
+            if axes.len() < shown {
+                size = size.checked_mul(window.len())?;
+            }
+            axes.push((id, window));
+        }
+        // Reserve exactly the remaining calls and final claim before
+        // taking a random slot. Otherwise leave the ordinary walk intact.
+        left.checked_sub(s.goals.len())?.checked_sub(1)?;
+        Some(Self {
+            state: s,
+            axes,
+            shown,
+            size,
+        })
+    }
+
+    pub(crate) fn select(
+        mut self,
+        program: &Program,
+        query: &Query,
+        p: &mut Pool,
+        draw: impl FnOnce(usize) -> usize,
+    ) -> Result<String, String> {
+        let mut index = draw(self.size);
+        for (i, (id, w)) in self.axes.iter().enumerate().rev() {
+            let ordinal = if i < self.shown {
+                let digit = index % w.len();
+                index /= w.len();
+                digit
+            } else {
+                0
+            };
+            self.state.heap[*id] = Term::Num(w.select(p, ordinal));
+        }
+        while let Some(goal) = self.state.goals.pop() {
+            let Goal::Run(i) = goal else {
+                return Err("unresolved answer goal".into());
+            };
+            if !matches!(self.state.call(i, program, p, false), Step::Done) {
+                return Err("unresolved answer in certified rectangle".into());
+            }
+        }
+        if !self.state.ground(query, p) {
+            return Err("unresolved answer".into());
+        }
+        self.state.claim(query.root, p, program)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn bounded_census(program: &Program, query: &Query, p: &mut Pool, proof: bool) -> bool {
+    !matches!(census_plan(program, query, p, proof, None), Census::Decoder)
+}
+
 // One visible answer can depend on several private witnesses. Certify
 // finite visible coordinates, computed inputs and proof arguments before
-// using DFS. Admission never discharges an obligation in the actual walk.
-pub(crate) fn bounded_census(program: &Program, query: &Query, p: &mut Pool, proof: bool) -> bool {
+// using DFS. The direct route also needs an exact independent domain
+// for every field.
+pub(crate) fn census_plan(
+    program: &Program,
+    query: &Query,
+    p: &mut Pool,
+    proof: bool,
+    direct: Option<(&Kernel, usize)>,
+) -> Census {
     let Term::Call(name, args) = &query.pattern()[query.root] else {
-        return false;
+        return Census::Decoder;
     };
     if program.fused(name, args.len())
         || query.plans().is_some()
         || !query.inferred_fields().is_empty()
     {
-        return false;
+        return Census::Decoder;
     }
     let mut clauses = program.clauses.iter().filter(|c| c.name == *name);
     let Some(c) = clauses.next() else {
-        return false;
+        return Census::Decoder;
     };
     if clauses.next().is_some()
         || c.constructor.is_none()
@@ -195,12 +356,12 @@ pub(crate) fn bounded_census(program: &Program, query: &Query, p: &mut Pool, pro
             .any(|(_, i)| !matches!(i, HeadIndex::Named(_)))
         || c.spine.iter().any(|a| matches!(a, Argument::Premise(_)))
     {
-        return false;
+        return Census::Decoder;
     }
     // Keep the decoder's choice of evidence when several proofs or
     // distinct %inputs could establish the selected key.
     if proof && (!c.spine.is_empty() || !query.inputs().is_empty()) {
-        return false;
+        return Census::Decoder;
     }
     let (heap, setup) = query.instantiate();
     let off = heap.len();
@@ -213,12 +374,43 @@ pub(crate) fn bounded_census(program: &Program, query: &Query, p: &mut Pool, pro
         .all(|&i| matches!(s.heap[s.get(i)], Term::Free | Term::Num(_)))
         || !setup.iter().all(|&g| s.scalar_goal(g))
     {
-        return false;
+        return Census::Decoder;
     }
-    s.goals.extend(setup.into_iter().rev().map(Goal::Run));
-    let Ok(Some((facts, projection))) = s.project_clause(program, c, query.root, args, p, true)
-    else {
-        return false;
+    let eligible = !proof
+        && !query.all
+        && !args.is_empty()
+        && setup.is_empty()
+        && query.inputs().is_empty()
+        && c.indices.is_empty()
+        && args
+            .iter()
+            .all(|&i| matches!(query.pattern()[i], Term::Free))
+        && direct.is_some_and(|(k, n)| n > 0 && c.independent_scalars(k));
+    // Run the same root dispatch as DFS. A declaration whose head is
+    // handled by a primitive (for example lt) does not enter its clause.
+    let mut remaining = None;
+    if eligible {
+        let mut root = State {
+            heap: s.heap.clone(),
+            reconstruct: true,
+            ..State::default()
+        };
+        if matches!(root.call(query.root, program, p, false), Step::Done)
+            && root.calls.as_slice() == [(c.line, query.root)]
+            && matches!(root.proofs.as_slice(),[x] if x.goal==query.root && Some(&x.name)==c.constructor.as_ref())
+        {
+            s = root;
+            remaining = direct.and_then(|(_, n)| n.checked_sub(1));
+        }
+    }
+    let projected = if remaining.is_some() {
+        s.project_entered(program, c, off, args, p, true)
+    } else {
+        s.goals.extend(setup.into_iter().rev().map(Goal::Run));
+        s.project_clause(program, c, query.root, args, p, true)
+    };
+    let Ok(Some((facts, projection))) = projected else {
+        return Census::Decoder;
     };
     let mut all = vec![Extent::default(); s.heap.len()];
     for (id, t) in s.heap.iter().enumerate() {
@@ -246,11 +438,92 @@ pub(crate) fn bounded_census(program: &Program, query: &Query, p: &mut Pool, pro
             })
     };
     if covered(&all) {
-        return true;
+        if let Some(left) = remaining {
+            if let Some(r) = Rectangle::build(s, &facts.bounds, p, args, left) {
+                return Census::Direct(Box::new(r));
+            }
+        }
+        return Census::Exhaust;
     }
     if facts.equations.is_empty() {
-        return false;
+        return Census::Decoder;
     }
     Extent::propagate(&mut all, &facts.equations);
-    covered(&all)
+    if covered(&all) {
+        Census::Exhaust
+    } else {
+        Census::Decoder
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{discovery, lf::Node, lf_parse};
+
+    fn direct(text: &str, rank: usize) -> Option<(usize, Vec<usize>)> {
+        let mut k = Kernel::new(1_000_000);
+        let mut parser = discovery::parser(text).unwrap();
+        parser.run(&mut k, false).unwrap();
+        let program = parser.into_program().0;
+        let q = &program.queries[0];
+        let mut p = k.pool().clone();
+        let Census::Direct(r) = census_plan(&program, q, &mut p, false, Some((&k, 128))) else {
+            return None;
+        };
+        let mut count = 0;
+        let cert = r
+            .select(&program, q, &mut p, |n| {
+                count = n;
+                assert!(rank < n);
+                rank
+            })
+            .unwrap();
+        let values = lf_parse::read_answer(&mut k, q, &cert, |k, mut g| {
+            let mut fields = Vec::new();
+            while let Node::App(f, x) = k.node(g) {
+                let Node::Num(n) = k.node(x) else {
+                    panic!("expected a natural")
+                };
+                fields.push(n.index_value().unwrap());
+                g = f;
+            }
+            fields.reverse();
+            Ok(fields)
+        })
+        .unwrap();
+        Some((count, values))
+    }
+
+    #[test]
+    fn mixed_radix_at_machine_width() {
+        let n = usize::BITS / 16;
+        let names = (0..n).map(|i| format!("x{i}")).collect::<Vec<_>>();
+        let goals = names
+            .iter()
+            .map(|x| format!("lt {x} 65535"))
+            .collect::<Vec<_>>();
+        let src = format!(
+            "p : {}type = {} => {}. %query p {}.",
+            "nat -> ".repeat(names.len()),
+            names.join(" "),
+            goals.join(" & "),
+            vec!["_"; names.len()].join(" ")
+        );
+        let size = 65535usize.pow(n);
+        for rank in [0, 1, 65535, size / 3, size - 1] {
+            let (count, fields) = direct(&src, rank).unwrap();
+            assert_eq!(count, size);
+            assert!(fields.iter().all(|&v| v < 65535));
+            assert_eq!(fields.into_iter().fold(0, |acc, v| acc * 65535 + v), rank);
+        }
+        assert!(direct(&src.replace("65535", "65536"), 0).is_none());
+        // The private product exceeds usize. It supplies no public digits.
+        let hidden = format!(
+            "p : nat -> type. c : pi (0 x {} : nat). lt x 3 -> {} -> p x. %query p _.",
+            names.join(" "),
+            goals.join(" -> ").replace("65535", "65536")
+        );
+        assert_eq!(direct(&hidden, 2), Some((3, vec![2])));
+    }
 }

@@ -303,10 +303,45 @@ with tempfile.TemporaryDirectory() as directory:
             assert run(single_query,*draw)==reference[:1]
             if reference != ["no_answer"]:
                 assert run(single_query,*draw,"--proof")==run(single_query,*draw,"--proof","--trace-draws")
-    # Even after some valid rows, an interrupted plain walk must not
-    # sample its incomplete table.
+    # A single independent interval has no rejected rank. A proof,
+    # trace or full permutation still requires its original walk.
     limited="p : nat -> type = x => lt x 128. %query p _."
-    assert "budget_exhausted" in run(limited,"--draw-answers","--steps","32",error=True)
+    assert run(limited,"--draw-answers","--steps","32")==run(limited,"--draw-answers")
+    assert "budget_exhausted" in run(limited,"--draw-answers","--steps","1",error=True)
+    for flags in [("--proof",),("--trace-draws",),("--weight","7=2"),("--adaptive",),("--mutate",)]:
+        assert "budget_exhausted" in run(limited,"--draw-answers","--steps","32",*flags,error=True)
+    # A successful prefix of an ordinary census still cannot justify
+    # a draw. A non-unary test requires the entire table.
+    for text in (limited.replace("query p","query all p"),
+                 limited.replace("lt x 128","lt x 128 & ne (mul x x) 49")):
+        assert "budget_exhausted" in run(text,"--draw-answers","--steps","32",error=True)
+    # A primitive takes precedence over clauses, even if a unique
+    # constructor appears to provide finite domains for all arguments.
+    for name,ty in (("lt","nat"),("ne","nat"),("int_lt","int"),("int_ne","int")):
+        body=f"c : pi (0 x y : {ty}). lt x 8 -> lt y 8 -> "
+        if ty=="int":
+            body += "lt -1 x -> lt -1 y -> "
+        shadow=body+f"{name} x y. %query {name} _ _."
+        assert "unresolved" in run(shadow,"--draw-answers","--seed","2",error=True)
+    # A ground sort guard does not create a second waiting obligation.
+    guards=[f"not (lt x {-2000-i}) & not (lt {-i-1} x)" for i in range(15)]
+    guards.append("not (lt x -1000) & not (lt -1000 x)")
+    singleton="p : int -> type = x => "+" & ".join(guards)+". %query p _."
+    assert run(singleton,"--draw-answers","--steps","90")==["p (-1000)"]
+    # Permute the hidden and public binder order. Lexicographic rank
+    # still follows the implicit signed slot and then the visible natural.
+    rect=("p : {0 first : int} -> nat -> type. "
+          "c : pi (0 b : nat) (0 h a : int). lt b 6 -> ne b 1 -> ne b 1 -> "
+          "lt -4 h -> lt h 0 -> lt -7 a -> lt a 0 -> ne a -4 -> p {a} b. %query p _.")
+    rows=[f"p {{{a}}} {b}" for a in range(-6,0) if a!=-4 for b in range(6) if b!=1]
+    ranks=f"r : nat -> type = n => lt n {len(rows)}. %query all r _."
+    for seed in ("0","3","17","27"):
+        draw=["--draw-answers","--seed",seed]
+        expected=[rows[int(run(ranks,*draw)[0].split()[1])]]
+        assert run(rect,*draw,"--steps","64")==expected
+        assert run(rect,*draw,"--trace-draws")==expected
+        assert run(rect.replace("query","query all"),*draw)[:1]==expected
+        assert run(rect,*draw,"--proof")==run(rect,*draw,"--proof","--trace-draws")
     # A successful path alone does not suffice to authorize a draw.
     assert "budget_exhausted" in run(single,"--steps","12","--draw-answers",error=True)
     partial=scalar(["a : p 1.","b : pi (0 x : nat). p x."])

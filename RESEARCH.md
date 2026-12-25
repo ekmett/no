@@ -284,7 +284,9 @@ likely first answers under the fair-bit model. A [depth-first walk](PERFORMANCE.
 can fill the table for a single bounded arithmetic definition.
 Traced and weighted runs use the interval decoder. Both exhaust their
 search before drawing without replacement from the same sorted keys.
-Unresolved branches block the draw.
+Unresolved branches block the draw. When each field is restricted
+independently, [numeric rank selection](RELATIONS.md#independent-scalar-fields)
+can recover a first key and private completion directly.
 
 Can we draw earlier? [Lean's sparse shuffle](formal/AnswerShuffle.lean)
 gives each remaining key the same chance after any feasible prefix,
@@ -295,9 +297,9 @@ the key. [Private rank probes](formal/AnswerProbe.lean) preserve a
 pending key across suspensions. A checked hit determines the first
 answer for all completions of the same slot prefix. The
 [Rust experiment](PERFORMANCE.md#probing-the-first-answer) measures
-when probing saves a census. Establish which covers are dense and in
-canonical key order directly from the source, and relate the Rust
-cursor and LF checks to the Lean probe.
+when probing saves a census. Extend direct rank selection to correlated
+groups where all ranks are live and in canonical source order. Relate
+the Rust cursor and LF checks to the Lean probe.
 
 Use a database interface for semantic reads. [Auth](https://github.com/ekmett/auth/blob/50cf909aa2743ac7647074a350593e734a416065/src/auth.ccm#L61-L166)
 distinguishes a resident object from a verified opening. In

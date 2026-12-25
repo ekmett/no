@@ -23,7 +23,9 @@ use crate::frontend::{
 use crate::lf::{Decision, Kernel};
 use crate::number::{one, zero, Pool, Word};
 use crate::scalar::{Equation, Op, RankedRuns, Sort};
+#[cfg(test)]
 pub(crate) use census::bounded_census;
+pub(crate) use census::{census_plan, Census};
 pub use checkpoint::Cache;
 use checkpoint::Choice;
 pub(crate) use integer_domain::Domain;
@@ -1129,6 +1131,15 @@ impl State {
         s.push(')');
         Ok(s)
     }
+    fn claim(&self, root: Id, p: &mut Pool, prog: &Program) -> Result<String, String> {
+        let proof = self.evidence(root, p, 0, prog)?;
+        Ok(format!(
+            "%check {} : {}.\n",
+            proof,
+            self.lf_term(root, p, 0, prog)?
+        ))
+    }
+
     fn certificate(&self, root: Id, p: &mut Pool, prog: &Program) -> Result<String, String> {
         let Term::Call(_, args) = &self.heap[self.get(root)] else {
             return Err("certificate requires a query call".to_string());
@@ -1748,6 +1759,10 @@ pub fn probe(
 ) -> Result<String, String> {
     drive(prog, query, p, false, output, Some((d, cache)), budget)
 }
+fn within_limits(heap: usize, suspended: usize) -> bool {
+    heap <= 2_000_000 && suspended <= 10_000
+}
+
 fn drive(
     prog: &Program,
     query: &Query,
@@ -1828,7 +1843,7 @@ fn drive(
             }
         }
         loop {
-            if *budget == 0 || s.heap.len() > 2_000_000 || stack.len() > 10_000 {
+            if *budget == 0 || !within_limits(s.heap.len(), stack.len()) {
                 if matches!(output, Output::Census(_)) {
                     return Err(if *budget == 0 {
                         "budget_exhausted"
@@ -1897,12 +1912,7 @@ fn drive(
                         break;
                     }
                     if reconstruct {
-                        let proof = s.evidence(query.root, p, 0, prog)?;
-                        let mut cert = format!(
-                            "%check {} : {}.\n",
-                            proof,
-                            s.lf_term(query.root, p, 0, prog)?
-                        );
+                        let mut cert = s.claim(query.root, p, prog)?;
                         let ids = query.inputs();
                         if !ids.is_empty() {
                             cert.push_str("%inputs");

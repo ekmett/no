@@ -184,6 +184,26 @@ pub(super) struct Table {
     evidence: Option<Vec<String>>,
 }
 
+fn checked(k: &mut Kernel, q: &Query, path: &str) -> Result<Key, String> {
+    #[cfg(all(test, feature = "bench"))]
+    let _timer = crate::solver::validation();
+    crate::lf_parse::read_answer(k, q, path, read)
+}
+
+// Read the selected key from the checked claim, just as the table does.
+pub(super) fn selected(
+    k: &mut Kernel,
+    q: &Query,
+    program: &Program,
+    path: &str,
+) -> Result<String, String> {
+    let Term::Call(head, _) = &q.nodes[q.root] else {
+        return Err("expected a predicate".into());
+    };
+    let key = checked(k, q, path)?;
+    Ok(format!("{}\n", render(&key, head, program)))
+}
+
 impl Table {
     pub(super) fn new(proof: bool, log: bool) -> Self {
         Self {
@@ -195,11 +215,7 @@ impl Table {
     }
 
     fn insert(&mut self, k: &mut Kernel, q: &Query, path: &str) -> Result<usize, String> {
-        #[cfg(all(test, feature = "bench"))]
-        let timer = crate::solver::validation();
-        let key = crate::lf_parse::read_answer(k, q, path, read)?;
-        #[cfg(all(test, feature = "bench"))]
-        drop(timer);
+        let key = checked(k, q, path)?;
         let next = self.classes.len();
         let index = *self.classes.entry(key).or_insert_with(|| {
             if let Some(evidence) = &mut self.evidence {

@@ -873,7 +873,8 @@ attempts. **Peak** counts live shuffle entries as above.
 
 The nonlinear triangle still explores every pair. Its census finished
 in 482 µs in the affine comparison. Lazy rank filtering remains a test
-control. Production collects the complete checked support before drawing.
+control. The [independent scalar case](RELATIONS.md#independent-scalar-fields)
+can establish complete support without walking every path.
 
 ### Probing the first answer
 
@@ -891,6 +892,7 @@ cargo test --release --locked --bin no --features bench solver::ambient::first
 taskset -c 11 cargo test --release --locked --bin no --features bench first_answer_cost -- --ignored --nocapture
 ```
 
+These measurements precede direct selection from independent domains.
 Times in µs include fresh parsing and kernel setup, planning, search,
 validation, answer construction and teardown. **Rows** counts attempted
 clause assignments through the first hit or exhaustion. **LF checks**
@@ -931,6 +933,39 @@ random tape across multiple draws, trace masses or choice of evidence.
 [The Lean probe](formal/AnswerProbe.lean) establishes the prefix and
 resumption laws for a decoded statement. A proof connecting the Rust
 planner and its LF checks to those laws remains open.
+
+### Direct selection from independent fields
+
+For [independent scalar fields](RELATIONS.md#independent-scalar-fields),
+the solver can select a numerical rank and check one assignment. These
+process times include startup, parsing, the LF kernel, eligibility,
+selection and replay. The reference is `e5a743d`. Use release builds
+with Rust 1.91.0, `--draw-answers --seed N`, one fresh process per
+source and seed, CPU 11 on a Linux i9-12900K. Alternate order for
+seeds 0 through 6. The table reports median milliseconds and the
+least passing `--steps` budget for seed zero. Outputs agreed at
+all seven seeds.
+
+| Source | Census ms | Direct ms | Census steps | Direct steps |
+| --- | ---: | ---: | ---: | ---: |
+| Natural below 2 | 1.57 | 1.64 | 18 | 8 |
+| Natural below 4,096 | 8.25 | 1.63 | 20,488 | 8 |
+| Two naturals below 64 | 10.54 | 1.61 | 20,941 | 14 |
+| Same pair with second field private | 11.82 | 1.60 | 20,940 | 13 |
+| Signed and natural fields, one hole | 15.66 | 1.45 | 24,778 | 20 |
+| Negative interval, 271-bit magnitude | 10.97 | 1.43 | 6,156 | 12 |
+
+Use `p : nat -> type = n => lt n 4096. %query p _.` for one
+coordinate, and `p : nat -> nat -> type = x y => lt x 64 & lt y 64.
+%query p _ _.` for two. The private case is the constructor in the
+[rank example](RELATIONS.md#independent-scalar-fields). The signed
+pair uses `lt -65 x & lt x 0 & lt y 64 & ne y 1`. The wide interval
+is `−2²⁷⁰−1024 < x < −2²⁷⁰+1` with decimal endpoints.
+
+The same query with a sign-changing interval or coupled product
+remained on the existing walk in the controls. A small support can
+leave little time to save. The main gain comes from eliminating
+repeated proof checks and traversal of the full product.
 
 ### Collecting checked support
 
