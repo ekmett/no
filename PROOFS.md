@@ -137,12 +137,14 @@ proof cannot establish `%query all`.
 Use `--proof` for replay of a full LF result, including transpose.
 For a signature of atomic types and simple linear or unrestricted arrows,
 there are also two STARK statements. Both use the same optional proof
-executable. Set `c` to the No executable and run from the repository root.
+executable. Run from the repository root.
 
 ```sh
 set -o pipefail
+cargo build --locked --release --bin no
 cargo build --locked --release --manifest-path proof/Cargo.toml --features comparison
-d=proof/target/release/no-proof
+c=target/release/no
+prover=proof/target/release/no-proof
 goal=examples/apply.no
 ```
 
@@ -151,8 +153,8 @@ goal=examples/apply.no
 ```sh
 "$c" --term-air "$goal" > term.air
 "$c" --proof "$goal" > witness
-"$c" --term-witness witness "$goal" | "$d" prove-term term.air term.stark
-"$d" verify-term term.air term.stark
+"$c" --term-witness witness "$goal" | "$prover" prove-term term.air term.stark
+"$prover" verify-term term.air term.stark
 ```
 
 The `witness` assignment can come from a different procedure or a person.
@@ -171,8 +173,8 @@ for seed in 0 5; do
   "$c" --proof --luby 32 --weight y=3 --seed "$seed" "$s" > "$seed.proof"
   "$c" --verify-proof "$seed.proof" "$s"
   "$c" --term-witness "$seed.proof" "$s" |
-    "$d" prove-term exchange.air "$seed.stark"
-  "$d" verify-term exchange.air "$seed.stark"
+    "$prover" prove-term exchange.air "$seed.stark"
+  "$prover" verify-term exchange.air "$seed.stark"
 done
 ```
 
@@ -250,8 +252,8 @@ The ordered short-search AIR below still requires arrow-only signatures.
 
 ```sh
 "$c" --synth-air "$goal" > search.air
-"$c" --synth-trace "$goal" | "$d" prove-search search.air search.stark
-"$d" verify-search search.air search.stark > winner
+"$c" --synth-trace "$goal" | "$prover" prove-search search.air search.stark
+"$prover" verify-search search.air search.stark > winner
 "$c" --verify-proof winner "$goal"
 ```
 

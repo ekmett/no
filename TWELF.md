@@ -716,9 +716,10 @@ also requires the parent's live resource check.
 
 `no-lean --schedule PLAN` labels these two conclusions as conditional.
 A plan records the clauses and their indices. It does not supply the
-canonical parent judgments or a live resource check. The stronger
-`--recursive` command still requires direct inheritance on every call
-and declines both STLC examples.
+canonical parent judgments or a live resource check. The third request
+is not inherited. The [constructor-tree rule](#recursive-inputs-from-earlier-answers)
+requires a single free sort and cannot justify these indexed inputs.
+Consequently `--recursive` declines both STLC examples.
 
 ## Normalized schedules for closed STLC
 
@@ -753,10 +754,9 @@ In the linear interpretation the parent typing must pass its live usage
 check. The final typing passes the same check at its declared grade.
 
 This is an existence theorem. Overlapping clauses can supply other
-answers. The generic `--recursive` test still requires direct inheritance.
-The normalized interpretation uses the substitution laws of the canonical
-STLC model, and the source link still depends on regenerating the LF
-projection.
+answers. The normalized interpretation uses the substitution laws of the
+canonical STLC model. The source link still depends on regenerating the
+LF projection.
 
 ## Preservation under a repeated block
 

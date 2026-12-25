@@ -1982,8 +1982,10 @@ The kernel does not reduce addition on an unknown natural.
 - Extend [checked counter transport](formal/ChuCounter.lean) beyond
   arithmetic index maps. Relate LF proofs of coherence to the semantic
   cut equations for arbitrary checked terms.
-- Relate replay at longer horizons to an implementation that retains the
-  interrupted segment, caller cursor and outstanding request.
+- Prove that the [Rust evaluator](tests/resumption.rs) implements the
+  [resumption laws](#resuming-an-interrupted-caller) when it scans only
+  new pulses for an outstanding request. Include repeated visits to
+  the same cursor and [program counter](#resuming-at-a-program-counter).
 - Relate a native backend to the checked stack evaluator. There is no
   native JIT yet.
 - Arithmetize certificate checking for a general STARK backend. The current

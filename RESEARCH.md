@@ -451,12 +451,15 @@ but cannot establish zero knowledge.
 ### 7. Formalize the connected path
 
 The [Lean specifications](formal/README.md) connect decoded statements,
-bounded records and column openings. The [integer](formal/ExactPeak.lean)
-and [field](formal/SlotPeak.lean) storage proofs certify minimum slot
-counts for checked schedules at a fixed order. Next relate the actual
-allocator, limb operations and serialized records to those models.
-Connect these results to the kernel via checked quotation and arithmetic
-semantics. [Auth's Lean replay proof](https://github.com/ekmett/auth/blob/50cf909aa2743ac7647074a350593e734a416065/lean/AuthReplay.lean#L46-L96)
+bounded records and column openings. A [shared allocator](formal/FreeList.lean)
+uses the minimum number of slots at a fixed order for both
+[integer replay](formal/ExactAllocation.lean) and [field projection](formal/FieldAllocation.lean).
+The [compact reader](formal/RecordBytes.lean) reconstructs the full
+little-endian assignment. Given a matching pin, [prepared projection](formal/PreparedProjection.lean)
+agrees with a fresh compact sweep for every row consumer in either layout.
+Prove that the Rust implementations refine these models and connect the
+results to the kernel via checked quotation and arithmetic semantics.
+[Auth's Lean replay proof](https://github.com/ekmett/auth/blob/50cf909aa2743ac7647074a350593e734a416065/lean/AuthReplay.lean#L46-L96)
 is a useful model for separating representation and binding assumptions.
 The [resuming machine](LF.md#resuming-an-interrupted-caller) now saves the
 outstanding load, segment suffix, next caller cursor and unspent command
