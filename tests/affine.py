@@ -110,6 +110,30 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run(midpoint, "--bits", "0000000") == ["0000000 [0/70, 1/70) no_answer"]
     assert run(midpoint, "--bit-depth", "8") == run(midpoint, "--cold", "--bit-depth", "8")
 
+    # A is independently finite. The three views of B leave only
+    # values 1 and 2, then exclude both in a different coordinate.
+    holes = """
+        bad : nat -> nat -> type.
+        checkHole : pi (0 a b : nat).
+          lt 0 a -> lt a 4097 -> lt 0 b -> lt b 4097 ->
+          lt (add b 1) 4 -> ne (add b 2) 3 -> ne (add b 2) 4 ->
+          bad a b.
+        %query bad _ _.
+    """
+    check(holes, ["no_answer"], "--steps", "256")
+    unrelated = holes.replace("a b : nat", "a b h : nat").replace(
+        "lt 0 a ->", "ne h 1 -> lt 0 a ->")
+    check(unrelated, ["no_answer"], "--steps", "256")
+    # Decoding must still pay for both binary choices, including
+    # failures. An exterior exclusion with the same residue is harmless.
+    tiny = holes.replace("4097", "3")
+    for a,b in product(range(2), repeat=2):
+        bits = f"{a}{b}"
+        assert run(tiny,"--bits",bits)[0].endswith(") no_answer")
+        if b:
+            live = tiny.replace("b 2) 4", "b 2) 68")
+            assert run(live,"--bits",bits)[0].endswith(f") bad {a+1} 2")
+
     # An unselected class can already refute the whole branch. Equal
     # lanes are impossible in overlap because V + W = 3.
     example = Path(__file__).resolve().parents[1] / "examples" / "overlap.no"

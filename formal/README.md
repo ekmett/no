@@ -3067,6 +3067,13 @@ A reflected cycle can pin that root before a later union moves it.
 original assignment in both directions. The theorem assumes the scan
 covers both endpoints of every equation and allows either link direction.
 
+[CompactHoles](CompactHoles.lean) checks projected domains with
+explicit endpoints at most 63 apart. After testing membership in the
+full signed interval, subtracting residues modulo 64 gives the exact
+offset. Each surviving bit denotes an allowed value and vice versa.
+An empty mask therefore rules out every original assignment, even
+when another coordinate had the smallest individual domain.
+
 [AffineListeners](AffineListeners.lean) relates the experimental listener
 queues to eager reads on the dense table. Registering before a sequence
 of links or reading afterward gives the same domains at the same slots.

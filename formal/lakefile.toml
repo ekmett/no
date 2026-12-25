@@ -646,6 +646,7 @@ roots = [
   "ProjectionImage",
   "UnitEdge",
   "RootResidues",
+  "CompactHoles",
   "ResidualWalk",
   "ResidualBuilder",
   "ResidualCases",

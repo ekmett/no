@@ -505,6 +505,41 @@ impl Domain {
         mask
     }
 
+    // Price a finite class without sorting its exclusions or expanding
+    // the candidate list. Explicit endpoints are essential: a default
+    // zero floor is not evidence. Repeated and exterior holes can only
+    // make the optimistic lower bound smaller.
+    pub(super) fn compact_holes(&self, p: &mut Pool, limit: usize) -> Option<usize> {
+        if self.excluded.is_empty() {
+            return None;
+        }
+        let (lo, hi) = self.endpoints()?;
+        let mark = p.mark();
+        let high = distance(p, lo, hi);
+        p.rewind(mark);
+        let high = high?;
+        if high >= 64 || (high + 1).saturating_sub(self.excluded.len()) >= limit {
+            return None;
+        }
+        let mask = if let Some(mask) = lo.index_value().and_then(|base| self.exact_mask(base)) {
+            mask
+        } else {
+            // Only after the full signed membership test does subtraction
+            // modulo 64 give the exact offset, including across zero.
+            let base = p.residue64(lo);
+            let mut mask = u64::MAX >> (63 - high);
+            for &x in &self.excluded {
+                if !p.less(x, lo) && !p.less(hi, x) {
+                    let offset = p.residue64(x).wrapping_sub(base) & 63;
+                    mask &= !(1u64 << offset);
+                }
+            }
+            mask
+        };
+        let n = mask.count_ones() as usize;
+        (n <= high && n < limit).then_some(n)
+    }
+
     fn window_span(&self, p: &mut Pool) -> Option<(Word, usize)> {
         let low = self
             .low
@@ -620,6 +655,39 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_holes_ignore_aliasing_low_bits_and_duplicates() {
+        let p = &mut Pool::new();
+        for low in ["0", "-31", &"9".repeat(95), &format!("-{}", "9".repeat(95))] {
+            let lo = p.integer(low);
+            let points: Vec<_> = (0..=128)
+                .map(|i| {
+                    let mut x = lo;
+                    p.add(&mut x, Word::small(i));
+                    x
+                })
+                .collect();
+            let mut d = Domain {
+                low: Some(lo),
+                high: Some(points[63]),
+                ..Domain::default()
+            };
+            // Every exterior point aliases an interior one modulo 64.
+            d.exclude(&points[64..128]);
+            d.exclude(&points[1..64]);
+            d.exclude(&points[1..64]);
+            assert_eq!(d.compact_holes(p, 2), Some(1));
+            assert!(d.allows(p, lo));
+            d.exclude(&[lo]);
+            assert_eq!(d.compact_holes(p, 1), Some(0));
+            d.high = Some(points[128]);
+            assert!(d.allows(p, points[128]));
+            assert_eq!(d.compact_holes(p, 1), None);
+            d.low = None;
+            assert_eq!(d.compact_holes(p, 1), None);
+        }
+    }
 
     #[test]
     fn permutation_bits_match_signed_membership() {

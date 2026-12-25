@@ -1610,6 +1610,22 @@ bounds. The original equations still check each candidate.
 [Lean](formal/AffineView.lean) proves the reconstruction law for signed
 views. [Tests](tests/affine.py) compare with direct enumeration.
 
+Before branching on a finite choice, ordinary search also compares
+roots whose explicit intervals contain at most 64 integers. If even
+removing every listed hole could not beat the current choice, it skips
+the mask. Otherwise each in-range hole clears its bit once, including
+when the interval crosses zero or uses pooled integers. An empty mask
+rejects the branch. A root with a real exclusion must be strictly
+smaller to replace the current choice. Tied improvements use the first
+original wire and its orientation.
+
+For example, let both `a` and `b` range over 1 through 4,096. The
+guard `b + 1 < 4` leaves only 1 and 2 for `b`. Excluding 3 and 4 from
+`b + 2` removes both, so [the solver](src/affine.rs) can reject
+the whole branch before trying any value of `a`. The extra scan reads
+each root and at most one copy of each projected hole. Only an
+improvement requires another walk of the original wire indices.
+
 #### Comparisons on a shared root
 
 After ordinary search has selected a finite coordinate, a pending

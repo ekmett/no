@@ -599,8 +599,46 @@ impl Projection {
         p: &mut Pool,
         best: Option<(Id, Window)>,
     ) -> Result<Option<(Id, Window)>, ()> {
-        let selected = best.as_ref().map(|(id, _)| *id);
-        Ok(self.refine_domains(p, &self.roots, selected)?.or(best))
+        let Some((id, old)) = best else {
+            return self.refine_domains(p, &self.roots, None);
+        };
+        // Only plain DFS submits an existing choice. Refine it first
+        // and keep it on ties, including ties with a reflected view.
+        let choice = self
+            .refine_domains(p, &self.roots, Some(id))?
+            .unwrap_or((id, old));
+        if self.roots.len() == 1 && self.forest.nodes.contains_key(&id) {
+            return Ok(Some(choice));
+        }
+        let mut limit = choice.1.len();
+        let mut winners = Vec::new();
+        for (&root, d) in &self.roots {
+            let Some(n) = d.compact_holes(p, choice.1.len()) else {
+                continue;
+            };
+            if n == 0 {
+                return Err(());
+            }
+            if n < limit {
+                winners.clear();
+                limit = n;
+            }
+            if n == limit {
+                winners.push(root);
+            }
+        }
+        if winners.is_empty() {
+            return Ok(Some(choice));
+        }
+        // Root iteration sorted the tied winners. Select by original
+        // wire order, then translate just this one domain back.
+        for (&wire, &slot) in &self.forest.nodes {
+            let root = self.forest.polarity(wire, Some(slot)).0;
+            if winners.binary_search(&root).is_ok() {
+                return self.refine_domains(p, &self.roots, Some(wire));
+            }
+        }
+        Ok(Some(choice))
     }
 
     fn refine_domains(
@@ -652,6 +690,44 @@ impl Projection {
             }
         }
         Ok(answer)
+    }
+}
+
+#[test]
+fn compact_competitors_keep_ties_and_original_orientation() {
+    let p = &mut Pool::new();
+    let interval = |lo, hi| {
+        let mut d = Domain::default();
+        d.lower(p, Word::small(lo));
+        d.upper(p, Word::small(hi));
+        d
+    };
+    let bounds = Domains::from([(1, interval(1, 4)), (2, interval(1, 4))]);
+    let incumbent = interval(1, 3);
+    for swap in [false, true] {
+        let mut q = Projection::default();
+        let mut ds = bounds.clone();
+        for (i, j) in [(2, 3), (1, 4)] {
+            let (x, y) = if swap { (j, i) } else { (i, j) };
+            q.forest
+                .relate(p, x, View::reflection(Word::small(5)), y)
+                .unwrap();
+            ds.entry(j).or_default().exclude(&[one()]);
+        }
+        q.roots = q.forest.root_domains(p, &ds).unwrap();
+        let pick = |q: &Projection, p: &mut Pool| {
+            let choice = incumbent.window(p).unwrap();
+            q.refine(p, Some((0, choice))).unwrap().unwrap()
+        };
+        assert_eq!(pick(&q, p).0, 0);
+        for j in [3, 4] {
+            ds.get_mut(&j).unwrap().exclude(&[Word::small(3)]);
+        }
+        q.roots = q.forest.root_domains(p, &ds).unwrap();
+        let (id, w) = pick(&q, p);
+        assert_eq!(id, 1);
+        assert!(w.base == one());
+        assert_eq!(w.offsets(), [0, 2]);
     }
 }
 

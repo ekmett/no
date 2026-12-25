@@ -121,18 +121,17 @@ Only `d` can be 4. The guard `ne (add b 1) d` also rules out `b = 3`.
 The checked constructor takes the permutation proof and four arithmetic
 proofs, so each returned tuple can be checked against that declaration.
 
-To see how propagation can change, replace that last guard with
-`ne b (sub d 1)`. The positive bounds make the two tests equivalent.
-Inspect both with `no --anf`. One computes a temporary for `b + 1`
-and compares it with `d`. The other computes `d − 1` first.
-The permutation propagator can fix `d` before branching, so the second
-form puts a direct exclusion on `b`. On this example it can make
-`b` the smallest domain.
+Inspect the temporary for `add b 1` with `no --anf`. The permutation
+propagator can fix `d = 4` before branching. Excluding 4 from the
+temporary excludes 3 from `b` through the
+[affine class](RELATIONS.md#sharing-integer-coordinates). Ordinary
+search compares this smaller domain against the other choices.
+Writing the guard as `ne b (sub d 1)` instead puts the same exclusion
+directly on `b` once `d` is known.
 
-| Last guard | First tuple with specialization | First tuple with `--no-jit` |
-| --- | --- | --- |
-| `ne (add b 1) d` | `1 2 3 4` | `1 2 3 4` |
-| `ne b (sub d 1)` | `2 1 3 4` | `1 2 3 4` |
+In a run with either guard, specialization returned `2 1 3 4` first.
+With `--no-jit`, separate comparisons returned `1 2 3 4` first.
+Both enumerated the same four tuples.
 
 The law concerns truth for each tuple. Order, search effort and first answer
 are separate observations. Replaying choices by branch number would require
