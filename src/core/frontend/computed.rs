@@ -104,14 +104,11 @@ impl Program {
                 match (*value, visible(name)) {
                     (Some(v), true) => c.indices.push((slot, HeadIndex::Named(v.number))),
                     (Some(v), false) => c.nodes[slot] = v.literal(),
-                    (None, false) => c.indices.push((slot, HeadIndex::Private)),
-                    (None, true) => (),
+                    (None, _) => (),
                 }
             }
-            c.indices.sort_unstable_by_key(|&(i, _)| i);
-            c.indices.dedup_by_key(|v| v.0);
         }
-        Ok(())
+        self.resolve_visibility(k, visible)
     }
 }
 
@@ -152,7 +149,7 @@ impl Query {
     // A direct comparison and a nested expression check a closed scalar
     // against exactly the same source value and sort.
     pub(super) fn scalar_operand(&self, id: Id) -> Option<Value> {
-        Some(match &self.nodes[id] {
+        Some(match self.nodes.get(id)? {
             Term::Num(number) => Value {
                 number: *number,
                 signed: false,

@@ -182,13 +182,13 @@ fn pattern_goal(
     seen: &mut HashMap<usize, Id>,
 ) -> Result<Id, String> {
     m.kernel().tick()?;
-    match &q.nodes[i] {
+    match &q.pattern()[i] {
         // A repeated unknown denotes one term. Equal numbers, on the
         // other hand, can occur at different sorts in the same query.
         Term::Free => Ok(*seen.entry(i).or_insert_with(|| m.fresh(TYPE, i, 0))),
         Term::Num(n) | Term::Integer(n) => {
             let k = m.kernel();
-            let literal = if matches!(q.nodes[i], Term::Integer(_)) {
+            let literal = if matches!(q.pattern()[i], Term::Integer(_)) {
                 Integer(*n)
             } else {
                 Num(*n)

@@ -782,7 +782,13 @@ impl State {
 
     // Only identifier-headed applications and numeric literals cross
     // this boundary. A solution can never supply an LF declaration.
-    fn lf_term(&self, id: Id, p: &mut Pool, depth: usize) -> Result<String, String> {
+    fn lf_term(
+        &self,
+        id: Id,
+        p: &mut Pool,
+        depth: usize,
+        prog: &Program,
+    ) -> Result<String, String> {
         if depth > 128 {
             return Err("certificate too deep".to_string());
         }
@@ -795,14 +801,14 @@ impl State {
             };
             let mut parts = Vec::new();
             for item in items {
-                parts.push(self.lf_term(item, p, depth + 1)?);
+                parts.push(self.lf_term(item, p, depth + 1, prog)?);
             }
             return Ok(format!("[{}]", parts.join(", ")));
         }
         let Term::Call(f, args) = &self.heap[self.get(id)] else {
             return Err("certificate expects a ground LF application".to_string());
         };
-        if args.is_empty() && matches!(self.head_index(self.get(id)), Some(HeadIndex::Private)) {
+        if matches!(self.head_index(self.get(id)), Some(HeadIndex::Private)) {
             return Err("opaque index outside the source scope".into());
         }
         let name = builtin::spelling(f);
@@ -817,14 +823,21 @@ impl State {
             return Ok(name.to_owned());
         }
         if f == builtin::OFFER && args.len() == 2 {
-            let left = self.lf_term(args[0], p, depth + 1)?;
-            let right = self.lf_term(args[1], p, depth + 1)?;
+            let left = self.lf_term(args[0], p, depth + 1, prog)?;
+            let right = self.lf_term(args[1], p, depth + 1, prog)?;
             return Ok(format!("<{}, {}>", left, right));
         }
         let mut out = format!("({}", name);
-        for &arg in args {
+        for (i, &arg) in args.iter().enumerate() {
             out.push(' ');
-            out.push_str(&self.lf_term(arg, p, depth + 1)?);
+            let term = self.lf_term(arg, p, depth + 1, prog)?;
+            if self.reconstruct && prog.implicit(f, i) {
+                out.push('{');
+                out.push_str(&term);
+                out.push('}');
+            } else {
+                out.push_str(&term);
+            }
         }
         out.push(')');
         Ok(out)
@@ -858,10 +871,10 @@ impl State {
         for &arg in &instance.args {
             s.push(' ');
             match arg {
-                Argument::Explicit(x) => s.push_str(&self.lf_term(x, p, depth + 1)?),
+                Argument::Explicit(x) => s.push_str(&self.lf_term(x, p, depth + 1, prog)?),
                 Argument::Implicit(x) => {
                     s.push('{');
-                    s.push_str(&self.lf_term(x, p, depth + 1)?);
+                    s.push_str(&self.lf_term(x, p, depth + 1, prog)?);
                     s.push('}');
                 }
                 Argument::Premise(x) => s.push_str(&self.evidence(x, p, depth + 1, prog)?),
@@ -871,15 +884,15 @@ impl State {
         s.push(')');
         Ok(s)
     }
-    fn certificate(&self, root: Id, p: &mut Pool) -> Result<String, String> {
+    fn certificate(&self, root: Id, p: &mut Pool, prog: &Program) -> Result<String, String> {
         let Term::Call(_, args) = &self.heap[self.get(root)] else {
             return Err("certificate requires a query call".to_string());
         };
         if args.len() < 2 {
             return Err("expected final goal and evidence arguments".to_string());
         }
-        let goal = self.lf_term(args[args.len() - 2], p, 0)?;
-        let proof = self.lf_term(args[args.len() - 1], p, 0)?;
+        let goal = self.lf_term(args[args.len() - 2], p, 0, prog)?;
+        let proof = self.lf_term(args[args.len() - 1], p, 0, prog)?;
         Ok(format!("%check {} : {}.\n", proof, goal))
     }
     fn value(&self, id: Id, p: &mut Pool) -> Option<Value<'_>> {
@@ -889,9 +902,7 @@ impl State {
                 _ => None,
             },
             Term::Call(f, args) if arithmetic(f, args.len()).is_none() => {
-                if args.is_empty()
-                    && matches!(self.head_index(self.get(id)), Some(HeadIndex::Private))
-                {
+                if matches!(self.head_index(self.get(id)), Some(HeadIndex::Private)) {
                     None
                 } else {
                     Some(Value::Call(f, args))
@@ -930,26 +941,32 @@ impl State {
         true
     }
 
-    fn answer(&self, query: &Query, p: &mut Pool) -> Result<String, DisplayError> {
+    fn answer(&self, query: &Query, p: &mut Pool, prog: &Program) -> Result<String, DisplayError> {
         // Nested equality reifies to the squared difference. At the
         // query root it is a constraint, so report the solution.
         if let Term::Call(op, args) = &query.nodes[query.root] {
             if op == "=" && args.len() == 2 {
-                let left = self.render(args[0], p, 0)?;
-                let right = self.render(args[1], p, 0)?;
+                let left = self.render(args[0], p, 0, prog)?;
+                let right = self.render(args[1], p, 0, prog)?;
                 if query.bindings.is_empty() {
                     return Ok(format!("{} = {}", left, right));
                 }
                 let mut parts = Vec::new();
                 for (name, id) in &query.bindings {
-                    parts.push(format!("{} = {}", name, self.render(*id, p, 0)?));
+                    parts.push(format!("{} = {}", name, self.render(*id, p, 0, prog)?));
                 }
                 return Ok(parts.join(", "));
             }
         }
-        self.render(query.root, p, 0)
+        self.render(query.root, p, 0, prog)
     }
-    fn render(&self, id: Id, p: &mut Pool, depth: usize) -> Result<String, DisplayError> {
+    fn render(
+        &self,
+        id: Id,
+        p: &mut Pool,
+        depth: usize,
+        prog: &Program,
+    ) -> Result<String, DisplayError> {
         if depth > 128 {
             return Err(DisplayError::TooDeep);
         }
@@ -961,17 +978,21 @@ impl State {
                     if i != 0 {
                         out.push_str(", ");
                     }
-                    out.push_str(&self.render(v, p, depth + 1)?);
+                    out.push_str(&self.render(v, p, depth + 1, prog)?);
                 }
                 out.push(']');
                 Ok(out)
             }
             Value::Call(f, args) => {
                 let mut s = builtin::spelling(f).to_owned();
-                for &j in args {
-                    let a = self.render(j, p, depth + 1)?;
+                for (i, &j) in args.iter().enumerate() {
+                    let a = self.render(j, p, depth + 1, prog)?;
                     s.push(' ');
-                    if matches!(&self.heap[self.get(j)],Term::Call(_,xs) if !xs.is_empty())
+                    if self.reconstruct && prog.implicit(f, i) {
+                        s.push('{');
+                        s.push_str(&a);
+                        s.push('}');
+                    } else if matches!(&self.heap[self.get(j)],Term::Call(_,xs) if !xs.is_empty())
                         || a.starts_with('-')
                     {
                         s.push('(');
@@ -1483,8 +1504,11 @@ fn drive(
                     }
                     if reconstruct {
                         let proof = s.evidence(query.root, p, 0, prog)?;
-                        let mut cert =
-                            format!("%check {} : {}.\n", proof, s.lf_term(query.root, p, 0)?);
+                        let mut cert = format!(
+                            "%check {} : {}.\n",
+                            proof,
+                            s.lf_term(query.root, p, 0, prog)?
+                        );
                         let ids = query.inputs();
                         if !ids.is_empty() {
                             cert.push_str("%inputs");
@@ -1508,9 +1532,10 @@ fn drive(
                             return Ok(cert);
                         }
                     } else if certify {
-                        return s.certificate(query.root, p);
+                        return s.certificate(query.root, p, prog);
                     }
-                    let Some(answer) = displayed(s.answer(query, p), || s.ground(query, p))? else {
+                    let Some(answer) = displayed(s.answer(query, p, prog), || s.ground(query, p))?
+                    else {
                         unresolved = true;
                         break;
                     };
@@ -1522,7 +1547,7 @@ fn drive(
                                 continue;
                             }
                             if let Some(fact) =
-                                displayed(s.render(id, p, 0), || s.ground_terms(vec![id], p))?
+                                displayed(s.render(id, p, 0, prog), || s.ground_terms(vec![id], p))?
                             {
                                 out.push_str(&format!("  line {}  {}\n", line, fact));
                             }

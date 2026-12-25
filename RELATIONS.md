@@ -30,6 +30,29 @@ a known factor and find a nonnegative square root. The checker validates
 the result against the declared type. Higher-order LF terms remain
 available for explicit checking.
 
+### Implicit arguments in typed queries
+
+Each omitted implicit argument of a first-order application behaves like
+a fresh `_`. For example, use the [tree zip signature](examples/tree-zip.no)
+with the following query.
+
+```
+%query zip (branch (leaf red) (leaf blue)) (branch (leaf blue) (leaf red)) _.
+```
+
+The result contains `join {tip} {tip} (cell red blue) (cell blue red)`.
+Supply the outer shape with `zip {fork tip tip}` or either child shape
+with `branch {tip} {tip}`. A complete positional argument list also
+works, as in `branch tip tip (leaf red) (leaf blue)`. A named explicit
+parameter still needs an argument at quantity zero.
+
+Omission applies at the query head and at fields with a known first-order
+domain. In a function-valued field, an unbraced prefix retains its
+positional meaning. Braces identify a supplied implicit parameter.
+Search-only predicates retain their original positional syntax.
+
+### Scalar arguments
+
 Direct scalar indices can be bare names. For `one = 1.` and
 `a : p one 1.`, both `%query p 1 1.` and `%query p X X.` can use `a`.
 Search compares closed values in the checked signature. It can display

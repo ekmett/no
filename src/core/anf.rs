@@ -177,6 +177,6 @@ pub fn dump(program: &crate::frontend::Program, pool: &Pool) {
         for &g in &q.setup {
             println!("  {}", term(&q.nodes, g, pool));
         }
-        println!("  {}", term(&q.nodes, q.root, pool));
+        println!("  {}", term(q.pattern(), q.root, pool));
     }
 }

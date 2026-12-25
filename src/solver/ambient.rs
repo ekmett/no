@@ -280,11 +280,11 @@ impl<'a> Plan<'a> {
         let cert = format!(
             "%check {} : {}.\n",
             s.evidence(root, p, 0, self.program)?,
-            s.lf_term(root, p, 0)?
+            s.lf_term(root, p, 0, self.program)?
         );
         lf_parse::check_answer(k, self.query, &cert)?;
         Ok(Some(
-            s.answer(self.query, p)
+            s.answer(self.query, p, self.program)
                 .map_err(|_| "missing ground answer")?,
         ))
     }

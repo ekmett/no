@@ -319,7 +319,7 @@ pub fn walk(
             steps += before - *left;
             let path = result?;
             if let Some((kernel, table)) = &mut census {
-                table.observe(d, kernel, q, &path, proof)?;
+                table.observe(d, kernel, q, program, &path, proof)?;
             }
             Ok(path)
         },

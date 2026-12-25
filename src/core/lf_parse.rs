@@ -193,6 +193,7 @@ pub struct Parser {
     pub at: usize,
     locals: Vec<(String, Option<usize>)>,
     search: bool,
+    query: bool,
     markers: Option<Vec<(usize, Id)>>,
     written: HashSet<Id>,
     rules: HashSet<String>,
@@ -344,6 +345,7 @@ impl Parser {
             at: 0,
             locals: Vec::new(),
             search: false,
+            query: false,
             markers: None,
             written: HashSet::new(),
             rules: HashSet::new(),
@@ -680,7 +682,7 @@ impl Parser {
             if self.peek() == "+" || self.search && self.precedence() > 0 {
                 break;
             }
-            if !self.search && self.eat("{") {
+            if (!self.search || self.query) && self.eat("{") {
                 let x = self.expr(k)?;
                 self.expect("}")?;
                 f = k.push(Node::App(f, x));
@@ -1184,7 +1186,7 @@ impl Parser {
             match form {
                 Search::Query { all } => self
                     .program
-                    .query(k, t, all)
+                    .query(k, t, all, &self.written)
                     .map_err(|e| format!("query at line {line}: {e}"))?,
                 Search::Rule(name) => {
                     if !self.program.clause(k, t, line, &name, false)? {
@@ -1409,8 +1411,11 @@ impl Parser {
         if self.eat("%query") {
             let all = self.eat("all");
             self.search = true;
-            let t = self.expr(k)?;
+            self.query = true;
+            let t = self.expr(k);
+            self.query = false;
             self.search = false;
+            let t = t?;
             self.expect(".")?;
             self.pending_search.push((line, t, Search::Query { all }));
             return Ok("query".to_string());
@@ -1759,7 +1764,7 @@ impl Certificate<'_> {
                 )
                 .unwrap();
             }
-            let pattern = crate::anf::term(&q.nodes, q.root, k.pool());
+            let pattern = crate::anf::term(q.pattern(), q.root, k.pool());
             writeln!(g.text, "query {pattern}\ncheck {goal} {evidence}").unwrap();
             for root in roots {
                 writeln!(g.text, "input {root}").unwrap();

@@ -52,6 +52,77 @@ with tempfile.TemporaryDirectory() as tmp:
         path = examples / (name + ".no")
         compile_proof(path, run(no, "--proof", path))
 
+    # The checked constructor spines include the shape of each child.
+    # Source positions may supply those indices or leave them to search.
+    signature = (examples / "tree-zip.no").read_text().split("%synth")[0]
+    left = "(branch (leaf red) (leaf blue))"
+    right = "(branch (leaf blue) (leaf red))"
+    pair = "(join (cell red blue) (cell blue red))"
+    short = f"%query zip {left} {right} _."
+    positional = short.replace("zip ", "zip (fork tip tip) ")
+    full = positional.replace("branch ", "branch tip tip ")
+    braced = short.replace("zip ", "zip {fork tip tip} ").replace("branch ", "branch {tip} {tip} ")
+    for goal in [short, positional, full, braced, short.replace("_", pair)]:
+        source.write_text(signature + goal)
+        claim = run(no, "--proof", source)
+        assert "zipBranch" in claim and "zipLeaf" in claim
+        assert "(cell red blue)" in run(no, source)
+        compile_proof(source, claim)
+    source.write_text(signature + short)
+    proof = run(no, "--proof", source)
+    graph = compile_proof(source, proof)
+    compile_proof(source, run(no, "--proof", "--bit-depth", "6", source))
+    for wrong in [positional.replace("(fork tip tip)", "tip"),
+                  braced.replace("{tip}", "{fork tip tip}", 1),
+                  short.replace("red", "blue", 1).replace("_", pair)]:
+        source.write_text(signature + wrong)
+        assert run(no, source).strip() == "no_answer"
+        verify(source, proof, reject=True)
+        verify(source, graph, reject=True)
+    source.write_text(signature + short.replace("zip ", "zip {_} "))
+    verify(source, proof)
+    verify(source, graph, reject=True)
+    source.write_text(signature + short.replace("leaf red", "leaf {red}"))
+    run(no, source, reject=True)
+    source.write_text("f : {0 n : nat} -> nat -> nat. %rule a : opaque (f 3). %query opaque (f 3).")
+    assert run(no, source).strip() == "opaque (f 3)"
+    # Here f 3 is the complete positional prefix of a function value.
+    # Expanding it to f _ 3 would change the expected LF type.
+    partial = "f : {0 n : nat} -> nat -> nat. p : (nat -> nat) -> type. a : p (f {3}). "
+    for arg in ("3", "{3}"):
+        source.write_text(partial + f"%query p (f {arg}).")
+        compile_proof(source, run(no, "--proof", source))
+    # A transparent name on either side of the application preserves
+    # binder visibility and the first-order result expected here.
+    source.write_text("box : type. alias : type = box. "
+                      "maker : type = {0 i : nat} -> nat -> box. pack : maker. "
+                      "p : alias -> type. a : p (pack {1} 3). %query p (pack 3).")
+    compile_proof(source, run(no, "--proof", source))
+    # Inserting a later implicit does not renumber X or forget it in
+    # the earlier implicit field, which is part of the source query.
+    indices = ("p : {0 i : nat} -> int -> {0 j : nat} -> int -> type. "
+               "a : p {2} 3 {4} 4. %query p {X} (X+1) (X*X).")
+    source.write_text(indices)
+    arithmetic = run(no, "--proof", source)
+    compile_proof(source, arithmetic)
+    verify(source, replace(arithmetic, "%inputs 2", "%inputs 3"), reject=True)
+    source.write_text(indices.replace("(X*X)", "{X} (X*X)"))
+    verify(source, arithmetic, reject=True)
+    source.write_text("p : {0 i : nat} -> nat -> type. a : p {1} 2. b : p {3} 2. %query all p 2.")
+    for args in [(), ("--draw-answers",)]:
+        assert sorted(run(no, *args, source).splitlines()) == ["p {1} 2", "p {3} 2"]
+    # The index is determined by the public item but has no public name.
+    # Search must never print the private spelling, even inside a result.
+    (root / "Keys.no").write_text("secret : nat.")
+    (root / "Packs.no").write_text(
+        "%import Keys. t : nat -> type. item : t Keys::secret. box : type. "
+        "pack : {0 n : nat} -> t n -> box. q : box -> type. a : q (pack item).")
+    for arg in ("_", "(pack item)"):
+        source.write_text(f"%import Packs. %open Packs. %query q {arg}.")
+        assert "Keys::" not in run(no, source)
+        compile_proof(source, "%check Packs::a : Packs::q (Packs::pack Packs::item).")
+        verify(source, "%check Packs::a : Packs::q (Packs::pack {Keys::secret} Packs::item).", reject=True)
+
     # Pin the inputs independently of the relational proof producer.
     # Swapping the pushes leaves 42 on the stack but changes the emitted code.
     compiler = examples / "compiler.no"

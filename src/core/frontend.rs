@@ -2,7 +2,8 @@
 // clause share an ID. Every call instantiates the local IDs at a fresh offset.
 use crate::lf::{Binder, Kernel, Node};
 use crate::number::Word;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+mod applications;
 pub mod builtin;
 mod computed;
 pub type Id = usize;
@@ -92,10 +93,14 @@ pub struct Query {
     pub nodes: Vec<Term>,
     pub root: Id,
     pub all: bool,
+    // The source graph keeps its original coordinates for replay. A
+    // saturated LF pattern may additionally contain inferred indices.
+    pattern: Option<Vec<Term>>,
     computed: computed::Operands,
 }
 #[derive(Default)]
 pub struct Program {
+    signatures: applications::Signatures,
     pub candidates: Vec<Candidate>,
     pub permutations: HashMap<String, usize>,
     pub clauses: Vec<Clause>,
@@ -166,12 +171,15 @@ impl<'a> Arithmetic<'a> {
 // Both ordinary LF signatures and constraint rules use this projection.
 // A named pi introduces a parameter, an arrow introduces a premise.
 #[derive(Default)]
-struct Frame {
+struct Frame<'a> {
     vars: HashMap<String, Id>,
     binders: Vec<Option<Id>>,
     nodes: Vec<Term>,
+    written: Option<&'a HashSet<Id>>,
+    braced: HashMap<Id, Vec<usize>>,
 }
-impl Frame {
+
+impl Frame<'_> {
     // Resolve overloaded LF heads while operands still precede their
     // users. ANF will replace every intermediate by an untyped temporary.
     // Only arithmetic carries a signed sort through to its parent.
@@ -231,7 +239,11 @@ impl Frame {
     }
     fn lower(&mut self, k: &Kernel, mut t: Id) -> Option<Id> {
         let mut args = Vec::new();
+        let mut marked = Vec::new();
         while let Node::App(f, x) = k.node(t) {
+            if self.written.is_some_and(|set| set.contains(&t)) {
+                marked.push(args.len());
+            }
             args.push(x);
             t = f;
         }
@@ -266,6 +278,12 @@ impl Frame {
                 {
                     self.variable(s)
                 } else {
+                    if !marked.is_empty() {
+                        for position in &mut marked {
+                            *position = args.len() - 1 - *position;
+                        }
+                        self.braced.insert(self.nodes.len(), marked);
+                    }
                     let name = match s {
                         "[]" if args.is_empty() => return Some(self.put(Term::Nil)),
                         "::" if args.len() == 2 => {
@@ -277,6 +295,9 @@ impl Frame {
                 }
             }
         };
+        if !marked.is_empty() {
+            return None;
+        }
         Some(if args.is_empty() {
             variable
         } else {
@@ -408,9 +429,19 @@ impl Program {
         });
         Ok(true)
     }
-    pub fn query(&mut self, k: &mut Kernel, t: Id, all: bool) -> Result<(), String> {
-        let mut f = Frame::default();
+    pub fn query(
+        &mut self,
+        k: &mut Kernel,
+        t: Id,
+        all: bool,
+        written: &HashSet<Id>,
+    ) -> Result<(), String> {
+        let mut f = Frame {
+            written: Some(written),
+            ..Frame::default()
+        };
         let call = f.goal(k, t).ok_or("expected a query goal".to_string())?;
+        let expansions = f.expansions(k, &mut self.signatures, call)?;
         f.resolve_arithmetic(k)?;
         let mut setup = vec![call];
         let ids = crate::anf::normalize(&mut f.nodes, &mut [], &mut setup);
@@ -426,6 +457,7 @@ impl Program {
         q.bindings = bindings;
         if q.typed(k) {
             q.resolve_operands(k)?;
+            q.expand(expansions, &ids)?;
         }
         self.queries.push(q);
         Ok(())
@@ -454,6 +486,7 @@ impl Query {
     pub fn new(nodes: Vec<Term>, setup: Vec<Id>, root: Id, all: bool) -> Self {
         Self {
             nodes,
+            pattern: None,
             setup,
             root,
             all,
@@ -463,11 +496,14 @@ impl Query {
     }
 
     pub fn instantiate(&self) -> (Vec<Term>, Vec<Id>) {
-        let mut heap: Vec<_> = self.nodes.iter().map(|t| t.shift(0)).collect();
+        let mut heap: Vec<_> = self.pattern().iter().map(|t| t.shift(0)).collect();
         self.computed.instantiate(&mut heap);
         let mut setup = self.setup.clone();
         lower_casts(&mut heap, &mut setup);
         (heap, setup)
+    }
+    pub fn pattern(&self) -> &[Term] {
+        self.pattern.as_deref().unwrap_or(&self.nodes)
     }
 
     pub fn typed(&self, k: &Kernel) -> bool {
@@ -483,7 +519,7 @@ impl Query {
                 }
                 continue;
             }
-            let ok = match &self.nodes[pattern] {
+            let ok = match &self.pattern()[pattern] {
                 Term::Free => {
                     if let Some(&prev) = bound.get(&pattern) {
                         k.equal(prev, value)?

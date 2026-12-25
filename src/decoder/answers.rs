@@ -1,7 +1,7 @@
 //! Finite control for comparing derivation mass with observed support.
 //! This table belongs to the whole walk, independent of checkpoint retention.
 use super::{Decoder, Draw, Tape, Walk};
-use crate::frontend::Query;
+use crate::frontend::{Program, Query};
 use crate::lf::{Id, Kernel, Node};
 use crate::number::Digits;
 use std::collections::BTreeMap;
@@ -14,7 +14,7 @@ enum Scalar {
     Int(bool, Vec<u32>),
 }
 
-fn read(k: &mut Kernel, mut goal: Id) -> Result<(Vec<Scalar>, String), String> {
+fn read(k: &mut Kernel, mut goal: Id, program: &Program) -> Result<(Vec<Scalar>, String), String> {
     let mut args = Vec::new();
     while let Node::App(f, x) = k.node(goal) {
         let v = k.whnf(x)?;
@@ -25,10 +25,11 @@ fn read(k: &mut Kernel, mut goal: Id) -> Result<(Vec<Scalar>, String), String> {
         });
         goal = f;
     }
-    let mut name = k.spelling(goal).ok_or("expected a predicate")?.to_owned();
+    let head = k.spelling(goal).ok_or("expected a predicate")?;
+    let mut name = head.to_owned();
     let p = k.pool();
     let mut key = Vec::with_capacity(args.len());
-    for (signed, n) in args.into_iter().rev() {
+    for (i, (signed, n)) in args.into_iter().rev().enumerate() {
         let limbs = match p.digits(n) {
             Digits::Pooled(xs) => xs.to_vec(),
             Digits::Inline(xs) => {
@@ -48,12 +49,12 @@ fn read(k: &mut Kernel, mut goal: Id) -> Result<(Vec<Scalar>, String), String> {
             Scalar::Nat(limbs)
         });
         name.push(' ');
-        if p.negative(n) {
-            name.push('(');
-        }
-        name.push_str(&p.show(n));
-        if p.negative(n) {
-            name.push(')');
+        if program.implicit(head, i) {
+            name.push_str(&format!("{{{}}}", p.show(n)));
+        } else if p.negative(n) {
+            name.push_str(&format!("({})", p.show(n)));
+        } else {
+            name.push_str(&p.show(n));
         }
     }
     Ok((key, name))
@@ -120,6 +121,7 @@ impl Table {
         d: &Decoder,
         k: &mut Kernel,
         q: &Query,
+        program: &Program,
         path: &str,
         proof: bool,
     ) -> Result<(), String> {
@@ -130,7 +132,8 @@ impl Table {
             "unresolved\n" => return Err("unresolved branch in answer enumeration".into()),
             "no_answer\n" => &mut self.failed,
             _ => {
-                let (key, answer) = crate::lf_parse::read_answer(k, q, path, read)?;
+                let (key, answer) =
+                    crate::lf_parse::read_answer(k, q, path, |k, goal| read(k, goal, program))?;
                 let class = self.classes.entry(key).or_insert_with(|| Class {
                     count: Count::default(),
                     answer,
