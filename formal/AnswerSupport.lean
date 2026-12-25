@@ -680,6 +680,19 @@ theorem visible_exact {q mask allow p} (ok : visible q mask allow = some p) :
       dsimp [pub] at sameRow
       simp [test,guard,sameRow,valid,extra] at no
 
+-- The shuffle needs distinct keys and exact membership. Each
+-- accepted key carries one complete permitted witness.
+structure Valid (q : Query) (mask : List Bool) (allow : Array Int → Bool) (p : Projection) : Prop where
+  distinct : p.keys.Nodup
+  exact : ∀ key, key ∈ p.keys.filter p.accepts ↔
+    ∃ row, Statement q row.toArray ∧ allow row.toArray = true ∧ select mask row = key
+  witness : ∀ {key row}, p.witness key = some row →
+    Statement q row.toArray ∧ allow row.toArray = true ∧ select mask row = key
+
+theorem visible_ok {q mask allow p} (ok : visible q mask allow = some p) :
+    Valid q mask allow p :=
+  ⟨(visible_exact ok).1,(visible_exact ok).2,witness_ok ok⟩
+
 -- Enlarging the set of admissible completions preserves all prior
 -- accepted keys. The new search may choose a different witness.
 theorem relax {q mask f g p r} (small : visible q mask f = some p)
@@ -747,85 +760,51 @@ theorem rank_exact {q mask allow p key} (ok : visible q mask allow = some p) :
   return closed.key? 0 == some [] && !closed.accepts [] && empty.size == 0 &&
     (empty.key? 0).isNone && singleton.key? 0 == some [0] && !singleton.accepts [0]
 
-private def argument (x : Int) := if x < 0 then s!"({x})" else toString x
+-- Sample only the original representatives selected by mask. All
+-- occurrences still contribute their affine restrictions to each box.
+-- The remaining positions are placeholders for a deterministic map.
+def independent (q : Query) (mask : List Bool) : Option (List (List Int)) := do
+  let cs := layout q
+  let boxes ← (roots (select mask cs)).mapM (box cs)
+  guard (fits q boxes)
+  return (product boxes).map (restore cs ∘ values)
 
-def render (q : Query) (xs : List Int) :=
-  String.intercalate " " (q.name :: xs.map argument)
+theorem independent_ok {q mask rows} (ok : independent q mask = some rows) :
+    (rows.map (select mask)).Nodup ∧ q.args.size * rows.length ≤ 65536 ∧
+    ∀ row : List Int, Statement q row.toArray →
+      ∃ seed ∈ rows, seed.length = row.length ∧ select mask seed = select mask row := by
+  simp [independent,Option.bind_eq_some_iff,guard] at ok
+  obtain ⟨boxes,found,fit,rfl⟩ := ok
+  have restore_mask : restore (select mask (layout q)) ∘ values =
+      select mask ∘ (restore (layout q) ∘ values) := by
+    funext r
+    exact selected _ _ _
+  refine ⟨by rw [List.map_map,← restore_mask]; exact restore_distinct found,?_,?_⟩
+  · rw [List.length_map,count_eq]
+    exact prefix_bound boxes [] _ (by simpa [fits] using fit)
+  intro row stmt
+  obtain ⟨r,eq,allows⟩ := layout_ok stmt
+  have cover := restore_mem found allows
+  rw [restore_mask,← List.map_map,selected,eq,List.toList_toArray] at cover
+  obtain ⟨seed,mem,hit⟩ := List.mem_map.mp cover
+  refine ⟨seed,mem,?_,hit⟩
+  obtain ⟨s,_,rfl⟩ := List.mem_map.mp mem
+  simp [restore,layout,stmt.1]
 
--- The family telescope is exactly the visible prefix. Project before
--- drawing, since the private suffix may have many completions.
-def display (d : Application) :=
-  List.replicate d.arity true ++ List.replicate (d.args.size - d.arity) false
+def Projection.index (ks : Array (List Int)) (witness : List Int → Option (List Int)) :
+    Projection :=
+  ⟨ks.size,fun i => ks[i]?.getD [],witness⟩
 
-private theorem prefix_only (n m : Nat) (xs : List Int) :
-    select (List.replicate n true ++ List.replicate m false) xs = xs.take n := by
-  induction n generalizing xs with
-  | zero =>
-    simp only [List.replicate_zero,List.nil_append,List.take_zero]
-    induction m generalizing xs with
-    | zero => simp [select]
-    | succ i ih =>
-      cases xs with
-      | nil => simp [select]
-      | cons x xs => simpa [select,List.replicate_succ] using ih xs
-  | succ i ih =>
-    cases xs with
-    | nil => simp [select]
-    | cons x xs => simpa [select,List.replicate_succ] using ih xs
+@[simp] theorem Projection.keys_index (ks : Array (List Int)) (find) :
+    (Projection.index ks find).keys = ks.toList := by
+  apply List.ext_getElem
+  · simp [Projection.keys,Projection.index]
+  · intro i h _
+    simp only [Projection.keys,Projection.index,List.length_map,List.length_range] at h
+    simp [Projection.keys,Projection.index,h]
 
-theorem display_eq (d : Application) (row : List Int) :
-    select (display d) row = (d.shown row.toArray).toList := by
-  simp [display,prefix_only,Application.shown]
-
-def support (d : Application) (allow : Array Int → Bool := fun _ => true) :=
-  visible d.query (display d) allow
-
-theorem support_exact {source all d allow p} (read : Application.parse source all = some d)
-    (ok : support d allow = some p) :
-    (p.keys.filter p.accepts).Nodup ∧
-      ∀ key, key ∈ p.keys.filter p.accepts ↔
-        ∃ a : Array Int, d.Realizes a ∧ allow a = true ∧ (d.shown a).toList = key := by
-  obtain ⟨nd,mem⟩ := visible_exact ok
-  refine ⟨nd.filter _,fun key => ?_⟩
-  rw [mem]
-  simp only [display_eq,Application.realizes_iff read]
-  exact ⟨fun ⟨row,h⟩ => ⟨row.toArray,h⟩,fun ⟨a,h⟩ => ⟨a.toList,by simpa using h⟩⟩
-
-theorem support_witness {source all d allow p key row} (read : Application.parse source all = some d)
-    (ok : support d allow = some p) (hit : p.witness key = some row) :
-    d.Realizes row.toArray ∧ allow row.toArray = true ∧
-      key ++ (d.hidden row.toArray).toList = row := by
-  obtain ⟨stmt,extra,shown⟩ := witness_ok ok hit
-  refine ⟨(Application.realizes_iff read).mp stmt,extra,?_⟩
-  rw [← shown,display_eq,← Array.toList_append,d.rejoin,List.toList_toArray]
-
-def lines (source : String) : Option (List String) := do
-  let d ← Application.parse source (allowAll := true)
-  let p ← support d
-  return (p.keys.filter p.accepts).map (render d.query)
-
-theorem output {source rows} (ok : lines source = some rows) :
-    ∃ d p, Application.parse source (allowAll := true) = some d ∧
-      support d = some p ∧ (p.keys.filter p.accepts).Nodup ∧
-      rows = (p.keys.filter p.accepts).map (render d.query) ∧
-      ∀ line, line ∈ rows ↔
-        ∃ a : Array Int, d.Realizes a ∧ render d.query (d.shown a).toList = line := by
-  simp [lines,Option.bind_eq_some_iff] at ok
-  obtain ⟨d,parsed,p,found,rfl⟩ := ok
-  obtain ⟨nd,mem⟩ := support_exact parsed found
-  refine ⟨d,p,parsed,found,nd,rfl,fun line => ?_⟩
-  rw [List.mem_map]
-  simp only [mem]
-  constructor
-  · rintro ⟨_,⟨a,h,_,rfl⟩,rendered⟩
-    exact ⟨a,h,rendered⟩
-  · rintro ⟨a,h,rendered⟩
-    exact ⟨_,⟨a,h,trivial,rfl⟩,rendered⟩
-
-#print axioms display_eq
-#print axioms support_exact
-#print axioms support_witness
-
+#print axioms independent_ok
+#print axioms Projection.keys_index
 #print axioms perm_of_cover
 #print axioms Projection.key_eq
 #print axioms same_ranks
@@ -834,8 +813,8 @@ theorem output {source rows} (ok : lines source = some rows) :
 #print axioms rank_exact
 #print axioms witness_ok
 #print axioms visible_exact
+#print axioms visible_ok
 #print axioms coverage
 #print axioms exact
 #print axioms projected
-#print axioms output
 end No.AnswerSupport

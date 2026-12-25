@@ -309,11 +309,12 @@ Keep the [factor graph](RELATIONS.md#choosing-a-separator) on the
 original wires. Trying a few values of a shared coordinate can separate
 independent groups more cheaply than propagating over a joint domain.
 Compare the cost of rejecting a candidate by bounds, residues or a
-split, including planning, search and reconstruction. Given complete
-local tables, [joining components](formal/ComponentRows.lean) restores
-live pins and preserves every full witness. Several witnesses can still
-produce the same answer key. Derive local completeness from traversal
-and check [reuse across revisions](RELATIONS.md#reusing-complete-component-answers).
+split, including planning, search and reconstruction.
+[Finite traversal](formal/ComponentTraversal.lean) proves that completed
+searches give exact local tables. [Joining components](formal/ComponentRows.lean)
+restores live pins and preserves every full witness. Several witnesses
+can still produce the same answer key. Verify Rust's traversal against
+these laws and check [reuse across revisions](RELATIONS.md#reusing-complete-component-answers).
 
 **Exit test.** Compare cold and incremental replay with the same random
 draws. Require identical evidence and live intervals with sufficient fuel.

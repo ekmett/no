@@ -754,18 +754,37 @@ proves that any row after a sequence of tightenings would supply an
 old row at the same separator value. `Exact.narrow_empty` therefore
 transfers the exclusion, even across revisions that skipped that key.
 
-[The component proof](formal/ComponentRows.lean) assumes each local table
-contains every valid reconstructed row exactly once. Restoring a clamped
-pin is reversible at each row index. An edit in an unrelated component
-leaves every row of this table unchanged. A disconnected component can
-retain its private choices at a new separator value.
+[The finite traversal](formal/ComponentTraversal.lean) derives the
+[component table](formal/ComponentRows.lean) invariant from a depth-first
+search on the decoded natural plan. It links equal wires and sums with
+a known operand. A pin on any member of a signed affine class recovers
+the representative through the inverse view. Reading back through each
+view restores the original coordinates. Every emitted row passes its
+width, pins and original gates.
+
+Each split takes one value of a scheduled wire and keeps the remaining
+interval on the stack. For each valid full assignment, exactly one
+pending branch or emitted row accounts for it throughout the search.
+Once the separator is fixed, a schedule covering the component's
+unpinned variable wires, including hidden and computed wires, returns
+the same exact table at every sufficiently large budget. Shorter
+schedules can finish if the remaining wires are determined. Insufficient
+fuel or an unresolved choice yields no table. Completed schedules
+can differ only by a permutation of their rows.
+
+Restoring a clamped pin is reversible at each row index. An edit in an
+unrelated component leaves every row of this table unchanged. A
+disconnected component can retain its private choices at a new separator
+value.
 
 A cursor chooses one row index in each component. An empty table rules
 out that separator value. A successful test with no private choices
 contributes one empty row. Given distinct separator candidates covering
 the solutions, each checked assignment satisfying the pins has exactly
 one candidate and cursor. Several cursors can still give the same visible
-arguments.
+arguments. `traversal_exact` supplies these candidate and table premises
+from a budgeted scan of interval bounds and exclusions followed by
+completed component searches.
 
 [Stored columns](formal/ComponentRows.lean) and supplied pins together
 retain the original choices, including hidden ones. Assume the remaining
@@ -777,9 +796,11 @@ gate reading a private wire belongs to that component. The live pins and
 choice columns together determine a unique checked [record](PROOFS.md).
 A computed separator is one of the derived values.
 
-The proof starts from a decoded plan and a choice of stored columns.
-It leaves Rust's traversal, local exhaustion, extraction of the defining
-gates and execution of the reconstruction queue to be verified.
+The proof starts from a decoded plan and a cut. The storage theorem also
+requires a choice of columns and a valid definition order. Proving that
+Rust's projections, search heuristics and traversal implement these
+laws remains open, as do extraction of the defining gates and execution
+of the reconstruction queue.
 
 On the product examples above with `H` from 16 through 23, clamping
 reduced component searches from 179 to 95 for `X*(X+1)`, from 72 to 16

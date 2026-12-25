@@ -1,4 +1,5 @@
 import AnswerShuffle
+import ComputedSupport
 import SignedText
 
 /- Enumeration uses exact integers and may admit a larger support than
@@ -16,7 +17,7 @@ theorem selected {d : Problem} {mask p draws key row} (ok : visible d.query mask
     (hit : (key,row) ∈ (AnswerShuffle.run p (AnswerShuffle.resolved p) draws).entries) :
     select mask row = key ∧
       ((∃ full, build d row.toArray = some full) ↔ Fits d.plan.k d.query row.toArray) := by
-  obtain ⟨stmt,_,shown⟩ := AnswerShuffle.checked ok hit
+  obtain ⟨stmt,_,shown⟩ := AnswerShuffle.checked (visible_ok ok) hit
   refine ⟨shown,?_⟩
   rw [← Option.isSome_iff_exists,succeeds,and_iff_right stmt]
 
@@ -91,7 +92,7 @@ theorem draw_exact {d : Problem} {mask p ts} (shown : visible d.query mask (with
     (valid : ts ∈ AnswerShuffle.transcripts p.size) :
     ∃ ks, AnswerShuffle.sample p ts = some ks ∧ ks.Nodup ∧
       ∀ key, key ∈ ks ↔ ∃ row full, build d row.toArray = some full ∧ select mask row = key := by
-  obtain ⟨ks,run,nd,mem⟩ := AnswerShuffle.exhaustive shown valid
+  obtain ⟨ks,run,nd,mem⟩ := AnswerShuffle.exhaustive (visible_ok shown) valid
   exact ⟨ks,run,nd,fun key => (mem key).trans key_iff⟩
 
 private theorem checked_record {d : Problem} {row : List Int}
@@ -113,22 +114,22 @@ theorem draw_record {d : Problem} {mask p ts key row}
       build d row.toArray = some full ∧ Record.check d.ring full = true ∧
       recover d full = some row.toArray ∧
       ∀ data, Boundary.reconstruct d.ring data = some full ↔ data = payload := by
-  obtain ⟨stmt,fit,eq⟩ := AnswerShuffle.checked shown hit
+  obtain ⟨stmt,fit,eq⟩ := AnswerShuffle.checked (visible_ok shown) hit
   exact ⟨eq,checked_record stmt fit⟩
 
 -- Apply the width filter before choosing a private preimage. The first
 -- mathematical witness can overflow even though another one fits.
-private theorem as_visible {d : Problem} {p}
+private theorem supported {d : Problem} {p}
     (ok : support d.call (within d) = some p) :
-    visible d.query (display d.call) (within d) = some p := by
+    Valid d.query (display d.call) (within d) p := by
   rw [d.source]
-  exact ok
+  exact support_ok ok
 
 theorem support_iff {d : Problem} {p} (ok : support d.call (within d) = some p)
     (key : List Int) :
     key ∈ p.keys.filter p.accepts ↔
       ∃ a full, build d a = some full ∧ (d.call.shown a).toList = key := by
-  rw [(visible_exact (as_visible ok)).2 key,key_iff]
+  rw [(supported ok).exact key,key_iff]
   simp only [display_eq]
   exact ⟨fun ⟨row,pair⟩ => ⟨row.toArray,pair⟩,fun ⟨a,pair⟩ => ⟨a.toList,by simpa using pair⟩⟩
 
@@ -138,7 +139,7 @@ theorem support_record {d : Problem} {p key row}
       build d row.toArray = some full ∧ Record.check d.ring full = true ∧
       recover d full = some row.toArray ∧
       ∀ data, Boundary.reconstruct d.ring data = some full ↔ data = payload := by
-  obtain ⟨stmt,fit,eq⟩ := witness_ok (as_visible ok) hit
+  obtain ⟨stmt,fit,eq⟩ := (supported ok).witness hit
   refine ⟨?_,checked_record stmt fit⟩
   rw [← eq,display_eq,← Array.toList_append,d.call.rejoin,List.toList_toArray]
 
@@ -197,9 +198,13 @@ theorem support_wider {d e : Problem} {w v source p r}
     ∀ ts, AnswerShuffle.sample p ts = (AnswerShuffle.sample r ts).map (List.filter p.accepts) := by
   have same := Option.some.inj ((problem_ok smallPlan).1.symm.trans (problem_ok largePlan).1)
   have eq : d.query = e.query := by rw [d.source,e.source,same]
-  have big := as_visible large
-  rw [← same] at big
-  exact wider eq width (as_visible small) big
+  rw [← same] at large
+  obtain ⟨sz,keys,keep⟩ := support_relax small large (by
+    intro a _ pass
+    apply within_iff.mpr
+    rw [← eq]
+    exact (within_iff.mp pass).mono (Nat.sub_le_sub_right width 1))
+  exact ⟨sz,keys,keep,AnswerShuffle.restrict sz keys keep⟩
 
 #print axioms support_wider
 #print axioms Fits.mono

@@ -151,9 +151,8 @@ private theorem realize {p : Projection} {d : Deck} {ys : List Key}
     exact ⟨i,by rw [len]; exact inside,List.mem_map.mpr ⟨ts,valid,rfl⟩⟩
 
 -- Each candidate order occurs exactly once, with no invalid transcripts.
-theorem all_orders {q mask allow p} (ok : visible q mask allow = some p) :
+theorem all_orders {p : Projection} (nd : p.keys.Nodup) :
     ((transcripts p.size).map (visit p (start p.size))).Perm ((orders p.keys).map some) := by
-  have nd := (visible_exact ok).1
   have init : (start p.size).live.map p.key? = p.keys.map some := by
     simp [start,Deck.live,Deck.rank,Projection.keys,List.map_map]
     intro i lt
@@ -250,7 +249,7 @@ private theorem resolved_keys (p : Projection) (d : Deck) (rev ts) :
 
 -- Accepted answers retain the complete checked assignment that
 -- witnesses the projected key, including all the private coordinates.
-theorem checked {q mask allow p ts key row} (ok : visible q mask allow = some p)
+theorem checked {q mask allow p ts key row} (ok : Valid q mask allow p)
     (hit : (key,row) ∈ (run p (resolved p) ts).entries) :
     SignedText.Statement q row.toArray ∧ allow row.toArray = true ∧ select mask row = key := by
   have aux (d rev) (mem : (key,row) ∈ (scan p (resolved p) d rev ts).entries) :
@@ -272,7 +271,7 @@ theorem checked {q mask allow p ts key row} (ok : visible q mask allow = some p)
           · exact Or.inr r
           · exact Or.inl earlier
           · exact Or.inr witness
-  exact witness_ok ok ((aux _ [] hit).resolve_left (by simp))
+  exact ok.witness ((aux _ [] hit).resolve_left (by simp))
 
 def sample (p : Projection) (ts : List Nat) :=
   (run p (resolved p) ts).keys?
@@ -332,39 +331,39 @@ theorem restrict {p r : Projection} (size : p.size = r.size) (keys : p.key? = r.
 
 #print axioms restrict
 
-theorem complete {q mask allow p} (ok : visible q mask allow = some p) :
+theorem complete {p : Projection} (nd : p.keys.Nodup) :
     ((transcripts p.size).map (sample p)).Perm
       ((orders p.keys).map fun ys => some (ys.filter p.accepts)) := by
   have eq : sample p = Option.map (List.filter p.accepts) ∘ visit p (start p.size) :=
     funext (sampled p)
   rw [eq]
-  simpa [List.map_map,Function.comp_def] using (all_orders ok).map (Option.map (List.filter p.accepts))
+  simpa [List.map_map,Function.comp_def] using (all_orders nd).map (Option.map (List.filter p.accepts))
 
-theorem exhaustive {q mask allow p ts} (ok : visible q mask allow = some p)
+theorem exhaustive {q mask allow p ts} (ok : Valid q mask allow p)
     (valid : ts ∈ transcripts p.size) :
     ∃ ks, sample p ts = some ks ∧ ks.Nodup ∧
       ∀ key, key ∈ ks ↔ ∃ row, SignedText.Statement q row.toArray ∧ allow row.toArray = true ∧ select mask row = key := by
-  have mem := (complete ok).mem_iff.mp (List.mem_map_of_mem valid)
+  have mem := (complete ok.distinct).mem_iff.mp (List.mem_map_of_mem valid)
   obtain ⟨ys,order,eq⟩ := List.mem_map.mp mem
-  obtain ⟨nd,support⟩ := visible_exact ok
+  obtain ⟨nd,support,_⟩ := ok
   have perm := (((permutations nd).2 ys).mp order).filter p.accepts
   exact ⟨_,eq.symm,perm.symm.nodup (nd.filter _),fun k => perm.mem_iff.trans (support k)⟩
 
 def ways (p : Projection) (seen : List Key) :=
   ((transcripts p.size).map (sample p)).countP fun xs => xs.any (seen.isPrefixOf ·)
 
-theorem ways_eq {q mask allow p} (ok : visible q mask allow = some p) (seen : List Key) :
+theorem ways_eq {p : Projection} (nd : p.keys.Nodup) (seen : List Key) :
     ways p seen = AnswerOrder.ways p.keys p.accepts seen := by
-  rw [ways,(complete ok).countP_eq,List.countP_map]
+  rw [ways,(complete nd).countP_eq,List.countP_map]
   apply List.countP_congr
   intro order _
   simp [List.isPrefixOf_iff_prefix]
 
-theorem next {q mask allow p seen rest key} (ok : visible q mask allow = some p)
+theorem next {p : Projection} {seen rest key} (nd : p.keys.Nodup)
     (valid : (seen ++ rest).Perm (p.keys.filter p.accepts)) (live : key ∈ rest) :
     0 < ways p seen ∧ ways p seen = rest.length * ways p (seen ++ [key]) := by
-  rw [ways_eq ok,ways_eq ok]
-  exact next_key (visible_exact ok).1 valid live
+  rw [ways_eq nd,ways_eq nd]
+  exact next_key nd valid live
 
 -- The second read of slot 1 must see the rank moved there by the first.
 -- Only key 0 has no witness. The other keys have one, two and three.

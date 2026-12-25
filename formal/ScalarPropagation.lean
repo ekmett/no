@@ -167,12 +167,120 @@ private theorem sweep {α} {xs : List α} {a : Array Int} {f : Table → α → 
   | cons h xs ih =>
     exact ih (step h (by simp) _ init) (fun x m => step x (List.mem_cons_of_mem _ m))
 
--- Run a forward and a reverse sweep for query dependencies in either
--- order. The affine forest still transports the resulting intervals.
+-- A new endpoint, a sign test, or the exclusion of zero can unlock
+-- an inverse. Waking on every numerical improvement would chase cycles
+-- like x < y < x for as many rounds as the initial interval is wide.
+private def missing : Option Int → Nat
+  | none => 3
+  | some x => if x < 0 then 2 else if x = 0 then 1 else 0
+
+private def gaps (d : Domain) :=
+  missing d.low + missing (d.high.map (-·)) + if 0 ∈ d.excluded then 0 else 1
+
+private theorem meet_gaps (l r : Domain) : gaps (meet l r) ≤ gaps l := by
+  have lo : missing (meet l r).low ≤ missing l.low := by
+    cases h : l.low <;> cases k : r.low <;> simp [meet,combine,h,k,missing] <;> grind
+  have hi : missing ((meet l r).high.map (-·)) ≤ missing (l.high.map (-·)) := by
+    cases h : l.high <;> cases k : r.high <;> simp [meet,combine,h,k,missing] <;> grind
+  unfold gaps
+  by_cases h : 0 ∈ l.excluded <;> simp [meet,h] at * <;> grind
+
+private def Refines (s t : Table) := ∀ i, gaps (atSlot t i) ≤ gaps (atSlot s i)
+
+private theorem constrain_refines (q : Query) (e : Expr) (d : Domain) (s : Table) :
+    Refines s (constrain q e d s) := by
+  induction e generalizing s d with
+  | lit => exact fun _ => Nat.le_refl _
+  | arg i =>
+    intro j
+    simp only [constrain,narrow,atSlot,Std.HashMap.getElem?_insert]
+    split
+    · rename_i hit
+      rw [← beq_iff_eq.mp hit]
+      exact meet_gaps _ _
+    · exact Nat.le_refl _
+  | bin _ _ _ ih ik =>
+    intro i
+    rw [constrain]
+    exact Nat.le_trans (ik _ _ i) (ih _ _ i)
+
+private theorem visit_refines (q s t) : Refines s (visit q s t) := by
+  intro i
+  unfold visit
+  exact Nat.le_trans (constrain_refines _ _ _ _ i) (constrain_refines _ _ _ _ i)
+
+-- Incidence is keyed by original variables. Repeated or shared arguments
+-- within the same atom must subscribe only once.
+private def collect (q : Query) : Expr → List Nat → List Nat
+  | .arg i, acc => slot q i :: acc
+  | .lit _, acc => acc
+  | .bin _ x y, acc => collect q x (collect q y acc)
+
+private def ports (q : Query) (t : Atom) :=
+  (collect q t.left (collect q t.right [])).eraseDups
+
+private abbrev Job (q : Query) := { t // t ∈ q.atoms.toList }
+private abbrev Listeners (q : Query) := Std.HashMap Nat (List (Job q))
+
+private def listen (q : Query) : Listeners q :=
+  q.atoms.toList.attach.foldl (fun index (t : Job q) =>
+    (ports q t).foldl (fun m i => m.insert i (t :: m.getD i [])) index) ∅
+
+-- The total number of information gaps on incident variables is a
+-- termination measure only. Execution consults the current atom's ports.
+private def potential (s : Table) (xs : List Nat) :=
+  (xs.map (fun i => gaps (atSlot s i))).sum
+
+private theorem progress {s t} (fit : Refines s t) (xs) :
+    potential t xs ≤ potential s xs ∧
+    ∀ i ∈ xs, gaps (atSlot t i) < gaps (atSlot s i) → potential t xs < potential s xs := by
+  induction xs with
+  | nil => exact ⟨Nat.le_refl _,by simp⟩
+  | cons i xs ih =>
+    simp only [potential,List.map_cons,List.sum_cons]
+    refine ⟨Nat.add_le_add (fit i) ih.1,?_⟩
+    intro j hj less
+    rcases List.mem_cons.mp hj with rfl | hit
+    · exact Nat.add_lt_add_of_lt_of_le less ih.1
+    · exact Nat.add_lt_add_of_le_of_lt (fit _) (ih.2 j hit less)
+
+private def snapshot (q : Query) (e : Atom) (s : Table) :=
+  (ports q e).map fun i => (i,gaps (atSlot s i))
+
+private def changes (before : List (Nat × Nat)) (t : Table) :=
+  before.filter fun p => decide (gaps (atSlot t p.1) < p.2)
+
+private def run (q : Query) (listeners : Listeners q) : List (Job q) → Table → Table
+  | [],s => s
+  | job::todo,s =>
+    let before := snapshot q job s
+    let t := visit q s job
+    match _fired : changes before t with
+    | [] => run q listeners todo t
+    | i::is => run q listeners ((i::is).foldl (fun jobs i => listeners.getD i.1 [] ++ jobs) todo) t
+termination_by todo s => (potential s (q.atoms.toList.flatMap (ports q)),todo.length)
+decreasing_by
+  · exact Prod.Lex.right' _ (progress (visit_refines _ _ _) _).1 (Nat.lt_succ_self _)
+  · apply Prod.Lex.left
+    have first := List.mem_filter.mp (show i ∈ changes before t by rw [_fired]; simp)
+    obtain ⟨j,port,eq⟩ := List.mem_map.mp first.1
+    rw [← eq] at first
+    exact (progress (visit_refines _ _ _) _).2 j
+      (List.mem_flatMap.mpr ⟨_,job.property,port⟩) (of_decide_eq_true first.2)
+
+private theorem run_ok {q a s} (stmt : Statement q a) (good : Good s a)
+    (listeners : Listeners q) (jobs) : Good (run q listeners jobs s) a := by
+  induction jobs,s using run.induct q listeners with
+  | case1 => rwa [run]
+  | case2 job _ _ _ _ fired ih | case3 job _ _ _ _ _ _ fired ih =>
+    rw [run]
+    rw [fired]
+    exact ih (visit_ok stmt good (Array.mem_toList_iff.mp job.property))
+
 def infer (q : Query) (seed : Arg → Domain) : Table :=
   let s := q.args.toList.foldl (fun acc arg => narrow acc arg.origin (seed arg)) ∅
   if s.toList.all (fun (_,d) => d.low.isSome && d.high.isSome) then s
-  else q.atoms.toList.reverse.foldl (visit q) (q.atoms.toList.foldl (visit q) s)
+  else run q (listen q) q.atoms.toList.attach s
 
 theorem infer_ok {q a seed} (stmt : Statement q a)
     (initial : ∀ {arg x}, (arg,x) ∈ q.args.zip a → Domain.allows (seed arg) x)
@@ -193,8 +301,7 @@ theorem infer_ok {q a seed} (stmt : Statement q a)
     simp only [infer]
     split
     · exact seeded
-    · exact sweep (sweep seeded (fun _ h _ g => visit_ok stmt g (by simpa using h)))
-        (fun _ h _ g => visit_ok stmt g (by simpa using h))
+    · exact run_ok stmt seeded _ _
   have val : a[arg.origin]? = some x := (stmt.2.1 _ mem).2.1
   simpa only [val,Option.getD_some] using valid arg.origin
 

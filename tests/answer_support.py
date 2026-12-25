@@ -1,4 +1,5 @@
 """Compare checked scalar draws with the whole bounded source denotation."""
+from itertools import product
 from pathlib import Path
 import subprocess
 import sys
@@ -53,6 +54,43 @@ with tempfile.TemporaryDirectory() as tmp:
     src.write_text("p : int -> type = x => lt 1 x & lt x 2. %query p _.")
     assert compare(src) == ["no_answer"]
 
+    # Derive each result from the independent inputs. Both sums share Y.
+    # Every increasing pair is attainable by choosing Y = 0.
+    for case, expected in [
+        ("p : nat -> type = z => lt z 32. %query all p (X+Y).",
+         [f"p {z}" for z in range(32)]),
+        ("p : nat -> nat -> type = a b => lt a 11 & lt b 11 & lt a b. "
+         "%query all p (X+Y) (Y+Z).",
+         [f"p {a} {b}" for a in range(11) for b in range(a+1, 11)]),
+        ("p : int -> int -> type = a b => lt -1 a & lt a 1600 & not (ne b 0). "
+         "%query all p (int_mul X X) (sub (sub 32766 X) (sub 32766 X)).",
+         [f"p {x*x} 0" for x in range(40)]),
+    ]:
+        src.write_text(case)
+        assert run(lean, "--answer-support", src) == expected
+        assert sorted(run(no, "--draw-answers", src)) == sorted(expected)
+
+    # Reversing the expressions reverses the input slots. The displayed
+    # keys are ranked by their integer tuples, independently of root sign.
+    balance = ("p : int -> int -> type = a b => lt -5 a & lt a 5 & lt -5 b & lt b 5 & "
+               "not (ne (int_add a b) 0) & ne a 0. %query p ")
+    expressions = ("(int_mul X X)", "(sub Y 1)")
+    for order in ((0, 1), (1, 0)):
+        src.write_text(balance + " ".join(expressions[i] for i in order) + ".")
+        rows = {}
+        for x in (-2, -1, 1, 2):
+            a, b = x*x, -(x*x)
+            answer = tuple((a, b)[i] for i in order)
+            row = tuple((x, b+1)[i] for i in order)
+            rows.setdefault(answer, []).append(row)
+            record(8, answer + row)
+            record(8, answer + row[::-1], reject=True)
+        witnesses = {}
+        for answer in sorted(rows):
+            key = "p " + " ".join(f"({x})" if x < 0 else str(x) for x in answer)
+            witnesses[key] = rows[answer]
+        assert compare(src, witnesses) == list(witnesses)
+
     # Four displayed sums have ten ordered completions.
     src.write_text("p : nat -> type = z => lt z 4. %query p (X+Y).")
     compare(src, {f"p {z}": [(x, z-x) for x in range(z+1)] for z in range(4)})
@@ -92,6 +130,28 @@ with tempfile.TemporaryDirectory() as tmp:
     compare(src, {"p 2 1 (-3) 2": [(2, 0, -1)]})
     record(8, (2, 1, -3, 2, 2, 0, -1))
     record(8, (2, 1, -3, 2, 0, -1, 2), reject=True)
+
+    # Alternate the direction in which a bound must travel. D becomes
+    # reachable through B+C and then C+D, after D+E was already visited.
+    src.write_text("p : int -> int -> int -> int -> int -> type = a b c d e => "
+                   "not (lt a 0) & lt a 1 & not (lt b 0) & lt b 2 & "
+                   "not (lt c 0) & lt c 2 & not (lt d 0) & lt d 2 & "
+                   "not (lt e 0) & lt e 2. %query p A (A+B) (C+D) (B+C) (D+E).")
+    expected = {}
+    for b, c, d, e in product(range(2), repeat=4):
+        third = d - b
+        fourth = c - third
+        expected[f"p 0 {b} {c} {d} {e}"] = [(0, b, third, fourth, e - fourth)]
+    compare(src, expected)
+
+    # An inconsistent strict cycle can tighten finite endpoints one
+    # integer at a time. Stop once there is no new bound information.
+    cycle = ("p : int -> int -> int -> type = x y z => not (lt x 0) & lt x {} & "
+             "lt x y & lt y z & lt z x. %query p A (A+B) (B+C).")
+    src.write_text(cycle.format(10))
+    assert run(lean, "--answer-support", src) == ["no_answer"]
+    src.write_text(cycle.format(10**100))
+    run(lean, "--answer-support", src, reject=True)
 
     # A single displayed tuple can still have unbounded or excessive
     # hidden support. Neither case justifies reporting an empty set.

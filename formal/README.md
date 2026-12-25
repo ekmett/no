@@ -1226,7 +1226,11 @@ arguments are restored before checking the full statement, including
 cycles, disequalities and nonlinear constraints.
 
 If some endpoints are missing, [interval propagation](ScalarPropagation.lean)
-visits the comparisons in both directions before affine transport.
+registers each comparison with the original variables it reads. A newly
+finite endpoint, a change of sign or the exclusion of zero wakes the
+comparisons for that variable. Each endpoint can become finite, reach
+zero and cross it once. A cycle of small numerical changes therefore
+stops without scanning the whole interval.
 [Forward and inverse bounds](ScalarBounds.lean) handle sums, differences
 and products. A square below ten bounds its input between −3 and 3.
 A bounded integral product bounds each factor when the other cannot
@@ -1234,19 +1238,32 @@ be zero. An explicit `ne x 0` can establish this even if the interval for
 `x` spans both signs. With no such constraint `X * 0` can have infinitely
 many preimages of a single value.
 
-Each class, including every hidden input, needs finite endpoints after
-transport. Two passes may miss a bound. To limit growth under repeated
-squaring, the analysis forgets derived expression endpoints of magnitude
-at least `10^320`, the product scale of two maximum-length literals.
-The final statement check uses exact integers. The budget is 65,536 cells
-counting the complete tuple length times the product of class widths.
-Each width counts at least one so that an empty class cannot mask an
-excessive independent class. Missing bounds and excess work cause the
-command to reject the source.
+Each independent class, including every hidden input, needs finite
+endpoints after transport. The analysis can still miss a bound.
+To limit growth under repeated squaring, the analysis forgets derived
+expression endpoints of magnitude at least `10^320`, the product scale
+of two maximum-length literals.
+The final statement check uses exact integers.
 
-[AnswerSupport.lean](AnswerSupport.lean) proves that on success, each
-tuple occurs exactly once if it satisfies `SignedText.Statement` and
-never otherwise. `support_exact` proves the projected keys are distinct
+[ComputedSupport.lean](ComputedSupport.lean) enumerates only the classes
+containing original input coordinates. It reads their bounds from all
+occurrences, including computed results that share an affine class.
+It evaluates each computed field from those inputs before checking the
+full statement. The budget is 65,536 cells counting the complete tuple
+length times the product of independent class widths. Each width counts
+at least one so that an empty class cannot mask an excessive independent
+class. Missing input bounds and excess work cause the command to reject
+the source.
+
+For example, if `X+Y` and `Y+Z` are natural and both below 20, the
+input box contains at most `20³` triples. Each candidate has five cells,
+including the two sums. The budget charge is `5 × 20³ = 40,000`. The
+two calculated sums contribute no additional axes. All 400 displayed
+pairs occur, since `Y = 0` is always available.
+
+[AnswerSupport.lean](AnswerSupport.lean) and `computed_exact` prove that
+on success each full tuple occurs exactly once if it satisfies
+`SignedText.Statement` and never otherwise. `support_exact` proves the projected keys are distinct
 and a key survives exactly when it has a completion. `support_witness`
 recovers the full row by appending the chosen inputs to the displayed key.
 For signed plans, [support_iff and support_record](SignedSupport.lean)
@@ -1302,7 +1319,8 @@ one-third chance of being first under a uniform permutation.
 `AnswerOrder.visible_next` gives the equal next-key count, its unique
 candidate rank and a checked original tuple.
 
-`Projection.key?` reads a rank below `size` by mixed-radix division.
+For direct arguments, `Projection.key?` reads a rank below `size`
+by mixed-radix division.
 The first visible class supplies the low digit. `rank_unique` and
 `rank_exact` prove that distinct ranks read distinct candidates and the
 accepted ones give exactly the projected answers. The counting theorem
@@ -1311,7 +1329,14 @@ witness requires neither that list nor the product of private assignments.
 With no visible classes the sole candidate is the empty tuple. It passes
 only when the original statement has a solution.
 
-[AnswerShuffle.lean](AnswerShuffle.lean) starts with the direct ranks
+Computed queries group all the satisfying integer rows by displayed tuple.
+`preimages_exact` shows that each group contains every completion once.
+The sorted keys supply the ranks in lexicographic integer order, independent
+of hash-table order, multiplicity and the later width test. These ranks
+can differ from the mixed-radix ranks. `Valid.perm` proves the accepted
+key lists are permutations of each other whenever both procedures succeed.
+
+[AnswerShuffle.lean](AnswerShuffle.lean) starts with either set of ranks
 and follows the [experimental Rust sampler](../src/solver/ambient.rs).
 A missing map entry means that slot still holds its original rank.
 Choosing a slot removes its current rank, moves the last rank into that
@@ -1740,6 +1765,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SignedPlan.compile_iff, ring_iff and accepted](SignedPlan.lean) | The widened record enforces the original signed ranges, equations and unique auxiliary values. | [Signed lowering](SignedText.lean) |
 | [No.SignedText.succeeds, roundtrip, compact_iff and unique](SignedText.lean) | A tuple has a record exactly when it satisfies the statement and all intermediate bounds. Its full and compact records are unique. | [Signed examples](../tests/signed.py) |
 | [No.SignedGraph.linked](SignedGraph.lean) | The LF graph uses the recovered tuple and its definition agrees pointwise with the decoded formula. | [Signed declaration graphs](#checking-the-elaborated-signed-definition) |
+| [No.AnswerSupport.computed_exact, preimages_exact and index_order](ComputedSupport.lean) | Independent representatives recover all complete witnesses once, with one lexicographic rank per displayed key. | [Computed argument enumeration](#enumerating-bounded-scalar-answers) |
 | [No.AnswerSupport.coverage, exact, visible_exact and rank_exact](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |
 | [No.AnswerShuffle.remove_perm, same_keys, exhaustive and next](AnswerShuffle.lean) | Sparse slot removal samples projected keys without replacement under independent uniform slot choices. | [Bounded source support](#enumerating-bounded-scalar-answers) |
 | [No.AnswerOrder.prefix_count, source and visible_next](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |
@@ -1806,6 +1832,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Separator.Exact.restore, unaffected and disconnected](ComponentRows.lean) | Replacing a guarded parameter by its live value preserves the local row indices. Other components retain their private choices. | [Reusing component answers](../RELATIONS.md#reusing-complete-component-answers) |
 | [No.Separator.Exact.store_part, store and Reading.unique](ComponentRows.lean) | Given an acyclic definition order, the unpinned local choices preserve each table. All original choices together determine at most one checked record. | [Scalar reconstruction](../src/scalar.rs) |
 | [No.Separator.enumerate_exact and Exact.fiber](ComponentRows.lean) | Given exact local tables and distinct separator candidates covering the solutions, every checked assignment satisfying the pins has a unique cursor. Filtering by an observable key retains all its witnesses. | [Separator joins](../src/scalar/separator.rs) |
+| [No.Separator.piece_finite, traversal_perm and traversal_exact](ComponentTraversal.lean) | Scheduling a component's unpinned variables gives a stable exact table with sufficient fuel. Completed searches agree up to permutation. The interval scan and completed searches give exactly one cursor per checked assignment. | [Local search and component answers](../RELATIONS.md#reusing-complete-component-answers) |
 | [No.DynamicReplay.Tally.probe_eq](DynamicReplay.lean) | The two bit masks give the same read prefix and action as counting supported values, for every word width that covers the group. | [Hidden singles](../src/db.rs) |
 | [No.DynamicReplay.Cache.step_ok and run_eq](DynamicReplay.lean) | With a shared cell bank, each ordered support query agrees with a cold scan across arbitrary edits. Equal results can retain their change revision with fresh dependencies. | [Permutation support](../RELATIONS.md#reusing-deterministic-work) |
 | [No.incremental](Replay.lean) | Reuse of previously checked gates is valid if every read, including the recorded output, agrees and all other gates are checked. | [Revision checking](../proof/src/record.rs) |
