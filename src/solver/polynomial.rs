@@ -185,16 +185,23 @@ struct Restrictions {
     holes: Vec<(Word, Word)>,
 }
 
+// Failure of an arithmetic guard can refute a branch. Failure to
+// express that guard in degree two cannot.
+enum GuardError {
+    Impossible,
+    Unsupported,
+}
+
 impl Restrictions {
     // Each comparison is P(r) op 0. Move only the constant term to
     // the right before invoking the integer discriminant inverse.
-    fn require(&mut self, p: &mut Pool, op: &str, f: Coeff) -> Option<()> {
+    fn require(&mut self, p: &mut Pool, op: &str, f: Coeff) -> Result<(), GuardError> {
         let [c, b, a] = f.0;
         // Pull an affine unit comparison back through the exact
         // inverse. This also avoids dividing by ±1 at every guard.
         if a == zero() {
             if b == zero() && op == "=" {
-                return (c == zero()).then_some(());
+                return (c == zero()).then_some(()).ok_or(GuardError::Impossible);
             }
             if let Some(view) = affine::View::unit(p, b, c) {
                 let bound = view.inverse(p).eval(p, zero());
@@ -204,7 +211,7 @@ impl Restrictions {
                 } else {
                     self.bounds.compare(p, op, view.reflected, bound);
                 }
-                return Some(());
+                return Ok(());
             }
         }
         let rhs = negate(p, c);
@@ -215,7 +222,9 @@ impl Restrictions {
             target.compare(p, op, false, rhs);
         }
         if a == zero() && b == zero() {
-            return (target.allows(p, zero()) != (op == "!=")).then_some(());
+            return (target.allows(p, zero()) != (op == "!="))
+                .then_some(())
+                .ok_or(GuardError::Impossible);
         }
         if op == "!=" {
             // A nonconstant polynomial can equal the forbidden value
@@ -223,7 +232,7 @@ impl Restrictions {
             // endpoints are rounded, so recheck each before deletion.
             let mut hull = Domain::default();
             if hull.restrict_polynomial(p, a, b, target).is_ok() {
-                let (lo, hi) = hull.endpoints()?;
+                let (lo, hi) = hull.endpoints().ok_or(GuardError::Unsupported)?;
                 for x in [lo, hi] {
                     if f.eval(p, x) == zero() {
                         self.holes.push((x, x));
@@ -231,25 +240,33 @@ impl Restrictions {
                 }
             }
         } else {
-            self.holes
-                .extend(self.bounds.restrict_polynomial(p, a, b, target).ok()?);
+            self.holes.extend(
+                self.bounds
+                    .restrict_polynomial(p, a, b, target)
+                    .map_err(|()| GuardError::Impossible)?,
+            );
         }
-        Some(())
+        Ok(())
     }
-}
 
-impl Restrictions {
-    fn apply(&mut self, p: &mut Pool, g: Relation, [x, y, z]: [Coeff; 3]) -> Option<()> {
+    fn apply(
+        &mut self,
+        p: &mut Pool,
+        g: Relation,
+        [x, y, z]: [Coeff; 3],
+    ) -> Result<(), GuardError> {
         let mut compare = |p: &mut Pool, op, left: Coeff, right: Coeff| {
-            let diff = left.apply(p, Op::Sub, right)?;
+            let diff = left
+                .apply(p, Op::Sub, right)
+                .ok_or(GuardError::Unsupported)?;
             self.require(p, op, diff)
         };
         match g {
             Relation::Define(e) => {
-                let value = x.apply(p, e.op, y)?;
+                let value = x.apply(p, e.op, y).ok_or(GuardError::Unsupported)?;
                 compare(p, "=", value, z)
             }
-            Relation::Domain(Sort::Int, _) => Some(()),
+            Relation::Domain(Sort::Int, _) => Ok(()),
             Relation::Domain(Sort::Nat, _) => self.require(p, ">=", x),
             Relation::Equal(_) => compare(p, "=", x, y),
             Relation::Different(_, _) => compare(p, "!=", x, y),
@@ -269,6 +286,18 @@ enum Order<'a> {
     Discovery(&'a [Equation], usize),
 }
 
+// A single necessary restriction with no ranks refutes the conjunction.
+// Positive choices need all axes and the ordering's full eligibility.
+pub(super) enum Support<T> {
+    Empty,
+    Finite(T),
+}
+
+struct Restricted {
+    cells: Vec<Option<origins::Binding>>,
+    axes: Vec<Axis>,
+}
+
 fn restrict(
     s: &State,
     program: &Program,
@@ -277,7 +306,7 @@ fn restrict(
     order: Order<'_>,
     goals: &[Goal],
     left: &mut usize,
-) -> Option<(origins::Components, Vec<Restrictions>)> {
+) -> Option<Support<Restricted>> {
     let mut gates = Vec::with_capacity(goals.len());
     for &goal in goals {
         *left = left.checked_sub(1)?;
@@ -295,6 +324,7 @@ fn restrict(
         .map(|_| Restrictions::default())
         .collect();
     let mut closed = Restrictions::default();
+    let mut incomplete = components.refute_only;
     for (g, owner) in gates.into_iter().zip(components.gates.iter().copied()) {
         let domain = match owner {
             Some(Owner::Fixed) => &mut closed,
@@ -305,10 +335,34 @@ fn restrict(
         for (&id, form) in g.ports().iter().zip(&mut ports) {
             *form = components.cells[s.get(id)]?.local()?.1.centered(p);
         }
-        domain.apply(p, g, ports)?;
+        match domain.apply(p, g, ports) {
+            Ok(()) => (),
+            Err(GuardError::Impossible) => return Some(Support::Empty),
+            Err(GuardError::Unsupported) => incomplete = true,
+        }
     }
 
-    Some((components, domains))
+    let mut axes = Vec::new();
+    for (root, d) in components.pivots.into_iter().zip(domains) {
+        if matches!(order, Order::Discovery(..)) {
+            *left = left.checked_sub(1)?;
+        }
+        let origin = components.cells[root]?.local()?.1.origin;
+        let Some(runs) = d.runs(p, origin) else {
+            // An unbounded or oversized axis says nothing about other
+            // components. Keep looking for a checked empty complement.
+            incomplete = true;
+            continue;
+        };
+        if runs.len() == 0 {
+            return Some(Support::Empty);
+        }
+        axes.push(Axis { root, runs });
+    }
+    (!incomplete).then_some(Support::Finite(Restricted {
+        cells: components.cells,
+        axes,
+    }))
 }
 
 impl Restrictions {
@@ -331,12 +385,12 @@ pub(in crate::solver) fn suspended(
     equations: &[Equation],
     limit: usize,
     left: &mut usize,
-) -> Option<(Id, Candidates)> {
+) -> Result<Option<(Id, Candidates)>, ()> {
     *left = left.saturating_sub(s.heap.len());
     if *left == 0 {
-        return None;
+        return Ok(None);
     }
-    let (components, domains) = restrict(
+    let support = restrict(
         s,
         program,
         p,
@@ -344,22 +398,16 @@ pub(in crate::solver) fn suspended(
         Order::Discovery(equations, limit),
         &s.delayed,
         left,
-    )?;
-    let mut best: Option<(Id, RankedRuns)> = None;
-    for (id, domain) in components.pivots.into_iter().zip(domains) {
-        *left = left.checked_sub(1)?;
-        let origin = components.cells[id]?.local()?.1.origin;
-        // Do not split one unresolved branch into many when another
-        // independent axis lacks finite support.
-        let runs = domain.runs(p, origin)?;
-        if best
-            .as_ref()
-            .is_none_or(|(old, prior)| (runs.len(), id) < (prior.len(), *old))
-        {
-            best = Some((id, runs));
-        }
+    );
+    match support {
+        None => Ok(None),
+        Some(Support::Empty) => Err(()),
+        Some(Support::Finite(r)) => Ok(r
+            .axes
+            .into_iter()
+            .min_by_key(|a| (a.runs.len(), a.root))
+            .map(|a| (a.root, Candidates::Runs(a.runs)))),
     }
-    best.map(|(id, runs)| (id, Candidates::Runs(runs)))
 }
 
 impl Product {
@@ -371,14 +419,14 @@ impl Product {
         facts: &Constraints,
         query: &Query,
         mut left: usize,
-    ) -> Option<Self> {
+    ) -> Option<Support<Self>> {
         let Term::Call(_, args) = &query.pattern()[query.root] else {
             return None;
         };
         left = left
             .checked_sub(args.len())?
             .checked_sub(query.inputs().len())?;
-        let (components, domains) = restrict(
+        let Restricted { cells, axes } = match restrict(
             s,
             program,
             p,
@@ -386,15 +434,15 @@ impl Product {
             Order::Public(args, facts),
             &s.goals,
             &mut left,
-        )?;
-        // Roots are already oriented and ordered by first visible
-        // occurrence. Restore each centered interval before ranking.
-        let mut axes = Vec::new();
+        )? {
+            Support::Empty => return Some(Support::Empty),
+            Support::Finite(r) => r,
+        };
+        // Roots are already oriented and ordered by first visible occurrence.
         let mut profiles = Vec::new();
         let mut size = 1usize;
-        for (root, d) in components.pivots.into_iter().zip(domains) {
-            let runs = d.runs(p, components.cells[root]?.local()?.1.origin)?;
-            let last = runs.len().checked_sub(1)?;
+        for Axis { runs, .. } in &axes {
+            let last = runs.len() - 1;
             size = size.checked_mul(runs.len())?;
             if !query.all {
                 profiles.push(if last == 0 {
@@ -403,7 +451,6 @@ impl Product {
                     BTreeSet::from([0, last])
                 });
             }
-            axes.push(Axis { root, runs });
         }
         let inputs: BTreeSet<_> = query.inputs().iter().map(|&id| s.get(id)).collect();
         let mut derived = Vec::new();
@@ -412,8 +459,7 @@ impl Product {
             if !matches!(t, Term::Free) {
                 continue;
             }
-            left = left.checked_sub(1)?;
-            let (owner, form) = components.cells[id]?.local()?;
+            let (owner, form) = cells[id]?.local()?;
             let Owner::Axis(axis) = owner else {
                 fixed.push((id, form.eval(p, zero())));
                 continue;
@@ -451,6 +497,6 @@ impl Product {
         for (id, value) in fixed {
             s.heap[id] = Term::Num(value);
         }
-        Some(product)
+        Some(Support::Finite(product))
     }
 }

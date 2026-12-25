@@ -148,7 +148,7 @@ impl Bounds<'_> {
                 &self.facts.equations,
                 // Measure the existing sparse cover independently of
                 // any subsequent discovery of a new input.
-                |_, _, _| None,
+                |_, _, _| Ok(None),
             ) else {
                 return Err("missing finite cover".into());
             };

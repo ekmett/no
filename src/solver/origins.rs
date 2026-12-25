@@ -151,19 +151,19 @@ impl Owner {
     }
 }
 
-// A coupled result is determined by earlier bindings but cannot
-// restrict any one axis here. An unbound input has no binding at all.
+// A deferred result is determined by earlier bindings, but has no
+// local quadratic form. An unbound input has no binding at all.
 #[derive(Clone, Copy)]
 pub(super) enum Binding {
     Local(Owner, Form),
-    Coupled,
+    Deferred,
 }
 
 impl Binding {
     pub(super) fn local(self) -> Option<(Owner, Form)> {
         match self {
             Self::Local(owner, form) => Some((owner, form)),
-            Self::Coupled => None,
+            Self::Deferred => None,
         }
     }
 
@@ -177,8 +177,10 @@ impl Binding {
 pub(super) struct Components {
     pub pivots: Vec<Id>,
     pub cells: Vec<Option<Binding>>,
-    // Only ordinary discovery may leave a coupled gate to search.
     pub gates: Vec<Option<Owner>>,
+    // Only ordinary discovery may leave coupled gates to search.
+    // Higher degrees permit only refutation by other restrictions.
+    pub refute_only: bool,
 }
 
 // Once every ordinary input has fired, a closed dependency cycle
@@ -279,7 +281,13 @@ pub(super) fn expressions(
     let mut cells = Vec::with_capacity(s.heap.len());
     let mut coordinates = Vec::with_capacity(s.heap.len());
     let mut open = 0usize;
+    let mut refute_only = false;
     for (id, t) in s.heap.iter().enumerate() {
+        // Account for each public field before any early refutation.
+        // Discovery already paid for the whole heap on entry.
+        if matches!(order, Order::Public(..)) && matches!(t, Term::Free) {
+            *left = left.checked_sub(1)?;
+        }
         coordinates.push(matches!(t, Term::Free).then(|| {
             let (r, v, _) = projection.coordinate(p, id);
             open += usize::from(id == r);
@@ -356,15 +364,17 @@ pub(super) fn expressions(
             open -= 1;
             pending.wake(root);
             let Some((owner, a, b)) = l.pair(r) else {
-                if matches!(order, Order::Public(..)) {
-                    return None;
-                }
-                cells[root] = Some(Binding::Coupled);
+                cells[root] = Some(Binding::Deferred);
                 continue;
             };
             let inv = v.inverse(p);
             let (a, b) = (a.raw(p), b.raw(p));
-            let f = Form::direct(a.apply(p, e.op, b)?).view(p, inv).raw(p);
+            let Some(value) = a.apply(p, e.op, b) else {
+                refute_only = true;
+                cells[root] = Some(Binding::Deferred);
+                continue;
+            };
+            let f = Form::direct(value).view(p, inv).raw(p);
             let result = if f.fits(p, limit) {
                 Form::direct(f)
             } else {
@@ -432,7 +442,7 @@ pub(super) fn expressions(
             owner = owner.and_then(|o| o.join(cell.local()?.0));
         }
         if owner.is_none() && matches!(order, Order::Public(..)) {
-            return None;
+            refute_only = true;
         }
         owners.push(owner);
     }
@@ -469,6 +479,7 @@ pub(super) fn expressions(
         pivots,
         cells,
         gates: owners,
+        refute_only,
     })
 }
 

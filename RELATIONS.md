@@ -1504,11 +1504,19 @@ observer refresh, have declined does the solver try the
 [polynomial restrictions](src/solver/polynomial.rs) used by
 [ranked answers](#independent-polynomial-components). Discovery
 starts at the first original address of each class without a producer,
-including private inputs. Every pending goal must be scalar and every
-remaining free coordinate must belong to a bounded component. A stuck
-list, an opaque test or an unrelated unbounded input keeps the branch
-unresolved. The discovery budget pays for heap slots, active guards
+including private inputs. Every pending goal must be scalar. A positive
+choice also requires a bounded component for each remaining free
+coordinate. The discovery budget pays for heap slots, active guards
 and definitions, newly determined results and candidate axes.
+
+A single impossible guard or empty set of local runs rules out the
+whole conjunction. For example, excluding all seven values of `x`
+above still refutes the branch if the only restriction on `y` is
+`0 < y` or `y³ < 7`. Restoring `x = 2` leaves either query unresolved.
+An unsupported degree, rank overflow or exhausted budget cannot
+establish emptiness. A failed clause keeps its share of the decoder
+interval. Direct answer selection can conclude `no_answer` this way
+only after entering the single eligible scalar clause.
 
 Closed cycles can lack a producer-free input. Discovery then follows
 the original slots through their links and walks the still blocked

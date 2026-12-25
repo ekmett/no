@@ -401,7 +401,7 @@ impl Projection {
         p: &mut Pool,
         bounds: Domains,
         equations: &[Equation],
-        suspended: impl FnOnce(&Self, &mut Pool, usize) -> Option<(Id, Candidates)>,
+        suspended: impl FnOnce(&Self, &mut Pool, usize) -> Result<Option<(Id, Candidates)>, ()>,
     ) -> Result<Option<(Id, Candidates)>, ()> {
         let mut products: Vec<_> = equations
             .iter()
@@ -480,7 +480,7 @@ impl Projection {
         }
         // Keep the original signed views and the same coefficient
         // limit. Only the caller knows which waits are scalar goals.
-        Ok(suspended(&self, p, limit))
+        suspended(&self, p, limit)
     }
 
     fn drain(

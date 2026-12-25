@@ -304,6 +304,10 @@ pub fn walk(
             let direct = Some((&*kernel, budget));
             let plan = solver::census_plan(program, q, p, proof, direct);
             let decoder = match &plan {
+                solver::Census::Empty => {
+                    p.rewind(mark);
+                    return Ok(None);
+                }
                 solver::Census::Decoder => true,
                 solver::Census::Exhaust => false,
                 solver::Census::Ranked(r) => r.fallback_decoder,

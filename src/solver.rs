@@ -1733,7 +1733,7 @@ impl State {
             let result = projection.and_then(|joined| {
                 joined.arithmetic_choice(self, p, c.bounds, &c.equations, |views, p, limit| {
                     if c.equations.is_empty() || !self.scalar_frontier() {
-                        return None;
+                        return Ok(None);
                     }
                     let choice = census::suspended(self, prog, p, views, &c.equations, limit, left);
                     exhausted = *left == 0;

@@ -236,6 +236,7 @@ struct Axis {
 pub(crate) enum Census {
     Decoder,
     Exhaust,
+    Empty,
     Ranked(Box<Ranked>),
 }
 
@@ -650,7 +651,11 @@ pub(crate) fn census_plan(
     };
     if let Some((left, fields)) = remaining {
         let product = if fields.coupled || computed {
-            Product::components(&mut s, program, p, &projection, &facts, query, left)
+            match Product::components(&mut s, program, p, &projection, &facts, query, left) {
+                Some(polynomial::Support::Empty) => return Census::Empty,
+                Some(polynomial::Support::Finite(product)) => Some(product),
+                None => None,
+            }
         } else {
             Product::rectangle(&mut s, &facts.bounds, program, p, query, proof, left)
         };
@@ -710,6 +715,29 @@ pub(crate) fn census_plan(
 mod tests {
     use super::*;
     use crate::{discovery, lf::Node, lf_parse};
+
+    #[test]
+    fn empty_before_product() {
+        // Each earlier interval fits on its own. Their product cannot
+        // be ranked in a machine word. The final quadratic has the
+        // unique legal value -1 before applying the exclusion.
+        for (cut, empty) in [("ne x -1", true), ("ne x 0", false)] {
+            let source = format!(
+                "p : nat -> nat -> nat -> nat -> int -> type = a b c d x =>
+                 lt a 100000 & lt b 100000 & lt c 100000 & lt d 100000 &
+                 lt (int_mul (int_add x x) (int_add x 2)) 0 & {cut}.
+                 %query all p _ _ _ _ (sub 1 X)."
+            );
+            let mut k = Kernel::new(1_000_000);
+            let mut parser = discovery::parser(&source).unwrap();
+            parser.run(&mut k, false).unwrap();
+            let program = parser.into_program().0;
+            let q = &program.queries[0];
+            let mut p = k.pool().clone();
+            let plan = census_plan(&program, q, &mut p, false, Some((&k, 1_000_000)));
+            assert_eq!(matches!(plan, Census::Empty), empty);
+        }
+    }
 
     fn direct(text: &str, rank: usize) -> Option<(usize, Vec<usize>)> {
         let mut k = Kernel::new(1_000_000);

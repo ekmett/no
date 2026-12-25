@@ -559,6 +559,37 @@ later : pi (0 x y : int).
     selected,counts,_=classes(coupled,*options)
     assert sorted(selected)==surviving and all(n==1 for n,_ in counts.values())
     assert run(coupled,*draw)==selected
+    # An empty local preimage refutes this clause. Restoring one point
+    # must leave the open or higher-degree peer unresolved.
+    band="lt (int_mul (int_add x x) (int_add x 2)) 30"
+    cuts=[f"ne x {i}" for i in range(-4,3)]
+    cubic="lt (int_mul y (int_mul y y)) 7"
+    join="lt (int_mul x y) (int_add x y)"
+    for names,args,guards in [
+            ("x y","(sub 1 X) (int_add Y 2)",[band,*cuts,"lt 0 y"]),
+            ("y x","(int_add Y 2) (sub 1 X)",[cubic,band,*cuts,join])]:
+        empty=f"p : int -> int -> type = {names} => {' & '.join(guards)}. %query all p {args}."
+        assert run(empty,*draw)==["no_answer"]
+        assert classes(empty)==(["no_answer"],{},(1,1))
+        live=empty.replace(" & ne x 2","")
+        assert "unresolved" in run(live,*draw,error=True)
+    # Neither a negative discriminant nor a false closed comparison
+    # needs finite endpoints. Their neighboring live cases stay open.
+    for test in [band.replace(" 30"," -2"), "lt -2 -2"]:
+        lower=f"p : int -> int -> type = x y => {test} & {cubic}. %query all p _ _."
+        assert run(lower,*draw)==["no_answer"]
+        assert "unresolved" in run(lower.replace("-2 &","-1 &"),*draw,error=True)
+        assert "budget_exhausted" in run(lower,*draw,"--steps","1",error=True)
+    # A failure still occupies its own derivation interval, leaving the
+    # other proof and its hidden inputs available for replay.
+    premises=" -> ".join([band,*cuts,"lt 0 y"])
+    branch=(f"p : int -> int -> type. bad : pi (0 x y : int). {premises} -> p x y. "
+            "good : p 3 4. %query all p (sub 1 X) (int_add Y 2).")
+    half=Fraction(1,2)
+    assert classes(branch)==(["p 3 4"],{"p 3 4":(1,half)},(1,half))
+    single=branch.replace("query all","query")
+    picked.write_text("\n".join(run(single,*draw,"--proof"))+"\n")
+    assert run(single,"--verify-proof",picked)==["verified 1 LF obligation"]
     # Seven constructor arguments times both signed square roots.
     # The display hides both the proof argument and the original input.
     duplicate=("p : int -> type. c : pi (0 h : int). "
