@@ -466,6 +466,15 @@ input run. The mask checks each input residue against its product, which
 also works for even `k`. For `k = 0` only the result needs checking. Both
 operand orders retain the pins that fixed the scale and the result cover.
 
+When both factors vary, a result bound can still constrain either
+input by [integer division](formal/VariableScale.lean). For example,
+`12 ≤ S*Y ≤ 18` with `2 ≤ Y ≤ 7` implies `2 ≤ S ≤ 9`. This leaves
+eight separator candidates at any wire width. Exact checking finds
+thirteen records, including different choices of `Y` at the same
+`S`. If `Y` and the product can both be zero, this direction imposes
+no restriction on `S`. A changed pin can therefore turn a short
+enumeration back into an unresolved one.
+
 For the overlap example, the reduced interval runs from 3 through 27.
 Its mask leaves 3, 11, 19 and 27. Across [32 shifts](tests/separator.py)
 the interval, residue and run checks leave 322, 136 and 136 candidates

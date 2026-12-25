@@ -4,6 +4,7 @@
 //! independently. Meeting constraints never discards a valid witness.
 use super::*;
 use crate::number::one;
+use crate::solver::Domain;
 use std::collections::VecDeque;
 
 #[path = "difference.rs"]
@@ -54,6 +55,25 @@ impl Span {
             _ => u64::MAX,
         }
     }
+    fn domain(self, p: &Pool) -> Domain {
+        let mut d = Domain::default();
+        d.lower(p, self.0);
+        d.upper(p, self.1);
+        d
+    }
+
+    // A variable cofactor projects an interval. Neither divisibility
+    // nor holes are inferred by quotient bounds alone.
+    fn factor(self, p: &mut Pool, scale: Span, out: Span) -> Option<Self> {
+        let mut candidate = self.domain(p);
+        let target = out.domain(p);
+        let divisor = scale.domain(p);
+        candidate.factor(p, &target, &divisor).ok()?;
+        let (l, h) = candidate.endpoints()?;
+        let span = Span(l, h);
+        (span != self).then_some(span)
+    }
+
     fn preimage(self, p: &mut Pool, factor: Word) -> Option<Self> {
         let (mut lo, rem) = p.divide(self.0, factor)?;
         let hi = p.divide(self.1, factor)?.0;
@@ -585,10 +605,23 @@ fn step(
                     // old covers, including for aliased source ports.
                     for (scale, input, id) in [(&old[0], &old[1], y), (&old[1], &old[0], x)] {
                         let Span(k, hi) = scale.hull;
-                        if k != hi || k == zero() || input.hull.0 == input.hull.1 {
+                        if input.hull.0 == input.hull.1 || hi == zero() {
                             continue;
                         }
-                        if old[2].contains_hull(p, hull) {
+                        if k != hi {
+                            // If 0*input = 0 remains possible this direction
+                            // cannot reject any input value.
+                            let out = old[2].hull;
+                            if !(k == zero() && out.0 == zero()) && out.meet(p, hull) != hull {
+                                spend(fuel, 2)?;
+                                if let Some(next) = input.hull.factor(p, scale.hull, out) {
+                                    narrow(id, Cover::interval(p, next), p);
+                                }
+                            }
+                            if x == y {
+                                break;
+                            }
+                        } else if old[2].contains_hull(p, hull) {
                             if mask & !old[2].mask != 0 {
                                 let mut bound = input.clone();
                                 bound.mask = old[2].inverse_mask(p.residue64(k));

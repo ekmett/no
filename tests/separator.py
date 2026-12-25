@@ -571,6 +571,24 @@ with tempfile.TemporaryDirectory() as tmp:
         sum(s*k <= 256 and s*k != 64 for s in range(128)) for k in scales
     ]
 
+    # With a variable cofactor the quotient only supplies bounds.
+    # Every private cofactor in each revised interval must still count.
+    for prod in ("S*Y", "Y*S"):
+        source.write_text(f"""
+            %rule f : between M 7 Y -> between L H T -> T={prod} -> R=S -> pair S M L H.
+            %query pair _ _ _ _.
+        """)
+        bounds = [(2, 12, 18), (0, 1, 7), (3, 0, 0), (3, 13, 17), (2, 12, 18)]
+        text = "".join(f"2={a} 3={lo} 4={hi}\n" for a, lo, hi in bounds)
+        warm = batch(text, cut=1, bits=320)
+        assert warm.stdout == batch(text, cut=1, bits=320, cold=True).stdout
+        assert [stats(line)["witnesses"] for line in warm.stderr.splitlines()] == [
+            sum(lo <= s*y <= hi for y in range(a, 8) for s in range(hi+1))
+            for a, lo, hi in bounds
+        ]
+        # Y=T=0 leaves every 320-bit S possible. No completed prefix escapes.
+        batch(text+"2=0 3=0 4=0\n", cut=1, bits=320, reject=True)
+
     # Splitting X proves a union of boundary intervals, independent of H.
     # Intervals for distinct X can overlap. Keep both completions there.
     source.write_text("""

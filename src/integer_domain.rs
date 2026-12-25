@@ -173,7 +173,7 @@ impl Domain {
 
     // Restrict x given z=x*y. These cases follow ScalarBounds.inverse_ok.
     // The original equation checks divisibility and every remaining hole.
-    pub(super) fn factor(&mut self, p: &mut Pool, out: &Domain, other: &Domain) -> Result<(), ()> {
+    pub(crate) fn factor(&mut self, p: &mut Pool, out: &Domain, other: &Domain) -> Result<(), ()> {
         if out.allows(p, zero()) && other.allows(p, zero()) {
             return Ok(());
         }
