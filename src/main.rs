@@ -370,27 +370,32 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let mut parser = discovery::parser(&raw)?;
-    if let Some(mode) = &walk {
-        if !parser.has_queries() {
-            if matches!(mode.mode, decoder::Mode::Answers) {
-                return Err("--draw-answers requires one typed scalar query".into());
-            }
-            let mut k = lf::Kernel::new(1_000_000);
-            modules.prepare(&mut parser, &mut k)?;
-            let result = discovery::bit_synthesis(&mut parser, &mut k, mode, budget, reconstruct)?;
-            if reconstruct {
-                lf_parse::replay(&modules, &raw, &result, 1_000_000)?;
-            }
-            print!("{}", result);
-            return Ok(());
-        }
+    let queries = parser.has_queries();
+    let synthesis = walk.as_ref().filter(|_| !queries);
+    if synthesis.is_some_and(|mode| matches!(mode.mode, decoder::Mode::Answers)) {
+        return Err("--draw-answers requires one typed scalar query".into());
     }
-    let mut kernel = lf::Kernel::new(if parser.has_queries() {
+    let lf_budget = if queries || walk.is_some() {
         1_000_000
     } else {
         budget
-    });
-    modules.prepare(&mut parser, &mut kernel)?;
+    };
+    let (mut kernel, replay) = if reconstruct {
+        let (k, imports) = modules.for_proof(&mut parser, lf_budget)?;
+        (k, Some(imports))
+    } else {
+        let mut k = lf::Kernel::new(lf_budget);
+        modules.prepare(&mut parser, &mut k)?;
+        (k, None)
+    };
+    if let Some(mode) = synthesis {
+        let result = discovery::bit_synthesis(&mut parser, &mut kernel, mode, budget, reconstruct)?;
+        if let Some(imports) = replay {
+            imports.replay(&raw, &result)?;
+        }
+        print!("{}", result);
+        return Ok(());
+    }
     parser.run(
         &mut kernel,
         !certify && !show_anf && !jit_proof && arithmetic.is_none(),
@@ -441,8 +446,8 @@ fn run() -> Result<(), String> {
         return Err("bit search expects one query".to_string());
     }
     if program.queries.is_empty() && !show_anf && !jit_proof {
-        if reconstruct {
-            lf_parse::replay(&modules, &raw, &certificates, budget)?;
+        if let Some(imports) = replay {
+            imports.replay(&raw, &certificates)?;
             print!("{}", certificates);
             return Ok(());
         }
@@ -484,12 +489,12 @@ fn run() -> Result<(), String> {
             reconstruct,
             typed.then_some(&mut kernel),
         )?;
-        if reconstruct {
+        if let Some(imports) = replay {
             if !result.starts_with("%check ") {
                 return Err(result.trim().to_string());
             }
             certificates.push_str(&result);
-            lf_parse::replay(&modules, &raw, &certificates, 1_000_000)?;
+            imports.replay(&raw, &certificates)?;
             print!("{}", certificates);
         } else {
             print!("{}", result);
@@ -533,8 +538,8 @@ fn run() -> Result<(), String> {
             print!("{}", answer);
         }
     }
-    if reconstruct {
-        lf_parse::replay(&modules, &raw, &certificates, 1_000_000)?;
+    if let Some(imports) = replay {
+        imports.replay(&raw, &certificates)?;
         print!("{}", certificates);
     }
     if let Some(path) = signature {

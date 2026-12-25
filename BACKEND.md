@@ -26,6 +26,14 @@ must bind names, scopes, bodies, primitive rules, grades and dependency
 identities. Keep elaboration hints separate from definitional equality.
 Untrusted witnesses cannot extend this signature.
 
+The [checked import interface](src/core/modules.rs) lives inside one
+checker process. A revision borrows the exact resolved module sources
+in dependency order. Each fork requires the same ordered imports and
+opens and checks its entry declarations and certificate independently.
+It starts with the checked LF arena, direct name scope and remaining
+verification budget. Discovery alone pays for projecting search clauses.
+No proof can supply an interface or choose a cached revision.
+
 ## Fixed-width events
 
 Given a checked source signature and an explicit [LF graph](LF.md#replaying-compiled-lf-evidence),

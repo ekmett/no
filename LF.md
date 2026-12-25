@@ -52,14 +52,19 @@ both : alpha -o beta & beta = x => <f x, g x>.
 
 Importing exposes qualified names. Opening also introduces short names,
 adds object declarations to synthesis, and activates typed relational
-clauses in opening order. Collisions are errors. Imports are direct.
+clauses in opening order. For example, a proof of a query about
+`Arithmetic::square` can name `Arithmetic::nine` with just the import.
+Searching with those clauses also requires `%open Arithmetic.`, even
+when the query uses the qualified name. Collisions are errors. Imports are direct.
 Dependencies shared by several modules have one identity per kernel.
 The loader rejects cycles and checks modules before checking the entry
 file. Libraries currently consist of LF declarations, definitions, data blocks and
 `%check`. Keep search commands in the entry file.
 
-Replay reads the dependency graph from the original source and checks
-it in a fresh kernel. The certificate supplies terms. The checked files,
+Each invocation checks the dependency graph from the original source.
+`no --proof` checks the imports once, then starts discovery and replay
+from independent copies of the checked signature. Replay checks the
+entry declarations again in order. The certificate supplies terms. The checked files,
 including all imported assumptions, are the statement. Store the exact
 sources alongside any certificate intended for later replay. A
 [compiled certificate](#replaying-compiled-lf-evidence) also records

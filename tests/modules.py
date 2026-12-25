@@ -54,6 +54,11 @@ with tempfile.TemporaryDirectory() as path:
     assert answer=="%check Facts::fact : (Facts::p 10).\n",answer
     cert.write_text(answer)
     run(rel,"--verify-proof",cert)
+    # Qualified names admit explicit proof terms without activating the
+    # defining module's search clauses. Only %open does the latter.
+    qualified="%import Facts. %query Facts::p X."
+    run(qualified,"--proof",reject="undefined relation")
+    run(qualified,"--verify-proof",cert)
     cert.write_text("%import Missing. "+answer)
     run(rel,"--verify-proof",cert,reject="expected '%check'")
     put("One","%import Two.")

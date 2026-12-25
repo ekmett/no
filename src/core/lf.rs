@@ -314,6 +314,24 @@ impl Kernel {
         result
     }
 
+    // Discovery can normalize a domain to classify a search clause.
+    // Only the classification escapes, never terms allocated in the probe.
+    pub(crate) fn project<T>(&mut self, spent: &mut usize, f: impl FnOnce(&mut Self) -> T) -> T {
+        let mark = self.mark();
+        let result = f(self);
+        *spent += mark.fuel - self.fuel;
+        self.discard_failed(mark);
+        result
+    }
+
+    pub(crate) fn replay_fork(&self, projection: usize) -> Self {
+        let mut replay = self.clone();
+        // Standalone verification never projects ordinary declarations.
+        // All actual checking, including shared imports, stays charged.
+        replay.fuel += projection;
+        replay
+    }
+
     pub(crate) fn mark(&self) -> Mark {
         Mark {
             declarations: self.decls.len(),

@@ -10,7 +10,7 @@ use std::fmt::Write;
 pub mod events;
 #[path = "modules.rs"]
 mod modules;
-pub use modules::Modules;
+pub use modules::{CheckedImports, Modules};
 
 // Only a parser explicitly opened for discovery has either capability.
 // For fixed source and evidence, replay must make the same decision with
@@ -171,6 +171,7 @@ impl Prefix {
 
 pub struct Parser {
     discovery: Option<Discovery>,
+    projection: usize,
     pub members: Vec<Member>,
     before_where: bool,
     case_depth: usize,
@@ -320,6 +321,7 @@ impl Parser {
         });
         Ok(Self {
             discovery: None,
+            projection: 0,
             members: Vec::new(),
             before_where: false,
             case_depth: 0,
@@ -1148,7 +1150,9 @@ impl Parser {
     ) -> Result<(), String> {
         if self.discovery.is_some() {
             self.objects.push(id);
-            self.program.clause(k, ty, line, name, true)?;
+            k.project(&mut self.projection, |k| {
+                self.program.clause(k, ty, line, name, true)
+            })?;
         }
         Ok(())
     }
@@ -1687,15 +1691,11 @@ impl Certificate<'_> {
 }
 
 fn check_certificate(
-    modules: &Modules,
-    source: &str,
+    mut input: Parser,
+    mut k: Kernel,
     certificate: &str,
-    budget: usize,
     compile: bool,
 ) -> Result<CertificateResult, String> {
-    let mut input = Parser::new(source)?;
-    let mut k = Kernel::new(budget);
-    modules.prepare(&mut input, &mut k)?;
     let body = certificate.strip_prefix(evidence::HEADER);
     let mut proof = Certificate {
         input: if let Some(body) = body {
@@ -1746,15 +1746,26 @@ struct CertificateResult {
     graph: Option<String>,
 }
 
-// Replay in a fresh arena. There is no solver, specialization or synthesis
-// on this path. All assignments must precede the ground query proofs.
+impl CheckedImports<'_> {
+    pub fn replay(self, source: &str, certificate: &str) -> Result<usize, String> {
+        let (input, k) = self.enter(source)?;
+        Ok(check_certificate(input, k, certificate, false)?.total)
+    }
+    pub fn compile_proof(self, source: &str, certificate: &str) -> Result<String, String> {
+        let (input, k) = self.enter(source)?;
+        Ok(check_certificate(input, k, certificate, true)?
+            .graph
+            .unwrap())
+    }
+}
+
 pub fn replay(
     modules: &Modules,
     source: &str,
     certificate: &str,
     budget: usize,
 ) -> Result<usize, String> {
-    Ok(check_certificate(modules, source, certificate, budget, false)?.total)
+    modules.checked(budget)?.replay(source, certificate)
 }
 
 pub fn compile_proof(
@@ -1763,11 +1774,7 @@ pub fn compile_proof(
     certificate: &str,
     budget: usize,
 ) -> Result<String, String> {
-    Ok(
-        check_certificate(modules, source, certificate, budget, true)?
-            .graph
-            .unwrap(),
-    )
+    modules.checked(budget)?.compile_proof(source, certificate)
 }
 
 #[cfg(test)]
