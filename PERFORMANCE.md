@@ -1161,6 +1161,42 @@ with `%query all` gave identical output at each seed 0 through 4.
 Medians went from 471 to 447 ms and 16,988 to 5,952 KiB peak RSS.
 Full draws still replay every key.
 
+### Independent affine classes
+
+The [interleaved example](RELATIONS.md#independent-affine-classes)
+has two independent roots, four public fields and four computed inputs.
+Compare `375cd27` with mixed-radix ranks in Rust 1.87.0 release on
+Linux i9-12900K CPU 10. Each entry is a median of nine alternating
+batches after parsing, including projection, profile checks, actual
+LF replay through key extraction, rank selection and formatting.
+
+| Source | Keys | Prior first µs | New first µs | Prior all ms | New all ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Four computed fields | 16 | 209.4 | 79.2 | 0.211 | 0.148 |
+| Four computed fields | 4,096 | 44,496.3 | 222.4 | 45.328 | 39.489 |
+| Four direct fields | 4,096 | 33,773.4 | 70.2 | 34.628 | 27.978 |
+| Two private fields | 4,096 | 48,600.4 | 100.6 | 49.120 | 42.629 |
+| Rectangle | 4,096 | 10.9 | 9.3 | 17.293 | 14.556 |
+| One affine class | 4,096 | 147.3 | 121.5 | 26.183 | 21.440 |
+
+For 16 keys narrow the first two intervals to `−3 < a < 2`
+and `−3 < b < 3`, keeping `b ≠ 1`. The direct variant queries four
+underscores. The private variant makes `c,d` constructor arguments
+and queries only `a,b`. The rectangle drops `c,d` and their equations.
+The one-class case uses `−2049 < a < 2048`, `a + c = 9` and queries
+`(sub 1 X) (int_add U 3)`.
+
+For the larger computed example, fresh processes took 47.56 and
+1.68 ms for a first draw, 48.55 and 42.49 ms for all keys, with peak
+resident sizes of 5,184 and 4,416 KiB on full runs. These medians include
+startup and parsing. Alternate the binaries for seeds 0 through 4 with
+`/usr/bin/time -f %M no --draw-answers --steps 5000000 --seed N FILE`.
+Outputs agreed at each seed. Reusing the checked row heap matters for
+full draws. A prototype cloning the heap on each rank took 49.6 ms
+after parsing on the same 4,096-key example. Startup can obscure
+smaller differences. The one-class first draw took 1.25 and 1.34 ms
+in fresh processes even though the walk itself became faster.
+
 ### Collecting checked support
 
 For [bounded scalar decisions](RELATIONS.md#drawing-distinct-scalar-answers),

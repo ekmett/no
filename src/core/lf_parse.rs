@@ -1927,6 +1927,17 @@ pub fn read_answer<T>(
     text: &str,
     read: impl FnOnce(&mut Kernel, Id) -> Result<T, String>,
 ) -> Result<T, String> {
+    measured_answer(k, q, text, read).map(|(value, _)| value)
+}
+
+/// Isolated cost through the caller's read, including any typed key
+/// conversion. No trial allocations or unused fuel are carried over.
+pub fn measured_answer<T>(
+    k: &mut Kernel,
+    q: &crate::frontend::Query,
+    text: &str,
+    read: impl FnOnce(&mut Kernel, Id) -> Result<T, String>,
+) -> Result<(T, usize), String> {
     read_answer_with_budget(k, q, text, 1_000_000, read)
 }
 
@@ -1934,9 +1945,10 @@ pub(crate) fn read_answer_with_budget<T>(
     k: &mut Kernel,
     q: &crate::frontend::Query,
     text: &str,
-    mut left: usize,
+    limit: usize,
     read: impl FnOnce(&mut Kernel, Id) -> Result<T, String>,
-) -> Result<T, String> {
+) -> Result<(T, usize), String> {
+    let mut left = limit;
     let result = k.isolated(&mut left, |k| {
         #[cfg(all(test, feature = "bench"))]
         k.answer_phase(Phase::Parse);
@@ -1955,7 +1967,7 @@ pub(crate) fn read_answer_with_budget<T>(
     if left == 0 {
         return Err("LF answer budget exhausted".into());
     }
-    result
+    result.map(|value| (value, limit - left))
 }
 
 enum Input<'a> {

@@ -1425,7 +1425,7 @@ because then `|Y| ≤ |X*Y|`.
 When the check succeeds, the usual plain `--draw-answers` path uses
 a depth-first walk. Every successful derivation must pass LF replay,
 and the solver must exhaust the stack before drawing from that table.
-Independent scalar fields and single affine classes can also supply
+Independent scalar fields and products of affine classes can also supply
 [public ranks directly](#complete-permutations-by-rank).
 
 With `--trace-draws`, weights, adaptive scheduling or mutation, the
@@ -1592,15 +1592,55 @@ must return the expected typed key. A failed check aborts the draw.
 After all probes pass, a single random choice selects the rank and
 the solver checks that actual witness before returning its key.
 
+#### Independent affine classes
+
+Several bounded roots can share one public tuple. For example,
+
+```
+p : int -> int -> int -> int -> type = a b c d =>
+  lt -33 a & lt a 32 & lt -33 b & lt b 33 & ne b 1 &
+  not (ne (int_add a c) 9) & not (ne (sub b d) 4).
+%query p (sub 1 X) (int_add Y 2) (int_add U 3) (sub 2 V).
+```
+
+Here `a` and `b` contribute the two digits of a 64 × 64 product. Reading
+them fixes `c = 9 − a`, `d = b − 4` and the original inputs
+`1 − a, b − 2, 6 − a, 6 − b`. In general, each root contributes one
+mixed-radix digit at its first public occurrence, ordered by that
+field's value. Pins and later occurrences cannot decide the first
+difference. The same [rank decoder](src/solver/census.rs) handles
+independent scalar fields and reflected affine views.
+
+The [affine check](src/solver/line.rs) requires a public occurrence
+for every root. It checks the original ports of each active arithmetic
+definition and guard. Its varying operands must all belong to one
+class. A relation such as `a + b = c` on three separately bounded
+roots still requires search. So does a wholly private affine class.
+
+For a first draw, the solver checks a reference row at public rank
+zero. It then varies one digit at a time, holding all others fixed.
+The cost model assumes the fixed scalar telescope charges a constant
+plus separate costs for each literal visit and each input digit.
+Consequently the greatest cost equals the reference cost plus the
+largest increase on each digit. If several digits increase it, the
+solver replays their joint maximum and requires the measured cost
+through the typed key read to match the sum. A disagreement returns
+to the ordinary census. A failed LF check aborts the draw.
+The [phase tests](tests/bench/answer_trace.rs) compare visited sites
+at each phase. Agreement at a single maximum would be insufficient
+without checking independence first.
+
 #### Complete permutations by rank
 
-For `%query all` the same two shapes can replay one full witness per
+For `%query all` the same products can replay one full witness per
 public rank without building a table of keys. The solver checks that
 the budget covers the entire run before starting. Each emitted rank
 binds every affine coordinate, or each public rectangle digit together
 with the greatest legal value of every independent private field. Every
 public sign and every affine input width occur in the run, so separate
-probes are unnecessary.
+probes are unnecessary. Each replay fills the original slots in one
+disposable heap, checks the ground arithmetic without changing the
+goals and clears the assigned slots before rewinding the number pool.
 
 The [rank map](src/decoder/answers.rs) starts empty. An absent slot means
 its own rank. Removing a slot moves the last live rank into that slot

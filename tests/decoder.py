@@ -382,6 +382,18 @@ with tempfile.TemporaryDirectory() as directory:
     complete=computed.replace("query","query all")
     assert run(complete,*draw)==run(complete,*draw,"--trace-draws")
     assert run(computed,*draw,"--proof")==run(computed,*draw,"--proof","--trace-draws")
+    # Pivot order is a,b despite c,d observing the same roots.
+    axes=("p : int -> int -> int -> int -> type = a b c d => "
+          "lt -5 a & lt a 4 & lt -5 b & lt b 5 & ne b 1 & "
+          "not (ne (int_add a c) 9) & not (ne (sub b d) 4). "
+          "%query p (sub 1 X) (int_add Y 2) (int_add U 3) (sub 2 V).")
+    complete=axes.replace("query","query all")
+    expected=run(complete,*draw,"--trace-draws")
+    assert run(axes,*draw,"--steps","768")==expected[:1]
+    assert run(complete,*draw)==expected
+    assert "budget_exhausted" in run(complete,*draw,"--steps","768",error=True)
+    empty=complete.replace("lt -5 a & lt a 4","lt -1 a & lt a 2 & ne a 0 & ne a 1")
+    assert run(empty,*draw)==["no_answer"]
     # The first equation joins x and y. The second only holds at zero,
     # so failed endpoint certification must leave the full walk available.
     coupled=line.replace("8) & ne y 2", "0) & not (ne (int_add x x) y)")

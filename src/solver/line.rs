@@ -1,15 +1,9 @@
-//! Single affine class of signed scalar witnesses. The existing forest
-//! gives necessary bounds and exact changes of coordinates. Replay of
-//! the original goals checks sufficiency before we draw a public rank.
+//! Products of independent affine classes of signed witnesses.
+//! Each varying coordinate belongs to exactly one public digit.
+//! The affine forest only supplies views. The actual goal ports
+//! determine whether different classes can be replayed independently.
 use super::*;
 use std::collections::BTreeSet;
-
-pub(super) struct Line {
-    views: Vec<(Id, affine::View)>,
-    runs: RankedRuns,
-    reverse: bool,
-    probes: BTreeSet<usize>,
-}
 
 // Replay depends on signs, plus one LF tick per %inputs digit.
 // All other numerals cost the same within each sign. On an affine
@@ -61,8 +55,46 @@ fn profile_probes(
     Some(())
 }
 
-impl Line {
-    pub(super) fn build(
+// A fixed scalar telescope incurs a constant charge plus separate
+// charges for each literal read and each input digit. Vary one axis
+// at a time from rank zero. Combine the most expensive legal profiles
+// in a final real replay, without taking a product of profile sets.
+pub(super) fn check_profiles(
+    axes: &[Vec<usize>],
+    mut replay: impl FnMut(usize) -> Result<Option<usize>, String>,
+) -> Result<bool, String> {
+    let Some(base) = replay(0)? else {
+        return Ok(false);
+    };
+    let mut peak = base;
+    let mut winner = 0;
+    let mut joined = false;
+    for ranks in axes {
+        let mut best = base;
+        let mut digit = 0;
+        for &rank in ranks {
+            let Some(cost) = replay(rank)? else {
+                return Ok(false);
+            };
+            if cost > best {
+                best = cost;
+                digit = rank;
+            }
+        }
+        if digit != 0 {
+            joined |= winner != 0;
+            winner += digit;
+            let Some(cost) = peak.checked_add(best - base) else {
+                return Ok(false);
+            };
+            peak = cost;
+        }
+    }
+    Ok(!joined || replay(winner)? == Some(peak))
+}
+
+impl Product {
+    pub(super) fn affine(
         s: &State,
         program: &Program,
         p: &mut Pool,
@@ -74,57 +106,106 @@ impl Line {
         left = left
             .checked_sub(args.len())?
             .checked_sub(query.inputs().len())?;
-        let all = query.all;
-        let inputs: BTreeSet<_> = query.inputs().iter().map(|&i| s.get(i)).collect();
         let public = Coordinates::collect(&s.heap, args.iter().map(|&i| s.get(i)))?;
-        // The first varying position determines the order of every
-        // distinct key. The forest representative may run backwards.
-        let (root, first, domain) = projection.coordinate(p, *public.slots.first()?);
-        let runs = domain?.ranked_window(p)?;
-        let last = runs.len().checked_sub(1)?;
-        let mut probes = BTreeSet::new();
-        if !all {
-            probes.extend([0, last]);
+        let mut positions = BTreeMap::new();
+        let mut axes = Vec::new();
+        let mut size = 1usize;
+        // Every digit is oriented by its first public occurrence.
+        // A later copy or reflection cannot break a tie on that digit.
+        for id in public.slots {
+            let (root, v, domain) = projection.coordinate(p, id);
+            if positions.contains_key(&root) {
+                continue;
+            }
+            let runs = domain?.ranked_window(p)?;
+            size = size.checked_mul(runs.len())?;
+            positions.insert(root, axes.len());
+            axes.push(Axis {
+                root,
+                runs,
+                reverse: v.reflected,
+            });
         }
-        let mut views = Vec::new();
-
-        // Include all unbound cells, even a private proof argument or
-        // a temporary used only by an intermediate computation.
+        // A completely excluded axis has no rank, even in a full
+        // permutation. Let the census establish the empty answer.
+        if axes.is_empty() || size == 0 {
+            return None;
+        }
+        let inputs: BTreeSet<_> = query.inputs().iter().map(|&i| s.get(i)).collect();
+        let mut profiles = Vec::new();
+        if !query.all {
+            for axis in &axes {
+                profiles.push(BTreeSet::from([0, axis.runs.len() - 1]));
+            }
+        }
+        let mut derived = Vec::new();
+        // Include every intermediate and hidden variable. A root
+        // without a public pivot stays with the ordinary solver.
         for (id, t) in s.heap.iter().enumerate() {
             if !matches!(t, Term::Free) {
                 continue;
             }
             left = left.checked_sub(1)?;
-            let (r, v, _) = projection.coordinate(p, id);
-            if r != root {
-                return None;
+            let (root, v, _) = projection.coordinate(p, id);
+            let &axis = positions.get(&root)?;
+            if id != root {
+                derived.push((id, root, v));
             }
-            views.push((id, v));
-            if all {
-                continue;
+            if !query.all {
+                profile_probes(
+                    &axes[axis].runs,
+                    v,
+                    inputs.contains(&id),
+                    p,
+                    &mut profiles[axis],
+                    &mut left,
+                )?;
             }
-            profile_probes(&runs, v, inputs.contains(&id), p, &mut probes, &mut left)?;
         }
 
-        // Each equality and inequality has an affine residual. If it
-        // holds at both surviving endpoints it holds between them. A
-        // disequality also needs its forbidden point absent from the runs.
+        // Scalar fields and the LF telescope were checked before entry.
+        // Require each active computation, guard and equality to have
+        // a single owner after head matching, independently of bounds.
+        let independent = |p: &mut Pool, xs: &[Id]| -> Option<()> {
+            let mut owner = None;
+            for &i in xs {
+                let id = s.get(i);
+                match s.heap[id] {
+                    Term::Num(_) => (),
+                    Term::Free => {
+                        let root = projection.coordinate(p, id).0;
+                        if *owner.get_or_insert(root) != root {
+                            return None;
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+            Some(())
+        };
+        // Each residual is now univariate and affine. Equalities and
+        // inequalities need both surviving endpoints. A disequality
+        // must also exclude its forbidden point from the runs.
         let mut definitions = 0;
         for &goal in &s.goals {
             left = left.checked_sub(1)?;
-            let Goal::Run(i) = goal else { return None };
+            let Goal::Run(i) = goal else {
+                return None;
+            };
             let (op, xs) = match &s.heap[s.get(i)] {
                 Term::Define(out, expr) => {
                     let eq = Equation::from_anf(&s.heap, *out, *expr)?;
                     if !matches!(eq.op, Op::Add | Op::Sub) {
                         return None;
                     }
+                    independent(p, &eq.ports)?;
                     definitions += 1;
                     continue;
                 }
                 Term::Call(f, xs) if !program.fused(f, xs.len()) => (scalar_op(f), xs.as_slice()),
                 _ => return None,
             };
+            independent(p, xs)?;
             match (op, xs) {
                 (builtin::NATURAL | "$integer", [_]) | (builtin::BETWEEN, [_, _, _]) => (),
                 ("=", [_, _]) => left = left.checked_sub(1)?,
@@ -134,9 +215,13 @@ impl Line {
                         return None;
                     };
                     if op == "!=" && s.free(x) {
-                        let (_, v, _) = projection.coordinate(p, s.get(x));
+                        let (root, v, _) = projection.coordinate(p, s.get(x));
                         let excluded = v.inverse(p).eval(p, value);
-                        if runs.rank(p, excluded).is_some() {
+                        if axes[*positions.get(&root)?]
+                            .runs
+                            .rank(p, excluded)
+                            .is_some()
+                        {
                             return None;
                         }
                     }
@@ -144,58 +229,48 @@ impl Line {
                 _ => return None,
             }
         }
-        let growth = views.len().checked_add(definitions)?;
-        if definitions == 0 || !within_limits(s.heap.len().checked_add(growth)?, views.len()) {
+        let cells = derived.len().checked_add(axes.len())?;
+        let growth = cells.checked_add(definitions)?;
+        if !within_limits(s.heap.len().checked_add(growth)?, cells) {
             return None;
         }
-        // A complete permutation rechecks every row. A first-only
-        // request saves work only when its probes cost less.
-        let checks = if all {
-            runs.len()
+        let (envelope, checks) = if query.all {
+            (Envelope::Full, size)
         } else {
-            let n = probes.len().checked_add(1)?;
-            if n >= runs.len() {
+            let mut stride = size;
+            let mut probes = Vec::new();
+            let mut checks = 2usize; // the reference and the selected rank
+            let mut varying = 0;
+            for (axis, set) in axes.iter().zip(profiles) {
+                stride /= axis.runs.len();
+                let ranks: Vec<_> = set
+                    .into_iter()
+                    .map(|i| axis.orient(i) * stride)
+                    .filter(|&i| i != 0)
+                    .collect();
+                checks = checks.checked_add(ranks.len())?;
+                if !ranks.is_empty() {
+                    varying += 1;
+                }
+                probes.push(ranks);
+            }
+            checks = checks.checked_add(usize::from(varying > 1))?;
+            if checks >= size {
                 return None;
             }
-            n
+            (Envelope::Profiles(probes), checks)
         };
-        let work = views
-            .len()
+        let work = cells
             .checked_add(s.goals.len())?
             .checked_add(query.inputs().len())?
             .checked_add(1)?;
         left.checked_sub(work.checked_mul(checks)?)?;
         Some(Self {
-            views,
-            runs,
-            reverse: first.reflected,
-            probes,
+            axes,
+            derived,
+            size,
+            envelope,
         })
-    }
-
-    pub(super) fn size(&self) -> usize {
-        self.runs.len()
-    }
-
-    // The same reflection maps a public rank back to its root
-    // and a root probe forward to the corresponding public rank.
-    fn orient(&self, i: usize) -> usize {
-        if self.reverse {
-            self.size() - 1 - i
-        } else {
-            i
-        }
-    }
-
-    pub(super) fn probes(&self) -> impl Iterator<Item = usize> + '_ {
-        self.probes.iter().map(|&i| self.orient(i))
-    }
-
-    pub(super) fn bind(&self, row: &mut State, p: &mut Pool, index: usize) {
-        let x = self.runs.select(p, self.orient(index));
-        for &(id, v) in &self.views {
-            row.heap[id] = Term::Num(v.eval(p, x));
-        }
     }
 }
 
@@ -217,7 +292,7 @@ mod tests {
         else {
             return None;
         };
-        let Shape::Line(_) = line.shape else {
+        let Envelope::Profiles(_) = line.product.envelope else {
             return None;
         };
         let mut count = None;
@@ -232,7 +307,7 @@ mod tests {
             },
             |_, claim, _| {
                 let mut fields = Vec::new();
-                lf_parse::read_answer(&mut k, q, claim, |k, g| {
+                let (_, cost) = lf_parse::measured_answer(&mut k, q, claim, |k, g| {
                     k.visit_arguments(g, |pool, v| {
                         let (Node::Integer(x) | Node::Num(x)) = v else {
                             panic!("expected scalar")
@@ -245,7 +320,7 @@ mod tests {
                 if fields.first().copied() == reject {
                     return Err("forced probe failure".to_string());
                 }
-                Ok(fields)
+                Ok((fields, cost))
             },
         );
         if reject.is_some() {
@@ -305,6 +380,57 @@ mod tests {
                 format!("p : int -> type = a => lt -99 a & lt a 253. %query p {expression}.");
             assert_eq!(select(&source, 0, None), None);
         }
+    }
+
+    #[test]
+    fn interleaved_axes() {
+        // The first pivot is implicit. Each axis has a reflected
+        // observation or input, with witnesses in a different order.
+        let text = "p : {0 t : int} -> int -> int -> int -> type.
+            c : pi (0 b d a c : int). lt -3 a -> lt a 4 -> lt -2 b -> lt b 4 ->
+                not (ne (int_add a c) 7) -> not (ne (sub b d) 4) ->
+                ne c 5 -> ne d -4 -> p {c} d a b.
+            %query p (sub 2 X) (int_add U 3) (int_add V 1).";
+        let mut rank = 0;
+        for a in (-2..=3).rev().filter(|&a| a != 2) {
+            for b in (-1..=3).filter(|&b| b != 0) {
+                assert_eq!(
+                    select(text, rank, None),
+                    Some((20, vec![7 - a, b - 4, a, b]))
+                );
+                rank += 1;
+            }
+        }
+        // No computation may couple separate roots, even with finite
+        // public bounds on every argument and no hidden variable.
+        let linked = "p : int -> int -> int -> type = a b c =>
+            lt -5 a & lt a 5 & lt -5 b & lt b 5 & lt -5 c & lt c 5 &
+            not (ne (int_add a b) c). %query p _ _ _.";
+        assert_eq!(select(linked, 0, None), None);
+    }
+
+    #[test]
+    fn measured_corner() {
+        // Independent marginals peak away from the reference.
+        let ranks = [vec![3, 6], vec![1, 2]];
+        let cost = |i| i / 3 + 2 * (i % 3);
+        let mut seen = false;
+        assert!(check_profiles(&ranks, |i| {
+            seen |= i == 8;
+            Ok(Some(cost(i)))
+        })
+        .unwrap());
+        assert!(seen);
+        // Mismatch or inconclusive arithmetic must leave the ordinary
+        // census available. A genuine LF refusal must be propagated.
+        assert!(!check_profiles(&ranks, |i| Ok(Some(cost(i) + usize::from(i == 8)))).unwrap());
+        assert!(!check_profiles(&ranks, |i| Ok((i != 8).then_some(cost(i)))).unwrap());
+        assert!(check_profiles(&ranks, |i| if i == 8 {
+            Err("refused".to_string())
+        } else {
+            Ok(Some(cost(i)))
+        })
+        .is_err());
     }
 
     #[test]

@@ -188,10 +188,10 @@ pub(super) struct Table {
     evidence: Option<Vec<String>>,
 }
 
-fn checked(k: &mut Kernel, q: &Query, path: &str, key: &mut Vec<Part>) -> Result<(), String> {
+fn checked(k: &mut Kernel, q: &Query, path: &str, key: &mut Vec<Part>) -> Result<usize, String> {
     #[cfg(all(test, feature = "bench"))]
     let _timer = crate::solver::validation();
-    crate::lf_parse::read_answer(k, q, path, |k, g| read(k, g, key))
+    crate::lf_parse::measured_answer(k, q, path, |k, g| read(k, g, key)).map(|((), cost)| cost)
 }
 
 // A projected tuple and a checked claim live in different number pools.
@@ -211,8 +211,8 @@ impl Readback {
         p: &Pool,
         path: &str,
         expected: &[Node],
-    ) -> Result<(), String> {
-        checked(k, q, path, &mut self.key)?;
+    ) -> Result<usize, String> {
+        let cost = checked(k, q, path, &mut self.key)?;
         self.expected.clear();
         for &x in expected.iter().rev() {
             append(&mut self.expected, p, x)?;
@@ -220,7 +220,7 @@ impl Readback {
         if !self.key.iter().eq(self.expected.iter().rev()) {
             return Err("checked answer disagrees with its projected key".into());
         }
-        Ok(())
+        Ok(cost)
     }
 }
 
@@ -230,10 +230,10 @@ pub(super) fn projected(
     p: &Pool,
     path: &str,
     expected: &[Node],
-) -> Result<Key, String> {
+) -> Result<(Key, usize), String> {
     let mut read = Readback::default();
-    read.check(k, q, p, path, expected)?;
-    Ok(Key(read.key.into_boxed_slice()))
+    let cost = read.check(k, q, p, path, expected)?;
+    Ok((Key(read.key.into_boxed_slice()), cost))
 }
 
 pub(super) fn output(q: &Query, program: &Program, key: &Key) -> Result<String, String> {
@@ -508,7 +508,7 @@ fn late_replay_failure() {
     let program = parser.into_program().0;
     let q = &program.queries[0];
     let mut p = k.pool().clone();
-    let solver::Census::Ranked(plan) =
+    let solver::Census::Ranked(mut plan) =
         solver::census_plan(&program, q, &mut p, false, Some((&k, 1000)))
     else {
         panic!("expected complete ranks")

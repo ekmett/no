@@ -2,7 +2,7 @@
 //! sites in order without assigning a cost to any syntax constructor.
 use super::{Kernel, Node};
 use crate::frontend::Query;
-use crate::lf_parse::{read_answer, read_answer_with_budget, Parser};
+use crate::lf_parse::{measured_answer, read_answer_with_budget, Parser};
 use std::panic::Location;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,7 +115,7 @@ fn trial(
         Ok(())
     };
     let result = match limit {
-        None => read_answer(k, q, cert, key),
+        None => measured_answer(k, q, cert, key),
         Some(fuel) => read_answer_with_budget(k, q, cert, fuel, key),
     };
     assert_eq!(k.fuel, start);
@@ -128,7 +128,8 @@ fn trial(
             assert!(sites.is_empty(), "unexpected LF work in {phase:?}");
         }
     }
-    (trace, result)
+    let accepted = result.map(|((), spent)| assert_eq!(spent, trace.allowance - trace.left()));
+    (trace, accepted)
 }
 
 fn accepted(state: &mut (Kernel, Query), cert: &str) -> Trace {
@@ -286,6 +287,56 @@ fn private_corner_for_every_public_sign() {
         assert_eq!(failed.unwrap_err(), "LF answer budget exhausted");
         assert_eq!(boundary.phases.last().unwrap().0, Key);
         trial(&mut state, &maximum, Some(cost + 1)).1.unwrap();
+    }
+}
+
+// Separability is a property of the original terms, including
+// typed comparisons and the input trailer. Count each visited site
+// in each phase, without assigning costs to LF syntax.
+#[test]
+fn independent_affine_profiles() {
+    let mut state = query(
+        "p : int -> int -> int -> int -> type = a b c d =>
+        lt -3 a & lt a 13 & lt -5 b & lt b 12 &
+        not (ne (int_add a c) 9) & not (ne (sub b d) 4).
+        %query p (sub 1 X) (int_add Y 2) (int_add U 3) (sub 2 V).",
+    );
+    let mut visit = |a: i32, b: i32| {
+        accepted(
+            &mut state,
+            &format!(
+                "%check decide : (p {a} {b} {} {}).\n%inputs {} {} {} {}.",
+                9 - a,
+                b - 4,
+                1 - a,
+                b - 2,
+                6 - a,
+                6 - b
+            ),
+        )
+    };
+    let sites = |x: &Trace, y: &Trace| {
+        let mut out = Vec::new();
+        for t in [x, y] {
+            for (phase, (_, ticks)) in t.phases.iter().enumerate() {
+                out.extend(
+                    ticks
+                        .iter()
+                        .map(|s| (phase, s.file(), s.line(), s.column())),
+                );
+            }
+        }
+        out.sort_unstable();
+        out
+    };
+    let base = visit(-2, -4);
+    for a in [-2, 0, 1, 9, 11, 12] {
+        let row = visit(a, -4);
+        for b in [-4, 0, 2, 4, 10, 11] {
+            let col = visit(-2, b);
+            let both = visit(a, b);
+            assert_eq!(sites(&base, &both), sites(&row, &col));
+        }
     }
 }
 

@@ -218,13 +218,21 @@ impl Coordinates {
     }
 }
 
-// A complete rectangular product has no rejected ranks. Each free
-// coordinate is a direct scalar binder. No arithmetic may compute a
-// premise argument or relate two distinct binders.
-struct Rectangle {
-    axes: Vec<(Id, RankedRuns)>,
-    crossing: bool,
-    size: usize,
+// Digits follow the first public occurrence of each independent root,
+// even when the root itself is a hidden input or a temporary.
+struct Axis {
+    root: Id,
+    runs: RankedRuns,
+    reverse: bool,
+}
+impl Axis {
+    fn orient(&self, i: usize) -> usize {
+        if self.reverse {
+            self.runs.len() - 1 - i
+        } else {
+            i
+        }
+    }
 }
 
 pub(crate) enum Census {
@@ -233,9 +241,53 @@ pub(crate) enum Census {
     Ranked(Box<Ranked>),
 }
 
-enum Shape {
-    Rectangle(Rectangle),
-    Line(line::Line),
+enum Envelope {
+    // Complete permutations visit every public profile themselves.
+    Full,
+    // Independent private fields have already been maximized.
+    Corner(bool),
+    // Public rank increments for changing one root from the common
+    // reference. Include both ends and all realized LF profiles.
+    Profiles(Vec<Vec<usize>>),
+}
+
+struct Product {
+    axes: Vec<Axis>,
+    derived: Vec<(Id, Id, affine::View)>,
+    size: usize,
+    envelope: Envelope,
+}
+
+impl Product {
+    fn bind(&self, row: &mut State, p: &mut Pool, mut rank: usize) -> bool {
+        let mut replay = false;
+        for axis in self.axes.iter().rev() {
+            let n = axis.runs.len();
+            let value = axis.runs.select(p, axis.orient(rank % n));
+            rank /= n;
+            row.heap[axis.root] = Term::Num(value);
+            if matches!(self.envelope, Envelope::Corner(true)) && !replay && p.negative(value) {
+                let high = axis.runs.select(p, n - 1);
+                replay = !p.negative(high);
+            }
+        }
+        for &(id, root, view) in &self.derived {
+            let Term::Num(x) = row.heap[root] else {
+                unreachable!()
+            };
+            row.heap[id] = Term::Num(view.eval(p, x));
+        }
+        replay
+    }
+
+    fn release(&self, row: &mut State) {
+        for axis in &self.axes {
+            row.heap[axis.root] = Term::Free;
+        }
+        for &(id, _, _) in &self.derived {
+            row.heap[id] = Term::Free;
+        }
+    }
 }
 
 // Only the query spine supplies projected fields. The original state
@@ -243,35 +295,40 @@ enum Shape {
 pub(crate) struct Ranked {
     state: State,
     fields: Vec<(Id, bool)>,
-    shape: Shape,
+    product: Product,
 }
 
 impl Ranked {
     pub(crate) fn size(&self) -> usize {
-        match &self.shape {
-            Shape::Rectangle(r) => r.size,
-            Shape::Line(r) => r.size(),
-        }
+        self.product.size
     }
 
     // The flag requests a separate maximum-cost rectangle check when
     // selecting just one rank. A full run checks every public sign.
     pub(crate) fn row(
-        &self,
+        &mut self,
         program: &Program,
         query: &Query,
         p: &mut Pool,
         index: usize,
         expected: &mut Vec<Node>,
     ) -> Result<(String, bool), String> {
-        let mut row = self.state.clone();
-        let corner = match &self.shape {
-            Shape::Rectangle(r) => r.bind(&mut row, p, index),
-            Shape::Line(r) => {
-                r.bind(&mut row, p, index);
-                false
-            }
-        };
+        let corner = self.product.bind(&mut self.state, p, index);
+        let claim = self.read_row(program, query, p, expected);
+        // Wide values belong to the trial's number pool. Clear them
+        // before its rewind, even when arithmetic requests a fallback.
+        self.product.release(&mut self.state);
+        claim.map(|text| (text, corner))
+    }
+
+    fn read_row(
+        &self,
+        program: &Program,
+        query: &Query,
+        p: &mut Pool,
+        expected: &mut Vec<Node>,
+    ) -> Result<String, String> {
+        let row = &self.state;
         expected.clear();
         for &(id, signed) in &self.fields {
             let Term::Num(value) = row.heap[id] else {
@@ -283,27 +340,30 @@ impl Ranked {
                 Node::Num(value)
             });
         }
-        Ok((row.checked_claim(program, query, p)?, corner))
+        row.checked_claim(program, query, p)
     }
 
     pub(crate) fn first<T>(
-        self,
+        mut self,
         program: &Program,
         query: &Query,
         p: &mut Pool,
         draw: impl FnOnce(usize) -> usize,
-        mut check: impl FnMut(&Pool, &str, &[Node]) -> Result<T, String>,
+        mut check: impl FnMut(&Pool, &str, &[Node]) -> Result<(T, usize), String>,
     ) -> Result<Option<T>, String> {
         let mut expected = Vec::with_capacity(self.fields.len());
-        if let Shape::Line(line) = &self.shape {
-            for rank in line.probes() {
+        if let Envelope::Profiles(axes) = &mut self.product.envelope {
+            let probes = std::mem::take(axes);
+            let admissible = line::check_profiles(&probes, |rank| {
                 let mark = p.mark();
                 let result = self
                     .row(program, query, p, rank, &mut expected)
-                    .map(|(claim, _)| check(p, &claim, &expected));
+                    .map(|(claim, _)| check(p, &claim, &expected).map(|(_, cost)| cost));
                 p.rewind(mark);
-                let Ok(checked) = result else { return Ok(None) };
-                checked?;
+                result.ok().transpose()
+            })?;
+            if !admissible {
+                return Ok(None);
             }
         }
         let (claim, corner) = self.row(program, query, p, draw(self.size()), &mut expected)?;
@@ -312,12 +372,14 @@ impl Ranked {
             let (other, _) = self.row(program, query, p, self.size() - 1, &mut maximum)?;
             check(p, &other, &maximum)?;
         }
-        check(p, &claim, &expected).map(Some)
+        check(p, &claim, &expected).map(|(value, _)| Some(value))
     }
 }
 
-impl Rectangle {
-    fn build(
+impl Product {
+    // A rectangular product also tolerates independently bounded,
+    // hidden proof arguments. No arithmetic relates two variables.
+    fn rectangle(
         s: &mut State,
         bounds: &Domains,
         program: &Program,
@@ -352,6 +414,9 @@ impl Rectangle {
             let Term::Call(op, xs) = &s.heap[s.get(i)] else {
                 return None;
             };
+            if program.fused(op, xs.len()) {
+                return None;
+            }
             let input = |x| order.positions.contains_key(&s.get(x));
             let literal = |x| matches!(s.heap[s.get(x)], Term::Num(_));
             let ground = xs.iter().copied().all(literal);
@@ -370,7 +435,7 @@ impl Rectangle {
             }
             left = left.checked_sub(1)?;
             if ground {
-                if !matches!(s.call(i, program, p, false), Step::Done) {
+                if !matches!(s.scalar_test(op, xs, p), Some(Step::Done)) {
                     return None;
                 }
             } else {
@@ -398,7 +463,11 @@ impl Rectangle {
                 let high = window.select(p, last);
                 crossing = p.negative(first) != p.negative(high);
             }
-            axes.push((id, window));
+            axes.push(Axis {
+                root: id,
+                runs: window,
+                reverse: false,
+            });
         }
         // Field collection already charged for the first assignment.
         // Every additional rank replays every visible binder and goal.
@@ -409,38 +478,34 @@ impl Rectangle {
             .checked_sub(extra.checked_mul(replay)?)?;
         Some(Self {
             axes,
-            crossing,
             size,
+            derived: Vec::new(),
+            envelope: if all {
+                Envelope::Full
+            } else {
+                Envelope::Corner(crossing)
+            },
         })
-    }
-
-    fn bind(&self, row: &mut State, p: &mut Pool, mut index: usize) -> bool {
-        let mut replay = false;
-        for (id, w) in self.axes.iter().rev() {
-            let value = w.select(p, index % w.len());
-            index /= w.len();
-            row.heap[*id] = Term::Num(value);
-            if self.crossing && !replay && p.negative(value) {
-                let high = w.select(p, w.len() - 1);
-                replay = !p.negative(high);
-            }
-        }
-        replay
     }
 }
 
 impl State {
     fn checked_claim(
-        mut self,
+        &self,
         program: &Program,
         query: &Query,
         p: &mut Pool,
     ) -> Result<String, String> {
-        while let Some(goal) = self.goals.pop() {
+        for &goal in self.goals.iter().rev() {
             let Goal::Run(i) = goal else {
                 return Err("unresolved answer goal".into());
             };
-            if !matches!(self.call(i, program, p, false), Step::Done) {
+            let check = match &self.heap[self.get(i)] {
+                Term::Define(out, expr) => self.scalar_test("=", &[*out, *expr], p),
+                Term::Call(f, args) => self.scalar_test(f, args, p),
+                _ => None,
+            };
+            if !matches!(check, Some(Step::Done)) {
                 return Err("unresolved direct answer".into());
             }
         }
@@ -571,18 +636,17 @@ pub(crate) fn census_plan(
     };
     if covered(&all) {
         if let Some((left, fields)) = remaining {
-            let shape = if fields.additive || computed {
-                line::Line::build(&s, program, p, &projection, args, query, left).map(Shape::Line)
+            let product = if fields.additive || computed {
+                Product::affine(&s, program, p, &projection, args, query, left)
             } else {
-                Rectangle::build(&mut s, &facts.bounds, program, p, args, query.all, left)
-                    .map(Shape::Rectangle)
+                Product::rectangle(&mut s, &facts.bounds, program, p, args, query.all, left)
             };
-            if let Some(shape) = shape {
+            if let Some(product) = product {
                 let fields = args.iter().map(|&i| s.get(i)).zip(fields.signed).collect();
                 return Census::Ranked(Box::new(Ranked {
                     state: s,
                     fields,
-                    shape,
+                    product,
                 }));
             }
         }
@@ -614,7 +678,7 @@ mod tests {
         let Census::Ranked(r) = census_plan(&program, q, &mut p, false, Some((&k, 128))) else {
             return None;
         };
-        let Shape::Rectangle(_) = r.shape else {
+        let Envelope::Corner(_) = r.product.envelope else {
             return None;
         };
         let mut count = 0;
@@ -631,7 +695,7 @@ mod tests {
                 },
                 |_, path, _| {
                     reads += 1;
-                    Ok(path.to_string())
+                    Ok((path.to_string(), 0))
                 },
             )
             .unwrap()?;

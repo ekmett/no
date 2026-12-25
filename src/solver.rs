@@ -577,11 +577,13 @@ impl State {
         }
     }
 
-    fn primitive(&mut self, f: &str, a: &[Id], p: &mut Pool) -> Option<Step> {
+    // Read-only scalar checks also serve fully assigned replay rows.
+    // During ordinary search equality still uses general unification.
+    fn scalar_test(&self, f: &str, a: &[Id], p: &mut Pool) -> Option<Step> {
         let f = scalar_op(f);
         let ok = |holds: bool| if holds { Step::Done } else { Step::Fail };
         match (f, a.len()) {
-            ("=", 2) => Some(self.equal(a[0], a[1], p)),
+            ("=", 2) => Some(ok(self.num(a[0], p)?.same(self.num(a[1], p)?))),
             (builtin::NATURAL | "$integer", 1) => Some(match self.num(a[0], p) {
                 Some(x) => ok(f == "$integer" || !p.negative(x)),
                 None if matches!(self.heap[self.get(a[0])], Term::Nil(_) | Term::Cons(..)) => {
@@ -617,6 +619,12 @@ impl State {
                 };
                 Some(ok(!p.less(x, l) && !p.less(h, x)))
             }
+            _ => None,
+        }
+    }
+    fn primitive(&mut self, f: &str, a: &[Id], p: &mut Pool) -> Option<Step> {
+        match (f, a.len()) {
+            ("=", 2) => Some(self.equal(a[0], a[1], p)),
             (builtin::MOD, 3) => {
                 let (Some(x), Some(m)) = (self.num(a[0], p), self.num(a[1], p)) else {
                     return Some(Step::Wait);
@@ -730,7 +738,7 @@ impl State {
                 let indices = Candidates::Offsets(zero(), (1..=xs.len()).collect());
                 Some(Step::Enumerate(a[0], indices, Some((a[2], xs))))
             }
-            _ => None,
+            _ => self.scalar_test(f, a, p),
         }
     }
     // Re-read each arithmetic operand under the current substitution.

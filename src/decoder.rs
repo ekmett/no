@@ -305,7 +305,7 @@ pub fn walk(
             let plan = solver::census_plan(program, q, p, proof, direct);
             let decoder = matches!(plan, solver::Census::Decoder);
             let ranked = match plan {
-                solver::Census::Ranked(r) if q.all => answers::all(
+                solver::Census::Ranked(mut r) if q.all => answers::all(
                     kernel,
                     q,
                     program,
