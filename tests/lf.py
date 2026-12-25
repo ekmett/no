@@ -1633,6 +1633,22 @@ assert run(pinned, flags=("--bits", "-")) == ["- [0/1, 1/1) p lit"]
 assert run(mixed + "%query all p other.") == ["no_answer"]
 assert run(mixed + "%query all p id.") == ["unresolved"]
 run(mixed + "%query p id.", "higher-order LF resolution", flags=("--bits", "-"))
+# A fact with a repeated parameter can clash only after its first
+# occurrence has been matched. Aliases agree by conversion, open
+# results remain searchable and a rejected sibling leaves no bindings.
+facts = language + """a : tm. b : tm. alias : tm = a. lit : tm -> tm.
+same : tm -> tm -> type.
+repeat : same (lit X) (lit X).
+abstract : same (lam F) (lam F).
+"""
+miss = "%query same (lit a) (lit b)."
+assert run(facts + miss) == ["no_answer"]
+assert run(facts + "%query same (lit a) _.") == ["same (lit a) (lit a)"]
+alias = facts + "%query same (lit a) (lit alias)."
+assert run(alias, flags=("--proof",))[0].startswith("%check repeat ")
+later = facts + "later : same (lit a) (lit b). " + miss
+assert run(later, flags=("--proof",)) == ["%check later : same (lit a) (lit b)."]
+
 print("Higher-order search: deep witnesses, deferred premises and bounded alternatives passed")
 
 # Hypothetical judgments with outputs that are inputs to later premises.

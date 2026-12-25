@@ -60,7 +60,13 @@ fn clause(
         };
         result = m.kernel().subst(body, arg)?;
     }
-    Ok(m.constrain(result, goal, scope)?.then_some(domains))
+    if !m.constrain(result, goal, scope)? {
+        return Ok(None);
+    }
+    if domains.is_empty() && pos != 0 && m.solved_clash(result, goal, scope)? {
+        return Ok(None);
+    }
+    Ok(Some(domains))
 }
 
 #[derive(Default)]

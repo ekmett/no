@@ -194,6 +194,16 @@ impl Matcher<'_> {
         Ok(true)
     }
 
+    /// An earlier occurrence can determine a repeated parameter within
+    /// one match. Only a fixed goal and a complete substitution permit
+    /// the second rigid-head comparison at the original binder depth.
+    pub fn solved_clash(&mut self, lhs: Id, rhs: Id, depth: usize) -> Result<bool, String> {
+        Ok(self.0.pending.is_empty()
+            && self.0.solved == self.0.holes.len()
+            && self.0.k.fixed_under(rhs, depth)
+            && !self.0.compatible(lhs, rhs, depth)?)
+    }
+
     pub fn finish(&mut self, term: Id) -> Result<Id, String> {
         self.0.copy(term, 0, 0, None, true)
     }
