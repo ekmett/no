@@ -550,3 +550,73 @@ fn late_replay_failure() {
         }
     }
 }
+
+// Replay the actual generator words in Lean. No particular word or
+// seed is part of the agreement, only the way the tape consumes bits.
+#[cfg(all(test, feature = "bench"))]
+#[test]
+#[ignore = "compare finite bit tapes with Lean"]
+fn bit_tape() -> std::io::Result<()> {
+    use std::fmt::Write as _;
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let mut input = String::new();
+    let mut expected = String::new();
+    for (count, cache, used, word, left) in [
+        (0, "", 0, 0, 0),
+        (1, "010", 1, 5, 3),
+        (3, "11111010", 0, 0, 0), // two rejections, one bit left
+        (5, "0011", 2, 0b11, 2),
+        (33, "10", 2, u64::MAX, 63),
+        (129, "", 0, 0, 0),
+    ] {
+        let tape = || Tape {
+            bits: cache.bytes().map(|b| b == b'1').collect(),
+            used,
+            word,
+            left,
+        };
+        let mut retained = tape();
+        let seed = word ^ count as u64;
+        let mut actual = Draw(seed);
+        for (n, slot) in slots(count, tape(), Draw(seed)) {
+            let before = retained.used;
+            assert_eq!(slot, retained.below(n, &mut actual));
+            writeln!(
+                expected,
+                "{n} {slot} {} {} {} {}",
+                retained.used - before,
+                retained.bits.len() - retained.used,
+                retained.word,
+                retained.left,
+            )
+            .unwrap();
+        }
+        let supplied = (retained.used - used).saturating_sub(cache.len() - used + left as usize);
+        write!(input, "{count} {used} {word} {left} b{cache}").unwrap();
+        let mut source = Draw(seed);
+        for _ in 0..supplied.div_ceil(64) {
+            write!(input, " {}", source.word()).unwrap();
+        }
+        assert_eq!(source.0, actual.0);
+        input.push('\n');
+    }
+    let mut lean = Command::new("lake")
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/formal"))
+        .args([
+            "env",
+            "lean",
+            "-DwarningAsError=true",
+            "--run",
+            "TapeCases.lean",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    lean.stdin.take().unwrap().write_all(input.as_bytes())?;
+    let reply = lean.wait_with_output()?;
+    assert!(reply.status.success());
+    assert_eq!(String::from_utf8(reply.stdout).unwrap(), expected);
+    Ok(())
+}

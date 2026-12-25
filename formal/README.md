@@ -2240,8 +2240,9 @@ no valid assignment inside it. Different formulas or checker shapes
 need separate coverage.
 
 ```sh
-(cd formal && lake --wfail build SwapRemove)
+(cd formal && lake --wfail build SlotBits)
 cargo test --locked --release --features bench -p no --lib lf::answer_trace
+cargo test --locked --release --features bench -p no --bin no decoder::answers::bit_tape -- --exact --ignored
 ```
 
 #### One affine class in source order
@@ -2284,6 +2285,24 @@ choices. Duplicate payloads may occupy different slots. For the
 single affine class, `sorted_table` allows any independently collected
 and sorted table with exactly the source support. `publication`
 transfers the checked output law to that traversal.
+
+[BitTape.lean](BitTape.lean) reads a finite supply of 64-bit words,
+most significant bit first. It accounts for cached bits and the
+unread low bits of the current word. `below_iff` characterizes a
+successful choice by zero or more rejected chunks followed by the
+first in-range chunk, with the exact suffix left over. A singleton
+consumes no bits. An incomplete draw needs more input.
+
+[SlotBits.lean](SlotBits.lean) keeps that suffix across successive
+choices. Every completed draw has a unique consumed prefix and retry
+schedule. At a bound of `n`, each rejection has `2^width(n) - n`
+possible codes. For fixed retry counts, every legal slot sequence has
+the same number of distinct bit prefixes of the same length.
+`publication_count` multiplies the checked affine completion count
+by these factors, giving zero when replay fails. Equal weights use
+independent fair bits. The [Rust comparison](TapeCases.lean) replays
+the actual words and checks each slot, bit count and remaining word
+state. Generator quality lies outside this result.
 
 [AffineEndpoints.lean](AffineEndpoints.lean) checks a row whose argument
 formulas and guard differences are affine. On any normalized collection
@@ -2834,6 +2853,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AffineLine.compiled, canonical, census and first_rank](AffineLine.lean) | A single affine class uses the first varying visible slope to restore sorted ranks while retaining hidden arguments for replay. | [One affine class](#one-affine-class-in-source-order) |
 | [No.AffineLine.index_iff, recover_iff and publication_count](AffineInverse.lean) | An original affine key determines one private assignment. A failed replay withholds the whole ordered result. | [Checked publication](#one-affine-class-in-source-order) |
 | [No.SwapRemove.rank_step, census and sorted_table](SwapRemove.lean) | Dense removal and sparse replacement give the same selected rank and remaining slot order. | [Census traversal](../src/decoder/answers.rs) |
+| [No.BitTape.below_iff](BitTape.lean) and [draw_iff, unique and publication_count](SlotBits.lean) | Rejection sampling preserves the exact suffix and gives each checked order the same bit-prefix count at fixed retries. | [Word replay](TapeCases.lean) |
 | [No.AffineEndpoints.check_iff and reduced_eq](AffineEndpoints.lean) | Affine bounds and equalities need only the two extrema. Disequalities additionally require their forbidden roots to be absent. | [Single affine class](../RELATIONS.md#a-single-affine-class) |
 | [No.Rectangle.compile_ok, source_witness and census_rank](Rectangle.lean) | Each independent public tuple has its numerical census rank and a private completion whenever every private field is inhabited. | [Independent fields](#ranking-independent-scalar-fields) |
 | [No.AnswerOrder.prefix_count, source and visible_next](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |

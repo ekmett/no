@@ -338,6 +338,8 @@ roots = [
   "AffineLine",
   "AffineInverse",
   "SwapRemove",
+  "BitTape",
+  "SlotBits",
   "CandidateMask",
   "Limbs",
   "Borrow",
