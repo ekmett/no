@@ -21,7 +21,7 @@ pub(super) enum Arithmetic {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct View {
+pub(crate) struct View {
     pub reflected: bool,
     offset: Word,
 }
@@ -33,7 +33,7 @@ pub(super) fn negate(p: &mut Pool, n: Word) -> Word {
 }
 
 impl View {
-    fn translation(offset: Word) -> Self {
+    pub(crate) fn translation(offset: Word) -> Self {
         Self {
             reflected: false,
             offset,
@@ -55,6 +55,35 @@ impl View {
         }
     }
 
+    // An identity imposes no restriction. A nontrivial translation
+    // has no fixed point. A reflection can have one integral midpoint.
+    pub(crate) fn fixed(self, p: &mut Pool) -> Result<Option<Word>, ()> {
+        if !self.reflected {
+            return if self.offset == zero() {
+                Ok(None)
+            } else {
+                Err(())
+            };
+        }
+        let (point, rest) = p.divide(self.offset, Word::small(2)).unwrap();
+        if rest == zero() {
+            Ok(Some(point))
+        } else {
+            Err(())
+        }
+    }
+
+    // Reversing bits sends residue i to 63-i. One more position
+    // realizes negation before applying the translation.
+    pub(crate) fn residues(self, p: &Pool, mask: u64) -> u64 {
+        let shift = p.residue64(self.offset);
+        if self.reflected {
+            mask.reverse_bits().rotate_left(shift + 1)
+        } else {
+            mask.rotate_left(shift)
+        }
+    }
+
     pub fn eval(self, p: &mut Pool, x: Word) -> Word {
         let mut n = self.offset;
         if self.reflected {
@@ -64,12 +93,12 @@ impl View {
         }
         n
     }
-    fn interval(self, p: &mut Pool, (lo, hi): (Word, Word)) -> (Word, Word) {
+    pub(crate) fn interval(self, p: &mut Pool, (lo, hi): (Word, Word)) -> (Word, Word) {
         let (a, b) = if self.reflected { (hi, lo) } else { (lo, hi) };
         (self.eval(p, a), self.eval(p, b))
     }
 
-    pub(super) fn inverse(self, p: &mut Pool) -> Self {
+    pub(crate) fn inverse(self, p: &mut Pool) -> Self {
         if self.reflected {
             self
         } else {
@@ -226,18 +255,9 @@ impl Forest {
         // f(a) = h(g(b)) iff a = (f⁻¹ ∘ h ∘ g)(b).
         let mut edge = f.inverse(p).compose(p, h).compose(p, g);
         if a == b {
-            if !edge.reflected {
-                return if edge.offset == zero() {
-                    Ok(None)
-                } else {
-                    Err(())
-                };
+            if let Some(point) = edge.fixed(p)? {
+                self.fixed.push((self.slots[a].id, point));
             }
-            let (v, remainder) = p.divide(edge.offset, Word::small(2)).unwrap();
-            if remainder != zero() {
-                return Err(());
-            }
-            self.fixed.push((self.slots[a].id, v));
             return Ok(None);
         }
         if self.slots[a].size > self.slots[b].size {
@@ -264,28 +284,13 @@ impl Forest {
         [a, b, c]: [&Term; 3],
     ) -> Option<(Id, View, Id)> {
         use Term::{Free, Num};
-        let [x, y, z] = equation.ports;
-        Some(match (equation.op, a, b, c) {
-            (Op::Add, Free, Num(k), Free) => (z, View::translation(*k), x),
-            (Op::Add, Num(k), Free, Free) => (z, View::translation(*k), y),
-            (Op::Add, Free, Free, Num(k)) => (x, View::reflection(*k), y),
-            (Op::Sub, Free, Num(k), Free) => (x, View::translation(*k), z),
-            (Op::Sub, Num(k), Free, Free) => (z, View::reflection(*k), y),
-            (Op::Sub, Free, Free, Num(k)) => (x, View::translation(*k), y),
-            (Op::Mul, Free, Num(k), Free) | (Op::Mul, Num(k), Free, Free)
-                if *k == one() || (p.negative(*k) && *k == negate(p, one())) =>
-            {
-                (
-                    z,
-                    View {
-                        reflected: *k != one(),
-                        offset: zero(),
-                    },
-                    if matches!(a, Free) { x } else { y },
-                )
-            }
+        let (pos, k) = match [a, b, c] {
+            [Num(k), Free, Free] => (0, k),
+            [Free, Num(k), Free] => (1, k),
+            [Free, Free, Num(k)] => (2, k),
             _ => return None,
-        })
+        };
+        equation.pivot(p, pos, *k)
     }
 
     fn root_domains(&self, p: &mut Pool, bounds: &Domains) -> Result<Domains, ()> {
@@ -327,6 +332,22 @@ impl Forest {
 }
 
 impl Equation {
+    // Read left = view(right) given the value at one original port.
+    // Keeping positions separate allows equal IDs at different ports.
+    pub(crate) fn pivot(self, p: &mut Pool, pos: usize, k: Word) -> Option<(Id, View, Id)> {
+        let [x, y, z] = self.ports;
+        Some(match (self.op, pos) {
+            (Op::Add, 0) => (z, View::translation(k), y),
+            (Op::Add, 1) => (z, View::translation(k), x),
+            (Op::Add, 2) => (x, View::reflection(k), y),
+            (Op::Sub, 0) => (z, View::reflection(k), y),
+            (Op::Sub, 1) => (x, View::translation(k), z),
+            (Op::Sub, 2) => (x, View::translation(k), y),
+            (Op::Mul, 0 | 1) => (z, View::unit(p, k, zero())?, self.ports[1 - pos]),
+            _ => return None,
+        })
+    }
+
     fn view_from(self, p: &mut Pool, fixed: [Option<Word>; 3], id: Id) -> Option<(Id, View)> {
         let terms = fixed.map(|n| n.map_or(Term::Free, Term::Num));
         let (x, h, y) = Forest::edge_terms(p, self, terms.each_ref())?;

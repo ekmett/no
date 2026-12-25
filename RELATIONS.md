@@ -459,6 +459,20 @@ rotations of the mask per run suffice, regardless of the width. If the
 last run disappears, the same original factors and pins justify rejecting
 the branch before searching its private wires.
 
+A [unit edge](formal/UnitEdge.lean) uses the same signed map as
+[ordinary search](src/affine.rs). For example, `S*1=C` gives the
+identity. A fixed addend gives a translation and `S+X=K` with fixed
+`K` gives a reflection. For two distinct ports the checker moves
+the entire cover across the edge, intersects once, then takes the
+inverse image of the result. Reflections reverse the runs and the
+residue order. The checker keeps both wire IDs, the original factor
+and the pins used to establish the fixed operand.
+
+A repeated port must be a fixed point. Thus `A-A=K` requires `K=0`,
+while `A+A=K` requires an even `K` and checks whether the midpoint
+survives every existing filter on `A`. These conclusions apply to one
+factor. Longer paths still use the original graph.
+
 If one operand of a multiplication is fixed at a positive value `k`,
 the [inverse transfer](formal/ScaleInverse.lean) admits an input `x`
 exactly when the result cover admits `k*x`. Each run gives at most one

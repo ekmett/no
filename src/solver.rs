@@ -24,6 +24,7 @@ use crate::frontend::{
 use crate::lf::{Decision, Kernel};
 use crate::number::{one, zero, Pool, Word};
 use crate::scalar::{Equation, Op, RankedRuns, Sort};
+pub(crate) use affine::View;
 #[cfg(test)]
 pub(crate) use census::bounded_census;
 pub(crate) use census::{census_plan, Census};

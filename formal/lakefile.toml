@@ -607,6 +607,7 @@ roots = [
   "ProjectionUnion",
   "ProjectionMeet",
   "ProjectionImage",
+  "UnitEdge",
   "VariableScale",
   "SparseSupport",
   "WordSplit",

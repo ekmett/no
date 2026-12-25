@@ -558,6 +558,27 @@ with tempfile.TemporaryDirectory() as tmp:
         rows, report = separate(1, bits=32)
         assert len(rows) == 5 and report["interval"] == 2
 
+    # Both inputs name A. The reflected self-edge fixes its integral
+    # midpoint. Odd offsets and a hidden exclusion can refute it.
+    source.write_text("""
+        %rule halve : A+A=K -> A!=H -> S=A -> S=R -> mid S K H.
+        %query mid _ _ _.
+    """)
+    n = 2**270 + 7
+    pins = [(2*n, n-1), (2*n+1, n), (2*n, n), (2*n, n+1), (2*n, n-1)]
+    text = "".join(f"2={k} 3={h}\n" for k,h in pins)
+    warm = batch(text, cut=1, bits=320)
+    assert warm.stdout == batch(text, cut=1, bits=320, cold=True).stdout
+    assert [stats(line)["witnesses"] for line in warm.stderr.splitlines()] == [1, 0, 0, 1, 1]
+
+    # A translated self-edge is either tautological or impossible.
+    source.write_text("""
+        %rule shift : between 0 7 A -> A-A=K -> S=A -> S=R -> gap S K.
+        %query gap _ _.
+    """)
+    warm, _, _ = replay("2=0\n2=1\n2=0\n", 1)
+    assert [s["witnesses"] for s in warm] == [8, 0, 8]
+
     # A changed scale cannot reuse an inverse justified by a different
     # pin. Zero imposes no input restriction if its result is admitted.
     source.write_text("""

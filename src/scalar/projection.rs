@@ -4,7 +4,7 @@
 //! independently. Meeting constraints never discards a valid witness.
 use super::*;
 use crate::number::one;
-use crate::solver::Domain;
+use crate::solver::{Domain, View};
 use std::collections::VecDeque;
 
 #[path = "difference.rs"]
@@ -686,6 +686,77 @@ impl Cover {
             runs: intersect(p, &runs(p, left), &runs(p, right)),
         }
     }
+
+    fn through(&mut self, p: &mut Pool, h: View) {
+        if h == View::translation(zero()) || self.hull.empty(p) {
+            return;
+        }
+        let before = self.hull;
+        let image = |p: &mut Pool, Span(lo, hi)| {
+            let (a, b) = h.interval(p, (lo, hi));
+            Span(a, b)
+        };
+        self.hull = image(p, before);
+        self.mask = h.residues(p, self.mask);
+        for s in &mut self.runs {
+            *s = if *s == before {
+                self.hull
+            } else {
+                image(p, *s)
+            };
+        }
+        if h.reflected {
+            self.runs.reverse();
+        }
+    }
+}
+
+// A repeated port needs a fixed point. Distinct ports need just one
+// meet since the right result is the inverse image of the intersection.
+fn link(p: &mut Pool, state: &mut [Cover], ports: &[Id], (x, h, y): (Id, View, Id)) -> Vec<Id> {
+    let (left, right) = if x == y {
+        let next = match h.fixed(p) {
+            Ok(None) => return Vec::new(),
+            Err(()) => Cover::empty(),
+            Ok(Some(k)) => {
+                let mut point = Cover::interval(p, Span(k, k));
+                point.meet(p, &state[x]);
+                point
+            }
+        };
+        if state[x] == next {
+            return Vec::new();
+        }
+        state[x] = next;
+        (true, true)
+    } else {
+        if h == View::translation(zero()) && state[x] == state[y] {
+            return Vec::new();
+        }
+        let mut common = state[y].clone();
+        common.through(p, h);
+        if common == state[x] {
+            return Vec::new();
+        }
+        common.meet(p, &state[x]);
+        let left = common != state[x];
+        if left {
+            state[x].clone_from(&common);
+        }
+        let back = h.inverse(p);
+        common.through(p, back);
+        let right = common != state[y];
+        if right {
+            state[y] = common;
+        }
+        (left, right)
+    };
+    // Preserve all occurrences in the original order for wakeups.
+    ports
+        .iter()
+        .copied()
+        .filter(|&v| v == x && left || v == y && right)
+        .collect()
 }
 
 fn step(
@@ -698,14 +769,26 @@ fn step(
     for &id in ports {
         spend(fuel, state[id].runs.len() + 1)?;
     }
+    let edge = match r {
+        Relation::Equal([x, y]) => Some((x, View::translation(zero()), y)),
+        Relation::Define(eq) => ports.iter().enumerate().find_map(|(i, &v)| {
+            let Span(k, hi) = state[v].hull;
+            if k == hi {
+                eq.pivot(p, i, k)
+            } else {
+                None
+            }
+        }),
+        _ => None,
+    };
+    if let Some(edge) = edge {
+        return Ok(link(p, state, ports, edge));
+    }
     let old: Vec<_> = ports.iter().map(|&id| state[id].clone()).collect();
     let mut narrow = |v: Id, rhs: Cover, p: &mut Pool| state[v].meet(p, &rhs);
     match r {
         Relation::Domain(..) => (),
-        Relation::Equal([x, y]) => {
-            narrow(x, old[1].clone(), p);
-            narrow(y, old[0].clone(), p);
-        }
+        Relation::Equal(_) => unreachable!("equality always has an identity edge"),
         Relation::Different(_, [x, y]) | Relation::Less(_, [x, y]) if x == y => {
             state[x] = Cover::empty();
         }
@@ -1669,6 +1752,65 @@ mod tests {
                 let n = p.integer(&x.to_string());
                 let product = p.integer(&(factor * x).to_string());
                 assert_eq!(contains(&input, p, n), contains(&output, p, product));
+            }
+        }
+    }
+
+    #[test]
+    fn signed_links_move_residue_classes_and_private_holes() {
+        // A missing residue repeats every 64. A missing point does not.
+        let allowed = |i: usize, n: usize| n % 64 != i + 2 && n != 65 + i;
+        for (op, pivot, k) in [
+            (Op::Add, 0, 65),
+            (Op::Add, 1, 65),
+            (Op::Add, 2, 129),
+            (Op::Sub, 0, 129),
+            (Op::Sub, 1, 65),
+            (Op::Sub, 2, 65),
+            (Op::Mul, 0, 1),
+            (Op::Mul, 1, 1),
+        ] {
+            let p = &mut Pool::new();
+            let a = (pivot + 1) % 3;
+            let b = (pivot + 2) % 3;
+            let mut state = [0, 1, 2].map(|i| {
+                if i == pivot {
+                    return Cover::interval(p, Span(Word::small(k), Word::small(k)));
+                }
+                let mut d = Cover::interval(p, Span(zero(), Word::small(130)));
+                d.mask &= !(1u64 << (i + 2));
+                d.omit(p, Word::small(65 + i));
+                d
+            });
+            let r = Relation::Define(Equation {
+                op,
+                sort: Sort::Nat,
+                ports: [0, 1, 2],
+            });
+            step(r, p, &mut state, &mut 10_000).unwrap();
+            let mut expected = [[false; 131]; 3];
+            for x in 0..=130 {
+                for y in 0..=130 {
+                    let mut v = [k; 3];
+                    v[a] = x;
+                    v[b] = y;
+                    let [l, t, u] = v;
+                    let holds = match op {
+                        Op::Add => l + t == u,
+                        Op::Sub => l == t + u,
+                        Op::Mul => l * t == u,
+                    };
+                    if allowed(a, x) && allowed(b, y) && holds {
+                        expected[a][x] = true;
+                        expected[b][y] = true;
+                    }
+                }
+            }
+            for i in [a, b] {
+                let mut actual = [false; 131];
+                let width = state[i].hull.width(p).unwrap();
+                state[i].scan(p, width, |v| actual[v.index_value().unwrap()] = true);
+                assert_eq!(actual, expected[i]);
             }
         }
     }

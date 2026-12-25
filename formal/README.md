@@ -4915,6 +4915,16 @@ product would inspect more than 64 residue pairs, Rust admits all
 residues and keeps the interval constraints. Every subsequent transfer
 retains the current target and the original gate and pin assumptions.
 
+[UnitEdge.lean](UnitEdge.lean) handles equality, addition or subtraction
+with a known port, and multiplication by one. For `left = g(right)`,
+it intersects the left cover with the transported right cover and
+carries that intersection back through the inverse view. The two
+results contain exactly the projections of pairs admitted by those
+covers and that edge. A repeated wire requires a fixed point.
+The proof checks the 64-bit rotation and reflection and clips signed
+intervals to natural values. The conditional conclusions keep the
+source gate and the assumptions used to establish the singleton.
+
 [ProjectionUnion.lean](ProjectionUnion.lean) shows that any sort by
 lower endpoint gives the same merged intervals, including ties.
 [ProjectionMeet.lean](ProjectionMeet.lean) checks the two cursors
@@ -5911,6 +5921,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WordPool.Split.accepts and covers_iff](WordSplit.lean) | Exact partition acceptance includes host width limits and arbitrary live origins. | [Private intervals](../src/scalar/projection.rs) |
 | [No.Separator.ProjectionUnion.runs_eq_unite and retain_ok](ProjectionUnion.lean) | Tie order preserves merged runs. Filtering sorted candidates preserves order and multiplicity. | [Ordering and selection](../src/scalar/projection.rs) |
 | [No.Separator.ProjectionImage.transfer_iff and Conditional.transfer](ProjectionImage.lean) | Forward transfer meets the current target with both ordered interval images and the residue test. Dense products may omit only the residue test. | [Forward projection](../src/scalar/projection.rs) |
+| [No.Separator.UnitEdge.link_iff, through_comp, pivot_iff and Conditional.link](UnitEdge.lean) | Unit edges transfer both covers exactly across the original ports. A shared port retains only supported fixed points. | [Projection steps](../src/scalar/projection.rs) |
 | [No.Separator.ProjectionMeet.intersect_iff and Summary.restrictRuns_iff](ProjectionMeet.lean) | The two-cursor meet and subsequent reduction preserve exactly the common values. | [Projection runs](../src/scalar/projection.rs) |
 | [No.Separator.Slice.visited_all and published](PrivateSplit.lean) | Private intervals yield one checked conclusion only after validating coverage, replaying every branch and paying the scan cost. | [Projection replay](../src/scalar/projection.rs) |
 | [No.Separator.Exact.fixed_columns](ComponentRows.lean) and [Exact.replay](ComponentTraversal.lean) | The compact layout preserves all unpinned choices. A certified permutation of the surviving cursors then reproduces a completed fresh traversal in order. | [Component reuse](../RELATIONS.md#filtering-completed-tables) |
