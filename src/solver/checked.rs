@@ -1,14 +1,15 @@
 //! Read back a closed first-order search answer as explicit LF applications.
 use super::*;
-use crate::lf::NAT;
+use crate::lf::{INT, NAT};
 use crate::lf_parse::{Part, Proposal};
 use std::collections::HashMap;
 
 struct Graph<'a, 'b> {
     state: &'a State,
     prog: &'a Program,
+    pool: &'a Pool,
     parts: &'a mut Proposal<'b>,
-    values: HashMap<(Id, usize), (Id, usize)>,
+    values: HashMap<(Id, usize, bool), (Id, usize)>,
 }
 
 impl State {
@@ -24,7 +25,8 @@ impl State {
             k,
             q,
             graph,
-            |parts| {
+            p,
+            |pool, parts| {
                 // Use the ordinary reader for primitive goals and computed
                 // operands that may require casts or explicit assignments.
                 if self.proofs.is_empty() || !q.setup.is_empty() {
@@ -33,13 +35,14 @@ impl State {
                 let mut graph = Graph {
                     state: self,
                     prog,
+                    pool,
                     parts,
                     values: HashMap::new(),
                 };
-                let goal = graph.value(q.root, 0, 0)?;
+                let goal = graph.value(q.root, 0, 0, false)?;
                 Some((goal, graph.proof(q.root, 0)?))
             },
-            || self.claim(q, p, prog),
+            |p| self.claim(q, p, prog),
         )
     }
 }
@@ -50,11 +53,15 @@ impl Graph<'_, '_> {
     }
 
     fn field(&mut self, name: &str, i: usize, x: Id, depth: usize) -> Option<Id> {
-        let layers = match self.prog.domain(name, i) {
-            Element::Atom(n, NAT) => n,
-            _ => 0,
+        // Only fixed scalar domains and their list layers determine all
+        // widening sites here. Leave dependent sorts to LF elaboration.
+        let (layers, signed) = match self.prog.domain(name, i) {
+            Element::Atom(n, NAT) => (n, false),
+            Element::Atom(n, INT) => (n, true),
+            _ if self.parts.signed() => return None,
+            _ => (0, false),
         };
-        self.value(x, depth, layers)
+        self.value(x, depth, layers, signed)
     }
 
     fn app(&mut self, f: Id, x: Id) -> Option<Id> {
@@ -63,19 +70,28 @@ impl Graph<'_, '_> {
 
     // A shared search slot can have different element types at different
     // occurrences. Only reuse values already built at least this deep.
-    fn value(&mut self, x: Id, depth: usize, layers: usize) -> Option<Id> {
+    fn value(&mut self, x: Id, depth: usize, layers: usize, signed: bool) -> Option<Id> {
         if depth > 128 {
             return None;
         }
         let id = self.state.presentation(x);
-        if let Some(&(v, at)) = self.values.get(&(id, layers)) {
+        if let Some(&(v, at)) = self.values.get(&(id, layers, signed)) {
             if at >= depth {
                 return Some(v);
             }
         }
         let result = match &self.state.heap[id] {
-            Term::Num(w) => self.parts.push(Part::Number(w.index_value()?))?,
-            Term::Call(name, args) => {
+            Term::Num(w) => {
+                let value = self.pool.small_integer(*w)?;
+                let n = self.parts.push(Part::Number(value))?;
+                if signed && value >= 0 {
+                    let cast = self.constant("of_nat")?;
+                    self.app(cast, n)?
+                } else {
+                    n
+                }
+            }
+            Term::Call(name, args) if !signed => {
                 if arithmetic(name, args.len()).is_some() || self.state.head_index(id).is_some() {
                     return None;
                 }
@@ -87,14 +103,14 @@ impl Graph<'_, '_> {
                 f
             }
             Term::Nil(_) | Term::Cons(..) if layers > 0 => {
-                let mut ty = self.constant("nat")?;
+                let mut ty = self.constant(if signed { "int" } else { "nat" })?;
                 for _ in 1..layers {
                     let list = self.constant("list")?;
                     ty = self.app(list, ty)?;
                 }
                 if let Term::Cons(_, h, t) = self.state.heap[id] {
-                    let h = self.value(h, depth + 1, layers - 1)?;
-                    let t = self.value(t, depth + 1, layers)?;
+                    let h = self.value(h, depth + 1, layers - 1, signed)?;
+                    let t = self.value(t, depth + 1, layers, signed)?;
                     let cons = self.constant("cons")?;
                     let at = self.app(cons, ty)?;
                     let cell = self.app(at, h)?;
@@ -106,7 +122,7 @@ impl Graph<'_, '_> {
             }
             _ => return None,
         };
-        self.values.insert((id, layers), (result, depth));
+        self.values.insert((id, layers, signed), (result, depth));
         Some(result)
     }
 

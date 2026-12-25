@@ -178,6 +178,24 @@ fn magnitude_never_exposes_a_pool_index() {
 }
 
 #[test]
+fn small_integers_carry_the_sign_and_full_low_limb() {
+    let mut p = Pool::new();
+    for n in [
+        0,
+        1,
+        i128::from(i64::MAX),
+        1 << 63,
+        i128::from(u64::MAX),
+        1 << 64,
+    ] {
+        for value in [n, -n] {
+            let w = p.integer(&value.to_string());
+            assert_eq!(p.small_integer(w), (n < 1 << 64).then_some(value));
+        }
+    }
+}
+
+#[test]
 fn magnitude_width_uses_every_limb() {
     let mut p = Pool::new();
     assert!(p.fits_bits(zero(), 0));
@@ -575,6 +593,14 @@ impl Pool {
         }
         let n = &self.values[w.0[0] as usize];
         Some((Word::inline(&n.value)?, n.negative))
+    }
+
+    /// Return a signed value with at most one limb of magnitude. No
+    /// pool address crosses the boundary, even for a small negative.
+    pub fn small_integer(&self, w: Word) -> Option<i128> {
+        let (magnitude, negative) = self.compact(w)?;
+        let n = i128::from(magnitude.single_value()?);
+        Some(if negative { -n } else { n })
     }
 
     fn combine_words(&mut self, a: Word, b: Word, subtract: bool) -> Option<Word> {

@@ -56,7 +56,9 @@ reader receives some measured lines with the last warmup, they still undergo
 validation but only later answers contribute to the interval. A fully
 coalesced block records `null` and suppresses the affected warm median and
 ratio. JSON records the method, version, input and binary hashes, block
-sizes, timed answer counts and individual times in milliseconds.
+sizes, timed answer counts and individual times in milliseconds. The input
+hash covers the UTF-8 program and one query. Changing the batch size or
+solver leaves that hash unchanged.
 
 ## Search and checking
 
@@ -89,8 +91,10 @@ workloads use typed LF judgments. Successful answers include reconstruction
 and checking in the normal No executable. No timing includes proof export
 or independent replay. The [recursive total](../examples/basics.no)
 sums signed integers. Its displayed list widens nonnegative elements with
-`of_nat`. The [choices query](../examples/choices.no) accepts any of the
-four checked tuples regardless of discovery order.
+`of_nat`. For `total32`, a warm block uses 12 queries so that fast replies
+can be timed even when the reader receives several lines together. First
+and total still use one query. The [choices query](../examples/choices.no)
+accepts any of the four checked tuples regardless of discovery order.
 
 Check the input hash before comparing older measurements. The driver at
 `cea9108` used untyped rules for `total32` and `choices`, with SHA-256

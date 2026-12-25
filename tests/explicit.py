@@ -602,8 +602,18 @@ with tempfile.TemporaryDirectory() as tmp:
     claim = run(no, "--proof", source)
     compile_proof(source, claim)
     verify(source, replace(claim, "-3", "-2"), reject=True)
-    source.write_text(total + f"%query total {list(range(1, 33))} _.")
-    compile_proof(source, run(no, "--proof", source))
+    # Use both pools, including a negative computed by search, a signed
+    # zero and values immediately on either side of the one-limb boundary.
+    source.write_text(total + "%query total [4,_] 1. %query total [-0,0] _. "
+                      + f"%query total [{-(2**64-1)}, {2**64}, -1] _. "
+                      + f"%query total {list(range(1, 33))} _.")
+    graph = compile_proof(source, run(no, "--proof", source))
+    assert run(no, "--proof-graph", source) == graph
+    # The same search variable needs different casts at its two occurrences.
+    source.write_text("%use lists. p : list nat -> list int -> type. "
+                      "a : pi (0 n : nat). p [n] [(of_nat n)]. %query p [2] _.")
+    assert run(no, source).strip() == "p [2] [(of_nat 2)]"
+    assert run(no, "--proof-graph", source) == compile_proof(source, run(no, "--proof", source))
 
     choices = (examples / "choices.no").read_text().split("%query", 1)[0]
     source.write_text(choices + "%query r _ _ _ _.")

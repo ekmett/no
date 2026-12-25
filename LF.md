@@ -1544,6 +1544,19 @@ before writing any output. The replay allowance covers the whole file.
 `--proof` continues to produce text. A large derivation can fit the
 replay budget in graph form even when its expanded text exceeds it.
 
+For a closed first-order answer, the solver can propose applications
+directly to the checker. Constants must be visible in the query's scope.
+For known `nat` and `int` domains, including nested lists, the solver
+chooses casts per occurrence. The same value can appear as `3` in a
+natural list and `of_nat 3` in an integer list. Signed literals cross
+by value. The checker allocates negative numbers in its own pool.
+
+The direct path accepts magnitudes that fit in both 64 bits and the
+host's `usize`. Larger literals, computed query inputs and unsupported
+spines use the ordinary text reader with the remaining answer budget.
+Both paths check the goal, match it against the original query and
+check the proof. A failed check ends the attempt.
+
 Binder names disappear into de Bruijn indices. Renaming `f` and `x` in
 the assignment leaves the graph unchanged. Changing the grade of `x`
 from `1` to `w` in the source invalidates the old graph, even though the

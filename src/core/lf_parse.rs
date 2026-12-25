@@ -1934,7 +1934,7 @@ fn verify_query<S>(
 /// The producer has no access to kernel addresses or signature mutation.
 pub enum Part<'a> {
     Constant(&'a str),
-    Number(usize),
+    Number(i128),
     App(usize, usize),
     Decide,
 }
@@ -1946,13 +1946,29 @@ pub struct Proposal<'a> {
 }
 
 impl Proposal<'_> {
+    pub fn signed(&self) -> bool {
+        self.kernel.signed
+    }
+
     pub fn push(&mut self, part: Part<'_>) -> Option<usize> {
         let k = &mut self.kernel;
         k.tick().ok()?;
         let (node, depth) = match part {
             Part::Constant(name) if self.query.in_scope(name) => (k.lookup(name).ok()?, 1),
             Part::Constant(_) => return None,
-            Part::Number(n) => (k.push(Node::Num(Word::small(n))), 1),
+            Part::Number(n) => {
+                // A signed literal arrives by value. Rebuild a negative
+                // in this kernel's pool, exactly as the text reader does.
+                let magnitude = Word::small(n.unsigned_abs().try_into().ok()?);
+                let literal = if n < 0 {
+                    let mut value = zero();
+                    k.pool.sub(&mut value, magnitude);
+                    Node::Integer(value)
+                } else {
+                    Node::Num(magnitude)
+                };
+                (k.push(literal), 1)
+            }
             Part::Decide => (k.push(Node::Decide), 1),
             Part::App(f, x) => {
                 let &(f, a) = self.nodes.get(f)?;
@@ -1971,21 +1987,23 @@ impl Proposal<'_> {
 
 /// An unsupported spine can use the ordinary reader with the remaining
 /// allowance. A rejected proof is a hard error. False means no ground answer.
-pub fn check_proposal(
+pub fn check_proposal<S>(
     k: &mut Kernel,
     q: &crate::frontend::Query,
     mut graph: Option<&mut QueryGraph>,
-    build: impl FnOnce(&mut Proposal<'_>) -> Option<(usize, usize)>,
-    text: impl FnOnce() -> Result<Option<String>, String>,
+    source: &mut S,
+    build: impl FnOnce(&S, &mut Proposal<'_>) -> Option<(usize, usize)>,
+    text: impl FnOnce(&mut S) -> Result<Option<String>, String>,
 ) -> Result<bool, String> {
     let mut left = 1_000_000;
     if q.inputs().is_empty()
-        && !k.signed
-        && try_proposal(k, q, &mut left, graph.as_deref_mut(), build)?
+        && try_proposal(k, q, &mut left, graph.as_deref_mut(), |parts| {
+            build(source, parts)
+        })?
     {
         return Ok(true);
     }
-    let Some(cert) = text()? else {
+    let Some(cert) = text(source)? else {
         return Ok(false);
     };
     read_checked(k, q, &cert, left, graph, |_, _| Ok(()))?;

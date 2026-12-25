@@ -82,7 +82,8 @@ def corpus(extended=False):
     nums = list(range(1, 33))
     # Signed bracket elements retain their LF widening in the displayed answer.
     items = ", ".join(f"(of_nat {n})" for n in nums)
-    cases["total32"] = Case(basics, f"%query total {nums} _.\n", (f"total [{items}] {sum(nums)}",))
+    cases["total32"] = Case(basics, f"%query total {nums} _.\n",
+                            (f"total [{items}] {sum(nums)}",), 12)
     inverse = (EXAMPLES / "inverse.no").read_text().split("%query")[0]
     cases["square"] = Case(inverse, "%query square _ 144.\n", ("square 12 144",), 256)
     cases["nonsquare"] = Case(inverse, "%query square _ 145.\n", ("no_answer",), 1024)
