@@ -615,6 +615,50 @@ run(law + combined)
 run(law + combined + """
 %check refl view partial : eq view (stream depth steps both inputs two three two left initial) partial.
 """, "type mismatch")
+# Constant folding preserves every interrupted observation, so
+# the lifted compiler can consume either representative.
+run(law + """
+tree = twoReads 1 3.
+numbered : env = i => add 20 i.
+first : pulses = d h i => case h of
+  | start => supplied
+  | snoc t j => discardHistory t gate waiting
+end.
+%check checkedAt tree nat repeatRead first numbered (tick zero) (tick zero) 5 halt (ready empty start) :
+  eq view (inspectTarget nat repeatRead first numbered (tick zero) (tick zero) 5 halt (ready empty start)
+      (compileAt (classAt tree)))
+    (pending (push 21 empty) (snoc start 1)).
+%check forgetOK tree :
+  eq target (forgetTarget (compileAt (classAt tree))) (jit (seal tree)).
+constantFold : pi (0 n m : nat). readsAt (bin (num n) (num m)) (num (add n m)) =
+  n m send rho time u => onState (v =>
+    eq view (evaluateAt (seen send time) rho (bin (num n) (num m)) (settled v))
+      (evaluateAt (seen send time) rho (num (add n m)) (settled v))) u
+    <s h => refl view (settled (ready (push (add n m) s) h)),
+     h => refl view (settled (underflow h))>.
+old = bin (num 3) (num 4).
+new = num 7.
+compatible : streams (compile old) (compile new) = preservesAt old new (constantFold 3 4).
+%check reflectsAt old new compatible : readsAt old new.
+%check terminal (compile old) (compile new) compatible numbered (load_op 2 halt) empty start :
+  eq state (ready (push 22 (push 7 empty)) (snoc start 2)) (ready (push 22 (push 7 empty)) (snoc start 2)).
+%check sound expr readsAt old new (constantFold 3 4) : eq sourceAt (classAt old) (classAt new).
+""")
+# The pushed zero is visible before address 3 answers. The old
+# observer receives the same value and the same successful read.
+run(law + """
+numbered : env = i => add 20 i.
+%check oldZero 3 : zeroLaw -o eq source (seal (plusZero 3)) (seal (var 3)).
+%check differentSources 3 : eq sourceAt (classAt (plusZero 3)) (classAt (var 3)) -o void.
+a = compileAt (classAt (plusZero 3)).
+b = compileAt (classAt (var 3)).
+sample0 : targetAt -o view = inspectTarget nat stopNow prompt numbered zero (tick zero) 0 halt (ready empty start).
+%check refl view (pending (push 0 empty) start) : eq view (sample0 a) (pending (push 0 empty) start).
+%check refl view (pending empty start) : eq view (sample0 b) (pending empty start).
+%check refl state (ready (push 23 empty) (snoc start 3)) :
+  eq state (observe numbered halt empty start (forgetTarget a))
+           (observe numbered halt empty start (forgetTarget b)).
+""")
 assert run(law + """
 inputs : env = i => add 20 i.
 tree = bin (var 1) (var 3).

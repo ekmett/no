@@ -354,6 +354,24 @@ with tempfile.TemporaryDirectory() as tmp:
     verify(source, claim, reject=True)
     verify(source, graph, reject=True)
 
+    # Removing a pushed zero agrees at the final observation. It
+    # changes the stack before address 3 has answered.
+    paused = compiler.read_text() + """
+        inputs : env = i => add 20 i.
+        program = plusZero 3.
+        interrupted : view -> type = v =>
+          eq view (inspectTarget nat stopNow prompt inputs zero (tick zero) 0 halt (ready empty start)
+            (compileAt (classAt program))) v.
+        %query interrupted (pending (push 0 empty) start).
+    """
+    source.write_text(paused)
+    claim = """%check checkedAt program nat stopNow prompt inputs zero (tick zero) 0 halt (ready empty start) :
+        interrupted (pending (push 0 empty) start)."""
+    graph = compile_proof(source, claim)
+    source.write_text(replace(paused, "program = plusZero 3.", "program = var 3."))
+    verify(source, claim, reject=True)
+    verify(source, graph, reject=True)
+
     # Binder names and unrelated declarations have no semantic identity.
     identity = "%synth use : pi (1 x : nat). nat."
     source.write_text(identity)

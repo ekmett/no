@@ -1622,13 +1622,54 @@ execution to any pulse schedule. For example, with all reads supplied,
 `repeatRead` completes one load per command and keeps growing the stack
 and history.
 
+### Quotients for interrupted execution
+
+The [partial compiler](examples/compiler.no) has two observational
+relations. `readsAt` compares direct evaluations on every initial state,
+environment, pulse schedule and read horizon. `streams` compares blocks
+under every finite caller observation, including arbitrary suffixes,
+cursors and command budgets. Both compare the stack and read history
+even when a load is waiting.
+
+`preservesAt` transports equal direct evaluations through the suffix
+and caller using `streamOK`. Conversely, `reflectsAt` chooses `halt`
+and a single request that stops immediately. This recovers the whole
+direct observation. The [constant folding test](tests/lf.py) checks
+both directions for the replacement of `3 + 4` by `7`.
+
+`sourceAt` and `targetAt` quotient expressions and blocks by these
+relations. `compileAt` lifts the compiler and `inspectTarget` lifts
+the stream observer. The resulting `checkedAt` theorem states
+
+```
+inspectTarget a emit send rho time d p k u (compileAt (classAt e))
+  = sourceStream a emit send rho time d p e k u
+```
+
+One pulse that answers every request and a single immediate stop recover
+the terminal state by `sessionReady`. Hence `forgetTarget` and
+`forgetSource` map to the original quotients. On every representative,
+`forgetOK` proves that forgetting before or after compilation gives the
+same final-state class.
+
+For a counterexample in the other direction, start with an empty stack
+and history. Let address 3 hold 23. At completion both `0 + var 3` and
+`var 3` leave 23 on the stack and record the read of 3. Before the first
+pulse, the former is waiting with a zero on the stack and the latter is
+waiting with an empty stack. The [replay check](tests/explicit.py)
+rejects the old observation proof after that rewrite.
+
+`differentSources` separates the interrupted classes at **every** address.
+For the universal terminal equality, `oldZero` takes the arithmetic law
+`add 0 n = n` as an explicit premise. It is immediate on closed numerals.
+The kernel does not reduce addition on an unknown natural.
+
 ## Remaining work
 
 - Relate LF tensor and par offers to coherent Chu maps beyond the
   constructor laws, including dependent and graded packages.
 - Each generator step still has to return a command. Model a generator
-  that can itself block. Relate observations of intermediate stacks
-  to a suitable quotient.
+  that can itself block.
 - Relate a native backend to the checked stack evaluator. There is no
   native JIT yet.
 - Arithmetize certificate checking for a general STARK backend. The current

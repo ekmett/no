@@ -881,3 +881,129 @@ waitingSegment : pi (0 a : type) (0 emit : a -> command a) (w send : pulses) (w 
           (drive a emit (survey send rho time) t) (ready s h)))
         (internal a emit send rho q c (ready s h) waits time t)
   end.
+
+# Source observations run only the expression. On the target, finite
+# callers can also inspect a suffix and the subsequent stream.
+readsAt : expr -> expr -> type = x y =>
+  pi (w send : pulses) (w rho : env) (w time : depth) (w u : state).
+    eq view (evaluateAt (seen send time) rho x (settled u))
+      (evaluateAt (seen send time) rho y (settled u)).
+streams : block -> block -> type = x y =>
+  pi (0 a : type) (0 emit : a -> command a) (w send : pulses) (w rho : env)
+    (w time : depth) (0 d : depth) (0 p : a) (0 k : code) (w u : state).
+    eq view (stream a emit send rho time d p (x k) u)
+      (stream a emit send rho time d p (y k) u).
+
+# Given two observation laws, transport equality in either direction.
+square : pi (0 a : type) (0 x y u v : a). eq a x u -o eq a y v -o
+    (eq a x y -o eq a u v) & (eq a u v -o eq a x y) =
+  a x y u v l r =>
+    <p => trans a u y v (trans a u x y (sym a x u l) p) r,
+     p => trans a x v y (trans a x u v l p) (sym a y v r)>.
+preservesAt : pi (1 x y : expr). readsAt x y -o streams (compile x) (compile y) =
+  x y proof a emit send rho time d p k u =>
+    snd (square view
+      (stream a emit send rho time d p (compile x k) u)
+      (stream a emit send rho time d p (compile y k) u)
+      (sourceStream a emit send rho time d p x k u)
+      (sourceStream a emit send rho time d p y k u)
+      (streamOK x a emit send rho time d p k u) (streamOK y a emit send rho time d p k u))
+      (cong view view
+        (v => deliver (drive a emit (survey send rho time) d p) (inspect (seen send time) rho k v))
+        (evaluateAt (seen send time) rho x (settled u))
+        (evaluateAt (seen send time) rho y (settled u))
+        (proof send rho time u)).
+
+# Halt and an immediate stop recover the complete direct observation.
+stopNow : nat -> command nat = p => stop.
+deliverNow : pi (1 v : view). eq view (deliver settled v) v =
+  v => case v return (z => eq view (deliver settled z) z) of
+    | pending s h => discardState (ready s h) (eq view (pending s h) (pending s h))
+        (refl view (pending s h))
+    | settled u => discardState u (eq view (settled u) (settled u)) (refl view (settled u))
+  end.
+sample : pulses -> env -> depth -> block -o state -o view = send rho time x u =>
+  stream nat stopNow send rho time (tick zero) 0 (x halt) u.
+sampleOK : pi (w x : expr) (w send : pulses) (w rho : env) (w time : depth) (w u : state).
+    eq view (sample send rho time (compile x) u)
+      (evaluateAt (seen send time) rho x (settled u)) =
+  x send rho time u => trans view (sample send rho time (compile x) u)
+    (sourceStream nat stopNow send rho time (tick zero) 0 x halt u)
+    (evaluateAt (seen send time) rho x (settled u))
+    (streamOK x nat stopNow send rho time (tick zero) 0 halt u)
+    (deliverNow (evaluateAt (seen send time) rho x (settled u))).
+reflectsAt : pi (w x y : expr). streams (compile x) (compile y) -o readsAt x y =
+  x y proof send rho time u =>
+    fst (square view
+      (sample send rho time (compile x) u) (sample send rho time (compile y) u)
+      (evaluateAt (seen send time) rho x (settled u)) (evaluateAt (seen send time) rho y (settled u))
+      (sampleOK x send rho time u) (sampleOK y send rho time u))
+      (proof nat stopNow send rho time (tick zero) 0 halt u).
+
+sourceAt = quot expr readsAt.
+targetAt = quot block streams.
+classAt : expr -o sourceAt = classOf expr readsAt.
+compileAt : sourceAt -o targetAt =
+  lift expr readsAt targetAt (e => classOf block streams (compile e))
+    (x y h => sound block streams (compile x) (compile y) (preservesAt x y h)).
+inspectTarget : pi (0 a : type). (a -> command a) -> pulses -> env -> depth -> depth ->
+    a -> code -o state -o targetAt -o view =
+  a emit send rho time d p k u =>
+    lift block streams view (x => stream a emit send rho time d p (x k) u)
+      (x y h => h a emit send rho time d p k u).
+checkedAt : pi (1 e : expr) (0 a : type) (0 emit : a -> command a)
+    (0 send : pulses) (0 rho : env) (0 time d : depth) (0 p : a) (0 k : code) (0 u : state).
+    eq view (inspectTarget a emit send rho time d p k u (compileAt (classAt e)))
+      (sourceStream a emit send rho time d p e k u) =
+  e => streamOK e.
+
+# For the old terminal observations, answer every address at the first
+# pulse, then stop. The erased respect proofs specialize terminal to the
+# caller and environment quantified in the old relations.
+prompt : pulses = d => available.
+fullSample : pi (w rho : env) (w c : code) (w s : stack) (w h : history).
+    eq view (stream nat stopNow prompt rho (tick zero) (tick zero) 0 c (ready s h))
+      (settled (run rho c s h)) =
+  rho c s h => sessionReady nat stopNow rho (tick zero) 0 c (ready s h).
+terminal : pi (w x y : block). streams x y -o pi (w rho : env) (w k : code) (w s : stack) (w h : history).
+    eq state (run rho (x k) s h) (run rho (y k) s h) =
+  x y proof rho k s h =>
+    cong view state forget (settled (run rho (x k) s h)) (settled (run rho (y k) s h))
+      (fst (square view
+        (stream nat stopNow prompt rho (tick zero) (tick zero) 0 (x k) (ready s h))
+        (stream nat stopNow prompt rho (tick zero) (tick zero) 0 (y k) (ready s h))
+        (settled (run rho (x k) s h)) (settled (run rho (y k) s h))
+        (fullSample rho (x k) s h) (fullSample rho (y k) s h))
+        (proof nat stopNow prompt rho (tick zero) (tick zero) 0 k (ready s h))).
+forgetTarget : targetAt -o target =
+  lift block streams target (classOf block equivalent)
+    (x y p => sound block equivalent x y (rho k s h => terminal x y p rho k s h)).
+forgetSource : sourceAt -o source =
+  lift expr readsAt source (classOf expr same)
+    (x y p => sound expr same x y (rho h => distinguishes x y rho h
+      (terminal (compile x) (compile y) (preservesAt x y p) rho halt empty h))).
+forgetOK : pi (0 e : expr).
+    eq target (forgetTarget (compileAt (classAt e))) (jit (forgetSource (classAt e))) =
+  e => refl target (jit (seal e)).
+
+# Adding zero on the left exposes one extra operand before a load.
+# On the total semantics it uses only the left-unit law of addition.
+plusZero : nat -> expr = i => bin (num 0) (var i).
+zeroLaw : type = pi (0 n : nat). eq nat (add 0 n) n.
+totalZero : pi (0 i : nat). zeroLaw -o same (plusZero i) (var i) =
+  i law rho h => law (rho i)
+    (n => eq result (returned (add 0 (rho i)) (snoc h i)) (returned n (snoc h i)))
+    (refl result (returned (add 0 (rho i)) (snoc h i))).
+oldZero : pi (0 i : nat). zeroLaw -o eq source (seal (plusZero i)) (seal (var i)) =
+  i law => sound expr same (plusZero i) (var i) (totalZero i law).
+
+# The interrupted observer distinguishes the classes without an
+# arithmetic assumption, before any address has answered.
+hasOperand : targetAt -> type = t =>
+  lt (case (inspectTarget nat stopNow prompt (i => i) zero (tick zero) 0 halt (ready empty start) t) of
+    | pending s h => case s of | empty => 1 | push n rest => 0 end
+    | settled u => 1
+  end) 1.
+differentSources : pi (0 i : nat).
+  eq sourceAt (classAt (plusZero i)) (classAt (var i)) -o void =
+  i p => contradict (p (t => hasOperand (compileAt t)) decide) decide.
