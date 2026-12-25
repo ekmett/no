@@ -46,7 +46,7 @@ inversion gives `q` without trying every remainder. For `d = 1` the
 bounds already fix `r = 0`. The LF checker verifies the original
 comparisons and equation in either case.
 
-### Finite proof arguments
+### Finding erased proof arguments
 
 An erased parameter can still be required by the evidence. For example,
 
@@ -62,17 +62,36 @@ Search returns `p 1` once and `p 2` twice, with proofs `hidden tick`
 and `hidden tock` for the second result. The two proof paths use the
 same labels and weights as a `token -> p 2` premise. `--draw-answers`
 groups them under one key. Another named proof supplies another
-choice even when its definition unfolds to `tick`.
+choice even when its definition unfolds to `tick`. The two projections
+of `both : token & token` supply separate private proofs `fst both` and
+`snd both` under the same weight label `both`. The neutral operand
+check still requires complete coverage by nullary facts.
 
 After ordinary unification and premises finish, search can fill a free
 explicit or implicit parameter of quantity zero. It follows links so
 that shared parameters make one choice. An already determined argument
 spends no bits. The domain must reduce to a visible, unindexed rigid
-family whose active declarations are all visible facts taking no
-arguments. The search allowance pays for inspecting the proof spine,
-reducing the domain and scanning the active clauses. Missing facts,
-unsupported constructors and unbounded scalar parameters can leave
-a branch `unresolved`.
+family. Its active proofs can be facts or rules whose only arguments
+are independent arrow premises in the same fragment. For example,
+`wrap : token -> ticket` gives `wrap tick` and `wrap tock` as possible
+values of a private ticket. Search checks the premise families of each
+active rule before using ordinary premise search. It checks each family
+once per split and charges each term and edge of the proof it actually
+builds. Repeated premises can still produce an exponentially large proof.
+
+With `tick : token` followed by `next : token -> token`, the private
+ticket can contain `wrap tick`, `wrap (next tick)`, and so on.
+Each further application needs its own paid choice and search work.
+The proof must fit the existing answer depth limit, including its
+position inside any enclosing proof or query term. A deeper suffix
+stays `unresolved`.
+
+A rule with an unavailable premise or an unsupported argument retains
+its own interval alongside known alternatives. For example, a missing
+numeric argument does not prevent selecting `tick` under `wrap`.
+When the active family cannot be identified completely, the branch
+remains `unresolved`. Any such interval prevents `--draw-answers`
+from returning a partial table.
 
 ### Implicit arguments in typed queries
 
@@ -99,6 +118,15 @@ later choices. It descends only through matching free constructors.
 The LF checker compares committed arguments by conversion, so a clause
 can retain a visible alias for `zero`. An index used only under a
 constant function remains undetermined unless another equation fixes it.
+
+A repeated query variable must have one LF type. When its type depends
+on a selected argument, search reads the aligned declaration at each
+occurrence and compares the types by LF conversion. A rigid clash
+rejects just that alternative and leaves its decoder interval in place.
+If the type is still open the check can suspend. Written conflicting
+types still reach normal LF diagnostics. This check concerns LF
+arguments. A calculation uses its own input assignment and signedness
+rules.
 
 First-order matching also compares transparent data definitions by
 their checked results. For example, a clause with `paint hot` can
@@ -367,6 +395,14 @@ and their arguments to the original query. Every use of a repeated
 variable must agree in type and value. In this example `X` is a data
 argument of `cost` and requires no `%inputs` entry. In `add n X`, `X` is
 a direct arithmetic input and requires its own entry.
+
+If `gate (add (cost X) 1)` hides the only occurrence of `X`, a numeric
+answer alone cannot exhibit its data argument. Search prints the result
+and retains the chosen application in the proof, for example
+`gate (add (cost red) 1)`. If a constant function leaves that argument
+open, search can split a closed domain covered by visible nullary facts.
+Otherwise missing evidence leaves the branch unresolved. Two choices
+can still have the same public answer.
 
 For `f : {0 a : type} -> a -> nat`, the call `f {int} X` fixes the
 type of `X` even when its assigned number is positive. With `f X`,

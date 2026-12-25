@@ -154,6 +154,23 @@ with tempfile.TemporaryDirectory() as path:
     assert run(surface + "%query p _.") == "unresolved\n"
     assert run(surface + "%query p a.") == "Surface::p Surface::a\n"
 
+    # Each domain comes from the selected declaration, including hidden
+    # functions and implicit arguments. The entry module cannot name either.
+    put("Family", "h : {0 t : type} -> t -> type. alias : type -> type = x => x.")
+    put("Outer", "%import Family. a : type. x : a. y : a. hold : Family::h x. "
+        "p : pi (0 t u : a). Family::alias (Family::h t) -> Family::h u -> type. "
+        "bad : p x y X Y. yes : p x x hold hold.")
+    context = "%import Outer. %open Outer. h : type. "
+    goal = context + "%query Outer::p T U X X."
+    result = "Outer::p Outer::x Outer::x Outer::hold Outer::hold\n"
+    assert run(goal) == result
+    assert run(goal.replace("query ", "query all ")) == result
+    assert run(goal, "--bits", "0").endswith(" no_answer\n")
+    for mode in ("--proof", "--proof-graph"):
+        cert.write_text(run(goal, mode, "--bits", "1"))
+        run(goal, "--verify-proof", cert)
+    run(context + "%check Family::h x : type.", reject="unknown LF name")
+
     # A private proof parameter uses the active declarations of its
     # actual sort. A local fact with the same spelling cannot supply it.
     put("Tokens", "token : type. tick : token. tock : token.")

@@ -398,16 +398,18 @@ open : pi (0 marker : tag). permutation 3 [A,B,C] -o
   permutation 3 [B,C,D] -o allocate [A,B,C,D] marker.
 """
 request = "%query allocate _ _."
-# Ordinary search can close the erased marker after the cover. Once
-# tag has a recursive constructor, this finite fallback cannot do so.
-assert sorted(run(pending + "%query all allocate _ _.")) == sorted(
-    f"allocate {[a,b,c,a]} yes" for a,b,c in itertools.permutations((1,2,3)))
-pending += "next : tag -> tag. "
+# An unavailable sibling cannot erase the finite marker choice.
+full = "%query all allocate _ _."
+expected = [f"allocate {[a,b,c,a]} yes" for a,b,c in itertools.permutations((1,2,3))]
+assert sorted(run(pending + full)) == sorted(expected)
+assert sorted(run(pending + "next : nat -> tag. " + full)) == sorted(expected + ["unresolved"])
+# An unbounded payload needs a pin. A later rule can still provide one.
+pending = pending.replace("yes : tag.", "value : nat -> tag.")
 assert run(pending + request) == ["unresolved"]
-later = pending + "ground : allocate [0] yes. " + request
-assert run(later) == ["allocate [0] yes"]
+later = pending + "ground : allocate [0] (value 0). " + request
+assert run(later) == ["allocate [0] (value 0)"]
 proof, = run(later, "--proof")
-assert proof.endswith(" : (allocate [0] yes).")
+assert proof.endswith(" : (allocate [0] (value 0)).")
 print("Interacting permutations, repeated ports and extra guards passed")
 # Top-level equality returns the substitution. Only nested equality is a residual.
 assert run("%query Y = 0 - 1. %query 0 - 1 = Y.") == ["Y = -1","Y = -1"]

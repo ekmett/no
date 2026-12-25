@@ -1,5 +1,5 @@
-//! A saturated data elimination cannot match a distinct rigid head
-//! without exposing a registered constructor at its subject.
+//! A demanded data subject splits by constructor position. A missing
+//! proof argument uses named declarations and ordinary premise choices.
 use super::{Argument, Choice, Goal, Id, Kernel, Pool, Program, Query, State, Step, Term};
 use crate::frontend::{Reduction, View};
 
@@ -29,9 +29,23 @@ fn split_facts(
     })
 }
 
+fn split_operand(
+    k: &mut Kernel,
+    prog: &Program,
+    q: &Query,
+    wire: Id,
+    domain: Id,
+    left: &mut usize,
+) -> Option<Step> {
+    split_facts(k, left, |k| {
+        Ok(crate::relational::nullary_facts(k, prog, q, domain)?
+            .map(|rules| Choice::Constructor { wire, rules }))
+    })
+}
+
 impl State {
-    pub(super) fn assign_constructor(&mut self, wire: Id, name: &str) {
-        let value = self.push(Term::Call(name.into(), Vec::new()));
+    pub(super) fn assign_constructor(&mut self, wire: Id, name: &str, args: Vec<Id>) {
+        let value = self.push(Term::Call(name.into(), args));
         self.goals.push(Goal::Equal(wire, value));
     }
     fn root(&self, mut id: Id, left: &mut usize) -> Option<Id> {
@@ -60,6 +74,92 @@ impl State {
         }
     }
 
+    // Ordinary clause entry records an arrow-only proof in preorder.
+    // Read it backwards so each premise already has a value. Match by
+    // goal identity and charge every occurrence, even for repeated types.
+    pub(super) fn build_witness(
+        &mut self,
+        wire: Id,
+        start: usize,
+        left: &mut usize,
+    ) -> Option<Step> {
+        self.pending_proofs = None;
+        if !self.delayed.is_empty() {
+            return Some(Step::Wait);
+        }
+        let mark = self.heap.len();
+        let mut ready = Vec::new();
+        'proof: for i in (start..self.proofs.len()).rev() {
+            let instance = &self.proofs[i];
+            pay(left, 1 + instance.args.len())?;
+            let mut args = Vec::with_capacity(instance.args.len());
+            for arg in &instance.args {
+                let Some((goal, value)) = ready.pop() else {
+                    break 'proof;
+                };
+                if !matches!(arg,Argument::Premise(g) if *g==goal) {
+                    break 'proof;
+                }
+                args.push(value);
+            }
+            if i == start {
+                if !ready.is_empty() {
+                    break;
+                }
+                self.assign_constructor(wire, &instance.name.clone(), args);
+                return Some(Step::Done);
+            }
+            ready.push((instance.goal, self.heap.len()));
+            self.heap.push(Term::Call(instance.name.clone(), args));
+        }
+        self.heap.truncate(mark);
+        Some(Step::Wait)
+    }
+
+    // The same wire can occur under several premises as well as in the
+    // goal. Start the extra proof at its deepest readback occurrence.
+    fn witness_depth(&self, q: &Query, wire: Id, left: &mut usize) -> Option<usize> {
+        use std::collections::HashMap;
+        let mut goals = HashMap::from([(q.root, 0usize)]);
+        let mut todo = vec![(q.root, 0usize)];
+        for proof in &self.proofs {
+            pay(left, 1)?;
+            let Some(&depth) = goals.get(&proof.goal) else {
+                continue;
+            };
+            pay(left, proof.args.len())?;
+            for arg in &proof.args {
+                match *arg {
+                    Argument::Premise(g) => {
+                        goals.insert(g, depth + 1);
+                    }
+                    Argument::Explicit(v) | Argument::Implicit(v) => todo.push((v, depth + 1)),
+                    Argument::Decide => (),
+                }
+            }
+        }
+        let mut seen = HashMap::new();
+        while let Some((slot, depth)) = todo.pop() {
+            let id = self.root(slot, left)?;
+            if seen.get(&id).is_some_and(|d| *d >= depth) {
+                continue;
+            }
+            seen.insert(id, depth);
+            match &self.heap[self.presentation(id)] {
+                Term::Call(_, args) => {
+                    pay(left, args.len())?;
+                    todo.extend(args.iter().map(|&x| (x, depth + 1)));
+                }
+                Term::Cons(_, x, xs) => {
+                    todo.push((*x, depth + 1));
+                    todo.push((*xs, depth));
+                }
+                _ => (),
+            }
+        }
+        Some(seen.get(&wire).copied().unwrap_or(1))
+    }
+
     // Look through shared representatives only after ordinary search has
     // failed to ground the evidence. Choosing a value closes every linked
     // occurrence without editing the caller's proof spine.
@@ -79,14 +179,37 @@ impl State {
                 };
                 let wire = self.root(slot, left)?;
                 if matches!(self.heap[wire], Term::Free) {
-                    return split_facts(k, left, |k| {
+                    let mut step = split_facts(k, left, |k| {
                         Ok(
                             crate::relational::erased_facts(k, prog, q, &instance.name, field)?
-                                .map(|rules| Choice::Evidence { wire, rules }),
+                                .map(|arms| Choice::Evidence {
+                                    wire,
+                                    rules: arms.rules,
+                                    pending: (!arms.pending.is_empty())
+                                        .then(|| arms.pending.into()),
+                                    depth: 1,
+                                }),
                         )
-                    });
+                    })?;
+                    if let Step::Choose(Choice::Evidence { depth, rules, .. }) = &mut step {
+                        if rules.iter().any(|&r| !prog.clauses[r].spine.is_empty()) {
+                            *depth = self.witness_depth(q, wire, left)?;
+                        }
+                    }
+                    return Some(step);
                 }
             }
+        }
+        // A constant function can leave an entire data operand
+        // undetermined. Only split a checked, closed argument domain
+        // with the same complete coverage required for a neutral result.
+        for (slot, family) in q.hidden_operands() {
+            let wire = self.root(slot, left)?;
+            if !matches!(self.heap[wire], Term::Free) {
+                continue;
+            }
+            let Some(domain) = family else { continue };
+            return split_operand(k, prog, q, wire, domain, left);
         }
         Some(Step::Wait)
     }
@@ -204,6 +327,30 @@ impl State {
                     }
                 }
                 return Some(Step::Choose(Choice::Constructor { wire, rules }));
+            }
+        }
+        // A case may already know its subject while reading the
+        // application still requires a separate, hidden data argument.
+        // Preserve the existing subject choices and their order first.
+        if q.hidden_operands().next().is_some() {
+            for &g in &self.delayed {
+                pay(left, 1)?;
+                let (Goal::Number(_, call) | Goal::FieldValue(_, call)) = g else {
+                    continue;
+                };
+                let Term::Call(_, args) = &self.heap[call] else {
+                    continue;
+                };
+                for &arg in args {
+                    pay(left, 1)?;
+                    let Some(domain) = q.hidden_family(arg) else {
+                        continue;
+                    };
+                    let wire = self.root(arg, left)?;
+                    if matches!(self.heap[wire], Term::Free) {
+                        return split_operand(k, prog, q, wire, domain, left);
+                    }
+                }
             }
         }
         Some(Step::Wait)

@@ -11,6 +11,7 @@ pub use indices::SubjectIndices;
 
 enum Source<'a, 'b> {
     Search(&'a Pool),
+    Pattern(HashMap<Id, Id>),
     Claim(&'a mut crate::frontend::computed::Bindings<'b>),
 }
 
@@ -39,6 +40,12 @@ impl<'a> Reader<'a, '_> {
         }
     }
 
+    fn neutral(&mut self, k: &mut Kernel, slot: Id) -> Id {
+        let Source::Pattern(slots) = &mut self.source else {
+            unreachable!()
+        };
+        *slots.entry(slot).or_insert_with(|| k.symbol("_".into()))
+    }
     fn judgment(
         &mut self,
         k: &mut Kernel,
@@ -207,6 +214,7 @@ impl<'a> Reader<'a, '_> {
                 let supplied = match &mut self.source {
                     Source::Claim(b) => b.get(k, i, expected)?,
                     Source::Search(_) => None,
+                    Source::Pattern(_) => Some(self.neutral(k, i)),
                 };
                 let Some(term) = supplied else {
                     self.open = true;

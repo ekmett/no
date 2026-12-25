@@ -3,7 +3,7 @@
 //! where reconstruction must put braces around its value.
 use super::{
     Binder, FieldConstraint, Frame, HashMap, HashSet, HeadIndex, Id, Kernel, Node, Program, Query,
-    Term,
+    Site, Term,
 };
 use crate::lf::{MAX_CHECK_DEPTH, NAT, TYPE};
 use crate::scope::{visible, Scope};
@@ -162,6 +162,7 @@ pub(super) struct Expansions {
     lists: Vec<Id>,
     inferred: Vec<(Id, usize, Field)>,
     indices: Vec<(Id, usize, Field)>,
+    domains: Vec<Site>,
     pub(super) neutral: Vec<Id>,
     pub(super) conflict: bool,
 }
@@ -697,21 +698,29 @@ impl Projection<'_, '_> {
 
     fn visit(&mut self, root: Id) -> Result<(), String> {
         enum Work {
-            Enter(Id, Option<Id>, usize, Id),
+            Enter(Id, Option<Id>, usize, Id, usize),
             Spine(Id, usize, Option<Id>, Option<Id>),
         }
         use Work::*;
-        let mut pending = vec![Enter(root, Some(TYPE), 0, root)];
+        let mut pending = vec![Enter(root, Some(TYPE), 0, root, 0)];
         let mut determined = HashMap::new();
+        let mut uses = BTreeMap::<Id, Vec<_>>::new();
         while let Some(task) = pending.pop() {
             if self.result.conflict {
                 return Ok(());
             }
             let (slot, i, ty, goal) = match task {
-                Enter(slot, expected, lists, parent) => {
+                Enter(slot, expected, lists, parent, pos) => {
                     // A named scalar can constrain a selected type just
                     // like a signed literal or a computed expression.
                     let node = &self.frame.nodes[slot];
+                    if matches!(node, Term::Free)
+                        && (self.conditional || !self.frame.vars.is_empty())
+                    {
+                        if let Some(ty) = expected {
+                            uses.entry(slot).or_default().push((ty, lists, parent, pos));
+                        }
+                    }
                     if self.conditional && matches!(node, Term::Num(_) | Term::Integer(_)) {
                         if let Some(ty) = self.domain(expected, lists)? {
                             if !matches!(ty, NAT | crate::lf::INT)
@@ -767,12 +776,12 @@ impl Projection<'_, '_> {
                             }
                             // A list's head receives its element domain.
                             // Its tail retains the whole list domain.
-                            pending.push(Enter(*xs, expected, lists, parent));
-                            pending.push(Enter(*x, expected, lists + 1, parent));
+                            pending.push(Enter(*xs, expected, lists, parent, pos));
+                            pending.push(Enter(*x, expected, lists + 1, parent, pos));
                             continue;
                         }
                         Term::Apply(_, args) => {
-                            pending.extend(args.iter().rev().map(|&x| Enter(x, None, 0, slot)));
+                            pending.extend(args.iter().rev().map(|&x| Enter(x, None, 0, slot, 0)));
                             continue;
                         }
                         _ => continue,
@@ -876,7 +885,7 @@ impl Projection<'_, '_> {
             let Some(Node::Pi(grade, domain, body, binder)) = shape.map(|t| self.k.node(t)) else {
                 pending.push(Spine(slot, i + 1, None, None));
                 if let Some(x) = supplied {
-                    pending.push(Enter(x, None, 0, slot));
+                    pending.push(Enter(x, None, 0, slot, 0));
                 }
                 continue;
             };
@@ -939,7 +948,35 @@ impl Projection<'_, '_> {
                 pending.push(Spine(slot, i + 1, Some(rest), goal));
             }
             if let Some(x) = supplied {
-                pending.push(Enter(x, Some(domain), 0, slot));
+                pending.push(Enter(x, Some(domain), 0, slot, i));
+            }
+        }
+        // Only repeated source variables at potentially dependent
+        // positions need the post-alignment domain check.
+        if !self.parameters.is_empty() {
+            for (variable, sites) in uses {
+                if sites.len() < 2 || sites.iter().all(|&(ty, ..)| self.k.fixed_under(ty, 0)) {
+                    continue;
+                }
+                for (_, layers, parent, position) in sites {
+                    let Term::Call(name, _) = &self.frame.nodes[parent] else {
+                        continue;
+                    };
+                    // Computation inputs use their own promotion rules.
+                    if self
+                        .k
+                        .lookup(name)
+                        .is_ok_and(|id| self.k.polynomial_head(id) || self.k.comparison_head(id))
+                    {
+                        continue;
+                    }
+                    self.result.domains.push(Site {
+                        variable,
+                        parent,
+                        position,
+                        layers,
+                    });
+                }
             }
         }
         Ok(())
@@ -1000,6 +1037,21 @@ impl Query {
             }
         }
 
+        if !expansions.domains.is_empty() {
+            let mut sites = expansions.domains;
+            for site in &mut sites {
+                site.parent = ids[site.parent];
+            }
+            sites.sort_unstable_by_key(|site| (site.parent, site.position));
+            let mark = k.mark();
+            let check = self.shared_domains(k, &sites);
+            k.discard_failed(mark);
+            if check? {
+                self.fields
+                    .push(FieldConstraint::Domain(self.domains.len()));
+                self.domains.push(sites);
+            }
+        }
         // An arithmetic parent became a temporary, so its own context
         // determines the sort. Promoted comparisons now accept integers.
         let mut roots = Vec::new();

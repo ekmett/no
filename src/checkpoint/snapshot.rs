@@ -83,6 +83,7 @@ impl Snapshot {
     pub(super) fn remaining(state: &State, left: usize) -> Option<usize> {
         let State {
             plans: _,
+            pending_proofs,
             heap,
             history: _,
             indices,
@@ -94,7 +95,8 @@ impl Snapshot {
             reconstruct: _,
         } = state;
         let mut left = left.checked_sub(
-            copied_bytes(heap)
+            super::super::pending_bytes(pending_proofs)
+                + copied_bytes(heap)
                 + copied_bytes(indices)
                 + copied_bytes(goals)
                 + copied_bytes(delayed)
@@ -124,6 +126,7 @@ impl Snapshot {
                 .collect(),
             history: state.history.clone(),
             plans: state.plans.clone(),
+            pending_proofs: state.pending_proofs.clone(),
             indices: state.indices.clone(),
             goals: state.goals.clone(),
             delayed: state.delayed.clone(),

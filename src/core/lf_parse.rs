@@ -2716,6 +2716,26 @@ mod tests {
     }
 
     #[test]
+    fn omitted_index_replay_is_metered() -> Result<(), String> {
+        let mut k = Kernel::new(100_000);
+        let mut p = Parser::new(
+            "key : nat -> type. r : key 2.
+             f : {0 n : nat} -> key n -> int -> nat = n k x => 2.
+             p : int -> nat -> type. ok : p 2 3.
+             %query p (add X 0) (add (f r X) 1).",
+        )?;
+        p.run(&mut k, false)?;
+        let q = &p.program.queries[0];
+        let claim = "%check ok : p 2 3. %inputs 2.";
+        let (_, cost) = measured_answer(&mut k, q, claim, |_, _| Ok(()))?;
+        let short = read_answer_with_budget(&mut k, q, claim, cost - 1, |_, _| Ok(()));
+        assert!(short.unwrap_err().contains("budget exhausted"));
+        read_answer_with_budget(&mut k, q, claim, cost + 1, |_, _| Ok(()))?;
+        assert!(check_answer(&mut k, q, "%check ok : p 2 3. %inputs 3.").is_err());
+        check_answer(&mut k, q, claim)
+    }
+
+    #[test]
     fn neutral_evidence_does_not_supply_a_census_value() -> Result<(), String> {
         let mut k = Kernel::new(100_000);
         let mut p = Parser::new(

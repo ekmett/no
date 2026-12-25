@@ -227,6 +227,7 @@ impl Delayed {
             fields: source.fields.clone(),
         };
         let mut choices = HashMap::new();
+        let mut domains = Vec::new();
         let mut cache = HashMap::new();
         for clause in program.clauses.iter().filter(|c| {
             c.name == family
@@ -264,11 +265,22 @@ impl Delayed {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => {
                     let branch = self.align(k, &mut program.signatures, source, ty, false)?;
-                    e.insert(branch.map(|q| Arc::new(Alignment::new(&base, q))))
+                    e.insert(branch.map(|mut q| {
+                        // An alignment owns fresh slots. Intern its checks
+                        // once in the query that outlives solver checkpoints.
+                        for field in &mut q.fields {
+                            if let FieldConstraint::Domain(i) = field {
+                                *i += source.domains.len() + domains.len();
+                            }
+                        }
+                        domains.append(&mut q.domains);
+                        Arc::new(Alignment::new(&base, q))
+                    }))
                 }
             };
             choices.insert(clause.identity().to_owned(), plan.clone());
         }
+        program.queries[index].domains.extend(domains);
         self.plans = Some(Arc::new(Plans { choices, pending }));
         Ok(self)
     }

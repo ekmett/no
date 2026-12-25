@@ -98,7 +98,7 @@ impl Graph<'_, '_> {
     // occurrences. A deeper occurrence may share the earlier value when
     // the complete subgraph fits in its remaining traversal allowance.
     fn value(&mut self, x: Id, depth: usize, layers: usize, signed: bool) -> Option<Id> {
-        if depth > 128 {
+        if depth > READBACK_DEPTH {
             return None;
         }
         let id = self.state.presentation(x);
@@ -127,7 +127,8 @@ impl Graph<'_, '_> {
         }
         let result = match &self.state.heap[id] {
             Term::Call(name, args) if !signed => {
-                if arithmetic(name, args.len()).is_some()
+                if self.prog.projection(name).is_some()
+                    || arithmetic(name, args.len()).is_some()
                     || !matches!(
                         self.state.head_index(id),
                         None | Some(HeadIndex::Applied(_))
@@ -167,7 +168,7 @@ impl Graph<'_, '_> {
     }
 
     fn proof(&mut self, id: Id, depth: usize) -> Option<Id> {
-        if depth > 128 {
+        if depth > READBACK_DEPTH {
             return None;
         }
         let Some(instance) = self.index.get(id) else {

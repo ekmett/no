@@ -56,6 +56,7 @@ pub(super) enum Branch {
         indices: usize,
         calls: usize,
         proofs: usize,
+        pending_proofs: Option<std::sync::Arc<[usize]>>,
         goals: Vec<Goal>,
         delayed: Vec<Goal>,
         changed: bool,
@@ -88,6 +89,7 @@ impl Branch {
                 indices: s.indices.len(),
                 calls: s.calls.len(),
                 proofs: s.proofs.len(),
+                pending_proofs: s.pending_proofs.clone(),
                 goals: s.goals.clone(),
                 delayed: s.delayed.clone(),
                 changed: s.changed,
@@ -107,6 +109,7 @@ impl Branch {
                 indices,
                 calls,
                 proofs,
+                pending_proofs,
                 goals,
                 delayed,
                 changed,
@@ -122,6 +125,7 @@ impl Branch {
                 s.indices.truncate(indices);
                 s.calls.truncate(calls);
                 s.proofs.truncate(proofs);
+                s.pending_proofs = pending_proofs;
                 s.goals = goals;
                 s.delayed = delayed;
                 s.changed = changed;

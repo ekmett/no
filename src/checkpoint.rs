@@ -16,6 +16,8 @@ pub(super) enum Choice {
     Evidence {
         wire: Id,
         rules: Vec<usize>,
+        pending: Option<std::sync::Arc<[usize]>>,
+        depth: usize,
     },
     Constructor {
         wire: Id,
@@ -52,17 +54,47 @@ impl Choice {
     }
     pub(super) fn resume(&self, prog: &Program, p: &mut Pool, state: &mut State, index: usize) {
         match self {
-            Self::Constructor { wire, rules } | Self::Evidence { wire, rules } => {
+            Self::Evidence {
+                wire,
+                rules,
+                pending,
+                depth,
+            } => {
+                let rule = rules[index];
+                if pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.binary_search(&rule).is_ok())
+                {
+                    // Report this paid address as unresolved evidence.
+                    // A later sibling resumes from before this assignment.
+                    state.goals.push(super::Goal::Unresolved);
+                    return;
+                }
+                let clause = &prog.clauses[rule];
+                // Record the same selected proof and source line as an
+                // ordinary premise. The parent keeps its value slot.
+                let goal = state.push(super::Term::Call(clause.name.clone(), Vec::new()));
+                if clause.spine.is_empty() {
+                    state.assign_constructor(
+                        *wire,
+                        clause.constructor.as_ref().unwrap(),
+                        Vec::new(),
+                    );
+                } else {
+                    // Ordinary premise choices must fill the proof before
+                    // its value can be linked into the parent's argument.
+                    state.pending_proofs = pending.clone();
+                    state
+                        .goals
+                        .push(super::Goal::ProofValue(*wire, state.proofs.len(), *depth));
+                }
+                state.enter_rule(prog, rule, &[], goal);
+            }
+            Self::Constructor { wire, rules } => {
                 let rule = rules[index];
                 let clause = &prog.clauses[rule];
-                if matches!(self, Self::Evidence { .. }) {
-                    // Record the same selected proof and source line as
-                    // an ordinary premise. The parent keeps its value slot.
-                    let goal = state.push(super::Term::Call(clause.name.clone(), Vec::new()));
-                    state.enter_rule(prog, rule, &[], goal);
-                }
-                state.assign_constructor(*wire, clause.constructor.as_ref().unwrap());
-                if matches!(self, Self::Constructor { .. }) && !clause.head.is_empty() {
+                state.assign_constructor(*wire, clause.constructor.as_ref().unwrap(), Vec::new());
+                if !clause.head.is_empty() {
                     state.goals.push(super::Goal::Subject(*wire, rule, true));
                 }
             }
@@ -80,7 +112,10 @@ impl Choice {
             xs.capacity() * size_of::<T>()
         }
         match self {
-            Self::Constructor { rules, .. } | Self::Evidence { rules, .. } => reserved(rules),
+            Self::Constructor { rules, .. } => reserved(rules),
+            Self::Evidence { rules, pending, .. } => {
+                reserved(rules) + super::pending_bytes(pending)
+            }
             Self::Clause { args, rules, .. } => reserved(args) + reserved(rules),
             Self::Value { values, lookup, .. } => {
                 let candidates = match values {

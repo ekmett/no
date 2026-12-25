@@ -82,6 +82,11 @@ fn role(k: &mut Kernel, object: Id, family: Id) -> Result<Role, String> {
     })
 }
 
+pub(crate) struct ProofChoices {
+    pub rules: Vec<usize>,
+    pub pending: Vec<usize>,
+}
+
 // Inspect only a still-free argument on a selected proof spine. Domain
 // reduction and all result-family tests run in the caller's LF trial.
 // Only indices into the active program escape.
@@ -91,7 +96,7 @@ pub(crate) fn erased_facts(
     q: &Query,
     owner: &str,
     field: usize,
-) -> Result<Option<Vec<usize>>, String> {
+) -> Result<Option<ProofChoices>, String> {
     let mut ty = if let Some(selection) = program.projection(owner) {
         selection.ty
     } else if let Ok(owner) = k.lookup(owner) {
@@ -110,11 +115,57 @@ pub(crate) fn erased_facts(
     else {
         return Ok(None);
     };
-    nullary_facts(k, program, q, domain)
+    let domain = k.whnf(domain)?;
+    let Some(rules) = active_rules(k, program, q, domain)? else {
+        return Ok(None);
+    };
+    // Visit the graph once. Unknown families are not empty. Only the
+    // declaration that needs an unavailable family must suspend. A
+    // recursive reference is a back-edge, not an unavailable premise.
+    let mut known = HashMap::from([(domain, true)]);
+    let mut queue = vec![(domain, rules.clone())];
+    let mut pending = std::collections::BTreeSet::new();
+    while let Some((family, active)) = queue.pop() {
+        for rule in active {
+            k.tick()?;
+            let mut premises = Vec::new();
+            if !collect_premises(k, program, q, family, rule, Some(&mut premises))? {
+                pending.insert(rule);
+                continue;
+            }
+            for child in premises {
+                k.tick()?;
+                let available = match known.entry(child) {
+                    std::collections::hash_map::Entry::Occupied(e) => *e.get(),
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        let found = active_rules(k, program, q, child)?;
+                        e.insert(found.is_some());
+                        if let Some(arms) = found {
+                            queue.push((child, arms));
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if !available {
+                    pending.insert(rule);
+                    break;
+                }
+            }
+        }
+    }
+    Ok(rules
+        .iter()
+        .any(|i| !pending.contains(i))
+        .then(|| ProofChoices {
+            rules,
+            pending: pending.into_iter().collect(),
+        }))
 }
 
-// An unfixed proof field and a case subject facing a neutral target
-// both need the full active family, including opaque facts.
+// A neutral operand requires a complete family of nullary facts,
+// including opaque inhabitants. Never expand premises in this mode.
 pub(crate) fn nullary_facts(
     k: &mut Kernel,
     program: &Program,
@@ -122,6 +173,23 @@ pub(crate) fn nullary_facts(
     domain: Id,
 ) -> Result<Option<Vec<usize>>, String> {
     let domain = k.whnf(domain)?;
+    let Some(rules) = active_rules(k, program, q, domain)? else {
+        return Ok(None);
+    };
+    for &i in &rules {
+        if !collect_premises(k, program, q, domain, i, None)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(rules))
+}
+
+fn active_rules(
+    k: &mut Kernel,
+    program: &Program,
+    q: &Query,
+    domain: Id,
+) -> Result<Option<Vec<usize>>, String> {
     if matches!(domain, crate::lf::NAT | crate::lf::INT)
         || k.rigid_head(domain) != Some(domain)
         || k.constant_type(domain) != TYPE
@@ -134,11 +202,21 @@ pub(crate) fn nullary_facts(
     if !q.in_scope(&family) || program.incomplete_family(&family) {
         return Ok(None);
     }
-    // A higher-order or opaque result might supply another witness.
+    // A higher-order arm can coexist with a direct fact only if the
+    // exact checked owner has a projected suspension in this family.
+    let mut missing = HashSet::new();
+    let mut reduced = HashSet::new();
     for key in [Some(domain), None] {
         for &id in program.resolution.get(&key).into_iter().flatten() {
-            if !matches!(role(k, id, domain)?, Role::Direct) {
-                return Ok(None);
+            match role(k, id, domain)? {
+                Role::Direct => (),
+                Role::Higher => {
+                    missing.insert(id);
+                }
+                Role::Reduced => {
+                    reduced.insert(id);
+                }
+                Role::Unknown => return Ok(None),
             }
         }
     }
@@ -151,18 +229,87 @@ pub(crate) fn nullary_facts(
         let Some(label) = c.constructor.as_deref() else {
             return Ok(None);
         };
-        if program.projection(label).is_some()
-            || !q.in_scope(label)
-            || !c.head.is_empty()
-            || !c.spine.is_empty()
-            || !c.nodes.is_empty()
-            || !k.equal(k.constant_type(k.lookup(label)?), domain)?
-        {
+        let projection = program.projection(label);
+        let source = projection.map_or(label, |p| p.source.as_str());
+        if !q.in_scope(source) || !c.head.is_empty() {
             return Ok(None);
+        }
+        // Recovering a whole application can account for its original
+        // declaration. A projection of either side cannot do this.
+        if projection.is_some_and(|p| p.steps.is_empty()) && !reduced.is_empty() {
+            reduced.remove(&k.lookup(source)?);
+        }
+        if projection.is_none_or(|p| p.steps.is_empty()) && !missing.is_empty() {
+            let id = k.lookup(source)?;
+            if missing.contains(&id) {
+                for &g in &c.body {
+                    k.tick()?;
+                    if matches!(c.nodes[g], Term::Pending) {
+                        missing.remove(&id);
+                        break;
+                    }
+                }
+            }
         }
         rules.push(i);
     }
-    Ok((!rules.is_empty()).then_some(rules))
+    Ok((missing.is_empty() && reduced.is_empty() && !rules.is_empty()).then_some(rules))
+}
+
+fn collect_premises(
+    k: &mut Kernel,
+    program: &Program,
+    q: &Query,
+    domain: Id,
+    rule: usize,
+    mut premises: Option<&mut Vec<Id>>,
+) -> Result<bool, String> {
+    let c = &program.clauses[rule];
+    let label = c.constructor.as_deref().unwrap();
+    // A projection can supply evidence. It is never a nullary data
+    // constructor for narrowing a neutral operand.
+    let projection = program.projection(label);
+    if (premises.is_none() && (projection.is_some() || !c.spine.is_empty()))
+        || c.spine.len() != c.nodes.len()
+        || c.body.len() != c.spine.len()
+    {
+        return Ok(false);
+    }
+    let mut ty = match projection {
+        Some(p) => p.ty,
+        None => k.constant_type(k.lookup(label)?),
+    };
+    // Every field must be an ordinary independent arrow premise
+    // in the same order in both LF and the projected clause.
+    for (arg, &g) in c.spine.iter().zip(&c.body) {
+        k.tick()?;
+        let Some(deps) = premises.as_deref_mut() else {
+            return Ok(false);
+        };
+        let Pi(_, field, rest, Binder::Arrow) = k.node(ty) else {
+            return Ok(false);
+        };
+        let Term::Call(callee, args) = &c.nodes[g] else {
+            return Ok(false);
+        };
+        let field = k.whnf(field)?;
+        let (target, n) = program.canonical(callee, args.len());
+        if !matches!(arg, crate::frontend::Argument::Premise(j) if *j==g)
+            || !args.is_empty()
+            || n != 0
+            || !q.in_scope(callee)
+            || program.incomplete_family(callee)
+            || k.lookup(target) != Ok(field)
+        {
+            return Ok(false);
+        }
+        deps.push(field);
+        ty = rest;
+    }
+    if !k.equal(ty, domain)? {
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 fn clause(

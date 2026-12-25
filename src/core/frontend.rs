@@ -291,6 +291,15 @@ pub enum FieldConstraint {
     Element(Id, Id),
     // An erased LF coordinate forced by two matching family applications.
     Index(Id, Id),
+    Domain(usize),
+}
+
+// One occurrence of a shared source variable, in an aligned LF spine.
+struct Site {
+    variable: Id,
+    parent: Id,
+    position: usize,
+    layers: usize,
 }
 
 pub struct Query {
@@ -305,6 +314,7 @@ pub struct Query {
     pattern: Option<Vec<Term>>,
     lists: Vec<Id>,
     fields: Vec<FieldConstraint>,
+    domains: Vec<Vec<Site>>,
     delayed: Option<Box<delayed::Delayed>>,
     pub(crate) scope: Scope,
     computed: computed::Operands,
@@ -1074,6 +1084,7 @@ impl Query {
             checked_head: false,
             lists: Vec::new(),
             fields: Vec::new(),
+            domains: Vec::new(),
             delayed: None,
             scope: Scope::default(),
             setup,

@@ -4,6 +4,7 @@ use super::{builtin, HashMap, HeadIndex, Id, Kernel, Node, Program, Query, Term,
 use crate::anf;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+mod implicit;
 
 #[derive(Clone, Copy)]
 pub(super) struct Value {
@@ -339,7 +340,8 @@ pub(super) fn literal(k: &Kernel, id: Id) -> bool {
 
 pub(super) struct Bindings<'a> {
     terms: &'a HashMap<Id, super::Binding>,
-    inputs: &'a [Id],
+    query: &'a Query,
+    inferred: Option<Box<implicit::Implicits>>,
     numbers: HashMap<Id, Value>,
     infer_sorts: bool,
     neutral: HashMap<Id, (Id, bool)>,
@@ -357,6 +359,9 @@ impl Bindings<'_> {
                 _ => None,
             });
         }
+        if id >= self.query.nodes.len() {
+            return self.implicit(k, id);
+        }
         if let Some(&(term, signed)) = self.neutral.get(&id) {
             return Ok(Some(if !signed && ty == Some(crate::lf::INT) {
                 k.push(Node::App(k.of_nat, term))
@@ -369,7 +374,7 @@ impl Bindings<'_> {
         };
         // A public input has a single sort across all ordinary
         // application sites, even when reduction erases the argument.
-        if self.inputs.binary_search(&id).is_ok() {
+        if self.query.inputs().binary_search(&id).is_ok() {
             if self.infer_sorts && ty == Some(crate::lf::INT) {
                 v.signed = true;
             }
@@ -503,6 +508,11 @@ pub(super) struct Operands {
     declarations: BTreeSet<Id>,
     // Numeric wires also appearing inside ordinary LF operands.
     operand_inputs: Vec<Id>,
+    // Only search readback needs these data slots. Each is absent
+    // both from the public pattern and from the numeric trailer.
+    hidden: BTreeMap<Id, Option<Id>>,
+    exhibit: BTreeMap<Id, Id>,
+    integer_fields: BTreeSet<Id>,
     pub(super) formulas: BTreeMap<Id, Id>,
     indices: Vec<(Id, HeadIndex)>,
 }
@@ -762,6 +772,9 @@ impl Query {
                 Term::Free if self.inputs().binary_search(&slot).is_ok() => {
                     self.computed.operand_inputs.push(slot);
                 }
+                Term::Free => {
+                    self.computed.hidden.insert(slot, None);
+                }
                 _ => (),
             }
         }
@@ -787,9 +800,132 @@ impl Query {
                     missing.insert(self.operand(arg).0);
                 }
                 self.computed.formulas.insert(out, step);
+                self.computed.hidden.remove(&out);
             }
         }
+        if !self.computed.hidden.is_empty() {
+            self.index_evidence(k)?;
+        }
         Ok(())
+    }
+
+    fn index_evidence(&mut self, k: &mut Kernel) -> Result<(), String> {
+        // The public goal already binds every directly visible variable.
+        // Stop at ANF results, whose printed numeral hides its operands.
+        let mut hidden = std::mem::take(&mut self.computed.hidden);
+        let mut todo = vec![self.root];
+        while let Some(slot) = todo.pop() {
+            k.tick()?;
+            match &self.pattern()[slot] {
+                Term::Call(_, args) => todo.extend(args),
+                Term::Cons(_, x, xs) => todo.extend([*x, *xs]),
+                Term::Free => {
+                    hidden.remove(&slot);
+                }
+                _ => (),
+            }
+        }
+        if hidden.is_empty() {
+            return Ok(());
+        }
+        // Children precede their parents in ANF. Keep the checked LF
+        // application owning a field for a possible evidence split.
+        let mut needed: BTreeSet<_> = hidden.keys().copied().collect();
+        let mut exhibit = BTreeMap::new();
+        let mut sites = Vec::new();
+        for (i, node) in self.pattern().iter().enumerate() {
+            k.tick()?;
+            match node {
+                Term::Call(name, args) => {
+                    let ordinary =
+                        anf::arithmetic(name, args.len()).is_none() && self.in_scope(name);
+                    for (position, arg) in args.iter().enumerate() {
+                        if ordinary
+                            && (hidden.contains_key(arg)
+                                || self.inputs().binary_search(arg).is_ok())
+                        {
+                            sites.push(super::Site {
+                                variable: *arg,
+                                parent: i,
+                                position,
+                                layers: 0,
+                            });
+                        }
+                        if needed.contains(arg) {
+                            needed.insert(i);
+                        }
+                    }
+                }
+                Term::Cons(_, x, xs) if needed.contains(x) || needed.contains(xs) => {
+                    needed.insert(i);
+                }
+                Term::Define(out, rhs) if needed.contains(rhs) => {
+                    exhibit.insert(*out, *rhs);
+                    needed.insert(*out);
+                }
+                _ => (),
+            }
+        }
+        // Only permanent checked declaration identities survive this
+        // read. A blocked telescope cannot license a choice.
+        let mut wide = BTreeSet::new();
+        let mark = k.mark();
+        let read = (|| -> Result<(), String> {
+            if let Some(domains) = self.pattern_domains(k, &sites)? {
+                for (site, ty) in sites.iter().zip(domains) {
+                    let domain = k.whnf(ty)?;
+                    if domain == crate::lf::INT {
+                        wide.insert(site.variable);
+                    } else if matches!(k.node(domain), Node::Const) {
+                        if let Some(entry) = hidden.get_mut(&site.variable) {
+                            *entry = Some(domain);
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })();
+        k.discard_failed(mark);
+        read?;
+        // Printing a compact intermediate by value can lose its signed
+        // sort. Preserve widening for an exposed parent operation.
+        for &step in &self.setup {
+            k.tick()?;
+            let (out, name, args) = self.definition(step)?;
+            let signed = args.iter().any(|&id| {
+                self.operand(id).1
+                    || wide.contains(&id)
+                    || self.scalar_operand(id).is_some_and(|v| v.signed)
+            });
+            if anf::signed_result(name, args.len(), signed) {
+                wide.insert(out);
+            }
+        }
+        self.computed.integer_fields = wide;
+        self.computed.hidden = hidden;
+        self.computed.exhibit = exhibit;
+        Ok(())
+    }
+
+    pub fn inserted_implicit(&self, slot: Id) -> bool {
+        slot >= self.nodes.len() && matches!(self.pattern().get(slot), Some(Term::Free))
+    }
+
+    pub fn hidden_operands(&self) -> impl Iterator<Item = (Id, Option<Id>)> + '_ {
+        self.computed.hidden.iter().map(|(&id, &owner)| (id, owner))
+    }
+
+    pub fn hidden_family(&self, slot: Id) -> Option<Id> {
+        self.computed.hidden.get(&slot).copied().flatten()
+    }
+
+    pub fn integer_field(&self, slot: Id) -> bool {
+        self.computed.integer_fields.contains(&slot)
+    }
+
+    pub fn exhibited_operand(&self, slot: Id) -> Option<&Term> {
+        let rhs = *self.computed.exhibit.get(&slot)?;
+        self.pattern().get(rhs)
     }
 
     pub(super) fn check_calculations(
@@ -809,7 +945,8 @@ impl Query {
         }
         let mut env = Bindings {
             terms: bound,
-            inputs: self.inputs(),
+            query: self,
+            inferred: None,
             numbers: HashMap::new(),
             infer_sorts: false,
             neutral: HashMap::new(),

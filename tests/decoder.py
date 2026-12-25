@@ -365,10 +365,213 @@ go : allDifferent [A,B] -o wire A B -o flip C -o plan A B C.
         else:
             assert rows == complete
     assert "budget_exhausted" in run(linked, "--draw-answers", "--steps", "1", error=True)
-    for src in ["token : type. " + family + hidden, token + "more : token -> token. " + family + hidden,
+    for src in ["token : type. " + family + hidden,
                 erased.replace("x : token", "x : nat"), erased.replace("x : token", "x : token -o token")]:
         assert run(src) == ["p 1", "unresolved"]
         assert "unresolved" in run(src, "--draw-answers", error=True)
+    # X must have one LF type. Each proof still gets its own interval
+    # before the type selected by that proof is checked.
+    def same_domain(signature, arms, request, answer):
+        for order in (arms, arms[::-1]):
+            source = signature + " ".join(order) + " %query " + request + "."
+            accepted = str(order.index(arms[1]))
+            rejected = str(1 - int(accepted))
+            for flags in ([], ["--no-jit"]):
+                assert run(source, *flags) == [answer]
+                assert run(source.replace("query ", "query all "), *flags) == [answer]
+            assert interval(run(source, "--bits", accepted)[0])[-1] == answer
+            assert interval(run(source, "--bits", rejected)[0])[-1] == "no_answer"
+            assert run(source, "--draw") == run(source, "--draw", "--cold")
+            for mode in ("--proof", "--proof-graph"):
+                proof = Path(directory) / "selected.proof"
+                proof.write_text("\n".join(run(source, "--bits", accepted, mode)) + "\n")
+                run(source, "--verify-proof", proof)
+
+    ticket = ("%data ticket : type where card : ticket. %end. other : type. "
+              "read : ticket -> nat = t => case t of card => 7 end. ")
+    same_domain(ticket + "gate : pi (0 t : type). t -> nat -> type. ",
+                ["bad : gate other Z 7.", "yes : gate ticket Y 7."],
+                "gate T X (read X)", "gate ticket card (read card)")
+    same_domain(ticket + "gate : {0 t : type} -> t -> nat -> type. ",
+                ["bad : gate {other} Z 7.", "yes : gate {ticket} Y 7."],
+                "gate X (read X)", "gate {ticket} card (read card)")
+    wrapped = ("ticket : type. card : ticket. other : type. out : type. wrap : ticket -> out. "
+               "chosen : nat -> type = n => ticket. wrong : nat -> type = n => other. ")
+    same_domain(wrapped + "gate : out -> pi (0 t : type). t -> type. ",
+                ["bad : gate (wrap card) (wrong 7) Z.", "yes : gate (wrap card) (chosen 7) Y."],
+                "gate (wrap X) T X", "gate (wrap card) (chosen 7) card")
+    same_domain("%use lists. " + wrapped + "gate : pi (0 t : type). t -> out -> type. ",
+                ["bad : gate (list other) [Z] (wrap card).", "yes : gate (list ticket) [Y] (wrap card)."],
+                "gate T [X] (wrap X)", "gate (list ticket) [card] (wrap card)")
+    same_domain(("tag : nat -> type. item : tag 1. out : type. box : tag 1 -> out. "
+                 "gate : pi (0 t : type). t -> out -> type. "),
+                ["bad : gate (tag 2) Z (box item).", "yes : gate (tag 1) Y (box item)."],
+                "gate T X (box X)", "gate (tag 1) item (box item)")
+    # Neither occurrence has a fixed type at the call site. The
+    # certificate must agree on the type as well as the shared value.
+    pair = "p : pi (0 t u : type). t -> u -> type. "
+    kinds = "a : type. b : type. x : a. y : b. aa : type = a. "
+    same_domain(pair, ["bad : p nat int 1 1.", "yes : p nat nat 1 1."],
+                "p T U X X", "p nat nat 1 1")
+    same_domain(kinds + pair, ["bad : p a b X Y.", "yes : p a aa x x."],
+                "p T U X X", "p a aa x x")
+    same_domain(kinds + pair, ["bad : p a b X Y.", "yes : p a aa x x."],
+                "p a U X X", "p a aa x x")
+    same_domain(kinds + "p : {0 t u : type} -> t -> u -> type. ",
+                ["bad : p {a} {b} X Y.", "yes : p {a} {aa} x x."],
+                "p X X", "p {a} {aa} x x")
+    same_domain("%use lists. " + kinds + pair,
+                ["bad : p (list a) (list (list b)) [X] [[Y]].",
+                 "yes : p (list a) (list (list aa)) [x] [[x]]."],
+                "p T U [X] [[X]]", "p (list a) (list (list aa)) [x] [[x]]")
+    same_domain(kinds + "alias : type -> type = t => t. "
+                "p : pi (0 t u : type). alias t -> alias u -> type. ",
+                ["bad : p a b X Y.", "yes : p a aa x x."],
+                "p T U X X", "p a aa x x")
+    same_domain(kinds + "p : pi (0 t u v : type). t -> u -> v -> type. ",
+                ["bad : p a aa b X X Y.", "yes : p a aa a x x x."],
+                "p a aa V X X X", "p a aa a x x x")
+    # An occurrence can occupy a whole dependent field, with an open
+    # type argument under a constructor, or with a selected value index.
+    same_domain("%use lists. " + kinds + pair,
+                ["bad : p (list a) (list b) [X] [Y].",
+                 "yes : p (list a) (list aa) [x] [x]."],
+                "p (list T) (list U) X X", "p (list a) (list aa) [x] [x]")
+    same_domain("%use lists. " + kinds + "p : pi (0 t u : type). list t -> list u -> type. ",
+                ["bad : p a b [X] [Y].", "yes : p a aa [x] [x]."],
+                "p T U X X", "p a aa [x] [x]")
+    same_domain("tag : nat -> type. z : tag 1. p : pi (0 i j : nat). tag i -> tag j -> type. ",
+                ["bad : p 1 2 X Y.", "yes : p 1 1 z z."], "p I J X X", "p 1 1 z z")
+    # A clause also selects whether pack is a partial or saturated
+    # application. The type check uses that alignment's actual slots.
+    same_domain("box : type. maker : type = nat -> box. pack : {0 i : nat} -> nat -> box. "
+                "p : pi (0 t u : type). t -> u -> nat -> type. ",
+                ["bad : p maker int (pack {3}) 7 7.", "yes : p box nat (pack {1} 3) 7 7."],
+                "p T U (pack 3) X X", "p box nat (pack {1} 3) 7 7")
+    # Incompatible types in one branch do not link independent
+    # parameters in the query.
+    same_domain(kinds + "p : pi (0 t u : type). t -> u -> a -> b -> type. ",
+                ["bad : p a a X Y x y.", "yes : p a b x y x y."],
+                "p T U X Y X Y", "p a b x y x y")
+    # A common syntactic parameter can be erased. The other parameters
+    # are independent even though all domains have the same rigid head.
+    # Keep the list spine short enough for debug builds.
+    dense = ("%use lists. tag : nat -> type. x1 : tag 1. x2 : tag 2. out : type. "
+             "pick : nat -> nat -> nat = ignored i => i. "
+             "box : pi (0 j i : nat). tag (pick j i) -> out. "
+             "fix1 : tag 1 -> out. fix2 : tag 2 -> out. p : list (list out) -> type. ")
+    def blocks(items):
+        return "[" + ", ".join("[" + ", ".join(items[i:i+16]) + "]"
+                               for i in range(0, len(items), 16)) + "]"
+    for values in [[1] * 512, [1, 2] * 256]:
+        fact = "p " + blocks([f"box 0 {n} x{n}, fix{n} x{n}" for n in values])
+        ask = "p " + blocks([f"box J I{i} X{i}, fix{n} X{i}" for i, n in enumerate(values)])
+        assert run(dense + f"yes : {fact}. %query {ask}.") == [fact]
+    # The same selected parameter can occur at distinct rigid indices.
+    # Compare the fields before grouping residual open equations.
+    tags = "tag : nat -> nat -> type. x : tag 1 1. y : tag 2 2. "
+    same_domain(tags + "p : pi (0 t u : nat). tag t 1 -> tag u 2 -> tag 1 1 -> tag 2 2 -> type. ",
+                ["bad : p 1 1 X Y x y.", "yes : p 1 2 x y x y."],
+                "p T U X Y X Y", "p 1 2 x y x y")
+    same_domain(tags + "constant : nat -> nat = ignored => 2. "
+                "p : pi (0 t : nat). tag t 1 -> tag (constant t) 2 -> tag 1 1 -> tag 2 2 -> type. ",
+                ["bad : p 2 X Y x y.", "yes : p 1 x y x y."],
+                "p T X Y X Y", "p 1 x y x y")
+    many = ("%use lists. tag : nat -> nat -> type. val : pi (0 i : nat). tag 1 i. out : type. "
+            "box : pi (0 t i : nat). tag t i -> out. fix : pi (0 i : nat). tag 1 i -> out. "
+            "p : list (list out) -> type. ")
+    fact = "p " + blocks([f"box 1 {i} (val {i}), fix {i} (val {i})" for i in range(512)])
+    ask = "p " + blocks([f"box T {i} X{i}, fix {i} X{i}" for i in range(512)])
+    assert run(many + f"yes : {fact}. %query {ask}.") == [fact]
+    # A late erased proof choice can close the type before comparison.
+    delayed = (wrapped + "%data key : type where left : key. right : key. %end. "
+               "same : key -> type = ignored => ticket. "
+               "gate : pi (0 t : type). t -> out -> type. "
+               "bad : gate other X (wrap card). "
+               "yes : pi (0 i : key). gate (same i) card (wrap card). "
+               "%query all gate T X (wrap X).")
+    assert run(delayed) == [f"gate (same {i}) card (wrap card)" for i in ["left", "right"]]
+    assert run(delayed, "--draw") == run(delayed, "--draw", "--cold")
+    # Source-fixed incompatibilities still reach the normal type error.
+    for fixed in [
+        tags + "p : pi (0 t : nat). tag t 1 -> tag t 2 -> tag 1 1 -> tag 2 2 -> type. "
+        "bad : p 1 X Y x y. %query p T X Y X Y.",
+        "%use lists. " + kinds + "p : pi (0 t : type). t -> list t -> a -> list b -> type. "
+        "bad : p a X Y x [y]. %query p T X Y X Y.",
+        "tag : nat -> type. wide : int -> type. x : tag 1. y : wide (of_nat 2). "
+        "p : pi (0 t : nat). tag t -> wide (of_nat t) -> tag 1 -> wide (of_nat 2) -> type. "
+        "bad : p 1 X Y x y. %query p T X Y X Y.",
+        "zero : nat = 0. tag : nat -> nat -> type. x : tag 0 1. y : tag 0 2. "
+        "p : pi (0 i : nat). tag 0 i -> tag zero i -> tag 0 1 -> tag 0 2 -> type. "
+        "bad : p 1 X Y x y. %query p I X Y X Y.",
+        "tag : nat -> type. x : tag 1. erase : nat -> nat = i => 2. "
+        "p : pi (0 i : nat). tag (erase i) -> tag 1 -> type. "
+        "bad : p 0 X x. %query p I X X.",
+        kinds + "erase : type -> type = t => b. p : pi (0 t u w : type). t -> u -> w -> type. "
+        "bad : p (erase a) a a Y x x. %query p (erase T) a T X X x.",
+        "tag : nat -> type. x : tag 1. y : tag 2. "
+        "p : pi (0 t : nat). tag t -> tag t -> tag 1 -> tag 2 -> type. "
+        "bad : p 1 X Y x y. %query p T X Y X Y.",
+        "%use lists. " + kinds + "p : pi (0 t : type). list t -> list t -> a -> b -> type. "
+        "bad : p a [X] [Y] x y. %query p T [X] [Y] X Y.",
+        kinds + "erase : type -> type = t => b. p : pi (0 t : type). erase t -> a -> type. "
+        "bad : p b Y x. %query p T Z Z.",
+        kinds + "p : pi (0 t : type). t -> t -> a -> b -> type. "
+        "bad : p a X Y x y. %query p T X Y X Y.",
+        kinds + "p : pi (0 t u : type). t -> u -> b -> type. bad : p a b X Y Y. %query p a U Z Z Z.",
+        ticket + "g : other -> nat -> type. bad : g Z 7. %query g X (read X).",
+        ticket + "g : pi (0 a : type). a -> nat -> type. bad : g other Z 7. %query g other X (read X).",
+    ]:
+        assert "type mismatch" in run(fixed, error=True)
+    # A computed input is a numeric assignment, not an LF term at the
+    # operation's original, pre-promotion sort.
+    calc = "p : pi (0 t : type). t -> int -> type. ok : p int 1 2. %query p T X (add X 1)."
+    assert run(calc) == ["p int 1 2"]
+    # Validate the shared family graph without expanding its exponentially
+    # large proof. A short prefix reaches the first real choice. Building
+    # even one complete value needs more than this search allowance.
+    tower = "t0 : type. a : t0. b : t0. " + "".join(
+        f"t{i} : type. fork{i} : t{i-1} -> t{i-1} -> t{i}. " for i in range(1, 23))
+    tower += "r : nat -> type. private : pi (0 x : t22). r 2. %query all r _."
+    assert run(tower, "--bits", "-", "--steps", "4096")[0].endswith(" need_bit 2")
+    assert "budget_exhausted" in run(tower, "--draw-answers", "--steps", "4096", error=True)
+    # An unavailable sibling keeps its own paid interval.
+    # It blocks a complete census even when the other arms agree on a key.
+    for extra in ("a : type. b : a -> token.", "b : nat -> token."):
+        mixed = token + extra + family + hidden
+        assert run(mixed) == ["p 1", "p 2", "p 2", "unresolved"]
+        assert "unresolved" in run(mixed, "--draw-answers", error=True)
+        assert run(mixed.replace("p _.", "p 3."), "--draw-answers") == ["no_answer"]
+    # Two rules share the same child family. A suspended arm
+    # cannot invalidate that family when the next sibling uses it again.
+    mixed = (token + "ticket : type. a : token -> ticket. b : nat -> ticket. "
+             "c : token -> ticket. p : nat -> type. h : pi (0 t : ticket). p 1. %query all p _.")
+    opts = ("--draw", "--weight", "b=2", "--weight", "tick=3")
+    paths = run(mixed, *opts)
+    assert paths == run(mixed, *opts, "--cold")
+    outcomes = sorted((l, r, v) for _, l, r, v in map(bounded, paths))
+    assert outcomes == [(0,Fraction(3,16),"p 1"),(Fraction(3,16),Fraction(1,4),"p 1"),
+                        (Fraction(1,4),Fraction(3,4),"unresolved"),
+                        (Fraction(3,4),Fraction(15,16),"p 1"),(Fraction(15,16),1,"p 1")]
+    # Private evidence can itself contain a pending or recursive sibling.
+    # A short valid path survives below wrap. Larger prefixes reach
+    # deeper proofs without ever authorizing a closed support table.
+    sealed = ("token : type. tick : token. {sibling} "
+              "ticket : type. wrap : token -> ticket. p : nat -> type. "
+              "h : pi (0 x : ticket). p 2. %query all p _.")
+    for rule in ("next : token -> token.", "a : type. next : a -> token. back : token -> a."):
+        nested = sealed.format(sibling=rule)
+        for depth in (1, 2, 5):
+            paths = run(nested, "--bit-depth", str(depth))
+            assert paths == run(nested, "--bit-depth", str(depth), "--cold")
+            assert paths[-1] == "depth_exhausted"
+            assert sorted(bounded(r)[0] for r in paths[:-1]) == sorted("1"*i+"0" for i in range(depth))
+        assert "unresolved" in run(nested, "--draw-answers", error=True)
+    for rule in ("bad : nat -> token.", "a : type. bad : a -> token."):
+        nested = sealed.format(sibling=rule)
+        assert run(nested) == ["p 2", "unresolved"]
+        assert run(nested, "--bits", "1")[0].endswith(" unresolved")
+        assert "unresolved" in run(nested, "--draw-answers", error=True)
     # A stuck case facing a rigid head must see a constructor. A named
     # alias gives another spelling, not another constructor position.
     colors = """%data color : type where red : color. blue : color. %end.

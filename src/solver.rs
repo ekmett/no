@@ -68,8 +68,14 @@ pub(crate) mod snapshots {
     }
 }
 
+const READBACK_DEPTH: usize = 128;
+
 #[derive(Clone, Copy)]
 enum Goal {
+    ProofValue(Id, usize, usize),
+    ProofPremise(Id, usize),
+    LeaveProof(usize),
+    Unresolved,
     Conflict,
     Conclusion(Id, usize, usize),
     CompareConclusion([Id; 3]),
@@ -83,9 +89,17 @@ enum Goal {
     Field(FieldConstraint),
 }
 
+fn pending_bytes(pending: &Option<std::sync::Arc<[usize]>>) -> usize {
+    pending
+        .as_ref()
+        .map_or(0, |p| (2 + p.len()) * size_of::<usize>())
+}
+
 #[derive(Clone, Default)]
 struct State {
     plans: Option<std::sync::Arc<crate::frontend::Plans>>,
+    // Sorted rule indices shared only while building a private proof.
+    pending_proofs: Option<std::sync::Arc<[usize]>>,
     heap: Vec<Term>,
     history: History,
     // Append-only, sorted by the absolute address in this branch.
@@ -158,9 +172,10 @@ enum Value<'a> {
     Call(&'a str, &'a [Id]),
 }
 
-// The local renderer can run out of depth before LF replay starts.
-// A speculative candidate may decline that cutoff only.
+// An unsupported source operation cannot expose a data witness.
+// Only a speculative candidate may also decline a depth cutoff.
 enum ReadbackError {
+    Missing,
     TooDeep(&'static str),
     Invalid(&'static str),
 }
@@ -168,6 +183,7 @@ enum ReadbackError {
 impl From<ReadbackError> for String {
     fn from(error: ReadbackError) -> Self {
         match error {
+            ReadbackError::Missing => "missing LF operand evidence".into(),
             ReadbackError::TooDeep(msg) | ReadbackError::Invalid(msg) => msg.into(),
         }
     }
@@ -1383,6 +1399,14 @@ impl State {
         })
     }
     fn enter_rule(&mut self, program: &Program, rule: usize, args: &[Id], id: Id) {
+        if self
+            .pending_proofs
+            .as_ref()
+            .is_some_and(|pending| pending.binary_search(&rule).is_ok())
+        {
+            self.goals.push(Goal::Unresolved);
+            return;
+        }
         self.enter_frame(&program.clauses[rule], args, id, Some((program, rule)));
     }
     fn enter(&mut self, c: &Clause, args: &[Id], id: Id) {
@@ -1431,7 +1455,18 @@ impl State {
         }
         self.indices
             .extend(c.indices.iter().map(|&(i, n)| (off + i, n)));
+        // The continuation below a private premise owns its depth.
+        // Returning from it restores the parent's context for siblings.
+        let parent = match self.goals.last() {
+            Some(Goal::ProofValue(_, _, depth)) => Some(*depth),
+            Some(Goal::LeaveProof(depth)) => Some(*depth),
+            _ => None,
+        };
         for &g in c.body.iter().rev() {
+            if let Some(parent) = parent {
+                self.goals.push(Goal::ProofPremise(g + off, parent + 1));
+                continue;
+            }
             self.goals
                 .push(if rule.is_some_and(|(p, r)| p.positive_premise(r, g)) {
                     Goal::Prove(g + off)
@@ -1537,7 +1572,7 @@ impl State {
         depth: usize,
         prog: &Program,
     ) -> Result<String, ReadbackError> {
-        self.lf_value(id, p, depth, prog, false)
+        self.lf_value(id, p, depth, prog, false, None)
     }
 
     fn lf_value(
@@ -1547,14 +1582,30 @@ impl State {
         depth: usize,
         prog: &Program,
         integer: bool,
+        source: Option<&Query>,
     ) -> Result<String, ReadbackError> {
+        // Read only original application slots from the source. Once a
+        // variable is reached its value belongs to this search branch.
+        let expressed = source.and_then(|q| q.exhibited_operand(id));
+        if matches!(expressed,Some(Term::Call(f,_)) if !matches!(f.as_str(), "+" | "*" | "int_add" | "int_mul" | "sub"))
+        {
+            return Err(ReadbackError::Missing);
+        }
+        let slot = id;
+        let original = expressed.or_else(|| source.and_then(|q| q.pattern().get(id)));
+        let source = source.filter(|_| !matches!(original, Some(Term::Free)));
         let id = self.presentation(id);
-        if depth > 128 {
+        if depth > READBACK_DEPTH {
             return Err(ReadbackError::TooDeep("certificate too deep"));
         }
         // A closed application's numeric index is for comparison. Keep
         // its LF spine and charge every level of certificate readback.
-        if !matches!(&self.heap[id], Term::Call(f, xs) if !xs.is_empty() && arithmetic(f, xs.len()).is_none())
+        let shown = match original {
+            Some(Term::Call(f, xs)) => Some((f, xs)),
+            _ => None,
+        };
+        if shown.is_none()
+            && !matches!(&self.heap[id], Term::Call(f, xs) if !xs.is_empty() && arithmetic(f, xs.len()).is_none())
         {
             if let Some(n) = self.num(id, p) {
                 return Ok(Self::numeral(p, n, integer));
@@ -1566,30 +1617,44 @@ impl State {
             };
             let mut parts = Vec::new();
             for item in items {
-                parts.push(self.lf_value(item, p, depth + 1, prog, integer)?);
+                parts.push(self.lf_value(item, p, depth + 1, prog, integer, source)?);
             }
             let mut text = parts.join(", ");
             if let Some(t) = tail {
                 text.push_str(" | ");
-                text.push_str(&self.lf_term(t, p, depth + 1, prog)?);
+                text.push_str(&self.lf_value(t, p, depth + 1, prog, false, source)?);
             }
             return Ok(format!("[{text}]"));
         }
-        let Term::Call(f, args) = &self.heap[self.get(id)] else {
-            return Err(ReadbackError::Invalid(
-                "certificate expects a ground LF application",
-            ));
+        let (f, args) = match (shown, &self.heap[id]) {
+            (Some((f, args)), _) | (None, Term::Call(f, args)) => (f.as_str(), args),
+            _ => {
+                return Err(ReadbackError::Invalid(
+                    "certificate expects a ground LF application",
+                ))
+            }
         };
         if matches!(self.head_index(self.get(id)), Some(HeadIndex::Private)) {
             return Err(ReadbackError::Invalid(
                 "opaque index outside the source scope",
             ));
         }
+        if prog.projection(f).is_some() {
+            // Only checked ordinary arrow premises are admitted here.
+            return Self::named_evidence(prog, f, args.len(), |i, s| {
+                s.push_str(&self.lf_term(args[i], p, depth + 1, prog)?);
+                Ok(())
+            });
+        }
         if integer && prog.returns_nat(f, args.len()) {
-            let item = self.lf_term(id, p, depth + 1, prog)?;
+            let item = self.lf_value(slot, p, depth + 1, prog, false, source)?;
             return Ok(format!("(of_nat {item})"));
         }
-        let name = builtin::spelling(f);
+        let name = match f {
+            "+" if shown.is_some() => "add",
+            "*" if shown.is_some() => "mul",
+            _ => builtin::spelling(f),
+        };
         if !name.split("::").all(|x| {
             !x.is_empty()
                 && x.bytes()
@@ -1601,16 +1666,31 @@ impl State {
             return Ok(name.to_owned());
         }
         if f == builtin::OFFER && args.len() == 2 {
-            let left = self.lf_term(args[0], p, depth + 1, prog)?;
-            let right = self.lf_term(args[1], p, depth + 1, prog)?;
+            let left = self.lf_value(args[0], p, depth + 1, prog, false, source)?;
+            let right = self.lf_value(args[1], p, depth + 1, prog, false, source)?;
             return Ok(format!("<{}, {}>", left, right));
         }
         let mut out = format!("({}", name);
+        let mut omitted = false;
         for (i, &arg) in args.iter().enumerate() {
+            let implicit = self.reconstruct && prog.implicit(f, i);
+            // Preserve any actual assignment. Leave an inserted open
+            // parameter to the same LF inference as the source.
+            if implicit && source.is_some_and(|q| q.inserted_implicit(arg)) && self.free(arg) {
+                omitted = true;
+                continue;
+            }
+            if implicit && omitted {
+                // Braces select the next implicit parameter. A later
+                // assignment cannot move across the omitted one.
+                return Err(ReadbackError::Missing);
+            }
+            omitted = false;
             out.push(' ');
-            let signed = self.integer_list(prog, f, i, arg, |j| args.get(j).copied());
-            let term = self.lf_value(arg, p, depth + 1, prog, signed)?;
-            if self.reconstruct && prog.implicit(f, i) {
+            let signed = self.integer_list(prog, f, i, arg, |j| args.get(j).copied())
+                || expressed.is_some() && source.is_some_and(|q| q.integer_field(arg));
+            let term = self.lf_value(arg, p, depth + 1, prog, signed, source)?;
+            if implicit {
                 out.push('{');
                 out.push_str(&term);
                 out.push('}');
@@ -1702,7 +1782,7 @@ impl State {
         depth: usize,
         prog: &Program,
     ) -> Result<String, ReadbackError> {
-        if depth > 128 {
+        if depth > READBACK_DEPTH {
             return Err(ReadbackError::TooDeep("derivation too deep"));
         }
         let Some(instance) = index.get(id) else {
@@ -1728,23 +1808,8 @@ impl State {
             let r = self.evidence(index, r, p, depth + 1, prog)?;
             return Ok(format!("<{l}, {r}>"));
         }
-        let projection = prog.projection(&instance.name);
-        let mut s = projection.map_or(&instance.name, |p| &p.source).clone();
-        let mut steps = projection.into_iter().flat_map(|p| &p.steps).peekable();
-        let mut applied = 0;
-        for i in 0..=instance.args.len() {
-            while let Some(&(_, first)) = steps.next_if(|(at, _)| *at == i) {
-                if i > applied {
-                    s = format!("({s})");
-                }
-                applied = i;
-                let select = if first { "fst" } else { "snd" };
-                s = format!("({select} {s})");
-            }
-            let Some(&arg) = instance.args.get(i) else {
-                break;
-            };
-            s.push(' ');
+        Self::named_evidence(prog, &instance.name, instance.args.len(), |i, s| {
+            let arg = instance.args[i];
             match arg {
                 Argument::Explicit(x) | Argument::Implicit(x) => {
                     let signed = self.integer_list(prog, &instance.name, i, x, |j| match instance
@@ -1754,7 +1819,7 @@ impl State {
                         Argument::Explicit(y) | Argument::Implicit(y) => Some(*y),
                         _ => None,
                     });
-                    let term = self.lf_value(x, p, depth + 1, prog, signed)?;
+                    let term = self.lf_value(x, p, depth + 1, prog, signed, None)?;
                     if matches!(arg, Argument::Implicit(_)) {
                         s.push('{');
                         s.push_str(&term);
@@ -1766,8 +1831,38 @@ impl State {
                 Argument::Premise(x) => s.push_str(&self.evidence(index, x, p, depth + 1, prog)?),
                 Argument::Decide => s.push_str("decide"),
             }
+            Ok(())
+        })
+    }
+    // A projection can appear directly in the proof or as the value
+    // of an erased argument. In both cases selectors interleave with
+    // applications at the positions declared by the source.
+    fn named_evidence(
+        prog: &Program,
+        name: &str,
+        arity: usize,
+        mut field: impl FnMut(usize, &mut String) -> Result<(), ReadbackError>,
+    ) -> Result<String, ReadbackError> {
+        let projection = prog.projection(name);
+        let mut s = projection.map_or(name, |p| p.source.as_str()).to_owned();
+        let mut steps = projection.into_iter().flat_map(|p| &p.steps).peekable();
+        let mut applied = 0;
+        for i in 0..=arity {
+            while let Some(&(_, first)) = steps.next_if(|(at, _)| *at == i) {
+                if i > applied {
+                    s = format!("({s})");
+                }
+                applied = i;
+                let select = if first { "fst" } else { "snd" };
+                s = format!("({select} {s})");
+            }
+            if i == arity {
+                break;
+            }
+            s.push(' ');
+            field(i, &mut s)?;
         }
-        if instance.args.len() > applied {
+        if arity > applied {
             s = format!("({s})");
         }
         Ok(s)
@@ -1784,10 +1879,12 @@ impl State {
     ) -> Result<Option<String>, String> {
         let mut render = || -> Result<String, ReadbackError> {
             let proof = self.evidence(index, query.root, p, 0, prog)?;
-            let goal = self.lf_term(query.root, p, 0, prog)?;
+            let source = self.hidden_values(query).next().map(|_| query);
+            let goal = self.lf_value(query.root, p, 0, prog, false, source)?;
             Ok(format!("%check {proof} : {goal}.\n"))
         };
         let mut cert = match render() {
+            Err(ReadbackError::Missing) => return Ok(None),
             Err(ReadbackError::TooDeep(_)) if speculative => return Ok(None),
             result => result?,
         };
@@ -1837,6 +1934,15 @@ impl State {
         }
     }
 
+    // A still-open inserted type parameter can be inferred when the
+    // claim is checked. Keep every actual assignment, explicit source
+    // slot and data family that can still require a paid choice.
+    fn hidden_values<'a>(&'a self, q: &'a Query) -> impl Iterator<Item = Id> + 'a {
+        q.hidden_operands().filter_map(|(slot, family)| {
+            (family.is_some() || !q.inserted_implicit(slot) || !self.free(slot)).then_some(slot)
+        })
+    }
+
     // Check the whole answer, including arguments outside an LF claim.
     // Sharing and display depth have no bearing on whether a value is closed.
     fn ground(&self, query: &Query, p: &mut Pool) -> bool {
@@ -1847,6 +1953,7 @@ impl State {
         if op == "=" && args.len() == 2 {
             work.extend(query.bindings.iter().map(|&(_, i)| i));
         }
+        work.extend(self.hidden_values(query));
         // A ground public tuple can still depend on an open parameter
         // of a constructor. Every argument needed by evidence must close.
         for instance in &self.proofs {
@@ -1914,7 +2021,7 @@ impl State {
         prog: &Program,
         integer: bool,
     ) -> Result<String, DisplayError> {
-        if depth > 128 {
+        if depth > READBACK_DEPTH {
             return Err(DisplayError::TooDeep);
         }
         match self.value(id, p).ok_or(DisplayError::Open)? {
@@ -1935,6 +2042,12 @@ impl State {
                 Ok(out)
             }
             Value::Call(f, args) => {
+                if prog.projection(f).is_some() {
+                    return self.lf_term(id, p, depth, prog).map_err(|e| match e {
+                        ReadbackError::TooDeep(_) => DisplayError::TooDeep,
+                        _ => DisplayError::Open,
+                    });
+                }
                 if integer && prog.returns_nat(f, args.len()) {
                     let item = self.render(id, p, depth + 1, prog)?;
                     return Ok(if args.is_empty() {
@@ -1952,7 +2065,7 @@ impl State {
                         s.push('{');
                         s.push_str(&a);
                         s.push('}');
-                    } else if matches!(&self.heap[self.presentation(j)],Term::Call(_,xs) if !xs.is_empty())
+                    } else if matches!(&self.heap[self.presentation(j)],Term::Call(name,xs) if !xs.is_empty() && prog.projection(name).is_none())
                         || a.starts_with('-')
                     {
                         s.push('(');
@@ -3013,7 +3126,13 @@ fn drive(
     let trial = &mut replay.trial;
     loop {
         let choice = loop {
-            if *budget == 0 || !within_limits(s.heap.len(), suspended) {
+            // Reading a proof into a value needs one heap node per
+            // selected instance. Check the whole allocation up front.
+            let heap = match s.goals.last() {
+                Some(Goal::ProofValue(_, start, _)) => s.heap.len() + (s.proofs.len() - *start),
+                _ => s.heap.len(),
+            };
+            if *budget == 0 || !within_limits(heap, suspended) {
                 if matches!(output, Output::Census(..)) {
                     return Err(if *budget == 0 {
                         "budget_exhausted"
@@ -3032,10 +3151,60 @@ fn drive(
                 return Ok(out);
             }
             *budget -= 1;
-            let job = s.goals.pop();
+            // A domain check is the final query obligation. Ordinary
+            // propagation runs first. A still-open domain can acquire
+            // more information from the next erased proof assignment.
+            let mut job = s.goals.pop();
+            if let Some(saved @ Goal::Field(FieldConstraint::Domain(check))) = job {
+                if s.delayed.is_empty() {
+                    match prog.selected_domain(
+                        output.kernel(),
+                        p,
+                        &s.heap,
+                        &s.indices,
+                        (query, check),
+                        budget,
+                    ) {
+                        Ok(Some(true)) => continue,
+                        Ok(Some(false)) => break None,
+                        Ok(None) if (reconstruct || certify) && !s.ground(query, p) => (),
+                        Ok(None) => {
+                            unresolved = true;
+                            break None;
+                        }
+                        Err(_) if *budget == 0 => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+                s.goals.push(saved);
+                job = None;
+            }
             let conversion = convert.then_some((prog, &mut *budget));
             let step = match job {
                 Some(Goal::Conflict) => Step::Fail,
+                Some(Goal::Unresolved) => {
+                    unresolved = true;
+                    break None;
+                }
+                Some(Goal::LeaveProof(..)) => Step::Done,
+                Some(Goal::ProofPremise(id, depth)) => {
+                    if depth > READBACK_DEPTH {
+                        unresolved = true;
+                        break None;
+                    }
+                    s.goals.push(Goal::LeaveProof(depth));
+                    s.goals.push(Goal::Run(id));
+                    Step::Done
+                }
+                Some(Goal::ProofValue(wire, start, _)) => {
+                    match s.build_witness(wire, start, budget) {
+                        Some(step) => step,
+                        None => {
+                            *budget = 0;
+                            continue;
+                        }
+                    }
+                }
                 Some(Goal::Conclusion(id, rule, off)) => s.conclusion(id, rule, off, prog, budget),
                 Some(Goal::Subject(wire, rule, refine)) => {
                     use crate::frontend::SubjectIndices;
@@ -3178,6 +3347,7 @@ fn drive(
                 Some(Goal::Field(FieldConstraint::Index(a, b))) => {
                     s.index_equation(a, b, prog, p, conversion)
                 }
+                Some(Goal::Field(FieldConstraint::Domain(_))) => unreachable!(),
                 Some(Goal::Field(FieldConstraint::Element(a, b))) => {
                     match (s.list_type(a, prog), s.list_type(b, prog)) {
                         (Some(x), Some(y)) if x == y => Step::Done,

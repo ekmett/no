@@ -158,6 +158,89 @@ with tempfile.TemporaryDirectory() as tmp:
             assert run(no, "--proof", "--bits", bits, source) == text
             assert run(no, "--proof-graph", "--bits", bits, source) == graph
 
+    # An erased argument can contain a tree of ordinary premises.
+    # Its proof choices and labels must agree with a direct arrow.
+    stamps = ("ink : type. light : ink. dark : ink. pigment : type = ink. "
+              "stamp : type. seal : pigment -> stamp. ticket : type. "
+              "both : stamp -> stamp -> ticket. p : nat -> type. hidden : ")
+    proofs = [f"(both (seal {x}) (seal {y}))" for x in ("light", "dark")
+              for y in ("light", "dark")]
+    weighted = ("--draw", "--weight", "light=3")
+    source.write_text(stamps + "ticket -> p 2. %query all p _.")
+    reference = run(no, *weighted, source)
+    program = stamps + "pi (0 t : ticket). p 2. "
+    source.write_text(program + "%query all p _.")
+    assert run(no, *weighted, source) == run(no, *weighted, "--cold", source) == reference
+    assert run(no, "--draw-answers", source).splitlines() == ["p 2"]
+    source.write_text(program + "%query p _.")
+    for n, proof in enumerate(proofs):
+        text = f"%check (hidden {proof}) : (p 2)."
+        graph = compile_proof(source, text)
+        assert run(no, "--bits", f"{n:02b}", "--proof-graph", source) == graph
+    # A repeated wire chooses one ticket. Different tickets can be
+    # constructed independently when the premise is absent.
+    for premise, expected in [("same x y ->", len(proofs)), ("", len(proofs)**2)]:
+        src = stamps.split("hidden :")[0] + "same : ticket -> ticket -> type. eqT : same X X. "
+        source.write_text(src + f"r : pi (0 x y : ticket). {premise} p 2. %query all p _.")
+        draws = run(no, *weighted, source)
+        assert draws == run(no, *weighted, "--cold", source) and len(draws.splitlines()) == expected
+
+    # The recursive interval may itself contain valid proofs. Search
+    # cannot close it, and must still find the direct proof on either side.
+    for bit, arms in [("0", "tick : token. step : token -> token."),
+                      ("1", "step : token -> token. tick : token.")]:
+        source.write_text("token : type. " + arms +
+                          " p : nat -> type. hidden : pi (0 x : token). p 2. %query p _.")
+        branch = str(1-int(bit))
+        for depth in (0, 1, 5):
+            value = "(step " * depth + "tick" + ")" * depth
+            graph = compile_proof(source, f"%check (hidden {value}) : (p 2).")
+            assert run(no, "--proof-graph", "--bits", branch*depth+bit, source) == graph
+        assert run(no, "--bits", branch, source).endswith(" need_bit 2\n")
+        source.write_text(source.read_text().replace("p 2.", "p 3."))
+        verify(source, graph, reject=True)
+
+    # A higher-order rule with a projected suspension still owns its
+    # original interval. The same result under an unprojected alias
+    # cannot be accounted for by a different pending rule.
+    facts = "token : type. tick : token. higher : (token -o token) -> token. "
+    ask = "p : nat -> type. hidden : pi (0 x : token). p 2. %query p _."
+    source.write_text(facts + ask)
+    verify(source, "%check (hidden (higher (x => x))) : (p 2).")
+    assert run(no, "--bits", "0", "--proof", source).strip() == "%check (hidden tick) : (p 2)."
+    assert run(no, "--bits", "1", source).endswith(" unresolved\n")
+    run(no, "--draw-answers", source, reject=True)
+    source.write_text(facts + "alias : type = token. other : (token -o token) -> alias. " + ask)
+    assert run(no, "--bits", "-", source).endswith(" unresolved\n")
+
+    # Projections on the owner and inside a proof value use the same
+    # source convention, including arguments before and after a selector.
+    source.write_text("token : type. tick : token. ticket : type. wrap : token -> ticket. "
+                      "p : nat -> type. h : pi (0 x : ticket). p 1 & p 2. %query p _.")
+    graph = compile_proof(source, "%check (snd (h (wrap tick))) : (p 2).")
+    assert run(no, "--bits", "1", "--proof-graph", source) == graph
+    for offer, values in [
+        ("both : token & token.", ["(fst both)", "(snd both)"]),
+        ("ink : type. mark : ink. both : ink -> ((ink -> token) & token).",
+         ["((fst (both mark)) mark)", "(snd (both mark))"]),
+        ("both : token & (token & token).",
+         ["(fst both)", "(fst (snd both))", "(snd (snd both))"]),
+    ]:
+        family = ("token : type. tick : token. " + offer +
+                  " ticket : type. wrap : token -> ticket. p : nat -> type. "
+                  "h : pi (0 x : ticket). p 2. ")
+        source.write_text(family + "%query all p _.")
+        opts = ("--weight", "both=3")
+        rows = run(no, "--draw", *opts, source)
+        assert rows == run(no, "--draw", "--cold", *opts, source)
+        assert run(no, "--draw-answers", source).strip() == "p 2"
+        source.write_text(family + "%query p _.")
+        expected = [compile_proof(source, f"%check (h (wrap {term})) : (p 2).")
+                    for term in ["tick", *values]]
+        actual = [run(no, "--proof-graph", "--bits", line.split()[0], *opts, source)
+                  for line in rows.splitlines()]
+        assert sorted(actual) == sorted(expected)
+
     # Each scalar tag has exactly one possible derivation. Use the checker
     # to decide which facts match, independently of either search path.
     terms = ("red", "blue", "alias", "(f red)", "(f blue)")
@@ -756,6 +839,9 @@ with tempfile.TemporaryDirectory() as tmp:
                       "red => cost u | blue => 3 end. hit : p u. "
                       "r : color -> type = x => lt (f x) 1. %query r _.")
     assert run(no, "--proof-graph", source) == compile_proof(source, "%check hit : (r red).")
+    # Proof projections are not subject constructors for neutral operands.
+    source.write_text(family + "pair : color & color. hit : p u. %query all p _.")
+    assert run(no, source).strip() == "unresolved"
     family += "opaque : color -> color. "
     source.write_text(family + "hit : p u. %query all p _.")
     assert run(no, source).strip() == "unresolved"
@@ -2536,6 +2622,77 @@ with tempfile.TemporaryDirectory() as tmp:
         verify(source, compact, reject=True)
         verify(source, full, reject=True)
 
+    # A compact number can omit an index forced by the checked type
+    # of a later argument. The index itself need not be a number.
+    keys = ("key : nat -> type. r : key 2. s : key 3. "
+            "cost : {0 n : nat} -> key n -> nat = n k => 2. "
+            "p : nat -> type. ok : p 3. ")
+    compact = "%check ok : p 3."
+    source.write_text(keys + "%query p (add (cost r) 1).")
+    compile_proof(source, "%check ok : p (add (cost r) 1).")
+    compile_proof(source, compact)
+    verify(source, run(no, "--proof-graph", source))
+    assert run(no, "--draw-answers", source).strip() == "p 3"
+    for body, valid in [("key n", True), ("key 2", False)]:
+        source.write_text(keys + f"f : {{0 n : nat}} -> {body} -> nat = n k => 2. "
+                          "%query p (add (f r) 1).")
+        compile_proof(source, "%check ok : p (add (f {2} r) 1).")
+        verify(source, compact, reject=not valid)
+    # A value from another field pins both the argument and its type.
+    # An unrelated sibling cannot change the same inferred index.
+    family = keys + ("score : {0 n : nat} -> key n -> key n -> nat = n x y => 2. "
+                     "q : key 2 -> nat -> type. hit : q r 3. ")
+    for arg in ("r", "s"):
+        source.write_text(family + f"%query q X (add (score X {arg}) 1).")
+        verify(source, "%check hit : q r 3.", reject=arg != "r")
+    # The later sibling can fix a nested implicit, but two missing
+    # indices alone supply no value. A calculated index must replay.
+    for args, valid in [("item X", True), ("X item", True), ("item item", False)]:
+        source.write_text(family + "item : {0 n : nat} -> key n. "
+                          f"%query q X (add (score {args}) 1).")
+        verify(source, "%check hit : q r 3.", reject=not valid)
+    source.write_text(family + "mk : pi (0 n : nat). key n. "
+                      "%query q X (add (score (mk (add Y 1)) X) 1).")
+    compile_proof(source, "%check hit : q r 3. %inputs 1.")
+    verify(source, "%check hit : q r 3. %inputs 2.", reject=True)
+    source.write_text(color + "f : {0 a : type} -> a -> nat = a x => 2. "
+                      "p : color -> nat -> type. hit : p red 3. %query p X (add (f X) 1).")
+    compile_proof(source, "%check hit : p red 3.")
+
+    # An omitted type can follow from the checked red argument. Its
+    # fresh parameter is not an additional data witness to enumerate.
+    poly = (color + "blue : color. f : {0 a : type} -> a -> nat = a x => 2. "
+            "p : nat -> type. ok : p 3. ")
+    source.write_text(poly + "%query p (add (f red) 1).")
+    compile_proof(source, run(no, "--proof", source))
+    verify(source, run(no, "--proof-graph", source))
+    assert run(no, "--draw-answers", source).strip() == "p 3"
+
+    # The same operation can also hide a real choice and use a
+    # nonnegative signed input. Replay still needs both assignments.
+    source.write_text(poly + "get : {0 a : type} -> a -> int -> nat = a x y => 2. "
+                      "erase : color -> nat = c => 1. q : int -> nat -> type. hit : q 2 3. "
+                      "%query q (add Y 0) (add (get red Y) (erase X)).")
+    answer = run(no, "--draw-answers", "--proof", source)
+    compile_proof(source, answer)
+    verify(source, replace(answer, "%inputs 2.", "%inputs 3."), reject=True)
+    verify(source, "%check hit : q 2 3. %inputs 2.", reject=True)
+
+    # A free data index without a forcing equation is still chosen.
+    source.write_text(poly + "h : {0 i : color} -> color -> nat = i c => 2. "
+                      "%query p (add (h red) 1).")
+    verify(source, run(no, "--proof-graph", source))
+    source.write_text(source.read_text().replace("%query ", "%query all "))
+    paths = run(no, "--bit-depth", "10", source).splitlines()
+    assert len(paths) == 2 and all(line.endswith(" p 3") for line in paths)
+
+    # The same input can be pinned in a different operation, in either order.
+    for first, second in (("f", "g"), ("g", "f")):
+        source.write_text("f : {0 a : type} -> a -> nat = a x => 2. "
+                          "g : int -> nat = x => 2. p : int -> nat -> nat -> type. "
+                          f"ok : p 2 3 3. %query p (add X 0) (add ({first} X) 1) (add ({second} X) 1).")
+        verify(source, "%check ok : p 2 3 3. %inputs 2.")
+
     # Here the hidden type has no unique source. The displayed call
     # supplies it, whereas the arithmetic input and result alone cannot.
     source.write_text("f : {0 a : type} -> a -> nat = a x => 2. "
@@ -2543,6 +2700,78 @@ with tempfile.TemporaryDirectory() as tmp:
                       "%query p (add X 0) (add (f X) 1).")
     compile_proof(source, "%check ok : p 2 (add (f {int} 2) 1). %inputs 2.")
     verify(source, "%check ok : p 2 3. %inputs 2.", reject=True)
+
+    # An arithmetic result can hide the only occurrence of a data
+    # witness. Ordinary and paid readback both need the actual binding.
+    paint = """%data color : type where red : color. blue : color. %end.
+        cost : color -> nat = c => case c of red => 0 | blue => 1 end.
+        price = cost. erase : color -> nat = c => 0.
+        pair : nat -> nat -> type. ok : pair 1 1.
+    """
+    price = "(add (price X) 1)"
+    source.write_text(paint + f"%query pair {price} {price}.")
+    assert run(no, source).strip() == "pair 1 1"
+    compile_proof(source, run(no, "--proof", source))
+    verify(source, run(no, "--draw-answers", "--proof-graph", source))
+    verify(source, "%check ok : pair 1 1.", reject=True)
+    verify(source, "%check ok : pair (add (price blue) 1) 1.", reject=True)
+    source.write_text(paint + "diff : pair 1 2. " + f"%query all pair {price} {price}.".replace("X", "_"))
+    assert set(run(no, source).splitlines()) == {"pair 1 1", "pair 1 2"}
+
+    # The subject red is fixed. Reading the case still needs a
+    # separate color for its unused parameter. Written variables
+    # share that choice, omitted arguments are fresh at each call.
+    cases = paint + "h : {0 c : color} -> color -> nat = c x => cost x. "
+    for argument, count in (("red", 4), ("{C} red", 2), ("{blue} red", 1)):
+        item = f"(add (h {argument}) 1)"
+        program = cases + f"%query pair {item} {item}."
+        source.write_text(program)
+        verify(source, run(no, "--proof-graph", source))
+        source.write_text(program.replace("%query ", "%query all "))
+        assert run(no, source).splitlines() == ["pair 1 1"] * count
+        paths = run(no, "--bit-depth", "12", source).splitlines()
+        assert len(paths) == count and all(path.endswith(" pair 1 1") for path in paths)
+        assert run(no, "--draw-answers", source).splitlines() == ["pair 1 1"]
+
+    # Either color is a valid witness when the function ignores its
+    # argument. Both displays still bind one shared variable.
+    slot = "(add (erase X) 1)"
+    erased = paint + f"%query pair {slot} {slot}."
+    source.write_text(erased)
+    evidence = [run(no, "--bits", bit, "--proof", source) for bit in ("0", "1")]
+    for claim in evidence:
+        compile_proof(source, claim)
+    verify(source, "%check ok : pair (add (erase red) 1) (add (erase blue) 1).", reject=True)
+    for color in ("red", "blue"):
+        source.write_text(erased.replace("X", color))
+        accepted = 0
+        for claim in evidence:
+            cert.write_text(claim)
+            accepted += invoke(checker, "--verify-proof", cert, source).returncode == 0
+        assert accepted == 1
+    source.write_text(erased.replace("%query ", "%query all "))
+    assert run(no, "--draw-answers", source).splitlines() == ["pair 1 1"]
+
+    source.write_text(paint + "p : int -> int -> type. signed : p 2 2. "
+                      "%query p Y (add (cost X) Y).")
+    compile_proof(source, run(no, "--proof", source))
+    verify(source, run(no, "--draw-answers", "--proof-graph", source))
+
+    # Widening must survive a compact child whose positive value
+    # is visibly signed only through an alias in a sibling field.
+    source.write_text(paint + "s : type = int. p : s -> s -> type. signed : p 2 3. "
+                      "%query p Y (mul (cost X) (add Y 1)).")
+    answer = run(no, "--proof", source)
+    compile_proof(source, answer)
+    verify(source, replace(answer, "%inputs 2.", "%inputs 3."), reject=True)
+    verify(source, run(no, "--draw-answers", "--proof-graph", source))
+
+    # An open family with non-nullary inhabitants cannot be covered
+    # by choosing only the directly visible constants.
+    source.write_text(erased.replace("%query", "more : color -> color. %query"))
+    assert run(no, source).strip() == "unresolved"
+    for args in (("--proof",), ("--proof-graph",), ("--draw-answers",)):
+        run(no, *args, source, reject=True)
 
     # Bind the actual source calculation and the arithmetic input reference.
     # Swapping addition operands preserves this value but changes the graph.
