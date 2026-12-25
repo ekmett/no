@@ -1867,44 +1867,158 @@ fn query_evidence(
     #[cfg(all(test, feature = "bench"))]
     k.answer_phase(Phase::ClaimElab);
     let goal = proof.elaborate(k, claim, None)?;
+    verify_query(
+        k,
+        q,
+        goal,
+        proof,
+        |proof, k| {
+            let mut inputs = Vec::new();
+            if !q.inputs().is_empty() {
+                proof.expect("%inputs")?;
+                for _ in q.inputs() {
+                    let minus = proof.eat("-");
+                    let digits = proof.peek();
+                    if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+                        return Err("expected integer query input".into());
+                    }
+                    #[cfg(all(test, feature = "bench"))]
+                    k.answer_input(inputs.len());
+                    for _ in digits.bytes() {
+                        k.tick()?;
+                    }
+                    inputs.push(if minus {
+                        k.pool.integer(&format!("-{digits}"))
+                    } else {
+                        k.pool.integer(digits)
+                    });
+                    proof.at += 1;
+                }
+                proof.expect(".")?;
+            }
+            Ok(inputs)
+        },
+        |proof, k| proof.elaborate(k, v, Some(goal)),
+    )
+}
+
+// A proposed graph and the text reader have exactly the same obligations.
+// Only an already checked goal can guide elaboration of a textual proof.
+fn verify_query<S>(
+    k: &mut Kernel,
+    q: &crate::frontend::Query,
+    goal: Id,
+    source: &mut S,
+    read_inputs: impl FnOnce(&mut S, &mut Kernel) -> Result<Vec<Word>, String>,
+    read_term: impl FnOnce(&mut S, &mut Kernel) -> Result<Id, String>,
+) -> Result<(Id, Id, Vec<Word>), String> {
     #[cfg(all(test, feature = "bench"))]
     k.answer_phase(Phase::ClaimCheck);
     k.check_closed(goal, TYPE, false)?;
     #[cfg(all(test, feature = "bench"))]
     k.answer_phase(Phase::Inputs);
-    let mut inputs = Vec::new();
-    if !q.inputs().is_empty() {
-        proof.expect("%inputs")?;
-        for _ in q.inputs() {
-            let minus = proof.eat("-");
-            let digits = proof.peek();
-            if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
-                return Err("expected integer query input".into());
-            }
-            #[cfg(all(test, feature = "bench"))]
-            k.answer_input(inputs.len());
-            for _ in digits.bytes() {
-                k.tick()?;
-            }
-            inputs.push(if minus {
-                k.pool.integer(&format!("-{digits}"))
-            } else {
-                k.pool.integer(digits)
-            });
-            proof.at += 1;
-        }
-        proof.expect(".")?;
-    }
+    let inputs = read_inputs(source, k)?;
     #[cfg(all(test, feature = "bench"))]
     k.answer_phase(Phase::Match);
     q.matches_claim(k, goal, &inputs)?;
     #[cfg(all(test, feature = "bench"))]
     k.answer_phase(Phase::ProofElab);
-    let term = proof.elaborate(k, v, Some(goal))?;
+    let term = read_term(source, k)?;
     #[cfg(all(test, feature = "bench"))]
     k.answer_phase(Phase::ProofCheck);
     k.check_closed(term, goal, true)?;
     Ok((goal, term, inputs))
+}
+
+/// Closed first-order syntax. References are local to a single proposal.
+/// The producer has no access to kernel addresses or signature mutation.
+pub enum Part<'a> {
+    Constant(&'a str),
+    Number(usize),
+    App(usize, usize),
+    Decide,
+}
+
+pub struct Proposal<'a> {
+    kernel: &'a mut Kernel,
+    query: &'a crate::frontend::Query,
+    nodes: Vec<(Id, usize)>,
+}
+
+impl Proposal<'_> {
+    pub fn push(&mut self, part: Part<'_>) -> Option<usize> {
+        let k = &mut self.kernel;
+        k.tick().ok()?;
+        let (node, depth) = match part {
+            Part::Constant(name) if self.query.in_scope(name) => (k.lookup(name).ok()?, 1),
+            Part::Constant(_) => return None,
+            Part::Number(n) => (k.push(Node::Num(Word::small(n))), 1),
+            Part::Decide => (k.push(Node::Decide), 1),
+            Part::App(f, x) => {
+                let &(f, a) = self.nodes.get(f)?;
+                let &(x, b) = self.nodes.get(x)?;
+                let depth = a.max(b) + 1;
+                if depth > crate::lf::MAX_CHECK_DEPTH {
+                    return None;
+                }
+                (k.push(Node::App(f, x)), depth)
+            }
+        };
+        self.nodes.push((node, depth));
+        Some(self.nodes.len() - 1)
+    }
+}
+
+/// An unsupported spine can use the ordinary reader with the remaining
+/// allowance. A rejected proof is a hard error. False means no ground answer.
+pub fn check_proposal(
+    k: &mut Kernel,
+    q: &crate::frontend::Query,
+    build: impl FnOnce(&mut Proposal<'_>) -> Option<(usize, usize)>,
+    text: impl FnOnce() -> Result<Option<String>, String>,
+) -> Result<bool, String> {
+    let mut left = 1_000_000;
+    if q.inputs().is_empty() && !k.signed && try_proposal(k, q, &mut left, build)? {
+        return Ok(true);
+    }
+    let Some(cert) = text()? else {
+        return Ok(false);
+    };
+    read_answer_with_budget(k, q, &cert, left, |_, _| Ok(()))?;
+    Ok(true)
+}
+
+fn try_proposal(
+    k: &mut Kernel,
+    q: &crate::frontend::Query,
+    left: &mut usize,
+    build: impl FnOnce(&mut Proposal<'_>) -> Option<(usize, usize)>,
+) -> Result<bool, String> {
+    let result = k.isolated(left, |k| {
+        let mut proposal = Proposal {
+            kernel: k,
+            query: q,
+            nodes: vec![],
+        };
+        let Some((goal, term)) = build(&mut proposal) else {
+            k.check_budget()?;
+            return Ok(false);
+        };
+        let root = |i: usize| {
+            proposal
+                .nodes
+                .get(i)
+                .map(|p| p.0)
+                .ok_or("invalid proposal root")
+        };
+        let (goal, term) = (root(goal)?, root(term)?);
+        verify_query(k, q, goal, &mut (), |_, _| Ok(Vec::new()), |_, _| Ok(term))?;
+        Ok(true)
+    });
+    if *left == 0 {
+        return Err("LF answer budget exhausted".into());
+    }
+    result
 }
 
 // A generated optimization law can consume its own allowance, but
@@ -2197,6 +2311,46 @@ mod tests {
             Parser::new("injected : void.")?.run(k, false)?;
             Ok("injected".into())
         });
+    }
+
+    #[test]
+    fn closed_proposals_obey_the_same_source_and_type_checks_as_text() {
+        let mut k = Kernel::new(100_000);
+        let mut source = Parser::new("p : nat -> type. a : p 0. b : p 1. %query p 0.").unwrap();
+        source.run(&mut k, false).unwrap();
+        let q = &source.program.queries[0];
+        let pool = k.pool().mark();
+        let before = k.push(Node::Decide);
+        for (n, proof, ok) in [(0, "a", true), (1, "b", false), (0, "b", false)] {
+            let text = format!("%check {proof} : p {n}.");
+            assert_eq!(check_answer(&mut k, q, &text).is_ok(), ok);
+            let proposal = try_proposal(&mut k, q, &mut 100_000, |g| {
+                let p = g.push(Part::Constant("p"))?;
+                let v = g.push(Part::Number(n))?;
+                Some((g.push(Part::App(p, v))?, g.push(Part::Constant(proof))?))
+            });
+            assert_eq!(proposal == Ok(true), ok);
+        }
+        assert!(try_proposal(&mut k, q, &mut 100_000, |_| Some((0, 0))).is_err());
+        let mut fuel = 1;
+        let exhausted = try_proposal(&mut k, q, &mut fuel, |g| {
+            g.push(Part::Number(0))?;
+            None
+        });
+        assert_eq!(fuel, 0);
+        assert!(exhausted.unwrap_err().contains("budget exhausted"));
+        assert_eq!(k.pool().mark(), pool);
+        assert_eq!(k.push(Node::Decide), before + 1);
+        assert!(k.declared("p") && k.declared("a") && k.declared("b"));
+        let stop = crate::lf::Interrupt::default();
+        k.set_interrupt(&stop);
+        stop.cancel();
+        assert!(try_proposal(&mut k, q, &mut 100_000, |g| {
+            g.push(Part::Number(0))?;
+            None
+        })
+        .unwrap_err()
+        .contains("cancelled"));
     }
 
     #[test]

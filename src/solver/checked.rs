@@ -1,0 +1,136 @@
+//! Read back a closed first-order search answer as explicit LF applications.
+use super::*;
+use crate::lf::NAT;
+use crate::lf_parse::{Part, Proposal};
+use std::collections::HashMap;
+
+struct Graph<'a, 'b> {
+    state: &'a State,
+    prog: &'a Program,
+    parts: &'a mut Proposal<'b>,
+    values: HashMap<(Id, usize), (Id, usize)>,
+}
+
+impl State {
+    pub(super) fn check_answer(
+        &self,
+        k: &mut Kernel,
+        q: &Query,
+        prog: &Program,
+        p: &mut Pool,
+    ) -> Result<bool, String> {
+        crate::lf_parse::check_proposal(
+            k,
+            q,
+            |parts| {
+                // Use the ordinary reader for primitive goals and computed
+                // operands that may require casts or explicit assignments.
+                if self.proofs.is_empty() || !q.setup.is_empty() {
+                    return None;
+                }
+                let mut graph = Graph {
+                    state: self,
+                    prog,
+                    parts,
+                    values: HashMap::new(),
+                };
+                let goal = graph.value(q.root, 0, 0)?;
+                Some((goal, graph.proof(q.root, 0)?))
+            },
+            || self.claim(q, p, prog),
+        )
+    }
+}
+
+impl Graph<'_, '_> {
+    fn constant(&mut self, name: &str) -> Option<Id> {
+        self.parts.push(Part::Constant(name))
+    }
+
+    fn field(&mut self, name: &str, i: usize, x: Id, depth: usize) -> Option<Id> {
+        let layers = match self.prog.domain(name, i) {
+            Element::Atom(n, NAT) => n,
+            _ => 0,
+        };
+        self.value(x, depth, layers)
+    }
+
+    fn app(&mut self, f: Id, x: Id) -> Option<Id> {
+        self.parts.push(Part::App(f, x))
+    }
+
+    // A shared search slot can have different element types at different
+    // occurrences. Only reuse values already built at least this deep.
+    fn value(&mut self, x: Id, depth: usize, layers: usize) -> Option<Id> {
+        if depth > 128 {
+            return None;
+        }
+        let id = self.state.presentation(x);
+        if let Some(&(v, at)) = self.values.get(&(id, layers)) {
+            if at >= depth {
+                return Some(v);
+            }
+        }
+        let result = match &self.state.heap[id] {
+            Term::Num(w) => self.parts.push(Part::Number(w.index_value()?))?,
+            Term::Call(name, args) => {
+                if arithmetic(name, args.len()).is_some() || self.state.head_index(id).is_some() {
+                    return None;
+                }
+                let mut f = self.constant(name)?;
+                for (i, &arg) in args.iter().enumerate() {
+                    let x = self.field(name, i, arg, depth + 1)?;
+                    f = self.app(f, x)?;
+                }
+                f
+            }
+            Term::Nil(_) | Term::Cons(..) if layers > 0 => {
+                let mut ty = self.constant("nat")?;
+                for _ in 1..layers {
+                    let list = self.constant("list")?;
+                    ty = self.app(list, ty)?;
+                }
+                if let Term::Cons(_, h, t) = self.state.heap[id] {
+                    let h = self.value(h, depth + 1, layers - 1)?;
+                    let t = self.value(t, depth + 1, layers)?;
+                    let cons = self.constant("cons")?;
+                    let at = self.app(cons, ty)?;
+                    let cell = self.app(at, h)?;
+                    self.app(cell, t)?
+                } else {
+                    let nil = self.constant("nil")?;
+                    self.app(nil, ty)?
+                }
+            }
+            _ => return None,
+        };
+        self.values.insert((id, layers), (result, depth));
+        Some(result)
+    }
+
+    fn proof(&mut self, id: Id, depth: usize) -> Option<Id> {
+        if depth > 128 {
+            return None;
+        }
+        if let Term::Call(name, args) = &self.state.heap[id] {
+            if self.prog.fused(name, args.len())
+                || matches!(name.as_str(), "lt" | "ne" | "int_lt" | "int_ne")
+            {
+                return self.parts.push(Part::Decide);
+            }
+        }
+        let instance = self.state.proofs.iter().find(|u| u.goal == id)?;
+        let mut f = self.constant(&instance.name)?;
+        for (i, &arg) in instance.args.iter().enumerate() {
+            let x = match arg {
+                Argument::Explicit(x) | Argument::Implicit(x) => {
+                    self.field(&instance.name, i, x, depth + 1)?
+                }
+                Argument::Premise(x) => self.proof(x, depth + 1)?,
+                Argument::Decide => self.parts.push(Part::Decide)?,
+            };
+            f = self.app(f, x)?;
+        }
+        Some(f)
+    }
+}

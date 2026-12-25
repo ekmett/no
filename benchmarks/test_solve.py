@@ -39,6 +39,20 @@ class Latency(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 observe("import time; print('a', flush=True); time.sleep(60)", timeout=0.1)
 
+    def test_reverse48(self):
+        # Long enough for shared tails in many different proof positions.
+        # Require a full checked answer, independent of any time or step count.
+        xs = [0, 1, 2, 3] * 12
+        goal = f"rev {cases.sequence(xs)}"
+        answer = f"{goal} {cases.sequence(xs[::-1])}"
+        program = cases.corpus()["reverse"].program
+        case = cases.Case(program, f"%query {goal} _.\n", (answer,))
+        binary = os.environ.get("NO", cases.ROOT / "target/release/no")
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "reverse.no"
+            source.write_text(case.program + case.query)
+            solve.observe(binary, source, case, 0, 30)
+
     def test_cli(self):
         binary = os.environ.get("NO", cases.ROOT / "target/release/no")
         with tempfile.TemporaryDirectory() as tmp:

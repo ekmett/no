@@ -6,6 +6,7 @@ mod ambient;
 #[cfg(all(test, feature = "bench"))]
 pub(crate) use ambient::validation;
 mod census;
+mod checked;
 #[path = "checkpoint.rs"]
 mod checkpoint;
 #[path = "db.rs"]
@@ -2313,7 +2314,12 @@ fn drive(
                         unresolved = true;
                         break None;
                     }
-                    if reconstruct {
+                    if let Output::Checked(k) = &mut output {
+                        if !s.check_answer(k, query, prog, p)? {
+                            unresolved = true;
+                            break None;
+                        }
+                    } else if reconstruct {
                         let Some(cert) = s.claim(query, p, prog)? else {
                             unresolved = true;
                             break None;
@@ -2322,11 +2328,7 @@ fn drive(
                             visit(&cert)?;
                             break None;
                         }
-                        if let Output::Checked(k) = &mut output {
-                            crate::lf_parse::check_answer(k, query, &cert)?;
-                        } else {
-                            return Ok(cert);
-                        }
+                        return Ok(cert);
                     } else if certify {
                         return s.certificate(query.root, p, prog);
                     }
