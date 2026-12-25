@@ -120,22 +120,33 @@ def outer (globals : List Ty) (ordinary : Nat) (precise := 0) : Scope :=
     simp only [empty,List.getElem?_nil]
     exact .none⟩
 
+-- Every new object shifts lexical proof addresses. It shifts linear
+-- positions only when that object itself needs one read.
+private theorem olderObject (s : Scope) (a : Ty) (j : Nat) :
+    Option.Rel (Good (a::s.objects) s.indices) s.locals[j]?
+      ((locate s.grades j).map (shift .proof)) := by
+  have valid := s.rank j
+  generalize s.locals[j]? = t, locate s.grades j = v at valid ⊢
+  cases valid with
+  | none => exact .none
+  | @some t v h =>
+    apply Option.Rel.some
+    obtain ⟨k,i⟩ := v
+    cases k <;> simp_all [shift,Good]
+
 def Scope.obj (s : Scope) (a : Ty) : Scope :=
   ⟨a::s.locals,a::s.objects,s.globals,s.ordinary,(.proof,.one)::s.grades,
     s.motives,s.types,s.indices,s.precise,by
     intro j
     cases j with
     | zero => exact .some rfl
-    | succ j =>
-      simp only [List.getElem?_cons_succ,locate,if_true]
-      have valid := s.rank j
-      generalize s.locals[j]? = t, locate s.grades j = v at valid ⊢
-      cases valid with
-      | none => exact .none
-      | @some t v h =>
-        apply Option.Rel.some
-        obtain ⟨k,i⟩ := v
-        cases k <;> simp_all [shift,Good]⟩
+    | succ j => exact olderObject s a j⟩
+
+def Scope.underObject (s : Scope) (q : Grade) (a : Ty) (h : q ≠ .one) : Scope :=
+  ⟨s.locals,a::s.objects,s.globals,s.ordinary,(.proof,q)::s.grades,
+    s.motives,s.types,s.indices,s.precise,by
+    intro j
+    simpa only [locate, if_neg h] using olderObject s a j⟩
 
 private theorem under {s : Scope} {k : Kind} (other : k ≠ .proof)
     (f : Ty → Ty) (nat : f (.base .nat) = .base .nat)
@@ -244,6 +255,20 @@ theorem Scope.supply_obj (s : Scope) (a : Ty) :
 theorem Scope.supply_index (s : Scope) :
     (s.underIndex .one).supply = s.fresh :: s.supply.map (Label.map weaken) := by
   simp [Scope.supply,Scope.underIndex,Scope.fresh,labels,labels_map]
+
+private theorem labels_skip {k : Kind} {q : Grade} (h : q ≠ .one) (keep gs n xs) :
+    labels keep ((k,q)::gs) n xs = labels keep gs (if k = .index then n-1 else n) xs := by
+  cases xs with
+  | nil => cases gs <;> rfl
+  | cons => simp [labels,h]
+
+theorem Scope.supply_underObject (s : Scope) {q : Grade} (a : Ty) (h : q ≠ .one) :
+    (s.underObject q a h).supply = s.supply := by
+  simp [Scope.supply,Scope.underObject,labels_skip h]
+
+theorem Scope.supply_underIndex (s : Scope) {q : Grade} (h : q ≠ .one) :
+    (s.underIndex q).supply = s.supply.map (Label.map weaken) := by
+  simp [Scope.supply,Scope.underIndex,h,labels_skip h,labels_map]
 
 -- Characterize the linear scan pointwise by the same lexical lookup
 -- that reconstructs the read. An index level counts from the outside.
@@ -415,6 +440,8 @@ theorem address_iff {s : Scope} {j : Nat} {e : Proof} :
 #print axioms Scope.supply_ty
 #print axioms Scope.supply_index
 #print axioms Scope.supply_obj
+#print axioms Scope.supply_underObject
+#print axioms Scope.supply_underIndex
 #print axioms index_iff
 #print axioms liveLevels_iff
 #print axioms index_mem

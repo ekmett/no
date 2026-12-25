@@ -434,9 +434,12 @@ Two obligations govern the next implementation steps.
   distinct natural variables in the subject let the planner abstract
   the goal and check the handler fibers. Each projected slot comes
   from a source-generated product and requires a subject-independent
-  motive. Both linkers still check every integer equation. This gives
-  exact source reconstruction. Conversion, general handler search,
-  inference at nonvariable indices and source-only induction remain open.
+  motive. [Induction handlers](BACKEND.md#reusable-operands-and-induction)
+  can use fresh linear hypotheses while their shared bundle consumes
+  no ambient linear inputs. Both linkers check every integer equation.
+  This gives exact source reconstruction. Conversion, general motive
+  inference at nonvariable indices and polymorphic methods with
+  interleaved motive arguments remain open.
 - **Projection.** The [reverse pass](formal/WireOpening.lean) reduces
   residual column openings to
   [three linear requests](BACKEND.md#three-requests-on-the-integer-opening)

@@ -620,8 +620,43 @@ This rule abstracts distinct natural variables. Every occurrence of
 each selected variable becomes a formal parameter, including inside
 type arguments. A literal or repeated variable can admit different
 motives with the same instance. The planner leaves such cases to
-[graph-based checking](#proving-typing-and-linear-usage), along with
-`_ind`. The source-only rule does not infer subject-dependent bodies.
+[graph-based checking](#proving-typing-and-linear-usage). The
+source-only rule does not infer subject-dependent bodies.
+
+#### Reusable operands and induction
+
+```no
+p : nat -> type.
+z : p 0.
+join : pi (0 i j : nat). p i -o p (add j 1) -> p (add i j).
+%data tree : nat -> type where
+  leaf : tree 0.
+  fork : pi (0 i : nat) (1 l : tree i) (0 j : nat) (w r : tree (add j 1)).
+          tree (add i j).
+%end.
+%synth use : pi (0 n : nat). tree n -o p n.
+```
+
+The same source-only planner can check the following induction.
+
+```no
+use = n x => tree_ind (i b => p i) {n} x
+  <z, i l j r a b => join i j a b>.
+```
+
+The subject spends `x`. The handler bundle is reusable, so it must
+consume zero outer linear inputs. Each method can bind its own inputs.
+The recursive children `l` and `r` are erased in the method. Their
+hypotheses inherit the field grades. The call to `join` uses `a : p i`
+exactly once and can reuse `b : p (add j 1)`.
+
+Ordinary declarations use the same rule. The planner exchanges
+operands by **grade and type** together. Even at identical types, a
+linear address cannot discharge a reusable premise. A reusable
+function in scope and a lambda that calls it can give distinct
+openings. Each reconstructs its own proof, including the argument
+grades and lexical positions. A reusable natural operand requires
+an independent codomain so the planner can drop its binder.
 
 #### Sharing sites between locals and constants
 

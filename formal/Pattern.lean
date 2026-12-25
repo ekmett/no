@@ -243,6 +243,11 @@ private def index (d : Depth) (a b : Ix) (s : Answers) : Option Answers := do
     if i < d.n then
       guard (a = b)
       return s
+    -- An unrestricted lexical head can retain the natural variables
+    -- of its surrounding context beyond the declaration's own slots.
+    if d.n + s.indices.size ≤ i then
+      guard (b = .var (i - s.indices.size))
+      return s
     let x ← lowerIndex d.n b
     return { s with indices := ← assign s.indices (i-d.n) x }
   | .add x y,.add u v | .mul x y,.mul u v =>
@@ -265,6 +270,9 @@ mutual
     | .tvar i,_ =>
       if i < d.t then
         guard (a = b)
+        return s
+      if d.t + s.types.size ≤ i then
+        guard (b = .tvar (i - s.types.size))
         return s
       return { s with types := ← assign s.types (i-d.t) (← lowerType d.m d.t d.n b) }
     | .family p xs,.family q ys =>
@@ -338,6 +346,14 @@ private def parameters : Ty → Scheme
       sites := .input :: t.sites
       premises := premises
       domains := ⟨a,t.indices,t.types⟩ :: t.domains }
+  | .arr .many _ b =>
+    let t := parameters b
+    { t with sites := .input :: t.sites }
+  | .pi .many b =>
+    if (IndexEvents.strengthen? b).isSome then
+      let t := parameters b
+      { t with sites := .input :: t.sites, indices := t.indices+1 }
+    else { result := .pi .many b }
   | .pi .one b =>
     let t := parameters b
     let (site,domains) := if (IndexEvents.strengthen? b).isSome then
@@ -403,7 +419,10 @@ private def template : Ty → Option Template
     guard (xs.length = k)
     let args ← xs.mapM fun | .var i => some i | _ => none
     guard (sc.sites.all fun | .live _ => false | _ => true)
-    let domains := sc.domains.filter fun d => d.raw.fitsIn 0 sc.types sc.indices
+    -- Removing just this motive leaves outer lexical parameters
+    -- intact. A domain mentioning it fails the inverse weakening.
+    let domains := sc.domains.filterMap fun d => do
+      return {d with raw := ← lowerType 1 0 0 d.raw}
     return ⟨k,b,args,{sc with domains}⟩
   | _ => none
 
@@ -417,6 +436,11 @@ structure Declaration where
 
 def declarations (globals : List Ty) (start ordinary : Nat) : List Declaration :=
   (globals.zipIdx start).map fun (a,i) => ⟨i,a,decide (i < start + ordinary),parameters a,template a⟩
+
+def assumptions (objects : List Ty) (grades : List Kernel.Grade) : List Declaration :=
+  (objects.zip grades).zipIdx.filterMap fun
+    | ((a,.many),i) => some ⟨i,a,true,parameters a,template a⟩
+    | _ => none
 
 def Declaration.leaf (d : Declaration) := d.scheme.leaf
 
@@ -438,7 +462,8 @@ def sources (supply : List Ty) (globals : List Declaration) : Sources := Id.run 
     if let some t := d.higher then motives := t :: motives
     match d.scheme.result with
     | .family key _ => fixed := fixed.insert key
-    | .tvar slot => consumers := (slot,d.scheme)::consumers
+    | .tvar slot =>
+      if slot < d.scheme.types then consumers := (slot,d.scheme)::consumers
     | _ => continue
   return ⟨supply,supply.eraseDups,fixed,consumers,motives⟩
 
@@ -513,6 +538,7 @@ private def completeErased (src : Sources) (sc : Scheme) (seed : Answers) :
 private def Template.slots (t : Template) (s : Answers) : Option (List Nat) := do
   guard (t.rigid.resolved s)
   let slots ← t.arguments.mapM fun i => do
+    if s.indices.size ≤ i then return i-s.indices.size
     let some (.var j) ← s.indices[i]? | failure
     return j
   guard slots.Nodup
@@ -677,13 +703,13 @@ def Head.height (h : Head) (heights : List Nat) : Nat := Id.run do
 
 structure Heads where
   levels : List Nat
-  inputs : List Ty
+  inputs : List Port
   terms : List Head
   orders : Orders
 
 -- The same declaration can be specialized at different live indices.
 -- Group only heads that consume the same levels in the same order.
-private def group (levels : List Nat) (ds : List Ty) (e : Head) : List Heads → Work (List Heads)
+private def group (levels : List Nat) (ds : List Port) (e : Head) : List Heads → Work (List Heads)
   | [] => pure [⟨levels,ds,[e],{}⟩]
   | h::hs => do
     -- One group uses the declaration address as its inverse key.
@@ -708,11 +734,18 @@ private def replay (a : Ty) (sites : List Site) (s : Answers) (depth : Nat) :
   for site in sites do
     match site,t with
     | .input,.arr .one u b =>
-      steps := .input u :: steps
+      steps := .input (.linear u) :: steps
+      t := b
+    | .input,.arr .many u b =>
+      steps := .input (.shared u) :: steps
       t := b
     | .input,.pi .one b =>
       let some rest := IndexEvents.strengthen? b | failure
-      steps := .input (.base .nat) :: steps
+      steps := .input (.linear (.base .nat)) :: steps
+      t := rest
+    | .input,.pi .many b =>
+      let some rest := IndexEvents.strengthen? b | failure
+      steps := .input (.shared (.base .nat)) :: steps
       t := rest
     | .live i,.pi .one b =>
       let some x := s.indices[i]?.join | failure
@@ -749,7 +782,7 @@ private def search (a goal : Ty) (id depth : Nat) (sites : List Site) (tables : 
     -- Deferred arithmetic equalities must agree after specialization.
     let pins := Telescope.levels steps
     let ds := Telescope.inputs steps
-    if t != goal || !allow pins ds then return found
+    if t != goal || !allow pins (Port.demand ds) then return found
     group pins ds ⟨id,steps⟩ found
   | slot::rest,s,levels,found => do
     let mut found := found
@@ -762,22 +795,24 @@ private def search (a goal : Ty) (id depth : Nat) (sites : List Site) (tables : 
       found ← search a goal id depth sites tables allow rest next remaining found
     return found
 
--- A direct local or saturated global leaf can discharge a handler.
--- This is only an availability query. Selection still replays the
--- entire type, checks the leaf and recovers its actual declaration.
+-- A direct value or saturated leaf can discharge a handler. This
+-- is only an availability query. Selection still replays the full
+-- telescope and checks the actual declaration and usage.
 private def available (globals : List Declaration)
     (exposed : List Nat → List Ty → Bool) (a : Ty) : Work Bool := do
   if exposed [] [a] then return true
-  if let .both l r := a then
-    unless ← available globals exposed l do return false
-    return ← available globals exposed r
   for d in globals do
     spend
-    if !d.ordinary || !d.leaf then continue
+    if !d.ordinary then continue
+    if d.type == a then return true
+    if !d.leaf then continue
     let sc := d.scheme
     if sc.sites.any (fun | .live _ => true | _ => false) then continue
     let some args := matchTy {} sc.result a sc.empty | continue
     if sc.resolved args then return true
+  if let .both l r := a then
+    unless ← available globals exposed l do return false
+    return ← available globals exposed r
   return false
 termination_by structural a
 
@@ -795,7 +830,7 @@ private def higher (src : Sources) (globals : List Declaration) (t : Template) (
     let (target,steps) ← replay (normal a) t.rigid.sites s depth
     let ds := Telescope.inputs steps
     if target != goal then continue
-    if ← ds.allM (available globals exposed) then
+    if ← (Port.demand ds).allM (available globals exposed) then
       out ← group [] ds ⟨id,.motiveArg t.arity t.body p :: steps⟩ out
   return out
 
@@ -813,10 +848,15 @@ def select (src : Sources) (globals : List Declaration) (goal : Ty) (depth : Nat
     -- A projected declaration omits one argument from the motive's
     -- kind. It cannot be used directly as a first-class constant.
     if !declaration.ordinary then continue
+    -- A function value itself is a leaf when the requested type
+    -- includes its entire telescope, including on a repeated goal.
+    if leaves && declaration.type == goal then
+      found ← group [] [] ⟨declaration.id,[]⟩ found
+      continue
     let schema := declaration.scheme
     if leaves && !schema.leaf then continue
     let some args := matchTy {} schema.result goal schema.empty | continue
-    let flexible := match schema.result with | .tvar _ => true | _ => false
+    let flexible := match schema.result with | .tvar i => i < schema.types | _ => false
     let direct := flexible || !schema.resolved args
     let variants ← if direct then completeErased src schema args else pure [args]
     let variants := variants.filter schema.resolved

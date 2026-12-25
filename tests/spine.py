@@ -450,7 +450,8 @@ with tempfile.TemporaryDirectory() as tmp:
     reject_graph(swap_arguments(graph, 1, 2))
     reject_graph(graph.replace("const point_caseDep ", "const point_ind "))
     plan_for(point + "mark : pi (0 m : nat). p m 1 0. " + indexed + "p m b a.")
-    encode("m a b x => point_caseDep (i j s => p m j i) {a} {b} x (mark m)")
+    method = "m a b x => point_caseDep (i j s => p m j i) {a} {b} x (mark m)"
+    assert boundary(method) != boundary(method.replace("_caseDep", "_ind"))
 
     # The same operator can require two different abstractions in a
     # single application. Exchanging them preserves every input type.
@@ -496,6 +497,74 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(point + "%synth use : pi (0 m a : nat). point a a -o p m 1 0 -o p m a a.")
     compile_term("m a x h => point_caseDep (i j s => p m j i) {a} {a} x h")
     run(lean, "--spine-plan", source, reject=True)
+
+    # At an unrestricted site only fresh linear inputs may be spent.
+    # The hypotheses have different grades and arrive after the fields
+    # whose indices they refer to. Only the outer subject is captured.
+    plan_for("p : nat -> type. z : p 0. "
+             "join : pi (0 i j : nat). p i -o p (add j 1) -> p (add i j). "
+             "%data tree : nat -> type where leaf : tree 0. "
+             "fork : pi (0 i : nat) (1 l : tree i) (0 j : nat) (w r : tree (add j 1)). "
+             "tree (add i j). %end. %synth use : pi (0 n : nat). tree n -o p n.")
+    prove("induction", "n x => tree_ind (i b => p i) {n} x <z,i l j r a b => join i j a b>")
+
+    # The child and its induction hypothesis both have type chain 0.
+    # Reading the erased child preserves types and the linear footprint.
+    plan_for("%data chain : nat -> type where seed : chain 0. next : chain 0 -> chain 1. %end. "
+             "%synth use : pi (0 n : nat). chain n -o chain (add n 0).")
+    prefix = "n x => chain_ind (i t => chain (add i 0)) {n} x <seed,"
+    graph, read_ih = encode(prefix + "child ih => next ih>")
+    assert len({read_ih, encode(prefix + "child ih => next seed>")[1],
+                encode(prefix + "child => next>")[1]}) == 3
+    magic, *nodes = graph.splitlines()
+    step = next(i for i, row in enumerate(nodes) if row.startswith("const next "))
+    app = nodes.index(f"app {step} {nodes.index('var 0')}")
+    nodes[app] = f"app {step} {nodes.index('var 1')}"
+    reject_graph("\n".join([magic, *nodes]) + "\n")
+
+    # Both an unrestricted lexical handler and its eta expansion can
+    # fill this method. A linear handler cannot be promoted.
+    methods = data + "%synth use : pi (0 n : nat) (1 x : box n) (w h : a -o q 3). q n."
+    plan_for(methods)
+    start = "n x h => box_ind (i b => q i) {n} x "
+    graph, bare = encode(start + "h")
+    projected = start.replace("_ind", "_caseDep")
+    assert len({bare, encode(start + "(y => h y)")[1], encode(projected + "h")[1],
+                encode(projected + "(y => h y)")[1]}) == 4
+    plan_for(methods.replace("(w h", "(1 h"))
+    reject_graph(graph.replace("\npi w ", "\npi 1 "))
+
+    # Exchange works on grade and type together. Both heads spend
+    # the same sole address. Swapping the grades loses that witness.
+    mixed = (families + "c : p 3. f : p 3 -> p 3 -o q 0. g : p 3 -o p 3 -> q 0. "
+             "%synth use : pi (1 x : p 3). q 0.")
+    source.write_text(mixed.replace("(1 x", "(w x"))
+    bad = compile_term("x => f x c")
+    plan_for(mixed)
+    assert boundary("x => f c x") != boundary("x => g x c")
+    reject_graph(bad.replace("\npi w ", "\npi 1 "))
+
+    # Under a fresh lambda a captured reusable x is legal. Changing
+    # x to linear leaves one syntactic occurrence of every binder,
+    # but the handler would make the capture available repeatedly.
+    nested = ("a : type. b : type. q : nat -> type. f : a -o a -o b. g : a -o b. "
+              "join : a -o a -o a. k : (a -o b) -> a -o q 0. "
+              "%synth use : pi (1 x : a) (1 y : a). q 0.")
+    plan_for(nested.replace("(1 x", "(w x"))
+    capture, _ = encode("x y => k (z => f x z) y")
+    plan_for(nested)
+    encode("x y => k (z => g z) (join x y)")
+    reject_graph(capture.replace("\npi w ", "\npi 1 "))
+
+    # The lexical head keeps n across its own natural and motive
+    # binders. An unrestricted index has no linear address either.
+    plan_for("p : nat -> nat -> type. q : nat -> nat -> type. "
+             "%synth use : pi (0 n : nat) (w f : pi (0 r : nat -> type) (0 j : nat). "
+             "p n j -o r j) (0 i : nat) (1 x : p n i). q n i.")
+    encode("n f i x => f (m => q n m) i x")
+    plan_for("a : type. q : nat -> type. k : nat -> a -o q 0. c : nat. "
+             "%synth use : pi (w n : nat) (1 x : a) (0 j : nat) (w v : nat). q 0.")
+    assert len({encode(f"n x j v => k {i} x")[1] for i in ("n", "v", "c")}) == 3
 
     # Each branch sees the same input. A local matching the result
     # cannot discharge the subject on its own.

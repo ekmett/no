@@ -1069,8 +1069,18 @@ of the right arity. The projected product alone cannot supply a
 first-class function. The [telescope](PlanTelescope.lean) records the
 motive with its arity and checks both when reversing the application.
 
+[Reusable operands](../BACKEND.md#reusable-operands-and-induction)
+retain lexical variables and hide the outer linear addresses during
+search. A fresh lambda can introduce new addresses. For every actual
+filling, [`reusable_iff`](PlanApplication.lean) proves that the usage
+checker accepts promotion exactly when the route has no outstanding
+demand. Application replay constructs the corresponding
+`UseCount.Cert.many`. Erased children and reusable hypotheses can
+have the same type. The [binder laws](PlanBinding.lean) preserve
+their distinct lexical positions without allocating a linear address.
+
 Several declarations can share a tree of premises when the
-specialized linear input types form the same multiset.
+specialized inputs form the same multiset of grade and type pairs.
 `Pattern.Exchange.align_iff` characterizes this test. The first remaining
 occurrence of the required type supplies each argument. The permutation
 moves whole subtrees, including their nested head choices. `undo_move`
@@ -2807,6 +2817,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.PlanTree.Program.projection_slot and model](PlanTree.lean) | Every extra slot comes from a generated projection. A graph using a projected head has the same signature. | [Dependent cases](../BACKEND.md#inferring-a-dependent-case-motive) |
 | [No.Pattern.abstractMotive_eq_iff](PlanAbstract.lean) | Simultaneous abstraction is inverse to instantiation on canonical bodies at distinct variables. | [Reversed indices](../tests/spine.py) |
 | [No.PlanTree.projected_head](PlanApplication.lean) | A checked projected head first instantiates its motive at the declared arity. | [Bare-product rejection](../tests/spine.py) |
+| [No.PlanTree.reusable_iff](PlanApplication.lean) | For a captured term, the reusable argument check succeeds exactly at empty demand. | [Induction methods](../BACKEND.md#reusable-operands-and-induction) |
+| [No.PlanTree.bindUntracked_iff and introUntracked_iff](PlanBinding.lean) | Erased and reusable binders preserve the captured addresses and read back their lexical grades. | [Mixed binders](../tests/spine.py) |
 | [No.Pattern.Telescope.peel_apply and apply_stamp](PlanTelescope.lean) | Readback recovers all ordinary operands and the selected dependent arguments in a mixed telescope. | [Interleaved applications](../BACKEND.md#dependent-natural-arguments) |
 | [No.PlanTree.index_iff](PlanScope.lean) and [ranks_iff](PlanApplication.lean) | A dependent natural argument uses its own lexical variable and exact linear address. | [Live index](../examples/dependent.no) |
 | [No.PlanTree.complete, replay and unique](PlanTree.lean) | Each legal filling of a validated application tree has bounded cells at its declared offset. Distinct accepted records under one mixed plan give distinct proofs. | [Source-only plans](#linear-applications-from-the-source-alone) |

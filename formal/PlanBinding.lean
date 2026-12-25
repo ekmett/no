@@ -27,6 +27,28 @@ theorem closeObject {s : Scope} {a b e} (body : Complete (s.obj a) b e) :
   rw [show (s.obj a).locals.length = s.locals.length+1 from rfl,full_step] at body
   exact body
 
+-- A reusable or erased binder changes the lexical context but leaves
+-- the complete pair of linear weight and occurrence count untouched.
+theorem untracked_object {s : Scope} {a b e q used} (h : q ≠ .one) :
+    Result s (.arr q a b) (.lam q e) used ↔
+      Result (s.underObject q a h) b e used := by
+  cases q with
+  | one => contradiction
+  | zero | many =>
+    simp [Result,Proof.fitsIn,Index.check,Proof.flow,Quantitative.scope,Scope.underObject,Scope.context]
+
+theorem untracked_index {s : Scope} {b e q used} (h : q ≠ .one) :
+    Result s (.pi q b) (.intro q e) used ↔ Result (s.underIndex q) b e used := by
+  cases q with
+  | one => contradiction
+  | zero | many =>
+    simp [Result,Proof.fitsIn,Index.check,Proof.flow,Quantitative.scope,Scope.underIndex,Scope.context]
+
+theorem closeUntracked {s : Scope} {a b e q} (h : q ≠ .one)
+    (body : Complete (s.underObject q a h) b e) :
+    Complete s (.arr q a b) (.lam q e) :=
+  (untracked_object h).mpr body
+
 theorem closeType {s : Scope} {b e} (body : Complete s.underType b e) :
     Complete s (.allTy b) (.introTy e) := by
   refine ⟨body.1,?_,?_⟩
@@ -56,11 +78,8 @@ theorem closeIndex {s : Scope} {b e q} (body : Complete (s.underIndex q) b e) :
     rw [show (s.underIndex .one).locals.length = s.locals.length+1 by simp [Scope.underIndex],
         full_step] at body
     exact body
-  refine ⟨body.1,Bool.and_eq_true_iff.mpr ⟨decide_eq_true rfl,?_⟩,?_⟩
-  · simpa [Scope.context,Scope.underIndex] using body.2.1
-  · cases q with
-    | one => contradiction
-    | zero | many => simpa [Proof.flow,Quantitative.scope,Scope.underIndex] using body.2.2
+  apply (untracked_index lin).mpr
+  simpa [Complete,Scope.underIndex,lin] using body
 
 theorem closePair {s : Scope} {a b x y used}
     (l : Result s a x used) (r : Result s b y used) :
@@ -117,19 +136,20 @@ private theorem map_matches {supply xs : List Label} {js}
   | nil => exact .nil
   | cons hit _ ih => exact .cons (by simp [hit]) ih
 
+private theorem weaken_matches {supply xs : List Label} {js} :
+    Permutation.Matches supply xs js ↔
+      Permutation.Matches (supply.map (Label.map weaken)) (xs.map (Label.map weaken)) js := by
+  refine ⟨map_matches (Label.map weaken),fun h => ?_⟩
+  have prior := map_matches (Label.map fun a => inst a (.var 0)) h
+  have cancel : (Label.map (fun a => inst a (.var 0))) ∘ Label.map weaken = id := by
+    funext a
+    cases a <;> simp [Label.map,inst_weaken]
+  simpa [List.map_map,cancel] using prior
+
 private theorem shifted_iff {supply xs : List Label} {js} :
     Permutation.Assigned supply xs js ↔
       Permutation.Assigned (supply.map (Label.map weaken)) (xs.map (Label.map weaken)) js := by
-  constructor
-  · rintro ⟨h,all⟩
-    exact ⟨map_matches (Label.map weaken) h,by simpa using all⟩
-  · rintro ⟨h,all⟩
-    have prior := map_matches (Label.map fun a => inst a (.var 0)) h
-    have cancel : (Label.map (fun a => inst a (.var 0))) ∘ Label.map weaken = id := by
-      funext a
-      cases a <;> simp [Label.map,inst_weaken]
-    exact ⟨by simpa [List.map_map,cancel] using prior,
-      by simpa using all⟩
+  rw [Permutation.Assigned,Permutation.Assigned,← weaken_matches,List.length_map]
 
 variable {s : Scope} {a b : Ty}
 
@@ -149,6 +169,50 @@ def direct (s : Scope) (a : Label) : Route s a.ty :=
         cases rest
         obtain ⟨typed,addr⟩ := typed_port (s:=s) hit
         exact ⟨by simpa [Permutation.powerSum] using typed,by simp [addr]⟩⟩
+
+-- No extra digit or permutation coordinate is needed for a binder
+-- without a linear address. Readback checks its actual grade.
+def bindUntracked {q : Kernel.Grade} (h : q ≠ .one)
+    (t : Route (s.underObject q a h) b) : Route s (.arr q a b) :=
+  ⟨t.demand,t.bases,fun js es => .lam q (t.fill js es),
+    fun | .lam r e => if r = q then t.positions e else none | _ => none,by
+    intro js es reads distinct picks
+    have hit : Permutation.Matches (s.underObject q a h).supply t.demand js := by
+      rw [Scope.supply_underObject]
+      exact reads
+    obtain ⟨good,back⟩ := t.filled hit distinct picks
+    exact ⟨(untracked_object h).mpr good,by simp [back]⟩⟩
+
+def introUntracked {q : Kernel.Grade} (h : q ≠ .one) (t : Route (s.underIndex q) b)
+    (xs : List Label) (order : xs.map (Label.map weaken) = t.demand) : Route s (.pi q b) :=
+  ⟨xs,t.bases,fun js es => .intro q (t.fill js es),
+    fun | .intro r e => if r = q then t.positions e else none | _ => none,by
+    intro js es reads distinct picks
+    have hit : Permutation.Matches (s.underIndex q).supply t.demand js := by
+      rw [Scope.supply_underIndex s h,←order]
+      exact weaken_matches.mp reads
+    obtain ⟨good,back⟩ := t.filled hit distinct picks
+    exact ⟨(untracked_index h).mpr good,by simp [back]⟩⟩
+
+theorem bindUntracked_captures {q : Kernel.Grade} {h : q ≠ .one}
+    {t : Route (s.underObject q a h) b} {e js} :
+    (bindUntracked h t).Captures (.lam q e) js ↔ t.Captures e js := by
+  simp [Row.Captures,bindUntracked,Scope.supply_underObject]
+
+theorem introUntracked_captures {q : Kernel.Grade} {h : q ≠ .one}
+    {t : Route (s.underIndex q) b} {xs order e js} :
+    (introUntracked h t xs order).Captures (.intro q e) js ↔ t.Captures e js := by
+  simp [Row.Captures,introUntracked,Scope.supply_underIndex s h,← order,← weaken_matches]
+
+theorem bindUntracked_iff {q : Kernel.Grade} {h : q ≠ .one}
+    {t : Route (s.underObject q a h) b} {e} :
+    (bindUntracked h t).Represents (.lam q e) ↔ t.Represents e := by
+  simp [Row.Represents,bindUntracked,Scope.supply_underObject]
+
+theorem introUntracked_iff {q : Kernel.Grade} {h : q ≠ .one}
+    {t : Route (s.underIndex q) b} {xs order e} :
+    (introUntracked h t xs order).Represents (.intro q e) ↔ t.Represents e := by
+  simp [Row.Represents,introUntracked,Scope.supply_underIndex s h,← order,← shifted_iff]
 
 -- The shared abstraction rule handles both proof and index binders.
 private def abstractRow {inner : Scope} {goal : Ty}
@@ -301,6 +365,12 @@ theorem pair_iff {l : Route s a} {r : Route s b} {x y js order}
     simp only [share,← selected.length_eq,List.take_left,List.drop_left,
       ← lp.length_eq,hit]
 
+#print axioms untracked_object
+#print axioms untracked_index
+#print axioms bindUntracked_iff
+#print axioms introUntracked_iff
+#print axioms bindUntracked_captures
+#print axioms introUntracked_captures
 #print axioms entered
 #print axioms binding_iff
 #print axioms intro_iff

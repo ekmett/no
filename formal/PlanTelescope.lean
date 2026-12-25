@@ -6,10 +6,27 @@ import IndexEvents
 namespace No.Pattern
 open Index
 
-abbrev Arg := Ty × Proof
+-- Grade belongs to the operand during exchange. Swapping two
+-- identical types at different grades must swap their obligations.
+inductive Port where
+  | linear (a : Ty)
+  | shared (a : Ty)
+  deriving DecidableEq
+
+def Port.ty : Port → Ty
+  | .linear a | .shared a => a
+
+def Port.grade : Port → Kernel.Grade
+  | .linear _ => .one
+  | .shared _ => .many
+
+def Port.demand : List Port → List Ty :=
+  List.filterMap fun | .linear a => some a | .shared _ => none
+
+abbrev Arg := Port × Proof
 
 inductive Step where
-  | input (a : Ty)
+  | input (a : Port)
   | live (body : Ty) (x : Ix) (level : Option Nat)
   | erased (body : Ty) (x : Ix)
   | typeArg (body a : Ty)
@@ -17,7 +34,7 @@ inductive Step where
 
 namespace Telescope
 
-def inputs : List Step → List Ty
+def inputs : List Step → List Port
   | [] => []
   | .input a :: ts => a :: inputs ts
   | _ :: ts => inputs ts
@@ -29,15 +46,16 @@ def levels : List Step → List Nat
 
 def required (goal : Ty) : List Step → Ty
   | [] => goal
-  | .input a :: ts => arrow .one a (required goal ts)
+  | .input a :: ts => arrow a.grade a.ty (required goal ts)
   | .live b _ _ :: _ => .pi .one b
   | .erased b _ :: _ => .pi .zero b
   | .typeArg b _ :: _ => .allTy b
   | .motiveArg k b _ :: _ => .allMotive k b
 
 def push (tail : Ty) (e : Proof) : Arg → Proof
-  | (.base .nat,.natural x) => .atNat .one (weaken tail) e x
-  | (a,x) => .app .one a e x
+  | (.linear (.base .nat),.natural x) => .atNat .one (weaken tail) e x
+  | (.shared (.base .nat),.natural x) => .atNat .many (weaken tail) e x
+  | (a,x) => .app a.grade a.ty e x
 
 def applyArgs (goal : Ty) : List Step → List Arg → Proof → Proof
   | [], _, e => e
@@ -52,6 +70,7 @@ def applyArgs (goal : Ty) : List Step → List Arg → Proof → Proof
 -- argument. Keep every fixed choice in the branch key. An ordinary
 -- natural operand has a weakened codomain and remains in the operand list.
 inductive Mark where
+  | indexVar
   | typeArg (a : Ty)
   | motiveArg (arity : Nat) (p : Ty)
   | erased (x : Ix)
@@ -62,7 +81,7 @@ private def record (b : Ty) (x : Ix) (acc : List Mark) :=
   if (IndexEvents.strengthen? b).isSome then acc else .live x :: acc
 
 def stamp : Proof → Nat × List Mark
-  | .app _ _ f _ => stamp f
+  | .app _ _ f _ | .atNat .many _ f _ => stamp f
   | .atTy _ a f =>
     let k := stamp f
     (k.1,.typeArg a :: k.2)
@@ -76,6 +95,7 @@ def stamp : Proof → Nat × List Mark
     let k := stamp f
     (k.1,record b x k.2)
   | .localVar id => (id,[])
+  | .natural (.var i) => (i,[.indexVar])
   | _ => (0,[])
 
 private def marks : List Step → List Mark → List Mark
@@ -93,8 +113,10 @@ def tag (id : Nat) (ts : List Step) := (id, marks ts [])
 -- Reading the applications outside in visits the instructions in
 -- reverse. Only ordinary operands return to the shared premise list.
 private def strip : Step → Proof × List Arg → Option (Proof × List Arg)
-  | .input _, (.app .one a f x, xs) => some (f,(a,x) :: xs)
-  | .input _, (.atNat .one _ f x, xs) => some (f,(.base .nat,.natural x) :: xs)
+  | .input _, (.app .one a f x, xs) => some (f,(.linear a,x) :: xs)
+  | .input _, (.app .many a f x, xs) => some (f,(.shared a,x) :: xs)
+  | .input _, (.atNat .one _ f x, xs) => some (f,(.linear (.base .nat),.natural x) :: xs)
+  | .input _, (.atNat .many _ f x, xs) => some (f,(.shared (.base .nat),.natural x) :: xs)
   | .live b x _, (.atNat .one c f y, xs)
   | .erased b x, (.atNat .zero c f y, xs) =>
     if b = c ∧ x = y then some (f,xs) else none
@@ -111,10 +133,10 @@ private theorem peel_cons (t : Step) (ts : List Step) (e : Proof) :
     peel (t :: ts) e = (peel ts e).bind (strip t) := by
   simp [peel,List.foldrM_cons]
 
-private theorem strip_push (a tail : Ty) (e : Proof) (x : Arg) (xs : List Arg) :
+private theorem strip_push (a : Port) (tail : Ty) (e : Proof) (x : Arg) (xs : List Arg) :
     strip (.input a) (push tail e x,xs) = some (e,x :: xs) := by
-  unfold push
-  split <;> rfl
+  obtain ⟨d,x⟩ := x
+  cases d <;> unfold push <;> split <;> rename_i eq <;> cases eq <;> rfl
 
 theorem peel_apply {goal : Ty} {ts : List Step} {args : List Arg} {e : Proof}
     (ok : args.length = (inputs ts).length) :

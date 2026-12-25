@@ -63,10 +63,11 @@ private structure Operand (s : Scope) where
   arg : Arg
   weight : Nat
   count : Nat
-  fits : Ready s arg.1
-  checked : Result s arg.1 arg.2 ⟨weight,count⟩
+  fits : Ready s arg.1.ty
+  checked : Result s arg.1.ty arg.2 ⟨weight,count⟩
+  charge : UseCount.Cert (Quantitative.arg arg.1.grade (arg.2.flow s.grades)) ⟨weight,count⟩
 
-private def Operand.ty (a : Operand s) := a.arg.1
+private def Operand.port (a : Operand s) := a.arg.1
 
 -- Check the transitions in declaration order. An ordinary input
 -- contributes an arrow. Every fixed step keeps its actual binder body
@@ -78,7 +79,7 @@ private def origin (s : Scope) : Option Nat → Ix → Bool
 
 private def coherent (s : Scope) (goal : Ty) : List Step → Bool
   | [] => decide (Ready s goal)
-  | .input a::ts => decide (Ready s a) && coherent s goal ts
+  | .input a::ts => decide (Ready s a.ty) && coherent s goal ts
   | .live b x l::ts =>
     decide (Ready s (.pi .one b) ∧ x.fits s.indices ∧
       required goal ts = normal (inst b x) ∧ origin s l x) && coherent s goal ts
@@ -100,10 +101,10 @@ private theorem ready_required {s goal ts} (ok : coherent s goal ts) :
     cases t with
     | input a =>
       obtain ⟨ready,rest⟩ := Bool.and_eq_true_iff.mp ok
-      have arg : Ready s a := of_decide_eq_true ready
+      have arg : Ready s a.ty := of_decide_eq_true ready
       have tail := ih rest
       rw [required]
-      by_cases h : a = .base .nat
+      by_cases h : a.ty = .base .nat
       · rw [arrow,if_pos h]
         exact ⟨IndexEvents.weaken_fits tail.1,by simp [normal,weaken,normal_ren,tail.2]⟩
       · rw [arrow,if_neg h]
@@ -113,18 +114,20 @@ private theorem ready_required {s goal ts} (ok : coherent s goal ts) :
       exact ok.1.1
 
 private theorem push_ok {s goal e w c} (x : Operand s) (ready : Ready s goal)
-    (fn : Result s (arrow .one x.ty goal) e ⟨w,c⟩) :
+    (fn : Result s (arrow x.port.grade x.port.ty goal) e ⟨w,c⟩) :
     Result s goal (push goal e x.arg) ⟨w+x.weight,c+x.count⟩ := by
-  obtain ⟨⟨a,y⟩,u,v,fits,arg⟩ := x
-  change Result s (arrow .one a goal) e _ at fn
+  obtain ⟨⟨d,y⟩,u,v,fits,arg,charge⟩ := x
+  change Result s (arrow d.grade d.ty goal) e _ at fn
   dsimp only
   unfold push
   split <;> rename_i eq <;> obtain ⟨rfl,rfl⟩ := Prod.mk.inj eq
-  · refine ⟨?_,?_,.seq fn.2.2 arg.2.2⟩
+  case h_3 =>
+    exact ⟨Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨fits.1,fn.1⟩,arg.1⟩,
+      Bool.and_eq_true_iff.mpr ⟨fn.2.1,arg.2.1⟩,.seq fn.2.2 charge⟩
+  all_goals
+    refine ⟨?_,?_,.seq fn.2.2 charge⟩
     · simpa [Proof.fitsIn,IndexEvents.weaken_fits ready.1,fn.1] using arg.1
-    · simpa [Index.check,inst_weaken,ready.2,arrow] using fn.2.1
-  · exact ⟨Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨fits.1,fn.1⟩,arg.1⟩,
-      Bool.and_eq_true_iff.mpr ⟨fn.2.1,arg.2.1⟩,.seq fn.2.2 arg.2.2⟩
+    · simpa [Index.check,inst_weaken,ready.2,arrow,Port.ty,Port.grade] using fn.2.1
 
 private theorem atNat_ok {s goal q b e w c x u v} (ready : Ready s (.pi q b))
     (fits : x.fits s.indices) (next : goal = normal (inst b x))
@@ -138,7 +141,7 @@ private theorem atNat_ok {s goal q b e w c x u v} (ready : Ready s (.pi q b))
 -- their recursive footprints. A live variable consumes exactly one
 -- distinguished rank, wherever it occurs among the other operands.
 private theorem apply_ok {s goal ts e w c js} (args : List (Operand s))
-    (ok : coherent s goal ts) (ds : args.map Operand.ty = inputs ts)
+    (ok : coherent s goal ts) (ds : args.map Operand.port = inputs ts)
     (reads : Permutation.Matches s.supply ((levels ts).map Label.index) js)
     (fn : Result s (required goal ts) e ⟨w,c⟩) :
     Result s goal (applyArgs goal ts (args.map Operand.arg) e)
@@ -209,11 +212,11 @@ private theorem sum_eq {a b : List Nat} (p : a.Perm b) : a.sum = b.sum := by
 
 -- Checked arguments carry their own domains, proofs and uses. Their
 -- source order is recovered after undoing the selected head's exchange.
-def Arguments (s : Scope) (ds : List Ty) (xs : List Arg) (w : UseCount.Pair) :=
-  ∃ os : List (Operand s), os.map Operand.ty = ds ∧ os.map Operand.arg = xs ∧
+def Arguments (s : Scope) (ds : List Port) (xs : List Arg) (w : UseCount.Pair) :=
+  ∃ os : List (Operand s), os.map Operand.port = ds ∧ os.map Operand.arg = xs ∧
     (os.map Operand.weight).sum = w.weight ∧ (os.map Operand.count).sum = w.count
 
-abbrev Inputs (s : Scope) (ds : List Ty) := Row s (Arguments s ds)
+abbrev Inputs (s : Scope) (ds : List Port) := Row s (Arguments s ds)
 
 def noInputs (s : Scope) : Inputs s [] :=
   ⟨[],[],fun _ _ => [],fun | [] => some ([],[]) | _ => none,by
@@ -224,7 +227,7 @@ def noInputs (s : Scope) : Inputs s [] :=
 
 -- Independent collections of arguments have no joint ordinal. The
 -- arities tell readback where to split the original operand list.
-def appendInputs {s : Scope} {ds ts : List Ty} (l : Inputs s ds) (r : Inputs s ts) :
+def appendInputs {s : Scope} {ds ts : List Port} (l : Inputs s ds) (r : Inputs s ts) :
     Inputs s (ds ++ ts) :=
   ⟨l.demand ++ r.demand,l.bases ++ r.bases,
     fun js es =>
@@ -249,8 +252,27 @@ def appendInputs {s : Scope} {ds ts : List Ty} (l : Inputs s ds) (r : Inputs s t
       simp [Permutation.powerSum]
     · simp [lc,rc]⟩
 
-private def consInput {s : Scope} {a ds} (ready : Ready s a)
-    (x : Route s a) (xs : Inputs s ds) : Inputs s (a::ds) :=
+-- A reusable operand may bind and consume its own linear inputs.
+-- What matters is exactly the set of addresses escaping the row.
+theorem reusable_iff {s : Scope} {a e js} {t : Route s a} (capture : t.Captures e js) :
+    Usage.run (Quantitative.arg .many (e.flow s.grades)) [] = some [] ↔ t.demand = [] := by
+  obtain ⟨reads,nd,es,inside,rfl⟩ := capture
+  have typed := (t.filled reads nd inside).1
+  simp [Quantitative.arg,Usage.run]
+  constructor
+  · intro ok
+    have zero : Result s a (t.fill js es) ⟨0,0⟩ :=
+      ⟨typed.1,typed.2.1,(UseCount.run_iff (support ((Footprint.exhausts 0 _).mp ok))).mpr ok⟩
+    have eq := (uses_eq t.demand typed reads nd).symm.trans
+      (uses_eq t.demand zero (js:=[]) (demand:=[]) .nil .nil)
+    exact List.perm_nil.mp ((counts_perm (List.Subset.refl _) (List.nil_subset _)).mp eq)
+  · intro empty
+    rw [empty] at reads
+    cases reads
+    exact congrFun ((UseCount.sound typed.2.2).run_eq .skip) []
+
+private def consInput {s : Scope} {a : Port} {ds} (ready : Ready s a.ty)
+    (x : Route s a.ty) (free : a.grade = .many → x.demand = []) (xs : Inputs s ds) : Inputs s (a::ds) :=
   ⟨x.demand ++ xs.demand,x.bases ++ xs.bases,
     fun js es =>
       (a,x.fill (js.take x.demand.length) (es.take x.bases.length)) ::
@@ -267,7 +289,16 @@ private def consInput {s : Scope} {a ds} (ready : Ready s a)
     obtain ⟨⟨os,rfl,eq,w,c⟩,origR⟩ :=
       xs.filled r (distinct.sublist (List.sublist_append_right _ _)) snd
     simp only [← l.length_eq,List.take_left,List.drop_left,← fst.length_eq]
-    let op : Operand s := ⟨(a,x.fill left lf),Permutation.powerSum left,left.length,ready,arg⟩
+    have cost : UseCount.Cert (Quantitative.arg a.grade ((x.fill left lf).flow s.grades))
+        ⟨Permutation.powerSum left,left.length⟩ := by
+      cases a with
+      | linear => exact arg.2.2
+      | shared =>
+        have empty := free rfl
+        rw [empty] at l
+        cases l
+        exact .many arg.2.2
+    let op : Operand s := ⟨(a,x.fill left lf),Permutation.powerSum left,left.length,ready,arg,cost⟩
     refine ⟨⟨op::os,rfl,by simp [op,eq],?_,?_⟩,by simp [origL,origR]⟩
     · simpa [Permutation.powerSum,op] using congrArg (Permutation.powerSum left + ·) w
     · simpa [op] using congrArg (left.length + ·) c⟩
@@ -279,9 +310,9 @@ def firstUses (labels : List Label) (s : Scope) : List Arg → List Nat
   | [] => []
   | (_,e)::_ => uses labels s e
 
-def prepend (labels : List Label) {s : Scope} {a ds} (ready : Ready s a) (x : Route s a) (xs : Inputs s ds) :
+def prepend (labels : List Label) {s : Scope} {a : Port} {ds} (ready : Ready s a.ty) (x : Route s a.ty) (free : a.grade = .many → x.demand = []) (xs : Inputs s ds) :
     Tagged s (Arguments s (a::ds)) (firstUses labels s) :=
-  ⟨consInput ready x xs,[counts labels x.demand],by
+  ⟨consInput ready x free xs,[counts labels x.demand],by
     intro js es reads distinct picks
     obtain ⟨left,right,rfl,l,_⟩ := Permutation.Matches.append_iff.mp reads
     obtain ⟨lf,rt,rfl,fst,_⟩ := ChoiceTape.Within.append_iff.mp picks
@@ -291,9 +322,9 @@ def prepend (labels : List Label) {s : Scope} {a ds} (ready : Ready s a) (x : Ro
 
 -- Multiplicative composition divides the actual address list. A
 -- matching type total alone would not establish disjointness.
-theorem prepend_iff (labels : List Label) {s : Scope} {a ds e es js} {x : Route s a} {xs : Inputs s ds}
-    (ready : Ready s a) :
-    (prepend labels ready x xs).toRow.Captures ((a,e)::es) js ↔
+theorem prepend_iff (labels : List Label) {s : Scope} {a : Port} {ds e es js} {x : Route s a.ty} {xs : Inputs s ds}
+    (ready : Ready s a.ty) (free : a.grade = .many → x.demand = []) :
+    (prepend labels ready x free xs).toRow.Captures ((a,e)::es) js ↔
       js.Nodup ∧ ∃ ys zs, js = ys ++ zs ∧ x.Captures e ys ∧ xs.Captures es zs := by
   constructor
   · rintro ⟨reads,nd,cs,picks,eq⟩
@@ -422,7 +453,35 @@ def invoke {s : Scope} {goal h} (ok : accepted s goal h) (args : Inputs s h.inpu
   ⟨⟨pinned ++ args.demand,h.terms.length::args.bases,fill,positions,
     fun h nd c => (valid h nd c).1⟩,h.terms.map key,fun h nd c => (valid h nd c).2⟩
 
+-- A reusable function or pair may already have the whole required
+-- type. Distinguish the original variable from every introduction,
+-- even when eta expansion would have the same empty footprint.
+def bare : Proof → Bool
+  | .localVar _ => true
+  | _ => false
+
+abbrev Formed (s : Scope) (a : Ty) := Tagged s (Result s a) bare
+
+def introduced {s : Scope} {a} (t : Route s a)
+    (shape : ∀ js es, bare (t.fill js es) = false) : Formed s a :=
+  ⟨t,[false],by intro js es _ _ _; simp [shape]⟩
+
+def variables (s : Scope) (a : Ty) (ids : List Nat) : Option (Formed s a) :=
+  let h : Heads := ⟨[],[],ids.map (fun i => ⟨i,[]⟩),{}⟩
+  if ok : accepted s a h then
+    some ⟨(invoke ok (noInputs s)).toRow,[true],by
+      intro js es _ _ picks
+      cases picks with
+      | cons inside more =>
+        cases more
+        rename_i j
+        have bound : j < ids.length := by simpa [h] using inside
+        simp [invoke,h,realize,show ids[j]? = some ids[j] from List.getElem?_eq_getElem bound,
+          applyArgs,bare]⟩
+  else none
+
 #print axioms appendInputs
+#print axioms reusable_iff
 #print axioms prepend_iff
 #print axioms ranks_iff
 #print axioms projected_head
