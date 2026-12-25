@@ -445,10 +445,11 @@ Connect these results to the kernel via checked quotation and arithmetic
 semantics. [Auth's Lean replay proof](https://github.com/ekmett/auth/blob/50cf909aa2743ac7647074a350593e734a416065/lean/AuthReplay.lean#L46-L96)
 is a useful model for separating representation and binding assumptions.
 The [compiler example](examples/compiler.no) now preserves finite
-observations of streaming callers, including waits inside an expression.
-Its generators must still return a command. Model a generator that can
-itself block. Use executable comparisons to find counterexamples and
-prove the refinement for every input in the stated fragment.
+observations of streaming callers, including waits for loads and
+[unanswered command requests](LF.md#waiting-for-a-command). Increasing
+the bounds replays the program. Next relate those observations to a
+machine that resumes at the waiting instruction or cursor. Compare
+executions and prove refinement for every input in the stated fragment.
 
 ## Reproduction
 

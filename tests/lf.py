@@ -610,6 +610,54 @@ faulty : nat -> command nat = i => segment (load_op i (add_op halt)) 5.
 %check driveFault nat faulty (survey both inputs two) one 5 (snoc start 1) :
   eq view (stream nat faulty both inputs two two 1 halt (ready empty start))
     (settled (underflow (snoc start 1))).
+
+# Distinct cursor values can wait independently. A later stop at
+# cursor two cannot replace its already supplied segment.
+wire : generator depth = pulse p => case p of
+  | zero => stop
+  | tick q => case q of
+    | zero => case pulse of
+      | zero => await
+      | tick t => segment (push_op 5 suffix) zero
+    end
+    | tick r => case pulse of
+      | zero => segment (load_op 1 halt) one
+      | tick t => stop
+    end
+  end
+end.
+runClient : depth -> depth -> depth -> view = r t d =>
+    dispatch depth wire both inputs r t d two left initial.
+fetched = ready (push 25 (push 5 (push 21 (push 7 (push 99 empty)))))
+    (snoc (snoc start 1) 5).
+frozenSecond : pi (1 d : depth). eq view (runClient one two (tick d)) partial =
+  d => waitReply depth (poll depth wire one) one (survey both inputs two)
+    (ready (push 21 (push 7 (push 99 empty))) (snoc start 1)) (refl (command depth) await) d.
+%check dispatchOK (num 7) depth wire both inputs two one three two halt initial :
+  eq view (runClient two one three) (pending (push 5 (push 21 (push 7 (push 99 empty)))) (snoc start 1)).
+%check refl view (snapshot fetched) : eq view (runClient two two two) (snapshot fetched).
+%check refl view (settled fetched) : eq view (runClient two two three) (settled fetched).
+%check stableBounds depth wire both inputs two (tick three) two three three (tick three)
+   (more one three (more zero two (fromZero two))) (nextBudget two) (nextBudget three)
+   two left initial fetched (refl view (settled fetched)) :
+  eq view (runClient (tick three) three (tick three)) (settled fetched).
+%check dispatchReady depth steps inputs three two left initial :
+  eq view (dispatch depth (i => steps) prompt inputs one one three two left initial)
+    (probe depth steps inputs three two (machine inputs left initial)).
+%check refl view (settled (underflow start)) :
+  eq view (dispatch depth wire both inputs zero zero three two (add_op halt) (ready empty start))
+          (settled (underflow start)).
+again : generator nat = pulse i => case pulse of
+  | zero => repeatRead i
+  | tick t => stop
+end.
+repeats : pi (w i : nat) (w d : depth).
+    eq (command nat) (poll nat again (tick d) i) (repeatRead i) =
+  i d => keepReply nat again i one (tick d) (repeatRead i)
+    decide (more zero d (fromZero d)) (refl (command nat) (repeatRead i)).
+%check refl view (pending (push 23 (push 23 empty)) (snoc (snoc start 3) 3)) :
+  eq view (dispatch nat again prompt inputs two one two 3 halt (ready empty start))
+          (pending (push 23 (push 23 empty)) (snoc (snoc start 3) 3)).
 """
 run(law + combined)
 run(law + combined + """

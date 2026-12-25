@@ -473,6 +473,30 @@ with tempfile.TemporaryDirectory() as tmp:
     verify(source, claim, reject=True)
     verify(source, graph, reject=True)
 
+    # Increasing the command budget cannot force a silent generator.
+    # A caller that eventually stops still agrees on its first pulse.
+    silent = compiler.read_text() + """
+        inputs : env = i => add 20 i.
+        client : generator nat = t i => await.
+        prefix = load_op 1 halt.
+        initial = ready empty start.
+        known = ready (push 21 empty) (snoc start 1).
+        frozenResult : generator nat -> type = gen =>
+          pi (w r d : depth). eq view
+            (dispatch nat gen prompt inputs r (tick zero) d 0 prefix initial)
+            (snapshot known).
+        %query frozenResult client.
+    """
+    source.write_text(silent)
+    claim = """%check (r d => waitingCaller nat client 0 (t => refl (command nat) await)
+        prompt inputs r (tick zero) d prefix initial known (refl view (settled known))) :
+        frozenResult client."""
+    graph = compile_proof(source, claim)
+    source.write_text(replace(silent, "t i => await.",
+        "t i => case t of | zero => await | tick rest => stop end."))
+    verify(source, claim, reject=True)
+    verify(source, graph, reject=True)
+
     # Removing a pushed zero agrees at the final observation. It
     # changes the stack before address 3 has answered.
     paused = compiler.read_text() + """

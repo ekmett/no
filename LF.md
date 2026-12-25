@@ -1574,10 +1574,11 @@ For compilation through behavioral quotients see
 ### Finite observations of a continuation
 
 A caller can supply code indefinitely. In the [same development](examples/compiler.no),
-a function `emit : a -> command a` takes a cursor and either says `stop`
-or supplies a finite code segment and the next cursor. Each request must
-return one of these commands. The original machine executes each segment
-up to its `halt`. Control then returns to the caller.
+a function `emit : a -> command a` takes a cursor. A productive caller
+returns `stop` or supplies a finite code segment and the next cursor.
+The original machine executes each segment up to its `halt`. Control
+then returns to the caller. An unanswered request yields `await`,
+which leaves the current stack and history in place.
 
 `probe` folds over a finite depth. A tick requests one command. At zero
 depth a live machine exposes `pending` with its stack and read history.
@@ -1671,7 +1672,7 @@ horizon replays the same program from its starting state.
 A completed segment passes its state to the next request. An underflow
 settles the observation. A waiting load freezes the operand stack and
 read history, even when many commands remain. `streamOK` checks the
-following equality for every productive generator and every pair of
+following equality for every caller and every pair of
 bounds. `sourceStream` evaluates the expression directly before running
 the suffix and caller.
 
@@ -1706,6 +1707,56 @@ Conversely, `external` transports divergence of an always-responsive
 execution to any pulse schedule. For example, with all reads supplied,
 `repeatRead` completes one load per command and keeps growing the stack
 and history.
+
+### Waiting for a command
+
+A [generator](examples/compiler.no) of type `depth -> a -> command a`
+can produce a reply later. A **response horizon** of `r` makes the
+first `r` pulses visible. For each cursor, `poll` takes the earliest
+`stop` or `segment` among them. If none has arrived, `drive` observes
+`await`. A live state stays pending with exactly its current stack and
+history. An earlier fault stays settled.
+
+Each cursor identifies a request. `keepReply` proves that the first
+answer stays fixed at every greater response horizon, including the
+next cursor of a segment whose own loads are still waiting. Revisiting
+the cursor runs that segment again, including its loads. To request
+different commands at the same address, the caller can include an
+occurrence number in the cursor.
+Increasing a horizon replays the execution from its initial state.
+
+```
+dispatch a gen send rho r t d p c u
+  = stream a (poll a gen r) send rho t d p c u
+```
+
+In the [test](tests/lf.py), the initial code pushes 7 above 99.
+The first response pulse supplies a load of 1 at cursor two and a stop
+at cursor zero. The second supplies a push of 5 and a load of address
+5 at cursor one. Its attempt to replace the answer at cursor two is
+ignored. The independent load pulses make the first read available,
+then all reads. Stacks are shown top first.
+
+| Response horizon | Read horizon | Commands | Observation | Stack | History |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 2 | 3 | waiting at cursor one | `[21, 7, 99]` | `[1]` |
+| 2 | 1 | 3 | waiting for address 5 | `[5, 21, 7, 99]` | `[1]` |
+| 2 | 2 | 2 | command budget reached | `[25, 5, 21, 7, 99]` | `[1, 5]` |
+| 2 | 2 | 3 | settled | `[25, 5, 21, 7, 99]` | `[1, 5]` |
+
+The first three observations all have tag `pending`. Their causes
+explain which bound must grow. `waitingCaller` proves that a cursor
+silent at every pulse freezes the completed prefix at every response
+horizon and command budget. [Independent replay](tests/explicit.py)
+rejects that proof when the generator changes to stop on its second
+pulse.
+
+`stableBounds` uses three independent `budget` proofs to show that
+increasing any bounds preserves every settled observation. With a
+constant generator and all loads available on the first pulse,
+`dispatchReady` recovers `probe` for every budget. The calling
+convention `dispatchOK` specializes the quotient theorem below to
+the caller supplied by `poll` at any horizon.
 
 ### Quotients for interrupted execution
 
@@ -1754,8 +1805,8 @@ The kernel does not reduce addition on an unknown natural.
 - Interpret graded tensor challenges and dependent fibers in the
   [Chu model](formal/Chu.lean). Relate LF proofs of coherence to the
   semantic cut equations for arbitrary checked terms.
-- Each generator step still has to return a command. Model a generator
-  that can itself block.
+- Relate replay at longer horizons to an implementation that retains the
+  interrupted segment, caller cursor and outstanding request.
 - Relate a native backend to the checked stack evaluator. There is no
   native JIT yet.
 - Arithmetize certificate checking for a general STARK backend. The current

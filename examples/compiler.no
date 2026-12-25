@@ -234,13 +234,14 @@ executeOK : pi (1 e : expr) (0 rho : env) (0 k : code) (0 s : stack) (0 h : hist
   e => compilerOK e.
 
 # Finite observations of a caller. A cursor of any type can describe the
-# next segment. One tick reveals either a stop or one finite piece of code.
+# next segment. A command request can wait, stop, or supply code.
 # The depth counts requests after the compiled block and its finite suffix.
 %data depth : type where
   zero : depth.
   tick : depth -> depth.
 %end.
 %data command : type -> type where
+  await : command A.
   stop : command A.
   segment : code -> A -> command A.
 %end.
@@ -263,6 +264,7 @@ deliver : (state -o view) -> view -o view = next v => case v of
 end.
 performBy : pi (0 a : type). command a -o service -> (a -> state -o view) -> state -o view =
   a cmd => case cmd return (t c => service -> (t -> state -o view) -> state -o view) of
+    | await => runOne next => snapshot
     | stop => runOne next u => settled u
     | segment c p => runOne next u => case u of
       | ready s h => deliver (next p) (runOne c (ready s h))
@@ -273,7 +275,7 @@ drive : pi (0 a : type). (a -> command a) -> service -> depth -o a -> state -o v
   a emit runOne d => depth_ind (t => a -> state -o view) d
     <p => snapshot, t next p => performBy a (emit p) runOne next>.
 
-# The original caller always completes each finite segment.
+# The original machine always completes each issued segment.
 immediate : env -> service = rho c u => settled (machine rho c u).
 probe : pi (0 a : type). (a -> command a) -> env -> depth -o a -> state -o view =
   a emit rho => drive a emit (immediate rho).
@@ -284,6 +286,7 @@ failedCommand : pi (0 a : type) (1 cmd : command a) (0 runOne : service)
     eq view (performBy a cmd runOne next (underflow h)) (settled (underflow h)) =
   a cmd => case cmd return (t c => pi (0 runOne : service) (0 next : t -> state -o view) (0 h : history).
     eq view (performBy t c runOne next (underflow h)) (settled (underflow h))) of
+    | await => runOne next h => refl view (settled (underflow h))
     | stop => runOne next h => refl view (settled (underflow h))
     | segment c p => runOne next h => refl view (settled (underflow h))
   end.
@@ -593,7 +596,8 @@ settledCompiler : pi (w e : expr) (w k : code) (w m : signal) (w rho : env)
         (compilerOK e rho k s h))
       (settles (compile e k) m rho (ready s h) r obs).
 
-# A tick adds a pulse of availability. Silence never retracts an answer.
+# Both load signals and generated commands accumulate pulses.
+# Silence never retracts an answer.
 merge : gate -> gate -o gate = previous pulse => case pulse of
   | waiting => previous
   | supplied => supplied
@@ -613,10 +617,12 @@ newer : pi (w old : gate) (1 pulse : gate). follows old (merge old pulse) =
     end
   end.
 pulses : type = depth -> signal.
-clock : pulses -> depth -o (depth & signal) = send d =>
-  depth_ind (t => depth & signal) d
-    <<zero, unavailable>, t prev =>
-      <tick (fst prev), h i => merge (snd prev h i) (send (fst prev) h i)>>.
+timeline : pi (0 b : type). b -> (b -> b -> b) -> (depth -> b) -> depth -o (depth & b) =
+  b initial combine send d => depth_ind (t => depth & b) d
+    <<zero, initial>, t prev =>
+      <tick (fst prev), combine (snd prev) (send (fst prev))>>.
+clock : pulses -> depth -o (depth & signal) =
+  timeline signal unavailable (old new h i => merge (old h i) (new h i)).
 seen : pulses -> depth -o signal = send d => snd (clock send d).
 serve : signal -> env -> service = m rho c u => inspect m rho c (settled u).
 improves : service -> service -> type = x y =>
@@ -742,12 +748,20 @@ deliverOK : pi (0 f g : state -o view).
     | openRead s h x => openRead s h (deliver g x)
     | unchanged u => step u
   end.
+snapshotOK : pi (0 f : state -o view).
+    (pi (w h : history). eq view (f (underflow h)) (settled (underflow h))) ->
+    pi (1 u : state). progress (snapshot u) (f u) =
+  f fault u => onState (v => progress (snapshot v) (f v)) u
+    <s h => openRead s h (f (ready s h)),
+     h => sym view (f (underflow h)) (settled (underflow h)) (fault h)
+       (progress (settled (underflow h))) (unchanged (underflow h))>.
 stepMore : pi (0 a : type) (1 cmd : command a) (0 x y : service). improves x y ->
     pi (0 f g : a -> state -o view). continues a f g -> pi (1 u : state).
     progress (performBy a cmd x f u) (performBy a cmd y g u) =
   a cmd => case cmd return (t c => pi (0 x y : service). improves x y ->
     pi (0 f g : t -> state -o view). continues t f g -> pi (1 u : state).
     progress (performBy t c x f u) (performBy t c y g u)) of
+    | await => x y better f g ih => snapshotOK snapshot (h => refl view (settled (underflow h)))
     | stop => x y better f g ih u => onState (v => progress (settled v) (settled v)) u
         <s h => unchanged (ready s h), h => unchanged (underflow h)>
     | segment {t} c p => x y better f g ih u => onState (v =>
@@ -756,16 +770,32 @@ stepMore : pi (0 a : type) (1 cmd : command a) (0 x y : service). improves x y -
          (better c (ready s h)),
        h => unchanged (underflow h)>
   end.
+# A reply can arrive at a previously unanswered cursor. Once issued,
+# the whole command, including the next cursor, must stay the same.
+refines : pi (0 a : type). command a -> command a -> type =
+  a x y => pi (0 p : command a -> command a -> type).
+    (pi (w cmd : command a). p await cmd) -> (pi (w cmd : command a). p cmd cmd) -> p x y.
+extendsCaller : pi (0 a : type). (a -> command a) -> (a -> command a) -> type =
+  a f g => pi (w p : a). refines a (f p) (g p).
+unchangedCaller : pi (0 a : type) (w emit : a -> command a). extendsCaller a emit emit =
+  a emit p test arrives fixed => fixed (emit p).
+driveProgress : pi (0 a : type) (w f g : a -> command a). extendsCaller a f g ->
+    pi (0 x y : service). improves x y ->
+    pi (0 d e : depth). budget d e -o
+    continues a (drive a f x d) (drive a g y e) =
+  a f g newer x y better d e b => budget_ind (i j t =>
+    continues a (drive a f x i) (drive a g y j)) b
+      <j p => snapshotOK (drive a g y j p) (h => driveFault a g y j p h),
+       i j t ih p => newer p (l r => pi (1 u : state).
+          progress (performBy a l x (drive a f x i) u)
+                   (performBy a r y (drive a g y j) u))
+        (r => snapshotOK (performBy a r y (drive a g y j))
+          (h => failedCommand a r y (drive a g y j) h))
+        (c => stepMore a c x y better (drive a f x i) (drive a g y j) ih)>.
 driveMore : pi (0 a : type) (w emit : a -> command a) (0 x y : service). improves x y ->
     pi (0 d e : depth). budget d e -o
     continues a (drive a emit x d) (drive a emit y e) =
-  a emit x y better d e b => budget_ind (i j t =>
-    continues a (drive a emit x i) (drive a emit y j)) b
-      <j p u => onState (v => progress (snapshot v) (drive a emit y j p v)) u
-        <s h => openRead s h (drive a emit y j p (ready s h)),
-         h => sym view (drive a emit y j p (underflow h)) (settled (underflow h))
-           (driveFault a emit y j p h) (progress (settled (underflow h))) (unchanged (underflow h))>,
-       i j t ih p => stepMore a (emit p) x y better (drive a emit x i) (drive a emit y j) ih>.
+  a emit => driveProgress a emit emit (unchangedCaller a emit).
 
 # Both observers inherit their stability from the same command fold.
 settledStable : pi (0 a : type) (w emit : a -> command a) (w rho : env)
@@ -775,11 +805,16 @@ settledStable : pi (0 a : type) (w emit : a -> command a) (w rho : env)
     permanent (probe a emit rho d p u) (probe a emit rho (tick d) p u)
       (driveMore a emit (immediate rho) (immediate rho)
         (c v => unchanged (machine rho c v)) d (tick d) (nextBudget d) p u).
+sessionProgress : pi (0 a : type) (w f g : a -> command a). extendsCaller a f g ->
+    pi (0 x y : service). improves x y ->
+    pi (0 d e : depth). budget d e -> pi (w p : a).
+    improves (session a f x d p) (session a g y e p) =
+  a f g replies x y better d e b p c u => deliverOK (drive a f x d p) (drive a g y e p)
+    (driveProgress a f g replies x y better d e b p) (x c u) (y c u) (better c u).
 sessionMore : pi (0 a : type) (w emit : a -> command a) (0 x y : service). improves x y ->
     pi (0 d e : depth). budget d e -> pi (w p : a).
     improves (session a emit x d p) (session a emit y e p) =
-  a emit x y better d e b p c u => deliverOK (drive a emit x d p) (drive a emit y e p)
-    (driveMore a emit x y better d e b p) (x c u) (y c u) (better c u).
+  a emit => sessionProgress a emit emit (unchangedCaller a emit).
 streamStable : pi (0 a : type) (w emit : a -> command a) (w send : pulses) (w rho : env)
     (w now future : depth). increases (seen send now) (seen send future) ->
     pi (0 d e : depth). budget d e -> pi (w p : a) (w c : code) (w u : state).
@@ -799,6 +834,7 @@ commandReady : pi (0 a : type) (1 cmd : command a) (w rho : env)
   a cmd => case cmd return (t c => pi (w rho : env) (0 f g : t -> state -o view).
       agreeLater t f g -> pi (w u : state).
       eq view (performBy t c (serve available rho) f u) (performBy t c (immediate rho) g u)) of
+    | await => rho f g ih u => refl view (snapshot u)
     | stop => rho f g ih u => refl view (settled u)
     | segment {t} c p => rho f g ih u => onState (v =>
         eq view (performBy t (segment c p) (serve available rho) f v)
@@ -1007,3 +1043,135 @@ hasOperand : targetAt -> type = t =>
 differentSources : pi (0 i : nat).
   eq sourceAt (classAt (plusZero i)) (classAt (var i)) -o void =
   i p => contradict (p (t => hasOperand (compileAt t)) decide) decide.
+
+# The caller may itself take time to produce a command. Each pulse
+# offers a reply at each cursor. The first stop or segment wins.
+# Revisiting that cursor sees the same reply, even on a later pulse.
+generator : type -> type = a => depth -> a -> command a.
+commit : pi (0 a : type). command a -o command a -> command a =
+  a old => case old return (b c => command b -> command b) of
+    | await => new => new
+    | stop => new => stop
+    | segment c p => new => segment c p
+  end.
+committed : pi (0 a : type) (1 old : command a) (w new : command a).
+    refines a old (commit a old new) =
+  a old => case old return (b c => pi (w fresh : command b).
+      refines b c (commit b c fresh)) of
+    | await => fresh test arrived fixed => arrived fresh
+    | stop => fresh test arrived fixed => fixed stop
+    | segment c p => fresh test arrived fixed => fixed (segment c p)
+  end.
+
+schedule : pi (0 a : type). generator a -> depth -o (depth & (a -> command a)) =
+  a => timeline (a -> command a) (p => await) (old new p => commit a (old p) (new p)).
+poll : pi (0 a : type). generator a -> depth -o a -> command a =
+  a gen time => snd (schedule a gen time).
+nextReply : pi (0 a : type) (w gen : generator a) (w time : depth).
+    extendsCaller a (poll a gen time) (poll a gen (tick time)) =
+  a gen time p => committed a (poll a gen time p) (gen (fst (schedule a gen time)) p).
+
+# Response horizon, load horizon and command budget vary independently.
+dispatch : pi (0 a : type). generator a -> pulses -> env ->
+    depth -> depth -> depth -> a -> service =
+  a gen send rho r t => stream a (poll a gen r) send rho t.
+dispatchOK : pi (1 e : expr) (0 a : type) (0 gen : generator a) (0 send : pulses)
+    (0 rho : env) (0 r t d : depth) (0 p : a) (0 k : code) (0 u : state).
+    eq view (inspectTarget a (poll a gen r) send rho t d p k u (compileAt (classAt e)))
+      (sourceStream a (poll a gen r) send rho t d p e k u) =
+  e a gen send rho r => checkedAt e a (poll a gen r) send rho.
+dispatchReady : pi (0 a : type) (w emit : a -> command a) (w rho : env)
+    (1 d : depth) (w p : a) (w c : code) (w u : state).
+    eq view (dispatch a (i => emit) prompt rho (tick zero) (tick zero) d p c u)
+        (probe a emit rho d p (machine rho c u)) =
+  a emit rho => sessionReady a emit rho.
+
+dispatchStable : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r s : depth). extendsCaller a (poll a gen r) (poll a gen s) ->
+    pi (w t v : depth). increases (seen send t) (seen send v) ->
+    pi (0 d e : depth). budget d e -> pi (w p : a) (w c : code) (w u : state).
+    stable (dispatch a gen send rho r t d p c u) (dispatch a gen send rho s v e p c u) =
+  a gen send rho r s responses t v loads d e b p c u =>
+    permanent (dispatch a gen send rho r t d p c u) (dispatch a gen send rho s v e p c u)
+      (sessionProgress a (poll a gen r) (poll a gen s) responses
+        (survey send rho t) (survey send rho v)
+        (betterService (seen send t) (seen send v) rho loads) d e b p c u).
+
+# A pointwise step can be iterated along any checked depth comparison.
+# Shifting the predicate handles both successor bounds at once.
+advances : depth -> depth -> type = x y =>
+  pi (0 p : depth -> type). (pi (w d : depth). p d -o p (tick d)) -> p x -o p y.
+advanceFromZero : pi (1 d : depth). advances zero d =
+  d => depth_ind (t => advances zero t) d
+    <p step h => h, t ih p step h => ih (i => p (tick i)) (i => step (tick i)) (step zero h)>.
+advanceBy : pi (0 i j : depth). budget i j -o advances i j =
+  i j b => budget_ind (x y t => advances x y) b
+    <j => advanceFromZero j, x y t ih p step => ih (i => p (tick i)) (i => step (tick i))>.
+
+# Once the command arrives its contents stay fixed, even if the
+# machine is waiting for a load within the returned segment.
+issued : pi (0 a : type). command a -> type = a cmd =>
+  lt (case cmd of | await => 1 | stop => 0 | segment c p => 0 end) 1.
+keepIssued : pi (0 a : type) (1 cmd : command a) (0 pulse : command a).
+    issued a cmd -> eq (command a) (commit a cmd pulse) cmd =
+  a cmd => case cmd return (b c => pi (0 pulse : command b).
+      issued b c -> eq (command b) (commit b c pulse) c) of
+    | await => pulse yes => contradict yes decide
+    | stop {b} => pulse yes => refl (command b) stop
+    | segment {b} c q => pulse yes => refl (command b) (segment c q)
+  end.
+keepReply : pi (0 a : type) (0 gen : generator a) (0 p : a) (0 r s : depth)
+    (w cmd : command a). issued a cmd -> budget r s -o
+    eq (command a) (poll a gen r p) cmd -o eq (command a) (poll a gen s p) cmd =
+  a gen p r s cmd yes b => advanceBy r s b (i => eq (command a) (poll a gen i p) cmd)
+    (i earlier => sym (command a) (poll a gen i p) cmd earlier
+      (c => eq (command a) (commit a c (gen (fst (schedule a gen i)) p)) cmd)
+      (keepIssued a cmd (gen (fst (schedule a gen i)) p) yes)).
+
+# No separate compatibility proof is needed for any of the clocks.
+stableBounds : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r s t v d e : depth). budget r s -o budget t v -o budget d e ->
+    pi (w p : a) (w c : code) (w u : state).
+    stable (dispatch a gen send rho r t d p c u) (dispatch a gen send rho s v e p c u) =
+  a gen send rho r s t v d e replies loads commands p c u final proof =>
+    streamStable a (poll a gen s) send rho v v (sameSignals (seen send v))
+      d e commands p c u final
+      (advanceBy t v loads (i => eq view (dispatch a gen send rho s i d p c u) (settled final))
+        (i => streamStable a (poll a gen s) send rho i (tick i) (nextSignals send i)
+          d d (sameBudget d) p c u final)
+        (advanceBy r s replies (i => eq view (dispatch a gen send rho i t d p c u) (settled final))
+          (i => dispatchStable a gen send rho i (tick i) (nextReply a gen i)
+            t t (sameSignals (seen send t)) d d (sameBudget d) p c u final)
+          proof)).
+
+# Silence at the next cursor freezes the prefix result at every budget,
+# including a previous fault. No later segment can run in its place.
+silentAt : pi (0 a : type). generator a -> a -> type =
+  a gen p => pi (0 r : depth). eq (command a) (gen r p) await.
+noReply : pi (0 a : type) (w gen : generator a) (0 p : a). silentAt a gen p ->
+    pi (1 r : depth). eq (command a) (poll a gen r p) await =
+  a gen p none r => depth_ind (i => eq (command a) (poll a gen i p) await) r
+    <refl (command a) await, t ih =>
+       sym (command a) (poll a gen t p) await ih
+         (c => eq (command a) (commit a c (gen (fst (schedule a gen t)) p)) await)
+          (none (fst (schedule a gen t)))>.
+waitReply : pi (0 a : type) (0 f : a -> command a) (0 p : a)
+    (0 x : service) (0 u : state). eq (command a) (f p) await ->
+    pi (1 d : depth). eq view (drive a f x d p u) (snapshot u) =
+  a f p x u none d => case d return (t => eq view (drive a f x t p u) (snapshot u)) of
+    | zero => refl view (snapshot u)
+    | tick t => sym (command a) (f p) await none
+        (r => eq view (performBy a r x (drive a f x t) u) (snapshot u))
+        (refl view (snapshot u))
+  end.
+waitingCaller : pi (0 a : type) (w gen : generator a) (0 p : a). silentAt a gen p ->
+    pi (0 send : pulses) (0 rho : env) (w r : depth) (0 t : depth) (w d : depth)
+      (0 c : code) (0 u v : state).
+    eq view (survey send rho t c u) (settled v) -o
+    eq view (dispatch a gen send rho r t d p c u) (snapshot v) =
+  a gen p none send rho r t d c u v prefix =>
+    trans view (dispatch a gen send rho r t d p c u)
+      (drive a (poll a gen r) (survey send rho t) d p v) (snapshot v)
+      (cong view view (deliver (drive a (poll a gen r) (survey send rho t) d p))
+        (survey send rho t c u) (settled v) prefix)
+      (waitReply a (poll a gen r) p (survey send rho t) v (noReply a gen p none r) d).
