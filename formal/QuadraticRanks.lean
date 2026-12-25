@@ -68,6 +68,19 @@ theorem full (parsed : Application.parse src all = some d) (ok : Checked d p)
   simp only [Application.realizes_iff parsed,and_true]
   exact ⟨covers vs,source parsed ok⟩
 
+-- The source-derived polynomial family already accounts for every
+-- satisfying row. No additional coverage assumption is needed to use
+-- its direct inverse as a complete projection.
+theorem generated {fs runs} (parsed : Application.parse src all = some d)
+    (built : PolynomialSupport.compile d.query = some (fs,runs))
+    (issued : certify d runs fs = some p) :
+    AnswerSupport.Valid d.query (AnswerSupport.display d) (fun _ => true) (projection (plan d) p) := by
+  obtain ⟨spans,fields,ok⟩ := certified issued
+  apply full parsed ok
+  intro vs legal
+  rw [AffineLine.Line.image,spans,fields]
+  exact ((PolynomialSupport.compile_ok built).2.2.2 vs).mp ((Application.realizes_iff parsed).mpr legal)
+
 theorem indexed (ok : Checked d p) (k : Key) (i : Nat) :
     index (plan d) p k = some i ↔ (keys (plan d) p)[i]? = some k := by
   rw [AffineLine.index_iff ok.ranked,AffineLine.root_eq,keys,List.getElem?_map]
@@ -145,6 +158,7 @@ theorem printed_count {s b} {seen rest : List Key} (parsed : Application.parse s
 #print axioms listed_iff
 #print axioms valid
 #print axioms full
+#print axioms generated
 #print axioms indexed
 #print axioms recovered
 #print axioms allPass

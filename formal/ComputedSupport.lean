@@ -1,3 +1,4 @@
+import PolynomialSupport
 import ComponentSupport
 import Grouped
 import OrderedDefinitions
@@ -442,17 +443,17 @@ private theorem evaluate_eq {direct ops seeds rows} (ok : evaluate direct ops se
 
 -- The budget counts every cell of every candidate row, even though
 -- the box has only one axis for each independent affine class.
-def computed (d : Application) : Option (List Row) := do
+private def enumerated (d : Application) : Option (List Row) := do
   let ops := fields d
   guard (safe ops)
   let seeds ← Components.candidates (withFields d ops) (inputs ops).toList
   let rows ← evaluate d.equations.isEmpty ops seeds
   return rows.filter fun row => decide (Statement d.query row.toArray)
 
-theorem computed_exact {d rows} (ok : computed d = some rows) :
+private theorem enumerated_exact {d rows} (ok : enumerated d = some rows) :
     rows.Nodup ∧ d.args.size * rows.length ≤ 65536 ∧
       ∀ row, row ∈ rows ↔ Statement d.query row.toArray := by
-  simp [computed,analysis_fields,Option.bind_eq_some_iff,guard] at ok
+  simp [enumerated,analysis_fields,Option.bind_eq_some_iff,guard] at ok
   obtain ⟨safe,initial,plan,_,done,rfl⟩ := ok
   rw [← evaluate_eq done]
   obtain ⟨nd,bound,cover⟩ := Components.candidates_ok plan
@@ -469,6 +470,23 @@ theorem computed_exact {d rows} (ok : computed d = some rows) :
     refine ⟨And.right,fun stmt => ⟨?_,stmt⟩⟩
     obtain ⟨seed,mem,size,same⟩ := cover row ((analysis_iff ..).mpr stmt)
     exact List.mem_map.mpr ⟨seed,mem,rebuild_ok safe stmt size same⟩
+
+-- Preserve every successful existing answer table and its choice
+-- of witness. A declined enumeration can still be a finite polynomial
+-- family of one source coordinate, including the computed inputs.
+def computed (d : Application) := enumerated d <|> PolynomialSupport.rows d.query
+
+theorem computed_exact {d rows} (ok : computed d = some rows) :
+    rows.Nodup ∧ d.args.size * rows.length ≤ 65536 ∧
+      ∀ row, row ∈ rows ↔ Statement d.query row.toArray := by
+  cases prior : enumerated d with
+  | some _ =>
+    simp [computed,prior] at ok
+    subst rows
+    exact enumerated_exact prior
+  | none =>
+    simp [computed,prior] at ok
+    exact PolynomialSupport.rows_ok ok
 
 #print axioms computed_exact
 

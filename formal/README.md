@@ -2241,7 +2241,7 @@ expression endpoints of magnitude at least `10^320`, the product scale
 of two maximum-length literals.
 The final statement check uses exact integers.
 
-[ComputedSupport.lean](ComputedSupport.lean) enumerates only the classes
+The first plan in [ComputedSupport.lean](ComputedSupport.lean) enumerates the classes
 containing original input coordinates. It reads their bounds from all
 occurrences, including computed results that share an affine class.
 For inference, it also substitutes the computed fields into the family
@@ -2268,6 +2268,29 @@ retained input rows.
 All branches must resolve before a split can yield rows. Exceeding
 the shared budget declines the census. Successful unsplit boxes keep
 their original ranks and charges.
+
+When the existing enumerators decline, [PolynomialFields.lean](PolynomialFields.lean)
+tries the first unpinned source origin as a single integer parameter.
+It follows original equalities, solving additions and subtractions in
+either direction. Products of known fields use the same degree-two
+[arithmetic](PolynomialRow.lean) as span validation. The table keeps
+the original hidden and repeated coordinates. A stalled table,
+a surviving higher-degree term or an excessive coefficient can leave
+this path unavailable. Sweeps visit at most 65,536 source atoms.
+
+[PolynomialRuns.lean](PolynomialRuns.lean) intersects exact polynomial
+preimages. One sweep removes open gaps and forbidden roots.
+[PolynomialSupport.lean](PolynomialSupport.lean) applies these tests
+to every pin, alias, natural domain and source guard. A nonconstant
+affine field distinguishes the surviving roots. The returned rows
+contain precisely the original satisfying assignments, once each,
+within the same 65,536-cell output bound. A missing finite endpoint
+is a refusal. A contradiction gives empty support.
+
+For example, `2x(x + 2) < 30` admits the integers from −4 through 2.
+Adding `y = x(5 − x)` and querying with `x = 1 − X` and `y = Y + 3`
+recovers both input values for every answer. Existing successful
+enumerations retain their original ordering.
 
 A wide query can also have disconnected coordinates. Remove the
 condition `x < u` from the two-scale example. Each independent triple
@@ -2865,7 +2888,9 @@ be skipped in favor of a later affine field.
 
 `valid` identifies exactly the source assignments represented by
 the checked spans. The separate `full` theorem needs coverage of all
-source assignments. Both use the same rank and inverse machinery.
+source assignments. `generated` derives this coverage for the fields
+and runs returned by `PolynomialSupport.compile`. Both use the same
+rank and inverse machinery.
 `printed_count` combines the replay decision at the polynomial
 probes with the bit-prefix count for each feasible displayed order.
 
@@ -3650,6 +3675,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AnswerSupport.component_source](ComputedSupport.lean) and [Components.assembly_iff](SourceComponents.lean) | Independent component assignments assemble to exactly the witnesses of the original query, preserving alias and literal bindings. | [Source labels](FactorLabels.lean) and [disconnected controls](../tests/answer_support.py) |
 | [No.AnswerSupport.Components.Table.join](ComponentProduct.lean) and [candidates_ok](ComponentSupport.lean) | Disjoint selections join without duplicate input rows, under one bound on local solves and product cells. | [Support verification](#enumerating-bounded-scalar-answers) |
 | [No.AnswerSupport.computed_exact, preimages_exact and index_order](ComputedSupport.lean) | Independent representatives recover all complete witnesses once, with one lexicographic rank per displayed key. | [Computed argument enumeration](#enumerating-bounded-scalar-answers) |
+| [No.PolynomialFields.covers](PolynomialFields.lean), [PolynomialRuns.collect_ok](PolynomialRuns.lean) and [PolynomialSupport.rows_ok](PolynomialSupport.lean) | Intersecting all one-parameter polynomial restrictions gives each original source row exactly once, including computed inputs. | [Scaled products and reflected inputs](../tests/answer_support.py) |
 | [No.AffineCover.Plan.rank_iff](AffineCover.lean) and [No.AffineCover.Sampler.projected](AffineSampler.lean) | Merging affine alternatives gives one rank per original candidate. Exact private probes recover supported keys with the same conditional count law. | [Correlated coordinates](#ranking-one-correlated-group) |
 | [No.AnswerSupport.coverage, exact, visible_exact and rank_exact](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |
 | [No.AnswerShuffle.remove_perm, same_keys, exhaustive and next](AnswerShuffle.lean) | Sparse slot removal samples projected keys without replacement under independent uniform slot choices. | [Bounded source support](#enumerating-bounded-scalar-answers) |

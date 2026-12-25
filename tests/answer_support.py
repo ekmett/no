@@ -58,6 +58,26 @@ with tempfile.TemporaryDirectory() as tmp:
     src.write_text("p : int -> type = x => lt 1 x & lt x 2. %query p _.")
     assert compare(src) == ["no_answer"]
 
+    # A scaled product bounds its own argument. The next query also
+    # solves both hidden operands, one through a reflected change of
+    # coordinates, the other through the displayed quadratic.
+    scaled = "lt (int_mul (int_add x x) (int_add x 2)) 30"
+    roots = [x for x in range(-8, 9) if 2*x*(x+2) < 30]
+    src.write_text(f"p : int -> type = x => {scaled}. %query p _.")
+    assert compare(src) == [f"p {argument(x)}" for x in roots]
+    src.write_text(f"p : int -> int -> type = x y => {scaled} & "
+                   "not (ne y (int_mul x (sub 5 x))). %query p (sub 1 X) (int_add Y 3).")
+    draws.write_text(src.read_text().replace("%query ", "%query all "))
+    pairs = [(x, x*(5-x)) for x in roots]
+    keys = [f"p {argument(x)} {argument(y)}" for x, y in pairs]
+    assert run(lean, "--answer-support", draws) == keys
+    assert sorted(run(no, "--draw-answers", draws)) == sorted(keys)
+    for x, y in pairs:
+        proof.write_text(f"%check decide : (p {x} {y}).\n%inputs {1-x} {y-3}.")
+        run(check, "--verify-proof", proof, src)
+    record(8, (-4, -36, 5, -39))
+    record(8, (-4, -36, 5, -38), reject=True)
+
     # The two small spans are separated by a gap too large to enumerate.
     gap = base + 1
     edge = 2*gap + 1
