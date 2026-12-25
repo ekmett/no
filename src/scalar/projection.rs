@@ -286,17 +286,69 @@ impl Cover {
             _ => self.clone(),
         }
     }
+    fn empty() -> Self {
+        Self {
+            hull: Span(one(), zero()),
+            mask: 0,
+            runs: Vec::new(),
+        }
+    }
     fn interval(p: &mut Pool, hull: Span) -> Self {
+        if hull.empty(p) {
+            return Self::empty();
+        }
         Self {
             hull,
             mask: hull.mask(p),
             runs: vec![hull],
         }
     }
+    // Project the conjunction back onto each of its summaries. One
+    // rotation of the mask from each endpoint skips at most 63 values.
+    // No holes are enumerated and no run is split.
+    fn reduce(&mut self, p: &mut Pool) {
+        let allowed = self.mask;
+        if allowed == 0 || self.hull.empty(p) {
+            *self = Self::empty();
+            return;
+        }
+        let mut surviving = 0;
+        self.runs.retain_mut(|span| {
+            if *span != self.hull {
+                *span = span.meet(p, self.hull);
+                if span.empty(p) {
+                    return false;
+                }
+            }
+            let available = allowed & span.mask(p);
+            if available == 0 {
+                return false;
+            }
+            surviving |= available;
+            let skip = available.rotate_right(p.residue64(span.0)).trailing_zeros();
+            let back = available
+                .rotate_left(63 - p.residue64(span.1))
+                .leading_zeros();
+            if skip != 0 {
+                p.add(&mut span.0, Word::small(skip as usize));
+            }
+            if back != 0 {
+                p.sub(&mut span.1, Word::small(back as usize));
+            }
+            true
+        });
+        if let [first, ..] = self.runs.as_slice() {
+            self.hull = Span(first.0, self.runs.last().unwrap().1);
+            self.mask = surviving;
+        } else {
+            *self = Self::empty();
+        }
+    }
     fn meet(&mut self, p: &mut Pool, b: &Self) {
         self.hull = self.hull.meet(p, b.hull);
-        self.mask &= b.mask & self.hull.mask(p);
+        self.mask &= b.mask;
         self.runs = intersect(p, &self.runs, &b.runs);
+        self.reduce(p);
     }
     fn omit(&mut self, p: &mut Pool, n: Word) {
         let mut left = n;
@@ -305,6 +357,7 @@ impl Cover {
         p.add(&mut right, one());
         let pieces = runs(p, [Span(self.hull.0, left), Span(right, self.hull.1)]);
         self.runs = intersect(p, &self.runs, &pieces);
+        self.reduce(p);
     }
     // Walk the hull in order, emitting the intersection of all three
     // summaries. Count residue matches before exclusions for diagnostics.
@@ -384,7 +437,7 @@ fn step(
             narrow(y, old[0].clone(), p);
         }
         Relation::Different(_, [x, y]) | Relation::Less(_, [x, y]) if x == y => {
-            state[x] = Cover::interval(p, Span(one(), zero()));
+            state[x] = Cover::empty();
         }
         Relation::Different(_, [x, y]) => {
             if old[1].hull.0 == old[1].hull.1 {
@@ -598,7 +651,7 @@ fn slice(
     for (i, changed) in trace.steps.iter().rev() {
         if changed.iter().any(|&v| {
             let d = &state[v];
-            needed[v] || d.hull.empty(p) || d.mask == 0 || d.runs.is_empty()
+            needed[v] || d.hull.empty(p)
         }) {
             factors.push(*i);
             for &v in graph.factors[*i].relation.ports() {
@@ -669,8 +722,6 @@ impl Replay<'_> {
             let range = Cover::interval(p, span);
             state[wire].meet(p, &range);
         }
-        let mut impossible_mask = false;
-        let mut impossible_runs = false;
         let mut deductions = 0;
         let conclusion = 'proof: {
             for &i in &self.proof.factors {
@@ -695,24 +746,15 @@ impl Replay<'_> {
                     if d.hull.empty(p) {
                         break 'proof d.clone();
                     }
-                    impossible_mask |= d.mask == 0;
-                    impossible_runs |= d.runs.is_empty();
                 }
             }
-            let mut out = state[cut].clone();
-            if impossible_mask {
-                out.mask = 0;
-            }
-            if impossible_runs {
-                out.runs.clear();
-            }
-            out
+            state[cut].clone()
         };
         if let Some(cycle) = &self.proof.cycle {
             if !cycle.check(graph, &self.part.factors, p, state, fuel)? {
                 return Err("invalid difference cycle".into());
             }
-            return Ok((Cover::interval(p, Span(one(), zero())), deductions));
+            return Ok((Cover::empty(), deductions));
         }
         Ok((conclusion, deductions))
     }
@@ -744,7 +786,7 @@ impl Replay<'_> {
         for &piece in &split.parts {
             let (branch, steps) = replay(p, state, Some((split.wire, piece, quota)), fuel)?;
             deductions += steps;
-            if !branch.hull.empty(p) && branch.mask != 0 && !branch.runs.is_empty() {
+            if !branch.hull.empty(p) {
                 if branch.runs.len() <= quota {
                     spend(fuel, branch.runs.len())?;
                     images.extend(branch.runs);
@@ -1078,6 +1120,7 @@ impl<'g, 'a> Cache<'g, 'a> {
                     if refined != reason.conclusion.runs {
                         reason.split = Some((wire, branches));
                         reason.conclusion.runs = refined;
+                        reason.conclusion.reduce(p);
                     }
                     let mut at = 0;
                     candidates.retain(|&n| {
@@ -1102,6 +1145,98 @@ impl<'g, 'a> Cache<'g, 'a> {
 mod tests {
     use super::*;
     use crate::{discovery, lf::Kernel};
+
+    fn contains(c: &Cover, p: &Pool, n: Word) -> bool {
+        let inside = |s: &Span| !p.less(n, s.0) && !p.less(s.1, n);
+        inside(&c.hull) && c.mask & (1 << p.residue64(n)) != 0 && c.runs.iter().any(inside)
+    }
+
+    #[test]
+    fn reducing_preserves_joint_support_and_is_idempotent() {
+        let p = &mut Pool::new();
+        let large = p.limb_mask(9);
+        for origin in [p.integer("-129"), zero(), large] {
+            let xs: Vec<_> = (0..200)
+                .map(|n| {
+                    let mut x = origin;
+                    p.add(&mut x, Word::small(n));
+                    x
+                })
+                .collect();
+            for width in [0, 1, 2, 63, 64, 65, 127, 128, 129, 193] {
+                for mask in [
+                    0,
+                    1,
+                    1 << 63,
+                    0x8000_0000_0000_0003,
+                    0xaaaa_aaaa_aaaa_aaaa,
+                    u64::MAX,
+                ] {
+                    let mut c = Cover {
+                        hull: Span(xs[3], xs[2 + width]),
+                        mask,
+                        runs: vec![
+                            Span(xs[0], xs[31]),
+                            Span(xs[32], xs[65]),
+                            Span(xs[68], xs[199]),
+                        ],
+                    };
+                    let expected: Vec<_> =
+                        xs.iter().copied().filter(|&x| contains(&c, p, x)).collect();
+                    c.reduce(p);
+                    assert!(xs
+                        .iter()
+                        .all(|&x| contains(&c, p, x) == expected.contains(&x)));
+                    assert_eq!(
+                        c.mask,
+                        expected
+                            .iter()
+                            .fold(0, |bits, &x| bits | (1 << p.residue64(x)))
+                    );
+                    if expected.is_empty() {
+                        assert!(c == Cover::empty());
+                    } else {
+                        assert!(c.hull.0 == expected[0] && c.hull.1 == *expected.last().unwrap());
+                        assert!(c
+                            .runs
+                            .iter()
+                            .all(|s| expected.contains(&s.0) && expected.contains(&s.1)));
+                    }
+                    let prior = c.clone();
+                    c.reduce(p);
+                    assert!(c == prior);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn empty_intersection_keeps_its_original_pin_reason() {
+        let src="%rule r : between 0 2 I -> X=64*I -> X != 0 -> X != 64 -> X != K -> X<S -> S<201 -> p S K. %query p _ _.";
+        let mut kernel = Kernel::new(100_000);
+        let mut parser = discovery::parser(src).unwrap();
+        parser.run(&mut kernel, false).unwrap();
+        let g = Graph::lower(&parser.program, &parser.program.queries[0], 1000).unwrap();
+        let [cut, k] = g.boundary[..] else { panic!() };
+        let mut p = kernel.pool().clone();
+        let mut cache = Cache::new(&g, &mut p, 16, cut, vec![(0..g.factors.len()).collect()]);
+        let mut pins = vec![None; g.wires.len()];
+        pins[k] = Some(Word::small(128));
+        assert!(cache
+            .project(&mut p, &pins, &mut 100_000)
+            .unwrap()
+            .candidates
+            .is_empty());
+        let reason = cache.groups[0].reason.as_ref().unwrap();
+        assert!(reason.proof.requires == [(k, Word::small(128))]);
+        pins[k] = Some(Word::small(127));
+        assert!(cache.replay(0, &reason.proof, &pins).is_err());
+        let restored = cache.project(&mut p, &pins, &mut 100_000).unwrap();
+        assert!(restored
+            .candidates
+            .into_iter()
+            .eq((129..=200).map(Word::small)));
+    }
 
     #[test]
     fn rank_and_select_after_clipping_holes() {
@@ -1180,7 +1315,7 @@ mod tests {
         let mut proof = reason.proof;
         assert!(proof.requires == [(k, Word::small(2))]);
         let check = |proof: &Witness, p: &mut Pool, split: &Split, fuel: &mut usize| {
-            let mut state = vec![Cover::interval(p, Span(one(), zero())); graph.wires.len()];
+            let mut state = vec![Cover::empty(); graph.wires.len()];
             cache.replay(0, proof, &pins)?.check_split(
                 p,
                 split,

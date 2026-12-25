@@ -276,6 +276,7 @@ roots = [
   "Routing",
   "Applications",
   "Separator",
+  "ReducedCover",
   "ComponentRows",
   "FlatRows",
   "ComponentTraversal",

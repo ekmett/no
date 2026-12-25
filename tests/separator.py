@@ -95,10 +95,10 @@ def tiled(pitch, width, shift, holes, *, origin=0, reverse=False):
     # For disjoint tiles in one short span each address determines its
     # private coordinate pair. Dropping an excluded tile is then exact.
     if pitch >= width and 3*pitch+width <= 64:
-        # Independent projections from the two sets of possible addresses.
-        box = range(shift, 3*pitch+width)
-        mask = [s for s in box if s%pitch < width and (s-shift)%pitch < width]
-        assert (b, m, e) == (len(box), len(mask), len(addresses)), (shift, holes, counters)
+        # Each value in this hull has a distinct residue. The reduced
+        # mask is therefore exact, including every excluded tile.
+        span = max(addresses)-min(addresses)+1 if addresses else 0
+        assert (b, m, e) == (span, len(addresses), len(addresses)), (shift, holes, counters)
     return b, m, e
 
 
@@ -211,6 +211,17 @@ with tempfile.TemporaryDirectory() as tmp:
     batch("", reject=True)
     for bad in ("", "0=0", "8=2", "2=3", "1=-1", "1=65536", "1=2 1=3"):
         batch(f"1=3\n{bad}\n", reject=True)
+    # All three summaries can be individually nonempty yet disjoint.
+    # Changing the last exclusion restores one private value, X=128.
+    source.write_text("""
+        %rule p : between 0 2 I -> X = 64*I -> X != 0 -> X != 64 ->
+                  X != K -> X < S -> between 0 200 J -> S=J -> select S K.
+        %query select _ _.
+    """)
+    cached, fresh, _ = replay("2=128\n2=127\n2=128\n2=64\n", 1)
+    assert [s["witnesses"] for s in cached] == [0, 72, 0, 72]
+    assert all(fresh[j]["searches"] == 0 for j in (0, 2))
+    assert all(fresh[j]["interval"] == 72 for j in (1, 3))
     for pitch, width in [(3, 4), (5, 3), (16, 2)]:
         for k in (0, 1, pitch, 3*pitch):
             tiled(pitch, width, k, True, origin=2**260+17, reverse=True)

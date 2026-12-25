@@ -451,13 +451,21 @@ solvers can identify two coordinates.
 
 Each group [projects](src/scalar/projection.rs) necessary conditions onto
 the shared coordinate. The checker replays the narrowing steps by their
-original factor indices. Intersecting the spans leaves 25 possible
-addresses from 3 through 27. Residues reduce this to 3, 11, 19 and 27.
-Exclusions can remove further candidates when a tile is missing. Across
-[32 shifts](tests/separator.py) the three stages leave 406, 136 and 136
-candidates for complete layouts, or 406, 136 and 68 with one tile missing
-from each layout. These counts measure filtering. Total cost also includes
-projection, replay and solving the remaining components.
+original factor indices. Each wire has a bounding interval, a mask of
+allowed residues modulo 64 and a list of runs. A value must satisfy all
+three. After intersecting constraints, the [reduction](formal/ReducedCover.lean)
+clips each run to supported endpoints and discards unused residues. Two
+rotations of the mask per run suffice, regardless of the width. If the
+last run disappears, the same original factors and pins justify rejecting
+the branch before searching its private wires.
+
+For the overlap example, the reduced interval runs from 3 through 27.
+Its mask leaves 3, 11, 19 and 27. Across [32 shifts](tests/separator.py)
+the interval, residue and run checks leave 322, 136 and 136 candidates
+for complete layouts, or 250, 68 and 68 with one tile missing from each.
+In these narrow intervals each address has a distinct residue, so a
+missing tile can already change the mask. Wider intervals can still have
+excluded addresses that share a residue with a survivor.
 
 For each surviving address, the solver checks the guards and joins the
 components' assignments by Cartesian product. It reuses assignments of
