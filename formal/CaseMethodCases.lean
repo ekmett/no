@@ -1,5 +1,5 @@
 import CaseChain
-import DependentBranch
+import MethodBody
 
 /- Each observation shares one source, input graph, event table and
    immediate result across its nonempty list of negative candidates.
@@ -506,6 +506,25 @@ private def named (src dag rule kind : String) (n : Nat) : Reader Unit := do
         guard (typed.isSome == (kind == "tagged-typed" || repeatAt.isSome))
         if let some u := typed then guard (Usage.run u [] = some [])
 
+-- Two valid definitions have the same method type, lexical context and
+-- record. The real graph and the returned body must each agree with
+-- the supplied definition, including its permutation of open fields.
+private def bodies (src dag current : String) : Reader Unit := do
+  let some p := Tag.program src dag current .dependent | failure
+  let some words := witness p.step.flow | failure
+  let some full := Record.prepare p.step.plan words.words | failure
+  let tape := Compare.render p.step.plan
+  let accept := p.step.opensBody tape (Boundary.render (Boundary.pack p.step.plan full))
+  let first ← takeBlock
+  let a ← graph
+  let u ← graph
+  let second ← takeBlock
+  let b ← graph
+  let v ← graph
+  guard (accept first a u && accept second b v)
+  guard (p.step.opensBody tape (Compare.words words.words ++ "\n") first a u)
+  guard (!accept first b v && !accept first a v)
+
 end
 
 private def comparison : Reader Nat := do
@@ -513,6 +532,10 @@ private def comparison : Reader Nat := do
   let some n := count.toNat? | failure
   let src ← takeBlock
   let dag ← graph
+  if kind == "named-body" then
+    guard (n = 2)
+    bodies src dag (← graph)
+    return n
   if ["named","named-stuck","tagged","tagged-typed","tagged-unpaid","tagged-repeat"].contains kind then
     guard ((kind == "named-stuck") == (n == 0))
     named src dag (← takeBlock) kind n

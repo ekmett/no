@@ -2064,6 +2064,57 @@ fn named_cases(input: &mut Batch) -> Result<(), String> {
     Ok(())
 }
 
+// A definition can follow one handler and precede another. Both
+// bodies have the same type and linear usage. Only the order differs.
+fn named_definition(input: &mut Batch) -> Result<(), String> {
+    let modules = Modules::default();
+    let prefix = "%data tree : type where
+          leaf : tree. left : tree -o tree -o tree.
+          fork : tree -o tree -o tree. right : tree -o tree -o tree.
+        %end.
+        q : nat -> type. atLeaf : q 0.
+        first : tree -o tree -o q 7.
+        turn : tree -o tree -o q 7";
+    let suffix = "later : tree -o tree -o q 8.";
+    let goal = "%synth use : pi (1 x y : tree). q 7.";
+    let call = "use = x y => tree_caseDep
+      (v => q (tree_case {nat} v <0,<a b => 7,<a b => 7,a b => 8>>>))
+      (fork x y) <atLeaf,<first,<turn,later>>>.";
+    let signature = format!("{prefix}. {suffix}");
+    let source = format!("{signature} {goal}");
+    let mut shadow = modules.statement(&source, BUDGET)?;
+    let dag = shadow.compile_proof(call)?;
+    assert_eq!(shadow.replay(&dag)?, 1);
+    let mut k = Kernel::new(BUDGET);
+    Parser::new(&signature)?.run(&mut k, false)?;
+    let (ty, t) = judgment(&mut k, &dag)?;
+    let trace = trace_step(&mut k, t, Stage::Demand)?;
+    let method = graph(&mut k, ty, trace.step.method)?;
+    assert_eq!(shadow.replay(&method)?, 1);
+    input.push("named-body", 2, &source, &dag, &method);
+    // The first pair of binders shadows earlier constructor names.
+    for (body, order) in [
+        ("leaf right => first right leaf", "y x"),
+        ("x y => first x y", "x y"),
+    ] {
+        let full = format!("{prefix} = {body}. {suffix}");
+        let real = format!("{full} {goal}");
+        let mut claim = modules.statement(&real, BUDGET)?;
+        let before = claim.compile_proof(call)?;
+        let expected = claim.compile_proof(&format!("use = x y => first {order}."))?;
+        assert_eq!(claim.replay(&before)?, 1);
+        assert_eq!(claim.replay(&expected)?, 1);
+        assert!(claim.replay(&dag).is_err());
+        let mut actual = Kernel::new(BUDGET);
+        Parser::new(&full)?.run(&mut actual, false)?;
+        let (goal_ty, term) = judgment(&mut actual, &before)?;
+        let reached = trace_step(&mut actual, term, Stage::Demand)?;
+        assert_eq!(graph(&mut actual, goal_ty, reached.head)?, expected);
+        writeln!(input.data, "{real}\n\n{before}\n{expected}").unwrap();
+    }
+    Ok(())
+}
+
 fn named_step(
     input: &mut Batch,
     rule: &str,
@@ -2909,6 +2960,7 @@ fn case_steps() -> Result<(), String> {
     resume_cases(&mut input)?;
     definition_cases(&mut input)?;
     named_cases(&mut input)?;
+    named_definition(&mut input)?;
     natural_handlers(&mut input)?;
     prefix_handlers(&mut input)?;
     object_handlers(&mut input)?;

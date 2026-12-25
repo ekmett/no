@@ -115,11 +115,10 @@ def readApplication (resolve : String → Option Raw) (hidden : Raw → Bool)
 
 -- This fragment takes one explicit lambda prefix, followed by an
 -- applicative body. Types and linear uses are checked independently.
-def readBody (o : SourceOverlay) (s : Header) : Option Raw := do
-  let names := s.objects.map Prod.fst
-  let vars := o.termTokens.takeWhile (· != "=>")
-  let (binders,spine) ← match o.termTokens.drop vars.length with
-    | [] => pure ([],o.termTokens)
+def readBodyIn (names tokens : List String) : Option Raw := do
+  let vars := tokens.takeWhile (· != "=>")
+  let (binders,spine) ← match tokens.drop vars.length with
+    | [] => pure ([],tokens)
     | "=>" :: rest => do
       guard (vars ≠ [] ∧ vars.length < 256 ∧ vars.all LFSyntax.identifier)
       pure (vars,rest)
@@ -127,6 +126,9 @@ def readBody (o : SourceOverlay) (s : Header) : Option Raw := do
   let (e,depth,[]) ← readApplication (token names binders.reverse) (fun _ => false) [] spine | failure
   guard (binders.length + depth ≤ 256)
   return binders.foldr (fun _ t => .lam t) e
+
+def readBody (o : SourceOverlay) (s : Header) : Option Raw :=
+  readBodyIn (s.objects.map Prod.fst) o.termTokens
 
 def «matches» (o : SourceOverlay) (s : Header) (raw : Raw) : Bool :=
   decide (o.readBody s = some raw)

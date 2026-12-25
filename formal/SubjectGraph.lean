@@ -649,6 +649,51 @@ private def parse (h : SubjectHeader) (extra : List Global) (text : String) :
 def read (h : SubjectHeader) (extra : List Global) (dag : String) : Option Graph :=
   (parse h extra dag).map Subtype.val
 
+-- A method definition uses one extra edge in postorder. Expand its
+-- body, caller and goal at their own addresses. A reference to the
+-- defined method itself stays a leaf at its registered key.
+def DefinitionAt (h : SubjectHeader) (extra : List Global) (g : Graph)
+    (method : Global) (dag : String) (body : Raw) : Prop :=
+  ∃ rows goal term i ty node j a b,
+    let opaqueRows := rows.set i (String.intercalate " " ["const",method.name,ty])
+    split dag = some (rows,["bind",g.name,goal,term]) ∧
+    rows[i]? = some (String.intercalate " " ["def",method.name,ty,node]) ∧
+    number node = some j ∧ j < i ∧ number goal = some a ∧ number term = some b ∧
+    typeBefore h extra opaqueRows j = some (body,[]) ∧
+    typeBefore h extra opaqueRows a = some (g.goal,g.binders) ∧
+    typeBefore h extra opaqueRows b = some (g.term,g.termBinders)
+
+def methodBody (h : SubjectHeader) (extra : List Global) (g : Graph)
+    (method : Global) (dag : String) : Option {t // DefinitionAt h extra g method dag t} := do
+  let ⟨(rows,footer),input⟩ ← (split dag).attach
+  let ["bind",who,goal,term] := footer | failure
+  guard (rows.length ≤ 16384)
+  let i := rows.findIdx (·.startsWith "def ")
+  let ⟨row,present⟩ ← rows[i]?.attach
+  let ["def",name,ty,node] := row.splitOn " " | failure
+  let ⟨j,index⟩ ← (number node).attach
+  let ⟨table,chosen⟩ ← (dictionary h extra).attach
+  guard (table[name]? = some method.symbol)
+  let opaqueRows := rows.set i (String.intercalate " " ["const",name,ty])
+  let ⟨state,scanned⟩ ← (scan h table opaqueRows).attach
+  let ⟨a,atGoal⟩ ← (number goal).attach
+  let ⟨b,atTerm⟩ ← (number term).attach
+  let order := state.order.modify i fun v => {v with children := v.children ++ [j+1]}
+  guard (postorder order [a+1,b+1])
+  let ⟨(body,tags),atBody⟩ ← (state.inspect j).attach
+  if ok : who = g.name ∧ name = method.name ∧
+      row = String.intercalate " " ["def",name,ty,node] ∧ j < i ∧ tags = [] ∧
+      state.inspect a = some (g.goal,g.binders) ∧
+      state.inspect b = some (g.term,g.termBinders) then
+    have decode : ∀ k, typeBefore h extra opaqueRows k = state.inspect k := by
+      intro k
+      simp only [typeBefore,chosen,scanned,Option.bind_eq_bind,Option.bind_some]
+    return ⟨body,by
+      obtain ⟨rfl,rfl,rfl,before,rfl,checked,call⟩ := ok
+      exact ⟨rows,goal,term,i,ty,node,j,a,b,input,present,index,before,atGoal,atTerm,
+        (decode j).trans atBody,(decode a).trans checked,(decode b).trans call⟩⟩
+  failure
+
 theorem checked {h extra dag g} (hit : read h extra dag = some g) :
     Checked h extra dag g := by
   obtain ⟨g',_,rfl⟩ := Option.map_eq_some_iff.mp hit

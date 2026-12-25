@@ -286,8 +286,12 @@ The public receipt continues to check both graphs and one joint
 record. [Recursive arguments](formal/ChildOperand.lean) use the
 original child indices and retain the charge of each child in the
 corresponding hypothesis.
-Extend these certificates to checked method bodies and the
-independent Core replay.
+A [linked definition](formal/MethodBody.lean) can now supply a
+closed applicative body for a selected method at a fixed tag.
+The [Core replay](formal/MethodReplay.lean) checks the open application
+and transports its verification through beta. Extend this to subject
+and index dependencies in method types, recursive hypotheses, richer
+body syntax and further evaluation after substitution.
 Other source declarations still need their own interpretation.
 
 The [quotient representative law](formal/Quotient.lean) now derives the

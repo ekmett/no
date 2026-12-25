@@ -365,6 +365,42 @@ comparison exchanges each child together with its recursive call.
 Even the computed hypothesis domains still match, so the failing
 linear use distinguishes this exchange.
 
+#### Checking a selected method body
+
+[MethodBody.lean](MethodBody.lean) allows a computed predicate's
+selected method to have a closed definition. The ordinary opening
+still covers the opaque caller and its immediate step. The extra
+inputs to `Receipt.opensBody` are the defining source, its real caller
+graph and the graph after applying the body. The source tokens on
+both sides of the declaration stay fixed. The [graph reader](SubjectGraph.lean)
+checks the additional body edge in postorder and compares the same
+caller and goal at their new addresses.
+
+The definition has an explicit lambda prefix followed by an application
+of variables or earlier objects. A local binder shadows a global of
+the same name. Every global used by the body has to be available in
+the original graph and precede the selected slot. The LF checker checks
+the body at its declared product with an empty linear budget.
+`Tag.Program.body` moves that derivation under the caller's binders
+and applies the operands recovered by `Program.passed`. The returned
+graph must contain the exact capture-avoiding substitution.
+
+[MethodReplay.lean](MethodReplay.lean) checks the application before
+beta independently in Core. The translation handles object telescopes
+with natural types, nullary type atoms, concrete predicate tags and
+arrows over these types. It keeps each object slot, including an
+erased one. Actual terms use variables, earlier globals, applications
+and lambdas. Unsupported global slots keep their ordinal and cannot be
+referenced. The Core and LF applications agree on every open budget.
+[Method beta](MethodBeta.lean) identifies the substituted term and
+[graded preservation](GradedPreservation.lean) supplies Core evidence
+for it with the same verifier result on every budget.
+
+The comparison defines a method between two other declarations.
+Its two possible bodies permute a pair of linear fields. Both type-check
+and use the same record. Exchanging either the defining graph or the
+observed result between the two runs fails the link.
+
 #### Inspecting the method obligations
 
 Run `no-lean --inspect-subject DAG SOURCE` on the same two files as
@@ -1136,7 +1172,7 @@ linear footprint, so source and result agree on every budget.
 From the repository root, run the comparison with
 
 ```sh
-(cd formal && lake --wfail build CaseChain DependentBranch)
+(cd formal && lake --wfail build CaseChain MethodBody)
 cargo test --locked --release -p no --lib --features bench \
   lf::data::method::case_steps -- --exact --ignored --nocapture
 ```
@@ -5944,6 +5980,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.Subject.Replay.opened](SubjectReplay.lean) | A direct subject-dependent step uses its registered methods and one shared linear context. | [Full and compact openings](CaseMethodCases.lean) |
 | [No.EventText.Subject.Tag.certified](SubjectTagProof.lean) | An ordinary case computes the predicate argument at the actual constructor. The generated product and live method agree after substitution. | [Computed subject tags](../tests/subjects.py) |
 | [No.EventText.Subject.Tag.opened](SelectorReplay.lean) | A computed result tag permits type conversion while the input still fixes the immediate method, fields and recursive calls. | [Equal and distinct tags](../tests/bench/method.rs) |
+| [No.EventText.Subject.Tag.Program.body](MethodBody.lean) and [Method.Application.reduce](MethodReplay.lean) | A linked definition opens at the selected slot. The open LF and Core applications agree on linear use, and the exact substituted result has a Core certificate with the same verifier behavior. | [Checking a selected method body](#checking-a-selected-method-body) |
 | [No.EventText.Subject.Replay.Site.pass, Replay.Program.passed and Tag.Program.passed](DependentBranch.lean) | The incoming case or induction supplies ordered fields and any recursive hypotheses at their declared grades. The projected and selected applications preserve the open linear run. | [Observed choices](CaseMethodCases.lean) |
 | [No.EventText.Subject.Replay.Program.chosen and Tag.Program.chosen](SubjectChoice.lean) | The original opening gives the selected method its declared product, ordered arguments and caller budget. | [Observed choices](CaseMethodCases.lean) |
 | [No.EventText.checked_conversion and matchesCase_sound](CaseConversion.lean) | The caller's open indices and the constructor's indices yield convertible subject and result types in all three eliminators. | [Open reductions](../tests/eliminators.py) |
