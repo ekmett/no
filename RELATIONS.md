@@ -91,6 +91,14 @@ Computed arguments have an additional [source obligation](#checking-computed-arg
 A search-only predicate has no corresponding LF judgment and its answers
 carry no proof claim.
 
+For a direct scalar family, first-order enumeration keeps the known
+indices of a clause even if it cannot run every premise. For example,
+given `ok : p 1.` and `other : (nat -o nat) -> p 2.`, the query
+`%query all p 1.` excludes the second clause by its index. For
+`%query all p _.` the same clause remains possible. Enumeration prints
+`p 1` and `unresolved`, and `--draw-answers` cannot return a draw.
+The LF checker can still verify `%check other (x => x) : p 2.`.
+
 ### Checking computed arguments
 
 ```

@@ -76,6 +76,14 @@ with tempfile.TemporaryDirectory() as path:
     qualified="%import Facts. %query Facts::p X."
     run(qualified,"--proof",reject="undefined relation")
     run(qualified,"--verify-proof",cert)
+    # A missing search projection matters only for an active clause.
+    # Qualified explicit evidence can still be checked without opening it.
+    put("Extra","%import Facts. other : (nat -o nat) -> Facts::p 20.")
+    active="%import Facts. %import Extra. %open Facts. "
+    assert run(active+"%query all p _.","--draw-answers")=="Facts::p 10\n"
+    run(active+"%open Extra. %query all p _.","--draw-answers",reject="unresolved")
+    cert.write_text("%check (Extra::other (x => x)) : Facts::p 20.")
+    run(active+"%query p 20.","--verify-proof",cert)
     cert.write_text("%import Missing. "+answer)
     run(rel,"--verify-proof",cert,reject="expected '%check'")
     put("One","%import Two.")

@@ -804,7 +804,13 @@ impl State {
             self.goals.push(Goal::Run(g + off));
         }
         for j in (0..args.len()).rev() {
-            self.goals.push(Goal::Equal(c.head[j] + off, args[j]));
+            let head = c.head[j] + off;
+            self.goals
+                .push(if matches!(self.heap[head], Term::Pending) {
+                    Goal::Run(head)
+                } else {
+                    Goal::Equal(head, args[j])
+                });
         }
     }
 
@@ -949,6 +955,15 @@ impl State {
         let mut work = args.clone();
         if op == "=" && args.len() == 2 {
             work.extend(query.bindings.iter().map(|&(_, i)| i));
+        }
+        // A ground public tuple can still depend on an open parameter
+        // of a constructor. Every argument needed by evidence must close.
+        for instance in &self.proofs {
+            for arg in &instance.args {
+                if let Argument::Explicit(x) | Argument::Implicit(x) = *arg {
+                    work.push(x);
+                }
+            }
         }
         self.ground_terms(work, p)
     }

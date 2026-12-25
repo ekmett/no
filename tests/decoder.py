@@ -178,6 +178,17 @@ with tempfile.TemporaryDirectory() as directory:
         assert sorted(run(src)) == expected
         selected, counts, _ = classes(src)
         assert sorted(selected) == expected and all(n == 1 for n, _ in counts.values())
+    # A first-order census cannot silently skip a higher-order premise
+    # or an unsupported index. Other head arguments still constrain it.
+    signed="z : type = int. f : (nat -o nat) -> nat. p : z -> nat -> type. ok : p -1 0. "
+    for blocked in ("(nat -o nat) -> p 0 1", "p 0 (f (x => x))",
+                    "pi (0 h : nat -o nat). p 0 1"):
+        query=signed+f"later : {blocked}. %query all p "
+        assert run(query+"_ _.")==["p (-1) 0","unresolved"]
+        assert "unresolved" in run(query+"_ _.","--draw-answers",error=True)
+        assert run(query+"(-1) _.","--draw-answers")==["p (-1) 0"]
+    dead=signed+"later : (nat -o nat) -> lt 1 0 -> p 0 1. %query all p _ _."
+    assert run(dead,"--draw-answers")==["p (-1) 0"]
     # The same seed permutes the same support, even when masses, path
     # discovery order and available checkpoints differ.
     single=source.replace("query all","query")

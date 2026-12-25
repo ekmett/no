@@ -139,6 +139,12 @@ with tempfile.TemporaryDirectory() as d:
     assert run(opaque+"y.").strip()=="no_answer"
     applied="f : nat -> nat = n => n. p : nat -> type. a : p (f 1). %query p (f _)."
     verify(applied,run(applied,"--proof"))
+    # Search incompleteness does not affect checking a supplied solution.
+    ho="p : nat -> type. ok : p 1. other : (nat -o nat) -> p 2. %query p "
+    verify(ho+"2.","%check (other (x => x)) : p 2.")
+    verify(ho+"2.",run(ho+"2.","--proof"))
+    verify(ho+"1.",run(ho+"1.","--draw-answers","--proof"))
+    run(ho+"_.","--draw-answers","--proof",reject=True)
     assert run("one = 1. %rule a : p one. %query p 1.").strip()=="no_answer"
     collision="pair : nat -> int -> type. zero : pair 0 0. %query pair (X+0) (int_add X 0)."
     words=run(collision,"--proof")

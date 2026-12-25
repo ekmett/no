@@ -387,6 +387,42 @@ impl Frame<'_> {
         }
     }
 
+    // Only a direct, saturated scalar family admits this fallback.
+    // Its checked telescope determines the coordinates that can still
+    // exclude a clause when another argument or premise cannot run.
+    fn scalar_head(&mut self, k: &mut Kernel, mut t: Id) -> Result<Option<Id>, String> {
+        let mut args = Vec::new();
+        while let Node::App(f, x) = k.node(t) {
+            args.push(x);
+            t = f;
+        }
+        if !matches!(k.node(t), Node::Const) {
+            return Ok(None);
+        }
+        let mut ty = k.constant_type(t);
+        for _ in &args {
+            let head = k.whnf(ty)?;
+            let Node::Pi(_, domain, body, _) = k.node(head) else {
+                return Ok(None);
+            };
+            if !matches!(k.whnf(domain)?, crate::lf::NAT | crate::lf::INT) {
+                return Ok(None);
+            }
+            ty = body;
+        }
+        if k.whnf(ty)? != crate::lf::TYPE {
+            return Ok(None);
+        }
+        args.reverse();
+        for arg in &mut args {
+            *arg = self
+                .operand(k, *arg)
+                .unwrap_or_else(|| self.put(Term::Pending));
+        }
+        let name = k.spelling(t).ok_or("missing scalar family")?;
+        Ok(Some(self.put(Term::Call(name.to_owned(), args))))
+    }
+
     fn operand(&mut self, k: &Kernel, t: Id) -> Option<Id> {
         let Some(op) = Operand::read(k, t) else {
             return Some(self.put(Term::Pending));
@@ -449,6 +485,7 @@ impl Program {
         let mut f = Frame::default();
         let mut body = Vec::new();
         let mut guards = Vec::new();
+        let mut partial = false;
         while let Node::Pi(_, dom, cod, visibility) = k.node(t) {
             if visibility != Binder::Arrow {
                 let v = f.put(Term::Free);
@@ -480,8 +517,15 @@ impl Program {
                 spine.push(Argument::Decide);
                 f.binders.push(None);
             } else {
-                let Some(g) = f.goal(k, dom) else {
-                    return Ok(false);
+                let mark = f.nodes.len();
+                let g = match f.goal(k, dom) {
+                    Some(g) => g,
+                    None if typed => {
+                        f.nodes.truncate(mark);
+                        partial = true;
+                        f.put(Term::Pending)
+                    }
+                    None => return Ok(false),
                 };
                 body.push(g);
                 spine.push(Argument::Premise(g));
@@ -489,8 +533,18 @@ impl Program {
             }
             t = cod;
         }
-        let Some(head_id) = f.goal(k, t) else {
-            return Ok(false);
+        let mark = f.nodes.len();
+        let head = if partial { None } else { f.goal(k, t) };
+        let head_id = match head {
+            Some(h) => h,
+            None if typed => {
+                f.nodes.truncate(mark);
+                let Some(h) = f.scalar_head(k, t)? else {
+                    return Ok(false);
+                };
+                h
+            }
+            None => return Ok(false),
         };
         f.resolve_arithmetic(k)?;
         let Term::Call(name, mut head) = f.nodes[head_id].clone() else {
