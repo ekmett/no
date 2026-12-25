@@ -383,7 +383,7 @@ fn parse(text: &str) -> (Kernel, Program) {
     let mut k = Kernel::new(1_000_000);
     let mut source = discovery::parser(text).unwrap();
     source.run(&mut k, false).unwrap();
-    (k, source.program)
+    (k, source.into_program().0)
 }
 
 fn census(program: &Program, k: &mut Kernel, seed: u64) -> Vec<String> {
@@ -477,9 +477,14 @@ const WALK: &str = "walk : int -> int -> nat -> int -> type. one = 1. same : wal
         lt -4 x -> lt x 4 -> lt n 4 -> lt -3 t -> lt t 3 ->
         ne x c -> lt (add x (mul t t)) n -> walk x x n c.
         %query all walk X X _ (-1).";
-const TRIPLE: &str = include_str!("../../examples/pythagoras.no");
 const MANY: &str =
     "p : nat -> type. c : pi (0 x : nat) (0 h : nat). lt x 32 -> lt h 16 -> p x. %query p _.";
+
+// Cargo runs tests from the package root. Read the same source as the
+// CLI tests without making the example a compiler input.
+fn triangle() -> String {
+    std::fs::read_to_string("examples/pythagoras.no").expect("read triangle example")
+}
 
 #[test]
 fn checked_support() {
@@ -501,7 +506,7 @@ fn checked_support() {
             1,
         ),
         ("p : nat -> type. one = 1. a : p one. %query all p 1.", 1),
-        (TRIPLE.replace("%query ", "%query all ").as_str(), 2),
+        (triangle().replace("%query ", "%query all ").as_str(), 2),
         (&wide, 2),
         ("p : int -> type = x => lt 1 x & lt x 2. %query all p _.", 0),
         ("p : nat -> type = x => lt x 4 & ne x x. %query all p _.", 0),
@@ -583,7 +588,7 @@ fn ambient_cost() {
         ),
         ("hidden", MANY, Cover::Union),
         ("signed", WALK, Cover::Union),
-        ("triangle", TRIPLE, Cover::Union),
+        ("triangle", triangle().as_str(), Cover::Union),
         ("gaps-hull", gaps, Cover::Hull),
         ("gaps-union", gaps, Cover::Union),
         (
