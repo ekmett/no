@@ -216,6 +216,18 @@ def model (p : Plan) (a : Axis) : Option Model := do
   guard (d.valid p a)
   return d
 
+theorem Model.spelling (d : Model) (p : Plan) (a : Axis) (names : Names)
+    (size : names.length = p.names.length) : d.valid {p with names} a = d.valid p a := by
+  have same (c : Choice) : direct {p with names} c = direct p c := by
+    funext f
+    simp only [direct,size]
+  simp only [Model.valid,grammar,binderFields,same,size]
+
+theorem spelling (p : Plan) (a : Axis) (names : Names)
+    (size : names.length = p.names.length) : model {p with names} a = model p a := by
+  have same : propose {p with names} a = propose p a := by simp only [propose,size]
+  simp only [model,same,Model.spelling _ p a names size]
+
 -- Reconstruct the parent and all three premises with one joint mapping
 -- from the constructor positions to the clause's own lexical levels.
 def linked (d : Model) (r : Clause) (c : Call) (x : Args Nat) : Bool :=
@@ -407,6 +419,7 @@ example : beta (encode (liftIndex object) (.lam (.var 1))) (encode object (.var 
     lambda (.var 2) := by rfl
 
 #print axioms canonical
+#print axioms spelling
 #print axioms transport
 
 end No.Stlc.Hoas.EvalScope

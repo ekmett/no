@@ -318,7 +318,10 @@ table. [HoasTyping.lean](HoasTyping.lean) checks the constructor and
 field roles independently of symbol spelling. [HoasPremise.lean](HoasPremise.lean)
 follows the two quoted answers and proves canonicality of the normalized
 third typing input. [OpenBlocks.lean](OpenBlocks.lean) checks each
-declared variable block. [HoasBudget.lean](HoasBudget.lean) projects
+declared variable block against its own grade and type pattern.
+Matching a parameter twice requires the same object type both times.
+An open world also needs a generic block for the lambda field.
+[HoasBudget.lean](HoasBudget.lean) projects
 the occurrence counts of the ambient term onto just its linear slots.
 [Normalized.lean](Normalized.lean) derives the interpreter's answer
 under any sequence of the admitted grades, given the original typing,
@@ -1188,6 +1191,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Worlds.accepts_iff and transport](Worlds.lean) | Reachability agrees with segmentation into whole context blocks. Admitting worlds transport a legal prefix. The individual dependent block checks are parameters. | [Regular contexts](../src/core/worlds.rs) |
 | [No.Stlc.Hoas.EvalScope.transport](EvalScope.lean) | Scoped substitution computes the source index for the same third evaluation proof in a structurally matched application clause. | [Computed indices](../TWELF.md#re-entering-the-schedule-after-substitution) |
 | [No.Stlc.Hoas.ScopedPremise.scheduled](ScopedPremise.lean) | With canonical closed evaluation and typing judgments and the linear usage premise when required, the normalized third request meets both input axes. | [Joint re-entry](../TWELF.md#re-entering-the-schedule-after-substitution) |
+| [No.Stlc.Hoas.OpenBlocks.admits_iff and determined](OpenBlocks.lean) | A graded block matches exactly when some object-type substitution instantiates its pattern. Every parameter in the chosen block is then determined. | [Type patterns](../TWELF.md#preservation-under-a-repeated-block) |
+| [No.Stlc.Hoas.Normalized.underBinder and spelling](Normalized.lean) | Every recognized open schedule admits a fresh binder at any type. Changing symbol spellings preserves recognition. | [Schedule checks](../tests/schedule.py) |
 | [No.Stlc.Hoas.OpenBlocks.admitted](OpenBlocks.lean) | Each pair instantiates a projected block at its own grade and original lexical positions. | [Repeated blocks](../TWELF.md#preservation-under-a-repeated-block) |
 | [No.Stlc.Hoas.Normalized.certified](Normalized.lean) | A matching schedule derives the typed interpreter’s answer on canonical STLC inputs in the declared world and preserves the exact linear residual. | [Normalized schedules](../TWELF.md#normalized-schedules-for-closed-stlc) |
 | [No.Coverage.Schedule.checked_recursive](Inheritance.lean) | For each finite canonical input, a schedule whose recursive requests all inherit fields at their declared indices has an output and a projected derivation. | [Inherited inputs](../TWELF.md#inherited-recursive-inputs) |

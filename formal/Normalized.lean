@@ -65,6 +65,16 @@ def recognize (p : Plan) : Option (List String × Grade) := do
   guard (OpenBlocks.valid p roles q)
   return (roles,q)
 
+-- All template constructors and block patterns use roles recovered at
+-- their symbol positions. Changing the labels leaves recognition intact.
+theorem spelling (p : Plan) (names : List String) (size : names.length = p.names.length) :
+    recognize {p with names} = recognize p := by
+  have same (ev ty : Axis) : checkApp {p with names} ev ty = checkApp p ev ty := by
+    funext r
+    simp only [checkApp,inspect,EvalScope.spelling p ev names size,
+      Hoas.spelling p ty _ names size,EvalScope.Model.spelling _ p ev names size]
+  simp only [recognize,same,OpenBlocks.valid]
+
 variable {p : Plan} {ty : Axis} {roles : List String} {q : Grade}
 
 private structure Model (p : Plan) (ty : Axis) (roles : List String) (q : Grade) : Prop where
@@ -264,11 +274,21 @@ private theorem member (model : Model p ty roles q) (table : List Raw)
 private theorem constructorHead {m v : Term} (e : Eval m v) : ∀ i, m ≠ .var i := by
   cases e <;> simp
 
+-- A fresh binder may have any object type even if an ambient slot
+-- used a narrower alternative, such as a homogeneous function.
+theorem underBinder {text} (ok : Coverage.Schedule.checkText text = some p)
+    (recognized : recognize p = some (roles,q)) (openWorld : p.world ≠ [])
+    (scope : OpenBlocks.allows p roles gs Γ = true) (a : Tp) :
+    OpenBlocks.allows p roles (q::gs) (a::Γ) = true := by
+  simp [Coverage.Schedule.checkText,Option.bind_eq_some_iff,guard] at ok
+  obtain ⟨_,model⟩ := checked ok.2 recognized
+  exact OpenBlocks.extend model.world openWorld scope a
+
 -- An empty-world projection still requires an empty context. Otherwise
 -- each ambient hypothesis chooses one of the declared pair blocks.
 theorem certified {text} {bits : Usage.Env} {rest : Levels.Levels} (ok : Coverage.Schedule.checkText text = some p)
-    (recognized : recognize p = some (roles,q)) (scope : OpenBlocks.allows p gs)
-    (size : gs.length = Γ.length) (bound : bits.length ≤ (Levels.keys (layout gs)).length)
+    (recognized : recognize p = some (roles,q))
+    (scope : OpenBlocks.allows p roles gs Γ = true) (bound : bits.length ≤ (Levels.keys (layout gs)).length)
     (e : Eval m v) (d : Of Γ m a)
     (input : Levels.exec (layout gs) (project q (proof d)) (initial gs bits) = some rest) :
     ∃ ty ∈ p.axes, typingAxis p ty roles q = true ∧ ∃ table, ∃ out : Of Γ v a,
@@ -303,9 +323,9 @@ theorem certified {text} {bits : Usage.Env} {rest : Levels.Levels} (ok : Coverag
     rw [Coverage.Schedule.target,output_schema model.typing]
     obtain ⟨evalOut⟩ := value_self e
     exact compatible model.typing (canonical_at_eval model.typing table evalOut out)
-  have shape := OpenBlocks.shape model.world scope size
+  have shape := OpenBlocks.shape scope
   have live := LiveAt.ofHead (constructorHead e) shape bound input
-  have world := OpenBlocks.admitted (table:=table) model.world scope shape
+  have world := OpenBlocks.admitted (table:=table) scope
     (fun i hi => by simp [table,hi])
   refine ⟨ty,by simp [axes],model.typing,table,out,world,ran,h,member model table e d,
     ⟨⟨_,closed_of _ _ _,answer⟩,rfl⟩,interpret_of names _ (fun i hi => by simp [table,hi]),
@@ -326,11 +346,11 @@ private def typed : Of ambient before A :=
 private def evaluated : Eval before close := .app .lam .lam .lam
 example {text p roles} (ok : Coverage.Schedule.checkText text = some p)
     (model : recognize p = some (roles,.one))
-    (scope : OpenBlocks.allows p [.one,.one]) :
+    (scope : OpenBlocks.allows p roles [.one,.one] ambient = true) :
     ∃ out : Of ambient close A, Pres evaluated typed out ∧
       Levels.exec (layout [.one,.one]) (project .one (proof out)) [3,1] = some [1] := by
   obtain ⟨_,_,_,_,out,_,_,post,_,_,_,_,_,used,_⟩ :=
-    certified (bits:=[true,true]) (rest:=[1]) ok model scope rfl (by decide)
+    certified (bits:=[true,true]) (rest:=[1]) ok model scope (by decide)
       evaluated typed (by decide)
   exact ⟨out,post,used⟩
 
@@ -344,11 +364,11 @@ private def twiceEvaluated : Eval input twice := .app .lam .lam .lam
 
 example {text p roles} (ok : Coverage.Schedule.checkText text = some p)
     (model : recognize p = some (roles,.one))
-    (scope : OpenBlocks.allows p [.many,.one]) :
+    (scope : OpenBlocks.allows p roles [.many,.one] ambient = true) :
     ∃ out : Of ambient twice A, Pres twiceEvaluated twiceTyped out ∧
       Levels.exec (layout [.many,.one]) (project .one (proof out)) [1] = some [1] := by
   obtain ⟨_,_,_,_,out,_,_,post,_,_,_,_,_,used,_⟩ :=
-    certified (bits:=[true]) (rest:=[1]) ok model scope rfl (by decide)
+    certified (bits:=[true]) (rest:=[1]) ok model scope (by decide)
       twiceEvaluated twiceTyped (by decide)
   exact ⟨out,post,used⟩
 
@@ -358,5 +378,7 @@ example : Levels.exec (layout [.one,.many]) (project .many (proof typed)) [3] = 
 example : Levels.exec (layout [.many,.one]) (project .many (proof twiceTyped)) [1] = some [1] := by decide
 end Capture
 
+#print axioms spelling
+#print axioms underBinder
 #print axioms certified
 end No.Stlc.Hoas.Normalized

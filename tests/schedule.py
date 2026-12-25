@@ -225,6 +225,50 @@ def mixed_world(original, demand):
     run(no, "--schedule", "pres", source, reject=True)
 
 
+def specialized_world(original, demand):
+    grade = "1" if demand == "linear" else "w"
+    other = "w" if grade == "1" else "1"
+    blocks = f"""
+        %block atomic : block {{0 x : tm}} {{{grade} d : of x base}}.
+        %block maps : some {{A : tp}} {{B : tp}}
+          block {{0 x : tm}} {{{grade} d : of x (arr A B)}}.
+        %block same : some {{A : tp}}
+          block {{0 x : tm}} {{{other} d : of x (arr A A)}}.
+    """
+    world = "(bind | atomic | maps | same)"
+    text = replace(original, "%worlds (bind) (of", blocks + "%worlds " + world + " (of")
+    text = replace(text, "%worlds () (eval", "%worlds " + world + " (eval")
+    text = replace(text, "%covers pres +E +D -Result.", "")
+    source.write_text(text)
+    packed = run(no, "--schedule", "pres", source)
+    validate(packed, mode="--normalized")
+    symbols = packed.splitlines()[1]
+    renamed = "symbols " + " ".join(f"s{i}" for i, _ in enumerate(symbols.split()[1:]))
+    validate(replace(packed, symbols, renamed), mode="--normalized")
+
+    # Ask Rust's local-premise checker to use just the repeated
+    # parameter pattern. The two copies must agree, as must the grade.
+    prefix = text.split("%worlds", 1)[0] + "probe : type. %worlds (same) (probe)."
+    for q, ty, ok in [(other, "arr base base", True),
+                      (other, "arr base (arr base base)", False),
+                      (grade, "arr base base", False)]:
+        source.write_text(prefix + f" entry : (pi (0 x : tm) ({q} h : of x ({ty})). probe) -> probe.")
+        run(no, source, reject=not ok)
+
+    # Atomic and arrow patterns cover every closed type, but neither
+    # accepts the unknown type introduced by the lambda field.
+    source.write_text(text.replace("bind | ", ""))
+    run(no, "--schedule", "pres", source, reject=True)
+    lines = packed.splitlines()
+    start = next(i for i, s in enumerate(lines) if s.startswith("world bind "))
+    del lines[start:start+4]
+    validate("\n".join(lines) + "\n", mode="--normalized", reject=True)
+    # All erased parameters must be recoverable. Unused alternatives
+    # still receive the same scope check as the generic binder.
+    source.write_text(replace(text, "d : of x (arr A B)}.", "d : of x (arr A A)}."))
+    validate(run(no, "--schedule", "pres", source), mode="--normalized", reject=True)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, plan = root / "case.no", root / "schedule"
@@ -238,6 +282,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert f"closed {demand}" in validate(schedule, mode="--normalized")
         open_world(original, demand)
         mixed_world(original, demand)
+        specialized_world(original, demand)
         source.write_text(replace(original, "(ofLam d) (ofLam d)", "(ofLam d) (ofLam f)"))
         run(no, "--schedule", "pres", source, reject=True)
         grade = "1" if name == "linear-stlc" else "w"

@@ -600,8 +600,8 @@ done
 
 The projection checks that the relation and every input and output
 family share the same nonempty set of blocks. The order in a declaration
-does not matter. Each `world` row starts a separate telescope. The erased
-type parameter belongs to the prefix. Each occurrence adds an erased
+does not matter. Each `world` row starts a separate telescope. Its erased
+type parameters belong to the prefix. Each occurrence adds an erased
 object followed by evidence for its type.
 
 The same check accepts mixtures. For example, in `linear-stlc.no`, add
@@ -615,12 +615,28 @@ and the second declaration after the preservation clauses.
 %worlds (shared | bind) (eval _ _) (pres _ _ _).
 ```
 
-[OpenBlocks.lean](formal/OpenBlocks.lean) checks each telescope
-against the recovered term, type and typing families. At least one
-alternative must have the evidence grade that `ofLam` introduces.
-For a context of any length, choose one admitted grade per variable.
-The proof instantiates the selected blocks at the corresponding types
-and shows that the world checker accepts those fields in sequence.
+To restrict reusable evidence, replace `shared` by a more specific
+alternative. For example, this block permits functions whose argument
+and result have the same type.
+
+```no
+%block shared : some {B : tp} block {0 v : tm} {w d : of v (arr B B)}.
+```
+
+[OpenBlocks.lean](formal/OpenBlocks.lean) checks each telescope against
+the recovered constructors. Type patterns may use any nesting of the
+base type, arrows and erased parameters. A closed pattern such as
+`of v base` needs no `some` prefix. Every declared parameter must occur.
+A hypothesis fits precisely when its grade matches and a substitution
+of object types instantiates the entire pattern. Repeated parameters
+must receive the same type at every occurrence. The proof recovers
+the parameter values and instantiates the actual fields in order.
+
+The generic `bind` block still matters. Even a pair of alternatives
+covering `base` and every `arr A B` cannot match the fresh type variable
+introduced by `ofLam`. An open schedule requires a generic alternative
+at the constructor's grade. [The extension theorem](formal/Normalized.lean)
+then permits the binder at any object type.
 
 A local typing proof is a possible input to `of`. It types a variable,
 and the projected evaluation constructors cannot evaluate a bare
