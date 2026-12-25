@@ -1029,6 +1029,7 @@ impl Program {
         q.bindings = bindings;
         if q.typed(k) {
             q.checked_head = true;
+            q.scope = scope.clone();
             q.computed.install(&f.applied, &ids);
             q.expand(k, expansions, &ids, &signed)?;
             if let Some(delayed) = delayed {
@@ -1135,23 +1136,33 @@ impl Query {
     }
 
     pub fn matches_claim(&self, k: &mut Kernel, goal: Id, inputs: &[Word]) -> Result<(), String> {
+        self.match_source(k, goal, inputs, false)
+    }
+
+    pub(crate) fn match_source(
+        &self,
+        k: &mut Kernel,
+        goal: Id,
+        inputs: &[Word],
+        numeric: bool,
+    ) -> Result<(), String> {
         if let Some(delayed) = &self.delayed {
             let checked = delayed.checked(k, self, goal)?;
-            return checked.matches_claim(k, goal, inputs);
+            return checked.match_source(k, goal, inputs, numeric);
         }
         let mut bound = HashMap::<Id, Binding>::new();
+        let mut signed_inputs = HashSet::new();
         let mut results: HashMap<_, _> = self.result_slots().map(|i| (i, Vec::new())).collect();
         let mut stack = vec![(self.root, goal, crate::lf::TYPE)];
         while let Some((pattern, value, domain)) = stack.pop() {
+            if !self.computed.formulas.is_empty() {
+                k.tick()?;
+            }
             if let Some(expected) = self.scalar_operand(pattern) {
                 // A presented application still has to match the original
                 // spine. A numeric answer uses the checked scalar result.
                 let applied = matches!(&self.nodes[pattern], Term::Call(_, xs) if !xs.is_empty());
-                let literal = match k.node(value) {
-                    Node::Num(_) | Node::Integer(_) => true,
-                    Node::App(head, x) if head == k.of_nat => matches!(k.node(x), Node::Num(_)),
-                    _ => false,
-                };
+                let literal = computed::literal(k, value);
                 if !applied || literal {
                     if !expected.matches(k, value)? {
                         return Err("certificate does not match the source query".into());
@@ -1162,6 +1173,18 @@ impl Query {
             let ok = match &self.pattern()[pattern] {
                 Term::Free => {
                     if let Some(uses) = results.get_mut(&pattern) {
+                        if let Some(f) = self.computed.formulas.get(&pattern) {
+                            if !computed::literal(k, value) {
+                                self.match_operation(
+                                    k,
+                                    *f,
+                                    value,
+                                    inputs,
+                                    &mut signed_inputs,
+                                    &mut stack,
+                                )?;
+                            }
+                        }
                         uses.push(value);
                         true
                     } else if let Some(prev) = bound.get(&pattern) {
@@ -1242,6 +1265,6 @@ impl Query {
                 return Err("certificate does not match the source query".to_string());
             }
         }
-        self.check_calculations(k, &bound, &results, inputs)
+        self.check_calculations(k, &bound, &results, inputs, numeric, &signed_inputs)
     }
 }

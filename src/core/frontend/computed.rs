@@ -329,6 +329,166 @@ impl Program {
     }
 }
 
+pub(super) fn literal(k: &Kernel, id: Id) -> bool {
+    match k.node(id) {
+        Node::Num(_) | Node::Integer(_) => true,
+        Node::App(head, x) if head == k.of_nat => matches!(k.node(x), Node::Num(_)),
+        _ => false,
+    }
+}
+
+pub(super) struct Bindings<'a> {
+    terms: &'a HashMap<Id, super::Binding>,
+    inputs: &'a [Id],
+    numbers: HashMap<Id, Value>,
+    infer_sorts: bool,
+    neutral: HashMap<Id, (Id, bool)>,
+}
+impl Bindings<'_> {
+    pub(super) fn get(
+        &mut self,
+        k: &mut Kernel,
+        id: Id,
+        ty: Option<Id>,
+    ) -> Result<Option<Id>, String> {
+        if let Some(binding) = self.terms.get(&id) {
+            return Ok(match ty {
+                Some(domain) if k.equal(binding.domain, domain)? => Some(binding.value),
+                _ => None,
+            });
+        }
+        if let Some(&(term, signed)) = self.neutral.get(&id) {
+            return Ok(Some(if !signed && ty == Some(crate::lf::INT) {
+                k.push(Node::App(k.of_nat, term))
+            } else {
+                term
+            }));
+        }
+        let Some(v) = self.numbers.get_mut(&id) else {
+            return Ok(None);
+        };
+        // A public input has a single sort across all ordinary
+        // application sites, even when reduction erases the argument.
+        if self.inputs.binary_search(&id).is_ok() {
+            if self.infer_sorts && ty == Some(crate::lf::INT) {
+                v.signed = true;
+            }
+            let sort = if v.signed {
+                crate::lf::INT
+            } else {
+                crate::lf::NAT
+            };
+            if ty != Some(sort) {
+                return Ok(None);
+            }
+        }
+        let node = match ty {
+            Some(crate::lf::INT) => Node::Integer(v.number),
+            Some(crate::lf::NAT) if !v.signed && !k.pool.negative(v.number) => Node::Num(v.number),
+            _ => return Ok(None),
+        };
+        Ok(Some(k.push(node)))
+    }
+
+    // Reconstruct the actual source operation before accepting its
+    // displayed application. A numeric result can also be presented by
+    // value, but a neutral one must be exhibited at every use.
+    fn check_formula(
+        &mut self,
+        k: &mut Kernel,
+        q: &Query,
+        step: Id,
+        uses: &[Id],
+        numeric: bool,
+    ) -> Result<(), String> {
+        let (out, name, args) = q.definition(step)?;
+        let mut parts = Vec::new();
+        let mut stuck = false;
+        let mut signed = false;
+        for &arg in args {
+            let (id, cast) = q.operand(arg);
+            let (term, is_int) = if let Some(v) = q
+                .scalar_operand(id)
+                .or_else(|| self.numbers.get(&id).copied())
+            {
+                let is_int = v.signed || k.pool.negative(v.number);
+                (
+                    k.push(if is_int {
+                        Node::Integer(v.number)
+                    } else {
+                        Node::Num(v.number)
+                    }),
+                    is_int,
+                )
+            } else if let Some(&item) = self.neutral.get(&id) {
+                stuck = true;
+                item
+            } else {
+                let (term, is_int) = q
+                    .source_operand(k, id, self)?
+                    .ok_or("missing or opaque computed operand")?;
+                if let Some(v) = scalar(k, term)? {
+                    self.numbers.insert(id, v);
+                } else {
+                    stuck = true;
+                    self.neutral.insert(id, (term, is_int));
+                }
+                (term, is_int)
+            };
+            if cast && is_int {
+                return Err("computed of_nat expects a natural".into());
+            }
+            signed |= is_int || cast;
+            parts.push((term, is_int));
+        }
+        let signed = anf::signed_result(name, args.len(), signed);
+        let opname = match name {
+            "+" => Some(if signed { "int_add" } else { "add" }),
+            "*" => Some(if signed { "int_mul" } else { "mul" }),
+            "sub" | "int_add" | "int_mul" => Some(name),
+            _ => None,
+        };
+        if stuck || uses.iter().any(|&term| !literal(k, term)) {
+            let op = k.lookup(opname.ok_or("expected the source operator")?)?;
+            if stuck && (numeric || !self.infer_sorts && uses.is_empty()) {
+                return Err("missing or opaque computed operand".into());
+            }
+            let mut t = op;
+            for (arg, is_int) in parts {
+                let x = if signed && !is_int {
+                    k.push(Node::App(k.of_nat, arg))
+                } else {
+                    arg
+                };
+                t = k.push(Node::App(t, x));
+            }
+            for &actual in uses {
+                if literal(k, actual) && !stuck {
+                    continue;
+                }
+                let value = match k.node(actual) {
+                    Node::App(h, x) if !signed && h == k.of_nat => x,
+                    _ => actual,
+                };
+                let mut head = value;
+                for _ in args {
+                    let Node::App(f, _) = k.node(head) else {
+                        return Err("expected source calculation".into());
+                    };
+                    head = f;
+                }
+                if head != op || !k.equal(t, value)? {
+                    return Err("computed argument disagrees with the source query or sort".into());
+                }
+            }
+            if stuck {
+                self.neutral.insert(out, (t, signed));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Operands {
     inputs: Vec<Id>,
@@ -338,6 +498,12 @@ pub(super) struct Operands {
     pub(super) signed: Vec<Option<Id>>,
     // Query coordinate, source declaration and exact LF value.
     constants: BTreeMap<Id, (Id, Value)>,
+    // Checked LF terms used only by the calculation reader. A neutral
+    // computation must be witnessed by its actual operation and arguments.
+    declarations: BTreeSet<Id>,
+    // Numeric wires also appearing inside ordinary LF operands.
+    operand_inputs: Vec<Id>,
+    pub(super) formulas: BTreeMap<Id, Id>,
     indices: Vec<(Id, HeadIndex)>,
 }
 
@@ -402,7 +568,11 @@ impl Query {
     }
 
     pub(crate) fn constants(&self) -> impl Iterator<Item = Id> + '_ {
-        self.computed.constants.values().map(|&(decl, _)| decl)
+        self.computed
+            .constants
+            .values()
+            .map(|&(decl, _)| decl)
+            .chain(self.computed.declarations.iter().copied())
     }
 
     // A direct comparison and a nested expression check a closed scalar
@@ -420,6 +590,56 @@ impl Query {
             Term::Call(..) => self.computed.constants.get(&id)?.1,
             _ => return None,
         })
+    }
+
+    // The goal has passed LF type checking. Only a genuine LF
+    // operation may stand in for an unavailable arithmetic result.
+    pub(super) fn match_operation(
+        &self,
+        k: &mut Kernel,
+        g: Id,
+        mut value: Id,
+        inputs: &[Word],
+        signed_inputs: &mut super::HashSet<Id>,
+        stack: &mut Vec<(Id, Id, Id)>,
+    ) -> Result<(), String> {
+        let (_, name, args) = self.definition(g)?;
+        if let Node::App(c, x) = k.node(value) {
+            if c == k.of_nat && matches!(name, "+" | "*") {
+                value = x;
+            }
+        }
+        let start = stack.len();
+        for &arg in args.iter().rev() {
+            let Node::App(f, x) = k.node(value) else {
+                return Err("expected the source computation".into());
+            };
+            if let Ok(i) = self.inputs().binary_search(&arg) {
+                // A wire may be widened at just this occurrence. The
+                // input trailer fixes its value independently of that cast.
+                let v = scalar(k, x)?.ok_or("expected a scalar computed input")?;
+                if inputs.get(i) != Some(&v.number) {
+                    return Err("computed input disagrees with the source query".into());
+                }
+                if v.signed && !matches!(k.node(x),Node::App(f,_) if f==k.of_nat) {
+                    signed_inputs.insert(arg);
+                }
+            } else {
+                stack.push((arg, x, crate::lf::TYPE));
+            }
+            value = f;
+        }
+        if !k.polynomial_head(value) {
+            return Err("expected the source operator".into());
+        }
+        // Each primitive takes two arguments at one and the same sort.
+        let Node::Pi(_, domain, _, _) = k.node(k.constant_type(value)) else {
+            return Err("invalid arithmetic operator".into());
+        };
+        for (_, _, ty) in &mut stack[start..] {
+            *ty = domain;
+        }
+        Ok(())
     }
 
     fn definition(&self, goal: Id) -> Result<(Id, &str, &[Id]), String> {
@@ -445,6 +665,7 @@ impl Query {
         k: &mut Kernel,
         roots: Vec<(Id, Option<Id>)>,
     ) -> Result<(), String> {
+        let mut missing = BTreeSet::new();
         let mut slots = BTreeSet::new();
         let mut natural = HashMap::<Id, BTreeSet<Option<Id>>>::new();
         for (out, domain) in roots {
@@ -467,6 +688,9 @@ impl Query {
             for &arg in args {
                 let (id, cast) = self.operand(arg);
                 slots.insert(id);
+                if matches!(self.nodes[id], Term::Call(..)) && self.scalar_operand(id).is_none() {
+                    missing.insert(id);
+                }
                 if cast {
                     natural.entry(id).or_default().insert(None);
                 } else if let Some(domains) = &required {
@@ -503,10 +727,66 @@ impl Query {
                                 }
                             }
                             self.computed.constants.insert(id, (decl, value));
+                            missing.remove(&id);
                         }
                     }
                 }
                 _ => (),
+            }
+        }
+        // Keep the existing numeric-only path when every operand already
+        // has a scalar interpretation. Otherwise bind each exhibited
+        // calculation back to the original arguments, including temporaries.
+        if !missing.is_empty() {
+            self.index_formulas(k, missing)?;
+        }
+        Ok(())
+    }
+
+    fn index_formulas(&mut self, k: &mut Kernel, mut missing: BTreeSet<Id>) -> Result<(), String> {
+        let mut todo: Vec<_> = missing.iter().copied().collect();
+        let mut seen = BTreeSet::new();
+        while let Some(slot) = todo.pop() {
+            k.tick()?;
+            if !seen.insert(slot) {
+                continue;
+            }
+            match &self.pattern()[slot] {
+                Term::Call(name, args) if self.in_scope(name) => {
+                    todo.extend(args.iter().copied());
+                    if let Ok(h) = k.lookup(name) {
+                        self.computed.declarations.insert(h);
+                    }
+                }
+                Term::Cons(_, x, xs) => todo.extend([*x, *xs]),
+                Term::Free if self.inputs().binary_search(&slot).is_ok() => {
+                    self.computed.operand_inputs.push(slot);
+                }
+                _ => (),
+            }
+        }
+        // First find the affected results, then walk backwards
+        // through their inputs. Independent numerical fields keep
+        // the old result-by-value contract.
+        for &step in &self.setup {
+            k.tick()?;
+            let (out, _, args) = self.definition(step)?;
+            if args
+                .iter()
+                .any(|&arg| missing.contains(&self.operand(arg).0))
+            {
+                missing.insert(out);
+            }
+        }
+        missing.extend(seen);
+        for &step in self.setup.iter().rev() {
+            k.tick()?;
+            let (out, _, args) = self.definition(step)?;
+            if missing.contains(&out) {
+                for &arg in args {
+                    missing.insert(self.operand(arg).0);
+                }
+                self.computed.formulas.insert(out, step);
             }
         }
         Ok(())
@@ -518,6 +798,8 @@ impl Query {
         bound: &HashMap<Id, super::Binding>,
         results: &HashMap<Id, Vec<Id>>,
         inputs: &[Word],
+        numeric: bool,
+        signed_inputs: &super::HashSet<Id>,
     ) -> Result<(), String> {
         if inputs.len() != self.inputs().len() {
             return Err("wrong number of computed query inputs".into());
@@ -525,11 +807,17 @@ impl Query {
         if self.setup.is_empty() {
             return Ok(());
         }
-        let mut values = HashMap::new();
+        let mut env = Bindings {
+            terms: bound,
+            inputs: self.inputs(),
+            numbers: HashMap::new(),
+            infer_sorts: false,
+            neutral: HashMap::new(),
+        };
         for (&id, &number) in self.inputs().iter().zip(inputs) {
             let mut v = Value {
                 number,
-                signed: k.pool.negative(number),
+                signed: k.pool.negative(number) || signed_inputs.contains(&id),
             };
             if let Some(binding) = bound.get(&id) {
                 v = scalar(k, binding.value)?.ok_or("expected a scalar computed input")?;
@@ -537,16 +825,58 @@ impl Query {
                     return Err("computed input disagrees with the source query".into());
                 }
             }
-            values.insert(id, v);
+            env.numbers.insert(id, v);
         }
+        // The result can precede the ordinary application which fixes
+        // a shared input's sort. Gather those domains in dependency
+        // order before comparing results. Recompute every intermediate
+        // under the final sorts, including casts and erased operands.
+        if self
+            .computed
+            .operand_inputs
+            .iter()
+            .any(|id| !bound.contains_key(id) && !env.numbers[id].signed)
+        {
+            env.infer_sorts = true;
+            self.replay(k, &mut env, results, numeric)?;
+            env.infer_sorts = false;
+            env.numbers
+                .retain(|id, _| self.inputs().binary_search(id).is_ok());
+            env.neutral.clear();
+        }
+        self.replay(k, &mut env, results, numeric)
+    }
+
+    fn replay(
+        &self,
+        k: &mut Kernel,
+        env: &mut Bindings<'_>,
+        results: &HashMap<Id, Vec<Id>>,
+        numeric: bool,
+    ) -> Result<(), String> {
         for &g in &self.setup {
             k.tick()?;
             let (out, name, args) = self.definition(g)?;
+            let formula = self.computed.formulas.contains_key(&out);
+            let uses: &[Id] = if env.infer_sorts {
+                if !formula {
+                    continue;
+                }
+                &[]
+            } else {
+                &results[&out]
+            };
+            if formula {
+                env.check_formula(k, self, g, uses, numeric)?;
+                if env.neutral.contains_key(&out) {
+                    continue;
+                }
+            }
             let read = |arg| -> Result<Value, String> {
                 let (id, cast) = self.operand(arg);
                 let v = self
                     .scalar_operand(id)
-                    .or_else(|| values.get(&id).copied())
+                    .or_else(|| env.numbers.get(&id).copied())
                     .ok_or("missing or opaque computed operand")?;
                 if cast {
                     return v
@@ -564,12 +894,12 @@ impl Query {
                 }
                 _ => return Err("invalid computed operator arity".into()),
             };
-            for &term in &results[&out] {
+            for &term in uses {
                 if !value.matches(k, term)? {
                     return Err("computed argument disagrees with the source query or sort".into());
                 }
             }
-            values.insert(out, value);
+            env.numbers.insert(out, value);
         }
         Ok(())
     }

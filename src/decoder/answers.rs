@@ -191,7 +191,7 @@ pub(super) struct Table {
 fn checked(k: &mut Kernel, q: &Query, path: &str, key: &mut Vec<Part>) -> Result<usize, String> {
     #[cfg(all(test, feature = "bench"))]
     let _timer = crate::solver::validation();
-    crate::lf_parse::measured_answer(k, q, path, |k, g| read(k, g, key)).map(|((), cost)| cost)
+    crate::lf_parse::measured_numeric(k, q, path, |k, g| read(k, g, key)).map(|((), cost)| cost)
 }
 
 // A projected tuple and a checked claim live in different number pools.

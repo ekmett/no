@@ -2228,6 +2228,182 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text("%query lt ((-0)+0) 1.")
     compile_proof(source, "%check decide : lt (add (-0) 0) 1.")
 
+    # A named proof can mention a neutral LF term that has no numeric
+    # value. The query still requires its actual operator and operands.
+    prices = """%data color : type where red : color. blue : color. %end.
+        cost : color -> nat = x => case x of red => 2 | blue => 3 end.
+        u : color. v : color. n : nat.
+        below : nat -> type = z => lt z 4.
+        at : color -> type = x => lt (add (cost x) 1) 4.
+        hit : at u.
+    """
+    quote = "%check hit : below (add (cost u) 1)."
+    source.write_text(prices + "%query below (add (cost u) 1).")
+    graph = compile_proof(source, quote)
+    verify(source, "%check decide : below 3.", reject=True)
+    source.write_text(prices + "%query below (add (cost v) 1).")
+    verify(source, quote, reject=True)
+    verify(source, graph, reject=True)
+
+    # The other field may close a data application. An independent
+    # wildcard cannot borrow that binding to justify a bare number.
+    tagged = prices + "tag : color -> nat -> type. ok : tag red 3. bad : tag blue 3. "
+    source.write_text(tagged + "%query tag X (add (cost X) 1).")
+    compact = "%check ok : tag red 3."
+    graph = compile_proof(source, compact)
+    compile_proof(source, "%check ok : tag red (add (cost red) 1).")
+    verify(source, "%check bad : tag blue 3.", reject=True)
+    source.write_text(tagged + "%query tag _ (add (cost _) 1).")
+    verify(source, compact, reject=True)
+    verify(source, graph, reject=True)
+
+    # Even if the function erases its input, an exhibited application
+    # fixes the slot. Two anonymous inputs stay independent.
+    erased = prices + """erase : color -> nat = x => 0. g : nat -> nat -> type.
+        exact : g 1 1. """
+    unequal = "%check exact : g (add (erase u) 1) (add (erase v) 1)."
+    shared = "(add (erase X) 1)"
+    source.write_text(erased + f"%query g {shared} {shared}.")
+    verify(source, unequal, reject=True)
+    verify(source, "%check exact : g 1 1.", reject=True)
+    compile_proof(source, unequal.replace("erase v", "erase u"))
+    source.write_text(erased + f"%query g {shared} {shared}.".replace("X", "_"))
+    compile_proof(source, unequal)
+    source.write_text(erased + "%query g (add (erase u) 1) 1.")
+    compile_proof(source, "%check exact : g 1 1.")
+    verify(source, "%check exact : g (add (erase v) 1) 1.", reject=True)
+
+    # A direct arithmetic wire also has an explicit numeric assignment.
+    # A matching outer argument cannot stand in for a different inner use.
+    wires = "n : nat. p : nat -> nat -> type. ok : p 2 (add n 2). bad : p 1 (add n 2). "
+    source.write_text(wires + "%query p X (add n X).")
+    fixed = "%check ok : p 2 (add n 2). %inputs 2."
+    compile_proof(source, fixed)
+    verify(source, "%check bad : p 1 (add n 2). %inputs 1.", reject=True)
+    for suffix in ("", "%inputs 3.", "%inputs 2 2."):
+        verify(source, fixed.replace("%inputs 2.", suffix), reject=True)
+    source.write_text(wires + "%query p _ (add n _).")
+    compile_proof(source, "%check bad : p 1 (add n 2). %inputs 2.")
+
+    # A numerically checked result may be written by value. When a
+    # neutral parent exposes its children, every repeated use must fit.
+    source.write_text("p : nat -> type. ok : p 6. %query p (add X X).")
+    compile_proof(source, "%check ok : p (add 2 4). %inputs 3.")
+    source.write_text("n : nat. p : nat -> nat -> type. ok : p 6 (add n 1). "
+                      "%query p (add X X) (add n 1).")
+    compile_proof(source, "%check ok : p (add 2 4) (add n 1). %inputs 3.")
+    source.write_text("n : nat. p : nat -> type. ok : p (add n 6). %query p (add n (add X X)).")
+    compile_proof(source, "%check ok : p (add n 6). %inputs 3.")
+    verify(source, "%check ok : p (add n (add 2 4)). %inputs 3.", reject=True)
+
+    # A closed call can also be checked by value. Guessed inputs
+    # and different applications with the same result are insufficient.
+    closed_cost = prices + "g : nat -> type. ok : g 3. %query g (add (cost red) 1)."
+    source.write_text(closed_cost)
+    graph = compile_proof(source, "%check ok : g 3.")
+    verify(source, run(no, "--proof-graph", source))
+    verify(source, "%check ok : g (add (cost blue) 0).", reject=True)
+    verify(source, "%check ok : g (mul (cost blue) 1).", reject=True)
+    source.write_text(closed_cost.replace("blue => 3", "blue => 4"))
+    verify(source, "%check ok : g 3.")
+    verify(source, graph, reject=True)
+
+    # The name reify here designates an imported LF function. An
+    # alias must keep its own spelling under a neutral operation.
+    (root / "Fees.no").write_text("reify : nat -> nat = x => x. fee = reify. n : nat.")
+    source.write_text("%import Fees. %open Fees. p : nat -> type. "
+                      "ok : p (add n 1). %query p (add (fee n) 1).")
+    compile_proof(source, "%check ok : p (add (fee n) 1).")
+    verify(source, "%check ok : p (add (reify n) 1).", reject=True)
+    verify(source, "%check ok : p (add n 1).", reject=True)
+
+    source.write_text("n : nat. p : int -> type. a : p (int_add (of_nat n) (-2)). "
+                      "%query p (int_add (of_nat n) X).")
+    signed = "%check a : p (int_add (of_nat n) (-2)). %inputs -2."
+    compile_proof(source, signed)
+    verify(source, replace(signed, "%inputs -2", "%inputs 2"), reject=True)
+
+    # A fully numeric key may depend on an earlier supplied field.
+    source.write_text("""%data packet : type where pack : nat -> packet. %end.
+        read : packet -> nat = x => case x of pack n => n end.
+        p : nat -> nat -> type. a : p 1 2.
+        %query p X (add (read (pack X)) 1).""")
+    assert run(no, "--draw-answers", source).strip() == "p 1 2"
+    verify(source, run(no, "--draw-answers", "--proof-graph", source))
+
+    # A neutral add must follow the sort of the original binding.
+    # Equality of the supplied numbers cannot narrow a signed field.
+    for expr, number in [("(-0)", 0), ("i", 2), ("(sub 4 2)", 2), ("(of_nat 2)", 2)]:
+        fields = f"{expr} (add n {number})"
+        sig = f"n : nat. i : int = 2. p : int -> nat -> type. ok : p {fields}. "
+        check = f"%check ok : p {fields}. %inputs {number}."
+        source.write_text(sig + "%query p X (add n _).")
+        compile_proof(source, check)
+        source.write_text(sig + "%query p X (add n X).")
+        verify(source, check, reject=True)
+    shared = ("n : nat. i : int = 2. p : int -> int -> type. "
+              "ok : p (add n 2) (add n i). ")
+    check = "%check ok : p (add n 2) (add n i)."
+    source.write_text(shared + "%query p (add n _) (add n _).")
+    compile_proof(source, check + " %inputs 2 2.")
+    source.write_text(shared + "%query p (add n X) (add n X).")
+    verify(source, check + " %inputs 2.", reject=True)
+    source.write_text(shared + "%query p (add n 2) (add n 2).")
+    verify(source, check, reject=True)
+
+    # A calculation may erase the argument after its type was checked.
+    # Even when only the numeral survives, both sites need one domain.
+    for domain in ("lt 0 1", "lt 1 2", "ne 0 1"):
+        sig = (f"encode : ({domain}) -> nat = h => 2. p : (lt 0 1) -> nat -> type. "
+               "ok : p decide 3. %query p X (add (encode X) 1).")
+        source.write_text(sig)
+        for rhs in ("3", "(add (encode decide) 1)"):
+            verify(source, f"%check ok : p decide {rhs}.", reject=domain != "lt 0 1")
+    for domain in ("nat", "int"):
+        source.write_text(f"hide : {domain} -> nat = x => 2. p : nat -> nat -> type. "
+                          "ok : p 2 3. %query p (add X 0) (add (hide X) 1).")
+        verify(source, "%check ok : p 2 3. %inputs 2.", reject=domain != "nat")
+
+    for domain in ("nat", "int"):
+        source.write_text(f"f : int -> nat = x => 2. g : {domain} -> nat = x => 2. "
+                          "p : int -> nat -> nat -> type. ok : p 2 3 3. "
+                          "%query p (add X 0) (add (f X) 1) (add (g X) 1).")
+        for rhs in ("3", "(add (f 2) 1)"):
+            verify(source, f"%check ok : p 2 {rhs} 3. %inputs 2.", reject=domain != "int")
+
+    # A nonnegative assignment alone leaves the input sort open. Recover
+    # the actual argument domain even when the result hides the application.
+    color = "color : type. red : color. "
+    for decl, application in [
+        (color + "f : color -> int -> nat = c x => 2.", "f red X"),
+        (color + "f : int -> color -> nat = x c => 2.", "f X red"),
+        ("f : pi (0 a : type). a -> nat = a x => 2.", "f int X"),
+        ("f : {0 a : type} -> a -> nat = a x => 2.", "f {int} X"),
+        ("%data packet : type where pack : int -> packet. %end. "
+         "read : packet -> nat = x => case x of pack n => 2 end.", "read (pack X)"),
+        ("%use lists. f : list int -> nat = xs => 2.", "f [X]"),
+    ]:
+        query = f"%query p (add X 0) (add ({application}) 1)."
+        compact = "%check ok : p 2 3. %inputs 2."
+        shown = application.replace("X", "(of_nat 2)")
+        full = f"%check ok : p 2 (add ({shown}) 1). %inputs 2."
+        source.write_text(f"{decl} p : int -> nat -> type. ok : p 2 3. {query}")
+        compile_proof(source, compact)
+        compile_proof(source, full)
+        verify(source, run(no, "--proof", source))
+        verify(source, run(no, "--draw-answers", "--proof-graph", source))
+        source.write_text(f"{decl} p : nat -> nat -> type. ok : p 2 3. {query}")
+        verify(source, compact, reject=True)
+        verify(source, full, reject=True)
+
+    # Here the hidden type has no unique source. The displayed call
+    # supplies it, whereas the arithmetic input and result alone cannot.
+    source.write_text("f : {0 a : type} -> a -> nat = a x => 2. "
+                      "p : int -> nat -> type. ok : p 2 3. "
+                      "%query p (add X 0) (add (f X) 1).")
+    compile_proof(source, "%check ok : p 2 (add (f {int} 2) 1). %inputs 2.")
+    verify(source, "%check ok : p 2 3. %inputs 2.", reject=True)
+
     # Bind the actual source calculation and the arithmetic input reference.
     # Swapping addition operands preserves this value but changes the graph.
     computed=pair_query+"(X+1) (X*X)."

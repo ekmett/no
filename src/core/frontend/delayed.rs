@@ -168,6 +168,7 @@ impl Delayed {
             source.root,
             source.all,
         );
+        q.scope = self.scope.clone();
         let neutral = std::mem::take(&mut fields.neutral);
         q.computed.install(&self.frame.applied, &self.ids);
         q.expand(k, fields, &self.ids, &self.signed)?;

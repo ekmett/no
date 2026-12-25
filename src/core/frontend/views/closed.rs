@@ -9,15 +9,20 @@ use crate::number::{Digits, Pool};
 use crate::scope::{visible, Scope};
 pub use indices::SubjectIndices;
 
-struct Reader<'a> {
-    pool: &'a Pool,
+enum Source<'a, 'b> {
+    Search(&'a Pool),
+    Claim(&'a mut crate::frontend::computed::Bindings<'b>),
+}
+
+struct Reader<'a, 'b> {
+    source: Source<'a, 'b>,
     heap: &'a [Term],
     indices: &'a [(Id, HeadIndex)],
     scope: &'a Scope,
     open: bool,
     memo: HashMap<(Id, Option<Id>), Id>,
 }
-impl<'a> Reader<'a> {
+impl<'a> Reader<'a, '_> {
     fn new(
         pool: &'a Pool,
         heap: &'a [Term],
@@ -25,7 +30,7 @@ impl<'a> Reader<'a> {
         scope: &'a Scope,
     ) -> Self {
         Self {
-            pool,
+            source: Source::Search(pool),
             heap,
             indices,
             scope,
@@ -135,16 +140,20 @@ impl<'a> Reader<'a> {
                 }
             }
             Term::Num(n) | Term::Integer(n) => {
-                if let Digits::Pooled(words) = self.pool.digits(*n) {
-                    for _ in words {
-                        k.tick()?;
+                let value = if let Source::Search(pool) = self.source {
+                    if let Digits::Pooled(words) = pool.digits(*n) {
+                        for _ in words {
+                            k.tick()?;
+                        }
                     }
-                }
-                let value = k.pool.import(self.pool, *n);
+                    k.pool.import(pool, *n)
+                } else {
+                    *n
+                };
                 k.push(match expected {
                     Some(INT) => Node::Integer(value),
                     Some(NAT)
-                        if !self.pool.negative(*n) && matches!(self.heap[i], Term::Num(_)) =>
+                        if !k.pool.negative(value) && matches!(self.heap[i], Term::Num(_)) =>
                     {
                         Node::Num(value)
                     }
@@ -181,13 +190,44 @@ impl<'a> Reader<'a> {
                 }
             }
             Term::Free => {
-                self.open = true;
-                return Ok(None);
+                let supplied = match &mut self.source {
+                    Source::Claim(b) => b.get(k, i, expected)?,
+                    Source::Search(_) => None,
+                };
+                let Some(term) = supplied else {
+                    self.open = true;
+                    return Ok(None);
+                };
+                term
             }
             _ => return Ok(None),
         };
         self.memo.insert((i, expected), out);
         Ok(Some(out))
+    }
+}
+
+impl crate::frontend::Query {
+    // These words already live in the verifier's source pool. No
+    // private field access or discovery information is available.
+    pub(in crate::frontend) fn source_operand(
+        &self,
+        k: &mut Kernel,
+        slot: Id,
+        bindings: &mut crate::frontend::computed::Bindings<'_>,
+    ) -> Result<Option<(Id, bool)>, String> {
+        let mut reader = Reader {
+            source: Source::Claim(bindings),
+            heap: self.pattern(),
+            indices: &[],
+            scope: &self.scope,
+            open: false,
+            memo: HashMap::new(),
+        };
+        Ok(match reader.checked(k, slot)? {
+            Some((term, _, kind @ (NAT | INT))) => Some((term, kind == INT)),
+            _ => None,
+        })
     }
 }
 

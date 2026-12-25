@@ -1854,8 +1854,16 @@ impl Parser {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ClaimMode {
+    Text,
+    Shared,
+    Numeric,
+}
+
 fn query_evidence(
     proof: &mut Parser,
+    mode: ClaimMode,
     k: &mut Kernel,
     q: &crate::frontend::Query,
 ) -> Result<(Id, Id, Vec<Word>), String> {
@@ -1871,7 +1879,7 @@ fn query_evidence(
         k,
         q,
         goal,
-        false,
+        mode,
         proof,
         |proof, k| {
             let mut inputs = Vec::new();
@@ -1909,7 +1917,7 @@ fn verify_query<S>(
     k: &mut Kernel,
     q: &crate::frontend::Query,
     goal: Id,
-    shared: bool,
+    mode: ClaimMode,
     source: &mut S,
     read_inputs: impl FnOnce(&mut S, &mut Kernel) -> Result<Vec<Word>, String>,
     read_term: impl FnOnce(&mut S, &mut Kernel) -> Result<Id, String>,
@@ -1922,13 +1930,13 @@ fn verify_query<S>(
     let inputs = read_inputs(source, k)?;
     #[cfg(all(test, feature = "bench"))]
     k.answer_phase(Phase::Match);
-    q.matches_claim(k, goal, &inputs)?;
+    q.match_source(k, goal, &inputs, mode == ClaimMode::Numeric)?;
     #[cfg(all(test, feature = "bench"))]
     k.answer_phase(Phase::ProofElab);
     let term = read_term(source, k)?;
     #[cfg(all(test, feature = "bench"))]
     k.answer_phase(Phase::ProofCheck);
-    if shared {
+    if mode == ClaimMode::Shared {
         k.check_graph_proof(term, goal)?;
     } else {
         k.check_derivation(term, goal)?;
@@ -2065,7 +2073,7 @@ pub fn check_proposal<S>(
     let Some(cert) = text(source)? else {
         return Ok(false);
     };
-    read_checked(k, q, &cert, left, graph, |_, _| Ok(()))?;
+    read_checked(k, q, &cert, left, graph, ClaimMode::Text, |_, _| Ok(()))?;
     Ok(true)
 }
 
@@ -2095,7 +2103,7 @@ fn try_proposal(
             k,
             q,
             goal,
-            true,
+            ClaimMode::Shared,
             &mut (),
             |_, _| Ok(Vec::new()),
             |_, _| Ok(term),
@@ -2179,7 +2187,7 @@ fn try_resolved(
             k,
             q,
             goal,
-            true,
+            ClaimMode::Shared,
             &mut (),
             |_, _| Ok(Vec::new()),
             |_, _| Ok(term),
@@ -2219,6 +2227,17 @@ pub fn measured_answer<T>(
     read_answer_with_budget(k, q, text, 1_000_000, read)
 }
 
+// A census must value every calculation, including ones inside an
+// erased field. An explicit LF application alone cannot give it a key.
+pub fn measured_numeric<T>(
+    k: &mut Kernel,
+    q: &crate::frontend::Query,
+    text: &str,
+    read: impl FnOnce(&mut Kernel, Id) -> Result<T, String>,
+) -> Result<(T, usize), String> {
+    read_checked(k, q, text, 1_000_000, None, ClaimMode::Numeric, read)
+}
+
 pub(crate) fn read_answer_with_budget<T>(
     k: &mut Kernel,
     q: &crate::frontend::Query,
@@ -2226,7 +2245,7 @@ pub(crate) fn read_answer_with_budget<T>(
     limit: usize,
     read: impl FnOnce(&mut Kernel, Id) -> Result<T, String>,
 ) -> Result<(T, usize), String> {
-    read_checked(k, q, text, limit, None, read)
+    read_checked(k, q, text, limit, None, ClaimMode::Text, read)
 }
 
 fn read_checked<T>(
@@ -2235,6 +2254,7 @@ fn read_checked<T>(
     text: &str,
     limit: usize,
     graph: Option<&mut QueryGraph>,
+    mode: ClaimMode,
     read: impl FnOnce(&mut Kernel, Id) -> Result<T, String>,
 ) -> Result<(T, usize), String> {
     let mut left = limit;
@@ -2243,7 +2263,7 @@ fn read_checked<T>(
         k.answer_phase(Phase::Parse);
         let mut proof = Parser::new(text)?;
         proof.scope = q.scope.clone();
-        let (goal, term, inputs) = query_evidence(&mut proof, k, q)?;
+        let (goal, term, inputs) = query_evidence(&mut proof, mode, k, q)?;
         #[cfg(all(test, feature = "bench"))]
         k.answer_phase(Phase::Trailing);
         if !proof.peek().is_empty() {
@@ -2308,7 +2328,7 @@ impl Certificate<'_> {
 
     fn query(&mut self, k: &mut Kernel, q: &crate::frontend::Query) -> Result<(), String> {
         let (goal, term, inputs) = match &mut self.input {
-            Input::Text(proof) => query_evidence(proof, k, q)?,
+            Input::Text(proof) => query_evidence(proof, ClaimMode::Text, k, q)?,
             Input::Explicit(reader) => {
                 let (goal, term) = reader.judgment(k)?;
                 k.check_closed(goal, TYPE, false)?;
@@ -2354,7 +2374,15 @@ impl QueryGraph {
         q: &crate::frontend::Query,
         text: &str,
     ) -> Result<(), String> {
-        read_checked(k, q, text, 1_000_000, Some(self), |_, _| Ok(()))?;
+        read_checked(
+            k,
+            q,
+            text,
+            1_000_000,
+            Some(self),
+            ClaimMode::Text,
+            |_, _| Ok(()),
+        )?;
         Ok(())
     }
 
@@ -2685,6 +2713,28 @@ mod tests {
         assert!(result.is_err());
         assert!(check_law(&mut k, "%check 1 : nat. %check 2 : nat.", &scope).is_err());
         assert!(check_law(&mut k, "%check 1 : void.", &scope).is_err());
+    }
+
+    #[test]
+    fn neutral_evidence_does_not_supply_a_census_value() -> Result<(), String> {
+        let mut k = Kernel::new(100_000);
+        let mut p = Parser::new(
+            "n : nat. p : {0 x : nat} -> nat -> type.
+             hit : p {(add n 1)} 3. %query p {(add n 1)} _.",
+        )?;
+        p.run(&mut k, false)?;
+        let q = &p.program.queries[0];
+        let claim = "%check hit : p {(add n 1)} 3.";
+        let (_, cost) = measured_answer(&mut k, q, claim, |_, _| Ok(()))?;
+        let short = read_answer_with_budget(&mut k, q, claim, cost - 1, |_, _| Ok(()));
+        assert!(short.unwrap_err().contains("budget exhausted"));
+        assert!(
+            measured_numeric(&mut k, q, claim, |_, _| -> Result<(), String> {
+                panic!("published an incomplete valuation")
+            })
+            .is_err()
+        );
+        check_answer(&mut k, q, claim)
     }
 
     #[test]

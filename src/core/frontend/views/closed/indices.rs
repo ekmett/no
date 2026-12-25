@@ -18,7 +18,7 @@ impl Program {
     fn subject_domains(
         &self,
         k: &mut Kernel,
-        reader: &mut Reader<'_>,
+        reader: &mut Reader<'_, '_>,
         wire: Id,
         refine: bool,
         coordinates: &mut Vec<Option<Id>>,

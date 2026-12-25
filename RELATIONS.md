@@ -314,13 +314,14 @@ arguments. For this query `--proof` supplies the following certificate.
 ```
 
 `%inputs` belongs to the preceding query certificate. It gives one
-integer for every source variable used by a calculation, in order of
-first occurrence in the query. Each `_` is fresh. A repeated variable
-gets one value, including when it also appears directly in the answer.
-A calculation with no variables needs only the `%check` line.
+integer for every source variable used directly as an arithmetic
+operand, in order of first occurrence in the query. Each `_` is fresh.
+A repeated variable gets one value, including when it also appears
+directly in the answer.
+A calculation with no arithmetic inputs needs only `%check`.
 
 The [checker](src/core/frontend/computed.rs) replays definitions from
-the source, evaluates all operands exactly and compares each public
+the source, evaluates numeric operands exactly and compares each public
 result with the checked LF claim. Here it checks both `2+1 = 3` and
 `2*2 = 4`. A visible constant may reduce to a scalar under the checked
 signature. An opaque constant cannot be assigned by the certificate.
@@ -356,6 +357,25 @@ replay checks the addition and the application. In a checked comparison
 such as `lt (double 1) 3`, the solver can reduce the closed operand and
 the kernel checks the original comparison. An opaque operand can leave
 the comparison unresolved.
+
+A data application inside arithmetic may need a binding from another
+field of the claim. For example, checking `gate X (add (cost X) 1)`
+against `gate red 3` requires `cost red` to reduce to 2. If `cost u`
+stays neutral, a named proof can still establish the exact LF judgment
+`gate u (add (cost u) 1)`. The checker matches the exhibited operations
+and their arguments to the original query. Every use of a repeated
+variable must agree in type and value. In this example `X` is a data
+argument of `cost` and requires no `%inputs` entry. In `add n X`, `X` is
+a direct arithmetic input and requires its own entry.
+
+For `f : {0 a : type} -> a -> nat`, the call `f {int} X` fixes the
+type of `X` even when its assigned number is positive. With `f X`,
+a proof showing `f {int} 2` can supply the omitted type. If the proof
+shows only the result and the type is still ambiguous, replay fails.
+
+Independent numeric calculations continue to check by result.
+A neutral application supplies no number for `decide` or for
+`--draw-answers`, which requires every calculation to have a value.
 
 The checked signature resolves names before arithmetic lowering. For
 example, `reify (2=5)` computes 9 when `reify` is a search primitive.
