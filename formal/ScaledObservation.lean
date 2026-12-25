@@ -1,4 +1,4 @@
-import Std
+import Progression
 
 /- A scaled observation records the exact signed equation d*x = a*t+b.
    The seed t and every original coordinate x are integers. Keeping d
@@ -195,6 +195,190 @@ theorem recover_iff {xs : List (Nat × View)} (pos : ∀ row ∈ xs, 0 < row.2.d
     obtain ⟨h,rest⟩ := List.forall_mem_cons.mp pos
     rw [List.forall_mem_cons,← read_iff h,← ih rest]
     simp [recover,List.mapM_cons,Option.bind_eq_some_iff]
+
+-- A nonconstant observation is reversible on precisely its integral
+-- domain and image. Recover the seed by the other exact division.
+theorem read_inverse {f : View} (pos : 0 < f.d) (live : f.a ≠ 0) (t x : Int) :
+    f.read t = some x ↔ exactQuotient (f.d*x-f.b) f.a = some t := by
+  rw [read_iff pos,quotient_iff live,View.holds]
+  omega
+
+theorem read_injective {f : View} (pos : 0 < f.d) (live : f.a ≠ 0) {s t x : Int}
+    (l : f.read s = some x) (r : f.read t = some x) : s = t := by
+  rw [read_inverse pos live] at l r
+  exact Option.some.inj (l.symm.trans r)
+
+theorem read_domain {f : View} (pos : 0 < f.d) (t : Int) :
+    (f.read t).isSome ↔ f.d ∣ f.a*t+f.b := by
+  rw [Option.isSome_iff_exists]
+  simp only [read_iff pos,View.holds,Int.dvd_def,eq_comm]
+
+theorem read_image {f : View} (pos : 0 < f.d) (live : f.a ≠ 0) (x : Int) :
+    (∃ t, f.read t = some x) ↔ f.a ∣ f.d*x-f.b := by
+  simp only [read_inverse pos live,quotient_iff live,Int.dvd_def,eq_comm]
+
+def compose (l p : Progression) : Progression := ⟨l.step*p.step,l.eval p.offset⟩
+
+theorem compose_eval (l p : Progression) (k : Int) :
+    (compose l p).eval k = l.eval (p.eval k) := by
+  simp [compose,Progression.eval,Int.mul_add,Int.mul_assoc,Int.add_assoc]
+
+variable {l p q : Progression} {f : View} {limit : Nat} {w : Progression.Bezout}
+
+private theorem substitute (pos : 0 < f.d) (k x : Int) :
+    f.read (l.eval k) = some x ↔
+      (f.a*l.step)*k + (f.a*l.offset+f.b) = f.d*x+0 := by
+  rw [read_iff pos,View.holds,Progression.eval,Int.mul_add,Int.mul_assoc,Int.add_assoc,
+    Int.add_zero,eq_comm]
+
+-- Preserve the signed unit shortcut in the progression solver. The
+-- unrestricted parameter changes direction when the slopes oppose.
+def View.restrict (f : View) (l : Progression) (limit : Nat) (w : Progression.Bezout) :
+    Option (Option (Progression × Progression)) := do
+  let a := f.a*l.step
+  let b := f.a*l.offset+f.b
+  guard (Progression.admissible limit a b f.d 0)
+  if a = f.d ∨ a = -f.d then
+    return (exactQuotient (-b) a).map fun x => (⟨if a = f.d then 1 else -1,x⟩,⟨1,0⟩)
+  Progression.solve limit a b f.d 0 w
+
+private theorem restricted (pos : 0 < f.d) {out}
+    (hit : f.restrict l limit w = some out) (k x : Int) :
+    f.read (l.eval k) = some x ↔
+      ∃ pair, out = some pair ∧ ∃ j, pair.1.eval j = k ∧ pair.2.eval j = x := by
+  rw [substitute pos]
+  unfold View.restrict at hit
+  obtain ⟨_,_,hit⟩ := Option.bind_eq_some_iff.mp hit
+  dsimp only at hit
+  split at hit
+  · next sign =>
+    cases hit
+    have ne : f.a*l.step ≠ 0 := by omega
+    simp only [Option.map_eq_some_iff,quotient_iff ne]
+    constructor
+    · intro h
+      let i : Int := if f.a*l.step = f.d then 1 else -1
+      refine ⟨_,⟨k-i*x,?_,rfl⟩,x,?_,?_⟩
+      · unfold i
+        split <;> grind
+      · change i*x+(k-i*x) = k
+        omega
+      · simp [Progression.eval]
+    · rintro ⟨_,⟨z,h,rfl⟩,t,rfl,rfl⟩
+      simp only [Progression.eval]
+      split <;> grind
+  · cases out with
+    | none => rw [iff_false_intro (Progression.solve_none hit k x)]; simp
+    | some pair =>
+      obtain ⟨p,q⟩ := pair
+      simp only [Option.some.injEq,exists_eq_left']
+      exact (Progression.solve_ok hit).2.2 k x
+
+-- Solve in the parameter of the current seed progression. An outer
+-- refusal yields no conclusion. Only a checked empty family refutes.
+theorem restrict_none (pos : 0 < f.d)
+    (empty : f.restrict l limit w = some none)
+    (k : Int) : f.read (l.eval k) = none := by
+  exact Option.eq_none_iff_forall_not_mem.mpr fun x h => by
+    have := (restricted pos empty k x).mp h
+    simp at this
+
+theorem restrict_iff (pos : 0 < f.d)
+    (hit : f.restrict l limit w = some (some (p,q))) (t x : Int) :
+    ((∃ k, l.eval k = t) ∧ f.read t = some x) ↔
+      ∃ j, (compose l p).eval j = t ∧ q.eval j = x := by
+  have both (k : Int) : f.read (l.eval k) = some x ↔ ∃ j, p.eval j = k ∧ q.eval j = x := by
+    simpa only [Option.some.injEq,exists_eq_left'] using restricted pos hit k x
+  constructor
+  · rintro ⟨⟨k,rfl⟩,read⟩
+    obtain ⟨j,prior,now⟩ := (both k).mp read
+    exact ⟨j,by rw [compose_eval,prior],now⟩
+  · rintro ⟨j,rfl,now⟩
+    rw [compose_eval]
+    exact ⟨⟨_,rfl⟩,(both _).mpr ⟨j,rfl,now⟩⟩
+
+-- Starting with all seeds, each successful step retains every earlier
+-- readback requirement as well as the new one.
+theorem recover_step {rows : List (Nat × View)}
+    (prior : ∀ t, (recover rows t).isSome ↔ ∃ k, l.eval k = t)
+    (pos : 0 < f.d)
+    (hit : f.restrict l limit w = some (some (p,q))) (i : Nat) (t : Int) :
+    (recover ((i,f)::rows) t).isSome ↔ ∃ j, (compose l p).eval j = t := by
+  have step : (recover ((i,f)::rows) t).isSome ↔ (recover rows t).isSome ∧ (f.read t).isSome := by
+    unfold recover
+    rw [List.mapM_cons]
+    cases f.read t <;> cases rows.mapM (fun row => row.2.read t) <;> simp
+  rw [step,prior,Option.isSome_iff_exists]
+  constructor
+  · rintro ⟨old,x,read⟩
+    obtain ⟨j,mem,_⟩ := (restrict_iff pos hit t x).mp ⟨old,read⟩
+    exact ⟨j,mem⟩
+  · rintro ⟨j,mem⟩
+    have pair := (restrict_iff pos hit t (q.eval j)).mpr ⟨j,mem,rfl⟩
+    exact ⟨pair.1,_,pair.2⟩
+
+-- Two exact divisions recover the coordinate at every parameter.
+-- Conversely, evaluating at zero and one forces both quotients.
+def View.project (f : View) (l : Progression) : Option Progression := do
+  return ⟨← exactQuotient (f.a*l.step) f.d,← exactQuotient (f.a*l.offset+f.b) f.d⟩
+
+theorem project_iff (pos : 0 < f.d) :
+    f.project l = some p ↔ ∀ k, f.read (l.eval k) = some (p.eval k) := by
+  have nz := Int.ne_of_gt pos
+  simp only [View.project,bind,Option.bind_eq_some_iff,pure,Option.some.injEq,quotient_iff nz,
+    substitute pos,Int.add_zero]
+  constructor
+  · rintro ⟨step,eq,offset,base,rfl⟩ k
+    simp [Progression.eval,Int.mul_add,← Int.mul_assoc,eq,base]
+  · intro all
+    have first := all 0
+    have next := all 1
+    simp [Progression.eval,Int.mul_add] at first next
+    exact ⟨p.step,by omega,p.offset,by omega,rfl⟩
+
+theorem project_some_iff (pos : 0 < f.d) :
+    (f.project l).isSome ↔ ∀ k, (f.read (l.eval k)).isSome := by
+  simp only [Option.isSome_iff_exists]
+  constructor
+  · rintro ⟨p,hit⟩ k
+    exact ⟨_,(project_iff pos).mp hit k⟩
+  · intro all
+    obtain ⟨x,first⟩ := all 0
+    obtain ⟨y,next⟩ := all 1
+    simp [substitute pos] at first next
+    refine ⟨⟨y-x,x⟩, (project_iff pos).mpr ?_⟩
+    intro k
+    rw [substitute pos]
+    have eq : f.a*l.step = f.d*(y-x) := by rw [Int.mul_sub]; omega
+    simp [Progression.eval,Int.mul_add,←Int.mul_assoc,←eq,first]
+
+-- On odd seeds, 3x = t-2 leaves t = 6j+5. Reading (1-t)/2 in the
+-- opposite direction reverses the stride. Neither division rounds.
+#guard Id.run do
+  let odd : Progression := ⟨2,1⟩
+  let f : View := ⟨1,-2,3⟩
+  let g : View := ⟨-1,1,2⟩
+  let w : Progression.Bezout := ⟨1,-1,1⟩
+  let some (some (p,q)) := f.restrict odd 16 w | return false
+  let line := compose odd p
+  let some x := f.project line | return false
+  let some (some (r,_)) := g.restrict odd 16 w | return false
+  let impossible : View := ⟨1,0,4⟩
+  return line.step == 6 && line.offset == 5 && x.step == 2 && x.offset == 1 &&
+    q.eval (-2) == x.eval (-2) && (compose odd r).step == -2 &&
+    (f.project odd).isNone && (f.restrict odd 1 w).isNone &&
+    (impossible.restrict odd 16 ⟨2,1,0⟩).any Option.isNone
+
+#print axioms read_inverse
+#print axioms read_injective
+#print axioms read_domain
+#print axioms read_image
+#print axioms compose_eval
+#print axioms restrict_none
+#print axioms restrict_iff
+#print axioms recover_step
+#print axioms project_iff
+#print axioms project_some_iff
 
 -- 2x = 3y, 5y = 7z, 11z = 13x−163 fixes the seed x.
 #guard Id.run do

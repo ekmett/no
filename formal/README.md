@@ -2758,6 +2758,18 @@ no rounding. The proofs start at the integer edges. They leave Rust
 row extraction, traversal, resource limits and subsequent posting
 to the original goals open.
 
+When `a ≠ 0`, an observation is a partial bijection between the
+integral seeds satisfying `d ∣ a*t+b` and the coordinates satisfying
+`a ∣ d*x-b`. Each side is a residue class when nonempty.
+Given a current seed progression `t = s*k+r`, the next exact read
+requires `(a*s)*k + (a*r+b) = d*x`. The [progression solver](Progression.lean)
+can return a checked empty family or a pair of progressions for
+`k` and `x`. A refusal leaves the constraint unresolved.
+`recover_step` proves that substituting the first progression into
+the old seed retains exactly the seeds that satisfy every read so far.
+`project_iff` gives each coordinate on that same surviving progression
+by dividing its new slope and offset exactly.
+
 [AffineProjection](AffineProjection.lean) checks the exact domain of
 each representative. Only explicit endpoints and exclusions move through
 the inverse view. A reflection exchanges endpoint roles. Omitting other
@@ -6119,6 +6131,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AffineView.Pair.project_iff, both, original and parity](AffinePair.lean) | Projecting the shared intervals for a sum and a difference eliminates one integer root exactly. With exclusions, the residual tests on the other root preserve all and only the original assignments. | [Joint sum and difference bounds](../RELATIONS.md#joint-sum-and-difference-bounds) |
 | [No.AffineView.Pair.single](AffinePair.lean) | With one signed gap, a lower or upper endpoint transfers only through the corresponding explicit bound of the other root, accounting for reflection. | [A bound from one comparison](../RELATIONS.md#a-bound-from-one-comparison) |
 | [No.AffineView.Comparison.linked_iff and Pair.holes_iff](AffineHoles.lean) | Singleton gaps become signed equalities in a second forest whose lifted assignment recovers every original root. Wider bands discard a candidate exactly when the entire induced peer interval lies in its explicit exclusions. | [Tight comparisons and exclusions](../RELATIONS.md#tight-comparisons-and-exclusions) |
+| [No.ScaledObservation.read_inverse, restrict_iff, recover_step and project_iff](ScaledObservation.lean) | Exact divisibility restricts the shared seed progression. The resulting integer coordinates retain a common parameter. | [Scaled observations](../src/affine/scales.rs) |
 | [No.ScaledObservation.follow_iff, collision and recover_iff](ScaledObservation.lean) | Signed scaled edges transport integral observations, including exact divisor checks and parallel-constraint rejection. | [Affine search](../src/affine/scales.rs) |
 | [Projection.Ready.equal and reconstruct](AffineProjection.lean) | Skipping unconstrained wires retains every root, every explicit exclusion and each original witness through fixed cycles. | [Root domains](../src/affine.rs) |
 | [Projection.correspondence](AffineListeners.lean) | Listeners registered before a sequence of signed links agree with eager reads from the final dense projection. | [Listener tests](../src/affine/observers.rs) |
