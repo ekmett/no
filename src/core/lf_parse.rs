@@ -1871,6 +1871,8 @@ fn query_evidence(
             if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
                 return Err("expected integer query input".into());
             }
+            #[cfg(all(test, feature = "bench"))]
+            k.answer_input(inputs.len());
             for _ in digits.bytes() {
                 k.tick()?;
             }

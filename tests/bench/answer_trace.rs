@@ -24,9 +24,18 @@ type Site = &'static Location<'static>;
 pub(super) struct Trace {
     phases: Vec<(Phase, Vec<Site>)>,
     allowance: usize,
+    input: Option<usize>,
+    visits: Vec<usize>,
 }
 
 impl Kernel {
+    pub(crate) fn answer_input(&mut self, slot: usize) {
+        if let Some(trace) = &mut self.answer_trace {
+            assert_eq!(trace.phases.last().unwrap().0, Inputs);
+            trace.input = Some(slot);
+        }
+    }
+
     pub(crate) fn answer_phase(&mut self, phase: Phase) {
         if let Some(trace) = &mut self.answer_trace {
             if phase == Parse {
@@ -40,7 +49,11 @@ impl Kernel {
 
 impl Trace {
     pub(super) fn tick(&mut self, site: Site) {
-        self.phases.last_mut().unwrap().1.push(site);
+        let (phase, sites) = self.phases.last_mut().unwrap();
+        if *phase == Inputs {
+            self.visits.push(self.input.unwrap());
+        }
+        sites.push(site);
     }
 
     fn left(&self) -> usize {
@@ -68,12 +81,17 @@ impl Trace {
     }
 }
 
-fn prepare(text: &str) -> (Kernel, Query) {
+fn query(text: &str) -> (Kernel, Query) {
     let mut k = Kernel::new(1_000_000);
     let mut p = Parser::new(text).unwrap();
     p.run(&mut k, false).unwrap();
     let mut program = p.into_program().0;
     let q = program.queries.pop().unwrap();
+    (k, q)
+}
+
+fn prepare(text: &str) -> (Kernel, Query) {
+    let (k, q) = query(text);
     assert!(q.setup.is_empty() && q.inputs().is_empty());
     (k, q)
 }
@@ -103,7 +121,10 @@ fn trial(
     assert_eq!(k.fuel, start);
     let trace = *k.answer_trace.take().unwrap();
     for (phase, sites) in &trace.phases {
-        if matches!(phase, Inputs | Trailing) {
+        if *phase == Inputs {
+            assert_eq!(trace.visits.len(), sites.len());
+        }
+        if *phase == Trailing || (*phase == Inputs && q.inputs().is_empty()) {
             assert!(sites.is_empty(), "unexpected LF work in {phase:?}");
         }
     }
@@ -265,5 +286,71 @@ fn private_corner_for_every_public_sign() {
         assert_eq!(failed.unwrap_err(), "LF answer budget exhausted");
         assert_eq!(boundary.phases.last().unwrap().0, Key);
         trial(&mut state, &maximum, Some(cost + 1)).1.unwrap();
+    }
+}
+
+// The registered inputs are X and Y, in that order. The query shifts
+// each by one, so X + Y = 201. Only the two interior assignments at
+// the hundreds boundary charge three magnitude digits for each input.
+#[test]
+fn input_digit_budget() {
+    let mut state = query(
+        "p : int -> int -> type = a b => lt -99 a & lt a 253 & not (ne (int_add a b) 203).
+         %query p (int_add X 1) (int_add Y 1).",
+    );
+    let cert = |x: i32| {
+        let y = 201 - x;
+        format!("%check decide : (p {} {}).\n%inputs {x} {y}.", x + 1, y + 1)
+    };
+    let mut six = Vec::new();
+    let mut maximum = 0;
+    let mut peaks = Vec::new();
+    for x in -99..=251 {
+        let text = cert(x);
+        let trace = accepted(&mut state, &text);
+        let digits: Vec<_> = [x, 201 - x]
+            .iter()
+            .enumerate()
+            .flat_map(|(i, v)| std::iter::repeat_n(i, v.unsigned_abs().to_string().len()))
+            .collect();
+        assert_eq!(trace.visits, digits);
+        if digits.len() == 6 {
+            six.push(x);
+        }
+        let total = trace.allowance - trace.left();
+        if total > maximum {
+            maximum = total;
+            peaks.clear();
+        }
+        if total == maximum {
+            peaks.push(x);
+        }
+    }
+    assert_eq!(six, [100, 101]);
+    assert_eq!(peaks, six);
+    for x in peaks {
+        let text = cert(x);
+        let full = accepted(&mut state, &text);
+        let before: usize = full
+            .phases
+            .iter()
+            .take_while(|(phase, _)| *phase != Inputs)
+            .map(|(_, sites)| sites.len())
+            .sum();
+        for paid in 0..full.visits.len() {
+            let (partial, result) = trial(&mut state, &text, Some(before + paid));
+            assert_eq!(result.unwrap_err(), "LF answer budget exhausted");
+            assert_eq!(partial.left(), 0);
+            assert_eq!(partial.phases.last().unwrap().0, Inputs);
+            assert_eq!(partial.visits, full.visits[..paid]);
+            assert_eq!(partial.input, Some(full.visits[paid]));
+        }
+        let (exact, result) = trial(&mut state, &text, Some(maximum));
+        assert_eq!(result.unwrap_err(), "LF answer budget exhausted");
+        assert_eq!(exact.phases.last().unwrap().0, Key);
+        assert_eq!(exact.left(), 0);
+        let (spare, result) = trial(&mut state, &text, Some(maximum + 1));
+        result.unwrap();
+        assert_eq!(spare.left(), 1);
     }
 }
