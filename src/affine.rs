@@ -8,6 +8,8 @@ use super::{
     Word,
 };
 
+#[path = "affine/comparisons.rs"]
+mod comparisons;
 #[path = "affine/products.rs"]
 mod products;
 
@@ -175,6 +177,13 @@ impl Forest {
     fn find_from(&self, p: &mut Pool, i: usize) -> (Id, View) {
         let (root, view) = self.walk(p, i);
         (self.slots[root].id, view)
+    }
+
+    fn root(&self, mut i: usize) -> usize {
+        while self.slots[i].parent != i {
+            i = self.slots[i].parent;
+        }
+        i
     }
 
     fn walk(&self, p: &mut Pool, mut i: usize) -> (usize, View) {

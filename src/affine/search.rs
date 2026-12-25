@@ -745,6 +745,33 @@ fn migrating_constraints_keep_decisions_and_hidden_paths() {
 }
 
 #[test]
+fn moving_comparisons_keep_original_decisions_and_hidden_rows() {
+    // Reuse heap addresses with both link directions. Each admissible
+    // private X contributes a witness even though only K is displayed.
+    let text = "%rule edge : between (-4) 4 K -> between (-8) 9 X ->
+                Y=K-X -> X<=Y -> X!=Y -> out K.
+                %rule line : between (-4) 4 K -> between (-8) 9 X ->
+                Y=X+K -> Y<X -> X!=(-1) -> out K.
+                %query all out _.";
+    let mut answers = Vec::new();
+    for k in -4..=4 {
+        for x in -8..=9 {
+            for holds in [x < k - x, x + k < x && x != -1] {
+                if holds {
+                    answers.push(format!("out {}", number(k)));
+                }
+            }
+        }
+    }
+    answers.sort();
+    verify(&Case {
+        text: text.into(),
+        answers,
+        typed: false,
+    });
+}
+
+#[test]
 #[ignore = "whole DFS timing comparison"]
 fn affine_search_cost() {
     println!("shape,size,choices,method,answers,steps,resumed,projections,conflicts,links,reuse,reset,undo,listeners,reads,unknown,words,projected_words,collect_ns,link_ns,read_ns,rollback_ns,rewind_ns,total_ns");

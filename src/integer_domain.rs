@@ -324,6 +324,28 @@ impl Domain {
             self.lower(p, n);
         }
     }
+    // Cut for 2*x ⋈ n. The Euclidean remainder is zero or one, even
+    // for n < 0. An odd value can never exclude an integer root.
+    pub(super) fn compare_twice(
+        &mut self,
+        p: &mut Pool,
+        op: &str,
+        reversed: bool,
+        n: Word,
+    ) -> bool {
+        let (q, r) = p.divide(n, Word::small(2)).unwrap();
+        if r == zero() {
+            self.compare(p, op, reversed, q);
+        } else if op == "!=" {
+            return false;
+        } else if matches!(op, "<" | "<=") != reversed {
+            self.upper(p, q);
+        } else {
+            self.compare(p, ">", false, q);
+        }
+        true
+    }
+
     pub(super) fn limits(&self) -> (Option<Word>, Option<Word>) {
         (self.low, self.high)
     }
@@ -391,6 +413,34 @@ fn distance(p: &mut Pool, base: Word, mut end: Word) -> Option<usize> {
 }
 
 impl Window {
+    // Intersect in the wire's own direction. Rebasing the lower
+    // endpoint must also rebase every previously excluded offset.
+    pub(super) fn restrict(&mut self, p: &mut Pool, view: View, root: &Domain) -> Result<(), ()> {
+        let mut d = Domain::default();
+        d.intersect_image(p, view, root);
+        let mut top = self.base;
+        p.add(&mut top, Word::small(self.high));
+        d.lower(p, self.base);
+        d.upper(p, top);
+        if d.empty(p) {
+            return Err(());
+        }
+        // A nonempty intersection fits the original finite span.
+        let mut next = d.window(p).expect("intersection exceeds original window");
+        let shift = distance(p, self.base, next.base).expect("invalid window shift");
+        next.excluded.extend(
+            self.excluded
+                .iter()
+                .filter_map(|x| x.checked_sub(shift).filter(|&y| y <= next.high)),
+        );
+        next.excluded.sort_unstable();
+        next.excluded.dedup();
+        if next.len() == 0 {
+            return Err(());
+        }
+        *self = next;
+        Ok(())
+    }
     pub fn len(&self) -> usize {
         self.high + 1 - self.excluded.len()
     }
@@ -409,6 +459,58 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mirrored_comparisons_preserve_the_original_offset_sequence() {
+        let mut p = Pool::new();
+        for origin in [
+            "0".to_string(),
+            "7".repeat(95),
+            format!("-{}", "8".repeat(95)),
+        ] {
+            let shift = p.integer(&origin);
+            let mut base = shift;
+            p.sub(&mut base, Word::small(6));
+            for slope in [1, -1] {
+                let sign = p.integer(&slope.to_string());
+                let view = View::unit(&mut p, sign, shift).unwrap();
+                for bound in -16..=16 {
+                    let k = p.integer(&bound.to_string());
+                    for reversed in [false, true] {
+                        for op in ["<", "<=", ">", ">=", "!="] {
+                            let mut root = Domain::default();
+                            root.compare_twice(&mut p, op, reversed, k);
+                            let mut window = Window {
+                                base,
+                                high: 12,
+                                excluded: vec![1, 5, 10],
+                            };
+                            let mut want = window.offsets();
+                            want.retain(|&i| {
+                                let v = 2 * slope * (i as i32 - 6);
+                                let (x, y) = if reversed { (bound, v) } else { (v, bound) };
+                                match op {
+                                    "<" => x < y,
+                                    "<=" => x <= y,
+                                    ">" => x > y,
+                                    ">=" => x >= y,
+                                    _ => x != y,
+                                }
+                            });
+                            if window.restrict(&mut p, view, &root).is_err() {
+                                assert!(want.is_empty());
+                            } else {
+                                let start = distance(&mut p, base, window.base).unwrap();
+                                let got: Vec<_> =
+                                    window.offsets().into_iter().map(|i| start + i).collect();
+                                assert_eq!(got, want);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn signed_polynomial_bands_are_exact() {

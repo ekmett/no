@@ -1,7 +1,8 @@
 //! Propagate live arithmetic bounds together when direct and affine
 //! choices have stalled. A symbolic sum may acquire its first endpoint
 //! from another product after the first read of its operands.
-use super::super::{scalar_op, Goal, Incidence, RankedRuns};
+use super::super::{Incidence, RankedRuns};
+use super::comparisons::Comparison;
 use super::*;
 
 #[path = "forms.rs"]
@@ -136,32 +137,6 @@ impl Product {
             }
         }
         Some(Reading { x, y, out, target })
-    }
-}
-
-struct Comparison<'a> {
-    ports: [Id; 2],
-    op: &'a str,
-}
-
-impl<'a> Comparison<'a> {
-    fn collect(s: &'a State) -> Vec<Self> {
-        let mut guards = vec![];
-        for job in &s.delayed {
-            let Goal::Run(i) = *job else { continue };
-            let Term::Call(name, args) = &s.heap[s.get(i)] else {
-                continue;
-            };
-            let [a, b] = args[..] else { continue };
-            let op = scalar_op(name);
-            if matches!(op, "<" | ">" | "<=" | ">=" | "!=") && s.free(a) && s.free(b) {
-                guards.push(Self {
-                    ports: [s.get(a), s.get(b)],
-                    op,
-                });
-            }
-        }
-        guards
     }
 }
 
@@ -414,7 +389,7 @@ impl Projection {
         for (id, d) in bounds {
             self.roots.entry(id).or_insert(d);
         }
-        let guards = Comparison::collect(s);
+        let guards: Vec<_> = Comparison::active(s, 0).collect();
         let mut intersections = Vec::new();
         // A sum with a known port is already represented by the forest.
         // Keep the original equations for the separate region pass.

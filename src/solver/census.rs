@@ -16,7 +16,7 @@ impl State {
             .all(|g| matches!(*g,Goal::Run(i) if self.scalar_goal(i)))
     }
 
-    fn scalar_goal(&self, g: Id) -> bool {
+    pub(super) fn scalar_goal(&self, g: Id) -> bool {
         let nodes = &self.heap;
         let numeric = |&i: &Id| matches!(nodes[self.get(i)], Term::Free | Term::Num(_));
         match &nodes[g] {

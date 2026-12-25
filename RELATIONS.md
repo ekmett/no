@@ -1318,6 +1318,40 @@ bounds. The original equations still check each candidate.
 [Lean](formal/AffineView.lean) proves the reconstruction law for signed
 views. [Tests](tests/affine.py) compare with direct enumeration.
 
+#### Comparisons on a shared root
+
+After ordinary search has selected a finite coordinate, a pending
+comparison can become a test on just one representative. For
+`Y=X+K`, the guard `Y≤X` rejects every positive K before trying
+any X. For `Y=K-X`, it requires `2X≥K`. The guard `Y!=X`
+excludes exactly `K/2` when K is even. Signed Euclidean division
+also handles negative odd offsets.
+
+The [comparison pass](src/affine/comparisons.rs) starts at the first
+delayed comparison with two free operands. If no roots merged it
+returns immediately. It checks root identity before computing signed
+views. A contradiction in any class can reject the branch. Otherwise
+the solver intersects only its already chosen window, retaining the
+order of the original labels and rebasing existing holes. The next
+branch uses its own links. Decoding keeps even dead addresses and
+the original comparisons still check full answers.
+
+[`Comparison.compare_twice`, `all_roots` and `ordered`](formal/AffineComparison.lean)
+prove the signed rounding rule, the joint restriction on each root
+and the order of surviving labels.
+
+Compare release builds at `239450a` and with this pass on the
+[affine controls](tests/affine.py). The parallel rule dropped from
+327,919 to 239 minimum passing steps. The equal-lane rule using
+[overlap](examples/overlap.no) dropped from 1,103 to 59. Keeping
+the same rule and repeating its query 20 times took 36% of the
+previous process CPU time. Replacing the two inequalities by
+`V!=W` leaves every lane possible. That batch took 100% of the
+previous time. A control with 96 pairs from independent classes
+took 99%. Times include setup and output, using the median ratio
+of three runs of 13 rotating trials on Linux i9-12900K CPUs 11,
+6 and 11 with Rust 1.91.0.
+
 ### Recovering a unique multiple
 
 ```

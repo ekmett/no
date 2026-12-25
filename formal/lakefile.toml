@@ -432,6 +432,7 @@ roots = [
   "ProbeOpening",
   "SignedSupport",
   "ScalarBounds",
+  "AffineComparison",
   "QuadraticBounds",
   "QuadraticWindow",
   "QuadraticExtension",

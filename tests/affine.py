@@ -83,6 +83,42 @@ with tempfile.TemporaryDirectory() as tmp:
     for origin, slope, scale in product((-2**271, -3, 2**271), (-1, 1), (-1, 1)):
         joined(origin, slope, scale)
 
+    # The signed link changes with each K. A parallel comparison is
+    # impossible regardless of the remaining 2,048 candidate values.
+    parallel = """%rule edge : between 1 32 K -> between 0 2047 X ->
+                  Y=X+K -> Y<=X -> out K X Y. %query all out _ _ _."""
+    check(parallel, ["no_answer"], "--steps", "2048")
+
+    # Reflection at a negative odd offset moves the lower endpoint.
+    # Preserve the existing exclusion of zero and check the first proof.
+    mirror = """thin : int -> int -> type = x y =>
+                 lt (-9000) x & lt x 4 & ne x 0 &
+                 not (ne y (sub (-3) x)) & lt y x.
+                 %query all thin _ _."""
+    answers_in_order = [f"thin {number(x)} {number(-3-x)}" for x in (-1, 1, 2, 3)]
+    assert run(mirror, "--steps", "512") == answers_in_order
+    text, = run(mirror.replace("%query all", "%query"), "--proof", "--steps", "512")
+    proof.write_text(text + "\n")
+    ground = mirror.split("%query")[0] + f"%query {answers_in_order[0]}."
+    assert run(ground, "--verify-proof", proof) == ["verified 1 LF obligation"]
+
+    # Odd K has no integral midpoint. The decoder keeps the original
+    # 5×14 path space, including the dead first address.
+    midpoint = """%rule mid : between (-2) 2 K -> between (-6) 7 X ->
+                  Y=K-X -> X<=Y -> Y<=X -> hit K X. %query all hit _ _."""
+    assert run(midpoint) == ["hit (-2) (-1)", "hit 0 0", "hit 2 1"]
+    assert run(midpoint, "--bits", "0000000") == ["0000000 [0/70, 1/70) no_answer"]
+    assert run(midpoint, "--bit-depth", "8") == run(midpoint, "--cold", "--bit-depth", "8")
+
+    # An unselected class can already refute the whole branch. Equal
+    # lanes are impossible in overlap because V + W = 3.
+    example = Path(__file__).resolve().parents[1] / "examples" / "overlap.no"
+    equal_lanes = example.read_text().split("%query", 1)[0] + """
+        %rule q : overlap 0 S I U J V W -> V<=W -> W<=V -> tile S I U J V W.
+        %query all tile _ _ _ _ _ _.
+    """
+    check(equal_lanes, ["no_answer"], "--steps", "256")
+
     # A closed translation either imposes no restriction or contradicts
     # itself. A reflected cycle fixes X exactly when the offset is even.
     for delta in (-2**280-5, 0, 8):

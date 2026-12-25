@@ -180,6 +180,17 @@ fn scalar_op(s: &str) -> &str {
     }
 }
 
+fn compare_numbers(p: &Pool, op: &str, x: Word, y: Word) -> bool {
+    match op {
+        "<" => p.less(x, y),
+        ">" => p.less(y, x),
+        "<=" => !p.less(y, x),
+        ">=" => !p.less(x, y),
+        "!=" => x != y,
+        _ => unreachable!(),
+    }
+}
+
 impl State {
     fn push(&mut self, t: Term) -> Id {
         let i = self.heap.len();
@@ -616,13 +627,7 @@ impl State {
                 let (Some(x), Some(y)) = (self.num(a[0], p), self.num(a[1], p)) else {
                     return Some(Step::Wait);
                 };
-                Some(ok(match f {
-                    "<" => p.less(x, y),
-                    ">" => p.less(y, x),
-                    "<=" => !p.less(y, x),
-                    ">=" => !p.less(x, y),
-                    _ => !x.same(y),
-                }))
+                Some(ok(compare_numbers(p, f, x, y)))
             }
             (builtin::BETWEEN, 3) => {
                 let (Some(l), Some(h), Some(x)) =
@@ -1419,6 +1424,9 @@ struct Constraints {
     groups: Vec<Permutation>,
     square: Option<(Id, Word)>,
     equations: Vec<Equation>,
+    // Suffix containing the free/free tests. Resolved wires remain
+    // local to this collection and never enter a suspended state.
+    first_comparison: Option<usize>,
 }
 
 impl Constraints {
@@ -1486,7 +1494,7 @@ impl Constraints {
 
     fn collect(s: &State, p: &mut Pool, prog: &Program) -> Self {
         let mut constraints = Self::default();
-        for &job in &s.delayed {
+        for (at, &job) in s.delayed.iter().enumerate() {
             let Goal::Run(i) = job else { continue };
             let (name, a) = match &s.heap[s.get(i)] {
                 Term::Define(v, rhs) => {
@@ -1536,6 +1544,8 @@ impl Constraints {
                                 .entry(s.get(v))
                                 .or_default()
                                 .compare(p, op, rev, n);
+                        } else if constraints.first_comparison.is_none() && s.free(n) {
+                            constraints.first_comparison = Some(at);
                         }
                     }
                 }
@@ -1636,7 +1646,7 @@ impl State {
         if c.bounds.values().any(|d| d.empty(p)) {
             return Step::Fail;
         }
-        let projection = if !c.equations.is_empty() {
+        let mut projection = if !c.equations.is_empty() {
             let result = affine::Projection::collect(self, p, &c.bounds, &c.equations);
             if let Ok(joined) = &result {
                 joined.recover_lower_bounds(p, &mut c.bounds);
@@ -1712,7 +1722,7 @@ impl State {
         // Keep every existing decoder edge, even a dead one. When there is
         // no individual finite choice, a whole component may still be finite.
         if !c.equations.is_empty() && (!decoded || best.is_none()) {
-            let Ok(joined) = &projection else {
+            let Ok(joined) = &mut projection else {
                 return Step::Fail;
             };
             if !decoded {
@@ -1729,6 +1739,14 @@ impl State {
                 return Step::Fail;
             };
             best = choice;
+            // Keep all decoder edges and any opaque structural goals.
+            if !decoded && c.groups.is_empty() {
+                if let (Some(start), Some((id, w))) = (c.first_comparison, &mut best) {
+                    if joined.restrict_choice(self, p, start, *id, w).is_err() {
+                        return Step::Fail;
+                    }
+                }
+            }
         }
         if let Some((id, w)) = best {
             Step::Enumerate(id, Candidates::Offsets(w.base, w.offsets()), None)
