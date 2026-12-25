@@ -1,6 +1,6 @@
 %use foundation.
 
-DigitOK : nat -> type = fn x => LT 0 x & LT x 10.
+DigitOK : nat -> type = x => LT 0 x & LT x 10.
 Digit = Refine nat DigitOK.
 seven : Digit = pack nat DigitOK 7 decide.
 readDigit = value nat DigitOK.
@@ -8,4 +8,4 @@ readDigit = value nat DigitOK.
 
 # Consume the representation once and keep the proof erased.
 again : Digit -o Digit =
-  fn d => d Digit (fn x h => pack nat DigitOK x h).
+  d => d Digit (x h => pack nat DigitOK x h).

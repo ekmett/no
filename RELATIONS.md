@@ -98,7 +98,7 @@ Every argument has a strict lower and upper bound. The remaining
 works for a smaller row.
 
 ```
-triple : nat -> nat -> nat -> type = fn a b c =>
+triple : nat -> nat -> nat -> type = a b c =>
   LT 0 a & LT a 4 & LT 0 b & LT b 4 & LT 0 c & LT c 4 &
   NE a b & NE a c & NE b c.
 %query triple 1 _ 3.
@@ -121,7 +121,7 @@ derivation with all 27 premises.
 The ground decision procedure checks these claims against exact naturals.
 
 ```
-triple : nat -> nat -> nat -> type = fn a b c =>
+triple : nat -> nat -> nat -> type = a b c =>
   not (LT a 1) & not (LT 24 a) &
   not (LT b 1) & not (LT 24 b) &
   LT a b & not (NE (add (mul a a) (mul b b)) (mul c c)).

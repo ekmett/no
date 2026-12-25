@@ -21,7 +21,7 @@ evLit : eval (lit N) (lit N).
 evLam : eval (lam F) (lam F).
 evApp : eval M (lam F) -> eval N V -> eval (F V) W -> eval (app M N) W.
 
-id : tm = lam (fn x => x).
+id : tm = lam (x => x).
 input : tm = app id (lit 42).
 
 # The first two derivations are inputs. The last is the output.

@@ -278,7 +278,7 @@ overflow, invalid addresses and multi-revision records.
 over natural arguments, one `%query`, an exported arithmetic plan and
 one assignment. On success it prints a closed `%check decide` command
 for replay with `no --verify-proof`. See the [worked run](../README.md#independent-verification).
-The reader accepts an explicit `nat -> ... -> type = fn ... => ...`
+The reader accepts an explicit `nat -> ... -> type = ... => ...`
 signature, `LT` and `NE` comparisons, their atomic negations, conjunctions
 and parenthesized binary applications of `add` and `mul`. Arguments may
 be literal naturals, `_`, or repeated named logic variables.

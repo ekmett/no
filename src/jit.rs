@@ -313,7 +313,7 @@ fn law(c: &Clause, tree: &[Tree], order: &[usize]) -> String {
         fwd = assemble(&canon, canon.len() - 1, &a);
         rev = assemble(tree, tree.len() - 1, &b);
     }
-    format!("%check (fn {} => <fn h => {}, fn h => {}>) :\n  pi (0 {} : nat).\n    ({} -o {}) &\n    ({} -o {}).\n",args,fwd,rev,args,src,target,target,src)
+    format!("%check ({} => <h => {}, h => {}>) :\n  pi (0 {} : nat).\n    ({} -o {}) &\n    ({} -o {}).\n",args,fwd,rev,args,src,target,target,src)
 }
 
 pub fn specialize(program: &mut Program, k: &mut Kernel, show: bool) -> Result<(), String> {

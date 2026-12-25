@@ -5,8 +5,8 @@ of : tm -> type.
 intro : {0 body : tm -o tm} ->
   (pi (0 x : tm). of x -o of (body x)) -o of (lam body).
 
-%synth typedId : of (lam (fn x => x)).
-%check typedId : of (lam (fn x => x)).
+%synth typedId : of (lam (x => x)).
+%check typedId : of (lam (x => x)).
 
 # Each of the two subproofs must get exactly the right resources.
 A : type.

@@ -32,65 +32,74 @@ def run(source, reject=None, *, flags=()):
         return result.stdout.splitlines()
 
 
+# Every name in a lambda head binds, including fn.
+assert run("fn : nat -o nat = x => x. last : nat -> nat -> nat = fn x => x. "
+           "%norm last 20 22 : nat. %norm fn 8 : nat.")[-2:] == ["ok %norm = 22","ok %norm = 8"]
+run("bad : nat -o nat = fn x => x.", "lambda requires an expected pi type")
+run("k : (nat -o nat) -o nat. v : nat = k (fn=>fn).")
+run("k : (nat -o nat) -o nat. v : nat = k x => x.", "lambda requires an expected pi type")
+run("curried : nat -> nat -> nat = x => y=>x.")
+run("%rule fn : pass 0. %query pass 0.")
+
 # Omitting the grade in a named pi means unrestricted use.
-run("dup : pi (m : nat). nat = fn m => add m m. %check dup : nat -> nat.")
-run("drop : pi (m : nat). nat = fn m => 0. %check drop : pi (w x : nat). nat.")
-run("dup : pi (w : nat). nat = fn w => add w w.")
-run("p : nat -> type. use : pi (m n : nat) (1 x : p n). p n = fn m n x => x.")
-run("f : pi (m : nat). nat = fn x => x. %check f : nat -o nat.","type mismatch")
+run("dup : pi (m : nat). nat = m => add m m. %check dup : nat -> nat.")
+run("drop : pi (m : nat). nat = m => 0. %check drop : pi (w x : nat). nat.")
+run("dup : pi (w : nat). nat = w => add w w.")
+run("p : nat -> type. use : pi (m n : nat) (1 x : p n). p n = m n x => x.")
+run("f : pi (m : nat). nat = x => x. %check f : nat -o nat.","type mismatch")
 run("bad : pi (2 n : nat). nat.","expected quantity")
-run("bad : pi (1 n : nat). nat = fn x => add x x.","unavailable")
-run("bad : pi (0 n : nat). nat = fn x => x.","erased variable")
+run("bad : pi (1 n : nat). nat = x => add x x.","unavailable")
+run("bad : pi (0 n : nat). nat = x => x.","erased variable")
 run("bad : {n : nat} -> nat.","expected quantity")
 
 # Linear units, their duals and the small elimination boundary.
 units=(examples/"units.no").read_text()
 results=run(units)
 assert results.count("ok %norm = 42")==3 and "ok refuteCancellation" in results
-run("bad : void -o type = fn v => absurd v.", "expected type, inferred kind")
-run("bad : void -o type = fn v => absurd {type} v.", "expected type, inferred kind")
-run("bad : void -o type = fn v => v type.", "expected type, inferred kind")
-run("bad : not nat -o type = fn n => contradict 1 n.", "expected type, inferred kind")
-run("bad : () -o nat = fn u => 0.", "unused at scope exit")
-run("bad : nat -o top = fn x => toTop 0.", "unused at scope exit")
-run("bad : top -o nat = fn t => unpack t (fn a x => x).", "type mismatch")
-run("bad : nat -o nat -o nat = fn x y => contradict x y.", "type mismatch")
+run("bad : void -o type = v => absurd v.", "expected type, inferred kind")
+run("bad : void -o type = v => absurd {type} v.", "expected type, inferred kind")
+run("bad : void -o type = v => v type.", "expected type, inferred kind")
+run("bad : not nat -o type = n => contradict 1 n.", "expected type, inferred kind")
+run("bad : () -o nat = u => 0.", "unused at scope exit")
+run("bad : nat -o top = x => toTop 0.", "unused at scope exit")
+run("bad : top -o nat = t => unpack t (a x => x).", "type mismatch")
+run("bad : nat -o nat -o nat = x y => contradict x y.", "type mismatch")
 run("%rule bad : void.", "cannot conclude LF name void")
-run("%check (fn n => n) : Not Void -o not void.")
+run("%check (n => n) : Not Void -o not void.")
 # Inverse inference through not and generative type constructors.
 cancel="""use : {0 a : type} -> not a -o nat.
-known : not nat -o nat = fn n => use n.
-known2 : nat -o nat = fn n => use n.
+known : not nat -o nat = n => use n.
+known2 : nat -o nat = n => use n.
 tycon : type -> type.
 pick : {0 a : type} -> tycon a -o nat.
-known3 : tycon nat -o nat = fn n => pick n.
+known3 : tycon nat -o nat = n => pick n.
 any : pi (0 f : type -> type). {0 a : type} -> f a -o nat.
-explicit : pi (0 f : type -> type). f nat -o nat = fn f x => any f {nat} x.
+explicit : pi (0 f : type -> type). f nat -o nat = f x => any f {nat} x.
 """
 run(cancel)
-run(cancel+"ambiguous : pi (0 f : type -> type). f nat -o nat = fn f x => any f x.",
+run(cancel+"ambiguous : pi (0 f : type -> type). f nat -o nat = f x => any f x.",
     "cannot infer implicit")
-run(cancel+"bad : tycon void -o nat = fn x => pick {nat} x.", "type mismatch")
+run(cancel+"bad : tycon void -o nat = x => pick {nat} x.", "type mismatch")
 run(cancel+"late : pi (0 f : type -> type). {0 a : type} -> f a -o tycon a -o nat. "
-    "ok : pi (0 f : type -> type). f nat -o tycon nat -o nat = fn f x y => late f x y.")
-run("foo : type -> type = fn a => nat. take : {0 a : type} -> foo a -o nat. bad = take 42.",
+    "ok : pi (0 f : type -> type). f nat -o tycon nat -o nat = f x y => late f x y.")
+run("foo : type -> type = a => nat. take : {0 a : type} -> foo a -o nat. bad = take 42.",
     "cannot infer implicit")
 run("t : nat -> type. take : {0 n : nat} -> t (mul n 0) -o nat. "
-    "bad : pi (0 i : nat). t (mul i 0) -o nat = fn i x => take x.", "cannot infer implicit")
+    "bad : pi (0 i : nat). t (mul i 0) -o nat = i x => take x.", "cannot infer implicit")
 run("t : nat -> type. take : {0 n m : nat} -> t (add n m) -o nat. "
-    "bad : pi (0 i j : nat). t (add i j) -o nat = fn i j x => take x.", "cannot infer implicit")
+    "bad : pi (0 i j : nat). t (add i j) -o nat = i j x => take x.", "cannot infer implicit")
 run("t : nat -> type. take : {0 n : nat} -> t (add 1 n) -o nat. "
-    "ok : pi (0 i : nat). t (add 1 i) -o nat = fn i x => take x.")
+    "ok : pi (0 i : nat). t (add 1 i) -o nat = i x => take x.")
 print("Units: duality, injectivity, abstract families and cancellation passed")
 
 # These positive examples mirror the impredicative rules in formal/Core.lean.
 core = """C : type = Not (pi (0 a : type). Not nat).
 seven : C = counter nat 7.
-recover : C -o nat = fn c => unpack c (fn a n => n).
+recover : C -o nat = c => unpack c (a n => n).
 %norm recover seven : nat.
 missing : Not (pi (0 a : type). a) = counter (LT 1 0) decide.
 I : type = pi (0 a : type). a -o a.
-ident : I = fn a x => x.
+ident : I = a x => x.
 %check ident I : I -o I.
 """
 assert "ok %norm = 7" in run(core)
@@ -137,8 +146,8 @@ relation="p : nat -> nat -> type. "
 run(relation+"r : pi {Y X}. p X Y. %check r {2} {3} : p 3 2.")
 run(relation+"r : pi {y}. pi {x}. p x y. %check r {2} {3} : p 3 2.")
 run(relation+"n : nat. r : pi {n}. p n n. %check r {2} : p 2 2.")
-run("id : pi {A}. A -o A = fn x => x. %check id 5 : nat.")
-run("id : pi {a}. a -o a = fn x => x. %check id 5 : nat.")
+run("id : pi {A}. A -o A = x => x. %check id 5 : nat.")
+run("id : pi {a}. a -o a = x => x. %check id 5 : nat.")
 run("r : pi {}. nat.", "expected a name")
 run("r : pi {X X}. X -o X.", "duplicate inferred pi parameter")
 run("r : pi {X}. nat.", "cannot infer type of X")
@@ -146,7 +155,7 @@ dependent="p : pi (0 a : type). a -> type. "
 run(dependent+"r : pi {X A}. p A X.", "order conflicts")
 run(dependent+"r : pi {X}. p A X. %check r {nat} {2} : p nat 2.")
 run("%data l : type -> type where empty : pi {a}. l a. %end. %check empty : l nat.")
-assert run("%synth id : pi {a}. a -o a.", flags=("--proof",))[0].startswith("id = fn")
+assert run("%synth id : pi {a}. a -o a.", flags=("--proof",))[0].startswith("id = ")
 
 lists = """%use lists.
 claim : list nat -> type.
@@ -159,8 +168,8 @@ run(lists+"%check [1,nat] : list nat.", "type mismatch")
 run(lists+"%check [1|2] : list nat.", "type mismatch")
 run("nil : nat. %use lists.", "duplicate")
 run("foo : nat = [1].", "require %use lists")
-run(lists+"g : {0 ?xs : list nat} -> claim ?xs -> claim ?xs = fn ?xs h => h.")
-run(lists+"g : claim ?xs -> claim ?xs = fn h => h.")
+run(lists+"g : {0 ?xs : list nat} -> claim ?xs -> claim ?xs = ?xs h => h.")
+run(lists+"g : claim ?xs -> claim ?xs = h => h.")
 run(lists+"column : list nat -> list nat -> type. %query column [] [].", "undefined relation column")
 assert run(lists+"column : list nat -> list nat -> type. never : column [1] [2]. %query column [1] _.",
            flags=("--proof",)) == ["%check never : (column [1] [2])."]
@@ -174,58 +183,58 @@ assert run(triangle.replace("_ _ 25.", "15 _ 25."), flags=("--proof",)) == [
 assert run(triangle.replace("_ _ 25.", "24 7 25.")) == ["no_answer"]
 assert run(triangle.replace("_ _ 25.", "7 24 26.")) == ["no_answer"]
 run(triangle.split("%query")[0]+"%check decide : triple 7 24 26.", "wrong polarity")
-shared = """same : nat -> nat -> type = fn x y =>
+shared = """same : nat -> nat -> type = x y =>
   Not (NE (add (mul x x) (mul x x)) y).
 %query same 6 _."""
 assert run(shared,flags=("--proof",)) == ["%check decide : (same 6 72)."]
 public=run(shared,flags=("--air","32"))
 assert sum(line.startswith("mul ") for line in public)==1
 assert sum(line.startswith("add ") for line in public)==1
-assert run("r : nat -> type = fn x => Not (LT x 3) & Not (LT 4 x). %query all r _.") == ["r 3","r 4"]
-assert run("r : nat -> type = fn x => Not (LT x 4) & Not (LT 3 x). %query r _.") == ["no_answer"]
+assert run("r : nat -> type = x => Not (LT x 3) & Not (LT 4 x). %query all r _.") == ["r 3","r 4"]
+assert run("r : nat -> type = x => Not (LT x 4) & Not (LT 3 x). %query r _.") == ["no_answer"]
 
 # Grade zero suspends usage obligations throughout the argument, including
 # newly bound variables. No occurrence there consumes a live resource.
 erased = """%use foundation.
-copy : nat -o Refine nat (fn y => nat) =
-  fn x => pack nat (fn y => nat) x (add x x).
-drop : nat -o Refine nat (fn y => nat -o nat) =
-  fn x => pack nat (fn y => nat -o nat) x (fn z => 0).
+copy : nat -o Refine nat (y => nat) =
+  x => pack nat (y => nat) x (add x x).
+drop : nat -o Refine nat (y => nat -o nat) =
+  x => pack nat (y => nat -o nat) x (z => 0).
 """
 run(erased)
-run(erased.replace("fn z => 0", "fn z => add z z"))
-run(erased.replace("fn z => 0", "fn z => Void"), "expected nat, inferred type")
-run(erased.replace("x (fn z => 0)", "0 (fn z => x)"), "unused at scope exit")
+run(erased.replace("z => 0", "z => add z z"))
+run(erased.replace("z => 0", "z => Void"), "expected nat, inferred type")
+run(erased.replace("x (z => 0)", "0 (z => x)"), "unused at scope exit")
 run(erased.replace("x (add x x)", "(add x x) x"), "unavailable at this occurrence")
 
 assert run((examples / "linear.no").read_text())[-1] == "ok %check"
 run("%check 4 : Nat.", "unknown LF name Nat")
 run("Nat : type. %check 4 : Nat.", "type mismatch")
 assert run("%check 4 : nat.") == ["ok %check"]
-run("%check (fn x => <x, x>) : nat -o nat & nat.")
-run("%check (fn x => <x, add 1 x>) : nat -o nat & nat.")
-run("%check (fn x => <x, 0>) : nat -o nat & nat.", "inferred many")
-run("%check (fn x => <0, x>) : nat -o nat & nat.", "inferred many")
-run("%check (fn x => <0, x>) : nat -> nat & nat.")
-run("%check (fn x => add (add 1 x) (add 1 x)) : nat -o nat.", "inferred many")
-run("%check (fn x => add x x) : nat -o nat.", "unavailable at this occurrence")
+run("%check (x => <x, x>) : nat -o nat & nat.")
+run("%check (x => <x, add 1 x>) : nat -o nat & nat.")
+run("%check (x => <x, 0>) : nat -o nat & nat.", "inferred many")
+run("%check (x => <0, x>) : nat -o nat & nat.", "inferred many")
+run("%check (x => <0, x>) : nat -> nat & nat.")
+run("%check (x => add (add 1 x) (add 1 x)) : nat -o nat.", "inferred many")
+run("%check (x => add x x) : nat -o nat.", "unavailable at this occurrence")
 # x is gone before the erased argument, but still has its original level.
-run("use : nat -o pi (0 n : nat). nat. %check (fn x y => add (use x x) y) : nat -o nat -o nat.")
-run("use : nat -o pi (0 n : nat). nat. %check (fn x y => add (use x y) x) : nat -o nat -o nat.", "unavailable at this occurrence")
-run("%check (fn x y => <x, y>) : nat -o nat -o nat & nat.", "different resources")
-run("%check (fn x => 0) : nat -o nat.", "inferred 0")
-run("%check (fn x => x) : pi (0 x : nat). nat.", "requires 0")
-run("f : nat -> nat. %check (fn x => f x) : nat -o nat.", "inferred many")
-run("f : pi (0 n : nat). nat. %check (fn x => f x) : nat -o nat.", "inferred 0")
-run("f : pi (0 n : nat). nat. %check (fn x => add x (f x)) : nat -o nat.")
-run("%check (fn x => fn x => x) : nat -o nat -o nat.", "inferred 0")
-run("%check (fn x y => <add x y, add y x>) : nat -o nat -o nat & nat.")
-run("%check (fn x y => <add x y, y>) : nat -o nat -o nat & nat.", "inferred many")
-run("A : type. %check (fn n p => cut n p) : Not A -o A -o Void.")
-run("A : type. %check (fn n p => cut p n) : Not A -o A -o Void.")
-run("A : type. B : type. %check (fn n p => cut n p) : Not A -o B -o Void.",
+run("use : nat -o pi (0 n : nat). nat. %check (x y => add (use x x) y) : nat -o nat -o nat.")
+run("use : nat -o pi (0 n : nat). nat. %check (x y => add (use x y) x) : nat -o nat -o nat.", "unavailable at this occurrence")
+run("%check (x y => <x, y>) : nat -o nat -o nat & nat.", "different resources")
+run("%check (x => 0) : nat -o nat.", "inferred 0")
+run("%check (x => x) : pi (0 x : nat). nat.", "requires 0")
+run("f : nat -> nat. %check (x => f x) : nat -o nat.", "inferred many")
+run("f : pi (0 n : nat). nat. %check (x => f x) : nat -o nat.", "inferred 0")
+run("f : pi (0 n : nat). nat. %check (x => add x (f x)) : nat -o nat.")
+run("%check (x => x => x) : nat -o nat -o nat.", "inferred 0")
+run("%check (x y => <add x y, add y x>) : nat -o nat -o nat & nat.")
+run("%check (x y => <add x y, y>) : nat -o nat -o nat & nat.", "inferred many")
+run("A : type. %check (n p => cut n p) : Not A -o A -o Void.")
+run("A : type. %check (n p => cut p n) : Not A -o A -o Void.")
+run("A : type. B : type. %check (n p => cut n p) : Not A -o B -o Void.",
     "type mismatch")
-run("%check (fn x => x) : Not nat -o Not (Not (Not nat)).")
+run("%check (x => x) : Not nat -o Not (Not (Not nat)).")
 run("%check 3 : Not nat.", "type mismatch")
 run("%check cut 0 0 : Void.", "type mismatch")
 run("%check type : type.", "type mismatch")
@@ -241,8 +250,8 @@ run("f : nat. f : nat.", "duplicate")
 run("f : nat = f.", "unknown LF name")
 run("n : 1.", "expected LF type")
 run("%check fst 1 : nat.", "projection")
-run("%check (fn x => x) : pi (2 x : nat). nat.", "quantity")
-run("A : type. %check (fn x => x) : A -o A.", "budget", flags=("--steps", "1"))
+run("%check (x => x) : pi (2 x : nat). nat.", "quantity")
+run("A : type. %check (x => x) : A -o A.", "budget", flags=("--steps", "1"))
 run("x : nat", "expected '.'")
 run("%check -1 : nat.", "expected name")
 run("T : nat -> type. x : T 41. %check x : T (add 40 2).", "type mismatch")
@@ -250,9 +259,9 @@ wide = 2**256 - 1
 run(f"T : nat -> type. x : T {wide*wide}. %check x : T (mul {wide} {wide}).")
 dependent = """
 R : nat -> nat -> type.
-K : nat -> nat -> nat = fn a b => a.
+K : nat -> nat -> nat = a b => a.
 transport : pi (0 n : nat) (0 m : nat). R n m -o R (K n m) m =
-  fn n m h => h.
+  n m h => h.
 """
 run(dependent)
 run(dependent.replace("K n m", "K m n"), "type mismatch")
@@ -264,13 +273,13 @@ run("%check decide : LT 5 5.", "wrong polarity")
 run("%check decide : Not (LT 0 1).", "wrong polarity")
 run("%check decide : Not (LT 5 5).")
 run("%check decide : Not nat.", "closed LT")
-run("%check (fn x => decide) : pi (0 x : nat). LT x 5.", "closed LT")
+run("%check (x => decide) : pi (0 x : nat). LT x 5.", "closed LT")
 run("%check counter 9 decide : Not (pi (w i : nat). LT i 10).", "wrong polarity")
 run("%check counter 10 decide : Not (pi (w i : nat). LT i 10).")
 run("%check counter 9 decide : nat.", "negated dependent product")
 run("%check counter 9 0 : Not (nat -o nat).", "type mismatch")
-run("%check (fn x n => counter x n) : nat -o Not nat -o Not (nat -> nat).", "inferred many")
-run("%check (fn x n => counter x n) : nat -o Not nat -o Not (pi (0 y : nat). nat).", "inferred 0")
+run("%check (x n => counter x n) : nat -o Not nat -o Not (nat -> nat).", "inferred many")
+run("%check (x n => counter x n) : nat -o Not nat -o Not (pi (0 y : nat). nat).", "inferred 0")
 run("%find bad through 9 : Not (pi (w i : nat). LT i 10).", "unresolved")
 run("%find bad through 99 : Not (pi (w i : nat). LT i (add i 1)).", "unresolved")
 assert run("%find bad through 30 : Not (pi (w i : nat). LT (mul i i) 169).") == [
@@ -371,13 +380,13 @@ for tree in trees:
     assert run(law + claim)[-1] == "ok %check"
 print("Relational proof terms: checked on emission, replayed and mutation-tested")
 assert run("answer = add 40 2. %check answer : nat.") == ["ok answer", "ok %check"]
-assert run("A = nat. id : A -o A = fn x => x. %check id 1 : A.")[-1] == "ok %check"
+assert run("A = nat. id : A -o A = x => x. %check id 1 : A.")[-1] == "ok %check"
 assert run("sig : type. def : sig. query = def. %check query : sig.")[-1] == "ok %check"
-run("bad = fn x => x.", "expected pi type")
+run("bad = x => x.", "expected pi type")
 run("bad = type.", "kind cannot")
 run("bad : nat = type.", "type mismatch")
 run("A : type. A = nat.", "duplicate")
-run("k : (nat -o nat) -o nat. leak = k (fn x => 0).", "requires 1")
+run("k : (nat -o nat) -o nat. leak = k (x => 0).", "requires 1")
 run("bad : nat = bad.", "unknown LF")
 run("bad : nat", "expected '.'")
 assert run("%rule r : ?n = 22%5 -> rem ?n. %query rem _.") == ["rem 2"]
@@ -391,12 +400,12 @@ run(vectors + "bad = nil type.", "type mismatch")
 run(vectors + "bad = nil vec.", "type mismatch")
 run(vectors + "bad = nil 0.", "type mismatch")
 run(vectors + "bad = pair Token 1 2.", "type mismatch")
-run(vectors + "bad : Token -o two Token = fn x => pair Token x x.", "inferred many")
-run(vectors + "bad : Token -o vec 0 Token = fn x => nil Token.", "inferred 0")
-run(vectors + "f : pi (0 a : type) (1 x : a). vec 1 a = fn a x => singleton a x.")
-run(vectors + "w : pi (0 n : nat). vec 0 (LT n 9) = fn n => nil (LT n 9).")
-run(vectors + "b : pi (0 a : type). vec 0 (a & a) = fn a => nil (a & a).")
-run(vectors + "bad : pi (0 a b : type). a -o vec 1 b = fn a b x => singleton a x.", "type mismatch")
+run(vectors + "bad : Token -o two Token = x => pair Token x x.", "inferred many")
+run(vectors + "bad : Token -o vec 0 Token = x => nil Token.", "inferred 0")
+run(vectors + "f : pi (0 a : type) (1 x : a). vec 1 a = a x => singleton a x.")
+run(vectors + "w : pi (0 n : nat). vec 0 (LT n 9) = n => nil (LT n 9).")
+run(vectors + "b : pi (0 a : type). vec 0 (a & a) = a => nil (a & a).")
+run(vectors + "bad : pi (0 a b : type). a -o vec 1 b = a b x => singleton a x.", "type mismatch")
 print("Polymorphic vectors: element types, nested indices, erased and linear binders passed")
 implicit = (examples / "implicit.no").read_text()
 assert run(implicit)[-1] == "ok %check"
@@ -407,17 +416,17 @@ run(implicit + "bad = cons {3} 8 nil.", "type mismatch")
 run(implicit + "%check two : vec 1 nat.", "type mismatch")
 run(implicit + "bad = cons 8 (nil {token}).", "type mismatch")
 run(implicit + "unknown : {0 x : nat} -> nat. bad = unknown.", "cannot infer implicit")
-run(implicit + "f : {1 x : nat} -> nat = fn x => x. good = f {7}.")
-run(implicit + "f : {1 x : nat} -> nat = fn x => 1.", "requires 1")
-run(implicit + "f : {0 x : nat} -> nat = fn x => x.", "requires 0")
-run(implicit + "f : {w x : nat} -> nat = fn x => add x x. good = f {2}.")
+run(implicit + "f : {1 x : nat} -> nat = x => x. good = f {7}.")
+run(implicit + "f : {1 x : nat} -> nat = x => 1.", "requires 1")
+run(implicit + "f : {0 x : nat} -> nat = x => x.", "requires 0")
+run(implicit + "f : {w x : nat} -> nat = x => add x x. good = f {2}.")
 run(implicit + "f : {1 a : type} -> a -o a.", "quantity 0")
-run(implicit + "bad : token -o vec 2 token = fn x => cons x (cons x nil).", "inferred many")
+run(implicit + "bad : token -o vec 2 token = x => cons x (cons x nil).", "inferred many")
 run(implicit + "alias : {0 a : type} -> a -o vec 1 a = singleton.")
-run(implicit + "f : {0 a : type} -> a -o a = fn a x => x. t = f 42. s = f t.")
-run(implicit + "f : {0 a : type} -> a -o a = fn a x => x. n = f (nil {nat}).")
-run(implicit + "v : pi (0 n : nat). vec n nat -o vec (add n 1) nat = fn n xs => cons 3 xs.")
-run(implicit + "pack : {0 a : type} -> (nat -o a) -o a. bad = pack (fn x => (nil {vec x nat})).", "younger binder")
+run(implicit + "f : {0 a : type} -> a -o a = a x => x. t = f 42. s = f t.")
+run(implicit + "f : {0 a : type} -> a -o a = a x => x. n = f (nil {nat}).")
+run(implicit + "v : pi (0 n : nat). vec n nat -o vec (add n 1) nat = n xs => cons 3 xs.")
+run(implicit + "pack : {0 a : type} -> (nat -o a) -o a. bad = pack (x => (nil {vec x nat})).", "younger binder")
 run(implicit + "p : nat -> type. at : {0 x : nat} -> p x. %check at : p 4.")
 run(implicit + "p : nat -> type. at : {0 x : nat} -> p x. %check at {3} : p 4.", "type mismatch")
 assert run("p : nat -> type. at : {0 x : nat} -> p x. %query p 4.", flags=("--proof",)) == [
@@ -428,19 +437,19 @@ run(general+"bad : pi (0 x y : tm). indexed x (K y).","younger binder")
 run(general+"bad : pi (0 x : tm). of (F x) -o of (F 1).","type mismatch")
 run(general+"bad : pi (0 x : tm). of (F x) -o of (F x x).","application expects a function")
 run(general+"bad : pi (0 x : tm). P x -o P 42.","type mismatch")
-run(general+"%check applyAt {(fn x => derive x)} : pi (0 x : tm). indexed x (derive x).")
-run(general+"twoArgs : pi (0 x : tm) (0 y : of x). P x y -o P x y = fn x y h => h.")
-run(general+"%check pass {(fn t => of t)} : pi (0 x : tm). of x -o of x.")
+run(general+"%check applyAt {(x => derive x)} : pi (0 x : tm). indexed x (derive x).")
+run(general+"twoArgs : pi (0 x : tm) (0 y : of x). P x y -o P x y = x y h => h.")
+run(general+"%check pass {(t => of t)} : pi (0 x : tm). of x -o of x.")
 run(general+"%check cons {nat} {0} 42 nil : vec 1 nat.")
 run(general+"%check id {nat} 42 : nat.")
 run(general+"%check cons {0} {nat} 42 nil : vec 1 nat.","type mismatch")
-run("id : A -o A = fn x => x. %check id 7 : nat.")
-run("id : A -o A = fn x => x. %check id 7 : nat. id2 : A -o A = fn x => id x.")
-run("A : type. id : A -o A = fn x => x. %check id 7 : nat.","type mismatch")
-run("id : a -o a = fn x => x.","unknown LF name a")
+run("id : A -o A = x => x. %check id 7 : nat.")
+run("id : A -o A = x => x. %check id 7 : nat. id2 : A -o A = x => id x.")
+run("A : type. id : A -o A = x => x. %check id 7 : nat.","type mismatch")
+run("id : a -o a = x => x.","unknown LF name a")
 run("p : nat -> type. h : p N = N.","erased variable")
 run("p : nat -> type. h : p X -o X.","expected LF type or kind")
-run("p : nat -> type. h : pi (0 N : nat). p N -> p N = fn n x => x.")
+run("p : nat -> type. h : pi (0 N : nat). p N -> p N = n x => x.")
 run("eq : pi (0 a : type). a -> a -> type. refl : eq A X X. %check refl {nat} {1} : eq nat 1 1.")
 run("%synth identity : A -o A. %check identity 42 : nat.")
 print("Implicit arguments: expected types, nested indices, scope, quantities and proof replay passed")
@@ -456,7 +465,7 @@ run(definition + "%check transpose 0 3 nat : vec 0 (vec 3 nat) -o vec 3 (vec 0 n
 run(definition + "%check transpose 2 3 nat : vec 2 (vec 3 nat) -o vec 2 (vec 3 nat).", "type mismatch")
 run(definition.replace("replicate m nil", "replicate n nil"), "erased variable in live term")
 run(definition.replace("replicate m nil", "replicate 3 nil"), "type mismatch")
-assert run(transpose.replace("vec m (vec n a).","vec n (vec m a)."))[-1].endswith("fn x => x")
+assert run(transpose.replace("vec m (vec n a).","vec n (vec m a)."))[-1].endswith("x => x")
 run(transpose.replace("(w m : nat)","(0 m : nat)"), "unresolved")
 width = transpose.replace("(w m : nat)", "(1 m : nat)")
 run(width, "unresolved")
@@ -491,11 +500,18 @@ def interpret_suggestion(source):
         if t == "(":
             v = read()
             assert tokens.pop() == ")"
-        elif t == "fn":
-            name = tokens.pop()
-            assert tokens.pop() == "=>"
-            return "lambda", name, read()
         else:
+            names=[t]
+            for word in reversed(tokens):
+                if word in ["(",")","=>"]:
+                    break
+                names.append(word)
+            if len(tokens)>=len(names) and tokens[-len(names)]=="=>":
+                del tokens[-len(names):]
+                body=read()
+                for name in reversed(names):
+                    body=("lambda",name,body)
+                return body
             v = t
         while tokens and tokens[-1] != ")":
             arg = tokens.pop()
@@ -543,42 +559,42 @@ for n in range(8):
 print("Transpose model: interpreted the returned term on 64 shapes including empty axes")
 patterns=(examples / "patterns.no").read_text()
 assert "ok flipped" in run(patterns)
-run(patterns.replace("two (fn x y => join y x)", "two join"),"type mismatch")
+run(patterns.replace("two (x y => join y x)", "two join"),"type mismatch")
 run(patterns+"%check both : pi (0 x y : tm). of (join x y).")
-run(patterns+"%check flipped : two (fn u v => join v u).")
+run(patterns+"%check flipped : two (u v => join v u).")
 run(patterns+"%check both : pi (0 x y : tm). of (join y x).","type mismatch")
-run(patterns+"%check swap (fn x y => both y x) : two join.")
+run(patterns+"%check swap (x y => both y x) : two join.")
 run(patterns.replace("of (f y x)", "of (f x x)"),"cannot infer implicit")
 run(patterns.replace("of (f y x)", "of (f y (join x y))"),"cannot infer implicit")
 unary = """
 capture : {0 f : tm -> tm} ->
-  (pi (0 x y : tm). of (f x)) -o of (lam (fn x => x)).
+  (pi (0 x y : tm). of (f x)) -o of (lam (x => x)).
 """
-run(patterns+unary+"bad = capture (fn x y => both x y).", "younger binder")
-run(patterns+unary+"good = capture (fn x y => both x x).")
+run(patterns+unary+"bad = capture (x y => both x y).", "younger binder")
+run(patterns+unary+"good = capture (x y => both x x).")
 run(patterns+unary.replace("{0 f : tm -> tm}", "{1 f : tm -o tm}")+
-    "bad = capture (fn x y => both x x).", "inferred many")
+    "bad = capture (x y => both x x).", "inferred many")
 run(patterns+"""
-wrap : pi (0 t : tm). of (lam (fn x => join t x)).
-abstract : {0 f : tm -> tm} -> (pi (0 x : tm). of (f x)) -o of (lam (fn x => x)).
-ex = abstract (fn x => wrap x).
+wrap : pi (0 t : tm). of (lam (x => join t x)).
+abstract : {0 f : tm -> tm} -> (pi (0 x : tm). of (f x)) -o of (lam (x => x)).
+ex = abstract (x => wrap x).
 """)
 run(patterns+"""
-picked : {0 f : tm -> tm} -> (pi (0 x : tm). of (f x)) -o of (lam (fn x => x)).
-outer : pi (0 t : tm). of (lam (fn x => x)) =
-   fn t => picked (fn x => both t x).
+picked : {0 f : tm -> tm} -> (pi (0 x : tm). of (f x)) -o of (lam (x => x)).
+outer : pi (0 t : tm). of (lam (x => x)) =
+   t => picked (x => both t x).
 """)
 deferred=(examples/"deferred.no").read_text()
 run(deferred)
 run(deferred.replace("of (g x y)", "of (g y x)"))
 run(deferred.replace("(pi (0 z : tm). of z -o of (f z)) -o family h.", "family h.")
-    .replace("(fn z r => r).","."),"cannot infer implicit")
+    .replace("(z r => r).","."),"cannot infer implicit")
 # Resolve g such that the right-hand side would capture y in f x.
 capture=deferred.split("wider :")[0]+"""
 bad : {0 f : tm -> tm} -> {0 g : tm -> tm -> tm} ->
   (pi (0 x y : tm). of (f x) -o of (g x y)) -o
   (pi (0 x y : tm). of y -o of (g x y)) -o tm.
-escape = bad (fn x y p => p) (fn x y p => p).
+escape = bad (x y p => p) (x y p => p).
 """
 run(capture,"younger binder")
 run(capture.replace("of y -o","of x -o"))
@@ -587,20 +603,20 @@ run(deferred.replace("{0 g : tm -> tm -> tm}", "{1 g : tm -o tm -o tm}"),"inferr
 run("""tm : type. of : tm -> type.
 proof : pi (0 f : tm -> tm) (0 x : tm). of (f x).
 refute : pi (0 x : tm). Not (of x).
-ok : pi (0 x : tm). Void = fn x => cut (proof (fn z => z) x) (refute x).
+ok : pi (0 x : tm). Void = x => cut (proof (z => z) x) (refute x).
 """)
-run("bad = (fn x => x) 0.", "lambda requires")
+run("bad = (x => x) 0.", "lambda requires")
 print("HOAS patterns: abstracted identity, permutations, outer capture, scope and usage checks passed")
 hypo=(examples/"hypothetical.no").read_text()
 proofs=run(hypo)
 body=next(s for s in proofs if s.startswith("ok %synth typedId")).split(" = ",1)[1]
-assert body.startswith("intro (fn "),body
+assert body.startswith("intro (") and " => " in body,body
 base=hypo.split("%synth typedId")[0]
-run(base + "test : of (lam (fn x => x)) = "+body+".")
-run(base + "%synth nested : of (lam (fn x => lam (fn y => y))).","unresolved")
+run(base + "test : of (lam (x => x)) = "+body+".")
+run(base + "%synth nested : of (lam (x => lam (y => y))).","unresolved")
 # If the typing assumption is unrestricted, the unused outer one can be dropped.
 loose=base.replace("of x -o", "of x ->")
-run(loose + "%synth nested : of (lam (fn x => lam (fn y => y))).")
+run(loose + "%synth nested : of (lam (x => lam (y => y))).")
 route=proofs[-1].split(" = ",1)[1]
 assert "pair (" in route
 run(hypo.split("%synth routed")[0]+"routed : (A -o C) -o (B -o D) -o B -o A -o E = "+route+".")
@@ -641,22 +657,22 @@ tensor=(examples/"tensor.no").read_text()
 res=run(tensor)
 assert "ok %norm = 42" in res and "ok %norm = ((observe 10) decide)" in res
 assert any("exchange = " in line and "unpack" in line and "counter" in line for line in res)
-run(tensor+"bad : Tensor nat nat -o nat = fn p => unpack p (fn x y => x).","unused at scope exit")
-run(tensor+"bad : Tensor nat nat -o nat = fn p => unpack p (fn x y => add x (add y x)).","unavailable at this occurrence")
-run(tensor+"bad : Tensor nat nat -o nat = fn p => unpack p (fn x y => add (fold p) (add x y)).","unavailable at this occurrence")
-run(tensor+"bad : Not Small -o nat = fn p => unpack p (fn n evidence => n).","unused at scope exit")
-run(tensor+"wrong : Not Small -o nat = fn p => unpack p (fn n h => observe 3 h).","type mismatch")
-run(tensor+"bad : nat -o nat = fn x => unpack x add.","negated")
-run(tensor+"ok : Tensor nat nat -o nat -o nat = fn p n => unpack p (fn x y => add (add x y) n).")
+run(tensor+"bad : Tensor nat nat -o nat = p => unpack p (x y => x).","unused at scope exit")
+run(tensor+"bad : Tensor nat nat -o nat = p => unpack p (x y => add x (add y x)).","unavailable at this occurrence")
+run(tensor+"bad : Tensor nat nat -o nat = p => unpack p (x y => add (fold p) (add x y)).","unavailable at this occurrence")
+run(tensor+"bad : Not Small -o nat = p => unpack p (n evidence => n).","unused at scope exit")
+run(tensor+"wrong : Not Small -o nat = p => unpack p (n h => observe 3 h).","type mismatch")
+run(tensor+"bad : nat -o nat = x => unpack x add.","negated")
+run(tensor+"ok : Tensor nat nat -o nat -o nat = p n => unpack p (x y => add (add x y) n).")
 erased="hide : type = Not (pi (0 n : nat). Not nat). "
-run(erased+"bad : hide -o nat = fn p => unpack p (fn n x => add n x).","erased variable")
-run(erased+"read : hide -o nat = fn p => unpack p (fn n x => x).")
-run(tensor+"%norm (fn p => unpack p add) : Tensor nat nat -o nat.")
+run(erased+"bad : hide -o nat = p => unpack p (n x => add n x).","erased variable")
+run(erased+"read : hide -o nat = p => unpack p (n x => x).")
+run(tensor+"%norm (p => unpack p add) : Tensor nat nat -o nat.")
 # Eliminating evidence into type would project a type out of an impredicative
 # existential. That encodes type : type and proves LT 1 0 by Hurkens's paradox.
 run("C : type = Not (pi (0 a : type). Not nat). "
-    "El : pi (0 c : C). type = fn c => unpack c (fn a n => a).","expected an object type")
-run("T : pi (0 s : nat + nat). type = fn s => cases s (fn x => nat) (fn x => Void).","expected an object type")
+    "El : pi (0 c : C). type = c => unpack c (a n => a).","expected an object type")
+run("T : pi (0 s : nat + nat). type = s => cases s (x => nat) (x => Void).","expected an object type")
 evidence=(examples/"evidence.no").read_text()
 answers=run(evidence)
 for name,form in [("reject","inl"),("apart","counter"),("exclude","cut"),("merge","cases"),("large","counter (fifteen) (decide)")]:
@@ -672,22 +688,22 @@ run("%synth no : Not (LT 4 7).","unresolved")
 run(evidence.replace("fifteen = 15","fifteen = 5"),"unresolved")
 contra=(examples/"contra.no").read_text()
 dual=run(contra)
-assert "ok %contra reject = fn negative => inl (negative)" in dual
-assert "ok %contra counterexample = fn negative => counter (fixed) (negative)" in dual
-run(contra.replace("first by fn n => inl n","first by fn n => inr n"),"cut equation")
+assert "ok %contra reject = negative => inl (negative)" in dual
+assert "ok %contra counterexample = negative => counter (fixed) (negative)" in dual
+run(contra.replace("first by n => inl n","first by n => inr n"),"cut equation")
 run(contra+"opaque : A -o B. %contra nope = opaque.","closed transparent")
-run(contra+"many : A -> A = fn x => x. %contra nope = many.","nondependent linear")
-run(contra+"bad : A -o B + B = fn x => inl x.","type mismatch")
-run(contra+"bad : A -o A = fn x => inr x.","expected an additive sum")
-run(contra+"%check (fn x => x) : Not (A + B) -o (Not A & Not B).")
-run(contra+"%check (fn x => x) : Not (A & B) -o (Not A + Not B).")
-run(contra+"%check (fn s => cut s (inl fixed)) : (Not A & Not B) -o Void.")
-run(contra+"%check (fn s => cut s (inr fixed)) : (Not A & Not B) -o Void.", "type mismatch")
-run(contra+"%check (fn s => cases s (fn x => x) (fn x => x)) : A + A -o A.")
-run(contra+"%check (fn s => cases s (fn x => fixed) (fn x => x)) : A + A -o A.", "inferred 0")
-run(contra+"bind : A -o A -o A. ok : A -o A + A -o A = fn a s => cases s (fn x => bind a x) (fn y => bind y a).")
-run(contra+"bind : A -o A -o A. bad : A -o A + A -o A = fn a s => cases s (fn x => bind a x) (fn y => y).", "inferred many")
-run(contra+"injected : A + B = inl fixed. pick : A + B -o A = fn s => cases s (fn x => x) (fn y => fixed).","inferred 0")
+run(contra+"many : A -> A = x => x. %contra nope = many.","nondependent linear")
+run(contra+"bad : A -o B + B = x => inl x.","type mismatch")
+run(contra+"bad : A -o A = x => inr x.","expected an additive sum")
+run(contra+"%check (x => x) : Not (A + B) -o (Not A & Not B).")
+run(contra+"%check (x => x) : Not (A & B) -o (Not A + Not B).")
+run(contra+"%check (s => cut s (inl fixed)) : (Not A & Not B) -o Void.")
+run(contra+"%check (s => cut s (inr fixed)) : (Not A & Not B) -o Void.", "type mismatch")
+run(contra+"%check (s => cases s (x => x) (x => x)) : A + A -o A.")
+run(contra+"%check (s => cases s (x => fixed) (x => x)) : A + A -o A.", "inferred 0")
+run(contra+"bind : A -o A -o A. ok : A -o A + A -o A = a s => cases s (x => bind a x) (y => bind y a).")
+run(contra+"bind : A -o A -o A. bad : A -o A + A -o A = a s => cases s (x => bind a x) (y => y).", "inferred many")
+run(contra+"injected : A + B = inl fixed. pick : A + B -o A = s => cases s (x => x) (y => fixed).","inferred 0")
 run(implicit + contra)
 run(contra+"%contra rejectAgain = first. %check rejectAgain : Not A -o Not A + Not A.")
 print("Contraposition: both additive directions, nested projections, fixed arguments, and bad cut rejected")
@@ -695,9 +711,9 @@ digit=(examples/"refinement.no").read_text()
 assert run(digit)[-1]=="ok again"
 for n in (0,10,2**300):
     run(digit.replace("DigitOK 7 decide", f"DigitOK {n} decide"),"wrong polarity")
-run(digit + "bad : Digit -o DigitOK 7 = fn d => d (DigitOK 7) (fn x h => h).","erased variable in live term")
-run(digit + "bad : Digit -o nat = fn d => d nat (fn x h => add x x).","inferred many")
-run(digit + "bad : Digit -o nat = fn d => d nat (fn x h => 0).","inferred 0")
+run(digit + "bad : Digit -o DigitOK 7 = d => d (DigitOK 7) (x h => h).","erased variable in live term")
+run(digit + "bad : Digit -o nat = d => d nat (x h => add x x).","inferred many")
+run(digit + "bad : Digit -o nat = d => d nat (x h => 0).","inferred 0")
 run(digit + "%check refl nat 8 : Eq nat (readDigit seven) 8.", "type mismatch")
 run("value : type. %use foundation.", "duplicate LF")
 run("%use foundation. %use foundation. %check refl nat 77 : Eq nat 77 77.")
@@ -705,13 +721,13 @@ run("%use other.", "expected 'foundation'")
 reflect=(examples/"reflection.no").read_text()
 assert run(reflect)[-1]=="ok %check"
 run(reflect.replace("num 22","num 23"),"type mismatch")
-run(reflect + "bad = lift Expr Same Expr (fn e => e) (fn x y h => h).", "type mismatch")
+run(reflect + "bad = lift Expr Same Expr (e => e) (x y h => h).", "type mismatch")
 # Counts of literals can distinguish 20+22 from 42. The supplied evidence
 # certifies agreement of evaluation, not agreement of the counts.
-size = "size : Expr -o nat = fn e => e nat (fn n => add 1 (mul n 0)) add."
+size = "size : Expr -o nat = e => e nat (n => add 1 (mul n 0)) add."
 run(reflect + size + "%check refl nat 2 : Eq nat (size example) 2. %check refl nat 1 : Eq nat (size (num 42)) 1.")
-run(reflect + size + "bad = lift Expr Same nat size (fn x y h => h).", "type mismatch")
-run(reflect + "bad : Behavior -o Expr = fn q => q.", "type mismatch")
+run(reflect + size + "bad = lift Expr Same nat size (x y h => h).", "type mismatch")
+run(reflect + "bad : Behavior -o Expr = q => q.", "type mismatch")
 run(reflect + "bad : Eq nat 3 4 = refl nat 3.", "type mismatch")
 run(reflect + "%check sym nat 5 5 (refl nat 5) : Eq nat 5 5.")
 print("Foundation: refinements, quotient lifting, reflection and invalid observers passed")
@@ -720,15 +736,15 @@ bad=reflect.replace("k (add a b)", "k (mul a b)")
 # Stop at the addition lemma. Reject incorrect code before any JIT run.
 run(bad.split("# Induction is available")[0],"type mismatch")
 run(reflect.replace("builtNum 22","builtNum 21"),"type mismatch")
-run(reflect + "leak : Target -o Code = fn c => c.", "type mismatch")
+run(reflect + "leak : Target -o Code = c => c.", "type mismatch")
 run(reflect + "bad = pack Expr Built example (builtNum 42).", "type mismatch")
 run(reflect + """
 many = sum example (sum (num 1) example).
 w = builtSum example (sum (num 1) example) builtExample
      (builtSum (num 1) example (builtNum 1) builtExample).
 %check refl nat 85 : Eq nat (executeProgram (pack Expr Built many w)) 85.
-%check compilerOK many w nat (fn n => mul n 3) :
-  Eq nat (compile many nat (fn n => mul n 3)) 255.
+%check compilerOK many w nat (n => mul n 3) :
+  Eq nat (compile many nat (n => mul n 3)) 255.
 """)
 wide=2**350+1
 run(reflect + f"""large = sum (num {wide}) (num 8).
@@ -737,22 +753,22 @@ evidence = builtSum (num {wide}) (num 8) (builtNum {wide}) (builtNum 8).
 print("Compiler: checked induction, quotient lift, arbitrary continuation, wrong instruction and wide execution")
 levels=(examples/"levels.no").read_text()
 assert [s[11:] for s in run(levels) if s.startswith("ok %norm = ")] == [
-    "(fn _ => (fn _ => #1))", "(fn _ => (fn _ => (#1 #0)))",
-    "(fn _ => (fn _ => ((add #1) #0)))", "(pi (0 _ : nat). ((LT #0) 8))", "420"]
+    "(_ => (_ => #1))", "(_ => (_ => (#1 #0)))",
+    "(_ => (_ => ((add #1) #0)))", "(pi (0 _ : nat). ((LT #0) 8))", "420"]
 # Every position across skew-tree boundaries. Reference substitution is
 # checked independently by %norm, even when the context has shadowing.
 for depth in (1,2,3,4,7,8,15,16,31,32):
     names=[f"x{i}" for i in range(depth)]
-    prefix="%norm (fn "+" ".join(names)+" => "
+    prefix="%norm ("+" ".join(names)+" => "
     suffix=") : "+"nat -> "*depth+"nat."
     result=run("".join(prefix+x+suffix for x in names))
-    assert result==["ok %norm = "+"(fn _ => "*depth+f"#{i}"+")"*depth
+    assert result==["ok %norm = "+"(_ => "*depth+f"#{i}"+")"*depth
                     for i in reversed(range(depth))]
-assert run("%norm (fn x x => x) : nat -> nat -> nat.")[-1].endswith("#0))")
-run("%norm (fn x => add x x) : nat -o nat.", "unavailable at this occurrence")
+assert run("%norm (x x => x) : nat -> nat -> nat.")[-1].endswith("#0))")
+run("%norm (x => add x x) : nat -o nat.", "unavailable at this occurrence")
 assert run(reflect+"%norm executeProgram checkedExample : nat.")[-1]=="ok %norm = 42"
-assert run(contra+"%norm (fn x n => cut (swap x) n) : A & B -o Not (B & A) -o Void.")[-1].count("cut #2")==2
-assert run(contra+"%norm (fn x n => cut x (counterexample n)) : (A -o B) -o Not B -o Void.")[-1].endswith("cut (#1 fixed) #0))")
+assert run(contra+"%norm (x n => cut (swap x) n) : A & B -o Not (B & A) -o Void.")[-1].count("cut #2")==2
+assert run(contra+"%norm (x n => cut x (counterexample n)) : (A -o B) -o Not B -o Void.")[-1].endswith("cut (#1 fixed) #0))")
 assert run(levels+f"%norm mul {2**281} {2**327} : nat.")[-1]==f"ok %norm = {2**608}"
 print("NbE: captured levels, skew environments, cuts, quotient execution and wide naturals passed")
 data=(examples/"data.no").read_text()
@@ -766,9 +782,9 @@ run(bit+"%check bit_caseDep : pi (0 p : bit -> type) (1 x : bit). p off & p on -
 run(bit+"%check bit_caseDep : pi (0 p : pi (0 x : bit). type) (1 x : bit). p off & p on -o p x.")
 assert run(bit+"%norm case off of on => 0 | off => 42 end : nat.")[-1]=="ok %norm = 42"
 assert run(bit+"%norm case on of on => case off of off => 7 | on => 1 end | off => 2 end : nat.")[-1]=="ok %norm = 7"
-run(bit+"%check (fn x y => case x of off => y | on => y end) : bit -o nat -o nat.")
-run(bit+"%check (fn x y => case x of off => y | on => 0 end) : bit -o nat -o nat.","different resources")
-run(bit+"%check (fn x => case x of off => x | on => x end) : bit -o bit.","unavailable")
+run(bit+"%check (x y => case x of off => y | on => y end) : bit -o nat -o nat.")
+run(bit+"%check (x y => case x of off => y | on => 0 end) : bit -o nat -o nat.","different resources")
+run(bit+"%check (x => case x of off => x | on => x end) : bit -o bit.","unavailable")
 run(bit+"%check case on of off => 1 end : nat.","non-exhaustive")
 run(bit+"%check case on of off => 1 | off => 0 end : nat.","duplicate case")
 run(bit+"%check case on of off => off | on => 0 end : bit.","type mismatch")
@@ -795,13 +811,13 @@ run(induction.replace("add left right","add left left"),"unavailable")
 run(induction.replace("add left right","eval x"),"unknown LF name eval")
 run(induction.replace("preserves x y h","preserves y x h"),"type mismatch")
 assert "ok executeOK" in run(induction)
-run(induction.replace("fn x => x).\nresultOK", "fn x => add 1 x).\nresultOK"),"type mismatch")
-run(induction+"bad : nat -o expr -o nat = fn k e => expr_ind (fn t => nat) e "
-    "<fn n => add n k,fn x y l r => add l r>.","unavailable")
-run(induction+"bad : expr -o nat = fn e => expr_ind (fn t => nat) e "
-    "<fn n => n,fn x y l r => add (eval x) (add l r)>.","erased variable")
+run(induction.replace("x => x).\nresultOK", "x => add 1 x).\nresultOK"),"type mismatch")
+run(induction+"bad : nat -o expr -o nat = k e => expr_ind (t => nat) e "
+    "<n => add n k,x y l r => add l r>.","unavailable")
+run(induction+"bad : expr -o nat = e => expr_ind (t => nat) e "
+    "<n => n,x y l r => add (eval x) (add l r)>.","erased variable")
 run(data.replace("cons x ih","cons x tail"),"erased variable")
-run(data+"%norm (fn a x => rebuildAll (cons x (nil {a}))) : pi (0 a : type). a -o vec 1 a.")
+run(data+"%norm (a x => rebuildAll (cons x (nil {a}))) : pi (0 a : type). a -o vec 1 a.")
 assert run(induction.replace("sum (num 19)",f"sum (num {2**290+19})").replace(")) 84.",f")) {2**291+84}."))[-1]=="ok %check"
 print("Induction: structural proof, indexed tail, erased subtrees, linear hypotheses and wrong compiler rejected")
 print("Data: recursive and indexed families, checked cases, scope, usage and positivity")
@@ -813,17 +829,17 @@ for linear in [False,True]:
     def solve(expr):
         return run(base+"input : tm = "+expr+". %query eval input _. %query of input _.")
     assert solve("app id (app id (lit 37))")==["eval input (lit 37)","of input base"]
-    assert solve("app (lam (fn f => app f (lit 0))) id")==["eval input (lit 0)","of input base"]
+    assert solve("app (lam (f => app f (lit 0))) id")==["eval input (lit 0)","of input base"]
     assert solve("app (lit 1) (lit 2)")==["no_answer","no_answer"]
-    assert solve("app (lam (fn x => lit 1)) (lit 42)")==[
+    assert solve("app (lam (x => lit 1)) (lit 42)")==[
         "eval input (lit 1)", "no_answer" if linear else "of input base"]
-    assert solve("app (app (lam (fn x => lam (fn y => x))) (lit 7)) (lit 42)")==[
+    assert solve("app (app (lam (x => lam (y => x))) (lit 7)) (lit 42)")==[
         "eval input (lit 7)", "no_answer" if linear else "of input base"]
     renamed=source.replace("eval","runCBV").replace("pres","safe").replace("of","hasType")
     assert "safeApp" in run(renamed, flags=("--proof",))[-1]
     # Evaluation can use non-linear syntax. An explicit typing proof
     # still has to respect the local assumption's quantity.
-    dropped="term : of (lam (fn x => lit 1)) (arr base base) = ofLam (fn x h => ofLit)."
+    dropped="term : of (lam (x => lit 1)) (arr base base) = ofLam (x h => ofLit)."
     run(base+dropped,"unused at scope exit" if linear else None)
     changed=source.replace("{0 n : nat} -> pres (evLit {n}) (ofLit {n}) (ofLit {n}).",
                            "pres (evLit {99}) (ofLit {99}) (ofLit {99}).")
@@ -899,7 +915,7 @@ run(tree+order,"requires a mode")
 run(tree+directive+"%terminates X (r X).","wrong termination pattern arity")
 run(tree+directive+"%terminates X (r X X).","one termination argument")
 run(tree+directive+order+order,"duplicate termination order")
-run(tree+directive+order+"alias : tm -> tm = fn x => x. bad : r X Y -> r (alias X) Y.",
+run(tree+directive+order+"alias : tm -> tm = x => x. bad : r X Y -> r (alias X) Y.",
     "input pattern")
 run(source.replace("%terminates E (pres E _ _).","%terminates E (eval E _)."),
     "termination error in evApp: premise 3 does not decrease")
@@ -933,7 +949,7 @@ run(ctx+"%block bad : block {1 h : mark ghost}.","unknown LF name")
 freeze="a : type. start : a. b : type. mk : a -> b. %freeze b. "
 run(freeze+"more : b.", "extends frozen family b")
 run(freeze+"alias = b. more : alias.", "extends frozen family b")
-run(freeze+"ab : type -> type = fn x => x. more : ab b.", "extends frozen family b")
+run(freeze+"ab : type -> type = x => x. more : ab b.", "extends frozen family b")
 run(freeze+"extra : type. bad : (extra -> b) -> type.", "makes frozen family b depend on extra")
 run(freeze+"extra : type. bad : extra -> a.", "makes frozen family b depend on extra")
 run(freeze+"extra : type. alias : type = extra -> a. bad : alias -> type.",

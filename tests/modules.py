@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory() as path:
     cert=root/"term.proof"
     def put(name,text):
         (d/(name+".no")).write_text(text)
-    put("Base","A : type. x : A. id : A -o A = fn x => x.")
+    put("Base","A : type. x : A. id : A -o A = x => x.")
     put("Left","%import Base. %open Base. value : A = id x.")
     put("Right","%import Base. value : Base::A = Base::x.")
     h="%import Left. %import Right. "
@@ -64,7 +64,7 @@ with tempfile.TemporaryDirectory() as path:
     run("%open Base.",reject="before opening")
     put("Bad","%query p 1.")
     run("%import Bad.",reject="imported files")
-    put("Bad","bad : nat -o nat = fn x => 0.")
+    put("Bad","bad : nat -o nat = x => 0.")
     run("%import Bad.",reject="Bad line 1")
     put("Modes","r : nat -> nat -> type. %mode r +X -Y. same : r X X.")
     run("%import Modes. %open Modes. other : r X Y.",reject="mode error in other")
@@ -86,17 +86,17 @@ with tempfile.TemporaryDirectory() as path:
     demo=(examples/"modalities.no").read_text()
     answer=run(demo)
     assert answer.count("ok %norm = 42\n")==4 and "ok dualDup" in answer,answer
-    run(demo.replace("fn a r p x agree => agree.", "fn a r p x agree => refl r (snd p (ur x) r x)."),
+    run(demo.replace("a r p x agree => agree.", "a r p x agree => refl r (snd p (ur x) r x)."),
         reject="type mismatch")
     modal="%import Modal. %open Modal. "
-    run(modal+"bad : nat -o bang nat = fn x => ur x.",reject="unavailable")
-    run(modal+"bad : whyNot nat -o not nat -o nat = fn q n => q nat n.",reject="unavailable")
-    run(modal+"bad : whyNot nat -o not nat -> nat = fn q n => add (q nat n) (q nat n).",
+    run(modal+"bad : nat -o bang nat = x => ur x.",reject="unavailable")
+    run(modal+"bad : whyNot nat -o not nat -o nat = q n => q nat n.",reject="unavailable")
+    run(modal+"bad : whyNot nat -o not nat -> nat = q n => add (q nat n) (q nat n).",
         reject="unavailable")
     run(modal+"bad : parBy (whyNotBy nat) (bang nat) (whyNotBy nat) (bang nat) -o "
-        "(pi (0 r : type). nat -o r) = fn p r n => snd p (ur n) r n.",reject="unavailable")
-    run(modal+"bad : whyNot nat -o type = fn q => q type.",reject="expected type, inferred kind")
-    run(modal+"bad : nat -o par (not nat) nat = fn x => <fn n => n, fn y => add x y>.",
+        "(pi (0 r : type). nat -o r) = p r n => snd p (ur n) r n.",reject="unavailable")
+    run(modal+"bad : whyNot nat -o type = q => q type.",reject="expected type, inferred kind")
+    run(modal+"bad : nat -o par (not nat) nat = x => <n => n, y => add x y>.",
         reject="additive branches leave different resources")
-    run(modal+"bad : whyNot nat -o not (bang (not nat)) = fn q => q.",reject="type mismatch")
+    run(modal+"bad : whyNot nat -o not (bang (not nat)) = q => q.",reject="type mismatch")
 print(f"Modules: {runs} runs, scopes, imports, visibility, cycles and replay passed")

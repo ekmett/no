@@ -1,5 +1,5 @@
 # Negative evidence is a first-class object.
-LE : nat -> nat -> type = fn x y => not (LT y x).
+LE : nat -> nat -> type = x y => not (LT y x).
 no : not (LT 8 5) = decide.
 %check no : LE 5 8.
 %check decide : not (LE 8 5).
@@ -8,10 +8,10 @@ no : not (LT 8 5) = decide.
 Small : type = pi (w n : nat). LT n 10.
 manual : not Small = counter 15 decide.
 %find bad through 20 : not Small.
-exclude : Small -o void = fn all => cut all bad.
+exclude : Small -o void = all => cut all bad.
 
 # A single linear witness cannot be captured by an unrestricted field.
 A : type.
 B : type.
-apart : A -o not B -o not (A -o B) = fn a nb => counter a nb.
-%check (fn h => cut h manual) : Small -o void.
+apart : A -o not B -o not (A -o B) = a nb => counter a nb.
+%check (h => cut h manual) : Small -o void.

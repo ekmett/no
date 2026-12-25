@@ -119,15 +119,15 @@ with tempfile.TemporaryDirectory() as directory:
     swap=(examples/"swap.no").read_text()
     assert run(swap,"--proof","--luby","1024")==run(swap,"--proof")
     project="A : type. %synth pick : A & A -o A."
-    assert run(project,"--proof","--bits","0","--weight","fst=3")==["pick = fn x => fst (x)."]
-    assert run(project,"--proof","--bits","11","--weight","fst=3")==["pick = fn x => snd (x)."]
+    assert run(project,"--proof","--bits","0","--weight","fst=3")==["pick = x => fst (x)."]
+    assert run(project,"--proof","--bits","11","--weight","fst=3")==["pick = x => snd (x)."]
     impossible="A : type. B : type. C : type. use : A -o B -o C. %synth bad : A & B -o C."
     assert run(impossible,"--bit-depth","4")==["no_answer"]
     evidence="five = 5. fifteen = 15. %synth large : Not (pi (w n : nat). LT n 10)."
     assert run(evidence,"--bits","0")==["0 [0/2, 1/2) no_answer"]
     assert run(evidence,"--proof","--weight","fifteen=3","--bits","1")==["large = counter (fifteen) (decide)."]
-    assert run("A : type. %synth p : A -o A + A.","--bits","0","--weight","inl=3","--proof")==["p = fn x => inl (x)."]
-    assert run("A : type. %synth p : A -o A + A.","--bits","11","--weight","inl=3","--proof")==["p = fn x => inr (x)."]
+    assert run("A : type. %synth p : A -o A + A.","--bits","0","--weight","inl=3","--proof")==["p = x => inl (x)."]
+    assert run("A : type. %synth p : A -o A + A.","--bits","11","--weight","inl=3","--proof")==["p = x => inr (x)."]
     assert run("A : type. %synth absent : Not A.","--luby","512")==["no_answer"]
     assert "cases" in run("A : type. B : type. %synth swap : A + B -o B + A.","--proof","--bit-depth","5")[0]
     dep=(examples/"dependent.no").read_text()
@@ -153,9 +153,9 @@ with tempfile.TemporaryDirectory() as directory:
            "pair : B -o A -o E. %synth t : pi (1 c : C) (1 a : A). E.")
     assert run(route,"--bits","0")==["0 [0/2, 1/2) no_answer"]
     assert "no_answer" in run(route,"--bits","0","--proof",error=True)
-    assert run(route,"--bit-depth","1")==["1 [0b0.1, 0b1) t = fn c => fn a => pair (g c) a."]
-    assert run(route.replace("B -o A -o E","(B & C) -o A -o E"),"--proof","--bit-depth","3")==["t = fn c => fn a => pair <g c, c> a."]
-    assert run("A : type. %synth same : A & A -o A & A.","--proof","--bit-depth","1")==["same = fn x => x."]
+    assert run(route,"--bit-depth","1")==["1 [0b0.1, 0b1) t = c a => pair (g c) a."]
+    assert run(route.replace("B -o A -o E","(B & C) -o A -o E"),"--proof","--bit-depth","3")==["t = c a => pair <g c, c> a."]
+    assert run("A : type. %synth same : A & A -o A & A.","--proof","--bit-depth","1")==["same = x => x."]
     nested="A : type. B : type. x : A. y : A. z : A. pair : A -o A -o B. %synth p : B."
     leaves=run(nested,"--bit-depth","6")
     assert len(leaves)==9

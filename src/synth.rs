@@ -185,12 +185,17 @@ pub fn display(k: &mut Kernel, t: Id) -> Result<String, String> {
 impl Search<'_> {
     fn display(&mut self, t: Id) -> Result<String, String> {
         Ok(match self.k.node(t) {
-            Lam(i, b) => {
-                let name = self.k.binder_name(i).to_string();
-                self.names.push(name.clone());
-                let rhs = self.display(b)?;
-                self.names.pop();
-                format!("fn {} => {}", name, rhs)
+            Lam(..) => {
+                let start = self.names.len();
+                let mut body = t;
+                while let Lam(i, b) = self.k.node(body) {
+                    self.names.push(self.k.binder_name(i).to_string());
+                    body = b;
+                }
+                let args = self.names[start..].join(" ");
+                let rhs = self.display(body);
+                self.names.truncate(start);
+                format!("{} => {}", args, rhs?)
             }
             App(f, x) => {
                 let h = self.display(f)?;

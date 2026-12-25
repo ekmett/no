@@ -34,7 +34,7 @@ nn : Not (Not nat) = 0.
 copies : nat & LT 0 1 = <0, yes>.
 sum : nat + LT 0 1 = inl 0.
 pkg : Not (pi (w n : nat). LT n 1) = counter 1 decide.
-ident : pi (0 a : type). a -o a = fn a x => x.
+ident : pi (0 a : type). a -o a = a x => x.
 """
 
 
@@ -46,12 +46,12 @@ def candidates():
     for x, y in product(atoms, atoms + ["decide"]):
         yield f"cut ({x}) ({y})"
     for y in atoms:
-        yield f"cases sum (fn x => cut x ({y})) (fn z => cut z ({y}))"
-        yield f"unpack pkg (fn n h => cut ({y}) h)"
-        yield f"unpack pkg (fn n h => cut n ({y}))"
+        yield f"cases sum (x => cut x ({y})) (z => cut z ({y}))"
+        yield f"unpack pkg (n h => cut ({y}) h)"
+        yield f"unpack pkg (n h => cut n ({y}))"
     # A well-typed counterexample would have to refute the same instance.
     for n, m in product(range(3), repeat=2):
-        yield f"unpack pkg (fn n h => cut (ident (LT {n} {m}) decide) h)"
+        yield f"unpack pkg (n h => cut (ident (LT {n} {m}) decide) h)"
 
 
 def false_goals():

@@ -8,7 +8,7 @@ two = cons 17 (cons 42 nil).
 %check cons {0} {nat} 1 nil : vec 1 nat.
 %check cons 1 nil : vec 1 nat.
 %check cons two (cons two nil) : vec 2 (vec 2 nat).
-singleton : {0 a : type} -> a -o vec 1 a = fn a x => cons x nil.
-test : pi (0 b : type). b -o vec 1 b = fn b y => singleton y.
+singleton : {0 a : type} -> a -o vec 1 a = a x => cons x nil.
+test : pi (0 b : type). b -o vec 1 b = b y => singleton y.
 token : type.
 %check singleton : token -o vec 1 token.

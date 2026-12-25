@@ -16,7 +16,7 @@ def tokens (src : String) : List String := Id.run do
 def identifier (s : String) : Bool :=
   !s.isEmpty && (s.front.isAlpha || s.front = '_') &&
     s.toList.all (fun c => c.isAlphanum || c = '_' || c = '\'') &&
-    !["type","pi","fn","not","decide","counter","cut","case","end","of","return",
+    !["type","pi","not","decide","counter","cut","case","end","of","return",
       "inl","inr","cases","unpack","snd","fst","LT","NE","add","mul","void","Void","absurd","nat","unit","top","bot","contradict","runBot","toTop"].contains s
 
 private def ix (binders : List String) : Nat → List String → Option (Ix × List String)

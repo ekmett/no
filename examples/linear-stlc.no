@@ -22,8 +22,8 @@ evLit : eval (lit N) (lit N).
 evLam : eval (lam F) (lam F).
 evApp : eval M (lam F) -> eval N V -> eval (F V) W -> eval (app M N) W.
 
-id : tm = lam (fn x => x).
-input : tm = app (lam (fn f => app f (lit 0))) id.
+id : tm = lam (x => x).
+input : tm = app (lam (f => app f (lit 0))) id.
 
 # The first two derivations are inputs. The last is the output.
 # In the application case db is the typing proof under a hypothesis.
@@ -58,10 +58,10 @@ presApp : {0 m n v w : tm} -> {0 f : tm -> tm} -> {0 a b : tp} ->
 # evidence for its type. Use the first hypothesis under a third block
 # and leave the second available to type the final argument.
 openInput : pi (0 f y : tm). of f (arr base base) -o of y base -o
-  of (app (app id (lam (fn x => app f x))) y) base =
-  fn f y hf hy =>
-    ofApp (ofApp (ofLam (fn z hz => hz))
-                 (ofLam (fn x hx => ofApp hf hx))) hy.
+  of (app (app id (lam (x => app f x))) y) base =
+  f y hf hy =>
+    ofApp (ofApp (ofLam (z hz => hz))
+                 (ofLam (x hx => ofApp hf hx))) hy.
 openResult : pi (0 f y : tm). of f (arr base base) -o of y base -o
-  of (app (lam (fn x => app f x)) y) base =
-  fn f y hf hy => ofApp (ofLam (fn x hx => ofApp hf hx)) hy.
+  of (app (lam (x => app f x)) y) base =
+  f y hf hy => ofApp (ofLam (x hx => ofApp hf hx)) hy.

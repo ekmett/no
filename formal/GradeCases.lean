@@ -22,11 +22,11 @@ private def emit (label : String) (ty : Ty) (term : Evidence) (body : String) : 
 
 def main : IO Unit := do
   for p in [Grade.zero,.one,.many] do
-    emit "identity" (identityFamily.goal [p]) (identityFamily.evidence [p]) "fn x => x"
+    emit "identity" (identityFamily.goal [p]) (identityFamily.evidence [p]) "x => x"
   for xs in assignments 4 do
     let [p,q,s,r] := xs | throw (IO.userError "invalid assignment")
-    emit "compose" (composeTy p q s r) (compose p q) "fn g f x => g (f x)"
+    emit "compose" (composeTy p q s r) (compose p q) "g f x => g (f x)"
   for xs in assignments 3 do
     let [p,q,r] := xs | throw (IO.userError "invalid assignment")
-    emit "split" (splitTy p q r) (No.Multiplicity.split p q) "fn k f g x => k (f x) (g x)"
-    emit "offer" (offerTy p q r) (offer p q) "fn f g x => <f x, g x>"
+    emit "split" (splitTy p q r) (No.Multiplicity.split p q) "k f g x => k (f x) (g x)"
+    emit "offer" (offerTy p q r) (offer p q) "f g x => <f x, g x>"

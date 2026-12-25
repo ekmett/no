@@ -1,5 +1,5 @@
 # 1 <= a < b <= 24. Equality is a refutation of disequality.
-triple : nat -> nat -> nat -> type = fn a b c =>
+triple : nat -> nat -> nat -> type = a b c =>
   not (LT a 1) & not (LT 24 a) &
   not (LT b 1) & not (LT 24 b) &
   LT a b & not (NE (add (mul a a) (mul b b)) (mul c c)).

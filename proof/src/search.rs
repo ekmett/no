@@ -194,8 +194,16 @@ impl Claim {
     }
     fn term(&self) -> String {
         let mut s = format!("{} = ", self.output);
-        for a in self.atoms.iter().rev().filter(|a| a.arg) {
-            s.push_str(&format!("fn {} => ", a.name));
+        let binders: Vec<_> = self
+            .atoms
+            .iter()
+            .rev()
+            .filter(|a| a.arg)
+            .map(|a| a.name.as_str())
+            .collect();
+        if !binders.is_empty() {
+            s.push_str(&binders.join(" "));
+            s.push_str(" => ");
         }
         let n = self.n();
         let i = self.winner;

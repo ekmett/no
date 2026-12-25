@@ -1,28 +1,28 @@
 # Ordinary checked No definitions.
 Eq : pi (0 a : type) (0 x y : a). type =
-  fn a x y => pi (0 p : a -> type). p x -o p y.
+  a x y => pi (0 p : a -> type). p x -o p y.
 
 refl : pi (0 a : type) (0 x : a). Eq a x x =
-  fn a x p h => h.
+  a x p h => h.
 
 sym : pi (0 a : type) (0 x y : a). Eq a x y -o Eq a y x =
-  fn a x y h => h (fn z => Eq a z x) (refl a x).
+  a x y h => h (z => Eq a z x) (refl a x).
 
 trans : pi (0 a : type) (0 x y z : a). Eq a x y -o Eq a y z -o Eq a x z =
-  fn a x y z h g p t => g p (h p t).
+  a x y z h g p t => g p (h p t).
 
 cong : pi (0 a b : type) (0 f : a -o b) (0 x y : a).
   Eq a x y -o Eq b (f x) (f y) =
-  fn a b f x y h => h (fn z => Eq b (f x) (f z)) (refl b (f x)).
+  a b f x y h => h (z => Eq b (f x) (f z)) (refl b (f x)).
 
 Refine : pi (0 a : type) (0 p : a -> type). type =
-  fn a p => pi (0 b : type). (pi (1 x : a) (0 h : p x). b) -o b.
+  a p => pi (0 b : type). (pi (1 x : a) (0 h : p x). b) -o b.
 
 pack : pi (0 a : type) (0 p : a -> type) (1 x : a) (0 h : p x).
-  Refine a p = fn a p x h b k => k x h.
+  Refine a p = a p x h b k => k x h.
 
 value : pi (0 a : type) (0 p : a -> type). Refine a p -o a =
-  fn a p r => r a (fn x h => x).
+  a p r => r a (x h => x).
 
 # Trusted quotient formation, introduction, soundness and elimination.
 # Conversion reduces a lifted map applied to a class to its representative case.

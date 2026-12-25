@@ -1,8 +1,8 @@
 vec : nat -> type -> type.
 nil : vec 0 A.
 cons : A -o vec N A -o vec (add N 1) A.
-id : A -o A = fn x => x.
-singleton : A -o vec 1 A = fn x => cons x nil.
+id : A -o A = x => x.
+singleton : A -o vec 1 A = x => cons x nil.
 %check singleton 7 : vec 1 nat.
 %check cons 2 (singleton 1) : vec 2 nat.
 %norm id 42 : nat.
@@ -11,8 +11,8 @@ singleton : A -o vec 1 A = fn x => cons x nil.
 tm : type.
 of : tm -> type.
 transport : pi (0 x : tm). of x -o of (F x).
-pass : pi (0 x : tm). P x -o P x = fn x proof => proof.
-%check transport {(fn x => x)} : pi (0 x : tm). of x -o of x.
+pass : pi (0 x : tm). P x -o P x = x proof => proof.
+%check transport {(x => x)} : pi (0 x : tm). of x -o of x.
 %check pass {of} : pi (0 x : tm). of x -o of x.
 
 # The result type of the missing function depends on its argument.

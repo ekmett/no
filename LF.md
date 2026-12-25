@@ -33,8 +33,8 @@ A : type.
 B : type.
 f : A -o B.
 g : A -o B.
-both : A -o B & B = fn x => <f x, g x>.
-%check (fn x => fst (both x)) : A -o B.
+both : A -o B & B = x => <f x, g x>.
+%check (x => fst (both x)) : A -o B.
 ```
 
 ## Modules
@@ -64,6 +64,12 @@ including all imported assumptions, are the statement. Store the exact
 sources alongside any certificate intended for later replay.
 
 ## Terms, types and quantities
+
+Write `x y => body` for `x => (y => body)`. At the start of an expression,
+every name before `=>` is a binder. In `k x => x`, even `k` is bound.
+To pass a lambda to a function, write `k (x => x)`. Within a case arm the
+first `=>` separates the pattern from the expression. The name `fn` is
+available like any other identifier.
 
 - `type` classifies object types. Kinds may also be dependent products.
   Products range over objects. Quantity zero also permits types and type families.
@@ -122,7 +128,7 @@ declaration independently.
 ### Multiplicity variables
 
 The parser accepts concrete grades. The [Lean reference](formal/Multiplicity.lean)
-can check families of specializations. In a live expression, `fn x => x`
+can check families of specializations. In a live expression, `x => x`
 works at grades `1` and `w`. Returning an erased input at grade `0` fails.
 
 Let `p` be the grade at which `f` takes its input and `q` the grade for
@@ -159,8 +165,8 @@ Level identity survives entry into a deeper scope. The evaluator has no
 linear budget. Quantities are checked on the original syntax.
 
 Run `no examples/levels.no` to see readback. The directive
-`%norm (fn x => constant x) : nat -> nat -> nat.` prints
-`(fn _ => (fn _ => #1))`. Quotation converts the captured level zero to
+`%norm (x => constant x) : nat -> nat -> nat.` prints
+`(_ => (_ => #1))`. Quotation converts the captured level zero to
 index one at depth two. This diagnostic displays explicit core syntax
 with a depth limit of 128. It checks the input and the quoted result
 at the given type and cross-checks them by substitution. Head reduction
@@ -181,7 +187,7 @@ occurrences. The block ends with `%end.`
   plus : expr -o expr -o expr.
 %end.
 
-mirror : expr -o expr = fn e => case e of
+mirror : expr -o expr = e => case e of
   | lit n => lit n
   | plus l r => plus r l
 end.
@@ -191,7 +197,7 @@ The generated `expr_case` takes an implicit result type, a linear scrutinee
 and one additive tuple of handlers. Its type is
 `{0 r : type} -> expr -o ((nat -o r) & (expr -o expr -o r)) -o r`.
 The body of `mirror` elaborates to
-`expr_case {expr} e <fn n => lit n, fn l r => plus r l>`.
+`expr_case {expr} e <n => lit n, l r => plus r l>`.
 Reducing a saturated eliminator on a known constructor selects the
 appropriate handler and passes the original fields in order. This is
 one layer of Scott-style elimination. No recursive calls are inserted.
@@ -203,8 +209,8 @@ Both conversion and the substitution reducer implement this computation.
   cons : A -o vec N A -o vec (add N 1) A.
 %end.
 
-rebuild : vec N A -o vec N A = fn xs =>
-  case xs return (fn n a original => vec n a) of
+rebuild : vec N A -o vec N A = xs =>
+  case xs return (n a original => vec n a) of
     | nil => nil
     | cons x rest => cons x rest
   end.
@@ -249,9 +255,9 @@ constructor children. NbE suspends each recursive application until its
 result is demanded.
 
 ```
-eval : expr -o nat = fn e =>
-  expr_ind (fn t => nat) e
-    <fn n => n, fn x y left right => add left right>.
+eval : expr -o nat = e =>
+  expr_ind (t => nat) e
+    <n => n, x y left right => add left right>.
 ```
 
 With a constant motive this is a fold. With `correct` as the motive it
@@ -273,7 +279,7 @@ use, orders dependencies before dependents and otherwise uses first occurrence.
 vec : nat -> type -> type.
 nil : vec 0 A.
 cons : A -o vec N A -o vec (add N 1) A.
-id : A -o A = fn x => x.
+id : A -o A = x => x.
 ```
 
 Here `cons` starts with `{0 A : type} -> {0 N : nat} ->`. The body of
@@ -302,7 +308,7 @@ vec : nat -> type -> type.
 nil : pi (0 a : type). vec 0 a.
 cons : pi (0 n : nat) (0 a : type). a -o vec n a -o vec (add n 1) a.
 singleton : pi (0 a : type). a -o vec 1 a =
-  fn a x => cons 0 a x (nil a).
+  a x => cons 0 a x (nil a).
 
 Row = vec 9 nat.
 Board = vec 9 Row.
@@ -343,8 +349,8 @@ family kind. A family must be applied before it can be used as an object type.
 | `Refine` continuation and quotient `lift` | `b : type` | A checked erased parameter selects the result type. |
 | Leibniz transport | `p y : type` | The predicate has kind `a -> type`. |
 
-In particular, a motive `fn x => nat` can select the object type `nat`.
-The motive `fn x => type` fails because its body would require `type : type`.
+In particular, a motive `x => nat` can select the object type `nat`.
+The motive `x => type` fails because its body would require `type : type`.
 The same check prevents a handler from projecting the hidden type in
 `not (pi (0 a : type). not nat)`. The [Hurkens regression](tests/reject/hurkens.no)
 shows what that projection would imply.
@@ -392,7 +398,7 @@ just like free uppercase parameters.
 p : nat -> nat -> type.
 r : pi {Y X}. p X Y.
 %check r {2} {3} : p 3 2.
-id : pi {a}. a -o a = fn x => x.
+id : pi {a}. a -o a = x => x.
 %check id 5 : nat.
 ```
 
@@ -408,7 +414,7 @@ Hover shows the fully inferred type and the editor can expand the telescope.
 [The implicit vector example](examples/implicit.no) separates visibility
 from quantity. A brace binder allows the caller to omit an argument.
 A zero quantity permits its use in types and other erased positions.
-The introduction form `fn` still names all binders in sequence.
+A lambda names the explicit and explicitly declared implicit binders in sequence.
 
 ```
 vec : nat -> type -> type.
@@ -444,8 +450,8 @@ of : tm -> type.
 intro : {0 body : tm -o tm} ->
   (pi (0 x : tm). of x -o of (body x)) -o of (lam body).
 
-typedId = intro (fn x h => h).
-%check typedId : of (lam (fn x => x)).
+typedId = intro (x h => h).
+%check typedId : of (lam (x => x)).
 ```
 
 The assumption `h` has type `of x`. Using it where `of (body x)` is
@@ -484,10 +490,10 @@ command supplies only a name and type.
 The [search procedure](src/synth.rs) constructs the following term.
 
 ```
-fn n m a x =>
-  fold x (fn i => vec m (vec i a))
+n m a x =>
+  fold x (i => vec m (vec i a))
     (replicate m nil)
-    (fn k => zipWith cons)
+    (k => zipWith cons)
 ```
 
 The result family describes the accumulated columns after processing
@@ -499,7 +505,7 @@ Search uses previously declared objects, local assumptions and the usage
 checker. It introduces products, tries additive pairs and tests applications
 of a head to at most two atomic arguments. It follows projections of
 additive offers in the context and signature. For example,
-[swap](examples/swap.no) synthesizes `fn x => <snd (x), fst (x)>`.
+[swap](examples/swap.no) synthesizes `x => <snd (x), fst (x)>`.
 Using both projections as arguments of one application would consume
 the offer twice. Search can also try one indexed
 eliminator. This tactic looks for a constant taking a linear input and
@@ -604,8 +610,8 @@ no --proof --bits 1 examples/exchange.no
 The first asks for a bit. The second lists both orders.
 
 ```
-0 [0b0, 0b0.1) exchange = fn f => fn x => fn y => f y x.
-1 [0b0.1, 0b1) exchange = fn f => fn x => fn y => f x y.
+0 [0b0, 0b0.1) exchange = f => x => y => f y x.
+1 [0b0.1, 0b1) exchange = f => x => y => f x y.
 ```
 
 The third exports just the second assignment for independent LF replay.
@@ -654,7 +660,7 @@ an inhabitant of `A` never supplies a term of `not A`.
 ```
 Small : type = pi (w n : nat). LT n 10.
 %find bad through 20 : not Small.
-exclude : Small -o void = fn all => cut all bad.
+exclude : Small -o void = all => cut all bad.
 ```
 
 For a single explicit product, the independent [Lean verifier](formal/README.md#natural-quantification)
@@ -691,10 +697,10 @@ synthesize its type, so a bare counterexample needs a typed binding.
 [Tensor](examples/tensor.no) defines the multiplicative pair in No.
 
 ```
-Tensor : type -> type -> type = fn a b => not (a -o not b).
+Tensor : type -> type -> type = a b => not (a -o not b).
 tensor : {0 a b : type} -> a -o b -o Tensor a b =
-  fn a b x y => counter x y.
-fold : Tensor nat nat -o nat = fn p => unpack p add.
+  a b x y => counter x y.
+fold : Tensor nat nat -o nat = p => unpack p add.
 %norm fold (tensor 20 22) : nat.
 ```
 
@@ -719,12 +725,12 @@ ordinary object rules.
 
 `()` denotes the multiplicative unit type. Where an object value is
 expected, `()` also writes its inhabitant `unit`. A value of `top`
-can hold a linear input. For example, `fn x => <x, toTop x>`
+can hold a linear input. For example, `x => <x, toTop x>`
 checks at `A -o A & top`. Both branches consume `x` exactly once.
 
 ```
-absurd : void -o R = fn v => v R.
-contradict : A -o not A -o R = fn x n => absurd (cut x n).
+absurd : void -o R = v => v R.
+contradict : A -o not A -o R = x n => absurd (cut x n).
 ```
 
 These definitions take implicit erased type arguments. The second gives
@@ -734,7 +740,7 @@ of `not A ~ not B` iff `A ~ B`. Applying `not` to both sides of the
 first equality gives the second by double negation.
 
 For an arbitrary family `f`, congruence goes from `A ~ B` to
-`f A ~ f B`. The converse fails for `ignore = fn a => nat`.
+`f A ~ f B`. The converse fails for `ignore = a => nat`.
 The elaborator can cancel matching rigid constructors and `not`.
 It also solves `not ?A ~ T` by setting `?A` to `not T`.
 A family parameter supplies no such rule. Other constraints must fix
@@ -751,8 +757,8 @@ Run `no examples/modalities.no` to check the [examples](examples/modalities.no).
 %data bang : type -> type where
   ur : A -> bang A.
 %end.
-whyNot : type -> type = fn a => pi (0 r : type). not a -> r.
-par : type -> type -> type = fn a b => (not b -o a) & (not a -o b).
+whyNot : type -> type = a => pi (0 r : type). not a -> r.
+par : type -> type -> type = a b => (not b -o a) & (not a -o b).
 ```
 
 `ur` requires a reusable input. Opening the box consumes it once and makes
@@ -786,12 +792,12 @@ each arm against the same outer linear budget. In search constraints,
 ```
 A : type.
 B : type.
-select : A & B -o A = fn x => fst x.
+select : A & B -o A = x => fst x.
 %contra reject = select.
 %check reject : not A -o not A + not B.
 ```
 
-The result is `fn negative => inl negative`. Given a closed transparent
+The result is `negative => inl negative`. Given a closed transparent
 `f : A -o B`, the [transformation](src/contra.rs) constructs a candidate
 `g : not B -o not A` and checks two things. The ordinary usage and type
 checker validates the candidate. Conversion then compares
@@ -800,7 +806,7 @@ terms must agree using the implemented cut reductions. They include
 projection, injection, additive pairing, cases, and applying a function
 to a counterexample.
 
-Supply a candidate explicitly with `%contra g = f by fn n => ...`.
+Supply a candidate explicitly with `%contra g = f by n => ...`.
 For `fst : A & A -o A`, both injections have the right type, but only
 the left injection passes the cut check. See [examples](examples/contra.no)
 for swaps, case elimination and evaluation at a fixed argument.
@@ -866,15 +872,15 @@ sorts. Its occurrences leave the caller's residual environment unchanged.
 
 ```
 %use foundation.
-copy : nat -o Refine nat (fn y => nat) =
-  fn x => pack nat (fn y => nat) x (add x x).
-drop : nat -o Refine nat (fn y => nat -o nat) =
-  fn x => pack nat (fn y => nat -o nat) x (fn z => 0).
+copy : nat -o Refine nat (y => nat) =
+  x => pack nat (y => nat) x (add x x).
+drop : nat -o Refine nat (y => nat -o nat) =
+  x => pack nat (y => nat -o nat) x (z => 0).
 ```
 
 Here `pack` consumes the first `x` as its live payload. The two references
 inside `add` are erased. In `drop`, the erased function may ignore `z`.
-Replacing the payload by `0` and the erased function by `fn z => x` leaves
+Replacing the payload by `0` and the erased function by `z => x` leaves
 `x` unconsumed and fails. A refinement establishes that the obligation
 checks in this erased judgment. To require a resource to be consumed in
 the proof, give that evidence a live linear binder instead.

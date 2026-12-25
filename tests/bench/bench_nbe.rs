@@ -53,16 +53,16 @@ fn conversion_cost() {
         compare(
             &format!("capture-{d}"),
             &format!(
-                "first : {ty}nat = fn {args} => x0.
-             left : nat -> nat = fn x => first x{zeros}.
-             right : nat -> nat = fn x => x."
+                "first : {ty}nat = {args} => x0.
+             left : nat -> nat = x => first x{zeros}.
+             right : nat -> nat = x => x."
             ),
         );
         compare(
             &format!("normal-{d}"),
             &format!(
-                "left : {ty}nat = fn {args} => x0.
-             right : {ty}nat = fn {args} => x0."
+                "left : {ty}nat = {args} => x0.
+             right : {ty}nat = {args} => x0."
             ),
         );
     }
@@ -71,7 +71,7 @@ fn conversion_cost() {
         compare(
             &format!("shared-{d}"),
             &format!(
-                "twice : nat -> nat = fn x => add x x.
+                "twice : nat -> nat = x => add x x.
              left : nat = {expr}. right : nat = {}.",
                 1u32 << d
             ),

@@ -207,7 +207,7 @@ sq : pi (0 n : nat). square n (mul n n).
 """
 assert run(sq_sig+"%query square _ 144.", "--proof") == ["%check (sq 12) : (square 12 144)."]
 assert run(sq_sig+"%query square (-1) _.") == ["no_answer"]
-perm4="""Perm4 : nat -> nat -> nat -> nat -> type = fn a b c d =>
+perm4="""Perm4 : nat -> nat -> nat -> nat -> type = a b c d =>
  LT 0 a & LT a 5 & LT 0 b & LT b 5 & LT 0 c & LT c 5 & LT 0 d & LT d 5 &
  NE a b & NE a c & NE a d & NE b c & NE b d & NE c d.
 """
@@ -219,7 +219,7 @@ assert "unknown LF name Perm9" in run("%check decide : Perm9 1 2 3 4 5 6 7 8 9."
 assert "typed LF" in run("%rule f : opaque 1. %query opaque 1.", "--proof",error=True)[0]
 assert "type mismatch" in run(sq_sig+"%check sq 10 : square 10 101.",error=True)[0]
 assert run("""Vec : nat -> type.
-keep : pi (0 n : nat) (w x y : Vec n). Vec n = fn n x y => y.
+keep : pi (0 n : nat) (w x y : Vec n). Vec n = n x y => y.
 %check keep : pi (0 n : nat) (w x : Vec n) (w y : Vec n). Vec n.""")[-1]=="ok %check"
 assert run("""A : type.
 a : A.

@@ -33,15 +33,15 @@ with tempfile.TemporaryDirectory() as d:
     claim, proof = Path(d)/"original.no", Path(d)/"evidence.txt"
     assert "cannot conclude LF name Void" in verify(
         "%rule foo : Void. %query Void.", "%check foo : Void.", reject=True)
-    verify("%synth f : void -o nat.", "f = fn v => absurd v.")
-    verify("%synth f : not nat -o nat -o nat.", "f = fn n x => contradict x n.")
-    verify("%synth f : () -o nat.", "f = fn u => u nat 42.")
-    verify("%synth f : () -o nat.", "f = fn u => 42.",reject=True)
-    verify("%synth f : nat -o top.", "f = fn x => toTop x.")
+    verify("%synth f : void -o nat.", "f = v => absurd v.")
+    verify("%synth f : not nat -o nat -o nat.", "f = n x => contradict x n.")
+    verify("%synth f : () -o nat.", "f = u => u nat 42.")
+    verify("%synth f : () -o nat.", "f = u => 42.",reject=True)
+    verify("%synth f : nat -o top.", "f = x => toTop x.")
     verify("%synth f : void.", "f = absurd 0.",reject=True)
     for body in ["absurd v","absurd {type} v","v type"]:
         bad="use : pi (0 p : void -o type). nat. %synth goal : nat."
-        error=verify(bad,"goal = use (fn v => "+body+").",reject=True)
+        error=verify(bad,"goal = use (v => "+body+").",reject=True)
         assert "expected type, inferred kind" in error,error
     for name in ["stlc","linear-stlc","pythagoras", "list-sudoku", "transpose", "refute", "contra", "hypothetical", "sudoku", "vector-sudoku", "choose", "dependent", "evidence", "tensor"]:
         src = (examples/(name+".no")).read_text()
@@ -123,26 +123,26 @@ with tempfile.TemporaryDirectory() as d:
     # function projecting a type out of an impredicative package.
     hidden="C : type = Not (pi (0 a : type). Not nat). "
     target="test : pi (0 f : C -> type). nat. %synth t : nat."
-    verify(hidden+target,"t = test (fn c => nat).")
-    bad="t = test (fn c => unpack c (fn a n => a))."
+    verify(hidden+target,"t = test (c => nat).")
+    bad="t = test (c => unpack c (a n => a))."
     assert "expected an object type" in verify(hidden+target,bad,reject=True)
     assert "expected an object type" in verify(target.replace("C ->","(nat + nat) ->"),
-        "t = test (fn s => cases s (fn x => nat) (fn x => Void)).",reject=True)
+        "t = test (s => cases s (x => nat) (x => Void)).",reject=True)
     # Check generated eliminators as well as surface case syntax.
     data="%data box : type where boxIt : pi (0 a : type). nat -o box. %end. "
     goal=data+target.replace("C ->","box ->")
-    verify(goal,"t = test (fn p => nat).")
+    verify(goal,"t = test (p => nat).")
     for elim in ["case p of boxIt a n => a end",
-                 "case p return (fn x => type) of boxIt a n => a end",
-                 "box_case {type} p (fn a n => a)",
-                 "box_caseDep (fn x => type) p (fn a n => a)",
-                 "box_ind (fn x => type) p (fn a n => a)"]:
-        assert "type mismatch" in verify(goal,f"t = test (fn p => {elim}).",reject=True)
+                 "case p return (x => type) of boxIt a n => a end",
+                 "box_case {type} p (a n => a)",
+                 "box_caseDep (x => type) p (a n => a)",
+                 "box_ind (x => type) p (a n => a)"]:
+        assert "type mismatch" in verify(goal,f"t = test (p => {elim}).",reject=True)
     src="p : nat -> nat -> type. a : p 1 1. b : p 1 2. %query p ?x ?x."
     verify(src,"%check a : p 1 1.")
     verify(src,"%check b : p 1 2.",reject=True)
     verify(src.replace("%query","%query all"),"%check a : p 1 1.",reject=True)
-    verify("A : type. %synth id : A -o A.","id = fn x => x.")
+    verify("A : type. %synth id : A -o A.","id = x => x.")
     verify("A : type. %synth id : A -o A.","id : A -o A.",reject=True)
     verify("A : type. %synth id : A -o A.","id = id.",reject=True)
     mixed="A : type. %synth ident : A -o A. p : nat -> type. here : p 3. %query p _."

@@ -28,7 +28,7 @@ private def emit : Flow → Nat → String
   | .read i, d => s!"x{d-1-i}"
   | .seq x y, d => s!"(add {emit x d} {emit y d})"
   | .alt x y, d => s!"(fst <{emit x d}, {emit y d}>)"
-  | .bind b, d => s!"(bind (fn x{d} => {emit b (d+1)}))"
+  | .bind b, d => s!"(bind (x{d} => {emit b (d+1)}))"
   | .erased b, d => s!"(ghost {emit b d})"
   | .many b, d => s!"(reuse {emit b d})"
 
@@ -84,4 +84,4 @@ def main : IO Unit := do
         unless No.Core.check ctx ty e && lexical == checked.map (No.Levels.live []) do
           throw (IO.userError s!"mixed context mismatch at {source}")
         let verdict := if checked = some [] then "accept" else "reject"
-        IO.println s!"{verdict} (mix (fn x t y g z => {source}))"
+        IO.println s!"{verdict} (mix (x t y g z => {source}))"

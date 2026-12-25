@@ -557,7 +557,6 @@ impl Document {
             "contradict",
             "type",
             "pi",
-            "fn",
             "not",
             "absurd",
             "decide",
@@ -661,7 +660,7 @@ impl Document {
                     insertions.push((
                         self.tokens[eq + 1].start,
                         self.tokens[eq + 1].start,
-                        format!("fn {} => ", vars.join(" ")),
+                        format!("{} => ", vars.join(" ")),
                     ));
                 }
                 let end = self
@@ -864,8 +863,7 @@ impl Document {
                 1
             } else if matches!(
                 s,
-                "pi" | "fn"
-                    | "not"
+                "pi" | "not"
                     | "Not"
                     | "decide"
                     | "fst"

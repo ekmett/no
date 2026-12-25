@@ -166,7 +166,6 @@ pub fn ident(s: &str) -> bool {
             s,
             "type"
                 | "pi"
-                | "fn"
                 | "not"
                 | "Not"
                 | "inl"
@@ -638,9 +637,25 @@ impl Parser {
         }
         Ok(f)
     }
+    // Only look for binders at the start of a whole expression.
+    // Do not resolve a name until we know whether it introduces a
+    // variable. Application arguments still use atom(), so a lambda
+    // passed to a function must be enclosed in parentheses.
+    fn lambda_head(&self) -> bool {
+        let mut i = self.at;
+        while let Some(token) = self.tokens.get(i) {
+            let s = token.text.as_str();
+            if !(ident(s) || s.starts_with('?') && s.len() > 1) {
+                return i > self.at && s == "=>";
+            }
+            i += 1;
+        }
+        false
+    }
     fn expr(&mut self, k: &mut Kernel) -> Result<Id, String> {
         k.tick()?;
-        if self.search && matches!(self.peek(), "pi" | "fn") {
+        let lambda = self.lambda_head();
+        if self.search && (self.peek() == "pi" || lambda) {
             return Err("use a typed declaration for explicit LF binders".to_string());
         }
         let implicit = !self.search && self.peek() == "{";
@@ -696,7 +711,7 @@ impl Parser {
             }
             return Ok(body);
         }
-        if self.eat("fn") {
+        if lambda {
             let base = self.locals.len();
             loop {
                 let n = self.binder()?;

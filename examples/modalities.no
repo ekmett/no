@@ -2,17 +2,17 @@
 %open Modal.
 %use foundation.
 
-twice : bang nat -o nat = fn u => useUr nat nat u (fn x => add x x).
+twice : bang nat -o nat = u => useUr nat nat u (x => add x x).
 %norm twice (ur 21) : nat.
-%norm unpack (dupUr nat (ur 21)) (fn x y => add (extractUr nat x) (extractUr nat y)) : nat.
+%norm unpack (dupUr nat (ur 21)) (x y => add (extractUr nat x) (extractUr nat y)) : nat.
 %norm parR (not nat) nat (compose nat nat nat (identity nat) (identity nat)) 42 : nat.
 %norm parL nat (not nat) (swapPar (not nat) nat nat (not nat) (identity nat)) 42 : nat.
 
 %check contradict : {0 a r : type} -> a -o not a -o r.
 %check returnWhyNot : {0 a : type} -> a -o whyNot a.
 %check absurd : {0 r : type} -> void -o r.
-%check (fn x => absurd x) : void -> nat.
-%check (fn a r x n => contradict x n) : pi (0 a r : type). a -o not a -o r.
+%check (x => absurd x) : void -> nat.
+%check (a r x n => contradict x n) : pi (0 a r : type). a -o not a -o r.
 
 # The two polarities of bang and whyNot.
 %check urProp nat : propBy (bang nat) (whyNot (not nat)).
@@ -21,14 +21,14 @@ twice : bang nat -o nat = fn u => useUr nat nat u (fn x => add x x).
 # Check the equations with neutral inputs, without postulating a contradiction.
 beta : pi (0 a r : type) (0 q : whyNot a) (0 n : not a).
   Eq r (whyNotProp (not a) r q (ur n)) (because a r q n) =
-  fn a r q n => refl r (q r n).
+  a r q n => refl r (q r n).
 joined : pi (0 a r : type) (0 q : whyNot a) (0 n : not a).
   Eq r (joinWhyNot (not a)
     (returnWhyNotBy (whyNot a) (bang (not a)) (whyNotProp (not a)) q) r n) (q r n) =
-  fn a r q n => refl r (q r n).
+  a r q n => refl r (q r n).
 contracted : pi (0 a r : type) (0 p : parBy (whyNot a) (bang (not a)) (whyNot a) (bang (not a)))
   (0 n : not a). Eq r (contractWhyNot (not a) p r n) (snd p (ur n) r n) =
-  fn a r p n => refl r (snd p (ur n) r n).
+  a r p n => refl r (snd p (ur n) r n).
 
 # tensorProp chooses the left branch and contractWhyNot uses the right.
 # A proof that the two cuts agree on the diagonal suffices.
@@ -36,4 +36,4 @@ dualDup : pi (0 a r : type) (0 p : parBy (whyNotBy a) (bang a) (whyNotBy a) (ban
   (0 x : a). Eq r (fst p (ur x) r x) (snd p (ur x) r x) -o
   Eq r (tensorProp (bang a) (whyNotBy a) (bang a) (whyNotBy a) (urProp a)
     r (dupUr a (ur x)) p) (urProp a r (ur x) (contractWhyNot a p)) =
-  fn a r p x agree => agree.
+  a r p x agree => agree.

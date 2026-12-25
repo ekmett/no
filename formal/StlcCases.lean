@@ -21,7 +21,7 @@ private def output {v} : Of [] v .base → String
 private def objectText (depth : Nat) : Raw → String
   | .var i => s!"x{depth-1-i}"
   | .call .lit (.num n) => s!"lit {n}"
-  | .call .lam (.abs b) => s!"lam (fn x{depth} => {objectText (depth+1) b})"
+  | .call .lam (.abs b) => s!"lam (x{depth} => {objectText (depth+1) b})"
   | .call (.call .app f) x => spine "app" [objectText depth f,objectText depth x]
   | _ => "invalid object"
 
@@ -29,7 +29,7 @@ private def derivationText (depth : Nat) : Raw → String
   | .var i => s!"hyp{depth-1-i}"
   | .ofLit => "ofLit"
   | .call .ofLam (.abs (.abs b)) =>
-    s!"ofLam (fn hyp{depth} => fn hyp{depth+1} => {derivationText (depth+2) b})"
+    s!"ofLam (hyp{depth} hyp{depth+1} => {derivationText (depth+2) b})"
   | .call (.call .ofApp f) x => spine "ofApp" [derivationText depth f,derivationText depth x]
   | _ => "invalid proof"
 

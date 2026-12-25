@@ -5,65 +5,65 @@
   sum : expr -o expr -o expr.
 %end.
 
-eval : expr -o nat = fn e =>
-  expr_ind (fn t => nat) e
-    <fn n => n, fn x y left right => add left right>.
+eval : expr -o nat = e =>
+  expr_ind (t => nat) e
+    <n => n, x y left right => add left right>.
 
 code : type = pi (0 r : type). (nat -o r) -o r.
-push : nat -o code = fn n r k => k n.
-combine : code -o code -o code = fn left right r k =>
-  left r (fn a => right r (fn b => k (add a b))).
-compile : expr -o code = fn e =>
-  expr_ind (fn t => code) e
-    <fn n => push n, fn x y => combine>.
+push : nat -o code = n r k => k n.
+combine : code -o code -o code = left right r k =>
+  left r (a => right r (b => k (add a b))).
+compile : expr -o code = e =>
+  expr_ind (t => code) e
+    <n => push n, x y => combine>.
 
-correct : pi (0 e : expr). type = fn e =>
+correct : pi (0 e : expr). type = e =>
   pi (0 r : type) (0 k : nat -o r).
     Eq r (compile e r k) (k (eval e)).
 
 literalOK : pi (w n : nat). correct (num n) =
-  fn n r k => refl r (k n).
+  n r k => refl r (k n).
 
 additionOK : pi (0 x y : expr).
     correct x -o correct y -o correct (sum x y) =
-  fn x y hx hy r k =>
+  x y hx hy r k =>
     trans r
       (compile (sum x y) r k)
-      (compile y r (fn b => k (add (eval x) b)))
+      (compile y r (b => k (add (eval x) b)))
       (k (eval (sum x y)))
-      (hx r (fn a => compile y r (fn b => k (add a b))))
-      (hy r (fn b => k (add (eval x) b))).
+      (hx r (a => compile y r (b => k (add a b))))
+      (hy r (b => k (add (eval x) b))).
 
 compilerOK : pi (1 e : expr). correct e =
-  fn e => expr_ind correct e <literalOK, additionOK>.
+  e => expr_ind correct e <literalOK, additionOK>.
 
 # The behavior relation now needs only equality of results.
-run : code -o nat = fn c => c nat (fn x => x).
+run : code -o nat = c => c nat (x => x).
 resultOK : pi (1 e : expr). Eq nat (run (compile e)) (eval e) =
-  fn e => compilerOK e nat (fn x => x).
-same : expr -> expr -> type = fn x y => Eq nat (eval x) (eval y).
-agrees : code -> code -> type = fn x y => Eq nat (run x) (run y).
+  e => compilerOK e nat (x => x).
+same : expr -> expr -> type = x y => Eq nat (eval x) (eval y).
+agrees : code -> code -> type = x y => Eq nat (run x) (run y).
 source = Quot expr same.
 target = Quot code agrees.
 preserves : pi (1 x y : expr). same x y -o agrees (compile x) (compile y) =
-  fn x y h =>
+  x y h =>
     trans nat (run (compile x)) (eval x) (run (compile y)) (resultOK x)
       (trans nat (eval x) (eval y) (run (compile y)) h
         (sym nat (run (compile y)) (eval y) (resultOK y))).
 
 seal : expr -o source = classOf expr same.
-emit : expr -o target = fn e => classOf code agrees (compile e).
+emit : expr -o target = e => classOf code agrees (compile e).
 jit : source -o target =
   lift expr same target emit
-    (fn x y h => sound code agrees (compile x) (compile y) (preserves x y h)).
-execute : target -o nat = lift code agrees nat run (fn x y h => h).
+    (x y h => sound code agrees (compile x) (compile y) (preserves x y h)).
+execute : target -o nat = lift code agrees nat run (x y h => h).
 executeOK : pi (1 e : expr). Eq nat (execute (jit (seal e))) (eval e) =
-  fn e => resultOK e.
+  e => resultOK e.
 
 sample = sum (num 19) (sum (num 20) (num 3)).
 %check executeOK sample : Eq nat (execute (jit (seal sample))) (eval sample).
 %norm execute (jit (seal sample)) : nat.
 %norm eval sample : nat.
-%norm compile sample nat (fn x => mul 2 x) : nat.
-%check compilerOK sample nat (fn x => mul 2 x) :
-  Eq nat (compile sample nat (fn x => mul 2 x)) 84.
+%norm compile sample nat (x => mul 2 x) : nat.
+%check compilerOK sample nat (x => mul 2 x) :
+  Eq nat (compile sample nat (x => mul 2 x)) 84.

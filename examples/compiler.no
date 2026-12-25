@@ -20,25 +20,25 @@ addE : pi (0 m : nat) (0 n : nat) (0 k : Code) (0 s : Stack) (0 r : Stack).
 
 # A compiled expression prepends instructions to any continuation.
 Block : type = Code -o Code.
-lit : nat -o Block = fn n k => PUSH n k.
-plus : Block -o Block -o Block = fn x y k => x (y (ADD k)).
+lit : nat -o Block = n k => PUSH n k.
+plus : Block -o Block -o Block = x y k => x (y (ADD k)).
 
 # An additive choice of forward and inverse simulations. Each direction
 # transports one derivation. The state and code indices are erased.
-Correct : nat -> Block -> type = fn n c =>
+Correct : nat -> Block -> type = n c =>
   pi (0 k : Code) (0 s : Stack) (0 r : Stack).
     (Exec k (push n s) r -o Exec (c k) s r) &
     (Exec (c k) s r -o Exec k (push n s) r).
 
 literal : pi (0 n : nat). Correct n (lit n) =
-  fn n k s r => <pushI n k s r, pushE n k s r>.
+  n k s r => <pushI n k s r, pushE n k s r>.
 
 sum : pi (0 m : nat) (0 n : nat) (0 x : Block) (0 y : Block).
   Correct m x -o Correct n y -o Correct (add m n) (plus x y) =
-  fn m n x y hx hy k s r =>
-    <fn h => fst (hx (y (ADD k)) s r)
+  m n x y hx hy k s r =>
+    <h => fst (hx (y (ADD k)) s r)
                 (fst (hy (ADD k) (push m s) r) (addI m n k s r h)),
-     fn h => addE m n k s r
+     h => addE m n k s r
                 (snd (hy (ADD k) (push m s) r)
                   (snd (hx (y (ADD k)) s r) h))>.
 
@@ -52,7 +52,7 @@ run : Exec (PUSH 20 (PUSH 22 (ADD halt))) empty (push 42 empty) =
 # Specialize the forward simulation to halt and the empty stack.
 finish : pi (0 n : nat) (0 c : Block).
     Correct n c -o Exec (c halt) empty (push n empty) =
-    fn n c h => fst (h halt empty (push n empty)) (done (push n empty)).
+    n c h => fst (h halt empty (push n empty)) (done (push n empty)).
 
 # Source semantics. The certificate offers either big-step derivation.
 Expr : type.
@@ -63,4 +63,4 @@ evalNum : pi (0 n : nat). Eval (num n) n.
 evalBin : pi (0 e : Expr) (0 f : Expr) (0 m : nat) (0 n : nat).
   Eval e m -o Eval f n -o Eval (bin e f) (add m n).
 Agrees : Expr -> Code -> nat -> type =
-  fn e c n => Eval e n & Exec c empty (push n empty).
+  e c n => Eval e n & Exec c empty (push n empty).

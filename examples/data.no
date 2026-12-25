@@ -3,7 +3,7 @@
   on : bit.
 %end.
 
-flip : bit -o bit = fn b => case b of
+flip : bit -o bit = b => case b of
   | off => on
   | on => off
 end.
@@ -14,7 +14,7 @@ end.
   plus : expr -o expr -o expr.
 %end.
 
-mirror : expr -o expr = fn e => case e of
+mirror : expr -o expr = e => case e of
   | lit n => lit n
   | plus l r => plus r l
 end.
@@ -25,15 +25,15 @@ end.
   cons : A -o vec N A -o vec (add N 1) A.
 %end.
 
-rebuild : vec N A -o vec N A = fn xs =>
-  case xs return (fn n a original => vec n a) of
+rebuild : vec N A -o vec N A = xs =>
+  case xs return (n a original => vec n a) of
     | nil => nil
     | cons x rest => cons x rest
   end.
 %norm rebuild (cons 4 nil) : vec 1 nat.
 
 # A structural fold receives the entire already rebuilt tail.
-rebuildAll : vec N A -o vec N A = fn xs =>
-  vec_ind (fn n a original => vec n a) xs
-    <fn a => nil, fn a n x tail ih => cons x ih>.
+rebuildAll : vec N A -o vec N A = xs =>
+  vec_ind (n a original => vec n a) xs
+    <a => nil, a n x tail ih => cons x ih>.
 %norm rebuildAll (cons 5 (cons 4 nil)) : vec 2 nat.

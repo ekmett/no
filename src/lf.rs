@@ -912,7 +912,7 @@ impl Kernel {
         Ok(())
     }
     // Substituting a checked lambda for a family parameter can put a
-    // beta redex in an inferred type, e.g. P ((fn x => x) y). A lambda
+    // beta redex in an inferred type, e.g. P ((x => x) y). A lambda
     // cannot synthesize its domain. Read back this *derived* type if
     // needed. Source terms and annotations always go through the normal
     // bidirectional rules before any such reduction.
@@ -1202,7 +1202,7 @@ impl Kernel {
             Var(i) => format!("#{}", i),
             App(f, x) => format!("({} {})", sub(f), sub(x)),
             Pi(q, a, b, _) => format!("(pi ({} _ : {}). {})", q.name(), sub(a), sub(b)),
-            Lam(_, b) => format!("(fn _ => {})", sub(b)),
+            Lam(_, b) => format!("(_ => {})", sub(b)),
             Not(a) => format!("not {}", sub(a)),
             Pair(x, y) => format!("<{}, {}>", sub(x), sub(y)),
             With(x, y) => format!("({} & {})", sub(x), sub(y)),

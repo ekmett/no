@@ -1,5 +1,5 @@
 # Every argument is a scalar natural. A row is a permutation of 1 through 9.
-Perm9 : nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> type = fn a b c d e f g h i =>
+Perm9 : nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> type = a b c d e f g h i =>
   LT 0 a & LT a 10 & LT 0 b & LT b 10 & LT 0 c & LT c 10 &
   LT 0 d & LT d 10 & LT 0 e & LT e 10 & LT 0 f & LT f 10 &
   LT 0 g & LT g 10 & LT 0 h & LT h 10 & LT 0 i & LT i 10 &

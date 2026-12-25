@@ -6,8 +6,8 @@ intro : {0 body : tm -o tm} ->
   (pi (0 x : tm). of x -o of (body x)) -o of (lam body).
 
 # The type of h forces body x = x. No result annotation supplies body.
-typedId = intro (fn x h => h).
-%check typedId : of (lam (fn x => x)).
+typedId = intro (x h => h).
+%check typedId : of (lam (x => x)).
 
 # Infer a two-argument function from the opposite order of its parameters.
 join : tm -o tm -o tm.
@@ -15,5 +15,5 @@ both : pi (0 x y : tm). of (join x y).
 two : (tm -o tm -o tm) -> type.
 swap : {0 f : tm -o tm -o tm} ->
   (pi (0 x y : tm). of (f y x)) -o two f.
-flipped = swap (fn x y => both x y).
-%check flipped : two (fn x y => join y x).
+flipped = swap (x y => both x y).
+%check flipped : two (x y => join y x).

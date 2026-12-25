@@ -1,11 +1,11 @@
 # Quote a captured variable beneath another binder.
-constant : nat -> nat -> nat = fn x y => x.
-id : nat -o nat = fn x => x.
-%norm (fn x => constant x) : nat -> nat -> nat.
-%norm (fn f x => f (id x)) : (nat -o nat) -o nat -o nat.
+constant : nat -> nat -> nat = x y => x.
+id : nat -o nat = x => x.
+%norm (x => constant x) : nat -> nat -> nat.
+%norm (f x => f (id x)) : (nat -o nat) -o nat -o nat.
 
 # An erased use still sees x after the live lookup consumes it.
-keep : nat -o pi (0 index : nat). nat = fn x index => x.
-%norm (fn x y => add (keep x x) y) : nat -o nat -o nat.
+keep : nat -o pi (0 index : nat). nat = x index => x.
+%norm (x y => add (keep x x) y) : nat -o nat -o nat.
 %norm (pi (0 x : nat). LT (id x) 8) : type.
 %norm mul (add 7 3) 42 : nat.

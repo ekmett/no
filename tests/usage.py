@@ -19,11 +19,11 @@ else:
 
 # Each combinator has a checked definition. All generated terms have the
 # same simple type after forgetting usage. Only the resource check varies.
-prelude = """bind : (nat -o nat) -o nat = fn k => k 0.
-ghost : pi (0 n : nat). nat = fn x => 0.
-reuse : nat -> nat = fn x => x.
+prelude = """bind : (nat -o nat) -o nat = k => k 0.
+ghost : pi (0 n : nat). nat = x => 0.
+reuse : nat -> nat = x => x.
 mix : (pi (1 x : nat) (0 t : type) (w y : nat) (0 g : nat) (1 z : nat). nat) -o nat =
-  fn k => k 0 nat 1 2 3.
+  k => k 0 nat 1 2 3.
 """
 outcomes = Counter()
 reasons = ["erased variable in live term", "unused at scope exit", "unavailable at this occurrence",

@@ -4,7 +4,7 @@ nil : pi (0 a : type). vec 0 a.
 cons : pi (0 n : nat) (0 a : type). a -o vec n a -o vec (add n 1) a.
 
 nine : pi (0 a : type). a -o a -o a -o a -o a -o a -o a -o a -o a -o vec 9 a =
-  fn a A B C D E F G H I =>
+  a A B C D E F G H I =>
     cons 8 a A (cons 7 a B (cons 6 a C (cons 5 a D (cons 4 a E (cons 3 a F (cons 2 a G (cons 1 a H (cons 0 a I (nil a))))))))).
 
 Row = vec 9 nat.
@@ -12,7 +12,7 @@ Board = vec 9 Row.
 digits = nine nat.
 board = nine Row.
 
-Perm9 : nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> type = fn a b c d e f g h i =>
+Perm9 : nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> type = a b c d e f g h i =>
   LT 0 a & LT a 10 & LT 0 b & LT b 10 & LT 0 c & LT c 10 &
   LT 0 d & LT d 10 & LT 0 e & LT e 10 & LT 0 f & LT f 10 &
   LT 0 g & LT g 10 & LT 0 h & LT h 10 & LT 0 i & LT i 10 &

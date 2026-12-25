@@ -12,7 +12,7 @@ private def header : List String → Option (Nat × List String)
   | "nat" :: "->" :: rest => do
     let (n,tail) ← header rest
     return (n+1,tail)
-  | "type" :: "=" :: "fn" :: rest => some (0,rest)
+  | "type" :: "=" :: rest => some (0,rest)
   | _ => none
 
 private def inputs (words : List String) : Option (List Ix × Record.Slots) := do

@@ -212,7 +212,7 @@ entry at the goal type with all linear inputs accounted for.
 
 For arrow-only signatures each linear variable is pushed exactly once.
 An [additive signature](examples/additive.no) also admits `pair`, `fst`
-and `snd`. Here `fn x => <f x, g x>` pushes `x` once on each side. The AIR
+and `snd`. Here `x => <f x, g x>` pushes `x` once on each side. The AIR
 tracks one membership bit per linear input per stack slot. Application
 requires disjoint sets and takes their union. Pairing requires equal sets
 and keeps that set. Either projection preserves the set. Two branches that

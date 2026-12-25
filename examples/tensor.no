@@ -4,18 +4,18 @@ B : type.
 %synth exchange : not (A -o not B) -o not (B -o not A).
 
 # The negative of an arrow into a refutation contains both inputs.
-Tensor : type -> type -> type = fn a b => not (a -o not b).
+Tensor : type -> type -> type = a b => not (a -o not b).
 tensor : {0 a b : type} -> a -o b -o Tensor a b =
-  fn a b x y => counter x y.
+  a b x y => counter x y.
 
 swap : {0 a b : type} -> Tensor a b -o Tensor b a =
-  fn a b p => unpack p (fn x y => tensor y x).
-fold : Tensor nat nat -o nat = fn p => unpack p add.
+  a b p => unpack p (x y => tensor y x).
+fold : Tensor nat nat -o nat = p => unpack p add.
 %norm fold (swap (tensor 20 22)) : nat.
 
 # The evidence passed to the handler refers to the actual witness.
 Small = pi (w n : nat). LT n 10.
 %find bad through 12 : not Small.
 observe : pi (w n : nat). not (LT n 10) -o nat.
-report : not Small -o nat = fn proof => unpack proof observe.
+report : not Small -o nat = proof => unpack proof observe.
 %norm report bad : nat.

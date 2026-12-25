@@ -38,16 +38,16 @@ with tempfile.TemporaryDirectory() as root:
     for row in corpus.splitlines():
         kind, body = row.split("\t")
         counts[kind] += 1
-        family = f"family : type -> type = fn a => {body}. "
+        family = f"family : type -> type = a => {body}. "
         # A constant family accepts the identity at different arguments.
-        check(family+"eq : family nat -o family void = fn t => t.", None,
+        check(family+"eq : family nat -o family void = t => t.", None,
               "type mismatch" if kind == "injective" else None)
         # An index can be recovered exactly in the opposite cases.
         sig = family+"take : {0 a : type} -> family a -o nat. "
         expected = "cannot infer implicit" if kind == "constant" else None
         goal = "goal : family nat -o nat"
-        check(sig+goal+" = fn t => take t.", None, expected)
-        check(sig+"%synth "+goal+".", "goal = fn t => take t.", expected)
-        check(sig+goal+" = fn t => take {nat} t.", None, None)
+        check(sig+goal+" = t => take t.", None, expected)
+        check(sig+"%synth "+goal+".", "goal = t => take t.", expected)
+        check(sig+goal+" = t => take {nat} t.", None, None)
 assert counts == {"constant":57, "injective":57}, counts
 print("Conversion and index inference: 57 constant and 57 injective families, checked and replayed")

@@ -2,8 +2,8 @@
 # Each equation below checks as ordinary LF.
 top : type = not void.
 bot : type = not ().
-unit : () = fn r x => x.
-absurd : void -o R = fn v => v R.
-contradict : A -o not A -o R = fn x n => absurd (cut x n).
-toTop : A -o top = fn x => counter (not A) x.
-runBot : bot -o top -o R = fn b t => contradict (cut unit b) t.
+unit : () = r x => x.
+absurd : void -o R = v => v R.
+contradict : A -o not A -o R = x n => absurd (cut x n).
+toTop : A -o top = x => counter (not A) x.
+runBot : bot -o top -o R = b t => contradict (cut unit b) t.

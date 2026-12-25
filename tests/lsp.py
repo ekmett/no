@@ -114,7 +114,7 @@ def run():
     request("initialize",{},-32600)
     request("future/newMethod",{},-32601)
     assert open_doc("")==[]
-    source="A : type.\r\nid : A -o A = fn x => x.\r\n%check id : A -o A.\r\n"
+    source="A : type.\r\nid : A -o A = x => x.\r\n%check id : A -o A.\r\n"
     assert replace(2,source)==[]
     syms=doc("documentSymbol")
     assert [x["name"] for x in syms]==["A","id"]
@@ -123,28 +123,30 @@ def run():
     assert doc("definition",position=pos(2,8))==[{"uri":uri,"range":span(1,0,2)}]
     refs=doc("references",position=pos(0,0),context={"includeDeclaration":True})
     assert len(refs)==5,refs
-    assert doc("definition",position=pos(1,22))[0]["range"]==span(1,17,18)
+    assert doc("definition",position=pos(1,19))[0]["range"]==span(1,14,15)
     assert {e["label"] for e in doc("completion",position=pos(3,0))}>={"A","id","%check"}
-    ds=change(3,[{"range":span(1,22,23),"text":"bad"}])
+    ds=change(3,[{"range":span(1,19,20),"text":"bad"}])
     assert len(ds)==1 and "unknown LF name bad" in ds[0]["message"],ds
-    assert ds[0]["range"]==span(1,22,25),ds
+    assert ds[0]["range"]==span(1,19,22),ds
     send("textDocument/didChange",{"textDocument":{**td,"version":2},"contentChanges":[{"text":"bad"}]})
-    assert change(4,[{"range":span(1,22,25),"text":"x"}])==[]
+    assert change(4,[{"range":span(1,19,22),"text":"x"}])==[]
+    renamed=doc("rename",position=pos(2,8),newName="fn")["documentChanges"][0]
+    assert len(renamed["edits"])==2 and all(e["newText"]=="fn" for e in renamed["edits"])
     assert replace(5,'# 🦀 λ\r\nA : type.\r\n')==[]
     assert change(6,[{"range":span(0,2,4),"text":"🌟🌟"},{"range":span(0,8,8),"text":"!"}])==[]
     assert doc("documentSymbol")[0]["range"]["start"]==pos(1,0)
-    assert replace(7,"id : nat -o nat = fn x => 0.")[0]["range"]==span(0,21,22)
+    assert replace(7,"id : nat -o nat = x => 0.")[0]["range"]==span(0,18,19)
     # Automatic checks parse search syntax but must leave nonterminating queries alone.
     assert replace(8,"%rule loop : forever ?x -> forever ?x. %query forever 0.")==[]
-    assert replace(9,"A : type. f : A -> A -> A = fn x x => x.")==[]
-    assert len(doc("references",position=pos(0,31),context={"includeDeclaration":True}))==1
-    assert doc("prepareRename",position=pos(0,31)) == span(0,31,32)
-    renamed=doc("rename",position=pos(0,33),newName="y")["documentChanges"][0]
+    assert replace(9,"A : type. f : A -> A -> A = x x => x.")==[]
+    assert len(doc("references",position=pos(0,28),context={"includeDeclaration":True}))==1
+    assert doc("prepareRename",position=pos(0,28)) == span(0,28,29)
+    renamed=doc("rename",position=pos(0,30),newName="y")["documentChanges"][0]
     assert len(renamed["edits"])==2 and renamed["textDocument"]["version"]==9
-    assert len(doc("documentHighlight",position=pos(0,33)))==2
-    assert replace(10,"A : type. f : A -> A -> A = fn x y => x.")==[]
+    assert len(doc("documentHighlight",position=pos(0,30)))==2
+    assert replace(10,"A : type. f : A -> A -> A = x y => x.")==[]
     # The candidate would still typecheck after capturing x. Binding identity must survive.
-    request("textDocument/rename",{"textDocument":td,"position":pos(0,31),"newName":"y"},-32602)
+    request("textDocument/rename",{"textDocument":td,"position":pos(0,28),"newName":"y"},-32602)
     assert replace(11,"%rule base : path 1.\n%rule again : path ?x -> path ?x.\n%query path _.")==[]
     assert doc("definition",position=pos(2,8))[0]["range"]==span(0,13,17)
     assert len(doc("references",position=pos(2,8),context={"includeDeclaration":True}))==4
@@ -206,19 +208,19 @@ def run():
     assert scoped and all(e["range"]["start"]["line"]==1 for e in scoped)
     close(10)
     for body,proposed in [
-        ("id : nat -o nat = fn x => _.","x"),
-        ("use : pi (1 a b c d e f g h : nat). nat = fn a b c d e f g h => add (add (add a b) (add c d)) (add (add e f) (add g _)).","h"),
-        ("p : nat -> nat. b : nat -o nat = fn x => p _.",None),
-        ("p : pi (0 n : nat). nat. ok : nat -o nat = fn x => add x (p _).","x"),
-        ("both : nat -o nat & nat = fn a => <a,add a _>.",None),
-        ("plus : nat -o nat -o nat = fn x y => add x _.","y"),
-        ("plus : nat -o nat -o nat = fn x y => add _ y.","x"),
-        ("both : nat -o nat & nat = fn a => <a,_>.","a"),
-        ("use : (nat -o nat) -o nat -o nat = fn f n => _.","(f n)"),
-        ("A : type. B : type. bad : A -o B = fn x => _.",None),
-        ("bad : nat -o nat = fn x => add x _.",None),
-        ("bad : pi (0 n : nat). nat = fn n => _.",None),
-        ("V : nat -> type. id : pi (0 n : nat). V n -o V n = fn n v => _.","v"),
+        ("id : nat -o nat = x => _.","x"),
+        ("use : pi (1 a b c d e f g h : nat). nat = a b c d e f g h => add (add (add a b) (add c d)) (add (add e f) (add g _)).","h"),
+        ("p : nat -> nat. b : nat -o nat = x => p _.",None),
+        ("p : pi (0 n : nat). nat. ok : nat -o nat = x => add x (p _).","x"),
+        ("both : nat -o nat & nat = a => <a,add a _>.",None),
+        ("plus : nat -o nat -o nat = x y => add x _.","y"),
+        ("plus : nat -o nat -o nat = x y => add _ y.","x"),
+        ("both : nat -o nat & nat = a => <a,_>.","a"),
+        ("use : (nat -o nat) -o nat -o nat = f n => _.","(f n)"),
+        ("A : type. B : type. bad : A -o B = x => _.",None),
+        ("bad : nat -o nat = x => add x _.",None),
+        ("bad : pi (0 n : nat). nat = n => _.",None),
+        ("V : nat -> type. id : pi (0 n : nat). V n -o V n = n v => _.","v"),
     ]:
         ds=open_doc(body)
         where=ds[0]["range"]
@@ -233,18 +235,18 @@ def run():
             assert change(2,[{"range":fix["range"],"text":proposed}])==[]
             close(2)
     for body,expected in [
-        ("plus : nat -o nat -o nat = fn x y => add _ _.",["y","x"]),
-        ("use : pi (1 a b c d e f g h : nat). nat = fn a b c d e f g h => "
+        ("plus : nat -o nat -o nat = x y => add _ _.",["y","x"]),
+        ("use : pi (1 a b c d e f g h : nat). nat = a b c d e f g h => "
          "add (add (add _ _) (add _ _)) (add (add _ _) (add _ _)).",list("hgfedcba")),
-        ("both : nat -o nat -o nat & nat = fn x y => <add _ _,add _ _>.",["y","x","y","x"]),
-        ("both : nat -o nat & nat = fn x => <_,_>.",["x","x"]),
-        ("bad : nat -o nat = fn x => add _ _.",None),
+        ("both : nat -o nat -o nat & nat = x y => <add _ _,add _ _>.",["y","x","y","x"]),
+        ("both : nat -o nat & nat = x => <_,_>.",["x","x"]),
+        ("bad : nat -o nat = x => add _ _.",None),
         ("A : type. B : type. C : type. E : type. f : A -o B. g : C -o B. "
-         "pair : B -o A -o E. test : C -o A -o E = fn c a => pair _ _.",["(g c)","a"]),
+         "pair : B -o A -o E. test : C -o A -o E = c a => pair _ _.",["(g c)","a"]),
         ("A : type. a : A. b : A. P : A -> type. E : type. pb : P b. "
          "pack : pi (1 x : A). P x -o E. result : E = pack _ _.",["b","pb"]),
-        ("plus : nat -o nat -o nat = fn x y => add (add _ _) _.",None),
-        ("plus : nat -o nat -o nat -o nat = fn x y z => add (add _ _) _.",["z","y","x"]),
+        ("plus : nat -o nat -o nat = x y => add (add _ _) _.",None),
+        ("plus : nat -o nat -o nat -o nat = x y z => add (add _ _) _.",["z","y","x"]),
     ]:
         ds=open_doc(body)
         offers=doc("codeAction",range=ds[0]["range"],context={"only":["quickfix"],"diagnostics":ds})
@@ -261,10 +263,10 @@ def run():
             close(2)
     # Replayed lexical prefixes preserve binders and account for moved
     # source locations. Deleting a suffix must discard its entire signature.
-    hdr = "A : type. id : A -o A = fn a => a. "
+    hdr = "A : type. id : A -o A = a => a. "
     assert open_doc(hdr+"B : type. b : B.")==[]
     assert replace(2,"# 🦀\n"+hdr+"%check id : A -o A.")==[]
-    assert doc("definition",position=pos(1,hdr.index("=>")+3))[0]["range"]==span(1,hdr.index("fn")+3,hdr.index("fn")+4)
+    assert doc("definition",position=pos(1,hdr.index("=>")+3))[0]["range"]==span(1,hdr.index("a =>"),hdr.index("a =>")+1)
     assert "unknown LF name B" in replace(3,hdr+"%check 0 : B.")[0]["message"]
     assert replace(4,hdr+"B : type. b : B.")==[]
     assert replace(5,hdr+"B : type. b : B. %synth pick : B.")==[]
@@ -284,7 +286,7 @@ def run():
     # Recovery keeps valid declarations after an error, without leaking
     # failed local binders, declarations or partially loaded foundations.
     errors=("A : type.\nbad : A = missing.\n%check bad : A.\n"
-            "ok : A -o A = fn x => x.\ndup : nat -o nat = fn n => add n n.\n"
+            "ok : A -o A = x => x.\ndup : nat -o nat = n => add n n.\n"
             "%check ok : A -o A.\nB : type.")
     ds=open_doc(errors)
     assert len(ds)==2 and [e["range"]["start"]["line"] for e in ds]==[1,4],ds
@@ -292,7 +294,7 @@ def run():
     assert doc("definition",position=pos(5,8))[0]["range"]==span(3,0,2)
     assert replace(2,errors.replace("bad : A = missing.","bad : A.").replace("add n n","n"))==[]
     assert len(replace(3,errors))==2
-    ds=replace(4,"A : type. broken : A -> A = fn x => missing. bad = x. ok : A.")
+    ds=replace(4,"A : type. broken : A -> A = x => missing. bad = x. ok : A.")
     assert len(ds)==2 and "unknown LF name x" in ds[1]["message"],ds
     assert [d["name"] for d in doc("documentSymbol")]==["A","ok"]
     ds=replace(5,"A : type. broken : pi (1 n : unknown). A. ok : A. b : nat = type.")
@@ -308,7 +310,7 @@ def run():
     assert len(replace(9,"A : type. "+"%check type : type. "*90))==64
     close(9)
     # Free uppercase identifiers are declaration-local implicit binders.
-    generalized="vec : nat -> type -> type.\ncons : A -o vec N A -o vec (add N 1) A.\nid : A -o A = fn x => x.\nuse = id 3."
+    generalized="vec : nat -> type -> type.\ncons : A -o vec N A -o vec (add N 1) A.\nid : A -o A = x => x.\nuse = id 3."
     assert open_doc(generalized)==[]
     assert doc("hover",position=pos(1,1))["contents"]["value"]=="cons : {0 A : type} -> {0 N : nat} -> A -o vec N A -o vec (add N 1) A"
     assert "N : nat" in doc("hover",position=pos(1,16))["contents"]["value"]
@@ -321,7 +323,7 @@ def run():
     request("textDocument/rename",{"textDocument":td,"position":pos(1,18),"newName":"N"},-32602)
     fix,=doc("codeAction",range=span(2,0,2),context={"diagnostics":[]})
     edits=fix["edit"]["documentChanges"][0]["edits"]
-    assert [e["newText"] for e in edits]==["fn A => ","{0 A : type} -> "]
+    assert [e["newText"] for e in edits]==["A => ","{0 A : type} -> "]
     assert change(2,[{"range":e["range"],"text":e["newText"]} for e in edits])==[]
     assert doc("hover",position=pos(1,16))["contents"]["value"].startswith("N : nat")
     assert doc("codeAction",range=span(2,0,2),context={"diagnostics":[]})==[]
@@ -432,10 +434,10 @@ def run():
         return event["diagnostics"]
     def at(path,method,line,col,**opts):
         return request("textDocument/"+method,{"textDocument":{"uri":path},"position":pos(line,col),**opts})
-    consumer="%import Lib. %open Lib.\na = Lib::id 1.\nb = id 2.\nc : nat -o nat = fn id => id."
+    consumer="%import Lib. %open Lib.\na = Lib::id 1.\nb = id 2.\nc : nat -o nat = id => id."
     opening(client,consumer)
     assert "Open Lib.no" in message(client,1)[0]["message"]
-    opening(lib,"id : A -o A = fn x => x.")
+    opening(lib,"id : A -o A = x => x.")
     assert message(lib,1)==[]
     assert message(client,1)==[]
     assert at(client,"definition",1,9)==[{"uri":lib,"range":span(0,0,2)}]
@@ -451,7 +453,7 @@ def run():
     send("textDocument/didChange",{"textDocument":{"uri":lib,"version":2},"contentChanges":[{"text":"id : type."}]})
     assert message(lib,2)==[]
     assert message(client,1)
-    send("textDocument/didChange",{"textDocument":{"uri":lib,"version":3},"contentChanges":[{"text":"id : nat -o nat = fn x => x."}]})
+    send("textDocument/didChange",{"textDocument":{"uri":lib,"version":3},"contentChanges":[{"text":"id : nat -o nat = x => x."}]})
     assert message(lib,3)==[] and message(client,1)==[]
     send("textDocument/didClose",{"textDocument":{"uri":lib}})
     assert message(lib,3)==[] and "Open Lib.no" in message(client,1)[0]["message"]

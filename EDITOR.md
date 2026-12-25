@@ -55,14 +55,14 @@ identity : A -o A = _.
 
 The underscore here marks an unfinished definition. A quick fix there
 asks bounded term search to fill the entire body. The generated edit
-replaces just the underscore with `fn x => x`. The checker requires a term
+replaces just the underscore with `x => x`. The checker requires a term
 before it can accept the definition. An unresolved goal has no quick fix.
 
 A hole may also sit under binders or in an application. For example,
 
 ```
-sum : nat -o nat -o nat = fn x y => add x _.
-both : nat -o nat & nat = fn x => <x, _>.
+sum : nat -o nat -o nat = x y => add x _.
+both : nat -o nat & nat = x => <x, _>.
 ```
 
 The first edit proposes `y`. The other branch in `both` uses `x`, so the
@@ -75,8 +75,8 @@ For several holes in a single typed definition, request the quick fix at
 the first underscore. The server proposes all replacements together.
 
 ```
-plus : nat -o nat -o nat = fn x y => add _ _.
-both : nat -o nat & nat = fn x => <_, _>.
+plus : nat -o nat -o nat = x y => add _ _.
+both : nat -o nat & nat = x => <_, _>.
 ```
 
 Here the two arguments of `add` must be different and each alternative

@@ -58,21 +58,21 @@ with tempfile.TemporaryDirectory() as tmp:
     core(stock["apply"]+stock["apply"],False)
     # Use a shared raw node beneath two scopes. The live reads are
     # independent even when both point at the same syntax node.
-    source.write_text("both : nat -o nat & nat = fn x => <x,x>.")
+    source.write_text("both : nat -o nat & nat = x => <x,x>.")
     export("both",source)
     core("NO-CORE-1\nnat\nwith 0 0\npi 1 0 1\nvar 0\npair 3 3\nlam 4\ncheck 2 5\n",True)
     core("NO-CORE-1\nnat\nwith 0 0\npi 1 0 1\nvar 0\nnum 1\npair 3 4\nlam 5\ncheck 2 6\n",False)
-    source.write_text("drop : nat -> nat = fn x => 0. once : nat -> nat = fn x => x.")
+    source.write_text("drop : nat -> nat = x => 0. once : nat -> nat = x => x.")
     mutate(export("drop",source),"pi w ","pi 1 ")
     mutate(export("once",source),"pi w ","pi 0 ")
     source.write_text("hidden : not (pi (0 a : type). not nat) = counter nat 7. "
-                      "get : nat = unpack hidden (fn a n => n).")
+                      "get : nat = unpack hidden (a n => n).")
     export("hidden",source)
     export("get",source)
     source.write_text("fine : LT 1 2 & NE 3 4 = decide.")
     mutate(export("fine",source),"num 2","num 1")
-    source.write_text("id : pi (0 a : type). a -o a = fn a x => x. "
-                      "under : pi (1 x : nat) (0 a : type). nat = fn x a => id nat x.")
+    source.write_text("id : pi (0 a : type). a -o a = a x => x. "
+                      "under : pi (1 x : nat) (0 a : type). nat = x a => id nat x.")
     export("under",source)
     # Connect the exact checked syntax to the postfix body. A second
     # inhabitant of precisely the same type must not pass this link.
@@ -104,7 +104,7 @@ with tempfile.TemporaryDirectory() as tmp:
         link(original,ir.replace("sort A","sort Fresh"),body,False)
         link(original.replace("atom A","atom Fresh"),ir,body,False)
         if which=="exchange":
-            other = "exchange = fn f x y => f x y."
+            other = "exchange = f x y => f x y."
             assignment.write_text(other)
             alternative = subprocess.check_output([no,"--term-witness",assignment,source],text=True)
             assert body!=alternative
@@ -112,7 +112,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert subprocess.check_output([lean,plan,code],text=True)=="accept term\n"
             link(original,ir,alternative,False)
             source.write_text(source.read_text().replace("%synth ","").replace(
-                ". B.\n",". B = fn f x y => f x y.\n"))
+                ". B.\n",". B = f x y => f x y.\n"))
             second = export(which,source)
             link(second,ir,alternative,True)
             link(second,ir,body,False)
