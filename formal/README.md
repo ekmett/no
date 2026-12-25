@@ -4559,6 +4559,26 @@ endpoints under reflection. It appends transformed exclusions in
 encounter order, retaining duplicates. Only explicit facts travel.
 An input's default enumeration start remains local.
 
+[WordDistance.lean](WordDistance.lean) handles both host-index
+subtraction and the signed pool path. A nonnegative distance fits
+even when both endpoints require pooled words, provided the distance
+itself is small enough. [WindowOffsets.lean](WindowOffsets.lean)
+checks the scan that appends the ranges between consecutive holes.
+After moving the lower endpoint it drops exclusions outside the new
+bounds, combines old and new holes and counts each position once.
+
+[LiveWindow.lean](LiveWindow.lean) connects those operations to
+[window restriction](../src/integer_domain.rs). Given a valid
+selected window, `restrict_ok` proves that its intersection fits
+the original offset limit and the shift fits a machine index.
+`ranked` follows the selected base through the scratch rewind.
+An empty intersection restores the previous pool. Otherwise each
+rank reads exactly the corresponding survivor of the original
+candidate list, including when the root view is reflected.
+The argument requires live inputs, a representable maximum count
+and room for the temporary arithmetic. It leaves the search's
+choice of initial window to the caller.
+
 [WordWindow.lean](WordWindow.lean) composes the live arithmetic
 operations in [Domain::centered](../src/integer_domain.rs). Given
 the center, discriminant and a positive step, it computes both
@@ -5653,6 +5673,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WordPool.Product.roots](WordRoots.lean) | Exact product roots respect both endpoints and holes, with no repeats. | [Affine product choices](../src/affine.rs) |
 | [No.WordPool.Residue.bounded and forced_product](WordResidue.lean) | A signed product with explicit bounds visits at most two more representatives than there are distinct holes. | [Forced products](../src/affine.rs) |
 | [No.WordPool.Views.image_ok and pull_ok](WordViews.lean) | The live image and inverse image intersect explicit bounds and exclusions exactly. | [Domain intersections](../src/integer_domain.rs) |
+| [No.WordPool.Distances.measured](WordDistance.lean) and [No.WindowOffsets.filtered](WindowOffsets.lean) | Rebased offsets enumerate exactly the ordered surviving labels after checked subtraction, clipping and deduplication. | [Window offsets](../src/integer_domain.rs) |
+| [No.WordPool.Windows.restrict_ok and ranked](LiveWindow.lean) | Both width checks succeed on an admitted window. Failure restores the pool. Success preserves the chosen coordinate and supplies each surviving ranked value. | [Candidate values](../src/solver.rs) |
 | [No.WordPool.Project.root_domains, candidates_ok and original](WordProjection.lean) | Fixed points reach the final representative. Product choices retain the original positions and all remaining obligations. | [Affine choice](../src/affine/products.rs) |
 | [No.WordPool.Links.Tracks.read and sum_bound](WordFind.lean) | A live walk takes at most the floor of the base-two logarithm of the component size. | [Parent traversal](../src/affine.rs) |
 | [No.WordPool.Links.relate_ok](WordRelate.lean) and [execute, rejected and projected](WordForest.lean) | Ordered signed links preserve original IDs through joins and fixed cycles. Accepted forests supply the live projection. | [Affine forest](../src/affine.rs) |

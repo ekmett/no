@@ -1,11 +1,11 @@
 import Separator
-import WordViews
+import WordDistance
 
 /- The projection split uses host-sized counts and unbounded natural
    endpoints. The next endpoint is computed even for the last part,
    where it may lie just outside the original wire width. -/
 namespace No.WordPool.Split
-open Separator SharedCalc.Pooled Centered
+open Separator SharedCalc.Pooled Centered Distances
 
 structure Span where
   low : Word
@@ -30,32 +30,6 @@ theorem Parts.kept (ok : Parts s ws cells) (old : Preserves s.values t.values) :
   induction ok with
   | nil => exact .nil
   | more head _ rest => exact .more (head.kept old) rest
-
-private theorem small (s : Store) (n : Nat) (fit : n < radix) :
-    Live s (single n.toUInt64) n := by
-  have same : n.toUInt64.toNat = n := Nat.mod_eq_of_lt fit
-  simpa [same] using literal s n.toUInt64
-
-private theorem index_ok (live : History h s) {x : Word} {z : Int} (used : Live s x z)
-    (fits : bits ≤ 64) (n : Nat) :
-    indexValue bits x = some n ↔ z = n ∧ n < 2^bits := by
-  have host : 2^bits ≤ radix := Nat.pow_le_pow_right (by decide) fits
-  constructor
-  · intro call
-    obtain ⟨val,bound⟩ := (index_iff used.1 fits n).mp call
-    have plain : escaped x = false := by
-      rw [Bool.eq_false_iff,Ne,reserved used.1,val]
-      unfold radix at host
-      omega
-    obtain ⟨cell,read,eq⟩ := used.2
-    have same := Arithmetic.plain_value read plain
-    rw [val] at same
-    exact ⟨(congrArg Prod.fst eq).symm.trans same,bound⟩
-  · rintro ⟨rfl,bound⟩
-    have healthy := small s n (by omega)
-    have same : x = single n.toUInt64 := (SharedCalc.Pooled.same live used healthy).mpr rfl
-    rw [same,index_iff healthy.1 fits,(single_exact _).1]
-    exact ⟨Nat.mod_eq_of_lt (by omega : n < radix),bound⟩
 
 def spanWidth (h : Hash) (s : Store) (bits : Nat) (w : Span) :
     Option (Option Nat × Store) := do

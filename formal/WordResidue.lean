@@ -1,29 +1,15 @@
 import WordRoots
+import WindowOffsets
 
 /- A product with one fixed nonzero factor permits only a single
    congruence class at its output. Scan that class until a second
    solution or the upper endpoint, retaining the original coordinates. -/
 namespace No.WordPool.Residue
-open SharedCalc.Pooled Centered Views AffineView
+open SharedCalc.Pooled Centered Views AffineView WindowOffsets
 
 -- The first two visits can settle the question without an index.
 -- Building it on demand, keep one key per adjacent run. Repetitions
 -- in different runs collapse in the table.
-private def heads (prior : Option Word) : List Word → List Word
-  | [] => []
-  | w::ws =>
-    let rest := heads (some w) ws
-    if prior = some w then rest else w::rest
-
-private theorem heads_mem (x : Word) (ws : List Word) (prior : Option Word) :
-    (prior = some x ∨ x ∈ heads prior ws) ↔ (prior = some x ∨ x ∈ ws) := by
-  induction ws generalizing prior with
-  | nil => simp [heads]
-  | cons w ws ih =>
-    have next := ih (some w)
-    simp only [heads,List.mem_cons]
-    split <;> grind
-
 inductive Index
   | plain (ws : List Word) (left : Nat)
   | indexed (table : Std.HashSet Word)
