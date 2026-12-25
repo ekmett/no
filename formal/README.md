@@ -483,9 +483,19 @@ of the same family and syntactically equal indices. `linked_step` derives
 the selected manifest entry, the two global references, and one forward
 step to the projected method applied to the original fields. It proves
 the instantiated result equation and preserves the exact residual for
-supplied operand flows. A case whose indices agree only by conversion
-falls outside this result. It does not derive operand flows from rows or
-prove that Rust evaluation follows this step.
+supplied operand flows.
+
+[CaseFlow.lean](CaseFlow.lean) derives those flows from the checked
+operands. `linked_case_flow` starts with a successful full or compact
+arithmetic link. `witnessed_case_flow` starts instead with the decoded
+statement and row replay alone. Both recover the constructor fields in
+declaration order, the erased prefix and the actual handler. Specializing
+a type may expose more products, but the original grade prefix survives.
+The recovered applications reconstruct the input flow exactly. Its run
+agrees with the projected method's run on every budget, including the
+successful empty run at the root. This result excludes indices that
+agree only by conversion. Relating the method step to Rust evaluation
+and deriving a new typing derivation for the reduct remain open.
 
 `NO-EVENTS-2` records the public type in a single `goal` row. The
 [event checker](IndexEvents.lean) resolves each variable against its
@@ -1269,6 +1279,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Eliminators.Forward.declaration and common_roles](Positivity.lean) | Reducing an accepted declaration preserves the direct recursion check. Two accepted signatures reaching a common reduct agree on field grades and recursive positions. | [Data declarations](../LF.md#data-declarations-and-case-analysis) |
 | [No.EventText.History.ordered and forward](DataOrder.lean) | The registered prefix of any decoded data block satisfies declaration order and preserves constructor grades and recursive positions under forward reduction. | [Event headers](EventText.lean) |
 | [No.EventText.linked_step](DataStep.lean) | A saturated root at exact constructor indices takes the registered simple case step with the generated result equation and conditional resource preservation. | [Linked graph and manifest](EventProof.lean) |
+| [No.EventText.linked_case_flow and witnessed_case_flow](CaseFlow.lean) | The checked graph or row stream supplies the graded field flows and handler for a saturated root case. The reduction preserves the resource run. | [Linked case operands](../tests/event_proofs.py) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |

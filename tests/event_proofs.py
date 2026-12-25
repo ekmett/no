@@ -219,6 +219,20 @@ with tempfile.TemporaryDirectory() as tmp:
     replay_declarations(stamp.replace("{Y X}", "{Y}") + goal, original, same_plan=True)
     replay_declarations(stamp.replace("{Y X}", "{X Y}") + goal, original, same_plan=False)
 
+    # Saturated cases expose the actual operands under both interpreters.
+    # The indexed send carries an erased natural, a reusable function and
+    # a linear function. Changing just the index spelling keeps the type
+    # but only the original matches the constructor result syntactically.
+    source.write_text("a : type. x : a. %data parcel : type where "
+                      "wrap : (a -o a) -o parcel. done : parcel. %end. %synth use : a.")
+    prove(source, "use = parcel_case {a} (wrap (n => n)) <f => f x, x>.", "unbox")
+    source.write_text("%data packet : nat -> type where "
+                      "send : pi (0 i : nat). (nat -o nat) -> (nat -o nat) -o packet (add i 1). "
+                      "none : packet 0. %end. %synth use : nat.")
+    packet = "use = packet_case {nat} {add 1 1} (send 1 (n => n) (m => m)) <i f g => f (g 4), 0>."
+    prove(source, packet, "send")
+    prove(source, packet.replace("add 1 1", "2"), "converted")
+
     # In a family without indices, permuting equal-typed constructors
     # preserves every handler type but changes which branch fires.
     signal = "%data signal : type where low : signal. high : signal. idle : signal. %end. "

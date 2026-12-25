@@ -348,6 +348,30 @@ def core (s : Header) : Option Signature := do
 
 def signature (src : String) := (header src).bind core
 
+-- Keep each object in its original slot when resolving a signature.
+theorem mapped_slot {os : List α} {ts : List β} {f : α → Option β} {i : Nat} {o t}
+    (done : os.mapM f = some ts) (a : os[i]? = some o) (b : ts[i]? = some t) :
+    f o = some t := by
+  induction os generalizing ts i with
+  | nil => simp at a
+  | cons x os ih =>
+    simp [List.mapM_cons,Option.bind_eq_some_iff] at done
+    obtain ⟨_,read,_,more,rfl⟩ := done
+    cases i with
+    | zero => cases a; cases b; exact read
+    | succ j => exact ih more a b
+
+theorem core_slot {s sig} {i : Nat} {obj : String × Form} {t} (ok : core s = some sig)
+    (atObj : s.objects[i]? = some obj) (atTy : sig.globals[i]? = some t) :
+    obj.2.raw.bind (Explicit.readTy []) = some t := by
+  simp [core,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨_,_,done,_,_,rfl⟩ := ok
+  obtain ⟨c,read,rfl⟩ := Option.map_eq_some_iff.mp (List.getElem?_map ▸ atTy)
+  have hit := mapped_slot done atObj read
+  unfold checked at hit
+  split at hit <;> cases hit
+  assumption
+
 -- Both formats use first-visit postorder. A second visit can only reuse
 -- a completed shareable row. Every other row has one owner. The bound
 -- counts one descent, at most five edges and one finish per node.
@@ -654,6 +678,21 @@ theorem index_lit {h dag g k n} (ok : readGraph h dag = some g)
   case natural x bound => exact bound n index
   case code x => cases x <;> cases index
 
+-- Natural syntax can also be object code only at a variable. In
+-- particular an object application cannot be read as an index tree.
+theorem index_code {h dag g k x n} (ok : readGraph h dag = some g)
+    (ix : g.index k = some x) (code : g.code k = some n) :
+    ∃ i, n = .var i := by
+  obtain ⟨⟨cells,t,indexed⟩,_,rfl⟩ := Option.map_eq_some_iff.mp ok
+  obtain ⟨⟨decl,refs,size,depth⟩,found,index⟩ := Option.bind_eq_some_iff.mp ix
+  change (atCell cells k).bind Cell.code = _ at code
+  rw [found,Option.bind_some] at code
+  cases decl <;> simp [Cell.index] at index
+  case natural => contradiction
+  case code t =>
+    cases t <;> try contradiction
+    exact ⟨_,(Option.some.inj code).symm⟩
+
 theorem literal_code {h dag g k n} (ok : readGraph h dag = some g)
     (hit : g.index k = some (.lit n)) : g.code k = none := by
   obtain ⟨⟨cells,t,indexed⟩,_,rfl⟩ := Option.map_eq_some_iff.mp ok
@@ -918,6 +957,8 @@ theorem events_iff {text rs} :
   simp [events, guard, Option.bind_eq_some_iff]
 
 #print axioms read_global_iff
+#print axioms index_code
+#print axioms core_slot
 #print axioms index_var
 #print axioms index_lit
 #print axioms literal_code
