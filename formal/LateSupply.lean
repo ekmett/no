@@ -156,7 +156,7 @@ private theorem target_same {x : Expr} (scope : q.Scoped) (left : Statement q v)
   have lw : f.origin < w.size := right.1 ▸ bound
   simpa [lv,lw] using Option.some.inj (l.symm.trans r)
 
-private theorem cancel (op : Op) (x y z : Int) (live : op = .mul → x ≠ 0) :
+theorem cancel_operand (op : Op) (x y z : Int) (live : op = .mul → x ≠ 0) :
     (op.eval x y = op.eval x z → y = z) ∧ (op.eval y x = op.eval z x → y = z) := by
   cases op with
   | add | sub => simp only [Op.eval]; omega
@@ -178,14 +178,14 @@ private theorem isolated {x : Expr} (scope : q.Scoped) (left : Statement q v)
       have safe : op = .mul → x.eval v ≠ 0 :=
         fun eq => nonzero_ok left complete (check.2.resolve_left (by simp [eq]))
       simp only [Expr.eval,← shared x inside.1 check.1.1] at equal
-      exact r inside.2 ((cancel op _ _ _ safe).1 equal) hit
+      exact r inside.2 ((cancel_operand op _ _ _ safe).1 equal) hit
     split at hit
     · next check =>
       simp only [Bool.and_eq_true,Bool.or_eq_true,bne_iff_ne] at check
       have safe : op = .mul → y.eval v ≠ 0 :=
         fun eq => nonzero_ok left complete (check.2.resolve_left (by simp [eq]))
       simp only [Expr.eval,← shared y inside.2 check.1.1] at equal
-      exact l inside.1 ((cancel op _ _ _ safe).2 equal) hit
+      exact l inside.1 ((cancel_operand op _ _ _ safe).2 equal) hit
     · exact target_same scope left right equal hit
 
 private theorem supplied {plan} (scope : q.Scoped) (left : Statement q v) (right : Statement q w)

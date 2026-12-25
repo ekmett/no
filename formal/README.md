@@ -2857,6 +2857,32 @@ account for setup, the optional probe and graph scan, each branch
 and the retained rows. An unresolved slice declines this enumeration.
 No choice of separator guarantees that every finite set will fit.
 
+#### Checking signed arithmetic through a producer schedule
+
+An arithmetic definition can outgrow a quadratic projection while
+the candidate input remains finite. With `x = 1−X` and `−1 ≤ X ≤ 5`,
+retaining the signed endpoints gives `−4 ≤ x ≤ 2`. Bounding the
+magnitude of `X` alone would lose that upper bound. The interval for
+`x*x*x` fits a magnitude allowance of 64.
+
+[DirectedBounds.lean](DirectedBounds.lean) checks a proposed sequence
+of original equation positions. It retains the extreme legal ranks,
+consults the actual runs for a zero divisor, and uses the signed
+interval laws in either direction. A final pass checks the arithmetic
+of every right-hand side, including one with an already fixed result.
+The allowance covers indexing, the seed, every queue pop and that
+final pass after the caller’s heap scan.
+
+[ProducerOwnership.lean](ProducerOwnership.lean) explains the count
+check. When the number of initially live equations equals the number
+of fresh writes, every legal alternative prefix uses the same writer
+for each slot it supplies. `safe_prefix` bounds those writes assuming
+only the initial values and the equations used so far. `completion`
+then gives agreement of the requested fields for full solutions at
+the same seed. A rejected schedule leaves the search unresolved.
+The model takes the original ports, legal runs, magnitude limit and
+pop positions as inputs.
+
 #### Late choices on original coordinates
 
 Ordinary search can use a finite *necessary* set after the existing
@@ -4564,6 +4590,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AnswerSupport.computed_exact, preimages_exact and index_order](ComputedSupport.lean) | Independent representatives recover all complete witnesses once, with one lexicographic rank per displayed key. | [Computed argument enumeration](#enumerating-bounded-scalar-answers) |
 | [No.PolynomialFields.covers](PolynomialFields.lean), [PolynomialRuns.collect_ok](PolynomialRuns.lean) and [PolynomialSupport.rows_ok](PolynomialSupport.lean) | Intersecting all one-parameter polynomial restrictions gives each original source row exactly once, including computed inputs. | [Scaled products and reflected inputs](../tests/answer_support.py) |
 | [No.PolynomialFields.subscriber_count, wake_count and ready_origin](PolynomialFields.lean) | Filling a source slot releases every occurrence, including aliases. A successful inverse identifies exactly one unresolved operand. | [Competing polynomial definitions](../tests/answer_support.py) |
+| [No.DirectedBounds.Writes.exact](ProducerOwnership.lean), [certified, safe_prefix and completion](DirectedBounds.lean) | Every alternative prefix respects the checked orientation, signed bounds and repeated-output checks. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.LateChoice.Covered.unique and restored](LateChoice.lean), [target_iff](LateInverse.lean), [rank_zero_iff, admitted and discovered](LateSupply.lean) | A finite projected digit covers each source witness once. Deferred cross-owner obligations remain necessary at replay. | [Late choices](#late-choices-on-original-coordinates) |
 | [No.AffineCover.Plan.rank_iff](AffineCover.lean) and [No.AffineCover.Sampler.projected](AffineSampler.lean) | Merging affine alternatives gives one rank per original candidate. Exact private probes recover supported keys with the same conditional count law. | [Correlated coordinates](#ranking-one-correlated-group) |
 | [No.AnswerSupport.coverage, exact, visible_exact and rank_exact](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |
