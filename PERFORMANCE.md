@@ -45,7 +45,7 @@ conversion to Montgomery form. Timings depend on cache state.
 All selected moduli exceed 2^253. A nonnegative word below this threshold
 is already canonical. Escape handles and large inline values take the slow
 path. In an FFT, multiplying ordinary field data by a Montgomery twiddle
-preserves the ordinary scale. A [round-trip test](proof/src/variable.rs)
+preserves the ordinary scale. A [round-trip test](proof/src/field.rs)
 compares both representations coefficient by coefficient after each
 transform. A product of two ordinary data elements needs separate handling.
 The in-place handoff is a benchmark path. The production replay command
@@ -150,7 +150,7 @@ input-width order. Replaying added 0.575, 0.598, 0.705 and 0.704 ms
 respectively. The choice between fused and replay is close for inline
 inputs. Replay keeps modulus selection independent of the exact pass.
 
-The [stage profiler](proof/src/profile.rs) measures a real inhabitation
+The [stage profiler](proof/src/comparison/profile.rs) measures a real inhabitation
 proof of 4,095 nested linear applications on a fixed simple signature.
 The table shows the median prover run of five, in milliseconds, on the
 same pinned hardware thread. The proof is verified after every run.
@@ -276,9 +276,13 @@ for the distance assumptions behind this choice.
 
 ## LF conversion
 
-Run `bash tests/bench_nbe.sh` from the repository root. The benchmark
-attaches a [test module](tests/bench/bench_nbe.rs) to a temporary copy of
-the kernel, parses and checks each fixture once, then repeatedly compares
+Run the [benchmark](tests/bench/bench_nbe.rs) from the repository root.
+
+```sh
+cargo test --release --locked -p no --lib --features bench conversion_cost -- --ignored --nocapture
+```
+
+The kernel test parses and checks each fixture once, then repeatedly compares
 the same two declarations. Each conversion starts with a fresh semantic
 arena. The syntax arena retains capacity but drops temporary nodes.
 The baseline uses the independent substitution check from `%norm`.

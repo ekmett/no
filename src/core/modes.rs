@@ -198,7 +198,7 @@ impl Kernel {
         Ok(())
     }
 
-    pub fn mode(&mut self, name: &str, explicit: &[Direction]) -> Result<(), String> {
+    pub(crate) fn mode(&mut self, name: &str, explicit: &[Direction]) -> Result<(), String> {
         let family = self.lookup(name)?;
         if self.modes.iter().any(|m| m.family == family) {
             return Err(format!("duplicate mode for {}", name));
@@ -276,7 +276,12 @@ impl Kernel {
             })
     }
 
-    pub fn order(&mut self, name: &str, arity: usize, position: usize) -> Result<(), String> {
+    pub(crate) fn order(
+        &mut self,
+        name: &str,
+        arity: usize,
+        position: usize,
+    ) -> Result<(), String> {
         let family = self.lookup(name)?;
         let mode = self
             .modes

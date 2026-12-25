@@ -1,11 +1,8 @@
 //! A Sudoku uniqueness AIR for certificates consisting of forced moves.
 //! The claimed solution is public. Each move must be forced independently
 //! of the still unknown part of that solution.
-use super::{Coin, Engine, Hash, Tree, B};
-use std::{
-    fs,
-    io::{self, Read},
-};
+use super::{Coin, Engine, Hash, Input, Tree, Verified, B};
+
 use winterfell::{
     math::{FieldElement, ToElements},
     AcceptableOptions, Air, AirContext, Assertion, EvaluationFrame, Proof, ProofOptions, Prover,
@@ -140,26 +137,26 @@ impl Claim {
         let mut cols = vec![vec![B::ZERO; self.len()]; WIDTH];
         cols[PULSE][0] = B::ONE;
         let mut fixed = self.clues.map(|d| d != 0);
-        for i in 0..self.len() {
-            for (j, is_fixed) in fixed.iter().enumerate() {
-                if *is_fixed {
-                    cols[j][i] = B::ONE;
-                }
+        // Once fixed a cell stays fixed through all following rows.
+        for (column, &given) in cols.iter_mut().zip(&fixed) {
+            if given {
+                column.fill(B::ONE);
             }
-            if let Some(&slot) = steps.get(i) {
-                let &cell = self.owner.get(slot).ok_or("invalid slot")?;
-                if fixed[cell]
-                    || self.alternatives[slot]
-                        .iter()
-                        .any(|os| os.iter().all(|&j| !fixed[j]))
-                {
-                    return Err(format!("move {} is not forced", i + 1));
-                }
-                cols[ROW + cell / 9][i] = B::ONE;
-                cols[COL + cell % 9][i] = B::ONE;
-                cols[KIND + slot / 81][i] = B::ONE;
-                fixed[cell] = true;
+        }
+        for (i, &slot) in steps.iter().enumerate() {
+            let &cell = self.owner.get(slot).ok_or("invalid slot")?;
+            if fixed[cell]
+                || self.alternatives[slot]
+                    .iter()
+                    .any(|os| os.iter().all(|&j| !fixed[j]))
+            {
+                return Err(format!("move {} is not forced", i + 1));
             }
+            cols[ROW + cell / 9][i] = B::ONE;
+            cols[COL + cell % 9][i] = B::ONE;
+            cols[KIND + slot / 81][i] = B::ONE;
+            cols[cell][i + 1..].fill(B::ONE);
+            fixed[cell] = true;
         }
         Ok(TraceTable::init(cols))
     }
@@ -222,7 +219,7 @@ impl Air for Forced {
         });
     }
 }
-fn digits(raw: &str) -> Result<[u8; 81], String> {
+pub(super) fn digits(raw: &str) -> Result<[u8; 81], String> {
     let bytes = raw
         .bytes()
         .filter(|c| !c.is_ascii_whitespace())
@@ -236,13 +233,9 @@ fn digits(raw: &str) -> Result<[u8; 81], String> {
         .collect::<Result<Vec<_>, _>>()?;
     bytes.try_into().map_err(|_| "expected 81 digits".into())
 }
-pub fn run(args: &[String], opts: ProofOptions) -> Result<(), String> {
-    let err = |e: io::Error| e.to_string();
-    let clues = digits(&fs::read_to_string(&args[2]).map_err(err)?)?;
-    let prove = args[1] == "prove-unique";
-    let (claim, bytes) = if prove {
-        let mut text = String::new();
-        io::stdin().read_to_string(&mut text).map_err(err)?;
+pub fn run(src: &str, input: Input<'_>, opts: ProofOptions) -> Result<Verified, String> {
+    let clues = digits(src)?;
+    let data = input.bytes(|text| {
         let mut parts = text.split_whitespace();
         if parts.next() != Some("unique") {
             return Err("expected a uniqueness certificate".into());
@@ -272,16 +265,16 @@ pub fn run(args: &[String], opts: ProofOptions) -> Result<(), String> {
         }
         .prove(trace)
         .map_err(|e| e.to_string())?;
-        (claim, proof.to_bytes())
-    } else {
-        let data = fs::read(&args[3]).map_err(err)?;
-        if data.len() < 145 || data.len() > 16 * 1024 * 1024 {
-            return Err("invalid proof length".into());
-        }
-        let grid = data[..81].try_into().unwrap();
-        (Claim::new(clues, grid)?, data[81..].to_vec())
-    };
-    let proof = std::panic::catch_unwind(|| Proof::from_bytes(&bytes))
+        let mut data = claim.grid.to_vec();
+        data.extend(proof.to_bytes());
+        Ok(data)
+    })?;
+    if data.len() < 145 || data.len() > 16 * 1024 * 1024 {
+        return Err("invalid proof length".into());
+    }
+    let claim = Claim::new(clues, data[..81].try_into().unwrap())?;
+    let bytes = &data[81..];
+    let proof = std::panic::catch_unwind(|| Proof::from_bytes(bytes))
         .map_err(|_| "invalid proof encoding")?
         .map_err(|e| e.to_string())?;
     if proof.trace_info() != &TraceInfo::new(WIDTH, claim.len())
@@ -290,18 +283,11 @@ pub fn run(args: &[String], opts: ProofOptions) -> Result<(), String> {
     {
         return Err("unexpected proof parameters".into());
     }
-    let grid = claim.grid;
     winterfell::verify::<Forced, Hash, Coin, Tree>(
         proof,
         claim,
         &AcceptableOptions::OptionSet(vec![opts]),
     )
     .map_err(|e| e.to_string())?;
-    if prove {
-        let mut data = grid.to_vec();
-        data.extend_from_slice(&bytes);
-        fs::write(&args[3], data).map_err(err)?;
-    }
-    println!("verified unique solution, {} bytes", bytes.len() + 81);
-    Ok(())
+    Ok(Verified::new(data, "unique solution"))
 }

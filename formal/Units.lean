@@ -1,7 +1,7 @@
 import Lexical
 
 /- The four linear units as ordinary object types. These unfolded
-   certificates use the same result parameter as src/units.no. -/
+   certificates use the same result parameter as src/core/units.no. -/
 namespace No.Units
 open No.Core No.Core.Ty No.Levels
 

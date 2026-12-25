@@ -8,23 +8,37 @@ use std::collections::{HashMap, HashSet};
 mod modules;
 pub use modules::Modules;
 
-discovery_module!(discovery, "discovery.rs");
-
 // Only a parser explicitly opened for discovery has either capability.
 // For fixed source and evidence, replay must make the same decision with
 // or without search code linked. Neither source nor proof can opt in.
-enum Request {
+pub enum Request {
     Synthesize(Id),
     Contrapose(Id),
     Find { body: Id, bound: usize },
 }
 
-type Producer = fn(&mut Kernel, &[Id], Request) -> Result<(Id, String), String>;
+type Producer = fn(&mut Kernel, &[Id], Request) -> Result<String, String>;
 
 #[derive(Clone, Copy)]
-struct Discovery {
-    produce: Producer,
-    lower: fn(&mut Program, &Kernel, &str, Id, Id, usize),
+pub struct Discovery {
+    pub produce: Producer,
+    pub lower: fn(&mut Program, &Kernel, &str, Id, Id, usize),
+}
+
+/// The raw declaration is only a proposal. Each edit is elaborated and
+/// checked in the same signature as the original incomplete definition.
+pub struct Incomplete<'a> {
+    pub raw: Id,
+    pub ty: Id,
+    pub markers: Vec<(usize, Id)>,
+    pub written: &'a HashSet<Id>,
+    pub objects: &'a [Id],
+    pub end: usize,
+}
+
+pub enum Signature {
+    General,
+    Opaque,
 }
 
 pub struct Token {
@@ -163,7 +177,7 @@ pub struct Parser {
     pub reports: Vec<(usize, String)>,
     pub certificates: String,
     pub program: Program,
-    pub(crate) objects: Vec<Id>,
+    objects: Vec<Id>,
 }
 // A qualified name always denotes a module member. Its qualifier
 // can start with an uppercase letter.
@@ -972,6 +986,114 @@ impl Parser {
         }
         crate::elab::elaborate(k, &self.written, t, expected)
     }
+    pub fn objects(&self) -> &[Id] {
+        &self.objects
+    }
+
+    pub fn into_program(self) -> (Program, Vec<Id>, String) {
+        (self.program, self.objects, self.certificates)
+    }
+
+    pub fn with_discovery(mut self, driver: Discovery) -> Self {
+        self.discovery = Some(driver);
+        self
+    }
+
+    pub fn prelude(text: &str, k: &mut Kernel) -> Result<Program, String> {
+        let mut p = Self::new(text)?;
+        p.prelude = true;
+        p.run(k, false)?;
+        Ok(p.program)
+    }
+
+    pub fn incomplete(
+        &mut self,
+        first: usize,
+        hole: usize,
+        k: &mut Kernel,
+    ) -> Result<Option<Incomplete<'_>>, String> {
+        while self.at < first {
+            self.decl(k)?;
+        }
+        if self.at != first {
+            return Err("bad declaration boundary".to_string());
+        }
+        self.name()?;
+        self.expect(":")?;
+        self.inferred.clear();
+        let ty = self.signature(k)?;
+        k.check_closed(ty, TYPE, false)?;
+        self.expect("=")?;
+        self.markers = Some(Vec::new());
+        let raw = self.rhs(k)?;
+        self.expect(".")?;
+        let end = self.tokens[self.at - 1].start + 1;
+        let markers = self.markers.take().unwrap();
+        if markers.first().map(|m| m.0) != Some(hole) {
+            return Ok(None);
+        }
+        Ok(Some(Incomplete {
+            raw,
+            ty,
+            markers,
+            end,
+            written: &self.written,
+            objects: &self.objects,
+        }))
+    }
+
+    /// Read a signature ending in a single synthesis request without
+    /// executing it. Exporters can require an opaque signature.
+    pub fn synthesis_goal(
+        &mut self,
+        k: &mut Kernel,
+        syntax: Signature,
+    ) -> Result<(String, Id), String> {
+        let simple = matches!(syntax, Signature::Opaque);
+        while self.peek() != "%synth" {
+            if !ident(self.peek()) {
+                if simple {
+                    return Err("expected a simple signature and one %synth".to_string());
+                }
+                if !matches!(self.peek(), "%data" | "%use" | "%check") {
+                    return Err("bit search expects one query or a single final %synth".to_string());
+                }
+            }
+            let start = self.at;
+            self.decl(k)?;
+            if simple && self.tokens[start..self.at].iter().any(|t| t.text == "=") {
+                return Err("search AIR expects opaque declarations".to_string());
+            }
+        }
+        self.expect("%synth")?;
+        let name = self.constant_name()?;
+        if self.scope.contains_key(&name) || k.lookup(&name).is_ok() {
+            return Err("expected a fresh synthesis name".to_string());
+        }
+        self.expect(":")?;
+        let goal = if simple {
+            self.expr(k)?
+        } else {
+            self.signature(k)?
+        };
+        self.expect(".")?;
+        if !self.peek().is_empty() {
+            return Err("expected a single final synthesis directive".to_string());
+        }
+        k.check_closed(goal, TYPE, false)?;
+        Ok((name, goal))
+    }
+
+    pub fn witness(&self, k: &mut Kernel, name: &str, goal: Id, text: &str) -> Result<Id, String> {
+        let mut proof = Self::new(text)?;
+        proof.scope = self.scope.clone();
+        let term = proof.assignment(k, name, goal)?;
+        if !proof.peek().is_empty() {
+            return Err("extra witness material".to_string());
+        }
+        Ok(term)
+    }
+
     // Read only the proposed right hand side. The binding, expected type
     // and initial signature come from the verifier's source, never the proof.
     fn assignment(&mut self, k: &mut Kernel, name: &str, ty: Id) -> Result<Id, String> {
@@ -995,9 +1117,10 @@ impl Parser {
             return Ok((proof.assignment(k, name, ty)?, "replayed".into()));
         }
         let driver = self.discovery.ok_or("expected supplied LF evidence")?;
-        let (term, text) = (driver.produce)(k, &self.objects, request)?;
-        self.certificates
-            .push_str(&format!("{} = {}.\n", name, text));
+        let text = k.propose(|worker| (driver.produce)(worker, &self.objects, request))?;
+        let assignment = format!("{} = {}.\n", name, text);
+        let term = self.witness(k, name, ty, &assignment)?;
+        self.certificates.push_str(&assignment);
         Ok((term, text))
     }
     fn register(
@@ -1509,4 +1632,46 @@ pub fn replay(
         return Err("no proof obligations".to_string());
     }
     Ok(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn propose(produce: Producer) {
+        let mut k = Kernel::new(100_000);
+        let mut source = Parser::new("%synth bad : void.")
+            .unwrap()
+            .with_discovery(Discovery {
+                produce,
+                lower: |_, _, _, _, _, _| (),
+            });
+        assert!(source.run(&mut k, false).is_err());
+        assert!(!k.declared("injected"));
+        assert!(!k.declared("bad"));
+    }
+
+    #[test]
+    fn discovery_binds_only_replayable_evidence() {
+        propose(|_, _, _| Ok("0".into()));
+    }
+
+    #[test]
+    fn a_proposal_cannot_extend_its_own_signature() {
+        propose(|k, _, _| {
+            Parser::new("injected : void.")?.run(k, false)?;
+            Ok("injected".into())
+        });
+    }
+
+    #[test]
+    fn trial_restores_the_signature() {
+        let mut k = Kernel::new(100_000);
+        k.trial(&mut 1_000, |k| {
+            Parser::new("injected : void.")?.run(k, false)?;
+            Ok(String::new())
+        })
+        .unwrap();
+        assert!(!k.declared("injected"));
+    }
 }

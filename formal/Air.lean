@@ -1,7 +1,7 @@
 import Bridge
 import Polynomial
 
-/- Five-column arithmetic trace from proof/src/padding.rs.
+/- Five-column arithmetic trace from proof/src/field/padding.rs.
    The two selector columns are public and fixed by the gate list. -/
 namespace No.Air
 

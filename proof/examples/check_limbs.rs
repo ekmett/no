@@ -1,8 +1,6 @@
 //! Compare the four-word routine with the executable Lean specification.
 //! From formal/ run lake env lean --run MontCases.lean and pipe here.
-#[allow(dead_code)]
-#[path = "../src/variable.rs"]
-mod variable;
+use no_proof::field::mont;
 use std::io::{self, BufRead};
 
 fn main() {
@@ -19,7 +17,7 @@ fn main() {
         assert_eq!(q[0], 1);
         assert!(q[3] < 1 << 62 && q[3] >= 1 << 61);
         assert!(y.iter().rev().lt(q.iter().rev()));
-        assert_eq!(variable::mont(x, y, q), expected, "case {count}");
+        assert_eq!(mont(x, y, q), expected, "case {count}");
         count += 1;
     }
     assert_eq!(count, 4 * 19 * 15);

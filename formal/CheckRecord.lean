@@ -109,6 +109,6 @@ def main (args : List String) : IO UInt32 := do
     | none => IO.eprintln "rejected relation"; return 1
     | some text => IO.println text; return 0
   if args.isEmpty || args.length % 2 != 0 then
-    IO.eprintln "usage: no-check PLAN RECORD [PLAN RECORD ...] | no-check --candidates DIGESTS | no-check --ring-plan PLAN | no-check --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD | no-check --ring-values PLAN RECORD | no-check --core GRAPH | no-check --link-term GRAPH PLAN CODE | no-check --link-relation GRAPH SOURCE PLAN RECORD | no-check --relation SOURCE PLAN RECORD | no-check --relation-values SOURCE PLAN ANSWER | no-check (--sudoku|--board) CLUES GRID | no-check (--coverage|--output-coverage) MATRIX"
+    IO.eprintln "usage: no-lean PLAN RECORD [PLAN RECORD ...] | no-lean --candidates DIGESTS | no-lean --ring-plan PLAN | no-lean --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD | no-lean --ring-values PLAN RECORD | no-lean --core GRAPH | no-lean --link-term GRAPH PLAN CODE | no-lean --link-relation GRAPH SOURCE PLAN RECORD | no-lean --relation SOURCE PLAN RECORD | no-lean --relation-values SOURCE PLAN ANSWER | no-lean (--sudoku|--board) CLUES GRID | no-lean (--coverage|--output-coverage) MATRIX"
     return 2
   run args

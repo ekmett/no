@@ -16,7 +16,7 @@ pub(super) struct World {
 }
 
 impl Kernel {
-    pub fn block(
+    pub(crate) fn block(
         &mut self,
         name: String,
         telescope: Id,
@@ -151,7 +151,11 @@ impl Kernel {
         Ok(())
     }
 
-    pub fn worlds(&mut self, names: &[String], families: &[(String, usize)]) -> Result<(), String> {
+    pub(crate) fn worlds(
+        &mut self,
+        names: &[String],
+        families: &[(String, usize)],
+    ) -> Result<(), String> {
         let mut blocks = Vec::new();
         for name in names {
             let i = self

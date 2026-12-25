@@ -33,13 +33,13 @@ impl Term {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Tree {
+pub enum Tree {
     Leaf(usize),
     Both(usize, usize),
 }
 pub struct Candidate {
-    pub(crate) clause: usize,
-    pub(crate) shape: Vec<Tree>,
+    pub clause: usize,
+    pub shape: Vec<Tree>,
 }
 
 pub struct Clause {

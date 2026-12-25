@@ -24,7 +24,7 @@ impl Kernel {
         Ok(head)
     }
 
-    pub fn freeze(&mut self, names: &[String]) -> Result<(), String> {
+    pub(crate) fn freeze(&mut self, names: &[String]) -> Result<(), String> {
         if names.is_empty() {
             return Err("expected a family after %freeze".into());
         }

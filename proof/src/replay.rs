@@ -1,8 +1,9 @@
 //! Public, full-data replay at a characteristic selected after the record.
-mod opening;
-mod record;
-mod tape;
-use opening::Producer;
+use no_proof::{verify_fri, Plan, Producer, MAX_PROOF_BYTES};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+};
 
 const HELP: &str = "no-replay [--audit-padding ROWS] PLAN RECORD
 no-replay --bounds PLAN [ROOT_BUDGET]
@@ -18,39 +19,128 @@ no-replay --verify-projection ROOT PLAN RECORD NONCE STATEMENT PROOF
 Commit, trace, proof and verification commands accept either opening.
 FRI checks sampled arithmetic rows and folds. Both forms reveal the whole record. NO_JOBS sets the replay worker cap.";
 
+fn ioerr(e: io::Error) -> String {
+    e.to_string()
+}
+
+fn plan(path: &str) -> Result<Plan, String> {
+    Plan::parse(&read(path)?)
+}
+
+fn read(path: &str) -> Result<String, String> {
+    fs::read_to_string(path).map_err(ioerr)
+}
+
+fn nonce(secret: &str) -> Result<[u8; 32], String> {
+    let mut nonce = [0; 32];
+    let mut input = File::open(secret).map_err(ioerr)?;
+    input
+        .read_exact(&mut nonce)
+        .map_err(|_| "expected 32 nonce bytes")?;
+    if input.read(&mut [0]).map_err(ioerr)? != 0 {
+        return Err("expected 32 nonce bytes".into());
+    }
+    Ok(nonce)
+}
+
+fn pin(text: &str) -> Result<[u8; 32], String> {
+    let root = blake3::Hash::from_hex(text).map_err(|_| "invalid integer commitment")?;
+    if text != root.to_hex().as_str() {
+        return Err("noncanonical integer commitment".into());
+    }
+    Ok(*root.as_bytes())
+}
+
+fn proof(path: &str) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|f| f.take(MAX_PROOF_BYTES as u64 + 1).read_to_end(&mut bytes))
+        .map_err(ioerr)?;
+    Ok(bytes)
+}
+
+fn commit(path: &str, input: &str, secret: &str) -> Result<String, String> {
+    let graph = plan(path)?;
+    let r = graph.record(&read(input)?)?;
+    let mut nonce = [0; 32];
+    File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut nonce))
+        .map_err(ioerr)?;
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+        .open(secret)
+        .and_then(|mut f| f.write_all(&nonce))
+        .map_err(|e| format!("cannot create fresh nonce file: {e}"))?;
+    Ok(blake3::Hash::from_bytes(r.root(&nonce))
+        .to_hex()
+        .to_string())
+}
+
 fn run(args: &[String]) -> Result<(), String> {
     let report = match args {
         [op] if matches!(op.as_str(), "--help" | "-h") => HELP.to_owned(),
-        [op, plan] if op == "--bounds" => opening::bounds(plan, "1")?,
-        [op, plan, trials] if op == "--bounds" => opening::bounds(plan, trials)?,
-        [op, plan, record] if op == "--boundary" => opening::boundary(plan, record)?,
-        [op, plan, record, nonce] if op == "--commit" => opening::commit(plan, record, nonce)?,
-        [op, plan, record, nonce] if op == "--trace" => opening::trace(plan, record, nonce, None)?,
-        [op, flags @ .., root, plan, record, nonce, proof]
-            if op == "--prove-fri" && (flags.is_empty() || flags == ["--stats"]) =>
+        [op, path] if op == "--bounds" => plan(path)?.bounds(1)?,
+        [op, path, trials] if op == "--bounds" => plan(path)?.bounds(
+            trials
+                .parse()
+                .map_err(|_| "expected a positive 64-bit root budget")?,
+        )?,
+        [op, path, record] if op == "--boundary" => plan(path)?.boundary(&read(record)?)?,
+        [op, path, record, secret] if op == "--commit" => commit(path, record, secret)?,
+        [op, path, record, secret] if op == "--trace" => plan(path)?
+            .record(&read(record)?)?
+            .trace(&nonce(secret)?, None)?,
+        [op, flags @ .., root, path, record, secret, output]
+            if matches!(op.as_str(), "--prove-fri" | "--prove-fri-reference")
+                && (flags.is_empty() || (op == "--prove-fri" && flags == ["--stats"])) =>
         {
-            let producer = Producer::Tape {
-                stats: !flags.is_empty(),
+            let producer = if op == "--prove-fri" {
+                Producer::Tape {
+                    stats: !flags.is_empty(),
+                }
+            } else {
+                Producer::Horner
             };
-            opening::prove_fri(root, plan, record, nonce, proof, producer)?
+            let result =
+                plan(path)?
+                    .record(&read(record)?)?
+                    .prove(pin(root)?, &nonce(secret)?, producer)?;
+            File::create_new(output)
+                .and_then(|mut f| f.write_all(&result.proof))
+                .map_err(ioerr)?;
+            if let Some(stats) = result.stats {
+                eprintln!("{stats}")
+            }
+            result.statement
         }
-        [op, root, plan, record, nonce, proof] if op == "--prove-fri-reference" => {
-            opening::prove_fri(root, plan, record, nonce, proof, Producer::Horner)?
+        [op, root, public, input] if op == "--verify-fri" => {
+            verify_fri(pin(root)?, public, &proof(input)?, None)?
         }
-        [op, root, public, proof] if op == "--verify-fri" => {
-            opening::verify_fri(root, public, proof, None)?
+        [op, root, path, record, secret, public, input] if op == "--verify-projection" => {
+            verify_fri(
+                pin(root)?,
+                public,
+                &proof(input)?,
+                Some((plan(path)?.record(&read(record)?)?, &nonce(secret)?)),
+            )?
         }
-        [op, root, plan, record, nonce, public, proof] if op == "--verify-projection" => {
-            opening::verify_fri(root, public, proof, Some((plan, record, nonce)))?
+        [op, root, path, record, secret, trace] if op == "--verify-link" => {
+            plan(path)?.record(&read(record)?)?.trace(
+                &nonce(secret)?,
+                Some((pin(root)?, &fs::read(trace).map_err(ioerr)?)),
+            )?
         }
-        [op, root, plan, record, nonce, trace] if op == "--verify-link" => {
-            opening::trace(plan, record, nonce, Some((root, trace)))?
-        }
-        [op, rows, plan, record] if op == "--audit-padding" => {
+        [op, rows, path, record] if op == "--audit-padding" => {
             let n = rows.parse().map_err(|_| "expected nonnegative row count")?;
-            return record::run(plan, record, Some(n));
+            plan(path)?.replay(&read(record)?, Some(n))?
         }
-        [plan, record] if !plan.starts_with("--") => return record::run(plan, record, None),
+        [path, record] if !path.starts_with("--") => plan(path)?.replay(&read(record)?, None)?,
         _ => {
             eprintln!("{HELP}");
             std::process::exit(2);

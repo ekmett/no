@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
-# Usage: [NO_LF=path/to/no-lf] ./test.sh NO [NO_PROOF]
+# Usage: ./test.sh [NO NO_CHECK [NO_PROOF]]
 set -euo pipefail
 cd "$(dirname "$0")"
-c=${1:-bazel-bin/no}
-for suite in consistency check residues lf modules replay linear unique decoder lsp; do
-    if [[ -n ${NO_LF:-} && ( $suite == consistency || $suite == replay ) ]]; then
-        python3 "tests/$suite.py" "$c" "$NO_LF"
-    else
-        python3 "tests/$suite.py" "$c"
-    fi
+if [[ $# -eq 0 ]]; then
+    set -- bazel-bin/no bazel-bin/no_check
+elif [[ $# -lt 2 || $# -gt 3 ]]; then
+    echo "usage: ./test.sh [NO NO_CHECK [NO_PROOF]]" >&2
+    exit 2
+fi
+for suite in consistency replay; do
+    python3 "tests/$suite.py" "$1" "$2"
 done
-if [[ $# -ge 2 ]]; then
+for suite in check residues lf modules linear unique decoder lsp; do
+    python3 "tests/$suite.py" "$1"
+done
+if [[ $# -eq 3 ]]; then
     for suite in air tiles term_air search_air unique_air; do
-        python3 "tests/$suite.py" "$c" "$2"
+        python3 "tests/$suite.py" "$1" "$3"
     done
 fi

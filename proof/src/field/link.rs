@@ -47,7 +47,7 @@ impl Field {
         }
     }
 
-    pub fn link(
+    pub(crate) fn link(
         &self,
         root: [u8; 32],
         exact: &[Vec<u64>],

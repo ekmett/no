@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 if not __debug__ or len(sys.argv) != 5:
-    raise SystemExit("Usage: python3 tests/judgment.py NO NO_REPLAY NO_CHECK NO_LF")
+    raise SystemExit("Usage: python3 tests/judgment.py NO NO_REPLAY NO_LEAN NO_CHECK")
 no, replay, lean, lf = (Path(arg).resolve() for arg in sys.argv[1:])
 examples = Path(__file__).resolve().parents[1] / "examples"
 

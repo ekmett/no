@@ -84,7 +84,7 @@ impl Field {
 
     // This protocol fixes four extension points per original trace row.
     // The selected prime and shift follow from the pinned root and length.
-    pub fn verify_quotient_fri(
+    pub(crate) fn verify_quotient_fri(
         &self,
         integer: [u8; 32],
         public: &str,

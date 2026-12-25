@@ -1,6 +1,6 @@
 """Bounded falsification of the LF checker. No search failure is a proof.
 
-With NO_LF, run every supplied candidate through both checkers.
+With NO_CHECK, run every supplied candidate through both checkers.
 """
 from itertools import product
 from pathlib import Path
@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 if not __debug__ or len(sys.argv) not in (2, 3):
-    raise SystemExit("Usage: python3 tests/consistency.py NO [NO_LF] (without -O)")
+    raise SystemExit("Usage: python3 tests/consistency.py NO [NO_CHECK] (without -O)")
 binaries = [Path(arg).resolve() for arg in sys.argv[1:]]
 fixture = Path(__file__).parent / "reject" / "hurkens.no"
 

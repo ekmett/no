@@ -2,7 +2,7 @@ import Std
 
 /-!
 The mathematical specification of the bounded arithmetic records in
-proof/src/record.rs and proof/src/tiles.rs. The encoding, bounds, field
+proof/src/record.rs and proof/src/comparison/natural/tiles.rs. The encoding, bounds, field
 implementation and cryptographic verifier are separate obligations.
 -/
 namespace No

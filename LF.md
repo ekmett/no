@@ -97,7 +97,7 @@ available like any other identifier.
   The LF step budget covers one file. In a file with queries, LF checking uses the default budget and `--steps` applies to each search. Use trusted input. Very deep terms can
   exhaust the native stack.
 
-[Bidirectional checking](src/lf.rs) keeps a lexical telescope and a
+[Bidirectional checking](src/core/lf.rs) keeps a lexical telescope and a
 residual set of live linear hypotheses. Syntax uses de Bruijn indices.
 A variable at index `i` in a context of size `d` has level `d - 1 - i`.
 A live linear lookup removes that level from the set. Its entry in the
@@ -116,11 +116,11 @@ computes that flow directly from typed evidence for the impredicative
 propositional fragment. It uses separate indices for terms and type
 parameters. It does not check the full dependent language.
 
-For editor holes, [the usage tape](src/usage.rs) interns applications by
+For editor holes, [the usage tape](src/core/usage.rs) interns applications by
 their demand edges and variables by level. Reverse sweeps add demand
 along shared paths and scale each argument by its grade. A binder records
 and removes its coordinate. An additive pair joins two summaries.
-[Hole inference](src/elab.rs) compares the demands when the hole uses
+[Hole inference](src/core/elab.rs) compares the demands when the hole uses
 each variable zero times and once. Since the operations are coordinatewise,
 two traversals cover the whole context. The checker validates the filled
 declaration independently.
@@ -178,7 +178,7 @@ enumerate assignments.
 
 ## Conversion and readback
 
-[Conversion](src/nbe.rs) follows Edward Kmett’s
+[Conversion](src/core/nbe.rs) follows Edward Kmett’s
 [IndicesAndLevels.hs](https://gist.github.com/ekmett/2082a22e16a4f9b16e301784fb4de0d5).
 A lambda or product closes over a persistent skew binary environment.
 Extending it takes constant time. Looking up an index takes logarithmic
@@ -381,13 +381,13 @@ The same check prevents a handler from projecting the hidden type in
 `not (pi (0 a : type). not nat)`. The [Hurkens regression](tests/reject/hurkens.no)
 shows what that projection would imply.
 
-Compare the [kernel](src/lf.rs), [generated products](src/data.rs) and
-[foundation](src/foundation.no) with the [Lean sort model](formal/Kernel.lean).
+Compare the [kernel](src/core/lf.rs), [generated products](src/core/data.rs) and
+[foundation](src/core/foundation.no) with the [Lean sort model](formal/Kernel.lean).
 The model starts with classified shapes after substitution and conversion.
 
 ## List judgments
 
-`%use lists.` checks [an ordinary data declaration](src/lists.no).
+`%use lists.` checks [an ordinary data declaration](src/core/lists.no).
 `[a,b]` expands to `cons a (cons b nil)`. A pattern such as `[X|Xs]`
 uses the same constructor, with an explicit tail. The expected type
 can supply the element type of an empty list.
@@ -454,7 +454,7 @@ two = cons 17 (cons 42 nil).
 one = cons {0} {nat} 17 (nil {nat}).
 ```
 
-The [elaborator](src/elab.rs) inserts fresh holes at omitted positions
+The [elaborator](src/core/elab.rs) inserts fresh holes at omitted positions
 and matches argument types and the expected result against dependent
 products and applications. It rejects cyclic substitutions and dependencies
 on younger locals. Each declaration must elaborate to an explicit term
@@ -597,7 +597,7 @@ that position. A terminating relation can still fail to produce an answer.
 
 No can export the unsplit [input coverage matrix](TWELF.md#input-coverage)
 with `no --coverage pres examples/stlc.no`. The Lean command
-`no-check --coverage MATRIX` verifies the resulting first-order problem. Use `--output-coverage`
+`no-lean --coverage MATRIX` verifies the resulting first-order problem. Use `--output-coverage`
 on both commands to check [recursive results](TWELF.md#output-coverage).
 
 ### Dependent premises
@@ -740,7 +740,7 @@ checker currently handles arrows and additive products.
 
 ## Refutation and the four units
 
-The built-in family `not` is involutive. These [definitions](src/units.no) use the
+The built-in family `not` is involutive. These [definitions](src/core/units.no) use the
 ordinary object rules.
 
 | Unit | Definition | Operation |
@@ -927,8 +927,8 @@ select : alpha & beta -o alpha = x => fst x.
 ```
 
 The result is `negative => inl negative`. Given a closed transparent
-`f : A -o B`, the [transformation](src/contra.rs) constructs a candidate
-`g : not B -o not A` and checks two things. The ordinary usage and type
+`f : A -o B`, the [transformation](src/discovery.rs) constructs a candidate
+`g : not B -o not A`. The [checker](src/core/contra.rs) checks two things. The ordinary usage and type
 checker validates the candidate. Conversion then compares
 `cut (f x) n` with `cut x (g n)` under fresh `x` and `n`. The two
 terms must agree using the implemented cut reductions. They include
@@ -948,7 +948,7 @@ contraposition and general commuting conversions remain open.
 
 `no --core NAME FILE` exports the graph of the chosen closed definition
 and its type, retaining the original resource uses. The independent
-command `no-check --core GRAPH` reconstructs and checks evidence for
+command `no-lean --core GRAPH` reconstructs and checks evidence for
 the [supported core fragment](formal/README.md#explicit-lf-graphs).
 The scope includes the linear units and excludes arbitrary indexed
 families and opaque object assumptions.
@@ -986,7 +986,7 @@ and a machine execution derivation. Both have the same result index.
 
 ## Refinement and behavioral quotients
 
-`%use foundation.` checks the bundled [foundation](src/foundation.no).
+`%use foundation.` checks the bundled [foundation](src/core/foundation.no).
 `eq` is Leibniz equality with linear transport. `refine` packages a value
 with an erased obligation by quantifying over result types. [Digits](examples/refinement.no)
 demonstrates construction and consumption.

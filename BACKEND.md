@@ -28,7 +28,7 @@ Untrusted witnesses cannot extend this signature.
 
 ## Fixed-width events
 
-The [term AIR](proof/src/search/term.rs) has a column per atom and arrow,
+The [term AIR](proof/src/comparison/search/term.rs) has a column per atom and arrow,
 three per additive type and up to twelve per linear variable. That makes
 the current verifier simple and limits the size of its public input.
 The general design uses variable numbers of rows in fixed-width tables.
@@ -66,7 +66,7 @@ shows the distinction between a transcript draw and a pinned prime.
 The current Winterfell and CUDA experiments use a fixed Goldilocks field.
 A cubic extension increases the challenge space and retains its characteristic.
 
-The default `no-replay` executable uses [runtime field arithmetic](proof/src/variable.rs)
+The default `no-replay` executable uses [runtime field arithmetic](proof/src/field.rs)
 with 254-bit test primes. See [the integrated path](PROOFS.md#parallel-replay-and-narrow-arithmetic-proofs).
 The separate Python experiment checks both modulus sizes and a full coset
 extension. The Rust fixture generator uses the default build.
@@ -114,12 +114,12 @@ encoded arithmetic. [Limb accumulation](formal/Limbs.lean) and
 [borrow propagation](formal/Borrow.lean) cover the nine-word scratch
 buffer and final subtraction over bounded naturals. Machine address
 bounds and general correspondence to the compiled Rust loops remain
-separate obligations. [Rust tests](proof/src/variable.rs) also compare all
+separate obligations. [Rust tests](proof/src/field.rs) also compare all
 outputs with direct Horner evaluation on small domains.
 
 ### Testing the link between commitments
 
-[The column check](proof/src/link.rs) compares two linear functionals on
+[The column check](proof/src/field/link.rs) compares two linear functionals on
 the same physical sequence. Let \(a_i\) be the exact wires and \(b_i\)
 the candidate reductions. Both use implicit zero padding to \(N=2^m\).
 The replay command fixes the integer digest, derives \(q\), digests the
@@ -170,7 +170,7 @@ T_c(u)      = Σ_j weight(c,j) · wire_j
 This is the reverse pass of the linear gather operation. An addition
 gate and a multiplication gate have the same wiring rule. The quotient
 checks which arithmetic operation relates their values. The two selector
-openings require only sums over the public schedule. The [implementation](proof/src/deep.rs)
+openings require only sums over the public schedule. The [implementation](proof/src/field/deep.rs)
 uses one batch inversion and keeps three accumulators per wire. Its
 tests compare against explicit gathers and inverse transforms.
 [The proof](formal/Wiring.lean) permits sharing and arbitrary use order.

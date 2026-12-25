@@ -352,22 +352,13 @@ impl Air for TermAir {
     }
 }
 
-pub fn run(args: &[String], opts: ProofOptions) -> Result<(), String> {
-    let err = |e: io::Error| e.to_string();
-    let src = fs::read_to_string(&args[2]).map_err(err)?;
-    let data = if args[1] == "prove-term" {
-        let mut text = String::new();
-        io::stdin().read_to_string(&mut text).map_err(err)?;
-        produce(&src, &text, &opts)?
-    } else {
-        fs::read(&args[3]).map_err(err)?
-    };
-    let len = verify(&src, &data, &opts)?;
-    if args[1] == "prove-term" {
-        fs::write(&args[3], &data).map_err(err)?;
-    }
-    println!("verified inhabitation, {} rows, {} bytes", len, data.len());
-    Ok(())
+pub fn run(src: &str, input: Input<'_>, opts: ProofOptions) -> Result<Verified, String> {
+    let data = input.bytes(|text| produce(src, text, &opts))?;
+    let len = verify(src, &data, &opts)?;
+    Ok(Verified::new(
+        data,
+        format_args!("inhabitation, {len} rows"),
+    ))
 }
 fn decode(data: &[u8]) -> Result<Proof, String> {
     std::panic::catch_unwind(|| Proof::from_bytes(data))
@@ -418,7 +409,7 @@ fn verify(src: &str, data: &[u8], opts: &ProofOptions) -> Result<usize, String> 
 #[ignore = "measure the release verifier in process on a single core"]
 fn scaling() {
     use std::time::Instant;
-    let opts = crate::options();
+    let opts = crate::comparison::options();
     let src = "NO-TERM-1\nsort A\narrow 1 1 1\nobject f 2\narg x 1 1\ngoal iterate 1\n";
     println!("rows,application_count,bytes,prove_ms,median_verify_us");
     for rows in [8, 32, 128, 512, 2048, 8192] {
@@ -487,9 +478,9 @@ fn additive_resources() {
 #[ignore = "profile the release prover on one pinned core"]
 fn profile_stages() {
     use std::time::Instant;
-    let opts = crate::options();
+    let opts = crate::comparison::options();
     let src = "NO-TERM-1\nsort A\narrow 1 1 1\nobject f 2\narg x 1 1\ngoal iterate 1\n";
-    let times = crate::profile::Timings::install();
+    let times = crate::comparison::profile::Timings::install();
     let stages = [
         "extend_execution_trace",
         "compute_execution_trace_commitment",

@@ -175,7 +175,7 @@ impl Document {
             globals: HashSet::new(),
             hole: None,
         };
-        let mut parser = match Parser::discovering(&doc.text) {
+        let mut parser = match crate::discovery::parser(&doc.text) {
             Ok(p) => p,
             Err(e) => {
                 let line = e
@@ -213,7 +213,7 @@ impl Document {
             let at = parser.at.min(parser.tokens.len() - 1);
             let t = &parser.tokens[at];
             doc.problem(t.start, t.start + t.text.len(), &e);
-            doc.tokens = parser.tokens;
+            doc.tokens = std::mem::take(&mut parser.tokens);
             return doc;
         }
         doc.imports = parser.scope.clone();
@@ -442,7 +442,7 @@ impl Document {
             }
         }
         doc.prefix = Some(checked.finish(&mut parser));
-        doc.tokens = parser.tokens;
+        doc.tokens = std::mem::take(&mut parser.tokens);
         for (i, msg) in failures {
             doc.problem(doc.tokens[i].start, doc.end(i), &msg);
         }
@@ -932,10 +932,8 @@ impl Document {
     // Keep '_' illegal in the trusted kernel. Try a separate synthesis
     // document and replay the resulting surface term at the original site.
     fn fill(&self, uri: &str, first: usize, hole: usize, versioned: bool) -> Option<String> {
-        let result = Parser::discovering(&self.text)
-            .ok()?
-            .suggestions(first, hole, &self.modules)
-            .ok()??;
+        let result =
+            crate::discovery::suggestions(&self.text, first, hole, &self.modules).ok()??;
         let mut edits = Vec::new();
         let mut edited = String::new();
         let mut start = 0;

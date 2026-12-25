@@ -75,7 +75,7 @@ example separates three identities that are easy to conflate.
 The [integrated arithmetic runner](proof/src/record.rs) currently checks a
 bounded scalar plan. It compares each gate's complete read set, including
 the claimed output, with the last accepted revision. Workers can check
-producer and consumer gates concurrently. The optional [tiled prover](proof/src/tiles.rs)
+producer and consumer gates concurrently. The optional [tiled prover](proof/src/comparison/natural/tiles.rs)
 provides a separate fixed-field comparison on the same plan using public
 boundary values.
 
@@ -140,8 +140,8 @@ output obligations, including for implicit parameters.
 
 ### 2. Stabilize explicit evidence
 
-The [LF kernel](src/lf.rs) checks explicit terms after elaboration.
-[Normalization by evaluation](src/nbe.rs) uses indices in syntax and
+The [LF kernel](src/core/lf.rs) checks explicit terms after elaboration.
+[Normalization by evaluation](src/core/nbe.rs) uses indices in syntax and
 levels for rigid values. [Data declarations](examples/data.no) generate
 one-layer handlers. [Tensor](examples/tensor.no) demonstrates a witness
 paired with linear refutation evidence. A term of `not A` can participate

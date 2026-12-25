@@ -1,8 +1,6 @@
 //! Compare the actual decimal parser and streaming commitment input
 //! to the byte sequence independently evaluated by Lean.
-#[allow(dead_code)]
-#[path = "../src/record.rs"]
-mod record;
+use no_proof::Plan;
 use std::io::{self, BufRead};
 
 fn main() {
@@ -14,16 +12,13 @@ fn main() {
         let fields: Vec<_> = parts.by_ref().take(3).collect();
         let expected: Vec<_> = parts.map(|x| x.parse::<u8>().unwrap()).collect();
         assert_eq!(expected.len(), 4 * width / 8);
-        let plan =
-            record::Graph::parse(format!("NO-NAT-1 {width}\nv\nk 01\nv\nv\neq 0 3\n")).unwrap();
-        let values = plan
-            .words(&format!("$values {}", fields.join(" ")))
+        let plan = Plan::parse(&format!("NO-NAT-1 {width}\nv\nk 01\nv\nv\neq 0 3\n")).unwrap();
+        let record = plan
+            .record(&format!("$values {}", fields.join(" ")))
             .unwrap();
-        let mut h = blake3::Hasher::new();
-        plan.absorb(&mut h, &values);
         assert_eq!(
-            h.finalize(),
-            blake3::hash(&expected),
+            record.payload_digest(),
+            *blake3::hash(&expected).as_bytes(),
             "width {width} case {count}"
         );
         count += 1;

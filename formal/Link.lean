@@ -1,7 +1,7 @@
 import Std
 
 /-!
-The column identity in proof/src/link.rs. Indices are physical row numbers.
+The column identity in proof/src/field/link.rs. Indices are physical row numbers.
 The function v may be arbitrary beyond the first 2^depth rows.
 This statement assumes field laws. It does not model a commitment scheme.
 -/

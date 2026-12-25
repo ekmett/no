@@ -70,24 +70,21 @@ private theorem binds_variables {ws full xs} (h : Binds ws full xs) :
     variables ws xs = some full := by
   induction h <;> simp_all [variables]
 
-def reconstruct (p : Plan) (ds : List Def) (payload : List Nat) : Option (List Nat) := do
+-- The caller checks all original gates and ranges on the reconstructed
+-- vector through exactly the same path as a supplied full assignment.
+def reconstruct (p : Plan) (payload : List Nat) : Option (List Nat) := do
+  let ds := definitions p
   let seed ← fill (mask p.slots ds) payload
   let cells ← run (2^p.width) ds seed.toArray
-  let full ← variables p.slots cells.toList
-  guard (check p full)
-  return full
+  variables p.slots cells.toList
 
-theorem reconstructed {p ds payload full}
-    (h : reconstruct p ds payload = some full) :
-    ∃ seed xs, Binds (mask p.slots ds) payload seed ∧
-      prepare p full = some xs ∧ check p full = true ∧
-      values xs = replay ds (values seed) := by
-  simp [reconstruct, Option.bind_eq_some_iff, guard] at h
-  obtain ⟨seed,init,cells,ran,vars,ok⟩ := h
-  obtain ⟨xs,bound,valid,_⟩ := check_iff.mp ok
-  have eq := bound.unique (variables_binds vars)
-  refine ⟨seed,xs,fill_iff.mp init,prepare_iff.mpr ⟨bound,valid⟩,ok,?_⟩
-  rw [eq]
+theorem reconstructed {p payload full}
+    (h : reconstruct p payload = some full) :
+    ∃ seed xs, Binds (mask p.slots (definitions p)) payload seed ∧
+      Binds p.slots full xs ∧ values xs = replay (definitions p) (values seed) := by
+  simp [reconstruct, Option.bind_eq_some_iff] at h
+  obtain ⟨seed,init,cells,ran,vars⟩ := h
+  refine ⟨seed,cells.toList,fill_iff.mp init,variables_binds vars,?_⟩
   simpa only [read, values, Array.toArray_toList] using run_replay ran
 
 -- Ordered destinations cannot be overwritten. If each final value fits,
@@ -115,7 +112,7 @@ private theorem run_complete {ds : List Def} {cells : Array Nat} {limit : Nat}
 -- Every accepted assignment can be sent using just its retained slots.
 theorem roundtrip {p : Plan} {full xs} (prepared : prepare p full = some xs)
     (valid : check p full = true) :
-    reconstruct p (definitions p) (pack p xs) = some full := by
+    reconstruct p (pack p xs) = some full := by
   obtain ⟨bind,ranges⟩ := prepare_iff.mp prepared
   obtain ⟨seed,init,agree⟩ := seed_exists bind
   have replayed := (record_iff prepared (ordered p)
@@ -141,7 +138,46 @@ theorem roundtrip {p : Plan} {full xs} (prepared : prepare p full = some xs)
       simp at hi
       simpa [read,values,hi,hx] using h
   have inverse := binds_variables bind
-  simp [reconstruct,fill_iff.mpr init,ran,eq,inverse,valid,guard]
+  simp [reconstruct,fill_iff.mpr init,ran,eq,inverse]
+
+private theorem inputs_eq {slots xs ys a b} (hx : Binds slots a xs) (hy : Binds slots b ys)
+    (same : ∀ i : Nat, slots[i]? = some none → values xs i = values ys i) : a = b := by
+  induction hx generalizing ys b with
+  | nil => cases hy; rfl
+  | constant _ ih =>
+    cases hy with
+    | constant rest =>
+      apply ih rest
+      intro i hi
+      simpa [values] using same (i+1) hi
+  | variableSlot _ ih =>
+    cases hy with
+    | variableSlot rest =>
+      congr 1
+      · simpa [values] using same 0 rfl
+      · apply ih rest
+        intro i hi
+        simpa [values] using same (i+1) hi
+
+-- For a checked record there is exactly one vector of retained values.
+theorem unique_payload {p full xs} (prepared : prepare p full = some xs)
+    (valid : check p full = true) (data : List Nat) :
+    reconstruct p data = some full ↔ data = pack p xs := by
+  refine ⟨?_,fun eq => eq.symm ▸ roundtrip prepared valid⟩
+  intro ok
+  obtain ⟨seed,ys,init,other,ran⟩ := reconstructed ok
+  have bound := (prepare_iff.mp prepared).1
+  obtain ⟨first,start,agree⟩ := seed_exists bound
+  rw [other.unique bound] at ran
+  have kept := ((replay_iff (ordered p) _ _).mpr ran).1
+  apply inputs_eq init start
+  intro i hi
+  have input : i ∉ (definitions p).map Def.z := by
+    intro h
+    simp [mask,private_slot p i h] at hi
+    obtain ⟨d,hd,rfl⟩ := List.mem_map.mp h
+    exact hi d hd rfl
+  exact (kept i input).symm.trans (agree i input)
 
 open TextRecord
 
@@ -151,9 +187,10 @@ def record (p : Plan) (text : String) : Option (List Nat) := do
   | "$boundary" :: tokens =>
     let inputs ← tokens.mapM number
     guard (tokens = inputs.map toString)
-    reconstruct p (definitions p) inputs
+    reconstruct p inputs
   | _ => decodeValues line
 
 #print axioms reconstructed
 #print axioms roundtrip
+#print axioms unique_payload
 end No.Boundary

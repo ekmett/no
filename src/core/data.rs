@@ -70,7 +70,7 @@ impl Kernel {
         }
         f
     }
-    pub fn close_data(&mut self, family: Id, ctors: &[Id]) -> Result<(), String> {
+    pub(crate) fn close_data(&mut self, family: Id, ctors: &[Id]) -> Result<(), String> {
         if ctors.is_empty() {
             return Err("expected at least one constructor".to_string());
         }

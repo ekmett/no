@@ -3,7 +3,7 @@ import Digits
 import Selector
 import FFT
 
-/- Public Sudoku trace of proof/src/main.rs. Logical digits inside the
+/- Public Sudoku trace of proof/src/comparison.rs. Logical digits inside the
    field trace have zero-based indices. Clues have the external 1..n
    convention, with zero for a blank cell. -/
 namespace No.Sudoku

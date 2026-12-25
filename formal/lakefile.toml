@@ -1,10 +1,10 @@
 name = "no"
-defaultTargets = ["No", "no-check"]
+defaultTargets = ["No", "no-lean"]
 
 [[lean_lib]]
 name = "No"
 roots = ["Kernel", "Core", "Conversion", "Injectivity", "Modes", "Coverage", "CoverageMatrix", "CoverageText", "Worlds", "Freeze", "Descent", "Totality", "HoasUsage", "Hoas", "Adequacy", "Preservation", "Checker", "Scope", "Skew", "Stlc", "StlcUsage", "Usage", "Quantitative", "Modal", "Chu", "Levels", "Lexical", "Explicit", "ArithmeticLink", "ArithmeticText", "CoreText", "Multiplicity", "GradeSets", "Units", "Index", "Indexed", "IndexedUsage", "Find", "Counterexample", "FindText", "Postfix", "Footprint", "Stack", "Selector", "StackAir", "StackSignals", "Compact", "Counters", "TermText", "TermLink", "LinkedText", "Projection", "Replay", "Bridge", "Polynomial", "Composition", "Opening", "Wiring", "AffineTape", "BoundaryPlan", "BoundaryText", "LiveTape", "Streaming", "Air", "Record", "Compare", "CompareText", "CompareLink", "Encoding", "PlanText", "Lowering", "Triangle", "Link", "Fingerprint", "Mask", "Fri", "Sampling", "Distance", "Agreement", "Proximity", "Batch", "Combined", "Extraction", "SampledTrace", "Judgment", "Certification", "Source", "SourceText", "Scalar", "Coset", "FFT", "Butterfly", "InPlace", "Montgomery", "Proth", "PrimeCheck", "Candidates", "Signed", "CandidateMask", "Limbs", "Borrow", "Merkle", "Digits", "Sudoku", "CheckGrid", "Board", "Perm9", "BoardText"]
 
 [[lean_exe]]
-name = "no-check"
+name = "no-lean"
 root = "CheckRecord"

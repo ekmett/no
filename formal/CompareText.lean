@@ -87,7 +87,7 @@ def linkText (graph source original expanded record : String) : Bool :=
     let full ← Boundary.record p record
     let d ← SourceText.problemWith source original full
     return linked d.query d.plan d.formula p full a t
-  result.getD false
+  result == some true
 
 theorem text_evidence {graph source original expanded record}
     (h : linkText graph source original expanded record = true) :
@@ -95,19 +95,24 @@ theorem text_evidence {graph source original expanded record}
       SourceText.problemWith source original d.inputs = some d ∧
       decodePlan expanded = some (compile d.plan) ∧
       Boundary.record (compile d.plan) record = some d.inputs ∧
+      check (compile d.plan) d.inputs = true ∧
       expand d.plan (d.inputs.take (d.plan.slots.count none)) = some d.inputs ∧
       prepare d.plan (d.inputs.take (d.plan.slots.count none)) = some xs ∧
       Explicit.verify a t = some c ∧ Core.Has [] (Core.erase c.term) c.ty ∧
       ∀ v R, Source.statement d.query (values xs) v R := by
-  have yes : ∀ o : Option Bool, o.getD false = true → o = some true := by
-    intro o; cases o <;> simp
-  replace h := yes _ h
-  simp [Option.bind_eq_some_iff] at h
+  simp [linkText, Option.bind_eq_some_iff] at h
   obtain ⟨a,t,ha,p,hp,full,recorded,d,hd,pass⟩ := h
+  have checked : check p full = true := by
+    unfold linked at pass
+    dsimp only at pass
+    split at pass
+    · contradiction
+    · simp only [Bool.and_eq_true] at pass
+      exact pass.1.2
   obtain ⟨rfl,ext,ok⟩ := recover pass
-  rw [← SourceText.problemWith_inputs hd] at ext ok recorded hd
+  rw [← SourceText.problemWith_inputs hd] at ext ok recorded checked hd
   obtain ⟨xs,c,prepared,verified,_,typed,truth⟩ := ArithmeticLink.evidence ok
-  exact ⟨a,t,d,xs,c,ha,hd,hp,recorded,ext,prepared,verified,typed,truth⟩
+  exact ⟨a,t,d,xs,c,ha,hd,hp,recorded,checked,ext,prepared,verified,typed,truth⟩
 
 #print axioms text_evidence
 #print axioms plan_ok

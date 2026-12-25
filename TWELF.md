@@ -134,7 +134,7 @@ Both examples now include the short declarations
 %mode pres +E +D -Result.
 ```
 
-[Mode checking](src/modes.rs) treats `+` as known on entry, `-` as
+[Mode checking](src/core/modes.rs) treats `+` as known on entry, `-` as
 determined on return and `*` as imposing neither condition. These
 labels describe the explicit arguments. The checker recovers hidden
 indices through the types of known arguments. In `pres`, the type of
@@ -183,7 +183,7 @@ once in a live derivation. In the unrestricted version the last field
 instead has grade `w`. A block supplies a schema only. It adds no
 evidence to the global signature.
 
-[World checking](src/worlds.rs) walks the direct arrow premises of
+[World checking](src/core/worlds.rs) walks the direct arrow premises of
 constructors. The callee must admit the caller's block names and the
 hypothetical extension must split into complete permitted blocks.
 `%worlds (a | b) (p _).` admits mixtures of the two blocks. The
@@ -233,7 +233,7 @@ correspondence or exhaustiveness of the proof search strategy.
 
 The examples use `%freeze tp tm of eval pres.` after the rules. Like
 [Twelf's freeze directive](https://twelf.org/wiki/percent-freeze/),
-the [checker](src/freeze.rs) prevents a subsequent signature from adding
+the [checker](src/core/freeze.rs) prevents a subsequent signature from adding
 a constructor to a frozen family. A checked definition can still name
 an existing derivation. The check unfolds transparent aliases to find
 the result head.
@@ -264,7 +264,7 @@ share a source term index. This leaves the following cases.
 | `evLam` | clash | `presLam` | clash |
 | `evApp` | clash | clash | `presApp` |
 
-[The checker](src/coverage.rs) instantiates the constructors with fresh
+[The checker](src/core/coverage.rs) instantiates the constructors with fresh
 parameters, refines the shared indices and rules out rigid clashes. It
 then treats the remaining case parameters as rigid. Only parameters of a
 candidate rule may be solved. For example, a rule for `lit 42` cannot
@@ -284,10 +284,10 @@ STLC head matrix exhaustive in the reference model.
 To check the projected problem independently, run
 
 ```sh
-(cd formal && lake build no-check)
+(cd formal && lake build no-lean)
 d=$(mktemp -d)
 target/release/no --coverage pres examples/stlc.no > "$d/input.cases"
-formal/.lake/build/bin/no-check --coverage "$d/input.cases"
+formal/.lake/build/bin/no-lean --coverage "$d/input.cases"
 ```
 
 `NO-COVER-1` records the unsplit inputs, the full constructor choices
@@ -320,10 +320,10 @@ Check the recursive result patterns independently.
 ```sh
 d=$(mktemp -d)
 target/release/no --output-coverage pres examples/stlc.no > "$d/output.cases"
-formal/.lake/build/bin/no-check --output-coverage "$d/output.cases"
+formal/.lake/build/bin/no-lean --output-coverage "$d/output.cases"
 ```
 
-The [output projection](src/coverage.rs) builds one matrix per call.
+The [output projection](src/core/coverage.rs) builds one matrix per call.
 The fragment requires direct self-calls, an empty declared world,
 frozen constructor families and one explicit final output. The case
 columns start with the variables already known at the call site.

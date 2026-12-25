@@ -1,6 +1,9 @@
 //! Explicit LF checking. The private KIND classifier cannot occur in source.
 //! Conversion unfolds only checked, nonrecursive definitions. The arena stores
 //! terms before reduction so typing and resource checking see the original uses.
+#[cfg(all(test, feature = "bench"))]
+#[path = "../../tests/bench/bench_nbe.rs"]
+mod bench_nbe;
 #[path = "core_text.rs"]
 mod core_text;
 #[path = "data.rs"]
@@ -91,6 +94,7 @@ impl Residual {
     }
 }
 
+#[derive(Clone)]
 struct Local {
     ty: Id,
     grade: Qty,
@@ -99,7 +103,8 @@ struct Local {
 // Only at a declaration boundary in the same kernel. Snapshots refer
 // to immutable prefixes of the arenas and do not clone the signature.
 #[derive(Clone, Copy)]
-pub struct Mark {
+pub(crate) struct Mark {
+    declarations: usize,
     projections: usize,
     frozen: usize,
     worlds: usize,
@@ -115,6 +120,7 @@ pub struct Mark {
     quotient: Option<(Id, Id)>,
     list_ops: Option<(Id, Id)>,
 }
+#[derive(Clone)]
 pub struct Kernel {
     // Surface application notation, indexed by the declaring family.
     // The explicit checker only receives ordinary Proj and App nodes.
@@ -124,15 +130,15 @@ pub struct Kernel {
     blocks: Vec<worlds::Block>,
     modes: Vec<modes::Mode>,
     orders: Vec<(Id, usize)>,
-    pub void: Id,
-    pub one: Id,
+    pub(crate) void: Id,
+    pub(crate) one: Id,
     constructors: HashMap<Id, data::Constructor>,
     eliminators: HashMap<Id, usize>,
     nodes: Vec<Node>,
     loose: Vec<usize>,
-    pub has_implicits: bool,
-    pub signed: bool,
-    pub of_nat: Id,
+    pub(crate) has_implicits: bool,
+    pub(crate) signed: bool,
+    pub(crate) of_nat: Id,
     int_add: Id,
     int_mul: Id,
     int_sub: Id,
@@ -142,7 +148,7 @@ pub struct Kernel {
     globals: HashMap<String, Id>,
     decls: HashMap<Id, (Id, Option<Id>)>,
     context: Vec<Local>,
-    pub pool: Pool,
+    pub(crate) pool: Pool,
     fuel: usize,
     add: Id,
     mul: Id,
@@ -262,8 +268,29 @@ impl Kernel {
         }
         x
     }
-    pub fn mark(&self) -> Mark {
+    pub fn void(&self) -> Id {
+        self.void
+    }
+
+    pub fn pool(&self) -> &Pool {
+        &self.pool
+    }
+
+    // Discovery may allocate terms or even declare assumptions. Only text
+    // crosses back into the caller's signature. Charge failed attempts too.
+    pub(crate) fn propose(
+        &mut self,
+        produce: impl FnOnce(&mut Self) -> Result<String, String>,
+    ) -> Result<String, String> {
+        let mut worker = self.clone();
+        let result = produce(&mut worker);
+        self.fuel = self.fuel.min(worker.fuel);
+        result
+    }
+
+    pub(crate) fn mark(&self) -> Mark {
         Mark {
+            declarations: self.decls.len(),
             projections: self.projections.len(),
             frozen: self.frozen.len(),
             worlds: self.worlds.len(),
@@ -280,7 +307,7 @@ impl Kernel {
             list_ops: self.list_ops,
         }
     }
-    pub fn rewind(&mut self, m: Mark) {
+    pub(crate) fn rewind(&mut self, m: Mark) {
         self.context.clear();
         self.projections.truncate(m.projections);
         self.frozen.truncate(m.frozen);
@@ -290,10 +317,12 @@ impl Kernel {
         self.orders.truncate(m.orders);
         self.truncate(m.nodes);
         self.names.truncate(m.names);
-        self.globals.retain(|_, id| *id < m.nodes);
-        self.decls.retain(|id, _| *id < m.nodes);
-        self.eliminators.retain(|id, _| *id < m.nodes);
-        self.constructors.retain(|id, _| *id < m.nodes);
+        if self.decls.len() != m.declarations {
+            self.globals.retain(|_, id| *id < m.nodes);
+            self.decls.retain(|id, _| *id < m.nodes);
+            self.eliminators.retain(|id, _| *id < m.nodes);
+            self.constructors.retain(|id, _| *id < m.nodes);
+        }
         self.pool.rewind(m.values);
         self.has_implicits = m.implicit;
         self.signed = m.signed;
@@ -302,11 +331,11 @@ impl Kernel {
         self.fuel = m.fuel;
     }
     // An error cannot replenish the per-document checking budget.
-    pub fn discard_failed(&mut self, mut m: Mark) {
+    pub(crate) fn discard_failed(&mut self, mut m: Mark) {
         m.fuel = self.fuel;
         self.rewind(m);
     }
-    pub fn lists(&mut self) -> Result<(), String> {
+    pub(crate) fn lists(&mut self) -> Result<(), String> {
         if self.list_ops.is_none() {
             let mut p = Parser::new(include_str!("lists.no"))?;
             p.run(self, false)?;
@@ -317,7 +346,7 @@ impl Kernel {
     pub fn list_ops(&self) -> Option<(Id, Id)> {
         self.list_ops
     }
-    pub fn foundation(&mut self) -> Result<(), String> {
+    pub(crate) fn foundation(&mut self) -> Result<(), String> {
         if self.quotient.is_some() {
             return Ok(());
         }
@@ -458,7 +487,7 @@ impl Kernel {
             .copied()
             .ok_or_else(|| format!("unknown LF name {}", name))
     }
-    pub fn declare(&mut self, name: &str, ty: Id, value: Option<Id>) -> Result<Id, String> {
+    pub(crate) fn declare(&mut self, name: &str, ty: Id, value: Option<Id>) -> Result<Id, String> {
         if self.declared(name) {
             return Err(format!("duplicate LF name {}", name));
         }
@@ -709,7 +738,7 @@ impl Kernel {
         }
         None
     }
-    pub fn register_application(&mut self, id: Id, path: Vec<bool>) -> Result<(), String> {
+    pub(crate) fn register_application(&mut self, id: Id, path: Vec<bool>) -> Result<(), String> {
         if self.projections.iter().any(|(head, _)| *head == id) {
             return Err("duplicate %apply declaration".into());
         }
@@ -845,7 +874,7 @@ impl Kernel {
     }
     // Only closed numeric comparisons are decidable here. A stuck
     // computation, missing derivation or failed search proves neither side.
-    pub(crate) fn decide(&mut self, ty: Id) -> Result<bool, String> {
+    pub fn decide(&mut self, ty: Id) -> Result<bool, String> {
         let (head, negative) = match self.nodes[ty] {
             Not(a) => (self.whnf(a)?, true),
             _ => (ty, false),
@@ -943,16 +972,11 @@ impl Kernel {
         left: &mut usize,
         run: impl FnOnce(&mut Self) -> Result<String, String>,
     ) -> Result<String, String> {
-        let nodes = self.nodes.len();
-        let names = self.names.len();
-        let values = self.pool.mark();
-        let fuel = std::mem::replace(&mut self.fuel, *left);
+        let mark = self.mark();
+        self.fuel = *left;
         let answer = run(self);
-        *left = std::mem::replace(&mut self.fuel, fuel);
-        self.truncate(nodes);
-        self.names.truncate(names);
-        self.pool.rewind(values);
-        self.context.clear();
+        *left = self.fuel;
+        self.rewind(mark);
         if *left == 0 {
             return Ok("budget_exhausted\n".to_string());
         }

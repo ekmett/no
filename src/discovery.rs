@@ -1,6 +1,8 @@
 //! Search and editor commands of the full frontend. This module is
 //! absent from the standalone LF verifier.
-use super::*;
+use crate::lf::{Id, Kernel, Node};
+use crate::lf_parse::{Discovery, Incomplete, Modules, Parser, Request, Signature};
+use crate::number::Word;
 
 pub enum Export {
     Linear(Option<String>),
@@ -15,15 +17,15 @@ pub struct HoleEdits {
     pub end: usize,
 }
 
-fn produce(k: &mut Kernel, objects: &[Id], request: Request) -> Result<(Id, String), String> {
+fn produce(k: &mut Kernel, objects: &[Id], request: Request) -> Result<String, String> {
     match request {
         Request::Synthesize(ty) => {
             let result = crate::synth::search(k, objects, ty)?;
-            Ok((result.term, result.text))
+            Ok(result.text)
         }
         Request::Contrapose(f) => {
             let term = refutation::derive(k, f)?;
-            Ok((term, crate::synth::display(k, term)?))
+            crate::synth::display(k, term)
         }
         Request::Find { body, bound } => {
             for i in 0..=bound {
@@ -35,7 +37,7 @@ fn produce(k: &mut Kernel, objects: &[Id], request: Request) -> Result<(Id, Stri
                 if k.decide(normal)? {
                     let d = k.push(Node::Decide);
                     let term = k.push(Node::Counter(n, d));
-                    return Ok((term, k.render(term, 8)));
+                    return Ok(k.render(term, 8));
                 }
             }
             Err(format!("unresolved: no counterexample through {}", bound))
@@ -43,189 +45,125 @@ fn produce(k: &mut Kernel, objects: &[Id], request: Request) -> Result<(Id, Stri
     }
 }
 
-impl Parser {
-    pub fn discovering(src: &str) -> Result<Self, String> {
-        let mut p = Self::new(src)?;
-        p.discovery = Some(Discovery {
-            produce,
-            lower: crate::jit::lower,
-        });
-        Ok(p)
-    }
+pub fn parser(src: &str) -> Result<Parser, String> {
+    Ok(Parser::new(src)?.with_discovery(Discovery {
+        produce,
+        lower: crate::jit::lower,
+    }))
+}
 
-    pub fn prelude(k: &mut Kernel) -> Result<Program, String> {
-        let mut p = Self::new(crate::prelude::SOURCE)?;
-        p.prelude = true;
-        p.run(k, false)?;
-        Ok(p.program)
-    }
-    pub fn suggestions(
-        &mut self,
-        first: usize,
-        hole: usize,
-        modules: &Modules,
-    ) -> Result<Option<HoleEdits>, String> {
-        let mut k = Kernel::new(1_000_000);
-        modules.prepare(self, &mut k)?;
-        while self.at < first {
-            self.decl(&mut k)?;
-        }
-        if self.at != first {
-            return Err("bad declaration boundary".to_string());
-        }
-        self.name()?;
-        self.expect(":")?;
-        self.inferred.clear();
-        let ty = self.signature(&mut k)?;
-        k.check_closed(ty, TYPE, false)?;
-        self.expect("=")?;
-        self.markers = Some(Vec::new());
-        let raw = self.rhs(&mut k)?;
-        self.expect(".")?;
-        let end = self.tokens[self.at - 1].start + 1;
-        let markers = self.markers.take().unwrap();
-        if markers.first().map(|m| m.0) != Some(hole) {
-            return Ok(None);
-        }
-        let path =
-            |k: &mut Kernel,
-             mut address: Option<(&mut crate::decoder::Decoder, &mut crate::number::Pool)>|
-             -> Result<Option<HoleEdits>, String> {
-                let mut slots: Vec<_> = markers.iter().map(|&(_, m)| (m, None)).collect();
-                let mut terms = Vec::new();
-                for (i, &(token, m)) in markers.iter().enumerate() {
-                    let goal = crate::elab::inspect(k, &self.written, raw, ty, m, &slots)?;
-                    let draw = address.as_mut().map(|(d, p)| (&mut **d, &mut **p));
-                    let Some(solution) =
-                        crate::synth::fill(k, &self.objects, goal, draw, i + 1 < markers.len())?
-                    else {
-                        return Ok(None);
-                    };
-                    slots[i].1 = Some(solution.term);
-                    terms.push((token, solution.text));
-                }
-                crate::elab::filled(k, &self.written, raw, ty, &slots)?;
-                Ok(Some(HoleEdits { terms, end }))
+pub fn suggestions(
+    src: &str,
+    first: usize,
+    hole: usize,
+    modules: &Modules,
+) -> Result<Option<HoleEdits>, String> {
+    let mut k = Kernel::new(1_000_000);
+    let mut parser = parser(src)?;
+    modules.prepare(&mut parser, &mut k)?;
+    let Some(Incomplete {
+        raw,
+        ty,
+        markers,
+        written,
+        objects,
+        end,
+    }) = parser.incomplete(first, hole, &mut k)?
+    else {
+        return Ok(None);
+    };
+    let path = |k: &mut Kernel,
+                mut address: Option<(&mut crate::decoder::Decoder, &mut crate::number::Pool)>|
+     -> Result<Option<HoleEdits>, String> {
+        let mut slots: Vec<_> = markers.iter().map(|&(_, m)| (m, None)).collect();
+        let mut terms = Vec::new();
+        for (i, &(token, m)) in markers.iter().enumerate() {
+            let goal = crate::elab::inspect(k, written, raw, ty, m, &slots)?;
+            let draw = address.as_mut().map(|(d, p)| (&mut **d, &mut **p));
+            let Some(solution) = crate::synth::fill(k, objects, goal, draw, i + 1 < markers.len())?
+            else {
+                return Ok(None);
             };
-        if markers.len() == 1 {
-            return path(&mut k, None);
+            slots[i].1 = Some(solution.term);
+            terms.push((token, solution.text));
         }
-        // Try the first path without spending bits on permutations of
-        // independent holes. Decode alternatives if a later goal fails.
-        if let Ok(Some(result)) = path(&mut k, None) {
-            return Ok(Some(result));
-        }
-        let mode = crate::decoder::Walk {
-            mode: crate::decoder::Mode::Tree(8),
-            finite: true,
-            weights: Default::default(),
-            seed: 0,
-            adaptive: false,
-            mutate: false,
-            log: false,
-            cold: false,
-        };
-        let mut solution = None;
-        let mut pool = crate::number::Pool::new();
-        crate::decoder::explore(&mode, &mut pool, 1_000_000, false, None, |d, p, left| {
-            k.trial(left, |k| {
-                // A failed type or usage constraint closes this assignment
-                // only. The decoder retries earlier choices on a new path.
-                if let Ok(Some(result)) = path(k, Some((d, p))) {
-                    solution = Some(result);
-                    Ok("solved\n".to_string())
-                } else {
-                    Ok("no_answer\n".to_string())
-                }
-            })
-        })?;
-        Ok(solution)
+        crate::elab::filled(k, written, raw, ty, &slots)?;
+        Ok(Some(HoleEdits { terms, end }))
+    };
+    if markers.len() == 1 {
+        return path(&mut k, None);
     }
-
-    pub fn bit_synthesis(
-        &mut self,
-        k: &mut Kernel,
-        mode: &crate::decoder::Walk,
-        budget: usize,
-        proof: bool,
-    ) -> Result<String, String> {
-        while self.peek() != "%synth" {
-            if !ident(self.peek()) && !matches!(self.peek(), "%data" | "%use" | "%check") {
-                return Err("bit search expects one query or a single final %synth".to_string());
-            }
-            self.decl(k)?;
-        }
-        self.expect("%synth")?;
-        let name = self.constant_name()?;
-        if self.scope.contains_key(&name) || k.lookup(&name).is_ok() {
-            return Err("expected a fresh synthesis name".to_string());
-        }
-        self.expect(":")?;
-        let a = self.signature(k)?;
-        self.expect(".")?;
-        if !self.peek().is_empty() {
-            return Err("expected a single final synthesis directive".to_string());
-        }
-        k.check_closed(a, TYPE, false)?;
-        crate::synth::walk(k, &self.objects, a, &name, mode, budget, proof)
+    // Try the first path without spending bits on permutations of
+    // independent holes. Decode alternatives if a later goal fails.
+    if let Ok(Some(result)) = path(&mut k, None) {
+        return Ok(Some(result));
     }
-    // A closed simple signature followed by one synthesis obligation.
-    // Reject definitions and other directives before executing any search.
-    pub fn short_problem(&mut self, k: &mut Kernel, mode: Export) -> Result<String, String> {
-        while self.peek() != "%synth" {
-            if !ident(self.peek()) {
-                return Err("expected a simple signature and one %synth".to_string());
-            }
-            let start = self.at;
-            self.decl(k)?;
-            if self.tokens[start..self.at].iter().any(|t| t.text == "=") {
-                return Err("search AIR expects opaque declarations".to_string());
-            }
-        }
-        self.expect("%synth")?;
-        let name = self.constant_name()?;
-        if self.scope.contains_key(&name) || k.lookup(&name).is_ok() {
-            return Err("expected a fresh synthesis name".to_string());
-        }
-        self.expect(":")?;
-        let a = self.expr(k)?;
-        self.expect(".")?;
-        if !self.peek().is_empty() {
-            return Err("expected a single final synthesis directive".to_string());
-        }
-        k.check_closed(a, TYPE, false)?;
-        if let Export::Linear(path) = mode {
-            if !self.objects.is_empty() {
-                return Err("linear uniqueness requires a constant-free signature".to_string());
-            }
-            let input = if let Some(path) = path {
-                Some(
-                    std::fs::read_to_string(path)
-                        .map_err(|_| "cannot read linear certificate".to_string())?,
-                )
+    let mode = crate::decoder::Walk {
+        mode: crate::decoder::Mode::Tree(8),
+        finite: true,
+        weights: Default::default(),
+        seed: 0,
+        adaptive: false,
+        mutate: false,
+        log: false,
+        cold: false,
+    };
+    let mut solution = None;
+    let mut pool = crate::number::Pool::new();
+    crate::decoder::explore(&mode, &mut pool, 1_000_000, false, None, |d, p, left| {
+        k.trial(left, |k| {
+            // A failed type or usage constraint closes this assignment
+            // only. The decoder retries earlier choices on a new path.
+            if let Ok(Some(result)) = path(k, Some((d, p))) {
+                solution = Some(result);
+                Ok("solved\n".to_string())
             } else {
-                None
-            };
-            return crate::linear::run(k, a, &name, input.as_deref());
-        }
-        let term = matches!(mode, Export::Term | Export::Witness(_));
-        let public = crate::synth::statement(k, &self.objects, &name, a, term)?;
-        match mode {
-            Export::Linear(_) => unreachable!(),
-            Export::Trace => crate::synth::short_trace(k, &self.objects, a),
-            Export::Search => Ok(public),
-            Export::Term => Ok(public.replacen("NO-SEARCH-1", "NO-TERM-1", 1)),
-            Export::Witness(path) => {
-                let s = std::fs::read_to_string(&path)
-                    .map_err(|_| "cannot read witness".to_string())?;
-                let mut proof = Parser::new(&s)?;
-                proof.scope = self.scope.clone();
-                let term = proof.assignment(k, &name, a)?;
-                if !proof.peek().is_empty() {
-                    return Err("extra witness material".to_string());
-                }
-                crate::synth::instructions(k, &self.objects, a, term)
+                Ok("no_answer\n".to_string())
             }
+        })
+    })?;
+    Ok(solution)
+}
+
+pub fn bit_synthesis(
+    input: &mut Parser,
+    k: &mut Kernel,
+    mode: &crate::decoder::Walk,
+    budget: usize,
+    proof: bool,
+) -> Result<String, String> {
+    let (name, a) = input.synthesis_goal(k, Signature::General)?;
+    crate::synth::walk(k, input.objects(), a, &name, mode, budget, proof)
+}
+
+pub fn short_problem(input: &mut Parser, k: &mut Kernel, mode: Export) -> Result<String, String> {
+    let (name, a) = input.synthesis_goal(k, Signature::Opaque)?;
+    if let Export::Linear(path) = mode {
+        if !input.objects().is_empty() {
+            return Err("linear uniqueness requires a constant-free signature".to_string());
+        }
+        let input = if let Some(path) = path {
+            Some(
+                std::fs::read_to_string(path)
+                    .map_err(|_| "cannot read linear certificate".to_string())?,
+            )
+        } else {
+            None
+        };
+        return crate::linear::run(k, a, &name, input.as_deref());
+    }
+    let term = matches!(mode, Export::Term | Export::Witness(_));
+    let public = crate::synth::statement(k, input.objects(), &name, a, term)?;
+    match mode {
+        Export::Linear(_) => unreachable!(),
+        Export::Trace => crate::synth::short_trace(k, input.objects(), a),
+        Export::Search => Ok(public),
+        Export::Term => Ok(public.replacen("NO-SEARCH-1", "NO-TERM-1", 1)),
+        Export::Witness(path) => {
+            let s =
+                std::fs::read_to_string(&path).map_err(|_| "cannot read witness".to_string())?;
+            let term = input.witness(k, &name, a, &s)?;
+            crate::synth::instructions(k, input.objects(), a, term)
         }
     }
 }
@@ -237,11 +175,11 @@ pub fn certify(
     fuel: usize,
 ) -> Result<(), String> {
     let mut kernel = Kernel::new(fuel);
-    let mut source = Parser::discovering(signature)?;
+    let mut source = parser(signature)?;
     modules.prepare(&mut source, &mut kernel)?;
     source.run(&mut kernel, false)?;
-    let mut proof = Parser::discovering(claims)?;
-    proof.scope = source.scope;
+    let mut proof = parser(claims)?;
+    proof.scope = std::mem::take(&mut source.scope);
     proof.run(&mut kernel, false)
 }
 

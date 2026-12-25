@@ -55,7 +55,7 @@ argument connecting two committed oracles is open.
 
 Let `R_i` be signed integer residuals. Compute `B` from the statement
 so that every permitted assignment has `|R_i| < 2^B`. For
-[`NO-NAT-1`](proof/src/record.rs) the header enforces a common wire width
+[`NO-NAT-1`](proof/src/plan.rs) the header enforces a common wire width
 `w` in multiples of 16 from 16 through 512. Each wire including a gate
 output must be in `[0, 2^w)`. Take the maximum of the following exponents.
 
@@ -133,7 +133,7 @@ single fixed bad assignment survives projection with probability at most
 a hypothetical uniform set of `2^117` primes with `B = 1024` gives
 `4 / 2^117 = 2^-115`. Neither the size nor uniformity is established here.
 
-The [implemented sampler](proof/src/variable.rs) uses separate SHAKE256
+The [implemented sampler](proof/src/field.rs) uses separate SHAKE256
 inputs for counter values 0 through 99,999. Each 256-bit output supplies
 an odd 126-bit `k` with its high bit set and an independent 128-bit
 candidate witness `a`. There are exactly `2^124` equiprobable choices
@@ -346,7 +346,7 @@ fragment.
 
 For distinct fixed columns of length `n` with the same zero extension to
 `N`, the difference of their Horner fingerprints is a nonzero polynomial
-of degree at most `n-1`. The [link challenge](proof/src/link.rs) excludes
+of degree at most `n-1`. The [link challenge](proof/src/field/link.rs) excludes
 zero and the subgroup of order `N`. Uniform rejection sampling gives
 a collision bound of `(n-1)/(q-1-N)` per fresh column challenge.
 The [collision theorem](formal/Fingerprint.lean) proves the cardinality

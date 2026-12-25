@@ -1,6 +1,7 @@
 //! Algebraic control for hiding rows on the runtime field.
 //! Public diagnostic only. Full input records and their digests are exposed.
 use super::{canonical, mont, Element, Field, ZERO};
+use crate::plan::Gate;
 use std::io::Read;
 
 const RATE: usize = 4;
@@ -50,25 +51,27 @@ impl Field {
     // lowers to X + 0 = Y. Order tests remain exact in the host checker.
     pub(crate) fn trace_row(
         &self,
-        op: &str,
-        ids: &[usize],
+        gate: Gate,
         at: impl Fn(usize) -> Element,
     ) -> Option<[Element; 5]> {
-        Some(match op {
-            "eq" => [at(ids[0]), ZERO, at(ids[1]), self.one, ZERO],
-            "add" => [at(ids[0]), at(ids[1]), at(ids[2]), self.one, ZERO],
-            "mul" => [at(ids[0]), at(ids[1]), at(ids[2]), ZERO, self.one],
-            _ => return None,
-        })
+        let layout = gate.row()?;
+        let mut row = [ZERO; 5];
+        for (slot, id) in row.iter_mut().zip(layout.data) {
+            if let Some(i) = id {
+                *slot = at(i);
+            }
+        }
+        row[3 + layout.selector] = self.one;
+        Some(row)
     }
-    pub fn trace_rows<'a>(
+    pub(crate) fn trace_rows(
         &self,
-        events: impl Iterator<Item = (&'a str, &'a [usize])>,
+        events: &[Gate],
         at: impl Fn(usize) -> Element,
         reserved: usize,
     ) -> Result<([Vec<Element>; 5], usize), String> {
         self.trace_table(
-            events.filter_map(|(op, ids)| self.trace_row(op, ids, &at)),
+            events.iter().filter_map(|&gate| self.trace_row(gate, &at)),
             reserved,
         )
     }
@@ -106,9 +109,9 @@ impl Field {
         }
         Ok((table, used))
     }
-    pub fn audit<'a>(
+    pub(crate) fn audit(
         &self,
-        events: impl Iterator<Item = (&'a str, &'a [usize])>,
+        events: &[Gate],
         f: &[Element],
         audit: Option<usize>,
         integer_root: [u8; 32],

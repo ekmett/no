@@ -6,20 +6,13 @@ use sha3::{
     Shake256,
 };
 
-#[path = "composition.rs"]
 mod composition;
-#[path = "deep.rs"]
 mod deep;
-pub use deep::Projection;
-#[path = "fold.rs"]
+pub(crate) use deep::Projection;
 mod fold;
-#[path = "fri.rs"]
 mod fri;
-#[path = "link.rs"]
 mod link;
-#[path = "merkle.rs"]
 mod merkle;
-#[path = "padding.rs"]
 mod padding;
 type Limbs = [u64; 4];
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -80,7 +73,9 @@ fn accumulate(t: &mut [u64], x: u64, b: Limbs) {
     }
     debug_assert_eq!(carry, 0);
 }
-pub(super) fn mont(a: Limbs, b: Limbs, q: Limbs) -> Limbs {
+/// Four-limb Montgomery reduction, exposed for the independent Lean check.
+/// Requires q ≡ 1 mod 2^64, 2^253 ≤ q < 2^254 and y < q.
+pub fn mont(a: Limbs, b: Limbs, q: Limbs) -> Limbs {
     let mut t = [0; 9];
     for i in 0..4 {
         accumulate(&mut t[i..], a[i], b);
@@ -95,9 +90,9 @@ pub(super) fn mont(a: Limbs, b: Limbs, q: Limbs) -> Limbs {
     canonical([t[4], t[5], t[6], t[7]], q)
 }
 
-pub const CANDIDATE_LIMIT: u32 = 100_000;
-pub const FREE_BITS: u32 = 124;
-pub const PRIME_LOWER_BITS: usize = 128 + FREE_BITS as usize + 1;
+pub(crate) const CANDIDATE_LIMIT: u32 = 100_000;
+pub(crate) const FREE_BITS: u32 = 124;
+pub(crate) const PRIME_LOWER_BITS: usize = 128 + FREE_BITS as usize + 1;
 
 impl Field {
     pub fn select(commitment: &[u8; 32]) -> Result<Self, String> {
@@ -256,7 +251,7 @@ impl Field {
             }
         }
     }
-    pub fn roundtrip(&self, input: &[Element]) -> Result<String, String> {
+    pub(crate) fn roundtrip(&self, input: &[Element]) -> Result<String, String> {
         let mut a = input.to_vec();
         a.resize(input.len().next_power_of_two().max(2), ZERO);
         self.fft(&mut a, true);

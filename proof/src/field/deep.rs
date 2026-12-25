@@ -3,6 +3,7 @@
 //! interpolation through the affine definitions. The full-opening verifier
 //! always interpolates the original committed wires.
 use super::{Element, Field, ZERO};
+use crate::plan::Gate;
 
 impl Field {
     pub(super) fn generator(&self, size: usize) -> Element {
@@ -69,9 +70,9 @@ impl Field {
     }
 }
 
-pub struct Projection<'a> {
+pub(crate) struct Projection<'a> {
     pub wires: &'a [Element],
-    pub gates: &'a mut dyn Iterator<Item = (&'a str, &'a [usize])>,
+    pub gates: &'a [Gate],
 }
 
 // The three data columns are linear gathers of one wire vector. The
@@ -112,8 +113,6 @@ impl Field {
     // For roots w_i of X^n - 1, L_i(z) = (w_i/n) ∏_{j≠i}(z-w_j).
     // Save prefixes of the active rows only. Fold all padding factors
     // into the initial suffix, then stream weights in reverse row order.
-    // The optional Winterfell binary also builds this field module.
-    #[cfg_attr(feature = "comparison", allow(dead_code))]
     pub(crate) fn reverse_lagrange(
         &self,
         n: usize,
@@ -159,12 +158,12 @@ impl Field {
         Ok(diff)
     }
 
-    fn pullback<'a>(
+    fn pullback(
         &self,
         n: usize,
         z: Element,
         width: usize,
-        gates: impl Iterator<Item = (&'a str, &'a [usize])>,
+        gates: &[Gate],
     ) -> Result<Pullback, String> {
         let mut result = Pullback {
             weights: vec![[ZERO; 3]; width],
@@ -172,23 +171,16 @@ impl Field {
         };
         let weights = self.lagrange(n, z)?;
         let mut used = 0usize;
-        for (op, ids) in gates {
-            let (left, right, out, selector) = match (op, ids) {
-                ("eq", [x, y]) => (*x, None, *y, 0),
-                ("add", [x, y, z]) => (*x, Some(*y), *z, 0),
-                ("mul", [x, y, z]) => (*x, Some(*y), *z, 1),
-                ("ne" | "lt" | "le", [_, _]) => continue,
-                _ => return Err("invalid projection gate".into()),
-            };
+        for row in gates.iter().filter_map(|gate| gate.row()) {
             let &w = weights.get(used).ok_or("wrong public trace length")?;
             used += 1;
-            for (j, idx) in [Some(left), right, Some(out)].into_iter().enumerate() {
+            for (j, idx) in row.data.into_iter().enumerate() {
                 if let Some(i) = idx {
                     let slot = result.weights.get_mut(i).ok_or("invalid projection wire")?;
                     slot[j] = self.add(slot[j], w);
                 }
             }
-            result.selectors[selector] = self.add(result.selectors[selector], w);
+            result.selectors[row.selector] = self.add(result.selectors[row.selector], w);
         }
         if used == 0 || used.next_power_of_two().max(2) != n {
             return Err("wrong public trace length".into());
@@ -267,28 +259,28 @@ fn lagrange_matches_inverse_fft_and_horner() {
 fn transpose_accumulates_aliases_and_omits_comparisons() {
     let f = Field::select(&[7; 32]).unwrap();
     let z = f.encode(53);
-    let gates: [(&str, &[usize]); 7] = [
-        ("eq", &[1, 1]),
-        ("mul", &[0, 0, 1]),
-        ("le", &[2, 1]),
-        ("add", &[0, 1, 0]),
-        ("ne", &[2, 1]),
-        ("add", &[0, 0, 2]),
-        ("mul", &[1, 2, 0]),
+    let gates = [
+        Gate::Eq([1, 1]),
+        Gate::Mul([0, 0, 1]),
+        Gate::Le([2, 1]),
+        Gate::Add([0, 1, 0]),
+        Gate::Ne([2, 1]),
+        Gate::Add([0, 0, 2]),
+        Gate::Mul([1, 2, 0]),
     ];
-    let map = f.pullback(8, z, 4, gates.into_iter()).unwrap();
+    let map = f.pullback(8, z, 4, &gates).unwrap();
     let weights = f.lagrange(8, z).unwrap();
     assert_eq!(
         map.weights[0][0],
         f.add(weights[1], f.add(weights[2], weights[3]))
     );
     assert_eq!(map.weights[3], [ZERO; 3]);
-    assert!(f.pullback(4, z, 4, gates.into_iter()).is_err());
-    assert!(f.pullback(16, z, 4, gates.into_iter()).is_err());
-    assert!(f.pullback(8, z, 2, gates.into_iter()).is_err());
+    assert!(f.pullback(4, z, 4, &gates).is_err());
+    assert!(f.pullback(16, z, 4, &gates).is_err());
+    assert!(f.pullback(8, z, 2, &gates).is_err());
     for i in 0..8 {
         let wires = [f.encode(i), f.encode(i + 1), f.encode(3 * i), f.encode(7)];
-        let (dense, _) = f.trace_rows(gates.into_iter(), |i| wires[i], 0).unwrap();
+        let (dense, _) = f.trace_rows(&gates, |i| wires[i], 0).unwrap();
         assert_eq!(
             map.evaluate(&f, &wires),
             f.evaluate_rows(&dense, z).unwrap()

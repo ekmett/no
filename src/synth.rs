@@ -90,7 +90,7 @@ pub fn search(k: &mut Kernel, objects: &[Id], ty: Id) -> Result<Suggestion, Stri
         grades: Vec::new(),
         names: Vec::new(),
     };
-    if let Some(answer) = crate::elab::relational::closed(s.k, objects, ty)? {
+    if let Some(answer) = crate::relational::closed(s.k, objects, ty)? {
         return Ok(answer);
     }
     let Some(raw) = s.solve(ty, true, true, 4)? else {
@@ -392,7 +392,7 @@ impl Search<'_> {
         depth: usize,
     ) -> Result<Option<Id>, String> {
         // Try the cut rule for void before introducing its erased parameter.
-        let goal = if ty == self.k.void {
+        let goal = if ty == self.k.void() {
             ty
         } else {
             self.k.whnf(ty)?
@@ -570,7 +570,7 @@ impl Search<'_> {
                 rules.push(Evidence::Ready("decide", t));
             }
         }
-        if goal == self.k.void {
+        if goal == self.k.void() {
             for &x in atoms {
                 for &y in atoms {
                     let t = self.k.push(Cut(x, y));

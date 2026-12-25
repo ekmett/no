@@ -2,6 +2,7 @@
 name = "no-proof"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.87"
 license = "BSD-2-Clause OR Apache-2.0"
 default-run = "no-replay"
 
@@ -35,4 +36,5 @@ name = "compressed"
 required-features = ["comparison"]
 
 [dev-dependencies]
+no_numbers = { path = "../numbers" }
 tracing-core = { version = "=0.1.37", default-features = false }

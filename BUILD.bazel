@@ -1,13 +1,23 @@
-load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_library")
+
+# Search-only changes must not invalidate the checker proof.
+rattle_library(
+    name = "no_core",
+    root = "src/core/lib.rs",
+    srcs = glob(["src/core/**"]),
+    deps = ["//numbers:no_numbers", "@rattle//library/std"],
+)
 
 rattle_binary(
     name = "no",
     root = "src/main.rs",
-    deps = ["@rattle//library/std"],
+    srcs = glob(["src/*.rs"], exclude = ["src/verify.rs"]),
+    deps = [":no_core", "@rattle//library/std"],
 )
 
 rattle_binary(
-    name = "no_lf",
+    name = "no_check",
     root = "src/verify.rs",
-    deps = ["@rattle//library/std"],
+    srcs = ["src/verify.rs"],
+    deps = [":no_core", "@rattle//library/std"],
 )

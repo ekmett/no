@@ -26,16 +26,28 @@ twelve = sq 12.
 ## Start here
 
 Run `./demo.sh` from the checkout with Cargo, stable Rust and Bash.
-It builds `no` and `no-replay`, checks a vector example, draws a proof term,
-replays a changing arithmetic record and verifies [sampled quotient and FRI openings](PROOFS.md#standalone-fri-openings). A 254-bit prime is selected
-after freezing each record. This is a public, full-data experiment.
+It builds `no`, checks its proof terms with `no-check`, and uses
+`no-replay` to verify a [compact integer opening](PROOFS.md#compact-integer-openings)
+against the original commitment. A 254-bit prime is selected after
+freezing each record. This experiment discloses the witness.
 The demo prints the location of its outputs. To use an existing Rattle
-build, set `NO=bazel-bin/no`.
+build, set `NO=bazel-bin/no NO_CHECK=bazel-bin/no_check`. Optionally set
+`NO_LEAN=formal/.lake/build/bin/no-lean` to check the triangle in Lean.
 
 The [research program](RESEARCH.md) explains how these pieces connect,
 which tradeoffs remain open and how to test them. The [proof guide](PROOFS.md)
 specifies the statements established by each command. The proof systems
 are experimental and expose witness information. Use public examples.
+
+## Repository map
+
+| Entry point | Responsibility |
+| --- | --- |
+| [`no`](src/main.rs) | Elaborate source, discover witnesses and export LF evidence or arithmetic plans. |
+| [`no-check`](src/verify.rs) | Replay supplied evidence with the same [`no_core`](src/core/lib.rs) library and [exact arithmetic](numbers/src/lib.rs) as `no`, without linking search. |
+| [`no-lean`](formal/CheckRecord.lean) | Independently check the [formalized fragments](formal/README.md) and their links to the source judgment. |
+| [`no-replay`](proof/src/replay.rs) | Use [`no_proof`](proof/src/lib.rs) to check bounded records and produce or verify late-prime proofs. |
+| [`no-proof`](proof/src/main.rs) | Run the optional fixed-field comparison backend. |
 
 ## Requirements
 
@@ -56,6 +68,7 @@ With Cargo, run the following from the repository root.
 ```sh
 cargo build --release --locked
 no=target/release/no
+check=target/release/no-check
 ```
 
 For Rattle, link the checkout once at `.rattle`. The tested revision is
@@ -63,8 +76,9 @@ For Rattle, link the checkout once at `.rattle`. The tested revision is
 
 ```sh
 ln -s /absolute/path/to/rattle .rattle
-bazel build //:no
+bazel build //:no //:no_check
 no=bazel-bin/no
+check=bazel-bin/no_check
 ```
 
 ## Run
@@ -107,37 +121,37 @@ tests. Try a quick fix on `identity : nat -o nat = _.` to synthesize a body.
 
 ## Test
 
-[CI](.github/workflows/check.yml) runs the Cargo builds, Python suites,
-comparison demo and Lean checks on Ubuntu. It also compares the Lean
-resource model with both LF checking and proof replay. The Rattle build and GPU
-benchmarks run separately. The [consistency suite](tests/consistency.py)
+[CI](.github/workflows/check.yml) checks code changes on pushes and pull requests.
+Nightly and manual runs also audit the Lean axioms and exercise the
+comparison backend. The Rattle build and GPU benchmarks run separately.
+The [consistency suite](tests/consistency.py)
 includes the full Hurkens regression and bounded attempts to construct `void`.
 
 ```sh
-./test.sh "$no"
+./test.sh "$no" "$check"
 cargo build --release --locked --manifest-path proof/Cargo.toml
+cargo test --release --locked --manifest-path proof/Cargo.toml --test roundtrip
 python3 tests/late.py "$no" proof/target/release/no-replay
 # Optional fixed-field comparisons
 cargo build --release --locked --manifest-path proof/Cargo.toml --features comparison
-./test.sh "$no" proof/target/release/no-proof
+./test.sh "$no" "$check" proof/target/release/no-proof
 ```
 
 ## Independent verification
 
-With Cargo, `no-lf` builds separately from the solver. Try checking a
-supplied [LF certificate](PROOFS.md#replaying-a-synthesis-result) with it.
+The standalone Rust checker `no-check` shares the
+[LF kernel](src/core/lf.rs), parser and elaborator with `no`.
+It builds separately from the solver with `cargo build --release --locked --bin no-check`.
+Use the pair from [Build](#build) to replay an [LF certificate](PROOFS.md#replaying-a-synthesis-result).
 
 ```sh
-cargo build --release --locked --bin no-lf
 d=$(mktemp -d)
 "$no" --proof examples/transpose.no > "$d/transpose.proof"
-target/release/no-lf --verify-proof "$d/transpose.proof" examples/transpose.no
+"$check" --verify-proof "$d/transpose.proof" examples/transpose.no
 ```
 
-It shares source parsing, elaboration and the LF kernel with `no`.
-Set `NO_LF=target/release/no-lf` when running `./test.sh "$no"` to compare
-their replay decisions. The Rattle target is `//:no_lf`, producing
-`bazel-bin/no_lf`.
+The replay and consistency suites in `./test.sh` compare both tools on
+the same supplied evidence. Without arguments the runner uses the Rattle pair.
 
 To supply a triangle directly, give the
 [Lean checker](formal/README.md#checking-a-source-relation) all three
@@ -145,25 +159,25 @@ side lengths. It reconstructs the intermediate values of the bounded
 plan and checks the result against the source query.
 
 ```sh
-(cd formal && lake build no-check)
+(cd formal && lake build no-lean)
 d=$(mktemp -d)
 "$no" --air 256 examples/pythagoras.no > "$d/plan"
 echo '$values 7 24 25' > "$d/triangle"
-formal/.lake/build/bin/no-check --relation-values examples/pythagoras.no "$d/plan" "$d/triangle" > "$d/record"
-formal/.lake/build/bin/no-check --relation examples/pythagoras.no "$d/plan" "$d/record" > "$d/answer"
-"$no" --verify-proof "$d/answer" examples/pythagoras.no
+formal/.lake/build/bin/no-lean --relation-values examples/pythagoras.no "$d/plan" "$d/triangle" > "$d/record"
+formal/.lake/build/bin/no-lean --relation examples/pythagoras.no "$d/plan" "$d/record" > "$d/answer"
+"$check" --verify-proof "$d/answer" examples/pythagoras.no
 ```
 
 The [source reader](formal/README.md#checking-a-source-relation) accepts
 one scalar definition and query. For a plan supplied independently,
-`no-check PLAN RECORD` checks the decoded constraints alone.
+`no-lean PLAN RECORD` checks the decoded constraints alone.
 
 For a direct [core check](formal/README.md#explicit-lf-graphs) of a
 closed LF declaration, run
 
 ```sh
 "$no" --core contradict examples/units.no > "$d/contradict.core"
-formal/.lake/build/bin/no-check --core "$d/contradict.core"
+formal/.lake/build/bin/no-lean --core "$d/contradict.core"
 ```
 
 To [link a ground declaration](formal/README.md#linking-a-particular-arithmetic-derivation)
@@ -173,7 +187,7 @@ to the Pythagorean example above, use the same plan and record.
 sed '/^%query/,$d' examples/pythagoras.no > "$d/answer.no"
 echo 'result : triple 7 24 25 = decide.' >> "$d/answer.no"
 "$no" --core result "$d/answer.no" > "$d/answer.core"
-formal/.lake/build/bin/no-check --link-relation "$d/answer.core" examples/pythagoras.no "$d/plan" "$d/record"
+formal/.lake/build/bin/no-lean --link-relation "$d/answer.core" examples/pythagoras.no "$d/plan" "$d/record"
 ```
 
 The same executable also checks [postfix proof bodies](formal/README.md#executable-term-checker)

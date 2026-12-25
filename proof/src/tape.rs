@@ -2,13 +2,13 @@
 //! with wire renaming. A full assignment is accepted iff it matches the
 //! replay of its boundary and satisfies the remaining constraints.
 //! Pulling row weights back to that boundary preserves all five openings.
-use crate::record::{
-    self,
-    variable::{Element, Field, ZERO},
-    Graph, RADIX,
+use crate::{
+    field::{Element, Field, ZERO},
+    plan::{Gate, Plan},
+    record::{self, RADIX},
 };
 
-// Graph::parse bounds both address spaces. Keep the three indices per
+// Plan::parse bounds both address spaces. Keep the three indices per
 // wire together, with no per-wire heap allocation or list of residuals.
 const NONE: u16 = u16::MAX;
 
@@ -29,7 +29,7 @@ impl Wire {
 }
 
 pub struct Tape<'a> {
-    graph: &'a Graph,
+    graph: &'a Plan,
     wires: Vec<Wire>,
     literals: Vec<u64>,
     slots: usize,
@@ -44,10 +44,10 @@ pub struct Boundary {
 }
 
 impl<'a> Tape<'a> {
-    pub fn compile(graph: &'a Graph) -> Result<Self, String> {
-        // Reserve NONE as a sentinel. Both checks follow from Graph::parse,
+    pub fn compile(graph: &'a Plan) -> Result<Self, String> {
+        // Reserve NONE as a sentinel. Both checks follow from Plan::parse,
         // but keep the conversions safe if the plan limits change.
-        if graph.wires.len() > usize::from(NONE) || graph.events.len() > usize::from(NONE) {
+        if graph.wires.len() > usize::from(NONE) || graph.gates.len() > usize::from(NONE) {
             return Err("tape index out of range".into());
         }
         let mut wires = vec![
@@ -60,17 +60,17 @@ impl<'a> Tape<'a> {
         ];
         let mut last = vec![NONE; wires.len()];
         let mut seen = vec![false; wires.len()];
-        for (i, e) in graph.events.iter().enumerate() {
-            let ring = matches!(e.op.as_str(), "add" | "mul" | "eq");
+        for (i, e) in graph.gates.iter().enumerate() {
+            let ring = e.row().is_some();
             // A slack plus a constant can determine a query input. Only
             // dependencies matter, including reads by earlier comparisons.
-            match (e.op.as_str(), e.ids.as_slice()) {
-                (op @ ("add" | "mul"), &[x, y, z])
+            match *e {
+                Gate::Add([x, y, z]) | Gate::Mul([x, y, z])
                     if graph.wires[z].is_none()
                         && !seen[z]
                         && z != x
                         && z != y
-                        && (op == "add"
+                        && (matches!(e, Gate::Add(_))
                             || graph.wires[x].is_some()
                             || graph.wires[y].is_some()) =>
                 {
@@ -78,7 +78,7 @@ impl<'a> Tape<'a> {
                 }
                 _ => (),
             }
-            for &id in &e.ids {
+            for &id in e.reads() {
                 seen[id] = true;
                 if ring {
                     wires[id].first = wires[id].first.min(i as u16);
@@ -104,16 +104,16 @@ impl<'a> Tape<'a> {
         // disjoint intervals allow the reverse sweep to reuse the slots.
         let mut peak = 0;
         let mut free = Vec::new();
-        for (i, e) in graph.events.iter().enumerate() {
-            for (j, &id) in e.ids.iter().enumerate() {
-                if wires[id].starts(i, &e.ids, j) {
+        for (i, e) in graph.gates.iter().enumerate() {
+            for (j, &id) in e.reads().iter().enumerate() {
+                if wires[id].starts(i, e.reads(), j) {
                     wires[id].slot = free.pop().unwrap_or_else(|| {
                         peak += 1;
                         peak - 1
                     });
                 }
             }
-            for &id in &e.ids {
+            for &id in e.reads() {
                 if usize::from(last[id]) == i {
                     free.push(wires[id].slot);
                     last[id] = NONE;
@@ -143,11 +143,11 @@ impl<'a> Tape<'a> {
     }
 
     pub fn gates(&self) -> impl Iterator<Item = usize> + '_ {
-        (0..self.graph.events.len()).filter(|&i| !self.definition(i))
+        (0..self.graph.gates.len()).filter(|&i| !self.definition(i))
     }
 
     fn definition(&self, i: usize) -> bool {
-        matches!(self.graph.events[i].ids.as_slice(), &[_, _, z]
+        matches!(self.graph.gates[i], Gate::Add([_,_,z]) | Gate::Mul([_,_,z])
             if usize::from(self.wires[z].first) == i && self.wires[z].input == NONE)
     }
 
@@ -164,13 +164,17 @@ impl<'a> Tape<'a> {
     /// Check supplied destinations in place. Only expansion creates empty
     /// slots, and only for definitions whose inputs are already available.
     fn check_or_fill(&self, words: &mut [Vec<u64>]) -> Result<(), String> {
-        for (i, e) in self.graph.events.iter().enumerate() {
-            if self.definition(i) && words[e.ids[2]].is_empty() {
-                let out = record::arithmetic(e.op == "mul", &words[e.ids[0]], &words[e.ids[1]])
-                    .ok_or("overflow reconstructing wire")?;
-                words[e.ids[2]] = out[..self.graph.bits / 16].to_vec();
+        for (i, e) in self.graph.gates.iter().enumerate() {
+            if self.definition(i) && words[e.reads()[2]].is_empty() {
+                let out = record::arithmetic(
+                    matches!(e, Gate::Mul(_)),
+                    &words[e.reads()[0]],
+                    &words[e.reads()[1]],
+                )
+                .ok_or("overflow reconstructing wire")?;
+                words[e.reads()[2]] = out[..self.graph.bits / 16].to_vec();
             } else if !record::exact(e, words) {
-                return Err(format!("incorrect {} at {:?}", e.op, e.ids));
+                return Err(e.error());
             }
         }
         Ok(())
@@ -269,29 +273,29 @@ impl<'a> Tape<'a> {
         let slot = |id: usize| usize::from(self.wires[id].slot);
         Ok(self
             .graph
-            .events
+            .gates
             .iter()
             .enumerate()
             .filter_map(move |(i, e)| {
-                for (j, &id) in e.ids.iter().enumerate() {
+                for (j, &id) in e.reads().iter().enumerate() {
                     let wire = self.wires[id];
-                    if !wire.starts(i, &e.ids, j) {
+                    if !wire.starts(i, e.reads(), j) {
                         continue;
                     }
                     live[slot(id)] = if wire.input != NONE {
                         f.project(self.input(id, compact))
                     } else {
                         debug_assert!(self.definition(i));
-                        let x = live[slot(e.ids[0])];
-                        let y = live[slot(e.ids[1])];
-                        if e.op == "mul" {
+                        let x = live[slot(e.reads()[0])];
+                        let y = live[slot(e.reads()[1])];
+                        if matches!(e, Gate::Mul(_)) {
                             f.mul(x, y)
                         } else {
                             f.add(x, y)
                         }
                     };
                 }
-                f.trace_row(&e.op, &e.ids, |id| live[slot(id)])
+                f.trace_row(*e, |id| live[slot(id)])
             }))
     }
 
@@ -311,26 +315,20 @@ impl<'a> Tape<'a> {
         let mut adj = vec![[ZERO; 3]; self.peak];
         let slot = |id: usize| usize::from(self.wires[id].slot);
         let mut out = [ZERO; 5];
-        for (i, e) in self.graph.events.iter().enumerate().rev() {
-            let (row, selector) = match (e.op.as_str(), e.ids.as_slice()) {
-                ("add", &[x, y, z]) => ([Some(x), Some(y), Some(z)], 3),
-                ("mul", &[x, y, z]) => ([Some(x), Some(y), Some(z)], 4),
-                ("eq", &[x, y]) => ([Some(x), None, Some(y)], 3),
-                ("lt" | "le" | "ne", _) => continue,
-                _ => return Err("invalid tape row".into()),
-            };
+        for (i, e) in self.graph.gates.iter().enumerate().rev() {
+            let Some(layout) = e.row() else { continue };
             let weight = weights.next().ok_or("missing tape row weight")?;
-            out[selector] = f.add(out[selector], weight);
-            for (j, wire) in row.into_iter().enumerate() {
+            out[3 + layout.selector] = f.add(out[3 + layout.selector], weight);
+            for (j, wire) in layout.data.into_iter().enumerate() {
                 if let Some(id) = wire {
                     let a = &mut adj[slot(id)][j];
                     *a = f.add(*a, weight);
                 }
             }
             if self.definition(i) {
-                let (x, y, z) = (e.ids[0], e.ids[1], e.ids[2]);
+                let (x, y, z) = (e.reads()[0], e.reads()[1], e.reads()[2]);
                 let seed = std::mem::replace(&mut adj[slot(z)], [ZERO; 3]);
-                if e.op == "mul" {
+                if matches!(e, Gate::Mul(_)) {
                     let (x, k) = if self.graph.wires[y].is_some() {
                         (x, y)
                     } else {
@@ -348,7 +346,7 @@ impl<'a> Tape<'a> {
                     }
                 }
             }
-            for &id in &e.ids {
+            for &id in e.reads() {
                 if usize::from(self.wires[id].first) != i || adj[slot(id)] == [ZERO; 3] {
                     continue;
                 }
@@ -385,7 +383,7 @@ impl<'a> Tape<'a> {
 mod tests {
     use super::*;
 
-    fn check_laws(f: &Field, graph: &Graph, words: Vec<Vec<u64>>) {
+    fn check_laws(f: &Field, graph: &Plan, words: Vec<Vec<u64>>) {
         let tape = Tape::compile(graph).unwrap();
         let compact = tape.compact(words.clone()).unwrap();
         assert_eq!(tape.expand(&compact).unwrap(), words);
@@ -400,17 +398,14 @@ mod tests {
                 candidate[i][0] ^= 1;
             }
             let ok = |e| record::exact(e, &candidate);
-            let direct = graph.events.iter().all(ok);
+            let direct = graph.gates.iter().all(ok);
             let replay = tape.compact(candidate).is_ok();
             assert_eq!(direct, replay);
         }
 
         // Pulling weights back to the boundary preserves all five linear
         // forms even when wire numbering, aliases or product cuts change.
-        let events = graph
-            .events
-            .iter()
-            .map(|e| (e.op.as_str(), e.ids.as_slice()));
+        let events = &graph.gates;
         let (table, n) = f.trace_rows(events, |i| f.project(&words[i]), 0).unwrap();
         // Gathering from the compact boundary agrees row for row with
         // projecting the full record, even across cuts and skipped events.
@@ -429,10 +424,9 @@ mod tests {
     fn forward_replay_preserves_first_use_across_comparisons() {
         // No ring row reads wire 3. The earlier comparison on 4 makes
         // its later addition a constraint rather than a definition.
-        let graph = Graph::parse(
+        let graph = Plan::parse(
             "NO-NAT-1 16\nv\nk 4\nv\nv\nv\nv\nv\n\
-             lt 3 4\nadd 0 0 2\nmul 2 1 5\nle 2 5\nadd 5 1 4\nadd 4 4 6\neq 6 6\n"
-                .into(),
+             lt 3 4\nadd 0 0 2\nmul 2 1 5\nle 2 5\nadd 5 1 4\nadd 4 4 6\neq 6 6\n",
         )
         .unwrap();
         let words = graph.words("$values 3 6 2 28 24 56").unwrap();
@@ -450,7 +444,7 @@ mod tests {
         for i in 2..=depth {
             source.push_str(&format!("v\nadd {i} 1 {}\n", i + 1));
         }
-        let graph = Graph::parse(source).unwrap();
+        let graph = Plan::parse(&source).unwrap();
         let tape = Tape::compile(&graph).unwrap();
         let words = tape.expand(&[1]).unwrap();
         let full = words
@@ -481,7 +475,7 @@ mod tests {
                 let wires: String = (0..7)
                     .map(|i| if i == k { "k 5\n" } else { "v\n" })
                     .collect();
-                let graph = Graph::parse(format!(
+                let graph = Plan::parse(&format!(
                 "NO-NAT-1 16\n{wires}le {x} {k}\nadd {x} {x} {p}\nmul {k} {p} {q}\nmul {p} {q} {r}\n\
                     add {r} {k} {s}\nadd {s} {p} {t}\nle {s} {t}\n"
                 ))
@@ -524,7 +518,7 @@ mod tests {
 
     #[test]
     fn only_retained_words_have_a_canonical_spelling() {
-        let graph = Graph::parse("NO-NAT-1 16\nk 1\nv\nv\nadd 1 0 2\n".into()).unwrap();
+        let graph = Plan::parse("NO-NAT-1 16\nk 1\nv\nv\nadd 1 0 2\n").unwrap();
         let tape = Tape::compile(&graph).unwrap();
         assert_eq!(
             tape.encode_boundary("$values 000 1").unwrap(),
@@ -550,7 +544,7 @@ mod tests {
             assert!(tape.decode_boundary(bad).is_err(), "{bad:?}");
         }
         // The public plan alone determines this record.
-        let graph = Graph::parse("NO-NAT-1 16\nk 1\nv\nadd 0 0 1\n".into()).unwrap();
+        let graph = Plan::parse("NO-NAT-1 16\nk 1\nv\nadd 0 0 1\n").unwrap();
         let tape = Tape::compile(&graph).unwrap();
         assert_eq!(tape.encode_boundary("$values 2").unwrap(), "$boundary");
         assert_eq!(
@@ -562,9 +556,8 @@ mod tests {
     #[test]
     fn shared_subexpressions_repeated_operands_and_public_bias() {
         // p = x+x, q = 5p, r = p*5, s = q+r, t = s+5.
-        let graph = Graph::parse(
-            "NO-NAT-1 16\nk 5\nv\nv\nv\nv\nv\nv\nadd 1 1 2\nmul 0 2 3\nmul 2 0 4\nadd 3 4 5\nadd 5 0 6\n"
-                .into(),
+        let graph = Plan::parse(
+            "NO-NAT-1 16\nk 5\nv\nv\nv\nv\nv\nv\nadd 1 1 2\nmul 0 2 3\nmul 2 0 4\nadd 3 4 5\nadd 5 0 6\n",
         )
         .unwrap();
         let tape = Tape::compile(&graph).unwrap();
@@ -581,11 +574,10 @@ mod tests {
 
     #[test]
     fn preserve_inputs_products_and_second_definitions() {
-        let graph = Graph::parse(
+        let graph = Plan::parse(
             "NO-NAT-1 16\nv\nv\nv\nk 5\nv\nv\nv\nv\nv\n\
              add 1 2 0\neq 4 4\nadd 1 2 4\nadd 1 2 3\nadd 1 1 5\n\
-             add 2 2 5\nmul 1 2 6\nadd 7 1 7\nadd 1 6 8\n"
-                .into(),
+             add 2 2 5\nmul 1 2 6\nadd 7 1 7\nadd 1 6 8\n",
         )
         .unwrap();
         let tape = Tape::compile(&graph).unwrap();
@@ -594,7 +586,7 @@ mod tests {
             .eq([1, 2, 4, 6, 7]));
         assert!(tape.gates().eq([1, 2, 3, 5, 6, 7]));
         let words = graph.words("$values 5 2 3 5 4 6 0 8").unwrap();
-        assert!(!record::exact(&graph.events[5], &words));
+        assert!(!record::exact(&graph.gates[5], &words));
         assert!(tape.compact(words).is_err());
         assert!(tape.expand(&[2, 3, 5, 6, 0]).is_err());
     }
@@ -603,7 +595,7 @@ mod tests {
     fn retained_and_replayed_words_must_fit_the_original_width() {
         let f = Field::select(&[0x12; 32]).unwrap();
         for n in 1..=32 {
-            let graph = Graph::parse(format!(
+            let graph = Plan::parse(&format!(
                 "NO-NAT-1 {}\nv\nk 1\nv\nk 2\nv\nadd 0 1 2\nmul 2 3 4\n",
                 n * 16
             ))
@@ -615,7 +607,7 @@ mod tests {
             assert!(tape.expand(&input).is_err()); // scaling overflows
             input[0] -= 1;
             let words = tape.expand(&input).unwrap();
-            assert!(graph.events.iter().all(|e| record::exact(e, &words)));
+            assert!(graph.gates.iter().all(|e| record::exact(e, &words)));
             check_laws(&f, &graph, words);
             input[0] = RADIX;
             assert!(tape.expand(&input).is_err());

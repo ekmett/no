@@ -1,15 +1,9 @@
 //! STARKs for the bounded natural-number IR. Public coefficients and the
 //! complete wiring are transcript inputs. The verifier never sees the
 //! assignment file. Winterfell's trace is unmasked, so treat all data as public.
-#[path = "record.rs"]
-pub mod record;
-#[path = "tiles.rs"]
 pub mod tiles;
-use super::{Coin, Engine, Hash, Tree, B};
-use std::{
-    fs,
-    io::{self, Read},
-};
+use super::{Coin, Engine, Hash, Input, Tree, Verified, B};
+
 use winterfell::{
     math::{FieldElement, ToElements},
     AcceptableOptions, Air, AirContext, Assertion, EvaluationFrame, Proof, ProofOptions, Prover,
@@ -17,7 +11,10 @@ use winterfell::{
 };
 
 const LEN: usize = 32;
-use record::{digits, RADIX};
+use crate::{
+    plan::{self, Gate as Op, Instruction},
+    record::{digits, RADIX},
+};
 const LAST: usize = LEN - 2;
 
 #[derive(Clone, Copy)]
@@ -84,18 +81,7 @@ impl Plan {
         id
     }
     fn parse(source: String) -> Result<Self, String> {
-        if source.len() > 262144 {
-            return Err("statement exceeds 256 KiB".into());
-        }
-        let mut lines = source.lines();
-        let bits: usize = lines
-            .next()
-            .and_then(|s| s.strip_prefix("NO-NAT-1 "))
-            .and_then(|s| s.parse().ok())
-            .ok_or("invalid header")?;
-        if !(16..=512).contains(&bits) || bits % 16 != 0 {
-            return Err("invalid AIR width".into());
-        }
+        let (bits, instructions) = plan::instructions(&source)?;
         let n = bits / 16;
         let mut p = Self {
             source: String::new(),
@@ -108,56 +94,50 @@ impl Plan {
         };
         // Gate-private slack registers are never addressable by the source.
         let mut ids = Vec::new();
-        for line in lines {
-            let arg = |s: &str| {
-                s.parse::<usize>()
-                    .ok()
-                    .and_then(|i| ids.get(i).copied())
-                    .ok_or("invalid wire")
-            };
-            let fields: Vec<_> = line.split_whitespace().collect();
-            let gate = match fields.as_slice() {
-                ["v"] => {
+        for instruction in instructions {
+            let gate = match instruction? {
+                Instruction::Wire(None) => {
                     let id = p.unknown();
                     ids.push(id);
                     p.inputs.push(id);
                     None
                 }
-                ["k", s] => {
+                Instruction::Wire(Some(s)) => {
                     ids.push(p.words.len());
                     p.words
                         .push(digits(s, n)?.into_iter().map(Cell::Const).collect());
                     None
                 }
-                ["eq", x, y] => Some(Gate::Equal(arg(x)?, arg(y)?)),
-                ["ne", x, y] => {
-                    let col = p.width;
-                    p.width += 1;
-                    Some(Gate::Different(arg(x)?, arg(y)?, col))
-                }
-                [op @ ("lt" | "le"), x, z] => Some(Gate::Add {
-                    x: arg(x)?,
-                    y: p.unknown(),
-                    z: arg(z)?,
-                    carry: p.regs(n - 1, 1),
-                    slack: true,
-                    strict: *op == "lt",
+                Instruction::Gate(op) => Some(match op {
+                    Op::Eq([x, y]) => Gate::Equal(ids[x], ids[y]),
+                    Op::Ne([x, y]) => {
+                        let col = p.width;
+                        p.width += 1;
+                        Gate::Different(ids[x], ids[y], col)
+                    }
+                    Op::Lt([x, z]) | Op::Le([x, z]) => Gate::Add {
+                        x: ids[x],
+                        y: p.unknown(),
+                        z: ids[z],
+                        carry: p.regs(n - 1, 1),
+                        slack: true,
+                        strict: matches!(op, Op::Lt(_)),
+                    },
+                    Op::Add([x, y, z]) => Gate::Add {
+                        x: ids[x],
+                        y: ids[y],
+                        z: ids[z],
+                        carry: p.regs(n - 1, 1),
+                        slack: false,
+                        strict: false,
+                    },
+                    Op::Mul([x, y, z]) => Gate::Mul {
+                        x: ids[x],
+                        y: ids[y],
+                        z: ids[z],
+                        carry: p.regs(n - 1, 24),
+                    },
                 }),
-                ["add", x, y, z] => Some(Gate::Add {
-                    x: arg(x)?,
-                    y: arg(y)?,
-                    z: arg(z)?,
-                    carry: p.regs(n - 1, 1),
-                    slack: false,
-                    strict: false,
-                }),
-                ["mul", x, y, z] => Some(Gate::Mul {
-                    x: arg(x)?,
-                    y: arg(y)?,
-                    z: arg(z)?,
-                    carry: p.regs(n - 1, 24),
-                }),
-                _ => return Err("invalid gate".into()),
             };
             if let Some(g) = gate {
                 p.gates.push(g);
@@ -275,8 +255,8 @@ impl Plan {
                     if slack {
                         let mut borrow = c;
                         let mut v = Vec::new();
-                        for i in 0..n {
-                            let d = RADIX + words[z][i] - words[x][i] - borrow;
+                        for (&total, &part) in words[z].iter().zip(&words[x]) {
+                            let d = RADIX + total - part - borrow;
                             v.push(d % RADIX);
                             borrow = 1 - d / RADIX;
                         }
@@ -473,21 +453,9 @@ fn verify(plan: Plan, data: &[u8], opts: ProofOptions) -> Result<(), String> {
     Ok(())
 }
 
-pub fn run(args: &[String], opts: ProofOptions) -> Result<(), String> {
-    let ioerr = |e: io::Error| e.to_string();
-    let plan = Plan::parse(fs::read_to_string(&args[2]).map_err(ioerr)?)?;
-    let prove = args[1] == "prove-air";
-    let data = if prove {
-        let mut witness = String::new();
-        io::stdin().read_to_string(&mut witness).map_err(ioerr)?;
-        produce(&plan, &witness, &opts)?
-    } else {
-        fs::read(&args[3]).map_err(ioerr)?
-    };
+pub fn run(src: &str, input: Input<'_>, opts: ProofOptions) -> Result<Verified, String> {
+    let plan = Plan::parse(src.to_owned())?;
+    let data = input.bytes(|text| produce(&plan, text, &opts))?;
     verify(plan, &data, opts)?;
-    if prove {
-        fs::write(&args[3], &data).map_err(ioerr)?;
-    }
-    println!("verified arithmetic, {} bytes", data.len());
-    Ok(())
+    Ok(Verified::new(data, "arithmetic"))
 }

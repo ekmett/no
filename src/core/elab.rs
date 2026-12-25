@@ -3,7 +3,6 @@
 //! A hole is an opaque symbol during conversion. The kernel rejects symbols.
 #[path = "coverage.rs"]
 pub mod coverage;
-discovery_module!(relational, "relational.rs");
 use crate::lf::{Binder, Id, Kernel, Node::*, INT, KIND, NAT, TYPE};
 use crate::usage::{Qty, Tape, Use};
 use std::collections::{HashMap, HashSet};
@@ -31,6 +30,63 @@ pub struct Goal {
     pub names: Vec<String>,
     pub grades: Vec<Qty>,
     pub domains: Vec<Id>,
+}
+
+/// Scope a set of LF matching equations to one kernel and one derivation.
+/// The caller supplies the traversal. Matching alone never certifies a term.
+pub fn matching<T>(k: &mut Kernel, run: impl FnOnce(&mut Matcher<'_>) -> T) -> T {
+    let written = HashSet::new();
+    run(&mut Matcher(Elab::new(k, &written, &[], None)))
+}
+
+pub struct Matcher<'a>(Elab<'a>);
+
+impl Matcher<'_> {
+    pub fn kernel(&mut self) -> &mut Kernel {
+        self.0.k
+    }
+
+    pub fn fresh(&mut self, head: Id, position: usize, depth: usize) -> Id {
+        self.0.fresh_at(head, position, depth)
+    }
+
+    pub fn normal(&mut self, term: Id, depth: usize) -> Result<Id, String> {
+        self.0.normal(term, depth)
+    }
+
+    /// Reject rigid clashes early. A successful match can still have
+    /// equations to discharge by subsequent matches and final checking.
+    pub fn constrain(&mut self, lhs: Id, rhs: Id, depth: usize) -> Result<bool, String> {
+        if !self.0.compatible(lhs, rhs, depth)? {
+            return Ok(false);
+        }
+        self.0.constrain(lhs, rhs, depth)?;
+        Ok(true)
+    }
+
+    pub fn finish(&mut self, term: Id) -> Result<Id, String> {
+        self.0.copy(term, 0, 0, None, true)
+    }
+
+    /// Commit on Some. On rejection or error the next alternative sees the
+    /// original equations and kernel arena, but work still consumes fuel.
+    pub fn attempt<T>(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> Result<Option<T>, String>,
+    ) -> Result<Option<T>, String> {
+        let mark = self.0.k.mark();
+        let holes = self.0.holes.clone();
+        let pending = self.0.pending.clone();
+        let solved = self.0.solved;
+        let result = run(self);
+        if !matches!(result, Ok(Some(_))) {
+            self.0.k.discard_failed(mark);
+            self.0.holes = holes;
+            self.0.pending = pending;
+            self.0.solved = solved;
+        }
+        result
+    }
 }
 
 struct Elab<'a> {
@@ -1248,4 +1304,46 @@ pub fn match_block(
     } else {
         Err("context mismatch".into())
     }
+}
+
+#[test]
+fn rejected_matches_restore_outer_bindings() -> Result<(), String> {
+    let mut k = Kernel::new(10_000);
+    matching(&mut k, |m| {
+        let a = m.fresh(TYPE, 1, 0);
+        let b = m.fresh(TYPE, 2, 0);
+        let rejected = m.attempt(|m| {
+            assert!(m.constrain(a, NAT, 0)?);
+            let failed = m.attempt::<()>(|m| {
+                assert!(m.constrain(b, INT, 0)?);
+                Err("reject".into())
+            });
+            assert!(failed.is_err());
+            assert_eq!(m.finish(a)?, NAT);
+            assert!(m.finish(b).is_err());
+            Ok(None::<()>)
+        })?;
+        assert!(rejected.is_none());
+        assert!(m.finish(a).is_err());
+        assert!(m.finish(b).is_err());
+        m.attempt(|m| {
+            assert!(m.constrain(a, INT, 0)?);
+            Ok(Some(()))
+        })?;
+        assert_eq!(m.finish(a)?, INT);
+        Ok(())
+    })
+}
+
+#[test]
+fn rejected_matches_still_cost_fuel() {
+    let mut k = Kernel::new(1);
+    matching(&mut k, |m| {
+        let rejected = m.attempt::<()>(|m| {
+            m.kernel().tick()?;
+            Ok(None)
+        });
+        assert_eq!(rejected, Ok(None));
+        assert!(m.kernel().tick().is_err());
+    });
 }

@@ -191,18 +191,18 @@ checks the result derivation independently as live evidence. Run
 
 ### Explicit LF graphs
 
-The [exporter](../src/core_text.rs) traverses the checked type and
+The [exporter](../src/core/core_text.rs) traverses the checked type and
 definition in postorder. It retains the de Bruijn indices, inserted
 arguments and binder grades. The verifier reconstructs a certificate
 directly from this graph. It never reads a claimed acceptance bit.
 Run the following from the repository root.
 
 ```sh
-(cd formal && lake build no-check)
+(cd formal && lake build no-lean)
 d=$(mktemp -d)
 target/release/no --core contradict examples/units.no > "$d/term.core"
-formal/.lake/build/bin/no-check --core "$d/term.core"
-python3 tests/core.py target/release/no formal/.lake/build/bin/no-check
+formal/.lake/build/bin/no-lean --core "$d/term.core"
+python3 tests/core.py target/release/no formal/.lake/build/bin/no-lean
 ```
 
 The `NO-CORE-1` graph uses zero-based references to earlier nodes.
@@ -213,7 +213,7 @@ are excluded. Declared atomic sorts receive distinct indices in
 first-occurrence order. The exporter leaves lambda bodies unreduced.
 
 [Rust LF replay](../src/verify.rs) checks source and supplied terms.
-The [core exporter](../src/core_text.rs) covers a subset of that language.
+The [core exporter](../src/core/core_text.rs) covers a subset of that language.
 It excludes the private `Kind` classifier, search `Symbol` nodes and
 signed integers. Opaque constants must be atomic sorts or supported
 natural primitives. This excludes opaque inhabitants, indexed family
@@ -265,13 +265,13 @@ exhausted interval has only true instances. The statement is limited
 to that interval. The verifier of a proposed counterexample need not
 establish minimality.
 
-Build `no-check` with `(cd formal && lake build no-check)` from the root.
+Build `no-lean` with `(cd formal && lake build no-lean)` from the root.
 It also reads [one explicit natural query](../examples/counterexample.no)
 and the corresponding certificate.
 
 ```sh
 target/release/no --proof examples/counterexample.no > counter.proof
-formal/.lake/build/bin/no-check examples/counterexample.no counter.proof
+formal/.lake/build/bin/no-lean examples/counterexample.no counter.proof
 ```
 
 The [reader](FindText.lean) accepts a single `%find` with an explicit
@@ -281,7 +281,7 @@ Use `lt`, `ne`, `&`, parenthesized negation and parenthesized binary
 are outside this reader. Its [soundness result](Counterexample.lean)
 starts with decoded claims and answers.
 
-Run `python3 tests/indexed.py target/release/no formal/.lake/build/bin/no-check`
+Run `python3 tests/indexed.py target/release/no formal/.lake/build/bin/no-lean`
 for 432 comparisons with
 the implementation. The corpus uses all three grades, closed comparisons,
 conjunctions and refutations, including exact values beyond 256 bits.
@@ -291,8 +291,8 @@ For a separate host, pass the output of
 
 ### Executable integer checker
 
-Build with `cd formal && lake build no-check`. Run the resulting
-`.lake/build/bin/no-check PLAN RECORD` on canonical ASCII files emitted
+Build with `cd formal && lake build no-lean`. Run the resulting
+`.lake/build/bin/no-lean PLAN RECORD` on canonical ASCII files emitted
 by `no --air` and `no --air-witness`. It accepts one or more revisions
 in each record file and prints the public residual exponent on success.
 Additional plan and record pairs can be passed in the same invocation.
@@ -307,13 +307,13 @@ The [ASCII reader](PlanText.lean), compiler and runtime remain trusted.
 This checker does not interpret LF or verify cryptographic openings.
 
 From the repository root, [compare the implementations](../tests/record.py)
-with `python3 tests/record.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-check`.
+with `python3 tests/record.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-lean`.
 The tests span every supported width, altered constants and outputs,
 overflow, invalid addresses and multi-revision records.
 
 ### Checking a source relation
 
-`no-check --relation SOURCE PLAN RECORD` takes one transparent family
+`no-lean --relation SOURCE PLAN RECORD` takes one transparent family
 over natural arguments, one `%query`, an exported arithmetic plan and
 one assignment. On success it prints a closed `%check decide` command
 for replay with `no --verify-proof`. See the [worked run](../README.md#independent-verification).
@@ -323,7 +323,7 @@ and parenthesized binary applications of `add` and `mul`. Arguments may
 be literal naturals, `_`, or repeated named logic variables.
 
 To supply an answer without choosing wire positions, use
-`no-check --relation-values SOURCE PLAN ANSWER`. Write one `$values`
+`no-lean --relation-values SOURCE PLAN ANSWER`. Write one `$values`
 line with all the query arguments in order, including literals and
 each occurrence of a repeated variable. For example, `$values 7 24 25`
 answers `%query triple _ _ 25.`. The command reconstructs the arithmetic
@@ -341,7 +341,7 @@ and serialization are still outside the theorem.
 
 ### Linking a particular arithmetic derivation
 
-`no-check --link-relation GRAPH SOURCE PLAN RECORD` checks one proposed
+`no-lean --link-relation GRAPH SOURCE PLAN RECORD` checks one proposed
 ground `decide` proof against the exact source relation and record.
 [ArithmeticLink.lean](ArithmeticLink.lean) reconstructs the instantiated
 syntax from the scalar formula and prepared values. It proves that the
@@ -371,15 +371,15 @@ original wire numbers and covers saturation at the word limit.
 to that original record. Its `no_side` theorem discharges all side
 comparison requirements of the compiled gates.
 
-`no-check --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD` accepts
+`no-lean --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD` accepts
 one full `$values` line or a [compact `$boundary` line](../PROOFS.md#compact-integer-openings)
 for the expanded plan. [BoundaryPlan.lean](BoundaryPlan.lean) derives the
 affine definitions from that plan, counting every use including comparisons.
-[BoundaryText.lean](BoundaryText.lean) fills the retained slots, replays
-the definitions with the original width bound and checks the recovered
-assignment. Both paths reach [CompareText.lean](CompareText.lean), which
-checks the ring plan against the independently compiled one and links
-the full assignment to the original scalar LF evidence.
+[BoundaryText.lean](BoundaryText.lean) fills the retained slots and replays
+the definitions with the original width bound. Both paths reach
+[CompareText.lean](CompareText.lean), which checks the ring plan against
+the independently compiled one, checks every original gate and bound,
+and links the full assignment to the original scalar LF evidence.
 
 Lean checks the decoded claim independently of the Rust proof verifier.
 The [worked example](../PROOFS.md#comparisons-as-ring-equations) runs
@@ -414,7 +414,7 @@ term tests](../tests/term_air.py) with the checker as the third argument
 to compare both implementations.
 
 ```sh
-python3 tests/term_air.py target/release/no proof/target/release/no-proof formal/.lake/build/bin/no-check
+python3 tests/term_air.py target/release/no proof/target/release/no-proof formal/.lake/build/bin/no-lean
 ```
 
 This is independent verification of a disclosed witness. The proof of
@@ -441,7 +441,7 @@ serialized Winterfell proof verification to the modeled row equations.
 
 ### Checking a candidate stream
 
-`no-check --candidates DIGESTS` reads up to 100,000 SHAKE outputs in
+`no-lean --candidates DIGESTS` reads up to 100,000 SHAKE outputs in
 counter order, one 32-byte value per line written as 64 lowercase hex
 digits in byte order. Each half is a little-endian integer. It returns
 the first successful index (counting from one), the modulus and the
@@ -449,7 +449,7 @@ canonical root of order 2^128. Supply independently generated digests.
 For integration, run
 
 ```sh
-python3 tests/late.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-check
+python3 tests/late.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-lean
 ```
 
 [Proth.lean](Proth.lean) proves the criterion for these candidates over
@@ -544,42 +544,42 @@ counting argument under explicit oracle and challenge assumptions.
 
 | Theorem | Statement | Implementation to compare |
 | --- | --- | --- |
-| [No.Kernel.target_sort](Kernel.lean) | A result is an object type or comes from application of a kinded product. | [Checker](../src/lf.rs) and [generated products](../src/data.rs) |
+| [No.Kernel.target_sort](Kernel.lean) | A result is an object type or comes from application of a kinded product. | [Checker](../src/core/lf.rs) and [generated products](../src/core/data.rs) |
 | [No.Kernel.no_large_elimination](Kernel.lean) | In either phase, no modeled rule other than application can return `type` itself. | [Replay tests](../tests/replay.py) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |
-| [No.Descent.terminating and application](Descent.lean) | A strict constructor-subtree check implies well-founded recursive calls for the pattern model. All three STLC preservation premises decrease on evaluation derivations. | [Structural check](../src/modes.rs) |
-| [No.Freeze.scan_iff and stable](Freeze.lean) | A successful scan computes the dependency closure. Accepting additional edges within that closure keeps it unchanged. The graph is an input to the theorem. | [Family freezing](../src/freeze.rs) |
-| [No.Worlds.accepts_iff and transport](Worlds.lean) | Reachability agrees with segmentation into whole context blocks. Admitting worlds transport a legal prefix. The individual dependent block checks are parameters. | [Regular contexts](../src/worlds.rs) |
+| [No.Descent.terminating and application](Descent.lean) | A strict constructor-subtree check implies well-founded recursive calls for the pattern model. All three STLC preservation premises decrease on evaluation derivations. | [Structural check](../src/core/modes.rs) |
+| [No.Freeze.scan_iff and stable](Freeze.lean) | A successful scan computes the dependency closure. Accepting additional edges within that closure keeps it unchanged. The graph is an input to the theorem. | [Family freezing](../src/core/freeze.rs) |
+| [No.Worlds.accepts_iff and transport](Worlds.lean) | Reachability agrees with segmentation into whole context blocks. Admitting worlds transport a legal prefix. The individual dependent block checks are parameters. | [Regular contexts](../src/core/worlds.rs) |
 | [No.Coverage.output_coverage](CoverageMatrix.lean) | Given a returned constructor at the output type, a matching clause substitution agrees on the previously known columns. | [Projection and tests](../TWELF.md#output-coverage) |
 | [No.Coverage.branches_iff and all_cases](CoverageMatrix.lean) | The independent matrix checker covers every simultaneous constructor choice and every assignment satisfying its index constraints. | [Coverage projection](../TWELF.md#input-coverage) |
-| [No.Coverage.sound and head_coverage](Coverage.lean) | A checked index refinement covers all satisfying instances of that symbolic row. Matching STLC derivations have compatible outer heads. | [Direct input coverage](../src/coverage.rs) |
-| [No.Modes.valid_clause and schedule](Modes.lean) | Known inputs and previously observed outputs determine the next call's inputs up to conversion. The pattern model assumes the stated constructor cancellation laws. | [Mode checker](../src/modes.rs) |
+| [No.Coverage.sound and head_coverage](Coverage.lean) | A checked index refinement covers all satisfying instances of that symbolic row. Matching STLC derivations have compatible outer heads. | [Direct input coverage](../src/core/coverage.rs) |
+| [No.Modes.valid_clause and schedule](Modes.lean) | Known inputs and previously observed outputs determine the next call's inputs up to conversion. The pattern model assumes the stated constructor cancellation laws. | [Mode checker](../src/core/modes.rs) |
 | [No.Stlc.Hoas.run_iff and beta_index](Hoas.lean) | Object evaluation agrees with the canonical LF rules and object substitution corresponds to LF beta reduction. | [Higher-order signature](../examples/stlc.no) |
 | [No.Stlc.Hoas.typed_iff and linear_preservation](Adequacy.lean) | Canonical typing reconstructs a de Bruijn typing. The result retains exactly the same live LF hypotheses. | [Generated syntax and proofs](StlcCases.lean) |
 | [No.Stlc.Hoas.verified](HoasUsage.lean) | Replacing each object variable by an erased term and a linear typing hypothesis preserves the resource trace and residual of the scheduled result. | [Open typing examples](../examples/linear-stlc.no) |
 | [No.Totality.total and No.Stlc.Schedule.complete_linear](Totality.lean) | An interpreter for covered, decreasing rule trees with justified outputs succeeds at sufficient depth. The STLC instance preserves exact linear residuals. | [Typed rule trees](../TWELF.md#totality-of-a-typed-rule-tree) |
 | [No.Stlc.Of.open_iff and open_preservation](StlcUsage.lean) | The open checker consumes exactly the free occurrences. Preservation returns a certificate with the same residual. | [Linear STLC](../examples/linear-stlc.no) |
 | [No.Stlc.total, total_linear and unique](Stlc.lean) | Derivation-directed preservation in the STLC model and determinism of evaluation. | [Language semantics](../TWELF.md) |
-| [No.Skew.lookup_iff and capture](Skew.lean) | Skew-tree lookup agrees with a flat environment and quotation increases the index by the number of intervening binders. The model abstracts arena allocation and uses mathematical sizes. | [NbE environments](../src/nbe.rs) |
+| [No.Skew.lookup_iff and capture](Skew.lean) | Skew-tree lookup agrees with a flat environment and quotation increases the index by the number of intervening binders. The model abstracts arena allocation and uses mathematical sizes. | [NbE environments](../src/core/nbe.rs) |
 | [No.Core.preserve and recheck](Preservation.lean) | An ungraded certificate retains its type through finite sequences of principal reductions under all term constructors. | [Object checker](Checker.lean) |
 | [No.Multiplicity.specializes and compose_iff](Multiplicity.lean) | Successful universal checks specialize at every assignment. Composition scales its input grade by the two argument grades. | [Concrete instances](../tests/multiplicity.py) |
 | [No.Explicit.text_sound and reject_void](CoreText.lean) | Every accepted text has checked evidence of its decoded goal and a closed residual. No such text can have decoded goal `void`. | [Graph tests](../tests/core.py) |
-| [No.Levels.same and address](Levels.lean) | Clearing a linear slot and removing its lexical level leave corresponding residuals. | [LF residual](../src/lf.rs) |
+| [No.Levels.same and address](Levels.lean) | Clearing a linear slot and removing its lexical level leave corresponding residuals. | [LF residual](../src/core/lf.rs) |
 | [No.Levels.accepts_eq and rejects_void](Lexical.lean) | Reinserting erased type binders gives an equivalent checker for the core fragment. | [Generated comparisons](UsageCases.lean) |
 | [No.Quantitative.sound and linear_once](Quantitative.lean) | Accepted evidence has the goal type and balances the computed flow on each path. | [Generated comparisons](UsageCases.lean) |
 | [No.Certification.checked_iff and frequent](Certification.lean) | The scalar and sampled record criteria imply acceptance of the ground decision by the executable quantitative checker. | [Arithmetic certificates](Scalar.lean) |
 | [No.Core.Has.substTy](Core.lean) | Simultaneous type substitution preserves typing under impredicative binders. | [Type parameters](../LF.md#eliminator-result-sorts) |
-| [No.Core.Has.weaken and Has.subst](Core.lean) | Term weakening and capture-avoiding substitution preserve typing. | [Kernel rewriting](../src/lf.rs) |
-| [No.Core.walk_fixed, closed_subst and closed_shift](Scope.lean) | A binder traversal protecting all loose variables is the identity. In particular substitution and shifting can reuse closed core terms. The Rust implementation additionally deals with unresolved symbols. | [Scope cache](../src/lf.rs) |
+| [No.Core.Has.weaken and Has.subst](Core.lean) | Term weakening and capture-avoiding substitution preserve typing. | [Kernel rewriting](../src/core/lf.rs) |
+| [No.Core.walk_fixed, closed_subst and closed_shift](Scope.lean) | A binder traversal protecting all loose variables is the identity. In particular substitution and shifting can reuse closed core terms. The Rust implementation additionally deals with unresolved symbols. | [Scope cache](../src/core/lf.rs) |
 | [No.Core.unpack_hide](Core.lean) | With the typing premises of a hidden package and handler, the unpack and its principal reduct have the same outer result type. | [Small projection](../tests/lf.py) |
 | [No.Core.Has.sound](Core.lean) | Every derivation in a valid context has a true interpretation. In particular there are no closed inhabitants of `void` or `lt 1 0`. | [Negative tests](../tests/consistency.py) and [positive examples](../tests/lf.py) |
-| [No.Usage.balance, binder_once and agree](Usage.lean) | All paths of an accepted flow have the same counts, with one use per discharged linear binder. | [Residual checking](../src/lf.rs) |
+| [No.Usage.balance, binder_once and agree](Usage.lean) | All paths of an accepted flow have the same counts, with one use per discharged linear binder. | [Residual checking](../src/core/lf.rs) |
 | [No.Projection.residual_bound](Projection.lean) | Bounded unsigned wires give signed equality, sum and product residuals of the stated sizes. | [Projection bounds](../SOUNDNESS.md) |
-| [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/variable.rs) |
+| [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/field.rs) |
 | [No.Lowering.compile_iff](Lowering.lean) | The emitted gate plan and resolved scalar clauses have the same bounded assignments. | [Clause expansion](../src/air.rs) |
-| [No.Index.instantiate](Index.lean) | Instantiating an indexed proposition substitutes the actual natural into its meaning. | [Substitution](../src/lf.rs) |
+| [No.Index.instantiate](Index.lean) | Instantiating an indexed proposition substitutes the actual natural into its meaning. | [Substitution](../src/core/lf.rs) |
 | [No.Index.verified and refutes_fiber](IndexedUsage.lean) | Accepted evidence is sound under a valid context. A checked counterexample refutes its own instance. | [Counterexamples](../examples/refute.no) |
 | [No.Index.least and exhausted](Find.lean) | Successful bounded search returns the least false natural instance. Exhaustion certifies only the scanned range. | [Search comparisons](../tests/indexed.py) |
 | [No.Index.accept_sound and accepts_first](Counterexample.lean) | A passing answer has the requested name and refutes the fiber within the bound. The least false instance always gives such an answer for a well-scoped query. | [Counterexample reader](FindText.lean) |
@@ -589,14 +589,14 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Judgment.iff_record and frequent_to_decide](Judgment.lean) | Logical inhabitation coincides with a bounded completion for the specific triangle family. The sampled counting criterion implies a checked ground decision in the core. | [One source definition](../examples/pythagoras.no) |
 | [No.Triangle.checked_iff and wrong_pair_count](Triangle.lean) | Characterization of both solutions and the deterministic projection bound for a fixed invalid record. | [Triangle exports](TrianglePlans.lean) |
 | [No.Encoding.unique_opening](Encoding.lean) | For one decoded plan, equal commitment input bytes imply the same nonce, all the same wire values, and the same input assignment. | [Streaming encoding](../proof/src/record.rs) and [cross-check](../proof/examples/check_encoding.rs) |
-| [No.Postfix.certificate and sound](Postfix.lean) | Passing instruction streams build typed quantitative evidence and consume every linear input once on every path. | [Term instructions](../proof/src/search/term.rs) |
+| [No.Postfix.certificate and sound](Postfix.lean) | Passing instruction streams build typed quantitative evidence and consume every linear input once on every path. | [Term instructions](../proof/src/comparison/search/term.rs) |
 | [No.Footprint.equivalent and stack_iff](Footprint.lean) | A resource mask fits precisely when residual checking can succeed. Full consumption gives the full mask. | [Residual checker](Usage.lean) |
 | [No.Stack.typed](Stack.lean) | A valid stack trace from empty to a single goal with all resources yields a typed body with one use per linear input on every path. | [Term checker](Postfix.lean) |
-| [No.Selector.one_hot](Selector.lean) | Boolean flags and the Boolean idle complement select at most one opcode when small counts embed injectively. | [Opcode flags](../proof/src/search/term.rs) |
+| [No.Selector.one_hot](Selector.lean) | Boolean flags and the Boolean idle complement select at most one opcode when small counts embed injectively. | [Opcode flags](../proof/src/comparison/search/term.rs) |
 | [No.StackAir.accepted](StackAir.lean) | Selected per-slot field updates enforce stack operations and resource masks. | [Additive stack](Stack.lean) |
-| [No.StackSignals.evidence](StackSignals.lean) | The 12-slot transition equations, boundary conditions and public type assumptions imply an accepted postfix witness. | [Field transitions](../proof/src/search/term.rs) |
+| [No.StackSignals.evidence](StackSignals.lean) | The 12-slot transition equations, boundary conditions and public type assumptions imply an accepted postfix witness. | [Field transitions](../proof/src/comparison/search/term.rs) |
 | [No.Proth.prime and radix](Proth.lean) | The candidate criterion implies primality and the exact power-of-two root orders. | [Checking the field](PrimeCheck.lean) |
-| [No.PrimeCheck.accepted and fft_root](PrimeCheck.lean) | The executable candidate test supplies the modular and field root conditions. | [Runtime selection](../proof/src/variable.rs) |
+| [No.PrimeCheck.accepted and fft_root](PrimeCheck.lean) | The executable candidate test supplies the modular and field root conditions. | [Runtime selection](../proof/src/field.rs) |
 | [No.CandidateMask.pack_unpack, unpack_pack and same_iff](CandidateMask.lean) | The first 128-bit word splits into a 124-bit candidate index and four discarded bits, with equal indices precisely for equal candidate moduli. | [Transcript experiment](../tests/late.py) |
 | [No.Candidates.first and ring_evidence](Candidates.lean) | The chosen pair is the first success. Distinct accepted moduli supply the size and coprimality hypotheses of the projection bound. | [Differential test](../tests/late.py) |
 | [No.Compare.compile_iff](Compare.lean) | Every prepared satisfying record has exactly one bounded extension satisfying the ring equations. | [Width and mutation tests](../tests/ring.py) |
@@ -604,55 +604,55 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ArithmeticLink.text_sound and frequent_link](ArithmeticLink.lean) | A successful four-way link supplies a checked ground judgment. The same link follows conditionally from the sampled-trace assumptions. | [Text reader](ArithmeticText.lean) |
 | [No.TermLink.physical_compact and physical_masks](TermLink.lean) | Both physical stack models imply closed LF evidence after restoring the public telescope. | [Link tests](../tests/core.py) |
 | [No.TermLink.sound](LinkedText.lean) | Linked acceptance ties the graph's decoded claim and syntax to the reconstructed instruction stream. | [Swap replay](../PROOFS.md) |
-| [No.Compact.recover and checked](Compact.lean) | Push counts recover disjoint resource sets and unrestricted application forbids argument captures. | [Arrow-only instructions](../proof/src/search/term.rs) |
-| [No.Counters.accepted](Counters.lean) | With injective counts through 65,535, a valid compact trace produces an accepted witness. | [Compact counter layout](../proof/src/search/term.rs) |
+| [No.Compact.recover and checked](Compact.lean) | Push counts recover disjoint resource sets and unrestricted application forbids argument captures. | [Arrow-only instructions](../proof/src/comparison/search/term.rs) |
+| [No.Counters.accepted](Counters.lean) | With injective counts through 65,535, a valid compact trace produces an accepted witness. | [Compact counter layout](../proof/src/comparison/search/term.rs) |
 | [No.Record.check_iff and rejected_count](Record.lean) | Exact checking is equivalent to the decoded relation. For a prepared record that fails, the full-domain trace theorem bounds accepting characteristics. | [Independent reader](CheckRecord.lean) and [runtime](../proof/src/record.rs) |
 | [No.Bridge.complete, accepted_count and enough](Bridge.lean) | Exact acceptance implies linked modular acceptance. A fixed false assignment passes at most the public divisor bound, so exceeding it gives deterministic acceptance of the integer statement. | [Replay](../proof/src/record.rs) and [bounds](../proof/src/opening.rs) |
-| [No.Polynomial.Degree.zeros](Polynomial.lean) | A polynomial of degree at most d vanishing at more than d distinct points vanishes everywhere. | [Quotient check](../proof/src/padding.rs) |
-| [No.Air.trace_iff](Air.lean) | Arithmetic constraints on the lowered rows and exact side conditions are equivalent to the linked modular check, including arbitrary inactive payloads. | [Selectors](../proof/src/padding.rs) |
+| [No.Polynomial.Degree.zeros](Polynomial.lean) | A polynomial of degree at most d vanishing at more than d distinct points vanishes everywhere. | [Quotient check](../proof/src/field/padding.rs) |
+| [No.Air.trace_iff](Air.lean) | Arithmetic constraints on the lowered rows and exact side conditions are equivalent to the linked modular check, including arbitrary inactive payloads. | [Selectors](../proof/src/field/padding.rs) |
 | [No.Air.false_trace_count](Air.lean) | The full-domain quotient check on linked, covered, degree-bounded traces inherits the public bound on accepting characteristics. | [Projection soundness](../SOUNDNESS.md) |
-| [No.Fingerprint.collisions](Fingerprint.lean) | Two distinct fixed columns with n real wires pass the scaled multilinear and Horner equality at fewer than n distinct admissible challenges, regardless of aligned length. | [Integer and field opening](../proof/src/link.rs) |
-| [No.column_link](Link.lean) | Low-bit-first multilinear folding, scaled by the product of the denominators, equals the Horner fingerprint of the first 2^depth values. The challenge lies outside the subgroup. | [Column link](../proof/src/link.rs) |
+| [No.Fingerprint.collisions](Fingerprint.lean) | Two distinct fixed columns with n real wires pass the scaled multilinear and Horner equality at fewer than n distinct admissible challenges, regardless of aligned length. | [Integer and field opening](../proof/src/field/link.rs) |
+| [No.column_link](Link.lean) | Low-bit-first multilinear folding, scaled by the product of the denominators, equals the Horner fingerprint of the first 2^depth values. The challenge lies outside the subgroup. | [Column link](../proof/src/field/link.rs) |
 | [No.incremental](Replay.lean) | Reuse of previously checked gates is valid if every read, including the recorded output, agrees and all other gates are checked. | [Revision checking](../proof/src/record.rs) |
 | [No.independent](Replay.lean) | For one immutable assignment, checking two gate lists separately is equivalent to checking their concatenation. | [Parallel scheduler](../proof/src/record.rs) |
-| [No.glue](Replay.lean) | A cover by valid tiles yields a global assignment if all observations of each wire agree with its owner. | [Public boundaries](../proof/src/tiles.rs) |
-| [No.project](Replay.lean) | Exact gate satisfaction implies projected satisfaction under operations preserving addition and multiplication. Order and disequality remain exact. | [Runtime field](../proof/src/variable.rs) |
+| [No.glue](Replay.lean) | A cover by valid tiles yields a global assignment if all observations of each wire agree with its owner. | [Public boundaries](../proof/src/comparison/natural/tiles.rs) |
+| [No.project](Replay.lean) | Exact gate satisfaction implies projected satisfaction under operations preserving addition and multiplication. Order and disequality remain exact. | [Runtime field](../proof/src/field.rs) |
 | [No.agrees_on_trace](Mask.lean) | A vanishing-polynomial mask preserves every point where the vanishing factor is zero. | Alternative masking design |
 | [No.mask_translation](Mask.lean) | If a fixed linear observation map on masks is onto and all observed vanishing factors are nonzero, a bijection of mask choices makes any two data vectors agree on those observations. | Conditional hiding lemma |
-| [No.Composition.honest_mix, extract and trace_degree](Composition.lean) | Degree below n implies both terms fit below 2n. Two successful weights isolate their varying summand. Fitting both the plain and shifted column on enough nonzero points implies degree below n. | [Row composition](../proof/src/composition.rs) |
-| [No.Wiring.layout_agrees, transpose and pull_opening](Wiring.lean) | Scattering the Lagrange weights to shared wires and evaluating the resulting linear form gives the same opening as gathering the column and interpolating. | [Verifier wiring](../proof/src/deep.rs) |
+| [No.Composition.honest_mix, extract and trace_degree](Composition.lean) | Degree below n implies both terms fit below 2n. Two successful weights isolate their varying summand. Fitting both the plain and shifted column on enough nonzero points implies degree below n. | [Row composition](../proof/src/field/composition.rs) |
+| [No.Wiring.layout_agrees, transpose and pull_opening](Wiring.lean) | Scattering the Lagrange weights to shared wires and evaluating the resulting linear form gives the same opening as gathering the column and interpolating. | [Verifier wiring](../proof/src/field/deep.rs) |
 | [No.AffineTape.reconstruction, forward_trace and tape_opening](AffineTape.lean) | Ordered affine definitions uniquely reconstruct omitted wires under the original bounds and residual checks. Forward replay in the field gives the original rows. Pulling the opening back to retained wires preserves its value. | [Prover tape](../proof/src/tape.rs) |
 | [No.Boundary.ordered, included, private_slot and region](BoundaryPlan.lean) | The plan selects dependency-ordered original gates with variable destinations. In-scope addresses give a valid affine region. | [Tape selection](../proof/src/tape.rs) |
-| [No.Boundary.reconstructed and roundtrip](BoundaryText.lean) | Packing and replaying the boundary of a checked record recovers its full assignment. Successful reconstruction checks every original gate and bound. | [Boundary replay](../proof/src/tape.rs) |
+| [No.Boundary.reconstructed, roundtrip and unique_payload](BoundaryText.lean) | Packing and replaying the boundary of a checked record recovers its full assignment. Only one retained vector reconstructs that assignment. | [Boundary replay](../proof/src/tape.rs) |
 | [No.Compare.text_evidence](CompareText.lean) | For either opening, the reconstructed ring record yields verified explicit evidence and the original source claim. | [Cross-checks](../tests/judgment.py) |
 | [No.LiveTape.released, transpose and live_opening](LiveTape.lean) | With valid actions and releases, the interleaved reverse sweep clears all weights and computes the same opening as interpolation on the original rows. | [Tape opening](../proof/src/opening.rs) |
-| [No.Streaming.reverse_lagrange and streamed_opening](Streaming.lean) | For distinct roots of unity and an outside point, prefix and suffix products supply the Lagrange weights in reverse order. Zero padding enters the suffix while the tape consumes only active rows. | [Weight generation](../proof/src/deep.rs) |
-| [No.Opening.agreement, opening and bad_points](Opening.lean) | Barycentric evaluation agrees with the degree-bounded interpolant. An exact divided-difference test fixes its claimed value. A wrong fixed column passes at fewer than n distinct outside points. | [Full-record opening](../proof/src/deep.rs) |
-| [No.Fri.complete](Fri.lean) | For every list of r challenges, a polynomial of degree below 2^r folds to a constant. | [Radix-two folds](../proof/src/fri.rs) |
+| [No.Streaming.reverse_lagrange and streamed_opening](Streaming.lean) | For distinct roots of unity and an outside point, prefix and suffix products supply the Lagrange weights in reverse order. Zero padding enters the suffix while the tape consumes only active rows. | [Weight generation](../proof/src/field/deep.rs) |
+| [No.Opening.agreement, opening and bad_points](Opening.lean) | Barycentric evaluation agrees with the degree-bounded interpolant. An exact divided-difference test fixes its claimed value. A wrong fixed column passes at fewer than n distinct outside points. | [Full-record opening](../proof/src/field/deep.rs) |
+| [No.Fri.complete](Fri.lean) | For every list of r challenges, a polynomial of degree below 2^r folds to a constant. | [Radix-two folds](../proof/src/field/fri.rs) |
 | [No.Fri.unique_close_challenge](Fri.lean) | If a vector differs from every degree ≤ 2n+1 polynomial on more than 2r opposite pairs, at most one challenge yields agreement with a degree ≤ n polynomial outside r pairs. | [FRI statement](../PROOFS.md#standalone-fri-openings) |
-| [No.Sampling.draw_count, child_bound and missed](Sampling.lean) | The exact number of accepted draw sequences is the number of accepted starting positions to the power of the draw count. An incorrect layer has a failing path unless a round drew its exceptional challenge. | [Query sampling](../proof/src/fri.rs) |
+| [No.Sampling.draw_count, child_bound and missed](Sampling.lean) | The exact number of accepted draw sequences is the number of accepted starting positions to the power of the draw count. An incorrect layer has a failing path unless a round drew its exceptional challenge. | [Query sampling](../proof/src/field/fri.rs) |
 | [No.Agreement.fold_gap](Agreement.lean) | When d+3r is below the number of pairs, at most r+1 challenges bring a far word within r errors of folded degree d. | [Correlated agreement](../SOUNDNESS.md#many-round-bound-for-inputs-far-from-the-code) |
-| [No.Proximity.path_agreement, lucky_count and draws512](Proximity.lean) | Excluding the bounded exceptional challenges, a far rate-one-half word passes at most a 2⁻¹³⁴ fraction of 512-draw sequences under the coset layout assumptions. | [Sampled verifier](../proof/src/fri.rs) |
-| [No.Batch.joint_gap and recover](Batch.lean) | Each nonexceptional mixture can be undone without enlarging the shared error set. | [Trace mixture](../proof/src/composition.rs) |
-| [No.Combined.query_bound](Combined.lean) | Without joint agreement, at most a 2⁻¹³⁴ fraction of query sequences pass under the regularity assumptions. | [Sampled paths](../proof/src/fri.rs) |
-| [No.Extraction.stable and outside_count](Extraction.lean) | Each outside challenge recovers the same nearby trace. A wrong prescribed trace allows fewer than n successful outside points. | [Outside checks](../proof/src/deep.rs) |
+| [No.Proximity.path_agreement, lucky_count and draws512](Proximity.lean) | Excluding the bounded exceptional challenges, a far rate-one-half word passes at most a 2⁻¹³⁴ fraction of 512-draw sequences under the coset layout assumptions. | [Sampled verifier](../proof/src/field/fri.rs) |
+| [No.Batch.joint_gap and recover](Batch.lean) | Each nonexceptional mixture can be undone without enlarging the shared error set. | [Trace mixture](../proof/src/field/composition.rs) |
+| [No.Combined.query_bound](Combined.lean) | Without joint agreement, at most a 2⁻¹³⁴ fraction of query sequences pass under the regularity assumptions. | [Sampled paths](../proof/src/field/fri.rs) |
+| [No.Extraction.stable and outside_count](Extraction.lean) | Each outside challenge recovers the same nearby trace. A wrong prescribed trace allows fewer than n successful outside points. | [Outside checks](../proof/src/field/deep.rs) |
 | [No.SampledTrace.rejected, invalid and triangle](SampledTrace.lean) | Nested cardinality bounds for a decoded record, resolved program and specific puzzle. | [Counting argument](../SOUNDNESS.md#composing-the-counts) |
-| [No.Coset.distinct, extension and clean](Coset.lean) | A certified half-power and noncolliding shift provide distinct extension points and the required opposite-pair order at every fold. The nonexceptional challenges remain a premise. | [Domain construction](../proof/src/deep.rs) |
-| [No.Coset.indexed_iff](Coset.lean) | Reducing the original query index modulo each current half length implements the repeated-squaring path, including changes of sign. | [Physical pair indices](../proof/src/fri.rs) |
-| [No.Montgomery.four_limbs, multiply and block_step](Montgomery.lean) | Low-limb cancellation, canonical reduction, encoded products and raw-block projection, including unreduced blocks below 2²⁵⁶. | [Field operations](../proof/src/variable.rs) |
-| [No.Limbs.scratch](Limbs.lean) | Four schoolbook additions and four cancellations fit the nine-word array. The remaining value fits four words. | [Multiplication accumulator](../proof/src/variable.rs) |
+| [No.Coset.distinct, extension and clean](Coset.lean) | A certified half-power and noncolliding shift provide distinct extension points and the required opposite-pair order at every fold. The nonexceptional challenges remain a premise. | [Domain construction](../proof/src/field/deep.rs) |
+| [No.Coset.indexed_iff](Coset.lean) | Reducing the original query index modulo each current half length implements the repeated-squaring path, including changes of sign. | [Physical pair indices](../proof/src/field/fri.rs) |
+| [No.Montgomery.four_limbs, multiply and block_step](Montgomery.lean) | Low-limb cancellation, canonical reduction, encoded products and raw-block projection, including unreduced blocks below 2²⁵⁶. | [Field operations](../proof/src/field.rs) |
+| [No.Limbs.scratch](Limbs.lean) | Four schoolbook additions and four cancellations fit the nine-word array. The remaining value fits four words. | [Multiplication accumulator](../proof/src/field.rs) |
 | [No.Borrow.result](Borrow.lean) | The two-borrow final subtraction selects a canonical four-word result satisfying the Montgomery congruence. | [Implementation comparison](../proof/examples/check_limbs.rs) |
-| [No.FFT.forward, inverse and extended](FFT.lean) | Recursive radix-two butterflies evaluate the polynomial. The inverse restores the input, and twisting and extending evaluate the interpolant on the shifted domain. | [Transforms](../proof/src/variable.rs) and [trace extension](../proof/src/padding.rs) |
-| [No.Butterfly.permuted and transformed](Butterfly.lean) | The single-swap bit reversal and increasing block-size stages on pure arrays give the same forward evaluations. | [Bit reversal and butterfly loop](../proof/src/variable.rs) |
-| [No.InPlace.partial_pass, sweeps_correct and forward](InPlace.lean) | Each updated butterfly leaves later inputs unchanged. Bit reversal followed by in-place sweeps in increasing block sizes evaluates the original polynomial. Natural addresses and exact field operations are assumed. | [In-place transform](../proof/src/variable.rs) |
-| [No.Digits.permutation](Digits.lean) | The packed field sum characterizes a permutation for groups of size 9 or 16, including possible modular wraparound. | [Sudoku weights](../proof/src/main.rs) |
-| [No.Sudoku.solution](Sudoku.lean) | The decoded bit, trace and endpoint constraints imply all row, column, box and clue obligations. | [Sudoku AIR](../proof/src/main.rs) |
+| [No.FFT.forward, inverse and extended](FFT.lean) | Recursive radix-two butterflies evaluate the polynomial. The inverse restores the input, and twisting and extending evaluate the interpolant on the shifted domain. | [Transforms](../proof/src/field.rs) and [trace extension](../proof/src/field/padding.rs) |
+| [No.Butterfly.permuted and transformed](Butterfly.lean) | The single-swap bit reversal and increasing block-size stages on pure arrays give the same forward evaluations. | [Bit reversal and butterfly loop](../proof/src/field.rs) |
+| [No.InPlace.partial_pass, sweeps_correct and forward](InPlace.lean) | Each updated butterfly leaves later inputs unchanged. Bit reversal followed by in-place sweeps in increasing block sizes evaluates the original polynomial. Natural addresses and exact field operations are assumed. | [In-place transform](../proof/src/field.rs) |
+| [No.Digits.permutation](Digits.lean) | The packed field sum characterizes a permutation for groups of size 9 or 16, including possible modular wraparound. | [Sudoku weights](../proof/src/comparison.rs) |
+| [No.Sudoku.solution](Sudoku.lean) | The decoded bit, trace and endpoint constraints imply all row, column, box and clue obligations. | [Sudoku AIR](../proof/src/comparison.rs) |
 | [No.Board.check_board_iff, checkMatrix_iff and from_trace](Board.lean) | Checking the grid is equivalent to the five board premises and the clues. The arbitrary list version also enforces shape and positive digits. A satisfying trace supplies all five derivations. | [List Sudoku](../examples/list-sudoku.no) |
 | [No.Board.group_certificates](Perm9.lean) | Each of the 27 groups has length nine and its 54 arithmetic comparisons admit a checked `decide` certificate. | [Source comparison](Perm9Source.lean) |
 | [No.Board.emit_iff and certificate_rows](BoardText.lean) | The decoded grid determines a compact `board` certificate exactly when its premises and clues hold. Textual replay is tested separately. | [Grid replay](../tests/record.py) |
 | [No.Sudoku.check_iff and accepts_trace](CheckGrid.lean) | The direct grid checker decides the solution predicate and accepts solutions recovered from the trace model. | [9×9 checker](../PROOFS.md#sudoku-trace-and-direct-verification) |
-| [No.Merkle.honest, requested and binding](Merkle.lean) | Pruning unopened subtrees preserves the root and exactly the requested rows. Local binding on compared hashes suffices for agreement at each disclosed path. | [Batch openings](../proof/src/merkle.rs) |
-| [No.fold_pair](Mask.lean) | The even/odd fold at a nonzero point agrees with the two-point formula in odd characteristic. | [Full fold audit](../proof/src/fold.rs) |
+| [No.Merkle.honest, requested and binding](Merkle.lean) | Pruning unopened subtrees preserves the root and exactly the requested rows. Local binding on compared hashes suffices for agreement at each disclosed path. | [Batch openings](../proof/src/field/merkle.rs) |
+| [No.fold_pair](Mask.lean) | The even/odd fold at a nonzero point agrees with the two-point formula in odd characteristic. | [Full fold audit](../proof/src/field/fold.rs) |
 
 The limb proofs model unsigned words as bounded naturals. To compare
 the executable reduction with the actual Rust loop, run the following

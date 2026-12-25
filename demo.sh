@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # A reproducible end-to-end run from the checkout. Inputs and boundary
-# values in this demo are public. Set NO and NO_REPLAY to use built binaries.
+# values in this demo are public. Set NO and NO_CHECK to use a prebuilt pair.
 set -euo pipefail
 cd "$(dirname "$0")"
-if [[ -z ${NO:-} ]]; then
+if [[ -z ${NO:-} && -z ${NO_CHECK:-} ]]; then
   cargo build --release --locked
   NO=${CARGO_TARGET_DIR:-target}/release/no
+  NO_CHECK=${CARGO_TARGET_DIR:-target}/release/no-check
+elif [[ -z ${NO:-} || -z ${NO_CHECK:-} ]]; then
+  echo "Set both NO and NO_CHECK to use a prebuilt pair." >&2
+  exit 2
 fi
 compare=false
 if [[ ${1:-} == --comparison ]]; then
@@ -26,22 +30,22 @@ echo "1. Check indexed data and synthesize a tensor exchange"
 "$NO" examples/induction.no > "$out/induction.log"
 tail -5 "$out/induction.log"
 "$NO" --proof examples/tensor.no > "$out/tensor.proof"
-"$NO" --verify-proof "$out/tensor.proof" examples/tensor.no
+"$NO_CHECK" --verify-proof "$out/tensor.proof" examples/tensor.no
 
 echo "2. Draw from the remaining space and replay a selected term"
 "$NO" --draw --adaptive --trace-draws --weight middle=2 examples/bits.no
 goal=examples/swap.no
 "$NO" --luby 1 --proof "$goal" > "$out/swap.proof"
-"$NO" --verify-proof "$out/swap.proof" "$goal"
+"$NO_CHECK" --verify-proof "$out/swap.proof" "$goal"
 echo "3. Solve once and replay the frozen arithmetic record"
 source=examples/pythagoras.no
 "$NO" --proof "$source" > "$out/triangle.proof"
-"$NO" --verify-proof "$out/triangle.proof" "$source"
+"$NO_CHECK" --verify-proof "$out/triangle.proof" "$source"
 "$NO" --air 256 "$source" > "$out/triangle.air"
 "$NO" --air-witness 256 "$source" > "$out/first.values"
-if [[ -n ${NO_CHECK:-} ]]; then
-  "$NO_CHECK" --relation "$source" "$out/triangle.air" "$out/first.values" > "$out/lean.proof"
-  "$NO" --verify-proof "$out/lean.proof" "$source"
+if [[ -n ${NO_LEAN:-} ]]; then
+  "$NO_LEAN" --relation "$source" "$out/triangle.air" "$out/first.values" > "$out/lean.proof"
+  "$NO_CHECK" --verify-proof "$out/lean.proof" "$source"
 fi
 "$NO_REPLAY" --bounds "$out/triangle.air"
 root=$("$NO_REPLAY" --commit "$out/triangle.air" "$out/first.values" "$out/nonce")
@@ -51,7 +55,8 @@ printf '%s\n' "$root" > "$out/root"
 cut -d' ' -f1-5 "$out/opening.log"
 "$NO_REPLAY" --prove-fri "$root" "$out/triangle.air" "$out/first.values" "$out/nonce" "$out/quotient.fri" > "$out/fri.statement"
 "$NO_REPLAY" --verify-fri "$root" "$(cat "$out/fri.statement")" "$out/quotient.fri"
-"$NO_REPLAY" --verify-projection "$root" "$out/triangle.air" "$out/first.values" "$out/nonce" "$(cat "$out/fri.statement")" "$out/quotient.fri"
+"$NO_REPLAY" --boundary "$out/triangle.air" "$out/first.values" > "$out/triangle.boundary"
+"$NO_REPLAY" --verify-projection "$root" "$out/triangle.air" "$out/triangle.boundary" "$out/nonce" "$(cat "$out/fri.statement")" "$out/quotient.fri"
 # A different valid checkpoint assignment for the very same public plan.
 cat "$out/first.values" > "$out/revisions.values"
 printf '%s\n' '$values 15 20 625 225 400 625' '$values 15 20 625 225 400 625' >> "$out/revisions.values"
@@ -59,7 +64,7 @@ printf '%s\n' '$values 15 20 625 225 400 625' '$values 15 20 625 225 400 625' >>
 awk '{printf "%s %s %s %s", $1, $2, $3, $4; for (i=5;i<=NF;i++) if ($i ~ /^(gates|exact_reused|chunks)=/) printf " %s",$i; print ""}' "$out/replay.log"
 "$NO_REPLAY" --audit-padding 4 "$out/triangle.air" "$out/first.values" > "$out/padding.log"
 tail -1 "$out/padding.log"
-echo "Checked full records with late 254-bit field selection. This is public replay."
+echo "Checked the compact opening against the original commitment. This is public replay."
 
 if ! "$compare"; then exit 0; fi
 echo "Optional comparison using fixed Goldilocks and public links"

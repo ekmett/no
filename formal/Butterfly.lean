@@ -1,7 +1,7 @@
 import FFT
 
 /- Pure-array semantics of the bit-reversed, increasing block-size
-   transforms in proof/src/variable.rs. Each stage reads the preceding
+   transforms in proof/src/field.rs. Each stage reads the preceding
    array. In-place execution uses the fact that pairs are disjoint. -/
 namespace No.Butterfly
 open No.FFT

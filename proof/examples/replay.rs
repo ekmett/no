@@ -1,38 +1,27 @@
 //! Compare reducing retained exact values, replaying a frozen arithmetic
 //! tape after field selection, and evaluating the product algebra up front.
 //! Run with cargo run --release --locked --manifest-path proof/Cargo.toml --example replay
+use no_numbers::{self as number, Digits, Pool, Word};
+use no_proof::field::{Element, Field};
 use std::{hint::black_box, time::Instant};
-#[allow(dead_code)]
-#[path = "../src/variable.rs"]
-mod variable;
-use variable::{Element, Field};
 #[cfg(feature = "comparison")]
 use winterfell::math::{fields::f64::BaseElement as F, FieldElement};
 
-#[allow(dead_code)]
-#[path = "../../src/nat.rs"]
-mod nat;
-#[allow(dead_code)]
-mod number {
-    include!("../../src/number.rs");
-    use super::{Element, Field};
-    #[cfg(feature = "comparison")]
-    use super::{FieldElement, F};
-    impl Pool {
-        pub fn canonicalize(&self, q: &Field, x: &mut Word) {
-            // Every sampled prime is at least 2^253. The escape tag also
-            // lies above that bound. Read the tagged payload before reducing.
-            if x.0[3] >> 61 != 0 {
-                x.0 = q.canonical(self.runtime(q, *x));
-            }
-        }
-        pub fn runtime(&self, q: &Field, x: Word) -> Element {
-            if !x.escaped() {
-                return q.blocks(std::iter::once(x.0));
-            }
-            let big = &self.values[x.0[0] as usize];
-            assert!(!big.negative);
-            q.blocks(big.value.digits().chunks(8).rev().map(|block| {
+// Every sampled prime is at least 2^253. Small inline integers
+// already have their canonical value. Every residue fits inline.
+fn canonicalize(p: &Pool, q: &Field, x: &mut Word) {
+    if matches!(p.digits(*x), Digits::Inline(words) if words[3] >> 61 == 0) {
+        return;
+    }
+    *x = Word::from_limbs(q.canonical(runtime(p, q, *x))).expect("field element fits inline");
+}
+
+fn runtime(p: &Pool, q: &Field, x: Word) -> Element {
+    match p.digits(x) {
+        Digits::Inline(words) => q.blocks(std::iter::once(words)),
+        Digits::Pooled(digits) => {
+            assert!(!p.negative(x));
+            q.blocks(digits.chunks(8).rev().map(|block| {
                 let mut limbs = [0; 4];
                 for (j, &v) in block.iter().enumerate() {
                     limbs[j / 2] |= u64::from(v) << (32 * (j % 2));
@@ -40,32 +29,34 @@ mod number {
                 limbs
             }))
         }
-        #[cfg(feature = "comparison")]
-        pub fn residue(&self, x: Word) -> F {
-            if x.escaped() {
-                let big = &self.values[x.0[0] as usize];
-                let radix = F::new(1 << 32);
-                let mut z = F::ZERO;
-                for &digit in big.value.digits().iter().rev() {
-                    z = z * radix + F::new(digit as u64);
-                }
-                return if big.negative { -z } else { z };
+    }
+}
+
+#[cfg(feature = "comparison")]
+fn fixed(p: &Pool, x: Word) -> F {
+    match p.digits(x) {
+        Digits::Pooled(digits) => {
+            let radix = F::new(1 << 32);
+            let z = digits
+                .iter()
+                .rev()
+                .fold(F::ZERO, |v, &d| v * radix + F::new(u64::from(d)));
+            if p.negative(x) {
+                -z
+            } else {
+                z
             }
+        }
+        Digits::Inline([lo, a, b, c]) => {
             // 2^64 = 2^32 - 1 modulo the Goldilocks prime.
-            let radix = F::new(0xffff_ffff);
-            let mut z = F::new(x.0[0]);
-            if x.0[1] == 0 && x.0[2] == 0 && x.0[3] == 0 {
-                return z;
+            if a == 0 && b == 0 && c == 0 {
+                return F::new(lo);
             }
-            let mut hi = F::new(x.0[3]);
-            hi = hi * radix + F::new(x.0[2]);
-            hi = hi * radix + F::new(x.0[1]);
-            z += hi * radix;
-            z
+            let radix = F::new(0xffff_ffff);
+            ((F::new(c) * radix + F::new(b)) * radix + F::new(a)) * radix + F::new(lo)
         }
     }
 }
-use number::{Pool, Word};
 
 trait Ring {
     type Value: Copy + Eq;
@@ -80,7 +71,7 @@ impl Ring for Field {
         self.blocks(std::iter::empty())
     }
     fn residue(&self, p: &Pool, x: Word) -> Element {
-        p.runtime(self, x)
+        runtime(p, self, x)
     }
     fn add(&self, x: Element, y: Element) -> Element {
         Field::add(self, x, y)
@@ -98,7 +89,7 @@ impl Ring for Fixed {
         F::ZERO
     }
     fn residue(&self, p: &Pool, x: Word) -> F {
-        p.residue(x)
+        fixed(p, x)
     }
     fn add(&self, x: F, y: F) -> F {
         x + y
@@ -235,9 +226,10 @@ fn timed(f: impl FnOnce()) -> u128 {
 fn freeze() {
     let rows = 256;
     let mut v = vec![vec![number::zero(); rows]; WIDTH];
-    for i in 0..rows {
-        v[0][i] = Word::small((1usize << 59) + i * 17 + 7);
-        v[1][i] = Word::small((1usize << 58) + i * i + 3);
+    let (first, rest) = v.split_at_mut(1);
+    for (i, (x, y)) in first[0].iter_mut().zip(&mut rest[0]).enumerate() {
+        *x = Word::small((1usize << 59) + i * 17 + 7);
+        *y = Word::small((1usize << 58) + i * i + 3);
     }
     let mut pool = Pool::new();
     exact(&mut pool, &mut v, &OPS);
@@ -271,7 +263,7 @@ fn handoff(q: &Field, p: &Pool, v: &Columns<Word>) {
         times.push(timed(|| {
             for col in &mut scratch {
                 for x in col {
-                    p.canonicalize(q, x);
+                    canonicalize(p, q, x);
                 }
             }
             black_box(&scratch);
@@ -279,7 +271,7 @@ fn handoff(q: &Field, p: &Pool, v: &Columns<Word>) {
     }
     times.sort();
     for (src, dst) in v.iter().flatten().zip(scratch.iter().flatten()) {
-        assert_eq!(p.runtime(q, *src), p.runtime(q, *dst));
+        assert_eq!(runtime(p, q, *src), runtime(p, q, *dst));
     }
     eprintln!("in_place_ms={:.3}", times[5] as f64 / 1e6);
 }

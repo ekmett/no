@@ -1,7 +1,7 @@
 import Std
 
 /- Correctness of the Proth acceptance condition and the radix-two
-   roots used by proof/src/variable.rs. All operations in this file
+   roots used by proof/src/field.rs. All operations in this file
    are on mathematical naturals. -/
 namespace No.Proth
 

@@ -1,12 +1,8 @@
 //! Prove the ordered short synthesis pass, specialized to simple types.
 //! Candidate generation uses lexicographic ranks. The public signature
 //! supplies type transitions. No success flags are supplied by the verifier.
-use super::{Coin, Engine, Hash, Tree, B};
-use std::{
-    collections::HashSet,
-    fs,
-    io::{self, Read},
-};
+use super::{Coin, Engine, Hash, Input, Tree, Verified, B};
+use std::collections::HashSet;
 use winterfell::{
     math::{FieldElement, ToElements},
     AcceptableOptions, Air, AirContext, Assertion, EvaluationFrame, Proof, ProofOptions, Prover,
@@ -419,37 +415,33 @@ fn attempts(text: &str) -> Result<Vec<[usize; 4]>, String> {
     Ok(rows)
 }
 
-pub fn run(args: &[String], opts: ProofOptions) -> Result<(), String> {
-    let err = |e: io::Error| e.to_string();
-    let src = fs::read_to_string(&args[2]).map_err(err)?;
-    let prove = args[1] == "prove-search";
-    let (claim, data) = if prove {
-        let mut text = String::new();
-        io::stdin().read_to_string(&mut text).map_err(err)?;
-        let rows = attempts(&text)?;
-        let p = Claim::parse(src, rows.len() - 1)?;
+pub fn run(src: &str, input: Input<'_>, opts: ProofOptions) -> Result<Verified, String> {
+    let data = input.bytes(|text| {
+        let rows = attempts(text)?;
+        let p = Claim::parse(src.to_owned(), rows.len() - 1)?;
         let trace = p.trace(&rows)?;
+        let mut bytes = (p.winner as u32).to_le_bytes().to_vec();
         let proof = Engine::<SearchAir> {
-            public: p.clone(),
+            public: p,
             opts: opts.clone(),
         }
         .prove(trace)
         .map_err(|e| e.to_string())?;
-        (p, proof.to_bytes())
-    } else {
-        let raw = fs::read(&args[3]).map_err(err)?;
-        if raw.len() < 68 || raw.len() > 16 * 1024 * 1024 {
-            return Err("invalid search proof length".into());
-        }
-        let rank = u32::from_le_bytes(raw[..4].try_into().unwrap()) as usize;
-        (Claim::parse(src, rank)?, raw[4..].to_vec())
-    };
-    let proof = std::panic::catch_unwind(|| Proof::from_bytes(&data))
+        bytes.extend(proof.to_bytes());
+        Ok(bytes)
+    })?;
+    if data.len() < 68 || data.len() > 16 * 1024 * 1024 {
+        return Err("invalid search proof length".into());
+    }
+    let rank = u32::from_le_bytes(data[..4].try_into().unwrap()) as usize;
+    let claim = Claim::parse(src.to_owned(), rank)?;
+    let bytes = &data[4..];
+    let proof = std::panic::catch_unwind(|| Proof::from_bytes(bytes))
         .map_err(|_| "invalid encoding")?
         .map_err(|e| e.to_string())?;
     if proof.trace_info() != &TraceInfo::new(claim.width(), claim.len())
         || proof.options() != &opts
-        || proof.to_bytes() != data
+        || proof.to_bytes() != bytes
     {
         return Err("unexpected proof parameters".into());
     }
@@ -461,16 +453,7 @@ pub fn run(args: &[String], opts: ProofOptions) -> Result<(), String> {
         &AcceptableOptions::OptionSet(vec![opts]),
     )
     .map_err(|e| e.to_string())?;
-    if prove {
-        let mut bytes = (win as u32).to_le_bytes().to_vec();
-        bytes.extend_from_slice(&data);
-        fs::write(&args[3], bytes).map_err(err)?;
-    }
-    eprintln!(
-        "verified short synthesis, {} attempts, {} bytes",
-        win + 1,
-        data.len() + 4
-    );
-    println!("{term}");
-    Ok(())
+    let mut verified = Verified::new(data, format_args!("short synthesis, {} attempts", win + 1));
+    verified.term = Some(term);
+    Ok(verified)
 }

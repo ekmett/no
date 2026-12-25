@@ -1,0 +1,6 @@
+[package]
+name = "no_numbers"
+version = "0.1.0"
+edition = "2021"
+license = "BSD-2-Clause OR Apache-2.0"
+publish = false

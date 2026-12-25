@@ -1,0 +1,17 @@
+//! Arithmetic records, exact replay and late-prime proof experiments.
+//!
+//! The plan fixes the original statement bytes as well as the checked
+//! wire layout. Every record borrows its plan. Reconstructing a boundary
+//! preserves the expanded payload and therefore the commitment for a fixed
+//! nonce. Both producers use that same commitment and external verifier.
+
+#[cfg(feature = "comparison")]
+pub mod comparison;
+pub mod field;
+mod opening;
+mod plan;
+mod record;
+mod tape;
+
+pub use opening::{verify_fri, Producer, Proof, Record, MAX_PROOF_BYTES};
+pub use plan::Plan;

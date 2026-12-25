@@ -135,10 +135,15 @@ name = "no-proof"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "no_numbers",
  "sha3",
  "tracing-core",
  "winterfell",
 ]
+
+[[package]]
+name = "no_numbers"
+version = "0.1.0"
 
 [[package]]
 name = "pin-project-lite"

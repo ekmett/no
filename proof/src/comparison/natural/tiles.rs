@@ -1,10 +1,10 @@
 //! A public cut interface for bounded arithmetic. The verifier derives
 //! the partition from the original plan. Every crossing variable has a
 //! single exact value, supplied once and fixed in every touching tile.
-use super::{
-    digits, fs, io, produce,
-    record::{parallel, workers, Graph},
-    verify, Plan, ProofOptions, Read,
+use super::{digits, produce, verify, Input, Plan, ProofOptions, Verified};
+use crate::{
+    plan::{Gate, Plan as Graph},
+    record::{parallel, workers},
 };
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
@@ -26,19 +26,19 @@ impl Graph {
         let mut shared = BTreeSet::new();
         let mut owner = vec![None; self.wires.len()];
         let mut start = 0;
-        while start < self.events.len() {
+        while start < self.gates.len() {
             let mut inputs = BTreeSet::new();
             let mut scratch = 0;
             let mut end = start;
-            for e in &self.events[start..] {
-                let extra = match e.op.as_str() {
-                    "ne" => 1,
-                    "lt" | "le" => 4 * n - 2,
-                    "mul" | "add" => 2 * (n - 1),
-                    _ => 0,
+            for e in &self.gates[start..] {
+                let extra = match e {
+                    Gate::Ne(_) => 1,
+                    Gate::Lt(_) | Gate::Le(_) => 4 * n - 2,
+                    Gate::Mul(_) | Gate::Add(_) => 2 * (n - 1),
+                    Gate::Eq(_) => 0,
                 };
                 let fresh: BTreeSet<_> = e
-                    .ids
+                    .reads()
                     .iter()
                     .copied()
                     .filter(|&i| self.wires[i].is_none() && !inputs.contains(&i))
@@ -74,9 +74,9 @@ impl Graph {
         let mut witness = "$values".to_string();
         let mut map = HashMap::new();
         let mut variables = 0;
-        for e in &self.events[range.clone()] {
-            let mut line = e.op.clone();
-            for &id in &e.ids {
+        for e in &self.gates[range.clone()] {
+            let mut line = e.name().to_owned();
+            for &id in e.reads() {
                 let next = map.len();
                 let index = map.entry(id).or_insert_with(|| {
                     if let Some(s) = self.wires[id].as_ref().or_else(|| public.get(&id)) {
@@ -189,16 +189,12 @@ fn check(
     Ok(*widths.iter().max().unwrap())
 }
 
-pub fn run(args: &[String], opts: ProofOptions) -> Result<(), String> {
-    let ioerr = |e: io::Error| e.to_string();
-    let g = Graph::parse(fs::read_to_string(&args[2]).map_err(ioerr)?)?;
+pub fn run(src: &str, input: Input<'_>, opts: ProofOptions) -> Result<Verified, String> {
+    let g = Graph::parse(src)?;
     let parts = g.split();
     let jobs = workers()?;
-    let prove = args[1] == "prove-tiles";
-    let proof = if prove {
-        let mut line = String::new();
-        io::stdin().read_to_string(&mut line).map_err(ioerr)?;
-        let values = g.cells(&line, |text, _| {
+    let proof = input.bytes(|line| {
+        let values = g.cells(line, |text, _| {
             let v = text.trim_start_matches('0');
             if v.is_empty() {
                 "0".to_string()
@@ -206,21 +202,17 @@ pub fn run(args: &[String], opts: ProofOptions) -> Result<(), String> {
                 v.to_owned()
             }
         })?;
-        make(&g, &parts, &values, jobs, &opts)?
-    } else {
-        fs::read(&args[3]).map_err(ioerr)?
-    };
+        make(&g, &parts, &values, jobs, &opts)
+    })?;
     let width = check(&g, &parts, &proof, jobs, &opts)?;
-    if prove {
-        fs::write(&args[3], &proof).map_err(ioerr)?;
-    }
-    println!(
-        "verified {} tiles, {} public links, max width {}/{}, {} bytes",
-        parts.tiles.len(),
-        parts.shared.len(),
-        width,
-        parts.cap,
-        proof.len()
-    );
-    Ok(())
+    Ok(Verified::new(
+        proof,
+        format_args!(
+            "{} tiles, {} public links, max width {}/{}",
+            parts.tiles.len(),
+            parts.shared.len(),
+            width,
+            parts.cap
+        ),
+    ))
 }

@@ -1,36 +1,21 @@
-// Place discovery extensions next to the private state they use. The
-// standalone verifier compiles the same parent modules without these children.
-macro_rules! discovery_module {
-    ($name:ident, $path:literal) => {
-        #[path = $path]
-        pub mod $name;
-    };
-}
+use no_core::{anf, elab, frontend, lf, lf_parse, number, replay_cli, usage};
 
 mod air;
-mod anf;
-mod contra;
 mod decoder;
+mod discovery;
 mod editor;
-mod elab;
-mod frontend;
 mod jit;
 mod json;
-mod lf;
-mod lf_parse;
 mod linear;
 mod lsp;
-mod nat;
-mod number;
 mod prelude;
 mod range;
 mod recurrence;
-mod replay_cli;
+mod relational;
 mod solver;
 mod synth;
 mod tape;
 mod unique;
-mod usage;
 
 fn run() -> Result<(), String> {
     // A replay request must never dispatch an unrelated command first,
@@ -120,16 +105,16 @@ fn run() -> Result<(), String> {
                         .ok_or("expected uniqueness certificate".to_string())?,
                 ))
             }
-            "--unique-term" => search_air = Some(lf_parse::discovery::Export::Linear(None)),
+            "--unique-term" => search_air = Some(discovery::Export::Linear(None)),
             "--verify-unique-term" => {
-                search_air = Some(lf_parse::discovery::Export::Linear(Some(
+                search_air = Some(discovery::Export::Linear(Some(
                     args.next()
                         .ok_or("expected a term certificate".to_string())?,
                 )))
             }
-            "--term-air" => search_air = Some(lf_parse::discovery::Export::Term),
+            "--term-air" => search_air = Some(discovery::Export::Term),
             "--term-witness" => {
-                search_air = Some(lf_parse::discovery::Export::Witness(
+                search_air = Some(discovery::Export::Witness(
                     args.next()
                         .ok_or("expected a witness assignment".to_string())?,
                 ))
@@ -144,9 +129,9 @@ fn run() -> Result<(), String> {
             }
             "--synth-air" | "--synth-trace" => {
                 search_air = Some(if s == "--synth-trace" {
-                    lf_parse::discovery::Export::Trace
+                    discovery::Export::Trace
                 } else {
-                    lf_parse::discovery::Export::Search
+                    discovery::Export::Search
                 })
             }
             "--lsp" => return lsp::run(),
@@ -249,7 +234,7 @@ fn run() -> Result<(), String> {
             return Err("LF export requires a standalone run".to_string());
         }
         let graph = lf_parse::Modules::load(&path, &raw)?;
-        let mut parser = lf_parse::Parser::discovering(&raw)?;
+        let mut parser = discovery::parser(&raw)?;
         let mut k = lf::Kernel::new(budget);
         graph.prepare(&mut parser, &mut k)?;
         parser.run(&mut k, false)?;
@@ -310,9 +295,9 @@ fn run() -> Result<(), String> {
             return Err("search export requires a standalone run".to_string());
         }
         let mut k = lf::Kernel::new(budget);
-        let mut parser = lf_parse::Parser::discovering(&raw)?;
+        let mut parser = discovery::parser(&raw)?;
         modules.prepare(&mut parser, &mut k)?;
-        print!("{}", parser.short_problem(&mut k, trace)?);
+        print!("{}", discovery::short_problem(&mut parser, &mut k, trace)?);
         return Ok(());
     }
     if reconstruct && signature.is_some() {
@@ -339,12 +324,12 @@ fn run() -> Result<(), String> {
         }
         return Ok(());
     }
-    let mut parser = lf_parse::Parser::discovering(&raw)?;
+    let mut parser = discovery::parser(&raw)?;
     if let Some(mode) = &walk {
         if !parser.has_queries() {
             let mut k = lf::Kernel::new(1_000_000);
             modules.prepare(&mut parser, &mut k)?;
-            let result = parser.bit_synthesis(&mut k, mode, budget, reconstruct)?;
+            let result = discovery::bit_synthesis(&mut parser, &mut k, mode, budget, reconstruct)?;
             if reconstruct {
                 lf_parse::replay(&modules, &raw, &result, 1_000_000)?;
             }
@@ -365,19 +350,25 @@ fn run() -> Result<(), String> {
     if let Some((bits, private)) = arithmetic {
         print!(
             "{}",
-            air::compile(&parser.program, &mut kernel.pool, bits, private, budget)?
+            air::compile(
+                &parser.program,
+                &mut kernel.pool().clone(),
+                bits,
+                private,
+                budget
+            )?
         );
         return Ok(());
     }
     for (_, message) in &parser.reports {
         println!("ok {}", message);
     }
+    let (mut program, objects, generated) = parser.into_program();
     let mut certificates = if reconstruct {
-        parser.certificates
+        generated
     } else {
         String::new()
     };
-    let mut program = parser.program;
     // Built-in list operations and constraint names are fallbacks. Typed
     // goals must dispatch to their declared constructors, including in
     // callbacks. lt and ne are the kernel's own arithmetic predicates.
@@ -412,7 +403,7 @@ fn run() -> Result<(), String> {
         }
         return Ok(());
     }
-    let library = lf_parse::Parser::prelude(&mut kernel)?;
+    let library = lf_parse::Parser::prelude(prelude::SOURCE, &mut kernel)?;
     for mut clause in library.clauses {
         clause.line = 0;
         program.clauses.push(clause);
@@ -428,12 +419,12 @@ fn run() -> Result<(), String> {
     }
     if show_anf {
         program.clauses.retain(|c| c.line != 0);
-        anf::dump(&program, &kernel.pool);
+        anf::dump(&program, kernel.pool());
         return Ok(());
     }
     // Preserve the signature's interned numeric prefix. Search and kernel
     // trials can extend and rewind their own pools independently.
-    let mut search_pool = kernel.pool.clone();
+    let mut search_pool = kernel.pool().clone();
     if let Some(mode) = walk {
         let typed = program.queries[0].typed(&kernel);
         let result = decoder::walk(
@@ -463,7 +454,7 @@ fn run() -> Result<(), String> {
         }
         let mut remaining = budget;
         let resolved = if !witness && (!certify || reconstruct) && q.typed(&kernel) {
-            elab::relational::answer(&mut kernel, &parser.objects, q, reconstruct, &mut remaining)?
+            relational::answer(&mut kernel, &objects, q, reconstruct, &mut remaining)?
         } else {
             None
         };
@@ -500,7 +491,7 @@ fn run() -> Result<(), String> {
     }
     if let Some(path) = signature {
         let sig = std::fs::read_to_string(&path).map_err(|_| format!("cannot read {}", path))?;
-        lf_parse::discovery::certify(
+        discovery::certify(
             &lf_parse::Modules::load(&path, &sig)?,
             &sig,
             &certificates,

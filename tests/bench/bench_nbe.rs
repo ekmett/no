@@ -1,4 +1,5 @@
-// Run with tests/bench_nbe.sh. Timings exclude parsing and checking.
+// Run the ignored Cargo test as described in PERFORMANCE.md.
+// Timings exclude parsing and checking.
 // Each new conversion starts with a fresh evaluator and identical syntax.
 use super::*;
 use std::time::Instant;
@@ -41,6 +42,7 @@ fn compare(label: &str, source: &str) {
 }
 
 #[test]
+#[ignore = "timing comparison"]
 fn conversion_cost() {
     println!("case,nbe_ns,subst_ns,nbe_steps,subst_steps,nbe_syntax_nodes,subst_syntax_nodes");
     for d in [8, 32, 128] {
@@ -77,7 +79,10 @@ fn conversion_cost() {
             ),
         );
     }
-    let sudoku = include_str!("sudoku.no").split("row :").next().unwrap();
+    let sudoku = include_str!("../../examples/sudoku.no")
+        .split("row :")
+        .next()
+        .unwrap();
     compare(
         "perm9",
         &format!(

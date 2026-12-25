@@ -1,6 +1,6 @@
 """Treat the proof file as untrusted. The verifier supplies the source file.
 
-Run with NO [NO_LF]. Only NO produces examples. If given, the standalone
+Run with NO [NO_CHECK]. Only NO produces examples. If given, the standalone
 checker must agree on every replay and reject attempts to ask it for proofs.
 """
 from pathlib import Path
@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 if not __debug__ or len(sys.argv) not in (2, 3):
-    raise SystemExit("Usage: python3 tests/replay.py NO [NO_LF] (without -O)")
+    raise SystemExit("Usage: python3 tests/replay.py NO [NO_CHECK] (without -O)")
 binary = Path(sys.argv[1]).resolve()
 checker = Path(sys.argv[2]).resolve() if len(sys.argv) == 3 else None
 examples = Path(__file__).resolve().parents[1] / "examples"
@@ -82,6 +82,13 @@ with tempfile.TemporaryDirectory() as d:
     verify(both + "%query both X (of_nat X).", "%check same : both 1 1.")
     verify(both + "%query both X (of_nat X).", "%check other : both 1 2.", reject=True)
     verify(both + "%query both X X.", "%check same : both 1 1.", reject=True)
+    # Higher-order resolution must recover each literal's LF domain from
+    # the instantiated telescope, even if ANF shares its numeric value.
+    for signature, indices, args in [("nat -> int -> type", "1 1", "1 1"),
+                                     ("pi (0 a : type). a -> type", "z -1", "z (-1)")]:
+        src = (f"z : type = int. p : {signature}. "
+               f"c : (pi (0 n : nat). nat -o nat) -> p {indices}. %query p {args}.")
+        verify(src, run(src, "--proof"))
     # Both invalid terms would type-check if the linear binder were unrestricted.
     same = "alpha : type. %synth apply : (alpha -o alpha) -o alpha -o alpha."
     verify(same, "apply = f x => f x.")

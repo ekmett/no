@@ -1,3 +1,9 @@
+[workspace]
+members = ["numbers"]
+default-members = [".", "numbers"]
+exclude = ["proof"]
+resolver = "2"
+
 [package]
 name = "no"
 version = "0.1.0"
@@ -6,8 +12,18 @@ license = "BSD-2-Clause OR Apache-2.0"
 publish = false
 default-run = "no"
 
+[features]
+bench = []
+
+[dependencies]
+no_numbers = { path = "numbers" }
+
+[lib]
+path = "src/core/lib.rs"
+name = "no_core"
+
 [[bin]]
-name = "no-lf"
+name = "no-check"
 path = "src/verify.rs"
 
 [profile.release]

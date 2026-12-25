@@ -1,6 +1,6 @@
 import Std
 
-/- Persistent environments in src/nbe.rs. The list is the chain of
+/- Persistent environments in src/core/nbe.rs. The list is the chain of
    tail pointers. A tree has exactly the root and two subtree pointers
    reached during lookup. Stored weights are natural numbers. -/
 namespace No.Skew

@@ -1,3 +1,6 @@
+//! Exact signed arithmetic. Escaped words belong to the pool that created them.
+mod nat;
+
 // Private execution words: no raw code is accepted from another pool.
 // A frozen tape contains addresses into *its* value store only. Serialize the
 // mathematical values, never the addresses. This evaluator is single-threaded.
@@ -7,6 +10,12 @@ use std::collections::HashMap;
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Word([u64; 4]);
 
+/// Little-endian magnitude. Only the pool can resolve an escaped word.
+pub enum Digits<'a> {
+    Inline([u64; 4]),
+    Pooled(&'a [u32]),
+}
+
 pub fn zero() -> Word {
     Word([0; 4])
 }
@@ -14,7 +23,31 @@ pub fn one() -> Word {
     Word([1, 0, 0, 0])
 }
 
+#[test]
+fn magnitude_never_exposes_a_pool_index() {
+    let mut p = Pool::new();
+    let limbs = [63, 0, 0, 1];
+    let w = Word::from_limbs(limbs).unwrap();
+    assert!(matches!(p.digits(w), Digits::Inline(x) if x == limbs));
+    assert_eq!(p.residue64(w), 63);
+    for tag in [0, 1, u64::MAX] {
+        assert!(Word::from_limbs([tag, u64::MAX, u64::MAX, u64::MAX]).is_none());
+    }
+    let mut negative = zero();
+    p.sub(&mut negative, w);
+    assert!(matches!(
+        p.digits(negative),
+        Digits::Pooled([63, 0, 0, 0, 0, 0, 1])
+    ));
+    assert_eq!(p.residue64(negative), 1);
+}
+
 impl Word {
+    /// Construct an unsigned inline value, rejecting reserved pool tags.
+    pub fn from_limbs(limbs: [u64; 4]) -> Option<Self> {
+        let w = Word(limbs);
+        (!w.escaped()).then_some(w)
+    }
     fn escaped(self) -> bool {
         self.0[1] == u64::MAX && self.0[2] == u64::MAX && self.0[3] == u64::MAX
     }
@@ -31,11 +64,7 @@ impl Word {
         for (i, &limb) in limbs.iter().enumerate() {
             out.0[i / 2] |= (limb as u64) << ((i % 2) * 32);
         }
-        if out.escaped() {
-            None
-        } else {
-            Some(out)
-        }
+        Self::from_limbs(out.0)
     }
     fn unpack(self) -> Nat {
         assert!(!self.escaped());
@@ -122,6 +151,11 @@ pub struct Pool {
     values: Vec<Big>,
     buckets: HashMap<u64, usize>,
 }
+impl Default for Pool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl Pool {
     pub fn new() -> Self {
         let mut p = Self {
@@ -191,6 +225,14 @@ impl Pool {
     }
     pub fn negative(&self, w: Word) -> bool {
         w.escaped() && self.values[w.0[0] as usize].negative
+    }
+    /// Borrow a word's magnitude without allocation. Obtain the sign with `negative`.
+    pub fn digits(&self, w: Word) -> Digits<'_> {
+        if w.escaped() {
+            Digits::Pooled(self.values[w.0[0] as usize].value.digits())
+        } else {
+            Digits::Inline(w.0)
+        }
     }
     // Only the low limb contributes modulo 64. A pooled word stores
     // an index, so read the signed magnitude without copying its limbs.

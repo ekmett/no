@@ -2,15 +2,24 @@ name: Check No
 on:
   push:
     branches: [main]
+    paths-ignore: ['**/*.md']
   pull_request:
+    paths-ignore: ['**/*.md']
+  schedule:
+    - cron: '17 6 * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: check-${{ github.ref }}
-  cancel-in-progress: true
+  group: check-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+
+# Pushes and PRs exercise both checkers and the default prover. Nightly
+# and manual runs also audit axioms and run the independent comparisons.
+env:
+  FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
 
 jobs:
   lean:
@@ -29,35 +38,44 @@ jobs:
           lint: false
           use-github-cache: false
           use-mathlib-cache: false
-      - run: ./formal/check.sh
-      - name: Compare Lean usage decisions to checking and proof replay
+      - name: Compile Lean specifications and checker with warnings fatal
+        run: cd formal && lake --wfail build
+      - name: Check supplied LF witnesses and compare full and compact openings
         run: |
           cargo build --release --locked
+          cargo build --release --locked --manifest-path proof/Cargo.toml --bin no-replay
+          python3 tests/judgment.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-lean target/release/no-check
+      - name: Audit transitive axioms for every specification
+        if: env.FULL == 'true'
+        run: ./formal/check.sh
+      - name: Compare Lean usage decisions to checking and proof replay
+        if: env.FULL == 'true'
+        run: |
           python3 tests/usage.py target/release/no
           python3 tests/conversion.py target/release/no
           python3 tests/multiplicity.py target/release/no
           python3 tests/stlc.py target/release/no
       - name: Compare the compiled Lean record checker with replay
+        if: env.FULL == 'true'
         run: |
-          (cd formal && lake build no-check)
-          python3 tests/core.py target/release/no formal/.lake/build/bin/no-check
-          python3 tests/indexed.py target/release/no formal/.lake/build/bin/no-check
-          cargo build --locked --release --manifest-path proof/Cargo.toml
-          python3 tests/record.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-check
-          python3 tests/ring.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-check
-          python3 tests/late.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-check
-      - name: Check LF witnesses and compare tape and reference proofs
-        run: python3 tests/judgment.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-check target/release/no-lf
+          python3 tests/core.py target/release/no formal/.lake/build/bin/no-lean
+          python3 tests/indexed.py target/release/no formal/.lake/build/bin/no-lean
+          for suite in record ring late; do
+            python3 "tests/$suite.py" target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-lean
+          done
       - name: Check the same exported witnesses with Lean and the comparison prover
+        if: env.FULL == 'true'
         run: |
           cargo build --locked --manifest-path proof/Cargo.toml --features comparison --bin no-proof
-          python3 tests/term_air.py target/release/no proof/target/debug/no-proof formal/.lake/build/bin/no-check
+          python3 tests/term_air.py target/release/no proof/target/debug/no-proof formal/.lake/build/bin/no-lean
       - name: Compare decimal parsing and commitment encoding with Lean
+        if: env.FULL == 'true'
         run: |
           cargo build --locked --release --manifest-path proof/Cargo.toml --example check_encoding
           (cd formal && lake build Encoding && lake env lean -DwarningAsError=true --run EncodingCases.lean > "$RUNNER_TEMP/encoding")
           proof/target/release/examples/check_encoding < "$RUNNER_TEMP/encoding"
       - name: Compare the Montgomery implementation with Lean
+        if: env.FULL == 'true'
         run: |
           cargo build --locked --release --manifest-path proof/Cargo.toml --example check_limbs
           (cd formal && lake build Borrow && lake env lean -DwarningAsError=true --run MontCases.lean > "$RUNNER_TEMP/cases")
@@ -77,20 +95,23 @@ jobs:
         run: |
           cargo fmt --all --check
           cargo fmt --manifest-path proof/Cargo.toml --all --check
-          cargo clippy --locked --release --all-targets -- -D warnings
+          cargo clippy --locked --release --workspace --all-targets --features bench -- -D warnings
           cargo build --locked --release
           cargo test --locked --release
       - name: Replay with transcript-selected primes
         run: |
+          cargo clippy --locked --release --manifest-path proof/Cargo.toml --all-targets -- -D warnings
           cargo build --locked --release --manifest-path proof/Cargo.toml
+          cargo test --locked --release --manifest-path proof/Cargo.toml
           python3 tests/late.py target/release/no proof/target/release/no-replay
+      - name: Test the language, editor and standalone checker
+        if: env.FULL != 'true'
+        run: ./test.sh target/release/no target/release/no-check
       - name: Build and test the comparison backend
+        if: env.FULL == 'true'
         run: |
           cargo clippy --locked --release --manifest-path proof/Cargo.toml --features comparison --all-targets -- -D warnings
           cargo build --locked --release --manifest-path proof/Cargo.toml --features comparison
           cargo test --locked --release --manifest-path proof/Cargo.toml --features comparison
-      - name: Test the language, editor and proofs
-        env:
-          NO_LF: target/release/no-lf
-        run: ./test.sh target/release/no proof/target/release/no-proof
-      - run: ./demo.sh --comparison
+          ./test.sh target/release/no target/release/no-check proof/target/release/no-proof
+          ./demo.sh --comparison

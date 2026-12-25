@@ -9,14 +9,14 @@
 | `--certify` | LF check commands | Each proposed term has the accompanying type in the given signature. Check that the displayed goal is the one you intended. |
 | `--jit-proof` | Pair of linear maps | The source family and the propagation plan's logical specification imply each other. |
 | Bounded arithmetic | Winterfell proof | There is an assignment of bounded naturals satisfying the compiled constraints. |
-| `no-check --sudoku` | Public 9×9 clues and solution | Every clue agrees and all 27 groups are permutations. |
+| `no-lean --sudoku` | Public 9×9 clues and solution | Every clue agrees and all 27 groups are permutations. |
 | Sudoku | Winterfell proof | A grid satisfies the public puzzle and Sudoku rules. |
 | Inhabitation | Winterfell proof | An application and additive tree has the goal type in the supplied simple signature. |
-| [`no-check --relation`](formal/README.md#checking-a-source-relation) | Scalar LF family, exported plan and full integer record | The checked plan and exact assignment establish the printed instance of the original decoded formula. |
-| [`no-check --link-ring`](formal/README.md#compiling-comparisons-into-equations) | Explicit LF graph, source, original and ring plans, full or compact ring record | The decoded ring plan is the specified expansion and the recovered assignment establishes the supplied ground judgment. |
-| [`no-check`](formal/README.md#natural-quantification) | Explicit natural `%find` claim and counterexample | The named natural is in range and its comparison is false. |
-| [`no-check`](formal/README.md#executable-term-checker) | Postfix body | The body has the public goal type relative to the signature, with a balanced linear residual. |
-| [`no-check`](formal/README.md#executable-integer-checker) | Full integer record | Every decoded assignment respects the plan constants, width and all six arithmetic gate kinds. |
+| [`no-lean --relation`](formal/README.md#checking-a-source-relation) | Scalar LF family, exported plan and full integer record | The checked plan and exact assignment establish the printed instance of the original decoded formula. |
+| [`no-lean --link-ring`](formal/README.md#compiling-comparisons-into-equations) | Explicit LF graph, source, original and ring plans, full or compact ring record | The decoded ring plan is the specified expansion and the recovered assignment establishes the supplied ground judgment. |
+| [`no-lean`](formal/README.md#natural-quantification) | Explicit natural `%find` claim and counterexample | The named natural is in range and its comparison is false. |
+| [`no-lean`](formal/README.md#executable-term-checker) | Postfix body | The body has the public goal type relative to the signature, with a balanced linear residual. |
+| [`no-lean`](formal/README.md#executable-integer-checker) | Full integer record | Every decoded assignment respects the plan constants, width and all six arithmetic gate kinds. |
 | `no-replay` | Full integer record | All natural gates agree with the supplied assignment, and ring operations agree under a late test prime. |
 | `no-replay --verify-fri` | Sampled FRI openings | Authenticated table openings give the sampled quotient composition values and these pass the fold queries and terminal check. |
 | `no-replay --verify-link` | Full or compact opening and canonical wire column | The externally pinned root matches this plan, nonce and assignment. Every field cell is its prescribed reduction and all integer gates hold. |
@@ -32,11 +32,11 @@ The independent checker reads the scalar, vector or list solution of
 the 9×9 example. To verify a disclosed answer, run
 
 ```sh
-(cd formal && lake build no-check)
+(cd formal && lake build no-lean)
 d=$(mktemp -d)
 target/release/no examples/list-sudoku.no > "$d/grid"
-formal/.lake/build/bin/no-check --sudoku examples/sudoku.clues "$d/grid"
-formal/.lake/build/bin/no-check --board examples/sudoku.clues "$d/grid" > "$d/board.proof"
+formal/.lake/build/bin/no-lean --sudoku examples/sudoku.clues "$d/grid"
+formal/.lake/build/bin/no-lean --board examples/sudoku.clues "$d/grid" > "$d/board.proof"
 target/release/no --verify-proof "$d/board.proof" examples/list-sudoku.no
 ```
 
@@ -102,12 +102,12 @@ certificates should be replayed with the updated checker.
 
 ```sh
 no --proof examples/transpose.no > transpose.proof
-no --verify-proof transpose.proof examples/transpose.no
+no-check --verify-proof transpose.proof examples/transpose.no
 ```
 
-The [standalone checker](src/verify.rs) accepts the second command with
-`no-lf` in place of `no`. It shares the LF parser, elaboration and
-kernel with `no` and excludes proof search, the solver and prover.
+The [standalone checker](src/verify.rs) shares the LF parser, elaboration
+and kernel with `no` and excludes proof search, the solver and prover.
+`no --verify-proof` invokes the same replay code.
 Supply the original source and imports independently of the certificate.
 
 The verifier reads the original file, builds a fresh signature, and consumes
@@ -188,14 +188,14 @@ from the checkout. The [theorem](formal/Postfix.lean) is about the
 decoded instructions. Checking a Winterfell proof is separate.
 
 ```sh
-(cd formal && lake build no-check)
+(cd formal && lake build no-lean)
 d=$(mktemp -d)
 "$c" --term-air examples/swap.no > "$d/swap.air"
 "$c" --proof examples/swap.no > "$d/swap.proof"
 "$c" --term-witness "$d/swap.proof" examples/swap.no > "$d/swap.ops"
-formal/.lake/build/bin/no-check "$d/swap.air" "$d/swap.ops"
+formal/.lake/build/bin/no-lean "$d/swap.air" "$d/swap.ops"
 "$c" --core swap examples/swap.no > "$d/swap.core"
-formal/.lake/build/bin/no-check --link-term "$d/swap.core" "$d/swap.air" "$d/swap.ops"
+formal/.lake/build/bin/no-lean --link-term "$d/swap.core" "$d/swap.air" "$d/swap.ops"
 ```
 
 The last command [links the exact disclosed term](formal/TermLink.lean)
@@ -210,7 +210,7 @@ The STARK alone asserts the existence of an inhabitant. The graph
 comparison requires the instruction stream. It does not identify the
 term inside an independently supplied proof.
 
-[The stack checker](proof/src/search/term.rs) opens the outer binders and
+[The stack checker](proof/src/comparison/search/term.rs) opens the outer binders and
 checks a postfix body with a fixed stack depth of 12. It tracks the type of
 each entry and whether it depends on linear variables. An unrestricted
 argument must have no linear dependencies. The final stack contains one
@@ -257,7 +257,7 @@ The ordered short-search AIR below still requires arrow-only signatures.
 "$c" --verify-proof winner "$goal"
 ```
 
-[The short-search AIR](proof/src/search.rs) checks the enumeration used
+[The short-search AIR](proof/src/comparison/search.rs) checks the enumeration used
 by the first synthesis pass. It orders locals from innermost out, followed
 by declared objects in source order. It tries atoms, one argument and two
 arguments in order. One-hot selectors determine each candidate's rank.
@@ -363,7 +363,7 @@ budget yields no certificate.
 
 The supplied 17 clues admit 64 forced steps, of which 40 are cell singles,
 19 row singles and 5 column singles. The direct certificate is 684 bytes.
-The optional [uniqueness AIR](proof/src/uniqueness.rs) handles branch-free
+The optional [uniqueness AIR](proof/src/comparison/uniqueness.rs) handles branch-free
 certificates only. It publishes the 81-byte solution, checks its validity,
 starts with just the given cells marked, and proves each additional
 mark forced by previously marked cells. Its proof including the public grid
@@ -396,7 +396,7 @@ The comparison uses canonical integer limbs, including recorded outputs.
 A BLAKE3 digest binds the public plan and the bounded integer values for
 the test sampler. SHAKE256 deterministically generates candidates after
 that digest. The first passing Proth certificate selects a 254-bit prime.
-The [runtime field](proof/src/variable.rs) uses four-limb Montgomery
+The [runtime field](proof/src/field.rs) uses four-limb Montgomery
 arithmetic. The runner projects every wire and rechecks addition,
 multiplication and equality. An FFT round trip checks a diagnostic vector
 of wire values padded with zeros. Its reported first coefficient is
@@ -491,7 +491,7 @@ still processes the full plan and discloses the whole assignment.
 
 ### Comparing narrow STARKs
 
-The [tile compiler](proof/src/tiles.rs) partitions the same plan in gate
+The [tile compiler](proof/src/comparison/natural/tiles.rs) partitions the same plan in gate
 order. A tile has at most 64 gates. For `n` sixteen-bit limbs, its conservative
 column limit is `max(96, 8*n - 2)`. At the largest supported width of 512
 bits this is 254 columns, enough for a three-word gate and its carries.
@@ -524,7 +524,7 @@ Scheduling is independent of proof order and the verified statement.
 "$r" --audit-padding 4 triangle.air triangle.values
 ```
 
-The [runtime-field diagnostic](proof/src/padding.rs) lays out one row per
+The [runtime-field diagnostic](proof/src/field/padding.rs) lays out one row per
 addition, multiplication or equality. Each has three data cells and two
 public selectors. The host checks order and disequality separately. If
 there are `m` ring gates and `k` requested random rows, it chooses
@@ -540,7 +540,7 @@ row. Reserving one random row for eight real rows increases the domain
 from eight to sixteen. Repeating a fixed reservation gives the same
 integer digest and projection field, with fresh random rows.
 
-The [fold audit](proof/src/fold.rs) hashes the extended rows into a
+The [fold audit](proof/src/field/fold.rs) hashes the extended rows into a
 binary Merkle tree. It binds the integer digest, field, shift, degree
 bound and trace root. Each quotient layer is committed before drawing
 its folding challenge. For opposite coset points it computes
@@ -576,7 +576,7 @@ The caller pins both the integer root and `NO-FRI-4` statement, which
 contains the extension length, mandatory draw count, table root and composition root.
 The `NO-FRI-4` transcript binds 512 draws and includes outside
 evaluations of the five columns.
-[Verification](proof/src/fri.rs) re-derives the characteristic from the
+[Verification](proof/src/field/fri.rs) re-derives the characteristic from the
 root and the coset shift from the field and length. `--verify-fri` receives only the
 statement, integer root and proof. It reads no witness, plan or full
 evaluation table. [Regression tests](tests/late.py) remove the prover
@@ -589,7 +589,7 @@ Commit the five extended trace columns together. Draw an outside point
 backward to evaluate each interpolated column at `u`. The reference prover
 uses Horner evaluation of the stored coefficients. Absorb the five values
 `v_j` before drawing fifteen mixing challenges and constructing one
-[composition column](proof/src/composition.rs).
+[composition column](proof/src/field/composition.rs).
 
 ```
 D = A (x + y − z) + M (x y − z)
@@ -599,10 +599,10 @@ C(X) = Q(X) + Σ [(a_j + b_j X^n) T_j(X) + c_j (T_j(X) − v_j)/(X − u)]
 
 The sum ranges over the three data columns and two selectors. All
 evaluations lie on a coset disjoint from the trace subgroup. There are
-only four distinct values of `X^n − 1`. The [outside-point code](proof/src/deep.rs)
+only four distinct values of `X^n − 1`. The [outside-point code](proof/src/field/deep.rs)
 uses a batch inversion for the other denominators. The verifier authenticates the five
 cells for each sampled first-layer position and recomputes C there.
-[Tests](proof/src/composition.rs) require rejection even when an unrelated
+[Tests](proof/src/field/composition.rs) require rejection even when an unrelated
 low-degree column and the table both have valid Merkle openings.
 
 The sampled degree bound for C is
@@ -612,7 +612,7 @@ limit. [The algebraic account](SOUNDNESS.md) explains both bounds.
 Each layer root precedes its challenge. After the final constant the
 transcript supplies 512 draws with replacement. Each draw follows a pair
 of opposite points and checks that the folded value appears at the right
-position in the next layer. [Batch Merkle openings](proof/src/merkle.rs)
+position in the next layer. [Batch Merkle openings](proof/src/field/merkle.rs)
 share siblings, deduplicate positions and fix opening order from the
 queries. Proof bytes contain five evaluations, intermediate roots, the terminal scalar and
 the queried layer cells and siblings, followed by the five-column openings. The verifier rejects extra bytes.
@@ -687,12 +687,12 @@ does not distinguish it from an unsigned claim, and the ordinary
 addition and multiplication gates still operate on natural numbers.
 
 ```sh
-(cd formal && lake build no-check)
+(cd formal && lake build no-lean)
 cargo build --locked --release
 cargo build --locked --release --manifest-path proof/Cargo.toml
 d=$(mktemp -d)
 c=target/release/no
-k=formal/.lake/build/bin/no-check
+k=formal/.lake/build/bin/no-lean
 r=proof/target/release/no-replay
 p=examples/pythagoras.no
 "$c" --air 256 "$p" > "$d/plan"
@@ -729,8 +729,8 @@ Cargo, Lean and Python.
 ```sh
 cargo build --release --locked
 cargo build --release --locked --manifest-path proof/Cargo.toml
-(cd formal && lake build no-check)
-python3 tests/judgment.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-check target/release/no-lf
+(cd formal && lake build no-lean)
+python3 tests/judgment.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-lean target/release/no-check
 ```
 
 The test compares enumeration with No search for the four shared addresses
@@ -764,7 +764,7 @@ recomputes the omitted values to emit the original trace rows.
 integer checks and proves the second law for any affine form `a`.
 
 For a column opening at `z` on the `n` roots of unity,
-row `i` has weight `(ωᵢ/n) ∏_{j≠i}(z−ωⱼ)`. The [prover](proof/src/deep.rs)
+row `i` has weight `(ωᵢ/n) ∏_{j≠i}(z−ωⱼ)`. The [prover](proof/src/field/deep.rs)
 saves one prefix product per active row and folds the zero padding's
 factors into the initial suffix. As it walks backward, weights add at
 shared wires. On reaching the earliest ring row that uses a wire, the
@@ -780,14 +780,16 @@ addresses. Rust's slot allocation remains unverified. Both producers
 still commit to every ring row. Omitting a value from the transmitted
 opening preserves the row count and proof size.
 
-The [scaling test](proof/src/opening.rs) compares proof bytes for Horner
+The [public API test](proof/tests/roundtrip.rs) checks that replacing a
+full record with its boundary preserves the root, statement and proof
+bytes for the same nonce. The [scaling test](proof/src/opening.rs) compares proof bytes for Horner
 evaluation, the tape and a direct stream that weights the original rows
 using the same prefix products. It checks that live weights stay bounded
 as the example chains, fanouts and sequences of fresh inputs grow. It
 also exercises scales wider than a field element.
 
 ```sh
-cargo test --release --locked --manifest-path proof/Cargo.toml --bin no-replay tapes_open -- --nocapture
+cargo test --release --locked --manifest-path proof/Cargo.toml --lib tapes_open -- --nocapture
 ```
 
 Run `--prove-fri --stats` as in the triangle example to print counts on
@@ -858,7 +860,7 @@ must fit the chosen unsigned width. Widths are multiples of 16 from 16 to
 ordinary No arithmetic. Failure to find a bounded assignment is
 inconclusive.
 
-The [backend](proof/src/natural.rs) allocates a 32-row trace over the
+The [backend](proof/src/comparison/natural.rs) allocates a 32-row trace over the
 Goldilocks field. Each 16-bit digit, one-bit addition carry and 24-bit
 multiplication carry uses a bit column and an accumulator. The initial
 accumulator is zero. The recurrence doubles and adds the next bit.
