@@ -753,6 +753,14 @@ impl Query {
             return checked.matches_claim(k, goal, inputs);
         }
         let mut bound = HashMap::new();
+        // ANF temporaries share a computation, while each occurrence
+        // has its own LF domain. Source variables still share one term.
+        let mut results = HashMap::new();
+        for &step in &self.setup {
+            if let Term::Define(out, _) = self.nodes[step] {
+                results.insert(out, Vec::new());
+            }
+        }
         let mut stack = vec![(self.root, goal)];
         while let Some((pattern, value)) = stack.pop() {
             if let Some(expected) = self.scalar_operand(pattern) {
@@ -763,7 +771,10 @@ impl Query {
             }
             let ok = match &self.pattern()[pattern] {
                 Term::Free => {
-                    if let Some(&prev) = bound.get(&pattern) {
+                    if let Some(uses) = results.get_mut(&pattern) {
+                        uses.push(value);
+                        true
+                    } else if let Some(&prev) = bound.get(&pattern) {
                         k.equal(prev, value)?
                     } else {
                         bound.insert(pattern, value);
@@ -803,6 +814,6 @@ impl Query {
                 return Err("certificate does not match the source query".to_string());
             }
         }
-        self.check_calculations(k, &bound, inputs)
+        self.check_calculations(k, &bound, &results, inputs)
     }
 }

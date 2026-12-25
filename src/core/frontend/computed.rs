@@ -300,6 +300,7 @@ impl Query {
         &self,
         k: &mut Kernel,
         bound: &HashMap<Id, Id>,
+        results: &HashMap<Id, Vec<Id>>,
         inputs: &[Word],
     ) -> Result<(), String> {
         if inputs.len() != self.inputs().len() {
@@ -354,7 +355,7 @@ impl Query {
                 }
                 _ => return Err("invalid computed operator arity".into()),
             };
-            if let Some(&term) = bound.get(&out) {
+            for &term in &results[&out] {
                 if !value.matches(k, term)? {
                     return Err("computed argument disagrees with the source query or sort".into());
                 }

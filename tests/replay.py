@@ -113,6 +113,20 @@ with tempfile.TemporaryDirectory() as d:
     verify(shared.replace("(X+1) (X*X)","X (X*X)"),example,reject=True)
     verify(shared.replace("(X+1) (X*X)","(_+1) (_+1)"),"%check a : p 3 4. %inputs 2 3.")
     verify(shared.replace("(X+1) (X*X)","(sub 5 2) 4"),"%check a : p 3 4.",reject=True)
+    # The same computation may supply both a natural and its widening.
+    # Each field still has to match that result, even if both LF claims
+    # are independently provable.
+    pick = ("pick : nat -> int -> type = a b => lt a 2 & lt b 2 & not (lt b 0). "
+            "%query pick (X+1) (add X 1).")
+    same = "%check decide : pick 1 1. %inputs 0."
+    verify(pick, same)
+    verify(pick, run(pick, "--proof"))
+    for wrong in ("0 1", "1 0"):
+        verify(pick, same.replace("1 1", wrong), reject=True)
+    verify(pick, "%check decide : pick 0 0. %inputs -1.", reject=True)
+    both_int = pick.replace("nat ->", "int ->").replace("(add X 1)", "(of_nat (add X 1))")
+    verify(both_int, same)
+    verify(both_int, "%check decide : pick 0 0. %inputs -1.", reject=True)
     natural = "p : nat -> type. a : p 0. %query p (X+1)."
     signed = natural.replace("nat ->", "int ->")
     assert run(natural).strip() == "no_answer"
