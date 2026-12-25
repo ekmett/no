@@ -1531,7 +1531,8 @@ struct Constraints {
     natural_guards: usize,
     injections: Vec<Vec<Id>>,
     capacities: Vec<capacity::Group>,
-    square: Option<(Id, Word)>,
+    // Canonical operand and value, plus the original ANF expression site.
+    square: Option<(Id, Word, Id)>,
     equations: Vec<Equation>,
     // A repeated writer or a fixed output may join two producers.
     may_join: bool,
@@ -1578,7 +1579,7 @@ impl Constraints {
         };
         if s.free(x) && square {
             if let Some(target) = s.num(output, p) {
-                self.square = Some((s.get(x), target));
+                self.square = Some((s.get(x), target, rhs));
                 self.bounds.entry(s.get(x)).or_default();
             }
         }
@@ -1811,11 +1812,13 @@ impl State {
         &mut self,
         p: &mut Pool,
         prog: &Program,
-        decoded: bool,
+        query: &Query,
         try_cover: bool,
-        db: Option<&mut db::Db>,
+        cache: Option<&mut Cache>,
         left: &mut usize,
     ) -> Step {
+        let decoded = cache.is_some();
+        let db = cache.and_then(|c| c.db.as_mut());
         let mode = if !decoded {
             Collection::Dfs
         } else if db.is_some() {
@@ -1841,7 +1844,7 @@ impl State {
         } else {
             Ok(affine::Projection::default())
         };
-        if let Some((id, target)) = c.square {
+        if let Some((id, target, _)) = c.square {
             let d = &c.bounds[&id];
             if d.signed_roots(p) {
                 let Some(root) = p.square_root(target) else {
@@ -1909,11 +1912,41 @@ impl State {
         }
         // Prefer finite inputs over inverting a square of a computed
         // intermediate. The principal root of (x-5)^2=9 loses x=2.
-        if let Some((id, target)) = c.square {
-            if best.is_none() || !c.bounds[&id].defer_square() {
+        if let Some((id, target, rhs)) = c.square {
+            let d = &c.bounds[&id];
+            if best.is_none() || !d.defer_square() {
                 let Some(root) = p.square_root(target) else {
                     return Step::Fail;
                 };
+                // Only typed queries register computed inputs. Their ANF
+                // expressions retain the source prefix even if alignment
+                // adds slots or a caller aliases an operand to a clause.
+                // An overloaded operator can read a negative operand,
+                // including an intermediate such as X-5 for natural X.
+                if rhs < query.nodes.len()
+                    && !query.inputs().is_empty()
+                    && !d.bounded_below()
+                    && root != zero()
+                {
+                    let negative = affine::negate(p, root);
+                    // An explicit cast or natural demand can also bound
+                    // an alias. Preserve the old path if this sign is ruled out.
+                    if d.allows(p, negative)
+                        && projection.as_ref().is_ok_and(|views| {
+                            let (_, f, domain) = views.coordinate(p, id);
+                            domain.is_none_or(|d| {
+                                let x = f.inverse(p).eval(p, negative);
+                                d.allows(p, x)
+                            })
+                        })
+                    {
+                        let mut roots = vec![negative];
+                        if d.allows(p, root) {
+                            roots.push(root);
+                        }
+                        return Step::Enumerate(id, Candidates::Roots(roots), None);
+                    }
+                }
                 self.assign(id, root);
                 return Step::Done;
             }
@@ -2309,9 +2342,9 @@ fn drive(
                     s.choose(
                         p,
                         prog,
-                        decoder.is_some(),
+                        query,
                         std::mem::take(&mut try_cover),
-                        decoder.as_mut().and_then(|(_, cache)| cache.db.as_mut()),
+                        decoder.as_mut().map(|(_, cache)| &mut **cache),
                         budget,
                     )
                 }

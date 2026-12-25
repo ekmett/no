@@ -146,6 +146,20 @@ example, `reify (2=5)` computes 9 when `reify` is a search primitive.
 If the source declares `reify`, a query using that name instead matches
 the LF application. This also applies to bare names passed as callbacks.
 
+In the [signed square](examples/signed-square.no), the query
+`positiveDigit (X*X)` has two inputs for each of 1, 4 and 9. For
+example, `X = −2` and `X = 2` give the same displayed 4. Both are
+available to search. Zero has just one square root. A natural input
+or an explicit `of_nat` cast rules out a negative input, but an
+intermediate can still be negative. With natural `X` the equation
+`(X−5)² = 4` has solutions 3 and 7.
+
+This corrects an earlier principal-root shortcut for computed query
+arguments. A newly available sign can change the first witness, split
+a bit address or supply a previously missing answer when another guard
+rejects the positive root. `--draw-answers` still groups derivations by
+their displayed keys. An untyped rule retains its nonnegative default.
+
 Distinct inputs can justify the same ground answer. For `X*0`, an
 explicit value of `X` suffices to check a zero result. If search leaves
 `X` unknown, the branch remains unresolved. Replay never searches for

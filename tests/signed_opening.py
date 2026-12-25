@@ -114,6 +114,29 @@ def live_draws(folder):
     assert seen == {"left", "right"}
 
 
+def signed_roots(folder):
+    """Each live address retains its own signed operand, including in the graph."""
+    source = root / "examples/signed-square.no"
+    plan = folder / "square.air"
+    plan.write_text(run(lean, "--signed-plan", "8", source))
+    paths = folder / "roots.no"
+    paths.write_text(source.read_text().replace("%query ", "%query all "))
+    graph = folder / "root.graph"
+    record = folder / "root.values"
+    inputs = []
+    for row in run(no, "--draw", paths).splitlines():
+        options = ("--range", "--bits", row.split()[0])
+        graph.write_text(run(no, "--proof-graph", *options, source))
+        run(check, "--verify-proof", graph, source)
+        record.write_text(run(lean, "--signed-values", "8", source, graph))
+        text = run(lean, "--link-signed", "8", source, plan, record, graph)
+        assert text == run(no, "--proof", *options, source)
+        x = int(text.splitlines()[-1].removeprefix("%inputs ").removesuffix("."))
+        assert row.endswith(f" positiveDigit {x*x}")
+        inputs.append(x)
+    assert sorted(inputs) == [-3, -2, -1, 1, 2, 3]
+
+
 def late(folder):
     """Independently encode two private completions of one late key."""
     folder.mkdir()
@@ -199,6 +222,7 @@ with tempfile.TemporaryDirectory() as work:
         prepare(directory / name, name, *inputs)
     square = directory / "square"
     live_draws(square)
+    signed_roots(directory)
     run(lean, "--signed-values", "8", square / "source.no", square / "left.answer")
     run(lean, "--signed-values", "8", square / "source.no", square / "right.answer", reject=True)
     # Compare signed numeric order with the same projection at two widths.

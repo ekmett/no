@@ -563,13 +563,64 @@ select : pick P -> P X -> book [X].
             claim, inputs = run(single, "--range", "--bits", bits, "--proof", *weights)
             certificate.write_text(f"{claim}\n{inputs}\n")
             run(single, "--verify-proof", certificate)
-            x, y = map(int, inputs.removeprefix("%inputs ").removesuffix(".").split())
-            recovered[key, x, y] += 1
+            values = map(int, inputs.removeprefix("%inputs ").removesuffix(".").split())
+            recovered[(key, *values)] += 1
             mass[key] += right-left
         _, groups, _ = classes(problem, *options)
-        counts = Counter(key for key, _, _ in recovered.elements())
+        counts = Counter(row[0] for row in recovered.elements())
         assert groups == {key: (count, mass[key]) for key, count in counts.items()}
         return recovered
+
+    # The same square can have two private signs even when its
+    # public result is nonnegative. Only the original input has
+    # the selected LF domain. A temporary X-5 may be negative.
+    for sort,expression,inputs in [
+        ("int", "X*X", [-2, 2]),
+        ("int", "X**2", [-2, 2]),
+        ("int", "(X+1)*(X+1)", [-3, 1]),
+        ("nat", "(X-5)*(X-5)", [3, 7]),
+        ("nat", "X*X", [2]),
+        ("nat", "(X+1)*(X+1)", [1]),
+        ("int", "(of_nat X)*(of_nat X)", [2]),
+    ]:
+        src=f"p : {sort} -> type. a : p 4. %query all p ({expression})."
+        assert replay_inputs(src, "a=1", "7") == Counter(("p 4", x) for x in inputs)
+    assert replay_inputs(roots.replace("p 4", "p 0").replace("int_mul X X", "X*X"),
+                         "a=1", "7") == Counter({("p 0", 0): 1})
+
+    # A second public coordinate can rule out the principal root.
+    negative = ("p : int -> int -> type. c : pi (0 a : int). lt a 6 -> p 4 a. "
+                "%query all p (X*X) (X+5).")
+    assert run(negative) == run(negative,"--draw-answers") == ["p 4 3"]
+    assert replay_inputs(negative, "c=1", "7") == Counter({("p 4 3", -2): 1})
+
+    # The unrelated finite axis still owns the first request, even
+    # when the pending computed square will subsequently fail.
+    for target in (3,4):
+        pending = (f"p : int -> nat -> type. c : pi (0 a : nat). lt a 3 -> p {target} a. "
+                   "%query all p ((X+1)*(X+1)) _.")
+        control = pending.replace("((X+1)*(X+1))",str(target))
+        request = run(pending, "--bits", "-")
+        assert request == run(control, "--bits", "-") and "need_bit" in request[0]
+
+    # Resolving a dependent argument can bound a computed input to
+    # naturals, permit both signs, or leave its sort unresolved.
+    selected = ("p : {0 t : type} -> t -> type. i : p {int} 4. n : p {nat} 4. "
+                "%query all p (X*X).")
+    assert sorted(run(selected)) == ["p {int} 4", "p {int} 4", "p {nat} 4"]
+    unknown = ("p : pi (0 t : type). t -> type. c : pi (0 t : type) (0 x : t). p t x. "
+               "%query all p _ (X*X).")
+    assert run(unknown) == ["unresolved"]
+    assert run(unknown, "--bits", "-")[0].endswith(" unresolved")
+
+    # A constructor may alias the caller's X to a natural field. Both
+    # shifted preimages fit, while a bare square admits only positive X.
+    alias = ("p : int -> nat -> type. c : pi (0 a : nat). p 4 a. "
+             "%query all p ((X-5)*(X-5)) X.")
+    assert sorted(run(alias)) == ["p 4 3", "p 4 7"]
+    assert run(alias.replace("(X-5)*(X-5)", "X*X")) == ["p 4 2"]
+    # Untyped rules retain their nonnegative enumeration default.
+    assert run("%rule a : p 4. %query all p (X*X).") == ["p 4"]
 
     # A fixed nonzero product bounds both hidden factors. Replaying
     # each address must recover the original input before translation.
