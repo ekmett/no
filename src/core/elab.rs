@@ -18,6 +18,21 @@ struct Hole {
     solution: Option<Id>,
 }
 
+#[derive(Clone, Copy)]
+struct Deferred {
+    equation: (Id, Id, usize),
+    head: Option<Id>,
+}
+
+impl Deferred {
+    fn new(l: Id, r: Id, depth: usize) -> Self {
+        Self {
+            equation: (l, r, depth),
+            head: None,
+        }
+    }
+}
+
 // Free variables in the right hand side that become parameters are
 // listed innermost first. Further binders inside it are left untouched.
 struct Rebase<'a> {
@@ -168,7 +183,7 @@ struct Alternative {
     mark: crate::lf::Mark,
     trail: usize,
     solved: usize,
-    pending: Vec<(Id, Id, usize)>,
+    pending: Vec<Deferred>,
 }
 
 impl Matcher<'_> {
@@ -294,7 +309,7 @@ struct Elab<'a> {
     locals: Vec<Id>,
     holes: HashMap<Id, Hole>,
     trail: Option<Vec<(Id, Option<Hole>)>>,
-    pending: Vec<(Id, Id, usize)>,
+    pending: Vec<Deferred>,
     solved: usize,
     parameters: HashMap<Id, Id>,
 }
@@ -849,17 +864,24 @@ impl Elab<'_> {
 
     fn solve_pattern(&mut self, m: Id, lhs: Id, rhs: Id, d: usize) -> Result<(), String> {
         let Some(args) = self.pattern(m, lhs, d)? else {
-            self.pending.push((lhs, rhs, d));
+            // A nonempty pattern needs a variable younger than its head.
+            // At the original depth there is no such variable, and a
+            // rigid opposite head cannot turn into a solvable hole.
+            let mut deferred = Deferred::new(lhs, rhs, d);
+            if self.holes[&m].depth == d && self.k.rigid_head(rhs).is_some() {
+                deferred.head = Some(m);
+            }
+            self.pending.push(deferred);
             return Ok(());
         };
         if let Some(n) = self.flexible(rhs) {
             let Some(other) = self.pattern(n, rhs, d)? else {
-                self.pending.push((lhs, rhs, d));
+                self.pending.push(Deferred::new(lhs, rhs, d));
                 return Ok(());
             };
             if m == n {
                 if args.len() != other.len() {
-                    self.pending.push((lhs, rhs, d));
+                    self.pending.push(Deferred::new(lhs, rhs, d));
                 } else if args != other {
                     // For the same head, support must agree positionally.
                     let keep = args
@@ -887,8 +909,14 @@ impl Elab<'_> {
         // have acquired a solution. Ambiguity remains an error at readback.
         while self.solved != before && !self.pending.is_empty() {
             before = self.solved;
-            for (x, y, depth) in std::mem::take(&mut self.pending) {
-                self.unify(x, y, depth)?;
+            for job in std::mem::take(&mut self.pending) {
+                if job.head.is_some_and(|m| self.holes[&m].solution.is_none()) {
+                    self.k.tick()?;
+                    self.pending.push(job);
+                } else {
+                    let (x, y, depth) = job.equation;
+                    self.unify(x, y, depth)?;
+                }
             }
         }
         Ok(())
@@ -917,7 +945,7 @@ impl Elab<'_> {
                     // A later index or premise may determine one operand.
                     if !self.k.fixed_under(expr, d) {
                         let target = self.k.push(Num(value));
-                        self.pending.push((expr, target, d));
+                        self.pending.push(Deferred::new(expr, target, d));
                     }
                     return Ok(());
                 }
@@ -964,7 +992,7 @@ impl Elab<'_> {
                 match self.try_unify(l, r, d, &mut work) {
                     // A younger hole can still become a closed term.
                     // Defer only the equation that would capture it.
-                    Err(e) if e == YOUNGER_HOLE => self.pending.push((l, r, d)),
+                    Err(e) if e == YOUNGER_HOLE => self.pending.push(Deferred::new(l, r, d)),
                     result => result?,
                 }
             }
@@ -1067,7 +1095,7 @@ impl Elab<'_> {
                     }
                     // One side may become a numeral after another equation.
                     if !self.k.fixed_under(a, d) || !self.k.fixed_under(b, d) {
-                        self.pending.push((a, b, d));
+                        self.pending.push(Deferred::new(a, b, d));
                     }
                     return Ok(());
                 }
@@ -1953,6 +1981,52 @@ fn explicit_alternatives_cannot_cross_attempt_boundaries() -> Result<(), String>
         })?;
         assert!(m.finish(outer).is_err());
         assert!(m.reject().is_err());
+        Ok(())
+    })
+}
+
+#[test]
+fn waiting_for_a_flexible_head_survives_rollback() -> Result<(), String> {
+    let mut k = Kernel::new(10_000);
+    matching(&mut k, |m| {
+        let f = m.fresh(TYPE, 1, 0);
+        let x = m.fresh(TYPE, 2, 0);
+        let unrelated = m.fresh(TYPE, 3, 0);
+        let application = m.kernel().push(App(f, x));
+        let v = m.kernel().push(Var(0));
+        let id = m.kernel().lambda("x".into(), v);
+        assert!(m.constrain(application, NAT, 0)?);
+        assert!(m.constrain(unrelated, INT, 0)?);
+        assert_eq!(m.0.pending[0].head, Some(f));
+        // Once f is identity, the deferred equation determines x.
+        for commit in [false, true] {
+            m.attempt(|m| {
+                assert_eq!(m.0.pending[0].head, Some(f));
+                assert!(m.finish(x).is_err());
+                assert!(m.constrain(f, id, 0)?);
+                assert!(m.0.pending.is_empty());
+                assert_eq!(m.finish(x)?, NAT);
+                Ok(commit.then_some(()))
+            })?;
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn younger_local_can_make_an_application_a_pattern() -> Result<(), String> {
+    let mut k = Kernel::new(10_000);
+    matching(&mut k, |m| {
+        let f = m.fresh(TYPE, 1, 0);
+        let x = m.fresh(TYPE, 2, 1);
+        let application = m.kernel().push(App(f, x));
+        assert!(m.constrain(application, NAT, 1)?);
+        assert_eq!(m.0.pending[0].head, None);
+        let v = m.kernel().push(Var(0));
+        assert!(m.constrain(x, v, 1)?);
+        assert!(m.0.pending.is_empty());
+        let solution = m.finish(f)?;
+        assert!(matches!(m.kernel().node(solution), Lam(_, NAT)));
         Ok(())
     })
 }

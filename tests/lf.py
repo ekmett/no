@@ -1649,6 +1649,38 @@ assert run(alias, flags=("--proof",))[0].startswith("%check repeat ")
 later = facts + "later : same (lit a) (lit b). " + miss
 assert run(later, flags=("--proof",)) == ["%check later : same (lit a) (lit b)."]
 
+# Search knows T before the premise, but the raw reader sees it
+# only after the argument. An inferred lambda has no expected domain
+# at that point. Only publish a suggestion that elaborates as printed.
+dependent = """tm : type.
+p : pi (0 t : type). (tm -> tm) -> type.
+under : {0 t : type} -> {0 f : tm -> tm} -> t -> p t f.
+id : tm -> tm = x => x.
+"""
+synthesis = dependent + "%synth demo : p (tm -> tm) id."
+with tempfile.TemporaryDirectory() as d:
+    path = Path(d) / "evidence"
+
+    def replay_suggestion(source, mode):
+        words = run(source, flags=(mode,))
+        path.write_text("\n".join(words) + "\n")
+        assert run(source, flags=("--verify-proof", path)) == ["verified 1 LF obligation"]
+
+    replay_suggestion(synthesis, "--proof")
+    ambiguous = dependent + "endo : type = tm -> tm. %query p endo id."
+    answer, = run(ambiguous)
+    witness = run(ambiguous, flags=("--witness",))
+    # A later search may find another printable proof. Success must
+    # survive fresh replay. An incomplete search must emit no certificate.
+    if answer == "unresolved":
+        assert witness == [answer]
+        for mode in ("--proof", "--proof-graph"):
+            assert run(ambiguous, "", flags=(mode,)) == []
+    else:
+        assert answer.startswith("p ") and witness[0] == answer
+        replay_suggestion(ambiguous, "--proof")
+        replay_suggestion(ambiguous, "--proof-graph")
+
 print("Higher-order search: deep witnesses, deferred premises and bounded alternatives passed")
 
 # Hypothetical judgments with outputs that are inputs to later premises.

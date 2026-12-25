@@ -214,6 +214,15 @@ arrow premises and local hypotheses. Use a named LF definition for a
 lambda in a query. Supply an implicit prefix of the family positionally
 in the query. A certificate prints those fields in braces.
 
+The elaborator retries deferred equations in order as holes acquire
+solutions. For an application of an unknown function to become a
+pattern, its arguments must be distinct locals introduced after the
+function. At the original depth no such locals exist. If the opposite
+side has a rigid head, the equation can therefore wait until the
+function itself is solved. Each visit still costs a step. Other
+equations retain ordinary retry behavior. This applies to the
+elaboration of both discovered and supplied proofs.
+
 The resolver searches by the depth of the proposed proof syntax.
 Each application and lambda adds a layer. When a matching alternative
 needs more depth, the next pass doubles the allowance up to the
